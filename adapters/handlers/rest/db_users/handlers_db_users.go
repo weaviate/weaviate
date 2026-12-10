@@ -405,7 +405,10 @@ func (h *dynUserHandler) resolveUserKeyForCreate(principal *models.Principal, ra
 		return "", "", err
 	}
 
-	if principal == nil || principal.IsGlobalOperator {
+	confined := namespacing.ConfinedNamespace(principal)
+	// "" is a global operator: it has no namespace of its own, so the id names
+	// the target one (an unclassified principal lands here too and RBAC denies it).
+	if confined == "" {
 		ns = namespacing.NamespaceFromQualified(raw)
 		if ns == "" {
 			return "", "", errors.New(`a namespace-qualified user name "<namespace>:<user>" is required`)
@@ -421,7 +424,7 @@ func (h *dynUserHandler) resolveUserKeyForCreate(principal *models.Principal, ra
 	if err := validateUserName(raw); err != nil {
 		return "", "", err
 	}
-	return apikey.MakeUserKey(raw, principal.Namespace), principal.Namespace, nil
+	return apikey.MakeUserKey(raw, confined), confined, nil
 }
 
 func (h *dynUserHandler) createUser(params users.CreateUserParams, principal *models.Principal) middleware.Responder {
@@ -549,6 +552,27 @@ func (h *dynUserHandler) rotateKey(params users.RotateUserAPIKeyParams, principa
 			return users.NewRotateUserAPIKeyUnprocessableEntity().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("user '%v' is static user", params.UserID)))
 		}
 		return users.NewRotateUserAPIKeyNotFound()
+	}
+
+	// Without this guard an admin could log in as an imported root user. An
+	// admin passes the check below, since its role holds every permission root
+	// does. Root-only endpoints check the caller's name, not its permissions.
+	if h.isRootUser(internalKey) && !h.isRequestFromRootUser(principal) {
+		return users.NewRotateUserAPIKeyForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, errors.New("only root users can rotate the key of a root user")))
+	}
+
+	// The caller receives the new key and can log in as the target with it, so
+	// it must already hold every permission the target's roles grant.
+	if h.rbacConfig.Enabled && !apikey.IsOwnUser(principal, internalKey) {
+		roles, err := h.dbUsers.GetRolesForUserOrGroup(internalKey, authentication.AuthTypeDb, false)
+		if err != nil {
+			return users.NewRotateUserAPIKeyInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("get roles: %w", err)))
+		}
+		targetNamespace := namespacing.NamespaceFromQualified(internalKey)
+		if err := rolevisibility.AuthorizeRolePermissions(ctx, h.authorizer, h.namespacesEnabled, principal, targetNamespace, roles); err != nil {
+			// The joined error names the target's permissions, which the caller must not learn.
+			return users.NewRotateUserAPIKeyForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, errors.New("can only rotate the key of users with less or equal permissions as the current user")))
+		}
 	}
 
 	oldUserIdentifier := existingUser[internalKey].InternalIdentifier

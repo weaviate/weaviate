@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -42,6 +43,7 @@ func TestGetAnswer(t *testing.T) {
 		answer         generateResponse
 		timeout        time.Duration
 		expectedResult string
+		expectedErr    string
 	}{
 		{
 			name: "when the server has a successful answer",
@@ -70,6 +72,11 @@ func TestGetAnswer(t *testing.T) {
 			answer:  generateResponse{Error: &friendliApiError{Message: "context deadline exceeded"}},
 			timeout: time.Second,
 		},
+		{
+			name:        "when the server answers with no choices",
+			answer:      generateResponse{},
+			expectedErr: "FriendliAI API returned no choices",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -79,6 +86,7 @@ func TestGetAnswer(t *testing.T) {
 				timeout: test.timeout,
 			}
 			server := httptest.NewServer(handler)
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			c := New("apiKey", test.timeout, nullLogger())
@@ -86,9 +94,12 @@ func TestGetAnswer(t *testing.T) {
 			settings := &fakeClassConfig{baseURL: server.URL}
 			res, err := c.GenerateAllResults(context.Background(), props, "What is my name?", nil, false, settings)
 
-			if test.answer.Error != nil {
+			switch {
+			case test.answer.Error != nil:
 				assert.Contains(t, err.Error(), test.answer.Error.Message)
-			} else {
+			case test.expectedErr != "":
+				require.EqualError(t, err, test.expectedErr)
+			default:
 				assert.Equal(t, test.expectedResult, *res.Result)
 			}
 		})
@@ -99,11 +110,12 @@ func TestGetAnswer(t *testing.T) {
 
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Friendli-Baseurl", []string{"https://inference.friendli.ai/dedicated"})
-		buildURL, err := c.getFriendliUrl(ctxWithValue, baseUrl)
+		ctxWithValue = context.WithValue(ctxWithValue, "X-Friendli-Token", []string{"caller-token"})
+		buildURL, err := c.getFriendliUrl(ctxWithValue, baseUrl, baseUrl)
 		assert.NoError(t, err)
 		assert.Equal(t, "https://inference.friendli.ai/dedicated/v1/chat/completions", buildURL)
 
-		buildURL, err = c.getFriendliUrl(context.Background(), baseUrl)
+		buildURL, err = c.getFriendliUrl(context.Background(), baseUrl, baseUrl)
 		assert.NoError(t, err)
 		assert.Equal(t, "https://inference.friendli.ai/v1/chat/completions", buildURL)
 	})

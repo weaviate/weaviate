@@ -12,9 +12,7 @@
 package db
 
 import (
-	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/weaviate/weaviate/cluster/distributedtask"
@@ -22,107 +20,39 @@ import (
 )
 
 // ReindexBucketEffect is the single source of truth for which buckets a
-// migration type touches (gates conflict/idempotency checks) and whether
-// completing it produces blockmax (feeds [SearchablePropertyBlockmaxFromRAFT]).
+// migration type touches (gates conflict/idempotency checks).
 //
 // ok is false only for an unrecognized type — forward-compat for a rolling
 // upgrade observing a newer peer's task; must never panic on peer input. Such
-// types fail safe: touches=true rejects a racing submit, producesBlockmax=true
-// assumes the only realistic post-GA direction (under-reporting risks
-// corrupting an already-blockmax bucket). Exhaustiveness lives in
+// types fail safe: touches=true rejects a racing submit. Exhaustiveness lives in
 // TestReindexBucketEffect_Exhaustive.
-func ReindexBucketEffect(t ReindexMigrationType) (touchesSearchable, touchesFilterable, producesBlockmax, ok bool) {
+func ReindexBucketEffect(t ReindexMigrationType) (touchesSearchable, touchesFilterable, ok bool) {
 	switch t {
 	case ReindexTypeChangeAlgorithm, ReindexTypeRebuildSearchable, ReindexTypeEnableSearchable:
-		return true, false, true, true
+		return true, false, true
 	case ReindexTypeChangeTokenization:
-		return true, true, false, true
+		return true, true, true
 	case ReindexTypeChangeTokenizationFilterable, ReindexTypeRepairFilterable, ReindexTypeEnableFilterable:
-		return false, true, false, true
+		return false, true, true
 	case ReindexTypeEnableRangeable, ReindexTypeRepairRangeable:
-		return false, false, false, true
+		return false, false, true
 	default:
-		return true, true, true, false
+		return true, true, false
 	}
-}
-
-// producesBlockmaxSearchable reports whether completing a migration type leaves
-// the property's searchable bucket on blockmax. Thin accessor over
-// [ReindexBucketEffect] (see there for the unknown-type policy).
-func producesBlockmaxSearchable(t ReindexMigrationType) bool {
-	_, _, producesBlockmax, _ := ReindexBucketEffect(t)
-	return producesBlockmax
 }
 
 // SearchablePropertyIsBlockmax resolves whether (class, propName)'s searchable
-// bucket is blockmax, from RAFT-consistent state only. Precedence: the durable
-// per-property stamp if set (survives task-list ageout and same-tick sibling
-// migrations), else the class-flag/FINISHED-task derivation
-// ([SearchablePropertyBlockmaxFromRAFT]). nil reindexTasks is valid (e.g.
-// shard init). Every read site must route through this resolver.
-func SearchablePropertyIsBlockmax(class *models.Class, propName string, reindexTasks []*distributedtask.Task) bool {
-	if blockmax, resolved := searchableStampOrClassFlag(class, propName); resolved {
-		return blockmax
-	}
-	// classFlag is false here (else resolved would be true), so the task-list
-	// fallback carries the whole decision.
-	return SearchablePropertyBlockmaxFromRAFT(false, class.Class, propName, reindexTasks)
-}
-
-// searchableStampOrClassFlag applies the first two precedence tiers of
-// [SearchablePropertyIsBlockmax] — the durable per-property stamp, then the
-// class-wide flag. resolved is false when neither tier decides and the caller
-// must consult the FINISHED reindex-task list.
-func searchableStampOrClassFlag(class *models.Class, propName string) (blockmax, resolved bool) {
+// bucket is blockmax: stamp if set, else class flag. Every read site must route through this resolver.
+func SearchablePropertyIsBlockmax(class *models.Class, propName string) bool {
 	for _, p := range class.Properties {
 		if p.Name == propName {
 			if p.SearchableBlockmax != nil {
-				return *p.SearchableBlockmax, true
+				return *p.SearchableBlockmax
 			}
 			break
 		}
 	}
-	if class.InvertedIndexConfig != nil && class.InvertedIndexConfig.UsingBlockMaxWAND {
-		return true, true
-	}
-	return false, false
-}
-
-// SearchablePropertyIsBlockmaxParsed is [SearchablePropertyIsBlockmax] using a
-// pre-computed finishedBlockmaxProps set (built once by the GET-indexes
-// handler) instead of a raw task list, so per-property resolution is O(1).
-func SearchablePropertyIsBlockmaxParsed(class *models.Class, propName string, finishedBlockmaxProps map[string]struct{}) bool {
-	if blockmax, resolved := searchableStampOrClassFlag(class, propName); resolved {
-		return blockmax
-	}
-	_, ok := finishedBlockmaxProps[propName]
-	return ok
-}
-
-// SearchablePropertyBlockmaxFromRAFT derives per-property blockmax truth from
-// the class flag plus the FINISHED task list — [SearchablePropertyIsBlockmax]'s
-// fallback when a property carries no durable stamp. It can't see a migration
-// whose task has aged out, which is why the stamp is the primary source.
-func SearchablePropertyBlockmaxFromRAFT(classFlagBlockmax bool, collection, propName string, reindexTasks []*distributedtask.Task) bool {
-	if classFlagBlockmax {
-		return true
-	}
-	for _, task := range reindexTasks {
-		if task.Status != distributedtask.TaskStatusFinished {
-			continue
-		}
-		var payload ReindexTaskPayload
-		if err := json.Unmarshal(task.Payload, &payload); err != nil {
-			continue
-		}
-		if !producesBlockmaxSearchable(payload.MigrationType) {
-			continue
-		}
-		if strings.EqualFold(payload.Collection, collection) && slices.Contains(payload.Properties, propName) {
-			return true
-		}
-	}
-	return false
+	return class.InvertedIndexConfig != nil && class.InvertedIndexConfig.UsingBlockMaxWAND
 }
 
 // ReindexDetector decides whether a RAFT apply refuses a new reindex task or a
@@ -145,14 +75,12 @@ type ReindexDetector struct{}
 // of the same collection conflict, regardless of which bucket type
 // they primarily write to. See [typesConflictReason] for the
 // rationale.
-func (ReindexDetector) CheckConflict(newPayload []byte, existingTasks []*distributedtask.Task) error {
-	var newP ReindexTaskPayload
-	if err := json.Unmarshal(newPayload, &newP); err != nil {
-		return fmt.Errorf("unmarshal new reindex payload: %w", err)
+func (ReindexDetector) CheckConflict(newHeader distributedtask.TaskHeader, _ []byte, existingTasks []*distributedtask.Task) error {
+	h, ok := newHeader.(ReindexTaskHeader)
+	if !ok {
+		return fmt.Errorf("new reindex task has no reindex header")
 	}
-	if newP.Collection == "" || newP.MigrationType == "" {
-		return fmt.Errorf("new reindex payload missing Collection or MigrationType")
-	}
+	newP := h.ReindexTaskPayload
 
 	for _, task := range existingTasks {
 		// PREPARING and SWAPPING are the subtle ones: every unit has
@@ -163,9 +91,12 @@ func (ReindexDetector) CheckConflict(newPayload []byte, existingTasks []*distrib
 		if !task.Status.IsActive() {
 			continue
 		}
+		if task.OnKnownOtherCollection(newP.Collection) {
+			continue
+		}
 
-		var existP ReindexTaskPayload
-		if err := json.Unmarshal(task.Payload, &existP); err != nil {
+		existP, ok := ReindexHeaderOf(task)
+		if !ok {
 			// Existing task has an unparseable payload. We can't prove
 			// non-conflict, so reject — the alternative (silently
 			// allow) would let two real migrations race on shared
@@ -174,15 +105,6 @@ func (ReindexDetector) CheckConflict(newPayload []byte, existingTasks []*distrib
 				"in-flight reindex task %q has unparseable payload; cannot verify conflict",
 				task.ID)
 		}
-		if existP.Collection == "" || existP.MigrationType == "" {
-			return fmt.Errorf(
-				"in-flight reindex task %q has empty Collection or MigrationType",
-				task.ID)
-		}
-		if !strings.EqualFold(existP.Collection, newP.Collection) {
-			continue
-		}
-
 		if reason := typesConflictReason(newP.MigrationType, newP.Properties,
 			existP.MigrationType, existP.Properties); reason != "" {
 			return fmt.Errorf("reindex task %q conflicts: %s", task.ID, reason)
@@ -260,33 +182,27 @@ func ReindexPropsOverlap(a, b []string) bool {
 // bucket. Thin accessor over [ReindexBucketEffect] (see there for the
 // unknown-type policy).
 func TouchesSearchable(t ReindexMigrationType) bool {
-	touchesSearchable, _, _, _ := ReindexBucketEffect(t)
+	touchesSearchable, _, _ := ReindexBucketEffect(t)
 	return touchesSearchable
 }
 
 // TouchesFilterable reports whether migration type t writes to the filterable
 // bucket. Thin accessor over [ReindexBucketEffect].
 func TouchesFilterable(t ReindexMigrationType) bool {
-	_, touchesFilterable, _, _ := ReindexBucketEffect(t)
+	_, touchesFilterable, _ := ReindexBucketEffect(t)
 	return touchesFilterable
 }
 
-// MutationRemedy is the tail of a mutation refusal: what the operator can
-// actually do about it. The cancel API accepts STARTED and nothing else,
-// so a refusal that names a cancel unconditionally sends the operator
-// down a road that dead-ends in a 409.
 func MutationRemedy(status distributedtask.TaskStatus, whenCancellable string) string {
-	switch {
-	case status.IsCancellable():
+	if status.IsCancellable() {
 		return whenCancellable
-	case status.IsRecognized():
-		return "the task is past the point where a cancel is accepted — the reindex REST API " +
-			"answers 409 in this phase, so it has to run through to a terminal state first"
-	default:
-		return "this build cannot classify that status, so a cancel via the reindex REST API is " +
-			"refused on every node — the task has to reach a terminal state on the nodes that do " +
-			"recognize it"
 	}
+	if status == distributedtask.TaskStatusSwapping {
+		return "the task is SWAPPING and ends once every replica that owes a swap has swapped, so wait for it; a node lost for good, or a swap that never succeeds, holds it"
+	}
+	return "this build cannot classify that status, so a cancel via the reindex REST API is " +
+		"refused on every node — the task has to reach a terminal state on the nodes that do " +
+		"recognize it"
 }
 
 // CheckPropertyUpdate implements [distributedtask.SchemaMutationDetector]
@@ -301,11 +217,7 @@ func MutationRemedy(status distributedtask.TaskStatus, whenCancellable string) s
 // commits, leaving the schema at the old tokenization and the filterable
 // bucket on the new one.
 //
-// Migration-driven flips bypass the guard via
-// [api.UpdatePropertyRequest.FromInFlightMigration], set by
-// [Raft.UpdatePropertyFromMigration] from the scheduler's own completion
-// dispatch, so external mutations are blocked without blocking the
-// migration's scheduled flip.
+// A migration's own flip goes through [ReindexDetector.CheckMigrationPropertyUpdate] instead.
 //
 // Must stay a pure function of (className, propertyName, existingTasks) for
 // RAFT determinism; an unparseable payload is a hard reject, same as
@@ -317,23 +229,15 @@ func (ReindexDetector) CheckPropertyUpdate(className, propertyName string, exist
 			continue
 		}
 
-		var existP ReindexTaskPayload
-		if err := json.Unmarshal(task.Payload, &existP); err != nil {
+		existP, ok := ReindexHeaderOf(task)
+		if !ok {
 			return fmt.Errorf(
 				"in-flight reindex task %q has an unparseable payload; "+
 					"cannot verify whether property update on %s.%s would "+
-					"conflict: %w",
-				task.ID, className, propertyName, err)
-		}
-		if existP.Collection == "" || existP.MigrationType == "" {
-			return fmt.Errorf(
-				"in-flight reindex task %q has empty Collection or "+
-					"MigrationType (payload may have been written by an "+
-					"older binary); cannot verify whether property update "+
-					"on %s.%s would conflict",
+					"conflict",
 				task.ID, className, propertyName)
 		}
-		if !strings.EqualFold(existP.Collection, className) {
+		if !strings.EqualFold(existP.Collection(), className) {
 			continue
 		}
 		if !ReindexPropsOverlap(existP.Properties, []string{propertyName}) {
@@ -344,9 +248,12 @@ func (ReindexDetector) CheckPropertyUpdate(className, propertyName string, exist
 				"schema mutations on this property are blocked until the "+
 				"reindex completes or is cancelled — %s",
 			task.ID, existP.MigrationType,
-			existP.Collection, propertyName, task.Status,
+			existP.Collection(), propertyName, task.Status,
 			MutationRemedy(task.Status, "wait for the task to reach a terminal state, or "+
 				"cancel it via the reindex REST API before retrying"))
+	}
+	if msg := ReindexPartialRunConflict(existingTasks, className, propertyName, nil, false); msg != "" {
+		return fmt.Errorf("%s", msg)
 	}
 	return nil
 }
@@ -373,23 +280,15 @@ func (ReindexDetector) CheckClassMutation(className string, existingTasks []*dis
 			continue
 		}
 
-		var existP ReindexTaskPayload
-		if err := json.Unmarshal(task.Payload, &existP); err != nil {
+		existP, ok := ReindexHeaderOf(task)
+		if !ok {
 			return fmt.Errorf(
 				"in-flight reindex task %q has an unparseable payload; "+
 					"cannot verify whether DeleteClass on %s would "+
-					"conflict: %w",
-				task.ID, className, err)
-		}
-		if existP.Collection == "" || existP.MigrationType == "" {
-			return fmt.Errorf(
-				"in-flight reindex task %q has empty Collection or "+
-					"MigrationType (payload may have been written by an "+
-					"older binary); cannot verify whether DeleteClass on "+
-					"%s would conflict",
+					"conflict",
 				task.ID, className)
 		}
-		if !strings.EqualFold(existP.Collection, className) {
+		if !strings.EqualFold(existP.Collection(), className) {
 			continue
 		}
 		return fmt.Errorf(
@@ -397,7 +296,7 @@ func (ReindexDetector) CheckClassMutation(className string, existingTasks []*dis
 				"deleting this class would destroy the migration's "+
 				"working state and produce a bucket↔schema inversion "+
 				"on every replica — %s",
-			task.ID, existP.MigrationType, existP.Collection, task.Status,
+			task.ID, existP.MigrationType, existP.Collection(), task.Status,
 			MutationRemedy(task.Status,
 				"cancel the reindex via the REST API before deleting the class"))
 	}
@@ -428,30 +327,22 @@ func (ReindexDetector) CheckTenantMutation(className string, tenants []string, e
 			continue
 		}
 
-		var existP ReindexTaskPayload
-		if err := json.Unmarshal(task.Payload, &existP); err != nil {
+		existP, ok := ReindexHeaderOf(task)
+		if !ok {
 			return fmt.Errorf(
 				"in-flight reindex task %q has an unparseable payload; "+
 					"cannot verify whether tenant mutation on %s/%v "+
-					"would conflict: %w",
-				task.ID, className, tenants, err)
-		}
-		if existP.Collection == "" || existP.MigrationType == "" {
-			return fmt.Errorf(
-				"in-flight reindex task %q has empty Collection or "+
-					"MigrationType (payload may have been written by an "+
-					"older binary); cannot verify whether tenant "+
-					"mutation on %s/%v would conflict",
+					"would conflict",
 				task.ID, className, tenants)
 		}
-		if !strings.EqualFold(existP.Collection, className) {
+		if !strings.EqualFold(existP.Collection(), className) {
 			continue
 		}
 		return fmt.Errorf(
 			"reindex task %q (%s) is in flight on %s (status=%s); "+
 				"mutating tenants %v would make their shards locally "+
 				"unavailable and produce a bucket↔schema inversion — %s",
-			task.ID, existP.MigrationType, existP.Collection,
+			task.ID, existP.MigrationType, existP.Collection(),
 			task.Status, tenants,
 			MutationRemedy(task.Status,
 				"cancel the reindex via the REST API before mutating these tenants"))

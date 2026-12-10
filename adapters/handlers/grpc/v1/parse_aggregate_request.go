@@ -260,7 +260,10 @@ func (p *AggregateParser) Aggregate(req *pb.AggregateRequest) (*aggregation.Para
 					return nil, fmt.Errorf("hybrid: only 1 vector supported, found %d vectors", len(hs.Vectors))
 				}
 			} else if len(hs.VectorBytes) > 0 {
-				vector = byteops.Fp32SliceFromBytes(hs.VectorBytes)
+				vector, err = byteops.Fp32SliceFromBytesChecked(hs.VectorBytes)
+				if err != nil {
+					return nil, fmt.Errorf("hybrid: vector_bytes: %w", err)
+				}
 			} else if len(hs.Vector) > 0 {
 				vector = hs.Vector
 			}
@@ -417,12 +420,11 @@ func parseAggregations(in *pb.AggregateRequest_Aggregation) []aggregation.Aggreg
 			aggregators = append(aggregators, aggregation.TypeAggregator)
 		}
 		if a.Text.TopOccurences {
+			var limit *int
 			if a.Text.TopOccurencesLimit != nil {
-				limit := int(*a.Text.TopOccurencesLimit)
-				aggregators = append(aggregators, aggregation.NewTopOccurrencesAggregator(&limit))
-			} else {
-				aggregators = append(aggregators, aggregation.TotalTrueAggregator)
+				limit = new(int(*a.Text.TopOccurencesLimit))
 			}
+			aggregators = append(aggregators, aggregation.NewTopOccurrencesAggregator(limit))
 		}
 		return aggregators
 	case *pb.AggregateRequest_Aggregation_Boolean_:

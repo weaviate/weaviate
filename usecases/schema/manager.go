@@ -59,8 +59,15 @@ type Manager struct {
 var _ local.SchemaReader = (*Manager)(nil)
 
 // UpdateClassInternal updates a class without an authorization check.
-func (m *Manager) UpdateClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin) error {
-	return UpdateClassInternal(&m.Handler, ctx, className, updated, origin)
+func (m *Manager) UpdateClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin,
+	field string, more ...string,
+) error {
+	return UpdateClassInternal(&m.Handler, ctx, className, updated, origin, field, more...)
+}
+
+// ReplaceClassInternal replaces a class without an authorization check.
+func (m *Manager) ReplaceClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin) error {
+	return ReplaceClassInternal(&m.Handler, ctx, className, updated, origin)
 }
 
 type VectorConfigParser func(in interface{}, vectorIndexType string, isMultiVector bool) (schemaConfig.VectorIndexConfig, error)
@@ -332,7 +339,8 @@ func (m *Manager) activateTenantIfInactive(ctx context.Context, class string,
 	status map[string]string,
 ) (map[string]string, uint64, error) {
 	req := &api.UpdateTenantsRequest{
-		Tenants:               make([]*api.Tenant, 0, len(status)),
+		Tenants: make([]*api.Tenant, 0, len(status)),
+		// TODO(v1.42): send nil for a namespaced class when Handler.tenantClusterNodes does.
 		ClusterNodes:          m.membership.StorageCandidates(),
 		ImplicitUpdateRequest: true,
 	}
@@ -400,7 +408,8 @@ func (m *Manager) changeTenantsActivityStatus(ctx context.Context, class string,
 	}
 
 	req := &api.UpdateTenantsRequest{
-		Tenants:               make([]*api.Tenant, len(tenants)),
+		Tenants: make([]*api.Tenant, len(tenants)),
+		// TODO(v1.42): send nil for a namespaced class when Handler.tenantClusterNodes does.
 		ClusterNodes:          m.membership.StorageCandidates(),
 		ImplicitUpdateRequest: true,
 	}

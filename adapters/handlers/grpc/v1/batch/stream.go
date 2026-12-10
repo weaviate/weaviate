@@ -174,6 +174,9 @@ func (h *StreamHandler) Handle(stream pb.Weaviate_BatchStreamServer) (retErr err
 
 	message, err := stream.Recv()
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil // Client closed the stream without sending any messages.
+		}
 		return fmt.Errorf("initial stream message receive: %w", err)
 	}
 
@@ -594,10 +597,15 @@ func (h *StreamHandler) enqueue(ctx context.Context, stream pb.Weaviate_BatchStr
 	// (uppercased, namespace-qualified, alias-resolved) so the vectorisation
 	// lookup hits for namespaced principals and alias callers. The result
 	// map stays keyed by the raw obj.Collection because the downstream
-	// worker keys objsByCollection by obj.Collection unchanged.
+	// worker keys idxsByCollection by obj.Collection unchanged.
 	resolvedNames := []string{}
 	resolvedByRaw := map[string]string{}
 	for _, obj := range objs {
+		// BatchObjectsFromProto fails an object with no class part on its own,
+		// where a Resolve error here would reject the whole message.
+		if namespacing.StripQualification(obj.Collection) == "" {
+			continue
+		}
 		if _, ok := resolvedByRaw[obj.Collection]; ok {
 			continue
 		}
@@ -696,7 +704,7 @@ func uuidsAndBeacons(objs []*pb.BatchObject, refs []*pb.BatchReference) (uuids, 
 		uuids = append(uuids, obj.GetUuid())
 	}
 	for _, ref := range refs {
-		beacons = append(beacons, toBeacon(ref))
+		beacons = append(beacons, ReferenceUUID(ref))
 	}
 	return uuids, beacons
 }

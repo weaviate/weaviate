@@ -32,9 +32,7 @@ import (
 // If there is any action that needs to be performed beside files/dirs being removed
 // from shard directory, it needs to be reflected as well in LazyLoadShard::drop()
 // method to keep drop behaviour consistent.
-// If keepFiles==true, all files on disk are kept, only in-memory structures are removed. This is used to allow backups
-// to complete before the files are deleted.
-func (s *Shard) drop(keepFiles bool) (err error) {
+func (s *Shard) drop() (err error) {
 	// The shard is out of the shard map before drop runs, so it stops being
 	// counted even when the teardown below fails partway. Claiming the count
 	// under shutdownLock keeps it outside performShutdown's gauge transition.
@@ -80,11 +78,6 @@ func (s *Shard) drop(keepFiles bool) (err error) {
 
 	// persistHashtree=false: shard is being destroyed.
 	s.mayStopAsyncReplication(false)
-
-	s.haltForTransferMux.Lock()
-	// also drops an already-fired monitor waiting on the mux, so it can't resume mid-teardown.
-	s.mayStopInactivityMonitoring()
-	s.haltForTransferMux.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.TODO(), 20*time.Second)
 	defer cancel()
@@ -132,34 +125,30 @@ func (s *Shard) drop(keepFiles bool) (err error) {
 	// queues need to be closed first to make sure they are not writing anymore
 	// to their associated vector index, as they might still be using the store
 	// and other resources we are about to drop.
-	err = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
-		if err = queue.Drop(ctx); err != nil {
-			return fmt.Errorf("close queue of vector %q at %s: %w", targetVector, s.path(), err)
+	var dropErrs []error
+	_ = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
+		if err := queue.Drop(ctx); err != nil {
+			dropErrs = append(dropErrs, fmt.Errorf("close queue of vector %q at %s: %w", targetVector, s.path(), err))
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	err = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
-		if err = queue.Drop(ctx); err != nil {
-			return fmt.Errorf("close geo queue of prop %q at %s: %w", propName, s.path(), err)
+	_ = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
+		if err := queue.Drop(ctx); err != nil {
+			dropErrs = append(dropErrs, fmt.Errorf("close geo queue of prop %q at %s: %w", propName, s.path(), err))
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-
-	err = s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
-		if err = index.Drop(ctx, keepFiles); err != nil {
-			return fmt.Errorf("remove vector index of vector %q at %s: %w", targetVector, s.path(), err)
+	_ = s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
+		if err := index.Drop(ctx); err != nil {
+			dropErrs = append(dropErrs, fmt.Errorf("remove vector index of vector %q at %s: %w", targetVector, s.path(), err))
 		}
 		return nil
 	})
-	if err != nil {
-		return err
+	// Every queue and index is dropped before a failure is returned. A queue left
+	// open stays registered on the scheduler, so a shard created again under
+	// this name could not register its own.
+	if len(dropErrs) > 0 {
+		return stderrors.Join(dropErrs...)
 	}
 
 	// unregister all callbacks at once, in parallel
@@ -180,46 +169,44 @@ func (s *Shard) drop(keepFiles bool) (err error) {
 		return errors.Wrap(err, "stop lsmkv store")
 	}
 
-	if _, err = os.Stat(s.pathLSM()); err == nil && !keepFiles {
+	if _, err = os.Stat(s.pathLSM()); err == nil {
 		err := os.RemoveAll(s.pathLSM())
 		if err != nil {
 			return errors.Wrapf(err, "remove lsm store at %s", s.pathLSM())
 		}
 	}
 	// delete indexcount
-	err = s.counter.Drop(keepFiles)
+	err = s.counter.Drop()
 	if err != nil {
 		return errors.Wrapf(err, "remove indexcount at %s", s.path())
 	}
 
 	// delete version
-	err = s.versioner.Drop(keepFiles)
+	err = s.versioner.Drop()
 	if err != nil {
 		return errors.Wrapf(err, "remove version at %s", s.path())
 	}
 
 	// delete property length tracker
-	err = s.GetPropertyLengthTracker().Drop(keepFiles)
+	err = s.GetPropertyLengthTracker().Drop()
 	if err != nil {
 		return errors.Wrapf(err, "remove prop length tracker at %s", s.path())
 	}
 
 	s.propertyIndicesLock.Lock()
-	err = s.propertyIndices.DropAll(ctx, keepFiles)
+	err = s.propertyIndices.DropAll(ctx)
 	s.propertyIndicesLock.Unlock()
 	if err != nil {
 		return errors.Wrapf(err, "remove property specific indices at %s", s.path())
 	}
 
 	// rename sync (must complete even if ctx is expired); RemoveAll async
-	if !keepFiles {
-		deleted, err := renameForAsyncDelete(s.path(), s.index.logger)
-		if err != nil {
-			return fmt.Errorf("rename shard for async delete: %w", err)
-		}
-		if deleted != "" {
-			spawnAsyncDelete(deleted, s.index.logger)
-		}
+	deleted, err := renameForAsyncDelete(s.path(), s.index.logger)
+	if err != nil {
+		return fmt.Errorf("rename shard for async delete: %w", err)
+	}
+	if deleted != "" {
+		spawnAsyncDelete(deleted, s.index.logger)
 	}
 
 	s.index.logger.WithFields(logrus.Fields{

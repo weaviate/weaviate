@@ -44,7 +44,7 @@ func TestClient(t *testing.T) {
 
 	t.Run("Verify error on invalid raft address", func(t *testing.T) {
 		addr := fmt.Sprintf("localhost:%v", 8013)
-		c := NewClient(fakes.NewFakeRPCAddressResolver(addr, ErrAny), 1024*1024*1024, false, logrus.StandardLogger())
+		c := NewClient(fakes.NewFakeRPCAddressResolver(addr, ErrAny), 1024*1024*1024, logrus.StandardLogger())
 		_, err := c.Join(ctx, addr, &cmd.JoinPeerRequest{Id: "Node1", Address: addr, Voter: false})
 		require.ErrorIs(t, err, ErrAny)
 		require.ErrorContains(t, err, "resolve")
@@ -69,7 +69,7 @@ func TestClient(t *testing.T) {
 	t.Run("Verify error on invalid address dial", func(t *testing.T) {
 		// invalid control character in URL
 		badAddr := string(byte(0))
-		c := NewClient(fakes.NewFakeRPCAddressResolver(badAddr, nil), 1024*1024*1024, false, logrus.StandardLogger())
+		c := NewClient(fakes.NewFakeRPCAddressResolver(badAddr, nil), 1024*1024*1024, logrus.StandardLogger())
 
 		_, err := c.Join(ctx, badAddr, &cmd.JoinPeerRequest{Id: "Node1", Address: "abc", Voter: false})
 		require.ErrorContains(t, err, "dial")
@@ -175,6 +175,18 @@ func TestFromRPCError_SentinelRoundTrip(t *testing.T) {
 		{name: "ErrUserIdentifierExists", send: apikey.ErrUserIdentifierExists},
 		{name: "ErrUserExists", send: apikey.ErrUserExists},
 		{name: "ErrUnknownCommand", send: types.ErrUnknownCommand},
+		// The tenants list hides these two from callers who cannot read the
+		// collection, and recognizes them only by these sentinels.
+		{
+			name: "QueryTenantsClassNotFound",
+			send: fmt.Errorf("could not get tenants: %w", schema.ErrClassNotFound),
+			want: schemaUC.ErrNotFound,
+		},
+		{
+			name: "QueryTenantsMTDisabled",
+			send: fmt.Errorf("could not get tenants: %w", fmt.Errorf("%w for class %q", schema.ErrMTDisabled, "Movies")),
+			want: schema.ErrMTDisabled,
+		},
 		// The leader wraps this error's text, so fromRPCError must find the sentinel inside it or the follower answers 500.
 		{
 			name: "ErrMovementBlockedByTask",

@@ -14,16 +14,48 @@ package distributedtask
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/models"
 )
+
+type testHeader string
+
+func (h testHeader) Collection() string                   { return string(h) }
+func (h testHeader) VisiblePayload([]byte) map[string]any { return nil }
+
+// decodeWith is a detector that only supplies headers, refusing nothing.
+type decodeWith func([]byte) (string, bool)
+
+func (d decodeWith) CheckConflict(TaskHeader, []byte, []*Task) error { return nil }
+
+func (d decodeWith) DecodeHeader(payload []byte) (TaskHeader, error) {
+	if collection, ok := d(payload); ok {
+		return testHeader(collection), nil
+	}
+	return nil, errors.New("unreadable payload")
+}
+
+func (d decodeWith) DecodeCollection(payload []byte) (string, error) {
+	header, err := d.DecodeHeader(payload)
+	if err != nil {
+		return "", err
+	}
+	return header.Collection(), nil
+}
 
 // fakeConflictDetector lets the manager-side conflict-hook test pin
 // every branch of [Manager.AddTask]'s ConflictDetector invocation
@@ -33,10 +65,14 @@ type fakeConflictDetector struct {
 	rejectWith error
 }
 
-func (f *fakeConflictDetector) CheckConflict(_ []byte, _ []*Task) error {
+func (f *fakeConflictDetector) CheckConflict(_ TaskHeader, _ []byte, _ []*Task) error {
 	f.called++
 	return f.rejectWith
 }
+
+func (f *fakeConflictDetector) DecodeHeader([]byte) (TaskHeader, error) { return testHeader(""), nil }
+
+func (f *fakeConflictDetector) DecodeCollection([]byte) (string, error) { return "", nil }
 
 // TestManager_AddTask_ConflictDetector pins the cluster-wide
 // conflict-rejection hook integrated into [Manager.AddTask]. Closes
@@ -247,43 +283,38 @@ func TestManager_CancelTask_Failures(t *testing.T) {
 	})
 }
 
-// TestManager_CancelTask_RejectsNonStartedActive pins that CancelTask aborts
-// only STARTED tasks: a task that reached PREPARING/SWAPPING is rejected with
-// ErrTaskNotRunning, which cancelReindexTask maps to 202 NO_OP, not 500.
-func TestManager_CancelTask_RejectsNonStartedActive(t *testing.T) {
-	const (
-		ns      = "test"
-		taskID  = "1"
-		version = uint64(10)
-	)
-	cancel := func(t *testing.T, h *testHarness) error {
-		return h.manager.CancelTask(toCmd(t, &cmd.CancelDistributedTaskRequest{
-			Namespace:             ns,
-			Id:                    taskID,
-			Version:               version,
-			CancelledAtUnixMillis: h.clock.Now().UnixMilli(),
-		}))
+// Pins that a cancel leaves decided groups decided and decides no further group.
+func TestManager_CancelTask_KeepsDecidedGroups(t *testing.T) {
+	h := newTestHarness(t).init(t)
+	const ns, id, version = "ns", "task1", uint64(10)
+	require.NoError(t, h.manager.AddTask(toCmd(t, &cmd.AddDistributedTaskRequest{
+		Namespace:               ns,
+		Id:                      id,
+		SubmittedAtUnixMillis:   h.clock.Now().UnixMilli(),
+		UnitSpecs:               []*cmd.UnitSpec{{Id: "a", GroupId: "tenant-a"}, {Id: "b", GroupId: "tenant-b"}},
+		NeedsPreparationBarrier: true,
+	}), version))
+	completeUnit(t, h, ns, id, version, "n1", "a")
+	completeUnit(t, h, ns, id, version, "n1", "b")
+	ack := func(group string) {
+		require.NoError(t, h.manager.RecordPreparationCompleteAck(toCmd(t, &cmd.RecordDistributedTaskPreparationCompleteAckRequest{
+			Namespace: ns, Id: id, Version: version, GroupId: &group, NodeId: "n1", Success: true,
+			AckedAtUnixMillis: h.clock.Now().UnixMilli(),
+		})))
 	}
+	ack("tenant-a")
+	require.Equal(t, TaskStatusPreparing, h.manager.tasks[ns][id].Status)
 
-	t.Run("SWAPPING task rejected with ErrTaskNotRunning", func(t *testing.T) {
-		h := newTestHarness(t).init(t)
-		addTaskWithUnits(t, h, ns, taskID, version, []string{"su-1"})
-		completeUnit(t, h, ns, taskID, version, "node-1", "su-1")
-		tasks, _ := h.manager.ListDistributedTasks(context.Background())
-		require.Equal(t, TaskStatusSwapping, tasks[ns][0].Status)
+	require.NoError(t, h.manager.CancelTask(toCmd(t, &cmd.CancelDistributedTaskRequest{
+		Namespace: ns, Id: id, Version: version, CancelledAtUnixMillis: h.clock.Now().UnixMilli(),
+	})))
+	ack("tenant-b")
 
-		require.ErrorIs(t, cancel(t, h), ErrTaskNotRunning)
-	})
-
-	t.Run("PREPARING task rejected with ErrTaskNotRunning", func(t *testing.T) {
-		h := newTestHarness(t).init(t)
-		addBarrierTaskWithUnits(t, h, ns, taskID, version, []string{"su-1"})
-		completeUnit(t, h, ns, taskID, version, "node-1", "su-1")
-		tasks, _ := h.manager.ListDistributedTasks(context.Background())
-		require.Equal(t, TaskStatusPreparing, tasks[ns][0].Status)
-
-		require.ErrorIs(t, cancel(t, h), ErrTaskNotRunning)
-	})
+	task := h.manager.tasks[ns][id]
+	require.Equal(t, TaskStatusCancelled, task.Status)
+	require.True(t, task.GroupSwapDecided("tenant-a"), "a decided group survives the cancel")
+	require.False(t, task.GroupSwapDecided("tenant-b"), "no group is decided after the cancel")
+	require.True(t, task.StatusEntryFor("tenant-a").GroupDecided, "the status entry reports the decision")
 }
 
 func TestManager_CleanUpTask_Failures(t *testing.T) {
@@ -358,86 +389,6 @@ func TestManager_CleanUpTask_Failures(t *testing.T) {
 		err = h.manager.CleanUpTask(cleanUpCmd)
 		require.ErrorContains(t, err, "still running")
 	})
-
-	t.Run("completed task TTL did not pass yet", func(t *testing.T) {
-		var (
-			h = newTestHarness(t).init(t)
-
-			namespace        = "test"
-			taskID           = "1"
-			version   uint64 = 10
-
-			addCmd = toCmd(t, &cmd.AddDistributedTaskRequest{
-				Namespace:             namespace,
-				Id:                    taskID,
-				SubmittedAtUnixMillis: h.clock.Now().Add(-3 * h.completedTaskTTL).UnixMilli(),
-				UnitIds:               []string{"su-1"},
-			})
-
-			cancelCmd = toCmd(t, &cmd.CancelDistributedTaskRequest{
-				Namespace:             namespace,
-				Id:                    taskID,
-				Version:               version,
-				CancelledAtUnixMillis: h.clock.Now().Add(-h.completedTaskTTL).Add(time.Minute).UnixMilli(),
-			})
-
-			cleanUpCmd = toCmd(t, &cmd.CleanUpDistributedTaskRequest{
-				Namespace: namespace,
-				Id:        taskID,
-				Version:   version,
-			})
-		)
-
-		err := h.manager.AddTask(addCmd, version)
-		require.NoError(t, err)
-
-		err = h.manager.CancelTask(cancelCmd)
-		require.NoError(t, err)
-
-		err = h.manager.CleanUpTask(cleanUpCmd)
-		require.ErrorContains(t, err, "too fresh")
-	})
-}
-
-// TestManager_CleanUpTask_TTLZeroBoundary pins the too-fresh boundary at
-// TTL=0: the manager rejects cleanup while Since<=TTL, so Since==0 is
-// rejected and only a later tick (Since>0) succeeds — the asymmetry with the
-// scheduler's TTL<=Since eligibility (already true at Since==0) ensures
-// cleanup never races a reader that just observed the FINISHED task.
-func TestManager_CleanUpTask_TTLZeroBoundary(t *testing.T) {
-	const (
-		ns  = "test"
-		id  = "1"
-		ver = uint64(10)
-	)
-	h := newTestHarness(t)
-	h.completedTaskTTL = 0
-	h.init(t)
-
-	// ms-align the fake clock so FinishedAt (ms precision) equals Now exactly,
-	// making Since==0 deterministic rather than a sub-ms remainder.
-	if rem := h.clock.Now().UnixNano() % int64(time.Millisecond); rem != 0 {
-		h.clock.Advance(time.Duration(int64(time.Millisecond) - rem))
-	}
-	finishedMs := h.clock.Now().UnixMilli()
-
-	addTaskWithUnits(t, h, ns, id, ver, []string{"su-1"})
-	require.NoError(t, h.manager.CancelTask(toCmd(t, &cmd.CancelDistributedTaskRequest{
-		Namespace: ns, Id: id, Version: ver, CancelledAtUnixMillis: finishedMs,
-	})))
-
-	cleanUp := func() error {
-		return h.manager.CleanUpTask(toCmd(t, &cmd.CleanUpDistributedTaskRequest{
-			Namespace: ns, Id: id, Version: ver,
-		}))
-	}
-
-	require.ErrorContains(t, cleanUp(), "too fresh",
-		"at Since==0 the manager rejects cleanup (Since <= TTL) even at TTL=0")
-
-	h.clock.Advance(time.Millisecond)
-	require.NoError(t, cleanUp(),
-		"once Since is strictly positive the TTL=0 task is cleanable")
 }
 
 func TestManager_ListDistributedTasksPayload(t *testing.T) {
@@ -451,10 +402,140 @@ func TestManager_ListDistributedTasksPayload(t *testing.T) {
 	payload, err := h.manager.ListDistributedTasksPayload(context.Background())
 	require.NoError(t, err)
 
-	var resp ListDistributedTasksResponse
-	require.NoError(t, json.Unmarshal(payload, &resp))
+	tasks, err := h.manager.DecodeTaskList(payload)
+	require.NoError(t, err)
 
-	assertTasks(t, expectedTasks, resp.Tasks)
+	assertTasks(t, expectedTasks, tasks)
+}
+
+// Readers filter received tasks by their header, so a received copy must carry one.
+// A receiver holding the same task reuses its header; any other decodes it with the lock free.
+func TestManager_DecodeTaskListDerivesTheHeader(t *testing.T) {
+	add := toCmd(t, &cmd.AddDistributedTaskRequest{Namespace: "ns", Id: "T", Payload: []byte("Foo"), UnitIds: []string{"u"}})
+	type codec struct {
+		encode func(*Manager) ([]byte, error)
+		decode func(*Manager, []byte) (map[string][]*Task, error)
+	}
+	list := codec{
+		encode: func(m *Manager) ([]byte, error) { return m.ListDistributedTasksPayload(context.Background()) },
+		decode: (*Manager).DecodeTaskList,
+	}
+	headers := codec{encode: (*Manager).ListTaskHeadersPayload, decode: (*Manager).DecodeTaskHeaders}
+	for _, tc := range []struct {
+		name        string
+		codec       codec
+		holdsTask   bool
+		wantDecodes int
+	}{
+		{name: "task list, receiver without the task decodes it", codec: list, wantDecodes: 1},
+		{name: "task list, receiver holding the task reuses its header", codec: list, holdsTask: true},
+		{name: "headers, receiver without the task decodes it", codec: headers, wantDecodes: 1},
+		{name: "headers, receiver holding the task reuses its header", codec: headers, holdsTask: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var receiver *Manager
+			decodes, lockedDecodes := 0, 0
+			newManager := func() *Manager {
+				return NewManager(ManagerParameters{ConflictDetectors: map[string]ConflictDetector{
+					"ns": decodeWith(func(p []byte) (string, bool) {
+						decodes++
+						if receiver != nil && !receiver.mu.TryLock() {
+							lockedDecodes++
+						} else if receiver != nil {
+							receiver.mu.Unlock()
+						}
+						return string(p), len(p) > 0
+					}),
+				}})
+			}
+			leader := newManager()
+			require.NoError(t, leader.AddTask(add, 1))
+			raw, err := tc.codec.encode(leader)
+			require.NoError(t, err)
+			receiver = newManager()
+			if tc.holdsTask {
+				require.NoError(t, receiver.AddTask(add, 1))
+			}
+
+			decodes, lockedDecodes = 0, 0
+			received, err := tc.codec.decode(receiver, raw)
+			require.NoError(t, err)
+			require.Equal(t, TaskHeader(testHeader("Foo")), received["ns"][0].Header())
+			require.Equal(t, tc.wantDecodes, decodes)
+			require.Zero(t, lockedDecodes)
+		})
+	}
+}
+
+// The header query reports totals from the running counts, so they must match a walk of the leader's units.
+func TestManager_TaskHeadersCarryUnitTotals(t *testing.T) {
+	h := newTestHarness(t).init(t)
+	addTaskWithUnits(t, h, "ns", "T", 1, []string{"su-1", "su-2", "su-3", "su-4", "su-5"})
+	updateProgress(t, h, "ns", "T", 1, "n1", "su-1", 0.5)
+	completeUnit(t, h, "ns", "T", 1, "n1", "su-2")
+	failUnit(t, h, "ns", "T", 1, "n2", "su-3", "boom")
+
+	want := UnitSummary{Groups: 1, Counts: map[UnitStatus]int{
+		UnitStatusPending: 0, UnitStatusInProgress: 0, UnitStatusCompleted: 0, UnitStatusFailed: 0,
+	}}
+	for _, u := range h.manager.tasks["ns"]["T"].Units {
+		want.Counts[u.Status]++
+	}
+	raw, err := h.manager.ListTaskHeadersPayload()
+	require.NoError(t, err)
+	headers, err := h.manager.DecodeTaskHeaders(raw)
+	require.NoError(t, err)
+	require.Equal(t, &want, headers["ns"][0].UnitSummary())
+	require.Equal(t, 2, want.Counts[UnitStatusPending])
+}
+
+// A writer must not wait while a decoder counts a received copy's units: only the lookup of the held copy runs under the lock.
+func TestManager_DecodeTaskListLetsWritersInDuringTheUnitWalk(t *testing.T) {
+	const units = 300_000
+	specs := make([]*cmd.UnitSpec, units)
+	for i := range specs {
+		specs[i] = &cmd.UnitSpec{Id: fmt.Sprintf("u%d", i), GroupId: fmt.Sprintf("g%d", i%1000), Node: "n1"}
+	}
+	add := toCmd(t, &cmd.AddDistributedTaskRequest{Namespace: "ns", Id: "T", UnitSpecs: specs})
+	receiver := NewManager(ManagerParameters{})
+	require.NoError(t, receiver.AddTask(add, 1))
+	raw, err := receiver.ListDistributedTasksPayload(context.Background())
+	require.NoError(t, err)
+
+	yardstick := receiver.tasks["ns"]["T"].Clone()
+	start := time.Now()
+	yardstick.countUnits()
+	walk := time.Since(start)
+
+	logger, _ := logrustest.NewNullLogger()
+	longestWait := func() time.Duration {
+		var longest time.Duration
+		stop, done := make(chan struct{}), make(chan struct{})
+		enterrors.GoWrapper(func() {
+			defer close(done)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				began := time.Now()
+				receiver.mu.Lock()
+				longest = max(longest, time.Since(began))
+				receiver.mu.Unlock()
+			}
+		}, logger)
+		_, err := receiver.DecodeTaskList(raw)
+		close(stop)
+		<-done
+		require.NoError(t, err)
+		return longest
+	}
+	shortest := longestWait()
+	for range 4 {
+		shortest = min(shortest, longestWait())
+	}
+	require.Less(t, shortest, walk/4, "a writer waited %s; one unit walk takes %s", shortest, walk)
 }
 
 func TestManager_SnapshotRestore(t *testing.T) {
@@ -520,7 +601,7 @@ func ingestSampleTasks(t *testing.T, m *Manager, now time.Time) map[string][]*Ta
 
 	return map[string][]*Task{
 		"ns1": {
-			{
+			withUnits(&Task{
 				Namespace: "ns1",
 				TaskDescriptor: TaskDescriptor{
 					ID:      "task1",
@@ -530,11 +611,10 @@ func ingestSampleTasks(t *testing.T, m *Manager, now time.Time) map[string][]*Ta
 				Status:     TaskStatusCancelled,
 				StartedAt:  now,
 				FinishedAt: now.Add(time.Minute),
-				Units: map[string]*Unit{
-					"su-1": {ID: "su-1", Status: UnitStatusPending},
-				},
-			},
-			{
+			}, map[string]*Unit{
+				"su-1": {ID: "su-1", Status: UnitStatusPending},
+			}),
+			withUnits(&Task{
 				Namespace: "ns1",
 				TaskDescriptor: TaskDescriptor{
 					ID:      "task2",
@@ -545,13 +625,12 @@ func ingestSampleTasks(t *testing.T, m *Manager, now time.Time) map[string][]*Ta
 				// SWAPPING, not FINISHED, so this fixture carries no FinishedAt.
 				Status:    TaskStatusSwapping,
 				StartedAt: now,
-				Units: map[string]*Unit{
-					"su-1": {ID: "su-1", Status: UnitStatusCompleted, Progress: 1.0},
-				},
-			},
+			}, map[string]*Unit{
+				"su-1": {ID: "su-1", Status: UnitStatusCompleted, Progress: 1.0},
+			}),
 		},
 		"ns2": {
-			{
+			withUnits(&Task{
 				Namespace: "ns2",
 				TaskDescriptor: TaskDescriptor{
 					ID:      "task3",
@@ -560,10 +639,9 @@ func ingestSampleTasks(t *testing.T, m *Manager, now time.Time) map[string][]*Ta
 				Payload:   []byte("test3"),
 				Status:    TaskStatusStarted,
 				StartedAt: now,
-				Units: map[string]*Unit{
-					"su-1": {ID: "su-1", Status: UnitStatusPending},
-				},
-			},
+			}, map[string]*Unit{
+				"su-1": {ID: "su-1", Status: UnitStatusPending},
+			}),
 		},
 	}
 }
@@ -610,6 +688,19 @@ func assertTask(t *testing.T, expected, actual *Task) {
 			assert.Equal(t, expectedSU.Error, actualSU.Error)
 		}
 	}
+}
+
+// addWithoutHeader inserts a task whose payload has no header, which AddTask refuses and only a snapshot still holds.
+func addWithoutHeader(t *testing.T, m *Manager, task *Task) {
+	t.Helper()
+	raw, err := m.Snapshot()
+	require.NoError(t, err)
+	s := snapshot{Tasks: map[string][]*Task{}}
+	require.NoError(t, json.Unmarshal(raw, &s))
+	s.Tasks[task.Namespace] = append(s.Tasks[task.Namespace], task)
+	raw, err = json.Marshal(&s)
+	require.NoError(t, err)
+	require.NoError(t, m.Restore(raw))
 }
 
 // addTaskWithUnits is a test helper that creates a task with the given units.
@@ -851,19 +942,34 @@ func TestManager_UpdateUnitProgress_Failures(t *testing.T) {
 		require.ErrorContains(t, err, "does not exist")
 	})
 
-	t.Run("terminal unit ignored", func(t *testing.T) {
-		h := newTestHarness(t).init(t)
-		var version uint64 = 10
-		addTaskWithUnits(t, h, "ns", "task1", version, []string{"su-1", "su-2"})
-		completeUnit(t, h, "ns", "task1", version, "node-1", "su-1")
+	for _, tc := range []struct {
+		name     string
+		progress float32
+		refused  bool
+	}{
+		{name: "terminal unit refuses a new claim", progress: 0, refused: true},
+		{name: "terminal unit ignores later progress", progress: 0.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHarness(t).init(t)
+			var version uint64 = 10
+			addTaskWithUnits(t, h, "ns", "task1", version, []string{"su-1", "su-2"})
+			completeUnit(t, h, "ns", "task1", version, "node-1", "su-1")
 
-		// Progress update should be silently ignored
-		err := h.manager.UpdateUnitProgress(toCmd(t, &cmd.UpdateDistributedTaskUnitProgressRequest{
-			Namespace: "ns", Id: "task1", Version: version,
-			NodeId: "node-1", UnitId: "su-1", Progress: 0.5, UpdatedAtUnixMillis: h.clock.Now().UnixMilli(),
-		}))
-		require.NoError(t, err)
-	})
+			err := h.manager.UpdateUnitProgress(toCmd(t, &cmd.UpdateDistributedTaskUnitProgressRequest{
+				Namespace: "ns", Id: "task1", Version: version,
+				NodeId: "node-1", UnitId: "su-1", Progress: tc.progress, UpdatedAtUnixMillis: h.clock.Now().UnixMilli(),
+			}))
+			if !tc.refused {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrUnitAlreadyTerminal)
+			require.ErrorIs(t, err, ErrPermanentRejection)
+			tasks, _ := h.manager.ListDistributedTasks(context.Background())
+			require.Equal(t, UnitStatusCompleted, tasks["ns"][0].Units["su-1"].Status)
+		})
+	}
 }
 
 func TestManager_UpdateUnitProgress_InvalidValues(t *testing.T) {
@@ -1143,7 +1249,7 @@ func TestManager_SnapshotRestore_WithGroups(t *testing.T) {
 		Id:                    "task1",
 		SubmittedAtUnixMillis: h.clock.Now().UnixMilli(),
 		UnitSpecs: []*cmd.UnitSpec{
-			{Id: "su-1", GroupId: "g1"},
+			{Id: "su-1", GroupId: "g1", Shard: "shard-1", Node: "node-1"},
 			{Id: "su-2", GroupId: "g2"},
 		},
 	}), version))
@@ -1154,13 +1260,11 @@ func TestManager_SnapshotRestore_WithGroups(t *testing.T) {
 	h2 := newTestHarness(t).init(t)
 	require.NoError(t, h2.manager.Restore(snap))
 
-	tasks, err := h2.manager.ListDistributedTasks(context.Background())
-	require.NoError(t, err)
-
-	task := tasks["ns"][0]
-	require.NotNil(t, task.Units)
-	assert.Equal(t, "g1", task.Units["su-1"].GroupID)
-	assert.Equal(t, "g2", task.Units["su-2"].GroupID)
+	for _, m := range []*Manager{h.manager, h2.manager} {
+		task := m.LocalDistributedTasks()["ns"][0]
+		assert.Equal(t, Unit{ID: "su-1", GroupID: "g1", Shard: "shard-1", NodeID: "node-1", Status: UnitStatusPending}, *task.Units["su-1"])
+		assert.Equal(t, Unit{ID: "su-2", GroupID: "g2", Status: UnitStatusPending}, *task.Units["su-2"])
+	}
 }
 
 // TestManager_RecordPostCompletionAck_Success pins the happy path of
@@ -1409,7 +1513,29 @@ func TestManager_MarkTaskFailed(t *testing.T) {
 		tasks, _ := h.manager.ListDistributedTasks(context.Background())
 		require.Equal(t, TaskStatusFinished, tasks["ns"][0].Status)
 	})
+
+	t.Run("finishes a run whose cutover landed", func(t *testing.T) {
+		for _, tc := range []struct {
+			landed bool
+			want   TaskStatus
+		}{{true, TaskStatusFinished}, {false, TaskStatusFailed}} {
+			h := newTestHarness(t).init(t)
+			h.manager.schemaMutationDetectors = map[string]SchemaMutationDetector{"ns": &landedDetector{landed: tc.landed}}
+			addTaskWithUnits(t, h, "ns", "task1", 10, []string{"u"})
+			completeUnit(t, h, "ns", "task1", 10, "node-1", "u")
+			require.NoError(t, markFailed(t, h, "ns", "task1", 10, "no leader"))
+			require.Equal(t, tc.want, h.manager.tasks["ns"]["task1"].Status, "landed=%v", tc.landed)
+		}
+	})
 }
+
+type landedDetector struct {
+	fakeSchemaMutationDetector
+	landed bool
+}
+
+func (d *landedDetector) CutoverLanded(*Task, func(string) *models.Class) bool     { return d.landed }
+func (d *landedDetector) CheckMigrationPropertyUpdate(string, string, *Task) error { return nil }
 
 // TestManager_SnapshotRestore_WithPostCompletionAcks pins the
 // crash-safety property the https://github.com/weaviate/0-weaviate-issues/issues/214 Gap A fix relies on:
@@ -1451,16 +1577,11 @@ func TestManager_SnapshotRestore_WithPostCompletionAcks(t *testing.T) {
 		"post-restore the missing-acks predicate must keep gating MarkTaskFinalized")
 }
 
-// fakeSchemaMutationDetector lets the manager-side CheckPropertyUpdate
-// dispatch test pin every branch with a scripted verdict. Records
-// arguments so we can assert the dispatch contract
-// (only the matching-namespace detector consulted, full FSM task list
-// passed in, etc.).
 type fakeSchemaMutationDetector struct {
 	called        int
 	lastClassName string
 	lastPropName  string
-	lastTaskCount int
+	lastTasks     []*Task
 	rejectWith    error
 }
 
@@ -1468,30 +1589,24 @@ func (f *fakeSchemaMutationDetector) CheckPropertyUpdate(className, propertyName
 	f.called++
 	f.lastClassName = className
 	f.lastPropName = propertyName
-	f.lastTaskCount = len(existingTasks)
+	f.lastTasks = existingTasks
 	return f.rejectWith
 }
 
 func (f *fakeSchemaMutationDetector) CheckClassMutation(className string, existingTasks []*Task) error {
 	f.called++
 	f.lastClassName = className
-	f.lastTaskCount = len(existingTasks)
+	f.lastTasks = existingTasks
 	return f.rejectWith
 }
 
 func (f *fakeSchemaMutationDetector) CheckTenantMutation(className string, tenants []string, existingTasks []*Task) error {
 	f.called++
 	f.lastClassName = className
-	f.lastTaskCount = len(existingTasks)
+	f.lastTasks = existingTasks
 	return f.rejectWith
 }
 
-// TestManager_CheckPropertyUpdate_DispatchToDetectors pins the cross-
-// FSM dispatch: the schema FSM's UpdateProperty apply consults this
-// method, which fans out to every registered
-// [SchemaMutationDetector] with the current FSM-stored task list for
-// each detector's namespace.
-//
 // Motivating bug: https://github.com/weaviate/0-weaviate-issues/issues/218. Symmetric to the existing
 // TestManager_AddTask_ConflictDetector pattern.
 func TestManager_CheckPropertyUpdate_DispatchToDetectors(t *testing.T) {
@@ -1530,28 +1645,6 @@ func TestManager_CheckPropertyUpdate_DispatchToDetectors(t *testing.T) {
 		require.Contains(t, err.Error(), "simulated conflict")
 	})
 
-	t.Run("detector receives full namespace-scoped task list at apply time", func(t *testing.T) {
-		h := newTestHarness(t)
-		detector := &fakeSchemaMutationDetector{rejectWith: nil}
-		h.schemaMutationDetectors = map[string]SchemaMutationDetector{
-			"test": detector,
-		}
-		h.init(t)
-
-		// Seed a task into the manager.
-		c := toCmd(t, &cmd.AddDistributedTaskRequest{
-			Namespace:             "test",
-			Id:                    "T1",
-			SubmittedAtUnixMillis: time.Now().UnixMilli(),
-			UnitIds:               []string{"su-1"},
-		})
-		require.NoError(t, h.manager.AddTask(c, 100))
-
-		require.NoError(t, h.manager.CheckPropertyUpdate("C", "name"))
-		require.Equal(t, 1, detector.lastTaskCount,
-			"detector MUST be passed the FSM-stored task list at apply time")
-	})
-
 	t.Run("nil detector entry → skipped gracefully", func(t *testing.T) {
 		h := newTestHarness(t)
 		h.schemaMutationDetectors = map[string]SchemaMutationDetector{
@@ -1562,10 +1655,6 @@ func TestManager_CheckPropertyUpdate_DispatchToDetectors(t *testing.T) {
 	})
 }
 
-// TestManager_CheckClassMutation_DispatchToDetectors pins the dispatch
-// for the class-wide guard. Symmetric to the CheckPropertyUpdate
-// dispatch suite — same nil-safety, same propagate-rejection,
-// same full-task-list semantics.
 func TestManager_CheckClassMutation_DispatchToDetectors(t *testing.T) {
 	t.Run("no detectors registered → nil", func(t *testing.T) {
 		h := newTestHarness(t).init(t)
@@ -1599,6 +1688,54 @@ func TestManager_CheckClassMutation_DispatchToDetectors(t *testing.T) {
 	})
 }
 
+func TestManager_SchemaMutationChecks_SkipOtherCollections(t *testing.T) {
+	idOf := map[string]string{"Foo": "same", "Bar": "other", "": "unknown"}
+	checks := map[string]func(m *Manager, d *fakeRemovalGate) error{
+		"property": func(m *Manager, _ *fakeRemovalGate) error { return m.CheckPropertyUpdate("foo", "name") },
+		"class":    func(m *Manager, _ *fakeRemovalGate) error { return m.CheckClassMutation("foo") },
+		"tenant":   func(m *Manager, _ *fakeRemovalGate) error { return m.CheckTenantMutation("foo", []string{"t1"}) },
+		"vector config removal": func(m *Manager, _ *fakeRemovalGate) error {
+			return m.CheckVectorConfigRemoval("foo", []string{"v"}, nil)
+		},
+		"target vector purge": func(m *Manager, d *fakeRemovalGate) error {
+			m.RegisterTargetVectorExtractor("reindex", func(p []byte) (string, []string, bool) {
+				d.lastTasks = append(d.lastTasks, m.tasks["reindex"][idOf[string(p)]])
+				return "", nil, false
+			})
+			_, err := m.PurgeTasksForCollectionTargetVectors("foo", []string{"v"})
+			return err
+		},
+	}
+	for name, check := range checks {
+		t.Run(name, func(t *testing.T) {
+			h := newTestHarness(t)
+			detector := &fakeRemovalGate{fakeSchemaMutationDetector: &fakeSchemaMutationDetector{}}
+			h.schemaMutationDetectors = map[string]SchemaMutationDetector{"reindex": detector}
+			h.conflictDetectors = map[string]ConflictDetector{"reindex": decodeWith(func(p []byte) (string, bool) { return string(p), len(p) > 0 })}
+			h.init(t)
+			for collection, id := range idOf {
+				if collection == "" {
+					addWithoutHeader(t, h.manager, &Task{
+						Namespace: "reindex", TaskDescriptor: TaskDescriptor{ID: id, Version: 100}, Payload: []byte{},
+						Status: TaskStatusStarted, Units: map[string]*Unit{"u": {ID: "u", Status: UnitStatusPending}},
+					})
+					continue
+				}
+				require.NoError(t, h.manager.AddTask(toCmd(t, &cmd.AddDistributedTaskRequest{
+					Namespace: "reindex", Id: id, Payload: []byte(collection), UnitIds: []string{"u"},
+				}), 100))
+			}
+
+			require.NoError(t, check(h.manager, detector))
+			var ids []string
+			for _, task := range detector.lastTasks {
+				ids = append(ids, task.ID)
+			}
+			require.ElementsMatch(t, []string{"same", "unknown"}, ids, "only the task on Foo and the one with no known collection")
+		})
+	}
+}
+
 // fakeRemovalGate is a SchemaMutationDetector that also implements
 // VectorConfigRemovalGate, so CheckVectorConfigRemoval can type-assert it out of
 // the shared detector registry.
@@ -1607,8 +1744,9 @@ type fakeRemovalGate struct {
 	gateCalled    int
 	lastRemoved   []string
 	lastShards    []string
-	lastTaskCount int
 	gateReject    error
+	proposeCalled int
+	proposeReject error
 }
 
 func (f *fakeRemovalGate) CheckVectorConfigRemoval(className string, removed, shards []string, existing []*Task) error {
@@ -1616,8 +1754,64 @@ func (f *fakeRemovalGate) CheckVectorConfigRemoval(className string, removed, sh
 	f.lastClassName = className
 	f.lastRemoved = removed
 	f.lastShards = shards
-	f.lastTaskCount = len(existing)
+	f.lastTasks = existing
 	return f.gateReject
+}
+
+func (f *fakeRemovalGate) CheckVectorConfigRemovalAtPropose(className string, removed, shards []string, existing []*Task) error {
+	f.proposeCalled++
+	f.lastRemoved = removed
+	f.lastShards = shards
+	f.lastTasks = existing
+	return f.proposeReject
+}
+
+// TestManager_CheckVectorConfigRemovalAtPropose_DispatchToGates pins that the
+// propose-time check reaches only the propose gate, with the namespace's tasks.
+func TestManager_CheckVectorConfigRemovalAtPropose_DispatchToGates(t *testing.T) {
+	tests := []struct {
+		name       string
+		removed    []string
+		reject     error
+		wantCalled int
+	}{
+		{name: "gate allows", removed: []string{"v1"}, wantCalled: 1},
+		{name: "gate refuses", removed: []string{"v1"}, reject: fmt.Errorf("not drained"), wantCalled: 1},
+		{name: "empty removal list", reject: fmt.Errorf("should not be reached")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newTestHarness(t)
+			gate := &fakeRemovalGate{
+				fakeSchemaMutationDetector: &fakeSchemaMutationDetector{},
+				gateReject:                 fmt.Errorf("the apply-time gate must not be asked"),
+				proposeReject:              tt.reject,
+			}
+			h.schemaMutationDetectors = map[string]SchemaMutationDetector{
+				"drop-vector-index": gate,
+				// Does not implement the propose gate and must be skipped.
+				"reindex": &fakeSchemaMutationDetector{rejectWith: fmt.Errorf("should not be reached")},
+			}
+			h.init(t)
+			require.NoError(t, h.manager.AddTask(toCmd(t, &cmd.AddDistributedTaskRequest{
+				Namespace: "drop-vector-index", Id: "T1",
+				SubmittedAtUnixMillis: time.Now().UnixMilli(), UnitIds: []string{"su-1"},
+			}), 100))
+
+			err := h.manager.CheckVectorConfigRemovalAtPropose("C", tt.removed, []string{"s1"})
+			if tt.reject != nil && tt.wantCalled > 0 {
+				require.ErrorIs(t, err, tt.reject)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.wantCalled, gate.proposeCalled)
+			require.Zero(t, gate.gateCalled)
+			if tt.wantCalled > 0 {
+				require.Equal(t, []string{"s1"}, gate.lastShards)
+				require.Len(t, gate.lastTasks, 1)
+			}
+		})
+	}
 }
 
 // TestManager_CheckVectorConfigRemoval_DispatchToGates pins the dispatch:
@@ -1655,7 +1849,7 @@ func TestManager_CheckVectorConfigRemoval_DispatchToGates(t *testing.T) {
 		require.Equal(t, 1, gate.gateCalled)
 		require.Equal(t, []string{"v1"}, gate.lastRemoved)
 		require.Equal(t, []string{"s1"}, gate.lastShards, "gate must receive the shard set")
-		require.Equal(t, 1, gate.lastTaskCount, "gate must receive the FSM-stored task list")
+		require.Len(t, gate.lastTasks, 1, "gate must receive the FSM-stored task list")
 	})
 
 	t.Run("gate returns error → CheckVectorConfigRemoval propagates", func(t *testing.T) {
@@ -1797,10 +1991,11 @@ func TestManager_PurgeTasksForCollectionTargets(t *testing.T) {
 // (purge, enqueuer, conflict guard) — a byte-exact cascade would leak a
 // case-twin record past DELETE_CLASS.
 func TestManager_DeleteTasksForCollection_CaseInsensitive(t *testing.T) {
-	h := newTestHarness(t).init(t)
-	h.manager.RegisterCollectionExtractor("ns", func(payload []byte) (string, bool) {
+	h := newTestHarness(t)
+	h.conflictDetectors = map[string]ConflictDetector{"ns": decodeWith(func(payload []byte) (string, bool) {
 		return string(payload), true
-	})
+	})}
+	h.init(t)
 	require.NoError(t, h.manager.AddTask(toCmd(t, &cmd.AddDistributedTaskRequest{
 		Namespace:             "ns",
 		Id:                    "twin",
@@ -1841,8 +2036,13 @@ func TestManager_DeleteTasksForCollection(t *testing.T) {
 	}
 
 	t.Run("removes only tasks whose payload matches the collection", func(t *testing.T) {
-		h := newTestHarness(t).init(t)
-		h.manager.RegisterCollectionExtractor("scoped", collectionExtractor)
+		h := newTestHarness(t)
+		decodes := 0
+		h.conflictDetectors = map[string]ConflictDetector{"scoped": decodeWith(func(payload []byte) (string, bool) {
+			decodes++
+			return collectionExtractor(payload)
+		})}
+		h.init(t)
 
 		mkTask := func(id string, payload any) {
 			t.Helper()
@@ -1859,9 +2059,14 @@ func TestManager_DeleteTasksForCollection(t *testing.T) {
 		mkTask("foo-1", map[string]string{"collection": "Foo"})
 		mkTask("foo-2", map[string]string{"collection": "Foo"})
 		mkTask("bar-1", map[string]string{"collection": "Bar"})
-		mkTask("nope", "opaque-string")
+		addWithoutHeader(t, h.manager, &Task{
+			Namespace: "scoped", TaskDescriptor: TaskDescriptor{ID: "nope", Version: 1}, Payload: []byte(`"opaque-string"`),
+			Status: TaskStatusStarted, Units: map[string]*Unit{"u-nope": {ID: "u-nope", Status: UnitStatusPending}},
+		})
 
+		decodes = 0
 		removed := h.manager.DeleteTasksForCollection("Foo")
+		require.Zero(t, decodes, "a class delete must not decode payloads")
 		require.Len(t, removed, 2, "should remove both Foo tasks")
 
 		removedIDs := []string{removed[0].ID, removed[1].ID}
@@ -1895,12 +2100,12 @@ func TestManager_DeleteTasksForCollection(t *testing.T) {
 	})
 
 	t.Run("empty collection name is a no-op (refuses to nuke everything)", func(t *testing.T) {
-		h := newTestHarness(t).init(t)
-		// Guard against a sloppy extractor emitting ("", true) accidentally
-		// matching every task on DeleteTasksForCollection("").
-		h.manager.RegisterCollectionExtractor("scoped", func([]byte) (string, bool) {
+		h := newTestHarness(t)
+		// A decoder that reads "" must not make DeleteTasksForCollection("") match every task.
+		h.conflictDetectors = map[string]ConflictDetector{"scoped": decodeWith(func([]byte) (string, bool) {
 			return "", true
-		})
+		})}
+		h.init(t)
 
 		addRawTask(t, h, "scoped", "still-here", []byte("anything"), "u-1")
 
@@ -1910,35 +2115,6 @@ func TestManager_DeleteTasksForCollection(t *testing.T) {
 		all, err := h.manager.ListDistributedTasks(context.Background())
 		require.NoError(t, err)
 		assert.Len(t, all["scoped"], 1, "task must still exist after empty-name query")
-	})
-
-	t.Run("RegisterCollectionExtractor is idempotent (last write wins)", func(t *testing.T) {
-		h := newTestHarness(t).init(t)
-		h.manager.RegisterCollectionExtractor("scoped", func([]byte) (string, bool) { return "Foo", true })
-		h.manager.RegisterCollectionExtractor("scoped", func([]byte) (string, bool) { return "", false })
-
-		addRawTask(t, h, "scoped", "task", []byte("payload"), "u-1")
-
-		removed := h.manager.DeleteTasksForCollection("Foo")
-		assert.Empty(t, removed, "second extractor takes effect; task must NOT be removed")
-	})
-
-	t.Run("RegisterCollectionExtractor rejects nil extractor and empty namespace", func(t *testing.T) {
-		// Without these guards, DeleteTasksForCollection would either panic
-		// on the nil function pointer or shadow legitimate "" tasks.
-		h := newTestHarness(t).init(t)
-
-		h.manager.RegisterCollectionExtractor("scoped", nil)
-		addRawTask(t, h, "scoped", "task", []byte("anything"), "u-1")
-		require.NotPanics(t, func() {
-			removed := h.manager.DeleteTasksForCollection("Foo")
-			assert.Empty(t, removed, "nil extractor must not match anything")
-		})
-
-		h.manager.RegisterCollectionExtractor("", func([]byte) (string, bool) { return "Foo", true })
-		addRawTask(t, h, "", "task-in-empty-ns", []byte("anything"), "u-2")
-		removed := h.manager.DeleteTasksForCollection("Foo")
-		assert.Empty(t, removed, "empty-namespace registration must be ignored")
 	})
 }
 
@@ -1966,13 +2142,19 @@ func TestManager_HasActiveTaskForCollection(t *testing.T) {
 		{"a running task restored from a snapshot", "Movies", true, TaskStatusStarted, "", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newTestHarness(t).init(t)
+			h := newTestHarness(t)
 			extracts := 0
-			for _, ns := range []string{"ns", "ns2"} {
-				h.manager.RegisterCollectionExtractor(ns,
-					func([]byte) (string, bool) { extracts++; return tc.extracted, tc.extractOK })
+			decode := decodeWith(func([]byte) (string, bool) { extracts++; return tc.extracted, tc.extractOK })
+			h.conflictDetectors = map[string]ConflictDetector{"ns": decode, "ns2": decode}
+			h.init(t)
+			if tc.extractOK {
+				fixtureInStatus(t, h, tc.status)
+			} else {
+				addWithoutHeader(t, h.manager, &Task{
+					Namespace: "ns", TaskDescriptor: TaskDescriptor{ID: "task1", Version: 10}, Payload: []byte(`{}`),
+					Status: tc.status, Units: map[string]*Unit{"u-n1": {ID: "u-n1", Status: UnitStatusPending}},
+				})
 			}
-			fixtureInStatus(t, h, tc.status)
 			tasks := 1
 			if tc.runningInNS != "" {
 				addTaskWithUnits(t, h, tc.runningInNS, "task2", 11, []string{"u-n2"})
@@ -1998,7 +2180,7 @@ func TestManager_HasActiveTaskForCollection(t *testing.T) {
 // addBarrierTaskWithUnits is the barrier-mode counterpart to
 // addTaskWithUnits — same shape, but the task opts into the PrepComplete
 // barrier so AllUnitsTerminal routes STARTED → PREPARING (instead of
-// straight to SWAPPING) and PreparationCompletionAcks become the gate on the
+// straight to SWAPPING) and the group's swap decision gates the
 // PREPARING → SWAPPING transition.
 func addBarrierTaskWithUnits(t *testing.T, h *testHarness, ns, id string, version uint64, units []string) {
 	t.Helper()
@@ -2044,6 +2226,7 @@ func ackPrep(t *testing.T, h *testHarness, ns, id string, version uint64, node s
 		Namespace:         ns,
 		Id:                id,
 		Version:           version,
+		GroupId:           new(""),
 		NodeId:            node,
 		Success:           success,
 		Error:             errIfFailed(success),
@@ -2087,27 +2270,52 @@ func TestManager_RecordPreparationCompleteAck_Success(t *testing.T) {
 	// First two acks: task must stay PREPARING — the barrier hasn't
 	// lifted yet (load-bearing property; the third node must NOT see
 	// SWAPPING and prematurely fire its OnSwapRequested).
+	// Each listed copy is encoded, as the list query does, while later acks land.
+	var listed []*Task
+	stop := make(chan struct{})
+	var encoders sync.WaitGroup
 	for _, n := range nodes[:2] {
 		ackPrep(t, h, "ns", "task1", version, n, true)
 		tasks, _ := h.manager.ListDistributedTasks(context.Background())
 		require.Equal(t, TaskStatusPreparing, tasks["ns"][0].Status,
 			"PREPARING → SWAPPING must NOT fire until EVERY expected node has acked")
+		listed = append(listed, tasks["ns"][0])
+		encoding := make(chan struct{})
+		encoders.Add(1)
+		go func(task *Task) {
+			defer encoders.Done()
+			for first := true; ; first = false {
+				_, err := json.Marshal(task)
+				assert.NoError(t, err)
+				if first {
+					close(encoding)
+				}
+				select {
+				case <-stop:
+					return
+				default:
+				}
+			}
+		}(tasks["ns"][0])
+		<-encoding
 	}
 
 	// Third ack lifts the barrier.
 	ackPrep(t, h, "ns", "task1", version, "node-3", true)
+	close(stop)
+	encoders.Wait()
+	for i, task := range listed {
+		require.Len(t, task.PreparedGroups[""], i+1, "a listed copy must not see later acks")
+	}
 
 	tasks, _ := h.manager.ListDistributedTasks(context.Background())
 	task := tasks["ns"][0]
 	require.Equal(t, TaskStatusSwapping, task.Status,
 		"PREPARING → SWAPPING fires the moment the last expected ack lands")
-	require.Len(t, task.PreparationCompletionAcks, 3)
-	for _, n := range nodes {
-		ack, ok := task.PreparationCompletionAcks[n]
-		require.True(t, ok, "PrepAck for %s must be recorded", n)
-		require.True(t, ack.Success)
-		require.False(t, ack.AckedAt.IsZero(), "AckedAt must be set on apply")
-	}
+	require.True(t, task.GroupSwapDecided(""), "the last ack decides the group's swap")
+	require.Equal(t, h.clock.Now().UnixMilli(), task.SwapDecidedGroups[""].UnixMilli(),
+		"the decision is stamped with the deciding ack's time")
+	require.Empty(t, task.PreparedGroups, "a decided group's acks are dropped")
 }
 
 // TestManager_RecordPreparationCompleteAck_FailureTransitionsToFailed pins
@@ -2161,7 +2369,7 @@ func TestManager_RecordPreparationCompleteAck_Idempotent(t *testing.T) {
 	// First ack: success → barrier lifts (single-node).
 	ackPrep(t, h, "ns", "task1", version, "node-1", true)
 	tasks, _ := h.manager.ListDistributedTasks(context.Background())
-	require.True(t, tasks["ns"][0].PreparationCompletionAcks["node-1"].Success)
+	require.True(t, tasks["ns"][0].GroupSwapDecided(""))
 	require.Equal(t, TaskStatusSwapping, tasks["ns"][0].Status)
 
 	// Duplicate ack with Success=false: must be silently dropped.
@@ -2169,8 +2377,8 @@ func TestManager_RecordPreparationCompleteAck_Idempotent(t *testing.T) {
 	// recorded ack AND flip SWAPPING → FAILED, both of which are wrong.
 	ackPrep(t, h, "ns", "task1", version, "node-1", false)
 	tasks, _ = h.manager.ListDistributedTasks(context.Background())
-	require.True(t, tasks["ns"][0].PreparationCompletionAcks["node-1"].Success,
-		"duplicate ack must not flip recorded success → failure")
+	require.True(t, tasks["ns"][0].GroupSwapDecided(""),
+		"duplicate ack must not take back the decision")
 	require.Equal(t, TaskStatusSwapping, tasks["ns"][0].Status,
 		"duplicate ack must not flip SWAPPING → FAILED")
 }
@@ -2202,7 +2410,66 @@ func TestManager_RecordPreparationCompleteAck_AckOrderCommutativity(t *testing.T
 			task := tasks["ns"][0]
 			require.Equal(t, TaskStatusSwapping, task.Status,
 				"end state must be SWAPPING regardless of ack-arrival order")
-			require.Len(t, task.PreparationCompletionAcks, 3)
+			require.True(t, task.GroupSwapDecided(""))
+		})
+	}
+}
+
+// Pins that a group is decided once every node owning one of its units acked success.
+func TestManager_RecordPreparationCompleteAck_PerGroup(t *testing.T) {
+	const ns, id, version = "ns", "task1", uint64(10)
+	type step func(t *testing.T, h *testHarness)
+	complete := func(node, unit string) step {
+		return func(t *testing.T, h *testHarness) { completeUnit(t, h, ns, id, version, node, unit) }
+	}
+	ack := func(group, node string, success bool) step {
+		return func(t *testing.T, h *testHarness) {
+			require.NoError(t, h.manager.RecordPreparationCompleteAck(toCmd(t, &cmd.RecordDistributedTaskPreparationCompleteAckRequest{
+				Namespace: ns, Id: id, Version: version, GroupId: &group, NodeId: node,
+				Success: success, Error: errIfFailed(success), AckedAtUnixMillis: h.clock.Now().UnixMilli(),
+			})))
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		steps       []step
+		wantStatus  TaskStatus
+		wantDecided []string
+	}{
+		{
+			name:       "an ack from a node outside the group is dropped",
+			steps:      []step{complete("n1", "u1"), complete("n2", "u2"), complete("n1", "u3"), ack("g2", "n2", true)},
+			wantStatus: TaskStatusPreparing,
+		},
+		{
+			name:       "an ack before the group's units are done is dropped",
+			steps:      []step{complete("n1", "u1"), ack("g1", "n1", true)},
+			wantStatus: TaskStatusStarted,
+		},
+		{
+			name:       "a failed ack fails a task that is still STARTED",
+			steps:      []step{complete("n1", "u1"), complete("n2", "u2"), ack("g1", "n1", false)},
+			wantStatus: TaskStatusFailed,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHarness(t).init(t)
+			require.NoError(t, h.manager.AddTask(toCmd(t, &cmd.AddDistributedTaskRequest{
+				Namespace: ns, Id: id, SubmittedAtUnixMillis: h.clock.Now().UnixMilli(),
+				UnitSpecs: []*cmd.UnitSpec{
+					{Id: "u1", GroupId: "g1"}, {Id: "u2", GroupId: "g1"}, {Id: "u3", GroupId: "g2"},
+				},
+				NeedsPreparationBarrier: true,
+			}), version))
+			updateProgress(t, h, ns, id, version, "n2", "u2", 0.1)
+			for _, step := range tc.steps {
+				step(t, h)
+			}
+
+			task := h.manager.tasks[ns][id]
+			require.Equal(t, tc.wantStatus, task.Status)
+			require.ElementsMatch(t, tc.wantDecided, slices.Collect(maps.Keys(task.SwapDecidedGroups)))
+			require.Empty(t, task.PreparedGroups)
 		})
 	}
 }
@@ -2304,24 +2571,20 @@ func TestManager_CleanUpTask_RefusesOnlyStatusesThisBuildCallsLive(t *testing.T)
 	}
 }
 
-// Pins cancel eligibility for every status: open for STARTED and nothing
-// else. Closed for the coordination phases (a node may already have
-// swapped buckets), for every terminal status including a double cancel,
-// and for a status this build cannot name — only a build that can name it
-// knows whether stopping is safe, and every binary has to answer the same
-// way or the FSM diverges.
+// Pins cancel eligibility: only STARTED and PREPARING; an unrecognized status is closed so every binary agrees.
 func TestManager_CancelTask_AcceptsOnlyTheCancellableStatuses(t *testing.T) {
 	for _, tc := range []struct {
 		status   TaskStatus
 		accepted bool
+		wantErr  string // when refused
 	}{
-		{TaskStatusStarted, true},
-		{unknownFutureStatus, false},
-		{TaskStatusPreparing, false},
-		{TaskStatusSwapping, false},
-		{TaskStatusFinished, false},
-		{TaskStatusFailed, false},
-		{TaskStatusCancelled, false},
+		{TaskStatusStarted, true, ""},
+		{unknownFutureStatus, false, "no longer running"},
+		{TaskStatusPreparing, true, ""},
+		{TaskStatusSwapping, false, "ends once every replica that owes a swap has swapped"},
+		{TaskStatusFinished, false, "no longer running"},
+		{TaskStatusFailed, false, "no longer running"},
+		{TaskStatusCancelled, false, "no longer running"},
 	} {
 		t.Run(string(tc.status), func(t *testing.T) {
 			h := newTestHarness(t).init(t)
@@ -2338,7 +2601,7 @@ func TestManager_CancelTask_AcceptsOnlyTheCancellableStatuses(t *testing.T) {
 
 			task := h.manager.tasks[ns][id]
 			if !tc.accepted {
-				require.ErrorContains(t, err, "no longer running")
+				require.ErrorContains(t, err, tc.wantErr)
 				require.Equal(t, tc.status, task.Status,
 					"a task in %q must survive the cancel attempt", tc.status)
 				require.Equal(t, finishedAtBefore, task.FinishedAt,
@@ -2357,9 +2620,7 @@ func TestManager_CancelTask_AcceptsOnlyTheCancellableStatuses(t *testing.T) {
 // in a status this build cannot name arrives by snapshot (a leader
 // running a newer release), survives the restart that replays it, and is
 // then still removable. Nothing else can remove it — every status
-// transition refuses a status it cannot name, and once the peers have
-// deleted their copies the sweep's leader-routed list no longer carries
-// it either.
+// transition refuses a status it cannot name, and this node's sweep reads it as active and proposes no cleanup for it.
 func TestManager_UnrecognizedStatusSurvivesRestartAndStaysCleanable(t *testing.T) {
 	h := newTestHarness(t).init(t)
 	ns, id, version := fixtureInStatus(t, h, unknownFutureStatus)
@@ -2368,9 +2629,7 @@ func TestManager_UnrecognizedStatusSurvivesRestartAndStaysCleanable(t *testing.T
 	require.NoError(t, err)
 
 	restarted := NewManager(ManagerParameters{
-		Clock:            h.clock,
-		CompletedTaskTTL: h.completedTaskTTL,
-		Logger:           h.logger,
+		Logger: h.logger,
 	})
 	require.NoError(t, restarted.Restore(snap))
 	require.Equal(t, unknownFutureStatus, restarted.tasks[ns][id].Status,
@@ -2385,114 +2644,6 @@ func TestManager_UnrecognizedStatusSurvivesRestartAndStaysCleanable(t *testing.T
 	require.NotContains(t, restarted.tasks[ns], id)
 }
 
-// Pins what LocalUnrecognizedDistributedTasks reads off this node: exactly
-// the tasks in a status this build cannot name, grouped by namespace, and
-// always as clones (the caller reads them outside the Manager's lock). The
-// scheduler's warn reaches this through an interface it stubs out in tests,
-// so nothing else exercises the production method.
-func TestManager_LocalUnrecognizedDistributedTasks(t *testing.T) {
-	const otherNamespace = "other-namespace"
-
-	type taskSpec struct {
-		namespace string
-		id        string
-		version   uint64
-		status    TaskStatus
-	}
-
-	for _, tc := range []struct {
-		name  string
-		tasks []taskSpec
-		// want lists, per namespace, the task IDs that must be reported.
-		// Empty means the whole map must come back empty.
-		want map[string][]string
-	}{
-		{
-			name: "no tasks at all",
-		},
-		{
-			name: "every status this build declared is filtered out",
-			tasks: []taskSpec{
-				{"tasks-namespace", "started", 10, TaskStatusStarted},
-				{"tasks-namespace", "preparing", 11, TaskStatusPreparing},
-				{"tasks-namespace", "swapping", 12, TaskStatusSwapping},
-				{"tasks-namespace", "finished", 13, TaskStatusFinished},
-				{"tasks-namespace", "failed", 14, TaskStatusFailed},
-				{"tasks-namespace", "cancelled", 15, TaskStatusCancelled},
-			},
-		},
-		{
-			name: "one unrecognized task next to its recognized neighbors",
-			tasks: []taskSpec{
-				{"tasks-namespace", "stuck", 10, unknownFutureStatus},
-				{"tasks-namespace", "started", 11, TaskStatusStarted},
-				{"tasks-namespace", "finished", 12, TaskStatusFinished},
-			},
-			want: map[string][]string{"tasks-namespace": {"stuck"}},
-		},
-		{
-			name: "several namespaces, one of them clean",
-			tasks: []taskSpec{
-				{"tasks-namespace", "stuck", 10, unknownFutureStatus},
-				{"tasks-namespace", "also-stuck", 11, unknownFutureStatus},
-				{otherNamespace, "elsewhere", 12, unknownFutureStatus},
-				{"third-namespace", "started", 13, TaskStatusStarted},
-			},
-			want: map[string][]string{
-				"tasks-namespace": {"also-stuck", "stuck"},
-				otherNamespace:    {"elsewhere"},
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newTestHarness(t).init(t)
-			for _, spec := range tc.tasks {
-				addTaskWithUnits(t, h, spec.namespace, spec.id, spec.version, []string{"su-" + spec.id})
-				h.manager.tasks[spec.namespace][spec.id].Status = spec.status
-			}
-
-			got := h.manager.LocalUnrecognizedDistributedTasks()
-
-			if len(tc.want) == 0 {
-				require.Empty(t, got, "nothing unrecognized means nothing to report")
-				return
-			}
-
-			gotIDs := map[string][]string{}
-			for namespace, tasks := range got {
-				for _, task := range tasks {
-					require.False(t, task.Status.IsRecognized(),
-						"%s/%s is in a status this build declared", namespace, task.ID)
-					gotIDs[namespace] = append(gotIDs[namespace], task.ID)
-				}
-				sort.Strings(gotIDs[namespace])
-			}
-			require.Equal(t, tc.want, gotIDs)
-
-			// Clones: a caller that writes through the returned tasks
-			// must not reach the FSM the RAFT applies own.
-			for namespace, tasks := range got {
-				for _, task := range tasks {
-					task.Status = TaskStatusCancelled
-					for _, unit := range task.Units {
-						unit.Status = UnitStatusFailed
-					}
-
-					stored := h.manager.tasks[namespace][task.ID]
-					require.Equal(t, unknownFutureStatus, stored.Status,
-						"writing to a returned task must not change %s/%s", namespace, task.ID)
-					require.NotEmpty(t, stored.Units)
-					for unitID, unit := range stored.Units {
-						require.Equal(t, UnitStatusPending, unit.Status,
-							"writing to a returned unit must not change %s/%s/%s",
-							namespace, task.ID, unitID)
-					}
-				}
-			}
-		})
-	}
-}
-
 func TestLocalTaskStatusesCopiesNoUnits(t *testing.T) {
 	m := NewManager(ManagerParameters{})
 	units := make(map[string]*Unit, 10_000)
@@ -2501,12 +2652,266 @@ func TestLocalTaskStatusesCopiesNoUnits(t *testing.T) {
 		units[id] = &Unit{ID: id}
 	}
 	desc := TaskDescriptor{ID: "t", Version: 7}
-	m.tasks["reindex"] = map[string]*Task{"t": {
-		Namespace: "reindex", TaskDescriptor: desc, Status: TaskStatusCancelled, Units: units,
-	}}
+	m.tasks["reindex"] = map[string]*Task{"t": withUnits(&Task{
+		Namespace: "reindex", TaskDescriptor: desc, Status: TaskStatusCancelled,
+	}, units)}
 
 	require.Equal(t, []TaskStatusEntry{{TaskDescriptor: desc, Status: TaskStatusCancelled}},
-		m.LocalTaskStatuses("reindex"))
-	require.Empty(t, m.LocalTaskStatuses("other"))
-	require.LessOrEqual(t, testing.AllocsPerRun(10, func() { m.LocalTaskStatuses("reindex") }), 1.0)
+		m.LocalTaskStatuses("reindex", "g"))
+	require.Empty(t, m.LocalTaskStatuses("other", "g"))
+	require.LessOrEqual(t, testing.AllocsPerRun(10, func() { m.LocalTaskStatuses("reindex", "g") }), 1.0)
+}
+
+// Pins that deleting a tenant removes it from every finished run, so a recreated tenant inherits no decision.
+func TestManager_ForgetGroupsForCollection(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		collection string
+		status     TaskStatus
+		barrier    bool
+		wantForget bool
+	}{
+		{name: "a cancelled per-tenant run forgets the tenant", collection: "Foo", status: TaskStatusCancelled, barrier: true, wantForget: true},
+		{name: "a finished per-tenant run forgets it too", collection: "fOO", status: TaskStatusFinished, barrier: true, wantForget: true},
+		{name: "an active run is left alone", collection: "Foo", status: TaskStatusPreparing, barrier: true},
+		{name: "a run of another collection is left alone", collection: "Bar", status: TaskStatusCancelled, barrier: true},
+		{name: "a run without per-tenant decisions is left alone", collection: "Foo", status: TaskStatusCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHarness(t)
+			h.conflictDetectors = map[string]ConflictDetector{"ns": decodeWith(func(payload []byte) (string, bool) { return string(payload), true })}
+			h.init(t)
+			require.NoError(t, h.manager.AddTask(toCmd(t, &cmd.AddDistributedTaskRequest{
+				Namespace: "ns", Id: "T", Payload: []byte(tc.collection), SubmittedAtUnixMillis: h.clock.Now().UnixMilli(),
+				UnitSpecs:               []*cmd.UnitSpec{{Id: "a-1", GroupId: "a"}, {Id: "b-1", GroupId: "b"}},
+				NeedsPreparationBarrier: tc.barrier,
+			}), 1))
+			task := h.manager.tasks["ns"]["T"]
+			task.Status = tc.status
+			task.SwapDecidedGroups = map[string]time.Time{"a": {}, "b": {}}
+			task.SwapsOwed = map[string][]string{"a": {"n1"}, "b": {"n1"}}
+
+			h.manager.ForgetGroupsForCollection("Foo", []string{"a"})
+
+			require.Equal(t, !tc.wantForget, task.GroupSwapDecided("a"))
+			if tc.wantForget {
+				require.Equal(t, map[string][]string{"b": {"n1"}}, task.SwapsOwed, "a forgotten tenant owes no swap")
+			}
+		})
+	}
+}
+
+// Pins that a log a released binary (v1.38.x, v1.39.0-14) wrote replays to that binary's verdict.
+func TestReplayOfReleasedBinaryLogs(t *testing.T) {
+	const ns, id = "ns", "T"
+	type step func(t *testing.T, m *Manager)
+	at := time.UnixMilli(1_700_000_000_000)
+	prep := func(node string, ok bool) step {
+		return func(t *testing.T, m *Manager) {
+			require.NoError(t, m.RecordPreparationCompleteAck(toCmd(t, &cmd.RecordDistributedTaskPreparationCompleteAckRequest{
+				Namespace: ns, Id: id, Version: 1, NodeId: node, Success: ok, Error: errIfFailed(ok), AckedAtUnixMillis: at.UnixMilli(),
+			})))
+		}
+	}
+	swapAck := func(node string, ok bool) step {
+		return func(t *testing.T, m *Manager) {
+			require.NoError(t, m.RecordPostCompletionAck(toCmd(t, &cmd.RecordDistributedTaskPostCompletionAckRequest{
+				Namespace: ns, Id: id, Version: 1, NodeId: node, Success: ok, Error: errIfFailed(ok), AckedAtUnixMillis: at.UnixMilli(),
+			})))
+		}
+	}
+	finalize := func(t *testing.T, m *Manager) {
+		require.NoError(t, m.MarkTaskFinalized(toCmd(t, &cmd.MarkTaskFinalizedRequest{
+			Namespace: ns, Id: id, Version: 1, FinalizedAtUnixMillis: at.UnixMilli(),
+		})))
+	}
+	groups := map[string]string{"u1": "t1", "u2": "t1", "u3": "t2", "u4": "t2"}
+	node := map[string]string{"u1": "n1", "u2": "n2", "u3": "n1", "u4": "n2"}
+
+	for _, tc := range []struct {
+		name string
+		// prepInStarted lands n1's PREP ack before the units finish, as v1.39 allowed.
+		prepInStarted bool
+		steps         []step
+		want          TaskStatus
+	}{
+		{
+			name: "a PREP ack applied in STARTED counts once the run prepares", prepInStarted: true,
+			steps: []step{prep("n2", true), swapAck("n1", true), swapAck("n2", true), finalize},
+			want:  TaskStatusFinished,
+		},
+		{
+			name:  "failed in PREP decides nothing",
+			steps: []step{prep("n1", true), prep("n2", false)},
+			want:  TaskStatusFailed,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, _ := logrustest.NewNullLogger()
+			m := NewManager(ManagerParameters{Logger: logger})
+			var specs []*cmd.UnitSpec
+			for u, g := range groups {
+				specs = append(specs, &cmd.UnitSpec{Id: u, GroupId: g})
+			}
+			require.NoError(t, m.AddTask(toCmd(t, &cmd.AddDistributedTaskRequest{
+				Namespace: ns, Id: id, UnitSpecs: specs, NeedsPreparationBarrier: true, SubmittedAtUnixMillis: at.UnixMilli(),
+			}), 1))
+			if tc.prepInStarted {
+				prep("n1", true)(t, m)
+			}
+			for u, n := range node {
+				require.NoError(t, m.RecordUnitCompletion(toCmd(t, &cmd.RecordDistributedTaskUnitCompletionRequest{
+					Namespace: ns, Id: id, Version: 1, NodeId: n, UnitId: u, FinishedAtUnixMillis: at.UnixMilli(),
+				})))
+			}
+			for _, s := range tc.steps {
+				s(t, m)
+			}
+
+			task := m.tasks[ns][id]
+			require.Equal(t, tc.want, task.Status)
+			require.Empty(t, task.SwapsOwed)
+		})
+	}
+}
+
+// Snapshot written by v1.39.14's Manager.Snapshot: a failed-mid-swap run.
+var releasedSnapshot = []byte(`{"tasks":{"reindex":[{"ID":"failed-mid-swap","error":"post-completion swap failed on node n2: ",
+"finishedAt":"2023-11-14T23:13:20+01:00","namespace":"reindex","needsPreparationBarrier":true,"payload":"e30=",
+"postCompletionAcks":{"n2":{"ackedAt":"2023-11-14T23:13:20+01:00","success":false}},
+"preparationCompletionAcks":{"n1":{"ackedAt":"2023-11-14T23:13:20+01:00","success":true},"n2":{"ackedAt":"2023-11-14T23:13:20+01:00","success":true}},
+"startedAt":"2023-11-14T23:13:20+01:00","status":"FAILED","version":2,"units":{
+"u1":{"finishedAt":"2023-11-14T23:13:20+01:00","groupId":"t1","id":"u1","nodeId":"n1","progress":1,"status":"COMPLETED","updatedAt":"2023-11-14T23:13:20+01:00"},
+"u2":{"finishedAt":"2023-11-14T23:13:20+01:00","groupId":"t1","id":"u2","nodeId":"n2","progress":1,"status":"COMPLETED","updatedAt":"2023-11-14T23:13:20+01:00"}}}]}}`)
+
+// Pins that a snapshot an earlier release wrote restores cleanly and owes nothing.
+func TestRestoreOfAReleasedBinarysSnapshot(t *testing.T) {
+	logger, _ := logrustest.NewNullLogger()
+	m := NewManager(ManagerParameters{Logger: logger})
+	require.NoError(t, m.Restore(releasedSnapshot))
+
+	statuses := map[string]TaskStatus{}
+	for _, task := range m.tasks["reindex"] {
+		statuses[task.ID] = task.Status
+		require.Empty(t, task.SwapsOwed, task.ID)
+		require.NotEmpty(t, task.NodePreparationAcks, "%s: the old per-node PREP acks decode into their old name", task.ID)
+		require.Len(t, task.Units, 2, task.ID)
+	}
+	require.Equal(t, map[string]TaskStatus{"failed-mid-swap": TaskStatusFailed}, statuses)
+}
+
+// Pins that the swap debt round-trips a snapshot.
+func TestSwapDebtSurvivesSnapshot(t *testing.T) {
+	const ns, id = "ns", "T"
+	logger, _ := logrustest.NewNullLogger()
+	at := time.UnixMilli(1_700_000_000_000)
+	m := NewManager(ManagerParameters{Logger: logger})
+	specs := []*cmd.UnitSpec{{Id: "u1", GroupId: "t1"}, {Id: "u2", GroupId: "t1"}}
+	node := map[string]string{"u1": "n1", "u2": "n2"}
+	require.NoError(t, m.AddTask(toCmd(t, &cmd.AddDistributedTaskRequest{
+		Namespace: ns, Id: id, UnitSpecs: specs, NeedsPreparationBarrier: true, SubmittedAtUnixMillis: at.UnixMilli(),
+	}), 1))
+	for u, n := range node {
+		require.NoError(t, m.RecordUnitCompletion(toCmd(t, &cmd.RecordDistributedTaskUnitCompletionRequest{
+			Namespace: ns, Id: id, Version: 1, NodeId: n, UnitId: u, FinishedAtUnixMillis: at.UnixMilli(),
+		})))
+	}
+	for _, n := range []string{"n1", "n2"} {
+		require.NoError(t, m.RecordPreparationCompleteAck(toCmd(t, &cmd.RecordDistributedTaskPreparationCompleteAckRequest{
+			Namespace: ns, Id: id, Version: 1, GroupId: new("t1"), NodeId: n, Success: true, AckedAtUnixMillis: at.UnixMilli(),
+		})))
+	}
+	require.NoError(t, m.RecordPostCompletionAck(toCmd(t, &cmd.RecordDistributedTaskPostCompletionAckRequest{
+		Namespace: ns, Id: id, Version: 1, GroupId: "t1", NodeId: "n1", Success: true, AckedAtUnixMillis: at.UnixMilli(),
+	})))
+	before := m.tasks[ns][id]
+	require.Equal(t, map[string][]string{"t1": {"n2"}}, before.SwapsOwed)
+
+	snap, err := m.Snapshot()
+	require.NoError(t, err)
+	restored := NewManager(ManagerParameters{Logger: logger})
+	require.NoError(t, restored.Restore(snap))
+	after := restored.tasks[ns][id]
+	require.Equal(t, before.SwapsOwed, after.SwapsOwed)
+	// Compared with Equal: the JSON round trip changes each time's Location.
+	require.Len(t, after.SwapDecidedGroups, len(before.SwapDecidedGroups))
+	for g, decidedAt := range before.SwapDecidedGroups {
+		require.True(t, decidedAt.Equal(after.SwapDecidedGroups[g]), "group %q", g)
+	}
+
+	require.NoError(t, restored.RecordPostCompletionAck(toCmd(t, &cmd.RecordDistributedTaskPostCompletionAckRequest{
+		Namespace: ns, Id: id, Version: 1, GroupId: "t1", NodeId: "n2", Success: true, AckedAtUnixMillis: at.UnixMilli(),
+	})))
+	require.Empty(t, restored.tasks[ns][id].SwapsOwed)
+}
+
+// Units added without a node are bound by their first progress report; their completions must then end the task.
+func TestManager_ProgressBindsAnUnassignedUnitsCount(t *testing.T) {
+	m := NewManager(ManagerParameters{})
+	require.NoError(t, m.AddTask(toCmd(t, &cmd.AddDistributedTaskRequest{Namespace: "ns", Id: "T", UnitIds: []string{"u1", "u2"}}), 1))
+	for _, unit := range []string{"u1", "u2"} {
+		require.NoError(t, m.UpdateUnitProgress(toCmd(t, &cmd.UpdateDistributedTaskUnitProgressRequest{
+			Namespace: "ns", Id: "T", Version: 1, UnitId: unit, NodeId: "A", Progress: 0.5,
+		})))
+	}
+	for _, unit := range []string{"u1", "u2"} {
+		require.NoError(t, m.RecordUnitCompletion(toCmd(t, &cmd.RecordDistributedTaskUnitCompletionRequest{
+			Namespace: "ns", Id: "T", Version: 1, UnitId: unit, NodeId: "A",
+		})))
+	}
+	task := m.tasks["ns"]["T"]
+	require.Equal(t, TaskStatusSwapping, task.Status)
+	require.False(t, task.NodeHasNonTerminalUnits("A"))
+}
+
+// A received task counts its own units, not those of the older copy the receiver holds.
+func TestManager_DecodeTaskListCountsTheReceivedUnits(t *testing.T) {
+	add := toCmd(t, &cmd.AddDistributedTaskRequest{Namespace: "ns", Id: "T", UnitSpecs: []*cmd.UnitSpec{
+		{Id: "u1", Node: "n1"}, {Id: "u2", Node: "n2"},
+	}})
+	leader, receiver := NewManager(ManagerParameters{}), NewManager(ManagerParameters{})
+	require.NoError(t, leader.AddTask(add, 1))
+	require.NoError(t, receiver.AddTask(add, 1))
+	for _, u := range []struct{ id, node string }{{"u1", "n1"}, {"u2", "n2"}} {
+		require.NoError(t, leader.RecordUnitCompletion(toCmd(t, &cmd.RecordDistributedTaskUnitCompletionRequest{
+			Namespace: "ns", Id: "T", Version: 1, UnitId: u.id, NodeId: u.node,
+		})))
+	}
+	raw, err := leader.ListDistributedTasksPayload(context.Background())
+	require.NoError(t, err)
+
+	received, err := receiver.DecodeTaskList(raw)
+	require.NoError(t, err)
+	got, want := received["ns"][0], leader.tasks["ns"]["T"]
+	require.Equal(t, want.AllUnitsTerminal(), got.AllUnitsTerminal())
+	require.ElementsMatch(t, want.NodesWithLocalUnits(), got.NodesWithLocalUnits())
+}
+
+func TestManager_TaskHasUnit(t *testing.T) {
+	m := NewManager(ManagerParameters{})
+	specs := make([]*cmd.UnitSpec, 0, 3)
+	for _, node := range []string{"n1", "n2", "n3"} {
+		specs = append(specs, &cmd.UnitSpec{Id: "s-" + node + "__" + node, Node: node})
+	}
+	require.NoError(t, m.AddTask(toCmd(t, &cmd.AddDistributedTaskRequest{Namespace: "ns", Id: "T", UnitSpecs: specs}), 1))
+	unitOn := func(shard string) func(string) string { return func(node string) string { return shard + "__" + node } }
+	for _, tc := range []struct {
+		name            string
+		desc            TaskDescriptor
+		shard           string
+		wantHas, wantOK bool
+	}{
+		{name: "unit on n1", desc: TaskDescriptor{ID: "T", Version: 1}, shard: "s-n1", wantHas: true, wantOK: true},
+		{name: "unit on n2", desc: TaskDescriptor{ID: "T", Version: 1}, shard: "s-n2", wantHas: true, wantOK: true},
+		{name: "unit on n3", desc: TaskDescriptor{ID: "T", Version: 1}, shard: "s-n3", wantHas: true, wantOK: true},
+		{name: "shard with no unit", desc: TaskDescriptor{ID: "T", Version: 1}, shard: "other", wantOK: true},
+		{name: "absent task", desc: TaskDescriptor{ID: "X", Version: 1}, shard: "s-n1"},
+		{name: "other version", desc: TaskDescriptor{ID: "T", Version: 2}, shard: "s-n1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			has, known := m.TaskHasUnit("ns", tc.desc, unitOn(tc.shard))
+			require.Equal(t, tc.wantHas, has)
+			require.Equal(t, tc.wantOK, known)
+		})
+	}
 }

@@ -81,7 +81,7 @@ func (s *Shard) Dimensions(ctx context.Context, targetVector string) (int, error
 	if err != nil {
 		return 0, err
 	}
-	return dimensionality.Count * dimensionality.Dimensions, nil
+	return totalDimensions(dimensionality), nil
 }
 
 func (s *Shard) QuantizedDimensions(ctx context.Context, targetVector string, segments int) (int, error) {
@@ -89,7 +89,17 @@ func (s *Shard) QuantizedDimensions(ctx context.Context, targetVector string, se
 	if err != nil {
 		return 0, err
 	}
-	return dimensionality.Count * correctEmptySegments(segments, dimensionality.Dimensions), nil
+	return quantizedDimensions(dimensionality, segments), nil
+}
+
+// totalDimensions is the dimensions of every vector d counts together.
+func totalDimensions(d types.Dimensionality) int {
+	return d.Count * d.Dimensions
+}
+
+// quantizedDimensions is the PQ segments of every vector d counts together.
+func quantizedDimensions(d types.Dimensionality, segments int) int {
+	return d.Count * correctEmptySegments(segments, d.Dimensions)
 }
 
 func (s *Shard) calcTargetVectorDimensions(ctx context.Context, targetVector string,

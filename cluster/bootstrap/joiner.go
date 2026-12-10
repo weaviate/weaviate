@@ -16,13 +16,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/getsentry/sentry-go"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc/status"
 
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/rpc"
-	entSentry "github.com/weaviate/weaviate/entities/sentry"
 )
 
 type Joiner struct {
@@ -46,16 +44,6 @@ func NewJoiner(peerJoiner PeerJoiner, localNodeID string, localRaftAddr string, 
 // Will join as voter if j.voter is true, non voter otherwise.
 // Returns the leader address and its committed index at join (catch-up barrier; 0 when unavailable).
 func (j *Joiner) Do(ctx context.Context, lg *logrus.Logger, remoteNodes map[string]string) (string, uint64, error) {
-	if entSentry.Enabled() {
-		span := sentry.StartSpan(ctx, "raft.bootstrap.join",
-			sentry.WithOpName("join"),
-			sentry.WithDescription("Attempt to join an existing cluster"),
-		)
-		ctx = span.Context()
-		span.SetData("servers", remoteNodes)
-		defer span.Finish()
-	}
-
 	var resp *cmd.JoinPeerResponse
 	var err error
 	req := &cmd.JoinPeerRequest{Id: j.localNodeID, Address: j.localRaftAddr, Voter: j.voter}

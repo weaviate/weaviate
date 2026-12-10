@@ -629,6 +629,7 @@ func TestDynamicUpgradeCompression(t *testing.T) {
 					Segments:       5,
 					Centroids:      255,
 					TrainingLimit:  threshold - 1,
+					RescoreLimit:   hnswent.DefaultPQRescoreLimit,
 					Encoder: hnswent.PQEncoder{
 						Type:         hnswent.PQEncoderTypeKMeans,
 						Distribution: hnswent.PQEncoderDistributionLogNormal,
@@ -670,6 +671,7 @@ func TestDynamicUpgradeCompression(t *testing.T) {
 					Segments:       5,
 					Centroids:      255,
 					TrainingLimit:  threshold - 1,
+					RescoreLimit:   hnswent.DefaultPQRescoreLimit,
 					Encoder: hnswent.PQEncoder{
 						Type:         hnswent.PQEncoderTypeKMeans,
 						Distribution: hnswent.PQEncoderDistributionLogNormal,
@@ -706,7 +708,8 @@ func TestDynamicUpgradeCompression(t *testing.T) {
 			},
 			setupHNSWConfig: func(hnswuc *hnswent.UserConfig, threshold int) {
 				hnswuc.BQ = hnswent.BQConfig{
-					Enabled: true,
+					Enabled:      true,
+					RescoreLimit: hnswent.DefaultBQRescoreLimit,
 				}
 			},
 			compressed:      true,
@@ -761,13 +764,7 @@ func TestDynamicUpgradeCompression(t *testing.T) {
 			fuc := flatent.UserConfig{}
 			fuc.SetDefaults()
 			tt.setupFlatConfig(&fuc)
-			hnswuc := hnswent.UserConfig{
-				MaxConnections:        30,
-				EFConstruction:        64,
-				EF:                    32,
-				VectorCacheMaxObjects: 1_000_000,
-			}
-			hnswuc.SetDefaults()
+			hnswuc := smallHNSWUserConfig()
 			tt.setupHNSWConfig(&hnswuc, threshold)
 
 			config := Config{
@@ -1259,13 +1256,7 @@ func TestDynamicStaleCommitLogCleanedOnRestart(t *testing.T) {
 	fuc.SetDefaults()
 	// BQ on the flat side matches the bq_dynamic scenario in the failing CI test.
 	fuc.BQ = flatent.CompressionUserConfig{Enabled: true, Cache: true}
-	hnswuc := hnswent.UserConfig{
-		MaxConnections:        16,
-		EFConstruction:        64,
-		EF:                    32,
-		VectorCacheMaxObjects: 1_000_000,
-	}
-	hnswuc.SetDefaults()
+	hnswuc := smallHNSWUserConfig()
 
 	indexID := "stale-cl-test"
 	makeConfig := func() Config {
@@ -1685,8 +1676,7 @@ func TestDynamicUpgradedIndexDropsNodeIDBeyondDocIDCounter(t *testing.T) {
 	noopCallback := cyclemanager.NewCallbackGroupNoop()
 	fuc := flatent.UserConfig{}
 	fuc.SetDefaults()
-	hnswuc := hnswent.UserConfig{MaxConnections: 16, EFConstruction: 64, EF: 32, VectorCacheMaxObjects: 1_000_000}
-	hnswuc.SetDefaults()
+	hnswuc := smallHNSWUserConfig()
 	uc := ent.UserConfig{Threshold: threshold, Distance: dist.Type(), HnswUC: hnswuc, FlatUC: fuc}
 
 	indexID := "node-id-limit"

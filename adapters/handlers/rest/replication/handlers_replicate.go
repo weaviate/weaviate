@@ -23,9 +23,11 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations/replication"
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
+	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	"github.com/weaviate/weaviate/usecases/file"
 )
 
 func (h *replicationHandler) replicate(params replication.ReplicateParams, principal *models.Principal) middleware.Responder {
@@ -42,6 +44,16 @@ func (h *replicationHandler) replicate(params replication.ReplicateParams, princ
 
 	if err := h.authorizer.Authorize(ctx, principal, authorization.CREATE, authorization.Replications(collection, *params.Body.Shard)); err != nil {
 		return replication.NewReplicateForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
+	}
+
+	// Only this node's filesystem is probed. Clusters whose nodes mix filesystems are unsupported.
+	supported, err := file.ProbeHardlinkSupport(h.dataPath)
+	if err != nil {
+		return replication.NewReplicateInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("probe hardlink support: %w", err)))
+	}
+	if !supported {
+		return replication.NewReplicateNotImplemented().WithPayload(cerrors.ErrPayloadFromSingleErr(principal,
+			errors.New("replica movement requires a filesystem that supports hard links; the data directory of this node does not")))
 	}
 
 	id, err := uuid.NewRandom()
@@ -532,6 +544,8 @@ func (h *replicationHandler) getReplicationScalePlan(params replication.GetRepli
 	scalePlan, err := h.replicationManager.GetReplicationScalePlan(ctx, params.Collection, int(params.ReplicationFactor))
 	if errors.Is(err, replicationTypes.ErrNotFound) {
 		return replication.NewGetReplicationScalePlanNotFound()
+	} else if errors.Is(err, clusterSchema.ErrBadRequest) {
+		return replication.NewGetReplicationScalePlanBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	} else if err != nil {
 		return replication.NewGetReplicationScalePlanInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
@@ -581,6 +595,27 @@ func (h *replicationHandler) applyReplicationScalePlan(params replication.ApplyR
 		return replication.NewApplyReplicationScalePlanForbidden().WithPayload(
 			cerrors.ErrPayloadFromSingleErr(principal, err),
 		)
+	}
+
+	// Only plans that add replicas create COPY ops, and COPY ops use hard links.
+	// Remove-only plans skip the probe.
+	addsReplicas := false
+	for _, actions := range modelsScalePlan.ShardScaleActions {
+		if len(actions.AddNodes) > 0 {
+			addsReplicas = true
+			break
+		}
+	}
+	if addsReplicas {
+		// Only this node's filesystem is probed. Clusters whose nodes mix filesystems are unsupported.
+		supported, err := file.ProbeHardlinkSupport(h.dataPath)
+		if err != nil {
+			return replication.NewApplyReplicationScalePlanInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("probe hardlink support: %w", err)))
+		}
+		if !supported {
+			return replication.NewApplyReplicationScalePlanNotImplemented().WithPayload(cerrors.ErrPayloadFromSingleErr(principal,
+				errors.New("adding replicas requires a filesystem that supports hard links; the data directory of this node does not")))
+		}
 	}
 
 	scalePlan := api.ReplicationScalePlan{

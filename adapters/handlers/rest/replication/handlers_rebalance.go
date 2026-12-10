@@ -25,10 +25,15 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations/replication"
 	rebalance "github.com/weaviate/weaviate/cluster/replication"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	"github.com/weaviate/weaviate/usecases/license"
 )
 
 const rebalanceLogAction = "replication_rebalance"
+
+// RebalanceFeature names cluster rebalancing in the license refusal and the startup warning.
+const RebalanceFeature = "cluster rebalancing"
 
 var (
 	errRebalanceDisabled     = errors.New("replica movement and replica rebalancing must both be enabled")
@@ -45,6 +50,8 @@ type rebalanceManager interface {
 	ReadRebalancePlan() (rebalance.Plan, bool)
 	// QueryRebalancePlan retrieves the leader's state. It returns nil and no error when the leader holds no plan.
 	QueryRebalancePlan(ctx context.Context) (*rebalance.Plan, error)
+	// RebalanceDraftTasks reads this node's FSM, which can lag the leader.
+	RebalanceDraftTasks() []rebalance.DraftTask
 }
 
 // rebalanceNodes reports cluster membership
@@ -64,8 +71,13 @@ func (h *replicationHandler) createRebalancePlan(params replication.CreateRebala
 	if err := h.authorizeRebalance(ctx, principal, authorization.CREATE); err != nil {
 		return replication.NewCreateRebalancePlanForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
-	if !h.enabled.Get() || !h.rebalanceEnabled.Get() {
+	switch license.ModeFor(h.enabled.Get() && h.rebalanceEnabled.Get(), h.licensed) {
+	case license.FeatureOff:
 		return replication.NewCreateRebalancePlanNotImplemented().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, errRebalanceDisabled))
+	case license.FeatureUnlicensed:
+		// An unlicensed node runs no planner, so a plan created here could stay in PLANNING.
+		return replication.NewCreateRebalancePlanForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, license.Required(RebalanceFeature)))
+	case license.FeatureLicensed:
 	}
 	if err := validateRebalanceRequest(params.Body); err != nil {
 		return replication.NewCreateRebalancePlanBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
@@ -82,11 +94,18 @@ func (h *replicationHandler) createRebalancePlan(params replication.CreateRebala
 	if err != nil {
 		return replication.NewCreateRebalancePlanInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("could not generate uuid v4: %w", err)))
 	}
+	var collections []string
+	if params.Body.Collections != nil {
+		collections = make([]string, len(params.Body.Collections))
+		for i, c := range params.Body.Collections {
+			collections[i] = schema.UppercaseClassName(c)
+		}
+	}
 	req := &rebalance.CreatePlanRequest{
 		PlanID:          id.String(),
 		SourceNodes:     params.Body.SourceNodes,
 		TargetNodes:     params.Body.TargetNodes,
-		Collections:     params.Body.Collections,
+		Collections:     collections,
 		CreatedAtUnixMs: time.Now().UnixMilli(),
 	}
 	if err := h.rebalanceManager.CreateRebalancePlan(ctx, req); err != nil {
@@ -175,16 +194,60 @@ func (h *replicationHandler) getRebalancePlan(params replication.GetRebalancePla
 		if plan == nil {
 			return replication.NewGetRebalancePlanNotFound().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, errNoRebalancePlan))
 		}
-		return replication.NewGetRebalancePlanOK().WithPayload(rebalancePlanResponse(*plan))
+		return replication.NewGetRebalancePlanOK().WithPayload(rebalancePlanResponse(*plan, h.latestDraftTask(*plan), time.Now().UnixMilli()))
 	}
 	plan, ok := h.rebalanceManager.ReadRebalancePlan()
 	if !ok {
 		return replication.NewGetRebalancePlanNotFound().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, errNoRebalancePlan))
 	}
-	return replication.NewGetRebalancePlanOK().WithPayload(rebalancePlanResponse(plan))
+	return replication.NewGetRebalancePlanOK().WithPayload(rebalancePlanResponse(plan, h.latestDraftTask(plan), time.Now().UnixMilli()))
 }
 
-func rebalancePlanResponse(plan rebalance.Plan) *models.ReplicationRebalancePlan {
+// latestDraftTask returns the highest-version draft task of plan in this
+// node's FSM, or nil when it holds none. Outside PLANNING it returns nil
+// without reading the FSM. The read is costly: RebalanceDraftTasks clones
+// every distributed task on the node.
+func (h *replicationHandler) latestDraftTask(plan rebalance.Plan) *rebalance.DraftTask {
+	if plan.State != rebalance.PlanStatePlanning {
+		return nil
+	}
+	var latest *rebalance.DraftTask
+	for _, task := range h.rebalanceManager.RebalanceDraftTasks() {
+		if task.PlanID == plan.ID && (latest == nil || task.Version > latest.Version) {
+			latest = &task
+		}
+	}
+	return latest
+}
+
+// draftingStatus maps a node's draft unit status to the status GET reports.
+// A node with no unit in the task shows DRAFTING.
+func draftingStatus(unit rebalance.DraftUnitStatus) string {
+	switch unit {
+	case rebalance.DraftUnitCompleted:
+		return models.ReplicationRebalancePlanDraftingItems0StatusREPORTED
+	case rebalance.DraftUnitFailed:
+		return models.ReplicationRebalancePlanDraftingItems0StatusFAILED
+	default:
+		return models.ReplicationRebalancePlanDraftingItems0StatusDRAFTING
+	}
+}
+
+// rebalancePlanResponse builds the GET payload for plan at nowUnixMs. Drafting
+// lists the source and target nodes only when task is non-nil. Callers pass
+// the result of latestDraftTask. Drafting, nodes, baseline, goal and moves are
+// never nil, so each JSON list is [] and not null. A plan shown as EXPIRED is
+// stored as PROPOSED.
+func rebalancePlanResponse(plan rebalance.Plan, task *rebalance.DraftTask, nowUnixMs int64) *models.ReplicationRebalancePlan {
+	drafting := make([]*models.ReplicationRebalancePlanDraftingItems0, 0)
+	if task != nil {
+		for _, node := range slices.Concat(plan.SourceNodes, plan.TargetNodes) {
+			drafting = append(drafting, &models.ReplicationRebalancePlanDraftingItems0{
+				Node:   node,
+				Status: draftingStatus(task.Units[node]),
+			})
+		}
+	}
 	nodes := make([]*models.ReplicationRebalancePlanNodesItems0, len(plan.Nodes))
 	for i, n := range plan.Nodes {
 		nodes[i] = &models.ReplicationRebalancePlanNodesItems0{
@@ -205,17 +268,49 @@ func rebalancePlanResponse(plan rebalance.Plan) *models.ReplicationRebalancePlan
 			ReplicaCount:    int64(b.ReplicaCount),
 		}
 	}
+	goal := make([]*models.ReplicationRebalancePlanGoalItems0, len(plan.Goal))
+	for i, g := range plan.Goal {
+		goal[i] = &models.ReplicationRebalancePlanGoalItems0{
+			Node:            g.Node,
+			DiskUtilisation: g.DiskUtilisation,
+			ReplicaCount:    int64(g.ReplicaCount),
+		}
+	}
+	var estimatedBytes int64
+	moves := make([]*models.ReplicationRebalancePlanMovesItems0, len(plan.Moves))
+	for i, m := range plan.Moves {
+		moves[i] = &models.ReplicationRebalancePlanMovesItems0{
+			ID:             m.ID,
+			Collection:     m.Collection,
+			Shard:          m.Shard,
+			SourceNode:     m.SourceNode,
+			TargetNode:     m.TargetNode,
+			EstimatedBytes: m.EstimatedBytes,
+		}
+		estimatedBytes += m.EstimatedBytes
+	}
+	state := string(plan.State)
+	if plan.State == rebalance.PlanStateProposed && plan.Finished(nowUnixMs) {
+		state = models.ReplicationRebalancePlanStateEXPIRED
+	}
 	return &models.ReplicationRebalancePlan{
-		ID:               plan.ID,
-		State:            string(plan.State),
-		SourceNodes:      plan.SourceNodes,
-		TargetNodes:      plan.TargetNodes,
-		Collections:      plan.Collections,
-		CreatedAtUnixMs:  plan.CreatedAtUnixMs,
-		MeasuredAtUnixMs: plan.MeasuredAtUnixMs,
-		Reason:           plan.Reason,
-		Nodes:            nodes,
-		Baseline:         baseline,
+		ID:                  plan.ID,
+		State:               state,
+		SourceNodes:         plan.SourceNodes,
+		TargetNodes:         plan.TargetNodes,
+		Collections:         plan.Collections,
+		CreatedAtUnixMs:     plan.CreatedAtUnixMs,
+		MeasuredAtUnixMs:    plan.MeasuredAtUnixMs,
+		Reason:              plan.Reason,
+		Nodes:               nodes,
+		Baseline:            baseline,
+		Drafting:            drafting,
+		Goal:                goal,
+		Moves:               moves,
+		MoveCount:           int64(plan.MoveCount),
+		EstimatedBytes:      estimatedBytes,
+		PlanHash:            plan.PlanHash,
+		ApproveBeforeUnixMs: plan.ApproveBeforeUnixMs,
 	}
 }
 

@@ -12,6 +12,7 @@
 package storobj
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -404,6 +405,8 @@ func fromBinaryOptionalInternal(data []byte, className string,
 // decodes; Add mutates it, so never call Add while a decode is in flight.
 type PropertyExtraction struct {
 	PropertyPaths [][]string
+	// allStored makes a decode read every stored property and ignore PropertyPaths.
+	allStored bool
 }
 
 func NewPropExtraction() *PropertyExtraction {
@@ -431,6 +434,12 @@ func AllPropertiesExtraction(class *models.Class) *PropertyExtraction {
 		pe.Add(prop.Name)
 	}
 	return pe
+}
+
+// StoredPropertiesExtraction makes a decode read every property stored on the
+// object, listed in the class or not, as json.Unmarshal does but without reflection.
+func StoredPropertiesExtraction() *PropertyExtraction {
+	return &PropertyExtraction{allStored: true}
 }
 
 // secondaryLookup fetches a value by secondary key into the given buffer,
@@ -1428,92 +1437,233 @@ func UnmarshalProperties(data []byte, properties map[string]interface{}, propert
 			return
 		}
 
-		propertyName := propertyPaths[idx][len(propertyPaths[idx])-1]
-
-		switch dataType {
-		case jsonparser.Number, jsonparser.String, jsonparser.Boolean:
-			val, err := parseValues(dataType, value)
-			if err != nil {
-				returnError = err
-			}
-			properties[propertyName] = val
-		case jsonparser.Array: // can be a beacon or an actual array
-			arrayEntries := value[1 : len(value)-1] // without leading and trailing []
-			// this checks if refs are present - the return points to the underlying memory, dont use without copying
-			_, errBeacon := jsonparser.GetUnsafeString(arrayEntries, "beacon")
-			if errBeacon == nil {
-				// there can be more than one
-				var beacons []interface{}
-				handler := func(beaconByte []byte, dataType jsonparser.ValueType, offset int, err error) {
-					beaconVal, err2 := jsonparser.GetString(beaconByte, "beacon")
-					returnError = err2
-					beacons = append(beacons, map[string]interface{}{"beacon": beaconVal})
-				}
-				_, returnError = jsonparser.ArrayEach(value, handler)
-				properties[propertyName] = beacons
-			} else {
-				// check how many entries there are in the array by counting the ",". This allows us to allocate an
-				// array with the right size without extending it with every append.
-				// The size can be too large for string arrays, when they contain "," as part of their content.
-				entryCount := 0
-				for _, b := range arrayEntries {
-					if b == uint8(44) { // ',' as byte
-						entryCount++
-					}
-				}
-
-				array := make([]interface{}, 0, entryCount)
-				_, err = jsonparser.ArrayEach(value, func(innerValue []byte, innerDataType jsonparser.ValueType, offset int, innerErr error) {
-					var val interface{}
-
-					switch innerDataType {
-					case jsonparser.Number, jsonparser.String, jsonparser.Boolean:
-						val, err = parseValues(innerDataType, innerValue)
-						if err != nil {
-							returnError = err
-							return
-						}
-					case jsonparser.Object:
-						nestedProps := map[string]interface{}{}
-						err := json.Unmarshal(innerValue, &nestedProps)
-						if err != nil {
-							returnError = err
-							return
-						}
-						val = nestedProps
-					default:
-						returnError = fmt.Errorf("unknown data type ArrayEach %v", innerDataType)
-						return
-					}
-					array = append(array, val)
-				})
-				if err != nil {
-					returnError = err
-				}
-				properties[propertyName] = array
-
-			}
-		case jsonparser.Object:
-			// nested objects and geo-props and phonenumbers.
-			//
-			// we do not have the schema for nested object and cannot use the efficient jsonparser for them
-			//  (we could for phonenumbers and geo-props but they are not worth the effort)
-			// however this part is only called if
-			// - one of the datatypes is present
-			// - AND the user requests them
-			// => the performance impact is minimal
-			nestedProps := map[string]interface{}{}
-			err := json.Unmarshal(value, &nestedProps)
-			if err != nil {
-				returnError = err
-			}
-			properties[propertyName] = nestedProps
-		default:
-			returnError = fmt.Errorf("unknown data type %v", dataType)
+		val, err := unmarshalPropertyValue(value, dataType)
+		if err != nil {
+			returnError = err
+			return
 		}
+		properties[propertyPaths[idx][len(propertyPaths[idx])-1]] = val
 	}, propertyPaths...)
 
 	return returnError
+}
+
+// unmarshalStoredProperties decodes every key of data as json.Unmarshal does, without
+// reflection, except that a non-empty reference list comes back as models.MultipleRef.
+// An object stored without properties holds null.
+func unmarshalStoredProperties(data []byte) (map[string]interface{}, error) {
+	if string(data) == "null" {
+		return nil, nil
+	}
+	properties := map[string]interface{}{}
+	err := jsonparser.ObjectEach(data, func(key, value []byte, dataType jsonparser.ValueType, _ int) error {
+		val, err := unmarshalPropertyValue(value, dataType)
+		if err != nil {
+			return err
+		}
+		properties[string(key)] = val
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return properties, nil
+}
+
+// unmarshalPropertyValue decodes one top-level property value, copying it out of value.
+func unmarshalPropertyValue(value []byte, dataType jsonparser.ValueType) (interface{}, error) {
+	switch dataType {
+	case jsonparser.Number, jsonparser.String, jsonparser.Boolean:
+		return parseValues(dataType, value)
+	case jsonparser.Null:
+		return nil, nil
+	case jsonparser.Array:
+		return unmarshalPropertyArray(value)
+	case jsonparser.Object:
+		return unmarshalObject(value)
+	default:
+		return nil, fmt.Errorf("unknown data type %v", dataType)
+	}
+}
+
+// unmarshalObject decodes nested objects, geo coordinates and phone numbers with
+// json.Unmarshal, since jsonparser could walk them only with their schema.
+func unmarshalObject(value []byte) (map[string]interface{}, error) {
+	out := map[string]interface{}{}
+	if err := json.Unmarshal(value, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// unmarshalPropertyArray returns a non-empty array parseCrossRef accepts as
+// models.MultipleRef, and any other array as []interface{}.
+func unmarshalPropertyArray(value []byte) (interface{}, error) {
+	count, maybeRefs := countArrayEntries(value[1 : len(value)-1])
+	if maybeRefs {
+		if refs, ok := unmarshalRefs(value, count); ok {
+			return refs, nil
+		}
+	}
+
+	array := make([]interface{}, 0, count)
+	var elemErr error
+	_, err := jsonparser.ArrayEach(value, func(innerValue []byte, innerDataType jsonparser.ValueType, _ int, _ error) {
+		if elemErr != nil {
+			return
+		}
+
+		var val interface{}
+		switch innerDataType {
+		case jsonparser.Number, jsonparser.String, jsonparser.Boolean:
+			val, elemErr = parseValues(innerDataType, innerValue)
+		case jsonparser.Object:
+			val, elemErr = unmarshalObject(innerValue)
+		default:
+			elemErr = fmt.Errorf("unknown data type ArrayEach %v", innerDataType)
+		}
+		array = append(array, val)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if elemErr != nil {
+		return nil, elemErr
+	}
+	return array, nil
+}
+
+// countArrayEntries counts the elements of a JSON array given without its
+// brackets. Commas inside strings, objects and nested arrays separate nothing.
+// maybeRefs is false when no string in the array can decode to beacon, so the
+// array holds no reference and unmarshalRefs need not walk its first element.
+func countArrayEntries(entries []byte) (count int, maybeRefs bool) {
+	if len(entries) == 0 {
+		return 0, false
+	}
+	count = 1
+	depth := 0
+	for i := 0; i < len(entries); i++ {
+		switch entries[i] {
+		case '"':
+			end := closingQuote(entries, i+1)
+			maybeRefs = maybeRefs || mayDecodeToBeacon(entries[i+1:end])
+			i = end
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+		case ',':
+			if depth == 0 {
+				count++
+			}
+		}
+	}
+	return count, maybeRefs
+}
+
+// mayDecodeToBeacon reports whether a JSON string body can decode to beacon.
+// Only a 6-byte escape encodes a letter, so an escaped beacon takes 11 to 36 bytes.
+func mayDecodeToBeacon(body []byte) bool {
+	if len(body) == len("beacon") {
+		return string(body) == "beacon"
+	}
+	return len(body) >= 11 && len(body) <= 36 && bytes.IndexByte(body, '\\') >= 0
+}
+
+// closingQuote returns the index of the quote that ends the string whose body
+// starts at start, or len(b) if none does. Beacons and text are mostly string
+// body, which IndexByte skips far faster than a byte loop.
+func closingQuote(b []byte, start int) int {
+	for i := start; ; {
+		j := bytes.IndexByte(b[i:], '"')
+		if j < 0 {
+			return len(b)
+		}
+		quote := i + j
+		backslashes := 0
+		for k := quote - 1; k >= start && b[k] == '\\'; k-- {
+			backslashes++
+		}
+		if backslashes%2 == 0 { // an odd run ends in \" and escapes the quote
+			return quote
+		}
+		i = quote + 1
+	}
+}
+
+var errNotRef = errors.New("not a reference")
+
+// unmarshalRefs builds the MultipleRef parseCrossRef would build from json.Unmarshal's
+// decode of value, without a map per reference. ok is false for an empty array
+// and for any array parseCrossRef refuses.
+func unmarshalRefs(value []byte, count int) (models.MultipleRef, bool) {
+	// a peek at the first element keeps ArrayEach from walking a primitive array twice
+	if count == 0 || bytes.TrimLeft(value[1:], " \t\r\n")[0] != '{' {
+		return nil, false
+	}
+
+	var refs models.MultipleRef
+	_, err := jsonparser.ArrayEachErr(value, func(elem []byte, dt jsonparser.ValueType, _ int, _ error) error {
+		ref, ok := unmarshalRef(elem, dt)
+		if !ok {
+			return errNotRef
+		}
+		if refs == nil {
+			refs = make(models.MultipleRef, 0, count)
+		}
+		refs = append(refs, ref)
+		return nil
+	})
+	if err != nil {
+		return nil, false
+	}
+	return refs, true
+}
+
+// unmarshalRef accepts the elements parseCrossRef accepts, an object with a string
+// beacon and an optional classification that parseRefClassificationMeta parses.
+// It ignores any other key, and of a repeated key it keeps the last, as json.Unmarshal does.
+func unmarshalRef(elem []byte, dt jsonparser.ValueType) (*models.SingleRef, bool) {
+	if dt != jsonparser.Object {
+		return nil, false
+	}
+
+	var beacon, classification []byte
+	var beaconType, classificationType jsonparser.ValueType // NotExist until seen
+	if jsonparser.ObjectEach(elem, func(key, value []byte, vt jsonparser.ValueType, _ int) error {
+		switch string(key) {
+		case "beacon":
+			beacon, beaconType = value, vt
+		case "classification":
+			classification, classificationType = value, vt
+		}
+		return nil
+	}) != nil || beaconType != jsonparser.String {
+		return nil, false
+	}
+
+	s, err := jsonparser.ParseString(beacon)
+	if err != nil {
+		return nil, false
+	}
+	ref := &models.SingleRef{Beacon: strfmt.URI(s)}
+
+	switch classificationType {
+	case jsonparser.NotExist:
+		return ref, true
+	case jsonparser.Object:
+		asMap, err := unmarshalObject(classification)
+		if err != nil {
+			return nil, false
+		}
+		if ref.Classification, err = parseRefClassificationMeta(asMap); err != nil {
+			return nil, false
+		}
+		return ref, true
+	default:
+		return nil, false
+	}
 }
 
 func parseValues(dt jsonparser.ValueType, value []byte) (interface{}, error) {
@@ -1545,10 +1695,9 @@ func (ko *Object) UnmarshalBinaryDisk(data []byte, className string) error {
 	return ko.UnmarshalBinaryDiskWithProps(data, className, nil)
 }
 
-// UnmarshalBinaryDiskWithProps is UnmarshalBinaryDisk with a known property
-// set: a non-nil properties decodes the property blob via UnmarshalProperties
-// (no reflection) instead of json.Unmarshal. Names not listed are dropped, so
-// callers must pass every property that can be present on disk.
+// UnmarshalBinaryDiskWithProps is UnmarshalBinaryDisk that decodes properties with
+// jsonparser when properties is non-nil. Any extraction but StoredPropertiesExtraction
+// drops the names it does not list, so its callers must list every stored property.
 func (ko *Object) UnmarshalBinaryDiskWithProps(data []byte, className string, properties *PropertyExtraction) error {
 	if className == "" {
 		return errors.New("className is required for UnmarshalBinaryDisk; use UnmarshalBinaryNetwork to fall back to the on-disk value")
@@ -2029,6 +2178,11 @@ func (ko *Object) parseObject(uuid strfmt.UUID, create, update int64, className 
 	if len(propsB) > 0 {
 		if properties == nil || propLength == 0 {
 			if err := json.Unmarshal(propsB, &returnProps); err != nil {
+				return errors.Wrapf(err, "unmarshal property bytes: size %d", len(propsB))
+			}
+		} else if properties.allStored {
+			var err error
+			if returnProps, err = unmarshalStoredProperties(propsB); err != nil {
 				return errors.Wrapf(err, "unmarshal property bytes: size %d", len(propsB))
 			}
 		} else if len(propsB) >= int(propLength) {

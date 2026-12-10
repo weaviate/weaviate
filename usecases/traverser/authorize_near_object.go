@@ -43,15 +43,40 @@ func (t *Traverser) authorizeNearObjectBeacon(ctx context.Context,
 		return nil
 	}
 
-	target := t.resolveAliasIfPresent(schema.UppercaseClassName(ref.Class))
-	// the index lookup downstream is case-insensitive, so a same-collection
-	// beacon in any casing is covered by the caller's own authorization
-	if strings.EqualFold(target, t.resolveAliasIfPresent(schema.UppercaseClassName(className))) {
+	// Lowercase both names, as the db's index lookup does. strings.EqualFold
+	// gives different answers: it does not match "İ" with "I".
+	searched := strings.ToLower(t.resolveAliasIfPresent(schema.UppercaseClassName(className)))
+	if strings.ToLower(ref.Class) == searched {
+		// the read opens the searched collection's own index
+		return nil
+	}
+
+	target := t.beaconReadClass(ref.Class)
+	if strings.ToLower(target) == searched {
 		return nil
 	}
 
 	return t.authorizer.Authorize(ctx, principal, authorization.READ,
 		authorization.Objects(target, tenant))
+}
+
+// beaconReadClass returns the class whose lowercased name equals the lowercased
+// beacon class, mirroring the db's index lookup. With no such class it falls
+// back to the alias-resolved name. The read does not resolve aliases, so such
+// a beacon fails with not found or forbidden.
+func (t *Traverser) beaconReadClass(beaconClass string) string {
+	id := strings.ToLower(beaconClass)
+	// Class names differing only in case cannot coexist, so a direct hit is the
+	// class the scan below would find, without copying the schema.
+	if c := t.schemaGetter.ReadOnlyClass(schema.UppercaseClassName(beaconClass)); c != nil && strings.ToLower(c.Class) == id {
+		return c.Class
+	}
+	for _, class := range t.schemaGetter.ReadOnlySchema().Classes {
+		if class != nil && strings.ToLower(class.Class) == id {
+			return class.Class
+		}
+	}
+	return t.resolveAliasIfPresent(schema.UppercaseClassName(beaconClass))
 }
 
 func (t *Traverser) resolveAliasIfPresent(className string) string {

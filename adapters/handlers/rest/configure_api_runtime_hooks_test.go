@@ -71,7 +71,7 @@ func TestRuntimeConfigHooks(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			hooks, err := runtimeConfigHooks(appStateWithOIDC(logger, crons, tt.oidc), t.Context())
+			hooks, err := runtimeConfigHooks(appStateWithOIDC(logger, crons, tt.oidc), t.Context(), &idleShardCollectorRef{})
 
 			require.NoError(t, err, "the map a real deployment registers must pass the merge guard")
 			assert.Equal(t, tt.wantKeys, slices.Sorted(maps.Keys(hooks)))
@@ -91,7 +91,7 @@ func TestMergeRuntimeHooks(t *testing.T) {
 	// taken from the builder itself and stripped of what the merge adds, so a
 	// key renamed there cannot leave this test asserting against a stale one.
 	registered := func() map[string]func() error {
-		hooks, err := runtimeConfigHooks(appStateWithOIDC(logger, crons, true), t.Context())
+		hooks, err := runtimeConfigHooks(appStateWithOIDC(logger, crons, true), t.Context(), &idleShardCollectorRef{})
 		require.NoError(t, err)
 		for key := range crons.RuntimeConfigHooks() {
 			delete(hooks, key)

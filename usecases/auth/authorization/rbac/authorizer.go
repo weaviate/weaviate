@@ -28,11 +28,9 @@ import (
 
 const AuditLogVersion = 2
 
-// auditFields produces the per-request audit log fields shared between
-// Authorize and FilterAuthorizedResources. On namespace enabled clusters it adds
-// either namespace=<short> for namespace-bound principals or
-// global_operator=true for operator-level principals; NS-disabled clusters
-// emit neither field.
+// auditFields builds the audit log fields of one authorization request. On a
+// namespace-enabled cluster it adds global_operator=true or namespace=<short>,
+// or unclassified=true for a principal failing namespacing.IsClassified.
 func (m *Manager) auditFields(principal *models.Principal) logrus.Fields {
 	f := logrus.Fields{
 		"action":           "authorize",
@@ -42,16 +40,14 @@ func (m *Manager) auditFields(principal *models.Principal) logrus.Fields {
 	}
 	if m.namespacesEnabled {
 		switch {
+		case !namespacing.IsClassified(principal):
+			m.logger.WithField("user", principal.Username).
+				Warn("rbac: principal is not exactly one of namespace-confined and global operator on namespace-enabled cluster")
+			f["unclassified"] = true
 		case principal.IsGlobalOperator:
 			f["global_operator"] = true
-		case principal.Namespace != "":
-			f["namespace"] = principal.Namespace
 		default:
-			// Producer drift: principal carries neither a namespace nor the
-			// operator flag. Label it unclassified rather than operator, and warn.
-			m.logger.WithField("user", principal.Username).
-				Warn("rbac: principal missing namespace and global-operator classification on namespace-enabled cluster")
-			f["unclassified"] = true
+			f["namespace"] = principal.Namespace
 		}
 	}
 	return f
@@ -93,8 +89,18 @@ func (m *Manager) authorize(ctx context.Context, principal *models.Principal, ve
 	}
 	permResults := make([]logrus.Fields, 0, len(uniqueResources))
 
+	cover := authorization.IsCover(ctx)
 	for _, resource := range uniqueResources {
-		allowed, err := m.checkPermissions(principal, resource, verb)
+		request := resource
+		if cover {
+			request = resource + coverSuffix
+		}
+		var allowed bool
+		var err error
+		// A forged cover suffix would match as the name before it.
+		if strings.IndexByte(resource, 0) < 0 {
+			allowed, err = m.checkPermissions(principal, request, verb)
+		}
 		if err != nil {
 			logger.WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
 			return enforceError(err)
@@ -222,6 +228,10 @@ func (m *Manager) FilterAuthorizedResources(ctx context.Context, principal *mode
 	permResults := make([]logrus.Fields, 0, len(uniqueResources))
 
 	for _, resource := range uniqueResources {
+		// A forged cover suffix would match as the name before it.
+		if strings.IndexByte(resource, 0) >= 0 {
+			continue
+		}
 		allowed, err := m.checkPermissions(principal, resource, verb)
 		if err != nil {
 			logger.WithField("resource", resource).Errorf("failed to enforce policy: %v", err)

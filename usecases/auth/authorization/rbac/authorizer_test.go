@@ -32,7 +32,9 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	authzErrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/rolevisibility"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
 func TestAuthorize(t *testing.T) {
@@ -763,7 +765,7 @@ func TestAudit_NamespaceFields(t *testing.T) {
 				"user":             "alice",
 				"action":           "authorize",
 			},
-			wantAbsent:      []string{"namespace", "global_operator"},
+			wantAbsent:      []string{"namespace", "global_operator", "unclassified"},
 			wantPrettyMatch: "Collection: Movies",
 		},
 		{
@@ -880,46 +882,56 @@ func TestAudit_NamespaceFields_DenyPath(t *testing.T) {
 	require.False(t, hasGlobal)
 }
 
-// TestAudit_MalformedPrincipal_MarksUnclassifiedAndWarns covers the
-// drift branch in auditFields: on a namespace enabled cluster a principal with
-// neither IsGlobalOperator nor Namespace set is labeled unclassified=true (not
-// global_operator) and a Warn-level entry surfaces the producer-side drift.
-func TestAudit_MalformedPrincipal_MarksUnclassifiedAndWarns(t *testing.T) {
-	logger, hook := test.NewNullLogger()
-	m, err := setupNSEnabledTestManager(t, logger)
-	require.NoError(t, err)
-
-	p := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}
-
-	_, err = m.casbin.AddNamedPolicy("p", conv.PrefixRoleName("audit-role"),
-		"*", authorization.READ, authorization.DataDomain)
-	require.NoError(t, err)
-	_, err = m.casbin.AddRoleForUser(
-		conv.UserNameWithTypeFromId(p.Username, authentication.AuthTypeDb),
-		conv.PrefixRoleName("audit-role"))
-	require.NoError(t, err)
-
-	require.NoError(t, m.Authorize(context.Background(), p, authorization.READ,
-		authorization.ShardsData("Movies", "*")...))
-
-	var warnEntry, infoEntry *logrus.Entry
-	for _, e := range hook.AllEntries() {
-		switch e.Level { //nolint:exhaustive // only Warn/Info are produced here
-		case logrus.WarnLevel:
-			warnEntry = e
-		case logrus.InfoLevel:
-			infoEntry = e
-		}
+// TestAudit_UnclassifiedPrincipal_DeniedAndWarns pins that on a namespace-enabled
+// cluster Authorize denies a granted principal failing namespacing.IsClassified,
+// warns, and audits the deny as unclassified, not as global_operator or namespace.
+func TestAudit_UnclassifiedPrincipal_DeniedAndWarns(t *testing.T) {
+	tests := []struct {
+		name      string
+		principal *models.Principal
+	}{
+		{name: "neither namespace nor operator", principal: &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}},
+		{name: "both namespace and operator", principal: &models.Principal{Username: "alice", Namespace: "customer1", IsGlobalOperator: true, UserType: models.UserTypeInputDb}},
 	}
-	require.NotNil(t, warnEntry, "warn must surface for misclassified principal")
-	require.Contains(t, warnEntry.Message, "missing namespace and global-operator classification")
 
-	require.NotNil(t, infoEntry, "audit info entry must still be emitted")
-	require.Equal(t, true, infoEntry.Data["unclassified"])
-	_, hasGlobal := infoEntry.Data["global_operator"]
-	require.False(t, hasGlobal, "unclassified principal must not be labeled global_operator")
-	_, hasNS := infoEntry.Data["namespace"]
-	require.False(t, hasNS)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, hook := test.NewNullLogger()
+			m, err := setupNSEnabledTestManager(t, logger)
+			require.NoError(t, err)
+
+			_, err = m.casbin.AddNamedPolicy("p", conv.PrefixRoleName("audit-role"),
+				"*", authorization.READ, authorization.DataDomain)
+			require.NoError(t, err)
+			_, err = m.casbin.AddRoleForUser(
+				conv.UserNameWithTypeFromId(tt.principal.Username, authentication.AuthTypeDb),
+				conv.PrefixRoleName("audit-role"))
+			require.NoError(t, err)
+
+			err = m.Authorize(context.Background(), tt.principal, authorization.READ,
+				authorization.ShardsData("Movies", "*")...)
+			require.ErrorAs(t, err, new(authzErrors.Forbidden))
+
+			var warnEntry, denyEntry *logrus.Entry
+			for _, e := range hook.AllEntries() {
+				switch e.Level {
+				case logrus.WarnLevel:
+					warnEntry = e
+				case logrus.ErrorLevel:
+					denyEntry = e
+				default:
+				}
+			}
+			require.NotNil(t, warnEntry)
+			require.Equal(t, "rbac: principal is not exactly one of namespace-confined and global operator on namespace-enabled cluster", warnEntry.Message)
+
+			require.NotNil(t, denyEntry)
+			require.Equal(t, "authorization denied", denyEntry.Message)
+			require.Equal(t, true, denyEntry.Data["unclassified"])
+			require.NotContains(t, denyEntry.Data, "global_operator")
+			require.NotContains(t, denyEntry.Data, "namespace")
+		})
+	}
 }
 
 // TestAuthorizeEnforceErrorOmitsStack checks that a matcher panic on a stored
@@ -1077,8 +1089,8 @@ func TestNarrowedViewerVsReadOnly_ClusterReadDenied(t *testing.T) {
 	_, err = m.casbin.AddRoleForUser(readOnlyKey, conv.PrefixRoleName(authorization.ReadOnly))
 	require.NoError(t, err)
 
-	viewer := &models.Principal{Username: viewerSubject, UserType: models.UserTypeInputDb}
-	readOnly := &models.Principal{Username: readOnlySubject, UserType: models.UserTypeInputDb}
+	viewer := &models.Principal{Username: viewerSubject, UserType: models.UserTypeInputDb, IsGlobalOperator: true}
+	readOnly := &models.Principal{Username: readOnlySubject, UserType: models.UserTypeInputDb, IsGlobalOperator: true}
 
 	// Cluster-only read surfaces — none of these are in the narrowed viewer
 	// allowlist (collections/data/tenants/aliases). read-only keeps wildcard
@@ -1110,7 +1122,7 @@ func TestNarrowedViewerVsReadOnly_ClusterReadDenied(t *testing.T) {
 // satisfies a minimal request. This does not help a namespaced caller, who is
 // denied every nodes request.
 func TestAuthorize_NodesVerboseImpliesMinimal(t *testing.T) {
-	global := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}
+	global := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb, IsGlobalOperator: true}
 	namespaced := &models.Principal{Username: "customer1:alice", Namespace: "customer1", UserType: models.UserTypeInputDb}
 
 	nodesGrant := func(verbosity, collection string) *models.PermissionNodes {
@@ -1327,6 +1339,83 @@ func TestAuthorize_DenialKeepsGroupGrants(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, granted, allowed)
 			assert.Equal(t, tt.groups, principal.Groups)
+		})
+	}
+}
+
+// TestTenantGrantDoesNotReachCollection checks that a tenant grant whose
+// pattern also matches the collection-level "#" updates and deletes tenants,
+// never the collection itself, for global and namespace-confined callers.
+func TestTenantGrantDoesNotReachCollection(t *testing.T) {
+	for _, tc := range []struct{ tenantPattern, tenant string }{
+		{"*", "t1"}, {".+", "t1"}, {".", "a"}, {"(.*)", "t1"}, {`\x23|t1`, "t1"},
+	} {
+		for _, namespace := range []string{"", "customer1"} {
+			t.Run(tc.tenantPattern+"/namespace="+namespace, func(t *testing.T) {
+				logger, _ := test.NewNullLogger()
+				m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, namespace != "", nil, logger)
+				require.NoError(t, err)
+				var perms []*models.Permission
+				for _, action := range []string{authorization.UpdateTenants, authorization.DeleteTenants} {
+					perms = append(perms, &models.Permission{
+						Action:  authorization.String(action),
+						Tenants: &models.PermissionTenants{Collection: authorization.String("Movies"), Tenant: authorization.String(tc.tenantPattern)},
+					})
+				}
+				policies, err := conv.RolesToPolicies(&models.Role{Name: authorization.String("tenant-admin"), Permissions: perms})
+				require.NoError(t, err)
+				require.NoError(t, m.CreateRolesPermissions(policies))
+				require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb), []string{"tenant-admin"}))
+				alice := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb, Namespace: namespace}
+				collection := namespacing.QualifiedName(namespace, "Movies")
+				ctx := context.Background()
+
+				for _, verb := range []string{authorization.UPDATE, authorization.DELETE} {
+					require.NoError(t, m.Authorize(ctx, alice, verb, authorization.ShardsMetadata(collection, tc.tenant)...))
+					require.Error(t, m.Authorize(ctx, alice, verb, authorization.CollectionsMetadata(collection)...))
+				}
+			})
+		}
+	}
+}
+
+// TestAuthorizeRefusesNUL pins that a NUL from a request never reaches the
+// matcher, where it would mark the request as a granted pattern.
+func TestAuthorizeRefusesNUL(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	m, err := setupTestManager(t, logger)
+	require.NoError(t, err)
+	policies, err := conv.RolesToPolicies(&models.Role{Name: authorization.String("bob-reader"), Permissions: []*models.Permission{{
+		Action: authorization.String(authorization.ReadUsers), Users: &models.PermissionUsers{Users: authorization.String("bob")},
+	}}})
+	require.NoError(t, err)
+	require.NoError(t, m.CreateRolesPermissions(policies))
+	require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb), []string{"bob-reader"}))
+	alice := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}
+	ctx := context.Background()
+
+	require.NoError(t, m.Authorize(ctx, alice, authorization.READ, "users/bob"))
+	forged := "users/bob" + coverSuffix
+	require.Error(t, m.Authorize(ctx, alice, authorization.READ, forged))
+	got, err := m.FilterAuthorizedResources(ctx, alice, authorization.READ, "users/bob", forged)
+	require.NoError(t, err)
+	require.Equal(t, []string{"users/bob"}, got)
+}
+
+// TestNamespacedAdminCoversBuiltInRoles pins that a namespaced admin holds
+// every permission of the built-in roles it may see and assign, mcp included.
+func TestNamespacedAdminCoversBuiltInRoles(t *testing.T) {
+	for _, role := range []string{authorization.Viewer, authorization.Admin} {
+		t.Run(role, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, true, nil, logger)
+			require.NoError(t, err)
+			require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb), []string{authorization.Admin}))
+			alice := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb, Namespace: "customer1"}
+
+			policies, err := conv.RolesToPolicies(&models.Role{Name: authorization.String(role), Permissions: authorization.BuiltInPermissionsFor(true)[role]})
+			require.NoError(t, err)
+			require.NoError(t, rolevisibility.AuthorizePolicies(context.Background(), m, alice, "customer1", policies[role]))
 		})
 	}
 }

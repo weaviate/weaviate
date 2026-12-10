@@ -16,6 +16,7 @@ package db
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -25,6 +26,8 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/filters"
+	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 )
 
 // failUnregisterCtrl wraps a real CycleCallbackCtrl so IsActive/Activate/
@@ -79,11 +82,28 @@ func TestShardDrop_StoreShutdownReachedOnPreShutdownFailure(t *testing.T) {
 
 	boom := injectPreShutdownFailure(t, shard)
 
-	err := shard.drop(false)
+	err := shard.drop()
 	require.Error(t, err, "shard.drop must surface the pre-shutdown failure")
 	require.ErrorContains(t, err, boom.Error())
 
 	require.NoError(t, lsmkv.GlobalBucketRegistry.TryAdd(idBucketPath),
 		"the deferred store.Shutdown guard must deregister the shard's buckets even when a pre-shutdown step failed")
 	lsmkv.GlobalBucketRegistry.Remove(idBucketPath)
+}
+
+// A queue that fails to drop must not keep the shard's other queues
+// registered, or a shard created again with the same name cannot load.
+func TestShardDrop_UnregistersEveryQueueWhenOneDropFails(t *testing.T) {
+	ctx := testCtx()
+	shardLike, idx := testShardWithSettings(t, ctx, &models.Class{Class: "DropQueues"},
+		hfresh.NewDefaultUserConfig(), false, true)
+	shard := underlyingShard(t, shardLike)
+	require.Equal(t, 5, idx.scheduler.QueueCount(), "the vector index queue and the four HFresh task queues")
+
+	// the vector index queue cannot remove its directory from a read-only shard directory
+	require.NoError(t, os.Chmod(shard.path(), 0o555))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(shard.path(), 0o755)) })
+
+	require.Error(t, shard.drop())
+	require.Zero(t, idx.scheduler.QueueCount())
 }

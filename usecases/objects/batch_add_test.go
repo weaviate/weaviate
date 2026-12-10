@@ -136,11 +136,13 @@ func Test_BatchManager_AddObjects_WithNoVectorizerModule(t *testing.T) {
 	t.Run("object without class", func(t *testing.T) {
 		ids := []strfmt.UUID{"8d5a3aa2-3c8c-4f4e-9a3c-7d6f2bfa0c11", "8d5a3aa2-3c8c-4f4e-9a3c-7d6f2bfa0c12"}
 		namespaced := &models.Principal{Username: "u", Namespace: "customer1"}
+		operator := &models.Principal{Username: "admin", IsGlobalOperator: true}
 		tests := []struct {
 			name          string
 			principal     *models.Principal
 			nsEnabled     bool
 			class         string
+			firstClass    string
 			secondClass   string
 			denyAll       bool
 			wantActivated map[string][]string
@@ -151,6 +153,22 @@ func Test_BatchManager_AddObjects_WithNoVectorizerModule(t *testing.T) {
 				wantActivated: map[string][]string{"customer1:Foo": {"t1"}},
 			},
 			{name: "every object, caller denied everything", class: "Foo", denyAll: true},
+			{
+				name: "global operator, bare namespace prefix", principal: operator, nsEnabled: true, firstClass: "customer1:",
+				class: "customer1:Foo", secondClass: "customer1:Foo", wantActivated: map[string][]string{"customer1:Foo": {"t1"}},
+			},
+			{
+				name: "global operator, separator alone", principal: operator, nsEnabled: true, firstClass: ":",
+				class: "customer1:Foo", secondClass: "customer1:Foo", wantActivated: map[string][]string{"customer1:Foo": {"t1"}},
+			},
+			{
+				name: "namespaced caller, bare namespace prefix", principal: namespaced, nsEnabled: true, firstClass: "customer1:",
+				class: "customer1:Foo", secondClass: "Foo", wantActivated: map[string][]string{"customer1:Foo": {"t1"}},
+			},
+			{
+				name: "namespaces off, bare namespace prefix", firstClass: "customer1:", class: "Foo", secondClass: "Foo",
+				wantActivated: map[string][]string{"Foo": {"t1"}},
+			},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -160,8 +178,9 @@ func Test_BatchManager_AddObjects_WithNoVectorizerModule(t *testing.T) {
 				}}
 				var sm *fakeSchemaManager
 				_, b, repo, mp, authz := newNSManagers(t, classes, tt.nsEnabled, func(_ *config.WeaviateConfig, s *fakeSchemaManager) { sm = s })
-				// Deny the every-collection resource, as RBAC does for a caller scoped to named collections.
-				authz.Deny(authorization.ShardsData("", "")...)
+				// Deny every resource authorizing the first object could check, as RBAC does for a
+				// caller scoped to named collections.
+				authz.Deny(authorization.ShardsData(tt.firstClass, "", "t2")...)
 				if tt.denyAll {
 					authz.SetErr(errors.New("forbidden"))
 				}
@@ -169,7 +188,7 @@ func Test_BatchManager_AddObjects_WithNoVectorizerModule(t *testing.T) {
 				mp.On("BatchUpdateVector").Return(nil, nil)
 
 				objs := []*models.Object{
-					{Class: "", ID: ids[0], Tenant: "t2", Vector: []float32{0.1, 0.1, 0.1111}},
+					{Class: tt.firstClass, ID: ids[0], Tenant: "t2", Vector: []float32{0.1, 0.1, 0.1111}},
 					{Class: tt.secondClass, ID: ids[1], Tenant: "t1", Vector: []float32{0.2, 0.2, 0.2222}},
 				}
 				resp, err := b.AddObjects(ctx, tt.principal, objs, []*string{}, nil)
@@ -177,7 +196,7 @@ func Test_BatchManager_AddObjects_WithNoVectorizerModule(t *testing.T) {
 				require.Len(t, resp, 2)
 
 				for i, entry := range resp {
-					if objs[i].Class != "" {
+					if objs[i].Class != tt.firstClass {
 						require.NoError(t, entry.Err)
 						require.Equal(t, tt.class, entry.Object.Class)
 						continue
@@ -651,6 +670,75 @@ func Test_BatchManager_AddObjects_LocalSchemaBehind(t *testing.T) {
 			assert.Equal(t, []uint64{classVersion}, schemaManager.WaitedVersions, "the batch waits once")
 			assert.Len(t, class.Properties, 1, "no property is added")
 			objectFinder.AssertNotCalled(t, "BatchPutObjects", mock.Anything)
+		})
+	}
+}
+
+func Test_BatchManager_AddObjects_AuthorizesSharedReferenceTargetOnce(t *testing.T) {
+	const (
+		targetA = "weaviate://localhost/Target/5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc"
+		targetB = "weaviate://localhost/Other/8b1fc0c1-1a1c-4bd4-9a0b-9f4b7b1f0c2d"
+	)
+	tests := []struct {
+		name    string
+		beacons []string
+		want    [][]string
+	}{
+		{
+			name:    "same target",
+			beacons: []string{targetA, targetA},
+			want:    [][]string{authorization.ShardsData("Target", "")},
+		},
+		{
+			name:    "different targets",
+			beacons: []string{targetA, targetB},
+			want: [][]string{
+				authorization.ShardsData("Target", ""),
+				authorization.ShardsData("Other", ""),
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sch := schema.Schema{Objects: &models.Schema{Classes: []*models.Class{
+				{
+					Class: "Source", VectorIndexConfig: hnsw.UserConfig{},
+					Properties: []*models.Property{{Name: "friend", DataType: []string{"Target", "Other"}}},
+				},
+				{Class: "Target", VectorIndexConfig: hnsw.UserConfig{}},
+				{Class: "Other", VectorIndexConfig: hnsw.UserConfig{}},
+			}}}
+			objectFinder := &fakeObjectFinder{}
+			objectFinder.On("Exists", mock.Anything, mock.Anything).Return(true, nil)
+			objectFinder.On("BatchPutObjects", mock.Anything).Return(nil)
+			cfg := &config.WeaviateConfig{}
+			schemaManager := &fakeSchemaManager{GetSchemaResponse: sch}
+			logger, _ := test.NewNullLogger()
+			modulesProvider := getFakeModulesProvider()
+			modulesProvider.On("BatchUpdateVector").Return(nil, nil)
+			authorizer := mocks.NewMockAuthorizer()
+			manager := NewBatchManager(objectFinder, modulesProvider, schemaManager, cfg, logger, authorizer, nil,
+				NewAutoSchemaManager(schemaManager, objectFinder, cfg, logger, prometheus.NewPedanticRegistry()), namespacing.Disabled)
+
+			objs := make([]*models.Object, len(tc.beacons))
+			for i, beacon := range tc.beacons {
+				objs[i] = &models.Object{Class: "Source", Properties: map[string]any{
+					"friend": []any{map[string]any{"beacon": beacon}},
+				}}
+			}
+			added, err := manager.AddObjects(context.Background(), nil, objs, []*string{}, nil)
+			require.NoError(t, err)
+			for _, a := range added {
+				require.NoError(t, a.Err)
+			}
+
+			var got [][]string
+			for _, call := range authorizer.Calls() {
+				if call.Verb == authorization.READ {
+					got = append(got, call.Resources)
+				}
+			}
+			require.Equal(t, tc.want, got)
 		})
 	}
 }

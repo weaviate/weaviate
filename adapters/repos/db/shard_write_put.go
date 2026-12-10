@@ -74,6 +74,11 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 			return errors.Wrapf(err, "update multi vector index for target vector %s", targetVector)
 		}
 	}
+	if status.docIDChanged {
+		if err := s.deleteOldDocIDFromMissingVectors(object, status.oldDocID); err != nil {
+			return err
+		}
+	}
 
 	if s.hasLegacyVectorIndex() {
 		if err := s.updateVectorIndex(ctx, object.Vector, status, ""); err != nil {
@@ -94,6 +99,34 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 	}
 
 	return nil
+}
+
+// deleteOldDocIDFromMissingVectors removes oldDocID from the named vector
+// indexes the new object carries no vector for; the indexes of vectors it does
+// carry are updated by updateVectorInVectorIndex.
+func (s *Shard) deleteOldDocIDFromMissingVectors(object *storobj.Object, oldDocID uint64) error {
+	var class *models.Class
+	return s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
+		if targetVector == "" {
+			return nil
+		}
+		if _, ok := object.Vectors[targetVector]; ok {
+			return nil
+		}
+		if _, ok := object.MultiVectors[targetVector]; ok {
+			return nil
+		}
+		if class == nil {
+			class = s.index.getClass()
+		}
+		if isDroppedVectorIndex(class, targetVector) {
+			return nil
+		}
+		if err := queue.Delete(oldDocID); err != nil {
+			return errors.Wrapf(err, "delete doc id %d from vector index for target vector %s", oldDocID, targetVector)
+		}
+		return nil
+	})
 }
 
 // as the name implies this method only performs the insertions, but completely
@@ -391,6 +424,11 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 			return errors.Wrap(err, "upsert object data")
 		}
 		s.metrics.PutObjectUpsertObject(before)
+		// Out of the universe right after the row write, so NotEqual cannot match an id the
+		// vector index still holds, and no later failure can strand it there.
+		if status.docIDChanged {
+			s.bitmapFactory.RemoveIds(status.oldDocID)
+		}
 
 		// Tee before hashtree: the bucket is the SSOT for movement catchup.
 		s.AppendChangeLogPut(idBytes, obj.LastUpdateTimeUnix(), objBinary)
@@ -613,15 +651,6 @@ func (s *Shard) updateInvertedIndexLSM(object *storobj.Object,
 		if err := s.subtractPropLengths(prevProps); err != nil {
 			s.index.logger.WithField("action", "subtractPropLengths").WithError(err).Error("could not subtract prop lengths")
 		}
-	}
-
-	// Removing the old docId from the factory solves an issue,
-	// where, if using a NotEquals filter on a property,
-	// there is a possible time period where that docId has been deleted from the inverted index,
-	// but is still present in HNSW or other vector indices.
-	// For any NotEquals filter, we do an Equals filter and invert it's results.
-	if status.docIDChanged {
-		s.bitmapFactory.RemoveIds(status.oldDocID)
 	}
 
 	if err := s.SetPropertyLengths(props); err != nil {

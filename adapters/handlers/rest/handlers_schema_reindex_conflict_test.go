@@ -13,10 +13,12 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-openapi/runtime"
 	"github.com/sirupsen/logrus"
@@ -27,9 +29,37 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/adapters/repos/db"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
+
+// withHeaders uses one Manager per task so tasks that share an ID stay apart.
+func withHeaders(tasks ...*distributedtask.Task) []*distributedtask.Task {
+	loaded := make([]*distributedtask.Task, len(tasks))
+	for i, task := range tasks {
+		task.Namespace = db.ReindexNamespace
+		snapshot, err := json.Marshal(map[string]map[string][]*distributedtask.Task{"tasks": {db.ReindexNamespace: {task}}})
+		if err != nil {
+			panic(err)
+		}
+		mgr := newReindexManager()
+		if err := mgr.Restore(snapshot); err != nil {
+			panic(err)
+		}
+		loaded[i] = mgr.LocalDistributedTasks()[db.ReindexNamespace][0]
+	}
+	return loaded
+}
+
+func withHeader(task *distributedtask.Task) *distributedtask.Task { return withHeaders(task)[0] }
+
+func newReindexManager() *distributedtask.Manager {
+	return distributedtask.NewManager(distributedtask.ManagerParameters{
+		Logger:            logrus.New(),
+		ConflictDetectors: map[string]distributedtask.ConflictDetector{db.ReindexNamespace: db.ReindexDetector{}},
+	})
+}
 
 // gateWithTasks builds the schema handler with just enough wiring for
 // checkReindexConflictForPropertyMutation, the REST pre-flight for the
@@ -69,7 +99,7 @@ func TestCheckReindexConflictForPropertyMutation_BlocksEveryInFlightStatus(t *te
 	} {
 		t.Run(string(tc.status), func(t *testing.T) {
 			h := gateWithTasks(buildTask(t, "T1", tc.status, payload, nil))
-			conflict := h.checkReindexConflictForPropertyMutation(context.Background(), "C", "title")
+			conflict := h.checkReindexConflictForPropertyMutation(context.Background(), "C", "title", true)
 			if !tc.blocked {
 				require.Empty(t, conflict, "a task this build knows is done must not block")
 				return
@@ -91,12 +121,12 @@ func TestCheckReindexConflictForPropertyMutation_EndsOnTheFSMGuardsRemedy(t *tes
 	refusals := func(status distributedtask.TaskStatus) (string, error) {
 		task := buildTask(t, "T1", status, payload, nil)
 		return gateWithTasks(task).
-				checkReindexConflictForPropertyMutation(context.Background(), "C", "title"),
+				checkReindexConflictForPropertyMutation(context.Background(), "C", "title", true),
 			db.ReindexDetector{}.
-				CheckPropertyUpdate("C", "title", []*distributedtask.Task{task})
+				CheckPropertyUpdate("C", "title", withHeaders(task))
 	}
 
-	// The remedy for the one cancellable status; elsewhere it must be gone,
+	// The remedy for the cancellable statuses; elsewhere it must be gone,
 	// not merely qualified.
 	cancellable, _ := refusals(distributedtask.TaskStatusStarted)
 	cancellableRemedy := remedyOf(t, cancellable)
@@ -106,7 +136,7 @@ func TestCheckReindexConflictForPropertyMutation_EndsOnTheFSMGuardsRemedy(t *tes
 		wantCancel bool
 	}{
 		{distributedtask.TaskStatusStarted, true},
-		{distributedtask.TaskStatusPreparing, false},
+		{distributedtask.TaskStatusPreparing, true},
 		{distributedtask.TaskStatusSwapping, false},
 		{unknownFutureStatus, false},
 	} {
@@ -124,7 +154,7 @@ func TestCheckReindexConflictForPropertyMutation_EndsOnTheFSMGuardsRemedy(t *tes
 				return
 			}
 			require.NotContains(t, remedy, "cancel",
-				"the cancel verb answers 409 for %q, so the closing advice must not "+
+				"the cancel verb does nothing for %q, so the closing advice must not "+
 					"send the operator to it", tc.status)
 			require.NotContains(t, restReason, cancellableRemedy,
 				"the cancel advice has to be gone, not joined by a caveat")
@@ -142,7 +172,7 @@ func remedyOf(t *testing.T, refusal string) string {
 	return refusal[i:]
 }
 
-// Pins: the pre-flight and the FSM guard reach the same verdict for
+// The pre-flight and the reindex detector reach the same verdict for
 // every structural payload class. The two arms that never look at the
 // mutated collection — a payload that does not decode, and one that
 // decodes without a Collection — are the ones this side used to skip,
@@ -186,8 +216,8 @@ func TestCheckReindexConflictForPropertyMutation_AgreesWithTheFSMGuard(t *testin
 		{
 			// Decodes cleanly and names another collection, so every
 			// later arm would wave it through — but half a payload is
-			// not enough to prove the task is unrelated, so both guards
-			// refuse on every collection.
+			// not enough to prove the task is unrelated, so the pre-flight
+			// and the detector refuse on every collection.
 			name:        "decodes without a migration type, names another collection",
 			raw:         `{"collection":"Other","properties":["title"]}`,
 			wantBlocked: true,
@@ -201,10 +231,16 @@ func TestCheckReindexConflictForPropertyMutation_AgreesWithTheFSMGuard(t *testin
 				Payload:        []byte(tc.raw),
 			}
 
-			restReason := gateWithTasks(task).
-				checkReindexConflictForPropertyMutation(context.Background(), "C", "title")
-			fsmErr := db.ReindexDetector{}.
-				CheckPropertyUpdate("C", "title", []*distributedtask.Task{task})
+			restReason := gateWithTasks(withHeader(task)).
+				checkReindexConflictForPropertyMutation(context.Background(), "C", "title", true)
+			snapshot, err := json.Marshal(map[string]map[string][]*distributedtask.Task{"tasks": {db.ReindexNamespace: {task}}})
+			require.NoError(t, err)
+			mgr := distributedtask.NewManager(distributedtask.ManagerParameters{
+				Logger:                  logrus.New(),
+				SchemaMutationDetectors: map[string]distributedtask.SchemaMutationDetector{db.ReindexNamespace: db.ReindexDetector{}},
+			})
+			require.NoError(t, mgr.Restore(snapshot))
+			fsmErr := mgr.CheckPropertyUpdate("C", "title")
 
 			require.Equal(t, tc.wantBlocked, restReason != "",
 				"REST pre-flight verdict (reason=%q)", restReason)
@@ -223,7 +259,7 @@ func TestCheckReindexConflictForPropertyMutation_EmptyPropertiesMatchesAnyProper
 		}, nil))
 
 	require.Contains(t,
-		h.checkReindexConflictForPropertyMutation(context.Background(), "C", "any-property"),
+		h.checkReindexConflictForPropertyMutation(context.Background(), "C", "any-property", true),
 		"T_all")
 }
 
@@ -247,11 +283,13 @@ func TestDeleteClassPropertyIndex_NamesACancelOnlyWhereTheCancelVerbAcceptsOne(t
 	for _, tc := range []struct {
 		status             distributedtask.TaskStatus
 		wantCancelAccepted bool
+		// cancelCode is what a cancel answers where it is not accepted.
+		cancelCode int
 	}{
 		{status: distributedtask.TaskStatusStarted, wantCancelAccepted: true},
-		{status: distributedtask.TaskStatusPreparing},
-		{status: distributedtask.TaskStatusSwapping},
-		{status: unknownFutureStatus},
+		{status: distributedtask.TaskStatusPreparing, wantCancelAccepted: true},
+		{status: distributedtask.TaskStatusSwapping, cancelCode: http.StatusConflict},
+		{status: unknownFutureStatus, cancelCode: http.StatusConflict},
 	} {
 		t.Run(string(tc.status), func(t *testing.T) {
 			task := buildTask(t, "T1", tc.status, payload, nil)
@@ -287,9 +325,9 @@ func TestDeleteClassPropertyIndex_NamesACancelOnlyWhereTheCancelVerbAcceptsOne(t
 
 			cancelRec := httptest.NewRecorder()
 			cancelResp.WriteResponse(cancelRec, runtime.JSONProducer())
-			require.Equal(t, http.StatusConflict, cancelRec.Code)
+			require.Equal(t, tc.cancelCode, cancelRec.Code)
 			require.NotContains(t, body, cancelAdvice,
-				"the cancel this refusal recommends answers 409 for %q", tc.status)
+				"a cancel cannot stop the task in %q, so the refusal must not recommend one", tc.status)
 		})
 	}
 }
@@ -303,5 +341,57 @@ func TestCheckReindexConflictForPropertyMutation_DifferentPropertyAllows(t *test
 			Properties:    []string{"other"},
 		}, nil))
 
-	require.Empty(t, h.checkReindexConflictForPropertyMutation(context.Background(), "C", "title"))
+	require.Empty(t, h.checkReindexConflictForPropertyMutation(context.Background(), "C", "title", true))
+}
+
+// Pins that an index DELETE is refused, naming the resubmit, while a partial run stands on the property.
+func TestIndexDeleteRefusedWhileAPartialRunStands(t *testing.T) {
+	run := func(id string, version uint64, status distributedtask.TaskStatus, mt db.ReindexMigrationType, decided bool) *distributedtask.Task {
+		task := buildTask(t, id, status, db.ReindexTaskPayload{
+			MigrationType: mt, Collection: "C", Properties: []string{"title"}, TargetTokenization: models.PropertyTokenizationField,
+		}, map[string]*distributedtask.Unit{"a": {ID: "a", GroupID: "a"}, "b": {ID: "b", GroupID: "b"}})
+		task.Version = version
+		if decided {
+			task.SwapDecidedGroups = map[string]time.Time{"a": {}}
+		}
+		return task
+	}
+	cancelled, finished := distributedtask.TaskStatusCancelled, distributedtask.TaskStatusFinished
+	for _, tc := range []struct {
+		name     string
+		property string
+		tasks    []*distributedtask.Task
+		resubmit string // empty: not refused
+	}{
+		{
+			name: "a partial enable-rangeable on the property", property: "title",
+			tasks:    []*distributedtask.Task{run("T1", 1, cancelled, db.ReindexTypeEnableRangeable, true)},
+			resubmit: `PUT /v1/schema/C/properties/title/index/rangeFilters -d '{}'`,
+		},
+		{
+			name: "an older partial run on another index type than a newer, covered one", property: "title",
+			tasks: []*distributedtask.Task{
+				run("P1", 10, cancelled, db.ReindexTypeChangeTokenizationFilterable, true),
+				run("P2", 20, cancelled, db.ReindexTypeChangeAlgorithm, true),
+				run("F", 30, finished, db.ReindexTypeChangeAlgorithm, false),
+			},
+			resubmit: `PUT /v1/schema/C/properties/title/index/filterable -d '{"tokenization":"field"}'`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			preflight := gateWithTasks(tc.tasks...).checkReindexConflictForPropertyMutation(context.Background(), "C", tc.property, true)
+			withoutCounts := gateWithTasks(tc.tasks...).checkReindexConflictForPropertyMutation(context.Background(), "C", tc.property, false)
+			applied := db.ReindexDetector{}.CheckPropertyUpdate("C", tc.property, withHeaders(tc.tasks...))
+			if tc.resubmit == "" {
+				require.Empty(t, preflight)
+				require.NoError(t, applied)
+				return
+			}
+			require.Contains(t, preflight, "1 of 2 tenants")
+			require.Contains(t, preflight, tc.resubmit)
+			require.Error(t, applied)
+			require.Contains(t, withoutCounts, tc.resubmit)
+			require.Equal(t, withoutCounts, applied.Error(), "both checks give the one rule's answer")
+		})
+	}
 }

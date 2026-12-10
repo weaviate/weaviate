@@ -45,6 +45,7 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/objects"
+	"github.com/weaviate/weaviate/usecases/replica/hashtree"
 )
 
 func TestShard_UpdateStatus(t *testing.T) {
@@ -289,7 +290,7 @@ func TestShard_DebugResetVectorIndex(t *testing.T) {
 
 	// the reset rebuilt at the recorded ID: record ready, storage present
 	s := underlyingShard(t, shd)
-	rec, ok, err := s.mapping.Get("")
+	rec, ok, err := recordsOf(s).Get("")
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, recorded(s, "", "main", "ready"), rec)
@@ -297,6 +298,28 @@ func TestShard_DebugResetVectorIndex(t *testing.T) {
 
 	require.Nil(t, idx.drop())
 	require.Nil(t, os.RemoveAll(idx.Config.RootPath))
+}
+
+// A debug reset that fails once it dropped the index leaves the record
+// creating, which the next load builds again.
+func TestShard_DebugResetVectorIndex_FailedRebuildLeavesCreating(t *testing.T) {
+	ctx := testCtx()
+	shd, idx := testShardWithSettings(t, ctx, &models.Class{Class: "TestClass"}, hnsw.UserConfig{}, false, true)
+	require.NoError(t, idx.updateVectorIndexConfigs(ctx, map[string]schemaConfig.VectorIndexConfig{"added": hnsw.UserConfig{}}))
+	s := underlyingShard(t, shd)
+	want, _, err := recordsOf(s).Get("added")
+	require.NoError(t, err)
+	want.State = "creating"
+
+	idx.vectorIndexUserConfigLock.Lock()
+	idx.vectorIndexUserConfigs["added"] = hnsw.UserConfig{Distance: "bogus"}
+	idx.vectorIndexUserConfigLock.Unlock()
+	require.ErrorContains(t, shd.DebugResetVectorIndex(ctx, "added"), "bogus")
+
+	rec, ok, err := recordsOf(s).Get("added")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, want, rec)
 }
 
 // A vector added on a running shard is recorded, so the reset finds its
@@ -311,16 +334,22 @@ func TestShard_DebugResetVectorIndex_AddedVector(t *testing.T) {
 
 	require.NoError(t, idx.updateVectorIndexConfigs(ctx, map[string]schemaConfig.VectorIndexConfig{"added": hnsw.UserConfig{}}))
 	s := underlyingShard(t, shd)
-	before, ok, err := s.mapping.Get("added")
+	want, ok, err := recordsOf(s).Get("added")
 	require.NoError(t, err)
 	require.True(t, ok)
+
+	// the record holds the config the new index is built with, not the old one's
+	updated := hnsw.UserConfig{EF: 42}
+	require.NoError(t, idx.updateVectorIndexConfigs(ctx, map[string]schemaConfig.VectorIndexConfig{"added": updated}))
+	require.NotEqual(t, updated, want.Config)
+	want.Config = updated
 
 	require.NoError(t, shd.DebugResetVectorIndex(ctx, "added"))
 
-	after, ok, err := s.mapping.Get("added")
+	after, ok, err := recordsOf(s).Get("added")
 	require.NoError(t, err)
 	require.True(t, ok)
-	assert.Equal(t, before, after)
+	assert.Equal(t, want, after)
 	assert.True(t, storageExistsFor(t, s, after))
 
 	// a vector without a record cannot be reset
@@ -779,6 +808,122 @@ func TestShard_TombstoneCleanupInterval_NamedVector(t *testing.T) {
 		"tombstones did not drain: %d remaining", numTombstones())
 }
 
+func TestShard_PutObject_RemovesOldDocIDFromMissingNamedVector(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  schemaConfig.VectorIndexConfig
+	}{
+		{name: "hnsw", cfg: hnsw.UserConfig{}},
+		{name: "flat", cfg: flat.UserConfig{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			className := "TestClass"
+			shd, idx := testShardWithSettings(t, ctx, &models.Class{Class: className},
+				hnsw.UserConfig{}, false, false,
+				func(i *Index) {
+					i.vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{
+						"kept":    tt.cfg,
+						"removed": tt.cfg,
+					}
+				},
+			)
+			defer func() {
+				require.NoError(t, idx.drop())
+				require.NoError(t, os.RemoveAll(idx.Config.RootPath))
+			}()
+
+			obj := testObject(className)
+			obj.Vectors = map[string][]float32{"kept": {1, 2, 3}, "removed": {4, 5, 6}}
+			require.NoError(t, shd.PutObject(ctx, obj))
+			prev, err := shd.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+
+			next := testObject(className)
+			next.Object.ID = obj.ID()
+			next.Vectors = map[string][]float32{"kept": {1, 2, 4}}
+			require.NoError(t, shd.PutObject(ctx, next))
+			cur, err := shd.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+			require.NotEqual(t, prev.DocID, cur.DocID)
+
+			kept, _ := getVectorIndexAndQueue(t, shd, "kept")
+			removed, _ := getVectorIndexAndQueue(t, shd, "removed")
+			assert.True(t, kept.ContainsDoc(cur.DocID))
+			assert.False(t, kept.ContainsDoc(prev.DocID))
+			assert.False(t, removed.ContainsDoc(prev.DocID))
+			assert.False(t, removed.ContainsDoc(cur.DocID))
+		})
+	}
+}
+
+// A write failing after its row delete or replace must not strand the old doc id in the universe.
+func TestShard_RemovesOldDocIDWhenALaterWriteStepFails(t *testing.T) {
+	const className = "TestClass"
+	newVector := []float32{4, 5, 6}
+	tests := []struct {
+		name  string
+		write func(ctx context.Context, shd ShardLike, id strfmt.UUID) error
+	}{
+		{
+			name: "delete",
+			write: func(ctx context.Context, shd ShardLike, id strfmt.UUID) error {
+				return shd.DeleteObject(ctx, id, time.Time{})
+			},
+		},
+		{
+			name: "batch delete",
+			write: func(ctx context.Context, shd ShardLike, id strfmt.UUID) error {
+				return shd.DeleteObjectBatch(ctx, []strfmt.UUID{id}, time.Time{}, false)[0].Err
+			},
+		},
+		{
+			name: "put with a new doc id",
+			write: func(ctx context.Context, shd ShardLike, id strfmt.UUID) error {
+				next := testObject(className)
+				next.Object.ID = id
+				next.Vector = newVector
+				return shd.PutObject(ctx, next)
+			},
+		},
+		{
+			name: "merge with a new doc id",
+			write: func(ctx context.Context, shd ShardLike, id strfmt.UUID) error {
+				return shd.MergeObject(ctx, objects.MergeDocument{Class: className, ID: id, Vector: newVector})
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			shd, idx := testShard(t, ctx, className)
+			t.Cleanup(func() {
+				require.NoError(t, idx.drop())
+				require.NoError(t, os.RemoveAll(idx.Config.RootPath))
+			})
+
+			obj := testObject(className)
+			obj.Vector = []float32{1, 2, 3}
+			require.NoError(t, shd.PutObject(ctx, obj))
+			prev, err := shd.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+
+			// The object has no update time, so the hashtree step after the row write fails.
+			s := concreteShard(t, shd)
+			s.hashtree, err = hashtree.NewHashTree(defaultHashtreeHeightSingleTenant)
+			require.NoError(t, err)
+			t.Cleanup(func() { s.hashtree = nil }) // drop stops async replication, never started here
+			require.ErrorContains(t, tt.write(ctx, shd, obj.ID()), "hashtree")
+
+			universe, release := s.bitmapFactory.GetBitmap()
+			defer release()
+			assert.False(t, universe.Contains(prev.DocID),
+				"the old doc id has no row, and a search keeps one at or above the watermark until reload")
+		})
+	}
+}
+
 // A vector payload whose shape does not match the target's index must be
 // refused before anything is written, never panic or fail later in indexing.
 // Flat, dynamic and hfresh never take multi-vectors; hnsw only takes the kind
@@ -830,12 +975,12 @@ func TestShard_MultiVectorOnIndexWithoutMultiSupport(t *testing.T) {
 		},
 		"search": func(t *testing.T, ctx context.Context, shd ShardLike, payload models.Vector) error {
 			_, _, err := shd.ObjectVectorSearch(ctx, []models.Vector{payload}, []string{"foo"}, 0, 10,
-				nil, nil, nil, additional.Properties{}, nil, nil)
+				nil, nil, nil, additional.Properties{}, nil, nil, nil)
 			return err
 		},
 		"search by distance": func(t *testing.T, ctx context.Context, shd ShardLike, payload models.Vector) error {
 			_, _, err := shd.ObjectVectorSearch(ctx, []models.Vector{payload}, []string{"foo"}, 0.5, -1,
-				nil, nil, nil, additional.Properties{}, nil, nil)
+				nil, nil, nil, additional.Properties{}, nil, nil, nil)
 			return err
 		},
 		"distance for query": func(t *testing.T, ctx context.Context, shd ShardLike, payload models.Vector) error {

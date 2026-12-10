@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/cluster/schema/local"
+	"github.com/weaviate/weaviate/cluster/types"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/dto"
@@ -161,6 +162,8 @@ func Test_DB_WaitsForSchemaVersion_BeforeIndexLookup(t *testing.T) {
 				schemaReader := local.NewMockSchemaReader(t)
 				schemaReader.EXPECT().WaitForUpdate(mock.Anything, tt.version).
 					Return(tt.waitErr).Once()
+				// Foo is not in the local schema, so the index lookup waits no further.
+				schemaReader.EXPECT().ReadOnlyVersionedClass("Foo").Return(versioned.Class{}).Maybe()
 				db := &DB{
 					localNodeName: "node1",
 					logger:        logger,
@@ -278,7 +281,7 @@ func newApplyingDB(t *testing.T, finishApply func(register func()) error) *DB {
 	obj := &models.Object{Class: applyingClass, ID: applyingObjectID, Properties: map[string]any{}}
 	require.NoError(t, db.PutObject(t.Context(), obj, []float32{1, 2, 3}, nil, nil, nil, 0))
 
-	idx := db.GetIndex(applyingClass)
+	idx := db.GetIndex(context.Background(), applyingClass)
 	require.NotNil(t, idx)
 	register := func() {
 		db.indexLock.Lock()
@@ -375,7 +378,8 @@ func TestReadsWaitForTheIndexOfAClassBeingApplied(t *testing.T) {
 				if err != nil {
 					return false, err
 				}
-				res, err := db.FetchObject(ctx, applyingClass, shards[0], applyingObjectID)
+				// with the sender's class version, as every upgraded node sends
+				res, err := db.FetchObject(ctx, applyingClass, shards[0], applyingObjectID, applyingClassVersion)
 				return res.Object != nil, err
 			},
 			waitErrReturned: true,
@@ -384,6 +388,13 @@ func TestReadsWaitForTheIndexOfAClassBeingApplied(t *testing.T) {
 			name: "GetIndexForIncomingSharding",
 			read: func(ctx context.Context, db *DB) (bool, error) {
 				return db.GetIndexForIncomingSharding(ctx, applyingClass) != nil, nil
+			},
+			waitErrReturned: false,
+		},
+		{
+			name: "GetIndex",
+			read: func(ctx context.Context, db *DB) (bool, error) {
+				return db.GetIndex(context.Background(), applyingClass) != nil, nil
 			},
 			waitErrReturned: false,
 		},
@@ -399,6 +410,14 @@ func TestReadsWaitForTheIndexOfAClassBeingApplied(t *testing.T) {
 			name: "GetShardsQueueSize",
 			read: func(ctx context.Context, db *DB) (bool, error) {
 				res, err := NewMigrator(db, logger, "node1").GetShardsQueueSize(ctx, applyingClass, "")
+				return len(res) == 1, err
+			},
+			waitErrReturned: true,
+		},
+		{
+			name: "SnapshotShards",
+			read: func(ctx context.Context, db *DB) (bool, error) {
+				res, err := db.SnapshotShards(ctx, applyingClass, []string{"shard1"}, "export1")
 				return len(res) == 1, err
 			},
 			waitErrReturned: true,
@@ -432,6 +451,12 @@ func TestReadsWaitForTheIndexOfAClassBeingApplied(t *testing.T) {
 			name:        "wait fails",
 			finishApply: func(func()) error { return errWait },
 			wantErr:     true,
+		},
+		{
+			// A DB reload registers the index without moving the applied index.
+			name:        "wait fails after the index was registered",
+			finishApply: func(register func()) error { register(); return errWait },
+			wantReached: true,
 		},
 	}
 
@@ -467,4 +492,334 @@ func TestIndexForReadReportsAMissingIndexWithoutError(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Nil(t, idx)
+}
+
+// errWaitedInApply fails a wait SchemaManager.apply would make for its own
+// version, which this node marks applied only after the apply returns.
+var errWaitedInApply = errors.New("waited for the version being applied")
+
+// TestApplyLookupsDoNotWaitForTheClassVersion runs the migrator calls
+// SchemaManager.apply makes while the class they touch is still being applied
+// and its index is not registered. None may wait for the class version, or
+// sleep on a miss.
+func TestApplyLookupsDoNotWaitForTheClassVersion(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+
+	calls := []struct {
+		name string
+		call func(ctx context.Context, m *Migrator) error
+	}{
+		{"LoadShardForMovement", func(ctx context.Context, m *Migrator) error {
+			return m.LoadShardForMovement(ctx, applyingClass, "shard1")
+		}},
+		{"LoadShardForNewReplica", func(ctx context.Context, m *Migrator) error {
+			return m.LoadShardForNewReplica(ctx, applyingClass, "shard1")
+		}},
+		{"DropShard", func(ctx context.Context, m *Migrator) error {
+			return m.DropShard(ctx, applyingClass, "shard1")
+		}},
+		{"ReconcileAsyncReplicationForShard", func(ctx context.Context, m *Migrator) error {
+			return m.ReconcileAsyncReplicationForShard(ctx, applyingClass, "shard1")
+		}},
+		{"ShutdownShard", func(ctx context.Context, m *Migrator) error {
+			return m.ShutdownShard(ctx, applyingClass, "shard1")
+		}},
+		{"AddProperty", func(ctx context.Context, m *Migrator) error {
+			return m.AddProperty(ctx, applyingClass, &models.Property{Name: "p", DataType: []string{"text"}})
+		}},
+		{"UpdateProperty", func(ctx context.Context, m *Migrator) error {
+			return m.UpdateProperty(ctx, applyingClass, &models.Property{Name: "p", DataType: []string{"text"}})
+		}},
+		{"UpdateShardStatus", func(ctx context.Context, m *Migrator) error {
+			return m.UpdateShardStatus(ctx, applyingClass, "shard1", "READY", applyingClassVersion)
+		}},
+		{"NewTenants", func(ctx context.Context, m *Migrator) error {
+			return m.NewTenants(ctx, &models.Class{Class: applyingClass}, nil)
+		}},
+		{"UpdateTenants", func(ctx context.Context, m *Migrator) error {
+			return m.UpdateTenants(ctx, &models.Class{Class: applyingClass}, nil, false)
+		}},
+		{"UpdateTenantsForProcess", func(ctx context.Context, m *Migrator) error {
+			return m.UpdateTenantsForProcess(ctx, &models.Class{Class: applyingClass}, nil)
+		}},
+		{"DeleteTenants", func(ctx context.Context, m *Migrator) error {
+			return m.DeleteTenants(ctx, applyingClass, nil)
+		}},
+		{"UpdateVectorIndexConfig", func(ctx context.Context, m *Migrator) error {
+			return m.UpdateVectorIndexConfig(ctx, applyingClass, enthnsw.NewDefaultUserConfig())
+		}},
+		{"UpdateVectorIndexConfigs", func(ctx context.Context, m *Migrator) error {
+			return m.UpdateVectorIndexConfigs(ctx, applyingClass, nil)
+		}},
+		{"GetVectorIndexNames", func(ctx context.Context, m *Migrator) error {
+			m.GetVectorIndexNames(applyingClass)
+			return nil
+		}},
+		{"DropVectorIndex", func(ctx context.Context, m *Migrator) error {
+			return m.DropVectorIndex(ctx, applyingClass, "v")
+		}},
+		{"UpdateInvertedIndexConfig", func(ctx context.Context, m *Migrator) error {
+			return m.UpdateInvertedIndexConfig(ctx, applyingClass, invertedConfig())
+		}},
+		{"UpdateReplicationConfig", func(ctx context.Context, m *Migrator) error {
+			return m.UpdateReplicationConfig(ctx, applyingClass, &models.ReplicationConfig{Factor: 1})
+		}},
+		{"DropClass", func(ctx context.Context, m *Migrator) error {
+			return m.DropClass(ctx, applyingClass, false)
+		}},
+	}
+
+	waited := false
+	db := newApplyingDB(t, func(func()) error { waited = true; return errWaitedInApply })
+	m := NewMigrator(db, logger, "node1")
+
+	for _, c := range calls {
+		t.Run(c.name, func(t *testing.T) {
+			waited = false
+			start := time.Now()
+
+			err := c.call(t.Context(), m)
+
+			require.NotErrorIs(t, err, errWaitedInApply)
+			require.False(t, waited, "an apply lookup waited for the version being applied")
+			// GetIndex used to retry a miss 3 times 50ms apart.
+			require.Less(t, time.Since(start), 150*time.Millisecond)
+		})
+	}
+}
+
+// TestAddClassDoesNotWaitForItsOwnVersion recreates a class whose version the
+// apply has already put in the local schema, as Migrator.AddClass runs inside
+// SchemaManager.apply. The duplicate check must not wait for that version.
+func TestAddClassDoesNotWaitForItsOwnVersion(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+
+	create := []struct {
+		name string
+		call func(ctx context.Context, m *Migrator, class *models.Class) error
+	}{
+		{"AddClass", func(ctx context.Context, m *Migrator, class *models.Class) error {
+			return m.AddClass(ctx, class)
+		}},
+		{"UpdateIndex", func(ctx context.Context, m *Migrator, class *models.Class) error {
+			return m.UpdateIndex(ctx, class, singleShardState())
+		}},
+	}
+
+	for _, c := range create {
+		t.Run(c.name, func(t *testing.T) {
+			class := &models.Class{
+				Class:               applyingClass,
+				VectorIndexConfig:   enthnsw.NewDefaultUserConfig(),
+				InvertedIndexConfig: invertedConfig(),
+			}
+			db := createTestDatabaseWithClass(t, monitoring.GetMetrics(), class)
+			require.NoError(t, db.DeleteIndex(applyingClass))
+			waited := false
+			db.SetSchemaReader(&applyingSchemaReader{
+				SchemaReader: db.schemaReader,
+				className:    applyingClass,
+				version:      applyingClassVersion,
+				finishApply:  func() error { waited = true; return errWaitedInApply },
+			})
+
+			require.NoError(t, c.call(t.Context(), NewMigrator(db, logger, "node1"), class))
+
+			require.False(t, waited, "the duplicate check waited for the version being applied")
+			require.True(t, db.IndexExists(applyingClass))
+			require.ErrorContains(t, NewMigrator(db, logger, "node1").AddClass(t.Context(), class),
+				"already found locally")
+		})
+	}
+}
+
+// notYetAppliedSchemaReader holds no class until a wait for the class version
+// runs the apply that adds it: a node the create has not reached yet.
+type notYetAppliedSchemaReader struct {
+	local.SchemaReader
+	applied bool
+}
+
+func (r *notYetAppliedSchemaReader) ReadOnlyVersionedClass(name string) versioned.Class {
+	if !r.applied {
+		return versioned.Class{}
+	}
+	return r.SchemaReader.ReadOnlyVersionedClass(name)
+}
+
+func (r *notYetAppliedSchemaReader) WaitForUpdate(ctx context.Context, version uint64) error {
+	err := r.SchemaReader.WaitForUpdate(ctx, version)
+	r.applied = version == applyingClassVersion && err == nil
+	return err
+}
+
+// TestIncomingNodeStatusWaitsForTheAskersClassVersion asks a node for a class's
+// status with the asking node's class version. A node that has not applied the
+// class waits and finds it; without a version it reports the class missing, as
+// before; a wait that times out reports the node timed out, unless the node has
+// the class.
+func TestIncomingNodeStatusWaitsForTheAskersClassVersion(t *testing.T) {
+	tests := []struct {
+		name        string
+		registered  bool
+		version     uint64
+		finishApply func(register func()) error
+		wantStatus  *string
+	}{
+		{
+			// The reviewed scenario: the class is registered, the node is stuck
+			// behind a slow apply.
+			name:        "a wait that times out on a class this node has",
+			registered:  true,
+			version:     applyingClassVersion,
+			finishApply: func(register func()) error { register(); return types.ErrDeadlineExceeded },
+			wantStatus:  ptString(models.NodeStatusStatusHEALTHY),
+		},
+		{
+			name:        "a class registered during a wait that times out",
+			version:     applyingClassVersion,
+			finishApply: func(register func()) error { register(); return types.ErrDeadlineExceeded },
+			wantStatus:  ptString(models.NodeStatusStatusHEALTHY),
+		},
+		{
+			name:        "with the asking node's class version",
+			version:     applyingClassVersion,
+			finishApply: func(register func()) error { register(); return nil },
+			wantStatus:  ptString(models.NodeStatusStatusHEALTHY),
+		},
+		{
+			name:        "without a version",
+			finishApply: func(register func()) error { register(); return nil },
+		},
+		{
+			name:        "a wait that times out",
+			version:     applyingClassVersion,
+			finishApply: func(func()) error { return types.ErrDeadlineExceeded },
+			wantStatus:  ptString(models.NodeStatusStatusTIMEOUT),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newApplyingDB(t, tt.finishApply)
+			db.SetSchemaReader(&notYetAppliedSchemaReader{SchemaReader: db.schemaReader})
+			if tt.registered {
+				_ = db.schemaReader.WaitForUpdate(t.Context(), applyingClassVersion) // registers the index
+			}
+
+			status, err := db.IncomingGetNodeStatus(t.Context(), applyingClass, "", verbosity.OutputVerbose, tt.version)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.wantStatus, status.Status)
+		})
+	}
+}
+
+func ptString(s string) *string { return &s }
+
+// TestIncomingNodeStatusWaitsOnceForAClassBeingCreated asks a node that is stuck
+// creating the class. It waits once, not for the asker's version and then
+// again for its own, and reports itself timed out.
+func TestIncomingNodeStatusWaitsOnceForAClassBeingCreated(t *testing.T) {
+	waits := 0
+	db := newApplyingDB(t, func(func()) error { waits++; return types.ErrDeadlineExceeded })
+
+	status, err := db.IncomingGetNodeStatus(t.Context(), applyingClass, "", verbosity.OutputVerbose, applyingClassVersion)
+
+	require.NoError(t, err)
+	require.Equal(t, ptString(models.NodeStatusStatusTIMEOUT), status.Status)
+	require.Equal(t, 1, waits)
+}
+
+// TestReplicaReadsWaitForTheSendersClassVersion sends each replica read, with
+// the sending node's class version, to a node that has not applied the class.
+// It waits and finds the class; without a version it reports the class
+// missing, as before; a wait that times out fails, unless the node has the class.
+func TestReplicaReadsWaitForTheSendersClassVersion(t *testing.T) {
+	reads := []struct {
+		name string
+		read func(ctx context.Context, db *DB, shard string, version uint64) error
+	}{
+		{
+			name: "FetchObject",
+			read: func(ctx context.Context, db *DB, shard string, version uint64) error {
+				_, err := db.FetchObject(ctx, applyingClass, shard, applyingObjectID, version)
+				return err
+			},
+		},
+		{
+			name: "FetchObjects",
+			read: func(ctx context.Context, db *DB, shard string, version uint64) error {
+				_, err := db.FetchObjects(ctx, applyingClass, shard, []strfmt.UUID{applyingObjectID}, version)
+				return err
+			},
+		},
+		{
+			name: "DigestObjects",
+			read: func(ctx context.Context, db *DB, shard string, version uint64) error {
+				_, err := db.DigestObjects(ctx, applyingClass, shard, []strfmt.UUID{applyingObjectID}, version)
+				return err
+			},
+		},
+		{
+			name: "DigestObjectsInRange",
+			read: func(ctx context.Context, db *DB, shard string, version uint64) error {
+				_, err := db.DigestObjectsInRange(ctx, applyingClass, shard,
+					"00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff", 10, version)
+				return err
+			},
+		},
+	}
+	cases := []struct {
+		name        string
+		registered  bool
+		version     uint64
+		finishApply func(register func()) error
+		wantCode    replicaerrors.StatusCode // 0: the read answers
+	}{
+		{
+			name:        "with the sending node's class version",
+			version:     applyingClassVersion,
+			finishApply: func(register func()) error { register(); return nil },
+		},
+		{
+			name:        "without a version",
+			finishApply: func(register func()) error { register(); return nil },
+			wantCode:    replicaerrors.StatusClassNotFound,
+		},
+		{
+			name:        "a wait that times out",
+			version:     applyingClassVersion,
+			finishApply: func(func()) error { return types.ErrDeadlineExceeded },
+			wantCode:    replicaerrors.StatusPreconditionFailed,
+		},
+		{
+			name:        "a wait that times out on a class this node has",
+			registered:  true,
+			version:     applyingClassVersion,
+			finishApply: func(register func()) error { register(); return types.ErrDeadlineExceeded },
+		},
+	}
+	for _, r := range reads {
+		for _, tc := range cases {
+			t.Run(r.name+"/"+tc.name, func(t *testing.T) {
+				db := newApplyingDB(t, tc.finishApply)
+				shards, err := db.schemaReader.Shards(applyingClass)
+				require.NoError(t, err)
+				db.SetSchemaReader(&notYetAppliedSchemaReader{SchemaReader: db.schemaReader})
+				if tc.registered {
+					_ = db.schemaReader.WaitForUpdate(t.Context(), applyingClassVersion) // registers the index
+				}
+
+				err = r.read(t.Context(), db, shards[0], tc.version)
+
+				if tc.wantCode == 0 {
+					require.NoError(t, err)
+					return
+				}
+				var replicaErr *replicaerrors.Error
+				require.ErrorAs(t, err, &replicaErr)
+				require.Equal(t, tc.wantCode, replicaErr.Code)
+			})
+		}
+	}
 }

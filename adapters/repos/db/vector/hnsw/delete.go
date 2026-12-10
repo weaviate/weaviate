@@ -31,7 +31,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw/packedconn"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -212,7 +211,18 @@ func (h *hnsw) resetUnlocked() error {
 	h.tombstones = make(map[uint64]struct{})
 	h.metrics.SetTombstone(0)
 
-	return h.commitLog.Reset()
+	err := h.commitLog.Reset()
+	if err != nil {
+		return err
+	}
+
+	// replaying the reset drops the compression data logged before it, while
+	// the index stays compressed in memory
+	if h.compressed.Load() {
+		h.compressor.PersistCompression(h.commitLog)
+	}
+
+	return nil
 }
 
 func (h *hnsw) tombstonesAsDenyList() helpers.AllowList {
@@ -318,7 +328,6 @@ func (h *hnsw) cleanUpTombstonedNodes(shouldAbort cyclemanager.ShouldAbortCallba
 	defer h.compressActionLock.RUnlock()
 	defer func() {
 		if r := recover(); r != nil {
-			entsentry.Recover(r)
 			h.logger.WithField("panic", r).Errorf("class %s: tombstone cleanup panicked", h.className)
 			enterrors.PrintStack(h.logger)
 			// surface the panic as an error: a swallowed panic makes the

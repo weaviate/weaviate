@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"time"
 
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/moduletools"
 
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
@@ -79,9 +80,10 @@ type embeddingsErrorResponse struct {
 }
 
 type Client struct {
-	apiKey     string
-	httpClient *http.Client
-	logger     logrus.FieldLogger
+	apiKey         string
+	defaultBaseURL string
+	httpClient     *http.Client
+	logger         logrus.FieldLogger
 }
 
 type Settings struct {
@@ -91,11 +93,12 @@ type Settings struct {
 	Truncate  *string
 }
 
-func New(apiKey string, timeout time.Duration, logger logrus.FieldLogger) *Client {
+func New(apiKey, defaultBaseURL string, timeout time.Duration, logger logrus.FieldLogger) *Client {
 	return &Client{
-		apiKey:     apiKey,
-		httpClient: modulecomponents.NewBaseHttpClient(timeout),
-		logger:     logger,
+		apiKey:         apiKey,
+		defaultBaseURL: defaultBaseURL,
+		httpClient:     modulecomponents.NewBaseHttpClient(timeout),
+		logger:         logger,
 	}
 }
 
@@ -119,6 +122,9 @@ func (c *Client) Vectorize(ctx context.Context,
 	apiKey, err := c.getApiKey(ctx)
 	if err != nil {
 		return nil, errors.Wrapf(err, "Nvidia API Key")
+	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Nvidia-Api-Key", url, []string{c.apiKey}, c.defaultBaseURL); err != nil {
+		return nil, err
 	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Accept", "application/json")
@@ -170,7 +176,7 @@ func (c *Client) getEmbeddingRequest(inputs []string, settings Settings) embeddi
 }
 
 func (c *Client) getNvidiaUrl(ctx context.Context, baseURL string) (string, error) {
-	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Nvidia-Baseurl", baseURL)
+	passedBaseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Nvidia-Baseurl", "", baseURL, "X-Nvidia-Api-Key")
 	if err != nil {
 		return "", err
 	}
@@ -224,9 +230,9 @@ func (c *Client) getApiKey(ctx context.Context) (string, error) {
 	if c.apiKey != "" {
 		return c.apiKey, nil
 	}
-	return "", errors.New("no api key found " +
+	return "", enterrors.NewErrModulePrecondition(errors.New("no api key found " +
 		"neither in request header: X-Nvidia-Api-Key " +
-		"nor in environment variable under NVIDIA_APIKEY")
+		"nor in environment variable under NVIDIA_APIKEY"))
 }
 
 func (c *Client) HasTokenLimit() bool { return false }

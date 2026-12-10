@@ -34,11 +34,13 @@ import (
 	"github.com/KimMachineGun/automemlimit/memlimit"
 	armonmetrics "github.com/armon/go-metrics"
 	armonprometheus "github.com/armon/go-metrics/prometheus"
-	"github.com/getsentry/sentry-go"
+	"github.com/dustin/go-humanize"
 	openapierrors "github.com/go-openapi/errors"
 	"github.com/go-openapi/runtime"
+	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag"
 	grpc_retry "github.com/grpc-ecosystem/go-grpc-middleware/retry"
+	"github.com/jonboulle/clockwork"
 	"github.com/pbnjay/memory"
 	"github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
@@ -77,14 +79,18 @@ import (
 	"github.com/weaviate/weaviate/cluster/replication/copier"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/usage"
+	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/concurrency"
 	entconfig "github.com/weaviate/weaviate/entities/config"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modelsext"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/replication"
 	entschema "github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/search"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	vectorIndex "github.com/weaviate/weaviate/entities/vectorindex"
 	grpcconn "github.com/weaviate/weaviate/grpc/conn"
 	modstgazure "github.com/weaviate/weaviate/modules/backup-azure"
@@ -128,10 +134,13 @@ import (
 	modcentroid "github.com/weaviate/weaviate/modules/ref2vec-centroid"
 	modrerankercohere "github.com/weaviate/weaviate/modules/reranker-cohere"
 	modrerankercontextualai "github.com/weaviate/weaviate/modules/reranker-contextualai"
+	modrerankerdigitalocean "github.com/weaviate/weaviate/modules/reranker-digitalocean"
 	modrerankerdummy "github.com/weaviate/weaviate/modules/reranker-dummy"
 	modrerankerjinaai "github.com/weaviate/weaviate/modules/reranker-jinaai"
 	modrerankernvidia "github.com/weaviate/weaviate/modules/reranker-nvidia"
+	modrerankeropenai "github.com/weaviate/weaviate/modules/reranker-openai"
 	modrerankertransformers "github.com/weaviate/weaviate/modules/reranker-transformers"
+	modrerankertypesafeai "github.com/weaviate/weaviate/modules/reranker-typesafeai"
 	modrerankervoyageai "github.com/weaviate/weaviate/modules/reranker-voyageai"
 	modsum "github.com/weaviate/weaviate/modules/sum-transformers"
 	modspellcheck "github.com/weaviate/weaviate/modules/text-spellcheck"
@@ -160,7 +169,6 @@ import (
 	modusages3 "github.com/weaviate/weaviate/modules/usage-s3"
 	"github.com/weaviate/weaviate/usecases/auth/authentication"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
-	"github.com/weaviate/weaviate/usecases/auth/authentication/composer"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac"
 	"github.com/weaviate/weaviate/usecases/backup"
@@ -190,8 +198,10 @@ import (
 	"github.com/weaviate/weaviate/wl/backupdedupe"
 	wldbusers "github.com/weaviate/weaviate/wl/dbusers"
 	wldbusershandlers "github.com/weaviate/weaviate/wl/dbusers/handlers"
+	"github.com/weaviate/weaviate/wl/idleshardcollector"
 	wlnshandlers "github.com/weaviate/weaviate/wl/namespaces/handlers"
 	"github.com/weaviate/weaviate/wl/namespaces/suspendsweep"
+	"github.com/weaviate/weaviate/wl/rebalance"
 	"github.com/weaviate/weaviate/wl/selfrecovery"
 	srhandlers "github.com/weaviate/weaviate/wl/selfrecovery/handlers"
 )
@@ -210,33 +220,23 @@ type vectorRepo interface {
 	objects.BatchVectorRepo
 	traverser.VectorSearcher
 	classification.VectorRepo
+	ObjectsByIDWithClassCheck(ctx context.Context, id strfmt.UUID, props search.SelectProperties,
+		additional additional.Properties, tenant, namespace string,
+		check func(class string) (bool, error)) (search.Results, error)
 	SetSchemaGetter(schema.SchemaGetter)
 	WaitForStartup(ctx context.Context) error
 	Shutdown(ctx context.Context) error
 }
 
-func distributedTaskCollectionExtractors() map[string]distributedtask.CollectionExtractor {
-	return map[string]distributedtask.CollectionExtractor{
-		db.ReindexNamespace:         db.ExtractReindexTaskCollection,
-		db.DropVectorIndexNamespace: db.ExtractDropVectorIndexTaskCollection,
-	}
-}
-
-func distributedTaskShardReplicasExtractors() map[string]distributedtask.ShardReplicasExtractor {
-	return map[string]distributedtask.ShardReplicasExtractor{
-		db.ReindexNamespace: db.ExtractReindexTaskReplicas,
-	}
-}
-
-// rebalanceMeasure builds the RebalanceMeasure func. For a node missing from
+// rebalanceMeasure builds the planner's Measure func. For a node missing from
 // cluster membership it returns an error, never a zero measurement with a nil error.
-func rebalanceMeasure(nodeHostname func(string) (string, bool), client *clients.RemoteNode) func(context.Context, string) (replicationTypes.RebalanceNodeMeasurement, error) {
-	return func(ctx context.Context, node string) (replicationTypes.RebalanceNodeMeasurement, error) {
+func rebalanceMeasure(nodeHostname func(string) (string, bool), client *clients.RemoteNode) func(context.Context, string, string, uint64) (replicationTypes.RebalanceNodeMeasurement, error) {
+	return func(ctx context.Context, node, taskID string, version uint64) (replicationTypes.RebalanceNodeMeasurement, error) {
 		host, ok := nodeHostname(node)
 		if !ok {
 			return replicationTypes.RebalanceNodeMeasurement{}, fmt.Errorf("resolve host of node %q: node not in cluster membership", node)
 		}
-		return client.GetRebalanceMeasurement(ctx, host)
+		return client.GetRebalanceDraft(ctx, host, taskID, version)
 	}
 }
 
@@ -247,7 +247,8 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	// use build.Version instead.
 	config.ServerVersion = build.Version
 
-	appState := startupRoutine(ctx, serverShutdownCtx, options)
+	collectorRef := &idleShardCollectorRef{}
+	appState := startupRoutine(ctx, serverShutdownCtx, options, collectorRef)
 
 	// Initialize OpenTelemetry tracing
 	if err := opentelemetry.Init(appState.Logger); err != nil {
@@ -308,73 +309,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 			mux.Handle("/tenant-activity", appState.TenantActivity)
 			http.ListenAndServe(fmt.Sprintf(":%d", appState.ServerConfig.Config.Monitoring.Port), mux)
 		}, appState.Logger)
-	}
-
-	if appState.ServerConfig.Config.Sentry.Enabled {
-		err := sentry.Init(sentry.ClientOptions{
-			// Setup related config
-			Dsn:         appState.ServerConfig.Config.Sentry.DSN,
-			Debug:       appState.ServerConfig.Config.Sentry.Debug,
-			Release:     "weaviate-core@" + build.Version,
-			Environment: appState.ServerConfig.Config.Sentry.Environment,
-			// Enable tracing if requested
-			EnableTracing:    !appState.ServerConfig.Config.Sentry.TracingDisabled,
-			AttachStacktrace: true,
-			// Sample rates based on the config
-			SampleRate:         appState.ServerConfig.Config.Sentry.ErrorSampleRate,
-			ProfilesSampleRate: appState.ServerConfig.Config.Sentry.ProfileSampleRate,
-			TracesSampler: sentry.TracesSampler(func(ctx sentry.SamplingContext) float64 {
-				// Inherit decision from parent transaction (if any) if it is sampled or not
-				if ctx.Parent != nil && ctx.Parent.Sampled != sentry.SampledUndefined {
-					return 1.0
-				}
-
-				// Filter out uneeded traces
-				switch ctx.Span.Name {
-				// We are not interested in traces related to metrics endpoint
-				case "GET /metrics":
-				// These are some usual internet bot that will spam the server. Won't catch them all but we can reduce
-				// the number a bit
-				case "GET /favicon.ico":
-				case "GET /t4":
-				case "GET /ab2g":
-				case "PRI *":
-				case "GET /api/sonicos/tfa":
-				case "GET /RDWeb/Pages/en-US/login.aspx":
-				case "GET /_profiler/phpinfo":
-				case "POST /wsman":
-				case "POST /dns-query":
-				case "GET /dns-query":
-					return 0.0
-				}
-
-				// Filter out graphql queries, currently we have no context intrumentation around it and it's therefore
-				// just a blank line with 0 info except graphql resolve -> do -> return.
-				if ctx.Span.Name == "POST /v1/graphql" {
-					return 0.0
-				}
-
-				// Return the configured sample rate otherwise
-				return appState.ServerConfig.Config.Sentry.TracesSampleRate
-			}),
-		})
-		if err != nil {
-			appState.Logger.
-				WithField("action", "startup").
-				Fatalf("sentry initialization failed: %v", err)
-		}
-
-		sentry.ConfigureScope(func(scope *sentry.Scope) {
-			// Set cluster ID and cluster owner using sentry user feature to distinguish multiple clusters in the UI
-			scope.SetUser(sentry.User{
-				ID:       appState.ServerConfig.Config.Sentry.ClusterId,
-				Username: appState.ServerConfig.Config.Sentry.ClusterOwner,
-			})
-			// Set any tags defined
-			for key, value := range appState.ServerConfig.Config.Sentry.Tags {
-				scope.SetTag(key, value)
-			}
-		})
 	}
 
 	limitResources(appState)
@@ -495,6 +429,14 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		restReplicationClient,
 		appState.ServerConfig.Config.Replication.ReplicationGRPCEnabled.Get,
 	)
+	shardUnloader := idleShardCollectorFor(idleShardCollectorModeFor(appState.ServerConfig.Config), func() db.ShardUnloader {
+		return idleshardcollector.New(idleshardcollector.Config{
+			Logger:     appState.Logger,
+			Registerer: metricsRegisterer,
+			Knobs:      idleshardcollector.KnobsFrom(appState.ServerConfig.Config.IdleShardCollector),
+		})
+	})
+	collectorRef.set(shardUnloader)
 	repo, err := db.New(appState.Logger, appState.Cluster.LocalName(), db.Config{
 		ServerVersion:                       config.ServerVersion,
 		GitHash:                             build.Revision,
@@ -533,7 +475,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		LazyLoadShardSizeThresholdGB:        appState.ServerConfig.Config.LazyLoadShardSizeThresholdGB,
 		LazyLoadShardWarmupMinObjects:       appState.ServerConfig.Config.LazyLoadShardWarmupMinObjects,
 		ForceFullReplicasSearch:             appState.ServerConfig.Config.ForceFullReplicasSearch,
-		TransferInactivityTimeout:           appState.ServerConfig.Config.TransferInactivityTimeout,
 		HaltForTransferTimeout:              appState.ServerConfig.Config.HaltForTransferTimeout,
 		ObjectsTTLBatchSize:                 appState.ServerConfig.Config.ObjectsTTLBatchSize,
 		ObjectsTTLPauseEveryNoBatches:       appState.ServerConfig.Config.ObjectsTTLPauseEveryNoBatches,
@@ -552,6 +493,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		Replication: replication.GlobalConfig{
 			MinimumFactor:                             1,
 			AsyncReplicationDisabled:                  appState.ServerConfig.Config.Replication.AsyncReplicationDisabled,
+			AsyncReplicationInMaintenanceEnabled:      appState.ServerConfig.Config.Replication.AsyncReplicationInMaintenanceEnabled,
 			AsyncReplicationSchedulerWorkers:          appState.ServerConfig.Config.Replication.AsyncReplicationSchedulerWorkers,
 			AsyncReplicationHashtreeInitConcurrency:   appState.ServerConfig.Config.Replication.AsyncReplicationHashtreeInitConcurrency,
 			AsyncReplicationHashtreeHeight:            appState.ServerConfig.Config.Replication.AsyncReplicationHashtreeHeight,
@@ -591,6 +533,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		AsyncIndexingEnabled:          appState.ServerConfig.Config.AsyncIndexingEnabled,
 		OperationalMode:               appState.ServerConfig.Config.OperationalMode,
 		DisableDimensionMetrics:       appState.ServerConfig.Config.DisableDimensionMetrics,
+		ShardUnloader:                 shardUnloader,
 	}, remoteIndexClient, appState.Cluster, remoteNodesClient, replicationClient, appState.Metrics, appState.MemWatch, nil, nil, nil, appState.NamespacesController) // TODO client
 	if err != nil {
 		appState.Logger.
@@ -711,16 +654,15 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		Logger:                      appState.Logger,
 		IsLocalHost:                 appState.ServerConfig.Config.Cluster.Localhost,
 		LoadLegacySchema:            schemaRepo.LoadLegacySchema,
-		SentryEnabled:               appState.ServerConfig.Config.Sentry.Enabled,
 		TelemetryEnabled:            telemetryEnabled(appState),
 		RBAC:                        appState.RBAC,
 		DynamicUserController:       appState.APIKey.Dynamic,
 		NamespacesController:        namespacesController,
 		NamespacesEnabled:           appState.ServerConfig.Config.Namespaces.Enabled,
+		Replication:                 appState.ServerConfig.Config.Replication,
 		ReplicaCopier:               replicaCopier,
 		AuthNConfig:                 appState.ServerConfig.Config.Authentication,
 		ReplicationEngineMaxWorkers: appState.ServerConfig.Config.ReplicationEngineMaxWorkers,
-		DistributedTasks:            appState.ServerConfig.Config.DistributedTasks,
 		DistributedTaskTargetVectorExtractors: map[string]distributedtask.TargetVectorExtractor{
 			db.DropVectorIndexNamespace: db.ExtractDropVectorIndexTaskTargets,
 		},
@@ -732,15 +674,31 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 			db.ReindexNamespace:         db.ReindexDetector{},
 			db.DropVectorIndexNamespace: dropVectorDetector,
 		},
-		DistributedTaskCollectionExtractors:    distributedTaskCollectionExtractors(),
-		DistributedTaskShardReplicasExtractors: distributedTaskShardReplicasExtractors(),
-		DrainSleep:                             appState.ServerConfig.Config.Raft.DrainSleep.Get(),
-		MaxTenantsPerCollection:                appState.ServerConfig.Config.UsageLimits.MaxTenantsPerCollection,
-		MaxCollections:                         appState.ServerConfig.Config.SchemaHandlerConfig.MaximumAllowedCollectionsCount,
-		UsageLimitsErrorMessage:                appState.ServerConfig.Config.UsageLimits.ErrorMessage,
-		ReplicaMovementEnabled:                 appState.ServerConfig.Config.Replication.ReplicaMovementEnabled,
-		ReplicaRebalanceEnabled:                appState.ServerConfig.Config.Replication.ReplicaRebalanceEnabled,
-		RebalanceMeasure:                       rebalanceMeasure(appState.Cluster.NodeHostname, remoteNodesClient),
+		DrainSleep:              appState.ServerConfig.Config.Raft.DrainSleep.Get(),
+		MaxTenantsPerCollection: appState.ServerConfig.Config.UsageLimits.MaxTenantsPerCollection,
+		MaxCollections:          appState.ServerConfig.Config.SchemaHandlerConfig.MaximumAllowedCollectionsCount,
+		UsageLimitsErrorMessage: appState.ServerConfig.Config.UsageLimits.ErrorMessage,
+		ReplicaMovementEnabled:  appState.ServerConfig.Config.Replication.ReplicaMovementEnabled,
+		ReplicaRebalanceEnabled: appState.ServerConfig.Config.Replication.ReplicaRebalanceEnabled,
+		NewRebalancePlanner: rebalancePlannerFor(rebalancePlannerModeFor(appState.ServerConfig.Config), func(deps rCluster.RebalancePlannerDeps) (rCluster.RebalancePlanner, error) {
+			p, err := rebalance.NewRebalancePlanner(rebalance.RebalancePlannerParams{
+				Logger:      deps.Logger,
+				FSM:         deps.FSM,
+				Proposer:    deps.Raft,
+				Drafting:    deps.Raft,
+				Clock:       clockwork.NewRealClock(),
+				Registerer:  prometheus.DefaultRegisterer,
+				Measure:     rebalanceMeasure(appState.Cluster.NodeHostname, remoteNodesClient),
+				Schema:      deps.Raft.SchemaReader(),
+				CurrentTerm: deps.CurrentTerm,
+				ReadyToPlan: deps.ReadyToPlan,
+				Enabled:     deps.Enabled,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return p, nil
+		}),
 		ReplicaMovementCleanupEnabled:          appState.ServerConfig.Config.Replication.ReplicaMovementCleanupEnabled,
 		ReplicaMovementCleanupMaxAge:           appState.ServerConfig.Config.Replication.ReplicaMovementCleanupMaxAge,
 		ReplicaMovementCleanupInterval:         appState.ServerConfig.Config.Replication.ReplicaMovementCleanupInterval,
@@ -904,23 +862,18 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	bitmapBufPool, bitmapBufPoolClose := configureBitmapBufPool(appState)
 	repo.SetBitmapBufPool(bitmapBufPool, bitmapBufPoolClose)
 
-	// Discover in-flight runtime reindex tasks from disk so the static
-	// ShardReindexerV3 can re-register their double-write callbacks via
-	// OnAfterLsmInit during shard load — BEFORE any post-restart write
-	// reaches the shard. Without this, writes between shard init and the
-	// deferred swap go only to the old main bucket and are silently lost.
-	recoveredReindexes, recoveryErr := db.DiscoverInFlightReindexTasks(
-		appState.ServerConfig.Config.Persistence.DataPath,
-		appState.ServerConfig.Config.RuntimeReindexEnabled,
+	reindexProvider := db.NewReindexProvider(
+		repo, appState.SchemaManager, catchUpRetryLister{appState.ClusterService.Raft}, appState.Logger,
+		appState.Cluster.LocalName(),
+		appState.ServerConfig.Config.DistributedTasks.ReindexConcurrency.Get,
+		serverShutdownCtx,
+	)
+	// The reindexer is set before any shard loads, so each load re-arms its mirrors before its first write.
+	repo.SetReindexer(db.NewMigrationRecoveryReindexer(
 		appState.Logger,
 		appState.SchemaManager,
-	)
-	if recoveryErr != nil {
-		appState.Logger.WithError(recoveryErr).
-			Warn("reindex recovery: disk scan failed; writes during the swap-recovery window may be lost")
-	}
-	reindexer := configureReindexer(recoveredReindexes, appState.Logger)
-	repo.SetReindexer(reindexer)
+		reindexProvider,
+	))
 
 	metaStoreReady := newMetaStoreReady()
 	enterrors.GoWrapper(func() {
@@ -1054,7 +1007,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		if err := enforceNamespaceStartupInvariants(
 			appState.ServerConfig.Config.Namespaces.Enabled,
 			appState.ServerConfig.Config.Persistence.LSMSkipWriteClassNameEnabled,
-			appState.ServerConfig.Config.Replication.MaximumFactor,
 			classNames,
 			appState.ClusterService.NamespaceCount(),
 			roleNames,
@@ -1098,15 +1050,18 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	providers := map[string]distributedtask.Provider{}
 
 	if entconfig.Enabled(os.Getenv("SHARD_NOOP_PROVIDER_ENABLED")) {
-		shardNoopProvider := distributedtask.NewShardNoopProvider(
+		shardNoopProvider, err := distributedtask.NewShardNoopProvider(
 			appState.Cluster.LocalName(), appState.Logger, repo,
 			appState.ServerConfig.Config.Persistence.DataPath,
 		)
+		if err != nil {
+			appState.Logger.WithField("action", "startup").Fatalf("shard-noop provider: %v", err)
+		}
 		providers[distributedtask.ShardNoopProviderNamespace] = shardNoopProvider
 		setupShardNoopDebugHandler(appState, shardNoopProvider)
 	}
 
-	initReindexAndDistributedTasks(appState, repo, providers, recoveredReindexes, metricsRegisterer, serverShutdownCtx, dropVectorEnqueuer)
+	initReindexAndDistributedTasks(appState, repo, providers, reindexProvider, metricsRegisterer, serverShutdownCtx, dropVectorEnqueuer)
 	enterrors.GoWrapper(func() {
 		// Do not launch scheduler until the full RAFT state is restored to avoid needlessly starting
 		// and stopping tasks.
@@ -1131,8 +1086,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		// fall back to refusing every backup until DTM is reachable, to
 		// avoid races against in-flight reindexes that the local node
 		// cannot see.
-		repo.SetShardReindexActivityLookup(shardReindexActivityBuilder(serverShutdownCtx,
-			appState.ClusterService.ListDistributedTasks, appState.Logger))
+		repo.SetShardReindexActivityLookup(shardReindexActivityBuilder(serverShutdownCtx, raft, appState.Logger))
 		// S1: the DTM-activity lookup flips a shard "free" the moment a
 		// task lands in a terminal status; autoCleanupAfterTerminal then
 		// tears the sidecar __reindex / __ingest dirs over the next
@@ -1145,22 +1099,41 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	return appState
 }
 
-func shardReindexActivityBuilder(ctx context.Context,
-	listTasks func(context.Context) (map[string][]*distributedtask.Task, error), logger logrus.FieldLogger,
+type reindexGateSource interface {
+	distributedtask.TaskHeaderLister
+	LocalTaskHasUnit(namespace string, desc distributedtask.TaskDescriptor, unitID func(node string) string) (has, known bool)
+}
+
+func shardReindexActivityBuilder(ctx context.Context, source reindexGateSource, logger logrus.FieldLogger,
 ) db.ShardReindexActivityLookupBuilder {
 	return func() (db.ShardReindexActivityLookup, error) {
-		tasksByNamespace, err := listTasks(ctx)
+		tasksByNamespace, err := listTaskHeaders(ctx, source)
 		if err != nil {
 			return nil, fmt.Errorf("cannot list the cluster's distributed tasks: %w", err)
 		}
-		return db.NewShardReindexActivityLookup(tasksByNamespace[db.ReindexNamespace], logger), nil
+		hasUnit := func(desc distributedtask.TaskDescriptor, shard string) (bool, bool) {
+			return source.LocalTaskHasUnit(db.ReindexNamespace, desc, func(node string) string {
+				return db.MigrationUnitID(shard, node)
+			})
+		}
+		return db.NewShardReindexActivityLookup(tasksByNamespace[db.ReindexNamespace], hasUnit, logger), nil
 	}
 }
 
 func configureBitmapBufPool(appState *state.State) (pool roaringset.BitmapBufPool, close func()) {
+	// debug.SetMemoryLimit(-1) reads the limit limitResources sets, so this must run after it.
+	memLimit := debug.SetMemoryLimit(-1)
+	budget, source, aboveMemLimit := config.QueryBitmapBufsIdleBudget(
+		appState.ServerConfig.Config.QueryBitmapBufsMaxMemory, memLimit)
+	log := appState.Logger.WithFields(logrus.Fields{"budget": humanize.IBytes(uint64(budget)), "source": source})
+	if aboveMemLimit {
+		log.Warnf("bitmap buffer pool idle budget is above the soft memory limit of %s",
+			humanize.IBytes(uint64(memLimit)))
+	} else {
+		log.Info("bitmap buffer pool idle budget")
+	}
 	return roaringset.NewBitmapBufPoolDefault(appState.Logger, appState.Metrics,
-		appState.ServerConfig.Config.QueryBitmapBufsMaxBufSize,
-		appState.ServerConfig.Config.QueryBitmapBufsMaxMemory)
+		appState.ServerConfig.Config.QueryBitmapBufsMaxBufSize, budget)
 }
 
 // initReindexAndDistributedTasks registers the reindex and drop-vector-index
@@ -1171,31 +1144,15 @@ func initReindexAndDistributedTasks(
 	appState *state.State,
 	repo *db.DB,
 	providers map[string]distributedtask.Provider,
-	recoveredReindexes []db.RecoveredReindex,
+	reindexProvider *db.ReindexProvider,
 	metricsRegisterer prometheus.Registerer,
 	serverShutdownCtx context.Context,
 	dropVectorEnqueuer *dropVectorIndexEnqueuer,
 ) {
-	reindexProvider := db.NewReindexProvider(
-		repo, appState.SchemaManager, appState.ClusterService.Raft, appState.Logger,
-		appState.Cluster.LocalName(),
-		appState.ServerConfig.Config.DistributedTasks.ReindexConcurrency.Get,
-		serverShutdownCtx,
-	)
-	// Seed re-uses the SAME task instances ShardReindexerV3 registered, so
-	// OnGroupCompleted's swap phase doesn't take the rehydrate path and try
-	// to load already-loaded ingest buckets.
-	db.SeedReindexProviderFromRecovery(reindexProvider, recoveredReindexes)
 	providers[db.ReindexNamespace] = reindexProvider
 	appState.ReindexProvider = reindexProvider
 
 	repo.SetReindexUnitSeal(reindexProvider.ReindexUnitSealBuilder())
-
-	// Read-repair for the v1.38→v1.39 stamp-migration residual; see
-	// [db.ReindexProvider.RunSearchableBlockmaxRepair].
-	enterrors.GoWrapper(func() {
-		reindexProvider.RunSearchableBlockmaxRepair(serverShutdownCtx)
-	}, appState.Logger)
 
 	// The drop-vector-index provider. Its guards are registered separately,
 	// in the rConfig DistributedTask*Detectors maps in MakeAppState.
@@ -1222,6 +1179,18 @@ func initReindexAndDistributedTasks(
 		},
 	)
 	providers[db.DropVectorIndexNamespace] = dropVectorProvider
+
+	// Registered even when the rebalance flag is off. With the flag off,
+	// nothing creates tasks in this namespace.
+	providers[replicationTypes.RebalanceDraftNamespace] = db.NewRebalanceDraftProvider(
+		repo,
+		func() []*models.Class { return appState.SchemaManager.ReadOnlySchema().Classes },
+		appState.ServerConfig.Config.Persistence.DataPath,
+		appState.Cluster.LocalName(),
+		appState.Logger,
+		serverShutdownCtx,
+	)
+
 	// Startup reconciliation: enqueue cleanup for any "none" marker whose task
 	// is missing (crash, upgrade, or restore).
 	enterrors.GoWrapper(func() {
@@ -1232,48 +1201,26 @@ func initReindexAndDistributedTasks(
 		)
 	}, appState.Logger)
 
-	if appState.ServerConfig.Config.DistributedTasks.CompletedTaskTTL == 0 {
-		appState.Logger.WithField("env", "DISTRIBUTED_TASKS_COMPLETED_TASK_TTL_HOURS").
-			Warn("TTL=0 GCs FINISHED reindex tasks immediately; unsafe during a rolling upgrade until every node is on the stamp version")
-	}
-
 	appState.DistributedTaskScheduler = distributedtask.NewScheduler(distributedtask.SchedulerParams{
 		CompletionRecorder: appState.ClusterService.Raft,
-		TaskLister:         appState.ClusterService.Raft,
+		TaskSource:         appState.ClusterService.SchedulerTaskSource(),
 		TaskCleaner:        appState.ClusterService.Raft,
 		TaskFinalizer:      appState.ClusterService.Raft,
 		// AckRecorder gates MarkDistributedTaskFinalized on per-node acks
 		// after OnGroupCompleted, so a failed ack flips the task to FAILED
 		// before the cluster-wide schema flip can run.
-		AckRecorder:        appState.ClusterService.Raft,
-		ForceTerminator:    appState.ClusterService.Raft,
-		LocalTaskInspector: appState.ClusterService.Raft,
-		Providers:          providers,
-		Logger:             appState.Logger,
-		MetricsRegisterer:  metricsRegisterer,
-		LocalNode:          appState.Cluster.LocalName(),
-		TickInterval:       appState.ServerConfig.Config.DistributedTasks.SchedulerTickInterval,
-		CompletedTaskTTL:   appState.ServerConfig.Config.DistributedTasks.CompletedTaskTTL,
+		AckRecorder:       appState.ClusterService.Raft,
+		ForceTerminator:   appState.ClusterService.Raft,
+		Providers:         providers,
+		Logger:            appState.Logger,
+		MetricsRegisterer: metricsRegisterer,
+		LocalNode:         appState.Cluster.LocalName(),
+		TickInterval:      appState.ServerConfig.Config.DistributedTasks.SchedulerTickInterval,
+		CompletedTaskTTL:  appState.ServerConfig.Config.DistributedTasks.CompletedTaskTTL,
 	})
 	// Reactive notifier: without this, barriers stagger by up to the tick
 	// interval across nodes. See [distributedtask.SchedulerNotifier].
 	appState.ClusterService.SetDistributedTaskSchedulerNotifier(appState.DistributedTaskScheduler)
-}
-
-func configureReindexer(recovered []db.RecoveredReindex, logger logrus.FieldLogger) db.ShardReindexerV3 {
-	// All reindex operations are now triggered via the REST API
-	// (DTM-based). The V3 startup reindexer is no longer used for
-	// kicking off new reindexes — but we still need it for restart
-	// recovery: in-flight runtime reindex tasks discovered on disk
-	// register here so that OnAfterLsmInit fires during shard load and
-	// re-installs the double-write callbacks before any post-restart
-	// write reaches the shard.
-	if len(recovered) == 0 {
-		return db.NewShardReindexerV3Noop()
-	}
-	logger.WithField("count", len(recovered)).
-		Info("reindex recovery: registering in-flight tasks discovered on disk")
-	return db.NewShardReindexerV3FromRecovered(recovered, logger)
 }
 
 // enforceNamespaceStartupInvariants decides whether the current cluster state
@@ -1284,7 +1231,7 @@ func configureReindexer(recovered []db.RecoveredReindex, logger logrus.FieldLogg
 // A class name is considered namespace-qualified iff it contains
 // entschema.NamespaceSeparator (":"), which is forbidden in plain class names
 // by ClassNameRegexCore and locked by TestValidateClassName_RejectsNamespaceSeparator.
-func enforceNamespaceStartupInvariants(enabled bool, lsmSkipWriteClassNameEnabled bool, maxReplicationFactor int, classNames []string, nsCount int, roleNames []string, groupingSubjects []string, staticAPIKeyUsers []string) error {
+func enforceNamespaceStartupInvariants(enabled bool, lsmSkipWriteClassNameEnabled bool, classNames []string, nsCount int, roleNames []string, groupingSubjects []string, staticAPIKeyUsers []string) error {
 	var nonNamespacedCount, namespacedCount int
 	var nonNamespacedExample, namespacedExample string
 	for _, name := range classNames {
@@ -1304,10 +1251,6 @@ func enforceNamespaceStartupInvariants(enabled bool, lsmSkipWriteClassNameEnable
 	switch {
 	case enabled && !lsmSkipWriteClassNameEnabled:
 		return fmt.Errorf("internal invariant violated: NAMESPACES_ENABLED=true but LSMSkipWriteClassNameEnabled=false; env-var wiring in usecases/config/environment.go is broken")
-	case enabled && maxReplicationFactor != 1:
-		// Each namespace's shards are pinned to a single home_node; RF>1
-		// would either leave replicas off-namespace or contradict the pin.
-		return fmt.Errorf("NAMESPACES_ENABLED=true requires REPLICATION_MAXIMUM_FACTOR=1; got %d", maxReplicationFactor)
 	case enabled && nonNamespacedCount > 0:
 		return fmt.Errorf("NAMESPACES_ENABLED=true but cluster has %d non-namespaced collection(s) (e.g. %q); namespaces can only be enabled on newly bootstrapped clusters or on clusters whose collections are all already namespace-qualified", nonNamespacedCount, nonNamespacedExample)
 	case !enabled && nsCount > 0:
@@ -1430,11 +1373,7 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 	// REST-only asyncEnabled shim — see adapters/handlers/rest/restcompat.
 	api.JSONProducer = restcompat.NewJSONProducer()
 
-	api.OidcAuth = composer.New(
-		appState.ServerConfig.Config.Authentication,
-		appState.ServerConfig.Config.Namespaces.Enabled, appState.Logger,
-		appState.APIKey, appState.OIDC,
-	)
+	configureAuthentication(api, appState)
 
 	api.Logger = func(msg string, args ...interface{}) {
 		appState.Logger.WithFields(logrus.Fields{"action": "restapi_management", "version": build.Version}).Infof(msg, args...)
@@ -1460,8 +1399,11 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 		appState.Authorizer,
 		appState.Logger)
 
+	logUnlicensedRebalance(appState.Logger, rebalanceModeFor(appState.ServerConfig.Config))
 	replicationHandlers.SetupHandlers(appState.ServerConfig.Config.Replication.ReplicaMovementEnabled, appState.ServerConfig.Config.Replication.ReplicaRebalanceEnabled,
-		api, appState.ClusterService.Raft, appState.ClusterService.Raft, appState.Cluster, appState.Metrics, appState.Authorizer, appState.Logger)
+		appState.ServerConfig.Config.WeaviateLicense,
+		api, appState.ClusterService.Raft, appState.ClusterService.Raft, appState.Cluster, appState.Metrics, appState.Authorizer, appState.Logger,
+		appState.ServerConfig.Config.Persistence.DataPath)
 
 	remoteDbUsers := clients.NewRemoteUser(appState.ClusterHttpClient, appState.Cluster)
 	dbUserExpirationMode := dbUserExpirationModeFor(appState.ServerConfig.Config)
@@ -1480,7 +1422,7 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 	setupAliasesHandlers(api, appState.SchemaManager, appState.Metrics, appState.Logger)
 	objectsManager := objects.NewManager(appState.SchemaManager, appState.ServerConfig, appState.Logger,
 		appState.Authorizer, appState.DB, appState.Modules,
-		objects.NewMetrics(appState.Metrics), appState.MemWatch, appState.AutoSchemaManager,
+		objects.NewMetrics(appState.Metrics, appState.Logger), appState.MemWatch, appState.AutoSchemaManager,
 		appState.NamespaceQualifier)
 	setupObjectHandlers(api, objectsManager, appState.ServerConfig.Config, appState.Logger,
 		appState.Modules, appState.Metrics)
@@ -1568,115 +1510,122 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 		)
 	}
 
+	shutdownReport = shutdownreport.New(appState.Cluster.LocalName())
+	shutdownLogConfig := appState.ServerConfig.Config.ShutdownLog
+	var stopHeartbeat func()
 	preServerShutdown := func() {
+		shutdownReport.Begin()
+		stopHeartbeat = shutdownReport.StartHeartbeat(appState.Logger, shutdownLogConfig.HeartbeatAfter,
+			shutdownLogConfig.HeartbeatInterval, shutdownLogConfig.Thresholds.Total, map[string]func() int64{
+				"rest_requests_running":     func() int64 { return restServers.running.Load() },
+				"internal_requests_running": appState.InternalServer.RequestsRunning,
+			})
 		// Reject new export requests and signal in-flight exports to stop
 		// early, while the server can still serve other requests. The actual
 		// wait for export drain happens in ServerShutdown.
 		exportScheduler.StartShutdown()
 		appState.ExportParticipant.StartShutdown()
-		batchDrain()
+		shutdownReport.Time(shutdownreport.StepBatchDrain, batchDrain)
 	}
 
 	serverShutdown := func() {
-		// Leave announces the node's departure before internal infrastructure
-		// closes. Public HTTP has drained by now, or been closed and its handlers
-		// awaited (see ServeAndShutdown). gRPC then gets up to 20s to stop. After
-		// that, gRPC may still be stopping in the background (see shutdownHooks).
-		if err := appState.Cluster.Leave(); err != nil {
-			appState.Logger.WithError(err).Error("leave node from cluster")
-		}
-
-		// PreServerShutdown already called StartShutdown so exports are signaled to stop, wait here until completion.
 		exportDone := make(chan struct{})
-		enterrors.GoWrapper(func() {
-			defer close(exportDone)
-			exportCtx, exportCancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer exportCancel()
-			if err := appState.ExportParticipant.Shutdown(exportCtx); err != nil {
-				appState.Logger.
-					WithError(err).
-					WithField("action", "shutdown export participant").
-					Errorf("failed to gracefully shutdown")
-			}
-		}, appState.Logger)
-
-		// drain any ongoing operations
-		time.Sleep(appState.ServerConfig.Config.Raft.DrainSleep.Get())
-
-		if telemetryEnabled(appState) {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			// must be shutdown before the db, to ensure the
-			// termination payload contains the correct
-			// object count
-			if err := telemeter.Stop(ctx); err != nil {
-				appState.Logger.WithField("action", "stop_telemetry").
-					Errorf("failed to stop telemetry: %s", err.Error())
-			}
-		}
-
-		// Shutdown OTEL tracing
-		otelCtx, otelCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer otelCancel()
-		if err := opentelemetry.Shutdown(otelCtx); err != nil {
-			appState.Logger.WithField("action", "stop_opentelemetry").
-				Errorf("failed to stop opentelemetry: %s", err.Error())
-		}
-
-		serverShutdownCancel(fmt.Errorf("server shutdown"))
-
-		if appState.DistributedTaskScheduler != nil {
-			appState.DistributedTaskScheduler.Close()
-		}
-
-		// close grpc client connections
-		appState.ReplGRPCConnManager.Close()
-		appState.GRPCConnManager.Close()
-
-		if appState.ServerConfig.Config.Sentry.Enabled {
-			sentry.Flush(2 * time.Second)
-		}
-
-		// Ensure export cleanup finished before closing the infrastructure
-		// it depends on (internal server, cluster service, modules).
-		<-exportDone
-
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-
-		if err := appState.InternalServer.Close(ctx); err != nil {
-			appState.Logger.
-				WithError(err).
-				WithField("action", "shutdown internal server").
-				Errorf("failed to gracefully shutdown")
-		}
-
-		if err := appState.ClusterService.Close(ctx); err != nil {
-			appState.Logger.
-				WithError(err).
-				WithField("action", "shutdown cluster service").
-				Errorf("failed to gracefully shutdown")
-		}
-
-		if err := appState.APIKey.Dynamic.Close(); err != nil {
-			appState.Logger.
-				WithError(err).
-				WithField("action", "shutdown db users").
-				Errorf("failed to gracefully shutdown")
-		}
-
-		if err := appState.Modules.Close(); err != nil {
-			appState.Logger.
-				WithError(err).
-				WithField("action", "shutdown modules").
-				Errorf("failed to gracefully shutdown")
-		}
+		shutdownSteps{
+			// Leave announces the node's departure before internal infrastructure
+			// closes. Public HTTP has drained by now, or been closed and its handlers
+			// awaited (see ServeAndShutdown). gRPC then gets up to 20s to stop. After
+			// that, gRPC may still be stopping in the background (see shutdownHooks).
+			leaveCluster: func() {
+				if err := appState.Cluster.Leave(); err != nil {
+					appState.Logger.Errorf("leave node from cluster: %v", err)
+				}
+			},
+			// PreServerShutdown already called StartShutdown so exports are signaled to stop, wait here until completion.
+			startExportDrain: func() {
+				enterrors.GoWrapper(func() {
+					defer close(exportDone)
+					exportCtx, exportCancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer exportCancel()
+					if err := appState.ExportParticipant.Shutdown(exportCtx); err != nil {
+						appState.Logger.WithField("action", "shutdown export participant").
+							Errorf("failed to gracefully shutdown: %v", err)
+					}
+				}, appState.Logger)
+			},
+			// drain any ongoing operations
+			drainSleep: func() {
+				time.Sleep(appState.ServerConfig.Config.Raft.DrainSleep.Get())
+			},
+			stopTelemetry: func() {
+				if !telemetryEnabled(appState) {
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				// must be shutdown before the db, to ensure the
+				// termination payload contains the correct
+				// object count
+				if err := telemeter.Stop(ctx); err != nil {
+					appState.Logger.WithField("action", "stop_telemetry").
+						Errorf("failed to stop telemetry: %s", err.Error())
+				}
+			},
+			shutdownOTEL: func() {
+				otelCtx, otelCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer otelCancel()
+				if err := opentelemetry.Shutdown(otelCtx); err != nil {
+					appState.Logger.WithField("action", "stop_opentelemetry").
+						Errorf("failed to stop opentelemetry: %s", err.Error())
+				}
+			},
+			cancelServerShutdownCtx: func() { serverShutdownCancel(fmt.Errorf("server shutdown")) },
+			closeTaskScheduler: func() {
+				if appState.DistributedTaskScheduler != nil {
+					appState.DistributedTaskScheduler.Close()
+				}
+			},
+			// close grpc client connections
+			closeConnManagers: func() {
+				appState.ReplGRPCConnManager.Close()
+				appState.GRPCConnManager.Close()
+			},
+			// Ensure export cleanup finished before closing the infrastructure
+			// it depends on (internal server, cluster service, modules).
+			waitExportDrain: func() { <-exportDone },
+			closeInternalServer: func(ctx context.Context) {
+				if err := appState.InternalServer.Close(ctx); err != nil {
+					appState.Logger.WithField("action", "shutdown internal server").
+						Errorf("failed to gracefully shutdown: %v", err)
+				}
+			},
+			closeClusterService: func(ctx context.Context) {
+				if err := appState.ClusterService.Close(ctx); err != nil {
+					appState.Logger.WithField("action", "shutdown cluster service").
+						Errorf("failed to gracefully shutdown: %v", err)
+				}
+			},
+			closeDBUsers: func() {
+				if err := appState.APIKey.Dynamic.Close(); err != nil {
+					appState.Logger.WithField("action", "shutdown db users").
+						Errorf("failed to gracefully shutdown: %v", err)
+				}
+			},
+			closeModules: func() {
+				if err := appState.Modules.Close(); err != nil {
+					appState.Logger.WithField("action", "shutdown modules").
+						Errorf("failed to gracefully shutdown: %v", err)
+				}
+			},
+		}.run(shutdownReport)
+		stopHeartbeat()
+		shutdownReport.Log(appState.Logger, shutdownLogConfig.Thresholds)
 	}
 
 	conf := shutdownHooksConfig{
 		Server:      grpcServer,
 		Timeout:     20 * time.Second,
 		Logger:      appState.Logger,
+		Report:      shutdownReport,
 		Wait:        grpcWebTracker.Drain,
 		PreShutdown: preServerShutdown,
 		Shutdown:    serverShutdown,
@@ -1692,10 +1641,52 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 		func() bool { return appState.ServerConfig.Config.GRPC.GrpcWebEnabledOrDefault() })
 }
 
+// shutdownSteps are what ServerShutdown does once the public gRPC server has stopped,
+// or its forced stop was started at the cap.
+type shutdownSteps struct {
+	leaveCluster            func()
+	startExportDrain        func()
+	drainSleep              func()
+	stopTelemetry           func()
+	shutdownOTEL            func()
+	cancelServerShutdownCtx func()
+	closeTaskScheduler      func()
+	closeConnManagers       func()
+	waitExportDrain         func()
+	closeInternalServer     func(ctx context.Context)
+	closeClusterService     func(ctx context.Context)
+	closeDBUsers            func()
+	closeModules            func()
+}
+
+// run runs the steps in order, timing all but startExportDrain and cancelServerShutdownCtx.
+func (s shutdownSteps) run(report *shutdownreport.Report) {
+	endBeforeDBClose := report.StartStep(shutdownreport.GroupBeforeDBClose)
+	report.Time(shutdownreport.StepLeaveCluster, s.leaveCluster)
+	s.startExportDrain()
+	report.Time(shutdownreport.StepDrainSleep, s.drainSleep)
+	report.Time(shutdownreport.StepStopTelemetry, s.stopTelemetry)
+	report.Time(shutdownreport.StepShutdownOTEL, s.shutdownOTEL)
+	s.cancelServerShutdownCtx()
+	report.Time(shutdownreport.StepCloseTaskScheduler, s.closeTaskScheduler)
+	report.Time(shutdownreport.StepCloseConnManagers, s.closeConnManagers)
+	report.Time(shutdownreport.StepDrainExports, s.waitExportDrain)
+	endBeforeDBClose()
+
+	// The report in ctx lets DB.Shutdown record its indexes, shards and buckets.
+	ctx, cancel := context.WithTimeout(shutdownreport.With(context.Background(), report), 60*time.Second)
+	defer cancel()
+	report.Time(shutdownreport.StepInternalClose, func() { s.closeInternalServer(ctx) })
+	report.Time(shutdownreport.StepClusterClose, func() { s.closeClusterService(ctx) })
+	report.Time(shutdownreport.StepCloseDBUsers, s.closeDBUsers)
+	report.Time(shutdownreport.StepCloseModules, s.closeModules)
+}
+
 type shutdownHooksConfig struct {
 	Server      *grpc.Server
 	Timeout     time.Duration // cap on GracefulStop before Stop
 	Logger      logrus.FieldLogger
+	Report      *shutdownreport.Report
 	Wait        func(stop <-chan struct{}) bool
 	PreShutdown func()
 	Shutdown    func()
@@ -1711,29 +1702,38 @@ type shutdownHooksConfig struct {
 func shutdownHooks(d shutdownHooksConfig) (func(), func()) {
 	joining := make(chan struct{})
 	stopped := make(chan struct{})
+	var start time.Time
+	var stopTook time.Duration // written before stopped closes
 
 	preShutdownHook := func() {
+		start = time.Now()
 		d.PreShutdown()
 		enterrors.GoWrapper(func() {
 			if !d.Wait(joining) {
 				d.Logger.Warn("grpc-web requests still in flight at shutdown, stopping grpc server anyway")
 			}
 			d.Server.GracefulStop()
+			stopTook = time.Since(start)
 			close(stopped)
 		}, d.Logger)
 	}
 
 	shutdownHook := func() {
+		d.Report.Clients().RESTStopped()
 		close(joining)
-		select {
-		case <-stopped:
-		case <-time.After(d.Timeout):
-			// Stop is not awaited: it blocks while GracefulStop waits on a
-			// handler that ignores ctx after its client disconnected
-			// (grpc/grpc-go#9393; fix #9394 targets v1.85.0).
-			d.Logger.Warn("grpc graceful stop timed out, forcing stop without waiting")
-			enterrors.GoWrapper(d.Server.Stop, d.Logger)
-		}
+		d.Report.Time(shutdownreport.StepWaitGRPCStop, func() {
+			select {
+			case <-stopped:
+				d.Report.Clients().GRPCStopped(stopTook, false)
+			case <-time.After(d.Timeout):
+				// Stop is not awaited: it blocks while GracefulStop waits on a
+				// handler that ignores ctx after its client disconnected
+				// (grpc/grpc-go#9393; fix #9394 targets v1.85.0).
+				d.Logger.Warn("grpc graceful stop timed out, forcing stop without waiting")
+				enterrors.GoWrapper(d.Server.Stop, d.Logger)
+				d.Report.Clients().GRPCStopped(time.Since(start), true)
+			}
+		})
 		d.Shutdown()
 	}
 
@@ -1762,8 +1762,8 @@ func startBackupScheduler(appState *state.State) *backup.Scheduler {
 	// when RBAC is disabled, so the scheduler rejects includeRoles requests.
 	_, roleLister := rbacBackupCapabilities(appState.ServerConfig.Config.Authorization.Rbac.Enabled, appState.RBAC)
 	dedupeMode := dedupeModeFor(appState.ServerConfig.Config)
-	logUnlicensedDedupe(appState.Logger, dedupeMode)
-	dedupePlanner, err := dedupePlannerFor(dedupeMode, func() (backup.DedupePlanner, error) {
+	logUnlicensedDedupe(appState.Logger, dedupeMode())
+	dedupePlanner, err := dedupePlannerFor(dedupePlannerModeFor(appState.ServerConfig.Config), func() (backup.DedupePlanner, error) {
 		p, err := backupdedupe.New(backupdedupe.Config{
 			Checkpointer:  appState.DB,
 			Logger:        appState.Logger,
@@ -1809,7 +1809,7 @@ func startExportScheduler(appState *state.State) *exportusecase.Scheduler {
 }
 
 // TODO: Split up and don't write into global variables. Instead return an appState
-func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.CommandLineOptionsGroup) *state.State {
+func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.CommandLineOptionsGroup, collectorRef *idleShardCollectorRef) *state.State {
 	appState := &state.State{}
 
 	logger := logger()
@@ -1926,7 +1926,7 @@ func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.Comman
 	}
 
 	// Initialize runtime config hooks and start runtime config background process
-	postInitRuntimeOverrides(appState, serverShutdownCtx, runtimeConfigManager)
+	postInitRuntimeOverrides(appState, serverShutdownCtx, runtimeConfigManager, collectorRef)
 
 	return appState
 }
@@ -2013,6 +2013,9 @@ func registerModules(appState *state.State) error {
 		modrerankervoyageai.Name,
 		modrerankerjinaai.Name,
 		modrerankernvidia.Name,
+		modrerankertypesafeai.Name,
+		modrerankeropenai.Name,
+		modrerankerdigitalocean.Name,
 	}
 
 	defaultModules := append(defaultVectorizers, defaultGenerative...)
@@ -2127,6 +2130,30 @@ func registerModules(appState *state.State) error {
 		appState.Logger.
 			WithField("action", "startup").
 			WithField("module", modrerankernvidia.Name).
+			Debug("enabled module")
+	}
+
+	if _, ok := enabledModules[modrerankertypesafeai.Name]; ok {
+		appState.Modules.Register(modrerankertypesafeai.New())
+		appState.Logger.
+			WithField("action", "startup").
+			WithField("module", modrerankertypesafeai.Name).
+			Debug("enabled module")
+	}
+
+	if _, ok := enabledModules[modrerankeropenai.Name]; ok {
+		appState.Modules.Register(modrerankeropenai.New())
+		appState.Logger.
+			WithField("action", "startup").
+			WithField("module", modrerankeropenai.Name).
+			Debug("enabled module")
+	}
+
+	if _, ok := enabledModules[modrerankerdigitalocean.Name]; ok {
+		appState.Modules.Register(modrerankerdigitalocean.New())
+		appState.Logger.
+			WithField("action", "startup").
+			WithField("module", modrerankerdigitalocean.Name).
 			Debug("enabled module")
 	}
 
@@ -2882,7 +2909,7 @@ func mergeRuntimeHooks(dst, src map[string]func() error) error {
 // runtimeConfigHooks builds every hook the runtime config manager fires. The
 // cron jobs' hooks merge in last, so the guard in mergeRuntimeHooks sees every
 // key registered by hand ahead of them.
-func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context) (map[string]func() error, error) {
+func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context, collectorRef *idleShardCollectorRef) (map[string]func() error, error) {
 	hooks := make(map[string]func() error)
 	if appState.ServerConfig.Config.Authentication.OIDC.Enabled {
 		hooks["OIDC"] = appState.OIDC.Init
@@ -2925,6 +2952,10 @@ func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context
 	hooks["DefaultVectorIndexType"] = restrictionHook
 	hooks["DefaultQuantization"] = restrictionHook
 
+	// The hooks are built before the DB exists, so registration follows the license mode, not appState.DB.
+	if err := mergeRuntimeHooks(hooks, idleShardCollectorHooks(idleShardCollectorModeFor(appState.ServerConfig.Config), collectorRef)); err != nil {
+		return nil, err
+	}
 	if err := mergeRuntimeHooks(hooks, appState.Crons.RuntimeConfigHooks()); err != nil {
 		return nil, err
 	}
@@ -2933,7 +2964,7 @@ func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context
 }
 
 // postInitRuntimeOverrides registers hooks and starts runtime config background process
-func postInitRuntimeOverrides(appState *state.State, serverShutdownCtx context.Context, cm *configRuntime.ConfigManager[config.WeaviateRuntimeConfig]) {
+func postInitRuntimeOverrides(appState *state.State, serverShutdownCtx context.Context, cm *configRuntime.ConfigManager[config.WeaviateRuntimeConfig], collectorRef *idleShardCollectorRef) {
 	if appState.ServerConfig.Config.RuntimeOverrides.Enabled && cm != nil {
 		// register any additional runtime configs
 		if appState.Modules.UsageEnabled() {
@@ -2951,7 +2982,7 @@ func postInitRuntimeOverrides(appState *state.State, serverShutdownCtx context.C
 				registered.UsageVerifyPermissions = appState.ServerConfig.Config.Usage.VerifyPermissions
 			})
 		}
-		hooks, err := runtimeConfigHooks(appState, serverShutdownCtx)
+		hooks, err := runtimeConfigHooks(appState, serverShutdownCtx, collectorRef)
 		if err != nil {
 			appState.Logger.WithField("action", "startup").
 				Fatalf("cannot register cron runtime config hooks: %v", err)

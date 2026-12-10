@@ -15,12 +15,14 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sirupsen/logrus"
 
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
@@ -35,17 +37,21 @@ func (s *Raft) LeaderWithID() (string, string) {
 // StorageCandidates return the nodes in the raft configuration or memberlist storage nodes
 // based on the current configuration of the cluster if it does have  MetadataVoterOnly nodes.
 func (s *Raft) StorageCandidates() []string {
-	rn := s.store.raft.Load()
+	return s.store.storageCandidatesFrom(s.nodeSelector)
+}
+
+func (st *Store) storageCandidatesFrom(selector cluster.NodeSelector) []string {
+	rn := st.raft.Load()
 	if rn == nil {
 		// get candidates from memberlist
-		return s.nodeSelector.StorageCandidates()
+		return selector.StorageCandidates()
 	}
 
 	var (
 		existedRaftCandidates []string
 		raftStorageCandidates []string
-		memStorageCandidates  = s.nodeSelector.StorageCandidates()
-		nonStorageCandidates  = s.nodeSelector.NonStorageNodes()
+		memStorageCandidates  = selector.StorageCandidates()
+		nonStorageCandidates  = selector.NonStorageNodes()
 	)
 
 	for _, server := range rn.GetConfiguration().Configuration().Servers {
@@ -67,7 +73,13 @@ func (s *Raft) StorageCandidates() []string {
 		return memStorageCandidates
 	}
 
-	return s.nodeSelector.SortCandidates(raftStorageCandidates)
+	return selector.SortCandidates(raftStorageCandidates)
+}
+
+// storageCandidates reads the storage candidates through the store's own
+// NodeSelector, which production also hands NewRaft.
+func (st *Store) storageCandidates() []string {
+	return st.storageCandidatesFrom(st.cfg.NodeSelector)
 }
 
 func (s *Raft) Join(ctx context.Context, id, addr string, voter bool) error {
@@ -221,8 +233,8 @@ func (s *Raft) processShardReplicaRemoval(ctx context.Context, schemaReader sche
 }
 
 // addReplacementReplicas tops the shard up towards desiredRF + 1 replicas so the
-// departing one can be deleted. Best effort: a namespaced class may only use its
-// home_node, so the shard can stay below that target.
+// departing one can be deleted. A namespaced class may only use its home nodes,
+// so the shard can stay below that target.
 func (s *Raft) addReplacementReplicas(ctx context.Context, className, shardName string, currentReplicas []string, removedNode string, desiredRF int) error {
 	candidates, err := s.replicaCandidates(className)
 	if err != nil {
@@ -256,9 +268,9 @@ func (s *Raft) addReplacementReplicas(ctx context.Context, className, shardName 
 	return nil
 }
 
-// replicaCandidates returns the nodes eligible to hold a replica of className.
-// A namespace-qualified class is pinned to its namespace's home_node, so that
-// node is its only candidate.
+// replicaCandidates returns the storage candidates that may hold a replica of
+// className, most free disk first. For a namespaced class it keeps only the
+// home nodes, and errors where none is left or the namespace is unknown.
 func (s *Raft) replicaCandidates(className string) ([]string, error) {
 	storageCandidates := s.StorageCandidates()
 
@@ -271,11 +283,13 @@ func (s *Raft) replicaCandidates(className string) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("namespace %q not found", namespace)
 	}
-	homeNode := ns.Primary()
-	if !slices.Contains(storageCandidates, homeNode) {
-		return nil, fmt.Errorf("namespace %q home_node %q is not a storage candidate", namespace, homeNode)
+	placed := ns.PlacementNodes(storageCandidates)
+	if len(placed) == 0 {
+		return nil, fmt.Errorf("home node(s) %s of namespace %q are not storage candidates; "+
+			"an administrator must replace them in the namespace's home_nodes",
+			strings.Join(ns.MissingHomeNodes(storageCandidates), ", "), namespace)
 	}
-	return []string{homeNode}, nil
+	return placed, nil
 }
 
 func (s *Raft) Stats() map[string]any {

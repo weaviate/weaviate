@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/license"
@@ -345,6 +346,41 @@ func TestEnvironmentDistributedTasksIntervals(t *testing.T) {
 	}
 }
 
+func TestEnvironmentLSMAccessStrategy(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    []string
+		config   Config
+		expected bool
+	}{
+		{name: "not given defaults to pread", value: []string{}, expected: true},
+		{name: "empty defaults to pread", value: []string{""}, expected: true},
+		{name: "pread", value: []string{"pread"}, expected: true},
+		{name: "mmap", value: []string{"mmap"}, expected: false},
+		{name: "unknown value falls back to pread", value: []string{"MMAP"}, expected: true},
+		{
+			name:     "mmap does not override avoid_mmap from config",
+			value:    []string{"mmap"},
+			config:   Config{AvoidMmap: true},
+			expected: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Setenv registers the restore, so the unset case is isolated from the process env
+			t.Setenv("PERSISTENCE_LSM_ACCESS_STRATEGY", "")
+			if len(tt.value) == 1 {
+				t.Setenv("PERSISTENCE_LSM_ACCESS_STRATEGY", tt.value[0])
+			} else {
+				require.NoError(t, os.Unsetenv("PERSISTENCE_LSM_ACCESS_STRATEGY"))
+			}
+			conf := tt.config
+			require.NoError(t, FromEnv(&conf))
+			assert.Equal(t, tt.expected, conf.AvoidMmap)
+		})
+	}
+}
+
 func TestEnvironmentMemtable_MaxSize(t *testing.T) {
 	factors := []struct {
 		name        string
@@ -471,6 +507,108 @@ func TestEnvironmentLazyLoadShardCountThreshold(t *testing.T) {
 					assert.True(t, *conf.EnableLazyLoadShards)
 				}
 			}
+		})
+	}
+}
+
+func intPtr(v int) *int { return &v }
+
+func TestEnvironmentQueryBitmapBufsMaxMemory(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		expected *int
+	}{
+		{"unset leaves nil for the budget to derive", "", nil},
+		{"zero is kept to turn the tier off", "0", intPtr(0)},
+		{"set is parsed", "256MiB", intPtr(256 << 20)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(queryBitmapBufsMaxMemoryEnv, tt.value)
+
+			conf := Config{}
+			require.NoError(t, FromEnv(&conf))
+			assert.Equal(t, tt.expected, conf.QueryBitmapBufsMaxMemory)
+		})
+	}
+}
+
+func TestConfigFileQueryBitmapBufsMaxMemorySurvivesFromEnv(t *testing.T) {
+	tests := []struct {
+		name     string
+		fileName string
+		content  string
+		env      string
+		expected *int
+		errMsg   string
+	}{
+		{name: "yaml missing key", fileName: "c.yaml", content: "query_bitmap_bufs_max_buf_size: 1\n"},
+		{name: "yaml zero", fileName: "c.yaml", content: "query_bitmap_bufs_max_memory: 0\n", expected: intPtr(0)},
+		{name: "json zero", fileName: "c.json", content: `{"query_bitmap_bufs_max_memory": 0}`, expected: intPtr(0)},
+		{
+			name: "env overrides the file", fileName: "c.yaml", content: "query_bitmap_bufs_max_memory: 0\n",
+			env: "256MiB", expected: intPtr(256 << 20),
+		},
+		{
+			name: "negative is refused", fileName: "c.yaml", content: "query_bitmap_bufs_max_memory: -1\n",
+			expected: intPtr(-1), errMsg: "QUERY_BITMAP_BUFS_MAX_MEMORY must be an integer greater than or equal 0. Got -1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(queryBitmapBufsMaxMemoryEnv, tt.env)
+
+			conf, err := (&WeaviateConfig{}).parseConfigFile([]byte(tt.content), tt.fileName)
+			require.NoError(t, err)
+			require.NoError(t, FromEnv(&conf))
+			assert.Equal(t, tt.expected, conf.QueryBitmapBufsMaxMemory)
+
+			err = conf.validateQueryBitmapBufsMaxMemory()
+			if tt.errMsg != "" {
+				require.ErrorContains(t, err, tt.errMsg)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestQueryBitmapBufsIdleBudget(t *testing.T) {
+	const (
+		mib = int64(1) << 20
+		gib = int64(1) << 30
+	)
+	tests := []struct {
+		name           string
+		configured     *int
+		memLimit       int64
+		expectedBudget int
+		expectedSource string
+		expectedAbove  bool
+	}{
+		{"configured zero turns the tier off", intPtr(0), 100 * gib, 0, "configured", false},
+		{"configured below the floor", intPtr(1 << 20), 100 * gib, 1 << 20, "configured", false},
+		{"configured above the cap", intPtr(2 << 30), 100 * gib, 2 << 30, "configured", false},
+		{"configured above the soft limit", intPtr(4 << 30), 2 * gib, 4 << 30, "configured", true},
+		{"configured exactly the soft limit", intPtr(2 << 30), 2 * gib, 2 << 30, "configured", false},
+		{"configured with no soft limit", intPtr(4 << 30), math.MaxInt64, 4 << 30, "configured", false},
+		{"no soft limit", nil, math.MaxInt64, 1 << 27, "floor", false},
+		{"share below the floor", nil, 4 * gib, 1 << 27, "floor", false},
+		{"share exactly the floor", nil, 12800 * mib, 1 << 27, "derived", false},
+		{"share between floor and cap", nil, 50 * gib, 512 << 20, "derived", false},
+		{"share exactly the cap", nil, 100 * gib, 1 << 30, "derived", false},
+		{"share above the cap", nil, 400 * gib, 1 << 30, "cap", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			budget, source, above := QueryBitmapBufsIdleBudget(tt.configured, tt.memLimit)
+			assert.Equal(t, tt.expectedBudget, budget)
+			assert.Equal(t, tt.expectedSource, source)
+			assert.Equal(t, tt.expectedAbove, above, "a budget is above the soft limit only when larger than it")
 		})
 	}
 }
@@ -879,8 +1017,76 @@ func TestEnvironmentHaltForTransferTimeout(t *testing.T) {
 	}
 }
 
+func TestEnvironmentShutdownLog(t *testing.T) {
+	after := func(c Config) any { return c.ShutdownLog.HeartbeatAfter }
+	interval := func(c Config) any { return c.ShutdownLog.HeartbeatInterval }
+	drain := func(c Config) any { return c.ShutdownLog.Thresholds.ClientDrain }
+	internalClose := func(c Config) any { return c.ShutdownLog.Thresholds.InternalClose }
+	db := func(c Config) any { return c.ShutdownLog.Thresholds.DB }
+	total := func(c Config) any { return c.ShutdownLog.Thresholds.Total }
+	tests := []struct {
+		env         map[string]string
+		get         func(Config) any
+		expected    any
+		expectedErr bool
+	}{
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_AFTER": ""}, get: after, expected: 15 * time.Second},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_AFTER": "0s"}, get: after, expected: time.Duration(0)},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_AFTER": "-1s"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_INTERVAL": ""}, get: interval, expected: 10 * time.Second},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_INTERVAL": "1s"}, get: interval, expected: time.Second},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_INTERVAL": "999ms"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_CLIENT_DRAIN_THRESHOLD": ""}, get: drain, expected: 15 * time.Second},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_CLIENT_DRAIN_THRESHOLD": "0s"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_INTERNAL_CLOSE_THRESHOLD": ""}, get: internalClose, expected: 10 * time.Second},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_INTERNAL_CLOSE_THRESHOLD": "0s"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_DB_THRESHOLD": ""}, get: db, expected: 30 * time.Second},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_DB_THRESHOLD": "0s"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_TOTAL_THRESHOLD": ""}, get: total, expected: 30 * time.Second},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_TOTAL_THRESHOLD": "0s"}, expectedErr: true},
+		{
+			env: map[string]string{
+				"SHUTDOWN_HEARTBEAT_AFTER":                   "1s",
+				"SHUTDOWN_HEARTBEAT_INTERVAL":                "2s",
+				"SHUTDOWN_SLOW_LOG_CLIENT_DRAIN_THRESHOLD":   "3s",
+				"SHUTDOWN_SLOW_LOG_INTERNAL_CLOSE_THRESHOLD": "4s",
+				"SHUTDOWN_SLOW_LOG_DB_THRESHOLD":             "5s",
+				"SHUTDOWN_SLOW_LOG_TOTAL_THRESHOLD":          "6s",
+			},
+			get: func(c Config) any {
+				return []any{c.ShutdownLog.HeartbeatAfter, c.ShutdownLog.HeartbeatInterval, c.ShutdownLog.Thresholds}
+			},
+			expected: []any{1 * time.Second, 2 * time.Second, shutdownreport.Thresholds{
+				ClientDrain:   3 * time.Second,
+				InternalClose: 4 * time.Second,
+				DB:            5 * time.Second,
+				Total:         6 * time.Second,
+			}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprint(tt.env), func(t *testing.T) {
+			for name, value := range tt.env {
+				t.Setenv(name, value)
+			}
+
+			conf := Config{}
+			err := FromEnv(&conf)
+
+			if tt.expectedErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, tt.get(conf))
+		})
+	}
+}
+
 func TestEnvironmentParseClusterConfig(t *testing.T) {
 	hostname, _ := os.Hostname()
+	// SendOnly is always a non-nil runtime value, so the overrides key can set it.
+	noCreds := cluster.AuthConfig{BasicAuth: cluster.BasicAuth{SendOnly: configRuntime.NewDynamicValue(false)}}
 	tests := []struct {
 		name           string
 		envVars        map[string]string
@@ -901,6 +1107,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				DataBindPort:     7101,
 				AdvertiseAddr:    "193.0.0.1",
 				AdvertisePort:    9999,
+				AuthConfig:       noCreds,
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
@@ -911,6 +1118,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				GossipBindPort:   DefaultGossipBindPort,
 				DataBindPort:     DefaultGossipBindPort + 1,
 				AdvertiseAddr:    "",
+				AuthConfig:       noCreds,
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
@@ -923,6 +1131,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				Hostname:         hostname,
 				GossipBindPort:   7777,
 				DataBindPort:     7778,
+				AuthConfig:       noCreds,
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
@@ -936,6 +1145,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				Hostname:         hostname,
 				GossipBindPort:   7100,
 				DataBindPort:     7111,
+				AuthConfig:       noCreds,
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
@@ -949,7 +1159,22 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				GossipBindPort:          7946,
 				DataBindPort:            7947,
 				IgnoreStartupSchemaSync: true,
+				AuthConfig:              noCreds,
 				MaintenanceNodes:        make([]string, 0),
+			},
+		},
+		{
+			name: "basic auth credentials verify by default",
+			envVars: map[string]string{
+				"CLUSTER_BASIC_AUTH_USERNAME": "user",
+				"CLUSTER_BASIC_AUTH_PASSWORD": "pass",
+			},
+			expectedResult: cluster.Config{
+				Hostname:         hostname,
+				GossipBindPort:   7946,
+				DataBindPort:     7947,
+				AuthConfig:       cluster.AuthConfig{BasicAuth: cluster.BasicAuth{Username: "user", Password: "pass", SendOnly: configRuntime.NewDynamicValue(false)}},
+				MaintenanceNodes: make([]string, 0),
 			},
 		},
 	}
@@ -966,6 +1191,9 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 			} else {
 				assert.Nil(t, err, "expected nil, got: %v", err)
 				assert.EqualValues(t, test.expectedResult, cfg)
+				// with a nil pointer, the runtime override would do nothing and report no error
+				require.NotNil(t, cfg.AuthConfig.BasicAuth.SendOnly)
+				assert.False(t, cfg.AuthConfig.BasicAuth.SendOnly.Get())
 			}
 		})
 	}
@@ -1197,6 +1425,30 @@ func TestEnvironmentDisableGraphQL(t *testing.T) {
 			} else {
 				require.Equal(t, tt.expected, conf.DisableGraphQL.Get())
 			}
+		})
+	}
+}
+
+func TestEnvironmentRedactInternals(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    []string
+		fromFile bool
+		expected bool
+	}{
+		{name: "env true", value: []string{"true"}, expected: true},
+		{name: "env on", value: []string{"on"}, expected: true},
+		{name: "file on, env not given", fromFile: true, expected: true},
+		{name: "file on, env false", value: []string{"false"}, fromFile: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.value) == 1 {
+				t.Setenv("REDACT_INTERNALS", tt.value[0])
+			}
+			conf := Config{RedactInternals: tt.fromFile}
+			require.NoError(t, FromEnv(&conf))
+			require.Equal(t, tt.expected, conf.RedactInternals)
 		})
 	}
 }
@@ -2654,6 +2906,34 @@ func TestEnvironmentAsyncReplicationGlobalSentinels(t *testing.T) {
 	}
 }
 
+func TestEnvironmentAsyncReplicationInMaintenanceEnabled(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		set      bool
+		expected bool
+	}{
+		{name: "unset defaults to off", expected: false},
+		{name: "true", value: "true", set: true, expected: true},
+		{name: "1", value: "1", set: true, expected: true},
+		{name: "on", value: "on", set: true, expected: true},
+		{name: "false", value: "false", set: true, expected: false},
+		{name: "0", value: "0", set: true, expected: false},
+		{name: "garbage", value: "maybe", set: true, expected: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.set {
+				t.Setenv("ASYNC_REPLICATION_IN_MAINTENANCE_ENABLED", tt.value)
+			}
+			conf := Config{}
+			require.NoError(t, FromEnv(&conf))
+			require.NotNil(t, conf.Replication.AsyncReplicationInMaintenanceEnabled)
+			require.Equal(t, tt.expected, conf.Replication.AsyncReplicationInMaintenanceEnabled.Get())
+		})
+	}
+}
+
 func TestNamespaceIntervalValidation(t *testing.T) {
 	// Neither knob is gated on NAMESPACES_ENABLED, so both parse with it off.
 	t.Setenv("NAMESPACES_ENABLED", "false")
@@ -3118,6 +3398,43 @@ func TestEnvironmentReindexVectorDimensions(t *testing.T) {
 	}
 }
 
+func TestEnvironmentBackupDedupeEnabled(t *testing.T) {
+	strPtr := func(v string) *string { return &v }
+	boolPtr := func(v bool) *bool { return &v }
+	tests := []struct {
+		name     string
+		env      *string
+		fromFile *bool
+		expected bool
+	}{
+		{name: "unset defaults to off", expected: false},
+		{name: "unset keeps the config file value", fromFile: boolPtr(true), expected: true},
+		{name: "empty is off", env: strPtr(""), expected: false},
+		{name: "false is off", env: strPtr("false"), expected: false},
+		{name: "true is on", env: strPtr("true"), expected: true},
+		{name: "on is on", env: strPtr("on"), expected: true},
+		{name: "env overrides the config file value", env: strPtr("false"), fromFile: boolPtr(true), expected: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BACKUP_DEDUPE_ENABLED", "")
+			if tc.env == nil {
+				require.NoError(t, os.Unsetenv("BACKUP_DEDUPE_ENABLED"))
+			} else {
+				t.Setenv("BACKUP_DEDUPE_ENABLED", *tc.env)
+			}
+
+			conf := Config{}
+			if tc.fromFile != nil {
+				conf.Backup.DedupeEnabled = configRuntime.NewDynamicValue(*tc.fromFile)
+			}
+			require.NoError(t, FromEnv(&conf))
+			assert.Equal(t, tc.expected, conf.Backup.DedupeEnabled.Get())
+		})
+	}
+}
+
 func TestEnvironmentBackupDedupeConvergenceTimeout(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -3150,6 +3467,92 @@ func TestEnvironmentBackupDedupeConvergenceTimeout(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.expected, conf.Backup.DedupeConvergenceTimeout.Get())
+		})
+	}
+}
+
+func TestEnvironmentHNSWMaxSearchEF(t *testing.T) {
+	tests := []struct {
+		name          string
+		maxResults    string
+		maxEF         string
+		fileMaxEF     int64 // hnsw_max_search_ef parsed from the config file
+		expectedMaxEF int64
+		expectErr     bool
+	}{
+		{name: "unset uses the cap's own default", expectedMaxEF: DefaultHNSWMaxSearchEF},
+		// the cap is a beam width, QUERY_MAXIMUM_RESULTS a result count: a
+		// deployment that lowers the latter keeps the ef its collections run at
+		{name: "QUERY_MAXIMUM_RESULTS does not apply", maxResults: "100", expectedMaxEF: DefaultHNSWMaxSearchEF},
+		{name: "explicit value wins", maxResults: "5000", maxEF: "20000", expectedMaxEF: 20000},
+		{name: "zero falls back to the default", maxResults: "5000", maxEF: "0", expectedMaxEF: DefaultHNSWMaxSearchEF},
+		{name: "negative rejected", maxEF: "-1", expectErr: true},
+		{name: "not a number rejected", maxEF: "abc", expectErr: true},
+		{name: "broken QUERY_MAXIMUM_RESULTS leaves the cap alone", maxResults: "0", expectedMaxEF: DefaultHNSWMaxSearchEF},
+		{name: "config file value kept when env unset", maxResults: "5000", fileMaxEF: 777, expectedMaxEF: 777},
+		{name: "env overrides config file value", fileMaxEF: 777, maxEF: "20000", expectedMaxEF: 20000},
+		{name: "zero env falls back to config file value", fileMaxEF: 777, maxEF: "0", expectedMaxEF: 777},
+		{name: "negative config file value rejected", fileMaxEF: -5, expectErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.maxResults != "" {
+				t.Setenv("QUERY_MAXIMUM_RESULTS", tt.maxResults)
+			}
+			if tt.maxEF != "" {
+				t.Setenv("HNSW_MAX_SEARCH_EF", tt.maxEF)
+			}
+			conf := Config{HNSWMaxSearchEF: tt.fileMaxEF}
+			err := FromEnv(&conf)
+
+			if tt.expectErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.expectedMaxEF, conf.HNSWMaxSearchEF)
+		})
+	}
+}
+
+func TestEnvironmentHFreshMaxSearchProbe(t *testing.T) {
+	tests := []struct {
+		name             string
+		maxResults       string
+		maxProbe         string
+		fileMaxProbe     int64 // hfresh_max_search_probe parsed from the config file
+		expectedMaxProbe int64
+		expectErr        bool
+	}{
+		{name: "unset uses the cap's own default", expectedMaxProbe: DefaultHFreshMaxSearchProbe},
+		{name: "QUERY_MAXIMUM_RESULTS does not apply", maxResults: "100", expectedMaxProbe: DefaultHFreshMaxSearchProbe},
+		{name: "explicit value wins", maxResults: "5000", maxProbe: "20000", expectedMaxProbe: 20000},
+		{name: "zero falls back to the default", maxResults: "5000", maxProbe: "0", expectedMaxProbe: DefaultHFreshMaxSearchProbe},
+		{name: "negative rejected", maxProbe: "-1", expectErr: true},
+		{name: "not a number rejected", maxProbe: "abc", expectErr: true},
+		{name: "broken QUERY_MAXIMUM_RESULTS leaves the cap alone", maxResults: "0", expectedMaxProbe: DefaultHFreshMaxSearchProbe},
+		{name: "config file value kept when env unset", maxResults: "5000", fileMaxProbe: 777, expectedMaxProbe: 777},
+		{name: "env overrides config file value", fileMaxProbe: 777, maxProbe: "20000", expectedMaxProbe: 20000},
+		{name: "zero env falls back to config file value", fileMaxProbe: 777, maxProbe: "0", expectedMaxProbe: 777},
+		{name: "negative config file value rejected", fileMaxProbe: -5, expectErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.maxResults != "" {
+				t.Setenv("QUERY_MAXIMUM_RESULTS", tt.maxResults)
+			}
+			if tt.maxProbe != "" {
+				t.Setenv("HFRESH_MAX_SEARCH_PROBE", tt.maxProbe)
+			}
+			conf := Config{HFreshMaxSearchProbe: tt.fileMaxProbe}
+			err := FromEnv(&conf)
+
+			if tt.expectErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.expectedMaxProbe, conf.HFreshMaxSearchProbe)
 		})
 	}
 }

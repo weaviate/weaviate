@@ -13,7 +13,12 @@ package distributedtask
 
 import (
 	"context"
+	"maps"
+	"slices"
+	"strings"
 	"time"
+
+	"github.com/weaviate/weaviate/entities/models"
 )
 
 // TaskLister is an interface for listing distributed tasks in the cluster.
@@ -27,8 +32,96 @@ type LocalTaskLister interface {
 	LocalDistributedTasks() map[string][]*Task
 }
 
+// TaskHeaderLister lists tasks without their units, for callers that read only headers, statuses and groups.
+type TaskHeaderLister interface {
+	ListDistributedTaskHeaders(ctx context.Context) (map[string][]*Task, error)
+}
+
+type TaskCopySource interface {
+	UpdateTaskCopy(c *TaskCopy) error
+}
+
+// TaskCopy holds the [Scheduler]'s own copy of every task, updated by [Manager.UpdateTaskCopy]. The scheduler also mirrors this node's post-completion ack into it until that ack's apply brings the FSM's value.
+type TaskCopy struct {
+	tasks   map[string]map[string]*Task
+	changed map[TaskDescriptor]*changedGroups
+}
+
+func (c *TaskCopy) changedOf(desc TaskDescriptor) *changedGroups {
+	if c.changed == nil {
+		c.changed = map[TaskDescriptor]*changedGroups{}
+	}
+	if c.changed[desc] == nil {
+		c.changed[desc] = &changedGroups{}
+	}
+	return c.changed[desc]
+}
+
+func (c *TaskCopy) takeChanged() map[TaskDescriptor]*changedGroups {
+	changed := c.changed
+	c.changed = nil
+	return changed
+}
+
+type changedGroups struct {
+	all    bool
+	groups map[string]struct{}
+}
+
+func (g *changedGroups) add(group string) {
+	if g.groups == nil {
+		g.groups = map[string]struct{}{}
+	}
+	g.groups[group] = struct{}{}
+}
+
+func (g *changedGroups) merge(other *changedGroups) {
+	g.all = g.all || other.all
+	for group := range other.groups {
+		g.add(group)
+	}
+}
+
+// take returns the groups of pending it names and empties g, in time proportional to the groups it names.
+func (g *changedGroups) take(pending map[string]struct{}) []string {
+	named := g.groups
+	if g.all {
+		named = pending
+	}
+	var groups []string
+	for group := range named {
+		if _, ok := pending[group]; ok {
+			groups = append(groups, group)
+		}
+	}
+	*g = changedGroups{}
+	return groups
+}
+
+// Tasks returns the copy's tasks, which the next update may change.
+func (c *TaskCopy) Tasks() map[string]map[TaskDescriptor]*Task {
+	result := make(map[string]map[TaskDescriptor]*Task, len(c.tasks))
+	for namespace, tasks := range c.tasks {
+		if len(tasks) == 0 {
+			continue
+		}
+		result[namespace] = make(map[TaskDescriptor]*Task, len(tasks))
+		for _, task := range tasks {
+			result[namespace][task.TaskDescriptor] = task
+		}
+	}
+	return result
+}
+
+func (c *TaskCopy) set(namespace, taskID string, task *Task) {
+	if c.tasks[namespace] == nil {
+		c.tasks[namespace] = map[string]*Task{}
+	}
+	c.tasks[namespace][taskID] = task
+}
+
 // SchedulerNotifier is implemented by the [Scheduler] and consumed by the
-// [Manager] to request an immediate scheduling cycle after a task-state
+// [Manager] to request an early scheduling cycle after a task-state
 // change applies via Raft. Without this hook the scheduler only reacts on
 // its periodic tick (default 1 minute, see
 // DefaultDistributedTasksSchedulerTickInterval), so a barrier opening from
@@ -40,19 +133,21 @@ type SchedulerNotifier interface {
 	Wake()
 }
 
-// CollectionExtractor returns the schema-collection a task's payload is
-// bound to ("", false for non-scoped / unparseable). Register via
-// [Manager.RegisterCollectionExtractor] to opt a namespace into
-// [Manager.DeleteTasksForCollection] — closes
-// weaviate/0-weaviate-issues#231.
-type CollectionExtractor func(payload []byte) (collection string, ok bool)
+type TaskHeader interface {
+	Collection() string
+	// VisiblePayload returns the payload fields a caller without tenant read may see.
+	VisiblePayload(payload []byte) map[string]any
+}
 
-// ShardReplicasExtractor lets the leader refuse a task built against a replica set that has since changed; ok=false admits the task unchecked.
-type ShardReplicasExtractor func(payload []byte) (nodesByShard map[string][]string, ok bool)
+// HeaderDecoder is embedded in every [ConflictDetector], so the two cannot be registered apart. DecodeHeader must be a pure function of the payload.
+type HeaderDecoder interface {
+	DecodeHeader(payload []byte) (TaskHeader, error)
+	// DecodeCollection reads only the header's collection, for a propose that needs nothing else.
+	DecodeCollection(payload []byte) (string, error)
+}
 
 // TargetVectorExtractor reads a task payload's (collection, target vectors) binding
 // for [Manager.PurgeTasksForCollectionTargetVectors]; ok=false skips the record.
-// Same determinism contract as [CollectionExtractor].
 type TargetVectorExtractor func(payload []byte) (collection string, targets []string, ok bool)
 
 // CompletedTaskRetainer is an optional interface a [Provider] implements to
@@ -72,13 +167,6 @@ type TaskCleaner interface {
 	CleanUpDistributedTask(ctx context.Context, namespace, taskID string, taskVersion uint64) error
 }
 
-// LocalTaskInspector exposes the part of this node's own FSM state that
-// the leader-routed [TaskLister] cannot report: a task the rest of the
-// cluster has already deleted but this node still holds.
-type LocalTaskInspector interface {
-	LocalUnrecognizedDistributedTasks() map[string][]*Task
-}
-
 // TaskFinalizer is how the [Scheduler] transitions a task out of
 // [TaskStatusSwapping] once local [UnitAwareProvider.OnTaskCompleted] has
 // returned. Both methods are idempotent at the FSM layer: only the first
@@ -90,10 +178,6 @@ type TaskFinalizer interface {
 	// [TaskStatusSwapping] for the race this fixes.
 	MarkDistributedTaskFinalized(ctx context.Context, namespace, taskID string, taskVersion uint64) error
 
-	// MarkDistributedTaskFailed transitions SWAPPING → FAILED when
-	// OnTaskCompleted returns a terminal error: permanent
-	// ([ErrTaskCompletionPermanent]) or retry-exhausted transient. errMsg is
-	// recorded on the task (weaviate/0-weaviate-issues#297).
 	MarkDistributedTaskFailed(ctx context.Context, namespace, taskID string, taskVersion uint64, errMsg string) error
 }
 
@@ -110,8 +194,9 @@ type ForceTerminator interface {
 }
 
 // PostCompletionAckRecorder is the RAFT-apply hook the [Scheduler] uses
-// to publish one node's OnGroupCompleted result (success or failure)
-// after its callbacks have returned for every local group in a task.
+// to publish one node's OnGroupCompleted result: a success once its
+// callbacks have returned for every local group in a task, a failure as
+// soon as one local group fails.
 // The scheduler gates [TaskFinalizer.MarkDistributedTaskFinalized] on
 // having an ack from every node that has local units in the task, and
 // transitions the task to FAILED if any ack reports failure — which
@@ -132,20 +217,16 @@ type PostCompletionAckRecorder interface {
 		ctx context.Context,
 		namespace, taskID string,
 		taskVersion uint64,
-		nodeID string,
+		groupID, nodeID string,
 		success bool,
 		errMsg string,
 	) error
 
-	// RecordDistributedTaskPreparationCompleteAck commits one node's PREP result via
-	// RAFT and gates the cluster-wide PREPARING → SWAPPING transition. Any
-	// success=false flips the task to FAILED so no node fires its swap.
-	// Idempotent: first ack per (task, node) wins.
 	RecordDistributedTaskPreparationCompleteAck(
 		ctx context.Context,
 		namespace, taskID string,
 		taskVersion uint64,
-		nodeID string,
+		groupID, nodeID string,
 		success bool,
 		errMsg string,
 	) error
@@ -214,7 +295,7 @@ type Provider interface {
 // the conflict error to the originating client.
 //
 // FSM-determinism contract: CheckConflict MUST be a pure function of
-// (newPayload, existingTasks). It must not read mutable process state
+// (newHeader, newPayload, existingTasks). It must not read mutable process state
 // (clocks, network, schema, RNG) — different nodes applying the same
 // log entry must reach the same accept/reject decision.
 type ConflictDetector interface {
@@ -223,7 +304,8 @@ type ConflictDetector interface {
 	// namespace-scoped task list at apply time. Return a non-nil error
 	// to reject the new task; the error propagates back to the
 	// AddDistributedTask caller.
-	CheckConflict(newPayload []byte, existingTasks []*Task) error
+	CheckConflict(newHeader TaskHeader, newPayload []byte, existingTasks []*Task) error
+	HeaderDecoder
 }
 
 // CrossNamespaceConflictDetector extends [ConflictDetector]. When
@@ -277,11 +359,7 @@ type TerminalCleanupProvider interface {
 // existingTasks) — no clocks, network, schema, or RNG — so every node
 // applying the same log entry reaches the same decision.
 type SchemaMutationDetector interface {
-	// CheckPropertyUpdate is called under [Manager.mu] from the
-	// schema FSM's UpdateProperty apply path. existingTasks is the
-	// full namespace-scoped task list at apply time. Return a
-	// non-nil error to reject the property update; the error
-	// propagates back to the UpdateProperty caller.
+	// Every method's existingTasks is pre-filtered to className: tasks on a known other collection are dropped.
 	CheckPropertyUpdate(className, propertyName string, existingTasks []*Task) error
 
 	// CheckClassMutation is called under [Manager.mu] from the schema FSM's
@@ -290,20 +368,18 @@ type SchemaMutationDetector interface {
 	// because dropping the class wipes every in-flight migration's working dirs.
 	CheckClassMutation(className string, existingTasks []*Task) error
 
-	// CheckTenantMutation is called under [Manager.mu] from the
-	// schema FSM's DeleteTenants / UpdateTenants apply paths when a
-	// transition would make one or more tenants' shards locally
-	// unavailable (DeleteTenants, or UpdateTenants toward OFFLOADED
-	// / FROZEN / OFFLOADING / FREEZING). existingTasks is the full
-	// namespace-scoped task list at apply time. Return a non-nil
-	// error to reject the mutation.
-	//
 	// Today's reindex tasks are class-scoped (their payload names a
 	// collection but not a specific tenant — they apply to whatever
 	// shards exist), so the conservative implementation is "block
 	// every tenant mutation on a class with any in-flight reindex".
 	// A future per-tenant reindex payload could narrow this.
 	CheckTenantMutation(className string, tenants []string, existingTasks []*Task) error
+}
+
+// CutoverOutcome judges a run's cutover write: did it land, may it still land. Called under [Manager.mu].
+type CutoverOutcome interface {
+	CutoverLanded(task *Task, readClass func(collection string) *models.Class) bool
+	CheckMigrationPropertyUpdate(className, propertyName string, run *Task) error
 }
 
 // VectorConfigRemovalGate is an optional interface a SchemaMutationDetector also
@@ -318,11 +394,19 @@ type SchemaMutationDetector interface {
 // registry. Same FSM-determinism contract as [SchemaMutationDetector]: a pure
 // function of its arguments.
 type VectorConfigRemovalGate interface {
-	// CheckVectorConfigRemoval is called under [Manager.mu] from the schema FSM's
-	// UpdateClass apply; non-nil rejects. shards is the collection's shard set
-	// from the FSM state being applied; existingTasks is the namespace-scoped
-	// list at apply time.
 	CheckVectorConfigRemoval(className string, removedVectors, shards []string, existingTasks []*Task) error
+}
+
+// VectorConfigRemovalProposeGate is an optional interface a
+// [VectorConfigRemovalGate] also implements to refuse a removal on the leader
+// before the entry is appended. It may be stricter than the apply-time gate:
+// a refusal here reaches no node, so tightening it never makes nodes of
+// different versions disagree on a committed entry.
+type VectorConfigRemovalProposeGate interface {
+	// CheckVectorConfigRemovalAtPropose is called under [Manager.mu] on the
+	// leader; non-nil refuses the propose. Arguments as for
+	// CheckVectorConfigRemoval, read from the leader's current state.
+	CheckVectorConfigRemovalAtPropose(className string, removedVectors, shards []string, existingTasks []*Task) error
 }
 
 // RecoveryAwareProvider is an optional interface a provider implements to
@@ -374,8 +458,7 @@ type RecoveryAwareProvider interface {
 // Callback phases:
 //  1. OnGroupCompleted — fires per group as each group's units reach terminal.
 //     PREP-only for barrier tasks; PREP+OVERLAY+SWAP inline otherwise.
-//  2. OnSwapRequested — fires after the cluster-wide PREPARING → SWAPPING
-//     transition. Barrier tasks only; carries OVERLAY+SWAP.
+//  2. OnSwapRequested — OVERLAY+SWAP per decided group this node owes, even after the task ended.
 //  3. OnTaskCompleted — fires once on every node after ALL units terminal.
 type UnitAwareProvider interface {
 	Provider
@@ -385,9 +468,6 @@ type UnitAwareProvider interface {
 	// RecordPreparationCompleteAck (barrier tasks) or RecordPostCompletionAck.
 	OnGroupCompleted(task *Task, groupID string, localGroupUnitIDs []string) error
 
-	// OnSwapRequested fires after the cluster-wide PREP barrier lifts
-	// (PREPARING → SWAPPING). Barrier tasks only. Non-nil errors feed
-	// RecordPostCompletionAck (failure → FAILED, schema flip skipped).
 	OnSwapRequested(task *Task, groupID string, localGroupUnitIDs []string) error
 
 	// OnTaskCompleted is invoked by the [Scheduler] once per task that has
@@ -406,11 +486,11 @@ type UnitAwareProvider interface {
 	// implementations MUST preserve this contract.
 	//
 	// Return value (weaviate/0-weaviate-issues#297): a non-nil error on the
-	// SWAPPING path withholds finalize and retries next tick. Wrap in
-	// [ErrTaskCompletionPermanent] for a deterministically-unrecoverable
-	// failure to fail the task immediately; a plain error is transient and
-	// retried up to a bounded count before failing. Errors on terminal-status
-	// invocations are best-effort and must not reopen the task (return nil).
+	// SWAPPING path withholds finalize and retries on the first tick at least
+	// 2 seconds later. Wrap in [ErrTaskCompletionPermanent] for a
+	// deterministically-unrecoverable failure to fail the task immediately; a
+	// plain error is transient and retried up to a bounded count before failing.
+	// Errors on terminal-status invocations are best-effort and must not reopen the task (return nil).
 	//
 	// A per-property index flag flipped from here must land before the task
 	// reaches FINISHED: GET /v1/schema/{class}/indexes reads both from one
@@ -434,15 +514,12 @@ const (
 // Unit represents a trackable work unit within a distributed task (e.g. a single shard
 // in a reindex operation). Units follow the lifecycle PENDING → IN_PROGRESS → COMPLETED/FAILED.
 //
-// NodeID starts empty (unassigned) and is set on the first progress update. The [Scheduler]
-// treats unassigned units as belonging to any node, which is how initial assignment happens:
-// the first node to report progress claims the unit.
-//
 // Unit values are owned by the [Manager] and mutated under its lock. Callers outside the
 // Manager should only access units via cloned [Task] snapshots from ListDistributedTasks.
 type Unit struct {
 	ID         string     `json:"id"`
 	GroupID    string     `json:"groupId,omitempty"`
+	Shard      string     `json:"shard,omitempty"`
 	NodeID     string     `json:"nodeId"`
 	Status     UnitStatus `json:"status"`
 	Progress   float32    `json:"progress"`
@@ -469,6 +546,8 @@ func (u *Unit) markTerminal(status UnitStatus, at time.Time) {
 type UnitSpec struct {
 	ID      string
 	GroupID string
+	Shard   string
+	Node    string
 }
 
 type TaskStatus string
@@ -479,18 +558,14 @@ const (
 	// ([UnitStatusCompleted] or [UnitStatusFailed]).
 	TaskStatusStarted TaskStatus = "STARTED"
 
-	// TaskStatusPreparing means every unit terminal AND the task uses the
-	// PREP barrier (semantic migrations). Each node is running PREP; the
-	// task transitions to SWAPPING only after every node's PreparationCompleteAck
-	// lands successfully — any failure flips the task to FAILED. Non-barrier
-	// tasks skip this status entirely.
+	// TaskStatusPreparing means every unit is terminal on a PREP-barrier task but
+	// some swaps are undecided. It becomes SWAPPING once every node's
+	// PreparationCompleteAck lands; any failure makes it FAILED. Non-barrier tasks skip it.
 	TaskStatusPreparing TaskStatus = "PREPARING"
 
-	// TaskStatusSwapping means every node is firing its per-shard atomic
-	// swap. The cross-replica stagger window in this phase is bounded by
-	// RAFT propagation latency (sub-second), not PREP duration. The task
-	// transitions to FINISHED only after every node's PostCompletionAck
-	// lands successfully.
+	// TaskStatusSwapping means every node is firing its per-shard swap; a tenant's
+	// replicas can serve different results meanwhile. FINISHED follows once every
+	// node's PostCompletionAck lands.
 	TaskStatusSwapping TaskStatus = "SWAPPING"
 
 	// TaskStatusFinished means the task succeeded on every node AND every
@@ -559,16 +634,11 @@ func (t TaskStatus) IsRecognized() bool {
 	return false
 }
 
-// IsCancellable is true for the one status [Manager.CancelTask] accepts:
-// STARTED. Past that, some nodes may already have written merged state or
-// renamed bucket directories, so stopping the rest would leave the cluster
-// serving migrated buckets under the pre-migration schema.
-//
 // A literal comparison, not a classification: the FSM apply that reads it
 // must reach the same verdict on every binary that replays the entry,
 // including one that cannot name the status.
 func (t TaskStatus) IsCancellable() bool {
-	return t == TaskStatusStarted
+	return t == TaskStatusStarted || t == TaskStatusPreparing
 }
 
 // IsForceTerminable returns true for {STARTED, PREPARING, SWAPPING}.
@@ -599,11 +669,25 @@ type TaskDescriptor struct {
 
 type TaskStatusEntry struct {
 	TaskDescriptor
-	Status TaskStatus
+	Status       TaskStatus
+	GroupDecided bool
+	PrepAckedBy  []string
 }
 
-func (t *Task) StatusEntry() TaskStatusEntry {
-	return TaskStatusEntry{TaskDescriptor: t.TaskDescriptor, Status: t.Status}
+// StatusEntryFor answers for one shard (copying all decided groups would be quadratic in tenants).
+func (t *Task) StatusEntryFor(shard string) TaskStatusEntry {
+	group := shard
+	if t.hasGroup("") {
+		group = ""
+	}
+	var acked []string
+	for node := range t.PreparedGroups[group] {
+		acked = append(acked, node)
+	}
+	return TaskStatusEntry{
+		TaskDescriptor: t.TaskDescriptor, Status: t.Status, GroupDecided: t.GroupSwapDecided(group),
+		PrepAckedBy: acked,
+	}
 }
 
 // Task represents a distributed task tracked across the cluster via Raft consensus.
@@ -657,29 +741,31 @@ type Task struct {
 	MaxUnitRetries int32 `json:"maxUnitRetries,omitempty"`
 
 	// Units tracks per-unit progress. Always non-nil for valid tasks.
+	// Whoever replaces it calls [Task.IndexGroups], or group lookups go stale.
 	Units map[string]*Unit `json:"units,omitempty"`
 
-	collection string
+	groups map[string][]string
 
-	// PreparationCompletionAcks records per-node PREP-phase confirmations during
-	// PREPARING. The FSM gates PREPARING → SWAPPING on every expected ack
-	// landing with Success=true; any Success=false flips to FAILED. Nil
-	// for tasks that don't opt into the PREP barrier.
-	PreparationCompletionAcks map[string]PostCompletionAck `json:"preparationCompletionAcks,omitempty"`
+	groupCount int
 
-	// PostCompletionAcks records per-node confirmations that the node's
-	// SWAP phase (the second half of the split OnGroupCompleted —
-	// per-shard SwapBucketPointer tight loop + post-atomic cleanup +
-	// per-strategy OnMigrationComplete) completed successfully. Keys are
-	// node IDs. Populated only after the task transitions to SWAPPING
-	// and only by the [Scheduler] tick firing
-	// [PostCompletionAckRecorder.RecordDistributedTaskPostCompletionAck]
-	// once the local SWAP has returned. The Manager FSM gates the
-	// SWAPPING → FINISHED transition (via
-	// [TaskFinalizer.MarkDistributedTaskFinalized]) on having an ack
-	// from every node with local units; if any ack is
-	// [PostCompletionAck.Success]==false the FSM transitions the task
-	// to FAILED instead.
+	// unitCounts lets the per-tick checks answer per node without walking every unit.
+	unitCounts map[string]unitCount
+
+	header TaskHeader
+
+	// summary is set only on a copy the header query returned, which carries no units.
+	summary *UnitSummary
+
+	PreparedGroups map[string]map[string]PostCompletionAck `json:"preparedGroups,omitempty"`
+
+	// SwapDecidedGroups outlives FAILED/CANCELLED: a decided group must swap on every replica or they diverge.
+	SwapDecidedGroups map[string]time.Time `json:"swapDecidedGroups,omitempty"`
+
+	SwapsOwed map[string][]string `json:"swapsOwed,omitempty"`
+
+	NodePreparationAcks map[string]PostCompletionAck `json:"preparationCompletionAcks,omitempty"`
+
+	// PostCompletionAcks records a non-barrier task's per-node completion acks.
 	//
 	// Nil for tasks whose provider does not implement [UnitAwareProvider]
 	// (no OnGroupCompleted to ack).
@@ -704,28 +790,203 @@ type PostCompletionAck struct {
 	AckedAt time.Time `json:"ackedAt"`
 }
 
+// unitCount counts one node's units, and unbound units count under node "".
+type unitCount struct {
+	total, notTerminal, failed, pending int
+}
+
+func (t *Task) IndexGroups() {
+	groups := map[string][]string{}
+	for id, u := range t.Units {
+		groups[u.GroupID] = append(groups[u.GroupID], id)
+	}
+	t.groups, t.groupCount = groups, len(groups)
+	t.countUnits()
+}
+
+// adoptGroups shares held's index when it has as many units (units are only removed), never its counts, which follow t's own units.
+func (t *Task) adoptGroups(held heldCopy) {
+	if !held.sameUnits {
+		t.IndexGroups()
+		return
+	}
+	t.groups, t.groupCount = held.groups, held.groupCount
+	t.countUnits()
+}
+
+func (t *Task) countUnits() {
+	t.unitCounts = make(map[string]unitCount, 1)
+	for _, u := range t.Units {
+		t.countUnit(u, 1)
+	}
+}
+
+func (t *Task) countUnit(u *Unit, delta int) {
+	c := t.unitCounts[u.NodeID]
+	c.total += delta
+	if u.Status == UnitStatusFailed {
+		c.failed += delta
+	}
+	if u.Status == UnitStatusPending {
+		c.pending += delta
+	}
+	if u.Status != UnitStatusCompleted && u.Status != UnitStatusFailed {
+		c.notTerminal += delta
+	}
+	if c.total == 0 {
+		delete(t.unitCounts, u.NodeID)
+		return
+	}
+	if t.unitCounts == nil {
+		t.unitCounts = map[string]unitCount{}
+	}
+	t.unitCounts[u.NodeID] = c
+}
+
+func (t *Task) updateUnit(u *Unit, write func()) {
+	t.countUnit(u, -1)
+	write()
+	t.countUnit(u, 1)
+}
+
+func (t *Task) forgetGroups(groups []string) {
+	for _, group := range groups {
+		if !t.hasGroup(group) {
+			continue
+		}
+		for _, id := range t.groups[group] {
+			if u := t.Units[id]; u != nil {
+				t.countUnit(u, -1)
+			}
+			delete(t.Units, id)
+		}
+		t.groupCount--
+		delete(t.SwapsOwed, group)
+		delete(t.SwapDecidedGroups, group)
+		delete(t.PreparedGroups, group)
+	}
+}
+
+func (t *Task) hasGroup(group string) bool {
+	if t.Units == nil {
+		_, ok := t.groups[group]
+		return ok
+	}
+	return slices.ContainsFunc(t.groups[group], func(id string) bool { return t.Units[id] != nil })
+}
+
 func (t *Task) Clone() *Task {
-	clone := *t
+	clone := t.cloneWithoutUnits()
 	if t.Units != nil {
+		copies := make([]Unit, 0, len(t.Units))
 		clone.Units = make(map[string]*Unit, len(t.Units))
 		for k, v := range t.Units {
-			uCopy := *v
-			clone.Units[k] = &uCopy
+			copies = append(copies, *v)
+			clone.Units[k] = &copies[len(copies)-1]
 		}
 	}
+	return clone
+}
+
+func (t *Task) cloneWithoutUnits() *Task {
+	clone := *t
+	clone.Units = nil
 	if t.PostCompletionAcks != nil {
 		clone.PostCompletionAcks = make(map[string]PostCompletionAck, len(t.PostCompletionAcks))
 		for k, v := range t.PostCompletionAcks {
 			clone.PostCompletionAcks[k] = v
 		}
 	}
-	if t.PreparationCompletionAcks != nil {
-		clone.PreparationCompletionAcks = make(map[string]PostCompletionAck, len(t.PreparationCompletionAcks))
-		for k, v := range t.PreparationCompletionAcks {
-			clone.PreparationCompletionAcks[k] = v
-		}
-	}
+	clone.SwapDecidedGroups = maps.Clone(t.SwapDecidedGroups)
+	// Shallow: paySwap and RecordPreparationCompleteAck replace values, never edit them.
+	clone.SwapsOwed = maps.Clone(t.SwapsOwed)
+	clone.PreparedGroups = maps.Clone(t.PreparedGroups)
+	clone.NodePreparationAcks = maps.Clone(t.NodePreparationAcks)
+	clone.unitCounts = maps.Clone(t.unitCounts)
 	return &clone
+}
+
+func (t *Task) copyChangesFrom(src *Task, change *taskChange) {
+	t.Status, t.StartedAt, t.FinishedAt, t.Error = src.Status, src.StartedAt, src.FinishedAt, src.Error
+	t.NodePreparationAcks = maps.Clone(src.NodePreparationAcks)
+	t.PostCompletionAcks = maps.Clone(src.PostCompletionAcks)
+	t.groups, t.groupCount = src.groups, src.groupCount
+	t.unitCounts = maps.Clone(src.unitCounts)
+	for id := range change.units {
+		u, ok := src.Units[id]
+		if !ok {
+			delete(t.Units, id)
+			continue
+		}
+		cp := *u
+		t.Units[id] = &cp
+	}
+	for group := range change.groups {
+		copyEntry(&t.PreparedGroups, src.PreparedGroups, group)
+		copyEntry(&t.SwapDecidedGroups, src.SwapDecidedGroups, group)
+		copyEntry(&t.SwapsOwed, src.SwapsOwed, group)
+	}
+}
+
+func copyEntry[V any](dst *map[string]V, src map[string]V, key string) {
+	v, ok := src[key]
+	if !ok {
+		delete(*dst, key)
+		return
+	}
+	if *dst == nil {
+		*dst = map[string]V{}
+	}
+	(*dst)[key] = v
+}
+
+func (t *Task) decideSwap(group string, at time.Time) {
+	if t.SwapDecidedGroups == nil {
+		t.SwapDecidedGroups = map[string]time.Time{}
+	}
+	t.SwapDecidedGroups[group] = at
+	delete(t.PreparedGroups, group)
+	nodes := t.groupNodes(group)
+	if len(nodes) == 0 {
+		return
+	}
+	if t.SwapsOwed == nil {
+		t.SwapsOwed = map[string][]string{}
+	}
+	t.SwapsOwed[group] = nodes
+}
+
+func (t *Task) paySwap(group, node string) {
+	owed := t.SwapsOwed[group]
+	i := slices.Index(owed, node)
+	if i < 0 {
+		return
+	}
+	if len(owed) == 1 {
+		delete(t.SwapsOwed, group)
+		return
+	}
+	t.SwapsOwed[group] = slices.Delete(slices.Clone(owed), i, i+1)
+}
+
+func (t *Task) SwapOwedBy(group, node string) bool {
+	return slices.Contains(t.SwapsOwed[group], node)
+}
+
+func (t *Task) GroupSwapDecided(groupID string) bool {
+	_, ok := t.SwapDecidedGroups[groupID]
+	return ok
+}
+
+func (t *Task) AllGroupsSwapDecided() bool {
+	return len(t.SwapDecidedGroups) == t.groupCount
+}
+
+func (t *Task) appendError(msg string) {
+	if t.Error != "" {
+		msg = t.Error + "; " + msg
+	}
+	t.Error = msg
 }
 
 // markTerminal stamps status and FinishedAt together so a terminal
@@ -739,8 +1000,8 @@ func (t *Task) markTerminal(status TaskStatus, at time.Time) {
 
 // AllUnitsTerminal returns true if all units are in a terminal state (COMPLETED or FAILED).
 func (t *Task) AllUnitsTerminal() bool {
-	for _, u := range t.Units {
-		if u.Status != UnitStatusCompleted && u.Status != UnitStatusFailed {
+	for _, c := range t.unitCounts {
+		if c.notTerminal > 0 {
 			return false
 		}
 	}
@@ -749,45 +1010,99 @@ func (t *Task) AllUnitsTerminal() bool {
 
 // AnyUnitFailed returns true if any unit has FAILED status.
 func (t *Task) AnyUnitFailed() bool {
-	for _, u := range t.Units {
-		if u.Status == UnitStatusFailed {
+	for _, c := range t.unitCounts {
+		if c.failed > 0 {
 			return true
 		}
 	}
 	return false
 }
 
+func (t *Task) singleGroup(groupID string) bool {
+	_, ok := t.groups[groupID]
+	return ok && len(t.groups) == 1
+}
+
+func (t *Task) UnitShard(unitID string) string {
+	if u := t.Units[unitID]; u != nil {
+		return u.Shard
+	}
+	return ""
+}
+
+// Header is nil when the payload did not decode or its namespace has no decoder.
+func (t *Task) Header() TaskHeader {
+	return t.header
+}
+
+func (t *Task) collection() string {
+	if t.header == nil {
+		return ""
+	}
+	return t.header.Collection()
+}
+
+func (t *Task) OnKnownOtherCollection(collection string) bool {
+	own := t.collection()
+	return own != "" && !strings.EqualFold(own, collection)
+}
+
 // Groups returns the distinct GroupIDs across all units (includes "" for ungrouped).
 func (t *Task) Groups() []string {
-	seen := map[string]bool{}
-	for _, u := range t.Units {
-		seen[u.GroupID] = true
-	}
-	groups := make([]string, 0, len(seen))
-	for g := range seen {
-		groups = append(groups, g)
+	all := t.groupCount == len(t.groups)
+	groups := make([]string, 0, t.groupCount)
+	for group := range t.groups {
+		if all || t.hasGroup(group) {
+			groups = append(groups, group)
+		}
 	}
 	return groups
 }
 
 // AllGroupUnitsTerminal returns true if all units in the given group are terminal.
 func (t *Task) AllGroupUnitsTerminal(groupID string) bool {
-	for _, u := range t.Units {
-		if u.GroupID != groupID {
-			continue
-		}
-		if u.Status != UnitStatusCompleted && u.Status != UnitStatusFailed {
+	if t.singleGroup(groupID) {
+		return t.AllUnitsTerminal()
+	}
+	for _, id := range t.groups[groupID] {
+		if u := t.Units[id]; u != nil && u.Status != UnitStatusCompleted && u.Status != UnitStatusFailed {
 			return false
 		}
 	}
 	return true
 }
 
+func (t *Task) groupNodes(groupID string) []string {
+	nodes := make([]string, 0, len(t.groups[groupID]))
+	for _, id := range t.groups[groupID] {
+		if u := t.Units[id]; u != nil && u.NodeID != "" && !slices.Contains(nodes, u.NodeID) {
+			nodes = append(nodes, u.NodeID)
+		}
+	}
+	slices.Sort(nodes)
+	return nodes
+}
+
+func (t *Task) groupSet() map[string]struct{} {
+	set := make(map[string]struct{}, t.groupCount)
+	for _, group := range t.Groups() {
+		set[group] = struct{}{}
+	}
+	return set
+}
+
+func (t *Task) groupHasUnitOn(groupID, nodeID string) bool {
+	if t.singleGroup(groupID) {
+		return t.unitCounts[nodeID].total > 0
+	}
+	return slices.ContainsFunc(t.groups[groupID], func(id string) bool { u := t.Units[id]; return u != nil && u.NodeID == nodeID })
+}
+
 // LocalGroupUnitIDs returns the IDs of units in the given group assigned to the given node.
 func (t *Task) LocalGroupUnitIDs(groupID, nodeID string) []string {
 	var ids []string
-	for id, u := range t.Units {
-		if u.GroupID == groupID && u.NodeID == nodeID {
+	for _, id := range t.groups[groupID] {
+		if u := t.Units[id]; u != nil && u.NodeID == nodeID {
 			ids = append(ids, id)
 		}
 	}
@@ -797,15 +1112,7 @@ func (t *Task) LocalGroupUnitIDs(groupID, nodeID string) []string {
 // NodeHasNonTerminalUnits returns true if the given node has units that are not yet terminal.
 // Unassigned units (empty NodeID) are considered as belonging to any node.
 func (t *Task) NodeHasNonTerminalUnits(nodeID string) bool {
-	for _, u := range t.Units {
-		if u.Status == UnitStatusCompleted || u.Status == UnitStatusFailed {
-			continue
-		}
-		if u.NodeID == "" || u.NodeID == nodeID {
-			return true
-		}
-	}
-	return false
+	return t.unitCounts[nodeID].notTerminal > 0 || t.unitCounts[""].notTerminal > 0
 }
 
 // NodesWithLocalUnits returns the set of node IDs that own at least one
@@ -818,16 +1125,11 @@ func (t *Task) NodeHasNonTerminalUnits(nodeID string) bool {
 // Returned slice is unsorted; callers that need determinism must sort
 // it themselves.
 func (t *Task) NodesWithLocalUnits() []string {
-	seen := map[string]struct{}{}
-	for _, u := range t.Units {
-		if u.NodeID == "" {
-			continue
+	nodes := make([]string, 0, len(t.unitCounts))
+	for n := range t.unitCounts {
+		if n != "" {
+			nodes = append(nodes, n)
 		}
-		seen[u.NodeID] = struct{}{}
-	}
-	nodes := make([]string, 0, len(seen))
-	for n := range seen {
-		nodes = append(nodes, n)
 	}
 	return nodes
 }

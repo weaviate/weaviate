@@ -22,6 +22,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -467,7 +468,16 @@ Loop:
 		u.log.Info("includeRoles selects no roles, skipping RBAC backup")
 	} else if u.rbacSourcer != nil {
 		u.log.Info("start uploading RBAC backups")
-		descrp, err := u.rbacSourcer.Snapshot(u.selection.roles...)
+		// A backup that selects users carries dynamic-user assignments only for
+		// those users. A selection that matched no users (skipUsers) carries none.
+		// With no user selection, the backup covers the whole cluster unfiltered.
+		var descrp []byte
+		var err error
+		if len(u.selection.users) > 0 || u.selection.skipUsers {
+			descrp, err = u.rbacSourcer.ScopedSnapshot(u.selection.users, u.selection.roles...)
+		} else {
+			descrp, err = u.rbacSourcer.Snapshot(u.selection.roles...)
+		}
 		if err != nil {
 			return err
 		}
@@ -606,13 +616,6 @@ func (u *uploader) submitClass(ctx context.Context, eg *enterrors.ErrorGroupWrap
 		}).Warn("class left out of the backup, not all of its shards uploaded")
 	}
 
-	// Determine source path: use staging dir (hard-linked snapshot) if available,
-	// otherwise fall back to live data path for backward compatibility.
-	sourcePath := u.backend.SourceDataPath()
-	if cdesc.StagingDir != "" {
-		sourcePath = cdesc.StagingDir
-	}
-
 	u.log.WithField("class", cu.desc.Name).Info("start uploading files")
 
 	nShards := len(cu.desc.Shards)
@@ -632,7 +635,7 @@ func (u *uploader) submitClass(ctx context.Context, eg *enterrors.ErrorGroupWrap
 					cu.finish()
 				}
 			}()
-			return u.uploadShard(ctx, cu, shard, overrideBucket, overridePath, sourcePath)
+			return u.uploadShard(ctx, cu, shard, overrideBucket, overridePath, cdesc.ShardFileSource(shard.Name))
 		})
 	}
 	return cu
@@ -640,14 +643,14 @@ func (u *uploader) submitClass(ctx context.Context, eg *enterrors.ErrorGroupWrap
 
 // uploadShard compresses one shard into chunks and records them on its class.
 func (u *uploader) uploadShard(ctx context.Context, cu *classUpload, shard *backup.ShardDescriptor,
-	overrideBucket, overridePath, sourcePath string,
+	overrideBucket, overridePath string, src backup.FileSource,
 ) error {
 	// a failing job cancels ctx, but jobs already queued behind it still start
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	chunks, err := u.processShard(ctx, shard, cu.desc.Name, &cu.lastChunk, overrideBucket, overridePath, sourcePath)
+	chunks, err := u.processShard(ctx, shard, cu.desc.Name, &cu.lastChunk, overrideBucket, overridePath, src)
 	if err != nil {
 		return err
 	}
@@ -678,9 +681,10 @@ func (u *uploader) processShard(
 	shard *backup.ShardDescriptor,
 	className string,
 	lastChunk *atomic.Int32,
-	overrideBucket, overridePath, sourcePath string,
+	overrideBucket, overridePath string,
+	src backup.FileSource,
 ) ([]chunkShards, error) {
-	filesInShard, err := u.createFileList(shard, sourcePath)
+	filesInShard, err := u.createFileList(shard, src)
 	if err != nil {
 		return nil, fmt.Errorf("create file list for shard %q: %w", shard.Name, err)
 	}
@@ -689,7 +693,7 @@ func (u *uploader) processShard(
 	firstChunk := true
 	for {
 		chunk := lastChunk.Add(1)
-		fileSizeExceededTmp, preCompressionSize, err := u.compress(ctx, className, chunk, shard, filesInShard, firstChunk, fileSizeExceeded, overrideBucket, overridePath, sourcePath)
+		fileSizeExceededTmp, preCompressionSize, err := u.compress(ctx, className, chunk, shard, filesInShard, firstChunk, fileSizeExceeded, overrideBucket, overridePath, src)
 		if err != nil {
 			return results, err
 		}
@@ -711,7 +715,7 @@ func (u *uploader) compress(ctx context.Context,
 	firstChunkForShard bool, // is this the first chunk for the shard, which means that the metadata needs to be included
 	fileSizeExceededWrite *SplitFile, // if not nil, continue from previous split
 	overrideBucket, overridePath string, // bucket name and path
-	sourcePath string, // root path for reading source files (staging dir or live data path)
+	src backup.FileSource, // resolves shard.Files to the files the class staged
 ) (*SplitFile, int64, error) {
 	var (
 		chunkKey           = chunkKey(class, chunk)
@@ -723,7 +727,7 @@ func (u *uploader) compress(ctx context.Context,
 	// chunkTargetSize controls the max size when packing small files together; it must be at least bigFilesThreshold.
 	bigFilesThreshold := max(u.cfg.MinChunkSize, filesInShard.BigFilesThreshold)
 	chunkTargetSize := max(u.cfg.ChunkTargetSize, bigFilesThreshold)
-	zip, reader, err := NewZip(sourcePath, u.Level, chunkTargetSize, bigFilesThreshold, u.cfg.SplitFileSize)
+	zip, reader, err := NewZip(src, u.Level, chunkTargetSize, bigFilesThreshold, u.cfg.SplitFileSize)
 	if err != nil {
 		return nil, preCompressionSize.Load(), err
 	}
@@ -791,27 +795,17 @@ func (u *uploader) compress(ctx context.Context,
 // createFileList creates a FileList from a ShardDescriptor with Files copied,
 // FileSizes map populated, and BigFilesThreshold calculated.
 // This allows file sizes to be collected once at the start of processing rather than repeatedly during compression.
-// Returns an error if any file in the shard doesn't exist at either the normal path or delete marker path.
-func (u *uploader) createFileList(shard *backup.ShardDescriptor, sourcePath string) (*backup.FileList, error) {
-	sourceDataPath := sourcePath
+// Returns an error if any file in the shard doesn't exist.
+func (u *uploader) createFileList(shard *backup.ShardDescriptor, src backup.FileSource) (*backup.FileList, error) {
 	files := shard.Files
 	fileSizes := make(map[string]int64, len(files))
 
 	for _, relPath := range files {
-		fullPath := filepath.Join(sourceDataPath, relPath)
-		if info, err := os.Stat(fullPath); err == nil {
-			fileSizes[relPath] = info.Size()
-		} else if os.IsNotExist(err) {
-			// Check if the file exists with the delete marker prefix
-			deletedPath := filepath.Join(sourceDataPath, backup.DeleteMarkerAdd(relPath))
-			if info, err := os.Stat(deletedPath); err == nil {
-				fileSizes[relPath] = info.Size()
-			} else {
-				return nil, fmt.Errorf("file %q not found at %q or %q: %w", relPath, fullPath, deletedPath, err)
-			}
-		} else {
-			return nil, fmt.Errorf("failed to stat file %q: %w", fullPath, err)
+		info, err := src.Stat(relPath)
+		if err != nil {
+			return nil, fmt.Errorf("stat file: %w", err)
 		}
+		fileSizes[relPath] = info.Size()
 	}
 
 	// Copy files slice
@@ -1022,7 +1016,40 @@ func (fw *fileWriter) finalize(classTempDir, descName, materializedName string) 
 			}
 		}
 	}
+	if err := validateStagedClassDir(classTempDir, strings.ToLower(materializedName)); err != nil {
+		return fmt.Errorf("validate staged files: %w", err)
+	}
 	return nil
+}
+
+func isStagedIndexDir(e os.DirEntry, want string) bool {
+	return e.Name() == want && e.Type().IsDir() // Type() does not follow symlinks
+}
+
+func isStagingMarker(e os.DirEntry) bool {
+	return e.Name() == stagingMarkerFile && e.Type().IsRegular()
+}
+
+// validateStagedClassDir removes classTempDir if it holds anything besides the indexDir directory and the staging marker.
+func validateStagedClassDir(classTempDir, indexDir string) error {
+	entries, err := os.ReadDir(classTempDir)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", classTempDir, err)
+	}
+	var foreign []string
+	for _, e := range entries {
+		if !isStagedIndexDir(e, indexDir) && !isStagingMarker(e) {
+			foreign = append(foreign, e.Name())
+		}
+	}
+	if len(foreign) == 0 {
+		return nil
+	}
+	err = fmt.Errorf("staging dir %s holds foreign entries %q: only directory %q is allowed", classTempDir, foreign, indexDir)
+	if rerr := os.RemoveAll(classTempDir); rerr != nil {
+		err = errors.Join(err, fmt.Errorf("remove %s: %w", classTempDir, rerr))
+	}
+	return err
 }
 
 // readAndUnzipChunk downloads a chunk via readFn and unzips it into classTempDir.
@@ -1071,6 +1098,37 @@ func chunkKey(class string, id int32) string {
 	return fmt.Sprintf("%s/chunk-%d", class, id)
 }
 
+// isChunkKeyOf reports whether key is exactly what chunkKey produces for class.
+func isChunkKeyOf(class, key string) bool {
+	rest, ok := strings.CutPrefix(key, class+"/chunk-")
+	if !ok {
+		return false
+	}
+	n, err := strconv.ParseInt(rest, 10, 32)
+	return err == nil && n >= 0 && chunkKey(class, int32(n)) == key
+}
+
+// validateIncrementalRefs rejects base ids and chunk keys that could address objects outside the backups.
+func validateIncrementalRefs(desc *backup.BackupDescriptor) error {
+	for _, c := range desc.Classes {
+		for _, s := range c.Shards {
+			for baseID, infos := range s.IncrementalBackupInfo.FilesPerBackup {
+				if err := validateID(baseID); err != nil {
+					return fmt.Errorf("class=%q shard=%q: base backup id %q: %w", c.Name, s.Name, baseID, err)
+				}
+				for _, info := range infos {
+					for _, key := range info.ChunkKeys {
+						if !isChunkKeyOf(c.Name, key) {
+							return fmt.Errorf("class=%q shard=%q base=%q: invalid chunk key %q", c.Name, s.Name, baseID, key)
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func routinePoolSize(percentage int) int {
 	if percentage == 0 { // default value
 		percentage = DefaultCPUPercentage
@@ -1086,30 +1144,42 @@ func routinePoolSize(percentage int) int {
 // RestoreClassDir returns a func that restores classes on the filesystem directly from the temporary class backup stored on disk.
 // This function is invoked by the Raft store when a restoration request is sent by the backup coordinator.
 func RestoreClassDir(dataPath string) func(class string) error {
-	return func(class string) error {
+	return func(class string) (err error) {
 		classTempDir := filepath.Join(dataPath, TempDirectory, class)
 		// nothing to restore
 		if _, err := os.Stat(classTempDir); err != nil {
 			return nil
 		}
-		defer os.RemoveAll(classTempDir)
+		defer func() {
+			if rerr := os.RemoveAll(classTempDir); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("remove %s: %w", classTempDir, rerr))
+			}
+		}()
 		files, err := os.ReadDir(classTempDir)
 		if err != nil {
-			return fmt.Errorf("read %s", classTempDir)
+			return fmt.Errorf("read %s: %w", classTempDir, err)
 		}
-		destDir := dataPath
 
-		for _, key := range files {
-			if key.Name() == stagingMarkerFile {
+		indexDir := strings.ToLower(class)
+		var errs []error
+		var refused []string
+		for _, e := range files {
+			if isStagingMarker(e) {
 				continue
 			}
-			from := path.Join(classTempDir, key.Name())
-			to := path.Join(destDir, key.Name())
+			if !isStagedIndexDir(e, indexDir) {
+				refused = append(refused, e.Name())
+				continue
+			}
+			from := filepath.Join(classTempDir, indexDir)
+			to := filepath.Join(dataPath, indexDir)
 			if err := os.Rename(from, to); err != nil {
-				return fmt.Errorf("move %s %s: %w", from, to, err)
+				errs = append(errs, fmt.Errorf("move %s %s: %w", from, to, err))
 			}
 		}
-
-		return nil
+		if len(refused) > 0 {
+			errs = append(errs, fmt.Errorf("refused staged entries %q in %s: only directory %q is adopted", refused, classTempDir, indexDir))
+		}
+		return errors.Join(errs...)
 	}
 }

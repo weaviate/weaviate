@@ -13,12 +13,13 @@ package db
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -66,10 +67,7 @@ type ReindexProvider struct {
 	localNode     string
 	concurrency   func() int
 
-	// taskLister backs shouldDeferBlockmaxFlip's flip decision with
-	// cluster-consistent state instead of node-local shard buckets.
-	// cluster.Raft satisfies it.
-	taskLister distributedtask.TaskLister
+	taskLister distributedtask.TaskHeaderLister
 
 	// serverCtx is cancelled when the server is shutting down. OnGroupCompleted
 	// fires after StartTask's per-task goroutine has already returned (its ctx
@@ -80,9 +78,8 @@ type ReindexProvider struct {
 
 	runningHandles map[distributedtask.TaskDescriptor]*reindexTaskHandle
 
-	// payloads caches deserialized task payloads for use in OnGroupCompleted,
-	// which receives the raw *Task but needs the typed payload.
-	payloads map[distributedtask.TaskDescriptor]*ReindexTaskPayload
+	// seenTasks holds every task a callback read the header of, so GetLocalTasks hands it to the scheduler's cleanup.
+	seenTasks map[distributedtask.TaskDescriptor]struct{}
 
 	// reindexTasks caches the ShardReindexTaskGeneric instances created during
 	// processOneUnit, keyed by task descriptor and unit ID. For semantic
@@ -91,16 +88,11 @@ type ReindexProvider struct {
 	// the double-write callbacks registered via OnAfterLsmInit. Creating new
 	// task instances in OnGroupCompleted would lose those callbacks.
 	reindexTasks map[distributedtask.TaskDescriptor]map[string][]*ShardReindexTaskGeneric
+	// A load after a task ended in this process does not cache it again. A restart empties it. Guarded by [mu].
+	endedTasks map[distributedtask.TaskDescriptor]struct{}
 
-	// activeWorkers tracks units that currently have a per-unit goroutine
-	// inside processOneUnit's iteration body. The re-entry guard reads
-	// this (not the reindexTasks cache) so post-restart recovery — which
-	// seeds reindexTasks via [SeedReindexTaskCache] for OnGroupCompleted's
-	// callback preservation — does NOT short-circuit the resumed unit.
-	// weaviate/0-weaviate-issues#239 Mode 2.
-	//
-	// Guarded by [mu]. Set after the guard, cleared from a defer so any
-	// return path (failure, context.Canceled, panic) releases the slot.
+	// activeWorkers tracks units with a live worker goroutine. The re-entry guard
+	// reads this, not the reindexTasks cache, which a shard load seeds. Guarded by [mu].
 	activeWorkers map[distributedtask.TaskDescriptor]map[string]bool
 
 	// liveUnits counts this node's workers per (task, unit), guarded by [mu]. A count, not a flag: two can hold one unit.
@@ -108,6 +100,13 @@ type ReindexProvider struct {
 
 	teardownHeldOnce sync.Once
 	teardownHeld     *logrusext.Sampler
+	swapFailedOnce   sync.Once
+	swapFailed       *logrusext.Sampler
+	swapRetryOnce    sync.Once
+	swapRetry        *logrusext.Sampler
+
+	recorderRetryOnce sync.Once
+	recorderRetry     *logrusext.Sampler
 
 	// sealedUnits/sealedTasks count teardowns, guarded by [mu]. A seal, not a [liveUnits] read, which is stale on return.
 	sealedUnits unitClaims
@@ -188,7 +187,7 @@ func composeProgressEnvelope(taskIdx, totalTasks int, progress float32) float32 
 func NewReindexProvider(
 	db *DB,
 	schemaManager *schema.Manager,
-	taskLister distributedtask.TaskLister,
+	taskLister distributedtask.TaskHeaderLister,
 	logger logrus.FieldLogger,
 	localNode string,
 	concurrency func() int,
@@ -206,8 +205,9 @@ func NewReindexProvider(
 		concurrency:       concurrency,
 		serverCtx:         serverCtx,
 		runningHandles:    make(map[distributedtask.TaskDescriptor]*reindexTaskHandle),
-		payloads:          make(map[distributedtask.TaskDescriptor]*ReindexTaskPayload),
+		seenTasks:         make(map[distributedtask.TaskDescriptor]struct{}),
 		reindexTasks:      make(map[distributedtask.TaskDescriptor]map[string][]*ShardReindexTaskGeneric),
+		endedTasks:        make(map[distributedtask.TaskDescriptor]struct{}),
 		activeWorkers:     make(map[distributedtask.TaskDescriptor]map[string]bool),
 		cleanupInProgress: make(map[reindexCleanupKey]int),
 	}
@@ -217,19 +217,9 @@ func (p *ReindexProvider) SetCompletionRecorder(recorder distributedtask.TaskCom
 	p.recorder = recorder
 }
 
-// SeedReindexTaskCache pre-populates the per-descriptor task cache with
-// instances reconstructed during startup recovery (see
-// [DiscoverInFlightReindexTasks] and [RegisterRecoveredReindexes]). The
-// purpose is to make OnGroupCompleted reuse the recovered instances —
-// whose double-write callbacks were re-registered during shard init —
-// rather than fall through to the rehydrate branch and call
-// OnAfterLsmInit a second time (which would attempt to load already
-// loaded ingest buckets).
-//
-// Safe to call concurrently with StartTask: StartTask only writes
-// entries for tasks it is starting, while seeding fills entries that
-// would otherwise be missing because the scheduler isn't (re)starting
-// the task post-restart.
+// SeedReindexTaskCache caches the tasks a shard load recovered, so OnGroupCompleted and OnSwapRequested
+// reuse their armed instances instead of rehydrating new ones. It fills only a unit with no cached tasks
+// and skips a task in endedTasks.
 func (p *ReindexProvider) SeedReindexTaskCache(
 	cache map[distributedtask.TaskDescriptor]map[string][]*ShardReindexTaskGeneric,
 ) {
@@ -239,6 +229,9 @@ func (p *ReindexProvider) SeedReindexTaskCache(
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for desc, byUnit := range cache {
+		if _, ended := p.endedTasks[desc]; ended {
+			continue
+		}
 		if p.reindexTasks[desc] == nil {
 			p.reindexTasks[desc] = map[string][]*ShardReindexTaskGeneric{}
 		}
@@ -251,18 +244,25 @@ func (p *ReindexProvider) SeedReindexTaskCache(
 }
 
 func (p *ReindexProvider) GetLocalTasks() []distributedtask.TaskDescriptor {
-	return nil
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	descs := slices.Collect(maps.Keys(p.seenTasks))
+	for desc := range p.reindexTasks {
+		if _, ok := p.seenTasks[desc]; !ok {
+			descs = append(descs, desc)
+		}
+	}
+	return descs
 }
 
 // Lock-coupled getters/setters for the in-memory caches keyed by
 // TaskDescriptor. Every state mutation goes through one of these so the
 // lock is always released via defer.
 
-func (p *ReindexProvider) registerStartingTask(desc distributedtask.TaskDescriptor, handle *reindexTaskHandle, payload *ReindexTaskPayload) {
+func (p *ReindexProvider) registerStartingTask(desc distributedtask.TaskDescriptor, handle *reindexTaskHandle) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.runningHandles[desc] = handle
-	p.payloads[desc] = payload
 }
 
 func (p *ReindexProvider) deleteRunningHandle(desc distributedtask.TaskDescriptor) {
@@ -278,10 +278,10 @@ func (p *ReindexProvider) runningHandle(desc distributedtask.TaskDescriptor) (*r
 	return handle, ok
 }
 
-func (p *ReindexProvider) cachedPayload(desc distributedtask.TaskDescriptor) *ReindexTaskPayload {
+func (p *ReindexProvider) markSeen(desc distributedtask.TaskDescriptor) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.payloads[desc]
+	p.seenTasks[desc] = struct{}{}
 }
 
 func (p *ReindexProvider) cachedReindexTasks(desc distributedtask.TaskDescriptor, unitID string) []*ShardReindexTaskGeneric {
@@ -299,11 +299,20 @@ func (p *ReindexProvider) cacheReindexTasks(desc distributedtask.TaskDescriptor,
 	p.reindexTasks[desc][unitID] = tasks
 }
 
-func (p *ReindexProvider) clearTaskCaches(desc distributedtask.TaskDescriptor) {
+func (p *ReindexProvider) evictReindexTasks(desc distributedtask.TaskDescriptor, unitID string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	delete(p.payloads, desc)
+	delete(p.reindexTasks[desc], unitID)
+}
+
+func (p *ReindexProvider) clearTaskCaches(desc distributedtask.TaskDescriptor, ended bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.seenTasks, desc)
 	delete(p.reindexTasks, desc)
+	if ended {
+		p.endedTasks[desc] = struct{}{}
+	}
 }
 
 // claimActiveWorker reserves the (desc, unitID) slot in activeWorkers.
@@ -388,11 +397,46 @@ func (p *ReindexProvider) ReindexUnitSealBuilder() ReindexUnitSealBuilder {
 	}
 }
 
+// unitWaitsOnHold reports whether the unit's shard is held READONLY, so the unit must not be entered.
+// The wait is logged because a migration submitted after the hold began has no other line naming it.
+func (p *ReindexProvider) unitWaitsOnHold(shard ShardLike, taskID, unitID string) bool {
+	if registry := shard.migrationMirrorRegistry(); registry == nil || !registry.holding() {
+		return false
+	}
+	p.teardownHeldSampler().WithSampling(func(l logrus.FieldLogger) {
+		l.WithField("taskID", taskID).WithField("unit", unitID).WithField("shard", shard.Name()).
+			Warn("reindex provider: this unit waits because its shard is held READONLY for a reindex " +
+				"migration's double-write mirror; the shard's hold line names the cause and the way out")
+	})
+	return true
+}
+
 func (p *ReindexProvider) teardownHeldSampler() *logrusext.Sampler {
 	p.teardownHeldOnce.Do(func() {
 		p.teardownHeld = logrusext.NewSampler(p.logger, maxReportedErrors, migrationUnitContentionWindow)
 	})
 	return p.teardownHeld
+}
+
+func (p *ReindexProvider) swapFailedSampler() *logrusext.Sampler {
+	p.swapFailedOnce.Do(func() {
+		p.swapFailed = logrusext.NewSampler(p.logger, maxReportedErrors, migrationUnitContentionWindow)
+	})
+	return p.swapFailed
+}
+
+func (p *ReindexProvider) swapRetrySampler() *logrusext.Sampler {
+	p.swapRetryOnce.Do(func() {
+		p.swapRetry = logrusext.NewSampler(p.logger, maxReportedErrors, migrationUnitContentionWindow)
+	})
+	return p.swapRetry
+}
+
+func (p *ReindexProvider) recorderRetrySampler() *logrusext.Sampler {
+	p.recorderRetryOnce.Do(func() {
+		p.recorderRetry = logrusext.NewSampler(p.logger, maxReportedErrors, migrationUnitContentionWindow)
+	})
+	return p.recorderRetry
 }
 
 func (p *ReindexProvider) releaseActiveWorker(desc distributedtask.TaskDescriptor, unitID string) {
@@ -404,26 +448,27 @@ func (p *ReindexProvider) releaseActiveWorker(desc distributedtask.TaskDescripto
 	}
 }
 
-func (p *ReindexProvider) CleanupTask(_ distributedtask.TaskDescriptor) error {
+func (p *ReindexProvider) CleanupTask(desc distributedtask.TaskDescriptor) error {
+	p.clearTaskCaches(desc, true)
 	return nil
 }
 
 func (p *ReindexProvider) StartTask(task *distributedtask.Task) (distributedtask.TaskHandle, error) {
-	var payload ReindexTaskPayload
-	if err := json.Unmarshal(task.Payload, &payload); err != nil {
-		return nil, fmt.Errorf("unmarshal reindex payload: %w", err)
+	payload, err := p.payloadOf(task)
+	if err != nil {
+		return nil, err
 	}
 
 	className := entschema.ClassName(payload.Collection)
-	idx := p.db.GetIndex(className)
+	idx := p.db.GetIndex(p.serverCtx, className)
 	if idx == nil {
 		return nil, fmt.Errorf("collection %q not found", payload.Collection)
 	}
 
 	// Determine which units belong to this node.
 	var localUnits []string
-	for unitID, nodeName := range payload.UnitToNode {
-		if nodeName == p.localNode {
+	for unitID, unit := range task.Units {
+		if unit.NodeID == p.localNode {
 			localUnits = append(localUnits, unitID)
 		}
 	}
@@ -439,7 +484,7 @@ func (p *ReindexProvider) StartTask(task *distributedtask.Task) (distributedtask
 		doneCh: make(chan struct{}),
 	}
 
-	p.registerStartingTask(task.TaskDescriptor, handle, &payload)
+	p.registerStartingTask(task.TaskDescriptor, handle)
 
 	// Progress is emitted from the inverted-index reindex iteration every
 	// checkProcessingEveryNoObjects iterations (default 1000). p.recorder
@@ -453,7 +498,7 @@ func (p *ReindexProvider) StartTask(task *distributedtask.Task) (distributedtask
 			close(handle.doneCh)
 		}()
 
-		p.processUnits(ctx, task, &payload, idx, localUnits, p.recorder)
+		p.processUnits(ctx, task, payload, idx, localUnits, p.recorder)
 	}, p.logger)
 
 	return handle, nil
@@ -468,36 +513,117 @@ func (p *ReindexProvider) processUnits(
 	recorder distributedtask.TaskCompletionRecorder,
 ) {
 	limiter := distributedtask.NewConcurrencyLimiter(p.concurrency())
+	pending := pendingUnits{idle: make(chan struct{}, 1)}
 
 	// defer Wait so an early return on Acquire ctx-cancel still drains
 	// spawned per-unit goroutines before OnTaskCompleted's cleanup runs.
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	dispatch := func(units []string) bool {
+		for _, unitID := range units {
+			if err := limiter.Acquire(ctx); err != nil {
+				return false
+			}
+			pending.start()
+			wg.Add(1)
+			enterrors.GoWrapper(func() {
+				defer wg.Done()
+				defer limiter.Release()
+				retry := false
+				defer func() { pending.finish(unitID, retry) }()
+				defer func() {
+					if r := recover(); r != nil {
+						defer panic(r)
+						// Unrecorded, the task stays STARTED and relaunches the panicking unit on every tick at least retryFloor after the last launch.
+						if ctx.Err() == nil && p.serverCtx.Err() == nil {
+							p.failUnit(ctx, task, unitID, recorder, fmt.Sprintf("panic: %v", r))
+						}
+					}
+				}()
+				retry = p.processOneUnit(ctx, task, payload, idx, unitID, recorder)
+			}, p.logger)
+		}
+		return true
+	}
+
+	open := make([]string, 0, len(localUnits))
 	for _, unitID := range localUnits {
 		unit := task.Units[unitID]
-		if unit != nil && (unit.Status == distributedtask.UnitStatusCompleted || unit.Status == distributedtask.UnitStatusFailed) {
-			continue
+		if unit == nil || (unit.Status != distributedtask.UnitStatusCompleted && unit.Status != distributedtask.UnitStatusFailed) {
+			open = append(open, unitID)
 		}
-
-		if err := limiter.Acquire(ctx); err != nil {
-			return
-		}
-
-		wg.Add(1)
-		unitID := unitID
-		enterrors.GoWrapper(func() {
-			defer wg.Done()
-			defer limiter.Release()
-
-			p.processOneUnit(ctx, task, payload, idx, unitID, recorder)
-		}, p.logger)
 	}
+	if !dispatch(open) {
+		return
+	}
+
+	// The handle retries its deferred units itself, because a relaunch would clone the whole task.
+	ticker := time.NewTicker(deferredUnitRetryInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-pending.idle:
+			if pending.done() {
+				return
+			}
+		case <-ticker.C:
+			if retry := pending.take(); !dispatch(retry) || pending.done() {
+				return
+			}
+		}
+	}
+}
+
+const deferredUnitRetryInterval = 2 * time.Second
+
+type pendingUnits struct {
+	mu       sync.Mutex
+	inFlight int
+	deferred []string
+	idle     chan struct{}
+}
+
+func (u *pendingUnits) start() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.inFlight++
+}
+
+func (u *pendingUnits) finish(unitID string, retry bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if retry {
+		u.deferred = append(u.deferred, unitID)
+	}
+	if u.inFlight--; u.inFlight == 0 && len(u.deferred) == 0 {
+		select {
+		case u.idle <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (u *pendingUnits) take() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	retry := u.deferred
+	u.deferred = nil
+	return retry
+}
+
+func (u *pendingUnits) done() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.inFlight == 0 && len(u.deferred) == 0
 }
 
 // processOneUnit executes reindex on a single unit (shard replica).
 // For semantic migrations (e.g. change-tokenization), the task is cached so that
 // OnGroupCompleted can reuse the same instance to run the swap phase — this
 // preserves double-write callbacks registered during reindex.
+// It reports retry only while a hold or a seal keeps the unit from starting.
 func (p *ReindexProvider) processOneUnit(
 	ctx context.Context,
 	task *distributedtask.Task,
@@ -505,8 +631,8 @@ func (p *ReindexProvider) processOneUnit(
 	idx *Index,
 	unitID string,
 	recorder distributedtask.TaskCompletionRecorder,
-) {
-	shardName := payload.UnitToShard[unitID]
+) (retry bool) {
+	shardName := task.UnitShard(unitID)
 	logger := p.logger.WithField("taskID", task.ID).
 		WithField("unit", unitID).WithField("shard", shardName)
 
@@ -514,42 +640,58 @@ func (p *ReindexProvider) processOneUnit(
 	shard, err := lookupShardByName(idx, shardName)
 	if err != nil {
 		p.failUnit(ctx, task, unitID, recorder, err.Error())
+		return false
+	}
+	unpin, err := idx.pinForBackgroundScan(ctx, shard)
+	if errors.Is(err, errShutdownInProgress) || errors.Is(err, errDropInProgress) {
+		p.teardownHeldSampler().WithSampling(func(l logrus.FieldLogger) {
+			l.WithField("taskID", task.ID).WithField("unit", unitID).WithField("shard", shardName).
+				Warnf("reindex provider: shard is shutting down, so the unit is not started; the next tick retries it: %v", err)
+		})
 		return
 	}
+	if err != nil {
+		p.failUnit(ctx, task, unitID, recorder, fmt.Sprintf("pin shard: %v", err))
+		return
+	}
+	defer unpin()
 
 	// Load up front, so a shard that cannot load fails the unit before it is claimed.
 	concreteShard, unwrapErr := unwrapShard(ctx, shard)
 	if unwrapErr != nil {
 		p.failUnit(ctx, task, unitID, recorder,
 			fmt.Sprintf("unwrap shard: %v", unwrapErr))
-		return
+		return false
 	}
 	// A rerun swap deletes the canonical directory, which an unreadable record
 	// may still need: it could hold writes the staged copy never saw.
 	if store := concreteShard.migrationRecordStore(); store != nil {
-		if fault := unreadableRecordFault(unitID, store); fault != "" {
+		if fault := unreadableRecordFault(store); fault != "" {
 			p.failUnit(ctx, task, unitID, recorder, fault)
-			return
+			return false
 		}
+	}
+	if p.unitWaitsOnHold(concreteShard, task.ID, unitID) {
+		return true
 	}
 
 	release, entered := p.enterLocalUnit(task.TaskDescriptor, unitID)
 	if !entered {
 		p.teardownHeldSampler().WithSampling(func(l logrus.FieldLogger) {
 			l.WithField("taskID", task.ID).WithField("unit", unitID).WithField("shard", shardName).
-				Warn("reindex provider: a teardown holds this unit, so it is not started; the next tick retries it")
+				Warn("reindex provider: a teardown holds this unit, so it is not started; the handle retries it")
 		})
-		return
+		return true
 	}
 	defer release()
 
 	logger.Info("reindex provider: starting unit")
 
-	if err := recorder.UpdateDistributedTaskUnitProgress(
-		ctx, task.Namespace, task.ID, task.Version, p.localNode, unitID, 0.0,
-	); err != nil {
-		logger.Errorf("reindex provider: failed to report initial progress: %v", err)
-		return
+	if !p.recordOutcome(ctx, logger, "initial progress", func() error {
+		return recorder.UpdateDistributedTaskUnitProgress(
+			ctx, task.Namespace, task.ID, task.Version, p.localNode, unitID, 0.0)
+	}) {
+		return false
 	}
 
 	// For semantic migrations (change-tokenization, enable-filterable), use
@@ -557,36 +699,16 @@ func (p *ReindexProvider) processOneUnit(
 	// For format-only migrations, RunOnShard runs the full lifecycle per shard.
 	semantic := IsSemanticMigration(payload.MigrationType)
 
-	// Re-entry guard. The DTM scheduler can relaunch our task handle a
-	// few tens of ms after the previous handle's per-unit goroutines
-	// finished — wg.Wait() returns once recordUnitCompletion is called
-	// from the worker, but the RAFT apply that flips the unit to
-	// Completed (and lets the scheduler skip the relaunch) races the
-	// next scheduler tick. We've observed the two "starting unit" logs
-	// ~70ms apart on the same unit in CI (acceptance large
-	// reindex-multinode-aj, MultiRoundRobin round 1).
-	//
-	// Guard signal is `activeWorkers` (per-unit "a goroutine is inside
-	// the iteration body right now"), NOT the `reindexTasks` cache.
-	// weaviate/0-weaviate-issues#239 Mode 2: post-restart recovery
-	// seeds `reindexTasks` so OnGroupCompleted can reuse the in-flight
-	// task instances with their registered double-write callbacks —
-	// using the cache as the guard signal trapped the resumed unit
-	// forever after a leader restart (the QA c01-leader-postfix repro
-	// + the local TestMultiNode_GracefulLeaderRestartDuringReindex
-	// failure both surfaced this).
+	// Re-entry guard: the scheduler can relaunch a unit before the RAFT apply
+	// marking it Completed lands.
 	if semantic {
 		if !p.claimActiveWorker(task.TaskDescriptor, unitID) {
 			logger.Info("reindex provider: skipping re-entered unit (concurrent worker)")
-			return
+			return false
 		}
 		defer p.releaseActiveWorker(task.TaskDescriptor, unitID)
 	}
 
-	// Use cached task instances when present. Two populating paths land
-	// here: (a) post-restart [SeedReindexTaskCache] for callback-preserving
-	// resume; (b) the FSM-lag re-entry case, where the cached instances
-	// still carry the registered double-write callbacks.
 	var (
 		tasks  []*ShardReindexTaskGeneric
 		cached bool
@@ -596,12 +718,10 @@ func (p *ReindexProvider) processOneUnit(
 		cached = len(tasks) > 0
 	}
 	if cached {
-		// Recovery seeds only the halves whose iteration finished, so a restart
-		// between a unit's halves leaves the other one to build here.
 		fresh, createErr := p.createReindexTasks(task.TaskDescriptor, unitID, payload)
 		if createErr != nil {
 			p.failUnit(ctx, task, unitID, recorder, fmt.Sprintf("creating reindex tasks: %v", createErr))
-			return
+			return false
 		}
 		seeded := make(map[MigrationRecordKey]struct{}, len(tasks))
 		for _, t := range tasks {
@@ -627,13 +747,13 @@ func (p *ReindexProvider) processOneUnit(
 		tasks, createErr = p.createReindexTasks(task.TaskDescriptor, unitID, payload)
 		if createErr != nil {
 			p.failUnit(ctx, task, unitID, recorder, fmt.Sprintf("creating reindex tasks: %v", createErr))
-			return
+			return false
 		}
 	}
 	// Compose per-task progress into a single per-unit envelope so the
 	// operator sees a monotonic 0→1 climb across N tasks instead of N
 	// independent 0→0.99 ramps that look like regressions on the same
-	// /v1/tasks field. weaviate/0-weaviate-issues#232 Finding 1.
+	// index-status progress.
 	totalTasks := len(tasks)
 	for idx, reindexTask := range tasks {
 		// Capture per-iteration; the closure may outlive this stack frame
@@ -653,9 +773,6 @@ func (p *ReindexProvider) processOneUnit(
 
 	// Cache task instances for semantic migrations so OnGroupCompleted can
 	// call RunSwapOnShard on the same instances (with callbacks registered).
-	// On the cached-tasks path (post-restart recovery or FSM-lag re-entry)
-	// we already have these instances in the map; only write on the
-	// fresh-tasks path.
 	if semantic && !cached {
 		p.cacheReindexTasks(task.TaskDescriptor, unitID, tasks)
 	}
@@ -672,22 +789,21 @@ func (p *ReindexProvider) processOneUnit(
 			// FAILED on a shutdown signal.
 			if errors.Is(runErr, context.Canceled) {
 				logger.Infof("reindex provider: unit interrupted by shutdown; will resume after restart: %v", runErr)
-				return
+				return false
 			}
 			p.failUnit(ctx, task, unitID, recorder,
 				fmt.Sprintf("reindex (%s): %v", reindexTask.Name(), runErr))
-			return
+			return false
 		}
 	}
 
 	logger.Info("reindex provider: unit completed")
 
-	if err := recorder.RecordDistributedTaskUnitCompletion(
-		ctx, task.Namespace, task.ID, task.Version, p.localNode, unitID,
-	); err != nil {
-		logger.Errorf("reindex provider: failed to record completion: %v", err)
-		return
-	}
+	p.recordOutcome(ctx, logger, "completion", func() error {
+		return recorder.RecordDistributedTaskUnitCompletion(
+			ctx, task.Namespace, task.ID, task.Version, p.localNode, unitID)
+	})
+	return false
 }
 
 const migrationUnitContentionWindow = time.Minute
@@ -865,42 +981,15 @@ func (p *ReindexProvider) propertyHasFilterableBucket(className, propName string
 	return false
 }
 
-// loadPayload returns the cached payload for a task descriptor, or
-// unmarshals it from task.Payload if the cache is empty. The cache is
-// populated by StartTask; it can be empty for OnGroupCompleted / etc.
-// after a node restart that happened between reindex finishing and the
-// group callback firing.
-func (p *ReindexProvider) loadPayload(task *distributedtask.Task) (*ReindexTaskPayload, error) {
-	if cached := p.cachedPayload(task.TaskDescriptor); cached != nil {
-		return cached, nil
+func (p *ReindexProvider) payloadOf(task *distributedtask.Task) (*ReindexTaskPayload, error) {
+	h, ok := ReindexHeaderOf(task)
+	if !ok {
+		return nil, fmt.Errorf("reindex task %s has no readable payload", task.ID)
 	}
-
-	var pl ReindexTaskPayload
-	if err := json.Unmarshal(task.Payload, &pl); err != nil {
-		return nil, fmt.Errorf("unmarshal payload: %w", err)
-	}
-	return &pl, nil
+	p.markSeen(task.TaskDescriptor)
+	return &h.ReindexTaskPayload, nil
 }
 
-// failUnit records that the given unit has failed. The recorder call
-// goes through RAFT (RecordDistributedTaskUnitFailure → applyDistributedTaskCommand),
-// so transient errors are possible: leadership loss, network blip, RAFT
-// timeout. If the FSM never learns the unit failed, the task stays in
-// "started", and once this handle is done the scheduler relaunches the task
-// since this node's unit is still non-terminal: it reruns every tick instead of failing.
-//
-// Retry the recorder call a few times with backoff to ride out transient
-// RAFT issues. If the retries also fail, log the recorder error with the
-// full context and the original failure reason so operators can replay
-// it manually (recording the failure is idempotent because the FSM keys
-// by (taskID, version, nodeID, unitID)).
-//
-// Permanent FSM rejections — "task does not exist", "task is no longer
-// running", "unit ... is already terminal", "unit ... belongs to node X
-// not Y" — are NOT retried: the FSM is in a stable state where another
-// retry will return the same error. We log them at warning level (not
-// the loud "manual operator action required" alarm) because the FSM is
-// internally consistent; the local node just lost a race.
 func (p *ReindexProvider) failUnit(
 	ctx context.Context,
 	task *distributedtask.Task,
@@ -910,48 +999,41 @@ func (p *ReindexProvider) failUnit(
 ) {
 	logger := p.logger.WithField("taskID", task.ID).WithField("unit", unitID)
 	logger.Errorf("reindex provider: unit failed: %s", errMsg)
+	p.recordOutcome(ctx, logger, "unit failure", func() error {
+		return recorder.RecordDistributedTaskUnitFailure(
+			ctx, task.Namespace, task.ID, task.Version, p.localNode, unitID, errMsg)
+	})
+}
 
-	const maxAttempts = 3
-	backoff := 200 * time.Millisecond
-	var lastErr error
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		recErr := recorder.RecordDistributedTaskUnitFailure(
-			ctx, task.Namespace, task.ID, task.Version, p.localNode, unitID, errMsg,
-		)
-		if recErr == nil {
-			return
+const recorderRetryMaxBackoff = time.Minute
+
+// recordOutcome retries write until it lands (true), the FSM rejects it for good, or ctx ends (false).
+// The worker keeps its slot meanwhile, because a recorder error comes from RAFT and would fail any other unit too.
+func (p *ReindexProvider) recordOutcome(ctx context.Context, logger logrus.FieldLogger, what string, write func() error) (recorded bool) {
+	for backoff := 200 * time.Millisecond; ; backoff = min(2*backoff, recorderRetryMaxBackoff) {
+		err := write()
+		if err == nil {
+			return true
 		}
-		lastErr = recErr
-
-		// Permanent FSM rejection: retry won't help. Log at warning level
-		// and exit — no operator action required, the FSM is in a stable
-		// state.
-		if isPermanentRecorderRejection(logger, recErr) {
-			logger.WithField("originalFailure", errMsg).WithField("recorderError", recErr.Error()).
-				Warn("reindex provider: FSM rejected unit-failure record as permanent (task already terminal, " +
-					"version mismatch, or unit owned by another node); not retrying")
-			return
+		if p.isPermanentRecorderRejection(logger, err) {
+			p.recorderRetrySampler().WithSampling(func(logrus.FieldLogger) {
+				logger.Warnf("reindex provider: FSM rejected %s record as permanent (task already terminal, "+
+					"version mismatch, or unit owned by another node); not retrying: %v", what, err)
+			})
+			return false
 		}
-
-		if attempt < maxAttempts {
-			select {
-			case <-ctx.Done():
-				logger.WithField("attempt", attempt).WithField("recorderError", recErr.Error()).
-					Error("reindex provider: context cancelled while recording unit failure; FSM may not see the failure")
-				return
-			case <-time.After(backoff):
-			}
-			backoff *= 2
+		p.recorderRetrySampler().WithSampling(func(logrus.FieldLogger) {
+			logger.Warnf("reindex provider: failed to record %s, retrying in %s: %v", what, backoff, err)
+		})
+		select {
+		case <-ctx.Done():
+			p.recorderRetrySampler().WithSampling(func(logrus.FieldLogger) {
+				logger.Warnf("reindex provider: context cancelled while recording %s; the FSM may not see it", what)
+			})
+			return false
+		case <-time.After(backoff):
 		}
 	}
-
-	// All retries exhausted. The FSM does not know this unit failed; the
-	// scheduler will not advance the task. Operators need to inspect the
-	// task (and likely abort it manually) using the recorded reason.
-	logger.WithField("originalFailure", errMsg).
-		WithField("recorderError", lastErr.Error()).
-		Error("reindex provider: failed to record unit failure after retries; " +
-			"FSM may not advance the task and manual operator action may be required")
 }
 
 // isPermanentRecorderRejection reports whether the recorder error
@@ -982,9 +1064,8 @@ func (p *ReindexProvider) failUnit(
 // SubCommand) is technically permanent too but is deliberately NOT
 // matched: applyDistributedTaskCommand marshals the request itself, so
 // a malformed SubCommand reaching the Manager is a same-binary bug
-// rather than a recoverable FSM state — it should surface as the loud
-// alarm, not the quiet warning.
-func isPermanentRecorderRejection(logger logrus.FieldLogger, err error) bool {
+// rather than a recoverable FSM state.
+func (p *ReindexProvider) isPermanentRecorderRejection(logger logrus.FieldLogger, err error) bool {
 	if err == nil {
 		return false
 	}
@@ -1011,11 +1092,11 @@ func isPermanentRecorderRejection(logger logrus.FieldLogger, err error) bool {
 		"belongs to node",
 	} {
 		if strings.Contains(msg, marker) {
-			if logger != nil {
+			p.recorderRetrySampler().WithSampling(func(logrus.FieldLogger) {
 				logger.WithField("matchedMarker", marker).WithField("recorderError", msg).
 					Warn("reindex provider: permanent-rejection detected via legacy substring fallback; " +
 						"a peer is likely running a pre-sentinel build")
-			}
+			})
 			return true
 		}
 	}
@@ -1040,11 +1121,9 @@ func (p *ReindexProvider) resolveUnitForPhase(
 		return phaseUnitResolution{Skip: true}
 	}
 
-	shardName := payload.UnitToShard[unitID]
+	shardName := task.UnitShard(unitID)
 	resolvedShard, err := lookupShardByName(idx, shardName)
 	if err != nil {
-		logger.WithField("unit", unitID).WithField("shard", shardName).
-			Errorf("reindex provider: resolveUnitForPhase: shard lookup failed: %v", err)
 		return phaseUnitResolution{
 			Errs: []string{fmt.Sprintf("unit %s shard %s lookup: %v", unitID, shardName, err)},
 		}
@@ -1052,15 +1131,13 @@ func (p *ReindexProvider) resolveUnitForPhase(
 
 	concreteShard, unwrapErr := unwrapShard(ctx, resolvedShard)
 	if unwrapErr != nil {
-		logger.WithField("unit", unitID).
-			Errorf("reindex provider: resolveUnitForPhase: unwrap shard for rehydrate: %v", unwrapErr)
 		return phaseUnitResolution{
 			Errs:      []string{fmt.Sprintf("unit %s unwrap shard: %v", unitID, unwrapErr)},
 			Transient: errors.Is(unwrapErr, context.Canceled),
 		}
 	}
 	if cached := p.cachedReindexTasks(task.TaskDescriptor, unitID); len(cached) > 0 {
-		return phaseUnitResolution{Shard: resolvedShard, UnitTasks: cached}
+		return p.resolveCachedUnit(resolvedShard, concreteShard, unitID, cached)
 	}
 	store := concreteShard.migrationRecordStore()
 	if store == nil {
@@ -1070,28 +1147,22 @@ func (p *ReindexProvider) resolveUnitForPhase(
 	}
 	// Get reads only decoded records, so an unreadable one would read as a
 	// migration already finalized, and the schema would flip over an unrebuilt bucket.
-	if fault := unreadableRecordFault(unitID, store); fault != "" {
-		logger.WithField("unit", unitID).Errorf("reindex provider: resolveUnitForPhase: %s", fault)
-		return phaseUnitResolution{Errs: []string{fault}}
+	if fault := unreadableRecordFault(store); fault != "" {
+		return phaseUnitResolution{Errs: []string{fmt.Sprintf("unit %s: %s", unitID, fault)}}
 	}
 	built, err := p.createReindexTasks(task.TaskDescriptor, unitID, payload)
 	if err != nil {
-		logger.WithField("unit", unitID).
-			Errorf("reindex provider: resolveUnitForPhase: creating reindex tasks: %v", err)
 		return phaseUnitResolution{
 			Errs:      []string{fmt.Sprintf("unit %s create tasks: %v", unitID, err)},
 			Transient: errors.Is(err, context.Canceled),
 		}
 	}
-	var fresh []*ShardReindexTaskGeneric
-	for _, t := range built {
-		if _, ok := store.Get(t.migrationRecordKey()); ok {
-			fresh = append(fresh, t)
-		}
-	}
+	fresh := tasksWithRecord(built, store)
 	if len(fresh) == 0 {
-		logger.WithField("unit", unitID).
-			Info("reindex provider: resolveUnitForPhase: no in-flight state on disk for this unit (post-restart of already-finalized migration); skipping")
+		p.swapFailedSampler().WithSampling(func(l logrus.FieldLogger) {
+			l.WithField("unit", unitID).
+				Info("reindex provider: resolveUnitForPhase: no in-flight state on disk for this unit (migration already finalized); skipping")
+		})
 		return phaseUnitResolution{Skip: true}
 	}
 
@@ -1100,20 +1171,58 @@ func (p *ReindexProvider) resolveUnitForPhase(
 	p.cacheReindexTasks(task.TaskDescriptor, unitID, fresh)
 
 	logger.WithField("unit", unitID).
-		Info("reindex provider: resolveUnitForPhase: rebuilding tasks from disk (node likely restarted); cached for subsequent phase callbacks")
+		Info("reindex provider: resolveUnitForPhase: rebuilding tasks from disk (no cached tasks for this unit, e.g. after a node restart); cached for subsequent phase callbacks")
 	return phaseUnitResolution{Shard: resolvedShard, UnitTasks: fresh, Rehydrate: true}
+}
+
+func (p *ReindexProvider) resolveCachedUnit(resolvedShard ShardLike, concreteShard *Shard,
+	unitID string, cached []*ShardReindexTaskGeneric,
+) phaseUnitResolution {
+	store := concreteShard.migrationRecordStore()
+	if store == nil || len(tasksWithRecord(cached, store)) > 0 {
+		return phaseUnitResolution{Shard: resolvedShard, UnitTasks: cached}
+	}
+	if fault := unreadableRecordFault(store); fault != "" {
+		return phaseUnitResolution{Errs: []string{fmt.Sprintf("unit %s: %s", unitID, fault)}}
+	}
+	p.swapFailedSampler().WithSampling(func(l logrus.FieldLogger) {
+		l.WithField("unit", unitID).
+			Info("reindex provider: resolveUnitForPhase: this unit's migration records are gone; skipping")
+	})
+	return phaseUnitResolution{Skip: true}
+}
+
+func tasksWithRecord(tasks []*ShardReindexTaskGeneric, store *MigrationRecordStore) []*ShardReindexTaskGeneric {
+	var out []*ShardReindexTaskGeneric
+	for _, t := range tasks {
+		if _, ok := store.Get(t.migrationRecordKey()); ok {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // unreadableRecordFault returns why a unit must not run, or "" when every
 // migration record on its shard is readable.
-func unreadableRecordFault(unitID string, store *MigrationRecordStore) string {
+func unreadableRecordFault(store *MigrationRecordStore) string {
 	unreadable := store.Unreadable()
 	if len(unreadable) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("unit %s: migration record %q could not be read, so whether this unit "+
-		"is still in flight is unknown: %s", unitID, unreadable[0].FileName, unreadable[0].Reason)
+	names := make([]string, 0, maxNamedUnreadableRecords+1)
+	for _, u := range unreadable[:min(len(unreadable), maxNamedUnreadableRecords)] {
+		names = append(names, strconv.Quote(u.FileName))
+	}
+	if more := len(unreadable) - maxNamedUnreadableRecords; more > 0 {
+		names = append(names, fmt.Sprintf("(and %d more)", more))
+	}
+	return fmt.Sprintf("%d migration record fault(s) on this shard (%s), so whether this unit is "+
+		"still in flight is unknown and it is refused. Fix them and restart the node (or deactivate "+
+		"and reactivate the tenant) before migrating it again; first reason: %s",
+		len(unreadable), strings.Join(names, ", "), unreadable[0].Reason)
 }
+
+const maxNamedUnreadableRecords = 5
 
 // runShardPrepPhase runs the disk-I/O PREP phase for one unit on one shard.
 func (p *ReindexProvider) runShardPrepPhase(
@@ -1160,7 +1269,20 @@ func (p *ReindexProvider) runShardSwapPhase(
 	unitTasks []*ShardReindexTaskGeneric,
 	logger logrus.FieldLogger,
 ) (out phaseResult) {
-	allSwapped := true
+	for _, reindexTask := range unitTasks {
+		reindexTask.swapPhaseRan.Store(true)
+	}
+	// Swapping a sibling of a refused half would leave the migration half-applied on this shard.
+	for _, reindexTask := range unitTasks {
+		if err := reindexTask.refuseUnmirroredOn(shard); err != nil {
+			out.Errs = append(out.Errs, fmt.Sprintf("unit %s task %s swap: %v", unitID, reindexTask.Name(), err))
+		}
+	}
+	if len(out.Errs) > 0 {
+		return out
+	}
+
+	allSwapped, newlySwapped := true, false
 
 	// Wire a per-prop hook rather than setting the overlay once up front;
 	// see [maybeWirePerPropOverlaySet] for why the latter is a correctness bug.
@@ -1175,23 +1297,31 @@ func (p *ReindexProvider) runShardSwapPhase(
 	maybeWirePerPropOverlaySet(setShard, payload, unitTasks)
 
 	for _, reindexTask := range unitTasks {
-		if err := reindexTask.RunSwapOnShard(ctx, shard); err != nil {
-			logger.WithField("unit", unitID).WithField("task", reindexTask.Name()).
-				Errorf("reindex provider: shard swap — swap failed; migration is half-applied on this shard: %v", err)
+		if err := reindexTask.runSwapOnShard(ctx, shard, reindexTask.swapLogger(p.swapRetrySampler())); err != nil {
+			p.swapFailedSampler().WithSampling(func(l logrus.FieldLogger) {
+				l.WithField("unit", unitID).WithField("task", reindexTask.Name()).
+					Errorf("reindex provider: shard swap — swap failed on this shard: %v", err)
+			})
 			out.Errs = append(out.Errs, fmt.Sprintf("unit %s task %s swap: %v", unitID, reindexTask.Name(), err))
 			if errors.Is(err, context.Canceled) {
 				out.Transient = true
 			}
 			allSwapped = false
+			continue
 		}
+		newlySwapped = !reindexTask.swapSucceeded.Swap(true) || newlySwapped
 	}
 
 	if allSwapped {
-		logger.WithField("unit", unitID).WithField("shard", shardName).
-			Info("reindex provider: swap complete")
+		if newlySwapped {
+			logger.WithField("unit", unitID).WithField("shard", shardName).
+				Info("reindex provider: swap complete")
+		}
 	} else {
-		logger.WithField("unit", unitID).WithField("shard", shardName).
-			Error("reindex provider: swap INCOMPLETE for this shard — at least one task's RunSwapOnShard returned an error; the cluster-wide post-completion ack will report this as a failure")
+		p.swapFailedSampler().WithSampling(func(l logrus.FieldLogger) {
+			l.WithField("unit", unitID).WithField("shard", shardName).WithField("node", p.localNode).
+				Error("reindex provider: swap INCOMPLETE for this shard — at least one task's RunSwapOnShard returned an error")
+		})
 	}
 	return out
 }
@@ -1214,7 +1344,7 @@ func (p *ReindexProvider) runShardSwapPhase(
 //   - separate per-shard LSM store / bucket pointers (Shard.store).
 //   - separate per-shard tokenization overlay (Shard.TokenizationFor).
 //
-// Provider-level shared state (p.payloads, p.runningHandles,
+// Provider-level shared state (p.seenTasks, p.runningHandles,
 // p.reindexTasks) is already mutex-protected via p.mu in
 // resolveUnitForPhase and its peers, so concurrent calls are safe.
 func (p *ReindexProvider) runPerUnitPhase(
@@ -1224,6 +1354,7 @@ func (p *ReindexProvider) runPerUnitPhase(
 	idx *Index,
 	logger logrus.FieldLogger,
 	callbackName string,
+	start string,
 	parallel bool,
 	runPhase func(unitID string, shard ShardLike, unitTasks []*ShardReindexTaskGeneric, rehydrate bool) phaseResult,
 ) error {
@@ -1231,6 +1362,9 @@ func (p *ReindexProvider) runPerUnitPhase(
 	var agg phaseResult
 	var aggMu sync.Mutex
 	refused := map[string]struct{}{}
+	// started logs start once a unit passes the hold check, so a group that only waits on a hold logs no start line per tick.
+	var started sync.Once
+	retried := false
 
 	runOne := func(unitID string) {
 		res := p.resolveUnitForPhase(ctx, task, payload, unitID, idx, logger)
@@ -1248,7 +1382,38 @@ func (p *ReindexProvider) runPerUnitPhase(
 			}()
 			return
 		}
+		unpin, err := idx.pinForBackgroundScan(ctx, res.Shard)
+		if err != nil {
+			func() {
+				aggMu.Lock()
+				defer aggMu.Unlock()
+				agg.Errs = append(agg.Errs, fmt.Sprintf("unit %s: pin shard %q: %v", unitID, res.Shard.Name(), err))
+				agg.Transient = true
+			}()
+			return
+		}
+		defer unpin()
 
+		if p.unitWaitsOnHold(res.Shard, task.ID, unitID) {
+			func() {
+				aggMu.Lock()
+				defer aggMu.Unlock()
+				agg.Errs = append(agg.Errs, fmt.Sprintf("unit %s: shard %q is held READONLY for a reindex "+
+					"migration's double-write mirror; the step waits until a status update makes it writable",
+					unitID, res.Shard.Name()))
+				agg.Transient = true
+			}()
+			return
+		}
+		started.Do(func() {
+			// A decided swap that keeps failing or is refused re-fires every tick, so a retry logs within the node-wide sample.
+			if !slices.ContainsFunc(res.UnitTasks, func(t *ShardReindexTaskGeneric) bool { return t.swapPhaseRan.Load() }) {
+				logger.Info(start)
+				return
+			}
+			retried = true
+			p.swapRetrySampler().WithSampling(func(logrus.FieldLogger) { logger.Info(start) })
+		})
 		release, entered := p.enterLocalUnit(task.TaskDescriptor, unitID)
 		if !entered {
 			func() {
@@ -1274,7 +1439,7 @@ func (p *ReindexProvider) runPerUnitPhase(
 				agg.Transient = true
 			}
 			if phase.OverlayUnwrapErr != nil {
-				refused[payload.UnitToShard[unitID]] = struct{}{}
+				refused[task.UnitShard(unitID)] = struct{}{}
 				if agg.OverlayUnwrapErr == nil {
 					agg.OverlayUnwrapErr = phase.OverlayUnwrapErr
 				}
@@ -1299,11 +1464,17 @@ func (p *ReindexProvider) runPerUnitPhase(
 		}
 	}
 
-	// The task error drops acks from nodes that fail after the first one, so
-	// this line is the only record such a node leaves.
+	// A swap failure never reaches the task, so this line is its only record.
 	if len(refused) > 0 {
-		logger.WithField("shards", ReportedShardNames(refused)).
-			Errorf("reindex provider: swap refused on %d shard(s): property overlay could not be installed; first error: %v", len(refused), agg.OverlayUnwrapErr)
+		logRefused := func(logrus.FieldLogger) {
+			logger.WithField("shards", ReportedShardNames(refused)).
+				Errorf("reindex provider: swap refused on %d shard(s): property overlay could not be installed; first error: %v", len(refused), agg.OverlayUnwrapErr)
+		}
+		if retried {
+			p.swapRetrySampler().WithSampling(logRefused)
+		} else {
+			logRefused(logger)
+		}
 	}
 
 	if len(agg.Errs) == 0 {
@@ -1345,7 +1516,7 @@ func (p *ReindexProvider) OnGroupCompleted(task *distributedtask.Task, groupID s
 		return nil
 	}
 
-	payload, err := p.loadPayload(task)
+	payload, err := p.payloadOf(task)
 	if err != nil {
 		logger.Errorf("reindex provider: group-completion: failed to load payload: %v", err)
 		return fmt.Errorf("load payload: %w", err)
@@ -1356,14 +1527,13 @@ func (p *ReindexProvider) OnGroupCompleted(task *distributedtask.Task, groupID s
 		return nil
 	}
 
-	if task.NeedsPreparationBarrier {
-		logger.Info("reindex provider: group-completion → starting PREP phase (barrier mode)")
-	} else {
-		logger.Info("reindex provider: group-completion → starting swap phase (no-barrier path)")
+	start := "reindex provider: group-completion → starting PREP phase (barrier mode)"
+	if !task.NeedsPreparationBarrier {
+		start = "reindex provider: group-completion → starting swap phase (no-barrier path)"
 	}
 
 	className := entschema.ClassName(payload.Collection)
-	idx := p.db.GetIndex(className)
+	idx := p.db.GetIndex(p.serverCtx, className)
 	if idx == nil {
 		logger.Error("reindex provider: group-completion — collection not found")
 		return fmt.Errorf("collection %q not found on this node", payload.Collection)
@@ -1374,7 +1544,7 @@ func (p *ReindexProvider) OnGroupCompleted(task *distributedtask.Task, groupID s
 		// Sequential: prep is heavy disk work on every shard (flush, bucket
 		// shutdown, segment prepend), and until its swap a shard's queries
 		// still read its old buckets.
-		"group-completion", false,
+		"group-completion", start, false,
 		func(unitID string, shard ShardLike, unitTasks []*ShardReindexTaskGeneric, rehydrate bool) phaseResult {
 			return p.onGroupCompletedRunPhaseForUnit(ctx, task, payload, unitID, shard, unitTasks, rehydrate, logger)
 		})
@@ -1400,8 +1570,8 @@ func (p *ReindexProvider) onGroupCompletedRunPhaseForUnit(
 		return out
 	}
 
+	shardName := task.UnitShard(unitID)
 	if !prepOK {
-		shardName := payload.UnitToShard[unitID]
 		logger.WithField("unit", unitID).WithField("shard", shardName).
 			Warn("reindex provider: prep phase incomplete; skipping overlay set + atomic swap for this shard")
 		logger.WithField("unit", unitID).WithField("shard", shardName).
@@ -1409,7 +1579,6 @@ func (p *ReindexProvider) onGroupCompletedRunPhaseForUnit(
 		return out
 	}
 
-	shardName := payload.UnitToShard[unitID]
 	swap := p.runShardSwapPhase(ctx, payload, unitID, shardName, shard, unitTasks, logger)
 	out.Errs = append(out.Errs, swap.Errs...)
 	if swap.Transient {
@@ -1419,21 +1588,17 @@ func (p *ReindexProvider) onGroupCompletedRunPhaseForUnit(
 	return out
 }
 
-// OnSwapRequested runs OVERLAY+SWAP for NeedsPreparationBarrier=true tasks. The
-// scheduler only fires this after the cluster-wide PREPARING → SWAPPING
-// transition. Returns non-nil on any per-shard swap failure; the resulting
-// PostCompletionAck flip-to-FAILED prevents the cluster-wide schema flip.
 func (p *ReindexProvider) OnSwapRequested(task *distributedtask.Task, groupID string, localGroupUnitIDs []string) error {
 	logger := p.logger.WithField("taskID", task.ID).WithField("groupID", groupID).
 		WithField("localGroupUnitCount", len(localGroupUnitIDs))
 
-	if task.Status.IsTerminal() {
+	if !task.GroupSwapDecided(groupID) {
 		logger.WithField("status", task.Status).
-			Debug("reindex provider: swap-requested: skipping replay on past-terminal task")
+			Debug("reindex provider: swap-requested: group's swap is not decided; skipping")
 		return nil
 	}
 
-	payload, err := p.loadPayload(task)
+	payload, err := p.payloadOf(task)
 	if err != nil {
 		logger.Errorf("reindex provider: swap-requested — failed to load payload: %v", err)
 		return fmt.Errorf("load payload: %w", err)
@@ -1445,10 +1610,8 @@ func (p *ReindexProvider) OnSwapRequested(task *distributedtask.Task, groupID st
 		return nil
 	}
 
-	logger.Info("reindex provider: swap-requested → starting OVERLAY+SWAP after cluster-wide PREP barrier")
-
 	className := entschema.ClassName(payload.Collection)
-	idx := p.db.GetIndex(className)
+	idx := p.db.GetIndex(p.serverCtx, className)
 	if idx == nil {
 		logger.Error("reindex provider: swap-requested — collection not found")
 		return fmt.Errorf("collection %q not found on this node", payload.Collection)
@@ -1456,15 +1619,16 @@ func (p *ReindexProvider) OnSwapRequested(task *distributedtask.Task, groupID st
 
 	ctx := p.serverCtx
 	return p.runPerUnitPhase(task, payload, localGroupUnitIDs, idx, logger,
-		"swap-requested", true,
+		"swap-requested", "reindex provider: swap-requested → starting OVERLAY+SWAP for a decided group", true,
 		func(unitID string, shard ShardLike, unitTasks []*ShardReindexTaskGeneric, rehydrate bool) phaseResult {
-			return p.onSwapRequestedRunPhaseForUnit(ctx, payload, unitID, shard, unitTasks, rehydrate, logger)
+			return p.onSwapRequestedRunPhaseForUnit(ctx, task, payload, unitID, shard, unitTasks, rehydrate, logger)
 		})
 }
 
 // Re-runs PREP on rehydrate so OnAfterLsmInit installs the double-write callbacks before SWAP.
 func (p *ReindexProvider) onSwapRequestedRunPhaseForUnit(
 	ctx context.Context,
+	task *distributedtask.Task,
 	payload *ReindexTaskPayload,
 	unitID string,
 	shard ShardLike,
@@ -1472,6 +1636,7 @@ func (p *ReindexProvider) onSwapRequestedRunPhaseForUnit(
 	rehydrate bool,
 	logger logrus.FieldLogger,
 ) (out phaseResult) {
+	shardName := task.UnitShard(unitID)
 	if rehydrate {
 		prepOK, prep := p.runShardPrepPhase(ctx, unitID, shard, unitTasks, rehydrate, logger)
 		out.Errs = append(out.Errs, prep.Errs...)
@@ -1479,14 +1644,12 @@ func (p *ReindexProvider) onSwapRequestedRunPhaseForUnit(
 			out.Transient = true
 		}
 		if !prepOK {
-			shardName := payload.UnitToShard[unitID]
 			logger.WithField("unit", unitID).WithField("shard", shardName).
 				Warn("reindex provider: swap-requested: rehydrate prep check failed; skipping overlay+swap for this shard")
 			return out
 		}
 	}
 
-	shardName := payload.UnitToShard[unitID]
 	swap := p.runShardSwapPhase(ctx, payload, unitID, shardName, shard, unitTasks, logger)
 	out.Errs = append(out.Errs, swap.Errs...)
 	if swap.Transient {
@@ -1503,14 +1666,16 @@ func (p *ReindexProvider) onSwapRequestedRunPhaseForUnit(
 // the schema remains pre-migration when the cluster-wide migration didn't
 // succeed.
 //
-// Returns a non-nil error on the SWAPPING path when the flip fails: wrapped
+// Returns a non-nil error on the SWAPPING path when the cutover write fails: wrapped
 // in [distributedtask.ErrTaskCompletionPermanent] when unrecoverable, plain
 // when transient (weaviate/0-weaviate-issues#297). Terminal-status cleanup
 // always returns nil.
 func (p *ReindexProvider) OnTaskCompleted(task *distributedtask.Task) error {
 	// Clear caches up-front so a failed-task early return doesn't leak.
-	payload, payloadErr := p.loadPayload(task)
-	p.clearTaskCaches(task.TaskDescriptor)
+	payload, payloadErr := p.payloadOf(task)
+	p.clearTaskCaches(task.TaskDescriptor, !slices.ContainsFunc(task.Groups(), func(g string) bool {
+		return task.SwapOwedBy(g, p.localNode)
+	}))
 
 	logger := p.logger.WithField("taskID", task.ID).WithField("status", task.Status)
 	logger.Info("reindex provider: task-completion")
@@ -1522,25 +1687,23 @@ func (p *ReindexProvider) OnTaskCompleted(task *distributedtask.Task) error {
 		if payloadErr == nil {
 			switch task.Status {
 			case distributedtask.TaskStatusFailed:
-				logOperatorRepairGuidanceOnPartialSwap(logger, payload, task.Status)
+				logOperatorRepairGuidanceOnPartialSwap(logger, payload, task.Status, p.reindexRunsWith(task, payload))
 				p.autoCleanupAfterTerminal(task, payload, logger)
 			case distributedtask.TaskStatusCancelled:
 				// Acks can be missing: a late ack on an already-CANCELLED task is dropped, so the costlier shard walk backs them up.
 				tornLocally := len(task.PostCompletionAcks) > 0 ||
-					len(task.PreparationCompletionAcks) > 0
+					len(task.PreparedGroups) > 0 || len(task.SwapDecidedGroups) > 0
 				if !tornLocally {
-					tornLocally = p.probeLocalPostMergeState(payload)
+					tornLocally = p.probeLocalPostMergeState(task, payload)
 				}
 				p.autoCleanupAfterTerminal(task, payload, logger)
 				if tornLocally {
-					logOperatorRepairGuidanceOnPartialSwap(logger, payload, task.Status)
+					logOperatorRepairGuidanceOnPartialSwap(logger, payload, task.Status, p.reindexRunsWith(task, payload))
 				}
 			case distributedtask.TaskStatusFinished,
 				distributedtask.TaskStatusStarted,
 				distributedtask.TaskStatusPreparing,
 				distributedtask.TaskStatusSwapping:
-				// FINISHED comes from the leader's task list, not this node's
-				// schema, and only removing an index retires its overlay fields.
 			}
 		}
 		return nil
@@ -1558,7 +1721,17 @@ func (p *ReindexProvider) OnTaskCompleted(task *distributedtask.Task) error {
 	// p.serverCtx outlives the per-task ctx (which is gone by the time the
 	// scheduler tick fires OnTaskCompleted).
 	ctx := p.serverCtx
-	if err := p.flipSemanticMigrationSchema(ctx, payload, logger); err != nil {
+	if err := p.flipSemanticMigrationSchema(ctx, api.MigrationRun{Namespace: task.Namespace, ID: task.ID, Version: task.Version}, payload, logger); err != nil {
+		// A flip error counts as done once the schema shows the target, because another node's flip or this node's own landed the run.
+		if ReindexRunLanded(p.schemaManager.ReadOnlyClass(payload.Collection), payload.MigrationType,
+			payload.TargetTokenization, payload.Properties) {
+			logger.Debugf("reindex provider: task-completion: schema flip refused, schema already at target: %v", err)
+			return nil
+		}
+		if !errors.Is(err, distributedtask.ErrTaskCompletionPermanent) {
+			logger.Warnf("reindex provider: task-completion: schema flip not confirmed on this attempt: %v", err)
+			return fmt.Errorf("schema flip: %w", err)
+		}
 		logger.Errorf("reindex provider: task-completion: schema flip failed; migration result is half-applied (bucket swapped on every node, schema still reflects pre-migration state): %v", err)
 		return fmt.Errorf("schema flip: %w", err)
 	}
@@ -1587,7 +1760,7 @@ func (p *ReindexProvider) autoCleanupAfterTerminal(task *distributedtask.Task, p
 		return
 	}
 	defer unseal()
-	shards := uniqueShardsFromPayload(payload)
+	shards := uniqueTaskShards(task)
 	for _, shardName := range shards {
 		p.registerCleanup(payload.Collection, shardName)
 	}
@@ -1600,6 +1773,10 @@ func (p *ReindexProvider) autoCleanupAfterTerminal(task *distributedtask.Task, p
 	defer cancel()
 	outcome, failures := p.discardTaskRecords(cleanupCtx, task, payload.Collection, shards)
 	msg, level := CleanupSweepSummary(sweepPhaseTerminalCleanup, outcome)
+	if outcome == CleanupSweepWithheld {
+		msg += "; the cleanup then runs if this task is still listed, and a repair or rebuild " +
+			"record whose task has left the list stays and needs a new migration on its properties"
+	}
 	summary := logger.WithField("operation", "autoCleanupAfterTerminal")
 	if failures != nil {
 		summary.Logf(level, "%s: %v", msg, failures)
@@ -1612,7 +1789,7 @@ func (p *ReindexProvider) autoCleanupAfterTerminal(task *distributedtask.Task, p
 func (p *ReindexProvider) discardTaskRecords(ctx context.Context, task *distributedtask.Task,
 	collection string, shardNames []string,
 ) (CleanupSweepOutcome, error) {
-	idx := p.db.GetIndex(entschema.ClassName(collection))
+	idx := p.db.GetIndex(ctx, entschema.ClassName(collection))
 	if idx == nil {
 		return CleanupSweepDropped, nil
 	}
@@ -1664,13 +1841,16 @@ func (i *Index) discardTaskRecordsOn(ctx context.Context, name string, task *dis
 		if truncated := truncatedByCancellation(err); truncated != nil {
 			return truncated
 		}
+		if errors.Is(err, errCleanupShardWithheld) {
+			return err
+		}
 		return fmt.Errorf("%w: %w", ErrCleanupShardFailed, err)
 	}
 	return nil
 }
 
 // CleanupSweepOutcome is what one stale-partial-reindex sweep left for the
-// operator, ordered by how certain it is that actionable state remains, so a
+// operator, ordered by how certain it is that an operator has to act, so a
 // caller running several sweeps can report the max as the run's outcome.
 //
 // "Every shard" means every shard in the index's map when the sweep starts:
@@ -1685,12 +1865,14 @@ const (
 	// up to the staleness [dirNamesCache] names.
 	CleanupSweepClean CleanupSweepOutcome = iota
 	// CleanupSweepDropped: the collection is not on this node — though shards
-	// may have been swept first, and [Index.drop]'s keepFiles can leave state.
+	// may have been swept first.
 	CleanupSweepDropped
 	// CleanupSweepUnknown: the walk left shards unvisited, or ran out of time
 	// partway through one. What is on them is unknown, which is not the same as
 	// knowing state is there.
 	CleanupSweepUnknown
+	// CleanupSweepWithheld: a shard was reached and left untouched over a migration record fault.
+	CleanupSweepWithheld
 	// CleanupSweepFailed: a shard was reached and could not be swept. It can
 	// fail after already removing part of its state, so what the shard holds
 	// is an unknown remainder rather than the state the sweep found.
@@ -1712,6 +1894,8 @@ func ClassifyCleanupSweep(err error) (outcome CleanupSweepOutcome, failure error
 		return CleanupSweepDropped, nil
 	case errors.Is(err, ErrCleanupShardFailed):
 		return CleanupSweepFailed, err
+	case errors.Is(err, errCleanupShardWithheld):
+		return CleanupSweepWithheld, err
 	case errors.Is(err, ErrCleanupSweepTruncated):
 		return CleanupSweepUnknown, err
 	default:
@@ -1729,7 +1913,7 @@ const (
 // the caller, and everything after it is shared, so the same outcome never
 // reaches an operator as two claims at two severities.
 //
-// [CleanupSweepFailed] is the only Error. It reports a shard that was reached
+// [CleanupSweepFailed] and [CleanupSweepWithheld] are Errors. Failed reports a shard that was reached
 // and could not be swept, and was left partly swept with nothing scheduled to
 // finish it, so an operator has to act. A cancelled run can also stop a shard
 // partway through — that reaches the operator as unverified, not as confirmed.
@@ -1747,11 +1931,15 @@ func CleanupSweepSummary(phase string, outcome CleanupSweepOutcome) (msg string,
 			logrus.InfoLevel
 	case CleanupSweepDropped:
 		return phase + ": the collection is not on this node, so whatever is left here is removed " +
-				"with the collection directory, unless a backup in flight is keeping those files",
+				"with the collection directory",
 			logrus.InfoLevel
 	case CleanupSweepFailed:
 		return phase + ": a shard could not be swept, so it is left partly swept with nothing " +
 				"scheduled to finish it",
+			logrus.ErrorLevel
+	case CleanupSweepWithheld:
+		return phase + ": a shard has a migration record fault, so its cleanup is withheld. Fix that " +
+				"fault and restart the node (or deactivate and reactivate the tenant)",
 			logrus.ErrorLevel
 	default:
 		// Also the CleanupSweepUnknown arm: an outcome this build cannot name
@@ -1766,36 +1954,22 @@ func CleanupSweepSummary(phase string, outcome CleanupSweepOutcome) (msg string,
 // p.serverCtx. The ctx is read once per shard and nothing below it takes one,
 // so the deadline bounds how many shards the probe visits, not how long it
 // runs: one wedged directory read still blocks past it.
-func (p *ReindexProvider) probeLocalPostMergeState(payload *ReindexTaskPayload) bool {
+func (p *ReindexProvider) probeLocalPostMergeState(task *distributedtask.Task, payload *ReindexTaskPayload) bool {
 	ctx, cancel := context.WithTimeout(p.serverCtx, reindexTornStateProbeTimeout)
 	defer cancel()
-	return p.hasLocalPostMergeState(ctx, payload)
+	return p.hasLocalPostMergeState(ctx, task, payload)
 }
 
-func (p *ReindexProvider) hasLocalPostMergeState(ctx context.Context, payload *ReindexTaskPayload) bool {
+func (p *ReindexProvider) hasLocalPostMergeState(ctx context.Context, task *distributedtask.Task, payload *ReindexTaskPayload) bool {
 	if p.db == nil || !IsSemanticMigration(payload.MigrationType) {
 		return false
 	}
-	idx := p.db.GetIndex(entschema.ClassName(payload.Collection))
+	idx := p.db.GetIndex(ctx, entschema.ClassName(payload.Collection))
 	if idx == nil {
 		return false
 	}
-	shards := uniqueShardsFromPayload(payload)
+	shards := uniqueTaskShards(task)
 	if len(shards) == 0 {
-		return false
-	}
-	// One walk for the whole payload: a per-name lookup walks the shard map
-	// again for every tenant the payload names.
-	hosted := make(map[string]bool, len(shards))
-	for _, shardName := range shards {
-		hosted[shardName] = false
-	}
-	if err := idx.ForEachShard(func(name string, _ ShardLike) error {
-		if _, wanted := hosted[name]; wanted {
-			hosted[name] = true
-		}
-		return nil
-	}); err != nil {
 		return false
 	}
 	recordReads := 0
@@ -1816,7 +1990,7 @@ func (p *ReindexProvider) hasLocalPostMergeState(ctx context.Context, payload *R
 		if ctx.Err() != nil {
 			return false
 		}
-		if !hosted[shardName] {
+		if idx.shards.Load(shardName) == nil {
 			continue
 		}
 		recordReads++
@@ -1835,17 +2009,14 @@ func (p *ReindexProvider) hasLocalPostMergeState(ctx context.Context, payload *R
 	return false
 }
 
-// uniqueShardsFromPayload returns the distinct shard names referenced
-// in payload.UnitToShard. Used by [autoCleanupAfterTerminal] to register
-// each shard exactly once in [cleanupInProgress] — multiple units can
-// map to the same shard for multi-property migrations.
-func uniqueShardsFromPayload(payload *ReindexTaskPayload) []string {
-	if len(payload.UnitToShard) == 0 {
+func uniqueTaskShards(task *distributedtask.Task) []string {
+	if len(task.Units) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(payload.UnitToShard))
-	out := make([]string, 0, len(payload.UnitToShard))
-	for _, shardName := range payload.UnitToShard {
+	seen := make(map[string]struct{}, len(task.Units))
+	out := make([]string, 0, len(task.Units))
+	for _, unit := range task.Units {
+		shardName := unit.Shard
 		if shardName == "" {
 			continue
 		}
@@ -1972,7 +2143,27 @@ func IsLiveReindexTaskStatus(status distributedtask.TaskStatus) bool {
 	return true
 }
 
-func logOperatorRepairGuidanceOnPartialSwap(logger logrus.FieldLogger, payload *ReindexTaskPayload, outcome distributedtask.TaskStatus) {
+func (p *ReindexProvider) reindexRunsWith(task *distributedtask.Task, payload *ReindexTaskPayload) []ReindexRun {
+	runs := []ReindexRun{{Task: task, Payload: *payload}}
+	if p.taskLister == nil {
+		return runs
+	}
+	tasksByNS, err := p.taskLister.ListDistributedTaskHeaders(p.serverCtx)
+	if err != nil {
+		p.logger.WithField("taskID", task.ID).Warnf("reindex provider: cannot list earlier runs for the repair guidance: %v", err)
+		return runs
+	}
+	for _, other := range ReindexRuns(tasksByNS[ReindexNamespace]) {
+		if other.Task.TaskDescriptor != task.TaskDescriptor {
+			runs = append(runs, other)
+		}
+	}
+	return runs
+}
+
+func logOperatorRepairGuidanceOnPartialSwap(logger logrus.FieldLogger, payload *ReindexTaskPayload,
+	outcome distributedtask.TaskStatus, runs []ReindexRun,
+) {
 	if !IsSemanticMigration(payload.MigrationType) {
 		return
 	}
@@ -1985,6 +2176,18 @@ func logOperatorRepairGuidanceOnPartialSwap(logger logrus.FieldLogger, payload *
 		return
 	}
 	for _, propName := range payload.Properties {
+		if migrated, _, covered := ReindexMigratedTenants(runs, propName, payload); len(migrated) > 0 {
+			logger.WithFields(map[string]any{
+				"property":         propName,
+				"migration_type":   payload.MigrationType,
+				"migrated_tenants": len(migrated),
+				"total_tenants":    len(covered),
+				"resubmit_command": ReindexResubmitCommand(payload, propName),
+			}).Warnf("reindex provider: %s on %s.%s %s; %s; "+
+				"resubmit the same request to finish the migration", payload.MigrationType, payload.Collection,
+				propName, outcome, ReindexMigratedPhrase(migrated, covered, propName, true))
+			continue
+		}
 		repairCommands := repairCommandsForFailedMigration(payload, propName)
 		logger.WithFields(map[string]any{
 			"property":       propName,
@@ -2003,32 +2206,40 @@ func logOperatorRepairGuidanceOnPartialSwap(logger logrus.FieldLogger, payload *
 	}
 }
 
+func ReindexResubmitCommand(payload *ReindexTaskPayload, propName string) string {
+	put := func(indexType, body string) string {
+		return fmt.Sprintf("PUT /v1/schema/%s/properties/%s/index/%s -d '%s'", payload.Collection, propName, indexType, body)
+	}
+	tok := payload.TargetTokenization
+	if tok == "" {
+		tok = "<tokenization>"
+	}
+	switch payload.MigrationType {
+	case ReindexTypeEnableFilterable:
+		return put("filterable", "{}")
+	case ReindexTypeEnableRangeable:
+		return put("rangeFilters", "{}")
+	case ReindexTypeChangeAlgorithm:
+		return put("searchable", `{"algorithm":"blockmax"}`)
+	case ReindexTypeChangeTokenizationFilterable:
+		return put("filterable", fmt.Sprintf(`{"tokenization":%q}`, tok))
+	default:
+		return put("searchable", fmt.Sprintf(`{"tokenization":%q}`, tok))
+	}
+}
+
 // repairCommandsForFailedMigration returns the operator command(s) to recover
 // propName after payload's migration stopped without succeeding (FAILED or
 // CANCELLED). enable-*/change-algorithm never flip their flag then, so
 // /rebuild would 400 — those re-run via PUT instead; retokenize migrations
 // rebuild the pre-existing bucket.
 func repairCommandsForFailedMigration(payload *ReindexTaskPayload, propName string) []string {
-	c := payload.Collection
 	rebuild := func(indexType string) string {
-		return fmt.Sprintf("POST /v1/schema/%s/properties/%s/index/%s/rebuild", c, propName, indexType)
-	}
-	put := func(indexType, body string) string {
-		return fmt.Sprintf("PUT /v1/schema/%s/properties/%s/index/%s -d '%s'", c, propName, indexType, body)
+		return fmt.Sprintf("POST /v1/schema/%s/properties/%s/index/%s/rebuild", payload.Collection, propName, indexType)
 	}
 	switch payload.MigrationType {
-	case ReindexTypeEnableSearchable:
-		tok := payload.TargetTokenization
-		if tok == "" {
-			tok = "<tokenization>"
-		}
-		return []string{put("searchable", fmt.Sprintf(`{"tokenization":%q}`, tok))}
-	case ReindexTypeEnableFilterable:
-		return []string{put("filterable", "{}")}
-	case ReindexTypeEnableRangeable:
-		return []string{put("rangeFilters", "{}")}
-	case ReindexTypeChangeAlgorithm:
-		return []string{put("searchable", `{"algorithm":"blockmax"}`)}
+	case ReindexTypeEnableSearchable, ReindexTypeEnableFilterable, ReindexTypeEnableRangeable, ReindexTypeChangeAlgorithm:
+		return []string{ReindexResubmitCommand(payload, propName)}
 	case ReindexTypeChangeTokenization:
 		return []string{rebuild("filterable"), rebuild("searchable")}
 	case ReindexTypeChangeTokenizationFilterable:
@@ -2038,112 +2249,6 @@ func repairCommandsForFailedMigration(payload *ReindexTaskPayload, propName stri
 		// index and let the operator inspect.
 		return []string{rebuild("filterable"), rebuild("searchable"), rebuild("rangeFilters")}
 	}
-}
-
-// LocalCallbacksDone implements [distributedtask.RecoveryAwareProvider].
-func (p *ReindexProvider) LocalCallbacksDone(task *distributedtask.Task, localNode string) bool {
-	var payload ReindexTaskPayload
-	if err := json.Unmarshal(task.Payload, &payload); err != nil {
-		return true
-	}
-	if !IsSemanticMigration(payload.MigrationType) {
-		return true
-	}
-	if p.db == nil {
-		return true
-	}
-	idx := p.db.GetIndex(entschema.ClassName(payload.Collection))
-	if idx == nil {
-		return true
-	}
-	if len(semanticMigrationIndexTypes(payload.MigrationType)) == 0 {
-		return true
-	}
-
-	// One walk for every unit this node owns: a per-name lookup walks the
-	// shard map again for each of them. The record sits at a path this
-	// node can join, so nothing here loads a shard.
-	//
-	// Strict, not lenient: a lenient walk answers nil while the index is closing, reporting a pending swap as done.
-	hosted := map[string]bool{}
-	for unitID, nodeName := range payload.UnitToNode {
-		if nodeName != localNode {
-			continue
-		}
-		if shardName := payload.UnitToShard[unitID]; shardName != "" {
-			hosted[shardName] = false
-		}
-	}
-	if len(hosted) == 0 {
-		return true
-	}
-	if err := idx.forEachShardStrict(nil, func(name string, _ ShardLike) error {
-		if _, wanted := hosted[name]; wanted {
-			hosted[name] = true
-		}
-		return nil
-	}); err != nil {
-		return false
-	}
-
-	recordReads := 0
-	// Faults are accumulated, not logged per shard: a per-shard line would follow the tenant count.
-	unreadable := map[string]struct{}{}
-	defer func() {
-		p.logger.WithField("collection", payload.Collection).
-			WithField("shards", len(hosted)).WithField("record_set_reads", recordReads).
-			Debug("local callbacks probe: read migration records")
-		if len(unreadable) > 0 {
-			p.logger.WithField("collection", payload.Collection).
-				WithField("shards", ReportedShardNames(unreadable)).
-				Warnf("local callbacks probe: the migration records of %d shard(s) could not be read, so "+
-					"this node's local callbacks are reported as not done", len(unreadable))
-		}
-	}()
-	for shardName, isHosted := range hosted {
-		if !isHosted {
-			continue
-		}
-		recordReads++
-		records, faults, _ := migrationRecordsAt(shardPathLSM(idx.path(), shardName), p.logger)
-		if len(faults) > 0 {
-			unreadable[shardName] = struct{}{}
-			return false
-		}
-		if migrationRecordFor(records, payload.MigrationType, payload.Properties, migrationRecordStagingIncomplete) {
-			return false
-		}
-	}
-	return true
-}
-
-// semanticMigrationIndexTypes returns the inverted-index discriminators
-// each semantic migration type writes per-property sidecars for.
-// Format-only migrations don't appear here because LocalCallbacksDone
-// short-circuits on !IsSemanticMigration before calling this.
-func semanticMigrationIndexTypes(mt ReindexMigrationType) []string {
-	switch mt {
-	case ReindexTypeChangeTokenization:
-		return []string{"searchable", "filterable"}
-	case ReindexTypeChangeTokenizationFilterable:
-		return []string{"filterable"}
-	case ReindexTypeEnableSearchable:
-		return []string{"searchable"}
-	case ReindexTypeEnableFilterable:
-		return []string{"filterable"}
-	case ReindexTypeEnableRangeable:
-		return []string{"rangeable"}
-	case ReindexTypeChangeAlgorithm:
-		return []string{"searchable"}
-	case ReindexTypeRebuildSearchable,
-		ReindexTypeRepairFilterable,
-		ReindexTypeRepairRangeable:
-		// Format-only migrations. Returning nil short-circuits
-		// LocalCallbacksDone's recovery check — they don't go through
-		// the swap barrier so there's nothing to recover at this layer.
-		return nil
-	}
-	return nil
 }
 
 // flipSemanticMigrationSchema issues the cluster-wide RAFT update that
@@ -2157,7 +2262,7 @@ func semanticMigrationIndexTypes(mt ReindexMigrationType) []string {
 // apply=false when the value already matches) so multiple nodes firing
 // OnTaskCompleted produce at most one RAFT commit.
 func (p *ReindexProvider) flipSemanticMigrationSchema(
-	ctx context.Context, payload *ReindexTaskPayload, logger logrus.FieldLogger,
+	ctx context.Context, run api.MigrationRun, payload *ReindexTaskPayload, logger logrus.FieldLogger,
 ) error {
 	if p.schemaManager == nil {
 		// Defensive: tests can construct the provider without a schema
@@ -2171,7 +2276,7 @@ func (p *ReindexProvider) flipSemanticMigrationSchema(
 		if payload.TargetTokenization == "" {
 			return fmt.Errorf("change-tokenization without targetTokenization in payload")
 		}
-		missing, err := applyPerPropertySchemaUpdate(ctx, p.schemaManager, payload.Collection, payload.Properties,
+		missing, err := applyPerPropertySchemaUpdate(ctx, p.schemaManager, run, payload.Collection, payload.Properties,
 			[]string{api.PropertyFieldTokenization},
 			func(prop *models.Property) bool {
 				if propertyTokenizationAtTarget(prop, payload.TargetTokenization) {
@@ -2195,7 +2300,7 @@ func (p *ReindexProvider) flipSemanticMigrationSchema(
 
 	case ReindexTypeEnableFilterable:
 		trueVal := true
-		_, err := applyPerPropertySchemaUpdate(ctx, p.schemaManager, payload.Collection, payload.Properties,
+		_, err := applyPerPropertySchemaUpdate(ctx, p.schemaManager, run, payload.Collection, payload.Properties,
 			[]string{api.PropertyFieldIndexFilterable},
 			func(prop *models.Property) bool {
 				if propertyFilterableEnabled(prop) {
@@ -2214,7 +2319,7 @@ func (p *ReindexProvider) flipSemanticMigrationSchema(
 
 	case ReindexTypeEnableRangeable:
 		trueVal := true
-		_, err := applyPerPropertySchemaUpdate(ctx, p.schemaManager, payload.Collection, payload.Properties,
+		_, err := applyPerPropertySchemaUpdate(ctx, p.schemaManager, run, payload.Collection, payload.Properties,
 			[]string{api.PropertyFieldIndexRangeFilters},
 			func(prop *models.Property) bool {
 				if prop.IndexRangeFilters != nil && *prop.IndexRangeFilters {
@@ -2238,7 +2343,7 @@ func (p *ReindexProvider) flipSemanticMigrationSchema(
 		trueVal := true
 		// EnableSearchableStrategy.TargetStrategy() is hardcoded blockmax, so
 		// stamp SearchableBlockmax alongside the flag flip — one RAFT commit.
-		_, err := applyPerPropertySchemaUpdate(ctx, p.schemaManager, payload.Collection, payload.Properties,
+		_, err := applyPerPropertySchemaUpdate(ctx, p.schemaManager, run, payload.Collection, payload.Properties,
 			[]string{api.PropertyFieldIndexSearchable, api.PropertyFieldTokenization, api.PropertyFieldSearchableBlockmax},
 			func(prop *models.Property) bool {
 				if propertySearchableAtTarget(prop, payload.TargetTokenization) {
@@ -2259,8 +2364,8 @@ func (p *ReindexProvider) flipSemanticMigrationSchema(
 	case ReindexTypeChangeAlgorithm:
 		// Stamp FIRST and unconditionally: per-property truth must be durable
 		// before a sibling's same-tick defer check runs, or that sibling would
-		// read a not-yet-FINISHED task instead of this stamp.
-		if err := p.stampSearchableBlockmax(ctx, payload.Collection, payload.Properties); err != nil {
+		// read this property as WAND.
+		if err := p.stampSearchableBlockmax(ctx, run, payload.Collection, payload.Properties); err != nil {
 			return fmt.Errorf("stamp searchableBlockmax: %w", err)
 		}
 		// Defer the cluster-wide class-flag flip until every local searchable
@@ -2272,13 +2377,20 @@ func (p *ReindexProvider) flipSemanticMigrationSchema(
 		// /v1/schema/{class}/indexes never reads it: it resolves
 		// models.IndexStatus.Algorithm from the per-property
 		// SearchableBlockmax stamp written above, which lands before FINISHED.
-		if defer_, err := p.shouldDeferBlockmaxFlip(ctx, payload, logger); err != nil {
-			return err
+		// The stamp landed, so a failed flip is only logged: failing would lock the property behind the run.
+		if defer_, err := p.shouldDeferBlockmaxFlip(payload, logger); err != nil {
+			logger.Warnf("reindex provider: change-algorithm cutover: cannot check whether the class "+
+				"can use blockmax by default; a later change-algorithm cutover on this class, or a class update while "+
+				"USE_INVERTED_SEARCHABLE is on, sets the flag: %v", err)
+			return nil
 		} else if defer_ {
 			return nil
 		}
 		if err := updateToBlockMaxInvertedIndexConfig(ctx, p.schemaManager, payload.Collection); err != nil {
-			return fmt.Errorf("flip UsingBlockMaxWAND: %w", err)
+			logger.Warnf("reindex provider: change-algorithm cutover: the property is migrated, but the "+
+				"class-level blockmax flag did not flip; a later change-algorithm cutover on this class, or a class update "+
+				"while USE_INVERTED_SEARCHABLE is on, sets it: %v", err)
+			return nil
 		}
 		logger.Info("reindex provider: change-algorithm cutover committed")
 		return nil
@@ -2290,12 +2402,10 @@ func (p *ReindexProvider) flipSemanticMigrationSchema(
 }
 
 // stampSearchableBlockmax durably records propNames as blockmax via a masked
-// RAFT UpdateProperty. Idempotent — already-stamped properties are skipped —
-// so repeated firings/replays/read-repair produce at most one commit per
-// property. Shared by the change-algorithm cutover and [RunSearchableBlockmaxRepair].
-func (p *ReindexProvider) stampSearchableBlockmax(ctx context.Context, collection string, propNames []string) error {
+// RAFT UpdateProperty. Idempotent: already-stamped properties are skipped.
+func (p *ReindexProvider) stampSearchableBlockmax(ctx context.Context, run api.MigrationRun, collection string, propNames []string) error {
 	trueVal := true
-	_, err := applyPerPropertySchemaUpdate(ctx, p.schemaManager, collection, propNames,
+	_, err := applyPerPropertySchemaUpdate(ctx, p.schemaManager, run, collection, propNames,
 		[]string{api.PropertyFieldSearchableBlockmax},
 		func(prop *models.Property) bool {
 			if propertyBlockmaxStamped(prop) {
@@ -2311,22 +2421,14 @@ func (p *ReindexProvider) stampSearchableBlockmax(ctx context.Context, collectio
 // searchable property is off WAND (weaviate/0-weaviate-issues#254), using
 // RAFT-consistent state so every node agrees. The property completing now
 // counts as done despite still showing SWAPPING, avoiding self-deferral.
-func (p *ReindexProvider) shouldDeferBlockmaxFlip(
-	ctx context.Context, payload *ReindexTaskPayload, logger logrus.FieldLogger,
-) (bool, error) {
-	if p.schemaManager == nil || p.taskLister == nil {
-		// Tests may construct the provider without these deps; don't defer.
+func (p *ReindexProvider) shouldDeferBlockmaxFlip(payload *ReindexTaskPayload, logger logrus.FieldLogger) (bool, error) {
+	if p.schemaManager == nil {
 		return false, nil
 	}
 	class := p.schemaManager.ReadOnlyClass(payload.Collection)
 	if class == nil {
 		return false, fmt.Errorf("collection %q not found in schema", payload.Collection)
 	}
-	tasksByNS, err := p.taskLister.ListDistributedTasks(ctx)
-	if err != nil {
-		return false, fmt.Errorf("list distributed tasks for blockmax flip: %w", err)
-	}
-	reindexTasks := tasksByNS[ReindexNamespace]
 
 	completing := make(map[string]struct{}, len(payload.Properties))
 	for _, prop := range payload.Properties {
@@ -2339,9 +2441,7 @@ func (p *ReindexProvider) shouldDeferBlockmaxFlip(
 		if _, ok := completing[prop.Name]; ok {
 			continue // finalizing to blockmax now
 		}
-		// Durable-stamp resolver: a sibling stamped by its own completion no
-		// longer forces a spurious defer once its task ages out or is SWAPPING.
-		if !SearchablePropertyIsBlockmax(class, prop.Name, reindexTasks) {
+		if !SearchablePropertyIsBlockmax(class, prop.Name) {
 			logger.WithField("property", prop.Name).Info("reindex provider: change-algorithm cutover deferred — a sibling searchable property is still on WAND (its migration will complete the flip)")
 			return true, nil
 		}
@@ -2494,11 +2594,15 @@ func (h *reindexTaskHandle) Done() <-chan struct{} {
 }
 
 // ShardReplicaOwnershipForMT returns shard ownership for the named tenants
-// (all, if empty), or [ErrTenantsNotHot] if any isn't HOT: a COLD
+// (all, if empty) that still need work, or every one if none do; [ErrTenantsNotHot] if any of those isn't HOT: a COLD
 // tenant has no loaded shard, and a frozen or offloaded one holds a stale index.
-func (db *DB) ShardReplicaOwnershipForMT(ctx context.Context, className string, tenantNames []string) (map[string][]string, error) {
+func (db *DB) ShardReplicaOwnershipForMT(ctx context.Context, target *ReindexTaskPayload, property string,
+	tenantNames []string, tasks []*distributedtask.Task,
+) (map[string][]string, error) {
+	className := target.Collection
+	_, paid, _ := ReindexMigratedTenants(ReindexRuns(tasks), property, target)
 	result := make(map[string][]string)
-	notHot := false
+	notHot := 0
 	tenantSet := make(map[string]struct{}, len(tenantNames))
 	for _, tn := range tenantNames {
 		tenantSet[tn] = struct{}{}
@@ -2509,18 +2613,27 @@ func (db *DB) ShardReplicaOwnershipForMT(ctx context.Context, className string, 
 			return fmt.Errorf("unable to retrieve sharding state for class %s", className)
 		}
 
+		inScope := func(shardName string) bool {
+			_, ok := tenantSet[shardName]
+			return ok || len(tenantSet) == 0
+		}
+		rerunAll := true
+		for shardName := range state.Physical {
+			if _, isPaid := paid[shardName]; inScope(shardName) && !isPaid {
+				rerunAll = false
+				break
+			}
+		}
+
 		for shardName, shard := range state.Physical {
-			// Filter by tenant names if specified.
-			if len(tenantSet) > 0 {
-				if _, ok := tenantSet[shardName]; !ok {
-					continue
-				}
+			if _, isPaid := paid[shardName]; !inScope(shardName) || (isPaid && !rerunAll) {
+				continue
 			}
 
 			switch entschema.ActivityStatus(shard.Status) {
 			case models.TenantActivityStatusHOT, models.TenantActivityStatusACTIVE:
 			default:
-				notHot = true
+				notHot++
 				continue
 			}
 
@@ -2536,8 +2649,8 @@ func (db *DB) ShardReplicaOwnershipForMT(ctx context.Context, className string, 
 	if err != nil {
 		return nil, fmt.Errorf("failed to read sharding state for class %s: %w", className, err)
 	}
-	if notHot {
-		return nil, ErrTenantsNotHot
+	if notHot > 0 {
+		return nil, &TenantsNotHotError{Count: notHot}
 	}
 
 	// Sort shard names per node for determinism.
@@ -2553,6 +2666,12 @@ func (db *DB) ShardReplicaOwnershipForMT(ctx context.Context, className string, 
 // tenants. A tenant mid freeze or unfreeze rejects a HOT update until done.
 var ErrTenantsNotHot = errors.New("some target tenants are not HOT and cannot be reindexed; " +
 	"once any freeze or unfreeze in progress finishes, set them to HOT")
+
+// TenantsNotHotError counts the target tenants that still need work and are not HOT.
+type TenantsNotHotError struct{ Count int }
+
+func (e *TenantsNotHotError) Error() string { return ErrTenantsNotHot.Error() }
+func (e *TenantsNotHotError) Unwrap() error { return ErrTenantsNotHot }
 
 // ShardReplicaOwnership returns a map of node name to shard names, with one
 // entry per replica. Unlike ShardOwnership (which assigns each shard to one
@@ -2592,27 +2711,15 @@ func (db *DB) ShardReplicaOwnership(ctx context.Context, className string) (map[
 	return result, nil
 }
 
-// lookupShardByName returns the named shard from the index, or an error
-// describing why the lookup failed. There is no Index.GetShardByName, so
-// callers walk ForEachShard; centralise that walk here so the two call
-// sites (processOneUnit and OnGroupCompleted) report the same shape of
-// error.
 func lookupShardByName(idx *Index, shardName string) (ShardLike, error) {
-	var found ShardLike
-	if err := idx.ForEachShard(func(name string, s ShardLike) error {
-		if name == shardName {
-			found = s
+	if idx.closeCause() == nil {
+		if s := idx.shards.Load(shardName); s != nil {
+			// Callers hit mustLoad-backed methods, which panic on a recovering shard.
+			if rec, ok := s.(*RecoveringShard); ok && rec.IsRecovering() {
+				return nil, fmt.Errorf("shard %q is recovering from a peer", shardName)
+			}
+			return s, nil
 		}
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("iterating shards: %w", err)
 	}
-	if found == nil {
-		return nil, fmt.Errorf("shard %q not found", shardName)
-	}
-	// Callers hit mustLoad-backed methods, which panic on a recovering shard.
-	if rec, ok := found.(*RecoveringShard); ok && rec.IsRecovering() {
-		return nil, fmt.Errorf("shard %q is recovering from a peer", shardName)
-	}
-	return found, nil
+	return nil, fmt.Errorf("shard %q not found", shardName)
 }

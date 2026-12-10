@@ -48,7 +48,7 @@ func init() {
       "url": "https://github.com/weaviate",
       "email": "hello@weaviate.io"
     },
-    "version": "1.41.0-dev"
+    "version": "1.42.0-dev"
   },
   "basePath": "/v1",
   "paths": {
@@ -218,6 +218,12 @@ func init() {
           },
           "422": {
             "description": "Either a request-schema violation (an invalid enum or field type in the where filter), or a well-formed request that cannot run: a reserved (not yet supported) parameter or returnMetrics entry is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "429": {
+            "description": "The server's query rate limit was reached; retry later.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -2018,6 +2024,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "Invalid request to check backup restoration status.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An internal server error occurred while checking restore status. Check the ErrorResponse for details.",
             "schema": {
@@ -2200,7 +2212,7 @@ func init() {
                   }
                 },
                 "objects": {
-                  "description": "Array of objects to be created.",
+                  "description": "Array of objects to be created. Each object needs a ` + "`" + `class` + "`" + `; an object without one fails on its own and the rest of the batch is still imported.",
                   "type": "array",
                   "items": {
                     "$ref": "#/definitions/Object"
@@ -3170,7 +3182,7 @@ func init() {
         }
       },
       "put": {
-        "description": "Update a namespace's ` + "`" + `home_node` + "`" + `. The new value applies to future placement decisions only (new collection create, new tenant create, tenant reactivation). Existing live shards are not moved.",
+        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation, replication scale plan). Existing live shards are not moved.",
         "tags": [
           "namespaces"
         ],
@@ -3185,7 +3197,7 @@ func init() {
             "required": true
           },
           {
-            "description": "Required body. ` + "`" + `home_node` + "`" + ` is the new placement target.",
+            "description": "Required body. ` + "`" + `home_nodes` + "`" + ` replaces the namespace's list.",
             "name": "body",
             "in": "body",
             "required": true,
@@ -3217,7 +3229,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues (e.g. invalid name format, reserved name, unknown home_node, or the namespace being in the ` + "`" + `deleting` + "`" + ` state).",
+            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues (e.g. invalid name format, reserved name, or the namespace being in the ` + "`" + `deleting` + "`" + ` state). A ` + "`" + `home_nodes` + "`" + ` list the cluster refuses, a body that sets both ` + "`" + `home_nodes` + "`" + ` and ` + "`" + `home_node` + "`" + `, or a body that sets neither also answers 422.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -3246,7 +3258,7 @@ func init() {
             "required": true
           },
           {
-            "description": "Optional body. When omitted, ` + "`" + `home_node` + "`" + ` is picked automatically.",
+            "description": "Optional body. When neither ` + "`" + `home_nodes` + "`" + ` nor ` + "`" + `home_node` + "`" + ` is set, the cluster picks the home nodes.",
             "name": "body",
             "in": "body",
             "schema": {
@@ -3283,7 +3295,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues (e.g. invalid name format or reserved name).",
+            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues (e.g. invalid name format or reserved name). A ` + "`" + `home_nodes` + "`" + ` list the cluster refuses, or a body that sets both ` + "`" + `home_nodes` + "`" + ` and ` + "`" + `home_node` + "`" + `, also answers 422.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -3592,7 +3604,7 @@ func init() {
     },
     "/objects": {
       "get": {
-        "description": "Retrieves a list of data objects. By default, objects are returned in reverse order of creation. Requires a collection name (` + "`" + `class` + "`" + `) parameter to specify which collection's objects to list, otherwise, returns an empty list.",
+        "description": "Retrieves a list of data objects from the collection named in the ` + "`" + `class` + "`" + ` parameter. By default, objects are returned in reverse order of creation. \u003cbr/\u003e\u003cbr/\u003e**Note**: Calling this endpoint without ` + "`" + `class` + "`" + ` is deprecated and will be removed in a future version. Without ` + "`" + `class` + "`" + `, it lists objects across all collections. Some cluster configurations do not support a request without ` + "`" + `class` + "`" + `.",
         "tags": [
           "objects"
         ],
@@ -3626,7 +3638,7 @@ func init() {
         ],
         "responses": {
           "200": {
-            "description": "Successful response containing the list of objects. If the collection name (` + "`" + `class` + "`" + `) is not provided, the response will not include any objects.",
+            "description": "Successful response containing the list of objects.",
             "schema": {
               "$ref": "#/definitions/ObjectsListResponse"
             }
@@ -3683,7 +3695,7 @@ func init() {
         "operationId": "objects.create",
         "parameters": [
           {
-            "description": "The object to be created.",
+            "description": "The object to be created. ` + "`" + `class` + "`" + ` is required.",
             "name": "body",
             "in": "body",
             "required": true,
@@ -3753,7 +3765,7 @@ func init() {
         "operationId": "objects.validate",
         "parameters": [
           {
-            "description": "The object definition to validate.",
+            "description": "The object definition to validate. ` + "`" + `class` + "`" + ` is required.",
             "name": "body",
             "in": "body",
             "required": true,
@@ -3856,6 +3868,12 @@ func init() {
           },
           "404": {
             "description": "Object not found."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
@@ -4008,6 +4026,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -4072,6 +4096,12 @@ func init() {
           },
           "404": {
             "description": "Object does not exist."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "Invalid data provided. Please check the values in your request (e.g., invalid UUID format).",
@@ -5676,7 +5706,7 @@ func init() {
     },
     "/replication/scale": {
       "get": {
-        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed.",
+        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed. For a collection in a namespace, a higher factor adds replicas only on the namespace's ` + "`" + `home_nodes` + "`" + ` that are live storage nodes, the one with the most free disk first. A lower factor removes replicas on other nodes before replicas on those ` + "`" + `home_nodes` + "`" + `. A factor above the number of ` + "`" + `home_nodes` + "`" + ` is a 400 when it would add replicas to a shard.",
         "produces": [
           "application/json"
         ],
@@ -6370,7 +6400,7 @@ func init() {
             }
           },
           "409": {
-            "description": "Nothing was started: the collection has a conflicting in-flight reindex task, has a replica movement in flight, or had its shards or replicas change while the reindex was submitted. The message says which.",
+            "description": "Nothing was started: the collection has a conflicting in-flight reindex task, has a replica movement in flight, or had its shards or replicas change while the reindex was submitted; or an earlier run of a migration stopped after some tenants migrated an index of this property, which only a resubmit of that migration finishes. The message says which.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -6454,7 +6484,7 @@ func init() {
             }
           },
           "422": {
-            "description": "Invalid index, property or collection provided.",
+            "description": "Invalid index, property or collection provided, or a reindex on this property is in flight or left partial; the message names the remedy.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -6510,7 +6540,7 @@ func init() {
         ],
         "responses": {
           "202": {
-            "description": "Cancellation processed. Body carries ` + "`" + `{\"status\":\"CANCELLED\",\"taskId\":...}` + "`" + ` when a STARTED task was cancelled, or ` + "`" + `{\"status\":\"NO_OP\"}` + "`" + ` when there was nothing to cancel.",
+            "description": "Cancellation processed. Body carries ` + "`" + `{\"status\":\"CANCELLED\",\"taskId\":...}` + "`" + ` when a STARTED or PREPARING task was cancelled, or ` + "`" + `{\"status\":\"NO_OP\"}` + "`" + ` when there was nothing to cancel.",
             "schema": {
               "$ref": "#/definitions/IndexUpdateResponse"
             }
@@ -6531,7 +6561,7 @@ func init() {
             }
           },
           "409": {
-            "description": "The target task could not be cancelled, and this request cancelled nothing. This happens for one of three reasons. It is in a cluster-wide coordination phase (PREPARING or SWAPPING) and past the point at which cancelling is safe, so the caller must wait for it to reach a terminal state. It carries a status this build does not recognize and has to terminate on the nodes that do. Or it stopped being cancellable between the read and the cancel. In the first two cases the task is still in flight and will reach a terminal state on its own. In the third it isn't possible to tell whether the task moved into a coordination phase or already reached a terminal state, possibly CANCELLED if a concurrent cancel won the race — re-read the index status to see where it landed.",
+            "description": "The target task could not be cancelled, and this request cancelled nothing. This happens for one of three reasons. It has reached SWAPPING, so it can no longer be cancelled; it ends once every replica that owes a swap has swapped, and a node lost for good, or a swap that never succeeds, holds it. It carries a status this build does not recognize and has to terminate on the nodes that do. Or it stopped being cancellable between the read and the cancel, and it isn't possible to tell whether it reached such a status or a terminal one, possibly CANCELLED if a concurrent cancel won the race — re-read the index status to see where it landed.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -6635,7 +6665,7 @@ func init() {
             }
           },
           "409": {
-            "description": "Nothing was started: the collection has a conflicting in-flight reindex task, has a replica movement in flight, or had its shards or replicas change while the reindex was submitted. The message says which.",
+            "description": "Nothing was started: the collection has a conflicting in-flight reindex task, has a replica movement in flight, or had its shards or replicas change while the reindex was submitted; or an earlier run of a migration stopped after some tenants migrated an index of this property, which only a resubmit of that migration finishes. The message says which.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -6904,7 +6934,7 @@ func init() {
         ],
         "responses": {
           "200": {
-            "description": "Successfully retrieved tenants.",
+            "description": "Successfully retrieved tenants. A collection the caller cannot read yields an empty list, whether or not it exists.",
             "schema": {
               "type": "array",
               "items": {
@@ -7461,7 +7491,7 @@ func init() {
             }
           },
           "422": {
-            "description": "Either a request-schema violation (a missing or null required ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection while ` + "`" + `alpha` + "`" + ` is above 0 and no ` + "`" + `vector` + "`" + ` is supplied, the vector is a multi-vector (an array of vectors), the (target) vector searched is a multi-vector index, the vector does not have the dimensionality of the index searched, targetVector is missing on a multi-named-vector collection, a queried property has no searchable index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
+            "description": "Either a request-schema violation (a missing or null required ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection while ` + "`" + `alpha` + "`" + ` is above 0 and no ` + "`" + `vector` + "`" + ` is supplied, the vectorizer needs a request header that is missing (a provider API key header, or Authorization and X-Weaviate-Cluster-Url for text2vec-weaviate), the vector is a multi-vector (an array of vectors), the (target) vector searched is a multi-vector index, the vector does not have the dimensionality of the index searched, targetVector is missing on a multi-named-vector collection, a queried property has no searchable index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -7647,7 +7677,7 @@ func init() {
             }
           },
           "422": {
-            "description": "Either a request-schema violation (a missing required field such as ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection, targetVector is missing on a multi-named-vector collection, certainty is used on a non-cosine index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
+            "description": "Either a request-schema violation (a missing required field such as ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection, the vectorizer needs a request header that is missing (a provider API key header, or Authorization and X-Weaviate-Cluster-Url for text2vec-weaviate), targetVector is missing on a multi-named-vector collection, certainty is used on a non-cosine index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -8651,7 +8681,7 @@ func init() {
           "x-nullable": false
         },
         "dedupeReplicas": {
-          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true (else 422) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
+          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true or runtime config backup_dedupe_enabled (else 422; re-read per request) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
           "type": "boolean",
           "default": false,
           "x-nullable": false
@@ -8989,16 +9019,16 @@ func init() {
           "default": false
         },
         "match": {
-          "description": "Outlines how to find the objects to be deleted.",
+          "description": "Outlines how to find the objects to be deleted. Required.",
           "type": "object",
           "properties": {
             "class": {
-              "description": "The name of the collection (class) from which to delete objects.",
+              "description": "The name of the collection (class) from which to delete objects. Required.",
               "type": "string",
               "example": "City"
             },
             "where": {
-              "description": "Filter to limit the objects to be deleted.",
+              "description": "Filter to limit the objects to be deleted. Required.",
               "type": "object",
               "$ref": "#/definitions/WhereFilter"
             }
@@ -9594,13 +9624,8 @@ func init() {
           "description": "The status of the task.",
           "type": "string"
         },
-        "units": {
-          "description": "Units of the task. Only present for tasks that use unit tracking.",
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/DistributedTaskUnit"
-          },
-          "x-omitempty": true
+        "unitSummary": {
+          "$ref": "#/definitions/DistributedTaskUnitSummary"
         },
         "version": {
           "description": "The version of the task.",
@@ -9608,43 +9633,16 @@ func init() {
         }
       }
     },
-    "DistributedTaskUnit": {
-      "description": "A unit of a distributed task.",
+    "DistributedTaskUnitSummary": {
+      "description": "The task's unit totals.",
       "type": "object",
       "properties": {
-        "error": {
-          "description": "The error message if the unit failed.",
-          "type": "string",
-          "x-omitempty": true
-        },
-        "finishedAt": {
-          "description": "The time when the unit reached a terminal status. Absent while the unit is still running.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
-        },
-        "id": {
-          "description": "The ID of the unit.",
-          "type": "string"
-        },
-        "nodeId": {
-          "description": "The node that owns this unit.",
-          "type": "string"
-        },
-        "progress": {
-          "description": "The progress of the unit (0.0 to 1.0).",
-          "type": "number",
-          "format": "float"
-        },
-        "status": {
-          "description": "The status of the unit.",
-          "type": "string"
-        },
-        "updatedAt": {
-          "description": "The time when the unit was last updated, including its transition to a terminal status. Absent for a unit that has not started yet.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
+        "counts": {
+          "description": "The number of units per unit status.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
         }
       }
     },
@@ -9928,18 +9926,25 @@ func init() {
             "blockmax"
           ]
         },
+        "migratedTenants": {
+          "description": "Number of tenants already migrated, counted over the failed or cancelled runs of this migration since the property last finished one; ` + "`" + `taskId` + "`" + ` names the latest run. Present only on a ` + "`" + `partial` + "`" + ` entry, and only to a caller who may read the collection's tenants.",
+          "type": "integer",
+          "format": "int64"
+        },
         "progress": {
           "type": "number",
           "format": "float"
         },
         "status": {
+          "description": "` + "`" + `partial` + "`" + `: the latest reindex task failed or was cancelled after some tenants had migrated; those tenants have the new index. After a tokenization change they answer queries with it; after enabling an index they answer with it only once the migration finishes. A replica that still owes a tenant's swap answers with the old index until its retry lands. See ` + "`" + `migratedTenants` + "`" + ` and ` + "`" + `totalTenants` + "`" + `.",
           "type": "string",
           "enum": [
             "ready",
             "indexing",
             "pending",
             "failed",
-            "cancelled"
+            "cancelled",
+            "partial"
           ]
         },
         "targetAlgorithm": {
@@ -9954,11 +9959,16 @@ func init() {
           "type": "string"
         },
         "taskId": {
-          "description": "ID of the reindex task driving this index entry. Present on every task-driven entry (` + "`" + `pending` + "`" + `, ` + "`" + `indexing` + "`" + `, ` + "`" + `failed` + "`" + `, ` + "`" + `cancelled` + "`" + `); absent on a plain ` + "`" + `ready` + "`" + ` entry. A coupled searchable+filterable tokenization migration reports the same ` + "`" + `taskId` + "`" + ` on both affected entries.",
+          "description": "ID of the reindex task driving this index entry. Present on every task-driven entry (` + "`" + `pending` + "`" + `, ` + "`" + `indexing` + "`" + `, ` + "`" + `failed` + "`" + `, ` + "`" + `cancelled` + "`" + `, ` + "`" + `partial` + "`" + `); absent on a plain ` + "`" + `ready` + "`" + ` entry. A coupled searchable+filterable tokenization migration reports the same ` + "`" + `taskId` + "`" + ` on both affected entries.",
           "type": "string"
         },
         "tokenization": {
           "type": "string"
+        },
+        "totalTenants": {
+          "description": "Number of tenants those runs cover, counted the same way as ` + "`" + `migratedTenants` + "`" + `. Present only on a ` + "`" + `partial` + "`" + ` entry, and only to a caller who may read the collection's tenants.",
+          "type": "integer",
+          "format": "int64"
         },
         "type": {
           "description": "Canonical inverted-index type. Always one of ` + "`" + `filterable` + "`" + `, ` + "`" + `searchable` + "`" + `, ` + "`" + `rangeFilters` + "`" + ` — never the ` + "`" + `rangeable` + "`" + ` write-path alias.",
@@ -10195,8 +10205,17 @@ func init() {
       "type": "object",
       "properties": {
         "home_node": {
-          "description": "The cluster node where this namespace's shards are placed. Set at create time and updatable later. Updating it only affects future placement decisions; existing live shards are not moved.",
-          "type": "string"
+          "description": "Deprecated: use home_nodes. Holds the first entry of ` + "`" + `home_nodes` + "`" + `.",
+          "type": "string",
+          "x-deprecated": true
+        },
+        "home_nodes": {
+          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. Of the entries that are storage nodes, a collection with replication factor N goes on the N with the most free disk when it is created. So does a tenant when it is unfrozen. The tenants one request adds spread over every entry that is a storage node, starting at the one with the most free disk.",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string"
+          }
         },
         "name": {
           "description": "The unique name of the namespace.",
@@ -10215,12 +10234,21 @@ func init() {
       }
     },
     "NamespaceCreateRequest": {
-      "description": "Optional body for namespace creation. When ` + "`" + `home_node` + "`" + ` is omitted, the cluster picks one automatically.",
+      "description": "Optional body for namespace creation. When neither ` + "`" + `home_nodes` + "`" + ` nor ` + "`" + `home_node` + "`" + ` is set, the cluster picks the home nodes.",
       "type": "object",
       "properties": {
         "home_node": {
-          "description": "Optional. Cluster node to place this namespace's shards on. Must be a current storage candidate. When omitted, the cluster picks one.",
-          "type": "string"
+          "description": "Deprecated: use home_nodes. A value is taken as a one-entry ` + "`" + `home_nodes` + "`" + `. Sending it with a non-empty ` + "`" + `home_nodes` + "`" + ` is a 422, even when it equals the first entry.",
+          "type": "string",
+          "x-deprecated": true
+        },
+        "home_nodes": {
+          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. The ` + "`" + `home_nodes` + "`" + ` field of ` + "`" + `Namespace` + "`" + ` describes how shards are placed on these nodes. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -10234,13 +10262,20 @@ func init() {
     "NamespaceUpdateRequest": {
       "description": "Update payload for an existing namespace.",
       "type": "object",
-      "required": [
-        "home_node"
-      ],
       "properties": {
         "home_node": {
-          "description": "Cluster node to use for future placements in this namespace. Must be a current storage candidate. Existing live shards are not moved.",
-          "type": "string"
+          "description": "Deprecated: use home_nodes. A value is taken as a one-entry ` + "`" + `home_nodes` + "`" + `. Sending it with a non-empty ` + "`" + `home_nodes` + "`" + ` is a 422, even when it equals the first entry.",
+          "type": "string",
+          "x-deprecated": true,
+          "x-nullable": true
+        },
+        "home_nodes": {
+          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. The ` + "`" + `home_nodes` + "`" + ` field of ` + "`" + `Namespace` + "`" + ` describes how shards are placed on these nodes. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -11258,9 +11293,14 @@ func init() {
       }
     },
     "ReplicationRebalancePlan": {
-      "description": "The cluster's rebalance plan: the request it was created from, its current state, and the node measurements and baseline balance taken by its planning run.",
+      "description": "The cluster's rebalance plan: the request it was created from, its current state, the per-node drafting status while it is planning, and the node measurements and baseline balance taken by its planning run.",
       "type": "object",
       "properties": {
+        "approveBeforeUnixMs": {
+          "description": "The UNIX timestamp in ms when the approval window of a ` + "`" + `PROPOSED` + "`" + ` plan ends, set by the applied planning run.",
+          "type": "integer",
+          "format": "int64"
+        },
         "baseline": {
           "description": "The measured load of each listed node before any move.",
           "type": "array",
@@ -11298,6 +11338,61 @@ func init() {
           "type": "integer",
           "format": "int64"
         },
+        "drafting": {
+          "description": "The drafting status of each listed node, source nodes first, while the plan is ` + "`" + `PLANNING` + "`" + `. The list is empty in every other state. It is also empty while the plan is ` + "`" + `PLANNING` + "`" + ` until the node serving the request holds the plan's drafting task.",
+          "type": "array",
+          "items": {
+            "description": "One node's drafting status.",
+            "type": "object",
+            "properties": {
+              "node": {
+                "description": "The name of the node.",
+                "type": "string",
+                "x-omitempty": false
+              },
+              "status": {
+                "description": "` + "`" + `REPORTED` + "`" + ` once the node has saved and reported its draft, ` + "`" + `FAILED` + "`" + ` if its drafting failed, and ` + "`" + `DRAFTING` + "`" + ` otherwise.",
+                "type": "string",
+                "enum": [
+                  "REPORTED",
+                  "DRAFTING",
+                  "FAILED"
+                ],
+                "x-omitempty": false
+              }
+            }
+          }
+        },
+        "estimatedBytes": {
+          "description": "The sum of the estimated bytes of every move in the plan.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "goal": {
+          "description": "The expected load of each listed node after every move of the plan, taken from the applied planning run.",
+          "type": "array",
+          "items": {
+            "description": "One node's expected load.",
+            "type": "object",
+            "properties": {
+              "diskUtilisation": {
+                "description": "The node's used disk bytes divided by its disk usage warning threshold in bytes.",
+                "type": "number",
+                "x-omitempty": false
+              },
+              "node": {
+                "description": "The name of the node.",
+                "type": "string",
+                "x-omitempty": false
+              },
+              "replicaCount": {
+                "description": "The number of shard replicas the node hosts, not counting replicas of FROZEN tenants.",
+                "type": "integer",
+                "x-omitempty": false
+              }
+            }
+          }
+        },
         "id": {
           "description": "The unique identifier (ID) of the rebalance plan.",
           "type": "string"
@@ -11306,6 +11401,52 @@ func init() {
           "description": "The UNIX timestamp in ms when the applied planning run started measuring the nodes. Zero until a planning run completes.",
           "type": "integer",
           "format": "int64"
+        },
+        "moveCount": {
+          "description": "The number of moves in the plan.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "moves": {
+          "description": "The replica moves of the plan. The list is empty unless the plan is ` + "`" + `PROPOSED` + "`" + ` or ` + "`" + `EXPIRED` + "`" + `.",
+          "type": "array",
+          "items": {
+            "description": "One replica move.",
+            "type": "object",
+            "properties": {
+              "collection": {
+                "description": "The name of the collection the shard belongs to.",
+                "type": "string",
+                "x-omitempty": false
+              },
+              "estimatedBytes": {
+                "description": "The estimated number of bytes the move copies.",
+                "type": "integer",
+                "format": "int64",
+                "x-omitempty": false
+              },
+              "id": {
+                "description": "The unique identifier (ID) of the move within the plan.",
+                "type": "string",
+                "x-omitempty": false
+              },
+              "shard": {
+                "description": "The name of the shard whose replica moves.",
+                "type": "string",
+                "x-omitempty": false
+              },
+              "sourceNode": {
+                "description": "The name of the node the replica moves away from.",
+                "type": "string",
+                "x-omitempty": false
+              },
+              "targetNode": {
+                "description": "The name of the node the replica moves to.",
+                "type": "string",
+                "x-omitempty": false
+              }
+            }
+          }
         },
         "nodes": {
           "description": "The resource measurement of each listed node, taken by the applied planning run.",
@@ -11355,6 +11496,10 @@ func init() {
             }
           }
         },
+        "planHash": {
+          "description": "The hash of the plan, set by the applied planning run.",
+          "type": "string"
+        },
         "reason": {
           "description": "A human-readable explanation of the planning outcome, e.g. why planning failed.",
           "type": "string"
@@ -11367,11 +11512,12 @@ func init() {
           }
         },
         "state": {
-          "description": "The current state of the rebalance plan. A plan starts in ` + "`" + `PLANNING` + "`" + `. A planning run ends it ` + "`" + `NOT_NEEDED` + "`" + `, ` + "`" + `PROPOSED` + "`" + `, ` + "`" + `NO_ACCEPTABLE_PLAN` + "`" + ` or ` + "`" + `PLANNING_FAILED` + "`" + `, and a stop ends it ` + "`" + `STOPPED` + "`" + `.",
+          "description": "The current state of the rebalance plan. A plan starts in ` + "`" + `PLANNING` + "`" + `. A planning run ends it ` + "`" + `NOT_NEEDED` + "`" + `, ` + "`" + `PROPOSED` + "`" + `, ` + "`" + `NO_ACCEPTABLE_PLAN` + "`" + ` or ` + "`" + `PLANNING_FAILED` + "`" + `, and a stop ends it ` + "`" + `STOPPED` + "`" + `. A ` + "`" + `PROPOSED` + "`" + ` plan is reported as ` + "`" + `EXPIRED` + "`" + ` once the time reaches ` + "`" + `approveBeforeUnixMs` + "`" + `, when its approval window has passed. ` + "`" + `EXPIRED` + "`" + ` is never stored.",
           "type": "string",
           "enum": [
             "PLANNING",
             "PROPOSED",
+            "EXPIRED",
             "NOT_NEEDED",
             "NO_ACCEPTABLE_PLAN",
             "PLANNING_FAILED",
@@ -12014,9 +12160,21 @@ func init() {
           "type": "string",
           "x-nullable": true
         },
+        "targetVectorIndexParams": {
+          "description": "Per-target overrides of vectorIndexParams keyed by target vector name, e.g. {\"title\": {\"ef\": 256}}. Unset fields fall back to vectorIndexParams, then to the collection config.",
+          "type": "object",
+          "additionalProperties": {
+            "x-nullable": true,
+            "$ref": "#/definitions/SearchVectorIndexParams"
+          }
+        },
         "tenant": {
           "description": "The tenant to search in a multi-tenant collection.",
           "type": "string"
+        },
+        "vectorIndexParams": {
+          "description": "Per-request vector search tuning. Applies to vector-based searches (near-vector, near-object, near-text, hybrid); rejected on bm25 search.",
+          "$ref": "#/definitions/SearchVectorIndexParams"
         },
         "where": {
           "description": "A conditional filter to limit the objects that are searched.",
@@ -12067,9 +12225,20 @@ func init() {
                 "type": "string"
               }
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search. Required when the collection has more than one named vector.",
+              "description": "The named vector to search. Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "vector": {
               "description": "The query vector for the vector part of the search, used instead of vectorizing ` + "`" + `query` + "`" + `. A non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector. Requires ` + "`" + `alpha` + "`" + ` \u003e 0."
@@ -12107,9 +12276,20 @@ func init() {
               "type": "string",
               "format": "uuid"
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search (the source object's vector for this name anchors the search). Required when the collection has more than one named vector.",
+              "description": "The named vector to search (the source object's vector for this name anchors the search). Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
@@ -12146,25 +12326,33 @@ func init() {
                 "type": "string"
               }
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search. Required when the collection has more than one named vector.",
+              "description": "The named vector to search. Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
       ]
     },
     "SearchNearVectorRequest": {
-      "description": "Request body for the near-vector search endpoint. The caller supplies the query vector and the closest objects are returned. No query is vectorized — collections without a vectorizer module are fully searchable. Extends the shared search fields (` + "`" + `SearchCommon` + "`" + `) with the near-vector-specific ` + "`" + `vector` + "`" + `, ` + "`" + `certainty` + "`" + `, ` + "`" + `distance` + "`" + ` and ` + "`" + `targetVector` + "`" + `.",
+      "description": "Request body for the near-vector search endpoint. The caller supplies the query vector and the closest objects are returned. No query is vectorized — collections without a vectorizer module are fully searchable. Extends the shared search fields (` + "`" + `SearchCommon` + "`" + `) with the near-vector-specific ` + "`" + `vector` + "`" + `, ` + "`" + `vectorPerTarget` + "`" + `, ` + "`" + `certainty` + "`" + `, ` + "`" + `distance` + "`" + `, ` + "`" + `targetVector` + "`" + `, ` + "`" + `targetVectors` + "`" + ` and ` + "`" + `targetCombination` + "`" + `.",
       "allOf": [
         {
           "$ref": "#/definitions/SearchCommon"
         },
         {
           "type": "object",
-          "required": [
-            "vector"
-          ],
           "properties": {
             "certainty": {
               "description": "Minimum normalized certainty of a match. Only for cosine-distance vector indexes. Mutually exclusive with ` + "`" + `distance` + "`" + `.",
@@ -12178,12 +12366,30 @@ func init() {
               "format": "float64",
               "x-nullable": true
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search (the query vector is compared against the vectors stored under this name, and must match their dimensionality). Required when the collection has more than one named vector.",
+              "description": "The named vector to search (the query vector is compared against the vectors stored under this name, and must match their dimensionality). Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
             },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "vector": {
-              "description": "The query vector, as a non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector."
+              "description": "The query vector, as a non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector. Exactly one of ` + "`" + `vector` + "`" + ` and ` + "`" + `vectorPerTarget` + "`" + ` must be set."
+            },
+            "vectorPerTarget": {
+              "description": "One query vector per target vector, keyed by target vector name, e.g. ` + "`" + `{\"title\": [0.1, 0.2], \"body\": [0.3, 0.4, 0.5]}` + "`" + `. The keys must be exactly the request's target vectors. Each value has the form of ` + "`" + `vector` + "`" + `. Exactly one of ` + "`" + `vector` + "`" + ` and ` + "`" + `vectorPerTarget` + "`" + ` must be set.",
+              "type": "object",
+              "additionalProperties": {
+                "description": "A query vector for the named target, in the form of ` + "`" + `vector` + "`" + `: a non-empty array of numbers (or, for a multi-vector target, an array of such arrays)."
+              }
             }
           }
         }
@@ -12404,6 +12610,58 @@ func init() {
         },
         "lastUpdateTime": {
           "description": "The referenced object's last-update time, as epoch milliseconds.",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
+        }
+      }
+    },
+    "SearchTargetCombination": {
+      "description": "How the per-target results of a multi-target vector search are combined into one ranking.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "description": "The combination method: ` + "`" + `sum` + "`" + `, ` + "`" + `average` + "`" + ` or ` + "`" + `minimum` + "`" + ` of the per-target distances, ` + "`" + `manualWeights` + "`" + ` (weighted sum of the distances) or ` + "`" + `relativeScore` + "`" + ` (weighted sum of the normalized distances). Omitted with several target vectors defaults to ` + "`" + `minimum` + "`" + `.",
+          "type": "string",
+          "enum": [
+            "sum",
+            "average",
+            "minimum",
+            "manualWeights",
+            "relativeScore"
+          ]
+        },
+        "weights": {
+          "description": "The weight of each target vector, keyed by target vector name, e.g. ` + "`" + `{\"title\": 0.7, \"body\": 0.3}` + "`" + `. Required, with one entry per target vector, for ` + "`" + `manualWeights` + "`" + ` and ` + "`" + `relativeScore` + "`" + `; not allowed for the other methods.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "float64"
+          }
+        }
+      }
+    },
+    "SearchVectorIndexParams": {
+      "description": "Per-request tuning of the vector index search.",
+      "type": "object",
+      "properties": {
+        "ef": {
+          "description": "HNSW ef for this request, at least the request's limit. Omitted or 0 uses the collection's vectorIndexConfig; in a hybrid search the vector leg fetches at least QUERY_HYBRID_MAXIMUM_RESULTS candidates. Ignored by other index types. At most HNSW_MAX_SEARCH_EF.",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
+        },
+        "filterStrategy": {
+          "description": "HNSW filter strategy for this request: sweeping, acorn or pathseer. Omitted uses the collection's vectorIndexConfig. Only affects filtered searches.",
+          "type": "string",
+          "enum": [
+            "sweeping",
+            "acorn",
+            "pathseer"
+          ]
+        },
+        "searchProbe": {
+          "description": "HFresh searchProbe for this request, at least the request's limit. Omitted or 0 uses the collection's vectorIndexConfig; in a hybrid search the vector leg fetches at least QUERY_HYBRID_MAXIMUM_RESULTS candidates. Ignored by other index types. At most HFRESH_MAX_SEARCH_PROBE.",
           "type": "integer",
           "format": "int64",
           "x-nullable": true
@@ -13131,7 +13389,7 @@ func init() {
     },
     "CommonClassParameterQuery": {
       "type": "string",
-      "description": "The collection from which to query objects.  \u003cbr/\u003e\u003cbr/\u003eNote that if the collection name (` + "`" + `class` + "`" + `) is not provided, the response will not include any objects.",
+      "description": "The collection from which to list objects. \u003cbr/\u003e\u003cbr/\u003e**Note**: Omitting ` + "`" + `class` + "`" + ` is deprecated and will be removed in a future version. Without ` + "`" + `class` + "`" + `, the endpoint lists objects across all collections and does not support the ` + "`" + `after` + "`" + ` cursor. Some cluster configurations do not support a request without ` + "`" + `class` + "`" + `.",
       "name": "class",
       "in": "query"
     },
@@ -13288,7 +13546,7 @@ func init() {
       "url": "https://github.com/weaviate",
       "email": "hello@weaviate.io"
     },
-    "version": "1.41.0-dev"
+    "version": "1.42.0-dev"
   },
   "basePath": "/v1",
   "paths": {
@@ -13458,6 +13716,12 @@ func init() {
           },
           "422": {
             "description": "Either a request-schema violation (an invalid enum or field type in the where filter), or a well-formed request that cannot run: a reserved (not yet supported) parameter or returnMetrics entry is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "429": {
+            "description": "The server's query rate limit was reached; retry later.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -15234,6 +15498,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "Invalid request to check backup restoration status.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An internal server error occurred while checking restore status. Check the ErrorResponse for details.",
             "schema": {
@@ -15416,7 +15686,7 @@ func init() {
                   }
                 },
                 "objects": {
-                  "description": "Array of objects to be created.",
+                  "description": "Array of objects to be created. Each object needs a ` + "`" + `class` + "`" + `; an object without one fails on its own and the rest of the batch is still imported.",
                   "type": "array",
                   "items": {
                     "$ref": "#/definitions/Object"
@@ -16398,7 +16668,7 @@ func init() {
         }
       },
       "put": {
-        "description": "Update a namespace's ` + "`" + `home_node` + "`" + `. The new value applies to future placement decisions only (new collection create, new tenant create, tenant reactivation). Existing live shards are not moved.",
+        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation, replication scale plan). Existing live shards are not moved.",
         "tags": [
           "namespaces"
         ],
@@ -16413,7 +16683,7 @@ func init() {
             "required": true
           },
           {
-            "description": "Required body. ` + "`" + `home_node` + "`" + ` is the new placement target.",
+            "description": "Required body. ` + "`" + `home_nodes` + "`" + ` replaces the namespace's list.",
             "name": "body",
             "in": "body",
             "required": true,
@@ -16445,7 +16715,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues (e.g. invalid name format, reserved name, unknown home_node, or the namespace being in the ` + "`" + `deleting` + "`" + ` state).",
+            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues (e.g. invalid name format, reserved name, or the namespace being in the ` + "`" + `deleting` + "`" + ` state). A ` + "`" + `home_nodes` + "`" + ` list the cluster refuses, a body that sets both ` + "`" + `home_nodes` + "`" + ` and ` + "`" + `home_node` + "`" + `, or a body that sets neither also answers 422.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -16474,7 +16744,7 @@ func init() {
             "required": true
           },
           {
-            "description": "Optional body. When omitted, ` + "`" + `home_node` + "`" + ` is picked automatically.",
+            "description": "Optional body. When neither ` + "`" + `home_nodes` + "`" + ` nor ` + "`" + `home_node` + "`" + ` is set, the cluster picks the home nodes.",
             "name": "body",
             "in": "body",
             "schema": {
@@ -16511,7 +16781,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues (e.g. invalid name format or reserved name).",
+            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues (e.g. invalid name format or reserved name). A ` + "`" + `home_nodes` + "`" + ` list the cluster refuses, or a body that sets both ` + "`" + `home_nodes` + "`" + ` and ` + "`" + `home_node` + "`" + `, also answers 422.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -16828,7 +17098,7 @@ func init() {
     },
     "/objects": {
       "get": {
-        "description": "Retrieves a list of data objects. By default, objects are returned in reverse order of creation. Requires a collection name (` + "`" + `class` + "`" + `) parameter to specify which collection's objects to list, otherwise, returns an empty list.",
+        "description": "Retrieves a list of data objects from the collection named in the ` + "`" + `class` + "`" + ` parameter. By default, objects are returned in reverse order of creation. \u003cbr/\u003e\u003cbr/\u003e**Note**: Calling this endpoint without ` + "`" + `class` + "`" + ` is deprecated and will be removed in a future version. Without ` + "`" + `class` + "`" + `, it lists objects across all collections. Some cluster configurations do not support a request without ` + "`" + `class` + "`" + `.",
         "tags": [
           "objects"
         ],
@@ -16876,7 +17146,7 @@ func init() {
           },
           {
             "type": "string",
-            "description": "The collection from which to query objects.  \u003cbr/\u003e\u003cbr/\u003eNote that if the collection name (` + "`" + `class` + "`" + `) is not provided, the response will not include any objects.",
+            "description": "The collection from which to list objects. \u003cbr/\u003e\u003cbr/\u003e**Note**: Omitting ` + "`" + `class` + "`" + ` is deprecated and will be removed in a future version. Without ` + "`" + `class` + "`" + `, the endpoint lists objects across all collections and does not support the ` + "`" + `after` + "`" + ` cursor. Some cluster configurations do not support a request without ` + "`" + `class` + "`" + `.",
             "name": "class",
             "in": "query"
           },
@@ -16889,7 +17159,7 @@ func init() {
         ],
         "responses": {
           "200": {
-            "description": "Successful response containing the list of objects. If the collection name (` + "`" + `class` + "`" + `) is not provided, the response will not include any objects.",
+            "description": "Successful response containing the list of objects.",
             "schema": {
               "$ref": "#/definitions/ObjectsListResponse"
             }
@@ -16946,7 +17216,7 @@ func init() {
         "operationId": "objects.create",
         "parameters": [
           {
-            "description": "The object to be created.",
+            "description": "The object to be created. ` + "`" + `class` + "`" + ` is required.",
             "name": "body",
             "in": "body",
             "required": true,
@@ -17019,7 +17289,7 @@ func init() {
         "operationId": "objects.validate",
         "parameters": [
           {
-            "description": "The object definition to validate.",
+            "description": "The object definition to validate. ` + "`" + `class` + "`" + ` is required.",
             "name": "body",
             "in": "body",
             "required": true,
@@ -17134,6 +17404,12 @@ func init() {
           },
           "404": {
             "description": "Object not found."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
@@ -17295,6 +17571,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -17365,6 +17647,12 @@ func init() {
           },
           "404": {
             "description": "Object does not exist."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "Invalid data provided. Please check the values in your request (e.g., invalid UUID format).",
@@ -19014,7 +19302,7 @@ func init() {
     },
     "/replication/scale": {
       "get": {
-        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed.",
+        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed. For a collection in a namespace, a higher factor adds replicas only on the namespace's ` + "`" + `home_nodes` + "`" + ` that are live storage nodes, the one with the most free disk first. A lower factor removes replicas on other nodes before replicas on those ` + "`" + `home_nodes` + "`" + `. A factor above the number of ` + "`" + `home_nodes` + "`" + ` is a 400 when it would add replicas to a shard.",
         "produces": [
           "application/json"
         ],
@@ -19708,7 +19996,7 @@ func init() {
             }
           },
           "409": {
-            "description": "Nothing was started: the collection has a conflicting in-flight reindex task, has a replica movement in flight, or had its shards or replicas change while the reindex was submitted. The message says which.",
+            "description": "Nothing was started: the collection has a conflicting in-flight reindex task, has a replica movement in flight, or had its shards or replicas change while the reindex was submitted; or an earlier run of a migration stopped after some tenants migrated an index of this property, which only a resubmit of that migration finishes. The message says which.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -19792,7 +20080,7 @@ func init() {
             }
           },
           "422": {
-            "description": "Invalid index, property or collection provided.",
+            "description": "Invalid index, property or collection provided, or a reindex on this property is in flight or left partial; the message names the remedy.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -19848,7 +20136,7 @@ func init() {
         ],
         "responses": {
           "202": {
-            "description": "Cancellation processed. Body carries ` + "`" + `{\"status\":\"CANCELLED\",\"taskId\":...}` + "`" + ` when a STARTED task was cancelled, or ` + "`" + `{\"status\":\"NO_OP\"}` + "`" + ` when there was nothing to cancel.",
+            "description": "Cancellation processed. Body carries ` + "`" + `{\"status\":\"CANCELLED\",\"taskId\":...}` + "`" + ` when a STARTED or PREPARING task was cancelled, or ` + "`" + `{\"status\":\"NO_OP\"}` + "`" + ` when there was nothing to cancel.",
             "schema": {
               "$ref": "#/definitions/IndexUpdateResponse"
             }
@@ -19869,7 +20157,7 @@ func init() {
             }
           },
           "409": {
-            "description": "The target task could not be cancelled, and this request cancelled nothing. This happens for one of three reasons. It is in a cluster-wide coordination phase (PREPARING or SWAPPING) and past the point at which cancelling is safe, so the caller must wait for it to reach a terminal state. It carries a status this build does not recognize and has to terminate on the nodes that do. Or it stopped being cancellable between the read and the cancel. In the first two cases the task is still in flight and will reach a terminal state on its own. In the third it isn't possible to tell whether the task moved into a coordination phase or already reached a terminal state, possibly CANCELLED if a concurrent cancel won the race — re-read the index status to see where it landed.",
+            "description": "The target task could not be cancelled, and this request cancelled nothing. This happens for one of three reasons. It has reached SWAPPING, so it can no longer be cancelled; it ends once every replica that owes a swap has swapped, and a node lost for good, or a swap that never succeeds, holds it. It carries a status this build does not recognize and has to terminate on the nodes that do. Or it stopped being cancellable between the read and the cancel, and it isn't possible to tell whether it reached such a status or a terminal one, possibly CANCELLED if a concurrent cancel won the race — re-read the index status to see where it landed.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -19973,7 +20261,7 @@ func init() {
             }
           },
           "409": {
-            "description": "Nothing was started: the collection has a conflicting in-flight reindex task, has a replica movement in flight, or had its shards or replicas change while the reindex was submitted. The message says which.",
+            "description": "Nothing was started: the collection has a conflicting in-flight reindex task, has a replica movement in flight, or had its shards or replicas change while the reindex was submitted; or an earlier run of a migration stopped after some tenants migrated an index of this property, which only a resubmit of that migration finishes. The message says which.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -20242,7 +20530,7 @@ func init() {
         ],
         "responses": {
           "200": {
-            "description": "Successfully retrieved tenants.",
+            "description": "Successfully retrieved tenants. A collection the caller cannot read yields an empty list, whether or not it exists.",
             "schema": {
               "type": "array",
               "items": {
@@ -20799,7 +21087,7 @@ func init() {
             }
           },
           "422": {
-            "description": "Either a request-schema violation (a missing or null required ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection while ` + "`" + `alpha` + "`" + ` is above 0 and no ` + "`" + `vector` + "`" + ` is supplied, the vector is a multi-vector (an array of vectors), the (target) vector searched is a multi-vector index, the vector does not have the dimensionality of the index searched, targetVector is missing on a multi-named-vector collection, a queried property has no searchable index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
+            "description": "Either a request-schema violation (a missing or null required ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection while ` + "`" + `alpha` + "`" + ` is above 0 and no ` + "`" + `vector` + "`" + ` is supplied, the vectorizer needs a request header that is missing (a provider API key header, or Authorization and X-Weaviate-Cluster-Url for text2vec-weaviate), the vector is a multi-vector (an array of vectors), the (target) vector searched is a multi-vector index, the vector does not have the dimensionality of the index searched, targetVector is missing on a multi-named-vector collection, a queried property has no searchable index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -20985,7 +21273,7 @@ func init() {
             }
           },
           "422": {
-            "description": "Either a request-schema violation (a missing required field such as ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection, targetVector is missing on a multi-named-vector collection, certainty is used on a non-cosine index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
+            "description": "Either a request-schema violation (a missing required field such as ` + "`" + `query` + "`" + `, or an invalid enum value), or a well-formed request that cannot run: no vectorizer module is configured for the collection, the vectorizer needs a request header that is missing (a provider API key header, or Authorization and X-Weaviate-Cluster-Url for text2vec-weaviate), targetVector is missing on a multi-named-vector collection, certainty is used on a non-cosine index, a reserved (not yet supported) parameter is present, the tenant usage does not match the collection's multi-tenancy configuration, or a where filter targets a property whose inverted index is disabled.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -21989,7 +22277,7 @@ func init() {
           "x-nullable": false
         },
         "dedupeReplicas": {
-          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true (else 422) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
+          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true or runtime config backup_dedupe_enabled (else 422; re-read per request) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
           "type": "boolean",
           "default": false,
           "x-nullable": false
@@ -22330,16 +22618,16 @@ func init() {
           "default": false
         },
         "match": {
-          "description": "Outlines how to find the objects to be deleted.",
+          "description": "Outlines how to find the objects to be deleted. Required.",
           "type": "object",
           "properties": {
             "class": {
-              "description": "The name of the collection (class) from which to delete objects.",
+              "description": "The name of the collection (class) from which to delete objects. Required.",
               "type": "string",
               "example": "City"
             },
             "where": {
-              "description": "Filter to limit the objects to be deleted.",
+              "description": "Filter to limit the objects to be deleted. Required.",
               "type": "object",
               "$ref": "#/definitions/WhereFilter"
             }
@@ -22353,16 +22641,16 @@ func init() {
       }
     },
     "BatchDeleteMatch": {
-      "description": "Outlines how to find the objects to be deleted.",
+      "description": "Outlines how to find the objects to be deleted. Required.",
       "type": "object",
       "properties": {
         "class": {
-          "description": "The name of the collection (class) from which to delete objects.",
+          "description": "The name of the collection (class) from which to delete objects. Required.",
           "type": "string",
           "example": "City"
         },
         "where": {
-          "description": "Filter to limit the objects to be deleted.",
+          "description": "Filter to limit the objects to be deleted. Required.",
           "type": "object",
           "$ref": "#/definitions/WhereFilter"
         }
@@ -23043,13 +23331,8 @@ func init() {
           "description": "The status of the task.",
           "type": "string"
         },
-        "units": {
-          "description": "Units of the task. Only present for tasks that use unit tracking.",
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/DistributedTaskUnit"
-          },
-          "x-omitempty": true
+        "unitSummary": {
+          "$ref": "#/definitions/DistributedTaskUnitSummary"
         },
         "version": {
           "description": "The version of the task.",
@@ -23057,43 +23340,16 @@ func init() {
         }
       }
     },
-    "DistributedTaskUnit": {
-      "description": "A unit of a distributed task.",
+    "DistributedTaskUnitSummary": {
+      "description": "The task's unit totals.",
       "type": "object",
       "properties": {
-        "error": {
-          "description": "The error message if the unit failed.",
-          "type": "string",
-          "x-omitempty": true
-        },
-        "finishedAt": {
-          "description": "The time when the unit reached a terminal status. Absent while the unit is still running.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
-        },
-        "id": {
-          "description": "The ID of the unit.",
-          "type": "string"
-        },
-        "nodeId": {
-          "description": "The node that owns this unit.",
-          "type": "string"
-        },
-        "progress": {
-          "description": "The progress of the unit (0.0 to 1.0).",
-          "type": "number",
-          "format": "float"
-        },
-        "status": {
-          "description": "The status of the unit.",
-          "type": "string"
-        },
-        "updatedAt": {
-          "description": "The time when the unit was last updated, including its transition to a terminal status. Absent for a unit that has not started yet.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
+        "counts": {
+          "description": "The number of units per unit status.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
         }
       }
     },
@@ -23413,18 +23669,25 @@ func init() {
             "blockmax"
           ]
         },
+        "migratedTenants": {
+          "description": "Number of tenants already migrated, counted over the failed or cancelled runs of this migration since the property last finished one; ` + "`" + `taskId` + "`" + ` names the latest run. Present only on a ` + "`" + `partial` + "`" + ` entry, and only to a caller who may read the collection's tenants.",
+          "type": "integer",
+          "format": "int64"
+        },
         "progress": {
           "type": "number",
           "format": "float"
         },
         "status": {
+          "description": "` + "`" + `partial` + "`" + `: the latest reindex task failed or was cancelled after some tenants had migrated; those tenants have the new index. After a tokenization change they answer queries with it; after enabling an index they answer with it only once the migration finishes. A replica that still owes a tenant's swap answers with the old index until its retry lands. See ` + "`" + `migratedTenants` + "`" + ` and ` + "`" + `totalTenants` + "`" + `.",
           "type": "string",
           "enum": [
             "ready",
             "indexing",
             "pending",
             "failed",
-            "cancelled"
+            "cancelled",
+            "partial"
           ]
         },
         "targetAlgorithm": {
@@ -23439,11 +23702,16 @@ func init() {
           "type": "string"
         },
         "taskId": {
-          "description": "ID of the reindex task driving this index entry. Present on every task-driven entry (` + "`" + `pending` + "`" + `, ` + "`" + `indexing` + "`" + `, ` + "`" + `failed` + "`" + `, ` + "`" + `cancelled` + "`" + `); absent on a plain ` + "`" + `ready` + "`" + ` entry. A coupled searchable+filterable tokenization migration reports the same ` + "`" + `taskId` + "`" + ` on both affected entries.",
+          "description": "ID of the reindex task driving this index entry. Present on every task-driven entry (` + "`" + `pending` + "`" + `, ` + "`" + `indexing` + "`" + `, ` + "`" + `failed` + "`" + `, ` + "`" + `cancelled` + "`" + `, ` + "`" + `partial` + "`" + `); absent on a plain ` + "`" + `ready` + "`" + ` entry. A coupled searchable+filterable tokenization migration reports the same ` + "`" + `taskId` + "`" + ` on both affected entries.",
           "type": "string"
         },
         "tokenization": {
           "type": "string"
+        },
+        "totalTenants": {
+          "description": "Number of tenants those runs cover, counted the same way as ` + "`" + `migratedTenants` + "`" + `. Present only on a ` + "`" + `partial` + "`" + ` entry, and only to a caller who may read the collection's tenants.",
+          "type": "integer",
+          "format": "int64"
         },
         "type": {
           "description": "Canonical inverted-index type. Always one of ` + "`" + `filterable` + "`" + `, ` + "`" + `searchable` + "`" + `, ` + "`" + `rangeFilters` + "`" + ` — never the ` + "`" + `rangeable` + "`" + ` write-path alias.",
@@ -23680,8 +23948,17 @@ func init() {
       "type": "object",
       "properties": {
         "home_node": {
-          "description": "The cluster node where this namespace's shards are placed. Set at create time and updatable later. Updating it only affects future placement decisions; existing live shards are not moved.",
-          "type": "string"
+          "description": "Deprecated: use home_nodes. Holds the first entry of ` + "`" + `home_nodes` + "`" + `.",
+          "type": "string",
+          "x-deprecated": true
+        },
+        "home_nodes": {
+          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. Of the entries that are storage nodes, a collection with replication factor N goes on the N with the most free disk when it is created. So does a tenant when it is unfrozen. The tenants one request adds spread over every entry that is a storage node, starting at the one with the most free disk.",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string"
+          }
         },
         "name": {
           "description": "The unique name of the namespace.",
@@ -23700,12 +23977,21 @@ func init() {
       }
     },
     "NamespaceCreateRequest": {
-      "description": "Optional body for namespace creation. When ` + "`" + `home_node` + "`" + ` is omitted, the cluster picks one automatically.",
+      "description": "Optional body for namespace creation. When neither ` + "`" + `home_nodes` + "`" + ` nor ` + "`" + `home_node` + "`" + ` is set, the cluster picks the home nodes.",
       "type": "object",
       "properties": {
         "home_node": {
-          "description": "Optional. Cluster node to place this namespace's shards on. Must be a current storage candidate. When omitted, the cluster picks one.",
-          "type": "string"
+          "description": "Deprecated: use home_nodes. A value is taken as a one-entry ` + "`" + `home_nodes` + "`" + `. Sending it with a non-empty ` + "`" + `home_nodes` + "`" + ` is a 422, even when it equals the first entry.",
+          "type": "string",
+          "x-deprecated": true
+        },
+        "home_nodes": {
+          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. The ` + "`" + `home_nodes` + "`" + ` field of ` + "`" + `Namespace` + "`" + ` describes how shards are placed on these nodes. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -23719,13 +24005,20 @@ func init() {
     "NamespaceUpdateRequest": {
       "description": "Update payload for an existing namespace.",
       "type": "object",
-      "required": [
-        "home_node"
-      ],
       "properties": {
         "home_node": {
-          "description": "Cluster node to use for future placements in this namespace. Must be a current storage candidate. Existing live shards are not moved.",
-          "type": "string"
+          "description": "Deprecated: use home_nodes. A value is taken as a one-entry ` + "`" + `home_nodes` + "`" + `. Sending it with a non-empty ` + "`" + `home_nodes` + "`" + ` is a 422, even when it equals the first entry.",
+          "type": "string",
+          "x-deprecated": true,
+          "x-nullable": true
+        },
+        "home_nodes": {
+          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. The ` + "`" + `home_nodes` + "`" + ` field of ` + "`" + `Namespace` + "`" + ` describes how shards are placed on these nodes. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -24928,9 +25221,14 @@ func init() {
       }
     },
     "ReplicationRebalancePlan": {
-      "description": "The cluster's rebalance plan: the request it was created from, its current state, and the node measurements and baseline balance taken by its planning run.",
+      "description": "The cluster's rebalance plan: the request it was created from, its current state, the per-node drafting status while it is planning, and the node measurements and baseline balance taken by its planning run.",
       "type": "object",
       "properties": {
+        "approveBeforeUnixMs": {
+          "description": "The UNIX timestamp in ms when the approval window of a ` + "`" + `PROPOSED` + "`" + ` plan ends, set by the applied planning run.",
+          "type": "integer",
+          "format": "int64"
+        },
         "baseline": {
           "description": "The measured load of each listed node before any move.",
           "type": "array",
@@ -24950,6 +25248,25 @@ func init() {
           "type": "integer",
           "format": "int64"
         },
+        "drafting": {
+          "description": "The drafting status of each listed node, source nodes first, while the plan is ` + "`" + `PLANNING` + "`" + `. The list is empty in every other state. It is also empty while the plan is ` + "`" + `PLANNING` + "`" + ` until the node serving the request holds the plan's drafting task.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReplicationRebalancePlanDraftingItems0"
+          }
+        },
+        "estimatedBytes": {
+          "description": "The sum of the estimated bytes of every move in the plan.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "goal": {
+          "description": "The expected load of each listed node after every move of the plan, taken from the applied planning run.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReplicationRebalancePlanGoalItems0"
+          }
+        },
         "id": {
           "description": "The unique identifier (ID) of the rebalance plan.",
           "type": "string"
@@ -24959,12 +25276,28 @@ func init() {
           "type": "integer",
           "format": "int64"
         },
+        "moveCount": {
+          "description": "The number of moves in the plan.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "moves": {
+          "description": "The replica moves of the plan. The list is empty unless the plan is ` + "`" + `PROPOSED` + "`" + ` or ` + "`" + `EXPIRED` + "`" + `.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReplicationRebalancePlanMovesItems0"
+          }
+        },
         "nodes": {
           "description": "The resource measurement of each listed node, taken by the applied planning run.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/ReplicationRebalancePlanNodesItems0"
           }
+        },
+        "planHash": {
+          "description": "The hash of the plan, set by the applied planning run.",
+          "type": "string"
         },
         "reason": {
           "description": "A human-readable explanation of the planning outcome, e.g. why planning failed.",
@@ -24978,11 +25311,12 @@ func init() {
           }
         },
         "state": {
-          "description": "The current state of the rebalance plan. A plan starts in ` + "`" + `PLANNING` + "`" + `. A planning run ends it ` + "`" + `NOT_NEEDED` + "`" + `, ` + "`" + `PROPOSED` + "`" + `, ` + "`" + `NO_ACCEPTABLE_PLAN` + "`" + ` or ` + "`" + `PLANNING_FAILED` + "`" + `, and a stop ends it ` + "`" + `STOPPED` + "`" + `.",
+          "description": "The current state of the rebalance plan. A plan starts in ` + "`" + `PLANNING` + "`" + `. A planning run ends it ` + "`" + `NOT_NEEDED` + "`" + `, ` + "`" + `PROPOSED` + "`" + `, ` + "`" + `NO_ACCEPTABLE_PLAN` + "`" + ` or ` + "`" + `PLANNING_FAILED` + "`" + `, and a stop ends it ` + "`" + `STOPPED` + "`" + `. A ` + "`" + `PROPOSED` + "`" + ` plan is reported as ` + "`" + `EXPIRED` + "`" + ` once the time reaches ` + "`" + `approveBeforeUnixMs` + "`" + `, when its approval window has passed. ` + "`" + `EXPIRED` + "`" + ` is never stored.",
           "type": "string",
           "enum": [
             "PLANNING",
             "PROPOSED",
+            "EXPIRED",
             "NOT_NEEDED",
             "NO_ACCEPTABLE_PLAN",
             "PLANNING_FAILED",
@@ -25019,6 +25353,85 @@ func init() {
         "replicaCount": {
           "description": "The number of shard replicas the node hosts, not counting replicas of FROZEN tenants.",
           "type": "integer",
+          "x-omitempty": false
+        }
+      }
+    },
+    "ReplicationRebalancePlanDraftingItems0": {
+      "description": "One node's drafting status.",
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "The name of the node.",
+          "type": "string",
+          "x-omitempty": false
+        },
+        "status": {
+          "description": "` + "`" + `REPORTED` + "`" + ` once the node has saved and reported its draft, ` + "`" + `FAILED` + "`" + ` if its drafting failed, and ` + "`" + `DRAFTING` + "`" + ` otherwise.",
+          "type": "string",
+          "enum": [
+            "REPORTED",
+            "DRAFTING",
+            "FAILED"
+          ],
+          "x-omitempty": false
+        }
+      }
+    },
+    "ReplicationRebalancePlanGoalItems0": {
+      "description": "One node's expected load.",
+      "type": "object",
+      "properties": {
+        "diskUtilisation": {
+          "description": "The node's used disk bytes divided by its disk usage warning threshold in bytes.",
+          "type": "number",
+          "x-omitempty": false
+        },
+        "node": {
+          "description": "The name of the node.",
+          "type": "string",
+          "x-omitempty": false
+        },
+        "replicaCount": {
+          "description": "The number of shard replicas the node hosts, not counting replicas of FROZEN tenants.",
+          "type": "integer",
+          "x-omitempty": false
+        }
+      }
+    },
+    "ReplicationRebalancePlanMovesItems0": {
+      "description": "One replica move.",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "description": "The name of the collection the shard belongs to.",
+          "type": "string",
+          "x-omitempty": false
+        },
+        "estimatedBytes": {
+          "description": "The estimated number of bytes the move copies.",
+          "type": "integer",
+          "format": "int64",
+          "x-omitempty": false
+        },
+        "id": {
+          "description": "The unique identifier (ID) of the move within the plan.",
+          "type": "string",
+          "x-omitempty": false
+        },
+        "shard": {
+          "description": "The name of the shard whose replica moves.",
+          "type": "string",
+          "x-omitempty": false
+        },
+        "sourceNode": {
+          "description": "The name of the node the replica moves away from.",
+          "type": "string",
+          "x-omitempty": false
+        },
+        "targetNode": {
+          "description": "The name of the node the replica moves to.",
+          "type": "string",
           "x-omitempty": false
         }
       }
@@ -25696,9 +26109,21 @@ func init() {
           "type": "string",
           "x-nullable": true
         },
+        "targetVectorIndexParams": {
+          "description": "Per-target overrides of vectorIndexParams keyed by target vector name, e.g. {\"title\": {\"ef\": 256}}. Unset fields fall back to vectorIndexParams, then to the collection config.",
+          "type": "object",
+          "additionalProperties": {
+            "x-nullable": true,
+            "$ref": "#/definitions/SearchVectorIndexParams"
+          }
+        },
         "tenant": {
           "description": "The tenant to search in a multi-tenant collection.",
           "type": "string"
+        },
+        "vectorIndexParams": {
+          "description": "Per-request vector search tuning. Applies to vector-based searches (near-vector, near-object, near-text, hybrid); rejected on bm25 search.",
+          "$ref": "#/definitions/SearchVectorIndexParams"
         },
         "where": {
           "description": "A conditional filter to limit the objects that are searched.",
@@ -25749,9 +26174,20 @@ func init() {
                 "type": "string"
               }
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search. Required when the collection has more than one named vector.",
+              "description": "The named vector to search. Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "vector": {
               "description": "The query vector for the vector part of the search, used instead of vectorizing ` + "`" + `query` + "`" + `. A non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector. Requires ` + "`" + `alpha` + "`" + ` \u003e 0."
@@ -25789,9 +26225,20 @@ func init() {
               "type": "string",
               "format": "uuid"
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search (the source object's vector for this name anchors the search). Required when the collection has more than one named vector.",
+              "description": "The named vector to search (the source object's vector for this name anchors the search). Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
@@ -25828,25 +26275,33 @@ func init() {
                 "type": "string"
               }
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search. Required when the collection has more than one named vector.",
+              "description": "The named vector to search. Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
       ]
     },
     "SearchNearVectorRequest": {
-      "description": "Request body for the near-vector search endpoint. The caller supplies the query vector and the closest objects are returned. No query is vectorized — collections without a vectorizer module are fully searchable. Extends the shared search fields (` + "`" + `SearchCommon` + "`" + `) with the near-vector-specific ` + "`" + `vector` + "`" + `, ` + "`" + `certainty` + "`" + `, ` + "`" + `distance` + "`" + ` and ` + "`" + `targetVector` + "`" + `.",
+      "description": "Request body for the near-vector search endpoint. The caller supplies the query vector and the closest objects are returned. No query is vectorized — collections without a vectorizer module are fully searchable. Extends the shared search fields (` + "`" + `SearchCommon` + "`" + `) with the near-vector-specific ` + "`" + `vector` + "`" + `, ` + "`" + `vectorPerTarget` + "`" + `, ` + "`" + `certainty` + "`" + `, ` + "`" + `distance` + "`" + `, ` + "`" + `targetVector` + "`" + `, ` + "`" + `targetVectors` + "`" + ` and ` + "`" + `targetCombination` + "`" + `.",
       "allOf": [
         {
           "$ref": "#/definitions/SearchCommon"
         },
         {
           "type": "object",
-          "required": [
-            "vector"
-          ],
           "properties": {
             "certainty": {
               "description": "Minimum normalized certainty of a match. Only for cosine-distance vector indexes. Mutually exclusive with ` + "`" + `distance` + "`" + `.",
@@ -25860,12 +26315,30 @@ func init() {
               "format": "float64",
               "x-nullable": true
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search (the query vector is compared against the vectors stored under this name, and must match their dimensionality). Required when the collection has more than one named vector.",
+              "description": "The named vector to search (the query vector is compared against the vectors stored under this name, and must match their dimensionality). Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
             },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "vector": {
-              "description": "The query vector, as a non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector."
+              "description": "The query vector, as a non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector. Exactly one of ` + "`" + `vector` + "`" + ` and ` + "`" + `vectorPerTarget` + "`" + ` must be set."
+            },
+            "vectorPerTarget": {
+              "description": "One query vector per target vector, keyed by target vector name, e.g. ` + "`" + `{\"title\": [0.1, 0.2], \"body\": [0.3, 0.4, 0.5]}` + "`" + `. The keys must be exactly the request's target vectors. Each value has the form of ` + "`" + `vector` + "`" + `. Exactly one of ` + "`" + `vector` + "`" + ` and ` + "`" + `vectorPerTarget` + "`" + ` must be set.",
+              "type": "object",
+              "additionalProperties": {
+                "description": "A query vector for the named target, in the form of ` + "`" + `vector` + "`" + `: a non-empty array of numbers (or, for a multi-vector target, an array of such arrays)."
+              }
             }
           }
         }
@@ -26086,6 +26559,58 @@ func init() {
         },
         "lastUpdateTime": {
           "description": "The referenced object's last-update time, as epoch milliseconds.",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
+        }
+      }
+    },
+    "SearchTargetCombination": {
+      "description": "How the per-target results of a multi-target vector search are combined into one ranking.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "description": "The combination method: ` + "`" + `sum` + "`" + `, ` + "`" + `average` + "`" + ` or ` + "`" + `minimum` + "`" + ` of the per-target distances, ` + "`" + `manualWeights` + "`" + ` (weighted sum of the distances) or ` + "`" + `relativeScore` + "`" + ` (weighted sum of the normalized distances). Omitted with several target vectors defaults to ` + "`" + `minimum` + "`" + `.",
+          "type": "string",
+          "enum": [
+            "sum",
+            "average",
+            "minimum",
+            "manualWeights",
+            "relativeScore"
+          ]
+        },
+        "weights": {
+          "description": "The weight of each target vector, keyed by target vector name, e.g. ` + "`" + `{\"title\": 0.7, \"body\": 0.3}` + "`" + `. Required, with one entry per target vector, for ` + "`" + `manualWeights` + "`" + ` and ` + "`" + `relativeScore` + "`" + `; not allowed for the other methods.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "float64"
+          }
+        }
+      }
+    },
+    "SearchVectorIndexParams": {
+      "description": "Per-request tuning of the vector index search.",
+      "type": "object",
+      "properties": {
+        "ef": {
+          "description": "HNSW ef for this request, at least the request's limit. Omitted or 0 uses the collection's vectorIndexConfig; in a hybrid search the vector leg fetches at least QUERY_HYBRID_MAXIMUM_RESULTS candidates. Ignored by other index types. At most HNSW_MAX_SEARCH_EF.",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
+        },
+        "filterStrategy": {
+          "description": "HNSW filter strategy for this request: sweeping, acorn or pathseer. Omitted uses the collection's vectorIndexConfig. Only affects filtered searches.",
+          "type": "string",
+          "enum": [
+            "sweeping",
+            "acorn",
+            "pathseer"
+          ]
+        },
+        "searchProbe": {
+          "description": "HFresh searchProbe for this request, at least the request's limit. Omitted or 0 uses the collection's vectorIndexConfig; in a hybrid search the vector leg fetches at least QUERY_HYBRID_MAXIMUM_RESULTS candidates. Ignored by other index types. At most HFRESH_MAX_SEARCH_PROBE.",
           "type": "integer",
           "format": "int64",
           "x-nullable": true
@@ -26825,7 +27350,7 @@ func init() {
     },
     "CommonClassParameterQuery": {
       "type": "string",
-      "description": "The collection from which to query objects.  \u003cbr/\u003e\u003cbr/\u003eNote that if the collection name (` + "`" + `class` + "`" + `) is not provided, the response will not include any objects.",
+      "description": "The collection from which to list objects. \u003cbr/\u003e\u003cbr/\u003e**Note**: Omitting ` + "`" + `class` + "`" + ` is deprecated and will be removed in a future version. Without ` + "`" + `class` + "`" + `, the endpoint lists objects across all collections and does not support the ` + "`" + `after` + "`" + ` cursor. Some cluster configurations do not support a request without ` + "`" + `class` + "`" + `.",
       "name": "class",
       "in": "query"
     },

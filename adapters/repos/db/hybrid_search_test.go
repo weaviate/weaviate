@@ -150,7 +150,7 @@ func TestHybrid(t *testing.T) {
 
 	props := SetupStandardTestData(t, repo, schemaGetter, logger, 1.2, 0.75)
 
-	idx := repo.GetIndex("StandardTest")
+	idx := repo.GetIndex(context.Background(), "StandardTest")
 	require.NotNil(t, idx)
 
 	// Load queries from file standard_test_queries.json
@@ -206,7 +206,7 @@ func TestBIER(t *testing.T) {
 
 	props := SetupStandardTestData(t, repo, schemaGetter, logger, 1.2, 0.75)
 
-	idx := repo.GetIndex("StandardTest")
+	idx := repo.GetIndex(context.Background(), "StandardTest")
 	require.NotNil(t, idx)
 
 	// Load queries from file standard_test_queries.json
@@ -326,7 +326,7 @@ func TestRFJourney(t *testing.T) {
 	defer repo.Shutdown(context.Background())
 
 	class := SetupFusionClass(t, repo, schemaGetter, logger, 1.2, 0.75)
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 	docId1 := uint64(1)
 	docId2 := uint64(2)
@@ -727,7 +727,7 @@ func TestRFJourneyWithFilters(t *testing.T) {
 	defer repo.Shutdown(context.Background())
 
 	class := SetupFusionClass(t, repo, schemaGetter, logger, 1.2, 0.75)
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	filter := &filters.LocalFilter{
@@ -942,7 +942,7 @@ func TestStability(t *testing.T) {
 	defer repo.Shutdown(context.Background())
 
 	SetupFusionClass(t, repo, schemaGetter, logger, 1.2, 0.75)
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	docId1 := uint64(1)
@@ -1126,7 +1126,7 @@ func TestHybridOverSearch(t *testing.T) {
 	fos := &fakeObjectSearcher{}
 
 	class := SetupFusionClass(t, repo, schemaGetter, logger, 1.2, 0.75)
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	t.Run("Hybrid", func(t *testing.T) {

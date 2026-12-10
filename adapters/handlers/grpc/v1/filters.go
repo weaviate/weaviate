@@ -353,6 +353,11 @@ func extractPathNew(authorizedGetClass classGetterWithAuthzFunc, className, tena
 		return &filters.Path{Class: schema.ClassName(className), Property: schema.PropertyName(normalizedRefPropName), Child: child}, property, nil
 	case *pb.FilterTarget_MultiTarget:
 		multiTarget := target.GetMultiTarget()
+		// With namespaces off, QualifyRefTarget passes an empty target through, and
+		// authorizedGetClass would authorize "" as every collection.
+		if multiTarget.TargetCollection == "" {
+			return nil, "", fmt.Errorf("filter on multi-target reference property %v needs a target collection", multiTarget.On)
+		}
 		// className is pre-qualified upstream; QualifyRefTarget normalises
 		// caller-supplied TargetCollection against the source NS.
 		linkedClassName, _, err := namespacing.QualifyRefTarget(principal, qualifier, className, multiTarget.TargetCollection)

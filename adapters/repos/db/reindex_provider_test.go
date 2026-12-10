@@ -46,9 +46,8 @@ import (
 //      one tuple never bleeds into a sibling tuple.
 //   5. The builder closure exposes a fresh probe each time so the
 //      backup gate sees the live state, not a stale snapshot.
-//   6. uniqueShardsFromPayload dedupes shards across UnitToShard
-//      entries (multi-property migrations route multiple units to
-//      the same shard).
+//   6. uniqueTaskShards counts each shard once, whatever number of
+//      replica units name it.
 
 // newCleanupRegistryProvider builds a minimal *ReindexProvider with
 // only the cleanup registry initialized. Mirrors the literal-
@@ -226,52 +225,31 @@ func TestCleanupInProgress_ConcurrentRegisterUnregister(t *testing.T) {
 		"final state must be an empty map")
 }
 
-// TestUniqueShardsFromPayload_Dedupes pins that the helper used by
-// [autoCleanupAfterTerminal] to enumerate shards collapses duplicates
-// — multi-property semantic migrations route N units to the same
-// shard, and we must register each shard exactly once so the
-// matching unregister loop releases the slot symmetrically.
-func TestUniqueShardsFromPayload_Dedupes(t *testing.T) {
-	payload := &ReindexTaskPayload{
-		Collection: "C",
-		UnitToShard: map[string]string{
-			"u1": "shardA",
-			"u2": "shardB",
-			"u3": "shardA", // dup
-			"u4": "shardB", // dup
-			"u5": "shardC",
+// A shard registered twice would keep its cleanup slot after the one unregister per shard.
+func TestUniqueTaskShards(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		task *distributedtask.Task
+		want []string
+	}{
+		{
+			name: "every replica of a shard counts once",
+			task: shardTask("shardA", "shardB", "shardA", "shardB", "shardC"),
+			want: []string{"shardA", "shardB", "shardC"},
 		},
+		{name: "no units", task: &distributedtask.Task{}},
+		{name: "empty unit map", task: shardTask()},
+		{name: "unit without a shard", task: shardTask("shardA", ""), want: []string{"shardA"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := uniqueTaskShards(tc.task)
+			if tc.want == nil {
+				require.Empty(t, got)
+				return
+			}
+			assert.ElementsMatch(t, tc.want, got)
+		})
 	}
-	out := uniqueShardsFromPayload(payload)
-	assert.ElementsMatch(t, []string{"shardA", "shardB", "shardC"}, out,
-		"unique shards must include each distinct value exactly once")
-}
-
-// TestUniqueShardsFromPayload_EmptyPayload pins the boundary: an
-// empty UnitToShard returns a nil slice (callers iterate it with
-// range, so nil is correct).
-func TestUniqueShardsFromPayload_EmptyPayload(t *testing.T) {
-	payload := &ReindexTaskPayload{Collection: "C", UnitToShard: nil}
-	require.Nil(t, uniqueShardsFromPayload(payload))
-
-	payload = &ReindexTaskPayload{Collection: "C", UnitToShard: map[string]string{}}
-	require.Nil(t, uniqueShardsFromPayload(payload))
-}
-
-// TestUniqueShardsFromPayload_SkipsEmptyShardName pins defensive
-// handling of a UnitToShard entry whose value is an empty string —
-// a malformed payload should not produce a zero-string registration
-// that the gate would silently never match.
-func TestUniqueShardsFromPayload_SkipsEmptyShardName(t *testing.T) {
-	payload := &ReindexTaskPayload{
-		Collection: "C",
-		UnitToShard: map[string]string{
-			"u1": "shardA",
-			"u2": "",
-		},
-	}
-	out := uniqueShardsFromPayload(payload)
-	assert.ElementsMatch(t, []string{"shardA"}, out)
 }
 
 // A dropped collection is not a failed sweep, and a sweep that did not reach
@@ -279,12 +257,12 @@ func TestUniqueShardsFromPayload_SkipsEmptyShardName(t *testing.T) {
 // wording is the only place that difference reaches the operator.
 //
 // The two sweep paths look at the same disk, so the phase is the only thing
-// that may differ between their lines. A shard that could not be swept is the
-// one outcome that confirms state remains, so it alone is an Error.
+// that may differ between their lines. A shard that could not be swept and one
+// whose cleanup was withheld both need an operator, so both are Errors.
 func TestCleanupSweepSummary(t *testing.T) {
 	const (
 		unchecked = ": the sweep did not reach every shard, so what is on the ones it missed or did not finish is unverified"
-		dropped   = ": the collection is not on this node, so whatever is left here is removed with the collection directory, unless a backup in flight is keeping those files"
+		dropped   = ": the collection is not on this node, so whatever is left here is removed with the collection directory"
 	)
 
 	tests := []struct {
@@ -301,8 +279,7 @@ func TestCleanupSweepSummary(t *testing.T) {
 			wantTail:  ": sweep finished, unloaded shards with nothing to sweep left unloaded",
 		},
 		{
-			// Not a warning, but not a promise the disk is clean either: a
-			// backup in flight makes the delete keep the files.
+			// Not a warning: deleting the collection removes its directory.
 			name:      "the collection is not on this node",
 			outcome:   CleanupSweepDropped,
 			wantLevel: logrus.InfoLevel,
@@ -319,6 +296,12 @@ func TestCleanupSweepSummary(t *testing.T) {
 			outcome:   CleanupSweepFailed,
 			wantLevel: logrus.ErrorLevel,
 			wantTail:  ": a shard could not be swept, so it is left partly swept with nothing scheduled to finish it",
+		},
+		{
+			name:      "a shard's cleanup was withheld",
+			outcome:   CleanupSweepWithheld,
+			wantLevel: logrus.ErrorLevel,
+			wantTail:  ": a shard has a migration record fault, so its cleanup is withheld. Fix that fault and restart the node (or deactivate and reactivate the tenant)",
 		},
 		{
 			// A new outcome nobody wired in here arrives through the max fold,
@@ -399,6 +382,13 @@ func TestClassifyCleanupSweep(t *testing.T) {
 			err:         errors.Join(shardFailed(diskFull), classifyIncompleteWalk(errIndexDropped)),
 			wantOutcome: CleanupSweepFailed,
 			wantFailure: diskFull,
+		},
+		{
+			name: "a shard's cleanup was withheld and then the collection was deleted",
+			err: errors.Join(fmt.Errorf("shard %q: %w", "tenant-1", errCleanupShardWithheld),
+				classifyIncompleteWalk(errIndexDropped)),
+			wantOutcome: CleanupSweepWithheld,
+			wantFailure: errCleanupShardWithheld,
 		},
 		{
 			name:        "a shard failed and the walk was cut short",
@@ -631,6 +621,28 @@ func TestADropNeverUndoesAClaimItDoesNotHold(t *testing.T) {
 			require.Equal(t, 1, p.liveUnits[desc][unit], "the worker holding it now still does")
 			_, sealed := p.SealLocalUnit(desc, unit)
 			require.False(t, sealed, "a teardown must not take the unit out from under it")
+		})
+	}
+}
+
+func TestLookupShardByName(t *testing.T) {
+	open := &Index{}
+	open.shards.Store("tenant-a", &Shard{})
+	closing, closingTenant := closingIndexWithAnUnvisitedShard(t)
+
+	tests := []struct {
+		name    string
+		idx     *Index
+		shard   string
+		wantErr string
+	}{
+		{name: "missing shard", idx: open, shard: "tenant-b", wantErr: `shard "tenant-b" not found`},
+		{name: "index closing", idx: closing, shard: closingTenant, wantErr: fmt.Sprintf("shard %q not found", closingTenant)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := lookupShardByName(tt.idx, tt.shard)
+			require.EqualError(t, err, tt.wantErr)
 		})
 	}
 }

@@ -78,7 +78,7 @@ func TestBM25FJourneyBlock(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 1.2, 0.75, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 
 	require.NotNil(t, idx)
 
@@ -368,7 +368,7 @@ func TestBM25FSinglePropBlock(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 0.5, 1, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	for _, location := range []string{"memory", "disk"} {
@@ -441,7 +441,7 @@ func TestBM25FWithFiltersBlock(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 0.5, 1, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	filter := &filters.LocalFilter{
@@ -563,7 +563,7 @@ func TestBM25FWithFilters_ScoreIsIdenticalWithOrWithoutFilterBlock(t *testing.T)
 
 	props := SetupClassForFilterScoringTest(t, repo, schemaGetter, logger, 1.2, 0.75)
 
-	idx := repo.GetIndex("FilterClass")
+	idx := repo.GetIndex(context.Background(), "FilterClass")
 	require.NotNil(t, idx)
 
 	filter := &filters.LocalFilter{
@@ -653,7 +653,7 @@ func TestBM25FDifferentParamsJourneyBlock(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 0.5, 1, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	for _, location := range []string{"memory", "disk"} {
@@ -737,7 +737,7 @@ func TestBM25FCompareBlock(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 0.5, 1, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	for _, location := range []string{"memory", "disk"} {
@@ -850,7 +850,7 @@ func TestBM25F_ComplexDocumentsBlock(t *testing.T) {
 	for _, location := range []string{"memory", "disk"} {
 
 		classNone, props := SetupClassDocuments(t, repo, schemaGetter, logger, 0.5, 0.75, "none")
-		idxNone := repo.GetIndex(schema.ClassName(classNone))
+		idxNone := repo.GetIndex(context.Background(), schema.ClassName(classNone))
 		require.NotNil(t, idxNone)
 
 		t.Run("single term "+location, func(t *testing.T) {
@@ -882,7 +882,7 @@ func TestBM25F_ComplexDocumentsBlock(t *testing.T) {
 			require.Nil(t, err)
 
 			classEn, properties := SetupClassDocuments(t, repo, schemaGetter, logger, 0.5, 0.75, "en")
-			idxEn := repo.GetIndex(schema.ClassName(classEn))
+			idxEn := repo.GetIndex(context.Background(), schema.ClassName(classEn))
 			require.NotNil(t, idxEn)
 
 			kwrStopwords := &searchparams.KeywordRanking{Type: "bm25", Query: "an example on losing the business"}
@@ -961,7 +961,7 @@ func TestBM25F_SortMultiPropBlock(t *testing.T) {
 	defer repo.Shutdown(context.Background())
 
 	className, props := MultiPropClass(t, repo, schemaGetter, logger, 0.5, 0.75)
-	idx := repo.GetIndex(schema.ClassName(className))
+	idx := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, idx)
 
 	addit := additional.Properties{}
@@ -1057,7 +1057,7 @@ func TestBM25FWithFiltersMemtable(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 0.5, 1, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	filter := &filters.LocalFilter{
@@ -1158,7 +1158,7 @@ func TestBM25FWithFiltersNotEquals(t *testing.T) {
 
 	props, _ := SetupClass(t, repo, schemaGetter, logger, 0.5, 1, "none")
 
-	idx := repo.GetIndex("MyClass")
+	idx := repo.GetIndex(context.Background(), "MyClass")
 	require.NotNil(t, idx)
 
 	notEqualClause := filters.Clause{

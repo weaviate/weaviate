@@ -761,7 +761,7 @@ func TestIndexCleanStalePartialReindexStateLogsOneSummaryPerSweep(t *testing.T) 
 			name:           "a collection already being deleted",
 			staleOnDisk:    true,
 			requestedCause: errIndexDropped,
-			wantMsg:        "partial-reindex cleanup: the collection is not on this node, so whatever is left here is removed with the collection directory, unless a backup in flight is keeping those files",
+			wantMsg:        "partial-reindex cleanup: the collection is not on this node, so whatever is left here is removed with the collection directory",
 			wantLevel:      logrus.InfoLevel,
 		},
 		{
@@ -929,7 +929,7 @@ func TestIndexCleanStalePartialReindexStateReportsUnreadableRecordSets(t *testin
 
 // Pins that a collection already gone is reported as dropped, not clean.
 func TestDBCleanStalePartialReindexStateOnACollectionThatIsNotHere(t *testing.T) {
-	db := &DB{localNodeName: "node1", indices: map[string]*Index{}}
+	db := &DB{localNodeName: "node1", indices: map[string]*Index{}, schemaReader: emptySchemaReader(t)}
 
 	err := db.NewStalePartialReindexSweep(nil)(context.Background(), "Movies", "title", "filterable")
 

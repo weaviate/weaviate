@@ -649,7 +649,13 @@ func TestOutOfMemoryReply(t *testing.T) {
 			{Collection: collection, Uuid: uuid.New().String()},
 		}
 		refs := []*pb.BatchReference{
-			{FromCollection: collection, FromUuid: uuid.New().String(), ToUuid: uuid.New().String(), Name: "ref"},
+			{
+				FromCollection: collection,
+				FromUuid:       uuid.New().String(),
+				ToCollection:   new("TargetCollection"),
+				ToUuid:         uuid.New().String(),
+				Name:           "ref",
+			},
 		}
 
 		checker, _ := newAdmissionChecker(t, 0, admitNone)
@@ -664,9 +670,7 @@ func TestOutOfMemoryReply(t *testing.T) {
 		require.NotEqual(t, -1, oom, "a rejected message must produce an OutOfMemory message")
 		got := sent.all()[oom].GetOutOfMemory()
 		require.Equal(t, []string{objs[0].GetUuid(), objs[1].GetUuid()}, got.GetUuids())
-		require.Equal(t, []string{
-			batch.BEACON_START + refs[0].GetFromCollection() + "/" + refs[0].GetFromUuid() + "/" + refs[0].GetName(),
-		}, got.GetBeacons())
+		require.Equal(t, []string{batch.ReferenceUUID(refs[0])}, got.GetBeacons())
 		require.EqualValues(t, batch.OOM_WAIT_TIME, got.GetWaitTime())
 	})
 }
@@ -1110,7 +1114,13 @@ func Test_receiver_ackForDelay(t *testing.T) {
 			{Collection: collection, Uuid: uuid.New().String()},
 		}
 		refs := []*pb.BatchReference{
-			{FromCollection: collection, FromUuid: uuid.New().String(), ToUuid: uuid.New().String(), Name: "ref"},
+			{
+				FromCollection: collection,
+				FromUuid:       uuid.New().String(),
+				ToCollection:   new("TargetCollection"),
+				ToUuid:         uuid.New().String(),
+				Name:           "ref",
+			},
 		}
 
 		cfg := config.NewBatchStream(new(0.9), new(0.5), new(400*time.Millisecond), nil, nil)
@@ -1127,9 +1137,7 @@ func Test_receiver_ackForDelay(t *testing.T) {
 		require.NotEqual(t, -1, acks)
 		got := sent.all()[acks].GetAcks()
 		require.Equal(t, []string{objs[0].GetUuid(), objs[1].GetUuid()}, got.GetUuids())
-		require.Equal(t, []string{
-			batch.BEACON_START + refs[0].GetFromCollection() + "/" + refs[0].GetFromUuid() + "/" + refs[0].GetName(),
-		}, got.GetBeacons())
+		require.Equal(t, []string{batch.ReferenceUUID(refs[0])}, got.GetBeacons())
 	})
 
 	t.Run("no delay at or below the engage ratio", func(t *testing.T) {
@@ -1329,6 +1337,100 @@ func TestStreamHandlerCollectionResolution(t *testing.T) {
 	}
 }
 
+// enqueue must pass an object with no class part to the worker, which fails it
+// alone, rather than reject the whole message.
+func TestStreamHandlerSkipsEmptyCollection(t *testing.T) {
+	logger := logrus.New()
+	const qualified = "customer1:Movies"
+
+	cases := []struct {
+		name      string
+		principal *models.Principal
+		skipped   string // obj.Collection enqueue must not resolve
+		resolved  string // obj.Collection that resolves to qualified
+	}{
+		{
+			name:      "namespaced principal with empty collection",
+			principal: &models.Principal{Namespace: "customer1"},
+			skipped:   "",
+			resolved:  "Movies",
+		},
+		{
+			name:      "global principal with bare prefix",
+			principal: &models.Principal{IsGlobalOperator: true},
+			skipped:   "customer1:",
+			resolved:  qualified,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			objs := []*pb.BatchObject{
+				{Collection: tc.skipped, Uuid: uuid.New().String()},
+				{Collection: tc.resolved, Uuid: uuid.New().String()},
+			}
+
+			// The strict mock fails the test if enqueue resolves the skipped collection.
+			mockSchemaManager := objects.NewMockClassResolver(t)
+			mockSchemaManager.EXPECT().ResolveAlias(qualified).Return("").Once()
+			mockSchemaManager.EXPECT().GetCachedClassNoAuth(mock.Anything, qualified).
+				Return(map[string]versioned.Class{qualified: {Class: &models.Class{Class: qualified}}}, nil).
+				Once()
+
+			var mu sync.Mutex
+			var batchedUuids, reportedErrors []string
+			mockBatcher := mocks.NewMockBatcher(t)
+			mockBatcher.EXPECT().BatchObjects(mock.Anything, mock.Anything).
+				RunAndReturn(func(_ context.Context, req *pb.BatchObjectsRequest) (*pb.BatchObjectsReply, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					for _, obj := range req.Objects {
+						batchedUuids = append(batchedUuids, obj.Uuid)
+					}
+					return &pb.BatchObjectsReply{}, nil
+				})
+
+			mockAuthenticator := mocks.NewMockauthenticator(t)
+			mockAuthenticator.EXPECT().PrincipalFromContext(ctx).Return(tc.principal, nil).Once()
+
+			mockStream := newMockStream(t)
+			mockStream.EXPECT().Context().Return(ctx).Maybe()
+			mockStream.EXPECT().Send(mock.Anything).RunAndReturn(func(msg *pb.BatchStreamReply) error {
+				mu.Lock()
+				defer mu.Unlock()
+				for _, e := range msg.GetResults().GetErrors() {
+					reportedErrors = append(reportedErrors, e.GetError())
+				}
+				return nil
+			}).Maybe()
+			recvCount := 0
+			mockStream.EXPECT().Recv().RunAndReturn(func() (*pb.BatchStreamRequest, error) {
+				recvCount++
+				switch recvCount {
+				case 1:
+					return newBatchStreamStartRequest(), nil
+				case 2:
+					return newBatchStreamObjsRequest(objs), nil
+				default:
+					return nil, io.EOF
+				}
+			}).Times(3)
+
+			handler, _ := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, wlnamespaces.NewPrefixing())
+			require.NoError(t, handler.Handle(mockStream))
+
+			mu.Lock()
+			defer mu.Unlock()
+			require.Empty(t, reportedErrors, "no object of the message may be rejected")
+			require.ElementsMatch(t, []string{objs[0].GetUuid(), objs[1].GetUuid()}, batchedUuids,
+				"both objects must reach the batcher")
+		})
+	}
+}
+
 // The client must learn which objects were dropped when a message is rejected
 // before it reaches the queue.
 func TestStreamHandlerReportsSchemaResolutionFailures(t *testing.T) {
@@ -1377,7 +1479,12 @@ func TestStreamHandlerReportsSchemaResolutionFailures(t *testing.T) {
 				{Collection: tc.collection, Uuid: uuid.New().String()},
 			}
 			refs := []*pb.BatchReference{
-				{FromCollection: tc.collection, FromUuid: uuid.New().String(), ToUuid: uuid.New().String(), Name: "ref"},
+				{
+					FromCollection: tc.collection,
+					FromUuid:       uuid.New().String(),
+					ToCollection:   new("TargetCollection"),
+					ToUuid:         uuid.New().String(), Name: "ref",
+				},
 			}
 
 			mockBatcher := mocks.NewMockBatcher(t)
@@ -1438,8 +1545,7 @@ func TestStreamHandlerReportsSchemaResolutionFailures(t *testing.T) {
 			defer sentMu.Unlock()
 			require.ElementsMatch(t, []string{objs[0].GetUuid(), objs[1].GetUuid()}, reportedUuids,
 				"every object of the rejected message must be reported to the client")
-			expectedBeacon := batch.BEACON_START + refs[0].GetFromCollection() + "/" + refs[0].GetFromUuid() + "/" + refs[0].GetName()
-			require.ElementsMatch(t, []string{expectedBeacon}, reportedBeacons,
+			require.ElementsMatch(t, []string{batch.ReferenceUUID(refs[0])}, reportedBeacons,
 				"every reference of the rejected message must be reported to the client")
 			require.Len(t, reportedErrors, 3, "one error per object and per reference")
 			for _, e := range reportedErrors {

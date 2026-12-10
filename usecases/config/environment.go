@@ -27,7 +27,7 @@ import (
 	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/entities/sentry"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config/parser"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
@@ -72,8 +72,7 @@ const (
 
 	DefaultMaxShardingCount = 512
 
-	DefaultTransferInactivityTimeout = 5 * time.Minute
-	DefaultHaltForTransferTimeout    = time.Hour
+	DefaultHaltForTransferTimeout = time.Hour
 
 	DefaultTrackVectorDimensionsInterval = 5 * time.Minute
 
@@ -206,6 +205,8 @@ func FromEnv(config *Config) error {
 			minObjects, left)
 	}
 
+	config.IdleShardCollector = NewIdleShardCollector()
+
 	// Lazy load shard size threshold for auto-detection (in GB)
 	// Determines at what total shard size auto-detection enables lazy loading
 	if v := os.Getenv("LAZY_LOAD_SHARD_SIZE_THRESHOLD_GB"); v != "" {
@@ -225,22 +226,57 @@ func FromEnv(config *Config) error {
 		config.ForceFullReplicasSearch = true
 	}
 
-	if v := os.Getenv("TRANSFER_INACTIVITY_TIMEOUT"); v != "" {
-		timeout, err := time.ParseDuration(v)
-		if err != nil {
-			return fmt.Errorf("parse TRANSFER_INACTIVITY_TIMEOUT as duration: %w", err)
-		}
-		config.TransferInactivityTimeout = timeout
-	} else {
-		config.TransferInactivityTimeout = DefaultTransferInactivityTimeout
-	}
-
 	err := parsePositiveDuration(
 		"HALT_FOR_TRANSFER_TIMEOUT",
 		func(val time.Duration) { config.HaltForTransferTimeout = val },
 		DefaultHaltForTransferTimeout,
 	)
 	if err != nil {
+		return err
+	}
+
+	if err := parseNonNegativeDuration("SHUTDOWN_HEARTBEAT_AFTER",
+		func(val time.Duration) { config.ShutdownLog.HeartbeatAfter = val },
+		shutdownreport.DefaultHeartbeatAfter,
+	); err != nil {
+		return err
+	}
+	// A typo such as 1ms for 1m would log a heartbeat line every millisecond.
+	if err := parseDurationVerify("SHUTDOWN_HEARTBEAT_INTERVAL",
+		func(val time.Duration) { config.ShutdownLog.HeartbeatInterval = val },
+		shutdownreport.DefaultHeartbeatInterval,
+		func(d time.Duration) error {
+			if d < time.Second {
+				return fmt.Errorf("SHUTDOWN_HEARTBEAT_INTERVAL must be a duration of at least 1s. Got: %v", d)
+			}
+			return nil
+		},
+	); err != nil {
+		return err
+	}
+	thresholds := shutdownreport.DefaultThresholds()
+	if err := parsePositiveDuration("SHUTDOWN_SLOW_LOG_CLIENT_DRAIN_THRESHOLD",
+		func(val time.Duration) { config.ShutdownLog.Thresholds.ClientDrain = val },
+		thresholds.ClientDrain,
+	); err != nil {
+		return err
+	}
+	if err := parsePositiveDuration("SHUTDOWN_SLOW_LOG_INTERNAL_CLOSE_THRESHOLD",
+		func(val time.Duration) { config.ShutdownLog.Thresholds.InternalClose = val },
+		thresholds.InternalClose,
+	); err != nil {
+		return err
+	}
+	if err := parsePositiveDuration("SHUTDOWN_SLOW_LOG_DB_THRESHOLD",
+		func(val time.Duration) { config.ShutdownLog.Thresholds.DB = val },
+		thresholds.DB,
+	); err != nil {
+		return err
+	}
+	if err := parsePositiveDuration("SHUTDOWN_SLOW_LOG_TOTAL_THRESHOLD",
+		func(val time.Duration) { config.ShutdownLog.Thresholds.Total = val },
+		thresholds.Total,
+	); err != nil {
 		return err
 	}
 
@@ -518,7 +554,8 @@ func FromEnv(config *Config) error {
 		config.Authentication = DefaultAuthentication
 	}
 
-	if os.Getenv("PERSISTENCE_LSM_ACCESS_STRATEGY") == "pread" {
+	// pread is the default, mmap is opt-in
+	if os.Getenv("PERSISTENCE_LSM_ACCESS_STRATEGY") != "mmap" {
 		config.AvoidMmap = true
 	}
 
@@ -838,6 +875,12 @@ func FromEnv(config *Config) error {
 		return err
 	}
 
+	if v, ok := os.LookupEnv("BACKUP_DEDUPE_ENABLED"); ok {
+		config.Backup.DedupeEnabled = configRuntime.NewDynamicValue(entcfg.Enabled(v))
+	} else if config.Backup.DedupeEnabled == nil {
+		config.Backup.DedupeEnabled = configRuntime.NewDynamicValue(false)
+	}
+
 	if entcfg.Enabled(os.Getenv("BACKUP_SKIP_ACCESS_CHECK")) {
 		config.Backup.SkipAccessCheck = true
 	}
@@ -865,6 +908,18 @@ func FromEnv(config *Config) error {
 	} else {
 		config.QueryMaximumResults = DefaultQueryMaximumResults
 	}
+
+	// caps for per-request ef and search probe; file values are already set
+	maxSearchEF, err := resolveSearchCap("HNSW_MAX_SEARCH_EF", config.HNSWMaxSearchEF, DefaultHNSWMaxSearchEF)
+	if err != nil {
+		return err
+	}
+	config.HNSWMaxSearchEF = maxSearchEF
+	maxSearchProbe, err := resolveSearchCap("HFRESH_MAX_SEARCH_PROBE", config.HFreshMaxSearchProbe, DefaultHFreshMaxSearchProbe)
+	if err != nil {
+		return err
+	}
+	config.HFreshMaxSearchProbe = maxSearchProbe
 
 	if v := os.Getenv("QUERY_HYBRID_MAXIMUM_RESULTS"); v != "" {
 		asInt, err := strconv.Atoi(v)
@@ -1109,6 +1164,9 @@ func FromEnv(config *Config) error {
 	}
 
 	config.DisableGraphQL = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_GRAPHQL")))
+	config.DisableObjectIDEndpointsWithoutClass = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_OBJECT_ID_ENDPOINTS_WITHOUT_CLASS")))
+	config.DisableObjectsListWithoutClass = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_OBJECTS_LIST_WITHOUT_CLASS")))
+	config.DisableMultiTargetReferencesWithoutClass = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_MULTI_TARGET_REFERENCES_WITHOUT_CLASS")))
 	licenseState, err := resolveLicenseState()
 	if err != nil {
 		return err
@@ -1157,6 +1215,7 @@ func FromEnv(config *Config) error {
 	}
 
 	config.Replication.AsyncReplicationDisabled = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("ASYNC_REPLICATION_DISABLED")))
+	config.Replication.AsyncReplicationInMaintenanceEnabled = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("ASYNC_REPLICATION_IN_MAINTENANCE_ENABLED")))
 
 	if v := os.Getenv("REPLICA_MOVEMENT_ENABLED"); v != "" {
 		config.ReplicaMovementEnabled = entcfg.Enabled(v)
@@ -1382,6 +1441,10 @@ func FromEnv(config *Config) error {
 		config.DisableTelemetry = true
 	}
 
+	if v := os.Getenv("REDACT_INTERNALS"); v != "" {
+		config.RedactInternals = entcfg.Enabled(v)
+	}
+
 	// Telemetry URL override (useful for local development with telemetry dashboard)
 	if v := os.Getenv("TELEMETRY_URL"); v != "" {
 		config.TelemetryURL = v
@@ -1502,13 +1565,6 @@ func FromEnv(config *Config) error {
 		config.Restrictions.ErrorMessage = configRuntime.NewDynamicValue(val)
 	}, DefaultRestrictionsErrorMessage)
 
-	// explicitly reset sentry config
-	sentry.Config = nil
-	config.Sentry, err = sentry.InitSentryConfig()
-	if err != nil {
-		return fmt.Errorf("parse sentry config from env: %w", err)
-	}
-
 	config.MetadataServer.Enabled = false
 	if entcfg.Enabled(os.Getenv("EXPERIMENTAL_METADATA_SERVER_ENABLED")) {
 		config.MetadataServer.Enabled = true
@@ -1549,9 +1605,6 @@ func FromEnv(config *Config) error {
 		return err
 	}
 
-	// 0 = clean completed tasks on the next tick. Unsafe until the cluster is
-	// fully on the stamp version: a pre-stamp node still derives blockmax truth
-	// from the FINISHED task list, which GCing strands on a cold/unloaded shard.
 	if err = parseIntVerify(
 		"DISTRIBUTED_TASKS_COMPLETED_TASK_TTL_HOURS",
 		int(DefaultDistributedTasksCompletedTaskTTL.Hours()),
@@ -1608,14 +1661,14 @@ func FromEnv(config *Config) error {
 	}
 	config.QuerySlowLogThreshold = configRuntime.NewDynamicValue(querySlowLogThreshold)
 
-	envName := "QUERY_BITMAP_BUFS_MAX_MEMORY"
-	config.QueryBitmapBufsMaxMemory = DefaultQueryBitmapBufsMaxMemory
+	envName := queryBitmapBufsMaxMemoryEnv
 	if v := os.Getenv(envName); v != "" {
 		bytes, err := parseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("%s: %w", envName, err)
 		}
-		config.QueryBitmapBufsMaxMemory = int(bytes)
+		budget := int(bytes)
+		config.QueryBitmapBufsMaxMemory = &budget
 	}
 
 	envName = "QUERY_BITMAP_BUFS_MAX_BUF_SIZE"
@@ -2009,13 +2062,33 @@ func parseIntVerify(envName string, defaultValue int, cb func(val int), verify f
 // pointer always get an initialized pointer. Callers that use DynamicValue treat a Get() result
 // of 0 as "fall through to the per-class or code default".
 func parsePositiveDuration(envName string, cb func(val time.Duration), defaultValue time.Duration) error {
+	return parseDurationVerify(envName, cb, defaultValue, func(d time.Duration) error {
+		if d <= 0 {
+			return fmt.Errorf("%s must be a duration greater than 0. Got: %v", envName, d)
+		}
+		return nil
+	})
+}
+
+func parseNonNegativeDuration(envName string, cb func(val time.Duration), defaultValue time.Duration) error {
+	return parseDurationVerify(envName, cb, defaultValue, func(d time.Duration) error {
+		if d < 0 {
+			return fmt.Errorf("%s must be a duration greater than or equal 0. Got: %v", envName, d)
+		}
+		return nil
+	})
+}
+
+func parseDurationVerify(envName string, cb func(val time.Duration), defaultValue time.Duration,
+	verify func(d time.Duration) error,
+) error {
 	if v := os.Getenv(envName); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("parse %s as duration: %w", envName, err)
 		}
-		if d <= 0 {
-			return fmt.Errorf("%s must be a duration greater than 0. Got: %v", envName, d)
+		if err := verify(d); err != nil {
+			return err
 		}
 		cb(d)
 		return nil
@@ -2067,7 +2140,10 @@ func parseFloatVerify(envName string, defaultValue float64, cb func(val float64)
 }
 
 const (
-	DefaultQueryMaximumResults       = int64(10000)
+	DefaultQueryMaximumResults = int64(10000)
+	// caps for per-request ef / searchProbe, independent of QUERY_MAXIMUM_RESULTS
+	DefaultHNSWMaxSearchEF           = int64(10000)
+	DefaultHFreshMaxSearchProbe      = int64(10000)
 	DefaultQueryHybridMaximumResults = int64(100)
 	DefaultQueryBoostDepth           = 100
 	// DefaultQueryNestedCrossReferenceLimit describes the max number of nested crossrefs returned for a query
@@ -2076,8 +2152,40 @@ const (
 	DefaultQueryCrossReferenceDepthLimit = 5
 
 	DefaultQueryBitmapBufsMaxBufSize = 1 << 25 // 32MB
-	DefaultQueryBitmapBufsMaxMemory  = 1 << 27 // 128MB (2x 32MB, 2x 16MB, 2x 8MB, 2x 4MB, 4x 2MB)
+
+	// QueryBitmapBufsMaxMemoryMemLimitPercent sizes an unset QueryBitmapBufsMaxMemory
+	// as this share of GOMEMLIMIT, kept between the floor and the cap.
+	QueryBitmapBufsMaxMemoryMemLimitPercent = 1
+	QueryBitmapBufsMaxMemoryFloor           = 1 << 27 // 128MB of idle buffers kept across all pooled sizes above 1MB
+	QueryBitmapBufsMaxMemoryCap             = 1 << 30 // 1GB
+
+	queryBitmapBufsMaxMemoryEnv = "QUERY_BITMAP_BUFS_MAX_MEMORY"
 )
+
+// QueryBitmapBufsIdleBudget returns the bitmap buffer pool's idle budget and
+// its source, which is "configured" for a set value, else "derived", "floor" or "cap".
+// aboveMemLimit reports a budget the soft memory limit could not hold.
+func QueryBitmapBufsIdleBudget(configured *int, memLimit int64) (budget int, source string, aboveMemLimit bool) {
+	budget, source = queryBitmapBufsIdleBudget(configured, memLimit)
+	return budget, source, int64(budget) > memLimit
+}
+
+func queryBitmapBufsIdleBudget(configured *int, memLimit int64) (budget int, source string) {
+	if configured != nil {
+		return *configured, "configured"
+	}
+	if memLimit == math.MaxInt64 {
+		return QueryBitmapBufsMaxMemoryFloor, "floor"
+	}
+	derived := memLimit / 100 * QueryBitmapBufsMaxMemoryMemLimitPercent
+	if derived < QueryBitmapBufsMaxMemoryFloor {
+		return QueryBitmapBufsMaxMemoryFloor, "floor"
+	}
+	if derived > QueryBitmapBufsMaxMemoryCap {
+		return QueryBitmapBufsMaxMemoryCap, "cap"
+	}
+	return int(derived), "derived"
+}
 
 const (
 	DefaultPersistenceMemtablesFlushDirtyAfter = 60
@@ -2262,6 +2370,7 @@ func parseClusterConfig() (cluster.Config, error) {
 		BasicAuth: cluster.BasicAuth{
 			Username: basicAuthUsername,
 			Password: basicAuthPassword,
+			SendOnly: configRuntime.NewDynamicValue(false),
 		},
 	}
 
@@ -2650,4 +2759,36 @@ func validateBackupDedupeConvergenceTimeout(val time.Duration) error {
 		return fmt.Errorf("duration between %s and %s expected, got %s", MinBackupDedupeConvergenceTimeout, MaxBackupDedupeConvergenceTimeout, val)
 	}
 	return nil
+}
+
+// SearchCapOrDefault returns v, or def when v was never resolved.
+func SearchCapOrDefault(v, def int64) int64 {
+	if v <= 0 {
+		return def
+	}
+	return v
+}
+
+// resolveSearchCap resolves env var, then config file, then def; 0 falls through.
+func resolveSearchCap(envName string, fileValue, def int64) (int64, error) {
+	if fileValue < 0 {
+		return 0, fmt.Errorf("%s must not be negative in the config file", strings.ToLower(envName))
+	}
+	resolved := fileValue
+	if resolved <= 0 {
+		resolved = def
+	}
+	if v := os.Getenv(envName); v != "" {
+		asInt, err := strconv.Atoi(v)
+		if err != nil {
+			return 0, fmt.Errorf("parse %s as int: %w", envName, err)
+		}
+		if asInt < 0 {
+			return 0, fmt.Errorf("%s must not be negative", envName)
+		}
+		if asInt > 0 {
+			resolved = int64(asInt)
+		}
+	}
+	return resolved, nil
 }

@@ -265,7 +265,6 @@ func validateFilterableTokenizationChange(prop *models.Property, targetTokenizat
 func validateTokenizationChange(
 	class *models.Class,
 	propName, targetTokenization string,
-	reindexTasks []*distributedtask.Task,
 ) (bucketStrategy string, err error) {
 	// Find the property.
 	var targetProp *models.Property
@@ -293,23 +292,36 @@ func validateTokenizationChange(
 		return "", fmt.Errorf("property %q already uses tokenization %q", propName, targetTokenization)
 	}
 
-	// change-tokenization preserves the bucket's existing strategy, derived from
-	// RAFT-consistent state (durable stamp, else class flag/task list) — the
-	// stamp keeps a stamped-blockmax property on StrategyInverted after its task ages out.
-	return lsmkv.DefaultSearchableStrategy(
-		db.SearchablePropertyIsBlockmax(class, propName, reindexTasks)), nil
+	return lsmkv.DefaultSearchableStrategy(db.SearchablePropertyIsBlockmax(class, propName)), nil
 }
 
 // buildUnitSpecs creates UnitSpec entries with GroupID = shardName (= tenant
 // name in MT). This enables per-tenant barrier semantics via OnGroupCompleted.
 func buildUnitSpecs(shardOwnership map[string][]string) []distributedtask.UnitSpec {
+	specs := unitSpecsPerReplica(shardOwnership)
+	for i := range specs {
+		specs[i].Shard, specs[i].Node = "", ""
+	}
+	return specs
+}
+
+// buildReindexUnitSpecs groups by shard only for a multi-tenant semantic run, whose tenants swap one at a time.
+func buildReindexUnitSpecs(shardOwnership map[string][]string, isMT bool, mt db.ReindexMigrationType) []distributedtask.UnitSpec {
+	specs := unitSpecsPerReplica(shardOwnership)
+	if !isMT || !db.IsSemanticMigration(mt) {
+		for i := range specs {
+			specs[i].GroupID = ""
+		}
+	}
+	return specs
+}
+
+func unitSpecsPerReplica(shardOwnership map[string][]string) []distributedtask.UnitSpec {
 	var specs []distributedtask.UnitSpec
 	for nodeName, shards := range shardOwnership {
 		for _, shardName := range shards {
-			unitID := db.MigrationUnitID(shardName, nodeName)
 			specs = append(specs, distributedtask.UnitSpec{
-				ID:      unitID,
-				GroupID: shardName,
+				ID: db.MigrationUnitID(shardName, nodeName), GroupID: shardName, Shard: shardName, Node: nodeName,
 			})
 		}
 	}

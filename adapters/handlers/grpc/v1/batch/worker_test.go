@@ -109,7 +109,7 @@ func TestWorkerLoop(t *testing.T) {
 		require.NotNil(t, report.Stats, "Expected stats to be returned")
 		require.Len(t, report.Successes, 1, "Expected one result to be returned")
 
-		require.Equal(t, toBeacon(ref1), report.Successes[0].GetBeacon(), "Expected second result's beacon to match")
+		require.Equal(t, ReferenceUUID(ref1), report.Successes[0].GetBeacon(), "Expected second result's beacon to match")
 
 		require.Empty(t, rq, "Expected reporting queue to be empty after reading all messages")
 		close(processingQueue) // Allow the draining logic to exit naturally
@@ -207,12 +207,12 @@ func TestWorkerLoop(t *testing.T) {
 
 		require.Equal(t, UUID0, report.Successes[0].GetUuid(), "Expected first success' UUID to match")
 		require.Equal(t, UUID2, report.Successes[1].GetUuid(), "Expected second success' UUID to match")
-		require.Equal(t, toBeacon(ref2), report.Successes[2].GetBeacon(), "Expected third success' beacon to match")
+		require.Equal(t, ReferenceUUID(ref2), report.Successes[2].GetBeacon(), "Expected third success' beacon to match")
 
 		require.Equal(t, "objs error", report.Errors[0].GetError(), "Expected first error to be first non-retriable object error")
 		require.Equal(t, UUID1, report.Errors[0].GetUuid(), "Expected first error's UUID to match")
 		require.Equal(t, "refs error", report.Errors[1].GetError(), "Expected second error to be first non-retriable reference error")
-		require.Equal(t, toBeacon(ref1), report.Errors[1].GetBeacon(), "Expected second error's beacon to match")
+		require.Equal(t, ReferenceUUID(ref1), report.Errors[1].GetBeacon(), "Expected second error's beacon to match")
 
 		require.Empty(t, rq, "Expected reporting queue to be empty after reading all messages")
 		close(processingQueue) // Allow the draining logic to exit naturally
@@ -575,7 +575,7 @@ func TestSendReferencesReplyIndexGuards(t *testing.T) {
 	beaconsOf := func(idxs ...int) []string {
 		out := make([]string, 0, len(idxs))
 		for _, i := range idxs {
-			out = append(out, toBeacon(refs[i]))
+			out = append(out, ReferenceUUID(refs[i]))
 		}
 		return out
 	}
@@ -796,6 +796,225 @@ func TestFanInReplies(t *testing.T) {
 				gotRetriable = append(gotRetriable, obj.GetUuid())
 			}
 			require.ElementsMatch(t, wantRetriable, gotRetriable)
+		})
+	}
+}
+
+func TestSendObjectsBatcherPanic(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "")
+	collection := "TestCollection"
+
+	t.Run("single call fails every object", func(t *testing.T) {
+		objs := newObjs(collection, 5)
+		mockBatcher := mocks.NewMockBatcher(t)
+		mockBatcher.EXPECT().BatchObjects(mock.Anything, mock.Anything).RunAndReturn(
+			func(context.Context, *pb.BatchObjectsRequest) (*pb.BatchObjectsReply, error) {
+				panic("batcher exploded")
+			},
+		).Once()
+
+		rep := processOneRequest(t, mockBatcher, objs, nil, map[string]bool{collection: false})
+
+		require.ElementsMatch(t, uuidsOf(objs, 0, 1, 2, 3, 4), errorUuids(rep))
+		require.Empty(t, successUuids(rep), "a panicked sub-batch must not be acknowledged as written")
+		for _, e := range rep.Errors {
+			require.Contains(t, e.GetError(), "panic occurred")
+		}
+	})
+
+	t.Run("fanout only fails the panicking sub-batch", func(t *testing.T) {
+		objs := newObjs(collection, 20)
+		// fanout is 10 for a vectorising collection, so sub-batches are objs[2i:2i+2]
+		panicFirstUuid := objs[4].GetUuid()
+		mockBatcher := mocks.NewMockBatcher(t)
+		mockBatcher.EXPECT().BatchObjects(mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, req *pb.BatchObjectsRequest) (*pb.BatchObjectsReply, error) {
+				if req.Objects[0].GetUuid() == panicFirstUuid {
+					panic("batcher exploded")
+				}
+				return &pb.BatchObjectsReply{Took: 1}, nil
+			},
+		).Times(10)
+
+		rep := processOneRequest(t, mockBatcher, objs, nil, map[string]bool{collection: true})
+
+		require.ElementsMatch(t, uuidsOf(objs, 4, 5), errorUuids(rep))
+		require.ElementsMatch(t, uuidsOf(objs, 0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19), successUuids(rep))
+	})
+}
+
+func TestSendReferencesBatcherPanic(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "")
+	refs := []*pb.BatchReference{
+		{FromCollection: "Class", FromUuid: uuid.New().String(), ToUuid: uuid.New().String(), Name: "ref"},
+		{FromCollection: "Class", FromUuid: uuid.New().String(), ToUuid: uuid.New().String(), Name: "ref"},
+	}
+	mockBatcher := mocks.NewMockBatcher(t)
+	mockBatcher.EXPECT().BatchReferences(mock.Anything, mock.Anything).RunAndReturn(
+		func(context.Context, *pb.BatchReferencesRequest) (*pb.BatchReferencesReply, error) {
+			panic("batcher exploded")
+		},
+	).Once()
+
+	rep := processOneRequest(t, mockBatcher, nil, refs, nil)
+
+	require.ElementsMatch(t, []string{ReferenceUUID(refs[0]), ReferenceUUID(refs[1])}, errorBeacons(rep))
+	require.Empty(t, successBeacons(rep))
+}
+
+func TestWorkerSurvivesPanic(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "")
+	collection := "TestCollection"
+	okObjs := newObjs(collection, 1)
+
+	validObj := newObjs(collection, 1)[0]
+	refs := []*pb.BatchReference{
+		{FromCollection: "Class", FromUuid: uuid.New().String(), Name: "ref", ToUuid: uuid.New().String()},
+		{FromCollection: "Class", FromUuid: uuid.New().String(), Name: "ref", ToUuid: uuid.New().String()},
+	}
+	// the nil object panics in sendObjects, outside the batcher call
+	withNilObj := func(refs []*pb.BatchReference) func(done func()) *processRequest {
+		return func(done func()) *processRequest {
+			return &processRequest{
+				objects:    []*pb.BatchObject{nil, validObj},
+				references: refs,
+				streamId:   StreamId,
+				streamCtx:  context.Background(),
+				onComplete: done,
+				onStart:    func() {},
+			}
+		}
+	}
+
+	tests := []struct {
+		name string
+		// first returns the request whose processing panics
+		first func(done func()) *processRequest
+		setup func(b *mocks.MockBatcher)
+		// wantFirstErrors is the number of errors the first request must report
+		// with no successes; zero means it need not report at all
+		wantFirstErrors int
+		wantErrUuids    []string
+		wantErrBeacons  []string
+	}{
+		{
+			name:            "panic outside the batcher call fails every object",
+			first:           withNilObj(nil),
+			setup:           func(b *mocks.MockBatcher) {},
+			wantFirstErrors: 2,
+			wantErrUuids:    []string{"", validObj.GetUuid()},
+			wantErrBeacons:  []string{"", ""},
+		},
+		{
+			name:            "panic in the objects part also fails the references",
+			first:           withNilObj(refs),
+			setup:           func(b *mocks.MockBatcher) {},
+			wantFirstErrors: 4,
+			wantErrUuids:    []string{"", validObj.GetUuid(), "", ""},
+			wantErrBeacons:  []string{"", "", ReferenceUUID(refs[0]), ReferenceUUID(refs[1])},
+		},
+		{
+			name: "nil stream context",
+			first: func(done func()) *processRequest {
+				return &processRequest{streamId: StreamId, onComplete: done, onStart: func() {}}
+			},
+			setup: func(b *mocks.MockBatcher) {},
+		},
+		{
+			name: "panic in the batcher call",
+			first: func(done func()) *processRequest {
+				return &processRequest{
+					objects:    newObjs(collection, 1),
+					streamId:   StreamId,
+					streamCtx:  context.Background(),
+					onComplete: done,
+					onStart:    func() {},
+				}
+			},
+			setup: func(b *mocks.MockBatcher) {
+				b.EXPECT().BatchObjects(mock.Anything, mock.MatchedBy(func(r *pb.BatchObjectsRequest) bool {
+					return r.Objects[0].GetUuid() != okObjs[0].GetUuid()
+				})).RunAndReturn(func(context.Context, *pb.BatchObjectsRequest) (*pb.BatchObjectsReply, error) {
+					panic("batcher exploded")
+				}).Once()
+			},
+			wantFirstErrors: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockBatcher := mocks.NewMockBatcher(t)
+			tt.setup(mockBatcher)
+			mockBatcher.EXPECT().BatchObjects(mock.Anything, mock.Anything).Return(&pb.BatchObjectsReply{Took: 1}, nil).Once()
+
+			reportingQueues := NewReportingQueues()
+			reportingQueues.Make(StreamId)
+			processingQueue := NewProcessingQueue()
+			var wg sync.WaitGroup
+			StartBatchWorkers(&wg, 1, processingQueue, reportingQueues, mockBatcher, logrus.New())
+
+			firstDone := make(chan struct{})
+			secondDone := make(chan struct{})
+			go func() {
+				processingQueue <- tt.first(func() { close(firstDone) })
+				processingQueue <- &processRequest{
+					objects:                       okObjs,
+					streamId:                      StreamId,
+					streamCtx:                     context.Background(),
+					usesVectorisationByCollection: map[string]bool{collection: false},
+					onComplete:                    func() { close(secondDone) },
+					onStart:                       func() {},
+				}
+			}()
+
+			rq, ok := reportingQueues.Get(StreamId)
+			require.True(t, ok)
+			next := func() *report {
+				select {
+				case rep := <-rq:
+					return rep
+				case <-time.After(10 * time.Second):
+					t.Fatal("the worker did not report after the panic")
+					return nil
+				}
+			}
+
+			if tt.wantFirstErrors > 0 {
+				rep := next()
+				require.Empty(t, rep.Successes, "a panicked request must not report successes")
+				require.Len(t, rep.Errors, tt.wantFirstErrors)
+				if tt.wantErrUuids != nil {
+					require.ElementsMatch(t, tt.wantErrUuids, errorUuids(rep))
+					require.ElementsMatch(t, tt.wantErrBeacons, errorBeacons(rep))
+				}
+			}
+
+			// without a first report the second one may still be preceded by an empty one
+			rep := next()
+			for len(rep.Successes) == 0 && tt.wantFirstErrors == 0 {
+				rep = next()
+			}
+			require.ElementsMatch(t, uuidsOf(okObjs, 0), successUuids(rep))
+			select {
+			case <-firstDone:
+			case <-time.After(10 * time.Second):
+				t.Fatal("onComplete of the panicked request did not run")
+			}
+			select {
+			case <-secondDone:
+			case <-time.After(10 * time.Second):
+				t.Fatal("onComplete of the second request did not run")
+			}
+
+			close(processingQueue)
+			done := make(chan struct{})
+			go func() { wg.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("worker did not shut down")
+			}
 		})
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	command "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/types"
 	"github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/cluster/mocks"
@@ -198,53 +199,120 @@ func TestProposeBarrier_ConcurrentCallersShareOneBarrier(t *testing.T) {
 		"%d concurrent first-of-term callers appended one barrier each", callers)
 }
 
-// The tenant lock is held across the apply, so a caller can wait on it long
-// enough for leadership to turn over. A term confirmed before that wait says
-// nothing about the term it wakes up in, so the gate must run after the lock.
-//
-// Red if the gate moves back above the tenant lock: the caller passes it on the
-// memo while the term is still current, and issues no barrier once the
-// confirmation is invalidated under it.
-func TestProposeBarrier_ReconfirmsAfterWaitingOnTheTenantLock(t *testing.T) {
-	srv, m := newBarrierTestStore(t)
-	st := srv.store
-	m.indexer.On("AddTenants", mock.Anything, mock.Anything).Return(nil).Maybe()
-	st.schemaManager.SetTenantLimit(func() int { return 100 }, nil)
-
+// A caller can wait on the tenant, home-node or task lock long enough for leadership to turn over, so waitLeaderFSMCaughtUp must run after the lock.
+// Red if it moves above a lock, since the caller then trusts the stale memo and issues no barrier.
+func TestProposeBarrier_ReconfirmsAfterWaitingOnALock(t *testing.T) {
 	const class = "Docs"
-	sub, err := proto.Marshal(&command.AddTenantsRequest{
-		ClusterNodes: []string{st.cfg.NodeID},
+	addT1, err := proto.Marshal(&command.AddTenantsRequest{
+		ClusterNodes: []string{"Node-1"},
 		Tenants:      []*command.Tenant{{Name: "t1", Status: "HOT"}},
 	})
 	require.NoError(t, err)
-	addTenants := &command.ApplyRequest{
-		Type: command.ApplyRequest_TYPE_ADD_TENANT, Class: class, SubCommand: sub,
+	deleteT1, err := proto.Marshal(&command.DeleteTenantsRequest{Tenants: []string{"t1"}})
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name  string
+		locks func(*Store) *evictingKeyRWLocker
+		key   string
+		req   *command.ApplyRequest
+	}{
+		{
+			name: "tenant add waits on the tenant lock", locks: func(st *Store) *evictingKeyRWLocker { return st.tenantAddLocks }, key: class,
+			req: &command.ApplyRequest{Type: command.ApplyRequest_TYPE_ADD_TENANT, Class: class, SubCommand: addT1},
+		},
+		{
+			name: "class create waits on the home-node lock", locks: func(st *Store) *evictingKeyRWLocker { return st.homeNodesLocks }, key: "acme",
+			req: addClassCmd(t, "acme:X"),
+		},
+		{
+			name: "tenant delete waits on the task lock", locks: func(st *Store) *evictingKeyRWLocker { return st.taskMovementLocks }, key: classLockKey(class),
+			req: &command.ApplyRequest{Type: command.ApplyRequest_TYPE_DELETE_TENANT, Class: class, SubCommand: deleteT1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, m := newBarrierTestStore(t)
+			st := srv.store
+			m.indexer.On("AddTenants", mock.Anything, mock.Anything).Return(nil).Maybe()
+			st.schemaManager.SetTenantLimit(func() int { return 100 }, nil)
+			locks := tc.locks(st)
+
+			// A warm memo is what lets a gate above the lock issue nothing.
+			require.NoError(t, st.waitLeaderFSMCaughtUp())
+
+			locks.Lock(tc.key)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = st.Execute(tc.req)
+			}()
+
+			// Invalidating the memo stands in for the leadership turnover.
+			require.Eventually(t, func() bool { return lockRefs(locks, tc.key) > 1 },
+				10*time.Second, time.Millisecond, "the caller never reached the lock")
+			st.fsmCaughtUpTerm.Store(0)
+			before := barrierCount(t, st)
+
+			locks.Unlock(tc.key)
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("Execute never returned")
+			}
+
+			require.Equal(t, float64(1), barrierCount(t, st)-before,
+				"a stale confirmation must be re-established after the lock wait")
+		})
 	}
+}
 
-	// Confirm the term first, so a gate above the lock would find the memo warm
-	// and issue nothing. Without this the two orderings are indistinguishable.
-	require.NoError(t, st.waitLeaderFSMCaughtUp())
+// A task header query on a leader that has not applied its inherited log is refused at once and answered after one
+// background barrier. Refusing never waits: the query can run inside an FSM apply, which a barrier waits on.
+func TestQuery_RefusesTaskHeadersUntilTheLeaderCaughtUp(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		follower      bool
+		catchUpLocked bool
+	}{
+		{name: "on a leader"},
+		{name: "while a catch-up holds its lock", catchUpLocked: true},
+		{name: "on a node that cannot confirm", follower: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &command.QueryRequest{Type: command.QueryRequest_TYPE_DISTRIBUTED_TASK_HEADERS}
+			if tc.follower {
+				m := NewMockStore(t, "node-1", 0)
+				attachFollowerRaft(t, m.store)
+				_, err := m.store.Query(req)
+				require.ErrorIs(t, err, types.ErrFSMNotCaughtUp)
+				return
+			}
+			srv, _ := newBarrierTestStore(t)
+			st := srv.store
+			add, err := json.Marshal(&command.AddDistributedTaskRequest{Namespace: "ns", Id: "Pending", UnitIds: []string{"u"}})
+			require.NoError(t, err)
+			require.NoError(t, st.distributedTasksManager.AddTask(&command.ApplyRequest{SubCommand: add}, 1))
+			st.fsmCaughtUpTerm.Store(0)
+			before := barrierCount(t, st)
+			if tc.catchUpLocked {
+				st.fsmCatchUpMu.Lock()
+			}
 
-	st.tenantAddLocks.Lock(class)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = st.Execute(addTenants)
-	}()
+			start := time.Now()
+			_, err = srv.Query(context.Background(), req)
+			require.ErrorIs(t, err, types.ErrFSMNotCaughtUp)
+			require.Less(t, time.Since(start), 100*time.Millisecond)
+			if tc.catchUpLocked {
+				st.fsmCatchUpMu.Unlock()
+			}
 
-	// Let the caller reach the lock, then invalidate the confirmation it would
-	// have been travelling on — this stands in for the leadership turnover.
-	time.Sleep(300 * time.Millisecond)
-	st.fsmCaughtUpTerm.Store(0)
-	before := barrierCount(t, st)
-
-	st.tenantAddLocks.Unlock(class)
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Execute never returned")
+			var resp *command.QueryResponse
+			require.Eventually(t, func() bool {
+				resp, err = srv.Query(context.Background(), req)
+				return err == nil
+			}, 10*time.Second, 10*time.Millisecond)
+			require.Contains(t, string(resp.Payload), `"Pending"`)
+			require.Equal(t, float64(1), barrierCount(t, st)-before)
+		})
 	}
-
-	require.Equal(t, float64(1), barrierCount(t, st)-before,
-		"a stale confirmation must be re-established after the tenant-lock wait")
 }

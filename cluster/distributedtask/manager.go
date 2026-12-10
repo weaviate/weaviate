@@ -16,14 +16,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/jonboulle/clockwork"
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/entities/models"
 )
 
 func errTaskNotRunning(namespace, taskID string, version uint64) error {
@@ -51,34 +53,116 @@ type Manager struct {
 	// [SchemaMutationDetector] godoc for the motivating bug).
 	schemaMutationDetectors map[string]SchemaMutationDetector
 
-	// Per-namespace payload→collection extractors. Absent ⇒ namespace is
-	// not collection-scoped and survives DeleteTasksForCollection.
-	collectionExtractors   map[string]CollectionExtractor
+	readOnlyClass func(collection string) *models.Class
+
+	headerDecoders         map[string]HeaderDecoder
 	targetVectorExtractors map[string]TargetVectorExtractor
-
-	completedTaskTTL time.Duration
-
-	clock clockwork.Clock
 
 	logger logrus.FieldLogger
 
 	// notifier is signalled after every state-changing apply
 	// (AddTask, RecordUnitCompletion, UpdateUnitProgress, CancelTask) so
-	// the Scheduler runs an immediate scheduling cycle instead of waiting
+	// the Scheduler runs a scheduling cycle, paced by a minimum gap, instead of waiting
 	// for its next periodic tick. nil-safe so the Manager can be used in
 	// tests and during bootstrap before the Scheduler is wired up. The
 	// notifier's Wake() must be non-blocking — it is called under the
 	// Manager's write lock to ensure every successful apply produces a
 	// wake-up that observers cannot miss.
 	notifier SchedulerNotifier
+
+	changes map[string]map[string]*taskChange
+	copied  *TaskCopy
 }
 
-// CheckPropertyUpdate consults every registered
-// [SchemaMutationDetector] against the current FSM-stored task list
-// and returns the first conflict reported. Called by the schema FSM's
-// UpdateProperty apply path BEFORE the merge is applied; returning a
-// non-nil error causes the apply to reject with that error.
-//
+// taskChange marks what changed in one task, and taskLevel makes the scheduler check every group.
+type taskChange struct {
+	addedOrRemoved bool
+	taskLevel      bool
+	units          map[string]struct{}
+	groups         map[string]struct{}
+}
+
+func (c *taskChange) unit(id string) {
+	if c.units == nil {
+		c.units = map[string]struct{}{}
+	}
+	c.units[id] = struct{}{}
+}
+
+func (c *taskChange) group(group string) {
+	if c.groups == nil {
+		c.groups = map[string]struct{}{}
+	}
+	c.groups[group] = struct{}{}
+}
+
+func (m *Manager) markWithLock(namespace, taskID string) *taskChange {
+	byID := m.changes[namespace]
+	if byID == nil {
+		byID = map[string]*taskChange{}
+		m.changes[namespace] = byID
+	}
+	change := byID[taskID]
+	if change == nil {
+		change = &taskChange{}
+		byID[taskID] = change
+	}
+	return change
+}
+
+// UpdateTaskCopy brings c up to date, in time proportional to the changes since the last call when c is the copy
+// that call updated. Any other copy gets a full copy, so the change log serves one consumer, the scheduler.
+func (m *Manager) UpdateTaskCopy(c *TaskCopy) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	defer clear(m.changes)
+
+	if c != m.copied {
+		m.copied = c
+		c.tasks = make(map[string]map[string]*Task, len(m.tasks))
+		for namespace, tasks := range m.tasks {
+			for id, task := range tasks {
+				c.set(namespace, id, task.Clone())
+				c.changedOf(task.TaskDescriptor).all = true
+			}
+		}
+		return nil
+	}
+	for namespace, byID := range m.changes {
+		for id, change := range byID {
+			src, dst := m.tasks[namespace][id], c.tasks[namespace][id]
+			switch {
+			case src == nil:
+				delete(c.tasks[namespace], id)
+			case dst == nil || change.addedOrRemoved:
+				c.set(namespace, id, src.Clone())
+				c.changedOf(src.TaskDescriptor).all = true
+			default:
+				changedGroupsOf(c.changedOf(src.TaskDescriptor), src, change)
+				dst.copyChangesFrom(src, change)
+			}
+		}
+	}
+	return nil
+}
+
+// changedGroupsOf needs no group for a removed unit, because the apply that calls forgetGroups marks the removed units' groups.
+func changedGroupsOf(changed *changedGroups, src *Task, change *taskChange) {
+	if change.taskLevel {
+		changed.all = true
+		return
+	}
+	for id := range change.units {
+		if u := src.Units[id]; u != nil {
+			changed.add(u.GroupID)
+		}
+	}
+	for group := range change.groups {
+		changed.add(group)
+	}
+}
+
+// CheckPropertyUpdate returns the first conflict a detector reports for this update, before the FSM applies it.
 // RAFT-deterministic by construction: under m.mu (write lock to match
 // the apply paths that mutate m.tasks), every node sees the same task
 // list at the same applyIndex, and each detector is contractually a
@@ -89,9 +173,23 @@ type Manager struct {
 // namespace flags the update. Empty fast-path keeps the schema apply
 // path free of allocations in the common case.
 func (m *Manager) CheckPropertyUpdate(className, propertyName string) error {
-	return m.dispatchSchemaMutation(func(d SchemaMutationDetector, existing []*Task) error {
+	return m.dispatchSchemaMutation(className, func(d SchemaMutationDetector, existing []*Task) error {
 		return d.CheckPropertyUpdate(className, propertyName, existing)
 	})
+}
+
+func (m *Manager) CheckMigrationPropertyUpdate(className, propertyName string, run api.MigrationRun) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gate, ok := m.schemaMutationDetectors[run.Namespace].(CutoverOutcome)
+	if !ok {
+		return nil
+	}
+	task := m.tasks[run.Namespace][run.ID]
+	if task != nil && task.Version != run.Version {
+		task = nil
+	}
+	return gate.CheckMigrationPropertyUpdate(className, propertyName, task)
 }
 
 // CheckClassMutation consults every registered
@@ -101,7 +199,7 @@ func (m *Manager) CheckPropertyUpdate(className, propertyName string) error {
 //
 // Same RAFT-determinism contract as CheckPropertyUpdate.
 func (m *Manager) CheckClassMutation(className string) error {
-	return m.dispatchSchemaMutation(func(d SchemaMutationDetector, existing []*Task) error {
+	return m.dispatchSchemaMutation(className, func(d SchemaMutationDetector, existing []*Task) error {
 		return d.CheckClassMutation(className, existing)
 	})
 }
@@ -113,7 +211,7 @@ func (m *Manager) CheckClassMutation(className string) error {
 //
 // Same RAFT-determinism contract as CheckPropertyUpdate.
 func (m *Manager) CheckTenantMutation(className string, tenants []string) error {
-	return m.dispatchSchemaMutation(func(d SchemaMutationDetector, existing []*Task) error {
+	return m.dispatchSchemaMutation(className, func(d SchemaMutationDetector, existing []*Task) error {
 		return d.CheckTenantMutation(className, tenants, existing)
 	})
 }
@@ -135,6 +233,9 @@ func (m *Manager) CheckVectorConfigRemoval(className string, removedVectors, sha
 		}
 		var existing []*Task
 		for _, t := range m.tasks[namespace] {
+			if t.OnKnownOtherCollection(className) {
+				continue
+			}
 			existing = append(existing, t)
 		}
 		if err := gate.CheckVectorConfigRemoval(className, removedVectors, shards, existing); err != nil {
@@ -144,11 +245,32 @@ func (m *Manager) CheckVectorConfigRemoval(className string, removedVectors, sha
 	return nil
 }
 
-// dispatchSchemaMutation is the shared body of CheckPropertyUpdate /
-// CheckClassMutation / CheckTenantMutation. Walks every registered
-// [SchemaMutationDetector], hands it the namespace-scoped task list,
-// returns the first conflict the call closure reports.
-func (m *Manager) dispatchSchemaMutation(callDetector func(SchemaMutationDetector, []*Task) error) error {
+// CheckVectorConfigRemovalAtPropose consults every registered detector that
+// implements [VectorConfigRemovalProposeGate]. Called on the leader before an
+// UpdateClass is appended; a non-nil error refuses the propose.
+func (m *Manager) CheckVectorConfigRemovalAtPropose(className string, removedVectors, shards []string) error {
+	if len(removedVectors) == 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for namespace, detector := range m.schemaMutationDetectors {
+		gate, ok := detector.(VectorConfigRemovalProposeGate)
+		if !ok {
+			continue
+		}
+		var existing []*Task
+		for _, t := range m.tasks[namespace] {
+			existing = append(existing, t)
+		}
+		if err := gate.CheckVectorConfigRemovalAtPropose(className, removedVectors, shards, existing); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Manager) dispatchSchemaMutation(className string, callDetector func(SchemaMutationDetector, []*Task) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.schemaMutationDetectors) == 0 {
@@ -160,6 +282,9 @@ func (m *Manager) dispatchSchemaMutation(callDetector func(SchemaMutationDetecto
 		}
 		var existing []*Task
 		for _, t := range m.tasks[namespace] {
+			if t.OnKnownOtherCollection(className) {
+				continue
+			}
 			existing = append(existing, t)
 		}
 		if err := callDetector(detector, existing); err != nil {
@@ -195,10 +320,6 @@ func (m *Manager) notifySchedulerWithLock() {
 }
 
 type ManagerParameters struct {
-	Clock clockwork.Clock
-
-	CompletedTaskTTL time.Duration
-
 	Logger logrus.FieldLogger
 
 	// ConflictDetectors and SchemaMutationDetectors decide which applies the
@@ -206,52 +327,48 @@ type ManagerParameters struct {
 	// replayed entry gets the verdict this build gives it live.
 	ConflictDetectors       map[string]ConflictDetector
 	SchemaMutationDetectors map[string]SchemaMutationDetector
+	ReadOnlyClass           func(collection string) *models.Class
 }
 
 func NewManager(params ManagerParameters) *Manager {
-	if params.Clock == nil {
-		params.Clock = clockwork.NewRealClock()
+	headerDecoders := map[string]HeaderDecoder{}
+	for namespace, detector := range params.ConflictDetectors {
+		headerDecoders[namespace] = detector
 	}
-
+	for namespace, detector := range params.SchemaMutationDetectors {
+		if decoder, ok := detector.(HeaderDecoder); ok {
+			headerDecoders[namespace] = decoder
+		}
+	}
 	return &Manager{
 		tasks:                  make(map[string]map[string]*Task),
-		collectionExtractors:   make(map[string]CollectionExtractor),
+		changes:                make(map[string]map[string]*taskChange),
+		headerDecoders:         headerDecoders,
 		targetVectorExtractors: make(map[string]TargetVectorExtractor),
 
 		conflictDetectors:       params.ConflictDetectors,
 		schemaMutationDetectors: params.SchemaMutationDetectors,
+		readOnlyClass:           params.ReadOnlyClass,
 
-		completedTaskTTL: params.CompletedTaskTTL,
-
-		clock:  params.Clock,
 		logger: params.Logger,
 	}
 }
 
-// RegisterCollectionExtractor opts a task namespace into DeleteTasksForCollection's
-// cascade. Extractor may run concurrently, with or without the Manager lock — must not block or recurse. Last
-// write wins per namespace; nil / empty arguments are silently dropped.
-// It also keeps this namespace's tasks and replica movements from running on the same collection at once (HasActiveTaskForCollection, CollectionOfTask).
-func (m *Manager) RegisterCollectionExtractor(namespace string, extractor CollectionExtractor) {
-	if namespace == "" || extractor == nil {
-		return
+func (m *Manager) headerFor(namespace string, payload []byte) TaskHeader {
+	decoder := m.headerDecoders[namespace]
+	if decoder == nil {
+		return nil
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.collectionExtractors[namespace] = extractor
+	header, err := decoder.DecodeHeader(payload)
+	if err != nil {
+		reason := err.Error()
+		reason = reason[:min(len(reason), 200)]
+		m.logger.WithField("namespace", namespace).Warnf("task payload has no readable header, so checks treat it as unparseable: %s", reason)
+		return nil
+	}
+	return header
 }
 
-// cacheCollectionWithLock runs once per add or restore, since HasActiveTaskForCollection runs on every replica copy.
-func (m *Manager) cacheCollectionWithLock(task *Task) {
-	if extractor := m.collectionExtractors[task.Namespace]; extractor != nil {
-		if c, ok := extractor(task.Payload); ok {
-			task.collection = c
-		}
-	}
-}
-
-// RegisterTargetVectorExtractor opts a task namespace into
-// PurgeTasksForCollectionTargetVectors. Same contract as RegisterCollectionExtractor.
 func (m *Manager) RegisterTargetVectorExtractor(namespace string, extractor TargetVectorExtractor) {
 	if namespace == "" || extractor == nil {
 		return
@@ -279,9 +396,7 @@ var ErrTaskStillActiveForTargetVectors = errors.New("a task bound to these targe
 // inheritance — the caller must refuse the marker introduction and let the
 // client retry once the task settles. NOTE: SWAPPING normally lasts
 // milliseconds, but a node that dies before delivering its post-completion
-// ack holds SWAPPING indefinitely (finalize waits for every node, CancelTask
-// accepts only STARTED, the TTL pruner skips active tasks) — until that is
-// operable, only DeleteClass clears such a wedge.
+// ack holds SWAPPING until it acks; only DeleteClass clears such a wedge.
 //
 // Overlap semantics: a record is purged WHOLE when ANY of its target vectors
 // overlaps `targets` — records are atomic, so a multi-target record's
@@ -312,6 +427,9 @@ func (m *Manager) PurgeTasksForCollectionTargetVectors(collection string, target
 			continue
 		}
 		for taskID, task := range tasksByID {
+			if task.OnKnownOtherCollection(collection) {
+				continue
+			}
 			c, taskTargetVectors, ok := extractor(task.Payload)
 			// EqualFold: collection names are case-insensitive identifiers, and a
 			// byte-exact purge would be strictly weaker than the EqualFold
@@ -339,16 +457,13 @@ func (m *Manager) PurgeTasksForCollectionTargetVectors(collection string, target
 	var removed []TaskDescriptor
 	for _, hit := range matches {
 		delete(m.tasks[hit.namespace], hit.taskID)
+		m.markWithLock(hit.namespace, hit.taskID).addedOrRemoved = true
 		removed = append(removed, hit.desc)
 	}
 	return removed, nil
 }
 
-// DeleteTasksForCollection drops tasks whose payload binds to `collection`. Called
-// from the schema FSM on DELETE_CLASS so a drop+recreate of the same class name
-// starts with a clean task slate. Empty `collection` is rejected (an extractor
-// emitting ("", true) on stray bytes would otherwise wipe the cluster).
-// See weaviate/0-weaviate-issues#231.
+// DeleteTasksForCollection drops every task bound to collection, so a dropped and recreated class starts with no tasks.
 func (m *Manager) DeleteTasksForCollection(collection string) []TaskDescriptor {
 	if collection == "" {
 		return nil
@@ -359,48 +474,63 @@ func (m *Manager) DeleteTasksForCollection(collection string) []TaskDescriptor {
 
 	var removed []TaskDescriptor
 	for namespace, tasksByID := range m.tasks {
-		extractor, ok := m.collectionExtractors[namespace]
-		if !ok || extractor == nil {
-			continue
-		}
 		for taskID, task := range tasksByID {
-			c, ok := extractor(task.Payload)
 			// EqualFold, matching PurgeTasksForCollectionTargetVectors and every
 			// payload consumer: collection names are case-insensitive
 			// identifiers, and a byte-exact cascade would leak a case-twin
 			// record past DELETE_CLASS.
-			if !ok || !strings.EqualFold(c, collection) {
+			if !strings.EqualFold(task.collection(), collection) {
 				continue
 			}
 			delete(tasksByID, taskID)
+			m.markWithLock(namespace, taskID).addedOrRemoved = true
 			removed = append(removed, task.TaskDescriptor)
 		}
 	}
 	return removed
 }
 
-func (m *Manager) CollectionOfTask(namespace string, payload []byte) string {
-	extractor := m.collectionExtractor(namespace)
-	if extractor == nil {
-		return ""
+func (m *Manager) ForgetGroupsForCollection(collection string, groups []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for namespace := range m.headerDecoders {
+		for _, task := range m.tasks[namespace] {
+			if task.Status.IsActive() || !task.NeedsPreparationBarrier ||
+				!strings.EqualFold(task.collection(), collection) {
+				continue
+			}
+			change := m.markWithLock(namespace, task.ID)
+			for _, group := range groups {
+				change.group(group)
+				for _, id := range task.groups[group] {
+					change.unit(id)
+				}
+			}
+			task.forgetGroups(groups)
+		}
 	}
-	collection, _ := extractor(payload)
-	return collection
 }
 
-func (m *Manager) collectionExtractor(namespace string) CollectionExtractor {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.collectionExtractors[namespace]
+func (m *Manager) CollectionOfTask(namespace string, payload []byte) string {
+	decoder := m.headerDecoders[namespace]
+	if decoder == nil {
+		return ""
+	}
+	collection, err := decoder.DecodeCollection(payload)
+	if err != nil {
+		return ""
+	}
+	return collection
 }
 
 func (m *Manager) HasActiveTaskForCollection(collection string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	for ns := range m.collectionExtractors {
+	for ns := range m.headerDecoders {
 		for _, task := range m.tasks[ns] {
-			if task.Status.IsActive() && strings.EqualFold(task.collection, collection) {
+			if task.Status.IsActive() && strings.EqualFold(task.collection(), collection) {
 				return true
 			}
 		}
@@ -432,14 +562,7 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 		}
 	}
 
-	// Cluster-wide conflict check: if [ManagerParameters.ConflictDetectors]
-	// holds a [ConflictDetector] for this namespace, give it the chance to
-	// reject the new task based on the FSM-stored task list. This
-	// closes the multi-node parallel-submit race the REST handler's
-	// per-node submit lock cannot cover (#10675 family,
-	// parallel-migration bug). The detector must be a pure function
-	// of (newPayload, existingTasks) — see the ConflictDetector
-	// godoc on the FSM-determinism contract.
+	header := m.headerFor(r.Namespace, r.Payload)
 	if cd, ok := m.conflictDetectors[r.Namespace]; ok && cd != nil {
 		if cncd, isCross := cd.(CrossNamespaceConflictDetector); isCross {
 			if err := cncd.CheckCrossNamespaceConflict(r.Payload, m.tasks); err != nil {
@@ -448,11 +571,15 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 			}
 		}
 
+		if header == nil {
+			return wrapPermanent(ErrTaskConflict,
+				fmt.Sprintf("task %s/%s conflicts with existing task: its payload has no readable header", r.Namespace, r.Id))
+		}
 		var existing []*Task
 		for _, t := range m.tasks[r.Namespace] {
 			existing = append(existing, t)
 		}
-		if err := cd.CheckConflict(r.Payload, existing); err != nil {
+		if err := cd.CheckConflict(header, r.Payload, existing); err != nil {
 			// Wrap the permanent-rejection sentinel (see [ErrTaskConflict]) so
 			// the REST submit path classifies this as 409, not 500.
 			return wrapPermanent(ErrTaskConflict,
@@ -478,6 +605,8 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 			newTask.Units[spec.Id] = &Unit{
 				ID:      spec.Id,
 				GroupID: spec.GroupId,
+				Shard:   spec.Shard,
+				NodeID:  spec.Node,
 				Status:  UnitStatusPending,
 			}
 		}
@@ -492,9 +621,11 @@ func (m *Manager) AddTask(c *api.ApplyRequest, seqNum uint64) error {
 	} else {
 		return fmt.Errorf("task %s/%s must have at least one unit", r.Namespace, r.Id)
 	}
+	newTask.IndexGroups()
 
-	m.cacheCollectionWithLock(newTask)
+	newTask.header = header
 	m.setTaskWithLock(newTask)
+	m.markWithLock(newTask.Namespace, newTask.ID).addedOrRemoved = true
 	m.notifySchedulerWithLock()
 
 	return nil
@@ -512,8 +643,8 @@ func (m *Manager) findStartedUnitWithLock(namespace, taskID string, version uint
 		return nil, nil, errTaskNotRunning(namespace, taskID, task.Version)
 	}
 
-	u, ok := task.Units[unitID]
-	if !ok {
+	u := task.Units[unitID]
+	if u == nil {
 		// "unit ... does not exist" → ErrTaskDoesNotExist is the closest
 		// existing sentinel; both phrases use the "does not exist"
 		// substring and are classified as the same permanent state.
@@ -550,46 +681,54 @@ func (m *Manager) RecordUnitCompletion(c *api.ApplyRequest) error {
 	if err != nil {
 		return err
 	}
+	change := m.markWithLock(r.Namespace, r.Id)
+	change.unit(r.UnitId)
 
 	if u.Status == UnitStatusCompleted || u.Status == UnitStatusFailed {
 		return wrapPermanent(ErrUnitAlreadyTerminal,
 			fmt.Sprintf("unit %s in task %s/%s/%d is already terminal", r.UnitId, r.Namespace, r.Id, task.Version))
 	}
 
-	// Defense in depth for weaviate/0-weaviate-issues#240:
-	// LocalGroupUnitIDs orphans units with empty NodeID, suppressing
-	// every post-completion callback for that (shard, replica).
-	if u.NodeID == "" {
-		u.NodeID = r.NodeId
-	}
-
 	finishedAt := time.UnixMilli(r.FinishedAtUnixMillis)
-
-	if r.Error != "" {
-		// Retryable failure with budget remaining: re-open the unit
-		// instead of failing the task.
-		if r.Retryable && task.MaxUnitRetries > 0 && u.Attempts < task.MaxUnitRetries {
+	retry := r.Error != "" && r.Retryable && task.MaxUnitRetries > 0 && u.Attempts < task.MaxUnitRetries
+	task.updateUnit(u, func() {
+		// A unit left unbound would get no post-completion callback.
+		if u.NodeID == "" {
+			u.NodeID = r.NodeId
+		}
+		if retry {
+			// Re-open the unit instead of failing the task. It keeps its
+			// NodeID so the retry runs on the same node.
 			u.Attempts++
 			u.Status = UnitStatusPending
 			u.Error = ""
 			u.Progress = 0
-			// The unit keeps its NodeID so the retry runs on the same node.
-			m.notifySchedulerWithLock()
-			return nil
+			return
 		}
+		if r.Error != "" {
+			u.markTerminal(UnitStatusFailed, finishedAt)
+			u.Error = r.Error
+			return
+		}
+		u.markTerminal(UnitStatusCompleted, finishedAt)
+		u.Progress = 1.0
+	})
 
-		u.markTerminal(UnitStatusFailed, finishedAt)
-		u.Error = r.Error
-		task.Error = fmt.Sprintf("unit %s failed: %s", r.UnitId, r.Error)
-		task.markTerminal(TaskStatusFailed, finishedAt)
+	if retry {
 		m.notifySchedulerWithLock()
 		return nil
 	}
 
-	u.markTerminal(UnitStatusCompleted, finishedAt)
-	u.Progress = 1.0
+	if r.Error != "" {
+		task.Error = fmt.Sprintf("unit %s failed: %s", r.UnitId, r.Error)
+		task.markTerminal(TaskStatusFailed, finishedAt)
+		change.taskLevel = true
+		m.notifySchedulerWithLock()
+		return nil
+	}
 
 	if task.AllUnitsTerminal() {
+		change.taskLevel = true
 		if task.AnyUnitFailed() {
 			// Failures are terminal immediately — there are no
 			// post-task callbacks to wait for on the failure path
@@ -623,6 +762,8 @@ func (m *Manager) RecordUnitCompletion(c *api.ApplyRequest) error {
 // any Success=false flips to FAILED, which skips the cluster-wide schema
 // flip in OnTaskCompleted. Idempotent: first ack per (task, node) wins;
 // late acks against terminal states are silently dropped.
+// A barrier task's successful ack pays a swap debt instead, and a failed one
+// changes nothing: its node retries the swap until it pays.
 func (m *Manager) RecordPostCompletionAck(c *api.ApplyRequest) error {
 	var r api.RecordDistributedTaskPostCompletionAckRequest
 	if err := json.Unmarshal(c.SubCommand, &r); err != nil {
@@ -638,6 +779,15 @@ func (m *Manager) RecordPostCompletionAck(c *api.ApplyRequest) error {
 	task, err := m.findVersionedTaskWithLock(r.Namespace, r.Id, r.Version)
 	if err != nil {
 		return err
+	}
+	change := m.markWithLock(r.Namespace, r.Id)
+	if task.NeedsPreparationBarrier {
+		if r.Success {
+			change.group(r.GroupId)
+			task.paySwap(r.GroupId, r.NodeId)
+		}
+		m.notifySchedulerWithLock()
+		return nil
 	}
 
 	switch task.Status {
@@ -669,48 +819,42 @@ func (m *Manager) RecordPostCompletionAck(c *api.ApplyRequest) error {
 	// Any failure flips the task to FAILED immediately.
 	if !r.Success && task.Status == TaskStatusSwapping {
 		ackErr := fmt.Sprintf("post-completion swap failed on node %s: %s", r.NodeId, r.Error)
-		if task.Error != "" {
-			task.Error = task.Error + "; " + ackErr
-		} else {
-			task.Error = ackErr
-		}
+		task.appendError(ackErr)
 		task.markTerminal(TaskStatusFailed, ackedAt)
+		change.taskLevel = true
 	}
 
 	m.notifySchedulerWithLock()
 	return nil
 }
 
-// RecordPreparationCompleteAck records one node's PREP-phase ack on the task.
-// Gates PREPARING → SWAPPING on every expected ack landing successfully;
-// any Success=false flips the task to FAILED, holding the barrier so no
-// node proceeds to the atomic swap. Idempotent: first ack per (task,
-// node) wins; late acks against terminal states are silently dropped.
-//
-// Specifically:
-//
-//   - Ack arrives for an idempotently-already-acked (task, node): no-op,
-//     the first ack wins.
-//   - Ack arrives for a task no longer in a state that can use it
-//     (FAILED / FINISHED / CANCELLED, or SWAPPING/FINISHED after the
-//     barrier has already lifted): no-op.
-//   - Ack with Success==false arrives while the task is PREPARING:
-//     records the ack AND transitions the task to FAILED.
-//   - Ack with Success==true arrives while the task is STARTED or
-//     PREPARING: records the ack. If every expected node (i.e. every
-//     node that owns at least one local unit on this task) has now
-//     ack'd with Success=true, transitions the task PREPARING →
-//     SWAPPING. The scheduler tick on each node observes SWAPPING and
-//     fires the per-node atomic swap (OnSwapRequested).
-//
-// Idempotent: every node's scheduler may re-fire this on tick / wake
-// retries until the apply commits. The first ack per (task, node)
-// sticks; later acks for the same node are silently discarded.
-//
-// FSM-determinism: the PREPARING → SWAPPING transition is computed
-// purely from the task's Units → NodeID map (which is RAFT-replicated
-// and identical on every node) plus the PreparationCompletionAcks state — so
-// every node's Manager arrives at the transition on the same apply.
+func recordNodePreparationAck(task *Task, r *api.RecordDistributedTaskPreparationCompleteAckRequest) {
+	if _, present := task.NodePreparationAcks[r.NodeId]; present {
+		return
+	}
+	if task.NodePreparationAcks == nil {
+		task.NodePreparationAcks = map[string]PostCompletionAck{}
+	}
+	ackedAt := time.UnixMilli(r.AckedAtUnixMillis)
+	task.NodePreparationAcks[r.NodeId] = PostCompletionAck{Success: r.Success, Error: r.Error, AckedAt: ackedAt}
+	if task.Status != TaskStatusPreparing {
+		return
+	}
+	if !r.Success {
+		ackErr := fmt.Sprintf("prep failed on node %s: %s", r.NodeId, r.Error)
+		task.appendError(ackErr)
+		task.markTerminal(TaskStatusFailed, ackedAt)
+		return
+	}
+	for _, node := range task.NodesWithLocalUnits() {
+		if ack, ok := task.NodePreparationAcks[node]; !ok || !ack.Success {
+			return
+		}
+	}
+	task.Status = TaskStatusSwapping
+}
+
+// RecordPreparationCompleteAck decides a group's swap for good once every owning node acked success.
 func (m *Manager) RecordPreparationCompleteAck(c *api.ApplyRequest) error {
 	var r api.RecordDistributedTaskPreparationCompleteAckRequest
 	if err := json.Unmarshal(c.SubCommand, &r); err != nil {
@@ -727,78 +871,72 @@ func (m *Manager) RecordPreparationCompleteAck(c *api.ApplyRequest) error {
 	if err != nil {
 		return err
 	}
+	change := m.markWithLock(r.Namespace, r.Id)
+	if r.GroupId != nil {
+		change.group(*r.GroupId)
+	}
 
 	switch task.Status {
 	case TaskStatusFailed, TaskStatusFinished, TaskStatusCancelled, TaskStatusSwapping:
-		// Past the barrier — silently drop the late ack.
 		return nil
 	case TaskStatusStarted, TaskStatusPreparing:
-		// STARTED accepted defensively to absorb the AllUnitsTerminal-vs-
-		// PrepAck emission race.
 	default:
 		return wrapPermanent(ErrTaskNotInFinalizingState,
 			fmt.Sprintf("task %s/%s/%d cannot record prep-complete ack from status %s",
 				r.Namespace, r.Id, task.Version, task.Status))
 	}
 
-	if task.PreparationCompletionAcks == nil {
-		task.PreparationCompletionAcks = map[string]PostCompletionAck{}
-	}
-	if _, present := task.PreparationCompletionAcks[r.NodeId]; present {
-		// Idempotent: the first ack per (task, node) wins.
-		return nil
-	}
-
-	ackedAt := time.UnixMilli(r.AckedAtUnixMillis)
-	task.PreparationCompletionAcks[r.NodeId] = PostCompletionAck{
-		Success: r.Success,
-		Error:   r.Error,
-		AckedAt: ackedAt,
-	}
-
-	// Failure path: the task fails immediately. No node proceeds to the
-	// atomic swap.
-	if !r.Success && task.Status == TaskStatusPreparing {
-		ackErr := fmt.Sprintf("prep failed on node %s: %s", r.NodeId, r.Error)
-		if task.Error != "" {
-			task.Error = task.Error + "; " + ackErr
-		} else {
-			task.Error = ackErr
-		}
-		task.markTerminal(TaskStatusFailed, ackedAt)
+	if r.GroupId == nil {
+		before := task.Status
+		recordNodePreparationAck(task, &r)
+		change.taskLevel = task.Status != before
 		m.notifySchedulerWithLock()
 		return nil
 	}
 
-	// Success path: if every expected ack has landed successfully,
-	// transition PREPARING → SWAPPING. This is the moment the barrier
-	// lifts cluster-wide.
-	if r.Success && task.Status == TaskStatusPreparing && allExpectedPreparationAcksLanded(task) {
-		task.Status = TaskStatusSwapping
+	group := *r.GroupId
+	expected := task.groupNodes(group)
+	if task.GroupSwapDecided(group) || !task.AllGroupUnitsTerminal(group) {
+		return nil
+	}
+	if !slices.Contains(expected, r.NodeId) {
+		return nil
+	}
+	acks := task.PreparedGroups[group]
+	if _, present := acks[r.NodeId]; present {
+		return nil
+	}
+
+	ackedAt := time.UnixMilli(r.AckedAtUnixMillis)
+	if !r.Success {
+		ackErr := fmt.Sprintf("prep failed on node %s for group %q: %s", r.NodeId, group, r.Error)
+		task.appendError(ackErr)
+		task.markTerminal(TaskStatusFailed, ackedAt)
+		change.taskLevel = true
+		m.notifySchedulerWithLock()
+		return nil
+	}
+
+	if task.PreparedGroups == nil {
+		task.PreparedGroups = map[string]map[string]PostCompletionAck{}
+	}
+	// Clones share inner maps and encode them without the lock, so replace, never edit.
+	acks = maps.Clone(acks)
+	if acks == nil {
+		acks = map[string]PostCompletionAck{}
+	}
+	acks[r.NodeId] = PostCompletionAck{Success: true, AckedAt: ackedAt}
+	task.PreparedGroups[group] = acks
+	if len(acks) == len(expected) {
+		task.decideSwap(group, ackedAt)
+		if task.Status == TaskStatusPreparing && task.AllGroupsSwapDecided() {
+			task.Status = TaskStatusSwapping
+			change.taskLevel = true
+		}
 	}
 
 	m.notifySchedulerWithLock()
 	return nil
-}
-
-// allExpectedPreparationAcksLanded returns true iff every node owning at least
-// one unit on the task has recorded a successful PrepCompletionAck. Pure
-// transform; caller holds [Manager.mu]. By the time the task is in
-// PREPARING, every unit is terminal so the expected set is fully known.
-func allExpectedPreparationAcksLanded(task *Task) bool {
-	expected := map[string]struct{}{}
-	for _, u := range task.Units {
-		if u.NodeID != "" {
-			expected[u.NodeID] = struct{}{}
-		}
-	}
-	for node := range expected {
-		ack, ok := task.PreparationCompletionAcks[node]
-		if !ok || !ack.Success {
-			return false
-		}
-	}
-	return true
 }
 
 // MarkTaskFinalized transitions a task from SWAPPING to FINISHED. It
@@ -823,6 +961,7 @@ func (m *Manager) MarkTaskFinalized(c *api.ApplyRequest) error {
 	if err != nil {
 		return err
 	}
+	change := m.markWithLock(r.Namespace, r.Id)
 
 	switch task.Status {
 	case TaskStatusFinished:
@@ -841,6 +980,7 @@ func (m *Manager) MarkTaskFinalized(c *api.ApplyRequest) error {
 	}
 
 	task.markTerminal(TaskStatusFinished, time.UnixMilli(r.FinalizedAtUnixMillis))
+	change.taskLevel = true
 	m.notifySchedulerWithLock()
 	return nil
 }
@@ -849,6 +989,7 @@ func (m *Manager) MarkTaskFinalized(c *api.ApplyRequest) error {
 // [UnitAwareProvider.OnTaskCompleted] returns a terminal error, so a
 // swallowed cutover failure can't leave the task FINISHED with an
 // un-flipped schema (weaviate/0-weaviate-issues#297).
+// It records FINISHED instead when [CutoverOutcome.CutoverLanded] reports the write landed.
 //
 // Idempotent at the FSM layer: the first commit wins; a later call on an
 // already-FAILED task is a no-op, and one racing a peer's FINISHED/CANCELLED
@@ -866,6 +1007,7 @@ func (m *Manager) MarkTaskFailed(c *api.ApplyRequest) error {
 	if err != nil {
 		return err
 	}
+	change := m.markWithLock(r.Namespace, r.Id)
 
 	switch task.Status {
 	case TaskStatusFailed:
@@ -879,13 +1021,15 @@ func (m *Manager) MarkTaskFailed(c *api.ApplyRequest) error {
 			fmt.Sprintf("task %s/%s/%d cannot be failed from status %s",
 				r.Namespace, r.Id, task.Version, task.Status))
 	}
+	change.taskLevel = true
 
+	if d, ok := m.schemaMutationDetectors[r.Namespace].(CutoverOutcome); ok && d.CutoverLanded(task, m.readOnlyClass) {
+		task.markTerminal(TaskStatusFinished, time.UnixMilli(r.FailedAtUnixMillis))
+		m.notifySchedulerWithLock()
+		return nil
+	}
 	if r.Error != "" {
-		if task.Error != "" {
-			task.Error = task.Error + "; " + r.Error
-		} else {
-			task.Error = r.Error
-		}
+		task.appendError(r.Error)
 	}
 	task.markTerminal(TaskStatusFailed, time.UnixMilli(r.FailedAtUnixMillis))
 	m.notifySchedulerWithLock()
@@ -896,6 +1040,7 @@ func (m *Manager) MarkTaskFailed(c *api.ApplyRequest) error {
 // unassigned unit sets its NodeID, claiming it for that node. After assignment, updates from
 // other nodes are rejected. Progress updates to terminal units are silently ignored (no error)
 // because in-flight Raft commands may arrive after a unit has already completed.
+// On a terminal unit a 0.0 update is a claim and fails as permanent, so a relaunch from a trailing copy never redoes it.
 //
 // Stored Progress is monotonic per task version; only NodeID and UpdatedAt are applied when
 // the requested Progress regresses. Receiver-side defence against sender-side miscomputation.
@@ -909,13 +1054,18 @@ func (m *Manager) UpdateUnitProgress(c *api.ApplyRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	_, u, err := m.findStartedUnitWithLock(r.Namespace, r.Id, r.Version, r.UnitId, r.NodeId)
+	task, u, err := m.findStartedUnitWithLock(r.Namespace, r.Id, r.Version, r.UnitId, r.NodeId)
 	if err != nil {
 		return err
 	}
+	m.markWithLock(r.Namespace, r.Id).unit(r.UnitId)
 
 	if u.Status == UnitStatusCompleted || u.Status == UnitStatusFailed {
-		return nil // silently ignore progress updates for terminal units
+		if r.Progress == 0 {
+			return wrapPermanent(ErrUnitAlreadyTerminal,
+				fmt.Sprintf("unit %s in task %s/%s/%d is already terminal", r.UnitId, r.Namespace, r.Id, task.Version))
+		}
+		return nil
 	}
 
 	if r.Progress < 0 || r.Progress > 1 {
@@ -923,7 +1073,13 @@ func (m *Manager) UpdateUnitProgress(c *api.ApplyRequest) error {
 			r.UnitId, r.Namespace, r.Id, r.Version, r.Progress)
 	}
 
-	u.NodeID = r.NodeId
+	wasPending := u.Status == UnitStatusPending
+	task.updateUnit(u, func() {
+		u.NodeID = r.NodeId
+		if wasPending {
+			u.Status = UnitStatusInProgress
+		}
+	})
 	if r.Progress > u.Progress {
 		u.Progress = r.Progress
 	} else if r.Progress < u.Progress {
@@ -939,16 +1095,11 @@ func (m *Manager) UpdateUnitProgress(c *api.ApplyRequest) error {
 	}
 	u.UpdatedAt = time.UnixMilli(r.UpdatedAtUnixMillis)
 
-	wasPending := u.Status == UnitStatusPending
-	if wasPending {
-		u.Status = UnitStatusInProgress
-	}
-
 	// Wake the scheduler on first-progress (Pending → InProgress) so it
 	// can launch a freshly-claimed task without waiting for the next
 	// tick. Subsequent progress updates inside a unit do not change the
 	// Scheduler's view (the per-unit progress is consumed by REST
-	// /v1/tasks pollers, not by the scheduler loop), so skip the wake-up
+	// index-status reads, not by the scheduler loop), so skip the wake-up
 	// to avoid swamping the channel with no-op signals.
 	if wasPending {
 		m.notifySchedulerWithLock()
@@ -956,9 +1107,8 @@ func (m *Manager) UpdateUnitProgress(c *api.ApplyRequest) error {
 	return nil
 }
 
-// CancelTask transitions a STARTED task to CANCELLED and refuses every other status,
-// including one this build cannot name (see [TaskStatus.IsCancellable]). In-flight units
-// are not waited for — the [Scheduler] will terminate their local handles on the next tick.
+// CancelTask moves a STARTED or PREPARING task to CANCELLED and refuses every other status
+// (see [TaskStatus.IsCancellable]). Decided groups keep their swap; SWAPPING answers [ErrNothingLeftToCancel].
 func (m *Manager) CancelTask(a *api.ApplyRequest) error {
 	var r api.CancelDistributedTaskRequest
 	if err := json.Unmarshal(a.SubCommand, &r); err != nil {
@@ -972,7 +1122,12 @@ func (m *Manager) CancelTask(a *api.ApplyRequest) error {
 	if err != nil {
 		return err
 	}
+	change := m.markWithLock(r.Namespace, r.Id)
 
+	if task.Status == TaskStatusSwapping {
+		return wrapPermanent(ErrNothingLeftToCancel,
+			fmt.Sprintf("task %s/%s/%d is SWAPPING and ends once every replica that owes a swap has swapped", r.Namespace, r.Id, task.Version))
+	}
 	// Follower apply errors are discarded, so two binaries disagreeing on
 	// what may be cancelled would diverge here silently.
 	if !task.Status.IsCancellable() {
@@ -980,6 +1135,7 @@ func (m *Manager) CancelTask(a *api.ApplyRequest) error {
 	}
 
 	task.markTerminal(TaskStatusCancelled, time.UnixMilli(r.CancelledAtUnixMillis))
+	change.taskLevel = true
 	m.notifySchedulerWithLock()
 	return nil
 }
@@ -1026,8 +1182,8 @@ func (m *Manager) ForceTerminateTask(c *api.ApplyRequest) error {
 		terminalStatus = TaskStatusCancelled
 	}
 
-	task.Status = terminalStatus
-	task.FinishedAt = time.UnixMilli(r.TerminatedAtUnixMillis)
+	task.markTerminal(terminalStatus, time.UnixMilli(r.TerminatedAtUnixMillis))
+	m.markWithLock(r.Namespace, r.Id).taskLevel = true
 	if r.Reason != "" {
 		if task.Error != "" {
 			task.Error = task.Error + "; " + r.Reason
@@ -1040,9 +1196,7 @@ func (m *Manager) ForceTerminateTask(c *api.ApplyRequest) error {
 }
 
 // CleanUpTask removes a task from the Manager's state. It refuses a task that is both
-// [TaskStatus.IsActive] and [TaskStatus.IsRecognized], and a task whose completedTaskTTL
-// has not yet elapsed, preventing premature removal of status information that other
-// nodes may still need to observe.
+// [TaskStatus.IsActive] and [TaskStatus.IsRecognized]. The TTL is judged by the proposing sweep.
 func (m *Manager) CleanUpTask(a *api.ApplyRequest) error {
 	var r api.CleanUpDistributedTaskRequest
 	if err := json.Unmarshal(a.SubCommand, &r); err != nil {
@@ -1057,19 +1211,12 @@ func (m *Manager) CleanUpTask(a *api.ApplyRequest) error {
 		return err
 	}
 
-	// Without this guard an in-flight task — never FinishedAt-stamped — would
-	// read as long expired by the check below. An unrecognized status is let
-	// through deliberately: the TTL sweep is the sole proposer and reads the
-	// leader's view, so a clean-up for it means the cluster already calls it done.
 	if task.Status.IsActive() && task.Status.IsRecognized() {
 		return fmt.Errorf("task %s/%s/%d is still running", r.Namespace, r.Id, task.Version)
 	}
 
-	if m.clock.Since(task.FinishedAt) <= m.completedTaskTTL {
-		return fmt.Errorf("task %s/%s/%d is too fresh to clean up", r.Namespace, r.Id, task.Version)
-	}
-
 	delete(m.tasks[task.Namespace], task.ID)
+	m.markWithLock(task.Namespace, task.ID).addedOrRemoved = true
 	return nil
 }
 
@@ -1109,25 +1256,18 @@ func (m *Manager) LocalDistributedTasks() map[string][]*Task {
 
 // LocalTaskStatuses copies no units: a decider can read once per record, under
 // the lock RAFT applies wait on, where [Manager.LocalDistributedTasks] clones them all.
-func (m *Manager) LocalTaskStatuses(namespace string) []TaskStatusEntry {
+func (m *Manager) LocalTaskStatuses(namespace, shard string) []TaskStatusEntry {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	tasks := m.tasks[namespace]
 	out := make([]TaskStatusEntry, 0, len(tasks))
 	for _, task := range tasks {
-		out = append(out, task.StatusEntry())
+		out = append(out, task.StatusEntryFor(shard))
 	}
 	return out
 }
 
-// This is not reached through the [TaskLister] interface in production —
-// [cluster.Raft] is the concrete TaskLister the wiring hands out. It still
-// has two direct production callers: [Manager.Snapshot], on the RAFT FSM's
-// own snapshot path, and [Manager.ListDistributedTasksPayload], on the
-// leader-routed distributed-task-list query dispatch. The TaskLister-shaped
-// signature stays because six scheduler tests drive the Manager directly and
-// need it that way.
 func (m *Manager) ListDistributedTasks(_ context.Context) (map[string][]*Task, error) {
 	return m.LocalDistributedTasks(), nil
 }
@@ -1159,31 +1299,6 @@ func sortTasksForDisplay(tasks []*Task) {
 
 		return tasks[i].ID < tasks[j].ID
 	})
-}
-
-// LocalUnrecognizedDistributedTasks returns this node's own copies of tasks in a
-// status this build never declared, grouped by namespace.
-//
-// The leader-routed list stops carrying such a task once the peers clean
-// their copies up, which is exactly when a leftover local copy starts
-// silently refusing schema mutations.
-func (m *Manager) LocalUnrecognizedDistributedTasks() map[string][]*Task {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	var result map[string][]*Task
-	for namespace, tasks := range m.tasks {
-		for _, task := range tasks {
-			if task.Status.IsRecognized() {
-				continue
-			}
-			if result == nil {
-				result = map[string][]*Task{}
-			}
-			result[namespace] = append(result[namespace], task.Clone())
-		}
-	}
-	return result
 }
 
 func (m *Manager) ListDistributedTasksPayload(ctx context.Context) ([]byte, error) {
@@ -1231,6 +1346,160 @@ func (m *Manager) GetDistributedTaskPayload(subCommand []byte) ([]byte, error) {
 	return json.Marshal(&GetDistributedTaskResponse{
 		Task: task.Clone(),
 	})
+}
+
+func (m *Manager) DecodeTaskList(data []byte) (map[string][]*Task, error) {
+	var response ListDistributedTasksResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	held := m.heldCopies(response.Tasks)
+	for namespace, list := range response.Tasks {
+		for i, task := range list {
+			task.adoptGroups(held[namespace][i])
+			m.adoptHeader(namespace, task, held[namespace][i])
+		}
+	}
+	return response.Tasks, nil
+}
+
+type heldCopy struct {
+	sameVersion, sameUnits bool
+	header                 TaskHeader
+	groups                 map[string][]string
+	groupCount             int
+}
+
+func (m *Manager) heldCopies(tasks map[string][]*Task) map[string][]heldCopy {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string][]heldCopy, len(tasks))
+	for namespace, list := range tasks {
+		out[namespace] = make([]heldCopy, len(list))
+		for i, task := range list {
+			out[namespace][i] = m.heldFor(namespace, task.ID, task.Version, len(task.Units))
+		}
+	}
+	return out
+}
+
+// heldFor runs under m.mu and is given no *Task, so a walk of the received units cannot join the lock hold.
+func (m *Manager) heldFor(namespace, id string, version uint64, units int) heldCopy {
+	held := m.tasks[namespace][id]
+	if held == nil || held.Version != version {
+		return heldCopy{}
+	}
+	return heldCopy{
+		sameVersion: true, sameUnits: len(held.Units) == units,
+		header: held.header, groups: held.groups, groupCount: held.groupCount,
+	}
+}
+
+func (m *Manager) adoptHeader(namespace string, task *Task, held heldCopy) {
+	if held.sameVersion {
+		task.header = held.header
+		return
+	}
+	task.header = m.headerFor(namespace, task.Payload)
+}
+
+// taskHeaderEntry carries a task without its units, plus the group IDs and unit summary a header copy cannot derive from units.
+type taskHeaderEntry struct {
+	Task    *Task       `json:"task"`
+	Groups  []string    `json:"groups"`
+	Summary UnitSummary `json:"summary"`
+}
+
+type UnitSummary struct {
+	// Groups gives the reindex status (added later in this stack) the tenant total of a copy without units.
+	Groups int                `json:"groups"`
+	Counts map[UnitStatus]int `json:"counts"`
+}
+
+func (t *Task) UnitSummary() *UnitSummary {
+	return t.summary
+}
+
+// summarize reads the running counts, not the units, so it costs one step per node.
+func (t *Task) summarize() UnitSummary {
+	s := UnitSummary{Groups: t.groupCount, Counts: map[UnitStatus]int{
+		UnitStatusPending: 0, UnitStatusInProgress: 0, UnitStatusCompleted: 0, UnitStatusFailed: 0,
+	}}
+	for _, c := range t.unitCounts {
+		s.Counts[UnitStatusPending] += c.pending
+		s.Counts[UnitStatusInProgress] += c.notTerminal - c.pending
+		s.Counts[UnitStatusCompleted] += c.total - c.notTerminal - c.failed
+		s.Counts[UnitStatusFailed] += c.failed
+	}
+	return s
+}
+
+type listTaskHeadersResponse struct {
+	Tasks map[string][]taskHeaderEntry `json:"tasks"`
+}
+
+// ListTaskHeadersPayload answers the header query with each task minus its units, plus its group names and unit summary.
+func (m *Manager) ListTaskHeadersPayload() ([]byte, error) {
+	response := listTaskHeadersResponse{Tasks: map[string][]taskHeaderEntry{}}
+	func() {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		for namespace, byID := range m.tasks {
+			tasks := make([]*Task, 0, len(byID))
+			for _, task := range byID {
+				tasks = append(tasks, task)
+			}
+			sortTasksForDisplay(tasks)
+			for _, task := range tasks {
+				response.Tasks[namespace] = append(response.Tasks[namespace],
+					taskHeaderEntry{Task: task.cloneWithoutUnits(), Groups: task.Groups(), Summary: task.summarize()})
+			}
+		}
+	}()
+	return json.Marshal(&response)
+}
+
+func (m *Manager) DecodeTaskHeaders(data []byte) (map[string][]*Task, error) {
+	var response listTaskHeadersResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	tasks := make(map[string][]*Task, len(response.Tasks))
+	for namespace, entries := range response.Tasks {
+		for _, entry := range entries {
+			tasks[namespace] = append(tasks[namespace], entry.Task)
+		}
+	}
+	held := m.heldCopies(tasks)
+	for namespace, entries := range response.Tasks {
+		for i, entry := range entries {
+			task := entry.Task
+			task.groups = make(map[string][]string, len(entry.Groups))
+			for _, group := range entry.Groups {
+				task.groups[group] = nil
+			}
+			task.groupCount = len(task.groups)
+			task.summary = &entry.Summary
+			m.adoptHeader(namespace, task, held[namespace][i])
+		}
+	}
+	return tasks, nil
+}
+
+// TaskHasUnit checks one unit ID per node of the task, and known is false when this node holds no such version.
+func (m *Manager) TaskHasUnit(namespace string, desc TaskDescriptor, unitID func(node string) string) (has, known bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	task := m.tasks[namespace][desc.ID]
+	if task == nil || task.Version != desc.Version {
+		return false, false
+	}
+	for node := range task.unitCounts {
+		if node != "" && task.Units[unitID(node)] != nil {
+			return true, true
+		}
+	}
+	return false, true
 }
 
 func (m *Manager) findVersionedTaskWithLock(namespace, taskID string, taskVersion uint64) (*Task, error) {
@@ -1304,6 +1573,7 @@ func (m *Manager) Restore(bytes []byte) error {
 	// (e.g. records purged on a drop-vector marker introduction), and this
 	// node alone would then refuse applies its peers accept.
 	m.tasks = make(map[string]map[string]*Task, len(s.Tasks))
+	m.copied = nil
 	for namespace, tasks := range s.Tasks {
 		for _, task := range tasks {
 			if _, ok := m.tasks[namespace]; !ok {
@@ -1317,7 +1587,8 @@ func (m *Manager) Restore(bytes []byte) error {
 				task.FinishedAt = time.Time{}
 			}
 
-			m.cacheCollectionWithLock(task)
+			task.IndexGroups()
+			task.header = m.headerFor(task.Namespace, task.Payload)
 			m.tasks[namespace][task.ID] = task
 		}
 	}

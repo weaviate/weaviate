@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -28,10 +29,13 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/types"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modelsext"
 	entSchema "github.com/weaviate/weaviate/entities/schema"
+	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
+	"github.com/weaviate/weaviate/usecases/sharding"
 	"github.com/weaviate/weaviate/usecases/usagelimits"
 )
 
@@ -39,6 +43,8 @@ var (
 	ErrBadRequest = errors.New("bad request")
 	errDB         = errors.New("updating db")
 	ErrSchema     = errors.New("updating schema")
+
+	errHomeNodesNotApplied = fmt.Errorf("%w: the node that received this request has not yet applied the namespace's current home nodes", ErrBadRequest)
 )
 
 type replicationFSM interface {
@@ -58,11 +64,10 @@ type replicationFSM interface {
 // FSM-determinism: implementations MUST be pure functions of their
 // arguments + RAFT-replicated FSM state.
 type MutationGuard interface {
-	// CheckPropertyUpdate gates UpdateProperty. The migration completion
-	// path bypasses this by setting FromInFlightMigration=true on its
-	// own scheduled flip, since the task is still FINALIZING when the
-	// flip lands.
 	CheckPropertyUpdate(className, propertyName string) error
+
+	// CheckMigrationPropertyUpdate gates a migration's flip: admitted only while its run is SWAPPING.
+	CheckMigrationPropertyUpdate(className, propertyName string, run command.MigrationRun) error
 
 	// CheckClassMutation gates class-wide destructive ops (DeleteClass).
 	// Stricter than CheckPropertyUpdate: any in-flight reindex on the
@@ -82,6 +87,10 @@ type MutationGuard interface {
 	// coverage baseline; FINISHED records never vouch). Returns non-nil to
 	// reject.
 	CheckVectorConfigRemoval(className string, removedVectors, shards []string) error
+
+	// CheckVectorConfigRemovalAtPropose is the same gate asked on the leader
+	// before the update is appended. It may refuse what the apply accepts.
+	CheckVectorConfigRemovalAtPropose(className string, removedVectors, shards []string) error
 }
 
 // Narrow slice of *cluster/distributedtask.Manager so schema doesn't
@@ -89,6 +98,7 @@ type MutationGuard interface {
 type distributedTaskCascadeDeleter interface {
 	DeleteTasksForCollection(collection string) []distributedtask.TaskDescriptor
 	PurgeTasksForCollectionTargetVectors(collection string, targets []string) ([]distributedtask.TaskDescriptor, error)
+	ForgetGroupsForCollection(collection string, groups []string)
 }
 
 type SchemaManager struct {
@@ -99,6 +109,7 @@ type SchemaManager struct {
 	replicationFSM         replicationFSM
 	mutationGuard          MutationGuard
 	distributedTaskManager distributedTaskCascadeDeleter
+	namespaces             usecasesNamespaces.Exister
 	// tenantLimit resolves the per-collection tenant cap (negative = unlimited;
 	// nil = unenforced); read pre-commit, never in the FSM apply path.
 	tenantLimit func() int
@@ -112,6 +123,9 @@ type SchemaManager struct {
 	// shouldLogSlowApply controls whether slow RAFT apply diagnostics are
 	// emitted.
 	shouldLogSlowApply func() bool
+	// minimumFactor is REPLICATION_MINIMUM_FACTOR, which bounds the lower factor
+	// a factor refusal suggests.
+	minimumFactor int64
 
 	// metadataOnly nodes never reload, so a record would never be drained.
 	metadataOnly bool
@@ -122,12 +136,16 @@ type SchemaManager struct {
 	orphanedClasses map[string]bool
 }
 
-func NewSchemaManager(nodeId string, db Indexer, parser Parser, reg prometheus.Registerer, log *logrus.Logger) *SchemaManager {
+// NewSchemaManager returns a SchemaManager. AddTenants and UpdateTenants read
+// namespaces at apply, so namespaces must return each namespace as of the entry
+// being applied.
+func NewSchemaManager(nodeId string, db Indexer, parser Parser, namespaces usecasesNamespaces.Exister, reg prometheus.Registerer, log *logrus.Logger) *SchemaManager {
 	return &SchemaManager{
-		schema: NewSchema(nodeId, reg),
-		db:     db,
-		parser: parser,
-		log:    log,
+		schema:     NewSchema(nodeId, reg),
+		db:         db,
+		parser:     parser,
+		namespaces: namespaces,
+		log:        log,
 	}
 }
 
@@ -213,8 +231,7 @@ func (s *SchemaManager) HasFrozenTenants(class string) bool {
 		return false
 	}
 	for _, t := range tenants {
-		if t.ActivityStatus == models.TenantActivityStatusFROZEN ||
-			t.ActivityStatus == models.TenantActivityStatusFREEZING {
+		if entSchema.TenantIsFrozenOrFreezing(t.ActivityStatus) {
 			return true
 		}
 	}
@@ -266,8 +283,22 @@ func (s *SchemaManager) SetMetadataOnly(v bool) {
 	s.metadataOnly = v
 }
 
+// SetMinimumFactor installs REPLICATION_MINIMUM_FACTOR. Call once during FSM
+// bootstrap.
+func (s *SchemaManager) SetMinimumFactor(factor int) {
+	s.minimumFactor = int64(factor)
+}
+
 func (s *SchemaManager) SetReplicationFSM(fsm replicationFSM) {
 	s.replicationFSM = fsm
+}
+
+func (s *SchemaManager) classNamespace(class string) (command.Namespace, bool) {
+	name := namespacing.NamespaceFromQualified(class)
+	if name == "" {
+		return command.Namespace{}, false
+	}
+	return s.namespaces.GetNamespace(name)
 }
 
 // Wires the cascade-delete used by [SchemaManager.DeleteClass]. nil-safe;
@@ -345,7 +376,7 @@ func (s *SchemaManager) dropOrphanedClasses() {
 			continue
 		}
 		// DropOrphanedClass, not DeleteClass: no index is loaded to delete.
-		if err := s.db.DropOrphanedClass(context.Background(), class, hasFrozen); err != nil {
+		if err := s.db.DropOrphanedClass(types.WithinApply(context.Background()), class, hasFrozen); err != nil {
 			s.log.WithFields(logrus.Fields{
 				"action": "drop_orphaned_class",
 				"class":  class,
@@ -420,6 +451,12 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 		}
 	}
 
+	if req.Type == command.ApplyRequest_TYPE_UPDATE_CLASS {
+		if err := s.admitDroppedVectorConfigRemoval(req); err != nil {
+			return err
+		}
+	}
+
 	// Per-collection tenant cap, enforced pre-commit. store.Execute serializes
 	// AddTenants per class so this count read can't race the apply increment.
 	if req.Type == command.ApplyRequest_TYPE_ADD_TENANT && s.tenantLimit != nil {
@@ -428,13 +465,7 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 			if err := gproto.Unmarshal(req.SubCommand, atr); err != nil {
 				return fmt.Errorf("%w: %w", ErrBadRequest, err)
 			}
-			incoming := make([]string, 0, len(atr.Tenants))
-			for _, t := range atr.Tenants {
-				if t != nil {
-					incoming = append(incoming, t.Name)
-				}
-			}
-			if current, additions, ok := s.schema.tenantCapUsage(req.Class, incoming); ok &&
+			if current, additions, ok := s.schema.tenantCapUsage(req.Class, tenantNames(atr.Tenants)); ok &&
 				current+additions > maxTenants {
 				tmpl := ""
 				if s.tenantLimitErrTemplate != nil {
@@ -445,6 +476,179 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 		}
 	}
 
+	switch req.Type {
+	case command.ApplyRequest_TYPE_ADD_CLASS, command.ApplyRequest_TYPE_RESTORE_CLASS, command.ApplyRequest_TYPE_UPDATE_CLASS:
+		return s.checkClassAgainstHomeNodes(req)
+	case command.ApplyRequest_TYPE_UPDATE_NAMESPACE:
+		return s.checkHomeNodesAgainstClassFactors(req)
+	default:
+		return nil
+	}
+}
+
+// WriteTenantNodes runs on the leader before a namespaced tenant add or update
+// is encoded, and replaces its ClusterNodes with every home node that is a
+// storage candidate, in storage-candidate order. Writing every home node lets
+// GetPartitions spread one add's tenants over all of them. It refuses an add or
+// unfreeze that finds none, and gives any other update that finds none
+// HomeNodes[:factor]. An add or unfreeze whose pick is shorter than factor is
+// appended, and GetPartitions refuses it at apply.
+func (s *SchemaManager) WriteTenantNodes(req *command.ApplyRequest, storageCandidates func() []string) error {
+	if req.Type != command.ApplyRequest_TYPE_ADD_TENANT && req.Type != command.ApplyRequest_TYPE_UPDATE_TENANT {
+		return nil
+	}
+	ns, ok := s.classNamespace(req.Class)
+	if !ok {
+		return nil
+	}
+	info := s.schema.ClassInfo(req.Class)
+	if !info.Exists {
+		return fmt.Errorf("%w: %s: %w", ErrSchema, req.Type, ErrClassNotFound)
+	}
+	candidates := storageCandidates()
+	nodes := ns.PlacementNodes(candidates)
+
+	if req.Type == command.ApplyRequest_TYPE_ADD_TENANT {
+		atr := &command.AddTenantsRequest{}
+		if err := gproto.Unmarshal(req.SubCommand, atr); err != nil {
+			return fmt.Errorf("%w: %w", ErrBadRequest, err)
+		}
+		if len(nodes) == 0 {
+			return s.noHomeNodeCandidates(ns, candidates)
+		}
+		atr.ClusterNodes = nodes
+		return setSubCommand(req, atr)
+	}
+
+	utr := &command.UpdateTenantsRequest{}
+	if err := gproto.Unmarshal(req.SubCommand, utr); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	if len(nodes) == 0 {
+		if s.unfreezes(req.Class, utr) {
+			return s.noHomeNodeCandidates(ns, candidates)
+		}
+		nodes = ns.HomeNodes[:min(info.ReplicationFactor, len(ns.HomeNodes))]
+	}
+	utr.ClusterNodes = nodes
+	return setSubCommand(req, utr)
+}
+
+// unfreezes reports whether utr gives a tenant the schema holds FROZEN or
+// FREEZING a status other than FROZEN, so metaClass.UpdateTenants places it on
+// utr's nodes. A FREEZING tenant counts, as it can be FROZEN when utr applies.
+func (s *SchemaManager) unfreezes(class string, utr *command.UpdateTenantsRequest) bool {
+	names := make([]string, 0, len(utr.Tenants))
+	for _, t := range utr.Tenants {
+		if t != nil && t.Status != models.TenantActivityStatusFROZEN {
+			names = append(names, t.Name)
+		}
+	}
+	held, _ := s.schema.TenantsShardsStatus(class, names...)
+	for _, status := range held {
+		if entSchema.TenantIsFrozenOrFreezing(status) {
+			return true
+		}
+	}
+	return false
+}
+
+// noHomeNodeCandidates names no node in its error, as Handler.namespaceCandidates
+// does, because a namespaced caller cannot list the cluster's nodes.
+func (s *SchemaManager) noHomeNodeCandidates(ns command.Namespace, candidates []string) error {
+	err := fmt.Errorf("none of the %d home node(s) of namespace %q are storage candidates on the leader; "+
+		"retry once they rejoin, or have an administrator replace them in the namespace's home_nodes",
+		len(ns.HomeNodes), ns.Name)
+	s.log.WithField("namespace", ns.Name).WithField("home_nodes", ns.MissingHomeNodes(candidates)).
+		Warnf("refusing tenant placement: %v", err)
+	return err
+}
+
+func setSubCommand(req *command.ApplyRequest, sub gproto.Message) error {
+	raw, err := gproto.Marshal(sub)
+	if err != nil {
+		return fmt.Errorf("marshal %s subcommand: %w", req.Type, err)
+	}
+	req.SubCommand = raw
+	return nil
+}
+
+// checkClassAgainstHomeNodes refuses a namespaced class create, restore or factor
+// raise above the HomeNodes count, and a create placed outside HomeNodes. The
+// receiving node checks no restore and reads its own copy of the namespace,
+// which can lag. Store.Execute holds homeNodesLocks until the apply returns.
+func (s *SchemaManager) checkClassAgainstHomeNodes(req *command.ApplyRequest) error {
+	ns, ok := s.classNamespace(req.Class)
+	if !ok {
+		return nil
+	}
+	var (
+		class *models.Class
+		// A restore keeps the shards where the backup had them.
+		created *sharding.State
+	)
+	if req.Type == command.ApplyRequest_TYPE_UPDATE_CLASS {
+		sub := command.UpdateClassRequest{}
+		if err := json.Unmarshal(req.SubCommand, &sub); err != nil {
+			return fmt.Errorf("%w: %w", ErrBadRequest, err)
+		}
+		class = sub.Class
+	} else {
+		sub := command.AddClassRequest{}
+		if err := json.Unmarshal(req.SubCommand, &sub); err != nil {
+			return fmt.Errorf("%w: %w", ErrBadRequest, err)
+		}
+		class = sub.Class
+		if req.Type == command.ApplyRequest_TYPE_ADD_CLASS {
+			created = sub.State
+		}
+	}
+	factor := replicationFactor(class)
+	// Only a raise is checked, so a class already above the HomeNodes count can
+	// still be lowered or changed otherwise.
+	if req.Type == command.ApplyRequest_TYPE_UPDATE_CLASS && factor <= int64(s.schema.ClassInfo(req.Class).ReplicationFactor) {
+		return nil
+	}
+	if err := ns.CheckReplicationFactor(factor, s.minimumFactor); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	return checkShardsOnHomeNodes(ns, created)
+}
+
+// checkShardsOnHomeNodes refuses state where a shard has a replica on a node
+// not in ns.HomeNodes. It checks membership only, so a create placed by a node
+// that lags a reorder of HomeNodes is admitted.
+func checkShardsOnHomeNodes(ns command.Namespace, state *sharding.State) error {
+	if state == nil {
+		return nil
+	}
+	for _, shard := range state.Physical {
+		for _, node := range shard.BelongsToNodes {
+			if !slices.Contains(ns.HomeNodes, node) {
+				return errHomeNodesNotApplied
+			}
+		}
+	}
+	return nil
+}
+
+// replicationFactor returns the factor class sets, or 0 where it sets none.
+func replicationFactor(class *models.Class) int64 {
+	if class == nil || class.ReplicationConfig == nil {
+		return 0
+	}
+	return class.ReplicationConfig.Factor
+}
+
+func (s *SchemaManager) checkHomeNodesAgainstClassFactors(req *command.ApplyRequest) error {
+	sub := command.UpdateNamespaceRequest{}
+	if err := json.Unmarshal(req.SubCommand, &sub); err != nil {
+		return fmt.Errorf("%w: %w", usecasesNamespaces.ErrBadRequest, err)
+	}
+	factors := s.schema.ClassFactorsInNamespace(sub.Namespace.Name)
+	if err := sub.Namespace.CheckClassFactors(factors); err != nil {
+		return fmt.Errorf("%w: %w", usecasesNamespaces.ErrBadRequest, err)
+	}
 	return nil
 }
 
@@ -469,7 +673,7 @@ func (s *SchemaManager) ReloadDBFromSchema(ctx context.Context) {
 	}
 	s.db.TriggerSchemaUpdateCallbacks()
 	s.log.Info("reload local db: update schema ...")
-	s.db.ReloadLocalDB(ctx, cs)
+	s.db.ReloadLocalDB(types.WithinApply(ctx), cs)
 
 	// ReloadLocalDB only opens classes the schema still names.
 	s.dropOrphanedClasses()
@@ -581,6 +785,14 @@ func (s *SchemaManager) UpdateClass(cmd *command.ApplyRequest, nodeID string, sc
 		// avoid triggering diff on properties and therefore discarding a legitimate update.
 		migratePropertiesIfNecessary(&meta.Class)
 
+		if len(req.FieldsToUpdate) > 0 {
+			merged, err := mergeMaskedClass(&meta.Class, req.Class, req.FieldsToUpdate)
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrBadRequest, err)
+			}
+			req.Class = merged
+		}
+
 		u, err := s.parser.ParseClassUpdate(&meta.Class, req.Class)
 		if err != nil {
 			return fmt.Errorf("%w :parse class update: %w", ErrBadRequest, err)
@@ -594,16 +806,8 @@ func (s *SchemaManager) UpdateClass(cmd *command.ApplyRequest, nodeID string, sc
 			}
 		}
 
-		// Capture previous and updated replication factors
-		var initialRF int64
-		if meta.Class.ReplicationConfig != nil {
-			initialRF = meta.Class.ReplicationConfig.Factor
-		}
-
-		var updatedRF int64
-		if u.ReplicationConfig != nil {
-			updatedRF = u.ReplicationConfig.Factor
-		}
+		initialRF := replicationFactor(&meta.Class)
+		updatedRF := replicationFactor(u)
 
 		// validate replication factor increase
 		if initialRF < updatedRF {
@@ -625,11 +829,7 @@ func (s *SchemaManager) UpdateClass(cmd *command.ApplyRequest, nodeID string, sc
 		// and removing the marker would strand its data.
 		if s.mutationGuard != nil {
 			if removed := removedDroppedVectorConfigs(&meta.Class, u); len(removed) > 0 {
-				shards := make([]string, 0, len(meta.Sharding.Physical))
-				for name := range meta.Sharding.Physical {
-					shards = append(shards, name)
-				}
-				sort.Strings(shards)
+				shards := sortedShardNames(&meta.Sharding)
 				if err := s.mutationGuard.CheckVectorConfigRemoval(meta.Class.Class, removed, shards); err != nil {
 					return fmt.Errorf("%w: %w", ErrBadRequest, err)
 				}
@@ -743,6 +943,24 @@ func introducedDroppedVectorConfigs(prev, next *models.Class) []string {
 	return introduced
 }
 
+// mergeMaskedClass copies through JSON because ParseClassUpdate accepts only raw configs.
+func mergeMaskedClass(current, payload *models.Class, fields []string) (*models.Class, error) {
+	merged, err := modelsext.DeepCopyClass(current)
+	if err != nil {
+		return nil, fmt.Errorf("copy class %q: %w", current.Class, err)
+	}
+	for _, field := range fields {
+		if field != command.ClassFieldUsingBlockMaxWAND {
+			return nil, fmt.Errorf("unknown class field %q", field)
+		}
+		if payload.InvertedIndexConfig == nil || merged.InvertedIndexConfig == nil {
+			return nil, fmt.Errorf("class field %q: no inverted index config", field)
+		}
+		merged.InvertedIndexConfig.UsingBlockMaxWAND = payload.InvertedIndexConfig.UsingBlockMaxWAND
+	}
+	return merged, nil
+}
+
 // removedDroppedVectorConfigs returns the names of dropped ("none") VectorConfig
 // entries in prev that are absent from next. Only "none" entries: removing a live
 // entry is already rejected by the parser.
@@ -757,6 +975,52 @@ func removedDroppedVectorConfigs(prev, next *models.Class) []string {
 		}
 	}
 	return removed
+}
+
+func sortedShardNames(state *sharding.State) []string {
+	shards := make([]string, 0, len(state.Physical))
+	for name := range state.Physical {
+		shards = append(shards, name)
+	}
+	sort.Strings(shards)
+	return shards
+}
+
+// admitDroppedVectorConfigRemoval refuses, before the append, a class update
+// that removes a dropped VectorConfig entry the propose-time gate does not
+// allow. The apply-time gate in UpdateClass stays the deterministic one; this
+// one may be stricter because a refusal here reaches no node. An update this
+// cannot read is let through for the apply to reject.
+func (s *SchemaManager) admitDroppedVectorConfigRemoval(cmd *command.ApplyRequest) error {
+	if s.mutationGuard == nil {
+		return nil
+	}
+	req := command.UpdateClassRequest{}
+	if err := json.Unmarshal(cmd.SubCommand, &req); err != nil || req.Class == nil {
+		return nil
+	}
+	var removed, shards []string
+	if err := s.schema.Read(cmd.Class, false, func(class *models.Class, state *sharding.State) error {
+		next := req.Class
+		if len(req.FieldsToUpdate) > 0 {
+			merged, err := mergeMaskedClass(class, req.Class, req.FieldsToUpdate)
+			if err != nil {
+				return err
+			}
+			next = merged
+		}
+		removed = removedDroppedVectorConfigs(class, next)
+		if state != nil {
+			shards = sortedShardNames(state)
+		}
+		return nil
+	}); err != nil || len(removed) == 0 {
+		return nil
+	}
+	if err := s.mutationGuard.CheckVectorConfigRemovalAtPropose(cmd.Class, removed, shards); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	return nil
 }
 
 func (s *SchemaManager) DeleteClass(cmd *command.ApplyRequest, schemaOnly bool, enableSchemaCallback bool) error {
@@ -888,17 +1152,22 @@ func (s *SchemaManager) UpdateProperty(cmd *command.ApplyRequest, schemaOnly boo
 		return fmt.Errorf("%w: empty property", ErrBadRequest)
 	}
 
-	// Cross-FSM mutation guard — see [MutationGuard.CheckPropertyUpdate].
-	// FromInFlightMigration=true bypasses the guard for the migration's
-	// own scheduled schema flip; see the bypass clause in that godoc.
-	if s.mutationGuard != nil && !req.FromInFlightMigration {
-		if err := s.mutationGuard.CheckPropertyUpdate(cmd.Class, req.Property.Name); err != nil {
+	// Cross-FSM mutation guard — see [MutationGuard]. A flip naming no run (older binary) is admitted.
+	if s.mutationGuard != nil {
+		var err error
+		switch {
+		case !req.FromInFlightMigration:
+			err = s.mutationGuard.CheckPropertyUpdate(cmd.Class, req.Property.Name)
+		case req.MigrationRun != nil:
+			err = s.mutationGuard.CheckMigrationPropertyUpdate(cmd.Class, req.Property.Name, *req.MigrationRun)
+		}
+		if err != nil {
 			return fmt.Errorf("%w: %w", ErrBadRequest, err)
 		}
 	}
 
 	// Disabling an index deletes the property's LSM buckets, which an in-flight movement's
-	// snapshot+CCL can't reconcile. FromInFlightMigration bypasses, as with the reindex guard.
+	// snapshot+CCL can't reconcile. A migration's own flip skips this check.
 	if s.replicationFSM != nil && !req.FromInFlightMigration &&
 		s.replicationFSM.HasActiveReplicationForCollection(cmd.Class) {
 		if cls, _ := s.schema.ReadOnlyClass(cmd.Class); cls != nil {
@@ -1000,6 +1269,12 @@ func (s *SchemaManager) AddTenants(cmd *command.ApplyRequest, schemaOnly bool) e
 	if err := gproto.Unmarshal(cmd.SubCommand, req); err != nil {
 		return fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
+	if len(req.ClusterNodes) == 0 {
+		if ns, ok := s.classNamespace(cmd.Class); ok {
+			factor := s.schema.ClassInfo(cmd.Class).ReplicationFactor
+			req.ClusterNodes = ns.HomeNodes[:min(factor, len(ns.HomeNodes))]
+		}
+	}
 
 	return s.apply(
 		applyOp{
@@ -1015,6 +1290,12 @@ func (s *SchemaManager) UpdateTenants(cmd *command.ApplyRequest, schemaOnly bool
 	req := &command.UpdateTenantsRequest{}
 	if err := gproto.Unmarshal(cmd.SubCommand, req); err != nil {
 		return fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	if len(req.ClusterNodes) == 0 {
+		// metaClass.unfreeze calls GetPartitions per tenant, so each takes the first RF entries.
+		if ns, ok := s.classNamespace(cmd.Class); ok {
+			req.ClusterNodes = ns.HomeNodes
+		}
 	}
 
 	// Cross-FSM mutation guard — see [MutationGuard.CheckTenantMutation].
@@ -1086,6 +1367,9 @@ func (s *SchemaManager) DeleteTenants(cmd *command.ApplyRequest, schemaOnly bool
 					return err
 				}
 				s.cascadeDeleteReplicationOpsForTenants(cmd.Class, req.Tenants)
+				if s.distributedTaskManager != nil {
+					s.distributedTaskManager.ForgetGroupsForCollection(cmd.Class, req.Tenants)
+				}
 				return nil
 			},
 			updateStore: func() error {

@@ -20,7 +20,6 @@ import (
 	"sync"
 
 	"github.com/weaviate/weaviate/entities/diskio"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
@@ -79,7 +78,6 @@ func NewJsonShardMetaData(path string, logger logrus.FieldLogger) (t *JsonShardM
 	// Recover and return empty tracker on panic
 	defer func() {
 		if r := recover(); r != nil {
-			entsentry.Recover(r)
 			t.logger.Warnf("Recovered from panic in NewJsonShardMetaData, original error: %v", r)
 			t = &JsonShardMetaData{
 				data:             &ShardMetaData{make(map[string]map[int]int), make(map[string]int), make(map[string]int), 0},
@@ -424,8 +422,8 @@ func (t *JsonShardMetaData) Close() error {
 	return nil
 }
 
-// Drop closes the tracker and, unless keepFiles, removes its file.
-func (t *JsonShardMetaData) Drop(keepFiles bool) error {
+// Drop closes the tracker and removes its file.
+func (t *JsonShardMetaData) Drop() error {
 	if t == nil {
 		return nil
 	}
@@ -433,18 +431,11 @@ func (t *JsonShardMetaData) Drop(keepFiles bool) error {
 	t.Lock()
 	defer t.Unlock()
 
-	// Files kept for a running backup are deleted once it finishes, so they
-	// need no fsync.
-	if keepFiles && !t.closed {
-		t.lockFreeFlush()
-	}
 	clear(t.data.BucketedData)
 	t.closed = true
 
-	if !keepFiles {
-		os.Remove(t.path)
-		os.Remove(t.path + ".bak")
-	}
+	os.Remove(t.path)
+	os.Remove(t.path + ".bak")
 
 	return nil
 }

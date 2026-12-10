@@ -298,6 +298,7 @@ func TestGRPCSearchRequest(t *testing.T) {
 	defaultPagination := &filters.Pagination{Limit: 10}
 	quorum := pb.ConsistencyLevel_CONSISTENCY_LEVEL_QUORUM
 	someString1 := "a word"
+	rerankProperty := "name"
 	someString2 := "other"
 
 	tests := []struct {
@@ -2314,33 +2315,42 @@ func TestGRPCSearchRequest(t *testing.T) {
 			name: "Rerank without query",
 			req: &pb.SearchRequest{
 				Collection: classname,
-				Rerank:     &pb.Rerank{Property: someString1},
+				Rerank:     &pb.Rerank{Property: rerankProperty},
 			},
-			out: dto.GetParams{
-				ClassName: classname, Pagination: defaultPagination,
-				Properties: append(defaultTestClassProps, search.SelectProperty{Name: someString1, IsPrimitive: true}),
-				AdditionalProperties: additional.Properties{
-					NoProps:      false,
-					ModuleParams: map[string]interface{}{"rerank": &rank.Params{Property: &someString1}},
-				},
-			},
-			error: false,
+			error: true,
 		},
 		{
 			name: "Rerank with query",
 			req: &pb.SearchRequest{
 				Collection: classname,
-				Rerank:     &pb.Rerank{Property: someString1, Query: &someString2},
+				Properties: &pb.PropertiesRequest{NonRefProperties: []string{"int"}},
+				Rerank:     &pb.Rerank{Property: rerankProperty, Query: &someString2},
 			},
 			out: dto.GetParams{
 				ClassName: classname, Pagination: defaultPagination,
-				Properties: append(defaultTestClassProps, search.SelectProperty{Name: someString1, IsPrimitive: true}),
+				Properties: search.SelectProperties{{Name: "int", IsPrimitive: true}, {Name: rerankProperty, IsPrimitive: true}},
 				AdditionalProperties: additional.Properties{
 					NoProps:      false,
-					ModuleParams: map[string]interface{}{"rerank": &rank.Params{Property: &someString1, Query: &someString2}},
+					ModuleParams: map[string]interface{}{"rerank": &rank.Params{Property: &rerankProperty, Query: &someString2}},
 				},
 			},
 			error: false,
+		},
+		{
+			name: "Rerank on a property the class does not have",
+			req: &pb.SearchRequest{
+				Collection: classname,
+				Rerank:     &pb.Rerank{Property: someString1, Query: &someString2},
+			},
+			error: true,
+		},
+		{
+			name: "Rerank on an int property",
+			req: &pb.SearchRequest{
+				Collection: classname,
+				Rerank:     &pb.Rerank{Property: "int", Query: &someString2},
+			},
+			error: true,
 		},
 
 		{
@@ -2458,6 +2468,66 @@ func TestGRPCSearchRequest(t *testing.T) {
 				NearVector:              &searchparams.NearVector{Vectors: []models.Vector{[]float32{1, 2, 3}, []float32{1, 2, 3, 4}}, TargetVectors: []string{"first", "second"}},
 			},
 			error: false,
+		},
+		{
+			name: "hybrid vector_bytes not a multiple of 4",
+			req: &pb.SearchRequest{
+				Collection:   multiVecClass,
+				HybridSearch: &pb.Hybrid{Alpha: 0.5, Query: "q", VectorBytes: make([]byte, 5), TargetVectors: []string{"first"}},
+			},
+			error: true,
+		},
+		{
+			name: "near vector vector_bytes not a multiple of 4",
+			req: &pb.SearchRequest{
+				Collection: multiVecClass,
+				NearVector: &pb.NearVector{VectorBytes: make([]byte, 5), Targets: &pb.Targets{TargetVectors: []string{"first"}}},
+			},
+			error: true,
+		},
+		{
+			name: "near vector vector_for_targets vector_bytes not a multiple of 4",
+			req: &pb.SearchRequest{
+				Collection: multiVecClass,
+				NearVector: &pb.NearVector{
+					Targets:          &pb.Targets{TargetVectors: []string{"first"}},
+					VectorForTargets: []*pb.VectorForTarget{{Name: "first", VectorBytes: make([]byte, 5)}},
+				},
+			},
+			error: true,
+		},
+		{
+			name: "near vector vector_per_target not a multiple of 4",
+			req: &pb.SearchRequest{
+				Collection: multiVecClass,
+				NearVector: &pb.NearVector{
+					Targets:         &pb.Targets{TargetVectors: []string{"first"}},
+					VectorPerTarget: map[string][]byte{"first": make([]byte, 5)},
+				},
+			},
+			error: true,
+		},
+		{
+			name: "near vector single typed vector not a multiple of 4",
+			req: &pb.SearchRequest{
+				Collection: multiVecClass,
+				NearVector: &pb.NearVector{
+					Targets: &pb.Targets{TargetVectors: []string{"first"}},
+					Vectors: []*pb.Vectors{{VectorBytes: make([]byte, 5), Type: pb.Vectors_VECTOR_TYPE_SINGLE_FP32}},
+				},
+			},
+			error: true,
+		},
+		{
+			name: "near vector multi vector of 1 byte",
+			req: &pb.SearchRequest{
+				Collection: multiVecClass,
+				NearVector: &pb.NearVector{
+					Targets: &pb.Targets{TargetVectors: []string{"first"}},
+					Vectors: []*pb.Vectors{{VectorBytes: []byte{0x01}, Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32}},
+				},
+			},
+			error: true,
 		},
 		{
 			name: "Near vector with vector and targets per vector",
@@ -3031,6 +3101,77 @@ func TestGRPCSearchRequestBoostPropertyTypeValidation(t *testing.T) {
 			} else {
 				require.Nil(t, err)
 			}
+		})
+	}
+}
+
+func TestGRPCSearchRequestRerank(t *testing.T) {
+	class := &models.Class{
+		Class: "RerankClass",
+		Properties: []*models.Property{
+			{Name: "text", DataType: schema.DataTypeText.PropString()},
+			{Name: "photo", DataType: schema.DataTypeBlob.PropString()},
+			{Name: "count", DataType: schema.DataTypeInt.PropString()},
+		},
+		VectorIndexConfig: hnsw.UserConfig{Distance: vectorIndex.DefaultDistanceMetric},
+	}
+	getClass := func(string) (*models.Class, error) { return class, nil }
+	query := "any"
+	blank := "  "
+	selected := search.SelectProperty{Name: "count", IsPrimitive: true}
+	tests := []struct {
+		name           string
+		rerank         *pb.Rerank
+		wantProperties search.SelectProperties
+		wantErr        string
+	}{
+		{
+			name:           "a text property that is not selected is added to the selection",
+			rerank:         &pb.Rerank{Property: "text", Query: &query},
+			wantProperties: search.SelectProperties{selected, {Name: "text", IsPrimitive: true}},
+		},
+		{
+			name:           "a blob property is added to the selection as not primitive",
+			rerank:         &pb.Rerank{Property: "photo", Query: &query},
+			wantProperties: search.SelectProperties{selected, {Name: "photo", IsPrimitive: false}},
+		},
+		{
+			name:    "an int property",
+			rerank:  &pb.Rerank{Property: "count", Query: &query},
+			wantErr: `rerank: property "count" of collection "RerankClass" is of type int; a rerank reads a text or blob property`,
+		},
+		{
+			name:    "no query",
+			rerank:  &pb.Rerank{Property: "text"},
+			wantErr: "rerank: query is required",
+		},
+		{
+			name:    "a query of whitespace",
+			rerank:  &pb.Rerank{Property: "text", Query: &blank},
+			wantErr: "rerank: query is required",
+		},
+		{
+			name:    "a property the class does not have",
+			rerank:  &pb.Rerank{Property: "nope", Query: &query},
+			wantErr: "rerank: no such prop with name 'nope' found in class 'RerankClass'",
+		},
+	}
+	parser := NewParser(false, getClass, nil, namespacing.Disabled)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := parser.Search(&pb.SearchRequest{
+				Collection: class.Class,
+				Properties: &pb.PropertiesRequest{NonRefProperties: []string{"count"}},
+				Rerank:     tt.rerank,
+			}, &config.Config{QueryDefaults: config.QueryDefaults{Limit: 10}})
+
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.wantProperties, out.Properties)
+			require.Equal(t, tt.rerank.Property, out.AdditionalProperties.ModuleParams["rerank"].(*rank.Params).GetProperty())
 		})
 	}
 }

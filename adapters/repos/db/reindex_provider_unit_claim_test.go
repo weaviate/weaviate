@@ -15,11 +15,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
@@ -29,6 +31,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/entities/models"
 	entschema "github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/searchparams"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
@@ -84,8 +87,6 @@ func TestSwapPhaseLoadsTheShardBeforeClaimingItsUnit(t *testing.T) {
 	payload := &ReindexTaskPayload{
 		Collection: className, MigrationType: ReindexTypeChangeTokenization,
 		Properties: []string{prop}, TargetTokenization: "field", BucketStrategy: lsmkv.StrategyMapCollection,
-		UnitToShard: map[string]string{unitID: tenant},
-		UnitToNode:  map[string]string{unitID: node},
 	}
 	desc := distributedtask.TaskDescriptor{ID: "T_swap", Version: 1}
 
@@ -101,10 +102,12 @@ func TestSwapPhaseLoadsTheShardBeforeClaimingItsUnit(t *testing.T) {
 
 	raw, err := json.Marshal(payload)
 	require.NoError(t, err)
-	require.NoError(t, p.OnSwapRequested(&distributedtask.Task{
-		Namespace: ReindexNamespace, TaskDescriptor: desc,
-		Status: distributedtask.TaskStatusSwapping, NeedsPreparationBarrier: true, Payload: raw,
-	}, "g1", []string{unitID}))
+	require.NoError(t, p.OnSwapRequested(loadTasks(t, ReindexNamespace, &distributedtask.Task{
+		TaskDescriptor: desc,
+		Status:         distributedtask.TaskStatusSwapping, NeedsPreparationBarrier: true, Payload: raw,
+		SwapDecidedGroups: map[string]time.Time{"g1": {}},
+		Units:             map[string]*distributedtask.Unit{unitID: {ID: unitID, Shard: tenant, NodeID: node}},
+	})[0], "g1", []string{unitID}))
 
 	got, err := os.ReadFile(filepath.Join(tenantLSM, canonical, "promoted.marker"))
 	require.NoError(t, err, "the canonical name must hold the migrated data")
@@ -127,14 +130,16 @@ func TestAPhaseHoldsItsUnitWhileItRuns(t *testing.T) {
 	payload := &ReindexTaskPayload{
 		Collection: className, MigrationType: ReindexTypeChangeTokenization,
 		Properties: []string{"title"}, TargetTokenization: "field", BucketStrategy: lsmkv.StrategyMapCollection,
-		UnitToShard: map[string]string{"u1": hot.Name()},
-		UnitToNode:  map[string]string{"u1": "node1"},
 	}
 	desc := distributedtask.TaskDescriptor{ID: "T_hold", Version: 1}
 
 	tasks, err := p.createReindexTasks(desc, "u1", payload)
 	require.NoError(t, err)
 	require.NotEmpty(t, tasks)
+	// Recovery seeds only tasks whose record is on disk.
+	for _, task := range tasks {
+		require.NoError(t, task.RunReindexOnlyOnShard(ctx, hot))
+	}
 	p.SeedReindexTaskCache(map[distributedtask.TaskDescriptor]map[string][]*ShardReindexTaskGeneric{
 		desc: {"u1": tasks},
 	})
@@ -144,10 +149,11 @@ func TestAPhaseHoldsItsUnitWhileItRuns(t *testing.T) {
 	task := &distributedtask.Task{
 		Namespace: ReindexNamespace, TaskDescriptor: desc,
 		Status: distributedtask.TaskStatusSwapping, Payload: raw,
+		Units: map[string]*distributedtask.Unit{"u1": {ID: "u1", Shard: hot.Name(), NodeID: "node1"}},
 	}
 
 	ran, sealedDuring := false, false
-	require.NoError(t, p.runPerUnitPhase(task, payload, []string{"u1"}, idx, logger, "probe", false,
+	require.NoError(t, p.runPerUnitPhase(task, payload, []string{"u1"}, idx, logger, "probe", "starting", false,
 		func(unitID string, _ ShardLike, _ []*ShardReindexTaskGeneric, _ bool) phaseResult {
 			ran = true
 			if release, sealed := p.SealLocalUnit(desc, unitID); sealed {
@@ -194,8 +200,6 @@ func TestASealedUnitNeverStartsItsIteration(t *testing.T) {
 
 			payload := tt.payload
 			payload.Collection = className
-			payload.UnitToShard = map[string]string{"u1": hot.Name()}
-			payload.UnitToNode = map[string]string{"u1": "node1"}
 			desc := distributedtask.TaskDescriptor{ID: "T_sealed", Version: 1}
 
 			release, sealed := p.SealLocalUnit(desc, "u1")
@@ -203,10 +207,11 @@ func TestASealedUnitNeverStartsItsIteration(t *testing.T) {
 			defer release()
 
 			rec := newFakeRecorder()
-			p.processOneUnit(ctx, &distributedtask.Task{
+			require.True(t, p.processOneUnit(ctx, &distributedtask.Task{
 				Namespace: ReindexNamespace, TaskDescriptor: desc,
 				Status: distributedtask.TaskStatusStarted,
-			}, &payload, idx, "u1", rec)
+				Units:  map[string]*distributedtask.Unit{"u1": {ID: "u1", Shard: hot.Name(), NodeID: "node1"}},
+			}, &payload, idx, "u1", rec), "a sealed unit is retried")
 
 			require.Empty(t, rec.progress, "a sealed unit reports no progress: it never started")
 			require.Empty(t, rec.completed)
@@ -215,7 +220,7 @@ func TestASealedUnitNeverStartsItsIteration(t *testing.T) {
 	}
 }
 
-// The contention line must be sampled: the scheduler retries every unit it
+// The contention line must be sampled: the handle retries every unit it
 // could not start, and a unit count is a tenant count.
 func TestUnitsHeldByATeardownReportAtASampledRate(t *testing.T) {
 	ctx := testCtx()
@@ -233,21 +238,19 @@ func TestUnitsHeldByATeardownReportAtASampledRate(t *testing.T) {
 	payload := &ReindexTaskPayload{
 		Collection: className, MigrationType: ReindexTypeChangeTokenization,
 		Properties: []string{"title"}, TargetTokenization: "field", BucketStrategy: lsmkv.StrategyMapCollection,
-		UnitToShard: map[string]string{},
-		UnitToNode:  map[string]string{},
-	}
-	unitIDs := make([]string, 0, units)
-	for i := 0; i < units; i++ {
-		id := fmt.Sprintf("u%d__node1", i)
-		unitIDs = append(unitIDs, id)
-		payload.UnitToShard[id] = hot.Name()
-		payload.UnitToNode[id] = "node1"
 	}
 	raw, err := json.Marshal(payload)
 	require.NoError(t, err)
 	task := &distributedtask.Task{
 		Namespace: ReindexNamespace, TaskDescriptor: desc,
 		Status: distributedtask.TaskStatusStarted, Payload: raw,
+		Units: map[string]*distributedtask.Unit{},
+	}
+	unitIDs := make([]string, 0, units)
+	for i := 0; i < units; i++ {
+		id := fmt.Sprintf("u%d__node1", i)
+		unitIDs = append(unitIDs, id)
+		task.Units[id] = &distributedtask.Unit{ID: id, Shard: hot.Name(), NodeID: "node1"}
 	}
 
 	// A teardown holds every unit, so the provider declines each in turn.
@@ -256,7 +259,7 @@ func TestUnitsHeldByATeardownReportAtASampledRate(t *testing.T) {
 		require.True(t, sealed)
 	}
 	for _, id := range unitIDs {
-		p.processOneUnit(ctx, task, payload, idx, id, nil)
+		require.True(t, p.processOneUnit(ctx, task, payload, idx, id, nil))
 	}
 
 	held := 0
@@ -358,12 +361,12 @@ func TestAUnitDoesNotRunWhileAMigrationRecordIsUnreadable(t *testing.T) {
 			p := NewReindexProvider(idx.db, nil, nil, logger, "node1", nil, ctx)
 			payload := &ReindexTaskPayload{
 				Collection: className, MigrationType: ReindexTypeRebuildSearchable, Properties: []string{"title"},
-				UnitToShard: map[string]string{unit: name}, UnitToNode: map[string]string{unit: "node1"},
 			}
 			rec := newFakeRecorder()
 			p.processOneUnit(ctx, &distributedtask.Task{
 				Namespace: ReindexNamespace, Status: distributedtask.TaskStatusStarted,
 				TaskDescriptor: distributedtask.TaskDescriptor{ID: "test-rebuild-searchable", Version: 1},
+				Units:          map[string]*distributedtask.Unit{unit: {ID: unit, Shard: name, NodeID: "node1"}},
 			}, payload, idx, unit, rec)
 			require.NoError(t, frozen.Shutdown(ctx))
 
@@ -374,7 +377,134 @@ func TestAUnitDoesNotRunWhileAMigrationRecordIsUnreadable(t *testing.T) {
 			defer clean.Shutdown(ctx)
 			require.Equal(t, want, bm25(ctx, clean, tc.query))
 			require.Equal(t, !tc.unreadable, slices.Contains(rec.completed, unit), rec.failed)
-			require.Equal(t, tc.unreadable, strings.Contains(rec.failed[unit], "could not be read"), rec.failed)
+			if tc.unreadable {
+				// The FSM prefixes the unit, so the message must not.
+				require.True(t, strings.HasPrefix(rec.failed[unit], "1 migration record"), rec.failed)
+			}
 		})
 	}
+}
+
+func TestTheUnreadableRecordGuardNamesTheBadFilesUpToACap(t *testing.T) {
+	tests := []struct {
+		name      string
+		bad       int
+		wantNamed int
+		wantMore  string
+	}{
+		{name: "every bad file fits the cap", bad: maxNamedUnreadableRecords, wantNamed: maxNamedUnreadableRecords},
+		{name: "one past the cap", bad: maxNamedUnreadableRecords + 1, wantNamed: maxNamedUnreadableRecords, wantMore: "(and 1 more)"},
+		{name: "more bad files than the cap", bad: maxNamedUnreadableRecords + 3, wantNamed: maxNamedUnreadableRecords, wantMore: "(and 3 more)"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, _ := logrustest.NewNullLogger()
+			store := NewMigrationRecordStore(t.TempDir(), logger)
+			require.NoError(t, os.MkdirAll(store.Dir(), 0o777))
+			var files []string
+			for i := range tc.bad {
+				name := fmt.Sprintf("%02d_enable_searchable.json", i)
+				require.NoError(t, os.WriteFile(filepath.Join(store.Dir(), name), []byte("{"), 0o600))
+				files = append(files, name)
+			}
+			require.NoError(t, store.Load())
+
+			fault := unreadableRecordFault(store)
+			require.True(t, strings.HasPrefix(fault, fmt.Sprintf("%d migration record fault(s)", tc.bad)), fault)
+			for i, name := range files {
+				require.Equal(t, i < tc.wantNamed, strings.Contains(fault, `"`+name+`"`), fault)
+			}
+			if tc.wantMore != "" {
+				require.Contains(t, fault, tc.wantMore)
+			} else {
+				require.NotContains(t, fault, "more)")
+			}
+		})
+	}
+}
+
+// Pins that a stopped run's cached swap retry pays its debt once a newer run retired its record.
+func TestSwapRetryOfARunANewerRunSuperseded(t *testing.T) {
+	for _, unreadable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unreadable=%t", unreadable), func(t *testing.T) {
+			ctx := testCtx()
+			className := "LateSwap_" + uuid.NewString()[:8]
+			shd, idx := testShardWithSettings(t, ctx, newTestClassWithProps(className, []string{"title"}),
+				enthnsw.UserConfig{Skip: true}, false, false)
+			shard := shd.(*Shard)
+			t.Cleanup(func() { _ = shard.Shutdown(context.Background()) })
+			registerIndex(idx, className)
+			unit := shard.migrationUnit()
+			logger, hook := logrustest.NewNullLogger()
+			p := NewReindexProvider(idx.db, nil, nil, logger, "node1", nil, ctx)
+			payload := &ReindexTaskPayload{
+				Collection: className, MigrationType: ReindexTypeChangeTokenization, Properties: []string{"title"},
+				TargetTokenization: models.PropertyTokenizationField, BucketStrategy: lsmkv.StrategyMapCollection,
+			}
+			desc := distributedtask.TaskDescriptor{ID: "R1", Version: 1}
+			tasks, err := p.createReindexTasks(desc, unit, payload)
+			require.NoError(t, err)
+			p.cacheReindexTasks(desc, unit, tasks)
+			if unreadable {
+				plantUnreadableRecord(t, shard.migrationRecords.Dir())
+				require.NoError(t, shard.migrationRecords.Load())
+			}
+			resolve := func() phaseUnitResolution {
+				return p.resolveUnitForPhase(ctx, &distributedtask.Task{TaskDescriptor: desc, Units: map[string]*distributedtask.Unit{
+					unit: {ID: unit, Shard: shard.Name()},
+				}}, payload, unit, idx, p.logger)
+			}
+
+			got := resolve()
+			require.Equal(t, unreadable, len(got.Errs) > 0, "an unreadable record is never read as gone")
+			require.Equal(t, !unreadable, got.Skip, "a retired record leaves nothing of the run in flight")
+			for range maxReportedErrors {
+				resolve()
+			}
+			require.LessOrEqual(t, len(hook.AllEntries()), maxReportedErrors, "a retry per tick logs only sampled lines")
+		})
+	}
+}
+
+func TestPayloadOfKeepsTheTaskListedUntilCleanup(t *testing.T) {
+	p := NewReindexProvider(nil, nil, nil, logrus.New(), "node-0", nil, nil)
+	raw, err := json.Marshal(ReindexTaskPayload{Collection: "Docs", MigrationType: ReindexTypeChangeTokenization})
+	require.NoError(t, err)
+	task := loadTasks(t, ReindexNamespace, &distributedtask.Task{
+		TaskDescriptor: distributedtask.TaskDescriptor{ID: "T", Version: 1},
+		Status:         distributedtask.TaskStatusFailed, Payload: raw,
+	})[0]
+
+	_, err = p.payloadOf(task)
+	require.NoError(t, err)
+	require.Equal(t, []distributedtask.TaskDescriptor{task.TaskDescriptor}, p.GetLocalTasks())
+
+	require.NoError(t, p.CleanupTask(task.TaskDescriptor))
+	require.Empty(t, p.GetLocalTasks())
+}
+
+// Each unit is bound to one node; another node's unit names a shard this node does not hold.
+func TestStartTaskWorksOnlyThisNodesUnits(t *testing.T) {
+	logger, _ := logrustest.NewNullLogger()
+	db := &DB{indices: map[string]*Index{indexID(entschema.ClassName("C")): {}}}
+	p := NewReindexProvider(db, nil, nil, logger, "node1", func() int { return 2 }, context.Background())
+	rec := newFakeRecorder()
+	p.SetCompletionRecorder(rec)
+	raw, err := json.Marshal(ReindexTaskPayload{Collection: "C", MigrationType: ReindexTypeRepairFilterable, Properties: []string{"title"}})
+	require.NoError(t, err)
+
+	handle, err := p.StartTask(loadTasks(t, ReindexNamespace, &distributedtask.Task{
+		TaskDescriptor: distributedtask.TaskDescriptor{ID: "T", Version: 1},
+		Status:         distributedtask.TaskStatusStarted, Payload: raw,
+		Units: map[string]*distributedtask.Unit{
+			"s1__node1": {ID: "s1__node1", Shard: "s1", NodeID: "node1"},
+			"s2__node2": {ID: "s2__node2", Shard: "s2", NodeID: "node2"},
+		},
+	})[0])
+	require.NoError(t, err)
+	<-handle.Done()
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	require.Equal(t, []string{"s1__node1"}, slices.Collect(maps.Keys(rec.failed)), "this node fails its own unit, whose shard it lacks")
 }

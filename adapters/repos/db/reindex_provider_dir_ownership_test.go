@@ -16,6 +16,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,7 +158,6 @@ func TestRehydrateRebuildsTheDirectoryNamesTheMigrationWrote(t *testing.T) {
 
 				unitID := shard.migrationUnit()
 				payload := tc.payload()
-				payload.UnitToShard = map[string]string{unitID: shard.Name()}
 				desc := taskDescAt(11)
 
 				started, err := p.createReindexTasks(desc, unitID, payload)
@@ -174,12 +174,14 @@ func TestRehydrateRebuildsTheDirectoryNamesTheMigrationWrote(t *testing.T) {
 					require.NoError(t, store.Load())
 				}
 
-				got := p.resolveUnitForPhase(ctx, &distributedtask.Task{TaskDescriptor: desc},
-					payload, unitID, idx, logger)
+				got := p.resolveUnitForPhase(ctx, &distributedtask.Task{TaskDescriptor: desc, Units: map[string]*distributedtask.Unit{
+					unitID: {ID: unitID, Shard: shard.Name()},
+				}}, payload, unitID, idx, logger)
 
 				switch {
 				case tt.wantErrs:
-					require.NotEmpty(t, got.Errs)
+					require.Len(t, got.Errs, 1)
+					require.True(t, strings.HasPrefix(got.Errs[0], "unit "+unitID+": 1 migration record"), got.Errs[0])
 					require.False(t, got.Skip)
 				case tt.wantSkip:
 					require.True(t, got.Skip)

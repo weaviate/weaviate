@@ -13,7 +13,6 @@ package rest
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -60,7 +59,7 @@ type schemaHandlers struct {
 	// would conflict with an in-flight reindex migration. It is only the REST pre-flight
 	// check; the load-bearing guard is the schema FSM's MutationGuard on the
 	// UpdateProperty apply path.
-	reindexTaskLister  distributedtask.TaskLister
+	reindexTaskLister  distributedtask.TaskHeaderLister
 	reindexSubmitLocks reindexSubmitLockProvider
 	logger             logrus.FieldLogger
 	qualifier          namespacing.Qualifier
@@ -259,7 +258,9 @@ func (s *schemaHandlers) deleteClassPropertyIndex(params schema.SchemaObjectsPro
 	// UpdateProperty apply ([MutationGuard]) still closes the
 	// multi-node race that this per-node check cannot — they are
 	// complementary, not redundant.
-	if conflict := s.checkReindexConflictForPropertyMutation(ctx, qualifiedClass, params.PropertyName); conflict != "" {
+	tenantCounts := s.authorizer.AuthorizeSilent(ctx, principal, authorization.READ,
+		authorization.ShardsMetadata(qualifiedClass)...) == nil
+	if conflict := s.checkReindexConflictForPropertyMutation(ctx, qualifiedClass, params.PropertyName, tenantCounts); conflict != "" {
 		s.metricRequestsTotal.logError(params.ClassName, fmt.Errorf("reindex conflict: %s", conflict))
 		return schema.NewSchemaObjectsPropertiesDeleteUnprocessableEntity().
 			WithPayload(errPayloadFromSingleErr(principal, fmt.Errorf("%s", conflict)))
@@ -308,15 +309,17 @@ func (s *schemaHandlers) deleteClassPropertyIndex(params schema.SchemaObjectsPro
 // single-node case with a clean 4xx instead of an apply-time
 // rejection.
 //
-// Degrades gracefully: a TaskLister error returns "" (no conflict
+// Degrades gracefully: a TaskHeaderLister error returns "" (no conflict
 // detected) so the request proceeds to RAFT and the apply-time guard
 // handles correctness. We never spuriously reject due to a transient
 // local error.
-func (s *schemaHandlers) checkReindexConflictForPropertyMutation(ctx context.Context, className, propertyName string) string {
+func (s *schemaHandlers) checkReindexConflictForPropertyMutation(ctx context.Context, className, propertyName string,
+	tenantCounts bool,
+) string {
 	if s.reindexTaskLister == nil {
 		return ""
 	}
-	tasksByNamespace, err := s.reindexTaskLister.ListDistributedTasks(ctx)
+	tasksByNamespace, err := listTaskHeaders(ctx, s.reindexTaskLister)
 	if err != nil {
 		return ""
 	}
@@ -324,34 +327,21 @@ func (s *schemaHandlers) checkReindexConflictForPropertyMutation(ctx context.Con
 		if !task.Status.IsActive() {
 			continue
 		}
-		// Deciding the collection first looks like it would spare
-		// unrelated collections a garbage payload, but a payload of
-		// literal null decodes with no error and leaves Collection empty,
-		// so this side would allow what the apply then rejects.
-		var payload db.ReindexTaskPayload
-		if err := json.Unmarshal(task.Payload, &payload); err != nil {
-			// Unparseable payload in flight is a hard reject reason on
-			// the apply side; mirror that here so the REST caller
-			// doesn't get a spurious "ok-then-FAILED" two-step.
-			//
+		header, ok := db.ReindexHeaderOf(task)
+		if !ok {
 			// This fires BEFORE the collection filter, so task.ID may name a
 			// namespace the caller can't see (StripErrorMessage strips only the
 			// caller's own). Log it server-side instead.
 			if s.logger != nil {
 				s.logger.WithField("task_id", task.ID).
-					Errorf("refusing property mutation on %s.%s: in-flight reindex task has an unparseable payload: %v", className, propertyName, err)
+					Errorf("refusing property mutation on %s.%s: in-flight reindex task has an unparseable payload", className, propertyName)
 			}
 			return fmt.Sprintf(
 				"an in-flight reindex task has an unparseable payload; "+
 					"refusing property mutation on %s.%s until an operator "+
 					"inspects the task store", className, propertyName)
 		}
-		if payload.Collection == "" || payload.MigrationType == "" {
-			return fmt.Sprintf(
-				"in-flight reindex task %q has empty Collection or "+
-					"MigrationType; refusing property mutation on %s.%s "+
-					"until the task is inspected", task.ID, className, propertyName)
-		}
+		payload := header.ReindexTaskPayload
 		if !strings.EqualFold(payload.Collection, className) {
 			continue
 		}
@@ -369,7 +359,7 @@ func (s *schemaHandlers) checkReindexConflictForPropertyMutation(ctx context.Con
 			db.MutationRemedy(task.Status, "wait for the task to reach a terminal state, or "+
 				"cancel it via the reindex REST API before retrying"))
 	}
-	return ""
+	return db.ReindexPartialRunConflict(tasksByNamespace[db.ReindexNamespace], className, propertyName, nil, tenantCounts)
 }
 
 func (s *schemaHandlers) deleteClassVectorIndex(params schema.SchemaObjectsVectorsDeleteParams,
@@ -499,7 +489,7 @@ func shardStatusErrResponder(principal *models.Principal, err error) middleware.
 }
 
 // shardsStorageStatusErrResponder maps a failed shard status read to its
-// response. An invalid class name answers 422.
+// response. An invalid class name or a namespace refusal answers 422.
 func shardsStorageStatusErrResponder(principal *models.Principal, err error) middleware.Responder {
 	switch {
 	case errors.As(err, &authzerrors.Forbidden{}):
@@ -508,7 +498,7 @@ func shardsStorageStatusErrResponder(principal *models.Principal, err error) mid
 	case errors.Is(err, schemaUC.ErrNotFound):
 		return schema.NewSchemaObjectsShardsGetNotFound().
 			WithPayload(errPayloadFromSingleErr(principal, err))
-	case errors.Is(err, schemaUC.ErrValidation):
+	case errors.Is(err, schemaUC.ErrValidation), cerrors.NamespaceErrRendersUnprocessable(err):
 		return schema.NewSchemaObjectsShardsGetUnprocessableEntity().
 			WithPayload(errPayloadFromSingleErr(principal, err))
 	default:
@@ -665,7 +655,7 @@ func (s *schemaHandlers) tenantExists(params schema.TenantExistsParams, principa
 	return schema.NewTenantExistsOK()
 }
 
-func setupSchemaHandlers(api *operations.WeaviateAPI, manager *schemaUC.Manager, authorizer authorization.Authorizer, metrics *monitoring.PrometheusMetrics, logger logrus.FieldLogger, reindexTaskLister distributedtask.TaskLister, reindexSubmitLocks reindexSubmitLockProvider, qualifier namespacing.Qualifier) {
+func setupSchemaHandlers(api *operations.WeaviateAPI, manager *schemaUC.Manager, authorizer authorization.Authorizer, metrics *monitoring.PrometheusMetrics, logger logrus.FieldLogger, reindexTaskLister distributedtask.TaskHeaderLister, reindexSubmitLocks reindexSubmitLockProvider, qualifier namespacing.Qualifier) {
 	h := &schemaHandlers{
 		manager:             manager,
 		authorizer:          authorizer,

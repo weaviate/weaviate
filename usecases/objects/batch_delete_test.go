@@ -215,7 +215,7 @@ func Test_BatchDelete_RequestValidation(t *testing.T) {
 			nsEnabled bool
 		}{
 			{name: "namespaces off"},
-			{name: "namespaced caller", principal: &models.Principal{Username: "u", Namespace: "customer1"}, nsEnabled: true},
+			{name: "operator on a namespaced node", principal: &models.Principal{Username: "admin", IsGlobalOperator: true}, nsEnabled: true},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {

@@ -17,6 +17,8 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -31,6 +33,8 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/cluster"
+	"github.com/weaviate/weaviate/usecases/namespaces"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
@@ -40,6 +44,7 @@ type Manager struct {
 	replicationFSM *ShardReplicationFSM
 	schemaReader   schema.SchemaReader
 	nodeSelector   cluster.NodeSelector
+	namespaces     namespaces.Exister
 	logger         logrus.FieldLogger
 
 	// localNodeID is embedded in node-reached-state broadcasts so peers
@@ -48,7 +53,7 @@ type Manager struct {
 	submitNodeReached            func(ctx context.Context, req *cmd.ReplicationNodeReachedStateRequest) error
 	inflightDrainer              func(ctx context.Context, class, shard string) error
 	inflightDrainFailuresCounter prometheus.Counter
-	planCreated                  func()
+	planChanged                  func()
 
 	// ctx is cancelled by Close to stop in-flight broadcast/drain retry loops on
 	// shutdown (the drain otherwise retries until the op is drained or terminal).
@@ -84,6 +89,12 @@ func (m *Manager) SetLogger(logger logrus.FieldLogger) {
 	m.logger = logger
 }
 
+// SetNamespaces installs the lookup QueryReplicationScalePlan reads a namespaced
+// collection's home nodes from. Without it, every namespaced plan fails.
+func (m *Manager) SetNamespaces(exister namespaces.Exister) {
+	m.namespaces = exister
+}
+
 func (m *Manager) SetNodeReachedStateSubmitter(
 	localNodeID string,
 	submit func(ctx context.Context, req *cmd.ReplicationNodeReachedStateRequest) error,
@@ -96,10 +107,18 @@ func (m *Manager) SetInflightDrainer(fn func(ctx context.Context, class, shard s
 	m.inflightDrainer = fn
 }
 
-// CreateRebalancePlan calls fn only after it stores a new plan, never after a refused create.
-// fn runs inside the FSM apply, so it must not block.
-func (m *Manager) SetPlanCreated(fn func()) {
-	m.planCreated = fn
+// SetPlanChanged installs fn. CreateRebalancePlan, StopRebalancePlan and
+// DeleteRebalancePlan call fn after the FSM accepts their change. They never
+// call it for a refused or malformed command. fn runs inside the FSM apply, so
+// it must not block.
+func (m *Manager) SetPlanChanged(fn func()) {
+	m.planChanged = fn
+}
+
+func (m *Manager) notifyPlanChanged() {
+	if m.planChanged != nil {
+		m.planChanged()
+	}
 }
 
 // broadcastNodeReachedState submits a node-reached-state command async so
@@ -298,9 +317,7 @@ func (m *Manager) CreateRebalancePlan(c *cmd.ApplyRequest) error {
 	if err := m.replicationFSM.CreatePlan(req); err != nil {
 		return err
 	}
-	if m.planCreated != nil {
-		m.planCreated()
-	}
+	m.notifyPlanChanged()
 	return nil
 }
 
@@ -319,7 +336,11 @@ func (m *Manager) StopRebalancePlan(c *cmd.ApplyRequest) error {
 	if err := json.Unmarshal(c.SubCommand, req); err != nil {
 		return fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
-	return m.replicationFSM.StopPlan(req)
+	if err := m.replicationFSM.StopPlan(req); err != nil {
+		return err
+	}
+	m.notifyPlanChanged()
+	return nil
 }
 
 func (m *Manager) DeleteRebalancePlan(c *cmd.ApplyRequest) error {
@@ -327,7 +348,11 @@ func (m *Manager) DeleteRebalancePlan(c *cmd.ApplyRequest) error {
 	if err := json.Unmarshal(c.SubCommand, req); err != nil {
 		return fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
-	return m.replicationFSM.DeletePlan(req)
+	if err := m.replicationFSM.DeletePlan(req); err != nil {
+		return err
+	}
+	m.notifyPlanChanged()
+	return nil
 }
 
 // GetRebalancePlan returns the stored plan as JSON. The request carries no sub-command.
@@ -563,8 +588,12 @@ func (m *Manager) QueryReplicationScalePlan(c *cmd.QueryRequest) ([]byte, error)
 		return nil, fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
 
-	var shardingState *sharding.State
+	var (
+		shardingState *sharding.State
+		className     string
+	)
 	m.schemaReader.Read(subCommand.Collection, true, func(c *models.Class, s *sharding.State) error {
+		className = c.Class
 		stateCopy := s.DeepCopy()
 		shardingState = &stateCopy
 		return nil
@@ -574,6 +603,12 @@ func (m *Manager) QueryReplicationScalePlan(c *cmd.QueryRequest) ([]byte, error)
 		return nil, fmt.Errorf("%w: %s", ErrClassNotFound, subCommand.Collection)
 	}
 
+	factor := int(subCommand.ReplicationFactor)
+	ns, err := m.scalePlanNamespace(className)
+	if err != nil {
+		return nil, err
+	}
+
 	currentShards := make(map[string][]string, len(shardingState.Physical))
 	desiredShards := make(map[string][]string, len(shardingState.Physical))
 
@@ -581,7 +616,7 @@ func (m *Manager) QueryReplicationScalePlan(c *cmd.QueryRequest) ([]byte, error)
 		currentShards[name] = make([]string, len(shard.BelongsToNodes))
 		copy(currentShards[name], shard.BelongsToNodes)
 
-		if err := shard.AdjustReplicas(int(subCommand.ReplicationFactor), m.nodeSelector); err != nil {
+		if err := m.adjustReplicas(&shard, factor, ns); err != nil {
 			return nil, err
 		}
 
@@ -656,6 +691,72 @@ func (m *Manager) QueryReplicationScalePlan(c *cmd.QueryRequest) ([]byte, error)
 		return nil, fmt.Errorf("could not marshal query response: %w", err)
 	}
 	return payload, nil
+}
+
+// scalePlanNamespace returns the namespace of class, or nil for an unqualified
+// class.
+func (m *Manager) scalePlanNamespace(class string) (*cmd.Namespace, error) {
+	name := namespacing.NamespaceFromQualified(class)
+	if name == "" {
+		return nil, nil
+	}
+	var (
+		ns cmd.Namespace
+		ok bool
+	)
+	if m.namespaces != nil {
+		ns, ok = m.namespaces.GetNamespace(name)
+	}
+	if !ok {
+		return nil, fmt.Errorf("namespace %q of collection %q does not exist", name, class)
+	}
+	return &ns, nil
+}
+
+// adjustReplicas sets shard's replicas to factor. For a class in ns, a raise
+// adds only home nodes, in storage-candidate order, so a raise past the
+// home-node count is a bad request. A shrink needs no home node.
+func (m *Manager) adjustReplicas(shard *sharding.Physical, factor int, ns *cmd.Namespace) error {
+	storageCandidates := m.nodeSelector.StorageCandidates()
+	if ns == nil {
+		return shard.AdjustReplicas(factor, storageCandidates)
+	}
+	shard.BelongsToNodes = homeNodesFirst(*ns, shard.BelongsToNodes, storageCandidates)
+	if homeNodes := len(ns.HomeNodes); factor > homeNodes && factor > len(shard.BelongsToNodes) {
+		return fmt.Errorf("%w: requested replication factor %d adds replicas to shard %q and exceeds the %d home node(s) of namespace %q; "+
+			"request at most %d, or an administrator must add home nodes", schema.ErrBadRequest, factor, shard.Name, homeNodes, ns.Name, homeNodes)
+	}
+	pool := slices.Clone(shard.BelongsToNodes)
+	for _, n := range ns.PlacementNodes(storageCandidates) {
+		if !slices.Contains(pool, n) {
+			pool = append(pool, n)
+		}
+	}
+	err := shard.AdjustReplicas(factor, pool)
+	if errors.Is(err, sharding.ErrNotEnoughStorageReplicas) {
+		return fmt.Errorf("home node(s) %s of namespace %q are not storage candidates: %w",
+			strings.Join(ns.MissingHomeNodes(storageCandidates), ", "), ns.Name, err)
+	}
+	return err
+}
+
+// homeNodesFirst orders replicas for a shrink, which keeps the first ones. Home
+// nodes of ns that are storage candidates lead, then other storage candidates,
+// its other home nodes and the rest. Each group keeps the order of replicas.
+func homeNodesFirst(ns cmd.Namespace, replicas, storageCandidates []string) []string {
+	var live []string
+	for _, node := range replicas {
+		if slices.Contains(storageCandidates, node) {
+			live = append(live, node)
+		}
+	}
+	ordered := make([]string, 0, len(replicas))
+	for _, node := range slices.Concat(ns.PlacementNodes(live), live, ns.PlacementNodes(replicas), replicas) {
+		if !slices.Contains(ordered, node) {
+			ordered = append(ordered, node)
+		}
+	}
+	return ordered
 }
 
 func diffNodesPerShard(before, after map[string][]string) map[string]struct {
