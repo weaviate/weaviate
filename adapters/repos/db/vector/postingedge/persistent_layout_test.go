@@ -219,7 +219,9 @@ func TestPersistentKeepsWhatWaitsOfItsEdges(t *testing.T) {
 	require.Equal(t, g.pendingMembers, c.index.g.pendingMembers)
 	for p, pend := range g.pending {
 		require.NotNil(t, c.index.g.pending[p], "posting %d", p)
-		require.Equal(t, pend.lists, c.index.g.pending[p].lists, "posting %d", p)
+		wantLists, _ := pend.byDoc()
+		lists, _ := c.index.g.pending[p].byDoc()
+		require.Equal(t, wantLists, lists, "posting %d", p)
 	}
 	c.covered(t, "opened from what the flush left")
 	assert.Equal(t, f.answers(t, 10), c.answers(t, 10), "the same answers")

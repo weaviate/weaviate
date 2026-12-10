@@ -246,26 +246,28 @@ func writeWaitingRow(t *testing.T, f *persistentFixture, b *healBlock, kind int)
 		}
 		row := &pre.dp.row
 		at := slices.Index(row.ids, uint32(docID))
-		return at < 0 || !slices.Equal(pend.lists[docID], row.edges[row.start[at]:row.start[at+1]])
+		list, _ := pend.listOf(docID)
+		return at < 0 || !slices.Equal(list, row.edges[row.start[at]:row.start[at+1]])
 	}
-	found := false
-	p.mu.RLock()
-	for _, pre := range planned(b, kind) {
-		pend := g.pending[pre.p]
-		if pend == nil {
-			continue
-		}
-		for _, docID := range pend.order {
-			if found = differs(pre, pend, docID); found {
-				break
+	// Released by a defer: a failure in the look would otherwise leave the
+	// index held, and the close of the fixture would wait for it for ever.
+	found := func() bool {
+		p.mu.RLock()
+		defer p.mu.RUnlock()
+		for _, pre := range planned(b, kind) {
+			pend := g.pending[pre.p]
+			if pend == nil {
+				continue
+			}
+			for _, docID := range pend.order {
+				if differs(pre, pend, docID) {
+					q, read = pre.p, slices.Clone(pre.dp.block)
+					return true
+				}
 			}
 		}
-		if found {
-			q, read = pre.p, slices.Clone(pre.dp.block)
-			break
-		}
-	}
-	p.mu.RUnlock()
+		return false
+	}()
 	if !found {
 		return false
 	}

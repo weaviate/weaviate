@@ -166,7 +166,7 @@ func (r growRows) replace(p uint32, docID uint64, _, updated []uint32, dists []f
 // bytes it read from the bucket, 0 when they were waiting.
 func (r growRows) distsOf(p uint32, docID uint64) (dists []float32, read int, err error) {
 	if pend := r.g.pendingOf(p); pend != nil {
-		if dists, waiting := pend.dists[docID]; waiting {
+		if dists, waiting := pend.distsOf(docID); waiting {
 			return dists, 0, nil
 		}
 	}
@@ -227,7 +227,11 @@ func (g *growIndex) capHold() error {
 // The heap a change that waits takes besides its edges and their distances,
 // in its maps and in the order of its posting, and the heap of a posting
 // that has changes waiting: measured on 4 000 postings with 8 to 48 changes
-// of 16 edges each, the estimate is within 11 % of the heap.
+// of 16 edges each, the estimate is within 11 % of the heap. Since what
+// waits is kept in slices and an open table (growPending.find), the same
+// measure gives an estimate 1.07 (48 changes) to 1.24 (8 changes) times the
+// heap: it is kept as it was, so that the rows are written past the budget
+// as before.
 const (
 	growPendingMemberHeap  = 112
 	growPendingPostingHeap = 150
@@ -726,45 +730,165 @@ func (dp *diskPosting) decodeRow(p uint32) error {
 // edges laid out by member, with what waits in memory over the row. Next to
 // the apply of a block of the healing, the caller holds the posting locked
 // (grow_heal_locks.go).
+//
+// It takes nothing of the heap once dp has grown (the healing keeps it from
+// one block to the next): what waits is found by its table (growPending.find)
+// and the row is followed in the order of the members, skipping those taken
+// out since it was written; a row in another order is looked up by a table
+// of its own, kept with it (growBlock.index). It used to look up a map of
+// what waits for every member, and to make a map of the row whenever a
+// member was not at its place in it: the lookups were 4.6 % of the CPU of
+// the healing in an import at 300k (group 2 of the round of 10 December;
+// the user's order of that night).
 func (g *growIndex) mergeRow(p uint32, dp *diskPosting) error {
 	row := &dp.row
 	pend := g.pendingOf(p)
 	n := len(dp.docIDs)
-	dp.edgeStart, dp.edges = resized(dp.edgeStart, n+1), dp.edges[:0]
+	dp.edgeStart, dp.edges = resized(dp.edgeStart, n+1), slices.Grow(dp.edges[:0], len(row.edges))
 	dp.edgeStart[0] = 0
-	var byDoc map[uint32]int
+	// next is the place in the row after the last member found in it, where
+	// the next is looked for first.
+	next, indexed := 0, false
 	for i, docID := range dp.docIDs {
 		var list []uint32
 		found := false
 		if pend != nil {
-			list, found = pend.lists[docID]
+			list, found = pend.listOf(docID)
 		}
 		if !found {
-			// The row is in the order of the members: the same place is
-			// looked at first.
 			at := -1
-			if i < len(row.ids) && uint64(row.ids[i]) == docID {
-				at = i
-			} else {
-				if byDoc == nil {
-					byDoc = make(map[uint32]int, len(row.ids))
-					for j, id := range row.ids {
-						byDoc[id] = j
-					}
+			if !indexed {
+				at = row.after(docID, next)
+			}
+			if at < 0 && len(row.ids) > 0 {
+				if !indexed {
+					row.index()
+					indexed = true
 				}
-				if j, ok := byDoc[uint32(docID)]; ok {
-					at = j
-				}
+				at = row.lookup(docID)
 			}
 			if at < 0 {
 				return errors.Errorf("doc %d, a member of posting %d, has no list of edges: neither in its row nor waiting", docID, p)
 			}
+			next = at + 1
 			list = row.edges[row.start[at]:row.start[at+1]]
 		}
 		dp.edges = append(dp.edges, list...)
 		dp.edgeStart[i+1] = uint32(len(dp.edges))
 	}
 	return nil
+}
+
+// after returns the place of doc docID in the row from place from on, -1 if
+// it is not there.
+func (b *growBlock) after(docID uint64, from int) int {
+	for k := from; k < len(b.ids); k++ {
+		if uint64(b.ids[k]) == docID {
+			return k
+		}
+	}
+	return -1
+}
+
+// index makes the table of the places of the members of the row (lookup):
+// open, at most half full, its capacity kept for the next row.
+func (b *growBlock) index() {
+	size := 8
+	for size < 2*len(b.ids) {
+		size *= 2
+	}
+	b.byDoc = resized(b.byDoc, size)
+	clear(b.byDoc)
+	mask := uint64(size - 1)
+	for k, id := range b.ids {
+		i := growPendingHash(uint64(id)) & mask
+		for b.byDoc[i] != 0 {
+			i = (i + 1) & mask
+		}
+		b.byDoc[i] = int32(k + 1)
+	}
+}
+
+// lookup returns the place of doc docID in the row by its table (index), -1
+// if it has none.
+func (b *growBlock) lookup(docID uint64) int {
+	mask := uint64(len(b.byDoc) - 1)
+	for i := growPendingHash(docID) & mask; ; i = (i + 1) & mask {
+		switch at := b.byDoc[i]; {
+		case at == 0:
+			return -1
+		case uint64(b.ids[at-1]) == docID:
+			return int(at - 1)
+		}
+	}
+}
+
+// find returns the place in order of doc docID, -1 when nothing of it waits.
+// at is an open table of those places plus one, 0 where it holds none, at
+// most half full and probed one slot after the other from the hash of the
+// doc id. Nothing is taken out of it: a posting forgets what waits of it
+// whole (dropPending).
+func (pend *growPending) find(docID uint64) int {
+	if len(pend.at) == 0 {
+		return -1
+	}
+	mask := uint64(len(pend.at) - 1)
+	for i := growPendingHash(docID) & mask; ; i = (i + 1) & mask {
+		switch at := pend.at[i]; {
+		case at == 0:
+			return -1
+		case pend.order[at-1] == docID:
+			return int(at - 1)
+		}
+	}
+}
+
+// growPendingHash spreads the doc ids, which come in runs, over a table:
+// the high half of their product by the golden ratio (Fibonacci hashing).
+func growPendingHash(docID uint64) uint64 {
+	return (docID * 0x9E3779B97F4A7C15) >> 32
+}
+
+// listOf returns the list of doc docID that waits, if one does.
+func (pend *growPending) listOf(docID uint64) ([]uint32, bool) {
+	if at := pend.find(docID); at >= 0 {
+		return pend.listAt[at], true
+	}
+	return nil, false
+}
+
+// distsOf returns the distances of the edges of doc docID that wait, if they
+// do.
+func (pend *growPending) distsOf(docID uint64) ([]float32, bool) {
+	if at := pend.find(docID); at >= 0 {
+		return pend.distsAt[at], true
+	}
+	return nil, false
+}
+
+// add puts doc docID, of which nothing waited, after the others.
+func (pend *growPending) add(docID uint64, list []uint32, dists []float32) {
+	pend.order = append(pend.order, docID)
+	pend.listAt = append(pend.listAt, list)
+	pend.distsAt = append(pend.distsAt, dists)
+	if 2*len(pend.order) <= len(pend.at) {
+		pend.place(len(pend.order) - 1)
+		return
+	}
+	pend.at = make([]int32, max(8, 2*len(pend.at)))
+	for at := range pend.order {
+		pend.place(at)
+	}
+}
+
+// place puts the place at of order in the table (find).
+func (pend *growPending) place(at int) {
+	mask := uint64(len(pend.at) - 1)
+	i := growPendingHash(pend.order[at]) & mask
+	for pend.at[i] != 0 {
+		i = (i + 1) & mask
+	}
+	pend.at[i] = int32(at + 1)
 }
 
 // setPending leaves the list of a member of posting p, and the distances of
@@ -813,17 +937,19 @@ func (g *growIndex) pendingSet(p uint32, pend *growPending) {
 func (g *growIndex) keepPending(p uint32, docID uint64, list []uint32, dists []float32) {
 	pend := g.pending[p]
 	if pend == nil {
-		pend = &growPending{lists: make(map[uint64][]uint32), dists: make(map[uint64][]float32)}
+		pend = &growPending{}
 		g.pendingSet(p, pend)
 	}
-	if old, waiting := pend.lists[docID]; waiting {
-		pend.bytes -= int64(4*len(old) + 4*len(pend.dists[docID]))
-		g.pendingBytes -= int64(4*len(old) + 4*len(pend.dists[docID]))
+	kept, keptDists := slices.Clone(list), slices.Clone(dists)
+	if at := pend.find(docID); at >= 0 {
+		old := int64(4*len(pend.listAt[at]) + 4*len(pend.distsAt[at]))
+		pend.bytes -= old
+		g.pendingBytes -= old
+		pend.listAt[at], pend.distsAt[at] = kept, keptDists
 	} else {
-		pend.order = append(pend.order, docID)
+		pend.add(docID, kept, keptDists)
 		g.pendingMembers++
 	}
-	pend.lists[docID], pend.dists[docID] = slices.Clone(list), slices.Clone(dists)
 	pend.bytes += int64(4*len(list) + 4*len(dists))
 	g.pendingBytes += int64(4*len(list) + 4*len(dists))
 	pend.changes++
@@ -852,8 +978,8 @@ func (g *growIndex) dropPending(p uint32, writeDists bool) error {
 		if g.heal != nil {
 			kept = g.heal.distsToWrite()
 		}
-		for _, docID := range pend.order {
-			dists := pend.dists[docID]
+		for at, docID := range pend.order {
+			dists := pend.distsAt[at]
 			value := growDistsValue(dists)
 			if err := g.dists.Put(growDocKey(docID), value); err != nil {
 				return errors.Wrapf(err, "write the distances of the edges of doc %d", docID)
@@ -918,15 +1044,15 @@ func (g *growIndex) writeRow(p uint32, why *int) error {
 	for i, id := range row.ids {
 		docID := uint64(id)
 		inRow[docID] = true
-		list, waiting := pend.lists[docID]
+		list, waiting := pend.listOf(docID)
 		if !waiting {
 			list = row.edges[row.start[i]:row.start[i+1]]
 		}
 		ids, lists = append(ids, docID), append(lists, list)
 	}
-	for _, docID := range pend.order {
+	for at, docID := range pend.order {
 		if !inRow[docID] {
-			ids, lists = append(ids, docID), append(lists, pend.lists[docID])
+			ids, lists = append(ids, docID), append(lists, pend.listAt[at])
 		}
 	}
 	block, err := growEdgesBlock(ids, lists)

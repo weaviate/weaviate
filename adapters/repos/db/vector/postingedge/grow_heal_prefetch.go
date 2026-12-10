@@ -290,7 +290,7 @@ func (b *healBlock) voteTake(q uint32, row *growBlock) {
 		}
 		list := row.edges[row.start[i]:row.start[i+1]]
 		if pend != nil {
-			if waiting, found := pend.lists[uint64(id)]; found {
+			if waiting, found := pend.listOf(uint64(id)); found {
 				list = waiting
 			}
 		}
@@ -301,9 +301,9 @@ func (b *healBlock) voteTake(q uint32, row *growBlock) {
 	}
 	// The members that came since the row was written, and those whose list
 	// waits: what waits is their list.
-	for _, docID := range pend.order {
+	for at, docID := range pend.order {
 		if b.voteIsWanted(uint32(docID)) {
-			b.voteSet(uint32(docID), pend.lists[docID])
+			b.voteSet(uint32(docID), pend.listAt[at])
 		}
 	}
 }

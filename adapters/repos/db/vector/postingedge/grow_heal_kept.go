@@ -601,7 +601,7 @@ func (b *healBlock) distsOf(p uint32, docID uint64) (dists []float32, read int, 
 		return g.distsOf(p, docID)
 	}
 	if pend := g.pendingOf(p); pend != nil {
-		if waiting, found := pend.dists[docID]; found {
+		if waiting, found := pend.distsOf(docID); found {
 			return waiting, 0, nil
 		}
 	}

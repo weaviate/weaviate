@@ -366,10 +366,14 @@ type growStats struct {
 type growPending struct {
 	// order has the members in the order of their first change: the new
 	// ones are in the order they came, which is their order in the row of
-	// members.
+	// members. listAt and distsAt have, at the place of each in order, its
+	// list and the distances of its edges, and at finds that place (find).
+	// They are read by place, never by doc id: listOf and distsOf look a
+	// member up.
 	order   []uint64
-	lists   map[uint64][]uint32
-	dists   map[uint64][]float32
+	listAt  [][]uint32
+	distsAt [][]float32
+	at      []int32
 	changes int
 	bytes   int64
 }
@@ -998,6 +1002,9 @@ type growBlock struct {
 	ids   []uint32
 	start []uint32
 	edges []uint32
+	// byDoc is the table of the places of its members, made only for a row
+	// that is not in the order of the members of its posting (index).
+	byDoc []int32
 }
 
 // growConfig is what an index that grows is written with.

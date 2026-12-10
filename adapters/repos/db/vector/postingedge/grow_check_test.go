@@ -347,8 +347,9 @@ func (g *growIndex) checkWaiting() error {
 		if err != nil {
 			return err
 		}
-		inMemory, waits := pend.lists[docID]
-		if !waits || !slices.Equal(inMemory, list) || !slices.Equal(pend.dists[docID], dists) {
+		inMemory, waits := pend.listOf(docID)
+		distsInMemory, _ := pend.distsOf(docID)
+		if !waits || !slices.Equal(inMemory, list) || !slices.Equal(distsInMemory, dists) {
 			return errors.Errorf("doc %d has the edges %v waiting on disk, and %v in memory (waiting: %v)", docID, list, inMemory, waits)
 		}
 		inBucket++

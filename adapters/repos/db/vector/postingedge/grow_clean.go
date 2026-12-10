@@ -142,16 +142,16 @@ func (g *growIndex) readEdges(p uint32) (old []byte, ids []uint64, lists [][]uin
 		inRow[docID] = struct{}{}
 		list := row.edges[row.start[i]:row.start[i+1]]
 		if pend != nil {
-			if waiting, found := pend.lists[docID]; found {
+			if waiting, found := pend.listOf(docID); found {
 				list = waiting
 			}
 		}
 		ids, lists = append(ids, docID), append(lists, slices.Clone(list))
 	}
 	if pend != nil {
-		for _, docID := range pend.order {
+		for at, docID := range pend.order {
 			if _, found := inRow[docID]; !found {
-				ids, lists = append(ids, docID), append(lists, slices.Clone(pend.lists[docID]))
+				ids, lists = append(ids, docID), append(lists, slices.Clone(pend.listAt[at]))
 			}
 		}
 	}
