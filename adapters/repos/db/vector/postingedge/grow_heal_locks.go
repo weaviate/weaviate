@@ -44,16 +44,17 @@ import (
 //     Such an apply writes no row of members, no exact vector and no code;
 //     such an insert writes those of its posting and of its doc id.
 //   - what the healing keeps in memory (growHeal.mu), locked for writing
-//     while the apply changes it, and for reading by whoever reads it next to
-//     an apply: the picks, the votes, the completions, the searches that
-//     follow the notices, the counts.
+//     while the apply changes it, before its step (growHeal.change), and for
+//     reading by whoever reads it next to an apply: the picks, the votes, the
+//     completions, the searches that follow the notices, the counts.
 //   - the map of what waits, by posting (growIndex.pendingMu), whose entries
 //     come and go with the writes of any posting.
 //   - its step of the journal, and what else only the writer keeps
-//     (growIndex.stepMu), taken once it holds its postings: the applies of
-//     two workers wait for each other there, and only there, for the stretch
-//     of a step: what the healing keeps changing, the lists staged, the rows
-//     due written and the record appended.
+//     (growIndex.stepMu), taken once it holds its postings and has changed
+//     what the healing keeps: the applies of two workers wait for each other
+//     there, and only there, for the stretch of a step: the lists staged,
+//     the bytes of the healing written, the rows due written and the record
+//     appended.
 //
 // The locks of the postings are a fixed table of stripes, a posting the one
 // of its id modulo healStripeCount: no memory a posting. Whoever takes
@@ -63,9 +64,13 @@ import (
 // The order is always writeMu, healWrites, the lock of the index, the
 // stripes, stepMu, pickMu, growHeal.mu, and then pendingMu, keptMu, liveMu,
 // statsMu and the brake: nobody waits for one while it holds one that comes
-// after it. An apply queues the completion of a seed that settled, under
-// pickMu, once it has let go of growHeal.mu, and an insert puts its vector in
-// the line of the workers so (growHeal.came). A worker takes no writeMu; the
+// after it. An apply waits for neither pickMu nor growHeal.mu with stepMu
+// held, which every other write next to the searches waits for (the user's
+// order of 10 December): it changes what the healing keeps before its step,
+// and queues the completion of a seed that settled, under pickMu, once its
+// step is over. An insert takes growHeal.mu in its step (growHeal.came), and
+// puts its vector in the line of the workers, under pickMu, once it has let
+// go of it. A worker takes no writeMu; the
 // applier of a batch takes no healWrites but around what it runs with the
 // index let go that writes (payInLine).
 //

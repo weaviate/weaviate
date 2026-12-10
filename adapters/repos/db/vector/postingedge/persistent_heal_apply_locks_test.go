@@ -28,7 +28,7 @@ import (
 // to take one of those locks, the step is free.
 func TestPersistentHealApplyTakesTheLocksOfTheHealingOutsideItsStep(t *testing.T) {
 	t.Parallel()
-	locks := []string{"pickMu"}
+	locks := []string{"pickMu", "growHeal.mu"}
 	const total = brakeBase + 400
 	var f *persistentFixture
 	taking := make(map[string]int)

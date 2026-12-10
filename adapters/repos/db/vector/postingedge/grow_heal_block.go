@@ -266,6 +266,13 @@ type healBlock struct {
 	// stripes are the locks of its postings, which its apply holds next to
 	// the searches (grow_heal_locks.go).
 	stripes []uint32
+	// writes, written and marks are what its apply writes in its step, worked
+	// out before it with the lock of the healing held (growHeal.change): the
+	// lists of its members that change, the postings whose lists those are,
+	// and the bytes of the healing that change (growHeal.set).
+	writes  []healListWrite
+	written []uint32
+	marks   []healMark
 
 	// clock is the clock of whoever crosses the block, nil when the healing
 	// is not timed (grow_heal_timing.go), and readFor what the exact vectors
@@ -370,6 +377,8 @@ func (b *healBlock) reset() {
 	b.scanStart, b.scanPosts = b.scanStart[:0], b.scanPosts[:0]
 	b.stats = growHealStats{}
 	b.requeuedOnly = false
+	clear(b.writes)
+	b.writes, b.written, b.marks = b.writes[:0], b.written[:0], b.marks[:0]
 	b.clock, b.readFor = nil, healReadToRank
 	b.preN = 0
 }
@@ -1575,11 +1584,12 @@ func (b *healBlock) offer() error {
 // handed to the store: whoever reads one of them waits for that, and nobody
 // else does; and the step, with what only the writer keeps, runs under stepMu,
 // one apply at a time (grow_heal_locks.go). Otherwise the caller writes
-// alone, with the index held for writing. The completion of a seed that
-// settled is queued once the step is over, with the postings still held:
-// pickMu, which the workers take for every pick, is not waited for with the
-// step held, which every other write next to the searches waits for (the
-// user's order of 10 December).
+// alone, with the index held for writing. What the healing keeps in memory
+// changes before the step, under the lock of the healing (change), and the
+// completion of a seed that settled is queued once the step is over, under
+// pickMu, with the postings still held: the step, which every other write
+// next to the searches waits for, waits for neither lock, which the workers
+// take for every pick (the user's order of 10 December).
 func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	g := h.g
 	clock := time.Now()
@@ -1598,6 +1608,12 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 		if hook := h.cfg.holdingPostings; hook != nil {
 			hook(b.posts)
 		}
+	}
+	completion, err := h.change(b)
+	if err != nil {
+		return false, err
+	}
+	if g.sharedWrite() {
 		g.stepMu.Lock()
 		b.clock.lap(healWaitStep)
 		stepHeld = true
@@ -1618,11 +1634,7 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	// because what waits is past its budget have the quota of one. Next to the
 	// searches it writes none, and the hold writes them after it (capOwed).
 	g.beginHold()
-	var completion *healCompletion
-	err = g.step(func() (err error) {
-		completion, err = h.write(b)
-		return err
-	})
+	err = g.step(func() error { return h.write(b) })
 	// From the rows written once due (write) to the end of the step: its
 	// record in the journal and its writes handed to the store.
 	b.clock.lap(healWriteStore)
@@ -1668,37 +1680,82 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 	return true, nil
 }
 
-// write is apply, inside its step: what writeHeld writes and changes, with
-// the lock of the healing held for writing, and then, with it let go, the
-// rows of edges that are due. It returns the completion of the seed that
-// settled, nil if none did, for apply to queue once the step is over.
-func (h *growHeal) write(b *healBlock) (*healCompletion, error) {
+// change is the apply of a block before its step: what writeHeld changes of
+// what the healing keeps in memory, with the lock of the healing held for
+// writing, and what the step writes worked out, the lists in b.writes and
+// the bytes of the healing in b.marks. Next to the searches it runs with the
+// postings of the block held and no step. It returns the completion of the
+// seed that settled, nil if none did, for apply to queue once the step is
+// over.
+func (h *growHeal) change(b *healBlock) (*healCompletion, error) {
 	b.clock.lap(healWriteRest)
-	completion, err := func() (*healCompletion, error) {
-		if hook := h.cfg.applyTaking; hook != nil {
-			hook("growHeal.mu")
-		}
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		b.clock.lap(healWaitHealMu)
-		completion, err := h.writeHeld(b)
-		if err != nil && h.g.sharedWrite() {
-			// Before what it changed of the healing halfway is let go.
-			h.g.breakOff(err)
-		}
-		return completion, err
-	}()
-	if err != nil {
-		return nil, err
+	if hook := h.cfg.applyTaking; hook != nil {
+		hook("growHeal.mu")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	b.clock.lap(healWaitHealMu)
+	h.marksOut = &b.marks
+	completion, err := h.writeHeld(b)
+	h.marksOut = nil
+	if err != nil && h.g.sharedWrite() {
+		// Before what it changed of the healing halfway is let go.
+		h.g.breakOff(err)
 	}
 	b.clock.lap(healWriteRest)
-	return completion, h.g.edgeStore.settle()
+	return completion, err
 }
 
-// writeHeld is write, with the lock of the healing held: the lists that
-// changed, the bytes of the healing that changed, and what the healing keeps
-// in memory. It returns the completion of the seed that settles, nil if none
-// does.
+// write is apply, inside its step: the lists and the bytes of the healing
+// change worked out (b.writes, b.marks), and then the rows of edges that are
+// due. It holds no lock of the healing: the lists are of the postings of the
+// block, which it holds, and the bytes of the healing are of their members,
+// which no other write next to the searches writes (an insert writes the byte
+// of the doc id it gives a vector, which is in no posting yet).
+func (h *growHeal) write(b *healBlock) error {
+	g := h.g
+	b.clock.lap(healWriteRest)
+	g.wrote()
+	g.touched = g.touched[:0]
+	for _, w := range b.writes {
+		if err := g.edgeStore.replace(w.p, w.docID, w.held, w.list, w.dists); err != nil {
+			return err
+		}
+		b.stats.ListsWritten.add(1, 1+8*len(w.list))
+		b.stats.EdgesWritten += int64(len(w.list))
+	}
+	for _, p := range b.written {
+		g.listSeq[p] = g.seq
+	}
+	for _, m := range b.marks {
+		if err := g.writeFile(growTargetHeal, []byte{m.b}, int64(m.docID)); err != nil {
+			return errors.Wrapf(err, "write the mark of the healing of doc %d", m.docID)
+		}
+	}
+	return g.edgeStore.settle()
+}
+
+// healListWrite is the list of a member the apply of a block writes in its
+// step (growHeal.write): held is the one the index held when the block was
+// loaded.
+type healListWrite struct {
+	p          uint32
+	docID      uint64
+	held, list []uint32
+	dists      []float32
+}
+
+// healMark is a byte of the healing the apply of a block writes in its step
+// (growHeal.set, growHeal.write).
+type healMark struct {
+	docID uint32
+	b     uint8
+}
+
+// writeHeld is change, with the lock of the healing held: what the healing
+// keeps in memory, and, for the step to write (write), the lists that
+// changed and the bytes of the healing that changed. It returns the
+// completion of the seed that settles, nil if none does.
 //
 // A block of a seed first notes what it crossed, and decides whether its seed
 // settles: crossing by code, the lists of the recent vectors of a seed that
@@ -1709,8 +1766,6 @@ func (h *growHeal) write(b *healBlock) (*healCompletion, error) {
 func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 	g := h.g
 	side := g.st.side
-	g.wrote()
-	g.touched = g.touched[:0]
 	byCode := b.byCode()
 	settle := false
 	if b.kind == healByCentroid {
@@ -1776,15 +1831,11 @@ func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 				// The list it has.
 				continue
 			}
-			if err := g.edgeStore.replace(p, uint64(b.doc[place]), held, list, dists); err != nil {
-				return nil, err
-			}
+			b.writes = append(b.writes, healListWrite{p: p, docID: uint64(b.doc[place]), held: held, list: list, dists: dists})
 			written = true
-			b.stats.ListsWritten.add(1, 1+8*len(list))
-			b.stats.EdgesWritten += int64(len(list))
 		}
 		if written {
-			g.listSeq[p] = g.seq
+			b.written = append(b.written, p)
 		}
 	}
 	h.countRequeued(b)

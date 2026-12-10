@@ -593,6 +593,11 @@ type growHeal struct {
 	// seedLooks keeps the seeds a pick of the votes looked at, with their
 	// buffers, for the next pick (lookSeeds).
 	seedLooks sync.Pool
+	// marksOut, under the lock of the healing held for writing, is where the
+	// bytes of the healing set go instead of to the store: those of the apply
+	// of a block, worked out before its step, which writes them
+	// (growHeal.change, growHeal.write). Nil otherwise.
+	marksOut *[]healMark
 
 	// centroidVecs has the centroids decoded so far, by posting, and
 	// centroidMu guards it: the workers read it next to each other with
@@ -805,13 +810,16 @@ func (h *growHeal) extend(keys int) {
 }
 
 // set gives a doc its byte, in memory and, with the step that runs, in its
-// file. The doc is in a posting.
+// file; for the apply of a block, before its step, the byte goes to marksOut,
+// and that step writes it. The doc is in a posting.
 func (h *growHeal) set(docID uint32, b uint8) error {
 	old := h.state[docID]
 	if old == b {
 		return nil
 	}
-	if err := h.g.writeFile(growTargetHeal, []byte{b}, int64(docID)); err != nil {
+	if out := h.marksOut; out != nil {
+		*out = append(*out, healMark{docID: docID, b: b})
+	} else if err := h.g.writeFile(growTargetHeal, []byte{b}, int64(docID)); err != nil {
 		return errors.Wrapf(err, "write the mark of the healing of doc %d", docID)
 	}
 	h.state[docID] = b
