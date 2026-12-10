@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -429,13 +430,18 @@ func rejectSimplePOST(next http.Handler) http.Handler {
 		case http.MethodOptions:
 			if r.Header.Get("Access-Control-Request-Method") == http.MethodPost {
 				w.Header().Add("Accept-Post", "application/json")
+				w.Header().Add("Accept-Post", "application/yaml")
 			}
 		case http.MethodPost:
-			browser := r.Header.Get("Origin") != ""
-			if browser && r.Header.Get("Content-Type") != "application/json" {
-				w.Header().Set("Accept-Post", "application/json")
-				http.Error(w, "POST requests must set Content-Type to application/json", http.StatusUnsupportedMediaType)
-				return
+			if r.Header.Get("Origin") != "" {
+				ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+				if err != nil || (ct != "application/json" && ct != "application/yaml") {
+					w.Header().Add("Accept-Post", "application/json")
+					w.Header().Add("Accept-Post", "application/yaml")
+					http.Error(w, "invalid Content-Type for POST request", http.StatusUnsupportedMediaType)
+					return
+				}
+
 			}
 		}
 		next.ServeHTTP(w, r)
