@@ -374,6 +374,14 @@ func (s *ReplicationService) CountObjects(ctx context.Context, req *pb.CountObje
 	return &pb.CountObjectsResponse{Count: int32(count)}, nil
 }
 
+func (s *ReplicationService) LocalCollectionObjectCount(ctx context.Context, req *pb.LocalCollectionObjectCountRequest) (*pb.LocalCollectionObjectCountResponse, error) {
+	count, err := s.server.LocalCollectionObjectCount(ctx, req.GetIndex(), req.GetAnsweringNodes(), req.GetSchemaVersion())
+	if err != nil {
+		return nil, replicationErrorToGRPC(err)
+	}
+	return &pb.LocalCollectionObjectCountResponse{Count: count}, nil
+}
+
 // ── Async-checkpoint operations ──────────────────────────────────────────────
 
 // asyncCheckpointErrorToGRPC keeps gRPC status codes in sync with asyncCheckpointHTTPStatus.

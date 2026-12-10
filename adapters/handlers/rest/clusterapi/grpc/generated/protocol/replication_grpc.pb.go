@@ -19,28 +19,29 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ReplicationService_PutObject_FullMethodName                 = "/clusterapi.ReplicationService/PutObject"
-	ReplicationService_PutObjects_FullMethodName                = "/clusterapi.ReplicationService/PutObjects"
-	ReplicationService_MergeObject_FullMethodName               = "/clusterapi.ReplicationService/MergeObject"
-	ReplicationService_DeleteObject_FullMethodName              = "/clusterapi.ReplicationService/DeleteObject"
-	ReplicationService_DeleteObjects_FullMethodName             = "/clusterapi.ReplicationService/DeleteObjects"
-	ReplicationService_AddReferences_FullMethodName             = "/clusterapi.ReplicationService/AddReferences"
-	ReplicationService_Commit_FullMethodName                    = "/clusterapi.ReplicationService/Commit"
-	ReplicationService_Abort_FullMethodName                     = "/clusterapi.ReplicationService/Abort"
-	ReplicationService_FetchObject_FullMethodName               = "/clusterapi.ReplicationService/FetchObject"
-	ReplicationService_FetchObjects_FullMethodName              = "/clusterapi.ReplicationService/FetchObjects"
-	ReplicationService_DigestObjects_FullMethodName             = "/clusterapi.ReplicationService/DigestObjects"
-	ReplicationService_DigestObjectsInRange_FullMethodName      = "/clusterapi.ReplicationService/DigestObjectsInRange"
-	ReplicationService_CompareDigests_FullMethodName            = "/clusterapi.ReplicationService/CompareDigests"
-	ReplicationService_OverwriteObjects_FullMethodName          = "/clusterapi.ReplicationService/OverwriteObjects"
-	ReplicationService_FindUUIDs_FullMethodName                 = "/clusterapi.ReplicationService/FindUUIDs"
-	ReplicationService_HashTreeLevel_FullMethodName             = "/clusterapi.ReplicationService/HashTreeLevel"
-	ReplicationService_CompareHashTreeRoots_FullMethodName      = "/clusterapi.ReplicationService/CompareHashTreeRoots"
-	ReplicationService_CompareHashTreeRootsMulti_FullMethodName = "/clusterapi.ReplicationService/CompareHashTreeRootsMulti"
-	ReplicationService_CountObjects_FullMethodName              = "/clusterapi.ReplicationService/CountObjects"
-	ReplicationService_CreateAsyncCheckpoint_FullMethodName     = "/clusterapi.ReplicationService/CreateAsyncCheckpoint"
-	ReplicationService_DeleteAsyncCheckpoint_FullMethodName     = "/clusterapi.ReplicationService/DeleteAsyncCheckpoint"
-	ReplicationService_GetAsyncCheckpointStatus_FullMethodName  = "/clusterapi.ReplicationService/GetAsyncCheckpointStatus"
+	ReplicationService_PutObject_FullMethodName                  = "/clusterapi.ReplicationService/PutObject"
+	ReplicationService_PutObjects_FullMethodName                 = "/clusterapi.ReplicationService/PutObjects"
+	ReplicationService_MergeObject_FullMethodName                = "/clusterapi.ReplicationService/MergeObject"
+	ReplicationService_DeleteObject_FullMethodName               = "/clusterapi.ReplicationService/DeleteObject"
+	ReplicationService_DeleteObjects_FullMethodName              = "/clusterapi.ReplicationService/DeleteObjects"
+	ReplicationService_AddReferences_FullMethodName              = "/clusterapi.ReplicationService/AddReferences"
+	ReplicationService_Commit_FullMethodName                     = "/clusterapi.ReplicationService/Commit"
+	ReplicationService_Abort_FullMethodName                      = "/clusterapi.ReplicationService/Abort"
+	ReplicationService_FetchObject_FullMethodName                = "/clusterapi.ReplicationService/FetchObject"
+	ReplicationService_FetchObjects_FullMethodName               = "/clusterapi.ReplicationService/FetchObjects"
+	ReplicationService_DigestObjects_FullMethodName              = "/clusterapi.ReplicationService/DigestObjects"
+	ReplicationService_DigestObjectsInRange_FullMethodName       = "/clusterapi.ReplicationService/DigestObjectsInRange"
+	ReplicationService_CompareDigests_FullMethodName             = "/clusterapi.ReplicationService/CompareDigests"
+	ReplicationService_OverwriteObjects_FullMethodName           = "/clusterapi.ReplicationService/OverwriteObjects"
+	ReplicationService_FindUUIDs_FullMethodName                  = "/clusterapi.ReplicationService/FindUUIDs"
+	ReplicationService_HashTreeLevel_FullMethodName              = "/clusterapi.ReplicationService/HashTreeLevel"
+	ReplicationService_CompareHashTreeRoots_FullMethodName       = "/clusterapi.ReplicationService/CompareHashTreeRoots"
+	ReplicationService_CompareHashTreeRootsMulti_FullMethodName  = "/clusterapi.ReplicationService/CompareHashTreeRootsMulti"
+	ReplicationService_CountObjects_FullMethodName               = "/clusterapi.ReplicationService/CountObjects"
+	ReplicationService_LocalCollectionObjectCount_FullMethodName = "/clusterapi.ReplicationService/LocalCollectionObjectCount"
+	ReplicationService_CreateAsyncCheckpoint_FullMethodName      = "/clusterapi.ReplicationService/CreateAsyncCheckpoint"
+	ReplicationService_DeleteAsyncCheckpoint_FullMethodName      = "/clusterapi.ReplicationService/DeleteAsyncCheckpoint"
+	ReplicationService_GetAsyncCheckpointStatus_FullMethodName   = "/clusterapi.ReplicationService/GetAsyncCheckpointStatus"
 )
 
 // ReplicationServiceClient is the client API for ReplicationService service.
@@ -71,6 +72,7 @@ type ReplicationServiceClient interface {
 	CompareHashTreeRoots(ctx context.Context, in *CompareHashTreeRootsRequest, opts ...grpc.CallOption) (*CompareHashTreeRootsResponse, error)
 	CompareHashTreeRootsMulti(ctx context.Context, in *CompareHashTreeRootsMultiRequest, opts ...grpc.CallOption) (*CompareHashTreeRootsMultiResponse, error)
 	CountObjects(ctx context.Context, in *CountObjectsRequest, opts ...grpc.CallOption) (*CountObjectsResponse, error)
+	LocalCollectionObjectCount(ctx context.Context, in *LocalCollectionObjectCountRequest, opts ...grpc.CallOption) (*LocalCollectionObjectCountResponse, error)
 	// Async-checkpoint control plane; mirrors /replicas/indices/{class}/async-checkpoint.
 	CreateAsyncCheckpoint(ctx context.Context, in *CreateAsyncCheckpointRequest, opts ...grpc.CallOption) (*CreateAsyncCheckpointResponse, error)
 	DeleteAsyncCheckpoint(ctx context.Context, in *DeleteAsyncCheckpointRequest, opts ...grpc.CallOption) (*DeleteAsyncCheckpointResponse, error)
@@ -275,6 +277,16 @@ func (c *replicationServiceClient) CountObjects(ctx context.Context, in *CountOb
 	return out, nil
 }
 
+func (c *replicationServiceClient) LocalCollectionObjectCount(ctx context.Context, in *LocalCollectionObjectCountRequest, opts ...grpc.CallOption) (*LocalCollectionObjectCountResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LocalCollectionObjectCountResponse)
+	err := c.cc.Invoke(ctx, ReplicationService_LocalCollectionObjectCount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *replicationServiceClient) CreateAsyncCheckpoint(ctx context.Context, in *CreateAsyncCheckpointRequest, opts ...grpc.CallOption) (*CreateAsyncCheckpointResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CreateAsyncCheckpointResponse)
@@ -333,6 +345,7 @@ type ReplicationServiceServer interface {
 	CompareHashTreeRoots(context.Context, *CompareHashTreeRootsRequest) (*CompareHashTreeRootsResponse, error)
 	CompareHashTreeRootsMulti(context.Context, *CompareHashTreeRootsMultiRequest) (*CompareHashTreeRootsMultiResponse, error)
 	CountObjects(context.Context, *CountObjectsRequest) (*CountObjectsResponse, error)
+	LocalCollectionObjectCount(context.Context, *LocalCollectionObjectCountRequest) (*LocalCollectionObjectCountResponse, error)
 	// Async-checkpoint control plane; mirrors /replicas/indices/{class}/async-checkpoint.
 	CreateAsyncCheckpoint(context.Context, *CreateAsyncCheckpointRequest) (*CreateAsyncCheckpointResponse, error)
 	DeleteAsyncCheckpoint(context.Context, *DeleteAsyncCheckpointRequest) (*DeleteAsyncCheckpointResponse, error)
@@ -402,6 +415,9 @@ func (UnimplementedReplicationServiceServer) CompareHashTreeRootsMulti(context.C
 }
 func (UnimplementedReplicationServiceServer) CountObjects(context.Context, *CountObjectsRequest) (*CountObjectsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CountObjects not implemented")
+}
+func (UnimplementedReplicationServiceServer) LocalCollectionObjectCount(context.Context, *LocalCollectionObjectCountRequest) (*LocalCollectionObjectCountResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method LocalCollectionObjectCount not implemented")
 }
 func (UnimplementedReplicationServiceServer) CreateAsyncCheckpoint(context.Context, *CreateAsyncCheckpointRequest) (*CreateAsyncCheckpointResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateAsyncCheckpoint not implemented")
@@ -774,6 +790,24 @@ func _ReplicationService_CountObjects_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ReplicationService_LocalCollectionObjectCount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LocalCollectionObjectCountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReplicationServiceServer).LocalCollectionObjectCount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ReplicationService_LocalCollectionObjectCount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReplicationServiceServer).LocalCollectionObjectCount(ctx, req.(*LocalCollectionObjectCountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _ReplicationService_CreateAsyncCheckpoint_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CreateAsyncCheckpointRequest)
 	if err := dec(in); err != nil {
@@ -910,6 +944,10 @@ var ReplicationService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CountObjects",
 			Handler:    _ReplicationService_CountObjects_Handler,
+		},
+		{
+			MethodName: "LocalCollectionObjectCount",
+			Handler:    _ReplicationService_LocalCollectionObjectCount_Handler,
 		},
 		{
 			MethodName: "CreateAsyncCheckpoint",

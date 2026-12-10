@@ -679,6 +679,33 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 	})
 }
 
+func TestRoutingClientLocalCollectionObjectCount(t *testing.T) {
+	t.Run("Local host is counted by the local DB", func(t *testing.T) {
+		const version = 7
+		h := newCountHarness(t, map[string][]string{"t0": {"node1", "node2"}, "t1": {"node2", "node1"}})
+		h.write(t, "t0", 2, true)
+		h.write(t, "t1", 3, true)
+		var waited atomic.Uint64
+		wait := func(_ context.Context, v uint64) error {
+			waited.Store(v)
+			return nil
+		}
+		h.wait.Store(&wait)
+		remote := &recordingRemote{}
+		c := newRoutingReplicationClient(remote, h.repo, stubResolver{localAddr: localHostAddr}, replLocalNode)
+
+		both, err := c.LocalCollectionObjectCount(testCtx(), localHostAddr, countClassName, []string{"node1", "node2"}, version)
+		require.NoError(t, err)
+		alone, err := c.LocalCollectionObjectCount(testCtx(), localHostAddr, countClassName, []string{"node1"}, version)
+		require.NoError(t, err)
+
+		require.EqualValues(t, 2, both, "node2 owns t1 while it answers")
+		require.EqualValues(t, 5, alone, "node1 owns t1 while node2 does not answer")
+		require.EqualValues(t, version, waited.Load())
+		require.Empty(t, remote.calledHost, "a local host makes no network call")
+	})
+}
+
 // putIDs writes one object per id into tenant.
 func (h *countHarness) putIDs(t *testing.T, tenant string, ids []strfmt.UUID, flush bool) {
 	t.Helper()
