@@ -368,7 +368,7 @@ func consistencyLevelRequestsTotal(t *testing.T) float64 {
 }
 
 func TestRejectSimplePOST(t *testing.T) {
-	h := rejectSimplePOST(
+	h := addRejectSimplePOST(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		}),
