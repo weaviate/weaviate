@@ -58,14 +58,18 @@ func TestRebalanceOutcomes(t *testing.T) {
 			WithWeaviateFiles(testcontainers.ContainerFile{HostFilePath: path, ContainerFilePath: overridesPath, FileMode: 0o644}))
 
 		// Only the leader plans, and its flag stays off. So a plan created on a follower stays PLANNING.
-		leader := leaderName(ctx, t, newClient(compose.GetWeaviate().URI()))
+		stats := newClient(compose.GetWeaviate().URI())
+		leader := leaderName(ctx, t, stats)
 		var follower *docker.DockerContainer
-		for n := 1; n <= clusterSize && follower == nil; n++ {
-			if c := compose.GetWeaviateNode(n); c.Name() != leader {
+		var names []string
+		for n := 1; n <= clusterSize; n++ {
+			c := compose.GetWeaviateNode(n)
+			names = append(names, c.Name())
+			if follower == nil && c.Name() != leader {
 				follower = c
 			}
 		}
-		require.NotNil(t, follower, "every node is the leader %q", leader)
+		require.Contains(t, names, leader, "the leader is not a node of this cluster")
 		cl := newClient(follower.URI())
 		setOverrides := func(enabled bool) {
 			require.NoError(t, follower.Container().CopyToContainer(ctx, overrides(enabled), overridesPath, 0o644))
@@ -80,11 +84,14 @@ func TestRebalanceOutcomes(t *testing.T) {
 			require.NoError(ct, err)
 			require.Equal(ct, http.StatusNotImplemented, code)
 		}, time.Minute, 250*time.Millisecond, "create never answered 501 after the flag was turned off")
+		require.NotEqual(t, follower.Name(), leaderName(ctx, t, stats), "the follower became leader while its flag was on")
 
 		plan, err := consistentPlan(ctx, cl)
 		require.NoError(t, err)
 		require.Equal(t, id, plan.ID)
 		require.Equal(t, models.ReplicationRebalancePlanStatePLANNING, plan.State, describe(plan))
+		// No draft task exists for the plan, which is why it stays PLANNING.
+		require.Empty(t, plan.Drafting, describe(plan))
 
 		_, err = cl.Replication.StopRebalancePlan(replication.NewStopRebalancePlanParams().WithContext(ctx), nil)
 		require.NoError(t, err)
