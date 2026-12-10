@@ -473,6 +473,14 @@ type growIndex struct {
 	// they hold their postings; a write that holds the index for writing has
 	// all of it to itself, and does not take it.
 	stepMu sync.Mutex
+	// liveMu is for the bytes of live of the doc ids an insert gives a vector
+	// next to the searches (Persistent.applyBatch): the insert takes it for
+	// writing to set the byte of its doc id, and whoever reads the bytes of
+	// doc ids it has not found in a posting, a list or a notice, with the
+	// index held for reading only, takes it for reading (ContainsDoc,
+	// Iterate). Whoever found the doc id read it after the insert published
+	// it, under the lock of its posting or of the healing.
+	liveMu sync.RWMutex
 	// broken is the failure of such a write, set by it while it still holds
 	// locked the postings it wrote, and what the healing keeps (breakOff):
 	// whoever reads the index next to it checks it once it holds a posting,
@@ -2808,9 +2816,10 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 // begin starts a write of the index over what the given plan read: the write
 // has a number, one more than the last, and the plan the number of the last
 // write there was when it searched. What was written between the two is what
-// the plan did not see.
+// the plan did not see. The number moves atomically: an insert may write next
+// to whoever reads it (seqNow).
 func (g *growIndex) begin(plan *growPlan) {
-	g.seq++
+	atomic.AddUint64(&g.seq, 1)
 	g.sinceMerge++
 	g.applying = plan.seq
 	g.reread = g.reread[:0]

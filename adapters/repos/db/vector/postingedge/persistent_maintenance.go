@@ -273,9 +273,14 @@ func (p *Persistent) layOut(ctx context.Context) error {
 	// One pass at a time: two would write the files of the same generation.
 	p.passMu.Lock()
 	defer p.passMu.Unlock()
+	// Its start reads every vector the index holds, and its count: with the
+	// writers kept out, as its end is. An insert of a batch writes next to
+	// the searches (Persistent.applyBatch).
+	p.lockWrites()
 	p.mu.RLock()
 	if p.closed || p.failed != nil || p.g == nil {
 		p.mu.RUnlock()
+		p.unlockWrites()
 		return nil
 	}
 	g := p.g
@@ -285,10 +290,12 @@ func (p *Persistent) layOut(ctx context.Context) error {
 	writes := g.layoutBytes()
 	if free, err := p.cfg.diskFree(g.dir); err == nil && free < layoutRoom(writes) {
 		p.mu.RUnlock()
+		p.unlockWrites()
 		return errors.Wrapf(errLayoutNoRoom, "%d bytes free in %s, and the pass writes %d", free, g.dir, writes)
 	}
 	pass, err := g.beginLayout()
 	p.mu.RUnlock()
+	p.unlockWrites()
 	if err != nil {
 		return err
 	}

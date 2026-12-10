@@ -1535,7 +1535,13 @@ func (p *Persistent) ContainsDoc(docID uint64) bool {
 	if _, staged := p.staged[docID]; staged {
 		return true
 	}
-	return p.g != nil && p.g.holds(docID)
+	if p.g == nil {
+		return false
+	}
+	// An insert may be giving the doc id its vector (growIndex.liveMu).
+	p.g.liveMu.RLock()
+	defer p.g.liveMu.RUnlock()
+	return p.g.holds(docID)
 }
 
 func (p *Persistent) Iterate(fn func(docID uint64) bool) {
@@ -1545,11 +1551,14 @@ func (p *Persistent) Iterate(fn func(docID uint64) bool) {
 		ids = append(ids, id)
 	}
 	if p.g != nil {
+		// An insert may be giving a doc id its vector (growIndex.liveMu).
+		p.g.liveMu.RLock()
 		for id := range p.g.live {
 			if p.g.holds(uint64(id)) {
 				ids = append(ids, uint64(id))
 			}
 		}
+		p.g.liveMu.RUnlock()
 	}
 	slices.Sort(ids)
 	p.mu.RUnlock()
