@@ -121,6 +121,12 @@ type healBlock struct {
 	posts  []uint32
 	change []uint64
 	loaded int
+	// size is how many postings a block of the centroids, or of the votes,
+	// may have, its seed with them: what the healing had when the block was
+	// picked (growHeal.blockPostings), read once, so that a change of the
+	// class in the middle of a pick leaves the block whole at the size it
+	// was picked with, and the next one at the new size.
+	size int
 	// own is the recent vector whose search chose the block, if hasOwn.
 	own    uint32
 	hasOwn bool
@@ -326,7 +332,7 @@ func (b *healBlock) aborted(atApply bool) {
 
 // reset empties the block for another crossing.
 func (b *healBlock) reset() {
-	b.posts, b.change, b.loaded = b.posts[:0], b.change[:0], 0
+	b.posts, b.change, b.loaded, b.size = b.posts[:0], b.change[:0], 0, 0
 	b.own, b.hasOwn = 0, false
 	b.cross, b.self, b.pairs, b.seedPairs = b.cross[:0], 0, b.pairs[:0], 0
 	b.start = append(b.start[:0], 0)
@@ -666,12 +672,13 @@ func (h *growHeal) pick(ctx context.Context, timed *healClock) (*healBlock, erro
 		h.statsMu.Unlock()
 	}()
 	var waiting []uint32
+	size := h.blockSize()
 	for range healPickTries {
 		seed, hp := h.bestSeed(waiting)
 		if hp == nil {
 			return nil, nil
 		}
-		next, taken, err := h.nextOf(ctx, seed, hp, h.cfg.blockPostings-1, nil, &stats)
+		next, taken, err := h.nextOf(ctx, seed, hp, size-1, nil, &stats)
 		if err != nil {
 			return nil, err
 		}
@@ -682,6 +689,7 @@ func (h *growHeal) pick(ctx context.Context, timed *healClock) (*healBlock, erro
 			continue
 		}
 		b := h.newBlock(healByCentroid)
+		b.size = size
 		b.posts = append(append(b.posts, seed), next...)
 		if err := h.pairsOf(ctx, b, &stats); err != nil {
 			h.putBlock(b)
@@ -689,6 +697,9 @@ func (h *growHeal) pick(ctx context.Context, timed *healClock) (*healBlock, erro
 		}
 		for _, p := range b.posts {
 			h.busy[p] = struct{}{}
+		}
+		if hook := h.cfg.formed; hook != nil {
+			hook(b.size, b.posts)
 		}
 		stats.SeedPicks++
 		return b, nil
@@ -704,7 +715,7 @@ func (h *growHeal) pick(ctx context.Context, timed *healClock) (*healBlock, erro
 // and the lock of the healing for reading.
 func (h *growHeal) pairsOf(ctx context.Context, b *healBlock, stats *growHealStats) error {
 	n := len(b.posts)
-	k := h.cfg.blockPostings - 1
+	k := b.size - 1
 	b.cross = resized(b.cross, n)
 	clear(b.cross)
 	b.change = resized(b.change, n)

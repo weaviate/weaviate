@@ -19,6 +19,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
+	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
 )
 
 // The rules of the healing by blocks (grow_heal.go, block-healing-design.md):
@@ -47,12 +48,13 @@ const (
 	// DefaultHealBlock is how many postings a block of the centroids has, its
 	// seed with them, in the form as first written (healFormCentroids), and
 	// DefaultHealVotesBlock how many in the form that worked (healFormVotes):
-	// the G = 16 of the simulation. A block has from minHealBlock to
-	// maxHealBlock.
+	// the G = 16 of the simulation, which is the default of the class
+	// (constructionPostings). A block has from minHealBlock to maxHealBlock:
+	// the range of the class.
 	DefaultHealBlock      = 8
-	DefaultHealVotesBlock = 16
-	minHealBlock          = 2
-	maxHealBlock          = 32
+	DefaultHealVotesBlock = ent.DefaultConstructionPostings
+	minHealBlock          = ent.MinimumConstructionPostings
+	maxHealBlock          = ent.MaximumConstructionPostings
 	// DefaultHealThreshold is the entries a block must put into the lists, by
 	// recent vector of its seed, for the seed to go on: quoted for a block of
 	// healThresholdPairs neighbors, and taken by pair (healSettled). It is that
@@ -170,7 +172,9 @@ type healConfig struct {
 	form healForm
 	// blockPostings is how many postings a block of the centroids, or of the
 	// votes, has, its seed with them: 2 to 32, DefaultHealVotesBlock in the
-	// form that worked and DefaultHealBlock in the first one.
+	// form that worked and DefaultHealBlock in the first one. It is what the
+	// healing opens with: the blocks go by growHeal.blockPostings, which a
+	// change of the class sets (constructionPostings).
 	blockPostings int
 	// companions is how many members of its posting give a vector that
 	// arrives its provisional list.
@@ -295,6 +299,11 @@ type healConfig struct {
 	// the tests, which look at what the pick holds there, and change the
 	// healing under it.
 	pickingSeed func(seed uint32)
+	// formed, when set, is called once the postings of a block of the
+	// centroids, or of the votes, are those it crosses, with pickMu held,
+	// with the size the block was picked with and its postings: for the
+	// tests of the size of the blocks (constructionPostings).
+	formed func(size int, posts []uint32)
 	// applyTaking, when set, is called by the apply of a block right before
 	// it takes the lock of the healing, and pickMu to queue the completion of
 	// a seed that settled, with the name of the lock: for the tests, which

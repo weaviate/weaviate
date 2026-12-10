@@ -37,6 +37,18 @@ const (
 	// with. MinimumEFConstruction is the number of edges a vector gets.
 	DefaultEFConstruction = 160
 	MinimumEFConstruction = 16
+	// DefaultConstructionPostings is how many postings a block of the healing
+	// of an index that grows crosses at once, its seed with them: the healing
+	// builds the edges of the vectors an insert put in a posting by crossing
+	// the posting with its nearest postings, a block at a time. Smaller blocks
+	// make an import faster, and leave edges with which a search needs a
+	// larger ef for the same recall. A change applies to the blocks the
+	// healing forms from then on. MinimumConstructionPostings is a seed and
+	// one more posting; MaximumConstructionPostings is the width of the masks
+	// a block keeps of what it crosses, a bit by posting, and of its arrays.
+	DefaultConstructionPostings = 16
+	MinimumConstructionPostings = 2
+	MaximumConstructionPostings = 32
 	// RescoreLimitAuto asks the index for the rescore limit that fits the
 	// width of its codes. It is the default.
 	RescoreLimitAuto    = -1
@@ -69,11 +81,12 @@ type RQConfig struct {
 
 // UserConfig is the configuration of a posting+edges index in a class.
 type UserConfig struct {
-	Distance         string   `json:"distance"`
-	EF               int      `json:"ef"`
-	EFConstruction   int      `json:"efConstruction"`
-	MaxPostingSizeKB int      `json:"maxPostingSizeKB"`
-	RQ               RQConfig `json:"rq"`
+	Distance             string   `json:"distance"`
+	EF                   int      `json:"ef"`
+	EFConstruction       int      `json:"efConstruction"`
+	ConstructionPostings int      `json:"constructionPostings"`
+	MaxPostingSizeKB     int      `json:"maxPostingSizeKB"`
+	RQ                   RQConfig `json:"rq"`
 }
 
 // IndexType returns the type of the underlying vector index, thus making sure
@@ -95,6 +108,7 @@ func (u *UserConfig) SetDefaults() {
 	u.Distance = vectorIndexCommon.DefaultDistanceMetric
 	u.EF = DefaultEF
 	u.EFConstruction = DefaultEFConstruction
+	u.ConstructionPostings = DefaultConstructionPostings
 	u.MaxPostingSizeKB = DefaultMaxPostingSizeKB
 	u.RQ.RescoreLimit = DefaultRescoreLimit
 	u.RQ.CacheMode = DefaultCacheMode
@@ -123,6 +137,10 @@ func (u UserConfig) Validate() error {
 	if u.EFConstruction < MinimumEFConstruction {
 		errs = append(errs, fmt.Errorf("efConstruction is %d but must be at least %d",
 			u.EFConstruction, MinimumEFConstruction))
+	}
+	if u.ConstructionPostings < MinimumConstructionPostings || u.ConstructionPostings > MaximumConstructionPostings {
+		errs = append(errs, fmt.Errorf("constructionPostings is %d but must be between %d and %d",
+			u.ConstructionPostings, MinimumConstructionPostings, MaximumConstructionPostings))
 	}
 	if u.MaxPostingSizeKB != MaxPostingSizeAuto &&
 		(u.MaxPostingSizeKB < MinimumMaxPostingSizeKB || u.MaxPostingSizeKB > MaximumMaxPostingSizeKB) {
@@ -322,6 +340,11 @@ func ParseAndValidateConfig(input interface{}, isMultiVector bool) (schemaConfig
 	}); err != nil {
 		return uc, err
 	}
+	if err := intFromMap(asMap, "constructionPostings", "constructionPostings", func(v int) {
+		uc.ConstructionPostings = v
+	}); err != nil {
+		return uc, err
+	}
 	if err := intFromMap(asMap, "maxPostingSizeKB", "maxPostingSizeKB", func(v int) {
 		uc.MaxPostingSizeKB = v
 	}); err != nil {
@@ -333,7 +356,8 @@ func ParseAndValidateConfig(input interface{}, isMultiVector bool) (schemaConfig
 
 // ValidateUserConfigUpdate tells whether a class can go from one config to
 // another. What a search reads on every query can change at any time: ef and
-// rq.rescoreLimit. Everything else shaped what is on disk.
+// rq.rescoreLimit. So can constructionPostings, which sizes the blocks the
+// healing forms from then on. Everything else shaped what is on disk.
 func ValidateUserConfigUpdate(initial, updated schemaConfig.VectorIndexConfig) error {
 	before, ok := initial.(UserConfig)
 	if !ok {

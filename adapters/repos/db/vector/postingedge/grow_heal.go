@@ -668,8 +668,13 @@ type growHeal struct {
 	// letGoes counts the times the backlog emptied and letGoOfBlocks let go
 	// of something it kept for it (countLetGo); letGoLog has when its last
 	// line was and the count it said, under its lock.
-	letGoes  atomic.Int64
-	letGoLog struct {
+	letGoes atomic.Int64
+	// blockPostings is how many postings the blocks picked from now on have,
+	// their seed with them: cfg.blockPostings when the healing opens, and
+	// what a change of the class sets (setBlockPostings). A pick reads it
+	// once, and its block keeps what it read (healBlock.size).
+	blockPostings atomic.Int32
+	letGoLog      struct {
 		sync.Mutex
 		at     time.Time
 		logged int64
@@ -724,6 +729,7 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 	if err := h.cfg.validate(); err != nil {
 		return errors.Wrap(err, "healing by blocks")
 	}
+	h.blockPostings.Store(int32(h.cfg.blockPostings))
 	h.arrivals.New = func() any { return &healArrival{seen: make(map[uint32]struct{})} }
 	h.recordPool.New = func() any { return &healRecord{} }
 	if h.cfg.demandQueries {
@@ -814,6 +820,22 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 	}
 	g.heal = h
 	return nil
+}
+
+// setBlockPostings has the blocks picked from now on have n postings, their
+// seed with them. The blocks in flight keep the size they were picked with.
+func (h *growHeal) setBlockPostings(n int) error {
+	if n < minHealBlock || n > maxHealBlock {
+		return errors.Errorf("a block of %d postings: a block has from %d to %d", n, minHealBlock, maxHealBlock)
+	}
+	h.blockPostings.Store(int32(n))
+	return nil
+}
+
+// blockSize is how many postings a block picked now has, its seed with them.
+// A pick reads it once.
+func (h *growHeal) blockSize() int {
+	return int(h.blockPostings.Load())
 }
 
 // open returns what is kept of an open posting, which it opens if it was not.

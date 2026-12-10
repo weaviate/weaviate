@@ -175,6 +175,8 @@ func (h *growHeal) pickVotes(_ context.Context, timed *healClock) (*healBlock, e
 	}()
 	looks := h.lookSeeds(timed)
 	defer h.putSeedLooks(looks)
+	// The block is picked, and made, at the size the healing has now.
+	size := h.blockSize()
 	var predicted []uint32
 	for i := range looks.seeds {
 		l := &looks.seeds[i]
@@ -183,9 +185,9 @@ func (h *growHeal) pickVotes(_ context.Context, timed *healClock) (*healBlock, e
 			if hook := h.cfg.pickingSeed; hook != nil {
 				hook(l.p)
 			}
-			predicted = healPickVoted(l.voted, h.cfg.blockPostings-1, h.lookedSkip(l), predicted)
+			predicted = healPickVoted(l.voted, size-1, h.lookedSkip(l), predicted)
 		}
-		if b := h.claimSeed(l, predicted, timed, &stats); b != nil {
+		if b := h.claimSeed(l, predicted, size, timed, &stats); b != nil {
 			return b, nil
 		}
 	}
@@ -293,7 +295,9 @@ func (h *growHeal) lookedSkip(l *healSeedLook) func(q uint32) bool {
 // counted new votes, since it was looked at, what they choose is worked out
 // again here. It returns nil if the seed cannot be taken. The caller holds
 // what a search holds.
-func (h *growHeal) claimSeed(l *healSeedLook, predicted []uint32, timed *healClock, stats *growHealStats) *healBlock {
+func (h *growHeal) claimSeed(l *healSeedLook, predicted []uint32, size int, timed *healClock,
+	stats *growHealStats,
+) *healBlock {
 	timed.lap(healComputeHeld)
 	h.pickMu.Lock()
 	timed.lap(healWaitPick)
@@ -313,13 +317,14 @@ func (h *growHeal) claimSeed(l *healSeedLook, predicted []uint32, timed *healClo
 			// Between two changes a posting only adds to what it crossed
 			// with (healPosting.cross): the same change and as many crossed
 			// is what it was looked at with.
-			predicted = healPickVoted(hp.voted, h.cfg.blockPostings-1, h.votedSkip(seed, hp, false), predicted[:0])
+			predicted = healPickVoted(hp.voted, size-1, h.votedSkip(seed, hp, false), predicted[:0])
 		}
 		if _, taken := h.firstTaken(predicted); taken {
 			return nil
 		}
 	}
 	b := h.newBlock(healByCentroid)
+	b.size = size
 	b.posts = append(b.posts, seed)
 	b.voting = true
 	b.votesKept, b.voteChange = h.votesHold(seed, hp), hp.change
@@ -745,7 +750,7 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 		b.waited = true
 		return nil, nil
 	}
-	k := h.cfg.blockPostings - 1
+	k := b.size - 1
 	// Its nearest by the centroid graph, for the order of the votes and to
 	// fill its block.
 	if _, _, err := h.nextOfAsking(ctx, seed, hp, k, nil, &b.stats, ask); err != nil {
@@ -853,6 +858,9 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 	}
 	// Up to here b.seq is that of the pick, which the votes are stamped with.
 	b.posts = posts
+	if hook := h.cfg.formed; hook != nil {
+		hook(b.size, b.posts)
+	}
 	b.seq, b.removed = g.seqNow(), g.removedSeq
 	for _, p := range b.posts[1:] {
 		h.busy[p] = struct{}{}

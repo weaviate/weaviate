@@ -48,16 +48,17 @@ func TestParseAndValidateConfig(t *testing.T) {
 		{
 			name: "the defaults are the agreed ones",
 			want: UserConfig{
-				Distance: "cosine", EF: 20, EFConstruction: 160, MaxPostingSizeKB: 0,
+				Distance: "cosine", EF: 20, EFConstruction: 160, ConstructionPostings: 16, MaxPostingSizeKB: 0,
 				RQ: RQConfig{RescoreLimit: -1, CacheMode: "routing"},
 			},
 		},
 		{
 			name: "every parameter, as the API gives numbers",
 			input: object("distance", "cosine", "ef", float64(64), "efConstruction", float64(320),
-				"maxPostingSizeKB", float64(76), "rq", object("rescoreLimit", float64(200), "cacheMode", "routing")),
+				"constructionPostings", float64(8), "maxPostingSizeKB", float64(76),
+				"rq", object("rescoreLimit", float64(200), "cacheMode", "routing")),
 			want: UserConfig{
-				Distance: "cosine", EF: 64, EFConstruction: 320, MaxPostingSizeKB: 76,
+				Distance: "cosine", EF: 64, EFConstruction: 320, ConstructionPostings: 8, MaxPostingSizeKB: 76,
 				RQ: RQConfig{RescoreLimit: 200, CacheMode: "routing"},
 			},
 		},
@@ -67,10 +68,11 @@ func TestParseAndValidateConfig(t *testing.T) {
 			want:  with(func(u *UserConfig) { u.RQ.CacheMode = "none" }),
 		},
 		{
-			name:  "every parameter, as a schema read from disk gives numbers",
-			input: object("ef", json.Number("64"), "efConstruction", json.Number("16"), "maxPostingSizeKB", json.Number("8")),
+			name: "every parameter, as a schema read from disk gives numbers",
+			input: object("ef", json.Number("64"), "efConstruction", json.Number("16"),
+				"constructionPostings", json.Number("12"), "maxPostingSizeKB", json.Number("8")),
 			want: with(func(u *UserConfig) {
-				u.EF, u.EFConstruction, u.MaxPostingSizeKB = 64, 16, 8
+				u.EF, u.EFConstruction, u.ConstructionPostings, u.MaxPostingSizeKB = 64, 16, 12, 8
 			}),
 		},
 		{
@@ -84,6 +86,24 @@ func TestParseAndValidateConfig(t *testing.T) {
 		},
 		{
 			name: "the automatic rescore limit", input: object("rq", object("rescoreLimit", float64(-1))),
+			want: NewDefaultUserConfig(),
+		},
+		{
+			name: "blocks of 8 postings", input: object("constructionPostings", float64(8)),
+			want: with(func(u *UserConfig) { u.ConstructionPostings = 8 }),
+		},
+		{
+			name: "the smallest blocks", input: object("constructionPostings", float64(2)),
+			want: with(func(u *UserConfig) { u.ConstructionPostings = 2 }),
+		},
+		{
+			name: "the largest blocks", input: object("constructionPostings", float64(32)),
+			want: with(func(u *UserConfig) { u.ConstructionPostings = 32 }),
+		},
+		{
+			name: "a class written before the blocks were a parameter has those of the default",
+			input: object("ef", float64(20), "efConstruction", float64(160), "maxPostingSizeKB", float64(0),
+				"rq", object("rescoreLimit", float64(-1), "cacheMode", "routing")),
 			want: NewDefaultUserConfig(),
 		},
 		{
@@ -138,6 +158,26 @@ func TestParseAndValidateConfig(t *testing.T) {
 			wantErr: "efConstruction is 15 but must be at least 16",
 		},
 		{
+			name: "a block of one posting", input: object("constructionPostings", float64(1)),
+			wantErr: "constructionPostings is 1 but must be between 2 and 32",
+		},
+		{
+			name: "a block of nothing", input: object("constructionPostings", float64(0)),
+			wantErr: "constructionPostings is 0 but must be between 2 and 32",
+		},
+		{
+			name: "a negative block", input: object("constructionPostings", float64(-8)),
+			wantErr: "constructionPostings is -8 but must be between 2 and 32",
+		},
+		{
+			name: "a block over the largest", input: object("constructionPostings", float64(33)),
+			wantErr: "constructionPostings is 33 but must be between 2 and 32",
+		},
+		{
+			name: "a block far over the largest", input: object("constructionPostings", float64(1000)),
+			wantErr: "constructionPostings is 1000 but must be between 2 and 32",
+		},
+		{
 			name: "a posting size under the smallest", input: object("maxPostingSizeKB", float64(7)),
 			wantErr: "maxPostingSizeKB is 7 but must be 0 (automatic) or between 8 and 1024",
 		},
@@ -172,6 +212,14 @@ func TestParseAndValidateConfig(t *testing.T) {
 			name: "an efConstruction with decimals, from disk", input: object("efConstruction", json.Number("160.5")),
 			wantErr: "efConstruction must be a whole number, got 160.5",
 		},
+		{
+			name: "blocks of a fraction of a posting", input: object("constructionPostings", float64(8.5)),
+			wantErr: "constructionPostings must be a whole number, got 8.5",
+		},
+		{
+			name: "blocks as text", input: object("constructionPostings", "8"),
+			wantErr: `constructionPostings must be a whole number, got "8"`,
+		},
 		{name: "an ef that is not a number", input: object("ef", math.NaN()), wantErr: "ef must be a whole number, got NaN"},
 		{name: "an infinite ef", input: object("ef", math.Inf(1)), wantErr: "ef is +Inf, out of the range of the config"},
 		{name: "an ef past the range", input: object("ef", float64(1e12)), wantErr: "ef is 1e+12, out of the range of the config"},
@@ -183,7 +231,7 @@ func TestParseAndValidateConfig(t *testing.T) {
 		{
 			name: "a whole number written with a decimal point", input: object("ef", float64(64.0)),
 			want: UserConfig{
-				Distance: "cosine", EF: 64, EFConstruction: 160, MaxPostingSizeKB: 0,
+				Distance: "cosine", EF: 64, EFConstruction: 160, ConstructionPostings: 16, MaxPostingSizeKB: 0,
 				RQ: RQConfig{RescoreLimit: -1, CacheMode: "routing"},
 			},
 		},
@@ -217,13 +265,13 @@ func TestParseAndValidateConfig(t *testing.T) {
 // down that way next to its index, and reads it when it starts.
 func TestUserConfigJSON(t *testing.T) {
 	uc := UserConfig{
-		Distance: "cosine", EF: 33, EFConstruction: 200, MaxPostingSizeKB: 76,
+		Distance: "cosine", EF: 33, EFConstruction: 200, ConstructionPostings: 12, MaxPostingSizeKB: 76,
 		RQ: RQConfig{RescoreLimit: 150, CacheMode: "routing"},
 	}
 	raw, err := json.Marshal(uc)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"distance":"cosine","ef":33,"efConstruction":200,"maxPostingSizeKB":76,
-		"rq":{"rescoreLimit":150,"cacheMode":"routing"}}`, string(raw))
+	assert.JSONEq(t, `{"distance":"cosine","ef":33,"efConstruction":200,"constructionPostings":12,
+		"maxPostingSizeKB":76,"rq":{"rescoreLimit":150,"cacheMode":"routing"}}`, string(raw))
 
 	var back UserConfig
 	require.NoError(t, json.Unmarshal(raw, &back))
@@ -255,6 +303,24 @@ func TestValidateUserConfigUpdate(t *testing.T) {
 		{name: "ef and the rescore limit", initial: initial, updated: with(func(u *UserConfig) {
 			u.EF, u.RQ.RescoreLimit = 100, 0
 		})},
+		{
+			name: "the blocks of the healing, smaller", initial: initial,
+			updated: with(func(u *UserConfig) { u.ConstructionPostings = 8 }),
+		},
+		{
+			name: "the blocks of the healing, larger", initial: with(func(u *UserConfig) { u.ConstructionPostings = 8 }),
+			updated: with(func(u *UserConfig) { u.ConstructionPostings = 32 }),
+		},
+		{
+			name: "blocks the healing cannot form", initial: initial,
+			updated: with(func(u *UserConfig) { u.ConstructionPostings = 33 }),
+			wantErr: "constructionPostings is 33 but must be between 2 and 32",
+		},
+		{
+			name: "blocks of one posting", initial: initial,
+			updated: with(func(u *UserConfig) { u.ConstructionPostings = 1 }),
+			wantErr: "constructionPostings is 1 but must be between 2 and 32",
+		},
 		{
 			name: "efConstruction", initial: initial, updated: with(func(u *UserConfig) { u.EFConstruction = 80 }),
 			wantErr: `efConstruction is immutable: attempted change from "160" to "80"`,

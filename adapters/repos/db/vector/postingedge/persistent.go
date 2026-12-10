@@ -106,6 +106,15 @@ type Persistent struct {
 	// base, the teardown.
 	mu sync.RWMutex
 	uc ent.UserConfig
+	// blocksFollowClass tells that the blocks of the healing are as large as
+	// the class says (constructionPostings), and change when it does: the
+	// healing of a shard, and that of any config that leaves the size of the
+	// blocks of the votes to its default. constructionPostings is what the
+	// class says now, for the healing the index opens with; a change of the
+	// class sets it, and that of the healing open (growHeal.blockPostings).
+	// It does not change after Open.
+	blocksFollowClass    bool
+	constructionPostings atomic.Int32
 	// noCodes tells that the index keeps no code in memory (rq.cacheMode
 	// "none"): its postings carry their halo, which its searches read. It is
 	// what the index was opened with, and does not change.
@@ -472,11 +481,20 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 		}
 		cfg.blockHeal = &healConfig{workers: cfg.HealWorkers}
 	}
-	if err := cfg.validate(); err != nil {
-		return nil, errors.Wrap(err, "invalid config")
-	}
 	if err := uc.Validate(); err != nil {
 		return nil, errors.Wrap(err, "invalid user config")
+	}
+	// The tests that size the blocks themselves, or heal in the form of the
+	// centroids, keep their size.
+	blocksFollowClass := cfg.blockHeal != nil && cfg.blockHeal.form == healFormVotes &&
+		cfg.blockHeal.blockPostings == 0
+	if blocksFollowClass {
+		heal := *cfg.blockHeal
+		heal.blockPostings = uc.ConstructionPostings
+		cfg.blockHeal = &heal
+	}
+	if err := cfg.validate(); err != nil {
+		return nil, errors.Wrap(err, "invalid config")
 	}
 	if store == nil {
 		return nil, errors.New("invalid config: store cannot be nil")
@@ -514,7 +532,10 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 		noCodes:  noCodes,
 		staged:   map[uint64]struct{}{},
 		gone:     map[uint64]struct{}{},
+
+		blocksFollowClass: blocksFollowClass,
 	}
+	p.constructionPostings.Store(int32(uc.ConstructionPostings))
 	p.plans.New = func() any { return newGrowPlan() }
 	p.batches.init()
 	// What the index tells of itself, the healing by blocks with it.
@@ -606,7 +627,7 @@ func (p *Persistent) growOpen() growOpen {
 		// What waits of the edges takes at most its budget of heap, and no
 		// table of when the edges were built is kept while nothing refreshes
 		// them.
-		heal:          p.cfg.blockHeal,
+		heal:          p.healNow(),
 		pendingBudget: max(p.cfg.pendingBudget, 0),
 		budgetRows:    max(p.cfg.budgetRows, 0),
 		postingMarks:  !p.cfg.noPostingMarks,
@@ -617,6 +638,19 @@ func (p *Persistent) growOpen() growOpen {
 			logThreshold: p.cfg.CommitLogThreshold, everyCycle: p.cfg.centroidsEveryCycle,
 		},
 	}
+}
+
+// healNow is the config of the healing an index opens with now: the one the
+// index was opened with, with the blocks the class says now when they follow
+// it (blocksFollowClass).
+func (p *Persistent) healNow() *healConfig {
+	c := p.cfg.blockHeal
+	if c == nil || !p.blocksFollowClass {
+		return c
+	}
+	now := *c
+	now.blockPostings = int(p.constructionPostings.Load())
+	return &now
 }
 
 func (p *Persistent) openStaging(ctx context.Context) error {
@@ -1521,6 +1555,24 @@ func (p *Persistent) UpdateUserConfig(updated schemaConfig.VectorIndexConfig, ca
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.blocksFollowClass && parsed.ConstructionPostings != p.uc.ConstructionPostings {
+		// The blocks picked from now on, by the healing open and by the one
+		// an index that is not grown yet opens with.
+		if p.g != nil && p.g.heal != nil {
+			if err := p.g.heal.setBlockPostings(parsed.ConstructionPostings); err != nil {
+				return err
+			}
+		}
+		p.constructionPostings.Store(int32(parsed.ConstructionPostings))
+		p.logger.WithFields(logrus.Fields{
+			"action": "postingedge_construction_postings",
+			"class":  p.cfg.ClassName,
+			"shard":  p.cfg.ShardName,
+			"id":     p.cfg.ID,
+			"from":   p.uc.ConstructionPostings,
+			"to":     parsed.ConstructionPostings,
+		}).Info("the blocks of the healing picked from now on have the postings the class says")
+	}
 	p.uc = parsed
 	if p.g != nil {
 		p.g.ix.storeSearchConfig(searchConfig(parsed, scanBitsOf(&p.g.meta)))
