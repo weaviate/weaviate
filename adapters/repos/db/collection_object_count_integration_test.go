@@ -15,10 +15,12 @@ package db
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,6 +45,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/memwatch"
 	"github.com/weaviate/weaviate/usecases/monitoring"
+	"github.com/weaviate/weaviate/usecases/replica"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
@@ -703,6 +706,106 @@ func TestRoutingClientLocalCollectionObjectCount(t *testing.T) {
 		require.EqualValues(t, 5, alone, "node1 owns t1 while node2 does not answer")
 		require.EqualValues(t, version, waited.Load())
 		require.Empty(t, remote.calledHost, "a local host makes no network call")
+	})
+}
+
+// countReplicaClient records each LocalCollectionObjectCount call. It returns
+// err if set, else the count held for the host the call is sent to. Its other
+// methods come from the nil embedded replica.Client and panic if called.
+type countReplicaClient struct {
+	replica.Client
+	counts map[string]int64
+	err    error
+
+	mu    sync.Mutex
+	calls []countReplicaCall
+}
+
+type countReplicaCall struct {
+	host, index string
+	answering   []string
+}
+
+func (c *countReplicaClient) LocalCollectionObjectCount(_ context.Context, host, index string,
+	answering []string, _ uint64,
+) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls = append(c.calls, countReplicaCall{host: host, index: index, answering: answering})
+	if c.err != nil {
+		return 0, c.err
+	}
+	return c.counts[host], nil
+}
+
+// useReplicaClient makes the index's replicator send its calls to client. Each
+// node resolves to a host of its own name.
+func (h *countHarness) useReplicaClient(t *testing.T, client replica.Client) {
+	t.Helper()
+	resolver := cluster.NewMockNodeResolver(t)
+	resolver.EXPECT().NodeHostname(mock.Anything).RunAndReturn(func(node string) (string, bool) {
+		return node, true
+	}).Maybe()
+	rep, err := replica.NewReplicator(countClassName, nil, resolver, "node1", nil, client, nil, nil, h.logger)
+	require.NoError(t, err)
+	h.idx.replicator = rep
+}
+
+func TestCollectionObjectCount(t *testing.T) {
+	t.Run("Unknown collection", func(t *testing.T) {
+		h := newCountHarness(t, map[string][]string{"t0": {"node1"}})
+		client := &countReplicaClient{}
+		h.useReplicaClient(t, client)
+
+		_, err := h.repo.CollectionObjectCount(testCtx(), "Unknown")
+
+		require.ErrorContains(t, err, `collection "Unknown" not found`)
+		require.Empty(t, client.calls)
+	})
+
+	t.Run("Node list is a union without duplicates", func(t *testing.T) {
+		h := newCountHarness(t, map[string][]string{
+			"t0": {"node1", "node2"},
+			"t1": {"node2", "node3"},
+			"t2": {"node3", "node1"},
+		})
+		client := &countReplicaClient{counts: map[string]int64{"node1": 1, "node2": 10, "node3": 100}}
+		h.useReplicaClient(t, client)
+
+		count, err := h.repo.CollectionObjectCount(testCtx(), countClassName)
+
+		require.NoError(t, err)
+		require.EqualValues(t, 111, count, "each node's answer is summed once")
+		hosts := make([]string, 0, len(client.calls))
+		for _, call := range client.calls {
+			hosts = append(hosts, call.host)
+			require.Equal(t, countClassName, call.index)
+			require.ElementsMatch(t, []string{"node1", "node2", "node3"}, call.answering)
+		}
+		require.ElementsMatch(t, []string{"node1", "node2", "node3"}, hosts)
+	})
+
+	t.Run("Every node fails", func(t *testing.T) {
+		h := newCountHarness(t, map[string][]string{"t0": {"node1", "node2"}})
+		client := &countReplicaClient{err: errors.New("node unavailable")}
+		h.useReplicaClient(t, client)
+
+		_, err := h.repo.CollectionObjectCount(testCtx(), countClassName)
+
+		require.ErrorContains(t, err, "no node answered the object count")
+		require.NotEmpty(t, client.calls)
+	})
+
+	t.Run("No shards", func(t *testing.T) {
+		h := newCountHarness(t, map[string][]string{})
+		client := &countReplicaClient{}
+		h.useReplicaClient(t, client)
+
+		count, err := h.repo.CollectionObjectCount(testCtx(), countClassName)
+
+		require.NoError(t, err)
+		require.Zero(t, count)
+		require.Empty(t, client.calls)
 	})
 }
 

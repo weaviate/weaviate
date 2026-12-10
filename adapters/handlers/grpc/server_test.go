@@ -316,6 +316,14 @@ func TestServerState_admit(t *testing.T) {
 			code: codes.Unavailable, err: config.ErrWriteOnlyModeEnabled,
 		},
 
+		{method: pbv1.Weaviate_CollectionObjectCount_FullMethodName, mode: config.READ_WRITE},
+		{method: pbv1.Weaviate_CollectionObjectCount_FullMethodName, mode: config.READ_ONLY},
+		{method: pbv1.Weaviate_CollectionObjectCount_FullMethodName, mode: config.SCALE_OUT},
+		{
+			method: pbv1.Weaviate_CollectionObjectCount_FullMethodName, mode: config.WRITE_ONLY,
+			code: codes.Unavailable, err: config.ErrWriteOnlyModeEnabled,
+		},
+
 		// Write requests.
 		{method: pbv1.Weaviate_BatchObjects_FullMethodName, mode: config.READ_WRITE},
 		{method: pbv1.Weaviate_BatchObjects_FullMethodName, mode: config.WRITE_ONLY},

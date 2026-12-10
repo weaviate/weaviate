@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/weaviate/weaviate/adapters/handlers/grpc/v1/auth"
 	batchMocks "github.com/weaviate/weaviate/adapters/handlers/grpc/v1/batch/mocks"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -33,6 +34,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	authMocks "github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/schema"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
 func TestClassGetterWithAuthzFuncMemoization(t *testing.T) {
@@ -165,6 +167,64 @@ func TestClassGetterWithAuthzFuncMemoizesPerClass(t *testing.T) {
 			Method: authMocks.MethodAuthorizeAndRequireActiveNamespace, Class: "Bar",
 		},
 	}, authorizer.Calls())
+}
+
+// fakeObjectCounter returns count and records each collection it is asked for.
+type fakeObjectCounter struct {
+	count int64
+	calls []string
+}
+
+func (f *fakeObjectCounter) CollectionObjectCount(_ context.Context, className string) (int64, error) {
+	f.calls = append(f.calls, className)
+	return f.count, nil
+}
+
+func TestCollectionObjectCount(t *testing.T) {
+	principal := &models.Principal{Username: "alice"}
+	newService := func(t *testing.T, authorizer authorization.Authorizer, counter collectionObjectCounter) *Service {
+		reader := local.NewMockSchemaReader(t)
+		reader.On("ResolveAlias", "Foo").Return("Bar")
+		return &Service{
+			authenticator: auth.NewHandler(false, func(string, []string) (*models.Principal, error) { return principal, nil }),
+			schemaManager: &schema.Manager{SchemaReader: reader},
+			qualifier:     namespacing.Disabled,
+			authorizer:    authorizer,
+			objectCounter: counter,
+			logger:        logrus.New(),
+		}
+	}
+
+	t.Run("READ on the resolved collection's data is authorized", func(t *testing.T) {
+		authorizer := authMocks.NewMockAuthorizer()
+		counter := &fakeObjectCounter{count: 42}
+
+		reply, err := newService(t, authorizer, counter).CollectionObjectCount(context.Background(),
+			&pb.CollectionObjectCountRequest{Collection: "foo"})
+
+		require.NoError(t, err)
+		require.EqualValues(t, 42, reply.Count)
+		require.Equal(t, []authMocks.AuthZReq{
+			{
+				Principal: principal, Verb: authorization.READ, Resources: authorization.CollectionsData("Bar"),
+				Method: authMocks.MethodAuthorize,
+			},
+		}, authorizer.Calls())
+		require.Equal(t, []string{"Bar"}, counter.calls, "the count is taken for the resolved alias target")
+	})
+
+	t.Run("an authorizer error is returned without counting", func(t *testing.T) {
+		authorizer := authMocks.NewMockAuthorizer()
+		denied := errors.New("denied")
+		authorizer.SetErr(denied)
+		counter := &fakeObjectCounter{count: 42}
+
+		_, err := newService(t, authorizer, counter).CollectionObjectCount(context.Background(),
+			&pb.CollectionObjectCountRequest{Collection: "foo"})
+
+		require.ErrorIs(t, err, denied)
+		require.Empty(t, counter.calls)
+	})
 }
 
 func TestBatchObjectsSemaphore(t *testing.T) {

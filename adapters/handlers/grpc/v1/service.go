@@ -71,6 +71,12 @@ type Service struct {
 	batchHandler       batch.Batcher
 	batchStreamHandler *batch.StreamHandler
 	batchObjectsSem    *semaphore.Weighted
+	objectCounter      collectionObjectCounter
+}
+
+// collectionObjectCounter returns the number of objects in a collection.
+type collectionObjectCounter interface {
+	CollectionObjectCount(ctx context.Context, className string) (int64, error)
 }
 
 type ServiceConfig struct {
@@ -114,6 +120,7 @@ func NewService(state *state.State, conf ServiceConfig) (*Service, batch.Drain) 
 		batchHandler:         batchHandler,
 		batchStreamHandler:   batchStreamHandler,
 		batchObjectsSem:      semaphore.NewWeighted(MaxBatchObjectsConcurrency),
+		objectCounter:        state.DB,
 	}, batchDrain
 }
 
@@ -179,6 +186,49 @@ func (s *Service) aggregate(ctx context.Context, req *pb.AggregateRequest) (repl
 
 	reply.Took = float32(time.Since(before).Seconds())
 	return reply, nil
+}
+
+func (s *Service) CollectionObjectCount(ctx context.Context, req *pb.CollectionObjectCountRequest) (*pb.CollectionObjectCountReply, error) {
+	var result *pb.CollectionObjectCountReply
+	var errInner error
+
+	if err := enterrors.GoWrapperWithBlock(func() {
+		result, errInner = s.collectionObjectCount(ctx, req)
+	}, s.logger); err != nil {
+		return nil, err
+	}
+
+	return result, errInner
+}
+
+func (s *Service) collectionObjectCount(ctx context.Context, req *pb.CollectionObjectCountRequest) (reply *pb.CollectionObjectCountReply, retErr error) {
+	before := time.Now()
+
+	principal, err := s.authenticator.PrincipalFromContext(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("extract auth: %w", err)
+	}
+	defer func() { retErr = namespacing.StripErrForPrincipal(principal, retErr) }()
+	ctx = restCtx.AddPrincipalToContext(ctx, principal)
+
+	collection, _, err := namespacing.Resolve(principal, s.schemaManager, s.qualifier, req.Collection)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.authorizer.Authorize(ctx, principal, authorization.READ, authorization.CollectionsData(collection)...); err != nil {
+		return nil, err
+	}
+
+	count, err := s.objectCounter.CollectionObjectCount(ctx, collection)
+	if err != nil {
+		return nil, fmt.Errorf("collection object count: %w", err)
+	}
+
+	return &pb.CollectionObjectCountReply{
+		Took:  float32(time.Since(before).Seconds()),
+		Count: count,
+	}, nil
 }
 
 func (s *Service) TenantsGet(ctx context.Context, req *pb.TenantsGetRequest) (reply *pb.TenantsGetReply, retErr error) {

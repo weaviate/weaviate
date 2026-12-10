@@ -20,8 +20,55 @@ import (
 	shardusage "github.com/weaviate/weaviate/adapters/repos/db/shard_usage"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
+
+// CollectionObjectCount returns the number of objects in collection className.
+// It asks every node that holds a replica of any of the collection's shards.
+// Each node counts only the shards it owns. A node owns a shard when it is the
+// shard's first replica among the nodes that answer. A collection with no
+// shards counts 0. The total is best effort: a shard with no answering replica
+// is left out.
+func (db *DB) CollectionObjectCount(ctx context.Context, className string) (int64, error) {
+	idx := db.GetIndex(ctx, schema.ClassName(className))
+	if idx == nil {
+		return 0, fmt.Errorf("collection %q not found", className)
+	}
+	nodes, err := idx.replicaNodes()
+	if err != nil {
+		return 0, err
+	}
+	if len(nodes) == 0 {
+		return 0, nil
+	}
+	return idx.replicator.CollectionObjectCount(ctx, nodes)
+}
+
+// replicaNodes lists every node that holds a replica of any of the index's
+// shards, without duplicates.
+func (i *Index) replicaNodes() ([]string, error) {
+	seen := map[string]struct{}{}
+	var nodes []string
+	err := i.schemaReader.Read(i.Config.ClassName.String(), false, func(_ *models.Class, state *sharding.State) error {
+		if state == nil {
+			return nil
+		}
+		for _, physical := range state.Physical {
+			for _, node := range physical.BelongsToNodes {
+				if _, ok := seen[node]; !ok {
+					seen[node] = struct{}{}
+					nodes = append(nodes, node)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read sharding state of %s: %w", i.Config.ClassName, err)
+	}
+	return nodes, nil
+}
 
 // LocalCollectionObjectCount sums the object counts of the shards of index that
 // this node owns. A shard's owner is its first replica, in replica order, that
