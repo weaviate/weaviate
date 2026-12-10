@@ -55,7 +55,7 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 					"Host":       r.Host,
 					"allowAll":   allowAll,
 					"allowHosts": allowHosts,
-				}).Debug("request has invalid Host header")
+				}).Warn("request Host header not allowed, env: ALLOW_HOSTS")
 				herr, _ := json.Marshal(models.ErrorResponse{
 					Error: []*models.ErrorResponseErrorItems0{
 						{Message: "invalid host"},
