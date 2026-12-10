@@ -127,6 +127,9 @@ func (v *friendliai) Generate(ctx context.Context, cfg moduletools.ClassConfig, 
 		}
 		return nil, errors.Errorf("connection to FriendliAI API failed with status: %d", res.StatusCode)
 	}
+	if len(resBody.Choices) == 0 {
+		return nil, errors.Errorf("FriendliAI API returned no choices")
+	}
 
 	textResponse := resBody.Choices[0].Message.Content
 
