@@ -590,6 +590,9 @@ type growHeal struct {
 	// awaited has, under pickMu, the postings a seed waits for
 	// (healPosting.waits): their release wakes the workers (freeAwaited).
 	awaited map[uint32]struct{}
+	// seedLooks keeps the seeds a pick of the votes looked at, with their
+	// buffers, for the next pick (lookSeeds).
+	seedLooks sync.Pool
 
 	// centroidVecs has the centroids decoded so far, by posting, and
 	// centroidMu guards it: the workers read it next to each other with

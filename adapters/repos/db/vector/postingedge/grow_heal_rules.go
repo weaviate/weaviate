@@ -290,6 +290,11 @@ type healConfig struct {
 	// anything is written (grow_heal_locks.go), with those postings: for the
 	// tests, which hold a worker there.
 	holdingPostings func(posts []uint32)
+	// pickingSeed, when set, is called by a pick of the votes while it works
+	// out the postings the votes of a seed would choose, with the seed: for
+	// the tests, which look at what the pick holds there, and change the
+	// healing under it.
+	pickingSeed func(seed uint32)
 	// timing has the workers, and the callers that cross blocks themselves,
 	// split their wall time by what they wait for and do
 	// (grow_heal_timing.go), for a diagnosis: off by default, when nothing

@@ -150,14 +150,82 @@ func (h *growHeal) voteList(v uint32) ([]uint32, bool) {
 // (compose). A seed whose last votes would choose a posting that is taken (in
 // a block in flight, or held for a completion that waits for it) waits, and
 // the next one by the policy is looked at; with loose, those are passed over
-// instead. The caller holds what a search holds; the pick holds pickMu, and
-// the lock of the healing for reading.
-func (h *growHeal) pickVotes(ctx context.Context, timed *healClock) (*healBlock, error) {
+// instead. The caller holds what a search holds.
+//
+// It takes pickMu, and the lock of the healing for reading, only to look at
+// the open postings (lookSeeds) and to claim a seed (claimSeed): the applies
+// and the completions wait for both (the user's order of 10 December). What
+// the votes of a seed would choose, most of a pick, it works out between the
+// two with neither held, from what it kept of the seed when it looked; the
+// claim takes the seed if it can still be one, and works that out again if
+// the seed changed meanwhile.
+func (h *growHeal) pickVotes(_ context.Context, timed *healClock) (*healBlock, error) {
 	if h.cfg.noCentroidBlocks || !h.anyOpen() {
 		return nil, nil
 	}
 	clock := time.Now()
 	var stats growHealStats
+	defer func() {
+		stats.PickTime = time.Since(clock)
+		timed.lap(healComputeHeld)
+		h.statsMu.Lock()
+		timed.lap(healWaitStats)
+		h.stats.add(&stats)
+		h.statsMu.Unlock()
+	}()
+	looks := h.lookSeeds(timed)
+	defer h.putSeedLooks(looks)
+	var predicted []uint32
+	for i := range looks.seeds {
+		l := &looks.seeds[i]
+		predicted = predicted[:0]
+		if !h.cfg.loose && l.voted != nil {
+			if hook := h.cfg.pickingSeed; hook != nil {
+				hook(l.p)
+			}
+			predicted = healPickVoted(l.voted, h.cfg.blockPostings-1, h.lookedSkip(l), predicted)
+		}
+		if b := h.claimSeed(l, predicted, timed, &stats); b != nil {
+			return b, nil
+		}
+	}
+	return nil, nil
+}
+
+// healSeedLook is a seed a pick of the votes looked at, and what it kept of
+// it to work out with nothing held what its votes would choose
+// (growHeal.pickVotes).
+type healSeedLook struct {
+	p  uint32
+	hp *healPosting
+	// change is the change the seed had, and crossed a copy of what it had
+	// crossed with since: the apply of a block adds to the seed's own.
+	change  uint64
+	crossed []uint32
+	// voted is the seed's last votes, which are never changed once counted:
+	// a count gives the posting new ones.
+	voted []healVote
+}
+
+// healSeedLooks are the seeds a pick of the votes looked at, in the order of
+// the policy, kept for the next pick (growHeal.seedLooks).
+type healSeedLooks struct {
+	seeds []healSeedLook
+	buf   [healPickTries]healSeedLook
+}
+
+// lookSeeds returns, in the order of the policy, the first healPickTries
+// open postings that may be the seed of the next block, as bestSeed finds
+// them one after the other: not taken nor parked. It holds pickMu, and the
+// lock of the healing for reading, for one pass over the open postings. The
+// caller holds what a search holds, and puts the seeds back
+// (putSeedLooks).
+func (h *growHeal) lookSeeds(timed *healClock) *healSeedLooks {
+	looks, _ := h.seedLooks.Get().(*healSeedLooks)
+	if looks == nil {
+		looks = &healSeedLooks{}
+	}
+	looks.seeds = looks.buf[:0]
 	timed.lap(healComputeHeld)
 	h.pickMu.Lock()
 	timed.lap(healWaitPick)
@@ -166,39 +234,105 @@ func (h *growHeal) pickVotes(ctx context.Context, timed *healClock) (*healBlock,
 	defer func() {
 		h.mu.RUnlock()
 		h.pickMu.Unlock()
-		stats.PickTime = time.Since(clock)
-		timed.lap(healComputeHeld)
-		h.statsMu.Lock()
-		timed.lap(healWaitStats)
-		h.stats.add(&stats)
-		h.statsMu.Unlock()
 	}()
-	var (
-		waiting   []uint32
-		predicted []uint32
-	)
-	for range healPickTries {
-		seed, hp := h.bestSeed(waiting)
-		if hp == nil {
-			return nil, nil
+	for p, hp := range h.postings {
+		if hp.recent <= 0 || h.taken(p) || h.parked(hp) {
+			continue
 		}
-		if !h.cfg.loose && hp.voted != nil {
-			predicted = healPickVoted(hp.voted, h.cfg.blockPostings-1, h.votedSkip(seed, hp, false), predicted[:0])
-			if _, taken := h.firstTaken(predicted); taken {
-				waiting = append(waiting, seed)
-				continue
-			}
+		n := len(looks.seeds)
+		if n == healPickTries && !h.seedBefore(p, hp, looks.seeds[n-1].p, looks.seeds[n-1].hp) {
+			continue
 		}
-		b := h.newBlock(healByCentroid)
-		b.posts = append(b.posts, seed)
-		b.voting = true
-		b.votesKept, b.voteChange = h.votesHold(seed, hp), hp.change
-		hp.waits = false
-		h.busy[seed] = struct{}{}
-		stats.SeedPicks++
-		return b, nil
+		at := n
+		for at > 0 && h.seedBefore(p, hp, looks.seeds[at-1].p, looks.seeds[at-1].hp) {
+			at--
+		}
+		if n < healPickTries {
+			looks.seeds = looks.seeds[:n+1]
+		}
+		// The one after the last kept, if any, falls off; its buffer of what
+		// was crossed goes to the one put in.
+		last := len(looks.seeds) - 1
+		spare := looks.seeds[last].crossed
+		copy(looks.seeds[at+1:], looks.seeds[at:last])
+		looks.seeds[at] = healSeedLook{p: p, hp: hp, crossed: spare}
 	}
-	return nil, nil
+	for i := range looks.seeds {
+		l := &looks.seeds[i]
+		l.change, l.voted = l.hp.change, l.hp.voted
+		l.crossed = append(l.crossed[:0], l.hp.crossed...)
+	}
+	return looks
+}
+
+// putSeedLooks keeps the seeds of a pick for the next one, without what
+// they point to.
+func (h *growHeal) putSeedLooks(looks *healSeedLooks) {
+	for i := range looks.buf {
+		looks.buf[i].hp, looks.buf[i].voted = nil, nil
+	}
+	looks.seeds = nil
+	h.seedLooks.Put(looks)
+}
+
+// lookedSkip is votedSkip of a seed a pick looked at, with what it kept of
+// it: it is called with nothing held but what a search holds, under which
+// the postings that are retired and those split from others do not change
+// (the index writes them alone).
+func (h *growHeal) lookedSkip(l *healSeedLook) func(q uint32) bool {
+	g := h.g
+	return func(q uint32) bool {
+		return q == l.p || int(q) >= len(g.retired) || g.retired[q] || h.crossedIn(l.crossed, q)
+	}
+}
+
+// claimSeed takes the seed a pick looked at, in a new block of the votes, if
+// it can still be one: open, the same posting it looked at, not taken nor
+// parked, and, unless loose, with none of the postings its votes choose
+// (predicted, worked out with nothing held) taken. If the seed changed, or
+// counted new votes, since it was looked at, what they choose is worked out
+// again here. It returns nil if the seed cannot be taken. The caller holds
+// what a search holds.
+func (h *growHeal) claimSeed(l *healSeedLook, predicted []uint32, timed *healClock, stats *growHealStats) *healBlock {
+	timed.lap(healComputeHeld)
+	h.pickMu.Lock()
+	timed.lap(healWaitPick)
+	h.mu.RLock()
+	timed.lap(healWaitHealMu)
+	defer func() {
+		h.mu.RUnlock()
+		h.pickMu.Unlock()
+	}()
+	seed := l.p
+	hp := h.postings[seed]
+	if hp != l.hp || hp.recent <= 0 || h.taken(seed) || h.parked(hp) {
+		return nil
+	}
+	if !h.cfg.loose && hp.voted != nil {
+		if hp.change != l.change || len(hp.crossed) != len(l.crossed) || !sameVotes(hp.voted, l.voted) {
+			// Between two changes a posting only adds to what it crossed
+			// with (healPosting.cross): the same change and as many crossed
+			// is what it was looked at with.
+			predicted = healPickVoted(hp.voted, h.cfg.blockPostings-1, h.votedSkip(seed, hp, false), predicted[:0])
+		}
+		if _, taken := h.firstTaken(predicted); taken {
+			return nil
+		}
+	}
+	b := h.newBlock(healByCentroid)
+	b.posts = append(b.posts, seed)
+	b.voting = true
+	b.votesKept, b.voteChange = h.votesHold(seed, hp), hp.change
+	hp.waits = false
+	h.busy[seed] = struct{}{}
+	stats.SeedPicks++
+	return b
+}
+
+// sameVotes tells whether two votes of a posting are the same count: votes
+// are not changed once counted.
+func sameVotes(a, b []healVote) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
 // votedSkip is what the choice of the postings of a seed by its votes leaves
