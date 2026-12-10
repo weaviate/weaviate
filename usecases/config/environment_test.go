@@ -1374,6 +1374,56 @@ func TestEnvironmentGRPCPort(t *testing.T) {
 	}
 }
 
+func TestEnvironmentAllowHosts(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		conf string         // Initial value in Config.AllowHosts.
+		env  string         // Value of ALLOW_HOSTS environment variable.
+		auth Authentication // Configured Authentication.
+		want string         // Expected value in Config.AllowHosts.
+	}{
+		{
+			name: "from config file",
+			conf: "example.com",
+			want: "example.com",
+		},
+		{
+			name: "from environment",
+			conf: "example.com",
+			env:  "other.com",
+			want: "other.com",
+		},
+		{
+			name: "default value with authentication",
+			auth: Authentication{
+				APIKey: StaticAPIKey{
+					Enabled: true,
+				},
+			},
+			want: "*",
+		},
+		{
+			name: "default with anonymous access",
+			auth: Authentication{
+				AnonymousAccess: AnonymousAccess{
+					Enabled: true,
+				},
+			},
+			want: "localhost,127.0.0.1,::1",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ALLOW_HOSTS", tt.env)
+			conf := Config{
+				AllowHosts:     tt.conf,
+				Authentication: tt.auth,
+			}
+			require.NoError(t, FromEnv(&conf))
+			require.Equal(t, tt.want, conf.AllowHosts)
+		})
+	}
+}
+
 // TestEnvironmentGRPCWebEnabledDefaultsTrue pins that grpc-web is on by default
 // on every construction path now that the enable env var is gone: FromEnv seeds a
 // non-nil DynamicValue(true) (so the runtime override has a live value to flip),
