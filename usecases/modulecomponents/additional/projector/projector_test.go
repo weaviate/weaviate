@@ -18,11 +18,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danaugrs/go-tsne/tsne"
 	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/search"
+	"gonum.org/v1/gonum/mat"
 )
 
 func TestProjector(t *testing.T) {
@@ -90,8 +92,10 @@ func TestProjector(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		_, err := p.Reduce(ctx, randomResults(10, 5), &Params{})
-		require.ErrorIs(t, err, context.Canceled)
+		for _, n := range []int{1, 10} {
+			_, err := p.Reduce(ctx, randomResults(n, 5), &Params{})
+			require.ErrorIs(t, err, context.Canceled, "results: %d", n)
+		}
 	})
 
 	t.Run("stops iterating when the context expires", func(t *testing.T) {
@@ -118,4 +122,26 @@ func randomResults(n, dims int) []search.Result {
 		out[i] = search.Result{Vector: vec}
 	}
 	return out
+}
+
+func TestSquaredDistances(t *testing.T) {
+	p := New()
+	in := randomResults(150, 32) // more rows than one block
+	matrix, err := p.vectorsToMatrix(in, 32, nil)
+	require.NoError(t, err)
+
+	t.Run("matches the t-SNE library", func(t *testing.T) {
+		got, err := p.squaredDistances(context.Background(), matrix)
+		require.NoError(t, err)
+		want := tsne.SquaredDistanceMatrix(matrix)
+		assert.True(t, mat.EqualApprox(want, got, 1e-9))
+	})
+
+	t.Run("stops when the context is cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := p.squaredDistances(ctx, matrix)
+		require.ErrorIs(t, err, context.Canceled)
+	})
 }

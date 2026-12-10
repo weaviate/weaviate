@@ -22,6 +22,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/search"
+	"gonum.org/v1/gonum/floats"
 	"gonum.org/v1/gonum/mat"
 )
 
@@ -62,6 +63,10 @@ func (f *FeatureProjector) Reduce(ctx context.Context, in []search.Result, param
 		return nil, nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Wrap(err, "feature projection")
+	}
+
 	if params == nil {
 		return nil, fmt.Errorf("no params provided")
 	}
@@ -87,12 +92,13 @@ func (f *FeatureProjector) Reduce(ctx context.Context, in []search.Result, param
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
+	distances, err := f.squaredDistances(ctx, matrix)
+	if err != nil {
 		return nil, errors.Wrap(err, "feature projection")
 	}
 	t := tsne.NewTSNE(*params.Dimensions, float64(*params.Perplexity),
 		float64(*params.LearningRate), *params.Iterations, false)
-	t.EmbedData(matrix, func(int, float64, mat.Matrix) bool {
+	t.EmbedDistances(distances, func(int, float64, mat.Matrix) bool {
 		return ctx.Err() != nil
 	})
 	if err := ctx.Err(); err != nil {
@@ -139,4 +145,34 @@ func (f *FeatureProjector) vectorsToMatrix(in []search.Result, dims int, params 
 	}
 
 	return mat.NewDense(len(in), dims, mergedVectors), nil
+}
+
+// squaredDistances computes the same matrix as tsne.SquaredDistanceMatrix,
+// ||x||² + ||y||² - 2x·y, a block of rows at a time so that a cancelled
+// request stops between blocks. This step scales with the source dimensions.
+func (f *FeatureProjector) squaredDistances(ctx context.Context, x *mat.Dense) (*mat.Dense, error) {
+	const blockRows = 64
+	n, dims := x.Dims()
+	norms := make([]float64, n)
+	for i := range norms {
+		row := x.RawRowView(i)
+		norms[i] = floats.Dot(row, row)
+	}
+
+	out := mat.NewDense(n, n, nil)
+	var xy mat.Dense
+	for start := 0; start < n; start += blockRows {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		end := min(start+blockRows, n)
+		xy.Reset()
+		xy.Mul(x.Slice(start, end, 0, dims), x.T())
+		for i := start; i < end; i++ {
+			for j := 0; j < n; j++ {
+				out.Set(i, j, norms[i]+norms[j]-2*xy.At(i-start, j))
+			}
+		}
+	}
+	return out, nil
 }
