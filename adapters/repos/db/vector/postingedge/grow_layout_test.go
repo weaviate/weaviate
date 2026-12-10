@@ -28,7 +28,8 @@ import (
 // with every write through its journal.
 func shardFormat(consolidate int) growConfig {
 	return growConfig{
-		consolidate: consolidate, rowsWithMembers: true, slots: true, open: growOpen{keepPending: true, journal: true},
+		consolidate: consolidate, rowsWithMembers: true, slots: true,
+		open: growOpen{keepPending: true, journal: true},
 	}
 }
 

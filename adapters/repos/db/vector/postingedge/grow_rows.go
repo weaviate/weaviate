@@ -16,7 +16,10 @@ import (
 	"cmp"
 	"encoding/binary"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
+	"sync/atomic"
 
 	"github.com/pkg/errors"
 
@@ -418,41 +421,168 @@ func (b *growBlock) decode(block []byte) error {
 }
 
 // getRow reads the row of edges of posting p of an index with consolidated
-// edges: nil if it has none. Next to the members it is the one value of its
-// key, and the store holding more than one stops whatever asked.
+// edges: nil if it has none. Next to the members it is the row under the key
+// of its version (rowAt), and the first read of p checks that version against
+// the store (checkRow). A retired posting is never read: the store may have
+// dropped its keys.
 func (g *growIndex) getRow(p uint32) ([]byte, error) {
 	if !g.meta.RowsWithMembers {
 		return g.edges.Get(growPostingKey(p))
 	}
-	return edgesRowOf(g.postings, p)
+	ver := g.rowVerOf(p)
+	row, err := rowAt(g.postings, p, ver)
+	if err != nil {
+		return nil, err
+	}
+	if err := g.checkRow(p, ver, true); err != nil {
+		return nil, err
+	}
+	return row, nil
 }
 
 // getRowFree is getRow for a read with no lock of the index held
 // (healBlock.prefetch): the row as the store holds it, which is what getRow
 // reads whenever no step of the index runs, and nothing of the index in
-// memory. withMembers is growMeta.RowsWithMembers, which the caller read
-// under the lock.
-func (g *growIndex) getRowFree(p uint32, withMembers bool) ([]byte, error) {
+// memory. withMembers is growMeta.RowsWithMembers, and ver the version of the
+// row (rowVerOf), which the caller read under the lock.
+func (g *growIndex) getRowFree(p uint32, withMembers bool, ver uint32) ([]byte, error) {
 	if !withMembers {
 		return g.edges.Bucket.Get(growPostingKey(p))
 	}
-	return edgesRowOf(g.postings.Bucket, p)
+	return rowAt(g.postings.Bucket, p, ver)
 }
 
-// edgesRowOf reads the row of edges of posting p, next to its members, from
-// the given reader of the bucket of postings: nil if it has none.
-func edgesRowOf(set growSetReader, p uint32) ([]byte, error) {
-	values, err := set.SetList(diskKey(p, diskBlockEdges))
+// growFormatRowVersions is the format version of an index with its rows of
+// edges next to the members (growMeta.RowsWithMembers).
+const growFormatRowVersions = 2
+
+// growVersionOf is the format version of an index with its rows of edges next
+// to the members or apart.
+func growVersionOf(withMembers bool) int {
+	if withMembers {
+		return growFormatRowVersions
+	}
+	return growFormatVersion
+}
+
+// growRowVersionsFile holds, for every posting, the version of its row of
+// edges next to the members, 0 for none.
+const growRowVersionsFile = "rowver.u32"
+
+// rowKeyBytes is the key of a version of a row of edges (rowKey).
+const rowKeyBytes = diskKeyBytes + 4
+
+// rowKey is the key of version ver of the row of edges of posting p: the key
+// of the row (diskKey) and the version, big-endian.
+func rowKey(p, ver uint32) []byte {
+	key := make([]byte, rowKeyBytes)
+	binary.BigEndian.PutUint32(key, p)
+	key[4] = diskBlockEdges
+	binary.BigEndian.PutUint32(key[diskKeyBytes:], ver)
+	return key
+}
+
+// rowAt reads version ver of the row of edges of posting p: nil for version
+// 0. A journal read again may have added the row twice; no value under the
+// key, or two that differ, stops whatever asked.
+func rowAt(set growSetReader, p, ver uint32) ([]byte, error) {
+	if ver == 0 {
+		return nil, nil
+	}
+	values, err := set.SetRawList(rowKey(p, ver))
 	if err != nil {
 		return nil, err
 	}
-	switch len(values) {
-	case 0:
-		return nil, nil
-	case 1:
-		return values[0], nil
+	if len(values) == 0 {
+		return nil, errors.Errorf("STOP: the store holds no row of edges for posting %d at version %d", p, ver)
 	}
-	return nil, errors.Errorf("STOP: the store holds %d rows of edges for posting %d, not one", len(values), p)
+	for _, value := range values[1:] {
+		if !bytes.Equal(value, values[0]) {
+			return nil, errors.Errorf("STOP: the store holds %d rows of edges for posting %d at version %d, not one",
+				len(values), p, ver)
+		}
+	}
+	return values[0], nil
+}
+
+// rowVerOf returns the version of the row of edges of posting p. The caller
+// holds what a search holds.
+func (g *growIndex) rowVerOf(p uint32) uint32 {
+	if int(p) >= len(g.rowVer) {
+		return 0
+	}
+	return g.rowVer[p]
+}
+
+// keepRowVersion has the store keep, of the row of edges of posting p, the
+// versions from ver on (skipKey).
+func (g *growIndex) keepRowVersion(p, ver uint32) {
+	g.retiredMu.Lock()
+	defer g.retiredMu.Unlock()
+	if int(p) >= len(g.rowKept) {
+		g.rowKept = append(g.rowKept, make([]uint32, int(p)+1-len(g.rowKept))...)
+	}
+	g.rowKept[p] = max(g.rowKept[p], ver)
+}
+
+// openRowVersions reads the versions of the rows of edges and opens their
+// file to be written, next to the members. The journal was read again into
+// the file and the store. It reads nothing of the store: the store drops no
+// version of a posting before its first use checks it (checkRow).
+func (g *growIndex) openRowVersions() error {
+	if !g.meta.RowsWithMembers {
+		g.rowVer, g.rowChecked = make([]uint32, g.meta.Postings), make([]uint32, g.meta.Postings)
+		return nil
+	}
+	path := filepath.Join(g.dir, growRowVersionsFile)
+	vers, err := readArray(path, 4, g.meta.Postings, binary.LittleEndian.Uint32)
+	if err != nil {
+		return errors.Wrap(err, "read the versions of the rows of edges")
+	}
+	g.rowVer, g.rowChecked = vers, make([]uint32, len(vers))
+	g.retiredMu.Lock()
+	g.rowKept = make([]uint32, len(vers))
+	g.retiredMu.Unlock()
+	g.rowVers, err = os.OpenFile(path, os.O_RDWR, 0o644)
+	return errors.Wrap(err, "open the versions of the rows of edges")
+}
+
+// checkRow checks, at the first use of the row of edges of posting p, that
+// ver, its version in rowVer, is in the store and the next one is not, and
+// only then lets the store drop the versions before ver. held tells that the
+// caller has just read ver from the store. The caller holds p as a read of
+// its row does: readers of p may check it at once, and nobody writes it.
+//
+// A store whose next version is not ver+1 but a later one is not seen: ver is
+// read as if it were the newest, until a write of p reaches the version the
+// store holds and rowAt finds two rows under its key.
+func (g *growIndex) checkRow(p, ver uint32, held bool) error {
+	known := int(p) < len(g.rowChecked)
+	if known && atomic.LoadUint32(&g.rowChecked[p]) != 0 {
+		return nil
+	}
+	if !held {
+		if _, err := rowAt(g.postings, p, ver); err != nil {
+			return err
+		}
+	}
+	if ver < math.MaxUint32 {
+		values, err := g.postings.SetRawList(rowKey(p, ver+1))
+		if err != nil {
+			return err
+		}
+		if len(values) > 0 {
+			return errors.Errorf("STOP: %s names version %d of the row of edges of posting %d, the store holds version %d",
+				growRowVersionsFile, ver, p, ver+1)
+		}
+	}
+	if ver > 0 {
+		g.keepRowVersion(p, ver)
+	}
+	if known {
+		atomic.StoreUint32(&g.rowChecked[p], 1)
+	}
+	return nil
 }
 
 // rowWritten counts a write to the row of members or to the row of edges of
@@ -462,6 +592,12 @@ func edgesRowOf(set growSetReader, p uint32) ([]byte, error) {
 func (g *growIndex) rowWritten(p uint32) {
 	if int(p) >= len(g.rowSeq) {
 		g.rowSeq = append(g.rowSeq, make([]uint64, int(p)+1-len(g.rowSeq))...)
+	}
+	if int(p) >= len(g.rowVer) {
+		g.rowVer = append(g.rowVer, make([]uint32, int(p)+1-len(g.rowVer))...)
+	}
+	if int(p) >= len(g.rowChecked) {
+		g.rowChecked = append(g.rowChecked, make([]uint32, int(p)+1-len(g.rowChecked))...)
 	}
 	g.rowSeq[p]++
 }
@@ -482,18 +618,18 @@ func (g *growIndex) membersWritten(p uint32) {
 	}
 }
 
-// memberVersion returns the count of the writes to the row of members of
+// memberSeqOf returns the count of the writes to the row of members of
 // posting p. The caller holds what a search holds.
-func (g *growIndex) memberVersion(p uint32) uint64 {
+func (g *growIndex) memberSeqOf(p uint32) uint64 {
 	if int(p) >= len(g.memberSeq) {
 		return 0
 	}
 	return g.memberSeq[p]
 }
 
-// rowVersion returns the count of the writes to the rows of posting p. The
+// rowSeqOf returns the count of the writes to the rows of posting p. The
 // caller holds what a search holds.
-func (g *growIndex) rowVersion(p uint32) uint64 {
+func (g *growIndex) rowSeqOf(p uint32) uint64 {
 	if int(p) >= len(g.rowSeq) {
 		return 0
 	}
@@ -502,23 +638,48 @@ func (g *growIndex) rowVersion(p uint32) uint64 {
 
 // putRow writes the row of edges of posting p, whose row so far is old, nil
 // if it has none. In a bucket of its own the new row replaces it. Next to the
-// members there is no replacing: the old row is taken out, with a tombstone
-// that carries it, and the new one is added.
+// members it goes under the key of the next version (putRowVersion).
 func (g *growIndex) putRow(p uint32, old, block []byte) error {
 	g.rowWritten(p)
 	if !g.meta.RowsWithMembers {
 		return g.edges.Put(growPostingKey(p), block)
 	}
-	if old != nil {
-		if bytes.Equal(old, block) {
-			return nil
-		}
-		if err := g.postings.SetDeleteSingle(diskKey(p, diskBlockEdges), slices.Clone(old)); err != nil {
+	if old != nil && bytes.Equal(old, block) {
+		return nil
+	}
+	return g.putRowVersion(p, block)
+}
+
+// putRowVersion writes block as the next version of the row of edges of
+// posting p, and that version to its file, in one step, once the version so
+// far is checked (checkRow). The caller counted the write (rowWritten).
+func (g *growIndex) putRowVersion(p uint32, block []byte) error {
+	if g.rowVer[p] == math.MaxUint32 {
+		return errors.Errorf("the row of edges of posting %d is at the last version a key has room for", p)
+	}
+	if err := g.checkRow(p, g.rowVer[p], false); err != nil {
+		return err
+	}
+	ver := g.rowVer[p] + 1
+	err := g.step(func() error {
+		if err := g.postings.SetAdd(rowKey(p, ver), [][]byte{block}); err != nil {
 			return err
 		}
-		g.stats.RowTombstones.add(1, len(old))
+		var raw [4]byte
+		binary.LittleEndian.PutUint32(raw[:], ver)
+		return g.writeFile(growTargetRowVersions, raw[:], int64(p)*4)
+	})
+	if err != nil {
+		return err
 	}
-	return g.postings.SetAdd(diskKey(p, diskBlockEdges), [][]byte{block})
+	g.rowVer[p] = ver
+	if g.journal == nil {
+		// The row went to the store as it was written. With a journal the
+		// older versions go only once the record of this one is appended
+		// (hand): a crash before it must find them.
+		g.keepRowVersion(p, ver)
+	}
+	return nil
 }
 
 // dropRow takes out the row of edges of posting p, which is retired. Next to

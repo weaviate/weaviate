@@ -848,11 +848,6 @@ func TestGrowConsolidatedEqualsMemory(t *testing.T) {
 			if tt.k < 100 {
 				assert.Positive(t, f.g.stats.RowWritesFull, "rows are written after %d changes", tt.k)
 				assert.Positive(t, f.g.stats.PendingPeak)
-				if withMembers {
-					assert.Positive(t, f.g.stats.RowTombstones.N, "a row written again takes the old one out")
-				} else {
-					assert.Zero(t, f.g.stats.RowTombstones.N)
-				}
 			} else {
 				assert.Zero(t, f.g.stats.RowWritesFull, "no posting gets to %d changes", tt.k)
 				assert.NotEmpty(t, f.g.pending, "the changes since the last split wait")
@@ -878,6 +873,9 @@ func TestGrowConsolidatedEqualsMemory(t *testing.T) {
 			if tt.leveled {
 				f.leveled = false
 				f.reopen(t)
+				// The rows read, and so checked: the store drops the versions
+				// of a posting before its own only once it is checked.
+				f.same(t, "with everything written, opened again with the size-tiered compaction")
 			}
 			_, err := f.g.compactAll()
 			require.NoError(t, err)
@@ -886,20 +884,30 @@ func TestGrowConsolidatedEqualsMemory(t *testing.T) {
 				assert.Positive(t, atClose+rows, "rows are written")
 			}
 			// No list lives in the bucket of postings. With the rows of
-			// edges next to the members, the key of the lists of a live
-			// posting holds its row, one value. A retired one holds
-			// nothing after the compaction, which skips its keys.
+			// edges next to the members, a live posting holds its row, one
+			// value, under the key of its version and nothing under those
+			// before. A retired one holds nothing after the compaction,
+			// which skips its keys.
 			for p := range uint32(f.g.meta.Postings) {
 				lists, err := f.g.postings.SetList(diskKey(p, diskBlockEdges))
 				require.NoError(t, err)
-				if withMembers && !f.g.retired[p] {
-					require.Len(t, lists, 1, "posting %d", p)
-					var row growBlock
-					require.NoError(t, row.decode(lists[0]), "posting %d", p)
-					require.Len(t, row.ids, int(f.g.size[p]), "posting %d", p)
+				require.Empty(t, lists, "posting %d", p)
+				if !withMembers {
 					continue
 				}
-				require.Empty(t, lists, "posting %d", p)
+				cur := f.g.rowVerOf(p)
+				for ver := uint32(1); ver <= cur; ver++ {
+					values, err := f.g.postings.SetRawList(rowKey(p, ver))
+					require.NoError(t, err)
+					if f.g.retired[p] || ver < cur {
+						require.Empty(t, values, "posting %d, version %d", p, ver)
+						continue
+					}
+					require.Len(t, values, 1, "posting %d", p)
+					var row growBlock
+					require.NoError(t, row.decode(values[0]), "posting %d", p)
+					require.Len(t, row.ids, int(f.g.size[p]), "posting %d", p)
+				}
 			}
 		})
 	}
@@ -1096,60 +1104,27 @@ func TestGrowRowCount(t *testing.T) {
 	}
 }
 
-// With the rows of edges next to the members (v5.3) the key of the row of a
-// posting holds one value. A store that holds two stops whatever reads the
-// row: a search that loads the posting, and the write of its row. And the
-// format is told apart when the index is written: it needs consolidated
-// edges.
-func TestGrowRowsNextToMembersStop(t *testing.T) {
+// writeGrowIndex refuses a config whose parts do not go together.
+func TestGrowWriteRefusesFormats(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const total, base, dims = 310, 300, 32
-	f := newSmallGrowFixture(t, total, base, dims, false, 64, 30, growConfig{consolidate: 4, rowsWithMembers: true})
-	g := f.g
-	require.Nil(t, g.edges)
-	require.True(t, g.meta.RowsWithMembers)
-	require.NoDirExists(t, filepath.Join(f.dir, diskStoreDir, growBucketEdges))
-
-	// A row written again leaves one row, and the count of what it took out.
-	p := uint32(0)
-	old, err := g.getRow(p)
-	require.NoError(t, err)
-	require.NotNil(t, old)
-	var row growBlock
-	require.NoError(t, row.decode(old))
-	require.NoError(t, g.putRow(p, old, old), "the same row written again writes nothing")
-	require.Zero(t, g.stats.RowTombstones.N)
-	changed := slices.Clone(old)
-	changed[len(changed)-1] ^= 1
-	require.NoError(t, g.putRow(p, old, changed))
-	require.Equal(t, int64(1), g.stats.RowTombstones.N)
-	require.Equal(t, int64(len(old)), g.stats.RowTombstones.Bytes)
-	got, err := g.getRow(p)
-	require.NoError(t, err)
-	require.Equal(t, changed, got)
-	require.NoError(t, g.putRow(p, changed, old))
-	got, err = g.getRow(p)
-	require.NoError(t, err)
-	require.Equal(t, old, got)
-	f.same(t, "with the row of a posting written three times")
-
-	// A second value under the key of the row: the store holds two.
-	require.NoError(t, g.postings.SetAdd(diskKey(p, diskBlockEdges), [][]byte{changed}))
-	_, err = g.getRow(p)
-	require.ErrorContains(t, err, "STOP: the store holds 2 rows of edges for posting 0")
-	var dp diskPosting
-	require.ErrorContains(t, g.fetchLists(p, &dp), "STOP: the store holds 2 rows")
-	require.NoError(t, g.postings.SetDeleteSingle(diskKey(p, diskBlockEdges), changed))
-	got, err = g.getRow(p)
-	require.NoError(t, err)
-	require.Equal(t, old, got)
-
-	// The rows next to the members are rows: without consolidated edges
-	// there is none.
+	f := newSmallGrowFixture(t, total, base, dims, false, 64, 30, growConfig{})
 	st := f.index.state.Load()
-	err = writeGrowIndex(ctx, testLogger(), t.TempDir(), st, growConfig{
-		keys: total, neighbors: f.uc.Edges, threshold: 30, seed: 7, rowsWithMembers: true,
-	}, f.provider, func(id uint64) []float32 { return f.all[id] })
-	require.ErrorContains(t, err, "only with consolidated edges")
+	tests := []struct {
+		name   string
+		format growConfig
+		err    string
+	}{
+		{name: "rows next to the members, edges not consolidated", format: growConfig{rowsWithMembers: true}, err: "only with consolidated edges"},
+		{name: "a halo", format: growConfig{halo: true}, err: "carry their halo only with their rows of edges next to their members"},
+		{name: "a halo, rows apart", format: growConfig{halo: true, consolidate: 8}, err: "carry their halo only with their rows of edges next to their members"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.format.keys, tt.format.neighbors, tt.format.threshold, tt.format.seed = total, f.uc.Edges, 30, 7
+			err := writeGrowIndex(ctx, testLogger(), t.TempDir(), st, tt.format, f.provider, func(id uint64) []float32 { return f.all[id] })
+			require.ErrorContains(t, err, tt.err)
+		})
+	}
 }

@@ -67,9 +67,11 @@ const (
 type healPre struct {
 	p    uint32
 	what uint8
-	// seq is the count of the writes to its rows (growIndex.rowVersion), and
-	// size its members, when it was planned.
+	// seq is the count of the writes to its rows (growIndex.rowSeqOf), ver
+	// the version of its row of edges (growIndex.rowVerOf), and size its
+	// members, when it was planned.
 	seq  uint64
+	ver  uint32
 	size uint32
 	// read tells that its rows were read and decoded into dp, and used that
 	// the block took them.
@@ -95,6 +97,8 @@ func (b *healBlock) planNext() {
 	// The members the healing keeps as their rows are are not read
 	// (grow_heal_kept.go).
 	switch {
+	case b.voting && b.votesKept:
+		// Its votes are not counted: it reads nothing before its block is made.
 	case b.voting && !b.voteStarted:
 		if h.keptOf(b.posts[0]) == nil {
 			b.plan(b.posts[0], healPreMembers)
@@ -129,7 +133,7 @@ func (b *healBlock) plan(p uint32, what uint8) {
 	}
 	pre := &b.pre[b.preN]
 	b.preN++
-	pre.p, pre.what, pre.seq, pre.size = p, what, g.rowVersion(p), 0
+	pre.p, pre.what, pre.seq, pre.ver, pre.size = p, what, g.rowSeqOf(p), g.rowVerOf(p), 0
 	if int(p) < len(g.size) {
 		pre.size = g.size[p]
 	}
@@ -195,7 +199,7 @@ func (b *healBlock) readPre(pre *healPre) error {
 		}
 	}
 	if pre.what&healPreRow != 0 {
-		block, err := g.getRowFree(pre.p, b.withMembers)
+		block, err := g.getRowFree(pre.p, b.withMembers, pre.ver)
 		if err != nil {
 			return err
 		}
@@ -213,7 +217,8 @@ func (b *healBlock) readPre(pre *healPre) error {
 // they were planned. nil otherwise, and the caller reads them under the lock,
 // as it did before; it counts which. A posting it loads whose members the
 // healing kept when it was planned has its row of edges alone planned
-// (planNext). The caller holds what a search holds.
+// (planNext). A row of edges it returns is checked as getRow checks it. The
+// caller holds what a search holds, and, for a row of edges, p locked.
 func (b *healBlock) prefetched(p uint32, what uint8) *healPre {
 	if !b.h.cfg.prefetches() {
 		return nil
@@ -226,7 +231,7 @@ func (b *healBlock) prefetched(p uint32, what uint8) *healPre {
 		}
 		pre.used = true
 		switch {
-		case g.rowVersion(p) != pre.seq || (pre.what&healPreMembers != 0 && (int(p) >= len(g.size) || g.size[p] != pre.size)):
+		case g.rowSeqOf(p) != pre.seq || (pre.what&healPreMembers != 0 && (int(p) >= len(g.size) || g.size[p] != pre.size)):
 			// Written in between: what was read, if it was, may be anything
 			// from before the write to after it.
 			b.stats.PrefetchMisses++
@@ -238,6 +243,12 @@ func (b *healBlock) prefetched(p uint32, what uint8) *healPre {
 			// Not written in between, and not read: the read failed, or the
 			// index was closing.
 			b.stats.PrefetchUnread++
+			return nil
+		case b.withMembers && what&pre.what&healPreRow != 0 && g.checkRow(p, pre.ver, true) != nil:
+			// Its first use, and its version disagrees with the store: the read
+			// under the lock checks it again and stops the block.
+			b.stats.PrefetchMisses++
+			b.stats.PrefetchWasted.add(1, pre.dp.bytes[diskBlockMembers]+pre.dp.bytes[diskBlockEdges])
 			return nil
 		}
 		b.stats.PrefetchHits++

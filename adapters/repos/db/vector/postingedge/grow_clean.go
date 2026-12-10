@@ -181,9 +181,7 @@ func (g *growIndex) retirePosting(p uint32) error {
 		return errors.Wrapf(err, "delete the centroid of posting %d", p)
 	}
 	g.st.centroids.release(p)
-	g.retiredMu.Lock()
-	g.retired[p] = true
-	g.retiredMu.Unlock()
+	g.retire(p)
 	g.size[p] = 0
 	// It holds no vector, marked or not.
 	g.remarkPosting(p, nil)
