@@ -248,7 +248,7 @@ func TestPersistentHealMergeMeetsWhoCrossedTheReceivingPosting(t *testing.T) {
 				crossed := scene.into
 				if test.lineage {
 					crossed = uint32(len(g.retired)) + 1000
-					h.parent[scene.into] = crossed
+					h.setParent(scene.into, crossed)
 				}
 				hp.cross(crossed)
 				require.True(t, h.crossedWith(hp, scene.into))

@@ -30,12 +30,12 @@ func newMemoryHeal(docs int) *growHeal {
 		state:   make([]uint8, docs),
 		recents: make(map[uint32]*healRecent), postings: make(map[uint32]*healPosting),
 		notices: make(map[uint32][]uint32), noticedIn: make(map[uint32]int), holedIn: make(map[uint32]int),
-		parent: make(map[uint32]uint32), busy: make(map[uint32]struct{}),
+		busy:       make(map[uint32]struct{}),
 		completing: make(map[*healCompletion]struct{}),
 	}
 }
 
-// The lineage of the splits (growHeal.parent) is what has a completion see
+// The lineage of the splits (growHeal.parents) is what has a completion see
 // the halves of a posting its posting crossed with as crossed (crossedIn, in
 // detectSome). It may be forgotten only when nobody can ask for it: no posting
 // is open, and no completion waits or is in flight. B1 of the code check of
@@ -149,7 +149,7 @@ func TestHealLineageWhileACompletionNeedsIt(t *testing.T) {
 			retired := map[uint32]bool{settled: false}
 			test.do(h, c, retired)
 			for _, q := range test.forgotten {
-				_, kept := h.parent[q]
+				_, kept := h.parentOf(q)
 				assert.False(t, kept, "the parent of posting %d is kept, and nobody can ask for it", q)
 			}
 			if test.nearest == nil {
@@ -219,4 +219,57 @@ func TestHealForgetsPostingsNextToTheWorkers(t *testing.T) {
 	defer h.pickMu.Unlock()
 	require.Len(t, h.completions, completions/2)
 	require.Empty(t, h.completing)
+}
+
+// The lineage remembers the parent of every posting born of a split (posting
+// 0 among the parents) and nothing of a posting it was not told of, below or
+// above the last one noted; crossedIn follows it to the postings crossed.
+// Forgotten, it remembers none, and what it notes after has no trace of what
+// it forgot.
+func TestGrowHealLineageByPosting(t *testing.T) {
+	h := newMemoryHeal(8)
+	_, born := h.parentOf(3)
+	assert.False(t, born, "nothing noted yet")
+	h.setParent(5, 0)
+	h.setParent(2, 7)
+	h.setParent(40, 5)
+	tests := []struct {
+		q, parent uint32
+		born      bool
+	}{
+		{q: 5, parent: 0, born: true},
+		{q: 2, parent: 7, born: true},
+		{q: 40, parent: 5, born: true},
+		{q: 0},
+		{q: 3},
+		{q: 39},
+		{q: 41},
+		{q: 1 << 20},
+	}
+	for _, tt := range tests {
+		parent, born := h.parentOf(tt.q)
+		assert.Equal(t, tt.born, born, "posting %d", tt.q)
+		if tt.born {
+			assert.Equal(t, tt.parent, parent, "posting %d", tt.q)
+		}
+	}
+	assert.True(t, h.crossedIn([]uint32{0}, 40), "40 was split from 5, split from 0")
+	assert.True(t, h.crossedIn([]uint32{5, 9}, 40))
+	assert.False(t, h.crossedIn([]uint32{7}, 40), "7 is the parent of 2, not of 40")
+	assert.False(t, h.crossedIn([]uint32{1}, 3), "3 was never split")
+
+	h.forgetLineage()
+	for _, q := range []uint32{5, 2, 40} {
+		_, born := h.parentOf(q)
+		assert.False(t, born, "posting %d after the lineage was forgotten", q)
+	}
+	h.setParent(10, 3)
+	parent, born := h.parentOf(10)
+	require.True(t, born)
+	assert.Equal(t, uint32(3), parent)
+	for _, q := range []uint32{5, 2, 40, 9, 11} {
+		_, born := h.parentOf(q)
+		assert.False(t, born, "posting %d", q)
+	}
+	assert.False(t, h.crossedIn([]uint32{0}, 40))
 }

@@ -560,9 +560,14 @@ type growHeal struct {
 	// holedIn counts, by posting, its old vectors whose list has holes and
 	// that no crossing by demand tried in vain.
 	holedIn map[uint32]int
-	// parent has, by posting born of a split, the posting that was split:
-	// whoever crossed with the parent has crossed with it.
-	parent map[uint32]uint32
+	// parents has, at every posting born of a split, the posting that was
+	// split plus one, and 0 at any other (parentOf): whoever crossed with
+	// the parent has crossed with it. A slice by posting id, which are dense:
+	// crossedIn reads it for every posting a pick looks at, with pickMu held,
+	// and as a Go map those reads were three quarters of the 6.1 s of map
+	// lookups of pickVotes in a CPU profile of an import at 300k (group 2 of
+	// the round of 10 December; the user's order of that night).
+	parents []uint32
 	// demand counts the recent vectors and the old ones healWaits tells of: a
 	// query hands over what it loaded only while it is not zero.
 	demand atomic.Int64
@@ -700,7 +705,7 @@ func (g *growIndex) openHeal(cfg *healConfig) error {
 		g: g, cfg: *cfg,
 		recents: make(map[uint32]*healRecent), postings: make(map[uint32]*healPosting),
 		notices: make(map[uint32][]uint32), noticedIn: make(map[uint32]int), holedIn: make(map[uint32]int),
-		parent: make(map[uint32]uint32), busy: make(map[uint32]struct{}),
+		busy:       make(map[uint32]struct{}),
 		completing: make(map[*healCompletion]struct{}),
 	}
 	if err := h.cfg.validate(); err != nil {
@@ -1418,7 +1423,7 @@ func (h *growHeal) split(p, first uint32, halves *[2][]uint64) {
 		if holed > 0 {
 			h.holedIn[child] = holed
 		}
-		h.parent[child] = p
+		h.setParent(child, p)
 	}
 	h.forgetLineage()
 }
@@ -1634,8 +1639,29 @@ func (h *growHeal) forgetLineage() {
 	completing := len(h.completions) > 0 || len(h.completing) > 0
 	h.pickMu.Unlock()
 	if !completing {
-		clear(h.parent)
+		clear(h.parents)
 	}
+}
+
+// parentOf returns the posting q was split from, and whether it was born of
+// a split the lineage remembers. The caller holds what a pick holds, or
+// writes alone.
+func (h *growHeal) parentOf(q uint32) (uint32, bool) {
+	if int(q) >= len(h.parents) || h.parents[q] == 0 {
+		return 0, false
+	}
+	return h.parents[q] - 1, true
+}
+
+// setParent notes that posting child was split from posting p. The caller
+// writes alone.
+func (h *growHeal) setParent(child, p uint32) {
+	if n := int(child) + 1; n > len(h.parents) {
+		from := len(h.parents)
+		h.parents = slices.Grow(h.parents, n-from)[:n]
+		clear(h.parents[from:])
+	}
+	h.parents[child] = p + 1
 }
 
 // centroidOf returns the centroid of live posting p, decoded the first time it

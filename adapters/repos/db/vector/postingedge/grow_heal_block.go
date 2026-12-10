@@ -498,7 +498,7 @@ func (h *growHeal) crossedIn(crossed []uint32, q uint32) bool {
 		if _, found := slices.BinarySearch(crossed, q); found {
 			return true
 		}
-		parent, born := h.parent[q]
+		parent, born := h.parentOf(q)
 		if !born {
 			return false
 		}
