@@ -28,12 +28,12 @@ func TestCollectionRetrievalStrategyFromEnv(t *testing.T) {
 		warns    bool
 	}{
 		{name: "unset", env: nil, expected: LeaderOnly},
-		{name: "LeaderOnly", env: ptr("LeaderOnly"), expected: LeaderOnly},
-		{name: "LocalOnly", env: ptr("LocalOnly"), expected: LocalOnly},
-		{name: "LeaderOnMismatch", env: ptr("LeaderOnMismatch"), expected: LeaderOnMismatch},
-		{name: "empty", env: ptr(""), expected: LeaderOnly, warns: true},
-		{name: "wrong case", env: ptr("localonly"), expected: LeaderOnly, warns: true},
-		{name: "unknown", env: ptr("Nope"), expected: LeaderOnly, warns: true},
+		{name: "LeaderOnly", env: new("LeaderOnly"), expected: LeaderOnly},
+		{name: "LocalOnly", env: new("LocalOnly"), expected: LocalOnly},
+		{name: "LeaderOnMismatch", env: new("LeaderOnMismatch"), expected: LeaderOnMismatch},
+		{name: "empty", env: new(""), expected: LeaderOnly, warns: true},
+		{name: "wrong case", env: new("localonly"), expected: LeaderOnly, warns: true},
+		{name: "unknown", env: new("Nope"), expected: LeaderOnly, warns: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -56,5 +56,3 @@ func TestCollectionRetrievalStrategyFromEnv(t *testing.T) {
 		})
 	}
 }
-
-func ptr(s string) *string { return &s }
