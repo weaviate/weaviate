@@ -51,8 +51,8 @@ func (mutableModules) MutableSettings(module string, current, updated map[string
 	return reflect.DeepEqual(current, updated)
 }
 
-// MigrateVectorizerSettings copies all new settings over the stored ones, and reports a migration when a module
-// whose name contains "migrating" is present.
+// MigrateVectorizerSettings copies the new settings the stored ones lack, as a module's defaults are, and reports a
+// migration when a module whose name contains "migrating" is present.
 func (mutableModules) MigrateVectorizerSettings(initial, updated any) bool {
 	initialConfig, _ := initial.(map[string]any)
 	updatedConfig, _ := updated.(map[string]any)
@@ -61,7 +61,11 @@ func (mutableModules) MigrateVectorizerSettings(initial, updated any) bool {
 		initialSettings, initialOk := initialConfig[module].(map[string]any)
 		updatedSettings, updatedOk := settings.(map[string]any)
 		if initialOk && updatedOk {
-			maps.Copy(initialSettings, updatedSettings)
+			for key, value := range updatedSettings {
+				if _, ok := initialSettings[key]; !ok {
+					initialSettings[key] = value
+				}
+			}
 		}
 		migrated = migrated || strings.Contains(module, "migrating")
 	}
@@ -150,32 +154,9 @@ func TestMutableSettingsChanges(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var validated []string
-			got, err := mutableSettingsChanges(mutableModules{}, tt.initial, tt.updated, func(module, targetVector string) error {
-				validated = append(validated, module+"/"+targetVector)
-				return nil
-			})
-			require.NoError(t, err)
-			require.Equal(t, tt.want, got)
-
-			var wantValidated []string
-			for targetVector, modules := range tt.want {
-				for _, module := range modules {
-					wantValidated = append(wantValidated, module+"/"+targetVector)
-				}
-			}
-			require.ElementsMatch(t, wantValidated, validated)
+			require.Equal(t, tt.want, mutableSettingsChanges(mutableModules{}, tt.initial, tt.updated))
 		})
 	}
-
-	t.Run("returns the validation error", func(t *testing.T) {
-		initial := namedVectorClass(mutableModule, moduleSettings("a", "m"))
-		updated := namedVectorClass(mutableModule, moduleSettings("b", "m"))
-		_, err := mutableSettingsChanges(mutableModules{}, initial, updated, func(string, string) error {
-			return errors.New("invalid endpoint")
-		})
-		require.ErrorContains(t, err, "invalid endpoint")
-	})
 }
 
 // Which module is checked first depends on map order, so the update is applied to a fresh class many times.

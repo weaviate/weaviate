@@ -900,3 +900,67 @@ func (d *dummyModuleClassConfigurator) ValidateClass(ctx context.Context,
 
 var _ = modulecapabilities.ClassConfigurator(
 	&dummyModuleClassConfigurator{})
+
+// Update validates the module configs it adds or changes through ValidateModuleConfig, so it runs the per-module
+// checks create runs, the blobHash rule included.
+func TestValidateModuleConfig_BlobHashNotMixedWithOtherFields(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	p := NewProvider(logger, config.Config{})
+	p.Register(&dummyModuleClassConfigurator{
+		dummyText2VecModuleNoCapabilities: dummyText2VecModuleNoCapabilities{
+			name:            "my-module",
+			mediaProperties: []string{"img", "photo"},
+			vectorizeText:   new(false),
+		},
+	})
+	class := &models.Class{
+		Class: "Foo",
+		Properties: []*models.Property{
+			{Name: "img", DataType: schema.DataTypeBlobHash.PropString()},
+			{Name: "photo", DataType: schema.DataTypeBlob.PropString()},
+		},
+		VectorConfig: map[string]models.VectorConfig{
+			"vec1": {Vectorizer: map[string]any{"my-module": map[string]any{}}},
+		},
+	}
+
+	err := p.ValidateModuleConfig(context.Background(), class, "my-module", "vec1")
+
+	require.ErrorContains(t, err, "blobHash property cannot be combined with other vectorizable fields")
+}
+
+// A named vector's "properties" setting is converted to a list of property names, so any other shape is refused
+// instead of panicking.
+func TestValidateClass_NamedVectorPropertiesSetting(t *testing.T) {
+	tests := []struct {
+		name       string
+		properties any
+		wantErr    string
+	}{
+		{name: "list of names", properties: []any{"title"}},
+		{name: "single name", properties: "title", wantErr: "must be a list of property names"},
+		{name: "list with a number", properties: []any{"title", 1}, wantErr: "must be a list of property names"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			p := NewProvider(logger, config.Config{})
+			p.Register(&dummyModuleClassConfigurator{dummyText2VecModuleNoCapabilities: dummyText2VecModuleNoCapabilities{name: "my-module"}})
+			class := &models.Class{
+				Class:      "Foo",
+				Properties: []*models.Property{{Name: "title", DataType: schema.DataTypeText.PropString()}},
+				VectorConfig: map[string]models.VectorConfig{
+					"vec1": {Vectorizer: map[string]any{"my-module": map[string]any{"properties": tt.properties}}},
+				},
+			}
+
+			err := p.ValidateClass(context.Background(), class)
+
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
