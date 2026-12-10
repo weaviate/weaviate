@@ -22,7 +22,6 @@ import (
 
 	"github.com/go-openapi/strfmt"
 	"github.com/pkg/errors"
-	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/concurrency"
@@ -30,10 +29,6 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/objects"
 )
-
-// deadDocIDPruneBatch is how many doc ids with no object row FindUUIDs collects before
-// it subtracts them from the doc id universe in one go.
-const deadDocIDPruneBatch = 1024
 
 // return value map[int]error gives the error for the index as it received it
 func (s *Shard) DeleteObjectBatch(ctx context.Context, uuids []strfmt.UUID, deletionTime time.Time, dryRun bool) objects.BatchSimpleObjects {
@@ -195,15 +190,10 @@ func (b *deleteObjectsBatcher) setErrorAtIndex(err error, index int) {
 // whose row carries no readable id, cannot shorten the reply: the walk reads past it to the
 // next match.
 //
-// The object rows are read after the resolve, through one consistent view per bucket
-// call. A doc id an insert has taken but not yet written reads as missing; such ids are at
-// or above [Shard.docIDPruneWatermark] and are kept, never pruned. An id below it only
-// ever goes from live to dead, so a later view cannot turn a pruned id back into a row.
-//
-// It mutates the shard: a doc id whose object row is gone is dropped from the doc id
-// universe a deny-list filter starts from, so a later call does not read it again. That
-// happens on a dry run too, since the scan is the same. Only ids below
-// [Shard.docIDPruneWatermark] are dropped.
+// It mutates the shard, on a dry run too. A doc id with no object row is dropped from the
+// doc id universe a deny-list filter starts from, so a later call does not read it again.
+// [roaringset.DeadDocIDPruner] keeps an id at or above the watermark, the doc id count read
+// when the shard loaded, since an insert may have taken it without writing its row yet.
 func (s *Shard) FindUUIDs(ctx context.Context, filters *filters.LocalFilter, limit int) (uuids []strfmt.UUID, err error) {
 	logger := s.index.logger.WithField("shard", s.name)
 	logger.Debug("Shard::FindUUIDs started")
@@ -269,8 +259,9 @@ type findUUIDsPass struct {
 	uuids []strfmt.UUID
 	// docIDsRead is the allow list's length.
 	docIDsRead int
-	// pruned is how many doc ids with no object row left the doc id universe, kept how
-	// many stayed because they sit at or above the watermark.
+	// pruned is how many doc ids with no object row are out of the doc id universe, some
+	// possibly removed earlier. kept is how many stayed because they sit at or above the
+	// watermark.
 	pruned int
 	kept   int
 	// unreadable counts rows the walk skipped because they carry no readable id. Those
@@ -312,44 +303,17 @@ func (s *Shard) resolveAndCollectUUIDs(ctx context.Context, filter *filters.Loca
 	it := allowList.Iterator()
 	pass.docIDsRead = it.Len()
 
-	// A doc id with no object row is dropped from the doc id universe a deny-list filter
-	// starts from, which is otherwise rebuilt with every deleted id in it at shard init.
-	// Only below the watermark: at or above it the id may be an allocated-but-unwritten
-	// insert, and dropping that one hides a live object until the next shard init.
-	watermark := s.docIDPruneWatermark
-	deadDocIDs := sroar.NewBitmap()
-	deadCount := 0
-	// pruneDeadDocIDs writes through the named result, which the deferred call below needs:
-	// with a plain local, the last partial batch would land in a copy the caller never sees.
-	pruneDeadDocIDs := func() {
-		if deadCount == 0 {
-			return
-		}
-		s.bitmapFactory.Remove(deadDocIDs)
-		pass.pruned += deadCount
-		deadDocIDs.Reset()
-		deadCount = 0
-	}
-	defer pruneDeadDocIDs()
-
-	// noteDeadDocID records one doc id the walk read with no object row behind it.
-	noteDeadDocID := func(docID uint64) {
-		if docID >= watermark {
-			pass.kept++
-			return
-		}
-		if deadDocIDs.Set(docID) {
-			if deadCount++; deadCount >= deadDocIDPruneBatch {
-				pruneDeadDocIDs()
-			}
-		}
-	}
+	pruner := s.bitmapFactory.NewDeadDocIDPruner()
+	defer func() {
+		pruner.Flush()
+		pass.pruned, pass.kept = pruner.Pruned(), pruner.Kept()
+	}()
 
 	want := pass.docIDsRead
 	if limit > 0 {
 		want = min(limit, want)
 	}
-	pass.uuids, pass.unreadable, err = resolveUUIDs(ctx, bucket, it, want, noteDeadDocID)
+	pass.uuids, pass.unreadable, err = resolveUUIDs(ctx, bucket, it, want, pruner.Note)
 	return pass, err
 }
 

@@ -19,8 +19,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"strings"
-
-	sentryhttp "github.com/getsentry/sentry-go/http"
+	"sync/atomic"
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/grpc"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/raft"
@@ -42,6 +41,7 @@ type Server struct {
 	server   *http.Server
 	appState *state.State
 	grpc     *grpc.Server
+	running  atomic.Int64
 }
 
 // Ensure Server implements interfaces.ClusterServer
@@ -135,14 +135,6 @@ func NewServer(appState *state.State) *Server {
 	})
 
 	handler = addClusterHandlerMiddleware(handler, appState, auth)
-	if appState.ServerConfig.Config.Sentry.Enabled {
-		// Wrap the default mux with Sentry to capture panics, report errors and
-		// measure performance.
-		//
-		// Alternatively, you can also wrap individual handlers if you need to
-		// use different options for different parts of your app.
-		handler = sentryhttp.New(sentryhttp.Options{}).Handle(mux)
-	}
 
 	if appState.ServerConfig.Config.Monitoring.Enabled {
 		handler = monitoring.InstrumentHTTP(
@@ -159,15 +151,27 @@ func NewServer(appState *state.State) *Server {
 	protocols.SetHTTP1(true)
 	protocols.SetUnencryptedHTTP2(true)
 
-	return &Server{
-		server: &http.Server{
-			Addr:      fmt.Sprintf(":%d", port),
-			Handler:   handler,
-			Protocols: &protocols,
-		},
-		appState: appState,
-		grpc:     grpcServer,
+	s := &Server{appState: appState, grpc: grpcServer}
+	s.server = &http.Server{
+		Addr:      fmt.Sprintf(":%d", port),
+		Handler:   s.countRunning(handler),
+		Protocols: &protocols,
 	}
+	return s
+}
+
+// RequestsRunning returns how many internal REST and gRPC requests are being
+// handled.
+func (s *Server) RequestsRunning() int64 {
+	return s.running.Load()
+}
+
+func (s *Server) countRunning(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.running.Add(1)
+		defer s.running.Add(-1)
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Serve starts the server and blocks until an error occurs
