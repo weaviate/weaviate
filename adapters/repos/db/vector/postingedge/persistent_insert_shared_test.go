@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
@@ -363,4 +364,154 @@ func TestPersistentInsertOfADocIDGivenAgainHoldsTheIndex(t *testing.T) {
 	require.True(t, f.index.ContainsDoc(again))
 	f.covered(t, "after the inserts")
 	f.healChecked(t, "after the inserts")
+}
+
+// The inserts of batches that write next to the searches, next to everything
+// else that runs next to them: the searches, two workers of the healing, the
+// readers of every doc id, the passes of the layout, the deletes and the
+// cleanup, and the inserts of the doc ids it took out, given again; with a
+// budget of what waits small enough for the inserts to leave rows owed, and a
+// list of far vectors from the base on. What it leaves is the index: covered,
+// healed as its healing counts it, every vector the one it was given, and the
+// same once opened again.
+func TestPersistentSharedInsertsNextToEverything(t *testing.T) {
+	t.Parallel()
+	ctx := concurrentCtx()
+	const total = sharedBase + 400
+	f := newHealFixture(t, total, healConfig{form: healFormCentroids, blockPostings: 4, loose: true},
+		func(cfg *PersistentConfig) {
+			cfg.BaseSize = sharedBase
+			cfg.pendingBudget = 32 << 10
+		})
+	// Vectors of a manifold, and some of the inserts far from it: they enter
+	// the list of far vectors.
+	plantFar(f, persistentDims, 41, 4, sharedBase+5, sharedBase+105, sharedBase+205, sharedBase+305)
+	// And queries of the manifold.
+	for i := range f.queries {
+		f.queries[i] = near(f.vectors[(13*i)%total], 1, uint64(i))[0]
+	}
+	f.add(t, 0, sharedBase)
+	f.healed(t, "the base")
+	f.index.mu.RLock()
+	require.NotNil(t, f.index.g.far, "a list of far vectors")
+	f.index.mu.RUnlock()
+
+	var stop atomic.Bool
+	var searches, docReads, blocks, layouts atomic.Int64
+	readers := enterrors.NewErrorGroupWrapper(testLogger())
+	for worker := range 2 {
+		readers.Go(func() error {
+			for !stop.Load() {
+				worked, err := f.index.healStep(ctx)
+				if err != nil {
+					return errors.Wrapf(err, "worker %d", worker)
+				}
+				if worked {
+					blocks.Add(1)
+				} else {
+					time.Sleep(readerPause)
+				}
+			}
+			return nil
+		})
+	}
+	for searcher := range 2 {
+		readers.Go(func() error {
+			for q := searcher; !stop.Load(); q++ {
+				ids, _, err := f.index.SearchByVector(ctx, f.queries[q%len(f.queries)], 10, nil)
+				if err != nil {
+					return errors.Wrapf(err, "query %d", q)
+				}
+				if len(ids) == 0 {
+					return errors.Errorf("query %d found nothing", q)
+				}
+				searches.Add(1)
+				time.Sleep(readerPause)
+			}
+			return nil
+		})
+	}
+	readers.Go(func() error {
+		for id := uint64(0); !stop.Load(); id = (id + 37) % total {
+			f.index.ContainsDoc(id)
+			if id%5 == 0 {
+				n := 0
+				f.index.Iterate(func(uint64) bool { n++; return true })
+				if n < sharedBase/2 {
+					return errors.Errorf("iterated %d doc ids", n)
+				}
+			}
+			docReads.Add(1)
+			time.Sleep(readerPause)
+		}
+		return nil
+	})
+	readers.Go(func() error {
+		for !stop.Load() {
+			if err := f.index.layOut(ctx); err != nil {
+				return errors.Wrap(err, "lay out")
+			}
+			layouts.Add(1)
+			time.Sleep(20 * readerPause)
+		}
+		return nil
+	})
+
+	writers := enterrors.NewErrorGroupWrapper(testLogger())
+	for writer := range 2 {
+		writers.Go(func() error {
+			for round, from := 0, sharedBase+10*writer; from < total; round, from = round+1, from+20 {
+				to := min(from+10, total)
+				if err := f.index.AddBatch(ctx, sequentialIDs(to-from, uint64(from)), f.vectors[from:to]); err != nil {
+					return errors.Wrapf(err, "add docs [%d, %d)", from, to)
+				}
+				if writer != 0 || round%3 != 0 {
+					continue
+				}
+				// Two doc ids of the base leave, and are given new vectors.
+				again := []uint64{uint64(7 * round), uint64(7*round + 3)}
+				for _, id := range again {
+					if err := f.index.Delete(id); err != nil {
+						return errors.Wrapf(err, "delete doc %d", id)
+					}
+				}
+				if err := f.index.clean(ctx); err != nil {
+					return errors.Wrap(err, "clean")
+				}
+				vectors := near(f.vectors[again[0]+1], len(again), uint64(round))
+				for i, id := range again {
+					f.vectors[id], f.normalized[id] = vectors[i], distancer.Normalize(vectors[i])
+				}
+				if err := f.index.AddBatch(ctx, again, vectors); err != nil {
+					return errors.Wrapf(err, "add docs %v again", again)
+				}
+			}
+			return nil
+		})
+	}
+	require.NoError(t, writers.Wait())
+	stop.Store(true)
+	require.NoError(t, readers.Wait())
+
+	f.healed(t, "after the inserts")
+	f.vectorsIntact(t, "after the inserts")
+	for id := range uint64(total) {
+		require.True(t, f.index.ContainsDoc(id), "doc %d", id)
+	}
+	f.index.mu.RLock()
+	stats, owed := f.index.g.stats, f.index.g.farOwed
+	f.index.mu.RUnlock()
+	require.Positive(t, stats.SharedInserts, "inserts written next to the searches")
+	require.Positive(t, stats.OwedRows, "rows past their budget written after them")
+	require.Positive(t, stats.OwedFar, "lists of far vectors published after them")
+	require.False(t, owed, "the list of far vectors left unpublished")
+	assert.Greater(t, f.recall(t, total, 10, nil), 0.8)
+	t.Logf("%d inserts next to the searches, %d holds after them for the rows, %d for the far vectors; "+
+		"%d searches, %d reads of doc ids, %d blocks, %d passes of the layout", stats.SharedInserts, stats.OwedRows,
+		stats.OwedFar, searches.Load(), docReads.Load(), blocks.Load(), layouts.Load())
+
+	f.restart(t)
+	f.covered(t, "opened again")
+	f.healChecked(t, "opened again")
+	f.vectorsIntact(t, "opened again")
 }
