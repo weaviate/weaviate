@@ -89,7 +89,7 @@ func TestAddOperationalMode(t *testing.T) {
 	run := func(t *testing.T, appState *state.State, method, path string) (*nextRecorder, *httptest.ResponseRecorder) {
 		t.Helper()
 		next := &nextRecorder{}
-		handler := addMatchedRoute(routes, addOperationalMode(appState, next))
+		handler := addRouteInfoToContext(routes, addOperationalMode(appState, next))
 		req := httptest.NewRequest(method, path, searchBody())
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -331,7 +331,7 @@ func TestAddSearchBodyLimit(t *testing.T) {
 			req.ContentLength = test.contentLength
 			rec := httptest.NewRecorder()
 
-			addMatchedRoute(routes, addSearchBodyLimit(next)).ServeHTTP(rec, req)
+			addRouteInfoToContext(routes, addSearchBodyLimit(next)).ServeHTTP(rec, req)
 
 			assert.Equal(t, test.wantNext, next.called)
 			assert.Equal(t, test.wantStatus, rec.Code)
@@ -349,7 +349,7 @@ func TestAddSearchBodyLimit(t *testing.T) {
 }
 
 // TestGlobalChainOperationalMode drives the production global chain, so the
-// gate and the body cap see only the route that addMatchedRoute adds.
+// gate and the body cap see only the route that addRouteInfoToContext adds.
 func TestGlobalChainOperationalMode(t *testing.T) {
 	const reference = "/v1/objects/Movie/8c29da7a-600a-43dc-85fb-83ab2b08c294/references/p"
 	allModes := []string{config.READ_WRITE, config.READ_ONLY, config.SCALE_OUT, config.WRITE_ONLY}

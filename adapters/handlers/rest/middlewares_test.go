@@ -140,7 +140,7 @@ func TestMakeAddMonitoring(t *testing.T) {
 	const body = `{"objects":[]}`
 	routes := routableContext(t)
 	monitored := func(metrics *monitoring.PrometheusMetrics, next http.Handler) http.Handler {
-		return addMatchedRoute(routes, makeAddMonitoring(metrics)(next))
+		return addRouteInfoToContext(routes, addMonitoring(next, metrics))
 	}
 
 	t.Run("content length is observed with the handler's namespace", func(t *testing.T) {
