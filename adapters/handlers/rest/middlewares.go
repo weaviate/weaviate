@@ -113,24 +113,17 @@ func addHandleRoot(next http.Handler) http.Handler {
 func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Context, telemeter *telemetry.Telemeter) func(http.Handler) http.Handler {
 	return func(handler http.Handler) http.Handler {
 		// Innermost ----------------------------------------------------------
-		handler = addSearchBodyLimit(handler)
-		handler = addOperationalMode(appState, handler)
-
 		if appState.ServerConfig.Config.Monitoring.Enabled {
 			handler = makeAddMonitoring(appState.Metrics)(handler)
-			handler = monitoring.InstrumentHTTP(
-				handler,
-				staticRoute(context),
-				appState.HTTPServerMetrics.InflightRequests,
-				appState.HTTPServerMetrics.RequestDuration,
-				appState.HTTPServerMetrics.RequestBodySize,
-				appState.HTTPServerMetrics.ResponseBodySize,
-			)
 		}
+
+		handler = addSearchBodyLimit(handler)
+		handler = addOperationalMode(appState, handler)
 		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
 
 		withCORS := cors.New(appState.ServerConfig.Config.CORS.Options())
 		handler = withCORS.Handler(handler)
+
 		handler = rejectSimplePOST(handler)
 		handler = internal.VerifyHost(handler, appState)
 		handler = addLiveAndReadyness(appState, handler)
@@ -148,6 +141,16 @@ func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Contex
 
 		handler = monitoring.AddTracingToHTTPMiddleware(handler, appState.Logger)
 		handler = makeCatchPanics(appState.Logger, newPanicsRequestsTotal(appState.Metrics, appState.Logger))(handler)
+		if appState.ServerConfig.Config.Monitoring.Enabled {
+			handler = monitoring.InstrumentHTTP(
+				handler,
+				staticRoute(context),
+				appState.HTTPServerMetrics.InflightRequests,
+				appState.HTTPServerMetrics.RequestDuration,
+				appState.HTTPServerMetrics.RequestBodySize,
+				appState.HTTPServerMetrics.ResponseBodySize,
+			)
+		}
 		// Outermost ----------------------------------------------------------
 
 		return handler
