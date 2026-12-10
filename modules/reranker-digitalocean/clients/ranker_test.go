@@ -506,9 +506,9 @@ func TestRankValidatesTheBaseURLItUses(t *testing.T) {
 	}{
 		{name: "http", baseURL: "<fake>", validate: true, wantErr: "baseURL must use HTTPS"},
 		{name: "http with a path", baseURL: "<fake>/v1", validate: true, wantErr: "baseURL must use HTTPS"},
-		{name: "https to a loopback address", baseURL: "https://127.0.0.1:8443", validate: true, wantErr: "baseURL cannot target internal addresses"},
-		{name: "https to a private address", baseURL: "https://10.0.0.1", validate: true, wantErr: "baseURL cannot target internal addresses"},
-		{name: "https to the metadata address", baseURL: "https://169.254.169.254", validate: true, wantErr: "baseURL cannot target internal addresses"},
+		{name: "https to a loopback address", baseURL: "https://127.0.0.1:8443", validate: true, wantErr: "baseURL cannot target internal addresses: 127.0.0.1 is a loopback address"},
+		{name: "https to a private address", baseURL: "https://10.0.0.1", validate: true, wantErr: "baseURL cannot target internal addresses: 10.0.0.1 is a private address"},
+		{name: "https to the metadata address", baseURL: "https://169.254.169.254", validate: true, wantErr: "baseURL cannot target internal addresses: 169.254.169.254 is a link-local address"},
 		{name: "https to localhost", baseURL: "https://localhost/v1", validate: true, wantErr: "baseURL cannot target internal addresses"},
 		{name: "http while validation is off", baseURL: "<fake>"},
 	}

@@ -233,28 +233,15 @@ func (s *Searcher) objectsByDocID(ctx context.Context, it docIDsIterator,
 		PropertyPaths: propertyPaths,
 	}
 
-	deletedIds := sroar.NewBitmap()
-	deletedCount := 0
-	handleDeletedId := func(id uint64) {
-		if deletedIds.Set(id) {
-			if deletedCount++; deletedCount >= 1024 {
-				s.bitmapFactory.Remove(deletedIds)
-				deletedIds.Reset()
-				deletedCount = 0
-			}
-		}
-	}
-	defer func() {
-		if deletedCount > 0 {
-			s.bitmapFactory.Remove(deletedIds)
-		}
-	}()
+	pruner := s.bitmapFactory.NewDeadDocIDPruner()
+	defer pruner.Flush()
 
-	// decode runs on the bucket's lookup workers and shares props (read-only);
-	// it copies every value it keeps, since res is overwritten by the next lookup.
+	// decode runs on the bucket's lookup workers for a hit, and on this goroutine for a
+	// miss (nil res), so pruner needs no lock. It shares props (read-only) and copies
+	// every value it keeps, since res is overwritten by the next lookup.
 	out, err := storobj.DecodeByDocID(ctx, bucket, it, limit, func(docID uint64, res []byte) (*storobj.Object, bool, error) {
 		if res == nil {
-			handleDeletedId(docID)
+			pruner.Note(docID)
 			return nil, false, nil
 		}
 
