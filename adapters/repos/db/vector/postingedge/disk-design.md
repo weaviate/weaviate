@@ -453,6 +453,18 @@ Lo que queda por medir:
 
 **El scan con los códigos en RAM (v4.1, cerrado el 20): no es una opción.** Con los códigos de 512 o 768 bits en RAM para ruteo y scan, y en disco solo las aristas y los vectores, la mejor curva queda en frío a 0.95 a 1.49 veces de la celda de ruteo: ahorra una lectura de bloque por carga y paga 136 lecturas de rescore más por query. Con el presupuesto de un nodo, 1.46. Su modo, `scan`, se quitó de `rq.cacheMode` el 20: quedan `routing` y `none`. Sin medir: 768 bits con un rescore por debajo de 200, y 768d.
 
+## La fila de aristas junto a los miembros, por versiones (formato 2)
+
+Es lo que escribe el índice de un shard.
+
+- **El meta:** con las filas de aristas junto a los miembros dice `version: 2`, `rowsWithMembers: true` y `rowVersions: true`. Con ellas en un bucket propio, `version: 1` y ninguno de los dos. Cualquier otra combinación no abre.
+- **La clave de una fila es de 9 bytes** (`rowKey`): el posting y el bloque de aristas, como la de 5 de los miembros y del halo, y la versión, en big-endian. Cada reescritura añade la fila bajo la versión siguiente, sin lápida, y una lectura trae una sola clave.
+- **`rowver.u32`** tiene un uint32 en little-endian por posting: la versión de su fila, 0 si no tiene. Se escribe en el mismo paso que la fila, por el diario.
+- **El store deja fuera,** al vaciar una memtable y al compactar (`skipKey`), las versiones de un posting por debajo de la que guarda (`rowKept`). Esa sube cuando el registro del paso que escribió la nueva está en el diario y su fila en el store; sin diario, al escribirla. Las filas de un posting retirado se van cuando el registro que lo retiró está en el diario.
+- **Al abrir,** después de repetir el diario, `rowver.u32` tiene que tener una entrada por posting; si no, el índice no abre. Del store no se lee nada, y `rowKept` empieza en 0 para todos: el store no deja fuera ninguna versión por lo que diga una entrada que nadie ha comprobado.
+- **El primer uso de la fila de un posting comprueba su entrada** (`checkRow`), con el posting tomado como para leer su fila: la lectura bajo el cerrojo (`getRow`), la fila que un bloque del sanado leyó sin cerrojo y usa (`prefetched`), y la escritura de una versión nueva (`putRowVersion`). La versión `v` del fichero tiene que estar en el store (la lectura que la pidió ya lo ha visto) y `v+1` no: una búsqueda por clave más. Si falla, falla también cada lectura siguiente del posting, y el error nombra el posting y las versiones; si pasa, el posting queda marcado y el store puede dejar fuera las versiones anteriores a `v`. Un posting que nadie usa guarda todas las suyas.
+- **No cubre la caída de la máquina.** Nada sincroniza `rowver.u32`. Por delante del store, o por detrás en una versión que el store ya dejó fuera, la lectura no encuentra la fila. Por detrás con `v+1` en el store, la comprobación lo ve. Lo que no ve: por detrás cuando `v+1` ya no está en el store pero una posterior sí. Entonces se lee la fila vieja, y solo se descubre cuando las escrituras del posting llegan a una versión que el store ya tiene: bajo esa clave hay dos filas distintas, y su lectura para (`rowAt`).
+
 ## Requisito de integración: los recursos compartidos del nodo (2026-11-19)
 
 Un nodo reparte dos recursos entre todos sus índices. El índice tiene que usarlos, no traer los suyos.

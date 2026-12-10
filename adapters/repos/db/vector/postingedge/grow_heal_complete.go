@@ -145,6 +145,7 @@ func (h *growHeal) forgetCompleting(docID uint32) {
 		// What was found of the others is found again, and what it held for
 		// that is let go.
 		h.unreserve(c)
+		h.freeAwaited(c.posts)
 		c.detected, c.checked, c.bad, c.missing, c.posts = false, 0, c.bad[:0], c.missing[:0], c.posts[:0]
 	}
 	for _, c := range h.completions {
@@ -207,6 +208,7 @@ func (h *growHeal) requeueCompletion(c *healCompletion, found bool) {
 	delete(h.completing, c)
 	if len(c.docs) == 0 || !found {
 		h.unreserve(c)
+		h.freeAwaited(c.posts)
 	}
 	if len(c.docs) == 0 {
 		return
@@ -271,17 +273,6 @@ func (h *growHeal) taken(q uint32) bool {
 	}
 	_, held := h.reserved[q]
 	return held
-}
-
-// anyTaken tells whether one of the postings is taken. The caller holds
-// pickMu.
-func (h *growHeal) anyTaken(posts []uint32) bool {
-	for _, q := range posts {
-		if h.taken(q) {
-			return true
-		}
-	}
-	return false
 }
 
 // healMissing returns, of the nearest postings of a vector, those missing:

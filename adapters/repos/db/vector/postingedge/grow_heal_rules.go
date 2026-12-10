@@ -769,9 +769,22 @@ type healPosting struct {
 	oldest int64
 	// voted has the postings its recent vectors voted for the last time it
 	// planned a block as a seed, the most voted first (grow_heal_votes.go),
-	// and votedAt the change it had then.
+	// and votedAt the change it had when they started to be counted.
 	voted   []healVote
 	votedAt uint64
+	// votedSeq is the count of the writes of the index when those votes
+	// started to be counted, and votesReusable tells that the block made of
+	// them waited and no recent vector of it crossed since: the next block of
+	// the seed may be made of them (growHeal.votesHold). Written under pickMu
+	// with the lock of the healing for reading, or under that lock for
+	// writing (apply).
+	votedSeq      uint64
+	votedDeletes  uint64
+	votesReusable bool
+	// waits tells that its last block waited for posting waitsFor: it is not
+	// a seed while waitsFor is live and taken (bestSeed). Under pickMu.
+	waits    bool
+	waitsFor uint32
 }
 
 // healList is the nearest of everything offered to a recent vector, nearest

@@ -172,9 +172,14 @@ type growMeta struct {
 	// in the bucket of postings, as the one value of the key next to that
 	// of its members, instead of in a bucket of its own (v5.3,
 	// bench-report.md, "v5.3: la fila de aristas en un valor, junto a la de
-	// miembros"). A Set cannot replace a value: writing the row again takes
-	// the old one out, with a tombstone that carries it, and adds the new.
+	// miembros"). A Set cannot replace a value: every write of the row goes
+	// under a key of its own (rowKey), and the store drops the keys of the
+	// versions before the current one (skipKey).
 	RowsWithMembers bool `json:"rowsWithMembers,omitempty"`
+	// RowVersions is RowsWithMembers, of format version 2. The first use of
+	// the row of a posting checks the version the file names against the
+	// store (growIndex.checkRow); a machine death is not covered.
+	RowVersions bool `json:"rowVersions,omitempty"`
 	// VectorGen, when positive, tells that the exact vectors have slots: the
 	// vector of a doc id is wherever the table of slots says, and not at the
 	// position of its doc id. A vector that comes in takes the next slot, so
@@ -290,12 +295,8 @@ type growStats struct {
 	RowWritesClose int    `json:"rowWritesClose"`
 	// RowWritesBudget counts the rows written before their share of changes
 	// because what waits took more heap than its budget.
-	RowWritesBudget int    `json:"rowWritesBudget"`
-	RowReads        growIO `json:"rowReads"`
-	// RowTombstones counts the rows taken out of the bucket of postings to
-	// be written again or because their posting was retired, where the rows
-	// of edges live next to the members: each is a tombstone with the row.
-	RowTombstones    growIO `json:"rowTombstones"`
+	RowWritesBudget  int    `json:"rowWritesBudget"`
+	RowReads         growIO `json:"rowReads"`
 	RowDists         growIO `json:"rowDistWrites"`
 	RowDeletes       int    `json:"rowDeletes"`
 	StoreRows        growIO `json:"storeRowReads"`
@@ -508,6 +509,16 @@ type growIndex struct {
 	// store asks, from wherever it runs.
 	retiredMu sync.RWMutex
 	retired   []bool
+	// droppable tells, of the retired postings, those whose rows the store
+	// may leave out (skipKey), guarded by retiredMu: one a step retires is
+	// among them only once the record of that step is in the journal
+	// (retiredHanded). retiring has those of the step that runs.
+	droppable []bool
+	retiring  []uint32
+	// rowKept is, by posting, the oldest version of its row of edges the
+	// store keeps (RowVersions), guarded by retiredMu (keepRowVersion): 0 at
+	// the open, until the version of the posting is checked (checkRow).
+	rowKept []uint32
 	// rowSeq counts, by posting, the writes to its row of members and to its
 	// row of edges (rowWritten): a posting past its end has had none. A block
 	// of the healing that read the rows of a posting with no lock of the index
@@ -519,6 +530,15 @@ type growIndex struct {
 	// read with the posting locked (grow_heal_locks.go). It has room for
 	// every posting from the opening on, which that apply never grows.
 	rowSeq []uint64
+	// rowVer is, by posting, the version of its row of edges (RowVersions),
+	// 0 for none. It is written and read as rowSeq is, and has room for the
+	// same postings. rowVers is its file.
+	rowVer  []uint32
+	rowVers *os.File
+	// rowChecked is, by posting, 1 once its version in rowVer was checked
+	// against the store (checkRow). It grows with rowVer, and its words are
+	// read and written atomically: the readers of a posting check it at once.
+	rowChecked []uint32
 	// memberSeq counts, by posting, the writes to its row of members alone
 	// (membersWritten), each of which counts in rowSeq too: the members the
 	// healing keeps in memory are those of the count they were read at
@@ -550,7 +570,7 @@ type growIndex struct {
 
 	// What the insert that is being applied keeps: the edges of the
 	// postings its search loaded, and the exact vectors its rescore read.
-	// They are those of its plan.
+	// They are those of its plan while it is applied, and of own otherwise.
 	kept     []growKept
 	keptAt   map[uint32]int
 	captured map[uint64][]float32
@@ -712,6 +732,17 @@ type growPlan struct {
 
 func newGrowPlan() *growPlan {
 	return &growPlan{keptAt: make(map[uint32]int), captured: make(map[uint64][]float32)}
+}
+
+// release lets go of what the plan's search read before it waits in a pool:
+// the vectors its rescore cloned, and the vector and posting it was for. What
+// the next search writes over in place stays, emptied.
+func (p *growPlan) release() {
+	clear(p.captured)
+	clear(p.keptAt)
+	p.kept = p.kept[:0]
+	p.vector, p.entry, p.work = nil, nil, nil
+	p.neighbors, p.dists = p.neighbors[:0], p.dists[:0]
 }
 
 // growPlanKey is how the search of a plan tells the read of an exact vector
@@ -1013,10 +1044,10 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 	}
 	g := &growIndex{dir: dir, logger: logger, provider: provider}
 	g.meta = growMeta{
-		Version: growFormatVersion, Distance: provider.Type(), Dims: st.dims, Keys: cfg.keys,
+		Version: growVersionOf(cfg.rowsWithMembers), Distance: provider.Type(), Dims: st.dims, Keys: cfg.keys,
 		ScanCodeWords: store.codeWords, RoutingBits: routingBits, RoutingCodeWords: st.side.codeWords,
 		Neighbors: cfg.neighbors, Threshold: cfg.threshold, Seed: cfg.seed, Postings: postings, Live: n,
-		Consolidate: cfg.consolidate, RowsWithMembers: cfg.rowsWithMembers, Halo: cfg.halo,
+		Consolidate: cfg.consolidate, RowsWithMembers: cfg.rowsWithMembers, RowVersions: cfg.rowsWithMembers, Halo: cfg.halo,
 	}
 	// The halo of a posting has the code of every endpoint of its edges,
 	// which the base has by slot.
@@ -1067,6 +1098,16 @@ func writeGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, 
 			err = closed
 		}
 	}()
+	if cfg.rowsWithMembers {
+		if g.rowVers, err = os.OpenFile(path(growRowVersionsFile), os.O_RDWR|os.O_CREATE, 0o644); err != nil {
+			return err
+		}
+		defer func() {
+			if closed := g.rowVers.Close(); err == nil {
+				err = closed
+			}
+		}()
+	}
 
 	raw := make([]byte, 4*st.dims)
 	written := uint32(0)
@@ -1168,17 +1209,53 @@ func (g *growIndex) writeMeta() error {
 	return errors.Wrap(os.Rename(path+".tmp", path), "write the meta")
 }
 
-// skipKey tells the store that a row is of a posting that was split: nothing
-// reads it again, and a flush or a compaction can leave it out.
+// skipKey tells the store that a row is of a retired posting, once the record
+// that retired it is in the journal (droppable), or is a version of a row of
+// edges before the one the store keeps (rowKept): nothing reads it again, and
+// a flush or a compaction can leave it out.
 func (g *growIndex) skipKey(key []byte, _ context.Context) (bool, error) {
-	if len(key) != diskKeyBytes {
+	versioned := len(key) == rowKeyBytes && key[4] == diskBlockEdges
+	if len(key) != diskKeyBytes && !versioned {
 		// Skipping is an optimization: a key that is not understood stays.
 		return false, errors.Errorf("a key of %d bytes in the bucket of postings", len(key))
 	}
 	p := binary.BigEndian.Uint32(key)
 	g.retiredMu.RLock()
 	defer g.retiredMu.RUnlock()
-	return int(p) < len(g.retired) && g.retired[p], nil
+	if int(p) < len(g.droppable) && g.droppable[p] {
+		return true, nil
+	}
+	return versioned && int(p) < len(g.rowKept) && binary.BigEndian.Uint32(key[diskKeyBytes:]) < g.rowKept[p], nil
+}
+
+// retire marks posting p retired. The store keeps its rows until the record
+// of the step that retires it is in the journal (retiredHanded): a process
+// that dies before that opens an index that still has the posting.
+func (g *growIndex) retire(p uint32) {
+	g.retiredMu.Lock()
+	g.retired[p] = true
+	g.retiredMu.Unlock()
+	g.retiring = append(g.retiring, p)
+	if !g.journal.active() {
+		g.retiredHanded()
+	}
+}
+
+// retiredHanded lets the store drop the rows of the postings retired since
+// it was last called.
+func (g *growIndex) retiredHanded() {
+	if len(g.retiring) == 0 {
+		return
+	}
+	g.retiredMu.Lock()
+	for _, p := range g.retiring {
+		if int(p) >= len(g.droppable) {
+			g.droppable = append(g.droppable, make([]bool, int(p)+1-len(g.droppable))...)
+		}
+		g.droppable[p] = true
+	}
+	g.retiredMu.Unlock()
+	g.retiring = g.retiring[:0]
 }
 
 // openStore opens the buckets of the index: the four it has always, the one
@@ -1385,8 +1462,10 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	}
 	meta := &g.meta
 	switch {
-	case meta.Version != growFormatVersion:
-		return nil, errors.Errorf("format version %d, this reader reads %d", meta.Version, growFormatVersion)
+	case meta.Version != growVersionOf(meta.RowsWithMembers) || meta.RowVersions != meta.RowsWithMembers:
+		return nil, errors.Errorf("format version %d with rowsWithMembers %v and rowVersions %v: this reader reads "+
+			"version %d with the rows of edges apart and version %d with them next to the members, by version",
+			meta.Version, meta.RowsWithMembers, meta.RowVersions, growFormatVersion, growFormatRowVersions)
 	case meta.Distance != provider.Type():
 		return nil, errors.Errorf("the index was written for distance %q, opened with %q", meta.Distance, provider.Type())
 	case meta.Dims <= 0 || meta.Keys <= 0 || meta.Postings <= 0:
@@ -1542,13 +1621,16 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 			}
 		}
 	}
-	g.retired = make([]bool, meta.Postings)
+	retired := make([]bool, meta.Postings)
 	for p, size := range g.size {
-		g.retired[p] = size == 0
-		if g.retired[p] {
+		retired[p] = size == 0
+		if retired[p] {
 			g.st.centroids.release(uint32(p))
 		}
 	}
+	g.retiredMu.Lock()
+	g.retired, g.droppable = retired, slices.Clone(retired)
+	g.retiredMu.Unlock()
 	g.haloAdded, g.haloWholeSeq = make([]uint32, meta.Postings), make([]uint64, meta.Postings)
 	g.listSeq = make([]uint64, meta.Postings)
 	// The counts of the writes to the rows have room for every posting there
@@ -1556,6 +1638,9 @@ func openGrowIndex(ctx context.Context, logger logrus.FieldLogger, dir string, p
 	// readers, and must not grow them (rowWritten). Only a split adds
 	// postings, with the index held for writing.
 	g.rowSeq, g.memberSeq = make([]uint64, meta.Postings), make([]uint64, meta.Postings)
+	if err := g.openRowVersions(); err != nil {
+		return nil, err
+	}
 	// How much was written since the bucket of postings was last one
 	// segment is not known to an index that opens: it counts as all of it.
 	g.sinceMerge = live
@@ -1746,7 +1831,7 @@ func (g *growIndex) release(ctx context.Context) error {
 	if g.lsm != nil {
 		keep(g.closeStore(ctx))
 	}
-	for _, file := range []*os.File{g.vectors, g.slots, g.built, g.centroids} {
+	for _, file := range []*os.File{g.vectors, g.slots, g.built, g.centroids, g.rowVers} {
 		if file != nil {
 			keep(file.Close())
 		}
@@ -2538,7 +2623,12 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 	// what was written since (listOf).
 	g.begin(plan)
 	g.kept, g.keptAt, g.captured = plan.kept, plan.keptAt, plan.captured
-	defer func() { plan.kept = g.kept }()
+	defer func() {
+		// The plan may go back to a pool once applied, and the next search
+		// fill it next to whoever holds the index for reading.
+		plan.kept = g.kept
+		g.kept, g.keptAt, g.captured = g.own.kept, g.own.keptAt, g.own.captured
+	}()
 	searched := &plan.searched
 	g.stats.AssignTime += plan.assignTime
 	g.stats.SearchLoads += searched.Postings
@@ -3313,8 +3403,8 @@ func (g *growIndex) split(ctx context.Context, p uint32) error {
 	g.retiredMu.Lock()
 	g.retired = append(g.retired, false, false)
 	g.listSeq = append(g.listSeq, g.seq, g.seq)
-	g.retired[p] = true
 	g.retiredMu.Unlock()
+	g.retire(p)
 	g.size = append(g.size, uint32(sizes[0]), uint32(sizes[1]))
 	g.size[p] = 0
 	g.haloAdded, g.haloWholeSeq = append(g.haloAdded, 0, 0), append(g.haloWholeSeq, 0, 0)

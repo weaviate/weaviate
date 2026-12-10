@@ -181,6 +181,25 @@ func TestPersistentOpensAnIndexOfTheFirstVersion(t *testing.T) {
 	require.True(t, os.IsNotExist(err), "it keeps no bucket of what waits: %v", err)
 }
 
+// A shard's index writes its rows of edges next to the members, under the keys
+// of their versions: format version 2.
+func TestPersistentRowVersionsFormat(t *testing.T) {
+	t.Parallel()
+	const total = persistentBase + 50
+	f := newPersistentFixture(t, total)
+	f.add(t, 0, total)
+	require.NoError(t, f.index.Flush())
+	g := f.index.g
+	require.Equal(t, 2, g.meta.Version)
+	require.True(t, g.meta.RowsWithMembers)
+	require.True(t, g.meta.RowVersions)
+	raw, err := os.ReadFile(filepath.Join(g.dir, growRowVersionsFile))
+	require.NoError(t, err)
+	require.Len(t, raw, 4*g.meta.Postings)
+	f.restart(t)
+	require.Equal(t, 2, f.index.g.meta.Version)
+}
+
 // What a flush leaves on disk holds the changes to the edges that wait: an
 // index opened from a copy of its files has them waiting as they were.
 func TestPersistentKeepsWhatWaitsOfItsEdges(t *testing.T) {

@@ -76,7 +76,7 @@ func (h *growHeal) keptOf(p uint32) *healKept {
 	}
 	h.keptMu.RUnlock()
 	g := h.g
-	if k == nil || k.seq != g.memberVersion(p) || int(p) >= len(g.size) || k.size != g.size[p] {
+	if k == nil || k.seq != g.memberSeqOf(p) || int(p) >= len(g.size) || k.size != g.size[p] {
 		return nil
 	}
 	return k
@@ -92,7 +92,7 @@ func (h *growHeal) keepMembers(p uint32, docIDs, codes []uint64) {
 	if int(p) >= len(g.size) || int(g.size[p]) != len(docIDs) || int(p) >= len(g.retired) || g.retired[p] {
 		return
 	}
-	k := &healKept{seq: g.memberVersion(p), size: g.size[p], docIDs: slices.Clone(docIDs), codes: slices.Clone(codes)}
+	k := &healKept{seq: g.memberSeqOf(p), size: g.size[p], docIDs: slices.Clone(docIDs), codes: slices.Clone(codes)}
 	h.keptMu.Lock()
 	defer h.keptMu.Unlock()
 	if int(p) >= len(h.kept) {
