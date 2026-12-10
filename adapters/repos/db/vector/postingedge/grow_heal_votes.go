@@ -327,7 +327,7 @@ func (h *growHeal) claimSeed(l *healSeedLook, predicted []uint32, size int, time
 	b.size = size
 	b.posts = append(b.posts, seed)
 	b.voting = true
-	b.votesKept, b.voteChange = h.votesHold(seed, hp), hp.change
+	b.votesKept, b.voteChange, b.voteDeletes = h.votesHold(seed, hp), hp.change, h.deletes
 	hp.waits = false
 	h.busy[seed] = struct{}{}
 	stats.SeedPicks++
@@ -357,13 +357,14 @@ func (h *growHeal) votedSkip(p uint32, hp *healPosting, busy bool) func(q uint32
 // votesHold tells whether the next block of an open posting as a seed may be
 // made of the votes it has, not counted again: they were counted for its last
 // block, which waited, and since the count started the posting has not
-// changed, no list of it was written and none of its recent vectors crossed.
+// changed, no list of it was written, none of its recent vectors crossed and
+// no vector was deleted.
 // The caller holds what a search holds, pickMu, and the lock of the healing
 // for reading.
 func (h *growHeal) votesHold(p uint32, hp *healPosting) bool {
 	g := h.g
 	return hp.votesReusable && hp.voted != nil && hp.votedAt == hp.change &&
-		int(p) < len(g.listSeq) && g.listSeq[p] <= hp.votedSeq
+		hp.votedDeletes == h.deletes && int(p) < len(g.listSeq) && g.listSeq[p] <= hp.votedSeq
 }
 
 // parked tells whether an open posting is not a seed now: its last block
@@ -761,7 +762,7 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 		if votes, want = h.orderVotes(b, hp, dists); len(want) > 0 {
 			return want, nil
 		}
-		hp.voted, hp.votedAt, hp.votedSeq = votes, b.voteChange, b.seq
+		hp.voted, hp.votedAt, hp.votedSeq, hp.votedDeletes = votes, b.voteChange, b.seq, b.voteDeletes
 	}
 	var picks []uint32
 	if len(hp.crossed) < h.cfg.maxPairs {
