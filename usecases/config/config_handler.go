@@ -30,8 +30,9 @@ import (
 	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/replication"
 	"github.com/weaviate/weaviate/entities/schema"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/vectorindex/common"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/license"
@@ -226,6 +227,7 @@ type Config struct {
 	LazyLoadShardWarmupMinObjects       int64                          `json:"lazy_load_shard_warmup_min_objects" yaml:"lazy_load_shard_warmup_min_objects"`
 	ForceFullReplicasSearch             bool                           `json:"force_full_replicas_search" yaml:"force_full_replicas_search"`
 	HaltForTransferTimeout              time.Duration                  `json:"halt_for_transfer_timeout" yaml:"halt_for_transfer_timeout"`
+	ShutdownLog                         ShutdownLog                    `json:"shutdown_log" yaml:"-"`
 	RecountPropertiesAtStartup          bool                           `json:"recount_properties_at_startup" yaml:"recount_properties_at_startup"`
 	ReindexSetToRoaringsetAtStartup     bool                           `json:"reindex_set_to_roaringset_at_startup" yaml:"reindex_set_to_roaringset_at_startup"`
 	IndexMissingTextFilterableAtStartup bool                           `json:"index_missing_text_filterable_at_startup" yaml:"index_missing_text_filterable_at_startup"`
@@ -243,7 +245,6 @@ type Config struct {
 	BM25FilterTombMergeGateRatio        *runtime.DynamicValue[float64] `json:"bm25_filter_tombstone_merge_gate_ratio" yaml:"bm25_filter_tombstone_merge_gate_ratio"`
 	HNSWGeoIndexEF                      int                            `json:"hnsw_geo_index_ef" yaml:"hnsw_geo_index_ef"`
 	AsyncIndexingEnabled                bool                           `json:"async_indexing_enabled" yaml:"async_indexing_enabled"`
-	Sentry                              *entsentry.ConfigOpts          `json:"sentry" yaml:"sentry"`
 	MetadataServer                      MetadataServer                 `json:"metadata_server" yaml:"metadata_server"`
 	SchemaHandlerConfig                 SchemaHandlerConfig            `json:"schema" yaml:"schema"`
 	UsageLimits                         UsageLimitsConfig              `json:"usage_limits" yaml:"usage_limits"`
@@ -268,6 +269,10 @@ type Config struct {
 	// off by default. With it off, new reindex submissions are refused and
 	// the backup path performs no reindex check.
 	RuntimeReindexEnabled bool `json:"runtime_reindex_enabled" yaml:"runtime_reindex_enabled"`
+
+	// RedactInternals (REDACT_INTERNALS) removes the hostname, the license ID and
+	// the backup modules' MetaInfo from /v1/meta.
+	RedactInternals bool `json:"redact_internals" yaml:"redact_internals"`
 
 	// TenantActivityReadLogLevel is 'debug' by default as every single READ
 	// interaction with a tenant leads to a log line. However, this may
@@ -311,8 +316,10 @@ type Config struct {
 	// A value of 0 means use the cluster node count (default behavior).
 	DefaultShardingCount *runtime.DynamicValue[int] `json:"default_sharding_count" yaml:"default_sharding_count"`
 
-	QueryBitmapBufsMaxMemory  int `json:"query_bitmap_bufs_max_memory" yaml:"query_bitmap_bufs_max_memory"`
-	QueryBitmapBufsMaxBufSize int `json:"query_bitmap_bufs_max_buf_size" yaml:"query_bitmap_bufs_max_buf_size"`
+	// QueryBitmapBufsMaxMemory is nil when unset, so QueryBitmapBufsIdleBudget derives the budget.
+	// A set 0 turns the in-memory tier off.
+	QueryBitmapBufsMaxMemory  *int `json:"query_bitmap_bufs_max_memory" yaml:"query_bitmap_bufs_max_memory"`
+	QueryBitmapBufsMaxBufSize int  `json:"query_bitmap_bufs_max_buf_size" yaml:"query_bitmap_bufs_max_buf_size"`
 
 	// InvertedSorterDisabled forces the "objects bucket" strategy and doesn't
 	// not consider inverted sorting, even when the query planner thinks this is
@@ -359,6 +366,9 @@ type Config struct {
 	// a beacon without a class on a property with several target classes, as
 	// with namespaces on. Deleting such a reference still works.
 	DisableMultiTargetReferencesWithoutClass *runtime.DynamicValue[bool] `json:"disable_multi_target_references_without_class" yaml:"disable_multi_target_references_without_class"`
+
+	// IdleShardCollector holds the runtime knobs of the licensed idle shard collector.
+	IdleShardCollector IdleShardCollector `json:"-" yaml:"-"`
 
 	// Configuration options for the batch streaming logic, e.g. soft memory backpressure.
 	BatchStream BatchStream `json:"batch_stream" yaml:"batch_stream"`
@@ -437,6 +447,10 @@ func (c *Config) Validate() error {
 		return configErr(err)
 	}
 
+	if err := c.validateStaticAPIKeyUserNames(); err != nil {
+		return configErr(err)
+	}
+
 	if err := c.Persistence.Validate(); err != nil {
 		return configErr(err)
 	}
@@ -469,7 +483,20 @@ func (c *Config) Validate() error {
 		return configErr(err)
 	}
 
+	if err := c.validateQueryBitmapBufsMaxMemory(); err != nil {
+		return configErr(err)
+	}
+
 	return nil
+}
+
+// validateQueryBitmapBufsMaxMemory refuses a negative config-file value, which
+// the environment parser already refuses.
+func (c *Config) validateQueryBitmapBufsMaxMemory() error {
+	if c.QueryBitmapBufsMaxMemory == nil {
+		return nil
+	}
+	return validateNonNegativeInt(*c.QueryBitmapBufsMaxMemory, queryBitmapBufsMaxMemoryEnv)
 }
 
 // validateOIDCNamespaceClaims requires the namespace + global-principal
@@ -497,13 +524,30 @@ func (c *Config) validateOIDCNamespaceClaims() error {
 	return nil
 }
 
-// validateUsageLimitsReplicationLinkage enforces the RF=1 precondition for the
-// object/tenant/shard usage limits: only the RF=1 deployment shape is
-// supported, so when any of those caps is set we require
-// REPLICATION_MAXIMUM_FACTOR=1 so per-class RF cannot exceed 1. The collection
-// cap is excluded because it predates this PR and tying it would be a breaking
-// change for existing operators.
+// validateStaticAPIKeyUserNames rejects a static API-key user named like
+// "acme:ops" on a namespace-enabled cluster. Permission checks and namespace
+// deletion would treat that global user as a user of namespace acme.
+func (c *Config) validateStaticAPIKeyUserNames() error {
+	if !c.Namespaces.Enabled || !c.Authentication.APIKey.Enabled {
+		return nil
+	}
+	for _, u := range c.Authentication.APIKey.Users {
+		if strings.Contains(u, schema.NamespaceSeparator) {
+			return fmt.Errorf("NAMESPACES_ENABLED=true requires static API-key user names without ':', got %q; "+
+				"revoke its roles before renaming it, or a dynamic user created later as %q inherits them", u, u)
+		}
+	}
+	return nil
+}
+
+// validateUsageLimitsReplicationLinkage requires REPLICATION_MAXIMUM_FACTOR=1
+// when NAMESPACES_ENABLED is false and an object, tenant or shard cap is set,
+// because those caps need RF=1 there (docs/usage_limits.md). The collection
+// cap is left out, so nodes whose operators already set it still start.
 func (c *Config) validateUsageLimitsReplicationLinkage() error {
+	if c.Namespaces.Enabled {
+		return nil
+	}
 	hasLimit := dynamicIntSet(c.UsageLimits.MaxObjectsCount) ||
 		dynamicIntSet(c.UsageLimits.MaxTenantsPerCollection) ||
 		dynamicIntSet(c.UsageLimits.MaxShardsPerCollection)
@@ -900,6 +944,10 @@ type Backup struct {
 	// Env: BACKUP_DEDUPE_CONVERGENCE_TIMEOUT, runtime config: backup_dedupe_convergence_timeout.
 	DedupeConvergenceTimeout *runtime.DynamicValue[time.Duration] `json:"dedupe_convergence_timeout" yaml:"dedupe_convergence_timeout"`
 
+	// DedupeEnabled lets create requests carry dedupeReplicas; read per request, so a runtime override needs no restart.
+	// Env: BACKUP_DEDUPE_ENABLED, runtime config: backup_dedupe_enabled.
+	DedupeEnabled *runtime.DynamicValue[bool] `json:"dedupe_enabled" yaml:"dedupe_enabled"`
+
 	// SkipAccessCheck disables the write+delete probe the backup client runs on
 	// initialize, deferring write/permission errors to backup time. Use it for
 	// least-privilege credentials that can write but lack DeleteObject.
@@ -1266,6 +1314,14 @@ type CORS struct {
 	AllowHeaders string `json:"allow_headers" yaml:"allow_headers"`
 }
 
+// ShutdownLog is filled by FromEnv from the environment or its defaults, so a
+// config-file value never takes effect.
+type ShutdownLog struct {
+	HeartbeatAfter    time.Duration             `json:"heartbeat_after"`
+	HeartbeatInterval time.Duration             `json:"heartbeat_interval"`
+	Thresholds        shutdownreport.Thresholds `json:"thresholds"`
+}
+
 // Export holds operator-level configuration for data exports.
 // Both fields support runtime overrides via the runtime config YAML
 // (using flat keys export_enabled / export_default_bucket).
@@ -1484,6 +1540,10 @@ func (f *WeaviateConfig) LoadConfig(flags *swag.CommandLineOptionsGroup, logger 
 
 	// Load config from flags
 	f.fromFlags(flags.Options.(*Flags))
+
+	if trimmed := f.Config.Authorization.Rbac.NormalizeGroups(); len(trimmed) > 0 {
+		logger.Warnf("rbac: configured groups %q carry the %q prefix; it was removed, set them without it", trimmed, conv.OIDC_GROUP_NAME_PREFIX)
+	}
 
 	return f.Config.Validate()
 }

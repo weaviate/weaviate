@@ -51,6 +51,7 @@ import (
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/file"
@@ -171,7 +172,8 @@ type ShardLike interface {
 
 	setFallbackToSearchable(fallback bool)
 	addJobToQueue(job job)
-	batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) error
+	// batchDeleteObject reports whether it wrote a tombstone; an absent object writes none.
+	batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) (bool, error)
 	putObjectLSM(ctx context.Context, object *storobj.Object, idBytes []byte) (objectInsertStatus, error)
 	mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument, idBytes []byte) (mutableMergeResult, error)
 	updatePropertySpecificIndices(ctx context.Context, object *storobj.Object, status objectInsertStatus) error
@@ -346,7 +348,9 @@ type Shard struct {
 	// countedStatus is the weaviate_index_shards_total bucket this shard is in, ""
 	// if uncounted. Separate from status.Status so a failed update cannot make
 	// release decrement a bucket never entered. Guarded by statusLock.
-	countedStatus       string
+	countedStatus string
+	// manualReadOnly mirrors a user-set READONLY in status, so an unload reads it without statusLock.
+	manualReadOnly      atomic.Bool
 	statusLock          sync.RWMutex
 	propertyIndicesLock sync.RWMutex
 	// geoInitLock serializes initGeoProp so a prop never has two indexes under
@@ -392,12 +396,6 @@ type Shard struct {
 	cycleCallbacks *shardCycleCallbacks
 	bitmapFactory  *roaringset.BitmapFactory
 	bitmapBufPool  roaringset.BitmapBufPool
-	// docIDPruneWatermark is the doc id counter read at shard init. Every id below it
-	// is written or dead forever, so a scan that finds no object row for it may drop it
-	// from the doc id universe. An id at or above it may belong to an insert that has
-	// allocated the id and not yet written the row; dropping that one would hide a live
-	// object from every deny-list filter until the next shard init.
-	docIDPruneWatermark uint64
 	// unreadableRowSampler rate-limits FindUUIDs' warning about rows with no readable id.
 	// Such a row is never pruned or deleted, so every later call would warn about it again.
 	unreadableRowSampler *logrusext.Sampler
@@ -447,10 +445,20 @@ type Shard struct {
 
 	// shutdownRequested marks shard as requested for shutdown
 	shutdownRequested atomic.Bool
+	// report is the one the last Shutdown call carried in its ctx.
+	// performShutdown records into it, also when refCountSub runs it.
+	report atomic.Pointer[shutdownreport.Report]
 	// dropRequested marks shard as requested for drop.
 	dropRequested atomic.Bool
+	// deferredShutdownDone, set by an unloading wrapper before it publishes the
+	// shard, runs once a shutdown deferred to the last release has shut it.
+	deferredShutdownDone func()
 
 	lazySegmentLoadingEnabled bool
+
+	// waitForCachePrefill is whether this build waits for the vector cache prefill; a wrapper's reload never does.
+	// Without the wait hnsw prefills serially by id: the parallel scan overwrites cached vectors and races live writes.
+	waitForCachePrefill bool
 
 	// metricsRegistered tracks whether this shard was registered with shard lifecycle metrics
 	// (e.g., NewLoadedShard or FinishLoadingShard was called). This prevents double-counting

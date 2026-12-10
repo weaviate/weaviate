@@ -14,7 +14,7 @@ package db
 import (
 	"context"
 	"encoding/binary"
-	"fmt"
+	stderrors "errors"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -55,6 +55,10 @@ type VectorIndexQueue struct {
 	dims atomic.Int32
 
 	vectorIndex VectorIndex
+
+	// switching keeps the scheduler from starting a batch while the queue is
+	// handed to another index, even if something else resumes the queue
+	switching atomic.Bool
 }
 
 // geoQueueChunkSize bounds how much work one geo queue batch hands to a
@@ -112,7 +116,7 @@ func newVectorIndexQueueWithID(
 
 	q, err := queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:        fmt.Sprintf("vector_index_queue_%s_%s", shard.ID(), queueID),
+			ID:        queue.ShardQueueID("vector_index_queue", shard.index.Config.ClassName.String(), shard.Name(), queueID),
 			Logger:    logger,
 			Scheduler: shard.scheduler,
 			Dir:       filepath.Join(shard.path(), helpers.QueueDirName(queueID)),
@@ -138,7 +142,11 @@ func newVectorIndexQueueWithID(
 
 		viq.restoreDimensions()
 
-		shard.scheduler.RegisterQueue(&viq)
+		err = shard.scheduler.RegisterQueue(&viq)
+		if err != nil {
+			err = stderrors.Join(err, q.Close(context.Background()))
+			return nil, errors.Wrap(err, "failed to register vector index queue")
+		}
 	}
 
 	return &viq, nil
@@ -323,6 +331,9 @@ func (iq *VectorIndexQueue) Flush() error {
 }
 
 func (iq *VectorIndexQueue) BeforeSchedule() (skip bool) {
+	if iq.switching.Load() {
+		return true
+	}
 	return iq.checkCompressionSettings()
 }
 

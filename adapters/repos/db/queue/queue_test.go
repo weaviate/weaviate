@@ -49,6 +49,24 @@ func TestNewDiskQueue(t *testing.T) {
 	require.Equal(t, "test_queue", q.ID())
 }
 
+func TestShardQueueIDsOfDifferentNamesDiffer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		a, b [3]string // collection, shard, vector index
+	}{
+		{name: "same tenant in two collections", a: [3]string{"Docs", "t0", "main"}, b: [3]string{"Notes", "t0", "main"}},
+		{name: "underscore moved from tenant to vector", a: [3]string{"Docs", "acme", "body_title"}, b: [3]string{"Docs", "acme_body", "title"}},
+		{name: "underscore moved from collection to tenant", a: [3]string{"Foo_bar", "x", "main"}, b: [3]string{"Foo", "bar_x", "main"}},
+		{name: "namespaced collections", a: [3]string{"ns-a:Docs", "t0", "main"}, b: [3]string{"ns-b:Docs", "t0", "main"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NotEqual(t,
+				ShardQueueID("kind", tc.a[0], tc.a[1], tc.a[2]),
+				ShardQueueID("kind", tc.b[0], tc.b[1], tc.b[2]))
+		})
+	}
+}
+
 func TestQueuePush(t *testing.T) {
 	s := makeScheduler(t)
 	s.Start()

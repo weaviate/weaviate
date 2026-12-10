@@ -62,7 +62,7 @@ func TestQueryReplica(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		rindex := Index{"C", &test.schema, nil, &test.resolver}
+		rindex := Index{"C", &test.schema, nil, nil, &test.resolver}
 		got, lastNode, err := rindex.queryReplicas(test.ctx, "S", doIf(test.targetNode))
 		if !test.success {
 			if got != nil {
@@ -155,7 +155,7 @@ func TestTimedOutPeers(t *testing.T) {
 // without touching state shared with the others (run with -race).
 func TestQueryAllReplicasConcurrentErrors(t *testing.T) {
 	resolver, schema := newFakeResolver(0, 8), newFakeSchema(0, 8)
-	rindex := Index{"C", &schema, nil, &resolver}
+	rindex := Index{"C", &schema, nil, nil, &resolver}
 	do := func(node, host string) (ReplicasSearchResult, error) {
 		if node == "N1" || node == "N3" || node == "N5" || node == "N7" {
 			return ReplicasSearchResult{}, errAny

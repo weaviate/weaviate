@@ -273,6 +273,21 @@ func TestNamespaces_DeleteClassVectorIndex(t *testing.T) {
 		return cfg.VectorIndexType
 	}
 
+	// requireVectorDropped waits for `vec` to be removed from `qualified`. The
+	// drop's "none" marker is transient: the cleanup task removes the entry,
+	// on an empty class often before the next schema read.
+	requireVectorDropped := func(t *testing.T, qualified, vec string) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			got, err := helper.GetClassWithoutAssert(t, qualified, adminKey)
+			if !assert.NoError(c, err) {
+				return
+			}
+			_, ok := got.VectorConfig[vec]
+			assert.False(c, ok, "vector config %q still present on %q", vec, qualified)
+		}, 2*time.Minute, 250*time.Millisecond)
+	}
+
 	t.Run("namespaced user drops named vector by short name", func(t *testing.T) {
 		helper.CreateClassAuth(t, classWithTwoVectors("Movies"), user1Key)
 		defer helper.DeleteClassAuth(t, ns1+":Movies", adminKey)
@@ -280,7 +295,7 @@ func TestNamespaces_DeleteClassVectorIndex(t *testing.T) {
 
 		require.NoError(t, deleteVectorIndexAuth(t, "Movies", "vec1", user1Key))
 
-		assert.Equal(t, "none", vectorIndexType(t, ns1+":Movies", "vec1"))
+		requireVectorDropped(t, ns1+":Movies", "vec1")
 		assert.Equal(t, "hnsw", vectorIndexType(t, ns1+":Movies", "vec2"))
 	})
 
@@ -291,7 +306,8 @@ func TestNamespaces_DeleteClassVectorIndex(t *testing.T) {
 
 		require.NoError(t, deleteVectorIndexAuth(t, ns1+":Shows", "vec1", adminKey))
 
-		assert.Equal(t, "none", vectorIndexType(t, ns1+":Shows", "vec1"))
+		requireVectorDropped(t, ns1+":Shows", "vec1")
+		assert.Equal(t, "hnsw", vectorIndexType(t, ns1+":Shows", "vec2"))
 	})
 
 	t.Run("alias is not a backdoor: DeleteClassVectorIndex by alias name fails and underlying class unchanged", func(t *testing.T) {
@@ -310,13 +326,7 @@ func TestNamespaces_DeleteClassVectorIndex(t *testing.T) {
 
 func TestNamespaces_PropertyTokenize(t *testing.T) {
 	t.Parallel()
-	ns1 := uniqueNS()
-
-	helper.CreateNamespace(t, ns1, adminKey)
-	defer helper.DeleteNamespace(t, ns1, adminKey)
-
-	user1Key := createNamespacedUser(t, "u1", ns1, adminKey)
-	t.Cleanup(func() { helper.DeleteUser(t, ns1+":u1", adminKey) })
+	ns1, ns2, user1Key, user2Key := twoNamespaces(t)
 
 	// classWithTokenizedTitle returns a class with a `title` text property using
 	// the "word" tokenization, so propertyTokenize has something to split on.
@@ -365,6 +375,19 @@ func TestNamespaces_PropertyTokenize(t *testing.T) {
 		got, err := tokenizePropertyAuth(t, ns1+":Shows", "title", "Hello World", adminKey)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"hello", "world"}, got.Indexed)
+	})
+
+	t.Run("namespaced user cannot tokenize a property of another namespace's class", func(t *testing.T) {
+		helper.CreateClassAuth(t, classWithTokenizedTitle("Plays"), user2Key)
+		defer helper.DeleteClassAuth(t, ns2+":Plays", adminKey)
+
+		_, err := tokenizePropertyAuth(t, "Plays", "title", "Hello World", user1Key)
+		var notFound *schema.SchemaObjectsPropertiesTokenizeNotFound
+		require.True(t, errors.As(err, &notFound), "short name must resolve in ns1, got %T: %v", err, err)
+
+		_, err = tokenizePropertyAuth(t, ns2+":Plays", "title", "Hello World", user1Key)
+		var unproc *schema.SchemaObjectsPropertiesTokenizeUnprocessableEntity
+		require.True(t, errors.As(err, &unproc), "qualified name must be refused, got %T: %v", err, err)
 	})
 }
 

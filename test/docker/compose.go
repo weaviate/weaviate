@@ -58,6 +58,7 @@ import (
 	modqnaopenai "github.com/weaviate/weaviate/modules/qna-openai"
 	modrerankercohere "github.com/weaviate/weaviate/modules/reranker-cohere"
 	modrerankercontextualai "github.com/weaviate/weaviate/modules/reranker-contextualai"
+	modrerankerdigitalocean "github.com/weaviate/weaviate/modules/reranker-digitalocean"
 	modrerankerjinaai "github.com/weaviate/weaviate/modules/reranker-jinaai"
 	modrerankernvidia "github.com/weaviate/weaviate/modules/reranker-nvidia"
 	modrerankeropenai "github.com/weaviate/weaviate/modules/reranker-openai"
@@ -462,6 +463,12 @@ func (d *Compose) WithRerankerJinaAI(apiKey string) *Compose {
 func (d *Compose) WithRerankerNvidia(apiKey string) *Compose {
 	d.weaviateEnvs["NVIDIA_APIKEY"] = apiKey
 	d.enableModules = append(d.enableModules, modrerankernvidia.Name)
+	return d
+}
+
+func (d *Compose) WithRerankerDigitalOcean(apiKey string) *Compose {
+	d.weaviateEnvs["DIGITALOCEAN_APIKEY"] = apiKey
+	d.enableModules = append(d.enableModules, modrerankerdigitalocean.Name)
 	return d
 }
 
@@ -1232,9 +1239,8 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 	if d.withWeaviateNamespaces {
 		settings["NAMESPACES_ENABLED"] = "true"
 		settings["DISABLE_GRAPHQL"] = "true"
-		// enforceNamespaceStartupInvariants refuses to start a namespaced
-		// cluster with any other value.
-		settings["REPLICATION_MAXIMUM_FACTOR"] = "1"
+		// A namespace create without home_nodes picks this many home nodes.
+		settings["REPLICATION_MAXIMUM_FACTOR"] = "3"
 		// Tight cleanup tick for acceptance: deletion tests poll for the
 		// 404 that arrives once the leader has finished tearing down the
 		// namespace's classes, aliases, and users.

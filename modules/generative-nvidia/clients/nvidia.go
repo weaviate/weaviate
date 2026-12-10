@@ -65,7 +65,7 @@ func (v *nvidia) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	params := v.getParameters(cfg, options)
 	debugInformation := v.getDebugInformation(debug, prompt)
 
-	nvidiaUrl, err := v.getNvidiaUrl(ctx, params.BaseURL)
+	nvidiaUrl, err := v.getNvidiaUrl(ctx, params.BaseURL, config.NewClassSettings(cfg).BaseURL())
 	if err != nil {
 		return nil, err
 	}
@@ -84,6 +84,10 @@ func (v *nvidia) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	apiKey, err := v.getApiKey(ctx)
 	if err != nil {
 		return nil, errors.Wrapf(err, "NVIDIA API Key")
+	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Nvidia-Api-Key", nvidiaUrl,
+		[]string{v.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
 	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
@@ -110,6 +114,9 @@ func (v *nvidia) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	var resBody generateResponse
 	if err := json.Unmarshal(bodyBytes, &resBody); err != nil {
 		return nil, fmt.Errorf("failed to parse generative response (status %d): %w", res.StatusCode, err)
+	}
+	if len(resBody.Choices) == 0 {
+		return nil, errors.Errorf("NVIDIA API returned no choices")
 	}
 
 	textResponse := resBody.Choices[0].Message.Content
@@ -181,8 +188,8 @@ func GetResponseParams(result map[string]interface{}) *responseParams {
 	return nil
 }
 
-func (v *nvidia) getNvidiaUrl(ctx context.Context, baseURL string) (string, error) {
-	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Nvidia-Baseurl", baseURL)
+func (v *nvidia) getNvidiaUrl(ctx context.Context, baseURL, classBaseURL string) (string, error) {
+	passedBaseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Nvidia-Baseurl", baseURL, classBaseURL, "X-Nvidia-Api-Key")
 	if err != nil {
 		return "", err
 	}

@@ -13,7 +13,6 @@ package db
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -43,7 +42,7 @@ import (
 // Before each shard it refuses a collection whose namespace is not active, so
 // a namespace suspended while it runs stops it at the next shard.
 func (db *DB) EditOpBucketsForShards(ctx context.Context, collection string, shardNames []string) (map[string]editOpBucket, error) {
-	idx := db.GetIndex(entschema.ClassName(collection))
+	idx := db.GetIndex(ctx, entschema.ClassName(collection))
 	if idx == nil {
 		return nil, fmt.Errorf("index for collection %q not found", collection)
 	}
@@ -92,7 +91,7 @@ func (db *DB) loadEditOpBucket(ctx context.Context, idx *Index, collection, name
 // lazy/inactive shards would otherwise mass-load them); an unloaded shard's op is
 // disarmed by the sweep on its next load instead.
 func (db *DB) EditOpBucketsForLoadedShards(collection string, shardNames []string) (map[string]editOpBucket, error) {
-	idx := db.GetIndex(entschema.ClassName(collection))
+	idx := db.GetIndex(context.Background(), entschema.ClassName(collection))
 	if idx == nil {
 		return nil, fmt.Errorf("index for collection %q not found", collection)
 	}
@@ -120,7 +119,7 @@ func loadedEditOpBucket(idx *Index, name string) *lsmkv.Bucket {
 // EnsureDroppedVectorFilesRemoved removes the on-disk artifacts (LSM buckets +
 // HNSW dirs) of the dropped named vectors for a shard. Idempotent (os.RemoveAll).
 func (db *DB) EnsureDroppedVectorFilesRemoved(collection, shardName string, targets []string) error {
-	idx := db.GetIndex(entschema.ClassName(collection))
+	idx := db.GetIndex(context.Background(), entschema.ClassName(collection))
 	if idx == nil {
 		return fmt.Errorf("index for collection %q not found", collection)
 	}
@@ -165,7 +164,7 @@ func (db *DB) EnsureDroppedVectorFilesRemoved(collection, shardName string, targ
 // a completed unit stays credited even when its round fails, so the next round
 // would skip the shard and the rows could outlive the drop.
 func (db *DB) RemoveDroppedVectorDimensions(ctx context.Context, collection, shardName string, targets []string) error {
-	idx := db.GetIndex(entschema.ClassName(collection))
+	idx := db.GetIndex(ctx, entschema.ClassName(collection))
 	if idx == nil {
 		return fmt.Errorf("index for collection %q not found", collection)
 	}
@@ -269,7 +268,8 @@ func invalidateComputedUsage(idx *Index, shardName string) error {
 // schemaClassUpdater lets tests fake *schema.Manager's class updates.
 type schemaClassUpdater interface {
 	local.ClassReader
-	UpdateClassInternal(ctx context.Context, collection string, updated *models.Class, origin api.ClassUpdateOrigin) error
+	UpdateClassInternal(ctx context.Context, collection string, updated *models.Class, origin api.ClassUpdateOrigin, field string, more ...string) error
+	ReplaceClassInternal(ctx context.Context, collection string, updated *models.Class, origin api.ClassUpdateOrigin) error
 }
 
 // schemaVectorConfigFinalizer removes dropped named-vector entries from a class's
@@ -283,20 +283,6 @@ type schemaVectorConfigFinalizer struct {
 // the DropVectorIndexProvider (exported so the REST wiring can pass it).
 func NewSchemaVectorConfigFinalizer(mgr *schema.Manager) *schemaVectorConfigFinalizer {
 	return &schemaVectorConfigFinalizer{mgr: mgr}
-}
-
-// deepCopyClass returns a fully independent copy (JSON round-trip; finalize is
-// rare, cost is irrelevant).
-func deepCopyClass(c *models.Class) (*models.Class, error) {
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return nil, err
-	}
-	var cp models.Class
-	if err := json.Unmarshal(raw, &cp); err != nil {
-		return nil, err
-	}
-	return &cp, nil
 }
 
 const dropVectorFinalizeMaxAttempts = 5
@@ -313,7 +299,7 @@ func (f *schemaVectorConfigFinalizer) RemoveDroppedVectorConfig(ctx context.Cont
 		// ReadOnlyClass returns a SHALLOW clone whose nested pointers are shared
 		// with the live FSM class; the update path (setClassDefaults etc.) writes
 		// through them. Deep-copy before mutating anything.
-		next, err := deepCopyClass(orig)
+		next, err := modelsext.DeepCopyClass(orig)
 		if err != nil {
 			return fmt.Errorf("drop-vector finalize: copy class %q: %w", collection, err)
 		}
@@ -337,7 +323,7 @@ func (f *schemaVectorConfigFinalizer) RemoveDroppedVectorConfig(ctx context.Cont
 		// the FSM keeps the legacy fields genuinely empty — nothing to set
 		// here.
 
-		if err := f.mgr.UpdateClassInternal(ctx, collection, next, api.ClassUpdateOriginDropVectorFinalize); err != nil {
+		if err := f.mgr.ReplaceClassInternal(ctx, collection, next, api.ClassUpdateOriginDropVectorFinalize); err != nil {
 			lastErr = err
 			select {
 			case <-ctx.Done():

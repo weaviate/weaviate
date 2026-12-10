@@ -67,7 +67,7 @@ func TestMain(m *testing.M) {
 // setupSharedCluster creates a single-node Weaviate cluster with filesystem backup enabled.
 // The cluster includes:
 // - Single-node Weaviate (filesystem backup only works on single-node clusters)
-// - Filesystem backup module with BACKUP_FILESYSTEM_PATH=/tmp/backups
+// - Filesystem backup module with BACKUP_FILESYSTEM_PATH=/tmp/backups and /tmp/extra allowed
 // - text2vec-model2vec vectorizer (for tests that need vectorization)
 // - Async indexing and a debug port, which the dynamic index test needs
 func setupSharedCluster(ctx context.Context) (*docker.DockerCompose, error) {
@@ -83,6 +83,7 @@ func setupSharedCluster(ctx context.Context) (*docker.DockerCompose, error) {
 	// queue chunk from sitting unindexed for the default interval.
 	compose, err := docker.New().
 		WithBackendFilesystem().
+		WithWeaviateEnv("BACKUP_FILESYSTEM_ALLOWED_PATHS", "/tmp/extra").
 		WithText2VecModel2Vec().
 		WithWeaviateEnv("PERSISTENCE_LSM_MAX_SEGMENT_SIZE", "1024").
 		WithWeaviateEnv("ASYNC_INDEXING", "true").

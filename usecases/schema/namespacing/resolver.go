@@ -56,10 +56,17 @@ func StripQualification(name string) string {
 	return name
 }
 
+// IsClassified reports whether principal carries exactly one of a namespace and
+// the global-operator flag. Callers apply it only on namespace-enabled clusters,
+// where every authenticated principal must satisfy it.
+func IsClassified(principal *models.Principal) bool {
+	return principal != nil && (principal.Namespace != "") != principal.IsGlobalOperator
+}
+
 // ConfinedNamespace returns the namespace a caller's RBAC reads and writes are
-// confined to, or "" when the caller is unconfined: nil, a global operator, or
-// namespace-less. An operator is unconfined even if a namespace were ever set on
-// it, so the confine decision and the read-strip decision share one predicate.
+// confined to, or "" when the caller is nil, a global operator whatever its
+// namespace, or namespace-less. On a namespace-enabled cluster, "" for a non-nil
+// caller means a global operator only because the caller already passed IsClassified.
 func ConfinedNamespace(principal *models.Principal) string {
 	if principal == nil || principal.IsGlobalOperator {
 		return ""
@@ -91,7 +98,7 @@ func KeepOwnNamespace[T any](principal *models.Principal, items []T, namespaceOf
 // Rejects with `<name> is not a valid class name`:
 //   - any prefix from a namespaced principal (resolver adds it for them)
 //   - a prefix naming a different namespace from sourceClass
-//   - a prefix with no class after it
+//   - an empty target, or a prefix with no class after it
 //
 // NS-disabled: pass-through. Centralises the policy shared by
 // every reference write and by QualifyPropertyDataTypes. Callers handle an

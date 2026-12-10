@@ -87,7 +87,7 @@ func (v *anyscale) Generate(ctx context.Context, cfg moduletools.ClassConfig, pr
 	params := v.getParameters(cfg, options)
 	debugInformation := v.getDebugInformation(debug, prompt)
 
-	anyscaleUrl, err := v.getAnyscaleUrl(ctx, params.BaseURL)
+	anyscaleUrl, err := v.getAnyscaleUrl(ctx, params.BaseURL, config.NewClassSettings(cfg).BaseURL())
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +115,10 @@ func (v *anyscale) Generate(ctx context.Context, cfg moduletools.ClassConfig, pr
 	if err != nil {
 		return nil, errors.Wrapf(err, "Anyscale (OpenAI) API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Anyscale-Api-Key", anyscaleUrl,
+		[]string{v.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
 
@@ -140,6 +144,9 @@ func (v *anyscale) Generate(ctx context.Context, cfg moduletools.ClassConfig, pr
 		}
 		return nil, errors.Errorf("connection to Anyscale API failed with status: %d", res.StatusCode)
 	}
+	if len(resBody.Choices) == 0 {
+		return nil, errors.Errorf("Anyscale API returned no choices")
+	}
 
 	textResponse := resBody.Choices[0].Message.Content
 
@@ -149,8 +156,8 @@ func (v *anyscale) Generate(ctx context.Context, cfg moduletools.ClassConfig, pr
 	}, nil
 }
 
-func (v *anyscale) getAnyscaleUrl(ctx context.Context, baseURL string) (string, error) {
-	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Anyscale-Baseurl", baseURL)
+func (v *anyscale) getAnyscaleUrl(ctx context.Context, baseURL, classBaseURL string) (string, error) {
+	passedBaseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Anyscale-Baseurl", baseURL, classBaseURL, "X-Anyscale-Api-Key")
 	if err != nil {
 		return "", err
 	}

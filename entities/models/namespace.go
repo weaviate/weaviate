@@ -34,7 +34,7 @@ type Namespace struct {
 	// Deprecated: use home_nodes. Holds the first entry of `home_nodes`.
 	HomeNode string `json:"home_node,omitempty"`
 
-	// The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. A collection or tenant with replication factor N below the list length is placed on the first N entries that are storage nodes.
+	// The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. Of the entries that are storage nodes, a collection with replication factor N goes on the N with the most free disk when it is created. So does a tenant when it is unfrozen. The tenants one request adds spread over every entry that is a storage node, starting at the one with the most free disk.
 	// Max Items: 64
 	HomeNodes []string `json:"home_nodes"`
 

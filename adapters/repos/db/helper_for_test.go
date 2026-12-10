@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -44,6 +45,7 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 	esync "github.com/weaviate/weaviate/entities/sync"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
+	"github.com/weaviate/weaviate/entities/versioned"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/memwatch"
@@ -273,6 +275,14 @@ func testShardMultiTenant(t testing.TB, ctx context.Context, className string, i
 		false, false, indexOpts...)
 }
 
+// emptySchemaReader is a local schema that holds no class, so a GetIndex miss
+// returns at once.
+func emptySchemaReader(t *testing.T) local.SchemaReader {
+	sr := local.NewMockSchemaReader(t)
+	sr.EXPECT().ReadOnlyVersionedClass(mock.Anything).Return(versioned.Class{}).Maybe()
+	return sr
+}
+
 func createTestDatabaseWithClass(t *testing.T, metrics *monitoring.PrometheusMetrics, classes ...*models.Class) *DB {
 	t.Helper()
 	return createTestDatabaseWithNamespaces(t, metrics, nil, classes...)
@@ -318,6 +328,7 @@ func openTestDatabase(t *testing.T, dir string, shardState *sharding.State, metr
 	mockSchemaReader.EXPECT().LocalActiveShardsCount(mock.Anything).Return(1, nil).Maybe()
 	mockSchemaReader.EXPECT().ShardReplicas(mock.Anything, mock.Anything).Return([]string{"node1"}, nil).Maybe()
 	mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
+	mockSchemaReader.EXPECT().ReadOnlyVersionedClass(mock.Anything).Return(versioned.Class{}).Maybe()
 	mockReplicationFSMReader := replicationTypes.NewMockReplicationFSMReader(t)
 	mockReplicationFSMReader.EXPECT().FilterOneShardReplicasRead(mock.Anything, mock.Anything, mock.Anything).Return([]string{"node1"}).Maybe()
 	mockReplicationFSMReader.EXPECT().FilterOneShardReplicasWrite(mock.Anything, mock.Anything, mock.Anything).Return([]string{"node1"}).Maybe()
@@ -374,7 +385,7 @@ func getSingleShardNameFromRepo(repo *DB, className string) string {
 		log.Printf("Vector dimensions tracking is disabled, returning 0")
 		return shardName
 	}
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	index.ForEachShard(func(name string, shard ShardLike) error {
 		shardName = shard.Name()
 		return nil
@@ -503,6 +514,7 @@ func setupTestShardWithSettings(t testing.TB, ctx context.Context, class *models
 		localNodeName,
 		getDeletionStrategy,
 		repClient,
+		nil,
 		monitoring.GetMetrics(),
 		logger,
 	)
@@ -718,4 +730,10 @@ func shutdownIndexOnCleanup(t *testing.T, index *Index) {
 			t.Errorf("shutdown index: %v", err)
 		}
 	})
+}
+
+// slowestEntries splits a slowest_indexes or slowest_shards value into its
+// name=duration entries.
+func slowestEntries(field any) []string {
+	return strings.Split(field.(string), ",")
 }

@@ -34,6 +34,9 @@ func testText2VecDigitalOcean(host string) func(t *testing.T) {
 			dimensions int
 		}{
 			{
+				name: "default model from DIGITALOCEAN_TEXT2VEC_DEFAULT_MODEL",
+			},
+			{
 				name:  "qwen3-embedding-0.6b",
 				model: "qwen3-embedding-0.6b",
 			},
@@ -43,7 +46,9 @@ func testText2VecDigitalOcean(host string) func(t *testing.T) {
 				settings := map[string]any{
 					"properties":         []any{"description"},
 					"vectorizeClassName": false,
-					"model":              tt.model,
+				}
+				if tt.model != "" {
+					settings["model"] = tt.model
 				}
 				if tt.dimensions > 0 {
 					settings["dimensions"] = tt.dimensions

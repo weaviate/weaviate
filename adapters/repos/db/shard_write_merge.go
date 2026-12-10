@@ -233,6 +233,11 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 		if err := s.upsertObjectDataLSM(bucket, idBytes, objBytes, status.docID); err != nil {
 			return errors.Wrap(err, "upsert object data")
 		}
+		// Out of the universe right after the row write, so NotEqual cannot match an id the
+		// vector index still holds, and no later failure can strand it there.
+		if status.docIDChanged {
+			s.bitmapFactory.RemoveIds(status.oldDocID)
+		}
 
 		// Tee before hashtree: the bucket is the SSOT for movement catchup.
 		// This path does NOT funnel through putObjectLSM, so it needs its own tee.

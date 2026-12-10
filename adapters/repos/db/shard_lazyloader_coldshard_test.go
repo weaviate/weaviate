@@ -99,6 +99,7 @@ func newLazyLoadRepoWithConfig(t *testing.T, shardState *sharding.State,
 	}
 	mockSchemaReader := local.NewMockSchemaReader(t)
 	mockSchemaReader.EXPECT().Shards(mock.Anything).Return(shardState.AllPhysicalShards(), nil).Maybe()
+	mockSchemaReader.EXPECT().LocalActiveShardsCount(mock.Anything).Return(len(shardState.AllPhysicalShards()), nil).Maybe()
 	mockSchemaReader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(className string, retryIfClassNotFound bool, readFunc func(*models.Class, *sharding.State) error) error {
 		return readFunc(&models.Class{Class: className}, shardState)
 	}).Maybe()
@@ -108,6 +109,8 @@ func newLazyLoadRepoWithConfig(t *testing.T, shardState *sharding.State,
 	mockReplicationFSMReader := replicationTypes.NewMockReplicationFSMReader(t)
 	mockReplicationFSMReader.EXPECT().FilterOneShardReplicasRead(mock.Anything, mock.Anything, mock.Anything).Return([]string{"node1"}).Maybe()
 	mockReplicationFSMReader.EXPECT().FilterOneShardReplicasWrite(mock.Anything, mock.Anything, mock.Anything).Return([]string{"node1"}).Maybe()
+	mockReplicationFSMReader.EXPECT().HasActiveSourceReplicationForShard(mock.Anything, mock.Anything, mock.Anything).Return(false).Maybe()
+	mockReplicationFSMReader.EXPECT().HasActiveTargetReplicationForShard(mock.Anything, mock.Anything, mock.Anything).Return(false).Maybe()
 	mockNodeSelector := cluster.NewMockNodeSelector(t)
 	mockNodeSelector.EXPECT().LocalName().Return("node1").Maybe()
 	mockNodeSelector.EXPECT().NodeHostname(mock.Anything).Return("node1", true).Maybe()
@@ -152,7 +155,7 @@ func newAddPropertyLazyFixture(t *testing.T, className string, shardState *shard
 	schemaClass := newClassWithWarmProp(className)
 	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{schemaClass}}}
 
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, index)
 
 	return &addPropertyLazyFixture{migrator: migrator, index: index, schemaClass: schemaClass}
@@ -895,5 +898,27 @@ func TestUpdateIndex_TenantReconcileDoesNotForceLoadHotShards(t *testing.T) {
 	for name, shard := range cold {
 		require.False(t, shard.isLoaded(),
 			"reconciling tenant %q must not open its shard inside the apply", name)
+	}
+}
+
+func TestStartupSpecifiedIndexReindexNeverLoadsAnotherClassShard(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []func(*Config)
+	}{
+		{name: "collector off"},
+		{name: "collector on", opts: []func(*Config){withShardUnloader(newFakeShardUnloader())}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAddPropertyLazyFixture(t, "Unrelated", multiShardState(), tt.opts...)
+			cold := f.coldShards(t)
+			require.NoError(t, f.migrator.doInvertedReindex(testCtx(), map[string]any{
+				"ShardInvertedReindexTask_SpecifiedIndex": map[string][]string{"Target": {"warm"}},
+			}))
+			for name, shard := range cold {
+				require.False(t, shard.isLoaded(), "shard %q", name)
+			}
+		})
 	}
 }

@@ -169,6 +169,7 @@ func (s *Shard) updateStatusUnlocked(in, reason string) error {
 	oldStatus := s.status.Status
 	s.status.Status = targetStatus
 	s.status.Reason = reason
+	s.manualReadOnly.Store(targetStatus == storagestate.StatusReadOnly && reason == statusReasonManualUpdate)
 
 	logger := s.index.logger.WithFields(logrus.Fields{
 		"action": "update_shard_status",

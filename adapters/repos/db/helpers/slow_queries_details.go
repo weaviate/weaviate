@@ -14,7 +14,6 @@ package helpers
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -294,17 +293,6 @@ func appendValuesLocked[T any](details *SlowQueryDetails, key string, values []T
 
 	details.values[key] = append(asList, values...)
 	return true
-}
-
-func SprintfWithNesting(nesting int, format string, args ...any) string {
-	nestingPrefix := "  "
-	listItem := " - "
-	prefix := ""
-	for i := 0; i < nesting; i++ {
-		prefix += nestingPrefix
-	}
-	prefix += listItem
-	return fmt.Sprintf("%s%s", prefix, fmt.Sprintf(format, args...))
 }
 
 // ExtractSlowQueryDetails reduces a copy and leaves the stored lists intact,

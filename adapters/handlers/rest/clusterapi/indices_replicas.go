@@ -31,6 +31,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/shared"
 	"github.com/weaviate/weaviate/cluster/router/types"
+	"github.com/weaviate/weaviate/entities/backgroundaccess"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/replica"
@@ -475,7 +476,13 @@ func (i *replicatedIndices) getObjectsDigest() http.Handler {
 			return
 		}
 
-		results, err := i.replicator.DigestObjects(r.Context(), index, shard, ids)
+		schemaVersion, err := extractSchemaVersionFromUrlQuery(r.URL.Query())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		results, err := i.replicator.DigestObjects(r.Context(), index, shard, ids, schemaVersion)
 		if err != nil && errors.As(err, &enterrors.ErrUnprocessable{}) {
 			http.Error(w, "digest objects: "+err.Error(), http.StatusUnprocessableEntity)
 			return
@@ -520,7 +527,13 @@ func (i *replicatedIndices) getObjectsDigestsInRange() http.Handler {
 			return
 		}
 
-		digests, err := i.replicator.DigestObjectsInRange(r.Context(), index, shard, rangeReq.InitialUUID, rangeReq.FinalUUID, rangeReq.Limit)
+		schemaVersion, err := extractSchemaVersionFromUrlQuery(r.URL.Query())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		digests, err := i.replicator.DigestObjectsInRange(r.Context(), index, shard, rangeReq.InitialUUID, rangeReq.FinalUUID, rangeReq.Limit, schemaVersion)
 		if err != nil {
 			http.Error(w, "digest objects in range: "+err.Error(),
 				asyncCheckpointHTTPStatus(err))
@@ -984,7 +997,8 @@ func (i *replicatedIndices) deleteObjects() http.Handler {
 			return
 		}
 
-		resp := i.replicator.ReplicateDeletions(r.Context(), index, shard, requestID, uuids, deletionTimeUnix, dryRun, schemaVersion)
+		ctx := backgroundaccess.FromHeader(r.Context(), r.Header)
+		resp := i.replicator.ReplicateDeletions(ctx, index, shard, requestID, uuids, deletionTimeUnix, dryRun, schemaVersion)
 		if shared.LocalIndexNotReady(resp) {
 			http.Error(w, resp.FirstError().Error(), http.StatusServiceUnavailable)
 			return
@@ -1074,7 +1088,13 @@ func (i *replicatedIndices) getObject() http.Handler {
 
 		defer r.Body.Close()
 
-		resp, err := i.replicator.FetchObject(r.Context(), index, shard, strfmt.UUID(id))
+		schemaVersion, err := extractSchemaVersionFromUrlQuery(r.URL.Query())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		resp, err := i.replicator.FetchObject(r.Context(), index, shard, strfmt.UUID(id), schemaVersion)
 		if err != nil && errors.As(err, &enterrors.ErrUnprocessable{}) {
 			http.Error(w, "fetch objects: "+err.Error(), http.StatusUnprocessableEntity)
 			return
@@ -1130,7 +1150,13 @@ func (i *replicatedIndices) getObjectsMulti() http.Handler {
 			return
 		}
 
-		resp, err := i.replicator.FetchObjects(r.Context(), index, shard, ids)
+		schemaVersion, err := extractSchemaVersionFromUrlQuery(r.URL.Query())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		resp, err := i.replicator.FetchObjects(r.Context(), index, shard, ids, schemaVersion)
 		if err != nil && errors.As(err, &enterrors.ErrUnprocessable{}) {
 			http.Error(w, "fetch objects: "+err.Error(), http.StatusUnprocessableEntity)
 			return

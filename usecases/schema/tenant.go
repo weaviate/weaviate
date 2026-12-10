@@ -123,9 +123,9 @@ func (h *Handler) tenantClusterNodes(qualifiedClass string) ([]string, error) {
 	if !h.config.Namespaces.Enabled {
 		return h.membership.StorageCandidates(), nil
 	}
-	// TODO(v1.42): send nil for SchemaManager to fill from HomeNodes at apply.
-	// v1.38 to v1.40 nodes refuse a tenant with no nodes. The fill cannot skip
-	// home nodes that are not storage candidates, so nil gives up that skip.
+	// TODO(v1.42): send nil for a namespaced class once every leader runs
+	// SchemaManager.WriteTenantNodes. An older leader appends nil, which apply
+	// fills from HomeNodes without skipping home nodes that are not storage candidates.
 	factor := h.schemaReader.ClassInfo(qualifiedClass).ReplicationFactor
 	return h.namespaceCandidates(qualifiedClass, int64(factor))
 }
@@ -140,6 +140,7 @@ func (h *Handler) updateTenantsClusterNodes(qualifiedClass string,
 	if namespacing.NamespaceFromQualified(qualifiedClass) == "" {
 		return h.tenantClusterNodes(qualifiedClass)
 	}
+	// TODO(v1.42): return nil without asking the leader, once tenantClusterNodes sends nil.
 	held, _, err := h.schemaManager.TenantsShardsFromLeader(qualifiedClass, names...)
 	if err != nil {
 		return nil, err

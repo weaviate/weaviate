@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -42,6 +43,7 @@ func TestGetAnswer(t *testing.T) {
 		answer         generateResponse
 		timeout        time.Duration
 		expectedResult string
+		expectedErr    string
 	}{
 		{
 			name: "when the server has a successful answer",
@@ -70,6 +72,11 @@ func TestGetAnswer(t *testing.T) {
 			answer:  generateResponse{Error: &mistralApiError{Message: "context deadline exceeded"}},
 			timeout: time.Second,
 		},
+		{
+			name:        "when the server answers with no choices",
+			answer:      generateResponse{},
+			expectedErr: "Mistral API returned no choices",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -79,6 +86,7 @@ func TestGetAnswer(t *testing.T) {
 				timeout: test.timeout,
 			}
 			server := httptest.NewServer(handler)
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			c := New("apiKey", test.timeout, nullLogger())
@@ -86,9 +94,12 @@ func TestGetAnswer(t *testing.T) {
 			cfg := &fakeClassConfig{baseURL: server.URL}
 			res, err := c.GenerateAllResults(context.Background(), props, "What is my name?", nil, false, cfg)
 
-			if test.answer.Error != nil {
+			switch {
+			case test.answer.Error != nil:
 				assert.Contains(t, err.Error(), test.answer.Error.Message)
-			} else {
+			case test.expectedErr != "":
+				require.EqualError(t, err, test.expectedErr)
+			default:
 				assert.Equal(t, test.expectedResult, *res.Result)
 			}
 		})
@@ -99,12 +110,13 @@ func TestGetAnswer(t *testing.T) {
 		baseURL := "http://default-url.com"
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Mistral-Baseurl", []string{"http://base-url-passed-in-header.com"})
+		ctxWithValue = context.WithValue(ctxWithValue, "X-Mistral-Api-Key", []string{"callerKey"})
 
-		buildURL, err := c.getMistralUrl(ctxWithValue, baseURL)
+		buildURL, err := c.getMistralUrl(ctxWithValue, baseURL, baseURL)
 		require.NoError(t, err)
 		assert.Equal(t, "http://base-url-passed-in-header.com/v1/chat/completions", buildURL)
 
-		buildURL, err = c.getMistralUrl(context.TODO(), baseURL)
+		buildURL, err = c.getMistralUrl(context.TODO(), baseURL, baseURL)
 		require.NoError(t, err)
 		assert.Equal(t, "http://default-url.com/v1/chat/completions", buildURL)
 	})

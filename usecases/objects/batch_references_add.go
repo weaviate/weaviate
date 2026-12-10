@@ -13,6 +13,7 @@ package objects
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -31,9 +32,26 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/objects/validation"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
+
+// classAndShard is a comparable (collection, tenant) key. Both parts are
+// client-controlled, so a joined string key would be ambiguous.
+type classAndShard struct {
+	Class string
+	Shard string
+}
+
+func sortedClassShards(set map[classAndShard]struct{}) []classAndShard {
+	return slices.SortedFunc(maps.Keys(set), func(a, b classAndShard) int {
+		if c := strings.Compare(a.Class, b.Class); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Shard, b.Shard)
+	})
+}
 
 // AddReferences Class Instances in batch to the connected DB
 func (b *BatchManager) AddReferences(ctx context.Context, principal *models.Principal,
@@ -61,18 +79,14 @@ func (b *BatchManager) AddReferences(ctx context.Context, principal *models.Prin
 	}
 
 	uniqueClass := map[string]struct{}{}
-	type classAndShard struct {
-		Class string
-		Shard string
-	}
-	uniqueClassShard := map[string]classAndShard{}
+	uniqueClassShard := map[classAndShard]struct{}{}
 	for idx := range batchReferences {
 		if batchReferences[idx].Err != nil {
 			continue
 		}
 		class := batchReferences[idx].From.Class.String()
 		uniqueClass[class] = struct{}{}
-		uniqueClassShard[class+"#"+batchReferences[idx].Tenant] = classAndShard{Class: class, Shard: batchReferences[idx].Tenant}
+		uniqueClassShard[classAndShard{Class: class, Shard: batchReferences[idx].Tenant}] = struct{}{}
 	}
 
 	allClasses := make([]string, 0, len(uniqueClass))
@@ -93,8 +107,7 @@ func (b *BatchManager) AddReferences(ctx context.Context, principal *models.Prin
 	}
 
 	pathsByClass := map[string][]string{}
-	for _, key := range slices.Sorted(maps.Keys(uniqueClassShard)) {
-		val := uniqueClassShard[key]
+	for _, val := range sortedClassShards(uniqueClassShard) {
 		pathsByClass[val.Class] = append(pathsByClass[val.Class], authorization.ShardsData(val.Class, val.Shard)...)
 	}
 
@@ -119,19 +132,18 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 		return nil, err
 	}
 
-	// MT validation must run after auto-detection — target class isn't
-	// known beforehand in all cases. Per ref: QualifyRefTarget to get
-	// qualified (for MT/authz/routing) + short (for the stored beacon).
-	type classAndShard struct {
-		Class string
-		Shard string
-	}
-	uniqueClassShard := map[string]classAndShard{}
+	uniqueClassShard := map[classAndShard]struct{}{}
+	qualifiedTargets := make([]string, len(refs))
+	authorizedTargetTenants := make([]string, len(refs))
 	// A ref whose target skips the multi-tenancy check below would otherwise leave
 	// this at 0, which makes db.AddBatchReferences' wait a no-op.
 	var schemaVersion uint64
 	for _, vc := range fetchedClasses {
 		schemaVersion = max(schemaVersion, vc.Version)
+	}
+	// Wait once before the rows read their objects, as object batches do.
+	if err := b.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
+		return nil, fmt.Errorf("error waiting for local schema to catch up to version %d: %w", schemaVersion, err)
 	}
 	for i, ref := range refs {
 		if ref.Err != nil {
@@ -150,38 +162,50 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 			qualifiedTarget = qualified
 			ref.To.Class = short
 		}
-
-		if shouldValidateMultiTenantRef(ref.Tenant, ref.From, ref.To) {
-			// Schema lookup needs qualified; storage struct ref.To stays short.
-			targetQualified := *ref.To
-			targetQualified.Class = qualifiedTarget
-			classVersion, err := validateReferenceMultiTenancy(ctx, principal, b.schemaManager, b.vectorRepo, ref.From, &targetQualified, ref.Tenant, fetchedClasses)
-			if err != nil {
-				// Per-row Err but DON'T skip — authz still needs to track the
-				// caller's intent (a missing READ must surface as 403, not be
-				// hidden by an MT-mismatch). AddBatchReferences skips the row.
-				refs[i].Err = err
-			} else if classVersion > schemaVersion {
-				schemaVersion = classVersion
-			}
-		}
+		qualifiedTargets[i] = qualifiedTarget
 
 		if qualifiedTarget == "" {
 			// Classless beacon on a multi-target prop (autodetect can't pick).
 			// On NS clusters the persisted ref would be un-deletable via the
-			// delete handler's gate.
+			// delete handler's gate. Non-NS keeps the legacy behaviour unless
+			// DisableMultiTargetReferencesWithoutClass is set.
 			if err := validation.CheckMultiTargetRefWithoutClass(b.config, b.metrics); err != nil {
 				refs[i].Err = err
+				continue
+			}
+			targetClasses, typedErr := refPropertyTargets(fetchedClasses[ref.From.Class.String()].Class,
+				ref.From.Property.String())
+			if typedErr != nil {
+				refs[i].Err = typedErr.Err
+				continue
+			}
+			for _, targetClass := range targetClasses {
+				uniqueClassShard[classAndShard{Class: targetClass}] = struct{}{}
 			}
 			continue
 		}
-		uniqueClassShard[qualifiedTarget+"#"+ref.Tenant] = classAndShard{Class: qualifiedTarget, Shard: ref.Tenant}
+
+		targetTenant := ref.Tenant
+		if shouldValidateMultiTenantRef(ref.Tenant, ref.From, ref.To) {
+			targetQualified := *ref.To
+			targetQualified.Class = qualifiedTarget
+			_, targetClass, _, err := getReferenceClasses(ctx, principal, b.schemaManager,
+				ref.From.Class.String(), ref.From.Property.String(), targetQualified.Class, fetchedClasses)
+			if err != nil {
+				// Keep the requested target in the authorization set even when its
+				// schema is invalid, so a denial does not disclose that error.
+				refs[i].Err = err
+			} else if !schema.MultiTenancyEnabled(targetClass) {
+				targetTenant = ""
+			}
+		}
+		authorizedTargetTenants[i] = targetTenant
+		uniqueClassShard[classAndShard{Class: qualifiedTarget, Shard: targetTenant}] = struct{}{}
 	}
 
 	// Sorted so a denial names the same target shard on every run.
 	shardsDataPaths := make([]string, 0, len(uniqueClassShard))
-	for _, key := range slices.Sorted(maps.Keys(uniqueClassShard)) {
-		val := uniqueClassShard[key]
+	for _, val := range sortedClassShards(uniqueClassShard) {
 		shardsDataPaths = append(shardsDataPaths, authorization.ShardsData(val.Class, val.Shard)...)
 	}
 
@@ -193,6 +217,25 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 		if err := b.authorizer.Authorize(ctx, principal, authorization.READ, shardsDataPaths...); err != nil {
 			return nil, err
 		}
+	}
+
+	for i, ref := range refs {
+		if ref.Err != nil || !shouldValidateMultiTenantRef(ref.Tenant, ref.From, ref.To) {
+			continue
+		}
+		targetQualified := *ref.To
+		targetQualified.Class = qualifiedTargets[i]
+		classVersion, err := validateReferenceMultiTenancy(ctx, principal, b.schemaManager,
+			b.authorizer, b.vectorRepo, ref.From, &targetQualified, ref.Tenant,
+			authorizedTargetTenants[i], fetchedClasses)
+		if err != nil {
+			if errors.As(err, &autherrs.Forbidden{}) {
+				return nil, err
+			}
+			refs[i].Err = err
+			continue
+		}
+		schemaVersion = max(schemaVersion, classVersion)
 	}
 
 	if res, err := b.vectorRepo.AddBatchReferences(ctx, refs, repl, schemaVersion); err != nil {
@@ -310,8 +353,9 @@ func validateReference(ctx context.Context,
 
 func validateReferenceMultiTenancy(ctx context.Context,
 	principal *models.Principal, schemaManager schemaManager,
-	repo VectorRepo, source *crossref.RefSource, target *crossref.Ref,
-	tenant string, fetchedClasses map[string]versioned.Class,
+	authorizer authorization.Authorizer, repo VectorRepo,
+	source *crossref.RefSource, target *crossref.Ref,
+	tenant, authorizedTargetTenant string, fetchedClasses map[string]versioned.Class,
 ) (uint64, error) {
 	if source == nil || target == nil {
 		return 0, fmt.Errorf("can't validate multi-tenancy for nil refs")
@@ -325,6 +369,16 @@ func validateReferenceMultiTenancy(ctx context.Context,
 
 	sourceEnabled := schema.MultiTenancyEnabled(sourceClass)
 	targetEnabled := schema.MultiTenancyEnabled(targetClass)
+	targetTenant := tenant
+	if !targetEnabled {
+		targetTenant = ""
+	}
+	if targetTenant != authorizedTargetTenant {
+		if err := authorizer.Authorize(ctx, principal, authorization.READ,
+			authorization.ShardsData(targetClass.Class, targetTenant)...); err != nil {
+			return 0, err
+		}
+	}
 
 	if !sourceEnabled && targetEnabled {
 		return 0, fmt.Errorf("invalid reference: cannot reference a multi-tenant " +
@@ -334,7 +388,7 @@ func validateReferenceMultiTenancy(ctx context.Context,
 		if err := validateTenantRefObject(ctx, repo, sourceClass, source.TargetID, tenant); err != nil {
 			return 0, fmt.Errorf("source: %w", err)
 		}
-		if err := validateTenantRefObject(ctx, repo, targetClass, target.TargetID, ""); err != nil {
+		if err := validateTenantRefObject(ctx, repo, targetClass, target.TargetID, targetTenant); err != nil {
 			return 0, fmt.Errorf("target: %w", err)
 		}
 	}

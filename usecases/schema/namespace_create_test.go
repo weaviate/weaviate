@@ -230,8 +230,8 @@ func TestAddClass(t *testing.T) {
 }
 
 // TestAddClass_PinsShardsToNamespaceHomeNode pins a namespaced class to one
-// shard owned by the first RF home nodes in stored order, and refuses a factor
-// above their count. NS-disabled clusters place on the storage candidates.
+// shard owned by the first RF home nodes in storage-candidate order, and refuses
+// a factor above their count. NS-disabled clusters place on the storage candidates.
 func TestAddClass_PinsShardsToNamespaceHomeNode(t *testing.T) {
 	t.Parallel()
 
@@ -242,14 +242,15 @@ func TestAddClass_PinsShardsToNamespaceHomeNode(t *testing.T) {
 		disabled   bool // namespaces off, with a global principal
 		exister    fakeNamespacesExister
 		factor     int64
+		minFactor  int      // REPLICATION_MINIMUM_FACTOR
 		storage    []string // defaults to allCandidates
 		wantOwners []string // the one shard's BelongsToNodes, in order
 		wantErr    string
 	}{
 		{
-			name:    "NS enabled: RF=2 takes the first two home nodes in stored order",
-			exister: homeNodes("node-3", "node-1", "node-2"), factor: 2,
-			storage: []string{"node-1", "node-2", "node-3", "node-4"}, wantOwners: []string{"node-3", "node-1"},
+			name:    "NS enabled: RF=1 takes the home node first in storage-candidate order",
+			exister: homeNodes("node-1", "node-2", "node-3"), factor: 1,
+			storage: []string{"node-3", "node-1", "node-2"}, wantOwners: []string{"node-3"},
 		},
 		{
 			name:    "NS enabled: home nodes outside the storage candidates are skipped",
@@ -257,7 +258,13 @@ func TestAddClass_PinsShardsToNamespaceHomeNode(t *testing.T) {
 		},
 		{
 			name:    "NS enabled: RF above the home-node count refused",
-			exister: homeNodes("node-1", "node-2"), factor: 3, wantErr: "replication factor 3 exceeds the 2 home node(s) of the namespace",
+			exister: homeNodes("node-1", "node-2"), factor: 3, minFactor: 2,
+			wantErr: "replication factor 3 exceeds the 2 home node(s) of the namespace; lower the collection's replication factor to at most 2",
+		},
+		{
+			name:    "NS enabled: no lower factor suggested below the minimum",
+			exister: homeNodes("node-1", "node-2"), factor: 3, minFactor: 3,
+			wantErr: "replication factor 3 exceeds the 2 home node(s) of the namespace; an administrator must add home nodes",
 		},
 		{name: "NS disabled: placed on the storage candidates", disabled: true, factor: 1, wantOwners: []string{"node-1"}},
 	}
@@ -275,6 +282,7 @@ func TestAddClass_PinsShardsToNamespaceHomeNode(t *testing.T) {
 				sm.storageCandidates = tt.storage
 			}
 			handler.namespacesExister = tt.exister
+			handler.config.Replication.MinimumFactor = tt.minFactor
 
 			var capturedState *sharding.State
 			sm.On("AddClass", mock.MatchedBy(func(c *models.Class) bool {
@@ -555,8 +563,8 @@ func TestAddClass_ShardCapAppliesAfterOverride(t *testing.T) {
 }
 
 // TestAddTenants_PinsShardsToNamespaceHomeNode checks that a tenant create
-// sends the first RF home nodes that are storage candidates on NS-enabled
-// clusters, and every storage candidate on NS-disabled clusters.
+// sends every home node that is a storage candidate on NS-enabled clusters,
+// and every storage candidate on NS-disabled clusters.
 func TestAddTenants_PinsShardsToNamespaceHomeNode(t *testing.T) {
 	t.Parallel()
 
@@ -572,10 +580,9 @@ func TestAddTenants_PinsShardsToNamespaceHomeNode(t *testing.T) {
 	}{
 		{name: "NS enabled: ClusterNodes is the home node", exister: homeNodes("node-2"), factor: 1, wantNodes: []string{"node-2"}},
 		{
-			name:    "NS enabled: RF=2 sends the first two home nodes in stored order",
-			exister: homeNodes("node-3", "node-1", "node-2"), factor: 2, wantNodes: []string{"node-3", "node-1"},
+			name:    "NS enabled: a factor of 0 with no home node a storage candidate is refused",
+			exister: homeNodes("node-9"), wantErr: "only 0 of the namespace's 1 home node(s)",
 		},
-		{name: "NS enabled: a factor of 0 sends the first home node", exister: homeNodes("node-2", "node-1"), wantNodes: []string{"node-2"}},
 		{
 			name:    "NS enabled: fewer home nodes among the storage candidates than RF is refused",
 			exister: homeNodes("node-1", "node-9"), factor: 2, wantErr: "only 1 of the namespace's 2 home node(s) are storage candidates",
@@ -601,8 +608,11 @@ func TestAddTenants_PinsShardsToNamespaceHomeNode(t *testing.T) {
 				return true
 			})).Return(nil)
 
+			seeded := slices.Clone(tt.exister.byName["customer1"].HomeNodes)
 			_, err := handler.AddTenants(context.Background(), principal, "Movies",
 				[]*models.Tenant{{Name: "T1"}, {Name: "T2"}})
+			assert.Equal(t, seeded, tt.exister.byName["customer1"].HomeNodes,
+				"placement must leave the namespace's home nodes unchanged")
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				assertErrorOmits(t, err, "customer1", "node-9")
@@ -627,8 +637,8 @@ func (*offloadModuleConfig) GetByName(name string) modulecapabilities.Module {
 }
 
 // TestUpdateTenants_PinsShardsToNamespaceHomeNode checks that a namespaced
-// unfreeze runs the home-node check and sends the first RF home nodes that are
-// storage candidates, and any other namespaced update sends nil ClusterNodes.
+// unfreeze runs the home-node check and sends every home node that is a storage
+// candidate, and any other namespaced update sends nil ClusterNodes.
 func TestUpdateTenants_PinsShardsToNamespaceHomeNode(t *testing.T) {
 	t.Parallel()
 
@@ -784,6 +794,22 @@ func TestAddAlias(t *testing.T) {
 			alias:      "Customer2:Films",
 			class:      "Movies",
 			wantErrMsg: "is not a valid alias name",
+		},
+		{
+			name:       "namespaced principal empty alias named in error",
+			enabled:    true,
+			principal:  namespacedPrincipal("customer1"),
+			alias:      "",
+			class:      "Movies",
+			wantErrMsg: "alias name must not be empty",
+		},
+		{
+			name:       "namespaced principal empty target named in error",
+			enabled:    true,
+			principal:  namespacedPrincipal("customer1"),
+			alias:      "Films",
+			class:      "",
+			wantErrMsg: "class name must not be empty",
 		},
 		{
 			name:       "alias first letter whose uppercase is ASCII rejected",
@@ -976,7 +1002,7 @@ func TestUpdateClass_QualifiesPropertyDataTypes(t *testing.T) {
 			sm.On("ReadOnlyClassesFromLeader", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
 
 			var captured *models.Class
-			sm.On("UpdateClass", mock.MatchedBy(func(c *models.Class) bool {
+			sm.On("ReplaceClass", mock.MatchedBy(func(c *models.Class) bool {
 				captured = c
 				return true
 			}), mock.Anything, cmd.ClassUpdateOriginUser).Return(nil).Maybe()
@@ -1078,18 +1104,18 @@ func TestUpdateClass_NamespaceFactorAboveHomeNodes(t *testing.T) {
 				reader := args.Get(1).(func(*models.Class, *sharding.State) error)
 				_ = reader(stored, state)
 			}).Return(nil).Maybe()
-			sm.On("UpdateClass", mock.Anything, mock.Anything, cmd.ClassUpdateOriginUser).Return(nil).Maybe()
+			sm.On("ReplaceClass", mock.Anything, mock.Anything, cmd.ClassUpdateOriginUser).Return(nil).Maybe()
 
 			err := handler.UpdateClass(context.Background(), principal, bodyName, class(bodyName, tt.factor))
 			if tt.wantErr != "" {
 				require.ErrorIs(t, err, ErrValidation)
 				assert.ErrorContains(t, err, tt.wantErr)
 				assertErrorOmits(t, err, append([]string{"customer1"}, tt.exister.byName["customer1"].HomeNodes...)...)
-				sm.AssertNotCalled(t, "UpdateClass", mock.Anything, mock.Anything, mock.Anything)
+				sm.AssertNotCalled(t, "ReplaceClass", mock.Anything, mock.Anything, mock.Anything)
 				return
 			}
 			require.NoError(t, err)
-			sm.AssertCalled(t, "UpdateClass", mock.Anything, mock.Anything, cmd.ClassUpdateOriginUser)
+			sm.AssertCalled(t, "ReplaceClass", mock.Anything, mock.Anything, cmd.ClassUpdateOriginUser)
 		})
 	}
 }

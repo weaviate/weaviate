@@ -264,6 +264,72 @@ func TestObjects(t *testing.T) {
 	})
 }
 
+// TestObjectsKeepsAllocatedUnwrittenDocID pins a deny-list query pruning an in-flight insert's doc id.
+func TestObjectsKeepsAllocatedUnwrittenDocID(t *testing.T) {
+	const (
+		propName = "inverted-with-frequency"
+		written  = 5
+	)
+	dirName := t.TempDir()
+	logger, _ := test.NewNullLogger()
+
+	store, err := lsmkv.New(dirName, dirName, logger, nil, nil,
+		cyclemanager.NewCallbackGroupNoop(),
+		cyclemanager.NewCallbackGroupNoop(),
+		cyclemanager.NewCallbackGroupNoop())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Shutdown(context.Background())) })
+	require.NoError(t, store.CreateOrLoadBucket(context.Background(), helpers.ObjectsBucketLSM,
+		lsmkv.WithStrategy(lsmkv.StrategyReplace), lsmkv.WithSecondaryIndices(1), lsmkv.WithClassName(className)))
+	require.NoError(t, store.CreateOrLoadBucket(context.Background(),
+		helpers.BucketSearchableFromPropNameLSM(propName), lsmkv.WithStrategy(lsmkv.StrategyMapCollection)))
+
+	put := func(docID uint64, value string) {
+		obj := storobj.Object{
+			MarshallerVersion: 1,
+			Object: models.Object{
+				ID:         strfmt.UUID(uuid.NewString()),
+				Class:      className,
+				Properties: map[string]interface{}{propName: value},
+			},
+			DocID: docID,
+		}
+		putObject(t, store, &obj, propName, []byte(value))
+	}
+	for docID := range uint64(written) {
+		put(docID, "b")
+	}
+
+	count := uint64(written)
+	bitmapFactory := roaringset.NewBitmapFactory(roaringset.NewBitmapBufPoolNoop(), func() uint64 { return count })
+	searcher := NewSearcher(logger, store, createSchema().GetClass, nil, nil,
+		stopwords.NewProvider(fakeStopwordDetector{}, nil), 2, func() bool { return false }, nil, "",
+		config.DefaultQueryNestedCrossReferenceLimit, bitmapFactory)
+
+	notA := &filters.LocalFilter{Root: &filters.Clause{
+		Operator: filters.OperatorNotEqual,
+		On:       &filters.Path{Class: className, Property: schema.PropertyName(propName)},
+		Value:    &filters.Value{Value: "a", Type: schema.DataTypeText},
+	}}
+	notADocIDs := func() []uint64 {
+		objs, err := searcher.Objects(context.Background(), 100, notA, nil,
+			additional.Properties{}, className, []string{propName}, nil)
+		require.NoError(t, err)
+		docIDs := make([]uint64, len(objs))
+		for i, obj := range objs {
+			docIDs[i] = obj.DocID
+		}
+		return docIDs
+	}
+
+	count++ // the insert has taken doc id 5 and not yet written its row
+	require.Equal(t, []uint64{0, 1, 2, 3, 4}, notADocIDs())
+
+	put(written, "b")
+	require.Equal(t, []uint64{0, 1, 2, 3, 4, 5}, notADocIDs(),
+		"the doc id read with no row while its insert was in flight must still match")
+}
+
 func TestDocIDs(t *testing.T) {
 	var (
 		dirName      = t.TempDir()

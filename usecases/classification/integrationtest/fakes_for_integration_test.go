@@ -418,7 +418,7 @@ func (f *fakeRemoteClient) RemoveAsyncReplicationTargetNode(ctx context.Context,
 
 func (f *fakeRemoteClient) GetObject(ctx context.Context, hostName, indexName,
 	shardName string, id strfmt.UUID, props search.SelectProperties,
-	additional additional.Properties,
+	additional additional.Properties, schemaVersion uint64,
 ) (*storobj.Object, error) {
 	return nil, nil
 }
@@ -441,7 +441,7 @@ func (c *fakeRemoteClient) CountObjects(ctx context.Context, host, index, shard 
 }
 
 func (f *fakeRemoteClient) Exists(ctx context.Context, hostName, indexName,
-	shardName string, id strfmt.UUID,
+	shardName string, id strfmt.UUID, schemaVersion uint64,
 ) (bool, error) {
 	return false, nil
 }
@@ -463,7 +463,7 @@ func (f *fakeRemoteClient) SearchShard(ctx context.Context, hostName, indexName,
 	keywordRanking *searchparams.KeywordRanking, sort []filters.Sort,
 	cursor *filters.Cursor, groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination,
 	properties []string,
-	_ *searchparams.VectorIndexParams,
+	_ *searchparams.VectorIndexParams, schemaVersion uint64,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	return nil, nil, nil, nil
 }
@@ -473,7 +473,7 @@ func (f *fakeRemoteClient) BatchPutObjects(ctx context.Context, hostName, indexN
 }
 
 func (f *fakeRemoteClient) MultiGetObjects(ctx context.Context, hostName, indexName,
-	shardName string, ids []strfmt.UUID,
+	shardName string, ids []strfmt.UUID, schemaVersion uint64,
 ) ([]*storobj.Object, error) {
 	return nil, nil
 }
@@ -485,13 +485,13 @@ func (f *fakeRemoteClient) BatchAddReferences(ctx context.Context, hostName,
 }
 
 func (f *fakeRemoteClient) Aggregate(ctx context.Context, hostName, indexName,
-	shardName string, params aggregation.Params,
+	shardName string, params aggregation.Params, schemaVersion uint64,
 ) (*aggregation.Result, error) {
 	return nil, nil
 }
 
 func (f *fakeRemoteClient) FindUUIDs(ctx context.Context, hostName, indexName, shardName string,
-	filters *filters.LocalFilter, limit int,
+	filters *filters.LocalFilter, limit int, schemaVersion uint64,
 ) ([]strfmt.UUID, error) {
 	return nil, nil
 }
@@ -522,7 +522,7 @@ func (f *fakeRemoteClient) DigestObjects(ctx context.Context,
 
 type fakeRemoteNodeClient struct{}
 
-func (f *fakeRemoteNodeClient) GetNodeStatus(ctx context.Context, hostName, className, shardName, output string) (*models.NodeStatus, error) {
+func (f *fakeRemoteNodeClient) GetNodeStatus(ctx context.Context, hostName, className, shardName, output string, schemaVersion uint64) (*models.NodeStatus, error) {
 	return &models.NodeStatus{}, nil
 }
 
@@ -587,18 +587,21 @@ func (c *fakeReplicationClient) Exists(ctx context.Context, host, index,
 func (f *fakeReplicationClient) FetchObject(_ context.Context, host, index,
 	shard string, id strfmt.UUID, props search.SelectProperties,
 	additional additional.Properties, numRetries int,
+	_ uint64,
 ) (replica.Replica, error) {
 	return replica.Replica{}, nil
 }
 
 func (c *fakeReplicationClient) FetchObjects(ctx context.Context, host,
 	index, shard string, ids []strfmt.UUID,
+	_ uint64,
 ) ([]replica.Replica, error) {
 	return nil, nil
 }
 
 func (c *fakeReplicationClient) DigestObjects(ctx context.Context,
 	host, index, shard string, ids []strfmt.UUID, numRetries int,
+	_ uint64,
 ) (result []types.RepairResponse, err error) {
 	return nil, nil
 }
@@ -617,6 +620,7 @@ func (c *fakeReplicationClient) FindUUIDs(ctx context.Context, host, index, shar
 
 func (c *fakeReplicationClient) DigestObjectsInRange(ctx context.Context, host, index, shard string,
 	initialUUID, finalUUID strfmt.UUID, limit int,
+	_ uint64,
 ) ([]types.RepairDigest, error) {
 	return nil, nil
 }
