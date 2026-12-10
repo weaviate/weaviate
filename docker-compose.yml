@@ -100,7 +100,8 @@ services:
     ports:
       - "8012:8080"
   backup-s3:
-    image: cgr.dev/chainguard/minio
+    image: alpine/minio:RELEASE.2025-10-15T17-29-55Z
+    user: root
     ports:
       - "9000:9000"
       - "9001:9001"

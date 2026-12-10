@@ -99,7 +99,7 @@ func TestValidateClassChecksTheBaseURL(t *testing.T) {
 		wantErr  string
 	}{
 		{name: "http", baseURL: "http://api.example.com", validate: true, wantErr: "baseURL must use HTTPS"},
-		{name: "internal address", baseURL: "https://169.254.169.254", validate: true, wantErr: "baseURL cannot target internal addresses"},
+		{name: "internal address", baseURL: "https://169.254.169.254", validate: true, wantErr: "baseURL cannot target internal addresses: 169.254.169.254 is a link-local address"},
 		{name: "https to a public address", baseURL: "https://8.8.8.8", validate: true},
 		{name: "http while validation is off", baseURL: "http://api.example.com"},
 	}
