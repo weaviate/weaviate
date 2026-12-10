@@ -27,7 +27,7 @@ import (
 	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/entities/sentry"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config/parser"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
@@ -232,6 +232,51 @@ func FromEnv(config *Config) error {
 		DefaultHaltForTransferTimeout,
 	)
 	if err != nil {
+		return err
+	}
+
+	if err := parseNonNegativeDuration("SHUTDOWN_HEARTBEAT_AFTER",
+		func(val time.Duration) { config.ShutdownLog.HeartbeatAfter = val },
+		shutdownreport.DefaultHeartbeatAfter,
+	); err != nil {
+		return err
+	}
+	// A typo such as 1ms for 1m would log a heartbeat line every millisecond.
+	if err := parseDurationVerify("SHUTDOWN_HEARTBEAT_INTERVAL",
+		func(val time.Duration) { config.ShutdownLog.HeartbeatInterval = val },
+		shutdownreport.DefaultHeartbeatInterval,
+		func(d time.Duration) error {
+			if d < time.Second {
+				return fmt.Errorf("SHUTDOWN_HEARTBEAT_INTERVAL must be a duration of at least 1s. Got: %v", d)
+			}
+			return nil
+		},
+	); err != nil {
+		return err
+	}
+	thresholds := shutdownreport.DefaultThresholds()
+	if err := parsePositiveDuration("SHUTDOWN_SLOW_LOG_CLIENT_DRAIN_THRESHOLD",
+		func(val time.Duration) { config.ShutdownLog.Thresholds.ClientDrain = val },
+		thresholds.ClientDrain,
+	); err != nil {
+		return err
+	}
+	if err := parsePositiveDuration("SHUTDOWN_SLOW_LOG_INTERNAL_CLOSE_THRESHOLD",
+		func(val time.Duration) { config.ShutdownLog.Thresholds.InternalClose = val },
+		thresholds.InternalClose,
+	); err != nil {
+		return err
+	}
+	if err := parsePositiveDuration("SHUTDOWN_SLOW_LOG_DB_THRESHOLD",
+		func(val time.Duration) { config.ShutdownLog.Thresholds.DB = val },
+		thresholds.DB,
+	); err != nil {
+		return err
+	}
+	if err := parsePositiveDuration("SHUTDOWN_SLOW_LOG_TOTAL_THRESHOLD",
+		func(val time.Duration) { config.ShutdownLog.Thresholds.Total = val },
+		thresholds.Total,
+	); err != nil {
 		return err
 	}
 
@@ -1520,13 +1565,6 @@ func FromEnv(config *Config) error {
 		config.Restrictions.ErrorMessage = configRuntime.NewDynamicValue(val)
 	}, DefaultRestrictionsErrorMessage)
 
-	// explicitly reset sentry config
-	sentry.Config = nil
-	config.Sentry, err = sentry.InitSentryConfig()
-	if err != nil {
-		return fmt.Errorf("parse sentry config from env: %w", err)
-	}
-
 	config.MetadataServer.Enabled = false
 	if entcfg.Enabled(os.Getenv("EXPERIMENTAL_METADATA_SERVER_ENABLED")) {
 		config.MetadataServer.Enabled = true
@@ -1623,14 +1661,14 @@ func FromEnv(config *Config) error {
 	}
 	config.QuerySlowLogThreshold = configRuntime.NewDynamicValue(querySlowLogThreshold)
 
-	envName := "QUERY_BITMAP_BUFS_MAX_MEMORY"
-	config.QueryBitmapBufsMaxMemory = DefaultQueryBitmapBufsMaxMemory
+	envName := queryBitmapBufsMaxMemoryEnv
 	if v := os.Getenv(envName); v != "" {
 		bytes, err := parseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("%s: %w", envName, err)
 		}
-		config.QueryBitmapBufsMaxMemory = int(bytes)
+		budget := int(bytes)
+		config.QueryBitmapBufsMaxMemory = &budget
 	}
 
 	envName = "QUERY_BITMAP_BUFS_MAX_BUF_SIZE"
@@ -2048,13 +2086,33 @@ func parseIntVerify(envName string, defaultValue int, cb func(val int), verify f
 // pointer always get an initialized pointer. Callers that use DynamicValue treat a Get() result
 // of 0 as "fall through to the per-class or code default".
 func parsePositiveDuration(envName string, cb func(val time.Duration), defaultValue time.Duration) error {
+	return parseDurationVerify(envName, cb, defaultValue, func(d time.Duration) error {
+		if d <= 0 {
+			return fmt.Errorf("%s must be a duration greater than 0. Got: %v", envName, d)
+		}
+		return nil
+	})
+}
+
+func parseNonNegativeDuration(envName string, cb func(val time.Duration), defaultValue time.Duration) error {
+	return parseDurationVerify(envName, cb, defaultValue, func(d time.Duration) error {
+		if d < 0 {
+			return fmt.Errorf("%s must be a duration greater than or equal 0. Got: %v", envName, d)
+		}
+		return nil
+	})
+}
+
+func parseDurationVerify(envName string, cb func(val time.Duration), defaultValue time.Duration,
+	verify func(d time.Duration) error,
+) error {
 	if v := os.Getenv(envName); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("parse %s as duration: %w", envName, err)
 		}
-		if d <= 0 {
-			return fmt.Errorf("%s must be a duration greater than 0. Got: %v", envName, d)
+		if err := verify(d); err != nil {
+			return err
 		}
 		cb(d)
 		return nil
@@ -2118,8 +2176,40 @@ const (
 	DefaultQueryCrossReferenceDepthLimit = 5
 
 	DefaultQueryBitmapBufsMaxBufSize = 1 << 25 // 32MB
-	DefaultQueryBitmapBufsMaxMemory  = 1 << 27 // 128MB (2x 32MB, 2x 16MB, 2x 8MB, 2x 4MB, 4x 2MB)
+
+	// QueryBitmapBufsMaxMemoryMemLimitPercent sizes an unset QueryBitmapBufsMaxMemory
+	// as this share of GOMEMLIMIT, kept between the floor and the cap.
+	QueryBitmapBufsMaxMemoryMemLimitPercent = 1
+	QueryBitmapBufsMaxMemoryFloor           = 1 << 27 // 128MB of idle buffers kept across all pooled sizes above 1MB
+	QueryBitmapBufsMaxMemoryCap             = 1 << 30 // 1GB
+
+	queryBitmapBufsMaxMemoryEnv = "QUERY_BITMAP_BUFS_MAX_MEMORY"
 )
+
+// QueryBitmapBufsIdleBudget returns the bitmap buffer pool's idle budget and
+// its source, which is "configured" for a set value, else "derived", "floor" or "cap".
+// aboveMemLimit reports a budget the soft memory limit could not hold.
+func QueryBitmapBufsIdleBudget(configured *int, memLimit int64) (budget int, source string, aboveMemLimit bool) {
+	budget, source = queryBitmapBufsIdleBudget(configured, memLimit)
+	return budget, source, int64(budget) > memLimit
+}
+
+func queryBitmapBufsIdleBudget(configured *int, memLimit int64) (budget int, source string) {
+	if configured != nil {
+		return *configured, "configured"
+	}
+	if memLimit == math.MaxInt64 {
+		return QueryBitmapBufsMaxMemoryFloor, "floor"
+	}
+	derived := memLimit / 100 * QueryBitmapBufsMaxMemoryMemLimitPercent
+	if derived < QueryBitmapBufsMaxMemoryFloor {
+		return QueryBitmapBufsMaxMemoryFloor, "floor"
+	}
+	if derived > QueryBitmapBufsMaxMemoryCap {
+		return QueryBitmapBufsMaxMemoryCap, "cap"
+	}
+	return int(derived), "derived"
+}
 
 const (
 	DefaultPersistenceMemtablesFlushDirtyAfter = 60

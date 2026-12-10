@@ -45,6 +45,9 @@ type PutReferenceInput struct {
 // UpdateObjectReferences of a specific data object. If the class contains a network
 // ref, it has a side-effect on the schema: The schema will be updated to
 // include this particular network ref class.
+// errLocalSchemaBehind reports a class version this node did not apply in time.
+var errLocalSchemaBehind = errors.New("local schema did not catch up in time")
+
 func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.Principal,
 	input *PutReferenceInput, repl *additional.ReplicationProperties, tenant string,
 ) *Error {
@@ -77,6 +80,16 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 		}
 	}
 
+	if input.Class != "" {
+		// Wait before the first read, so a class created through another node is
+		// found. getAuthorizedFromClass reuses this lookup and reports a failed one.
+		if vclasses, err := m.schemaManager.GetCachedClassNoAuth(ctx, input.Class); err == nil {
+			if err := m.schemaManager.WaitForUpdate(ctx, vclasses[input.Class].Version); err != nil {
+				// The caller isn't authorized on the class yet: keep its version out.
+				return &Error{"error waiting for local schema", StatusInternalServerError, errLocalSchemaBehind}
+			}
+		}
+	}
 	if err := m.checkExactClass(input.Class); err != nil {
 		return &Error{"source object", StatusNotFound, err}
 	}

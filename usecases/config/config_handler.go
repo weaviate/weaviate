@@ -30,8 +30,9 @@ import (
 	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/replication"
 	"github.com/weaviate/weaviate/entities/schema"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/vectorindex/common"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/license"
@@ -226,6 +227,7 @@ type Config struct {
 	LazyLoadShardWarmupMinObjects       int64                          `json:"lazy_load_shard_warmup_min_objects" yaml:"lazy_load_shard_warmup_min_objects"`
 	ForceFullReplicasSearch             bool                           `json:"force_full_replicas_search" yaml:"force_full_replicas_search"`
 	HaltForTransferTimeout              time.Duration                  `json:"halt_for_transfer_timeout" yaml:"halt_for_transfer_timeout"`
+	ShutdownLog                         ShutdownLog                    `json:"shutdown_log" yaml:"-"`
 	RecountPropertiesAtStartup          bool                           `json:"recount_properties_at_startup" yaml:"recount_properties_at_startup"`
 	ReindexSetToRoaringsetAtStartup     bool                           `json:"reindex_set_to_roaringset_at_startup" yaml:"reindex_set_to_roaringset_at_startup"`
 	IndexMissingTextFilterableAtStartup bool                           `json:"index_missing_text_filterable_at_startup" yaml:"index_missing_text_filterable_at_startup"`
@@ -243,7 +245,6 @@ type Config struct {
 	BM25FilterTombMergeGateRatio        *runtime.DynamicValue[float64] `json:"bm25_filter_tombstone_merge_gate_ratio" yaml:"bm25_filter_tombstone_merge_gate_ratio"`
 	HNSWGeoIndexEF                      int                            `json:"hnsw_geo_index_ef" yaml:"hnsw_geo_index_ef"`
 	AsyncIndexingEnabled                bool                           `json:"async_indexing_enabled" yaml:"async_indexing_enabled"`
-	Sentry                              *entsentry.ConfigOpts          `json:"sentry" yaml:"sentry"`
 	MetadataServer                      MetadataServer                 `json:"metadata_server" yaml:"metadata_server"`
 	SchemaHandlerConfig                 SchemaHandlerConfig            `json:"schema" yaml:"schema"`
 	UsageLimits                         UsageLimitsConfig              `json:"usage_limits" yaml:"usage_limits"`
@@ -315,8 +316,10 @@ type Config struct {
 	// A value of 0 means use the cluster node count (default behavior).
 	DefaultShardingCount *runtime.DynamicValue[int] `json:"default_sharding_count" yaml:"default_sharding_count"`
 
-	QueryBitmapBufsMaxMemory  int `json:"query_bitmap_bufs_max_memory" yaml:"query_bitmap_bufs_max_memory"`
-	QueryBitmapBufsMaxBufSize int `json:"query_bitmap_bufs_max_buf_size" yaml:"query_bitmap_bufs_max_buf_size"`
+	// QueryBitmapBufsMaxMemory is nil when unset, so QueryBitmapBufsIdleBudget derives the budget.
+	// A set 0 turns the in-memory tier off.
+	QueryBitmapBufsMaxMemory  *int `json:"query_bitmap_bufs_max_memory" yaml:"query_bitmap_bufs_max_memory"`
+	QueryBitmapBufsMaxBufSize int  `json:"query_bitmap_bufs_max_buf_size" yaml:"query_bitmap_bufs_max_buf_size"`
 
 	// InvertedSorterDisabled forces the "objects bucket" strategy and doesn't
 	// not consider inverted sorting, even when the query planner thinks this is
@@ -480,7 +483,20 @@ func (c *Config) Validate() error {
 		return configErr(err)
 	}
 
+	if err := c.validateQueryBitmapBufsMaxMemory(); err != nil {
+		return configErr(err)
+	}
+
 	return nil
+}
+
+// validateQueryBitmapBufsMaxMemory refuses a negative config-file value, which
+// the environment parser already refuses.
+func (c *Config) validateQueryBitmapBufsMaxMemory() error {
+	if c.QueryBitmapBufsMaxMemory == nil {
+		return nil
+	}
+	return validateNonNegativeInt(*c.QueryBitmapBufsMaxMemory, queryBitmapBufsMaxMemoryEnv)
 }
 
 // validateOIDCNamespaceClaims requires the namespace + global-principal
@@ -1298,6 +1314,14 @@ type CORS struct {
 	AllowHeaders string `json:"allow_headers" yaml:"allow_headers"`
 }
 
+// ShutdownLog is filled by FromEnv from the environment or its defaults, so a
+// config-file value never takes effect.
+type ShutdownLog struct {
+	HeartbeatAfter    time.Duration             `json:"heartbeat_after"`
+	HeartbeatInterval time.Duration             `json:"heartbeat_interval"`
+	Thresholds        shutdownreport.Thresholds `json:"thresholds"`
+}
+
 // Export holds operator-level configuration for data exports.
 // Both fields support runtime overrides via the runtime config YAML
 // (using flat keys export_enabled / export_default_bucket).
@@ -1521,6 +1545,10 @@ func (f *WeaviateConfig) LoadConfig(flags *swag.CommandLineOptionsGroup, logger 
 
 	// Load config from flags
 	f.fromFlags(flags.Options.(*Flags))
+
+	if trimmed := f.Config.Authorization.Rbac.NormalizeGroups(); len(trimmed) > 0 {
+		logger.Warnf("rbac: configured groups %q carry the %q prefix; it was removed, set them without it", trimmed, conv.OIDC_GROUP_NAME_PREFIX)
+	}
 
 	return f.Config.Validate()
 }

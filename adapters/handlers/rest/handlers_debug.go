@@ -845,8 +845,6 @@ func redactDebugConfigSecrets(m map[string]any) {
 	redactPath(m, "<redacted>", "authentication", "APIKey", "allowed_keys")
 	redactPath(m, "<redacted>", "cluster", "auth", "basic", "password")
 	redactPath(m, "<redacted>", "Raft", "AuthSecret")
-	// The DSN's userinfo segment is the project key, so the whole string is a secret.
-	redactPath(m, "<redacted>", "sentry", "dsn")
 }
 
 // redactPath replaces the value at the given key path with placeholder; for a

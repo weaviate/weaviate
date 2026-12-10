@@ -16,11 +16,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 
-	grpc_middleware "github.com/grpc-ecosystem/go-grpc-middleware"
-	grpc_sentry "github.com/johnbellone/grpc-middleware-sentry"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -34,6 +33,7 @@ import (
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
+	entcfg "github.com/weaviate/weaviate/entities/config"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -70,7 +70,6 @@ type Server struct {
 	listenAddress      string
 	grpcMessageMaxSize int
 	log                *logrus.Logger
-	sentryEnabled      bool
 
 	grpcServer *grpc.Server
 	metrics    *monitoring.GRPCServerMetrics
@@ -87,7 +86,6 @@ func NewServer(
 	raftFSM raftFSM,
 	listenAddress string,
 	grpcMessageMaxSize int,
-	sentryEnabled bool,
 	metrics *monitoring.GRPCServerMetrics,
 	authGuard *raftauth.Guard,
 	log *logrus.Logger,
@@ -98,7 +96,6 @@ func NewServer(
 		listenAddress:      listenAddress,
 		log:                log,
 		grpcMessageMaxSize: grpcMessageMaxSize,
-		sentryEnabled:      sentryEnabled,
 		metrics:            metrics,
 		authGuard:          authGuard,
 	}
@@ -214,12 +211,6 @@ func (s *Server) Open() error {
 	if raftAuthEnabled(s.authGuard) {
 		options = append(options, grpc.Creds(raftauth.ServerCredentials(s.authGuard)))
 	}
-	if s.sentryEnabled {
-		options = append(options,
-			grpc.UnaryInterceptor(grpc_middleware.ChainUnaryServer(
-				grpc_sentry.UnaryServerInterceptor(),
-			)))
-	}
 
 	if s.metrics != nil {
 		options = append(options, monitoring.InstrumentGrpc(s.metrics)...)
@@ -227,6 +218,11 @@ func (s *Server) Open() error {
 
 	// Add OpenTelemetry tracing interceptors
 	options = monitoring.AddTracingToGRPCOptions(options, s.log)
+
+	// Appended last so it is the innermost interceptor and metrics see the error.
+	if !entcfg.Enabled(os.Getenv("DISABLE_RECOVERY_ON_PANIC")) {
+		options = append(options, grpc.ChainUnaryInterceptor(recoverUnary(s.log)))
+	}
 
 	s.grpcServer = grpc.NewServer(options...)
 	cmd.RegisterClusterServiceServer(s.grpcServer, s)
@@ -237,6 +233,20 @@ func (s *Server) Open() error {
 		}
 	}, s.log)
 	return nil
+}
+
+// recoverUnary turns a handler panic into codes.Internal instead of crashing the node.
+func recoverUnary(log logrus.FieldLogger) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				log.WithField("method", info.FullMethod).Errorf("recovered from panic in raft rpc handler: %v", r)
+				enterrors.PrintStack(log)
+				err = status.Errorf(codes.Internal, "panic in %s: %v", info.FullMethod, r)
+			}
+		}()
+		return handler(ctx, req)
+	}
 }
 
 // Close closes the server and free any used ressources.

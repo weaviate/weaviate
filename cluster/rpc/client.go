@@ -20,7 +20,6 @@ import (
 	"sync"
 
 	"github.com/hashicorp/raft"
-	grpc_sentry "github.com/johnbellone/grpc-middleware-sentry"
 	"github.com/sirupsen/logrus"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/raftauth"
@@ -123,9 +122,6 @@ type Client struct {
 	// default maximum can still get through
 	rpcMessageMaxSize int
 
-	// sentryEnabled will configure the RPC client to set spans and captures traces using sentry SDK
-	sentryEnabled bool
-
 	// logger is the logger to log client warns etc.
 	logger *logrus.Logger
 
@@ -144,11 +140,10 @@ type leaderConn struct {
 }
 
 // NewClient returns a Client using the rpcAddressResolver to resolve raft nodes and configured with rpcMessageMaxSize
-func NewClient(r rpcAddressResolver, rpcMessageMaxSize int, sentryEnabled bool, authGuard *raftauth.Guard, logger *logrus.Logger) *Client {
+func NewClient(r rpcAddressResolver, rpcMessageMaxSize int, authGuard *raftauth.Guard, logger *logrus.Logger) *Client {
 	return &Client{
 		addrResolver:      r,
 		rpcMessageMaxSize: rpcMessageMaxSize,
-		sentryEnabled:     sentryEnabled,
 		logger:            logger,
 		authGuard:         authGuard,
 	}
@@ -199,9 +194,6 @@ func (cl *Client) Notify(ctx context.Context, remoteID, remoteAddr string, req *
 	options := []grpc.DialOption{
 		grpc.WithTransportCredentials(cl.transportCredentials(remoteID)),
 		grpc.WithDefaultServiceConfig(serviceConfig),
-	}
-	if cl.sentryEnabled {
-		options = append(options, grpc.WithUnaryInterceptor(grpc_sentry.UnaryClientInterceptor()))
 	}
 
 	conn, err := grpc.NewClient(addr, options...)
@@ -305,10 +297,6 @@ func (cl *Client) dial(leaderID, leaderRaftAddr string) (*grpc.ClientConn, error
 		grpc.WithTransportCredentials(cl.transportCredentials(leaderID)),
 		grpc.WithDefaultServiceConfig(serviceConfig),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(cl.rpcMessageMaxSize)),
-	}
-
-	if cl.sentryEnabled {
-		options = append(options, grpc.WithUnaryInterceptor(grpc_sentry.UnaryClientInterceptor()))
 	}
 
 	conn, err := grpc.NewClient(addr, options...)

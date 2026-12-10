@@ -95,9 +95,9 @@ func (st *Store) Remove(id string) error {
 	if rn == nil || rn.State() != raft.Leader {
 		return types.ErrNotLeader
 	}
-	// A removed home node stays in home_nodes, where placement skips it and node
-	// removal adds no replacement replica. Checked here, not in Raft.Remove: a
-	// forwarded request reaches the configuration change only here.
+	// Removing a home node can strand namespace shards on it, as node removal adds
+	// replacements only on home nodes. Store.Remove refuses it, not Raft.Remove,
+	// because only here does a forwarded request reach the configuration change.
 	if pinned := st.namespacesWithHomeNode(id); len(pinned) > 0 {
 		shown := pinned[:min(len(pinned), maxNamespacesInRemoveError)]
 		names := strings.Join(shown, ", ")

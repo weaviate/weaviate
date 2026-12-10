@@ -177,19 +177,19 @@ func TestRaftEndpoints(t *testing.T) {
 	}
 
 	// ShardOwnerFromLeader
-	srv.UpdateClass(ctx, cls, &sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{"T0": {Name: "T0", BelongsToNodes: []string{"N0"}}}}, command.ClassUpdateOriginUser)
+	srv.ReplaceClass(ctx, cls, &sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{"T0": {Name: "T0", BelongsToNodes: []string{"N0"}}}}, command.ClassUpdateOriginUser)
 	getShardOwner, _, err := srv.ShardOwnerFromLeader(cls.Class, "T0")
 	assert.Nil(t, err)
 	assert.Equal(t, "N0", getShardOwner)
 	// Verify that updating with nil sharding state does not change the sharding state
-	srv.UpdateClass(ctx, cls, nil, command.ClassUpdateOriginUser)
+	srv.ReplaceClass(ctx, cls, nil, command.ClassUpdateOriginUser)
 	getShardOwner, _, err = srv.ShardOwnerFromLeader(cls.Class, "T0")
 	assert.Nil(t, err)
 	assert.Equal(t, "N0", getShardOwner)
 
 	// ShardingStateFromLeader
 	shardingState := &sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{"T0": {Name: "T0", BelongsToNodes: []string{"N0"}}}, ReplicationFactor: 1}
-	srv.UpdateClass(ctx, cls, shardingState, command.ClassUpdateOriginUser)
+	srv.ReplaceClass(ctx, cls, shardingState, command.ClassUpdateOriginUser)
 
 	getShardingState, _, err := srv.ShardingStateFromLeader(cls.Class)
 	assert.Nil(t, err)
@@ -202,12 +202,12 @@ func TestRaftEndpoints(t *testing.T) {
 		ReplicationFactor: 1,
 		Tenants:           1,
 	}
-	_, err = srv.UpdateClass(ctx, nil, nil, command.ClassUpdateOriginUser)
+	_, err = srv.ReplaceClass(ctx, nil, nil, command.ClassUpdateOriginUser)
 	assert.ErrorIs(t, err, schema.ErrBadRequest)
 	cls.MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
 	cls.ReplicationConfig = &models.ReplicationConfig{Factor: 1}
 	ss.Physical = map[string]sharding.Physical{"T0": {Name: "T0"}}
-	version, err := srv.UpdateClass(ctx, cls, nil, command.ClassUpdateOriginUser)
+	version, err := srv.ReplaceClass(ctx, cls, nil, command.ClassUpdateOriginUser)
 	info.ClassVersion = version
 	info.ShardVersion = version0
 	assert.Nil(t, err)
@@ -402,7 +402,7 @@ func TestRaftUpdateClass_NamespaceGate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			update := &models.Class{Class: cls.Class, Description: tt.name, MultiTenancyConfig: cls.MultiTenancyConfig}
-			_, err := srv.UpdateClass(ctx, update, nil, tt.origin)
+			_, err := srv.ReplaceClass(ctx, update, nil, tt.origin)
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
 				return
@@ -945,14 +945,9 @@ func TestGetReplicationScalePlan_NamespacedClassPicksHomeNodes(t *testing.T) {
 		wantErrText string
 	}{
 		{
-			name:      "a raise adds the next home node in list order",
+			name:      "a raise adds the home node the storage candidates list first",
 			homeNodes: []string{"Node-3", "Node-2", "Node-1"}, replicas: []string{"Node-3"},
-			selector: []string{"Node-1", "Node-2", "Node-3"}, factor: 2, wantAdded: []string{"Node-2"},
-		},
-		{
-			name:      "a shrink with no home node a storage candidate keeps the first home node",
-			homeNodes: []string{sourceNode, removeNode}, replicas: []string{removeNode, sourceNode},
-			factor: 1, wantRemoved: []string{removeNode},
+			selector: []string{"Node-0", "Node-1", "Node-2", "Node-3"}, factor: 2, wantAdded: []string{"Node-1"},
 		},
 		{
 			name:      "a shrink drops a non-home replica first",
@@ -965,13 +960,8 @@ func TestGetReplicationScalePlan_NamespacedClassPicksHomeNodes(t *testing.T) {
 			selector: []string{sourceNode, removeNode}, factor: 2, wantAdded: []string{sourceNode},
 		},
 		{
-			name:      "a shrink keeps a home node that is a storage candidate ahead of one that is not",
+			name:      "a shrink keeps home nodes that are storage candidates in stored order",
 			homeNodes: []string{"n1", "n2"}, replicas: []string{"n2", "n1"},
-			selector: []string{"n2"}, factor: 1, wantRemoved: []string{"n1"},
-		},
-		{
-			name:      "a shrink keeps home nodes that are storage candidates in list order",
-			homeNodes: []string{"n2", "n1"}, replicas: []string{"n1", "n2"},
 			selector: []string{"n1", "n2"}, factor: 1, wantRemoved: []string{"n1"},
 		},
 		{

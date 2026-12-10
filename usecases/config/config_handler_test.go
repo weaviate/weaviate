@@ -14,9 +14,11 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/go-openapi/swag"
+	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
@@ -625,6 +627,65 @@ func TestPersistenceValidateIndexRangeableInMemoryProps(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestLoadConfigTrimsRbacGroupPrefixes(t *testing.T) {
+	tests := []struct {
+		name         string
+		rootEnv      string
+		readOnlyEnv  string
+		wantRoot     []string
+		wantReadOnly []string
+		wantWarnings int
+	}{
+		{
+			name:         "prefixed env entries",
+			rootEnv:      "group:admins,ops",
+			readOnlyEnv:  "group:readers",
+			wantRoot:     []string{"admins", "ops"},
+			wantReadOnly: []string{"readers"},
+			wantWarnings: 1,
+		},
+		{
+			name:         "bare env entries",
+			rootEnv:      "admins",
+			readOnlyEnv:  "readers",
+			wantRoot:     []string{"admins"},
+			wantReadOnly: []string{"readers"},
+		},
+		{
+			name:         "trailing comma leaves no blank entry",
+			rootEnv:      "admins,",
+			readOnlyEnv:  "readers",
+			wantRoot:     []string{"admins"},
+			wantReadOnly: []string{"readers"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AUTHENTICATION_DB_USERS_ENABLED", "true")
+			t.Setenv("AUTHORIZATION_RBAC_ENABLED", "true")
+			t.Setenv("AUTHORIZATION_RBAC_ROOT_GROUPS", tt.rootEnv)
+			t.Setenv("AUTHORIZATION_RBAC_READONLY_GROUPS", tt.readOnlyEnv)
+
+			logger, hook := logrustest.NewNullLogger()
+			wc := &WeaviateConfig{}
+			flags := &swag.CommandLineOptionsGroup{Options: &Flags{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")}}
+			require.NoError(t, wc.LoadConfig(flags, logger))
+
+			assert.Equal(t, tt.wantRoot, wc.Config.Authorization.Rbac.RootGroups)
+			assert.Equal(t, tt.wantReadOnly, wc.Config.Authorization.Rbac.ReadOnlyGroups)
+
+			var warnings int
+			for _, e := range hook.AllEntries() {
+				if e.Level == logrus.WarnLevel {
+					warnings++
+				}
+			}
+			assert.Equal(t, tt.wantWarnings, warnings)
 		})
 	}
 }

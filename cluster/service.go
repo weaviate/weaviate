@@ -145,7 +145,7 @@ type Service struct {
 func New(cfg Config, svrMetrics *monitoring.GRPCServerMetrics) *Service {
 	fsm := NewFSM(cfg, prometheus.DefaultRegisterer)
 	rpcResolver := resolver.NewRpc(cfg.IsLocalHost, cfg.RPCPort)
-	client := rpc.NewClient(rpcResolver, cfg.RaftRPCMessageMaxSize, cfg.SentryEnabled, fsm.authGuard, cfg.Logger)
+	client := rpc.NewClient(rpcResolver, cfg.RaftRPCMessageMaxSize, fsm.authGuard, cfg.Logger)
 	fsm.setAuthProbe(raftAuthProbe(fsm.authGuard, rpcResolver))
 	raft := NewRaft(cfg.NodeSelector, &fsm, client)
 	// Every state-transition apply on this node broadcasts the new state
@@ -180,7 +180,7 @@ func New(cfg Config, svrMetrics *monitoring.GRPCServerMetrics) *Service {
 		replicationEngineShutdownTimeout,
 		metrics.NewReplicationEngineCallbacks(prometheus.DefaultRegisterer),
 	)
-	svr := rpc.NewServer(&fsm, raft, net.JoinHostPort(cfg.BindAddr, fmt.Sprintf("%d", cfg.RPCPort)), cfg.RaftRPCMessageMaxSize, cfg.SentryEnabled, svrMetrics, fsm.authGuard, cfg.Logger)
+	svr := rpc.NewServer(&fsm, raft, net.JoinHostPort(cfg.BindAddr, fmt.Sprintf("%d", cfg.RPCPort)), cfg.RaftRPCMessageMaxSize, svrMetrics, fsm.authGuard, cfg.Logger)
 
 	opCleaner, err := replication.NewOpCleaner(replication.OpCleanerParams{
 		Logger:     cfg.Logger,

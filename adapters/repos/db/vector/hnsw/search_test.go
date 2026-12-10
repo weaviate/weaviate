@@ -244,6 +244,25 @@ func TestAcornPercentage(t *testing.T) {
 	})
 }
 
+// distinctlyDistantVecs draws random vectors until no two are equally far from
+// the query: the order of equally distant results is undefined, and random
+// float32 vectors do tie.
+func distinctlyDistantVecs(t *testing.T, size, dimensions int, distFn func(a, b []float32) float32) ([][]float32, [][]float32) {
+	t.Helper()
+	for range 100 {
+		vectors, queries := testinghelpers.RandomVecs(size, 1, dimensions)
+		distances := make(map[float32]struct{}, size)
+		for _, v := range vectors {
+			distances[distFn(queries[0], v)] = struct{}{}
+		}
+		if len(distances) == size {
+			return vectors, queries
+		}
+	}
+	t.Fatalf("100 draws of %d vectors each held two equally far from the query", size)
+	return nil, nil
+}
+
 func TestRescore(t *testing.T) {
 	for _, contextCancelled := range []bool{false, true} {
 		type test struct {
@@ -297,7 +316,6 @@ func TestRescore(t *testing.T) {
 		for _, test := range tests {
 			name := fmt.Sprintf("%s, context cancelled: %v", test.name, contextCancelled)
 			t.Run(name, func(t *testing.T) {
-				vectors, queries := testinghelpers.RandomVecs(test.objects, 1, 128)
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 
@@ -306,6 +324,7 @@ func TestRescore(t *testing.T) {
 					dist, _ := d.SingleDist(a, b)
 					return dist
 				}
+				vectors, queries := distinctlyDistantVecs(t, test.objects, 128, distFn)
 				ids, _ := testinghelpers.BruteForce(logger, vectors, queries[0], test.k, distFn)
 
 				res := priorityqueue.NewMax[any](test.k)
@@ -539,12 +558,12 @@ func TestRescoreBoundsCandidates(t *testing.T) {
 	logger := logrus.New()
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			vectors, queries := testinghelpers.RandomVecs(test.candidates, 1, 32)
 			d := distancer.NewL2SquaredProvider()
 			distFn := func(a, b []float32) float32 {
 				dist, _ := d.SingleDist(a, b)
 				return dist
 			}
+			vectors, queries := distinctlyDistantVecs(t, test.candidates, 32, distFn)
 
 			// the compressed distance of candidate i is i, so the best
 			// candidates by compressed distance are the lowest ids

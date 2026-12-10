@@ -347,7 +347,7 @@ func TestServiceOpen(t *testing.T) {
 		writeStoredAuthLevel(t, dir, 2)
 		ms, _ := newRaftAuthStore(t, "", 2, func(c *Config) { c.WorkDir = dir })
 		rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
-		rpcServer := rpc.NewServer(ms.store, nil, rpcAddr, 1<<20, false, nil, ms.store.authGuard, ms.logger)
+		rpcServer := rpc.NewServer(ms.store, nil, rpcAddr, 1<<20, nil, ms.store.authGuard, ms.logger)
 		t.Cleanup(rpcServer.Close)
 		svc := &Service{
 			Raft:      NewRaft(clustermocks.NewMockNodeSelector(), ms.store, nil),
@@ -366,7 +366,7 @@ func TestServiceOpen(t *testing.T) {
 		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2, func(c *Config) { c.WorkDir = dir })
 		svc := &Service{
 			Raft:      NewRaft(clustermocks.NewMockNodeSelector(), ms.store, nil),
-			rpcServer: rpc.NewServer(ms.store, nil, "", 1<<20, false, nil, ms.store.authGuard, ms.logger),
+			rpcServer: rpc.NewServer(ms.store, nil, "", 1<<20, nil, ms.store.authGuard, ms.logger),
 			config:    &ms.cfg,
 			logger:    ms.logger,
 		}
@@ -394,8 +394,8 @@ func TestServiceOpen(t *testing.T) {
 				1, 1, time.Second, replicationmetrics.NewReplicationEngineCallbacksBuilder().Build()),
 			raftAddr:           fmt.Sprintf("%s:%d", ms.cfg.Host, ms.cfg.RaftPort),
 			config:             &ms.cfg,
-			rpcClient:          rpc.NewClient(fixedRPCAddr(rpcAddr), 1<<20, false, st.authGuard, ms.logger),
-			rpcServer:          rpc.NewServer(st, raftNode, rpcAddr, 1<<20, false, nil, st.authGuard, ms.logger),
+			rpcClient:          rpc.NewClient(fixedRPCAddr(rpcAddr), 1<<20, st.authGuard, ms.logger),
+			rpcServer:          rpc.NewServer(st, raftNode, rpcAddr, 1<<20, nil, st.authGuard, ms.logger),
 			logger:             ms.logger,
 			closeBootstrapper:  make(chan struct{}, 1),
 			closeOnFSMCaughtUp: make(chan struct{}, 1),
@@ -458,7 +458,7 @@ func TestRaftAuthProbe(t *testing.T) {
 		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
 		ms.store.authGuard.Seed(2)
 		rpcPort := utils.MustGetFreeTCPPort()
-		rpcServer := rpc.NewServer(ms.store, nil, fmt.Sprintf("127.0.0.1:%d", rpcPort), 1<<20, false, nil, ms.store.authGuard, ms.logger)
+		rpcServer := rpc.NewServer(ms.store, nil, fmt.Sprintf("127.0.0.1:%d", rpcPort), 1<<20, nil, ms.store.authGuard, ms.logger)
 		require.NoError(t, rpcServer.Open())
 		t.Cleanup(rpcServer.Close)
 		prober, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
@@ -483,7 +483,7 @@ func TestRaftAuthProbe(t *testing.T) {
 		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
 		ms.store.authGuard.Seed(1)
 		rpcPort := utils.MustGetFreeTCPPort()
-		rpcServer := rpc.NewServer(ms.store, nil, fmt.Sprintf("127.0.0.1:%d", rpcPort), 1<<20, false, nil, ms.store.authGuard, ms.logger)
+		rpcServer := rpc.NewServer(ms.store, nil, fmt.Sprintf("127.0.0.1:%d", rpcPort), 1<<20, nil, ms.store.authGuard, ms.logger)
 		require.NoError(t, rpcServer.Open())
 		t.Cleanup(rpcServer.Close)
 		prober, _ := newRaftAuthStore(t, testRaftAuthSecret, 2)
@@ -546,7 +546,7 @@ func TestNewFSMRaftAuthGuard(t *testing.T) {
 
 	t.Run("the store's RPC server accepts a peer holding the store's secret and refuses an unrelated one", func(t *testing.T) {
 		rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
-		rpcServer := rpc.NewServer(st, nil, rpcAddr, 1<<20, false, nil, st.authGuard, ms.logger)
+		rpcServer := rpc.NewServer(st, nil, rpcAddr, 1<<20, nil, st.authGuard, ms.logger)
 		require.NoError(t, rpcServer.Open())
 		t.Cleanup(rpcServer.Close)
 
@@ -933,7 +933,7 @@ func TestRaftAuthDisabledIsInert(t *testing.T) {
 	require.NoError(t, err)
 
 	rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
-	rpcServer := rpc.NewServer(st, srv, rpcAddr, 1<<20, false, nil, st.authGuard, ms.logger)
+	rpcServer := rpc.NewServer(st, srv, rpcAddr, 1<<20, nil, st.authGuard, ms.logger)
 	require.NoError(t, rpcServer.Open())
 	t.Cleanup(rpcServer.Close)
 
@@ -985,7 +985,7 @@ func TestRaftAuthDisabledIsInert(t *testing.T) {
 		lis, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		defer lis.Close()
-		client := rpc.NewClient(fixedRPCAddr(lis.Addr().String()), 1<<20, false, st.authGuard, ms.logger)
+		client := rpc.NewClient(fixedRPCAddr(lis.Addr().String()), 1<<20, st.authGuard, ms.logger)
 		defer client.Close()
 
 		// Notify dials its own connection; Apply dials the cached leader

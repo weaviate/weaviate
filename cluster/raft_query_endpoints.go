@@ -20,7 +20,6 @@ import (
 	"strings"
 
 	"github.com/cenkalti/backoff/v4"
-	"github.com/getsentry/sentry-go"
 	"github.com/hashicorp/raft"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
@@ -30,7 +29,6 @@ import (
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/entities/models"
-	entSentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/entities/versioned"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/sharding"
@@ -40,15 +38,6 @@ import (
 // ensure we will read the class with strong consistency
 func (s *Raft) ReadOnlyClassesFromLeader(classes ...string) (map[string]versioned.Class, error) {
 	ctx := context.Background()
-	if entSentry.Enabled() {
-		transaction := sentry.StartSpan(ctx, "grpc.client",
-			sentry.WithTransactionName("raft.query.read_only_classes"),
-			sentry.WithDescription("Query class schema"),
-		)
-		transaction.SetData("classes", classes)
-		ctx = transaction.Context()
-		defer transaction.Finish()
-	}
 	if len(classes) == 0 {
 		return nil, fmt.Errorf("empty classes names: %w", schema.ErrBadRequest)
 	}
@@ -99,14 +88,6 @@ func (s *Raft) ReadOnlyClassesFromLeader(classes ...string) (map[string]versione
 // with strong consistency
 func (s *Raft) SchemaFromLeader() (models.Schema, error) {
 	ctx := context.Background()
-	if entSentry.Enabled() {
-		transaction := sentry.StartSpan(ctx, "grpc.client",
-			sentry.WithTransactionName("raft.query.schema"),
-			sentry.WithDescription("Query the schema"),
-		)
-		ctx = transaction.Context()
-		defer transaction.Finish()
-	}
 	command := &cmd.QueryRequest{
 		Type: cmd.QueryRequest_TYPE_GET_SCHEMA,
 	}
@@ -128,16 +109,6 @@ func (s *Raft) SchemaFromLeader() (models.Schema, error) {
 // will read the class with strong consistency
 func (s *Raft) TenantsFromLeader(class string, tenants []string) ([]*models.Tenant, uint64, error) {
 	ctx := context.Background()
-	if entSentry.Enabled() {
-		transaction := sentry.StartSpan(ctx, "grpc.client",
-			sentry.WithTransactionName("raft.query.tenants"),
-			sentry.WithDescription("Query the status of tenants in a given class"),
-		)
-		transaction.SetData("class", class)
-		transaction.SetData("tenants", tenants)
-		ctx = transaction.Context()
-		defer transaction.Finish()
-	}
 	// Build the query and execute it
 	req := cmd.QueryTenantsRequest{Class: class, Tenants: tenants}
 	subCommand, err := json.Marshal(&req)
@@ -167,16 +138,6 @@ func (s *Raft) TenantsFromLeader(class string, tenants []string) ([]*models.Tena
 // will read the tenant with strong consistency and return the shard owner node
 func (s *Raft) ShardOwnerFromLeader(class, shard string) (string, uint64, error) {
 	ctx := context.Background()
-	if entSentry.Enabled() {
-		transaction := sentry.StartSpan(ctx, "grpc.client",
-			sentry.WithTransactionName("raft.query.shard_owner"),
-			sentry.WithDescription("Query the owner of a given shard in a given class"),
-		)
-		transaction.SetData("class", class)
-		transaction.SetData("shard", shard)
-		ctx = transaction.Context()
-		defer transaction.Finish()
-	}
 	// Build the query and execute it
 	req := cmd.QueryShardOwnerRequest{Class: class, Shard: shard}
 	subCommand, err := json.Marshal(&req)
@@ -207,16 +168,6 @@ func (s *Raft) ShardOwnerFromLeader(class, shard string) (string, uint64, error)
 // shard owner node
 func (s *Raft) TenantsShardsFromLeader(class string, tenants ...string) (map[string]string, uint64, error) {
 	ctx := context.Background()
-	if entSentry.Enabled() {
-		transaction := sentry.StartSpan(ctx, "grpc.client",
-			sentry.WithTransactionName("raft.query.tenants_shards"),
-			sentry.WithDescription("Query the tenants of a given class"),
-		)
-		transaction.SetData("class", class)
-		transaction.SetData("tenants", tenants)
-		ctx = transaction.Context()
-		defer transaction.Finish()
-	}
 	// Build the query and execute it
 	req := cmd.QueryTenantsShardsRequest{Class: class, Tenants: tenants}
 	subCommand, err := json.Marshal(&req)
@@ -247,15 +198,6 @@ func (s *Raft) TenantsShardsFromLeader(class string, tenants ...string) (map[str
 // state and it's version.
 func (s *Raft) ShardingStateFromLeader(class string) (*sharding.State, uint64, error) {
 	ctx := context.Background()
-	if entSentry.Enabled() {
-		transaction := sentry.StartSpan(ctx, "grpc.client",
-			sentry.WithTransactionName("raft.query.sharding_state"),
-			sentry.WithDescription("Query the sharding state of a given class"),
-		)
-		transaction.SetData("class", class)
-		ctx = transaction.Context()
-		defer transaction.Finish()
-	}
 	// Build the query and execute it
 	req := cmd.QueryShardingStateRequest{Class: class}
 	subCommand, err := json.Marshal(&req)
@@ -284,15 +226,6 @@ func (s *Raft) ShardingStateFromLeader(class string) (*sharding.State, uint64, e
 // ClassVersionsFromLeader returns the current version of the requested classes.
 func (s *Raft) ClassVersionsFromLeader(classes ...string) (map[string]uint64, error) {
 	ctx := context.Background()
-	if entSentry.Enabled() {
-		transaction := sentry.StartSpan(ctx, "grpc.client",
-			sentry.WithTransactionName("raft.query.class_versions"),
-			sentry.WithDescription("Query class versions"),
-		)
-		transaction.SetData("classes", classes)
-		ctx = transaction.Context()
-		defer transaction.Finish()
-	}
 	if len(classes) == 0 {
 		return nil, fmt.Errorf("empty classes names: %w", schema.ErrBadRequest)
 	}

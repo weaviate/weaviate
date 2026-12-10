@@ -36,24 +36,25 @@ func TestReindexLookupsRunOnTheServerContext(t *testing.T) {
 
 	steps := []struct {
 		name string
-		run  func(*ReindexProvider) error
+		run  func(*testing.T, *ReindexProvider) error
 	}{
-		{name: "StartTask", run: func(p *ReindexProvider) error {
-			_, err := p.StartTask(&distributedtask.Task{Namespace: ReindexNamespace, TaskDescriptor: desc, Payload: raw})
+		{name: "StartTask", run: func(t *testing.T, p *ReindexProvider) error {
+			_, err := p.StartTask(loadTasks(t, ReindexNamespace,
+				&distributedtask.Task{Namespace: ReindexNamespace, TaskDescriptor: desc, Payload: raw})[0])
 			return err
 		}},
-		{name: "OnGroupCompleted", run: func(p *ReindexProvider) error {
-			return p.OnGroupCompleted(&distributedtask.Task{
+		{name: "OnGroupCompleted", run: func(t *testing.T, p *ReindexProvider) error {
+			return p.OnGroupCompleted(loadTasks(t, ReindexNamespace, &distributedtask.Task{
 				Namespace: ReindexNamespace, TaskDescriptor: desc, Payload: raw,
 				Status: distributedtask.TaskStatusStarted, NeedsPreparationBarrier: true,
-			}, "g1", nil)
+			})[0], "g1", nil)
 		}},
-		{name: "OnSwapRequested", run: func(p *ReindexProvider) error {
-			return p.OnSwapRequested(&distributedtask.Task{
+		{name: "OnSwapRequested", run: func(t *testing.T, p *ReindexProvider) error {
+			return p.OnSwapRequested(loadTasks(t, ReindexNamespace, &distributedtask.Task{
 				Namespace: ReindexNamespace, TaskDescriptor: desc, Payload: raw,
 				Status: distributedtask.TaskStatusSwapping, NeedsPreparationBarrier: true,
 				SwapDecidedGroups: map[string]time.Time{"g1": {}},
-			}, "g1", nil)
+			})[0], "g1", nil)
 		}},
 	}
 	for _, step := range steps {
@@ -72,7 +73,7 @@ func TestReindexLookupsRunOnTheServerContext(t *testing.T) {
 			shutdown()
 			p := NewReindexProvider(db, nil, nil, logger, "node1", nil, serverCtx)
 
-			require.ErrorContains(t, step.run(p), "not found")
+			require.ErrorContains(t, step.run(t, p), "not found")
 			require.ErrorIs(t, waitErr, context.Canceled)
 		})
 	}

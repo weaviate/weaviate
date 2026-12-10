@@ -40,7 +40,7 @@ func TestStoreExecute_NamespacedTenantTakesLeaderNodes(t *testing.T) {
 		wantErr   string
 	}{
 		{
-			name:     "the tenants go on the first home nodes that are storage candidates",
+			name:     "the tenants go on the home nodes that are storage candidates",
 			selector: []string{"n2", "n3"}, factor: 2,
 			tenants: []string{"t1", "t2"}, sent: []string{"n2", "n1"}, wantNodes: []string{"n2", "n3"},
 		},

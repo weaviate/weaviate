@@ -108,7 +108,7 @@ func TestLeaderChangeDoesNotAbortInFlightRPC(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			addr, svc := startBlockingLeader(t)
-			cl := NewClient(mapResolver{"old:8300": addr, "new:8300": addr}, 1<<20, false, nil, logrus.New())
+			cl := NewClient(mapResolver{"old:8300": addr, "new:8300": addr}, 1<<20, nil, logrus.New())
 			t.Cleanup(cl.Close)
 
 			oldErr := make(chan error, 1)
@@ -133,7 +133,7 @@ func TestLeaderChangeDoesNotAbortInFlightRPC(t *testing.T) {
 func TestLeaderChangeClosesIdleConn(t *testing.T) {
 	addr, svc := startBlockingLeader(t)
 	close(svc.release)
-	cl := NewClient(mapResolver{"old:8300": addr, "new:8300": addr}, 1<<20, false, nil, logrus.New())
+	cl := NewClient(mapResolver{"old:8300": addr, "new:8300": addr}, 1<<20, nil, logrus.New())
 	t.Cleanup(cl.Close)
 
 	_, err := cl.Query(context.Background(), "leader", "old:8300", &cmd.QueryRequest{})
@@ -155,7 +155,7 @@ func TestLeaderChangeClosesIdleConn(t *testing.T) {
 func TestFailedDialDoesNotCacheClosedConn(t *testing.T) {
 	addr, svc := startBlockingLeader(t)
 	close(svc.release)
-	cl := NewClient(mapResolver{"old:8300": addr}, 1<<20, false, nil, logrus.New())
+	cl := NewClient(mapResolver{"old:8300": addr}, 1<<20, nil, logrus.New())
 	t.Cleanup(cl.Close)
 
 	_, err := cl.Query(context.Background(), "leader", "old:8300", &cmd.QueryRequest{})
@@ -172,7 +172,7 @@ func TestFailedDialDoesNotCacheClosedConn(t *testing.T) {
 
 func TestCloseWithInFlightRPC(t *testing.T) {
 	addr, svc := startBlockingLeader(t)
-	cl := NewClient(mapResolver{"leader:8300": addr}, 1<<20, false, nil, logrus.New())
+	cl := NewClient(mapResolver{"leader:8300": addr}, 1<<20, nil, logrus.New())
 
 	errCh := make(chan error, 1)
 	enterrors.GoWrapper(func() {
