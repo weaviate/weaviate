@@ -208,14 +208,14 @@ func TestWritesToQueuedShardsFlowWhileAnotherShardScans(t *testing.T) {
 			survivors: map[int]int64{0: t1},
 		},
 		{
-			name: "mutableMergeObjectLSM",
+			name: "mutableMergeObjectLSMThen",
 			seed: map[int]int64{0: t0},
 			write: func(q *queuedShard, u []strfmt.UUID) error {
 				idBytes, err := bytesFromUUID(u[0])
 				if err != nil {
 					return err
 				}
-				_, err = q.s.mutableMergeObjectLSM(ctx, objects.MergeDocument{Class: q.class, ID: u[0], UpdateTime: t1}, idBytes)
+				_, err = q.s.mutableMergeObjectLSMThen(ctx, objects.MergeDocument{Class: q.class, ID: u[0], UpdateTime: t1}, idBytes, func(mutableMergeResult) error { return nil })
 				return err
 			},
 			survivors: map[int]int64{0: t1},

@@ -176,7 +176,6 @@ type ShardLike interface {
 	addJobToQueue(job job)
 	batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) error
 	putObjectLSM(ctx context.Context, object *storobj.Object, idBytes []byte) (objectInsertStatus, error)
-	mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument, idBytes []byte) (mutableMergeResult, error)
 	updatePropertySpecificIndices(ctx context.Context, object *storobj.Object, status objectInsertStatus) error
 	updateVectorIndexIgnoreDelete(ctx context.Context, vector []float32, status objectInsertStatus) error
 	updateVectorIndexesIgnoreDelete(ctx context.Context, vectors map[string][]float32, status objectInsertStatus) error
@@ -509,19 +508,18 @@ func vectorIndexID(targetVector string) string {
 	return helpers.VectorIndexIDForTarget(targetVector)
 }
 
-// uuidToIdLockPoolId computes a lock pool id for a given uuid. The lock pool
-// is used to synchronize access to the same uuid. The pool size is fixed and
-// defined by IdLockPoolSize.
-// The function uses the XOR of the two halves of the UUID to ensure a good
-// distribution of UUIDs to lock pool ids. This helps to minimize lock
-// contention when multiple goroutines are accessing different UUIDs.
-// The result is then taken modulo the pool size to ensure it fits within the
-// bounds of the lock pool array.
+// uuidToIdLockPoolId maps a uuid to its slot in the docIdLock pool. The bits
+// are mixed before the modulo: structured uuids (sequential, v7) vary mostly
+// in bits a plain modulo drops, which would put them all on a few locks.
 func (s *Shard) uuidToIdLockPoolId(uuidBytes []byte) uint {
-	lo := binary.LittleEndian.Uint64(uuidBytes[:8])
-	hi := binary.LittleEndian.Uint64(uuidBytes[8:16])
-
-	return uint((lo ^ hi) % IdLockPoolSize)
+	x := binary.LittleEndian.Uint64(uuidBytes[:8]) ^ binary.LittleEndian.Uint64(uuidBytes[8:16])
+	// murmur3 fmix64 finalizer
+	x ^= x >> 33
+	x *= 0xff51afd7ed558ccd
+	x ^= x >> 33
+	x *= 0xc4ceb9fe1a85ec53
+	x ^= x >> 33
+	return uint(x % IdLockPoolSize)
 }
 
 func (s *Shard) UpdateVectorIndexConfig(ctx context.Context, updated schemaConfig.VectorIndexConfig) error {
