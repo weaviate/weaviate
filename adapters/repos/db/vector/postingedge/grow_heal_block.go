@@ -208,6 +208,7 @@ type healBlock struct {
 	voteStarted bool
 	votesKept   bool
 	voteChange  uint64
+	voteDeletes uint64
 	waited      bool
 	gone        bool
 	voters      []uint32
