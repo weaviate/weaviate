@@ -564,7 +564,7 @@ func TestRankValidatesABaseURLHeaderWhileBaseURLValidationIsOn(t *testing.T) {
 	}{
 		{name: "http", baseURL: "<fake>", wantErr: "baseURL must use HTTPS"},
 		{name: "http with /v1", baseURL: "<fake>/v1", wantErr: "baseURL must use HTTPS"},
-		{name: "https to a loopback address", baseURL: "https://127.0.0.1:8443", wantErr: "baseURL cannot target internal addresses"},
+		{name: "https to a loopback address", baseURL: "https://127.0.0.1:8443", wantErr: "baseURL cannot target internal addresses: 127.0.0.1 is a loopback address"},
 		{name: "https to localhost", baseURL: "https://localhost/v1", wantErr: "baseURL cannot target internal addresses"},
 	}
 	for _, tt := range tests {

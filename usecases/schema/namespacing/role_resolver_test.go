@@ -330,6 +330,24 @@ func TestConfinedNamespace(t *testing.T) {
 	}
 }
 
+func TestIsClassified(t *testing.T) {
+	tests := []struct {
+		name      string
+		principal *models.Principal
+		want      bool
+	}{
+		{"neither namespace nor operator flag", &models.Principal{Username: "u"}, false},
+		{"namespace only", namespaced("customer1"), true},
+		{"operator flag only", global(), true},
+		{"both namespace and operator flag", &models.Principal{Namespace: "customer1", IsGlobalOperator: true}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, IsClassified(tt.principal))
+		})
+	}
+}
+
 // TestRoleResolver_OperatorWithNamespaceTreatedAsGlobal pins the defense-in-depth
 // contract: should an operator ever carry a namespace, the create/resolve paths
 // treat it as unconfined — matching the strip paths via ConfinedNamespace so the

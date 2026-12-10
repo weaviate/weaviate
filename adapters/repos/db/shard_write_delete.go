@@ -96,6 +96,10 @@ func (s *Shard) deleteObject(ctx context.Context, id strfmt.UUID, deletionTime t
 		return false, fmt.Errorf("delete object from bucket: %w", err)
 	}
 
+	// Out of the universe right after the row delete, so NotEqual cannot match an id the
+	// vector index still holds, and no later failure can strand it there.
+	s.bitmapFactory.RemoveIds(docID)
+
 	// Never time.Now() — the target's LWW replay compares this against its
 	// local object's updateTime.
 	logTime := updateTime
@@ -185,13 +189,6 @@ func (s *Shard) cleanupInvertedIndexOnDelete(previous []byte, docID uint64) erro
 	if err = s.subtractPropLengths(previousProps); err != nil {
 		return fmt.Errorf("subtract prop lengths: %w", err)
 	}
-
-	// Removing the old docId from the factory solves an issue,
-	// where, if using a NotEquals filter on a property,
-	// there is a possible time period where that docId has been deleted from the inverted index,
-	// but is still present in HNSW or other vector indices.
-	// For any NotEquals filter, we do an Equals filter and invert it's results.
-	s.bitmapFactory.RemoveIds(docID)
 
 	err = s.deleteFromInvertedIndicesLSM(previousProps, previousNilProps, docID, st)
 	if err != nil {
