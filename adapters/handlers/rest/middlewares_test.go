@@ -411,7 +411,7 @@ func TestRejectSimplePOST(t *testing.T) {
 	})
 
 	t.Run("POST with JSON body", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "http://example.com", strings.NewReader(`{}`))
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", strings.NewReader(`{}`))
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 		resp := httptest.NewRecorder()
 
@@ -421,7 +421,7 @@ func TestRejectSimplePOST(t *testing.T) {
 	})
 
 	t.Run("POST with YAML body", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "http://example.com", strings.NewReader(`{}`))
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", strings.NewReader(`{}`))
 		req.Header.Set("Content-Type", "application/yaml")
 		resp := httptest.NewRecorder()
 
