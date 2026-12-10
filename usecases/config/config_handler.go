@@ -1334,15 +1334,24 @@ func (c *CORS) split(s string) []string {
 }
 
 func (c *CORS) Options() cors.Options {
-	// cors package will allow all origins if AllowedOrigins is empty.
+	// rs/cors will allow all origins if AllowedOrigins is empty.
 	// We want to deny all origins unless some are explicitly set.
 	origins := c.AllowOrigins
 	if len(origins) == 0 {
 		origins = []string{""}
 	}
+
+	// rs/cors doesn't support * syntax for methods and matches names literally.
+	methods := c.AllowMethods
+	for i := range methods {
+		if methods[i] == "*" {
+			methods = []string{"HEAD", "GET", "POST", "PUT", "PATCH", "DELETE"}
+			break
+		}
+	}
 	return cors.Options{
 		AllowedOrigins: origins,
-		AllowedMethods: c.AllowMethods,
+		AllowedMethods: methods,
 		AllowedHeaders: c.AllowHeaders,
 	}
 }
