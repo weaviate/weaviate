@@ -69,6 +69,10 @@ type insertBatches struct {
 	// splits (Persistent.prefetchSplits), nil for none, before the batch takes
 	// the index: for the tests, which may take vectors out of them.
 	onPrefetch func(vectors map[uint64][]float32)
+	// onWrite, if set, runs with every insert of a batch whose writes are
+	// about to start, with what those writes hold of the index held, before
+	// their step: for the tests, which look at who else gets in meanwhile.
+	onWrite func(plan *growPlan)
 }
 
 // batchEntry is an insert in a batch: its plan until it is applied, and then

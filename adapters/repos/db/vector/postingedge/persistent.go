@@ -955,6 +955,9 @@ func (p *Persistent) write(ctx context.Context, g *growIndex, plan *growPlan) (b
 		// The posting the search chose was split since.
 		return false, err
 	}
+	if hook := p.batches.onWrite; hook != nil {
+		hook(plan)
+	}
 	if err := g.apply(ctx, plan); err != nil {
 		p.failed = err
 		return false, err
