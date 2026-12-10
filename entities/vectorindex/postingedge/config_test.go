@@ -48,7 +48,7 @@ func TestParseAndValidateConfig(t *testing.T) {
 		{
 			name: "the defaults are the agreed ones",
 			want: UserConfig{
-				Distance: "cosine", EF: 20, EFConstruction: 160, ConstructionPostings: 16, MaxPostingSizeKB: 0,
+				Distance: "cosine", EF: 20, EFConstruction: 160, ConstructionPostings: 12, MaxPostingSizeKB: 0,
 				RQ: RQConfig{RescoreLimit: -1, CacheMode: "routing"},
 			},
 		},
@@ -70,9 +70,9 @@ func TestParseAndValidateConfig(t *testing.T) {
 		{
 			name: "every parameter, as a schema read from disk gives numbers",
 			input: object("ef", json.Number("64"), "efConstruction", json.Number("16"),
-				"constructionPostings", json.Number("12"), "maxPostingSizeKB", json.Number("8")),
+				"constructionPostings", json.Number("24"), "maxPostingSizeKB", json.Number("8")),
 			want: with(func(u *UserConfig) {
-				u.EF, u.EFConstruction, u.ConstructionPostings, u.MaxPostingSizeKB = 64, 16, 12, 8
+				u.EF, u.EFConstruction, u.ConstructionPostings, u.MaxPostingSizeKB = 64, 16, 24, 8
 			}),
 		},
 		{
@@ -231,7 +231,7 @@ func TestParseAndValidateConfig(t *testing.T) {
 		{
 			name: "a whole number written with a decimal point", input: object("ef", float64(64.0)),
 			want: UserConfig{
-				Distance: "cosine", EF: 64, EFConstruction: 160, ConstructionPostings: 16, MaxPostingSizeKB: 0,
+				Distance: "cosine", EF: 64, EFConstruction: 160, ConstructionPostings: 12, MaxPostingSizeKB: 0,
 				RQ: RQConfig{RescoreLimit: -1, CacheMode: "routing"},
 			},
 		},

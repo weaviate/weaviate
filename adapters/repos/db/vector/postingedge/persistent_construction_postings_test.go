@@ -122,7 +122,7 @@ func changePostings(t *testing.T, f *persistentFixture, postings int) {
 // The blocks of the healing have the postings the class says
 // (constructionPostings): every block is picked with that size, none has more
 // postings, and the largest have that many. A class of 8 heals by blocks of 8
-// postings, where the default forms blocks of 16.
+// postings, where the default forms blocks of 12.
 func TestPersistentConstructionPostingsSizeTheBlocks(t *testing.T) {
 	t.Parallel()
 	for _, postings := range []int{ent.DefaultConstructionPostings, 8, 4, ent.MinimumConstructionPostings} {
@@ -143,6 +143,25 @@ func TestPersistentConstructionPostingsSizeTheBlocks(t *testing.T) {
 	}
 }
 
+// A class that does not say constructionPostings heals by blocks of 12
+// postings: the default of the class, as the schema gives it to the index,
+// and what the healing opens with.
+func TestPersistentConstructionPostingsDefault(t *testing.T) {
+	t.Parallel()
+	var formed formedBlocks
+	f := newHealFixture(t, constructionTotal, healConfig{formed: formed.hook},
+		func(cfg *PersistentConfig) { cfg.BaseSize = brakeBase })
+	require.Equal(t, 12, f.uc.ConstructionPostings, "the default of the class")
+	assert.Equal(t, 12, f.index.cfg.blockHeal.blockPostings, "the size the index says it heals with (logHealOn)")
+	f.add(t, 0, constructionTotal)
+	f.healed(t, "healed")
+	assert.Equal(t, 12, healSize(f), "the size the healing picks with")
+	sizes, most, _ := formed.since(0)
+	require.Equal(t, []int{12}, slices.Sorted(maps.Keys(sizes)), "every block picked with the default")
+	assert.Equal(t, 12, most, "the largest blocks have the postings of the default")
+	assert.Empty(t, formed.over(), "blocks with more postings than they were picked with")
+}
+
 // A change of constructionPostings applies to the blocks the healing forms
 // from then on, without opening the index again: to the healing open, to the
 // one an index not grown yet opens with, and to the one it opens with after a
@@ -160,7 +179,7 @@ func TestPersistentConstructionPostingsChange(t *testing.T) {
 		f.add(t, 0, half)
 		f.healed(t, "healed with the default")
 		sizes, most, mark := formed.since(0)
-		require.Equal(t, []int{16}, slices.Sorted(maps.Keys(sizes)))
+		require.Equal(t, []int{ent.DefaultConstructionPostings}, slices.Sorted(maps.Keys(sizes)))
 		require.Greater(t, most, 8, "blocks larger than those the class changes to")
 
 		changePostings(t, f, 8)

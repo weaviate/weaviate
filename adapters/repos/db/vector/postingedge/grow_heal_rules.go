@@ -48,8 +48,8 @@ const (
 	// DefaultHealBlock is how many postings a block of the centroids has, its
 	// seed with them, in the form as first written (healFormCentroids), and
 	// DefaultHealVotesBlock how many in the form that worked (healFormVotes):
-	// the G = 16 of the simulation, which is the default of the class
-	// (constructionPostings). A block has from minHealBlock to maxHealBlock:
+	// the default of the class (constructionPostings), 12, where the
+	// simulation had G = 16. A block has from minHealBlock to maxHealBlock:
 	// the range of the class.
 	DefaultHealBlock      = 8
 	DefaultHealVotesBlock = ent.DefaultConstructionPostings

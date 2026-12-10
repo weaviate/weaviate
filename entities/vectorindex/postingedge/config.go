@@ -46,7 +46,9 @@ const (
 	// healing forms from then on. MinimumConstructionPostings is a seed and
 	// one more posting; MaximumConstructionPostings is the width of the masks
 	// a block keeps of what it crosses, a bit by posting, and of its arrays.
-	DefaultConstructionPostings = 16
+	// The default was 16: at 1M, blocks of 12 imported in 11 % less time,
+	// and searched at a recall of 0.99 within the noise of blocks of 16.
+	DefaultConstructionPostings = 12
 	MinimumConstructionPostings = 2
 	MaximumConstructionPostings = 32
 	// RescoreLimitAuto asks the index for the rescore limit that fits the
