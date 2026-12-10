@@ -1409,7 +1409,7 @@ func TestEnvironmentAllowHosts(t *testing.T) {
 					Enabled: true,
 				},
 			},
-			want: "localhost,127.0.0.1,::1",
+			want: "localhost,127.0.0.1,::1,weaviate",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

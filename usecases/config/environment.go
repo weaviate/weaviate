@@ -798,7 +798,7 @@ func FromEnv(config *Config) error {
 	} else if config.AllowHosts == "" {
 		if config.Authentication.AnonymousAccess.Enabled {
 			// Only allow requests from localhost in anonymous access mode.
-			config.AllowHosts = "localhost,127.0.0.1,::1"
+			config.AllowHosts = "localhost,127.0.0.1,::1,weaviate"
 		} else {
 			// Allow all hosts on instances with authentication enabled
 			// to maximize backwards compatibility.
