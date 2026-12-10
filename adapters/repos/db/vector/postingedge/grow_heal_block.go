@@ -2244,6 +2244,9 @@ func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *
 	if err != nil || b == nil {
 		return false, err
 	}
+	if h.picked != nil {
+		h.picked()
+	}
 	b.clock = clock
 	task, completed := b.task, false
 	defer func() {

@@ -632,6 +632,10 @@ type growHeal struct {
 	records    chan *healRecord
 	recordPool sync.Pool
 	wake       func()
+	// picked is called by a worker right after it picked a block, with none
+	// of the locks of the healing held: it tells the next worker. It never
+	// waits and takes no lock.
+	picked func()
 
 	arrivals sync.Pool // *healArrival
 	// blockFree has the blocks done, with their buffers, for the next ones

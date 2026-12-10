@@ -59,7 +59,7 @@ func (p *Persistent) startMaintenance() {
 			}
 		}
 	}
-	p.healWake = make(chan struct{}, max(healers, 1))
+	p.healWake = make(chan struct{}, 1)
 	if p.cfg.noMaintenance || p.cfg.noBackground {
 		p.stopMaintenance = func() {}
 		return

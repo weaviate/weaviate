@@ -253,14 +253,12 @@ func (h *growHeal) due() bool {
 	return len(h.completions) > 0 || len(h.completing) > 0 || len(h.busy) > 0
 }
 
-// wakeHeal tells the workers there may be blocks to cross. It never waits.
+// wakeHeal tells a worker there may be blocks to cross. It never waits. The
+// one that finds a block tells the next (growHeal.picked).
 func (p *Persistent) wakeHeal() {
-	for range cap(p.healWake) {
-		select {
-		case p.healWake <- struct{}{}:
-		default:
-			return
-		}
+	select {
+	case p.healWake <- struct{}{}:
+	default:
 	}
 }
 
