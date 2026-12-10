@@ -310,9 +310,10 @@ func (h *growHeal) anyBusy(posts []uint32) bool {
 // waits in memory over it; the others are read here. Where the rows are read
 // with no lock held, the hold that reads the members of the seed reads no row
 // of edges: it does not know which before. The caller holds what a search
-// holds. What the healing keeps is read under its lock, and a row of the first
-// hop, of a posting another block may be applying, with the posting locked
-// (voteRow, grow_heal_locks.go).
+// holds. What the healing keeps is read under its lock, the members of the
+// seed, which an insert of a batch may write, with the seed locked, and a row
+// of the first hop, of a posting another block may be applying, with the
+// posting locked (voteRow, grow_heal_locks.go).
 func (b *healBlock) voteSome(rows int) (done bool, err error) {
 	h := b.h
 	g := h.g
@@ -325,16 +326,24 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 		// (grow_heal_kept.go), read with no lock held, or read here.
 		dp := &b.dp
 		var docIDs []uint64
-		if k := h.keptOf(seed); k != nil {
-			b.stats.KeptHits++
-			b.stats.KeptSeedHits++
-			docIDs = k.docIDs
-			if h.cfg.verifyKept {
-				if err := b.verifyKept(seed, k); err != nil {
-					return false, err
-				}
+		// With the seed locked for reading: no other block writes it, but an
+		// insert of a batch may (grow_heal_locks.go).
+		b.clock.lap(healComputeHeld)
+		h.stripes.rlockPosting(seed)
+		b.clock.lap(healWaitStripes)
+		err = func() error {
+			if err := g.brokenErr(); err != nil {
+				return err
 			}
-		} else {
+			if k := h.keptOf(seed); k != nil {
+				b.stats.KeptHits++
+				b.stats.KeptSeedHits++
+				docIDs = k.docIDs
+				if h.cfg.verifyKept {
+					return b.verifyKept(seed, k)
+				}
+				return nil
+			}
 			var pre *healPre
 			if b.plannedFor(seed) || !h.cfg.prefetches() {
 				pre = b.prefetched(seed, healPreMembers)
@@ -348,11 +357,16 @@ func (b *healBlock) voteSome(rows int) (done bool, err error) {
 				dp = &pre.dp
 			}
 			if _, _, err := b.membersOf(seed, dp, pre); err != nil {
-				return false, err
+				return err
 			}
 			docIDs = dp.docIDs
 			b.stats.RowsRead.add(1, dp.bytes[diskBlockMembers])
 			b.stats.MemberRowReads.add(1, dp.bytes[diskBlockMembers])
+			return nil
+		}()
+		h.stripes.runlockPosting(seed)
+		if err != nil {
+			return false, err
 		}
 		h.mu.RLock()
 		b.clock.lap(healWaitHealMu)

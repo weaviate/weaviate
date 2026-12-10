@@ -2212,16 +2212,15 @@ func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *
 				clock.lap(healComputeHeld)
 				h.pickMu.Lock()
 				clock.lap(healWaitPick)
-				defer h.pickMu.Unlock()
-				if found = task.detected; !found {
-					return nil
-				}
-				if none = len(task.bad) == 0; none {
-					return nil
-				}
-				if claimed = !h.anyBusy(task.posts); claimed {
+				found = task.detected
+				none = found && len(task.bad) == 0
+				if claimed = found && !none && !h.anyBusy(task.posts); claimed {
 					h.claimCompletion(b)
-					// The first postings it loads.
+				}
+				h.pickMu.Unlock()
+				if claimed {
+					// The first postings it loads, planned with pickMu let go:
+					// it locks them.
 					b.planNext()
 				}
 				return nil

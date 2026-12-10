@@ -33,8 +33,12 @@ import (
 //     list, holds the posting locked for reading while it reads them: a
 //     search (growIndex.fetch), an arrival (growHeal.provisional), the votes
 //     (healBlock.voteRow), and the reads of a block (healBlock.loadRows,
-//     healBlock.distsOf), whose postings no other block writes anyway: they
-//     are in it (busy).
+//     healBlock.distsOf), whose postings no other block writes: they are in
+//     it (busy). The members of a posting of a block, and what it counts of
+//     them, are read and noted with the posting locked for reading too, from
+//     the counts the block plans with to the members it keeps
+//     (healBlock.planNext, healBlock.voteSome): no other block writes them,
+//     but an insert of a batch may, next to the searches.
 //     Such an apply writes no row of members, no exact vector and no code.
 //   - what the healing keeps in memory (growHeal.mu), locked for writing
 //     while the apply changes it, and for reading by whoever reads it next to

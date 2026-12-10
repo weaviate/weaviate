@@ -83,8 +83,11 @@ type healPre struct {
 // and drops what it planned before: while its votes are counted, the row of
 // members of its seed, and then the rows of edges of the next postings of
 // the votes; then the rows of the next postings it loads; nothing when the
-// next hold reads none, or the reads are off. The caller holds what a search
-// holds.
+// next hold reads none, or the reads are off. Every posting it plans is
+// locked for reading while it notes its counts: no other block writes the
+// postings of this one, but an insert of a batch may (grow_heal_locks.go).
+// The caller holds what a search holds, and no stripe, nor pickMu or the
+// lock of the healing.
 func (b *healBlock) planNext() {
 	b.dropPlan()
 	h := b.h
@@ -100,9 +103,12 @@ func (b *healBlock) planNext() {
 	case b.voting && b.votesKept:
 		// Its votes are not counted: it reads nothing before its block is made.
 	case b.voting && !b.voteStarted:
-		if h.keptOf(b.posts[0]) == nil {
-			b.plan(b.posts[0], healPreMembers)
+		seed := b.posts[0]
+		h.stripes.rlockPosting(seed)
+		if h.keptOf(seed) == nil {
+			b.plan(seed, healPreMembers)
 		}
+		h.stripes.runlockPosting(seed)
 	case b.voting:
 		for i := b.voteRead; i < len(b.voteRows) && i < b.voteRead+healLoadStep; i++ {
 			if q := b.voteRows[i]; int(q) < len(g.retired) && !g.retired[q] {
@@ -115,17 +121,20 @@ func (b *healBlock) planNext() {
 		}
 	default:
 		for j := b.loaded; j < len(b.posts) && j < b.loaded+healLoadStep; j++ {
+			q := b.posts[j]
+			h.stripes.rlockPosting(q)
 			what := healPreMembers | healPreRow
-			if h.keptOf(b.posts[j]) != nil {
+			if h.keptOf(q) != nil {
 				what = healPreRow
 			}
-			b.plan(b.posts[j], what)
+			b.plan(q, what)
+			h.stripes.runlockPosting(q)
 		}
 	}
 }
 
 // plan plans a read of the given rows of posting p. The caller holds what a
-// search holds.
+// search holds, and p locked for reading.
 func (b *healBlock) plan(p uint32, what uint8) {
 	g := b.h.g
 	if b.preN == len(b.pre) {
@@ -218,7 +227,7 @@ func (b *healBlock) readPre(pre *healPre) error {
 // as it did before; it counts which. A posting it loads whose members the
 // healing kept when it was planned has its row of edges alone planned
 // (planNext). A row of edges it returns is checked as getRow checks it. The
-// caller holds what a search holds, and, for a row of edges, p locked.
+// caller holds what a search holds, and p locked for reading.
 func (b *healBlock) prefetched(p uint32, what uint8) *healPre {
 	if !b.h.cfg.prefetches() {
 		return nil
