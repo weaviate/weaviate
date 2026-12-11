@@ -458,7 +458,7 @@ type Config struct {
 	MaxReuseWalSize                int64
 	SegmentsCleanupIntervalSeconds int
 	SeparateObjectsCompactions     bool
-	MaxSegmentSize                 int64
+	MaxSegmentSize                 *configRuntime.DynamicValue[configRuntime.ByteSize]
 	TrackVectorDimensions          bool
 	TrackVectorDimensionsInterval  time.Duration
 	MigrateDimensionsToRoaringSet  bool

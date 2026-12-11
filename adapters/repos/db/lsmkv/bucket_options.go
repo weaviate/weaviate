@@ -240,7 +240,7 @@ func WithCalcCountNetAdditions(calcCountNetAdditions bool) BucketOption {
 	}
 }
 
-func WithMaxSegmentSize(maxSegmentSize int64) BucketOption {
+func WithMaxSegmentSize(maxSegmentSize *configRuntime.DynamicValue[configRuntime.ByteSize]) BucketOption {
 	return func(b *Bucket) error {
 		b.maxSegmentSize = maxSegmentSize
 		return nil

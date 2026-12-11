@@ -567,15 +567,17 @@ func FromEnv(config *Config) error {
 		config.AvoidMmap = true
 	}
 
-	if v := os.Getenv("PERSISTENCE_LSM_MAX_SEGMENT_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
-		if err != nil {
-			return fmt.Errorf("parse PERSISTENCE_LSM_MAX_SEGMENT_SIZE: %w", err)
-		}
-
-		config.Persistence.LSMMaxSegmentSize = parsed
-	} else {
-		config.Persistence.LSMMaxSegmentSize = DefaultPersistenceLSMMaxSegmentSize
+	lsmMaxSegmentSize := configRuntime.ByteSize(DefaultPersistenceLSMMaxSegmentSize)
+	if config.Persistence.LSMMaxSegmentSize != nil {
+		lsmMaxSegmentSize = config.Persistence.LSMMaxSegmentSize.Get()
+	}
+	if err := parser.ParseDynamicByteSizeWithValidation("PERSISTENCE_LSM_MAX_SEGMENT_SIZE",
+		lsmMaxSegmentSize,
+		parser.ValidateByteSizeGreaterThanEqual0,
+		func(val *configRuntime.DynamicValue[configRuntime.ByteSize]) {
+			config.Persistence.LSMMaxSegmentSize = val
+		}); err != nil {
+		return err
 	}
 
 	if err := parseNonNegativeInt(
@@ -599,7 +601,7 @@ func FromEnv(config *Config) error {
 	}
 
 	if v := os.Getenv("PERSISTENCE_MIN_MMAP_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
+		parsed, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("parse PERSISTENCE_MIN_MMAP_SIZE: %w", err)
 		}
@@ -626,7 +628,7 @@ func FromEnv(config *Config) error {
 	}
 
 	if v := os.Getenv("PERSISTENCE_MAX_REUSE_WAL_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
+		parsed, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("parse PERSISTENCE_MAX_REUSE_WAL_SIZE: %w", err)
 		}
@@ -645,7 +647,7 @@ func FromEnv(config *Config) error {
 	}
 
 	if v := os.Getenv("PERSISTENCE_HNSW_MAX_LOG_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
+		parsed, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("parse PERSISTENCE_HNSW_MAX_LOG_SIZE: %w", err)
 		}
@@ -840,7 +842,7 @@ func FromEnv(config *Config) error {
 	}
 
 	if v := os.Getenv("BACKUP_MIN_CHUNK_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
+		parsed, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("parse BACKUP_MIN_CHUNK_SIZE: %w", err)
 		}
@@ -851,7 +853,7 @@ func FromEnv(config *Config) error {
 	}
 
 	if v := os.Getenv("BACKUP_CHUNK_TARGET_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
+		parsed, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("parse BACKUP_CHUNK_TARGET_SIZE: %w", err)
 		}
@@ -862,7 +864,7 @@ func FromEnv(config *Config) error {
 	}
 
 	if v := os.Getenv("BACKUP_SPLIT_FILE_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
+		parsed, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("parse BACKUP_SPLIT_FILE_SIZE: %w", err)
 		}
@@ -1661,7 +1663,7 @@ func FromEnv(config *Config) error {
 	envName := "QUERY_BITMAP_BUFS_MAX_MEMORY"
 	config.QueryBitmapBufsMaxMemory = DefaultQueryBitmapBufsMaxMemory
 	if v := os.Getenv(envName); v != "" {
-		bytes, err := parseResourceString(v)
+		bytes, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("%s: %w", envName, err)
 		}
@@ -1671,7 +1673,7 @@ func FromEnv(config *Config) error {
 	envName = "QUERY_BITMAP_BUFS_MAX_BUF_SIZE"
 	config.QueryBitmapBufsMaxBufSize = DefaultQueryBitmapBufsMaxBufSize
 	if v := os.Getenv(envName); v != "" {
-		bytes, err := parseResourceString(v)
+		bytes, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("%s: %w", envName, err)
 		}

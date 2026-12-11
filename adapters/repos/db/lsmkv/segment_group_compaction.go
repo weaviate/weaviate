@@ -111,6 +111,7 @@ func (sg *SegmentGroup) findCompactionCandidates() (pair []int, level uint16) {
 	var lPos, lastOrderedPos int
 	var lLvl, rLvl, lastOrderedLvl uint16
 	var lSeg, rSeg Segment
+	maxSize := int64(sg.maxSegmentSize.Get())
 
 	matchingPairFound := false
 	leftoverPairFound := false
@@ -133,7 +134,7 @@ func (sg *SegmentGroup) findCompactionCandidates() (pair []int, level uint16) {
 		}
 
 		if lLvl == rLvl {
-			if sg.compactionFitsSizeLimit(lSeg, rSeg) {
+			if compactionFitsSizeLimit(lSeg, rSeg, maxSize) {
 				// max size not exceeded
 				matchingPairFound = true
 				matchingPos = lPos
@@ -160,7 +161,7 @@ func (sg *SegmentGroup) findCompactionCandidates() (pair []int, level uint16) {
 			}
 			if sg.compactLeftOverSegments && !leftoverPairFound {
 				// leftover segments enabled, none leftover pair found yet
-				if sg.compactionFitsSizeLimit(lSeg, rSeg) && isSimilarSegmentSizes(lSeg.Size(), rSeg.Size()) {
+				if compactionFitsSizeLimit(lSeg, rSeg, maxSize) && isSimilarSegmentSizes(lSeg.Size(), rSeg.Size()) {
 					// max size not exceeded, segment sizes similar despite different levels
 					leftoverPairFound = true
 					leftoverPos = lPos
@@ -1012,12 +1013,12 @@ func (s *segmentLevelStats) report(metrics *Metrics,
 	}).Set(float64(s.unloaded))
 }
 
-func (sg *SegmentGroup) compactionFitsSizeLimit(left, right Segment) bool {
-	if sg.maxSegmentSize == 0 {
+func compactionFitsSizeLimit(left, right Segment, maxSize int64) bool {
+	if maxSize == 0 {
 		// no limit is set, always return true
 		return true
 	}
 
 	totalSize := left.Size() + right.Size()
-	return totalSize <= sg.maxSegmentSize
+	return totalSize <= maxSize
 }
