@@ -487,6 +487,12 @@ func (b *Bucket) GetRootDir() string {
 	return b.rootDir
 }
 
+// UsesPread reports whether the bucket was built with WithPread(true). Segments up to
+// MinMMapSize are read into memory either way.
+func (b *Bucket) UsesPread() bool {
+	return !b.mmapContents
+}
+
 // HasEditOps reports whether this bucket has an edit-ops sidecar (the objects
 // bucket).
 func (b *Bucket) HasEditOps() bool {

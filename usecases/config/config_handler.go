@@ -14,6 +14,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"regexp"
@@ -439,6 +440,10 @@ func (c *Config) Validate() error {
 	}
 
 	if err := c.validateOIDCNamespaceClaims(); err != nil {
+		return configErr(err)
+	}
+
+	if err := c.validateCollectionPropsNamespaces(); err != nil {
 		return configErr(err)
 	}
 
@@ -1164,10 +1169,15 @@ type Persistence struct {
 	LSMEnableSegmentsChecksumValidation bool   `json:"lsmEnableSegmentsChecksumValidation" yaml:"lsmEnableSegmentsChecksumValidation"`
 	LSMSkipWriteClassNameEnabled        bool   `json:"lsmSkipClassNameEnabled" yaml:"lsmSkipClassNameEnabled"`
 	LSMCycleManagerRoutinesFactor       int    `json:"lsmCycleManagerRoutinesFactor" yaml:"lsmCycleManagerRoutinesFactor"`
-	IndexRangeableInMemory              bool   `json:"indexRangeableInMemory" yaml:"indexRangeableInMemory"`
+	// Deprecated: use INDEX_RANGEABLE_IN_MEMORY=true. A true value is read once from the
+	// config file as every property of every collection in IndexRangeableInMemoryProps.
+	IndexRangeableInMemory bool `json:"indexRangeableInMemory" yaml:"indexRangeableInMemory"`
 	// Properties whose rangeable index keeps its segments in memory, per
-	// collection. Read only when IndexRangeableInMemory is false.
-	IndexRangeableInMemoryProps    map[string][]string `json:"indexRangeableInMemoryProps" yaml:"indexRangeableInMemoryProps"`
+	// collection, or under AllCollections for every collection.
+	IndexRangeableInMemoryProps map[string][]string `json:"indexRangeableInMemoryProps" yaml:"indexRangeableInMemoryProps"`
+	// IndexFilterableMMapProps lists, keyed as IndexRangeableInMemoryProps, the properties
+	// whose filterable buckets read through mmap when PERSISTENCE_LSM_ACCESS_STRATEGY=pread.
+	IndexFilterableMMapProps       map[string][]string `json:"indexFilterableMMapProps" yaml:"indexFilterableMMapProps"`
 	MinMMapSize                    int64               `json:"minMMapSize" yaml:"minMMapSize"`
 	LazySegmentsDisabled           bool                `json:"lazySegmentsDisabled" yaml:"lazySegmentsDisabled"`
 	SegmentInfoIntoFileNameEnabled bool                `json:"segmentFileInfoEnabled" yaml:"segmentFileInfoEnabled"`
@@ -1234,19 +1244,121 @@ func (p Persistence) Validate() error {
 		return fmt.Errorf("persistence.dataPath must be set")
 	}
 
-	// A config file writes this field past the environment parser's refusals.
-	for collection, props := range p.IndexRangeableInMemoryProps {
-		if _, err := schema.ValidateClassName(collection); err != nil {
-			return fmt.Errorf("persistence.indexRangeableInMemoryProps names %q: %w",
-				collection, err)
-		}
-		if len(props) == 0 {
-			return fmt.Errorf("persistence.indexRangeableInMemoryProps names %q with no "+
-				"properties: list them, or write %q for every rangeable property it has",
-				collection, AllProperties)
+	// A config file writes these fields past the environment parser's refusals.
+	if err := validateCollectionProps("persistence.indexRangeableInMemoryProps",
+		p.IndexRangeableInMemoryProps); err != nil {
+		return err
+	}
+	return validateCollectionProps("persistence.indexFilterableMMapProps",
+		p.IndexFilterableMMapProps)
+}
+
+// migrateIndexRangeableInMemory turns the deprecated bool into its map form. A true
+// bool replaces any map the same file sets.
+func (p *Persistence) migrateIndexRangeableInMemory(logger logrus.FieldLogger) {
+	if !p.IndexRangeableInMemory {
+		return
+	}
+	switch {
+	case strings.TrimSpace(os.Getenv(indexRangeableInMemoryEnv)) != "":
+		// FromEnv runs next and replaces whatever this sets
+		logger.Warnf("persistence.indexRangeableInMemory is deprecated and has no effect, "+
+			"since %s is set: remove it", indexRangeableInMemoryEnv)
+	case len(p.IndexRangeableInMemoryProps) > 0:
+		logger.Warnf("persistence.indexRangeableInMemory is deprecated and replaces "+
+			"persistence.indexRangeableInMemoryProps with every property of every collection: "+
+			"set %s=true and remove both", indexRangeableInMemoryEnv)
+	default:
+		// v1.40 refuses the map form's "*" key and earlier releases ignore the map, so
+		// only the env form survives a rollback.
+		logger.Warnf("persistence.indexRangeableInMemory is deprecated: "+
+			"set %s=true instead", indexRangeableInMemoryEnv)
+	}
+	p.IndexRangeableInMemoryProps = map[string][]string{AllCollections: {AllProperties}}
+	p.IndexRangeableInMemory = false
+}
+
+// validateCollectionPropsNamespaces refuses a collection the per-collection settings
+// can never match: an unqualified one when NAMESPACES_ENABLED=true stores every
+// collection as "<namespace>:<Collection>", and a qualified one when it does not.
+func (c *Config) validateCollectionPropsNamespaces() error {
+	settings := []struct {
+		source          string
+		collectionProps map[string][]string
+	}{
+		{
+			source:          indexRangeableInMemoryEnv + " (persistence.indexRangeableInMemoryProps)",
+			collectionProps: c.Persistence.IndexRangeableInMemoryProps,
+		},
+		{
+			source:          indexFilterableMMapEnv + " (persistence.indexFilterableMMapProps)",
+			collectionProps: c.Persistence.IndexFilterableMMapProps,
+		},
+		{
+			source:          "REINDEX_INDEXES_AT_STARTUP (reindex_indexes_at_startup)",
+			collectionProps: c.ReindexIndexesAtStartup,
+		},
+	}
+	for _, setting := range settings {
+		for _, collection := range slices.Sorted(maps.Keys(setting.collectionProps)) {
+			if collection == AllCollections {
+				continue
+			}
+			if _, err := schema.ValidateQualifiedClassName(collection); err != nil {
+				return fmt.Errorf("%s names %q: %w", setting.source, collection, err)
+			}
+			qualified := strings.Contains(collection, schema.NamespaceSeparator)
+			if c.Namespaces.Enabled && !qualified {
+				return fmt.Errorf("%s names %q, which NAMESPACES_ENABLED=true never matches: "+
+					"write it as \"<namespace>:%s\"", setting.source, collection, collection)
+			}
+			if !c.Namespaces.Enabled && qualified {
+				return fmt.Errorf("%s names %q, which only NAMESPACES_ENABLED=true can match",
+					setting.source, collection)
+			}
 		}
 	}
+	return nil
+}
 
+func validateCollectionProps(field string, collectionProps map[string][]string) error {
+	for collection, props := range collectionProps {
+		if collection == AllCollections {
+			if !slices.Equal(props, []string{AllProperties}) {
+				return fmt.Errorf("%s names %q with %q: every collection takes only %q",
+					field, collection, props, AllProperties)
+			}
+			continue
+		}
+		if _, err := schema.ValidateQualifiedClassName(collection); err != nil {
+			return fmt.Errorf("%s names %q: %w", field, collection, err)
+		}
+		if len(props) == 0 {
+			return fmt.Errorf("%s names %q with no properties: list them, or write %q "+
+				"for every property it has", field, collection, AllProperties)
+		}
+		if err := validatePropNames(props); err != nil {
+			return fmt.Errorf("%s names %q: %w", field, collection, err)
+		}
+	}
+	return nil
+}
+
+// validatePropNames refuses a property name the schema never stores, so it would never
+// match: one that is not a valid property name, or that starts with an uppercase letter.
+func validatePropNames(props []string) error {
+	for _, prop := range props {
+		if prop == AllProperties {
+			continue
+		}
+		if _, err := schema.ValidatePropertyName(prop); err != nil {
+			return err
+		}
+		if lower := schema.LowercaseFirstLetter(prop); prop != lower {
+			return fmt.Errorf("property %q starts with an uppercase letter, "+
+				"which no stored property name does: write %q", prop, lower)
+		}
+	}
 	return nil
 }
 
@@ -1499,6 +1611,7 @@ func (f *WeaviateConfig) LoadConfig(flags *swag.CommandLineOptionsGroup, logger 
 			return configErr(err)
 		}
 		f.Config = config
+		f.Config.Persistence.migrateIndexRangeableInMemory(logger)
 
 		deprecations.Log(logger, "config-files")
 	}
