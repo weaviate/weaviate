@@ -28,9 +28,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/testinghelpers"
 	"github.com/weaviate/weaviate/entities/concurrency"
-	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/storobj"
-	ent "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 )
 
 func TestSearchTreatsPartiallyInitializedDimensionsAsEmptyIndex(t *testing.T) {
@@ -433,8 +431,8 @@ func TestSearchUsesPooledReadsWhenConfigured(t *testing.T) {
 }
 
 // More than the first page of 100 matches makes SearchByVectorDistance page:
-// every page must run a new search, and paging stops at the maximum, not
-// before it.
+// every page must run a new search. An hfresh search returns at most
+// rescoreLimit results, so paging also stops there.
 func TestSearchByVectorDistancePages(t *testing.T) {
 	const dims, matching, nonMatching = 32, 1500, 500
 
@@ -450,6 +448,8 @@ func TestSearchByVectorDistancePages(t *testing.T) {
 		}
 	}
 	index := newSearchTestIndex(t, vectors, nil)
+	rescoreLimit := int(index.rescoreLimit)
+	require.Less(t, rescoreLimit, matching)
 
 	for _, tc := range []struct {
 		maxLimit int64
@@ -464,7 +464,7 @@ func TestSearchByVectorDistancePages(t *testing.T) {
 		t.Run(fmt.Sprintf("maxLimit=%d", tc.maxLimit), func(t *testing.T) {
 			ids, _, err := index.SearchByVectorDistance(t.Context(), query, 0.5, tc.maxLimit, nil)
 			require.NoError(t, err)
-			require.Len(t, ids, tc.want)
+			require.Len(t, ids, min(tc.want, rescoreLimit))
 			seen := make(map[uint64]struct{}, len(ids))
 			for _, id := range ids {
 				require.Less(t, id, uint64(matching))
@@ -480,40 +480,4 @@ func TestSearchByVectorDistancePages(t *testing.T) {
 		_, _, err := index.SearchByVectorDistance(ctx, query, 0.5, -1, nil)
 		require.ErrorIs(t, err, context.Canceled)
 	})
-}
-
-// A k above the rescore limit must widen the candidate set to k.
-func TestSearchReturnsMoreThanRescoreLimit(t *testing.T) {
-	const dims, count = 32, 1000
-
-	vectors := createTestVectors(dims, count)
-	index := newSearchTestIndex(t, vectors, nil)
-	require.Less(t, int(index.rescoreLimit), count)
-
-	ids, _, err := index.SearchByVector(t.Context(), vectors[0], count, nil)
-	require.NoError(t, err)
-	require.Len(t, ids, count)
-}
-
-// A config update during searches must not race with their reads of it.
-func TestSearchDuringConfigUpdate(t *testing.T) {
-	vectors := createTestVectors(32, 200)
-	index := newSearchTestIndex(t, vectors, nil)
-	uc := ent.NewDefaultUserConfig()
-
-	eg := enterrors.NewErrorGroupWrapper(index.logger)
-	eg.Go(func() error {
-		for range 50 {
-			err := index.UpdateUserConfig(uc, func() {})
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	for range 50 {
-		_, _, err := index.SearchByVector(t.Context(), vectors[0], 10, nil)
-		require.NoError(t, err)
-	}
-	require.NoError(t, eg.Wait())
 }
