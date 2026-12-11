@@ -604,7 +604,6 @@ func TestNamespaces_UpdateShardStatus(t *testing.T) {
 		})
 		require.Len(t, shards, 1)
 		shardName := shards[0].Name
-		initialStatus := shards[0].PerNodeStatus
 
 		// Wait for the alias entry to be visible on the node handling the
 		// request before asserting that UpdateShardStatus rejects it. On a
@@ -620,10 +619,8 @@ func TestNamespaces_UpdateShardStatus(t *testing.T) {
 		err := updateShard(t, "Gigs", shardName, "READONLY", user1Key)
 		require.Error(t, err, "UpdateShardStatus must not resolve aliases on namespaced clusters")
 
-		after, err := getShards(t, ns1+":Concerts", adminKey)
-		require.NoError(t, err)
-		require.Len(t, after, 1)
-		assert.Equal(t, initialStatus, after[0].PerNodeStatus, "underlying shard status must be unchanged")
+		// getShards reports a replica UNAVAILABLE until its node has created the shard.
+		eventuallyShardStatus(t, ns1+":Concerts", shardName, "READY", adminKey)
 	})
 
 	t.Run("each namespace updates only its own class", func(t *testing.T) {
