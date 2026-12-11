@@ -31,8 +31,13 @@ import (
 const (
 	vectorIndexQueueInsertOp uint8 = iota + 1
 	vectorIndexQueueDeleteOp
+	// vectorIndexQueueMultiInsertOp records count tokens on 2 bytes, which
+	// wraps at 65,536; they are only read, for records queued before the switch.
 	vectorIndexQueueMultiInsertOp
 	vectorIndexQueueMultiDeleteOp
+	// vectorIndexQueueMultiInsertUint32CountOp records count tokens on 4 bytes
+	// and decode to vectorIndexQueueMultiInsertOp tasks.
+	vectorIndexQueueMultiInsertUint32CountOp
 )
 
 type VectorIndexQueue struct {
@@ -351,18 +356,28 @@ func (v *vectorIndexQueueDecoder) DecodeTask(data []byte) (queue.Task, error) {
 			id:  uint64(id),
 			idx: v.q.vectorIndex,
 		}, nil
-	case vectorIndexQueueMultiInsertOp:
+	case vectorIndexQueueMultiInsertOp, vectorIndexQueueMultiInsertUint32CountOp:
 		// decode id
 		id := binary.BigEndian.Uint64(data)
 		data = data[8:]
 
-		// decode array size on 2 bytes
-		alen := binary.BigEndian.Uint16(data)
-		data = data[2:]
+		var alen int
+		if op == vectorIndexQueueMultiInsertOp {
+			alen = int(binary.BigEndian.Uint16(data))
+			data = data[2:]
+		} else {
+			alen = int(binary.BigEndian.Uint32(data))
+			data = data[4:]
+		}
+		// each token takes at least its 2-byte length: a larger count is
+		// corrupt and must not size the allocation below
+		if alen > len(data)/2 {
+			return nil, errors.Errorf("multi-vector record of doc %d counts %d tokens in %d bytes", id, alen, len(data))
+		}
 
 		// decode vector
 		multiVec := make([][]float32, alen)
-		for i := 0; i < int(alen); i++ {
+		for i := 0; i < alen; i++ {
 			alenvec := binary.BigEndian.Uint16(data)
 			data = data[2:]
 			vec := make([]float32, int(alenvec))
@@ -375,7 +390,7 @@ func (v *vectorIndexQueueDecoder) DecodeTask(data []byte) (queue.Task, error) {
 		}
 
 		return &Task[[][]float32]{
-			op:     op,
+			op:     vectorIndexQueueMultiInsertOp,
 			id:     uint64(id),
 			vector: multiVec,
 			idx:    v.q.vectorIndex,
@@ -495,11 +510,11 @@ func encodeVector(buf []byte, vectorRec common.VectorRecord) ([]byte, error) {
 		return buf, nil
 	case *common.Vector[[][]float32]:
 		// write the operation first
-		buf = append(buf, vectorIndexQueueMultiInsertOp)
+		buf = append(buf, vectorIndexQueueMultiInsertUint32CountOp)
 		// put multi or normal vector operation header!
 		buf = binary.BigEndian.AppendUint64(buf, v.ID)
 		// write the vector
-		buf = binary.BigEndian.AppendUint16(buf, uint16(len(v.Vector)))
+		buf = binary.BigEndian.AppendUint32(buf, uint32(len(v.Vector)))
 		for _, v := range v.Vector {
 			buf = binary.BigEndian.AppendUint16(buf, uint16(len(v)))
 			for _, v := range v {

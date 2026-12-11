@@ -209,3 +209,18 @@ func TestVectorIndexQueueDecodesMultiVectorRecordWithTwoByteTokenCount(t *testin
 	require.Equal(t, uint64(42), task.Key())
 	require.Equal(t, [][]float32{{0.5, 1}, {1, 0.5}}, task.vector)
 }
+
+// A corrupt token count must fail the record, not size a huge allocation.
+func TestVectorIndexQueueRefusesMultiVectorRecordCountingMoreTokensThanItHolds(t *testing.T) {
+	buf := []byte{
+		vectorIndexQueueMultiInsertUint32CountOp,
+		0, 0, 0, 0, 0, 0, 0, 42, // doc ID
+		0xFF, 0xFF, 0xFF, 0xFF, // token count
+		0, 1, 0x3F, 0, 0, 0, // a single token: 1 dimension, 0.5
+	}
+	decoder := &vectorIndexQueueDecoder{q: &VectorIndexQueue{}}
+
+	_, err := decoder.DecodeTask(buf)
+
+	require.ErrorContains(t, err, "4294967295 tokens")
+}
