@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -38,6 +39,7 @@ import (
 	"github.com/weaviate/weaviate/entities/classcache"
 	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/replication"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/tokenizer"
@@ -651,13 +653,11 @@ func (h *Handler) updateClass(ctx context.Context, className string, updated *mo
 			}
 		}
 
-		allowed, err := mutableSettingsChanges(h.parser.modules, initial, updated, func(module, targetVector string) error {
-			return h.moduleConfig.ValidateModuleConfig(ctx, updated, module, targetVector)
-		})
-		if err != nil {
+		allowed := mutableSettingsChanges(h.parser.modules, initial, updated)
+		if err := validateImmutableFields(initial, updated, h.parser.modules, allowed); err != nil {
 			return err
 		}
-		if err := validateImmutableFields(initial, updated, h.parser.modules, allowed); err != nil {
+		if err := h.validateChangedModuleConfigs(ctx, initial, updated); err != nil {
 			return err
 		}
 	}
@@ -1926,39 +1926,96 @@ func deepEqualVectorizerSettings(initial, updated any) bool {
 }
 
 // mutableSettingsChanges returns the modules whose settings changed in a way the module allows, keyed by target
-// vector ("" for the class-level moduleConfig), and stops at the first error validate returns for one of them.
-// It must run before MigrateVectorizerSettings overwrites initial.
-func mutableSettingsChanges(modulesProvider modulesProvider, initial, updated *models.Class,
-	validate func(module, targetVector string) error,
-) (map[string][]string, error) {
+// vector ("" for the class-level moduleConfig). It must run before MigrateVectorizerSettings overwrites initial.
+func mutableSettingsChanges(modulesProvider modulesProvider, initial, updated *models.Class) map[string][]string {
 	changes := map[string][]string{}
-	collect := func(targetVector string, initialConfig, updatedConfig map[string]any) error {
+	collect := func(targetVector string, initialConfig, updatedConfig map[string]any) {
 		for module := range updatedConfig {
 			initialSettings, _ := initialConfig[module].(map[string]any)
 			updatedSettings, _ := updatedConfig[module].(map[string]any)
 			if initialSettings != nil && updatedSettings != nil && !reflect.DeepEqual(initialSettings, updatedSettings) &&
 				modulesProvider.MutableSettings(module, initialSettings, updatedSettings) {
-				if err := validate(module, targetVector); err != nil {
-					return err
-				}
 				changes[targetVector] = append(changes[targetVector], module)
 			}
 		}
-		return nil
 	}
 
-	if err := collect("", structToMap(initial.ModuleConfig), structToMap(updated.ModuleConfig)); err != nil {
-		return nil, err
-	}
+	collect("", structToMap(initial.ModuleConfig), structToMap(updated.ModuleConfig))
 	for name, vectorConfig := range updated.VectorConfig {
 		initialVectorizer, updatedVectorizer := structToMap(initial.VectorConfig[name].Vectorizer), structToMap(vectorConfig.Vectorizer)
 		if len(initialVectorizer) == 1 && len(updatedVectorizer) == 1 {
-			if err := collect(name, initialVectorizer, updatedVectorizer); err != nil {
-				return nil, err
+			collect(name, initialVectorizer, updatedVectorizer)
+		}
+	}
+	return changes
+}
+
+// validateChangedModuleConfigs runs module validation on every module config that updated adds or changes: a
+// generative or reranker module set or replaced, a module added to the class-level moduleConfig, a vectorizer whose
+// settings the module allows to change, and the vectorizer of a named vector the update adds. Settings left as
+// initial holds them are not validated again, so a stored class keeps accepting updates that leave them alone.
+func (h *Handler) validateChangedModuleConfigs(ctx context.Context, initial, updated *models.Class) error {
+	initialModuleConfig, updatedModuleConfig := structToMap(initial.ModuleConfig), structToMap(updated.ModuleConfig)
+	addedClassLevelModule := false
+	for _, module := range slices.Sorted(maps.Keys(updatedModuleConfig)) {
+		if err := h.validateChangedModuleConfig(ctx, updated, module, "", initialModuleConfig, updatedModuleConfig); err != nil {
+			return err
+		}
+		if _, ok := initialModuleConfig[module]; !ok {
+			addedClassLevelModule = true
+		}
+	}
+	// Create counts the vectorizers of a class without named vectors, so a module added to its class-level config
+	// is checked the same way.
+	if addedClassLevelModule && len(updated.VectorConfig) == 0 && updated.Vectorizer != "none" {
+		if err := h.moduleConfig.ValidateClassLevelVectorizers(updated); err != nil {
+			return err
+		}
+	}
+	for _, targetVector := range slices.Sorted(maps.Keys(updated.VectorConfig)) {
+		initialVectorizer := structToMap(initial.VectorConfig[targetVector].Vectorizer)
+		updatedVectorizer := structToMap(updated.VectorConfig[targetVector].Vectorizer)
+		for _, module := range slices.Sorted(maps.Keys(updatedVectorizer)) {
+			if err := h.validateChangedModuleConfig(ctx, updated, module, targetVector, initialVectorizer, updatedVectorizer); err != nil {
+				return err
 			}
 		}
 	}
-	return changes, nil
+	return nil
+}
+
+func (h *Handler) validateChangedModuleConfig(ctx context.Context, updated *models.Class, module, targetVector string,
+	initialConfig, updatedConfig map[string]any,
+) error {
+	vectorizer := targetVector != "" || module == updated.Vectorizer
+	if stored, ok := initialConfig[module]; ok && h.storedModuleSettingsUnchanged(module, vectorizer, stored, updatedConfig[module]) {
+		return nil
+	}
+	return h.moduleConfig.ValidateModuleConfig(ctx, updated, module, targetVector)
+}
+
+// storedModuleSettingsUnchanged reports whether updated holds the stored settings of module once the update's own
+// rewrites are applied to a copy of them. setClassDefaults gives a vectorizer the module's current defaults, and the
+// immutability check migrates renamed settings, so a class stored before either still compares equal.
+func (h *Handler) storedModuleSettingsUnchanged(module string, vectorizer bool, stored, updated any) bool {
+	if reflect.DeepEqual(stored, updated) {
+		return true
+	}
+	baseline := structToMap(stored)
+	if baseline == nil {
+		baseline = map[string]any{}
+	}
+	if configurator, ok := h.moduleConfig.GetByName(module).(modulecapabilities.ClassConfigurator); ok && vectorizer {
+		for key, value := range configurator.ClassConfigDefaults() {
+			if _, set := baseline[key]; !set {
+				baseline[key] = value
+			}
+		}
+	}
+	storedConfig := map[string]any{module: baseline}
+	updatedConfig := structToMap(map[string]any{module: updated})
+	h.parser.modules.MigrateVectorizerSettings(storedConfig, updatedConfig)
+	return deepEqualVectorizerSettings(storedConfig[module], updatedConfig[module])
 }
 
 func structToMap(obj any) (objMap map[string]any) {

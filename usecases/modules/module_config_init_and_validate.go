@@ -14,6 +14,8 @@ package modules
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/pkg/errors"
 	"github.com/weaviate/weaviate/entities/dto"
@@ -161,8 +163,7 @@ func (p *Provider) ValidateClass(ctx context.Context, class *models.Class) error
 	case 0:
 		// legacy configuration
 		if class.Vectorizer == "none" {
-			// the class does not use a vectorizer, nothing to do for us
-			return nil
+			return p.validateEnabledNonVectorizers(ctx, class)
 		}
 		if err := p.validateClassesModuleConfig(ctx, class, class.ModuleConfig); err != nil {
 			return err
@@ -196,9 +197,15 @@ func (p *Provider) ValidateClass(ctx context.Context, class *models.Class) error
 				if mod := p.GetByName(modName); mod == nil {
 					return errors.Errorf("class.VectorConfig.Vectorizer module with name %s doesn't exist", modName)
 				}
-				if err := p.validateClassModuleConfig(ctx, class, modName, targetVector); err != nil {
+				if err := p.ValidateModuleConfig(ctx, class, modName, targetVector); err != nil {
 					return err
 				}
+			}
+		}
+		// a class with named vectors can also keep a legacy vector, vectorized with these class-level settings
+		if class.Vectorizer != "" && class.Vectorizer != "none" {
+			if err := p.ValidateModuleConfig(ctx, class, class.Vectorizer, ""); err != nil {
+				return err
 			}
 		}
 		// check module config configuration in case that there are other none vectorizer modules defined
@@ -207,6 +214,24 @@ func (p *Provider) ValidateClass(ctx context.Context, class *models.Class) error
 		}
 		return nil
 	}
+}
+
+// validateEnabledNonVectorizers validates the class-level settings of the enabled generative, reranker and other
+// non-vectorizer modules of a class without a vectorizer. Settings of vectorizers and of modules that are not enabled
+// are left alone: such a class never reads them.
+func (p *Provider) validateEnabledNonVectorizers(ctx context.Context, class *models.Class) error {
+	modConfig, ok := class.ModuleConfig.(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	for _, modName := range slices.Sorted(maps.Keys(modConfig)) {
+		if mod := p.GetByName(modName); mod != nil && !p.isVectorizerModule(mod.Type()) {
+			if err := p.ValidateModuleConfig(ctx, class, modName, ""); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (p *Provider) validateClassesModuleConfigNoneVectorizers(ctx context.Context,
@@ -222,7 +247,7 @@ func (p *Provider) validateClassesModuleConfigNoneVectorizers(ctx context.Contex
 			return errors.Errorf("module with name %s doesn't exist", modName)
 		}
 		if !p.isVectorizerModule(mod.Type()) {
-			if err := p.validateClassModuleConfig(ctx, class, modName, ""); err != nil {
+			if err := p.ValidateModuleConfig(ctx, class, modName, ""); err != nil {
 				return err
 			}
 		}
@@ -237,15 +262,25 @@ func (p *Provider) validateClassesModuleConfig(ctx context.Context,
 	if !ok {
 		return nil
 	}
-	configuredVectorizers := make([]string, 0, len(modConfig))
 	for modName := range modConfig {
-		if err := p.validateClassModuleConfig(ctx, class, modName, ""); err != nil {
+		if err := p.ValidateModuleConfig(ctx, class, modName, ""); err != nil {
 			return err
 		}
+	}
+	return p.ValidateClassLevelVectorizers(class)
+}
+
+// ValidateClassLevelVectorizers rejects a class without named vectors whose class-level moduleConfig configures more
+// than one vectorizer, or a vectorizer that needs named vectors.
+func (p *Provider) ValidateClassLevelVectorizers(class *models.Class) error {
+	modConfig, _ := class.ModuleConfig.(map[string]interface{})
+	configuredVectorizers := make([]string, 0, len(modConfig))
+	for modName := range modConfig {
 		if err := p.ValidateVectorizer(modName); err == nil {
 			configuredVectorizers = append(configuredVectorizers, modName)
 		}
 	}
+	slices.Sort(configuredVectorizers)
 	if len(configuredVectorizers) > 1 {
 		return fmt.Errorf("multiple vectorizers configured in class's moduleConfig: %v. class.vectorizer is set to %q",
 			configuredVectorizers, class.Vectorizer)
@@ -259,37 +294,23 @@ func (p *Provider) validateClassesModuleConfig(ctx context.Context,
 	return nil
 }
 
-func (p *Provider) validateClassModuleConfig(ctx context.Context,
-	class *models.Class, moduleName, targetVector string,
-) error {
-	mod := p.GetByName(moduleName)
-	if _, ok := mod.(modulecapabilities.ClassConfigurator); !ok {
-		// the module exists, but is not a class configurator, nothing to do for us
-		return nil
-	}
-
-	if err := p.ValidateModuleConfig(ctx, class, moduleName, targetVector); err != nil {
-		return err
-	}
-
-	cfg := NewClassBasedModuleConfig(class, moduleName, "", targetVector, &p.cfg)
-	if err := p.validateBlobHashNotMixedWithOtherFields(mod, class, cfg, targetVector); err != nil {
-		return errors.Wrapf(err, "targetVector '%s'", targetVector)
-	}
-
-	p.validateVectorConfig(class, moduleName, targetVector)
-
-	return nil
-}
-
-// ValidateModuleConfig validates the module's settings for targetVector, or its class-level settings if empty.
+// ValidateModuleConfig validates the module's settings for targetVector, or its class-level settings if empty, as
+// create does. It runs the module's own validation, the blobHash rule for multi-modal vectorizers, and the check of
+// the vector's "properties" setting.
 func (p *Provider) ValidateModuleConfig(ctx context.Context, class *models.Class, moduleName, targetVector string) error {
-	cc, ok := p.GetByName(moduleName).(modulecapabilities.ClassConfigurator)
+	mod := p.GetByName(moduleName)
+	cc, ok := mod.(modulecapabilities.ClassConfigurator)
 	if !ok {
 		return nil
 	}
 	cfg := NewClassBasedModuleConfig(class, moduleName, "", targetVector, &p.cfg)
 	if err := cc.ValidateClass(ctx, class, cfg); err != nil {
+		return errors.Wrapf(err, "module '%s'", moduleName)
+	}
+	if err := p.validateBlobHashNotMixedWithOtherFields(mod, class, cfg, targetVector); err != nil {
+		return errors.Wrapf(err, "targetVector '%s'", targetVector)
+	}
+	if err := p.validateVectorConfig(class, moduleName, targetVector); err != nil {
 		return errors.Wrapf(err, "module '%s'", moduleName)
 	}
 	return nil
@@ -363,22 +384,38 @@ func (p *Provider) validateBlobHashNotMixedWithOtherFields(
 	return nil
 }
 
-func (p *Provider) validateVectorConfig(class *models.Class, moduleName string, targetVector string) {
+func (p *Provider) validateVectorConfig(class *models.Class, moduleName string, targetVector string) error {
 	mod := p.GetByName(moduleName)
 
 	if class.VectorConfig == nil || !p.implementsVectorizer(mod) {
-		return
+		return nil
 	}
 
 	// named vector props need to be a string array
-	props, ok := class.VectorConfig[targetVector].Vectorizer.(map[string]interface{})[moduleName].(map[string]interface{})["properties"]
-	if ok {
-		propsTyped := make([]string, len(props.([]interface{})))
-		for i, v := range props.([]interface{}) {
-			propsTyped[i] = v.(string) // was validated by the module
-		}
-		class.VectorConfig[targetVector].Vectorizer.(map[string]interface{})[moduleName].(map[string]interface{})["properties"] = propsTyped
+	vectorizer, _ := class.VectorConfig[targetVector].Vectorizer.(map[string]interface{})
+	settings, _ := vectorizer[moduleName].(map[string]interface{})
+	props, ok := settings["properties"]
+	if !ok {
+		return nil
 	}
+	if _, ok := props.([]string); ok {
+		return nil
+	}
+	notNames := fmt.Errorf("properties must be a list of property names, got %v", props)
+	list, ok := props.([]interface{})
+	if !ok {
+		return notNames
+	}
+	propsTyped := make([]string, len(list))
+	for i, v := range list {
+		name, ok := v.(string)
+		if !ok {
+			return notNames
+		}
+		propsTyped[i] = name
+	}
+	settings["properties"] = propsTyped
+	return nil
 }
 
 // vectorizerAdapter adapts the generic Vectorizer interface so we can call
