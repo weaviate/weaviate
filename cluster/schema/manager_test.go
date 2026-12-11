@@ -1446,8 +1446,10 @@ func TestSchemaManager_DeleteTenants_StoreDropsOnlyNamedTenants(t *testing.T) {
 			parser := fakes.NewMockParser()
 			parser.On("ParseClass", mock.Anything).Return(nil)
 			var dropped []string
+			storeCalls := 0
 			indexer := fakes.NewMockSchemaExecutor()
 			indexer.On("DeleteTenants", "C", mock.Anything).Run(func(args mock.Arguments) {
+				storeCalls++
 				for _, tn := range args.Get(1).([]*models.Tenant) {
 					dropped = append(dropped, tn.Name)
 				}
@@ -1469,6 +1471,13 @@ func TestSchemaManager_DeleteTenants_StoreDropsOnlyNamedTenants(t *testing.T) {
 			}, false))
 
 			assert.ElementsMatch(t, tt.wantDropped, dropped)
+			// The store treats an empty list as more than a no-op (it forgets the
+			// whole index's startup rebuilds), so it must not be called at all.
+			wantStoreCalls := 0
+			if len(tt.wantDropped) > 0 {
+				wantStoreCalls = 1
+			}
+			assert.Equal(t, wantStoreCalls, storeCalls)
 			remaining, err := sm.schema.getTenants("C", nil)
 			require.NoError(t, err)
 			names := make([]string, 0, len(remaining))
@@ -1476,6 +1485,7 @@ func TestSchemaManager_DeleteTenants_StoreDropsOnlyNamedTenants(t *testing.T) {
 				names = append(names, tn.Name)
 			}
 			assert.ElementsMatch(t, tt.wantRemaining, names)
+			assert.Equal(t, uint64(2), sm.schema.metaClass("C").ShardVersion, "the apply still advances the shard version")
 		})
 	}
 }

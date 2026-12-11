@@ -4008,7 +4008,12 @@ func (i *Index) withCloseRLockGuard(fn func() error) error {
 	return fn()
 }
 
+// dropShards drops the named shards. No names drops nothing.
 func (i *Index) dropShards(names []string) error {
+	// forget below treats zero names as the whole index.
+	if len(names) == 0 {
+		return nil
+	}
 	if err := i.enterRead(); err != nil {
 		return err
 	}

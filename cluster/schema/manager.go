@@ -1179,6 +1179,9 @@ func (s *SchemaManager) DeleteTenants(cmd *command.ApplyRequest, schemaOnly bool
 				return nil
 			},
 			updateStore: func() error {
+				if len(tenants) == 0 {
+					return nil
+				}
 				return s.db.DeleteTenants(cmd.Class, tenants)
 			},
 			schemaOnly: schemaOnly,
