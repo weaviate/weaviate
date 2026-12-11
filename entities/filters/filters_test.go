@@ -56,6 +56,10 @@ func TestOperators(t *testing.T) {
 	}
 }
 
+type testEncoding string
+
+func (e testEncoding) Equal(other ContainsEncoding) bool { return e == other }
+
 func TestValueContainsKeys(t *testing.T) {
 	t.Run("concurrent callers share one build", func(t *testing.T) {
 		v := &Value{}
@@ -75,7 +79,7 @@ func TestValueContainsKeys(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				keys, err := v.ContainsKeys(build)
+				keys, err := v.ContainsKeys(testEncoding("x"), build)
 				assert.NoError(t, err)
 				got[i] = keys
 			}()
@@ -98,10 +102,30 @@ func TestValueContainsKeys(t *testing.T) {
 			return inverted.SortedKeys{}, wantErr
 		}
 		for range 3 {
-			_, err := v.ContainsKeys(build)
+			_, err := v.ContainsKeys(testEncoding("x"), build)
 			require.ErrorIs(t, err, wantErr)
 		}
 		require.Equal(t, int32(1), calls.Load())
+	})
+
+	t.Run("each encoding keeps its own build", func(t *testing.T) {
+		v := &Value{}
+		var calls atomic.Int32
+		build := func() (inverted.SortedKeys, error) {
+			calls.Add(1)
+			kb := inverted.NewFixedKeyBuilder(1, 1)
+			kb.AppendBuf()[0] = 'x'
+			return kb.Build()
+		}
+		var got [4]inverted.SortedKeys
+		for i, encoding := range []testEncoding{"a", "b", "a", "b"} {
+			keys, err := v.ContainsKeys(encoding, build)
+			require.NoError(t, err)
+			got[i] = keys
+		}
+		require.Equal(t, int32(2), calls.Load())
+		require.Same(t, &got[0].At(0)[0], &got[2].At(0)[0], "a must reuse its first build")
+		require.Same(t, &got[1].At(0)[0], &got[3].At(0)[0], "b must reuse its first build")
 	})
 }
 

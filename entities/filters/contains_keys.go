@@ -18,22 +18,50 @@ import (
 	"github.com/weaviate/weaviate/entities/inverted"
 )
 
-// containsKeysCache holds the batched Contains keys built from one Value.
+// ContainsEncoding is what a batched Contains key build reads besides the values.
+// Equal reports whether two encodings build the same keys from the same values.
+type ContainsEncoding interface {
+	Equal(other ContainsEncoding) bool
+}
+
+// containsKeysCache holds the batched Contains keys built from one Value, one
+// entry per encoding.
 type containsKeysCache struct {
-	once sync.Once
-	keys inverted.SortedKeys
-	err  error
+	mu      sync.Mutex
+	entries []*containsKeysEntry
 	// shared is atomic because concurrent hybrid sub-searches mark one filter.
 	shared atomic.Bool
 }
 
-// ContainsKeys returns the keys build makes, calling it once per Value and
-// sharing its keys or error with every caller, who wait out a build in progress.
-// A Value reaches only shards of one class, so every caller would build the same.
-func (v *Value) ContainsKeys(build func() (inverted.SortedKeys, error)) (inverted.SortedKeys, error) {
-	c := &v.containsKeys
-	c.once.Do(func() { c.keys, c.err = build() })
-	return c.keys, c.err
+type containsKeysEntry struct {
+	encoding ContainsEncoding
+	once     sync.Once
+	keys     inverted.SortedKeys
+	err      error
+}
+
+// ContainsKeys returns the keys build makes for encoding, calling it once per
+// encoding and sharing its keys or error with every caller, who wait out a build
+// in progress. Classification applies one targetWhere Value to every target class.
+func (v *Value) ContainsKeys(encoding ContainsEncoding,
+	build func() (inverted.SortedKeys, error),
+) (inverted.SortedKeys, error) {
+	e := v.containsKeys.entry(encoding)
+	e.once.Do(func() { e.keys, e.err = build() })
+	return e.keys, e.err
+}
+
+func (c *containsKeysCache) entry(encoding ContainsEncoding) *containsKeysEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, e := range c.entries {
+		if e.encoding.Equal(encoding) {
+			return e
+		}
+	}
+	e := &containsKeysEntry{encoding: encoding}
+	c.entries = append(c.entries, e)
+	return e
 }
 
 // ShareContainsHashes marks every clause's Value as read by several local shards,

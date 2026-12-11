@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"time"
 	"unsafe"
@@ -1206,13 +1207,38 @@ func containsValueCount(value interface{}) int {
 	}
 }
 
+// containsEncoding is everything buildContainsKeys reads besides the values, so
+// a Value's cached keys are reused only by a property that encodes them alike.
+type containsEncoding struct {
+	batchType containsBatchType
+	// className and analyzer are zero unless batchType is containsBatchTextField.
+	className string
+	analyzer  models.TextAnalyzerConfig
+}
+
+func newContainsEncoding(batchType containsBatchType, property *models.Property, class *models.Class) containsEncoding {
+	enc := containsEncoding{batchType: batchType}
+	if batchType != containsBatchTextField {
+		return enc
+	}
+	enc.className = class.Class
+	if property.TextAnalyzer != nil {
+		enc.analyzer = *property.TextAnalyzer
+	}
+	return enc
+}
+
+func (e containsEncoding) Equal(other filters.ContainsEncoding) bool {
+	o, ok := other.(containsEncoding)
+	return ok && e.batchType == o.batchType && e.className == o.className &&
+		reflect.DeepEqual(e.analyzer, o.analyzer)
+}
+
 // buildContainsKeys extracts the typed values and encodes them for the batch
 // type classifyContainsBatch chose. A value that fails to encode is an error
 // rather than a desugar, which would only fail again per value.
-func (s *Searcher) buildContainsKeys(batchType containsBatchType, value interface{},
-	property *models.Property, class *models.Class,
-) (inverted.SortedKeys, error) {
-	switch batchType {
+func (s *Searcher) buildContainsKeys(encoding containsEncoding, value interface{}) (inverted.SortedKeys, error) {
+	switch batchType := encoding.batchType; batchType {
 	case containsBatchUUID:
 		values, err := s.extractStringArray(value)
 		if err != nil {
@@ -1224,7 +1250,7 @@ func (s *Searcher) buildContainsKeys(batchType containsBatchType, value interfac
 		if err != nil {
 			return inverted.SortedKeys{}, err
 		}
-		return encodeTextFieldKeys(property, class, values)
+		return encodeTextFieldKeys(encoding.className, &encoding.analyzer, values)
 	case containsBatchInt:
 		values, err := s.extractIntArray(value)
 		if err != nil {
@@ -1258,9 +1284,9 @@ func (s *Searcher) buildContainsKeys(batchType containsBatchType, value interfac
 // encodeTextFieldKeys encodes string values on a FIELD-tokenized text property,
 // one key per value. One batched analysis replaces per-value Analyze calls, so
 // metrics are recorded once and the tokens share one backing array.
-func encodeTextFieldKeys(property *models.Property, class *models.Class, values []string) (inverted.SortedKeys, error) {
-	prepared := tokenizer.NewPreparedAnalyzer(property.TextAnalyzer)
-	batch, err := tokenizer.AnalyzeBatch(values, models.PropertyTokenizationField, class.Class, prepared, nil)
+func encodeTextFieldKeys(className string, analyzer *models.TextAnalyzerConfig, values []string) (inverted.SortedKeys, error) {
+	prepared := tokenizer.NewPreparedAnalyzer(analyzer)
+	batch, err := tokenizer.AnalyzeBatch(values, models.PropertyTokenizationField, className, prepared, nil)
 	if err != nil {
 		return inverted.SortedKeys{}, err
 	}
@@ -1295,8 +1321,9 @@ func (s *Searcher) extractContains(ctx context.Context,
 		return s.desugaredContains(ctx, operator, class, path, operands, declineReason)
 	}
 
-	keys, err := value.ContainsKeys(func() (inverted.SortedKeys, error) {
-		keys, err := s.buildContainsKeys(batchType, value.Value, property, class)
+	encoding := newContainsEncoding(batchType, property, class)
+	keys, err := value.ContainsKeys(encoding, func() (inverted.SortedKeys, error) {
+		keys, err := s.buildContainsKeys(encoding, value.Value)
 		if err != nil {
 			return inverted.SortedKeys{}, err
 		}
