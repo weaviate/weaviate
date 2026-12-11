@@ -942,15 +942,15 @@ func TestAuditLoggerRouting(t *testing.T) {
 	allow := []logrus.Level{logrus.InfoLevel}
 	deny := []logrus.Level{logrus.ErrorLevel}
 
-	authorize := func(m *Manager, p *models.Principal, class string) error {
-		return m.Authorize(context.Background(), p, authorization.READ, authorization.CollectionsData(class)...)
+	authorize := func(m *Manager, p *models.Principal, _ string, resources []string) error {
+		return m.Authorize(context.Background(), p, authorization.READ, resources...)
 	}
-	filter := func(m *Manager, p *models.Principal, class string) error {
-		_, err := m.FilterAuthorizedResources(context.Background(), p, authorization.READ, authorization.CollectionsData(class)...)
+	filter := func(m *Manager, p *models.Principal, _ string, resources []string) error {
+		_, err := m.FilterAuthorizedResources(context.Background(), p, authorization.READ, resources...)
 		return err
 	}
-	requireActive := func(m *Manager, p *models.Principal, class string) error {
-		return m.AuthorizeAndRequireActiveNamespace(context.Background(), p, authorization.READ, class, authorization.CollectionsData(class)...)
+	requireActive := func(m *Manager, p *models.Principal, class string, resources []string) error {
+		return m.AuthorizeAndRequireActiveNamespace(context.Background(), p, authorization.READ, class, resources...)
 	}
 
 	tests := []struct {
@@ -959,7 +959,8 @@ func TestAuditLoggerRouting(t *testing.T) {
 		principal   *models.Principal
 		denied      bool
 		suspended   bool
-		call        func(*Manager, *models.Principal, string) error
+		brokenVerb  bool
+		call        func(m *Manager, p *models.Principal, class string, resources []string) error
 		wantAudit   []logrus.Level
 		wantRegular []logrus.Level
 	}{
@@ -971,6 +972,11 @@ func TestAuditLoggerRouting(t *testing.T) {
 		{name: "namespaced denial", principal: namespaced, denied: true, call: authorize, wantAudit: deny},
 		// Authorize writes its allow to the regular logger, and the refusal goes to the audit logger.
 		{name: "namespace refusal", principal: namespaced, suspended: true, call: requireActive, wantAudit: allow, wantRegular: allow},
+		// An enforce failure logs at error level, as a denial does. namespaceAwareMatcher
+		// refuses a namespaced principal before regexMatch runs, so these rows use an
+		// operator on a namespace-disabled cluster.
+		{name: "enforce failure", nsDisabled: true, principal: operator, brokenVerb: true, call: authorize, wantAudit: deny},
+		{name: "enforce failure in filter", nsDisabled: true, principal: operator, brokenVerb: true, call: filter, wantAudit: deny},
 	}
 
 	levels := func(h *test.Hook) []logrus.Level {
@@ -995,14 +1001,22 @@ func TestAuditLoggerRouting(t *testing.T) {
 			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{},
 				!tt.nsDisabled, fakeNamespaceLister{"alpha": state}, regular, audit)
 			require.NoError(t, err)
-			if !tt.denied {
+			resources := authorization.CollectionsData(class)
+			switch {
+			case tt.brokenVerb:
+				grantBrokenAliasVerb(t, m, tt.principal.Username)
+				resources = authorization.Aliases(class, "Foo")
+			case !tt.denied:
 				grantDataRead(t, m, tt.principal.Username)
 			}
 			regularHook.Reset()
 			auditHook.Reset()
 
-			err = tt.call(m, tt.principal, class)
-			require.Equal(t, tt.denied || tt.suspended, err != nil, "err: %v", err)
+			err = tt.call(m, tt.principal, class, resources)
+			require.Equal(t, tt.denied || tt.suspended || tt.brokenVerb, err != nil, "err: %v", err)
+			if tt.brokenVerb {
+				require.ErrorContains(t, err, "rbac: enforce policy")
+			}
 			require.Equal(t, tt.wantAudit, levels(auditHook), "audit logger")
 			require.Equal(t, tt.wantRegular, levels(regularHook), "regular logger")
 		})
@@ -1033,11 +1047,7 @@ func TestAuthorizeEnforceErrorOmitsStack(t *testing.T) {
 	logger, hook := test.NewNullLogger()
 	m, err := setupTestManager(t, logger)
 	require.NoError(t, err)
-	// The authz API never stores a verb that does not compile, and casbin's
-	// regexMatch panics on one.
-	_, err = m.casbin.AddNamedPolicy("p", conv.PrefixRoleName("bad"), "aliases/collections/.*/aliases/.*", "(", authorization.AliasesDomain)
-	require.NoError(t, err)
-	require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb), []string{"bad"}))
+	grantBrokenAliasVerb(t, m, "alice")
 	principal := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}
 	resource := "aliases/collections/Movies/aliases/Foo"
 
@@ -1057,6 +1067,17 @@ func TestAuthorizeEnforceErrorOmitsStack(t *testing.T) {
 		_, err := m.FilterAuthorizedResources(context.Background(), principal, authorization.READ, resource)
 		check(t, err)
 	})
+}
+
+// grantBrokenAliasVerb gives the user a role on every alias whose verb "(" does
+// not compile, so casbin's regexMatch panics and Enforce fails. The authz API
+// never stores such a verb.
+func grantBrokenAliasVerb(t *testing.T, m *Manager, username string) {
+	t.Helper()
+
+	_, err := m.casbin.AddNamedPolicy("p", conv.PrefixRoleName("bad"), "aliases/collections/.*/aliases/.*", "(", authorization.AliasesDomain)
+	require.NoError(t, err)
+	require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId(username, authentication.AuthTypeDb), []string{"bad"}))
 }
 
 func setupTestManager(t *testing.T, logger *logrus.Logger) (*Manager, error) {

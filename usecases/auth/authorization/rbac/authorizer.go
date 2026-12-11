@@ -70,9 +70,10 @@ func (m *Manager) requestFields(ctx context.Context, principal *models.Principal
 	return f
 }
 
-// allowLogger returns the audit logger for a global operator on a
-// namespace-enabled cluster, so LOG_LEVEL cannot drop its allows. Every other
-// principal's allows, one per request, go to the regular logger.
+// allowLogger returns m.auditLogger for a global operator on a namespace-enabled
+// cluster, so LOG_LEVEL cannot drop its allows. Other allows stay on m.logger.
+// Every request writes one, and with namespaces disabled every static API key
+// is a global operator.
 func (m *Manager) allowLogger(principal *models.Principal) logrus.FieldLogger {
 	if m.namespacesEnabled && principal.IsGlobalOperator {
 		return m.auditLogger
@@ -115,7 +116,7 @@ func (m *Manager) authorize(ctx context.Context, principal *models.Principal, ve
 			allowed, err = m.checkPermissions(principal, request, verb)
 		}
 		if err != nil {
-			m.logger.WithFields(fields).WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
+			m.auditLogger.WithFields(fields).WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
 			return enforceError(err)
 		}
 
@@ -232,7 +233,7 @@ func (m *Manager) FilterAuthorizedResources(ctx context.Context, principal *mode
 		}
 		allowed, err := m.checkPermissions(principal, resource, verb)
 		if err != nil {
-			m.logger.WithFields(fields).WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
+			m.auditLogger.WithFields(fields).WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
 			return nil, enforceError(err)
 		}
 
