@@ -1610,6 +1610,47 @@ func TestSchemaManager_PreApplyFilterRestoreClassCollision(t *testing.T) {
 	}
 }
 
+// TestSchemaManager_PreApplyFilterDeleteTenants pins that the leader never
+// commits a tenant delete naming no tenant: older nodes apply one as a delete
+// of every tenant.
+func TestSchemaManager_PreApplyFilterDeleteTenants(t *testing.T) {
+	tests := []struct {
+		name       string
+		subCommand []byte
+		wantErr    string // "" means the delete is allowed through
+	}{
+		{name: "nil names", subCommand: mustMarshalProto(t, &cmd.DeleteTenantsRequest{}), wantErr: "no tenant names given"},
+		{name: "empty names", subCommand: mustMarshalProto(t, &cmd.DeleteTenantsRequest{Tenants: []string{}}), wantErr: "no tenant names given"},
+		{name: "no subcommand", subCommand: nil, wantErr: "no tenant names given"},
+		{name: "malformed subcommand", subCommand: []byte{0xff}, wantErr: "bad request"},
+		{name: "one name", subCommand: mustMarshalProto(t, &cmd.DeleteTenantsRequest{Tenants: []string{"t1"}})},
+		{name: "unknown name", subCommand: mustMarshalProto(t, &cmd.DeleteTenantsRequest{Tenants: []string{"missing"}})},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sm := NewSchemaManager("testNode", nil, nil, prometheus.NewPedanticRegistry(), logrus.New())
+			err := sm.PreApplyFilter(&cmd.ApplyRequest{
+				Type:       cmd.ApplyRequest_TYPE_DELETE_TENANT,
+				Class:      "C",
+				SubCommand: tc.subCommand,
+			})
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrBadRequest)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+func mustMarshalProto(t *testing.T, m gproto.Message) []byte {
+	t.Helper()
+	b, err := gproto.Marshal(m)
+	require.NoError(t, err)
+	return b
+}
+
 // propertyRecordingIndexer captures the property the store half applies.
 type propertyRecordingIndexer struct {
 	Indexer

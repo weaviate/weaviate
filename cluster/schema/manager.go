@@ -405,6 +405,18 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 		}
 	}
 
+	// Older nodes apply a delete that names no tenant as a delete of every
+	// tenant, so it must never be committed.
+	if req.Type == command.ApplyRequest_TYPE_DELETE_TENANT {
+		dtr := &command.DeleteTenantsRequest{}
+		if err := gproto.Unmarshal(req.SubCommand, dtr); err != nil {
+			return fmt.Errorf("%w: %w", ErrBadRequest, err)
+		}
+		if len(dtr.Tenants) == 0 {
+			return fmt.Errorf("%w: no tenant names given", ErrBadRequest)
+		}
+	}
+
 	// Per-collection tenant cap, enforced pre-commit. store.Execute serializes
 	// AddTenants per class so this count read can't race the apply increment.
 	if req.Type == command.ApplyRequest_TYPE_ADD_TENANT && s.tenantLimit != nil {
