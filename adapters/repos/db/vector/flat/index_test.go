@@ -2050,6 +2050,7 @@ func Test_NoRace_SearchByVectorDistancePages(t *testing.T) {
 		{maxLimit: -1, want: matching},
 		{maxLimit: 10_000, want: matching},
 		{maxLimit: 1000, want: 1000},
+		{maxLimit: 50, want: 50},
 	} {
 		t.Run(fmt.Sprintf("maxLimit=%d", tc.maxLimit), func(t *testing.T) {
 			ids, _, err := index.SearchByVectorDistance(t.Context(), []float32{1, 0, 0}, 0.5, tc.maxLimit, nil)
