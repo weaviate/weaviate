@@ -363,3 +363,35 @@ func TestDiversifyResultsMinDistanceFromDist(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{string(strfmtUUID(0)), string(strfmtUUID(2))}, ids(out))
 }
+
+func TestDiversifyResultsMinDistanceNonFinite(t *testing.T) {
+	prov := distancer.NewL2SquaredProvider()
+
+	tests := []struct {
+		name string
+		bad  []float32
+	}{
+		{"NaN vector", []float32{float32(math.NaN()), 0}},
+		{"overflowing vector", []float32{1e20, 0}},
+	}
+	for _, tt := range tests {
+		for _, minDistance := range []float32{0, 0.05} {
+			t.Run(fmt.Sprintf("%s minDistance=%v", tt.name, minDistance), func(t *testing.T) {
+				results := []search.Result{
+					resultFromVecDist(0, []float32{0, 0}, 0.1),
+					resultFromVecDist(1, tt.bad, 0.2),
+					resultFromVecDist(2, []float32{5, 0}, 0.3),
+					resultFromVecDist(3, []float32{0, 9}, 0.4),
+				}
+				sel := mmrSelection(4, 1)
+				sel.MMR.MinDistance = minDistance
+				out, err := diversifyResults(context.Background(), sel, "", prov, results, true)
+				require.NoError(t, err)
+				assert.Equal(t, []string{
+					string(strfmtUUID(0)), string(strfmtUUID(2)),
+					string(strfmtUUID(3)), string(strfmtUUID(1)),
+				}, ids(out))
+			})
+		}
+	}
+}

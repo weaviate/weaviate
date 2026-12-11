@@ -132,7 +132,8 @@ func (s *MMRSelection) Select(ctx context.Context, ids []uint64, queryDistances 
 			// MMR score: prefer low query distance (relevant) and high min
 			// distance to selected set (diverse).
 			score := -s.lambda*queryDistances[i] + (1-s.lambda)*minDist[i]
-			if score > bestScore {
+			// A NaN score (NaN or overflowing distance) ranks last but stays selectable.
+			if bestIdx == -1 || score > bestScore || (math.IsNaN(float64(bestScore)) && !math.IsNaN(float64(score))) {
 				bestScore = score
 				bestIdx = i
 			}

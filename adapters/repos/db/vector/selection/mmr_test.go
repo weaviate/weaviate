@@ -390,3 +390,39 @@ func TestMMR_MinDistanceVectorlessExcluded(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 4}, got)
 }
+
+func TestMMR_NonFiniteDistances(t *testing.T) {
+	provider := distancer.NewL2SquaredProvider()
+	nan := float32(math.NaN())
+	good := map[uint64][]float32{1: {0, 0}, 3: {5, 0}, 4: {0, 9}}
+	finite := []float32{0.1, 0.2, 0.3, 0.4}
+
+	tests := []struct {
+		name       string
+		bad        []float32
+		queryDists []float32
+		lambda     float32
+		want       []uint64
+	}{
+		{"NaN vector, pure relevance", []float32{nan, 0}, finite, 1, []uint64{1, 3, 4, 2}},
+		{"overflowing vector, pure relevance", []float32{1e20, 0}, finite, 1, []uint64{1, 3, 4, 2}},
+		{"NaN query distance, pure relevance", []float32{nan, 0}, []float32{0.1, nan, 0.3, 0.4}, 1, []uint64{1, 3, 4, 2}},
+		{"NaN query distance, balanced", []float32{nan, 0}, []float32{0.1, nan, 0.3, 0.4}, 0.5, []uint64{1, 4, 3, 2}},
+		{"NaN query distance, pure diversity", []float32{nan, 0}, []float32{0.1, nan, 0.3, 0.4}, 0, []uint64{1, 4, 3, 2}},
+	}
+	for _, tt := range tests {
+		// The threshold must not change which results come back, only near ones are dropped.
+		for _, minDistance := range []float32{0, 0.05} {
+			t.Run(fmt.Sprintf("%s minDistance=%v", tt.name, minDistance), func(t *testing.T) {
+				vecs := map[uint64][]float32{2: tt.bad}
+				for id, v := range good {
+					vecs[id] = v
+				}
+				sel := newMMRSelector(provider.SingleDist, makeVecForID(vecs), 4, tt.lambda, minDistance)
+				got, _, err := sel.Select(context.Background(), []uint64{1, 2, 3, 4}, tt.queryDists)
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, got)
+			})
+		}
+	}
+}
