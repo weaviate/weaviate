@@ -260,7 +260,10 @@ func (p *AggregateParser) Aggregate(req *pb.AggregateRequest) (*aggregation.Para
 					return nil, fmt.Errorf("hybrid: only 1 vector supported, found %d vectors", len(hs.Vectors))
 				}
 			} else if len(hs.VectorBytes) > 0 {
-				vector = byteops.Fp32SliceFromBytes(hs.VectorBytes)
+				vector, err = byteops.Fp32SliceFromBytesChecked(hs.VectorBytes)
+				if err != nil {
+					return nil, fmt.Errorf("hybrid: vector_bytes: %w", err)
+				}
 			} else if len(hs.Vector) > 0 {
 				vector = hs.Vector
 			}

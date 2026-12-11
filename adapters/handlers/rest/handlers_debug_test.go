@@ -29,7 +29,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/schema"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	ucfg "github.com/weaviate/weaviate/usecases/config"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
@@ -61,7 +60,7 @@ func TestDebugDumpConfig_RuntimeDynamicValues(t *testing.T) {
 }
 
 func TestRedactDebugConfigSecrets(t *testing.T) {
-	t.Run("redacts api keys, cluster password, and sentry dsn", func(t *testing.T) {
+	t.Run("redacts api keys and cluster password", func(t *testing.T) {
 		m := map[string]any{
 			"authentication": map[string]any{
 				"APIKey": map[string]any{
@@ -78,12 +77,6 @@ func TestRedactDebugConfigSecrets(t *testing.T) {
 					},
 				},
 			},
-			"sentry": map[string]any{
-				"enabled":       true,
-				"dsn":           "https://abc123@sentry.io/12345",
-				"cluster_id":    "node-0",
-				"cluster_owner": "team-storage",
-			},
 		}
 
 		redactDebugConfigSecrets(m)
@@ -99,12 +92,6 @@ func TestRedactDebugConfigSecrets(t *testing.T) {
 		basic := m["cluster"].(map[string]any)["auth"].(map[string]any)["basic"].(map[string]any)
 		assert.Equal(t, "<redacted>", basic["password"])
 		assert.Equal(t, "cluster-user", basic["username"])
-
-		// Sentry DSN redacted, sibling identifiers untouched
-		sentry := m["sentry"].(map[string]any)
-		assert.Equal(t, "<redacted>", sentry["dsn"])
-		assert.Equal(t, "node-0", sentry["cluster_id"])
-		assert.Equal(t, "team-storage", sentry["cluster_owner"])
 	})
 
 	t.Run("no-op when sensitive fields are absent", func(t *testing.T) {
@@ -129,7 +116,6 @@ func TestRedactDebugConfigSecrets_RealConfigPipeline(t *testing.T) {
 		apiKey1     = "secret-api-key-1"
 		apiKey2     = "secret-api-key-2"
 		clusterPass = "secret-cluster-password"
-		sentryDSN   = "https://publickey@o0.ingest.sentry.io/12345"
 	)
 
 	cfg := ucfg.Config{
@@ -148,7 +134,6 @@ func TestRedactDebugConfigSecrets_RealConfigPipeline(t *testing.T) {
 				},
 			},
 		},
-		Sentry: &entsentry.ConfigOpts{Enabled: true, DSN: sentryDSN},
 	}
 
 	// Mirror the /debug/config handler exactly.
@@ -164,7 +149,7 @@ func TestRedactDebugConfigSecrets_RealConfigPipeline(t *testing.T) {
 	out, err := json.MarshalIndent(cleaned, "", "  ")
 	require.NoError(t, err)
 	outStr := string(out)
-	for _, secret := range []string{apiKey1, apiKey2, clusterPass, sentryDSN} {
+	for _, secret := range []string{apiKey1, apiKey2, clusterPass} {
 		assert.NotContainsf(t, outStr, secret,
 			"secret leaked into /debug/config — a json-tag drift likely broke a redactPath path")
 	}
@@ -181,9 +166,6 @@ func TestRedactDebugConfigSecrets_RealConfigPipeline(t *testing.T) {
 	basicM, _ := authM["basic"].(map[string]any)
 	assert.Equal(t, "<redacted>", basicM["password"])
 	assert.Equal(t, "cluster-user", basicM["username"])
-
-	sentryM, _ := cleaned["sentry"].(map[string]any)
-	assert.Equal(t, "<redacted>", sentryM["dsn"])
 }
 
 type debugReassignTestIndex struct {

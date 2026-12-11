@@ -5706,7 +5706,7 @@ func init() {
     },
     "/replication/scale": {
       "get": {
-        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed. For a collection in a namespace, the plan adds replicas only on the namespace's ` + "`" + `home_nodes` + "`" + ` that are live storage nodes, in list order, and a lower factor removes the other replicas before those. A factor above the number of ` + "`" + `home_nodes` + "`" + ` is a 400 when it would add replicas to a shard.",
+        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed. For a collection in a namespace, a higher factor adds replicas only on the namespace's ` + "`" + `home_nodes` + "`" + ` that are live storage nodes, the one with the most free disk first. A lower factor removes replicas on other nodes before replicas on those ` + "`" + `home_nodes` + "`" + `. A factor above the number of ` + "`" + `home_nodes` + "`" + ` is a 400 when it would add replicas to a shard.",
         "produces": [
           "application/json"
         ],
@@ -9624,13 +9624,8 @@ func init() {
           "description": "The status of the task.",
           "type": "string"
         },
-        "units": {
-          "description": "Units of the task. Only present for tasks that use unit tracking.",
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/DistributedTaskUnit"
-          },
-          "x-omitempty": true
+        "unitSummary": {
+          "$ref": "#/definitions/DistributedTaskUnitSummary"
         },
         "version": {
           "description": "The version of the task.",
@@ -9638,43 +9633,16 @@ func init() {
         }
       }
     },
-    "DistributedTaskUnit": {
-      "description": "A unit of a distributed task.",
+    "DistributedTaskUnitSummary": {
+      "description": "The task's unit totals.",
       "type": "object",
       "properties": {
-        "error": {
-          "description": "The error message if the unit failed.",
-          "type": "string",
-          "x-omitempty": true
-        },
-        "finishedAt": {
-          "description": "The time when the unit reached a terminal status. Absent while the unit is still running.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
-        },
-        "id": {
-          "description": "The ID of the unit.",
-          "type": "string"
-        },
-        "nodeId": {
-          "description": "The node that owns this unit.",
-          "type": "string"
-        },
-        "progress": {
-          "description": "The progress of the unit (0.0 to 1.0).",
-          "type": "number",
-          "format": "float"
-        },
-        "status": {
-          "description": "The status of the unit.",
-          "type": "string"
-        },
-        "updatedAt": {
-          "description": "The time when the unit was last updated, including its transition to a terminal status. Absent for a unit that has not started yet.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
+        "counts": {
+          "description": "The number of units per unit status.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
         }
       }
     },
@@ -10242,7 +10210,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. A collection or tenant with replication factor N below the list length is placed on the first N entries that are storage nodes. A replication scale plan adds replicas only on the entries that are live storage nodes, in the same order.",
+          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. Of the entries that are storage nodes, a collection with replication factor N goes on the N with the most free disk when it is created. So does a tenant when it is unfrozen. The tenants one request adds spread over every entry that is a storage node, starting at the one with the most free disk.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -10275,7 +10243,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. A replication scale plan adds replicas only on the entries that are live storage nodes, in the same order. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
+          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. The ` + "`" + `home_nodes` + "`" + ` field of ` + "`" + `Namespace` + "`" + ` describes how shards are placed on these nodes. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -10302,7 +10270,7 @@ func init() {
           "x-nullable": true
         },
         "home_nodes": {
-          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. A replication scale plan adds replicas only on the entries that are live storage nodes, in the same order. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
+          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. The ` + "`" + `home_nodes` + "`" + ` field of ` + "`" + `Namespace` + "`" + ` describes how shards are placed on these nodes. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -19344,7 +19312,7 @@ func init() {
     },
     "/replication/scale": {
       "get": {
-        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed. For a collection in a namespace, the plan adds replicas only on the namespace's ` + "`" + `home_nodes` + "`" + ` that are live storage nodes, in list order, and a lower factor removes the other replicas before those. A factor above the number of ` + "`" + `home_nodes` + "`" + ` is a 400 when it would add replicas to a shard.",
+        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed. For a collection in a namespace, a higher factor adds replicas only on the namespace's ` + "`" + `home_nodes` + "`" + ` that are live storage nodes, the one with the most free disk first. A lower factor removes replicas on other nodes before replicas on those ` + "`" + `home_nodes` + "`" + `. A factor above the number of ` + "`" + `home_nodes` + "`" + ` is a 400 when it would add replicas to a shard.",
         "produces": [
           "application/json"
         ],
@@ -23373,13 +23341,8 @@ func init() {
           "description": "The status of the task.",
           "type": "string"
         },
-        "units": {
-          "description": "Units of the task. Only present for tasks that use unit tracking.",
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/DistributedTaskUnit"
-          },
-          "x-omitempty": true
+        "unitSummary": {
+          "$ref": "#/definitions/DistributedTaskUnitSummary"
         },
         "version": {
           "description": "The version of the task.",
@@ -23387,43 +23350,16 @@ func init() {
         }
       }
     },
-    "DistributedTaskUnit": {
-      "description": "A unit of a distributed task.",
+    "DistributedTaskUnitSummary": {
+      "description": "The task's unit totals.",
       "type": "object",
       "properties": {
-        "error": {
-          "description": "The error message if the unit failed.",
-          "type": "string",
-          "x-omitempty": true
-        },
-        "finishedAt": {
-          "description": "The time when the unit reached a terminal status. Absent while the unit is still running.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
-        },
-        "id": {
-          "description": "The ID of the unit.",
-          "type": "string"
-        },
-        "nodeId": {
-          "description": "The node that owns this unit.",
-          "type": "string"
-        },
-        "progress": {
-          "description": "The progress of the unit (0.0 to 1.0).",
-          "type": "number",
-          "format": "float"
-        },
-        "status": {
-          "description": "The status of the unit.",
-          "type": "string"
-        },
-        "updatedAt": {
-          "description": "The time when the unit was last updated, including its transition to a terminal status. Absent for a unit that has not started yet.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
+        "counts": {
+          "description": "The number of units per unit status.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
         }
       }
     },
@@ -24027,7 +23963,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. A collection or tenant with replication factor N below the list length is placed on the first N entries that are storage nodes. A replication scale plan adds replicas only on the entries that are live storage nodes, in the same order.",
+          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. Of the entries that are storage nodes, a collection with replication factor N goes on the N with the most free disk when it is created. So does a tenant when it is unfrozen. The tenants one request adds spread over every entry that is a storage node, starting at the one with the most free disk.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -24060,7 +23996,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. A replication scale plan adds replicas only on the entries that are live storage nodes, in the same order. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
+          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. The ` + "`" + `home_nodes` + "`" + ` field of ` + "`" + `Namespace` + "`" + ` describes how shards are placed on these nodes. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -24087,7 +24023,7 @@ func init() {
           "x-nullable": true
         },
         "home_nodes": {
-          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. A replication scale plan adds replicas only on the entries that are live storage nodes, in the same order. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
+          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. The ` + "`" + `home_nodes` + "`" + ` field of ` + "`" + `Namespace` + "`" + ` describes how shards are placed on these nodes. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
           "type": "array",
           "maxItems": 64,
           "items": {

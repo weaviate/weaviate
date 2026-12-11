@@ -47,6 +47,7 @@ type reindexPinFixture struct {
 	lazy    *LazyLoadShard
 	p       *ReindexProvider
 	payload *ReindexTaskPayload
+	units   map[string]*distributedtask.Unit
 }
 
 func newReindexPinFixture(t *testing.T, collector bool) *reindexPinFixture {
@@ -77,9 +78,8 @@ func newReindexPinFixture(t *testing.T, collector bool) *reindexPinFixture {
 		payload: &ReindexTaskPayload{
 			Collection: className, MigrationType: ReindexTypeChangeTokenization,
 			Properties: []string{"title"}, TargetTokenization: "field", BucketStrategy: lsmkv.StrategyMapCollection,
-			UnitToShard: map[string]string{"u1": name},
-			UnitToNode:  map[string]string{"u1": "node1"},
 		},
+		units: map[string]*distributedtask.Unit{"u1": {ID: "u1", Shard: name, NodeID: "node1"}},
 	}
 }
 
@@ -95,7 +95,7 @@ func TestReindexUnitsAndPhasesPinTheirShardWhileTheCollectorRuns(t *testing.T) {
 		rec := &progressProbeRecorder{fakeRecorder: newFakeRecorder(), onProgress: probe}
 		f.p.processOneUnit(testCtx(), &distributedtask.Task{
 			Namespace: ReindexNamespace, TaskDescriptor: distributedtask.TaskDescriptor{ID: "T_unit", Version: 1},
-			Status: distributedtask.TaskStatusStarted,
+			Status: distributedtask.TaskStatusStarted, Units: f.units,
 		}, f.payload, f.idx, "u1", rec)
 	}
 	runPhase := func(t *testing.T, f *reindexPinFixture, probe func()) {
@@ -114,6 +114,7 @@ func TestReindexUnitsAndPhasesPinTheirShardWhileTheCollectorRuns(t *testing.T) {
 		logger, _ := logrustest.NewNullLogger()
 		require.NoError(t, f.p.runPerUnitPhase(&distributedtask.Task{
 			Namespace: ReindexNamespace, TaskDescriptor: desc, Status: distributedtask.TaskStatusSwapping, Payload: raw,
+			Units: f.units,
 		}, f.payload, []string{"u1"}, f.idx, logger, "probe", "starting", false,
 			func(string, ShardLike, []*ShardReindexTaskGeneric, bool) phaseResult {
 				probe()
@@ -169,7 +170,7 @@ func TestAReindexUnitOnAShardTearingDownIsRetriedNotFailed(t *testing.T) {
 			rec := newFakeRecorder()
 			f.p.processOneUnit(testCtx(), &distributedtask.Task{
 				Namespace: ReindexNamespace, TaskDescriptor: distributedtask.TaskDescriptor{ID: "T_teardown", Version: 1},
-				Status: distributedtask.TaskStatusStarted,
+				Status: distributedtask.TaskStatusStarted, Units: f.units,
 			}, f.payload, f.idx, "u1", rec)
 
 			require.Empty(t, rec.failed, "a teardown is not a unit failure")
@@ -200,7 +201,7 @@ func TestACancelledReindexUnitWaitingForALoadPermitReturnsPromptly(t *testing.T)
 			returned, wait := returnsWithin(2*time.Second, func() {
 				f.p.processOneUnit(ctx, &distributedtask.Task{
 					Namespace: ReindexNamespace, TaskDescriptor: distributedtask.TaskDescriptor{ID: "T_cancel", Version: 1},
-					Status: distributedtask.TaskStatusStarted,
+					Status: distributedtask.TaskStatusStarted, Units: f.units,
 				}, f.payload, f.idx, "u1", rec)
 			})
 			permit.Release()

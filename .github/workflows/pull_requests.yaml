@@ -616,6 +616,8 @@ jobs:
             test: "--only-module-text2vec-digitalocean"
           - name: "generative-digitalocean"
             test: "--only-module-generative-digitalocean"
+          - name: "reranker-digitalocean"
+            test: "--only-module-reranker-digitalocean"
           - name: "generative-meta"
             test: "--only-module-generative-meta"
     steps:
@@ -653,7 +655,7 @@ jobs:
       - name: configure aws
         if: ${{ env.run_pipeline == 'true' }}
         id: creds-aws
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

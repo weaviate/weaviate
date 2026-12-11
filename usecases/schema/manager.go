@@ -59,8 +59,15 @@ type Manager struct {
 var _ local.SchemaReader = (*Manager)(nil)
 
 // UpdateClassInternal updates a class without an authorization check.
-func (m *Manager) UpdateClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin) error {
-	return UpdateClassInternal(&m.Handler, ctx, className, updated, origin)
+func (m *Manager) UpdateClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin,
+	field string, more ...string,
+) error {
+	return UpdateClassInternal(&m.Handler, ctx, className, updated, origin, field, more...)
+}
+
+// ReplaceClassInternal replaces a class without an authorization check.
+func (m *Manager) ReplaceClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin) error {
+	return ReplaceClassInternal(&m.Handler, ctx, className, updated, origin)
 }
 
 type VectorConfigParser func(in interface{}, vectorIndexType string, isMultiVector bool) (schemaConfig.VectorIndexConfig, error)
@@ -215,7 +222,7 @@ func NewManager(validator validator,
 	moduleConfig ModuleConfig, clusterState clusterState,
 	cloud modulecapabilities.OffloadCloud,
 	parser Parser,
-	collectionRetrievalStrategyFF *configRuntime.FeatureFlag[string],
+	collectionRetrievalStrategy configRuntime.CollectionRetrievalStrategy,
 	namespacesExister namespaces.Exister,
 	dropVectorEnqueuer DropVectorIndexEnqueuer,
 	qualifier namespacing.Qualifier,
@@ -229,7 +236,7 @@ func NewManager(validator validator,
 		logger, authorizer,
 		schemaConfig,
 		config, configParser, vectorizerValidator, invertedConfigValidator,
-		moduleConfig, clusterState, cloud, parser, NewClassGetter(&parser, schemaManager, schemaReader, collectionRetrievalStrategyFF, logger),
+		moduleConfig, clusterState, cloud, parser, NewClassGetter(&parser, schemaManager, schemaReader, collectionRetrievalStrategy, logger),
 		namespacesExister,
 		dropVectorEnqueuer,
 		qualifier,

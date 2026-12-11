@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/client/namespaces"
 	"github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 )
 
@@ -464,11 +465,12 @@ func TestNamespaces_DeleteSuspendedNamespace(t *testing.T) {
 		stAlias     = "DocsAlias"
 		tenant      = "warm"
 		objTitle    = "written before the suspend"
+		homeNode    = docker.Weaviate0
 	)
 	qualifiedMT := ns + ":" + mtClassName
 	qualifiedST := ns + ":" + stClassName
 
-	homeNode := helper.CreateNamespace(t, ns, adminKey).HomeNodes[0]
+	helper.CreateNamespaceWithHomeNode(t, ns, homeNode, adminKey)
 	userKey := createNamespacedUser(t, "u1", ns, adminKey)
 
 	// Two of each, so the cascade's alias and class loops run over more than one.

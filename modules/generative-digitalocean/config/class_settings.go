@@ -129,8 +129,14 @@ func (ic *classSettings) BaseURL() string {
 	return ic.propertyValuesHelper.GetPropertyAsString(ic.cfg, baseURLProperty, DefaultBaseURL)
 }
 
+// Model returns the collection's model, else DIGITALOCEAN_GENERATIVE_DEFAULT_MODEL
+// when set, else DefaultModel.
 func (ic *classSettings) Model() string {
-	return ic.propertyValuesHelper.GetPropertyAsString(ic.cfg, modelProperty, DefaultModel)
+	defaultModel := DefaultModel
+	if model := os.Getenv("DIGITALOCEAN_GENERATIVE_DEFAULT_MODEL"); model != "" {
+		defaultModel = model
+	}
+	return ic.propertyValuesHelper.GetPropertyAsString(ic.cfg, modelProperty, defaultModel)
 }
 
 func (ic *classSettings) Temperature() *float64 {
