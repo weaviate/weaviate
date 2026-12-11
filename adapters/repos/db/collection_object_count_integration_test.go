@@ -680,6 +680,104 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 		require.Equal(t, perCount, shutdown-flushOnly, "a shutdown takes one exact count")
 		require.Equal(t, perCount, unload-flushOnly, "an idle unload takes one exact count")
 	})
+
+	t.Run("Unflushed writes", func(t *testing.T) {
+		// 4096 is the production reuse size. Under it, a small commit log is never
+		// flushed. A shutdown keeps it as a log, and the next load replays it into
+		// the memtable.
+		reuseWAL := func(cfg *Config) { cfg.MaxReuseWalSize = 4096 }
+		newIDs := func(n int) []strfmt.UUID {
+			ids := make([]strfmt.UUID, n)
+			for i := range ids {
+				ids[i] = strfmt.UUID(uuid.NewString())
+			}
+			return ids
+		}
+		segmentCount := func(t *testing.T, h *countHarness) int {
+			t.Helper()
+			return h.lazy(t, "t0").currentShard().Store().Bucket(helpers.ObjectsBucketLSM).CountAsync()
+		}
+		deleteID := func(t *testing.T, h *countHarness, id strfmt.UUID) {
+			t.Helper()
+			shard, release, err := h.idx.GetShard(testCtx(), "t0")
+			require.NoError(t, err)
+			defer release()
+			require.NoError(t, shard.DeleteObject(testCtx(), id, time.Time{}))
+		}
+		neverFlushed := func(t *testing.T) *countHarness {
+			t.Helper()
+			h := newCountHarness(t, map[string][]string{"t0": node1}, reuseWAL)
+			ids := newIDs(4)
+			h.putIDs(t, "t0", ids, false)
+			deleteID(t, h, ids[3])
+			require.Zero(t, segmentCount(t, h), "the writes must stay out of the segments")
+			return h
+		}
+		unflushedTail := func(t *testing.T) *countHarness {
+			t.Helper()
+			h := newCountHarness(t, map[string][]string{"t0": node1}, reuseWAL)
+			flushed := newIDs(5)
+			h.putIDs(t, "t0", flushed, true)
+			deleteID(t, h, flushed[0])
+			h.putIDs(t, "t0", newIDs(2), false)
+			require.Equal(t, 5, segmentCount(t, h), "the tail must stay out of the segments")
+			return h
+		}
+		// requireCountAcrossRestart restarts h and counts t0 twice. The first count
+		// comes from the store, before t0 loads. The second comes from the loaded
+		// shard, after the load replayed the log.
+		requireCountAcrossRestart := func(t *testing.T, h *countHarness, want int64, segments int) {
+			t.Helper()
+			h.restart(t)
+			require.False(t, h.lazy(t, "t0").isLoaded(), "the first count must be taken before the load")
+			sum, missing := h.countWithoutGather(t)
+			require.Equal(t, want, sum)
+			require.Empty(t, missing)
+
+			_, release, err := h.idx.GetShard(testCtx(), "t0")
+			require.NoError(t, err)
+			release()
+			require.Equal(t, segments, segmentCount(t, h), "the load must replay the tail into the memtable")
+			require.Equal(t, want, h.count(t))
+		}
+
+		t.Run("loaded, never flushed", func(t *testing.T) {
+			h := neverFlushed(t)
+			require.EqualValues(t, 3, h.count(t))
+		})
+
+		t.Run("loaded, never flushed, after a restart", func(t *testing.T) {
+			requireCountAcrossRestart(t, neverFlushed(t), 3, 0)
+		})
+
+		t.Run("loaded with segments and an unflushed tail", func(t *testing.T) {
+			h := unflushedTail(t)
+			require.EqualValues(t, 6, h.count(t))
+		})
+
+		t.Run("loaded with segments and an unflushed tail, after a restart", func(t *testing.T) {
+			requireCountAcrossRestart(t, unflushedTail(t), 6, 5)
+		})
+
+		t.Run("deactivated, after a restart", func(t *testing.T) {
+			h := unflushedTail(t)
+			h.setStatus(t, models.TenantActivityStatusCOLD, "t0")
+			h.restart(t)
+			require.False(t, h.lazy(t, "t0").isLoaded(), "the count must come from the store")
+
+			sum, missing := h.countWithoutGather(t)
+			require.EqualValues(t, 6, sum)
+			require.Empty(t, missing)
+		})
+
+		t.Run("usage limit keeps the async count", func(t *testing.T) {
+			h := neverFlushed(t)
+			limitCount, err := h.repo.LocalObjectCount(testCtx(), "")
+			require.NoError(t, err)
+			require.Zero(t, limitCount)
+			require.EqualValues(t, 3, h.count(t))
+		})
+	})
 }
 
 func TestRoutingClientLocalCollectionObjectCount(t *testing.T) {

@@ -135,7 +135,7 @@ func (db *DB) localObjectCount(ctx context.Context, idx *Index, names []string) 
 	var cold []string
 	for _, name := range names {
 		if shard := idx.shards.Load(name); shard != nil && shardIsLoaded(shard) {
-			sum += db.shardObjectCount(ctx, idx, name, shard)
+			sum += db.shardObjectCount(ctx, idx, name, shard, true)
 			continue
 		}
 		cold = append(cold, name)

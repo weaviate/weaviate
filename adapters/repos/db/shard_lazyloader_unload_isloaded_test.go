@@ -125,7 +125,7 @@ func TestLazyLoadShard_OpsDuringAnUnloadTeardown(t *testing.T) {
 	}{
 		{name: "cold reads", op: coldReadsDuringATeardown, reloadBuilds: "late"},
 		{name: "usage limit count of a shard read as loaded", op: func(t *testing.T, f *unloadFixture) {
-			require.EqualValues(t, 1, f.index.db.loadedShardObjectCount(testCtx(), f.index, f.name, f.lazy))
+			require.EqualValues(t, 1, f.index.db.loadedShardObjectCount(testCtx(), f.index, f.name, f.lazy, false))
 		}},
 		{name: "probe shard data", waits: true, op: func(t *testing.T, f *unloadFixture) {
 			hasData, hosted, err := f.index.IncomingProbeShardData(testCtx(), f.name)

@@ -805,32 +805,79 @@ func TestCountApproximate(t *testing.T) {
 		requireApprox(t, b, 6)
 	})
 
-	t.Run("counter is rebuilt from the WAL on reopen", func(t *testing.T) {
-		dirName := t.TempDir()
-		newFromDir := func() *Bucket {
-			b, err := NewBucketCreator().NewBucket(ctx, dirName, "", logger, nil,
-				cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
-				WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace),
-			)
-			require.NoError(t, err)
-			return b
+	t.Run("an unflushed key history reads the same across a restart", func(t *testing.T) {
+		put := func(t *testing.T, b *Bucket, key string) {
+			t.Helper()
+			require.NoError(t, b.Put([]byte(key), []byte("value")))
+		}
+		del := func(t *testing.T, b *Bucket, key string) {
+			t.Helper()
+			require.NoError(t, b.Delete([]byte(key)))
 		}
 
-		b := newFromDir()
-		putKeys(t, b, 3)
-		require.NoError(t, b.Delete([]byte("key-00")))
-		requireApprox(t, b, 2)
-		require.NoError(t, b.Shutdown(ctx))
-		require.Equal(t, 0, getFileTypeCount(t, dirName)[".db"], "data must survive as WAL, not a segment")
+		// key-00 to key-02 are in a segment; key-new is not.
+		tests := []struct {
+			name    string
+			history func(t *testing.T, b *Bucket)
+			want    int
+		}{
+			{
+				name:    "first put, last delete",
+				history: func(t *testing.T, b *Bucket) { put(t, b, "key-new"); del(t, b, "key-new") },
+				want:    3,
+			},
+			{
+				name: "first put, last put",
+				history: func(t *testing.T, b *Bucket) {
+					put(t, b, "key-new")
+					del(t, b, "key-new")
+					put(t, b, "key-new")
+				},
+				want: 4,
+			},
+			{
+				name:    "first delete, last put",
+				history: func(t *testing.T, b *Bucket) { del(t, b, "key-00"); put(t, b, "key-00") },
+				want:    3,
+			},
+			{
+				name: "first delete, last delete",
+				history: func(t *testing.T, b *Bucket) {
+					del(t, b, "key-00")
+					put(t, b, "key-00")
+					del(t, b, "key-00")
+				},
+				want: 2,
+			},
+		}
 
-		b = newFromDir()
-		defer func() { require.NoError(t, b.Shutdown(ctx)) }()
-		// WAL replay dedups key-00's put+delete into a bare tombstone: the
-		// documented delete-of-unseen-key under-count, corrected at flush
-		requireApprox(t, b, 1)
-		requireExact(t, b, 2)
-		require.NoError(t, b.FlushMemtable())
-		requireApprox(t, b, 2)
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				dirName := t.TempDir()
+				newFromDir := func() *Bucket {
+					b, err := NewBucketCreator().NewBucket(ctx, dirName, "", logger, nil,
+						cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+						WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace), WithMinWalThreshold(4096),
+					)
+					require.NoError(t, err)
+					return b
+				}
+
+				b := newFromDir()
+				putKeys(t, b, 3)
+				require.NoError(t, b.FlushMemtable())
+				tt.history(t, b)
+				requireApprox(t, b, tt.want)
+				segments := getFileTypeCount(t, dirName)[".db"]
+				require.NoError(t, b.Shutdown(ctx))
+				require.Equal(t, segments, getFileTypeCount(t, dirName)[".db"], "the history must survive as WAL, not a segment")
+
+				b = newFromDir()
+				defer func() { require.NoError(t, b.Shutdown(ctx)) }()
+				requireApprox(t, b, tt.want)
+				requireExact(t, b, tt.want)
+			})
+		}
 	})
 }
 

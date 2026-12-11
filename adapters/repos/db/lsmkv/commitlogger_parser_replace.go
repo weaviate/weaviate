@@ -24,12 +24,18 @@ import (
 // Memtable.size, so the live heap behind it is several times larger: the node is
 // stored by value and the key is copied into the map.
 type replaceCache struct {
-	nodes map[string]segmentReplaceNode
+	nodes map[string]replaceCacheEntry
 	bytes uint64
 }
 
+type replaceCacheEntry struct {
+	node segmentReplaceNode
+	// insertedFirst is set when the key's first entry in the chunk was a put
+	insertedFirst bool
+}
+
 func newReplaceCache() *replaceCache {
-	return &replaceCache{nodes: make(map[string]segmentReplaceNode)}
+	return &replaceCache{nodes: make(map[string]replaceCacheEntry)}
 }
 
 func replaceNodeSize(n segmentReplaceNode) uint64 {
@@ -79,7 +85,8 @@ func (p *commitloggerParser) doReplace() error {
 func (p *commitloggerParser) storeReplaceCache(cache *replaceCache) {
 	var firstErr error
 
-	for _, node := range cache.nodes {
+	for _, entry := range cache.nodes {
+		node := entry.node
 		var opts []SecondaryKeyOption
 		if p.memtable.secondaryIndices > 0 {
 			for i, secKey := range node.secondaryKeys {
@@ -90,10 +97,24 @@ func (p *commitloggerParser) storeReplaceCache(cache *replaceCache) {
 		if node.tombstone {
 			if err = p.memtable.setTombstone(node.primaryKey, opts...); err != nil {
 				err = errors.Wrapf(err, "recover delete of %q", node.primaryKey)
+			} else if entry.insertedFirst {
+				// Live, a key whose first entry in the chunk was a put and whose last was a
+				// delete netted 0. Replay stored only the tombstone, which counted -1, so add
+				// the 1 back.
+				p.memtable.Lock()
+				p.memtable.netCountAdditions++
+				p.memtable.Unlock()
 			}
 		} else {
 			if err = p.memtable.put(node.primaryKey, node.value, opts...); err != nil {
 				err = errors.Wrapf(err, "recover write of %q", node.primaryKey)
+			} else if !entry.insertedFirst {
+				// Live, a key whose first entry in the chunk was a delete and whose last was
+				// a put netted 0. Replay stored only the put, which counted +1, so take the
+				// 1 off.
+				p.memtable.Lock()
+				p.memtable.netCountAdditions--
+				p.memtable.Unlock()
 			}
 		}
 		if err != nil {
@@ -172,15 +193,17 @@ func (p *commitloggerParser) parseReplaceNode(r io.Reader, cache *replaceCache) 
 		return err
 	}
 
+	insertedFirst := !n.tombstone
 	if existing, ok := cache.nodes[string(n.primaryKey)]; ok {
-		cache.bytes -= replaceNodeSize(existing)
+		cache.bytes -= replaceNodeSize(existing.node)
+		insertedFirst = existing.insertedFirst
 		if n.tombstone {
-			existing.tombstone = true
-			n = existing
+			existing.node.tombstone = true
+			n = existing.node
 		}
 	}
 
-	cache.nodes[string(n.primaryKey)] = n
+	cache.nodes[string(n.primaryKey)] = replaceCacheEntry{node: n, insertedFirst: insertedFirst}
 	cache.bytes += replaceNodeSize(n)
 
 	return nil
