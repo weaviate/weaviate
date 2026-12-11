@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"sync"
 	"testing"
@@ -890,5 +891,47 @@ func TestShard_MultiVectorOnIndexWithoutMultiSupport(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The async queue must carry every token of a multi-vector: a token count that
+// wrapped at 65,536 once reached the index as an empty multi-vector.
+func TestShard_AsyncMultiVectorWithMoreThan65535Tokens(t *testing.T) {
+	tokens := func(n int, seed float32) [][]float32 {
+		out := make([][]float32, n)
+		for i := range out {
+			out[i] = []float32{float32(i) / float32(n), seed, float32(i%251) / 251, 1}
+		}
+		return out
+	}
+
+	for _, muvera := range []bool{false, true} {
+		t.Run(fmt.Sprintf("muvera=%t", muvera), func(t *testing.T) {
+			ctx := testCtx()
+			cfg := hnsw.NewDefaultMultiVectorUserConfig()
+			cfg.Multivector.MuveraConfig.Enabled = muvera
+			shd, idx := testShardWithSettings(t, ctx, &models.Class{Class: "TestClass"}, hnsw.NewDefaultUserConfig(), false, true, true,
+				func(i *Index) {
+					i.vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{"foo": cfg}
+				})
+			defer func() { require.NoError(t, idx.drop()) }()
+
+			big := testObject("TestClass")
+			big.MultiVectors = map[string][][]float32{"foo": tokens(math.MaxUint16+1, 0.1)}
+			require.NoError(t, shd.PutObject(ctx, big))
+			small := testObject("TestClass")
+			small.MultiVectors = map[string][][]float32{"foo": tokens(2, 0.9)}
+			require.NoError(t, shd.PutObject(ctx, small))
+
+			vidx, q := getVectorIndexAndQueue(t, shd, "foo")
+			require.Eventually(t, func() bool {
+				_ = q.Flush()
+				return q.Size() == 0
+			}, time.Minute, 100*time.Millisecond)
+
+			ids, _, err := vidx.(VectorIndexMulti).SearchByMultiVector(ctx, tokens(2, 0.5), 10, nil)
+			require.NoError(t, err)
+			require.ElementsMatch(t, []uint64{big.DocID, small.DocID}, ids)
+		})
 	}
 }
