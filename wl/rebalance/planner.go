@@ -63,6 +63,9 @@ const (
 	// the end of planning.
 	approvalWindow = time.Hour
 
+	// resyncInterval is how long Run waits for a wake before it runs a pass anyway.
+	resyncInterval = 10 * time.Second
+
 	noAcceptablePlanReason   = "disk utilisation is unbalanced, and no direct move from a source to a target that fits the target's capacity narrows its spread"
 	inFlightBalancedReason   = "in-flight replication operations will balance the cluster"
 	missingCollectionsReason = "plan names collections that do not exist: "
@@ -131,8 +134,9 @@ type RebalancePlannerParams struct {
 }
 
 // RebalancePlanner drafts and collects the plan's listed nodes and completes
-// planning with a verdict. Its loop runs on every node; a pass on a follower
-// returns at the ReadyToPlan gate.
+// planning with a verdict. Its loop runs on every node. It runs a pass on each
+// wake, and after resyncInterval with no wake. On a follower, a pass returns at
+// the ReadyToPlan gate.
 type RebalancePlanner struct {
 	logger *logrus.Entry
 	p      RebalancePlannerParams
@@ -188,8 +192,9 @@ func NewRebalancePlanner(p RebalancePlannerParams) (*RebalancePlanner, error) {
 	}, nil
 }
 
-// Wake asks Run for a planning pass. It never blocks: a wake that arrives
-// while one is already pending is dropped, and the pending one covers it.
+// Wake asks Run for a planning pass now, rather than after resyncInterval. It
+// never blocks: a wake that arrives while one is already pending is dropped,
+// and the pending one covers it.
 func (rp *RebalancePlanner) Wake() {
 	select {
 	case rp.wake <- struct{}{}:
@@ -197,14 +202,20 @@ func (rp *RebalancePlanner) Wake() {
 	}
 }
 
-// Run handles one wake at a time until ctx is cancelled.
+// Run runs one pass at a time until ctx is cancelled. A pass starts on each
+// wake, and when resyncInterval elapses on the planner's clock with no wake.
+// The interval restarts after each pass.
 func (rp *RebalancePlanner) Run(ctx context.Context) error {
 	for {
+		timer := rp.p.Clock.NewTimer(resyncInterval)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
 		case <-rp.wake:
+		case <-timer.Chan():
 		}
+		timer.Stop()
 		rp.RunOnce(ctx)
 	}
 }
@@ -225,9 +236,14 @@ func (rp *RebalancePlanner) RunOnce(ctx context.Context) {
 	if !rp.p.ReadyToPlan() {
 		return
 	}
-	plan, ok := rp.p.FSM.GetPlan()
+	// Both reads come from this node's FSM, in log order. The sweep uses tasks
+	// read before the plan, so it never ends a task of a plan created after that
+	// read. The draft decision uses tasks read after the plan, so it sees every
+	// task the plan had by then.
+	tasks := rp.p.Drafting.RebalanceDraftTasks()
+	plan, ok := rp.p.FSM.PlanningPlan()
 	planningID := ""
-	if ok && plan.State == replication.PlanStatePlanning {
+	if ok {
 		planningID = plan.ID
 	}
 
@@ -235,7 +251,6 @@ func (rp *RebalancePlanner) RunOnce(ctx context.Context) {
 	// turned off still ends drafting. If a terminate fails, RunOnce returns
 	// before it adds a task. So no new task starts while an older one may
 	// still run.
-	tasks := rp.p.Drafting.RebalanceDraftTasks()
 	if !rp.sweep(ctx, tasks, planningID) {
 		return
 	}
@@ -245,7 +260,7 @@ func (rp *RebalancePlanner) RunOnce(ctx context.Context) {
 	}
 
 	logger := rp.logger.WithField("planId", plan.ID)
-	task, found := latestDraftTask(tasks, plan.ID)
+	task, found := latestDraftTask(rp.p.Drafting.RebalanceDraftTasks(), plan.ID)
 	if !found {
 		if err := rp.p.Drafting.AddRebalanceDraftTask(ctx, plan.ID, slices.Concat(plan.SourceNodes, plan.TargetNodes)); err != nil {
 			logger.Errorf("could not start rebalance drafting: %v", err)

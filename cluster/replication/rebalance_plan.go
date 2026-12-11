@@ -111,8 +111,8 @@ type PlanMove struct {
 	EstimatedBytes int64  `json:"estimatedBytes"`
 }
 
-// clone returns a Plan that shares no memory with p. GetPlan and snapshotPlan
-// return clones, so no caller holds a pointer into memory the FSM owns.
+// clone returns a Plan that shares no memory with p. GetPlan, PlanningPlan and
+// snapshotPlan return clones, so no caller holds a pointer into memory the FSM owns.
 // snapshotOps follows the same rule for ops.
 func (p Plan) clone() Plan {
 	p.SourceNodes = slices.Clone(p.SourceNodes)
@@ -276,6 +276,18 @@ func (s *ShardReplicationFSM) GetPlan() (Plan, bool) {
 	defer s.planLock.Unlock()
 
 	if s.plan == nil {
+		return Plan{}, false
+	}
+	return s.plan.clone(), true
+}
+
+// PlanningPlan returns a clone of the current plan, sharing no memory with FSM
+// state, or false when no plan exists or the plan is not PLANNING.
+func (s *ShardReplicationFSM) PlanningPlan() (Plan, bool) {
+	s.planLock.Lock()
+	defer s.planLock.Unlock()
+
+	if s.plan == nil || s.plan.State != PlanStatePlanning {
 		return Plan{}, false
 	}
 	return s.plan.clone(), true

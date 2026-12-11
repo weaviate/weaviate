@@ -646,6 +646,44 @@ func TestRebalancePlan_Fencing(t *testing.T) {
 	}
 }
 
+func TestRebalancePlan_PlanningPlan(t *testing.T) {
+	t.Run("returns the PLANNING plan", func(t *testing.T) {
+		fsm, _ := newPlanFSM()
+		require.NoError(t, fsm.CreatePlan(createReq(seededPlanID)))
+		want := replication.Plan{
+			ID:              seededPlanID,
+			State:           replication.PlanStatePlanning,
+			SourceNodes:     []string{"node-2"},
+			TargetNodes:     []string{"node-3"},
+			Collections:     []string{"Articles"},
+			CreatedAtUnixMs: createdAtMs,
+		}
+
+		got, ok := fsm.PlanningPlan()
+		require.True(t, ok)
+		require.Equal(t, want, got)
+
+		// Writes through a returned plan do not reach FSM state.
+		got.SourceNodes[0], got.TargetNodes[0], got.Collections[0] = "node-9", "node-9", "Books"
+		again, ok := fsm.PlanningPlan()
+		require.True(t, ok)
+		require.Equal(t, want, again)
+	})
+
+	t.Run("returns false for a PROPOSED plan and for no plan", func(t *testing.T) {
+		for _, start := range []replication.PlanState{replication.PlanStateProposed, ""} {
+			t.Run(startName(start), func(t *testing.T) {
+				fsm, _ := newPlanFSM()
+				seedPlan(t, fsm, startPlan(start))
+
+				got, ok := fsm.PlanningPlan()
+				require.False(t, ok)
+				require.Equal(t, replication.Plan{}, got)
+			})
+		}
+	})
+}
+
 func TestRebalancePlan_SnapshotRoundTrip(t *testing.T) {
 	seedOps := func(t *testing.T, fsm *replication.ShardReplicationFSM) {
 		seedViaRestore(t, fsm,
