@@ -185,7 +185,8 @@ type Persistent struct {
 	// (persistent_batches.go).
 	batches insertBatches
 	// healWake tells the workers of the healing by blocks that there may be
-	// blocks to cross (persistent_heal.go): it has room for one call a worker.
+	// blocks to cross (persistent_heal.go): it holds one call, the calls
+	// made before a worker takes it are one.
 	healWake chan struct{}
 	// lastFlush is when the last flush that synced the index ended, in
 	// nanoseconds since flushEpoch, zero for none. It is stored under writeMu
@@ -803,6 +804,7 @@ func (p *Persistent) openGrown(ctx context.Context) error {
 	if g.heal != nil {
 		// A query that hands over what it loaded tells the workers.
 		g.heal.wake = p.wakeHeal
+		g.heal.picked = p.wakeHeal
 	}
 	p.dims.Store(int32(g.meta.Dims))
 	p.g = g

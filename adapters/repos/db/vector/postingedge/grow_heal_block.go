@@ -157,6 +157,9 @@ type healBlock struct {
 	cand []*healList
 	work []*healOld
 	took []uint16
+	// active is the places writeHeld acts on, recent or with a list copy, in
+	// place order (findActive).
+	active []int32
 	// vectors has the exact vectors read, one after another, and vecAt where
 	// that of each member starts, -1 for one not read.
 	vecAt   []int32
@@ -214,6 +217,7 @@ type healBlock struct {
 	voteStarted bool
 	votesKept   bool
 	voteChange  uint64
+	voteDeletes uint64
 	waited      bool
 	gone        bool
 	voters      []uint32
@@ -342,6 +346,7 @@ func (b *healBlock) reset() {
 	clear(b.cand)
 	clear(b.work)
 	b.cand, b.work, b.took = b.cand[:0], b.work[:0], b.took[:0]
+	b.active = b.active[:0]
 	b.vecAt, b.vectors = b.vecAt[:0], b.vectors[:0]
 	b.wantVectors, b.wantLists, b.vectorsRead, b.listsRead = b.wantVectors[:0], b.wantLists[:0], 0, 0
 	b.rankers, b.keptStart, b.kept = b.rankers[:0], b.keptStart[:0], b.kept[:0]
@@ -1625,6 +1630,17 @@ func (b *healBlock) offer() error {
 	return nil
 }
 
+// findActive fills active with the places writeHeld acts on: recent members
+// and those with a copy of their list.
+func (b *healBlock) findActive() {
+	b.active = b.active[:0]
+	for place, flag := range b.flag {
+		if flag&healIsRecent != 0 || (place < len(b.work) && b.work[place] != nil) {
+			b.active = append(b.active, int32(place))
+		}
+	}
+}
+
 // apply writes what a block changed, in one step of the index, and notes
 // what it did. A block the index changed under is dropped instead, and
 // applied tells which. Next to the searches (sharedWrite) the postings of the
@@ -1646,6 +1662,7 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 		b.aborted(true)
 		return false, nil
 	}
+	b.findActive()
 	stepHeld := false
 	if g.sharedWrite() {
 		b.clock.lap(healWriteRest)
@@ -1822,9 +1839,11 @@ func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 		// deposits: what the apply finds it to settle by, it found before.
 		settle = h.settleDecision(b) && (!byCode || b.settling)
 	}
+	next := 0
 	for j, p := range b.posts {
 		written := false
-		for place := b.start[j]; place < b.start[j+1]; place++ {
+		for ; next < len(b.active) && b.active[next] < b.start[j+1]; next++ {
+			place := b.active[next]
 			var (
 				list  []uint32
 				dists []float32
@@ -1888,8 +1907,8 @@ func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 	}
 	h.countRequeued(b)
 	keeps := h.cfg.keeps()
-	for at, docID := range b.doc {
-		place := int32(at)
+	for _, place := range b.active {
+		docID := b.doc[place]
 		flag := b.flag[place]
 		switch {
 		case flag&(healIsRecent|healRanks) == healIsRecent|healRanks:
@@ -2243,6 +2262,9 @@ func (h *growHeal) runClocked(ctx context.Context, read, write healHold, clock *
 	})
 	if err != nil || b == nil {
 		return false, err
+	}
+	if h.picked != nil {
+		h.picked()
 	}
 	b.clock = clock
 	task, completed := b.task, false

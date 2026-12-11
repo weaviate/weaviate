@@ -556,6 +556,10 @@ type growHeal struct {
 	postings map[uint32]*healPosting
 	// changes numbers the changes of the open postings (healPosting.change).
 	changes uint64
+	// deletes counts the vectors marked deleted. The votes a seed counted
+	// are of the vectors held then, which a recent vector or an old one of its
+	// first hop may leave (healPosting.votedDeletes).
+	deletes uint64
 	// notices has, by noticed doc, the recent vectors that left it a notice,
 	// and noticedIn, by posting, how many notices its members hold.
 	notices   map[uint32][]uint32
@@ -632,6 +636,10 @@ type growHeal struct {
 	records    chan *healRecord
 	recordPool sync.Pool
 	wake       func()
+	// picked is called by a worker right after it picked a block, with none
+	// of the locks of the healing held: it tells the next worker. It never
+	// waits and takes no lock.
+	picked func()
 
 	arrivals sync.Pool // *healArrival
 	// blockFree has the blocks done, with their buffers, for the next ones
@@ -1322,6 +1330,7 @@ func (h *growHeal) heal(docID uint32, holes int) error {
 // vector, and its own list is only where the substitutes of its edges come
 // from. One that had holes has none: nobody fills them.
 func (h *growHeal) marked(docID uint32) error {
+	h.deletes++
 	if h.state[docID]&healRecentBit != 0 {
 		return h.heal(docID, 0)
 	}
