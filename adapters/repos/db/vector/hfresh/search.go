@@ -322,9 +322,12 @@ func (h *HFresh) SearchByVectorDistance(
 		return shouldContinue, nil
 	}
 
-	var shouldContinue bool
-	var err error
-	for shouldContinue, err = recursiveSearch(); shouldContinue && err == nil; {
+	shouldContinue, err := recursiveSearch()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	for shouldContinue {
 		searchParams.Iterate()
 		if searchParams.MaxLimitReached() {
 			h.logger.
@@ -333,9 +336,16 @@ func (h *HFresh) SearchByVectorDistance(
 					searchParams.MaximumSearchLimit())
 			break
 		}
-	}
-	if err != nil {
-		return nil, nil, err
+
+		err = ctx.Err()
+		if err != nil {
+			return nil, nil, err
+		}
+
+		shouldContinue, err = recursiveSearch()
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 
 	return resultIDs, resultDist, nil
