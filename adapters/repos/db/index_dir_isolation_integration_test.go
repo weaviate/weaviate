@@ -43,9 +43,9 @@ import (
 	shardingConfig "github.com/weaviate/weaviate/usecases/sharding/config"
 )
 
-// isolationSchema serves one sharding state per class. While hidden, the
-// schema reader reports an empty schema, as the schema reader does when the DB is opened
-// before raft restores the schema.
+// isolationSchema serves one sharding state per class. While hidden, both
+// the schema getter and the schema reader report an empty schema, as they do
+// when the DB is opened before raft restores the schema.
 type isolationSchema struct {
 	*fakeSchemaGetter
 	mu     sync.Mutex
@@ -65,6 +65,15 @@ func (p *isolationSchema) readOnlySchema() models.Schema {
 		return models.Schema{}
 	}
 	return *p.schema.Objects
+}
+
+func (p *isolationSchema) GetSchemaSkipAuth() schema.Schema {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.hidden {
+		return schema.Schema{}
+	}
+	return p.schema
 }
 
 func (p *isolationSchema) state(class string) *sharding.State {
@@ -138,7 +147,8 @@ func openIsolationDB(t *testing.T, root string, p *isolationSchema) (*DB, *Migra
 	sr.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
 		func(c string, _ bool, f func(*models.Class, *sharding.State) error) error {
 			return f(p.ReadOnlyClass(c), p.state(c))
-		}).Maybe()
+		},
+	).Maybe()
 	sr.EXPECT().ReadOnlySchema().RunAndReturn(func() models.Schema { return p.readOnlySchema() }).Maybe()
 	sr.EXPECT().ShardReplicas(mock.Anything, mock.Anything).Return([]string{"node1"}, nil).Maybe()
 	sr.EXPECT().ReadOnlyVersionedClass(mock.Anything).Return(versioned.Class{}).Maybe()
