@@ -13,6 +13,7 @@ package raftauth
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -32,7 +33,7 @@ import (
 )
 
 func TestTransportCredentials(t *testing.T) {
-	t.Run("a level-0 server accepts an insecure client and a handshake client", func(t *testing.T) {
+	t.Run("a level-0 server accepts an insecure client and a TLS client", func(t *testing.T) {
 		server := newTestGuard(t, 2, 0, s1)
 		addr := startGRPC(t, ServerCredentials(server))
 
@@ -40,9 +41,9 @@ func TestTransportCredentials(t *testing.T) {
 		require.Equal(t, 1, tracked(server))
 
 		client := newTestGuard(t, 2, 0, s1)
-		require.NoError(t, check(newGRPCClient(t, addr, ClientCredentials(client, testNode))))
+		require.NoError(t, check(newGRPCClient(t, addr, ClientCredentials(client))))
 		require.Equal(t, 0, tracked(client), "the client did not fall back")
-		require.Equal(t, 1, tracked(server), "the handshake connection is not tracked")
+		require.Equal(t, 1, tracked(server), "the TLS connection is not tracked")
 	})
 
 	t.Run("a level-2 server refuses an insecure client", func(t *testing.T) {
@@ -73,18 +74,20 @@ func TestTransportCredentials(t *testing.T) {
 			addr := startGRPC(t, nil)
 			client := newTestGuard(t, 2, level, s1)
 
-			require.NoError(t, check(newGRPCClient(t, addr, ClientCredentials(client, testNode))))
+			require.NoError(t, check(newGRPCClient(t, addr, ClientCredentials(client))))
 			require.Equal(t, 1, tracked(client), "the redialled plaintext connection is tracked")
 		})
 	}
 
-	t.Run("a level-2 client does not fall back", func(t *testing.T) {
+	t.Run("a level-2 client does not fall back, so a gossip member without the secret gets no connection from it", func(t *testing.T) {
 		addr := startGRPC(t, nil)
 		client := newTestGuard(t, 2, 2, s1)
 
-		_, err := clientHandshake(t, client, addr, 5*time.Second)
-		require.ErrorIs(t, err, errLegacy)
+		_, _, err := clientHandshake(t, client, addr, 5*time.Second)
+		var notTLS tls.RecordHeaderError
+		require.ErrorAs(t, err, &notTLS)
 		require.Equal(t, 0, tracked(client))
+		require.Error(t, check(newGRPCClient(t, addr, ClientCredentials(client))))
 	})
 
 	t.Run("a server that sends nothing for 3 seconds is an error, not a fallback", func(t *testing.T) {
@@ -106,7 +109,7 @@ func TestTransportCredentials(t *testing.T) {
 		client := newTestGuard(t, 2, 0, s1)
 
 		start := time.Now()
-		_, err = clientHandshake(t, client, lis.Addr().String(), 10*time.Second)
+		_, _, err = clientHandshake(t, client, lis.Addr().String(), 10*time.Second)
 		elapsed := time.Since(start)
 		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 		require.GreaterOrEqual(t, elapsed, handshakeTimeout)
@@ -129,7 +132,7 @@ func TestTransportCredentials(t *testing.T) {
 		client := newTestGuard(t, 2, 0, s1)
 
 		start := time.Now()
-		_, err := clientHandshake(t, client, addr, 10*time.Second)
+		_, _, err := clientHandshake(t, client, addr, 10*time.Second)
 		elapsed := time.Since(start)
 		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 		require.GreaterOrEqual(t, elapsed, handshakeTimeout)
@@ -148,7 +151,7 @@ func TestTransportCredentials(t *testing.T) {
 		})
 		client := newTestGuard(t, 2, 0, s1)
 
-		conn, err := clientHandshake(t, client, addr, 10*time.Second)
+		conn, _, err := clientHandshake(t, client, addr, 10*time.Second)
 		require.NoError(t, err)
 		require.Equal(t, 1, tracked(client))
 		got := make([]byte, 2)
@@ -158,8 +161,8 @@ func TestTransportCredentials(t *testing.T) {
 	})
 
 	for name, dial := range map[string]func(net.Conn) error{
-		"a handshake client": dialWith(newTestGuard(t, 2, 0, s1), channelRPC, nil),
-		"a legacy client":    func(c net.Conn) error { _, err := c.Write([]byte("PRI ")); return err },
+		"a TLS client":    handshakeWith(clientConfig(t, newTestGuard(t, 2, 0, s1), alpnH2), nil),
+		"a legacy client": func(c net.Conn) error { _, err := c.Write([]byte("PRI ")); return err },
 	} {
 		t.Run("ServerHandshake leaves a deadline handshakeTimeout from now for the HTTP/2 setup of "+name, func(t *testing.T) {
 			var dc deadlineConn
@@ -175,71 +178,79 @@ func TestTransportCredentials(t *testing.T) {
 			}))
 			require.NoError(t, dialErr)
 			require.NoError(t, accErr)
-			require.WithinRange(t, dc.deadline.at, start.Add(handshakeTimeout), end.Add(handshakeTimeout))
+			require.WithinRange(t, dc.deadlines[len(dc.deadlines)-1], start.Add(handshakeTimeout), end.Add(handshakeTimeout))
 		})
 	}
 
 	t.Run("a wrong-secret client is refused", func(t *testing.T) {
 		server := newTestGuard(t, 2, 0, s1)
 		addr := startGRPC(t, ServerCredentials(server))
+		client := newTestGuard(t, 2, 0, s2)
 
-		err := check(newGRPCClient(t, addr, ClientCredentials(newTestGuard(t, 2, 0, s2), testNode)))
+		err := check(newGRPCClient(t, addr, ClientCredentials(client)))
 		require.Equal(t, codes.Unavailable, status.Code(err), err)
-		require.Contains(t, status.Convert(err).Message(), errBadProof.Error())
+		require.Contains(t, status.Convert(err).Message(), "certificate signed by unknown authority")
 		require.Eventually(t, func() bool {
-			return failures(server, portRPC, reasonAborted) >= 1
+			return failures(server, portRPC, reasonTLS) >= 1
 		}, 5*time.Second, 10*time.Millisecond)
 		require.Equal(t, 0, tracked(server))
-	})
-
-	t.Run("a level-1 client naming node a through a relay to node b fails with no fallback and b rejects it", func(t *testing.T) {
-		server := newNodeGuard(t, "b", 2, 1, s1)
-		relay := startRelay(t, startGRPC(t, ServerCredentials(server)))
-		client := newTestGuard(t, 2, 1, s1)
-
-		err := check(newGRPCClient(t, relay, ClientCredentials(client, "a")))
-		require.Equal(t, codes.Unavailable, status.Code(err), err)
-		require.Contains(t, status.Convert(err).Message(), errWrongNode.Error())
 		require.Equal(t, 0, tracked(client), "the client did not fall back to plaintext")
-		require.Eventually(t, func() bool {
-			return failures(server, portRPC, reasonAborted) >= 1
-		}, 5*time.Second, 10*time.Millisecond)
-		require.Equal(t, 0, tracked(server))
 	})
-}
 
-// startRelay listens on a local address and copies each connection, byte for
-// byte, to a new connection to target. It returns the listen address.
-func startRelay(t *testing.T, target string) string {
-	t.Helper()
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { lis.Close() })
-	go func() {
-		for {
-			in, err := lis.Accept()
-			if err != nil {
-				return
-			}
-			out, err := net.Dial("tcp", target)
-			if err != nil {
-				in.Close()
-				continue
-			}
-			for _, pair := range [][2]net.Conn{{in, out}, {out, in}} {
-				go func() {
-					io.Copy(pair[0], pair[1])
-					pair[0].Close()
-					pair[1].Close()
-				}()
+	t.Run("a TLS connection reports Handshake true and PrivacyAndIntegrity on both sides, and a legacy one reports Handshake false", func(t *testing.T) {
+		server := ServerCredentials(newTestGuard(t, 2, 0, s1))
+		serverInfo := func(info *credentials.AuthInfo) func(net.Conn) error {
+			return func(c net.Conn) error {
+				_, *info, _ = server.ServerHandshake(c)
+				return nil
 			}
 		}
-	}()
-	return lis.Addr().String()
+		tlsInfo := AuthInfo{CommonAuthInfo: credentials.CommonAuthInfo{SecurityLevel: credentials.PrivacyAndIntegrity}, Handshake: true}
+		legacyInfo := AuthInfo{CommonAuthInfo: credentials.CommonAuthInfo{SecurityLevel: credentials.NoSecurity}, Handshake: false}
+
+		var clientTLS, serverTLS credentials.AuthInfo
+		_, _ = pipe(func(c net.Conn) error {
+			_, clientTLS, _ = ClientCredentials(newTestGuard(t, 2, 0, s1)).ClientHandshake(context.Background(), "", c)
+			return nil
+		}, serverInfo(&serverTLS))
+		require.Equal(t, tlsInfo, clientTLS)
+		require.Equal(t, tlsInfo, serverTLS)
+
+		var serverLegacy credentials.AuthInfo
+		_, _ = pipe(func(c net.Conn) error { _, err := c.Write([]byte("PRI ")); return err }, serverInfo(&serverLegacy))
+		require.Equal(t, legacyInfo, serverLegacy)
+
+		_, clientLegacy, err := clientHandshake(t, newTestGuard(t, 2, 0, s1), startGRPC(t, nil), 5*time.Second)
+		require.NoError(t, err)
+		require.Equal(t, legacyInfo, clientLegacy)
+	})
+
+	t.Run("a level-1 client dials through a TCP relay to a server holding the secret under any node id", func(t *testing.T) {
+		target := startGRPC(t, ServerCredentials(newNodeGuard(t, "b", 2, 1, s1)))
+		client := newNodeGuard(t, "a", 2, 1, s1)
+
+		// The server still accepts plaintext at level 1. An insecure client
+		// shows that the relay sees the marker on a plaintext connection.
+		plain := startRelay(t, target, false)
+		require.NoError(t, checkService(newGRPCClient(t, plain.addr, insecure.NewCredentials()), marker))
+		require.True(t, plain.saw(t, marker))
+
+		// The server answers SERVING only for the marker service, so the call
+		// shows the marker reached it.
+		relayed := startRelay(t, target, false)
+		require.NoError(t, checkService(newGRPCClient(t, relayed.addr, ClientCredentials(client)), marker))
+		require.False(t, relayed.saw(t, marker))
+
+		tampering := startRelay(t, target, true)
+		err := checkService(newGRPCClient(t, tampering.addr, ClientCredentials(client)), marker)
+		require.Equal(t, codes.Unavailable, status.Code(err), err)
+		require.Equal(t, 0, tracked(client), "the client did not fall back to plaintext")
+	})
 }
 
 // startGRPC serves the grpc health service on a local port, with creds when
-// they are not nil, and returns its address.
+// they are not nil, and returns its address. The service reports SERVING for
+// the service named marker.
 func startGRPC(t *testing.T, creds credentials.TransportCredentials) string {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -249,16 +260,18 @@ func startGRPC(t *testing.T, creds credentials.TransportCredentials) string {
 		opts = append(opts, grpc.Creds(creds))
 	}
 	srv := grpc.NewServer(opts...)
-	healthpb.RegisterHealthServer(srv, health.NewServer())
+	hs := health.NewServer()
+	hs.SetServingStatus(marker, healthpb.HealthCheckResponse_SERVING)
+	healthpb.RegisterHealthServer(srv, hs)
 	go srv.Serve(lis)
 	t.Cleanup(srv.Stop)
 	return lis.Addr().String()
 }
 
 // startFallbackServer acts as an old grpc server. It answers the first
-// connection (the client's M1) with a SETTINGS frame. It hands the second
-// connection (the client's plaintext redial) to redial. It returns the
-// listen address.
+// connection (the client's ClientHello) with a SETTINGS frame. It hands the
+// second connection (the client's plaintext redial) to redial. It returns
+// the listen address.
 func startFallbackServer(t *testing.T, redial func(net.Conn)) string {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -292,24 +305,36 @@ func newGRPCClient(t *testing.T, addr string, creds credentials.TransportCredent
 }
 
 func check(conn *grpc.ClientConn) error {
+	return checkService(conn, "")
+}
+
+// checkService asks for the health of service, and fails unless it is
+// SERVING.
+func checkService(conn *grpc.ClientConn, service string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
-	return err
+	resp, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{Service: service})
+	if err != nil {
+		return err
+	}
+	if resp.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+		return fmt.Errorf("service %q is %v", service, resp.GetStatus())
+	}
+	return nil
 }
 
 // clientHandshake runs ClientHandshake on a fresh connection to addr, the way
 // grpc does, under a context of the given timeout.
-func clientHandshake(t *testing.T, g *Guard, addr string, timeout time.Duration) (net.Conn, error) {
+func clientHandshake(t *testing.T, g *Guard, addr string, timeout time.Duration) (net.Conn, credentials.AuthInfo, error) {
 	t.Helper()
 	raw, err := net.Dial("tcp", addr)
 	require.NoError(t, err)
 	t.Cleanup(func() { raw.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	conn, _, err := ClientCredentials(g, testNode).ClientHandshake(ctx, addr, raw)
+	conn, info, err := ClientCredentials(g).ClientHandshake(ctx, addr, raw)
 	if conn != nil {
 		t.Cleanup(func() { conn.Close() })
 	}
-	return conn, err
+	return conn, info, err
 }

@@ -14,6 +14,7 @@ package cluster
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -554,30 +555,19 @@ func TestNewFSMRaftAuthGuard(t *testing.T) {
 		require.Error(t, probe(peerGuard(unrelated), rpcAddr))
 	})
 
-	t.Run("the store names its secret when it dials", func(t *testing.T) {
-		require.Equal(t, dialledKeyID(t, peerGuard(storeSecret)), dialledKeyID(t, st.authGuard))
-	})
-}
+	t.Run("the store dials with its secret", func(t *testing.T) {
+		for secret, want := range map[string]bool{storeSecret: true, unrelated: false} {
+			rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
+			rpcServer := rpc.NewServer(st, nil, rpcAddr, 1<<20, nil, peerGuard(secret), ms.logger)
+			require.NoError(t, rpcServer.Open())
+			t.Cleanup(rpcServer.Close)
 
-// dialledKeyID dials a listener with g and returns the key id in g's M1
-// (the first handshake message).
-func dialledKeyID(t *testing.T, g *raftauth.Guard) []byte {
-	t.Helper()
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer lis.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	go g.Probe(ctx, lis.Addr().String(), "listener")
-	conn, err := lis.Accept()
-	require.NoError(t, err)
-	defer conn.Close()
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
-	head := make([]byte, 4+8)
-	_, err = io.ReadFull(conn, head)
-	require.NoError(t, err)
-	require.Equal(t, "WRA1", string(head[:4]))
-	return head[4:]
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, err := st.authGuard.Probe(ctx, rpcAddr, "peer")
+			cancel()
+			require.Equal(t, want, err == nil, "peer secret matches: %t, probe error: %v", want, err)
+		}
+	})
 }
 
 func TestStoreJoinRaftAuth(t *testing.T) {
@@ -937,17 +927,12 @@ func TestRaftAuthDisabledIsInert(t *testing.T) {
 	require.NoError(t, rpcServer.Open())
 	t.Cleanup(rpcServer.Close)
 
-	t.Run("port 8300 serves a stock-transport RPC and closes on an M1", func(t *testing.T) {
+	t.Run("port 8300 serves a stock-transport RPC and closes on a TLS ClientHello", func(t *testing.T) {
 		require.NoError(t, testPreVote(t, newStockTransport(t), st.raftTransport.LocalAddr()))
 
-		conn, err := net.Dial("tcp", string(st.raftTransport.LocalAddr()))
-		require.NoError(t, err)
-		defer conn.Close()
-		_, err = conn.Write(testM1())
-		require.NoError(t, err)
-		require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
 		// A close with unread bytes may arrive as a reset rather than EOF.
-		_, err = io.ReadAll(conn)
+		err := sendClientHello(t, string(st.raftTransport.LocalAddr()))
+		require.Error(t, err)
 		var ne net.Error
 		require.False(t, errors.As(err, &ne) && ne.Timeout(), "the server closed the connection: %v", err)
 		require.Eventually(t, func() bool {
@@ -960,17 +945,11 @@ func TestRaftAuthDisabledIsInert(t *testing.T) {
 		}, 5*time.Second, 10*time.Millisecond, "raft's own transport rejected the unknown rpc type")
 	})
 
-	t.Run("port 8301 answers an M1 with an HTTP/2 SETTINGS frame and serves an insecure client", func(t *testing.T) {
-		conn, err := net.Dial("tcp", rpcAddr)
-		require.NoError(t, err)
-		defer conn.Close()
-		_, err = conn.Write(testM1())
-		require.NoError(t, err)
-		require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
-		header := make([]byte, 9)
-		_, err = io.ReadFull(conn, header)
-		require.NoError(t, err)
-		require.Equal(t, byte(0x4), header[3], "the frame type is SETTINGS")
+	t.Run("port 8301 answers a TLS ClientHello with an HTTP/2 SETTINGS frame and serves an insecure client", func(t *testing.T) {
+		var notTLS tls.RecordHeaderError
+		require.ErrorAs(t, sendClientHello(t, rpcAddr), &notTLS)
+		// The record header holds the first 5 bytes of the HTTP/2 frame header.
+		require.Equal(t, byte(0x4), notTLS.RecordHeader[3], "the frame type is SETTINGS")
 
 		client, err := grpc.NewClient(rpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		require.NoError(t, err)
@@ -981,7 +960,7 @@ func TestRaftAuthDisabledIsInert(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("the client dials a handshake-only test listener in plaintext, so it never sends WRA1", func(t *testing.T) {
+	t.Run("the client dials a TLS-only test listener in plaintext, so it never sends a ClientHello", func(t *testing.T) {
 		lis, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		defer lis.Close()
@@ -992,11 +971,11 @@ func TestRaftAuthDisabledIsInert(t *testing.T) {
 		// connection.
 		for name, call := range map[string]func(context.Context) error{
 			"Notify": func(ctx context.Context) error {
-				_, err := client.Notify(ctx, "leader", "leader:8300", &api.NotifyPeerRequest{})
+				_, err := client.Notify(ctx, "leader:8300", &api.NotifyPeerRequest{})
 				return err
 			},
 			"Apply": func(ctx context.Context) error {
-				_, err := client.Apply(ctx, "leader", "leader:8300", &api.ApplyRequest{})
+				_, err := client.Apply(ctx, "leader:8300", &api.ApplyRequest{})
 				return err
 			},
 		} {
@@ -1378,10 +1357,16 @@ func testPreVote(t *testing.T, trans *raft.NetworkTransport, target raft.ServerA
 	}, &resp)
 }
 
-// testM1 returns a raft auth M1: the magic, an 8-byte key id and a 32-byte
-// nonce.
-func testM1() []byte {
-	return append([]byte("WRA1"), make([]byte, 8+32)...)
+// sendClientHello opens a TLS client handshake to addr, as a node with a
+// secret would, and returns the handshake's error. It accepts any server
+// certificate, so an error means the server did not speak TLS.
+func sendClientHello(t *testing.T, addr string) error {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	return tls.Client(conn, &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true}).Handshake()
 }
 
 // fixedRPCAddr resolves every Raft address to one RPC address.

@@ -12,10 +12,15 @@
 package raftauth
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +30,7 @@ import (
 )
 
 func TestStreamLayer(t *testing.T) {
-	t.Run("level 0 accepts a stock-transport RPC and a handshake RPC", func(t *testing.T) {
+	t.Run("level 0 accepts a stock-transport RPC and a TLS RPC", func(t *testing.T) {
 		server := newTestGuard(t, 2, 0, s1)
 		addr := newTestTransport(t, server).LocalAddr()
 
@@ -34,11 +39,11 @@ func TestStreamLayer(t *testing.T) {
 
 		client := newTestGuard(t, 2, 1, s1)
 		require.NoError(t, preVote(newTestTransport(t, client), addr))
-		require.Equal(t, 1, tracked(server), "the handshake connection is not tracked")
+		require.Equal(t, 1, tracked(server), "the TLS connection is not tracked")
 		require.Equal(t, 0, tracked(client))
 	})
 
-	t.Run("a level-0 dialler sends plaintext and a level-1 dialler sends the handshake", func(t *testing.T) {
+	t.Run("a level-0 dialler sends plaintext and a level-1 dialler starts TLS", func(t *testing.T) {
 		for _, level := range []uint32{0, 1} {
 			lis, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 			require.NoError(t, err)
@@ -50,14 +55,14 @@ func TestStreamLayer(t *testing.T) {
 			conn, err := lis.Accept()
 			require.NoError(t, err)
 			require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
-			head := make([]byte, magicLen)
+			head := make([]byte, 1)
 			_, err = io.ReadFull(conn, head)
 			require.NoError(t, err)
 			if level == 0 {
 				require.Equal(t, byte(4), head[0], "raft's rpcRequestPreVote type byte")
 				require.Equal(t, 1, tracked(client))
 			} else {
-				require.Equal(t, magicM1, head)
+				require.Equal(t, byte(recordTypeHandshake), head[0], "a TLS handshake record")
 				require.Equal(t, 0, tracked(client))
 			}
 			conn.Close()
@@ -65,7 +70,7 @@ func TestStreamLayer(t *testing.T) {
 		}
 	})
 
-	t.Run("level 2 refuses the stock transport and accepts the handshake", func(t *testing.T) {
+	t.Run("level 2 refuses the stock transport and accepts TLS", func(t *testing.T) {
 		server := newTestGuard(t, 2, 2, s1)
 		addr := newTestTransport(t, server).LocalAddr()
 
@@ -128,7 +133,7 @@ func TestStreamLayer(t *testing.T) {
 		defer silent.Close()
 
 		// The stock transport times out after 1 s, sooner than the silent
-		// peer's 3 s handshake deadline.
+		// peer's 3 s deadline.
 		require.NoError(t, preVote(newStockTransport(t), addr))
 	})
 
@@ -160,15 +165,31 @@ func TestStreamLayer(t *testing.T) {
 		dialer, err := newStreamLayer(newTestGuard(t, 2, 1, s1), "127.0.0.1:0", nil, logger)
 		require.NoError(t, err)
 		defer dialer.Close()
-		// With no provider, testNode does not resolve, so the dial accepts it.
-		dialer.ServerAddr(testNode)
 		conn, err := dialer.Dial(raft.ServerAddress(l.Addr().String()), time.Second)
 		require.NoError(t, err)
 		defer conn.Close()
 
 		r := receive(t, accepted)
-		require.NoError(t, r.err, "Accept returned the handshake connection, not the refusal")
+		require.NoError(t, r.err, "Accept returned the TLS connection, not the refusal")
 		r.conn.Close()
+	})
+
+	t.Run("the acceptor closes a connection whose TLS handshake failed", func(t *testing.T) {
+		// The stream layer does not close a connection the guard refused.
+		// So any close the dialler sees comes from the guard.
+		server := newTestGuard(t, 2, 1, s1)
+		addr := newTestTransport(t, server).LocalAddr()
+
+		raw, err := net.Dial("tcp", string(addr))
+		require.NoError(t, err)
+		defer raw.Close()
+		err = handshakeTLS(context.Background(), tls.Client(raw, clientConfig(t, newTestGuard(t, 2, 1, s2))))
+		require.ErrorAs(t, err, &x509.UnknownAuthorityError{})
+
+		require.NoError(t, raw.SetReadDeadline(time.Now().Add(2*time.Second)))
+		_, err = io.Copy(io.Discard, raw)
+		require.NotErrorIs(t, err, os.ErrDeadlineExceeded, "the acceptor left the connection open")
+		require.Equal(t, 1.0, failures(server, portTCP, reasonTLS))
 	})
 
 	t.Run("NewTransport applies the address provider, pool size, timeout and logger", func(t *testing.T) {
@@ -288,141 +309,34 @@ func TestStreamLayer(t *testing.T) {
 		}()
 		require.ErrorIs(t, receive(t, acceptErr), net.ErrClosed)
 
-		l.ServerAddr(testNode)
 		conn, err := l.Dial(addr, time.Second)
 		require.NoError(t, err)
+		require.IsType(t, &tls.Conn{}, conn)
 		conn.Close()
 	})
 
-	t.Run("a dial to node a through a relay to node b fails and b rejects it", func(t *testing.T) {
-		server := newNodeGuard(t, "b", 2, 1, s1)
-		relay := startRelay(t, string(newTestTransport(t, server).LocalAddr()))
+	t.Run("a level-1 layer dials through a TCP relay to a level-1 layer holding the secret under another node id", func(t *testing.T) {
 		logger, _ := logrustest.NewNullLogger()
-		trans, err := NewTransport(newTestGuard(t, 2, 1, s1), "127.0.0.1:0", nil,
-			addrProvider{"a": raft.ServerAddress(relay)}, 2, time.Second, logger)
+		server, err := NewTransport(newNodeGuard(t, "b", 2, 1, s1), "127.0.0.1:0", nil, nil, 2, time.Second, logger)
 		require.NoError(t, err)
-		serveRPCs(t, trans)
+		heard := serveRPCs(t, server)
+		target := string(server.LocalAddr())
 
-		// raft asks the stream layer, as its address provider, for a's
-		// address just before it dials.
-		err = preVoteTo(trans, "a", "127.0.0.1:1")
-		require.ErrorIs(t, err, errWrongNode)
-		require.Eventually(t, func() bool {
-			return failures(server, portTCP, reasonAborted) == 1
-		}, 5*time.Second, 10*time.Millisecond)
-		require.Equal(t, 0, tracked(server))
+		// The server still accepts plaintext at level 1. A level-0 dialler
+		// shows that the relay sees the marker on a plaintext connection.
+		plain := startRelay(t, target, false)
+		require.NoError(t, preVoteWithID(newTestTransport(t, newNodeGuard(t, "a", 2, 0, s1)), raft.ServerAddress(plain.addr), marker))
+		require.True(t, plain.saw(t, marker))
+
+		relayed := startRelay(t, target, false)
+		require.NoError(t, preVoteWithID(newTestTransport(t, newNodeGuard(t, "a", 2, 1, s1)), raft.ServerAddress(relayed.addr), marker))
+		require.False(t, relayed.saw(t, marker))
+		require.Equal(t, []string{marker, marker}, heard.ids(), "the server read the marker of both RPCs")
+
+		tampering := startRelay(t, target, true)
+		require.Error(t, preVoteWithID(newTestTransport(t, newNodeGuard(t, "a", 2, 1, s1)), raft.ServerAddress(tampering.addr), marker))
+		require.Len(t, heard.ids(), 2, "no RPC crossed the tampering relay")
 	})
-
-	t.Run("a dial names the node whose latest address it is", func(t *testing.T) {
-		// Node b moves from address old to address b. A node b holding the
-		// secret listens on both.
-		old := newTestTransport(t, newNodeGuard(t, "b", 2, 1, s1)).LocalAddr()
-		b := newTestTransport(t, newNodeGuard(t, "b", 2, 1, s1)).LocalAddr()
-		provider := addrProvider{"b": old}
-		l := newTestStreamLayer(t, newTestGuard(t, 2, 1, s1), provider)
-
-		_, err := l.ServerAddr("b")
-		require.NoError(t, err)
-		requireDial(t, l, old, nil)
-
-		provider["b"] = b
-		_, err = l.ServerAddr("b")
-		require.NoError(t, err)
-		requireDial(t, l, b, nil)
-		requireDial(t, l, old, errWrongNode)
-	})
-
-	t.Run("a fallback dial names the nodes that do not resolve", func(t *testing.T) {
-		b := newTestTransport(t, newNodeGuard(t, "b", 2, 1, s1)).LocalAddr()
-		c := newTestTransport(t, newNodeGuard(t, "c", 2, 1, s1)).LocalAddr()
-		// b does not resolve and c resolves to another address. No id
-		// resolves to either listen address, so a dial to either accepts only b.
-		l := newTestStreamLayer(t, newTestGuard(t, 2, 1, s1), addrProvider{"c": "127.0.0.1:1"})
-
-		_, err := l.ServerAddr("b")
-		require.Error(t, err)
-		_, err = l.ServerAddr("c")
-		require.NoError(t, err)
-		requireDial(t, l, b, nil)
-		requireDial(t, l, c, errWrongNode)
-	})
-
-	t.Run("a stale record at an address does not hide the ids that do not resolve", func(t *testing.T) {
-		// C was removed from the configuration, so raft never resolves it
-		// again and its record stays at X. D took X, then stopped resolving
-		// while its Raft port still answers.
-		x := newTestTransport(t, newNodeGuard(t, "D", 2, 1, s1)).LocalAddr()
-		provider := addrProvider{"C": x}
-		l := newTestStreamLayer(t, newTestGuard(t, 2, 1, s1), provider)
-		_, err := l.ServerAddr("C")
-		require.NoError(t, err)
-
-		provider["D"] = x
-		_, err = l.ServerAddr("D")
-		require.NoError(t, err)
-		delete(provider, "D")
-		_, err = l.ServerAddr("D")
-		require.Error(t, err)
-
-		requireDial(t, l, x, nil)
-	})
-
-	t.Run("no resolution removes another id's record at the same address", func(t *testing.T) {
-		// C resolves to X first, then D. A dial to X accepts either.
-		for _, node := range []string{"C", "D"} {
-			x := newTestTransport(t, newNodeGuard(t, node, 2, 1, s1)).LocalAddr()
-			l := newTestStreamLayer(t, newTestGuard(t, 2, 1, s1), addrProvider{"C": x, "D": x})
-			_, err := l.ServerAddr("C")
-			require.NoError(t, err)
-			_, err = l.ServerAddr("D")
-			require.NoError(t, err)
-
-			requireDial(t, l, x, nil)
-		}
-	})
-
-	t.Run("the record lock is held across the provider call", func(t *testing.T) {
-		l := newTestStreamLayer(t, newTestGuard(t, 2, 1, s1), nil)
-		var lockedDuringCall bool
-		l.provider = providerFunc(func(raft.ServerID) (raft.ServerAddress, error) {
-			lockedDuringCall = !l.mu.TryLock()
-			if !lockedDuringCall {
-				l.mu.Unlock()
-			}
-			return "127.0.0.1:1", nil
-		})
-
-		_, err := l.ServerAddr("b")
-		require.NoError(t, err)
-		require.True(t, lockedDuringCall)
-	})
-}
-
-type providerFunc func(raft.ServerID) (raft.ServerAddress, error)
-
-func (f providerFunc) ServerAddr(id raft.ServerID) (raft.ServerAddress, error) {
-	return f(id)
-}
-
-func newTestStreamLayer(t *testing.T, g *Guard, provider raft.ServerAddressProvider) *streamLayer {
-	t.Helper()
-	logger, _ := logrustest.NewNullLogger()
-	l, err := newStreamLayer(g, "127.0.0.1:0", nil, logger)
-	require.NoError(t, err)
-	l.provider = provider
-	t.Cleanup(func() { l.Close() })
-	return l
-}
-
-func requireDial(t *testing.T, l *streamLayer, address raft.ServerAddress, want error) {
-	t.Helper()
-	conn, err := l.Dial(address, time.Second)
-	if want == nil {
-		require.NoError(t, err, address)
-		conn.Close()
-		return
-	}
-	require.ErrorIs(t, err, want, address)
 }
 
 func newTestTransport(t *testing.T, g *Guard) *raft.NetworkTransport {
@@ -443,9 +357,22 @@ func newStockTransport(t *testing.T) *raft.NetworkTransport {
 	return trans
 }
 
+// rpcIDs records the RPC header ID of every pre-vote a transport received.
+type rpcIDs struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (r *rpcIDs) ids() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.seen...)
+}
+
 // serveRPCs grants every pre-vote trans receives until the test ends, then
-// closes trans.
-func serveRPCs(t *testing.T, trans *raft.NetworkTransport) {
+// closes trans. It records the header ID of each pre-vote.
+func serveRPCs(t *testing.T, trans *raft.NetworkTransport) *rpcIDs {
+	heard := &rpcIDs{}
 	done := make(chan struct{})
 	t.Cleanup(func() {
 		close(done)
@@ -455,12 +382,18 @@ func serveRPCs(t *testing.T, trans *raft.NetworkTransport) {
 		for {
 			select {
 			case rpc := <-trans.Consumer():
+				if req, ok := rpc.Command.(*raft.RequestPreVoteRequest); ok && len(req.ID) > 0 {
+					heard.mu.Lock()
+					heard.seen = append(heard.seen, string(req.ID))
+					heard.mu.Unlock()
+				}
 				rpc.Respond(&raft.RequestPreVoteResponse{Granted: true}, nil)
 			case <-done:
 				return
 			}
 		}
 	}()
+	return heard
 }
 
 // addrProvider maps server IDs to addresses.
@@ -475,13 +408,14 @@ func (p addrProvider) ServerAddr(id raft.ServerID) (raft.ServerAddress, error) {
 
 // preVote sends a pre-vote to the server id testNode at target.
 func preVote(trans *raft.NetworkTransport, target raft.ServerAddress) error {
-	return preVoteTo(trans, testNode, target)
+	return preVoteWithID(trans, target, "")
 }
 
-func preVoteTo(trans *raft.NetworkTransport, id raft.ServerID, target raft.ServerAddress) error {
+// preVoteWithID sends a pre-vote whose RPC header carries id.
+func preVoteWithID(trans *raft.NetworkTransport, target raft.ServerAddress, id string) error {
 	var resp raft.RequestPreVoteResponse
-	err := trans.RequestPreVote(id, target, &raft.RequestPreVoteRequest{
-		RPCHeader: raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax},
+	err := trans.RequestPreVote(testNode, target, &raft.RequestPreVoteRequest{
+		RPCHeader: raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax, ID: []byte(id)},
 		Term:      1,
 	}, &resp)
 	if err == nil && !resp.Granted {

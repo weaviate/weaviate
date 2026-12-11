@@ -13,6 +13,7 @@ package test
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -245,11 +246,9 @@ func testRaftAuthRollingEnable(t *testing.T, fromReleased bool) {
 		t.Helper()
 		defer trans.Close()
 		var resp raft.RequestPreVoteResponse
-		// The target id is node n's name. The transport has no address
-		// provider, so that id does not resolve and the dial accepts only
-		// node n. The sender ID in the header is not a cluster member. The
-		// node rejects the pre-vote and its state does not change, but it
-		// still answers.
+		// The target id is node n's name. The sender ID in the header is not
+		// a cluster member. The node rejects the pre-vote and its state does
+		// not change, but it still answers.
 		return trans.RequestPreVote(raft.ServerID(node(n).Name()), raft.ServerAddress(node(n).RaftURI()), &raft.RequestPreVoteRequest{
 			RPCHeader: raft.RPCHeader{
 				ProtocolVersion: raft.ProtocolVersionMax,
@@ -304,7 +303,7 @@ func testRaftAuthRollingEnable(t *testing.T, fromReleased bool) {
 		require.Equalf(t, uint32(2), level, "working level of weaviate-%d", n)
 		require.Errorf(t, insecureQuery(t, n), "insecure gRPC call to weaviate-%d", n)
 		_, err = wrongGuard.Probe(ctx, node(n).RaftRPCURI(), node(n).Name())
-		require.ErrorContainsf(t, err, "did not prove the secret", "probe weaviate-%d with a wrong secret", n)
+		require.ErrorAsf(t, err, &x509.UnknownAuthorityError{}, "probe weaviate-%d with a wrong secret", n)
 	}
 
 	enforcing := raftAuthStatus{AgreedLevel: 2, WorkingLevel: 2, MaxLevel: 2, SecretConfigured: true}

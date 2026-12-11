@@ -12,9 +12,11 @@
 package raftauth
 
 import (
-	"bytes"
-	"crypto/rand"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -29,37 +31,43 @@ import (
 // These are the values of the reason label of
 // weaviate_raft_auth_handshake_failures_total.
 const (
-	reasonLegacy         = "legacy"
-	reasonUnknownVersion = "unknown_version"
-	reasonBadProof       = "bad_proof"
-	reasonTimeout        = "timeout"
-	reasonClosed         = "closed"
-	reasonAborted        = "aborted"
+	reasonLegacy  = "legacy"
+	reasonTLS     = "tls"
+	reasonTimeout = "timeout"
+	reasonClosed  = "closed"
+	reasonAborted = "aborted"
 )
 
-// port describes one Raft port for the acceptor rule. Its channel is also the
-// port label of weaviate_raft_auth_handshake_failures_total.
+var errLegacyRefused = errors.New("raft auth: connection without TLS refused at auth level 2")
+
+// port describes one Raft port for the acceptor rule.
 type port struct {
-	channel string
-	// peek is the number of leading bytes read to classify a connection.
-	peek int
+	// label is the port label of weaviate_raft_auth_handshake_failures_total.
+	label string
+	// levelProto makes the TLS server name its working level through ALPN,
+	// as port 8301 does for the probe.
+	levelProto bool
 }
 
 var (
-	portTCP = port{channel: channelTCP, peek: 1}
-	portRPC = port{channel: channelRPC, peek: magicLen}
+	portTCP = port{label: "raft-tcp"}
+	portRPC = port{label: "raft-rpc", levelProto: true}
 )
 
-// Guard holds the raft auth key and levels and enforces the working level on
-// every connection of both Raft ports.
+// Guard holds the raft auth certificates and levels and enforces the working
+// level on every connection of both Raft ports.
 type Guard struct {
-	// key is nil when no secret is set.
-	key *key
-	// node is the SHA-256 of this node's id, which M2 carries.
-	node     [nodeLen]byte
+	// pool holds only the authority derived from the secret. pool, cert and
+	// the server configs are nil when no secret is set.
+	pool *x509.CertPool
+	// cert is this node's certificate, issued under the authority.
+	cert *tls.Certificate
+	// tcpServer and rpcServer are the TLS server configs of ports 8300 and
+	// 8301.
+	tcpServer, rpcServer *tls.Config
+
 	maxLevel uint32
 	agreed   atomic.Uint32
-	rand     io.Reader
 	logger   logrus.FieldLogger
 
 	failures *prometheus.CounterVec
@@ -68,8 +76,7 @@ type Guard struct {
 	// mu guards conns. Every level change and every track call holds it, so
 	// the two never interleave.
 	mu sync.Mutex
-	// conns holds every connection the guard handed out that skipped the
-	// handshake.
+	// conns holds every connection the guard handed out that skipped TLS.
 	conns map[*trackedConn]struct{}
 
 	// beforeTrack runs at the start of track. Only tests set it.
@@ -77,22 +84,26 @@ type Guard struct {
 }
 
 // NewGuard returns a Guard for the node nodeID, holding secret, with maxLevel
-// capping the working level. Its handshakes prove to the dialler that this
-// node is nodeID. An empty secret means no secret is set. It registers its
-// metrics on reg only when a secret is set, so a node with no secret exposes
-// no raft auth metric.
+// capping the working level. When a secret is set, it derives the authority
+// from it and issues this node a certificate naming nodeID, both in memory
+// only. An empty secret means no secret is set. It registers its metrics on
+// reg only when a secret is set, so a node with no secret exposes no raft
+// auth metric.
 // Every method is safe to call on a guard with no secret.
 func NewGuard(secret string, maxLevel uint32, nodeID string, reg prometheus.Registerer, logger logrus.FieldLogger) *Guard {
 	g := &Guard{
-		node:     nodeDigest(nodeID),
 		maxLevel: maxLevel,
-		rand:     rand.Reader,
 		logger:   logger,
 		conns:    map[*trackedConn]struct{}{},
 	}
 	if secret != "" {
-		k := newKey(secret)
-		g.key = &k
+		pool, cert, err := newIdentity(secret, nodeID)
+		if err != nil {
+			// The templates are fixed, so this is a bug, not a bad input.
+			panic(fmt.Sprintf("raft auth: build certificates: %v", err))
+		}
+		g.pool, g.cert = pool, cert
+		g.tcpServer, g.rpcServer = g.newServerConfig(false), g.newServerConfig(true)
 	}
 	if !g.Enabled() {
 		reg = nil
@@ -126,7 +137,7 @@ func (g *Guard) Seed(level uint32) {
 
 // Enabled reports whether a secret is set.
 func (g *Guard) Enabled() bool {
-	return g.key != nil
+	return g.cert != nil
 }
 
 // Agreed returns the level the cluster agreed on through Raft. It only rises.
@@ -140,7 +151,7 @@ func (g *Guard) Working() uint32 {
 }
 
 // Raise moves the agreed level up to n. When the working level reaches 2 it
-// closes every connection that did no handshake, on both ports and in both
+// closes every connection that skipped TLS, on both ports and in both
 // directions. A lower or equal n is a no-op.
 func (g *Guard) Raise(n uint32) {
 	if !g.raise(n) {
@@ -176,9 +187,9 @@ func (g *Guard) setLevelGauges() {
 	g.levels.WithLabelValues("working").Set(float64(g.Working()))
 }
 
-// track registers conn, which skipped the handshake, so that Raise can close
-// it. It re-reads the working level under mu and returns false at level 2.
-// The caller then closes conn.
+// track registers conn, which skipped TLS, so that Raise can close it. It
+// re-reads the working level under mu and returns false at level 2. The
+// caller then closes conn.
 func (g *Guard) track(conn net.Conn) (net.Conn, bool) {
 	if g.beforeTrack != nil {
 		g.beforeTrack()
@@ -212,73 +223,77 @@ func (g *Guard) reject(port, reason string, remote net.Addr, err error) {
 }
 
 // accept applies the acceptor rule to a raw connection on port p. If the
-// first bytes match the start of the handshake magic, it runs the handshake.
-// Any other connection is legacy. Below working level 2, accept tracks a
-// legacy connection and hands it on with the peeked bytes put back. At level
-// 2 it refuses the connection. On error, accept closes conn and counts the
-// rejection.
+// first byte opens a TLS record, it runs the TLS server handshake and returns
+// the *tls.Conn. Any other connection is legacy. Below working level 2,
+// accept tracks a legacy connection and hands it on with the peeked byte put
+// back. At level 2 it refuses the connection. On error, accept closes conn
+// and counts the rejection.
 func (g *Guard) accept(conn net.Conn, p port) (net.Conn, error) {
 	c, _, err := g.acceptHandshake(conn, p)
 	return c, err
 }
 
 // acceptHandshake does what accept does. It also reports whether the
-// returned connection completed the handshake: false means a legacy
-// connection.
+// returned connection is a TLS connection: false means a legacy connection.
 func (g *Guard) acceptHandshake(conn net.Conn, p port) (net.Conn, bool, error) {
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 
-	head := make([]byte, p.peek)
-	if n, err := io.ReadFull(conn, head); err != nil {
-		reason := reasonOf(err)
-		if n == 0 && errors.Is(err, io.EOF) {
+	head := make([]byte, 1)
+	if _, err := io.ReadFull(conn, head); err != nil {
+		reason := reasonOf(err, reasonAborted)
+		if errors.Is(err, io.EOF) {
 			reason = reasonClosed
-			err = io.EOF
 		}
-		g.reject(p.channel, reason, conn.RemoteAddr(), err)
+		g.reject(p.label, reason, conn.RemoteAddr(), err)
 		conn.Close()
 		return nil, false, err
 	}
+	replay := &prefixConn{Conn: conn, prefix: head}
 
-	// Port 8300 selects the handshake by its first byte, port 8301 by the
-	// three-byte prefix.
-	if bytes.HasPrefix(head, magicPrefix[:min(len(head), len(magicPrefix))]) {
-		if err := g.respond(conn, p.channel, head); err != nil {
-			g.reject(p.channel, reasonOf(err), conn.RemoteAddr(), err)
+	if head[0] == recordTypeHandshake {
+		tc, err := g.serverTLS(replay, p)
+		if err != nil {
+			g.reject(p.label, reasonOf(err, reasonTLS), conn.RemoteAddr(), err)
 			conn.Close()
 			return nil, false, err
 		}
-		conn.SetDeadline(time.Time{})
-		return conn, true, nil
+		return tc, true, nil
 	}
 
 	if g.Working() < 2 {
-		if tc, ok := g.track(&prefixConn{Conn: conn, prefix: head}); ok {
+		if tc, ok := g.track(replay); ok {
 			conn.SetDeadline(time.Time{})
 			return tc, false, nil
 		}
 	}
-	g.reject(p.channel, reasonLegacy, conn.RemoteAddr(), errLegacyRefused)
+	g.reject(p.label, reasonLegacy, conn.RemoteAddr(), errLegacyRefused)
 	conn.Close()
 	return nil, false, errLegacyRefused
 }
 
-func reasonOf(err error) string {
-	var ne net.Error
-	switch {
-	case errors.Is(err, errUnknownVersion):
-		return reasonUnknownVersion
-	case errors.Is(err, errBadProof), errors.Is(err, errReflectedNonce):
-		return reasonBadProof
-	case errors.As(err, &ne) && ne.Timeout():
-		return reasonTimeout
-	default:
-		return reasonAborted
+// serverTLS runs the TLS server handshake for port p on conn.
+func (g *Guard) serverTLS(conn net.Conn, p port) (*tls.Conn, error) {
+	cfg, err := g.serverConfig(p)
+	if err != nil {
+		return nil, err
 	}
+	tc := tls.Server(conn, cfg)
+	if err := handshakeTLS(context.Background(), tc); err != nil {
+		return nil, err
+	}
+	return tc, nil
 }
 
-// trackedConn is a connection that did no handshake and is registered in a
-// Guard.
+// reasonOf returns reasonTimeout for a timeout, and reason otherwise.
+func reasonOf(err error, reason string) string {
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return reasonTimeout
+	}
+	return reason
+}
+
+// trackedConn is a connection that skipped TLS and is registered in a Guard.
 type trackedConn struct {
 	net.Conn
 	guard *Guard

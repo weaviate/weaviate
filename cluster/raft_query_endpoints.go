@@ -20,7 +20,6 @@ import (
 	"strings"
 
 	"github.com/cenkalti/backoff/v4"
-	"github.com/hashicorp/raft"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc/codes"
@@ -285,10 +284,9 @@ func (s *Raft) Query(ctx context.Context, req *cmd.QueryRequest) (*cmd.QueryResp
 	}
 
 	// find out who the leader is
-	var leader raft.ServerAddress
-	var leaderID raft.ServerID
+	var leader string
 	if err := backoff.Retry(func() error {
-		if leader, leaderID = s.store.LeaderWithID(); leader == "" {
+		if leader = s.store.Leader(); leader == "" {
 			return s.leaderErr()
 		}
 
@@ -304,7 +302,7 @@ func (s *Raft) Query(ctx context.Context, req *cmd.QueryRequest) (*cmd.QueryResp
 		return &cmd.QueryResponse{}, err
 	}
 
-	resp, err := s.cl.Query(ctx, string(leaderID), string(leader), req)
+	resp, err := s.cl.Query(ctx, leader, req)
 	if err != nil {
 		reason := leaderQueryFailureReason(ctx, err, true)
 		monitoring.GetMetrics().SchemaLeaderQueryFailures.WithLabelValues(queryType, reason).Inc()

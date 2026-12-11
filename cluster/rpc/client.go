@@ -125,16 +125,15 @@ type Client struct {
 	// logger is the logger to log client warns etc.
 	logger *logrus.Logger
 
-	// authGuard runs the raft auth handshake on every dial when it holds a
+	// authGuard runs the raft auth TLS handshake on every dial when it holds a
 	// secret. A nil guard is disabled.
 	authGuard *raftauth.Guard
 }
 
-// leaderConn is a connection to one leader, identified by its node id and address. On a leader change it is closed
-// only after its in-flight RPCs return, so a leader change never aborts them.
+// leaderConn is a connection to one leader address. On a leader change it is closed only after its in-flight RPCs
+// return, so a leader change never aborts them.
 type leaderConn struct {
 	conn     *grpc.ClientConn
-	nodeID   string
 	raftAddr string
 	inFlight sync.WaitGroup
 }
@@ -149,22 +148,21 @@ func NewClient(r rpcAddressResolver, rpcMessageMaxSize int, authGuard *raftauth.
 	}
 }
 
-// transportCredentials returns raft auth credentials that accept only the
-// node nodeID when the guard holds a secret, and insecure credentials
-// otherwise.
-func (cl *Client) transportCredentials(nodeID string) credentials.TransportCredentials {
+// transportCredentials returns raft auth credentials when the guard holds a
+// secret, and insecure credentials otherwise.
+func (cl *Client) transportCredentials() credentials.TransportCredentials {
 	if raftAuthEnabled(cl.authGuard) {
-		return raftauth.ClientCredentials(cl.authGuard, nodeID)
+		return raftauth.ClientCredentials(cl.authGuard)
 	}
 	return insecure.NewCredentials()
 }
 
-// Join will contact the node leaderID at leaderRaftAddr and try to join this node to the cluster leaded by leaderRaftAddress using req
+// Join will contact the node at leaderRaftAddr and try to join this node to the cluster leaded by leaderRaftAddress using req
 // Returns the server response to the join request
 // Returns an error if an RPC connection to leaderRaftAddr can't be established
 // Returns an error if joining the node fails
-func (cl *Client) Join(ctx context.Context, leaderID, leaderRaftAddr string, req *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error) {
-	conn, release, err := cl.getConn(ctx, leaderID, leaderRaftAddr)
+func (cl *Client) Join(ctx context.Context, leaderRaftAddr string, req *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error) {
+	conn, release, err := cl.getConn(ctx, leaderRaftAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -173,8 +171,8 @@ func (cl *Client) Join(ctx context.Context, leaderID, leaderRaftAddr string, req
 	return cmd.NewClusterServiceClient(conn).JoinPeer(ctx, req)
 }
 
-// Notify will contact the node remoteID at remoteAddr using the configured resolver and notify it of it's readiness to
-// join a cluster using req
+// Notify will contact the node at remoteAddr using the configured resolver and notify it of it's readiness to join a
+// cluster using req
 // Returns the server response to the notify request
 // Returns an error if remoteAddr is not resolvable
 // Returns an error if remoteAddr after resolve is not dial-able
@@ -183,7 +181,7 @@ func (cl *Client) Join(ctx context.Context, leaderID, leaderRaftAddr string, req
 // If the remote node is already bootstrapped/running a cluster, nodes should call Join instead
 // Once a remote node has reached the sufficient amount of ready nodes (bootstrap_expect) it will initiate a cluster
 // bootstrap process
-func (cl *Client) Notify(ctx context.Context, remoteID, remoteAddr string, req *cmd.NotifyPeerRequest) (*cmd.NotifyPeerResponse, error) {
+func (cl *Client) Notify(ctx context.Context, remoteAddr string, req *cmd.NotifyPeerRequest) (*cmd.NotifyPeerResponse, error) {
 	// Explicitly instantiate a connection here and avoid using cl.leaderRpcConn because notify will be called for each
 	// remote node we have available to build a RAFT cluster. This connection is short lived to this function only
 	addr, err := cl.addrResolver.Address(remoteAddr)
@@ -192,7 +190,7 @@ func (cl *Client) Notify(ctx context.Context, remoteID, remoteAddr string, req *
 	}
 
 	options := []grpc.DialOption{
-		grpc.WithTransportCredentials(cl.transportCredentials(remoteID)),
+		grpc.WithTransportCredentials(cl.transportCredentials()),
 		grpc.WithDefaultServiceConfig(serviceConfig),
 	}
 
@@ -205,11 +203,11 @@ func (cl *Client) Notify(ctx context.Context, remoteID, remoteAddr string, req *
 	return cmd.NewClusterServiceClient(conn).NotifyPeer(ctx, req)
 }
 
-// Remove will contact the node leaderID at leaderRaftAddr and remove the client node from the RAFT cluster using req
+// Remove will contact the node at leaderRaftAddr and remove the client node from the RAFT cluster using req
 // Returns the server response to the remove request
 // Returns an error if an RPC connection to leaderRaftAddr can't be established
-func (cl *Client) Remove(ctx context.Context, leaderID, leaderRaftAddr string, req *cmd.RemovePeerRequest) (*cmd.RemovePeerResponse, error) {
-	conn, release, err := cl.getConn(ctx, leaderID, leaderRaftAddr)
+func (cl *Client) Remove(ctx context.Context, leaderRaftAddr string, req *cmd.RemovePeerRequest) (*cmd.RemovePeerResponse, error) {
+	conn, release, err := cl.getConn(ctx, leaderRaftAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -218,12 +216,12 @@ func (cl *Client) Remove(ctx context.Context, leaderID, leaderRaftAddr string, r
 	return cmd.NewClusterServiceClient(conn).RemovePeer(ctx, req)
 }
 
-// Apply will contact the node leaderID at leaderRaftAddr and send req to be applied in the RAFT store
+// Apply will contact the node at leaderRaftAddr and send req to be applied in the RAFT store
 // Returns the server response to the apply request
 // Returns an error if an RPC connection to leaderRaftAddr can't be established
 // Returns an error if the apply command fails
-func (cl *Client) Apply(ctx context.Context, leaderID, leaderRaftAddr string, req *cmd.ApplyRequest) (*cmd.ApplyResponse, error) {
-	conn, release, err := cl.getConn(ctx, leaderID, leaderRaftAddr)
+func (cl *Client) Apply(ctx context.Context, leaderRaftAddr string, req *cmd.ApplyRequest) (*cmd.ApplyResponse, error) {
+	conn, release, err := cl.getConn(ctx, leaderRaftAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -233,12 +231,12 @@ func (cl *Client) Apply(ctx context.Context, leaderID, leaderRaftAddr string, re
 	return resp, fromRPCError(err)
 }
 
-// Query will contact the node leaderID at leaderRaftAddr and send req to read data in the RAFT store
+// Query will contact the node at leaderRaftAddr and send req to read data in the RAFT store
 // Returns the server response to the query request
 // Returns an error if an RPC connection to leaderRaftAddr can't be established
 // Returns an error if the query command fails
-func (cl *Client) Query(ctx context.Context, leaderID, leaderRaftAddr string, req *cmd.QueryRequest) (*cmd.QueryResponse, error) {
-	conn, release, err := cl.getConn(ctx, leaderID, leaderRaftAddr)
+func (cl *Client) Query(ctx context.Context, leaderRaftAddr string, req *cmd.QueryRequest) (*cmd.QueryResponse, error) {
+	conn, release, err := cl.getConn(ctx, leaderRaftAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -260,14 +258,14 @@ func (cl *Client) Close() {
 	}
 }
 
-// getConn returns a connection to the node leaderID at leaderRaftAddr, reusing the cached one when neither has
-// changed. The caller must call release once its RPC has returned.
+// getConn returns a connection to leaderRaftAddr, reusing the cached one when the leader has not changed. The caller
+// must call release once its RPC has returned.
 // Returns an error if an RPC connection to leaderRaftAddr can't be established
-func (cl *Client) getConn(ctx context.Context, leaderID, leaderRaftAddr string) (conn *grpc.ClientConn, release func(), err error) {
+func (cl *Client) getConn(ctx context.Context, leaderRaftAddr string) (conn *grpc.ClientConn, release func(), err error) {
 	cl.connLock.Lock()
 	defer cl.connLock.Unlock()
 
-	if cl.leader == nil || cl.leader.raftAddr != leaderRaftAddr || cl.leader.nodeID != leaderID {
+	if cl.leader == nil || cl.leader.raftAddr != leaderRaftAddr {
 		if old := cl.leader; old != nil {
 			cl.leader = nil
 			enterrors.GoWrapper(func() {
@@ -275,11 +273,11 @@ func (cl *Client) getConn(ctx context.Context, leaderID, leaderRaftAddr string) 
 				cl.closeConn(old)
 			}, cl.logger)
 		}
-		conn, err := cl.dial(leaderID, leaderRaftAddr)
+		conn, err := cl.dial(leaderRaftAddr)
 		if err != nil {
 			return nil, nil, err
 		}
-		cl.leader = &leaderConn{conn: conn, nodeID: leaderID, raftAddr: leaderRaftAddr}
+		cl.leader = &leaderConn{conn: conn, raftAddr: leaderRaftAddr}
 	}
 
 	lc := cl.leader
@@ -287,14 +285,14 @@ func (cl *Client) getConn(ctx context.Context, leaderID, leaderRaftAddr string) 
 	return lc.conn, lc.inFlight.Done, nil
 }
 
-func (cl *Client) dial(leaderID, leaderRaftAddr string) (*grpc.ClientConn, error) {
+func (cl *Client) dial(leaderRaftAddr string) (*grpc.ClientConn, error) {
 	addr, err := cl.addrResolver.Address(leaderRaftAddr)
 	if err != nil {
 		return nil, fmt.Errorf("resolve address: %w", err)
 	}
 
 	options := []grpc.DialOption{
-		grpc.WithTransportCredentials(cl.transportCredentials(leaderID)),
+		grpc.WithTransportCredentials(cl.transportCredentials()),
 		grpc.WithDefaultServiceConfig(serviceConfig),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(cl.rpcMessageMaxSize)),
 	}

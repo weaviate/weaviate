@@ -13,6 +13,8 @@ package raftauth
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"net"
 	"testing"
@@ -22,50 +24,72 @@ import (
 )
 
 func TestProbe(t *testing.T) {
-	probe := func(g *Guard, addr string) (uint32, error) {
+	probe := func(g *Guard, addr, nodeID string) (uint32, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return g.Probe(ctx, addr, testNode)
+		return g.Probe(ctx, addr, nodeID)
 	}
 
 	t.Run("a server with no credentials fails it", func(t *testing.T) {
-		_, err := probe(newTestGuard(t, 2, 0, s1), startGRPC(t, nil))
-		require.ErrorIs(t, err, errLegacy)
+		_, err := probe(newTestGuard(t, 2, 0, s1), startGRPC(t, nil), testNode)
+		var notTLS tls.RecordHeaderError
+		require.ErrorAs(t, err, &notTLS)
 	})
 
 	t.Run("a wrong secret fails it", func(t *testing.T) {
-		addr := startGRPC(t, ServerCredentials(newTestGuard(t, 2, 0, s1)))
-		_, err := probe(newTestGuard(t, 2, 0, s2), addr)
-		require.ErrorIs(t, err, errBadProof)
+		server := newTestGuard(t, 2, 0, s1)
+		addr := startGRPC(t, ServerCredentials(server))
+		_, err := probe(newTestGuard(t, 2, 0, s2), addr, testNode)
+		require.ErrorAs(t, err, &x509.UnknownAuthorityError{})
+		require.Eventually(t, func() bool {
+			return failures(server, portRPC, reasonTLS) == 1
+		}, 5*time.Second, 10*time.Millisecond)
 	})
 
-	t.Run("a server holding the secret as node b fails a probe naming a", func(t *testing.T) {
-		addr := startGRPC(t, ServerCredentials(newNodeGuard(t, "b", 2, 1, s1)))
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, err := newTestGuard(t, 2, 0, s1).Probe(ctx, addr, "a")
-		require.ErrorIs(t, err, errWrongNode)
+	t.Run("a matching server named by its own node id returns its working level, at levels 0, 1 and 2", func(t *testing.T) {
+		// The same server is raised between probes, so each probe reads the
+		// level at the time it connects.
+		server := newNodeGuard(t, "b", 2, 0, s1)
+		addr := startGRPC(t, ServerCredentials(server))
+		prober := newNodeGuard(t, "a", 2, 0, s1)
+		for _, level := range []uint32{0, 1, 2} {
+			server.Raise(level)
+			got, err := probe(prober, addr, "b")
+			require.NoError(t, err, "level %d", level)
+			require.Equal(t, level, got)
+		}
+
+		// The agreed level is 2 and the cap is 1. The probe reports the
+		// working level.
+		capped := startGRPC(t, ServerCredentials(newNodeGuard(t, "b", 1, 2, s1)))
+		got, err := probe(prober, capped, "b")
+		require.NoError(t, err)
+		require.Equal(t, uint32(1), got)
 	})
 
-	t.Run("a matching server named by its own node id returns its level", func(t *testing.T) {
-		// The agreed level is 2 and the cap is 1. The probe reports the working
-		// level.
-		addr := startGRPC(t, ServerCredentials(newTestGuard(t, 1, 2, s1)))
-		level, err := probe(newTestGuard(t, 2, 0, s1), addr)
+	t.Run("a server holding the secret as node b fails a probe naming a, both directly and through a TCP relay", func(t *testing.T) {
+		server := newNodeGuard(t, "b", 2, 1, s1)
+		addr := startGRPC(t, ServerCredentials(server))
+		prober := newNodeGuard(t, "c", 2, 0, s1)
+
+		for i, target := range []string{addr, startRelay(t, addr, false).addr} {
+			_, err := probe(prober, target, "a")
+			require.ErrorIs(t, err, errWrongNode, target)
+			require.ErrorContains(t, err, `node "b", not "a"`, target)
+			require.NotContains(t, err.Error(), "unexpected command")
+			// The probe's refusal aborts the handshake on the server too.
+			require.Eventually(t, func() bool {
+				return failures(server, portRPC, reasonTLS) == float64(i+1)
+			}, 5*time.Second, 10*time.Millisecond, target)
+		}
+	})
+
+	t.Run("the probe closes its connection after it reads the level", func(t *testing.T) {
+		addr, serverErr := acceptOnce(t, newTestGuard(t, 2, 1, s1))
+		level, err := probe(newTestGuard(t, 2, 0, s1), addr, testNode)
 		require.NoError(t, err)
 		require.Equal(t, uint32(1), level)
-	})
-
-	t.Run("the probe closes its connection whether it succeeds or fails", func(t *testing.T) {
-		for _, tc := range []struct {
-			secret string
-			want   error
-		}{{s1, nil}, {s2, errBadProof}} {
-			addr, serverErr := acceptOnce(t, newTestGuard(t, 2, 1, s1))
-			_, err := probe(newTestGuard(t, 2, 0, tc.secret), addr)
-			require.ErrorIs(t, err, tc.want)
-			require.ErrorIs(t, receive(t, serverErr), io.EOF, "the server saw the probe's connection close")
-		}
+		require.ErrorIs(t, receive(t, serverErr), io.EOF, "the server saw the probe's connection close")
 	})
 }
 

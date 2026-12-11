@@ -9,25 +9,29 @@
 //  CONTACT: hello@weaviate.io
 //
 
-// Package raftauth authenticates both Raft ports with a three-pass mutual
-// handshake (ISO/IEC 9798-4 with HMAC-SHA256). It enforces, on every
-// connection, the auth level the cluster agreed on through Raft.
+// Package raftauth runs both Raft ports over mutual TLS 1.3 built from the
+// Raft secret alone. It enforces, on every connection, the auth level the
+// cluster agreed on through Raft.
 //
-// The handshake is three messages. The dialler opens the connection and the
-// acceptor receives it:
+// Every node holding the secret derives the same certificate authority: HKDF
+// of the secret seeds its Ed25519 key, and its certificate is built from a
+// fixed template. Each node issues itself a certificate under that authority,
+// with a fresh key. The certificate's common name is the node id and its DNS
+// name is "weaviate-raft". Nothing is read from or written to disk. Every
+// certificate is valid from 2000 to 9999, and no TLS session is resumed, so
+// any clock in that window works.
 //
-//   - M1, dialler to acceptor: the magic "WRA1", the id of the dialler's key,
-//     and a random nonce rA. It proves nothing. The acceptor does not read the
-//     id. The id is sent so that a later version can accept more than one
-//     secret without changing M1's layout.
-//   - M2, acceptor to dialler: the magic "WRA2", a random nonce rB, the
-//     acceptor's working level, the SHA-256 of the acceptor's node id, and a
-//     tag. The tag proves the acceptor holds the secret and is that node. The
-//     dialler compares that digest with the node ids it expects, and sends
-//     no M3 if none matches.
-//   - M3, dialler to acceptor: a tag. It proves the dialler holds the secret.
+// Both ends verify the other's certificate against the authority alone. A
+// party without the secret cannot connect, and cannot read or change the
+// traffic it relays. Ordinary dials accept any certificate issued under the
+// authority and check no address. Only Guard.Probe also checks the node id: it
+// refuses a certificate that names a node other than the one it probes. A
+// port 8301 server names its working level as its first ALPN protocol, so the
+// probe learns the level from the TLS handshake.
 //
-// Each tag is an HMAC over both nonces, the level, the acceptor's node
-// digest, the port and the sender's role (see key.proof). The secret itself
-// is never sent.
+// A legacy connection is one that does not start TLS. The acceptor tells it
+// from a TLS connection by the first byte: 0x16 opens a TLS record. A dialler
+// of port 8300 starts TLS from working level 1. A client of port 8301 always
+// starts TLS. Below working level 2, it redials in plaintext when the reply is
+// not TLS, as from an old server or one with no secret.
 package raftauth

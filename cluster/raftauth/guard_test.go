@@ -13,12 +13,12 @@ package raftauth
 
 import (
 	"context"
-	"crypto/rand"
 	"net"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -97,6 +97,21 @@ func TestGuard(t *testing.T) {
 		require.Equal(t, 0, tracked(g))
 	})
 
+	t.Run("a legacy connection handed on below level 2 has its deadline cleared", func(t *testing.T) {
+		for _, level := range []uint32{0, 1} {
+			var ac deadlineConn
+			start := time.Now()
+			_, accErr := pipe(func(c net.Conn) error { _, err := c.Write([]byte{0}); return err },
+				withDeadlines(&ac, acceptWith(newTestGuard(t, 2, level, s1), portTCP)))
+			end := time.Now()
+			require.NoError(t, accErr, "level %d", level)
+			require.NotEmpty(t, ac.deadlines, "level %d", level)
+			require.WithinRange(t, ac.deadlines[0], start.Add(handshakeTimeout), end.Add(handshakeTimeout),
+				"level %d: the acceptor bounds the first byte by handshakeTimeout", level)
+			require.True(t, ac.deadlines[len(ac.deadlines)-1].IsZero(), "level %d: the last deadline is cleared", level)
+		}
+	})
+
 	for _, tc := range []struct {
 		name   string
 		level  uint32
@@ -145,7 +160,7 @@ func TestGuard(t *testing.T) {
 			require.Len(t, hook.AllEntries(), 1)
 			e := hook.LastEntry()
 			require.Equal(t, tc.want, e.Level)
-			require.Equal(t, channelTCP, e.Data["port"])
+			require.Equal(t, "raft-tcp", e.Data["port"])
 			require.Equal(t, tc.reason, e.Data["reason"])
 		})
 	}
@@ -184,7 +199,7 @@ weaviate_raft_auth_level{kind="working"} 2
 		defer lis.Close()
 		_, err = g.Probe(context.Background(), lis.Addr().String(), testNode)
 		require.ErrorIs(t, err, errNoSecret)
-		_, accErr := pipe(func(c net.Conn) error { _, err := c.Write(magicM1); return err }, acceptWith(g, portRPC))
+		_, accErr := pipe(func(c net.Conn) error { _, err := c.Write([]byte{recordTypeHandshake}); return err }, acceptWith(g, portRPC))
 		require.ErrorIs(t, accErr, errNoSecret)
 		c, p := net.Pipe()
 		defer p.Close()
@@ -196,18 +211,6 @@ weaviate_raft_auth_level{kind="working"} 2
 		require.NoError(t, err)
 		require.Empty(t, families)
 	})
-
-	t.Run("NewGuard draws nonces from crypto/rand", func(t *testing.T) {
-		require.Equal(t, rand.Reader, newTestGuard(t, 2, 0, s1).rand)
-	})
-}
-
-// levelGauges returns the agreed and working values of weaviate_raft_auth_level.
-func levelGauges(g *Guard) [2]float64 {
-	return [2]float64{
-		testutil.ToFloat64(g.levels.WithLabelValues("agreed")),
-		testutil.ToFloat64(g.levels.WithLabelValues("working")),
-	}
 }
 
 // timedOutConn fails every Read with a deadline error.
@@ -217,4 +220,12 @@ type timedOutConn struct {
 
 func (timedOutConn) Read([]byte) (int, error) {
 	return 0, os.ErrDeadlineExceeded
+}
+
+// levelGauges returns the agreed and working values of weaviate_raft_auth_level.
+func levelGauges(g *Guard) [2]float64 {
+	return [2]float64{
+		testutil.ToFloat64(g.levels.WithLabelValues("agreed")),
+		testutil.ToFloat64(g.levels.WithLabelValues("working")),
+	}
 }
