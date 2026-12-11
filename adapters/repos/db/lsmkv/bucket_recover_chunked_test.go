@@ -1314,6 +1314,94 @@ func TestRecoverFromWAL_LaterChunkWinsOverEarlier(t *testing.T) {
 		"a key rewritten or deleted in a later chunk is counted once, or not at all")
 }
 
+// The replay corrects a memtable's counter from a key's first and last entry in
+// one chunk, which is wrong for a key whose history spans a cut. A cut replay is
+// written out as segments, so that counter never reaches a count.
+func TestRecoverFromWAL_KeyHistoryAcrossAChunkCutCountsExactly(t *testing.T) {
+	ctx := context.Background()
+	key := []byte("the-key")
+	padding := make([]byte, chunkTestPayload)
+
+	// twice the threshold, so at least one cut falls between the entries of key
+	// written before a fill and those written after it
+	const filler = 2 * chunkTestThreshold / chunkTestPayload
+	fill := func(t *testing.T, b *Bucket, round int) {
+		t.Helper()
+		for i := range filler {
+			require.NoError(t, b.Put([]byte(fmt.Sprintf("fill-%d-%04d", round, i)), padding))
+		}
+	}
+	requireCounts := func(t *testing.T, b *Bucket, want int) {
+		t.Helper()
+		approximate, err := b.CountApproximate()
+		require.NoError(t, err)
+		require.Equal(t, want, approximate, "approximate count")
+		exact, err := b.Count(ctx)
+		require.NoError(t, err)
+		require.Equal(t, want, exact, "exact count")
+	}
+
+	tests := []struct {
+		name    string
+		history func(t *testing.T, b *Bucket)
+		want    int
+	}{
+		{
+			name: "new key: put, cut, put and delete",
+			history: func(t *testing.T, b *Bucket) {
+				require.NoError(t, b.Put(key, []byte("v")))
+				fill(t, b, 0)
+				require.NoError(t, b.Put(key, []byte("v2")))
+				require.NoError(t, b.Delete(key))
+			},
+			want: filler,
+		},
+		{
+			name: "flushed key: delete, cut, delete and put",
+			history: func(t *testing.T, b *Bucket) {
+				require.NoError(t, b.Put(key, []byte("v")))
+				require.NoError(t, b.FlushMemtable())
+				require.NoError(t, b.Delete(key))
+				fill(t, b, 0)
+				require.NoError(t, b.Delete(key))
+				require.NoError(t, b.Put(key, []byte("v2")))
+			},
+			want: filler + 1,
+		},
+		{
+			name: "new key: put, cut, delete, cut, put",
+			history: func(t *testing.T, b *Bucket) {
+				require.NoError(t, b.Put(key, []byte("v")))
+				fill(t, b, 0)
+				require.NoError(t, b.Delete(key))
+				fill(t, b, 1)
+				require.NoError(t, b.Put(key, []byte("v2")))
+			},
+			want: 2*filler + 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+
+			b := openChunkTestBucket(t, dir, StrategyReplace, 0, WithCalcCountNetAdditions(true))
+			tt.history(t, b)
+			requireCounts(t, b, tt.want)
+			require.NoError(t, b.Shutdown(ctx))
+			segments := len(filesWithExt(t, dir, ".db"))
+
+			b = openChunkTestBucket(t, dir, StrategyReplace, chunkTestThreshold,
+				WithCalcCountNetAdditions(true))
+			defer closeChunkTestBucket(t, ctx, b)
+
+			require.Greater(t, len(filesWithExt(t, dir, ".db")), segments+1,
+				"the WAL was replayed as a run")
+			requireCounts(t, b, tt.want)
+		})
+	}
+}
+
 // A key rewritten many times holds one value, so a replay must not cut on the
 // bytes of the values it replaced.
 func TestRecoverFromWAL_RewrittenKeysDoNotCutAChunk(t *testing.T) {

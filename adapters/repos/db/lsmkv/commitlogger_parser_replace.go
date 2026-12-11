@@ -100,7 +100,8 @@ func (p *commitloggerParser) storeReplaceCache(cache *replaceCache) {
 			} else if entry.insertedFirst {
 				// Live, a key whose first entry in the chunk was a put and whose last was a
 				// delete netted 0. Replay stored only the tombstone, which counted -1, so add
-				// the 1 back.
+				// the 1 back. The counter is read only if this memtable becomes the active
+				// one, which needs a replay with no cut: the chunk is then the whole WAL.
 				p.memtable.Lock()
 				p.memtable.netCountAdditions++
 				p.memtable.Unlock()
@@ -111,7 +112,8 @@ func (p *commitloggerParser) storeReplaceCache(cache *replaceCache) {
 			} else if !entry.insertedFirst {
 				// Live, a key whose first entry in the chunk was a delete and whose last was
 				// a put netted 0. Replay stored only the put, which counted +1, so take the
-				// 1 off.
+				// 1 off. The counter is read only if this memtable becomes the active one,
+				// which needs a replay with no cut: the chunk is then the whole WAL.
 				p.memtable.Lock()
 				p.memtable.netCountAdditions--
 				p.memtable.Unlock()

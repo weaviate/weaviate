@@ -869,8 +869,10 @@ func TestCountApproximate(t *testing.T) {
 				b := newFromDir()
 				putKeys(t, b, 3)
 				require.NoError(t, b.FlushMemtable())
+				require.Equal(t, 1, getFileTypeCount(t, dirName)[".db"], "key-00 to key-02 must be in a segment")
 				tt.history(t, b)
 				requireApprox(t, b, tt.want)
+				requireExact(t, b, tt.want)
 				segments := getFileTypeCount(t, dirName)[".db"]
 				require.NoError(t, b.Shutdown(ctx))
 				require.Equal(t, segments, getFileTypeCount(t, dirName)[".db"], "the history must survive as WAL, not a segment")
