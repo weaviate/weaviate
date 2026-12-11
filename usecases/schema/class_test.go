@@ -3800,13 +3800,13 @@ func TestAddClass_ShardingConfigBounds(t *testing.T) {
 		wantVirtual    int
 	}{
 		{name: "defaults", wantVirtual: 128},
-		{name: "virtualPerPhysical at max", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(4096)}, wantVirtual: 4096},
+		{name: "virtualPerPhysical at max", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(1024)}, wantVirtual: 1024},
 		{name: "total at max", shardingConfig: map[string]interface{}{"desiredCount": float64(512)}, wantVirtual: 1 << 16},
 		{name: "multi-tenant", multiTenancy: true},
-		{name: "virtualPerPhysical from the report", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(400_000)}, wantErr: "virtualPerPhysical must be between 1 and 4096"},
-		{name: "virtualPerPhysical over max", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(4097)}, wantErr: "virtualPerPhysical must be between 1 and 4096"},
-		{name: "virtualPerPhysical 0", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(0)}, wantErr: "virtualPerPhysical must be between 1 and 4096"},
-		{name: "virtualPerPhysical negative", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(-1)}, wantErr: "virtualPerPhysical must be between 1 and 4096"},
+		{name: "virtualPerPhysical from the report", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(400_000)}, wantErr: "virtualPerPhysical must be between 1 and 1024"},
+		{name: "virtualPerPhysical over max", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(1025)}, wantErr: "virtualPerPhysical must be between 1 and 1024"},
+		{name: "virtualPerPhysical 0", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(0)}, wantErr: "virtualPerPhysical must be between 1 and 1024"},
+		{name: "virtualPerPhysical negative", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(-1)}, wantErr: "virtualPerPhysical must be between 1 and 1024"},
 		{name: "desiredCount 0", shardingConfig: map[string]interface{}{"desiredCount": float64(0)}, wantErr: "desiredCount must be between 1 and 512"},
 		{name: "desiredCount over max", shardingConfig: map[string]interface{}{"desiredCount": float64(513), "virtualPerPhysical": float64(1)}, wantErr: "desiredCount must be between 1 and 512"},
 		{name: "huge desiredCount", shardingConfig: map[string]interface{}{"desiredCount": float64(1e12)}, wantErr: "desiredCount must be between 1 and 512"},

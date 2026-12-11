@@ -27,7 +27,7 @@ const (
 	// MaxDesiredCount, MaxVirtualPerPhysical and MaxVirtualCount bound the work
 	// and RAFT entry size of creating a single-tenant collection.
 	MaxDesiredCount       = 512
-	MaxVirtualPerPhysical = 4096
+	MaxVirtualPerPhysical = 1024
 	MaxVirtualCount       = MaxDesiredCount * DefaultVirtualPerPhysical
 )
 

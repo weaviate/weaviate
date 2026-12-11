@@ -1007,6 +1007,6 @@ func TestAddClass_NamespacedVirtualPerPhysicalBound(t *testing.T) {
 	}
 	_, _, err := handler.AddClass(context.Background(), namespacedPrincipal("customer1"), class)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "virtualPerPhysical must be between 1 and 4096")
+	assert.Contains(t, err.Error(), "virtualPerPhysical must be between 1 and 1024")
 	sm.AssertNotCalled(t, "AddClass", mock.Anything, mock.Anything)
 }
