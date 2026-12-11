@@ -72,7 +72,7 @@ func (m *Manager) updateRefVector(ctx context.Context,
 // is mid-drop. A read still returns them until the background strip finishes,
 // but PutObject rejects any object carrying one, so a read-modify-write must
 // leave them out. The input map is not modified.
-func (m *Manager) withoutDroppedVectors(class *models.Class, vectors models.Vectors) models.Vectors {
+func withoutDroppedVectors(class *models.Class, vectors models.Vectors) models.Vectors {
 	var kept models.Vectors
 	for name, cfg := range class.VectorConfig {
 		if _, ok := vectors[name]; !ok || !modelsext.IsVectorIndexDropped(cfg) {
@@ -87,6 +87,10 @@ func (m *Manager) withoutDroppedVectors(class *models.Class, vectors models.Vect
 		return vectors
 	}
 	return kept
+}
+
+func (m *Manager) withoutDroppedVectors(class *models.Class, vectors models.Vectors) models.Vectors {
+	return withoutDroppedVectors(class, vectors)
 }
 
 // findObjectFor returns the lookup that vectorizing an object of sourceClass

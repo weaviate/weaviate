@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -59,6 +60,7 @@ type fakeSchemaManager struct {
 	AddClassPropertyErr     error
 	WaitForUpdateErr        error
 	// observed
+	waitMu                 sync.Mutex
 	WaitedSchemaVersion    uint64
 	MaxWaitedSchemaVersion uint64
 	WaitedVersions         []uint64
@@ -222,11 +224,13 @@ func (f *fakeSchemaManager) AddTenants(ctx context.Context,
 }
 
 func (f *fakeSchemaManager) WaitForUpdate(ctx context.Context, schemaVersion uint64) error {
+	f.waitMu.Lock()
 	f.WaitedSchemaVersion = schemaVersion
 	if schemaVersion > f.MaxWaitedSchemaVersion {
 		f.MaxWaitedSchemaVersion = schemaVersion
 	}
 	f.WaitedVersions = append(f.WaitedVersions, schemaVersion)
+	f.waitMu.Unlock()
 	// The real WaitForUpdate returns nil for version 0 without consulting RAFT,
 	// so the fake must not fail there either.
 	if schemaVersion > 0 {
@@ -251,12 +255,23 @@ type fakeObjectFinder struct {
 	mock.Mock
 	CapturedSchemaVersion uint64
 	CapturedPuts          []capturedPut
+
+	mergesMu       sync.Mutex
+	CapturedMerges []capturedMerge
+}
+
+type capturedMerge struct {
+	doc    MergeDocument
+	repl   *additional.ReplicationProperties
+	tenant string
 }
 
 type capturedPut struct {
 	object       *models.Object
+	vector       []float32
 	vectors      map[string][]float32
 	multiVectors map[string][][]float32
+	repl         *additional.ReplicationProperties
 }
 
 func (f *fakeObjectFinder) Exists(ctx context.Context, class string, id strfmt.UUID, repl *additional.ReplicationProperties, tenant string) (bool, error) {
@@ -335,8 +350,10 @@ func (f *fakeObjectFinder) Query(ctx context.Context, q *QueryInput) (search.Res
 func (f *fakeObjectFinder) PutObject(ctx context.Context, concept *models.Object, vector []float32,
 	vectors map[string][]float32, multiVectors map[string][][]float32, repl *additional.ReplicationProperties, schemaVersion uint64,
 ) error {
+	f.mergesMu.Lock()
 	f.CapturedSchemaVersion = schemaVersion
-	f.CapturedPuts = append(f.CapturedPuts, capturedPut{object: concept, vectors: vectors, multiVectors: multiVectors})
+	f.CapturedPuts = append(f.CapturedPuts, capturedPut{object: concept, vector: vector, vectors: vectors, multiVectors: multiVectors, repl: repl})
+	f.mergesMu.Unlock()
 	args := f.Called(concept, vector)
 	return args.Error(0)
 }
@@ -365,6 +382,9 @@ func (f *fakeObjectFinder) BatchDeleteObjects(ctx context.Context, params BatchD
 }
 
 func (f *fakeObjectFinder) Merge(ctx context.Context, merge MergeDocument, repl *additional.ReplicationProperties, tenant string, schemaVersion uint64) error {
+	f.mergesMu.Lock()
+	f.CapturedMerges = append(f.CapturedMerges, capturedMerge{doc: merge, repl: repl, tenant: tenant})
+	f.mergesMu.Unlock()
 	args := f.Called(merge)
 	return args.Error(0)
 }
@@ -471,7 +491,18 @@ func (p *fakeModulesProvider) ListObjectsAdditionalExtend(ctx context.Context,
 	return p.additionalExtend(ctx, in, moduleParams, "ObjectList")
 }
 
+// UsingRef2Vec reports false unless a test registered an expectation.
 func (p *fakeModulesProvider) UsingRef2Vec(moduleName string) bool {
+	registered := false
+	for _, call := range p.ExpectedCalls {
+		if call.Method == "UsingRef2Vec" {
+			registered = true
+			break
+		}
+	}
+	if !registered {
+		return false
+	}
 	args := p.Called(moduleName)
 	return args.Bool(0)
 }
@@ -486,6 +517,9 @@ func (p *fakeModulesProvider) UpdateVector(ctx context.Context, object *models.O
 		return args.Error(1)
 	case []float32:
 		object.Vector = vec
+		return args.Error(1)
+	case func(*models.Object):
+		vec(object)
 		return args.Error(1)
 	default:
 		return args.Error(1)
