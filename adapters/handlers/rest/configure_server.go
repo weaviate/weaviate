@@ -182,7 +182,8 @@ func configureAuthorizer(appState *state.State) error {
 		appState.ServerConfig.Config.Authorization.Rbac, appState.ServerConfig.Config.Authentication,
 		appState.ServerConfig.Config.Namespaces.Enabled,
 		appState.NamespacesController,
-		appState.Logger)
+		appState.Logger,
+		auditLogger(appState.Logger))
 	if err != nil {
 		return fmt.Errorf("can't init casbin %w", err)
 	}

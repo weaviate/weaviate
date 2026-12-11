@@ -110,3 +110,14 @@ func logLevelFromString(level string) (logrus.Level, error) {
 		return 0, errlogLevelNotRecognized
 	}
 }
+
+// auditLogger returns a logger writing to base's output in base's format at a
+// fixed info level, which neither LOG_LEVEL nor /debug/config/logger/level
+// changes.
+func auditLogger(base *logrus.Logger) *logrus.Logger {
+	audit := logrus.New()
+	audit.SetOutput(base.Out)
+	audit.SetFormatter(base.Formatter)
+	audit.SetLevel(logrus.InfoLevel)
+	return audit
+}

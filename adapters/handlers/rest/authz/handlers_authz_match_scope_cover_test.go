@@ -42,7 +42,7 @@ func TestMatchScopeGrantsReachingPastHeld(t *testing.T) {
 		t.Helper()
 		logger, _ := test.NewNullLogger()
 		m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
-			config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"root"}}}, false, nil, logger)
+			config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"root"}}}, false, nil, logger, logger)
 		require.NoError(t, err)
 		policies, err := conv.RolesToPolicies(
 			&models.Role{Name: String("manager"), Permissions: []*models.Permission{
