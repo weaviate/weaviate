@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"os"
@@ -223,4 +224,57 @@ func TestVectorIndexQueueRefusesMultiVectorRecordCountingMoreTokensThanItHolds(t
 	_, err := decoder.DecodeTask(buf)
 
 	require.ErrorContains(t, err, "4294967295 tokens")
+}
+
+// legacyMultiVectorRecord writes a record the way the 2-byte encoder did,
+// with count as the token count.
+func legacyMultiVectorRecord(id uint64, tokens [][]float32, count uint16) []byte {
+	buf := []byte{vectorIndexQueueLegacyMultiInsertOp}
+	buf = binary.BigEndian.AppendUint64(buf, id)
+	buf = binary.BigEndian.AppendUint16(buf, count)
+	for _, token := range tokens {
+		buf = binary.BigEndian.AppendUint16(buf, uint16(len(token)))
+		for _, f := range token {
+			buf = binary.BigEndian.AppendUint32(buf, math.Float32bits(f))
+		}
+	}
+	return buf
+}
+
+// Records queued before the upgrade hold every token, but the 2-byte count
+// wrapped past 65,535: the tokens themselves give the real count.
+func TestVectorIndexQueueDecodesLegacyMultiVectorRecordWithWrappedTokenCount(t *testing.T) {
+	decoder := &vectorIndexQueueDecoder{q: &VectorIndexQueue{}}
+
+	for _, n := range []int{math.MaxUint16 + 1, math.MaxUint16 + 2} {
+		t.Run(fmt.Sprintf("%d tokens", n), func(t *testing.T) {
+			want := make([][]float32, n)
+			for i := range want {
+				want[i] = []float32{float32(i), 0.5}
+			}
+
+			got, err := decoder.DecodeTask(legacyMultiVectorRecord(42, want, uint16(n)))
+
+			require.NoError(t, err)
+			task := got.(*Task[[][]float32])
+			require.Len(t, task.vector, n)
+			require.Equal(t, want, task.vector)
+		})
+	}
+}
+
+func TestVectorIndexQueueRefusesLegacyMultiVectorRecordThatDisagreesWithItsCount(t *testing.T) {
+	tokens := [][]float32{{0.5, 1}, {1, 0.5}}
+	decoder := &vectorIndexQueueDecoder{q: &VectorIndexQueue{}}
+
+	for name, buf := range map[string][]byte{
+		"count above the tokens": legacyMultiVectorRecord(42, tokens, 3),
+		"count below the tokens": legacyMultiVectorRecord(42, tokens, 1),
+		"token cut short":        legacyMultiVectorRecord(42, tokens, 2)[:9+2+2+4+2+4],
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := decoder.DecodeTask(buf)
+			require.Error(t, err)
+		})
+	}
 }
