@@ -1144,7 +1144,14 @@ func (s *SchemaManager) DeleteTenants(cmd *command.ApplyRequest, schemaOnly bool
 		}
 	}
 
-	tenants, err := s.schema.getTenants(cmd.Class, req.Tenants)
+	// getTenants returns every tenant for an empty list, so an empty delete must
+	// not reach it: the schema half would remove nothing while the store dropped
+	// every tenant's data.
+	var tenants []*models.Tenant
+	var err error
+	if len(req.Tenants) > 0 {
+		tenants, err = s.schema.getTenants(cmd.Class, req.Tenants)
+	}
 	if err != nil {
 		// error are handled by the updateSchema, so they are ignored here.
 		// Instead, we log the error to detect tenant status before deleting

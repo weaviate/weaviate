@@ -265,6 +265,10 @@ func (h *Handler) DeleteTenants(ctx context.Context, principal *models.Principal
 		return err
 	}
 
+	if len(tenants) == 0 {
+		return fmt.Errorf("no tenant names given")
+	}
+
 	if err := h.Authorizer.Authorize(ctx, principal, authorization.DELETE, authorization.ShardsMetadata(class, tenants...)...); err != nil {
 		return err
 	}
