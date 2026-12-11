@@ -46,7 +46,9 @@ func (h *HFresh) SearchByVector(ctx context.Context, vector []float32, k int, al
 		return h.flatSearch(ctx, vector, k, allowList)
 	}
 
-	rescoreLimit := int(h.rescoreLimit)
+	// rescoreLimit is a floor for the candidate depth, not a cap on results.
+	// Atomic loads: UpdateUserConfig stores these fields concurrently.
+	rescoreLimit := max(k, int(atomic.LoadUint32(&h.rescoreLimit)))
 	queryDistancer := quantizer.NewDistancer(vector)
 
 	var selectedCentroids []uint64
@@ -54,7 +56,7 @@ func (h *HFresh) SearchByVector(ctx context.Context, vector []float32, k int, al
 
 	// If k is larger than the configured number of candidates, use k as the candidate number
 	// to enlarge the search space.
-	candidateCentroidNum := max(k, int(h.searchProbe))
+	candidateCentroidNum := max(k, int(atomic.LoadUint32(&h.searchProbe)))
 
 	nAllowList := allowList
 	if allowList != nil {
