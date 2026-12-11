@@ -1598,6 +1598,11 @@ func (h *Handler) validateVectorSettingsFor(class, initial *models.Class, restor
 		if parsed != nil && parsed.IsMultiVector() {
 			return errors.New("class.VectorIndexConfig multi vector type index type is only configurable using named vectors")
 		}
+		if parsed != nil {
+			if err := validateDistanceMetric(parsed); err != nil {
+				return err
+			}
+		}
 		if parsed != nil && !restoring {
 			if err := validateCreateUpdateOnlyBounds(parsed); err != nil {
 				return err
@@ -1678,6 +1683,9 @@ func (h *Handler) validateVectorSettingsFor(class, initial *models.Class, restor
 			}
 			continue
 		}
+		if err := validateDistanceMetric(parsed); err != nil {
+			return fmt.Errorf("target vector %q: %w", name, err)
+		}
 		// Create/update-only hard limits. They must not live in the config
 		// parser itself: that also runs on startup, where a persisted
 		// out-of-range class must not prevent the node from starting. For
@@ -1709,6 +1717,13 @@ func (h *Handler) validateVectorSettingsFor(class, initial *models.Class, restor
 				return fmt.Errorf("target vector %q: %w", name, err)
 			}
 		}
+	}
+	return nil
+}
+
+func validateDistanceMetric(parsed schemaConfig.VectorIndexConfig) error {
+	if err := vectorindexcommon.ValidateDistanceMetric(parsed.DistanceName()); err != nil {
+		return fmt.Errorf("init vector index: %w", err)
 	}
 	return nil
 }
