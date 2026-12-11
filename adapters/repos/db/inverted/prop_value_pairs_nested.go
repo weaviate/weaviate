@@ -394,13 +394,16 @@ func (pv *propValuePair) restrictByNestedIdx(ctx context.Context, s *Searcher, p
 	if len(pv.nested.arrayIndices) == 0 {
 		return positions, nil
 	}
-	// Release the current accumulator on any non-success exit (error or panic).
-	// The closure reads positions at call time, so it always releases the latest
-	// accumulator even after mergeBitmapsAndOrWithDenyList swaps it.
+	// Release the accumulator, and an operand whose merge panicked, on any
+	// non-success exit. A panicking merge releases neither itself.
 	succeeded := false
+	var merging *docBitmap
 	defer func() {
 		if !succeeded {
 			positions.release()
+			if merging != nil {
+				merging.release()
+			}
 		}
 	}()
 
@@ -415,8 +418,9 @@ func (pv *propValuePair) restrictByNestedIdx(ctx context.Context, s *Searcher, p
 		if err != nil {
 			return nil, fmt.Errorf("nested [N] filter: read idx key for %q[%d]: %w", ai.RelPath, ai.Index, err)
 		}
-		dbmIdx := &docBitmap{docIDs: positionsIdx, release: release}
-		positions = mergeBitmapsAndOrWithDenyList(positions, dbmIdx, filters.OperatorAnd, mergeConc)
+		merging = &docBitmap{docIDs: positionsIdx, release: release}
+		positions = mergeBitmapsAndOrWithDenyList(positions, merging, filters.OperatorAnd, mergeConc)
+		merging = nil
 	}
 	succeeded = true
 	return positions, nil
@@ -510,9 +514,13 @@ func (pv *propValuePair) resolveMultiGroupDocIDLevelAnd(ctx context.Context, s *
 		return nil, err
 	}
 	succeeded := false
+	var merging *docBitmap // an operand whose merge panicked; the merge releases neither
 	defer func() {
 		if !succeeded {
 			dbm.release()
+			if merging != nil {
+				merging.release()
+			}
 		}
 	}()
 	mergeConc := concurrency.BudgetFromCtxCapped(ctx, concurrency.SROAR_MERGE)
@@ -521,7 +529,9 @@ func (pv *propValuePair) resolveMultiGroupDocIDLevelAnd(ctx context.Context, s *
 		if err != nil {
 			return nil, err
 		}
+		merging = groupDbm
 		dbm = mergeBitmapsAndOrWithDenyList(dbm, groupDbm, filters.OperatorAnd, mergeConc)
+		merging = nil
 	}
 	succeeded = true
 	return dbm, nil
