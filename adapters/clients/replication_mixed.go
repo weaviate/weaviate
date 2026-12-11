@@ -242,6 +242,13 @@ func (s *switchReplicationClient) CountObjects(ctx context.Context, host string,
 	return s.restClient.CountObjects(ctx, host, index, shard)
 }
 
+// LocalCollectionObjectCount has no REST route, so it always uses gRPC and ignores useGRPC.
+func (s *switchReplicationClient) LocalCollectionObjectCount(ctx context.Context,
+	host, index string, answering []string, schemaVersion uint64,
+) (int64, error) {
+	return s.grpcClient.LocalCollectionObjectCount(ctx, host, index, answering, schemaVersion)
+}
+
 func (s *switchReplicationClient) CreateAsyncCheckpoint(ctx context.Context,
 	host, index string, shardNames []string, cutoffMs int64, createdAt time.Time,
 ) error {

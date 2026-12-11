@@ -93,7 +93,7 @@ type LazyLoadShard struct {
 	loadWaiters atomic.Int32
 	// unloadMarkedHook, set only by tests, runs inside TryUnload once shardCreateLocks is released.
 	unloadMarkedHook func()
-	// unloadCountHook, set only by tests, runs inside TryUnload just before it counts the shard it is about to mark shut.
+	// unloadCountHook, set only by tests, runs inside TryUnload just before it reads the figures of the shard it is about to mark shut.
 	unloadCountHook func()
 	// idleUnloaded is set from a TryUnload's teardown until a load publishes the shard again; see coldStatus.
 	idleUnloaded atomic.Bool
@@ -358,7 +358,14 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 		l.markLoaded(u, shard, !opts.noAccess)
 	}
 	// Only once published: a lock-free reader that finds the figures gone then finds the shard loaded.
+	// The stored object count is deleted too, but only if this wrapper is the one in the shard map.
+	// A count request that finds no stored count then finds the loaded shard through currentShard.
+	// A wrapper loaded before it is in the map keeps its stored count. publishShard or
+	// initAndStoreShards deletes it after storing the wrapper in the map.
 	l.forgetColdFigures()
+	if l.shardOpts.index.shards.Load(l.shardOpts.name) == l {
+		l.shardOpts.index.forgetObjectCount(l.shardOpts.name)
+	}
 
 	return shard, true, nil
 }
@@ -388,6 +395,10 @@ func (l *LazyLoadShard) clearLoadBlock() {
 	l.loadBlocked = false
 	l.loadBlockedErr = nil
 	l.forgetColdFigures() // stale once the copy is renamed in
+	// nil only on bare test fixtures
+	if l.shardOpts != nil && l.shardOpts.index != nil {
+		l.shardOpts.index.forgetObjectCount(l.shardOpts.name)
+	}
 }
 
 // forgetColdFigures drops every figure kept for the shard while it is cold; callers hold l.mutex.

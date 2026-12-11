@@ -858,6 +858,65 @@ func (_c *MockReplicator_HashTreeLevel_Call) RunAndReturn(run func(context.Conte
 	return _c
 }
 
+// LocalCollectionObjectCount provides a mock function with given fields: ctx, index, answering, schemaVersion
+func (_m *MockReplicator) LocalCollectionObjectCount(ctx context.Context, index string, answering []string, schemaVersion uint64) (int64, error) {
+	ret := _m.Called(ctx, index, answering, schemaVersion)
+
+	if len(ret) == 0 {
+		panic("no return value specified for LocalCollectionObjectCount")
+	}
+
+	var r0 int64
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string, []string, uint64) (int64, error)); ok {
+		return rf(ctx, index, answering, schemaVersion)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string, []string, uint64) int64); ok {
+		r0 = rf(ctx, index, answering, schemaVersion)
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string, []string, uint64) error); ok {
+		r1 = rf(ctx, index, answering, schemaVersion)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockReplicator_LocalCollectionObjectCount_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'LocalCollectionObjectCount'
+type MockReplicator_LocalCollectionObjectCount_Call struct {
+	*mock.Call
+}
+
+// LocalCollectionObjectCount is a helper method to define mock.On call
+//   - ctx context.Context
+//   - index string
+//   - answering []string
+//   - schemaVersion uint64
+func (_e *MockReplicator_Expecter) LocalCollectionObjectCount(ctx interface{}, index interface{}, answering interface{}, schemaVersion interface{}) *MockReplicator_LocalCollectionObjectCount_Call {
+	return &MockReplicator_LocalCollectionObjectCount_Call{Call: _e.mock.On("LocalCollectionObjectCount", ctx, index, answering, schemaVersion)}
+}
+
+func (_c *MockReplicator_LocalCollectionObjectCount_Call) Run(run func(ctx context.Context, index string, answering []string, schemaVersion uint64)) *MockReplicator_LocalCollectionObjectCount_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].([]string), args[3].(uint64))
+	})
+	return _c
+}
+
+func (_c *MockReplicator_LocalCollectionObjectCount_Call) Return(_a0 int64, _a1 error) *MockReplicator_LocalCollectionObjectCount_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockReplicator_LocalCollectionObjectCount_Call) RunAndReturn(run func(context.Context, string, []string, uint64) (int64, error)) *MockReplicator_LocalCollectionObjectCount_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // OverwriteObjects provides a mock function with given fields: ctx, className, shard, vobjects
 func (_m *MockReplicator) OverwriteObjects(ctx context.Context, className string, shard string, vobjects []*objects.VObject) ([]routertypes.RepairResponse, error) {
 	ret := _m.Called(ctx, className, shard, vobjects)

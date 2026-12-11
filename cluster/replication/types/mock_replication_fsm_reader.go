@@ -372,8 +372,7 @@ func (_c *MockReplicationFSMReader_HasActiveTargetReplicationForShard_Call) RunA
 func NewMockReplicationFSMReader(t interface {
 	mock.TestingT
 	Cleanup(func())
-},
-) *MockReplicationFSMReader {
+}) *MockReplicationFSMReader {
 	mock := &MockReplicationFSMReader{}
 	mock.Mock.Test(t)
 

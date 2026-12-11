@@ -744,6 +744,75 @@ func reconcile(counts []int) int {
 	return median
 }
 
+// CollectionObjectCount returns the number of objects in the collection held
+// on nodes. Each node is sent the list of answering nodes and counts only the
+// shards it owns within that list, so each shard is counted by one node. A node
+// that fails or cannot be resolved is dropped from the list, and the rest are
+// asked again. A node's count depends on the list it was sent, so the total
+// always comes from one round. It returns an error when no node is left or ctx
+// is done.
+func (f *Finder) CollectionObjectCount(ctx context.Context, nodes []string) (int64, error) {
+	answering := nodes
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, fmt.Errorf("object count of collection %q: %w", f.class, err)
+		}
+		resolved := make([]string, 0, len(answering))
+		hosts := make([]string, 0, len(answering))
+		for _, node := range answering {
+			host, ok := f.nodeResolver.NodeHostname(node)
+			if !ok {
+				f.logger.WithField("node", node).Infof("collection object count: cannot resolve node %q", node)
+				continue
+			}
+			resolved = append(resolved, node)
+			hosts = append(hosts, host)
+		}
+		answering = resolved
+		if len(answering) == 0 {
+			return 0, fmt.Errorf("no node answered the object count of collection %q", f.class)
+		}
+
+		counts := make([]int64, len(hosts))
+		answered := make([]bool, len(hosts))
+		// Calls use ctx, not a group context. errgroup cancels its context on a
+		// recovered panic, which would fail the healthy calls running alongside
+		// the panicking one.
+		eg := enterrors.NewErrorGroupWrapper(f.logger)
+		eg.SetLimit(runtime.GOMAXPROCS(0))
+		for i, host := range hosts {
+			eg.Go(func() error {
+				count, err := f.client.LocalCollectionObjectCount(ctx, host, f.class, resolved)
+				if err != nil {
+					f.logger.WithFields(logrus.Fields{
+						"node": resolved[i],
+						"host": host,
+					}).Infof("collection object count: %v", err)
+					return nil
+				}
+				counts[i], answered[i] = count, true
+				return nil
+			})
+		}
+		if err := eg.Wait(); err != nil {
+			f.logger.WithField("class", f.class).Warnf("collection object count fan-out panicked: %v", err)
+		}
+
+		var sum int64
+		next := make([]string, 0, len(answering))
+		for i, node := range answering {
+			if answered[i] {
+				sum += counts[i]
+				next = append(next, node)
+			}
+		}
+		if len(next) == len(answering) {
+			return sum, nil
+		}
+		answering = next
+	}
+}
+
 // AsyncCheckpointNodeStatus is the checkpoint state of one replica for one shard.
 // CutoffMs == 0 + zero Root means no active checkpoint on that replica.
 type AsyncCheckpointNodeStatus struct {

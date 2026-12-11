@@ -618,6 +618,21 @@ func (s *Shard) ObjectCountAsync(_ context.Context) (int64, error) {
 	return int64(b.CountAsync()), nil
 }
 
+// objectCountApproximate is the objects bucket's approximate count, memtable
+// included. Acquiring the bucket for read keeps a teardown that starts right
+// after the lookup from racing the count.
+func (s *Shard) objectCountApproximate() (int64, error) {
+	b, release := s.store.AcquireBucketForRead(helpers.ObjectsBucketLSM)
+	if b == nil {
+		// as ObjectCountAsync: a shard may have no objects bucket
+		return 0, nil
+	}
+	defer release()
+
+	count, err := b.CountApproximate()
+	return int64(count), err
+}
+
 func (s *Shard) ObjectStorageSize(ctx context.Context) (int64, error) {
 	metrics, err := shardusage.CalculateUnloadedObjectsMetrics(s.index.logger, s.index.path(), s.name, false)
 	if err != nil {
