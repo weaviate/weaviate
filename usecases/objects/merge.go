@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-openapi/strfmt"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/classcache"
@@ -271,11 +272,12 @@ func (m *Manager) mergeObjectSchemaAndVectorize(ctx context.Context, prevPropsSc
 	}
 
 	// check for each named vector if the previous vector should be used. This should only happen if
-	// - the vectorizer is none
+	// - the vectorizer is none, or the vector has no index, so no module computes it
 	// - the vector is not set in the update
 	// - the vector was set in the previous object
 	for name, vectorConfig := range class.VectorConfig {
-		if _, ok := vectorConfig.Vectorizer.(map[string]interface{})[config.VectorizerModuleNone]; !ok {
+		_, isNone := vectorConfig.Vectorizer.(map[string]interface{})[config.VectorizerModuleNone]
+		if !isNone && helpers.TargetVectorIndexable(name, vectorConfig.VectorIndexType) {
 			continue
 		}
 

@@ -322,6 +322,31 @@ func TestProvider_BatchUpdateVector(t *testing.T) {
 		}
 	})
 
+	t.Run("module vectorizer skips a named vector that cannot have an index", func(t *testing.T) {
+		// The write path rejects objects carrying such a vector, so computing
+		// it would fail every write to the collection.
+		class := &models.Class{
+			Class: "SomeClass",
+			VectorConfig: map[string]models.VectorConfig{
+				"../../../escaped": moduleVectorEntry("some-vzr", false),
+				"live":             moduleVectorEntry("some-vzr", false),
+			},
+		}
+		p, logger := dropVectorTestProvider(class, "some-vzr")
+
+		objs := []*models.Object{{Class: class.Class, ID: newUUID()}}
+		vecErrs, err := p.BatchUpdateVector(context.Background(), class, objs, (&fakeObjectsRepo{}).Object, logger)
+		require.NoError(t, err)
+		require.Empty(t, vecErrs)
+		assert.NotContains(t, objs[0].Vectors, "../../../escaped")
+		assert.Contains(t, objs[0].Vectors, "live")
+
+		obj := &models.Object{Class: class.Class, ID: newUUID()}
+		require.NoError(t, p.UpdateVector(context.Background(), obj, class, (&fakeObjectsRepo{}).Object, logger))
+		assert.NotContains(t, obj.Vectors, "../../../escaped")
+		assert.Contains(t, obj.Vectors, "live")
+	})
+
 	t.Run("last remaining vector mid-drop is a no-op, not an error", func(t *testing.T) {
 		// Filtering the only named vector leaves modConfigs empty, which must
 		// take the vector-less short-circuit (class.Vectorizer is "" for

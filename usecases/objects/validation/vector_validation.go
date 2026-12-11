@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modelsext"
 )
@@ -47,10 +48,9 @@ func (v *Validator) vector(ctx context.Context, class *models.Class,
 			}
 			incomingObject.Vectors = map[string]models.Vector{namedVectorName: models.Vector(vector)}
 			incomingObject.Vector = nil
-			return nil
+		} else {
+			return fmt.Errorf("collection %v configuration does not have single vector index", class.Class)
 		}
-
-		return fmt.Errorf("collection %v configuration does not have single vector index", class.Class)
 	}
 
 	var incomingTargetVectors []string
@@ -66,6 +66,9 @@ func (v *Validator) vector(ctx context.Context, class *models.Class,
 		// vector bytes no cleanup will ever remove.
 		if modelsext.IsVectorIndexDropped(cfg) {
 			return fmt.Errorf("vector index for %s was dropped; writes targeting it are rejected", name)
+		}
+		if !helpers.TargetVectorIndexable(name, cfg.VectorIndexType) {
+			return fmt.Errorf("vector %s has no vector index because its name cannot be used in file names; writes targeting it are rejected", name)
 		}
 
 		incomingTargetVectors = append(incomingTargetVectors, name)
