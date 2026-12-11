@@ -459,13 +459,17 @@ func TestSearchByVectorDistancePages(t *testing.T) {
 		{maxLimit: 10_000, want: matching},
 		{maxLimit: 1000, want: 1000},
 		{maxLimit: 50, want: 50},
+		{maxLimit: 0, want: 0},
 	} {
 		t.Run(fmt.Sprintf("maxLimit=%d", tc.maxLimit), func(t *testing.T) {
 			ids, _, err := index.SearchByVectorDistance(t.Context(), query, 0.5, tc.maxLimit, nil)
 			require.NoError(t, err)
 			require.Len(t, ids, tc.want)
+			seen := make(map[uint64]struct{}, len(ids))
 			for _, id := range ids {
 				require.Less(t, id, uint64(matching))
+				require.NotContains(t, seen, id, "duplicate id")
+				seen[id] = struct{}{}
 			}
 		})
 	}
@@ -512,4 +516,16 @@ func TestSearchDuringConfigUpdate(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, eg.Wait())
+}
+
+func TestSearchByVectorNonPositiveK(t *testing.T) {
+	vectors := createTestVectors(32, 200)
+	index := newSearchTestIndex(t, vectors, nil)
+
+	for _, k := range []int{0, -1} {
+		ids, dists, err := index.SearchByVector(t.Context(), vectors[0], k, nil)
+		require.NoError(t, err)
+		require.Empty(t, ids)
+		require.Empty(t, dists)
+	}
 }
