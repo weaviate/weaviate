@@ -33,6 +33,9 @@ const ClassFieldUsingBlockMaxWAND = "invertedIndexConfig.usingBlockMaxWAND"
 
 type AddPropertyRequest struct {
 	Properties []*models.Property
+	// RejectCaseVariants makes the FSM refuse property names that differ only in
+	// letter case; entries without it keep merging case-insensitively.
+	RejectCaseVariants bool `json:"RejectCaseVariants,omitempty"`
 }
 
 // Field names for UpdatePropertyRequest.FieldsToUpdate.

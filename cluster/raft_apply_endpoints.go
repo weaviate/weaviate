@@ -107,7 +107,7 @@ func (s *Raft) AddProperty(ctx context.Context, class string, props ...*models.P
 			return 0, fmt.Errorf("empty property or empty class name: %w", schema.ErrBadRequest)
 		}
 	}
-	req := cmd.AddPropertyRequest{Properties: props}
+	req := cmd.AddPropertyRequest{Properties: props, RejectCaseVariants: true}
 	subCommand, err := json.Marshal(&req)
 	if err != nil {
 		return 0, fmt.Errorf("marshal request: %w", err)

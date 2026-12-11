@@ -151,8 +151,36 @@ func (m *metaClass) TenantsShards(class string, tenants ...string) (map[string]s
 	return res, v
 }
 
-func (m *metaClass) AddProperty(v uint64, props ...*models.Property) error {
-	return m.upsertProperty(v, nil, props...)
+// AddProperty merges props into the class. With rejectCaseVariants, a name
+// differing only in letter case from an existing property or from another new
+// one fails before anything is mutated.
+func (m *metaClass) AddProperty(v uint64, rejectCaseVariants bool, props ...*models.Property) error {
+	if !rejectCaseVariants {
+		return m.upsertProperty(v, nil, props...)
+	}
+	m.Lock()
+	defer m.Unlock()
+
+	exact := make(map[string]struct{}, len(m.Class.Properties)+len(props))
+	byLower := make(map[string]string, len(m.Class.Properties)+len(props))
+	for _, p := range m.Class.Properties {
+		exact[p.Name] = struct{}{}
+		byLower[strings.ToLower(p.Name)] = p.Name
+	}
+	for _, p := range props {
+		if _, ok := exact[p.Name]; ok {
+			continue
+		}
+		lower := strings.ToLower(p.Name)
+		if other, ok := byLower[lower]; ok {
+			return fmt.Errorf("%w: property %q differs only in letter case from property %q", ErrBadRequest, p.Name, other)
+		}
+		exact[p.Name] = struct{}{}
+		byLower[lower] = p.Name
+	}
+	m.Class.Properties = MergePropsMasked(m.Class.Properties, props, nil)
+	m.ClassVersion = v
+	return nil
 }
 
 // UpdateProperty merges `property` into the existing class. When `mask` is

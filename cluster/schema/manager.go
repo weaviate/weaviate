@@ -957,8 +957,10 @@ func (s *SchemaManager) AddProperty(cmd *command.ApplyRequest, schemaOnly bool, 
 
 	return s.apply(
 		applyOp{
-			op:                   cmd.GetType().String(),
-			updateSchema:         func() error { return s.schema.addProperty(cmd.Class, cmd.Version, req.Properties...) },
+			op: cmd.GetType().String(),
+			updateSchema: func() error {
+				return s.schema.addProperty(cmd.Class, cmd.Version, req.RejectCaseVariants, req.Properties...)
+			},
 			updateStore:          func() error { return s.db.AddProperty(cmd.Class, req) },
 			schemaOnly:           schemaOnly,
 			enableSchemaCallback: enableSchemaCallback,
