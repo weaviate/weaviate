@@ -266,8 +266,8 @@ func TestCombinedReader(t *testing.T) {
 	}
 
 	t.Run("segments + memtable readers", func(t *testing.T) {
-		seg1Reader := NewSegmentReader(NewGaplessSegmentCursor(newFakeSegmentCursor(mt1)))
-		seg2Reader := NewSegmentReader(NewGaplessSegmentCursor(newFakeSegmentCursor(mt2)))
+		seg1Reader := NewSegmentReader(NewGaplessSegmentCursor(newFakeSegmentCursor(mt1)), logger)
+		seg2Reader := NewSegmentReader(NewGaplessSegmentCursor(newFakeSegmentCursor(mt2)), logger)
 		mtReader := NewMemtableReader(mt3)
 
 		reader := NewCombinedReader([]InnerReader{seg1Reader, seg2Reader, mtReader}, func() {}, 4, logger)
