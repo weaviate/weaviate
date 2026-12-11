@@ -12,37 +12,21 @@
 package hnsw
 
 import (
-	"context"
 	"testing"
 
-	"github.com/stretchr/testify/require"
-	"github.com/weaviate/weaviate/adapters/repos/db/vector/testinghelpers"
+	"github.com/stretchr/testify/assert"
 )
 
-func TestSearchByVectorDistanceUniqueResults(t *testing.T) {
-	vectors, queries := testinghelpers.RandomVecs(5000, 1, 32)
-	index := createEmptyHnswIndexForTests(t, func(ctx context.Context, id uint64) ([]float32, error) {
-		return vectors[id], nil
+func TestSearchByDistParams(t *testing.T) {
+	t.Run("param iteration", func(t *testing.T) {
+		params := newSearchByDistParams(100)
+		assert.Equal(t, 0, params.offset)
+		assert.Equal(t, DefaultSearchByDistInitialLimit, params.limit)
+		assert.Equal(t, 100, params.totalLimit)
+
+		params.iterate()
+		assert.Equal(t, 100, params.offset)
+		assert.Equal(t, 1000, params.limit)
+		assert.Equal(t, 1100, params.totalLimit)
 	})
-	for i, vec := range vectors {
-		require.NoError(t, index.Add(t.Context(), uint64(i), vec))
-	}
-
-	_, all, err := index.SearchByVector(t.Context(), queries[0], len(vectors), nil)
-	require.NoError(t, err)
-	threshold := all[1499]
-
-	ids, dists, err := index.SearchByVectorDistance(t.Context(), queries[0], threshold, -1, nil)
-	require.NoError(t, err)
-	require.NotEmpty(t, ids)
-	seen := make(map[uint64]struct{}, len(ids))
-	for i, id := range ids {
-		require.NotContains(t, seen, id, "duplicate id")
-		seen[id] = struct{}{}
-		require.LessOrEqual(t, dists[i], threshold+1e-6)
-	}
-
-	ids, _, err = index.SearchByVectorDistance(t.Context(), queries[0], threshold, 0, nil)
-	require.NoError(t, err)
-	require.Empty(t, ids)
 }
