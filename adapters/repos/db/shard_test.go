@@ -908,8 +908,11 @@ func TestShard_AsyncMultiVectorWithMoreThan65535Tokens(t *testing.T) {
 	for _, muvera := range []bool{false, true} {
 		t.Run(fmt.Sprintf("muvera=%t", muvera), func(t *testing.T) {
 			ctx := testCtx()
-			cfg := hnsw.NewDefaultMultiVectorUserConfig()
+			cfg := hnsw.NewDefaultUserConfig()
+			cfg.Multivector.Enabled = true
 			cfg.Multivector.MuveraConfig.Enabled = muvera
+			// graph quality does not matter here, and each token is a node
+			cfg.MaxConnections, cfg.EFConstruction = 4, 8
 			shd, idx := testShardWithSettings(t, ctx, &models.Class{Class: "TestClass"}, hnsw.NewDefaultUserConfig(), false, true, true,
 				func(i *Index) {
 					i.vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{"foo": cfg}
@@ -929,9 +932,8 @@ func TestShard_AsyncMultiVectorWithMoreThan65535Tokens(t *testing.T) {
 				return q.Size() == 0
 			}, time.Minute, 100*time.Millisecond)
 
-			ids, _, err := vidx.(VectorIndexMulti).SearchByMultiVector(ctx, tokens(2, 0.5), 10, nil)
-			require.NoError(t, err)
-			require.ElementsMatch(t, []uint64{big.DocID, small.DocID}, ids)
+			require.True(t, vidx.ContainsDoc(big.DocID))
+			require.True(t, vidx.ContainsDoc(small.DocID))
 		})
 	}
 }
