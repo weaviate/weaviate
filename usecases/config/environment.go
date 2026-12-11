@@ -567,8 +567,12 @@ func FromEnv(config *Config) error {
 		config.AvoidMmap = true
 	}
 
+	lsmMaxSegmentSize := configRuntime.ByteSize(DefaultPersistenceLSMMaxSegmentSize)
+	if config.Persistence.LSMMaxSegmentSize != nil {
+		lsmMaxSegmentSize = config.Persistence.LSMMaxSegmentSize.Get()
+	}
 	if err := parser.ParseDynamicByteSizeWithValidation("PERSISTENCE_LSM_MAX_SEGMENT_SIZE",
-		configRuntime.ByteSize(DefaultPersistenceLSMMaxSegmentSize),
+		lsmMaxSegmentSize,
 		parser.ValidateByteSizeGreaterThanEqual0,
 		func(val *configRuntime.DynamicValue[configRuntime.ByteSize]) {
 			config.Persistence.LSMMaxSegmentSize = val
