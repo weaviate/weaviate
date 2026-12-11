@@ -568,7 +568,7 @@ func (s *schema) replaceStatesNodeName(new string) {
 	}
 }
 
-func (s *schema) addProperty(class string, v uint64, rejectCaseVariants bool, props ...*models.Property) error {
+func (s *schema) addProperty(class string, v uint64, props ...*models.Property) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -576,7 +576,7 @@ func (s *schema) addProperty(class string, v uint64, rejectCaseVariants bool, pr
 	if meta == nil {
 		return ErrClassNotFound
 	}
-	return meta.AddProperty(v, rejectCaseVariants, props...)
+	return meta.AddProperty(v, props...)
 }
 
 // updateProperty merges `property` into the named class. When `mask` is

@@ -224,7 +224,7 @@ func testConcurrentClassModifications(t *testing.T, s *schema) {
 					Name:     fmt.Sprintf("prop_%d_%d", id, j),
 					DataType: []string{"string"},
 				}
-				_ = s.addProperty("TestClass", uint64(j), false, prop)
+				_ = s.addProperty("TestClass", uint64(j), prop)
 				time.Sleep(time.Microsecond)
 			}
 		}(i)
