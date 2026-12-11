@@ -28,16 +28,17 @@ import (
 	"github.com/weaviate/weaviate/entities/dto"
 )
 
+// The op codes are stored in queue records: never renumber them.
 const (
-	vectorIndexQueueInsertOp uint8 = iota + 1
-	vectorIndexQueueDeleteOp
-	// vectorIndexQueueMultiInsertOp records count tokens on 2 bytes, which
-	// wraps at 65,536; they are only read, for records queued before the switch.
-	vectorIndexQueueMultiInsertOp
-	vectorIndexQueueMultiDeleteOp
-	// vectorIndexQueueMultiInsertUint32CountOp records count tokens on 4 bytes
-	// and decode to vectorIndexQueueMultiInsertOp tasks.
-	vectorIndexQueueMultiInsertUint32CountOp
+	vectorIndexQueueInsertOp uint8 = 1
+	vectorIndexQueueDeleteOp uint8 = 2
+	// vectorIndexQueueLegacyMultiInsertOp records count tokens on 2 bytes, which
+	// wraps at 65,536. They are only read, for records queued before op 5.
+	vectorIndexQueueLegacyMultiInsertOp uint8 = 3
+	vectorIndexQueueMultiDeleteOp       uint8 = 4
+	// vectorIndexQueueMultiInsertOp records count tokens on 4 bytes. Records
+	// of both multi-insert ops decode to tasks of this op.
+	vectorIndexQueueMultiInsertOp uint8 = 5
 )
 
 type VectorIndexQueue struct {
@@ -356,13 +357,13 @@ func (v *vectorIndexQueueDecoder) DecodeTask(data []byte) (queue.Task, error) {
 			id:  uint64(id),
 			idx: v.q.vectorIndex,
 		}, nil
-	case vectorIndexQueueMultiInsertOp, vectorIndexQueueMultiInsertUint32CountOp:
+	case vectorIndexQueueLegacyMultiInsertOp, vectorIndexQueueMultiInsertOp:
 		// decode id
 		id := binary.BigEndian.Uint64(data)
 		data = data[8:]
 
 		var alen int
-		if op == vectorIndexQueueMultiInsertOp {
+		if op == vectorIndexQueueLegacyMultiInsertOp {
 			alen = int(binary.BigEndian.Uint16(data))
 			data = data[2:]
 		} else {
@@ -510,7 +511,7 @@ func encodeVector(buf []byte, vectorRec common.VectorRecord) ([]byte, error) {
 		return buf, nil
 	case *common.Vector[[][]float32]:
 		// write the operation first
-		buf = append(buf, vectorIndexQueueMultiInsertUint32CountOp)
+		buf = append(buf, vectorIndexQueueMultiInsertOp)
 		// put multi or normal vector operation header!
 		buf = binary.BigEndian.AppendUint64(buf, v.ID)
 		// write the vector

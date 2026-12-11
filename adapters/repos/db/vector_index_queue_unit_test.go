@@ -193,7 +193,7 @@ func TestVectorIndexQueueMultiVectorRecordKeepsEveryToken(t *testing.T) {
 // Records queued before the token count went to 4 bytes must still decode.
 func TestVectorIndexQueueDecodesMultiVectorRecordWithTwoByteTokenCount(t *testing.T) {
 	buf := []byte{
-		vectorIndexQueueMultiInsertOp,
+		vectorIndexQueueLegacyMultiInsertOp,
 		0, 0, 0, 0, 0, 0, 0, 42, // doc ID
 		0, 2, // token count
 		0, 2, 0x3F, 0, 0, 0, 0x3F, 0x80, 0, 0, // token 1: 2 dimensions, 0.5 and 1.0
@@ -213,7 +213,7 @@ func TestVectorIndexQueueDecodesMultiVectorRecordWithTwoByteTokenCount(t *testin
 // A corrupt token count must fail the record, not size a huge allocation.
 func TestVectorIndexQueueRefusesMultiVectorRecordCountingMoreTokensThanItHolds(t *testing.T) {
 	buf := []byte{
-		vectorIndexQueueMultiInsertUint32CountOp,
+		vectorIndexQueueMultiInsertOp,
 		0, 0, 0, 0, 0, 0, 0, 42, // doc ID
 		0xFF, 0xFF, 0xFF, 0xFF, // token count
 		0, 1, 0x3F, 0, 0, 0, // a single token: 1 dimension, 0.5
