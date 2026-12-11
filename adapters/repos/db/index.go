@@ -659,6 +659,9 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 						return err
 					}
 					i.shards.Store(shardName, lazyShard)
+					// Delete the stored count only after the shard is in the map. A count
+					// request that finds no stored count then finds the shard there.
+					i.forgetObjectCount(shardName)
 					startupShards.eager.Add(1)
 					return nil
 				}
@@ -678,6 +681,7 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 				promMetrics.NewLoadedShard()
 				newShard.metricsRegistered.Store(true)
 				i.shards.Store(shardName, newShard)
+				i.forgetObjectCount(shardName)
 				startupShards.eager.Add(1)
 				return nil
 			}
@@ -1358,9 +1362,19 @@ func (i *Index) withEachLoadedShard(f func(name string, shard ShardLike) error) 
 }
 
 // publishShard makes the shard visible under shardName, reconciling it against
-// the resource-pressure flag it may have read before becoming visible.
+// the resource-pressure flag it may have read before becoming visible. A loaded
+// shard's stored object count is deleted once it is visible; a cold wrapper
+// keeps it.
 func (i *Index) publishShard(shardName string, shard ShardLike) {
 	i.shards.Store(shardName, shard)
+	switch s := shard.(type) {
+	case *Shard:
+		i.forgetObjectCount(shardName)
+	case *LazyLoadShard:
+		if s.currentShard() != nil {
+			i.forgetObjectCount(shardName)
+		}
+	}
 	i.db.reconcileShardResourcePressure(shardName, shard)
 }
 

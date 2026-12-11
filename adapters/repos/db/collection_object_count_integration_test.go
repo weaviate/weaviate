@@ -233,7 +233,9 @@ func (h *countHarness) countWithoutGather(t *testing.T) (int64, []string) {
 	t.Helper()
 	owned, err := h.idx.ownedShards("node1", []string{"node1"})
 	require.NoError(t, err)
-	return h.repo.localObjectCount(testCtx(), h.idx, owned)
+	sum, missing, err := h.repo.localObjectCount(h.idx, owned)
+	require.NoError(t, err)
+	return sum, missing
 }
 
 func (h *countHarness) stored(t *testing.T, tenant string) (count int64, ok bool) {
@@ -530,6 +532,8 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 					require.NoError(t, h.idx.objectCounts.close())
 				},
 				check: func(t *testing.T, h *countHarness) {
+					_, err := h.repo.LocalCollectionObjectCount(testCtx(), countClassName, []string{"node1"}, 0)
+					require.ErrorIs(t, err, errObjectCountsClosed, "a closed store fails the reply")
 					require.NotPanics(t, func() {
 						require.ErrorIs(t, h.idx.objectCounts.put("t0", 1), errObjectCountsClosed)
 					})
@@ -543,12 +547,14 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 					require.NoError(t, os.MkdirAll(filepath.Join(h.idx.path(), objectCountsFileName), os.ModePerm))
 				},
 				check: func(t *testing.T, h *countHarness) {
+					h.write(t, "t1", 3, false)
+					require.EqualValues(t, 3, h.count(t), "loaded t1 still counts, cold t0 adds 0, the request does not fail")
 					require.ErrorContains(t, h.idx.objectCounts.put("t0", 1), "open object count store")
 				},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				h := newCountHarness(t, map[string][]string{"t0": node1})
+				h := newCountHarness(t, map[string][]string{"t0": node1, "t1": node1})
 				tc.breakStore(t, h)
 
 				h.write(t, "t0", 2, true)
@@ -556,7 +562,6 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 				require.True(t, h.logged("delete stored object count"), "the load's delete only logs")
 				h.unload(t, "t0")
 				require.True(t, h.logged("store object count"), "the teardown's put only logs")
-				require.Zero(t, h.count(t), "an unknown count adds 0, the request does not fail")
 				tc.check(t, h)
 			})
 		}
@@ -572,8 +577,9 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 			_, _, err := h.lazy(t, "t0").loadIfCold(testCtx())
 			require.Error(t, err)
 		})
-		_, ok := h.stored(t, "t0")
-		require.False(t, ok, "the failed load deletes the count and its cleanup stores none")
+		count, ok := h.stored(t, "t0")
+		require.True(t, ok, "a failed load keeps the stored count")
+		require.EqualValues(t, 9, count, "the failed load's cleanup stores no count")
 	})
 
 	t.Run("Single count on idle unload", func(t *testing.T) {
@@ -681,38 +687,40 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 		require.Equal(t, perCount, unload-flushOnly, "an idle unload takes one exact count")
 	})
 
+	// 4096 is the production reuse size. Under it, a small commit log is never
+	// flushed. A shutdown keeps it as a log, and the next load replays it into
+	// the memtable.
+	reuseWAL := func(cfg *Config) { cfg.MaxReuseWalSize = 4096 }
+	newIDs := func(n int) []strfmt.UUID {
+		ids := make([]strfmt.UUID, n)
+		for i := range ids {
+			ids[i] = strfmt.UUID(uuid.NewString())
+		}
+		return ids
+	}
+	segmentCount := func(t *testing.T, h *countHarness) int {
+		t.Helper()
+		return h.lazy(t, "t0").currentShard().Store().Bucket(helpers.ObjectsBucketLSM).CountAsync()
+	}
+	deleteID := func(t *testing.T, h *countHarness, id strfmt.UUID) {
+		t.Helper()
+		shard, release, err := h.idx.GetShard(testCtx(), "t0")
+		require.NoError(t, err)
+		defer release()
+		require.NoError(t, shard.DeleteObject(testCtx(), id, time.Time{}))
+	}
+	// neverFlushed is t0 loaded with three objects, all of them in the memtable.
+	neverFlushed := func(t *testing.T, opts ...func(*Config)) *countHarness {
+		t.Helper()
+		h := newCountHarness(t, map[string][]string{"t0": node1}, append([]func(*Config){reuseWAL}, opts...)...)
+		ids := newIDs(4)
+		h.putIDs(t, "t0", ids, false)
+		deleteID(t, h, ids[3])
+		require.Zero(t, segmentCount(t, h), "the writes must stay out of the segments")
+		return h
+	}
+
 	t.Run("Unflushed writes", func(t *testing.T) {
-		// 4096 is the production reuse size. Under it, a small commit log is never
-		// flushed. A shutdown keeps it as a log, and the next load replays it into
-		// the memtable.
-		reuseWAL := func(cfg *Config) { cfg.MaxReuseWalSize = 4096 }
-		newIDs := func(n int) []strfmt.UUID {
-			ids := make([]strfmt.UUID, n)
-			for i := range ids {
-				ids[i] = strfmt.UUID(uuid.NewString())
-			}
-			return ids
-		}
-		segmentCount := func(t *testing.T, h *countHarness) int {
-			t.Helper()
-			return h.lazy(t, "t0").currentShard().Store().Bucket(helpers.ObjectsBucketLSM).CountAsync()
-		}
-		deleteID := func(t *testing.T, h *countHarness, id strfmt.UUID) {
-			t.Helper()
-			shard, release, err := h.idx.GetShard(testCtx(), "t0")
-			require.NoError(t, err)
-			defer release()
-			require.NoError(t, shard.DeleteObject(testCtx(), id, time.Time{}))
-		}
-		neverFlushed := func(t *testing.T) *countHarness {
-			t.Helper()
-			h := newCountHarness(t, map[string][]string{"t0": node1}, reuseWAL)
-			ids := newIDs(4)
-			h.putIDs(t, "t0", ids, false)
-			deleteID(t, h, ids[3])
-			require.Zero(t, segmentCount(t, h), "the writes must stay out of the segments")
-			return h
-		}
 		unflushedTail := func(t *testing.T) *countHarness {
 			t.Helper()
 			h := newCountHarness(t, map[string][]string{"t0": node1}, reuseWAL)
@@ -778,6 +786,286 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 			require.EqualValues(t, 3, h.count(t))
 		})
 	})
+
+	t.Run("State changes during the read", func(t *testing.T) {
+		t.Run("idle unload, before the shard is marked shut", func(t *testing.T) {
+			h := neverFlushed(t)
+			lazy := h.lazy(t, "t0")
+			var got int64
+			lazy.unloadCountHook = func() { got = h.countReturning(t) }
+
+			require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
+			require.EqualValues(t, 3, got)
+		})
+
+		t.Run("idle unload, after the shard is marked shut", func(t *testing.T) {
+			h := neverFlushed(t)
+			lazy := h.lazy(t, "t0")
+			var got int64
+			lazy.unloadMarkedHook = func() {
+				require.True(t, lazy.currentShard().shut.Load())
+				got = h.countReturning(t)
+			}
+
+			require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
+			require.EqualValues(t, 3, got)
+		})
+
+		t.Run("node shutdown, after the shard is marked shut", func(t *testing.T) {
+			h := neverFlushed(t)
+			s := h.lazy(t, "t0").currentShard()
+			// The teardown marks the shard shut, then waits on this pin to shut the bucket down.
+			b, unpin := s.Store().AcquireBucketForRead(helpers.ObjectsBucketLSM)
+			require.NotNil(t, b)
+			var unpinOnce sync.Once
+			release := func() { unpinOnce.Do(unpin) }
+			defer release()
+
+			shutdown := make(chan error, 1)
+			enterrors.GoWrapper(func() { shutdown <- h.idx.Shutdown(testCtx()) }, h.idx.logger)
+			require.Eventually(t, s.shut.Load, 5*time.Second, 10*time.Millisecond)
+
+			require.EqualValues(t, 3, h.countReturning(t))
+			require.Empty(t, shutdown, "the teardown is still held open")
+			release()
+			select {
+			case err := <-shutdown:
+				require.NoError(t, err)
+			case <-time.After(10 * time.Second):
+				require.FailNow(t, "the shutdown did not return once the pin was released")
+			}
+		})
+
+		t.Run("a node whose index has shut down fails its reply", func(t *testing.T) {
+			h := neverFlushed(t)
+			require.NoError(t, h.idx.Shutdown(testCtx()))
+
+			_, err := h.repo.LocalCollectionObjectCount(testCtx(), countClassName, node1, 0)
+			require.ErrorIs(t, err, errObjectCountsClosed)
+		})
+
+		t.Run("a load, queued and then running", func(t *testing.T) {
+			h := neverFlushed(t, func(cfg *Config) { cfg.MaximumConcurrentShardLoads = 1 })
+			h.unload(t, "t0")
+			lazy := h.lazy(t, "t0")
+
+			// Blocks the load at this log line, partway through NewShard. The stored
+			// count must still be there while the shard is not in the map.
+			reached, unblock := make(chan struct{}), make(chan struct{})
+			var reachedOnce, unblockOnce sync.Once
+			release := func() { unblockOnce.Do(func() { close(unblock) }) }
+			t.Cleanup(release)
+			h.hookLogs(t, onMessage{msg: "loaded non-vector", fire: func(*logrus.Entry) {
+				reachedOnce.Do(func() { close(reached) })
+				<-unblock
+			}})
+
+			require.NoError(t, h.repo.shardLoadLimiter.Acquire(testCtx()))
+			var permitOnce sync.Once
+			releasePermit := func() { permitOnce.Do(h.repo.shardLoadLimiter.Release) }
+			t.Cleanup(releasePermit)
+
+			loaded := make(chan error, 1)
+			enterrors.GoWrapper(func() {
+				_, _, err := lazy.loadIfCold(testCtx())
+				loaded <- err
+			}, h.idx.logger)
+
+			// Queued: the load holds the wrapper's mutex and waits for the permit.
+			require.Eventually(t, func() bool {
+				if lazy.mutex.TryLock() {
+					lazy.mutex.Unlock()
+					return false
+				}
+				return true
+			}, 5*time.Second, 10*time.Millisecond)
+			require.EqualValues(t, 3, h.countReturning(t))
+
+			// Running: the load is inside NewShard.
+			releasePermit()
+			requireClosedWithin(t, reached, "the load should reach NewShard's log line")
+			require.EqualValues(t, 3, h.countReturning(t))
+
+			release()
+			select {
+			case err := <-loaded:
+				require.NoError(t, err)
+			case <-time.After(10 * time.Second):
+				require.FailNow(t, "the load did not finish")
+			}
+			require.EqualValues(t, 3, h.count(t))
+			_, ok := h.stored(t, "t0")
+			require.False(t, ok, "the finished load deletes the stored count")
+		})
+
+		t.Run("a load that finishes between the read of the shard and the store read", func(t *testing.T) {
+			h := neverFlushed(t)
+			h.unload(t, "t0")
+			lazy := h.lazy(t, "t0")
+			loads := 0
+			lazy.coldReadHook = func() {
+				if loads > 0 {
+					return
+				}
+				loads++
+				_, _, err := lazy.loadIfCold(testCtx())
+				require.NoError(t, err)
+			}
+
+			require.EqualValues(t, 3, h.count(t))
+			require.Equal(t, 1, loads, "the request read t0 as cold")
+			_, ok := h.stored(t, "t0")
+			require.False(t, ok, "the 3 comes from the loaded shard, not the store")
+		})
+
+		t.Run("a tenant reactivated and loaded between the read of the shard and the store read", func(t *testing.T) {
+			h := neverFlushed(t)
+			h.unload(t, "t0")
+			old := h.lazy(t, "t0")
+			loads := 0
+			old.coldReadHook = func() {
+				if loads > 0 {
+					return
+				}
+				loads++
+				// After these lines the map holds a new, loaded wrapper for t0.
+				h.setStatus(t, models.TenantActivityStatusCOLD, "t0")
+				h.setStatus(t, models.TenantActivityStatusHOT, "t0")
+				_, _, err := h.lazy(t, "t0").loadIfCold(testCtx())
+				require.NoError(t, err)
+			}
+
+			require.EqualValues(t, 3, h.count(t))
+			require.Equal(t, 1, loads, "the request read t0 as cold")
+			require.NotSame(t, old, h.lazy(t, "t0"), "the map holds a new wrapper")
+			_, ok := h.stored(t, "t0")
+			require.False(t, ok, "the 3 comes from the new wrapper's shard, not the store")
+		})
+
+		t.Run("the store holds the count from before the mark until after the publish", func(t *testing.T) {
+			h := neverFlushed(t)
+			lazy := h.lazy(t, "t0")
+			s := lazy.currentShard()
+			// With the store closed, the teardown's put and the load's delete each log their failure.
+			require.NoError(t, h.idx.objectCounts.view(func(func(string) (int64, bool)) {}))
+			require.NoError(t, h.idx.objectCounts.close())
+			var shutAtStore, loadedAtDelete []bool
+			h.hookLogs(t,
+				onMessage{msg: "store object count", fire: func(*logrus.Entry) {
+					shutAtStore = append(shutAtStore, s.shut.Load())
+				}},
+				onMessage{msg: "delete stored object count", fire: func(*logrus.Entry) {
+					loadedAtDelete = append(loadedAtDelete, lazy.currentShard() != nil)
+				}},
+			)
+
+			h.unload(t, "t0")
+			_, _, err := lazy.loadIfCold(testCtx())
+			require.NoError(t, err)
+
+			require.Equal(t, []bool{false}, shutAtStore, "the teardown stores the count before it marks the shard shut")
+			require.Equal(t, []bool{true}, loadedAtDelete, "the load deletes the count after it publishes the shard")
+		})
+	})
+
+	t.Run("Loads that do not go through a wrapper in the map", func(t *testing.T) {
+		t.Run("eager startup load", func(t *testing.T) {
+			for _, tc := range []struct {
+				name    string
+				opts    []func(*Config)
+				wrapped bool
+			}{
+				{
+					name: "bare shard",
+					opts: []func(*Config){func(cfg *Config) { cfg.EnableLazyLoadShards = boolPtr(false) }},
+				},
+				{
+					name: "loaded wrapper",
+					opts: []func(*Config){
+						func(cfg *Config) {
+							cfg.EnableLazyLoadShards = nil
+							cfg.LazyLoadShardCountThreshold = 1000
+						},
+						withShardUnloader(newFakeShardUnloader()),
+					},
+					wrapped: true,
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					h := newCountHarness(t, map[string][]string{"t0": node1}, tc.opts...)
+					h.write(t, "t0", 3, false)
+					h.restart(t)
+					shard := h.idx.shards.Load("t0")
+					if tc.wrapped {
+						lazy, ok := shard.(*LazyLoadShard)
+						require.True(t, ok)
+						require.NotNil(t, lazy.currentShard(), "the startup loads the wrapper")
+					} else {
+						require.IsType(t, &Shard{}, shard)
+					}
+
+					_, ok := h.stored(t, "t0")
+					require.False(t, ok, "the startup load deletes the stored count once the shard is in the map")
+					require.EqualValues(t, 3, h.count(t))
+				})
+			}
+		})
+
+		t.Run("activation through publishShard", func(t *testing.T) {
+			h := newCountHarness(t, map[string][]string{"t0": node1}, func(cfg *Config) { cfg.EnableLazyLoadShards = boolPtr(false) })
+			h.write(t, "t0", 3, false)
+			h.setStatus(t, models.TenantActivityStatusCOLD, "t0")
+			h.setStatus(t, models.TenantActivityStatusHOT, "t0")
+			require.IsType(t, &Shard{}, h.idx.shards.Load("t0"), "the activation loads the shard")
+
+			_, ok := h.stored(t, "t0")
+			require.False(t, ok, "the activation deletes the stored count once the shard is in the map")
+			require.EqualValues(t, 3, h.count(t))
+		})
+
+		t.Run("a wrapper loaded before it enters the map", func(t *testing.T) {
+			h := newCountHarness(t, map[string][]string{"t0": node1})
+			h.write(t, "t0", 3, false)
+			h.setStatus(t, models.TenantActivityStatusCOLD, "t0")
+			require.Nil(t, h.idx.shards.Load("t0"))
+
+			// As initLoadedLazyShard's callers do.
+			h.idx.shardCreateLocks.Lock("t0")
+			locked := true
+			defer func() {
+				if locked {
+					h.idx.shardCreateLocks.Unlock("t0")
+				}
+			}()
+			wrapper, err := h.idx.initLoadedLazyShard(testCtx(), "t0", h.idx.getClass(), h.idx.metrics.baseMetrics, loadOpts{})
+			require.NoError(t, err)
+			require.NotNil(t, wrapper.currentShard())
+
+			count, ok := h.stored(t, "t0")
+			require.True(t, ok, "a wrapper loaded outside the map keeps the stored count")
+			require.EqualValues(t, 3, count)
+			require.EqualValues(t, 3, h.count(t))
+
+			h.idx.publishShard("t0", wrapper)
+			locked = false
+			h.idx.shardCreateLocks.Unlock("t0")
+			_, ok = h.stored(t, "t0")
+			require.False(t, ok, "publishing the loaded wrapper deletes the stored count")
+			require.EqualValues(t, 3, h.count(t))
+		})
+	})
+}
+
+// hookLogs adds hooks to the harness logger, beside h.logs, until the test ends.
+func (h *countHarness) hookLogs(t *testing.T, extra ...logrus.Hook) {
+	t.Helper()
+	hooks := make(logrus.LevelHooks)
+	hooks.Add(h.logs)
+	for _, hook := range extra {
+		hooks.Add(hook)
+	}
+	original := h.logger.ReplaceHooks(hooks)
+	t.Cleanup(func() { h.logger.ReplaceHooks(original) })
 }
 
 func TestRoutingClientLocalCollectionObjectCount(t *testing.T) {
@@ -952,6 +1240,21 @@ func (panicOnMessage) Levels() []logrus.Level { return logrus.AllLevels }
 func (p panicOnMessage) Fire(entry *logrus.Entry) error {
 	if strings.Contains(entry.Message, string(p)) {
 		panic(entry.Message)
+	}
+	return nil
+}
+
+// onMessage is a logrus hook that calls fire with each entry whose message contains msg.
+type onMessage struct {
+	msg  string
+	fire func(*logrus.Entry)
+}
+
+func (onMessage) Levels() []logrus.Level { return logrus.AllLevels }
+
+func (o onMessage) Fire(entry *logrus.Entry) error {
+	if strings.Contains(entry.Message, o.msg) {
+		o.fire(entry)
 	}
 	return nil
 }

@@ -72,10 +72,18 @@ func (i *Index) replicaNodes() ([]string, error) {
 
 // LocalCollectionObjectCount sums the object counts of the shards of index that
 // this node owns. A shard's owner is its first replica, in replica order, that
-// appears in answering. A loaded shard is counted live. Any other shard is read
-// from the index's count store. A shard with no stored count adds 0, and its
-// count is gathered in the background. The call takes no exact count and reads
-// no disk beyond the store.
+// appears in answering. A loaded shard that is not shut adds the approximate
+// count of its objects bucket, memtables included. If that count fails, the
+// call logs it and reads the shard from the store instead. Without a stored
+// count it then adds 0. All other shards are read from the index's count store
+// in one read. A shard that is not loaded and has no stored count adds 0, and
+// its count is gathered in the background.
+//
+// The call takes no shard lock and does not wait for a load, unload or
+// teardown. It takes no exact count and reads no disk beyond the store. It
+// fails once the count store is closed, for example after the index shuts
+// down. If the store cannot be read for any other reason, the call logs it and
+// the shards it would have read add 0.
 //
 // When schemaVersion is non-zero, the call first waits for that version, so the
 // replica lists it reads are at least as new as the asker's.
@@ -93,7 +101,10 @@ func (db *DB) LocalCollectionObjectCount(ctx context.Context, index string, answ
 	if err != nil {
 		return 0, err
 	}
-	sum, missing := db.localObjectCount(ctx, idx, owned)
+	sum, missing, err := db.localObjectCount(idx, owned)
+	if err != nil {
+		return 0, err
+	}
 	if len(missing) > 0 {
 		idx.gatherObjectCounts(missing)
 	}
@@ -130,34 +141,85 @@ func (i *Index) ownedShards(node string, answering []string) ([]string, error) {
 }
 
 // localObjectCount sums the counts of the shards in names. It also returns the
-// shards whose count is unknown: not loaded and not in the count store.
-func (db *DB) localObjectCount(ctx context.Context, idx *Index, names []string) (sum int64, missing []string) {
+// shards whose count is unknown: not loaded and not in the count store. It
+// fails only when the count store is closed.
+func (db *DB) localObjectCount(idx *Index, names []string) (sum int64, missing []string, err error) {
 	var cold []string
 	for _, name := range names {
-		if shard := idx.shards.Load(name); shard != nil && shardIsLoaded(shard) {
-			sum += db.shardObjectCount(ctx, idx, name, shard, true)
+		shard := idx.shards.Load(name)
+		if count, live := db.liveObjectCount(shard); live {
+			sum += count
 			continue
 		}
+		afterColdRead(shard)
 		cold = append(cold, name)
 	}
 	if len(cold) == 0 {
-		return sum, nil
+		return sum, nil, nil
 	}
-	err := idx.objectCounts.view(func(lookup func(string) (int64, bool)) {
+	var stored int64
+	var unstored []string
+	err = idx.objectCounts.view(func(lookup func(string) (int64, bool)) {
 		for _, name := range cold {
 			if count, ok := lookup(name); ok {
-				sum += count
+				stored += count
 			} else {
-				missing = append(missing, name)
+				unstored = append(unstored, name)
 			}
 		}
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, errObjectCountsClosed):
+		return 0, nil, fmt.Errorf("read stored object counts of index %s: %w", idx.ID(), err)
+	case err != nil:
 		db.logger.WithField("action", "collection_object_count").WithField("index", idx.ID()).
 			Warnf("read stored object counts; %d shards count as 0: %v", len(cold), err)
-		return sum, cold
+		return sum, cold, nil
 	}
-	return sum, missing
+	sum += stored
+	// A load deletes a shard's stored count only after the loaded shard is in
+	// idx.shards. So a shard that loaded after the first pass read it as cold is
+	// found live here.
+	for _, name := range unstored {
+		if count, live := db.liveObjectCount(idx.shards.Load(name)); live {
+			sum += count
+			continue
+		}
+		missing = append(missing, name)
+	}
+	return sum, missing, nil
+}
+
+// liveObjectCount returns the approximate object count of shard, memtables
+// included. The bool is true only if shard is loaded and was not shut while it
+// was counted. It takes no lock and waits on nothing. For a *LazyLoadShard it
+// reads the loaded shard through currentShard. Any type other than *Shard and
+// *LazyLoadShard reads as not loaded.
+//
+// A shut shard is not counted here, because its store may be mid-teardown.
+// The teardown stored the count before it set shut. A failed count is logged
+// and reads as not loaded.
+func (db *DB) liveObjectCount(shard ShardLike) (int64, bool) {
+	var s *Shard
+	switch shard := shard.(type) {
+	case *Shard:
+		s = shard
+	case *LazyLoadShard:
+		s = shard.currentShard()
+	}
+	if s == nil || s.shut.Load() {
+		return 0, false
+	}
+	count, err := s.objectCountApproximate()
+	if s.shut.Load() {
+		return 0, false
+	}
+	if err != nil {
+		db.logger.WithField("action", "collection_object_count").WithField("shard", s.Name()).
+			Warnf("count objects of a loaded shard; it is read from the count store: %v", err)
+		return 0, false
+	}
+	return count, true
 }
 
 // gatherObjectCounts stores the count of each shard in names that is not loaded.

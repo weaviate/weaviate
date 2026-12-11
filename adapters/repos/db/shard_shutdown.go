@@ -410,6 +410,8 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func(count int64)) (e
 	}
 
 	// Counted before shut is set, so a panic here leaves the shard serving.
+	// It is also stored before shut is set. localObjectCount reads a shard marked
+	// shut from the count store, so the count must be there first.
 	count := s.countBeforeTeardown(ctx)
 	if count >= 0 {
 		if err := s.index.objectCounts.put(s.name, count); err != nil {

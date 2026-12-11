@@ -358,7 +358,14 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 		l.markLoaded(u, shard, !opts.noAccess)
 	}
 	// Only once published: a lock-free reader that finds the figures gone then finds the shard loaded.
+	// The stored object count is deleted too, but only if this wrapper is the one in the shard map.
+	// A count request that finds no stored count then finds the loaded shard through currentShard.
+	// A wrapper loaded before it is in the map keeps its stored count. publishShard or
+	// initAndStoreShards deletes it after storing the wrapper in the map.
 	l.forgetColdFigures()
+	if l.shardOpts.index.shards.Load(l.shardOpts.name) == l {
+		l.shardOpts.index.forgetObjectCount(l.shardOpts.name)
+	}
 
 	return shard, true, nil
 }
