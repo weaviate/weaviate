@@ -362,18 +362,24 @@ func (v *vectorIndexQueueDecoder) DecodeTask(data []byte) (queue.Task, error) {
 		id := binary.BigEndian.Uint64(data)
 		data = data[8:]
 
-		var alen int
+		var count int
 		if op == vectorIndexQueueLegacyMultiInsertOp {
-			alen = int(binary.BigEndian.Uint16(data))
+			count = int(binary.BigEndian.Uint16(data))
 			data = data[2:]
 		} else {
-			alen = int(binary.BigEndian.Uint32(data))
+			count = int(binary.BigEndian.Uint32(data))
 			data = data[4:]
 		}
-		// each token takes at least its 2-byte length: a larger count is
-		// corrupt and must not size the allocation below
-		if alen > len(data)/2 {
-			return nil, errors.Errorf("multi-vector record of doc %d counts %d tokens in %d bytes", id, alen, len(data))
+		alen, err := countMultiVectorTokens(data)
+		if err != nil {
+			return nil, errors.Wrapf(err, "multi-vector record of doc %d", id)
+		}
+		// a legacy count wrapped past 65,535 tokens, but the record holds them all
+		if op == vectorIndexQueueLegacyMultiInsertOp && uint16(alen) == uint16(count) {
+			count = alen
+		}
+		if alen != count {
+			return nil, errors.Errorf("multi-vector record of doc %d counts %d tokens but holds %d", id, count, alen)
 		}
 
 		// decode vector
@@ -408,6 +414,24 @@ func (v *vectorIndexQueueDecoder) DecodeTask(data []byte) (queue.Task, error) {
 	}
 
 	return nil, errors.Errorf("unknown operation: %d", op)
+}
+
+// countMultiVectorTokens counts the tokens of a multi-vector record's
+// payload, each a 2-byte dimension count followed by its floats.
+func countMultiVectorTokens(data []byte) (int, error) {
+	var n int
+	for len(data) > 0 {
+		if len(data) < 2 {
+			return 0, errors.Errorf("token %d cut short", n)
+		}
+		size := 2 + 4*int(binary.BigEndian.Uint16(data))
+		if len(data) < size {
+			return 0, errors.Errorf("token %d cut short", n)
+		}
+		data = data[size:]
+		n++
+	}
+	return n, nil
 }
 
 type Task[T dto.Embedding] struct {
