@@ -32,10 +32,6 @@ const (
 )
 
 func (h *HFresh) SearchByVector(ctx context.Context, vector []float32, k int, allowList helpers.AllowList) ([]uint64, []float32, error) {
-	if k <= 0 {
-		return nil, nil, nil
-	}
-
 	vector = h.normalizeVec(vector)
 
 	// this must run before any search path reads the quantizer or distancer,
