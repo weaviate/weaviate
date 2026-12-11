@@ -308,11 +308,20 @@ func ValidateReservedPropertyNameSuffix(name string) error {
 	return nil
 }
 
-// ReservedSuffixCollision returns the first existing property whose reserved
-// suffix or sidecar-shaped name would make it share a bucket with a property
+// ReplacedBucketDirSuffix is appended to a bucket's directory name while a
+// displaced bucket waits for removal.
+const ReplacedBucketDirSuffix = "___del"
+
+// ReservedSuffixCollision returns the first existing property whose bucket
+// would read as a reserved-suffix or migration-sidecar bucket of a property
 // called name. It is the reverse of [ValidateReservedPropertyNameSuffix], for
 // schemas that already hold such names.
 func ReservedSuffixCollision(name string, existing []string) (string, bool) {
+	bases := [...]string{
+		strings.ToLower(name),
+		strings.ToLower(name) + InternalSearchableSuffix,
+		strings.ToLower(name) + InternalRangeableSuffix,
+	}
 	for _, m := range existing {
 		for _, suffix := range reservedPropertyNameSuffixes {
 			if strings.EqualFold(m, name+suffix) {
@@ -320,9 +329,14 @@ func ReservedSuffixCollision(name string, existing []string) (string, bool) {
 			}
 		}
 		lower := strings.ToLower(m)
-		if i := strings.Index(lower, "__"); i >= 0 && PropertyNameIsSidecarShaped(lower) &&
-			strings.EqualFold(lower[:i], name) {
-			return m, true
+		for _, base := range bases {
+			if lower == base+ReplacedBucketDirSuffix {
+				return m, true
+			}
+			if rest, ok := strings.CutPrefix(lower, base+"__"); ok &&
+				slices.Contains(SidecarRoleWords, SidecarRoleWord(rest)) {
+				return m, true
+			}
 		}
 	}
 	return "", false
