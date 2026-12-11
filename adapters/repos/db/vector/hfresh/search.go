@@ -23,7 +23,6 @@ import (
 	"github.com/weaviate/weaviate/entities/concurrency"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/storobj"
-	"github.com/weaviate/weaviate/usecases/floatcomp"
 )
 
 const (
@@ -285,72 +284,8 @@ func (h *HFresh) SearchByVectorDistance(
 	maxLimit int64,
 	allow helpers.AllowList,
 ) ([]uint64, []float32, error) {
-	searchParams := common.NewSearchByDistParams(0, common.DefaultSearchByDistInitialLimit, common.DefaultSearchByDistInitialLimit, maxLimit)
-	var resultIDs []uint64
-	var resultDist []float32
-
-	recursiveSearch := func() (bool, error) {
-		totalLimit := searchParams.TotalLimit()
-		ids, dist, err := h.SearchByVector(ctx, vector, totalLimit, allow)
-		if err != nil {
-			return false, errors.Wrap(err, "vector search")
-		}
-
-		// if there is less results than given limit search can be stopped
-		shouldContinue := len(ids) >= totalLimit
-
-		// ensures the indexes aren't out of range
-		offsetCap := searchParams.OffsetCapacity(ids)
-		totalLimitCap := searchParams.TotalLimitCapacity(ids)
-
-		if offsetCap == totalLimitCap {
-			return false, nil
-		}
-
-		ids, dist = ids[offsetCap:totalLimitCap], dist[offsetCap:totalLimitCap]
-		for i := range ids {
-			if aboveThresh := dist[i] <= targetDistance; aboveThresh ||
-				floatcomp.InDelta(float64(dist[i]), float64(targetDistance), 1e-6) {
-				resultIDs = append(resultIDs, ids[i])
-				resultDist = append(resultDist, dist[i])
-			} else {
-				// as soon as we encounter a certainty which
-				// is below threshold, we can stop searching
-				shouldContinue = false
-				break
-			}
-		}
-
-		return shouldContinue, nil
-	}
-
-	shouldContinue, err := recursiveSearch()
-	if err != nil {
-		return nil, nil, err
-	}
-
-	for shouldContinue {
-		searchParams.Iterate()
-		if searchParams.MaxLimitReached() {
-			h.logger.
-				WithField("action", "unlimited_vector_search").
-				Warnf("maximum search limit of %d results has been reached",
-					searchParams.MaximumSearchLimit())
-			break
-		}
-
-		err = ctx.Err()
-		if err != nil {
-			return nil, nil, err
-		}
-
-		shouldContinue, err = recursiveSearch()
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-
-	return resultIDs, resultDist, nil
+	return common.SearchByDistance(ctx, vector, targetDistance, maxLimit, allow,
+		h.SearchByVector, h.logger)
 }
 
 type Result struct {
