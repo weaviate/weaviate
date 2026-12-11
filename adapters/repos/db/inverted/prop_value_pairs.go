@@ -15,8 +15,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	entsInverted "github.com/weaviate/weaviate/entities/inverted"
 
 	"github.com/weaviate/weaviate/entities/concurrency"
@@ -142,17 +144,15 @@ func (pv *propValuePair) resolveDocIDsAndOr(ctx context.Context, s *Searcher) (*
 
 	maxN := 32                           // number of children to be fetched before merging them
 	dbmCh := make(chan *docBitmap, maxN) // subresults to merge
-	resultCh := make(chan *docBitmap, 1) // merge result
+	closeDbmCh := sync.OnceFunc(func() { close(dbmCh) })
+	// a child panicking on this goroutine must still end the merge
+	defer closeDbmCh()
 	var err error
 
 	// merge runs alongside child resolution, which already splits the budget
 	// across children: deliberate mild overshoot (mirrors roaringsetrange/reader.go).
 	mergeConc := concurrency.BudgetFromCtxCapped(ctx, concurrency.SROAR_MERGE)
-
-	// merge subresults in separate goroutine using dbmCh (in) and resultCh (out)
-	enterrors.GoWrapper(func() {
-		processDocIDs(maxN, pv.operator, dbmCh, resultCh, mergeConc)
-	}, s.logger)
+	waitMerge := startMerge(maxN, pv.operator, dbmCh, mergeConc, s.logger)
 
 	outerConcurrencyLimit := concurrency.BudgetFromCtx(ctx, concurrency.GOMAXPROCS)
 	if outerConcurrencyLimit <= 1 {
@@ -208,11 +208,9 @@ func (pv *propValuePair) resolveDocIDsAndOr(ctx context.Context, s *Searcher) (*
 		}
 	}
 
-	close(dbmCh)
-	result := <-resultCh
-
+	closeDbmCh()
+	result, err := waitMerge(err)
 	if err != nil {
-		result.release()
 		return nil, fmt.Errorf("nested AND/OR query: %w", err)
 	}
 	return result, nil
@@ -234,19 +232,43 @@ func (pv *propValuePair) resolveDocIDsNot(ctx context.Context, s *Searcher) (*do
 	return dbm, nil
 }
 
-// processDocIDs merges received from dbmCh channel docBitmaps and sends result to resultCh channel.
-// Children are merged in batches of size [maxN]
-func processDocIDs(maxN int, operator filters.Operator, dbmCh <-chan *docBitmap, resultCh chan<- *docBitmap, maxConc int) {
-	dbms := make([]*docBitmap, 0, maxN)
+// startMerge merges the docBitmaps sent on dbmCh in a goroutine until dbmCh is
+// closed. wait returns the merged bitmap, or fails with resolveErr, else with a
+// merge panic. wait releases a merged bitmap that resolveErr discards.
+func startMerge(maxN int, operator filters.Operator, dbmCh <-chan *docBitmap, maxConc int,
+	logger logrus.FieldLogger,
+) (wait func(resolveErr error) (*docBitmap, error)) {
 	var result *docBitmap
-	defer func() {
-		if result == nil {
-			empty := newDocBitmap()
-			result = &empty
+	errCh := enterrors.GoWrapperWithErrorCh(func() {
+		result = processDocIDs(maxN, operator, dbmCh, maxConc)
+	}, logger)
+
+	return func(resolveErr error) (*docBitmap, error) {
+		mergeErr := <-errCh
+		switch {
+		case resolveErr != nil:
+			if mergeErr == nil {
+				result.release()
+			}
+			return nil, resolveErr
+		case mergeErr != nil:
+			return nil, mergeErr
+		default:
+			return result, nil
 		}
-		resultCh <- result
+	}
+}
+
+// processDocIDs merges docBitmaps received from dbmCh, in batches of size [maxN].
+func processDocIDs(maxN int, operator filters.Operator, dbmCh <-chan *docBitmap, maxConc int) *docBitmap {
+	// this keeps receiving after a merge panic, so senders never block on a full dbmCh
+	defer func() {
+		for dbm := range dbmCh {
+			dbm.release()
+		}
 	}()
 
+	dbms := make([]*docBitmap, 0, maxN)
 	for dbm := range dbmCh {
 		dbms = append(dbms, dbm)
 		// merge if [maxN] children is received
@@ -257,8 +279,10 @@ func processDocIDs(maxN int, operator filters.Operator, dbmCh <-chan *docBitmap,
 	// merge remaining children
 	if dbms = mergeDocIDs(operator, dbms, maxConc); len(dbms) > 0 {
 		// merged result is first element of docBitmaps slice
-		result = dbms[0]
+		return dbms[0]
 	}
+	empty := newDocBitmap()
+	return &empty
 }
 
 func mergeBitmapsAndOrWithDenyList(a, b *docBitmap, operator filters.Operator, maxConc int) *docBitmap {

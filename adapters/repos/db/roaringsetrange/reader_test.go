@@ -266,8 +266,8 @@ func TestCombinedReader(t *testing.T) {
 	}
 
 	t.Run("segments + memtable readers", func(t *testing.T) {
-		seg1Reader := NewSegmentReader(NewGaplessSegmentCursor(newFakeSegmentCursor(mt1)))
-		seg2Reader := NewSegmentReader(NewGaplessSegmentCursor(newFakeSegmentCursor(mt2)))
+		seg1Reader := NewSegmentReader(NewGaplessSegmentCursor(newFakeSegmentCursor(mt1)), logger)
+		seg2Reader := NewSegmentReader(NewGaplessSegmentCursor(newFakeSegmentCursor(mt2)), logger)
 		mtReader := NewMemtableReader(mt3)
 
 		reader := NewCombinedReader([]InnerReader{seg1Reader, seg2Reader, mtReader}, func() {}, 4, logger)
@@ -346,6 +346,58 @@ func TestCombinedReaderInnerReaders(t *testing.T) {
 		assert.Equal(t, 0, innerReader2.InUseCounter())
 		assert.Equal(t, 0, innerReader3.InUseCounter())
 	})
+
+	// A panicking inner reader must fail the read, never block it or skip releasing the others' results.
+	t.Run("panicking inner reader fails the read and releases the others", func(t *testing.T) {
+		testCases := []struct {
+			name    string
+			panicAt int
+			readers int
+		}{
+			{name: "only reader, on the calling goroutine", panicAt: 0, readers: 1},
+			{name: "first reader, on the calling goroutine", panicAt: 0, readers: 3},
+			{name: "later reader, in the error group", panicAt: 1, readers: 3},
+		}
+
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				innerReaders := make([]InnerReader, tc.readers)
+				fakes := []*fakeInnerReader{}
+				for i := range innerReaders {
+					if i == tc.panicAt {
+						innerReaders[i] = panickingInnerReader{}
+						continue
+					}
+					fake := newFakeInnerReader(roaringset.NewBitmap(uint64(i)), nil, nil)
+					fakes = append(fakes, fake)
+					innerReaders[i] = fake
+				}
+				reader := NewCombinedReader(innerReaders, func() {}, 4, logger)
+
+				done := make(chan error, 1)
+				go func() {
+					_, _, err := reader.Read(context.Background(), 0, filters.OperatorGreaterThanEqual)
+					done <- err
+				}()
+
+				select {
+				case err := <-done:
+					require.ErrorContains(t, err, "corrupt segment")
+					for _, fake := range fakes {
+						assert.Equal(t, 0, fake.InUseCounter())
+					}
+				case <-time.After(5 * time.Second):
+					require.FailNow(t, "Read blocked on a panicking inner reader")
+				}
+			})
+		}
+	})
+}
+
+type panickingInnerReader struct{}
+
+func (panickingInnerReader) Read(context.Context, uint64, filters.Operator) (roaringset.BitmapLayer, func(), error) {
+	panic("corrupt segment")
 }
 
 // A ContainsAny on a rangeable-only property reads once per value, so its slow-query record must stay bounded.
