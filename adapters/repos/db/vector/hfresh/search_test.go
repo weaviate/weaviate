@@ -28,7 +28,9 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/testinghelpers"
 	"github.com/weaviate/weaviate/entities/concurrency"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/storobj"
+	ent "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 )
 
 func TestSearchTreatsPartiallyInitializedDimensionsAsEmptyIndex(t *testing.T) {
@@ -486,4 +488,27 @@ func TestSearchReturnsMoreThanRescoreLimit(t *testing.T) {
 	ids, _, err := index.SearchByVector(t.Context(), vectors[0], count, nil)
 	require.NoError(t, err)
 	require.Len(t, ids, count)
+}
+
+// A config update during searches must not race with their reads of it.
+func TestSearchDuringConfigUpdate(t *testing.T) {
+	vectors := createTestVectors(32, 200)
+	index := newSearchTestIndex(t, vectors, nil)
+	uc := ent.NewDefaultUserConfig()
+
+	eg := enterrors.NewErrorGroupWrapper(index.logger)
+	eg.Go(func() error {
+		for range 50 {
+			err := index.UpdateUserConfig(uc, func() {})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	for range 50 {
+		_, _, err := index.SearchByVector(t.Context(), vectors[0], 10, nil)
+		require.NoError(t, err)
+	}
+	require.NoError(t, eg.Wait())
 }
