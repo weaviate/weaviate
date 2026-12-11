@@ -48,10 +48,9 @@ func (v *Validator) vector(ctx context.Context, class *models.Class,
 			}
 			incomingObject.Vectors = map[string]models.Vector{namedVectorName: models.Vector(vector)}
 			incomingObject.Vector = nil
-			return nil
+		} else {
+			return fmt.Errorf("collection %v configuration does not have single vector index", class.Class)
 		}
-
-		return fmt.Errorf("collection %v configuration does not have single vector index", class.Class)
 	}
 
 	var incomingTargetVectors []string

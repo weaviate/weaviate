@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/vectorindex"
 	"github.com/weaviate/weaviate/entities/versioned"
 )
 
@@ -147,6 +149,41 @@ func TestUpdateClass_StoredInvalidTargetVectorName(t *testing.T) {
 			}
 			require.NoError(t, err)
 			fakeSchemaManager.AssertCalled(t, "ReplaceClass", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// HFresh derives longer file names from the vector name than the other index
+// types, so a name within the general limit can still be too long for it.
+func TestAddClass_TargetVectorNameTooLongForIndexType(t *testing.T) {
+	for _, tc := range []struct {
+		indexType string
+		nameLen   int
+		valid     bool
+	}{
+		{indexType: vectorindex.VectorIndexTypeHFresh, nameLen: 221},
+		{indexType: vectorindex.VectorIndexTypeHFresh, nameLen: schema.TargetVectorNameMaxLength},
+		{indexType: vectorindex.VectorIndexTypeHNSW, nameLen: schema.TargetVectorNameMaxLength, valid: true},
+	} {
+		t.Run(fmt.Sprintf("%s/%d", tc.indexType, tc.nameLen), func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			fakeSchemaManager.On("AddClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+			fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return(nil).Maybe()
+
+			cfg := namedVectorConfig()
+			cfg.VectorIndexType = tc.indexType
+			class := &models.Class{
+				Class:             "Book",
+				VectorConfig:      map[string]models.VectorConfig{"a" + strings.Repeat("b", tc.nameLen-1): cfg},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			_, _, err := handler.AddClass(context.Background(), nil, class)
+			if tc.valid {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "should not be longer than 220 characters")
+			fakeSchemaManager.AssertNotCalled(t, "AddClass", mock.Anything, mock.Anything)
 		})
 	}
 }

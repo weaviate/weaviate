@@ -1272,6 +1272,14 @@ func (i *Index) setUnindexableTargetVectors(targetVectors []string) {
 	i.unindexableTargetVectors.Store(&set)
 }
 
+// leavesMissingVectorIndexUnindexed reports whether a put, merge or batch
+// stores a vector without indexing it when the shard has no index for it: its
+// name cannot hold an index, or it is a named vector called "" on a shard
+// without a legacy vector.
+func (i *Index) leavesMissingVectorIndexUnindexed(targetVector string) bool {
+	return targetVector == "" || i.isUnindexableTargetVector(targetVector)
+}
+
 // isUnindexableTargetVector reports whether targetVector is a named vector of
 // this collection that has no index because of its name. A write carrying it
 // stores the vector and skips indexing it.

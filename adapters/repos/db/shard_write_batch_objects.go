@@ -351,7 +351,7 @@ func (ob *objectsBatcher) storeAdditionalStorageWithAsyncQueue(ctx context.Conte
 	for targetVector, vectors := range targetVectors {
 		queue, ok := ob.shard.GetVectorIndexQueue(targetVector)
 		if !ok {
-			if ob.shard.Index().isUnindexableTargetVector(targetVector) {
+			if ob.shard.Index().leavesMissingVectorIndexUnindexed(targetVector) {
 				continue
 			}
 			ob.setErrorAtIndex(fmt.Errorf("queue not found for target vector %s", targetVector), 0)

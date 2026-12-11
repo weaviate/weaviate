@@ -113,15 +113,6 @@ func (s *Shard) isTargetVectorLegacyWithLock(targetVector string) bool {
 	return s.vectorIndex != nil && targetVector == modelsext.DefaultNamedVectorName
 }
 
-// leavesMissingVectorIndexUnindexed reports whether a single put or merge
-// stores a named vector without indexing it when this shard has no index for
-// it: its name cannot hold an index, or it is a named vector called "" on a
-// shard without a legacy vector (the legacy vector's own update only runs
-// when the legacy index exists, so it never reaches this miss).
-func (s *Shard) leavesMissingVectorIndexUnindexed(targetVector string) bool {
-	return targetVector == "" || s.index.isUnindexableTargetVector(targetVector)
-}
-
 func (s *Shard) hasLegacyVectorIndex() bool {
 	_, ok := s.GetVectorIndex("")
 	return ok

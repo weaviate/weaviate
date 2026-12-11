@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted/stopwords"
 	"github.com/weaviate/weaviate/adapters/repos/db/ttl"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
@@ -1565,8 +1566,10 @@ func (h *Handler) validateVectorSettingsAgainst(class, initial *models.Class) er
 }
 
 // validateNewTargetVectors checks each named vector the schema does not store
-// yet. Its name must be valid, and its vectorizer must be exactly one module. A stored invalid name is accepted, after
-// confirming it with the leader, so its class can still be updated.
+// yet. Its name must be valid and short enough for its index's file names,
+// and its vectorizer must be exactly one module. A stored invalid name is
+// accepted, after confirming it with the leader, so its class can still be
+// updated.
 func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
 	var stored []string
 	for targetVector, cfg := range class.VectorConfig {
@@ -1580,6 +1583,11 @@ func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
 		}
 		if err := schema.ValidateTargetVectorName(targetVector); err != nil {
 			return err
+		}
+		if maxLen := helpers.MaxTargetVectorNameLen(cfg.VectorIndexType); len(targetVector) > maxLen {
+			return fmt.Errorf("class.VectorConfig target vector name %q is not valid. "+
+				"Target vector name should not be longer than %d characters for vector index type %q",
+				targetVector, maxLen, cfg.VectorIndexType)
 		}
 		if err := schema.ValidateTargetVectorVectorizer(cfg.Vectorizer); err != nil {
 			return err
