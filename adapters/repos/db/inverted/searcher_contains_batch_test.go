@@ -686,7 +686,7 @@ func TestExtractContains_ValueSharedAcrossClasses(t *testing.T) {
 			second: step{class: ignoreClass, wantKeys: unfolded},
 		},
 		{name: "uuid on two classes", values: uuids, first: step{class: uuidClass}, second: step{class: otherUUIDClass}, wantSameBuild: true},
-		{name: "text on two classes", values: accented, first: step{class: textClass}, second: step{class: otherTextClass}},
+		{name: "text keys by class name", values: accented, first: step{class: textClass}, second: step{class: otherTextClass}},
 		{name: "equal analyzer configs", values: accented, first: step{class: foldClass}, second: step{class: foldCopyClass}, wantSameBuild: true},
 		{name: "nil and empty analyzer", values: accented, first: step{class: textClass}, second: step{class: emptyAnalyzerClass}, wantSameBuild: true},
 	}

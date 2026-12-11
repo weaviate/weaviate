@@ -19,7 +19,8 @@ import (
 )
 
 // ContainsEncoding is what a batched Contains key build reads besides the values.
-// Equal reports whether two encodings build the same keys from the same values.
+// Equal must report true only when both encodings build the same keys from the
+// same values. A false result costs one more build.
 type ContainsEncoding interface {
 	Equal(other ContainsEncoding) bool
 }

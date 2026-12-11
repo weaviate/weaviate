@@ -1212,12 +1212,14 @@ func containsValueCount(value interface{}) int {
 type containsEncoding struct {
 	batchType containsBatchType
 	// className and analyzer are zero unless batchType is containsBatchTextField.
+	// className is compared because encodeTextFieldKeys passes it to AnalyzeBatch,
+	// which may pick a tokenizer by class.
 	className string
 	analyzer  models.TextAnalyzerConfig
 }
 
-func newContainsEncoding(batchType containsBatchType, property *models.Property, class *models.Class) containsEncoding {
-	enc := containsEncoding{batchType: batchType}
+func newContainsEncoding(batchType containsBatchType, property *models.Property, class *models.Class) *containsEncoding {
+	enc := &containsEncoding{batchType: batchType}
 	if batchType != containsBatchTextField {
 		return enc
 	}
@@ -1228,16 +1230,18 @@ func newContainsEncoding(batchType containsBatchType, property *models.Property,
 	return enc
 }
 
-func (e containsEncoding) Equal(other filters.ContainsEncoding) bool {
-	o, ok := other.(containsEncoding)
+// Equal compares the whole analyzer config, so a field the build starts reading
+// cannot be missed. Configs differing only in unread fields cost one more build.
+func (e *containsEncoding) Equal(other filters.ContainsEncoding) bool {
+	o, ok := other.(*containsEncoding)
 	return ok && e.batchType == o.batchType && e.className == o.className &&
-		reflect.DeepEqual(e.analyzer, o.analyzer)
+		reflect.DeepEqual(&e.analyzer, &o.analyzer)
 }
 
 // buildContainsKeys extracts the typed values and encodes them for the batch
 // type classifyContainsBatch chose. A value that fails to encode is an error
 // rather than a desugar, which would only fail again per value.
-func (s *Searcher) buildContainsKeys(encoding containsEncoding, value interface{}) (inverted.SortedKeys, error) {
+func (s *Searcher) buildContainsKeys(encoding *containsEncoding, value interface{}) (inverted.SortedKeys, error) {
 	switch batchType := encoding.batchType; batchType {
 	case containsBatchUUID:
 		values, err := s.extractStringArray(value)
