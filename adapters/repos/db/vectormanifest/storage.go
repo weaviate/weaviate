@@ -39,6 +39,8 @@ func storageDirs(shardDir string, state dynamic.StateOps, indexType, physicalID 
 		return []string{flatDir}, nil
 	case vectorindex.VectorIndexTypeHFresh:
 		return []string{filepath.Join(shardDir, helpers.HFreshDirName(physicalID))}, nil
+	case vectorindex.VectorIndexTypePostingEdge:
+		return []string{filepath.Join(shardDir, helpers.PostingEdgeDirName(physicalID))}, nil
 	case vectorindex.VectorIndexTypeDYNAMIC:
 		upgraded, err := dynamic.UpgradedInState(state, shardDir, physicalID)
 		if err != nil {
