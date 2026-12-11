@@ -194,6 +194,9 @@ func configureAuthorizer(appState *state.State) error {
 	} else if appState.ServerConfig.Config.Authorization.AdminList.Enabled {
 		appState.Authorizer = adminlist.New(appState.ServerConfig.Config.Authorization.AdminList)
 	} else {
+		if appState.ServerConfig.Config.Authentication.AnonymousAccess.Enabled {
+			appState.Logger.Warn("Anonymous access is enabled and no authorization is configured. Server will grant full admin permissions for unauthenticated requests.")
+		}
 		appState.Authorizer = &authorization.DummyAuthorizer{}
 	}
 

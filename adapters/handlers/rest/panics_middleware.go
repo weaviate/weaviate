@@ -23,14 +23,12 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-func makeCatchPanics(logger logrus.FieldLogger, metricRequestsTotal restApiRequestsTotal) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			pw := &panicResponseWriter{ResponseWriter: w}
-			defer handlePanics(logger, metricRequestsTotal, r, pw)
-			next.ServeHTTP(pw, r)
-		})
-	}
+func addCatchPanics(next http.Handler, logger logrus.FieldLogger, metricRequestsTotal restApiRequestsTotal) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pw := &panicResponseWriter{ResponseWriter: w}
+		defer handlePanics(logger, metricRequestsTotal, r, pw)
+		next.ServeHTTP(pw, r)
+	})
 }
 
 // panicResponseWriter records whether the handler wrote anything, so a

@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/rs/cors"
 	"github.com/sirupsen/logrus"
 
+	"github.com/weaviate/weaviate/adapters/handlers/internal"
 	restCtx "github.com/weaviate/weaviate/adapters/handlers/rest/context"
 	restsearch "github.com/weaviate/weaviate/adapters/handlers/rest/search"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
@@ -91,7 +93,7 @@ func acceptsConsistencyLevel(route *middleware.MatchedRoute) bool {
 	return false
 }
 
-func addHandleRoot(next http.Handler) http.Handler {
+func addRedirectToV1(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.String() == "/" {
 			w.Header().Add("Location", "/v1")
@@ -110,34 +112,33 @@ func addHandleRoot(next http.Handler) http.Handler {
 // Contains "x-api-key", "x-api-token" for legacy reasons, older interfaces might need these headers.
 func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Context, telemeter *telemetry.Telemeter) func(http.Handler) http.Handler {
 	return func(handler http.Handler) http.Handler {
-		handleCORS := cors.New(cors.Options{
-			OptionsPassthrough: true,
-			AllowedMethods:     strings.Split(appState.ServerConfig.Config.CORS.AllowMethods, ","),
-			AllowedHeaders:     strings.Split(appState.ServerConfig.Config.CORS.AllowHeaders, ","),
-			AllowedOrigins:     strings.Split(appState.ServerConfig.Config.CORS.AllowOrigin, ","),
-		}).Handler
-		handler = handleCORS(handler)
-		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
-		handler = makeAddLogging(appState.Logger)(handler)
+		// Innermost ----------------------------------------------------------
 		if appState.ServerConfig.Config.Monitoring.Enabled {
-			handler = makeAddMonitoring(appState.Metrics)(handler)
+			handler = addMonitoring(handler, appState.Metrics)
 		}
-		handler = addPreflight(handler, appState.ServerConfig.Config.CORS)
-		handler = addLiveAndReadyness(appState, handler)
-		handler = addHandleRoot(handler)
-		// Add client tracking middleware early in the chain to capture all requests
+
+		handler = addSearchBodyLimit(handler)
+		handler = addOperationalMode(appState, handler)
+		handler = swagger_middleware.AddMiddleware([]byte(SwaggerJSON), handler)
+
+		handler = addCORS(handler, appState)
+		handler = addRejectSimplePOST(handler)
+		handler = internal.VerifyHost(handler, appState)
+		handler = addLiveAndReadiness(handler, appState)
+		handler = addRedirectToV1(handler)
+		handler = addLogging(handler, appState.Logger)
+
 		if telemeter != nil {
 			handler = telemetry.ClientTrackingMiddleware(telemeter.GetClientTracker(), telemeter.GetIntegrationTracker())(handler)
 		}
-		handler = addInjectHeadersIntoContext(handler)
-		handler = makeCatchPanics(appState.Logger, newPanicsRequestsTotal(appState.Metrics, appState.Logger))(handler)
+
+		handler = addHeadersToContext(handler)
 		handler = addSourceIpToContext(handler)
 		handler = addClientIdentifierToContext(handler)
-		handler = addOperationalMode(appState, handler)
-		handler = addSearchBodyLimit(handler)
-		handler = addMatchedRoute(context, handler)
-		// Add OpenTelemetry tracing middleware (only has an effect if tracing is enabled)
+		handler = addRouteInfoToContext(context, handler)
+
 		handler = monitoring.AddTracingToHTTPMiddleware(handler, appState.Logger)
+		handler = addCatchPanics(handler, appState.Logger, newPanicsRequestsTotal(appState.Metrics, appState.Logger))
 		if appState.ServerConfig.Config.Monitoring.Enabled {
 			handler = monitoring.InstrumentHTTP(
 				handler,
@@ -148,8 +149,14 @@ func makeSetupGlobalMiddleware(appState *state.State, context *middleware.Contex
 				appState.HTTPServerMetrics.ResponseBodySize,
 			)
 		}
+		// Outermost ----------------------------------------------------------
+
 		return handler
 	}
+}
+
+func addCORS(next http.Handler, state *state.State) http.Handler {
+	return cors.New(state.ServerConfig.Config.CORS.Options()).Handler(next)
 }
 
 // staticRoute is used to convert routes in our main http server into static routes
@@ -174,52 +181,48 @@ func staticRoute(context *middleware.Context) monitoring.StaticRouteLabel {
 	}
 }
 
-func makeAddLogging(logger logrus.FieldLogger) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			logger.
-				WithField("action", "restapi_request").
-				WithField("method", r.Method).
-				WithField("url", r.URL).
-				Debug("received HTTP request")
-			next.ServeHTTP(w, r)
-		})
-	}
+func addLogging(next http.Handler, logger *logrus.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		logger.
+			WithField("action", "restapi_request").
+			WithField("method", r.Method).
+			WithField("url", r.URL).
+			Debug("received HTTP request")
+		next.ServeHTTP(w, r)
+	})
 }
 
-func makeAddMonitoring(metrics *monitoring.PrometheusMetrics) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			before := time.Now()
-			route := middleware.MatchedRouteFrom(r)
-			isBatch := strings.ToUpper(r.Method) == http.MethodPost && route != nil && route.PathPattern == "/v1/batch/objects"
+func addMonitoring(next http.Handler, metrics *monitoring.PrometheusMetrics) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		before := time.Now()
+		route := middleware.MatchedRouteFrom(r)
+		isBatch := strings.ToUpper(r.Method) == http.MethodPost && route != nil && route.PathPattern == "/v1/batch/objects"
 
-			var batchNamespace *restCtx.BatchNamespace
-			if isBatch {
-				var ctx context.Context
-				ctx, batchNamespace = restCtx.WithBatchNamespaceSlot(r.Context())
-				r = r.WithContext(ctx)
+		var batchNamespace *restCtx.BatchNamespace
+		if isBatch {
+			var ctx context.Context
+			ctx, batchNamespace = restCtx.WithBatchNamespaceSlot(r.Context())
+			r = r.WithContext(ctx)
+		}
+
+		next.ServeHTTP(w, r)
+
+		if isBatch {
+			metrics.BatchTime.With(prometheus.Labels{
+				"operation":  "total_api_level",
+				"class_name": "n/a",
+				"shard_name": "n/a",
+			}).
+				Observe(float64(time.Since(before) / time.Millisecond))
+
+			size, ok := batchRequestSize(r)
+			if !ok {
+				return
 			}
-
-			next.ServeHTTP(w, r)
-
-			if isBatch {
-				metrics.BatchTime.With(prometheus.Labels{
-					"operation":  "total_api_level",
-					"class_name": "n/a",
-					"shard_name": "n/a",
-				}).
-					Observe(float64(time.Since(before) / time.Millisecond))
-
-				size, ok := batchRequestSize(r)
-				if !ok {
-					return
-				}
-				metrics.BatchSizeBytes.WithLabelValues("rest", batchNamespace.Namespace).
-					Observe(float64(size))
-			}
-		})
-	}
+			metrics.BatchSizeBytes.WithLabelValues("rest", batchNamespace.Namespace).
+				Observe(float64(size))
+		}
+	})
 }
 
 // batchRequestSize reports the body size to record as batch_size_bytes.
@@ -237,21 +240,7 @@ func batchRequestSize(r *http.Request) (int64, bool) {
 	return monitoring.BytesRead(r)
 }
 
-func addPreflight(next http.Handler, cfg config.CORS) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", cfg.AllowOrigin)
-		w.Header().Set("Access-Control-Allow-Methods", cfg.AllowMethods)
-		w.Header().Set("Access-Control-Allow-Headers", cfg.AllowHeaders)
-
-		if r.Method == "OPTIONS" {
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
-}
-
-func addInjectHeadersIntoContext(next http.Handler) http.Handler {
+func addHeadersToContext(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		changed := false
@@ -270,7 +259,7 @@ func addInjectHeadersIntoContext(next http.Handler) http.Handler {
 	})
 }
 
-func addLiveAndReadyness(state *state.State, next http.Handler) http.Handler {
+func addLiveAndReadiness(next http.Handler, state *state.State) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.String() == "/v1/.well-known/live" {
 			w.WriteHeader(http.StatusOK)
@@ -310,12 +299,12 @@ func nodeReady(state *state.State) bool {
 // readyPollInterval paces the readiness polling; GetMeta may call module sidecars.
 const readyPollInterval = time.Second
 
-// addMatchedRoute stores the route the router will dispatch to in the request
+// addRouteInfoToContext stores the route the router will dispatch to in the request
 // context. The operational-mode gate, the search body cap, the batch metrics
 // and the anonymous-access bypass classify the request by that route's
 // PathPattern. The router reuses a route it finds in the context. An
 // unmatched request passes through unchanged.
-func addMatchedRoute(context *middleware.Context, next http.Handler) http.Handler {
+func addRouteInfoToContext(context *middleware.Context, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, routed, ok := context.RouteInfo(r); ok {
 			r = routed
@@ -413,4 +402,34 @@ func whitelist(path string, whitelist map[string]struct{}) bool {
 		return true
 	}
 	return false
+}
+
+// [Simple] requests are not preflighted by browsers and may bypass CORS checks.
+// Weaviate's REST endpoints are all JSON over HTTP, so clients running in the
+// browser is expected to set Content-Type: application/json on POST requests.
+// This prevents the request from being treated as a "simple request".
+//
+// [Simple]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS#simple_requests
+func addRejectSimplePOST(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodOptions:
+			if r.Header.Get("Access-Control-Request-Method") == http.MethodPost {
+				w.Header().Add("Accept-Post", "application/json")
+				w.Header().Add("Accept-Post", "application/yaml")
+			}
+		case http.MethodPost:
+			if r.Header.Get("Origin") != "" {
+				ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+				if err != nil || (ct != "application/json" && ct != "application/yaml") {
+					w.Header().Add("Accept-Post", "application/json")
+					w.Header().Add("Accept-Post", "application/yaml")
+					http.Error(w, "invalid Content-Type for POST request", http.StatusUnsupportedMediaType)
+					return
+				}
+
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/rs/cors"
 	"google.golang.org/grpc"
 
+	"github.com/weaviate/weaviate/adapters/handlers/internal"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -39,13 +40,17 @@ import (
 // layer, so the 503 it returns while draining carries CORS headers. A query is
 // bounded by the server's write timeout; see withQueryDeadline.
 func NewHandler(grpcServer *grpc.Server, state *state.State, tracker *Tracker) (http.Handler, error) {
-	opts := []vanguard.ServiceOption{}
-	opts = append(opts, vanguard.WithMaxMessageBufferBytes(msgBufferLimit(state.ServerConfig.Config.GRPC.MaxMsgSize)))
-	transcoder, err := vanguardgrpc.NewTranscoder(grpcServer, vanguard.WithDefaultServiceOptions(opts...))
+	transcoder, err := vanguardgrpc.NewTranscoder(grpcServer, vanguard.WithDefaultServiceOptions(
+		vanguard.WithMaxMessageBufferBytes(msgBufferLimit(state.ServerConfig.Config.GRPC.MaxMsgSize)),
+	))
 	if err != nil {
 		return nil, fmt.Errorf("build grpc-web transcoder: %w", err)
 	}
-	return cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(tracker.wrap(withQueryDeadline(transcoder))), nil
+	handler := withQueryDeadline(transcoder)
+	handler = tracker.handler(handler)
+	handler = cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(handler)
+	handler = internal.VerifyHost(handler, state)
+	return handler, nil
 }
 
 // withQueryDeadline bounds a Search or Aggregate request by the write timeout
@@ -71,28 +76,40 @@ func isQueryMethod(urlPath string) bool {
 	return urlPath == pb.Weaviate_Search_FullMethodName || urlPath == pb.Weaviate_Aggregate_FullMethodName
 }
 
+var (
+	// grpc-web/Connect protocol headers not present in the general REST
+	// allowlist. Connect-Protocol-Version is mandatory for Connect-JSON clients.
+	allowedHeaders = []string{
+		"X-Grpc-Web",
+		"X-User-Agent",
+		"Grpc-Timeout",
+		"Connect-Protocol-Version",
+		"Connect-Timeout-Ms",
+		"X-Weaviate-Client",
+	}
+	exposedHeaders = []string{
+		"Grpc-Status",
+		"Grpc-Message",
+		"Grpc-Status-Details-Bin",
+	}
+)
+
 // corsOptions builds the CORS config for the grpc-web handler: the
 // operator-configured allowlists plus the grpc-web protocol headers browsers
 // send, with the gRPC trailers exposed so the browser can read the RPC status.
 func corsOptions(cfg config.CORS) cors.Options {
-	// grpc-web/Connect protocol headers not present in the general REST
-	// allowlist. Connect-Protocol-Version is mandatory for Connect-JSON clients
-	headers := append([]string{
-		"X-Grpc-Web", "X-User-Agent", "Grpc-Timeout",
-		"Connect-Protocol-Version", "Connect-Timeout-Ms",
-		"X-Weaviate-Client",
-	}, splitTrim(cfg.AllowHeaders)...)
-	return cors.Options{
-		AllowedOrigins: splitTrim(cfg.AllowOrigin),
-		AllowedMethods: []string{http.MethodPost}, // grpc-web is POST-only
-		AllowedHeaders: headers,
-		ExposedHeaders: []string{"Grpc-Status", "Grpc-Message", "Grpc-Status-Details-Bin"},
-		// No CORS credentials mode: Weaviate auth is a bearer token in the
-		// Authorization header (not cookies), so it buys nothing, and
-		// Allow-Credentials:true with a wildcard Allow-Origin is a combo
-		// browsers reject. Matches the REST handler's posture.
-		AllowCredentials: false,
-	}
+	opt := cfg.Options()
+	opt.AllowedMethods = []string{http.MethodPost} // grpc-web has only POST
+	opt.AllowedHeaders = append(opt.AllowedHeaders, allowedHeaders...)
+	opt.ExposedHeaders = append([]string(nil), exposedHeaders...)
+
+	// No CORS credentials mode: Weaviate auth is a bearer token in the
+	// Authorization header (not cookies), so it buys nothing, and
+	// Allow-Credentials:true with a wildcard Allow-Origin is a combo
+	// browsers reject. Matches the REST handler's posture.
+	opt.AllowCredentials = false
+
+	return opt
 }
 
 func msgBufferLimit(maxMsgSize int) uint32 {
@@ -100,20 +117,6 @@ func msgBufferLimit(maxMsgSize int) uint32 {
 		return math.MaxUint32
 	}
 	return uint32(maxMsgSize)
-}
-
-// splitTrim splits a comma-separated config value and trims each element.
-// The trim is critical: DefaultCORSAllowHeaders is ", "-separated and
-// rs/cors matches header names verbatim, so a leading space on " Authorization"
-// would silently fail the browser's preflight and block authenticated requests.
-func splitTrim(s string) []string {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 // Mount routes requests under prefix to grpcWeb (with prefix stripped, so the

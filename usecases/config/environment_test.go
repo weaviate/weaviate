@@ -1279,27 +1279,66 @@ func TestEnvironmentMaxConcurrentGetRequests(t *testing.T) {
 
 func TestEnvironmentCORS_Origin(t *testing.T) {
 	factors := []struct {
-		name        string
-		value       []string
-		expected    string
-		expectedErr bool
+		name           string
+		authentication Authentication
+		allowOrigin    []string
+		expected       []string
+		expectedErr    bool
 	}{
-		{"Valid", []string{"http://foo.com"}, "http://foo.com", false},
-		{"not given", []string{}, DefaultCORSAllowOrigin, false},
+		{
+			name:        "provided in env",
+			allowOrigin: []string{"http://foo.com"},
+			expected:    []string{"http://foo.com"},
+			expectedErr: false,
+		},
+		{
+			name: "provided in env anonymous",
+			authentication: Authentication{
+				AnonymousAccess: AnonymousAccess{
+					Enabled: true,
+				},
+			},
+			allowOrigin: []string{"http://foo.com"},
+			expected:    []string{"http://foo.com"},
+			expectedErr: false,
+		},
+		{
+			name: "not provided in env",
+			authentication: Authentication{
+				APIKey: StaticAPIKey{
+					Enabled:     true,
+					AllowedKeys: []string{"xxx"},
+				},
+			},
+			allowOrigin: []string{},
+			expected:    DefaultCORSAllowOrigin,
+			expectedErr: false,
+		},
+		{
+			name: "not provided in env anonymous",
+			authentication: Authentication{
+				AnonymousAccess: AnonymousAccess{
+					Enabled: true,
+				},
+			},
+			allowOrigin: []string{},
+			expected:    []string{""},
+			expectedErr: false,
+		},
 	}
 	for _, tt := range factors {
 		t.Run(tt.name, func(t *testing.T) {
 			os.Clearenv()
-			if len(tt.value) == 1 {
-				os.Setenv("CORS_ALLOW_ORIGIN", tt.value[0])
+			if len(tt.allowOrigin) > 0 {
+				os.Setenv("CORS_ALLOW_ORIGIN", tt.allowOrigin[0])
 			}
-			conf := Config{}
+			conf := Config{Authentication: tt.authentication}
 			err := FromEnv(&conf)
 
 			if tt.expectedErr {
 				require.NotNil(t, err)
 			} else {
-				require.Equal(t, tt.expected, conf.CORS.AllowOrigin)
+				require.Equal(t, tt.expected, conf.CORS.Options().AllowedOrigins)
 			}
 		})
 	}
@@ -1331,6 +1370,56 @@ func TestEnvironmentGRPCPort(t *testing.T) {
 			} else {
 				require.Equal(t, tt.expected, conf.GRPC.Port)
 			}
+		})
+	}
+}
+
+func TestEnvironmentAllowHosts(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		conf string         // Initial value in Config.AllowHosts.
+		env  string         // Value of ALLOW_HOSTS environment variable.
+		auth Authentication // Configured Authentication.
+		want string         // Expected value in Config.AllowHosts.
+	}{
+		{
+			name: "from config file",
+			conf: "example.com",
+			want: "example.com",
+		},
+		{
+			name: "from environment",
+			conf: "example.com",
+			env:  "other.com",
+			want: "other.com",
+		},
+		{
+			name: "default value with authentication",
+			auth: Authentication{
+				APIKey: StaticAPIKey{
+					Enabled: true,
+				},
+			},
+			want: "*",
+		},
+		{
+			name: "default with anonymous access",
+			auth: Authentication{
+				AnonymousAccess: AnonymousAccess{
+					Enabled: true,
+				},
+			},
+			want: "localhost,127.0.0.1,::1",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ALLOW_HOSTS", tt.env)
+			conf := Config{
+				AllowHosts:     tt.conf,
+				Authentication: tt.auth,
+			}
+			require.NoError(t, FromEnv(&conf))
+			require.Equal(t, tt.want, conf.AllowHosts)
 		})
 	}
 }
@@ -1373,10 +1462,10 @@ func TestEnvironmentCORS_Methods(t *testing.T) {
 	factors := []struct {
 		name        string
 		value       []string
-		expected    string
+		expected    []string
 		expectedErr bool
 	}{
-		{"Valid", []string{"POST"}, "POST", false},
+		{"Valid", []string{"POST"}, []string{"POST"}, false},
 		{"not given", []string{}, DefaultCORSAllowMethods, false},
 	}
 	for _, tt := range factors {
@@ -1637,10 +1726,10 @@ func TestEnvironmentCORS_Headers(t *testing.T) {
 	factors := []struct {
 		name        string
 		value       []string
-		expected    string
+		expected    []string
 		expectedErr bool
 	}{
-		{"Valid", []string{"Authorization"}, "Authorization", false},
+		{"Valid", []string{"Authorization"}, []string{"Authorization"}, false},
 		{"not given", []string{}, DefaultCORSAllowHeaders, false},
 	}
 	for _, tt := range factors {

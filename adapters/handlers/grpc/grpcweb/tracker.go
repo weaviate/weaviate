@@ -29,8 +29,8 @@ type Tracker struct {
 	zero chan struct{}
 }
 
-// wrap serves h while not draining and refuses with 503 once Drain has started.
-func (t *Tracker) wrap(h http.Handler) http.Handler {
+// handler returns a tracker refuses requests with HTTP 503 once Drain has started.
+func (t *Tracker) handler(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !t.enter() {
 			http.Error(w, "server is shutting down", http.StatusServiceUnavailable)
