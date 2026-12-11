@@ -13,6 +13,7 @@ package lsmkv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/weaviate/sroar"
@@ -50,9 +51,7 @@ func (b *Bucket) GeoPointsRemove(docID uint64) error {
 }
 
 // GeoPointsWithinRange returns the doc IDs within distance meters of (lat,
-// lon). Every layer adds its matches and its deletions, and the deletions are
-// subtracted at the end, which is exact because a doc ID is added once and
-// removed at most once.
+// lon), by the rule of geopoints.WithinRange.
 func (b *Bucket) GeoPointsWithinRange(ctx context.Context, lat, lon, distance float32) (*sroar.Bitmap, error) {
 	if err := CheckStrategyGeoPoints(b.strategy); err != nil {
 		return nil, err
@@ -65,30 +64,30 @@ func (b *Bucket) GeoPointsWithinRange(ctx context.Context, lat, lon, distance fl
 	view := b.GetConsistentView()
 	defer view.ReleaseView()
 
-	out, deleted := sroar.NewBitmap(), sroar.NewBitmap()
-	for _, seg := range view.Disk {
+	segments := make([]*geopoints.SegmentReader, len(view.Disk))
+	for i, seg := range view.Disk {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		reader, err := seg.newGeoPointsReader()
+		reader, err := seg.geoPointsReader()
 		if err != nil {
 			return nil, fmt.Errorf("segment %q: %w", seg.getPath(), err)
 		}
-		if err := reader.WithinRange(ctx, circle, out, deleted); err != nil {
-			return nil, fmt.Errorf("segment %q: %w", seg.getPath(), err)
-		}
+		segments[i] = reader
 	}
+	memtables := make([]*geopoints.Memtable, 0, 2)
 	if view.Flushing != nil {
-		if err := view.Flushing.newGeoPointsReader().WithinRange(ctx, circle, out, deleted); err != nil {
-			return nil, fmt.Errorf("flushing memtable: %w", err)
-		}
+		memtables = append(memtables, view.Flushing.geoPointsMemtable())
 	}
-	if err := view.Active.newGeoPointsReader().WithinRange(ctx, circle, out, deleted); err != nil {
-		return nil, fmt.Errorf("active memtable: %w", err)
-	}
+	memtables = append(memtables, view.Active.geoPointsMemtable())
 
-	if !deleted.IsEmpty() {
-		out.AndNot(deleted)
+	out, err := geopoints.WithinRange(ctx, circle, segments, memtables)
+	if err != nil {
+		var segErr *geopoints.SegmentError
+		if errors.As(err, &segErr) {
+			return nil, fmt.Errorf("segment %q: %w", view.Disk[segErr.Index].getPath(), segErr.Err)
+		}
+		return nil, err
 	}
 	return out, nil
 }

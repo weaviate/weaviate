@@ -306,11 +306,11 @@ func (s *lazySegment) newRoaringSetRangeCursor() roaringsetrange.SegmentCursor {
 	return s.segment.newRoaringSetRangeCursor()
 }
 
-func (s *lazySegment) newGeoPointsReader() (*geopoints.SegmentReader, error) {
+func (s *lazySegment) geoPointsReader() (*geopoints.SegmentReader, error) {
 	if err := s.load(); err != nil {
 		return nil, err
 	}
-	return s.segment.newGeoPointsReader()
+	return s.segment.geoPointsReader()
 }
 
 func (s *lazySegment) newRoaringSetRangeReader() roaringsetrange.InnerReader {

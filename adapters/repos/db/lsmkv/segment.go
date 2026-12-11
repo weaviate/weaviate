@@ -90,7 +90,7 @@ type Segment interface {
 	newRoaringSetCursor() roaringset.SegmentCursor
 	newRoaringSetRangeCursor() roaringsetrange.SegmentCursor
 	newRoaringSetRangeReader() roaringsetrange.InnerReader
-	newGeoPointsReader() (*geopoints.SegmentReader, error)
+	geoPointsReader() (*geopoints.SegmentReader, error)
 	quantileKeys(q int) [][]byte
 	ReadOnlyTombstones() (*sroar.Bitmap, error)
 	replaceStratParseData(in []byte) ([]byte, []byte, error)
@@ -135,6 +135,10 @@ type segment struct {
 	size                int64
 	readFromMemory      bool
 	unMapContents       bool
+
+	geoReader    atomic.Pointer[geopoints.SegmentReader]
+	geoReaderMu  sync.Mutex
+	allocChecker memwatch.AllocChecker // nil: opening a geo reader is not checked
 
 	useBloomFilter        bool // see bucket for more datails
 	bloomFilter           *bloom.BloomFilter
@@ -433,6 +437,7 @@ func newSegment(path string, logger logrus.FieldLogger, metrics *Metrics,
 		index:                 primaryDiskIndex,
 		logger:                logger,
 		metrics:               metrics,
+		allocChecker:          cfg.allocChecker,
 		size:                  size,
 		readFromMemory:        readFromMemory,
 		useBloomFilter:        useBloomFilter,

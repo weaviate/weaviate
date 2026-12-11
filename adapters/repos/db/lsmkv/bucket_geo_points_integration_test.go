@@ -22,6 +22,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/geopoints"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 )
@@ -175,7 +176,7 @@ func testGeoPointsBucket(t *testing.T, checksums, pread bool) {
 
 		// the oldest segment carries no deletions once everything is merged
 		if len(b.disk.segments) == 1 {
-			reader, err := b.disk.segments[0].newGeoPointsReader()
+			reader, err := b.disk.segments[0].geoPointsReader()
 			require.NoError(t, err)
 			del, err := reader.Deletions()
 			require.NoError(t, err)
@@ -269,9 +270,7 @@ func TestGeoPointsBucketCanonicalCoordinates(t *testing.T) {
 // the same doc ID that arrives after it, in the memtable and across a flush.
 // The shard writes an object's geo points under the object's lock, so this
 // order cannot arise there; the bucket's semantics are the backstop. They end
-// where compaction of the oldest segments drops its unspent deletions, on the
-// premise the lock guarantees: a point can only be in a layer at least as old
-// as its removal.
+// where the removal is compacted into the oldest segment, which drops it.
 func TestGeoPointsBucketRemoveBeforeAdd(t *testing.T) {
 	ctx := testCtx()
 	b, err := NewBucketCreator().NewBucket(ctx, t.TempDir(), "", nullLogger(), nil,
@@ -296,12 +295,12 @@ func TestGeoPointsBucketRemoveBeforeAdd(t *testing.T) {
 	assert.Equal(t, []uint64{1}, within(t))
 	require.NoError(t, b.FlushAndSwitch())
 	assert.Equal(t, []uint64{1}, within(t))
-	reader, err := b.disk.segments[0].newGeoPointsReader()
+	reader, err := b.disk.segments[0].geoPointsReader()
 	require.NoError(t, err)
 	assert.Equal(t, uint64(1), reader.PointCount())
 	del, err := reader.Deletions()
 	require.NoError(t, err)
-	assert.True(t, del.IsEmpty(), "the removal found its point in the memtable and is spent")
+	assert.Equal(t, []uint64{7}, del.ToArray(), "the removal is kept for older segments")
 
 	// removal in a segment, add in the memtable, then in a later segment
 	require.NoError(t, b.GeoPointsRemove(8))
@@ -311,18 +310,148 @@ func TestGeoPointsBucketRemoveBeforeAdd(t *testing.T) {
 	require.NoError(t, b.FlushAndSwitch())
 	assert.Equal(t, []uint64{1}, within(t))
 
-	// merging the two newest segments spends the removal on the late add
+	// merging the two newest segments drops the late add and keeps the removal
 	require.Len(t, b.disk.segments, 3)
 	segments := b.disk.segments
 	merged, err := geopoints.Merge(ctx, mustGeoReader(t, segments[1]), mustGeoReader(t, segments[2]), false)
 	require.NoError(t, err)
 	assert.Empty(t, merged.Points)
-	assert.Nil(t, merged.Deletions)
+	require.NotNil(t, merged.Deletions)
+	assert.Equal(t, []uint64{8}, sroar.FromBuffer(merged.Deletions).ToArray())
 }
 
 func mustGeoReader(t *testing.T, seg Segment) *geopoints.SegmentReader {
 	t.Helper()
-	reader, err := seg.newGeoPointsReader()
+	reader, err := seg.geoPointsReader()
 	require.NoError(t, err)
 	return reader
+}
+
+// TestGeoPointsBucketDuplicateAddStaysRemoved pins that a doc ID stored in two
+// segments stays removed while the two newest segments are compacted and again
+// once the oldest joins them.
+func TestGeoPointsBucketDuplicateAddStaysRemoved(t *testing.T) {
+	ctx := testCtx()
+	b, err := NewBucketCreator().NewBucket(ctx, t.TempDir(), "", nullLogger(), nil,
+		cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+		WithStrategy(StrategyGeoPoints), WithWriteSegmentInfoIntoFileName(true))
+	require.NoError(t, err)
+	defer b.Shutdown(ctx)
+
+	const docX = 7
+	within := func() []uint64 {
+		bm, err := b.GeoPointsWithinRange(ctx, 52.5, 13.4, 1_000)
+		require.NoError(t, err)
+		return bm.ToArray()
+	}
+	compact := func() {
+		t.Helper()
+		ok, err := b.disk.compactOnce(ctx)
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+
+	// a big oldest segment, so that the two small ones pair up first
+	for i := uint64(100); i < 5000; i++ {
+		require.NoError(t, b.GeoPointsAdd(i, 10, 10))
+	}
+	require.NoError(t, b.GeoPointsAdd(docX, 52.5, 13.4))
+	require.NoError(t, b.FlushAndSwitch())
+	require.NoError(t, b.GeoPointsAdd(50, 10, 10))
+	require.NoError(t, b.FlushAndSwitch())
+	compact()
+
+	require.NoError(t, b.GeoPointsAdd(docX, 52.5, 13.4))
+	require.NoError(t, b.FlushAndSwitch())
+	require.NoError(t, b.GeoPointsRemove(docX))
+	require.NoError(t, b.FlushAndSwitch())
+	require.Len(t, b.disk.segments, 3)
+	require.Empty(t, within(), "removed doc is hidden before compaction")
+
+	compact()
+	require.Len(t, b.disk.segments, 2)
+	assert.Empty(t, within(), "removed doc stays hidden after the newest two are compacted")
+
+	compact()
+	require.Len(t, b.disk.segments, 1)
+	assert.Empty(t, within(), "removed doc stays hidden after the last compaction")
+	reader, err := b.disk.segments[0].geoPointsReader()
+	require.NoError(t, err)
+	del, err := reader.Deletions()
+	require.NoError(t, err)
+	assert.True(t, del.IsEmpty(), "the oldest segment holds no deletions")
+}
+
+// TestGeoPointsBucketRemovalsInEveryLayer pins that the result is every
+// layer's matches less every layer's removals, wherever the removed doc ID and
+// its removal sit.
+func TestGeoPointsBucketRemovalsInEveryLayer(t *testing.T) {
+	tests := []struct {
+		name        string
+		inSegment   []uint64
+		inFlushing  []uint64
+		inActive    []uint64
+		wantVisible []uint64
+	}{
+		{name: "no removals", wantVisible: []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}},
+		{name: "removals in a segment", inSegment: []uint64{1, 6}, wantVisible: []uint64{2, 3, 4, 5, 7, 8, 9, 10, 11, 12}},
+		{name: "removals in the flushing memtable", inFlushing: []uint64{2, 7, 9}, wantVisible: []uint64{1, 3, 4, 5, 6, 8, 10, 11, 12}},
+		{name: "removals in the active memtable", inActive: []uint64{3, 8, 10, 12}, wantVisible: []uint64{1, 2, 4, 5, 6, 7, 9, 11}},
+		{
+			name: "removals in every layer", inSegment: []uint64{1}, inFlushing: []uint64{5, 9}, inActive: []uint64{11, 2, 1},
+			wantVisible: []uint64{3, 4, 6, 7, 8, 10, 12},
+		},
+		{
+			name: "the same doc removed in every layer", inSegment: []uint64{4}, inFlushing: []uint64{4}, inActive: []uint64{4},
+			wantVisible: []uint64{1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := testCtx()
+			b, err := NewBucketCreator().NewBucket(ctx, t.TempDir(), "", nullLogger(), nil,
+				cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+				WithStrategy(StrategyGeoPoints), WithWriteSegmentInfoIntoFileName(true))
+			require.NoError(t, err)
+			defer b.Shutdown(ctx)
+
+			add := func(ids ...uint64) {
+				for _, id := range ids {
+					require.NoError(t, b.GeoPointsAdd(id, 52.5, 13.4))
+				}
+			}
+			remove := func(ids []uint64) {
+				for _, id := range ids {
+					require.NoError(t, b.GeoPointsRemove(id))
+				}
+			}
+			within := func() []uint64 {
+				bm, err := b.GeoPointsWithinRange(ctx, 52.5, 13.4, 1_000)
+				require.NoError(t, err)
+				return bm.ToArray()
+			}
+
+			add(1, 2, 3, 4)
+			require.NoError(t, b.FlushAndSwitch())
+			add(5, 6, 7, 8)
+			remove(tc.inSegment)
+			require.NoError(t, b.FlushAndSwitch())
+
+			add(9, 10)
+			remove(tc.inFlushing)
+			switched, err := b.atomicallySwitchMemtable(b.createNewActiveMemtable)
+			require.NoError(t, err)
+			require.True(t, switched)
+			require.NotNil(t, b.flushing)
+
+			add(11, 12)
+			remove(tc.inActive)
+			assert.Equal(t, tc.wantVisible, within(), "segments, flushing and active memtable")
+
+			require.NoError(t, b.flushFlushingLocked(b.atomicallyAddDiskSegmentAndRemoveFlushing))
+			assert.Equal(t, tc.wantVisible, within(), "segments and active memtable")
+			require.NoError(t, b.FlushAndSwitch())
+			assert.Equal(t, tc.wantVisible, within(), "segments only")
+		})
+	}
 }
