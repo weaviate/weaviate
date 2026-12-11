@@ -307,11 +307,13 @@ func (h *Handler) GetConsistentTenants(ctx context.Context, principal *models.Pr
 	}
 
 	var allTenants []*models.Tenant
-	if consistency {
+	switch {
+	case consistency:
 		allTenants, _, err = h.schemaManager.QueryTenants(class, tenants)
-	} else {
-		// If non consistent, fallback to the default implementation
+	case named:
 		allTenants, err = h.getTenantsByNames(class, tenants)
+	default:
+		allTenants, err = h.getAllTenants(class)
 	}
 	if err != nil {
 		return h.maskUnauthorizedTenantsErr(ctx, principal, class, err)
@@ -491,6 +493,8 @@ func (h *Handler) ConsistentTenantExists(ctx context.Context, principal *models.
 	return ErrNotFound
 }
 
+// getTenantsByNames reads the named tenants from the local schema. No names
+// reads none; use getAllTenants to list them all.
 func (h *Handler) getTenantsByNames(class string, names []string) ([]*models.Tenant, error) {
 	info, err := h.multiTenancy(class)
 	if err != nil || info.Tenants == 0 {
@@ -504,6 +508,27 @@ func (h *Handler) getTenantsByNames(class string, names []string) ([]*models.Ten
 				continue
 			}
 			physical := ss.Physical[name]
+			ts = append(ts, &models.Tenant{
+				Name:           name,
+				ActivityStatus: schema.ActivityStatus(physical.Status),
+			})
+		}
+		return nil
+	}
+	return ts, h.schemaReader.Read(class, true, f)
+}
+
+// getAllTenants reads every tenant from the local schema.
+func (h *Handler) getAllTenants(class string) ([]*models.Tenant, error) {
+	info, err := h.multiTenancy(class)
+	if err != nil || info.Tenants == 0 {
+		return nil, err
+	}
+
+	var ts []*models.Tenant
+	f := func(_ *models.Class, ss *sharding.State) error {
+		ts = make([]*models.Tenant, 0, len(ss.Physical))
+		for name, physical := range ss.Physical {
 			ts = append(ts, &models.Tenant{
 				Name:           name,
 				ActivityStatus: schema.ActivityStatus(physical.Status),

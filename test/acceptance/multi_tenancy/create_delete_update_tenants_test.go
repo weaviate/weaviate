@@ -278,6 +278,29 @@ func TestDeleteTenants(t *testing.T) {
 	})
 }
 
+func TestGetTenantsWithoutConsistency(t *testing.T) {
+	testClass := models.Class{
+		Class:              "MultiTenantClassListLocal",
+		MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
+	}
+	defer helper.DeleteClass(t, testClass.Class)
+	helper.CreateClass(t, &testClass)
+	helper.CreateTenants(t, testClass.Class, []*models.Tenant{{Name: "tenant1"}, {Name: "tenant2"}})
+
+	for _, consistency := range []bool{true, false} {
+		t.Run(fmt.Sprintf("consistency=%v", consistency), func(t *testing.T) {
+			params := eschema.NewTenantsGetParams().WithClassName(testClass.Class).WithConsistency(&consistency)
+			resp, err := helper.Client(t).Schema.TenantsGet(params, nil)
+			require.NoError(t, err)
+			names := make([]string, len(resp.Payload))
+			for i, tenant := range resp.Payload {
+				names[i] = tenant.Name
+			}
+			assert.ElementsMatch(t, []string{"tenant1", "tenant2"}, names)
+		})
+	}
+}
+
 func TestTenantsNonMultiTenant(t *testing.T) {
 	testClass := models.Class{
 		Class: "TenantsNoMultiClass",
