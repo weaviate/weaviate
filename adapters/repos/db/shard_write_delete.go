@@ -141,6 +141,18 @@ func (s *Shard) deleteObject(ctx context.Context, id strfmt.UUID, deletionTime t
 		return false, err
 	}
 
+	// A vector index may keep what it holds in buckets of the store: a flat
+	// index its vectors, others their compressed vectors or their mappings.
+	// What the delete took out of them is written with the logs of the store
+	// and not by the flush of the index, which for a flat index does nothing.
+	// Without this it stays in a buffer of the process after the delete
+	// returns, and a process that dies then leaves the vector of an object
+	// that is gone. As VectorIndexQueue.OnBatchProcessed does: the logs of the
+	// store, then the indexes.
+	if err = s.store.WriteWALs(); err != nil {
+		return false, fmt.Errorf("flush all buffered WALs after the vector indexes: %w", err)
+	}
+
 	err = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
 		if err = queue.Flush(); err != nil {
 			return fmt.Errorf("flush all vector index buffered WALs of vector %q: %w", targetVector, err)
