@@ -14,6 +14,7 @@ package common
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/sirupsen/logrus/hooks/test"
@@ -72,6 +73,36 @@ func TestSearchByDistance(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("NaN distances and threshold match nothing", func(t *testing.T) {
+		nan := float32(math.NaN())
+		for _, tc := range []struct {
+			name      string
+			dist      float32
+			threshold float32
+		}{
+			{name: "NaN distance", dist: nan, threshold: 0.5},
+			{name: "NaN threshold", dist: 0, threshold: nan},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var ks []int
+				search := func(_ context.Context, _ []float32, k int, _ helpers.AllowList) ([]uint64, []float32, error) {
+					ks = append(ks, k)
+					n := min(k, 10_000)
+					ids, dists := make([]uint64, n), make([]float32, n)
+					for i := range n {
+						ids[i], dists[i] = uint64(i), tc.dist
+					}
+					return ids, dists, nil
+				}
+				ids, dists, err := SearchByDistance(t.Context(), []float32{1}, tc.threshold, -1, nil, search, logger)
+				require.NoError(t, err)
+				require.Empty(t, ids)
+				require.Empty(t, dists)
+				require.Equal(t, []int{DefaultSearchByDistInitialLimit}, ks)
+			})
+		}
+	})
 
 	t.Run("canceled context", func(t *testing.T) {
 		var ks []int
