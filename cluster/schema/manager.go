@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -405,6 +406,20 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 		}
 	}
 
+	// Names differing only in letter case would merge into one schema property
+	// while the migrator builds buckets under the new exact name. Exact matches
+	// stay allowed: they are upserts. store.Execute serializes AddProperty per
+	// class, so the properties read here include every earlier add.
+	if req.Type == command.ApplyRequest_TYPE_ADD_PROPERTY {
+		apr := &command.AddPropertyRequest{}
+		if err := json.Unmarshal(req.SubCommand, apr); err != nil {
+			return fmt.Errorf("%w: %w", ErrBadRequest, err)
+		}
+		if err := s.rejectCaseVariantProperties(req.Class, apr.Properties); err != nil {
+			return err
+		}
+	}
+
 	// Older nodes apply a delete that names no tenant as a delete of every
 	// tenant, so it must never be committed.
 	if req.Type == command.ApplyRequest_TYPE_DELETE_TENANT {
@@ -442,6 +457,35 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 		}
 	}
 
+	return nil
+}
+
+func (s *SchemaManager) rejectCaseVariantProperties(class string, props []*models.Property) error {
+	var existing []string
+	if err := s.schema.Read(class, false, func(c *models.Class, _ *sharding.State) error {
+		existing = make([]string, len(c.Properties))
+		for i, p := range c.Properties {
+			existing[i] = p.Name
+		}
+		return nil
+	}); err != nil {
+		// A missing class is reported by the apply itself.
+		return nil
+	}
+
+	names := existing
+	for _, p := range props {
+		if p == nil || slices.Contains(names, p.Name) {
+			continue
+		}
+		for _, n := range names {
+			if strings.EqualFold(n, p.Name) {
+				return fmt.Errorf("%w: property %q differs only in letter case from property %q",
+					ErrBadRequest, p.Name, n)
+			}
+		}
+		names = append(names, p.Name)
+	}
 	return nil
 }
 

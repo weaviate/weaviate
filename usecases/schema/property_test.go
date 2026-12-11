@@ -1658,3 +1658,150 @@ func TestDeleteClassVectorIndex_Namespacing(t *testing.T) {
 		})
 	}
 }
+
+func TestHandler_AddClassProperty_CaseVariantsAndReservedNames(t *testing.T) {
+	ctx := context.Background()
+	text := func(name string) *models.Property {
+		return &models.Property{Name: name, DataType: schema.DataTypeText.PropString()}
+	}
+	object := func(name string, nested ...string) *models.Property {
+		p := &models.Property{Name: name, DataType: schema.DataTypeObject.PropString()}
+		for _, n := range nested {
+			p.NestedProperties = append(p.NestedProperties, &models.NestedProperty{
+				Name: n, DataType: schema.DataTypeText.PropString(),
+			})
+		}
+		return p
+	}
+
+	tests := []struct {
+		name       string
+		existing   []*models.Property
+		merge      []bool
+		props      []*models.Property
+		wantErr    string
+		wantAdded  []string
+		wantNested map[string][]string
+	}{
+		{
+			name:      "exact legacy name upsert skips the suffix check",
+			existing:  []*models.Property{text("foo_searchable")},
+			merge:     []bool{true},
+			props:     []*models.Property{text("foo_searchable"), text("bar")},
+			wantAdded: []string{"bar"},
+		},
+		{
+			name:     "reserved-suffix variant of a legacy name",
+			existing: []*models.Property{text("foo_Searchable")},
+			merge:    []bool{true, false},
+			props:    []*models.Property{text("foo_searchable")},
+			wantErr:  "differs only in letter case",
+		},
+		{
+			name:     "case variant of an existing property",
+			existing: []*models.Property{text("fooBar")},
+			merge:    []bool{true, false},
+			props:    []*models.Property{text("foobar")},
+			wantErr:  `existing property "fooBar"`,
+		},
+		{
+			name:    "two case variants in one call",
+			merge:   []bool{true, false},
+			props:   []*models.Property{text("foobar"), text("fooBar")},
+			wantErr: "differs only in letter case",
+		},
+		{
+			name:      "repeated exact name in one call is accepted",
+			merge:     []bool{true, false},
+			props:     []*models.Property{text("foobar"), text("foobar")},
+			wantAdded: []string{"foobar"},
+		},
+		{
+			name:    "new mixed-case reserved suffix",
+			merge:   []bool{true, false},
+			props:   []*models.Property{text("foo_Searchable")},
+			wantErr: "is reserved for internal indices",
+		},
+		{
+			name:    "new mixed-case second reserved suffix",
+			merge:   []bool{true, false},
+			props:   []*models.Property{text("foo_NullState")},
+			wantErr: "is reserved for internal indices",
+		},
+		{
+			name:     "new property whose buckets collide with a legacy property",
+			existing: []*models.Property{text("foo_searchable")},
+			merge:    []bool{true, false},
+			props:    []*models.Property{text("foo")},
+			wantErr:  `existing property "foo_searchable"`,
+		},
+		{
+			name:     "new property whose buckets collide with a mixed-case legacy property",
+			existing: []*models.Property{text("foo_Searchable")},
+			merge:    []bool{true, false},
+			props:    []*models.Property{text("foo")},
+			wantErr:  `existing property "foo_Searchable"`,
+		},
+		{
+			name:      "first-letter normalisation upserts the existing property",
+			existing:  []*models.Property{text("fooBar")},
+			merge:     []bool{true},
+			props:     []*models.Property{text("FooBar"), text("baz")},
+			wantAdded: []string{"baz"},
+		},
+		{
+			name:       "nested upsert on an existing object property",
+			existing:   []*models.Property{object("obj", "a")},
+			merge:      []bool{true},
+			props:      []*models.Property{object("obj", "a", "b")},
+			wantAdded:  []string{"obj"},
+			wantNested: map[string][]string{"obj": {"b"}},
+		},
+	}
+	for _, tt := range tests {
+		for _, merge := range tt.merge {
+			t.Run(fmt.Sprintf("%s/merge=%v", tt.name, merge), func(t *testing.T) {
+				handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+				class := &models.Class{
+					Class:             "Cls",
+					Properties:        tt.existing,
+					Vectorizer:        "none",
+					ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+				}
+				fakeSchemaManager.On("ReadOnlyClass", class.Class).Return(class)
+				fakeSchemaManager.On("ReadOnlyVersionedClass", class.Class).
+					Return(versioned.Class{Class: class, Version: 1}).Maybe()
+				var added []*models.Property
+				fakeSchemaManager.On("AddProperty", class.Class, mock.Anything).
+					Run(func(args mock.Arguments) {
+						added, _ = args.Get(1).([]*models.Property)
+					}).Return(nil).Maybe()
+
+				_, _, err := handler.AddClassProperty(ctx, nil, class.Class, merge, tt.props...)
+				if tt.wantErr != "" {
+					require.ErrorContains(t, err, tt.wantErr)
+					fakeSchemaManager.AssertNotCalled(t, "AddProperty", mock.Anything, mock.Anything)
+					return
+				}
+				require.NoError(t, err)
+				fakeSchemaManager.AssertCalled(t, "AddProperty", class.Class, mock.Anything)
+				var names []string
+				for _, p := range added {
+					names = append(names, p.Name)
+				}
+				require.Equal(t, tt.wantAdded, names)
+				for _, p := range added {
+					want, ok := tt.wantNested[p.Name]
+					if !ok {
+						continue
+					}
+					var got []string
+					for _, n := range p.NestedProperties {
+						got = append(got, n.Name)
+					}
+					require.Equal(t, want, got)
+				}
+			})
+		}
+	}
+}

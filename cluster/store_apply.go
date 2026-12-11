@@ -58,6 +58,13 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 		defer st.collectionAddLocks.Unlock(ns)
 	}
 
+	// Serialize AddProperty per class for the same reason, so the case-variant
+	// check judges against a schema that includes the previous add.
+	if req.Type == api.ApplyRequest_TYPE_ADD_PROPERTY {
+		st.propertyAddLocks.Lock(req.Class)
+		defer st.propertyAddLocks.Unlock(req.Class)
+	}
+
 	// Tenant deletes, tenant updates and class deletes hold taskMovementLocks shared until they apply, so a submit waits for them.
 	collection, task, err := st.taskOrMovementCollection(req)
 	if err != nil {

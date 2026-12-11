@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/schema"
 	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	wsync "github.com/weaviate/weaviate/entities/sync"
@@ -212,7 +213,7 @@ func (s *Store) CreateOrLoadBucket(ctx context.Context, bucketName string,
 				"dir":      s.dir,
 				"bucket":   bucketName,
 			}).
-			WithError(err).Errorf("unexpected error loading shard")
+			Errorf("unexpected error loading shard: %v", err)
 		enterrors.PrintStack(s.logger)
 	}()
 
@@ -234,6 +235,7 @@ func (s *Store) CreateOrLoadBucket(ctx context.Context, bucketName string,
 	defer s.bucketsLocks.Unlock(bucketName)
 
 	if b := s.Bucket(bucketName); b != nil {
+		s.warnOnStrategyMismatch(bucketName, b, opts)
 		return nil
 	}
 
@@ -253,6 +255,43 @@ func (s *Store) CreateOrLoadBucket(ctx context.Context, bucketName string,
 	s.setBucket(bucketName, b)
 
 	return nil
+}
+
+// warnOnStrategyMismatch logs when an already loaded bucket cannot serve the
+// strategy requested by opts, which happens when two indexes resolve to the
+// same bucket name.
+func (s *Store) warnOnStrategyMismatch(bucketName string, loaded *Bucket, opts []BucketOption) {
+	requested := &Bucket{strategy: unsetStrategy, logger: s.logger}
+	for _, opt := range opts {
+		if opt(requested) != nil {
+			return
+		}
+	}
+	want := requested.strategy
+	if want == unsetStrategy || strategyServedBy(loaded, want) {
+		return
+	}
+
+	s.logger.
+		WithFields(logrus.Fields{
+			"action": "lsm_create_or_load_bucket",
+			"bucket": bucketName,
+			"dir":    s.dir,
+		}).
+		Errorf("bucket %q already loaded with strategy %q, requested %q: two indexes share this bucket name",
+			bucketName, loaded.Strategy(), want)
+}
+
+// strategyServedBy reports whether b can serve the requested strategy.
+// Map and inverted are interchangeable because a searchable bucket switches
+// between them.
+func strategyServedBy(b *Bucket, requested string) bool {
+	loaded, desired := b.Strategy(), b.DesiredStrategy()
+	if requested == loaded || requested == desired {
+		return true
+	}
+	isMapLike := func(st string) bool { return st == StrategyMapCollection || st == StrategyInverted }
+	return isMapLike(requested) && (isMapLike(loaded) || isMapLike(desired))
 }
 
 func (s *Store) setBucket(name string, b *Bucket) {
@@ -546,7 +585,7 @@ func (s *Store) CreateBucket(ctx context.Context, bucketName string,
 // ReplacedBucketDirSuffix names the dir the displaced bucket sits at between
 // [Store.ReplaceBuckets]' two renames. A crash in that window leaves it on
 // disk, where only the per-property cleanup sweep in package db picks it up.
-const ReplacedBucketDirSuffix = "___del"
+const ReplacedBucketDirSuffix = schema.ReplacedBucketDirSuffix
 
 // replaceBucket drains the displaced bucket and swaps the two directories on
 // disk. Caller must hold replacementBucket.flushLock (flushLock OUTER →

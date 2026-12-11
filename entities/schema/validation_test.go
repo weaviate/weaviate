@@ -154,6 +154,11 @@ func TestValidateReservedPropertyNameSuffix(t *testing.T) {
 		{name: "reject _nullState", input: "foo_nullState", wantErr: true},
 		{name: "reject when suffix is the whole prefix of name", input: "bar_temp", wantErr: true},
 		{name: "reject name equal to suffix only", input: "_temp", wantErr: true},
+		{name: "reject mixed-case _searchable", input: "foo_Searchable", wantErr: true},
+		{name: "reject upper-case _TEMP", input: "foo_TEMP", wantErr: true},
+		{name: "reject mixed-case _nullstate", input: "foo_NullState", wantErr: true},
+		{name: "reject mixed-case __Meta_Count", input: "foo__Meta_Count", wantErr: true},
+		{name: "reject mixed-case sidecar shape", input: "a__Reindex_2", wantErr: true},
 
 		// A migration on property "a" works in directories called
 		// "property_a__<strategy>_<role>_<gen>". A property whose own main
@@ -178,6 +183,47 @@ func TestValidateReservedPropertyNameSuffix(t *testing.T) {
 			} else {
 				assert.NoError(t, err)
 			}
+		})
+	}
+}
+
+func TestReservedSuffixCollision(t *testing.T) {
+	tests := []struct {
+		name     string
+		newName  string
+		existing []string
+		want     string
+		wantOK   bool
+	}{
+		{name: "no existing", newName: "foo"},
+		{name: "unrelated", newName: "foo", existing: []string{"bar", "foo2", "foo_x"}},
+		{name: "legacy searchable", newName: "foo", existing: []string{"bar", "foo_searchable"}, want: "foo_searchable", wantOK: true},
+		{name: "legacy mixed-case searchable", newName: "foo", existing: []string{"foo_Searchable"}, want: "foo_Searchable", wantOK: true},
+		{name: "legacy nullState", newName: "foo", existing: []string{"foo_nullState"}, want: "foo_nullState", wantOK: true},
+		{name: "legacy meta count", newName: "foo", existing: []string{"foo__meta_count"}, want: "foo__meta_count", wantOK: true},
+		{name: "case-different base", newName: "Foo", existing: []string{"foo_searchable"}, want: "foo_searchable", wantOK: true},
+		{name: "legacy sidecar shape", newName: "title", existing: []string{"title__enable_filterable_ingest_3"}, want: "title__enable_filterable_ingest_3", wantOK: true},
+		{name: "legacy mixed-case sidecar shape", newName: "title", existing: []string{"Title__Reindex"}, want: "Title__Reindex", wantOK: true},
+		{name: "sidecar of a name with a double underscore", newName: "a__b", existing: []string{"a__b__enable_filterable_ingest_3"}, want: "a__b__enable_filterable_ingest_3", wantOK: true},
+		{name: "sidecar of the searchable bucket", newName: "title", existing: []string{"title_searchable__blockmax_reindex_3"}, want: "title_searchable__blockmax_reindex_3", wantOK: true},
+		{name: "sidecar of the rangeable bucket", newName: "title", existing: []string{"title_rangeable__build_backup"}, want: "title_rangeable__build_backup", wantOK: true},
+		{name: "replaced main bucket", newName: "title", existing: []string{"title___del"}, want: "title___del", wantOK: true},
+		{name: "replaced searchable bucket", newName: "title", existing: []string{"title_searchable___del"}, want: "title_searchable___del", wantOK: true},
+		{name: "mixed-case searchable sidecar", newName: "Title", existing: []string{"TITLE_Searchable__Blockmax_Reindex_3"}, want: "TITLE_Searchable__Blockmax_Reindex_3", wantOK: true},
+		{name: "searchable sidecar without role word", newName: "title", existing: []string{"title_searchable__notarole"}},
+		{name: "rangeable sidecar of another base", newName: "title", existing: []string{"other_rangeable__x_reindex"}},
+		{name: "double underscore name is not a sidecar of its prefix", newName: "a", existing: []string{"a__b"}},
+		{name: "replaced bucket of another base", newName: "title", existing: []string{"titles___del"}},
+		{name: "sidecar of another base", newName: "other", existing: []string{"title__reindex"}},
+		{name: "double underscore without role word", newName: "a", existing: []string{"a__foo"}},
+		{name: "suffix of a different base", newName: "foo", existing: []string{"foobar_searchable"}},
+		{name: "new name is the suffixed one", newName: "foo_searchable", existing: []string{"foo"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := ReservedSuffixCollision(tt.newName, tt.existing)
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
