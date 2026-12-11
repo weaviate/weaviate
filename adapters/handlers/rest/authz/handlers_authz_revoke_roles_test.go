@@ -665,6 +665,16 @@ func TestRevokeRoleFromGroupForbidden(t *testing.T) {
 			expectedError: "revoking: cannot assign or revoke from root group metadata-group",
 		},
 		{
+			name: "revoke role from root group configured with the prefix",
+			params: authz.RevokeRoleFromGroupParams{
+				ID:          "prefixed-root-group",
+				HTTPRequest: req,
+				Body:        authz.RevokeRoleFromGroupBody{Roles: []string{"something"}, GroupType: models.GroupTypeOidc},
+			},
+			principal:     &models.Principal{Username: "root-user"},
+			expectedError: "revoking: cannot assign or revoke from root group prefixed-root-group",
+		},
+		{
 			name: "revoke configured root role",
 			params: authz.RevokeRoleFromGroupParams{
 				ID:          "testUser",
@@ -689,16 +699,18 @@ func TestRevokeRoleFromGroupForbidden(t *testing.T) {
 				authorizer.On("Authorize", mock.Anything, tt.principal, authorization.USER_AND_GROUP_ASSIGN_AND_REVOKE, authorization.Groups(authentication.AuthType(tt.params.Body.GroupType), tt.params.ID)[0]).Return(tt.authorizeErr)
 			}
 
+			rbacconfig := rbacconf.Config{
+				RootUsers:      []string{"root-user"},
+				RootGroups:     []string{"root-group", "group:prefixed-root-group"},
+				ReadOnlyGroups: []string{"viewer-root-group", "group:prefixed-viewer-group"},
+				MetadataGroups: []string{"metadata-group", "group:prefixed-metadata-group"},
+			}
+			rbacconfig.NormalizeGroups()
 			h := &authZHandlers{
 				authorizer: authorizer,
 				controller: controller,
 				logger:     logger,
-				rbacconfig: rbacconf.Config{
-					RootUsers:      []string{"root-user"},
-					RootGroups:     []string{"root-group"},
-					ReadOnlyGroups: []string{"viewer-root-group"},
-					MetadataGroups: []string{"metadata-group"},
-				},
+				rbacconfig: rbacconfig,
 			}
 			res := h.revokeRoleFromGroup(tt.params, tt.principal)
 			parsed, ok := res.(*authz.RevokeRoleFromGroupForbidden)

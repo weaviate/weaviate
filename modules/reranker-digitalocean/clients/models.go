@@ -9,24 +9,15 @@
 //  CONTACT: hello@weaviate.io
 //
 
-package sentry
+package client
 
 import (
-	libsentry "github.com/getsentry/sentry-go"
+	"time"
+
+	"github.com/weaviate/weaviate/modules/reranker-digitalocean/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/clients/digitalocean"
 )
 
-func Recover(err any) {
-	if !Enabled() {
-		return
-	}
-
-	libsentry.CurrentHub().Recover(err)
-}
-
-func CaptureException(err error) {
-	if !Enabled() {
-		return
-	}
-
-	libsentry.CaptureException(err)
+func init() {
+	config.DefaultModelLister = digitalocean.NewModelLister(30 * time.Second)
 }

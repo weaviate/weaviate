@@ -127,6 +127,9 @@ func (v *mistral) Generate(ctx context.Context, cfg moduletools.ClassConfig, pro
 		}
 		return nil, errors.Errorf("connection to Mistral API failed with status: %d", res.StatusCode)
 	}
+	if len(resBody.Choices) == 0 {
+		return nil, errors.Errorf("Mistral API returned no choices")
+	}
 
 	textResponse := resBody.Choices[0].Message.Content
 

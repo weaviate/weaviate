@@ -36,7 +36,6 @@ import (
 
 	restCtx "github.com/weaviate/weaviate/adapters/handlers/rest/context"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
-	"github.com/weaviate/weaviate/entities/sentry"
 	pbv0 "github.com/weaviate/weaviate/grpc/generated/protocol/v0"
 	pbv1 "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/usecases/cluster"
@@ -513,9 +512,6 @@ func startTestServer(t *testing.T, s *state.State) grpc.ClientConnInterface {
 		s.ServerConfig = new(config.WeaviateConfig)
 	}
 	s.ServerConfig.Config.GRPC.MaxMsgSize = max(s.ServerConfig.Config.GRPC.MaxMsgSize, bufSize)
-	if s.ServerConfig.Config.Sentry == nil {
-		s.ServerConfig.Config.Sentry = new(sentry.ConfigOpts)
-	}
 	if s.ServerConfig.Config.OperationalMode == nil {
 		s.ServerConfig.Config.OperationalMode = runtime.NewDynamicValue(config.READ_WRITE)
 	}

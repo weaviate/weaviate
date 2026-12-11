@@ -43,6 +43,7 @@ func TestGetAnswer(t *testing.T) {
 		answer         generateResponse
 		timeout        time.Duration
 		expectedResult string
+		expectedErr    string
 	}{
 		{
 			name: "when the server has a successful aner",
@@ -65,6 +66,11 @@ func TestGetAnswer(t *testing.T) {
 			answer:  generateResponse{Error: &anyscaleApiError{Message: "context deadline exceeded"}},
 			timeout: time.Second,
 		},
+		{
+			name:        "when the server answers with no choices",
+			answer:      generateResponse{},
+			expectedErr: "Anyscale API returned no choices",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -82,9 +88,12 @@ func TestGetAnswer(t *testing.T) {
 			cfg := &fakeClassConfig{baseURL: server.URL}
 			res, err := c.GenerateAllResults(context.Background(), textProperties, "What is my name?", nil, false, cfg)
 
-			if test.answer.Error != nil {
+			switch {
+			case test.answer.Error != nil:
 				assert.Contains(t, err.Error(), test.answer.Error.Message)
-			} else {
+			case test.expectedErr != "":
+				require.EqualError(t, err, test.expectedErr)
+			default:
 				assert.Equal(t, test.expectedResult, *res.Result)
 			}
 		})

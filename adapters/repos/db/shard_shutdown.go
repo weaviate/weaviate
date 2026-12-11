@@ -23,6 +23,7 @@ import (
 
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
@@ -139,6 +140,7 @@ func shardStillAlive(s ShardLike) bool {
 }
 
 func (s *Shard) Shutdown(ctx context.Context) (err error) {
+	s.report.Store(shutdownreport.From(ctx))
 	s.shutdownRequested.Store(true)
 	var lastAttemptErr error
 	err = backoff.Retry(func() error {
@@ -159,6 +161,9 @@ func (s *Shard) Shutdown(ctx context.Context) (err error) {
 	// error — a cancelled wait on a still-in-use shard is still the in-use
 	// case (refs pending, releases complete the shutdown), not an abort.
 	stillInUse := errors.Is(err, errShardStillInUse) || errors.Is(lastAttemptErr, errShardStillInUse)
+	if stillInUse {
+		s.report.Load().Shards().StillInUse()
+	}
 	if err != nil && !errors.Is(err, errAlreadyShutdown) && !stillInUse {
 		// Aborted shutdown: clear the request flag, or the shard callers
 		// restore (restoreShardIfStillAlive) stays gated by preventShutdown
@@ -389,16 +394,19 @@ func (s *Shard) tryShutdownIdle(ctx context.Context, stillIdle func() bool, capt
 // shut and tears it down. marked gets the count, or -1 if it is unknown. Callers
 // hold shutdownLock for writing and have checked it is not shut and not in use.
 func (s *Shard) teardownLocked(ctx context.Context, marked func(count int64)) (err error) {
+	report := s.report.Load()
 	// The teardown below cannot be abandoned: every step of it consumes ctx.
 	// Stopping after s.shut is set leaves buckets unflushed and registry entries
 	// uncleared on a shard that already reads as shut. Only the cancellation is
-	// dropped, so the caller's deadline still bounds it.
+	// dropped, so the caller's deadline still bounds it. refCountSub's ctx
+	// carries no report, so the shard's is attached for its buckets to record into.
+	detached := shutdownreport.With(context.WithoutCancel(ctx), report)
 	if deadline, ok := ctx.Deadline(); ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(context.WithoutCancel(ctx), deadline)
+		ctx, cancel = context.WithDeadline(detached, deadline)
 		defer cancel()
 	} else {
-		ctx = context.WithoutCancel(ctx)
+		ctx = detached
 	}
 
 	// Counted before shut is set, so a panic here leaves the shard serving.
@@ -412,6 +420,7 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func(count int64)) (e
 
 	s.shut.Store(true)
 	defer s.releaseCountedStatus()
+	report.Shards().TeardownStarted(s.index.ID(), s.name)
 	s.shutdownRequested.Store(false)
 	if marked != nil {
 		marked(count)
@@ -428,6 +437,7 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func(count int64)) (e
 	start := time.Now()
 	defer func() {
 		s.index.metrics.ObserveUpdateShardStatus(storagestate.StatusShutdown.String(), time.Since(start))
+		report.Shards().TornDown(s.index.ID(), s.name, time.Since(start))
 	}()
 
 	ec := errorcompounder.New()
@@ -512,8 +522,11 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func(count int64)) (e
 
 	// Publish only after the store flushed: a crash-surviving snapshot must never over-represent the store.
 	if capturedHT != nil && storeDurable {
-		s.dumpHashTreeWithTimeout(capturedHT, hashtreeDumpTimeout)
+		if !s.dumpHashTreeWithTimeout(capturedHT, hashtreeDumpTimeout) {
+			report.Shards().HashtreeDumpSkipped()
+		}
 	} else if capturedHT != nil {
+		report.Shards().HashtreeDumpSkipped()
 		s.index.logger.
 			WithField("action", "async_replication").
 			WithField("class_name", s.class.Class).

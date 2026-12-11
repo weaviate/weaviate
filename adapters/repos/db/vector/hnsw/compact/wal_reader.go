@@ -22,10 +22,8 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/multivector"
 	"github.com/weaviate/weaviate/entities/vectorindex/compression"
+	"github.com/weaviate/weaviate/entities/vectorindex/hnsw/packedconn"
 )
-
-// Use the same logical limit as the stateful deserializer, but local to this file.
-const maxConnectionsPerNodeReader = 4096
 
 // ---------------------------------------------------------------------------
 // Commit interface + concrete commit types
@@ -540,10 +538,10 @@ func (w *WALCommitReader) readLinksHeaderAndTargets() (source uint64, level uint
 		return 0, 0, nil, err
 	}
 
-	if len(rawTargets) >= maxConnectionsPerNodeReader {
-		w.logger.Warnf("read links with %v (>= %d) connections for node %d at level %d, truncating to %d",
-			len(rawTargets), maxConnectionsPerNodeReader, source, level, maxConnectionsPerNodeReader)
-		rawTargets = rawTargets[:maxConnectionsPerNodeReader]
+	if len(rawTargets) > packedconn.MaxLayerLinks {
+		w.logger.Warnf("read links with %v (> %d) connections for node %d at level %d, truncating to %d",
+			len(rawTargets), packedconn.MaxLayerLinks, source, level, packedconn.MaxLayerLinks)
+		rawTargets = rawTargets[:packedconn.MaxLayerLinks]
 	}
 
 	// copy into commit-owned slice so it remains valid after next call

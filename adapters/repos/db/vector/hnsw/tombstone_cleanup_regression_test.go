@@ -45,7 +45,7 @@ func TestCleanupTombstones_ReplacesEntrypointWithNodeUnderMaintenance(t *testing
 	conns, err := packedconn.NewWithElements([][]uint64{{}})
 	require.Nil(t, err)
 	index.Lock()
-	index.nodes[1] = &vertex{level: 0, connections: *conns}
+	index.nodes[1] = vertexWithConnections(0, conns)
 	index.Unlock()
 	index.nodes[1].markAsMaintenance()
 
@@ -103,8 +103,8 @@ func TestDeleteEntrypoint_DoesNotClobberConcurrentPromotion(t *testing.T) {
 	conns9, err := packedconn.NewWithElements([][]uint64{{}})
 	require.Nil(t, err)
 	index.Lock()
-	index.nodes[3] = &vertex{level: 5, connections: *conns3}
-	index.nodes[9] = &vertex{level: 0, connections: *conns9}
+	index.nodes[3] = vertexWithConnections(5, conns3)
+	index.nodes[9] = vertexWithConnections(0, conns9)
 	index.Unlock()
 	// node 3 is mid-insert: under maintenance, so the scan prefers node 9 —
 	// but the insert promotes node 3 to entrypoint mid-scan
@@ -160,7 +160,7 @@ func TestIterate_ConcurrentResetIsRaceFree(t *testing.T) {
 	// a wide, almost-empty nodes slice keeps the iterator busy reading the
 	// reset context long enough to overlap the concurrent reset below
 	index.nodes = make([]*vertex, 1_000_000)
-	index.nodes[0] = &vertex{connections: *conns}
+	index.nodes[0] = vertexWithConnections(0, conns)
 	index.Unlock()
 	index.tombstoneLock.Lock()
 	index.tombstones = map[uint64]struct{}{}

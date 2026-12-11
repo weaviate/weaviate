@@ -246,7 +246,7 @@ func (h *hnsw) AddBatch(ctx context.Context, ids []uint64, vectors [][]float32) 
 		}
 
 		vector := vectors[i]
-		node := &vertex{level: uint16(levels[i])}
+		node := newVertex(int(levels[i]))
 		globalBefore := time.Now()
 		if len(vector) == 0 {
 			return errors.Errorf("insert called with nil-vector")
@@ -410,7 +410,7 @@ func (h *hnsw) AddMultiBatch(ctx context.Context, docIDs []uint64, vectors [][][
 			nodeId := counter
 			counter++
 
-			node := &vertex{level: uint16(levels[j])}
+			node := newVertex(int(levels[j]))
 
 			h.Lock()
 			h.docIDVectors[docID] = append(h.docIDVectors[docIDs[i]], nodeId)
@@ -487,7 +487,7 @@ func (h *hnsw) addOne(ctx context.Context, id uint64, vector []float32, node *ve
 		h.Unlock()
 	}
 
-	targetLevel := int(node.level)
+	targetLevel := node.levelNoLock()
 	node.connections.GrowLayersTo(uint8(targetLevel))
 
 	var distancer compressionhelpers.CompressorDistancer
@@ -561,7 +561,7 @@ func (h *hnsw) addOne(ctx context.Context, id uint64, vector []float32, node *ve
 
 // publishNode makes the node part of the graph
 func (h *hnsw) publishNode(id uint64, node *vertex, vector []float32) error {
-	if err := h.commitLog.AddNode(id, node.level); err != nil {
+	if err := h.commitLog.AddNode(id, uint16(node.levelNoLock())); err != nil {
 		return err
 	}
 
@@ -591,9 +591,9 @@ func (h *hnsw) insertInitialElement(id uint64, node *vertex, nodeVec []float32) 
 
 	h.entryPointID = id
 	h.currentMaximumLayer = 0
-	node.level = 0
+	node.setLevelNoLock(0)
 	node.connections.GrowLayersTo(0)
-	if err := h.commitLog.AddNode(id, node.level); err != nil {
+	if err := h.commitLog.AddNode(id, uint16(node.levelNoLock())); err != nil {
 		return err
 	}
 

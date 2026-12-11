@@ -45,6 +45,7 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/objects"
+	"github.com/weaviate/weaviate/usecases/replica/hashtree"
 )
 
 func TestShard_UpdateStatus(t *testing.T) {
@@ -853,6 +854,72 @@ func TestShard_PutObject_RemovesOldDocIDFromMissingNamedVector(t *testing.T) {
 			assert.False(t, kept.ContainsDoc(prev.DocID))
 			assert.False(t, removed.ContainsDoc(prev.DocID))
 			assert.False(t, removed.ContainsDoc(cur.DocID))
+		})
+	}
+}
+
+// A write failing after its row delete or replace must not strand the old doc id in the universe.
+func TestShard_RemovesOldDocIDWhenALaterWriteStepFails(t *testing.T) {
+	const className = "TestClass"
+	newVector := []float32{4, 5, 6}
+	tests := []struct {
+		name  string
+		write func(ctx context.Context, shd ShardLike, id strfmt.UUID) error
+	}{
+		{
+			name: "delete",
+			write: func(ctx context.Context, shd ShardLike, id strfmt.UUID) error {
+				return shd.DeleteObject(ctx, id, time.Time{})
+			},
+		},
+		{
+			name: "batch delete",
+			write: func(ctx context.Context, shd ShardLike, id strfmt.UUID) error {
+				return shd.DeleteObjectBatch(ctx, []strfmt.UUID{id}, time.Time{}, false)[0].Err
+			},
+		},
+		{
+			name: "put with a new doc id",
+			write: func(ctx context.Context, shd ShardLike, id strfmt.UUID) error {
+				next := testObject(className)
+				next.Object.ID = id
+				next.Vector = newVector
+				return shd.PutObject(ctx, next)
+			},
+		},
+		{
+			name: "merge with a new doc id",
+			write: func(ctx context.Context, shd ShardLike, id strfmt.UUID) error {
+				return shd.MergeObject(ctx, objects.MergeDocument{Class: className, ID: id, Vector: newVector})
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			shd, idx := testShard(t, ctx, className)
+			t.Cleanup(func() {
+				require.NoError(t, idx.drop())
+				require.NoError(t, os.RemoveAll(idx.Config.RootPath))
+			})
+
+			obj := testObject(className)
+			obj.Vector = []float32{1, 2, 3}
+			require.NoError(t, shd.PutObject(ctx, obj))
+			prev, err := shd.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+
+			// The object has no update time, so the hashtree step after the row write fails.
+			s := concreteShard(t, shd)
+			s.hashtree, err = hashtree.NewHashTree(defaultHashtreeHeightSingleTenant)
+			require.NoError(t, err)
+			t.Cleanup(func() { s.hashtree = nil }) // drop stops async replication, never started here
+			require.ErrorContains(t, tt.write(ctx, shd, obj.ID()), "hashtree")
+
+			universe, release := s.bitmapFactory.GetBitmap()
+			defer release()
+			assert.False(t, universe.Contains(prev.DocID),
+				"the old doc id has no row, and a search keeps one at or above the watermark until reload")
 		})
 	}
 }
