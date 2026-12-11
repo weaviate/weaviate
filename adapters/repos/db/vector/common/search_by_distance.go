@@ -91,7 +91,9 @@ func capLimit(k int, maxLimit int64) int {
 // are within targetDistance.
 func countWithinDistance(dists []float32, targetDistance float32) int {
 	for i, dist := range dists {
-		if dist > targetDistance && !floatcomp.InDelta(float64(dist), float64(targetDistance), 1e-6) {
+		within := dist <= targetDistance ||
+			floatcomp.InDelta(float64(dist), float64(targetDistance), 1e-6)
+		if !within {
 			return i
 		}
 	}
