@@ -21,15 +21,19 @@ import (
 //	score = -lambda * queryDist + (1-lambda) * minDistToSelected
 //
 // lambda=1 pure relevance ranking, lambda=0 pure diversity.
+//
+// minDistance > 0 additionally drops every candidate closer than minDistance to
+// an already-selected one, so Select can return fewer than k results.
 type MMRSelection struct {
-	distFn   func(a, b []float32) (float32, error)
-	vecForID func(ctx context.Context, id uint64) ([]float32, error)
-	k        int
-	lambda   float32
+	distFn      func(a, b []float32) (float32, error)
+	vecForID    func(ctx context.Context, id uint64) ([]float32, error)
+	k           int
+	lambda      float32
+	minDistance float32
 }
 
-func newMMRSelector(distFn func(a, b []float32) (float32, error), vecForID func(ctx context.Context, id uint64) ([]float32, error), k int, lambda float32) *MMRSelection {
-	return &MMRSelection{distFn: distFn, vecForID: vecForID, k: k, lambda: lambda}
+func newMMRSelector(distFn func(a, b []float32) (float32, error), vecForID func(ctx context.Context, id uint64) ([]float32, error), k int, lambda, minDistance float32) *MMRSelection {
+	return &MMRSelection{distFn: distFn, vecForID: vecForID, k: k, lambda: lambda, minDistance: minDistance}
 }
 
 func (s *MMRSelection) Select(ctx context.Context, ids []uint64, queryDistances []float32) ([]uint64, []float32, error) {
@@ -119,11 +123,17 @@ func (s *MMRSelection) Select(ctx context.Context, ids []uint64, queryDistances 
 			if dist < minDist[i] {
 				minDist[i] = dist
 			}
+			// minDist only shrinks, so a candidate below the threshold never recovers.
+			if s.minDistance > 0 && minDist[i] < s.minDistance {
+				removed[i] = true
+				continue
+			}
 
 			// MMR score: prefer low query distance (relevant) and high min
 			// distance to selected set (diverse).
 			score := -s.lambda*queryDistances[i] + (1-s.lambda)*minDist[i]
-			if score > bestScore {
+			// A NaN score (NaN or overflowing distance) ranks last but stays selectable.
+			if bestIdx == -1 || score > bestScore || (math.IsNaN(float64(bestScore)) && !math.IsNaN(float64(score))) {
 				bestScore = score
 				bestIdx = i
 			}
