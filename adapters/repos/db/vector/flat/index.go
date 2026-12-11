@@ -507,6 +507,10 @@ func (index *flat) searchTimeRescore(k int) int {
 }
 
 func (index *flat) SearchByVector(ctx context.Context, vector []float32, k int, allow helpers.AllowList) ([]uint64, []float32, error) {
+	if k <= 0 {
+		return nil, nil, nil
+	}
+
 	// route on the runtime compression state, not the configured type: with RQ
 	// the quantizer only exists after the first Add ran initializeDimensionsAndRQ,
 	// and until then the uncompressed bucket is the only complete source
