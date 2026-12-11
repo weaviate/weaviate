@@ -1446,18 +1446,25 @@ func (params *searchByDistParams) totalLimitCapacity(ids []uint64) int {
 	return totalLimitCap
 }
 
+// iterate moves to the next page, cut at the maximum so the last page
+// reaches it.
 func (params *searchByDistParams) iterate() {
 	params.offset = params.totalLimit
 	params.limit *= DefaultSearchByDistLimitMultiplier
 	params.totalLimit = params.offset + params.limit
+	if params.maximumSearchLimit >= 0 && int64(params.totalLimit) > params.maximumSearchLimit {
+		params.totalLimit = int(params.maximumSearchLimit)
+	}
 }
 
+// maxLimitReached reports whether the pages searched so far already cover
+// the maximum.
 func (params *searchByDistParams) maxLimitReached() bool {
 	if params.maximumSearchLimit < 0 {
 		return false
 	}
 
-	return int64(params.totalLimit) > params.maximumSearchLimit
+	return int64(params.offset) >= params.maximumSearchLimit
 }
 
 func searchByVectorDistance[T dto.Embedding](ctx context.Context, vector T,

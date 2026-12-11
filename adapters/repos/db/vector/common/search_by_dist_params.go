@@ -68,16 +68,23 @@ func (params *SearchByDistParams) TotalLimitCapacity(ids []uint64) int {
 	return params.totalLimit
 }
 
+// Iterate moves to the next page, cut at the maximum so the last page
+// reaches it.
 func (params *SearchByDistParams) Iterate() {
 	params.offset = params.totalLimit
 	params.limit *= DefaultSearchByDistLimitMultiplier
 	params.totalLimit = params.offset + params.limit
+	if params.maximumSearchLimit >= 0 && int64(params.totalLimit) > params.maximumSearchLimit {
+		params.totalLimit = int(params.maximumSearchLimit)
+	}
 }
 
+// MaxLimitReached reports whether the pages searched so far already cover
+// the maximum.
 func (params *SearchByDistParams) MaxLimitReached() bool {
 	if params.maximumSearchLimit < 0 {
 		return false
 	}
 
-	return int64(params.totalLimit) > params.maximumSearchLimit
+	return int64(params.offset) >= params.maximumSearchLimit
 }
