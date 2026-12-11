@@ -35,7 +35,7 @@ type queryForwardingClient struct {
 	query func(req *api.QueryRequest) (*api.QueryResponse, error)
 }
 
-func (c queryForwardingClient) Query(_ context.Context, _ string, req *api.QueryRequest) (*api.QueryResponse, error) {
+func (c queryForwardingClient) Query(_ context.Context, _, _ string, req *api.QueryRequest) (*api.QueryResponse, error) {
 	return c.query(req)
 }
 

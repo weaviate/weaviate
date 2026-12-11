@@ -25,10 +25,11 @@ import (
 	"github.com/weaviate/weaviate/usecases/config"
 )
 
-// PeerJoiner is the interface we expect to be able to talk to the other peers to either Join or Notify them
+// PeerJoiner is the interface we expect to be able to talk to the other peers to either Join or Notify them. Each method
+// takes the peer's node id as well as its address.
 type PeerJoiner interface {
-	Join(_ context.Context, leaderAddr string, _ *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error)
-	Notify(_ context.Context, leaderAddr string, _ *cmd.NotifyPeerRequest) (*cmd.NotifyPeerResponse, error)
+	Join(_ context.Context, leaderID, leaderAddr string, _ *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error)
+	Notify(_ context.Context, leaderID, leaderAddr string, _ *cmd.NotifyPeerRequest) (*cmd.NotifyPeerResponse, error)
 }
 
 // Bootstrapper is used to bootstrap this node by attempting to join it to a RAFT cluster.
@@ -152,9 +153,9 @@ func (b *Bootstrapper) ready(lg *logrus.Logger) bool {
 
 // notify attempts to notify all nodes in remoteNodes that this server is ready to bootstrap
 func (b *Bootstrapper) notify(ctx context.Context, remoteNodes map[string]string) (err error) {
-	for _, addr := range remoteNodes {
+	for name, addr := range remoteNodes {
 		req := &cmd.NotifyPeerRequest{Id: b.localNodeID, Address: b.localRaftAddr}
-		_, err = b.peerJoiner.Notify(ctx, addr, req)
+		_, err = b.peerJoiner.Notify(ctx, name, addr, req)
 		if err != nil {
 			return err
 		}

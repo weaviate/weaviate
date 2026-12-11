@@ -1862,7 +1862,31 @@ func parseRAFTConfig(hostname string) (Raft, error) {
 	cfg.EnableOneNodeRecovery = entcfg.Enabled(os.Getenv("RAFT_ENABLE_ONE_NODE_RECOVERY"))
 	cfg.ForceOneNodeRecovery = entcfg.Enabled(os.Getenv("RAFT_FORCE_ONE_NODE_RECOVERY"))
 
+	if err := parseRaftAuthConfig(&cfg); err != nil {
+		return cfg, err
+	}
+
 	return cfg, nil
+}
+
+// minRaftAuthSecretLen is the shortest raft auth secret accepted, in bytes.
+const minRaftAuthSecretLen = 32
+
+func parseRaftAuthConfig(cfg *Raft) error {
+	cfg.AuthSecret = os.Getenv("RAFT_AUTH_SECRET")
+	if cfg.AuthSecret != "" && len(cfg.AuthSecret) < minRaftAuthSecretLen {
+		return fmt.Errorf("RAFT_AUTH_SECRET must be at least %d bytes long", minRaftAuthSecretLen)
+	}
+
+	cfg.AuthMaxLevel = 2
+	if v := os.Getenv("RAFT_AUTH_MAX_LEVEL"); v != "" {
+		level, err := strconv.ParseUint(v, 10, 32)
+		if err != nil || level > 2 {
+			return fmt.Errorf("RAFT_AUTH_MAX_LEVEL must be 0, 1 or 2, got %q", v)
+		}
+		cfg.AuthMaxLevel = uint32(level)
+	}
+	return nil
 }
 
 func (c *Config) parseCORSConfig() error {

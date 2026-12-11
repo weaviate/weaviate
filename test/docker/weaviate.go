@@ -39,7 +39,7 @@ func startWeaviate(ctx context.Context,
 	enableModules []string,
 	extraEnvSettings map[string]string, networkName string, netOctet int,
 	weaviateImage, hostname string,
-	exposeGRPCPort, exposeDebugPort, tmpfsData bool,
+	exposeGRPCPort, exposeDebugPort, exposeRaftPorts, tmpfsData bool,
 	wellKnownEndpoint string,
 	files []testcontainers.ContainerFile,
 	hostGateway, dataVolume bool,
@@ -136,6 +136,11 @@ func startWeaviate(ctx context.Context,
 	if exposeDebugPort {
 		exposedPorts = append(exposedPorts, "6060/tcp")
 		waitStrategies = append(waitStrategies, wait.ForListeningPort(debugPort))
+	}
+	raftPort, raftRPCPort := "8300/tcp", "8301/tcp"
+	if exposeRaftPorts {
+		exposedPorts = append(exposedPorts, raftPort, raftRPCPort)
+		waitStrategies = append(waitStrategies, wait.ForListeningPort(raftPort), wait.ForListeningPort(raftRPCPort))
 	}
 	// Opt-in tmpfs at /data: stop unmounts it, start gets a fresh empty one.
 	var tmpfs map[string]string
@@ -255,6 +260,18 @@ func startWeaviate(ctx context.Context,
 			return nil, fmt.Errorf("startWeaviate(%s): get debug endpoint: %w", containerName, err)
 		}
 		endpoints[DEBUG] = endpoint{debugPort, debugUri}
+	}
+	if exposeRaftPorts {
+		raftUri, err := c.PortEndpoint(ctx, raftPort, "")
+		if err != nil {
+			return nil, fmt.Errorf("startWeaviate(%s): get raft endpoint: %w", containerName, err)
+		}
+		endpoints[RAFT] = endpoint{raftPort, raftUri}
+		raftRPCUri, err := c.PortEndpoint(ctx, raftRPCPort, "")
+		if err != nil {
+			return nil, fmt.Errorf("startWeaviate(%s): get raft rpc endpoint: %w", containerName, err)
+		}
+		endpoints[RAFTRPC] = endpoint{raftRPCPort, raftRPCUri}
 	}
 	return &DockerContainer{
 		name:        containerName,

@@ -1419,6 +1419,11 @@ type Raft struct {
 
 	EnableOneNodeRecovery bool
 	ForceOneNodeRecovery  bool
+
+	// AuthSecret authenticates Raft connections on both Raft ports.
+	AuthSecret string
+	// AuthMaxLevel caps the raft auth level this node works at.
+	AuthMaxLevel uint32
 }
 
 func (r *Raft) Validate() error {

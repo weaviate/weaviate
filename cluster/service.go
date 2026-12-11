@@ -27,6 +27,7 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/bootstrap"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
+	"github.com/weaviate/weaviate/cluster/raftauth"
 	"github.com/weaviate/weaviate/cluster/replication"
 	"github.com/weaviate/weaviate/cluster/replication/metrics"
 	"github.com/weaviate/weaviate/cluster/resolver"
@@ -132,6 +133,7 @@ type Service struct {
 	engineDone              chan struct{}
 	cancelOpCleaner         context.CancelFunc
 	cancelRebalancePlanner  context.CancelFunc
+	cancelAuthProposer      context.CancelFunc
 	closeBootstrapper       chan struct{}
 	closeOnFSMCaughtUp      chan struct{}
 	closeWaitForDB          chan struct{}
@@ -141,9 +143,10 @@ type Service struct {
 // nodes.
 // Raft store will be initialized and ready to be started. To start the service call Open().
 func New(cfg Config, svrMetrics *monitoring.GRPCServerMetrics) *Service {
-	client := rpc.NewClient(resolver.NewRpc(cfg.IsLocalHost, cfg.RPCPort), cfg.RaftRPCMessageMaxSize, cfg.Logger)
-
 	fsm := NewFSM(cfg, prometheus.DefaultRegisterer)
+	rpcResolver := resolver.NewRpc(cfg.IsLocalHost, cfg.RPCPort)
+	client := rpc.NewClient(rpcResolver, cfg.RaftRPCMessageMaxSize, fsm.authGuard, cfg.Logger)
+	fsm.setAuthProbe(raftAuthProbe(fsm.authGuard, rpcResolver))
 	raft := NewRaft(cfg.NodeSelector, &fsm, client)
 	// Every state-transition apply on this node broadcasts the new state
 	// into every peer's PerNodeState map; the consumer waits on it locally.
@@ -177,7 +180,7 @@ func New(cfg Config, svrMetrics *monitoring.GRPCServerMetrics) *Service {
 		replicationEngineShutdownTimeout,
 		metrics.NewReplicationEngineCallbacks(prometheus.DefaultRegisterer),
 	)
-	svr := rpc.NewServer(&fsm, raft, net.JoinHostPort(cfg.BindAddr, fmt.Sprintf("%d", cfg.RPCPort)), cfg.RaftRPCMessageMaxSize, svrMetrics, cfg.Logger)
+	svr := rpc.NewServer(&fsm, raft, net.JoinHostPort(cfg.BindAddr, fmt.Sprintf("%d", cfg.RPCPort)), cfg.RaftRPCMessageMaxSize, svrMetrics, fsm.authGuard, cfg.Logger)
 
 	opCleaner, err := replication.NewOpCleaner(replication.OpCleanerParams{
 		Logger:     cfg.Logger,
@@ -259,6 +262,20 @@ func New(cfg Config, svrMetrics *monitoring.GRPCServerMetrics) *Service {
 	}
 }
 
+// raftAuthProbe returns the probe used by the join gate and the level proposer.
+// The raft auth handshake runs on the RPC port, so the probe first resolves a
+// member's Raft address to its RPC address. The probe fails unless the member
+// is nodeID.
+func raftAuthProbe(guard *raftauth.Guard, rpcResolver *resolver.Rpc) func(ctx context.Context, nodeID, raftAddr string) (uint32, error) {
+	return func(ctx context.Context, nodeID, raftAddr string) (uint32, error) {
+		rpcAddr, err := rpcResolver.Address(raftAddr)
+		if err != nil {
+			return 0, fmt.Errorf("resolve address: %w", err)
+		}
+		return guard.Probe(ctx, rpcAddr, nodeID)
+	}
+}
+
 // onFSMCaughtUp waits for the metadata FSM to catch up, then runs the
 // replication engine on the calling goroutine until ctx is cancelled.
 func (c *Service) onFSMCaughtUp(ctx context.Context) {
@@ -284,7 +301,15 @@ func (c *Service) onFSMCaughtUp(ctx context.Context) {
 // bootstrap the Raft node, and restore the database state
 func (c *Service) Open(ctx context.Context, db schema.Indexer) error {
 	c.logger.WithField("servers", c.config.NodeNameToPortMap).Info("open cluster service")
+	// The raft auth level is read from raft.db before either Raft port opens.
+	if err := c.Raft.store.openLogStore(); err != nil {
+		return fmt.Errorf("open raft log store: %w", err)
+	}
 	if err := c.rpcServer.Open(); err != nil {
+		// Store.Close skips a store that never opened, so release raft.db here.
+		if cerr := c.Raft.store.closeLogStore(); cerr != nil {
+			c.logger.WithField("action", "open_cluster_service").Warnf("close raft log store: %v", cerr)
+		}
 		return fmt.Errorf("start rpc service: %w", err)
 	}
 
@@ -368,6 +393,15 @@ func (c *Service) Open(ctx context.Context, db schema.Indexer) error {
 			}
 		}, c.logger)
 	}
+
+	// The proposer loop runs on every node. On a follower, or on a node with
+	// no raft auth secret, each tick returns at maybeRaiseAuthLevel's first
+	// check.
+	authCtx, authCancel := context.WithCancel(ctx)
+	c.cancelAuthProposer = authCancel
+	enterrors.GoWrapper(func() {
+		c.Raft.store.runAuthProposer(authCtx, raftAuthProposeInterval)
+	}, c.logger)
 	return nil
 }
 
@@ -392,6 +426,10 @@ func (c *Service) Close(ctx context.Context) error {
 
 	if c.cancelRebalancePlanner != nil {
 		c.cancelRebalancePlanner()
+	}
+
+	if c.cancelAuthProposer != nil {
+		c.cancelAuthProposer()
 	}
 	// Cancel any in-flight node-reached-state broadcast/drain retry loops.
 	if c.Raft != nil && c.Raft.store != nil && c.Raft.store.replicationManager != nil {

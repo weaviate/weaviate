@@ -91,12 +91,12 @@ func (s *Raft) Join(ctx context.Context, id, addr string, voter bool) error {
 	if s.store.IsLeader() {
 		return s.store.Join(id, addr, voter)
 	}
-	leader := s.store.Leader()
+	leader, leaderID := s.store.LeaderWithID()
 	if leader == "" {
 		return s.leaderErr()
 	}
 	req := &cmd.JoinPeerRequest{Id: id, Address: addr, Voter: voter}
-	_, err := s.cl.Join(ctx, leader, req)
+	_, err := s.cl.Join(ctx, string(leaderID), string(leader), req)
 	return err
 }
 
@@ -107,12 +107,12 @@ func (s *Raft) Remove(ctx context.Context, id string) error {
 	if s.store.IsLeader() {
 		err = s.store.Remove(id)
 	} else {
-		leader := s.store.Leader()
+		leader, leaderID := s.store.LeaderWithID()
 		if leader == "" {
 			return s.leaderErr()
 		}
 		req := &cmd.RemovePeerRequest{Id: id}
-		_, err = s.cl.Remove(ctx, leader, req)
+		_, err = s.cl.Remove(ctx, string(leaderID), string(leader), req)
 	}
 	if err != nil {
 		return err

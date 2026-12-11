@@ -60,7 +60,7 @@ func (j *Joiner) Do(ctx context.Context, lg *logrus.Logger, remoteNodes map[stri
 			"local_address":  j.localRaftAddr,
 			"remote_address": addr,
 		}).Info("attempting to join")
-		resp, err = j.peerJoiner.Join(ctx, addr, req)
+		resp, err = j.peerJoiner.Join(ctx, name, addr, req)
 		if err == nil {
 			return addr, resp.GetLeaderCommitIndex(), nil
 		}
@@ -86,11 +86,16 @@ func (j *Joiner) Do(ctx context.Context, lg *logrus.Logger, remoteNodes map[stri
 			"rpc_status_code":         rpcStatusCode,
 		}).Info("attempted to join and failed")
 
-		// Get the leader from response and if not empty try to join it
+		// On NotLeader, try to join the leader the response names. The leader's node id is the remoteNodes key with
+		// the leader's address. If no key has that address, try the next node instead.
 		if rpcStatusCode == rpc.NotLeaderRPCCode {
+			leaderID, ok := nodeAt(remoteNodes, leaderAddr)
+			if !ok {
+				continue
+			}
 			// join the actual leader
 			var leaderResp *cmd.JoinPeerResponse
-			leaderResp, err = j.peerJoiner.Join(ctx, leaderAddr, req)
+			leaderResp, err = j.peerJoiner.Join(ctx, leaderID, leaderAddr, req)
 			if err == nil {
 				return leaderAddr, leaderResp.GetLeaderCommitIndex(), nil
 			}
@@ -102,6 +107,15 @@ func (j *Joiner) Do(ctx context.Context, lg *logrus.Logger, remoteNodes map[stri
 		}
 	}
 	return "", 0, fmt.Errorf("could not join a cluster from %v", remoteNodes)
+}
+
+func nodeAt(remoteNodes map[string]string, addr string) (string, bool) {
+	for name, a := range remoteNodes {
+		if a == addr {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 // Rejoin calls Do until it succeeds or ctx ends. A failed attempt is retried

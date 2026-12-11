@@ -58,7 +58,7 @@ func TestRPC_RetryPolicy_Succeeds(t *testing.T) {
 	defer raw.Close()
 
 	// Use the rpc.Client which also applies serviceConfig via getConn
-	cl := NewClient(&testResolver{}, fourMiB, nil)
+	cl := NewClient(&testResolver{}, fourMiB, nil, nil)
 
 	type testCase struct {
 		name        string
@@ -71,7 +71,7 @@ func TestRPC_RetryPolicy_Succeeds(t *testing.T) {
 		{
 			name: "JoinPeer retries and succeeds",
 			invoke: func(ctx context.Context) error {
-				_, err := cl.Join(ctx, addr, &cmd.JoinPeerRequest{})
+				_, err := cl.Join(ctx, "node", addr, &cmd.JoinPeerRequest{})
 				return err
 			},
 			got:         func() int32 { return atomic.LoadInt32(&srv.joinAttempts) },
@@ -80,7 +80,7 @@ func TestRPC_RetryPolicy_Succeeds(t *testing.T) {
 		{
 			name: "NotifyPeer retries and succeeds",
 			invoke: func(ctx context.Context) error {
-				_, err := cl.Notify(ctx, addr, &cmd.NotifyPeerRequest{})
+				_, err := cl.Notify(ctx, "node", addr, &cmd.NotifyPeerRequest{})
 				return err
 			},
 			got:         func() int32 { return atomic.LoadInt32(&srv.notifyAttempts) },
@@ -89,7 +89,7 @@ func TestRPC_RetryPolicy_Succeeds(t *testing.T) {
 		{
 			name: "RemovePeer retries and succeeds",
 			invoke: func(ctx context.Context) error {
-				_, err := cl.Remove(ctx, addr, &cmd.RemovePeerRequest{})
+				_, err := cl.Remove(ctx, "node", addr, &cmd.RemovePeerRequest{})
 				return err
 			},
 			got:         func() int32 { return atomic.LoadInt32(&srv.removeAttempts) },
@@ -98,7 +98,7 @@ func TestRPC_RetryPolicy_Succeeds(t *testing.T) {
 		{
 			name: "Apply retries and succeeds",
 			invoke: func(ctx context.Context) error {
-				_, err := cl.Apply(ctx, addr, &cmd.ApplyRequest{})
+				_, err := cl.Apply(ctx, "node", addr, &cmd.ApplyRequest{})
 				return err
 			},
 			got:         func() int32 { return atomic.LoadInt32(&srv.applyAttempts) },
@@ -107,7 +107,7 @@ func TestRPC_RetryPolicy_Succeeds(t *testing.T) {
 		{
 			name: "Query retries and succeeds",
 			invoke: func(ctx context.Context) error {
-				_, err := cl.Query(ctx, addr, &cmd.QueryRequest{})
+				_, err := cl.Query(ctx, "node", addr, &cmd.QueryRequest{})
 				return err
 			},
 			got:         func() int32 { return atomic.LoadInt32(&srv.queryAttempts) },
@@ -161,12 +161,12 @@ func TestJoinPeer_ExhaustsRetries(t *testing.T) {
 	addr, stop := startTestServer(t, srv)
 	defer stop()
 
-	cl := NewClient(&testResolver{}, fourMiB, nil)
+	cl := NewClient(&testResolver{}, fourMiB, nil, nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 
-	_, err := cl.Join(ctx, addr, &cmd.JoinPeerRequest{})
+	_, err := cl.Join(ctx, "node", addr, &cmd.JoinPeerRequest{})
 
 	// Should fail after exhausting retries
 	assert.Error(t, err, "expected error after exhausting retries")

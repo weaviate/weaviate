@@ -137,6 +137,7 @@ type Compose struct {
 	withQnATransformers         bool
 	withWeaviateExposeGRPCPort  bool
 	withWeaviateExposeDebugPort bool
+	withWeaviateExposeRaftPorts bool
 	withWeaviateTmpfsData       bool
 	withSecondWeaviate          bool
 	withWeaviateCluster         bool
@@ -612,6 +613,14 @@ func (d *Compose) WithWeaviateWithGRPC() *Compose {
 // node count themselves.
 func (d *Compose) WithWeaviateExposeGRPCPort() *Compose {
 	d.withWeaviateExposeGRPCPort = true
+	return d
+}
+
+// WithWeaviateExposeRaftPorts publishes the Raft TCP port (8300) and the Raft
+// gRPC port (8301) of every Weaviate node, so a test can connect to them from
+// the host.
+func (d *Compose) WithWeaviateExposeRaftPorts() *Compose {
+	d.withWeaviateExposeRaftPorts = true
 	return d
 }
 
@@ -1129,7 +1138,7 @@ func (d *Compose) Start(ctx context.Context) (*DockerCompose, error) {
 		delete(secondWeaviateSettings, "RAFT_PORT")
 		delete(secondWeaviateSettings, "RAFT_INTERNAL_PORT")
 		delete(secondWeaviateSettings, "RAFT_JOIN")
-		container, err := startWeaviate(ctx, d.enableModules, envSettings, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, d.withWeaviateTmpfsData, "/v1/.well-known/ready", d.containerFiles(), d.weaviateHostGateway, d.weaviateDataVolumes)
+		container, err := startWeaviate(ctx, d.enableModules, envSettings, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, d.withWeaviateExposeRaftPorts, d.withWeaviateTmpfsData, "/v1/.well-known/ready", d.containerFiles(), d.weaviateHostGateway, d.weaviateDataVolumes)
 		if err != nil {
 			return nil, errors.Wrapf(err, "start %s", hostname)
 		}
@@ -1306,7 +1315,7 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 			}
 			attemptCtx, cancel := context.WithTimeout(context.Background(), perAttemptTimeout)
 			c, err := startWeaviate(attemptCtx, d.enableModules,
-				cfg, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, d.withWeaviateTmpfsData, livenessEndpoint, d.containerFiles(), d.weaviateHostGateway, d.weaviateDataVolumes)
+				cfg, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, d.withWeaviateExposeRaftPorts, d.withWeaviateTmpfsData, livenessEndpoint, d.containerFiles(), d.weaviateHostGateway, d.weaviateDataVolumes)
 			cancel()
 			if err == nil {
 				if attempt > 0 {

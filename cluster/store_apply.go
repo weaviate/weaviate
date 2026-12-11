@@ -985,6 +985,10 @@ func (st *Store) Apply(l *raft.Log) any {
 		f = func() {
 			ret.Error = st.distributedTasksManager.ForceTerminateTask(&cmd)
 		}
+	case api.ApplyRequest_TYPE_RAFT_AUTH_LEVEL_SET:
+		f = func() {
+			ret.Error = st.applyRaftAuthLevel(&cmd)
+		}
 
 	default:
 		// A command introduced by a newer app version. Log and no-op rather than
@@ -1024,4 +1028,17 @@ func (st *Store) applyClusterIDSet(cmd *api.ApplyRequest) error {
 	}
 	st.setClusterID(req.ClusterId)
 	return nil
+}
+
+// applyRaftAuthLevel applies a TYPE_RAFT_AUTH_LEVEL_SET log entry. The level
+// only rises: a lower or equal level is a no-op.
+func (st *Store) applyRaftAuthLevel(cmd *api.ApplyRequest) error {
+	req := &api.SetRaftAuthLevelRequest{}
+	if err := proto.Unmarshal(cmd.SubCommand, req); err != nil {
+		return fmt.Errorf("unmarshal raft auth level set command: %w", err)
+	}
+	if req.Level > maxRaftAuthLevel {
+		return fmt.Errorf("raft auth level %d is above the highest level %d", req.Level, maxRaftAuthLevel)
+	}
+	return st.raiseAuthLevel(req.Level)
 }

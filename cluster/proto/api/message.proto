@@ -128,6 +128,8 @@ message ApplyRequest {
     TYPE_CLUSTER_ID_SET = 400;
 
     TYPE_DISTRIBUTED_TASK_FORCE_TERMINATE = 401;
+
+    TYPE_RAFT_AUTH_LEVEL_SET = 402;
   }
   Type type = 1;
   string class = 2;
@@ -421,4 +423,10 @@ message GetDistributedTaskRequest {
 // cluster lifetime via TYPE_CLUSTER_ID_SET.
 message SetClusterIDRequest {
   string cluster_id = 1;
+}
+
+// SetRaftAuthLevelRequest carries the raft auth level the cluster agreed on,
+// committed via TYPE_RAFT_AUTH_LEVEL_SET. Applying it never lowers the level.
+message SetRaftAuthLevelRequest {
+  uint32 level = 1;
 }

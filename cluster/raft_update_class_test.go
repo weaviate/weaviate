@@ -30,7 +30,7 @@ type recordingLeader struct {
 	last *cmd.ApplyRequest
 }
 
-func (r *recordingLeader) Apply(_ context.Context, _ string, req *cmd.ApplyRequest) (*cmd.ApplyResponse, error) {
+func (r *recordingLeader) Apply(_ context.Context, _, _ string, req *cmd.ApplyRequest) (*cmd.ApplyResponse, error) {
 	r.last = req
 	return &cmd.ApplyResponse{}, nil
 }

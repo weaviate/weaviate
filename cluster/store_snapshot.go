@@ -109,6 +109,7 @@ func (st *Store) Snapshot() (raft.FSMSnapshot, error) {
 		DistributedTasks: tasksSnapshot,
 		ReplicationOps:   replicationSnapshot,
 		ClusterID:        st.ClusterID(),
+		RaftAuthLevel:    st.authGuard.Agreed(),
 	}}, nil
 }
 
@@ -203,6 +204,13 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 
 		if snap.ClusterID != "" {
 			st.setClusterID(snap.ClusterID)
+		}
+
+		// raiseAuthLevel never lowers the level, so neither does a restore.
+		if snap.RaftAuthLevel != 0 {
+			if err := st.raiseAuthLevel(snap.RaftAuthLevel); err != nil {
+				return fmt.Errorf("restore raft auth level from snapshot: %w", err)
+			}
 		}
 
 		snapIndex := lastSnapshotIndex(st.snapshotStore)

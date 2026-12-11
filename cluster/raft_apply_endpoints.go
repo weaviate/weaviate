@@ -345,7 +345,7 @@ func (s *Raft) Execute(ctx context.Context, req *cmd.ApplyRequest) (uint64, erro
 			return backoff.Permanent(err)
 		}
 
-		leader := s.store.Leader()
+		leader, leaderID := s.store.LeaderWithID()
 		if leader == "" {
 			err = s.leaderErr()
 			s.log.Warnf("apply: could not find leader: %s", err)
@@ -353,7 +353,7 @@ func (s *Raft) Execute(ctx context.Context, req *cmd.ApplyRequest) (uint64, erro
 		}
 
 		var resp *cmd.ApplyResponse
-		resp, err = s.cl.Apply(ctx, leader, req)
+		resp, err = s.cl.Apply(ctx, string(leaderID), string(leader), req)
 		if err != nil {
 			// Don't retry if the actual apply to the leader failed, we have retry at the network layer already
 			return backoff.Permanent(err)

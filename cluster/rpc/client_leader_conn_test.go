@@ -97,18 +97,18 @@ func TestLeaderChangeDoesNotAbortInFlightRPC(t *testing.T) {
 		call func(cl *Client, leader string) error
 	}{
 		{"query", func(cl *Client, leader string) error {
-			_, err := cl.Query(context.Background(), leader, &cmd.QueryRequest{})
+			_, err := cl.Query(context.Background(), "leader", leader, &cmd.QueryRequest{})
 			return err
 		}},
 		{"apply", func(cl *Client, leader string) error {
-			_, err := cl.Apply(context.Background(), leader, &cmd.ApplyRequest{})
+			_, err := cl.Apply(context.Background(), "leader", leader, &cmd.ApplyRequest{})
 			return err
 		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			addr, svc := startBlockingLeader(t)
-			cl := NewClient(mapResolver{"old:8300": addr, "new:8300": addr}, 1<<20, logrus.New())
+			cl := NewClient(mapResolver{"old:8300": addr, "new:8300": addr}, 1<<20, nil, logrus.New())
 			t.Cleanup(cl.Close)
 
 			oldErr := make(chan error, 1)
@@ -133,15 +133,15 @@ func TestLeaderChangeDoesNotAbortInFlightRPC(t *testing.T) {
 func TestLeaderChangeClosesIdleConn(t *testing.T) {
 	addr, svc := startBlockingLeader(t)
 	close(svc.release)
-	cl := NewClient(mapResolver{"old:8300": addr, "new:8300": addr}, 1<<20, logrus.New())
+	cl := NewClient(mapResolver{"old:8300": addr, "new:8300": addr}, 1<<20, nil, logrus.New())
 	t.Cleanup(cl.Close)
 
-	_, err := cl.Query(context.Background(), "old:8300", &cmd.QueryRequest{})
+	_, err := cl.Query(context.Background(), "leader", "old:8300", &cmd.QueryRequest{})
 	require.NoError(t, err)
 	<-svc.started
 	oldConn := cl.leader.conn
 
-	_, err = cl.Query(context.Background(), "new:8300", &cmd.QueryRequest{})
+	_, err = cl.Query(context.Background(), "leader", "new:8300", &cmd.QueryRequest{})
 	require.NoError(t, err)
 	<-svc.started
 	assert.Eventually(t, func() bool { return oldConn.GetState() == connectivity.Shutdown },
@@ -155,28 +155,28 @@ func TestLeaderChangeClosesIdleConn(t *testing.T) {
 func TestFailedDialDoesNotCacheClosedConn(t *testing.T) {
 	addr, svc := startBlockingLeader(t)
 	close(svc.release)
-	cl := NewClient(mapResolver{"old:8300": addr}, 1<<20, logrus.New())
+	cl := NewClient(mapResolver{"old:8300": addr}, 1<<20, nil, logrus.New())
 	t.Cleanup(cl.Close)
 
-	_, err := cl.Query(context.Background(), "old:8300", &cmd.QueryRequest{})
+	_, err := cl.Query(context.Background(), "leader", "old:8300", &cmd.QueryRequest{})
 	require.NoError(t, err)
 	<-svc.started
 
-	_, err = cl.Query(context.Background(), "unresolvable:8300", &cmd.QueryRequest{})
+	_, err = cl.Query(context.Background(), "leader", "unresolvable:8300", &cmd.QueryRequest{})
 	require.ErrorContains(t, err, "resolve address")
 
-	_, err = cl.Query(context.Background(), "old:8300", &cmd.QueryRequest{})
+	_, err = cl.Query(context.Background(), "leader", "old:8300", &cmd.QueryRequest{})
 	require.NoError(t, err)
 	<-svc.started
 }
 
 func TestCloseWithInFlightRPC(t *testing.T) {
 	addr, svc := startBlockingLeader(t)
-	cl := NewClient(mapResolver{"leader:8300": addr}, 1<<20, logrus.New())
+	cl := NewClient(mapResolver{"leader:8300": addr}, 1<<20, nil, logrus.New())
 
 	errCh := make(chan error, 1)
 	enterrors.GoWrapper(func() {
-		_, err := cl.Query(context.Background(), "leader:8300", &cmd.QueryRequest{})
+		_, err := cl.Query(context.Background(), "leader", "leader:8300", &cmd.QueryRequest{})
 		errCh <- err
 	}, logrus.New())
 	awaitStarted(t, svc)
