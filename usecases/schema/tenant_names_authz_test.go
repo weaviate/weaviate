@@ -161,6 +161,63 @@ func TestGetConsistentTenants_NamesAuthorizedBeforeRead(t *testing.T) {
 	}
 }
 
+// Without names, both reads list every tenant the caller can read.
+func TestGetConsistentTenants_ListsAllWithoutNames(t *testing.T) {
+	t.Parallel()
+	const class = "MTClass"
+
+	existing := map[string]string{"A": "HOT", "B": "COLD", "C": "HOT"}
+
+	tests := []struct {
+		name        string
+		allow       []string
+		allowAll    bool
+		requested   []string
+		wantTenants []string
+	}{
+		{name: "nil names, all readable", allowAll: true, wantTenants: []string{"A", "B", "C"}},
+		{name: "empty names, all readable", allowAll: true, requested: []string{}, wantTenants: []string{"A", "B", "C"}},
+		{name: "nil names, some readable", allow: []string{"A", "C"}, wantTenants: []string{"A", "C"}},
+		{name: "nil names, none readable", wantTenants: []string{}},
+	}
+
+	for _, tc := range tests {
+		for _, consistency := range []bool{true, false} {
+			t.Run(tc.name+"/consistency="+strconv.FormatBool(consistency), func(t *testing.T) {
+				t.Parallel()
+				authorizer := &readableTenantsAuthorizer{class: class, allow: tc.allow, all: tc.allowAll}
+				handler, sm := newTestHandlerWithCustomAuthorizer(t, &fakeDB{}, authorizer)
+				handler.config.Authorization.Rbac.Enabled = true
+
+				spy := &tenantReadSpy{fakeSchemaManagerWithAlias: &fakeSchemaManagerWithAlias{fakeSchemaManager: sm, aliasMap: map[string]string{}}, existing: existing}
+				handler.schemaManager = spy
+				handler.schemaReader = spy
+				sm.On("ClassInfo", class).Return(clusterSchema.ClassInfo{
+					Exists: true, Tenants: len(existing), MultiTenancy: models.MultiTenancyConfig{Enabled: true},
+				}).Maybe()
+				sm.On("Read", class, mock.Anything).Run(func(args mock.Arguments) {
+					state := &sharding.State{Physical: map[string]sharding.Physical{}}
+					for n, st := range existing {
+						state.Physical[n] = sharding.Physical{Name: n, Status: st}
+					}
+					require.NoError(t, args.Get(1).(func(*models.Class, *sharding.State) error)(nil, state))
+				}).Return(nil).Maybe()
+
+				got, err := handler.GetConsistentTenants(context.Background(), &models.Principal{Username: "u"}, class, consistency, tc.requested)
+				require.NoError(t, err)
+				require.NotNil(t, got)
+
+				names := make([]string, len(got))
+				for i, g := range got {
+					names[i] = g.Name
+					assert.Equal(t, existing[g.Name], g.ActivityStatus, g.Name)
+				}
+				assert.ElementsMatch(t, tc.wantTenants, names)
+			})
+		}
+	}
+}
+
 func TestGetConsistentTenants_NamesAuthorizerError(t *testing.T) {
 	const class = "Secret"
 	errEnforce := errors.New("rbac: enforce policy: boom")
@@ -238,8 +295,15 @@ func orEmpty(s []string) []string {
 	return s
 }
 
+// tenantsFor mirrors the leader's read: no names lists every tenant.
 func tenantsFor(existing map[string]string, names []string) []*models.Tenant {
 	out := []*models.Tenant{}
+	if len(names) == 0 {
+		for n, status := range existing {
+			out = append(out, &models.Tenant{Name: n, ActivityStatus: status})
+		}
+		return out
+	}
 	for _, n := range names {
 		if status, ok := existing[n]; ok {
 			out = append(out, &models.Tenant{Name: n, ActivityStatus: status})
