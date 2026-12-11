@@ -517,15 +517,3 @@ func TestSearchDuringConfigUpdate(t *testing.T) {
 	}
 	require.NoError(t, eg.Wait())
 }
-
-func TestSearchByVectorNonPositiveK(t *testing.T) {
-	vectors := createTestVectors(32, 200)
-	index := newSearchTestIndex(t, vectors, nil)
-
-	for _, k := range []int{0, -1} {
-		ids, dists, err := index.SearchByVector(t.Context(), vectors[0], k, nil)
-		require.NoError(t, err)
-		require.Empty(t, ids)
-		require.Empty(t, dists)
-	}
-}

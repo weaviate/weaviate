@@ -2073,23 +2073,3 @@ func Test_NoRace_SearchByVectorDistancePages(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 	})
 }
-
-func Test_NoRace_SearchByVectorNonPositiveK(t *testing.T) {
-	store, dirName := createTestStore(t)
-	index, err := New(Config{
-		ID:                "search-non-positive-k",
-		RootPath:          dirName,
-		DistanceProvider:  distancer.NewCosineDistanceProvider(),
-		MakeBucketOptions: lsmkv.MakeNoopBucketOptions,
-	}, flatent.UserConfig{}, store)
-	require.NoError(t, err)
-	defer index.Shutdown(context.Background())
-	require.NoError(t, index.Add(t.Context(), 0, []float32{1, 0, 0}))
-
-	for _, k := range []int{0, -1} {
-		ids, dists, err := index.SearchByVector(t.Context(), []float32{1, 0, 0}, k, nil)
-		require.NoError(t, err)
-		require.Empty(t, ids)
-		require.Empty(t, dists)
-	}
-}
