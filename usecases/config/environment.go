@@ -33,6 +33,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/config/parser"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/license"
+	shardingcfg "github.com/weaviate/weaviate/usecases/sharding/config"
 )
 
 const (
@@ -71,7 +72,7 @@ const (
 	DefaultReplicationEngineFileCopyWorkers   = 10
 	DefaultReplicationEngineFileCopyChunkSize = 1 * 1024 * 1024 // 1 MB
 
-	DefaultMaxShardingCount = 512
+	DefaultMaxShardingCount = shardingcfg.MaxDesiredCount
 
 	DefaultTransferInactivityTimeout = 5 * time.Minute
 	DefaultHaltForTransferTimeout    = time.Hour
@@ -708,11 +709,17 @@ func FromEnv(config *Config) error {
 	); err != nil {
 		return err
 	}
-	if defaultShardingCount > DefaultMaxShardingCount {
-		return fmt.Errorf("DEFAULT_SHARDING_COUNT must be <= %d, got %d",
-			DefaultMaxShardingCount, defaultShardingCount)
+	// Validates the startup value and, via SetValue, runtime overrides.
+	defaultShardingCountDV, err := configRuntime.NewDynamicValueWithValidation(defaultShardingCount, func(v int) error {
+		if v < 0 || v > DefaultMaxShardingCount {
+			return fmt.Errorf("DEFAULT_SHARDING_COUNT must be between 0 and %d, got %d", DefaultMaxShardingCount, v)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	config.DefaultShardingCount = configRuntime.NewDynamicValue(defaultShardingCount)
+	config.DefaultShardingCount = defaultShardingCountDV
 
 	config.HFreshEnabled = true
 

@@ -986,3 +986,27 @@ func TestAddClass_NamespacedCollectionLimit(t *testing.T) {
 		})
 	}
 }
+
+// A namespaced class gets desiredCount 1 but keeps the requested
+// virtualPerPhysical, so it must be bounded too.
+func TestAddClass_NamespacedVirtualPerPhysicalBound(t *testing.T) {
+	t.Parallel()
+
+	handler, sm := newTestHandlerWithNamespaces(t, true)
+	sm.storageCandidates = []string{"node-1", "node-2", "node-3"}
+	handler.namespacesExister = fakeNamespacesExister{byName: map[string]cmd.Namespace{
+		"customer1": {Name: "customer1", HomeNodes: []string{"node-2"}, State: cmd.NamespaceStateActive},
+	}}
+
+	class := &models.Class{
+		Class:             "Movies",
+		Vectorizer:        "model1",
+		VectorIndexConfig: map[string]interface{}{},
+		ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+		ShardingConfig:    map[string]interface{}{"virtualPerPhysical": float64(400_000)},
+	}
+	_, _, err := handler.AddClass(context.Background(), namespacedPrincipal("customer1"), class)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "virtualPerPhysical must be between 1 and 1024")
+	sm.AssertNotCalled(t, "AddClass", mock.Anything, mock.Anything)
+}
