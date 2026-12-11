@@ -59,6 +59,16 @@ func (h *hnsw) ValidateBeforeInsert(vector []float32) error {
 }
 
 func (h *hnsw) ValidateMultiBeforeInsert(vector [][]float32) error {
+	if len(vector) == 0 {
+		return errors.New("multi vector array is empty")
+	}
+	if h.muvera.Load() {
+		// reject before the object is stored, the insert could only fail after it
+		if err := h.muveraEncoder.ConfigError(); err != nil {
+			return err
+		}
+	}
+
 	dims := int(h.dims.Load())
 
 	// no vectors exist
@@ -283,16 +293,9 @@ func (h *hnsw) AddMultiBatch(ctx context.Context, docIDs []uint64, vectors [][][
 	}
 
 	if h.muvera.Load() {
-		h.trackMuveraOnce.Do(func() {
-			h.muveraEncoder.InitEncoder(len(vectors[0][0]))
-			h.Lock()
-			if err := h.muveraEncoder.PersistMuvera(h.commitLog); err != nil {
-				h.Unlock()
-				h.logger.WithField("action", "persist muvera").Error(err)
-				return
-			}
-			h.Unlock()
-		})
+		if err := h.initMuveraEncoder(vectors...); err != nil {
+			return err
+		}
 		// Process all vectors
 		processedVectors := make([][]float32, len(vectors))
 		for i, v := range vectors {

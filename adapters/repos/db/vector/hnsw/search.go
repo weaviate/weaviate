@@ -99,7 +99,13 @@ func (h *hnsw) SearchByMultiVector(ctx context.Context, vectors [][]float32, k i
 	}
 
 	if h.muvera.Load() {
-		// this happens only if hnsw is empty so we need to initialize muvera encoder
+		if len(vectors) == 0 {
+			return nil, nil, fmt.Errorf("multi vector array is empty")
+		}
+		// the first insert fixes the dimensionality, a query must not initialize the encoder in its place
+		if h.isEmpty() {
+			return []uint64{}, []float32{}, nil
+		}
 		if err := h.initMuveraEncoder(vectors); err != nil {
 			return nil, nil, err
 		}
@@ -167,12 +173,18 @@ func (h *hnsw) SearchByMultiVectorDistance(ctx context.Context, vector [][]float
 		h.SearchByMultiVector, h.logger)
 }
 
-func (h *hnsw) initMuveraEncoder(vectors [][]float32) error {
-	if len(vectors) == 0 {
-		return fmt.Errorf("multi vector array is empty")
+// initMuveraEncoder initializes the encoder from the first token on first use, then rejects
+// tokens it cannot encode: a shorter one would panic, a longer one would be silently truncated.
+func (h *hnsw) initMuveraEncoder(multiVectors ...[][]float32) error {
+	for _, vectors := range multiVectors {
+		if len(vectors) == 0 || len(vectors[0]) == 0 {
+			return fmt.Errorf("multi vector array is empty")
+		}
 	}
 	h.trackMuveraOnce.Do(func() {
-		h.muveraEncoder.InitEncoder(len(vectors[0]))
+		if h.muveraInitErr = h.muveraEncoder.InitEncoder(len(multiVectors[0][0])); h.muveraInitErr != nil {
+			return
+		}
 		h.Lock()
 		if err := h.muveraEncoder.PersistMuvera(h.commitLog); err != nil {
 			h.Unlock()
@@ -181,6 +193,18 @@ func (h *hnsw) initMuveraEncoder(vectors [][]float32) error {
 		}
 		h.Unlock()
 	})
+	if h.muveraInitErr != nil {
+		return h.muveraInitErr
+	}
+	dims := h.muveraEncoder.Dimensions()
+	for _, vectors := range multiVectors {
+		for i := range vectors {
+			if len(vectors[i]) != dims {
+				return errors.Wrapf(common.ErrWrongDimensions, "multi vector has a vector with length %v at position %v. "+
+					"Existing nodes have vectors with length %v", len(vectors[i]), i, dims)
+			}
+		}
+	}
 	return nil
 }
 

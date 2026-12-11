@@ -222,6 +222,7 @@ type hnsw struct {
 	multivector       atomic.Bool
 	muvera            atomic.Bool
 	muveraEncoder     *multivector.MuveraEncoder
+	muveraInitErr     error // written once under trackMuveraOnce
 	docIDVectors      map[uint64][]uint64
 	vecIDcounter      uint64
 	maxDocID          uint64

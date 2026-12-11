@@ -172,6 +172,9 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	if err := h.validateCanAddClass(ctx, cls, originalClassName, classGetterWithAuth, true); err != nil {
 		return nil, 0, err
 	}
+	if err := h.validateMuveraSettings(cls, nil); err != nil {
+		return nil, 0, err
+	}
 	// migrate only after validation in completed
 	h.migrateClassSettings(cls)
 
@@ -616,6 +619,10 @@ func (h *Handler) updateClass(ctx context.Context, className string, updated *mo
 	}
 
 	if err := h.validateVectorSettingsAgainst(updated, initial); err != nil {
+		return err
+	}
+
+	if err := h.validateMuveraSettings(updated, initial); err != nil {
 		return err
 	}
 
@@ -1558,6 +1565,93 @@ func (h *Handler) validateVectorSettingsAgainst(class, initial *models.Class) er
 		}
 	}
 	return nil
+}
+
+// validateMuveraSettings is the strict check of the muvera parameters on AddClass / UpdateClass
+// (initial == nil on add). It is kept out of the parser, which also runs on restore and log
+// replay of classes persisted before the check existed.
+func (h *Handler) validateMuveraSettings(class, initial *models.Class) error {
+	if modelsext.ClassHasLegacyVectorIndex(class) {
+		parsed, err := h.parseLegacyVectorIndexConfig(class)
+		if err != nil {
+			return err
+		}
+		var initialParsed schemaConfig.VectorIndexConfig
+		if initial != nil {
+			initialParsed, _ = h.parseLegacyVectorIndexConfig(initial)
+		}
+		if err := validateMuveraConfig(parsed, initialParsed); err != nil {
+			return fmt.Errorf("class.VectorIndexConfig: %w", err)
+		}
+	}
+
+	for name, cfg := range class.VectorConfig {
+		if modelsext.IsVectorIndexDropped(cfg) {
+			continue
+		}
+		parsed, err := h.parseNamedVectorIndexConfig(name, cfg)
+		if err != nil {
+			return err
+		}
+		var initialParsed schemaConfig.VectorIndexConfig
+		if initial != nil {
+			if initCfg, ok := initial.VectorConfig[name]; ok && !modelsext.IsVectorIndexDropped(initCfg) {
+				initialParsed, _ = h.parseNamedVectorIndexConfig(name, initCfg)
+			}
+		}
+		if err := validateMuveraConfig(parsed, initialParsed); err != nil {
+			return fmt.Errorf("target vector %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// validateMuveraConfig rejects muvera parameters the encoder cannot be built from. An index that
+// already runs muvera is not re-validated, so a class persisted with bad values still takes
+// unrelated updates, but its parameters cannot change: the encoder is built once from them.
+func validateMuveraConfig(updated, initial schemaConfig.VectorIndexConfig) error {
+	multivector, ok := multivectorFromIndexConfig(updated)
+	if !ok || !multivector.MuveraConfig.Enabled {
+		return nil
+	}
+	muvera := multivector.MuveraConfig
+
+	if initialMultivector, ok := multivectorFromIndexConfig(initial); ok && initialMultivector.MuveraConfig.Enabled {
+		previous := initialMultivector.MuveraConfig
+		for _, field := range []struct {
+			name          string
+			previous, new int
+		}{
+			{"ksim", previous.KSim, muvera.KSim},
+			{"dprojections", previous.DProjections, muvera.DProjections},
+			{"repetitions", previous.Repetitions, muvera.Repetitions},
+		} {
+			if field.previous != field.new {
+				return fmt.Errorf("muvera %s is immutable: attempted change from \"%d\" to \"%d\"",
+					field.name, field.previous, field.new)
+			}
+		}
+		return nil
+	}
+
+	if !multivector.Enabled {
+		return errors.New("invalid muvera config: muvera requires multivector to be enabled")
+	}
+	if err := muvera.Validate(); err != nil {
+		return fmt.Errorf("invalid muvera config: %w", err)
+	}
+	return nil
+}
+
+func multivectorFromIndexConfig(cfg schemaConfig.VectorIndexConfig) (hnsw.MultivectorConfig, bool) {
+	switch c := cfg.(type) {
+	case hnsw.UserConfig:
+		return c.Multivector, true
+	case dynamic.UserConfig:
+		return c.HnswUC.Multivector, true
+	default:
+		return hnsw.MultivectorConfig{}, false
+	}
 }
 
 // parseLegacyVectorIndexConfig returns the typed VectorIndexConfig for

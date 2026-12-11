@@ -40,6 +40,7 @@ type MuveraEncoder struct {
 	S                    [][][]float32 // Random projection matrix with ±1 entries
 	dotDistancerProvider distancer.Provider
 	muveraStore          *lsmkv.Store
+	configErr            error
 }
 
 const (
@@ -56,12 +57,21 @@ func NewMuveraEncoder(config ent.MuveraConfig, muveraStore *lsmkv.Store) *Muvera
 		},
 		dotDistancerProvider: distancer.NewDotProductProvider(),
 		muveraStore:          muveraStore,
+		configErr:            config.Validate(),
 	}
 
 	return encoder
 }
 
-func (encoder *MuveraEncoder) InitEncoder(dimensions int) {
+// InitEncoder draws the projections for the given token dimensionality. A config that validation
+// let through on restore or log replay is rejected here instead of panicking on the allocations.
+func (encoder *MuveraEncoder) InitEncoder(dimensions int) error {
+	if err := encoder.ConfigError(); err != nil {
+		return err
+	}
+	if dimensions < 1 {
+		return fmt.Errorf("muvera encoder needs at least one dimension, got %d", dimensions)
+	}
 	rng := rand.New(rand.NewPCG(DefaultMuveraSeed, 0x385ab5285169b1ac))
 	encoder.config.Dimensions = dimensions
 	encoder.gaussians = make([][][]float32, encoder.config.Repetitions)
@@ -80,6 +90,7 @@ func (encoder *MuveraEncoder) InitEncoder(dimensions int) {
 
 		encoder.S[rep] = initProjectionMatrix(encoder.config.DProjections, encoder.config.Dimensions, rng)
 	}
+	return nil
 }
 
 func initProjectionMatrix(rows int, cols int, rng *rand.Rand) [][]float32 {
@@ -206,6 +217,15 @@ func (e *MuveraEncoder) EncodeDoc(fullDoc [][]float32) []float32 {
 	return e.encode(fullDoc, true)
 }
 
+// ConfigError reports why the encoder cannot be initialized from its config, nil if it can
+// or if a previously persisted encoder was loaded in its place.
+func (e *MuveraEncoder) ConfigError() error {
+	if e.configErr == nil {
+		return nil
+	}
+	return fmt.Errorf("invalid muvera config: %w", e.configErr)
+}
+
 func (e *MuveraEncoder) Dimensions() int {
 	return e.config.Dimensions
 }
@@ -264,6 +284,7 @@ func (e *MuveraEncoder) PersistMuvera(logger CommitLogger) error {
 }
 
 func (e *MuveraEncoder) LoadMuveraConfig(data MuveraData) {
+	e.configErr = nil
 	e.config.KSim = int(data.KSim)
 	e.config.NumClusters = int(data.NumClusters)
 	e.config.Dimensions = int(data.Dimensions)
