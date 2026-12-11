@@ -68,6 +68,30 @@ func TestVerifyHost(t *testing.T) {
 			wantCode:    http.StatusOK,
 		},
 		{
+			name:        "IP address",
+			requestHost: "105.46.0.13",
+			allowHosts:  "localhost",
+			wantCode:    http.StatusOK,
+		},
+		{
+			name:        ".local host",
+			requestHost: "app.local",
+			allowHosts:  "foo.bar",
+			wantCode:    http.StatusOK,
+		},
+		{
+			name:        ".localhost",
+			requestHost: "app.localhost",
+			allowHosts:  "foo.bar",
+			wantCode:    http.StatusOK,
+		},
+		{
+			name:        ".internal host",
+			requestHost: "app.internal",
+			allowHosts:  "foo.bar",
+			wantCode:    http.StatusOK,
+		},
+		{
 			name:        "unknown host",
 			requestHost: "example.com",
 			allowHosts:  "foo.bar",

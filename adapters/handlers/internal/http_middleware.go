@@ -52,7 +52,16 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 			reqHost = h
 		}
 		reqHost = strings.ToLower(reqHost)
-		if !allowAll {
+
+		// A host whose address is known in advance does not need public DNS resolution
+		// and, as such, cannot be used in a DNS rebinding attack. An IP address and hosts
+		// on TLDs reserved for private/internal use are safe to accept.
+		knownHost := net.ParseIP(reqHost) != nil ||
+			strings.HasSuffix(reqHost, ".localhost") ||
+			strings.HasSuffix(reqHost, ".local") ||
+			strings.HasSuffix(reqHost, ".internal")
+
+		if !allowAll && !knownHost {
 			var ok bool
 			for _, h := range allowHosts {
 				if h == reqHost {
