@@ -38,6 +38,9 @@ func NewSearchByDistParams(
 	totalLimit int,
 	maximumSearchLimit int64,
 ) *SearchByDistParams {
+	if maximumSearchLimit >= 0 && int64(totalLimit) > maximumSearchLimit {
+		totalLimit = int(maximumSearchLimit)
+	}
 	return &SearchByDistParams{
 		offset:             offset,
 		limit:              limit,

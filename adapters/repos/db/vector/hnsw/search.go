@@ -1394,11 +1394,15 @@ func (h *hnsw) rescore(ctx context.Context, res *priorityqueue.Queue[any], k int
 func newSearchByDistParams(maxLimit int64) *searchByDistParams {
 	initialOffset := 0
 	initialLimit := DefaultSearchByDistInitialLimit
+	totalLimit := initialOffset + initialLimit
+	if maxLimit >= 0 && int64(totalLimit) > maxLimit {
+		totalLimit = int(maxLimit)
+	}
 
 	return &searchByDistParams{
 		offset:             initialOffset,
 		limit:              initialLimit,
-		totalLimit:         initialOffset + initialLimit,
+		totalLimit:         totalLimit,
 		maximumSearchLimit: maxLimit,
 	}
 }
