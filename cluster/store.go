@@ -159,10 +159,6 @@ type Config struct {
 	// IsLocalHost only required when running Weaviate from the console in localhost
 	IsLocalHost bool
 
-	// SentryEnabled configures the sentry integration to add internal middlewares to rpc client/server to set spans &
-	// capture traces
-	SentryEnabled bool
-
 	// TelemetryEnabled reports whether telemetry is enabled on this node.
 	TelemetryEnabled bool
 
@@ -204,9 +200,6 @@ type Config struct {
 	// extractors. See [distributedtask.ManagerParameters].
 	DistributedTaskConflictDetectors       map[string]distributedtask.ConflictDetector
 	DistributedTaskSchemaMutationDetectors map[string]distributedtask.SchemaMutationDetector
-	// DistributedTaskShardReplicasExtractors let admitTaskReplicas refuse a task
-	// whose units no longer match the current replicas of the shards they name.
-	DistributedTaskShardReplicasExtractors map[string]distributedtask.ShardReplicasExtractor
 
 	// DrainSleep is the time the node will wait for the cluster to process any ongoing
 	// operations before shutting down.
@@ -293,6 +286,7 @@ type Store struct {
 	// lock-free reader can peek it.
 	fsmCatchUpMu    sync.Mutex
 	fsmCaughtUpTerm atomic.Uint64
+	catchUpRunning  atomic.Bool
 
 	// raft snapshot store
 	snapshotStore *raft.FileSnapshotStore
@@ -527,16 +521,6 @@ func (st *Store) SetDistributedTaskSchedulerNotifier(notifier distributedtask.Sc
 	st.distributedTasksManager.SetSchedulerNotifier(notifier)
 }
 
-// LocalUnrecognizedDistributedTasks backs
-// [distributedtask.LocalTaskInspector] on [Raft].
-func (st *Store) LocalUnrecognizedDistributedTasks() map[string][]*distributedtask.Task {
-	return st.distributedTasksManager.LocalUnrecognizedDistributedTasks()
-}
-
-// LocalDistributedTasks reads the task map this node has applied, with no
-// leader round-trip. [Raft.LocalDistributedTasks] exposes it to the
-// index-status read; callers that decide a mutation want the leader-routed
-// [Raft.ListDistributedTasks] instead.
 func (st *Store) LocalDistributedTasks() map[string][]*distributedtask.Task {
 	return st.distributedTasksManager.LocalDistributedTasks()
 }

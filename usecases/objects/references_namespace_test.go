@@ -1266,12 +1266,7 @@ func Test_References_NamespaceResolution_Batch(t *testing.T) {
 		repo.AssertExpectations(t)
 	})
 
-	t.Run("non-NS: classless beacon on multi-target ref property is not gated", func(t *testing.T) {
-		// Non-NS clusters do byte-exact beacon matching on delete, so a
-		// classless write CAN be matched by a classless delete. Preserve the
-		// legacy behaviour: the ref reaches AddBatchReferences with no Err
-		// and no class on the target. (The NS gate above is the only new
-		// rejection introduced.)
+	t.Run("non-NS: classless beacon on multi-target ref property is authorized in the property's targets", func(t *testing.T) {
 		// The target scope is every collection the property points to, not
 		// every collection: denying the all-collections scope must not matter.
 		for _, permission := range []struct {

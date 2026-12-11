@@ -376,11 +376,10 @@ func TestRunLoopStopsOnContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { c.Run(ctx); close(done) }()
-	// Wait for the first answer to be recorded, not just for the server to
-	// see the request: the request carries ctx, so cancelling while the
-	// client is still reading the response fails the check instead.
 	deadline := time.Now().Add(5 * time.Second)
-	for c.Snapshot().LastCheckedAt.IsZero() && time.Now().Before(deadline) {
+	// wait for the check's answer, not its request: cancelling while the
+	// request is in flight fails the check
+	for c.Snapshot().State != licensestate.StatusValid && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()

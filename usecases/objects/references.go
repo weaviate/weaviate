@@ -24,8 +24,6 @@ import (
 	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
-	"github.com/weaviate/weaviate/usecases/objects/validation"
-	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
@@ -63,51 +61,13 @@ func (m *Manager) getAuthorizedFromClass(ctx context.Context, principal *models.
 	return fetchedClass[className].Class, fetchedClass[className].Version, fetchedClass, nil
 }
 
-// refTargetScope returns the collections a reference target may live in and
-// the tenant to authorize them with. A beacon without a class may point into
-// any collection the property targets, across all of their tenants.
-func refTargetScope(class *models.Class, property, targetClass, tenant string) ([]string, string, error) {
-	if targetClass != "" {
-		return []string{targetClass}, tenant, nil
-	}
+// refPropertyTargets returns the collections property may reference.
+func refPropertyTargets(class *models.Class, property string) ([]string, *Error) {
 	prop, err := schema.GetPropertyByName(class, schema.LowercaseFirstLetter(property))
 	if err != nil {
-		return nil, "", err
+		return nil, &Error{"cannot get property", StatusBadRequest, err}
 	}
-	return prop.DataType, "", nil
-}
-
-func refTargetResources(classes []string, tenant string) []string {
-	resources := make([]string, 0, len(classes))
-	for _, class := range classes {
-		resources = append(resources, authorization.ShardsData(class, tenant)...)
-	}
-	return resources
-}
-
-// validateRefTargetExistence succeeds when ref's target exists in one of
-// classes, so that a beacon without a class never probes other collections.
-// A replica shortage in one class does not stop the others from answering; it
-// is returned only when none of them holds the target.
-func validateRefTargetExistence(ctx context.Context, v *validation.Validator,
-	ref *crossref.Ref, classes []string, tenant string,
-) error {
-	var err, replicasErr error
-	for _, class := range classes {
-		target := *ref
-		target.Class = class
-		err = v.ValidateExistence(ctx, &target, "validate reference", tenant)
-		if err == nil {
-			return nil
-		}
-		if errors.Is(err, replicaerrors.ErrReplicas) {
-			replicasErr = err
-		}
-	}
-	if replicasErr != nil {
-		return replicasErr
-	}
-	return err
+	return prop.DataType, nil
 }
 
 func referenceAuthorizationError(err error) *Error {

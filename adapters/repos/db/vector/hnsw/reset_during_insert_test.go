@@ -89,7 +89,7 @@ func TestInsert_GrowsShrunkNodeSlice(t *testing.T) {
 	require.LessOrEqual(t, len(f.index.nodes), int(id))
 	f.index.RUnlock()
 
-	node := &vertex{level: 0}
+	node := newVertex(0)
 	node.connections.GrowLayersTo(0)
 	f.vectors = append(f.vectors, make([][]float32, int(id)-len(f.vectors)+1)...)
 	f.vectors[id] = f.vectors[1]

@@ -41,6 +41,7 @@ import (
 	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/replication"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -128,6 +129,9 @@ type DB struct {
 	reindexLookupsMu                   sync.RWMutex
 	shardReindexActivityLookupBuilder  ShardReindexActivityLookupBuilder
 	reindexCleanupInProgressLookupBldr CleanupInProgressLookupBuilder
+	// unloadGateOnce builds unloadGate, the reindex gate every idle unload shares.
+	unloadGateOnce sync.Once
+	unloadGate     reindexGate
 
 	// Both carry their own lock; see [migrationUnitSeals] and
 	// [migrationClusterReconciler].
@@ -435,6 +439,10 @@ func New(logger logrus.FieldLogger, localNodeName string, config Config,
 		}
 	}
 
+	if config.ShardUnloader != nil {
+		startAccessClock(db.shutdown, db.logger)
+	}
+
 	schedulerOK = true
 	return db, nil
 }
@@ -525,7 +533,14 @@ type Config struct {
 	OperationalMode *configRuntime.DynamicValue[string]
 
 	DisableDimensionMetrics *configRuntime.DynamicValue[bool]
+
+	// ShardUnloader is the licensed unloading policy; nil (the default) keeps
+	// every shard path exactly as without unloading.
+	ShardUnloader ShardUnloader
 }
+
+// ShardUnloader returns the configured unloading policy, nil when unloading is off.
+func (db *DB) ShardUnloader() ShardUnloader { return db.config.ShardUnloader }
 
 // GetIndex returns className's index, or nil. On a miss for a class the local
 // schema holds, it first waits until this node has applied that class version
@@ -879,6 +894,8 @@ func (db *DB) deleteIndex(className schema.ClassName) (collided bool, err error)
 }
 
 func (db *DB) Shutdown(ctx context.Context) error {
+	report := shutdownreport.From(ctx)
+	defer report.StartStep(shutdownreport.StepDB)()
 	// Close, never send: a send reaches one receiver, and a recovered panic in
 	// scanResourceUsage would hang the whole shutdown on it until SIGKILL.
 	db.shutdownOnce.Do(func() { close(db.shutdown) })
@@ -886,6 +903,12 @@ func (db *DB) Shutdown(ctx context.Context) error {
 	if db.selfRecoveryOrchestrator != nil {
 		if err := db.selfRecoveryOrchestrator.Close(ctx); err != nil {
 			db.logger.Warnf("self-recovery: Close did not drain in time; workers may still be running: %v", err)
+		}
+	}
+	// Stop the unloader before any index shuts down so no unload races an index teardown.
+	if u := db.config.ShardUnloader; u != nil {
+		if err := u.Close(ctx); err != nil {
+			db.logger.Warnf("idle shard collector: Close did not drain in time; workers may still be running: %v", err)
 		}
 	}
 	db.bitmapBufPoolClose()
@@ -915,8 +938,13 @@ func (db *DB) Shutdown(ctx context.Context) error {
 	db.indexLock.Lock()
 	defer db.indexLock.Unlock()
 	defer db.asyncReplicationScheduler.Close()
+	report.Indexes().SetTotal(len(db.indices))
 	for id, index := range db.indices {
-		if err := index.Shutdown(ctx); err != nil && !errors.Is(err, errAlreadyShutdown) {
+		report.Indexes().Started(id)
+		start := time.Now()
+		err := index.Shutdown(ctx)
+		report.Indexes().Done(id, time.Since(start))
+		if err != nil && !errors.Is(err, errAlreadyShutdown) {
 			ec.AddWrapf(err, "shutdown index %q", id)
 		}
 	}

@@ -40,7 +40,8 @@ func (m *Manager) AddObject(ctx context.Context, principal *models.Principal, ob
 	repl *additional.ReplicationProperties,
 ) (*models.Object, error) {
 	// checkIDOrAssignNew would pass an empty class to Exists, which searches every
-	// collection for the id. resolveNS turns a namespaced caller's "" into "<ns>:".
+	// collection for the id. resolveNS returns "" unchanged for an unconfined
+	// caller under Prefixing, and for every caller under namespacing.Disabled.
 	if object.Class == "" {
 		return nil, NewErrInvalidUserInput("invalid object: %s", validation.ErrorMissingClass)
 	}
@@ -126,6 +127,12 @@ func (m *Manager) addObjectToConnectorAndSchema(ctx context.Context, principal *
 
 	err = m.validateObjectAndNormalizeNames(ctx, principal, repl, object, nil, fetchedClasses)
 	if err != nil {
+		if errors.As(err, &authzerrs.Forbidden{}) {
+			return nil, err
+		}
+		if validation.IsReferenceAuthorizationError(err) {
+			return nil, NewErrInternal("validate object: %w", err)
+		}
 		if errors.Is(err, replicaerrors.ErrReplicas) {
 			return nil, NewErrInternal("validate object: %w", err)
 		}
@@ -139,7 +146,7 @@ func (m *Manager) addObjectToConnectorAndSchema(ctx context.Context, principal *
 		object.Properties = map[string]interface{}{}
 	}
 
-	err = m.modulesProvider.UpdateVector(ctx, object, class, findObjectFor(m.vectorRepo, m.qualifier, class.Class), m.logger)
+	err = m.modulesProvider.UpdateVector(ctx, object, class, findObjectFor(m.vectorRepo, m.qualifier, class), m.logger)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +227,7 @@ func (m *Manager) validateObjectAndNormalizeNames(ctx context.Context,
 	class := fetchedClasses[incoming.Class].Class
 
 	return validation.New(m.vectorRepo.Exists, m.config, repl,
-		principal, m.qualifier, m.metrics).
+		principal, m.authorizer, m.qualifier, m.metrics).
 		Object(ctx, class, incoming, existing)
 }
 

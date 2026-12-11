@@ -82,16 +82,10 @@ func TestNilCheckOnPartiallyCleanedNode(t *testing.T) {
 			{0, 1, 2},
 		})
 		vectorIndex.nodes = []*vertex{
-			{
-				// must be on a non-zero layer for this bug to occur
-				level:       1,
-				connections: *conns1,
-			},
+			// must be on a non-zero layer for this bug to occur
+			vertexWithConnections(1, conns1),
 			nil, // corrupt node
-			{
-				level:       0,
-				connections: *conns2,
-			},
+			vertexWithConnections(0, conns2),
 		}
 	})
 
@@ -244,6 +238,25 @@ func TestAcornPercentage(t *testing.T) {
 	})
 }
 
+// distinctlyDistantVecs draws random vectors until no two are equally far from
+// the query: the order of equally distant results is undefined, and random
+// float32 vectors do tie.
+func distinctlyDistantVecs(t *testing.T, size, dimensions int, distFn func(a, b []float32) float32) ([][]float32, [][]float32) {
+	t.Helper()
+	for range 100 {
+		vectors, queries := testinghelpers.RandomVecs(size, 1, dimensions)
+		distances := make(map[float32]struct{}, size)
+		for _, v := range vectors {
+			distances[distFn(queries[0], v)] = struct{}{}
+		}
+		if len(distances) == size {
+			return vectors, queries
+		}
+	}
+	t.Fatalf("100 draws of %d vectors each held two equally far from the query", size)
+	return nil, nil
+}
+
 func TestRescore(t *testing.T) {
 	for _, contextCancelled := range []bool{false, true} {
 		type test struct {
@@ -297,7 +310,6 @@ func TestRescore(t *testing.T) {
 		for _, test := range tests {
 			name := fmt.Sprintf("%s, context cancelled: %v", test.name, contextCancelled)
 			t.Run(name, func(t *testing.T) {
-				vectors, queries := testinghelpers.RandomVecs(test.objects, 1, 128)
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 
@@ -306,6 +318,7 @@ func TestRescore(t *testing.T) {
 					dist, _ := d.SingleDist(a, b)
 					return dist
 				}
+				vectors, queries := distinctlyDistantVecs(t, test.objects, 128, distFn)
 				ids, _ := testinghelpers.BruteForce(logger, vectors, queries[0], test.k, distFn)
 
 				res := priorityqueue.NewMax[any](test.k)
@@ -539,12 +552,12 @@ func TestRescoreBoundsCandidates(t *testing.T) {
 	logger := logrus.New()
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			vectors, queries := testinghelpers.RandomVecs(test.candidates, 1, 32)
 			d := distancer.NewL2SquaredProvider()
 			distFn := func(a, b []float32) float32 {
 				dist, _ := d.SingleDist(a, b)
 				return dist
 			}
+			vectors, queries := distinctlyDistantVecs(t, test.candidates, 32, distFn)
 
 			// the compressed distance of candidate i is i, so the best
 			// candidates by compressed distance are the lowest ids
@@ -581,25 +594,19 @@ func TestRescoreBoundsCandidates(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, int64(expectedReads), reads.Load(), "uncompressed vector reads")
 
-			resultIDs := make([]uint64, res.Len())
+			// distances are compared, not ids: two random vectors can be at
+			// the same distance, and their order is then not defined
 			resultDists := make([]float32, res.Len())
+			seen := make(map[uint64]struct{}, res.Len())
 			for res.Len() > 0 {
 				item := res.Pop()
-				resultIDs[res.Len()] = item.ID
 				resultDists[res.Len()] = item.Dist
+				require.Less(t, item.ID, uint64(expectedReads), "result is one of the rescored candidates")
+				assert.Equal(t, distFn(queries[0], vectors[item.ID]), item.Dist, "distance of id %d", item.ID)
+				seen[item.ID] = struct{}{}
 			}
-			// Random vectors can share an exact float32 distance, and neither
-			// the brute force sort nor the result heap orders such a tie (or
-			// picks the same side of it at the k boundary), so compare the
-			// distance sequence and check each id against it rather than
-			// comparing the id sequence.
+			assert.Len(t, seen, len(resultDists), "results are distinct")
 			assert.Equal(t, expectedDists, resultDists)
-			seen := make(map[uint64]bool, len(resultIDs))
-			for i, id := range resultIDs {
-				assert.False(t, seen[id], "id %d returned twice", id)
-				seen[id] = true
-				assert.Equal(t, expectedDists[i], distFn(queries[0], vectors[id]), "distance of result %d (id %d)", i, id)
-			}
 		})
 	}
 }

@@ -16,22 +16,11 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/getsentry/sentry-go"
-
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/models"
-	entSentry "github.com/weaviate/weaviate/entities/sentry"
 )
 
 func (s *Raft) AliasFromLeader(ctx context.Context, aliasName string) (*models.Alias, error) {
-	if entSentry.Enabled() {
-		transaction := sentry.StartSpan(ctx, "grpc.client",
-			sentry.WithTransactionName("raft.query.alias"),
-			sentry.WithDescription("Query the alias"),
-		)
-		ctx = transaction.Context()
-		defer transaction.Finish()
-	}
 	req := cmd.QueryResolveAliasRequest{
 		Alias: aliasName,
 	}
@@ -66,14 +55,6 @@ func (s *Raft) AliasFromLeader(ctx context.Context, aliasName string) (*models.A
 }
 
 func (s *Raft) AliasesFromLeader(ctx context.Context, alias string, class *models.Class) ([]*models.Alias, error) {
-	if entSentry.Enabled() {
-		transaction := sentry.StartSpan(ctx, "grpc.client",
-			sentry.WithTransactionName("raft.query.aliases"),
-			sentry.WithDescription("Query the aliases"),
-		)
-		ctx = transaction.Context()
-		defer transaction.Finish()
-	}
 	req := cmd.QueryGetAliasesRequest{}
 	if alias != "" {
 		req.Alias = alias

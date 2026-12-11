@@ -14,6 +14,8 @@ package objects
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/go-openapi/strfmt"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modelsext"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
@@ -39,8 +42,8 @@ func (m *Manager) updateRefVector(ctx context.Context,
 
 		obj := parent.Object()
 
-		if err := m.modulesProvider.UpdateRefVector(ctx, obj, class,
-			findObjectFor(m.vectorRepo, m.qualifier, class.Class), m.logger); err != nil {
+		if err := m.modulesProvider.UpdateRefVector(
+			ctx, obj, class, findObjectFor(m.vectorRepo, m.qualifier, class), m.logger); err != nil {
 			return fmt.Errorf("calculate ref vector for '%s/%s': %w",
 				className, id, err)
 		}
@@ -49,13 +52,7 @@ func (m *Manager) updateRefVector(ctx context.Context,
 			return fmt.Errorf("error waiting for local schema to catch up to version %d: %w", schemaVersion, err)
 		}
 
-		// A mid-drop named vector is still stored, but PutObject rejects it.
-		for name, cfg := range class.VectorConfig {
-			if modelsext.IsVectorIndexDropped(cfg) {
-				delete(obj.Vectors, name)
-			}
-		}
-
+		obj.Vectors = m.withoutDroppedVectors(class, obj.Vectors)
 		vectors, multiVectors, err := dto.GetVectors(obj.Vectors)
 		if err != nil {
 			return fmt.Errorf("put object: cannot get vectors: %w", err)
@@ -72,22 +69,53 @@ func (m *Manager) updateRefVector(ctx context.Context,
 	return nil
 }
 
+// withoutDroppedVectors returns vectors without the named vectors whose index
+// is mid-drop. A read still returns them until the background strip finishes,
+// but PutObject rejects any object carrying one, so a read-modify-write must
+// leave them out. The input map is not modified.
+func (m *Manager) withoutDroppedVectors(class *models.Class, vectors models.Vectors) models.Vectors {
+	var kept models.Vectors
+	for name, cfg := range class.VectorConfig {
+		if _, ok := vectors[name]; !ok || !modelsext.IsVectorIndexDropped(cfg) {
+			continue
+		}
+		if kept == nil {
+			kept = maps.Clone(vectors)
+		}
+		delete(kept, name)
+	}
+	if kept == nil {
+		return vectors
+	}
+	return kept
+}
+
 // findObjectFor returns the lookup a vectorizer module gets when it vectorizes
 // an object of sourceClass. A stored beacon carries the short class, so the
-// lookup qualifies the class with sourceClass's namespace before it reads.
-func findObjectFor(repo VectorRepo, q namespacing.Qualifier, sourceClass string) modulecapabilities.FindObjectFn {
-	return func(ctx context.Context, class string, id strfmt.UUID,
+// lookup qualifies the class with sourceClass's namespace before it reads. A
+// beacon without a class exists only outside any namespace and is looked up
+// only in the collections its property targets, the only ones writing it
+// authorizes reading.
+func findObjectFor(repo VectorRepo, q namespacing.Qualifier, sourceClass *models.Class) modulecapabilities.FindObjectFn {
+	return func(ctx context.Context, class, property string, id strfmt.UUID,
 		props search.SelectProperties, addl additional.Properties, tenant string,
 	) (*search.Result, error) {
-		// A beacon without a class reads by id. ObjectByID searches only the
-		// collections outside any namespace, the only ones holding such beacons.
-		if class == "" {
-			return repo.ObjectByID(ctx, id, props, addl, tenant)
+		if class != "" {
+			qualified, _, err := q.QualifyRefTarget(sourceClass.Class, class)
+			if err != nil {
+				return nil, err
+			}
+			return repo.Object(ctx, qualified, id, props, addl, nil, tenant)
 		}
-		qualified, _, err := q.QualifyRefTarget(sourceClass, class)
-		if err != nil {
+		var targets []string
+		if prop, err := schema.GetPropertyByName(sourceClass, property); err == nil {
+			targets = prop.DataType
+		}
+		results, err := repo.ObjectsByIDWithClassCheck(ctx, id, props, addl, tenant, "",
+			func(class string) (bool, error) { return slices.Contains(targets, class), nil })
+		if err != nil || len(results) == 0 {
 			return nil, err
 		}
-		return repo.Object(ctx, qualified, id, props, addl, nil, tenant)
+		return &results[0], nil
 	}
 }

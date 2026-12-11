@@ -25,6 +25,7 @@ import (
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/ent"
 )
 
@@ -48,6 +49,7 @@ func TestRank(t *testing.T) {
 		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("apiKey", 0, nullLogger())
 		c.urlBuilder = &fakeUrlBuilder{server.URL}
@@ -78,6 +80,7 @@ func TestRank(t *testing.T) {
 		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("apiKey", 0, nullLogger())
 		c.urlBuilder = &fakeUrlBuilder{server.URL}
@@ -132,6 +135,7 @@ func TestRank(t *testing.T) {
 		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("apiKey", 0, nullLogger())
 		c.urlBuilder = &fakeUrlBuilder{server.URL}

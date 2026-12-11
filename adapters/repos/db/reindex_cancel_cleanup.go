@@ -114,6 +114,25 @@ func IsCleanupCollectionDropped(err error) bool {
 		!errors.Is(err, errCleanupShardWithheld)
 }
 
+// pinForSweep pins lazy while the collector runs, so an idle unload cannot tear
+// it down mid-sweep. It pins under the create lock while mapped is still the map
+// entry, so a reload the pin makes after an unload cannot leave an orphan; mapped
+// is false once the entry changed. Index literals in tests carry no create locks.
+func (i *Index) pinForSweep(name string, mapped ShardLike, lazy *LazyLoadShard) (*Shard, func(), bool, error) {
+	if i.shardCreateLocks != nil {
+		i.shardCreateLocks.RLock(name)
+		defer i.shardCreateLocks.RUnlock(name)
+		if i.shards.Load(name) != mapped {
+			return nil, func() {}, false, nil
+		}
+	}
+	shard, release, err := lazy.pinLoaded(context.Background(), loadOpts{noAccess: true})
+	if err != nil {
+		return nil, func() {}, false, err
+	}
+	return shard, release, true, nil
+}
+
 // truncatedByCancellation re-reports a shard error that a cancelled context
 // caused as [ErrCleanupSweepTruncated], and returns nil for every other error.
 // A run the context stopped confirms nothing about the shard it stopped on, so
@@ -229,6 +248,19 @@ func (i *Index) cleanStalePartialReindexState(
 				return nil
 			}
 			shard = unwrapped
+			if i.Config.ShardUnloader != nil {
+				pinned, release, mapped, pinErr := i.pinForSweep(name, shardLike, lazy)
+				if pinErr != nil {
+					shardErrs.Add(fmt.Errorf("shard %q: pin for partial-reindex cleanup: %w", name, pinErr))
+					return nil
+				}
+				if !mapped {
+					skippedShards++
+					return nil
+				}
+				defer release()
+				shard = pinned
+			}
 		}
 		if err := shard.CleanStalePartialReindexState(ctx, propName, indexType, dirs); err != nil {
 			reported := fmt.Errorf("shard %q: %w", name, err)

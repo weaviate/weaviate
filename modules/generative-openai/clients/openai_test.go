@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
+
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -85,6 +87,7 @@ func TestGetAnswer(t *testing.T) {
 		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {
@@ -101,6 +104,24 @@ func TestGetAnswer(t *testing.T) {
 		assert.Equal(t, expected, *res)
 	})
 
+	t.Run("when the server answers with a chat message", func(t *testing.T) {
+		server := httptest.NewServer(&testAnswerHandler{t: t, answer: generateResponse{
+			Choices: []choice{{Message: &responseMessage{Role: "assistant", Content: "John"}}},
+		}})
+		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+
+		c := New("openAIApiKey", "", "", 0, nullLogger())
+		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {
+			return fakeBuildUrl(server.URL, isAzure, isLegacy, resourceName, deploymentID, baseURL, apiVersion)
+		}
+
+		res, err := c.GenerateAllResults(context.Background(), props, "What is my name?", nil, false, nil)
+
+		require.NoError(t, err)
+		assert.Equal(t, "John", *res.Result)
+	})
+
 	t.Run("when the server has a an error", func(t *testing.T) {
 		server := httptest.NewServer(&testAnswerHandler{
 			t: t,
@@ -111,6 +132,7 @@ func TestGetAnswer(t *testing.T) {
 			},
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {
@@ -134,6 +156,7 @@ func TestGetAnswer(t *testing.T) {
 			headerRequestID: "some-request-id",
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {
@@ -144,6 +167,21 @@ func TestGetAnswer(t *testing.T) {
 
 		require.NotNil(t, err)
 		assert.Error(t, err, "connection to OpenAI failed with status: 500 request-id: some-request-id error: some error from the server")
+	})
+
+	t.Run("when the server answers with no choices", func(t *testing.T) {
+		server := httptest.NewServer(&testAnswerHandler{t: t, headerRequestID: "some-request-id"})
+		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+
+		c := New("openAIApiKey", "", "", 0, nullLogger())
+		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {
+			return fakeBuildUrl(server.URL, isAzure, isLegacy, resourceName, deploymentID, baseURL, apiVersion)
+		}
+
+		_, err := c.GenerateAllResults(context.Background(), props, "What is my name?", nil, false, nil)
+
+		require.EqualError(t, err, `OpenAI API returned no choices (request-id: "some-request-id")`)
 	})
 
 	t.Run("when X-OpenAI-BaseURL header is passed", func(t *testing.T) {
@@ -200,13 +238,13 @@ func (f *testAnswerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	assert.Equal(f.t, "/v1/chat/completions", r.URL.String())
 	assert.Equal(f.t, http.MethodPost, r.Method)
 
+	if f.headerRequestID != "" {
+		w.Header().Add("x-request-id", f.headerRequestID)
+	}
 	if f.answer.Error != nil && f.answer.Error.Message != "" {
 		outBytes, err := json.Marshal(f.answer)
 		require.Nil(f.t, err)
 
-		if f.headerRequestID != "" {
-			w.Header().Add("x-request-id", f.headerRequestID)
-		}
 		w.WriteHeader(http.StatusInternalServerError)
 		w.Write(outBytes)
 		return

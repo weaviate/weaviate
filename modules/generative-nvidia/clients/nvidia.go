@@ -85,6 +85,10 @@ func (v *nvidia) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	if err != nil {
 		return nil, errors.Wrapf(err, "NVIDIA API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Nvidia-Api-Key", nvidiaUrl,
+		[]string{v.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
 
@@ -110,6 +114,9 @@ func (v *nvidia) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	var resBody generateResponse
 	if err := json.Unmarshal(bodyBytes, &resBody); err != nil {
 		return nil, fmt.Errorf("failed to parse generative response (status %d): %w", res.StatusCode, err)
+	}
+	if len(resBody.Choices) == 0 {
+		return nil, errors.Errorf("NVIDIA API returned no choices")
 	}
 
 	textResponse := resBody.Choices[0].Message.Content

@@ -29,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 	"github.com/weaviate/weaviate/usecases/modules"
 )
 
@@ -54,6 +55,7 @@ func TestInitPassesTheDocumentsPerQueryCap(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(server.Close)
+	credentialtest.AllowBaseURL(t, server.URL)
 	logger, _ := test.NewNullLogger()
 	m := New()
 	require.NoError(t, m.Init(context.Background(), moduletools.NewInitParams("", nil,
@@ -85,6 +87,7 @@ func TestInitPassesTheClientTimeout(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
+	credentialtest.AllowBaseURL(t, server.URL)
 	logger, _ := test.NewNullLogger()
 	m := New()
 	require.NoError(t, m.Init(context.Background(), moduletools.NewInitParams("", nil,

@@ -94,6 +94,10 @@ func (v *friendliai) Generate(ctx context.Context, cfg moduletools.ClassConfig, 
 	if err != nil {
 		return nil, errors.Wrapf(err, "FriendliAI API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Friendli-Token", friendliUrl,
+		[]string{v.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
 
@@ -122,6 +126,9 @@ func (v *friendliai) Generate(ctx context.Context, cfg moduletools.ClassConfig, 
 			return nil, errors.Errorf("connection to FriendliAI API failed with status: %d error: %v", res.StatusCode, resBody.Error.Message)
 		}
 		return nil, errors.Errorf("connection to FriendliAI API failed with status: %d", res.StatusCode)
+	}
+	if len(resBody.Choices) == 0 {
+		return nil, errors.Errorf("FriendliAI API returned no choices")
 	}
 
 	textResponse := resBody.Choices[0].Message.Content

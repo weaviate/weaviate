@@ -18,12 +18,10 @@ import (
 	"net"
 	"time"
 
-	"github.com/getsentry/sentry-go"
 	"github.com/sirupsen/logrus"
 
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/resolver"
-	entSentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/usecases/config"
 )
 
@@ -73,14 +71,6 @@ func NewBootstrapper(peerJoiner PeerJoiner, raftID string, raftAddr string, vote
 
 // Do iterates over a list of servers in an attempt to join this node to a cluster.
 func (b *Bootstrapper) Do(ctx context.Context, serverPortMap map[string]int, lg *logrus.Logger, stop chan struct{}) error {
-	if entSentry.Enabled() {
-		transaction := sentry.StartTransaction(ctx, "raft.bootstrap",
-			sentry.WithOpName("init"),
-			sentry.WithDescription("Attempt to bootstrap a raft cluster"),
-		)
-		ctx = transaction.Context()
-		defer transaction.Finish()
-	}
 	// The first attempt runs at once. Readiness is also checked between attempts
 	// so a node that becomes ready, like a sole voter that just bootstrapped
 	// itself, exits without waiting for the next attempt.
@@ -162,15 +152,6 @@ func (b *Bootstrapper) ready(lg *logrus.Logger) bool {
 
 // notify attempts to notify all nodes in remoteNodes that this server is ready to bootstrap
 func (b *Bootstrapper) notify(ctx context.Context, remoteNodes map[string]string) (err error) {
-	if entSentry.Enabled() {
-		span := sentry.StartSpan(ctx, "raft.bootstrap.notify",
-			sentry.WithOpName("notify"),
-			sentry.WithDescription("Attempt to notify existing node(s) to join a cluster"),
-		)
-		ctx = span.Context()
-		span.SetData("servers", remoteNodes)
-		defer span.Finish()
-	}
 	for _, addr := range remoteNodes {
 		req := &cmd.NotifyPeerRequest{Id: b.localNodeID, Address: b.localRaftAddr}
 		_, err = b.peerJoiner.Notify(ctx, addr, req)

@@ -29,6 +29,7 @@ import (
 	authzerrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/memwatch"
+	"github.com/weaviate/weaviate/usecases/objects/validation"
 	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
 )
 
@@ -143,6 +144,12 @@ func (m *Manager) MergeObject(ctx context.Context, principal *models.Principal,
 
 	prevObj := obj.Object()
 	if err := m.validateObjectAndNormalizeNames(ctx, principal, repl, updates, prevObj, fetchedClass); err != nil {
+		if errors.As(err, &authzerrs.Forbidden{}) {
+			return &Error{err.Error(), StatusForbidden, err}
+		}
+		if validation.IsReferenceAuthorizationError(err) {
+			return &Error{"validate object", StatusInternalServerError, err}
+		}
 		if errors.Is(err, replicaerrors.ErrReplicas) {
 			return &Error{"validate object", StatusInternalServerError, err}
 		}
@@ -260,7 +267,7 @@ func (m *Manager) mergeObjectSchemaAndVectorize(ctx context.Context, prevPropsSc
 	// Note: vector could be a nil vector in case a vectorizer is configured,
 	// then the vectorizer will set it
 	obj := &models.Object{Class: class.Class, Properties: mergedProps, Vector: vector, Vectors: vectors, ID: id, Tenant: tenant}
-	if err := m.modulesProvider.UpdateVector(ctx, obj, class, findObjectFor(m.vectorRepo, m.qualifier, class.Class), m.logger); err != nil {
+	if err := m.modulesProvider.UpdateVector(ctx, obj, class, findObjectFor(m.vectorRepo, m.qualifier, class), m.logger); err != nil {
 		return nil, err
 	}
 

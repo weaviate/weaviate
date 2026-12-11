@@ -87,9 +87,17 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 	if typedErr != nil {
 		return typedErr
 	}
+	// Wait before the first read, so a class created through another node is found.
+	if err := m.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
+		return &Error{
+			Msg:  fmt.Sprintf("error waiting for local schema to catch up to version %d", schemaVersion),
+			Code: StatusInternalServerError,
+			Err:  err,
+		}
+	}
 
 	validator := validation.New(m.vectorRepo.Exists, m.config, repl,
-		principal, m.qualifier, m.metrics)
+		principal, m.authorizer, m.qualifier, m.metrics)
 	targetRef, err := input.validate(validator, class)
 	if err != nil {
 		if errors.As(err, &ErrMultiTenancy{}) {
@@ -115,9 +123,7 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		}
 	}
 
-	// A classless beacon on a multi-target prop would reach Exists with
-	// Class=="", which scans every collection; with NAMESPACES_ENABLED,
-	// DB.anyExists refuses that lookup, so refuse the beacon as a bad request.
+	// With namespaces on, no DELETE could remove a stored classless beacon.
 	if targetRef.Class == "" {
 		if err := validation.CheckMultiTargetRefWithoutClass(m.config, m.metrics); err != nil {
 			return &Error{err.Error(), StatusBadRequest, err}
@@ -137,14 +143,18 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		input.Ref.Beacon = strfmt.URI(crossref.NewLocalhost(shortTarget, targetRef.TargetID).String())
 	}
 
-	targetClasses, targetTenant, err := refTargetScope(class, input.Property, targetRef.Class, tenant)
-	if err != nil {
-		return &Error{"validate inputs", StatusBadRequest, err}
+	propertyTargets, typedErr := refPropertyTargets(class, input.Property)
+	if typedErr != nil {
+		return typedErr
 	}
-	if err := m.authorizer.Authorize(ctx, principal, authorization.READ, refTargetResources(targetClasses, targetTenant)...); err != nil {
+	targetClasses, targetTenant := validation.ReferenceTargetScope(targetRef.Class, propertyTargets, tenant)
+	if err := m.authorizer.Authorize(ctx, principal, authorization.READ, validation.ReferenceTargetResources(targetClasses, targetTenant)...); err != nil {
 		return referenceAuthorizationError(err)
 	}
-	if err := validateRefTargetExistence(ctx, validator, targetRef, targetClasses, tenant); err != nil {
+	if err := validator.ValidateExistenceIn(ctx, targetRef, targetClasses, "validate reference", tenant); err != nil {
+		if errors.As(err, &autherrs.Forbidden{}) || validation.IsReferenceAuthorizationError(err) {
+			return referenceAuthorizationError(err)
+		}
 		if errors.Is(err, replicaerrors.ErrReplicas) {
 			return &Error{"validate existence", StatusInternalServerError, err}
 		}
@@ -189,14 +199,6 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		}
 	}
 
-	// Ensure that the local schema has caught up to the version we used to validate
-	if err := m.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
-		return &Error{
-			Msg:  fmt.Sprintf("error waiting for local schema to catch up to version %d", schemaVersion),
-			Code: StatusInternalServerError,
-			Err:  err,
-		}
-	}
 	if err := m.vectorRepo.AddReference(ctx, source, target, repl, tenant, schemaVersion); err != nil {
 		return &Error{"add reference to repo", StatusInternalServerError, err}
 	}

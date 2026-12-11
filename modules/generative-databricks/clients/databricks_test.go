@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -51,6 +52,7 @@ func TestGetAnswer(t *testing.T) {
 			},
 		}
 		server := httptest.NewServer(handler)
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		defer server.Close()
 
 		c := New("databricksToken", 0, nullLogger())
@@ -66,6 +68,39 @@ func TestGetAnswer(t *testing.T) {
 
 		assert.Nil(t, err)
 		assert.Equal(t, expected, *res)
+	})
+
+	t.Run("when the server answers with a chat message", func(t *testing.T) {
+		server := httptest.NewServer(&testAnswerHandler{t: t, answer: generateResponse{
+			Choices: []choice{{Message: &message{Role: "assistant", Content: "John"}}},
+		}})
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+		defer server.Close()
+
+		c := New("databricksToken", 0, nullLogger())
+		c.buildEndpoint = func(endpoint string) (string, error) {
+			return fakeBuildUrl(server.URL)
+		}
+
+		res, err := c.GenerateAllResults(context.Background(), props, "What is my name?", nil, false, nil)
+
+		require.NoError(t, err)
+		assert.Equal(t, "John", *res.Result)
+	})
+
+	t.Run("when the server answers with no choices", func(t *testing.T) {
+		server := httptest.NewServer(&testAnswerHandler{t: t})
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+		defer server.Close()
+
+		c := New("databricksToken", 0, nullLogger())
+		c.buildEndpoint = func(endpoint string) (string, error) {
+			return fakeBuildUrl(server.URL)
+		}
+
+		_, err := c.GenerateAllResults(context.Background(), props, "What is my name?", nil, false, nil)
+
+		require.EqualError(t, err, "Databricks Foundation Model API returned no choices")
 	})
 
 	t.Run("when X-Databricks-Endpoint header is passed", func(t *testing.T) {
@@ -106,6 +141,7 @@ func TestGetAnswer(t *testing.T) {
 			userAgent: userAgent,
 		}
 		server := httptest.NewServer(handler)
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		defer server.Close()
 
 		c := New("databricksToken", 0, nullLogger())

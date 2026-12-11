@@ -100,6 +100,10 @@ func (v *databricks) Generate(ctx context.Context, cfg moduletools.ClassConfig, 
 	if err != nil {
 		return nil, errors.Wrapf(err, "Databricks Token")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Databricks-Token", oaiUrl,
+		[]string{v.databricksToken}); err != nil {
+		return nil, err
+	}
 	req.Header.Add(v.getApiKeyHeaderAndValue(apiKey))
 	req.Header.Add("Content-Type", "application/json")
 	if userAgent := modulecomponents.GetValueFromContext(ctx, "X-Databricks-User-Agent"); userAgent != "" {
@@ -125,10 +129,13 @@ func (v *databricks) Generate(ctx context.Context, cfg moduletools.ClassConfig, 
 	if res.StatusCode != 200 || resBody.Error != nil {
 		return nil, v.getError(res.StatusCode, resBody.Error)
 	}
+	if len(resBody.Choices) == 0 {
+		return nil, errors.New("Databricks Foundation Model API returned no choices")
+	}
 
 	responseParams := v.getResponseParams(resBody.Usage)
 	textResponse := resBody.Choices[0].Text
-	if len(resBody.Choices) > 0 && textResponse != "" {
+	if textResponse != "" {
 		trimmedResponse := strings.Trim(textResponse, "\n")
 		return &modulecapabilities.GenerateResponse{
 			Result: &trimmedResponse,

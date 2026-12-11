@@ -14,6 +14,7 @@ package rest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 
 	"github.com/weaviate/weaviate/usecases/backup"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/license"
 )
 
@@ -37,22 +39,75 @@ func (fakeDedupePlanner) PlanDesignatedShards(context.Context, []string, time.Du
 func TestDedupeModeFor(t *testing.T) {
 	cases := []struct {
 		name     string
-		flag     string
+		flag     *runtime.DynamicValue[bool]
 		licensed bool
 		want     license.Mode
 	}{
-		{name: "flag off without a license", flag: "", licensed: false, want: license.FeatureOff},
-		{name: "flag off with a license", flag: "false", licensed: true, want: license.FeatureOff},
-		{name: "flag on without a license", flag: "true", licensed: false, want: license.FeatureUnlicensed},
-		{name: "flag on with a license", flag: "true", licensed: true, want: license.FeatureLicensed},
+		{name: "nil flag without a license", licensed: false, want: license.FeatureOff},
+		{name: "nil flag with a license", licensed: true, want: license.FeatureOff},
+		{name: "flag off without a license", flag: runtime.NewDynamicValue(false), licensed: false, want: license.FeatureOff},
+		{name: "flag off with a license", flag: runtime.NewDynamicValue(false), licensed: true, want: license.FeatureOff},
+		{name: "flag on without a license", flag: runtime.NewDynamicValue(true), licensed: false, want: license.FeatureUnlicensed},
+		{name: "flag on with a license", flag: runtime.NewDynamicValue(true), licensed: true, want: license.FeatureLicensed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("BACKUP_DEDUPE_ENABLED", tc.flag)
 			var cfg config.Config
 			cfg.WeaviateLicense = tc.licensed
+			cfg.Backup.DedupeEnabled = tc.flag
 
-			require.Equal(t, tc.want, dedupeModeFor(cfg))
+			require.Equal(t, tc.want, dedupeModeFor(cfg)())
+		})
+	}
+}
+
+func TestDedupeModeForFollowsRuntimeOverride(t *testing.T) {
+	for _, licensed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("licensed %v", licensed), func(t *testing.T) {
+			onMode := license.FeatureUnlicensed
+			if licensed {
+				onMode = license.FeatureLicensed
+			}
+			var cfg config.Config
+			cfg.WeaviateLicense = licensed
+			cfg.Backup.DedupeEnabled = runtime.NewDynamicValue(false)
+			mode := dedupeModeFor(cfg)
+			require.Equal(t, license.FeatureOff, mode())
+
+			require.NoError(t, cfg.Backup.DedupeEnabled.SetValue(true))
+			require.Equal(t, onMode, mode())
+
+			require.NoError(t, cfg.Backup.DedupeEnabled.SetValue(false))
+			require.Equal(t, license.FeatureOff, mode())
+
+			require.NoError(t, cfg.Backup.DedupeEnabled.SetValue(true))
+			cfg.Backup.DedupeEnabled.Reset()
+			require.Equal(t, license.FeatureOff, mode())
+		})
+	}
+}
+
+func TestDedupePlannerModeFor(t *testing.T) {
+	cases := []struct {
+		name     string
+		flag     *runtime.DynamicValue[bool]
+		licensed bool
+		want     license.Mode
+	}{
+		{name: "nil flag without a license", want: license.FeatureUnlicensed},
+		{name: "nil flag with a license", licensed: true, want: license.FeatureLicensed},
+		{name: "flag off without a license", flag: runtime.NewDynamicValue(false), want: license.FeatureUnlicensed},
+		{name: "flag off with a license", flag: runtime.NewDynamicValue(false), licensed: true, want: license.FeatureLicensed},
+		{name: "flag on without a license", flag: runtime.NewDynamicValue(true), want: license.FeatureUnlicensed},
+		{name: "flag on with a license", flag: runtime.NewDynamicValue(true), licensed: true, want: license.FeatureLicensed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg config.Config
+			cfg.WeaviateLicense = tc.licensed
+			cfg.Backup.DedupeEnabled = tc.flag
+
+			require.Equal(t, tc.want, dedupePlannerModeFor(cfg))
 		})
 	}
 }

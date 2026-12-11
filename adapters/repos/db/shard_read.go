@@ -42,7 +42,6 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/entities/storobj"
 )
 
@@ -815,12 +814,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 					ids, dists, err = vidx.SearchByVectorDistance(
 						ctx, searchVector, targetDist, s.index.Config.QueryMaximumResults, allowList, targetParams)
 					if err != nil {
-						// This should normally not fail. A failure here could indicate that more
-						// attention is required, for example because data is corrupted. That's
-						// why this error is explicitly pushed to sentry.
-						err = fmt.Errorf("vector search by distance: %w", err)
-						entsentry.CaptureException(err)
-						return err
+						return fmt.Errorf("vector search by distance: %w", err)
 					}
 				case [][]float32:
 					multiIndex, err := asMultiVectorIndex(vidx, targetVector)
@@ -830,12 +824,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 					ids, dists, err = multiIndex.SearchByMultiVectorDistance(
 						ctx, searchVector, targetDist, s.index.Config.QueryMaximumResults, allowList, targetParams)
 					if err != nil {
-						// This should normally not fail. A failure here could indicate that more
-						// attention is required, for example because data is corrupted. That's
-						// why this error is explicitly pushed to sentry.
-						err = fmt.Errorf("multi vector search by distance: %w", err)
-						entsentry.CaptureException(err)
-						return err
+						return fmt.Errorf("multi vector search by distance: %w", err)
 					}
 				default:
 					return fmt.Errorf("vector search by distance: unsupported type: %T", searchVectors[i])
@@ -855,14 +844,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 						ids, dists, err = vidx.SearchByVector(ctx, searchVector, limit, allowList, targetParams)
 					}
 					if err != nil {
-						// This should normally not fail. A failure here could indicate that more
-						// attention is required, for example because data is corrupted. That's
-						// why this error is explicitly pushed to sentry.
-						err = fmt.Errorf("vector search: %w", err)
-						// annotate for sentry so we know which collection/shard this happened on
-						entsentry.CaptureException(fmt.Errorf("collection %q shard %q: %w",
-							s.index.Config.ClassName, s.name, err))
-						return err
+						return fmt.Errorf("vector search: %w", err)
 					}
 				case [][]float32:
 					multiIndex, err := asMultiVectorIndex(vidx, targetVector)
@@ -877,14 +859,7 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 						ids, dists, err = multiIndex.SearchByMultiVector(ctx, searchVector, limit, allowList, targetParams)
 					}
 					if err != nil {
-						// This should normally not fail. A failure here could indicate that more
-						// attention is required, for example because data is corrupted. That's
-						// why this error is explicitly pushed to sentry.
-						err = fmt.Errorf("multi vector search: %w", err)
-						// annotate for sentry so we know which collection/shard this happened on
-						entsentry.CaptureException(fmt.Errorf("collection %q shard %q: %w",
-							s.index.Config.ClassName, s.name, err))
-						return err
+						return fmt.Errorf("multi vector search: %w", err)
 					}
 				default:
 					return fmt.Errorf("vector search: unsupported type: %T", searchVectors[i])
@@ -1100,10 +1075,10 @@ func (s *Shard) buildAllowList(ctx context.Context, filters *filters.LocalFilter
 	return list, nil
 }
 
-func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) error {
+func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) (bool, error) {
 	// Wait outside the RLock; see shard_write_put.go.
 	if err := s.waitForMinimalHashTreeInitialization(ctx); err != nil {
-		return err
+		return false, err
 	}
 
 	s.asyncReplicationRWMux.RLock()
@@ -1111,12 +1086,12 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 
 	idBytes, err := uuid.MustParse(id.String()).MarshalBinary()
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	bucket, release, err := s.objectsBucket()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer release()
 
@@ -1128,19 +1103,19 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 
 	existing, err := bucket.Get(idBytes)
 	if err != nil {
-		return errors.Wrap(err, "unexpected error on previous lookup")
+		return false, errors.Wrap(err, "unexpected error on previous lookup")
 	}
 
 	if existing == nil {
 		// nothing to do
-		return nil
+		return false, nil
 	}
 
 	// we need the doc ID so we can clean up inverted indices currently
 	// pointing to this object
 	docID, updateTime, err := storobj.DocIDAndTimeFromBinary(existing)
 	if err != nil {
-		return errors.Wrap(err, "get existing doc id from object binary")
+		return false, errors.Wrap(err, "get existing doc id from object binary")
 	}
 
 	docIDBytes := make([]byte, 8)
@@ -1152,8 +1127,12 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 		err = bucket.DeleteWith(idBytes, deletionTime, withSecondary)
 	}
 	if err != nil {
-		return errors.Wrap(err, "delete object from bucket")
+		return false, errors.Wrap(err, "delete object from bucket")
 	}
+
+	// Out of the universe right after the row delete, so NotEqual cannot match an id the
+	// vector index still holds, and no later failure can strand it there.
+	s.bitmapFactory.RemoveIds(docID)
 
 	logTime := updateTime
 	if !deletionTime.IsZero() {
@@ -1162,12 +1141,12 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 	s.AppendChangeLogDelete(idBytes, logTime)
 
 	if err = s.mayDeleteObjectHashTree(idBytes, updateTime, logTime); err != nil {
-		return errors.Wrap(err, "object deletion in hashtree")
+		return true, errors.Wrap(err, "object deletion in hashtree")
 	}
 
 	err = s.cleanupInvertedIndexOnDelete(existing, docID)
 	if err != nil {
-		return errors.Wrap(err, "delete object from bucket")
+		return true, errors.Wrap(err, "delete object from bucket")
 	}
 
 	err = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
@@ -1177,7 +1156,7 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 		return nil
 	})
 	if err != nil {
-		return err
+		return true, err
 	}
 
 	err = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
@@ -1187,10 +1166,10 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 		return nil
 	})
 	if err != nil {
-		return err
+		return true, err
 	}
 
-	return nil
+	return true, nil
 }
 
 func (s *Shard) WasDeleted(ctx context.Context, id strfmt.UUID) (bool, time.Time, error) {

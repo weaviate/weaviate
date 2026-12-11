@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -37,11 +38,18 @@ func nullLogger() logrus.FieldLogger {
 func TestGenerate(t *testing.T) {
 	properties := []*modulecapabilities.GenerateProperties{{Text: map[string]string{"prop": "My name is John"}}}
 
+	apiError := func(message string) generateResponse {
+		return generateResponse{Type: "error", Error: errorMessage{Type: "api_error", Message: message}}
+	}
+
 	tests := []struct {
 		name           string
+		status         int
 		answer         generateResponse
 		timeout        time.Duration
+		delay          time.Duration
 		expectedResult string
+		expectedErr    string
 	}{
 		{
 			name: "when the server has a successful answer",
@@ -51,26 +59,48 @@ func TestGenerate(t *testing.T) {
 			expectedResult: "John",
 		},
 		{
-			name: "when the server has an error",
-			answer: generateResponse{
-				Error: errorMessage{Type: "error", Message: "some error from the server"},
-			},
+			name:        "when the server has an error",
+			status:      http.StatusInternalServerError,
+			answer:      apiError("some error from the server"),
+			expectedErr: "Anthropic API error: api_error - some error from the server",
 		},
 		{
-			name:    "when the server does not respond in time",
-			answer:  generateResponse{},
-			timeout: time.Millisecond,
+			name:        "when the server answers 200 with an error",
+			answer:      apiError("some error from the server"),
+			expectedErr: "Anthropic API error: api_error - some error from the server",
+		},
+		{
+			name:        "when the server answers a non-200 status without an error type",
+			status:      http.StatusBadGateway,
+			answer:      generateResponse{},
+			expectedErr: "connection to Anthropic API failed with status: 502",
+		},
+		{
+			name:        "when the server answers with no content",
+			answer:      generateResponse{},
+			expectedErr: "Anthropic API returned no content",
+		},
+		{
+			name: "when the server does not respond in time",
+			answer: generateResponse{
+				Content: []content{{Text: "John"}},
+			},
+			timeout:     time.Millisecond,
+			delay:       50 * time.Millisecond,
+			expectedErr: "context deadline exceeded",
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			handler := &testAnthropicHandler{
-				t:       t,
-				answer:  test.answer,
-				timeout: test.timeout,
+				t:      t,
+				status: test.status,
+				answer: test.answer,
+				delay:  test.delay,
 			}
 			server := httptest.NewServer(handler)
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			a := New("apiKey", test.timeout, nullLogger())
@@ -78,11 +108,11 @@ func TestGenerate(t *testing.T) {
 			settings := &fakeClassConfig{baseURL: server.URL}
 			res, err := a.GenerateAllResults(context.Background(), properties, "What is my name?", nil, false, settings)
 
-			if len(test.answer.Content) == 0 {
-				assert.Error(t, err)
+			if test.expectedErr != "" {
+				require.ErrorContains(t, err, test.expectedErr)
 				assert.Nil(t, res)
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 				assert.Equal(t, test.expectedResult, *res.Result)
 			}
 		})
@@ -107,21 +137,17 @@ func TestGenerate(t *testing.T) {
 }
 
 type testAnthropicHandler struct {
-	t       *testing.T
-	answer  generateResponse
-	timeout time.Duration
+	t      *testing.T
+	status int
+	answer generateResponse
+	delay  time.Duration
 }
 
 func (f *testAnthropicHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	assert.Equal(f.t, "/v1/messages", r.URL.String())
 	assert.Equal(f.t, http.MethodPost, r.Method)
 
-	time.Sleep(f.timeout)
-
-	if len(f.answer.Content) == 0 {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
+	time.Sleep(f.delay)
 
 	bodyBytes, err := io.ReadAll(r.Body)
 	require.Nil(f.t, err)
@@ -133,6 +159,9 @@ func (f *testAnthropicHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	outBytes, err := json.Marshal(f.answer)
 	require.Nil(f.t, err)
 
+	if f.status != 0 {
+		w.WriteHeader(f.status)
+	}
 	w.Write(outBytes)
 }
 

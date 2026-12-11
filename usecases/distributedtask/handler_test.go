@@ -14,14 +14,19 @@ package distributedtask
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-openapi/strfmt"
+	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/adapters/repos/db"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
@@ -36,7 +41,7 @@ func TestHandler_ListTasks(t *testing.T) {
 	const namespace = "testNamespace"
 
 	var (
-		now      = time.Now()
+		now      = time.Now().UTC().Truncate(time.Millisecond)
 		anHourGo = now.Add(-time.Hour)
 		dt       = func(t time.Time) *strfmt.DateTime {
 			d := strfmt.DateTime(t)
@@ -73,12 +78,14 @@ func TestHandler_ListTasks(t *testing.T) {
 				StartedAt:  strfmt.DateTime(anHourGo),
 				FinishedAt: dt(now),
 				Payload:    map[string]interface{}{"hello": "world"},
-				Units:      []*models.DistributedTaskUnit{},
+				UnitSummary: &models.DistributedTaskUnitSummary{
+					Counts: map[string]int64{"PENDING": 0, "IN_PROGRESS": 0, "COMPLETED": 0, "FAILED": 0},
+				},
 			},
 			wantJSON: `"finishedAt":"` + strfmt.DateTime(now).String() + `"`,
 		},
 		{
-			name: "task mid-coordination omits finishedAt, and so does its unfinished unit",
+			name: "running task omits finishedAt and counts its units per status",
 			task: &distributedtask.Task{
 				Namespace:      namespace,
 				TaskDescriptor: distributedtask.TaskDescriptor{ID: "test-task-2", Version: 11},
@@ -97,13 +104,11 @@ func TestHandler_ListTasks(t *testing.T) {
 				Status:    "SWAPPING",
 				StartedAt: strfmt.DateTime(anHourGo),
 				Payload:   map[string]interface{}{},
-				Units: []*models.DistributedTaskUnit{
-					{ID: "u-done", NodeID: "n1", Status: "COMPLETED", Progress: 1, UpdatedAt: dt(now), FinishedAt: dt(now)},
-					{ID: "u-idle", NodeID: "n3", Status: "PENDING"},
-					{ID: "u-live", NodeID: "n2", Status: "IN_PROGRESS", Progress: 0.5, UpdatedAt: dt(now)},
+				UnitSummary: &models.DistributedTaskUnitSummary{
+					Counts: map[string]int64{"PENDING": 1, "IN_PROGRESS": 1, "COMPLETED": 1, "FAILED": 0},
 				},
 			},
-			wantJSON: `{"id":"u-idle","nodeId":"n3","status":"PENDING"}`,
+			wantJSON: `"unitSummary":{"counts":{`,
 		},
 		{
 			// The lister holds a task, so a refusal that logged and fell
@@ -127,9 +132,7 @@ func TestHandler_ListTasks(t *testing.T) {
 			authorizer.EXPECT().
 				Authorize(mock.Anything, mock.Anything, authorization.READ, authorization.Cluster()).
 				Return(tt.authzErr)
-			h := NewHandler(authorizer, taskListerStub{
-				items: map[string][]*distributedtask.Task{namespace: {tt.task}},
-			}, nil, nil)
+			h := NewHandler(authorizer, restoredLister(t, nil, tt.task), nil, listOnce)
 
 			tasks, err := h.ListTasks(context.Background(), &models.Principal{})
 			if tt.authzErr != nil {
@@ -165,7 +168,7 @@ func TestHandler_ListTasksFiltersByCollectionPermissions(t *testing.T) {
 				`"tenants":["tenant1"],"unitToShard":{"tenant1__node1":"tenant1"}}`),
 			Error: failed,
 			Units: map[string]*distributedtask.Unit{
-				"tenant1__node1": {ID: "tenant1__node1", Error: failed},
+				"tenant1__node1": {ID: "tenant1__node1", Status: distributedtask.UnitStatusFailed, Error: failed},
 			},
 		}
 	}
@@ -192,8 +195,8 @@ func TestHandler_ListTasksFiltersByCollectionPermissions(t *testing.T) {
 	}
 
 	type visibleTask struct {
-		payload                  map[string]interface{}
-		unitID, taskErr, unitErr string
+		payload map[string]interface{}
+		taskErr string
 	}
 	tests := []struct {
 		name        string
@@ -205,15 +208,15 @@ func TestHandler_ListTasksFiltersByCollectionPermissions(t *testing.T) {
 			name:        "read on collection A only hides B's tasks",
 			collections: []string{"A", "B"},
 			permissions: []*models.Permission{readCollection("A"), readTenants("A")},
-			want:        map[string]visibleTask{"A": {fullPayload("A"), "tenant1__node1", failed, failed}},
+			want:        map[string]visibleTask{"A": {fullPayload("A"), failed}},
 		},
 		{
 			name:        "collection read without tenant read redacts tenant and shard names",
 			collections: []string{"A", "B"},
 			permissions: []*models.Permission{readCollection("A"), readCollection("B")},
 			want: map[string]visibleTask{
-				"A": {redactedPayload("A"), "", redactedError, redactedError},
-				"B": {redactedPayload("B"), "", redactedError, redactedError},
+				"A": {redactedPayload("A"), redactedError},
+				"B": {redactedPayload("B"), redactedError},
 			},
 		},
 		{
@@ -225,75 +228,175 @@ func TestHandler_ListTasksFiltersByCollectionPermissions(t *testing.T) {
 		},
 	}
 
-	extractCollection := func(payload []byte) (string, bool) {
-		var p struct{ Collection string }
-		err := json.Unmarshal(payload, &p)
-		return p.Collection, err == nil && p.Collection != ""
-	}
 	principal := &models.Principal{Username: "user", UserType: models.UserTypeInputDb}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			logger, _ := logrustest.NewNullLogger()
-			authorizer, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
-				config.Authentication{}, false, nil, logger)
-			require.NoError(t, err)
-			policies, err := conv.RolesToPolicies(&models.Role{
-				Name:        authorization.String("role"),
-				Permissions: append([]*models.Permission{{Action: authorization.String(authorization.ReadCluster)}}, tt.permissions...),
-			})
-			require.NoError(t, err)
-			require.NoError(t, authorizer.CreateRolesPermissions(policies))
-			require.NoError(t, authorizer.AddRolesForUser(conv.UserNameWithTypeFromPrincipal(principal), []string{"role"}))
+			authorizer := rbacAuthorizer(t, principal, tt.permissions...)
 
-			bound := make([]*distributedtask.Task, 0, len(tt.collections))
+			stored := make([]*distributedtask.Task, 0, len(tt.collections)+2)
 			for _, c := range tt.collections {
-				bound = append(bound, taskOn(c))
+				stored = append(stored, taskOn(c))
 			}
-			unbound := &distributedtask.Task{
+			stored = append(stored, &distributedtask.Task{
 				Namespace:      unboundNamespace,
 				TaskDescriptor: distributedtask.TaskDescriptor{ID: "unbound"},
 				Payload:        []byte(`{"targets":["t"]}`),
-			}
-			h := NewHandler(authorizer, taskListerStub{
-				items: map[string][]*distributedtask.Task{
-					boundNamespace:   bound,
-					unboundNamespace: {unbound},
-					noCollectionNamespace: {{
-						Namespace: noCollectionNamespace,
-						Payload:   []byte(`{"collection":"","migrationType":"repair-filterable","tenants":["tenant1"]}`),
-						Units:     map[string]*distributedtask.Unit{"tenant1__node1": {ID: "tenant1__node1"}},
-					}},
-				},
-			}, map[string]distributedtask.CollectionExtractor{
-				boundNamespace:        extractCollection,
-				noCollectionNamespace: extractCollection,
-			}, map[string][]string{
-				boundNamespace:        {"collection", "migrationType"},
-				noCollectionNamespace: {"collection", "migrationType"},
+			}, &distributedtask.Task{
+				Namespace: noCollectionNamespace,
+				Payload:   []byte(`{"collection":"","migrationType":"repair-filterable","tenants":["tenant1"]}`),
+				Units:     map[string]*distributedtask.Unit{"tenant1__node1": {ID: "tenant1__node1"}},
 			})
+			h := NewHandler(authorizer, restoredLister(t, map[string]distributedtask.ConflictDetector{
+				boundNamespace: collectionDecoder{}, noCollectionNamespace: collectionDecoder{},
+			}, stored...), []string{boundNamespace, noCollectionNamespace}, listOnce)
 
 			tasks, err := h.ListTasks(context.Background(), principal)
 			require.NoError(t, err)
 
 			got := map[string]visibleTask{}
 			for _, task := range tasks[boundNamespace] {
-				got[task.ID] = visibleTask{task.Payload.(map[string]interface{}), task.Units[0].ID, task.Error, task.Units[0].Error}
+				got[task.ID] = visibleTask{task.Payload.(map[string]interface{}), task.Error}
 			}
 			require.Equal(t, tt.want, got)
 			noCollection := tasks[noCollectionNamespace][0]
-			require.Equal(t, visibleTask{map[string]interface{}{}, "", "", ""},
-				visibleTask{noCollection.Payload.(map[string]interface{}), noCollection.Units[0].ID, noCollection.Error, noCollection.Units[0].Error},
-				"a payload the extractor rejects shows no fields, and a healthy task must not read as failed")
+			require.Equal(t, visibleTask{map[string]interface{}{}, ""},
+				visibleTask{noCollection.Payload.(map[string]interface{}), noCollection.Error},
+				"a payload with no header shows no fields, and a healthy task must not read as failed")
 			require.Len(t, tasks[unboundNamespace], 1, "a task bound to no collection stays visible to cluster readers")
 			require.Equal(t, map[string]interface{}{"targets": []interface{}{"t"}}, tasks[unboundNamespace][0].Payload)
 		})
 	}
 }
 
-type taskListerStub struct {
-	items map[string][]*distributedtask.Task
+// A caller without tenant read gets only the visible payload fields, and a reindex listing decodes no payload.
+func TestHandler_RedactedPayloadComesFromTheHeader(t *testing.T) {
+	padding := strings.Repeat("x", 50<<20)
+	for _, tc := range []struct {
+		name      string
+		namespace string
+		detector  distributedtask.ConflictDetector
+		payload   any
+		want      map[string]any
+	}{
+		{
+			name: "reindex task with a large hidden field", namespace: db.ReindexNamespace, detector: db.ReindexDetector{},
+			payload: map[string]any{
+				"collection": "A", "migrationType": "change-tokenization", "targetTokenization": "field",
+				"originalTokenization": "word", "bucketStrategy": "mapcollection",
+				"tenants": []string{"tenant1"}, "padding": padding,
+			},
+			want: map[string]any{
+				"collection": "A", "migrationType": "change-tokenization", "targetTokenization": "field",
+				"originalTokenization": "word", "bucketStrategy": "mapcollection",
+			},
+		},
+		{
+			name: "drop-vector task", namespace: db.DropVectorIndexNamespace, detector: db.NewDropVectorIndexDetector(logrus.New()),
+			payload: db.DropVectorIndexTaskPayload{
+				Collection: "A", Targets: []string{"v"}, OpID: "op", DropEpochID: "epoch", VerifyOnly: true,
+				CleanedShards: []string{"tenant1"},
+			},
+			want: map[string]any{"collection": "A", "opId": "op", "dropEpochId": "epoch", "verifyOnly": true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			principal := &models.Principal{Username: "user", UserType: models.UserTypeInputDb}
+			c := "A"
+			authorizer := rbacAuthorizer(t, principal, &models.Permission{
+				Action: authorization.String(authorization.ReadCollections), Collections: &models.PermissionCollections{Collection: &c},
+			})
+			raw, err := json.Marshal(tc.payload)
+			require.NoError(t, err)
+			h := NewHandler(authorizer, restoredLister(t, map[string]distributedtask.ConflictDetector{tc.namespace: tc.detector},
+				&distributedtask.Task{Namespace: tc.namespace, TaskDescriptor: distributedtask.TaskDescriptor{ID: "T", Version: 1}, Payload: raw},
+			), []string{tc.namespace}, listOnce)
+
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			tasks, err := h.ListTasks(context.Background(), principal)
+			runtime.ReadMemStats(&after)
+			require.NoError(t, err)
+			require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20))
+			require.Equal(t, tc.want, tasks[tc.namespace][0].Payload)
+		})
+	}
 }
 
-func (t taskListerStub) ListDistributedTasks(ctx context.Context) (map[string][]*distributedtask.Task, error) {
-	return t.items, nil
+func rbacAuthorizer(t *testing.T, principal *models.Principal, permissions ...*models.Permission) authorization.Authorizer {
+	t.Helper()
+	logger, _ := logrustest.NewNullLogger()
+	authorizer, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
+		config.Authentication{}, false, nil, logger)
+	require.NoError(t, err)
+	policies, err := conv.RolesToPolicies(&models.Role{
+		Name:        authorization.String("role"),
+		Permissions: append([]*models.Permission{{Action: authorization.String(authorization.ReadCluster)}}, permissions...),
+	})
+	require.NoError(t, err)
+	require.NoError(t, authorizer.CreateRolesPermissions(policies))
+	require.NoError(t, authorizer.AddRolesForUser(conv.UserNameWithTypeFromPrincipal(principal), []string{"role"}))
+	return authorizer
+}
+
+// restoredLister lists task headers the way the leader answers them: each with the header its namespace's detector decodes.
+func restoredLister(t *testing.T, detectors map[string]distributedtask.ConflictDetector, tasks ...*distributedtask.Task) distributedtask.TaskHeaderLister {
+	t.Helper()
+	byNamespace := map[string][]*distributedtask.Task{}
+	for _, task := range tasks {
+		byNamespace[task.Namespace] = append(byNamespace[task.Namespace], task)
+	}
+	snapshot, err := json.Marshal(map[string]any{"tasks": byNamespace})
+	require.NoError(t, err)
+	m := distributedtask.NewManager(distributedtask.ManagerParameters{Logger: logrus.New(), ConflictDetectors: detectors})
+	require.NoError(t, m.Restore(snapshot))
+	payload, err := m.ListTaskHeadersPayload()
+	require.NoError(t, err)
+	headers, err := m.DecodeTaskHeaders(payload)
+	require.NoError(t, err)
+	return headerListerStub(headers)
+}
+
+type headerListerStub map[string][]*distributedtask.Task
+
+func (s headerListerStub) ListDistributedTaskHeaders(context.Context) (map[string][]*distributedtask.Task, error) {
+	return s, nil
+}
+
+// collectionDecoder gives a payload naming a collection a header showing its collection and migration type.
+type collectionDecoder struct{}
+
+type collectionHeader struct {
+	Name          string `json:"collection"`
+	MigrationType string `json:"migrationType"`
+}
+
+func (h collectionHeader) Collection() string { return h.Name }
+
+func (h collectionHeader) VisiblePayload([]byte) map[string]any {
+	return map[string]any{"collection": h.Name, "migrationType": h.MigrationType}
+}
+
+func (collectionDecoder) CheckConflict(distributedtask.TaskHeader, []byte, []*distributedtask.Task) error {
+	return nil
+}
+
+func (collectionDecoder) DecodeHeader(payload []byte) (distributedtask.TaskHeader, error) {
+	var h collectionHeader
+	if err := json.Unmarshal(payload, &h); err != nil || h.Name == "" {
+		return nil, errors.New("payload names no collection")
+	}
+	return h, nil
+}
+
+func (d collectionDecoder) DecodeCollection(payload []byte) (string, error) {
+	h, err := d.DecodeHeader(payload)
+	if err != nil {
+		return "", err
+	}
+	return h.Collection(), nil
+}
+
+func listOnce(ctx context.Context, list func(context.Context) (map[string][]*distributedtask.Task, error),
+) (map[string][]*distributedtask.Task, error) {
+	return list(ctx)
 }

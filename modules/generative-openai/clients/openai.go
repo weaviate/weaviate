@@ -127,6 +127,11 @@ func (v *openai) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	if err != nil {
 		return nil, errors.Wrapf(err, "OpenAI API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, v.apiKeyHeader(isAzure), oaiUrl,
+		[]string{v.openAIApiKey, v.azureApiKey},
+		modulecomponents.OpenAIServerKeyHosts(isAzure, config.NewClassSettings(cfg).ResourceName(), config.DefaultOpenAIBaseURL)...); err != nil {
+		return nil, err
+	}
 	req.Header.Add(v.getApiKeyHeaderAndValue(apiKey, isAzure))
 	if openAIOrganization := v.getOpenAIOrganization(ctx); openAIOrganization != "" {
 		req.Header.Add("OpenAI-Organization", openAIOrganization)
@@ -166,10 +171,13 @@ func (v *openai) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	if res.StatusCode != 200 || resBody.Error != nil {
 		return nil, v.getError(res.StatusCode, requestID, resBody.Error, isAzure)
 	}
+	if len(resBody.Choices) == 0 {
+		return nil, errors.Errorf("%s returned no choices (request-id: %q)", apiName(isAzure), requestID)
+	}
 
 	responseParams := v.getResponseParams(resBody.Usage)
 	textResponse := resBody.Choices[0].Text
-	if len(resBody.Choices) > 0 && textResponse != "" {
+	if textResponse != "" {
 		trimmedResponse := strings.Trim(textResponse, "\n")
 		return &modulecapabilities.GenerateResponse{
 			Result: &trimmedResponse,
@@ -391,11 +399,15 @@ func (v *openai) generateInput(prompt string, params openaiparams.Params, isAzur
 	}
 }
 
-func (v *openai) getError(statusCode int, requestID string, resBodyError *openAIApiError, isAzure bool) error {
-	endpoint := "OpenAI API"
+func apiName(isAzure bool) string {
 	if isAzure {
-		endpoint = "Azure OpenAI API"
+		return "Azure OpenAI API"
 	}
+	return "OpenAI API"
+}
+
+func (v *openai) getError(statusCode int, requestID string, resBodyError *openAIApiError, isAzure bool) error {
+	endpoint := apiName(isAzure)
 	errorMsg := fmt.Sprintf("connection to: %s failed with status: %d", endpoint, statusCode)
 	if requestID != "" {
 		errorMsg = fmt.Sprintf("%s request-id: %s", errorMsg, requestID)

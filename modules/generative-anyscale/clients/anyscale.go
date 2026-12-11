@@ -115,6 +115,10 @@ func (v *anyscale) Generate(ctx context.Context, cfg moduletools.ClassConfig, pr
 	if err != nil {
 		return nil, errors.Wrapf(err, "Anyscale (OpenAI) API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Anyscale-Api-Key", anyscaleUrl,
+		[]string{v.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
 
@@ -139,6 +143,9 @@ func (v *anyscale) Generate(ctx context.Context, cfg moduletools.ClassConfig, pr
 			return nil, errors.Errorf("connection to Anyscale API failed with status: %d error: %v", res.StatusCode, resBody.Error.Message)
 		}
 		return nil, errors.Errorf("connection to Anyscale API failed with status: %d", res.StatusCode)
+	}
+	if len(resBody.Choices) == 0 {
+		return nil, errors.Errorf("Anyscale API returned no choices")
 	}
 
 	textResponse := resBody.Choices[0].Message.Content
