@@ -293,9 +293,17 @@ func (h *HFresh) AddMulti(ctx context.Context, docID uint64, vectors [][]float32
 	// during rescoring
 	vectors = h.normalizeMultiVec(vectors)
 
+	// checked on every insert, the once below runs a single time
+	if err := h.muveraEncoder.ConfigError(); err != nil {
+		return err
+	}
+
 	var initErr error
 	h.trackMuveraOnce.Do(func() {
-		h.muveraEncoder.InitEncoder(len(vectors[0]))
+		if err := h.muveraEncoder.InitEncoder(len(vectors[0])); err != nil {
+			initErr = err
+			return
+		}
 		capture := &muveraDataCapture{}
 		if err := h.muveraEncoder.PersistMuvera(capture); err != nil {
 			initErr = errors.Wrap(err, "persist muvera data")
