@@ -3180,3 +3180,63 @@ func TestEnvironmentReindexVectorDimensions(t *testing.T) {
 		})
 	}
 }
+
+func TestEnvironmentDefaultShardingCount(t *testing.T) {
+	tests := []struct {
+		name        string
+		value       string
+		expected    int
+		expectError bool
+	}{
+		{"default when unset", "", 0, false},
+		{"zero", "0", 0, false},
+		{"custom", "12", 12, false},
+		{"at max", "512", 512, false},
+		{"over max rejected", "513", 0, true},
+		{"negative rejected", "-1", 0, true},
+		{"unparseable rejected", "abc", 0, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DEFAULT_SHARDING_COUNT", tt.value)
+
+			conf := Config{}
+			err := FromEnv(&conf)
+
+			if tt.expectError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tt.expected, conf.DefaultShardingCount.Get())
+			}
+		})
+	}
+}
+
+func TestDefaultShardingCountRuntimeValidation(t *testing.T) {
+	t.Setenv("DEFAULT_SHARDING_COUNT", "12")
+	conf := Config{}
+	require.NoError(t, FromEnv(&conf))
+	registered := BuildRegisteredRuntimeConfig(&conf)
+	logger, _ := logrustest.NewNullLogger()
+
+	apply := func(yaml string) {
+		t.Helper()
+		parsed, err := ParseRuntimeConfig([]byte(yaml))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(logger, registered, parsed, map[string]struct{}{}, nil))
+	}
+
+	apply("default_sharding_count: 8\n")
+	assert.Equal(t, 8, conf.DefaultShardingCount.Get())
+
+	apply("default_sharding_count: 513\n")
+	assert.Equal(t, 8, conf.DefaultShardingCount.Get(), "an override above the max must not apply")
+
+	apply("default_sharding_count: -1\n")
+	assert.Equal(t, 8, conf.DefaultShardingCount.Get(), "a negative override must not apply")
+
+	apply("default_sharding_count: 512\n")
+	assert.Equal(t, 512, conf.DefaultShardingCount.Get())
+}

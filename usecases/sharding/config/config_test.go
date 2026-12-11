@@ -14,6 +14,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -147,6 +148,71 @@ func Test_Config(t *testing.T) {
 				require.NotNil(t, err, "should have error'd")
 				assert.Equal(t, test.expectedErr.Error(), err.Error())
 			}
+		})
+	}
+}
+
+func Test_ValidateForCreate(t *testing.T) {
+	tests := []struct {
+		name               string
+		desiredCount       int
+		virtualPerPhysical int
+		wantErr            string
+	}{
+		{name: "defaults", desiredCount: 3, virtualPerPhysical: DefaultVirtualPerPhysical},
+		{name: "virtualPerPhysical at max", desiredCount: 1, virtualPerPhysical: MaxVirtualPerPhysical},
+		{name: "desiredCount at max", desiredCount: MaxDesiredCount, virtualPerPhysical: 1},
+		{name: "total at max", desiredCount: MaxDesiredCount, virtualPerPhysical: MaxVirtualCount / MaxDesiredCount},
+		{name: "desiredCount 0", desiredCount: 0, virtualPerPhysical: DefaultVirtualPerPhysical, wantErr: "desiredCount must be between 1 and 512"},
+		{name: "desiredCount over max", desiredCount: MaxDesiredCount + 1, virtualPerPhysical: 1, wantErr: "desiredCount must be between 1 and 512"},
+		{name: "desiredCount huge", desiredCount: math.MaxInt / 2, virtualPerPhysical: MaxVirtualPerPhysical, wantErr: "desiredCount must be between 1 and 512"},
+		{name: "virtualPerPhysical 0", desiredCount: 1, virtualPerPhysical: 0, wantErr: "virtualPerPhysical must be between 1 and 4096"},
+		{name: "virtualPerPhysical negative", desiredCount: 1, virtualPerPhysical: -1, wantErr: "virtualPerPhysical must be between 1 and 4096"},
+		{name: "virtualPerPhysical over max", desiredCount: 1, virtualPerPhysical: MaxVirtualPerPhysical + 1, wantErr: "virtualPerPhysical must be between 1 and 4096"},
+		{name: "virtualPerPhysical from the report", desiredCount: 1, virtualPerPhysical: 400_000, wantErr: "virtualPerPhysical must be between 1 and 4096"},
+		{name: "total over max", desiredCount: MaxDesiredCount, virtualPerPhysical: MaxVirtualCount/MaxDesiredCount + 1, wantErr: "must not exceed 65536"},
+		{name: "total over max at max virtualPerPhysical", desiredCount: MaxVirtualCount/MaxVirtualPerPhysical + 1, virtualPerPhysical: MaxVirtualPerPhysical, wantErr: "must not exceed 65536"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{
+				DesiredCount:        tt.desiredCount,
+				VirtualPerPhysical:  tt.virtualPerPhysical,
+				DesiredVirtualCount: tt.desiredCount * tt.virtualPerPhysical,
+				Key:                 DefaultKey,
+				Strategy:            DefaultStrategy,
+				Function:            DefaultFunction,
+			}
+			err := cfg.ValidateForCreate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+// ParseConfig runs on RAFT apply and snapshot restore, so it must keep
+// accepting collections created before ValidateForCreate existed.
+func Test_ParseConfigAcceptsOutOfBoundsStoredConfig(t *testing.T) {
+	tests := []struct {
+		name  string
+		input map[string]interface{}
+	}{
+		{name: "virtualPerPhysical over max", input: map[string]interface{}{"virtualPerPhysical": json.Number("400000"), "desiredCount": json.Number("1")}},
+		{name: "virtualPerPhysical 0", input: map[string]interface{}{"virtualPerPhysical": float64(0), "desiredCount": float64(1)}},
+		{name: "desiredCount 0", input: map[string]interface{}{"desiredCount": float64(0)}},
+		{name: "total over max", input: map[string]interface{}{"desiredCount": float64(MaxVirtualCount)}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := ParseConfig(tt.input, 1)
+			require.NoError(t, err)
+			require.Error(t, cfg.ValidateForCreate())
 		})
 	}
 }
