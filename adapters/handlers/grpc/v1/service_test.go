@@ -207,7 +207,7 @@ func TestCollectionObjectCount(t *testing.T) {
 		require.Equal(t, []authMocks.AuthZReq{
 			{
 				Principal: principal, Verb: authorization.READ, Resources: authorization.CollectionsData("Bar"),
-				Method: authMocks.MethodAuthorize,
+				Method: authMocks.MethodAuthorizeAndRequireActiveNamespace, Class: "Bar",
 			},
 		}, authorizer.Calls())
 		require.Equal(t, []string{"Bar"}, counter.calls, "the count is taken for the resolved alias target")

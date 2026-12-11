@@ -48,12 +48,13 @@ func NewHandler(grpcServer *grpc.Server, state *state.State, tracker *Tracker) (
 	return cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(tracker.wrap(withQueryDeadline(transcoder))), nil
 }
 
-// withQueryDeadline bounds a Search or Aggregate request by the write timeout
-// of the server that accepted it, as a response that takes longer cannot be
-// written. A browser client often sets no timeout of its own, and a remote
-// aggregation without a deadline is cut off by the cluster's per-request query
-// timeout instead; under a deadline it can use all the time the response has.
-// A client timeout shorter than the write timeout still applies.
+// withQueryDeadline bounds a Search, Aggregate or CollectionObjectCount request
+// by the write timeout of the server that accepted it, as a response that
+// takes longer cannot be written. A browser client often sets no timeout of
+// its own, and a remote aggregation without a deadline is cut off by the
+// cluster's per-request query timeout instead; under a deadline it can use all
+// the time the response has. A client timeout shorter than the write timeout
+// still applies.
 func withQueryDeadline(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server)
@@ -68,7 +69,9 @@ func withQueryDeadline(next http.Handler) http.Handler {
 }
 
 func isQueryMethod(urlPath string) bool {
-	return urlPath == pb.Weaviate_Search_FullMethodName || urlPath == pb.Weaviate_Aggregate_FullMethodName
+	return urlPath == pb.Weaviate_Search_FullMethodName ||
+		urlPath == pb.Weaviate_Aggregate_FullMethodName ||
+		urlPath == pb.Weaviate_CollectionObjectCount_FullMethodName
 }
 
 // corsOptions builds the CORS config for the grpc-web handler: the

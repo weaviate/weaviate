@@ -216,7 +216,7 @@ func (s *Service) collectionObjectCount(ctx context.Context, req *pb.CollectionO
 		return nil, err
 	}
 
-	if err := s.authorizer.Authorize(ctx, principal, authorization.READ, authorization.CollectionsData(collection)...); err != nil {
+	if err := s.authorizer.AuthorizeAndRequireActiveNamespace(ctx, principal, authorization.READ, collection, authorization.CollectionsData(collection)...); err != nil {
 		return nil, err
 	}
 

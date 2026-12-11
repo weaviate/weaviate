@@ -50,15 +50,21 @@ func (d *deadlineRecorder) Aggregate(ctx context.Context, _ *pb.AggregateRequest
 	return &pb.AggregateReply{}, nil
 }
 
+func (d *deadlineRecorder) CollectionObjectCount(ctx context.Context, _ *pb.CollectionObjectCountRequest) (*pb.CollectionObjectCountReply, error) {
+	d.record(ctx)
+	return &pb.CollectionObjectCountReply{}, nil
+}
+
 func (d *deadlineRecorder) TenantsGet(ctx context.Context, _ *pb.TenantsGetRequest) (*pb.TenantsGetReply, error) {
 	d.record(ctx)
 	return &pb.TenantsGetReply{}, nil
 }
 
-// TestGrpcWebQueryDeadline pins that a grpc-web Search or Aggregate call
-// reaches the gRPC service with the write timeout of the server that accepted
-// it as its deadline, unless the client asks for a shorter one, and that other
-// calls, and calls to a server without a write timeout, keep the client's.
+// TestGrpcWebQueryDeadline checks the deadline a grpc-web call carries when it
+// reaches the gRPC service. A Search, Aggregate or CollectionObjectCount call
+// gets the write timeout of the server that accepted it, unless the client
+// sets a shorter one. Other calls keep the client's deadline. So do calls to a
+// server without a write timeout.
 func TestGrpcWebQueryDeadline(t *testing.T) {
 	const writeTimeout = time.Hour
 
@@ -70,6 +76,7 @@ func TestGrpcWebQueryDeadline(t *testing.T) {
 		wantTimeout   time.Duration // 0 for no deadline
 	}{
 		{name: "aggregate", method: pb.Weaviate_Aggregate_FullMethodName, writeTimeout: writeTimeout, wantTimeout: writeTimeout},
+		{name: "collection object count", method: pb.Weaviate_CollectionObjectCount_FullMethodName, writeTimeout: writeTimeout, wantTimeout: writeTimeout},
 		{name: "search", method: pb.Weaviate_Search_FullMethodName, writeTimeout: writeTimeout, wantTimeout: writeTimeout},
 		{
 			name: "aggregate with a shorter client timeout", method: pb.Weaviate_Aggregate_FullMethodName,
