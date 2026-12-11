@@ -377,7 +377,9 @@ func TestRunLoopStopsOnContext(t *testing.T) {
 	done := make(chan struct{})
 	go func() { c.Run(ctx); close(done) }()
 	deadline := time.Now().Add(5 * time.Second)
-	for f.calls.Load() == 0 && time.Now().Before(deadline) {
+	// wait for the check's answer, not its request: cancelling while the
+	// request is in flight fails the check
+	for c.Snapshot().State != licensestate.StatusValid && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
