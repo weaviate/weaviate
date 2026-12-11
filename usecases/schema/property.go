@@ -67,11 +67,19 @@ func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Princi
 	}
 
 	existingLowerNames := make(map[string]bool, len(class.Properties))
+	existingExact := make(map[string]bool, len(class.Properties))
+	existingByLower := make(map[string]string, len(class.Properties))
+	existingList := make([]string, 0, len(class.Properties))
 	for _, prop := range class.Properties {
-		existingLowerNames[strings.ToLower(prop.Name)] = true
+		lower := strings.ToLower(prop.Name)
+		existingLowerNames[lower] = true
+		existingExact[prop.Name] = true
+		existingByLower[lower] = prop.Name
+		existingList = append(existingList, prop.Name)
 	}
 
 	// validate new props
+	seenNew := make(map[string]string, len(newProps))
 	for _, prop := range newProps {
 		if prop.Name == "" {
 			return nil, 0, fmt.Errorf("property must contain name")
@@ -80,13 +88,27 @@ func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Princi
 		if prop.DataType == nil {
 			return nil, 0, fmt.Errorf("property must contain dataType")
 		}
-		// Skip the suffix check when merging an already-existing property so
+		lower := strings.ToLower(prop.Name)
+		if other, ok := seenNew[lower]; ok && other != prop.Name {
+			return nil, 0, fmt.Errorf("class %q: conflict for property %q: already in use or provided multiple times (differs only in letter case from property %q in the same request)",
+				className, prop.Name, other)
+		}
+		seenNew[lower] = prop.Name
+		if existing, ok := existingByLower[lower]; ok && existing != prop.Name {
+			return nil, 0, fmt.Errorf("class %q: conflict for property %q: already in use or provided multiple times (differs only in letter case from existing property %q)",
+				className, prop.Name, existing)
+		}
+		// Skip the suffix checks when merging an already-existing property so
 		// legacy schemas created before the restriction remain upsert-able.
-		if merge && existingLowerNames[strings.ToLower(prop.Name)] {
+		if merge && existingExact[prop.Name] {
 			continue
 		}
 		if err := schema.ValidateReservedPropertyNameSuffix(prop.Name); err != nil {
 			return nil, 0, err
+		}
+		if existing, ok := schema.ReservedSuffixCollision(prop.Name, existingList); ok {
+			return nil, 0, fmt.Errorf("class %q: conflict for property %q: its internal index names collide with those of existing property %q",
+				className, prop.Name, existing)
 		}
 	}
 	// Strip RAFT-internal fields unconditionally (including merge-existing

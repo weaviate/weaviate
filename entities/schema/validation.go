@@ -291,18 +291,41 @@ func ValidateReservedPropertyName(name string) error {
 // with an internal bucket or directory name derived from another property: a
 // reserved suffix, or the shape a migration gives its own working directories
 // ([PropertyNameIsSidecarShaped]).
+// Matching is case-insensitive: bucket directories collide on case-insensitive
+// filesystems.
 // Only applied on creation paths — existing schemas (backup restore, startup)
 // must continue to load even if they contain legacy names matching these suffixes.
 func ValidateReservedPropertyNameSuffix(name string) error {
+	lower := strings.ToLower(name)
 	for _, suffix := range reservedPropertyNameSuffixes {
-		if strings.HasSuffix(name, suffix) {
+		if strings.HasSuffix(lower, strings.ToLower(suffix)) {
 			return fmt.Errorf("'%s' is not a valid property name: suffix '%s' is reserved for internal indices", name, suffix)
 		}
 	}
-	if PropertyNameIsSidecarShaped(name) {
+	if PropertyNameIsSidecarShaped(lower) {
 		return fmt.Errorf("'%s' is not a valid property name: it reads as a working directory a migration derives from another property's name", name)
 	}
 	return nil
+}
+
+// ReservedSuffixCollision returns the first existing property whose reserved
+// suffix or sidecar-shaped name would make it share a bucket with a property
+// called name. It is the reverse of [ValidateReservedPropertyNameSuffix], for
+// schemas that already hold such names.
+func ReservedSuffixCollision(name string, existing []string) (string, bool) {
+	for _, m := range existing {
+		for _, suffix := range reservedPropertyNameSuffixes {
+			if strings.EqualFold(m, name+suffix) {
+				return m, true
+			}
+		}
+		lower := strings.ToLower(m)
+		if i := strings.Index(lower, "__"); i >= 0 && PropertyNameIsSidecarShaped(lower) &&
+			strings.EqualFold(lower[:i], name) {
+			return m, true
+		}
+	}
+	return "", false
 }
 
 // SidecarRoleWords are the words every migration sidecar suffix ends in, once
