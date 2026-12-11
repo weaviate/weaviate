@@ -27,6 +27,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/modules/multi2vec-google/ent"
+	"github.com/weaviate/weaviate/usecases/build"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	libvectorizer "github.com/weaviate/weaviate/usecases/vectorizer"
 )
@@ -236,6 +237,7 @@ func (v *google) sendRequest(ctx context.Context,
 		return 0, nil, errors.Wrapf(err, "Google API Key")
 	}
 	req.Header.Add("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("x-goog-api-client", googleAPIClientHeader())
 	if v.useGeminiApi(config) {
 		req.Header.Add("x-goog-api-key", apiKey)
 	} else {
@@ -262,6 +264,13 @@ func (v *google) getURL(config ent.VectorizationConfig) string {
 
 func (v *google) useGeminiApi(config ent.VectorizationConfig) bool {
 	return config.ApiEndpoint == "generativelanguage.googleapis.com"
+}
+
+func googleAPIClientHeader() string {
+	if build.Version != "" {
+		return fmt.Sprintf("weaviate/%s", build.Version)
+	}
+	return "weaviate"
 }
 
 func (v *google) getVertexPayload(text, img, vid string, config ent.VectorizationConfig) embeddingsRequest {
