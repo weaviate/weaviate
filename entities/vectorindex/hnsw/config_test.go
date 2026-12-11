@@ -1217,6 +1217,7 @@ func Test_UserConfigFilterStrategy(t *testing.T) {
 
 // The ksim bound is an upper bound only, a degenerate value must stay parseable so that restore
 // and log replay, which run the same validation, cannot fail on an already persisted class.
+// New classes are held to MuveraConfig.Validate by the schema handler.
 func TestUserConfigMuveraKSimBound(t *testing.T) {
 	tests := []struct {
 		name         string
