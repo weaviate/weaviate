@@ -301,7 +301,7 @@ func TestVObjectMarshalBinaryV2EdgeCasesRoundTrip(t *testing.T) {
 	}
 }
 
-func TestMarshalBinaryV2JaggedMultiVector(t *testing.T) {
+func TestMarshalBinaryV2MalformedMultiVector(t *testing.T) {
 	testCases := []struct {
 		name         string
 		multiVectors map[string][][]float32
@@ -324,13 +324,92 @@ func TestMarshalBinaryV2JaggedMultiVector(t *testing.T) {
 				"colbert": {{1, 2}, {3, 4}, {5, 6, 7}},
 			},
 		},
+		{
+			name: "single empty vector",
+			multiVectors: map[string][][]float32{
+				"colbert": {{}},
+			},
+		},
+		{
+			name: "all vectors empty",
+			multiVectors: map[string][][]float32{
+				"colbert": {{}, {}, {}},
+			},
+		},
+		{
+			name: "first vector empty, second not",
+			multiVectors: map[string][][]float32{
+				"colbert": {{}, {1, 2}},
+			},
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			vo := VObject{MultiVectors: tc.multiVectors}
 			_, err := vo.MarshalBinaryV2()
-			assert.Error(t, err, "jagged multi-vector must be rejected at marshal time")
+			assert.Error(t, err, "malformed multi-vector must be rejected at marshal time")
+		})
+	}
+}
+
+func TestMarshalBinaryV2EmptyMultiVectorRoundTrip(t *testing.T) {
+	in := VObject{MultiVectors: map[string][][]float32{"colbert": {}}}
+	data, err := in.MarshalBinaryV2()
+	require.NoError(t, err)
+
+	var got VObject
+	require.NoError(t, got.UnmarshalBinaryV2(data))
+	require.Contains(t, got.MultiVectors, "colbert")
+	assert.Empty(t, got.MultiVectors["colbert"])
+}
+
+// multiVectorShapePayload builds a V2 record holding one multi-vector "m" whose
+// shape header is (numVecs, dims), followed by floats float32 values.
+func multiVectorShapePayload(numVecs, dims uint32, floats int) []byte {
+	b := make([]byte, 41)                      // flags, timestamps, version, zero UUID
+	b = binary.LittleEndian.AppendUint32(b, 0) // primary vector length
+	b = binary.LittleEndian.AppendUint32(b, 0) // named vectors count
+	b = binary.LittleEndian.AppendUint32(b, 1) // multi-vectors count
+	b = binary.LittleEndian.AppendUint16(b, 1)
+	b = append(b, 'm')
+	b = binary.LittleEndian.AppendUint32(b, numVecs)
+	b = binary.LittleEndian.AppendUint32(b, dims)
+	for i := 0; i < floats; i++ {
+		b = binary.LittleEndian.AppendUint32(b, math.Float32bits(float32(i)))
+	}
+	return binary.LittleEndian.AppendUint32(b, 0) // object length
+}
+
+func TestUnmarshalBinaryV2MultiVectorShape(t *testing.T) {
+	testCases := []struct {
+		name     string
+		numVecs  uint32
+		dims     uint32
+		floats   int
+		wantErr  bool
+		wantVecs int
+	}{
+		{name: "no vectors, no dimensions", numVecs: 0, dims: 0, wantVecs: 0},
+		{name: "no vectors, some dimensions", numVecs: 0, dims: 4, wantVecs: 0},
+		{name: "valid shape", numVecs: 2, dims: 3, floats: 6, wantVecs: 2},
+		{name: "one vector of 0 dimensions", numVecs: 1, dims: 0, wantErr: true},
+		{name: "many vectors of 0 dimensions", numVecs: 1 << 20, dims: 0, wantErr: true},
+		{name: "vectors declared, data missing", numVecs: 2, dims: 3, floats: 5, wantErr: true},
+		{name: "count overflows remaining bytes", numVecs: math.MaxUint32, dims: math.MaxUint32, wantErr: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got VObject
+			err := got.UnmarshalBinaryV2(multiVectorShapePayload(tc.numVecs, tc.dims, tc.floats))
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, got.MultiVectors, "m")
+			assert.Len(t, got.MultiVectors["m"], tc.wantVecs)
 		})
 	}
 }
