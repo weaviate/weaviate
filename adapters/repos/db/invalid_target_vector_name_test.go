@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -687,7 +688,7 @@ func TestUsageForCollection_UnindexableVectorAgreesLoadedAndUnloaded(t *testing.
 
 // A named vector called "" has no index of its own. Without a legacy vector a
 // write carrying it is stored in full and that vector is not indexed, on the
-// single-put and merge paths as on the batch path.
+// single-put, merge and batch paths.
 func TestEmptyTargetVectorName_WriteWithoutLegacyVector(t *testing.T) {
 	const className = "PoisonedEmptyWrite"
 	id := strfmt.UUID("a0000000-0000-0000-0000-000000000004")
@@ -700,6 +701,18 @@ func TestEmptyTargetVectorName_WriteWithoutLegacyVector(t *testing.T) {
 		requireStoredWithVector(t, shard, id, "")
 		requireIndexedInGood(t, shard, id)
 	})
+
+	for _, async := range []bool{false, true} {
+		t.Run(fmt.Sprintf("batch, async indexing %v", async), func(t *testing.T) {
+			_, index, shard := newRepoWithStoredClass(t, storedClassWithTargetVectors(className, "good", ""))
+			index.AsyncIndexingEnabled = async
+			for _, err := range shard.PutObjectBatch(testCtx(), []*storobj.Object{newObjectWithVectors(className, id, vectorsWith("good", ""))}) {
+				require.NoError(t, err)
+			}
+			requireStoredWithVector(t, shard, id, "")
+			requireIndexedInGood(t, shard, id)
+		})
+	}
 
 	t.Run("merge", func(t *testing.T) {
 		_, _, shard := newRepoWithStoredClass(t, storedClassWithTargetVectors(className, "good", ""))
