@@ -2018,3 +2018,53 @@ func Test_NoRace_Flat_RQ1DistancerOnPartialCacheWarmup(t *testing.T) {
 	_, err = qvd.DistanceToNode(100)
 	require.NoError(t, err, "valid ids beyond an incomplete cache window must fall back to disk")
 }
+
+// More than the first page of 100 matches makes SearchByVectorDistance page:
+// every page must run a new search, and paging stops at the maximum, not
+// before it.
+func Test_NoRace_SearchByVectorDistancePages(t *testing.T) {
+	const matching, nonMatching = 1500, 500
+
+	store, dirName := createTestStore(t)
+	index, err := New(Config{
+		ID:                "search-by-distance-pages",
+		RootPath:          dirName,
+		DistanceProvider:  distancer.NewCosineDistanceProvider(),
+		MakeBucketOptions: lsmkv.MakeNoopBucketOptions,
+	}, flatent.UserConfig{}, store)
+	require.NoError(t, err)
+	defer index.Shutdown(context.Background())
+
+	for i := range matching + nonMatching {
+		vec := []float32{1, 0, 0}
+		if i >= matching {
+			vec = []float32{0, 1, 0}
+		}
+		require.NoError(t, index.Add(t.Context(), uint64(i), vec))
+	}
+
+	for _, tc := range []struct {
+		maxLimit int64
+		want     int
+	}{
+		{maxLimit: -1, want: matching},
+		{maxLimit: 10_000, want: matching},
+		{maxLimit: 1000, want: 1000},
+	} {
+		t.Run(fmt.Sprintf("maxLimit=%d", tc.maxLimit), func(t *testing.T) {
+			ids, _, err := index.SearchByVectorDistance(t.Context(), []float32{1, 0, 0}, 0.5, tc.maxLimit, nil)
+			require.NoError(t, err)
+			require.Len(t, ids, tc.want)
+			for _, id := range ids {
+				require.Less(t, id, uint64(matching))
+			}
+		})
+	}
+
+	t.Run("canceled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, _, err := index.SearchByVectorDistance(ctx, []float32{1, 0, 0}, 0.5, -1, nil)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}

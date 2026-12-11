@@ -429,3 +429,61 @@ func TestSearchUsesPooledReadsWhenConfigured(t *testing.T) {
 	require.Greater(t, pooledCalls.Load(), int64(0),
 		"rescore must read through the pooled with-view thunk when available")
 }
+
+// More than the first page of 100 matches makes SearchByVectorDistance page:
+// every page must run a new search, and paging stops at the maximum, not
+// before it.
+func TestSearchByVectorDistancePages(t *testing.T) {
+	const dims, matching, nonMatching = 32, 1500, 500
+
+	query := make([]float32, dims)
+	query[0] = 1
+	far := make([]float32, dims)
+	far[1] = 1
+	vectors := make([][]float32, matching+nonMatching)
+	for i := range vectors {
+		vectors[i] = query
+		if i >= matching {
+			vectors[i] = far
+		}
+	}
+	index := newSearchTestIndex(t, vectors, nil)
+
+	for _, tc := range []struct {
+		maxLimit int64
+		want     int
+	}{
+		{maxLimit: -1, want: matching},
+		{maxLimit: 10_000, want: matching},
+		{maxLimit: 1000, want: 1000},
+	} {
+		t.Run(fmt.Sprintf("maxLimit=%d", tc.maxLimit), func(t *testing.T) {
+			ids, _, err := index.SearchByVectorDistance(t.Context(), query, 0.5, tc.maxLimit, nil)
+			require.NoError(t, err)
+			require.Len(t, ids, tc.want)
+			for _, id := range ids {
+				require.Less(t, id, uint64(matching))
+			}
+		})
+	}
+
+	t.Run("canceled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, _, err := index.SearchByVectorDistance(ctx, query, 0.5, -1, nil)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+// A k above the rescore limit must widen the candidate set to k.
+func TestSearchReturnsMoreThanRescoreLimit(t *testing.T) {
+	const dims, count = 32, 1000
+
+	vectors := createTestVectors(dims, count)
+	index := newSearchTestIndex(t, vectors, nil)
+	require.Less(t, int(index.rescoreLimit), count)
+
+	ids, _, err := index.SearchByVector(t.Context(), vectors[0], count, nil)
+	require.NoError(t, err)
+	require.Len(t, ids, count)
+}
