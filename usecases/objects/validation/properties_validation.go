@@ -505,6 +505,16 @@ func geoCoordinates(input interface{}) (*models.GeoCoordinates, error) {
 		return nil, fmt.Errorf("invalid latitude: %w", err)
 	}
 
+	// Coordinates are decimal degrees; reject values outside the valid
+	// ranges instead of storing points that do not exist on Earth.
+	// The negated comparisons also reject NaN.
+	if !(latFloat >= -90 && latFloat <= 90) {
+		return nil, fmt.Errorf("invalid latitude: %v is outside the valid range [-90, 90]", latFloat)
+	}
+	if !(lonFloat >= -180 && lonFloat <= 180) {
+		return nil, fmt.Errorf("invalid longitude: %v is outside the valid range [-180, 180]", lonFloat)
+	}
+
 	return &models.GeoCoordinates{
 		Longitude: ptFloat32(float32(lonFloat)),
 		Latitude:  ptFloat32(float32(latFloat)),

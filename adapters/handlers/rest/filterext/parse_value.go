@@ -154,6 +154,18 @@ var valueExtractors = []valueExtractorFunc{
 			return nil, fmt.Errorf("valueGeoRange: field 'geoCoordinates' must be set")
 		}
 
+		// The query center must be a real point on Earth, matching the
+		// range validation applied to geoCoordinates on write. The
+		// negated comparisons also reject NaN.
+		lat := in.ValueGeoRange.GeoCoordinates.Latitude
+		if lat == nil || !(*lat >= -90 && *lat <= 90) {
+			return nil, fmt.Errorf("valueGeoRange: field 'geoCoordinates.latitude' must be within [-90, 90]")
+		}
+		lon := in.ValueGeoRange.GeoCoordinates.Longitude
+		if lon == nil || !(*lon >= -180 && *lon <= 180) {
+			return nil, fmt.Errorf("valueGeoRange: field 'geoCoordinates.longitude' must be within [-180, 180]")
+		}
+
 		return valueFilter(filters.GeoRange{
 			Distance: float32(in.ValueGeoRange.Distance.Max),
 			GeoCoordinates: &models.GeoCoordinates{

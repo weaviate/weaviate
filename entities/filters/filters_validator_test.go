@@ -320,3 +320,56 @@ func TestClauseWrapper(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateGeoRangeCoordinates(t *testing.T) {
+	// gRPC builds filters.GeoRange directly, so the shared validator
+	// is what rejects out-of-range centers on that entry point.
+	tests := []struct {
+		name  string
+		lat   float32
+		lon   float32
+		valid bool
+	}{
+		{name: "in range", lat: 52.5, lon: 13.4, valid: true},
+		{name: "boundaries", lat: -90, lon: 180, valid: true},
+		{name: "latitude too large", lat: 91, lon: 13.4, valid: false},
+		{name: "latitude too small", lat: -90.5, lon: 13.4, valid: false},
+		{name: "longitude too large", lat: 52.5, lon: 181, valid: false},
+		{name: "longitude too small", lat: 52.5, lon: -180.5, valid: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cl := Clause{
+				Operator: OperatorWithinGeoRange,
+				Value: &Value{
+					Value: GeoRange{
+						GeoCoordinates: &models.GeoCoordinates{
+							Latitude:  &tt.lat,
+							Longitude: &tt.lon,
+						},
+						Distance: 1000,
+					},
+					Type: schema.DataTypeGeoCoordinates,
+				},
+				On: &Path{Class: "Place", Property: "location"},
+			}
+
+			f := &fakeFinder{}
+			f.On("ReadOnlyClass", mock.Anything).Return(
+				&models.Class{
+					Class: "Place",
+					Properties: []*models.Property{
+						{Name: "location", DataType: schema.DataTypeGeoCoordinates.PropString()},
+					},
+				},
+			)
+			err := validateClause(f.ReadOnlyClass, newClauseWrapper(&cl))
+			if tt.valid {
+				require.Nil(t, err)
+			} else {
+				require.NotNil(t, err)
+			}
+		})
+	}
+}
