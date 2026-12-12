@@ -240,6 +240,26 @@ func Test_ExtractFlatFilters(t *testing.T) {
 					"field 'distance.max' must be a positive number"),
 			},
 			{
+				name: "geo latitude out of range",
+				input: &models.WhereFilter{
+					Operator:      "WithinGeoRange",
+					ValueGeoRange: inputGeoRangeFilter(91.0, 0.0, 20.0),
+					Path:          []string{"geoField"},
+				},
+				expectedErr: fmt.Errorf("invalid where filter: valueGeoRange: " +
+					"field 'geoCoordinates.latitude' must be within [-90, 90]"),
+			},
+			{
+				name: "geo longitude out of range",
+				input: &models.WhereFilter{
+					Operator:      "WithinGeoRange",
+					ValueGeoRange: inputGeoRangeFilter(0.0, 181.0, 20.0),
+					Path:          []string{"geoField"},
+				},
+				expectedErr: fmt.Errorf("invalid where filter: valueGeoRange: " +
+					"field 'geoCoordinates.longitude' must be within [-180, 180]"),
+			},
+			{
 				name: "and operator and path set",
 				input: &models.WhereFilter{
 					Operator: "And",

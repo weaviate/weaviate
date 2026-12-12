@@ -1041,3 +1041,36 @@ func TestValidator_ValuesCasting(t *testing.T) {
 		}
 	})
 }
+
+func TestGeoCoordinates_RangeValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		lat     float64
+		lon     float64
+		wantErr bool
+	}{
+		{name: "valid", lat: 52.5, lon: 13.4},
+		{name: "boundary north-east", lat: 90, lon: 180},
+		{name: "boundary south-west", lat: -90, lon: -180},
+		{name: "latitude above range", lat: 91, lon: 0, wantErr: true},
+		{name: "latitude below range", lat: -90.1, lon: 0, wantErr: true},
+		{name: "longitude above range", lat: 0, lon: 181, wantErr: true},
+		{name: "longitude below range", lat: 0, lon: -180.1, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := geoCoordinates(map[string]interface{}{
+				"latitude":  tc.lat,
+				"longitude": tc.lon,
+			})
+			if tc.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, got)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, float32(tc.lat), *got.Latitude)
+				assert.Equal(t, float32(tc.lon), *got.Longitude)
+			}
+		})
+	}
+}
