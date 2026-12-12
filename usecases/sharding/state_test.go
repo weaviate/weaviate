@@ -79,6 +79,48 @@ func TestState(t *testing.T) {
 	assert.Equal(t, physicalCount, physicalCountReloaded)
 }
 
+func TestDistributeVirtualAmongPhysical(t *testing.T) {
+	tests := []struct {
+		name               string
+		desiredCount       int
+		virtualPerPhysical int
+	}{
+		{name: "single physical shard", desiredCount: 1, virtualPerPhysical: 128},
+		{name: "several physical shards", desiredCount: 4, virtualPerPhysical: 128},
+		{name: "one virtual per physical", desiredCount: 7, virtualPerPhysical: 1},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg, err := config.ParseConfig(map[string]interface{}{
+				"desiredCount":       float64(test.desiredCount),
+				"virtualPerPhysical": float64(test.virtualPerPhysical),
+			}, 1)
+			require.Nil(t, err)
+
+			nodes := mocks.NewMockNodeSelector("node1")
+			state, err := InitState("my-index", cfg, nodes.LocalName(), nodes.StorageCandidates(), 1, false)
+			require.Nil(t, err)
+			require.Len(t, state.Virtual, test.desiredCount*test.virtualPerPhysical)
+
+			owned := map[string]string{}
+			for name, physical := range state.Physical {
+				assert.Len(t, physical.OwnsVirtual, test.virtualPerPhysical)
+				for _, vid := range physical.OwnsVirtual {
+					_, dup := owned[vid]
+					require.False(t, dup, "virtual shard %q owned twice", vid)
+					owned[vid] = name
+				}
+			}
+
+			require.Len(t, owned, len(state.Virtual))
+			for _, virtual := range state.Virtual {
+				assert.Equal(t, owned[virtual.Name], virtual.AssignedToPhysical)
+			}
+		})
+	}
+}
+
 func TestInitState(t *testing.T) {
 	type test struct {
 		nodes             []string
