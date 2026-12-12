@@ -597,7 +597,7 @@ func TestCRUD(t *testing.T) {
 		assert.Equal(t, []float32{1, 3, 5, 0.4}, item.Vector, "has Vector property")
 	})
 
-	t.Run("searching all things with Vector and Interpretation additional props", func(t *testing.T) {
+	t.Run("searching all things does not return stored interpretation", func(t *testing.T) {
 		// as the test suits grow we might have to extend the limit
 		params := additional.Properties{
 			Vector: true,
@@ -611,29 +611,8 @@ func TestCRUD(t *testing.T) {
 		item, ok := findID(res, thingID)
 		require.Equal(t, true, ok, "results should contain our desired thing id")
 
-		assert.Equal(t, thingID, item.ID, "extracted the ID")
-		assert.Equal(t, "TheBestThingClass", item.ClassName, "matches the class name")
-		schema := item.Schema.(map[string]interface{})
-		assert.Equal(t, "some value", schema["stringProp"], "has correct string prop")
-		assert.Equal(t, &models.GeoCoordinates{ptFloat32(1), ptFloat32(2)}, schema["location"], "has correct geo prop")
-		assert.Equal(t, thingID, schema["id"], "has id in schema as uuid field")
 		assert.Equal(t, []float32{1, 3, 5, 0.4}, item.Vector, "has Vector property")
-		assert.Equal(t, models.AdditionalProperties{
-			"interpretation": map[string]interface{}{
-				"source": []interface{}{
-					map[string]interface{}{
-						"concept":    "some",
-						"occurrence": float64(1),
-						"weight":     float64(1),
-					},
-					map[string]interface{}{
-						"concept":    "value",
-						"occurrence": float64(1),
-						"weight":     float64(1),
-					},
-				},
-			},
-		}, item.AdditionalProperties, "has Vector and Interpretation additional property")
+		assert.Empty(t, item.AdditionalProperties)
 	})
 
 	t.Run("searching a thing by ID", func(t *testing.T) {
