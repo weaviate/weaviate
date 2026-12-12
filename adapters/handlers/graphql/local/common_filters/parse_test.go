@@ -423,3 +423,47 @@ func TestExtractNearObject(t *testing.T) {
 func ptFloat32(in float32) *float32 {
 	return &in
 }
+
+func TestFilterMapToModelGeoRangeJustOutOfRange(t *testing.T) {
+	t.Parallel()
+
+	// 90.000001 narrows to exactly float32(90), so validation has to
+	// happen on the float64 value before conversion.
+	for _, coords := range []map[string]interface{}{
+		{"latitude": 90.000001, "longitude": 0.0},
+		{"latitude": -90.000001, "longitude": 0.0},
+		{"latitude": 0.0, "longitude": 180.000001},
+		{"latitude": 0.0, "longitude": -180.000001},
+	} {
+		_, err := filterMapToModel(map[string]interface{}{
+			"path":     []interface{}{"location"},
+			"operator": "WithinGeoRange",
+			"valueGeoRange": map[string]interface{}{
+				"geoCoordinates": coords,
+				"distance":       map[string]interface{}{"max": 2.0},
+			},
+		})
+		if err == nil {
+			t.Errorf("expected error for coordinates %v, got nil", coords)
+		}
+	}
+
+	// The exact boundaries remain valid.
+	filter, err := filterMapToModel(map[string]interface{}{
+		"path":     []interface{}{"location"},
+		"operator": "WithinGeoRange",
+		"valueGeoRange": map[string]interface{}{
+			"geoCoordinates": map[string]interface{}{"latitude": 90.0, "longitude": -180.0},
+			"distance":       map[string]interface{}{"max": 2.0},
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected boundary coordinates to pass, got %v", err)
+	}
+	if got := *filter.ValueGeoRange.GeoCoordinates.Latitude; got != 90 {
+		t.Errorf("expected latitude 90, got %v", got)
+	}
+	if got := *filter.ValueGeoRange.GeoCoordinates.Longitude; got != -180 {
+		t.Errorf("expected longitude -180, got %v", got)
+	}
+}

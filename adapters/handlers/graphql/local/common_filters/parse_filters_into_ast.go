@@ -135,7 +135,11 @@ func (c *converter) do(in *WhereFilter) (*models.WhereFilter, error) {
 		whereFilter.ValueDateArray = valueArray
 	}
 	if in.ValueGeoRange != nil {
-		whereFilter.ValueGeoRange = in.ValueGeoRange
+		geoRange, err := c.parseGeoRange(in.ValueGeoRange)
+		if err != nil {
+			return nil, err
+		}
+		whereFilter.ValueGeoRange = geoRange
 	}
 
 	// recursively build operands
@@ -165,6 +169,46 @@ func (c *converter) parseString(in interface{}) (value *string, valueArray []str
 	return value, valueArray, err
 }
 
+// parseGeoRange validates the center before narrowing it to the
+// float32 coordinates of models.GeoCoordinates: a latitude of
+// 90.000001 would otherwise round to exactly 90 and pass the range
+// check in filterext.Parse even though it is out of range.
+func (c *converter) parseGeoRange(in *whereFilterGeoRange) (*models.WhereFilterGeoRange, error) {
+	out := &models.WhereFilterGeoRange{Distance: in.Distance}
+	if in.GeoCoordinates == nil {
+		return out, nil
+	}
+	lat := in.GeoCoordinates.Latitude
+	if lat != nil && !(*lat >= -90 && *lat <= 90) {
+		return nil, fmt.Errorf("valueGeoRange: field 'geoCoordinates.latitude' must be within [-90, 90]")
+	}
+	lon := in.GeoCoordinates.Longitude
+	if lon != nil && !(*lon >= -180 && *lon <= 180) {
+		return nil, fmt.Errorf("valueGeoRange: field 'geoCoordinates.longitude' must be within [-180, 180]")
+	}
+	coords := &models.GeoCoordinates{}
+	if lat != nil {
+		v := float32(*lat)
+		coords.Latitude = &v
+	}
+	if lon != nil {
+		v := float32(*lon)
+		coords.Longitude = &v
+	}
+	out.GeoCoordinates = coords
+	return out, nil
+}
+
+// whereFilterGeoRange mirrors models.WhereFilterGeoRange but keeps
+// the coordinates at float64 precision until they are validated.
+type whereFilterGeoRange struct {
+	Distance       *models.WhereFilterGeoRangeDistance `json:"distance,omitempty"`
+	GeoCoordinates *struct {
+		Latitude  *float64 `json:"latitude,omitempty"`
+		Longitude *float64 `json:"longitude,omitempty"`
+	} `json:"geoCoordinates,omitempty"`
+}
+
 type WhereFilter struct {
 	Operands      []*WhereFilter              `json:"operands"`
 	Operator      string                      `json:"operator,omitempty"`
@@ -175,5 +219,5 @@ type WhereFilter struct {
 	ValueNumber   interface{}                 `json:"valueNumber,omitempty"`
 	ValueString   interface{}                 `json:"valueString,omitempty"`
 	ValueText     interface{}                 `json:"valueText,omitempty"`
-	ValueGeoRange *models.WhereFilterGeoRange `json:"valueGeoRange,omitempty"`
+	ValueGeoRange *whereFilterGeoRange `json:"valueGeoRange,omitempty"`
 }

@@ -173,6 +173,21 @@ func validateClause(authorizedGetClass func(string) (*models.Class, error), cw *
 			valueNameFromDataType(schema.DataType(prop.DataType[0])))
 	}
 
+	// Geo range centers must be real points on Earth on every entry
+	// point (REST, GraphQL and gRPC all end up here), matching the
+	// range validation applied to geoCoordinates on write. The negated
+	// comparisons also reject NaN.
+	if geo, ok := cw.getValue().(GeoRange); ok {
+		if geo.GeoCoordinates == nil || geo.Latitude == nil ||
+			!(*geo.Latitude >= -90 && *geo.Latitude <= 90) {
+			return errors.Errorf("valueGeoRange: field 'geoCoordinates.latitude' must be within [-90, 90]")
+		}
+		if geo.Longitude == nil ||
+			!(*geo.Longitude >= -180 && *geo.Longitude <= 180) {
+			return errors.Errorf("valueGeoRange: field 'geoCoordinates.longitude' must be within [-180, 180]")
+		}
+	}
+
 	return nil
 }
 
