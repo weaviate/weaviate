@@ -67,6 +67,12 @@ func (o *RevokeRoleFromGroupReader) ReadResponse(response runtime.ClientResponse
 			return nil, err
 		}
 		return nil, result
+	case 422:
+		result := NewRevokeRoleFromGroupUnprocessableEntity()
+		if err := result.readResponse(response, consumer, o.formats); err != nil {
+			return nil, err
+		}
+		return nil, result
 	case 500:
 		result := NewRevokeRoleFromGroupInternalServerError()
 		if err := result.readResponse(response, consumer, o.formats); err != nil {
@@ -378,6 +384,74 @@ func (o *RevokeRoleFromGroupNotFound) String() string {
 }
 
 func (o *RevokeRoleFromGroupNotFound) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	return nil
+}
+
+// NewRevokeRoleFromGroupUnprocessableEntity creates a RevokeRoleFromGroupUnprocessableEntity with default headers values
+func NewRevokeRoleFromGroupUnprocessableEntity() *RevokeRoleFromGroupUnprocessableEntity {
+	return &RevokeRoleFromGroupUnprocessableEntity{}
+}
+
+/*
+RevokeRoleFromGroupUnprocessableEntity describes a response with status code 422, with default header values.
+
+RBAC is disabled on this cluster.
+*/
+type RevokeRoleFromGroupUnprocessableEntity struct {
+	Payload *models.ErrorResponse
+}
+
+// IsSuccess returns true when this revoke role from group unprocessable entity response has a 2xx status code
+func (o *RevokeRoleFromGroupUnprocessableEntity) IsSuccess() bool {
+	return false
+}
+
+// IsRedirect returns true when this revoke role from group unprocessable entity response has a 3xx status code
+func (o *RevokeRoleFromGroupUnprocessableEntity) IsRedirect() bool {
+	return false
+}
+
+// IsClientError returns true when this revoke role from group unprocessable entity response has a 4xx status code
+func (o *RevokeRoleFromGroupUnprocessableEntity) IsClientError() bool {
+	return true
+}
+
+// IsServerError returns true when this revoke role from group unprocessable entity response has a 5xx status code
+func (o *RevokeRoleFromGroupUnprocessableEntity) IsServerError() bool {
+	return false
+}
+
+// IsCode returns true when this revoke role from group unprocessable entity response a status code equal to that given
+func (o *RevokeRoleFromGroupUnprocessableEntity) IsCode(code int) bool {
+	return code == 422
+}
+
+// Code gets the status code for the revoke role from group unprocessable entity response
+func (o *RevokeRoleFromGroupUnprocessableEntity) Code() int {
+	return 422
+}
+
+func (o *RevokeRoleFromGroupUnprocessableEntity) Error() string {
+	return fmt.Sprintf("[POST /authz/groups/{id}/revoke][%d] revokeRoleFromGroupUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *RevokeRoleFromGroupUnprocessableEntity) String() string {
+	return fmt.Sprintf("[POST /authz/groups/{id}/revoke][%d] revokeRoleFromGroupUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *RevokeRoleFromGroupUnprocessableEntity) GetPayload() *models.ErrorResponse {
+	return o.Payload
+}
+
+func (o *RevokeRoleFromGroupUnprocessableEntity) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	o.Payload = new(models.ErrorResponse)
+
+	// response payload
+	if err := consumer.Consume(response.Body(), o.Payload); err != nil && err != io.EOF {
+		return err
+	}
 
 	return nil
 }

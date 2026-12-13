@@ -67,6 +67,12 @@ func (o *AssignRoleToGroupReader) ReadResponse(response runtime.ClientResponse, 
 			return nil, err
 		}
 		return nil, result
+	case 422:
+		result := NewAssignRoleToGroupUnprocessableEntity()
+		if err := result.readResponse(response, consumer, o.formats); err != nil {
+			return nil, err
+		}
+		return nil, result
 	case 500:
 		result := NewAssignRoleToGroupInternalServerError()
 		if err := result.readResponse(response, consumer, o.formats); err != nil {
@@ -378,6 +384,74 @@ func (o *AssignRoleToGroupNotFound) String() string {
 }
 
 func (o *AssignRoleToGroupNotFound) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	return nil
+}
+
+// NewAssignRoleToGroupUnprocessableEntity creates a AssignRoleToGroupUnprocessableEntity with default headers values
+func NewAssignRoleToGroupUnprocessableEntity() *AssignRoleToGroupUnprocessableEntity {
+	return &AssignRoleToGroupUnprocessableEntity{}
+}
+
+/*
+AssignRoleToGroupUnprocessableEntity describes a response with status code 422, with default header values.
+
+RBAC is disabled on this cluster.
+*/
+type AssignRoleToGroupUnprocessableEntity struct {
+	Payload *models.ErrorResponse
+}
+
+// IsSuccess returns true when this assign role to group unprocessable entity response has a 2xx status code
+func (o *AssignRoleToGroupUnprocessableEntity) IsSuccess() bool {
+	return false
+}
+
+// IsRedirect returns true when this assign role to group unprocessable entity response has a 3xx status code
+func (o *AssignRoleToGroupUnprocessableEntity) IsRedirect() bool {
+	return false
+}
+
+// IsClientError returns true when this assign role to group unprocessable entity response has a 4xx status code
+func (o *AssignRoleToGroupUnprocessableEntity) IsClientError() bool {
+	return true
+}
+
+// IsServerError returns true when this assign role to group unprocessable entity response has a 5xx status code
+func (o *AssignRoleToGroupUnprocessableEntity) IsServerError() bool {
+	return false
+}
+
+// IsCode returns true when this assign role to group unprocessable entity response a status code equal to that given
+func (o *AssignRoleToGroupUnprocessableEntity) IsCode(code int) bool {
+	return code == 422
+}
+
+// Code gets the status code for the assign role to group unprocessable entity response
+func (o *AssignRoleToGroupUnprocessableEntity) Code() int {
+	return 422
+}
+
+func (o *AssignRoleToGroupUnprocessableEntity) Error() string {
+	return fmt.Sprintf("[POST /authz/groups/{id}/assign][%d] assignRoleToGroupUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *AssignRoleToGroupUnprocessableEntity) String() string {
+	return fmt.Sprintf("[POST /authz/groups/{id}/assign][%d] assignRoleToGroupUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *AssignRoleToGroupUnprocessableEntity) GetPayload() *models.ErrorResponse {
+	return o.Payload
+}
+
+func (o *AssignRoleToGroupUnprocessableEntity) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	o.Payload = new(models.ErrorResponse)
+
+	// response payload
+	if err := consumer.Consume(response.Body(), o.Payload); err != nil && err != io.EOF {
+		return err
+	}
 
 	return nil
 }

@@ -549,7 +549,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -625,6 +625,12 @@ func init() {
           "404": {
             "description": "Role or group not found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -695,6 +701,12 @@ func init() {
           },
           "404": {
             "description": "Role or group not found."
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
@@ -768,7 +780,7 @@ func init() {
             "description": "The specified group was not found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -811,6 +823,12 @@ func init() {
           },
           "403": {
             "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -869,7 +887,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -928,6 +946,12 @@ func init() {
           "404": {
             "description": "No role found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -970,6 +994,12 @@ func init() {
           },
           "403": {
             "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1047,7 +1077,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1121,6 +1151,12 @@ func init() {
           "404": {
             "description": "The specified role was not found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -1185,7 +1221,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1262,7 +1298,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1336,6 +1372,12 @@ func init() {
           "404": {
             "description": "No role found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -1396,6 +1438,12 @@ func init() {
           },
           "410": {
             "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1474,6 +1522,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -1548,6 +1602,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -1610,7 +1670,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1688,7 +1748,7 @@ func init() {
             "description": "No roles found for specified user."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14047,7 +14107,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14123,6 +14183,12 @@ func init() {
           "404": {
             "description": "Role or group not found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -14193,6 +14259,12 @@ func init() {
           },
           "404": {
             "description": "Role or group not found."
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
@@ -14266,7 +14338,7 @@ func init() {
             "description": "The specified group was not found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14309,6 +14381,12 @@ func init() {
           },
           "403": {
             "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14367,7 +14445,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14426,6 +14504,12 @@ func init() {
           "404": {
             "description": "No role found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -14468,6 +14552,12 @@ func init() {
           },
           "403": {
             "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14545,7 +14635,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14606,6 +14696,12 @@ func init() {
           },
           "404": {
             "description": "The specified role was not found."
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
@@ -14671,7 +14767,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14748,7 +14844,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14810,6 +14906,12 @@ func init() {
           "404": {
             "description": "No role found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -14870,6 +14972,12 @@ func init() {
           },
           "410": {
             "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14948,6 +15056,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -15022,6 +15136,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -15084,7 +15204,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -15162,7 +15282,7 @@ func init() {
             "description": "No roles found for specified user."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }

@@ -189,6 +189,51 @@ func (o *RevokeRoleFromGroupNotFound) WriteResponse(rw http.ResponseWriter, prod
 	rw.WriteHeader(404)
 }
 
+// RevokeRoleFromGroupUnprocessableEntityCode is the HTTP code returned for type RevokeRoleFromGroupUnprocessableEntity
+const RevokeRoleFromGroupUnprocessableEntityCode int = 422
+
+/*
+RevokeRoleFromGroupUnprocessableEntity RBAC is disabled on this cluster.
+
+swagger:response revokeRoleFromGroupUnprocessableEntity
+*/
+type RevokeRoleFromGroupUnprocessableEntity struct {
+
+	/*
+	  In: Body
+	*/
+	Payload *models.ErrorResponse `json:"body,omitempty"`
+}
+
+// NewRevokeRoleFromGroupUnprocessableEntity creates RevokeRoleFromGroupUnprocessableEntity with default headers values
+func NewRevokeRoleFromGroupUnprocessableEntity() *RevokeRoleFromGroupUnprocessableEntity {
+
+	return &RevokeRoleFromGroupUnprocessableEntity{}
+}
+
+// WithPayload adds the payload to the revoke role from group unprocessable entity response
+func (o *RevokeRoleFromGroupUnprocessableEntity) WithPayload(payload *models.ErrorResponse) *RevokeRoleFromGroupUnprocessableEntity {
+	o.Payload = payload
+	return o
+}
+
+// SetPayload sets the payload to the revoke role from group unprocessable entity response
+func (o *RevokeRoleFromGroupUnprocessableEntity) SetPayload(payload *models.ErrorResponse) {
+	o.Payload = payload
+}
+
+// WriteResponse to the client
+func (o *RevokeRoleFromGroupUnprocessableEntity) WriteResponse(rw http.ResponseWriter, producer runtime.Producer) {
+
+	rw.WriteHeader(422)
+	if o.Payload != nil {
+		payload := o.Payload
+		if err := producer.Produce(rw, payload); err != nil {
+			panic(err) // let the recovery middleware deal with this
+		}
+	}
+}
+
 // RevokeRoleFromGroupInternalServerErrorCode is the HTTP code returned for type RevokeRoleFromGroupInternalServerError
 const RevokeRoleFromGroupInternalServerErrorCode int = 500
 

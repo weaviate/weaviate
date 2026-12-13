@@ -67,6 +67,12 @@ func (o *RevokeRoleFromUserReader) ReadResponse(response runtime.ClientResponse,
 			return nil, err
 		}
 		return nil, result
+	case 422:
+		result := NewRevokeRoleFromUserUnprocessableEntity()
+		if err := result.readResponse(response, consumer, o.formats); err != nil {
+			return nil, err
+		}
+		return nil, result
 	case 500:
 		result := NewRevokeRoleFromUserInternalServerError()
 		if err := result.readResponse(response, consumer, o.formats); err != nil {
@@ -383,6 +389,74 @@ func (o *RevokeRoleFromUserNotFound) GetPayload() *models.ErrorResponse {
 }
 
 func (o *RevokeRoleFromUserNotFound) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	o.Payload = new(models.ErrorResponse)
+
+	// response payload
+	if err := consumer.Consume(response.Body(), o.Payload); err != nil && err != io.EOF {
+		return err
+	}
+
+	return nil
+}
+
+// NewRevokeRoleFromUserUnprocessableEntity creates a RevokeRoleFromUserUnprocessableEntity with default headers values
+func NewRevokeRoleFromUserUnprocessableEntity() *RevokeRoleFromUserUnprocessableEntity {
+	return &RevokeRoleFromUserUnprocessableEntity{}
+}
+
+/*
+RevokeRoleFromUserUnprocessableEntity describes a response with status code 422, with default header values.
+
+RBAC is disabled on this cluster.
+*/
+type RevokeRoleFromUserUnprocessableEntity struct {
+	Payload *models.ErrorResponse
+}
+
+// IsSuccess returns true when this revoke role from user unprocessable entity response has a 2xx status code
+func (o *RevokeRoleFromUserUnprocessableEntity) IsSuccess() bool {
+	return false
+}
+
+// IsRedirect returns true when this revoke role from user unprocessable entity response has a 3xx status code
+func (o *RevokeRoleFromUserUnprocessableEntity) IsRedirect() bool {
+	return false
+}
+
+// IsClientError returns true when this revoke role from user unprocessable entity response has a 4xx status code
+func (o *RevokeRoleFromUserUnprocessableEntity) IsClientError() bool {
+	return true
+}
+
+// IsServerError returns true when this revoke role from user unprocessable entity response has a 5xx status code
+func (o *RevokeRoleFromUserUnprocessableEntity) IsServerError() bool {
+	return false
+}
+
+// IsCode returns true when this revoke role from user unprocessable entity response a status code equal to that given
+func (o *RevokeRoleFromUserUnprocessableEntity) IsCode(code int) bool {
+	return code == 422
+}
+
+// Code gets the status code for the revoke role from user unprocessable entity response
+func (o *RevokeRoleFromUserUnprocessableEntity) Code() int {
+	return 422
+}
+
+func (o *RevokeRoleFromUserUnprocessableEntity) Error() string {
+	return fmt.Sprintf("[POST /authz/users/{id}/revoke][%d] revokeRoleFromUserUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *RevokeRoleFromUserUnprocessableEntity) String() string {
+	return fmt.Sprintf("[POST /authz/users/{id}/revoke][%d] revokeRoleFromUserUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *RevokeRoleFromUserUnprocessableEntity) GetPayload() *models.ErrorResponse {
+	return o.Payload
+}
+
+func (o *RevokeRoleFromUserUnprocessableEntity) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
 
 	o.Payload = new(models.ErrorResponse)
 
