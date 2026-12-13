@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -125,6 +126,15 @@ func (c InertController) GetUsers(userIds ...string) (map[string]apikey.UserView
 	return c.Users.GetUsers(userIds...)
 }
 
+func requireRBAC[P any, H ~func(P, *models.Principal) middleware.Responder](enabled bool, handler H) H {
+	if enabled {
+		return handler
+	}
+	response := middleware.Error(http.StatusUnprocessableEntity, cerrors.ErrPayloadFromSingleErr(nil,
+		errors.New("role management is not enabled because RBAC is disabled on this cluster")))
+	return func(P, *models.Principal) middleware.Responder { return response }
+}
+
 func SetupHandlers(api *operations.WeaviateAPI, controller ControllerAndGetUsers,
 	apiKeysConfigs config.StaticAPIKey, oidcConfigs config.OIDC, rconfig rbacconf.Config, namespacesEnabled bool, metrics *monitoring.PrometheusMetrics, authorizer authorization.Authorizer, logger logrus.FieldLogger,
 ) {
@@ -140,28 +150,28 @@ func SetupHandlers(api *operations.WeaviateAPI, controller ControllerAndGetUsers
 	}
 
 	// rbac role handlers
-	api.AuthzCreateRoleHandler = authz.CreateRoleHandlerFunc(h.createRole)
-	api.AuthzGetRolesHandler = authz.GetRolesHandlerFunc(h.getRoles)
-	api.AuthzGetRoleHandler = authz.GetRoleHandlerFunc(h.getRole)
-	api.AuthzDeleteRoleHandler = authz.DeleteRoleHandlerFunc(h.deleteRole)
-	api.AuthzAddPermissionsHandler = authz.AddPermissionsHandlerFunc(h.addPermissions)
-	api.AuthzRemovePermissionsHandler = authz.RemovePermissionsHandlerFunc(h.removePermissions)
-	api.AuthzHasPermissionHandler = authz.HasPermissionHandlerFunc(h.hasPermission)
+	api.AuthzCreateRoleHandler = requireRBAC(rconfig.Enabled, authz.CreateRoleHandlerFunc(h.createRole))
+	api.AuthzGetRolesHandler = requireRBAC(rconfig.Enabled, authz.GetRolesHandlerFunc(h.getRoles))
+	api.AuthzGetRoleHandler = requireRBAC(rconfig.Enabled, authz.GetRoleHandlerFunc(h.getRole))
+	api.AuthzDeleteRoleHandler = requireRBAC(rconfig.Enabled, authz.DeleteRoleHandlerFunc(h.deleteRole))
+	api.AuthzAddPermissionsHandler = requireRBAC(rconfig.Enabled, authz.AddPermissionsHandlerFunc(h.addPermissions))
+	api.AuthzRemovePermissionsHandler = requireRBAC(rconfig.Enabled, authz.RemovePermissionsHandlerFunc(h.removePermissions))
+	api.AuthzHasPermissionHandler = requireRBAC(rconfig.Enabled, authz.HasPermissionHandlerFunc(h.hasPermission))
 
 	// rbac users handlers
-	api.AuthzGetRolesForUserHandler = authz.GetRolesForUserHandlerFunc(h.getRolesForUser)
-	api.AuthzGetUsersForRoleHandler = authz.GetUsersForRoleHandlerFunc(h.getUsersForRole)
-	api.AuthzGetUsersForRoleDeprecatedHandler = authz.GetUsersForRoleDeprecatedHandlerFunc(h.getUsersForRoleDeprecated)
-	api.AuthzAssignRoleToUserHandler = authz.AssignRoleToUserHandlerFunc(h.assignRoleToUser)
-	api.AuthzRevokeRoleFromUserHandler = authz.RevokeRoleFromUserHandlerFunc(h.revokeRoleFromUser)
-	api.AuthzGetRolesForUserDeprecatedHandler = authz.GetRolesForUserDeprecatedHandlerFunc(h.getRolesForUserDeprecated)
+	api.AuthzGetRolesForUserHandler = requireRBAC(rconfig.Enabled, authz.GetRolesForUserHandlerFunc(h.getRolesForUser))
+	api.AuthzGetUsersForRoleHandler = requireRBAC(rconfig.Enabled, authz.GetUsersForRoleHandlerFunc(h.getUsersForRole))
+	api.AuthzGetUsersForRoleDeprecatedHandler = requireRBAC(rconfig.Enabled, authz.GetUsersForRoleDeprecatedHandlerFunc(h.getUsersForRoleDeprecated))
+	api.AuthzAssignRoleToUserHandler = requireRBAC(rconfig.Enabled, authz.AssignRoleToUserHandlerFunc(h.assignRoleToUser))
+	api.AuthzRevokeRoleFromUserHandler = requireRBAC(rconfig.Enabled, authz.RevokeRoleFromUserHandlerFunc(h.revokeRoleFromUser))
+	api.AuthzGetRolesForUserDeprecatedHandler = requireRBAC(rconfig.Enabled, authz.GetRolesForUserDeprecatedHandlerFunc(h.getRolesForUserDeprecated))
 
 	// rbac group handlers
-	api.AuthzAssignRoleToGroupHandler = authz.AssignRoleToGroupHandlerFunc(h.assignRoleToGroup)
-	api.AuthzRevokeRoleFromGroupHandler = authz.RevokeRoleFromGroupHandlerFunc(h.revokeRoleFromGroup)
-	api.AuthzGetRolesForGroupHandler = authz.GetRolesForGroupHandlerFunc(h.getRolesForGroup)
-	api.AuthzGetGroupsHandler = authz.GetGroupsHandlerFunc(h.getGroups)
-	api.AuthzGetGroupsForRoleHandler = authz.GetGroupsForRoleHandlerFunc(h.getGroupsForRole)
+	api.AuthzAssignRoleToGroupHandler = requireRBAC(rconfig.Enabled, authz.AssignRoleToGroupHandlerFunc(h.assignRoleToGroup))
+	api.AuthzRevokeRoleFromGroupHandler = requireRBAC(rconfig.Enabled, authz.RevokeRoleFromGroupHandlerFunc(h.revokeRoleFromGroup))
+	api.AuthzGetRolesForGroupHandler = requireRBAC(rconfig.Enabled, authz.GetRolesForGroupHandlerFunc(h.getRolesForGroup))
+	api.AuthzGetGroupsHandler = requireRBAC(rconfig.Enabled, authz.GetGroupsHandlerFunc(h.getGroups))
+	api.AuthzGetGroupsForRoleHandler = requireRBAC(rconfig.Enabled, authz.GetGroupsForRoleHandlerFunc(h.getGroupsForRole))
 }
 
 func (h *authZHandlers) authorizeRoleScopes(ctx context.Context, principal *models.Principal, originalVerb string, policies []authorization.Policy, roleName string) error {
