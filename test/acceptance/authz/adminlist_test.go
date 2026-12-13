@@ -50,7 +50,8 @@ func TestAdminlistWithRBACEndpoints(t *testing.T) {
 	defer helper.ResetClient()
 	defer compose.Terminate(ctx)
 
-	// as admin you can all the endpoints, but nothing happens
+	// Admin-list authorization does not enable RBAC. Role management
+	// requests must fail even for admin-list administrators.
 	testRoleName := "testing"
 	testRole := &models.Role{Name: &testRoleName, Permissions: []*models.Permission{
 		{
@@ -61,24 +62,24 @@ func TestAdminlistWithRBACEndpoints(t *testing.T) {
 		},
 	}}
 
-	helper.Client(t).Authz.DeleteRole(
-		authz.NewDeleteRoleParams().WithID(testRoleName),
-		adminAuth,
-	)
-	helper.DeleteRole(t, adminKey, testRoleName)
-	helper.CreateRole(t, adminKey, testRole)
+	_, err = helper.Client(t).Authz.DeleteRole(authz.NewDeleteRoleParams().WithID(testRoleName), adminAuth)
+	require.IsType(t, &authz.DeleteRoleUnprocessableEntity{}, err)
 
-	roles := helper.GetRoles(t, adminKey)
-	require.Len(t, roles, 0)
+	_, err = helper.Client(t).Authz.CreateRole(authz.NewCreateRoleParams().WithBody(testRole), adminAuth)
+	var createErr *authz.CreateRoleUnprocessableEntity
+	require.ErrorAs(t, err, &createErr)
+	require.Len(t, createErr.Payload.Error, 1)
+	require.Contains(t, createErr.Payload.Error[0].Message, "RBAC is disabled")
 
-	// as read only user you can cannot do anything
+	_, err = helper.Client(t).Authz.GetRoles(authz.NewGetRolesParams(), adminAuth)
+	require.IsType(t, &authz.GetRolesUnprocessableEntity{}, err)
+
 	_, err = helper.Client(t).Authz.GetRoles(authz.NewGetRolesParams(), helper.CreateAuth(readonlyKey))
-	require.NoError(t, err)
+	require.IsType(t, &authz.GetRolesUnprocessableEntity{}, err)
 
 	_, err = helper.Client(t).Authz.CreateRole(authz.NewCreateRoleParams().WithBody(testRole), helper.CreateAuth(readonlyKey))
 	require.Error(t, err)
 
-	// if you are not admin or readonly you also cannot do anything
 	_, err = helper.Client(t).Authz.GetRoles(authz.NewGetRolesParams(), helper.CreateAuth(customKey))
-	require.NoError(t, err)
+	require.IsType(t, &authz.GetRolesUnprocessableEntity{}, err)
 }
