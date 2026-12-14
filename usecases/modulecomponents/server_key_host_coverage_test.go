@@ -32,9 +32,9 @@ var serverKeyHostExemptions = map[string]string{
 	"reranker-contextualai": "sends only to a host fixed in code",
 	"reranker-jinaai":       "sends only to a host fixed in code",
 	"reranker-voyageai":     "sends only to a host fixed in code",
-	"generative-google":     "ValidateGoogleApiEndpoint and ValidateGoogleLocation keep every request under googleapis.com",
-	"multi2vec-google":      "ValidateGoogleApiEndpoint and ValidateGoogleLocation keep every request under googleapis.com",
-	"text2vec-google":       "ValidateGoogleApiEndpoint and ValidateGoogleLocation keep every request under googleapis.com",
+	"generative-google":     "googlecommon.ValidateApiEndpoint and ValidateLocation keep every request under googleapis.com",
+	"multi2vec-google":      "googlecommon.ValidateApiEndpoint and ValidateLocation keep every request under googleapis.com",
+	"text2vec-google":       "googlecommon.ValidateApiEndpoint and ValidateLocation keep every request under googleapis.com",
 	"apikey":                "reads Google credentials, whose requests stay under googleapis.com",
 }
 
