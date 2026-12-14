@@ -332,9 +332,9 @@ func ValidateReservedPropertyName(name string) error {
 	return nil
 }
 
-// ValidateReservedPropertyNameIgnoringCase rejects a name equal to a reserved
-// one in any letter case, as "_ID" shares the "_id" bucket directory on a
-// case-insensitive filesystem. Only creation paths call it.
+// ValidateReservedPropertyNameIgnoringCase rejects a reserved name in any letter
+// case, as "_ID" shares the "_id" bucket directory on a case-insensitive
+// filesystem. "id" and "_additional" are refused too, for consistency.
 func ValidateReservedPropertyNameIgnoringCase(name string) error {
 	for _, reserved := range reservedPropertyNames {
 		if strings.EqualFold(name, reserved) {
