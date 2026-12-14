@@ -202,6 +202,8 @@ func TestHandler_AddProperty_ReservedSuffix(t *testing.T) {
 				}
 				_, _, err := handler.AddClassProperty(ctx, nil, class.Class, true, upsert)
 				require.NoError(t, err)
+				// A case variant reaching AddProperty overwrites the existing property's index settings.
+				fakeSchemaManager.AssertNotCalled(t, "AddProperty", mock.Anything, mock.Anything)
 			})
 		}
 	})
