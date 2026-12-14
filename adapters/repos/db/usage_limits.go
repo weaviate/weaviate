@@ -69,17 +69,21 @@ func (db *DB) shardObjectCount(ctx context.Context, idx *Index, name string, sha
 		if shardIsLoaded(shard) {
 			return db.loadedShardObjectCount(ctx, idx, name, shard)
 		}
-		afterColdRead(shard)
-		// Read again: an unload deciding above saved its count before the shard read as unloaded.
-		if count, idle := idleUnloadedShardCount(idx, name, shard); idle {
+		if count, done := coldShardObjectCount(idx, name, shard); done {
 			return count
-		}
-		// Still unloaded, the count is unknown; loaded, a reload cleared it between the reads.
-		if !shardIsLoaded(shard) {
-			return 0
 		}
 	}
 	return db.loadedShardObjectCount(ctx, idx, name, shard)
+}
+
+// coldShardObjectCount is the count of a shard shardObjectCount read as unloaded; done is false once it loaded since.
+func coldShardObjectCount(idx *Index, name string, shard ShardLike) (count int64, done bool) {
+	// Read again: an unload deciding above saved its count before the shard read as unloaded.
+	if count, idle := idleUnloadedShardCount(idx, name, shard); idle {
+		return count, true
+	}
+	// Still unloaded, the count is unknown; loaded, a reload cleared it between the reads.
+	return 0, !shardIsLoaded(shard)
 }
 
 // decidingShardObjectCount is the live count of a shard an idle unload is deciding on, read without
