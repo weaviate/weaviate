@@ -299,8 +299,10 @@ func (vo *VObject) UnmarshalBinaryV2(data []byte) error {
 			dims := rw.ReadUint32()
 			// Guard against uint64 overflow before computing numVecs*dims*4.
 			// Since each float32 is 4 bytes, we need numVecs*dims <= (total-pos)/4.
+			// Empty vectors take no bytes, so they are bounded as if they held one
+			// float each; otherwise numVecs could size the allocation freely.
 			remaining := total - rw.Position
-			if uint64(dims) > 0 && uint64(numVecs) > (remaining/byteops.Uint32Len)/uint64(dims) {
+			if uint64(numVecs) > (remaining/byteops.Uint32Len)/max(uint64(dims), 1) {
 				return fmt.Errorf("vobject binary v2: multi-vector data for %q exceeds buffer", name)
 			}
 			if err := vobjectCheckAvailable(rw.Position, uint64(numVecs)*uint64(dims)*byteops.Uint32Len, total); err != nil {
