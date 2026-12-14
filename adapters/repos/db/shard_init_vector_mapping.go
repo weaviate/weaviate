@@ -204,7 +204,9 @@ func (s *Shard) removeUnrecordedVectorIndexes(ctx context.Context, dropped []str
 	return nil
 }
 
-// droppedVectorNames lists the vectors the class marks as being dropped.
+// droppedVectorNames lists the vectors the class marks as being dropped. A
+// named vector called "" is left out: its record, files and state are the
+// legacy vector's.
 func (s *Shard) droppedVectorNames() []string {
 	class := s.index.getClass()
 	if class == nil {
@@ -212,7 +214,7 @@ func (s *Shard) droppedVectorNames() []string {
 	}
 	var names []string
 	for name, cfg := range class.VectorConfig {
-		if modelsext.IsVectorIndexDropped(cfg) {
+		if name != "" && modelsext.IsVectorIndexDropped(cfg) {
 			names = append(names, name)
 		}
 	}
