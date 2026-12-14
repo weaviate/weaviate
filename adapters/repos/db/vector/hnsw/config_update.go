@@ -22,6 +22,11 @@ import (
 	ent "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
+// ValidateUserConfigUpdate runs whenever a class update is applied, which
+// includes a node replaying its RAFT log. A check added here refuses updates
+// that older versions applied, so it has to hold for every update those
+// versions could have committed. A check that does not belongs in front of the
+// proposal instead, as ent.ValidateQuantizerUnchanged is.
 func ValidateUserConfigUpdate(initial, updated config.VectorIndexConfig) error {
 	initialParsed, ok := initial.(ent.UserConfig)
 	if !ok {
