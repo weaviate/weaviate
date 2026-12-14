@@ -102,6 +102,19 @@ func TestVectorIndexParamsEF_RequestScope(t *testing.T) {
 			require.NotEmpty(t, cut, "query %d", qi)
 			require.Equal(t, single[:len(cut)], cut, "query %d: autocut must return a prefix of the uncut result", qi)
 		}
+
+		// a stored vector as the query: distance 0 at rank 1, then a jump,
+		// so autocut=1 must actually shorten the result (an ignored autocut
+		// would return the whole page and still pass the prefix check above)
+		for i := 0; i < 5; i++ {
+			q := ds.vectors[i]
+			single := at(q, total, 0, 1000)
+			r := nearVectorRequest(class, q, total, u32(1000))
+			r.Autocut = 1
+			cut := searchIDs(t, c, r)
+			require.Less(t, len(cut), total, "stored vector %d: autocut=1 did not cut the result", i)
+			require.Equal(t, single[:len(cut)], cut, "stored vector %d: autocut must return a prefix", i)
+		}
 	})
 
 	t.Run("concurrent requests keep their own ef", func(t *testing.T) {

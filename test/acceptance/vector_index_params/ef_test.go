@@ -429,10 +429,18 @@ func testMultiVector(t *testing.T, c pb.WeaviateClient, muvera bool) {
 		queries = numQueries
 	)
 	rng := rand.New(rand.NewSource(7))
+	// unit-length tokens: the server scores MaxSim with the dot product of
+	// the stored tokens, so cosine (the ground truth below) and dot agree
 	token := func() []float32 {
 		v := make([]float32, dims)
+		var norm float64
 		for j := range v {
 			v[j] = rng.Float32()*2 - 1
+			norm += float64(v[j]) * float64(v[j])
+		}
+		scale := float32(1 / math.Sqrt(norm))
+		for j := range v {
+			v[j] *= scale
 		}
 		return v
 	}
@@ -529,13 +537,12 @@ func testMultiVector(t *testing.T, c pb.WeaviateClient, muvera bool) {
 		return ids
 	}
 
-	// The candidate pool is the top k token hits of every query token (2k
-	// documents after the MUVERA pre-search), so even ef=1000 is not exact
-	// against MaxSim over all documents: about 0.8 on this data. ef only
-	// changes the quality of those per-token walks, and at ef=10 they miss
-	// enough of the true neighbours' tokens that recall drops well below the
-	// ef=1000 pool. If the override never reached the multi-vector path both
-	// would equal the collection default.
+	// With unit-length tokens the exact MaxSim ranking is what the server
+	// rescores with, so ef=1000 reaches recall 1.0 (measured 1.000 with and
+	// without MUVERA on this data); ef=10 narrows the per-token walks that
+	// feed the candidate pool and lands at about 0.5-0.65. If the override
+	// never reached the multi-vector path both would equal the collection
+	// default.
 	var low, high float64
 	for _, q := range qs {
 		truth := exactTopK(q)
@@ -545,8 +552,8 @@ func testMultiVector(t *testing.T, c pb.WeaviateClient, muvera bool) {
 	low /= queries
 	high /= queries
 	t.Logf("muvera=%v: mean recall@%d ef=10 %.3f, ef=1000 %.3f", muvera, k, low, high)
-	assert.GreaterOrEqual(t, high, 0.7, "ef=1000 recall against exact MaxSim")
-	assert.LessOrEqual(t, low, high-0.1, "ef=10 must have clearly lower recall than ef=1000")
+	assert.GreaterOrEqual(t, high, 0.95, "ef=1000 recall against exact MaxSim")
+	assert.LessOrEqual(t, low, high-0.2, "ef=10 must have clearly lower recall than ef=1000")
 }
 
 func TestVectorIndexParamsEF_REST(t *testing.T) {
