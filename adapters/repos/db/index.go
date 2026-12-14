@@ -550,6 +550,7 @@ func NewIndex(
 	if err := os.MkdirAll(index.path(), os.ModePerm); err != nil {
 		return nil, fmt.Errorf("init index %q: %w", index.ID(), err)
 	}
+	index.openObjectCounts()
 
 	// Remove the snapshots root to clean up any bucket snapshots left behind
 	// by operations that were interrupted (e.g. server crash). This runs once
@@ -562,6 +563,9 @@ func NewIndex(
 	}
 
 	if err := index.initAndStoreShards(ctx, class, promMetrics); err != nil {
+		// No caller closes an index that NewIndex did not return. bbolt holds
+		// a file lock while the store is open.
+		index.closeObjectCounts()
 		return nil, err
 	}
 

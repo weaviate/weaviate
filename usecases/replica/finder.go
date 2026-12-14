@@ -775,7 +775,7 @@ func (f *Finder) CollectionObjectCount(ctx context.Context, nodes []string) (int
 
 		counts := make([]int64, len(hosts))
 		answered := make([]bool, len(hosts))
-		// Calls use ctx, not a group context. errgroup cancels its context on a
+		// Calls use ctx, not a group context. eg cancels its context on a
 		// recovered panic, which would fail the healthy calls running alongside
 		// the panicking one.
 		eg := enterrors.NewErrorGroupWrapper(f.logger)

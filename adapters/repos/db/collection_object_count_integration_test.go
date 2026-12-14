@@ -16,7 +16,6 @@ package db
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,6 +97,22 @@ func newCountHarness(t *testing.T, tenants map[string][]string, opts ...func(*Co
 // open starts a repo at h.root, which builds the class's index.
 func (h *countHarness) open(t *testing.T) {
 	t.Helper()
+	repo := h.newRepo(t)
+	require.NoError(t, repo.init(testCtx()))
+	repo.startupComplete.Store(true)
+	t.Cleanup(func() {
+		if h.repo == repo {
+			require.NoError(t, repo.Shutdown(context.Background()))
+		}
+	})
+	h.repo, h.migrator = repo, NewMigrator(repo, h.logger, "node1")
+	h.idx = repo.GetIndex(testCtx(), countClassName)
+	require.NotNil(t, h.idx)
+}
+
+// newRepo builds a repo at h.root that has not built its indexes yet.
+func (h *countHarness) newRepo(t *testing.T) *DB {
+	t.Helper()
 	logger, hook := test.NewNullLogger()
 	logger.SetLevel(logrus.DebugLevel)
 	h.logger, h.logs = logger, hook
@@ -154,16 +169,7 @@ func (h *countHarness) open(t *testing.T) {
 		shardState: h.state.Load(),
 	})
 	installNoLiveReindexLookup(repo)
-	require.NoError(t, repo.init(testCtx()))
-	repo.startupComplete.Store(true)
-	t.Cleanup(func() {
-		if h.repo == repo {
-			require.NoError(t, repo.Shutdown(context.Background()))
-		}
-	})
-	h.repo, h.migrator = repo, NewMigrator(repo, logger, "node1")
-	h.idx = repo.GetIndex(testCtx(), countClassName)
-	require.NotNil(t, h.idx)
+	return repo
 }
 
 func (h *countHarness) restart(t *testing.T) {
@@ -297,14 +303,24 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 
 	t.Run("Loaded shards", func(t *testing.T) {
 		h := newCountHarness(t, map[string][]string{"t0": node1, "t1": node1})
+		require.FileExists(t, filepath.Join(h.idx.path(), objectCountsFileName), "the index start creates the store file")
+		// Every commit writes the meta page, which bbolt counts as a write.
+		writes := func() int64 {
+			stats := h.idx.objectCounts.db.Stats()
+			return stats.TxStats.GetWrite()
+		}
+		before := writes()
+		require.False(t, h.lazy(t, "t0").isLoaded())
+		require.False(t, h.lazy(t, "t1").isLoaded())
 		h.write(t, "t0", 3, true)
 		h.write(t, "t1", 2, true)
+		require.True(t, h.lazy(t, "t0").isLoaded())
+		require.True(t, h.lazy(t, "t1").isLoaded())
+		require.Equal(t, before, writes(), "a load with no stored count commits nothing to the store")
 
 		sum, missing := h.countWithoutGather(t)
 		require.EqualValues(t, 5, sum)
 		require.Empty(t, missing)
-		_, err := os.Stat(filepath.Join(h.idx.path(), objectCountsFileName))
-		require.ErrorIs(t, err, fs.ErrNotExist, "a shard load must not create the store file")
 	})
 
 	t.Run("Not stored yet", func(t *testing.T) {
@@ -527,8 +543,6 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 			{
 				name: "closed",
 				breakStore: func(t *testing.T, h *countHarness) {
-					// Open the store first, so the file exists.
-					require.NoError(t, h.idx.objectCounts.view(func(func(string) (int64, bool)) {}))
 					require.NoError(t, h.idx.objectCounts.close())
 				},
 				check: func(t *testing.T, h *countHarness) {
@@ -544,12 +558,25 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 			{
 				name: "cannot open",
 				breakStore: func(t *testing.T, h *countHarness) {
-					require.NoError(t, os.MkdirAll(filepath.Join(h.idx.path(), objectCountsFileName), os.ModePerm))
+					require.NoError(t, h.repo.Shutdown(context.Background()))
+					path := filepath.Join(h.idx.path(), objectCountsFileName)
+					require.NoError(t, os.Remove(path))
+					require.NoError(t, os.Mkdir(path, os.ModePerm))
+					h.open(t)
 				},
 				check: func(t *testing.T, h *countHarness) {
 					h.write(t, "t1", 3, false)
 					require.EqualValues(t, 3, h.count(t), "loaded t1 still counts, cold t0 adds 0, the request does not fail")
 					require.ErrorContains(t, h.idx.objectCounts.put("t0", 1), "open object count store")
+					var opens []*logrus.Entry
+					for _, entry := range h.logs.AllEntries() {
+						if entry.Data["action"] == "open_object_counts" {
+							opens = append(opens, entry)
+						}
+					}
+					require.Len(t, opens, 1, "the index start logs the failed open once")
+					require.Equal(t, logrus.WarnLevel, opens[0].Level)
+					require.Contains(t, opens[0].Message, objectCountsFileName, "the error is in the message")
 				},
 			},
 		} {
@@ -580,6 +607,23 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 		count, ok := h.stored(t, "t0")
 		require.True(t, ok, "a failed load keeps the stored count")
 		require.EqualValues(t, 9, count, "the failed load's cleanup stores no count")
+	})
+
+	t.Run("Failed index start releases the store", func(t *testing.T) {
+		h := newCountHarness(t, map[string][]string{"t0": node1}, func(cfg *Config) { cfg.EnableLazyLoadShards = boolPtr(false) })
+		h.write(t, "t0", 1, true)
+		require.NoError(t, h.repo.Shutdown(context.Background()))
+		h.repo = nil
+		// A directory at t0's metadata DB path makes the eager load of t0 fail, so NewIndex fails.
+		meta := filepath.Join(shardPath(h.idx.path(), "t0"), shardmeta.FileName)
+		require.NoError(t, os.Remove(meta))
+		require.NoError(t, os.Mkdir(meta, os.ModePerm))
+
+		repo := h.newRepo(t)
+		t.Cleanup(func() { require.NoError(t, repo.Shutdown(context.Background())) })
+		require.Error(t, repo.init(testCtx()))
+		require.Zero(t, openDescriptorCount(t, filepath.Join(h.idx.path(), objectCountsFileName)),
+			"an index that NewIndex did not return must not hold the store open")
 	})
 
 	t.Run("Single count on idle unload", func(t *testing.T) {

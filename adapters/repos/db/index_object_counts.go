@@ -15,8 +15,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"sync"
 
@@ -40,9 +38,9 @@ var (
 // shutdown path also stores a loaded shard's approximate count just before the
 // shard leaves the shard map. The teardown then replaces it with the exact
 // count. If the exact count fails or the shutdown is refused, the approximate
-// count stays. The file opens on first use and never reopens. After a failed
-// open, every later call returns the open error. After close, every call
-// returns errObjectCountsClosed.
+// count stays. NewIndex opens the file before it loads any shard, and the file
+// never reopens. After a failed open, calls return the open error until close
+// runs. After close, every call other than close returns errObjectCountsClosed.
 //
 // A nil store (an Index not built by NewIndex) keeps nothing: put and delete do
 // nothing, and view returns errObjectCountsClosed.
@@ -61,17 +59,24 @@ func newObjectCountStore(indexPath string) *objectCountStore {
 	return &objectCountStore{path: filepath.Join(indexPath, objectCountsFileName)}
 }
 
-// handle opens the file on first use. Callers hold s.mu.
+// open opens the file unless an earlier call tried or close has run. A failed
+// open is never retried. It returns the open error, or errObjectCountsClosed
+// after close.
+func (s *objectCountStore) open() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, err := s.handle()
+	return err
+}
+
+// handle opens the file on its first call and returns the handle and the open
+// error. After close, it opens nothing and returns errObjectCountsClosed.
+// Callers hold s.mu.
 func (s *objectCountStore) handle() (*bolt.DB, error) {
 	if s.closed {
 		return nil, errObjectCountsClosed
 	}
 	s.once.Do(func() {
-		// An index without shards has no directory yet.
-		if err := os.MkdirAll(filepath.Dir(s.path), os.ModePerm); err != nil {
-			s.openErr = fmt.Errorf("create directory of object count store %q: %w", s.path, err)
-			return
-		}
 		db, err := bolt.Open(s.path, 0o600, &bolt.Options{Timeout: entlsmkv.BoltFlockTimeout})
 		if err != nil {
 			s.openErr = fmt.Errorf("open object count store %q: %w", s.path, err)
@@ -147,21 +152,13 @@ func (s *objectCountStore) write(name string, count int64, replace bool) error {
 }
 
 // delete removes the count of shard name. It commits only when the key exists,
-// so the load of a shard with no stored count writes nothing. It never creates
-// the store file.
+// so the load of a shard with no stored count writes nothing.
 func (s *objectCountStore) delete(name string) error {
 	if s == nil {
 		return nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.closed {
-		return errObjectCountsClosed
-	}
-	// The file exists once opened, so a missing file holds no count.
-	if _, err := os.Stat(s.path); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
 	db, err := s.handle()
 	if err != nil {
 		return err
@@ -196,6 +193,14 @@ func (i *Index) forgetObjectCount(name string) {
 	}
 }
 
+// openObjectCounts opens the count store. A failure is logged, never returned.
+func (i *Index) openObjectCounts() {
+	if err := i.objectCounts.open(); err != nil {
+		i.logger.WithField("action", "open_object_counts").
+			Warnf("open object count store; stored counts are unavailable until the next start: %v", err)
+	}
+}
+
 // closeObjectCounts closes the count store. A failure is logged, never returned.
 func (i *Index) closeObjectCounts() {
 	if err := i.objectCounts.close(); err != nil {
@@ -203,7 +208,7 @@ func (i *Index) closeObjectCounts() {
 	}
 }
 
-// close closes the file, after which every call returns errObjectCountsClosed.
+// close closes the file if it is open. A second close returns nil.
 func (s *objectCountStore) close() error {
 	if s == nil {
 		return nil
