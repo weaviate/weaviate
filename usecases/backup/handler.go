@@ -202,9 +202,10 @@ type Status struct {
 	BaseBackupID string
 }
 
-// CoordinatorCanceller lets a cluster abort reach the coordinator slot (*Scheduler).
+// CoordinatorCanceller lets a cluster abort reach the coordinator slot (*Scheduler) and staging proofs see which restore attempt it runs.
 type CoordinatorCanceller interface {
 	cancelCoordinatorOp(method Op, id, attemptID string) bool
+	restoreCoordinatorAttempt() string
 }
 
 type Handler struct {
@@ -217,6 +218,7 @@ type Handler struct {
 	backends   BackupBackendProvider
 	// atomic: wired after the cluster API already serves OnAbort.
 	coordCanceller atomic.Pointer[CoordinatorCanceller]
+	janitor        *restoreStagingJanitor
 }
 
 func NewHandler(
@@ -229,6 +231,7 @@ func NewHandler(
 	backends BackupBackendProvider,
 	rbacSourcer RBACSnapshotter,
 	dynUserSourcer dynUserSnapshotter,
+	prover appliedIndexProver,
 ) *Handler {
 	m := &Handler{
 		node:       node,
@@ -242,6 +245,9 @@ func NewHandler(
 			sourcer, backends, schema.NamespacesEnabled(),
 		),
 	}
+	m.restorer.prover = prover
+	m.janitor = newRestoreStagingJanitor(logger, backends, prover, m.restorer.inFlightAttempt,
+		m.restorer.coordAttempt, &m.restorer.stagingMu, cfg.RestoreStagingJanitorInterval)
 	return m
 }
 
@@ -417,6 +423,7 @@ func (m *Handler) OnCommit(ctx context.Context, req *StatusRequest) (err error) 
 // SetCoordinatorCanceller lets an abort RPC cancel an op this node coordinates.
 func (m *Handler) SetCoordinatorCanceller(c CoordinatorCanceller) {
 	m.coordCanceller.Store(&c)
+	m.restorer.coordAttempt.set(c.restoreCoordinatorAttempt)
 }
 
 // OnAbort will be triggered when the coordinator abort the execution of a previous operation
@@ -438,9 +445,14 @@ func (m *Handler) OnAbort(ctx context.Context, req *AbortRequest) error {
 	}
 }
 
-// Shutdown stops the restore staging release worker and waits for it.
+// Shutdown stops the restore staging release worker and the staging janitor and waits for both.
 func (m *Handler) Shutdown(ctx context.Context) error {
-	return m.restorer.releaser.shutdown(ctx)
+	return errors.Join(m.restorer.releaser.shutdown(ctx), m.janitor.shutdown(ctx))
+}
+
+// StartRestoreStagingJanitor reclaims orphaned restore staging under dataPath now and periodically; call it once the schema store is ready.
+func (m *Handler) StartRestoreStagingJanitor(dataPath string) {
+	m.janitor.startOn(dataPath)
 }
 
 func (m *Handler) OnStatus(ctx context.Context, req *StatusRequest) *StatusResponse {

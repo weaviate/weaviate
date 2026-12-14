@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sync"
@@ -1858,4 +1860,88 @@ func TestCoordinatorAbortAllRunsNodesInParallel(t *testing.T) {
 	awaitSignal(t, allIn)
 	awaitSignal(t, done)
 	fc.client.AssertNumberOfCalls(t, "Abort", len(nodes))
+}
+
+// TestCoordinatedRestoreRecordsAttemptLifecycle pins the coordinating record before the first descriptor write, then the finished object before any outcome is published, then the record's removal.
+func TestCoordinatedRestoreRecordsAttemptLifecycle(t *testing.T) {
+	tests := []struct {
+		name                                                 string
+		n2, wantStatus                                       backup.Status
+		cancelInStorage, recordBlocked, cancelCaller, putErr bool
+		finishedPutErr                                       error
+		wantRecord                                           bool
+	}{
+		{name: "success", wantStatus: backup.Success},
+		{name: "participant failed", n2: backup.Failed, wantStatus: backup.Failed},
+		{name: "cancelled in storage", cancelInStorage: true, wantStatus: backup.Cancelled},
+		{name: "finished object unwritable keeps the record", finishedPutErr: errors.New("denied"), wantRecord: true},
+		{name: "initial descriptor write fails", putErr: true, wantStatus: backup.Failed},
+		{name: "initial descriptor write fails after the caller ends", putErr: true, cancelCaller: true, wantStatus: backup.Failed},
+		{name: "record unwritable refuses to start", recordBlocked: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fc, c := newRestoreFixture()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			dataPath := t.TempDir()
+			tempDir := filepath.Join(dataPath, TempDirectory)
+			if tc.recordBlocked {
+				require.NoError(t, os.MkdirAll(tempDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(tempDir, coordinatingDir), nil, 0o644))
+			}
+			fc.backend.attemptPutErr = tc.finishedPutErr
+			var slotAtFinish atomic.Value
+			fc.backend.attemptPutHook = func() { slotAtFinish.Store(c.lastOp.get().Status) }
+			fc.backend.On("SourceDataPath").Return(dataPath)
+			fc.client.On("CanCommit", mock.Anything, mock.Anything, mock.Anything).Return(&CanCommitResponse{Method: OpRestore, ID: "b1", Timeout: time.Hour}, nil)
+			sReq := matchStatusReq(&StatusRequest{Method: OpRestore, ID: "b1", Backend: "s3"})
+			fc.client.On("Commit", mock.Anything, mock.Anything, sReq).Return(nil)
+			fc.client.On("Status", mock.Anything, "N1", sReq).Run(func(mock.Arguments) {
+				if tc.cancelInStorage {
+					fc.backend.Lock()
+					fc.backend.glMeta.Status = backup.Cancelling
+					fc.backend.Unlock()
+				}
+			}).Return(&StatusResponse{Status: backup.Success, ID: "b1", Method: OpRestore}, nil)
+			fc.client.On("Status", mock.Anything, "N2", sReq).Return(&StatusResponse{Status: cmp.Or(tc.n2, backup.Success), ID: "b1", Method: OpRestore, Err: string(tc.n2)}, nil)
+			fc.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+			var recordAtFirstPut, put atomic.Bool
+			fc.backend.On("PutObject", mock.Anything, "b1", GlobalRestoreFile, mock.Anything).Run(func(mock.Arguments) {
+				_, err := os.Stat(coordinatingPath(tempDir, c.lastOp.get().AttemptID))
+				recordAtFirstPut.Store(err == nil)
+				put.Store(true)
+				if tc.cancelCaller {
+					cancel()
+				}
+			}).Return(map[bool]error{true: ErrAny}[tc.putErr]).Once()
+			fc.backend.On("PutObject", mock.Anything, "b1", GlobalRestoreFile, mock.Anything).Return(nil)
+			desc := &backup.DistributedBackupDescriptor{
+				StartedAt: time.Now().UTC(), ID: "b1", Status: backup.Success, Version: Version, ServerVersion: config.ServerVersion,
+				Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: []string{"A"}}, "N2": {Classes: []string{"A"}}},
+			}
+			req := newReq(nil, "s3", "")
+
+			err := c.Restore(ctx, coordStore{objectStore{fc.backend, "b1", "", "", ""}}, &req, desc, []backup.ClassDescriptor{{Name: "A"}}, rolesAndUsersBlobs{})
+			require.Equal(t, tc.putErr || tc.recordBlocked, err != nil, err)
+			require.Eventually(t, func() bool { return c.lastOp.get().ID == "" }, testHangGuard, time.Millisecond)
+
+			if tc.recordBlocked {
+				require.False(t, put.Load(), "no descriptor may be written without the coordinating record")
+				fc.client.AssertCalled(t, "Abort", mock.Anything, "N1", mock.Anything)
+				return
+			}
+			require.True(t, recordAtFirstPut.Load(), "the coordinating record must exist before the first descriptor write")
+			rec, found := fc.backend.finishedAttempt("b1", req.AttemptID)
+			require.Equal(t, tc.finishedPutErr == nil, found)
+			if found {
+				require.Equal(t, req.AttemptID, rec.AttemptID)
+				require.Equal(t, tc.wantStatus, rec.Status)
+				require.NotContains(t, []backup.Status{backup.Success, backup.Failed, backup.Cancelled}, slotAtFinish.Load(),
+					"the outcome must not be visible before the attempt is recorded finished")
+			}
+			_, err = os.Stat(coordinatingPath(tempDir, req.AttemptID))
+			require.Equal(t, tc.wantRecord, err == nil, err)
+		})
+	}
 }

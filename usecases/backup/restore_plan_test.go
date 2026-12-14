@@ -16,7 +16,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -636,7 +635,7 @@ func TestRestoreOneFanoutZeroShardsResetsStaging(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	r := &restorer{node: "nodeB", logger: logger, namespacesEnabled: true}
 	store := nodeStore{objectStore{backend: restoreMock, backupId: "zero/nodeB", node: "nodeB"}}
-	staged := &stagedDirs{attemptID: "attempt-2"}
+	staged := &stagedDirs{attemptID: "attempt-2", proof: newStagingProof(&fakeProver{}, nil, nil)}
 	cp := classPlan{name: "ClassA"}
 	require.NoError(t, r.restoreOneFanout(context.Background(), cp, store, backup.CompressionNone, &Request{Compression: Compression{CPUPercentage: 1}}, staged))
 
@@ -772,62 +771,56 @@ func TestRestorerStagingFileWriterCarriesAttemptAndStagingLock(t *testing.T) {
 	restoreMock := modulecapabilities.NewMockBackupBackend(t)
 	restoreMock.EXPECT().SourceDataPath().Return(t.TempDir())
 	r := &restorer{logger: logrus.New()}
-	staged := &stagedDirs{attemptID: "a1"}
+	staged := &stagedDirs{attemptID: "a1", proof: &stagingProof{}}
 
 	fw := r.stagingFileWriter(nodeStore{objectStore{backend: restoreMock}}, 1, staged)
 	fw.stagedRecorder("ClassA")
 
 	require.Same(t, &r.stagingMu, fw.stagingMu)
 	require.Equal(t, "a1", fw.attemptID)
+	require.Same(t, staged.proof, fw.proof)
 	require.Equal(t, []string{"ClassA"}, staged.list())
 }
 
-// TestNewAttemptKeepsStagingOfPendingRestore pins that a new attempt never wipes staging a committed, not yet applied RESTORE_CLASS still needs.
+// TestNewAttemptKeepsStagingOfPendingRestore pins that a new attempt never wipes staging a committed, not yet applied RESTORE_CLASS still needs, and resets it once the attempt's proof applied that entry.
 func TestNewAttemptKeepsStagingOfPendingRestore(t *testing.T) {
 	staged := &backup.ClassDescriptor{Name: "Movies", Shards: []*backup.ShardDescriptor{{Name: "s1", Node: "nodeB"}}, Chunks: map[int32][]string{0: {"s1"}}}
-	req := &Request{Compression: Compression{CPUPercentage: 1}}
-	tests := []struct {
-		name string
-		run  func(r *restorer, store nodeStore, s *stagedDirs) error
-	}{
-		{name: "single source, class staged", run: func(r *restorer, store nodeStore, s *stagedDirs) error {
-			return r.restoreOne(context.Background(), staged, backup.CompressionNone, 1, store, "", "", false, s)
-		}},
-		{name: "single source, no local shard", run: func(r *restorer, store nodeStore, s *stagedDirs) error {
-			return r.restoreOne(context.Background(), &backup.ClassDescriptor{Name: "Movies"}, backup.CompressionNone, 1, store, "", "", false, s)
-		}},
-		{name: "fan-out, class staged", run: func(r *restorer, store nodeStore, s *stagedDirs) error {
-			cp := classPlan{name: "Movies", sources: []classSource{{node: "nodeA", store: store, desc: staged}}}
-			return r.restoreOneFanout(context.Background(), cp, store, backup.CompressionNone, req, s)
-		}},
-		{name: "fan-out, no local shard", run: func(r *restorer, store nodeStore, s *stagedDirs) error {
-			return r.restoreOneFanout(context.Background(), classPlan{name: "Movies"}, store, backup.CompressionNone, req, s)
-		}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			dataPath := t.TempDir()
-			pending := filepath.Join(dataPath, TempDirectory, "Movies")
-			require.NoError(t, os.MkdirAll(filepath.Join(pending, "movies", "s1"), 0o755))
-			require.NoError(t, os.WriteFile(filepath.Join(pending, "movies", "s1", "seg.db"), []byte("pending"), 0o644))
-			require.NoError(t, os.WriteFile(filepath.Join(pending, stagingMarkerFile), []byte("a1"), 0o644))
-			served := tarOfEntries(t, "movies/s1/other.db")
-			mockBackend := modulecapabilities.NewMockBackupBackend(t)
-			mockBackend.EXPECT().SourceDataPath().Return(dataPath)
-			mockBackend.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
-				RunAndReturn(func(_ context.Context, _, _, _, _ string, w io.WriteCloser) (int64, error) {
-					defer w.Close()
-					return io.Copy(w, bytes.NewReader(served))
-				}).Maybe()
-			logger, _ := test.NewNullLogger()
-			r := &restorer{node: "nodeB", logger: logger, sourcer: &fakeSourcer{}, namespacesEnabled: true}
+	for _, fanout := range []bool{false, true} {
+		for _, withShard := range []bool{false, true} {
+			for _, proven := range []bool{false, true} {
+				t.Run(fmt.Sprintf("fanout=%v, class staged=%v, proven=%v", fanout, withShard, proven), func(t *testing.T) {
+					dataPath := t.TempDir()
+					stageClass(t, filepath.Join(dataPath, TempDirectory), "Movies", "a1")
+					logger, _ := test.NewNullLogger()
+					r := &restorer{node: "nodeB", logger: logger, sourcer: &fakeSourcer{}, namespacesEnabled: true}
+					store := nodeStore{objectStore{backend: servingBackend(t, dataPath), backupId: "b2/nodeB", node: "nodeB"}}
+					s := &stagedDirs{attemptID: "a2"}
+					prover := &fakeProver{onWait: func(uint64) error { return RestoreClassDir(dataPath)("Movies") }}
+					if proven {
+						s.proof = newStagingProof(prover, nil, nil)
+					}
+					desc, cp := &backup.ClassDescriptor{Name: "Movies"}, classPlan{name: "Movies"}
+					if withShard {
+						desc, cp.sources = staged, []classSource{{node: "nodeA", store: store, desc: staged}}
+					}
 
-			err := tc.run(r, nodeStore{objectStore{backend: mockBackend, backupId: "b2/nodeB", node: "nodeB"}}, &stagedDirs{attemptID: "a2"})
+					var err error
+					if fanout {
+						err = r.restoreOneFanout(context.Background(), cp, store, backup.CompressionNone, &Request{Compression: Compression{CPUPercentage: 1}}, s)
+					} else {
+						err = r.restoreOne(context.Background(), desc, backup.CompressionNone, 1, store, "", "", false, s)
+					}
 
-			require.NoError(t, RestoreClassDir(dataPath)("Movies"))
-			got, rerr := os.ReadFile(filepath.Join(dataPath, "movies", "s1", "seg.db"))
-			require.NoError(t, rerr, "attempt a2 wiped the staging the committed RESTORE_CLASS of a1 adopts (restore error: %v)", err)
-			require.Equal(t, "pending", string(got))
-		})
+					require.Equal(t, proven, err == nil, err)
+					require.Equal(t, map[bool]int{false: 0, true: 1}[proven], prover.barrierCalls())
+					if !proven {
+						require.NoError(t, RestoreClassDir(dataPath)("Movies"))
+					}
+					got, rerr := os.ReadFile(filepath.Join(dataPath, "movies", "s1", "seg.db"))
+					require.NoError(t, rerr, "attempt a2 wiped the staging the committed RESTORE_CLASS of a1 adopts (restore error: %v)", err)
+					require.Equal(t, "Movies", string(got))
+				})
+			}
+		}
 	}
 }

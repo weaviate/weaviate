@@ -1059,7 +1059,7 @@ func TestFileWriterPrepareHoldsStagingLock(t *testing.T) {
 		withStagingLock(&mu).
 		withStagedRecorder(func(string) { held = !mu.TryLock() })
 
-	require.NoError(t, fw.prepare(filepath.Join(tempDir, TempDirectory, "Foo")))
+	require.NoError(t, fw.prepare(context.Background(), filepath.Join(tempDir, TempDirectory, "Foo")))
 	require.True(t, held)
 	require.True(t, mu.TryLock())
 }
@@ -1167,7 +1167,8 @@ func TestFileWriter_Write_ZeroShardsResetsStaleStaging(t *testing.T) {
 			require.NoError(t, os.MkdirAll(filepath.Join(classTempDir, strings.ToLower(materialized)), 0o755))
 			mockBackend := modulecapabilities.NewMockBackupBackend(t)
 			mockBackend.EXPECT().SourceDataPath().Return(tempDir)
-			fw := newFileWriter(nil, nodeStore{objectStore: objectStore{backend: mockBackend}}, logrus.New()).withAttemptID("a2")
+			fw := newFileWriter(nil, nodeStore{objectStore: objectStore{backend: mockBackend}}, logrus.New()).withAttemptID("a2").
+				withStagingProof(newStagingProof(&fakeProver{}, nil, nil))
 
 			require.NoError(t, fw.Write(context.Background(), &backup.ClassDescriptor{Name: descName}, materialized, "", "", backup.CompressionNone))
 			require.NoDirExists(t, classTempDir)
@@ -1448,7 +1449,7 @@ func (e *incrementalTestEnv) restore(backupID string, desc *backup.ClassDescript
 	}
 
 	classTempDir := filepath.Join(fw.tempDir, e.className)
-	require.NoError(e.t, fw.prepare(classTempDir))
+	require.NoError(e.t, fw.prepare(context.Background(), classTempDir))
 	err := fw.fetch(context.Background(), classTempDir, desc, fw.backend, "", "", backup.CompressionNone)
 	require.NoError(e.t, err)
 	return classTempDir

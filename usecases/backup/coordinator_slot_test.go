@@ -103,18 +103,19 @@ func runSlotTestOp(c *coordinator, fc *fakeCoordinator, op Op, id string, edit f
 func TestCoordinatorReleasesSlotOnSynchronousPanic(t *testing.T) {
 	any := mock.Anything
 	cases := []struct {
-		name    string
-		op      Op
-		edit    func(*Request)
-		planner *fakeDedupePlanner
-		setup   func(c *coordinator, fc *fakeCoordinator)
+		name             string
+		op               Op
+		edit             func(*Request)
+		planner          *fakeDedupePlanner
+		setup            func(c *coordinator, fc *fakeCoordinator)
+		recoveredInAbort bool
 	}{
 		{
 			name: "create: planner panics", op: OpCreate, edit: withDedupe,
 			planner: &fakeDedupePlanner{panicWith: "injected panic"},
 		},
 		{
-			name: "create: abort after a refused canCommit panics", op: OpCreate,
+			name: "create: abort after a refused canCommit panics", op: OpCreate, recoveredInAbort: true,
 			setup: func(_ *coordinator, fc *fakeCoordinator) {
 				fc.client.On("CanCommit", any, "N2", any).Return(nil, ErrAny).Once()
 				fc.client.On("Abort", any, "N1", any).Run(panicNow).Return(nil).Once()
@@ -135,7 +136,7 @@ func TestCoordinatorReleasesSlotOnSynchronousPanic(t *testing.T) {
 			},
 		},
 		{
-			name: "restore: abort after a refused canCommit panics", op: OpRestore,
+			name: "restore: abort after a refused canCommit panics", op: OpRestore, recoveredInAbort: true,
 			setup: func(_ *coordinator, fc *fakeCoordinator) {
 				fc.client.On("CanCommit", any, "N2", any).Return(nil, ErrAny).Once()
 				fc.client.On("Abort", any, "N1", any).Run(panicNow).Return(nil).Once()
@@ -158,10 +159,14 @@ func TestCoordinatorReleasesSlotOnSynchronousPanic(t *testing.T) {
 
 			err, panicked := callRecovering(func() error { return runSlotTestOp(c, fc, tc.op, "first", tc.edit) })
 			assert.False(t, panicked, "the panic must become an error")
-			assert.ErrorContains(t, err, "panic")
 			assert.Empty(t, c.lastOp.get().ID, "a panic must release the operation slot")
-			reason, _ := c.lastOp.rememberedFailure("first")
-			assert.Contains(t, reason, "panic")
+			if tc.recoveredInAbort {
+				assert.ErrorIs(t, err, ErrAny)
+			} else {
+				assert.ErrorContains(t, err, "panic")
+				reason, _ := c.lastOp.rememberedFailure("first")
+				assert.Contains(t, reason, "panic")
+			}
 
 			require.NoError(t, runSlotTestOp(c, fc, tc.op, "second", nil))
 			require.Eventually(t, func() bool { return c.lastOp.get().ID == "" }, 5*time.Second, 10*time.Millisecond)

@@ -605,7 +605,9 @@ func createManagerWithSnapshotters(sourcer Sourcer, schema schemaManger, backend
 	logger, _ := test.NewNullLogger()
 	rbac := &fakeRbacBackupWrapper{}
 	dynUser := &fakeDynUserBackupWrapper{}
-	return NewHandler(logger, config.Backup{}, mocks.NewMockAuthorizer(), schema, nodeNameOf(schema), sourcer, backends, rbac, dynUser), rbac, dynUser
+	h := NewHandler(logger, config.Backup{}, mocks.NewMockAuthorizer(), schema, nodeNameOf(schema), sourcer, backends, rbac, dynUser, nil)
+	h.restorer.finishWait = 0
+	return h, rbac, dynUser
 }
 
 // fakeRbacBackupWrapper satisfies RBACSnapshotter (variadic Snapshot). It records the

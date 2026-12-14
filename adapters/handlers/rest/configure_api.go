@@ -819,7 +819,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 
 	rbacSourcer, _ := rbacBackupCapabilities(appState.ServerConfig.Config.Authorization.Rbac.Enabled, appState.RBAC)
 	backupManager := backup.NewHandler(appState.Logger, appState.ServerConfig.Config.Backup, appState.Authorizer,
-		schemaManager, appState.Cluster.LocalName(), repo, appState.Modules, rbacSourcer, appState.APIKey.Dynamic)
+		schemaManager, appState.Cluster.LocalName(), repo, appState.Modules, rbacSourcer, appState.APIKey.Dynamic, appState.ClusterService.Raft)
 	appState.BackupManager = backupManager
 
 	// Create export participant early so the cluster API server can register it
@@ -947,6 +947,14 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	newSuspendSweep := suspendSweepFor(namespaceModeFor(appState.ServerConfig.Config), func(logger *logrus.Entry) cron.SuspendSweep {
 		return suspendsweep.New(logger, appState.DB, concurrency.CurrentGOMAXPROCSx2())
 	})
+
+	enterrors.GoWrapper(func() {
+		if err := metaStoreReady.waitForMetaStore(); err != nil {
+			appState.Logger.WithField("action", "startup").Errorf("restore staging janitor skipped: %v", err)
+			return
+		}
+		backupManager.StartRestoreStagingJanitor(dataPath)
+	}, appState.Logger)
 
 	enterrors.GoWrapper(func() {
 		l := appState.Logger.WithField("action", "startup")

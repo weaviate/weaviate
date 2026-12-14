@@ -242,6 +242,8 @@ type recordingCanceller struct {
 	calls   int
 }
 
+func (r *recordingCanceller) restoreCoordinatorAttempt() string { return r.att }
+
 func (r *recordingCanceller) cancelCoordinatorOp(method Op, id, attemptID string) bool {
 	r.method, r.id, r.att = method, id, attemptID
 	r.calls++

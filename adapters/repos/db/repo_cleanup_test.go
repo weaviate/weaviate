@@ -155,10 +155,18 @@ func TestWarnUnownedIndexDirs(t *testing.T) {
 
 func TestStartupCleanupKeepsRestoreStaging(t *testing.T) {
 	root := t.TempDir()
-	staged := filepath.Join(root, ".backup.tmp", "Movies", "movies", "s1", "lsm", "segment-y.db")
-	require.NoError(t, os.MkdirAll(filepath.Dir(staged), 0o755))
-	require.NoError(t, os.WriteFile(staged, []byte("x"), 0o644))
+	kept := []string{
+		filepath.Join(root, ".backup.tmp", "Movies", "movies", "s1", "lsm", "segment-y.db"),
+		filepath.Join(root, ".backup.tmp", ".attempts", "a1.json"),
+		filepath.Join(root, ".backup.tmp", ".coordinating", "a1.json"),
+	}
+	for _, p := range kept {
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte("x"), 0o644))
+	}
 	logger, _ := logrusTest.NewNullLogger()
 	require.NoError(t, cleanupRootPathOnStartup(root, logger))
-	require.FileExists(t, staged)
+	for _, p := range kept {
+		require.FileExists(t, p)
+	}
 }

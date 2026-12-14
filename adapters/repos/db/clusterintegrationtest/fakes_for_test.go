@@ -24,6 +24,7 @@ import (
 	"os"
 	"path"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -173,7 +174,7 @@ func (n *node) init(t *testing.T, dirName string, allNodes *[]*node, shardingSta
 
 	backendProvider := newFakeBackupBackendProvider(localDir)
 	n.backupManager = ubak.NewHandler(
-		logger, config.Backup{}, &fakeAuthorizer{}, n.schemaManager, n.name, n.repo, backendProvider, fakeRbacBackupWrapper{}, fakeDynUserBackupWrapper{},
+		logger, config.Backup{}, &fakeAuthorizer{}, n.schemaManager, n.name, n.repo, backendProvider, fakeRbacBackupWrapper{}, fakeDynUserBackupWrapper{}, appliedProver{},
 	)
 
 	backupClient := clients.NewClusterBackups(&http.Client{})
@@ -430,6 +431,7 @@ type fakeBackupBackend struct {
 	counter     int
 	isLocal     bool
 	startedAt   time.Time
+	attempts    map[string][]byte // restore attempt finished objects, served back by GetObject
 }
 
 func (f *fakeBackupBackend) HomeDir(backupID, overrideBucket, overridePath string) string {
@@ -457,6 +459,13 @@ func (f *fakeBackupBackend) AllBackups(context.Context) ([]*backup.DistributedBa
 func (f *fakeBackupBackend) GetObject(ctx context.Context, backupID, key, overrideBucket, overridePath string) ([]byte, error) {
 	f.Lock()
 	defer f.Unlock()
+
+	if strings.HasPrefix(key, "restore_attempts/") {
+		if raw, ok := f.attempts[backupID+"/"+key]; ok {
+			return raw, nil
+		}
+		return nil, backup.ErrNotFound{}
+	}
 
 	f.counter++
 
@@ -520,6 +529,12 @@ func (f *fakeBackupBackend) PutFile(ctx context.Context, backupID, key, srcPath,
 func (f *fakeBackupBackend) PutObject(ctx context.Context, backupID, key, bucket, bucketPath string, byes []byte) error {
 	f.Lock()
 	defer f.Unlock()
+	if strings.HasPrefix(key, "restore_attempts/") {
+		if f.attempts == nil {
+			f.attempts = map[string][]byte{}
+		}
+		f.attempts[backupID+"/"+key] = byes
+	}
 	return nil
 }
 
@@ -596,3 +611,10 @@ func (f *fakeAuthorizer) AuthorizeSilent(ctx context.Context, _ *models.Principa
 func (f *fakeAuthorizer) FilterAuthorizedResources(ctx context.Context, _ *models.Principal, _ string, resources ...string) ([]string, error) {
 	return resources, nil
 }
+
+// appliedProver stands in for RAFT: the fake schema manager applies every restore synchronously.
+type appliedProver struct{}
+
+func (appliedProver) AppliedIndexBarrier(context.Context) (uint64, error) { return 0, nil }
+
+func (appliedProver) WaitForUpdate(context.Context, uint64) error { return nil }

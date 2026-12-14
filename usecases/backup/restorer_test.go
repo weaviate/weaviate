@@ -31,6 +31,7 @@ import (
 
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
@@ -639,7 +640,7 @@ func TestRestoreFailureKeepsSameClassStagingOfPriorAttempt(t *testing.T) {
 	req1 := &Request{Method: OpRestore, ID: "1", AttemptID: "a1"}
 	_, err := r.startRestore(req1, store, func(_ context.Context, s *stagedDirs) error {
 		fw := newFileWriter(&fakeSourcer{}, store, logrus.New()).withStagedRecorder(s.record).withAttemptID(s.attemptID)
-		if err := fw.prepare(staged); err != nil {
+		if err := fw.prepare(context.Background(), staged); err != nil {
 			return err
 		}
 		return os.WriteFile(filepath.Join(staged, "chunk-1"), []byte("data"), 0o644)
@@ -841,6 +842,9 @@ func TestHandlerReleasesOnlyItsAttemptsStaging(t *testing.T) {
 		{"parent dir", "..", ".", "a1", "a1", false, false},
 		{"nested path", "Movies/movies", ".backup.tmp/Movies/movies", "a1", "a1", false, false},
 		{"temp dir itself", ".", ".backup.tmp", "a1", "a1", false, false},
+		{"sidecar dir", stagingSidecarDir, ".backup.tmp/" + stagingSidecarDir, "a1", "a1", false, false},
+		{"coordinating dir", coordinatingDir, ".backup.tmp/" + coordinatingDir, "a1", "a1", false, false},
+		{"tombstone", stagingTombstonePrefix + "6f1c", ".backup.tmp/" + stagingTombstonePrefix + "6f1c", "a1", "a1", false, false},
 		{"own attempt in flight", "Movies", ".backup.tmp/Movies", "a1", "a1", true, true},
 	}
 	for _, tc := range tests {
@@ -904,4 +908,138 @@ func TestHandlerReportsUnqueuedStagingRelease(t *testing.T) {
 	}
 	require.DirExists(t, movies)
 	require.Empty(t, m.restorer.releaser.jobs)
+}
+
+// TestParticipantRestoreProvesForeignStaging pins that a participant resets staging of another attempt only once that attempt is finished and the handler's prover proved it dead.
+func TestParticipantRestoreProvesForeignStaging(t *testing.T) {
+	tests := []struct {
+		name              string
+		sidecar, finished bool
+		barrierErr        error
+		wantProofs        int
+		wantInErr         []string
+	}{
+		{name: "barrier refused", barrierErr: errors.New("no leader"), wantProofs: 1, wantInErr: []string{"a committed restore may still need it", "no leader"}},
+		{name: "barrier applied", wantProofs: 1},
+		{name: "attempt not finished", sidecar: true, wantInErr: []string{`backup "b0"`, "has not been finished", "remove the dir"}},
+		{name: "attempt finished by its coordinator", sidecar: true, finished: true, wantProofs: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dataPath := t.TempDir()
+			tempDir := filepath.Join(dataPath, TempDirectory)
+			seg := stageClass(t, tempDir, "Article", "a0")
+			if tc.sidecar {
+				require.NoError(t, writeAttemptSidecar(tempDir, "a0", attemptSidecar{BackupID: "b0", Backend: "gcs"}))
+			}
+			backend := newFakeBackend()
+			if tc.finished {
+				raw, err := json.Marshal(attemptFinishedRecord{AttemptID: "a0", Status: backup.Failed})
+				require.NoError(t, err)
+				backend.attempts["b0/"+restoreAttemptKey("a0")] = raw
+			}
+			backend.On("HomeDir", any, any, any).Return("bucket/b1")
+			backend.On("SourceDataPath").Return(dataPath)
+			prover := &fakeProver{barrierErr: tc.barrierErr}
+			m := NewHandler(logrus.New(), config.Backup{}, nil, &fakeSchemaManger{nodeName: nodeName}, nodeName, &fakeSourcer{},
+				&fakeBackupBackendProvider{backend: backend}, &fakeRbacBackupWrapper{}, &fakeDynUserBackupWrapper{}, prover)
+			m.restorer.finishWait = 0
+			t.Cleanup(func() { require.NoError(t, m.Shutdown(boundedCtx(t))) })
+			desc := &backup.BackupDescriptor{ID: "b1", Classes: []backup.ClassDescriptor{{Name: "Article"}}}
+
+			_, err := m.restorer.restore(&Request{Method: OpRestore, ID: "b1", Backend: "gcs", AttemptID: "a1"}, desc, nodeStore{objectStore{backend, "b1/" + nodeName, "", "", nodeName}})
+			require.NoError(t, err)
+			require.Eventually(t, func() bool { return m.restorer.lastOp.get().ID == "" }, testHangGuard, time.Millisecond)
+			st, err := m.restorer.status("gcs", "b1")
+			require.NoError(t, err)
+
+			require.Equal(t, tc.wantProofs, prover.barrierCalls())
+			if len(tc.wantInErr) == 0 {
+				require.Equal(t, backup.Success, st.Status, st.Err)
+				require.NoFileExists(t, seg)
+				return
+			}
+			require.Equal(t, backup.Failed, st.Status)
+			for _, want := range append(tc.wantInErr, filepath.Join(tempDir, "Article")) {
+				require.Contains(t, st.Err, want)
+			}
+			require.FileExists(t, seg)
+		})
+	}
+}
+
+// TestParticipantRestoreWritesAttemptSidecar pins the sidecar every participant entry writes before staging.
+func TestParticipantRestoreWritesAttemptSidecar(t *testing.T) {
+	entries := map[string]func(r *restorer, req *Request, store nodeStore) error{
+		"single source": func(r *restorer, req *Request, store nodeStore) error {
+			_, err := r.restore(req, &backup.BackupDescriptor{ID: req.ID}, store)
+			return err
+		},
+		"fan-out": func(r *restorer, req *Request, store nodeStore) error {
+			_, err := r.restoreFanout(req, &restorePlan{}, store)
+			return err
+		},
+		"staging work": func(r *restorer, req *Request, store nodeStore) error {
+			_, err := r.startRestore(req, store, func(context.Context, *stagedDirs) error {
+				if !validAttemptID(req.AttemptID) {
+					return nil
+				}
+				_, err := readAttemptSidecar(filepath.Join(store.SourceDataPath(), TempDirectory), req.AttemptID)
+				return err
+			})
+			return err
+		},
+	}
+	tests := []struct {
+		name        string
+		attemptID   string
+		blockWrite  bool
+		wantSidecar bool
+	}{
+		{name: "attempt", attemptID: "a1", wantSidecar: true},
+		{name: "no attempt"},
+		{name: "unsafe attempt id", attemptID: "../a1"},
+		{name: "sidecar write fails before staging", attemptID: "a1", blockWrite: true},
+	}
+	for entry, run := range entries {
+		for _, tc := range tests {
+			t.Run(entry+", "+tc.name, func(t *testing.T) {
+				dataPath := t.TempDir()
+				tempDir := filepath.Join(dataPath, TempDirectory)
+				sidecars := filepath.Join(tempDir, stagingSidecarDir)
+				if tc.blockWrite {
+					require.NoError(t, os.MkdirAll(tempDir, 0o755))
+					require.NoError(t, os.WriteFile(sidecars, nil, 0o644))
+				}
+				backend := newFakeBackend()
+				backend.On("HomeDir", any, any, any).Return("bucket/b1")
+				backend.On("SourceDataPath").Return(dataPath)
+				r := newRestorer(nodeName, logrus.New(), &fakeSourcer{}, nil, false)
+				req := &Request{Method: OpRestore, ID: "b1", Backend: "s3", Bucket: "bkt", Path: "pfx", AttemptID: tc.attemptID}
+
+				require.NoError(t, run(r, req, nodeStore{objectStore{backend, "b1/" + nodeName, "", "", nodeName}}))
+				require.Eventually(t, func() bool { return r.lastOp.get().ID == "" }, testHangGuard, time.Millisecond)
+
+				st, err := r.status("s3", "b1")
+				require.NoError(t, err)
+				if tc.blockWrite {
+					require.Equal(t, backup.Failed, st.Status)
+					require.Contains(t, st.Err, "record restore attempt a1")
+					return
+				}
+				require.Equal(t, backup.Success, st.Status, st.Err)
+				if !tc.wantSidecar {
+					require.NoDirExists(t, sidecars)
+					return
+				}
+				entries, err := os.ReadDir(sidecars)
+				require.NoError(t, err)
+				require.Len(t, entries, 1)
+				sc, err := readAttemptSidecar(tempDir, tc.attemptID)
+				require.NoError(t, err)
+				require.Equal(t, attemptSidecar{BackupID: "b1", Backend: "s3", Bucket: "bkt", Path: "pfx", CreatedAt: sc.CreatedAt}, sc)
+				require.False(t, sc.CreatedAt.IsZero())
+			})
+		}
+	}
 }

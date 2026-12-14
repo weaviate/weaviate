@@ -713,6 +713,11 @@ func (s *Scheduler) cancelCoordinatorOp(method Op, id, attemptID string) bool {
 	return false
 }
 
+// restoreCoordinatorAttempt returns the restore attempt this node coordinates, or "".
+func (s *Scheduler) restoreCoordinatorAttempt() string {
+	return s.restorer.lastOp.get().AttemptID
+}
+
 func (s *Scheduler) CancelRestore(ctx context.Context, principal *models.Principal, backend, backupID, overrideBucket, overridePath string,
 ) (err error) {
 	defer func(begin time.Time) {

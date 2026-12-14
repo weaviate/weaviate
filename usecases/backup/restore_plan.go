@@ -431,7 +431,7 @@ func (r *restorer) restoreOneFanout(ctx context.Context, cp classPlan, store nod
 	}
 	classTempDir := path.Join(fw.tempDir, materializedName)
 	// Reset staging even when this participant stages nothing: RestoreClassDir would adopt a stale attempt's leftovers.
-	if err := fw.prepare(classTempDir); err != nil {
+	if err := fw.prepare(ctx, classTempDir); err != nil {
 		return err
 	}
 

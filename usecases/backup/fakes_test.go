@@ -15,10 +15,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -115,6 +118,18 @@ type fakeBackend struct {
 	doneChan chan bool
 	// serveWrittenGlobalBackupMeta opts a test into reading GlobalBackupFile back as written, like GlobalRestoreFile already is.
 	serveWrittenGlobalBackupMeta bool
+	// attempts holds restore attempt finished objects by backup id and key, outside the mock.
+	attempts       map[string][]byte
+	attemptPutErr  error
+	attemptPutHook func()
+}
+
+func (fb *fakeBackend) finishedAttempt(backupID, attemptID string) (attemptFinishedRecord, bool) {
+	fb.RLock()
+	defer fb.RUnlock()
+	var rec attemptFinishedRecord
+	raw, ok := fb.attempts[backupID+"/"+restoreAttemptKey(attemptID)]
+	return rec, ok && json.Unmarshal(raw, &rec) == nil
 }
 
 func (fb *fakeBackend) globalMetaStatus() backup.Status {
@@ -146,6 +161,7 @@ func newFakeBackend() *fakeBackend {
 		doneChan: make(chan bool),
 		files:    map[string][]byte{},
 		chunks:   chunks,
+		attempts: map[string][]byte{},
 	}
 }
 
@@ -174,8 +190,18 @@ func (fb *fakeBackend) PutFile(ctx context.Context, backupID, key, srcPath, over
 }
 
 func (fb *fakeBackend) PutObject(ctx context.Context, backupID, key, overrideBucket, overridePath string, bytes []byte) error {
+	if fb.attemptPutHook != nil && strings.HasPrefix(key, restoreAttemptsKeyDir+"/") {
+		fb.attemptPutHook()
+	}
 	fb.Lock()
 	defer fb.Unlock()
+	if strings.HasPrefix(key, restoreAttemptsKeyDir+"/") {
+		if err := errors.Join(ctx.Err(), fb.attemptPutErr); err != nil {
+			return err
+		}
+		fb.attempts[backupID+"/"+key] = bytes
+		return nil
+	}
 	args := fb.Called(ctx, backupID, key, bytes)
 	if args.Error(0) != nil {
 		// A write that fails leaves the previous object in place, which is the
@@ -199,6 +225,13 @@ func (fb *fakeBackend) PutObject(ctx context.Context, backupID, key, overrideBuc
 func (fb *fakeBackend) GetObject(ctx context.Context, backupID, key, overrideBucket, overridePath string) ([]byte, error) {
 	fb.RLock()
 	defer fb.RUnlock()
+
+	if strings.HasPrefix(key, restoreAttemptsKeyDir+"/") {
+		if raw, ok := fb.attempts[backupID+"/"+key]; ok {
+			return raw, nil
+		}
+		return nil, backup.NewErrNotFound(fmt.Errorf("no %s", key))
+	}
 
 	// For GlobalRestoreFile, dynamically return current glMeta state if it has been set
 	// by PutObject during an active restore. This allows coordinator code to read the
@@ -234,6 +267,9 @@ func (fb *fakeBackend) Initialize(ctx context.Context, backupID, overrideBucket,
 func (fb *fakeBackend) SourceDataPath() string {
 	fb.RLock()
 	defer fb.RUnlock()
+	if !slices.ContainsFunc(fb.ExpectedCalls, func(c *mock.Call) bool { return c.Method == "SourceDataPath" }) {
+		return ""
+	}
 	args := fb.Called()
 	return args.String(0)
 }
@@ -335,4 +371,42 @@ func (f *fakeDedupePlanner) observedCancel() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.sawCancelled
+}
+
+// fakeProver records proof calls; onWait runs inside WaitForUpdate, like a local FSM catching up.
+type fakeProver struct {
+	mu         sync.Mutex
+	index      uint64
+	barrierErr error
+	onBarrier  func() uint64
+	onWait     func(idx uint64) error
+	barriers   int
+	waits      []uint64
+}
+
+func (p *fakeProver) AppliedIndexBarrier(context.Context) (uint64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.barriers++
+	if p.onBarrier != nil {
+		return p.onBarrier(), p.barrierErr
+	}
+	return p.index, p.barrierErr
+}
+
+func (p *fakeProver) WaitForUpdate(_ context.Context, idx uint64) error {
+	p.mu.Lock()
+	p.waits = append(p.waits, idx)
+	onWait := p.onWait
+	p.mu.Unlock()
+	if onWait != nil {
+		return onWait(idx)
+	}
+	return nil
+}
+
+func (p *fakeProver) barrierCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.barriers
 }
