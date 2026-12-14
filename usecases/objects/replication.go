@@ -154,9 +154,6 @@ func (vo *VObject) MarshalBinaryV2() ([]byte, error) {
 		dims := uint32(0)
 		if len(vecs) > 0 {
 			dims = uint32(len(vecs[0]))
-			if dims == 0 {
-				return nil, fmt.Errorf("multi-vector %q: vector 0 is empty", name)
-			}
 		}
 		for i, vec := range vecs {
 			if uint32(len(vec)) != dims {
@@ -300,15 +297,12 @@ func (vo *VObject) UnmarshalBinaryV2(data []byte) error {
 			}
 			numVecs := rw.ReadUint32()
 			dims := rw.ReadUint32()
-			// Zero-dimension tokens take no bytes, so the size checks below cannot
-			// bound numVecs.
-			if dims == 0 && numVecs > 0 {
-				return fmt.Errorf("vobject binary v2: multi-vector %q has %d vectors of 0 dimensions", name, numVecs)
-			}
 			// Guard against uint64 overflow before computing numVecs*dims*4.
 			// Since each float32 is 4 bytes, we need numVecs*dims <= (total-pos)/4.
+			// Empty vectors take no bytes, so they are bounded as if they held one
+			// float each; otherwise numVecs could size the allocation freely.
 			remaining := total - rw.Position
-			if uint64(dims) > 0 && uint64(numVecs) > (remaining/byteops.Uint32Len)/uint64(dims) {
+			if uint64(numVecs) > (remaining/byteops.Uint32Len)/max(uint64(dims), 1) {
 				return fmt.Errorf("vobject binary v2: multi-vector data for %q exceeds buffer", name)
 			}
 			if err := vobjectCheckAvailable(rw.Position, uint64(numVecs)*uint64(dims)*byteops.Uint32Len, total); err != nil {

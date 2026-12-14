@@ -325,18 +325,6 @@ func TestMarshalBinaryV2MalformedMultiVector(t *testing.T) {
 			},
 		},
 		{
-			name: "single empty vector",
-			multiVectors: map[string][][]float32{
-				"colbert": {{}},
-			},
-		},
-		{
-			name: "all vectors empty",
-			multiVectors: map[string][][]float32{
-				"colbert": {{}, {}, {}},
-			},
-		},
-		{
 			name: "first vector empty, second not",
 			multiVectors: map[string][][]float32{
 				"colbert": {{}, {1, 2}},
@@ -354,14 +342,33 @@ func TestMarshalBinaryV2MalformedMultiVector(t *testing.T) {
 }
 
 func TestMarshalBinaryV2EmptyMultiVectorRoundTrip(t *testing.T) {
-	in := VObject{MultiVectors: map[string][][]float32{"colbert": {}}}
-	data, err := in.MarshalBinaryV2()
-	require.NoError(t, err)
+	testCases := []struct {
+		name string
+		vecs [][]float32
+	}{
+		{name: "no vectors", vecs: [][]float32{}},
+		{name: "one empty vector", vecs: [][]float32{{}}},
+		{name: "several empty vectors", vecs: [][]float32{{}, {}, {}}},
+	}
 
-	var got VObject
-	require.NoError(t, got.UnmarshalBinaryV2(data))
-	require.Contains(t, got.MultiVectors, "colbert")
-	assert.Empty(t, got.MultiVectors["colbert"])
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := VObject{
+				ID:           strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168241"),
+				MultiVectors: map[string][][]float32{"colbert": tc.vecs},
+				LatestObject: &models.Object{
+					ID:    strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168241"),
+					Class: "Article",
+				},
+			}
+			data, err := in.MarshalBinaryV2()
+			require.NoError(t, err)
+
+			var got VObject
+			require.NoError(t, got.UnmarshalBinaryV2(data))
+			assert.Equal(t, tc.vecs, got.MultiVectors["colbert"])
+		})
+	}
 }
 
 // multiVectorShapePayload builds a V2 record holding one multi-vector "m" whose
@@ -393,8 +400,10 @@ func TestUnmarshalBinaryV2MultiVectorShape(t *testing.T) {
 		{name: "no vectors, no dimensions", numVecs: 0, dims: 0, wantVecs: 0},
 		{name: "no vectors, some dimensions", numVecs: 0, dims: 4, wantVecs: 0},
 		{name: "valid shape", numVecs: 2, dims: 3, floats: 6, wantVecs: 2},
-		{name: "one vector of 0 dimensions", numVecs: 1, dims: 0, wantErr: true},
-		{name: "many vectors of 0 dimensions", numVecs: 1 << 20, dims: 0, wantErr: true},
+		// The 4-byte object length after the shape bounds empty vectors to one.
+		{name: "empty vectors within remaining bytes", numVecs: 1, dims: 0, wantVecs: 1},
+		{name: "empty vectors beyond remaining bytes", numVecs: 2, dims: 0, wantErr: true},
+		{name: "many empty vectors", numVecs: 1 << 20, dims: 0, wantErr: true},
 		{name: "vectors declared, data missing", numVecs: 2, dims: 3, floats: 5, wantErr: true},
 		{name: "count overflows remaining bytes", numVecs: math.MaxUint32, dims: math.MaxUint32, wantErr: true},
 	}
