@@ -158,7 +158,11 @@ func (st *Store) maybeRaiseAuthLevel(ctx context.Context) {
 			}()
 			pctx, cancel := context.WithTimeout(ctx, raftAuthProbeTimeout)
 			defer cancel()
-			level, err := st.probeAuth(pctx, string(srv.ID), string(srv.Address))
+			raftAddr, err := st.raftResolver.ServerAddr(srv.ID)
+			if err != nil {
+				raftAddr = srv.Address
+			}
+			level, err := st.probeAuth(pctx, string(srv.ID), string(raftAddr))
 			switch {
 			case err != nil:
 				reason = fmt.Sprintf("%s (%v)", srv.ID, err)
