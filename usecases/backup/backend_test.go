@@ -1080,6 +1080,8 @@ func TestFileWriter_Write_RefusesForeignTopLevelEntries(t *testing.T) {
 	}{
 		{name: "index dir with staging marker", descName: "Movies", materialized: "Movies", attemptID: "a1", entries: []string{"movies/s1/seg.db"}, wantStaged: "movies/s1/seg.db"},
 		{name: "staging marker name as dir", descName: "Movies", materialized: "Movies", entries: []string{"movies/s1/seg.db", stagingMarkerFile + "/x"}, wantErr: stagingMarkerFile},
+		{name: "archive marker overwrites own", descName: "Movies", materialized: "Movies", attemptID: "a1", entries: []string{"movies/s1/seg.db", stagingMarkerFile}, wantErr: stagingMarkerFile},
+		{name: "archive marker without attempt", descName: "Movies", materialized: "Movies", entries: []string{"movies/s1/seg.db", stagingMarkerFile}, wantErr: stagingMarkerFile},
 		{name: "only index dir", descName: "Movies", materialized: "Movies", entries: []string{"movies/s1/seg.db"}, wantStaged: "movies/s1/seg.db"},
 		{name: "root file", descName: "Movies", materialized: "Movies", entries: []string{"classifications.db"}, wantErr: "classifications.db"},
 		{name: "other class dir", descName: "Movies", materialized: "Movies", entries: []string{"otherclass/x"}, wantErr: "otherclass"},
@@ -1138,6 +1140,22 @@ func TestFileWriter_Write_RefusesForeignTopLevelEntries(t *testing.T) {
 			if tc.attemptID != "" {
 				require.True(t, stagingMarkerMatches(classTempDir, tc.attemptID))
 			}
+		})
+	}
+}
+
+func TestFileWriter_Write_ZeroShardsResetsStaleStaging(t *testing.T) {
+	for descName, materialized := range map[string]string{"Movies": "Movies", "ns1:Foo": "Foo"} {
+		t.Run(descName, func(t *testing.T) {
+			tempDir := t.TempDir()
+			classTempDir := filepath.Join(tempDir, TempDirectory, materialized)
+			require.NoError(t, os.MkdirAll(filepath.Join(classTempDir, strings.ToLower(materialized)), 0o755))
+			mockBackend := modulecapabilities.NewMockBackupBackend(t)
+			mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+			fw := newFileWriter(nil, nodeStore{objectStore: objectStore{backend: mockBackend}}, logrus.New()).withAttemptID("a2")
+
+			require.NoError(t, fw.Write(context.Background(), &backup.ClassDescriptor{Name: descName}, materialized, "", "", backup.CompressionNone))
+			require.NoDirExists(t, classTempDir)
 		})
 	}
 }

@@ -14,11 +14,16 @@ package clients
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/usecases/backup"
 )
 
 // createRetryerWithTinyBackoff returns a retryer configured for fast tests
@@ -119,5 +124,14 @@ func TestRetry_ContextCancellation(t *testing.T) {
 
 	err := r.retry(ctx, 10, work)
 	require.Error(t, err)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestClusterBackupsAbortHonorsContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := NewClusterBackups(&http.Client{}).Abort(ctx, strings.TrimPrefix(srv.URL, "http://"), &backup.AbortRequest{Method: backup.OpRestore, ID: "b1"})
 	require.ErrorIs(t, err, context.Canceled)
 }

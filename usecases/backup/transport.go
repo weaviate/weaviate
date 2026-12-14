@@ -172,6 +172,9 @@ type StatusRequest struct {
 
 	// AttemptID gates which coordinator attempt an abort may cancel; empty means legacy ID-only matching.
 	AttemptID string `json:"attemptId,omitempty"`
+
+	// ReleaseClasses on an abort names the attempt's staged classes the coordinator never submitted.
+	ReleaseClasses []string `json:"releaseClasses,omitempty"`
 }
 
 type StatusResponse struct {

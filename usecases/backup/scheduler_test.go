@@ -1417,7 +1417,7 @@ func TestSchedulerCreateBackup(t *testing.T) {
 			Backend: backendName,
 		}
 		cresp = &CanCommitResponse{Method: OpCreate, ID: backupID, Timeout: maxBooking(false)}
-		sReq  = &StatusRequest{OpCreate, backupID, backendName, "", "", "", ""}
+		sReq  = &StatusRequest{Method: OpCreate, ID: backupID, Backend: backendName}
 		sresp = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpCreate}
 	)
 
@@ -1607,7 +1607,7 @@ func TestSchedulerRestoration(t *testing.T) {
 		keyNodeA    = backupID + "/" + nodeA
 		keyNodeB    = backupID + "/" + nodeB
 		cResp       = &CanCommitResponse{Method: OpRestore, ID: backupID, Timeout: maxBooking(false)}
-		sReq        = &StatusRequest{OpRestore, backupID, backendName, "", "", "", ""}
+		sReq        = &StatusRequest{Method: OpRestore, ID: backupID, Backend: backendName}
 		sresp       = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpRestore}
 	)
 	meta := backup.DistributedBackupDescriptor{
@@ -4092,7 +4092,7 @@ func TestSchedulerCreateBackupRecordsUsers(t *testing.T) {
 		ctx         = context.Background()
 		path        = "dst/path"
 		cresp       = &CanCommitResponse{Method: OpCreate, ID: backupID, Timeout: maxBooking(false)}
-		sReq        = &StatusRequest{OpCreate, backupID, backendName, "", "", "", ""}
+		sReq        = &StatusRequest{Method: OpCreate, ID: backupID, Backend: backendName}
 		sresp       = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpCreate}
 	)
 
@@ -4209,7 +4209,7 @@ func TestSchedulerCreateBackupRecordsRoles(t *testing.T) {
 		ctx         = context.Background()
 		path        = "dst/path"
 		cresp       = &CanCommitResponse{Method: OpCreate, ID: backupID, Timeout: maxBooking(false)}
-		sReq        = &StatusRequest{OpCreate, backupID, backendName, "", "", "", ""}
+		sReq        = &StatusRequest{Method: OpCreate, ID: backupID, Backend: backendName}
 		sresp       = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpCreate}
 	)
 
@@ -6100,4 +6100,42 @@ func TestIncludeWildcardMiss(t *testing.T) {
 		require.Error(t, err, "resolved classes: %v", classes)
 		assert.Contains(t, err.Error(), "Zzz*")
 	})
+}
+
+func newCancelRestoreScheduler(nodes []string, ds backup.DistributedBackupDescriptor) *fakeScheduler {
+	fs := newFakeScheduler(newFakeNodeResolver(nodes))
+	fs.backend.On("GetObject", mock.Anything, ds.ID, GlobalRestoreFile).Return(marshalCoordinatorMeta(ds), nil)
+	fs.backend.On("Initialize", mock.Anything, mock.Anything).Return(nil)
+	fs.backend.On("PutObject", mock.Anything, ds.ID, GlobalRestoreFile, mock.Anything).Return(nil)
+	fs.selector.On("ListClasses", mock.Anything).Return([]string{})
+	return fs
+}
+
+func TestCancelRestoreAbortsDescriptorParticipants(t *testing.T) {
+	tests := []struct {
+		name        string
+		nodes       []string
+		nodeMapping map[string]string
+		attemptID   string
+	}{
+		{name: "participants hold classes the schema does not have", nodes: []string{"N1", "N2"}, attemptID: "a1"},
+		{name: "descriptor without attempt id", nodes: []string{"N1", "N2"}},
+		{name: "legacy descriptor through node mapping", nodes: []string{"Old-N1", "Old-N2"}, nodeMapping: map[string]string{"Old-N1": "N1", "Old-N2": "N2"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &abortRecorder{}
+			ds := backup.DistributedBackupDescriptor{ID: "b1", Status: backup.Transferring, AttemptID: tc.attemptID, NodeMapping: tc.nodeMapping, Nodes: map[string]*backup.NodeDescriptor{}}
+			for _, n := range tc.nodes {
+				ds.Nodes[n] = &backup.NodeDescriptor{Classes: []string{"A"}}
+			}
+			fs := newCancelRestoreScheduler([]string{"L", "N1", "N2"}, ds)
+			fs.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Run(rec.record).Return(nil)
+
+			require.NoError(t, fs.scheduler().CancelRestore(context.Background(), nil, "s3", "b1", "", ""))
+
+			assert.Equal(t, map[string][]string{"L": {"restore[]@"}, "N1": {"restore[]@"}, "N2": {"restore[]@"}}, rec.sent)
+			assert.Equal(t, slices.Repeat([]string{""}, 3), rec.attempts)
+		})
+	}
 }

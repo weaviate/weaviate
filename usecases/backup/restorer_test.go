@@ -718,3 +718,5 @@ func tarGzWithFile(t *testing.T, names ...string) []byte {
 	require.NoError(t, gz.Close())
 	return buf.Bytes()
 }
+
+const testHangGuard = 30 * time.Second

@@ -2060,3 +2060,41 @@ func TestSchemaManager_UpdateTenantsFillsHomeNodes(t *testing.T) {
 		})
 	}
 }
+
+func TestSchemaManager_RestoreClassAdoptsStagingOnlyOnOwners(t *testing.T) {
+	tests := []struct {
+		name                     string
+		physical                 map[string][]string
+		partitioning, schemaOnly bool
+		wantAdopt                bool
+	}{
+		{name: "every shard on another node", physical: map[string][]string{"s1": {"other"}, "s2": {"other"}}},
+		{name: "no shards", physical: map[string][]string{}},
+		{name: "replay on non-owner", physical: map[string][]string{"s1": {"other"}}, schemaOnly: true},
+		{name: "local node owns one shard", physical: map[string][]string{"s1": {"other"}, "s2": {"local"}}, wantAdopt: true},
+		{name: "local node holds one replica", physical: map[string][]string{"s1": {"other", "local"}}, wantAdopt: true},
+		{name: "local node owns one tenant", physical: map[string][]string{"t1": {"other"}, "t2": {"local"}}, partitioning: true, wantAdopt: true},
+		{name: "log replay on owner", physical: map[string][]string{"s1": {"local"}}, schemaOnly: true, wantAdopt: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			parser := fakes.NewMockParser()
+			parser.On("ParseClass", mock.Anything).Return(nil)
+			indexer := fakes.NewMockSchemaExecutor()
+			indexer.On("RestoreClassDir", mock.Anything).Return(nil).Maybe()
+			indexer.On("AddClass", mock.Anything).Return(nil).Maybe()
+			indexer.On("TriggerSchemaUpdateCallbacks").Maybe()
+			sm := NewSchemaManager("local", indexer, parser, nil, prometheus.NewPedanticRegistry(), logrus.New())
+			state := &sharding.State{Physical: map[string]sharding.Physical{}, PartitioningEnabled: tc.partitioning}
+			for name, owners := range tc.physical {
+				state.Physical[name] = sharding.Physical{Name: name, BelongsToNodes: owners}
+			}
+			sub, err := json.Marshal(cmd.AddClassRequest{Class: &models.Class{Class: "Movies"}, State: state})
+			require.NoError(t, err)
+
+			require.NoError(t, sm.RestoreClass(&cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_RESTORE_CLASS, Class: "Movies", Version: 1, SubCommand: sub}, "local", tc.schemaOnly, !tc.schemaOnly))
+
+			require.Equal(t, tc.wantAdopt, slices.ContainsFunc(indexer.Calls, func(c mock.Call) bool { return c.Method == "RestoreClassDir" }))
+		})
+	}
+}

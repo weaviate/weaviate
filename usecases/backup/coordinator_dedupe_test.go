@@ -59,7 +59,7 @@ func TestCoordinatedBackupDedupe(t *testing.T) {
 		ctx          = context.Background()
 		nodes        = []string{"N1", "N2"}
 		classes      = []string{"Class-A"}
-		sReq         = &StatusRequest{OpCreate, backupID, backendName, "", "", "", ""}
+		sReq         = &StatusRequest{Method: OpCreate, ID: backupID, Backend: backendName}
 		sresp        = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpCreate}
 		nodeResolver = newFakeNodeResolver(nodes)
 	)

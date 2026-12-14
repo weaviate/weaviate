@@ -385,6 +385,11 @@ func (h *Handler) enableQuantization(class *models.Class, defaultQuantization *c
 	}
 }
 
+// restoreTargetFree is a stub until the leader pre-check lands.
+func (h *Handler) restoreTargetFree(_ context.Context, _ string) error {
+	return nil
+}
+
 func setDefaultQuantization(vectorIndexType string, vectorIndexConfig schemaConfig.VectorIndexConfig, compression string) (schemaConfig.VectorIndexConfig, error) {
 	if len(vectorIndexType) == 0 {
 		vectorIndexType = vectorindex.DefaultVectorIndexType

@@ -12,6 +12,7 @@
 package schema
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
+	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/modelsext"
 	"github.com/weaviate/weaviate/entities/tokenizer"
@@ -41,6 +43,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/cluster/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
+	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/sharding"
 	shardingConfig "github.com/weaviate/weaviate/usecases/sharding/config"
 	"github.com/weaviate/weaviate/usecases/usagelimits"
@@ -4270,6 +4273,100 @@ func TestAddClass_ShardingConfigBounds(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, state)
 			assert.Len(t, state.Virtual, tt.wantVirtual)
+		})
+	}
+}
+
+func TestRestoreClass_MarksErrorsBeforeSubmission(t *testing.T) {
+	tests := []struct {
+		name                string
+		schema              string
+		classExists         bool
+		queryErr, submitErr error
+		wantErr             string
+		wantSubmitted       bool
+	}{
+		{name: "submitted", wantSubmitted: true},
+		{name: "unreadable schema", schema: "{", wantErr: "unmarshal class schema"},
+		{name: "class exists on leader", classExists: true, wantErr: "class name Class_A already exists"},
+		{name: "leader unreachable", queryErr: errors.New("no leader"), wantErr: "no leader"},
+		{name: "proposal fails", submitErr: errors.New("raft says no"), wantErr: "raft says no", wantSubmitted: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, fsm := newTestHandler(t, &fakeDB{})
+			classes := map[string]versioned.Class{}
+			if tc.classExists {
+				classes["Class_A"] = versioned.Class{Class: &models.Class{Class: "Class_A"}}
+			}
+			query := fsm.On("ReadOnlyClassesFromLeader", []string{"Class_A"}).Return(classes, nil).Maybe()
+			if tc.queryErr != nil {
+				query.Return(nil, tc.queryErr)
+			}
+			fsm.On("AliasesFromLeader", mock.Anything, "Class_A", (*models.Class)(nil)).Return([]*models.Alias{}, nil).Maybe()
+			fsm.On("RestoreClass", mock.Anything, mock.Anything).Return(tc.submitErr).Maybe()
+			schema := cmp.Or(tc.schema, `{"class":"Class_A","vectorizer":"none"}`)
+
+			err := handler.RestoreClass(context.Background(), &backup.ClassDescriptor{Name: "Class_A", Schema: []byte(schema)}, map[string]string{}, false, false)
+
+			if tc.wantSubmitted {
+				fsm.AssertCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+			} else {
+				fsm.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+			}
+			require.Equal(t, tc.wantErr != "", err != nil, err)
+			if err != nil {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Equal(t, !tc.wantSubmitted, errors.Is(err, backup.ErrRestoreClassNotSubmitted))
+			}
+		})
+	}
+}
+
+func TestRestoreTargetFree(t *testing.T) {
+	tests := []struct {
+		name, target, localSimilar, taken string
+		namespaces                        []command.Namespace
+		nsErr                             error
+		wantErr                           string
+		wantIs                            error
+	}{
+		{name: "free", target: "Movies"},
+		{name: "class exists", target: "Movies", taken: "class Movies", wantErr: "class name Movies already exists"},
+		{name: "alias exists", target: "Movies", taken: "alias Movies", wantErr: "alias name Movies already exists"},
+		{name: "case variant class", target: "Movies", localSimilar: "MOVIES", taken: "class MOVIES", wantErr: `found similar class "MOVIES"`, wantIs: clusterSchema.ErrClassExists},
+		{name: "case variant alias", target: "Movies", localSimilar: "MOVIES", taken: "alias MOVIES", wantErr: `found similar alias "MOVIES"`, wantIs: clusterSchema.ErrClassExists},
+		{name: "case variant only in a stale local schema", target: "Movies", localSimilar: "MOVIES"},
+		{name: "active namespace", target: "ns1:Movies", namespaces: []command.Namespace{{Name: "ns1", State: command.NamespaceStateActive}}},
+		{name: "suspended namespace", target: "ns1:Movies", namespaces: []command.Namespace{{Name: "ns1", State: command.NamespaceStateSuspended}}, wantIs: namespaces.ErrNamespaceSuspended},
+		{name: "missing namespace", target: "ns1:Movies", namespaces: []command.Namespace{{Name: "ns2", State: command.NamespaceStateActive}}, wantIs: namespaces.ErrNamespaceGone},
+		{name: "namespace unreadable", target: "ns1:Movies", nsErr: errors.New("no leader"), wantErr: "no leader"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, fsm := newTestHandler(t, &fakeDB{})
+			fsm.countClassEqual = true
+			fsm.On("ClassEqual", mock.Anything).Return(tc.localSimilar)
+			fsm.On("GetNamespaces", mock.Anything).Return(tc.namespaces, tc.nsErr).Maybe()
+			for _, name := range []string{"Movies", "MOVIES", "ns1:Movies"} {
+				classes, aliases := map[string]versioned.Class{}, []*models.Alias{}
+				if tc.taken == "class "+name {
+					classes[name] = versioned.Class{Class: &models.Class{Class: name}}
+				}
+				if tc.taken == "alias "+name {
+					aliases = append(aliases, &models.Alias{Alias: name, Class: "Other"})
+				}
+				fsm.On("ReadOnlyClassesFromLeader", []string{name}).Return(classes, nil).Maybe()
+				fsm.On("AliasesFromLeader", mock.Anything, name, (*models.Class)(nil)).Return(aliases, nil).Maybe()
+			}
+
+			err := handler.restoreTargetFree(context.Background(), tc.target)
+
+			require.Equal(t, tc.wantErr != "" || tc.wantIs != nil, err != nil, err)
+			if err != nil {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.True(t, tc.wantIs == nil || errors.Is(err, tc.wantIs), err)
+			}
 		})
 	}
 }

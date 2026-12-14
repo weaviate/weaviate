@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -657,7 +658,7 @@ func TestCoordinatedRestoreFanout(t *testing.T) {
 		ctx   = context.Background()
 		nodes = []string{"N1", "N2", "N3"}
 		now   = time.Now().UTC()
-		sReq  = &StatusRequest{OpRestore, backupID, backendName, "", "", "", ""}
+		sReq  = &StatusRequest{Method: OpRestore, ID: backupID, Backend: backendName}
 		sresp = &StatusResponse{Status: backup.Success, ID: backupID, Method: OpRestore}
 	)
 
@@ -739,7 +740,6 @@ func TestCoordinatedRestoreFanout(t *testing.T) {
 		for _, n := range nodes {
 			fc.client.On("CanCommit", any, n, mock.MatchedBy(matchFanout)).Return(ack, nil)
 			fc.client.On("Commit", any, n, matchStatusReq(sReq)).Return(nil)
-			fc.client.On("Abort", any, n, any).Return(nil).Maybe()
 		}
 		fc.client.On("Status", any, "N1", matchStatusReq(sReq)).Return(sresp, nil)
 		fc.client.On("Status", any, "N2", matchStatusReq(sReq)).Return(failed, nil)
@@ -748,7 +748,9 @@ func TestCoordinatedRestoreFanout(t *testing.T) {
 		fc.backend.On("GetObject", ctx, backupID, GlobalRestoreFile).Return(nil, backup.ErrNotFound{})
 		fc.backend.On("PutObject", any, backupID, GlobalRestoreFile, any).Return(nil)
 
-		coordinator := *fc.coordinator()
+		coordinator := fc.coordinator()
+		rec := &abortRecorder{c: coordinator}
+		fc.client.On("Abort", any, any, any).Run(rec.record).Return(nil)
 		store := coordStore{objectStore{fc.backend, backupID, "", "", ""}}
 		req := newReq([]string{class}, backendName, backupID)
 		req.Method = OpRestore
@@ -757,5 +759,10 @@ func TestCoordinatedRestoreFanout(t *testing.T) {
 		<-fc.backend.doneChan
 		assert.Equal(t, backup.Failed, fc.backend.glMeta.Status)
 		assert.Equal(t, int32(0), fc.schema.restoreClassCalls.Load())
+		want := "release-staging[" + class + "]@FAILED"
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		assert.Equal(t, map[string][]string{"N1": {want}, "N2": {want}, "N3": {want}}, rec.sent)
+		assert.Equal(t, slices.Repeat([]string{req.AttemptID}, len(nodes)), rec.attempts)
 	})
 }
