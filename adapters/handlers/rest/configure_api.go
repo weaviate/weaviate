@@ -767,14 +767,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 
 	offloadmod, _ := appState.Modules.OffloadBackend("offload-s3")
 
-	collectionRetrievalStrategyConfigFlag := configRuntime.NewFeatureFlag(
-		configRuntime.CollectionRetrievalStrategyLDKey,
-		string(configRuntime.LeaderOnly),
-		appState.LDIntegration,
-		configRuntime.CollectionRetrievalStrategyEnvVariable,
-		appState.Logger,
-	)
-
 	// Created here (not in the DTM wiring) so it can be injected into the schema
 	// manager at construction, and so the edit-op liveness provider is installed
 	// before ClusterService.Open drives restore-time shard loads.
@@ -792,7 +784,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		vectorIndex.ParseAndValidateConfig, appState.Modules, inverted.ValidateConfig,
 		appState.Modules, appState.Cluster,
 		offloadmod, *schemaParser,
-		collectionRetrievalStrategyConfigFlag,
+		configRuntime.CollectionRetrievalStrategyFromEnv(appState.Logger),
 		appState.NamespacesController,
 		dropVectorEnqueuer,
 		appState.NamespaceQualifier,
@@ -823,6 +815,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	repo.SetSchemaGetter(appState.SchemaManager)
 	repo.SetTenantsActivityManager(appState.SchemaManager)
 	repo.SetRaftMembership(appState.ClusterService.Raft)
+	repo.SetNodeReady(appState.ClusterService.Ready)
 
 	// initialize needed services after all components are ready
 	postInitModules(appState)
@@ -1819,15 +1812,10 @@ func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.Comman
 	logger.WithField("action", "startup").WithField("startup_time_left", timeTillDeadline(ctx)).
 		Debug("created startup context, nothing done so far")
 
-	ldInteg, err := configRuntime.ConfigureLDIntegration()
-	if err != nil {
-		logger.WithField("action", "startup").Infof("Feature flag LD integration disabled: %s", err)
-	}
-	appState.LDIntegration = ldInteg
 	// Load the config using the flags
 	serverConfig := &config.WeaviateConfig{}
 	appState.ServerConfig = serverConfig
-	err = serverConfig.LoadConfig(options, logger)
+	err := serverConfig.LoadConfig(options, logger)
 	if err != nil {
 		logger.WithField("action", "startup").Errorf("could not load config: %v", err)
 		logger.Exit(1)

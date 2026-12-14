@@ -18,7 +18,7 @@ import (
 
 // Original implementation for comparison
 func (c *Connections) bulkInsertAtLayerOriginal(conns []uint64, layer uint8) {
-	if layer >= c.layerCount {
+	if layer >= c.Layers() {
 		c.GrowLayersTo(layer)
 	}
 
@@ -32,18 +32,18 @@ func (c *Connections) bulkInsertAtLayerOriginal(conns []uint64, layer uint8) {
 		// Empty layer - just encode all values
 		scheme := determineOptimalScheme(conns)
 		layerData.packed = packSchemeAndCount(scheme, uint32(len(conns)))
-		layerData.data = encodeValues(conns, scheme)
+		layerData.setBytes(encodeValues(conns, scheme))
 		return
 	}
 
 	// Always decode, merge, and re-encode (original behavior)
 	currentScheme := unpackScheme(layerData.packed)
-	existing := decodeValues(layerData.data, currentScheme, unpackCount(layerData.packed))
+	existing := decodeValues(layerData.bytes(), currentScheme, unpackCount(layerData.packed))
 	all := append(existing, conns...)
 
 	scheme := determineOptimalScheme(all)
 	layerData.packed = packSchemeAndCount(scheme, uint32(len(all)))
-	layerData.data = encodeValues(all, scheme)
+	layerData.setBytes(encodeValues(all, scheme))
 }
 
 // Generate test data with different value ranges
