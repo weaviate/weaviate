@@ -15,8 +15,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	logrusTest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 )
@@ -70,4 +72,76 @@ func TestStartupCleanupIsNoOpOnMissingRootPath(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "never-created")
 	logger, _ := logrusTest.NewNullLogger()
 	require.NoError(t, cleanupRootPathOnStartup(root, logger))
+}
+
+func TestWarnUnownedIndexDirs(t *testing.T) {
+	shardStore := func(t *testing.T, root, dir string) {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, dir, "shardA", "lsm"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, dir, "shardA", "version"), []byte("v"), 0o644))
+	}
+
+	tests := []struct {
+		name    string
+		classes []string
+		setup   func(t *testing.T, root string)
+		want    []string
+	}{
+		{
+			name:    "reports only unowned directories with shard data",
+			classes: []string{"Owned"},
+			setup: func(t *testing.T, root string) {
+				shardStore(t, root, "owned")
+				shardStore(t, root, "orders_stranded")
+				shardStore(t, root, ".hidden")
+				shardStore(t, root, "_reserved")
+				shardStore(t, root, replicaStagingPrefix+"op1_x")
+				shardStore(t, root, ".backup-staging-b1_x")
+				shardStore(t, root, "__DELETE_ME_AFTER_BACKUP__y")
+				shardStore(t, root, "dropped.1765000000.ab12"+asyncDeleteSuffix)
+				require.NoError(t, os.MkdirAll(filepath.Join(root, "backups"), 0o755))
+				require.NoError(t, os.MkdirAll(filepath.Join(root, "empty"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(root, "file.txt"), nil, 0o644))
+			},
+			want: []string{"orders_stranded"},
+		},
+		{
+			name:    "class names match case-insensitively",
+			classes: []string{"Orders"},
+			setup:   func(t *testing.T, root string) { shardStore(t, root, "orders") },
+		},
+		{
+			name:    "no classes reports every shard directory",
+			classes: nil,
+			setup: func(t *testing.T, root string) {
+				shardStore(t, root, "a")
+				shardStore(t, root, "b")
+			},
+			want: []string{"a", "b"},
+		},
+		{
+			name:  "missing root",
+			setup: func(t *testing.T, root string) { require.NoError(t, os.RemoveAll(root)) },
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			tt.setup(t, root)
+			logger, hook := logrusTest.NewNullLogger()
+			db := &DB{logger: logger, config: Config{RootPath: root}}
+
+			db.warnUnownedIndexDirs(tt.classes)
+
+			var got []string
+			for _, e := range hook.AllEntries() {
+				require.Equal(t, logrus.WarnLevel, e.Level)
+				got = append(got, e.Data["directory"].(string))
+			}
+			require.ElementsMatch(t, tt.want, got)
+			if len(tt.want) > 0 {
+				require.True(t, strings.Contains(hook.AllEntries()[0].Message, "no collection"))
+			}
+		})
+	}
 }
