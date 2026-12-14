@@ -27,8 +27,9 @@ import (
 )
 
 const (
-	// handshakeTimeout bounds the acceptor's read of the first byte and the
-	// TLS handshake on either side.
+	// handshakeTimeout bounds the acceptor's read of the first byte, the
+	// TLS handshake on either side, and the wait for the server's first frame
+	// after a plaintext redial.
 	handshakeTimeout = 3 * time.Second
 
 	// recordTypeHandshake is the first byte of a TLS connection: the record

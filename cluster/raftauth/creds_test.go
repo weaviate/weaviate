@@ -18,6 +18,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -117,47 +118,218 @@ func TestTransportCredentials(t *testing.T) {
 		require.Equal(t, 0, tracked(client))
 	})
 
-	t.Run("a fallback redial whose server sends nothing for 3 seconds is an error", func(t *testing.T) {
+	t.Run("a client that falls back sends first, so it reaches an insecure server through a relay that connects upstream only after the client's first byte", func(t *testing.T) {
+		relay := startLazyRelay(t, startGRPC(t, nil))
+		client := newTestGuard(t, 2, 1, s1)
+
+		require.NoError(t, check(newGRPCClient(t, relay.addr, ClientCredentials(client))))
+		require.Equal(t, 1, tracked(client), "the client fell back")
+	})
+
+	t.Run("the fallback connection passes every byte through and clears its read deadline in the read that completes the first frame", func(t *testing.T) {
+		frame := append(settingsHeader(6), 0, 3, 0, 0, 0, 100) // MAX_CONCURRENT_STREAMS 100
+		later := []byte{0, 0, 0, 0x4, 0x1, 0, 0, 0, 0}         // SETTINGS ack
+		empty := settingsHeader(0)
+		var oneByte [][]byte
+		for _, b := range append(slices.Clone(frame), later...) {
+			oneByte = append(oneByte, []byte{b})
+		}
+		for _, tc := range []struct {
+			name  string
+			reads [][]byte
+			// clearedBy is the read, counted from 1, that carries the
+			// frame's last byte.
+			clearedBy int
+		}{
+			{"one byte per read", oneByte, len(frame)},
+			{"the header split across two reads", [][]byte{frame[:4], frame[4:9], frame[9:], later}, 3},
+			{"the header, all but the last payload byte, then the last byte", [][]byte{frame[:9], frame[9:14], frame[14:], later}, 3},
+			{"the frame's end together with later bytes", [][]byte{frame[:12], append(slices.Clone(frame[12:]), later...)}, 2},
+			{"the whole frame and later bytes in one read", [][]byte{append(slices.Clone(frame), later...)}, 1},
+			{"an empty payload", [][]byte{empty, later}, 1},
+			{"an empty payload with its header split", [][]byte{empty[:5], append(slices.Clone(empty[5:]), later...)}, 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sc := &scriptConn{reads: tc.reads}
+				start := time.Now()
+				conn := watchFirstFrame(context.Background(), sc)
+				end := time.Now()
+
+				buf := make([]byte, 64)
+				for i, want := range tc.reads {
+					n, err := conn.Read(buf)
+					require.NoError(t, err, "read %d", i+1)
+					require.Equal(t, want, buf[:n], "read %d", i+1)
+				}
+				require.Len(t, sc.calls, 2, "one read deadline armed, then cleared once: %v", sc.calls)
+				require.Equal(t, "SetReadDeadline", sc.calls[0].method)
+				require.WithinRange(t, sc.calls[0].at, start.Add(handshakeTimeout), end.Add(handshakeTimeout))
+				require.Zero(t, sc.calls[0].afterReads, "armed before the first read")
+				require.Equal(t, deadlineCall{method: "SetReadDeadline", afterReads: tc.clearedBy}, sc.calls[1],
+					"cleared by the read that carries the frame's last byte")
+			})
+		}
+	})
+
+	t.Run("the fallback connection's read deadline is handshakeTimeout away, or the handshake context's deadline if that is earlier", func(t *testing.T) {
+		earlier := time.Now().Add(handshakeTimeout / 3)
+		ctx, cancel := context.WithDeadline(context.Background(), earlier)
+		defer cancel()
+		sc := &scriptConn{}
+		watchFirstFrame(ctx, sc)
+		require.Equal(t, []deadlineCall{{method: "SetReadDeadline", at: earlier}}, sc.calls)
+
+		ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		sc = &scriptConn{}
+		start := time.Now()
+		watchFirstFrame(ctx, sc)
+		end := time.Now()
+		require.Len(t, sc.calls, 1)
+		require.Equal(t, "SetReadDeadline", sc.calls[0].method)
+		require.WithinRange(t, sc.calls[0].at, start.Add(handshakeTimeout), end.Add(handshakeTimeout))
+	})
+
+	t.Run("the fallback connection refuses a first frame that is not SETTINGS or declares more than 16,384 bytes, in the read that completes the header", func(t *testing.T) {
+		ping := append([]byte{0, 0, 8, 0x6, 0, 0, 0, 0, 0}, make([]byte, 8)...)
+		for _, tc := range []struct {
+			name  string
+			reads [][]byte
+			cause string
+		}{
+			{"a PING frame", [][]byte{ping}, "type 0x6, not SETTINGS"},
+			{"a PING frame whose header is split across two reads", [][]byte{ping[:5], ping[5:]}, "type 0x6, not SETTINGS"},
+			{"a SETTINGS frame of 16,385 bytes", [][]byte{{0, 0x40, 0x01, 0x4, 0, 0, 0, 0, 0}}, "declares 16385 payload bytes"},
+			{"a SETTINGS frame of 65,536 bytes", [][]byte{{0x01, 0, 0, 0x4, 0, 0, 0, 0, 0}}, "declares 65536 payload bytes"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sc := &scriptConn{reads: tc.reads}
+				conn := watchFirstFrame(context.Background(), sc)
+
+				buf := make([]byte, 64)
+				last := len(tc.reads) - 1
+				for i, want := range tc.reads[:last] {
+					n, err := conn.Read(buf)
+					require.NoError(t, err, "read %d", i+1)
+					require.Equal(t, want, buf[:n], "read %d", i+1)
+				}
+				n, err := conn.Read(buf)
+				require.ErrorContains(t, err, tc.cause)
+				require.NotErrorIs(t, err, os.ErrDeadlineExceeded)
+				require.Zero(t, n, "the refused read delivers no byte")
+				require.Len(t, sc.calls, 1, "the deadline stays armed: %v", sc.calls)
+			})
+		}
+	})
+
+	for name, sent := range map[string][]byte{
+		"nothing":                       nil,
+		"part of the frame header":      settingsHeader(6)[:4],
+		"all but the last payload byte": append(settingsHeader(6), 0, 3, 0, 0, 0),
+	} {
+		t.Run("a fallback redial whose server sends "+name+" and stalls passes those bytes through, then fails the reader with a timeout", func(t *testing.T) {
+			done := make(chan struct{})
+			t.Cleanup(func() { close(done) })
+			// The server holds the connection open, and closes it after twice
+			// the handshake timeout. A read with no deadline would wait for
+			// that close and end without an error.
+			addr := startFallbackServer(t, func(c net.Conn) {
+				c.Write(sent)
+				select {
+				case <-done:
+				case <-time.After(2 * handshakeTimeout):
+				}
+			})
+			client := newTestGuard(t, 2, 0, s1)
+
+			start := time.Now()
+			conn, _, err := clientHandshake(t, client, addr, 10*time.Second)
+			require.NoError(t, err)
+			got, err := io.ReadAll(conn)
+			elapsed := time.Since(start)
+			require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+			require.Equal(t, string(sent), string(got), "the bytes sent before the stall pass through")
+			require.GreaterOrEqual(t, elapsed, handshakeTimeout)
+			require.Less(t, elapsed, handshakeTimeout+2*time.Second, "the read deadline, not the server's close, ended the read")
+		})
+	}
+
+	t.Run("a grpc client whose fallback server stalls inside its first frame fails its call within the read deadline and tracks no connection", func(t *testing.T) {
 		done := make(chan struct{})
 		t.Cleanup(func() { close(done) })
-		// The redialled server stays silent, then closes after twice the
-		// handshake timeout. A read with no deadline would wait for that close
-		// and return EOF.
-		addr := startFallbackServer(t, func(net.Conn) {
+		addr := startFallbackServer(t, func(c net.Conn) {
+			c.Write(append(settingsHeader(6), 0, 3, 0))
 			select {
 			case <-done:
 			case <-time.After(2 * handshakeTimeout):
 			}
 		})
 		client := newTestGuard(t, 2, 0, s1)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 
 		start := time.Now()
-		_, _, err := clientHandshake(t, client, addr, 10*time.Second)
+		_, err := healthpb.NewHealthClient(newGRPCClient(t, addr, ClientCredentials(client))).Check(ctx, &healthpb.HealthCheckRequest{})
 		elapsed := time.Since(start)
-		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
-		require.GreaterOrEqual(t, elapsed, handshakeTimeout)
-		require.Less(t, elapsed, handshakeTimeout+2*time.Second, "the handshake deadline, not the 10 s context, ended it")
+		require.Equal(t, codes.Unavailable, status.Code(err), err)
+		require.Contains(t, status.Convert(err).Message(), "i/o timeout")
+		require.Less(t, elapsed, handshakeTimeout+2*time.Second, "the read deadline, not the server's close or the call's 10 s context, failed the call")
 		require.Equal(t, 0, tracked(client))
 	})
 
-	t.Run("a fallback redial replays the server's first byte and clears its deadline", func(t *testing.T) {
+	t.Run("a fallback redial that track refuses because the working level reached 2 is closed and the refusal returned", func(t *testing.T) {
+		redialled := make(chan net.Conn, 1)
+		done := make(chan struct{})
+		t.Cleanup(func() { close(done) })
 		addr := startFallbackServer(t, func(c net.Conn) {
-			c.Write([]byte("X"))
-			// The second byte arrives after the handshake deadline would
-			// have passed.
-			time.Sleep(handshakeTimeout + time.Second)
+			redialled <- c
+			<-done
+		})
+		// The level check before the redial reads 1; track then reads 2.
+		client := newTestGuard(t, 2, 1, s1)
+		client.beforeTrack = func() { client.Raise(2) }
+
+		_, _, err := clientHandshake(t, client, addr, 5*time.Second)
+		require.ErrorIs(t, err, errLegacyRefused)
+		require.Equal(t, 0, tracked(client))
+		server := receive(t, redialled)
+		server.SetReadDeadline(time.Now().Add(time.Second))
+		_, err = server.Read(make([]byte, 1))
+		require.ErrorIs(t, err, io.EOF, "the client closed the redialled connection")
+	})
+
+	t.Run("a fallback redial passes the server's bytes through and leaves no deadline once the first frame is in", func(t *testing.T) {
+		frame := append(settingsHeader(6), 0, 3, 0, 0, 0, 100) // MAX_CONCURRENT_STREAMS 100
+		addr := startFallbackServer(t, func(c net.Conn) {
+			c.Write(frame)
+			// The server holds the connection open until the client writes a
+			// byte, and answers that byte with one of its own.
+			if _, err := io.ReadFull(c, make([]byte, 1)); err != nil {
+				return
+			}
 			c.Write([]byte("Y"))
-			io.Copy(io.Discard, c)
 		})
 		client := newTestGuard(t, 2, 0, s1)
 
-		conn, _, err := clientHandshake(t, client, addr, 10*time.Second)
+		// The handshake context sets the read deadline, 1 s away.
+		conn, _, err := clientHandshake(t, client, addr, time.Second)
+		returned := time.Now()
 		require.NoError(t, err)
 		require.Equal(t, 1, tracked(client))
-		got := make([]byte, 2)
+		got := make([]byte, len(frame))
 		_, err = io.ReadFull(conn, got)
-		require.NoError(t, err, "the read after the handshake deadline succeeds")
-		require.Equal(t, "XY", string(got))
+		require.NoError(t, err)
+		require.Equal(t, frame, got)
+
+		// The client writes only once two deadlines would have passed: the
+		// 1 s read deadline, and any deadline set handshakeTimeout after the
+		// redial.
+		time.Sleep(time.Until(returned.Add(handshakeTimeout + 500*time.Millisecond)))
+		_, err = conn.Write([]byte("Z"))
+		require.NoError(t, err, "no write deadline was set")
+		_, err = io.ReadFull(conn, got[:1])
+		require.NoError(t, err, "the read deadline was cleared")
+		require.Equal(t, "Y", string(got[:1]), "the server received the client's byte")
 	})
 
 	for name, dial := range map[string]func(net.Conn) error{
@@ -296,6 +468,12 @@ func startFallbackServer(t *testing.T, redial func(net.Conn)) string {
 	return lis.Addr().String()
 }
 
+// settingsHeader returns the header of an HTTP/2 SETTINGS frame that declares
+// a payload of length bytes.
+func settingsHeader(length byte) []byte {
+	return []byte{0, 0, length, 0x4, 0, 0, 0, 0, 0}
+}
+
 func newGRPCClient(t *testing.T, addr string, creds credentials.TransportCredentials) *grpc.ClientConn {
 	t.Helper()
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
@@ -320,6 +498,49 @@ func checkService(conn *grpc.ClientConn, service string) error {
 	if resp.GetStatus() != healthpb.HealthCheckResponse_SERVING {
 		return fmt.Errorf("service %q is %v", service, resp.GetStatus())
 	}
+	return nil
+}
+
+// scriptConn is a net.Conn whose Read returns the entries of reads in order,
+// one entry per call, then io.EOF. Each entry must fit the caller's buffer. It
+// records every deadline call. Its other methods are not implemented.
+type scriptConn struct {
+	net.Conn
+	reads [][]byte
+	// done counts the Reads that have returned.
+	done  int
+	calls []deadlineCall
+}
+
+type deadlineCall struct {
+	method string
+	at     time.Time
+	// afterReads is the number of Reads that had returned when the call was
+	// made.
+	afterReads int
+}
+
+func (c *scriptConn) Read(b []byte) (int, error) {
+	if c.done == len(c.reads) {
+		return 0, io.EOF
+	}
+	n := copy(b, c.reads[c.done])
+	c.done++
+	return n, nil
+}
+
+func (c *scriptConn) SetDeadline(t time.Time) error {
+	c.calls = append(c.calls, deadlineCall{"SetDeadline", t, c.done})
+	return nil
+}
+
+func (c *scriptConn) SetReadDeadline(t time.Time) error {
+	c.calls = append(c.calls, deadlineCall{"SetReadDeadline", t, c.done})
+	return nil
+}
+
+func (c *scriptConn) SetWriteDeadline(t time.Time) error {
+	c.calls = append(c.calls, deadlineCall{"SetWriteDeadline", t, c.done})
 	return nil
 }
 

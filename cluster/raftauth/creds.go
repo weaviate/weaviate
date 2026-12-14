@@ -16,14 +16,24 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"time"
 
 	"google.golang.org/grpc/credentials"
 )
 
-const securityProtocol = "weaviate-raft-auth"
+const (
+	securityProtocol = "weaviate-raft-auth"
+
+	// frameHeaderLen is the length of an HTTP/2 frame header: a 24-bit
+	// payload length, an 8-bit type, 8 bits of flags and a 32-bit stream id.
+	frameHeaderLen = 9
+	// frameTypeSettings is the type of an HTTP/2 SETTINGS frame.
+	frameTypeSettings = 0x4
+	// maxFirstFrameLen is the largest frame payload HTTP/2 allows before the
+	// peers exchange settings.
+	maxFirstFrameLen = 16384
+)
 
 // AuthInfo is the credentials.AuthInfo of a connection on port 8301. A TLS
 // connection reports PrivacyAndIntegrity. A legacy connection reports
@@ -86,7 +96,8 @@ func (c *transportCredentials) ServerHandshake(rawConn net.Conn) (net.Conn, cred
 // no secret, replies without TLS. On a reply that is not TLS, ClientHandshake
 // redials in plaintext below working level 2, and returns the error at level
 // 2. The fallback lets a node reach both old peers and level-2 peers. It
-// returns any other failure as an error.
+// returns the redialled connection without reading from it, so grpc sends its
+// preface first; see firstFrameConn. It returns any other failure as an error.
 func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	cfg, err := c.guard.clientConfig(alpnH2)
 	if err != nil {
@@ -109,37 +120,79 @@ func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, ra
 	if err != nil {
 		return nil, nil, err
 	}
-	conn, err := awaitFirstByte(ctx, raw)
-	if err != nil {
-		raw.Close()
-		return nil, nil, err
-	}
-	legacy, ok := c.guard.track(conn)
+	legacy, ok := c.guard.track(watchFirstFrame(ctx, raw))
 	if !ok {
-		conn.Close()
+		raw.Close()
 		return nil, nil, errLegacyRefused
 	}
 	return legacy, authInfo(false), nil
 }
 
-// awaitFirstByte reads the server's first byte on a plaintext redial, then
-// clears the conn's deadline. The read fails after handshakeTimeout, or at
-// ctx's deadline if that comes first. It returns conn with that byte put back.
-// Without this read, grpc would wait for the server preface with no deadline.
-// An old grpc server sends its SETTINGS frame before it reads anything, so a
-// working old peer always passes.
-func awaitFirstByte(ctx context.Context, conn net.Conn) (net.Conn, error) {
+// firstFrameConn wraps a plaintext redial that is handed to grpc. grpc writes
+// its preface, then waits for the server's first HTTP/2 frame with no
+// deadline. watchFirstFrame sets a read deadline for that wait. Read clears it
+// once the whole frame has arrived.
+//
+// Read returns the socket's bytes unchanged. Until the first frame has fully
+// arrived, Read also checks it. The frame must be SETTINGS, with at most
+// maxFirstFrameLen payload bytes. If it is not, the Read that completes the
+// frame header returns an error and 0 bytes. An old grpc server sends its
+// SETTINGS frame first, so a working old peer always passes.
+//
+// Only Read uses the fields below. grpc calls Read from one goroutine.
+type firstFrameConn struct {
+	net.Conn
+	header [frameHeaderLen]byte
+	// headerSeen counts the header bytes read so far.
+	headerSeen int
+	// Once the header is complete, payloadLeft counts the payload bytes not
+	// yet read, until the frame is whole.
+	payloadLeft int
+	// whole is true once the frame has fully arrived and the deadline is
+	// cleared.
+	whole bool
+}
+
+// watchFirstFrame sets conn's read deadline to handshakeTimeout from now, or
+// to ctx's deadline if that is sooner. It returns conn wrapped in a
+// firstFrameConn.
+func watchFirstFrame(ctx context.Context, conn net.Conn) *firstFrameConn {
 	deadline := time.Now().Add(handshakeTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
-	conn.SetDeadline(deadline)
-	head := make([]byte, 1)
-	if _, err := io.ReadFull(conn, head); err != nil {
-		return nil, fmt.Errorf("raft auth: read first byte after plaintext redial: %w", err)
+	conn.SetReadDeadline(deadline)
+	return &firstFrameConn{Conn: conn}
+}
+
+func (c *firstFrameConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if c.whole {
+		return n, err
 	}
-	conn.SetDeadline(time.Time{})
-	return &prefixConn{Conn: conn, prefix: head}, nil
+	rest := b[:n]
+	if c.headerSeen < frameHeaderLen {
+		k := copy(c.header[c.headerSeen:], rest)
+		c.headerSeen += k
+		rest = rest[k:]
+		if c.headerSeen < frameHeaderLen {
+			return n, err
+		}
+		if typ := c.header[3]; typ != frameTypeSettings {
+			return 0, fmt.Errorf("raft auth: first frame after plaintext redial has type %#x, not SETTINGS", typ)
+		}
+		c.payloadLeft = int(c.header[0])<<16 | int(c.header[1])<<8 | int(c.header[2])
+		if c.payloadLeft > maxFirstFrameLen {
+			return 0, fmt.Errorf("raft auth: first frame after plaintext redial declares %d payload bytes, above %d", c.payloadLeft, maxFirstFrameLen)
+		}
+	}
+	if len(rest) < c.payloadLeft {
+		c.payloadLeft -= len(rest)
+		return n, err
+	}
+	c.whole = true
+	c.SetReadDeadline(time.Time{})
+	return n, err
 }
 
 func (c *transportCredentials) Info() credentials.ProtocolInfo {

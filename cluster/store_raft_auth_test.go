@@ -852,20 +852,64 @@ func TestMaybeRaiseAuthLevel(t *testing.T) {
 		require.Equal(t, uint32(0), st.authGuard.Agreed())
 	})
 
-	t.Run("a leader with a cap below 2 proposes nothing", func(t *testing.T) {
-		for _, tc := range []struct{ maxLevel, agreed uint32 }{{0, 0}, {1, 1}, {0, 1}} {
-			st := startRaftAuthLeader(t, testRaftAuthSecret, tc.maxLevel)
-			if tc.agreed > 0 {
-				require.NoError(t, st.proposeAuthLevel(tc.agreed))
-			}
-			addNonvoters(t, st, "127.0.0.1:1")
-			probe := newFakeProbe(st, tc.agreed, nil)
-			before := st.raft.Load().LastIndex()
+	t.Run("a leader with a cap below 2 proposes nothing and logs why once", func(t *testing.T) {
+		for _, tc := range []struct{ maxLevel, agreed uint32 }{{1, 0}, {0, 0}, {1, 1}, {0, 1}} {
+			t.Run(fmt.Sprintf("cap %d, agreed level %d", tc.maxLevel, tc.agreed), func(t *testing.T) {
+				st := startRaftAuthLeader(t, testRaftAuthSecret, tc.maxLevel)
+				if tc.agreed > 0 {
+					require.NoError(t, st.proposeAuthLevel(tc.agreed))
+				}
+				logHook := logrustest.NewLocal(st.log)
+				addNonvoters(t, st, "127.0.0.1:1")
+				probe := newFakeProbe(st, tc.agreed, nil)
+				before := st.raft.Load().LastIndex()
+
+				st.maybeRaiseAuthLevel(ctx)
+				st.maybeRaiseAuthLevel(ctx)
+				require.Zero(t, probe.callCount())
+				require.Equal(t, before, st.raft.Load().LastIndex())
+				require.Equal(t, tc.agreed, st.authGuard.Agreed())
+
+				lines := cappedLines(logHook)
+				require.Len(t, lines, 1, "logged once across two calls")
+				require.Equal(t, logrus.InfoLevel, lines[0].Level)
+				require.Equal(t, "raft_auth_propose", lines[0].Data["action"])
+				require.Equal(t, fmt.Sprintf("raft auth level stays at %d: this leader will not raise it, because RAFT_AUTH_MAX_LEVEL is %d", tc.agreed, tc.maxLevel), lines[0].Message)
+			})
+		}
+	})
+
+	t.Run("only a leader with a secret, a cap below 2 and an agreed level below 2 logs the cap", func(t *testing.T) {
+		for name, start := range map[string]func(t *testing.T) *Store{
+			"a follower": func(t *testing.T) *Store {
+				ms, _ := newRaftAuthStore(t, testRaftAuthSecret, 1)
+				st := openRaftAuthStore(t, ms)
+				// One of the two voters is unreachable, so this node cannot
+				// win an election.
+				require.NoError(t, st.raft.Load().BootstrapCluster(raft.Configuration{Servers: []raft.Server{
+					{ID: raft.ServerID(ms.cfg.NodeID), Address: st.raftTransport.LocalAddr(), Suffrage: raft.Voter},
+					{ID: "n2", Address: "127.0.0.1:1", Suffrage: raft.Voter},
+				}}).Error())
+				return st
+			},
+			"a node with no secret": func(t *testing.T) *Store {
+				return startRaftAuthLeader(t, "", 1)
+			},
+			"a leader with a cap of 2": func(t *testing.T) *Store {
+				return startRaftAuthLeader(t, testRaftAuthSecret, 2)
+			},
+			"a leader at agreed level 2": func(t *testing.T) *Store {
+				st := startRaftAuthLeader(t, testRaftAuthSecret, 1)
+				require.NoError(t, st.proposeAuthLevel(1))
+				require.NoError(t, st.proposeAuthLevel(2))
+				return st
+			},
+		} {
+			st := start(t)
+			logHook := logrustest.NewLocal(st.log)
 
 			st.maybeRaiseAuthLevel(ctx)
-			require.Zero(t, probe.callCount(), "cap %d, agreed %d", tc.maxLevel, tc.agreed)
-			require.Equal(t, before, st.raft.Load().LastIndex(), "cap %d, agreed %d", tc.maxLevel, tc.agreed)
-			require.Equal(t, tc.agreed, st.authGuard.Agreed(), "cap %d, agreed %d", tc.maxLevel, tc.agreed)
+			require.Empty(t, cappedLines(logHook), name)
 		}
 	})
 
@@ -1145,6 +1189,18 @@ func raftServers(t *testing.T, st *Store) []raft.Server {
 	fut := st.raft.Load().GetConfiguration()
 	require.NoError(t, fut.Error())
 	return fut.Configuration().Servers
+}
+
+// cappedLines returns the entries in which the proposer names the cap as the
+// reason it proposes nothing.
+func cappedLines(h *logrustest.Hook) []*logrus.Entry {
+	var lines []*logrus.Entry
+	for _, e := range h.AllEntries() {
+		if e.Data["action"] == "raft_auth_propose" && strings.Contains(e.Message, "RAFT_AUTH_MAX_LEVEL") {
+			lines = append(lines, e)
+		}
+	}
+	return lines
 }
 
 func authMuHeld(st *Store) bool {

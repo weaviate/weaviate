@@ -472,6 +472,48 @@ func startRelay(t *testing.T, target string, flip bool) *relay {
 	return r
 }
 
+// startLazyRelay works like startRelay with flip false, except that it
+// connects to target only after it reads the client's first byte. So a client
+// that waits for the server to send first gets no reply.
+func startLazyRelay(t *testing.T, target string) *relay {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { lis.Close() })
+	r := &relay{addr: lis.Addr().String()}
+	go func() {
+		for {
+			in, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				first := make([]byte, 1)
+				if _, err := io.ReadFull(in, first); err != nil {
+					in.Close()
+					return
+				}
+				out, err := net.Dial("tcp", target)
+				if err != nil {
+					in.Close()
+					return
+				}
+				r.mu.Lock()
+				r.seen = append(r.seen, first...)
+				r.mu.Unlock()
+				if _, err := out.Write(first); err != nil {
+					in.Close()
+					out.Close()
+					return
+				}
+				go r.copy(in, out, func([]byte) {})
+				go r.copy(out, in, func([]byte) {})
+			}()
+		}
+	}()
+	return r
+}
+
 // copy forwards src to dst, passing each chunk to onChunk before it records
 // and writes it.
 func (r *relay) copy(dst, src net.Conn, onChunk func([]byte)) {

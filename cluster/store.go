@@ -367,8 +367,9 @@ type Store struct {
 	// address is raftAddr, accepting only the node nodeID, and returns that
 	// node's working level.
 	authProbe func(ctx context.Context, nodeID, raftAddr string) (uint32, error)
-	// authHoldingBack lists the members that held back the last raise, so
-	// the proposer logs them only when the list changes. Guarded by authMu.
+	// authHoldingBack says what held back the last raise: this leader's cap,
+	// or the members that held it back. The proposer logs it only when
+	// it changes. Guarded by authMu.
 	authHoldingBack string
 	// beforeAuthPropose runs before each raft auth level proposal; an error
 	// from it fails the proposal. Only tests set it.

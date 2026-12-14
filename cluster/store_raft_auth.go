@@ -84,17 +84,39 @@ func (st *Store) runAuthProposer(ctx context.Context, interval time.Duration) {
 // only when every other member of the latest configuration, non-voters
 // included, proves the secret and reports a working level at or above the
 // agreed level. It acts only on a leader that has a secret and a cap of 2,
-// while the agreed level is below 2. It holds authMu across the probes and the
-// proposal, so no server joins in between. It first waits for the leader's FSM
-// to catch up, so a new leader does not judge on state it has not applied.
+// while the agreed level is below 2. A leader with a cap below 2 logs why it
+// proposes nothing. It holds authMu across the probes and the proposal, so no
+// server joins in between. It first waits for the leader's FSM to catch up, so
+// a new leader does not judge on state it has not applied.
 func (st *Store) maybeRaiseAuthLevel(ctx context.Context) {
-	if !st.authGuard.Enabled() || st.cfg.RaftAuthMaxLevel < maxRaftAuthLevel ||
-		st.authGuard.Agreed() >= maxRaftAuthLevel || !st.IsLeader() {
+	if !st.authGuard.Enabled() || st.authGuard.Agreed() >= maxRaftAuthLevel || !st.IsLeader() {
 		return
 	}
 
 	st.authMu.Lock()
 	defer st.authMu.Unlock()
+
+	// Leadership can move while this call waits for authMu.
+	if !st.IsLeader() {
+		return
+	}
+
+	if maxLevel := st.cfg.RaftAuthMaxLevel; maxLevel < maxRaftAuthLevel {
+		agreed := st.authGuard.Agreed()
+		if agreed >= maxRaftAuthLevel {
+			// The level reached 2 after the check above.
+			return
+		}
+		reason := fmt.Sprintf("raft auth level stays at %d: this leader will not raise it, because RAFT_AUTH_MAX_LEVEL is %d", agreed, maxLevel)
+		if reason != st.authHoldingBack {
+			st.authHoldingBack = reason
+			st.log.WithFields(logrus.Fields{
+				"action":       "raft_auth_propose",
+				"agreed_level": agreed,
+			}).Info(reason)
+		}
+		return
+	}
 
 	if err := st.waitLeaderFSMCaughtUp(); err != nil {
 		st.log.WithField("action", "raft_auth_propose").Warnf("raft auth level proposer: %v", err)
