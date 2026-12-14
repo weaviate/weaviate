@@ -18,10 +18,12 @@ import (
 	"testing"
 
 	"github.com/go-openapi/strfmt"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/usecases/monitoring"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
@@ -82,6 +84,21 @@ func closeDroppedShard(t *testing.T, s *Shard) {
 	t.Helper()
 	require.NoError(t, s.ForEachVectorIndex(func(_ string, v VectorIndex) error { return v.Shutdown(testCtx()) }))
 	require.NoError(t, s.counter.Close())
+}
+
+func readShardGauges(m *monitoring.PrometheusMetrics) shardGauges {
+	return shardGauges{
+		loaded:    testutil.ToFloat64(m.ShardsLoaded),
+		loading:   testutil.ToFloat64(m.ShardsLoading),
+		unloaded:  testutil.ToFloat64(m.ShardsUnloaded),
+		unloading: testutil.ToFloat64(m.ShardsUnloading),
+	}
+}
+
+func movedGauges(g shardGauges, loaded, unloaded float64) shardGauges {
+	g.loaded += loaded
+	g.unloaded += unloaded
+	return g
 }
 
 func requireReopensWithObject(t *testing.T, idx *Index, id strfmt.UUID) {
@@ -198,12 +215,18 @@ func TestLazyLoadShard_TeardownPanicThenDropRemovesTheShard(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newUnloadFixture(t)
 			id := f.put(t)
-			armTeardownFlushPanic(t, f.lazy.currentShard())
+			s := f.lazy.currentShard()
+			metrics := s.metrics.baseMetrics
+			require.NotNil(t, metrics)
+			before := readShardGauges(metrics)
+			armTeardownFlushPanic(t, s)
 			panicked, err := runPanicked(func() error { return f.lazy.Shutdown(testCtx()) })
 			require.True(t, panicked)
 			require.NoError(t, err)
+			require.Equal(t, movedGauges(before, -1, 1), readShardGauges(metrics))
 
 			require.NoError(t, tt.drop(t, f))
+			require.Equal(t, movedGauges(before, -1, 0), readShardGauges(metrics))
 			require.Nil(t, f.index.shards.Load(f.name))
 			_, err = os.Stat(shardPath(f.index.path(), f.name))
 			require.ErrorIs(t, err, os.ErrNotExist)
@@ -221,12 +244,17 @@ func TestLazyLoadShard_TeardownPanicThenDropRemovesTheShard(t *testing.T) {
 func TestLazyLoadShard_TeardownPanicThenIndexDropRemovesTheIndex(t *testing.T) {
 	f := newUnloadFixture(t)
 	f.put(t)
-	armTeardownFlushPanic(t, f.lazy.currentShard())
+	s := f.lazy.currentShard()
+	metrics := s.metrics.baseMetrics
+	require.NotNil(t, metrics)
+	before := readShardGauges(metrics)
+	armTeardownFlushPanic(t, s)
 	panicked, err := runPanicked(func() error { return f.lazy.Shutdown(testCtx()) })
 	require.True(t, panicked)
 	require.NoError(t, err)
 
 	require.NoError(t, f.index.drop())
+	require.Equal(t, movedGauges(before, -1, 0), readShardGauges(metrics))
 	_, err = os.Stat(shardPath(f.index.path(), f.name))
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
