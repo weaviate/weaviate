@@ -299,3 +299,32 @@ func TestUserConfigUpdates(t *testing.T) {
 		}
 	})
 }
+
+// Changing or disabling the quantizer is refused before a class update is
+// proposed, not here: this validation also runs when a node replays its RAFT
+// log, which can hold such a change from a version that still accepted it.
+func TestUserConfigUpdates_QuantizerChangeIsLeftToTheProposer(t *testing.T) {
+	withQuantizer := func(name string) ent.UserConfig {
+		uc := ent.UserConfig{}
+		switch name {
+		case "pq":
+			uc.PQ.Enabled = true
+		case "sq":
+			uc.SQ.Enabled = true
+		case "rq":
+			uc.RQ = ent.RQConfig{Enabled: true, Bits: 8}
+		case "bq":
+			uc.BQ.Enabled = true
+		}
+		return uc
+	}
+
+	quantizers := []string{"none", "pq", "sq", "rq", "bq"}
+	for _, from := range quantizers {
+		for _, to := range quantizers {
+			t.Run(from+" to "+to, func(t *testing.T) {
+				require.NoError(t, ValidateUserConfigUpdate(withQuantizer(from), withQuantizer(to)))
+			})
+		}
+	}
+}

@@ -683,6 +683,15 @@ func (h *Handler) updateClass(ctx context.Context, className string, updated *mo
 	}
 
 	if initial != nil {
+		// Only what a user sends is checked. The updates a node sends itself
+		// copy the stored vector index configs, and run under a deadline that
+		// the read from the leader in this check does not observe.
+		if origin == api.ClassUpdateOriginUser {
+			if err := h.validateQuantizersUnchanged(className, initial, updated); err != nil {
+				return err
+			}
+		}
+
 		_, err := validateUpdatingMT(initial, updated)
 		if err != nil {
 			return err
@@ -1746,6 +1755,108 @@ func validateRQDistance(parsed, initialParsed schemaConfig.VectorIndexConfig) er
 				return fmt.Errorf("%s: %w", arm.name, err)
 			}
 			return err
+		}
+	}
+	return nil
+}
+
+// validateQuantizersUnchanged refuses an update that swaps or disables the
+// quantizer of a vector index that has one enabled. Like validateRQDistance it
+// runs on a schema write only, before the update is proposed, and never when
+// the update is applied: the RAFT log of a cluster that ran a version without
+// this check can hold such a change and has to replay it.
+//
+// As nothing repeats the check on apply, it compares against the class as the
+// schema leader holds it: a node that is behind has not seen what the class was
+// last changed to. local, this node's own copy, stands in when the leader
+// cannot be read. Nothing serializes the check with the proposal either, so of
+// two updates sent at the same time, each enabling another quantizer on an
+// uncompressed index, both can pass and the second is applied as a swap.
+func (h *Handler) validateQuantizersUnchanged(className string, local, updated *models.Class) error {
+	initial, err := h.vectorIndexConfigsOnLeader(className)
+	if err != nil {
+		if initial, err = h.vectorIndexConfigs(local); err != nil {
+			return err
+		}
+	}
+	configs, err := h.vectorIndexConfigs(updated)
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(configs))
+	for name := range configs {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if err := validateQuantizerUnchanged(initial[name], configs[name]); err != nil {
+			if name != "" {
+				return fmt.Errorf("target vector %q: %w", name, err)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// vectorIndexConfigsOnLeader is vectorIndexConfigs of the class as the schema
+// leader holds it. It fails when the leader cannot be read, does not know the
+// class, or sends a config this node cannot parse.
+func (h *Handler) vectorIndexConfigsOnLeader(className string) (map[string]schemaConfig.VectorIndexConfig, error) {
+	vclasses, err := h.schemaManager.ReadOnlyClassesFromLeader(className)
+	if err != nil {
+		return nil, err
+	}
+	vcls, ok := vclasses[className]
+	if !ok || vcls.Class == nil {
+		return nil, fmt.Errorf("class %q: %w", className, ErrNotFound)
+	}
+	return h.vectorIndexConfigs(vcls.Class)
+}
+
+// vectorIndexConfigs returns the typed config of every vector index of class,
+// the class-level one under the empty name. It parses the raw form a class has
+// after it was read from the leader.
+func (h *Handler) vectorIndexConfigs(class *models.Class) (map[string]schemaConfig.VectorIndexConfig, error) {
+	configs := map[string]schemaConfig.VectorIndexConfig{}
+	if modelsext.ClassHasLegacyVectorIndex(class) {
+		parsed, err := h.parseLegacyVectorIndexConfig(class)
+		if err != nil {
+			return nil, err
+		}
+		if parsed != nil {
+			configs[""] = parsed
+		}
+	}
+	for name, cfg := range class.VectorConfig {
+		if modelsext.IsVectorIndexDropped(cfg) {
+			continue
+		}
+		parsed, err := h.parseNamedVectorIndexConfig(name, cfg)
+		if err != nil {
+			return nil, err
+		}
+		if parsed != nil {
+			configs[name] = parsed
+		}
+	}
+	return configs, nil
+}
+
+// validateQuantizerUnchanged applies hnsw.ValidateQuantizerUnchanged to an
+// hnsw index and to the hnsw arm of a dynamic index. A config that is missing
+// or of another index type on either side has nothing to compare.
+func validateQuantizerUnchanged(initialParsed, parsed schemaConfig.VectorIndexConfig) error {
+	switch uc := parsed.(type) {
+	case hnsw.UserConfig:
+		if initialUC, ok := initialParsed.(hnsw.UserConfig); ok {
+			return hnsw.ValidateQuantizerUnchanged(initialUC, uc)
+		}
+	case dynamic.UserConfig:
+		if initialUC, ok := initialParsed.(dynamic.UserConfig); ok {
+			if err := hnsw.ValidateQuantizerUnchanged(initialUC.HnswUC, uc.HnswUC); err != nil {
+				return fmt.Errorf("hnsw: %w", err)
+			}
 		}
 	}
 	return nil
