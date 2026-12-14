@@ -125,7 +125,10 @@ func (h *hnsw) UpdateUserConfig(updated config.VectorIndexConfig, callback func(
 
 	h.acornSearch.Store(parsed.FilterStrategy == ent.FilterStrategyAcorn)
 
-	if !parsed.PQ.Enabled && !parsed.BQ.Enabled && !parsed.SQ.Enabled && !parsed.RQ.Enabled {
+	// An index that restored its quantizer from the commit log is compressed
+	// whatever the config enables, see followRestoredQuantizer.
+	if !parsed.PQ.Enabled && !parsed.BQ.Enabled && !parsed.SQ.Enabled && !parsed.RQ.Enabled &&
+		h.restoredQuantizer == "" {
 		callback()
 		return nil
 	}
@@ -149,6 +152,7 @@ func (h *hnsw) UpdateUserConfig(updated config.VectorIndexConfig, callback func(
 	h.sqConfig = parsed.SQ
 	h.bqConfig = parsed.BQ
 	h.rqConfig = parsed.RQ
+	h.followRestoredQuantizer()
 	h.compressActionLock.Unlock()
 	if h.asyncIndexingEnabled {
 		callback()
