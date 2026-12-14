@@ -28,18 +28,22 @@ import (
 func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 	var allowAll bool
 	var allowHosts []string
-	var allowWHosts []wildcard
+	var allowSuffix []string
 	for _, v := range strings.Split(appState.ServerConfig.Config.AllowHosts, ",") {
 		h := strings.ToLower(strings.TrimSpace(v))
 		if h == "*" {
 			allowAll = true
 			allowHosts = nil
-			allowWHosts = nil
+			allowSuffix = nil
 			break
-		} else if i := strings.IndexByte(h, '*'); i >= 0 {
-			// Split the host in two: start and end string without the *
-			w := wildcard{h[0:i], h[i+1:]}
-			allowWHosts = append(allowWHosts, w)
+		} else if strings.HasPrefix(h, "*.") {
+			if strings.Count(h, "*") > 1 {
+				appState.Logger.
+					WithField("pattern", h).
+					Warn(`ALLOW_HOSTS: pattern ignored, only leading ".*" is supported`)
+				continue
+			}
+			allowSuffix = append(allowSuffix, h[1:])
 		} else if h != "" {
 			allowHosts = append(allowHosts, h)
 		}
@@ -57,6 +61,7 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 		// and, as such, cannot be used in a DNS rebinding attack. An IP address and hosts
 		// on TLDs reserved for private/internal use are safe to accept.
 		knownHost := net.ParseIP(reqHost) != nil ||
+			(reqHost != "" && !strings.Contains(reqHost, ".")) ||
 			strings.HasSuffix(reqHost, ".localhost") ||
 			strings.HasSuffix(reqHost, ".local") ||
 			strings.HasSuffix(reqHost, ".internal")
@@ -69,8 +74,8 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 				}
 			}
 			if !ok {
-				for _, w := range allowWHosts {
-					if w.match(reqHost) {
+				for _, s := range allowSuffix {
+					if strings.HasSuffix(reqHost, s) {
 						ok = true
 					}
 				}
@@ -92,11 +97,4 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// wildcard matches patterns with 1 or less "*" glob.
-type wildcard struct{ prefix, suffix string }
-
-func (w wildcard) match(s string) bool {
-	return len(s) >= len(w.prefix+w.suffix) && strings.HasPrefix(s, w.prefix) && strings.HasSuffix(s, w.suffix)
 }

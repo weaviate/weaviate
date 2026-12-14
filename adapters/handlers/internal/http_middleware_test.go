@@ -63,8 +63,14 @@ func TestVerifyHost(t *testing.T) {
 		},
 		{
 			name:        "glob pattern",
-			requestHost: "example.com:80",
-			allowHosts:  "locahost,example.*",
+			requestHost: "app.example.com:80",
+			allowHosts:  "locahost,*.example.com",
+			wantCode:    http.StatusOK,
+		},
+		{
+			name:        "single-label hostname",
+			requestHost: "weaviate:80",
+			allowHosts:  "locahost,127.0.0.1",
 			wantCode:    http.StatusOK,
 		},
 		{
