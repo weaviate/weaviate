@@ -119,42 +119,50 @@ func TestLazyLoadShard_OpsDuringAnUnloadTeardown(t *testing.T) {
 	tests := []struct {
 		name string
 		op   func(t *testing.T, f *unloadFixture)
-		// waits: the op must wait out the teardown, as it reads the shard's files or shuts the shard itself.
-		waits, closes bool
-		reloadBuilds  string
+		// waitsIn: where the op waits out the teardown on the wrapper's mutex, as it reads the shard's files or shuts it.
+		waitsIn      string
+		closes       bool
+		reloadBuilds string
 	}{
 		{name: "cold reads", op: coldReadsDuringATeardown, reloadBuilds: "late"},
 		{name: "usage limit count of a shard read as loaded", op: func(t *testing.T, f *unloadFixture) {
 			require.EqualValues(t, 1, f.index.db.loadedShardObjectCount(testCtx(), f.index, f.name, f.lazy))
 		}},
-		{name: "probe shard data", waits: true, op: func(t *testing.T, f *unloadFixture) {
+		{name: "probe shard data", waitsIn: "(*LazyLoadShard).isLoadedAfterTeardown", op: func(t *testing.T, f *unloadFixture) {
 			hasData, hosted, err := f.index.IncomingProbeShardData(testCtx(), f.name)
 			require.NoError(t, err)
 			require.True(t, hasData)
 			require.True(t, hosted)
 		}},
 		{name: "beginClose", closes: true, op: func(t *testing.T, f *unloadFixture) { require.NoError(t, f.index.beginClose()) }},
-		{name: "Index.Shutdown", waits: true, closes: true, op: func(t *testing.T, f *unloadFixture) { require.NoError(t, f.index.Shutdown(testCtx())) }},
-		{name: "drop", waits: true, closes: true, op: func(t *testing.T, f *unloadFixture) { require.NoError(t, f.index.drop()) }},
+		{name: "Index.Shutdown", waitsIn: "(*LazyLoadShard).Shutdown", closes: true, op: func(t *testing.T, f *unloadFixture) {
+			require.NoError(t, f.index.Shutdown(testCtx()))
+		}},
+		{name: "drop", waitsIn: "(*LazyLoadShard).drop", closes: true, op: func(t *testing.T, f *unloadFixture) { require.NoError(t, f.index.drop()) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newUnloadFixture(t)
 			id := f.put(t)
 			release, done := unloadParkedInTeardown(t, f.lazy)
-			timeout := 5 * time.Second
-			if tt.waits {
-				timeout = 200 * time.Millisecond
+			returned := make(chan struct{})
+			if tt.waitsIn == "" {
+				tt.op(t, f)
+				close(returned)
+			} else {
+				enterrors.GoWrapper(func() {
+					defer close(returned)
+					tt.op(t, f)
+				}, f.index.logger)
+				awaitGoroutines(1, parkedOnMutex, tt.waitsIn)
 			}
-			returned, wait := returnsWithin(timeout, func() { tt.op(t, f) })
-			require.Equal(t, !tt.waits, returned, "the op waits on the teardown only when it must")
 			f.index.closeLock.RLock()
 			closed := f.index.closed
 			f.index.closeLock.RUnlock()
 			require.Equal(t, tt.closes, closed, "an index close never waits on the teardown's read")
 			release()
 			require.True(t, <-done)
-			wait()
+			<-returned
 			require.Nil(t, f.lazy.currentShard(), "nothing reloads the unloaded shard")
 			if !tt.closes {
 				require.True(t, f.exists(t, id))

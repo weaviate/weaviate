@@ -432,6 +432,15 @@ func TestStatusReadsOfABusyLoadedShardReadItLive(t *testing.T) {
 	}{
 		{name: "create lock held", collector: true, arm: holdCreateLock},
 		{name: "unload deciding", collector: true, arm: parkUnloadDeciding},
+		{name: "unload tearing down", collector: true, arm: func(t *testing.T, f *unloadFixture) func() {
+			release, unloaded := unloadParkedInTeardown(t, f.lazy)
+			unlock := holdCreateLock(t, f)
+			return func() {
+				unlock()
+				release()
+				require.True(t, <-unloaded)
+			}
+		}},
 		{name: "shut by other than an unload", collector: true, wantBusy: true, arm: func(t *testing.T, f *unloadFixture) func() {
 			s := f.lazy.currentShard()
 			unlock := holdCreateLock(t, f)

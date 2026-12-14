@@ -44,32 +44,54 @@ func publishAndReadDimensions(f *unloadFixture) DimensionMetrics {
 	}
 }
 
+func readLocalCount(f *unloadFixture, reads *unloadWindowReads) {
+	reads.Local, reads.LocalErr = f.index.db.LocalObjectCount(testCtx(), "")
+}
+
+func readNodeStatus(f *unloadFixture, reads *unloadWindowReads) {
+	node, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
+	reads.NodeCount, reads.NodeTotal, reads.Compressed = node.ObjectCount, total, node.Compressed
+}
+
+func readDimensions(f *unloadFixture, reads *unloadWindowReads) {
+	reads.Dims = publishAndReadDimensions(f)
+}
+
 // readUnloadWindow runs each read on its own goroutine, so one that blocks never delays the others.
 func readUnloadWindow(f *unloadFixture) unloadWindowReads {
 	var reads unloadWindowReads
 	var wg sync.WaitGroup
-	for _, read := range []func(){
-		func() { reads.Local, reads.LocalErr = f.index.db.LocalObjectCount(testCtx(), "") },
-		func() {
-			node, total := f.index.shardNodeStatus(testCtx(), f.name, f.lazy, 1, 1)
-			reads.NodeCount, reads.NodeTotal, reads.Compressed = node.ObjectCount, total, node.Compressed
-		},
-		func() { reads.Dims = publishAndReadDimensions(f) },
-	} {
+	for _, read := range []func(*unloadFixture, *unloadWindowReads){readLocalCount, readNodeStatus, readDimensions} {
 		wg.Add(1)
 		enterrors.GoWrapper(func() {
 			defer wg.Done()
-			read()
+			read(f, &reads)
 		}, f.index.logger)
 	}
 	wg.Wait()
 	return reads
 }
 
-func readUnloadWindowAsync(f *unloadFixture) <-chan unloadWindowReads {
-	out := make(chan unloadWindowReads, 1)
-	enterrors.GoWrapper(func() { out <- readUnloadWindow(f) }, f.index.logger)
-	return out
+// readDuringTheCapture reads the count inline while an unload is parked in its capture, and the reads that wait it out once parked on it.
+func readDuringTheCapture(t *testing.T, f *unloadFixture) unloadWindowReads {
+	t.Helper()
+	release, unloaded := unloadParkedInCapture(t, f)
+	var reads unloadWindowReads
+	readLocalCount(f, &reads)
+	var wg sync.WaitGroup
+	for _, read := range []func(*unloadFixture, *unloadWindowReads){readNodeStatus, readDimensions} {
+		wg.Add(1)
+		enterrors.GoWrapper(func() {
+			defer wg.Done()
+			read(f, &reads)
+		}, f.index.logger)
+	}
+	awaitGoroutines(1, parkedOnRWRLock, "(*Index).getLoadedShardCloseLocked", "db.readNodeStatus(")
+	awaitGoroutines(1, "(*LazyLoadShard).loadState", "db.readDimensions(")
+	release()
+	require.True(t, <-unloaded)
+	wg.Wait()
+	return reads
 }
 
 func TestReadsAcrossAnIdleUnloadAndItsReloadNeverMissTheShard(t *testing.T) {
@@ -93,11 +115,7 @@ func TestReadsAcrossAnIdleUnloadAndItsReloadNeverMissTheShard(t *testing.T) {
 			require.EqualValues(t, idleDimsObjects, want.Local)
 			require.NotZero(t, want.Dims)
 
-			release, unloaded := unloadParkedInCapture(t, f)
-			captured := readUnloadWindowAsync(f)
-			release()
-			require.True(t, <-unloaded)
-			require.Equal(t, want, <-captured, "a read started while the unload captures the shard's figures")
+			require.Equal(t, want, readDuringTheCapture(t, f), "a read while the unload captures the shard's figures")
 			require.Equal(t, want, readUnloadWindow(f), "a read of the idle-unloaded shard")
 
 			var reads unloadWindowReads
@@ -106,7 +124,7 @@ func TestReadsAcrossAnIdleUnloadAndItsReloadNeverMissTheShard(t *testing.T) {
 			forceLoad(t, f)
 			require.Equal(t, want, reads, "a read once a reload cleared idleUnloaded")
 
-			release, unloaded = unloadParkedInTeardown(t, f.lazy)
+			release, unloaded := unloadParkedInTeardown(t, f.lazy)
 			reads = readUnloadWindow(f)
 			release()
 			require.True(t, <-unloaded)

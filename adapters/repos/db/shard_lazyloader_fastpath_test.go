@@ -135,8 +135,14 @@ func TestLazyLoadShard_LoadedWrapperSkipsItsMutexUnlessAnUnloadDecides(t *testin
 
 func TestLazyLoadShard_ConcurrentRequestsWaitOnAnUnloadTeardownAndReloadOnce(t *testing.T) {
 	ops := fastPathOps()
-	for _, op := range []fastPathOp{ops[0], ops[3]} {
-		t.Run(op.name, func(t *testing.T) {
+	for _, tt := range []struct {
+		op      fastPathOp
+		waiting func(f *unloadFixture) int
+	}{
+		{op: ops[0], waiting: func(f *unloadFixture) int { return reloadJoined(f.lazy) }},
+		{op: ops[3], waiting: func(*unloadFixture) int { return goroutinesShowing(parkedOnMutex, "(*LazyLoadShard).load(") }},
+	} {
+		t.Run(tt.op.name, func(t *testing.T) {
 			f := newUnloadFixture(t)
 			id := f.put(t)
 			victim := f.lazy.currentShard()
@@ -144,13 +150,9 @@ func TestLazyLoadShard_ConcurrentRequestsWaitOnAnUnloadTeardownAndReloadOnce(t *
 
 			results := make([]<-chan fastPathResult, 8)
 			for i := range results {
-				results[i] = runFastPathOp(f, op, id)
+				results[i] = runFastPathOp(f, tt.op, id)
 			}
-			select {
-			case r := <-results[0]:
-				t.Fatalf("finished during the teardown: %+v", r)
-			case <-time.After(100 * time.Millisecond):
-			}
+			awaitState(func() bool { return tt.waiting(f) == len(results) })
 			proceed()
 			require.True(t, <-unloaded)
 			for _, done := range results {

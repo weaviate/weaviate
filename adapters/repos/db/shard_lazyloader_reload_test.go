@@ -12,6 +12,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -152,6 +153,45 @@ func awaitState(cond func() bool) {
 	for !cond() {
 		runtime.Gosched()
 	}
+}
+
+// Wait-reason headers of a goroutine dump, for a goroutine parked on a mutex.
+const (
+	parkedOnMutex   = "[sync.Mutex.Lock"
+	parkedOnRWRLock = "[sync.RWMutex.RLock"
+)
+
+// awaitGoroutines polls the goroutine dump with no deadline until n goroutines show every part.
+func awaitGoroutines(n int, parts ...string) {
+	awaitState(func() bool { return goroutinesShowing(parts...) == n })
+}
+
+func goroutinesShowing(parts ...string) int {
+	buf := make([]byte, 1<<20)
+	for {
+		size := runtime.Stack(buf, true)
+		if size < len(buf) {
+			buf = buf[:size]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	count := 0
+	for _, g := range bytes.Split(buf, []byte("\n\n")) {
+		if showsAll(g, parts) {
+			count++
+		}
+	}
+	return count
+}
+
+func showsAll(stack []byte, parts []string) bool {
+	for _, p := range parts {
+		if !bytes.Contains(stack, []byte(p)) {
+			return false
+		}
+	}
+	return true
 }
 
 func TestDetachedReloadEndsWithTheCallersContext(t *testing.T) {
@@ -434,22 +474,18 @@ func TestDetachedReloadNeverRecreatesAShardRemovedMeanwhile(t *testing.T) {
 				if tt.midLoad {
 					park := parkLoads(t, f)
 					got = req.start(f, &remote)
-					park.awaitEntered(t)
+					<-park.entered
 					left := make(chan struct{})
 					enterrors.GoWrapper(func() { tt.leave(t, f); close(left) }, f.index.logger)
-					require.Eventually(t, func() bool {
+					awaitState(func() bool {
 						if f.index.shardCreateLocks.TryRLock(f.name) {
 							f.index.shardCreateLocks.RUnlock(f.name)
 							return false
 						}
 						return true
-					}, 10*time.Second, time.Millisecond)
+					})
 					park.release()
-					select {
-					case <-left:
-					case <-time.After(10 * time.Second):
-						require.FailNow(t, "the removal never finished")
-					}
+					<-left
 				} else {
 					var fl *reloadFlight
 					fl, got = holdReload(f, func() <-chan shardResult { return req.start(f, &remote) })
