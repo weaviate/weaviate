@@ -1060,10 +1060,6 @@ func (l *LazyLoadShard) putObjectLSM(ctx context.Context, object *storobj.Object
 	return l.mustLoad(context.Background()).putObjectLSM(ctx, object, idBytes)
 }
 
-func (l *LazyLoadShard) mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument, idBytes []byte) (mutableMergeResult, error) {
-	return l.mustLoad(context.Background()).mutableMergeObjectLSM(ctx, merge, idBytes)
-}
-
 func (l *LazyLoadShard) updatePropertySpecificIndices(ctx context.Context, object *storobj.Object, status objectInsertStatus) error {
 	return l.mustLoad(context.Background()).updatePropertySpecificIndices(ctx, object, status)
 }

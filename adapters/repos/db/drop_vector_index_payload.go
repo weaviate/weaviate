@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
@@ -517,7 +518,7 @@ func decodeDropVectorIndexPayload(data []byte) (*DropVectorIndexTaskPayload, err
 	for _, t := range p.Targets {
 		// Targets are filepath.Joined and os.RemoveAll'd by removeVectorIndexFiles;
 		// reject empty / separators / ".." so a target can't escape the shard dir.
-		if t == "" || strings.ContainsAny(t, `/\`) || strings.Contains(t, "..") {
+		if !helpers.DropTaskAcceptsTargetVector(t) {
 			return nil, fmt.Errorf("drop-vector-index payload has an invalid target name %q", t)
 		}
 	}

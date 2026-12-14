@@ -532,6 +532,12 @@ func (s *Shard) removeVectorIndexArtifacts(ctx context.Context, name string, rec
 // and deletes what its record says it owns. No record, nothing owned: a
 // skipped vector, or a drop that already completed.
 func (s *Shard) DropVectorIndex(ctx context.Context, targetVector string) error {
+	// A named vector called "" would address the legacy vector's index,
+	// mapping record, files and dynamic state.
+	if targetVector == "" {
+		return nil
+	}
+
 	rec, recorded, err := s.mapping.Get(targetVector)
 	if err != nil {
 		return fmt.Errorf("drop vector %q: %w", targetVector, err)
