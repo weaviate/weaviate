@@ -405,7 +405,10 @@ func (h *dynUserHandler) resolveUserKeyForCreate(principal *models.Principal, ra
 		return "", "", err
 	}
 
-	if principal == nil || principal.IsGlobalOperator {
+	confined := namespacing.ConfinedNamespace(principal)
+	// "" is a global operator: it has no namespace of its own, so the id names
+	// the target one (an unclassified principal lands here too and RBAC denies it).
+	if confined == "" {
 		ns = namespacing.NamespaceFromQualified(raw)
 		if ns == "" {
 			return "", "", errors.New(`a namespace-qualified user name "<namespace>:<user>" is required`)
@@ -421,7 +424,7 @@ func (h *dynUserHandler) resolveUserKeyForCreate(principal *models.Principal, ra
 	if err := validateUserName(raw); err != nil {
 		return "", "", err
 	}
-	return apikey.MakeUserKey(raw, principal.Namespace), principal.Namespace, nil
+	return apikey.MakeUserKey(raw, confined), confined, nil
 }
 
 func (h *dynUserHandler) createUser(params users.CreateUserParams, principal *models.Principal) middleware.Responder {

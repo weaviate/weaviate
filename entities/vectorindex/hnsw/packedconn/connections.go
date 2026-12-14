@@ -14,6 +14,7 @@ package packedconn
 import (
 	"fmt"
 	"math"
+	"unsafe"
 )
 
 const (
@@ -32,19 +33,111 @@ const (
 	SCHEME_8BYTE = 4 // 8 bytes per value (full uint64)
 )
 
+const (
+	// MaxLayerLinks is the largest count the 12 bits in packed can hold. A
+	// layer stores no bytes for links past it: they could never be read.
+	MaxLayerLinks = 4095
+	// maxLayerBytes is the largest encoded layer the 16-bit length can hold.
+	// MaxLayerLinks links of at most 8 bytes are 32760 bytes.
+	maxLayerBytes = math.MaxUint16
+)
+
+func schemeWidth(scheme uint8) int {
+	switch scheme {
+	case SCHEME_2BYTE:
+		return 2
+	case SCHEME_3BYTE:
+		return 3
+	case SCHEME_4BYTE:
+		return 4
+	case SCHEME_5BYTE:
+		return 5
+	default:
+		return 8
+	}
+}
+
+// LayerData is one layer's encoded links. The bytes are kept as a pointer with
+// a 16-bit length and capacity, not as a slice, so that the struct is 16 bytes.
 type LayerData struct {
-	data []byte
+	data *byte
+	len  uint16
+	cap  uint16
 	// Packed scheme (4 bits) and count (12 bits)
 	// scheme is in lower 4 bits, count in upper 12 bits
 	packed uint16
+	// extra fills the struct to 16 bytes. Connections keeps its layer count and
+	// owner byte in the extra of layer 0, so set and clear must not touch it.
+	extra [2]uint8
+}
+
+const (
+	extraLayerCount = 0
+	extraOwnerByte  = 1
+)
+
+func (layer *LayerData) bytes() []byte {
+	return unsafe.Slice(layer.data, layer.len)
+}
+
+func (layer *LayerData) bytesWithCapacity() []byte {
+	return unsafe.Slice(layer.data, layer.cap)[:layer.len]
+}
+
+func (layer *LayerData) setBytes(encoded []byte) {
+	if len(encoded) > maxLayerBytes {
+		panic("packedconn: layer does not fit its 16-bit length")
+	}
+	layer.data = unsafe.SliceData(encoded)
+	layer.len = uint16(len(encoded))
+	// spare capacity past the limit cannot be recorded and is not used
+	layer.cap = uint16(min(cap(encoded), maxLayerBytes))
+}
+
+func (layer *LayerData) set(encoded []byte, packed uint16) {
+	layer.setBytes(encoded)
+	layer.packed = packed
+}
+
+func (layer *LayerData) clear() {
+	layer.set(nil, 0)
 }
 
 // Connections holds a node's neighbours per layer. Layer 0 is stored in the
 // struct itself; the upper layers, which few nodes have, sit behind a pointer.
 type Connections struct {
-	layer0     LayerData
-	upper      *[]LayerData // layers 1 and up, nil for single-layer nodes
-	layerCount uint8
+	// a copy would carry or drop the owner byte: go vet reports most copies,
+	// not one of a call's result (*f()) or a fresh value; hnsw tests catch those
+	_      noCopy
+	layer0 LayerData
+	upper  *[]LayerData // layers 1 and up, nil for single-layer nodes
+}
+
+// noCopy makes the copylocks check of go vet report most copies of a struct
+// that holds it. It has no size.
+type noCopy struct{}
+
+func (*noCopy) Lock()   {}
+func (*noCopy) Unlock() {}
+
+func (c *Connections) OwnerByte() uint8 {
+	return c.layer0.extra[extraOwnerByte]
+}
+
+// SetOwnerByte stores one byte for the struct that embeds the Connections.
+// Data() does not write it, TakeFrom keeps it, and the lock of the embedding
+// struct must guard it.
+func (c *Connections) SetOwnerByte(b uint8) {
+	c.layer0.extra[extraOwnerByte] = b
+}
+
+// TakeFrom makes c hold the layers of src and keeps the owner byte of c. The
+// two share the layers afterwards, so src must not be used again.
+func (c *Connections) TakeFrom(src *Connections) {
+	owner := c.OwnerByte()
+	c.layer0 = src.layer0
+	c.upper = src.upper
+	c.SetOwnerByte(owner)
 }
 
 func (c *Connections) layer(i uint8) *LayerData {
@@ -65,7 +158,7 @@ func (c *Connections) setLayerCount(n uint8) {
 			*c.upper = append(*c.upper, make([]LayerData, int(n-1)-len(*c.upper))...)
 		}
 	}
-	c.layerCount = n
+	c.layer0.extra[extraLayerCount] = n
 }
 
 func NewWithMaxLayer(maxLayer uint8) (*Connections, error) {
@@ -110,20 +203,21 @@ func NewWithData(data []byte) *Connections {
 			break // Malformed data
 		}
 
+		// A stored layer can be longer than its count says, because the count
+		// stops at MaxLayerLinks. Only the bytes of the counted links are used.
+		used := min(int(dataLen), int(unpackCount(packed))*schemeWidth(unpackScheme(packed)))
+
 		// empty layers are nil, the same as layers built in memory
 		var layerData []byte
-		if dataLen > 0 {
+		if used > 0 {
 			// View into the caller's blob rather than a copy. cap==len forces any
 			// later append on this layer to reallocate instead of writing into the
 			// blob and corrupting the neighboring layer's bytes.
-			layerData = data[offset : offset+int(dataLen) : offset+int(dataLen)]
+			layerData = data[offset : offset+used : offset+used]
 		}
 		offset += int(dataLen)
 
-		*c.layer(i) = LayerData{
-			data:   layerData,
-			packed: packed,
-		}
+		c.layer(i).set(layerData, packed)
 	}
 
 	return &c
@@ -142,12 +236,12 @@ func NewWithElements(elements [][]uint64) (*Connections, error) {
 }
 
 func (c *Connections) AddLayer() {
-	c.setLayerCount(c.layerCount + 1)
+	c.setLayerCount(c.Layers() + 1)
 }
 
 func (c *Connections) GrowLayersTo(newLayers uint8) {
 	targetCount := newLayers + 1
-	if targetCount <= c.layerCount {
+	if targetCount <= c.Layers() {
 		return
 	}
 	c.setLayerCount(targetCount)
@@ -285,10 +379,7 @@ func decodeValues(data []byte, scheme uint8, count uint32) []uint64 {
 
 // Helper functions for packed scheme and count
 func packSchemeAndCount(scheme uint8, count uint32) uint16 {
-	if count > 4095 { // 2^12 - 1
-		count = 4095
-	}
-	return uint16(scheme) | uint16(count)<<4
+	return uint16(scheme) | uint16(min(count, MaxLayerLinks))<<4
 }
 
 func unpackScheme(packed uint16) uint8 {
@@ -300,27 +391,23 @@ func unpackCount(packed uint16) uint32 {
 }
 
 func (c *Connections) ReplaceLayer(layer uint8, conns []uint64) {
-	if layer >= c.layerCount {
+	if layer >= c.Layers() {
 		c.GrowLayersTo(layer)
 	}
 
 	if len(conns) == 0 {
-		*c.layer(layer) = LayerData{}
+		c.layer(layer).clear()
 		return
 	}
 
 	scheme := determineOptimalScheme(conns)
-	data := encodeValues(conns, scheme)
-
-	*c.layer(layer) = LayerData{
-		data:   data,
-		packed: packSchemeAndCount(scheme, uint32(len(conns))),
-	}
+	conns = conns[:min(len(conns), MaxLayerLinks)]
+	c.layer(layer).set(encodeValues(conns, scheme), packSchemeAndCount(scheme, uint32(len(conns))))
 }
 
 // Fast insertion optimized for append-only operations
 func (c *Connections) InsertAtLayer(conn uint64, layer uint8) {
-	if layer >= c.layerCount {
+	if layer >= c.Layers() {
 		c.GrowLayersTo(layer)
 	}
 
@@ -330,7 +417,7 @@ func (c *Connections) InsertAtLayer(conn uint64, layer uint8) {
 	if layerData.packed == 0 {
 		scheme := determineOptimalScheme([]uint64{conn})
 		layerData.packed = packSchemeAndCount(scheme, 1)
-		layerData.data = encodeValues([]uint64{conn}, scheme)
+		layerData.setBytes(encodeValues([]uint64{conn}, scheme))
 		return
 	}
 
@@ -339,10 +426,11 @@ func (c *Connections) InsertAtLayer(conn uint64, layer uint8) {
 	currentScheme := unpackScheme(layerData.packed)
 	if requiredScheme > currentScheme {
 		// Need to upgrade scheme - decode, append, re-encode
-		values := decodeValues(layerData.data, currentScheme, unpackCount(layerData.packed))
+		values := decodeValues(layerData.bytes(), currentScheme, unpackCount(layerData.packed))
 		values = append(values, conn)
+		values = values[:min(len(values), MaxLayerLinks)]
 		layerData.packed = packSchemeAndCount(requiredScheme, uint32(len(values)))
-		layerData.data = encodeValues(values, requiredScheme)
+		layerData.setBytes(encodeValues(values, requiredScheme))
 		return
 	}
 
@@ -355,27 +443,17 @@ func (c *Connections) appendToLayer(conn uint64, layer uint8) {
 	layerData := c.layer(layer)
 	scheme := unpackScheme(layerData.packed)
 	count := unpackCount(layerData.packed)
-
-	var bytesNeeded int
-	switch scheme {
-	case SCHEME_2BYTE:
-		bytesNeeded = 2
-	case SCHEME_3BYTE:
-		bytesNeeded = 3
-	case SCHEME_4BYTE:
-		bytesNeeded = 4
-	case SCHEME_5BYTE:
-		bytesNeeded = 5
-	case SCHEME_8BYTE:
-		bytesNeeded = 8
-	default:
-		bytesNeeded = 8 // Safe fallback
+	if count >= MaxLayerLinks {
+		return
 	}
 
-	// Smart capacity management in limits - grow more conservatively than Go's default doubling
-	if len(layerData.data)+bytesNeeded > cap(layerData.data) && len(layerData.data)+bytesNeeded <= DefaultMaxCapacity*bytesNeeded {
+	data := layerData.bytesWithCapacity()
+	bytesNeeded := schemeWidth(scheme)
 
-		currentLen := len(layerData.data)
+	// Smart capacity management in limits - grow more conservatively than Go's default doubling
+	if len(data)+bytesNeeded > cap(data) && len(data)+bytesNeeded <= DefaultMaxCapacity*bytesNeeded {
+
+		currentLen := len(data)
 		// We can assume this due to previous check
 		maxCapacity := DefaultMaxCapacity * bytesNeeded
 
@@ -405,31 +483,31 @@ func (c *Connections) appendToLayer(conn uint64, layer uint8) {
 		}
 
 		newData := make([]byte, currentLen, target)
-		copy(newData, layerData.data)
-		layerData.data = newData
+		copy(newData, data)
+		data = newData
 	}
 
 	switch scheme {
 	case SCHEME_2BYTE:
-		layerData.data = append(layerData.data,
+		data = append(data,
 			byte(conn),
 			byte(conn>>8))
 
 	case SCHEME_3BYTE:
-		layerData.data = append(layerData.data,
+		data = append(data,
 			byte(conn),
 			byte(conn>>8),
 			byte(conn>>16))
 
 	case SCHEME_4BYTE:
-		layerData.data = append(layerData.data,
+		data = append(data,
 			byte(conn),
 			byte(conn>>8),
 			byte(conn>>16),
 			byte(conn>>24))
 
 	case SCHEME_5BYTE:
-		layerData.data = append(layerData.data,
+		data = append(data,
 			byte(conn),
 			byte(conn>>8),
 			byte(conn>>16),
@@ -438,15 +516,15 @@ func (c *Connections) appendToLayer(conn uint64, layer uint8) {
 
 	case SCHEME_8BYTE:
 		for j := 0; j < 8; j++ {
-			layerData.data = append(layerData.data, byte(conn>>(j*8)))
+			data = append(data, byte(conn>>(j*8)))
 		}
 	}
 
-	layerData.packed = packSchemeAndCount(scheme, count+1)
+	layerData.set(data, packSchemeAndCount(scheme, count+1))
 }
 
 func (c *Connections) BulkInsertAtLayer(conns []uint64, layer uint8) {
-	if layer >= c.layerCount {
+	if layer >= c.Layers() {
 		c.GrowLayersTo(layer)
 	}
 
@@ -459,8 +537,9 @@ func (c *Connections) BulkInsertAtLayer(conns []uint64, layer uint8) {
 	if layerData.packed == 0 {
 		// Empty layer - just encode all values
 		scheme := determineOptimalScheme(conns)
+		conns = conns[:min(len(conns), MaxLayerLinks)]
 		layerData.packed = packSchemeAndCount(scheme, uint32(len(conns)))
-		layerData.data = encodeValues(conns, scheme)
+		layerData.setBytes(encodeValues(conns, scheme))
 		return
 	}
 
@@ -471,44 +550,49 @@ func (c *Connections) BulkInsertAtLayer(conns []uint64, layer uint8) {
 	if requiredScheme <= currentScheme {
 		// Current scheme is sufficient - just append encoded bytes
 		currentCount := unpackCount(layerData.packed)
+		conns = conns[:min(len(conns), MaxLayerLinks-int(currentCount))]
+		if len(conns) == 0 {
+			return
+		}
 		newCount := currentCount + uint32(len(conns))
 
 		// Encode new values using current scheme and append
 		newData := encodeValues(conns, currentScheme)
-		layerData.data = append(layerData.data, newData...)
+		layerData.setBytes(append(layerData.bytesWithCapacity(), newData...))
 		layerData.packed = packSchemeAndCount(currentScheme, newCount)
 		return
 	}
 
 	// Need to upgrade scheme - decode existing, merge, and re-encode
-	existing := decodeValues(layerData.data, currentScheme, unpackCount(layerData.packed))
+	existing := decodeValues(layerData.bytes(), currentScheme, unpackCount(layerData.packed))
 	all := append(existing, conns...)
 
 	scheme := determineOptimalScheme(all)
+	all = all[:min(len(all), MaxLayerLinks)]
 	layerData.packed = packSchemeAndCount(scheme, uint32(len(all)))
-	layerData.data = encodeValues(all, scheme)
+	layerData.setBytes(encodeValues(all, scheme))
 }
 
 func (c *Connections) Data() []byte {
-	if c.layerCount == 0 {
+	if c.Layers() == 0 {
 		return []byte{0}
 	}
 
 	// Calculate total size
 	totalSize := 1 // layer count
-	for i := uint8(0); i < c.layerCount; i++ {
-		totalSize += 2                    // packed scheme and count
-		totalSize += 4                    // data length
-		totalSize += len(c.layer(i).data) // data
+	for i := uint8(0); i < c.Layers(); i++ {
+		totalSize += 2                   // packed scheme and count
+		totalSize += 4                   // data length
+		totalSize += int(c.layer(i).len) // data
 	}
 
 	data := make([]byte, totalSize)
 	offset := 0
 
-	data[offset] = c.layerCount
+	data[offset] = c.Layers()
 	offset++
 
-	for i := uint8(0); i < c.layerCount; i++ {
+	for i := uint8(0); i < c.Layers(); i++ {
 		layer := c.layer(i)
 
 		// Write packed scheme and count (2 bytes, little endian)
@@ -517,7 +601,7 @@ func (c *Connections) Data() []byte {
 		offset += 2
 
 		// Write data length (4 bytes, little endian)
-		dataLen := uint32(len(layer.data))
+		dataLen := uint32(layer.len)
 		data[offset] = byte(dataLen)
 		data[offset+1] = byte(dataLen >> 8)
 		data[offset+2] = byte(dataLen >> 16)
@@ -525,15 +609,15 @@ func (c *Connections) Data() []byte {
 		offset += 4
 
 		// Write data
-		copy(data[offset:], layer.data)
-		offset += len(layer.data)
+		copy(data[offset:], layer.bytes())
+		offset += int(layer.len)
 	}
 
 	return data
 }
 
 func (c *Connections) LenAtLayer(layer uint8) int {
-	if layer >= c.layerCount {
+	if layer >= c.Layers() {
 		return 0
 	}
 	return int(unpackCount(c.layer(layer).packed))
@@ -543,16 +627,16 @@ func (c *Connections) LenAtLayer(layer uint8) int {
 var emptyConnections = []uint64{}
 
 func (c *Connections) GetLayer(layer uint8) []uint64 {
-	if layer >= c.layerCount || c.layer(layer).packed == 0 {
+	if layer >= c.Layers() || c.layer(layer).packed == 0 {
 		return emptyConnections
 	}
 
 	layerData := c.layer(layer)
-	return decodeValues(layerData.data, unpackScheme(layerData.packed), unpackCount(layerData.packed))
+	return decodeValues(layerData.bytes(), unpackScheme(layerData.packed), unpackCount(layerData.packed))
 }
 
 func (c *Connections) CopyLayer(conns []uint64, layer uint8) []uint64 {
-	if layer >= c.layerCount || c.layer(layer).packed == 0 {
+	if layer >= c.Layers() || c.layer(layer).packed == 0 {
 		return conns[:0]
 	}
 
@@ -565,24 +649,24 @@ func (c *Connections) CopyLayer(conns []uint64, layer uint8) []uint64 {
 		conns = conns[:count]
 	}
 
-	decodeInto(layerData.data, unpackScheme(layerData.packed), uint32(count), conns)
+	decodeInto(layerData.bytes(), unpackScheme(layerData.packed), uint32(count), conns)
 	return conns
 }
 
 func (c *Connections) Layers() uint8 {
-	return c.layerCount
+	return c.layer0.extra[extraLayerCount]
 }
 
 func (c *Connections) IterateOnLayers(f func(layer uint8, conns []uint64)) {
-	for layer := uint8(0); layer < c.layerCount; layer++ {
+	for layer := uint8(0); layer < c.Layers(); layer++ {
 		conns := c.GetLayer(layer)
 		f(layer, conns)
 	}
 }
 
 func (c *Connections) GetAllLayers() [][]uint64 {
-	result := make([][]uint64, c.layerCount)
-	for i := uint8(0); i < c.layerCount; i++ {
+	result := make([][]uint64, c.Layers())
+	for i := uint8(0); i < c.Layers(); i++ {
 		result[i] = c.GetLayer(i)
 	}
 	return result
@@ -599,7 +683,7 @@ func (c *Connections) Iterator() *LayerIterator {
 	return &LayerIterator{
 		connections:  c,
 		currentLayer: 0,
-		maxLayers:    c.layerCount,
+		maxLayers:    c.Layers(),
 	}
 }
 
@@ -636,11 +720,11 @@ func (c *Connections) ElementIterator(layer uint8) *LayerElementIterator {
 	maxIndex := 0
 	var values []uint64
 
-	if layer < c.layerCount && c.layer(layer).packed != 0 {
+	if layer < c.Layers() && c.layer(layer).packed != 0 {
 		maxIndex = int(unpackCount(c.layer(layer).packed))
 		// Decode values once for the iterator's lifetime
 		layerData := c.layer(layer)
-		values = decodeValues(layerData.data, unpackScheme(layerData.packed), uint32(maxIndex))
+		values = decodeValues(layerData.bytes(), unpackScheme(layerData.packed), uint32(maxIndex))
 	}
 
 	return &LayerElementIterator{
@@ -693,8 +777,7 @@ func (iter *LayerElementIterator) Count() int {
 }
 
 func (c *Connections) ClearLayer(layer uint8) {
-	if layer < c.layerCount {
-		c.layer(layer).data = c.layer(layer).data[:0]
-		c.layer(layer).packed = 0
+	if layer < c.Layers() {
+		c.layer(layer).clear()
 	}
 }

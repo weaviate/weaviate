@@ -45,7 +45,7 @@ func TestDeleteEntrypoint_KeepsConcurrentPromotion(t *testing.T) {
 	f.index.RUnlock()
 
 	deny := &onContainsAllowList{AllowList: helpers.NewAllowList(ep), trigger: lastSlot, hook: func() {
-		node := &vertex{level: 2}
+		node := newVertex(2)
 		node.connections.GrowLayersTo(2)
 		require.NoError(t, f.index.publishNode(4, node, f.vectors[4]))
 		f.index.Lock()
@@ -104,7 +104,7 @@ func TestPickEntrypoint_SkipsUnlinkedNodeUnderMaintenance(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newBootstrapFixture(t, false)
 			ep := f.index.getEntrypoint()
-			node := &vertex{level: 1}
+			node := newVertex(1)
 			node.connections.GrowLayersTo(1)
 			require.NoError(t, f.index.publishNode(4, node, f.vectors[4]))
 			for _, level := range tc.linksAt {

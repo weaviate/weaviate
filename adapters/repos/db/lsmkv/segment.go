@@ -38,7 +38,6 @@ import (
 	"github.com/weaviate/weaviate/entities/diskio"
 	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/schema"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/memwatch"
 	"github.com/weaviate/weaviate/usecases/mmap"
@@ -253,7 +252,6 @@ func newSegment(path string, logger logrus.FieldLogger, metrics *Metrics,
 
 	defer func() {
 		if p := recover(); p != nil {
-			entsentry.Recover(p)
 			rerr = fmt.Errorf("unexpected error loading segment %q: %v", path, p)
 		}
 		if rerr == nil {

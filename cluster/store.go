@@ -159,10 +159,6 @@ type Config struct {
 	// IsLocalHost only required when running Weaviate from the console in localhost
 	IsLocalHost bool
 
-	// SentryEnabled configures the sentry integration to add internal middlewares to rpc client/server to set spans &
-	// capture traces
-	SentryEnabled bool
-
 	// TelemetryEnabled reports whether telemetry is enabled on this node.
 	TelemetryEnabled bool
 

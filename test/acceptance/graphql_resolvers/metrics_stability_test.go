@@ -18,6 +18,8 @@ import (
 	"math"
 	"math/rand"
 	"net/http"
+	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -34,21 +36,87 @@ import (
 
 const metricClassPrefix = "MetricsClassPrefix"
 
+// metricsCount checks that the number of metric series does not grow with the
+// number of classes. Comparing raw line counts is flaky: some series are only
+// registered on their first event (e.g. the first compaction), which can land
+// between the two scrapes. Those carry bounded label values, whereas a series
+// keyed per class or shard adds a new label value for every added class.
 func metricsCount(t *testing.T) {
-	defer cleanupMetricsClasses(t, 0, 20)
-	createImportQueryMetricsClasses(t, 0, 10)
-	backupID := startBackup(t, 0, 10)
+	const classesPerRound = 10
+	defer cleanupMetricsClasses(t, 0, 2*classesPerRound)
+	createImportQueryMetricsClasses(t, 0, classesPerRound)
+	backupID := startBackup(t, 0, classesPerRound)
 	helper.ExpectBackupEventuallyCreated(t, backupID, "filesystem", nil, helper.WithPollInterval(time.Second), helper.WithDeadline(helper.MaxDeadline))
-	metricsLinesBefore, linesBefore := countMetricsLines(t)
-	createImportQueryMetricsClasses(t, 10, 20)
-	backupID = startBackup(t, 0, 20)
+	linesBefore := scrapeMetricsLines(t)
+	createImportQueryMetricsClasses(t, classesPerRound, 2*classesPerRound)
+	backupID = startBackup(t, 0, 2*classesPerRound)
 	helper.ExpectBackupEventuallyCreated(t, backupID, "filesystem", nil, helper.WithPollInterval(time.Second), helper.WithDeadline(helper.MaxDeadline))
-	metricsLinesAfter, linesAfter := countMetricsLines(t)
-	if metricsLinesAfter != metricsLinesBefore {
-		t.Logf("metric lines before:\n%s\n", strings.Join(linesBefore, "\n"))
-		t.Logf("metric lines after:\n%s\n", strings.Join(linesAfter, "\n"))
+	linesAfter := scrapeMetricsLines(t)
+
+	added := addedSeries(linesBefore, linesAfter)
+	if len(added) > 0 {
+		t.Logf("series added after creating %d more classes:\n%s", classesPerRound, strings.Join(added, "\n"))
 	}
-	assert.Equal(t, metricsLinesBefore, metricsLinesAfter, "number of metrics should not have changed")
+	assert.Empty(t, labelsScalingWithClasses(added, classesPerRound),
+		"metric labels must not get a new value per class or shard")
+}
+
+var (
+	seriesLineRe = regexp.MustCompile(`^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(.*)\})?\s`)
+	labelPairRe  = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"`)
+)
+
+// addedSeries returns the series, without their values, present in after but
+// not in before.
+func addedSeries(before, after []string) []string {
+	seen := make(map[string]struct{}, len(before))
+	for _, line := range before {
+		if m := seriesLineRe.FindStringSubmatch(line); m != nil {
+			seen[m[0]] = struct{}{}
+		}
+	}
+	var added []string
+	for _, line := range after {
+		m := seriesLineRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if _, ok := seen[m[0]]; !ok {
+			added = append(added, strings.TrimSpace(m[0]))
+		}
+	}
+	return added
+}
+
+// labelsScalingWithClasses returns "metric/label" for every label that got at
+// least classesAdded distinct values across the added series. Histogram
+// buckets and summary quantiles are bounded and skipped.
+func labelsScalingWithClasses(added []string, classesAdded int) []string {
+	values := map[string]map[string]struct{}{}
+	for _, series := range added {
+		m := seriesLineRe.FindStringSubmatch(series + " ")
+		if m == nil {
+			continue
+		}
+		for _, pair := range labelPairRe.FindAllStringSubmatch(m[2], -1) {
+			if pair[1] == "le" || pair[1] == "quantile" {
+				continue
+			}
+			key := m[1] + "/" + pair[1]
+			if values[key] == nil {
+				values[key] = map[string]struct{}{}
+			}
+			values[key][pair[2]] = struct{}{}
+		}
+	}
+	var scaling []string
+	for key, vals := range values {
+		if len(vals) >= classesAdded {
+			scaling = append(scaling, key)
+		}
+	}
+	sort.Strings(scaling)
+	return scaling
 }
 
 func createImportQueryMetricsClasses(t *testing.T, start, end int) {
@@ -174,7 +242,7 @@ func randomVector(dims int) []float32 {
 	return out
 }
 
-func countMetricsLines(t *testing.T) (int, []string) {
+func scrapeMetricsLines(t *testing.T) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
@@ -190,7 +258,6 @@ func countMetricsLines(t *testing.T) (int, []string) {
 	require.Equal(t, http.StatusOK, res.StatusCode)
 
 	scanner := bufio.NewScanner(res.Body)
-	lineCount := 0
 	var lines []string
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -208,13 +275,12 @@ func countMetricsLines(t *testing.T) (int, []string) {
 			strings.ToLower(line),
 			strings.ToLower(metricClassPrefix),
 		)
-		lineCount++
 		lines = append(lines, line)
 	}
 
 	require.Nil(t, scanner.Err())
 
-	return lineCount, lines
+	return lines
 }
 
 func metricsClassName(classIndex int) string {
@@ -240,4 +306,71 @@ func startBackup(t *testing.T, start, end int) string {
 	require.Nil(t, err)
 
 	return backupID
+}
+
+func TestLabelsScalingWithClasses(t *testing.T) {
+	base := []string{
+		`# TYPE weaviate_background_process_active gauge`,
+		`weaviate_background_process_active{process="flush"} 0`,
+		`objects_durations_ms_count{class_name="n/a",operation="put",shard_name="n/a"} 50`,
+	}
+	perShard := func(metric string, n int) []string {
+		var lines []string
+		for i := range n {
+			lines = append(lines, fmt.Sprintf(`%s{class_name="n/a",shard_name="shard%d"} 1`, metric, i))
+		}
+		return lines
+	}
+
+	tests := []struct {
+		name  string
+		after []string
+		want  []string
+	}{
+		{
+			name:  "unchanged",
+			after: base,
+		},
+		{
+			name: "values change, series do not",
+			after: []string{
+				`weaviate_background_process_active{process="flush"} 1`,
+				`objects_durations_ms_count{class_name="n/a",operation="put",shard_name="n/a"} 5050`,
+			},
+		},
+		{
+			name: "series registered on first compaction",
+			after: append(append([]string{}, base...),
+				`# HELP weaviate_lsm_bucket_compaction_duration_seconds Duration of LSM bucket compaction in seconds`,
+				`weaviate_background_process_active{process="compaction"} 0`,
+				`mmap_operations_total{operation="munmap",strategy="setcollection"} 3`,
+				`weaviate_lsm_bucket_compaction_duration_seconds_bucket{strategy="setcollection",le="0.01"} 1`,
+				`weaviate_lsm_bucket_compaction_duration_seconds_bucket{strategy="setcollection",le="0.02"} 1`,
+				`weaviate_lsm_bucket_compaction_duration_seconds_bucket{strategy="setcollection",le="0.04"} 1`,
+				`weaviate_lsm_bucket_compaction_duration_seconds_bucket{strategy="setcollection",le="0.08"} 1`,
+				`weaviate_lsm_bucket_compaction_duration_seconds_bucket{strategy="setcollection",le="0.16"} 1`,
+				`weaviate_lsm_bucket_compaction_duration_seconds_bucket{strategy="setcollection",le="0.32"} 1`,
+				`weaviate_lsm_bucket_compaction_duration_seconds_bucket{strategy="setcollection",le="0.64"} 1`,
+				`weaviate_lsm_bucket_compaction_duration_seconds_bucket{strategy="setcollection",le="1.28"} 1`,
+				`weaviate_lsm_bucket_compaction_duration_seconds_bucket{strategy="setcollection",le="2.56"} 1`,
+				`weaviate_lsm_bucket_compaction_duration_seconds_bucket{strategy="setcollection",le="+Inf"} 1`,
+				`weaviate_lsm_bucket_compaction_duration_seconds_sum{strategy="setcollection"} 0.003`,
+				`weaviate_lsm_bucket_compaction_duration_seconds_count{strategy="setcollection"} 1`,
+			),
+		},
+		{
+			name:  "one series per added shard",
+			after: append(append([]string{}, base...), perShard("objects_count", 10)...),
+			want:  []string{"objects_count/shard_name"},
+		},
+		{
+			name:  "fewer new values than added classes",
+			after: append(append([]string{}, base...), perShard("objects_count", 9)...),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, labelsScalingWithClasses(addedSeries(base, tt.after), 10))
+		})
+	}
 }

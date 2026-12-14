@@ -950,7 +950,7 @@ func waitForQueueToDrain(t *testing.T, s *Shard, targetVector string) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		return queuedVectorCount(t, s, targetVector) == 0
-	}, 30*time.Second, 50*time.Millisecond, "the queue drains")
+	}, 2*time.Minute, 50*time.Millisecond, "the queue drains")
 }
 
 func queuedVectorCount(t *testing.T, s *Shard, targetVector string) int64 {

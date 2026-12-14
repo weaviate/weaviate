@@ -424,6 +424,11 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 			return errors.Wrap(err, "upsert object data")
 		}
 		s.metrics.PutObjectUpsertObject(before)
+		// Out of the universe right after the row write, so NotEqual cannot match an id the
+		// vector index still holds, and no later failure can strand it there.
+		if status.docIDChanged {
+			s.bitmapFactory.RemoveIds(status.oldDocID)
+		}
 
 		// Tee before hashtree: the bucket is the SSOT for movement catchup.
 		s.AppendChangeLogPut(idBytes, obj.LastUpdateTimeUnix(), objBinary)
@@ -646,15 +651,6 @@ func (s *Shard) updateInvertedIndexLSM(object *storobj.Object,
 		if err := s.subtractPropLengths(prevProps); err != nil {
 			s.index.logger.WithField("action", "subtractPropLengths").WithError(err).Error("could not subtract prop lengths")
 		}
-	}
-
-	// Removing the old docId from the factory solves an issue,
-	// where, if using a NotEquals filter on a property,
-	// there is a possible time period where that docId has been deleted from the inverted index,
-	// but is still present in HNSW or other vector indices.
-	// For any NotEquals filter, we do an Equals filter and invert it's results.
-	if status.docIDChanged {
-		s.bitmapFactory.RemoveIds(status.oldDocID)
 	}
 
 	if err := s.SetPropertyLengths(props); err != nil {

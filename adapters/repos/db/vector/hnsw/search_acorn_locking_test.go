@@ -192,14 +192,14 @@ func TestSearchUnlocksVertexWhenConnectionDecodePanics(t *testing.T) {
 					neighbor = 1
 				}
 				index.nodes[index.entryPointID].connections.ReplaceLayer(0, []uint64{neighbor})
-				index.nodes[neighbor].connections = *packedconn.NewWithData(layerClaimingMoreEntriesThanItStores())
+				index.nodes[neighbor].connections.TakeFrom(packedconn.NewWithData(layerClaimingMoreEntriesThanItStores()))
 				return neighbor
 			},
 		},
 		{
 			name: "entrypoint",
 			corrupt: func(index *hnsw) uint64 {
-				index.nodes[index.entryPointID].connections = *packedconn.NewWithData(layerClaimingMoreEntriesThanItStores())
+				index.nodes[index.entryPointID].connections.TakeFrom(packedconn.NewWithData(layerClaimingMoreEntriesThanItStores()))
 				return index.entryPointID
 			},
 		},
@@ -258,7 +258,7 @@ func TestSearchReleasesEntrypointLockWhenEntrypointHasNoLayers(t *testing.T) {
 	index := newSeededIndex(t, "acorn-entrypoint-without-layers", vectors, size, ent.FilterStrategyAcorn)
 
 	index.currentMaximumLayer = 0
-	index.nodes[index.entryPointID].connections = *packedconn.NewWithData(nil)
+	index.nodes[index.entryPointID].connections.TakeFrom(packedconn.NewWithData(nil))
 
 	// small enough against the filled vector cache that acorn stays enabled
 	allowed := make([]uint64, 0, 10)
@@ -435,5 +435,26 @@ func TestSearchSeedLoopSkipsOutOfRangeAllowListID(t *testing.T) {
 	// the out-of-range id has no vector, so only the valid seed can come back
 	for _, id := range ids {
 		require.Less(t, id, uint64(len(index.nodes)))
+	}
+}
+
+func TestDumpUnlocksVertexWhenConnectionDecodePanics(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		dump func(h *hnsw)
+	}{
+		{name: "Dump", dump: func(h *hnsw) { h.Dump() }},
+		{name: "DumpJSON", dump: func(h *hnsw) { h.DumpJSON() }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			node := newVertex(0)
+			node.connections.TakeFrom(packedconn.NewWithData(layerClaimingMoreEntriesThanItStores()))
+			var h hnsw
+			h.nodes = []*vertex{node}
+
+			require.Panics(t, func() { tt.dump(&h) })
+			require.True(t, node.TryLock(), "the dump must release the vertex lock when it panics")
+			node.Unlock()
+		})
 	}
 }

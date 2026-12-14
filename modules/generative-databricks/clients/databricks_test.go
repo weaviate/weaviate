@@ -70,6 +70,39 @@ func TestGetAnswer(t *testing.T) {
 		assert.Equal(t, expected, *res)
 	})
 
+	t.Run("when the server answers with a chat message", func(t *testing.T) {
+		server := httptest.NewServer(&testAnswerHandler{t: t, answer: generateResponse{
+			Choices: []choice{{Message: &message{Role: "assistant", Content: "John"}}},
+		}})
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+		defer server.Close()
+
+		c := New("databricksToken", 0, nullLogger())
+		c.buildEndpoint = func(endpoint string) (string, error) {
+			return fakeBuildUrl(server.URL)
+		}
+
+		res, err := c.GenerateAllResults(context.Background(), props, "What is my name?", nil, false, nil)
+
+		require.NoError(t, err)
+		assert.Equal(t, "John", *res.Result)
+	})
+
+	t.Run("when the server answers with no choices", func(t *testing.T) {
+		server := httptest.NewServer(&testAnswerHandler{t: t})
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+		defer server.Close()
+
+		c := New("databricksToken", 0, nullLogger())
+		c.buildEndpoint = func(endpoint string) (string, error) {
+			return fakeBuildUrl(server.URL)
+		}
+
+		_, err := c.GenerateAllResults(context.Background(), props, "What is my name?", nil, false, nil)
+
+		require.EqualError(t, err, "Databricks Foundation Model API returned no choices")
+	})
+
 	t.Run("when X-Databricks-Endpoint header is passed", func(t *testing.T) {
 		c := New("databricksToken", 0, nullLogger())
 

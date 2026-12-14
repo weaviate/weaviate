@@ -30,7 +30,6 @@ import (
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	wsync "github.com/weaviate/weaviate/entities/sync"
 )
@@ -197,8 +196,6 @@ func (s *Store) CreateOrLoadBucket(ctx context.Context, bucketName string,
 			// happy path
 			return
 		}
-
-		entsentry.Recover(p)
 
 		err = fmt.Errorf("unexpected error loading bucket %q at path %q: %v",
 			bucketName, s.rootDir, p)

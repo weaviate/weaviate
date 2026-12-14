@@ -365,11 +365,11 @@ func TestRolePoliciesVisibleToPrincipalCasbin(t *testing.T) {
 	roles, err := m.GetRoles("a-users", "abc-users", "all-users", "bob-users")
 	require.NoError(t, err)
 
-	ops := &models.Principal{Username: "ops", UserType: models.UserTypeInputDb}
+	ops := &models.Principal{Username: "ops", UserType: models.UserTypeInputDb, IsGlobalOperator: true}
 	require.False(t, RolePoliciesVisibleToPrincipal(context.Background(), m, true, ops, roles["a-users"]))
 	require.True(t, RolePoliciesVisibleToPrincipal(context.Background(), m, true, ops, roles["abc-users"]))
 	// A pattern excluding names covers none of the patterns it matches as text.
-	viewer := &models.Principal{Username: "viewer", UserType: models.UserTypeInputDb}
+	viewer := &models.Principal{Username: "viewer", UserType: models.UserTypeInputDb, IsGlobalOperator: true}
 	require.False(t, RolePoliciesVisibleToPrincipal(context.Background(), m, true, viewer, roles["all-users"]))
 	require.True(t, RolePoliciesVisibleToPrincipal(context.Background(), m, true, viewer, roles["bob-users"]))
 }
@@ -571,7 +571,7 @@ func TestAuthorizeRolePermissionsCasbin(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, targetRoles, len(tt.targetRoles))
 
-			principal := &models.Principal{Username: tt.caller, UserType: models.UserTypeInputDb, Namespace: tt.callerNamespace}
+			principal := &models.Principal{Username: tt.caller, UserType: models.UserTypeInputDb, Namespace: tt.callerNamespace, IsGlobalOperator: tt.namespacesEnabled && tt.callerNamespace == ""}
 			// targetRoles is a map, so repeat the check until every role order has run.
 			for range 100 {
 				err = AuthorizeRolePermissions(context.Background(), m, tt.namespacesEnabled, principal, tt.targetNamespace, targetRoles)

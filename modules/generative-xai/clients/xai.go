@@ -115,6 +115,9 @@ func (v *xai) generate(ctx context.Context, cfg moduletools.ClassConfig, prompt 
 		}
 		return nil, errors.Errorf("connection to xAI API failed with status: %d", res.StatusCode)
 	}
+	if len(resBody.Choices) == 0 || resBody.Choices[0].Message == nil {
+		return nil, errors.Errorf("xAI API returned no message")
+	}
 
 	textResponse := resBody.Choices[0].Message.Content
 

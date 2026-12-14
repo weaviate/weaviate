@@ -539,9 +539,9 @@ func Test_BatchKinds_Authorization(t *testing.T) {
 				},
 			},
 			expectedVerb:      authorization.READ,
-			expectedResources: authorization.Collections("Class"),
+			expectedResources: authorization.ShardsData("Class", "tenant"),
 			expectedMethod:    mocks.MethodAuthorize,
-			deniedError:       authzerrors.NewForbidden(principal, authorization.READ, "data/collections/Class/shards/*/objects/*"),
+			deniedError:       authzerrors.NewForbidden(principal, authorization.READ, "data/collections/Class/shards/tenant/objects/*"),
 			wantForbidden:     true,
 		},
 	}

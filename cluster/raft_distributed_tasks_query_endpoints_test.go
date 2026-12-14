@@ -86,7 +86,7 @@ func TestListDistributedTasksUnreachableLeader(t *testing.T) {
 			// The RPC client below dials a freed port, so this leader never answers.
 			heartbeatFromLeader(t, m.store)
 
-			cl := rpc.NewClient(resolver.NewRpc(false, utils.MustGetFreeTCPPort()), 1<<20, false, m.logger)
+			cl := rpc.NewClient(resolver.NewRpc(false, utils.MustGetFreeTCPPort()), 1<<20, m.logger)
 			t.Cleanup(cl.Close)
 			srv := NewRaft(mocks.NewMockNodeSelector(), m.store, cl)
 
@@ -123,7 +123,7 @@ func TestSchedulerTickSurvivesUnreachableLeader(t *testing.T) {
 		Namespace: "ns", Id: "t", Version: 1, NodeId: "node-1", UnitId: "u",
 	})))
 	heartbeatFromLeader(t, m.store)
-	cl := rpc.NewClient(resolver.NewRpc(false, utils.MustGetFreeTCPPort()), 1<<20, false, m.logger)
+	cl := rpc.NewClient(resolver.NewRpc(false, utils.MustGetFreeTCPPort()), 1<<20, m.logger)
 	t.Cleanup(cl.Close)
 	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, cl)
 

@@ -765,7 +765,7 @@ func TestAudit_NamespaceFields(t *testing.T) {
 				"user":             "alice",
 				"action":           "authorize",
 			},
-			wantAbsent:      []string{"namespace", "global_operator"},
+			wantAbsent:      []string{"namespace", "global_operator", "unclassified"},
 			wantPrettyMatch: "Collection: Movies",
 		},
 		{
@@ -882,46 +882,56 @@ func TestAudit_NamespaceFields_DenyPath(t *testing.T) {
 	require.False(t, hasGlobal)
 }
 
-// TestAudit_MalformedPrincipal_MarksUnclassifiedAndWarns covers the
-// drift branch in auditFields: on a namespace enabled cluster a principal with
-// neither IsGlobalOperator nor Namespace set is labeled unclassified=true (not
-// global_operator) and a Warn-level entry surfaces the producer-side drift.
-func TestAudit_MalformedPrincipal_MarksUnclassifiedAndWarns(t *testing.T) {
-	logger, hook := test.NewNullLogger()
-	m, err := setupNSEnabledTestManager(t, logger)
-	require.NoError(t, err)
-
-	p := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}
-
-	_, err = m.casbin.AddNamedPolicy("p", conv.PrefixRoleName("audit-role"),
-		"*", authorization.READ, authorization.DataDomain)
-	require.NoError(t, err)
-	_, err = m.casbin.AddRoleForUser(
-		conv.UserNameWithTypeFromId(p.Username, authentication.AuthTypeDb),
-		conv.PrefixRoleName("audit-role"))
-	require.NoError(t, err)
-
-	require.NoError(t, m.Authorize(context.Background(), p, authorization.READ,
-		authorization.ShardsData("Movies", "*")...))
-
-	var warnEntry, infoEntry *logrus.Entry
-	for _, e := range hook.AllEntries() {
-		switch e.Level { //nolint:exhaustive // only Warn/Info are produced here
-		case logrus.WarnLevel:
-			warnEntry = e
-		case logrus.InfoLevel:
-			infoEntry = e
-		}
+// TestAudit_UnclassifiedPrincipal_DeniedAndWarns pins that on a namespace-enabled
+// cluster Authorize denies a granted principal failing namespacing.IsClassified,
+// warns, and audits the deny as unclassified, not as global_operator or namespace.
+func TestAudit_UnclassifiedPrincipal_DeniedAndWarns(t *testing.T) {
+	tests := []struct {
+		name      string
+		principal *models.Principal
+	}{
+		{name: "neither namespace nor operator", principal: &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}},
+		{name: "both namespace and operator", principal: &models.Principal{Username: "alice", Namespace: "customer1", IsGlobalOperator: true, UserType: models.UserTypeInputDb}},
 	}
-	require.NotNil(t, warnEntry, "warn must surface for misclassified principal")
-	require.Contains(t, warnEntry.Message, "missing namespace and global-operator classification")
 
-	require.NotNil(t, infoEntry, "audit info entry must still be emitted")
-	require.Equal(t, true, infoEntry.Data["unclassified"])
-	_, hasGlobal := infoEntry.Data["global_operator"]
-	require.False(t, hasGlobal, "unclassified principal must not be labeled global_operator")
-	_, hasNS := infoEntry.Data["namespace"]
-	require.False(t, hasNS)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, hook := test.NewNullLogger()
+			m, err := setupNSEnabledTestManager(t, logger)
+			require.NoError(t, err)
+
+			_, err = m.casbin.AddNamedPolicy("p", conv.PrefixRoleName("audit-role"),
+				"*", authorization.READ, authorization.DataDomain)
+			require.NoError(t, err)
+			_, err = m.casbin.AddRoleForUser(
+				conv.UserNameWithTypeFromId(tt.principal.Username, authentication.AuthTypeDb),
+				conv.PrefixRoleName("audit-role"))
+			require.NoError(t, err)
+
+			err = m.Authorize(context.Background(), tt.principal, authorization.READ,
+				authorization.ShardsData("Movies", "*")...)
+			require.ErrorAs(t, err, new(authzErrors.Forbidden))
+
+			var warnEntry, denyEntry *logrus.Entry
+			for _, e := range hook.AllEntries() {
+				switch e.Level {
+				case logrus.WarnLevel:
+					warnEntry = e
+				case logrus.ErrorLevel:
+					denyEntry = e
+				default:
+				}
+			}
+			require.NotNil(t, warnEntry)
+			require.Equal(t, "rbac: principal is not exactly one of namespace-confined and global operator on namespace-enabled cluster", warnEntry.Message)
+
+			require.NotNil(t, denyEntry)
+			require.Equal(t, "authorization denied", denyEntry.Message)
+			require.Equal(t, true, denyEntry.Data["unclassified"])
+			require.NotContains(t, denyEntry.Data, "global_operator")
+			require.NotContains(t, denyEntry.Data, "namespace")
+		})
+	}
 }
 
 // TestAuthorizeEnforceErrorOmitsStack checks that a matcher panic on a stored
@@ -1079,8 +1089,8 @@ func TestNarrowedViewerVsReadOnly_ClusterReadDenied(t *testing.T) {
 	_, err = m.casbin.AddRoleForUser(readOnlyKey, conv.PrefixRoleName(authorization.ReadOnly))
 	require.NoError(t, err)
 
-	viewer := &models.Principal{Username: viewerSubject, UserType: models.UserTypeInputDb}
-	readOnly := &models.Principal{Username: readOnlySubject, UserType: models.UserTypeInputDb}
+	viewer := &models.Principal{Username: viewerSubject, UserType: models.UserTypeInputDb, IsGlobalOperator: true}
+	readOnly := &models.Principal{Username: readOnlySubject, UserType: models.UserTypeInputDb, IsGlobalOperator: true}
 
 	// Cluster-only read surfaces — none of these are in the narrowed viewer
 	// allowlist (collections/data/tenants/aliases). read-only keeps wildcard
@@ -1112,7 +1122,7 @@ func TestNarrowedViewerVsReadOnly_ClusterReadDenied(t *testing.T) {
 // satisfies a minimal request. This does not help a namespaced caller, who is
 // denied every nodes request.
 func TestAuthorize_NodesVerboseImpliesMinimal(t *testing.T) {
-	global := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}
+	global := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb, IsGlobalOperator: true}
 	namespaced := &models.Principal{Username: "customer1:alice", Namespace: "customer1", UserType: models.UserTypeInputDb}
 
 	nodesGrant := func(verbosity, collection string) *models.PermissionNodes {
