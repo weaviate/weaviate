@@ -77,6 +77,13 @@ func closeTornShard(t *testing.T, s *Shard) {
 	require.NoError(t, s.metadataDB.Close())
 }
 
+// closeDroppedShard closes what a drop that panicked at the vector index drop left open.
+func closeDroppedShard(t *testing.T, s *Shard) {
+	t.Helper()
+	require.NoError(t, s.ForEachVectorIndex(func(_ string, v VectorIndex) error { return v.Shutdown(testCtx()) }))
+	require.NoError(t, s.counter.Close())
+}
+
 func requireReopensWithObject(t *testing.T, idx *Index, id strfmt.UUID) {
 	t.Helper()
 	sg, ok := idx.getSchema.(*fakeSchemaGetter)
@@ -161,6 +168,7 @@ func TestLazyLoadShard_TeardownPanicThenIndexShutdownKeepsTheTornShard(t *testin
 	f.put(t)
 	s := f.lazy.currentShard()
 	armTeardownFlushPanic(t, s)
+	t.Cleanup(func() { closeTornShard(t, s) })
 
 	require.ErrorContains(t, f.index.Shutdown(testCtx()), "panic occurred")
 	require.Same(t, f.lazy, f.index.shards.Load(f.name))
@@ -283,6 +291,7 @@ func TestShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T)
 		t.Run(tt.name, func(t *testing.T) {
 			f := newEagerShardFixture(t)
 			armTeardownFlushPanic(t, f.shard)
+			t.Cleanup(func() { closeTornShard(t, f.shard) })
 
 			panicked, err := runPanicked(func() error { return tt.teardown(t, f) })
 			require.Equal(t, tt.wantPanic, panicked)
@@ -321,12 +330,16 @@ func TestUpdateTenants_ReportsARecoveredPanic(t *testing.T) {
 		}},
 		{name: "COLD", status: models.TenantActivityStatusCOLD, arm: func(t *testing.T, f *unloadFixture) {
 			f.put(t)
-			armTeardownFlushPanic(t, f.lazy.currentShard())
+			s := f.lazy.currentShard()
+			armTeardownFlushPanic(t, s)
+			t.Cleanup(func() { closeTornShard(t, s) })
 		}},
 		{name: "FROZEN", status: models.TenantActivityStatusFROZEN, arm: func(t *testing.T, f *unloadFixture) {
 			f.migrator.cluster = noopProcessor{}
 			f.put(t)
-			replaceLegacyVectorIndex(t, f.lazy.currentShard(), func(v VectorIndex) VectorIndex { return panickingDropVectorIndex{v} })
+			s := f.lazy.currentShard()
+			replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return panickingDropVectorIndex{v} })
+			t.Cleanup(func() { closeDroppedShard(t, s) })
 		}},
 	}
 	for _, tt := range tests {
