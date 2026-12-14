@@ -26,6 +26,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
 	googleparams "github.com/weaviate/weaviate/modules/generative-google/parameters"
+	"github.com/weaviate/weaviate/usecases/build"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/apikey"
 )
@@ -245,6 +246,7 @@ type testAnswerHandler struct {
 
 func (f *testAnswerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	assert.Equal(f.t, http.MethodPost, r.Method)
+	assert.Equal(f.t, "weaviate", r.Header.Get("x-goog-api-client"))
 
 	if f.answer.Error != nil && f.answer.Error.Message != "" {
 		outBytes, err := json.Marshal(f.answer)
@@ -306,6 +308,26 @@ func TestBuildURLEscapesPathSegments(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := buildURL(tt.useGenerativeAI, tt.apiEndpoint, "my-project", tt.modelID, "us-central1", "us-central1")
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestGoogleAPIClientHeader(t *testing.T) {
+	orig := build.Version
+	t.Cleanup(func() { build.Version = orig })
+
+	tests := []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{name: "empty version", version: "", want: "weaviate"},
+		{name: "nonempty version", version: "1.2.3", want: "weaviate/1.2.3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			build.Version = tt.version
+			assert.Equal(t, tt.want, googleAPIClientHeader())
 		})
 	}
 }
