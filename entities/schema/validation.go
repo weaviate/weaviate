@@ -287,19 +287,19 @@ func ValidateReservedPropertyName(name string) error {
 	return nil
 }
 
-// ValidateReservedPropertyNameSuffix rejects property names that would collide
-// with an internal bucket or directory name derived from another property: a
-// reserved suffix, or the shape a migration gives its own working directories
-// ([PropertyNameIsSidecarShaped]).
-// Only applied on creation paths — existing schemas (backup restore, startup)
-// must continue to load even if they contain legacy names matching these suffixes.
+// ValidateReservedPropertyNameSuffix rejects a property name whose bucket could
+// share a directory with one derived from another property, through a reserved
+// suffix or a migration's working-directory shape ([PropertyNameIsSidecarShaped]).
+// Letter case is ignored, as a case-insensitive filesystem ignores it.
+// Only creation paths call it, so existing schemas with such names still load.
 func ValidateReservedPropertyNameSuffix(name string) error {
+	lower := strings.ToLower(name)
 	for _, suffix := range reservedPropertyNameSuffixes {
-		if strings.HasSuffix(name, suffix) {
+		if strings.HasSuffix(lower, strings.ToLower(suffix)) {
 			return fmt.Errorf("'%s' is not a valid property name: suffix '%s' is reserved for internal indices", name, suffix)
 		}
 	}
-	if PropertyNameIsSidecarShaped(name) {
+	if PropertyNameIsSidecarShaped(lower) {
 		return fmt.Errorf("'%s' is not a valid property name: it reads as a working directory a migration derives from another property's name", name)
 	}
 	return nil

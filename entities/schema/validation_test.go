@@ -156,6 +156,25 @@ func TestValidateReservedPropertyNameSuffix(t *testing.T) {
 		{name: "reject _nullState", input: "foo_nullState", wantErr: true},
 		{name: "reject when suffix is the whole prefix of name", input: "bar_temp", wantErr: true},
 		{name: "reject name equal to suffix only", input: "_temp", wantErr: true},
+		{name: "ok suffix mid-name", input: "foo_rangeable_bar", wantErr: false},
+		{name: "ok mixed-case suffix mid-name", input: "foo_NullStateOf", wantErr: false},
+
+		// "foo_Rangeable" and "foo_rangeable" share a bucket directory on a
+		// case-insensitive filesystem.
+		{name: "reject upper _searchable", input: "foo_SEARCHABLE", wantErr: true},
+		{name: "reject upper _rangeable", input: "foo_RANGEABLE", wantErr: true},
+		{name: "reject upper _temp", input: "foo_TEMP", wantErr: true},
+		{name: "reject upper __meta_count", input: "foo__META_COUNT", wantErr: true},
+		{name: "reject upper _propertyLength", input: "foo_PROPERTYLENGTH", wantErr: true},
+		{name: "reject upper _nullState", input: "foo_NULLSTATE", wantErr: true},
+		{name: "reject mixed _searchable", input: "foo_Searchable", wantErr: true},
+		{name: "reject mixed _rangeable", input: "foo_Rangeable", wantErr: true},
+		{name: "reject mixed _temp", input: "foo_tEmp", wantErr: true},
+		{name: "reject mixed __meta_count", input: "foo__Meta_Count", wantErr: true},
+		{name: "reject mixed _propertyLength", input: "foo_PropertyLength", wantErr: true},
+		{name: "reject mixed _nullState", input: "foo_NullState", wantErr: true},
+		{name: "reject lower _propertyLength", input: "foo_propertylength", wantErr: true},
+		{name: "reject lower _nullState", input: "foo_nullstate", wantErr: true},
 
 		// A migration on property "a" works in directories called
 		// "property_a__<strategy>_<role>_<gen>". A property whose own main
@@ -166,6 +185,11 @@ func TestValidateReservedPropertyNameSuffix(t *testing.T) {
 		{name: "reject real derived name", input: "title__enable_filterable_ingest_3", wantErr: true},
 		{name: "reject map role word", input: "a__blockmax_map_1", wantErr: true},
 		{name: "reject backup role word", input: "a__roaringset_backup", wantErr: true},
+		{name: "reject mixed-case role word", input: "title__enable_filterable_Ingest_3", wantErr: true},
+		{name: "reject upper role word", input: "a__REINDEX", wantErr: true},
+		{name: "reject mixed-case map role word", input: "a__blockmax_Map_1", wantErr: true},
+		{name: "reject mixed-case backup role word", input: "a__roaringset_Backup", wantErr: true},
+		{name: "ok mixed-case role word not in trailing position", input: "a__Reindex_foo", wantErr: false},
 		{name: "ok role word without the double underscore", input: "myreindex", wantErr: false},
 		{name: "ok role word as a plain suffix", input: "a_reindex", wantErr: false},
 		{name: "ok double underscore without a role word", input: "a__foo", wantErr: false},
