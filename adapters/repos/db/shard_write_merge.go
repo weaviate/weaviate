@@ -117,6 +117,8 @@ func (s *Shard) merge(ctx context.Context, idBytes []byte, doc objects.MergeDocu
 		return nil
 	}
 
+	ctx = committedWriteContext(ctx)
+
 	for targetVector, vector := range obj.Vectors {
 		if isDroppedVectorIndex(class, targetVector) {
 			continue
@@ -137,6 +139,12 @@ func (s *Shard) merge(ctx context.Context, idBytes []byte, doc objects.MergeDocu
 	if s.hasLegacyVectorIndex() {
 		if err = s.updateVectorIndex(ctx, obj.Vector, status, ""); err != nil {
 			return errors.Wrap(err, "update vector index")
+		}
+	}
+
+	if status.docIDChanged {
+		if err := s.deleteOldDocIDFromMissingVectors(obj, status.oldDocID); err != nil {
+			return err
 		}
 	}
 

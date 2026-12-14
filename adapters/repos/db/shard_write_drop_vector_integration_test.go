@@ -1000,3 +1000,46 @@ func TestDropVectorIndex_LoadWithAClassOlderThanTheDrop(t *testing.T) {
 		})
 	}
 }
+
+// An update that leaves out a vector whose index is being dropped doesn't delete from
+// that index. The drop marker applies before the queue is torn down, and a merge
+// strips the vector it would otherwise carry over.
+func TestUpdateLeavesAnIndexBeingDroppedAlone(t *testing.T) {
+	ctx := testCtx()
+
+	updates := []struct {
+		name  string
+		write func(t *testing.T, shard *Shard, obj *storobj.Object) error
+	}{
+		{"put", func(t *testing.T, shard *Shard, obj *storobj.Object) error {
+			next := dropVecMultiObject(t, "b")
+			next.Object.ID = obj.ID()
+			return shard.PutObject(ctx, next)
+		}},
+		{"merge", func(t *testing.T, shard *Shard, obj *storobj.Object) error {
+			return shard.MergeObject(ctx, objects.MergeDocument{
+				ID: obj.ID(), Class: dropVecClassName, UpdateTime: 2_000,
+				PrimitiveSchema: map[string]interface{}{"label": "b"},
+			})
+		}},
+	}
+
+	for _, update := range updates {
+		t.Run(update.name, func(t *testing.T) {
+			shard, class := setupDropVectorShard(t, ctx)
+			obj := dropVecMultiObject(t, "a")
+			obj.Vectors = map[string][]float32{"foo": {1, 2, 3}}
+			require.NoError(t, shard.PutObject(ctx, obj))
+			before, err := shard.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+
+			markDropped(class, "foo")
+			require.NoError(t, update.write(t, shard, obj))
+
+			after, err := shard.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+			require.NotEqual(t, before.DocID, after.DocID)
+			requireDocInIndex(t, shard, "foo", before.DocID, true)
+		})
+	}
+}
