@@ -12,6 +12,7 @@
 package packedconn
 
 import (
+	"fmt"
 	"math/rand"
 	"sort"
 	"testing"
@@ -914,7 +915,7 @@ func TestConnections_InsertAtLayer_SchemeGrowth(t *testing.T) {
 	}
 	assert.ElementsMatch(t, expectedConns, c.GetLayer(0))
 	assert.Equal(t, 62, c.LenAtLayer(0))
-	assert.Equal(t, uint8(SCHEME_2BYTE), unpackScheme(c.layer0.packed))
+	assert.Equal(t, uint8(SCHEME_2BYTE), unpackScheme(c.layer(0).packed))
 
 	// SCHEME_3BYTE
 	val2 := uint64(1 << 16) // 65536
@@ -922,7 +923,7 @@ func TestConnections_InsertAtLayer_SchemeGrowth(t *testing.T) {
 	c.InsertAtLayer(val2, 0)
 	assert.ElementsMatch(t, expectedConns, c.GetLayer(0))
 	assert.Equal(t, 63, c.LenAtLayer(0))
-	assert.Equal(t, uint8(SCHEME_3BYTE), unpackScheme(c.layer0.packed))
+	assert.Equal(t, uint8(SCHEME_3BYTE), unpackScheme(c.layer(0).packed))
 
 	// SCHEME_4BYTE
 	val3 := uint64(1 << 24) // 16777216
@@ -930,7 +931,7 @@ func TestConnections_InsertAtLayer_SchemeGrowth(t *testing.T) {
 	c.InsertAtLayer(val3, 0)
 	assert.ElementsMatch(t, expectedConns, c.GetLayer(0))
 	assert.Equal(t, 64, c.LenAtLayer(0))
-	assert.Equal(t, uint8(SCHEME_4BYTE), unpackScheme(c.layer0.packed))
+	assert.Equal(t, uint8(SCHEME_4BYTE), unpackScheme(c.layer(0).packed))
 
 	// SCHEME_5BYTE
 	val4 := uint64(1 << 32)
@@ -938,7 +939,7 @@ func TestConnections_InsertAtLayer_SchemeGrowth(t *testing.T) {
 	c.InsertAtLayer(val4, 0)
 	assert.ElementsMatch(t, expectedConns, c.GetLayer(0))
 	assert.Equal(t, 65, c.LenAtLayer(0))
-	assert.Equal(t, uint8(SCHEME_5BYTE), unpackScheme(c.layer0.packed))
+	assert.Equal(t, uint8(SCHEME_5BYTE), unpackScheme(c.layer(0).packed))
 
 	// SCHEME_8BYTE
 	val5 := uint64(1 << 40)
@@ -946,7 +947,7 @@ func TestConnections_InsertAtLayer_SchemeGrowth(t *testing.T) {
 	c.InsertAtLayer(val5, 0)
 	assert.ElementsMatch(t, expectedConns, c.GetLayer(0))
 	assert.Equal(t, 66, c.LenAtLayer(0))
-	assert.Equal(t, uint8(SCHEME_8BYTE), unpackScheme(c.layer0.packed))
+	assert.Equal(t, uint8(SCHEME_8BYTE), unpackScheme(c.layer(0).packed))
 }
 
 func BenchmarkInsertAtLayer(b *testing.B) {
@@ -1422,5 +1423,549 @@ func TestNewWithData_AppendDoesNotCorruptAdjacentLayer(t *testing.T) {
 
 func TestConnections_Size(t *testing.T) {
 	// one per HNSW node: layer 0 inline, upper layers behind a pointer
-	assert.Equal(t, uintptr(48), unsafe.Sizeof(Connections{}))
+	assert.Equal(t, uintptr(24), unsafe.Sizeof(Connections{}))
+	assert.Equal(t, uintptr(16), unsafe.Sizeof(LayerData{}))
+}
+
+func TestConnections_OwnerByte(t *testing.T) {
+	const owner = uint8(0xA5)
+
+	tests := []struct {
+		name   string
+		mutate func(c *Connections)
+	}{
+		{name: "replace layer 0", mutate: func(c *Connections) { c.ReplaceLayer(0, []uint64{1, 2, 3}) }},
+		{name: "replace layer 0 with nothing", mutate: func(c *Connections) { c.ReplaceLayer(0, nil) }},
+		{name: "replace upper layer", mutate: func(c *Connections) { c.ReplaceLayer(2, []uint64{1 << 40}) }},
+		{name: "insert into empty layer 0", mutate: func(c *Connections) { c.InsertAtLayer(7, 0) }},
+		{name: "insert with scheme upgrade", mutate: func(c *Connections) {
+			c.InsertAtLayer(7, 0)
+			c.InsertAtLayer(1<<33, 0)
+		}},
+		{name: "append past the first capacity step", mutate: func(c *Connections) {
+			for i := uint64(0); i < 2*DefaultMaxCapacity; i++ {
+				c.InsertAtLayer(i, 0)
+			}
+		}},
+		{name: "bulk insert layer 0", mutate: func(c *Connections) {
+			c.BulkInsertAtLayer([]uint64{1, 2}, 0)
+			c.BulkInsertAtLayer([]uint64{3, 1 << 20}, 0)
+		}},
+		{name: "clear layer 0", mutate: func(c *Connections) {
+			c.ReplaceLayer(0, []uint64{1, 2, 3})
+			c.ClearLayer(0)
+		}},
+		{name: "grow layers", mutate: func(c *Connections) { c.GrowLayersTo(5) }},
+		{name: "add layer", mutate: func(c *Connections) { c.AddLayer() }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var tagged, plain Connections
+			tagged.SetOwnerByte(owner)
+
+			tt.mutate(&tagged)
+			tt.mutate(&plain)
+
+			assert.Equal(t, owner, tagged.OwnerByte())
+			assert.Equal(t, plain.Data(), tagged.Data(), "Data() must not write the owner byte")
+			assert.Equal(t, plain.GetAllLayers(), tagged.GetAllLayers())
+		})
+	}
+}
+
+func TestConnections_TakeFrom(t *testing.T) {
+	tests := []struct {
+		name   string
+		layers [][]uint64
+	}{
+		{name: "no layers"},
+		{name: "layer 0 only", layers: [][]uint64{{1, 2, 3}}},
+		{name: "upper layers", layers: [][]uint64{{1, 2, 3}, {4}, {1 << 40}}},
+		{name: "empty layer 0 below a filled one", layers: [][]uint64{{}, {7}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var src Connections
+			for layer, conns := range tt.layers {
+				src.ReplaceLayer(uint8(layer), conns)
+			}
+			src.SetOwnerByte(0x11)
+			want := src.Data()
+
+			var dst Connections
+			dst.ReplaceLayer(1, []uint64{99})
+			dst.SetOwnerByte(0xA5)
+
+			dst.TakeFrom(&src)
+
+			assert.Equal(t, uint8(0xA5), dst.OwnerByte())
+			assert.Equal(t, uint8(len(tt.layers)), dst.Layers())
+			assert.Equal(t, want, dst.Data())
+		})
+	}
+}
+
+func TestConnections_MaxLinksPerLayer(t *testing.T) {
+	schemes := []struct {
+		name string
+		base uint64
+	}{
+		{name: "2 byte", base: 0},
+		{name: "3 byte", base: 1 << 16},
+		{name: "4 byte", base: 1 << 24},
+		{name: "5 byte", base: 1 << 32},
+		{name: "8 byte", base: 1 << 40},
+	}
+	fills := []struct {
+		name string
+		fill func(c *Connections, layer uint8, values []uint64)
+	}{
+		{name: "replace", fill: func(c *Connections, layer uint8, values []uint64) { c.ReplaceLayer(layer, values) }},
+		{name: "insert one by one", fill: func(c *Connections, layer uint8, values []uint64) {
+			for _, v := range values {
+				c.InsertAtLayer(v, layer)
+			}
+		}},
+		{name: "bulk insert in two halves", fill: func(c *Connections, layer uint8, values []uint64) {
+			c.BulkInsertAtLayer(values[:len(values)/2], layer)
+			c.BulkInsertAtLayer(values[len(values)/2:], layer)
+		}},
+	}
+
+	for _, scheme := range schemes {
+		for _, fill := range fills {
+			for _, layer := range []uint8{0, 3} {
+				t.Run(fmt.Sprintf("%s/%s/layer %d", scheme.name, fill.name, layer), func(t *testing.T) {
+					values := sequence(maxLinks, scheme.base)
+
+					c, err := NewWithMaxLayer(layer)
+					require.NoError(t, err)
+					fill.fill(c, layer, values)
+
+					require.Equal(t, maxLinks, c.LenAtLayer(layer))
+					require.Equal(t, values, c.GetLayer(layer))
+
+					loaded := NewWithData(c.Data())
+					require.Equal(t, values, loaded.GetLayer(layer))
+					loaded.ReplaceLayer(layer, values[:10])
+					loaded.InsertAtLayer(scheme.base, layer)
+					require.Equal(t, append(append([]uint64{}, values[:10]...), scheme.base), loaded.GetLayer(layer))
+				})
+			}
+		}
+	}
+}
+
+func TestLayerData_SetBytes(t *testing.T) {
+	tests := []struct {
+		name      string
+		length    int
+		capacity  int
+		wantCap   int
+		wantPanic bool
+	}{
+		{name: "nil", length: 0, capacity: 0, wantCap: 0},
+		{name: "empty with capacity", length: 0, capacity: 8, wantCap: 8},
+		{name: "full", length: 6, capacity: 6, wantCap: 6},
+		{name: "longest layer", length: maxLayerBytes, capacity: maxLayerBytes, wantCap: maxLayerBytes},
+		{name: "capacity past the limit is cut", length: 100, capacity: maxLayerBytes + 1000, wantCap: maxLayerBytes},
+		{name: "length past the limit", length: maxLayerBytes + 1, capacity: maxLayerBytes + 1, wantPanic: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var in []byte
+			if tt.capacity > 0 {
+				in = make([]byte, tt.length, tt.capacity)
+				for i := range in {
+					in[i] = byte(i)
+				}
+			}
+
+			var layer LayerData
+			if tt.wantPanic {
+				require.Panics(t, func() { layer.setBytes(in) })
+				return
+			}
+			layer.setBytes(in)
+
+			out := layer.bytesWithCapacity()
+			require.Equal(t, in, layer.bytes())
+			require.Len(t, out, tt.length)
+			require.Equal(t, tt.wantCap, cap(out))
+			if tt.length > 0 {
+				require.Equal(t, in, out)
+				require.Same(t, &in[0], &out[0])
+			}
+
+			layer.extra = [2]uint8{7, 9}
+			layer.set(in, 5)
+			layer.clear()
+			require.Equal(t, LayerData{extra: [2]uint8{7, 9}}, layer)
+		})
+	}
+}
+
+func TestConnections_DataSerialization_FixedBytes(t *testing.T) {
+	// the snapshot format: any change to these bytes breaks existing snapshots
+	c, err := NewWithElements([][]uint64{{}, {70000}, {5, 6}, {1 << 24}, {1 << 32}, {1 << 40}})
+	require.NoError(t, err)
+	c.SetOwnerByte(0xFF)
+	// appends leave spare capacity, which Data() must not write
+	c.InsertAtLayer(1, 0)
+	c.InsertAtLayer(2, 0)
+	c.InsertAtLayer(3, 0)
+	c.ClearLayer(2)
+
+	want := []byte{
+		6,          // layer count
+		0x30, 0x00, // layer 0: scheme 0, count 3
+		6, 0, 0, 0, // 6 bytes
+		1, 0, 2, 0, 3, 0,
+		0x11, 0x00, // layer 1: scheme 1, count 1
+		3, 0, 0, 0, // 3 bytes
+		0x70, 0x11, 0x01,
+		0x00, 0x00, // layer 2: cleared
+		0, 0, 0, 0,
+		0x12, 0x00, // layer 3: scheme 2, count 1
+		4, 0, 0, 0, // 4 bytes
+		0, 0, 0, 1,
+		0x13, 0x00, // layer 4: scheme 3, count 1
+		5, 0, 0, 0, // 5 bytes
+		0, 0, 0, 0, 1,
+		0x14, 0x00, // layer 5: scheme 4, count 1
+		8, 0, 0, 0, // 8 bytes
+		0, 0, 0, 0, 0, 1, 0, 0,
+	}
+	require.Equal(t, want, c.Data())
+	require.Equal(t, want, NewWithData(want).Data())
+}
+
+// maxLinks and linkBytes are kept apart from MaxLayerLinks and schemeWidth so
+// that a wrong value there fails the tests.
+const maxLinks = 4095
+
+func linkBytes(scheme uint8) int {
+	return map[uint8]int{SCHEME_2BYTE: 2, SCHEME_3BYTE: 3, SCHEME_4BYTE: 4, SCHEME_5BYTE: 5, SCHEME_8BYTE: 8}[scheme]
+}
+
+func sequence(n int, base uint64) []uint64 {
+	values := make([]uint64, n)
+	for i := range values {
+		values[i] = base + uint64(i)
+	}
+	return values
+}
+
+func TestConnections_LayerPastMaxLinks(t *testing.T) {
+	// the count holds 4095 links: a layer offered more keeps the first 4095
+	insertEach := func(c *Connections, values []uint64) {
+		for _, value := range values {
+			c.InsertAtLayer(value, 0)
+		}
+	}
+
+	tests := []struct {
+		name       string
+		wantScheme uint8
+		// build returns the links in the order they were offered
+		build func(c *Connections) []uint64
+	}{
+		{
+			name:       "replace with 13108 five-byte links",
+			wantScheme: SCHEME_5BYTE,
+			build: func(c *Connections) []uint64 {
+				values := sequence(13108, 1<<32)
+				c.ReplaceLayer(0, values)
+				return values
+			},
+		},
+		{
+			name:       "replace, widest link past the maximum",
+			wantScheme: SCHEME_4BYTE,
+			build: func(c *Connections) []uint64 {
+				values := append(sequence(5000, 0), 1<<24)
+				c.ReplaceLayer(0, values)
+				return values
+			},
+		},
+		{
+			name:       "replace with 13107 five-byte links, then one insert",
+			wantScheme: SCHEME_5BYTE,
+			build: func(c *Connections) []uint64 {
+				values := sequence(13108, 1<<32)
+				c.ReplaceLayer(0, values[:13107])
+				c.InsertAtLayer(values[13107], 0)
+				return values
+			},
+		},
+		{
+			name:       "four bulk inserts of 4096 five-byte links",
+			wantScheme: SCHEME_5BYTE,
+			build: func(c *Connections) []uint64 {
+				values := sequence(4*4096, 1<<32)
+				for i := 0; i < 4; i++ {
+					c.BulkInsertAtLayer(values[i*4096:(i+1)*4096], 0)
+				}
+				return values
+			},
+		},
+		{
+			name:       "bulk insert that crosses the maximum part way",
+			wantScheme: SCHEME_3BYTE,
+			build: func(c *Connections) []uint64 {
+				values := sequence(4200, 1<<16)
+				c.BulkInsertAtLayer(values[:4000], 0)
+				c.BulkInsertAtLayer(values[4000:], 0)
+				return values
+			},
+		},
+		{
+			name:       "32768 single inserts of two-byte links",
+			wantScheme: SCHEME_2BYTE,
+			build: func(c *Connections) []uint64 {
+				values := sequence(32768, 0)
+				insertEach(c, values)
+				return values
+			},
+		},
+		{
+			name:       "16384 single inserts of four-byte links",
+			wantScheme: SCHEME_4BYTE,
+			build: func(c *Connections) []uint64 {
+				values := sequence(16384, 1<<24)
+				insertEach(c, values)
+				return values
+			},
+		},
+		{
+			name:       "9000 single inserts of eight-byte links",
+			wantScheme: SCHEME_8BYTE,
+			build: func(c *Connections) []uint64 {
+				values := sequence(9000, 1<<40)
+				insertEach(c, values)
+				return values
+			},
+		},
+		{
+			name:       "full layer, then an insert that needs a wider scheme",
+			wantScheme: SCHEME_4BYTE,
+			build: func(c *Connections) []uint64 {
+				values := append(sequence(maxLinks, 0), 1<<24)
+				insertEach(c, values)
+				return values
+			},
+		},
+		{
+			name:       "full layer, then a bulk insert that needs a wider scheme",
+			wantScheme: SCHEME_5BYTE,
+			build: func(c *Connections) []uint64 {
+				values := append(sequence(maxLinks, 0), 1<<32, 7)
+				c.ReplaceLayer(0, values[:maxLinks])
+				c.BulkInsertAtLayer(values[maxLinks:], 0)
+				return values
+			},
+		},
+		{
+			name:       "bulk insert into an empty layer, widest link past the maximum",
+			wantScheme: SCHEME_4BYTE,
+			build: func(c *Connections) []uint64 {
+				values := append(sequence(5000, 0), 1<<24)
+				c.BulkInsertAtLayer(values, 0)
+				return values
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Connections{}
+			offered := tt.build(c)
+			want := offered[:maxLinks]
+
+			require.Equal(t, maxLinks, c.LenAtLayer(0))
+			require.Equal(t, want, c.GetLayer(0))
+			require.Equal(t, want, c.CopyLayer(nil, 0))
+			require.Equal(t, maxLinks, c.ElementIterator(0).Count())
+			require.Equal(t, tt.wantScheme, unpackScheme(c.layer(0).packed))
+			layerBytes := len(c.Data()) - 7 // layer count, packed, length
+			require.Equal(t, maxLinks*linkBytes(tt.wantScheme), layerBytes)
+
+			loaded := NewWithData(c.Data())
+			require.Equal(t, want, loaded.GetLayer(0))
+
+			// a full layer takes nothing more
+			c.InsertAtLayer(want[0], 0)
+			c.BulkInsertAtLayer(want[:10], 0)
+			require.Equal(t, want, c.GetLayer(0))
+			require.Equal(t, maxLinks*linkBytes(tt.wantScheme), len(c.Data())-7)
+		})
+	}
+}
+
+// serializedLayer is one layer as Data() lays it out, with a count that need
+// not match the encoded values.
+func serializedLayer(scheme uint8, count uint32, values []uint64) []byte {
+	encoded := encodeValues(values, scheme)
+	packed := packSchemeAndCount(scheme, count)
+	header := []byte{
+		byte(packed), byte(packed >> 8),
+		byte(len(encoded)), byte(len(encoded) >> 8), byte(len(encoded) >> 16), byte(len(encoded) >> 24),
+	}
+	return append(header, encoded...)
+}
+
+func serializedLayers(layers ...[]byte) []byte {
+	out := []byte{uint8(len(layers))}
+	for _, layer := range layers {
+		out = append(out, layer...)
+	}
+	return out
+}
+
+func TestNewWithData_LayerLongerThanItsCount(t *testing.T) {
+	// a layer on disk whose count is lower than the links its bytes hold
+	tests := []struct {
+		name   string
+		scheme uint8
+		count  uint32
+		links  []uint64
+	}{
+		{name: "32768 two-byte links, 65536 bytes", scheme: SCHEME_2BYTE, count: maxLinks, links: sequence(32768, 0)},
+		{name: "20000 three-byte links, 60000 bytes", scheme: SCHEME_3BYTE, count: maxLinks, links: sequence(20000, 1<<16)},
+		{name: "16384 four-byte links, 65536 bytes", scheme: SCHEME_4BYTE, count: maxLinks, links: sequence(16384, 1<<24)},
+		{name: "20000 five-byte links, 100000 bytes", scheme: SCHEME_5BYTE, count: maxLinks, links: sequence(20000, 1<<32)},
+		{name: "4096 eight-byte links, 32768 bytes", scheme: SCHEME_8BYTE, count: maxLinks, links: sequence(4096, 1<<40)},
+		{name: "three two-byte links, count of two", scheme: SCHEME_2BYTE, count: 2, links: []uint64{10, 11, 12}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			next := serializedLayer(SCHEME_2BYTE, 2, []uint64{7, 8})
+			counted := tt.links[:tt.count]
+
+			c := NewWithData(serializedLayers(serializedLayer(tt.scheme, tt.count, tt.links), next))
+
+			require.Equal(t, uint8(2), c.Layers())
+			require.Equal(t, counted, c.GetLayer(0))
+			// the next layer starts after the stored bytes, not the counted ones
+			require.Equal(t, []uint64{7, 8}, c.GetLayer(1))
+
+			// an insert goes after the counted links, nowhere once the layer is full
+			c.InsertAtLayer(99, 0)
+			want := counted
+			if tt.count < maxLinks {
+				want = append(append([]uint64{}, counted...), 99)
+			}
+			require.Equal(t, want, c.GetLayer(0))
+			require.Equal(t, serializedLayers(serializedLayer(tt.scheme, uint32(len(want)), want), next), c.Data())
+		})
+	}
+}
+
+func TestNewWithData_CountPastStoredBytes(t *testing.T) {
+	next := serializedLayer(SCHEME_2BYTE, 2, []uint64{7, 8})
+	data := serializedLayers(serializedLayer(SCHEME_2BYTE, 3, []uint64{10, 11}), next)
+
+	// the layer's bytes end where the stored layer ends, before the next layer
+	c := NewWithData(data)
+	require.Equal(t, data, c.Data())
+	require.Equal(t, []uint64{7, 8}, c.GetLayer(1))
+}
+
+func TestConnections_RandomOperationsMatchPlainSlices(t *testing.T) {
+	// one value range per encoding scheme, so sequences cross scheme upgrades
+	valueLimits := []uint64{1 << 16, 1 << 24, 1 << 32, 1 << 40, 1 << 62}
+
+	tests := []struct {
+		name     string
+		seed     int64
+		steps    int
+		maxLayer int
+		maxLinks int
+	}{
+		{name: "layer 0 only, up to 64 links", seed: 1, steps: 4000, maxLayer: 0, maxLinks: 64},
+		{name: "few layers, up to 64 links", seed: 2, steps: 4000, maxLayer: 4, maxLinks: 64},
+		{name: "all 64 layers", seed: 3, steps: 4000, maxLayer: MaxLayerCount - 1, maxLinks: 32},
+		{name: "long layers past the capacity steps", seed: 4, steps: 1500, maxLayer: 2, maxLinks: 600},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rng := rand.New(rand.NewSource(tt.seed))
+			randomValues := func(n int) []uint64 {
+				limit := valueLimits[rng.Intn(len(valueLimits))]
+				values := make([]uint64, n)
+				for i := range values {
+					values[i] = uint64(rng.Int63n(int64(limit)))
+				}
+				return values
+			}
+
+			var c Connections
+			c.SetOwnerByte(0x5A)
+			var want [][]uint64
+			grow := func(layer int) {
+				for len(want) <= layer {
+					want = append(want, nil)
+				}
+			}
+
+			for step := 0; step < tt.steps; step++ {
+				layer := rng.Intn(tt.maxLayer + 1)
+				room := tt.maxLinks
+				if layer < len(want) {
+					room -= len(want[layer])
+				}
+
+				switch op := rng.Intn(8); {
+				case op == 0:
+					values := randomValues(rng.Intn(tt.maxLinks + 1))
+					c.ReplaceLayer(uint8(layer), values)
+					grow(layer)
+					want[layer] = append([]uint64{}, values...)
+				case op <= 3 && room > 0:
+					value := randomValues(1)[0]
+					c.InsertAtLayer(value, uint8(layer))
+					grow(layer)
+					want[layer] = append(want[layer], value)
+				case op == 4 && room > 0:
+					values := randomValues(rng.Intn(room + 1))
+					c.BulkInsertAtLayer(values, uint8(layer))
+					grow(layer)
+					want[layer] = append(want[layer], values...)
+				case op == 5:
+					c.ClearLayer(uint8(layer))
+					if layer < len(want) {
+						want[layer] = nil
+					}
+				case op == 6:
+					c.GrowLayersTo(uint8(layer))
+					grow(layer)
+				case op == 7 && len(want) < tt.maxLayer+1:
+					c.AddLayer()
+					want = append(want, nil)
+				}
+
+				require.Equal(t, uint8(len(want)), c.Layers(), "step %d", step)
+				require.Equal(t, uint8(0x5A), c.OwnerByte(), "step %d", step)
+				buffer := make([]uint64, 0, 8)
+				for i, links := range want {
+					require.Equal(t, len(links), c.LenAtLayer(uint8(i)), "step %d layer %d", step, i)
+					require.Equal(t, append([]uint64{}, links...), c.GetLayer(uint8(i)), "step %d layer %d", step, i)
+					buffer = c.CopyLayer(buffer, uint8(i))
+					require.Equal(t, c.GetLayer(uint8(i)), buffer, "step %d layer %d", step, i)
+				}
+				require.Equal(t, 0, c.LenAtLayer(uint8(len(want))))
+
+				if step%50 == 0 {
+					loaded := NewWithData(c.Data())
+					require.Equal(t, c.GetAllLayers(), loaded.GetAllLayers(), "step %d", step)
+					require.Equal(t, c.Data(), loaded.Data(), "step %d", step)
+				}
+			}
+		})
+	}
 }

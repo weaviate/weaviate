@@ -93,7 +93,7 @@ func (bmf *BitmapFactory) GetBitmap() (cloned *sroar.Bitmap, release func()) {
 
 		// No need to expand, the whole range is covered
 		if count <= prefilledMaxId {
-			return bmf.bufPool.CloneToBuf(bmf.prefilled)
+			return bmf.bufPool.Clone(bmf.prefilled)
 		}
 		return nil, nil
 	}()
@@ -106,7 +106,7 @@ func (bmf *BitmapFactory) GetBitmap() (cloned *sroar.Bitmap, release func()) {
 			count = bmf.countGetter()
 			bmf.growLocked(count)
 			prefilledMaxId = bmf.prefilledMaxId
-			return bmf.bufPool.CloneToBuf(bmf.prefilled)
+			return bmf.bufPool.Clone(bmf.prefilled)
 		}()
 	}
 	cloned.RemoveRange(count, prefilledMaxId+1)
