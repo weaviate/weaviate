@@ -349,25 +349,33 @@ func TestMarshalBinaryV2EmptyMultiVectorRoundTrip(t *testing.T) {
 		{name: "no vectors", vecs: [][]float32{}},
 		{name: "one empty vector", vecs: [][]float32{{}}},
 		{name: "several empty vectors", vecs: [][]float32{{}, {}, {}}},
+		{name: "more empty vectors than the object has bytes", vecs: make([][]float32, 1000)},
 	}
 
 	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			in := VObject{
-				ID:           strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168241"),
-				MultiVectors: map[string][][]float32{"colbert": tc.vecs},
-				LatestObject: &models.Object{
-					ID:    strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168241"),
-					Class: "Article",
-				},
-			}
-			data, err := in.MarshalBinaryV2()
-			require.NoError(t, err)
+		for _, withObject := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, latest object %v", tc.name, withObject), func(t *testing.T) {
+				in := VObject{
+					ID:           strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168241"),
+					MultiVectors: map[string][][]float32{"colbert": tc.vecs},
+				}
+				if withObject {
+					in.LatestObject = &models.Object{
+						ID:    strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168241"),
+						Class: "Article",
+					}
+				}
+				data, err := in.MarshalBinaryV2()
+				require.NoError(t, err)
 
-			var got VObject
-			require.NoError(t, got.UnmarshalBinaryV2(data))
-			assert.Equal(t, tc.vecs, got.MultiVectors["colbert"])
-		})
+				var got VObject
+				require.NoError(t, got.UnmarshalBinaryV2(data))
+				require.Len(t, got.MultiVectors["colbert"], len(tc.vecs))
+				for _, vec := range got.MultiVectors["colbert"] {
+					assert.Empty(t, vec)
+				}
+			})
+		}
 	}
 }
 
@@ -400,9 +408,11 @@ func TestUnmarshalBinaryV2MultiVectorShape(t *testing.T) {
 		{name: "no vectors, no dimensions", numVecs: 0, dims: 0, wantVecs: 0},
 		{name: "no vectors, some dimensions", numVecs: 0, dims: 4, wantVecs: 0},
 		{name: "valid shape", numVecs: 2, dims: 3, floats: 6, wantVecs: 2},
-		// The 4-byte object length after the shape bounds empty vectors to one.
-		{name: "empty vectors within remaining bytes", numVecs: 1, dims: 0, wantVecs: 1},
-		{name: "empty vectors beyond remaining bytes", numVecs: 2, dims: 0, wantErr: true},
+		// empty vectors take no bytes: the buffer does not bound them, a fixed cap does
+		{name: "one empty vector", numVecs: 1, dims: 0, wantVecs: 1},
+		{name: "more empty vectors than remaining bytes", numVecs: 2, dims: 0, wantVecs: 2},
+		{name: "empty vectors at the cap", numVecs: maxEmptyMultiVectorTokens, dims: 0, wantVecs: maxEmptyMultiVectorTokens},
+		{name: "empty vectors over the cap", numVecs: maxEmptyMultiVectorTokens + 1, dims: 0, wantErr: true},
 		{name: "many empty vectors", numVecs: 1 << 20, dims: 0, wantErr: true},
 		{name: "vectors declared, data missing", numVecs: 2, dims: 3, floats: 5, wantErr: true},
 		{name: "count overflows remaining bytes", numVecs: math.MaxUint32, dims: math.MaxUint32, wantErr: true},
