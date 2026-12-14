@@ -14,7 +14,6 @@ package db
 import (
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
@@ -67,6 +66,12 @@ func readUnloadWindow(f *unloadFixture) unloadWindowReads {
 	return reads
 }
 
+func readUnloadWindowAsync(f *unloadFixture) <-chan unloadWindowReads {
+	out := make(chan unloadWindowReads, 1)
+	enterrors.GoWrapper(func() { out <- readUnloadWindow(f) }, f.index.logger)
+	return out
+}
+
 func TestReadsAcrossAnIdleUnloadAndItsReloadNeverMissTheShard(t *testing.T) {
 	tests := []struct {
 		name                 string
@@ -88,21 +93,24 @@ func TestReadsAcrossAnIdleUnloadAndItsReloadNeverMissTheShard(t *testing.T) {
 			require.EqualValues(t, idleDimsObjects, want.Local)
 			require.NotZero(t, want.Dims)
 
-			var reads unloadWindowReads
-			var wait func()
-			f.lazy.unloadCountHook = func() { _, wait = returnsWithin(300*time.Millisecond, func() { reads = readUnloadWindow(f) }) }
-			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			wait()
-			require.Equal(t, want, reads, "a read while the unload counts the shut shard")
+			release, unloaded := unloadParkedInCapture(t, f)
+			captured := readUnloadWindowAsync(f)
+			release()
+			require.True(t, <-unloaded)
+			require.Equal(t, want, <-captured, "a read started while the unload captures the shard's figures")
 			require.Equal(t, want, readUnloadWindow(f), "a read of the idle-unloaded shard")
 
-			var returned bool
-			hook := func() { returned, wait = returnsWithin(2*time.Second, func() { reads = readUnloadWindow(f) }) }
+			var reads unloadWindowReads
+			hook := func() { reads = readUnloadWindow(f) }
 			f.unloader.onRegistry.Store(&hook)
 			forceLoad(t, f)
-			wait()
-			require.True(t, returned, "a read waited on the reload after idleUnloaded was cleared")
 			require.Equal(t, want, reads, "a read once a reload cleared idleUnloaded")
+
+			release, unloaded = unloadParkedInTeardown(t, f.lazy)
+			reads = readUnloadWindow(f)
+			release()
+			require.True(t, <-unloaded)
+			require.Equal(t, want, reads, "a read while the unload tears the shard down")
 		})
 	}
 }
@@ -120,16 +128,10 @@ func TestAUsageLimitCountNeverWaitsOnAnUnloadCapture(t *testing.T) {
 			f := newColdStatusFixture(t, tt.multiTenant, true)
 			putN(t, f, 3)
 			require.NoError(t, f.lazy.currentShard().Store().FlushMemtables(testCtx()))
-			var returned bool
-			var local int64
-			var err error
-			wait := func() {}
-			f.lazy.unloadCountHook = func() {
-				returned, wait = returnsWithin(300*time.Millisecond, func() { local, err = f.index.db.LocalObjectCount(testCtx(), "") })
-			}
-			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-			wait()
-			require.True(t, returned, "a usage-limit count waited on the capture of an unloading shard")
+			release, unloaded := unloadParkedInCapture(t, f)
+			local, err := f.index.db.LocalObjectCount(testCtx(), "")
+			release()
+			require.True(t, <-unloaded)
 			require.NoError(t, err)
 			require.EqualValues(t, 3, local)
 		})
