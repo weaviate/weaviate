@@ -166,6 +166,10 @@ func TestMuveraRejectsUnencodableVectors(t *testing.T) {
 			{name: "second document is shorter", vectors: [][][]float32{multiVectors[0], short}, expectErr: common.ErrWrongDimensions},
 			{name: "second document is longer", vectors: [][][]float32{multiVectors[0], long}, expectErr: common.ErrWrongDimensions},
 			{name: "tokens of one document differ", vectors: [][][]float32{mixed}, expectErr: common.ErrWrongDimensions},
+			// the retry below uses another length than the first token of the rejected batch
+			{name: "first document is shorter", vectors: [][][]float32{short, multiVectors[0]}, expectErr: common.ErrWrongDimensions},
+			{name: "first document is longer", vectors: [][][]float32{long, multiVectors[0]}, expectErr: common.ErrWrongDimensions},
+			{name: "first token of one document is shorter", vectors: [][][]float32{{{0.1, 0.2}, {0.1, 0.2, 0.3}}}, expectErr: common.ErrWrongDimensions},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -246,10 +250,15 @@ func TestValidateMultiBeforeInsertEmptyMultiVector(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			index := newMuveraTestIndex(t, tt.multivector)
 			require.ErrorContains(t, index.ValidateMultiBeforeInsert([][]float32{}), "multi vector array is empty")
+			// an empty token passed on an empty index, the object was stored and its insert then failed
+			for _, vectors := range [][][]float32{{{}}, {{}, {}}, {multiVectors[0][0], {}}} {
+				require.ErrorContains(t, index.ValidateMultiBeforeInsert(vectors), "multi vector array contains an empty vector")
+			}
 			require.NoError(t, index.ValidateMultiBeforeInsert(multiVectors[0]))
 
 			importMuveraTestVectors(t, index)
 			require.ErrorContains(t, index.ValidateMultiBeforeInsert(nil), "multi vector array is empty")
+			require.ErrorContains(t, index.ValidateMultiBeforeInsert([][]float32{{}}), "multi vector array contains an empty vector")
 			require.NoError(t, index.ValidateMultiBeforeInsert(multiVectors[0]))
 		})
 	}

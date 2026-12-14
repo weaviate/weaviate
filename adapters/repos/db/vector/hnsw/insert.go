@@ -62,6 +62,12 @@ func (h *hnsw) ValidateMultiBeforeInsert(vector [][]float32) error {
 	if len(vector) == 0 {
 		return errors.New("multi vector array is empty")
 	}
+	for i := range vector {
+		// reject before the object is stored, an empty index would let it through below
+		if len(vector[i]) == 0 {
+			return fmt.Errorf("multi vector array contains an empty vector at position %v", i)
+		}
+	}
 	if h.muvera.Load() {
 		// reject before the object is stored, the insert could only fail after it
 		if err := h.muveraEncoder.ConfigError(); err != nil {

@@ -177,9 +177,20 @@ func (h *hnsw) SearchByMultiVectorDistance(ctx context.Context, vector [][]float
 // initMuveraEncoder initializes the encoder from the first token on first use, then rejects
 // tokens it cannot encode: a shorter one would panic, a longer one would be silently truncated.
 func (h *hnsw) initMuveraEncoder(multiVectors ...[][]float32) error {
+	// checked before the once, a rejected batch must not fix the dimensions of an empty index
+	dims := 0
 	for _, vectors := range multiVectors {
 		if len(vectors) == 0 || len(vectors[0]) == 0 {
 			return fmt.Errorf("multi vector array is empty")
+		}
+		if dims == 0 {
+			dims = len(vectors[0])
+		}
+		for i := range vectors {
+			if len(vectors[i]) != dims {
+				return errors.Wrapf(common.ErrWrongDimensions, "multi vector has a vector with length %v at position %v. "+
+					"Other vectors of the batch have length %v", len(vectors[i]), i, dims)
+			}
 		}
 	}
 	h.trackMuveraOnce.Do(func() {
@@ -197,14 +208,9 @@ func (h *hnsw) initMuveraEncoder(multiVectors ...[][]float32) error {
 	if h.muveraInitErr != nil {
 		return h.muveraInitErr
 	}
-	dims := h.muveraEncoder.Dimensions()
-	for _, vectors := range multiVectors {
-		for i := range vectors {
-			if len(vectors[i]) != dims {
-				return errors.Wrapf(common.ErrWrongDimensions, "multi vector has a vector with length %v at position %v. "+
-					"Existing nodes have vectors with length %v", len(vectors[i]), i, dims)
-			}
-		}
+	if existing := h.muveraEncoder.Dimensions(); existing != dims {
+		return errors.Wrapf(common.ErrWrongDimensions, "multi vector has vectors with length %v. "+
+			"Existing nodes have vectors with length %v", dims, existing)
 	}
 	return nil
 }
