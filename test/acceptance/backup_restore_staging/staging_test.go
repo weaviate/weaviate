@@ -56,7 +56,8 @@ func TestRestoreStaging(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	compose, err := docker.New().WithWeaviateCluster(nodeCount).WithBackendS3(s3Bucket, "eu-west-1").
-		WithWeaviateEnv("AUTOSCHEMA_ENABLED", "false").Start(ctx)
+		WithWeaviateEnv("AUTOSCHEMA_ENABLED", "false").
+		WithWeaviateEnv("BACKUP_RESTORE_STAGING_JANITOR_INTERVAL", janitorInterval.String()).Start(ctx)
 	if compose != nil {
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -73,6 +74,7 @@ func TestRestoreStaging(t *testing.T) {
 	t.Run("IntoExistingClass", func(t *testing.T) { testIntoExistingClass(t, compose) })
 	t.Run("RefusedAttemptNotAdopted", func(t *testing.T) { testRefusedAttemptNotAdopted(t, compose) })
 	t.Run("PartialParticipantFailure", func(t *testing.T) { testPartialParticipantFailure(t, compose) })
+	t.Run("JanitorReclaimsProvenDeadStaging", func(t *testing.T) { testJanitorReclaimsProvenDeadStaging(t, compose) })
 }
 
 // testIntoExistingClass asserts a restore refused because the class exists leaves no staging behind.
