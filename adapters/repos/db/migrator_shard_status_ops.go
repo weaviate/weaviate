@@ -66,7 +66,8 @@ func (m *Migrator) frozen(ctx context.Context, idx *Index, frozen []string, ec e
 			return nil
 		})
 	}
-	eg.Wait()
+	// Only a recovered panic reaches Wait; dropping it would report the apply as done.
+	ec.Add(eg.Wait())
 }
 
 func (m *Migrator) freeze(ctx context.Context, idx *Index, class string, freeze []*schemaUC.UpdateTenantPayload, ec errorcompounder.ErrorCompounder) {

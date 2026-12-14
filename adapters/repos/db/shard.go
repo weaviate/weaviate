@@ -70,6 +70,7 @@ var (
 	errDropInProgress     = errors.New("shard drop in progress")
 	errShardStillInUse    = errors.New("shard still in use")
 	errTeardownFailed     = errors.New("previous shutdown attempt failed mid-teardown")
+	errTeardownPanicked   = errors.New("teardown panicked")
 )
 
 // shardWriter is the object-mutation and status surface of a shard. Callbacks

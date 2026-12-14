@@ -239,7 +239,15 @@ var _ = map[ShardUnloadOutcome]struct{}{
 func shutdownOrRestoreShard(ctx context.Context, idx *Index, name string, shard ShardLike) (ShardUnloadOutcome, error) {
 	shards, logger := &idx.shards, idx.logger
 
+	returned := false
+	defer func() {
+		// A panicking Shutdown must not leave a live or torn shard out of the map.
+		if !returned {
+			restoreShardIfStillAlive(shards, name, shard)
+		}
+	}()
 	err := shard.Shutdown(ctx)
+	returned = true
 	if err == nil || errors.Is(err, errAlreadyShutdown) {
 		idx.metrics.baseMetrics.DeleteUnloadedShard(shardRegistration(shard))
 		return ShardUnloadOutcomeUnloaded, err
@@ -394,6 +402,13 @@ func (s *Shard) tryShutdownIdle(ctx context.Context, stillIdle func() bool, capt
 // shutdownLock for writing and have checked it is not shut and not in use.
 func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 	s.shut.Store(true)
+	completed := false
+	defer func() {
+		// A panic past the shut mark leaves the shard torn, never cleanly shut over its open files.
+		if !completed && s.teardownErr == nil {
+			s.teardownErr = errTeardownPanicked
+		}
+	}()
 	defer s.releaseCountedStatus()
 	report := s.report.Load()
 	report.Shards().TeardownStarted(s.index.ID(), s.name)
@@ -534,6 +549,7 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 		s.metrics.baseMetrics.FinishUnloadingShard(s.registration)
 	}
 
+	completed = true
 	return ec.ToError()
 }
 
@@ -614,20 +630,25 @@ func (s *Shard) refCountSub() {
 	// a shutdown requested while the shard was in use runs once the last
 	// reference drops
 	if s.inUseCounter.Add(-1) == 0 && s.shutdownRequested.Load() {
-		err := s.performShutdown(context.TODO())
-		// The callback deregisters only while the wrapper is registered for this shard.
+		s.runDeferredShutdown()
+	}
+}
+
+func (s *Shard) runDeferredShutdown() {
+	// Deferred so a teardown that panics still deregisters; the callback does only while the wrapper is registered for this shard.
+	defer func() {
 		if s.shut.Load() && s.deferredShutdownDone != nil {
 			s.deferredShutdownDone()
 		}
-		if err != nil {
-			// No caller to receive this: the deferred completion runs on
-			// whichever request releases the last ref. teardownErr keeps deep
-			// failures sticky for later Shutdown/reactivation attempts, but
-			// the failure must be visible when it happens, not only then.
-			s.index.logger.WithField("action", "shard_shutdown").
-				WithField("shard", s.ID()).
-				Errorf("deferred shutdown on last reference release failed: %v", err)
-		}
+	}()
+	if err := s.performShutdown(context.TODO()); err != nil {
+		// No caller to receive this: the deferred completion runs on
+		// whichever request releases the last ref. teardownErr keeps deep
+		// failures sticky for later Shutdown/reactivation attempts, but
+		// the failure must be visible when it happens, not only then.
+		s.index.logger.WithField("action", "shard_shutdown").
+			WithField("shard", s.ID()).
+			Errorf("deferred shutdown on last reference release failed: %v", err)
 	}
 }
 

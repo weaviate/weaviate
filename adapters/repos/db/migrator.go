@@ -754,7 +754,8 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 				return nil
 			})
 		}
-		eg.Wait()
+		// Only a recovered panic reaches Wait; dropping it would report the apply as done.
+		ec.Add(eg.Wait())
 	}
 
 	if len(cold) > 0 {
@@ -791,7 +792,8 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 			})
 		}
 
-		eg.Wait()
+		// Only a recovered panic reaches Wait; dropping it would report the apply as done.
+		ec.Add(eg.Wait())
 	}
 
 	if len(frozen) > 0 {

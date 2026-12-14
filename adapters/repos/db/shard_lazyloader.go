@@ -1145,17 +1145,19 @@ func (l *LazyLoadShard) Shutdown(ctx context.Context) error {
 	if shard == nil {
 		return nil
 	}
-
-	if err := shard.Shutdown(ctx); err != nil {
+	// Deferred so a teardown that panics past the shut mark stops counting as loaded too.
+	defer func() {
 		if shard.shut.Load() {
 			l.markUnloaded()
 		}
+	}()
+
+	if err := shard.Shutdown(ctx); err != nil {
 		return err
 	}
 
 	// Mark as unloaded so drop() knows the correct state
 	l.shard.Store(nil)
-	l.markUnloaded()
 	return nil
 }
 
