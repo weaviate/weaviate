@@ -135,6 +135,18 @@ func currentReload(l *LazyLoadShard) *reloadFlight {
 	return l.reload
 }
 
+// holdReload registers a reload flight no goroutine runs yet and returns it once the request start sends joined it.
+func holdReload(f *unloadFixture, start func() <-chan shardResult) (*reloadFlight, <-chan shardResult) {
+	fl := f.lazy.joinReload(false, func(*reloadFlight) {})
+	got := start()
+	awaitState(func() bool { return reloadJoined(f.lazy) == 2 })
+	return fl, got
+}
+
+func runReloadAsync(f *unloadFixture, fl *reloadFlight) {
+	enterrors.GoWrapper(func() { f.index.runReloadFlight(f.lazy, fl) }, f.index.logger)
+}
+
 // awaitState polls cond with no deadline; a state never reached fails the run through go test -timeout.
 func awaitState(cond func() bool) {
 	for !cond() {
@@ -314,9 +326,11 @@ func TestDetachedReloadLoadsOnlyAMappedWrapperOfAnOpenIndexAndNamespace(t *testi
 			f.put(t)
 			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
 			calls := countLoads(f)
-			f.lazy.reloadFlightHook = func() { tt.leave(t, f) }
+			fl, got := holdReload(f, func() <-chan shardResult { return getShardAsync(testCtx(), f) })
+			tt.leave(t, f)
+			runReloadAsync(f, fl)
 
-			r := awaitResult(t, getShardAsync(testCtx(), f), 10*time.Second)
+			r := <-got
 			defer r.release()
 			if tt.wantErr != nil {
 				require.ErrorIs(t, r.err, tt.wantErr)
@@ -437,11 +451,13 @@ func TestDetachedReloadNeverRecreatesAShardRemovedMeanwhile(t *testing.T) {
 						require.FailNow(t, "the removal never finished")
 					}
 				} else {
-					f.lazy.reloadFlightHook = func() { tt.leave(t, f) }
-					got = req.start(f, &remote)
+					var fl *reloadFlight
+					fl, got = holdReload(f, func() <-chan shardResult { return req.start(f, &remote) })
+					tt.leave(t, f)
+					runReloadAsync(f, fl)
 				}
 
-				r := awaitResult(t, got, 10*time.Second)
+				r := <-got
 				r.release()
 				require.ErrorIs(t, r.err, errAlreadyShutdown)
 				require.ErrorAs(t, r.err, &enterrors.ErrUnprocessable{}, "a retriable 422 between replicas")

@@ -106,8 +106,6 @@ type LazyLoadShard struct {
 	reloadMu sync.Mutex
 	// reload is the background reload of an idle-unloaded shard that requests wait on, nil when none runs.
 	reload *reloadFlight
-	// reloadFlightHook, set only by tests, runs first in a reload flight's goroutine.
-	reloadFlightHook func()
 	// reloadDoneHook, set only by tests, runs once a flight is cleared, before its waiters wake.
 	reloadDoneHook func()
 	// coldReadHook, set only by tests, runs once a lock-free count or status read resolved the shard as unloaded.
