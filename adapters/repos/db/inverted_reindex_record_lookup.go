@@ -15,6 +15,8 @@ import (
 	"slices"
 
 	"github.com/sirupsen/logrus"
+
+	"github.com/weaviate/weaviate/entities/schema"
 )
 
 func migrationRecordsAt(lsmPath string, logger logrus.FieldLogger) (records []MigrationRecord, unreadable []MigrationRecordUnreadable, recordSetErr error) {
@@ -110,7 +112,7 @@ func migrationPropertyLoadCanStillAct(rec MigrationRecord, prop string) bool {
 func (s migrationPreservedState) bucketsOf(mainBucketName string) []string {
 	out := make([]string, 0, len(s.buckets))
 	for dir := range s.buckets {
-		if isSidecarDirOf(dir, mainBucketName) {
+		if schema.IsSidecarDirOf(dir, mainBucketName) {
 			out = append(out, dir)
 		}
 	}

@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -469,22 +468,19 @@ func (s *SchemaManager) rejectCaseVariantProperties(class string, props []*model
 		}
 		return nil
 	}); err != nil {
-		// A missing class is reported by the apply itself.
+		// Store.Execute runs a barrier before this filter when the class is missing,
+		// so a class still missing here does not exist; the apply reports it.
 		return nil
 	}
 
-	names := existing
+	incoming := make([]string, 0, len(props))
 	for _, p := range props {
-		if p == nil || slices.Contains(names, p.Name) {
-			continue
+		if p != nil {
+			incoming = append(incoming, p.Name)
 		}
-		for _, n := range names {
-			if strings.EqualFold(n, p.Name) {
-				return fmt.Errorf("%w: property %q differs only in letter case from property %q",
-					ErrBadRequest, p.Name, n)
-			}
-		}
-		names = append(names, p.Name)
+	}
+	if err := entSchema.CaseVariantConflict(class, existing, incoming); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
 	return nil
 }

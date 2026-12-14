@@ -76,6 +76,40 @@ func TestSchemaManager_PreApplyFilter_AddPropertyCaseVariants(t *testing.T) {
 	}
 }
 
+// A class that already holds two spellings resolves a name to the last-listed
+// one, so only that spelling can be added to.
+func TestSchemaManager_PreApplyFilter_AddPropertyDualNameClass(t *testing.T) {
+	tests := []struct {
+		name    string
+		prop    string
+		wantErr bool
+	}{
+		{name: "first-listed spelling", prop: "bazQux", wantErr: true},
+		{name: "last-listed spelling", prop: "bazqux"},
+		{name: "third spelling", prop: "BAZQUX", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sm := newSchemaManagerWithModules(t, fakes.NewMockSchemaExecutor())
+			base := maskedTestClass(1.2, 100)
+			base.Properties = []*models.Property{
+				{Name: "bazQux", DataType: []string{"int"}},
+				{Name: "bazqux", DataType: []string{"int"}},
+			}
+			require.NoError(t, sm.AddClass(addClassRequest(t, base), "node1", true, false))
+
+			req := applyRequest(t, command.ApplyRequest_TYPE_ADD_PROPERTY, className, 2,
+				command.AddPropertyRequest{Properties: []*models.Property{{Name: tt.prop, DataType: []string{"int"}}}})
+			err := sm.PreApplyFilter(req)
+			if tt.wantErr {
+				require.ErrorIs(t, err, clusterSchema.ErrBadRequest)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 // Apply keeps merging a case variant into the existing property: committed
 // entries replay identically on every version.
 func TestSchemaManager_AddProperty_ApplyMergesCaseVariant(t *testing.T) {

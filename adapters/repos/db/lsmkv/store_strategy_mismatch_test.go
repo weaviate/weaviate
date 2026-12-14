@@ -93,3 +93,54 @@ func TestStore_CreateOrLoadBucketLegacyFallbackNotLogged(t *testing.T) {
 	require.NoError(t, store.CreateOrLoadBucket(ctx, "b", WithStrategy(StrategyInverted)))
 	assert.False(t, strategyMismatchLogged(hook))
 }
+
+// Legacy segments on disk make a bucket load with a strategy other than the
+// requested one; the second request must be judged against the strategy the
+// bucket is meant to have.
+func TestStore_CreateOrLoadBucketStrategyMismatchOnLegacySegments(t *testing.T) {
+	ctx := context.Background()
+
+	writeLegacy := func(t *testing.T, dir, legacy string) {
+		store, _ := newStoreWithLogHook(t, dir)
+		require.NoError(t, store.CreateOrLoadBucket(ctx, "b", WithStrategy(legacy)))
+		b := store.Bucket("b")
+		switch legacy {
+		case StrategySetCollection:
+			require.NoError(t, b.SetAdd([]byte("k"), [][]byte{[]byte("v")}))
+		case StrategyMapCollection:
+			require.NoError(t, b.MapSet([]byte("k"), MapPair{Key: []byte("a"), Value: []byte("b")}))
+		}
+		require.NoError(t, b.FlushAndSwitch())
+		require.NoError(t, store.Shutdown(ctx))
+	}
+
+	tests := []struct {
+		name       string
+		legacy     string
+		first      string
+		second     string
+		wantLogged bool
+	}{
+		{"set segments, roaringset twice", StrategySetCollection, StrategyRoaringSet, StrategyRoaringSet, false},
+		{"map segments, roaringset twice", StrategyMapCollection, StrategyRoaringSet, StrategyRoaringSet, false},
+		{"map segments, roaringset then inverted", StrategyMapCollection, StrategyRoaringSet, StrategyInverted, true},
+		{"map segments, roaringset then mapcollection", StrategyMapCollection, StrategyRoaringSet, StrategyMapCollection, true},
+		{"map segments, inverted then roaringset", StrategyMapCollection, StrategyInverted, StrategyRoaringSet, true},
+		{"map segments, inverted then mapcollection", StrategyMapCollection, StrategyInverted, StrategyMapCollection, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeLegacy(t, dir, tt.legacy)
+
+			store, hook := newStoreWithLogHook(t, dir)
+			t.Cleanup(func() { _ = store.Shutdown(ctx) })
+			require.NoError(t, store.CreateOrLoadBucket(ctx, "b", WithStrategy(tt.first)))
+			require.Equal(t, tt.legacy, store.Bucket("b").Strategy())
+			require.False(t, strategyMismatchLogged(hook))
+
+			require.NoError(t, store.CreateOrLoadBucket(ctx, "b", WithStrategy(tt.second)))
+			assert.Equal(t, tt.wantLogged, strategyMismatchLogged(hook))
+		})
+	}
+}

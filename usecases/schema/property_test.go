@@ -184,7 +184,7 @@ func TestHandler_AddProperty_ReservedSuffix(t *testing.T) {
 		}
 
 		// merge=true with a name matching an existing property must skip the
-		// suffix check (case-insensitively) so legacy schemas stay upsert-able.
+		// suffix check (after the first letter is lowercased) so legacy schemas stay upsert-able.
 		fakeSchemaManager.On("ReadOnlyClass", class.Class).Return(class)
 		fakeSchemaManager.On("ReadOnlyVersionedClass", class.Class).
 			Return(versioned.Class{Class: class, Version: 1}).Maybe()
@@ -1741,6 +1741,52 @@ func TestHandler_AddClassProperty_CaseVariantsAndReservedNames(t *testing.T) {
 			merge:    []bool{true, false},
 			props:    []*models.Property{text("foo")},
 			wantErr:  `existing property "foo_Searchable"`,
+		},
+		{
+			name:     "stored FooBar refuses the key FooBar once its first letter is lowercased",
+			existing: []*models.Property{text("FooBar")},
+			merge:    []bool{true},
+			props:    []*models.Property{text("FooBar")},
+			wantErr:  `differs only in letter case from existing property "FooBar"`,
+		},
+		{
+			name:     "first-listed spelling of a dual-name class is refused",
+			existing: []*models.Property{text("bazQux"), text("bazqux")},
+			merge:    []bool{true, false},
+			props:    []*models.Property{text("bazQux")},
+			wantErr:  `class holds case variants "bazQux" and "bazqux"; only "bazqux" can be updated`,
+		},
+		{
+			name:      "last-listed spelling of a dual-name class is upserted",
+			existing:  []*models.Property{text("bazQux"), text("bazqux")},
+			merge:     []bool{true},
+			props:     []*models.Property{text("bazqux"), text("other")},
+			wantAdded: []string{"other"},
+		},
+		{
+			name:     "last-listed spelling of a dual-name class is taken when not merging",
+			existing: []*models.Property{text("bazQux"), text("bazqux")},
+			merge:    []bool{false},
+			props:    []*models.Property{text("bazqux")},
+			wantErr:  "already in use or provided multiple times",
+		},
+		{
+			name:    "displaced-bucket suffix",
+			merge:   []bool{true, false},
+			props:   []*models.Property{text("foo___del")},
+			wantErr: "is reserved for internal indices",
+		},
+		{
+			name:    "mixed-case displaced-bucket suffix",
+			merge:   []bool{true, false},
+			props:   []*models.Property{text("Foo___DEL")},
+			wantErr: "is reserved for internal indices",
+		},
+		{
+			name:    "displaced-bucket suffix on the searchable base",
+			merge:   []bool{true, false},
+			props:   []*models.Property{text("foo_searchable___del")},
+			wantErr: "is reserved for internal indices",
 		},
 		{
 			name:      "first-letter normalisation upserts the existing property",

@@ -181,6 +181,8 @@ func (s *Store) GetDir() string {
 // CreateOrLoadBucket registers a bucket with the given name. If state on disk
 // exists for this bucket it is loaded, otherwise created. Pass [BucketOptions]
 // to configure the strategy of a bucket. The strategy defaults to "replace".
+// When the bucket is already loaded, opts are ignored and a strategy it cannot
+// serve is only logged.
 // For example, to load or create a map-type bucket, do:
 //
 //	ctx := context.Background()
@@ -235,7 +237,7 @@ func (s *Store) CreateOrLoadBucket(ctx context.Context, bucketName string,
 	defer s.bucketsLocks.Unlock(bucketName)
 
 	if b := s.Bucket(bucketName); b != nil {
-		s.warnOnStrategyMismatch(bucketName, b, opts)
+		s.logStrategyMismatch(bucketName, b, opts)
 		return nil
 	}
 
@@ -257,10 +259,10 @@ func (s *Store) CreateOrLoadBucket(ctx context.Context, bucketName string,
 	return nil
 }
 
-// warnOnStrategyMismatch logs when an already loaded bucket cannot serve the
+// logStrategyMismatch logs when an already loaded bucket cannot serve the
 // strategy requested by opts, which happens when two indexes resolve to the
 // same bucket name.
-func (s *Store) warnOnStrategyMismatch(bucketName string, loaded *Bucket, opts []BucketOption) {
+func (s *Store) logStrategyMismatch(bucketName string, loaded *Bucket, opts []BucketOption) {
 	requested := &Bucket{strategy: unsetStrategy, logger: s.logger}
 	for _, opt := range opts {
 		if opt(requested) != nil {
@@ -278,20 +280,18 @@ func (s *Store) warnOnStrategyMismatch(bucketName string, loaded *Bucket, opts [
 			"bucket": bucketName,
 			"dir":    s.dir,
 		}).
-		Errorf("bucket %q already loaded with strategy %q, requested %q: two indexes share this bucket name",
+		Errorf("bucket %q already loaded with strategy %q, requested %q: two properties share this bucket, "+
+			"so dropping or rebuilding either index also affects the other's data",
 			bucketName, loaded.Strategy(), want)
 }
 
-// strategyServedBy reports whether b can serve the requested strategy.
-// Map and inverted are interchangeable because a searchable bucket switches
-// between them.
+// strategyServedBy reports whether b can serve the requested strategy: it
+// matches the strategy b is meant to have, or both are map-like, which a
+// searchable bucket switches between.
 func strategyServedBy(b *Bucket, requested string) bool {
-	loaded, desired := b.Strategy(), b.DesiredStrategy()
-	if requested == loaded || requested == desired {
-		return true
-	}
+	desired := b.DesiredStrategy()
 	isMapLike := func(st string) bool { return st == StrategyMapCollection || st == StrategyInverted }
-	return isMapLike(requested) && (isMapLike(loaded) || isMapLike(desired))
+	return requested == desired || (isMapLike(requested) && isMapLike(desired))
 }
 
 func (s *Store) setBucket(name string, b *Bucket) {
