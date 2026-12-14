@@ -154,6 +154,9 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	}
 
 	for _, prop := range cls.Properties {
+		if err := schema.ValidateReservedPropertyNameIgnoringCase(prop.Name); err != nil {
+			return nil, 0, err
+		}
 		if err := schema.ValidateReservedPropertyNameSuffix(prop.Name); err != nil {
 			return nil, 0, err
 		}
