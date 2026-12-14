@@ -13,6 +13,7 @@ package rbac
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -242,7 +243,27 @@ func (m *Manager) getRoles(names ...string) (map[string][]authorization.Policy, 
 	if err != nil {
 		return nil, fmt.Errorf("CasbinPolicies: %w", err)
 	}
+	for _, rolePolicies := range policies {
+		sortPolicies(rolePolicies)
+	}
 	return policies, nil
+}
+
+// sortPolicies orders the policies of one role by resource, domain and verb.
+//
+// The stored order is not stable. casbin keeps the policies of all roles in one
+// list, and removing a policy moves the last entry of that list into the freed
+// slot. Removing a permission from one role can therefore change the stored
+// order of another role's policies. Sorting on read makes a role return its
+// permissions in the same order for as long as the permissions are the same.
+func sortPolicies(policies []authorization.Policy) {
+	slices.SortStableFunc(policies, func(a, b authorization.Policy) int {
+		return cmp.Or(
+			strings.Compare(a.Resource, b.Resource),
+			strings.Compare(a.Domain, b.Domain),
+			strings.Compare(a.Verb, b.Verb),
+		)
+	})
 }
 
 // copyPolicies returns every p row in a slice casbin does not hold. GetNamedPolicy
