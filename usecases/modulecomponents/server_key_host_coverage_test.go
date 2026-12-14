@@ -35,26 +35,33 @@ var serverKeyHostExemptions = map[string]string{
 	"generative-google":     "googlecommon.ValidateApiEndpoint and ValidateLocation keep every request under googleapis.com",
 	"multi2vec-google":      "googlecommon.ValidateApiEndpoint and ValidateLocation keep every request under googleapis.com",
 	"text2vec-google":       "googlecommon.ValidateApiEndpoint and ValidateLocation keep every request under googleapis.com",
-	"apikey":                "reads Google credentials, whose requests stay under googleapis.com",
+	"googlecommon":          "reads Google credentials, whose requests stay under googleapis.com",
 }
 
 func TestEveryServerKeyClientChecksTheRequestHost(t *testing.T) {
 	var dirs []string
-	for _, pattern := range []string{"../../modules/*/clients", "clients/*", "apikey"} {
+	for _, pattern := range []string{"../../modules/*/clients", "clients/*", "googlecommon"} {
 		matches, err := filepath.Glob(pattern)
 		require.NoError(t, err)
 		dirs = append(dirs, matches...)
 	}
 
 	var missing, staleExemptions []string
+	scanned := map[string]bool{}
 	for _, dir := range dirs {
 		name := strings.TrimSuffix(strings.TrimPrefix(dir, "../../modules/"), "/clients")
+		scanned[name] = true
 		readsKey, checks := scanClientSources(t, dir)
 		_, exempt := serverKeyHostExemptions[name]
 		switch {
 		case readsKey && !checks && !exempt:
 			missing = append(missing, name)
 		case exempt && (!readsKey || checks):
+			staleExemptions = append(staleExemptions, name)
+		}
+	}
+	for name := range serverKeyHostExemptions {
+		if !scanned[name] {
 			staleExemptions = append(staleExemptions, name)
 		}
 	}
