@@ -474,13 +474,17 @@ func TestDetachedReloadNeverRecreatesAShardRemovedMeanwhile(t *testing.T) {
 func TestDetachedReloadRetriesAShardUnloadedBeforeTheWaiterPins(t *testing.T) {
 	f := newIdleUnloadedFixture(t)
 	calls := countLoads(f)
-	var once sync.Once
-	var unloaded atomic.Bool
-	f.lazy.reloadDoneHook = func() {
-		once.Do(func() { unloaded.Store(f.lazy.TryUnload(context.Background(), UnloadRequest{})) })
-	}
-	forceLoad(t, f)
-	require.True(t, unloaded.Load(), "the first reload's shard unloaded before the waiter pinned it")
+	fl, got := holdReload(f, func() <-chan shardResult { return getShardAsync(testCtx(), f) })
+	require.NoError(t, f.index.enterRead())
+	err := f.index.reloadUnderCreateLock(f.lazy, fl)
+	f.index.exitRead()
+	require.NoError(t, err)
+	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}), "the first reload's shard unloads before the waiter pins it")
+	f.lazy.finishReload(fl, err)
+	r := <-got
+	r.release()
+	require.NoError(t, r.err)
+	require.Same(t, f.lazy, r.shard)
 	require.EqualValues(t, 2, calls.Load(), "the waiter starts a second reload")
 	require.NotNil(t, f.lazy.currentShard())
 }
