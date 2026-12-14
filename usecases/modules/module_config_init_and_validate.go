@@ -171,24 +171,13 @@ func (p *Provider) ValidateClass(ctx context.Context, class *models.Class) error
 	default:
 		// named vectors configuration
 		for targetVector, vectorConfig := range class.VectorConfig {
-			if len(targetVector) > schema.TargetVectorNameMaxLength {
-				return errors.Errorf("class.VectorConfig target vector name %q is not valid. "+
-					"Target vector name should not be longer than %d characters.",
-					targetVector, schema.TargetVectorNameMaxLength)
+			if err := schema.ValidateTargetVectorName(targetVector); err != nil {
+				return err
 			}
-			if !p.targetVectorNameValidator.MatchString(targetVector) {
-				return errors.Errorf("class.VectorConfig target vector name %q is not valid, "+
-					"in Weaviate target vector names are restricted to valid GraphQL names, "+
-					"which must be “/%s/”.", targetVector, schema.TargetVectorNameRegex)
+			if err := schema.ValidateTargetVectorVectorizer(vectorConfig.Vectorizer); err != nil {
+				return err
 			}
-			vectorizer, ok := vectorConfig.Vectorizer.(map[string]interface{})
-			if !ok {
-				return errors.Errorf("class.VectorConfig.Vectorizer must be an object, got %T", vectorConfig.Vectorizer)
-			}
-			if len(vectorizer) != 1 {
-				return errors.Errorf("class.VectorConfig.Vectorizer must consist only 1 configuration, got: %v", len(vectorizer))
-			}
-			for modName := range vectorizer {
+			for modName := range vectorConfig.Vectorizer.(map[string]interface{}) {
 				if modName == "none" {
 					// the class does not use a vectorizer, nothing to do for us
 					continue
