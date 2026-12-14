@@ -29,6 +29,28 @@ import (
 // backup creation layers on an exclusion hint that replica movement doesn't need.
 var ErrBackupBlockedByInFlightReindex = errors.New("backup blocked: runtime-reindex in flight on this shard")
 
+// ErrRestoreClassNotSubmitted marks a class restore that failed before its RESTORE_CLASS entry was proposed to RAFT.
+var ErrRestoreClassNotSubmitted = errors.New("class restore not submitted")
+
+// restoreClassNotSubmittedError matches ErrRestoreClassNotSubmitted while keeping the cause's message for the user.
+type restoreClassNotSubmittedError struct{ err error }
+
+func (e *restoreClassNotSubmittedError) Error() string { return e.err.Error() }
+
+func (e *restoreClassNotSubmittedError) Unwrap() error { return e.err }
+
+func (e *restoreClassNotSubmittedError) Is(target error) bool {
+	return target == ErrRestoreClassNotSubmitted
+}
+
+// NewErrRestoreClassNotSubmitted marks err as a class restore refused before proposing, without changing its message.
+func NewErrRestoreClassNotSubmitted(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &restoreClassNotSubmittedError{err: err}
+}
+
 // ReadCloserWithError extends io.ReadCloser with CloseWithError method.
 // CloseWithError closes the reader and signals the given error to the writer,
 // so the writer sees the actual error instead of a generic "closed pipe" error.
