@@ -158,6 +158,10 @@ func (st *Store) maybeRaiseAuthLevel(ctx context.Context) {
 			}()
 			pctx, cancel := context.WithTimeout(ctx, raftAuthProbeTimeout)
 			defer cancel()
+			// The address in the Raft configuration is refreshed only when a
+			// node rejoins. A restarted node that is already leader skips the
+			// rejoin. Raft dials the address it looks up by node id, so the
+			// probe does the same.
 			raftAddr, err := st.raftResolver.ServerAddr(srv.ID)
 			if err != nil {
 				raftAddr = srv.Address

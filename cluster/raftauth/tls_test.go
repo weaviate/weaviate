@@ -253,6 +253,16 @@ func newNodeGuard(t *testing.T, nodeID string, maxLevel, level uint32, secret st
 	return g
 }
 
+// newLoggedGuard works like newTestGuard, and also returns a hook that records
+// the guard's log entries.
+func newLoggedGuard(t *testing.T, maxLevel, level uint32, secret string) (*Guard, *logrustest.Hook) {
+	t.Helper()
+	logger, hook := logrustest.NewNullLogger()
+	g := NewGuard(secret, maxLevel, testNode, prometheus.NewPedanticRegistry(), logger)
+	g.Seed(level)
+	return g, hook
+}
+
 func failures(g *Guard, p port, reason string) float64 {
 	return testutil.ToFloat64(g.failures.WithLabelValues(p.label, reason))
 }

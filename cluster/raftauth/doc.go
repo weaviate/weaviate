@@ -32,6 +32,11 @@
 // A legacy connection is one that does not start TLS. The acceptor tells it
 // from a TLS connection by the first byte: 0x16 opens a TLS record. A dialler
 // of port 8300 starts TLS from working level 1. A client of port 8301 always
-// starts TLS. Below working level 2, it redials in plaintext when the reply is
-// not TLS, as from an old server or one with no secret.
+// starts TLS. Below working level 2, it redials in plaintext in two cases.
+// First, the reply is not TLS, as from an old server or one with no secret.
+// Second, the client refuses the server's certificate, as when the server
+// holds another secret. It logs the second case at Warn. A plaintext
+// connection proves no secret. Guard.Probe has no fallback, so it still fails
+// for a peer reached this way. At working level 2 the client returns both
+// failures as errors.
 package raftauth

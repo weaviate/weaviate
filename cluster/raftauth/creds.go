@@ -19,6 +19,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc/credentials"
 )
 
@@ -33,6 +34,10 @@ const (
 	// maxFirstFrameLen is the largest frame payload HTTP/2 allows before the
 	// peers exchange settings.
 	maxFirstFrameLen = 16384
+	// maxFallbackErrLen bounds the handshake error in the fallback's log
+	// line. The peer chooses the names in its certificate, and the error
+	// lists them.
+	maxFallbackErrLen = 512
 )
 
 // AuthInfo is the credentials.AuthInfo of a connection on port 8301. A TLS
@@ -92,12 +97,16 @@ func (c *transportCredentials) ServerHandshake(rawConn net.Conn) (net.Conn, cred
 	return conn, authInfo(handshake), nil
 }
 
-// ClientHandshake always starts TLS and offers h2. An old server, or one with
-// no secret, replies without TLS. On a reply that is not TLS, ClientHandshake
-// redials in plaintext below working level 2, and returns the error at level
-// 2. The fallback lets a node reach both old peers and level-2 peers. It
-// returns the redialled connection without reading from it, so grpc sends its
-// preface first; see firstFrameConn. It returns any other failure as an error.
+// ClientHandshake always starts TLS and offers h2. Below working level 2 it
+// redials in plaintext in two cases. First, the reply is not TLS, as from an
+// old server or one with no secret. Second, this client refuses the server's
+// certificate, as when the server holds another secret. It logs the second
+// case at Warn. Below level 2 anyone on the network path can already force
+// plaintext by answering without TLS, so refusing the certificate protects
+// nothing. At level 2 both failures are returned as errors. The fallback lets
+// a node reach both old peers and level-2 peers. It returns the redialled
+// connection without reading from it, so grpc sends its preface first; see
+// firstFrameConn. Any other failure is returned as an error.
 func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	cfg, err := c.guard.clientConfig(alpnH2)
 	if err != nil {
@@ -108,8 +117,20 @@ func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, ra
 	if err == nil {
 		return tc, authInfo(true), nil
 	}
+	if c.guard.Working() >= 2 {
+		return nil, nil, err
+	}
 	var notTLS tls.RecordHeaderError
-	if !errors.As(err, &notTLS) || notTLS.Conn == nil || c.guard.Working() >= 2 {
+	var badCert *tls.CertificateVerificationError
+	switch {
+	case errors.As(err, &notTLS) && notTLS.Conn != nil:
+	case errors.As(err, &badCert):
+		c.guard.logger.WithFields(logrus.Fields{
+			"action": "raft_auth_fallback",
+			"port":   portRPC.label,
+			"remote": rawConn.RemoteAddr().String(),
+		}).Warnf("raft auth: peer's certificate did not verify, falling back to plaintext: %s", truncate(err.Error(), maxFallbackErrLen))
+	default:
 		return nil, nil, err
 	}
 
@@ -126,6 +147,14 @@ func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, ra
 		return nil, nil, errLegacyRefused
 	}
 	return legacy, authInfo(false), nil
+}
+
+// truncate returns s cut to limit bytes, with "..." appended if it was cut.
+func truncate(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	return s[:limit] + "..."
 }
 
 // firstFrameConn wraps a plaintext redial that is handed to grpc. grpc writes

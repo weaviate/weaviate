@@ -49,6 +49,7 @@ import (
 	replicationmetrics "github.com/weaviate/weaviate/cluster/replication/metrics"
 	"github.com/weaviate/weaviate/cluster/resolver"
 	"github.com/weaviate/weaviate/cluster/rpc"
+	"github.com/weaviate/weaviate/cluster/types"
 	"github.com/weaviate/weaviate/cluster/utils"
 	clustermocks "github.com/weaviate/weaviate/usecases/cluster/mocks"
 )
@@ -806,6 +807,33 @@ func TestMaybeRaiseAuthLevel(t *testing.T) {
 		require.Equal(t, uint32(1), st.authGuard.Agreed())
 	})
 
+	for _, tc := range []struct {
+		name     string
+		resolved map[raft.ServerID]raft.ServerAddress
+		want     string
+	}{
+		{
+			name:     "a member is probed at the address its id resolves to, not the address stored in the Raft configuration",
+			resolved: map[raft.ServerID]raft.ServerAddress{"n2": "127.0.0.1:2"},
+			want:     "127.0.0.1:2",
+		},
+		{
+			name: "a member whose id does not resolve is probed at the address stored in the Raft configuration",
+			want: "127.0.0.1:1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
+			require.NoError(t, st.raft.Load().AddNonvoter("n2", "127.0.0.1:1", 0, 0).Error())
+			st.raftResolver = &mapResolver{RaftResolver: st.raftResolver, addrs: tc.resolved}
+			probe := newFakeProbe(st, 0, nil)
+
+			st.maybeRaiseAuthLevel(ctx)
+			require.Equal(t, []string{tc.want}, probe.addrs())
+			require.Equal(t, []string{"n2"}, probe.ids())
+		})
+	}
+
 	t.Run("at level 1 a member reporting 0 blocks level 2", func(t *testing.T) {
 		st := startRaftAuthLeader(t, testRaftAuthSecret, 2)
 		require.NoError(t, st.proposeAuthLevel(1))
@@ -1424,6 +1452,20 @@ func sendClientHello(t *testing.T, addr string) error {
 	defer conn.Close()
 	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
 	return tls.Client(conn, &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true}).Handshake()
+}
+
+// mapResolver resolves a server id through addrs, and fails for an id that
+// addrs does not hold.
+type mapResolver struct {
+	types.RaftResolver
+	addrs map[raft.ServerID]raft.ServerAddress
+}
+
+func (r *mapResolver) ServerAddr(id raft.ServerID) (raft.ServerAddress, error) {
+	if addr, ok := r.addrs[id]; ok {
+		return addr, nil
+	}
+	return "", fmt.Errorf("could not resolve server id %s", id)
 }
 
 // fixedRPCAddr resolves every Raft address to one RPC address.

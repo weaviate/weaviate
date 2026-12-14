@@ -13,15 +13,22 @@ package raftauth
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -71,12 +78,13 @@ func TestTransportCredentials(t *testing.T) {
 	})
 
 	for _, level := range []uint32{0, 1} {
-		t.Run(fmt.Sprintf("a level-%d client falls back against a server with no credentials", level), func(t *testing.T) {
+		t.Run(fmt.Sprintf("a level-%d client falls back against a server with no credentials, and logs no fallback", level), func(t *testing.T) {
 			addr := startGRPC(t, nil)
-			client := newTestGuard(t, 2, level, s1)
+			client, logs := newLoggedGuard(t, 2, level, s1)
 
 			require.NoError(t, check(newGRPCClient(t, addr, ClientCredentials(client))))
 			require.Equal(t, 1, tracked(client), "the redialled plaintext connection is tracked")
+			require.Empty(t, fallbacks(logs))
 		})
 	}
 
@@ -354,19 +362,98 @@ func TestTransportCredentials(t *testing.T) {
 		})
 	}
 
-	t.Run("a wrong-secret client is refused", func(t *testing.T) {
-		server := newTestGuard(t, 2, 0, s1)
+	for _, level := range []uint32{0, 1} {
+		t.Run(fmt.Sprintf("a level-%d client that refuses the certificate of a server holding another secret falls back to plaintext and logs it once at Warn", level), func(t *testing.T) {
+			server := newTestGuard(t, 2, level, s1)
+			addr := startGRPC(t, ServerCredentials(server))
+			client, logs := newLoggedGuard(t, 2, level, s2)
+
+			require.NoError(t, check(newGRPCClient(t, addr, ClientCredentials(client))))
+			require.Equal(t, 1, tracked(client), "the redialled plaintext connection is tracked")
+			require.Equal(t, 1, tracked(server), "the server accepted the plaintext redial")
+			require.Eventually(t, func() bool {
+				return failures(server, portRPC, reasonTLS) >= 1
+			}, 5*time.Second, 10*time.Millisecond)
+			require.Equal(t, 1.0, failures(server, portRPC, reasonTLS), "the server refused the first, TLS connection")
+
+			lines := fallbacks(logs)
+			require.Len(t, lines, 1)
+			require.Equal(t, logrus.WarnLevel, lines[0].Level)
+			require.Equal(t, portRPC.label, lines[0].Data["port"])
+			require.Equal(t, addr, lines[0].Data["remote"])
+			require.Contains(t, lines[0].Message, "certificate signed by unknown authority")
+		})
+	}
+
+	t.Run("a level-2 client refuses the certificate of a server holding another secret and does not fall back", func(t *testing.T) {
+		addr := startGRPC(t, ServerCredentials(newTestGuard(t, 2, 0, s1)))
+		client, logs := newLoggedGuard(t, 2, 2, s2)
+
+		err := check(newGRPCClient(t, addr, ClientCredentials(client)))
+		require.Equal(t, codes.Unavailable, status.Code(err), err)
+		require.Contains(t, status.Convert(err).Message(), "certificate signed by unknown authority")
+		require.Equal(t, 0, tracked(client))
+		require.Empty(t, fallbacks(logs))
+	})
+
+	for _, level := range []uint32{0, 1} {
+		for _, tc := range []struct {
+			name  string
+			reply []byte
+			isErr func(t *testing.T, err error)
+		}{
+			{
+				name:  "a TLS alert",
+				reply: []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28}, // fatal handshake_failure
+				isErr: func(t *testing.T, err error) {
+					var remote *net.OpError
+					require.ErrorAs(t, err, &remote)
+					require.Equal(t, "remote error", remote.Op)
+					require.EqualError(t, remote.Err, "tls: handshake failure")
+				},
+			},
+			{
+				name:  "a handshake record header that declares 65,535 bytes",
+				reply: []byte{0x16, 0x03, 0x03, 0xff, 0xff},
+				isErr: func(t *testing.T, err error) {
+					var header tls.RecordHeaderError
+					require.ErrorAs(t, err, &header)
+					require.Nil(t, header.Conn)
+				},
+			},
+		} {
+			t.Run(fmt.Sprintf("a level-%d client whose server answers the ClientHello with %s returns that error and does not fall back", level, tc.name), func(t *testing.T) {
+				addr, accepted := startReplyServer(t, tc.reply)
+				client, logs := newLoggedGuard(t, 2, level, s1)
+
+				_, _, err := clientHandshake(t, client, addr, 5*time.Second)
+				tc.isErr(t, err)
+				require.Equal(t, 0, tracked(client))
+				// A redial would connect before ClientHandshake returns, so
+				// the listener would accept it before this later dial.
+				later, err := net.Dial("tcp", addr)
+				require.NoError(t, err)
+				defer later.Close()
+				receive(t, accepted)
+				require.Equal(t, later.LocalAddr().String(), receive(t, accepted), "the listener accepted no redial")
+				require.Empty(t, fallbacks(logs))
+			})
+		}
+	}
+
+	t.Run("a level-0 client that falls back from a level-2 server holding another secret fails its call, since the server refuses the plaintext redial", func(t *testing.T) {
+		server := newTestGuard(t, 2, 2, s1)
 		addr := startGRPC(t, ServerCredentials(server))
 		client := newTestGuard(t, 2, 0, s2)
 
 		err := check(newGRPCClient(t, addr, ClientCredentials(client)))
 		require.Equal(t, codes.Unavailable, status.Code(err), err)
-		require.Contains(t, status.Convert(err).Message(), "certificate signed by unknown authority")
 		require.Eventually(t, func() bool {
-			return failures(server, portRPC, reasonTLS) >= 1
+			return failures(server, portRPC, reasonLegacy) >= 1
 		}, 5*time.Second, 10*time.Millisecond)
 		require.Equal(t, 0, tracked(server))
-		require.Equal(t, 0, tracked(client), "the client did not fall back to plaintext")
+		require.Eventually(t, func() bool { return tracked(client) == 0 }, 5*time.Second, 10*time.Millisecond,
+			"the client closed its refused redial")
 	})
 
 	t.Run("a TLS connection reports Handshake true and PrivacyAndIntegrity on both sides, and a legacy one reports Handshake false", func(t *testing.T) {
@@ -395,6 +482,28 @@ func TestTransportCredentials(t *testing.T) {
 		_, clientLegacy, err := clientHandshake(t, newTestGuard(t, 2, 0, s1), startGRPC(t, nil), 5*time.Second)
 		require.NoError(t, err)
 		require.Equal(t, legacyInfo, clientLegacy)
+	})
+
+	t.Run("a fallback's log line cuts the certificate error at maxFallbackErrLen bytes when the server's certificate lists many long names", func(t *testing.T) {
+		addr := startManyNamesServer(t)
+		client, logs := newLoggedGuard(t, 2, 0, s1)
+
+		_, _, err := clientHandshake(t, client, addr, 5*time.Second)
+		require.NoError(t, err)
+		lines := fallbacks(logs)
+		require.Len(t, lines, 1)
+		const prefix = "raft auth: peer's certificate did not verify, falling back to plaintext: "
+		require.True(t, strings.HasPrefix(lines[0].Message, prefix), lines[0].Message)
+		require.Len(t, lines[0].Message, len(prefix)+maxFallbackErrLen+len("..."))
+		require.True(t, strings.HasSuffix(lines[0].Message, "..."))
+		require.Contains(t, lines[0].Message, "x509: certificate is valid for")
+	})
+
+	t.Run("a client that falls back after it refuses the server's certificate reports Handshake false and NoSecurity", func(t *testing.T) {
+		otherSecret := startGRPC(t, ServerCredentials(newTestGuard(t, 2, 0, s2)))
+		_, info, err := clientHandshake(t, newTestGuard(t, 2, 0, s1), otherSecret, 5*time.Second)
+		require.NoError(t, err)
+		require.Equal(t, AuthInfo{CommonAuthInfo: credentials.CommonAuthInfo{SecurityLevel: credentials.NoSecurity}, Handshake: false}, info)
 	})
 
 	t.Run("a level-1 client dials through a TCP relay to a server holding the secret under any node id", func(t *testing.T) {
@@ -466,6 +575,42 @@ func startFallbackServer(t *testing.T, redial func(net.Conn)) string {
 		redial(second)
 	}()
 	return lis.Addr().String()
+}
+
+// startReplyServer answers the first connection it accepts with reply, then
+// reads from it until the client closes it. It closes every later connection
+// at once. It sends the remote address of each connection it accepts on the
+// returned channel, in the order it accepts them, and returns the listen
+// address.
+func startReplyServer(t *testing.T, reply []byte) (string, <-chan string) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { lis.Close() })
+	accepted := make(chan string, 3)
+	go func() {
+		first, err := lis.Accept()
+		if err != nil {
+			return
+		}
+		accepted <- first.RemoteAddr().String()
+		go func() {
+			defer first.Close()
+			if _, err := first.Write(reply); err != nil {
+				return
+			}
+			io.Copy(io.Discard, first)
+		}()
+		for {
+			c, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- c.RemoteAddr().String()
+			c.Close()
+		}
+	}()
+	return lis.Addr().String(), accepted
 }
 
 // settingsHeader returns the header of an HTTP/2 SETTINGS frame that declares
@@ -542,6 +687,57 @@ func (c *scriptConn) SetReadDeadline(t time.Time) error {
 func (c *scriptConn) SetWriteDeadline(t time.Time) error {
 	c.calls = append(c.calls, deadlineCall{"SetWriteDeadline", t, c.done})
 	return nil
+}
+
+// startManyNamesServer serves TLS with a self-signed certificate that lists 50
+// DNS names of 200 bytes each and not the name a raft auth client expects. A
+// client's error for it lists every name. It returns the listen address.
+func startManyNamesServer(t *testing.T) string {
+	t.Helper()
+	names := make([]string, 50)
+	for i := range names {
+		names[i] = fmt.Sprintf("%s-%02d.example", strings.Repeat("a", 188), i)
+	}
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		DNSNames:     names,
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, key)
+	require.NoError(t, err)
+	lis, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { lis.Close() })
+	go func() {
+		for {
+			c, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				io.Copy(io.Discard, c)
+			}()
+		}
+	}()
+	return lis.Addr().String()
+}
+
+// fallbacks returns the entries whose action field is raft_auth_fallback. It
+// checks no other field.
+func fallbacks(h *logrustest.Hook) []*logrus.Entry {
+	var lines []*logrus.Entry
+	for _, e := range h.AllEntries() {
+		if e.Data["action"] == "raft_auth_fallback" {
+			lines = append(lines, e)
+		}
+	}
+	return lines
 }
 
 // clientHandshake runs ClientHandshake on a fresh connection to addr, the way
