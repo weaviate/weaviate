@@ -317,6 +317,7 @@ const (
 	QueryRequest_TYPE_DISTRIBUTED_TASK_LIST                           QueryRequest_Type = 300
 	QueryRequest_TYPE_DISTRIBUTED_TASK_GET                            QueryRequest_Type = 301
 	QueryRequest_TYPE_DISTRIBUTED_TASK_HEADERS                        QueryRequest_Type = 302
+	QueryRequest_TYPE_GET_APPLIED_INDEX_BARRIER                       QueryRequest_Type = 400
 )
 
 // Enum value maps for QueryRequest_Type.
@@ -355,6 +356,7 @@ var (
 		300: "TYPE_DISTRIBUTED_TASK_LIST",
 		301: "TYPE_DISTRIBUTED_TASK_GET",
 		302: "TYPE_DISTRIBUTED_TASK_HEADERS",
+		400: "TYPE_GET_APPLIED_INDEX_BARRIER",
 	}
 	QueryRequest_Type_value = map[string]int32{
 		"TYPE_UNSPECIFIED":                                     0,
@@ -390,6 +392,7 @@ var (
 		"TYPE_DISTRIBUTED_TASK_LIST":                           300,
 		"TYPE_DISTRIBUTED_TASK_GET":                            301,
 		"TYPE_DISTRIBUTED_TASK_HEADERS":                        302,
+		"TYPE_GET_APPLIED_INDEX_BARRIER":                       400,
 	}
 )
 
@@ -2811,11 +2814,11 @@ const file_api_message_proto_rawDesc = "" +
 	"%TYPE_DISTRIBUTED_TASK_FORCE_TERMINATE\x10\x91\x03\"\x04\bc\x10c\"A\n" +
 	"\rApplyResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x16\n" +
-	"\x06leader\x18\x02 \x01(\tR\x06leader\"\xa3\t\n" +
+	"\x06leader\x18\x02 \x01(\tR\x06leader\"\xc8\t\n" +
 	"\fQueryRequest\x12@\n" +
 	"\x04type\x18\x01 \x01(\x0e2,.weaviate.internal.cluster.QueryRequest.TypeR\x04type\x12\x1f\n" +
 	"\vsub_command\x18\x02 \x01(\fR\n" +
-	"subCommand\"\xaf\b\n" +
+	"subCommand\"\xd4\b\n" +
 	"\x04Type\x12\x14\n" +
 	"\x10TYPE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10TYPE_GET_CLASSES\x10\x01\x12\x13\n" +
@@ -2849,7 +2852,8 @@ const file_api_message_proto_rawDesc = "" +
 	"\x17TYPE_GET_REBALANCE_PLAN\x10\xd1\x01\x12\x1f\n" +
 	"\x1aTYPE_DISTRIBUTED_TASK_LIST\x10\xac\x02\x12\x1e\n" +
 	"\x19TYPE_DISTRIBUTED_TASK_GET\x10\xad\x02\x12\"\n" +
-	"\x1dTYPE_DISTRIBUTED_TASK_HEADERS\x10\xae\x02\")\n" +
+	"\x1dTYPE_DISTRIBUTED_TASK_HEADERS\x10\xae\x02\x12#\n" +
+	"\x1eTYPE_GET_APPLIED_INDEX_BARRIER\x10\x90\x03\")\n" +
 	"\rQueryResponse\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\"u\n" +
 	"\x11AddTenantsRequest\x12#\n" +
