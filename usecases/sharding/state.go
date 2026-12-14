@@ -616,27 +616,18 @@ func (s *State) initVirtual() {
 // want to support dynamic sharding, we need to come up with something better
 // than this
 func (s *State) distributeVirtualAmongPhysical() {
-	ids := make([]string, len(s.Virtual))
-	for i, v := range s.Virtual {
-		ids[i] = v.Name
-	}
-
-	rand.Shuffle(len(s.Virtual), func(a, b int) {
-		ids[a], ids[b] = ids[b], ids[a]
-	})
-
 	physicalIDs := make([]string, 0, len(s.Physical))
 	for name := range s.Physical {
 		physicalIDs = append(physicalIDs, name)
 	}
 
-	for i, vid := range ids {
+	for i, vi := range rand.Perm(len(s.Virtual)) {
 		pickedPhysical := physicalIDs[i%len(physicalIDs)]
 
-		virtual := s.VirtualByName(vid)
+		virtual := &s.Virtual[vi]
 		virtual.AssignedToPhysical = pickedPhysical
 		physical := s.Physical[pickedPhysical]
-		physical.OwnsVirtual = append(physical.OwnsVirtual, vid)
+		physical.OwnsVirtual = append(physical.OwnsVirtual, virtual.Name)
 		physical.OwnsPercentage += virtual.OwnsPercentage
 		s.Physical[pickedPhysical] = physical
 	}
@@ -654,16 +645,14 @@ func (s *State) VirtualByName(name string) *Virtual {
 	return nil
 }
 
+// virtualByToken relies on s.Virtual being sorted by Upper, which initVirtual
+// has guaranteed since virtual shards were introduced.
 func (s *State) virtualByToken(token uint64) *Virtual {
-	for i := range s.Virtual {
-		if token > s.Virtual[i].Upper {
-			continue
-		}
-
-		return &s.Virtual[i]
+	i := sort.Search(len(s.Virtual), func(i int) bool { return s.Virtual[i].Upper >= token })
+	if i == len(s.Virtual) {
+		return &s.Virtual[0]
 	}
-
-	return &s.Virtual[0]
+	return &s.Virtual[i]
 }
 
 const shardNameChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"

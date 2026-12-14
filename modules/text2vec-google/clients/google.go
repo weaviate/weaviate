@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/weaviate/weaviate/entities/moduletools"
+	"github.com/weaviate/weaviate/usecases/build"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/apikey"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -199,6 +200,7 @@ func (v *google) vectorize(ctx context.Context, input []string, taskType taskTyp
 		return nil, errors.Wrapf(err, "Google API Key")
 	}
 	req.Header.Add("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-client", googleAPIClientHeader())
 	if useGenerativeAIEndpoint {
 		req.Header.Add("x-goog-api-key", apiKey)
 	} else {
@@ -232,6 +234,13 @@ func (v *google) useGenerativeAIEndpoint(config settings) (bool, string) {
 		return true, fmt.Sprintf("ai_studio:%s", config.Model)
 	}
 	return false, fmt.Sprintf("vertex_ai:%s:%s", config.Location, config.Model)
+}
+
+func googleAPIClientHeader() string {
+	if build.Version != "" {
+		return fmt.Sprintf("weaviate/%s", build.Version)
+	}
+	return "weaviate"
 }
 
 func (v *google) getPayload(useGenerativeAI bool, input []string,

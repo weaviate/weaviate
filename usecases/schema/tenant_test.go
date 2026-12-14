@@ -416,6 +416,14 @@ func TestDeleteTenants(t *testing.T) {
 			mockCalls:       func(fakeSchemaManager *fakeSchemaManager) {},
 		},
 		{
+			name:            "EmptyList",
+			class:           mtEnabledClass.Class,
+			tenants:         []*models.Tenant{},
+			errMsgs:         []string{"no tenant names given"},
+			expectedTenants: tenants,
+			mockCalls:       func(fakeSchemaManager *fakeSchemaManager) {},
+		},
+		{
 			name:            "Success",
 			class:           mtEnabledClass.Class,
 			tenants:         tenants[:2],

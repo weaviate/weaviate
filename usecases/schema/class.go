@@ -31,6 +31,7 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted/stopwords"
 	"github.com/weaviate/weaviate/adapters/repos/db/ttl"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
@@ -240,6 +241,12 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 				return nil, 0, usagelimits.NewLimitExceededError(
 					h.errorMessageTemplate(), usagelimits.LimitShards, int64(shardCap))
 			}
+		}
+	}
+
+	if !schema.MultiTenancyEnabled(cls) {
+		if err := shardingCfg.ValidateForCreate(); err != nil {
+			return nil, 0, err
 		}
 	}
 
@@ -1527,6 +1534,10 @@ func (h *Handler) validateVectorSettingsAgainst(class, initial *models.Class) er
 // validateVectorSettingsFor is validateVectorSettingsAgainst with the
 // backup-restore case: restoring skips validateCreateUpdateOnlyBounds.
 func (h *Handler) validateVectorSettingsFor(class, initial *models.Class, restoring bool) error {
+	if err := h.validateNewTargetVectors(class, initial); err != nil {
+		return err
+	}
+
 	if modelsext.ClassHasLegacyVectorIndex(class) {
 		typeUnchanged := initial != nil && initial.VectorIndexType == class.VectorIndexType
 		if err := h.validateVectorIndexTypeBasic(class.VectorIndexType); err != nil {
@@ -1626,6 +1637,54 @@ func validateCreateUpdateOnlyBounds(parsed schemaConfig.VectorIndexConfig) error
 			return err
 		}
 		return enthfresh.ValidateMuveraUpperBounds(uc)
+	}
+	return nil
+}
+
+// validateNewTargetVectors checks each named vector the schema does not store
+// yet. Its name must be valid and short enough for its index's file names,
+// and its vectorizer must be exactly one module. A stored invalid name is
+// accepted, after confirming it with the leader, so its class can still be
+// updated.
+func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
+	var stored []string
+	for targetVector, cfg := range class.VectorConfig {
+		if initial != nil {
+			if _, ok := initial.VectorConfig[targetVector]; ok {
+				if schema.ValidateTargetVectorName(targetVector) != nil {
+					stored = append(stored, targetVector)
+				}
+				continue
+			}
+		}
+		if err := schema.ValidateTargetVectorName(targetVector); err != nil {
+			return err
+		}
+		if maxLen := helpers.MaxTargetVectorNameLen(cfg.VectorIndexType); len(targetVector) > maxLen {
+			return fmt.Errorf("class.VectorConfig target vector name %q is not valid. "+
+				"Target vector name should not be longer than %d characters for vector index type %q",
+				targetVector, maxLen, cfg.VectorIndexType)
+		}
+		if err := schema.ValidateTargetVectorVectorizer(cfg.Vectorizer); err != nil {
+			return err
+		}
+	}
+	if len(stored) == 0 {
+		return nil
+	}
+
+	vclasses, err := h.schemaManager.QueryReadOnlyClasses(class.Class)
+	if err != nil {
+		return fmt.Errorf("confirm stored named vectors against the schema leader: %w", err)
+	}
+	var leaderVectorConfig map[string]models.VectorConfig
+	if vcls, ok := vclasses[class.Class]; ok && vcls.Class != nil {
+		leaderVectorConfig = vcls.VectorConfig
+	}
+	for _, targetVector := range stored {
+		if _, ok := leaderVectorConfig[targetVector]; !ok {
+			return schema.ValidateTargetVectorName(targetVector)
+		}
 	}
 	return nil
 }

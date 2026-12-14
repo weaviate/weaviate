@@ -278,6 +278,10 @@ type Index struct {
 	vectorIndexUserConfigLock sync.Mutex
 	vectorIndexUserConfig     schemaConfig.VectorIndexConfig
 	vectorIndexUserConfigs    map[string]schemaConfig.VectorIndexConfig
+	// unindexableTargetVectors holds the named vectors left without an index
+	// by withoutUnindexableTargetVectors. Replaced, never mutated, so writes
+	// read it without a lock.
+	unindexableTargetVectors atomic.Pointer[map[string]struct{}]
 
 	partitioningEnabled  bool
 	AsyncIndexingEnabled bool
@@ -468,10 +472,6 @@ func NewIndex(
 		cfg.QueryNestedRefLimit = config.DefaultQueryNestedCrossReferenceLimit
 	}
 
-	if vectorIndexUserConfigs == nil {
-		vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{}
-	}
-
 	metrics, err := NewMetrics(logger, promMetrics, cfg.ClassName.String(), "n/a")
 	if err != nil {
 		return nil, fmt.Errorf("create metrics for index %q: %w", cfg.ClassName.String(), err)
@@ -487,7 +487,6 @@ func NewIndex(
 		classSearcher:           cs,
 		vectorIndexUserConfig:   vectorIndexUserConfig,
 		invertedIndexConfig:     invertedIndexConfig,
-		vectorIndexUserConfigs:  vectorIndexUserConfigs,
 		stopwords:               sd,
 		partitioningEnabled:     multitenancy.IsMultiTenant(class.MultiTenancyConfig),
 		AsyncIndexingEnabled:    asyncIndexingEnabled,
@@ -509,6 +508,7 @@ func NewIndex(
 		bitmapBufPool:           bitmapBufPool,
 		tenantsManager:          tenantsManager,
 	}
+	index.vectorIndexUserConfigs = index.withoutUnindexableTargetVectors(vectorIndexUserConfigs)
 	index.closeRequestedCtx, index.signalCloseRequested = context.WithCancelCause(context.Background())
 	index.stopwordProvider.Store(stopwords.NewProvider(sd, presetDetectors))
 	if cfg.ReplicationFSM != nil {
@@ -1456,6 +1456,7 @@ func (i *Index) updateVectorIndexConfig(ctx context.Context,
 func (i *Index) updateVectorIndexConfigs(ctx context.Context,
 	updated map[string]schemaConfig.VectorIndexConfig,
 ) error {
+	updated = i.withoutUnindexableTargetVectors(updated)
 	err := i.withEachLoadedShard(func(name string, shard ShardLike) error {
 		if err := shard.UpdateVectorIndexConfigs(ctx, updated); err != nil {
 			return fmt.Errorf("shard %q: %w", name, err)
@@ -1474,6 +1475,65 @@ func (i *Index) updateVectorIndexConfigs(ctx context.Context,
 	}
 
 	return nil
+}
+
+// withoutUnindexableTargetVectors leaves out every named vector for which no
+// index can be built on disk (see helpers.TargetVectorIndexable): the schema
+// does not guarantee the name is safe as a path. Such a vector has no index on
+// this node; objects carrying it are stored without indexing it (see
+// isUnindexableTargetVector), and the rest of the collection keeps working.
+func (i *Index) withoutUnindexableTargetVectors(
+	cfgs map[string]schemaConfig.VectorIndexConfig,
+) map[string]schemaConfig.VectorIndexConfig {
+	kept := make(map[string]schemaConfig.VectorIndexConfig, len(cfgs))
+	var unindexable []string
+	for targetVector, cfg := range cfgs {
+		if !helpers.TargetVectorIndexable(targetVector, cfg.IndexType()) {
+			i.logger.WithField("class", i.Config.ClassName).
+				Errorf("not building a vector index for named vector %q: its name cannot be used in file names inside the shard directory",
+					schema.TargetVectorNameForLog(targetVector))
+			// "" is the legacy vector's name everywhere else, so it must not
+			// mark the legacy vector as having no index.
+			if targetVector != "" {
+				unindexable = append(unindexable, targetVector)
+			}
+			continue
+		}
+		kept[targetVector] = cfg
+	}
+	i.setUnindexableTargetVectors(unindexable)
+	return kept
+}
+
+// setUnindexableTargetVectors replaces the unindexable set. Every caller passes
+// the collection's full vector config (index construction, and the schema
+// update's config sync), so the set always matches the current schema.
+func (i *Index) setUnindexableTargetVectors(targetVectors []string) {
+	set := make(map[string]struct{}, len(targetVectors))
+	for _, targetVector := range targetVectors {
+		set[targetVector] = struct{}{}
+	}
+	i.unindexableTargetVectors.Store(&set)
+}
+
+// leavesMissingVectorIndexUnindexed reports whether a put, merge or batch
+// stores a vector without indexing it when the shard has no index for it: its
+// name cannot hold an index, or it is a named vector called "" on a shard
+// without a legacy vector.
+func (i *Index) leavesMissingVectorIndexUnindexed(targetVector string) bool {
+	return targetVector == "" || i.isUnindexableTargetVector(targetVector)
+}
+
+// isUnindexableTargetVector reports whether targetVector is a named vector of
+// this collection that has no index because of its name. A write carrying it
+// stores the vector and skips indexing it.
+func (i *Index) isUnindexableTargetVector(targetVector string) bool {
+	set := i.unindexableTargetVectors.Load()
+	if set == nil {
+		return false
+	}
+	_, ok := (*set)[targetVector]
+	return ok
 }
 
 func (i *Index) dropVectorIndex(ctx context.Context, targetVector string) error {
@@ -4392,11 +4452,17 @@ func (i *Index) withCloseRLockGuard(fn func() error) error {
 	return fn()
 }
 
+// dropShards drops the named shards. No names drops nothing.
 func (i *Index) dropShards(names []string) error {
 	if err := i.enterRead(); err != nil {
 		return err
 	}
 	defer i.exitRead()
+
+	// forget below treats zero names as the whole index.
+	if len(names) == 0 {
+		return nil
+	}
 
 	ec := errorcompounder.NewSafe()
 	eg := enterrors.NewErrorGroupWrapper(i.logger)
