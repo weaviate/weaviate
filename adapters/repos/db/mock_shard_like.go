@@ -4883,64 +4883,6 @@ func (_c *MockShardLike_migrationRecordStore_Call) RunAndReturn(run func() *Migr
 	return _c
 }
 
-// mutableMergeObjectLSM provides a mock function with given fields: ctx, merge, idBytes
-func (_m *MockShardLike) mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument, idBytes []byte) (mutableMergeResult, error) {
-	ret := _m.Called(ctx, merge, idBytes)
-
-	if len(ret) == 0 {
-		panic("no return value specified for mutableMergeObjectLSM")
-	}
-
-	var r0 mutableMergeResult
-	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, objects.MergeDocument, []byte) (mutableMergeResult, error)); ok {
-		return rf(ctx, merge, idBytes)
-	}
-	if rf, ok := ret.Get(0).(func(context.Context, objects.MergeDocument, []byte) mutableMergeResult); ok {
-		r0 = rf(ctx, merge, idBytes)
-	} else {
-		r0 = ret.Get(0).(mutableMergeResult)
-	}
-
-	if rf, ok := ret.Get(1).(func(context.Context, objects.MergeDocument, []byte) error); ok {
-		r1 = rf(ctx, merge, idBytes)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// MockShardLike_mutableMergeObjectLSM_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'mutableMergeObjectLSM'
-type MockShardLike_mutableMergeObjectLSM_Call struct {
-	*mock.Call
-}
-
-// mutableMergeObjectLSM is a helper method to define mock.On call
-//   - ctx context.Context
-//   - merge objects.MergeDocument
-//   - idBytes []byte
-func (_e *MockShardLike_Expecter) mutableMergeObjectLSM(ctx interface{}, merge interface{}, idBytes interface{}) *MockShardLike_mutableMergeObjectLSM_Call {
-	return &MockShardLike_mutableMergeObjectLSM_Call{Call: _e.mock.On("mutableMergeObjectLSM", ctx, merge, idBytes)}
-}
-
-func (_c *MockShardLike_mutableMergeObjectLSM_Call) Run(run func(ctx context.Context, merge objects.MergeDocument, idBytes []byte)) *MockShardLike_mutableMergeObjectLSM_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(objects.MergeDocument), args[2].([]byte))
-	})
-	return _c
-}
-
-func (_c *MockShardLike_mutableMergeObjectLSM_Call) Return(_a0 mutableMergeResult, _a1 error) *MockShardLike_mutableMergeObjectLSM_Call {
-	_c.Call.Return(_a0, _a1)
-	return _c
-}
-
-func (_c *MockShardLike_mutableMergeObjectLSM_Call) RunAndReturn(run func(context.Context, objects.MergeDocument, []byte) (mutableMergeResult, error)) *MockShardLike_mutableMergeObjectLSM_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // pathLSM provides a mock function with no fields
 func (_m *MockShardLike) pathLSM() string {
 	ret := _m.Called()
