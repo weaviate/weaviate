@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1830,4 +1831,31 @@ func TestCoordinatorReleaseStopsOnUnknownOp(t *testing.T) {
 		failed := c.sendRelease(newReleaseRequest("b1", "s3", "", "", "a1", []string{"A"}), map[string]string{"N1": "N1"})
 		assert.Equal(t, wantFailed, len(failed) == 1, err.Error())
 	}
+}
+
+// TestCoordinatorAbortAllRunsNodesInParallel pins that one node's abort never waits for another's to time out.
+func TestCoordinatorAbortAllRunsNodesInParallel(t *testing.T) {
+	nodes := map[string]string{"N1": "N1", "N2": "N2", "N3": "N3"}
+	fc, c := newRestoreFixture()
+	c.timeoutRelease = time.Hour
+	var entered atomic.Int32
+	allIn, done := make(chan struct{}), make(chan struct{})
+	fc.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		if entered.Add(1) == int32(len(nodes)) {
+			close(allIn)
+		}
+		select {
+		case <-allIn:
+		case <-args.Get(0).(context.Context).Done():
+		}
+	}).Return(nil)
+
+	enterrors.GoWrapper(func() {
+		defer close(done)
+		c.abortAll(context.Background(), &AbortRequest{Method: OpRestore, ID: "b1"}, nodes)
+	}, logrus.New())
+
+	awaitSignal(t, allIn)
+	awaitSignal(t, done)
+	fc.client.AssertNumberOfCalls(t, "Abort", len(nodes))
 }
