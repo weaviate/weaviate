@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/storobj"
+	"github.com/weaviate/weaviate/entities/vectorindex/compression"
 	ent "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
@@ -158,10 +159,19 @@ func (h *hnsw) applyLoadedState(state *ent.DeserializationResult) error {
 
 	if state.Compressed() {
 		h.compressed.Store(true)
-		h.cache.Drop()
-		h.cache = nil
+		// The constructor already dropped the cache if the config enables BQ.
+		// That is the case for an index compressed with another quantizer
+		// whose config was later switched to BQ: the commit log restored
+		// below still holds the original quantizer and overrides the BQ
+		// compressor the constructor built.
+		if h.cache != nil {
+			h.cache.Drop()
+			h.cache = nil
+		}
 
+		var restored string
 		if pqData := state.CompressionPQData(); pqData != nil {
+			restored = "pq"
 			h.dims.Store(int32(pqData.Dimensions))
 
 			if len(pqData.Encoders) > 0 {
@@ -169,9 +179,14 @@ func (h *hnsw) applyLoadedState(state *ent.DeserializationResult) error {
 				if h.pqConfig.Segments == 0 {
 					h.pqConfig.Segments = int(pqData.Dimensions)
 				}
+				var pqConfig ent.PQConfig
+				pqConfig, err = pqConfigFromCommitLog(h.pqConfig, pqData)
+				if err != nil {
+					return errors.Wrap(err, "Restoring compressed data.")
+				}
 				if !h.multivector.Load() || h.muvera.Load() {
 					h.compressor, err = compressionhelpers.RestoreHNSWPQCompressor(
-						h.pqConfig,
+						pqConfig,
 						h.distancerProvider,
 						int(pqData.Dimensions),
 						// ToDo: we need to read this value from somewhere
@@ -186,7 +201,7 @@ func (h *hnsw) applyLoadedState(state *ent.DeserializationResult) error {
 					)
 				} else {
 					h.compressor, err = compressionhelpers.RestoreHNSWPQMultiCompressor(
-						h.pqConfig,
+						pqConfig,
 						h.distancerProvider,
 						int(pqData.Dimensions),
 						1e12,
@@ -206,6 +221,7 @@ func (h *hnsw) applyLoadedState(state *ent.DeserializationResult) error {
 				return errors.New("restoring compressed data: pq data has no encoders")
 			}
 		} else if sqData := state.CompressionSQData(); sqData != nil {
+			restored = "sq"
 			h.dims.Store(int32(sqData.Dimensions))
 			if !h.multivector.Load() || h.muvera.Load() {
 				h.compressor, err = compressionhelpers.RestoreHNSWSQCompressor(
@@ -240,16 +256,19 @@ func (h *hnsw) applyLoadedState(state *ent.DeserializationResult) error {
 				return errors.Wrap(err, "Restoring compressed data.")
 			}
 		} else if rqData := state.CompressionRQData(); rqData != nil {
+			restored = "rq"
 			if err := h.restoreRotationalQuantization(rqData); err != nil {
 				return errors.Wrap(err, "Restoring compressed data.")
 			}
 		} else if brqData := state.CompressionBRQData(); brqData != nil {
+			restored = "rq"
 			if err := h.restoreBinaryRotationalQuantization(brqData); err != nil {
 				return errors.Wrap(err, "Restoring compressed data.")
 			}
 		} else {
 			return errors.New("unsupported type while loading compression data")
 		}
+		h.warnOnQuantizerMismatch(restored)
 		// make sure the compressed cache fits the current size
 		h.compressor.GrowCache(uint64(len(h.nodes)))
 	} else if !h.compressed.Load() {
@@ -278,6 +297,60 @@ func (h *hnsw) applyLoadedState(state *ent.DeserializationResult) error {
 	h.pools.visitedLists = visited.NewPool(len(h.nodes) + 512)
 
 	return nil
+}
+
+// pqConfigFromCommitLog returns cfg with the settings that decide how a vector
+// is encoded taken from the commit log. The encoders in the log were trained
+// with them and the vectors on disk encoded with them, while the config may
+// have changed since: an update that switched to another quantizer and left
+// the pq settings out reset them to their defaults.
+func pqConfigFromCommitLog(cfg ent.PQConfig, data *compression.PQData) (ent.PQConfig, error) {
+	cfg.Centroids = int(data.Ks)
+
+	switch data.EncoderType {
+	case compression.UseTileEncoder:
+		cfg.Encoder.Type = ent.PQEncoderTypeTile
+	case compression.UseKMeansEncoder:
+		cfg.Encoder.Type = ent.PQEncoderTypeKMeans
+	default:
+		return cfg, errors.Errorf("unsupported pq encoder type %d", data.EncoderType)
+	}
+
+	switch compressionhelpers.EncoderDistribution(data.EncoderDistribution) {
+	case compressionhelpers.NormalEncoderDistribution:
+		cfg.Encoder.Distribution = ent.PQEncoderDistributionNormal
+	case compressionhelpers.LogNormalEncoderDistribution:
+		cfg.Encoder.Distribution = ent.PQEncoderDistributionLogNormal
+	default:
+		return cfg, errors.Errorf("unsupported pq encoder distribution %d", data.EncoderDistribution)
+	}
+
+	return cfg, nil
+}
+
+// warnOnQuantizerMismatch reports an index whose commit log holds a different
+// quantizer than its config enables. The commit log wins: the compressed
+// vectors on disk were encoded with the restored quantizer, so the index keeps
+// serving with it. The config cannot be brought back in line through a class
+// update, as the quantizer is immutable once enabled.
+func (h *hnsw) warnOnQuantizerMismatch(restored string) {
+	configured := ent.EnabledQuantizer(ent.UserConfig{
+		PQ: h.pqConfig,
+		SQ: h.sqConfig,
+		RQ: h.rqConfig,
+		BQ: h.bqConfig,
+	})
+	if configured == restored {
+		return
+	}
+	h.logger.WithFields(logrus.Fields{
+		"action":               "restore_from_disk",
+		"shard":                h.shardName,
+		"collection":           h.className,
+		"configured_quantizer": configured,
+		"restored_quantizer":   restored,
+	}).Warn("vector index config does not match the quantizer the index was compressed with: " +
+		"ignoring the config and serving with the quantizer restored from the commit log")
 }
 
 func (h *hnsw) setDimensionsFromEntrypoint() {
