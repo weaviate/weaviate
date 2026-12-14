@@ -36,9 +36,9 @@ import (
 	"github.com/weaviate/weaviate/usecases/replica"
 )
 
-// init gets the current schema and creates one index object per class.
-// The indices will in turn create shards, which will either read an
-// existing db file from disk, or create a new one if none exists
+// init creates one index per class the schema getter returns. On node start
+// that schema is still empty, since the DB opens before raft restores it; the
+// schema reload builds the indexes afterwards.
 func (db *DB) init(ctx context.Context) error {
 	if err := os.MkdirAll(db.config.RootPath, 0o777); err != nil {
 		return fmt.Errorf("create root path directory at %s: %w", db.config.RootPath, err)

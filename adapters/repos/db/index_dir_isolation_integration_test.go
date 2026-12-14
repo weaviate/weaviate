@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/go-openapi/strfmt"
 	"github.com/sirupsen/logrus"
+	logrusTest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -128,8 +130,9 @@ func (p *isolationSchema) updateRequests() []api.UpdateClassRequest {
 	return reqs
 }
 
-func openIsolationDB(t *testing.T, root string, p *isolationSchema) (*DB, *Migrator) {
+func openIsolationDB(t *testing.T, root string, p *isolationSchema, logs *logrusTest.Hook) (*DB, *Migrator) {
 	logger := logrus.New()
+	logger.AddHook(logs)
 	logger.SetLevel(logrus.InfoLevel)
 	sr := schemaUC.NewMockSchemaReader(t)
 	sr.EXPECT().Shards(mock.Anything).RunAndReturn(func(c string) ([]string, error) {
@@ -175,6 +178,7 @@ type isolationEnv struct {
 	t    *testing.T
 	root string
 	p    *isolationSchema
+	logs *logrusTest.Hook
 	db   *DB
 	mig  *Migrator
 	ex   interface {
@@ -184,7 +188,7 @@ type isolationEnv struct {
 }
 
 func newIsolationEnv(t *testing.T) *isolationEnv {
-	e := &isolationEnv{t: t, root: t.TempDir(), p: newIsolationSchema()}
+	e := &isolationEnv{t: t, root: t.TempDir(), p: newIsolationSchema(), logs: &logrusTest.Hook{}}
 	e.open(false)
 	return e
 }
@@ -193,7 +197,7 @@ func newIsolationEnv(t *testing.T) *isolationEnv {
 // loaded the way a node restart does, after the DB itself is already open.
 func (e *isolationEnv) open(reload bool) {
 	e.p.hidden = reload
-	e.db, e.mig = openIsolationDB(e.t, e.root, e.p)
+	e.db, e.mig = openIsolationDB(e.t, e.root, e.p, e.logs)
 	e.p.hidden = false
 	e.ex = schemaUC.NewExecutor(e.mig, nil, logrus.New(), nil)
 	if reload {
@@ -372,4 +376,31 @@ func TestIndexDirIsolation_TenantCannotReachOtherCollection(t *testing.T) {
 	require.Empty(t, byID, "tenant %q of Foo_tdata reads another collection's objects", victimShard)
 	e.requireObjects("Foo_singleData", "", n)
 	require.NoError(t, e.db.Shutdown(ctx))
+}
+
+// A directory an old release renamed by name prefix (foo_singledata ->
+// foo_<shard>data) is no collection's; the reload must say so.
+func TestIndexDirIsolation_WarnsAboutStrandedDirectory(t *testing.T) {
+	e := newIsolationEnv(t)
+	st := e.mustAddClass("Foo_singleData", false)
+	e.putN("Foo_singleData", "", 3)
+	require.NoError(t, e.flush("Foo_singleData"))
+	shard := st.AllPhysicalShards()[0]
+	require.NoError(t, e.db.Shutdown(context.Background()))
+
+	stranded := "foo_" + strings.ToLower(shard) + "data"
+	require.NoError(t, os.Rename(filepath.Join(e.root, "foo_singledata"), filepath.Join(e.root, stranded)))
+
+	e.logs.Reset()
+	e.restart()
+	e.mig.WarnUnownedIndexDirs(context.Background(), []string{"Foo_singleData"})
+
+	var warned []string
+	for _, entry := range e.logs.AllEntries() {
+		if entry.Level == logrus.WarnLevel && entry.Data["directory"] != nil {
+			warned = append(warned, entry.Data["directory"].(string))
+		}
+	}
+	require.Equal(t, []string{stranded}, warned)
+	require.NoError(t, e.db.Shutdown(context.Background()))
 }
