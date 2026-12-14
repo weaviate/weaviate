@@ -2658,6 +2658,7 @@ func TestRestoreClass_WithCircularRefs(t *testing.T) {
 
 	t.Parallel()
 	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+	expectRestoreTargetFree(fakeSchemaManager)
 
 	classes := []*models.Class{
 		{
@@ -2757,6 +2758,7 @@ func TestRestoreClass_KeepsBackedUpVectorConfig(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			expectRestoreTargetFree(fakeSchemaManager)
 
 			schemaBytes, err := json.Marshal(tt.backedUp)
 			require.Nil(t, err)
@@ -2813,6 +2815,7 @@ func TestRestoreClass_KeepsReservedNameInOtherCase(t *testing.T) {
 	require.NoError(t, err)
 
 	fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return((*models.Class)(nil)).Maybe()
+	expectRestoreTargetFree(fakeSchemaManager)
 	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil)
 
 	descriptor := backup.ClassDescriptor{Name: backedUp.Class, Schema: schemaBytes, ShardingState: shardingBytes}
@@ -2826,6 +2829,7 @@ func TestRestoreClass_KeepsReservedNameInOtherCase(t *testing.T) {
 func TestRestoreClass_StripNamespaces(t *testing.T) {
 	t.Parallel()
 	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+	expectRestoreTargetFree(fakeSchemaManager)
 
 	classRaw := &models.Class{
 		Class: "ns1:Movies",
@@ -2885,6 +2889,7 @@ func TestRestoreClass_StripNamespaces(t *testing.T) {
 func TestRestoreClass_StripNamespaces_StripsAlias(t *testing.T) {
 	t.Parallel()
 	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+	expectRestoreTargetFree(fakeSchemaManager)
 
 	classRaw := &models.Class{Class: "ns1:Movies", Vectorizer: "none"}
 	schemaBytes, err := json.Marshal(classRaw)
@@ -2944,6 +2949,7 @@ func TestRestoreClass_CrossNamespaceAlias(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			expectRestoreTargetFree(fakeSchemaManager)
 
 			classRaw := &models.Class{Class: "ns2:Secret", Vectorizer: "none"}
 			schemaBytes, err := json.Marshal(classRaw)
@@ -3009,6 +3015,7 @@ func TestRestoreClass_WithNodeMapping(t *testing.T) {
 	}}
 
 	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+	expectRestoreTargetFree(fakeSchemaManager)
 
 	for _, classRaw := range classes {
 		schemaBytes, err := json.Marshal(classRaw)
@@ -4321,6 +4328,11 @@ func TestRestoreClass_MarksErrorsBeforeSubmission(t *testing.T) {
 			}
 		})
 	}
+}
+
+func expectRestoreTargetFree(m *fakeSchemaManager) {
+	m.On("ReadOnlyClassesFromLeader", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
+	m.On("AliasesFromLeader", mock.Anything, mock.Anything, mock.Anything).Return([]*models.Alias{}, nil).Maybe()
 }
 
 func TestRestoreTargetFree(t *testing.T) {

@@ -260,6 +260,7 @@ func TestRestoreClass_HFreshMultiVectorWithoutMuvera(t *testing.T) {
 			require.NoError(t, err)
 
 			manager := handler.schemaManager.(*fakeSchemaManager)
+			expectRestoreTargetFree(manager)
 			manager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil)
 			descriptor := backup.ClassDescriptor{Name: tt.class.Class, Schema: schemaBytes, ShardingState: shardingBytes}
 			require.NoError(t, handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false))

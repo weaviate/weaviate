@@ -38,6 +38,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted/stopwords"
 	"github.com/weaviate/weaviate/adapters/repos/db/ttl"
 	"github.com/weaviate/weaviate/cluster/proto/api"
+	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	clusterUtils "github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/classcache"
@@ -53,6 +54,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/config"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/monitoring"
+	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/replica"
 	"github.com/weaviate/weaviate/usecases/restrictions"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
@@ -385,9 +387,75 @@ func (h *Handler) enableQuantization(class *models.Class, defaultQuantization *c
 	}
 }
 
-// restoreTargetFree is a stub until the leader pre-check lands.
-func (h *Handler) restoreTargetFree(_ context.Context, _ string) error {
+// leaderNamespaces reads namespaces on the leader; *cluster.Raft implements it.
+type leaderNamespaces interface {
+	GetNamespaces(names ...string) ([]api.Namespace, error)
+}
+
+// leaderNamespaceSet adapts a leader read to namespaces.Exister.
+type leaderNamespaceSet []api.Namespace
+
+func (l leaderNamespaceSet) GetNamespace(name string) (api.Namespace, bool) {
+	for _, ns := range l {
+		if ns.Name == name {
+			return ns, true
+		}
+	}
+	return api.Namespace{}, false
+}
+
+// restoreTargetFree mirrors the leader's admission and PreApplyFilter on leader reads, so a refusal here never reaches RAFT.
+func (h *Handler) restoreTargetFree(ctx context.Context, name string) error {
+	if ns := namespacing.NamespaceFromQualified(name); ns != "" {
+		if q, ok := h.schemaManager.(leaderNamespaces); ok {
+			got, err := q.GetNamespaces(ns)
+			if err != nil {
+				return fmt.Errorf("check namespace %s: %w", ns, err)
+			}
+			if err := namespaces.RequireActive(leaderNamespaceSet(got), ns); err != nil {
+				return err
+			}
+		}
+	}
+	candidates := []string{name}
+	// The local schema only nominates a case variant; the leader must confirm it before the restore is refused.
+	if other := h.schemaReader.ClassEqual(name); other != "" && other != name {
+		candidates = append(candidates, other)
+	}
+	for _, candidate := range candidates {
+		if err := h.restoreNameFree(ctx, name, candidate); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func (h *Handler) restoreNameFree(ctx context.Context, name, candidate string) error {
+	classes, err := h.schemaManager.ReadOnlyClassesFromLeader(candidate)
+	if err != nil {
+		return fmt.Errorf("check class %s exists: %w", candidate, err)
+	}
+	if vc, ok := classes[candidate]; ok && vc.Class != nil {
+		return restoreTargetTakenErr(name, candidate, "class")
+	}
+	aliases, err := h.schemaManager.AliasesFromLeader(ctx, candidate, nil)
+	if err != nil {
+		return fmt.Errorf("check alias %s exists: %w", candidate, err)
+	}
+	for _, a := range aliases {
+		if a != nil && a.Alias == candidate {
+			return restoreTargetTakenErr(name, candidate, "alias")
+		}
+	}
+	return nil
+}
+
+// restoreTargetTakenErr words the refusal as PreApplyFilter does.
+func restoreTargetTakenErr(name, other, item string) error {
+	if other == name {
+		return fmt.Errorf("%s name %s already exists", item, name)
+	}
+	return fmt.Errorf("%w: found similar %s %q", clusterSchema.ErrClassExists, item, other)
 }
 
 func setDefaultQuantization(vectorIndexType string, vectorIndexConfig schemaConfig.VectorIndexConfig, compression string) (schemaConfig.VectorIndexConfig, error) {
@@ -404,7 +472,14 @@ func setDefaultQuantization(vectorIndexType string, vectorIndexConfig schemaConf
 	return vectorIndexConfig, nil
 }
 
-func (h *Handler) RestoreClass(ctx context.Context, d *backup.ClassDescriptor, m map[string]string, overwriteAlias bool, stripNamespaces bool) error {
+func (h *Handler) RestoreClass(ctx context.Context, d *backup.ClassDescriptor, m map[string]string, overwriteAlias bool, stripNamespaces bool) (err error) {
+	submitted := false
+	defer func() {
+		// Only errors raised here before proposing are provable; RAFT errors arrive as plain text.
+		if err != nil && !submitted {
+			err = backup.NewErrRestoreClassNotSubmitted(err)
+		}
+	}()
 	// get schema and sharding state
 	class := &models.Class{}
 	if err := json.Unmarshal(d.Schema, &class); err != nil {
@@ -481,6 +556,10 @@ func (h *Handler) RestoreClass(ctx context.Context, d *backup.ClassDescriptor, m
 		return fmt.Errorf("error while migrating replication factor: %w", err)
 	}
 	shardingState.ApplyNodeMapping(m)
+	if err := h.restoreTargetFree(ctx, class.Class); err != nil {
+		return err
+	}
+	submitted = true
 	_, err = h.schemaManager.RestoreClass(ctx, class, &shardingState)
 	if err != nil {
 		return fmt.Errorf("error when trying to restore class: %w", err)

@@ -32,6 +32,7 @@ func restoreClassWithRealParser(t *testing.T, class *models.Class) (error, bool)
 	handler.asyncIndexingEnabled = true
 
 	schemaManager.On("ReadOnlyClass", mock.Anything).Return((*models.Class)(nil)).Maybe()
+	expectRestoreTargetFree(schemaManager)
 	restored := false
 	schemaManager.On("RestoreClass", mock.Anything, mock.Anything).
 		Run(func(mock.Arguments) { restored = true }).

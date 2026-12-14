@@ -255,6 +255,7 @@ func TestAddAndRestoreClass_TargetVectorName(t *testing.T) {
 		})
 		t.Run("restore/"+tc.name, func(t *testing.T) {
 			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			expectRestoreTargetFree(fakeSchemaManager)
 			fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil).Maybe()
 			fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return(nil).Maybe()
 
