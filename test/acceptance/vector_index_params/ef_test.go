@@ -419,13 +419,14 @@ func TestVectorIndexParamsEF_HNSW(t *testing.T) {
 
 func idToUUID(i int) strfmt.UUID { return strfmt.UUID(idFor(i)) }
 
-// testMultiVector checks that a per-request ef is accepted and returns k
-// results on a multi-vector (ColBERT-style) named vector, with or without
-// MUVERA.
+// testMultiVector checks that a per-request ef reaches the multi-vector
+// (ColBERT-style) search path, with or without MUVERA: recall@k against the
+// exact MaxSim top k is high at ef=1000 and clearly lower at ef=10.
 func testMultiVector(t *testing.T, c pb.WeaviateClient, muvera bool) {
 	const (
-		tokens = 3
-		n      = 300
+		tokens  = 3
+		n       = 300
+		queries = numQueries
 	)
 	rng := rand.New(rand.NewSource(7))
 	token := func() []float32 {
@@ -441,6 +442,14 @@ func testMultiVector(t *testing.T, c pb.WeaviateClient, muvera bool) {
 			out[i] = token()
 		}
 		return out
+	}
+	docs := make([][][]float32, n)
+	for i := range docs {
+		docs[i] = multi()
+	}
+	qs := make([][][]float32, queries)
+	for i := range qs {
+		qs[i] = multi()
 	}
 
 	name := "EfMultiVector"
@@ -468,7 +477,7 @@ func testMultiVector(t *testing.T, c pb.WeaviateClient, muvera bool) {
 		return &models.Object{
 			ID:         idToUUID(i),
 			Class:      name,
-			Vectors:    models.Vectors{"colbert": multi()},
+			Vectors:    models.Vectors{"colbert": docs[i]},
 			Properties: map[string]any{"title": fmt.Sprintf("object %d", i), "bucket": i % numBuckets},
 		}
 	})
@@ -493,19 +502,51 @@ func testMultiVector(t *testing.T, c pb.WeaviateClient, muvera bool) {
 		return ids
 	}
 
-	// ef=1000 visits every document (all of them, or all of them after the
-	// MUVERA pre-search), so late interaction over that set is the exact
-	// MaxSim top k and serves as the reference. ef=10 pools only a few dozen
-	// candidates and must lose recall against it, otherwise the override
-	// never reached the multi-vector path.
-	var sum float64
-	for qi := 0; qi < numQueries; qi++ {
-		q := multi()
-		sum += recallOf(search(q, 10), search(q, 1000))
+	// Ground truth: the MaxSim distance of a query is the sum over its tokens
+	// of the smallest cosine distance to any document token.
+	exactTopK := func(q [][]float32) []string {
+		type scored struct {
+			i    int
+			dist float64
+		}
+		all := make([]scored, 0, n)
+		for i, d := range docs {
+			var total float64
+			for _, qt := range q {
+				best := math.Inf(1)
+				for _, dt := range d {
+					best = math.Min(best, cosineDistance(qt, dt))
+				}
+				total += best
+			}
+			all = append(all, scored{i, total})
+		}
+		sort.Slice(all, func(a, b int) bool { return all[a].dist < all[b].dist })
+		ids := make([]string, 0, k)
+		for _, sc := range all[:k] {
+			ids = append(ids, idFor(sc.i))
+		}
+		return ids
 	}
-	mean := sum / numQueries
-	t.Logf("muvera=%v: mean recall@%d of ef=10 against ef=1000: %.3f", muvera, k, mean)
-	assert.LessOrEqual(t, mean, 0.9, "ef=10 must return a different top k than ef=1000")
+
+	// The candidate pool is the top k token hits of every query token (2k
+	// documents after the MUVERA pre-search), so even ef=1000 is not exact
+	// against MaxSim over all documents: about 0.8 on this data. ef only
+	// changes the quality of those per-token walks, and at ef=10 they miss
+	// enough of the true neighbours' tokens that recall drops well below the
+	// ef=1000 pool. If the override never reached the multi-vector path both
+	// would equal the collection default.
+	var low, high float64
+	for _, q := range qs {
+		truth := exactTopK(q)
+		low += recallOf(search(q, 10), truth)
+		high += recallOf(search(q, 1000), truth)
+	}
+	low /= queries
+	high /= queries
+	t.Logf("muvera=%v: mean recall@%d ef=10 %.3f, ef=1000 %.3f", muvera, k, low, high)
+	assert.GreaterOrEqual(t, high, 0.7, "ef=1000 recall against exact MaxSim")
+	assert.LessOrEqual(t, low, high-0.1, "ef=10 must have clearly lower recall than ef=1000")
 }
 
 func TestVectorIndexParamsEF_REST(t *testing.T) {

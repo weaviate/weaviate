@@ -39,6 +39,9 @@ func TestMain(m *testing.M) {
 		WithWeaviateWithGRPC().
 		WithWeaviateEnv("HNSW_MAX_SEARCH_EF", fmt.Sprint(maxSearchEF)).
 		WithWeaviateEnv("HFRESH_MAX_SEARCH_PROBE", fmt.Sprint(maxSearchProbe)).
+		// log every query: TestVectorIndexParamsSlowQueryLog reads the params back
+		WithWeaviateEnv("QUERY_SLOW_LOG_ENABLED", "true").
+		WithWeaviateEnv("QUERY_SLOW_LOG_THRESHOLD", "1ns").
 		Start(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start weaviate: %v\n", err)

@@ -71,6 +71,19 @@ func defineNamedVectorCollection(t *testing.T, name string, indexes map[string]n
 	mutate func(*models.Class), ds *dataset, n int, cl types.ConsistencyLevel,
 ) {
 	t.Helper()
+	defineNamedVectorCollectionWith(t, name, indexes, mutate, n, cl, func(string, int) []float32 {
+		return nil
+	}, ds)
+}
+
+// defineNamedVectorCollectionWith is defineNamedVectorCollection with a
+// vector per (target, object): vectorFor(target, i) is stored under target
+// for object i, falling back to ds.vectors[i] when it returns nil.
+func defineNamedVectorCollectionWith(t *testing.T, name string, indexes map[string]namedIndex,
+	mutate func(*models.Class), n int, cl types.ConsistencyLevel,
+	vectorFor func(target string, i int) []float32, ds *dataset,
+) {
+	t.Helper()
 	vc := make(map[string]models.VectorConfig, len(indexes))
 	for target, idx := range indexes {
 		vc[target] = models.VectorConfig{
@@ -94,7 +107,11 @@ func defineNamedVectorCollection(t *testing.T, name string, indexes map[string]n
 	insertObjects(t, name, n, cl, func(i int) *models.Object {
 		vecs := make(models.Vectors, len(indexes))
 		for target := range indexes {
-			vecs[target] = ds.vectors[i]
+			if v := vectorFor(target, i); v != nil {
+				vecs[target] = v
+			} else {
+				vecs[target] = ds.vectors[i]
+			}
 		}
 		return &models.Object{
 			ID:      idToUUID(i),
