@@ -242,6 +242,12 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 		}
 	}
 
+	if !schema.MultiTenancyEnabled(cls) {
+		if err := shardingCfg.ValidateForCreate(); err != nil {
+			return nil, 0, err
+		}
+	}
+
 	shardState, err := sharding.InitState(cls.Class,
 		shardingCfg,
 		h.clusterState.LocalName(), candidates, cls.ReplicationConfig.Factor,

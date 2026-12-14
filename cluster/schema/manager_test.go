@@ -1423,6 +1423,73 @@ func TestSchemaManager_DeleteTenants_MutationGuard(t *testing.T) {
 	})
 }
 
+// TestSchemaManager_DeleteTenants_StoreDropsOnlyNamedTenants pins that the
+// store is asked to drop exactly the tenants the request names, so a request
+// that names none (e.g. replayed from a RAFT log) drops nothing.
+func TestSchemaManager_DeleteTenants_StoreDropsOnlyNamedTenants(t *testing.T) {
+	tests := []struct {
+		name          string
+		tenants       []string
+		wantDropped   []string
+		wantRemaining []string
+	}{
+		{name: "nil list", tenants: nil, wantDropped: nil, wantRemaining: []string{"t1", "t2", "t3"}},
+		{name: "empty list", tenants: []string{}, wantDropped: nil, wantRemaining: []string{"t1", "t2", "t3"}},
+		{name: "one tenant", tenants: []string{"t1"}, wantDropped: []string{"t1"}, wantRemaining: []string{"t2", "t3"}},
+		{name: "two tenants", tenants: []string{"t1", "t3"}, wantDropped: []string{"t1", "t3"}, wantRemaining: []string{"t2"}},
+		{name: "unknown tenant", tenants: []string{"missing"}, wantDropped: nil, wantRemaining: []string{"t1", "t2", "t3"}},
+		{name: "known and unknown", tenants: []string{"missing", "t2"}, wantDropped: []string{"t2"}, wantRemaining: []string{"t1", "t3"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			parser := fakes.NewMockParser()
+			parser.On("ParseClass", mock.Anything).Return(nil)
+			var dropped []string
+			storeCalls := 0
+			indexer := fakes.NewMockSchemaExecutor()
+			indexer.On("DeleteTenants", "C", mock.Anything).Run(func(args mock.Arguments) {
+				storeCalls++
+				for _, tn := range args.Get(1).([]*models.Tenant) {
+					dropped = append(dropped, tn.Name)
+				}
+			}).Return(nil)
+			sm := NewSchemaManager("node1", indexer, parser, prometheus.NewPedanticRegistry(), logrus.New())
+
+			require.NoError(t, sm.schema.addClass(
+				&models.Class{Class: "C", MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true}},
+				&sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{
+					"t1": {Name: "t1", BelongsToNodes: []string{"node1"}, Status: models.TenantActivityStatusHOT},
+					"t2": {Name: "t2", BelongsToNodes: []string{"node1"}, Status: models.TenantActivityStatusHOT},
+					"t3": {Name: "t3", BelongsToNodes: []string{"node1"}, Status: models.TenantActivityStatusFROZEN},
+				}}, 1))
+
+			sub, err := gproto.Marshal(&cmd.DeleteTenantsRequest{Tenants: tt.tenants})
+			require.NoError(t, err)
+			require.NoError(t, sm.DeleteTenants(&cmd.ApplyRequest{
+				Type: cmd.ApplyRequest_TYPE_DELETE_TENANT, Class: "C", SubCommand: sub, Version: 2,
+			}, false))
+
+			assert.ElementsMatch(t, tt.wantDropped, dropped)
+			// The store treats an empty list as more than a no-op (it forgets the
+			// whole index's startup rebuilds), so it must not be called at all.
+			wantStoreCalls := 0
+			if len(tt.wantDropped) > 0 {
+				wantStoreCalls = 1
+			}
+			assert.Equal(t, wantStoreCalls, storeCalls)
+			remaining, err := sm.schema.getTenants("C", nil)
+			require.NoError(t, err)
+			names := make([]string, 0, len(remaining))
+			for _, tn := range remaining {
+				names = append(names, tn.Name)
+			}
+			assert.ElementsMatch(t, tt.wantRemaining, names)
+			assert.Equal(t, uint64(2), sm.schema.metaClass("C").ShardVersion, "the apply still advances the shard version")
+		})
+	}
+}
+
 // TestTenantsTransitioningAwayFromActive pins the helper that
 // narrows UpdateTenants guard invocation to tenants whose target
 // status would make their shards locally unavailable.
@@ -1541,6 +1608,47 @@ func TestSchemaManager_PreApplyFilterRestoreClassCollision(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.wantErr)
 		})
 	}
+}
+
+// TestSchemaManager_PreApplyFilterDeleteTenants pins that the leader never
+// commits a tenant delete naming no tenant: older nodes apply one as a delete
+// of every tenant.
+func TestSchemaManager_PreApplyFilterDeleteTenants(t *testing.T) {
+	tests := []struct {
+		name       string
+		subCommand []byte
+		wantErr    string // "" means the delete is allowed through
+	}{
+		{name: "nil names", subCommand: mustMarshalProto(t, &cmd.DeleteTenantsRequest{}), wantErr: "no tenant names given"},
+		{name: "empty names", subCommand: mustMarshalProto(t, &cmd.DeleteTenantsRequest{Tenants: []string{}}), wantErr: "no tenant names given"},
+		{name: "no subcommand", subCommand: nil, wantErr: "no tenant names given"},
+		{name: "malformed subcommand", subCommand: []byte{0xff}, wantErr: "bad request"},
+		{name: "one name", subCommand: mustMarshalProto(t, &cmd.DeleteTenantsRequest{Tenants: []string{"t1"}})},
+		{name: "unknown name", subCommand: mustMarshalProto(t, &cmd.DeleteTenantsRequest{Tenants: []string{"missing"}})},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sm := NewSchemaManager("testNode", nil, nil, prometheus.NewPedanticRegistry(), logrus.New())
+			err := sm.PreApplyFilter(&cmd.ApplyRequest{
+				Type:       cmd.ApplyRequest_TYPE_DELETE_TENANT,
+				Class:      "C",
+				SubCommand: tc.subCommand,
+			})
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrBadRequest)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+func mustMarshalProto(t *testing.T, m gproto.Message) []byte {
+	t.Helper()
+	b, err := gproto.Marshal(m)
+	require.NoError(t, err)
+	return b
 }
 
 // propertyRecordingIndexer captures the property the store half applies.
