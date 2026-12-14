@@ -131,6 +131,96 @@ func HFreshDirName(indexID string) string {
 	return fmt.Sprintf("%s.hfresh.d", indexID)
 }
 
+// PostingEdgeDirName is the posting-edge index's own directory under the
+// shard: its meta, the mean of its quantizer, its centroids with their graph,
+// and the exact vectors it rescores with.
+func PostingEdgeDirName(indexID string) string {
+	return fmt.Sprintf("%s.postingedge.d", indexID)
+}
+
+// PostingEdgeBuildDirName is where a posting-edge index builds its first
+// postings, in memory, before it writes them. It is removed when the build
+// ends, and what a crash leaves of it is of no use.
+func PostingEdgeBuildDirName(indexID string) string {
+	return fmt.Sprintf("%s.postingedge.build", indexID)
+}
+
+// The LSM buckets a posting-edge index keeps in the store of its shard, by
+// what each holds.
+const (
+	PostingEdgeBucketPostings  = "postings"
+	PostingEdgeBucketMap       = "map"
+	PostingEdgeBucketRouting   = "routing"
+	PostingEdgeBucketEdgeDists = "edgedists"
+	PostingEdgeBucketDeleted   = "deleted"
+	PostingEdgeBucketStaging   = "staging"
+	// PostingEdgeBucketPending holds the changes to the edges of a posting
+	// that wait for its row of edges to be written again.
+	PostingEdgeBucketPending = "pending"
+)
+
+// PostingEdgeBucketName is the name of one of the LSM buckets of a
+// posting-edge index. A shard has an index per named vector, so the name
+// carries the id of the index.
+func PostingEdgeBucketName(bucket, indexID string) string {
+	return fmt.Sprintf("postingedge_%s_%s", bucket, indexID)
+}
+
+// PostingEdgeBucketNames lists the LSM buckets of a posting-edge index.
+func PostingEdgeBucketNames(indexID string) []string {
+	kinds := []string{
+		PostingEdgeBucketPostings, PostingEdgeBucketMap, PostingEdgeBucketRouting,
+		PostingEdgeBucketEdgeDists, PostingEdgeBucketDeleted, PostingEdgeBucketStaging,
+		PostingEdgeBucketPending,
+	}
+	names := make([]string, len(kinds), len(kinds)+1)
+	for i, kind := range kinds {
+		names[i] = PostingEdgeBucketName(kind, indexID)
+	}
+	return append(names, PostingEdgeCentroidCodesBucketName(indexID))
+}
+
+// postingEdgeCentroidsSuffix is what the id of the graph over the centroids
+// of a posting-edge index adds to the id of the index of a named vector. It
+// is no longer than what the centroids of HFresh add to theirs (CentroidsID).
+const postingEdgeCentroidsSuffix = "_pe_graph"
+
+// PostingEdgeCentroidsID is the id of the graph over the centroids of a
+// posting-edge index, which keeps them as 8-bit RQ codes in a bucket of the
+// store of the shard. It names that bucket and, in the directory of the
+// index, the commit log of the graph, and is one of its own for every index
+// of the shard.
+//
+// The id of the index of a named vector takes a suffix no longer than that of
+// the centroids of HFresh, so that no name of a posting-edge index is longer
+// than the longest another index type has: that one is what limits how long
+// an id can be (vectormanifest.validateID), and a longer name of this index
+// would not fit in a file name with an id that limit accepts. The id of the
+// legacy vector is short and has no prefix to name a bucket of codes by
+// (PhysicalIDSuffix): it goes after one.
+func PostingEdgeCentroidsID(indexID string) string {
+	if PhysicalIDSuffix(indexID) != "" {
+		return indexID + postingEdgeCentroidsSuffix
+	}
+	return fmt.Sprintf("%s_postingedge_centroids_%s", VectorsBucketLSM, indexID)
+}
+
+// PostingEdgeCentroidCodesBucketName is the bucket the graph over the
+// centroids of a posting-edge index keeps their codes in.
+func PostingEdgeCentroidCodesBucketName(indexID string) string {
+	return CompressedBucketNameForID(PostingEdgeCentroidsID(indexID))
+}
+
+// PostingEdgeNames lists every name a posting-edge index gives a directory, a
+// bucket or a file that carries its id: its two directories under the shard,
+// its buckets in the store of the shard and, in its own directory, the commit
+// log of the graph over its centroids.
+func PostingEdgeNames(indexID string) []string {
+	return append(PostingEdgeBucketNames(indexID),
+		PostingEdgeDirName(indexID), PostingEdgeBuildDirName(indexID),
+		HNSWCommitLogDirNameForID(PostingEdgeCentroidsID(indexID)))
+}
+
 // HFreshPostingsBucketName is the LSM bucket holding hfresh's posting lists.
 func HFreshPostingsBucketName(indexID string) string {
 	return fmt.Sprintf("hfresh_postings_%s", indexID)
@@ -178,7 +268,7 @@ func (a VectorIndexArtifacts) All() []string {
 func vectorIndexArtifactNames(targetVector string) VectorIndexArtifacts {
 	indexID := GetVectorsBucketName(targetVector)
 	return VectorIndexArtifacts{
-		LSMBuckets: []string{
+		LSMBuckets: append([]string{
 			indexID,                               // raw vectors
 			GetCompressedBucketName(targetVector), // BQ/PQ/SQ/RQ
 			MuveraBucketName(indexID),             // multivector + muvera
@@ -192,11 +282,15 @@ func vectorIndexArtifactNames(targetVector string) VectorIndexArtifacts {
 			// do NOT need listing — they live inside the .hfresh.d directory
 			// below, which goes wholesale.
 			GetCompressedBucketName(targetVector + "_centroids"),
-		},
+		}, PostingEdgeBucketNames(indexID)...), // postingedge
 		ShardDirs: []string{
 			GetHNSWCommitLogDirName(targetVector),
 			GetHNSWSnapshotDirName(targetVector),
 			HFreshDirName(indexID),
+			// postingedge: its own directory, with its centroid graph in
+			// it, and the one of a first build that did not end.
+			PostingEdgeDirName(indexID),
+			PostingEdgeBuildDirName(indexID),
 			// The async-indexing queue. The live drop closes it via queue.Drop,
 			// but every files-only path (cold lazy shard, inactive tenant, crash
 			// before the live drop) leaves it — and DiskQueue.Init replays stale
@@ -217,7 +311,7 @@ func vectorIndexArtifactNames(targetVector string) VectorIndexArtifacts {
 // write (the name-based list keys off "vectors").
 func VectorIndexArtifactNamesForID(physicalID string) VectorIndexArtifacts {
 	return VectorIndexArtifacts{
-		LSMBuckets: []string{
+		LSMBuckets: append([]string{
 			VectorsBucketNameForID(physicalID),
 			CompressedBucketNameForID(physicalID),
 			MuveraBucketName(physicalID),
@@ -225,11 +319,13 @@ func VectorIndexArtifactNamesForID(physicalID string) VectorIndexArtifacts {
 			HFreshPostingsBucketName(physicalID),
 			HFreshSharedBucketName(physicalID),
 			CompressedBucketNameForID(CentroidsID(physicalID)),
-		},
+		}, PostingEdgeBucketNames(physicalID)...),
 		ShardDirs: []string{
 			HNSWCommitLogDirNameForID(physicalID),
 			physicalID + ".hnsw.snapshot.d",
 			HFreshDirName(physicalID),
+			PostingEdgeDirName(physicalID),
+			PostingEdgeBuildDirName(physicalID),
 			FlatMetadataFileNameForID(physicalID),
 		},
 	}
