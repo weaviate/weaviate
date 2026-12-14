@@ -120,15 +120,21 @@ func NewTileEncoder(bits int, segment int, encoderDistribution EncoderDistributi
 	return te
 }
 
+// maxTileCentroids is how many centroids a code can address: a code is one byte.
+const maxTileCentroids = math.MaxUint8 + 1
+
 func RestoreTileEncoder(bins float64, mean float64, stdDev float64, size float64, s1 float64, s2 float64, segment uint16, encoderDistribution byte) *TileEncoder {
 	te := &TileEncoder{
-		bins:                bins,
-		mean:                mean,
-		stdDev:              stdDev,
-		size:                size,
-		s1:                  s1,
-		s2:                  s2,
-		segment:             int(segment),
+		bins:    bins,
+		mean:    mean,
+		stdDev:  stdDev,
+		size:    size,
+		s1:      s1,
+		s2:      s2,
+		segment: int(segment),
+		// Centroid memoizes into this slice. It is sized by what a code can
+		// address and not by bins, which is read from the commit log.
+		centroids:           make([]Centroid, maxTileCentroids),
 		encoderDistribution: EncoderDistribution(encoderDistribution),
 	}
 	te.setEncoderDistribution()
