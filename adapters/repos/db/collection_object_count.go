@@ -147,7 +147,7 @@ func (db *DB) localObjectCount(idx *Index, names []string) (sum int64, missing [
 	var cold []string
 	for _, name := range names {
 		shard := idx.shards.Load(name)
-		if count, live := db.liveObjectCount(shard); live {
+		if count, live := idx.liveObjectCount(shard); live {
 			sum += count
 			continue
 		}
@@ -181,7 +181,7 @@ func (db *DB) localObjectCount(idx *Index, names []string) (sum int64, missing [
 	// idx.shards. So a shard that loaded after the first pass read it as cold is
 	// found live here.
 	for _, name := range unstored {
-		if count, live := db.liveObjectCount(idx.shards.Load(name)); live {
+		if count, live := idx.liveObjectCount(idx.shards.Load(name)); live {
 			sum += count
 			continue
 		}
@@ -199,7 +199,7 @@ func (db *DB) localObjectCount(idx *Index, names []string) (sum int64, missing [
 // A shut shard is not counted here, because its store may be mid-teardown.
 // The teardown stored the count before it set shut. A failed count is logged
 // and reads as not loaded.
-func (db *DB) liveObjectCount(shard ShardLike) (int64, bool) {
+func (i *Index) liveObjectCount(shard ShardLike) (int64, bool) {
 	var s *Shard
 	switch shard := shard.(type) {
 	case *Shard:
@@ -215,11 +215,43 @@ func (db *DB) liveObjectCount(shard ShardLike) (int64, bool) {
 		return 0, false
 	}
 	if err != nil {
-		db.logger.WithField("action", "collection_object_count").WithField("shard", s.Name()).
+		i.logger.WithField("action", "collection_object_count").WithField("shard", s.Name()).
 			Warnf("count objects of a loaded shard; it is read from the count store: %v", err)
 		return 0, false
 	}
 	return count, true
+}
+
+// takeShardForShutdown removes shard name from the shard map and returns it,
+// like shards.LoadAndDelete. The caller shuts the shard down next. The caller
+// holds the write lock of shardCreateLocks for name.
+//
+// If the shard is loaded and not shut, and its approximate count succeeds, that
+// count goes into the store before the shard leaves the map. localObjectCount
+// reads a shard that is not in the map from the store, so the store must
+// already hold its count. The teardown later replaces it with the exact count.
+// A shard that is not loaded, or whose approximate count fails, stores nothing.
+// A failed put is logged, and the shard is still removed.
+//
+// For a *LazyLoadShard, it reads the wrapper from the shard map and then locks
+// the wrapper's mutex. It holds the mutex while it reads the loaded shard,
+// stores its count and removes the wrapper from the map. A load holds the same
+// mutex while it publishes the shard and deletes its stored count. So no load
+// can do either between the read of the loaded shard, the put and the removal.
+// Lock order: shardCreateLocks first, then the wrapper's mutex.
+func (i *Index) takeShardForShutdown(name string) (ShardLike, bool) {
+	shard := i.shards.Load(name)
+	if lazy, ok := shard.(*LazyLoadShard); ok {
+		lazy.mutex.Lock()
+		defer lazy.mutex.Unlock()
+	}
+	if count, live := i.liveObjectCount(shard); live {
+		if err := i.objectCounts.put(name, count); err != nil {
+			i.logger.WithField("action", "shard_shutdown").WithField("shard", name).
+				Warnf("save object count before the shutdown; the shard counts as unknown until its teardown stores one: %v", err)
+		}
+	}
+	return i.shards.LoadAndDelete(name)
 }
 
 // gatherObjectCounts stores the count of each shard in names that is not loaded.
@@ -253,11 +285,13 @@ func (i *Index) gatherObjectCounts(names []string) {
 }
 
 // gatherObjectCount stores the count of shard name if the shard is not loaded
-// and the store has no count for it. A stored count is exact: a teardown took
-// it. A disk read misses what that teardown's flush wrote, so it must not
-// replace the stored count. A deactivation or a drop deletes or overwrites the
-// stored count. Holding shardCreateLocks for reading keeps either from running
-// between this read and this store.
+// and the store has no count for it. A count stored at shutdown came from the
+// loaded shard. It is the teardown's exact count, or the approximate count a
+// shutdown path stored, kept because the exact count failed or the shutdown
+// did not finish. A disk read misses what the teardown's flush wrote, so it
+// must not replace that count. A deactivation or a drop deletes or overwrites
+// the stored count. Holding shardCreateLocks for reading keeps either from
+// running between this read and this store.
 func (i *Index) gatherObjectCount(ctx context.Context, name string) error {
 	i.shardCreateLocks.RLock(name)
 	defer i.shardCreateLocks.RUnlock(name)

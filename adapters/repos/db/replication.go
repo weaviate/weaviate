@@ -520,7 +520,7 @@ func (i *Index) IncomingReinitShard(ctx context.Context, shardName string) error
 		i.shardCreateLocks.Lock(shardName)
 		defer i.shardCreateLocks.Unlock(shardName)
 
-		shard, ok := i.shards.LoadAndDelete(shardName)
+		shard, ok := i.takeShardForShutdown(shardName)
 		if ok {
 			if _, err := shutdownOrRestoreShard(ctx, i, shardName, shard); err != nil &&
 				!errors.Is(err, errAlreadyShutdown) {

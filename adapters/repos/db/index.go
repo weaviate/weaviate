@@ -3922,7 +3922,7 @@ func (i *Index) unloadLocalShard(ctx context.Context, shardName string, forSweep
 		}
 	}
 
-	shardLike, ok := i.shards.LoadAndDelete(shardName)
+	shardLike, ok := i.takeShardForShutdown(shardName)
 	if !ok {
 		return ShardUnloadOutcomeUnloaded, nil // shard was not found, nothing to unload
 	}

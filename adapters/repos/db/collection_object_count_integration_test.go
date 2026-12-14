@@ -966,6 +966,206 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 			require.Equal(t, []bool{false}, shutAtStore, "the teardown stores the count before it marks the shard shut")
 			require.Equal(t, []bool{true}, loadedAtDelete, "the load deletes the count after it publishes the shard")
 		})
+
+		t.Run("tenant deactivation, after the shard left the map", func(t *testing.T) {
+			h := neverFlushed(t)
+			// The deactivation logs this line after the shard leaves the map and
+			// before it shuts the shard down.
+			reached, unblock := make(chan struct{}), make(chan struct{})
+			var reachedOnce, unblockOnce sync.Once
+			release := func() { unblockOnce.Do(func() { close(unblock) }) }
+			t.Cleanup(release)
+			h.hookLogs(t, onMessage{msg: "starting shutdown", fire: func(*logrus.Entry) {
+				reachedOnce.Do(func() { close(reached) })
+				<-unblock
+			}})
+
+			deactivated := make(chan error, 1)
+			enterrors.GoWrapper(func() {
+				deactivated <- h.migrator.UpdateTenants(testCtx(), countClass(),
+					[]*schemaUC.UpdateTenantPayload{{Name: "t0", Status: models.TenantActivityStatusCOLD}}, false)
+			}, h.idx.logger)
+			requireClosedWithin(t, reached, "the deactivation should reach its shutdown log line")
+			require.Nil(t, h.idx.shards.Load("t0"), "the shard has left the map")
+			require.EqualValues(t, 3, h.countReturning(t))
+
+			release()
+			select {
+			case err := <-deactivated:
+				require.NoError(t, err)
+			case <-time.After(10 * time.Second):
+				require.FailNow(t, "the deactivation did not finish")
+			}
+			require.EqualValues(t, 3, h.count(t))
+		})
+
+		t.Run("the count is stored before the shard leaves the map", func(t *testing.T) {
+			h := neverFlushed(t)
+			// A closed store makes the put before the removal fail and log.
+			require.NoError(t, h.idx.objectCounts.close())
+			var inMapAtSave []bool
+			h.hookLogs(t, onMessage{msg: "save object count before the shutdown", fire: func(*logrus.Entry) {
+				inMapAtSave = append(inMapAtSave, h.idx.shards.Load("t0") != nil)
+			}})
+
+			h.setStatus(t, models.TenantActivityStatusCOLD, "t0")
+
+			require.Equal(t, []bool{true}, inMapAtSave, "the count is stored while the shard is in the map")
+			require.Nil(t, h.idx.shards.Load("t0"), "a failed put does not stop the removal")
+		})
+
+		t.Run("the teardown replaces the deactivation's figure with the exact count", func(t *testing.T) {
+			h := newCountHarness(t, map[string][]string{"t0": node1})
+			// Each unflushed put rewrites a flushed key, which the approximate count counts twice.
+			ids := newIDs(3)
+			h.putIDs(t, "t0", ids, true)
+			h.putIDs(t, "t0", ids, false)
+			require.EqualValues(t, 6, h.count(t))
+
+			h.setStatus(t, models.TenantActivityStatusCOLD, "t0")
+
+			count, ok := h.stored(t, "t0")
+			require.True(t, ok)
+			require.EqualValues(t, 3, count)
+		})
+
+		t.Run("another path, after the shard left the map", func(t *testing.T) {
+			for _, tc := range []struct {
+				name string
+				run  func(h *countHarness) error
+			}{
+				{
+					name: "Index.UnloadLocalShard",
+					run: func(h *countHarness) error {
+						_, err := h.idx.UnloadLocalShard(testCtx(), "t0")
+						return err
+					},
+				},
+				{
+					name: "Index.IncomingReinitShard",
+					run: func(h *countHarness) error {
+						return h.idx.IncomingReinitShard(testCtx(), "t0")
+					},
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					h := neverFlushed(t)
+					// While this reference is held, the shutdown finds the shard in
+					// use and retries for about two seconds before it gives up.
+					_, unpin, err := h.idx.GetShard(testCtx(), "t0")
+					require.NoError(t, err)
+					var unpinOnce sync.Once
+					release := func() { unpinOnce.Do(unpin) }
+					t.Cleanup(release)
+
+					done := make(chan error, 1)
+					enterrors.GoWrapper(func() { done <- tc.run(h) }, h.idx.logger)
+					require.Eventually(t, func() bool { return h.idx.shards.Load("t0") == nil },
+						5*time.Second, time.Millisecond, "the path should take the shard out of the map")
+					got := h.countReturning(t)
+					stillOut := h.idx.shards.Load("t0") == nil
+					release()
+					require.True(t, stillOut, "the read must fall between the removal and the shutdown")
+					require.EqualValues(t, 3, got)
+
+					select {
+					case err := <-done:
+						require.NoError(t, err)
+					case <-time.After(10 * time.Second):
+						require.FailNow(t, "the path did not finish")
+					}
+					require.EqualValues(t, 3, h.count(t))
+				})
+			}
+		})
+
+		t.Run("a removal waits for a load in flight", func(t *testing.T) {
+			h := neverFlushed(t)
+			h.unload(t, "t0")
+			lazy := h.lazy(t, "t0")
+
+			// The first hook blocks the load at this log line, inside NewShard,
+			// while the load holds the wrapper's mutex. The second blocks the
+			// deactivation after the shard leaves the map and before it shuts the
+			// shard down.
+			reached, unblock := make(chan struct{}), make(chan struct{})
+			removed, unblockShutdown := make(chan struct{}), make(chan struct{})
+			var reachedOnce, unblockOnce, removedOnce, unblockShutdownOnce sync.Once
+			release := func() { unblockOnce.Do(func() { close(unblock) }) }
+			releaseShutdown := func() { unblockShutdownOnce.Do(func() { close(unblockShutdown) }) }
+			t.Cleanup(release)
+			t.Cleanup(releaseShutdown)
+			h.hookLogs(t,
+				onMessage{msg: "loaded non-vector", fire: func(*logrus.Entry) {
+					reachedOnce.Do(func() { close(reached) })
+					<-unblock
+				}},
+				onMessage{msg: "starting shutdown", fire: func(*logrus.Entry) {
+					removedOnce.Do(func() { close(removed) })
+					<-unblockShutdown
+				}},
+			)
+
+			loaded := make(chan error, 1)
+			enterrors.GoWrapper(func() {
+				_, _, err := lazy.loadIfCold(testCtx())
+				loaded <- err
+			}, h.idx.logger)
+			requireClosedWithin(t, reached, "the load should reach NewShard's log line")
+
+			deactivated := make(chan error, 1)
+			enterrors.GoWrapper(func() {
+				deactivated <- h.migrator.UpdateTenants(testCtx(), countClass(),
+					[]*schemaUC.UpdateTenantPayload{{Name: "t0", Status: models.TenantActivityStatusCOLD}}, false)
+			}, h.idx.logger)
+			// The deactivation takes the write lock of shardCreateLocks just before
+			// it removes the shard. Nothing else in this subtest takes it.
+			require.Eventually(t, func() bool {
+				if h.idx.shardCreateLocks.TryRLock("t0") {
+					h.idx.shardCreateLocks.RUnlock("t0")
+					return false
+				}
+				return true
+			}, 5*time.Second, time.Millisecond, "the deactivation should take the create lock")
+			require.Never(t, func() bool { return h.idx.shards.Load("t0") == nil },
+				200*time.Millisecond, 5*time.Millisecond, "the removal must wait for the load")
+			require.EqualValues(t, 3, h.countReturning(t))
+
+			release()
+			requireClosedWithin(t, removed, "the deactivation should reach its shutdown log line")
+			require.Nil(t, h.idx.shards.Load("t0"), "the shard has left the map")
+			require.EqualValues(t, 3, h.countReturning(t), "the count is stored for the shard the load published")
+
+			releaseShutdown()
+			for _, done := range []chan error{loaded, deactivated} {
+				select {
+				case err := <-done:
+					require.NoError(t, err)
+				case <-time.After(10 * time.Second):
+					require.FailNow(t, "the load and the deactivation should finish")
+				}
+			}
+			require.EqualValues(t, 3, h.count(t))
+			count, ok := h.stored(t, "t0")
+			require.True(t, ok)
+			require.EqualValues(t, 3, count)
+		})
+
+		t.Run("a tenant deactivated while not loaded keeps its stored count", func(t *testing.T) {
+			h := neverFlushed(t)
+			h.setStatus(t, models.TenantActivityStatusCOLD, "t0")
+			h.setStatus(t, models.TenantActivityStatusHOT, "t0")
+			require.False(t, h.lazy(t, "t0").isLoaded(), "the reactivated tenant is in the map and not loaded")
+			count, ok := h.stored(t, "t0")
+			require.True(t, ok)
+			require.EqualValues(t, 3, count)
+
+			h.setStatus(t, models.TenantActivityStatusCOLD, "t0")
+
+			count, ok = h.stored(t, "t0")
+			require.True(t, ok)
+			require.EqualValues(t, 3, count)
+		})
 	})
 
 	t.Run("Loads that do not go through a wrapper in the map", func(t *testing.T) {

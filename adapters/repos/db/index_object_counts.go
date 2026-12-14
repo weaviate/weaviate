@@ -35,10 +35,13 @@ var (
 	errObjectCountsClosed = errors.New("object count store is closed")
 )
 
-// objectCountStore holds the exact object count of each shard of one index that
-// is not loaded, keyed by shard name. A teardown writes a shard's count and a
-// load deletes it. The file opens on first use and never reopens. After a
-// failed open, every later call returns the open error. After close, every call
+// objectCountStore holds object counts for the shards of one index, keyed by
+// shard name. A teardown writes a shard's exact count and a load deletes it. A
+// shutdown path also stores a loaded shard's approximate count just before the
+// shard leaves the shard map. The teardown then replaces it with the exact
+// count. If the exact count fails or the shutdown is refused, the approximate
+// count stays. The file opens on first use and never reopens. After a failed
+// open, every later call returns the open error. After close, every call
 // returns errObjectCountsClosed.
 //
 // A nil store (an Index not built by NewIndex) keeps nothing: put and delete do

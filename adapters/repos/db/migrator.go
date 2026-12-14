@@ -767,7 +767,7 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 				idx.shardCreateLocks.Lock(name)
 				defer idx.shardCreateLocks.Unlock(name)
 
-				shard, ok := idx.shards.LoadAndDelete(name)
+				shard, ok := idx.takeShardForShutdown(name)
 				if !ok {
 					m.logger.WithField("shard", name).Debug("already shut down or dropped")
 					return nil // shard already does not exist or inactive

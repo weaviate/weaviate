@@ -127,16 +127,9 @@ func TestCollectionObjectCountMultiNode(t *testing.T) {
 			defer conn.Close()
 			grpcClient := helper.CreateGrpcWeaviateClient(conn)
 
-			// A node takes Tenant4's shard out of its shard map before the
-			// shard's shutdown stores its object count. Until the shutdown
-			// ends, the count can read low, so the test polls for the total.
-			require.EventuallyWithT(t, func(c *assert.CollectT) {
-				reply, err := grpcClient.CollectionObjectCount(ctx, &pb.CollectionObjectCountRequest{Collection: cls.Class})
-				if !assert.NoError(c, err) {
-					return
-				}
-				assert.Equal(c, want, reply.GetCount())
-			}, 30*time.Second, 200*time.Millisecond)
+			reply, err := grpcClient.CollectionObjectCount(ctx, &pb.CollectionObjectCountRequest{Collection: cls.Class})
+			require.NoError(t, err)
+			require.Equal(t, want, reply.GetCount())
 		})
 	}
 }
