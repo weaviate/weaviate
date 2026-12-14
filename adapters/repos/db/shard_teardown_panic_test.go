@@ -101,6 +101,7 @@ func requireReopensWithObject(t *testing.T, idx *Index, id strfmt.UUID) {
 }
 
 func TestLazyLoadShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	tests := []struct {
 		name      string
 		teardown  func(t *testing.T, f *unloadFixture) error
@@ -164,6 +165,7 @@ func TestLazyLoadShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *te
 }
 
 func TestLazyLoadShard_TeardownPanicThenIndexShutdownKeepsTheTornShard(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	f := newUnloadFixture(t)
 	f.put(t)
 	s := f.lazy.currentShard()
@@ -263,6 +265,7 @@ func newEagerShardFixture(t *testing.T) *eagerShardFixture {
 }
 
 func TestShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	tests := []struct {
 		name      string
 		teardown  func(t *testing.T, f *eagerShardFixture) error
@@ -316,6 +319,7 @@ type panickingDropVectorIndex struct{ VectorIndex }
 func (panickingDropVectorIndex) Drop(context.Context) error { panic("injected drop panic") }
 
 func TestUpdateTenants_ReportsARecoveredPanic(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	tests := []struct {
 		name   string
 		arm    func(t *testing.T, f *unloadFixture)
