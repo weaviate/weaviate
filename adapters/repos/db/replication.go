@@ -334,10 +334,10 @@ func (db *DB) replicatedIndex(ctx context.Context, name string) (idx *Index, res
 }
 
 // replicatedIndexForRead is replicatedIndex for a read another node sent: it
-// first waits for that node's class version, as indexForIncoming does.
+// looks the index up as indexForSchemaVersion does.
 func (db *DB) replicatedIndexForRead(ctx context.Context, name string, schemaVersion uint64) (*Index, *replica.SimpleResponse) {
 	return db.replicaIndex(name, func() (*Index, error) {
-		return db.indexForIncoming(ctx, schema.ClassName(name), schemaVersion)
+		return db.indexForSchemaVersion(ctx, schema.ClassName(name), schemaVersion)
 	})
 }
 

@@ -814,6 +814,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	repo.SetSchemaGetter(appState.SchemaManager)
 	repo.SetTenantsActivityManager(appState.SchemaManager)
 	repo.SetRaftMembership(appState.ClusterService.Raft)
+	repo.SetNodeReady(appState.ClusterService.Ready)
 
 	// initialize needed services after all components are ready
 	postInitModules(appState)
