@@ -148,6 +148,24 @@ func (f failingShutdownVectorIndex) Shutdown(ctx context.Context) error {
 	return errors.Join(f.VectorIndex.Shutdown(ctx), errors.New("injected vector index shutdown failure"))
 }
 
+// flushingVectorIndex runs onFlush first in Flush, which of the shard's code only its teardown calls, once the shard is marked shut.
+type flushingVectorIndex struct {
+	VectorIndex
+	onFlush func()
+}
+
+func (f flushingVectorIndex) Flush() error {
+	f.onFlush()
+	return f.VectorIndex.Flush()
+}
+
+func onTeardownFlush(t *testing.T, l *LazyLoadShard, onFlush func()) {
+	t.Helper()
+	replaceLegacyVectorIndex(t, l.currentShard(), func(v VectorIndex) VectorIndex {
+		return flushingVectorIndex{VectorIndex: v, onFlush: onFlush}
+	})
+}
+
 func replaceLegacyVectorIndex(t *testing.T, s *Shard, wrap func(VectorIndex) VectorIndex) func() {
 	t.Helper()
 	slot, ok := s.vectors.get("")

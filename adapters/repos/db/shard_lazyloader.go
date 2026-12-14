@@ -91,8 +91,6 @@ type LazyLoadShard struct {
 	unloadPhase atomic.Int32
 	// loadWaiters counts isLoaded calls about to wait on mutex; TryUnload refuses while any does.
 	loadWaiters atomic.Int32
-	// unloadMarkedHook, set only by tests, runs inside TryUnload once shardCreateLocks is released.
-	unloadMarkedHook func()
 	// idleUnloaded is set from a TryUnload's teardown until a load publishes the shard again; see coldStatus.
 	idleUnloaded atomic.Bool
 	// savedManualReadOnly is the last TryUnload's user-set READONLY, which the next load restores.

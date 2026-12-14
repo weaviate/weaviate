@@ -27,16 +27,16 @@ import (
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
 
-// unloadParkedInTeardown starts a TryUnload, parks it once the shard is marked shut and returns what releases it.
+// unloadParkedInTeardown starts a TryUnload, parks it in the teardown of the shard it marked shut and returns what releases it.
 func unloadParkedInTeardown(t *testing.T, l *LazyLoadShard) (release func(), unloaded <-chan bool) {
 	t.Helper()
 	entered, unblock := make(chan struct{}), make(chan struct{})
 	release = sync.OnceFunc(func() { close(unblock) })
 	t.Cleanup(release)
-	l.unloadMarkedHook = func() {
+	onTeardownFlush(t, l, func() {
 		close(entered)
 		<-unblock
-	}
+	})
 	done := make(chan bool, 1)
 	enterrors.GoWrapper(func() { done <- l.TryUnload(testCtx(), UnloadRequest{}) }, l.shardOpts.index.logger)
 	<-entered

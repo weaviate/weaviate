@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -132,6 +133,13 @@ func currentReload(l *LazyLoadShard) *reloadFlight {
 	l.reloadMu.Lock()
 	defer l.reloadMu.Unlock()
 	return l.reload
+}
+
+// awaitState polls cond with no deadline; a state never reached fails the run through go test -timeout.
+func awaitState(cond func() bool) {
+	for !cond() {
+		runtime.Gosched()
+	}
 }
 
 func TestDetachedReloadEndsWithTheCallersContext(t *testing.T) {
@@ -464,19 +472,21 @@ func TestDetachedReloadRetriesAShardUnloadedBeforeTheWaiterPins(t *testing.T) {
 func TestRequestDuringAnUnloadTeardownWaitsOnlyWithinItsContext(t *testing.T) {
 	f := newUnloadFixture(t)
 	f.put(t)
-	var r shardResult
-	f.lazy.unloadMarkedHook = func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		r = awaitResult(t, getShardAsync(ctx, f), 5*time.Second)
-	}
-	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	release, unloaded := unloadParkedInTeardown(t, f.lazy)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	got := getShardAsync(ctx, f)
+	awaitState(func() bool { return reloadJoined(f.lazy) == 1 })
+	cancel()
+	r := <-got
 	r.release()
-	require.ErrorIs(t, r.err, context.DeadlineExceeded)
+	require.ErrorIs(t, r.err, context.Canceled)
+	release()
+	require.True(t, <-unloaded)
 
 	_, err := f.index.UnloadLocalShard(testCtx(), f.name)
 	require.NoError(t, err, "a COLD apply proceeds after the teardown")
-	require.Eventually(t, func() bool { return currentReload(f.lazy) == nil }, 10*time.Second, time.Millisecond)
+	awaitState(func() bool { return currentReload(f.lazy) == nil })
 	require.Nil(t, f.lazy.currentShard())
 }
 
@@ -484,13 +494,12 @@ func TestTeardownFailingUnderAWaitingReloadSurfacesTheTornShard(t *testing.T) {
 	f := newUnloadFixture(t)
 	f.put(t)
 	replaceLegacyVectorIndex(t, f.lazy.currentShard(), func(v VectorIndex) VectorIndex { return failingShutdownVectorIndex{v} })
-	var got <-chan shardResult
-	f.lazy.unloadMarkedHook = func() {
-		got = getOrInitShardAsync(testCtx(), f)
-		require.Eventually(t, func() bool { return reloadJoined(f.lazy) == 1 }, 10*time.Second, time.Millisecond)
-	}
-	require.False(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-	r := awaitResult(t, got, 10*time.Second)
+	release, unloaded := unloadParkedInTeardown(t, f.lazy)
+	got := getOrInitShardAsync(testCtx(), f)
+	awaitState(func() bool { return reloadJoined(f.lazy) == 1 })
+	release()
+	require.False(t, <-unloaded)
+	r := <-got
 	r.release()
 	require.ErrorContains(t, r.err, "injected vector index shutdown failure")
 	require.Nil(t, currentReload(f.lazy))

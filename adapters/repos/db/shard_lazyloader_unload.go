@@ -248,9 +248,6 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		l.unloadPhase.Store(unloadPhaseTearing)
 		releaseCreateLock()
 		releaseRead()
-		if l.unloadMarkedHook != nil {
-			l.unloadMarkedHook()
-		}
 	})
 	settled = true
 	switch {
