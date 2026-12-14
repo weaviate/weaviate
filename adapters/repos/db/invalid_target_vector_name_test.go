@@ -312,6 +312,36 @@ func shardVectorIndex(shard *Shard, targetVector string) (VectorIndex, bool) {
 	return slot.index, true
 }
 
+// A restart reads the shard's vector index mapping back, so a record written
+// for the name must be readable too.
+func TestIndexableInvalidTargetVectorName_SurvivesRestart(t *testing.T) {
+	for _, tc := range indexableInvalidTargetVectors {
+		t.Run(tc.name, func(t *testing.T) {
+			class := storedClassWithVectorConfigs("GrandfatheredRestart",
+				map[string]schemaConfig.VectorIndexConfig{"good": enthnsw.NewDefaultUserConfig(), tc.targetVector: tc.cfg})
+			dir, state := t.TempDir(), singleShardState()
+			id := strfmt.UUID("b0000000-0000-0000-0000-000000000001")
+
+			repo := newRepoWithStoredClassesAt(t, dir, state, []*models.Class{class})
+			shard := singleLoadedShard(t, repo.GetIndex(schema.ClassName(class.Class)))
+			require.NoError(t, shard.PutObject(testCtx(), storobj.FromObject(
+				&models.Object{Class: class.Class, ID: id},
+				nil, map[string][]float32{tc.targetVector: {0.1, 0.2, 0.3}}, nil)))
+			require.NoError(t, repo.Shutdown(context.Background()))
+
+			repo = newRepoWithStoredClassesAt(t, dir, state, []*models.Class{class})
+			t.Cleanup(func() { repo.Shutdown(context.Background()) })
+			shard = singleLoadedShard(t, repo.GetIndex(schema.ClassName(class.Class)))
+			obj, err := shard.ObjectByID(testCtx(), id, nil, additional.Properties{})
+			require.NoError(t, err)
+			require.NotNil(t, obj)
+			index, ok := shardVectorIndex(shard, tc.targetVector)
+			require.True(t, ok)
+			require.True(t, index.ContainsDoc(obj.DocID))
+		})
+	}
+}
+
 func TestIndexableInvalidTargetVectorName_StillLoads(t *testing.T) {
 	for _, tc := range indexableInvalidTargetVectors {
 		t.Run(tc.name, func(t *testing.T) {

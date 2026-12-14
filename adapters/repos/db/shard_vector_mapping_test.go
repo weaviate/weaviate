@@ -96,6 +96,12 @@ func TestVectorIndexMapping_KeyLayout(t *testing.T) {
 		{name: "default", key: "default"},
 		{name: "legacy", key: "legacy"},
 		{name: "format_version", key: "format_version"},
+		{name: "a.b", key: "a.b"},
+		{name: ".", key: ".."},
+		{name: "..", key: "..."},
+		{name: ".hidden", key: "..hidden"},
+		{name: ".legacy", key: "..legacy"},
+		{name: ".format_version", key: "..format_version"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.key, func(t *testing.T) {
@@ -183,7 +189,7 @@ func TestVectorIndexMapping_Load(t *testing.T) {
 		{name: "unparsable config", key: "title", value: `{"physical_id":"vectors_title","index_type":"hnsw","state":"ready","config":{"ef":"many"}}`, wantErr: `record "title": config`},
 		{name: "physical id outside the naming rule", key: "title", value: `{"physical_id":"title","index_type":"hnsw","state":"ready"}`, wantErr: `physical id: "title" is neither`},
 		{name: "physical id with a character a file name must not have", key: "title", value: `{"physical_id":"a/b-c","index_type":"hnsw","state":"ready"}`, wantErr: `physical id: "a/b-c" is neither`},
-		{name: "physical id naming an invalid vector", key: "title", value: `{"physical_id":"vectors_1title","index_type":"hnsw","state":"ready"}`, wantErr: `physical id: "vectors_1title" is neither`},
+		{name: "physical id naming a vector no index can be built for", key: "title", value: `{"physical_id":"vectors_a/b","index_type":"hnsw","state":"ready"}`, wantErr: `physical id: "vectors_a/b" is neither`},
 		{name: "queue id outside the naming rule", key: "title", value: `{"physical_id":"vectors_title","index_type":"hnsw","state":"ready","queue_id":"title.q"}`, wantErr: `queue id: "title.q" is neither`},
 	}
 	for _, tt := range tests {
@@ -279,7 +285,7 @@ func TestVectorIndexRecord_PhysicalIDReadOnlyByTheMapping(t *testing.T) {
 func TestVectorIndexGeneratedIDsNeverCollideWithNames(t *testing.T) {
 	generated := []string{"3f2a9c1e-0b7d-4c1a-9e2f-5d6c7b8a9f00", "a-b", "-", "x_-_y"}
 	for _, id := range generated {
-		require.NoError(t, validateVectorIndexID(id), id)
+		require.NoError(t, validateVectorIndexID(id, "hnsw"), id)
 		for _, n := range ownerOf(vectorIndexRecord{PhysicalID: id, QueueID: id}).names() {
 			assert.Contains(t, n, "-", "generated ID %q owns %q", id, n)
 		}
@@ -294,8 +300,8 @@ func TestVectorIndexGeneratedIDsNeverCollideWithNames(t *testing.T) {
 	}
 
 	// without a "-" an ID outside the naming rule would be one a vector name can reach
-	for _, id := range []string{"title", "vectors_", "abc_def", "vectors_9x"} {
-		assert.Error(t, validateVectorIndexID(id), id)
+	for _, id := range []string{"title", "vectors_", "abc_def", "vectors_a/b"} {
+		assert.Error(t, validateVectorIndexID(id, "hnsw"), id)
 	}
 }
 

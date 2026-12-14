@@ -23,7 +23,6 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
-	"github.com/weaviate/weaviate/entities/schema"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/vectorindex"
 )
@@ -130,21 +129,27 @@ func vectorIndexStorageID(physicalID string) string {
 	return helpers.VectorsBucketLSM + "_" + physicalID
 }
 
-var (
-	vectorIndexDefaultIDPattern   = regexp.MustCompile(`^` + helpers.VectorsBucketLSM + `_` + schema.TargetVectorNameRegex + `$`)
-	vectorIndexGeneratedIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]*-[A-Za-z0-9_-]*$`)
-)
+var vectorIndexGeneratedIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]*-[A-Za-z0-9_-]*$`)
 
 // validateVectorIndexID accepts the IDs the naming rule gives a vector name,
 // "main" and "vectors_<name>", and generated IDs, which contain a "-" so they
 // can never equal one of those: a vector name has no "-". The schema's
 // collision check reads names only and relies on it.
-func validateVectorIndexID(id string) error {
-	if id == vectorIndexID("") || vectorIndexDefaultIDPattern.MatchString(id) || vectorIndexGeneratedIDPattern.MatchString(id) {
+//
+// <name> is any name an index can be built for, not only one that passes the
+// schema regex: a stored name can fail it and still be indexed (see
+// helpers.TargetVectorIndexable).
+func validateVectorIndexID(id, indexType string) error {
+	if id == vectorIndexID("") || isDefaultVectorIndexID(id, indexType) || vectorIndexGeneratedIDPattern.MatchString(id) {
 		return nil
 	}
 	return fmt.Errorf("%q is neither %q, \"vectors_<vector name>\", nor an ID with a \"-\" made of letters, digits, \"_\" and \"-\"",
 		id, vectorIndexID(""))
+}
+
+func isDefaultVectorIndexID(id, indexType string) bool {
+	name, ok := strings.CutPrefix(id, helpers.VectorsBucketLSM+"_")
+	return ok && helpers.TargetVectorIndexable(name, indexType)
 }
 
 // queueIDOrDefault is the queue ID a record names, or the index's storage ID
@@ -177,20 +182,29 @@ func newVectorIndexMapping(db *shardmeta.DB) *vectorIndexMapping {
 	return &vectorIndexMapping{ns: db.Namespace(vectorIndexMappingNamespace)}
 }
 
-// vectorIndexMappingKey is the on-disk key of a logical vector name.
+// vectorIndexMappingKey is the on-disk key of a logical vector name. Keys
+// with one leading "." are reserved for metadata, so a name starting with
+// "." gets one more: ".hidden" is stored under "..hidden". No metadata key
+// may start with "..".
 func vectorIndexMappingKey(name string) string {
 	if name == "" {
 		return vectorIndexMappingLegacyKey
+	}
+	if strings.HasPrefix(name, ".") {
+		return "." + name
 	}
 	return name
 }
 
 // vectorIndexMappingName is the inverse of vectorIndexMappingKey. ok is
-// false for a key that names no vector: an empty one, or a dotted one that
-// is not the legacy key.
+// false for a key that names no vector: an empty one, or a metadata key
+// other than the legacy one.
 func vectorIndexMappingName(key string) (name string, ok bool) {
 	if key == vectorIndexMappingLegacyKey {
 		return "", true
+	}
+	if escaped, found := strings.CutPrefix(key, ".."); found {
+		return "." + escaped, true
 	}
 	if key == "" || strings.HasPrefix(key, ".") {
 		return "", false
@@ -203,13 +217,13 @@ func (r vectorIndexRecord) validate() error {
 	if r.PhysicalID == "" {
 		return errors.New("empty physical id")
 	}
-	err := validateVectorIndexID(r.PhysicalID)
+	err := validateVectorIndexID(r.PhysicalID, r.IndexType)
 	if err != nil {
 		return fmt.Errorf("physical id: %w", err)
 	}
 	// empty in a record from before the field existed
 	if r.QueueID != "" {
-		err := validateVectorIndexID(r.QueueID)
+		err := validateVectorIndexID(r.QueueID, r.IndexType)
 		if err != nil {
 			return fmt.Errorf("queue id: %w", err)
 		}

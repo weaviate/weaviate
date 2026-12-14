@@ -71,6 +71,13 @@ func TestUpdateReplicationConfigValidAsyncConfigApplies(t *testing.T) {
 // Like newLazyLoadRepo but seeds the schema before WaitForStartup so db.init sees the classes.
 func newRepoWithStoredClasses(t *testing.T, shardState *sharding.State, classes []*models.Class) *DB {
 	t.Helper()
+	return newRepoWithStoredClassesAt(t, t.TempDir(), shardState, classes)
+}
+
+// newRepoWithStoredClassesAt opens a DB on rootPath. Reopening one after a
+// shutdown is a restart, and needs the same shardState: shard names are random.
+func newRepoWithStoredClassesAt(t *testing.T, rootPath string, shardState *sharding.State, classes []*models.Class) *DB {
+	t.Helper()
 	ctx := testCtx()
 	logger, _ := test.NewNullLogger()
 
@@ -98,7 +105,7 @@ func newRepoWithStoredClasses(t *testing.T, shardState *sharding.State, classes 
 	mockNodeSelector.EXPECT().NodeHostname(mock.Anything).Return("node1", true).Maybe()
 
 	repo, err := New(logger, "node1", Config{
-		RootPath:                  t.TempDir(),
+		RootPath:                  rootPath,
 		QueryMaximumResults:       10000,
 		MaxImportGoroutinesFactor: 1,
 		EnableLazyLoadShards:      boolPtr(true),
