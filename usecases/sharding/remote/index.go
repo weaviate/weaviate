@@ -99,6 +99,7 @@ type IndexClient interface {
 		additional additional.Properties, targetCombination *dto.TargetCombination, properties []string,
 		vectorIndexParams *searchparams.VectorIndexParams,
 		schemaVersion uint64,
+		retry bool, // retry this host on a retryable failure; false when the caller has another replica to try
 	) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error)
 
 	Aggregate(ctx context.Context, hostname, indexName, shardName string,
@@ -290,9 +291,9 @@ func (ri *Index) SearchAllReplicas(ctx context.Context,
 	vectorIndexParams *searchparams.VectorIndexParams,
 ) ([]ReplicasSearchResult, error) {
 	schemaVersion := ri.schemaVersion()
-	remoteShardQuery := func(node, host string) (ReplicasSearchResult, error) {
+	remoteShardQuery := func(node, host string, retry bool) (ReplicasSearchResult, error) {
 		objs, scores, queryProfiles, err := ri.client.SearchShard(ctx, host, ri.class, shard,
-			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion)
+			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion, retry)
 		if err != nil {
 			return ReplicasSearchResult{}, err
 		}
@@ -315,6 +316,7 @@ func (ri *Index) SearchShard(ctx context.Context, shard string,
 	targetCombination *dto.TargetCombination,
 	properties []string,
 	vectorIndexParams *searchparams.VectorIndexParams,
+	localNode string,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, string, error) {
 	type result struct {
 		objects       []*storobj.Object
@@ -322,15 +324,15 @@ func (ri *Index) SearchShard(ctx context.Context, shard string,
 		queryProfiles []helpers.ShardQueryProfile
 	}
 	schemaVersion := ri.schemaVersion()
-	f := func(node, host string) (interface{}, error) {
+	f := func(node, host string, retry bool) (interface{}, error) {
 		objs, scores, queryProfiles, err := ri.client.SearchShard(ctx, host, ri.class, shard,
-			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion)
+			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion, retry)
 		if err != nil {
 			return nil, err
 		}
 		return result{objs, scores, queryProfiles}, err
 	}
-	rr, node, err := ri.queryReplicas(ctx, shard, f)
+	rr, node, err := ri.queryReplicas(ctx, shard, f, localNode)
 	if err != nil {
 		return nil, nil, nil, node, err
 	}
@@ -407,7 +409,7 @@ func (ri *Index) queryAllReplicas(
 	ctx context.Context,
 	log logrus.FieldLogger,
 	shard string,
-	do func(nodeName, host string) (ReplicasSearchResult, error),
+	do func(nodeName, host string, retry bool) (ReplicasSearchResult, error),
 	localNode string,
 ) (resp []ReplicasSearchResult, err error) {
 	replicas, err := ri.stateGetter.ShardReplicas(ri.class, shard)
@@ -415,12 +417,21 @@ func (ri *Index) queryAllReplicas(
 		return nil, fmt.Errorf("class %q has no physical shard %q: %w", ri.class, shard, err)
 	}
 
+	// a replica retries only when no other replica can stand in for it
+	remotes := 0
+	for _, replica := range replicas {
+		if host, ok := ri.nodeResolver.NodeHostname(replica); ok && host != "" && replica != localNode {
+			remotes++
+		}
+	}
+	retry := remotes == 1
+
 	queryOne := func(replica string) (ReplicasSearchResult, error) {
 		host, ok := ri.nodeResolver.NodeHostname(replica)
 		if !ok || host == "" {
 			return ReplicasSearchResult{}, fmt.Errorf("unable to resolve node name %q to host", replica)
 		}
-		return do(replica, host)
+		return do(replica, host, retry)
 	}
 
 	var queriesSent atomic.Int64
@@ -485,7 +496,8 @@ func (ri *Index) queryAllReplicas(
 func (ri *Index) queryReplicas(
 	ctx context.Context,
 	shard string,
-	do func(nodeName, host string) (interface{}, error),
+	do func(nodeName, host string, retry bool) (interface{}, error),
+	localNode string,
 ) (resp interface{}, node string, err error) {
 	replicas, err := ri.stateGetter.ShardReplicas(ri.class, shard)
 	if err != nil || len(replicas) == 0 {
@@ -494,28 +506,36 @@ func (ri *Index) queryReplicas(
 			fmt.Errorf("class %q has no physical shard %q: %w", ri.class, shard, err)
 	}
 
-	queryOne := func(replica string) (interface{}, error) {
+	first := rand.Intn(len(replicas))
+	nodes, hosts := make([]string, 0, len(replicas)), make([]string, 0, len(replicas))
+	localHost := ""
+	for k := range replicas {
+		replica := replicas[(first+k)%len(replicas)]
 		host, ok := ri.nodeResolver.NodeHostname(replica)
 		if !ok || host == "" {
-			return nil, fmt.Errorf("resolve node name %q to host", replica)
+			node, err = replica, fmt.Errorf("resolve node name %q to host", replica)
+			continue
 		}
-		return do(replica, host)
+		if replica == localNode {
+			localHost = host
+			continue
+		}
+		nodes, hosts = append(nodes, replica), append(hosts, host)
+	}
+	// a search comes here when the local replica cannot serve it: ask it only if no other replica can
+	if len(nodes) == 0 && localHost != "" {
+		nodes, hosts = append(nodes, localNode), append(hosts, localHost)
 	}
 
-	queryUntil := func(replicas []string) (resp interface{}, node string, err error) {
-		for _, node = range replicas {
-			if errC := ctx.Err(); errC != nil {
-				return nil, node, errC
-			}
-			if resp, err = queryOne(node); err == nil {
-				return resp, node, nil
-			}
+	// Only the last replica retries itself: before it, the next replica is the faster retry.
+	for j := range nodes {
+		node = nodes[j]
+		if errC := ctx.Err(); errC != nil {
+			return nil, node, errC
 		}
-		return resp, node, err
-	}
-	first := rand.Intn(len(replicas))
-	if resp, node, err = queryUntil(replicas[first:]); err != nil && first != 0 {
-		return queryUntil(replicas[:first])
+		if resp, err = do(node, hosts[j], j == len(nodes)-1); err == nil {
+			return resp, node, nil
+		}
 	}
 	return resp, node, err
 }

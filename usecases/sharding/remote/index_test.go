@@ -15,9 +15,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
 )
 
 var errAny = errors.New("anyErr")
@@ -28,8 +30,8 @@ func TestQueryReplica(t *testing.T) {
 		canceledCtx, cancledFunc = context.WithCancel(ctx)
 	)
 	cancledFunc()
-	doIf := func(targetNode string) func(node, host string) (interface{}, error) {
-		return func(node, host string) (interface{}, error) {
+	doIf := func(targetNode string) func(node, host string, retry bool) (interface{}, error) {
+		return func(node, host string, retry bool) (interface{}, error) {
 			if node != targetNode {
 				return nil, errAny
 			}
@@ -63,7 +65,7 @@ func TestQueryReplica(t *testing.T) {
 
 	for _, test := range tests {
 		rindex := Index{"C", &test.schema, nil, nil, &test.resolver}
-		got, lastNode, err := rindex.queryReplicas(test.ctx, "S", doIf(test.targetNode))
+		got, lastNode, err := rindex.queryReplicas(test.ctx, "S", doIf(test.targetNode), "")
 		if !test.success {
 			if got != nil {
 				t.Errorf("%s: want: nil, got: %v", test.name, got)
@@ -75,6 +77,76 @@ func TestQueryReplica(t *testing.T) {
 		if lastNode != test.targetNode {
 			t.Errorf("%s: last responding node want:%s got:%s", test.name, test.targetNode, lastNode)
 		}
+	}
+}
+
+func TestQueryReplicasRetriesOnlyTheLastReplica(t *testing.T) {
+	tests := []struct {
+		name      string
+		resolver  fakeNodeResolver
+		schema    fakeSchema
+		localNode string
+		tried     []string
+	}{
+		{"one replica", newFakeResolver(0, 1), newFakeSchema(0, 1), "", []string{"N0"}},
+		{"three replicas", newFakeResolver(0, 3), newFakeSchema(0, 3), "", []string{"N0", "N1", "N2"}},
+		{"an unresolvable replica is never the last", newFakeResolver(0, 2), newFakeSchema(0, 3), "", []string{"N0", "N1"}},
+		{"the local replica is left out", newFakeResolver(0, 3), newFakeSchema(0, 3), "N0", []string{"N1", "N2"}},
+		{"the local replica is asked when no other can be", newFakeResolver(0, 1), newFakeSchema(0, 2), "N0", []string{"N0"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rindex := Index{"C", &tc.schema, nil, nil, &tc.resolver}
+			for range 50 {
+				var tried []string
+				var retried []string
+				_, _, err := rindex.queryReplicas(context.Background(), "S", func(node, _ string, retry bool) (interface{}, error) {
+					tried = append(tried, node)
+					if retry {
+						retried = append(retried, node)
+					}
+					return nil, errAny
+				}, tc.localNode)
+				require.ErrorIs(t, err, errAny)
+				require.ElementsMatch(t, tc.tried, tried)
+				require.Equal(t, []string{tried[len(tried)-1]}, retried)
+			}
+		})
+	}
+}
+
+func TestQueryAllReplicasRetriesOnlyAnIrreplaceableReplica(t *testing.T) {
+	tests := []struct {
+		name      string
+		resolver  fakeNodeResolver
+		schema    fakeSchema
+		localNode string
+		retry     bool
+	}{
+		{"one remote replica", newFakeResolver(0, 1), newFakeSchema(0, 1), "", true},
+		{"one remote replica beside the local one", newFakeResolver(0, 2), newFakeSchema(0, 2), "N0", true},
+		{"one remote replica beside an unresolvable one", newFakeResolver(0, 1), newFakeSchema(0, 2), "", true},
+		{"two remote replicas", newFakeResolver(0, 2), newFakeSchema(0, 2), "", false},
+		{"two remote replicas beside the local one", newFakeResolver(0, 3), newFakeSchema(0, 3), "N0", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rindex := Index{"C", &tc.schema, nil, nil, &tc.resolver}
+			var mu sync.Mutex
+			retries := map[string]bool{}
+			_, err := rindex.queryAllReplicas(context.Background(), logrus.New(), "S",
+				func(node, _ string, retry bool) (ReplicasSearchResult, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					retries[node] = retry
+					return ReplicasSearchResult{Node: node}, nil
+				}, tc.localNode)
+			require.NoError(t, err)
+			require.NotEmpty(t, retries)
+			for node, retry := range retries {
+				require.Equal(t, tc.retry, retry, node)
+			}
+		})
 	}
 }
 
@@ -156,7 +228,7 @@ func TestTimedOutPeers(t *testing.T) {
 func TestQueryAllReplicasConcurrentErrors(t *testing.T) {
 	resolver, schema := newFakeResolver(0, 8), newFakeSchema(0, 8)
 	rindex := Index{"C", &schema, nil, nil, &resolver}
-	do := func(node, host string) (ReplicasSearchResult, error) {
+	do := func(node, host string, retry bool) (ReplicasSearchResult, error) {
 		if node == "N1" || node == "N3" || node == "N5" || node == "N7" {
 			return ReplicasSearchResult{}, errAny
 		}

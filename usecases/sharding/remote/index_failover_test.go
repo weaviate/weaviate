@@ -1,0 +1,165 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+package remote_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/adapters/clients"
+	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/shared"
+	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/usecases/sharding/remote"
+)
+
+type replicas []string
+
+func (r replicas) ShardOwner(_, _ string) (string, error)      { return r[0], nil }
+func (r replicas) ShardReplicas(_, _ string) ([]string, error) { return r, nil }
+
+type hosts map[string]string
+
+func (h hosts) NodeHostname(node string) (string, bool) { v, ok := h[node]; return v, ok }
+func (h hosts) AllHostnames() []string                  { return nil }
+
+// countingTransport counts the requests sent to each host.
+type countingTransport struct {
+	mu    sync.Mutex
+	asked map[string]int
+}
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.mu.Lock()
+	c.asked[r.URL.Host]++
+	c.mu.Unlock()
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func (c *countingTransport) count(host string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.asked[host]
+}
+
+// serveSearchResults answers searches after failing the first failures of them with code.
+func serveSearchResults(t *testing.T, failures int64, code int) *httptest.Server {
+	body, err := shared.IndicesPayloads.SearchResults.Marshal(nil, nil)
+	require.NoError(t, err)
+	var left atomic.Int64
+	left.Store(failures)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if left.Add(-1) >= 0 {
+			http.Error(w, http.StatusText(code), code)
+			return
+		}
+		shared.IndicesPayloads.SearchResults.SetContentTypeHeader(w)
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func serveStatus(t *testing.T, code int, msg string) *httptest.Server {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, msg, code)
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func hostOf(s *httptest.Server) string { return strings.TrimPrefix(s.URL, "http://") }
+
+func searchShard(ri *remote.Index, localNode string) (string, error) {
+	_, _, _, node, err := ri.SearchShard(context.Background(), "S", nil, nil, 0, 1,
+		nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil, localNode)
+	return node, err
+}
+
+// A replica that cannot serve a search right now costs the search one request:
+// it moves on to another replica instead of retrying that one.
+func TestSearchShardMovesOnFromAFailingReplica(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedHost := hostOf(closed)
+	closed.Close()
+
+	tests := []struct {
+		name string
+		host func(t *testing.T) string
+	}{
+		{"not ready", func(t *testing.T) string {
+			return hostOf(serveStatus(t, http.StatusInternalServerError, "node is not ready"))
+		}},
+		{"unavailable", func(t *testing.T) string {
+			return hostOf(serveStatus(t, http.StatusServiceUnavailable, "node not ready"))
+		}},
+		{"overloaded", func(t *testing.T) string {
+			return hostOf(serveStatus(t, http.StatusTooManyRequests, "node overloaded"))
+		}},
+		{"shut down", func(*testing.T) string { return closedHost }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			failing, healthy := tc.host(t), hostOf(serveSearchResults(t, 0, 0))
+			tr := &countingTransport{asked: map[string]int{}}
+			ri := remote.NewIndex("C", replicas{"A", "B"}, func() uint64 { return 0 },
+				hosts{"A": failing, "B": healthy}, clients.NewRemoteIndex(&http.Client{Transport: tr}))
+
+			// the first replica tried is random: search until the failing one went first
+			for i := 0; tr.count(failing) == 0; i++ {
+				require.Less(t, i, 200, "the failing replica was never tried")
+				node, err := searchShard(ri, "")
+				require.NoError(t, err)
+				require.Equal(t, "B", node)
+			}
+			require.Equal(t, 1, tr.count(failing))
+		})
+	}
+}
+
+// With no other replica to move on to, the search still retries the one it has.
+func TestSearchShardRetriesItsOnlyReplica(t *testing.T) {
+	starting := hostOf(serveSearchResults(t, 2, http.StatusInternalServerError))
+	tr := &countingTransport{asked: map[string]int{}}
+	ri := remote.NewIndex("C", replicas{"A"}, func() uint64 { return 0 },
+		hosts{"A": starting}, clients.NewRemoteIndex(&http.Client{Transport: tr}))
+
+	node, err := searchShard(ri, "")
+	require.NoError(t, err)
+	require.Equal(t, "A", node)
+	require.Equal(t, 3, tr.count(starting))
+}
+
+// A search goes remote when its own replica cannot serve it, e.g. while that
+// replica recovers: it must not spend its one retry there while a peer can answer.
+func TestSearchShardLeavesOutTheLocalReplica(t *testing.T) {
+	recovering := hostOf(serveStatus(t, http.StatusInternalServerError, "shard is recovering"))
+	peer := hostOf(serveSearchResults(t, 1, http.StatusTooManyRequests))
+	tr := &countingTransport{asked: map[string]int{}}
+	ri := remote.NewIndex("C", replicas{"A", "B"}, func() uint64 { return 0 },
+		hosts{"A": recovering, "B": peer}, clients.NewRemoteIndex(&http.Client{Transport: tr}))
+
+	// the first replica tried is random: search often enough to see both orders
+	for range 20 {
+		node, err := searchShard(ri, "A")
+		require.NoError(t, err)
+		require.Equal(t, "B", node)
+	}
+	require.Zero(t, tr.count(recovering))
+	require.Equal(t, 21, tr.count(peer), "the peer's one 429 is retried")
+}
