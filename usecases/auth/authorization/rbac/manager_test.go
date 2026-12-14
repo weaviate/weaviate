@@ -2665,3 +2665,65 @@ func TestCheckPermissions_OnNamespacedCluster(t *testing.T) {
 		})
 	}
 }
+
+// A role must return its policies in the same order after another role lost a
+// permission. casbin fills the slot of a removed policy with the last policy of
+// the list all roles share, which here belongs to the role under test.
+func TestGetRolesPolicyOrderIsStable(t *testing.T) {
+	const (
+		earlier = "earlier-role"
+		role    = "test-role"
+	)
+	earlierResource := authorization.CollectionsMetadata("Earlier")[0]
+	dropped := authorization.Policy{Resource: earlierResource, Verb: authorization.READ, Domain: authorization.SchemaDomain}
+	kept := authorization.Policy{Resource: earlierResource, Verb: authorization.CREATE, Domain: authorization.SchemaDomain}
+
+	// Not in sorted order, so the test also fails if GetRoles only echoes the
+	// stored order.
+	rolePolicies := []authorization.Policy{
+		{Resource: authorization.Objects("ColB", "tenant2"), Verb: authorization.CREATE, Domain: authorization.DataDomain},
+		{Resource: authorization.Objects("ColA", "tenant2"), Verb: authorization.CREATE, Domain: authorization.DataDomain},
+		{Resource: authorization.Objects("ColB", "tenant1"), Verb: authorization.CREATE, Domain: authorization.DataDomain},
+		{Resource: authorization.Objects("ColA", "tenant1"), Verb: authorization.READ, Domain: authorization.DataDomain},
+		{Resource: authorization.Objects("ColA", "tenant1"), Verb: authorization.CREATE, Domain: authorization.DataDomain},
+	}
+	// GetRoles returns resources in their stored form, so compare the order by
+	// what identifies each policy here: collection, tenant and verb.
+	order := func(policies []authorization.Policy) []string {
+		out := make([]string, len(policies))
+		for i, p := range policies {
+			parts := strings.Split(p.Resource, "/")
+			require.GreaterOrEqual(t, len(parts), 5, p.Resource)
+			out[i] = parts[2] + "/" + parts[4] + " " + p.Verb
+		}
+		return out
+	}
+	want := []string{
+		"ColA/tenant1 " + authorization.CREATE,
+		"ColA/tenant1 " + authorization.READ,
+		"ColA/tenant2 " + authorization.CREATE,
+		"ColB/tenant1 " + authorization.CREATE,
+		"ColB/tenant2 " + authorization.CREATE,
+	}
+
+	logger, _ := test.NewNullLogger()
+	m, err := setupTestManager(t, logger)
+	require.NoError(t, err)
+
+	require.NoError(t, m.CreateRolesPermissions(map[string][]authorization.Policy{earlier: {dropped, kept}}))
+	require.NoError(t, m.CreateRolesPermissions(map[string][]authorization.Policy{role: rolePolicies}))
+
+	before, err := m.GetRoles(role)
+	require.NoError(t, err)
+	require.Equal(t, want, order(before[role]))
+
+	require.NoError(t, m.RemovePermissions(earlier, []*authorization.Policy{&dropped}))
+
+	after, err := m.GetRoles(role)
+	require.NoError(t, err)
+	require.Equal(t, want, order(after[role]))
+
+	all, err := m.GetRoles()
+	require.NoError(t, err)
+	require.Equal(t, want, order(all[role]))
+}
