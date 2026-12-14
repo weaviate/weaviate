@@ -1049,6 +1049,21 @@ func TestFileWriterStagedRecorder(t *testing.T) {
 	}
 }
 
+func TestFileWriterPrepareHoldsStagingLock(t *testing.T) {
+	tempDir := t.TempDir()
+	mockBackend := modulecapabilities.NewMockBackupBackend(t)
+	mockBackend.EXPECT().SourceDataPath().Return(tempDir)
+	var mu sync.Mutex
+	held := false
+	fw := newFileWriter(nil, nodeStore{objectStore: objectStore{backend: mockBackend}}, logrus.New()).
+		withStagingLock(&mu).
+		withStagedRecorder(func(string) { held = !mu.TryLock() })
+
+	require.NoError(t, fw.prepare(filepath.Join(tempDir, TempDirectory, "Foo")))
+	require.True(t, held)
+	require.True(t, mu.TryLock())
+}
+
 func tarOfEntries(t *testing.T, entries ...string) []byte {
 	t.Helper()
 	var buf bytes.Buffer

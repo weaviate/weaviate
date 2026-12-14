@@ -6139,3 +6139,17 @@ func TestCancelRestoreAbortsDescriptorParticipants(t *testing.T) {
 		})
 	}
 }
+
+func TestCancelRestoreReachesARetryBookedUnderAStaleDescriptor(t *testing.T) {
+	participant := newRestorer(nodeName, logrus.New(), &fakeSourcer{}, nil, false)
+	require.Empty(t, participant.lastOp.renew("b1", "a1", "p", "", ""))
+	ds := backup.DistributedBackupDescriptor{ID: "b1", Status: backup.Failed, AttemptID: "a0", Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: []string{"A"}}}}
+	fs := newCancelRestoreScheduler([]string{"N1"}, ds)
+	fs.client.On("Abort", mock.Anything, "N1", mock.Anything).Run(func(args mock.Arguments) {
+		assert.NoError(t, participant.OnAbort(args.Get(0).(context.Context), args.Get(2).(*AbortRequest)))
+	}).Return(nil)
+
+	require.NoError(t, fs.scheduler().CancelRestore(context.Background(), nil, "s3", "b1", "", ""))
+
+	require.Len(t, participant.coordChan, 1)
+}

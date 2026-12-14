@@ -32,6 +32,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/monitoring"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
 // Op is the kind of a backup operation
@@ -40,6 +41,8 @@ type Op string
 const (
 	OpCreate  Op = "create"
 	OpRestore Op = "restore"
+	// OpReleaseStaging asks participants to drop released restore staging; it never reaches an attempt's abort channel.
+	OpReleaseStaging Op = "release-staging"
 )
 
 var (
@@ -64,6 +67,8 @@ const (
 	_NextRoundPeriod      = 10 * time.Second
 	_FirstRoundPeriod     = 100 * time.Millisecond
 	_MaxNumberConns       = 16
+
+	_TimeoutRelease = 10 * time.Second
 )
 
 type nodeMap map[string]*backup.NodeDescriptor
@@ -149,6 +154,7 @@ type coordinator struct {
 	timeoutCanCommit              time.Duration
 	timeoutDedupeRestoreCanCommit time.Duration
 	timeoutNextRound              time.Duration
+	timeoutRelease                time.Duration // bounds each abort and staging release request
 	commitDispatchMargin          time.Duration
 
 	// readNodeMeta retry cadence
@@ -181,6 +187,7 @@ func newCoordinator(
 		timeoutCanCommit:              _TimeoutCanCommit,
 		timeoutDedupeRestoreCanCommit: _TimeoutDedupeRestoreCanCommit,
 		timeoutNextRound:              _NextRoundPeriod,
+		timeoutRelease:                _TimeoutRelease,
 		commitDispatchMargin:          _CommitDispatchMargin,
 		dedupePollInterval:            _DedupePollInterval,
 	}
@@ -426,6 +433,7 @@ func (c *coordinator) Restore(
 		delete(c.Participants, key)
 	}
 	c.descriptor = desc.ResetStatus()
+	c.descriptor.AttemptID = req.AttemptID // the attempt that participants stamp into their staging markers
 
 	if c.descriptor.DedupeReplicas {
 		// User-input problems (bad node_mapping, unresolvable replicas) -> 422 with the message.
@@ -463,6 +471,9 @@ func (c *coordinator) Restore(
 	g := func() {
 		defer c.lastOp.reset()
 		ctx := context.Background()
+		release := func(classes []string) {
+			c.releaseStaging(newReleaseRequest(desc.ID, req.Backend, overrideBucket, overridePath, req.AttemptID, classes), nodes)
+		}
 
 		// checkStorageCancelled reads from storage to check if restore was cancelled.
 		// Storage is the authoritative source since it works across all nodes in the cluster.
@@ -497,6 +508,7 @@ func (c *coordinator) Restore(
 		if checkStorageCancelled() {
 			c.log.WithField("backup_id", desc.ID).Info("restore cancelled (detected from storage after commit)")
 			// Don't write to storage - CancelRestore already wrote the CANCELLED status
+			release(c.attemptClasses(schema, req))
 			return
 		}
 
@@ -516,13 +528,15 @@ func (c *coordinator) Restore(
 			}
 		}
 
+		// Before Finalizing nothing was submitted, so every staged class is released.
+		unsubmitted := c.attemptClasses(schema, req)
 		// Roles and users are applied once staging has committed, even when a
 		// class restore failed: a class that already exists is a class failure,
 		// not a roles-and-users one.
 		if c.descriptor.Status == backup.Finalizing {
 			// Time schema apply phase (Raft commits for each class)
 			schemaApplyStart := time.Now()
-			c.restoreClasses(ctx, schema, req)
+			unsubmitted = c.restoreClasses(ctx, schema, req)
 			c.observeRestorePhase("schema_apply", time.Since(schemaApplyStart))
 
 			c.restoreRolesAndUsers(ctx, blobs)
@@ -533,6 +547,7 @@ func (c *coordinator) Restore(
 				c.descriptor.Status = backup.Success
 			}
 		}
+		release(unsubmitted)
 		c.publishStatus()
 
 		// Note: No need to check for cancellation after schema apply.
@@ -567,12 +582,12 @@ func (c *coordinator) observeRestorePhase(phase string, duration time.Duration) 
 // It continues attempting to restore other classes even if some restoration attempts fail.
 // The failure of one class restoration does not necessarily indicate failure for all classes;
 // other classes might be successfully restored.
-
+// It returns the staged class names provably never submitted to RAFT.
 func (c *coordinator) restoreClasses(
 	ctx context.Context,
 	schema []backup.ClassDescriptor,
 	req *Request,
-) {
+) (unsubmitted []string) {
 	// Only proceed if status is Finalizing (set by caller before schema apply)
 	if c.descriptor.Status != backup.Finalizing {
 		c.log.WithFields(logrus.Fields{
@@ -583,11 +598,12 @@ func (c *coordinator) restoreClasses(
 		}).Error("unexpected status before schema apply")
 		c.descriptor.Error = fmt.Sprintf("unexpected status %q before schema apply, expected %q", c.descriptor.Status, backup.Finalizing)
 		c.descriptor.Status = backup.Failed
-		return
+		return c.attemptClasses(schema, req)
 	}
 	restoreErrors := make([]string, 0, 5)
 	hasReqClasses := len(req.Classes) > 0
-	for _, cls := range schema {
+	strip := !c.schema.NamespacesEnabled()
+	for i, cls := range schema {
 		// Check for context cancellation between class restores
 		// Note: Once in Finalizing state, external cancellation via CancelRestore() is blocked,
 		// but we still respect context cancellation for internal consistency
@@ -599,21 +615,114 @@ func (c *coordinator) restoreClasses(
 			}).Warn("schema apply interrupted by context cancellation")
 			c.descriptor.Error = fmt.Sprintf("schema apply interrupted: %v", err)
 			c.descriptor.Status = backup.Failed
-			return
+			for _, rest := range schema[i:] {
+				if !hasReqClasses || slices.Contains(req.Classes, rest.Name) {
+					unsubmitted = append(unsubmitted, materializedClassName(rest.Name, strip))
+				}
+			}
+			return unsubmitted
 		}
 
 		if hasReqClasses && !slices.Contains(req.Classes, cls.Name) {
 			continue
 		}
-		if err := c.schema.RestoreClass(ctx, &cls, req.NodeMapping, req.RestoreOverwriteAlias, !c.schema.NamespacesEnabled()); err != nil {
+		if err := c.schema.RestoreClass(ctx, &cls, req.NodeMapping, req.RestoreOverwriteAlias, strip); err != nil {
 			c.descriptor.Error = fmt.Sprintf("restore class %q: %v", cls.Name, err)
 			restoreErrors = append(restoreErrors, fmt.Sprintf("%q: %v", cls.Name, err))
+			// Any other error is ambiguous: the entry may be in the log and need its staging.
+			if errors.Is(err, backup.ErrRestoreClassNotSubmitted) {
+				unsubmitted = append(unsubmitted, materializedClassName(cls.Name, strip))
+			}
 		}
 	}
 	if len(restoreErrors) > 0 {
 		c.descriptor.Status = backup.Failed
 		c.descriptor.Error = fmt.Sprintf("could not restore classes: %v", restoreErrors)
 	}
+	return unsubmitted
+}
+
+// materializedClassName is the participant's staging dir name for a backed-up class.
+func materializedClassName(name string, strip bool) string {
+	if strip {
+		return namespacing.StripQualification(name)
+	}
+	return name
+}
+
+// attemptClasses lists the staging dir names this restore attempt may have created, from the given schema and every participant's classes.
+func (c *coordinator) attemptClasses(schema []backup.ClassDescriptor, req *Request) []string {
+	strip := !c.schema.NamespacesEnabled()
+	seen := map[string]struct{}{}
+	add := func(name string) {
+		if len(req.Classes) > 0 && !slices.Contains(req.Classes, name) {
+			return
+		}
+		seen[materializedClassName(name, strip)] = struct{}{}
+	}
+	for _, cls := range schema {
+		add(cls.Name)
+	}
+	for _, nd := range c.descriptor.Nodes {
+		for _, cls := range nd.Classes {
+			add(cls)
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
+// isUnknownOpErr reports an older participant refusing the operation; over HTTP only the message survives.
+func isUnknownOpErr(err error) bool {
+	return errors.Is(err, errUnknownOp) || strings.Contains(err.Error(), errUnknownOp.Error())
+}
+
+// newReleaseRequest names an attempt's staged classes the coordinator never submitted.
+func newReleaseRequest(id, backend, bucket, path, attemptID string, classes []string) *AbortRequest {
+	return &AbortRequest{
+		Method: OpReleaseStaging, ID: id, Backend: backend, Bucket: bucket, Path: path,
+		AttemptID: attemptID, ReleaseClasses: classes,
+	}
+}
+
+// releaseStaging tells participants which staged classes were never submitted, so they can remove them; nodes that do not answer keep that staging.
+func (c *coordinator) releaseStaging(req *AbortRequest, nodes map[string]string) {
+	if len(req.ReleaseClasses) == 0 || len(nodes) == 0 {
+		return
+	}
+	if failed := c.sendRelease(req, nodes); len(failed) > 0 {
+		c.log.WithFields(logrus.Fields{"action": "release_restore_staging", "backup_id": req.ID, "attempt_id": req.AttemptID}).
+			Warnf("restore staging %v stays on nodes %v: release not acknowledged", req.ReleaseClasses, slices.Sorted(maps.Keys(failed)))
+	}
+}
+
+func (c *coordinator) sendRelease(req *AbortRequest, nodes map[string]string) map[string]string {
+	var mu sync.Mutex
+	failed := map[string]string{}
+	eg := enterrors.NewErrorGroupWrapper(c.log)
+	eg.SetLimit(_MaxNumberConns)
+	for name, host := range nodes {
+		eg.Go(func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), c.timeoutRelease)
+			defer cancel()
+			if err := c.client.Abort(ctx, host, req); err != nil {
+				if isUnknownOpErr(err) {
+					c.log.WithFields(logrus.Fields{"action": "release_restore_staging", "backup_id": req.ID, "node": name}).
+						Infof("participant predates staging release, nothing to release: %v", err)
+					return nil
+				}
+				c.log.WithFields(logrus.Fields{"action": "release_restore_staging", "backup_id": req.ID, "node": name}).
+					Warnf("release restore staging %v: %v", req.ReleaseClasses, err)
+				mu.Lock()
+				failed[name] = host
+				mu.Unlock()
+			}
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		c.log.WithField("backup_id", req.ID).Errorf("release restore staging: %v", err)
+	}
+	return failed
 }
 
 // restoreRolesAndUsers applies both snapshots in a single RAFT entry. The strip
@@ -1097,10 +1206,14 @@ func (c *coordinator) commitAll(ctx context.Context, req *StatusRequest, nodes m
 	return nFailures
 }
 
-// abortAll tells every node to abort transaction
+// abortAll tells every node to abort; each abort outlives a cancelled caller, bounded by timeoutRelease, so booked participants are freed.
 func (c *coordinator) abortAll(ctx context.Context, req *AbortRequest, nodes map[string]string) {
+	ctx = context.WithoutCancel(ctx)
 	for name, hostname := range nodes {
-		if err := c.client.Abort(ctx, hostname, req); err != nil {
+		nodeCtx, cancel := context.WithTimeout(ctx, c.timeoutRelease)
+		err := c.client.Abort(nodeCtx, hostname, req)
+		cancel()
+		if err != nil {
 			c.log.WithField("action", req.Method).
 				WithField("backup_id", req.ID).
 				WithField("node", name).Errorf("abort %v", err)

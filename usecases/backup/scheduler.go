@@ -799,6 +799,23 @@ func (s *Scheduler) CancelRestore(ctx context.Context, principal *models.Princip
 	if err != nil {
 		return err
 	}
+	// The restore's participants may hold classes the current schema does not place on them.
+	if meta != nil {
+		for name := range meta.Nodes {
+			mapped := meta.ToMappedNodeName(name)
+			if _, ok := nodes[mapped]; ok {
+				continue
+			}
+			host, found := s.restorer.nodeResolver.NodeHostname(mapped)
+			if !found {
+				s.logger.WithField("action", "cancel_restore").WithField("backup_id", backupID).
+					Warnf("cannot resolve hostname of restore participant %q", mapped)
+				continue
+			}
+			nodes[mapped] = host
+		}
+	}
+	// No attempt id: a user cancel targets the backup id, so it also stops a retry booked under a stale descriptor.
 	s.restorer.abortAll(ctx,
 		&AbortRequest{Method: OpRestore, ID: backupID, Backend: backend, Bucket: overrideBucket, Path: overridePath}, nodes)
 

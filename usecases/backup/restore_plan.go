@@ -423,10 +423,7 @@ func (r *restorer) restoreAllFanout(ctx context.Context, plan *restorePlan, stor
 func (r *restorer) restoreOneFanout(ctx context.Context, cp classPlan, store nodeStore,
 	compressionType backup.CompressionType, req *Request, staged *stagedDirs,
 ) error {
-	fw := newFileWriter(r.sourcer, store, r.logger).
-		WithPoolPercentage(req.CPUPercentage).
-		withStagedRecorder(staged.record).
-		withAttemptID(staged.attemptID)
+	fw := r.stagingFileWriter(store, req.CPUPercentage, staged)
 
 	materializedName := cp.name
 	if !r.namespacesEnabled {

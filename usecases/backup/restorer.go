@@ -39,6 +39,8 @@ type restorer struct {
 	backends          BackupBackendProvider
 	namespacesEnabled bool
 	shardSyncChan
+	stagingMu sync.Mutex // serializes staging resets with release-worker removals
+	releaser  *stagingReleaser
 
 	// TODO: keeping status in memory after restore has been done
 	// is not a proper solution for communicating status to the user.
@@ -50,7 +52,7 @@ type restorer struct {
 func newRestorer(node string, logger logrus.FieldLogger,
 	sourcer Sourcer, backends BackupBackendProvider, namespacesEnabled bool,
 ) *restorer {
-	return &restorer{
+	r := &restorer{
 		node:              node,
 		logger:            logger,
 		sourcer:           sourcer,
@@ -58,6 +60,15 @@ func newRestorer(node string, logger logrus.FieldLogger,
 		namespacesEnabled: namespacesEnabled,
 		shardSyncChan:     shardSyncChan{coordChan: make(chan interface{}, 5), logger: logger},
 	}
+	r.releaser = newStagingReleaser(logger, &r.stagingMu, r.inFlightAttempt)
+	return r
+}
+
+func (r *restorer) inFlightAttempt() string {
+	if st := r.lastOp.get(); st.ID != "" {
+		return st.AttemptID
+	}
+	return ""
 }
 
 // stagedDirs records the staging dirs one restore attempt created; the paths are class-scoped, so cleanup additionally checks the on-disk marker before removing.
@@ -77,6 +88,14 @@ func (s *stagedDirs) list() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.dirs)
+}
+
+func (r *restorer) stagingFileWriter(store nodeStore, cpuPercentage int, staged *stagedDirs) *fileWriter {
+	return newFileWriter(r.sourcer, store, r.logger).
+		WithPoolPercentage(cpuPercentage).
+		withStagedRecorder(staged.record).
+		withAttemptID(staged.attemptID).
+		withStagingLock(&r.stagingMu)
 }
 
 func (r *restorer) restore(
@@ -136,16 +155,7 @@ func (r *restorer) startRestore(req *Request, store nodeStore, work func(ctx con
 					status.Status = backup.Failed
 					monitoring.GetBackgroundProcessMetrics().Failed(monitoring.ProcessRestore)
 				}
-				// A later RAFT-applied RestoreClassDir would adopt leftovers; remove only dirs still marked as this attempt's.
-				for _, dir := range staged.list() {
-					if req.AttemptID != "" && !stagingMarkerMatches(dir, req.AttemptID) {
-						r.logger.WithField("backup_id", req.ID).Warnf("keep restore staging dir %s: owned by another attempt", dir)
-						continue
-					}
-					if rerr := os.RemoveAll(dir); rerr != nil {
-						r.logger.WithField("backup_id", req.ID).Warnf("remove restore staging dir %s: %v", dir, rerr)
-					}
-				}
+				r.removeStaged(req.ID, staged)
 			}
 			r.restoreStatusMap.Store(basePath(req.Backend, req.ID), status)
 			r.lastOp.reset()
@@ -174,6 +184,26 @@ func (r *restorer) startRestore(req *Request, store nodeStore, work func(ctx con
 	enterrors.GoWrapper(f, r.logger)
 
 	return ret, nil
+}
+
+// removeStaged removes a failed attempt's staging dirs, which a later RAFT-applied RestoreClassDir would otherwise adopt; dirs now marked by another attempt are kept.
+func (r *restorer) removeStaged(backupID string, staged *stagedDirs) {
+	logger := r.logger.WithField("backup_id", backupID)
+	for _, dir := range staged.list() {
+		r.removeOwnStaging(dir, staged.attemptID, logger)
+	}
+}
+
+func (r *restorer) removeOwnStaging(dir, attemptID string, logger logrus.FieldLogger) {
+	r.stagingMu.Lock()
+	defer r.stagingMu.Unlock()
+	if attemptID != "" && !stagingMarkerMatches(dir, attemptID) {
+		logger.Warnf("keep restore staging dir %s: owned by another attempt", dir)
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		logger.Warnf("remove restore staging dir %s: %v", dir, err)
+	}
 }
 
 // restoreAll restores classes in temporary directories on the filesystem.
@@ -239,10 +269,7 @@ func (r *restorer) restoreOne(ctx context.Context,
 		defer timer.ObserveDuration()
 	}
 
-	fw := newFileWriter(r.sourcer, store, r.logger).
-		WithPoolPercentage(cpuPercentage).
-		withStagedRecorder(staged.record).
-		withAttemptID(staged.attemptID)
+	fw := r.stagingFileWriter(store, cpuPercentage, staged)
 
 	// Local staging dir uses the post-strip name so the RAFT-applied
 	// RestoreClassDir (sees the stripped class.Class) finds the files.

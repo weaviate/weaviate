@@ -1567,6 +1567,13 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 				}
 			},
 			cancelServerShutdownCtx: func() { serverShutdownCancel(fmt.Errorf("server shutdown")) },
+			shutdownBackup: func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				if err := appState.BackupManager.Shutdown(ctx); err != nil {
+					appState.Logger.WithField("action", "shutdown backup handler").Errorf("failed to gracefully shutdown: %v", err)
+				}
+			},
 			closeTaskScheduler: func() {
 				if appState.DistributedTaskScheduler != nil {
 					appState.DistributedTaskScheduler.Close()
@@ -1638,6 +1645,7 @@ type shutdownSteps struct {
 	stopTelemetry           func()
 	shutdownOTEL            func()
 	cancelServerShutdownCtx func()
+	shutdownBackup          func()
 	closeTaskScheduler      func()
 	closeConnManagers       func()
 	waitExportDrain         func()
@@ -1647,7 +1655,7 @@ type shutdownSteps struct {
 	closeModules            func()
 }
 
-// run runs the steps in order, timing all but startExportDrain and cancelServerShutdownCtx.
+// run runs the steps in order, timing all but startExportDrain, cancelServerShutdownCtx and shutdownBackup.
 func (s shutdownSteps) run(report *shutdownreport.Report) {
 	endBeforeDBClose := report.StartStep(shutdownreport.GroupBeforeDBClose)
 	report.Time(shutdownreport.StepLeaveCluster, s.leaveCluster)
@@ -1656,6 +1664,7 @@ func (s shutdownSteps) run(report *shutdownreport.Report) {
 	report.Time(shutdownreport.StepStopTelemetry, s.stopTelemetry)
 	report.Time(shutdownreport.StepShutdownOTEL, s.shutdownOTEL)
 	s.cancelServerShutdownCtx()
+	s.shutdownBackup()
 	report.Time(shutdownreport.StepCloseTaskScheduler, s.closeTaskScheduler)
 	report.Time(shutdownreport.StepCloseConnManagers, s.closeConnManagers)
 	report.Time(shutdownreport.StepDrainExports, s.waitExportDrain)

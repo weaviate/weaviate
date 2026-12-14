@@ -720,3 +720,188 @@ func tarGzWithFile(t *testing.T, names ...string) []byte {
 }
 
 const testHangGuard = 30 * time.Second
+
+func awaitSignal(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(testHangGuard):
+		require.FailNow(t, "signal never arrived")
+	}
+}
+
+func boundedCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), testHangGuard)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func TestTransportAttemptIDWire(t *testing.T) {
+	wire := func(v interface{}) string { raw, err := json.Marshal(v); require.NoError(t, err); return string(raw) }
+	assert.Contains(t, wire(Request{AttemptID: "a1"}), `"attemptId":"a1"`)
+	assert.Contains(t, wire(AbortRequest{AttemptID: "a1", ReleaseClasses: []string{"A"}}), `"attemptId":"a1","releaseClasses":["A"]`)
+	assert.NotRegexp(t, "attemptId|releaseClasses", wire(Request{})+wire(AbortRequest{}))
+}
+
+func localClassDesc(cls string) backup.ClassDescriptor {
+	return backup.ClassDescriptor{
+		Name: cls, Schema: []byte(`{"class":"` + cls + `"}`), ShardingState: []byte(`{}`), Chunks: map[int32][]string{1: {"dir1/file1"}},
+		Shards: []*backup.ShardDescriptor{{Name: "Shard1", Node: nodeName, Files: []string{"dir1/file1"}}},
+	}
+}
+
+func TestParticipantRestoreLeavesNoOwnStagingOnFailure(t *testing.T) {
+	tests := []struct {
+		name               string
+		abort              bool
+		attemptID, restage string
+	}{
+		{name: "second class read fails"},
+		{name: "coordinator aborts after first class staged", abort: true},
+		{name: "second class read fails with attempt", attemptID: "a1"},
+		{name: "coordinator aborts attempt after first class staged", abort: true, attemptID: "a1"},
+		{name: "first class restaged by a newer attempt", abort: true, attemptID: "a1", restage: "a2"},
+		{name: "first class marker missing", abort: true, attemptID: "a1", restage: "-"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, dataPath, nodeHome := context.Background(), t.TempDir(), "b1/"+nodeName
+			meta := backup.BackupDescriptor{
+				ID: "b1", StartedAt: time.Now().UTC(), Version: Version, ServerVersion: "1.23", Status: backup.Success,
+				Classes: []backup.ClassDescriptor{localClassDesc("Article"), localClassDesc("Paragraph")},
+			}
+			started := make(chan struct{})
+			backend := newFakeBackend()
+			backend.chunks = map[string][]byte{chunkKey("Article", 1): tarGzWithFile(t, "article/Shard1/marker")}
+			backend.On("GetObject", ctx, nodeHome, BackupFile).Return(marshalMeta(meta), nil)
+			backend.On("HomeDir", any, any, any).Return("bucket/backups/" + nodeHome)
+			backend.On("SourceDataPath").Return(dataPath)
+			backend.On("Read", any, nodeHome, chunkKey("Article", 1), any).Return(int64(0), nil)
+			backend.On("Read", any, nodeHome, chunkKey("Paragraph", 1), any).Run(func(args mock.Arguments) {
+				if tc.abort {
+					close(started)
+					<-args.Get(0).(context.Context).Done()
+				}
+			}).Return(int64(0), ErrAny)
+			m := createManager(&fakeSourcer{}, nil, backend, nil)
+			article := filepath.Join(dataPath, TempDirectory, "Article")
+
+			req := Request{Method: OpRestore, ID: "b1", Backend: "gcs", Classes: []string{"Article", "Paragraph"}, Duration: time.Hour, AttemptID: tc.attemptID}
+			require.Empty(t, m.OnCanCommit(ctx, &req).Err)
+			require.NoError(t, m.OnCommit(ctx, &StatusRequest{Method: OpRestore, ID: "b1", Backend: "gcs", AttemptID: tc.attemptID}))
+			if tc.abort {
+				awaitSignal(t, started)
+				if tc.restage != "" {
+					require.NoError(t, os.Remove(filepath.Join(article, stagingMarkerFile)))
+					stageDir(t, article, tc.restage)
+				}
+				require.NoError(t, m.OnAbort(ctx, &AbortRequest{Method: OpRestore, ID: "b1", AttemptID: tc.attemptID}))
+			}
+
+			require.Eventually(t, func() bool { return m.restorer.lastOp.get().ID == "" }, testHangGuard, time.Millisecond)
+			_, err := os.Lstat(filepath.Join(dataPath, TempDirectory, "Paragraph"))
+			assert.True(t, os.IsNotExist(err), "got %v", err)
+			_, err = os.Lstat(article)
+			assert.Equal(t, tc.restage == "", os.IsNotExist(err), "got %v", err)
+		})
+	}
+}
+
+func stageDir(t *testing.T, dir, marker string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "idx"), 0o755))
+	if marker != "-" {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, stagingMarkerFile), []byte(marker), 0o644))
+	}
+}
+
+func awaitReleaserIdle(t *testing.T, s *stagingReleaser, dataPath string) {
+	t.Helper()
+	sentinel := filepath.Join(dataPath, TempDirectory, "Sentinel")
+	stageDir(t, sentinel, "sentinel")
+	require.NoError(t, s.enqueue(releaseJob{backupID: "sentinel", attemptID: "sentinel", dirs: []string{sentinel}}))
+	require.Eventually(t, func() bool { _, err := os.Lstat(sentinel); return os.IsNotExist(err) }, testHangGuard, time.Millisecond)
+}
+
+func parkReleaser(t *testing.T, r *restorer, inFlight string) {
+	t.Helper()
+	require.Empty(t, r.lastOp.renew("b1", inFlight, "p", "", ""))
+	r.releaser.pollInterval = time.Millisecond
+}
+
+func TestHandlerReleasesOnlyItsAttemptsStaging(t *testing.T) {
+	tests := []struct {
+		name, class, dir, marker, attemptID string
+		inFlight, wantRemoved               bool
+	}{
+		{"own marker", "Movies", ".backup.tmp/Movies", "a1", "a1", false, true},
+		{"newer attempt", "Movies", ".backup.tmp/Movies", "a2", "a1", false, false},
+		{"no marker", "Movies", ".backup.tmp/Movies", "-", "a1", false, false},
+		{"release without attempt", "Movies", ".backup.tmp/Movies", "", "", false, false},
+		{"parent dir", "..", ".", "a1", "a1", false, false},
+		{"nested path", "Movies/movies", ".backup.tmp/Movies/movies", "a1", "a1", false, false},
+		{"temp dir itself", ".", ".backup.tmp", "a1", "a1", false, false},
+		{"own attempt in flight", "Movies", ".backup.tmp/Movies", "a1", "a1", true, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dataPath := t.TempDir()
+			target := filepath.Join(dataPath, tc.dir)
+			stageDir(t, target, tc.marker)
+			done := filepath.Join(dataPath, TempDirectory, "Done")
+			stageDir(t, done, tc.attemptID)
+			backend := newFakeBackend()
+			backend.On("SourceDataPath").Return(dataPath)
+			m := createManager(nil, nil, backend, nil)
+			t.Cleanup(func() { require.NoError(t, m.Shutdown(boundedCtx(t))) })
+			inFlight := "a0"
+			if tc.inFlight {
+				inFlight = tc.attemptID
+			}
+			parkReleaser(t, m.restorer, inFlight)
+
+			require.NoError(t, m.OnAbort(context.Background(), newReleaseRequest("b1", "s3", "", "", tc.attemptID, []string{tc.class, "Done"})))
+			if tc.inFlight {
+				require.Eventually(t, func() bool { return len(m.restorer.releaser.jobs) == 0 }, testHangGuard, time.Millisecond)
+				m.restorer.lastOp.reset()
+			}
+			awaitReleaserIdle(t, m.restorer.releaser, dataPath)
+
+			require.Zero(t, len(m.restorer.coordChan))
+			_, err := os.Lstat(done)
+			assert.Equal(t, tc.attemptID != "", os.IsNotExist(err), "got %v", err)
+			_, err = os.Lstat(filepath.Join(target, "idx"))
+			assert.Equal(t, tc.wantRemoved, os.IsNotExist(err), "got %v", err)
+		})
+	}
+}
+
+func TestHandlerReportsUnqueuedStagingRelease(t *testing.T) {
+	dataPath := t.TempDir()
+	movies := filepath.Join(dataPath, TempDirectory, "Movies")
+	stageDir(t, movies, "a1")
+	backend := newFakeBackend()
+	backend.On("SourceDataPath").Return(dataPath)
+	m := createManager(nil, nil, backend, nil)
+	parkReleaser(t, m.restorer, "a1")
+	release := func() error {
+		return m.OnAbort(context.Background(), newReleaseRequest("b1", "s3", "", "", "a1", []string{"Movies"}))
+	}
+	var full error
+	for range releaseQueueSize + 2 {
+		if full = release(); full != nil {
+			break
+		}
+	}
+	require.NoError(t, m.Shutdown(boundedCtx(t)))
+	m.restorer.lastOp.reset()
+	stopped := release()
+
+	require.ErrorIs(t, full, errReleaseQueueFull)
+	require.ErrorIs(t, stopped, errReleaserStopped)
+	for _, err := range []error{full, stopped} {
+		require.False(t, isUnknownOpErr(errors.New("unexpected status code 500 (abort: "+err.Error()+")")))
+	}
+	require.DirExists(t, movies)
+	require.Empty(t, m.restorer.releaser.jobs)
+}

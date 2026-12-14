@@ -386,10 +386,10 @@ func TestShutdownStepsRun(t *testing.T) {
 		shutdownreport.StepCloseModules:       41 * time.Millisecond,
 	}
 	const wantBeforeDBClose = 79 * time.Millisecond // leave_cluster through drain_exports
-	const startExportDrain, cancelServerCtx = "start_export_drain", "cancel_server_ctx"
+	const startExportDrain, cancelServerCtx, shutdownBackup = "start_export_drain", "cancel_server_ctx", "shutdown_backup"
 	wantOrder := []string{
 		shutdownreport.StepLeaveCluster, startExportDrain, shutdownreport.StepDrainSleep,
-		shutdownreport.StepStopTelemetry, shutdownreport.StepShutdownOTEL, cancelServerCtx,
+		shutdownreport.StepStopTelemetry, shutdownreport.StepShutdownOTEL, cancelServerCtx, shutdownBackup,
 		shutdownreport.StepCloseTaskScheduler, shutdownreport.StepCloseConnManagers,
 		shutdownreport.StepDrainExports, shutdownreport.StepInternalClose,
 		shutdownreport.StepClusterClose, shutdownreport.StepCloseDBUsers, shutdownreport.StepCloseModules,
@@ -425,6 +425,7 @@ func TestShutdownStepsRun(t *testing.T) {
 				stopTelemetry:           step(shutdownreport.StepStopTelemetry),
 				shutdownOTEL:            step(shutdownreport.StepShutdownOTEL),
 				cancelServerShutdownCtx: step(cancelServerCtx),
+				shutdownBackup:          step(shutdownBackup),
 				closeTaskScheduler:      step(shutdownreport.StepCloseTaskScheduler),
 				closeConnManagers:       step(shutdownreport.StepCloseConnManagers),
 				waitExportDrain:         step(shutdownreport.StepDrainExports),

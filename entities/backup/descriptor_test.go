@@ -13,6 +13,8 @@ package backup
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -481,6 +483,14 @@ func TestTestDistributedBackupResetStatus(t *testing.T) {
 		Status: Started,
 	}
 	assert.Equal(t, want, desc)
+}
+
+func TestDistributedBackupDescriptor_AttemptIDJSON(t *testing.T) {
+	for _, attemptID := range []string{"a1", ""} {
+		raw, err := json.Marshal(DistributedBackupDescriptor{AttemptID: attemptID})
+		require.NoError(t, err)
+		assert.Equal(t, attemptID != "", strings.Contains(string(raw), `"attemptId":`), string(raw))
+	}
 }
 
 func TestDistributedBackupDescriptor_UserList(t *testing.T) {
@@ -1198,4 +1208,13 @@ func TestDedupeReplicasRoundTrip(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &got))
 		assert.True(t, got.DedupeReplicas)
 	})
+}
+
+func TestNewErrRestoreClassNotSubmitted(t *testing.T) {
+	cause := errors.New("class name Movies already exists")
+	err := fmt.Errorf("restore: %w", NewErrRestoreClassNotSubmitted(cause))
+	require.Equal(t, "restore: class name Movies already exists", err.Error())
+	require.ErrorIs(t, err, ErrRestoreClassNotSubmitted)
+	require.ErrorIs(t, err, cause)
+	require.NoError(t, NewErrRestoreClassNotSubmitted(nil))
 }

@@ -885,6 +885,7 @@ type fileWriter struct {
 	GoPoolSize     int
 	stagedRecorder func(string) // notified before a class staging dir is (re)created
 	attemptID      string       // stamped into the staging marker so cleanup never removes a sibling attempt's dir
+	stagingMu      *sync.Mutex  // serializes staging resets with the release worker's marker check and removal
 	logger         logrus.FieldLogger
 }
 
@@ -918,6 +919,11 @@ func (fw *fileWriter) withAttemptID(id string) *fileWriter {
 	return fw
 }
 
+func (fw *fileWriter) withStagingLock(mu *sync.Mutex) *fileWriter {
+	fw.stagingMu = mu
+	return fw
+}
+
 // stagingMarkerMatches reports whether dir's marker names attemptID; missing or foreign means another attempt owns the dir now.
 func stagingMarkerMatches(dir, attemptID string) bool {
 	raw, err := os.ReadFile(path.Join(dir, stagingMarkerFile))
@@ -929,10 +935,10 @@ func stagingMarkerMatches(dir, attemptID string) bool {
 // restore, where it must match the RAFT-applied RestoreClassDir lookup. Chunk
 // keys keep desc.Name — object-storage paths are immutable from upload.
 func (fw *fileWriter) Write(ctx context.Context, desc *backup.ClassDescriptor, materializedName, overrideBucket, overridePath string, compressionType backup.CompressionType) (err error) {
-	if len(desc.Shards) == 0 { // nothing to copy
-		return nil
-	}
 	classTempDir := path.Join(fw.tempDir, materializedName)
+	if len(desc.Shards) == 0 { // nothing to copy, but a stale dir would be adopted by this class's RESTORE_CLASS
+		return fw.reset(classTempDir)
+	}
 
 	if err := fw.prepare(classTempDir); err != nil {
 		return err
@@ -943,8 +949,26 @@ func (fw *fileWriter) Write(ctx context.Context, desc *backup.ClassDescriptor, m
 	return fw.finalize(classTempDir, desc.Name, materializedName)
 }
 
+func (fw *fileWriter) lockStaging() func() {
+	if fw.stagingMu == nil {
+		return func() {}
+	}
+	fw.stagingMu.Lock()
+	return fw.stagingMu.Unlock
+}
+
+// reset removes the class staging dir.
+func (fw *fileWriter) reset(classTempDir string) error {
+	defer fw.lockStaging()()
+	if err := os.RemoveAll(classTempDir); err != nil {
+		return fmt.Errorf("remove %s: %w", classTempDir, err)
+	}
+	return nil
+}
+
 // prepare resets the class staging directory; run once per class, before any fetch pass.
 func (fw *fileWriter) prepare(classTempDir string) error {
+	defer fw.lockStaging()()
 	// Record before mutating disk so a partially-staged dir is still cleaned on failure.
 	if fw.stagedRecorder != nil {
 		fw.stagedRecorder(classTempDir)
@@ -965,44 +989,57 @@ func (fw *fileWriter) prepare(classTempDir string) error {
 }
 
 // fetch downloads desc's chunks from store, whose {backupID}/{node} prefix keys the pass; colliding per-source chunk ids must never share a pass.
+// It returns only once every started extractor has returned, so cleanup never races a writer into the staging dir.
 func (fw *fileWriter) fetch(ctx context.Context, classTempDir string, desc *backup.ClassDescriptor, store nodeStore, overrideBucket, overridePath string, compressionType backup.CompressionType) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	eg, ctx := enterrors.NewErrorGroupWithContextWrapper(fw.logger, ctx)
+	eg, egCtx := enterrors.NewErrorGroupWithContextWrapper(fw.logger, ctx)
 	eg.SetLimit(fw.GoPoolSize)
-	for k := range desc.Chunks {
-		// Check for cancellation before processing each chunk
-		if err := ctx.Err(); err != nil {
-			return err
+	extract := func(chunk string, readFn func(w io.WriteCloser) error) bool {
+		if egCtx.Err() != nil {
+			return false
 		}
-		chunk := chunkKey(desc.Name, k)
 		eg.Go(func() error {
-			return fw.readAndUnzipChunk(classTempDir, compressionType, chunk,
-				func(w io.WriteCloser) error {
-					_, err := store.Read(ctx, chunk, overrideBucket, overridePath, w)
-					return err
-				})
+			return fw.readAndUnzipChunk(classTempDir, compressionType, chunk, readFn)
 		})
+		return true
+	}
+	launched := true
+	for k := range desc.Chunks {
+		chunk := chunkKey(desc.Name, k)
+		if launched = extract(chunk, func(w io.WriteCloser) error {
+			_, err := store.Read(egCtx, chunk, overrideBucket, overridePath, w)
+			return err
+		}); !launched {
+			break
+		}
 	}
 
 	// fetch files from base backup(s)
 	for _, shard := range desc.Shards {
+		if !launched {
+			break
+		}
 		for backupId, incrementalBackupInfos := range shard.IncrementalBackupInfo.FilesPerBackup { // can be multiple incremental backups
 			for _, incrementalBackupInfo := range incrementalBackupInfos { // files per base backup
 				for _, chunkId := range incrementalBackupInfo.ChunkKeys { // chunks for file
-					eg.Go(func() error {
-						return fw.readAndUnzipChunk(classTempDir, compressionType, chunkId,
-							func(w io.WriteCloser) error {
-								_, err := store.ReadFromOtherBackup(ctx, backupId, chunkId, overrideBucket, overridePath, w)
-								return err
-							})
-					})
+					if launched = launched && extract(chunkId, func(w io.WriteCloser) error {
+						_, err := store.ReadFromOtherBackup(egCtx, backupId, chunkId, overrideBucket, overridePath, w)
+						return err
+					}); !launched {
+						break
+					}
 				}
 			}
 		}
 	}
-	return eg.Wait()
+	werr := eg.Wait()
+	// The caller's cancellation wins so the restore ends CANCELED; a stopped loop always has one of the two errors.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return werr
 }
 
 // finalize applies the namespace-strip rename, once per class after every fetch pass.
@@ -1016,7 +1053,7 @@ func (fw *fileWriter) finalize(classTempDir, descName, materializedName string) 
 			}
 		}
 	}
-	if err := validateStagedClassDir(classTempDir, strings.ToLower(materializedName)); err != nil {
+	if err := validateStagedClassDir(classTempDir, strings.ToLower(materializedName), fw.attemptID); err != nil {
 		return fmt.Errorf("validate staged files: %w", err)
 	}
 	return nil
@@ -1030,15 +1067,17 @@ func isStagingMarker(e os.DirEntry) bool {
 	return e.Name() == stagingMarkerFile && e.Type().IsRegular()
 }
 
-// validateStagedClassDir removes classTempDir if it holds anything besides the indexDir directory and the staging marker.
-func validateStagedClassDir(classTempDir, indexDir string) error {
+// validateStagedClassDir removes classTempDir if it holds anything besides the indexDir directory and this attempt's staging marker.
+func validateStagedClassDir(classTempDir, indexDir, attemptID string) error {
 	entries, err := os.ReadDir(classTempDir)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", classTempDir, err)
 	}
 	var foreign []string
 	for _, e := range entries {
-		if !isStagedIndexDir(e, indexDir) && !isStagingMarker(e) {
+		// An archive entry named like the marker could overwrite it.
+		ownMarker := attemptID != "" && isStagingMarker(e) && stagingMarkerMatches(classTempDir, attemptID)
+		if !isStagedIndexDir(e, indexDir) && !ownMarker {
 			foreign = append(foreign, e.Name())
 		}
 	}

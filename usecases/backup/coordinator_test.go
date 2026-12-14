@@ -1708,6 +1708,7 @@ func TestCoordinatedRestoreReleasesUnsubmittedStaging(t *testing.T) {
 		namespaced, refuse, putErr bool
 		n1, n2                     backup.Status
 		cancel                     backup.Status
+		block                      string
 		wantStatus                 backup.Status
 		sent                       map[string][]string
 	}{
@@ -1720,6 +1721,7 @@ func TestCoordinatedRestoreReleasesUnsubmittedStaging(t *testing.T) {
 		{name: "participant failed", classes: []string{"A"}, n2: backup.Failed, wantStatus: backup.Failed, sent: both("release-staging[A]@FAILED")},
 		{name: "cancelled in storage", classes: []string{"A"}, unschemed: []string{"Z"}, cancel: backup.Cancelling, wantStatus: backup.Cancelled, sent: both("release-staging[A Z]@CANCELED")},
 		{name: "cancelled via lastOp", classes: []string{"A"}, n1: backup.Transferring, n2: backup.Transferring, cancel: backup.Cancelled, wantStatus: backup.Cancelled, sent: both("release-staging[A]@CANCELED")},
+		{name: "unresponsive node frees the slot", classes: []string{"A"}, errs: map[string]error{"A": notSubmitted}, block: "N1", wantStatus: backup.Failed, sent: map[string][]string{"N2": {"release-staging[A]@FINALIZING"}}},
 		{name: "refused canCommit aborts the booked node", classes: []string{"A"}, refuse: true, wantStatus: backup.Started, sent: map[string][]string{"N1": {"restore[]@STARTED"}}},
 		{name: "failed initial put aborts past a cancelled caller", classes: []string{"A"}, putErr: true, wantStatus: backup.Transferring, sent: both("restore[]@")},
 	}
@@ -1727,10 +1729,13 @@ func TestCoordinatedRestoreReleasesUnsubmittedStaging(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fc, c := newRestoreFixture()
 			c.schema = &perClassSchema{fakeSchemaManger{namespacesEnabled: tc.namespaced}, tc.errs}
+			if tc.block != "" {
+				c.timeoutRelease = time.Millisecond
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			req := newReq(nil, "s3", "")
-			rec := &abortRecorder{c: c}
+			rec := &abortRecorder{c: c, block: tc.block}
 			booked, accept := make(chan struct{}), &CanCommitResponse{Method: OpRestore, ID: "b1", Timeout: time.Hour}
 			stamped := func(args mock.Arguments) { assert.Equal(t, req.AttemptID, args.Get(2).(*Request).AttemptID) }
 			fc.client.On("CanCommit", mock.Anything, "N1", mock.Anything).Run(func(args mock.Arguments) { stamped(args); close(booked) }).Return(accept, nil)
@@ -1782,7 +1787,11 @@ func TestCoordinatedRestoreReleasesUnsubmittedStaging(t *testing.T) {
 			for _, id := range rec.attempts {
 				assert.Equal(t, req.AttemptID, id)
 			}
-			assert.NoError(t, rec.dropped)
+			if tc.block == "" {
+				assert.NoError(t, rec.dropped)
+			} else {
+				assert.ErrorIs(t, rec.dropped, context.DeadlineExceeded)
+			}
 		})
 	}
 }
@@ -1792,4 +1801,33 @@ func newRestoreFixture() (*fakeCoordinator, *coordinator) {
 	fc.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("bucket/b1")
 	fc.backend.On("GetObject", mock.Anything, mock.Anything, GlobalRestoreFile).Return(nil, backup.ErrNotFound{})
 	return fc, fc.coordinator()
+}
+
+func TestCoordinatorRestoreClassesReleasesClassesNotReached(t *testing.T) {
+	for _, status := range []backup.Status{backup.Finalizing, backup.Transferred} {
+		t.Run(string(status), func(t *testing.T) {
+			_, c := newRestoreFixture()
+			c.descriptor = &backup.DistributedBackupDescriptor{Status: status}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			got := c.restoreClasses(ctx, []backup.ClassDescriptor{{Name: "A"}, {Name: "B"}, {Name: "C"}}, &Request{Classes: []string{"A", "C"}})
+
+			assert.Equal(t, []string{"A", "C"}, got)
+			assert.Equal(t, backup.Failed, c.descriptor.Status)
+		})
+	}
+}
+
+func TestCoordinatorReleaseStopsOnUnknownOp(t *testing.T) {
+	for err, wantFailed := range map[error]bool{
+		errors.New("unexpected status code 500 (abort: unknown backup operation: release-staging\n)"): false,
+		fmt.Errorf("%w: release-staging", errUnknownOp):                                               false,
+		errors.New("connection refused"):                                                              true,
+	} {
+		fc, c := newRestoreFixture()
+		fc.client.On("Abort", mock.Anything, "N1", mock.Anything).Return(err)
+		failed := c.sendRelease(newReleaseRequest("b1", "s3", "", "", "a1", []string{"A"}), map[string]string{"N1": "N1"})
+		assert.Equal(t, wantFailed, len(failed) == 1, err.Error())
+	}
 }

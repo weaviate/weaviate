@@ -170,7 +170,7 @@ type StatusRequest struct {
 
 	BaseBackupID string
 
-	// AttemptID gates which coordinator attempt an abort may cancel; empty means legacy ID-only matching.
+	// AttemptID gates which coordinator attempt an abort may cancel, and a staging release removes only dirs marked with it; empty (as in a user cancel) means ID-only matching.
 	AttemptID string `json:"attemptId,omitempty"`
 
 	// ReleaseClasses on an abort names the attempt's staged classes the coordinator never submitted.

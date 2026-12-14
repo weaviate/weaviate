@@ -766,3 +766,17 @@ func TestCoordinatedRestoreFanout(t *testing.T) {
 		assert.Equal(t, slices.Repeat([]string{req.AttemptID}, len(nodes)), rec.attempts)
 	})
 }
+
+func TestRestorerStagingFileWriterCarriesAttemptAndStagingLock(t *testing.T) {
+	restoreMock := modulecapabilities.NewMockBackupBackend(t)
+	restoreMock.EXPECT().SourceDataPath().Return(t.TempDir())
+	r := &restorer{logger: logrus.New()}
+	staged := &stagedDirs{attemptID: "a1"}
+
+	fw := r.stagingFileWriter(nodeStore{objectStore{backend: restoreMock}}, 1, staged)
+	fw.stagedRecorder("ClassA")
+
+	require.Same(t, &r.stagingMu, fw.stagingMu)
+	require.Equal(t, "a1", fw.attemptID)
+	require.Equal(t, []string{"ClassA"}, staged.list())
+}
