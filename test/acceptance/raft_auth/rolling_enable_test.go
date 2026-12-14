@@ -65,10 +65,11 @@ type raftAuthStatus struct {
 // TestRaftAuthRollingEnable turns on raft auth in a running 3-node cluster,
 // one node at a time. It checks that the cluster raises itself to level 2.
 // It checks that level 2 refuses unauthenticated Raft traffic on both Raft
-// ports, and that a restart keeps level 2. Two capped passes then lower the
-// working level to 0. After each node changes, a round of schema changes and
-// replicated writes goes through every node. The body runs once from this
-// build and once from a released image without raft auth.
+// ports, and that a restart keeps level 2. Two more passes then set
+// RAFT_AUTH_MAX_LEVEL on every node, first to 1 and then to 0, which lowers
+// the working level to 0. After each node changes, a round of schema changes
+// and replicated writes goes through every node. The body runs once from
+// this build and once from a released image without raft auth.
 func TestRaftAuthRollingEnable(t *testing.T) {
 	t.Run("from this build", func(t *testing.T) { testRaftAuthRollingEnable(t, false) })
 	t.Run("from released image", func(t *testing.T) { testRaftAuthRollingEnable(t, true) })

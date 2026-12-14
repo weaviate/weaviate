@@ -256,8 +256,9 @@ func TestStoreOpenLogStore(t *testing.T) {
 			require.ErrorContains(t, err, fmt.Sprintf("raft auth level is %d, read from raft.db", level))
 			require.ErrorContains(t, err, "RAFT_AUTH_SECRET is not set")
 			require.ErrorContains(t, err, "set RAFT_AUTH_SECRET to the cluster's raft auth secret")
-			// RAFT_AUTH_MAX_LEVEL=0 appears only after the condition that
-			// every node already runs at 0, never as an equal choice.
+			// The error names RAFT_AUTH_MAX_LEVEL=0 only after it states the
+			// condition: every node already runs at 0. It does not offer the
+			// setting as an option equal to setting the secret.
 			qualifier := strings.Index(err.Error(), "only if every node in the cluster already runs with RAFT_AUTH_MAX_LEVEL=0")
 			require.GreaterOrEqual(t, qualifier, 0, err.Error())
 			require.Greater(t, strings.Index(err.Error(), "RAFT_AUTH_MAX_LEVEL=0"), qualifier, err.Error())

@@ -321,9 +321,9 @@ func TestTransportCredentials(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, frame, got)
 
-		// The client writes only once two deadlines would have passed: the
-		// 1 s read deadline, and any deadline set handshakeTimeout after the
-		// redial.
+		// The client waits before it writes. By then two deadlines would
+		// have passed: the 1 s read deadline, and any deadline set to expire
+		// handshakeTimeout after the redial.
 		time.Sleep(time.Until(returned.Add(handshakeTimeout + 500*time.Millisecond)))
 		_, err = conn.Write([]byte("Z"))
 		require.NoError(t, err, "no write deadline was set")
