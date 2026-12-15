@@ -282,6 +282,27 @@ func TestLazyLoadShard_TeardownPanicThenDropRemovesTheShard(t *testing.T) {
 	}
 }
 
+func TestShard_TeardownPanicAtTheShutMarkSettlesTheGauges(t *testing.T) {
+	f := newUnloadFixture(t)
+	f.put(t)
+	s := f.lazy.currentShard()
+	metrics := s.metrics.baseMetrics
+	require.NotNil(t, metrics)
+	before := readShardGauges(metrics)
+
+	panicked, err := runPanicked(func() error {
+		_, err := s.tryShutdownIdle(testCtx(), func() bool { return true }, nil, func() { panic("injected panic at the shut mark") })
+		return err
+	})
+	require.True(t, panicked)
+	require.NoError(t, err)
+	require.ErrorContains(t, s.teardownError(), "teardown panicked")
+	require.Equal(t, movedGauges(before, -1, 1), readShardGauges(metrics))
+
+	require.NoError(t, f.index.DropLocalShard(f.name))
+	require.Equal(t, movedGauges(before, -1, 0), readShardGauges(metrics))
+}
+
 func TestLazyLoadShard_TeardownPanicThenIndexDropRemovesTheIndex(t *testing.T) {
 	for _, point := range teardownPanicPoints {
 		t.Run(point.name, func(t *testing.T) {

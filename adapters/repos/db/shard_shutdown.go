@@ -403,6 +403,11 @@ func (s *Shard) tryShutdownIdle(ctx context.Context, stillIdle func() bool, capt
 func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 	s.shut.Store(true)
 	completed, unloadingCounted := false, false
+	// loaded -> unloading at the shut mark, so a panic past it settles the gauges; a partly initialized shard is not counted.
+	if s.metricsRegistered.Load() {
+		s.metrics.baseMetrics.StartUnloadingShard(s.registration)
+		unloadingCounted = true
+	}
 	defer func() {
 		if completed {
 			return
@@ -437,14 +442,6 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 		defer cancel()
 	} else {
 		ctx = detached
-	}
-
-	// Track shard unloading: loaded -> unloading
-	// Only update metrics if the shard was properly registered (prevents double-counting
-	// during partial initialization cleanup)
-	if s.metricsRegistered.Load() {
-		s.metrics.baseMetrics.StartUnloadingShard(s.registration)
-		unloadingCounted = true
 	}
 
 	start := time.Now()
