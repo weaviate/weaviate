@@ -1450,7 +1450,6 @@ func (f *fakeMetricRequestsTotal) logOk(className string)                     {}
 func (f *fakeMetricRequestsTotal) logUserError(className string)              {}
 func (f *fakeMetricRequestsTotal) logServerError(className string, err error) {}
 
-
 func TestObjectHandlers_ReadOnlyStoreAnswersUnprocessable(t *testing.T) {
 	fakeManager := &fakeManager{
 		addObjectErr: &uco.Error{
@@ -1466,4 +1465,45 @@ func TestObjectHandlers_ReadOnlyStoreAnswersUnprocessable(t *testing.T) {
 	}, nil)
 	_, ok := res.(*objects.ObjectsCreateUnprocessableEntity)
 	require.True(t, ok, "expected 422 for a coded unprocessable error, got %T", res)
+}
+
+// The coded-422 branch sits after the sentinel branches on purpose. A coded
+// unprocessable error that wraps a denial or a missing object keeps that status,
+// so the mapping cannot turn a 403 or a 404 into a 422.
+func TestObjectHandlers_CodedUnprocessableKeepsSentinelPrecedence(t *testing.T) {
+	t.Run("add keeps forbidden", func(t *testing.T) {
+		fakeManager := &fakeManager{
+			addObjectErr: &uco.Error{
+				Msg:  "put object",
+				Code: uco.StatusUnprocessableEntity,
+				Err:  errors.NewForbidden(nil, "read", "collections/Foo"),
+			},
+		}
+		h := &objectHandlers{manager: fakeManager, metricRequestsTotal: &fakeMetricRequestsTotal{}}
+		res := h.addObject(objects.ObjectsCreateParams{
+			HTTPRequest: httptest.NewRequest("POST", "/v1/objects", nil),
+			Body:        &models.Object{Class: "Foo"},
+		}, nil)
+		_, ok := res.(*objects.ObjectsCreateForbidden)
+		require.True(t, ok, "expected 403 to win over the coded 422, got %T", res)
+	})
+
+	t.Run("update keeps not found", func(t *testing.T) {
+		fakeManager := &fakeManager{
+			updateObjectErr: &uco.Error{
+				Msg:  "put object",
+				Code: uco.StatusUnprocessableEntity,
+				Err:  uco.ErrNotFound{},
+			},
+		}
+		h := &objectHandlers{manager: fakeManager, metricRequestsTotal: &fakeMetricRequestsTotal{}}
+		res := h.updateObject(objects.ObjectsClassPutParams{
+			HTTPRequest: httptest.NewRequest("PUT", "/v1/objects/Foo/123", nil),
+			ClassName:   "Foo",
+			ID:          "123",
+			Body:        &models.Object{Class: "Foo"},
+		}, nil)
+		_, ok := res.(*objects.ObjectsClassPutNotFound)
+		require.True(t, ok, "expected 404 to win over the coded 422, got %T", res)
+	})
 }
