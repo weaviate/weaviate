@@ -154,7 +154,7 @@ func TestLazyLoadShard_OpsDuringAnUnloadTeardown(t *testing.T) {
 					defer close(returned)
 					tt.op(t, f)
 				}, f.index.logger)
-				awaitGoroutines(1, parkedOnMutex, tt.waitsIn)
+				awaitGoroutines(1, parkedOnMutex, calledOn(tt.waitsIn, f.lazy))
 			}
 			f.index.closeLock.RLock()
 			closed := f.index.closed

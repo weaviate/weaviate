@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"runtime"
 	"sync"
@@ -183,23 +184,36 @@ const (
 	parkedOnRWRLock = "[sync.RWMutex.RLock"
 )
 
-// awaitGoroutines polls the goroutine dump with no deadline until n goroutines show every part.
+// awaitGoroutines polls the goroutine dump with no deadline until n goroutines show every part;
+// callers pass a frame of their own so goroutines of other tests never match.
 func awaitGoroutines(n int, parts ...string) {
 	awaitState(func() bool { return goroutinesShowing(parts...) == n })
 }
 
+// calledOn is the dump frame of method on receiver recv, for a goroutine that production code, not the test, started.
+func calledOn(method string, recv any) string {
+	return fmt.Sprintf("%s(%p", method, recv)
+}
+
+// goroutineDump is the buffer every poll reuses, grown to fit the largest dump.
+var goroutineDump struct {
+	sync.Mutex
+	buf []byte
+}
+
 func goroutinesShowing(parts ...string) int {
-	buf := make([]byte, 1<<20)
-	for {
-		size := runtime.Stack(buf, true)
-		if size < len(buf) {
-			buf = buf[:size]
-			break
-		}
-		buf = make([]byte, 2*len(buf))
+	goroutineDump.Lock()
+	defer goroutineDump.Unlock()
+	if goroutineDump.buf == nil {
+		goroutineDump.buf = make([]byte, 1<<20)
+	}
+	size := runtime.Stack(goroutineDump.buf, true)
+	for size == len(goroutineDump.buf) {
+		goroutineDump.buf = make([]byte, 2*len(goroutineDump.buf))
+		size = runtime.Stack(goroutineDump.buf, true)
 	}
 	count := 0
-	for _, g := range bytes.Split(buf, []byte("\n\n")) {
+	for g := range bytes.SplitSeq(goroutineDump.buf[:size], []byte("\n\n")) {
 		if showsAll(g, parts) {
 			count++
 		}

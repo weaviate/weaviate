@@ -87,7 +87,7 @@ func readDuringTheCapture(t *testing.T, f *unloadFixture) unloadWindowReads {
 		}, f.index.logger)
 	}
 	awaitGoroutines(1, parkedOnRWRLock, "(*Index).getLoadedShardCloseLocked", "db.readNodeStatus(")
-	awaitGoroutines(1, "(*LazyLoadShard).loadState", "db.readDimensions(")
+	awaitGoroutines(1, "runtime.Gosched(", "(*LazyLoadShard).loadState(", "db.readDimensions(")
 	release()
 	require.True(t, <-unloaded)
 	wg.Wait()
