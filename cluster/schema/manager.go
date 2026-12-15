@@ -510,6 +510,13 @@ func (s *SchemaManager) ReloadDBFromSchema() {
 
 	// ReloadLocalDB only opens classes the schema still names.
 	s.dropOrphanedClasses()
+
+	names := s.schema.classNames()
+	owned := make([]string, 0, len(names))
+	for name := range names {
+		owned = append(owned, name)
+	}
+	s.db.WarnUnownedIndexDirs(context.Background(), owned)
 }
 
 func (s *SchemaManager) Close(ctx context.Context) (err error) {
