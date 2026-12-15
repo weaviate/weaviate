@@ -29,13 +29,13 @@ import (
 	bolterrors "go.etcd.io/bbolt/errors"
 
 	"github.com/weaviate/sroar"
-	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bloomhash"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/editops"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segmentindex"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringsetrange"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/diskio"
+	"github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -93,7 +93,7 @@ type SegmentGroup struct {
 	keepLevelCompaction      bool // see bucket for more details
 
 	allocChecker   memwatch.AllocChecker
-	maxSegmentSize int64
+	maxSegmentSize *configRuntime.DynamicValue[configRuntime.ByteSize]
 
 	segmentCleaner     segmentCleaner
 	cleanupInterval    time.Duration
@@ -140,7 +140,7 @@ type sgConfig struct {
 	calcCountNetAdditions        bool
 	forceCompaction              bool
 	keepLevelCompaction          bool
-	maxSegmentSize               int64
+	maxSegmentSize               *configRuntime.DynamicValue[configRuntime.ByteSize]
 	cleanupInterval              time.Duration
 	enableChecksumValidation     bool
 	keepSegmentsInMemory         bool
@@ -1260,13 +1260,14 @@ func (sg *SegmentGroup) getCollectionAndSegments(ctx context.Context, key []byte
 // pooled buffer as the base, and roaringSetMergeWith applies every later
 // segment's deletions and additions onto it in place. The base segment's own
 // deletions are never read, as they cannot mask anything older. If no segment
-// has the key, a nil bitmap and noop release are returned.
-func (sg *SegmentGroup) roaringSetGet(key []byte, segments []Segment, maxConc int) (bm *sroar.Bitmap, release func(), err error) {
+// has the key, a nil bitmap and noop release are returned. h must be
+// bloomhash.Sum(key), and is not read when segments is empty.
+func (sg *SegmentGroup) roaringSetGet(key []byte, h inverted.BloomHash, segments []Segment, maxConc int,
+) (bm *sroar.Bitmap, release func(), err error) {
 	ln := len(segments)
 	if ln == 0 {
 		return nil, noopRelease, nil
 	}
-	h := bloomhash.Sum(key)
 
 	// acquired (not the named return, which error paths overwrite with
 	// noopRelease) is what the defer frees, so a mid-merge disk read error
