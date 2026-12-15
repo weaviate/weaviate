@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted/stopwords"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bloomhash"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/concurrency"
@@ -90,7 +91,7 @@ func newContainsBatchGateFixture(t testing.TB) *containsBatchGateFixture {
 	roaringProps := []string{
 		"prop-uuid", "prop-text-field", "prop-int", "prop-number", "prop-bool",
 		"prop-date", "prop-text-word", "prop-text-whitespace", "prop-fallback",
-		"prop-not-filterable",
+		"prop-not-filterable", "prop-code",
 	}
 	for _, propName := range roaringProps {
 		require.NoError(t, store.CreateOrLoadBucket(ctx, helpers.BucketFromPropNameLSM(propName),
@@ -226,8 +227,9 @@ func TestExtractContainsBatch_EligibleFamilies(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := helpers.InitSlowQueryDetails(ctx)
-			pv, err := s.extractContains(ctx, containsPath(tt.prop),
-				containsValue(tt.propType, tt.value), tt.operator, f.class)
+			value := containsValue(tt.propType, tt.value)
+			(&filters.LocalFilter{Root: &filters.Clause{Value: value}}).ShareContainsHashes()
+			pv, err := s.extractContains(ctx, containsPath(tt.prop), value, tt.operator, f.class)
 			require.NoError(t, err)
 			require.NotNil(t, pv)
 			require.Nil(t, pv.children, "eligible shape must resolve batched, not desugared")
@@ -249,6 +251,51 @@ func TestExtractContainsBatch_EligibleFamilies(t *testing.T) {
 			require.Equal(t, len(want), pv.containsKeys.Len(),
 				"one key per distinct value")
 			require.Equal(t, want, collectKeys(pv.containsKeys))
+			wantHashes := tt.operator != filters.ContainsAll
+			for i := range want {
+				h, ok := pv.containsKeys.HashAt(i)
+				require.Equalf(t, wantHashes, ok, "key %d's hash presence", i)
+				if wantHashes {
+					require.Equalf(t, bloomhash.Sum(want[i]), h, "key %d's hash", i)
+				}
+			}
+		})
+	}
+}
+
+// A value no fan-out marked has to come back without hashes, whatever its operator.
+func TestExtractContainsBatch_UnsharedValueGetsNoHashes(t *testing.T) {
+	f := newContainsBatchGateFixture(t)
+	for _, operator := range []filters.Operator{filters.ContainsAny, filters.ContainsNone, filters.ContainsAll} {
+		t.Run(operator.Name(), func(t *testing.T) {
+			pv, err := f.searcher.extractContains(context.Background(), containsPath("prop-int"),
+				containsValue(schema.DataTypeInt, []interface{}{float64(1), float64(2)}), operator, f.class)
+			require.NoError(t, err)
+			require.Equal(t, 2, pv.containsKeys.Len())
+			_, ok := pv.containsKeys.HashAt(0)
+			require.False(t, ok, "only a marked value may carry hashes")
+		})
+	}
+}
+
+// A shared table must stay within 64 MiB of 32-byte hashes, however many values a filter lists.
+func TestSharesContainsHashes(t *testing.T) {
+	const maxKeys = 2_097_152
+	tests := []struct {
+		operator filters.Operator
+		numKeys  int
+		want     bool
+	}{
+		{filters.ContainsAny, 2, true},
+		{filters.ContainsAny, maxKeys, true},
+		{filters.ContainsAny, maxKeys + 1, false},
+		{filters.ContainsNone, maxKeys, true},
+		{filters.ContainsNone, maxKeys + 1, false},
+		{filters.ContainsAll, 2, false},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s/%d", tt.operator.Name(), tt.numKeys), func(t *testing.T) {
+			require.Equal(t, tt.want, sharesContainsHashes(tt.operator, tt.numKeys))
 		})
 	}
 }
@@ -558,6 +605,124 @@ func TestExtractContains_SharesKeysAcrossShards(t *testing.T) {
 		require.Equal(t, 3, pv.containsKeys.Len())
 		require.Same(t, &pvs[0].containsKeys.At(0)[0], &pv.containsKeys.At(0)[0],
 			"shard %d must reuse the first shard's keys", i)
+	}
+}
+
+// One filter value reaching classes that encode prop-code differently must not
+// hand one class's cached keys or error to another.
+func TestExtractContains_ValueSharedAcrossClasses(t *testing.T) {
+	f := newContainsBatchGateFixture(t)
+	ctx := context.Background()
+	vTrue := true
+	codeClass := func(name string, dataType schema.DataType, analyzer *models.TextAnalyzerConfig) *models.Class {
+		prop := &models.Property{
+			Name: "prop-code", DataType: dataType.PropString(),
+			IndexFilterable: &vTrue, TextAnalyzer: analyzer,
+		}
+		if dataType == schema.DataTypeText {
+			prop.Tokenization = models.PropertyTokenizationField
+		}
+		return &models.Class{Class: name, Properties: []*models.Property{prop}}
+	}
+	uuidClass := codeClass("CodeUUID", schema.DataTypeUUID, nil)
+	otherUUIDClass := codeClass("CodeUUIDOther", schema.DataTypeUUID, nil)
+	// Text classes share a name unless the name is what the row varies.
+	textClass := codeClass("CodeText", schema.DataTypeText, nil)
+	otherTextClass := codeClass("CodeTextOther", schema.DataTypeText, nil)
+	emptyAnalyzerClass := codeClass("CodeText", schema.DataTypeText, &models.TextAnalyzerConfig{})
+	foldClass := codeClass("CodeText", schema.DataTypeText, &models.TextAnalyzerConfig{ASCIIFold: true})
+	foldCopyClass := codeClass("CodeText", schema.DataTypeText, &models.TextAnalyzerConfig{ASCIIFold: true})
+	ignoreClass := codeClass("CodeText", schema.DataTypeText,
+		&models.TextAnalyzerConfig{ASCIIFold: true, ASCIIFoldIgnore: []string{"é"}})
+
+	uuids := []string{"11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"}
+	accented := []string{"école", "café"}
+	resolve := func(t *testing.T, value *filters.Value, operator filters.Operator, class *models.Class) (entsInverted.SortedKeys, error) {
+		pv, err := f.searcher.extractContains(ctx, containsPath("prop-code"), value, operator, class)
+		if err != nil {
+			return entsInverted.SortedKeys{}, err
+		}
+		require.Nil(t, pv.children, "must resolve batched")
+		return pv.containsKeys, nil
+	}
+	sharedValue := func(values []string) *filters.Value {
+		value := containsValue(schema.DataTypeText, values)
+		(&filters.LocalFilter{Root: &filters.Clause{Value: value}}).ShareContainsHashes()
+		return value
+	}
+
+	type step struct {
+		class   *models.Class
+		wantErr bool
+		// wantKeys, when set, are the step's keys in ascending order.
+		wantKeys []string
+	}
+	folded := []string{"cafe", "ecole"}
+	unfolded := []string{"café", "école"}
+	tests := []struct {
+		name          string
+		values        []string
+		first, second step
+		// wantSameBuild means the second class reuses the first class's build.
+		wantSameBuild bool
+	}{
+		{name: "uuid then text", values: uuids, first: step{class: uuidClass}, second: step{class: textClass}},
+		{name: "text then uuid", values: uuids, first: step{class: textClass}, second: step{class: uuidClass}},
+		{name: "uuid build errors, text resolves", values: accented, first: step{class: uuidClass, wantErr: true}, second: step{class: textClass}},
+		{name: "text resolves, uuid build errors", values: accented, first: step{class: textClass}, second: step{class: uuidClass, wantErr: true}},
+		{
+			name: "asciiFold off then on", values: accented,
+			first:  step{class: textClass, wantKeys: unfolded},
+			second: step{class: foldClass, wantKeys: folded},
+		},
+		{
+			name: "asciiFold on then off", values: accented,
+			first:  step{class: foldClass, wantKeys: folded},
+			second: step{class: textClass, wantKeys: unfolded},
+		},
+		{
+			name: "asciiFold ignore lists differ", values: accented,
+			first:  step{class: foldClass, wantKeys: folded},
+			second: step{class: ignoreClass, wantKeys: unfolded},
+		},
+		{name: "uuid on two classes", values: uuids, first: step{class: uuidClass}, second: step{class: otherUUIDClass}, wantSameBuild: true},
+		{name: "text keys by class name", values: accented, first: step{class: textClass}, second: step{class: otherTextClass}},
+		{name: "equal analyzer configs", values: accented, first: step{class: foldClass}, second: step{class: foldCopyClass}, wantSameBuild: true},
+		{name: "nil and empty analyzer", values: accented, first: step{class: textClass}, second: step{class: emptyAnalyzerClass}, wantSameBuild: true},
+	}
+	for _, tt := range tests {
+		for _, operator := range []filters.Operator{filters.ContainsAny, filters.ContainsAll, filters.ContainsNone} {
+			t.Run(tt.name+"/"+operator.Name(), func(t *testing.T) {
+				value := sharedValue(tt.values)
+				var got [2]entsInverted.SortedKeys
+				for i, s := range []step{tt.first, tt.second} {
+					keys, err := resolve(t, value, operator, s.class)
+					if s.wantErr {
+						require.Error(t, err, "step %d", i)
+						continue
+					}
+					require.NoError(t, err, "step %d", i)
+					want, err := resolve(t, sharedValue(tt.values), operator, s.class)
+					require.NoError(t, err)
+					require.Equal(t, collectKeys(want), collectKeys(keys), "step %d keys", i)
+					for k, wantKey := range s.wantKeys {
+						require.Equal(t, wantKey, string(keys.At(k)), "step %d key %d", i, k)
+					}
+					for k := range want.Len() {
+						wantHash, wantOK := want.HashAt(k)
+						gotHash, gotOK := keys.HashAt(k)
+						require.Equal(t, wantOK, gotOK, "step %d key %d hash presence", i, k)
+						require.Equal(t, wantHash, gotHash, "step %d key %d hash", i, k)
+					}
+					got[i] = keys
+				}
+				if tt.wantSameBuild {
+					require.Same(t, &got[0].At(0)[0], &got[1].At(0)[0], "the second class must reuse the first build")
+				} else if !tt.first.wantErr && !tt.second.wantErr {
+					require.NotSame(t, &got[0].At(0)[0], &got[1].At(0)[0], "the second class must build its own keys")
+				}
+			})
+		}
 	}
 }
 

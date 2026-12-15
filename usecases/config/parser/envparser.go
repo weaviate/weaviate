@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"time"
 
+	entcfg "github.com/weaviate/weaviate/entities/config"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
@@ -128,4 +129,16 @@ func ParseDynamicDurationWithValidation(envName string, defaultValue time.Durati
 	onSuccess func(val *configRuntime.DynamicValue[time.Duration]),
 ) error {
 	return parseDynamicValueWithValidation(envName, defaultValue, time.ParseDuration, validate, onSuccess)
+}
+
+func parseByteSize(v string) (configRuntime.ByteSize, error) {
+	n, err := entcfg.ParseResourceString(v)
+	return configRuntime.ByteSize(n), err
+}
+
+func ParseDynamicByteSizeWithValidation(envName string, defaultValue configRuntime.ByteSize,
+	validate func(val configRuntime.ByteSize) error,
+	onSuccess func(val *configRuntime.DynamicValue[configRuntime.ByteSize]),
+) error {
+	return parseDynamicValueWithValidation(envName, defaultValue, parseByteSize, validate, onSuccess)
 }

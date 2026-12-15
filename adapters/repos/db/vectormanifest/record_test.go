@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/bbolt"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
 	entlsmkv "github.com/weaviate/weaviate/entities/lsmkv"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
@@ -58,6 +59,12 @@ func TestRecordStore_KeyLayout(t *testing.T) {
 		{name: "default", key: "default"},
 		{name: "legacy", key: "legacy"},
 		{name: "format_version", key: "format_version"},
+		{name: "a.b", key: "a.b"},
+		{name: ".", key: ".."},
+		{name: "..", key: "..."},
+		{name: ".hidden", key: "..hidden"},
+		{name: ".legacy", key: "..legacy"},
+		{name: ".format_version", key: "..format_version"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.key, func(t *testing.T) {
@@ -145,7 +152,7 @@ func TestRecordStore_Load(t *testing.T) {
 		{name: "unparsable config", key: "title", value: `{"physical_id":"vectors_title","index_type":"hnsw","state":"ready","config":{"ef":"many"}}`, wantErr: `record "title": config`},
 		{name: "physical id outside the naming rule", key: "title", value: `{"physical_id":"title","index_type":"hnsw","state":"ready"}`, wantErr: `physical id: "title" is neither`},
 		{name: "physical id with a character a file name must not have", key: "title", value: `{"physical_id":"a/b-c","index_type":"hnsw","state":"ready"}`, wantErr: `physical id: "a/b-c" is neither`},
-		{name: "physical id naming an invalid vector", key: "title", value: `{"physical_id":"vectors_1title","index_type":"hnsw","state":"ready"}`, wantErr: `physical id: "vectors_1title" is neither`},
+		{name: "physical id naming a vector no index can be built for", key: "title", value: `{"physical_id":"vectors_a/b","index_type":"hnsw","state":"ready"}`, wantErr: `physical id: "vectors_a/b" is neither`},
 		{name: "queue id outside the naming rule", key: "title", value: `{"physical_id":"vectors_title","index_type":"hnsw","state":"ready","queue_id":"title.q"}`, wantErr: `queue id: "title.q" is neither`},
 	}
 	for _, tt := range tests {
@@ -233,6 +240,56 @@ func TestRecord_PhysicalIDReadOnlyByItsOwner(t *testing.T) {
 		})
 	}
 	assert.Empty(t, offenders, "read the physical ID through storageID, or recordedID for messages")
+}
+
+// A stored vector name can start with "." and still be indexed (see
+// helpers.TargetVectorIndexable), so its record and its rebuild task must
+// survive a reload.
+func TestDottedNameRoundTrip(t *testing.T) {
+	for _, name := range []string{".", "..", ".hidden", "a.b"} {
+		t.Run(name, func(t *testing.T) {
+			m, db := newTestRecordStore(t)
+			require.NoError(t, m.Initialize(map[string]record{}))
+			id := helpers.VectorIndexIDForTarget(name)
+			require.NoError(t, m.Put(name, record{PhysicalID: id, IndexType: "hnsw", State: "ready", QueueID: id}))
+			tasks := newTaskStore(db)
+			require.NoError(t, tasks.Put(name, rebuildTask{
+				TaskID:    "t",
+				Source:    taskIndex{PhysicalID: id, IndexType: "hnsw"},
+				Candidate: taskIndex{PhysicalID: "a-b", IndexType: "hnsw"},
+			}))
+
+			records, _, err := m.Load()
+			require.NoError(t, err)
+			require.Contains(t, records, name)
+			loaded, err := tasks.Load()
+			require.NoError(t, err)
+			require.Contains(t, loaded, name)
+		})
+	}
+}
+
+// A rebuild can change the index type and keeps the queue, whose ID may be
+// one the new type could not use.
+func TestRecordValidate_QueueOutlivesIndexType(t *testing.T) {
+	tests := []struct {
+		name         string
+		targetVector string
+		indexType    string
+	}{
+		{"flat name too long for hnsw", strings.Repeat("a", 236), "hnsw"},
+		{"hnsw name flat cannot use", ".", "flat"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			id := helpers.VectorIndexIDForTarget(tt.targetVector)
+			rec := record{PhysicalID: "a-b", IndexType: tt.indexType, State: "ready", QueueID: id}
+			require.NoError(t, rec.validate())
+
+			rec.PhysicalID = id
+			require.ErrorContains(t, rec.validate(), "physical id")
+		})
+	}
 }
 
 // A record written by a newer version carries fields this one ignores; the

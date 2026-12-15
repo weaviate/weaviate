@@ -15,7 +15,6 @@ import (
 	"context"
 
 	"github.com/weaviate/weaviate/entities/schema"
-	txt2vecmodels "github.com/weaviate/weaviate/modules/text2vec-contextionary/additional/models"
 	"github.com/weaviate/weaviate/usecases/config"
 )
 
@@ -23,9 +22,9 @@ type fakeClient struct {
 	lastInput []string
 }
 
-func (c *fakeClient) VectorForCorpi(ctx context.Context, corpi []string, overrides map[string]string) ([]float32, []txt2vecmodels.InterpretationSource, error) {
+func (c *fakeClient) VectorForCorpi(ctx context.Context, corpi []string, overrides map[string]string) ([]float32, error) {
 	c.lastInput = corpi
-	return []float32{0, 1, 2, 3}, nil, nil
+	return []float32{0, 1, 2, 3}, nil
 }
 
 func (c *fakeClient) VectorForWord(ctx context.Context, word string) ([]float32, error) {

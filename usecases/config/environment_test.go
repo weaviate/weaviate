@@ -17,6 +17,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -2259,6 +2260,39 @@ func TestParseCollectionPropsTenants(t *testing.T) {
 			},
 		},
 
+		// namespaced collections, in every form an unqualified one takes
+		{
+			env: "acme:Collection1;ns-2:Collection2:prop1;acme:Collection3:prop2:tenant1;acme:Collection4::tenant2",
+			expected: []CollectionPropsTenants{
+				{Collection: "acme:Collection1"},
+				{Collection: "ns-2:Collection2", Props: []string{"prop1"}},
+				{Collection: "acme:Collection3", Props: []string{"prop2"}, Tenants: []string{"tenant1"}},
+				{Collection: "acme:Collection4", Tenants: []string{"tenant2"}},
+			},
+		},
+		{
+			// whitespace around a namespace is trimmed
+			env:      "acme :Collection1:prop1",
+			expected: []CollectionPropsTenants{{Collection: "acme:Collection1", Props: []string{"prop1"}}},
+		},
+		{
+			// a collection starts with an uppercase letter, so this is not a namespace
+			env: "Collection1:prop1:tenant1",
+			expected: []CollectionPropsTenants{
+				{Collection: "Collection1", Props: []string{"prop1"}, Tenants: []string{"tenant1"}},
+			},
+		},
+		{
+			// a lowercase collection reads as a namespace, and the error says so
+			env:            "movies:title",
+			expectedErrMsg: "'movies' read as a namespace, since a collection starts with an uppercase letter: invalid collection name 'title'",
+		},
+		{
+			env:            "acme:Collection1;acme:Collection1:prop1",
+			expected:       []CollectionPropsTenants{{Collection: "acme:Collection1"}},
+			expectedErrMsg: "both with and without a property list",
+		},
+
 		// every property
 		{
 			env: "Collection1:*",
@@ -2421,6 +2455,45 @@ func TestEnvironmentPersistenceMinMMapSize(t *testing.T) {
 			} else {
 				require.Equal(t, tt.expected, conf.Persistence.MinMMapSize)
 			}
+		})
+	}
+}
+
+func TestEnvironmentPersistenceLSMMaxSegmentSize(t *testing.T) {
+	tests := []struct {
+		name       string
+		value      []string
+		configFile string
+		want       configRuntime.ByteSize
+		wantErr    bool
+	}{
+		{"with unit", []string{"5GiB"}, "", 5 << 30, false},
+		{"zero means no limit", []string{"0"}, "", 0, false},
+		{"not given", []string{}, "", math.MaxInt64, false},
+		{"unknown unit", []string{"10XB"}, "", 0, true},
+		{"config file only", []string{}, "10GiB", 10 << 30, false},
+		{"config file plain number", []string{}, "1024", 1024, false},
+		{"env overrides config file", []string{"5GiB"}, "10GiB", 5 << 30, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.value) == 1 {
+				t.Setenv("PERSISTENCE_LSM_MAX_SEGMENT_SIZE", tt.value[0])
+			}
+			conf := Config{}
+			if tt.configFile != "" {
+				var err error
+				conf, err = (&WeaviateConfig{}).parseConfigFile(
+					[]byte("persistence:\n  lsmMaxSegmentSize: "+tt.configFile+"\n"), "config.yaml")
+				require.NoError(t, err)
+			}
+			err := FromEnv(&conf)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "PERSISTENCE_LSM_MAX_SEGMENT_SIZE")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, conf.Persistence.LSMMaxSegmentSize.Get())
 		})
 	}
 }
@@ -3282,71 +3355,28 @@ func TestEnvironmentQueryAdmissionControlDisabled(t *testing.T) {
 	}
 }
 
-// The index is resident for the life of the process, so the wide reading of a
-// value is the expensive one. "*" is written out, and a tenant is refused.
-func TestEnvironmentIndexRangeableInMemory(t *testing.T) {
-	tests := []struct {
-		name          string
-		env           string
-		expectedAll   bool
-		expectedProps map[string][]string
-		errMsg        string
-	}{
+type indexCollectionPropsCase struct {
+	name          string
+	env           string
+	expectedProps map[string][]string
+	errMsg        string
+}
+
+// A value both variables share must parse alike, and an error must name the variable that failed.
+func TestEnvironmentIndexCollectionProps(t *testing.T) {
+	everything := map[string][]string{AllCollections: {AllProperties}}
+
+	shared := []indexCollectionPropsCase{
 		{
 			// the config file's value stands, which is why every other row
-			// starts from a pre-set true
-			name:        "unset leaves the config file's value alone",
-			expectedAll: true,
+			// starts from a pre-set value
+			name:          "unset leaves the config file's value alone",
+			expectedProps: everything,
 		},
 		{
-			name:        "true covers every collection",
-			env:         "true",
-			expectedAll: true,
-		},
-		{
-			name:        "1 covers every collection",
-			env:         "1",
-			expectedAll: true,
-		},
-		{
-			name:        "on covers every collection",
-			env:         "on",
-			expectedAll: true,
-		},
-		{
-			// "True" matches ClassNameRegexCore, so a parse-first order would
-			// read it as a collection of that name
-			name:        "True covers every collection",
-			env:         "True",
-			expectedAll: true,
-		},
-		{
-			name: "false covers nothing",
-			env:  "false",
-		},
-		{
-			name: "off covers nothing",
-			env:  "off",
-		},
-		{
-			name:        "enabled covers every collection",
-			env:         "enabled",
-			expectedAll: true,
-		},
-		{
-			name: "0 covers nothing",
-			env:  "0",
-		},
-		{
-			// naming no collection, so it stays off rather than failing startup
-			name: "no covers nothing rather than failing",
-			env:  "no",
-		},
-		{
-			// a ConfigMap written as a "|" block scalar delivers this
-			name:        "a trailing newline is trimmed, not parsed",
-			env:         "true\n",
-			expectedAll: true,
+			name:          "* covers every property of every collection",
+			env:           "*",
+			expectedProps: everything,
 		},
 		{
 			name:          "surrounding spaces are trimmed, not parsed",
@@ -3367,6 +3397,36 @@ func TestEnvironmentIndexRangeableInMemory(t *testing.T) {
 			name:          "every property of a collection",
 			env:           "Foo:*",
 			expectedProps: map[string][]string{"Foo": {"*"}},
+		},
+		{
+			name:          "a namespaced collection",
+			env:           "acme:Foo:prop1;Bar:prop2",
+			expectedProps: map[string][]string{"acme:Foo": {"prop1"}, "Bar": {"prop2"}},
+		},
+		{
+			name:   "a namespaced collection with a tenant is refused",
+			env:    "acme:Foo:prop1:tenantA",
+			errMsg: "takes no tenants",
+		},
+		{
+			name:   "a namespaced collection with no properties is refused",
+			env:    "acme:Foo:",
+			errMsg: "with no properties",
+		},
+		{
+			name:   "a property starting with an uppercase letter is refused",
+			env:    "Foo:prop1,Prop2",
+			errMsg: `property "Prop2" starts with an uppercase letter`,
+		},
+		{
+			name:          "an internal property is taken as written",
+			env:           "Foo:_id",
+			expectedProps: map[string][]string{"Foo": {"_id"}},
+		},
+		{
+			name:   "* is not a collection beside properties",
+			env:    "*:prop1",
+			errMsg: "invalid collection name '*'",
 		},
 		{
 			// the same string means no properties to REINDEX_INDEXES_AT_STARTUP,
@@ -3398,28 +3458,69 @@ func TestEnvironmentIndexRangeableInMemory(t *testing.T) {
 		{
 			name:   "an unparseable value fails",
 			env:    "foo:prop1",
-			errMsg: "INDEX_RANGEABLE_IN_MEMORY",
+			errMsg: "parse",
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// spelled out rather than taken from the constant, because this
-			// is what an operator types
-			t.Setenv("INDEX_RANGEABLE_IN_MEMORY", tt.env)
+	envs := []struct {
+		name  string
+		props func(*Persistence) *map[string][]string
+		cases []indexCollectionPropsCase
+	}{
+		{
+			name:  "INDEX_RANGEABLE_IN_MEMORY",
+			props: func(p *Persistence) *map[string][]string { return &p.IndexRangeableInMemoryProps },
+			// only this variable takes a boolean
+			cases: []indexCollectionPropsCase{
+				{name: "true covers everything", env: "true", expectedProps: everything},
+				{name: "1 covers everything", env: "1", expectedProps: everything},
+				{name: "on covers everything", env: "on", expectedProps: everything},
+				{name: "enabled covers everything", env: "enabled", expectedProps: everything},
+				// "True" matches ClassNameRegexCore, so a parse-first order would
+				// read it as a collection of that name
+				{name: "True covers everything", env: "True", expectedProps: everything},
+				// a ConfigMap written as a "|" block scalar delivers this
+				{name: "a trailing newline is trimmed, not parsed", env: "true\n", expectedProps: everything},
+				{name: "false covers nothing", env: "false"},
+				{name: "off covers nothing", env: "off"},
+				{name: "0 covers nothing", env: "0"},
+				{name: "no covers nothing rather than failing", env: "no"},
+			},
+		},
+		{
+			name:  "INDEX_FILTERABLE_MMAP",
+			props: func(p *Persistence) *map[string][]string { return &p.IndexFilterableMMapProps },
+			// "*" is its only way to say everything
+			cases: []indexCollectionPropsCase{
+				{name: "true is refused", env: "true", errMsg: "invalid collection name"},
+				{name: "True is refused", env: "True", errMsg: "with no properties"},
+				{name: "false is refused", env: "false", errMsg: "invalid collection name"},
+				{name: "1 is refused", env: "1", errMsg: "invalid collection name"},
+			},
+		},
+	}
 
-			// pre-set the way a config file would, so a value that selects
-			// properties is seen to replace it rather than add to it
-			conf := Config{Persistence: Persistence{IndexRangeableInMemory: true}}
-			err := FromEnv(&conf)
-			if tt.errMsg != "" {
-				require.ErrorContains(t, err, tt.errMsg)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, tt.expectedAll, conf.Persistence.IndexRangeableInMemory)
-			require.Equal(t, tt.expectedProps, conf.Persistence.IndexRangeableInMemoryProps)
-		})
+	for _, env := range envs {
+		for _, tt := range append(slices.Clone(shared), env.cases...) {
+			t.Run(env.name+"/"+tt.name, func(t *testing.T) {
+				// spelled out rather than taken from the constant, because this
+				// is what an operator types
+				t.Setenv(env.name, tt.env)
+
+				// pre-set the way a config file would, so a value is seen to
+				// replace it rather than add to it
+				conf := Config{}
+				*env.props(&conf.Persistence) = everything
+				err := FromEnv(&conf)
+				if tt.errMsg != "" {
+					require.ErrorContains(t, err, tt.errMsg)
+					require.ErrorContains(t, err, env.name, "the error names the variable that failed")
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, tt.expectedProps, *env.props(&conf.Persistence))
+			})
+		}
 	}
 }
 
@@ -3604,6 +3705,39 @@ func TestEnvironmentHNSWMaxSearchEF(t *testing.T) {
 	}
 }
 
+func TestEnvironmentDefaultShardingCount(t *testing.T) {
+	tests := []struct {
+		name        string
+		value       string
+		expected    int
+		expectError bool
+	}{
+		{"default when unset", "", 0, false},
+		{"zero", "0", 0, false},
+		{"custom", "12", 12, false},
+		{"at max", "512", 512, false},
+		{"over max rejected", "513", 0, true},
+		{"negative rejected", "-1", 0, true},
+		{"unparseable rejected", "abc", 0, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DEFAULT_SHARDING_COUNT", tt.value)
+
+			conf := Config{}
+			err := FromEnv(&conf)
+
+			if tt.expectError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tt.expected, conf.DefaultShardingCount.Get())
+			}
+		})
+	}
+}
+
 func TestEnvironmentHFreshMaxSearchProbe(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -3644,4 +3778,31 @@ func TestEnvironmentHFreshMaxSearchProbe(t *testing.T) {
 			require.Equal(t, tt.expectedMaxProbe, conf.HFreshMaxSearchProbe)
 		})
 	}
+}
+
+func TestDefaultShardingCountRuntimeValidation(t *testing.T) {
+	t.Setenv("DEFAULT_SHARDING_COUNT", "12")
+	conf := Config{}
+	require.NoError(t, FromEnv(&conf))
+	registered := BuildRegisteredRuntimeConfig(&conf)
+	logger, _ := logrustest.NewNullLogger()
+
+	apply := func(yaml string) {
+		t.Helper()
+		parsed, err := ParseRuntimeConfig([]byte(yaml))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(logger, registered, parsed, map[string]struct{}{}, nil))
+	}
+
+	apply("default_sharding_count: 8\n")
+	assert.Equal(t, 8, conf.DefaultShardingCount.Get())
+
+	apply("default_sharding_count: 513\n")
+	assert.Equal(t, 8, conf.DefaultShardingCount.Get(), "an override above the max must not apply")
+
+	apply("default_sharding_count: -1\n")
+	assert.Equal(t, 8, conf.DefaultShardingCount.Get(), "a negative override must not apply")
+
+	apply("default_sharding_count: 512\n")
+	assert.Equal(t, 512, conf.DefaultShardingCount.Get())
 }

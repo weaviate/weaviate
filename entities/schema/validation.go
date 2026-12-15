@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/pkg/errors"
 )
 
 // Canonical suffixes appended to property names to form internal bucket or
@@ -37,6 +39,7 @@ var (
 	validateTenantNameRegex         = regexp.MustCompile(`^` + ShardNameRegexCore + `$`)
 	validatePropertyNameRegex       = regexp.MustCompile(`^` + PropertyNameRegex + `$`)
 	validateNestedPropertyNameRegex = regexp.MustCompile(`^` + NestedPropertyNameRegex + `$`)
+	validateTargetVectorNameRegex   = regexp.MustCompile(`^` + TargetVectorNameRegex + `$`)
 	validateNamespaceNameRegex      = regexp.MustCompile(`^` + NamespaceNameRegexCore + `$`)
 	reservedPropertyNames           = []string{"_additional", "_id", "id"}
 	// reservedPropertyNameSuffixes lists the suffixes a user property may not
@@ -267,6 +270,48 @@ func ValidatePropertyName(name string) (PropertyName, error) {
 	return PropertyName(name), nil
 }
 
+// ValidateTargetVectorName validates a named-vector name. The name becomes
+// part of on-disk paths (index, commit log and bucket directories) and of
+// GraphQL identifiers, so anything outside the regex must never be stored.
+func ValidateTargetVectorName(targetVector string) error {
+	if len(targetVector) > TargetVectorNameMaxLength {
+		return errors.Errorf("class.VectorConfig target vector name %q is not valid. "+
+			"Target vector name should not be longer than %d characters.",
+			targetVector, TargetVectorNameMaxLength)
+	}
+	if !validateTargetVectorNameRegex.MatchString(targetVector) {
+		return errors.Errorf("class.VectorConfig target vector name %q is not valid, "+
+			"in Weaviate target vector names are restricted to valid GraphQL names, "+
+			"which must be “/%s/”.", targetVector, TargetVectorNameRegex)
+	}
+	return nil
+}
+
+// ValidateTargetVectorVectorizer validates the vectorizer of a named vector,
+// which must be an object naming exactly one module.
+func ValidateTargetVectorVectorizer(vectorizer any) error {
+	modules, ok := vectorizer.(map[string]interface{})
+	if !ok {
+		return errors.Errorf("class.VectorConfig.Vectorizer must be an object, got %T", vectorizer)
+	}
+	if len(modules) != 1 {
+		return errors.Errorf("class.VectorConfig.Vectorizer must consist only 1 configuration, got: %v", len(modules))
+	}
+	return nil
+}
+
+// maxLoggedTargetVectorNameLen bounds a named-vector name in a log line: a
+// stored name that never passed ValidateTargetVectorName has no length limit.
+const maxLoggedTargetVectorNameLen = 64
+
+// TargetVectorNameForLog returns targetVector cut to a bounded length.
+func TargetVectorNameForLog(targetVector string) string {
+	if len(targetVector) <= maxLoggedTargetVectorNameLen {
+		return targetVector
+	}
+	return targetVector[:maxLoggedTargetVectorNameLen] + "..."
+}
+
 // ValidateNestedPropertyName validates that this string is a valid nested property name
 func ValidateNestedPropertyName(name, prefix string) error {
 	if !validateNestedPropertyNameRegex.MatchString(name) {
@@ -287,19 +332,31 @@ func ValidateReservedPropertyName(name string) error {
 	return nil
 }
 
-// ValidateReservedPropertyNameSuffix rejects property names that would collide
-// with an internal bucket or directory name derived from another property: a
-// reserved suffix, or the shape a migration gives its own working directories
-// ([PropertyNameIsSidecarShaped]).
-// Only applied on creation paths — existing schemas (backup restore, startup)
-// must continue to load even if they contain legacy names matching these suffixes.
+// ValidateReservedPropertyNameIgnoringCase rejects a reserved name in any letter
+// case, as "_ID" shares the "_id" bucket directory on a case-insensitive
+// filesystem. "id" and "_additional" are refused too, for consistency.
+func ValidateReservedPropertyNameIgnoringCase(name string) error {
+	for _, reserved := range reservedPropertyNames {
+		if strings.EqualFold(name, reserved) {
+			return fmt.Errorf("'%s' is a reserved property name", name)
+		}
+	}
+	return nil
+}
+
+// ValidateReservedPropertyNameSuffix rejects a property name whose bucket could
+// share a directory with one derived from another property, through a reserved
+// suffix or a migration's working-directory shape ([PropertyNameIsSidecarShaped]).
+// Letter case is ignored, as a case-insensitive filesystem ignores it.
+// Only creation paths call it, so existing schemas with such names still load.
 func ValidateReservedPropertyNameSuffix(name string) error {
+	lower := strings.ToLower(name)
 	for _, suffix := range reservedPropertyNameSuffixes {
-		if strings.HasSuffix(name, suffix) {
+		if strings.HasSuffix(lower, strings.ToLower(suffix)) {
 			return fmt.Errorf("'%s' is not a valid property name: suffix '%s' is reserved for internal indices", name, suffix)
 		}
 	}
-	if PropertyNameIsSidecarShaped(name) {
+	if PropertyNameIsSidecarShaped(lower) {
 		return fmt.Errorf("'%s' is not a valid property name: it reads as a working directory a migration derives from another property's name", name)
 	}
 	return nil

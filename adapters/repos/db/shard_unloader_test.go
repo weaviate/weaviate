@@ -15,12 +15,14 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 )
 
@@ -281,6 +283,39 @@ type panickingCompressedIndex struct{ VectorIndex }
 
 func (panickingCompressedIndex) Compressed() bool { panic("injected status read panic") }
 
+// parkedCompressedIndex parks the first Compressed call until release closes; later calls pass through.
+type parkedCompressedIndex struct {
+	VectorIndex
+	first            *atomic.Bool
+	entered, release chan struct{}
+}
+
+func (p parkedCompressedIndex) Compressed() bool {
+	if p.first.CompareAndSwap(false, true) {
+		close(p.entered)
+		<-p.release
+	}
+	return p.VectorIndex.Compressed()
+}
+
+// unloadParkedInCapture starts a TryUnload, parks it in the capture of its figures and returns what releases it.
+func unloadParkedInCapture(t *testing.T, f *unloadFixture) (release func(), unloaded <-chan bool) {
+	t.Helper()
+	p := parkedCompressedIndex{first: &atomic.Bool{}, entered: make(chan struct{}), release: make(chan struct{})}
+	release = sync.OnceFunc(func() { close(p.release) })
+	t.Cleanup(release)
+	replaceLegacyVectorIndex(t, f.lazy.currentShard(), func(v VectorIndex) VectorIndex {
+		p.VectorIndex = v
+		return p
+	})
+	done := make(chan bool, 1)
+	enterrors.GoWrapper(func() { done <- f.lazy.TryUnload(testCtx(), UnloadRequest{}) }, f.index.logger)
+	<-p.entered
+	require.Equal(t, unloadPhaseDeciding, f.lazy.unloadPhase.Load(), "the unload is parked in its capture")
+	require.False(t, f.lazy.currentShard().shut.Load(), "the unload is parked in its capture")
+	return release, done
+}
+
 func TestNodesStatusReleasesItsPinOnPanic(t *testing.T) {
 	f := newUnloadFixture(t)
 	f.put(t)
@@ -301,10 +336,6 @@ func TestLazyLoadShard_PanicWhileSavingTheFiguresKeepsTheShardServing(t *testing
 		name string
 		arm  func(t *testing.T, f *unloadFixture, s *Shard) func()
 	}{
-		{name: "count", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
-			f.lazy.unloadCountHook = func() { panic("injected count panic") }
-			return func() { f.lazy.unloadCountHook = nil }
-		}},
 		{name: "compression", arm: func(t *testing.T, f *unloadFixture, s *Shard) func() {
 			return replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return panickingCompressedIndex{v} })
 		}},
@@ -359,23 +390,20 @@ func TestLazyLoadShard_PanicWhileSavingTheFiguresKeepsTheShardServing(t *testing
 func TestLazyLoadShard_PanicAfterTheShutMarkAnswersLikeAShutShard(t *testing.T) {
 	f := newUnloadFixture(t)
 	f.put(t)
-	var flights atomic.Int64
-	f.lazy.reloadFlightHook = func() { flights.Add(1) }
-	f.lazy.unloadMarkedHook = func() { panic("injected teardown panic") }
+	onTeardownFlush(t, f.lazy, func() { panic("injected teardown panic") })
 	func() {
 		defer func() { require.NotNil(t, recover()) }()
 		f.lazy.TryUnload(testCtx(), UnloadRequest{})
 	}()
-	f.lazy.unloadMarkedHook = nil
 
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	_, release, err := f.index.GetShard(ctx, f.name)
+	loads := countLoads(f)
+	_, release, err := f.index.GetShard(context.Background(), f.name)
 	release()
 	require.ErrorIs(t, err, errAlreadyShutdown)
-	_, release, err = f.index.getOrInitShard(ctx, f.name)
+	_, release, err = f.index.getOrInitShard(context.Background(), f.name)
 	release()
-	require.NotErrorIs(t, err, context.DeadlineExceeded)
-	require.Zero(t, flights.Load())
+	require.Error(t, err)
+	require.Zero(t, loads.Load())
+	require.Nil(t, currentReload(f.lazy))
 	require.Zero(t, f.unloader.registry.Loaded())
 }

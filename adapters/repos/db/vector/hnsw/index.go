@@ -329,6 +329,11 @@ func New(cfg Config, uc ent.UserConfig,
 	// a centroid graph or geo index inherits its owner's id and must override it
 	cfg.Logger = common.LoggerOrDiscard(cfg.Logger).WithField("index_id", cfg.ID)
 
+	if err := ent.ValidateUpperBounds(uc, nil); err != nil {
+		cfg.Logger.WithField("action", "hnsw_load_config").
+			Warnf("config exceeds the allowed bounds; the index will load, but searches and inserts may exhaust memory: %v", err)
+	}
+
 	if cfg.AllocChecker == nil {
 		// Insert paths call CheckAlloc unconditionally; a caller that does not
 		// wire a checker (tests, tools) gets the no-op monitor instead of a
