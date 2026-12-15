@@ -60,6 +60,7 @@ func (h *holdingHealth) Check(ctx context.Context, req *healthpb.HealthCheckRequ
 			return nil, ctx.Err()
 		}
 	case "wedge":
+		defer h.returned.Store(true)
 		close(h.entered)
 		<-h.release
 	}
@@ -285,36 +286,17 @@ func Test_shutdownHooks(t *testing.T) {
 			_, _ = healthpb.NewHealthClient(conn).Check(context.Background(), &healthpb.HealthCheckRequest{Service: "wedge"})
 		}()
 		<-svc.entered
-		// With its client gone, the server has no connections left.
-		// GracefulStop then waits on the handler while it holds the server
-		// mutex (grpc-go#9393).
+		// The handler ignores its ctx, so GracefulStop waits for it even after
+		// the client is gone.
 		require.NoError(t, conn.Close())
 
+		report := shutdownreport.New("node-1")
+		var returnedAtBody bool
 		pre, shutdown := shutdownHooks(shutdownHooksConfig{
-			Server: server, Timeout: 100 * time.Millisecond, Logger: logger, Wait: idleDrain,
-			PreShutdown: func() {}, Shutdown: func() {},
+			Server: server, Timeout: 100 * time.Millisecond, Logger: logger, Report: report, Wait: idleDrain,
+			PreShutdown: report.Begin, Shutdown: func() { returnedAtBody = svc.returned.Load() },
 		})
 		pre()
-
-		// Serve locks the server mutex first. On a stopped server or a closed
-		// listener it then returns at once. So a Serve call that blocks means
-		// GracefulStop holds the mutex. Cleanup's unblock releases it.
-		probeLis, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-		probeLis.Close()
-		require.Eventually(t, func() bool {
-			served := make(chan struct{})
-			go func() {
-				_ = server.Serve(probeLis)
-				close(served)
-			}()
-			select {
-			case <-served:
-				return false
-			case <-time.After(100 * time.Millisecond):
-				return true
-			}
-		}, 5*time.Second, 10*time.Millisecond, "GracefulStop never held the server mutex")
 
 		bodyDone := make(chan struct{})
 		go func() {
@@ -326,6 +308,8 @@ func Test_shutdownHooks(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("body did not run while GracefulStop was wedged")
 		}
+		require.False(t, returnedAtBody, "the handler must still be running when the body runs")
+		assert.Equal(t, true, shutdownreporttest.Summary(t, report)["grpc_forced_stop"])
 	})
 
 	t.Run("stop waits for the pre-stop wait; join releases it", func(t *testing.T) {

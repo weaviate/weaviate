@@ -221,7 +221,7 @@ type Bucket struct {
 
 	// optional segment size limit. If set, a compaction will skip segments that
 	// sum to more than the specified value.
-	maxSegmentSize int64
+	maxSegmentSize *configRuntime.DynamicValue[configRuntime.ByteSize]
 
 	// optional segments cleanup interval. If set, segments will be cleaned of
 	// redundant obsolete data, that was deleted or updated in newer segments
@@ -485,6 +485,12 @@ func (b *Bucket) GetDir() string {
 
 func (b *Bucket) GetRootDir() string {
 	return b.rootDir
+}
+
+// UsesPread reports whether the bucket was built with WithPread(true). Segments up to
+// MinMMapSize are read into memory either way.
+func (b *Bucket) UsesPread() bool {
+	return !b.mmapContents
 }
 
 // HasEditOps reports whether this bucket has an edit-ops sidecar (the objects
@@ -786,6 +792,12 @@ func (nv NarrowedConsistentView) memtablesOldestFirst() ([2]memtable, int) {
 		return [2]memtable{nv.view.Flushing, nil}, 1
 	}
 	return [2]memtable{}, 0
+}
+
+// MemtableCount is how many memtables this view holds.
+func (nv NarrowedConsistentView) MemtableCount() int {
+	_, count := nv.memtablesOldestFirst()
+	return count
 }
 
 // GetConsistentView returns a consistent view of the bucket that can be used
