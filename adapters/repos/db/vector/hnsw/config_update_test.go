@@ -103,6 +103,76 @@ func TestUserConfigUpdates(t *testing.T) {
 						"attempted change from \"false\" to \"true\""),
 			},
 			{
+				name: "attempting to change muvera ksim",
+				initial: ent.UserConfig{Multivector: ent.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: ent.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 16, Repetitions: 5,
+					},
+				}},
+				update: ent.UserConfig{Multivector: ent.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: ent.MuveraConfig{
+						Enabled: true, KSim: 5, DProjections: 16, Repetitions: 5,
+					},
+				}},
+				expectedError: errors.Errorf(
+					"muvera ksim is immutable: " +
+						"attempted change from \"4\" to \"5\""),
+			},
+			{
+				name: "attempting to change muvera dprojections",
+				initial: ent.UserConfig{Multivector: ent.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: ent.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 16, Repetitions: 5,
+					},
+				}},
+				update: ent.UserConfig{Multivector: ent.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: ent.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 32, Repetitions: 5,
+					},
+				}},
+				expectedError: errors.Errorf(
+					"muvera dprojections is immutable: " +
+						"attempted change from \"16\" to \"32\""),
+			},
+			{
+				name: "attempting to change muvera repetitions",
+				initial: ent.UserConfig{Multivector: ent.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: ent.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 16, Repetitions: 5,
+					},
+				}},
+				update: ent.UserConfig{Multivector: ent.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: ent.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 16, Repetitions: 7,
+					},
+				}},
+				expectedError: errors.Errorf(
+					"muvera repetitions is immutable: " +
+						"attempted change from \"5\" to \"7\""),
+			},
+			{
+				name: "keeping muvera encoding parameters unchanged",
+				initial: ent.UserConfig{Multivector: ent.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: ent.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 16, Repetitions: 5,
+					},
+				}},
+				update: ent.UserConfig{Multivector: ent.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: ent.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 16, Repetitions: 5,
+					},
+				}},
+				expectedError: nil,
+			},
+			{
 				name:          "changing ef",
 				initial:       ent.UserConfig{EF: 100},
 				update:        ent.UserConfig{EF: -1},
