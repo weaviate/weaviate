@@ -51,13 +51,11 @@ func (m *Migrator) frozen(ctx context.Context, idx *Index, frozen []string, ec e
 			if !ok {
 				// shard already does not exist or inactive, so remove local files if exists
 				// this pass will happen if the shard was COLD for example
-				var removeErr error
 				if err := os.RemoveAll(fmt.Sprintf("%s/%s", idx.path(), name)); err != nil {
-					removeErr = fmt.Errorf("attempt to delete local fs for shard %s: %w", name, err)
-					ec.Add(removeErr)
+					ec.Add(fmt.Errorf("attempt to delete local fs for shard %s: %w", name, err))
 				}
 				lsmkv.GlobalBucketRegistry.RemoveByPrefixes(shardPathLSM(idx.path(), name))
-				return removeErr
+				return nil
 			}
 
 			if err := shard.drop(); err != nil {
