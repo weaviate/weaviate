@@ -494,9 +494,12 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 		return nil
 	})
 
-	s.propertyIndicesLock.RLock()
-	err = s.propertyIndices.ShutdownGeoIndices(ctx)
-	s.propertyIndicesLock.RUnlock()
+	// Unlocked in a defer: a panic must not leave the lock held for the drop of the torn shard.
+	err = func() error {
+		s.propertyIndicesLock.RLock()
+		defer s.propertyIndicesLock.RUnlock()
+		return s.propertyIndices.ShutdownGeoIndices(ctx)
+	}()
 	ec.AddWrapf(err, "shutdown geo property indices")
 
 	_ = s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
