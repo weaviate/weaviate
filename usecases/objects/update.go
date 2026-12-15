@@ -153,6 +153,9 @@ func (m *Manager) updateObjectToConnectorAndSchema(ctx context.Context,
 	maxSchemaVersion = max(maxSchemaVersion, autoSchemaVersion)
 	err = m.vectorRepo.PutObject(ctx, updates, updates.Vector, vectors, multiVectors, repl, maxSchemaVersion)
 	if err != nil {
+		if isReadOnlyError(err) {
+			return nil, &Error{"put object", StatusUnprocessableEntity, err}
+		}
 		return nil, fmt.Errorf("put object: %w", err)
 	}
 

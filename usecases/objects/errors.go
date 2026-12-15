@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/weaviate/weaviate/entities/storagestate"
 	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 )
 
@@ -96,6 +97,13 @@ func forbiddenOrUnprocessable(err error) *Error {
 		return &Error{err.Error(), StatusForbidden, err}
 	}
 	return &Error{err.Error(), StatusUnprocessableEntity, err}
+}
+
+// isReadOnlyError reports whether err says the shard cannot take writes right
+// now, such as a shard that ran out of disk. That is a state of the store and
+// not a fault in the request, so it maps to 422 rather than 500.
+func isReadOnlyError(err error) bool {
+	return errors.Is(err, storagestate.ErrStatusReadOnly)
 }
 
 // ErrInternal indicates something went wrong during processing
