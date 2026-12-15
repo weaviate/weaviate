@@ -41,6 +41,32 @@ func (c crashImageVectorIndex) Shutdown(ctx context.Context) error {
 	return err
 }
 
+// shutFlushVectorIndex takes the crash image in Flush once the shard is marked shut, so a put's queue flush never takes it.
+type shutFlushVectorIndex struct {
+	VectorIndex
+	shard *Shard
+	image func()
+}
+
+func (s shutFlushVectorIndex) Flush() error {
+	if s.shard.shut.Load() {
+		s.image()
+	}
+	return s.VectorIndex.Flush()
+}
+
+// onTeardownQueueFlush wraps the index the vector queue flushes itself, which the teardown flushes first.
+func onTeardownQueueFlush(t *testing.T, s *Shard, image func()) {
+	t.Helper()
+	slot, ok := s.vectors.get("")
+	require.True(t, ok)
+	q := slot.queue
+	require.False(t, q.asyncEnabled, "only a synchronous queue flushes its own index")
+	orig := q.vectorIndex
+	q.vectorIndex = shutFlushVectorIndex{VectorIndex: orig, shard: s, image: image}
+	t.Cleanup(func() { q.vectorIndex = orig })
+}
+
 func openCrashImageShard(t *testing.T, root string, state *sharding.State, class *models.Class) (*LazyLoadShard, ShardLike, func()) {
 	t.Helper()
 	repo, migrator, schemaGetter, _ := newLazyLoadRepoWithConfig(t, state, true, -1,
@@ -62,7 +88,10 @@ func TestLazyLoadShard_CrashImageDuringUnloadKeepsAcknowledgedWrites(t *testing.
 		name string
 		arm  func(t *testing.T, lazy *LazyLoadShard, image func())
 	}{
-		{name: "before the vector index flush", arm: func(t *testing.T, lazy *LazyLoadShard, image func()) {
+		{name: "shut marked, before the vector queue flush", arm: func(t *testing.T, lazy *LazyLoadShard, image func()) {
+			onTeardownQueueFlush(t, lazy.currentShard(), image)
+		}},
+		{name: "after the vector queue flush, before the vector index flush", arm: func(t *testing.T, lazy *LazyLoadShard, image func()) {
 			onTeardownFlush(t, lazy, image)
 		}},
 		{name: "vector index shut down before the store flush", arm: func(t *testing.T, lazy *LazyLoadShard, image func()) {
@@ -70,7 +99,7 @@ func TestLazyLoadShard_CrashImageDuringUnloadKeepsAcknowledgedWrites(t *testing.
 				return crashImageVectorIndex{VectorIndex: v, image: image}
 			})
 		}},
-		{name: "teardown finished", arm: func(t *testing.T, lazy *LazyLoadShard, image func()) {}},
+		{name: "teardown finished"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -98,8 +127,11 @@ func TestLazyLoadShard_CrashImageDuringUnloadKeepsAcknowledgedWrites(t *testing.
 				imaged = true
 				copyDirTree(t, root, crashRoot)
 			}
-			tt.arm(t, lazy, image)
+			if tt.arm != nil {
+				tt.arm(t, lazy, image)
+			}
 			require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
+			require.Equal(t, tt.arm != nil, imaged, "the image is taken inside the teardown")
 			if !imaged {
 				image()
 			}
