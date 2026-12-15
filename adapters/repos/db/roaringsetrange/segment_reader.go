@@ -28,14 +28,29 @@ import (
 type SegmentReader struct {
 	cursor SegmentCursor
 	logger logrus.FieldLogger
+	// names the segment file in a recovered panic; built once so reads don't allocate it
+	panicVars []interface{}
 }
 
 // TODO aliszka:roaringrange add buf pool?
-func NewSegmentReader(cursor *GaplessSegmentCursor, logger logrus.FieldLogger) *SegmentReader {
-	return &SegmentReader{cursor: cursor, logger: logger}
+func NewSegmentReader(cursor *GaplessSegmentCursor, logger logrus.FieldLogger, path string) *SegmentReader {
+	return &SegmentReader{cursor: cursor, logger: logger, panicVars: []interface{}{"path:", path}}
 }
 
+// Read recovers its own panic, so the panic names the segment's path and a
+// corrupt file can be found.
 func (r *SegmentReader) Read(ctx context.Context, value uint64, operator filters.Operator,
+) (roaringset.BitmapLayer, func(), error) {
+	var layer roaringset.BitmapLayer
+	release := noopRelease
+	err := errors.RunRecovered(r.logger, func() (readErr error) {
+		layer, release, readErr = r.read(ctx, value, operator)
+		return readErr
+	}, r.panicVars...)
+	return layer, release, err
+}
+
+func (r *SegmentReader) read(ctx context.Context, value uint64, operator filters.Operator,
 ) (roaringset.BitmapLayer, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return roaringset.BitmapLayer{}, noopRelease, err
@@ -335,7 +350,7 @@ func (r *SegmentReader) mergeLayers(ctx context.Context, merge func(bit uint8, l
 			}
 			entriesCh <- &cursorEntry{bit: bit, layer: layer}
 		}
-	}, r.logger)
+	}, r.logger, r.panicVars...)
 	// a merge panic must not release the segment while the producer still reads it
 	defer func() {
 		stopped.Store(true)

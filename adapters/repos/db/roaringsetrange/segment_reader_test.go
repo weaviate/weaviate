@@ -21,6 +21,7 @@ import (
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	"github.com/weaviate/weaviate/entities/concurrency"
 	"github.com/weaviate/weaviate/entities/filters"
@@ -36,7 +37,7 @@ func TestSegmentReader(t *testing.T) {
 	mem.Delete(20, []uint64{120, 220})
 
 	cursor := NewGaplessSegmentCursor(newFakeSegmentCursor(mem))
-	reader := NewSegmentReader(cursor, logger)
+	reader := NewSegmentReader(cursor, logger, "")
 
 	type testCase struct {
 		value       uint64
@@ -204,23 +205,55 @@ func TestSegmentReaderCancelledMidMerge(t *testing.T) {
 	}
 }
 
-// Pins a cursor panic while merging, here a truncated segment, failing the read instead of the node.
-func TestSegmentReaderCursorPanicsMidMerge(t *testing.T) {
-	logger, _ := test.NewNullLogger()
+// Pins a truncated segment failing the node instead of the read, or failing it without naming the file.
+func TestSegmentReaderCursorPanics(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false") // the integration job disables recovery
 	seg := createDummySegment(t, 5)
-	truncated := seg[:len(seg)-3]
+	const path = "/data/segment-123.db"
 
-	for _, op := range segmentReaderOperators {
-		t.Run(op.Name(), func(t *testing.T) {
-			cursor := NewSegmentCursorPread(bytes.NewReader(truncated), int64(len(truncated)), 2)
-			reader := NewSegmentReader(NewGaplessSegmentCursor(cursor), logger)
-
-			bm, release, err := reader.Read(context.Background(), 3, op)
-			defer release()
-			require.ErrorContains(t, err, "reading node")
-			assert.Nil(t, bm.Additions)
-		})
+	readCombined := func(ctx context.Context, segment []byte, op filters.Operator) (*sroar.Bitmap, *test.Hook, error) {
+		logger, hook := test.NewNullLogger()
+		cursor := NewSegmentCursorPread(bytes.NewReader(segment), int64(len(segment)), 2)
+		reader := NewSegmentReader(NewGaplessSegmentCursor(cursor), logger, path)
+		bm, release, err := NewCombinedReader([]InnerReader{reader}, func() {}, 1, logger).Read(ctx, 3, op)
+		release()
+		return bm, hook, err
 	}
+
+	testCases := []struct {
+		name      string
+		truncated []byte
+	}{
+		{name: "in the first layer, on the reading goroutine", truncated: seg[:12]},
+		{name: "in a later layer, while merging", truncated: seg[:len(seg)-3]},
+	}
+
+	for _, tc := range testCases {
+		for _, op := range segmentReaderOperators {
+			t.Run(tc.name+"/"+op.Name(), func(t *testing.T) {
+				bm, hook, err := readCombined(context.Background(), tc.truncated, op)
+				require.ErrorContains(t, err, "reading node")
+				assert.ErrorContains(t, err, path)
+				assert.Nil(t, bm)
+
+				var logged []interface{}
+				for _, entry := range hook.AllEntries() {
+					if vars, ok := entry.Data["local_vars"]; ok {
+						logged = append(logged, vars)
+					}
+				}
+				assert.Equal(t, []interface{}{[]string{"path:", path}}, logged, "the panic is logged once, with the path")
+			})
+		}
+	}
+
+	t.Run("a cancelled read names no path", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, _, err := readCombined(ctx, seg, filters.OperatorEqual)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.NotContains(t, err.Error(), path)
+	})
 }
 
 // Pins a merge panic returning while the producer still reads the segment, or letting it read another

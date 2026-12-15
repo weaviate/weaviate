@@ -166,7 +166,8 @@ func (r *CombinedReader) readRecovered(ctx context.Context, i int, value uint64,
 		layer, release, readErr = r.readers[i].Read(ctx, value, operator)
 		return readErr
 	})
-	return layer, release, err
+	// a segment's panic carries its file path, which the caller needs to find a corrupt file
+	return layer, release, errors.WithPanicLocalVars(err)
 }
 
 func (r *CombinedReader) Close() {
