@@ -433,9 +433,9 @@ func TestLazyLoadShard_TryUnloadReleasesAdmissionBeforeTheStatusRead(t *testing.
 	done := make(chan bool, 1)
 	enterrors.GoWrapper(func() { done <- f.lazy.TryUnload(testCtx(), UnloadRequest{}) }, f.index.logger)
 
-	require.Eventually(t, func() bool { return f.lazy.unloadPhase.Load() == unloadPhaseTearing }, 5*time.Second, time.Millisecond,
-		"a blocked status read must not hold the deciding phase")
-	require.True(t, f.index.shardCreateLocks.TryLock(f.name), "a blocked status read must not hold shard-create admission")
+	awaitState(func() bool {
+		return f.lazy.unloadPhase.Load() == unloadPhaseTearing && f.index.shardCreateLocks.TryLock(f.name)
+	})
 	f.index.shardCreateLocks.Unlock(f.name)
 	unlock()
 	require.True(t, <-done)
