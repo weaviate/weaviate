@@ -155,6 +155,28 @@ func awaitState(cond func() bool) {
 	}
 }
 
+// expiringContext is a context whose deadline passes only when expire is called.
+type expiringContext struct {
+	context.Context
+	done chan struct{}
+}
+
+func newExpiringContext(parent context.Context) (*expiringContext, func()) {
+	c := &expiringContext{Context: parent, done: make(chan struct{})}
+	return c, sync.OnceFunc(func() { close(c.done) })
+}
+
+func (c *expiringContext) Done() <-chan struct{} { return c.done }
+
+func (c *expiringContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // Wait-reason headers of a goroutine dump, for a goroutine parked on a mutex.
 const (
 	parkedOnMutex   = "[sync.Mutex.Lock"
@@ -215,15 +237,14 @@ func TestDetachedReloadEndsWithTheCallersContext(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(ctx)
 			if tt.timeout {
-				ctx, cancel = context.WithTimeout(context.Background(), 100*time.Millisecond)
+				ctx, cancel = newExpiringContext(context.Background())
 			}
 			defer cancel()
 
 			got := getShardAsync(ctx, f)
 			park.awaitEntered(t)
-			if !tt.timeout {
-				cancel()
-			}
+			awaitState(func() bool { return reloadJoined(f.lazy) == 1 })
+			cancel()
 			r := awaitResult(t, got, 5*time.Second)
 			r.release()
 			require.ErrorIs(t, r.err, tt.wantErr)
