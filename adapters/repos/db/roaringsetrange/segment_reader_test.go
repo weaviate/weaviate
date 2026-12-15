@@ -223,44 +223,72 @@ func TestSegmentReaderCursorPanicsMidMerge(t *testing.T) {
 	}
 }
 
-// Pins a merge panic returning while the producer still reads the segment, or leaving it reading the rest.
+// Pins a merge panic returning while the producer still reads the segment, or letting it read another
+// layer into a buffer the panicked merge may still use.
 func TestSegmentReaderMergePanicStopsProducer(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	mem := NewMemtable(logger)
 	mem.Insert(5, []uint64{1})
-	cursor := &gatedCursor{
-		SegmentCursor: NewGaplessSegmentCursor(newFakeSegmentCursor(mem)),
-		entered:       make(chan struct{}),
-		release:       make(chan struct{}),
-	}
-	cursor.First()
-	reader := &SegmentReader{cursor: cursor, logger: logger}
-	time.AfterFunc(50*time.Millisecond, func() { close(cursor.release) })
 
-	require.Panics(t, func() {
-		_ = reader.mergeLayers(context.Background(), func(uint8, roaringset.BitmapLayer) {
-			<-cursor.entered
-			panic("corrupt bitmap")
+	testCases := []struct {
+		name        string
+		panicOnSend bool
+	}{
+		{name: "panic while the producer reads the next layer", panicOnSend: false},
+		{name: "panic while the producer sends the next layer", panicOnSend: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cursor := &gatedCursor{
+				SegmentCursor: NewGaplessSegmentCursor(newFakeSegmentCursor(mem)),
+				entered:       make(chan struct{}),
+				release:       make(chan struct{}),
+				returned:      make(chan struct{}),
+			}
+			cursor.First()
+			reader := &SegmentReader{cursor: cursor, logger: logger}
+			if tc.panicOnSend {
+				close(cursor.release)
+			} else {
+				time.AfterFunc(50*time.Millisecond, func() { close(cursor.release) })
+			}
+
+			require.Panics(t, func() {
+				_ = reader.mergeLayers(context.Background(), func(uint8, roaringset.BitmapLayer) {
+					if tc.panicOnSend {
+						<-cursor.returned
+						time.Sleep(20 * time.Millisecond) // lets the producer block on its send
+					} else {
+						<-cursor.entered
+					}
+					panic("corrupt bitmap")
+				})
+			})
+			select {
+			case <-cursor.returned:
+			default:
+				assert.Fail(t, "mergeLayers returned while the producer was inside Next")
+			}
+			assert.Equal(t, int32(2), cursor.calls.Load(), "producer read on after the merge panicked")
 		})
-	})
-	assert.True(t, cursor.secondDone.Load(), "mergeLayers returned while the producer was inside Next")
-	assert.LessOrEqual(t, cursor.calls.Load(), int32(3), "producer kept reading after the merge panicked")
+	}
 }
 
-// gatedCursor holds its second Next until release is closed.
+// gatedCursor holds its second Next until release is closed, and closes returned once it returns.
 type gatedCursor struct {
 	SegmentCursor
-	calls      atomic.Int32
-	entered    chan struct{}
-	release    chan struct{}
-	secondDone atomic.Bool
+	calls    atomic.Int32
+	entered  chan struct{}
+	release  chan struct{}
+	returned chan struct{}
 }
 
 func (c *gatedCursor) Next() (uint8, roaringset.BitmapLayer, bool) {
 	if c.calls.Add(1) == 2 {
 		close(c.entered)
 		<-c.release
-		defer c.secondDone.Store(true)
+		defer close(c.returned)
 	}
 	return c.SegmentCursor.Next()
 }
