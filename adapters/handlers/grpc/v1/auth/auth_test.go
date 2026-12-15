@@ -126,3 +126,68 @@ func TestAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthenticate(t *testing.T) {
+	alice := &models.Principal{Username: "alice"}
+	tests := []struct {
+		name          string
+		allowAnon     bool
+		header        []string
+		wantErr       bool
+		wantPrincipal *models.Principal
+		wantCalls     int
+	}{
+		{name: "no header, anonymous allowed", allowAnon: true},
+		{name: "no header, anonymous forbidden", wantErr: true, wantCalls: 1},
+		{name: "non-bearer, anonymous allowed", allowAnon: true, header: []string{"Basic x"}},
+		{name: "non-bearer, anonymous forbidden", header: []string{"Basic x"}, wantErr: true, wantCalls: 1},
+		{name: "bogus token, anonymous allowed", allowAnon: true, header: []string{"Bearer bogus"}, wantErr: true, wantCalls: 1},
+		{name: "valid token", header: []string{"Bearer valid"}, wantPrincipal: alice, wantCalls: 1},
+		{name: "only the first header value counts", header: []string{"Bearer valid", "Bearer bogus"}, wantPrincipal: alice, wantCalls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			h := NewHandler(tt.allowAnon, func(token string, _ []string) (*models.Principal, error) {
+				calls++
+				if token == "valid" {
+					return alice, nil
+				}
+				return nil, fmt.Errorf("invalid token %q", token)
+			})
+
+			ctx, err := h.Authenticate(context.Background(), tt.header)
+			if tt.wantErr {
+				require.Error(t, err)
+				_, cached := ctx.Value(principalKey{}).(authenticated)
+				require.False(t, cached)
+				require.Equal(t, tt.wantCalls, calls)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.wantCalls, calls)
+
+			// the cached principal is reused, even when the context carries other metadata
+			ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", "Bearer bogus"))
+			p, err := h.PrincipalFromContext(ctx)
+			require.NoError(t, err)
+			require.Equal(t, tt.wantPrincipal, p)
+			require.Equal(t, tt.wantCalls, calls, "cached principal must not call the composer")
+		})
+	}
+}
+
+func TestPrincipalFromContextWithoutCache(t *testing.T) {
+	calls := 0
+	h := NewHandler(false, func(token string, _ []string) (*models.Principal, error) {
+		calls++
+		return &models.Principal{Username: token}, nil
+	})
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer bob"))
+	for range 2 {
+		p, err := h.PrincipalFromContext(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "bob", p.Username)
+	}
+	require.Equal(t, 2, calls)
+}

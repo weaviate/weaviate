@@ -15,6 +15,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/composer"
 	"google.golang.org/grpc/metadata"
@@ -32,12 +33,40 @@ func NewHandler(allowAnonymousAccess bool, authComposer composer.TokenFunc) *Han
 	}
 }
 
-// This should probably be run as part of a middleware. In the initial gRPC
-// implementation there is only a single endpoint, so it's fine to run this
-// straight from the endpoint. But the moment we add a second endpoint, this
-// should be called from a central place. This way we can make sure it's
-// impossible to forget to add it to a new endpoint.
+type principalKey struct{}
+
+// authenticated wraps the principal so an anonymous (nil) principal is still
+// distinguishable from "not authenticated yet".
+type authenticated struct{ principal *models.Principal }
+
+// ComposerFromState builds the token validator for the configured auth schemes.
+func ComposerFromState(s *state.State) composer.TokenFunc {
+	cfg := s.ServerConfig.Config
+	return composer.New(cfg.Authentication, cfg.Namespaces.Enabled, s.Logger, s.APIKey, s.OIDC)
+}
+
+// NewHandlerFromState builds a Handler for the configured auth schemes.
+func NewHandlerFromState(s *state.State) *Handler {
+	return NewHandler(s.ServerConfig.Config.Authentication.AnonymousAccess.Enabled, ComposerFromState(s))
+}
+
+// Authenticate validates the Authorization header values and returns a context
+// that carries the principal, so PrincipalFromContext does not validate again.
+func (h *Handler) Authenticate(ctx context.Context, authorization []string) (context.Context, error) {
+	principal, err := h.principal(authorization)
+	if err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, principalKey{}, authenticated{principal: principal}), nil
+}
+
+// PrincipalFromContext returns the principal stored by Authenticate, or else
+// validates the Authorization metadata of the incoming context.
 func (h *Handler) PrincipalFromContext(ctx context.Context) (*models.Principal, error) {
+	if a, ok := ctx.Value(principalKey{}).(authenticated); ok {
+		return a.principal, nil
+	}
+
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
 		return h.tryAnonymous()
@@ -45,20 +74,15 @@ func (h *Handler) PrincipalFromContext(ctx context.Context) (*models.Principal, 
 
 	// the grpc library will lowercase all md keys, so we need to make sure to
 	// check a lowercase key
-	authValue, ok := md["authorization"]
-	if !ok {
+	return h.principal(md["authorization"])
+}
+
+func (h *Handler) principal(authorization []string) (*models.Principal, error) {
+	if len(authorization) == 0 || !strings.HasPrefix(authorization[0], "Bearer ") {
 		return h.tryAnonymous()
 	}
 
-	if len(authValue) == 0 {
-		return h.tryAnonymous()
-	}
-
-	if !strings.HasPrefix(authValue[0], "Bearer ") {
-		return h.tryAnonymous()
-	}
-
-	token := strings.TrimPrefix(authValue[0], "Bearer ")
+	token := strings.TrimPrefix(authorization[0], "Bearer ")
 	return h.authComposer(token, nil)
 }
 

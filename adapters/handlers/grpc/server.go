@@ -29,7 +29,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	pbv0 "github.com/weaviate/weaviate/grpc/generated/protocol/v0"
 	pbv1 "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
-	"github.com/weaviate/weaviate/usecases/auth/authentication/composer"
 	authErrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -45,6 +44,7 @@ import (
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/tap"
 	"google.golang.org/protobuf/proto"
 
 	v0 "github.com/weaviate/weaviate/adapters/handlers/grpc/v0"
@@ -57,10 +57,11 @@ import (
 // CreateGRPCServer creates *grpc.Server with optional grpc.Serveroption passed.
 // clientTracker is optional; when non-nil, a gRPC interceptor is added to track client SDK usage.
 func CreateGRPCServer(state *state.State, clientTracker *telemetry.ClientTracker, integrationTracker *telemetry.IntegrationTracker, options ...grpc.ServerOption) (*grpc.Server, batch.Drain) {
-	o := []grpc.ServerOption{
-		grpc.MaxRecvMsgSize(state.ServerConfig.Config.GRPC.MaxMsgSize),
-		grpc.MaxSendMsgSize(state.ServerConfig.Config.GRPC.MaxMsgSize),
-	}
+	allowAnonymous := state.ServerConfig.Config.Authentication.AnonymousAccess.Enabled
+	authComposer := auth.ComposerFromState(state)
+	authHandler := auth.NewHandler(allowAnonymous, authComposer)
+
+	o := baseServerOptions(state.ServerConfig.Config.GRPC.MaxMsgSize, authHandler)
 
 	o = append(o, options...)
 
@@ -109,16 +110,7 @@ func CreateGRPCServer(state *state.State, clientTracker *telemetry.ClientTracker
 		o = append(o, grpc.ChainUnaryInterceptor(interceptors...))
 	}
 
-	allowAnonymous := state.ServerConfig.Config.Authentication.AnonymousAccess.Enabled
-	authComposer := composer.New(
-		state.ServerConfig.Config.Authentication,
-		state.ServerConfig.Config.Namespaces.Enabled,
-		state.Logger,
-		state.APIKey,
-		state.OIDC,
-	)
-
-	o = append(o, grpc.ChainStreamInterceptor(makeAuthStreamInterceptor(auth.NewHandler(allowAnonymous, authComposer))))
+	o = append(o, grpc.ChainStreamInterceptor(makeAuthStreamInterceptor(authHandler)))
 	o = append(o, grpc.ChainStreamInterceptor(makeMaintenanceModeStreamInterceptor(state.Cluster.MaintenanceModeEnabledForLocalhost)))
 	o = append(o, grpc.ChainStreamInterceptor(makeDocsLinkStreamInterceptor()))
 
@@ -131,6 +123,30 @@ func CreateGRPCServer(state *state.State, clientTracker *telemetry.ClientTracker
 	grpc_health_v1.RegisterHealthServer(s, weaviateV1)
 
 	return s, drainBatch
+}
+
+func baseServerOptions(maxMsgSize int, authHandler *auth.Handler) []grpc.ServerOption {
+	return []grpc.ServerOption{
+		grpc.MaxRecvMsgSize(maxMsgSize),
+		grpc.MaxSendMsgSize(maxMsgSize),
+		grpc.InTapHandle(makeAuthTapHandle(authHandler)),
+	}
+}
+
+// makeAuthTapHandle authenticates a call before grpc-go reads its message;
+// an interceptor only runs after the whole request has been decoded.
+func makeAuthTapHandle(authHandler *auth.Handler) tap.ServerInHandle {
+	return func(ctx context.Context, info *tap.Info) (context.Context, error) {
+		if config.IsGPRCHealthCheck(info.FullMethodName) {
+			return ctx, nil
+		}
+		authCtx, err := authHandler.Authenticate(ctx, info.Header.Get("authorization"))
+		if err != nil {
+			// grpc-go stores the returned ctx on the stream even when rejecting it.
+			return ctx, status.Error(codes.Unauthenticated, err.Error())
+		}
+		return authCtx, nil
+	}
 }
 
 func makeMetricsInterceptor(logger logrus.FieldLogger, metrics *monitoring.PrometheusMetrics) grpc.UnaryServerInterceptor {

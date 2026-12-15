@@ -85,7 +85,9 @@ func TestGrpcWebQueryDeadline(t *testing.T) {
 			grpcServer := grpc.NewServer()
 			pb.RegisterWeaviateServer(grpcServer, svc)
 			handler, err := NewHandler(grpcServer, &state.State{
-				ServerConfig: &config.WeaviateConfig{Config: config.Config{}},
+				ServerConfig: &config.WeaviateConfig{Config: config.Config{
+					Authentication: config.Authentication{AnonymousAccess: config.AnonymousAccess{Enabled: true}},
+				}},
 			}, &Tracker{})
 			require.NoError(t, err)
 

@@ -22,11 +22,13 @@ import (
 	"net/http"
 	"strings"
 
+	"connectrpc.com/connect"
 	"connectrpc.com/vanguard"
 	"connectrpc.com/vanguard/vanguardgrpc"
 	"github.com/rs/cors"
 	"google.golang.org/grpc"
 
+	"github.com/weaviate/weaviate/adapters/handlers/grpc/v1/auth"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -36,7 +38,8 @@ import (
 // existing gRPC server. It carries its own CORS layer (grpc-web is routed
 // outside the REST middleware chain; see Mount) and exposes the gRPC trailer
 // headers so browsers can read the RPC status. tracker sits under the CORS
-// layer, so the 503 it returns while draining carries CORS headers. A query is
+// layer, so the 503 it returns while draining carries CORS headers. Requests
+// are authenticated before the transcoder reads their body. A query is
 // bounded by the server's write timeout; see withQueryDeadline.
 func NewHandler(grpcServer *grpc.Server, state *state.State, tracker *Tracker) (http.Handler, error) {
 	opts := []vanguard.ServiceOption{}
@@ -45,7 +48,27 @@ func NewHandler(grpcServer *grpc.Server, state *state.State, tracker *Tracker) (
 	if err != nil {
 		return nil, fmt.Errorf("build grpc-web transcoder: %w", err)
 	}
-	return cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(tracker.wrap(withQueryDeadline(transcoder))), nil
+	return cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(tracker.wrap(withAuth(auth.NewHandlerFromState(state), withQueryDeadline(transcoder)))), nil
+}
+
+// withAuth rejects unauthenticated requests before the transcoder buffers and
+// decodes the body. It sits under CORS so preflights need no credentials.
+func withAuth(authHandler *auth.Handler, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if config.IsGPRCHealthCheck(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx, err := authHandler.Authenticate(r.Context(), r.Header.Values("Authorization"))
+		if err != nil {
+			// Writing the error never reads the request body.
+			if werr := connect.NewErrorWriter().Write(w, r, connect.NewError(connect.CodeUnauthenticated, err)); werr != nil {
+				http.Error(w, err.Error(), http.StatusUnauthorized)
+			}
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // withQueryDeadline bounds a Search or Aggregate request by the write timeout
