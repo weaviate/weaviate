@@ -15,6 +15,7 @@ import (
 	"context"
 	"maps"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -646,4 +647,13 @@ func TestShard_DropWhosePanicRepeatsRemovesTheShardDir(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestUpdateTenants_FrozenReportsAFailedLocalRemoveOnce(t *testing.T) {
+	f := newUnloadFixture(t)
+	f.migrator.cluster = noopProcessor{}
+	update := []*schemaUC.UpdateTenantPayload{{Name: "unremovable\x00tenant", Status: models.TenantActivityStatusFROZEN}}
+	err := f.migrator.UpdateTenants(testCtx(), f.schemaClass, update, false)
+	require.Error(t, err)
+	require.Equal(t, 1, strings.Count(err.Error(), "attempt to delete local fs"), err.Error())
 }
