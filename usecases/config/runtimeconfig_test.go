@@ -1159,6 +1159,7 @@ func TestBuildRegisteredRuntimeConfig(t *testing.T) {
 	cfg.Replication.ReplicaMovementCleanupIncludeCancelled = runtime.NewDynamicValue(true)
 	cfg.Namespaces.SuspendReconcileInterval = runtime.NewDynamicValue(time.Minute)
 	cfg.Cluster.AuthConfig.BasicAuth.SendOnly = runtime.NewDynamicValue(true)
+	cfg.Raft.AuthDisableEnforcement = runtime.NewDynamicValue(true)
 
 	registered := BuildRegisteredRuntimeConfig(cfg)
 
@@ -1170,6 +1171,7 @@ func TestBuildRegisteredRuntimeConfig(t *testing.T) {
 	require.Same(t, cfg.Replication.ReplicaMovementCleanupIncludeCancelled, registered.ReplicaMovementCleanupIncludeCancelled)
 	require.Same(t, cfg.Namespaces.SuspendReconcileInterval, registered.SuspendReconcileInterval)
 	require.Same(t, cfg.Cluster.AuthConfig.BasicAuth.SendOnly, registered.ClusterBasicAuthSendOnly)
+	require.Same(t, cfg.Raft.AuthDisableEnforcement, registered.RaftAuthDisableEnforcement)
 }
 
 func TestBackupDedupeConvergenceTimeoutRuntimeOverride(t *testing.T) {
@@ -1342,5 +1344,33 @@ func TestClusterBasicAuthSendOnlyRuntimeOverride(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, UpdateRuntimeConfig(log, registered, parsed, nil, nil))
 		assert.Equal(t, step.wantVerify, basicAuth.VerifyEnabled(), "step %d", i)
+	}
+}
+
+func TestRaftAuthDisableEnforcementRuntimeOverride(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	t.Setenv("RAFT_AUTH_SECRET", "")
+	t.Setenv("RAFT_AUTH_DISABLE_ENFORCEMENT", "")
+	cfg := &Config{}
+	require.NoError(t, parseRaftAuthConfig(&cfg.Raft))
+	setting := cfg.Raft.AuthDisableEnforcement
+	registered := BuildRegisteredRuntimeConfig(cfg)
+
+	for i, step := range []struct {
+		yaml string
+		want bool
+	}{
+		{yaml: "", want: false}, // the environment default
+		{yaml: "raft_auth_disable_enforcement: true\n", want: true},
+		{yaml: "raft_auth_disable_enforcement: false\n", want: false},
+		{yaml: "raft_auth_disable_enforcement: true\n", want: true},
+		{yaml: "", want: false}, // an absent key restores the default
+	} {
+		parsed, err := ParseRuntimeConfig([]byte(step.yaml))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(log, registered, parsed, nil, nil))
+		assert.Equal(t, step.want, setting.Get(), "step %d", i)
 	}
 }

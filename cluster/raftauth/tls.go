@@ -45,7 +45,7 @@ const (
 
 	alpnH2 = "h2"
 	// levelProtoPrefix is the prefix of the ALPN protocol name through which
-	// a port 8301 server names its working level.
+	// a port 8301 server names its agreed level.
 	levelProtoPrefix = "weaviate-raft-auth-level-"
 )
 
@@ -55,8 +55,9 @@ var (
 	notBefore = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	notAfter  = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 
-	// levelProtos holds the level protocol of each level, indexed by level.
-	levelProtos = []string{levelProto(0), levelProto(1), levelProto(2)}
+	// levelProtos holds the level protocol of each level, indexed by level:
+	// 0 before enforcement and 1 under it.
+	levelProtos = []string{levelProto(0), levelProto(1)}
 )
 
 var (
@@ -149,8 +150,8 @@ func newNodeCertificate(ca *x509.Certificate, caKey ed25519.PrivateKey, nodeID s
 
 // newServerConfig returns a TLS server config that requires a client
 // certificate issued under the authority. With withLevel, as on port 8301,
-// the server lists two ALPN protocols: first one that names its working
-// level, then h2. It reads the working level for each connection. Go picks
+// the server lists two ALPN protocols: first one that names its agreed
+// level, then h2. It reads the agreed level for each connection. Go picks
 // the first server protocol the client offers.
 func (g *Guard) newServerConfig(withLevel bool) *tls.Config {
 	cfg := &tls.Config{
@@ -166,7 +167,7 @@ func (g *Guard) newServerConfig(withLevel bool) *tls.Config {
 	base := cfg.Clone()
 	cfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
 		c := base.Clone()
-		c.NextProtos = []string{levelProto(g.Working()), alpnH2}
+		c.NextProtos = []string{levelProto(g.Agreed()), alpnH2}
 		return c, nil
 	}
 	return cfg

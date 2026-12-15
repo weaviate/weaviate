@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
 func TestProbe(t *testing.T) {
@@ -31,46 +33,49 @@ func TestProbe(t *testing.T) {
 	}
 
 	t.Run("a server with no credentials fails it", func(t *testing.T) {
-		_, err := probe(newTestGuard(t, 2, 0, s1), startGRPC(t, nil), testNode)
+		_, err := probe(newTestGuard(t, 0, s1), startGRPC(t, nil), testNode)
 		var notTLS tls.RecordHeaderError
 		require.ErrorAs(t, err, &notTLS)
 	})
 
 	t.Run("a wrong secret fails it", func(t *testing.T) {
-		server := newTestGuard(t, 2, 0, s1)
+		server := newTestGuard(t, 0, s1)
 		addr := startGRPC(t, ServerCredentials(server))
-		_, err := probe(newTestGuard(t, 2, 0, s2), addr, testNode)
+		_, err := probe(newTestGuard(t, 0, s2), addr, testNode)
 		require.ErrorAs(t, err, &x509.UnknownAuthorityError{})
 		require.Eventually(t, func() bool {
 			return failures(server, portRPC, reasonTLS) == 1
 		}, 5*time.Second, 10*time.Millisecond)
 	})
 
-	t.Run("a matching server named by its own node id returns its working level, at levels 0, 1 and 2", func(t *testing.T) {
+	t.Run("a matching server named by its own node id returns its agreed level, at levels 0 and 1", func(t *testing.T) {
 		// The same server is raised between probes, so each probe reads the
 		// level at the time it connects.
-		server := newNodeGuard(t, "b", 2, 0, s1)
+		server := newNodeGuard(t, "b", 0, s1)
 		addr := startGRPC(t, ServerCredentials(server))
-		prober := newNodeGuard(t, "a", 2, 0, s1)
-		for _, level := range []uint32{0, 1, 2} {
+		prober := newNodeGuard(t, "a", 0, s1)
+		for _, level := range []uint32{0, 1} {
 			server.Raise(level)
 			got, err := probe(prober, addr, "b")
 			require.NoError(t, err, "level %d", level)
 			require.Equal(t, level, got)
 		}
+	})
 
-		// The agreed level is 2 and the cap is 1. The probe reports the
-		// working level.
-		capped := startGRPC(t, ServerCredentials(newNodeGuard(t, "b", 1, 2, s1)))
-		got, err := probe(prober, capped, "b")
+	t.Run("a server with enforcement disabled at agreed level 1 passes and names level 1", func(t *testing.T) {
+		server, _ := newSettingGuard(t, "b", runtime.NewDynamicValue(true), 1, s1)
+		require.Equal(t, uint32(0), server.Working())
+		addr := startGRPC(t, ServerCredentials(server))
+
+		got, err := probe(newNodeGuard(t, "a", 0, s1), addr, "b")
 		require.NoError(t, err)
 		require.Equal(t, uint32(1), got)
 	})
 
 	t.Run("a server holding the secret as node b fails a probe naming a, both directly and through a TCP relay", func(t *testing.T) {
-		server := newNodeGuard(t, "b", 2, 1, s1)
+		server := newNodeGuard(t, "b", 1, s1)
 		addr := startGRPC(t, ServerCredentials(server))
-		prober := newNodeGuard(t, "c", 2, 0, s1)
+		prober := newNodeGuard(t, "c", 0, s1)
 
 		for i, target := range []string{addr, startRelay(t, addr, false).addr} {
 			_, err := probe(prober, target, "a")
@@ -85,8 +90,8 @@ func TestProbe(t *testing.T) {
 	})
 
 	t.Run("the probe closes its connection after it reads the level", func(t *testing.T) {
-		addr, serverErr := acceptOnce(t, newTestGuard(t, 2, 1, s1))
-		level, err := probe(newTestGuard(t, 2, 0, s1), addr, testNode)
+		addr, serverErr := acceptOnce(t, newTestGuard(t, 1, s1))
+		level, err := probe(newTestGuard(t, 0, s1), addr, testNode)
 		require.NoError(t, err)
 		require.Equal(t, uint32(1), level)
 		require.ErrorIs(t, receive(t, serverErr), io.EOF, "the server saw the probe's connection close")

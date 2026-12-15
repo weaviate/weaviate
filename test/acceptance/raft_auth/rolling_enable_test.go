@@ -239,9 +239,9 @@ func testRaftAuthRollingEnable(t *testing.T, fromReleased bool) {
 	}
 
 	logger, _ := logrustest.NewNullLogger()
-	guard := raftauth.NewGuard(raftAuthSecret, 2, "raft-auth-test", nil, logger)
+	guard := raftauth.NewGuard(raftAuthSecret, nil, "raft-auth-test", nil, logger)
 	guard.Seed(2)
-	wrongGuard := raftauth.NewGuard(wrongSecret, 2, "raft-auth-test", nil, logger)
+	wrongGuard := raftauth.NewGuard(wrongSecret, nil, "raft-auth-test", nil, logger)
 
 	preVote := func(t *testing.T, trans *raft.NetworkTransport, n int) error {
 		t.Helper()

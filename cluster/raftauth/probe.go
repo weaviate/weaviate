@@ -20,11 +20,12 @@ import (
 )
 
 // Probe runs the TLS client handshake against the peer's port 8301 at
-// rpcAddr. It offers the ALPN protocols that each name a level, and has no
-// fallback. It returns the working level the negotiated protocol names, then
+// rpcAddr. It offers the two ALPN protocols that each name a level, and has
+// no fallback. It returns the agreed level the negotiated protocol names, then
 // closes the connection. Four kinds of peer fail it: an old binary, a peer
 // with no secret, a peer with another secret, and a peer whose certificate
-// names a node other than nodeID.
+// names a node other than nodeID. A peer that holds the secret with
+// enforcement disabled passes it.
 func (g *Guard) Probe(ctx context.Context, rpcAddr, nodeID string) (uint32, error) {
 	cfg, err := g.clientConfig(levelProtos...)
 	if err != nil {

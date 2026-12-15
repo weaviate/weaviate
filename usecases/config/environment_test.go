@@ -3564,19 +3564,19 @@ func TestParseRAFTConfig_AuthSecret(t *testing.T) {
 		short = "short-raft-auth-secret-01234567"
 	)
 	for _, tc := range []struct {
-		name    string
-		env     map[string]string
-		want    Raft
-		wantErr string
+		name                   string
+		env                    map[string]string
+		wantSecret             string
+		wantDisableEnforcement bool
+		wantErr                string
 	}{
 		{
-			name: "unset means disabled",
-			want: Raft{AuthMaxLevel: 2},
+			name: "unset means disabled, and enforcement is not disabled",
 		},
 		{
-			name: "secret only",
-			env:  map[string]string{"RAFT_AUTH_SECRET": secret},
-			want: Raft{AuthSecret: secret, AuthMaxLevel: 2},
+			name:       "secret only",
+			env:        map[string]string{"RAFT_AUTH_SECRET": secret},
+			wantSecret: secret,
 		},
 		{
 			name:    "a short secret is an error",
@@ -3584,45 +3584,21 @@ func TestParseRAFTConfig_AuthSecret(t *testing.T) {
 			wantErr: "RAFT_AUTH_SECRET must be at least 32 bytes long",
 		},
 		{
-			name: "a 32-byte secret is accepted",
-			env:  map[string]string{"RAFT_AUTH_SECRET": short + "8"},
-			want: Raft{AuthSecret: short + "8", AuthMaxLevel: 2},
+			name:       "a 32-byte secret is accepted",
+			env:        map[string]string{"RAFT_AUTH_SECRET": short + "8"},
+			wantSecret: short + "8",
 		},
 		{
-			name: "RAFT_AUTH_MAX_LEVEL accepts 0",
-			env:  map[string]string{"RAFT_AUTH_MAX_LEVEL": "0"},
-			want: Raft{AuthMaxLevel: 0},
-		},
-		{
-			name: "RAFT_AUTH_MAX_LEVEL accepts 1",
-			env:  map[string]string{"RAFT_AUTH_MAX_LEVEL": "1"},
-			want: Raft{AuthMaxLevel: 1},
-		},
-		{
-			name: "RAFT_AUTH_MAX_LEVEL accepts 2",
-			env:  map[string]string{"RAFT_AUTH_MAX_LEVEL": "2"},
-			want: Raft{AuthMaxLevel: 2},
-		},
-		{
-			name:    "RAFT_AUTH_MAX_LEVEL rejects 3",
-			env:     map[string]string{"RAFT_AUTH_MAX_LEVEL": "3"},
-			wantErr: `RAFT_AUTH_MAX_LEVEL must be 0, 1 or 2, got "3"`,
-		},
-		{
-			name:    "RAFT_AUTH_MAX_LEVEL rejects a negative number",
-			env:     map[string]string{"RAFT_AUTH_MAX_LEVEL": "-1"},
-			wantErr: `RAFT_AUTH_MAX_LEVEL must be 0, 1 or 2, got "-1"`,
-		},
-		{
-			name:    "RAFT_AUTH_MAX_LEVEL rejects a non-number",
-			env:     map[string]string{"RAFT_AUTH_MAX_LEVEL": "two"},
-			wantErr: `RAFT_AUTH_MAX_LEVEL must be 0, 1 or 2, got "two"`,
+			name:                   "RAFT_AUTH_DISABLE_ENFORCEMENT gives the setting's default",
+			env:                    map[string]string{"RAFT_AUTH_SECRET": secret, "RAFT_AUTH_DISABLE_ENFORCEMENT": "true"},
+			wantSecret:             secret,
+			wantDisableEnforcement: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Clear these so the runner's environment cannot leak into a
 			// case. The parser treats an empty value as unset.
-			for _, k := range []string{"RAFT_AUTH_SECRET", "RAFT_AUTH_MAX_LEVEL"} {
+			for _, k := range []string{"RAFT_AUTH_SECRET", "RAFT_AUTH_DISABLE_ENFORCEMENT"} {
 				t.Setenv(k, "")
 			}
 			for k, v := range tc.env {
@@ -3634,8 +3610,9 @@ func TestParseRAFTConfig_AuthSecret(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, tc.want.AuthSecret, cfg.AuthSecret)
-			require.Equal(t, tc.want.AuthMaxLevel, cfg.AuthMaxLevel)
+			require.Equal(t, tc.wantSecret, cfg.AuthSecret)
+			require.NotNil(t, cfg.AuthDisableEnforcement)
+			require.Equal(t, tc.wantDisableEnforcement, cfg.AuthDisableEnforcement.Get())
 		})
 	}
 }

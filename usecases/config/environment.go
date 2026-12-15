@@ -1878,14 +1878,7 @@ func parseRaftAuthConfig(cfg *Raft) error {
 		return fmt.Errorf("RAFT_AUTH_SECRET must be at least %d bytes long", minRaftAuthSecretLen)
 	}
 
-	cfg.AuthMaxLevel = 2
-	if v := os.Getenv("RAFT_AUTH_MAX_LEVEL"); v != "" {
-		level, err := strconv.ParseUint(v, 10, 32)
-		if err != nil || level > 2 {
-			return fmt.Errorf("RAFT_AUTH_MAX_LEVEL must be 0, 1 or 2, got %q", v)
-		}
-		cfg.AuthMaxLevel = uint32(level)
-	}
+	cfg.AuthDisableEnforcement = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("RAFT_AUTH_DISABLE_ENFORCEMENT")))
 	return nil
 }
 

@@ -1422,8 +1422,11 @@ type Raft struct {
 
 	// AuthSecret authenticates Raft connections on both Raft ports.
 	AuthSecret string
-	// AuthMaxLevel caps the raft auth level this node works at.
-	AuthMaxLevel uint32
+	// AuthDisableEnforcement stops this node from enforcing raft auth while
+	// it is true, whatever level the cluster agreed on. Its default comes from
+	// RAFT_AUTH_DISABLE_ENFORCEMENT, and the runtime overrides file can change
+	// it on a running node.
+	AuthDisableEnforcement *runtime.DynamicValue[bool]
 }
 
 func (r *Raft) Validate() error {

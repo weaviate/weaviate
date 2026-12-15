@@ -27,7 +27,7 @@ import (
 // when self-recovery is not off. GET /debug/raft/auth does not depend on the
 // self-recovery mode.
 func setupRaftDebugHandlers(mux *http.ServeMux, selfRecoveryMode license.Mode, raft *cluster.Raft,
-	raftAuth func() (agreed, working, maxLevel uint32, enabled bool), logger logrus.FieldLogger,
+	raftAuth func() (agreed, working uint32, enforcementDisabled, enabled bool), logger logrus.FieldLogger,
 ) {
 	setupRaftAuthDebugHandler(mux, raftAuth, logger)
 	if selfRecoveryMode == license.FeatureOff {
@@ -61,7 +61,7 @@ func setupRaftDebugHandlers(mux *http.ServeMux, selfRecoveryMode license.Mode, r
 // endpoint reports this node's raft auth levels. It registers nothing when no
 // raft auth secret is set, so a node without one answers 404 on that path. It
 // does not depend on the self-recovery mode.
-func setupRaftAuthDebugHandler(mux *http.ServeMux, raftAuth func() (agreed, working, maxLevel uint32, enabled bool), logger logrus.FieldLogger) {
+func setupRaftAuthDebugHandler(mux *http.ServeMux, raftAuth func() (agreed, working uint32, enforcementDisabled, enabled bool), logger logrus.FieldLogger) {
 	if _, _, _, enabled := raftAuth(); !enabled {
 		return
 	}
@@ -69,19 +69,19 @@ func setupRaftAuthDebugHandler(mux *http.ServeMux, raftAuth func() (agreed, work
 }
 
 // raftAuthHandler serves GET /debug/raft/auth from raftAuth.
-func raftAuthHandler(raftAuth func() (agreed, working, maxLevel uint32, enabled bool), logger logrus.FieldLogger) http.HandlerFunc {
+func raftAuthHandler(raftAuth func() (agreed, working uint32, enforcementDisabled, enabled bool), logger logrus.FieldLogger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed; use GET", http.StatusMethodNotAllowed)
 			return
 		}
-		agreed, working, maxLevel, enabled := raftAuth()
+		agreed, working, enforcementDisabled, enabled := raftAuth()
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(raftAuthStatus{
-			AgreedLevel:      agreed,
-			WorkingLevel:     working,
-			MaxLevel:         maxLevel,
-			SecretConfigured: enabled,
+			AgreedLevel:         agreed,
+			WorkingLevel:        working,
+			EnforcementDisabled: enforcementDisabled,
+			SecretConfigured:    enabled,
 		}); err != nil {
 			logger.Debugf("raft auth: response write failed (client disconnect?): %v", err)
 		}
@@ -90,8 +90,8 @@ func raftAuthHandler(raftAuth func() (agreed, working, maxLevel uint32, enabled 
 
 // raftAuthStatus is the body of GET /debug/raft/auth.
 type raftAuthStatus struct {
-	AgreedLevel      uint32 `json:"agreed_level"`
-	WorkingLevel     uint32 `json:"working_level"`
-	MaxLevel         uint32 `json:"max_level"`
-	SecretConfigured bool   `json:"secret_configured"`
+	AgreedLevel         uint32 `json:"agreed_level"`
+	WorkingLevel        uint32 `json:"working_level"`
+	EnforcementDisabled bool   `json:"enforcement_disabled"`
+	SecretConfigured    bool   `json:"secret_configured"`
 }

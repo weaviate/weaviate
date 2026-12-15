@@ -16,8 +16,10 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -164,22 +166,30 @@ func (l *streamLayer) Addr() net.Addr {
 	return l.listener.Addr()
 }
 
-// Dial runs the TLS client handshake at working level 1 and above, and
-// returns the *tls.Conn. It accepts any server certificate issued under the
-// authority. At level 0 it dials plaintext and tracks the connection in the
-// guard.
+// Dial dials address within timeout. With no secret it returns a plaintext
+// connection, tracked in the guard. With the secret it runs the TLS client
+// handshake and returns the *tls.Conn, accepting any server certificate
+// issued under the authority. Before enforcement it redials in plaintext in
+// two cases. First, the peer closes before any TLS reply, as an old raft
+// transport and a node with no secret do. Second, this node refuses the
+// peer's certificate, as when the peer holds another secret; it logs that
+// case at Warn. Any other failure, and every failure while the node enforces,
+// is an error.
 func (l *streamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
-	conn, err := net.DialTimeout("tcp", string(address), timeout)
+	// A zero timeout means no timeout, as for net.DialTimeout.
+	ctx := context.Background()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "tcp", string(address))
 	if err != nil {
 		return nil, err
 	}
-	if l.guard.Working() == 0 {
-		tc, ok := l.guard.track(conn)
-		if !ok {
-			conn.Close()
-			return nil, errLegacyRefused
-		}
-		return tc, nil
+	if !l.guard.Enabled() {
+		return l.trackLegacy(conn)
 	}
 	cfg, err := l.guard.clientConfig()
 	if err != nil {
@@ -187,9 +197,43 @@ func (l *streamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (n
 		return nil, err
 	}
 	tc := tls.Client(conn, cfg)
-	if err := handshakeTLS(context.Background(), tc); err != nil {
-		conn.Close()
+	err = handshakeTLS(ctx, tc)
+	if err == nil {
+		return tc, nil
+	}
+	conn.Close()
+	if l.guard.enforcing() {
 		return nil, fmt.Errorf("dial %s: %w", address, err)
+	}
+	var badCert *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET):
+		l.logger.WithFields(logrus.Fields{
+			"action": "raft_auth_fallback",
+			"port":   portTCP.label,
+			"remote": string(address),
+		}).Debugf("raft auth: peer closed the connection before any TLS reply, falling back to plaintext: %v", err)
+	case errors.As(err, &badCert):
+		l.guard.logCertFallback(portTCP, string(address), err)
+	default:
+		return nil, fmt.Errorf("dial %s: %w", address, err)
+	}
+
+	conn, err = d.DialContext(ctx, "tcp", string(address))
+	if err != nil {
+		return nil, err
+	}
+	return l.trackLegacy(conn)
+}
+
+// trackLegacy tracks conn, a plaintext connection this layer dialled, in the
+// guard. If the guard refuses it because the node now enforces, trackLegacy
+// closes conn and returns errLegacyRefused.
+func (l *streamLayer) trackLegacy(conn net.Conn) (net.Conn, error) {
+	tc, ok := l.guard.track(conn)
+	if !ok {
+		conn.Close()
+		return nil, errLegacyRefused
 	}
 	return tc, nil
 }

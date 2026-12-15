@@ -36,6 +36,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
 	"github.com/weaviate/weaviate/cluster/utils"
+	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/fakes"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/namespaces"
@@ -411,8 +412,8 @@ func TestRaftAuthCredentials(t *testing.T) {
 	const secret = "rpc-test-raft-auth-secret-0123456789"
 	logger, _ := logrustest.NewNullLogger()
 	newGuard := func() *raftauth.Guard {
-		g := raftauth.NewGuard(secret, 2, "leader", prometheus.NewPedanticRegistry(), logger)
-		g.Seed(2)
+		g := raftauth.NewGuard(secret, nil, "leader", prometheus.NewPedanticRegistry(), logger)
+		g.Seed(1)
 		return g
 	}
 	addr := fmt.Sprintf("127.0.0.1:%v", utils.MustGetFreeTCPPort())
@@ -421,7 +422,7 @@ func TestRaftAuthCredentials(t *testing.T) {
 	t.Cleanup(server.Close)
 	req := &cmd.NotifyPeerRequest{Id: "Node1", Address: addr}
 
-	t.Run("a server with a level-2 guard refuses an insecure client and serves a raft auth client", func(t *testing.T) {
+	t.Run("an enforcing server refuses an insecure client and serves a raft auth client", func(t *testing.T) {
 		notify := func(creds credentials.TransportCredentials) error {
 			conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
 			require.NoError(t, err)
@@ -436,7 +437,7 @@ func TestRaftAuthCredentials(t *testing.T) {
 		require.NoError(t, notify(raftauth.ClientCredentials(newGuard())))
 	})
 
-	t.Run("a client with a guard reaches a level-2 server", func(t *testing.T) {
+	t.Run("a client with a guard reaches an enforcing server", func(t *testing.T) {
 		client := NewClient(fakes.NewFakeRPCAddressResolver(addr, nil), raftGrpcMessageMaxSize, newGuard(), logrus.StandardLogger())
 		defer client.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -457,7 +458,16 @@ const raftAuthTestSecret = "rpc-test-raft-auth-secret-0123456789"
 // empty secret gives a disabled guard.
 func newRaftAuthGuard(secret, nodeID string, level uint32) *raftauth.Guard {
 	logger, _ := logrustest.NewNullLogger()
-	g := raftauth.NewGuard(secret, 2, nodeID, prometheus.NewPedanticRegistry(), logger)
+	g := raftauth.NewGuard(secret, nil, nodeID, prometheus.NewPedanticRegistry(), logger)
+	g.Seed(level)
+	return g
+}
+
+// newDisabledRaftAuthGuard works like newRaftAuthGuard, with
+// RAFT_AUTH_DISABLE_ENFORCEMENT set.
+func newDisabledRaftAuthGuard(secret, nodeID string, level uint32) *raftauth.Guard {
+	logger, _ := logrustest.NewNullLogger()
+	g := raftauth.NewGuard(secret, configRuntime.NewDynamicValue(true), nodeID, prometheus.NewPedanticRegistry(), logger)
 	g.Seed(level)
 	return g
 }
@@ -487,21 +497,46 @@ func startRaftAuthServer(t *testing.T, guard *raftauth.Guard) (string, *recordin
 }
 
 func TestServerJoinPeerRaftAuth(t *testing.T) {
+	joinPeerOn := func(conn *grpc.ClientConn) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := cmd.NewClusterServiceClient(conn).JoinPeer(ctx, &cmd.JoinPeerRequest{Id: "joiner", Address: "127.0.0.1:1"})
+		return err
+	}
 	joinPeer := func(t *testing.T, addr string, creds credentials.TransportCredentials) error {
 		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
 		require.NoError(t, err)
 		defer conn.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, err = cmd.NewClusterServiceClient(conn).JoinPeer(ctx, &cmd.JoinPeerRequest{Id: "joiner", Address: "127.0.0.1:1"})
-		return err
+		return joinPeerOn(conn)
 	}
 
-	t.Run("at working level 1 an insecure client is refused and Join is not called", func(t *testing.T) {
+	t.Run("on an enforcing leader an insecure client is refused and Join is not called", func(t *testing.T) {
+		// The acceptor refuses the connection before any request arrives.
 		addr, members := startRaftAuthServer(t, newRaftAuthGuard(raftAuthTestSecret, "leader", 1))
 		err := joinPeer(t, addr, insecure.NewCredentials())
-		require.Equal(t, codes.PermissionDenied, status.Code(err), err)
+		require.Equal(t, codes.Unavailable, status.Code(err), err)
 		require.Zero(t, members.joins.Load())
+	})
+
+	t.Run("JoinPeer on a connection that skipped the handshake returns PermissionDenied once the leader enforces", func(t *testing.T) {
+		// The connection opened while enforcement was disabled. JoinPeer reads
+		// the setting per request, so it refuses the next request on that
+		// connection once the setting is cleared.
+		disable := configRuntime.NewDynamicValue(true)
+		logger, _ := logrustest.NewNullLogger()
+		guard := raftauth.NewGuard(raftAuthTestSecret, disable, "leader", prometheus.NewPedanticRegistry(), logger)
+		guard.Seed(1)
+		addr, members := startRaftAuthServer(t, guard)
+		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		defer conn.Close()
+		require.NoError(t, joinPeerOn(conn))
+		require.Equal(t, int32(1), members.joins.Load())
+
+		require.NoError(t, disable.SetValue(false))
+		err = joinPeerOn(conn)
+		require.Equal(t, codes.PermissionDenied, status.Code(err), err)
+		require.Equal(t, int32(1), members.joins.Load(), "Join was not called again")
 	})
 
 	for _, tc := range []struct {
@@ -517,6 +552,11 @@ func TestServerJoinPeerRaftAuth(t *testing.T) {
 		{
 			name:  "at working level 0 an insecure client reaches Join",
 			guard: newRaftAuthGuard(raftAuthTestSecret, "leader", 0),
+			creds: insecure.NewCredentials(),
+		},
+		{
+			name:  "on a leader with enforcement disabled at agreed level 1 an insecure client reaches Join",
+			guard: newDisabledRaftAuthGuard(raftAuthTestSecret, "leader", 1),
 			creds: insecure.NewCredentials(),
 		},
 		{

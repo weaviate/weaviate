@@ -36,7 +36,7 @@ func TestSetupRaftDebugHandlers(t *testing.T) {
 		for _, enabled := range []bool{false, true} {
 			mode := sr.mode
 			mux := http.NewServeMux()
-			setupRaftDebugHandlers(mux, mode, nil, func() (uint32, uint32, uint32, bool) { return 0, 0, 2, enabled }, logger)
+			setupRaftDebugHandlers(mux, mode, nil, func() (uint32, uint32, bool, bool) { return 0, 0, false, enabled }, logger)
 			serve := func(method, path string) int {
 				rec := httptest.NewRecorder()
 				mux.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
@@ -65,28 +65,47 @@ func TestSetupRaftDebugHandlers(t *testing.T) {
 
 func TestSetupRaftAuthDebugHandler(t *testing.T) {
 	logger, _ := logrustest.NewNullLogger()
-	serve := func(enabled bool, method string) *httptest.ResponseRecorder {
+	serveStatus := func(working uint32, enforcementDisabled, enabled bool, method string) *httptest.ResponseRecorder {
 		mux := http.NewServeMux()
-		// Three distinct levels, so a field mix-up in the body shows.
-		setupRaftAuthDebugHandler(mux, func() (uint32, uint32, uint32, bool) { return 2, 0, 1, enabled }, logger)
+		setupRaftAuthDebugHandler(mux, func() (uint32, uint32, bool, bool) { return 1, working, enforcementDisabled, enabled }, logger)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(method, "/debug/raft/auth", nil))
 		return rec
 	}
 
-	t.Run("with a secret, GET returns the agreed, working and max levels and whether a secret is set", func(t *testing.T) {
-		rec := serve(true, http.MethodGet)
+	// The two rows differ in working level and in the setting, so a mix-up
+	// of the two levels or of the two flags shows in one of them.
+	for _, tc := range []struct {
+		name                string
+		working             uint32
+		enforcementDisabled bool
+		want                string
+	}{
+		{
+			name:                "with a secret and enforcement disabled, GET returns the levels, the setting and whether a secret is set",
+			enforcementDisabled: true,
+			want:                `{"agreed_level":1,"working_level":0,"enforcement_disabled":true,"secret_configured":true}`,
+		},
+		{
+			name:    "with a secret and enforcement on, GET returns the levels, the setting and whether a secret is set",
+			working: 1,
+			want:    `{"agreed_level":1,"working_level":1,"enforcement_disabled":false,"secret_configured":true}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := serveStatus(tc.working, tc.enforcementDisabled, true, http.MethodGet)
 
-		require.Equal(t, http.StatusOK, rec.Code)
-		require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
-		require.JSONEq(t, `{"agreed_level":2,"working_level":0,"max_level":1,"secret_configured":true}`, rec.Body.String())
-	})
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+			require.JSONEq(t, tc.want, rec.Body.String())
+		})
+	}
 
 	t.Run("with a secret, another method is refused", func(t *testing.T) {
-		require.Equal(t, http.StatusMethodNotAllowed, serve(true, http.MethodPost).Code)
+		require.Equal(t, http.StatusMethodNotAllowed, serveStatus(1, false, true, http.MethodPost).Code)
 	})
 
 	t.Run("with no secret, the path is not registered", func(t *testing.T) {
-		require.Equal(t, http.StatusNotFound, serve(false, http.MethodGet).Code)
+		require.Equal(t, http.StatusNotFound, serveStatus(0, false, false, http.MethodGet).Code)
 	})
 }

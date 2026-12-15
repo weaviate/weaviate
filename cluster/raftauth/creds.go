@@ -34,9 +34,10 @@ const (
 	// maxFirstFrameLen is the largest frame payload HTTP/2 allows before the
 	// peers exchange settings.
 	maxFirstFrameLen = 16384
-	// maxFallbackErrLen bounds the handshake error in the fallback's log
-	// line. The peer chooses the names in its certificate, and the error
-	// lists them.
+	// maxFallbackErrLen is the longest handshake error text a log line
+	// carries. The error can list the names in the peer's certificate, or the
+	// cipher suites and protocols the peer offers, so the peer decides how
+	// long it is.
 	maxFallbackErrLen = 512
 )
 
@@ -97,16 +98,18 @@ func (c *transportCredentials) ServerHandshake(rawConn net.Conn) (net.Conn, cred
 	return conn, authInfo(handshake), nil
 }
 
-// ClientHandshake always starts TLS and offers h2. Below working level 2 it
+// ClientHandshake always starts TLS and offers h2. Before enforcement it
 // redials in plaintext in two cases. First, the reply is not TLS, as from an
 // old server or one with no secret. Second, this client refuses the server's
-// certificate, as when the server holds another secret. It logs the second
-// case at Warn. Below level 2 anyone on the network path can already force
-// plaintext by answering without TLS, so refusing the certificate protects
-// nothing. At level 2 both failures are returned as errors. The fallback lets
-// a node reach both old peers and level-2 peers. It returns the redialled
-// connection without reading from it, so grpc sends its preface first; see
-// firstFrameConn. Any other failure is returned as an error.
+// certificate, as when the server holds another secret. It logs the first
+// case at Debug and the second at Warn. Before enforcement anyone on the
+// network path can already force plaintext by answering without TLS, so
+// refusing the certificate protects nothing. While the node enforces, both
+// failures are returned as errors. The fallback lets a node reach both old
+// peers and enforcing peers.
+// It returns the redialled connection without reading from it, so grpc sends
+// its preface first; see firstFrameConn. Any other failure is returned as an
+// error.
 func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	cfg, err := c.guard.clientConfig(alpnH2)
 	if err != nil {
@@ -117,19 +120,20 @@ func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, ra
 	if err == nil {
 		return tc, authInfo(true), nil
 	}
-	if c.guard.Working() >= 2 {
+	if c.guard.enforcing() {
 		return nil, nil, err
 	}
 	var notTLS tls.RecordHeaderError
 	var badCert *tls.CertificateVerificationError
 	switch {
 	case errors.As(err, &notTLS) && notTLS.Conn != nil:
-	case errors.As(err, &badCert):
 		c.guard.logger.WithFields(logrus.Fields{
 			"action": "raft_auth_fallback",
 			"port":   portRPC.label,
 			"remote": rawConn.RemoteAddr().String(),
-		}).Warnf("raft auth: peer's certificate did not verify, falling back to plaintext: %s", truncate(err.Error(), maxFallbackErrLen))
+		}).Debug("raft auth: peer answered without TLS, falling back to plaintext")
+	case errors.As(err, &badCert):
+		c.guard.logCertFallback(portRPC, rawConn.RemoteAddr().String(), err)
 	default:
 		return nil, nil, err
 	}
@@ -147,6 +151,17 @@ func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, ra
 		return nil, nil, errLegacyRefused
 	}
 	return legacy, authInfo(false), nil
+}
+
+// logCertFallback logs at Warn that a dial on port p to remote falls back to
+// plaintext because this node refused the peer's certificate, with err cut
+// to maxFallbackErrLen bytes.
+func (g *Guard) logCertFallback(p port, remote string, err error) {
+	g.logger.WithFields(logrus.Fields{
+		"action": "raft_auth_fallback",
+		"port":   p.label,
+		"remote": remote,
+	}).Warnf("raft auth: peer's certificate did not verify, falling back to plaintext: %s", truncate(err.Error(), maxFallbackErrLen))
 }
 
 // truncate returns s cut to limit bytes, with "..." appended if it was cut.
