@@ -109,20 +109,33 @@ func TestStartMerge_WaitJoinsResolveError(t *testing.T) {
 	}
 }
 
-// Pins a merge panic leaving unmerged bitmaps unreleased, or releasing one twice after an operand swap.
-func TestStartMerge_PanicReleasesEveryBitmapOnce(t *testing.T) {
+// Pins a merge panic releasing an operand sroar workers may still use, or leaving a bitmap outside that merge unreleased.
+func TestStartMerge_PanicReleasesOnlyBitmapsOutsideTheMerge(t *testing.T) {
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false") // the integration job disables recovery
 	logger, _ := test.NewNullLogger()
 
 	testCases := []struct {
-		name  string
-		maxN  int
-		order []string // "P" panics the AND merge
+		name         string
+		maxN         int
+		order        []string // "P" panics the AND merge
+		wantReleased map[string]int
 	}{
-		{name: "first merge, operands swapped", maxN: 32, order: []string{"X", "P"}},
-		{name: "first merge, operands not swapped", maxN: 32, order: []string{"P", "X"}},
-		{name: "mid-batch, with an unmerged bitmap after it", maxN: 32, order: []string{"X", "Y", "P", "Z"}},
-		{name: "after a full batch, with a bitmap still in the channel", maxN: 2, order: []string{"X", "Y", "P", "Z"}},
+		{
+			name: "first merge, operands swapped", maxN: 32, order: []string{"X", "P"},
+			wantReleased: map[string]int{"X": 0, "P": 0},
+		},
+		{
+			name: "first merge, operands not swapped", maxN: 32, order: []string{"P", "X"},
+			wantReleased: map[string]int{"X": 0, "P": 0},
+		},
+		{
+			name: "mid-batch, with an unmerged bitmap after it", maxN: 32, order: []string{"X", "Y", "P", "Z"},
+			wantReleased: map[string]int{"X": 0, "Y": 1, "P": 0, "Z": 1}, // X is the accumulator
+		},
+		{
+			name: "after a full batch, with a bitmap still in the channel", maxN: 2, order: []string{"X", "Y", "P", "Z"},
+			wantReleased: map[string]int{"X": 0, "Y": 1, "P": 0, "Z": 1},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -143,8 +156,8 @@ func TestStartMerge_PanicReleasesEveryBitmapOnce(t *testing.T) {
 			result, err := wait(nil)
 			require.ErrorContains(t, err, "panic")
 			assert.Nil(t, result)
-			for _, name := range tc.order {
-				assert.Equal(t, 1, released[name], "releases of %s", name)
+			for name, want := range tc.wantReleased {
+				assert.Equal(t, want, released[name], "releases of %s", name)
 			}
 		})
 	}
@@ -199,8 +212,8 @@ func TestMergeBitmapsAndOrWithDenyList_PanicReleasesNeither(t *testing.T) {
 	}
 }
 
-// Pins restrictByNestedIdx leaking the index bitmap whose merge panicked.
-func TestRestrictByNestedIdx_MergePanicReleasesBoth(t *testing.T) {
+// Pins restrictByNestedIdx releasing an operand of a panicked merge, which sroar workers may still use.
+func TestRestrictByNestedIdx_MergePanicReleasesNeither(t *testing.T) {
 	ctx := context.Background()
 	store, pool := newPooledRoaringSetStore(t)
 	bucketName := helpers.BucketNestedMetaFromPropNameLSM("cars")
@@ -217,8 +230,8 @@ func TestRestrictByNestedIdx_MergePanicReleasesBoth(t *testing.T) {
 	require.Panics(t, func() {
 		_, _ = pv.restrictByNestedIdx(ctx, &Searcher{store: store, logger: logger}, panicsMergeDocBitmap(released, "positions"))
 	})
-	assert.Equal(t, 1, released["positions"], "accumulator releases")
-	assert.Zero(t, pool.Outstanding(), "index bitmap not released")
+	assert.Zero(t, released["positions"], "accumulator released")
+	assert.Equal(t, int64(1), pool.Outstanding(), "index bitmap released")
 }
 
 // Pins a child panicking on the resolving goroutine escaping as a panic, leaking the merge goroutine or the merged bitmap.
