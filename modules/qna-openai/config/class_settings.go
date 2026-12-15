@@ -32,7 +32,7 @@ const (
 )
 
 var (
-	DefaultOpenAIModel                    = "text-ada-001"
+	DefaultOpenAIModel                    = "gpt-3.5-turbo-instruct"
 	DefaultOpenAITemperature      float64 = 0.0
 	DefaultOpenAIMaxTokens        float64 = 16
 	DefaultOpenAIFrequencyPenalty float64 = 0.0

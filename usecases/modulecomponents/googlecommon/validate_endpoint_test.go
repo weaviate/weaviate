@@ -9,7 +9,7 @@
 //  CONTACT: hello@weaviate.io
 //
 
-package modulecomponents
+package googlecommon
 
 import (
 	"testing"
@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestValidateGoogleApiEndpoint(t *testing.T) {
+func TestValidateApiEndpoint(t *testing.T) {
 	tests := []struct {
 		name        string
 		apiEndpoint string
@@ -44,7 +44,7 @@ func TestValidateGoogleApiEndpoint(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateGoogleApiEndpoint(tt.apiEndpoint)
+			err := ValidateApiEndpoint(tt.apiEndpoint)
 			if tt.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "apiEndpoint must be a Google API host")
@@ -55,7 +55,7 @@ func TestValidateGoogleApiEndpoint(t *testing.T) {
 	}
 }
 
-func TestValidateGoogleLocation(t *testing.T) {
+func TestValidateLocation(t *testing.T) {
 	tests := []struct {
 		name     string
 		location string
@@ -72,7 +72,7 @@ func TestValidateGoogleLocation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateGoogleLocation("location", tt.location)
+			err := ValidateLocation("location", tt.location)
 			if tt.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "location must be a Google region name")
@@ -83,7 +83,7 @@ func TestValidateGoogleLocation(t *testing.T) {
 	}
 }
 
-func TestValidateGoogleProjectID(t *testing.T) {
+func TestValidateProjectID(t *testing.T) {
 	tests := []struct {
 		name      string
 		projectID string
@@ -102,7 +102,7 @@ func TestValidateGoogleProjectID(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateGoogleProjectID(tt.projectID)
+			err := ValidateProjectID(tt.projectID)
 			if tt.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "projectId must be a Google Cloud project id")
@@ -113,7 +113,7 @@ func TestValidateGoogleProjectID(t *testing.T) {
 	}
 }
 
-func TestValidateGoogleModel(t *testing.T) {
+func TestValidateModel(t *testing.T) {
 	tests := []struct {
 		name    string
 		model   string
@@ -130,7 +130,7 @@ func TestValidateGoogleModel(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateGoogleModel(tt.model)
+			err := ValidateModel(tt.model)
 			if tt.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "model must be a Google model name")
