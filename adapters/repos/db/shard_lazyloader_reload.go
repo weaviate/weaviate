@@ -84,9 +84,6 @@ func (l *LazyLoadShard) finishReload(f *reloadFlight, err error) {
 	l.reload = nil
 	l.reloadMu.Unlock()
 	f.err = err
-	if l.reloadDoneHook != nil {
-		l.reloadDoneHook()
-	}
 	close(f.done)
 }
 
@@ -110,9 +107,6 @@ func (i *Index) runReloadFlight(l *LazyLoadShard, f *reloadFlight) {
 			i.exitRead()
 		}
 	}()
-	if hook := l.reloadFlightHook; hook != nil {
-		hook()
-	}
 	if enterErr := i.enterRead(); enterErr != nil {
 		err = enterErr
 		return

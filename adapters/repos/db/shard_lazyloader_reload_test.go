@@ -12,9 +12,12 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -134,6 +137,99 @@ func currentReload(l *LazyLoadShard) *reloadFlight {
 	return l.reload
 }
 
+// holdReload registers a reload flight no goroutine runs yet and returns it once the request start sends joined it.
+func holdReload(f *unloadFixture, start func() <-chan shardResult) (*reloadFlight, <-chan shardResult) {
+	fl := f.lazy.joinReload(false, func(*reloadFlight) {})
+	got := start()
+	awaitState(func() bool { return reloadJoined(f.lazy) == 2 })
+	return fl, got
+}
+
+func runReloadAsync(f *unloadFixture, fl *reloadFlight) {
+	enterrors.GoWrapper(func() { f.index.runReloadFlight(f.lazy, fl) }, f.index.logger)
+}
+
+// awaitState polls cond with no deadline; a state never reached fails the run through go test -timeout.
+func awaitState(cond func() bool) {
+	for !cond() {
+		runtime.Gosched()
+	}
+}
+
+// expiringContext is a context whose deadline passes only when expire is called.
+type expiringContext struct {
+	context.Context
+	done chan struct{}
+}
+
+func newExpiringContext(parent context.Context) (*expiringContext, func()) {
+	c := &expiringContext{Context: parent, done: make(chan struct{})}
+	return c, sync.OnceFunc(func() { close(c.done) })
+}
+
+func (c *expiringContext) Done() <-chan struct{} { return c.done }
+
+func (c *expiringContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// Wait-reason headers of a goroutine dump, for a goroutine parked on a mutex.
+const (
+	parkedOnMutex   = "[sync.Mutex.Lock"
+	parkedOnRWRLock = "[sync.RWMutex.RLock"
+)
+
+// awaitGoroutines polls the goroutine dump with no deadline until n goroutines show every part;
+// callers pass a frame of their own so goroutines of other tests never match.
+func awaitGoroutines(n int, parts ...string) {
+	awaitState(func() bool { return goroutinesShowing(parts...) == n })
+}
+
+// calledOn is the dump frame of method on receiver recv, for a goroutine that production code, not the test, started.
+func calledOn(method string, recv any) string {
+	return fmt.Sprintf("%s(%p", method, recv)
+}
+
+// goroutineDump is the buffer every poll reuses, grown to fit the largest dump.
+var goroutineDump struct {
+	sync.Mutex
+	buf []byte
+}
+
+func goroutinesShowing(parts ...string) int {
+	goroutineDump.Lock()
+	defer goroutineDump.Unlock()
+	if goroutineDump.buf == nil {
+		goroutineDump.buf = make([]byte, 1<<20)
+	}
+	size := runtime.Stack(goroutineDump.buf, true)
+	for size == len(goroutineDump.buf) {
+		goroutineDump.buf = make([]byte, 2*len(goroutineDump.buf))
+		size = runtime.Stack(goroutineDump.buf, true)
+	}
+	count := 0
+	for g := range bytes.SplitSeq(goroutineDump.buf[:size], []byte("\n\n")) {
+		if showsAll(g, parts) {
+			count++
+		}
+	}
+	return count
+}
+
+func showsAll(stack []byte, parts []string) bool {
+	for _, p := range parts {
+		if !bytes.Contains(stack, []byte(p)) {
+			return false
+		}
+	}
+	return true
+}
+
 func TestDetachedReloadEndsWithTheCallersContext(t *testing.T) {
 	tests := []struct {
 		name                string
@@ -155,15 +251,14 @@ func TestDetachedReloadEndsWithTheCallersContext(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(ctx)
 			if tt.timeout {
-				ctx, cancel = context.WithTimeout(context.Background(), 100*time.Millisecond)
+				ctx, cancel = newExpiringContext(context.Background())
 			}
 			defer cancel()
 
 			got := getShardAsync(ctx, f)
 			park.awaitEntered(t)
-			if !tt.timeout {
-				cancel()
-			}
+			awaitState(func() bool { return reloadJoined(f.lazy) == 1 })
+			cancel()
 			r := awaitResult(t, got, 5*time.Second)
 			r.release()
 			require.ErrorIs(t, r.err, tt.wantErr)
@@ -306,9 +401,11 @@ func TestDetachedReloadLoadsOnlyAMappedWrapperOfAnOpenIndexAndNamespace(t *testi
 			f.put(t)
 			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
 			calls := countLoads(f)
-			f.lazy.reloadFlightHook = func() { tt.leave(t, f) }
+			fl, got := holdReload(f, func() <-chan shardResult { return getShardAsync(testCtx(), f) })
+			tt.leave(t, f)
+			runReloadAsync(f, fl)
 
-			r := awaitResult(t, getShardAsync(testCtx(), f), 10*time.Second)
+			r := <-got
 			defer r.release()
 			if tt.wantErr != nil {
 				require.ErrorIs(t, r.err, tt.wantErr)
@@ -412,28 +509,26 @@ func TestDetachedReloadNeverRecreatesAShardRemovedMeanwhile(t *testing.T) {
 				if tt.midLoad {
 					park := parkLoads(t, f)
 					got = req.start(f, &remote)
-					park.awaitEntered(t)
+					<-park.entered
 					left := make(chan struct{})
 					enterrors.GoWrapper(func() { tt.leave(t, f); close(left) }, f.index.logger)
-					require.Eventually(t, func() bool {
+					awaitState(func() bool {
 						if f.index.shardCreateLocks.TryRLock(f.name) {
 							f.index.shardCreateLocks.RUnlock(f.name)
 							return false
 						}
 						return true
-					}, 10*time.Second, time.Millisecond)
+					})
 					park.release()
-					select {
-					case <-left:
-					case <-time.After(10 * time.Second):
-						require.FailNow(t, "the removal never finished")
-					}
+					<-left
 				} else {
-					f.lazy.reloadFlightHook = func() { tt.leave(t, f) }
-					got = req.start(f, &remote)
+					var fl *reloadFlight
+					fl, got = holdReload(f, func() <-chan shardResult { return req.start(f, &remote) })
+					tt.leave(t, f)
+					runReloadAsync(f, fl)
 				}
 
-				r := awaitResult(t, got, 10*time.Second)
+				r := <-got
 				r.release()
 				require.ErrorIs(t, r.err, errAlreadyShutdown)
 				require.ErrorAs(t, r.err, &enterrors.ErrUnprocessable{}, "a retriable 422 between replicas")
@@ -450,13 +545,17 @@ func TestDetachedReloadNeverRecreatesAShardRemovedMeanwhile(t *testing.T) {
 func TestDetachedReloadRetriesAShardUnloadedBeforeTheWaiterPins(t *testing.T) {
 	f := newIdleUnloadedFixture(t)
 	calls := countLoads(f)
-	var once sync.Once
-	var unloaded atomic.Bool
-	f.lazy.reloadDoneHook = func() {
-		once.Do(func() { unloaded.Store(f.lazy.TryUnload(context.Background(), UnloadRequest{})) })
-	}
-	forceLoad(t, f)
-	require.True(t, unloaded.Load(), "the first reload's shard unloaded before the waiter pinned it")
+	fl, got := holdReload(f, func() <-chan shardResult { return getShardAsync(testCtx(), f) })
+	require.NoError(t, f.index.enterRead())
+	err := f.index.reloadUnderCreateLock(f.lazy, fl)
+	f.index.exitRead()
+	require.NoError(t, err)
+	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}), "the first reload's shard unloads before the waiter pins it")
+	f.lazy.finishReload(fl, err)
+	r := <-got
+	r.release()
+	require.NoError(t, r.err)
+	require.Same(t, f.lazy, r.shard)
 	require.EqualValues(t, 2, calls.Load(), "the waiter starts a second reload")
 	require.NotNil(t, f.lazy.currentShard())
 }
@@ -464,19 +563,21 @@ func TestDetachedReloadRetriesAShardUnloadedBeforeTheWaiterPins(t *testing.T) {
 func TestRequestDuringAnUnloadTeardownWaitsOnlyWithinItsContext(t *testing.T) {
 	f := newUnloadFixture(t)
 	f.put(t)
-	var r shardResult
-	f.lazy.unloadMarkedHook = func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		r = awaitResult(t, getShardAsync(ctx, f), 5*time.Second)
-	}
-	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	release, unloaded := unloadParkedInTeardown(t, f.lazy)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	got := getShardAsync(ctx, f)
+	awaitState(func() bool { return reloadJoined(f.lazy) == 1 })
+	cancel()
+	r := <-got
 	r.release()
-	require.ErrorIs(t, r.err, context.DeadlineExceeded)
+	require.ErrorIs(t, r.err, context.Canceled)
+	release()
+	require.True(t, <-unloaded)
 
 	_, err := f.index.UnloadLocalShard(testCtx(), f.name)
 	require.NoError(t, err, "a COLD apply proceeds after the teardown")
-	require.Eventually(t, func() bool { return currentReload(f.lazy) == nil }, 10*time.Second, time.Millisecond)
+	awaitState(func() bool { return currentReload(f.lazy) == nil })
 	require.Nil(t, f.lazy.currentShard())
 }
 
@@ -484,13 +585,12 @@ func TestTeardownFailingUnderAWaitingReloadSurfacesTheTornShard(t *testing.T) {
 	f := newUnloadFixture(t)
 	f.put(t)
 	replaceLegacyVectorIndex(t, f.lazy.currentShard(), func(v VectorIndex) VectorIndex { return failingShutdownVectorIndex{v} })
-	var got <-chan shardResult
-	f.lazy.unloadMarkedHook = func() {
-		got = getOrInitShardAsync(testCtx(), f)
-		require.Eventually(t, func() bool { return reloadJoined(f.lazy) == 1 }, 10*time.Second, time.Millisecond)
-	}
-	require.False(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
-	r := awaitResult(t, got, 10*time.Second)
+	release, unloaded := unloadParkedInTeardown(t, f.lazy)
+	got := getOrInitShardAsync(testCtx(), f)
+	awaitState(func() bool { return reloadJoined(f.lazy) == 1 })
+	release()
+	require.False(t, <-unloaded)
+	r := <-got
 	r.release()
 	require.ErrorContains(t, r.err, "injected vector index shutdown failure")
 	require.Nil(t, currentReload(f.lazy))
