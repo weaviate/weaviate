@@ -23,8 +23,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -659,6 +661,135 @@ func TestWaitAndCollectReturnsWaitsError(t *testing.T) {
 		require.Equal(t, [][]string{{"Books", "shard-1"}}, groups,
 			"and the callback is handed the names of the call that raised it")
 	})
+}
+
+// Pins a recovered panic's vars leaking into its error unasked, missing from it when asked for, or
+// dropping out of the log.
+func TestPanicErrorVars(t *testing.T) {
+	sentinel := errors.New("boom")
+	raise := func() { panic(sentinel) }
+
+	cases := []struct {
+		name      string
+		recovered func(logger logrus.FieldLogger, localVars ...interface{}) error
+		groupVars []interface{}
+		logOnly   bool // returns no error to inspect
+	}{
+		{
+			name: "GoWrapper",
+			recovered: func(logger logrus.FieldLogger, localVars ...interface{}) error {
+				GoWrapper(raise, logger, localVars...)
+				return nil
+			},
+			logOnly: true,
+		},
+		{
+			name: "GoWrapperWithBlock",
+			recovered: func(logger logrus.FieldLogger, localVars ...interface{}) error {
+				return GoWrapperWithBlock(raise, logger, localVars...)
+			},
+		},
+		{
+			name: "RunRecovered",
+			recovered: func(logger logrus.FieldLogger, localVars ...interface{}) error {
+				return RunRecovered(logger, func() error { raise(); return nil }, localVars...)
+			},
+		},
+		{
+			name: "GoWrapperWithErrorCh",
+			recovered: func(logger logrus.FieldLogger, localVars ...interface{}) error {
+				return <-GoWrapperWithErrorCh(raise, logger, localVars...)
+			},
+		},
+		{
+			name: "ErrorGroupWrapper.Go",
+			recovered: func(logger logrus.FieldLogger, localVars ...interface{}) error {
+				eg := NewErrorGroupWrapper(logger, "Books")
+				eg.Go(func() error { raise(); return nil }, localVars...)
+				return eg.Wait()
+			},
+			groupVars: []interface{}{"Books"},
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Run("with local vars", func(t *testing.T) {
+				t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+				logger, hook := logtest.NewNullLogger()
+
+				err := tt.recovered(logger, "path:", "/data/segment-1.db")
+				if !tt.logOnly {
+					require.EqualError(t, err, "panic occurred: boom", "vars stay out unless asked for")
+					require.ErrorIs(t, err, sentinel)
+
+					require.EqualError(t, WithPanicLocalVars(err), "panic occurred: boom [path: /data/segment-1.db]")
+					require.EqualError(t, WithPanicLocalVars(fmt.Errorf("reading: %w", err)),
+						"reading: panic occurred: boom [path: /data/segment-1.db]", "found below other wrapping")
+					require.ErrorIs(t, WithPanicLocalVars(err), sentinel)
+				}
+
+				entry := panicEntry(t, hook)
+				require.Equal(t, []string{"path:", "/data/segment-1.db"}, entry.Data["local_vars"])
+				assertGroupVarsField(t, entry, tt.groupVars)
+			})
+
+			t.Run("without local vars", func(t *testing.T) {
+				t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+				logger, hook := logtest.NewNullLogger()
+
+				err := tt.recovered(logger)
+				if !tt.logOnly {
+					require.EqualError(t, WithPanicLocalVars(err), "panic occurred: boom", "nothing to append")
+				}
+
+				entry := panicEntry(t, hook)
+				require.NotContains(t, entry.Data, "local_vars", "an empty field is noise")
+				assertGroupVarsField(t, entry, tt.groupVars)
+			})
+		})
+	}
+
+	t.Run("an error that is not a panic is left alone", func(t *testing.T) {
+		require.NoError(t, WithPanicLocalVars(nil))
+		require.Same(t, sentinel, WithPanicLocalVars(sentinel))
+	})
+
+	t.Run("a var JSON can't marshal still logs the panic", func(t *testing.T) {
+		t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+		var buf bytes.Buffer
+		logger := logrus.New()
+		logger.SetFormatter(&logrus.JSONFormatter{})
+		logger.SetOutput(&buf)
+
+		_ = RunRecovered(logger, func() error { raise(); return nil }, make(chan int))
+		require.Contains(t, buf.String(), "Recovered from panic: boom")
+	})
+}
+
+// panicEntry waits for the panic's log line, which GoWrapper writes after its goroutine unwinds.
+func panicEntry(t *testing.T, hook *logtest.Hook) *logrus.Entry {
+	t.Helper()
+	var found *logrus.Entry
+	require.Eventually(t, func() bool {
+		for _, entry := range hook.AllEntries() {
+			if strings.HasPrefix(entry.Message, "Recovered from panic") {
+				found = entry
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, time.Millisecond, "the panic was not logged")
+	return found
+}
+
+func assertGroupVarsField(t *testing.T, entry *logrus.Entry, groupVars []interface{}) {
+	t.Helper()
+	if len(groupVars) == 0 {
+		require.NotContains(t, entry.Data, "group_vars")
+		return
+	}
+	require.Equal(t, varStrings(groupVars...), entry.Data["group_vars"])
 }
 
 // An exported field would let a caller run a callback on the raw group, skipping panic recovery.
