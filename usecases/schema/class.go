@@ -157,6 +157,9 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	}
 
 	for _, prop := range cls.Properties {
+		if err := schema.ValidateReservedPropertyNameIgnoringCase(prop.Name); err != nil {
+			return nil, 0, err
+		}
 		if err := schema.ValidateReservedPropertyNameSuffix(prop.Name); err != nil {
 			return nil, 0, err
 		}
@@ -1610,12 +1613,12 @@ func (h *Handler) validateVectorSettingsFor(class, initial *models.Class, restor
 			return errors.New("class.VectorIndexConfig multi vector type index type is only configurable using named vectors")
 		}
 		if parsed != nil && !restoring {
-			if err := validateCreateUpdateOnlyBounds(parsed); err != nil {
-				return err
-			}
 			var initialParsed schemaConfig.VectorIndexConfig
 			if initial != nil {
 				initialParsed, _ = h.parseLegacyVectorIndexConfig(initial)
+			}
+			if err := validateCreateUpdateOnlyBounds(parsed, initialParsed); err != nil {
+				return err
 			}
 			if err := validateRQDistance(parsed, initialParsed); err != nil {
 				return err
@@ -1694,14 +1697,14 @@ func (h *Handler) validateVectorSettingsFor(class, initial *models.Class, restor
 		// out-of-range class must not prevent the node from starting. For
 		// the same reason they are skipped on backup restore.
 		if !restoring {
-			if err := validateCreateUpdateOnlyBounds(parsed); err != nil {
-				return fmt.Errorf("target vector %q: %w", name, err)
-			}
 			var initialParsed schemaConfig.VectorIndexConfig
 			if initial != nil {
 				if initCfg, ok := initial.VectorConfig[name]; ok {
 					initialParsed, _ = h.parseNamedVectorIndexConfig(name, initCfg)
 				}
+			}
+			if err := validateCreateUpdateOnlyBounds(parsed, initialParsed); err != nil {
+				return fmt.Errorf("target vector %q: %w", name, err)
 			}
 			if err := validateRQDistance(parsed, initialParsed); err != nil {
 				return fmt.Errorf("target vector %q: %w", name, err)
@@ -1725,14 +1728,27 @@ func (h *Handler) validateVectorSettingsFor(class, initial *models.Class, restor
 }
 
 // validateCreateUpdateOnlyBounds enforces limits that only apply to schema
-// writes (AddClass/UpdateClass), never to parsing persisted schemas at
-// startup, during RAFT log replay, or on backup restore.
-func validateCreateUpdateOnlyBounds(parsed schemaConfig.VectorIndexConfig) error {
-	if uc, ok := parsed.(enthfresh.UserConfig); ok {
+// writes (AddClass/UpdateClass), never to persisted schemas: startup
+// parsing, RAFT log replay or backup restore.
+func validateCreateUpdateOnlyBounds(parsed, initialParsed schemaConfig.VectorIndexConfig) error {
+	switch uc := parsed.(type) {
+	case enthfresh.UserConfig:
 		if err := enthfresh.ValidateMultiVectorRequiresMuvera(uc); err != nil {
 			return err
 		}
 		return enthfresh.ValidateMuveraUpperBounds(uc)
+	case hnsw.UserConfig:
+		var stored *hnsw.UserConfig
+		if init, ok := initialParsed.(hnsw.UserConfig); ok {
+			stored = &init
+		}
+		return hnsw.ValidateUpperBounds(uc, stored)
+	case dynamic.UserConfig:
+		var stored *hnsw.UserConfig
+		if init, ok := initialParsed.(dynamic.UserConfig); ok {
+			stored = &init.HnswUC
+		}
+		return hnsw.ValidateUpperBounds(uc.HnswUC, stored)
 	}
 	return nil
 }

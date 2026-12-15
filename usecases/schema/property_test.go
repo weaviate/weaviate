@@ -134,38 +134,39 @@ func TestHandler_AddProperty(t *testing.T) {
 func TestHandler_AddProperty_ReservedSuffix(t *testing.T) {
 	ctx := context.Background()
 
-	suffixes := []string{
-		"foo_searchable",
-		"foo_rangeable",
-		"foo_temp",
-		"foo__meta_count",
-		"foo_propertyLength",
-		"foo_nullState",
-		"foo_Rangeable",
-	}
+	t.Run("rejects new property with reserved name or suffix", func(t *testing.T) {
+		for _, tt := range []struct{ propName, wantErr string }{
+			{propName: "foo_searchable", wantErr: "reserved for internal indices"},
+			{propName: "foo_rangeable", wantErr: "reserved for internal indices"},
+			{propName: "foo_temp", wantErr: "reserved for internal indices"},
+			{propName: "foo__meta_count", wantErr: "reserved for internal indices"},
+			{propName: "foo_propertyLength", wantErr: "reserved for internal indices"},
+			{propName: "foo_nullState", wantErr: "reserved for internal indices"},
+			{propName: "foo_Rangeable", wantErr: "reserved for internal indices"},
+			{propName: "_ID", wantErr: "'_ID' is a reserved property name"},
+		} {
+			for _, merge := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/merge=%t", tt.propName, merge), func(t *testing.T) {
+					handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+					class := &models.Class{
+						Class:             "NewClass",
+						Vectorizer:        "none",
+						ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+					}
+					fakeSchemaManager.On("AddClass", mock.Anything, mock.Anything).Return(nil)
+					fakeSchemaManager.On("ReadOnlyClass", class.Class).Return(class)
+					_, _, err := handler.AddClass(ctx, nil, class)
+					require.NoError(t, err)
 
-	t.Run("rejects new property with reserved suffix", func(t *testing.T) {
-		for _, propName := range suffixes {
-			t.Run(propName, func(t *testing.T) {
-				handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
-				class := &models.Class{
-					Class:             "NewClass",
-					Vectorizer:        "none",
-					ReplicationConfig: &models.ReplicationConfig{Factor: 1},
-				}
-				fakeSchemaManager.On("AddClass", mock.Anything, mock.Anything).Return(nil)
-				fakeSchemaManager.On("ReadOnlyClass", class.Class).Return(class)
-				_, _, err := handler.AddClass(ctx, nil, class)
-				require.NoError(t, err)
-
-				prop := &models.Property{
-					Name:     propName,
-					DataType: schema.DataTypeText.PropString(),
-				}
-				_, _, err = handler.AddClassProperty(ctx, nil, class.Class, false, prop)
-				require.ErrorContains(t, err, "reserved for internal indices")
-				fakeSchemaManager.AssertNotCalled(t, "AddProperty", mock.Anything, mock.Anything)
-			})
+					prop := &models.Property{
+						Name:     tt.propName,
+						DataType: schema.DataTypeText.PropString(),
+					}
+					_, _, err = handler.AddClassProperty(ctx, nil, class.Class, merge, prop)
+					require.ErrorContains(t, err, tt.wantErr)
+					fakeSchemaManager.AssertNotCalled(t, "AddProperty", mock.Anything, mock.Anything)
+				})
+			}
 		}
 	})
 
@@ -173,10 +174,10 @@ func TestHandler_AddProperty_ReservedSuffix(t *testing.T) {
 		for _, tt := range []struct{ legacy, upsert string }{
 			{legacy: "foo_searchable", upsert: "Foo_searchable"},
 			{legacy: "foo_Rangeable", upsert: "foo_RANGEABLE"},
+			{legacy: "_ID", upsert: "_ID"},
 		} {
 			t.Run(tt.legacy, func(t *testing.T) {
-				// Simulate a legacy schema that predates the suffix restriction by
-				// placing the property directly into class.Properties, bypassing AddClass.
+				// The property goes straight into class.Properties, bypassing AddClass's name checks.
 				handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
 				legacyProp := &models.Property{
 					Name:     tt.legacy,
@@ -190,7 +191,7 @@ func TestHandler_AddProperty_ReservedSuffix(t *testing.T) {
 				}
 
 				// merge=true with a name matching an existing property must skip the
-				// suffix check (case-insensitively) so legacy schemas stay upsert-able.
+				// creation-only name checks (case-insensitively) so such schemas stay upsert-able.
 				fakeSchemaManager.On("ReadOnlyClass", class.Class).Return(class)
 				fakeSchemaManager.On("ReadOnlyVersionedClass", class.Class).
 					Return(versioned.Class{Class: class, Version: 1}).Maybe()
@@ -201,6 +202,8 @@ func TestHandler_AddProperty_ReservedSuffix(t *testing.T) {
 				}
 				_, _, err := handler.AddClassProperty(ctx, nil, class.Class, true, upsert)
 				require.NoError(t, err)
+				// A case variant reaching AddProperty overwrites the existing property's index settings.
+				fakeSchemaManager.AssertNotCalled(t, "AddProperty", mock.Anything, mock.Anything)
 			})
 		}
 	})
