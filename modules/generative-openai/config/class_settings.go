@@ -49,7 +49,7 @@ var availableVerbosityValues = []string{
 }
 
 var (
-	DefaultOpenAIModel            = "gpt-5-mini"
+	DefaultOpenAIModel            = "gpt-6.1-terra"
 	DefaultOpenAIMaxTokens        = float64(8192)
 	DefaultOpenAIFrequencyPenalty = 0.0
 	DefaultOpenAIPresencePenalty  = 0.0

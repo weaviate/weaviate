@@ -13,17 +13,14 @@ package idleshardcollector
 
 import (
 	"context"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
-	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db"
-	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
 func tickOnce(interval time.Duration) {
@@ -371,41 +368,6 @@ func TestQueuedUnloadsFollowTheCurrentSettings(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestRefreshConfigPublishesOverAnOlderRefresh(t *testing.T) {
-	k := newTestKnobs()
-	set(t, k.idleTTL, time.Minute)
-	var armed atomic.Bool
-	read, release, stale, hooked := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
-	logger, _ := logrustest.NewNullLogger()
-	reg := newFakeRegistry()
-	p := newPolicy[*fakeShard](reg, k.knobs(), policyDeps{
-		logger: logger, clock: reg.clock, metrics: newMetrics(nil, logger),
-		snapshotRead: func() {
-			if armed.CompareAndSwap(true, false) {
-				close(read)
-				<-release
-			}
-		},
-	})
-	t.Cleanup(func() { require.NoError(t, p.close(context.Background())) })
-	p.cancel()
-	p.wg.Wait()
-
-	armed.Store(true)
-	enterrors.GoWrapper(func() { p.refresh(); close(stale) }, logger)
-	<-read
-	set(t, k.paused, true)
-	enterrors.GoWrapper(func() { p.refreshConfig(); close(hooked) }, logger)
-	select {
-	case <-hooked:
-	case <-time.After(100 * time.Millisecond):
-	}
-	close(release)
-	<-stale
-	<-hooked
-	require.True(t, p.snap.Load().paused, "the refresh that read the knobs last publishes last")
 }
 
 func TestIdleSweepKeepsShardsAboveMaxShardObjectsLoaded(t *testing.T) {

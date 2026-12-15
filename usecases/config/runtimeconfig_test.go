@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"testing"
 	"time"
@@ -294,6 +295,46 @@ func TestBackupMaxIndividualFilesRuntimeOverride(t *testing.T) {
 		conf.Backup.MaxIndividualFiles.Reset()
 		assert.Equal(t, 40, conf.Backup.MaxIndividualFiles.Get())
 	})
+}
+
+// An invalid lsm_max_segment_size leaves the last valid limit in place, and removing the key restores the value FromEnv set.
+func TestLSMMaxSegmentSizeRuntimeOverride(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	t.Setenv("PERSISTENCE_LSM_MAX_SEGMENT_SIZE", "5GiB")
+	conf := Config{}
+	require.NoError(t, FromEnv(&conf))
+	require.Error(t, conf.Persistence.LSMMaxSegmentSize.SetValue(-1), "the validator also guards values set at runtime")
+
+	reg := BuildRegisteredRuntimeConfig(&conf)
+	require.Same(t, conf.Persistence.LSMMaxSegmentSize, reg.LSMMaxSegmentSize)
+	parse := NewRuntimeConfigParser(log)
+
+	steps := []struct {
+		name           string
+		yaml           string
+		wantSkipped    bool
+		wantSize       runtime.ByteSize
+		wantAutoschema bool
+	}{
+		{"set", "lsm_max_segment_size: 10GiB\nautoschema_enabled: true", false, 10 << 30, true},
+		{"unknown unit", "lsm_max_segment_size: 10XB\nautoschema_enabled: false", true, 10 << 30, false},
+		{"negative", "lsm_max_segment_size: -1\nautoschema_enabled: true", true, 10 << 30, true},
+		{"zero means unlimited", "lsm_max_segment_size: 0\nautoschema_enabled: true", false, 0, true},
+		{"key removed restores the env value", "autoschema_enabled: true", false, 5 << 30, true},
+	}
+	for _, step := range steps {
+		skipped := map[string]struct{}{}
+		parsed, err := parse([]byte(step.yaml), skipped)
+		require.NoError(t, err, step.name)
+		require.NoError(t, UpdateRuntimeConfig(log, reg, parsed, skipped, nil), step.name)
+
+		_, gotSkipped := skipped["lsm_max_segment_size"]
+		assert.Equal(t, step.wantSkipped, gotSkipped, step.name)
+		assert.Equal(t, step.wantSize, conf.Persistence.LSMMaxSegmentSize.Get(), step.name)
+		assert.Equal(t, step.wantAutoschema, conf.AutoSchema.Enabled.Get(), step.name)
+	}
 }
 
 func TestRuntimeConfigQueryAdmissionControlDisabled(t *testing.T) {
@@ -972,6 +1013,36 @@ maximum_allowed_collections_count: 13`)
 		assert.Len(t, atLevel(logrus.InfoLevel), 1,
 			"the accepted field still reports its change")
 		assert.True(t, autoSchema.Get(), "one refused field must not hold back the rest of the push")
+	})
+
+	t.Run("ByteSize values are set and reset", func(t *testing.T) {
+		type sizes struct {
+			Size *runtime.DynamicValue[runtime.ByteSize] `yaml:"size"`
+		}
+		source := sizes{Size: runtime.NewDynamicValue(runtime.ByteSize(1 << 30))}
+
+		calls := 0
+		hooks := map[string]func() error{
+			"Size": func() error { calls++; return nil },
+		}
+
+		steps := []struct {
+			name      string
+			yaml      string
+			wantSize  runtime.ByteSize
+			wantCalls int
+		}{
+			{"set", "size: 10GiB", 10 << 30, 1},
+			{"unchanged", "size: 10GiB", 10 << 30, 1},
+			{"key removed", "", 1 << 30, 2},
+		}
+		for _, step := range steps {
+			var parsed sizes
+			require.NoError(t, yaml.Unmarshal([]byte(step.yaml), &parsed), step.name)
+			updateRuntimeConfig(log, reflect.ValueOf(source), reflect.ValueOf(parsed), nil, hooks)
+			assert.Equal(t, step.wantSize, source.Size.Get(), step.name)
+			assert.Equal(t, step.wantCalls, calls, step.name)
+		}
 	})
 }
 

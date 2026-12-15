@@ -192,18 +192,18 @@ func (g *Guard) Raise(n uint32) {
 // call closes it, or it comes later and track refuses it.
 func (g *Guard) ApplyEnforcementSetting() {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-
 	g.setLevelGauges()
 	if g.enforcing() {
 		g.closeTracked()
 	}
-	disabled := g.EnforcementDisabled()
+	disabled, agreed, working := g.EnforcementDisabled(), g.Agreed(), g.Working()
+	g.mu.Unlock()
+
 	g.logger.WithFields(logrus.Fields{
 		"action":               "raft_auth_setting",
 		"enforcement_disabled": disabled,
-		"agreed_level":         g.Agreed(),
-		"working_level":        g.Working(),
+		"agreed_level":         agreed,
+		"working_level":        working,
 	}).Infof("raft auth: RAFT_AUTH_DISABLE_ENFORCEMENT is now %t", disabled)
 	g.logMissingSecret()
 }

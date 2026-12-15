@@ -407,7 +407,6 @@ func (i *Index) resolveNodeStatusShard(name string, shard ShardLike, replication
 // coldShardNodeStatus reports a shard nodeStatusShard resolved as unloaded; stable is false once it loaded since.
 func (i *Index) coldShardNodeStatus(name string, shard ShardLike, replicationFactor, replicas int64,
 ) (status *models.NodeShardStatus, stable bool) {
-	afterColdRead(shard)
 	// An idle-unloaded shard reports the count and compression a reload would; any other cold one reports neither.
 	var objectCount int64
 	var compressed bool

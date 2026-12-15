@@ -140,6 +140,44 @@ func TestStreamLayer(t *testing.T) {
 		require.Equal(t, later.LocalAddr().String(), receive(t, accepted), "the listener accepted no redial")
 	})
 
+	t.Run("before enforcement, a layer with the secret whose peer starts a TLS reply and then closes returns an error and does not redial", func(t *testing.T) {
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer lis.Close()
+		accepted := make(chan string, 3)
+		go func() {
+			for {
+				c, err := lis.Accept()
+				if err != nil {
+					return
+				}
+				accepted <- c.RemoteAddr().String()
+				// Read the whole ClientHello record first, so the close
+				// that follows the partial reply is not a reset.
+				hdr := make([]byte, 5)
+				if _, err := io.ReadFull(c, hdr); err == nil {
+					io.CopyN(io.Discard, c, int64(hdr[3])<<8|int64(hdr[4]))
+					c.Write([]byte{0x16, 0x03})
+				}
+				c.Close()
+			}
+		}()
+		client := newTestGuard(t, 0, s1)
+		logger, _ := logrustest.NewNullLogger()
+		l, err := newStreamLayer(client, "127.0.0.1:0", nil, logger)
+		require.NoError(t, err)
+		defer l.Close()
+
+		_, err = l.Dial(raft.ServerAddress(lis.Addr().String()), 5*time.Second)
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		require.Equal(t, 0, tracked(client))
+		later, err := net.Dial("tcp", lis.Addr().String())
+		require.NoError(t, err)
+		defer later.Close()
+		receive(t, accepted)
+		require.Equal(t, later.LocalAddr().String(), receive(t, accepted), "the listener accepted no redial")
+	})
+
 	t.Run("under enforcement, the layer refuses the stock transport and accepts TLS", func(t *testing.T) {
 		server := newTestGuard(t, 1, s1)
 		addr := newTestTransport(t, server).LocalAddr()

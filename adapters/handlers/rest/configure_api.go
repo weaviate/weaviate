@@ -456,8 +456,8 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		SeparateObjectsCompactions:          appState.ServerConfig.Config.Persistence.LSMSeparateObjectsCompactions,
 		MaxSegmentSize:                      appState.ServerConfig.Config.Persistence.LSMMaxSegmentSize,
 		CycleManagerRoutinesFactor:          appState.ServerConfig.Config.Persistence.LSMCycleManagerRoutinesFactor,
-		IndexRangeableInMemory:              appState.ServerConfig.Config.Persistence.IndexRangeableInMemory,
 		IndexRangeableInMemoryProps:         appState.ServerConfig.Config.Persistence.IndexRangeableInMemoryProps,
+		IndexFilterableMMapProps:            appState.ServerConfig.Config.Persistence.IndexFilterableMMapProps,
 		RootPath:                            appState.ServerConfig.Config.Persistence.DataPath,
 		QueryLimit:                          appState.ServerConfig.Config.QueryDefaults.Limit,
 		QueryMaximumResults:                 appState.ServerConfig.Config.QueryMaximumResults,
@@ -1725,9 +1725,7 @@ func shutdownHooks(d shutdownHooksConfig) (func(), func()) {
 			case <-stopped:
 				d.Report.Clients().GRPCStopped(stopTook, false)
 			case <-time.After(d.Timeout):
-				// Stop is not awaited: it blocks while GracefulStop waits on a
-				// handler that ignores ctx after its client disconnected
-				// (grpc/grpc-go#9393; fix #9394 targets v1.85.0).
+				// Stop is not awaited, so that it cannot delay Shutdown past Timeout.
 				d.Logger.Warn("grpc graceful stop timed out, forcing stop without waiting")
 				enterrors.GoWrapper(d.Server.Stop, d.Logger)
 				d.Report.Clients().GRPCStopped(time.Since(start), true)
@@ -2912,8 +2910,8 @@ func (r *raftAuthRef) set(apply func()) {
 }
 
 // hook applies a change of RAFT_AUTH_DISABLE_ENFORCEMENT to the open
-// connections. Before set, it does nothing. That is safe because the guard
-// reads the setting when it is built.
+// connections. Before set, it does nothing. That is safe because set runs
+// before ClusterService.Open, so no Raft connection exists yet.
 func (r *raftAuthRef) hook() error {
 	if apply := r.apply.Load(); apply != nil {
 		(*apply)()

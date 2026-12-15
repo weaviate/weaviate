@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
 	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/entities/models"
@@ -78,10 +79,13 @@ func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Princi
 		if prop.DataType == nil {
 			return nil, 0, fmt.Errorf("property must contain dataType")
 		}
-		// Skip the suffix check when merging an already-existing property so
-		// legacy schemas created before the restriction remain upsert-able.
+		// Skip the creation-only name checks when merging an already-existing
+		// property, so schemas holding such names stay upsert-able.
 		if merge && existingLowerNames[strings.ToLower(prop.Name)] {
 			continue
+		}
+		if err := schema.ValidateReservedPropertyNameIgnoringCase(prop.Name); err != nil {
+			return nil, 0, err
 		}
 		if err := schema.ValidateReservedPropertyNameSuffix(prop.Name); err != nil {
 			return nil, 0, err
@@ -292,6 +296,13 @@ func (h *Handler) DeleteClassVectorIndex(ctx context.Context, principal *models.
 	cfg, exists := class.VectorConfig[vectorIndexName]
 	if !exists {
 		return fmt.Errorf("%w: vector index %q not found in class %q", ErrNotFound, vectorIndexName, className)
+	}
+
+	// The cleanup task that finalizes a drop refuses such a name; applying the
+	// marker anyway would leave a drop that can never complete.
+	if !helpers.DropTaskAcceptsTargetVector(vectorIndexName) {
+		return fmt.Errorf("%w: vector index %q cannot be dropped because the drop cleanup does not support its name; delete the collection to remove it",
+			ErrValidation, vectorIndexName)
 	}
 
 	if modelsext.IsVectorIndexDropped(cfg) {

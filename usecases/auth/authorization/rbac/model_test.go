@@ -794,7 +794,7 @@ func freshPolicyDir(t *testing.T) string {
 func mustNew(t *testing.T, conf rbacconf.Config, authNconf config.Authentication, namespacesEnabled bool) *Manager {
 	t.Helper()
 	logger, _ := test.NewNullLogger()
-	m, err := New(freshPolicyDir(t), conf, authNconf, namespacesEnabled, nil, logger)
+	m, err := New(freshPolicyDir(t), conf, authNconf, namespacesEnabled, nil, logger, logger)
 	require.NoError(t, err)
 	return m
 }

@@ -207,7 +207,7 @@ func (l *streamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (n
 	}
 	var badCert *tls.CertificateVerificationError
 	switch {
-	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET):
+	case errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET):
 		l.logger.WithFields(logrus.Fields{
 			"action": "raft_auth_fallback",
 			"port":   portTCP.label,

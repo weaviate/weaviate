@@ -93,6 +93,13 @@ func TestRuntimeConfigHooks(t *testing.T) {
 		require.NoError(t, hook())
 		require.NoError(t, hook())
 		assert.Equal(t, 2, calls)
+
+		cfg := config.Config{}
+		require.NoError(t, config.FromEnv(&cfg))
+		parsed, err := config.ParseRuntimeConfig([]byte("raft_auth_disable_enforcement: true\n"))
+		require.NoError(t, err)
+		require.NoError(t, config.UpdateRuntimeConfig(logger, config.BuildRegisteredRuntimeConfig(&cfg), parsed, nil, hooks))
+		assert.Equal(t, 3, calls, "a change of the overrides file fires the hook")
 	})
 }
 

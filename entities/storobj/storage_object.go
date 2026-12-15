@@ -791,11 +791,6 @@ func (ko *Object) SearchResult(additional additional.Properties, tenant string) 
 
 	additionalProperties := models.AdditionalProperties{}
 	if ko.AdditionalProperties() != nil {
-		if interpretation, ok := additional.ModuleParams["interpretation"]; ok {
-			if interpretationValue, ok := interpretation.(bool); ok && interpretationValue {
-				additionalProperties["interpretation"] = ko.AdditionalProperties()["interpretation"]
-			}
-		}
 		if additional.Classification {
 			additionalProperties["classification"] = ko.AdditionalProperties()["classification"]
 		}
