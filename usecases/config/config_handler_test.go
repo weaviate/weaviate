@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-openapi/swag"
@@ -467,9 +468,11 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 // error substrings. Each row breaks at most one requirement.
 func TestConfigValidation_Namespaces(t *testing.T) {
 	const (
-		graphQLErr    = "NAMESPACES_ENABLED=true requires DISABLE_GRAPHQL=true"
-		rbacErr       = "NAMESPACES_ENABLED=true requires RBAC to be enabled"
-		staticUserErr = "NAMESPACES_ENABLED=true requires static API-key user names without ':'"
+		graphQLErr     = "NAMESPACES_ENABLED=true requires DISABLE_GRAPHQL=true"
+		rbacErr        = "NAMESPACES_ENABLED=true requires RBAC to be enabled"
+		staticUserErr  = "NAMESPACES_ENABLED=true requires static API-key user names without ':'"
+		unqualifiedErr = "which NAMESPACES_ENABLED=true never matches"
+		qualifiedErr   = "which only NAMESPACES_ENABLED=true can match"
 	)
 	tests := []struct {
 		name              string
@@ -479,6 +482,8 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 		// apiKeyUsers defaults to the single user "u".
 		apiKeyUsers    []string
 		apiKeyDisabled bool
+		persistence    Persistence
+		reindex        map[string][]string
 		// wantErrSubstr is empty when no namespace cross-field error is expected.
 		wantErrSubstr string
 	}{
@@ -535,6 +540,93 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 			apiKeyDisabled:    true,
 			wantErrSubstr:     "",
 		},
+		{
+			name:              "namespaces enabled with an unqualified collection for rangeable in memory — names both sources",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexRangeableInMemoryProps: map[string][]string{"Movies": {"price"}}},
+			wantErrSubstr: `INDEX_RANGEABLE_IN_MEMORY (persistence.indexRangeableInMemoryProps) names "Movies", ` +
+				unqualifiedErr + `: write it as "<namespace>:Movies"`,
+		},
+		{
+			name:              "namespaces enabled with an unqualified collection for filterable mmap — names both sources",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableMMapProps: map[string][]string{"Movies": {"title"}}},
+			wantErrSubstr:     `INDEX_FILTERABLE_MMAP (persistence.indexFilterableMMapProps) names "Movies"`,
+		},
+		{
+			name:              "namespaces enabled with a qualified collection — no namespace error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence: Persistence{
+				IndexRangeableInMemoryProps: map[string][]string{"acme:Movies": {"price"}},
+				IndexFilterableMMapProps:    map[string][]string{"acme:Movies": {"title"}},
+			},
+			wantErrSubstr: "",
+		},
+		{
+			name:              "namespaces enabled with an unqualified collection to reindex — names it",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			reindex:           map[string][]string{"Movies": {"title"}},
+			wantErrSubstr:     `REINDEX_INDEXES_AT_STARTUP (reindex_indexes_at_startup) names "Movies", ` + unqualifiedErr,
+		},
+		{
+			name:              "namespaces enabled with a qualified collection to reindex — no namespace error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			reindex:           map[string][]string{"acme:Movies": {"title"}},
+			wantErrSubstr:     "",
+		},
+		{
+			name:              "namespaces disabled with a qualified collection — names it",
+			namespacesEnabled: false,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableMMapProps: map[string][]string{"acme:Movies": {"title"}}},
+			wantErrSubstr:     `INDEX_FILTERABLE_MMAP (persistence.indexFilterableMMapProps) names "acme:Movies", ` + qualifiedErr,
+		},
+		{
+			name:              "namespaces enabled with every collection named — no namespace error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence: Persistence{
+				IndexRangeableInMemoryProps: map[string][]string{AllCollections: {AllProperties}},
+				IndexFilterableMMapProps:    map[string][]string{AllCollections: {AllProperties}},
+			},
+			wantErrSubstr: "",
+		},
+		{
+			name:              "namespaces disabled with a collection named — no namespace error",
+			namespacesEnabled: false,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableMMapProps: map[string][]string{"Movies": {"title"}}},
+			wantErrSubstr:     "",
+		},
+		{
+			name:              "namespaces enabled with a malformed collection — names the class-name error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableMMapProps: map[string][]string{"foo": {"title"}}},
+			wantErrSubstr:     `INDEX_FILTERABLE_MMAP (persistence.indexFilterableMMapProps) names "foo": 'foo' is not a valid class name`,
+		},
+		{
+			name:              "namespaces enabled with a malformed collection to reindex — names the class-name error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			reindex:           map[string][]string{"acme:foo": {"title"}},
+			wantErrSubstr:     `REINDEX_INDEXES_AT_STARTUP (reindex_indexes_at_startup) names "acme:foo": 'acme:foo' is not a valid class name`,
+		},
 	}
 
 	for _, tc := range tests {
@@ -550,9 +642,11 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 					// so Validate gets past Authentication.Validate to the namespace checks.
 					DBUsers: DbUsers{Enabled: true},
 				},
-				Authorization:  Authorization{Rbac: rbacconf.Config{Enabled: tc.rbacEnabled}},
-				DisableGraphQL: runtime.NewDynamicValue(tc.disableGraphQL),
-				Namespaces:     Namespaces{Enabled: tc.namespacesEnabled},
+				Authorization:           Authorization{Rbac: rbacconf.Config{Enabled: tc.rbacEnabled}},
+				DisableGraphQL:          runtime.NewDynamicValue(tc.disableGraphQL),
+				Namespaces:              Namespaces{Enabled: tc.namespacesEnabled},
+				Persistence:             tc.persistence,
+				ReindexIndexesAtStartup: tc.reindex,
 			}
 			err := c.Validate()
 			if tc.wantErrSubstr != "" {
@@ -561,7 +655,7 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 			} else if err != nil {
 				// Validate may still fail on an unrelated field such as Persistence,
 				// so the row only asserts that no namespace check fired.
-				for _, nsErr := range []string{graphQLErr, rbacErr, staticUserErr} {
+				for _, nsErr := range []string{graphQLErr, rbacErr, staticUserErr, unqualifiedErr, qualifiedErr} {
 					assert.NotContains(t, err.Error(), nsErr)
 				}
 			}
@@ -587,9 +681,83 @@ func TestBackupGCSUseGRPCOrDefault(t *testing.T) {
 	}
 }
 
+// The deprecated config-file bool must still keep every rangeable bucket in memory.
+func TestLoadConfigIndexRangeableInMemoryBool(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		// json, when set, is the whole file, written as config.json instead
+		json     string
+		env      string
+		expected map[string][]string
+		// warning is the deprecation warning's advice, empty when none is logged
+		warning string
+	}{
+		{
+			name:     "bool alone keeps everything in memory",
+			yaml:     "indexRangeableInMemory: true",
+			expected: map[string][]string{AllCollections: {AllProperties}},
+			warning:  "set INDEX_RANGEABLE_IN_MEMORY=true instead",
+		},
+		{
+			name:     "bool wins over the map in the same file",
+			yaml:     "indexRangeableInMemory: true\n  indexRangeableInMemoryProps: {Movies: [price]}",
+			expected: map[string][]string{AllCollections: {AllProperties}},
+			warning:  "replaces persistence.indexRangeableInMemoryProps",
+		},
+		{
+			name:     "environment wins over the bool",
+			yaml:     "indexRangeableInMemory: true",
+			env:      "Movies:price",
+			expected: map[string][]string{"Movies": {"price"}},
+			warning:  "has no effect, since INDEX_RANGEABLE_IN_MEMORY is set",
+		},
+		{
+			name: "false changes nothing",
+			yaml: "indexRangeableInMemory: false",
+		},
+		{
+			name:     "bool read from a json file",
+			json:     `{"persistence": {"indexRangeableInMemory": true}}`,
+			expected: map[string][]string{AllCollections: {AllProperties}},
+			warning:  "set INDEX_RANGEABLE_IN_MEMORY=true instead",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(indexRangeableInMemoryEnv, tt.env)
+			path, content := filepath.Join(t.TempDir(), "config.yaml"), "persistence:\n  "+tt.yaml+"\n"
+			if tt.json != "" {
+				path, content = filepath.Join(t.TempDir(), "config.json"), tt.json
+			}
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+			weaviateConfig := &WeaviateConfig{}
+			flags := &swag.CommandLineOptionsGroup{Options: &Flags{ConfigFile: path}}
+			logger, hook := logrustest.NewNullLogger()
+			require.NoError(t, weaviateConfig.LoadConfig(flags, logger))
+
+			assert.Equal(t, tt.expected, weaviateConfig.Config.Persistence.IndexRangeableInMemoryProps)
+			var warnings []string
+			for _, e := range hook.AllEntries() {
+				if strings.Contains(e.Message, "indexRangeableInMemory is deprecated") {
+					warnings = append(warnings, e.Message)
+				}
+			}
+			if tt.warning == "" {
+				assert.Empty(t, warnings)
+				return
+			}
+			require.Len(t, warnings, 1)
+			assert.Contains(t, warnings[0], tt.warning)
+		})
+	}
+}
+
 // A config file is unmarshalled straight into Persistence, past every refusal
 // the environment parser makes.
-func TestPersistenceValidateIndexRangeableInMemoryProps(t *testing.T) {
+func TestPersistenceValidateIndexCollectionProps(t *testing.T) {
 	tests := []struct {
 		name   string
 		props  map[string][]string
@@ -607,9 +775,42 @@ func TestPersistenceValidateIndexRangeableInMemoryProps(t *testing.T) {
 			props: map[string][]string{"Foo": {AllProperties}},
 		},
 		{
+			name:  "every collection",
+			props: map[string][]string{AllCollections: {AllProperties}},
+		},
+		{
+			name:   "named properties of every collection are refused",
+			props:  map[string][]string{AllCollections: {"price"}},
+			errMsg: "every collection takes only",
+		},
+		{
+			name:   "every collection with no properties is refused",
+			props:  map[string][]string{AllCollections: {}},
+			errMsg: "every collection takes only",
+		},
+		{
+			name:  "a namespaced collection",
+			props: map[string][]string{"acme:Foo": {"price"}},
+		},
+		{
+			name:   "a namespace starting with an uppercase letter is refused",
+			props:  map[string][]string{"Acme:Foo": {"price"}},
+			errMsg: "not a valid class name",
+		},
+		{
 			name:   "a collection with no properties is refused",
 			props:  map[string][]string{"Foo": {}},
 			errMsg: "with no properties",
+		},
+		{
+			name:   "a property starting with an uppercase letter is refused",
+			props:  map[string][]string{"Foo": {"price", "Weight"}},
+			errMsg: `property "Weight" starts with an uppercase letter`,
+		},
+		{
+			name:   "a property name the schema cannot hold is refused as invalid",
+			props:  map[string][]string{"Foo": {"émail"}},
+			errMsg: `'émail' is not a valid property name`,
 		},
 		{
 			name:   "a key that is not a collection name is refused",
@@ -618,16 +819,34 @@ func TestPersistenceValidateIndexRangeableInMemoryProps(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			p := Persistence{DataPath: "./data", IndexRangeableInMemoryProps: tt.props}
-			err := p.Validate()
-			if tt.errMsg != "" {
-				require.ErrorContains(t, err, tt.errMsg)
-				return
-			}
-			require.NoError(t, err)
-		})
+	fields := []struct {
+		name string
+		set  func(*Persistence, map[string][]string)
+	}{
+		{
+			name: "persistence.indexRangeableInMemoryProps",
+			set:  func(p *Persistence, m map[string][]string) { p.IndexRangeableInMemoryProps = m },
+		},
+		{
+			name: "persistence.indexFilterableMMapProps",
+			set:  func(p *Persistence, m map[string][]string) { p.IndexFilterableMMapProps = m },
+		},
+	}
+
+	for _, field := range fields {
+		for _, tt := range tests {
+			t.Run(field.name+"/"+tt.name, func(t *testing.T) {
+				p := Persistence{DataPath: "./data"}
+				field.set(&p, tt.props)
+				err := p.Validate()
+				if tt.errMsg != "" {
+					require.ErrorContains(t, err, tt.errMsg)
+					require.ErrorContains(t, err, field.name)
+					return
+				}
+				require.NoError(t, err)
+			})
+		}
 	}
 }
 

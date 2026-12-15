@@ -85,48 +85,55 @@ func TestAuthorizeAndRequireActiveNamespace(t *testing.T) {
 
 			principal := &models.Principal{
 				Username: "alpha:alice", Namespace: "alpha", UserType: models.UserTypeInputDb,
+				Groups: []string{"editors"},
 			}
 			if !tt.denied {
 				grantDataRead(t, m, principal.Username)
 			}
+			ctx := context.WithValue(context.Background(), "sourceIp", "10.0.0.1")
+			ctx = context.WithValue(ctx, "clientIdentifier", "weaviate-client-python/4.10.0")
 
-			err = m.AuthorizeAndRequireActiveNamespace(context.Background(), principal,
+			err = m.AuthorizeAndRequireActiveNamespace(ctx, principal,
 				authorization.READ, qualifiedClass, authorization.CollectionsData(qualifiedClass)...)
 
 			var forbidden authzErrors.Forbidden
 			if tt.wantForbidden {
 				require.ErrorAs(t, err, &forbidden)
-				require.False(t, namespaceRefusalLogged(hook, qualifiedClass),
+				require.Nil(t, namespaceRefusal(hook, qualifiedClass),
 					"a denied caller must not appear as a namespace refusal")
 				return
 			}
 			if tt.wantErr == nil {
 				require.NoError(t, err)
-				require.False(t, namespaceRefusalLogged(hook, qualifiedClass))
+				require.Nil(t, namespaceRefusal(hook, qualifiedClass))
 				return
 			}
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantErr, err, "the sentinel must reach the caller unwrapped")
 			require.False(t, errors.As(err, &forbidden),
 				"the namespace sentinel must not reach the caller as a permission failure")
-			require.True(t, namespaceRefusalLogged(hook, qualifiedClass),
-				"the refusal must be visible in the audit log")
+			refusal := namespaceRefusal(hook, qualifiedClass)
+			require.NotNil(t, refusal, "the refusal must be visible in the audit log")
+			require.Equal(t, "authorize", refusal.Data["audit_mode"])
+			require.Equal(t, "10.0.0.1", refusal.Data["source_ip"])
+			require.Equal(t, "weaviate-client-python/4.10.0", refusal.Data["client_identifier"])
+			require.Equal(t, principal.Groups, refusal.Data["groups"])
 		})
 	}
 }
 
-// namespaceRefusalLogged reports whether the audit log carries this class's
-// namespace refusal.
-func namespaceRefusalLogged(hook *test.Hook, class string) bool {
+// namespaceRefusal returns the audit log's namespace refusal for this class, or
+// nil when there is none.
+func namespaceRefusal(hook *test.Hook, class string) *logrus.Entry {
 	for _, e := range hook.AllEntries() {
 		if e.Level != logrus.InfoLevel || !strings.Contains(e.Message, "namespace refused the request") {
 			continue
 		}
 		if got, ok := e.Data["class"].(string); ok && got == class {
-			return true
+			return e
 		}
 	}
-	return false
+	return nil
 }
 
 // grantDataRead gives the user READ over the whole data domain, so a row's

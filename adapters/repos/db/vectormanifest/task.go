@@ -78,7 +78,7 @@ func (i taskIndex) validate() error {
 	if i.PhysicalID == "" {
 		return errors.New("empty physical id")
 	}
-	err := validateID(i.PhysicalID)
+	err := validateID(i.PhysicalID, i.IndexType)
 	if err != nil {
 		return fmt.Errorf("physical id: %w", err)
 	}
