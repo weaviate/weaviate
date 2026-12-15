@@ -1719,9 +1719,7 @@ func shutdownHooks(d shutdownHooksConfig) (func(), func()) {
 			case <-stopped:
 				d.Report.Clients().GRPCStopped(stopTook, false)
 			case <-time.After(d.Timeout):
-				// Stop is not awaited: it blocks while GracefulStop waits on a
-				// handler that ignores ctx after its client disconnected
-				// (grpc/grpc-go#9393; fix #9394 targets v1.85.0).
+				// Stop is not awaited, so that it cannot delay Shutdown past Timeout.
 				d.Logger.Warn("grpc graceful stop timed out, forcing stop without waiting")
 				enterrors.GoWrapper(d.Server.Stop, d.Logger)
 				d.Report.Clients().GRPCStopped(time.Since(start), true)
