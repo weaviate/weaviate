@@ -69,9 +69,10 @@ type UserGetter interface {
 	GetUsers(userIds ...string) (map[string]apikey.UserView, error)
 }
 
-// InertController backs the role API on a cluster with RBAC disabled: every
-// mutation returns nil without effect and every RBAC getter returns the empty
-// value. GetUsers delegates to Users, because user existence is not RBAC state.
+// InertController protects stored RBAC state if a handler bypasses requireRBAC
+// while RBAC is disabled. RBAC reads return zero values and mutations return
+// nil without changing state. GetUsers delegates to Users because user existence
+// is independent of RBAC.
 type InertController struct {
 	Users UserGetter
 }

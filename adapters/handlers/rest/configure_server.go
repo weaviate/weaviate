@@ -200,9 +200,10 @@ func configureAuthorizer(appState *state.State) error {
 	return nil
 }
 
-// roleAPIController returns the controller behind the /authz endpoints, which
-// is authz.InertController when RBAC is disabled. A mutation InertController
-// accepts does not take effect when RBAC is enabled later.
+// roleAPIController selects authz.InertController when RBAC is disabled, even
+// though requireRBAC rejects requests with 422. RAFT still persists RBAC state,
+// so writes from an unguarded handler could otherwise take effect when RBAC
+// is re-enabled.
 func roleAPIController(rbacEnabled bool, raft authz.ControllerAndGetUsers) authz.ControllerAndGetUsers {
 	if rbacEnabled {
 		return raft
