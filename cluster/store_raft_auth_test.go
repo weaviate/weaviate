@@ -566,6 +566,33 @@ func TestRaftAuthStatus(t *testing.T) {
 	})
 }
 
+func TestApplyRaftAuthSetting(t *testing.T) {
+	t.Run("at agreed level 1, clearing the setting closes a tracked plaintext connection and sets the working gauge to 1", func(t *testing.T) {
+		ms, reg := newRaftAuthStore(t, testRaftAuthSecret, true)
+		st := ms.store
+		initTestStore(t, st)
+		grantPreVotes(t, st.raftTransport)
+		require.NoError(t, st.raiseAuthLevel(1))
+
+		// A served pre-vote means the store accepted and tracked the old
+		// peer's plaintext connection.
+		peer := newDialRecorder(t)
+		require.NoError(t, testPreVote(t, peer.transport(t), st.raftTransport.LocalAddr()))
+		conn := <-peer.dialled
+		requireLevelGauges(t, reg, 1, 0)
+
+		require.NoError(t, ms.cfg.RaftAuthDisableEnforcement.SetValue(false))
+		NewRaft(clustermocks.NewMockNodeSelector(), st, nil).ApplyRaftAuthSetting()
+
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+		_, err := conn.Read(make([]byte, 1))
+		require.Error(t, err)
+		var ne net.Error
+		require.False(t, errors.As(err, &ne) && ne.Timeout(), "the store closed the tracked connection: %v", err)
+		requireLevelGauges(t, reg, 1, 1)
+	})
+}
+
 func TestNewFSMRaftAuthGuard(t *testing.T) {
 	const (
 		storeSecret = "store-raft-auth-secret-0123456789abcdef"
@@ -1516,6 +1543,38 @@ func newStockTransport(t *testing.T) *raft.NetworkTransport {
 	t.Helper()
 	trans, err := raft.NewTCPTransport("127.0.0.1:0", nil, 2, time.Second, io.Discard)
 	require.NoError(t, err)
+	t.Cleanup(func() { trans.Close() })
+	return trans
+}
+
+// dialRecorder is an old peer's stream layer, like the one raft's TCP
+// transport uses. It sends each connection it dials to dialled for the test
+// to read. dialled holds one connection, so a test that dials twice must
+// read dialled in between.
+type dialRecorder struct {
+	net.Listener
+	dialled chan net.Conn
+}
+
+func newDialRecorder(t *testing.T) *dialRecorder {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	return &dialRecorder{Listener: lis, dialled: make(chan net.Conn, 1)}
+}
+
+func (r *dialRecorder) Dial(addr raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
+	conn, err := net.DialTimeout("tcp", string(addr), timeout)
+	if err == nil {
+		r.dialled <- conn
+	}
+	return conn, err
+}
+
+// transport returns a stock raft transport over r.
+func (r *dialRecorder) transport(t *testing.T) *raft.NetworkTransport {
+	t.Helper()
+	trans := raft.NewNetworkTransport(r, 2, time.Second, io.Discard)
 	t.Cleanup(func() { trans.Close() })
 	return trans
 }

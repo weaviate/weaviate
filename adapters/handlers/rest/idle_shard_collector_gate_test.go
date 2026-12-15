@@ -99,7 +99,7 @@ func TestRuntimeOverridesReachTheIdleShardCollectorThroughTheHooks(t *testing.T)
 	require.NoError(t, err)
 	ref := &idleShardCollectorRef{}
 	appState := &state.State{Logger: logger, Crons: crons, ServerConfig: &config.WeaviateConfig{Config: cfg}}
-	hooks, err := runtimeConfigHooks(appState, t.Context(), ref)
+	hooks, err := runtimeConfigHooks(appState, t.Context(), ref, &raftAuthRef{})
 	require.NoError(t, err)
 	require.Contains(t, hooks, idleShardCollectorHookKey, "registered while the DB and the collector do not exist yet, as at startup")
 
