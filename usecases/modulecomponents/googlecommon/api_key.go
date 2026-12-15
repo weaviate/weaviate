@@ -9,7 +9,7 @@
 //  CONTACT: hello@weaviate.io
 //
 
-package apikey
+package googlecommon
 
 import (
 	"context"
@@ -23,16 +23,16 @@ import (
 	"golang.org/x/oauth2/google"
 )
 
-type GoogleApiKey struct {
+type ApiKey struct {
 	mutex sync.RWMutex
 	token *oauth2.Token
 }
 
-func NewGoogleApiKey() *GoogleApiKey {
-	return &GoogleApiKey{}
+func NewApiKey() *ApiKey {
+	return &ApiKey{}
 }
 
-func (g *GoogleApiKey) GetApiKey(ctx context.Context, envApiKeyValue string, useGenerativeAIEndpoint, useGoogleAuth bool) (string, error) {
+func (g *ApiKey) GetApiKey(ctx context.Context, envApiKeyValue string, useGenerativeAIEndpoint, useGoogleAuth bool) (string, error) {
 	if useGenerativeAIEndpoint {
 		if apiKey := modulecomponents.GetValueFromContext(ctx, "X-Goog-Studio-Api-Key"); apiKey != "" {
 			return apiKey, nil
@@ -68,14 +68,14 @@ func (g *GoogleApiKey) GetApiKey(ctx context.Context, envApiKeyValue string, use
 		"nor in environment variable under PALM_APIKEY or GOOGLE_APIKEY"))
 }
 
-func (g *GoogleApiKey) getAuthToken(ctx context.Context) (string, error) {
+func (g *ApiKey) getAuthToken(ctx context.Context) (string, error) {
 	if accessToken := g.getAccessToken(); accessToken != "" {
 		return accessToken, nil
 	}
 	return g.updateAndGetAccessToken(ctx)
 }
 
-func (g *GoogleApiKey) updateAndGetAccessToken(ctx context.Context) (string, error) {
+func (g *ApiKey) updateAndGetAccessToken(ctx context.Context) (string, error) {
 	g.mutex.Lock()
 	defer g.mutex.Unlock()
 	// This method checks all possible places for Google credentials and if successful gets the token source
@@ -93,7 +93,7 @@ func (g *GoogleApiKey) updateAndGetAccessToken(ctx context.Context) (string, err
 	return token.AccessToken, nil
 }
 
-func (g *GoogleApiKey) getAccessToken() string {
+func (g *ApiKey) getAccessToken() string {
 	g.mutex.RLock()
 	defer g.mutex.RUnlock()
 

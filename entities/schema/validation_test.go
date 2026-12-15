@@ -12,6 +12,7 @@
 package schema
 
 import (
+	"fmt"
 	"regexp"
 	"regexp/syntax"
 	"strings"
@@ -134,6 +135,38 @@ func TestValidateReservedPropertyName(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if err := ValidateReservedPropertyName(tt.args.name); (err != nil) != tt.wantErr {
 				t.Errorf("ValidateReservedPropertyName() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateReservedPropertyNameIgnoringCase(t *testing.T) {
+	tests := []struct {
+		input   string
+		wantErr bool
+	}{
+		{input: "_additional", wantErr: true},
+		{input: "_id", wantErr: true},
+		{input: "id", wantErr: true},
+		{input: "_ID", wantErr: true},
+		{input: "_Id", wantErr: true},
+		{input: "_iD", wantErr: true},
+		{input: "ID", wantErr: true},
+		{input: "Id", wantErr: true},
+		{input: "iD", wantErr: true},
+		{input: "_ADDITIONAL", wantErr: true},
+		{input: "_Additional", wantErr: true},
+		{input: "_idx", wantErr: false},
+		{input: "my_id", wantErr: false},
+		{input: "identifier", wantErr: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			err := ValidateReservedPropertyNameIgnoringCase(tt.input)
+			if tt.wantErr {
+				require.EqualError(t, err, fmt.Sprintf("'%s' is a reserved property name", tt.input))
+			} else {
+				require.NoError(t, err)
 			}
 		})
 	}
