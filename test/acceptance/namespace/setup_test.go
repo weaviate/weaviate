@@ -39,6 +39,19 @@ func uniqueNS() string {
 	return fmt.Sprintf("ns%d", nsCounter.Add(1))
 }
 
+// homeNodeCounter backs createNamespace.
+var homeNodeCounter atomic.Int64
+
+// createNamespace gives the namespace one home node, as production namespaces
+// have, taking the cluster's nodes in turn. Left to the cluster it would get
+// all three, and each of its single-tenant classes three shards.
+func createNamespace(t *testing.T, name string) {
+	t.Helper()
+	nodes := []string{docker.Weaviate0, docker.Weaviate1, docker.Weaviate2}
+	homeNode := nodes[homeNodeCounter.Add(1)%int64(len(nodes))]
+	helper.CreateNamespaceWithHomeNode(t, name, homeNode, adminKey)
+}
+
 // roleCounter backs uniqueRole.
 var roleCounter atomic.Int64
 

@@ -61,7 +61,7 @@ func TestNamespaces_DeleteHappyPath(t *testing.T) {
 	qualifiedAlias := ns + ":" + aliasName
 	qualifiedUser := ns + ":" + userID
 
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 	userKey := createNamespacedUser(t, userID, ns, adminKey)
 	helper.CreateClassAuth(t, &models.Class{
 		Class:      className,
@@ -97,7 +97,7 @@ func TestNamespaces_DeleteUserAuthBlockedClusterWide(t *testing.T) {
 	ns := uniqueNS()
 	const userID = "bob"
 
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 	userKey := createNamespacedUser(t, userID, ns, adminKey)
 
 	// Sanity: the user can authenticate before the delete.
@@ -144,7 +144,7 @@ func TestNamespaces_RecreateAfterDelete(t *testing.T) {
 		className = "Movies"
 	)
 
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 	// On NS-enabled clusters QualifyForCreate rejects principals without a
 	// namespace claim, so class creation must run as a namespaced user.
 	userKey := createNamespacedUser(t, userID, ns, adminKey)
@@ -187,7 +187,7 @@ func TestNamespaces_RecreateAfterDelete(t *testing.T) {
 func TestNamespaces_DeleteIsIdempotent(t *testing.T) {
 	t.Parallel()
 	ns := uniqueNS()
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 
 	// First DELETE: 202.
 	helper.DeleteNamespace(t, ns, adminKey, helper.WithoutWaitForCleanup())
@@ -222,7 +222,7 @@ func TestNamespaces_ConcurrentDeleteAndAddClass(t *testing.T) {
 	const className = "Films"
 	qualifiedClass := ns + ":" + className
 
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 	userKey := createNamespacedUser(t, "carol", ns, adminKey)
 	// No explicit user cleanup: the namespace delete below removes the
 	// user as part of the cascade.
@@ -268,7 +268,7 @@ func TestNamespaces_DeleteWhileBatchInsertInFlight(t *testing.T) {
 	)
 	qualifiedClass := ns + ":" + className
 
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 	userKey := createNamespacedUser(t, userID, ns, adminKey)
 	helper.CreateClassAuth(t, &models.Class{
 		Class:      className,
@@ -343,7 +343,7 @@ func TestNamespaces_DeleteWhileBatchInsertInFlight(t *testing.T) {
 
 	// (c) Namespace can be recreated cleanly with the same class name —
 	// a torn cleanup would surface here as a create failure or stale state.
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 	t.Cleanup(func() { helper.DeleteNamespace(t, ns, adminKey) })
 	userKey2 := createNamespacedUser(t, userID, ns, adminKey)
 	helper.CreateClassAuth(t, &models.Class{

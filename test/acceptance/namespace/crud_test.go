@@ -30,7 +30,7 @@ func TestNamespaces_CRUD_HappyPath(t *testing.T) {
 	t.Parallel()
 	name := uniqueNS()
 
-	helper.CreateNamespace(t, name, adminKey)
+	createNamespace(t, name)
 
 	t.Run("list contains created namespace", func(t *testing.T) {
 		got := helper.ListNamespaces(t, adminKey)
@@ -70,7 +70,7 @@ func TestNamespaces_CreateDuplicate_Conflict(t *testing.T) {
 	t.Parallel()
 	name := uniqueNS()
 
-	helper.CreateNamespace(t, name, adminKey)
+	createNamespace(t, name)
 	t.Cleanup(func() { helper.DeleteNamespace(t, name, adminKey) })
 
 	_, err := helper.Client(t).Namespaces.CreateNamespace(
@@ -214,7 +214,7 @@ func TestNamespaces_UpdateHomeNode_Invalid(t *testing.T) {
 	t.Parallel()
 	name := uniqueNS()
 
-	helper.CreateNamespace(t, name, adminKey)
+	createNamespace(t, name)
 	t.Cleanup(func() { helper.DeleteNamespace(t, name, adminKey) })
 
 	_, err := helper.Client(t).Namespaces.UpdateNamespace(

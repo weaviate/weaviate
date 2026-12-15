@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/client/nodes"
+	"github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/test/helper"
 )
@@ -90,6 +91,34 @@ func TestNamespaces_CollectionPinsToHomeNode(t *testing.T) {
 		assert.Equal(c, ns+":Movies", home[0].Class)
 		assert.Zero(c, other, "no shards expected outside home_node")
 	}, 30*time.Second, 500*time.Millisecond, "collection shard never landed on home_node %q", homeNode)
+}
+
+// TestNamespaces_CreateRefusedWhileHomeNodeDown refuses a create without
+// desiredCount while the namespace's only home node is down. It runs serially,
+// because withNodeStopped stops a node the package's other tests share.
+func TestNamespaces_CreateRefusedWhileHomeNodeDown(t *testing.T) {
+	_, userKey := newNamespaceOnNode(t, restartNodeName)
+
+	withNodeStopped(t, restartNodeName, nil, func(t *testing.T) {
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			resp, err := helper.Client(t).Nodes.NodesGet(nodes.NewNodesGetParams(), helper.CreateAuth(adminKey))
+			if !assert.NoError(c, err) {
+				return
+			}
+			for _, n := range resp.Payload.Nodes {
+				assert.NotEqual(c, restartNodeName, n.Name)
+			}
+		}, 30*time.Second, 500*time.Millisecond, "GET /v1/nodes never stopped listing %q", restartNodeName)
+
+		_, err := helper.Client(t).Schema.SchemaObjectsCreate(
+			schema.NewSchemaObjectsCreateParams().WithObjectClass(&models.Class{Class: "Movies"}),
+			helper.CreateAuth(userKey),
+		)
+		var unproc *schema.SchemaObjectsCreateUnprocessableEntity
+		require.ErrorAs(t, err, &unproc)
+		require.NotEmpty(t, unproc.Payload.Error)
+		assert.Contains(t, unproc.Payload.Error[0].Message, "desiredCount must be between 1 and 512, got: 0")
+	})
 }
 
 // TestNamespaces_TenantPinsToHomeNode covers tenant placement on a

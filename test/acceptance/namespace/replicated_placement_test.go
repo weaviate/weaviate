@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/client/namespaces"
+	"github.com/weaviate/weaviate/client/objects"
 	"github.com/weaviate/weaviate/client/replication"
 	"github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/cluster/router/types"
@@ -66,16 +67,53 @@ func TestNamespaces_ReplicatedPlacement(t *testing.T) {
 	}, userKey)
 	t.Cleanup(func() { helper.DeleteClassAuth(t, ns+":Movies", adminKey) })
 
-	t.Run("an RF=3 class has one shard on every home node", func(t *testing.T) {
+	t.Run("an RF=3 class has a shard per home node, each on every home node", func(t *testing.T) {
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			owners, ok := shardOwners(t, c, ns+":Movies", adminKey)
-			if !ok || !assert.Len(c, owners, 1, "expected one shard, got %v", owners) {
+			if !ok || !assert.Len(c, owners, len(homeNodes), "expected a shard per home node, got %v", owners) {
 				return
 			}
 			for _, nodes := range owners {
 				assert.ElementsMatch(c, homeNodes, nodes)
 			}
-		}, 30*time.Second, 500*time.Millisecond, "the RF=3 shard never sat on all three home nodes")
+		}, 30*time.Second, 500*time.Millisecond, "the RF=3 class never had a shard per home node on all three")
+	})
+
+	t.Run("an RF=1 class with desiredCount 3 puts one shard on each home node", func(t *testing.T) {
+		helper.CreateClassAuth(t, &models.Class{
+			Class:             "Shows",
+			Properties:        []*models.Property{{Name: "title", DataType: []string{"text"}}},
+			ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			ShardingConfig:    map[string]any{"desiredCount": 3},
+		}, userKey)
+		t.Cleanup(func() { helper.DeleteClassAuth(t, ns+":Shows", adminKey) })
+
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			owners, ok := shardOwners(t, c, ns+":Shows", adminKey)
+			if !ok || !assert.Len(c, owners, 3, "expected three shards, got %v", owners) {
+				return
+			}
+			var placed []string
+			for _, nodes := range owners {
+				placed = append(placed, nodes...)
+			}
+			assert.ElementsMatch(c, homeNodes, placed)
+		}, 30*time.Second, 500*time.Millisecond, "the three shards never sat one on each home node")
+
+		written := seedObjects(t, "Shows", userKey, 30)
+		c := helper.NewClient(t, uriForNode(t, homeNodes[1]))
+		helper.WaitForClassVia(t, c, "Shows", userKey)
+		class, limit := "Shows", int64(100)
+		resp, err := c.Objects.ObjectsList(
+			objects.NewObjectsListParams().WithClass(&class).WithLimit(&limit),
+			helper.CreateAuth(userKey),
+		)
+		require.NoError(t, err)
+		listed := make([]strfmt.UUID, 0, len(resp.Payload.Objects))
+		for _, obj := range resp.Payload.Objects {
+			listed = append(listed, obj.ID)
+		}
+		assert.ElementsMatch(t, written, listed)
 	})
 
 	t.Run("an object written at ALL reads back at ONE from each node", func(t *testing.T) {

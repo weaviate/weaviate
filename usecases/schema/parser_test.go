@@ -345,6 +345,18 @@ func TestParserDefaultShardingCount(t *testing.T) {
 		require.Equal(t, 12, sc.DesiredCount)
 	})
 
+	t.Run("override with 12 replaces a passed node count", func(t *testing.T) {
+		cs := fakes.NewFakeClusterState()
+		dsc := configRuntime.NewDynamicValue(12)
+		p := NewParser(cs, dummyParseVectorConfig, fakeValidator{}, fakeModulesProvider{}, nil, dsc)
+
+		class := &models.Class{Class: "Test", VectorIndexType: hnswT}
+		require.NoError(t, p.parseClassWithNodeCount(class, 3))
+
+		sc := class.ShardingConfig.(config.Config)
+		require.Equal(t, 12, sc.DesiredCount)
+	})
+
 	t.Run("user explicit desiredCount wins over override", func(t *testing.T) {
 		cs := fakes.NewFakeClusterState()
 		dsc := configRuntime.NewDynamicValue(12)

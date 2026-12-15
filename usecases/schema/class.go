@@ -187,18 +187,23 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	// migrate only after validation in completed
 	h.migrateClassSettings(cls)
 
-	// Reject explicit desiredCount != 1 before ParseClass replaces the raw
-	// map — once parsed we can't distinguish user-asked-for-3 from the
-	// NodeCount default.
+	// An omitted desiredCount defaults to the namespace's live home-node count, or
+	// to a positive DEFAULT_SHARDING_COUNT. A class whose namespace is not found
+	// parses with ParseClass, and namespaceCandidates refuses it below.
+	var ns api.Namespace
+	found := false
 	if h.config.Namespaces.Enabled {
-		if err := rejectExplicitMultiShardOnNamespacedClass(cls.ShardingConfig); err != nil {
-			return nil, 0, err
-		}
+		ns, found = h.namespacesExister.GetNamespace(namespacing.NamespaceFromQualified(cls.Class))
 	}
-
-	if err := h.parser.ParseClass(cls); err != nil {
+	if found {
+		err = h.parser.parseClassWithNodeCount(cls, h.liveHomeNodeCount(ns))
+	} else {
+		err = h.parser.ParseClass(cls)
+	}
+	if err != nil {
 		return nil, 0, err
 	}
+	shardingCfg := cls.ShardingConfig.(shardingcfg.Config)
 
 	// This check fails fast on the local schema, which can lag the leader.
 	// The authoritative cap check runs in the schema FSM's PreApplyFilter
@@ -222,27 +227,9 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 		}
 	}
 
-	candidates, err := h.namespaceCandidates(cls.Class, cls.ReplicationConfig.Factor)
-	if err != nil {
-		return nil, 0, err
-	}
-	shardingCfg := cls.ShardingConfig.(shardingcfg.Config)
-	if h.config.Namespaces.Enabled && !schema.MultiTenancyEnabled(cls) {
-		// A namespaced class has one shard, and InitState puts its replicas on
-		// the first factor nodes namespaceCandidates returned.
-		shardingCfg.DesiredCount = 1
-		shardingCfg.DesiredVirtualCount = shardingCfg.DesiredCount * shardingCfg.VirtualPerPhysical
-		shardingCfg.ActualCount = shardingCfg.DesiredCount
-		shardingCfg.ActualVirtualCount = shardingCfg.DesiredVirtualCount
-		cls.ShardingConfig = shardingCfg
-	}
-
-	// Per-collection shard cap. Config-time check only — shard count comes
-	// straight from the (post-namespace-override) DesiredCount, no live
-	// state to consult. Multi-tenant collections set DesiredCount=0 (shards
-	// are created per-tenant on demand) so the cap is naturally satisfied
-	// for those; the check meaningfully constrains single-tenant
-	// configurations only.
+	// The shard cap checks the parsed DesiredCount, with no live state to
+	// consult. A multi-tenant class has DesiredCount 0, since its shards are
+	// created per tenant, so the cap constrains single-tenant classes only.
 	if dv := h.config.UsageLimits.MaxShardsPerCollection; dv != nil {
 		shardCap := dv.Get()
 		if shardCap >= 0 {
@@ -253,6 +240,10 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 		}
 	}
 
+	candidates, err := h.namespaceCandidates(cls.Class, cls.ReplicationConfig.Factor)
+	if err != nil {
+		return nil, 0, err
+	}
 	if !schema.MultiTenancyEnabled(cls) {
 		if err := shardingCfg.ValidateForCreate(); err != nil {
 			return nil, 0, err
@@ -277,22 +268,10 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	return cls, version, err
 }
 
-// rejectExplicitMultiShardOnNamespacedClass rejects an explicit
-// desiredCount != 1. ParseConfig with nodeCount=1 folds default and
-// explicit-1 together; anything else came from the user. Parse errors
-// fall through to parser.ParseClass below.
-func rejectExplicitMultiShardOnNamespacedClass(shardingConfig any) error {
-	if _, ok := shardingConfig.(map[string]interface{}); !ok {
-		return nil
-	}
-	cfg, err := shardingcfg.ParseConfig(shardingConfig, 1)
-	if err != nil {
-		return nil
-	}
-	if cfg.DesiredCount != 1 {
-		return fmt.Errorf("desiredCount is limited to 1 (got %d)", cfg.DesiredCount)
-	}
-	return nil
+// liveHomeNodeCount counts the home nodes of ns among memberlist's live members,
+// the nodes a create without namespaces counts for its default desiredCount.
+func (h *Handler) liveHomeNodeCount(ns api.Namespace) int {
+	return len(ns.PlacementNodes(h.clusterState.AllNames()))
 }
 
 // namespaceCandidates returns every home node that is a storage candidate, in
