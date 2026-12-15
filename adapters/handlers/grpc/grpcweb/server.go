@@ -42,17 +42,22 @@ import (
 // are authenticated before the transcoder reads their body. A query is
 // bounded by the server's write timeout; see withQueryDeadline.
 func NewHandler(grpcServer *grpc.Server, state *state.State, tracker *Tracker) (http.Handler, error) {
+	return newHandler(grpcServer, state, tracker, auth.NewHandlerFromState(state))
+}
+
+func newHandler(grpcServer *grpc.Server, state *state.State, tracker *Tracker, authHandler *auth.Handler) (http.Handler, error) {
 	opts := []vanguard.ServiceOption{}
 	opts = append(opts, vanguard.WithMaxMessageBufferBytes(msgBufferLimit(state.ServerConfig.Config.GRPC.MaxMsgSize)))
 	transcoder, err := vanguardgrpc.NewTranscoder(grpcServer, vanguard.WithDefaultServiceOptions(opts...))
 	if err != nil {
 		return nil, fmt.Errorf("build grpc-web transcoder: %w", err)
 	}
-	return cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(tracker.wrap(withAuth(auth.NewHandlerFromState(state), withQueryDeadline(transcoder)))), nil
+	return cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(tracker.wrap(withQueryDeadline(withAuth(authHandler, transcoder)))), nil
 }
 
 // withAuth rejects unauthenticated requests before the transcoder buffers and
-// decodes the body. It sits under CORS so preflights need no credentials.
+// decodes the body. It sits under CORS so preflights need no credentials, and
+// under withQueryDeadline so credential checks count against the query budget.
 func withAuth(authHandler *auth.Handler, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if config.IsGPRCHealthCheck(r.URL.Path) {
