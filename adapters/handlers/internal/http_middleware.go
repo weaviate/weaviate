@@ -36,14 +36,12 @@ func VerifyHost(next http.Handler, appState *state.State) http.Handler {
 			allowHosts = nil
 			allowSuffix = nil
 			break
-		} else if strings.HasPrefix(h, "*.") {
-			if strings.Count(h, "*") > 1 {
-				appState.Logger.
-					WithField("pattern", h).
-					Warn(`ALLOW_HOSTS: pattern ignored, only leading ".*" is supported`)
-				continue
-			}
+		} else if strings.HasPrefix(h, "*.") && strings.Count(h, "*") == 1 {
 			allowSuffix = append(allowSuffix, h[1:])
+		} else if strings.Contains(h, "*") {
+			appState.Logger.
+				WithField("pattern", h).
+				Warn(`ALLOW_HOSTS: pattern ignored, only a leading "*." is supported`)
 		} else if h != "" {
 			allowHosts = append(allowHosts, h)
 		}
