@@ -405,6 +405,34 @@ func (ri *Index) GetShardStatus(ctx context.Context, shardName, nodeName string)
 	return ri.client.GetShardStatus(ctx, host, ri.class, shardName)
 }
 
+// replicaHost is a shard replica and the host it resolves to.
+type replicaHost struct{ node, host string }
+
+// resolveReplicas returns the shard's replicas that resolve to a host, rotated
+// from a random one, with the local replica apart. A replica that does not
+// resolve adds an error to unresolved.
+func (ri *Index) resolveReplicas(shard, localNode string) (remotes []replicaHost, local replicaHost, unresolved, err error) {
+	replicas, err := ri.stateGetter.ShardReplicas(ri.class, shard)
+	if err != nil || len(replicas) == 0 {
+		return nil, local, nil, fmt.Errorf("class %q has no physical shard %q: %w", ri.class, shard, err)
+	}
+	remotes = make([]replicaHost, 0, len(replicas))
+	first := rand.Intn(len(replicas))
+	for k := range replicas {
+		node := replicas[(first+k)%len(replicas)]
+		host, ok := ri.nodeResolver.NodeHostname(node)
+		switch {
+		case !ok || host == "":
+			unresolved = errors.Join(unresolved, fmt.Errorf("resolve node name %q to host", node))
+		case node == localNode:
+			local = replicaHost{node, host}
+		default:
+			remotes = append(remotes, replicaHost{node, host})
+		}
+	}
+	return remotes, local, unresolved, nil
+}
+
 func (ri *Index) queryAllReplicas(
 	ctx context.Context,
 	log logrus.FieldLogger,
@@ -412,85 +440,60 @@ func (ri *Index) queryAllReplicas(
 	do func(nodeName, host string, retry bool) (ReplicasSearchResult, error),
 	localNode string,
 ) (resp []ReplicasSearchResult, err error) {
-	replicas, err := ri.stateGetter.ShardReplicas(ri.class, shard)
-	if err != nil || len(replicas) == 0 {
-		return nil, fmt.Errorf("class %q has no physical shard %q: %w", ri.class, shard, err)
+	// the caller searches the local replica itself
+	remotes, _, errList, err := ri.resolveReplicas(shard, localNode)
+	if err != nil {
+		return nil, err
 	}
-
 	// a replica retries only when no other replica can stand in for it
-	remotes := 0
-	for _, replica := range replicas {
-		if host, ok := ri.nodeResolver.NodeHostname(replica); ok && host != "" && replica != localNode {
-			remotes++
-		}
-	}
-	retry := remotes == 1
+	retry := len(remotes) == 1
 
-	queryOne := func(replica string) (ReplicasSearchResult, error) {
-		host, ok := ri.nodeResolver.NodeHostname(replica)
-		if !ok || host == "" {
-			return ReplicasSearchResult{}, fmt.Errorf("unable to resolve node name %q to host", replica)
-		}
-		return do(replica, host, retry)
-	}
+	var (
+		mu          sync.Mutex // protects resp and errList
+		wg          sync.WaitGroup
+		queriesSent atomic.Int64
+	)
+	for _, r := range remotes {
+		wg.Add(1)
+		enterrors.GoWrapper(func() {
+			defer wg.Done()
 
-	var queriesSent atomic.Int64
-
-	queryAll := func(replicas []string) (resp []ReplicasSearchResult, err error) {
-		var mu sync.Mutex // protect resp + errlist
-		var errList error
-
-		wg := sync.WaitGroup{}
-		for _, node := range replicas {
-			node := node // prevent loop variable capture
-			if node == localNode {
-				// Skip local node to ensure we don't query again our local shard -> it is handled separately in the search
-				continue
+			if errC := ctx.Err(); errC != nil {
+				mu.Lock()
+				errList = errors.Join(errList, fmt.Errorf("error while searching shard=%s replica node=%s: %w", shard, r.node, errC))
+				mu.Unlock()
+				return
 			}
 
-			wg.Add(1)
-			enterrors.GoWrapper(func() {
-				defer wg.Done()
-
-				if errC := ctx.Err(); errC != nil {
-					mu.Lock()
-					errList = errors.Join(errList, fmt.Errorf("error while searching shard=%s replica node=%s: %w", shard, node, errC))
-					mu.Unlock()
-					return
-				}
-
-				queriesSent.Add(1)
-				// local: every replica's goroutine runs at once, so it must not
-				// write the enclosing function's err
-				searchResult, err := queryOne(node)
-				if err != nil {
-					mu.Lock()
-					errList = errors.Join(errList, fmt.Errorf("error while searching shard=%s replica node=%s: %w", shard, node, err))
-					mu.Unlock()
-					return
-				}
-
+			queriesSent.Add(1)
+			// local: every replica's goroutine runs at once, so it must not
+			// write the enclosing function's err
+			searchResult, err := do(r.node, r.host, retry)
+			if err != nil {
 				mu.Lock()
-				resp = append(resp, searchResult)
+				errList = errors.Join(errList, fmt.Errorf("error while searching shard=%s replica node=%s: %w", shard, r.node, err))
 				mu.Unlock()
-			}, log)
-		}
-		wg.Wait()
+				return
+			}
 
-		if errList != nil {
-			// Simply log the errors but don't return them unless we have no valid result
-			log.Warnf("errors happened during full replicas search for shard '%s' errors: %s", shard, errList)
-		}
-
-		if len(resp) == 0 {
-			return nil, errList
-		}
-		if len(resp) != int(queriesSent.Load()) {
-			log.Warnf("full replicas search response does not match amount of queries sent: response=%d replicas=%d", len(resp), queriesSent.Load())
-		}
-		return resp, nil
+			mu.Lock()
+			resp = append(resp, searchResult)
+			mu.Unlock()
+		}, log)
 	}
-	return queryAll(replicas)
+	wg.Wait()
+
+	if errList != nil {
+		// Simply log the errors but don't return them unless we have no valid result
+		log.Warnf("errors happened during full replicas search for shard '%s' errors: %s", shard, errList)
+	}
+	if len(resp) == 0 {
+		return nil, errList
+	}
+	if len(resp) != int(queriesSent.Load()) {
+		log.Warnf("full replicas search response does not match amount of queries sent: response=%d replicas=%d", len(resp), queriesSent.Load())
+	}
+	return resp, nil
 }
 
 func (ri *Index) queryReplicas(
@@ -499,42 +502,26 @@ func (ri *Index) queryReplicas(
 	do func(nodeName, host string, retry bool) (interface{}, error),
 	localNode string,
 ) (resp interface{}, node string, err error) {
-	replicas, err := ri.stateGetter.ShardReplicas(ri.class, shard)
-	if err != nil || len(replicas) == 0 {
-		return nil,
-			"",
-			fmt.Errorf("class %q has no physical shard %q: %w", ri.class, shard, err)
-	}
-
-	first := rand.Intn(len(replicas))
-	nodes, hosts := make([]string, 0, len(replicas)), make([]string, 0, len(replicas))
-	localHost := ""
-	for k := range replicas {
-		replica := replicas[(first+k)%len(replicas)]
-		host, ok := ri.nodeResolver.NodeHostname(replica)
-		if !ok || host == "" {
-			node, err = replica, fmt.Errorf("resolve node name %q to host", replica)
-			continue
-		}
-		if replica == localNode {
-			localHost = host
-			continue
-		}
-		nodes, hosts = append(nodes, replica), append(hosts, host)
+	replicas, local, unresolved, err := ri.resolveReplicas(shard, localNode)
+	if err != nil {
+		return nil, "", err
 	}
 	// a search comes here when the local replica cannot serve it: ask it only if no other replica can
-	if len(nodes) == 0 && localHost != "" {
-		nodes, hosts = append(nodes, localNode), append(hosts, localHost)
+	if len(replicas) == 0 && local.host != "" {
+		replicas = append(replicas, local)
+	}
+	if len(replicas) == 0 {
+		return nil, "", unresolved
 	}
 
 	// Only the last replica retries itself: before it, the next replica is the faster retry.
 	again := -1
-	for j := range nodes {
-		node = nodes[j]
+	for j, r := range replicas {
+		node = r.node
 		if errC := ctx.Err(); errC != nil {
 			return nil, node, errC
 		}
-		if resp, err = do(node, hosts[j], j == len(nodes)-1); err == nil {
+		if resp, err = do(r.node, r.host, j == len(replicas)-1); err == nil {
 			return resp, node, nil
 		}
 		if retryable(err) {
@@ -542,12 +529,13 @@ func (ri *Index) queryReplicas(
 		}
 	}
 	// the last replica could not use its retry (e.g. it is restarting): give it to one that can
-	if again >= 0 && again < len(nodes)-1 {
-		node = nodes[again]
+	if again >= 0 && again < len(replicas)-1 {
+		r := replicas[again]
+		node = r.node
 		if errC := ctx.Err(); errC != nil {
 			return nil, node, errC
 		}
-		if resp, err = do(node, hosts[again], true); err == nil {
+		if resp, err = do(r.node, r.host, true); err == nil {
 			return resp, node, nil
 		}
 	}

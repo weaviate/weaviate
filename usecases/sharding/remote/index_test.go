@@ -80,41 +80,6 @@ func TestQueryReplica(t *testing.T) {
 	}
 }
 
-func TestQueryReplicasRetriesOnlyTheLastReplica(t *testing.T) {
-	tests := []struct {
-		name      string
-		resolver  fakeNodeResolver
-		schema    fakeSchema
-		localNode string
-		tried     []string
-	}{
-		{"one replica", newFakeResolver(0, 1), newFakeSchema(0, 1), "", []string{"N0"}},
-		{"three replicas", newFakeResolver(0, 3), newFakeSchema(0, 3), "", []string{"N0", "N1", "N2"}},
-		{"an unresolvable replica is never the last", newFakeResolver(0, 2), newFakeSchema(0, 3), "", []string{"N0", "N1"}},
-		{"the local replica is left out", newFakeResolver(0, 3), newFakeSchema(0, 3), "N0", []string{"N1", "N2"}},
-		{"the local replica is asked when no other can be", newFakeResolver(0, 1), newFakeSchema(0, 2), "N0", []string{"N0"}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			rindex := Index{"C", &tc.schema, nil, nil, &tc.resolver}
-			for range 50 {
-				var tried []string
-				var retried []string
-				_, _, err := rindex.queryReplicas(context.Background(), "S", func(node, _ string, retry bool) (interface{}, error) {
-					tried = append(tried, node)
-					if retry {
-						retried = append(retried, node)
-					}
-					return nil, errAny
-				}, tc.localNode)
-				require.ErrorIs(t, err, errAny)
-				require.ElementsMatch(t, tc.tried, tried)
-				require.Equal(t, []string{tried[len(tried)-1]}, retried)
-			}
-		})
-	}
-}
-
 // errRetryable is a failure a retry on the same replica may clear (500, 429, 503).
 type errRetryable struct{}
 
@@ -126,44 +91,57 @@ type replicaCall struct {
 	retry bool
 }
 
-func TestQueryReplicasGivesTheRetryToAReplicaThatCanUseIt(t *testing.T) {
+func TestQueryReplicasRetryPlacement(t *testing.T) {
+	all3 := []string{"N0", "N1", "N2"}
 	tests := []struct {
 		name      string
-		replicas  int
+		resolver  fakeNodeResolver
+		schema    fakeSchema
+		localNode string
 		retryable map[string]bool
-		cancel    bool // the search ends while the last replica is asked
+		cancel    bool     // the search ends while the last replica is asked
+		tried     []string // asked once each, in any order
 	}{
-		{"only an earlier replica can retry", 2, map[string]bool{"N0": true}, false},
-		{"two of three replicas can retry", 3, map[string]bool{"N0": true, "N1": true}, false},
-		{"every replica can retry", 3, map[string]bool{"N0": true, "N1": true, "N2": true}, false},
-		{"no replica can retry", 3, map[string]bool{}, false},
-		{"the search ended", 2, map[string]bool{"N0": true}, true},
+		{"one replica", newFakeResolver(0, 1), newFakeSchema(0, 1), "", nil, false, []string{"N0"}},
+		{"no replica can retry", newFakeResolver(0, 3), newFakeSchema(0, 3), "", nil, false, all3},
+		{"an unresolvable replica is never asked", newFakeResolver(0, 2), newFakeSchema(0, 3), "", nil, false, []string{"N0", "N1"}},
+		{"the local replica is left out", newFakeResolver(0, 3), newFakeSchema(0, 3), "N0", map[string]bool{"N0": true, "N1": true}, false, []string{"N1", "N2"}},
+		{"the local replica is asked when no other can be", newFakeResolver(0, 1), newFakeSchema(0, 2), "N0", nil, false, []string{"N0"}},
+		{"only an earlier replica can retry", newFakeResolver(0, 2), newFakeSchema(0, 2), "", map[string]bool{"N0": true}, false, []string{"N0", "N1"}},
+		{"two of three replicas can retry", newFakeResolver(0, 3), newFakeSchema(0, 3), "", map[string]bool{"N0": true, "N1": true}, false, all3},
+		{"every replica can retry", newFakeResolver(0, 3), newFakeSchema(0, 3), "", map[string]bool{"N0": true, "N1": true, "N2": true}, false, all3},
+		{"the search ended", newFakeResolver(0, 2), newFakeSchema(0, 2), "", map[string]bool{"N0": true}, true, []string{"N0", "N1"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			resolver, schema := newFakeResolver(0, tc.replicas), newFakeSchema(0, tc.replicas)
-			rindex := Index{"C", &schema, nil, nil, &resolver}
+			rindex := Index{"C", &tc.schema, nil, nil, &tc.resolver}
 			for range 50 {
 				ctx, cancel := context.WithCancel(context.Background())
 				var calls []replicaCall
 				_, node, err := rindex.queryReplicas(ctx, "S", func(node, _ string, retry bool) (interface{}, error) {
 					calls = append(calls, replicaCall{node, retry})
-					if tc.cancel && len(calls) == tc.replicas {
+					if tc.cancel && len(calls) == len(tc.tried) {
 						cancel()
 					}
 					if tc.retryable[node] {
 						return nil, errRetryable{}
 					}
 					return nil, errAny
-				}, "")
+				}, tc.localNode)
 				cancel()
 
-				round, rest := calls[:tc.replicas], calls[tc.replicas:]
+				require.GreaterOrEqual(t, len(calls), len(tc.tried))
+				round, rest := calls[:len(tc.tried)], calls[len(tc.tried):]
+				var asked []string
 				for k, c := range round {
+					asked = append(asked, c.node)
 					require.Equal(t, k == len(round)-1, c.retry, "only the last replica of the round retries itself")
 				}
+				require.ElementsMatch(t, tc.tried, asked)
+
+				last := round[len(round)-1].node
 				var want []replicaCall
-				if !tc.retryable[round[len(round)-1].node] {
+				if !tc.retryable[last] {
 					for k := len(round) - 1; k >= 0; k-- {
 						if tc.retryable[round[k].node] {
 							want = []replicaCall{{round[k].node, true}}
@@ -181,9 +159,12 @@ func TestQueryReplicasGivesTheRetryToAReplicaThatCanUseIt(t *testing.T) {
 					require.Equal(t, want, rest)
 					require.Equal(t, want[0].node, node)
 					require.ErrorIs(t, err, errRetryable{}, "the error of the replica that retried")
+				case tc.retryable[last]:
+					require.Empty(t, rest)
+					require.ErrorIs(t, err, errRetryable{})
 				default:
 					require.Empty(t, rest)
-					require.Error(t, err)
+					require.ErrorIs(t, err, errAny)
 				}
 			}
 		})
@@ -319,4 +300,16 @@ func TestQueryAllReplicasConcurrentErrors(t *testing.T) {
 			t.Fatalf("want results from N2, N4 and N6 (N0 is local), got %d", len(got))
 		}
 	}
+}
+
+func TestQueryAllReplicasFailsWhenNoReplicaResolves(t *testing.T) {
+	resolver, schema := newFakeResolver(0, 1), newFakeSchema(0, 3)
+	rindex := Index{"C", &schema, nil, nil, &resolver}
+	got, err := rindex.queryAllReplicas(context.Background(), logrus.New(), "S",
+		func(node, _ string, _ bool) (ReplicasSearchResult, error) {
+			return ReplicasSearchResult{Node: node}, nil
+		}, "N0")
+	require.Empty(t, got)
+	require.ErrorContains(t, err, `resolve node name "N1" to host`)
+	require.ErrorContains(t, err, `resolve node name "N2" to host`)
 }
