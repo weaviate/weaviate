@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/modules/multi2vec-google/ent"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/apikey"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/googlecommon"
 )
 
 func TestVectorizeRejectsUnsafeURLSettings(t *testing.T) {
@@ -56,7 +56,7 @@ func TestVectorizeRejectsUnsafeURLSettings(t *testing.T) {
 			c := &google{
 				apiKey:       "apiKey",
 				httpClient:   &http.Client{},
-				googleApiKey: apikey.NewGoogleApiKey(),
+				googleApiKey: googlecommon.NewApiKey(),
 				urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 					t.Fatal("must not build a request URL for rejected settings")
 					return ""
@@ -78,7 +78,7 @@ func TestClient(t *testing.T) {
 		c := &google{
 			apiKey:       "apiKey",
 			httpClient:   &http.Client{},
-			googleApiKey: apikey.NewGoogleApiKey(),
+			googleApiKey: googlecommon.NewApiKey(),
 			urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 				assert.Equal(t, "location", location)
 				assert.Equal(t, "project", projectID)
@@ -107,7 +107,7 @@ func TestClient(t *testing.T) {
 		c := &google{
 			apiKey:       "apiKey",
 			httpClient:   &http.Client{},
-			googleApiKey: apikey.NewGoogleApiKey(),
+			googleApiKey: googlecommon.NewApiKey(),
 			urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 				assert.Equal(t, "location", location)
 				assert.Equal(t, "project", projectID)
@@ -136,7 +136,7 @@ func TestClient(t *testing.T) {
 		c := &google{
 			apiKey:       "apiKey",
 			httpClient:   &http.Client{},
-			googleApiKey: apikey.NewGoogleApiKey(),
+			googleApiKey: googlecommon.NewApiKey(),
 			urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 				return server.URL
 			},
@@ -178,7 +178,7 @@ func TestClient(t *testing.T) {
 		c := &google{
 			apiKey:       "",
 			httpClient:   &http.Client{},
-			googleApiKey: apikey.NewGoogleApiKey(),
+			googleApiKey: googlecommon.NewApiKey(),
 			urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 				return server.URL
 			},
@@ -202,7 +202,7 @@ func TestClient(t *testing.T) {
 		c := &google{
 			apiKey:       "",
 			httpClient:   &http.Client{},
-			googleApiKey: apikey.NewGoogleApiKey(),
+			googleApiKey: googlecommon.NewApiKey(),
 			urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 				return server.URL
 			},
@@ -224,7 +224,7 @@ func TestClient(t *testing.T) {
 		defer server.Close()
 		c := &google{
 			apiKey:       "",
-			googleApiKey: apikey.NewGoogleApiKey(),
+			googleApiKey: googlecommon.NewApiKey(),
 			httpClient:   &http.Client{},
 			urlBuilderFn: buildURL,
 			logger:       nullLogger(),
@@ -297,7 +297,7 @@ func TestGetApiKeyWithGeminiHeaders(t *testing.T) {
 			c := &google{
 				apiKey:       tt.envApiKey,
 				httpClient:   &http.Client{},
-				googleApiKey: apikey.NewGoogleApiKey(),
+				googleApiKey: googlecommon.NewApiKey(),
 				urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 					return server.URL
 				},
@@ -328,7 +328,7 @@ func TestGetApiKeyVertexHeadersNotUsedForGemini(t *testing.T) {
 	c := &google{
 		apiKey:       "",
 		httpClient:   &http.Client{},
-		googleApiKey: apikey.NewGoogleApiKey(),
+		googleApiKey: googlecommon.NewApiKey(),
 		urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 			return server.URL
 		},
@@ -386,7 +386,7 @@ func TestGetApiKeyVertexHeaders(t *testing.T) {
 			c := &google{
 				apiKey:       tt.envApiKey,
 				httpClient:   &http.Client{},
-				googleApiKey: apikey.NewGoogleApiKey(),
+				googleApiKey: googlecommon.NewApiKey(),
 				urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 					return server.URL
 				},
@@ -409,7 +409,7 @@ func TestGeminiStudioHeaderNotUsedForVertex(t *testing.T) {
 	c := &google{
 		apiKey:       "",
 		httpClient:   &http.Client{},
-		googleApiKey: apikey.NewGoogleApiKey(),
+		googleApiKey: googlecommon.NewApiKey(),
 		urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 			return server.URL
 		},
@@ -434,7 +434,7 @@ func TestGeminiClient(t *testing.T) {
 		c := &google{
 			apiKey:       "apiKey",
 			httpClient:   &http.Client{},
-			googleApiKey: apikey.NewGoogleApiKey(),
+			googleApiKey: googlecommon.NewApiKey(),
 			urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 				return server.URL
 			},
@@ -459,7 +459,7 @@ func TestGeminiClient(t *testing.T) {
 		c := &google{
 			apiKey:       "apiKey",
 			httpClient:   &http.Client{},
-			googleApiKey: apikey.NewGoogleApiKey(),
+			googleApiKey: googlecommon.NewApiKey(),
 			urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 				return server.URL
 			},
@@ -487,6 +487,7 @@ type fakeHandler struct {
 
 func (f *fakeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	assert.Equal(f.t, http.MethodPost, r.Method)
+	assert.Equal(f.t, "weaviate", r.Header.Get("x-goog-api-client"))
 
 	if f.serverError != nil {
 		embeddingResponse := &embeddingsResponse{
@@ -552,6 +553,7 @@ type fakeGeminiHandler struct {
 
 func (f *fakeGeminiHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	assert.Equal(f.t, http.MethodPost, r.Method)
+	assert.Equal(f.t, "weaviate", r.Header.Get("x-goog-api-client"))
 
 	if f.serverError != nil {
 		resp := &batchEmbedResponse{
@@ -834,7 +836,7 @@ func newTestClient(serverURL string) *google {
 	return &google{
 		apiKey:       "apiKey",
 		httpClient:   &http.Client{},
-		googleApiKey: apikey.NewGoogleApiKey(),
+		googleApiKey: googlecommon.NewApiKey(),
 		urlBuilderFn: func(apiEndpoint, location, projectID, model string) string {
 			return serverURL
 		},

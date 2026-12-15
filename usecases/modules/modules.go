@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -34,7 +33,6 @@ import (
 	"github.com/weaviate/weaviate/entities/modelsext"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
-	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
@@ -50,14 +48,13 @@ var (
 )
 
 type Provider struct {
-	vectorsLock               sync.RWMutex
-	registered                map[string]modulecapabilities.Module
-	altNames                  map[string]string
-	schemaGetter              schemaGetter
-	hasMultipleVectorizers    bool
-	targetVectorNameValidator *regexp.Regexp
-	logger                    logrus.FieldLogger
-	cfg                       config.Config
+	vectorsLock            sync.RWMutex
+	registered             map[string]modulecapabilities.Module
+	altNames               map[string]string
+	schemaGetter           schemaGetter
+	hasMultipleVectorizers bool
+	logger                 logrus.FieldLogger
+	cfg                    config.Config
 }
 
 type schemaGetter interface {
@@ -66,11 +63,10 @@ type schemaGetter interface {
 
 func NewProvider(logger logrus.FieldLogger, cfg config.Config) *Provider {
 	return &Provider{
-		registered:                map[string]modulecapabilities.Module{},
-		altNames:                  map[string]string{},
-		targetVectorNameValidator: regexp.MustCompile(`^` + schema.TargetVectorNameRegex + `$`),
-		logger:                    logger,
-		cfg:                       cfg,
+		registered: map[string]modulecapabilities.Module{},
+		altNames:   map[string]string{},
+		logger:     logger,
+		cfg:        cfg,
 	}
 }
 

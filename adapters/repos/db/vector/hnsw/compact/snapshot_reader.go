@@ -694,6 +694,7 @@ func (r *SnapshotReader) readBodyConcurrent(reader ReadSeekReaderAt, res *ent.De
 
 	// Setup concurrent block reading
 	var mu sync.Mutex
+	var repairs connRepairs
 	blockCount := (bodySize + int(r.blockSize) - 1) / int(r.blockSize)
 	// Each worker allocates a blockSize buffer, so a snapshot with few blocks
 	// gets no more workers than it has blocks.
@@ -732,7 +733,7 @@ func (r *SnapshotReader) readBodyConcurrent(reader ReadSeekReaderAt, res *ent.De
 					}
 
 					// Parse block and update result with mutex protection
-					blockRange, err := r.readBlockConcurrent(buf[:n], res, &mu)
+					blockRange, err := r.readBlockConcurrent(buf[:n], res, &mu, &repairs)
 					if err != nil {
 						return errors.Wrapf(err, "parse block at offset %d", offset)
 					}
@@ -760,12 +761,33 @@ LOOP:
 		return err
 	}
 
+	if repairs.count > 0 {
+		r.logger.WithField("action", "hnsw_snapshot_repair_connections").
+			Errorf("repaired the connections of %d node(s) the snapshot writer stored wrong; first, node %d: %v",
+				repairs.count, repairs.firstID, repairs.first)
+	}
+
 	return validateSnapshotBlockRanges(ranges, int(nodeCount), r.logger)
+}
+
+// connRepairs counts the nodes whose connections were repaired while reading a
+// snapshot body, keeping the lowest node so a load logs one line.
+type connRepairs struct {
+	count   int
+	firstID uint64
+	first   error
+}
+
+func (c *connRepairs) add(id uint64, err error) {
+	if c.count == 0 || id < c.firstID {
+		c.firstID, c.first = id, err
+	}
+	c.count++
 }
 
 // readBlockConcurrent parses a single block and populates nodes in the result.
 // Uses mutex protection for concurrent access to the result.
-func (r *SnapshotReader) readBlockConcurrent(buf []byte, res *ent.DeserializationResult, mu *sync.Mutex) (snapshotBlockRange, error) {
+func (r *SnapshotReader) readBlockConcurrent(buf []byte, res *ent.DeserializationResult, mu *sync.Mutex, repairs *connRepairs) (snapshotBlockRange, error) {
 	if len(buf) < 8 {
 		return snapshotBlockRange{}, fmt.Errorf("block too small: %d bytes", len(buf))
 	}
@@ -813,6 +835,15 @@ func (r *SnapshotReader) readBlockConcurrent(buf []byte, res *ent.Deserializatio
 
 		// Read connections data (use subslice to avoid copying)
 		connData := rw.ReadBytesFromBuffer(uint64(connSize))
+
+		// the checksum passed, so a layer that cannot be read is a writer bug
+		// confined to this node: keep what it stores rather than fail the load
+		connData, err := packedconn.RepairData(connData)
+		if err != nil {
+			mu.Lock()
+			repairs.add(currNodeID, err)
+			mu.Unlock()
+		}
 
 		// Create node
 		if currNodeID < uint64(len(res.Graph.Nodes)) {

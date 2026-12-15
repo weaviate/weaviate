@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/license"
@@ -869,6 +870,72 @@ func TestEnvironmentHaltForTransferTimeout(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, tt.expected, conf.HaltForTransferTimeout)
+		})
+	}
+}
+
+func TestEnvironmentShutdownLog(t *testing.T) {
+	after := func(c Config) any { return c.ShutdownLog.HeartbeatAfter }
+	interval := func(c Config) any { return c.ShutdownLog.HeartbeatInterval }
+	drain := func(c Config) any { return c.ShutdownLog.Thresholds.ClientDrain }
+	internalClose := func(c Config) any { return c.ShutdownLog.Thresholds.InternalClose }
+	db := func(c Config) any { return c.ShutdownLog.Thresholds.DB }
+	total := func(c Config) any { return c.ShutdownLog.Thresholds.Total }
+	tests := []struct {
+		env         map[string]string
+		get         func(Config) any
+		expected    any
+		expectedErr bool
+	}{
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_AFTER": ""}, get: after, expected: 15 * time.Second},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_AFTER": "0s"}, get: after, expected: time.Duration(0)},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_AFTER": "-1s"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_INTERVAL": ""}, get: interval, expected: 10 * time.Second},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_INTERVAL": "1s"}, get: interval, expected: time.Second},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_INTERVAL": "999ms"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_CLIENT_DRAIN_THRESHOLD": ""}, get: drain, expected: 15 * time.Second},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_CLIENT_DRAIN_THRESHOLD": "0s"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_INTERNAL_CLOSE_THRESHOLD": ""}, get: internalClose, expected: 10 * time.Second},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_INTERNAL_CLOSE_THRESHOLD": "0s"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_DB_THRESHOLD": ""}, get: db, expected: 30 * time.Second},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_DB_THRESHOLD": "0s"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_TOTAL_THRESHOLD": ""}, get: total, expected: 30 * time.Second},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_TOTAL_THRESHOLD": "0s"}, expectedErr: true},
+		{
+			env: map[string]string{
+				"SHUTDOWN_HEARTBEAT_AFTER":                   "1s",
+				"SHUTDOWN_HEARTBEAT_INTERVAL":                "2s",
+				"SHUTDOWN_SLOW_LOG_CLIENT_DRAIN_THRESHOLD":   "3s",
+				"SHUTDOWN_SLOW_LOG_INTERNAL_CLOSE_THRESHOLD": "4s",
+				"SHUTDOWN_SLOW_LOG_DB_THRESHOLD":             "5s",
+				"SHUTDOWN_SLOW_LOG_TOTAL_THRESHOLD":          "6s",
+			},
+			get: func(c Config) any {
+				return []any{c.ShutdownLog.HeartbeatAfter, c.ShutdownLog.HeartbeatInterval, c.ShutdownLog.Thresholds}
+			},
+			expected: []any{1 * time.Second, 2 * time.Second, shutdownreport.Thresholds{
+				ClientDrain:   3 * time.Second,
+				InternalClose: 4 * time.Second,
+				DB:            5 * time.Second,
+				Total:         6 * time.Second,
+			}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprint(tt.env), func(t *testing.T) {
+			for name, value := range tt.env {
+				t.Setenv(name, value)
+			}
+
+			conf := Config{}
+			err := FromEnv(&conf)
+
+			if tt.expectedErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, tt.get(conf))
 		})
 	}
 }
@@ -3112,4 +3179,64 @@ func TestEnvironmentReindexVectorDimensions(t *testing.T) {
 			require.Equal(t, tt.expectedToRoaringSet, conf.ReindexVectorDimensionsToRoaringsetAtStartup)
 		})
 	}
+}
+
+func TestEnvironmentDefaultShardingCount(t *testing.T) {
+	tests := []struct {
+		name        string
+		value       string
+		expected    int
+		expectError bool
+	}{
+		{"default when unset", "", 0, false},
+		{"zero", "0", 0, false},
+		{"custom", "12", 12, false},
+		{"at max", "512", 512, false},
+		{"over max rejected", "513", 0, true},
+		{"negative rejected", "-1", 0, true},
+		{"unparseable rejected", "abc", 0, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DEFAULT_SHARDING_COUNT", tt.value)
+
+			conf := Config{}
+			err := FromEnv(&conf)
+
+			if tt.expectError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tt.expected, conf.DefaultShardingCount.Get())
+			}
+		})
+	}
+}
+
+func TestDefaultShardingCountRuntimeValidation(t *testing.T) {
+	t.Setenv("DEFAULT_SHARDING_COUNT", "12")
+	conf := Config{}
+	require.NoError(t, FromEnv(&conf))
+	registered := BuildRegisteredRuntimeConfig(&conf)
+	logger, _ := logrustest.NewNullLogger()
+
+	apply := func(yaml string) {
+		t.Helper()
+		parsed, err := ParseRuntimeConfig([]byte(yaml))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(logger, registered, parsed, map[string]struct{}{}, nil))
+	}
+
+	apply("default_sharding_count: 8\n")
+	assert.Equal(t, 8, conf.DefaultShardingCount.Get())
+
+	apply("default_sharding_count: 513\n")
+	assert.Equal(t, 8, conf.DefaultShardingCount.Get(), "an override above the max must not apply")
+
+	apply("default_sharding_count: -1\n")
+	assert.Equal(t, 8, conf.DefaultShardingCount.Get(), "a negative override must not apply")
+
+	apply("default_sharding_count: 512\n")
+	assert.Equal(t, 512, conf.DefaultShardingCount.Get())
 }

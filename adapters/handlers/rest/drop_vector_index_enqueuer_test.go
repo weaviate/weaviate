@@ -1169,7 +1169,7 @@ func TestEnqueueDropVectorIndex_DeletedDeferredTenant_FinalizesWithoutReclean(t 
 	raw, err := json.Marshal(p)
 	require.NoError(t, err)
 	require.NoError(t, db.NewDropVectorIndexDetector(logger).
-		CheckConflict(raw, cluster.tasks[db.DropVectorIndexNamespace]),
+		CheckConflict(nil, raw, cluster.tasks[db.DropVectorIndexNamespace]),
 		"the add-task guard must accept the round's cleaned-shards claim")
 }
 
@@ -1412,7 +1412,7 @@ func TestEnqueuerGuardConsistency(t *testing.T) {
 			detector := db.NewDropVectorIndexDetector(logger)
 			enc, err := json.Marshal(payload)
 			require.NoError(t, err)
-			require.NoError(t, detector.CheckConflict(enc, sc.tasks),
+			require.NoError(t, detector.CheckConflict(nil, enc, sc.tasks),
 				"the guard must accept every claim the enqueuer composes")
 		})
 	}

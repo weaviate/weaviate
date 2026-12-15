@@ -27,7 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	googleparams "github.com/weaviate/weaviate/modules/generative-google/parameters"
 	"github.com/weaviate/weaviate/usecases/config"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/apikey"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/googlecommon"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -70,7 +70,7 @@ func TestGenerateRejectsUnsafeURLSettings(t *testing.T) {
 			c := &google{
 				apiKey:       "apiKey",
 				httpClient:   &http.Client{},
-				googleApiKey: apikey.NewGoogleApiKey(),
+				googleApiKey: googlecommon.NewApiKey(),
 				buildUrlFn: func(useGenerativeAI bool, apiEndpoint, projectID, modelID, region, location string) string {
 					t.Fatal("must not build a request URL for rejected settings")
 					return ""
@@ -110,7 +110,7 @@ func TestGetAnswer(t *testing.T) {
 		c := &google{
 			apiKey:       "apiKey",
 			httpClient:   &http.Client{},
-			googleApiKey: apikey.NewGoogleApiKey(),
+			googleApiKey: googlecommon.NewApiKey(),
 			buildUrlFn: func(useGenerativeAI bool, apiEndpoint, projectID, modelID, region, location string) string {
 				return server.URL
 			},
@@ -143,7 +143,7 @@ func TestGetAnswer(t *testing.T) {
 		c := &google{
 			apiKey:       "apiKey",
 			httpClient:   &http.Client{},
-			googleApiKey: apikey.NewGoogleApiKey(),
+			googleApiKey: googlecommon.NewApiKey(),
 			buildUrlFn: func(useGenerativeAI bool, apiEndpoint, projectID, modelID, region, location string) string {
 				return server.URL
 			},
@@ -245,6 +245,7 @@ type testAnswerHandler struct {
 
 func (f *testAnswerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	assert.Equal(f.t, http.MethodPost, r.Method)
+	assert.Equal(f.t, "weaviate", r.Header.Get("x-goog-api-client"))
 
 	if f.answer.Error != nil && f.answer.Error.Message != "" {
 		outBytes, err := json.Marshal(f.answer)

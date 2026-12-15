@@ -37,7 +37,7 @@ func NewDropVectorIndexDetector(logger logrus.FieldLogger) *DropVectorIndexDetec
 // collection, and (2) a payload whose inherited CleanedShards claim has no
 // surviving source records — the enqueue-to-commit TOCTOU guard.
 // FSM-deterministic: a pure function of (newPayload, existingTasks).
-func (p *DropVectorIndexDetector) CheckConflict(newPayload []byte, existingTasks []*distributedtask.Task) error {
+func (p *DropVectorIndexDetector) CheckConflict(_ distributedtask.TaskHeader, newPayload []byte, existingTasks []*distributedtask.Task) error {
 	newP, err := decodeDropVectorIndexPayload(newPayload)
 	if err != nil {
 		return fmt.Errorf("unmarshal new drop-vector payload: %w", err)

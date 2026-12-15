@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -276,6 +277,66 @@ func TestDeleteTenants(t *testing.T) {
 		require.Len(t, resp.Payload.Nodes, 1)
 		require.Len(t, resp.Payload.Nodes[0].Shards, 1)
 	})
+}
+
+func TestGetTenantsWithoutConsistency(t *testing.T) {
+	testClass := models.Class{
+		Class:              "MultiTenantClassListLocal",
+		MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
+	}
+	defer helper.DeleteClass(t, testClass.Class)
+	helper.CreateClass(t, &testClass)
+	helper.CreateTenants(t, testClass.Class, []*models.Tenant{{Name: "tenant1"}, {Name: "tenant2"}})
+
+	for _, consistency := range []bool{true, false} {
+		t.Run(fmt.Sprintf("consistency=%v", consistency), func(t *testing.T) {
+			params := eschema.NewTenantsGetParams().WithClassName(testClass.Class).WithConsistency(&consistency)
+			resp, err := helper.Client(t).Schema.TenantsGet(params, nil)
+			require.NoError(t, err)
+			names := make([]string, len(resp.Payload))
+			for i, tenant := range resp.Payload {
+				names[i] = tenant.Name
+			}
+			assert.ElementsMatch(t, []string{"tenant1", "tenant2"}, names)
+		})
+	}
+}
+
+func TestDeleteTenantsEmptyListKeepsData(t *testing.T) {
+	testClass := models.Class{
+		Class:              "MultiTenantClassDeleteEmpty",
+		MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
+		Properties: []*models.Property{
+			{Name: "name", DataType: schema.DataTypeText.PropString()},
+		},
+	}
+	defer helper.DeleteClass(t, testClass.Class)
+	helper.CreateClass(t, &testClass)
+
+	objects := map[string]strfmt.UUID{
+		"tenant1": "0927a1e0-398e-4e76-91fb-04a7a8f0405c",
+		"tenant2": "831ae1d0-f441-44b1-bb2a-46548048e26f",
+	}
+	for tenant, id := range objects {
+		helper.CreateTenants(t, testClass.Class, []*models.Tenant{{Name: tenant}})
+		require.NoError(t, helper.CreateObject(t, &models.Object{
+			ID: id, Class: testClass.Class, Tenant: tenant,
+			Properties: map[string]interface{}{"name": tenant},
+		}))
+	}
+
+	err := helper.DeleteTenants(t, testClass.Class, []string{})
+	var unprocessable *eschema.TenantsDeleteUnprocessableEntity
+	require.ErrorAs(t, err, &unprocessable)
+
+	for tenant, id := range objects {
+		exists, err := helper.TenantObjectExists(t, testClass.Class, id, tenant)
+		require.NoError(t, err)
+		assert.True(t, exists, "object of %s must survive an empty tenant delete", tenant)
+	}
+	resp, err := helper.GetTenants(t, testClass.Class)
+	require.NoError(t, err)
+	assert.Len(t, resp.Payload, len(objects))
 }
 
 func TestTenantsNonMultiTenant(t *testing.T) {
