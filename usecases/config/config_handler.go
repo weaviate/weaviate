@@ -609,9 +609,9 @@ func validateNamespaceClaimNames(namespace, global, username, groups string) err
 }
 
 // NewRuntimeConfigUpdater returns the Updater the overrides manager runs. With
-// namespaces and OIDC on, it applies a file's username and groups claims both or
-// neither. It judges them on the file and the boot values it reads now, so every
-// node decides alike.
+// namespaces and OIDC on, it applies a file's username and groups claims together,
+// or resets both to their boot values where it refuses them. It judges them on the
+// file and the boot values it reads now, so every node holds the same pair.
 func NewRuntimeConfigUpdater(c *Config) runtime.Updater[WeaviateRuntimeConfig] {
 	oidc := c.Authentication.OIDC
 	if !c.Namespaces.Enabled || !oidc.Enabled {
@@ -626,9 +626,6 @@ func NewRuntimeConfigUpdater(c *Config) runtime.Updater[WeaviateRuntimeConfig] {
 		if source == nil || parsed == nil {
 			return UpdateRuntimeConfig(log, source, parsed, skipped, hooks)
 		}
-		if skipped == nil {
-			skipped = map[string]struct{}{}
-		}
 		// A key the file lacks is reset to its boot value.
 		username, groups := bootUsername, bootGroups
 		if parsed.OIDCUsernameClaim != nil {
@@ -639,22 +636,25 @@ func NewRuntimeConfigUpdater(c *Config) runtime.Updater[WeaviateRuntimeConfig] {
 		}
 
 		if err := claimPairError(namespace, global, username, groups, skipped); err != nil {
-			skipped[usernameClaimKey] = struct{}{}
-			skipped[groupsClaimKey] = struct{}{}
 			log.WithField("action", "runtime_overrides_changed").
-				Errorf("runtime overrides: username and groups claims both left unchanged: %v", err)
-			return UpdateRuntimeConfig(log, source, parsed, skipped, hooks)
+				Errorf("runtime overrides: username and groups claims both reset to their startup values: %v", err)
+			delete(skipped, usernameClaimKey)
+			delete(skipped, groupsClaimKey)
+			reset := *parsed
+			reset.OIDCUsernameClaim = runtime.NewDynamicValue(bootUsername)
+			reset.OIDCGroupsClaim = runtime.NewDynamicValue(bootGroups)
+			parsed, groups = &reset, bootGroups
 		}
-		if err := applyGroupsClaimFirst(log, source, parsed, groups, hooks); err != nil {
+		if err := applyGroupsClaimFirst(log, source, parsed, groups); err != nil {
 			return err
 		}
 		return UpdateRuntimeConfig(log, source, parsed, skipped, hooks)
 	}
 }
 
-// claimPairError returns why the overrides manager must leave both claims
-// unchanged. A key that failed to decode keeps its current value, which a
-// running node and a restarted one do not share.
+// claimPairError returns why the overrides manager must reset both claims to
+// their boot values. A key that failed to decode would keep its current value,
+// which a running node and a restarted one do not share.
 func claimPairError(namespace, global, username, groups string, skipped map[string]struct{}) error {
 	for _, key := range []string{usernameClaimKey, groupsClaimKey} {
 		if _, ok := skipped[key]; ok {
@@ -669,16 +669,15 @@ func claimPairError(namespace, global, username, groups string, skipped map[stri
 
 // applyGroupsClaimFirst sets the groups claim before UpdateRuntimeConfig sets
 // the username claim, so no pair the two claims hold shares a name. It clears
-// the groups claim instead where the new one is the current username claim.
-func applyGroupsClaimFirst(log logrus.FieldLogger, source, parsed *WeaviateRuntimeConfig,
-	groups string, hooks map[string]func() error,
-) error {
+// the groups claim instead where the new one is the current username claim. It
+// runs no hooks, since the OIDC hook never reads the groups claim.
+func applyGroupsClaimFirst(log logrus.FieldLogger, source, parsed *WeaviateRuntimeConfig, groups string) error {
 	interim := parsed.OIDCGroupsClaim
 	if groups == source.OIDCUsernameClaim.Get() {
 		interim = runtime.NewDynamicValue("")
 	}
 	return UpdateRuntimeConfig(log, &WeaviateRuntimeConfig{OIDCGroupsClaim: source.OIDCGroupsClaim},
-		&WeaviateRuntimeConfig{OIDCGroupsClaim: interim}, nil, hooks)
+		&WeaviateRuntimeConfig{OIDCGroupsClaim: interim}, nil, nil)
 }
 
 // dynamicIntSet reports whether dv carries a configured (>=0) value. A nil

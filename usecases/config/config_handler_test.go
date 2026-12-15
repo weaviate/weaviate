@@ -503,18 +503,21 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 
 // TestNewRuntimeConfigUpdater_OIDCClaimPair applies each overrides file to a
 // running node, which applied prior first, and to a node starting on the file.
-// Both must end on want, or keep their claims where want is empty. With
-// namespaces on, no pair the two claims hold during an apply may share a name.
+// Both must end on want, or on the boot pair where want is empty, and apply the
+// file's collections limit. The OIDC hook runs once per username claim change,
+// and with namespaces on no pair held during an apply shares a name.
 func TestNewRuntimeConfigUpdater_OIDCClaimPair(t *testing.T) {
 	type pair struct{ username, groups string }
 	const (
 		nsClaim     = "weaviate_namespace"
 		globalClaim = "weaviate_global_principal"
 		// defaultPrior leaves the running node on sub/roles.
-		defaultPrior = "authentication_oidc_groups_claim: roles\n"
-		refusalStem  = "runtime overrides: username and groups claims both left unchanged"
+		defaultPrior     = "authentication_oidc_groups_claim: roles\n"
+		refusalStem      = "runtime overrides: username and groups claims both reset to their startup values"
+		collectionsLimit = 7
 	)
 	boot := pair{"sub", "groups"}
+	limitLine := fmt.Sprintf("maximum_allowed_collections_count: %d\n", collectionsLimit)
 
 	tests := []struct {
 		name          string
@@ -545,12 +548,34 @@ func TestNewRuntimeConfigUpdater_OIDCClaimPair(t *testing.T) {
 			want:  pair{"email", "uid"},
 		},
 		{
+			name: "groups alone changes",
+			file: "authentication_oidc_groups_claim: teams\n",
+			want: pair{"sub", "teams"},
+		},
+		{
 			name: "refused: username equals groups",
 			file: "authentication_oidc_username_claim: teams\nauthentication_oidc_groups_claim: teams\n",
 		},
 		{
 			name: "refused: username equals the namespace claim, groups key deleted",
 			file: "authentication_oidc_username_claim: weaviate_namespace\n",
+		},
+		{
+			name: "refused: username takes the boot groups claim, groups key deleted",
+			file: "authentication_oidc_username_claim: groups\n",
+		},
+		{
+			name: "refused: groups takes the boot username claim, username key deleted",
+			file: "authentication_oidc_groups_claim: sub\n",
+		},
+		{
+			name:  "refused: the running node's groups claim is the boot username claim",
+			prior: "authentication_oidc_username_claim: email\nauthentication_oidc_groups_claim: sub\n",
+			file:  "authentication_oidc_username_claim: teams\nauthentication_oidc_groups_claim: teams\n",
+		},
+		{
+			name: "refused: the username claim fails to decode",
+			file: "authentication_oidc_username_claim: [a, b]\nauthentication_oidc_groups_claim: teams\n",
 		},
 		{
 			name: "refused: the groups claim fails to decode",
@@ -601,7 +626,11 @@ func TestNewRuntimeConfigUpdater_OIDCClaimPair(t *testing.T) {
 				GroupsClaim:          groups,
 			}},
 		})
-		n.source = &WeaviateRuntimeConfig{OIDCUsernameClaim: username, OIDCGroupsClaim: groups}
+		n.source = &WeaviateRuntimeConfig{
+			OIDCUsernameClaim:              username,
+			OIDCGroupsClaim:                groups,
+			MaximumAllowedCollectionsCount: runtime.NewDynamicValue(0),
+		}
 		return n
 	}
 	current := func(n *node) pair {
@@ -612,25 +641,37 @@ func TestNewRuntimeConfigUpdater_OIDCClaimPair(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logger, logs := logrustest.NewNullLogger()
 			parse := NewRuntimeConfigParser(logger)
-			apply := func(n *node, file string) {
+			// apply returns how many times the OIDC hook ran.
+			apply := func(n *node, file string) int {
 				skipped := map[string]struct{}{}
 				parsed, err := parse([]byte(file), skipped)
 				require.NoError(t, err)
-				require.NoError(t, n.update(logger, n.source, parsed, skipped, nil))
+				oidcHookRuns := 0
+				hooks := map[string]func() error{"OIDC": func() error { oidcHookRuns++; return nil }}
+				require.NoError(t, n.update(logger, n.source, parsed, skipped, hooks))
+				return oidcHookRuns
 			}
 
 			running, fresh := newNode(t, tc.namespacesOff), newNode(t, tc.namespacesOff)
 			apply(running, cmp.Or(tc.prior, defaultPrior))
-			wantRunning, wantFresh, wantRefusals := tc.want, tc.want, 0
-			if tc.want == (pair{}) {
-				wantRunning, wantFresh, wantRefusals = current(running), current(fresh), 2
+			want, wantRefusals := tc.want, 0
+			if want == (pair{}) {
+				want, wantRefusals = boot, 2
 			}
 			logs.Reset()
-			apply(running, tc.file)
-			apply(fresh, tc.file)
-
-			assert.Equal(t, wantRunning, current(running), "running node")
-			assert.Equal(t, wantFresh, current(fresh), "fresh node")
+			for _, n := range []struct {
+				name string
+				node *node
+			}{{"running node", running}, {"fresh node", fresh}} {
+				wantHookRuns := 0
+				if current(n.node).username != want.username {
+					wantHookRuns = 1
+				}
+				hookRuns := apply(n.node, tc.file+limitLine)
+				assert.Equal(t, want, current(n.node), n.name)
+				assert.Equal(t, collectionsLimit, n.node.source.MaximumAllowedCollectionsCount.Get(), n.name)
+				assert.Equal(t, wantHookRuns, hookRuns, "%s: OIDC hook runs", n.name)
+			}
 			refusals := 0
 			for _, e := range logs.AllEntries() {
 				if e.Level == logrus.ErrorLevel && strings.HasPrefix(e.Message, refusalStem) {
