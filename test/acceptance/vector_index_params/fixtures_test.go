@@ -107,12 +107,12 @@ var distinctVectorShared = &fixture{
 		f.ds = newDataset(60, distinctVectorObjects, numQueries)
 		right := newDataset(61, distinctVectorObjects, 0)
 		indexes := map[string]namedIndex{leftTarget: {"hnsw", nil}, rightTarget: {"hnsw", nil}}
-		defineNamedVectorCollectionWith(t, f.class, indexes, nil, distinctVectorObjects, types.ConsistencyLevelQuorum,
+		defineNamedVectorCollectionWith(t, f.class, indexes, nil, f.ds, distinctVectorObjects, types.ConsistencyLevelQuorum,
 			func(target string, i int) []float32 {
 				if target == rightTarget {
 					return right.vectors[i]
 				}
-				return nil
-			}, f.ds)
+				return f.ds.vectors[i]
+			})
 	},
 }

@@ -48,12 +48,21 @@ func TestVectorIndexParamsEF_RequestScope(t *testing.T) {
 			cls.VectorIndexConfig.(map[string]any)["ef"] = ef
 			helper.UpdateClass(t, cls)
 		}
+		// polls assert on ct: a transient search error is a retry, not a
+		// FailNow from the polling goroutine
+		eventuallyEqual := func(want [][]string, msg string) {
+			t.Helper()
+			require.EventuallyWithT(t, func(ct *assert.CollectT) {
+				got, err := idsPerQueryErr(c, ds, withEF(nil))
+				if assert.NoError(ct, err) {
+					assert.Equal(ct, want, got)
+				}
+			}, 30*time.Second, 500*time.Millisecond, msg)
+		}
 		atDefault := idsPerQuery(t, c, ds, withEF(nil))
 		t.Cleanup(func() {
 			setEF(-1)
-			require.EventuallyWithT(t, func(ct *assert.CollectT) {
-				assert.Equal(ct, atDefault, idsPerQuery(t, c, ds, withEF(nil)))
-			}, 30*time.Second, 500*time.Millisecond, "collection ef not restored for the next tests")
+			eventuallyEqual(atDefault, "collection ef not restored for the next tests")
 		})
 
 		const ef = 10
@@ -62,14 +71,12 @@ func TestVectorIndexParamsEF_RequestScope(t *testing.T) {
 			"ef=%d never differs from the collection default, so the equality below proves nothing", ef)
 
 		setEF(ef)
-		require.EventuallyWithT(t, func(ct *assert.CollectT) {
-			assert.Equal(ct, want, idsPerQuery(t, c, ds, withEF(nil)))
-		}, 30*time.Second, 500*time.Millisecond, "no-params request must equal the request ef once the collection has it")
+		eventuallyEqual(want, "no-params request must equal the request ef once the collection has it")
 
 		// the other direction: the request still overrides a low collection ef
 		wide := idsPerQuery(t, c, ds, withEF(u32(1000)))
 		require.Positive(t, countDiffering(want, wide), "ef=1000 request must differ from the collection ef=%d", ef)
-		require.Equal(t, idsPerQuery(t, c, ds, withEF(nil)), want)
+		require.Equal(t, want, idsPerQuery(t, c, ds, withEF(nil)))
 	})
 
 	t.Run("offset pages and autocut compose with ef", func(t *testing.T) {
@@ -83,7 +90,11 @@ func TestVectorIndexParamsEF_RequestScope(t *testing.T) {
 			single := at(q, total, 0, 1000)
 			require.Len(t, single, total, "query %d", qi)
 
-			// pages at the same beam walk the single call
+			// pages at the same beam walk the single call. Under RQ the
+			// rescoring pool grows with the limit, so a page rescores fewer
+			// compressed candidates than the single call; the equality also
+			// says that the exact top 50 sits inside the smaller pools, which
+			// holds on this dataset.
 			var walked []string
 			for off := uint32(0); off < total; off += page {
 				walked = append(walked, at(q, page, off, 1000)...)

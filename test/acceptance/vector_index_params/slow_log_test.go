@@ -27,16 +27,20 @@ import (
 )
 
 // slowQueryEntries returns the decoded slow-query log entries of the shared
-// node (its log is JSON, one object per line).
-func slowQueryEntries(t *testing.T) []map[string]any {
-	t.Helper()
+// node (its log is JSON, one object per line). It returns the read error
+// instead of failing the test, so a poll can retry a transient one.
+func slowQueryEntries() ([]map[string]any, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	reader, err := singleNode.GetWeaviate().Container().Logs(ctx)
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	defer reader.Close()
 	logs, err := io.ReadAll(reader)
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	var out []map[string]any
 	for _, line := range strings.Split(string(logs), "\n") {
 		i := strings.IndexByte(line, '{')
@@ -48,7 +52,7 @@ func slowQueryEntries(t *testing.T) []map[string]any {
 			out = append(out, entry)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // TestVectorIndexParamsSlowQueryLog pins the operator's trace: the shared
@@ -58,7 +62,6 @@ func slowQueryEntries(t *testing.T) []map[string]any {
 func TestVectorIndexParamsSlowQueryLog(t *testing.T) {
 	c := setupSingleNode(t)
 	class, ds := hnswShared.get(t)
-	twoVector, twoDS := twoVectorShared.get(t)
 
 	// Values no other test sends, so the marker finds this test's lines.
 	const (
@@ -88,7 +91,10 @@ func TestVectorIndexParamsSlowQueryLog(t *testing.T) {
 			return true
 		}
 		require.EventuallyWithT(t, func(ct *assert.CollectT) {
-			entries := slowQueryEntries(t)
+			entries, err := slowQueryEntries()
+			if !assert.NoError(ct, err) {
+				return
+			}
 			for _, e := range entries {
 				if matches(e) {
 					return
@@ -115,20 +121,31 @@ func TestVectorIndexParamsSlowQueryLog(t *testing.T) {
 	})
 
 	t.Run("ef below the limit is floored in the effective value", func(t *testing.T) {
-		// the shard asks the index for at least the limit (limit+1 when it
-		// completes a tie group at the cut), so the effective beam is >= k
-		atLeastK := func(got any) bool { n, ok := got.(float64); return ok && n >= k }
+		// The shard asks the index for the limit, or limit+1 when it
+		// completes a tie group at the cut, so a floored request ef is
+		// logged as k or k+1. Anything else (the collection ef of 100 in
+		// particular) means the request ef was logged but not applied.
+		kOrK1 := func(got any) bool { n, ok := got.(float64); return ok && (n == k || n == k+1) }
 		searchIDs(t, c, nearVectorRequest(class, ds.queries[0], k, u32(efBelowK)))
-		logged(t, map[string]any{"vector_search_ef_requested": 3, "hnsw_ef_requested": 3, "hnsw_ef_effective": atLeastK})
+		logged(t, map[string]any{"vector_search_ef_requested": 3, "hnsw_ef_requested": 3, "hnsw_ef_effective": kOrK1})
 	})
 
 	t.Run("per-target entries", func(t *testing.T) {
-		searchIDs(t, c, multiTargetRequest(twoVector, k, manual, isolate(graphTarget, twoDS.queries[0]), nil,
-			forTarget(graphTarget, efP(efTarget)), forTarget(ivfTarget, probeP(7))))
-		logged(t, map[string]any{"hnsw_ef_requested": efTarget, "hnsw_ef_effective": efTarget, "vector_search_per_target": []any{graphTarget, ivfTarget}})
+		// two HNSW targets with the same per-target ef: the distinct values
+		// of a key collapse to one, so hnsw_ef_requested is the scalar
+		// efTarget and vector_search_per_target lists both targets
+		class, ds := distinctVectorShared.get(t)
+		targets := []targetQuery{{leftTarget, ds.queries[0], 1}, {rightTarget, ds.queries[0], 1}}
+		searchIDs(t, c, multiTargetRequest(class, k, manual, targets, nil,
+			forTarget(leftTarget, efP(efTarget)), forTarget(rightTarget, efP(efTarget))))
+		logged(t, map[string]any{"hnsw_ef_requested": efTarget, "hnsw_ef_effective": efTarget, "vector_search_per_target": []any{leftTarget, rightTarget}})
 	})
 
 	t.Run("filter strategy", func(t *testing.T) {
+		// filterShared has flatSearchCutoff 0, so the filtered search walks
+		// the graph and the strategy is the one the walk used, not a label
+		// on a brute-force search
+		class, ds := filterShared.get(t)
 		filter, _ := bucketBelow(5)
 		r := nearVectorRequest(class, ds.queries[0], k, u32(efAboveK))
 		r.Filters = filter

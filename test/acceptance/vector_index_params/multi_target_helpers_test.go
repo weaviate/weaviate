@@ -71,17 +71,17 @@ func defineNamedVectorCollection(t *testing.T, name string, indexes map[string]n
 	mutate func(*models.Class), ds *dataset, n int, cl types.ConsistencyLevel,
 ) {
 	t.Helper()
-	defineNamedVectorCollectionWith(t, name, indexes, mutate, n, cl, func(string, int) []float32 {
-		return nil
-	}, ds)
+	defineNamedVectorCollectionWith(t, name, indexes, mutate, ds, n, cl, func(_ string, i int) []float32 {
+		return ds.vectors[i]
+	})
 }
 
 // defineNamedVectorCollectionWith is defineNamedVectorCollection with a
 // vector per (target, object): vectorFor(target, i) is stored under target
-// for object i, falling back to ds.vectors[i] when it returns nil.
+// for object i. ds supplies the queries and the exact neighbours.
 func defineNamedVectorCollectionWith(t *testing.T, name string, indexes map[string]namedIndex,
-	mutate func(*models.Class), n int, cl types.ConsistencyLevel,
-	vectorFor func(target string, i int) []float32, ds *dataset,
+	mutate func(*models.Class), ds *dataset, n int, cl types.ConsistencyLevel,
+	vectorFor func(target string, i int) []float32,
 ) {
 	t.Helper()
 	vc := make(map[string]models.VectorConfig, len(indexes))
@@ -107,11 +107,7 @@ func defineNamedVectorCollectionWith(t *testing.T, name string, indexes map[stri
 	insertObjects(t, name, n, cl, func(i int) *models.Object {
 		vecs := make(models.Vectors, len(indexes))
 		for target := range indexes {
-			if v := vectorFor(target, i); v != nil {
-				vecs[target] = v
-			} else {
-				vecs[target] = ds.vectors[i]
-			}
+			vecs[target] = vectorFor(target, i)
 		}
 		return &models.Object{
 			ID:      idToUUID(i),
@@ -228,11 +224,27 @@ func multiTargetRequest(collection string, limit uint32, method pb.CombinationMe
 // idsPerQuery runs build(q) for every dataset query and returns the ids.
 func idsPerQuery(t *testing.T, c pb.WeaviateClient, ds *dataset, build func(q []float32) *pb.SearchRequest) [][]string {
 	t.Helper()
+	out, err := idsPerQueryErr(c, ds, build)
+	require.NoError(t, err)
+	return out
+}
+
+// idsPerQueryErr is idsPerQuery returning the first search error instead of
+// failing the test, for polls that must retry on a transient error.
+func idsPerQueryErr(c pb.WeaviateClient, ds *dataset, build func(q []float32) *pb.SearchRequest) ([][]string, error) {
 	out := make([][]string, len(ds.queries))
 	for qi, q := range ds.queries {
-		out[qi] = searchIDs(t, c, build(q))
+		reply, err := c.Search(context.Background(), build(q))
+		if err != nil {
+			return nil, fmt.Errorf("query %d: %w", qi, err)
+		}
+		ids := make([]string, 0, len(reply.Results))
+		for _, r := range reply.Results {
+			ids = append(ids, r.Metadata.Id)
+		}
+		out[qi] = ids
 	}
-	return out
+	return out, nil
 }
 
 // meanRecallOf is the mean recall@k of build(q) against the exact top k over

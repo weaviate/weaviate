@@ -13,6 +13,7 @@ package vector_index_params
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,6 +22,21 @@ import (
 	"github.com/weaviate/weaviate/test/helper"
 	graphqlhelper "github.com/weaviate/weaviate/test/helper/graphql"
 )
+
+// sixDecimals rounds every component to the %f precision Vec2String writes
+// into a GraphQL query, so the GraphQL and the gRPC request below search the
+// same float32 vector and an id-by-id equality cannot fail on a near tie.
+func sixDecimals(v []float32) []float32 {
+	out := make([]float32, len(v))
+	for i, x := range v {
+		f, err := strconv.ParseFloat(fmt.Sprintf("%f", x), 32)
+		if err != nil {
+			panic(err)
+		}
+		out[i] = float32(f)
+	}
+	return out
+}
 
 // TestVectorIndexParamsGraphQLUnaffected pins the documented non-goal: GraphQL
 // has no per-request params. Get nearVector returns what a gRPC request
@@ -32,7 +48,8 @@ func TestVectorIndexParamsGraphQLUnaffected(t *testing.T) {
 
 	t.Run("Get nearVector searches at the collection ef", func(t *testing.T) {
 		differs := 0
-		for qi, q := range ds.queries[:numQueries] {
+		for qi, orig := range ds.queries[:numQueries] {
+			q := sixDecimals(orig)
 			res := graphqlhelper.AssertGraphQL(t, helper.RootAuth, fmt.Sprintf(
 				`{ Get { %s(nearVector: {vector: %s}, limit: %d) { _additional { id } } } }`,
 				class, graphqlhelper.Vec2String(q), k))
@@ -54,7 +71,8 @@ func TestVectorIndexParamsGraphQLUnaffected(t *testing.T) {
 			`{ Get { %s(nearVector: {vector: %s, ef: 10}, limit: %d) { _additional { id } } } }`,
 			class, graphqlhelper.Vec2String(ds.queries[0]), k))
 		require.NotEmpty(t, errs)
-		assert.Contains(t, errs[0].Message, "ef")
+		// the quoted field name: a bare "ef" also matches "reference" or "default"
+		assert.Contains(t, errs[0].Message, `"ef"`)
 	})
 
 	t.Run("Aggregate nearVector", func(t *testing.T) {
