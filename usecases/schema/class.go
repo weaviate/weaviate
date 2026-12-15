@@ -505,9 +505,12 @@ func (h *Handler) UpdateClass(ctx context.Context, principal *models.Principal,
 	// touching TTL configuration.
 	initial := h.schemaReader.ReadOnlyClass(className)
 	if initial == nil {
-		// Reject here so the body's Class field can't redirect the
-		// update to a different, existing class.
+		// Reject here and on a name change so the body's Class field can't
+		// redirect the update to a different class.
 		return fmt.Errorf("class %q: %w", className, ErrNotFound)
+	}
+	if updated.Class != initial.Class {
+		return fmt.Errorf("class name is immutable: attempted change from %q to %q", initial.Class, updated.Class)
 	}
 	if ttl.IsTtlConfigChanged(initial.ObjectTTLConfig, updated.ObjectTTLConfig) {
 		if err := h.Authorizer.Authorize(ctx, principal, authorization.DELETE, authorization.CollectionsData(className)...); err != nil {
