@@ -48,6 +48,7 @@ func (f *FeatureProjector) AdditionalPropertyFn(ctx context.Context,
 	in []search.Result, params interface{}, limit *int,
 	argumentModuleParams map[string]interface{}, cfg moduletools.ClassConfig,
 ) ([]search.Result, error) {
+	requestsTotal.Inc()
 	if parameters, ok := params.(*Params); ok {
 		return f.Reduce(ctx, in, parameters)
 	}
