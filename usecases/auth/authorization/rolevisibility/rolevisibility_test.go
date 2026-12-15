@@ -349,7 +349,7 @@ func TestRegexSegmentsToWildcard(t *testing.T) {
 // past the caller's pattern, though that pattern matches the wildcard's text.
 func TestRolePoliciesVisibleToPrincipalCasbin(t *testing.T) {
 	logger, _ := test.NewNullLogger()
-	m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, true, nil, logger)
+	m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, true, nil, logger, logger)
 	require.NoError(t, err)
 	updateUsers := func(name, users string) *models.Role {
 		return &models.Role{Name: authorization.String(name), Permissions: []*models.Permission{{
@@ -365,11 +365,11 @@ func TestRolePoliciesVisibleToPrincipalCasbin(t *testing.T) {
 	roles, err := m.GetRoles("a-users", "abc-users", "all-users", "bob-users")
 	require.NoError(t, err)
 
-	ops := &models.Principal{Username: "ops", UserType: models.UserTypeInputDb}
+	ops := &models.Principal{Username: "ops", UserType: models.UserTypeInputDb, IsGlobalOperator: true}
 	require.False(t, RolePoliciesVisibleToPrincipal(context.Background(), m, true, ops, roles["a-users"]))
 	require.True(t, RolePoliciesVisibleToPrincipal(context.Background(), m, true, ops, roles["abc-users"]))
 	// A pattern excluding names covers none of the patterns it matches as text.
-	viewer := &models.Principal{Username: "viewer", UserType: models.UserTypeInputDb}
+	viewer := &models.Principal{Username: "viewer", UserType: models.UserTypeInputDb, IsGlobalOperator: true}
 	require.False(t, RolePoliciesVisibleToPrincipal(context.Background(), m, true, viewer, roles["all-users"]))
 	require.True(t, RolePoliciesVisibleToPrincipal(context.Background(), m, true, viewer, roles["bob-users"]))
 }
@@ -478,7 +478,7 @@ func TestAuthorizeRolePermissionsCasbin(t *testing.T) {
 	managers := map[bool]*rbac.Manager{}
 	for _, namespacesEnabled := range []bool{false, true} {
 		m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true, RootUsers: []string{"root"}},
-			config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"root"}}}, namespacesEnabled, nil, logger)
+			config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"root"}}}, namespacesEnabled, nil, logger, logger)
 		require.NoError(t, err)
 		require.NoError(t, m.CreateRolesPermissions(custom))
 		managers[namespacesEnabled] = m
@@ -571,7 +571,7 @@ func TestAuthorizeRolePermissionsCasbin(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, targetRoles, len(tt.targetRoles))
 
-			principal := &models.Principal{Username: tt.caller, UserType: models.UserTypeInputDb, Namespace: tt.callerNamespace}
+			principal := &models.Principal{Username: tt.caller, UserType: models.UserTypeInputDb, Namespace: tt.callerNamespace, IsGlobalOperator: tt.namespacesEnabled && tt.callerNamespace == ""}
 			// targetRoles is a map, so repeat the check until every role order has run.
 			for range 100 {
 				err = AuthorizeRolePermissions(context.Background(), m, tt.namespacesEnabled, principal, tt.targetNamespace, targetRoles)

@@ -48,6 +48,7 @@ import (
 	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/memwatch"
@@ -220,7 +221,7 @@ type Bucket struct {
 
 	// optional segment size limit. If set, a compaction will skip segments that
 	// sum to more than the specified value.
-	maxSegmentSize int64
+	maxSegmentSize *configRuntime.DynamicValue[configRuntime.ByteSize]
 
 	// optional segments cleanup interval. If set, segments will be cleaned of
 	// redundant obsolete data, that was deleted or updated in newer segments
@@ -484,6 +485,12 @@ func (b *Bucket) GetDir() string {
 
 func (b *Bucket) GetRootDir() string {
 	return b.rootDir
+}
+
+// UsesPread reports whether the bucket was built with WithPread(true). Segments up to
+// MinMMapSize are read into memory either way.
+func (b *Bucket) UsesPread() bool {
+	return !b.mmapContents
 }
 
 // HasEditOps reports whether this bucket has an edit-ops sidecar (the objects
@@ -785,6 +792,12 @@ func (nv NarrowedConsistentView) memtablesOldestFirst() ([2]memtable, int) {
 		return [2]memtable{nv.view.Flushing, nil}, 1
 	}
 	return [2]memtable{}, 0
+}
+
+// MemtableCount is how many memtables this view holds.
+func (nv NarrowedConsistentView) MemtableCount() int {
+	_, count := nv.memtablesOldestFirst()
+	return count
 }
 
 // GetConsistentView returns a consistent view of the bucket that can be used
@@ -1948,6 +1961,9 @@ func (b *Bucket) Shutdown(ctx context.Context) (err error) {
 		b.metrics.ObserveBucketShutdownDurationByStrategy(b.strategy, time.Since(start))
 	}()
 
+	walReused := false
+	defer func() { shutdownreport.From(ctx).Buckets().Done(bucketOutcome(ctx, err, walReused)) }()
+
 	if err := b.disk.shutdown(ctx); err != nil {
 		return err
 	}
@@ -1993,6 +2009,7 @@ func (b *Bucket) Shutdown(ctx context.Context) (err error) {
 			b.flushLock.Unlock()
 			return err
 		}
+		walReused = true
 	} else {
 		if _, err := b.active.flush(); err != nil {
 			b.flushLock.Unlock()
@@ -2038,6 +2055,21 @@ func (b *Bucket) lockFlushAndSwitch(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// bucketOutcome counts an error as ctx-expired only when it wraps the expired
+// ctx's error, so a disk error returned after the deadline still counts as failed.
+func bucketOutcome(ctx context.Context, err error, walReused bool) shutdownreport.BucketOutcome {
+	switch {
+	case err == nil && walReused:
+		return shutdownreport.BucketWALReused
+	case err == nil:
+		return shutdownreport.BucketFlushed
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		return shutdownreport.BucketCtxExpired
+	default:
+		return shutdownreport.BucketFailed
+	}
 }
 
 func (b *Bucket) shouldReuseWAL() bool {

@@ -457,6 +457,18 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 		}
 	}
 
+	// Older nodes apply a delete that names no tenant as a delete of every
+	// tenant, so it must never be committed.
+	if req.Type == command.ApplyRequest_TYPE_DELETE_TENANT {
+		dtr := &command.DeleteTenantsRequest{}
+		if err := gproto.Unmarshal(req.SubCommand, dtr); err != nil {
+			return fmt.Errorf("%w: %w", ErrBadRequest, err)
+		}
+		if len(dtr.Tenants) == 0 {
+			return fmt.Errorf("%w: no tenant names given", ErrBadRequest)
+		}
+	}
+
 	// Per-collection tenant cap, enforced pre-commit. store.Execute serializes
 	// AddTenants per class so this count read can't race the apply increment.
 	if req.Type == command.ApplyRequest_TYPE_ADD_TENANT && s.tenantLimit != nil {
@@ -487,11 +499,12 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 }
 
 // WriteTenantNodes runs on the leader before a namespaced tenant add or update
-// is encoded, and replaces its ClusterNodes with the first factor HomeNodes
-// entries that storageCandidates returns. It refuses an add or unfreeze that
-// finds none, and gives any other update that finds none HomeNodes[:factor].
-// An add or unfreeze whose pick is shorter than factor is appended, and
-// GetPartitions refuses it at apply.
+// is encoded, and replaces its ClusterNodes with every home node that is a
+// storage candidate, in storage-candidate order. Writing every home node lets
+// GetPartitions spread one add's tenants over all of them. It refuses an add or
+// unfreeze that finds none, and gives any other update that finds none
+// HomeNodes[:factor]. An add or unfreeze whose pick is shorter than factor is
+// appended, and GetPartitions refuses it at apply.
 func (s *SchemaManager) WriteTenantNodes(req *command.ApplyRequest, storageCandidates func() []string) error {
 	if req.Type != command.ApplyRequest_TYPE_ADD_TENANT && req.Type != command.ApplyRequest_TYPE_UPDATE_TENANT {
 		return nil
@@ -505,7 +518,7 @@ func (s *SchemaManager) WriteTenantNodes(req *command.ApplyRequest, storageCandi
 		return fmt.Errorf("%w: %s: %w", ErrSchema, req.Type, ErrClassNotFound)
 	}
 	candidates := storageCandidates()
-	nodes := ns.PlacementNodes(candidates, info.ReplicationFactor)
+	nodes := ns.PlacementNodes(candidates)
 
 	if req.Type == command.ApplyRequest_TYPE_ADD_TENANT {
 		atr := &command.AddTenantsRequest{}
@@ -784,6 +797,14 @@ func (s *SchemaManager) UpdateClass(cmd *command.ApplyRequest, nodeID string, sc
 		// avoid triggering diff on properties and therefore discarding a legitimate update.
 		migratePropertiesIfNecessary(&meta.Class)
 
+		if len(req.FieldsToUpdate) > 0 {
+			merged, err := mergeMaskedClass(&meta.Class, req.Class, req.FieldsToUpdate)
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrBadRequest, err)
+			}
+			req.Class = merged
+		}
+
 		u, err := s.parser.ParseClassUpdate(&meta.Class, req.Class)
 		if err != nil {
 			return fmt.Errorf("%w :parse class update: %w", ErrBadRequest, err)
@@ -934,6 +955,24 @@ func introducedDroppedVectorConfigs(prev, next *models.Class) []string {
 	return introduced
 }
 
+// mergeMaskedClass copies through JSON because ParseClassUpdate accepts only raw configs.
+func mergeMaskedClass(current, payload *models.Class, fields []string) (*models.Class, error) {
+	merged, err := modelsext.DeepCopyClass(current)
+	if err != nil {
+		return nil, fmt.Errorf("copy class %q: %w", current.Class, err)
+	}
+	for _, field := range fields {
+		if field != command.ClassFieldUsingBlockMaxWAND {
+			return nil, fmt.Errorf("unknown class field %q", field)
+		}
+		if payload.InvertedIndexConfig == nil || merged.InvertedIndexConfig == nil {
+			return nil, fmt.Errorf("class field %q: no inverted index config", field)
+		}
+		merged.InvertedIndexConfig.UsingBlockMaxWAND = payload.InvertedIndexConfig.UsingBlockMaxWAND
+	}
+	return merged, nil
+}
+
 // removedDroppedVectorConfigs returns the names of dropped ("none") VectorConfig
 // entries in prev that are absent from next. Only "none" entries: removing a live
 // entry is already rejected by the parser.
@@ -974,7 +1013,15 @@ func (s *SchemaManager) admitDroppedVectorConfigRemoval(cmd *command.ApplyReques
 	}
 	var removed, shards []string
 	if err := s.schema.Read(cmd.Class, false, func(class *models.Class, state *sharding.State) error {
-		removed = removedDroppedVectorConfigs(class, req.Class)
+		next := req.Class
+		if len(req.FieldsToUpdate) > 0 {
+			merged, err := mergeMaskedClass(class, req.Class, req.FieldsToUpdate)
+			if err != nil {
+				return err
+			}
+			next = merged
+		}
+		removed = removedDroppedVectorConfigs(class, next)
 		if state != nil {
 			shards = sortedShardNames(state)
 		}
@@ -1234,20 +1281,10 @@ func (s *SchemaManager) AddTenants(cmd *command.ApplyRequest, schemaOnly bool) e
 	if err := gproto.Unmarshal(cmd.SubCommand, req); err != nil {
 		return fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
-	if ns, ok := s.classNamespace(cmd.Class); ok {
-		// With more than factor entries, GetPartitions would spread one request's
-		// tenants over every entry. Factor 0 marks a class the schema does not hold.
-		factor := s.schema.ClassInfo(cmd.Class).ReplicationFactor
-		if len(req.ClusterNodes) == 0 {
+	if len(req.ClusterNodes) == 0 {
+		if ns, ok := s.classNamespace(cmd.Class); ok {
+			factor := s.schema.ClassInfo(cmd.Class).ReplicationFactor
 			req.ClusterNodes = ns.HomeNodes[:min(factor, len(ns.HomeNodes))]
-		} else if factor > 0 && len(req.ClusterNodes) > factor {
-			s.log.WithFields(logrus.Fields{
-				"class":        cmd.Class,
-				"tenants":      tenantNames(req.Tenants),
-				"sent_nodes":   req.ClusterNodes,
-				"placed_nodes": req.ClusterNodes[:factor],
-			}).Debug("cut a tenant add's node list to the class's replication factor")
-			req.ClusterNodes = req.ClusterNodes[:factor]
 		}
 	}
 
@@ -1320,7 +1357,14 @@ func (s *SchemaManager) DeleteTenants(cmd *command.ApplyRequest, schemaOnly bool
 		}
 	}
 
-	tenants, err := s.schema.getTenants(cmd.Class, req.Tenants)
+	// getTenants returns every tenant for an empty list, so an empty delete must
+	// not reach it: the schema half would remove nothing while the store dropped
+	// every tenant's data.
+	var tenants []*models.Tenant
+	var err error
+	if len(req.Tenants) > 0 {
+		tenants, err = s.schema.getTenants(cmd.Class, req.Tenants)
+	}
 	if err != nil {
 		// error are handled by the updateSchema, so they are ignored here.
 		// Instead, we log the error to detect tenant status before deleting
@@ -1348,6 +1392,9 @@ func (s *SchemaManager) DeleteTenants(cmd *command.ApplyRequest, schemaOnly bool
 				return nil
 			},
 			updateStore: func() error {
+				if len(tenants) == 0 {
+					return nil
+				}
 				return s.db.DeleteTenants(cmd.Class, tenants)
 			},
 			schemaOnly: schemaOnly,

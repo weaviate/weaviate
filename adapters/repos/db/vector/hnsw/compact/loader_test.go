@@ -823,3 +823,89 @@ func TestLoader_NodeIDLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestLoader_LayerPastMaxLinks(t *testing.T) {
+	// a layer's count holds 4095 links: more in a log or snapshot load as the first 4095
+	const (
+		maxLinks = 4095
+		base     = uint64(1) << 24 // four bytes per link
+	)
+	ids := func(from, n int) []uint64 {
+		out := make([]uint64, n)
+		for i := range out {
+			out[i] = base + uint64(from+i)
+		}
+		return out
+	}
+	want := ids(0, maxLinks)
+
+	tests := []struct {
+		name  string
+		write func(t *testing.T, dir string)
+	}{
+		{
+			name: "commit log: four AddLinksAtLevel records of 4096 links",
+			write: func(t *testing.T, dir string) {
+				createTestWALFile(t, filepath.Join(dir, "1000"), func(w *WALWriter) {
+					require.NoError(t, w.WriteAddNode(0, 0))
+					for i := 0; i < 4; i++ {
+						require.NoError(t, w.WriteAddLinksAtLevel(0, 0, ids(i*4096, 4096)))
+					}
+				})
+			},
+		},
+		{
+			name: "commit log: 16384 AddLinkAtLevel records",
+			write: func(t *testing.T, dir string) {
+				createTestWALFile(t, filepath.Join(dir, "1000"), func(w *WALWriter) {
+					require.NoError(t, w.WriteAddNode(0, 0))
+					for _, id := range ids(0, 16384) {
+						require.NoError(t, w.WriteAddLinkAtLevel(0, 0, id))
+					}
+				})
+			},
+		},
+		{
+			name: "commit log: ReplaceLinksAtLevel of 4096 links, then 12288 AddLinkAtLevel records",
+			write: func(t *testing.T, dir string) {
+				createTestWALFile(t, filepath.Join(dir, "1000"), func(w *WALWriter) {
+					require.NoError(t, w.WriteAddNode(0, 0))
+					require.NoError(t, w.WriteReplaceLinksAtLevel(0, 0, ids(0, 4096)))
+					for _, id := range ids(4096, 12288) {
+						require.NoError(t, w.WriteAddLinkAtLevel(0, 0, id))
+					}
+				})
+			},
+		},
+		{
+			name: "snapshot: a node with 16384 links",
+			write: func(t *testing.T, dir string) {
+				// default block size: the helper's 1024-byte blocks cannot hold this node
+				f, err := os.Create(filepath.Join(dir, "1000.snapshot"))
+				require.NoError(t, err)
+				defer f.Close()
+
+				sw := NewSnapshotWriter(f)
+				sw.SetEntrypoint(0, 0)
+				sw.AddNode(0, 0, [][]uint64{ids(0, 16384)}, false)
+				require.NoError(t, sw.Flush())
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tt.write(t, dir)
+
+			result, err := NewLoader(LoaderConfig{Dir: dir, Logger: loaderTestLogger()}).Load()
+			require.NoError(t, err)
+			require.NotNil(t, result)
+
+			node := result.State.Graph.Nodes[0]
+			require.NotNil(t, node)
+			require.Equal(t, maxLinks, node.Connections.LenAtLayer(0))
+			require.Equal(t, want, node.Connections.GetLayer(0))
+		})
+	}
+}

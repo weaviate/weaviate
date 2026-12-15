@@ -141,6 +141,7 @@ func TestHandler_AddProperty_ReservedSuffix(t *testing.T) {
 		"foo__meta_count",
 		"foo_propertyLength",
 		"foo_nullState",
+		"foo_Rangeable",
 	}
 
 	t.Run("rejects new property with reserved suffix", func(t *testing.T) {
@@ -169,32 +170,39 @@ func TestHandler_AddProperty_ReservedSuffix(t *testing.T) {
 	})
 
 	t.Run("allows merge upsert of already-existing legacy property", func(t *testing.T) {
-		// Simulate a legacy schema that predates the suffix restriction by
-		// placing the property directly into class.Properties, bypassing AddClass.
-		handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
-		legacyProp := &models.Property{
-			Name:     "foo_searchable",
-			DataType: schema.DataTypeText.PropString(),
-		}
-		class := &models.Class{
-			Class:             "LegacyClass",
-			Properties:        []*models.Property{legacyProp},
-			Vectorizer:        "none",
-			ReplicationConfig: &models.ReplicationConfig{Factor: 1},
-		}
+		for _, tt := range []struct{ legacy, upsert string }{
+			{legacy: "foo_searchable", upsert: "Foo_searchable"},
+			{legacy: "foo_Rangeable", upsert: "foo_RANGEABLE"},
+		} {
+			t.Run(tt.legacy, func(t *testing.T) {
+				// Simulate a legacy schema that predates the suffix restriction by
+				// placing the property directly into class.Properties, bypassing AddClass.
+				handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+				legacyProp := &models.Property{
+					Name:     tt.legacy,
+					DataType: schema.DataTypeText.PropString(),
+				}
+				class := &models.Class{
+					Class:             "LegacyClass",
+					Properties:        []*models.Property{legacyProp},
+					Vectorizer:        "none",
+					ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+				}
 
-		// merge=true with a name matching an existing property must skip the
-		// suffix check (case-insensitively) so legacy schemas stay upsert-able.
-		fakeSchemaManager.On("ReadOnlyClass", class.Class).Return(class)
-		fakeSchemaManager.On("ReadOnlyVersionedClass", class.Class).
-			Return(versioned.Class{Class: class, Version: 1}).Maybe()
-		fakeSchemaManager.On("AddProperty", class.Class, mock.Anything).Return(nil).Maybe()
-		upsert := &models.Property{
-			Name:     "Foo_searchable",
-			DataType: schema.DataTypeText.PropString(),
+				// merge=true with a name matching an existing property must skip the
+				// suffix check (case-insensitively) so legacy schemas stay upsert-able.
+				fakeSchemaManager.On("ReadOnlyClass", class.Class).Return(class)
+				fakeSchemaManager.On("ReadOnlyVersionedClass", class.Class).
+					Return(versioned.Class{Class: class, Version: 1}).Maybe()
+				fakeSchemaManager.On("AddProperty", class.Class, mock.Anything).Return(nil).Maybe()
+				upsert := &models.Property{
+					Name:     tt.upsert,
+					DataType: schema.DataTypeText.PropString(),
+				}
+				_, _, err := handler.AddClassProperty(ctx, nil, class.Class, true, upsert)
+				require.NoError(t, err)
+			})
 		}
-		_, _, err := handler.AddClassProperty(ctx, nil, class.Class, true, upsert)
-		require.NoError(t, err)
 	})
 
 	t.Run("returns the class version when every property already exists", func(t *testing.T) {
@@ -959,7 +967,7 @@ func TestHandler_DeleteClassVectorIndex(t *testing.T) {
 					},
 				}},
 			}, nil)
-		fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
+		fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
 
 		err := handler.DeleteClassVectorIndex(ctx, nil, "TestClass", "vec1")
 		require.NoError(t, err)
@@ -1640,7 +1648,7 @@ func TestDeleteClassVectorIndex_Namespacing(t *testing.T) {
 					Return(map[string]versioned.Class{}, nil)
 			}
 			if tt.wantErrIs == nil {
-				sm.On("UpdateClass", mock.MatchedBy(func(c *models.Class) bool {
+				sm.On("ReplaceClass", mock.MatchedBy(func(c *models.Class) bool {
 					return c.Class == tt.wantAuthName
 				}), mock.Anything, command.ClassUpdateOriginUser).Return(nil)
 			}

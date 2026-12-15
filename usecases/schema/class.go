@@ -34,9 +34,11 @@ import (
 	"golang.org/x/exp/maps"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted/stopwords"
 	"github.com/weaviate/weaviate/adapters/repos/db/ttl"
 	"github.com/weaviate/weaviate/cluster/proto/api"
+	clusterUtils "github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/classcache"
 	entcfg "github.com/weaviate/weaviate/entities/config"
@@ -220,7 +222,7 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	shardingCfg := cls.ShardingConfig.(shardingcfg.Config)
 	if h.config.Namespaces.Enabled && !schema.MultiTenancyEnabled(cls) {
 		// A namespaced class has one shard, and InitState puts its replicas on
-		// the nodes namespaceCandidates returned.
+		// the first factor nodes namespaceCandidates returned.
 		shardingCfg.DesiredCount = 1
 		shardingCfg.DesiredVirtualCount = shardingCfg.DesiredCount * shardingCfg.VirtualPerPhysical
 		shardingCfg.ActualCount = shardingCfg.DesiredCount
@@ -241,6 +243,12 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 				return nil, 0, usagelimits.NewLimitExceededError(
 					h.errorMessageTemplate(), usagelimits.LimitShards, int64(shardCap))
 			}
+		}
+	}
+
+	if !schema.MultiTenancyEnabled(cls) {
+		if err := shardingCfg.ValidateForCreate(); err != nil {
+			return nil, 0, err
 		}
 	}
 
@@ -280,9 +288,9 @@ func rejectExplicitMultiShardOnNamespacedClass(shardingConfig any) error {
 	return nil
 }
 
-// namespaceCandidates returns the first factor HomeNodes entries that are storage
-// candidates, or every storage candidate on NS-disabled clusters. It warns when it
-// skips one of the first factor entries, and refuses when fewer than factor remain.
+// namespaceCandidates returns every home node that is a storage candidate, in
+// storage-candidate order, or every storage candidate with namespaces disabled.
+// It refuses when fewer than factor home nodes are storage candidates.
 func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]string, error) {
 	if !h.config.Namespaces.Enabled {
 		return h.membership.StorageCandidates(), nil
@@ -304,22 +312,15 @@ func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]st
 	if err := h.checkNamespaceFactor(got, factor); err != nil {
 		return nil, err
 	}
-	missing := got.MissingHomeNodes(h.membership.StorageCandidates())
-	present := slices.DeleteFunc(slices.Clone(got.HomeNodes), func(node string) bool {
-		return slices.Contains(missing, node)
-	})
-	if int64(len(present)) < factor {
+	candidates := h.membership.StorageCandidates()
+	placed := got.PlacementNodes(candidates)
+	if int64(len(placed)) < factor {
+		missing := got.MissingHomeNodes(candidates)
 		return refuse(logger.WithField("home_nodes", missing), fmt.Errorf(
 			"only %d of the namespace's %d home node(s) are storage candidates, fewer than "+
 				"replication factor %d; placement resumes when the others rejoin, or an administrator must "+
 				"replace them in its home_nodes",
-			len(present), len(got.HomeNodes), factor))
-	}
-	placed := present[:factor]
-	if !slices.Equal(placed, got.HomeNodes[:factor]) {
-		logger.WithField("home_nodes", missing).Warnf(
-			"placing shards on the other home nodes: %d home node(s) of the namespace are not storage candidates",
-			len(missing))
+			len(placed), len(got.HomeNodes), factor))
 	}
 	return placed, nil
 }
@@ -592,13 +593,23 @@ func (h *Handler) UpdateClass(ctx context.Context, principal *models.Principal,
 		}
 	}
 
-	return UpdateClassInternal(h, ctx, className, updated, api.ClassUpdateOriginUser)
+	return h.updateClass(ctx, className, updated, api.ClassUpdateOriginUser, nil)
 }
 
 // UpdateClassInternal updates a class without an authorization check.
 func UpdateClassInternal(h *Handler, ctx context.Context, className string, updated *models.Class,
-	origin api.ClassUpdateOrigin,
+	origin api.ClassUpdateOrigin, field string, more ...string,
 ) error {
+	ctx, cancel := clusterUtils.BoundIfNoDeadline(ctx, h.config.Raft.ConsistencyWaitTimeout)
+	defer cancel()
+	return h.updateClass(ctx, className, updated, origin, append([]string{field}, more...))
+}
+
+func ReplaceClassInternal(h *Handler, ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin) error {
+	return h.updateClass(ctx, className, updated, origin, nil)
+}
+
+func (h *Handler) updateClass(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin, fields []string) error {
 	cur := h.schemaReader.ReadOnlyClass(className)
 
 	// An update body that omits the legacy vector fields is still validated
@@ -731,8 +742,12 @@ func UpdateClassInternal(h *Handler, ctx context.Context, className string, upda
 		}
 	}
 	// A nil sharding state means that the sharding state will not be updated.
-
-	_, err := h.schemaManager.UpdateClass(ctx, updated, nil, origin)
+	var err error
+	if len(fields) == 0 {
+		_, err = h.schemaManager.ReplaceClass(ctx, updated, nil, origin)
+	} else {
+		_, err = h.schemaManager.UpdateClass(ctx, updated, nil, origin, fields[0], fields[1:]...)
+	}
 	return err
 }
 
@@ -793,6 +808,8 @@ func UpdatePropertyInternal(h *Handler, ctx context.Context, className string, p
 func UpdatePropertyInternalFromMigration(h *Handler, ctx context.Context, className string, run api.MigrationRun,
 	prop *models.Property, fields ...string,
 ) error {
+	ctx, cancel := clusterUtils.BoundIfNoDeadline(ctx, h.config.Raft.ConsistencyWaitTimeout)
+	defer cancel()
 	setPropertyDefaults(prop)
 	version, err := h.schemaManager.UpdatePropertyFromMigration(ctx, className, run, prop, fields...)
 	if err != nil {
@@ -1566,6 +1583,10 @@ func (h *Handler) validateVectorSettingsAgainst(class, initial *models.Class) er
 // was accepted when it was first written and is persisted state, like a
 // class parsed at startup, so a limit added since must not refuse it.
 func (h *Handler) validateVectorSettingsFor(class, initial *models.Class, restoring bool) error {
+	if err := h.validateNewTargetVectors(class, initial); err != nil {
+		return err
+	}
+
 	if modelsext.ClassHasLegacyVectorIndex(class) {
 		typeUnchanged := initial != nil && initial.VectorIndexType == class.VectorIndexType
 		if err := h.validateVectorIndexTypeBasic(class.VectorIndexType); err != nil {
@@ -1757,6 +1778,54 @@ func rqArms(parsed schemaConfig.VectorIndexConfig) []rqArm {
 		return []rqArm{
 			{"hnsw", uc.HnswUC.RQ.Enabled, uc.Distance},
 			{"flat", uc.FlatUC.RQ.Enabled, uc.Distance},
+		}
+	}
+	return nil
+}
+
+// validateNewTargetVectors checks each named vector the schema does not store
+// yet. Its name must be valid and short enough for its index's file names,
+// and its vectorizer must be exactly one module. A stored invalid name is
+// accepted, after confirming it with the leader, so its class can still be
+// updated.
+func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
+	var stored []string
+	for targetVector, cfg := range class.VectorConfig {
+		if initial != nil {
+			if _, ok := initial.VectorConfig[targetVector]; ok {
+				if schema.ValidateTargetVectorName(targetVector) != nil {
+					stored = append(stored, targetVector)
+				}
+				continue
+			}
+		}
+		if err := schema.ValidateTargetVectorName(targetVector); err != nil {
+			return err
+		}
+		if maxLen := helpers.MaxTargetVectorNameLen(cfg.VectorIndexType); len(targetVector) > maxLen {
+			return fmt.Errorf("class.VectorConfig target vector name %q is not valid. "+
+				"Target vector name should not be longer than %d characters for vector index type %q",
+				targetVector, maxLen, cfg.VectorIndexType)
+		}
+		if err := schema.ValidateTargetVectorVectorizer(cfg.Vectorizer); err != nil {
+			return err
+		}
+	}
+	if len(stored) == 0 {
+		return nil
+	}
+
+	vclasses, err := h.schemaManager.ReadOnlyClassesFromLeader(class.Class)
+	if err != nil {
+		return fmt.Errorf("confirm stored named vectors against the schema leader: %w", err)
+	}
+	var leaderVectorConfig map[string]models.VectorConfig
+	if vcls, ok := vclasses[class.Class]; ok && vcls.Class != nil {
+		leaderVectorConfig = vcls.VectorConfig
+	}
+	for _, targetVector := range stored {
+		if _, ok := leaderVectorConfig[targetVector]; !ok {
+			return schema.ValidateTargetVectorName(targetVector)
 		}
 	}
 	return nil

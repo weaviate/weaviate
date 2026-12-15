@@ -41,6 +41,7 @@ import (
 	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/replication"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -145,6 +146,8 @@ type DB struct {
 	tenantsManager schemaUC.TenantsActivityManager
 	// membership reports RAFT statistics for the node status.
 	membership cluster.RaftMembership
+	// nodeReady is false while this node catches up with RAFT after a start. Nil means ready.
+	nodeReady func() bool
 
 	// usageLimits is propagated to each Index when it is created, so
 	// Shard.PutObject{,Batch} can call CheckObjects on the write path.
@@ -466,7 +469,7 @@ type Config struct {
 	MaxReuseWalSize                int64
 	SegmentsCleanupIntervalSeconds int
 	SeparateObjectsCompactions     bool
-	MaxSegmentSize                 int64
+	MaxSegmentSize                 *configRuntime.DynamicValue[configRuntime.ByteSize]
 	TrackVectorDimensions          bool
 	TrackVectorDimensionsInterval  time.Duration
 	MigrateDimensionsToRoaringSet  bool
@@ -498,8 +501,8 @@ type Config struct {
 	QueryAdmissionMaxQueue              int
 	QueryAdmissionControlDisabled       *configRuntime.DynamicValue[bool]
 	CycleManagerRoutinesFactor          int
-	IndexRangeableInMemory              bool
 	IndexRangeableInMemoryProps         map[string][]string
+	IndexFilterableMMapProps            map[string][]string
 	ObjectsTTLBatchSize                 *configRuntime.DynamicValue[int]
 	ObjectsTTLPauseEveryNoBatches       *configRuntime.DynamicValue[int]
 	ObjectsTTLPauseDuration             *configRuntime.DynamicValue[time.Duration]
@@ -764,7 +767,9 @@ func (db *DB) IndexForIncomingRead(ctx context.Context, className schema.ClassNa
 ) remote.IndexIncomingRepo {
 	index, err := db.indexForIncoming(ctx, className, schemaVersion)
 	if err != nil {
-		db.logger.WithField("class", className).Warnf("look up index for incoming request: %v", err)
+		if !stderrors.Is(err, errNodeNotReady) {
+			db.logger.WithField("class", className).Warnf("look up index for incoming request: %v", err)
+		}
 		return nil
 	}
 	if index == nil {
@@ -773,16 +778,24 @@ func (db *DB) IndexForIncomingRead(ctx context.Context, className schema.ClassNa
 	return index
 }
 
+// errNodeNotReady carries replica.NodeNotReadyMsg, which the finder skips a replica on.
+var errNodeNotReady = stderrors.New(replica.NodeNotReadyMsg)
+
 // indexForIncoming answers a read another node sent with the class as that node
 // has it: it waits for the asker's class version only, never for this node's
 // own, which may be an apply still in flight here that the asker has not seen.
 // Older nodes send no version and get no wait. If the wait fails, an index this
 // node has still answers; the wait error is returned only when it has none.
+// A node not ready yet does not wait: the asker can try another replica.
 func (db *DB) indexForIncoming(ctx context.Context, className schema.ClassName,
 	schemaVersion uint64,
 ) (*Index, error) {
 	var waitErr error
-	if schemaVersion > 0 {
+	switch {
+	case schemaVersion == 0:
+	case db.nodeReady != nil && !db.nodeReady():
+		waitErr = errNodeNotReady
+	default:
 		waitErr = db.schemaReader.WaitForUpdate(ctx, schemaVersion)
 	}
 	if index := db.registeredIndex(className); index != nil {
@@ -792,6 +805,20 @@ func (db *DB) indexForIncoming(ctx context.Context, className schema.ClassName,
 		return nil, fmt.Errorf("wait for class %s to be applied locally: %w", className, waitErr)
 	}
 	return nil, nil
+}
+
+// indexForSchemaVersion is indexForIncoming for reads that use no class
+// property (replica fetch and digest, node status): once the local schema has
+// the asker's class version, a registered index answers without waiting for the
+// rest of that apply, e.g. a property add still creating buckets here.
+func (db *DB) indexForSchemaVersion(ctx context.Context, className schema.ClassName,
+	schemaVersion uint64,
+) (*Index, error) {
+	if index := db.registeredIndex(className); index != nil &&
+		db.schemaReader.ReadOnlyVersionedClass(className.String()).Version >= schemaVersion {
+		return index, nil
+	}
+	return db.indexForIncoming(ctx, className, schemaVersion)
 }
 
 // DropOrphanedClass removes the data of a class the schema already dropped.
@@ -893,6 +920,8 @@ func (db *DB) deleteIndex(className schema.ClassName) (collided bool, err error)
 }
 
 func (db *DB) Shutdown(ctx context.Context) error {
+	report := shutdownreport.From(ctx)
+	defer report.StartStep(shutdownreport.StepDB)()
 	// Close, never send: a send reaches one receiver, and a recovered panic in
 	// scanResourceUsage would hang the whole shutdown on it until SIGKILL.
 	db.shutdownOnce.Do(func() { close(db.shutdown) })
@@ -935,8 +964,13 @@ func (db *DB) Shutdown(ctx context.Context) error {
 	db.indexLock.Lock()
 	defer db.indexLock.Unlock()
 	defer db.asyncReplicationScheduler.Close()
+	report.Indexes().SetTotal(len(db.indices))
 	for id, index := range db.indices {
-		if err := index.Shutdown(ctx); err != nil && !errors.Is(err, errAlreadyShutdown) {
+		report.Indexes().Started(id)
+		start := time.Now()
+		err := index.Shutdown(ctx)
+		report.Indexes().Done(id, time.Since(start))
+		if err != nil && !errors.Is(err, errAlreadyShutdown) {
 			ec.AddWrapf(err, "shutdown index %q", id)
 		}
 	}
@@ -1005,4 +1039,8 @@ func (db *DB) SetTenantsActivityManager(tenantsManager schemaUC.TenantsActivityM
 
 func (db *DB) SetRaftMembership(membership cluster.RaftMembership) {
 	db.membership = membership
+}
+
+func (db *DB) SetNodeReady(nodeReady func() bool) {
+	db.nodeReady = nodeReady
 }

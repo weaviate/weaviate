@@ -300,7 +300,7 @@ func TestBackupPrincipalMigrationAfterRoleRestore(t *testing.T) {
 
 	t.Run("a blob of only built-in assignments yields an entry holding only the marker", func(t *testing.T) {
 		logger, _ := test.NewNullLogger()
-		source, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger)
+		source, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger, logger)
 		require.NoError(t, err)
 		require.NoError(t, source.AddRolesForUser("db:alice", []string{authorization.Admin}))
 		blob, err := source.BuiltInAssignments("alice")

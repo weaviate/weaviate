@@ -56,6 +56,7 @@ type NamespaceLister interface {
 type Manager struct {
 	casbin            *casbin.SyncedCachedEnforcer
 	logger            logrus.FieldLogger
+	auditLogger       logrus.FieldLogger
 	authNconf         config.Authentication
 	rbacConf          rbacconf.Config
 	namespacesEnabled bool
@@ -65,8 +66,10 @@ type Manager struct {
 
 // New builds the RBAC manager. namespaces must be non-nil when namespacesEnabled is
 // true, because the first namespace-qualified class reads its state.
-// configureAuthorizer refuses to boot without it.
-func New(raftDir string, rbacConf rbacconf.Config, authNconf config.Authentication, namespacesEnabled bool, namespaces NamespaceLister, logger logrus.FieldLogger) (*Manager, error) {
+// configureAuthorizer refuses to boot without it. auditLogger receives the
+// denials Authorize logs, enforce failures, namespace refusals, and the allows
+// allowLogger picks it for.
+func New(raftDir string, rbacConf rbacconf.Config, authNconf config.Authentication, namespacesEnabled bool, namespaces NamespaceLister, logger, auditLogger logrus.FieldLogger) (*Manager, error) {
 	if !rbacConf.Enabled {
 		rbacConf = rbacconf.Config{}
 	}
@@ -78,6 +81,7 @@ func New(raftDir string, rbacConf rbacconf.Config, authNconf config.Authenticati
 	return &Manager{
 		casbin:            csbin,
 		logger:            logger,
+		auditLogger:       auditLogger,
 		authNconf:         authNconf,
 		rbacConf:          rbacConf,
 		namespacesEnabled: namespacesEnabled,
@@ -1216,6 +1220,13 @@ func validateStorableRow(ptype string, row []string) error {
 func (m *Manager) checkPermissions(principal *models.Principal, resource, verb string) (bool, error) {
 	m.restoreLock.RLock()
 	defer m.restoreLock.RUnlock()
+
+	// ConfinedNamespace returns "" for a principal failing namespacing.IsClassified.
+	// With that "", namespaceAwareMatcher would skip its operator-only deny and
+	// widen unqualified policy segments to every namespace.
+	if m.namespacesEnabled && !namespacing.IsClassified(principal) {
+		return false, nil
+	}
 
 	ns := namespacing.ConfinedNamespace(principal)
 

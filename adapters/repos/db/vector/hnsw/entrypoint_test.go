@@ -221,7 +221,7 @@ func (f *bootstrapFixture) deleteFromObjectStore(id uint64) {
 
 // leaveGhost adds a node without links, like an insert that failed after joining
 func (f *bootstrapFixture) leaveGhost(t *testing.T, id uint64) {
-	node := &vertex{level: 0}
+	node := newVertex(0)
 	node.connections.GrowLayersTo(0)
 	require.NoError(t, f.index.publishNode(id, node, f.vectors[id]))
 	require.NotNil(t, f.index.nodeByID(id))
@@ -518,7 +518,7 @@ func TestEntrypoint_BootstrapLastLiveNode(t *testing.T) {
 				// a delete made the inserting node the entrypoint: it is used as
 				// the last resort rather than waited for
 				f := newBootstrapFixture(t, variant.compressed)
-				node := &vertex{level: 0}
+				node := newVertex(0)
 				node.connections.GrowLayersTo(0)
 				require.NoError(t, f.index.publishNode(4, node, f.vectors[4]))
 				node.markAsMaintenance()

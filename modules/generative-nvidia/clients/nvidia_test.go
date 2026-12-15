@@ -37,6 +37,7 @@ func TestGetAnswer(t *testing.T) {
 		errorResponse  *generateResponseError
 		timeout        time.Duration
 		expectedResult string
+		expectedErr    string
 	}{
 		{
 			name: "when the server has a successful answer",
@@ -60,6 +61,11 @@ func TestGetAnswer(t *testing.T) {
 				Detail: "Account 'x': Cloud credits expired - Please contact NVIDIA representatives",
 			},
 		},
+		{
+			name:        "when the server answers with no choices",
+			answer:      generateResponse{},
+			expectedErr: "NVIDIA API returned no choices",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -79,9 +85,12 @@ func TestGetAnswer(t *testing.T) {
 			props := []*modulecapabilities.GenerateProperties{{Text: map[string]string{"prop": "My name is john"}}}
 			res, err := c.GenerateAllResults(context.Background(), props, "What is my name?", nil, false, settings)
 
-			if tt.errorResponse != nil {
+			switch {
+			case tt.errorResponse != nil:
 				assert.Contains(t, err.Error(), tt.errorResponse.Title, tt.errorResponse.Detail)
-			} else {
+			case tt.expectedErr != "":
+				require.EqualError(t, err, tt.expectedErr)
+			default:
 				assert.Equal(t, tt.expectedResult, *res.Result)
 			}
 		})

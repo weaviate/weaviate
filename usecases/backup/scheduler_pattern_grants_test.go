@@ -49,8 +49,9 @@ func patternGrantAuthorizer(t *testing.T, users, roles string) *rbac.Manager {
 // a hook recording the Manager's audit log.
 func auditedPatternGrantAuthorizer(t *testing.T, users, roles string) (*rbac.Manager, *test.Hook) {
 	t.Helper()
-	logger, hook := test.NewNullLogger()
-	m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger)
+	logger, _ := test.NewNullLogger()
+	audit, hook := test.NewNullLogger()
+	m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger, audit)
 	require.NoError(t, err)
 	role, action, all := "backup-operator", authorization.ManageBackups, "*"
 	perms := []*models.Permission{{Action: &action, Backups: &models.PermissionBackups{Collection: &all}}}
@@ -79,7 +80,7 @@ func nilIfEmpty(ids []string) []string {
 func roleOnlySnapshot(t *testing.T, roleNames ...string) []byte {
 	t.Helper()
 	logger, _ := test.NewNullLogger()
-	m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger)
+	m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger, logger)
 	require.NoError(t, err)
 	perms := make(map[string][]authorization.Policy, len(roleNames))
 	for _, r := range roleNames {

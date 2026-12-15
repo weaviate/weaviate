@@ -54,7 +54,7 @@ import (
 // as production builds it: NewFSM, then its address.
 func rbacMockStore(t *testing.T, m MockStore, rbacDir string) MockStore {
 	t.Helper()
-	authZ, err := rbac.New(rbacDir, rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, m.logger)
+	authZ, err := rbac.New(rbacDir, rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, m.logger, m.logger)
 	require.NoError(t, err)
 	m.cfg.RBAC = authZ
 	s := NewFSM(m.cfg, prometheus.NewPedanticRegistry())

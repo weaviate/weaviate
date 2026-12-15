@@ -47,12 +47,24 @@ func (s *Raft) AddClass(ctx context.Context, cls *models.Class, ss *sharding.Sta
 	return s.Execute(ctx, command)
 }
 
-func (s *Raft) UpdateClass(ctx context.Context, cls *models.Class, _ *sharding.State, origin cmd.ClassUpdateOrigin) (uint64, error) {
+func (s *Raft) UpdateClass(ctx context.Context, cls *models.Class, _ *sharding.State, origin cmd.ClassUpdateOrigin,
+	field string, more ...string,
+) (uint64, error) {
+	return s.updateClass(ctx, cls, origin, append([]string{field}, more...))
+}
+
+// Only the REST update and drop-vector's marker and finalizer replace the class. The finalizer
+// builds its class from a local read, so it can revert fields changed since that read.
+func (s *Raft) ReplaceClass(ctx context.Context, cls *models.Class, _ *sharding.State, origin cmd.ClassUpdateOrigin) (uint64, error) {
+	return s.updateClass(ctx, cls, origin, nil)
+}
+
+func (s *Raft) updateClass(ctx context.Context, cls *models.Class, origin cmd.ClassUpdateOrigin, fields []string) (uint64, error) {
 	if cls == nil || cls.Class == "" {
 		return 0, fmt.Errorf("nil class or empty class name: %w", schema.ErrBadRequest)
 	}
 
-	req := cmd.UpdateClassRequest{Class: cls, Origin: origin}
+	req := cmd.UpdateClassRequest{Class: cls, Origin: origin, FieldsToUpdate: fields}
 	subCommand, err := json.Marshal(&req)
 	if err != nil {
 		return 0, fmt.Errorf("marshal request: %w", err)
@@ -129,9 +141,7 @@ func (s *Raft) UpdateProperty(ctx context.Context, class string, property *model
 	return s.updateProperty(ctx, class, property, nil, fields...)
 }
 
-// UpdatePropertyFromMigration schedules a RAFT command for a property
-// schema flip from the scheduler's completion handler; the FSM admits it only while run is SWAPPING.
-// The flip also goes through while its namespace is not active.
+// UpdatePropertyFromMigration goes through while its namespace is not active.
 func (s *Raft) UpdatePropertyFromMigration(ctx context.Context, class string, run cmd.MigrationRun, property *models.Property, fields ...string) (uint64, error) {
 	return s.updateProperty(ctx, class, property, &run, fields...)
 }

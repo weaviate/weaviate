@@ -30,20 +30,18 @@ import (
 	restsearch "github.com/weaviate/weaviate/adapters/handlers/rest/search"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/entities/models"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/usecases/config"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
 // searchTestAppState sets the fields makeSetupGlobalMiddleware reads when
-// monitoring, Sentry and telemetry are off.
+// monitoring and telemetry are off.
 func searchTestAppState(mode string) *state.State {
 	logger, _ := logrustest.NewNullLogger()
 	return &state.State{
 		ServerConfig: &config.WeaviateConfig{
 			Config: config.Config{
 				OperationalMode: configRuntime.NewDynamicValue(mode),
-				Sentry:          &entsentry.ConfigOpts{},
 			},
 		},
 		Logger: logger,

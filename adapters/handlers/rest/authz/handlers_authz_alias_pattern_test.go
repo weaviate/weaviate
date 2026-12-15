@@ -132,7 +132,7 @@ func TestLookupsReachStoredRow(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			logger, _ := test.NewNullLogger()
 			m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
-				config.Authentication{OIDC: config.OIDC{Enabled: true}}, false, nil, logger)
+				config.Authentication{OIDC: config.OIDC{Enabled: true}}, false, nil, logger, logger)
 			require.NoError(t, err)
 
 			other := schemaRow("schema/collections/Other/shards/#")

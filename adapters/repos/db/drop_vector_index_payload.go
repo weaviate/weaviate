@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
@@ -517,7 +518,7 @@ func decodeDropVectorIndexPayload(data []byte) (*DropVectorIndexTaskPayload, err
 	for _, t := range p.Targets {
 		// Targets are filepath.Joined and os.RemoveAll'd by removeVectorIndexFiles;
 		// reject empty / separators / ".." so a target can't escape the shard dir.
-		if t == "" || strings.ContainsAny(t, `/\`) || strings.Contains(t, "..") {
+		if !helpers.DropTaskAcceptsTargetVector(t) {
 			return nil, fmt.Errorf("drop-vector-index payload has an invalid target name %q", t)
 		}
 	}
@@ -540,20 +541,25 @@ func ExtractDropVectorIndexTaskTargets(payload []byte) (collection string, targe
 	return p.Collection, p.Targets, true
 }
 
-// ExtractDropVectorIndexTaskCollection is read only by the task-list REST handler, until the task header replaces it there.
-func ExtractDropVectorIndexTaskCollection(payload []byte) (collection string, ok bool) {
-	p, err := decodeDropVectorIndexPayload(payload)
-	if err != nil {
-		return "", false
-	}
-	return p.Collection, true
-}
-
 var _ distributedtask.HeaderDecoder = (*DropVectorIndexDetector)(nil)
 
 type dropVectorIndexTaskHeader string
 
 func (h dropVectorIndexTaskHeader) Collection() string { return string(h) }
+
+func (h dropVectorIndexTaskHeader) VisiblePayload(payload []byte) map[string]any {
+	p, err := decodeDropVectorIndexPayload(payload)
+	if err != nil {
+		return map[string]any{}
+	}
+	return visibleFields(DropVectorIndexTaskPayload{
+		Collection: p.Collection, OpID: p.OpID, DropEpochID: p.DropEpochID, VerifyOnly: p.VerifyOnly,
+	}, DropVectorIndexTaskVisiblePayloadFields)
+}
+
+func (*DropVectorIndexDetector) DecodeCollection(payload []byte) (string, error) {
+	return decodePayloadCollection(payload)
+}
 
 func (*DropVectorIndexDetector) DecodeHeader(payload []byte) (distributedtask.TaskHeader, error) {
 	p, err := decodeDropVectorIndexPayload(payload)

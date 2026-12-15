@@ -31,7 +31,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw/packedconn"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -329,7 +328,6 @@ func (h *hnsw) cleanUpTombstonedNodes(shouldAbort cyclemanager.ShouldAbortCallba
 	defer h.compressActionLock.RUnlock()
 	defer func() {
 		if r := recover(); r != nil {
-			entsentry.Recover(r)
 			h.logger.WithField("panic", r).Errorf("class %s: tombstone cleanup panicked", h.className)
 			enterrors.PrintStack(h.logger)
 			// surface the panic as an error: a swallowed panic makes the
@@ -589,14 +587,19 @@ func (h *hnsw) reassignNeighborsOf(ctx context.Context, deleteList helpers.Allow
 				}
 				h.shardedNodeLocks.RUnlock(id)
 
-				h.resetLock.RLock()
-				if h.getEntrypoint() != id {
-					if _, err := h.reassignNeighbor(ctx, id, deleteList, breakCleanUpTombstonedNodes, processedIDs); err != nil {
-						h.logger.WithError(err).WithField("action", "hnsw_tombstone_cleanup_error").
-							Errorf("class %s: shard %s: reassign neighbor", h.className, h.shardName)
+				// the error group recovers a panic, so the lock must be released
+				// by defer or it stays held until the process exits
+				func() {
+					h.resetLock.RLock()
+					defer h.resetLock.RUnlock()
+
+					if h.getEntrypoint() != id {
+						if _, err := h.reassignNeighbor(ctx, id, deleteList, breakCleanUpTombstonedNodes, processedIDs); err != nil {
+							h.logger.WithField("action", "hnsw_tombstone_cleanup_error").
+								Errorf("class %s: shard %s: reassign neighbor: %v", h.className, h.shardName, err)
+						}
 					}
-				}
-				h.resetLock.RUnlock()
+				}()
 			}
 		})
 	}
@@ -639,7 +642,7 @@ func (h *hnsw) reassignNeighbor(
 	}
 
 	neighborNode.Lock()
-	neighborLevel := int(neighborNode.level)
+	neighborLevel := neighborNode.levelNoLock()
 	if !connectionsPointTo(&neighborNode.connections, deleteList) {
 		// nothing needs to be changed, skip
 		neighborNode.Unlock()
@@ -771,7 +774,7 @@ func (h *hnsw) bootstrapEntrypoint(id uint64, node *vertex, vec []float32) (bool
 	}
 
 	node.Lock()
-	level := int(node.level)
+	level := node.levelNoLock()
 	node.Unlock()
 
 	// nodeByID would take h.RLock under h.Lock
@@ -870,7 +873,7 @@ func (h *hnsw) findNewGlobalEntrypoint(denyList helpers.AllowList,
 		}
 
 		candidate.Lock()
-		candidateLevel := int(candidate.level)
+		candidateLevel := candidate.levelNoLock()
 		candidate.Unlock()
 
 		if h.hasTombstone(uint64(i)) {
@@ -986,35 +989,9 @@ func (h *hnsw) removeTombstonesAndNodes(deleteList helpers.AllowList, breakClean
 		}
 		h.tombstoneLock.Unlock()
 
-		h.resetLock.Lock()
-		h.shardedNodeLocks.Lock(id)
-		if uint64(len(h.nodes)) > id {
-			h.nodes[id] = nil
-		}
-		h.shardedNodeLocks.Unlock(id)
-		if h.compressed.Load() {
-			h.compressor.Delete(context.TODO(), id)
-		} else {
-			h.cache.Delete(context.TODO(), id)
-		}
-		if h.muvera.Load() {
-			idBytes := make([]byte, 8)
-			binary.BigEndian.PutUint64(idBytes, id)
-			// no early return: the node teardown below must run, and
-			// resetLock is held until after it
-			err := h.deleteFromBucket(helpers.MuveraBucketName(h.id), idBytes)
-			if err != nil {
-				h.logger.WithFields(logrus.Fields{
-					"action": "muvera_delete",
-					"id":     id,
-				}).Warnf("cannot delete vector from muvera bucket: %v", err)
-			}
-		}
-		if err := h.commitLog.DeleteNode(id); err != nil {
-			h.resetLock.Unlock()
+		if err := h.removeNode(id); err != nil {
 			return false, err
 		}
-		h.resetLock.Unlock()
 
 		if err := h.commitLog.RemoveTombstone(id); err != nil {
 			return false, err
@@ -1022,4 +999,35 @@ func (h *hnsw) removeTombstonesAndNodes(deleteList helpers.AllowList, breakClean
 	}
 
 	return true, nil
+}
+
+// removeNode releases resetLock by defer: the cleanup cycle recovers a panic,
+// so a lock still held then would stay held until the process exits
+func (h *hnsw) removeNode(id uint64) error {
+	h.resetLock.Lock()
+	defer h.resetLock.Unlock()
+
+	h.shardedNodeLocks.Lock(id)
+	if uint64(len(h.nodes)) > id {
+		h.nodes[id] = nil
+	}
+	h.shardedNodeLocks.Unlock(id)
+	if h.compressed.Load() {
+		h.compressor.Delete(context.TODO(), id)
+	} else {
+		h.cache.Delete(context.TODO(), id)
+	}
+	if h.muvera.Load() {
+		idBytes := make([]byte, 8)
+		binary.BigEndian.PutUint64(idBytes, id)
+		// no early return: the node teardown below must run
+		err := h.deleteFromBucket(helpers.MuveraBucketName(h.id), idBytes)
+		if err != nil {
+			h.logger.WithFields(logrus.Fields{
+				"action": "muvera_delete",
+				"id":     id,
+			}).Warnf("cannot delete vector from muvera bucket: %v", err)
+		}
+	}
+	return h.commitLog.DeleteNode(id)
 }

@@ -40,7 +40,8 @@ func (m *Manager) AddObject(ctx context.Context, principal *models.Principal, ob
 	repl *additional.ReplicationProperties,
 ) (*models.Object, error) {
 	// checkIDOrAssignNew would pass an empty class to Exists, which searches every
-	// collection for the id. resolveNS turns a namespaced caller's "" into "<ns>:".
+	// collection for the id. resolveNS returns "" unchanged for an unconfined
+	// caller under Prefixing, and for every caller under namespacing.Disabled.
 	if object.Class == "" {
 		return nil, NewErrInvalidUserInput("invalid object: %s", validation.ErrorMissingClass)
 	}

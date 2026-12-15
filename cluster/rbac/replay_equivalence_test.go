@@ -108,10 +108,10 @@ func TestReplayEquivalence(t *testing.T) {
 			require.NoError(t, os.MkdirAll(filepath.Join(upgradedDir, "rbac"), 0o755))
 			require.NoError(t, os.WriteFile(filepath.Join(upgradedDir, "rbac", "policy.csv"), []byte(strings.Join(tt.policyCSV, "\n")+"\n"), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(upgradedDir, "rbac", "version"), []byte("1.29.11"), 0o600))
-			upgraded, err := rbac.New(upgradedDir, rbacconf.Config{Enabled: true}, authN, false, nil, logrus.New())
+			upgraded, err := rbac.New(upgradedDir, rbacconf.Config{Enabled: true}, authN, false, nil, logrus.New(), logrus.New())
 			require.NoError(t, err)
 
-			replayedAuthZ, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, authN, false, nil, logrus.New())
+			replayedAuthZ, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, authN, false, nil, logrus.New(), logrus.New())
 			require.NoError(t, err)
 			replayed := NewManager(replayedAuthZ, authN, logrus.New())
 			for _, apply := range tt.log {

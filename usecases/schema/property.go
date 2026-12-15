@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
 	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/entities/models"
@@ -294,6 +295,13 @@ func (h *Handler) DeleteClassVectorIndex(ctx context.Context, principal *models.
 		return fmt.Errorf("%w: vector index %q not found in class %q", ErrNotFound, vectorIndexName, className)
 	}
 
+	// The cleanup task that finalizes a drop refuses such a name; applying the
+	// marker anyway would leave a drop that can never complete.
+	if !helpers.DropTaskAcceptsTargetVector(vectorIndexName) {
+		return fmt.Errorf("%w: vector index %q cannot be dropped because the drop cleanup does not support its name; delete the collection to remove it",
+			ErrValidation, vectorIndexName)
+	}
+
 	if modelsext.IsVectorIndexDropped(cfg) {
 		// Marker already set: handle a re-issued drop (no-op while the cleanup is in
 		// flight, re-enqueue if it failed) rather than a blanket no-op, so a
@@ -310,7 +318,7 @@ func (h *Handler) DeleteClassVectorIndex(ctx context.Context, principal *models.
 		VectorIndexType: vectorindex.VectorIndexTypeNone,
 	}
 
-	if _, err = h.schemaManager.UpdateClass(ctx, class, nil, command.ClassUpdateOriginUser); err != nil {
+	if _, err = h.schemaManager.ReplaceClass(ctx, class, nil, command.ClassUpdateOriginUser); err != nil {
 		// The FSM's retryable refusals (e.g. the previous drop of this name is
 		// still completing) arrive wrapped in the cluster-layer bad-request
 		// sentinel; translate to the domain sentinel so the REST handler

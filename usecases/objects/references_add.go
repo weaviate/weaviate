@@ -87,6 +87,14 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 	if typedErr != nil {
 		return typedErr
 	}
+	// Wait before the first read, so a class created through another node is found.
+	if err := m.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
+		return &Error{
+			Msg:  fmt.Sprintf("error waiting for local schema to catch up to version %d", schemaVersion),
+			Code: StatusInternalServerError,
+			Err:  err,
+		}
+	}
 
 	validator := validation.New(m.vectorRepo.Exists, m.config, repl,
 		principal, m.authorizer, m.qualifier, m.metrics)
@@ -191,14 +199,6 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		}
 	}
 
-	// Ensure that the local schema has caught up to the version we used to validate
-	if err := m.schemaManager.WaitForUpdate(ctx, schemaVersion); err != nil {
-		return &Error{
-			Msg:  fmt.Sprintf("error waiting for local schema to catch up to version %d", schemaVersion),
-			Code: StatusInternalServerError,
-			Err:  err,
-		}
-	}
 	if err := m.vectorRepo.AddReference(ctx, source, target, repl, tenant, schemaVersion); err != nil {
 		return &Error{"add reference to repo", StatusInternalServerError, err}
 	}

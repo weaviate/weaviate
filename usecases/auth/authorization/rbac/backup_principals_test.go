@@ -142,7 +142,7 @@ func TestAuthorizeBackupPrincipals(t *testing.T) {
 				m, err := setupNSEnabledTestManager(t, logger, "ns1", "ns2")
 				require.NoError(t, err)
 				grant(t, m, "operator", tt.grant)
-				caller := &models.Principal{Username: "operator", UserType: models.UserTypeInputDb}
+				caller := &models.Principal{Username: "operator", UserType: models.UserTypeInputDb, IsGlobalOperator: true}
 
 				for _, r := range tt.allowed {
 					assert.NoError(t, m.Authorize(context.Background(), caller, authorization.CREATE, r), r)
@@ -165,7 +165,7 @@ func TestAuthorizeBackupPrincipals(t *testing.T) {
 			user := "builtin-" + role
 			_, err := m.casbin.AddRoleForUser(conv.UserNameWithTypeFromId(user, authentication.AuthTypeDb), conv.PrefixRoleName(role))
 			require.NoError(t, err)
-			caller := &models.Principal{Username: user, UserType: models.UserTypeInputDb}
+			caller := &models.Principal{Username: user, UserType: models.UserTypeInputDb, IsGlobalOperator: true}
 			for _, r := range append(authorization.BackupUsers(), authorization.BackupRoles()...) {
 				err := m.Authorize(context.Background(), caller, authorization.CREATE, r)
 				if allowed {
@@ -216,7 +216,7 @@ func TestViewerBackupPrincipalWildcards(t *testing.T) {
 		m, err := New(filepath.Join(t.TempDir(), "policy.csv"), conf, config.Authentication{
 			APIKey: config.StaticAPIKey{Enabled: true, Users: []string{viewer}},
 			OIDC:   config.OIDC{Enabled: true},
-		}, namespacesEnabled, activeNamespaces(), logger)
+		}, namespacesEnabled, activeNamespaces(), logger, logger)
 		require.NoError(t, err)
 		return m
 	}
@@ -319,7 +319,7 @@ func TestRestoreBackupPrincipalGrants(t *testing.T) {
 		t.Helper()
 		logger, _ := test.NewNullLogger()
 		m, err := New(dir, rbacconf.Config{Enabled: true},
-			config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, false, nil, logger)
+			config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, false, nil, logger, logger)
 		require.NoError(t, err)
 		return m
 	}
@@ -391,7 +391,7 @@ func TestManagerBackupPrincipalMigration(t *testing.T) {
 	newManager := func(t *testing.T) *Manager {
 		t.Helper()
 		logger, _ := test.NewNullLogger()
-		m, err := New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger)
+		m, err := New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger, logger)
 		require.NoError(t, err)
 		return m
 	}

@@ -42,13 +42,14 @@ func BatchObjectsFromProto(req *pb.BatchObjectsRequest, authorizedGetClass func(
 	objectErrors := make(map[int]error, len(objectsBatch))
 
 	insertCounter := 0
+objects:
 	for i, obj := range objectsBatch {
 		var props map[string]interface{}
 
 		collection := schema.UppercaseClassName(obj.Collection)
 		// An empty collection fails this object alone, before anything is parsed.
-		// Resolving it would qualify it to "<namespace>:" for a namespaced caller,
-		// and authorizing it would check every collection for anyone else.
+		// Resolving passes "" through for an unconfined caller under Prefixing and for
+		// every caller under namespacing.Disabled. Authorizing "" checks every collection.
 		if collection == "" {
 			objectErrors[i] = objects.ErrEmptyClass
 			continue
@@ -68,7 +69,7 @@ func BatchObjectsFromProto(req *pb.BatchObjectsRequest, authorizedGetClass func(
 		}
 
 		if obj.Properties != nil {
-			props = extractPrimitiveProperties(&pb.ObjectPropertiesValue{
+			props, err = extractPrimitiveProperties(&pb.ObjectPropertiesValue{
 				NonRefProperties:       obj.Properties.NonRefProperties,
 				BooleanArrayProperties: obj.Properties.BooleanArrayProperties,
 				NumberArrayProperties:  obj.Properties.NumberArrayProperties,
@@ -78,6 +79,10 @@ func BatchObjectsFromProto(req *pb.BatchObjectsRequest, authorizedGetClass func(
 				ObjectArrayProperties:  obj.Properties.ObjectArrayProperties,
 				EmptyListProps:         obj.Properties.EmptyListProps,
 			})
+			if err != nil {
+				objectErrors[i] = err
+				continue
+			}
 			// If class is not in schema, continue as there is no ref to extract
 			if class != nil {
 				if err := extractSingleRefTarget(class, obj.Properties.SingleTargetRefProps, props); err != nil {
@@ -99,7 +104,11 @@ func BatchObjectsFromProto(req *pb.BatchObjectsRequest, authorizedGetClass func(
 		var vector []float32 = nil
 		// bytes vector has precedent for being more efficient
 		if len(obj.VectorBytes) > 0 {
-			vector = byteops.Fp32SliceFromBytes(obj.VectorBytes)
+			vector, err = byteops.Fp32SliceFromBytesChecked(obj.VectorBytes)
+			if err != nil {
+				objectErrors[i] = fmt.Errorf("vector_bytes: %w", err)
+				continue
+			}
 		} else if len(obj.Vector) > 0 {
 			vector = obj.Vector
 		}
@@ -111,12 +120,17 @@ func BatchObjectsFromProto(req *pb.BatchObjectsRequest, authorizedGetClass func(
 			for _, vec := range obj.Vectors {
 				switch vec.Type {
 				case *pb.Vectors_VECTOR_TYPE_UNSPECIFIED.Enum(), *pb.Vectors_VECTOR_TYPE_SINGLE_FP32.Enum():
-					parsedVectors[vec.Name] = byteops.Fp32SliceFromBytes(vec.VectorBytes)
+					single, err := byteops.Fp32SliceFromBytesChecked(vec.VectorBytes)
+					if err != nil {
+						objectErrors[i] = fmt.Errorf("vector %q: %w", vec.Name, err)
+						continue objects
+					}
+					parsedVectors[vec.Name] = single
 				case *pb.Vectors_VECTOR_TYPE_MULTI_FP32.Enum():
 					out, err := byteops.Fp32SliceOfSlicesFromBytes(vec.VectorBytes)
 					if err != nil {
-						objectErrors[i] = err
-						continue
+						objectErrors[i] = fmt.Errorf("vector %q: %w", vec.Name, err)
+						continue objects
 					}
 					parsedMultiVectors[vec.Name] = out
 				default:
@@ -168,6 +182,9 @@ func extractSingleRefTarget(class *models.Class, properties []*pb.BatchObject_Si
 }
 
 func extractMultiRefTarget(class *models.Class, properties []*pb.BatchObject_MultiTargetRefProps, props map[string]interface{}, principal *models.Principal, qualifier namespacing.Qualifier) error {
+	// props may already hold a non-reference value under the same name; the
+	// first reference entry replaces it and later entries append.
+	setByRefs := make(map[string]struct{}, len(properties))
 	for _, refMulti := range properties {
 		propName := refMulti.GetPropName()
 		prop, err := schema.GetPropertyByName(class, propName)
@@ -178,26 +195,34 @@ func extractMultiRefTarget(class *models.Class, properties []*pb.BatchObject_Mul
 			return fmt.Errorf("target is a single-target reference, need multi-target %v", prop.DataType)
 		}
 		// TargetCollection is user-supplied; route through QualifyRefTarget
-		// for cross-NS policy + storage-shape rule.
+		// for cross-NS policy + storage-shape rule. An empty one stays a classless beacon,
+		// which validation.CheckMultiTargetRefWithoutClass counts and refuses with namespaces on.
 		targetCollection := schema.UppercaseClassName(refMulti.TargetCollection)
-		_, shortTarget, err := namespacing.QualifyRefTarget(principal, qualifier, class.Class, targetCollection)
-		if err != nil {
-			return err
+		var shortTarget string
+		if targetCollection != "" {
+			_, shortTarget, err = namespacing.QualifyRefTarget(principal, qualifier, class.Class, targetCollection)
+			if err != nil {
+				return err
+			}
 		}
 		beacons := make([]interface{}, len(refMulti.Uuids))
 		for j, uid := range refMulti.Uuids {
 			beacons[j] = map[string]interface{}{"beacon": BEACON_START + shortTarget + "/" + uid}
 		}
-		if props[propName] == nil {
-			props[propName] = beacons
-		} else {
+		if _, ok := setByRefs[propName]; ok {
 			props[propName] = append(props[propName].([]interface{}), beacons...)
+		} else {
+			props[propName] = beacons
+			setByRefs[propName] = struct{}{}
 		}
 	}
 	return nil
 }
 
-func extractPrimitiveProperties(properties *pb.ObjectPropertiesValue) map[string]interface{} {
+func extractPrimitiveProperties(properties *pb.ObjectPropertiesValue) (map[string]interface{}, error) {
+	if properties == nil {
+		return map[string]interface{}{}, nil
+	}
 	var props map[string]interface{}
 	if properties.NonRefProperties != nil {
 		props = properties.NonRefProperties.AsMap()
@@ -215,7 +240,11 @@ func extractPrimitiveProperties(properties *pb.ObjectPropertiesValue) map[string
 		var values []float64
 
 		if len(inputValuesBytes) > 0 {
-			values = byteops.Fp64SliceFromBytes(inputValuesBytes)
+			var err error
+			values, err = byteops.Fp64SliceFromBytesChecked(inputValuesBytes)
+			if err != nil {
+				return nil, fmt.Errorf("number array property %q: %w", properties.NumberArrayProperties[j].PropName, err)
+			}
 		} else {
 			values = properties.NumberArrayProperties[j].Values
 		}
@@ -232,13 +261,21 @@ func extractPrimitiveProperties(properties *pb.ObjectPropertiesValue) map[string
 	}
 
 	for j := range properties.ObjectProperties {
-		props[properties.ObjectProperties[j].PropName] = extractPrimitiveProperties(properties.ObjectProperties[j].Value)
+		nested, err := extractPrimitiveProperties(properties.ObjectProperties[j].Value)
+		if err != nil {
+			return nil, err
+		}
+		props[properties.ObjectProperties[j].PropName] = nested
 	}
 
 	for _, prop := range properties.ObjectArrayProperties {
 		nested := make([]interface{}, len(prop.Values))
 		for k := range prop.Values {
-			nested[k] = extractPrimitiveProperties(prop.Values[k])
+			item, err := extractPrimitiveProperties(prop.Values[k])
+			if err != nil {
+				return nil, err
+			}
+			nested[k] = item
 		}
 		props[prop.PropName] = nested
 	}
@@ -247,7 +284,7 @@ func extractPrimitiveProperties(properties *pb.ObjectPropertiesValue) map[string
 		props[propName] = []interface{}{}
 	}
 
-	return props
+	return props, nil
 }
 
 func BatchReferencesFromProto(req *pb.BatchReferencesRequest) []*models.BatchReference {

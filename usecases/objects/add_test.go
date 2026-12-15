@@ -33,7 +33,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/objects/validation"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
-	wlnamespaces "github.com/weaviate/weaviate/wl/namespaces"
 )
 
 func Test_Add_Object_WithNoVectorizerModule(t *testing.T) {
@@ -239,14 +238,12 @@ func Test_Add_Object_WithNoVectorizerModule(t *testing.T) {
 			noID       bool
 		}{
 			{name: "namespaces disabled"},
-			{name: "namespaced principal", principal: &models.Principal{Username: "u", Namespace: "customer1"}, namespaced: true},
+			{name: "operator on a namespaced node", principal: &models.Principal{Username: "admin", IsGlobalOperator: true}, namespaced: true},
 			{name: "without an id", noID: true},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				reset()
-				if tt.namespaced {
-					manager.qualifier = wlnamespaces.NewPrefixing()
-				}
+				manager.qualifier = qualifierFor(tt.namespaced)
 				vectorRepo.On("Exists", mock.Anything, mock.Anything).Return(false, nil)
 
 				object := &models.Object{ID: "5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc"}

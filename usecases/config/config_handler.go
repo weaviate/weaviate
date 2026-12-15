@@ -14,6 +14,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"regexp"
@@ -30,8 +31,9 @@ import (
 	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/replication"
 	"github.com/weaviate/weaviate/entities/schema"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/vectorindex/common"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/license"
@@ -226,6 +228,7 @@ type Config struct {
 	LazyLoadShardWarmupMinObjects       int64                          `json:"lazy_load_shard_warmup_min_objects" yaml:"lazy_load_shard_warmup_min_objects"`
 	ForceFullReplicasSearch             bool                           `json:"force_full_replicas_search" yaml:"force_full_replicas_search"`
 	HaltForTransferTimeout              time.Duration                  `json:"halt_for_transfer_timeout" yaml:"halt_for_transfer_timeout"`
+	ShutdownLog                         ShutdownLog                    `json:"shutdown_log" yaml:"-"`
 	RecountPropertiesAtStartup          bool                           `json:"recount_properties_at_startup" yaml:"recount_properties_at_startup"`
 	ReindexSetToRoaringsetAtStartup     bool                           `json:"reindex_set_to_roaringset_at_startup" yaml:"reindex_set_to_roaringset_at_startup"`
 	IndexMissingTextFilterableAtStartup bool                           `json:"index_missing_text_filterable_at_startup" yaml:"index_missing_text_filterable_at_startup"`
@@ -243,7 +246,6 @@ type Config struct {
 	BM25FilterTombMergeGateRatio        *runtime.DynamicValue[float64] `json:"bm25_filter_tombstone_merge_gate_ratio" yaml:"bm25_filter_tombstone_merge_gate_ratio"`
 	HNSWGeoIndexEF                      int                            `json:"hnsw_geo_index_ef" yaml:"hnsw_geo_index_ef"`
 	AsyncIndexingEnabled                bool                           `json:"async_indexing_enabled" yaml:"async_indexing_enabled"`
-	Sentry                              *entsentry.ConfigOpts          `json:"sentry" yaml:"sentry"`
 	MetadataServer                      MetadataServer                 `json:"metadata_server" yaml:"metadata_server"`
 	SchemaHandlerConfig                 SchemaHandlerConfig            `json:"schema" yaml:"schema"`
 	UsageLimits                         UsageLimitsConfig              `json:"usage_limits" yaml:"usage_limits"`
@@ -315,8 +317,10 @@ type Config struct {
 	// A value of 0 means use the cluster node count (default behavior).
 	DefaultShardingCount *runtime.DynamicValue[int] `json:"default_sharding_count" yaml:"default_sharding_count"`
 
-	QueryBitmapBufsMaxMemory  int `json:"query_bitmap_bufs_max_memory" yaml:"query_bitmap_bufs_max_memory"`
-	QueryBitmapBufsMaxBufSize int `json:"query_bitmap_bufs_max_buf_size" yaml:"query_bitmap_bufs_max_buf_size"`
+	// QueryBitmapBufsMaxMemory is nil when unset, so QueryBitmapBufsIdleBudget derives the budget.
+	// A set 0 turns the in-memory tier off.
+	QueryBitmapBufsMaxMemory  *int `json:"query_bitmap_bufs_max_memory" yaml:"query_bitmap_bufs_max_memory"`
+	QueryBitmapBufsMaxBufSize int  `json:"query_bitmap_bufs_max_buf_size" yaml:"query_bitmap_bufs_max_buf_size"`
 
 	// InvertedSorterDisabled forces the "objects bucket" strategy and doesn't
 	// not consider inverted sorting, even when the query planner thinks this is
@@ -444,6 +448,10 @@ func (c *Config) Validate() error {
 		return configErr(err)
 	}
 
+	if err := c.validateCollectionPropsNamespaces(); err != nil {
+		return configErr(err)
+	}
+
 	if err := c.validateStaticAPIKeyUserNames(); err != nil {
 		return configErr(err)
 	}
@@ -480,7 +488,20 @@ func (c *Config) Validate() error {
 		return configErr(err)
 	}
 
+	if err := c.validateQueryBitmapBufsMaxMemory(); err != nil {
+		return configErr(err)
+	}
+
 	return nil
+}
+
+// validateQueryBitmapBufsMaxMemory refuses a negative config-file value, which
+// the environment parser already refuses.
+func (c *Config) validateQueryBitmapBufsMaxMemory() error {
+	if c.QueryBitmapBufsMaxMemory == nil {
+		return nil
+	}
+	return validateNonNegativeInt(*c.QueryBitmapBufsMaxMemory, queryBitmapBufsMaxMemoryEnv)
 }
 
 // validateOIDCNamespaceClaims requires the namespace + global-principal
@@ -1156,21 +1177,26 @@ type DistributedTasksConfig struct {
 }
 
 type Persistence struct {
-	DataPath                            string `json:"dataPath" yaml:"dataPath"`
-	MemtablesFlushDirtyAfter            int    `json:"flushDirtyMemtablesAfter" yaml:"flushDirtyMemtablesAfter"`
-	MemtablesMaxSizeMB                  int    `json:"memtablesMaxSizeMB" yaml:"memtablesMaxSizeMB"`
-	MemtablesMinActiveDurationSeconds   int    `json:"memtablesMinActiveDurationSeconds" yaml:"memtablesMinActiveDurationSeconds"`
-	MemtablesMaxActiveDurationSeconds   int    `json:"memtablesMaxActiveDurationSeconds" yaml:"memtablesMaxActiveDurationSeconds"`
-	LSMMaxSegmentSize                   int64  `json:"lsmMaxSegmentSize" yaml:"lsmMaxSegmentSize"`
-	LSMSegmentsCleanupIntervalSeconds   int    `json:"lsmSegmentsCleanupIntervalSeconds" yaml:"lsmSegmentsCleanupIntervalSeconds"`
-	LSMSeparateObjectsCompactions       bool   `json:"lsmSeparateObjectsCompactions" yaml:"lsmSeparateObjectsCompactions"`
-	LSMEnableSegmentsChecksumValidation bool   `json:"lsmEnableSegmentsChecksumValidation" yaml:"lsmEnableSegmentsChecksumValidation"`
-	LSMSkipWriteClassNameEnabled        bool   `json:"lsmSkipClassNameEnabled" yaml:"lsmSkipClassNameEnabled"`
-	LSMCycleManagerRoutinesFactor       int    `json:"lsmCycleManagerRoutinesFactor" yaml:"lsmCycleManagerRoutinesFactor"`
-	IndexRangeableInMemory              bool   `json:"indexRangeableInMemory" yaml:"indexRangeableInMemory"`
+	DataPath                            string                                  `json:"dataPath" yaml:"dataPath"`
+	MemtablesFlushDirtyAfter            int                                     `json:"flushDirtyMemtablesAfter" yaml:"flushDirtyMemtablesAfter"`
+	MemtablesMaxSizeMB                  int                                     `json:"memtablesMaxSizeMB" yaml:"memtablesMaxSizeMB"`
+	MemtablesMinActiveDurationSeconds   int                                     `json:"memtablesMinActiveDurationSeconds" yaml:"memtablesMinActiveDurationSeconds"`
+	MemtablesMaxActiveDurationSeconds   int                                     `json:"memtablesMaxActiveDurationSeconds" yaml:"memtablesMaxActiveDurationSeconds"`
+	LSMMaxSegmentSize                   *runtime.DynamicValue[runtime.ByteSize] `json:"lsmMaxSegmentSize" yaml:"lsmMaxSegmentSize"`
+	LSMSegmentsCleanupIntervalSeconds   int                                     `json:"lsmSegmentsCleanupIntervalSeconds" yaml:"lsmSegmentsCleanupIntervalSeconds"`
+	LSMSeparateObjectsCompactions       bool                                    `json:"lsmSeparateObjectsCompactions" yaml:"lsmSeparateObjectsCompactions"`
+	LSMEnableSegmentsChecksumValidation bool                                    `json:"lsmEnableSegmentsChecksumValidation" yaml:"lsmEnableSegmentsChecksumValidation"`
+	LSMSkipWriteClassNameEnabled        bool                                    `json:"lsmSkipClassNameEnabled" yaml:"lsmSkipClassNameEnabled"`
+	LSMCycleManagerRoutinesFactor       int                                     `json:"lsmCycleManagerRoutinesFactor" yaml:"lsmCycleManagerRoutinesFactor"`
+	// Deprecated: use INDEX_RANGEABLE_IN_MEMORY=true. A true value is read once from the
+	// config file as every property of every collection in IndexRangeableInMemoryProps.
+	IndexRangeableInMemory bool `json:"indexRangeableInMemory" yaml:"indexRangeableInMemory"`
 	// Properties whose rangeable index keeps its segments in memory, per
-	// collection. Read only when IndexRangeableInMemory is false.
-	IndexRangeableInMemoryProps    map[string][]string `json:"indexRangeableInMemoryProps" yaml:"indexRangeableInMemoryProps"`
+	// collection, or under AllCollections for every collection.
+	IndexRangeableInMemoryProps map[string][]string `json:"indexRangeableInMemoryProps" yaml:"indexRangeableInMemoryProps"`
+	// IndexFilterableMMapProps lists, keyed as IndexRangeableInMemoryProps, the properties
+	// whose filterable buckets read through mmap when PERSISTENCE_LSM_ACCESS_STRATEGY=pread.
+	IndexFilterableMMapProps       map[string][]string `json:"indexFilterableMMapProps" yaml:"indexFilterableMMapProps"`
 	MinMMapSize                    int64               `json:"minMMapSize" yaml:"minMMapSize"`
 	LazySegmentsDisabled           bool                `json:"lazySegmentsDisabled" yaml:"lazySegmentsDisabled"`
 	SegmentInfoIntoFileNameEnabled bool                `json:"segmentFileInfoEnabled" yaml:"segmentFileInfoEnabled"`
@@ -1237,19 +1263,121 @@ func (p Persistence) Validate() error {
 		return fmt.Errorf("persistence.dataPath must be set")
 	}
 
-	// A config file writes this field past the environment parser's refusals.
-	for collection, props := range p.IndexRangeableInMemoryProps {
-		if _, err := schema.ValidateClassName(collection); err != nil {
-			return fmt.Errorf("persistence.indexRangeableInMemoryProps names %q: %w",
-				collection, err)
-		}
-		if len(props) == 0 {
-			return fmt.Errorf("persistence.indexRangeableInMemoryProps names %q with no "+
-				"properties: list them, or write %q for every rangeable property it has",
-				collection, AllProperties)
+	// A config file writes these fields past the environment parser's refusals.
+	if err := validateCollectionProps("persistence.indexRangeableInMemoryProps",
+		p.IndexRangeableInMemoryProps); err != nil {
+		return err
+	}
+	return validateCollectionProps("persistence.indexFilterableMMapProps",
+		p.IndexFilterableMMapProps)
+}
+
+// migrateIndexRangeableInMemory turns the deprecated bool into its map form. A true
+// bool replaces any map the same file sets.
+func (p *Persistence) migrateIndexRangeableInMemory(logger logrus.FieldLogger) {
+	if !p.IndexRangeableInMemory {
+		return
+	}
+	switch {
+	case strings.TrimSpace(os.Getenv(indexRangeableInMemoryEnv)) != "":
+		// FromEnv runs next and replaces whatever this sets
+		logger.Warnf("persistence.indexRangeableInMemory is deprecated and has no effect, "+
+			"since %s is set: remove it", indexRangeableInMemoryEnv)
+	case len(p.IndexRangeableInMemoryProps) > 0:
+		logger.Warnf("persistence.indexRangeableInMemory is deprecated and replaces "+
+			"persistence.indexRangeableInMemoryProps with every property of every collection: "+
+			"set %s=true and remove both", indexRangeableInMemoryEnv)
+	default:
+		// v1.40 refuses the map form's "*" key and earlier releases ignore the map, so
+		// only the env form survives a rollback.
+		logger.Warnf("persistence.indexRangeableInMemory is deprecated: "+
+			"set %s=true instead", indexRangeableInMemoryEnv)
+	}
+	p.IndexRangeableInMemoryProps = map[string][]string{AllCollections: {AllProperties}}
+	p.IndexRangeableInMemory = false
+}
+
+// validateCollectionPropsNamespaces refuses a collection the per-collection settings
+// can never match: an unqualified one when NAMESPACES_ENABLED=true stores every
+// collection as "<namespace>:<Collection>", and a qualified one when it does not.
+func (c *Config) validateCollectionPropsNamespaces() error {
+	settings := []struct {
+		source          string
+		collectionProps map[string][]string
+	}{
+		{
+			source:          indexRangeableInMemoryEnv + " (persistence.indexRangeableInMemoryProps)",
+			collectionProps: c.Persistence.IndexRangeableInMemoryProps,
+		},
+		{
+			source:          indexFilterableMMapEnv + " (persistence.indexFilterableMMapProps)",
+			collectionProps: c.Persistence.IndexFilterableMMapProps,
+		},
+		{
+			source:          "REINDEX_INDEXES_AT_STARTUP (reindex_indexes_at_startup)",
+			collectionProps: c.ReindexIndexesAtStartup,
+		},
+	}
+	for _, setting := range settings {
+		for _, collection := range slices.Sorted(maps.Keys(setting.collectionProps)) {
+			if collection == AllCollections {
+				continue
+			}
+			if _, err := schema.ValidateQualifiedClassName(collection); err != nil {
+				return fmt.Errorf("%s names %q: %w", setting.source, collection, err)
+			}
+			qualified := strings.Contains(collection, schema.NamespaceSeparator)
+			if c.Namespaces.Enabled && !qualified {
+				return fmt.Errorf("%s names %q, which NAMESPACES_ENABLED=true never matches: "+
+					"write it as \"<namespace>:%s\"", setting.source, collection, collection)
+			}
+			if !c.Namespaces.Enabled && qualified {
+				return fmt.Errorf("%s names %q, which only NAMESPACES_ENABLED=true can match",
+					setting.source, collection)
+			}
 		}
 	}
+	return nil
+}
 
+func validateCollectionProps(field string, collectionProps map[string][]string) error {
+	for collection, props := range collectionProps {
+		if collection == AllCollections {
+			if !slices.Equal(props, []string{AllProperties}) {
+				return fmt.Errorf("%s names %q with %q: every collection takes only %q",
+					field, collection, props, AllProperties)
+			}
+			continue
+		}
+		if _, err := schema.ValidateQualifiedClassName(collection); err != nil {
+			return fmt.Errorf("%s names %q: %w", field, collection, err)
+		}
+		if len(props) == 0 {
+			return fmt.Errorf("%s names %q with no properties: list them, or write %q "+
+				"for every property it has", field, collection, AllProperties)
+		}
+		if err := validatePropNames(props); err != nil {
+			return fmt.Errorf("%s names %q: %w", field, collection, err)
+		}
+	}
+	return nil
+}
+
+// validatePropNames refuses a property name the schema never stores, so it would never
+// match: one that is not a valid property name, or that starts with an uppercase letter.
+func validatePropNames(props []string) error {
+	for _, prop := range props {
+		if prop == AllProperties {
+			continue
+		}
+		if _, err := schema.ValidatePropertyName(prop); err != nil {
+			return err
+		}
+		if lower := schema.LowercaseFirstLetter(prop); prop != lower {
+			return fmt.Errorf("property %q starts with an uppercase letter, "+
+				"which no stored property name does: write %q", prop, lower)
+		}
+	}
 	return nil
 }
 
@@ -1296,6 +1424,14 @@ type CORS struct {
 	AllowOrigin  string `json:"allow_origin" yaml:"allow_origin"`
 	AllowMethods string `json:"allow_methods" yaml:"allow_methods"`
 	AllowHeaders string `json:"allow_headers" yaml:"allow_headers"`
+}
+
+// ShutdownLog is filled by FromEnv from the environment or its defaults, so a
+// config-file value never takes effect.
+type ShutdownLog struct {
+	HeartbeatAfter    time.Duration             `json:"heartbeat_after"`
+	HeartbeatInterval time.Duration             `json:"heartbeat_interval"`
+	Thresholds        shutdownreport.Thresholds `json:"thresholds"`
 }
 
 // Export holds operator-level configuration for data exports.
@@ -1505,6 +1641,7 @@ func (f *WeaviateConfig) LoadConfig(flags *swag.CommandLineOptionsGroup, logger 
 			return configErr(err)
 		}
 		f.Config = config
+		f.Config.Persistence.migrateIndexRangeableInMemory(logger)
 
 		deprecations.Log(logger, "config-files")
 	}
@@ -1516,6 +1653,10 @@ func (f *WeaviateConfig) LoadConfig(flags *swag.CommandLineOptionsGroup, logger 
 
 	// Load config from flags
 	f.fromFlags(flags.Options.(*Flags))
+
+	if trimmed := f.Config.Authorization.Rbac.NormalizeGroups(); len(trimmed) > 0 {
+		logger.Warnf("rbac: configured groups %q carry the %q prefix; it was removed, set them without it", trimmed, conv.OIDC_GROUP_NAME_PREFIX)
+	}
 
 	return f.Config.Validate()
 }

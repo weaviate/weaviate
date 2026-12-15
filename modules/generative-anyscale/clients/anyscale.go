@@ -144,6 +144,9 @@ func (v *anyscale) Generate(ctx context.Context, cfg moduletools.ClassConfig, pr
 		}
 		return nil, errors.Errorf("connection to Anyscale API failed with status: %d", res.StatusCode)
 	}
+	if len(resBody.Choices) == 0 {
+		return nil, errors.Errorf("Anyscale API returned no choices")
+	}
 
 	textResponse := resBody.Choices[0].Message.Content
 

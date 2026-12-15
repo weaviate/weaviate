@@ -31,6 +31,6 @@ func NewTestHandlerWithModuleProvider(t *testing.T, provider testModulesProvider
 	handler, schemaManager := newTestHandlerWithModules(t, &fakeDB{}, provider, provider, provider)
 	schemaManager.On("QueryCollectionsCount").Return(0, nil)
 	schemaManager.On("AddClass", mock.Anything, mock.Anything).Return(nil)
-	schemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil)
+	schemaManager.On("ReplaceClass", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	return handler
 }

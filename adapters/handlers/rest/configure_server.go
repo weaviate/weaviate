@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/rest/authz"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/anonymous"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/oidc"
@@ -47,6 +48,9 @@ import (
 // we will set it through configureAPI() as it needs access to resources that
 // are only available within there
 var configureServer func(*http.Server, string, string)
+
+// shutdownReport is set by configureAPI.
+var shutdownReport *shutdownreport.Report
 
 func makeUpdateSchemaCall(appState *state.State) func(aliases schema.SchemaWithAliases) {
 	return func(updatedSchema schema.SchemaWithAliases) {
@@ -178,7 +182,8 @@ func configureAuthorizer(appState *state.State) error {
 		appState.ServerConfig.Config.Authorization.Rbac, appState.ServerConfig.Config.Authentication,
 		appState.ServerConfig.Config.Namespaces.Enabled,
 		appState.NamespacesController,
-		appState.Logger)
+		appState.Logger,
+		auditLogger(appState.Logger))
 	if err != nil {
 		return fmt.Errorf("can't init casbin %w", err)
 	}

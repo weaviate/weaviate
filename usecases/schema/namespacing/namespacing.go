@@ -31,6 +31,10 @@ import (
 // package stays free of auth vocabulary.
 var ErrCreateRequiresNamespace = errors.New("create requires a namespaced principal on a namespaces-enabled cluster")
 
+// ErrEmptyName is what Prefixing.QualifyForCreate in wl/namespaces returns for a
+// confined caller's empty raw name.
+var ErrEmptyName = errors.New("name must not be empty")
+
 // ValidateNamespacePrefix rejects user-supplied class/alias names whose
 // "<namespace>:" prefix is malformed. Returns nil when name has no separator.
 // kind is the noun ("class" or "alias") used in the generic error message so
@@ -83,12 +87,16 @@ func ValidateAliasTarget(alias, class string) error {
 // get the same limit.
 const ShortNameMaxLength = schema.ClassNameMaxLength - schema.NamespaceMaxLength - len(schema.NamespaceSeparator)
 
-// QualifyForCreate validates raw's prefix, naming kind in the rejection, and
-// passes raw to q.QualifyForCreate. Call sites turn ErrCreateRequiresNamespace
+// QualifyForCreate validates raw's prefix and puts kind in front of an ErrEmptyName
+// from q, so the error names the empty field. Call sites turn ErrCreateRequiresNamespace
 // into a 403 and handle any other error from q as Qualifier describes.
 func QualifyForCreate(principal *models.Principal, q Qualifier, raw, kind string) (string, error) {
 	if err := ValidateNamespacePrefix(principal, q.NamespacesEnabled(), raw, kind); err != nil {
 		return "", err
 	}
-	return q.QualifyForCreate(principal, raw)
+	qualified, err := q.QualifyForCreate(principal, raw)
+	if errors.Is(err, ErrEmptyName) {
+		return "", fmt.Errorf("%s %w", kind, err)
+	}
+	return qualified, err
 }

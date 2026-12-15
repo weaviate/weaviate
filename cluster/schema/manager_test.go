@@ -1151,6 +1151,7 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 		name        string
 		class       string
 		updated     *models.Class
+		fields      []string
 		subCommand  []byte
 		reject      error
 		wantCalled  int
@@ -1193,6 +1194,23 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 			subCommand: []byte("not json"),
 			reject:     fmt.Errorf("should not be reached"),
 		},
+		{
+			name:  "a stale masked write does not own the dropped entry it lacks",
+			class: "C",
+			updated: &models.Class{
+				Class: "C", VectorConfig: map[string]models.VectorConfig{"keep": hnsw},
+				InvertedIndexConfig: &models.InvertedIndexConfig{UsingBlockMaxWAND: true},
+			},
+			fields: []string{cmd.ClassFieldUsingBlockMaxWAND},
+			reject: fmt.Errorf("should not be reached"),
+		},
+		{
+			name:    "a masked write naming an unknown field is left for the apply to reject",
+			class:   "C",
+			updated: withVectors("keep"),
+			fields:  []string{"description"},
+			reject:  fmt.Errorf("should not be reached"),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1201,7 +1219,10 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 			sm := NewSchemaManager("test-node", nil, parser, nil, prometheus.NewPedanticRegistry(), logrus.New())
 			guard := &recordingMutationGuard{rejectProposeWith: tt.reject}
 			sm.SetMutationGuard(guard)
-			initial := &models.Class{Class: "C", VectorConfig: map[string]models.VectorConfig{"keep": hnsw, "vec1": none}}
+			initial := &models.Class{
+				Class: "C", VectorConfig: map[string]models.VectorConfig{"keep": hnsw, "vec1": none},
+				InvertedIndexConfig: &models.InvertedIndexConfig{},
+			}
 			require.NoError(t, sm.schema.addClass(initial, &sharding.State{Physical: map[string]sharding.Physical{
 				"shardB": {Name: "shardB"}, "shardA": {Name: "shardA"},
 			}}, 1))
@@ -1209,7 +1230,7 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 			sub := tt.subCommand
 			if sub == nil {
 				var err error
-				sub, err = json.Marshal(&cmd.UpdateClassRequest{Class: tt.updated})
+				sub, err = json.Marshal(&cmd.UpdateClassRequest{Class: tt.updated, FieldsToUpdate: tt.fields})
 				require.NoError(t, err)
 			}
 			req := &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_UPDATE_CLASS, Class: tt.class, Version: 2, SubCommand: sub}
@@ -1228,7 +1249,7 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 			}
 			require.Zero(t, guard.called, "the propose must not ask the apply-time gate")
 
-			if tt.class == "C" && tt.subCommand == nil && !tt.wantErr {
+			if tt.class == "C" && tt.subCommand == nil && !tt.wantErr && tt.fields == nil {
 				proposeCalls := guard.proposeCalled
 				require.NoError(t, sm.UpdateClass(req, "test-node", true, false))
 				require.Equal(t, proposeCalls, guard.proposeCalled, "the apply must not ask the propose-time gate")
@@ -1408,6 +1429,73 @@ func TestSchemaManager_DeleteTenants_MutationGuard(t *testing.T) {
 		require.Equal(t, 0, guard.called,
 			"empty tenants list means no mutation; guard MUST NOT be invoked")
 	})
+}
+
+// TestSchemaManager_DeleteTenants_StoreDropsOnlyNamedTenants pins that the
+// store is asked to drop exactly the tenants the request names, so a request
+// that names none (e.g. replayed from a RAFT log) drops nothing.
+func TestSchemaManager_DeleteTenants_StoreDropsOnlyNamedTenants(t *testing.T) {
+	tests := []struct {
+		name          string
+		tenants       []string
+		wantDropped   []string
+		wantRemaining []string
+	}{
+		{name: "nil list", tenants: nil, wantDropped: nil, wantRemaining: []string{"t1", "t2", "t3"}},
+		{name: "empty list", tenants: []string{}, wantDropped: nil, wantRemaining: []string{"t1", "t2", "t3"}},
+		{name: "one tenant", tenants: []string{"t1"}, wantDropped: []string{"t1"}, wantRemaining: []string{"t2", "t3"}},
+		{name: "two tenants", tenants: []string{"t1", "t3"}, wantDropped: []string{"t1", "t3"}, wantRemaining: []string{"t2"}},
+		{name: "unknown tenant", tenants: []string{"missing"}, wantDropped: nil, wantRemaining: []string{"t1", "t2", "t3"}},
+		{name: "known and unknown", tenants: []string{"missing", "t2"}, wantDropped: []string{"t2"}, wantRemaining: []string{"t1", "t3"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			parser := fakes.NewMockParser()
+			parser.On("ParseClass", mock.Anything).Return(nil)
+			var dropped []string
+			storeCalls := 0
+			indexer := fakes.NewMockSchemaExecutor()
+			indexer.On("DeleteTenants", "C", mock.Anything).Run(func(args mock.Arguments) {
+				storeCalls++
+				for _, tn := range args.Get(1).([]*models.Tenant) {
+					dropped = append(dropped, tn.Name)
+				}
+			}).Return(nil)
+			sm := NewSchemaManager("node1", indexer, parser, nil, prometheus.NewPedanticRegistry(), logrus.New())
+
+			require.NoError(t, sm.schema.addClass(
+				&models.Class{Class: "C", MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true}},
+				&sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{
+					"t1": {Name: "t1", BelongsToNodes: []string{"node1"}, Status: models.TenantActivityStatusHOT},
+					"t2": {Name: "t2", BelongsToNodes: []string{"node1"}, Status: models.TenantActivityStatusHOT},
+					"t3": {Name: "t3", BelongsToNodes: []string{"node1"}, Status: models.TenantActivityStatusFROZEN},
+				}}, 1))
+
+			sub, err := gproto.Marshal(&cmd.DeleteTenantsRequest{Tenants: tt.tenants})
+			require.NoError(t, err)
+			require.NoError(t, sm.DeleteTenants(&cmd.ApplyRequest{
+				Type: cmd.ApplyRequest_TYPE_DELETE_TENANT, Class: "C", SubCommand: sub, Version: 2,
+			}, false))
+
+			assert.ElementsMatch(t, tt.wantDropped, dropped)
+			// The store treats an empty list as more than a no-op (it forgets the
+			// whole index's startup rebuilds), so it must not be called at all.
+			wantStoreCalls := 0
+			if len(tt.wantDropped) > 0 {
+				wantStoreCalls = 1
+			}
+			assert.Equal(t, wantStoreCalls, storeCalls)
+			remaining, err := sm.schema.getTenants("C", nil)
+			require.NoError(t, err)
+			names := make([]string, 0, len(remaining))
+			for _, tn := range remaining {
+				names = append(names, tn.Name)
+			}
+			assert.ElementsMatch(t, tt.wantRemaining, names)
+			assert.Equal(t, uint64(2), sm.schema.metaClass("C").ShardVersion, "the apply still advances the shard version")
+		})
+	}
 }
 
 // TestTenantsTransitioningAwayFromActive pins the helper that
@@ -1623,6 +1711,40 @@ func TestPreApplyFilter_ClassFactorAgainstHomeNodes(t *testing.T) {
 	}
 }
 
+// TestSchemaManager_PreApplyFilterDeleteTenants pins that the leader never
+// commits a tenant delete naming no tenant: older nodes apply one as a delete
+// of every tenant.
+func TestSchemaManager_PreApplyFilterDeleteTenants(t *testing.T) {
+	tests := []struct {
+		name       string
+		subCommand []byte
+		wantErr    string // "" means the delete is allowed through
+	}{
+		{name: "nil names", subCommand: mustMarshalProto(t, &cmd.DeleteTenantsRequest{}), wantErr: "no tenant names given"},
+		{name: "empty names", subCommand: mustMarshalProto(t, &cmd.DeleteTenantsRequest{Tenants: []string{}}), wantErr: "no tenant names given"},
+		{name: "no subcommand", subCommand: nil, wantErr: "no tenant names given"},
+		{name: "malformed subcommand", subCommand: []byte{0xff}, wantErr: "bad request"},
+		{name: "one name", subCommand: mustMarshalProto(t, &cmd.DeleteTenantsRequest{Tenants: []string{"t1"}})},
+		{name: "unknown name", subCommand: mustMarshalProto(t, &cmd.DeleteTenantsRequest{Tenants: []string{"missing"}})},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sm := NewSchemaManager("testNode", nil, nil, nil, prometheus.NewPedanticRegistry(), logrus.New())
+			err := sm.PreApplyFilter(&cmd.ApplyRequest{
+				Type:       cmd.ApplyRequest_TYPE_DELETE_TENANT,
+				Class:      "C",
+				SubCommand: tc.subCommand,
+			})
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrBadRequest)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
 // TestSchemaManager_WriteTenantNodes pins the list the leader writes into a
 // tenant command for alpha:Foo, whose namespace has home nodes n1, n2 and n3.
 func TestSchemaManager_WriteTenantNodes(t *testing.T) {
@@ -1636,8 +1758,8 @@ func TestSchemaManager_WriteTenantNodes(t *testing.T) {
 		wantErr    string // the refusal's text; req stays unchanged
 	}{
 		{
-			name:       "a sent list longer than the factor is replaced by the first home nodes",
-			candidates: []string{"n1", "n2", "n3"}, want: []string{"n1", "n2"},
+			name:       "an add writes every home node that is a storage candidate, in candidate order",
+			candidates: []string{"n3", "n1", "n2"}, want: []string{"n3", "n1", "n2"},
 		},
 		{
 			name:       "a home node that is not a storage candidate is skipped, not filled",
@@ -1705,6 +1827,13 @@ func TestSchemaManager_WriteTenantNodes(t *testing.T) {
 			assert.Equal(t, tt.want, got.GetClusterNodes())
 		})
 	}
+}
+
+func mustMarshalProto(t *testing.T, m gproto.Message) []byte {
+	t.Helper()
+	b, err := gproto.Marshal(m)
+	require.NoError(t, err)
+	return b
 }
 
 // propertyRecordingIndexer captures the property the store half applies.
@@ -1828,7 +1957,6 @@ func tenantApplyRequest(t *testing.T, typ cmd.ApplyRequest_Type, req gproto.Mess
 func TestSchemaManager_AddTenantsFillsHomeNodes(t *testing.T) {
 	tests := []struct {
 		name      string
-		class     string // alpha:Foo when empty
 		factor    int64
 		homeNodes []string
 		sent      []string
@@ -1844,12 +1972,12 @@ func TestSchemaManager_AddTenantsFillsHomeNodes(t *testing.T) {
 			wantNodes: map[string][]string{"t1": {"n1", "n2"}, "t2": {"n1", "n2"}, "t3": {"n1", "n2"}},
 		},
 		{
-			name:      "a sent list longer than the factor is cut to it",
-			factor:    2,
+			name:      "a sent list longer than the factor spreads the tenants over it",
+			factor:    1,
 			homeNodes: []string{"n1", "n2", "n3"},
 			sent:      []string{"n1", "n2", "n3"},
 			tenants:   []string{"t1", "t2", "t3"},
-			wantNodes: map[string][]string{"t1": {"n1", "n2"}, "t2": {"n1", "n2"}, "t3": {"n1", "n2"}},
+			wantNodes: map[string][]string{"t1": {"n1"}, "t2": {"n2"}, "t3": {"n3"}},
 		},
 		{
 			name:      "a sent list no longer than the factor is kept",
@@ -1858,14 +1986,6 @@ func TestSchemaManager_AddTenantsFillsHomeNodes(t *testing.T) {
 			sent:      []string{"n4"},
 			tenants:   []string{"t1"},
 			wantNodes: map[string][]string{"t1": {"n4"}},
-		},
-		{
-			name:      "an unqualified class's list is not cut",
-			class:     "Foo",
-			factor:    1,
-			sent:      []string{"n4", "n5"},
-			tenants:   []string{"t1", "t2"},
-			wantNodes: map[string][]string{"t1": {"n4"}, "t2": {"n5"}},
 		},
 		{
 			name:      "a factor above the home-node count is refused",
@@ -1878,19 +1998,12 @@ func TestSchemaManager_AddTenantsFillsHomeNodes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			class := cmp.Or(tt.class, "alpha:Foo")
 			sm := newManagerWithNamespacedClass(t, tt.factor, tt.homeNodes, nil)
-			require.NoError(t, sm.schema.addClass(&models.Class{
-				Class:              "Foo",
-				MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
-				ReplicationConfig:  &models.ReplicationConfig{Factor: tt.factor},
-			}, &sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{}}, 1))
 			req := &cmd.AddTenantsRequest{ClusterNodes: tt.sent}
 			for _, name := range tt.tenants {
 				req.Tenants = append(req.Tenants, &cmd.Tenant{Name: name, Status: models.TenantActivityStatusHOT})
 			}
 			apply := tenantApplyRequest(t, cmd.ApplyRequest_TYPE_ADD_TENANT, req)
-			apply.Class = class
 
 			err := sm.AddTenants(apply, true)
 			if tt.wantErr != "" {
@@ -1899,7 +2012,7 @@ func TestSchemaManager_AddTenantsFillsHomeNodes(t *testing.T) {
 			}
 			require.NoError(t, err)
 			for name, want := range tt.wantNodes {
-				owners, _, err := sm.schema.ShardReplicas(class, name)
+				owners, _, err := sm.schema.ShardReplicas(apply.Class, name)
 				require.NoError(t, err)
 				assert.ElementsMatch(t, want, owners, name)
 			}

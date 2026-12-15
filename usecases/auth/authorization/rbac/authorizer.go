@@ -28,11 +28,9 @@ import (
 
 const AuditLogVersion = 2
 
-// auditFields produces the per-request audit log fields shared between
-// Authorize and FilterAuthorizedResources. On namespace enabled clusters it adds
-// either namespace=<short> for namespace-bound principals or
-// global_operator=true for operator-level principals; NS-disabled clusters
-// emit neither field.
+// auditFields builds the audit log fields of one authorization request. On a
+// namespace-enabled cluster it adds global_operator=true or namespace=<short>,
+// or unclassified=true for a principal failing namespacing.IsClassified.
 func (m *Manager) auditFields(principal *models.Principal) logrus.Fields {
 	f := logrus.Fields{
 		"action":           "authorize",
@@ -42,19 +40,45 @@ func (m *Manager) auditFields(principal *models.Principal) logrus.Fields {
 	}
 	if m.namespacesEnabled {
 		switch {
+		case !namespacing.IsClassified(principal):
+			m.logger.WithField("user", principal.Username).
+				Warn("rbac: principal is not exactly one of namespace-confined and global operator on namespace-enabled cluster")
+			f["unclassified"] = true
 		case principal.IsGlobalOperator:
 			f["global_operator"] = true
-		case principal.Namespace != "":
-			f["namespace"] = principal.Namespace
 		default:
-			// Producer drift: principal carries neither a namespace nor the
-			// operator flag. Label it unclassified rather than operator, and warn.
-			m.logger.WithField("user", principal.Username).
-				Warn("rbac: principal missing namespace and global-operator classification on namespace-enabled cluster")
-			f["unclassified"] = true
+			f["namespace"] = principal.Namespace
 		}
 	}
 	return f
+}
+
+// requestFields adds the request's verb, mode, source IP, client and groups to auditFields.
+func (m *Manager) requestFields(ctx context.Context, principal *models.Principal, verb, auditMode string) logrus.Fields {
+	f := m.auditFields(principal)
+	f["request_action"] = verb
+	f["audit_mode"] = auditMode
+	if !m.rbacConf.IpInAuditDisabled {
+		f["source_ip"] = ctx.Value("sourceIp")
+	}
+	if clientIdentifier, _ := ctx.Value("clientIdentifier").(string); clientIdentifier != "" {
+		f["client_identifier"] = clientIdentifier
+	}
+	if len(principal.Groups) > 0 {
+		f["groups"] = principal.Groups
+	}
+	return f
+}
+
+// allowLogger returns m.auditLogger for a global operator on a namespace-enabled
+// cluster, so LOG_LEVEL cannot drop its allows. Other allows stay on m.logger.
+// Every request writes one, and with namespaces disabled every static API key
+// is a global operator.
+func (m *Manager) allowLogger(principal *models.Principal) logrus.FieldLogger {
+	if m.namespacesEnabled && principal.IsGlobalOperator {
+		return m.auditLogger
+	}
+	return m.logger
 }
 
 func (m *Manager) authorize(ctx context.Context, principal *models.Principal, verb string, skipAudit bool, resources ...string) error {
@@ -66,7 +90,7 @@ func (m *Manager) authorize(ctx context.Context, principal *models.Principal, ve
 		return fmt.Errorf("at least 1 resource is required")
 	}
 
-	logger := m.auditLogger(ctx, principal, verb, "authorize")
+	fields := m.requestFields(ctx, principal, verb, "authorize")
 
 	// Create a map to aggregate resources and their counts while preserving order
 	resourceCounts := make(map[string]int)
@@ -92,7 +116,7 @@ func (m *Manager) authorize(ctx context.Context, principal *models.Principal, ve
 			allowed, err = m.checkPermissions(principal, request, verb)
 		}
 		if err != nil {
-			logger.WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
+			m.auditLogger.WithFields(fields).WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
 			return enforceError(err)
 		}
 
@@ -110,7 +134,7 @@ func (m *Manager) authorize(ctx context.Context, principal *models.Principal, ve
 
 		if !allowed {
 			if !skipAudit {
-				logDenial(logger, principal, perm, permResults)
+				m.logDenial(fields, principal, perm, permResults)
 			}
 			return fmt.Errorf("rbac: %w", errors.NewForbidden(principal, prettyPermissionsActions(perm), prettyPermissionsResources(principal, perm)))
 		}
@@ -118,37 +142,17 @@ func (m *Manager) authorize(ctx context.Context, principal *models.Principal, ve
 
 	// Log all results at once if audit is enabled
 	if !skipAudit {
-		logger.WithField("permissions", permResults).Info()
+		m.allowLogger(principal).WithFields(fields).WithField("permissions", permResults).Info()
 	}
 
 	return nil
 }
 
-// auditLogger returns the log entry that carries one request's audit lines:
-// the principal's fields, the verb, the mode, and the request's source.
-func (m *Manager) auditLogger(ctx context.Context, principal *models.Principal, verb, mode string) *logrus.Entry {
-	logger := m.logger.
-		WithFields(m.auditFields(principal)).
-		WithField("request_action", verb).
-		WithField("audit_mode", mode)
-	if !m.rbacConf.IpInAuditDisabled {
-		sourceIp := ctx.Value("sourceIp")
-		logger = logger.WithField("source_ip", sourceIp)
-	}
-	if clientIdentifier, _ := ctx.Value("clientIdentifier").(string); clientIdentifier != "" {
-		logger = logger.WithField("client_identifier", clientIdentifier)
-	}
-
-	if len(principal.Groups) > 0 {
-		logger = logger.WithField("groups", principal.Groups)
-	}
-	return logger
-}
-
-// logDenial writes the audit log's denial line for perm. permitted lists the
-// resources of the same request that were allowed before the denial.
-func logDenial(logger *logrus.Entry, principal *models.Principal, perm *models.Permission, permitted []logrus.Fields) {
-	logger.WithFields(logrus.Fields{
+// logDenial writes the audit log's denial line for perm. fields are the request's
+// requestFields. permitted lists the resources of the same request that were
+// allowed before the denial.
+func (m *Manager) logDenial(fields logrus.Fields, principal *models.Principal, perm *models.Permission, permitted []logrus.Fields) {
+	m.auditLogger.WithFields(fields).WithFields(logrus.Fields{
 		"resource":    prettyPermissionsResources(principal, perm),
 		"perm":        prettyPermissionsActions(perm),
 		"permissions": permitted,
@@ -164,7 +168,7 @@ func (m *Manager) AuditDenial(ctx context.Context, principal *models.Principal, 
 	if err != nil {
 		return fmt.Errorf("rbac: %w", err)
 	}
-	logDenial(m.auditLogger(ctx, principal, verb, "authorize"), principal, perm, []logrus.Fields{})
+	m.logDenial(m.requestFields(ctx, principal, verb, "authorize"), principal, perm, []logrus.Fields{})
 	return nil
 }
 
@@ -201,9 +205,8 @@ func (m *Manager) AuthorizeAndRequireActiveNamespace(ctx context.Context, princi
 	if err := usecasesNamespaces.RequireActive(m.namespaces, namespace); err != nil {
 		// Authorize has already logged this request as allowed, so this line is the
 		// only record that the namespace refused it.
-		m.logger.WithFields(m.auditFields(principal)).
+		m.auditLogger.WithFields(m.requestFields(ctx, principal, verb, "authorize")).
 			WithField("class", class).
-			WithField("request_action", verb).
 			Infof("rbac: namespace refused the request: %v", err)
 		return err
 	}
@@ -227,7 +230,7 @@ func (m *Manager) FilterAuthorizedResources(ctx context.Context, principal *mode
 		return nil, fmt.Errorf("at least 1 resource is required")
 	}
 
-	logger := m.auditLogger(ctx, principal, verb, "filter")
+	fields := m.requestFields(ctx, principal, verb, "filter")
 
 	allowedResources := make([]string, 0, len(resources))
 
@@ -250,7 +253,7 @@ func (m *Manager) FilterAuthorizedResources(ctx context.Context, principal *mode
 		}
 		allowed, err := m.checkPermissions(principal, resource, verb)
 		if err != nil {
-			logger.WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
+			m.auditLogger.WithFields(fields).WithField("resource", resource).Errorf("failed to enforce policy: %v", err)
 			return nil, enforceError(err)
 		}
 
@@ -268,6 +271,6 @@ func (m *Manager) FilterAuthorizedResources(ctx context.Context, principal *mode
 		}
 	}
 
-	logger.WithField("permissions", permResults).Info()
+	m.allowLogger(principal).WithFields(fields).WithField("permissions", permResults).Info()
 	return allowedResources, nil
 }
