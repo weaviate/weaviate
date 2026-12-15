@@ -67,13 +67,15 @@ func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Princi
 		return nil, 0, nil
 	}
 
-	existingLowerNames := make(map[string]bool, len(class.Properties))
-	for _, prop := range class.Properties {
-		existingLowerNames[strings.ToLower(prop.Name)] = true
+	existingList := make([]string, len(class.Properties))
+	existingExact := make(map[string]bool, len(class.Properties))
+	for i, prop := range class.Properties {
+		existingList[i] = prop.Name
+		existingExact[prop.Name] = true
 	}
 
-	// validate new props
-	for _, prop := range newProps {
+	incoming := make([]string, len(newProps))
+	for i, prop := range newProps {
 		if prop.Name == "" {
 			return nil, 0, fmt.Errorf("property must contain name")
 		}
@@ -81,13 +83,25 @@ func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Princi
 		if prop.DataType == nil {
 			return nil, 0, fmt.Errorf("property must contain dataType")
 		}
-		// Skip the suffix check when merging an already-existing property so
+		incoming[i] = prop.Name
+	}
+	if err := schema.CaseVariantConflict(class.Class, existingList, incoming); err != nil {
+		return nil, 0, err
+	}
+
+	collisionCandidates := schema.ReservedSuffixCandidates(existingList)
+	for _, prop := range newProps {
+		// Skip the suffix checks when merging an already-existing property so
 		// legacy schemas created before the restriction remain upsert-able.
-		if merge && existingLowerNames[strings.ToLower(prop.Name)] {
+		if merge && existingExact[prop.Name] {
 			continue
 		}
 		if err := schema.ValidateReservedPropertyNameSuffix(prop.Name); err != nil {
 			return nil, 0, err
+		}
+		if existing, ok := schema.ReservedSuffixCollision(prop.Name, collisionCandidates); ok {
+			return nil, 0, fmt.Errorf("class %q: conflict for property %q: its internal index names collide with those of existing property %q",
+				className, prop.Name, existing)
 		}
 	}
 	// Strip RAFT-internal fields unconditionally (including merge-existing
@@ -100,7 +114,9 @@ func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Princi
 
 	existingNames := make(map[string]bool, len(class.Properties))
 	if !merge {
-		existingNames = existingLowerNames
+		for _, name := range existingList {
+			existingNames[strings.ToLower(name)] = true
+		}
 	}
 
 	if err := h.validateProperty(class, existingNames, false, classGetterWithAuth, newProps...); err != nil {

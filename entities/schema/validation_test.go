@@ -12,6 +12,7 @@
 package schema
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -154,6 +155,11 @@ func TestValidateReservedPropertyNameSuffix(t *testing.T) {
 		{name: "reject _nullState", input: "foo_nullState", wantErr: true},
 		{name: "reject when suffix is the whole prefix of name", input: "bar_temp", wantErr: true},
 		{name: "reject name equal to suffix only", input: "_temp", wantErr: true},
+		{name: "reject mixed-case _searchable", input: "foo_Searchable", wantErr: true},
+		{name: "reject upper-case _TEMP", input: "foo_TEMP", wantErr: true},
+		{name: "reject mixed-case _nullstate", input: "foo_NullState", wantErr: true},
+		{name: "reject mixed-case __Meta_Count", input: "foo__Meta_Count", wantErr: true},
+		{name: "reject mixed-case sidecar shape", input: "a__Reindex_2", wantErr: true},
 
 		// A migration on property "a" works in directories called
 		// "property_a__<strategy>_<role>_<gen>". A property whose own main
@@ -167,6 +173,11 @@ func TestValidateReservedPropertyNameSuffix(t *testing.T) {
 		{name: "ok role word without the double underscore", input: "myreindex", wantErr: false},
 		{name: "ok role word as a plain suffix", input: "a_reindex", wantErr: false},
 		{name: "ok double underscore without a role word", input: "a__foo", wantErr: false},
+		{name: "reject displaced-bucket suffix", input: "foo___del", wantErr: true},
+		{name: "reject mixed-case displaced-bucket suffix", input: "Foo___DEL", wantErr: true},
+		{name: "reject displaced-bucket suffix on the searchable base", input: "foo_searchable___del", wantErr: true},
+		{name: "ok displaced-bucket text in the middle", input: "foo___delta", wantErr: false},
+		{name: "ok del without the underscores", input: "foo_del", wantErr: false},
 		{name: "ok role word not in trailing position", input: "a__reindex_foo", wantErr: false},
 		{name: "ok non-numeric tail after the role word", input: "a__reindex_v2", wantErr: false},
 	}
@@ -180,6 +191,136 @@ func TestValidateReservedPropertyNameSuffix(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReservedSuffixCollision(t *testing.T) {
+	tests := []struct {
+		name     string
+		newName  string
+		existing []string
+		want     string
+		wantOK   bool
+	}{
+		{name: "no existing", newName: "foo"},
+		{name: "unrelated", newName: "foo", existing: []string{"bar", "foo2", "foo_x"}},
+		{name: "legacy searchable", newName: "foo", existing: []string{"bar", "foo_searchable"}, want: "foo_searchable", wantOK: true},
+		{name: "legacy mixed-case searchable", newName: "foo", existing: []string{"foo_Searchable"}, want: "foo_Searchable", wantOK: true},
+		{name: "legacy nullState", newName: "foo", existing: []string{"foo_nullState"}, want: "foo_nullState", wantOK: true},
+		{name: "legacy meta count", newName: "foo", existing: []string{"foo__meta_count"}, want: "foo__meta_count", wantOK: true},
+		{name: "case-different base", newName: "Foo", existing: []string{"foo_searchable"}, want: "foo_searchable", wantOK: true},
+		{name: "legacy sidecar shape", newName: "title", existing: []string{"title__enable_filterable_ingest_3"}, want: "title__enable_filterable_ingest_3", wantOK: true},
+		{name: "legacy mixed-case sidecar shape", newName: "title", existing: []string{"Title__Reindex"}, want: "Title__Reindex", wantOK: true},
+		{name: "sidecar of a name with a double underscore", newName: "a__b", existing: []string{"a__b__enable_filterable_ingest_3"}, want: "a__b__enable_filterable_ingest_3", wantOK: true},
+		{name: "sidecar of the searchable bucket", newName: "title", existing: []string{"title_searchable__blockmax_reindex_3"}, want: "title_searchable__blockmax_reindex_3", wantOK: true},
+		{name: "sidecar of the rangeable bucket", newName: "title", existing: []string{"title_rangeable__build_backup"}, want: "title_rangeable__build_backup", wantOK: true},
+		{name: "replaced main bucket", newName: "title", existing: []string{"title___del"}, want: "title___del", wantOK: true},
+		{name: "replaced searchable bucket", newName: "title", existing: []string{"title_searchable___del"}, want: "title_searchable___del", wantOK: true},
+		{name: "mixed-case searchable sidecar", newName: "Title", existing: []string{"TITLE_Searchable__Blockmax_Reindex_3"}, want: "TITLE_Searchable__Blockmax_Reindex_3", wantOK: true},
+		{name: "searchable sidecar without role word", newName: "title", existing: []string{"title_searchable__notarole"}},
+		{name: "rangeable sidecar of another base", newName: "title", existing: []string{"other_rangeable__x_reindex"}},
+		{name: "double underscore name is not a sidecar of its prefix", newName: "a", existing: []string{"a__b"}},
+		{name: "replaced bucket of another base", newName: "title", existing: []string{"titles___del"}},
+		{name: "sidecar of another base", newName: "other", existing: []string{"title__reindex"}},
+		{name: "double underscore without role word", newName: "a", existing: []string{"a__foo"}},
+		{name: "suffix of a different base", newName: "foo", existing: []string{"foobar_searchable"}},
+		{name: "new name is the suffixed one", newName: "foo_searchable", existing: []string{"foo"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := ReservedSuffixCollision(tt.newName, tt.existing)
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestCaseVariantConflict(t *testing.T) {
+	tests := []struct {
+		name     string
+		existing []string
+		incoming []string
+		wantErr  string
+	}{
+		{name: "nothing incoming", existing: []string{"a"}},
+		{name: "distinct names", existing: []string{"abc"}, incoming: []string{"abd", "xyz"}},
+		{name: "exact existing name", existing: []string{"fooBar"}, incoming: []string{"fooBar"}},
+		{name: "repeated exact name", incoming: []string{"abc", "abc"}},
+		{name: "variant of existing", existing: []string{"fooBar"}, incoming: []string{"foobar"}, wantErr: `differs only in letter case from existing property "fooBar"`},
+		{name: "variant of existing after a valid name", existing: []string{"fooBar"}, incoming: []string{"ok", "FOOBAR"}, wantErr: `existing property "fooBar"`},
+		{name: "variants in one request", incoming: []string{"abc", "aBc"}, wantErr: `differs only in letter case from property "abc" in the same request`},
+		{name: "dual-name class, last-listed", existing: []string{"bazQux", "bazqux"}, incoming: []string{"bazqux"}},
+		{name: "dual-name class, first-listed", existing: []string{"bazQux", "bazqux"}, incoming: []string{"bazQux"}, wantErr: `class holds case variants "bazQux" and "bazqux"; only "bazqux" can be updated`},
+		{name: "dual-name class, third spelling", existing: []string{"bazQux", "bazqux"}, incoming: []string{"BAZQUX"}, wantErr: `existing property "bazqux"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := CaseVariantConflict("Cls", tt.existing, tt.incoming)
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tt.wantErr)
+			assert.ErrorContains(t, err, `class "Cls": conflict for property`)
+			assert.ErrorContains(t, err, "already in use or provided multiple times")
+		})
+	}
+}
+
+func TestReservedSuffixCandidates(t *testing.T) {
+	tests := []struct {
+		name     string
+		existing []string
+		want     []string
+	}{
+		{name: "none", existing: nil, want: nil},
+		{name: "ordinary names", existing: []string{"title", "body", "a_b", "searchable"}, want: nil},
+		{name: "reserved suffixes", existing: []string{"title", "foo_searchable", "bar_RANGEABLE", "x_nullState"}, want: []string{"foo_searchable", "bar_RANGEABLE", "x_nullState"}},
+		{name: "double underscore shapes", existing: []string{"a__b", "t___del", "T___DEL", "plain"}, want: []string{"a__b", "t___del", "T___DEL"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ReservedSuffixCandidates(tt.existing))
+		})
+	}
+
+	t.Run("candidates give the same answer as the full list", func(t *testing.T) {
+		existing := []string{"title", "foo_Searchable", "a__b", "title___del", "body", "x_searchable__reindex"}
+		candidates := ReservedSuffixCandidates(existing)
+		for _, name := range []string{"foo", "title", "a", "x", "body", "other"} {
+			wantName, wantOK := ReservedSuffixCollision(name, existing)
+			gotName, gotOK := ReservedSuffixCollision(name, candidates)
+			assert.Equal(t, wantOK, gotOK, name)
+			assert.Equal(t, wantName, gotName, name)
+		}
+	})
+}
+
+// Checking many new names against a class with many ordinary names must not
+// allocate per pair: the check runs under the auto-schema mutex.
+func TestReservedSuffixCollision_DoesNotAllocatePerPair(t *testing.T) {
+	existing := make([]string, 2000)
+	for i := range existing {
+		existing[i] = fmt.Sprintf("someReasonablyLongPropertyName%d", i)
+	}
+	newNames := make([]string, 200)
+	for i := range newNames {
+		newNames[i] = fmt.Sprintf("fresh%d", i)
+	}
+
+	check := func(list []string) float64 {
+		return testing.AllocsPerRun(5, func() {
+			for _, n := range newNames {
+				if _, ok := ReservedSuffixCollision(n, list); ok {
+					t.Fatal("unexpected collision")
+				}
+			}
+		})
+	}
+	candidates := ReservedSuffixCandidates(existing)
+	assert.Empty(t, candidates)
+	assert.Zero(t, check(candidates), "per-name check over the reduced list")
+	assert.LessOrEqual(t, testing.AllocsPerRun(5, func() { _ = ReservedSuffixCandidates(existing) }),
+		float64(len(existing)), "reducing is linear in the existing names")
 }
 
 func TestValidateTenantName(t *testing.T) {

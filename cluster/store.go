@@ -305,6 +305,11 @@ type Store struct {
 	// count.
 	collectionAddLocks *entsync.KeyLocker
 
+	// propertyAddLocks serializes AddProperty per class on the leader so the
+	// case-variant check in [schema.SchemaManager.PreApplyFilter] sees every
+	// earlier add already applied.
+	propertyAddLocks *evictingKeyRWLocker
+
 	taskMovementLocks *evictingKeyRWLocker
 
 	// authZController is the authz controller for the store
@@ -462,6 +467,7 @@ func NewFSM(cfg Config, authZController authorization.Controller, reg prometheus
 		schemaManager:           schemaManager,
 		tenantAddLocks:          newEvictingKeyRWLocker(),
 		collectionAddLocks:      entsync.NewKeyLocker(),
+		propertyAddLocks:        newEvictingKeyRWLocker(),
 		taskMovementLocks:       newEvictingKeyRWLocker(),
 		authZController:         authZController,
 		authZManager:            rbacRaft.NewManager(cfg.RBAC, cfg.AuthNConfig, cfg.Logger),
