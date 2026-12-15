@@ -193,7 +193,7 @@ func (o *AssignRoleToGroupNotFound) WriteResponse(rw http.ResponseWriter, produc
 const AssignRoleToGroupUnprocessableEntityCode int = 422
 
 /*
-AssignRoleToGroupUnprocessableEntity RBAC is disabled on this cluster.
+AssignRoleToGroupUnprocessableEntity RBAC is disabled on this cluster, or the request contains invalid values.
 
 swagger:response assignRoleToGroupUnprocessableEntity
 */

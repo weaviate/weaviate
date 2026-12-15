@@ -408,7 +408,7 @@ func NewRevokeRoleFromUserUnprocessableEntity() *RevokeRoleFromUserUnprocessable
 /*
 RevokeRoleFromUserUnprocessableEntity describes a response with status code 422, with default header values.
 
-RBAC is disabled on this cluster.
+RBAC is disabled on this cluster, or the request contains invalid values.
 */
 type RevokeRoleFromUserUnprocessableEntity struct {
 	Payload *models.ErrorResponse

@@ -193,7 +193,7 @@ func (o *RevokeRoleFromGroupNotFound) WriteResponse(rw http.ResponseWriter, prod
 const RevokeRoleFromGroupUnprocessableEntityCode int = 422
 
 /*
-RevokeRoleFromGroupUnprocessableEntity RBAC is disabled on this cluster.
+RevokeRoleFromGroupUnprocessableEntity RBAC is disabled on this cluster, or the request contains invalid values.
 
 swagger:response revokeRoleFromGroupUnprocessableEntity
 */

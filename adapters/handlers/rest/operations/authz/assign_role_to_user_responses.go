@@ -213,7 +213,7 @@ func (o *AssignRoleToUserNotFound) WriteResponse(rw http.ResponseWriter, produce
 const AssignRoleToUserUnprocessableEntityCode int = 422
 
 /*
-AssignRoleToUserUnprocessableEntity RBAC is disabled on this cluster.
+AssignRoleToUserUnprocessableEntity RBAC is disabled on this cluster, or the request contains invalid values.
 
 swagger:response assignRoleToUserUnprocessableEntity
 */

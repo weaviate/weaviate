@@ -213,7 +213,7 @@ func (o *RevokeRoleFromUserNotFound) WriteResponse(rw http.ResponseWriter, produ
 const RevokeRoleFromUserUnprocessableEntityCode int = 422
 
 /*
-RevokeRoleFromUserUnprocessableEntity RBAC is disabled on this cluster.
+RevokeRoleFromUserUnprocessableEntity RBAC is disabled on this cluster, or the request contains invalid values.
 
 swagger:response revokeRoleFromUserUnprocessableEntity
 */

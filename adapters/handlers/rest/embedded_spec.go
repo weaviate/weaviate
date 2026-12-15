@@ -626,7 +626,7 @@ func init() {
             "description": "Role or group not found."
           },
           "422": {
-            "description": "RBAC is disabled on this cluster.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -703,7 +703,7 @@ func init() {
             "description": "Role or group not found."
           },
           "422": {
-            "description": "RBAC is disabled on this cluster.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1523,7 +1523,7 @@ func init() {
             }
           },
           "422": {
-            "description": "RBAC is disabled on this cluster.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1603,7 +1603,7 @@ func init() {
             }
           },
           "422": {
-            "description": "RBAC is disabled on this cluster.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14184,7 +14184,7 @@ func init() {
             "description": "Role or group not found."
           },
           "422": {
-            "description": "RBAC is disabled on this cluster.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14261,7 +14261,7 @@ func init() {
             "description": "Role or group not found."
           },
           "422": {
-            "description": "RBAC is disabled on this cluster.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -15057,7 +15057,7 @@ func init() {
             }
           },
           "422": {
-            "description": "RBAC is disabled on this cluster.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -15137,7 +15137,7 @@ func init() {
             }
           },
           "422": {
-            "description": "RBAC is disabled on this cluster.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
