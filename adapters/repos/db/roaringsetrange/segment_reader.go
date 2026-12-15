@@ -324,8 +324,13 @@ func (r *SegmentReader) mergeLayers(ctx context.Context, merge func(bit uint8, l
 	entriesCh := make(chan *cursorEntry)
 	errCh := errors.GoWrapperWithErrorCh(func() {
 		defer close(entriesCh)
-		for bit, layer, ok := r.cursor.Next(); ok; bit, layer, ok = r.cursor.Next() {
+		for {
+			// checked before Next: a pread cursor reads into a buffer a panicked merge's sroar workers may still read
 			if ctx.Err() != nil || stopped.Load() {
+				return
+			}
+			bit, layer, ok := r.cursor.Next()
+			if !ok {
 				return
 			}
 			entriesCh <- &cursorEntry{bit: bit, layer: layer}
