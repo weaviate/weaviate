@@ -79,10 +79,13 @@ func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Princi
 		if prop.DataType == nil {
 			return nil, 0, fmt.Errorf("property must contain dataType")
 		}
-		// Skip the suffix check when merging an already-existing property so
-		// legacy schemas created before the restriction remain upsert-able.
+		// Skip the creation-only name checks when merging an already-existing
+		// property, so schemas holding such names stay upsert-able.
 		if merge && existingLowerNames[strings.ToLower(prop.Name)] {
 			continue
+		}
+		if err := schema.ValidateReservedPropertyNameIgnoringCase(prop.Name); err != nil {
+			return nil, 0, err
 		}
 		if err := schema.ValidateReservedPropertyNameSuffix(prop.Name); err != nil {
 			return nil, 0, err

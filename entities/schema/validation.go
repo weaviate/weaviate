@@ -332,6 +332,18 @@ func ValidateReservedPropertyName(name string) error {
 	return nil
 }
 
+// ValidateReservedPropertyNameIgnoringCase rejects a reserved name in any letter
+// case, as "_ID" shares the "_id" bucket directory on a case-insensitive
+// filesystem. "id" and "_additional" are refused too, for consistency.
+func ValidateReservedPropertyNameIgnoringCase(name string) error {
+	for _, reserved := range reservedPropertyNames {
+		if strings.EqualFold(name, reserved) {
+			return fmt.Errorf("'%s' is a reserved property name", name)
+		}
+	}
+	return nil
+}
+
 // ValidateReservedPropertyNameSuffix rejects a property name whose bucket could
 // share a directory with one derived from another property, through a reserved
 // suffix or a migration's working-directory shape ([PropertyNameIsSidecarShaped]).
