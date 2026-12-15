@@ -1449,3 +1449,21 @@ func (f *fakeMetricRequestsTotal) logError(className string, err error)       {}
 func (f *fakeMetricRequestsTotal) logOk(className string)                     {}
 func (f *fakeMetricRequestsTotal) logUserError(className string)              {}
 func (f *fakeMetricRequestsTotal) logServerError(className string, err error) {}
+
+
+func TestObjectHandlers_ReadOnlyStoreAnswersUnprocessable(t *testing.T) {
+	fakeManager := &fakeManager{
+		addObjectErr: &uco.Error{
+			Msg:  "put object",
+			Code: uco.StatusUnprocessableEntity,
+			Err:  stderrors.New("store is read-only"),
+		},
+	}
+	h := &objectHandlers{manager: fakeManager, metricRequestsTotal: &fakeMetricRequestsTotal{}}
+	res := h.addObject(objects.ObjectsCreateParams{
+		HTTPRequest: httptest.NewRequest("POST", "/v1/objects", nil),
+		Body:        &models.Object{Class: "Foo"},
+	}, nil)
+	_, ok := res.(*objects.ObjectsCreateUnprocessableEntity)
+	require.True(t, ok, "expected 422 for a coded unprocessable error, got %T", res)
+}

@@ -83,6 +83,17 @@ type objectsManager interface {
 	GetObjectClassFromName(ctx context.Context, principal *models.Principal, className string) (*models.Class, error)
 }
 
+// asUnprocessableObjectError reports whether err is a usecase objects error
+// carrying the unprocessable code. A read-only store surfaces that way, and the
+// generic branches below only recognise the typed sentinels.
+func asUnprocessableObjectError(err error) (*uco.Error, bool) {
+	var objErr *uco.Error
+	if errors.As(err, &objErr) && objErr.Code == uco.StatusUnprocessableEntity {
+		return objErr, true
+	}
+	return nil, false
+}
+
 func (h *objectHandlers) addObject(params objects.ObjectsCreateParams,
 	principal *models.Principal,
 ) middleware.Responder {
@@ -110,6 +121,9 @@ func (h *objectHandlers) addObject(params objects.ObjectsCreateParams,
 				WithPayload(errPayloadFromSingleErr(principal, err))
 		} else if errors.As(err, &authzerrors.Forbidden{}) {
 			return objects.NewObjectsCreateForbidden().
+				WithPayload(errPayloadFromSingleErr(principal, err))
+		} else if _, ok := asUnprocessableObjectError(err); ok {
+			return objects.NewObjectsCreateUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, err))
 		} else {
 			return objects.NewObjectsCreateInternalServerError().
@@ -420,6 +434,9 @@ func (h *objectHandlers) updateObject(params objects.ObjectsClassPutParams,
 				WithPayload(errPayloadFromSingleErr(principal, err))
 		} else if errors.As(err, &uco.ErrNotFound{}) {
 			return objects.NewObjectsClassPutNotFound()
+		} else if _, ok := asUnprocessableObjectError(err); ok {
+			return objects.NewObjectsClassPutUnprocessableEntity().
+				WithPayload(errPayloadFromSingleErr(principal, err))
 		} else {
 			return objects.NewObjectsClassPutInternalServerError().
 				WithPayload(errPayloadFromSingleErr(principal, err))
