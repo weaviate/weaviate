@@ -26,6 +26,15 @@ const (
 	InternalPropLastUpdateTimeUnix = "_lastUpdateTimeUnix"
 )
 
+// InternalPropertyNames are the names IsInternalProperty routes to an internal
+// index. schema.ValidateReservedPropertyNameIgnoringCase must refuse each one.
+var InternalPropertyNames = []string{
+	InternalPropBackwardsCompatID,
+	InternalPropID,
+	InternalPropCreationTimeUnix,
+	InternalPropLastUpdateTimeUnix,
+}
+
 // NotNullState is encoded as 0, so it can be read with the IsNull operator and value false.
 const (
 	InternalNotNullState = iota

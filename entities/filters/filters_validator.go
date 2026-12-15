@@ -13,6 +13,7 @@ package filters
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -195,15 +196,7 @@ func mergeErrs(errs []error) error {
 }
 
 func IsInternalProperty(propName schema.PropertyName) bool {
-	switch propName {
-	case InternalPropBackwardsCompatID,
-		InternalPropID,
-		InternalPropCreationTimeUnix,
-		InternalPropLastUpdateTimeUnix:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(InternalPropertyNames, string(propName))
 }
 
 func validateInternalPropertyClause(propName schema.PropertyName, cw *clauseWrapper) error {
