@@ -140,7 +140,9 @@ func TestLazyLoadShard_ConcurrentRequestsWaitOnAnUnloadTeardownAndReloadOnce(t *
 		waiting func(f *unloadFixture) int
 	}{
 		{op: ops[0], waiting: func(f *unloadFixture) int { return reloadJoined(f.lazy) }},
-		{op: ops[3], waiting: func(*unloadFixture) int { return goroutinesShowing(parkedOnMutex, "(*LazyLoadShard).load(", "db.runFastPathOp.func1(") }},
+		{op: ops[3], waiting: func(*unloadFixture) int {
+			return goroutinesShowing(parkedOnMutex, "(*LazyLoadShard).load(", "db.runFastPathOp.func1(")
+		}},
 	} {
 		t.Run(tt.op.name, func(t *testing.T) {
 			f := newUnloadFixture(t)
