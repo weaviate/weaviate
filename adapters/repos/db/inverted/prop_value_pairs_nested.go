@@ -394,16 +394,11 @@ func (pv *propValuePair) restrictByNestedIdx(ctx context.Context, s *Searcher, p
 	if len(pv.nested.arrayIndices) == 0 {
 		return positions, nil
 	}
-	// Release the accumulator, and an operand whose merge panicked, on any
-	// non-success exit. A panicking merge releases neither itself.
+	// Release the accumulator on an error; a panicking merge leaves it nil.
 	succeeded := false
-	var merging *docBitmap
 	defer func() {
-		if !succeeded {
+		if !succeeded && positions != nil {
 			positions.release()
-			if merging != nil {
-				merging.release()
-			}
 		}
 	}()
 
@@ -418,9 +413,11 @@ func (pv *propValuePair) restrictByNestedIdx(ctx context.Context, s *Searcher, p
 		if err != nil {
 			return nil, fmt.Errorf("nested [N] filter: read idx key for %q[%d]: %w", ai.RelPath, ai.Index, err)
 		}
-		merging = &docBitmap{docIDs: positionsIdx, release: release}
-		positions = mergeBitmapsAndOrWithDenyList(positions, merging, filters.OperatorAnd, mergeConc)
-		merging = nil
+		acc := positions
+		// TODO aliszka:sroar_panic_wait drop once sroar waits for its workers on a panic
+		positions = nil // a panicking merge leaves both operands to the GC
+		positions = mergeBitmapsAndOrWithDenyList(acc, &docBitmap{docIDs: positionsIdx, release: release},
+			filters.OperatorAnd, mergeConc)
 	}
 	succeeded = true
 	return positions, nil
@@ -514,13 +511,9 @@ func (pv *propValuePair) resolveMultiGroupDocIDLevelAnd(ctx context.Context, s *
 		return nil, err
 	}
 	succeeded := false
-	var merging *docBitmap // an operand whose merge panicked; the merge releases neither
 	defer func() {
-		if !succeeded {
+		if !succeeded && dbm != nil {
 			dbm.release()
-			if merging != nil {
-				merging.release()
-			}
 		}
 	}()
 	mergeConc := concurrency.BudgetFromCtxCapped(ctx, concurrency.SROAR_MERGE)
@@ -529,9 +522,10 @@ func (pv *propValuePair) resolveMultiGroupDocIDLevelAnd(ctx context.Context, s *
 		if err != nil {
 			return nil, err
 		}
-		merging = groupDbm
-		dbm = mergeBitmapsAndOrWithDenyList(dbm, groupDbm, filters.OperatorAnd, mergeConc)
-		merging = nil
+		acc := dbm
+		// TODO aliszka:sroar_panic_wait drop once sroar waits for its workers on a panic
+		dbm = nil // a panicking merge leaves both operands to the GC
+		dbm = mergeBitmapsAndOrWithDenyList(acc, groupDbm, filters.OperatorAnd, mergeConc)
 	}
 	succeeded = true
 	return dbm, nil

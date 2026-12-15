@@ -264,7 +264,7 @@ func startMerge(maxN int, operator filters.Operator, dbmCh <-chan *docBitmap, ma
 // processDocIDs merges docBitmaps received from dbmCh, in batches of size [maxN].
 func processDocIDs(maxN int, operator filters.Operator, dbmCh <-chan *docBitmap, maxConc int) *docBitmap {
 	dbms := make([]*docBitmap, 0, maxN)
-	// releases what a merge panic left unmerged, and keeps receiving so
+	// releases what a merge panic left outside the merge, and keeps receiving so
 	// senders never block on a full dbmCh
 	defer func() {
 		for _, dbm := range dbms {
@@ -295,7 +295,8 @@ func processDocIDs(maxN int, operator filters.Operator, dbmCh <-chan *docBitmap,
 }
 
 // mergeBitmapsAndOrWithDenyList returns one of a and b holding the result and
-// releases the other. A panic releases neither, so the caller still owns both.
+// releases the other. After a panic the caller must release neither: sroar
+// workers may still be using both.
 func mergeBitmapsAndOrWithDenyList(a, b *docBitmap, operator filters.Operator, maxConc int) *docBitmap {
 	//	- both A and B are denylists
 	//	  !A  or !B -> !(A and B) -> denylist A.And(B)
@@ -382,8 +383,10 @@ func mergeDocIDs(operator filters.Operator, dbms []*docBitmap, maxConc int) []*d
 	}
 
 	for i := 0; i < len(dbms)-1; i++ {
-		dbms[0] = mergeBitmapsAndOrWithDenyList(dbms[0], dbms[i+1], operator, maxConc)
-		dbms[i+1] = nil // released, or now dbms[0]: on a panic dbms holds only what is unmerged
+		a, b := dbms[0], dbms[i+1]
+		// TODO aliszka:sroar_panic_wait drop once sroar waits for its workers on a panic
+		dbms[0], dbms[i+1] = nil, nil // a panicking merge leaves both to the GC
+		dbms[0] = mergeBitmapsAndOrWithDenyList(a, b, operator, maxConc)
 	}
 
 	return dbms[:1]
