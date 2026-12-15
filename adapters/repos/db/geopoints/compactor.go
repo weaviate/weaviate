@@ -17,7 +17,6 @@ import (
 	"io"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/compactor"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segmentindex"
 	"github.com/weaviate/weaviate/entities/diskio"
@@ -101,18 +100,17 @@ func (c *Compactor) Do(ctx context.Context) error {
 }
 
 // MergeMemoryEstimate is the heap Merge needs: the points at 16 bytes each,
-// the nodes over them, the deletion bitmaps and the read scratch.
+// the nodes over them, the deletion bitmaps and the write scratch.
 func MergeMemoryEstimate(left, right *SegmentReader) int64 {
 	points := left.hdr.pointCount + right.hdr.pointCount
-	nodes := points/128 + 1 // at most one leaf per 256 points, two nodes per leaf
+	nodes := 2*(points/(MaxPointsPerLeaf/2)) + 1 // a leaf holds at least half the maximum (257 points split 128 and 129), two nodes per leaf
 	deletions := 2 * (left.hdr.deletionsLen + right.hdr.deletionsLen)
-	return int64(points*16 + nodes*nodeSize + deletions + 3*pointChunk*8)
+	return int64(points*16 + nodes*nodeSize + deletions + scratchSize + 2*maxBlockSize)
 }
 
 // Merge computes the body of the segment replacing left and right. A point
-// deleted by either segment is dropped and its deletion spent, since a doc ID
-// is added once; the deletion sits in the older segment when a stale write
-// added the point after it.
+// deleted by either segment is dropped, and the deletions of both are carried
+// unless cleanupDeletions, where they are discarded.
 func Merge(ctx context.Context, left, right *SegmentReader, cleanupDeletions bool) (*Body, error) {
 	leftDel, err := left.Deletions()
 	if err != nil {
@@ -125,32 +123,20 @@ func Merge(ctx context.Context, left, right *SegmentReader, cleanupDeletions boo
 	deleted := leftDel.Clone()
 	deleted.Or(rightDel)
 
-	var carried *sroar.Bitmap // kept for older segments, less those spent here
-	if !cleanupDeletions {
-		carried = deleted.Clone()
-	}
 	var drop func(docID uint64) bool
 	if !deleted.IsEmpty() {
-		drop = func(docID uint64) bool {
-			if !deleted.Contains(docID) {
-				return false
-			}
-			if carried != nil {
-				carried.Remove(docID)
-			}
-			return true
-		}
+		drop = deleted.Contains
 	}
 
 	points := make([]Point, 0, left.PointCount()+right.PointCount())
-	points, err = left.appendPoints(points, drop)
+	points, err = left.appendPoints(ctx, points, drop)
 	if err != nil {
 		return nil, fmt.Errorf("left points: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	points, err = right.appendPoints(points, drop)
+	points, err = right.appendPoints(ctx, points, drop)
 	if err != nil {
 		return nil, fmt.Errorf("right points: %w", err)
 	}
@@ -159,8 +145,8 @@ func Merge(ctx context.Context, left, right *SegmentReader, cleanupDeletions boo
 	}
 
 	body := &Body{Points: points}
-	if carried != nil && !carried.IsEmpty() {
-		body.Deletions = carried.ToBuffer()
+	if !cleanupDeletions && !deleted.IsEmpty() {
+		body.Deletions = deleted.ToBuffer()
 	}
 	return body, nil
 }

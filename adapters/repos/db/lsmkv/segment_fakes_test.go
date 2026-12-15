@@ -327,7 +327,7 @@ func (f *fakeSegment) newRoaringSetRangeCursor() roaringsetrange.SegmentCursor {
 	panic("not implemented")
 }
 
-func (f *fakeSegment) newGeoPointsReader() (*geopoints.SegmentReader, error) {
+func (f *fakeSegment) geoPointsReader() (*geopoints.SegmentReader, error) {
 	panic("not implemented")
 }
 

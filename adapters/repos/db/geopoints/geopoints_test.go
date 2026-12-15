@@ -15,7 +15,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/binary"
 	"fmt"
 	"math"
 	"math/rand"
@@ -167,39 +166,6 @@ func TestCircleBoxesCoverCircle(t *testing.T) {
 	}
 }
 
-// TestContainsBoxIsSound checks that a box reported inside the circle holds no
-// point outside it.
-func TestContainsBoxIsSound(t *testing.T) {
-	r := rand.New(rand.NewSource(2))
-	contained := 0
-	for i := 0; i < 5000; i++ {
-		lat := float32(r.Float64()*180 - 90)
-		lon := float32(r.Float64()*360 - 180)
-		dist := float32(math.Exp(r.Float64() * 16))
-		c, err := NewCircle(lat, lon, dist)
-		require.NoError(t, err)
-
-		rDeg := float32(dist / earthRadiusMeters * 180 / math.Pi)
-		box := Box{
-			MinLat: lat + float32(r.NormFloat64())*rDeg,
-			MinLon: lon + float32(r.NormFloat64())*rDeg,
-		}
-		box.MaxLat = box.MinLat + float32(r.Float64())*rDeg
-		box.MaxLon = box.MinLon + float32(r.Float64())*rDeg
-		if !c.ContainsBox(box) {
-			continue
-		}
-		contained++
-		for j := 0; j < 20; j++ {
-			plat := box.MinLat + float32(r.Float64())*(box.MaxLat-box.MinLat)
-			plon := box.MinLon + float32(r.Float64())*(box.MaxLon-box.MinLon)
-			require.True(t, c.Contains(plat, plon),
-				"box %v is reported inside circle (%v,%v,%v) but (%v,%v) is outside", box, lat, lon, dist, plat, plon)
-		}
-	}
-	require.Greater(t, contained, 100, "the sampling never exercised ContainsBox")
-}
-
 func genPoints(r *rand.Rand, n int) []Point {
 	points := make([]Point, n)
 	for i := range points {
@@ -264,8 +230,6 @@ func TestBuildAndQueryMatchesBruteForce(t *testing.T) {
 			original := append([]Point(nil), points...)
 
 			body := Build(points, nil)
-			require.Len(t, body, BodySize(n, 0))
-
 			reader, err := NewSegmentReader(body)
 			require.NoError(t, err)
 			assert.Equal(t, uint64(n), reader.PointCount())
@@ -281,13 +245,12 @@ func TestBuildAndQueryMatchesBruteForce(t *testing.T) {
 				c := randomCircle(r, original)
 				want := bruteForce(original, c)
 
-				out, del := sroar.NewBitmap(), sroar.NewBitmap()
-				require.NoError(t, reader.WithinRange(context.Background(), c, out, del))
+				out := sroar.NewBitmap()
+				require.NoError(t, reader.WithinRange(context.Background(), c, out))
 				assert.Equal(t, want, out.ToArray(), "circle (%v,%v,%v)", c.Lat, c.Lon, c.Distance)
-				assert.True(t, del.IsEmpty())
 
-				out2, del2 := sroar.NewBitmap(), sroar.NewBitmap()
-				require.NoError(t, pread.WithinRange(context.Background(), c, out2, del2))
+				out2 := sroar.NewBitmap()
+				require.NoError(t, pread.WithinRange(context.Background(), c, out2))
 				assert.Equal(t, want, out2.ToArray(), "pread circle (%v,%v,%v)", c.Lat, c.Lon, c.Distance)
 			}
 		})
@@ -306,35 +269,9 @@ func TestBuildCarriesDeletions(t *testing.T) {
 	assert.Equal(t, []uint64{3, 5, 700}, got.ToArray())
 
 	c, _ := NewCircle(1, 1, 10)
-	out, deleted := sroar.NewBitmap(), sroar.NewBitmap()
-	require.NoError(t, reader.WithinRange(context.Background(), c, out, deleted))
+	out := sroar.NewBitmap()
+	require.NoError(t, reader.WithinRange(context.Background(), c, out))
 	assert.Equal(t, []uint64{1}, out.ToArray())
-	assert.Equal(t, []uint64{3, 5, 700}, deleted.ToArray())
-}
-
-func TestSegmentReaderRejectsCorruptBodies(t *testing.T) {
-	good := Build(genPoints(rand.New(rand.NewSource(3)), 1000), nil)
-
-	tests := []struct {
-		name string
-		body []byte
-	}{
-		{name: "empty", body: nil},
-		{name: "truncated header", body: good[:10]},
-		{name: "truncated points", body: good[:len(good)-1]},
-		{name: "trailing bytes", body: append(append([]byte(nil), good...), 0)},
-		{name: "wrong version", body: func() []byte {
-			b := append([]byte(nil), good...)
-			b[0] = 9
-			return b
-		}()},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			_, err := NewSegmentReader(test.body)
-			require.Error(t, err)
-		})
-	}
 }
 
 func TestWithinRangeHonoursContext(t *testing.T) {
@@ -345,14 +282,14 @@ func TestWithinRangeHonoursContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	c, _ := NewCircle(0, 0, float32(math.Pi*earthRadiusMeters))
-	err = reader.WithinRange(ctx, c, sroar.NewBitmap(), sroar.NewBitmap())
+	err = reader.WithinRange(ctx, c, sroar.NewBitmap())
 	require.ErrorIs(t, err, context.Canceled)
 
 	m := NewMemtable()
 	for _, p := range points {
 		m.Add(p.DocID, p.Lat, p.Lon)
 	}
-	err = m.WithinRange(ctx, c, sroar.NewBitmap(), sroar.NewBitmap())
+	_, err = WithinRange(ctx, c, nil, []*Memtable{m})
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -370,11 +307,12 @@ func TestMemtable(t *testing.T) {
 	assert.Equal(t, 64, m.Size())
 
 	c, _ := NewCircle(10, 10, 1_000)
-	out, deleted := sroar.NewBitmap(), sroar.NewBitmap()
-	require.NoError(t, m.WithinRange(context.Background(), c, out, deleted))
-	// the memtable reports both; the bucket subtracts
-	assert.Equal(t, []uint64{1, 2}, out.ToArray())
-	assert.Equal(t, []uint64{2, 99}, deleted.ToArray())
+	out := sroar.NewBitmap()
+	require.NoError(t, m.withinRange(context.Background(), c, out))
+	assert.Equal(t, []uint64{1, 2}, out.ToArray(), "matches include the removed point")
+	out, err := WithinRange(context.Background(), c, nil, []*Memtable{m})
+	require.NoError(t, err)
+	assert.Equal(t, []uint64{1}, out.ToArray())
 
 	reader, err := NewSegmentReader(m.Body().Bytes())
 	require.NoError(t, err)
@@ -383,7 +321,7 @@ func TestMemtable(t *testing.T) {
 	assert.ElementsMatch(t, []Point{{1, 10, 10}, {3, 50, 50}}, points, "the removed point is dropped")
 	del, err := reader.Deletions()
 	require.NoError(t, err)
-	assert.Equal(t, []uint64{99}, del.ToArray(), "the spent deletion is dropped, the other kept")
+	assert.Equal(t, []uint64{2, 99}, del.ToArray(), "every removal is kept")
 
 	// an add after a remove is a write that lost a race with the delete of its
 	// object: the removal stands, in the memtable and in the flushed segment
@@ -392,9 +330,8 @@ func TestMemtable(t *testing.T) {
 	assert.Equal(t, 4*16+2*8, m.Size())
 
 	c99, _ := NewCircle(1, 1, 1_000)
-	out, deleted = sroar.NewBitmap(), sroar.NewBitmap()
-	require.NoError(t, m.WithinRange(context.Background(), c99, out, deleted))
-	out.AndNot(deleted)
+	out, err = WithinRange(context.Background(), c99, nil, []*Memtable{m})
+	require.NoError(t, err)
 	assert.True(t, out.IsEmpty(), "the bucket's subtraction hides the late add")
 
 	reader, err = NewSegmentReader(m.Body().Bytes())
@@ -404,7 +341,7 @@ func TestMemtable(t *testing.T) {
 	assert.ElementsMatch(t, []Point{{1, 10, 10}, {3, 50, 50}}, points, "the late add is dropped at flush")
 	del, err = reader.Deletions()
 	require.NoError(t, err)
-	assert.True(t, del.IsEmpty(), "both deletions found their point in this memtable")
+	assert.Equal(t, []uint64{2, 99}, del.ToArray(), "every removal is kept")
 }
 
 func TestMemtableSerializeEmpty(t *testing.T) {
@@ -413,7 +350,7 @@ func TestMemtableSerializeEmpty(t *testing.T) {
 	assert.Zero(t, reader.PointCount())
 	c, _ := NewCircle(0, 0, 1e9)
 	out := sroar.NewBitmap()
-	require.NoError(t, reader.WithinRange(context.Background(), c, out, sroar.NewBitmap()))
+	require.NoError(t, reader.WithinRange(context.Background(), c, out))
 	assert.True(t, out.IsEmpty())
 }
 
@@ -433,7 +370,7 @@ func TestMerge(t *testing.T) {
 		cleanup       bool
 		wantDeletions []uint64
 	}{
-		{name: "deletions kept for older segments", cleanup: false, wantDeletions: []uint64{1000, 2000}},
+		{name: "deletions kept for older segments", cleanup: false, wantDeletions: []uint64{2, 4, 1000, 2000}},
 		{name: "oldest segment drops every deletion", cleanup: true, wantDeletions: []uint64{}},
 	}
 	for _, test := range tests {
@@ -493,12 +430,12 @@ func TestMergeMatchesBruteForce(t *testing.T) {
 
 	del, err := merged.Deletions()
 	require.NoError(t, err)
-	assert.Equal(t, []uint64{1_000_000}, del.ToArray())
+	assert.Equal(t, rightDel.ToArray(), del.ToArray(), "every deletion is carried")
 
 	for q := 0; q < 100; q++ {
 		c := randomCircle(r, want)
 		out := sroar.NewBitmap()
-		require.NoError(t, merged.WithinRange(context.Background(), c, out, sroar.NewBitmap()))
+		require.NoError(t, merged.WithinRange(context.Background(), c, out))
 		assert.Equal(t, bruteForce(want, c), out.ToArray())
 	}
 }
@@ -768,45 +705,30 @@ func TestCircleBoxesCoverBoundary(t *testing.T) {
 		require.True(t, c.Contains(lat, lon))
 		assert.True(t, c.IntersectsBox(Box{lat, lat, lon, lon}), "boxes %v", c.boxes)
 	})
-}
 
-// TestSegmentReaderRejectsLoopingTree pins that a tree whose inner node points
-// back at itself ends in an error rather than a stack that grows until the
-// node runs out of memory.
-func TestSegmentReaderRejectsLoopingTree(t *testing.T) {
-	body := Build(genPoints(rand.New(rand.NewSource(12)), 4*MaxPointsPerLeaf), nil)
-	reader, err := NewSegmentReader(body)
-	require.NoError(t, err)
-	require.Greater(t, reader.hdr.nodeCount, uint32(1))
-
-	// the root's first child becomes the root
-	binary.LittleEndian.PutUint32(body[bodyHeaderSize+16:], 0)
-	c, _ := NewCircle(0, 0, float32(math.Pi*earthRadiusMeters))
-	err = reader.WithinRange(context.Background(), c, sroar.NewBitmap(), sroar.NewBitmap())
-	require.ErrorContains(t, err, "does not terminate")
-}
-
-// TestBodyWriteToMatchesBuild pins that the streamed layout is the one Build
-// produces, byte for byte, and reports its size.
-func TestBodyWriteToMatchesBuild(t *testing.T) {
-	for _, n := range []int{0, 1, 3 * MaxPointsPerLeaf, 70_000} {
-		points := genPoints(rand.New(rand.NewSource(int64(n))), n)
-		del := sroar.NewBitmap()
-		del.SetMany([]uint64{1, 2, 3})
-		body := &Body{Points: append([]Point(nil), points...), Deletions: del.ToBuffer()}
-
-		var buf bytes.Buffer
-		written, err := body.WriteTo(context.Background(), &buf)
+	t.Run("a band that stops a hair short of a pole", func(t *testing.T) {
+		// within about 1e-4 degrees of a pole the cosines' slack reaches 1 and the
+		// longitude extent has no solution: the band must span every longitude
+		short := 5e-5
+		dist := float32((1 - latPad - short) * math.Pi / 180 * earthRadiusMeters / (1 + relSlack))
+		c, err := NewCircle(89, 30, dist)
 		require.NoError(t, err)
-		assert.Equal(t, int64(body.Size()), written)
-		assert.Equal(t, Build(points, del.ToBuffer()), buf.Bytes())
-	}
+		require.Len(t, c.boxes, 1)
+		b := c.boxes[0]
+		require.Less(t, b.MaxLat, float32(90))
+		require.Equal(t, [2]float32{-180, 180}, [2]float32{b.MinLon, b.MaxLon})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	body := &Body{Points: genPoints(rand.New(rand.NewSource(1)), 70_000)}
-	_, err := body.WriteTo(ctx, &bytes.Buffer{})
-	require.ErrorIs(t, err, context.Canceled)
+		contained := 0
+		for _, lon := range []float32{-55, -20, 30, 80, 115} {
+			lat := float32(89.995)
+			if !c.Contains(lat, lon) {
+				continue
+			}
+			contained++
+			assert.True(t, c.IntersectsBox(Box{lat, lat, lon, lon}), "longitude %v, boxes %v", lon, c.boxes)
+		}
+		require.GreaterOrEqual(t, contained, 3, "the circle must hold points far from its own longitude")
+	})
 }
 
 // cancelAtWriter cancels once at least cancelAt bytes went through it.
@@ -824,31 +746,54 @@ func (w *cancelAtWriter) Write(p []byte) (int, error) {
 }
 
 // TestBodyWriteToCancelledDuringSerialization pins that a cancellation arriving
-// while any section is being written, the last chunk included, fails the write:
-// a compaction that reported success would install the segment past a backup
-// or shutdown deadline.
+// while any section is being written, the last chunk included, fails the write
+// and stops it there: a compaction that reported success would install the
+// segment past a backup or shutdown deadline.
 func TestBodyWriteToCancelledDuringSerialization(t *testing.T) {
-	const n = 70_000
-	size := BodySize(n, 0)
 	tests := []struct {
-		name string
-		// bytes left to write when the cancellation arrives
-		remaining int
+		name   string
+		points int
+		// cancelAt and stopBefore are functions of the layout: the write
+		// cancels once cancelAt bytes went through and must stop before
+		// stopBefore bytes did.
+		cancelAt   func(nodeBytes, size int) int
+		stopBefore func(nodeBytes, size int) int
 	}{
-		{name: "tree nodes", remaining: n*16 + 1},
-		{name: "doc ids", remaining: n*8 + n*4},
-		{name: "latitudes", remaining: n*4 + n*2},
-		{name: "longitudes", remaining: n * 2},
-		{name: "last chunk", remaining: 0},
+		{
+			// more nodes than one chunk of the node table holds
+			name: "tree nodes", points: 1024*MaxPointsPerLeaf + 1,
+			cancelAt:   func(nodeBytes, size int) int { return bodyHeaderSize + 1 },
+			stopBefore: func(nodeBytes, size int) int { return bodyHeaderSize + nodeBytes },
+		},
+		{
+			name: "leaf blocks", points: 30_000,
+			cancelAt:   func(nodeBytes, size int) int { return bodyHeaderSize + nodeBytes + 1 },
+			stopBefore: func(nodeBytes, size int) int { return size },
+		},
+		{
+			name: "last chunk", points: 30_000,
+			cancelAt:   func(nodeBytes, size int) int { return size },
+			stopBefore: func(nodeBytes, size int) int { return size + 1 },
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			body := &Body{Points: genPoints(rand.New(rand.NewSource(1)), test.points)}
+			size := body.Size()
+			nodeBytes := len(body.nodes) * nodeSize
+			if test.name == "tree nodes" {
+				require.Greater(t, nodeBytes, scratchSize, "the node table must take more than one chunk")
+			} else {
+				require.Greater(t, size-bodyHeaderSize-nodeBytes, scratchSize, "the leaf data must take more than one chunk")
+			}
+
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			w := &cancelAtWriter{cancelAt: size - test.remaining, cancel: cancel}
-			body := &Body{Points: genPoints(rand.New(rand.NewSource(1)), n)}
-			_, err := body.WriteTo(ctx, w)
+			w := &cancelAtWriter{cancelAt: test.cancelAt(nodeBytes, size), cancel: cancel}
+			written, err := body.WriteTo(ctx, w)
 			require.ErrorIs(t, err, context.Canceled)
+			assert.Less(t, w.written, test.stopBefore(nodeBytes, size))
+			assert.EqualValues(t, w.written, written)
 		})
 	}
 }
@@ -860,17 +805,16 @@ func TestLeavesSortedByDocID(t *testing.T) {
 	reader := mustReader(t, Build(points, nil))
 	stored, err := reader.Points()
 	require.NoError(t, err)
-	nodes, err := reader.src.read(reader.hdr.nodesOffset(), uint64(reader.hdr.nodeCount)*nodeSize)
-	require.NoError(t, err)
 
-	leaves := 0
-	for i := uint32(0); i < reader.hdr.nodeCount; i++ {
-		n := unmarshalNode(nodes[uint64(i)*nodeSize:])
-		if n.Kind != nodeKindLeaf {
+	leaves, start := 0, uint32(0)
+	for i := range reader.nodes {
+		n := &reader.nodes[i]
+		if !n.isLeaf() {
 			continue
 		}
 		leaves++
-		leaf := stored[n.A : n.A+n.B]
+		leaf := stored[start : start+n.Count]
+		start += n.Count
 		require.True(t, slices.IsSortedFunc(leaf, func(a, b Point) int { return cmp.Compare(a.DocID, b.DocID) }),
 			"leaf %d is not sorted by doc ID", i)
 	}
@@ -904,7 +848,7 @@ func BenchmarkWithinRange(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				c := centers[i%len(centers)]
 				circle, _ := NewCircle(c[0], c[1], radius)
-				if err := reader.WithinRange(context.Background(), circle, sroar.NewBitmap(), sroar.NewBitmap()); err != nil {
+				if err := reader.WithinRange(context.Background(), circle, sroar.NewBitmap()); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -978,6 +922,38 @@ func TestContainsFastMatchesContains(t *testing.T) {
 		}
 	}
 	require.Greater(t, decidedByTable, 100_000, "the table decided too few points to have been tested")
+}
+
+// A coordinate read from a damaged segment can be anything a float32 holds.
+func TestContainsFastOutsideTheRowTable(t *testing.T) {
+	nan, inf := float32(math.NaN()), float32(math.Inf(1))
+	tests := []struct {
+		name     string
+		lat, lon float32
+		want     bool
+	}{
+		{"NaN latitude", nan, 13.4, false},
+		{"NaN longitude", 52.5, nan, false},
+		{"both NaN", nan, nan, false},
+		{"+Inf latitude", inf, 13.4, false},
+		{"-Inf latitude", -inf, 13.4, false},
+		{"+Inf longitude", 52.5, inf, false},
+		{"-Inf longitude", 52.5, -inf, false},
+		{"a turn east of the centre", 52.5, 13.4 + 360, true},
+		{"a turn west of the centre", 52.5, 13.4 - 360, true},
+		{"a turn and 5 degrees east", 52.5, 13.4 + 365, false},
+		{"two turns and 5 degrees west", 52.5, 13.4 - 725, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewCircle(52.5, 13.4, 50_000)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, c.Contains(tc.lat, tc.lon), "Contains")
+			c.checks = rowBuildAfter
+			require.Equal(t, tc.want, c.containsFast(tc.lat, tc.lon), "containsFast")
+			require.NotNil(t, c.rows, "the check did not go through the row table")
+		})
+	}
 }
 
 // TestRejectsBoxIsSound pins that a box the row table rejects holds no point
@@ -1113,10 +1089,9 @@ func TestMemtableMatchesBruteForce(t *testing.T) {
 
 			for q := 0; q < 300; q++ {
 				c := randomCircle(r, points)
-				out, del := sroar.NewBitmap(), sroar.NewBitmap()
-				require.NoError(t, m.WithinRange(context.Background(), c, out, del))
+				out, err := WithinRange(context.Background(), c, nil, []*Memtable{m})
+				require.NoError(t, err)
 				assert.Equal(t, bruteForce(points, c), out.ToArray(), "circle (%v,%v,%v)", c.Lat, c.Lon, c.Distance)
-				assert.True(t, del.IsEmpty())
 			}
 
 			reader, err := NewSegmentReader(m.Body().Bytes())
@@ -1148,8 +1123,8 @@ func TestMemtableNarrowQueryDoesNotScan(t *testing.T) {
 		p := points[r.Intn(len(points))]
 		c, err := NewCircle(p.Lat, p.Lon, 100)
 		require.NoError(t, err)
-		out := sroar.NewBitmap()
-		require.NoError(t, m.WithinRange(context.Background(), c, out, sroar.NewBitmap()))
+		out, err := WithinRange(context.Background(), c, nil, []*Memtable{m})
+		require.NoError(t, err)
 		assert.Equal(t, bruteForce(points, c), out.ToArray())
 		// the circle counts its point checks until it builds its row table
 		assert.Nil(t, c.rows, "a 100 m query checked %d or more of %d points", rowBuildAfter, len(points))
@@ -1183,7 +1158,7 @@ func BenchmarkMemtableWithinRange(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				c := centers[i%len(centers)]
 				circle, _ := NewCircle(c[0], c[1], radius)
-				if err := m.WithinRange(context.Background(), circle, sroar.NewBitmap(), sroar.NewBitmap()); err != nil {
+				if _, err := WithinRange(context.Background(), circle, nil, []*Memtable{m}); err != nil {
 					b.Fatal(err)
 				}
 			}

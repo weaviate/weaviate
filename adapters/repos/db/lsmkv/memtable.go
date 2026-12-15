@@ -90,7 +90,7 @@ type memtable interface {
 	// contract.
 	roaringSetGetWindow(keys inverted.SortedKeys, from, to int, dst []roaringset.BitmapLayer, budget int) (windowFill, error)
 	newRoaringSetRangeReader() roaringsetrange.InnerReader
-	newGeoPointsReader() geopoints.InnerReader
+	geoPointsMemtable() *geopoints.Memtable
 	newMapCursor() innerCursorMap
 
 	roaringSetAddOne(key []byte, value uint64) error

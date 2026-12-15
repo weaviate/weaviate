@@ -149,8 +149,8 @@ func (m *Memtable) Remove(docID uint64) {
 }
 
 // Size drives the flush decision and must be positive once anything was
-// written, or the write-ahead log is discarded as empty. It counts what the
-// flushed segment will hold, not the slack of the leaves' slices.
+// written, or the write-ahead log is discarded as empty. It estimates the
+// memtable's own bytes; the flushed segment is about half that.
 func (m *Memtable) Size() int {
 	m.lock.RLock()
 	defer m.lock.RUnlock()
@@ -158,11 +158,8 @@ func (m *Memtable) Size() int {
 	return m.count*16 + m.deletedCount*8
 }
 
-func (m *Memtable) WithinRange(ctx context.Context, c *Circle, out, deleted *sroar.Bitmap) error {
-	m.lock.RLock()
-	defer m.lock.RUnlock()
-
-	deleted.Or(m.deleted)
+// withinRange requires the read lock.
+func (m *Memtable) withinRange(ctx context.Context, c *Circle, out *sroar.Bitmap) error {
 	if m.count == 0 {
 		return nil
 	}
@@ -226,22 +223,18 @@ func (m *Memtable) WithinRange(ctx context.Context, c *Circle, out, deleted *sro
 	return nil
 }
 
-// Body is the segment content for a flush. A point this memtable also removes
-// is dropped along with the removal, which can refer to nothing else since a
-// doc ID is added once.
+// Body is the segment content for a flush: the points not removed here and
+// every removal, including those of points dropped here.
 func (m *Memtable) Body() *Body {
 	m.lock.RLock()
 	defer m.lock.RUnlock()
 
 	points := make([]Point, 0, m.count)
-	carried := m.deleted.Clone()
 	keep := func(leaf []Point) {
 		for _, p := range leaf {
-			if m.deleted.Contains(p.DocID) {
-				carried.Remove(p.DocID)
-				continue
+			if !m.deleted.Contains(p.DocID) {
+				points = append(points, p)
 			}
-			points = append(points, p)
 		}
 	}
 	keep(m.outliers)
@@ -250,8 +243,8 @@ func (m *Memtable) Body() *Body {
 	}
 
 	body := &Body{Points: points}
-	if !carried.IsEmpty() {
-		body.Deletions = carried.ToBuffer()
+	if !m.deleted.IsEmpty() {
+		body.Deletions = m.deleted.ToBufferWithCopy()
 	}
 	return body
 }
