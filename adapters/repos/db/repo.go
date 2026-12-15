@@ -462,7 +462,7 @@ type Config struct {
 	MaxReuseWalSize                int64
 	SegmentsCleanupIntervalSeconds int
 	SeparateObjectsCompactions     bool
-	MaxSegmentSize                 int64
+	MaxSegmentSize                 *configRuntime.DynamicValue[configRuntime.ByteSize]
 	TrackVectorDimensions          bool
 	TrackVectorDimensionsInterval  time.Duration
 	MigrateDimensionsToRoaringSet  bool
@@ -494,8 +494,8 @@ type Config struct {
 	QueryAdmissionMaxQueue              int
 	QueryAdmissionControlDisabled       *configRuntime.DynamicValue[bool]
 	CycleManagerRoutinesFactor          int
-	IndexRangeableInMemory              bool
 	IndexRangeableInMemoryProps         map[string][]string
+	IndexFilterableMMapProps            map[string][]string
 	ObjectsTTLBatchSize                 *configRuntime.DynamicValue[int]
 	ObjectsTTLPauseEveryNoBatches       *configRuntime.DynamicValue[int]
 	ObjectsTTLPauseDuration             *configRuntime.DynamicValue[time.Duration]
