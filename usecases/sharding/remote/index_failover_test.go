@@ -85,6 +85,18 @@ func serveStatus(t *testing.T, code int, msg string) *httptest.Server {
 	return s
 }
 
+// serveShutDown drops every connection, as a stopped node does. Unlike a
+// closed server's port, its port cannot go to another server in the test.
+func serveShutDown(t *testing.T) *httptest.Server {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
 func hostOf(s *httptest.Server) string { return strings.TrimPrefix(s.URL, "http://") }
 
 func searchShard(ri *remote.Index, localNode string) (string, error) {
@@ -96,10 +108,6 @@ func searchShard(ri *remote.Index, localNode string) (string, error) {
 // A replica that cannot serve a search right now costs the search one request:
 // it moves on to another replica instead of retrying that one.
 func TestSearchShardMovesOnFromAFailingReplica(t *testing.T) {
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closedHost := hostOf(closed)
-	closed.Close()
-
 	tests := []struct {
 		name string
 		host func(t *testing.T) string
@@ -116,7 +124,7 @@ func TestSearchShardMovesOnFromAFailingReplica(t *testing.T) {
 		{"overloaded", func(t *testing.T) string {
 			return hostOf(serveStatus(t, http.StatusTooManyRequests, "node overloaded"))
 		}},
-		{"shut down", func(*testing.T) string { return closedHost }},
+		{"shut down", func(t *testing.T) string { return hostOf(serveShutDown(t)) }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,9 +180,6 @@ func TestSearchShardLeavesOutTheLocalReplica(t *testing.T) {
 // A replica a retry cannot help (restarting, shut down) must not take the
 // retry from one whose failure a retry clears, e.g. an overloaded replica.
 func TestSearchShardRetriesAReplicaThatCanRecover(t *testing.T) {
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closedHost := hostOf(closed)
-	closed.Close()
 	restarting := func(t *testing.T) string {
 		return hostOf(serveStatus(t, http.StatusUnprocessableEntity, `local index "C" not found`))
 	}
@@ -186,7 +191,7 @@ func TestSearchShardRetriesAReplicaThatCanRecover(t *testing.T) {
 		stuck      func(t *testing.T) string
 	}{
 		{"overloaded, then restarting", http.StatusTooManyRequests, 1, restarting},
-		{"recovering, then shut down", http.StatusInternalServerError, 1, func(*testing.T) string { return closedHost }},
+		{"recovering, then shut down", http.StatusInternalServerError, 1, func(t *testing.T) string { return hostOf(serveShutDown(t)) }},
 		{"unavailable, then restarting", http.StatusServiceUnavailable, 1, restarting},
 		{"two overloaded, then restarting", http.StatusTooManyRequests, 2, restarting},
 	}
