@@ -61,13 +61,30 @@ func (c *countingTransport) count(host string) int {
 
 // serveSearchResults answers searches after failing the first failures of them with code.
 func serveSearchResults(t *testing.T, failures int64, code int) *httptest.Server {
+	return serveAfter(t, failures, func(w http.ResponseWriter) { http.Error(w, http.StatusText(code), code) })
+}
+
+// serveCutShort answers searches after failing the first failures of them with
+// a 503 whose body is cut short, as from a node dying mid-response.
+func serveCutShort(t *testing.T, failures int64) *httptest.Server {
+	return serveAfter(t, failures, func(w http.ResponseWriter) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
+	})
+}
+
+// serveAfter answers searches after failing the first failures of them with fail.
+func serveAfter(t *testing.T, failures int64, fail func(http.ResponseWriter)) *httptest.Server {
 	body, err := shared.IndicesPayloads.SearchResults.Marshal(nil, nil)
 	require.NoError(t, err)
 	var left atomic.Int64
 	left.Store(failures)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if left.Add(-1) >= 0 {
-			http.Error(w, http.StatusText(code), code)
+			fail(w)
 			return
 		}
 		shared.IndicesPayloads.SearchResults.SetContentTypeHeader(w)
@@ -183,17 +200,23 @@ func TestSearchShardRetriesAReplicaThatCanRecover(t *testing.T) {
 	restarting := func(t *testing.T) string {
 		return hostOf(serveStatus(t, http.StatusUnprocessableEntity, `local index "C" not found`))
 	}
+	shutDown := func(t *testing.T) string { return hostOf(serveShutDown(t)) }
+	failsTwice := func(code int) func(t *testing.T) string {
+		return func(t *testing.T) string { return hostOf(serveSearchResults(t, 2, code)) }
+	}
+	cutShortTwice := func(t *testing.T) string { return hostOf(serveCutShort(t, 2)) }
 
 	tests := []struct {
 		name       string
-		code       int // what the recovering replicas answer at first
+		recovers   func(t *testing.T) string // fails its first two searches, then serves
 		recovering int
 		stuck      func(t *testing.T) string
 	}{
-		{"overloaded, then restarting", http.StatusTooManyRequests, 1, restarting},
-		{"recovering, then shut down", http.StatusInternalServerError, 1, func(t *testing.T) string { return hostOf(serveShutDown(t)) }},
-		{"unavailable, then restarting", http.StatusServiceUnavailable, 1, restarting},
-		{"two overloaded, then restarting", http.StatusTooManyRequests, 2, restarting},
+		{"overloaded, then restarting", failsTwice(http.StatusTooManyRequests), 1, restarting},
+		{"recovering, then shut down", failsTwice(http.StatusInternalServerError), 1, shutDown},
+		{"unavailable, then restarting", failsTwice(http.StatusServiceUnavailable), 1, restarting},
+		{"cut short, then restarting", cutShortTwice, 1, restarting},
+		{"two overloaded, then restarting", failsTwice(http.StatusTooManyRequests), 2, restarting},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -203,7 +226,7 @@ func TestSearchShardRetriesAReplicaThatCanRecover(t *testing.T) {
 				names, addrs := replicas{}, hosts{"Z": stuck}
 				for k := range tc.recovering {
 					name := string(rune('A' + k))
-					names, addrs[name] = append(names, name), hostOf(serveSearchResults(t, 2, tc.code))
+					names, addrs[name] = append(names, name), tc.recovers(t)
 				}
 				tr := &countingTransport{asked: map[string]int{}}
 				ri := remote.NewIndex("C", append(names, "Z"), func() uint64 { return 0 },

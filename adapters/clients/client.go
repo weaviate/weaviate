@@ -85,13 +85,13 @@ func (c *retryClient) doWithCustomMarshaller(timeout time.Duration,
 		}
 		defer res.Body.Close()
 
+		// a failed status decides the retry even if its body is cut short, as in do
 		respBody, err := clusterapi.ReadBody(res.Body, res.ContentLength)
-		if err != nil {
-			return shouldRetry(res.StatusCode), fmt.Errorf("read response: %w", err)
-		}
-
 		if code := res.StatusCode; !success(code) {
 			return shouldRetry(code), &HTTPError{Code: code, Body: respBody}
+		}
+		if err != nil {
+			return false, fmt.Errorf("read response: %w", err)
 		}
 
 		if err := decode(respBody); err != nil {
