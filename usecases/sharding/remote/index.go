@@ -528,6 +528,7 @@ func (ri *Index) queryReplicas(
 	}
 
 	// Only the last replica retries itself: before it, the next replica is the faster retry.
+	again := -1
 	for j := range nodes {
 		node = nodes[j]
 		if errC := ctx.Err(); errC != nil {
@@ -536,8 +537,28 @@ func (ri *Index) queryReplicas(
 		if resp, err = do(node, hosts[j], j == len(nodes)-1); err == nil {
 			return resp, node, nil
 		}
+		if retryable(err) {
+			again = j
+		}
+	}
+	// the last replica could not use its retry (e.g. it is restarting): give it to one that can
+	if again >= 0 && again < len(nodes)-1 {
+		node = nodes[again]
+		if errC := ctx.Err(); errC != nil {
+			return nil, node, errC
+		}
+		if resp, err = do(node, hosts[again], true); err == nil {
+			return resp, node, nil
+		}
 	}
 	return resp, node, err
+}
+
+// retryable reports whether err may clear on the same replica (500, 429, 503),
+// unlike a refused connection or a 422 from a replica still catching up.
+func retryable(err error) bool {
+	var r interface{ Retryable() bool }
+	return errors.As(err, &r) && r.Retryable()
 }
 
 // TimedOutPeers holds the peers whose status or queue-size read timed out during one listing, so later reads skip them.

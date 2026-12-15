@@ -38,15 +38,17 @@ type hosts map[string]string
 func (h hosts) NodeHostname(node string) (string, bool) { v, ok := h[node]; return v, ok }
 func (h hosts) AllHostnames() []string                  { return nil }
 
-// countingTransport counts the requests sent to each host.
+// countingTransport counts the requests sent to each host, in order.
 type countingTransport struct {
 	mu    sync.Mutex
 	asked map[string]int
+	order []string
 }
 
 func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	c.mu.Lock()
 	c.asked[r.URL.Host]++
+	c.order = append(c.order, r.URL.Host)
 	c.mu.Unlock()
 	return http.DefaultTransport.RoundTrip(r)
 }
@@ -102,8 +104,11 @@ func TestSearchShardMovesOnFromAFailingReplica(t *testing.T) {
 		name string
 		host func(t *testing.T) string
 	}{
-		{"not ready", func(t *testing.T) string {
-			return hostOf(serveStatus(t, http.StatusInternalServerError, "node is not ready"))
+		{"recovering", func(t *testing.T) string {
+			return hostOf(serveStatus(t, http.StatusInternalServerError, "shard recovering from peer"))
+		}},
+		{"restarting", func(t *testing.T) string {
+			return hostOf(serveStatus(t, http.StatusUnprocessableEntity, `local index "C" not found`))
 		}},
 		{"unavailable", func(t *testing.T) string {
 			return hostOf(serveStatus(t, http.StatusServiceUnavailable, "node not ready"))
@@ -162,4 +167,51 @@ func TestSearchShardLeavesOutTheLocalReplica(t *testing.T) {
 	}
 	require.Zero(t, tr.count(recovering))
 	require.Equal(t, 21, tr.count(peer), "the peer's one 429 is retried")
+}
+
+// A replica a retry cannot help (restarting, shut down) must not take the
+// retry from one whose failure a retry clears, e.g. an overloaded replica.
+func TestSearchShardRetriesAReplicaThatCanRecover(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedHost := hostOf(closed)
+	closed.Close()
+	restarting := func(t *testing.T) string {
+		return hostOf(serveStatus(t, http.StatusUnprocessableEntity, `local index "C" not found`))
+	}
+
+	tests := []struct {
+		name       string
+		code       int // what the recovering replicas answer at first
+		recovering int
+		stuck      func(t *testing.T) string
+	}{
+		{"overloaded, then restarting", http.StatusTooManyRequests, 1, restarting},
+		{"recovering, then shut down", http.StatusInternalServerError, 1, func(*testing.T) string { return closedHost }},
+		{"unavailable, then restarting", http.StatusServiceUnavailable, 1, restarting},
+		{"two overloaded, then restarting", http.StatusTooManyRequests, 2, restarting},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stuck := tc.stuck(t)
+			for i, stuckLast := 0, 0; stuckLast < 3; i++ {
+				require.Less(t, i, 300, "the stuck replica was never asked last")
+				names, addrs := replicas{}, hosts{"Z": stuck}
+				for k := range tc.recovering {
+					name := string(rune('A' + k))
+					names, addrs[name] = append(names, name), hostOf(serveSearchResults(t, 2, tc.code))
+				}
+				tr := &countingTransport{asked: map[string]int{}}
+				ri := remote.NewIndex("C", append(names, "Z"), func() uint64 { return 0 },
+					addrs, clients.NewRemoteIndex(&http.Client{Transport: tr}))
+
+				node, err := searchShard(ri, "")
+				require.NoError(t, err)
+				require.NotEqual(t, "Z", node)
+				require.Equal(t, 1, tr.count(stuck), "a retry cannot help the stuck replica")
+				if tr.order[len(names)] == stuck {
+					stuckLast++
+				}
+			}
+		})
+	}
 }

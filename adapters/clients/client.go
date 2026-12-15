@@ -46,6 +46,11 @@ func (e *HTTPError) StatusCode() int {
 	return e.Code
 }
 
+// Retryable reports whether the same request to the same host may still succeed.
+func (e *HTTPError) Retryable() bool {
+	return shouldRetry(e.Code)
+}
+
 // AsHTTPError returns the *HTTPError in err's chain, if any.
 func AsHTTPError(err error) (*HTTPError, bool) {
 	if err == nil {

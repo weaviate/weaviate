@@ -115,6 +115,81 @@ func TestQueryReplicasRetriesOnlyTheLastReplica(t *testing.T) {
 	}
 }
 
+// errRetryable is a failure a retry on the same replica may clear (500, 429, 503).
+type errRetryable struct{}
+
+func (errRetryable) Error() string   { return "retryable" }
+func (errRetryable) Retryable() bool { return true }
+
+type replicaCall struct {
+	node  string
+	retry bool
+}
+
+func TestQueryReplicasGivesTheRetryToAReplicaThatCanUseIt(t *testing.T) {
+	tests := []struct {
+		name      string
+		replicas  int
+		retryable map[string]bool
+		cancel    bool // the search ends while the last replica is asked
+	}{
+		{"only an earlier replica can retry", 2, map[string]bool{"N0": true}, false},
+		{"two of three replicas can retry", 3, map[string]bool{"N0": true, "N1": true}, false},
+		{"every replica can retry", 3, map[string]bool{"N0": true, "N1": true, "N2": true}, false},
+		{"no replica can retry", 3, map[string]bool{}, false},
+		{"the search ended", 2, map[string]bool{"N0": true}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver, schema := newFakeResolver(0, tc.replicas), newFakeSchema(0, tc.replicas)
+			rindex := Index{"C", &schema, nil, nil, &resolver}
+			for range 50 {
+				ctx, cancel := context.WithCancel(context.Background())
+				var calls []replicaCall
+				_, node, err := rindex.queryReplicas(ctx, "S", func(node, _ string, retry bool) (interface{}, error) {
+					calls = append(calls, replicaCall{node, retry})
+					if tc.cancel && len(calls) == tc.replicas {
+						cancel()
+					}
+					if tc.retryable[node] {
+						return nil, errRetryable{}
+					}
+					return nil, errAny
+				}, "")
+				cancel()
+
+				round, rest := calls[:tc.replicas], calls[tc.replicas:]
+				for k, c := range round {
+					require.Equal(t, k == len(round)-1, c.retry, "only the last replica of the round retries itself")
+				}
+				var want []replicaCall
+				if !tc.retryable[round[len(round)-1].node] {
+					for k := len(round) - 1; k >= 0; k-- {
+						if tc.retryable[round[k].node] {
+							want = []replicaCall{{round[k].node, true}}
+							break
+						}
+					}
+				}
+				switch {
+				case tc.cancel:
+					require.Empty(t, rest)
+					if want != nil {
+						require.ErrorIs(t, err, context.Canceled)
+					}
+				case want != nil:
+					require.Equal(t, want, rest)
+					require.Equal(t, want[0].node, node)
+					require.ErrorIs(t, err, errRetryable{}, "the error of the replica that retried")
+				default:
+					require.Empty(t, rest)
+					require.Error(t, err)
+				}
+			}
+		})
+	}
+}
+
 func TestQueryAllReplicasRetriesOnlyAnIrreplaceableReplica(t *testing.T) {
 	tests := []struct {
 		name      string
