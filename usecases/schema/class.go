@@ -468,7 +468,6 @@ func (h *Handler) RestoreClass(ctx context.Context, d *backup.ClassDescriptor, m
 		return err
 	}
 
-	shardingState.MigrateFromOldFormat()
 	err = shardingState.MigrateShardingStateReplicationFactor()
 	if err != nil {
 		return fmt.Errorf("error while migrating replication factor: %w", err)
