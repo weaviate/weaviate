@@ -76,7 +76,8 @@ const (
 
 // ErrPreRaftSchema stops a node that would otherwise start with an empty schema and hide its collections.
 var ErrPreRaftSchema = errors.New("schema.db holds the schema of a release before v1.25 and this node has no RAFT state: " +
-	"upgrade to a release from v1.25 to v1.41 first, which migrates it, then to this release. " +
+	"upgrade to a release from v1.25 to v1.41 first, which migrates it, then to this release " +
+	"(from v1.21 or older, upgrade to v1.24 before that). " +
 	"If this node already ran v1.25 or later and its RAFT directory was removed on purpose, delete schema.db")
 
 type Config struct {
