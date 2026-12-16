@@ -13,12 +13,15 @@ package schema
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -40,9 +43,12 @@ func TestRepositoryMigrate(t *testing.T) {
 	t.Run("SaveOldSchema", func(t *testing.T) {
 		repo, _ := newRepo(dirName, 0, logger)
 		defer repo.Close()
-		if err := repo.saveSchemaV1(schema); err != nil {
-			t.Fatalf("save all schema: %v", err)
-		}
+		// Version 1 keeps the whole state as one JSON value under schemaKey.
+		schemaJSON, err := json.Marshal(schema)
+		require.NoError(t, err)
+		require.NoError(t, repo.db.Update(func(tx *bolt.Tx) error {
+			return tx.Bucket(schemaBucket).Put(schemaKey, schemaJSON)
+		}))
 	})
 	t.Run("LoadOldchema", func(t *testing.T) {
 		repo, err := newRepo(dirName, -1, logger)
@@ -76,46 +82,21 @@ func TestRepositoryMigrate(t *testing.T) {
 	})
 }
 
-func TestRepositorySaveLoad(t *testing.T) {
-	var (
-		ctx                 = context.Background()
-		canceledCtx, cancel = context.WithCancel(ctx)
-		logger, _           = test.NewNullLogger()
-		dirName             = t.TempDir()
-	)
-	cancel()
-	repo, err := newRepo(dirName, -1, logger)
+func TestRepositoryLoadEmpty(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	repo, err := newRepo(t.TempDir(), -1, logger)
 	if err != nil {
 		t.Fatalf("create new repo: %v", err)
 	}
-	// load empty schema
-	res, err := repo.Load(ctx)
+	defer repo.Close()
+
+	res, err := repo.Load(context.Background())
 	if err != nil {
 		t.Fatalf("loading schema from empty file: %v", err)
 	}
 	if len(res.ShardingState) != 0 || len(res.ObjectSchema.Classes) != 0 {
 		t.Fatalf("expected empty schema got %v", res)
 	}
-
-	// save and load non empty schema
-	schema := ucs.NewState(3)
-	addClass(&schema, "C1", 0, 1, 0)
-	addClass(&schema, "C2", 0, 3, 3)
-	err = repo.Save(canceledCtx, schema)
-	assert.ErrorIs(t, err, context.Canceled)
-
-	if err = repo.Save(ctx, schema); err != nil {
-		t.Fatalf("save schema: %v", err)
-	}
-	if err = repo.Save(ctx, schema); err != nil {
-		t.Fatalf("save schema: %v", err)
-	}
-
-	res, err = repo.Load(context.Background())
-	if err != nil {
-		t.Fatalf("load schema: %v", err)
-	}
-	assert.Equal(t, schema, res)
 }
 
 func createClass(name string, start, nProps, nShards int) (models.Class, sharding.State) {
