@@ -180,6 +180,9 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	if err := h.validateCanAddClass(ctx, cls, originalClassName, classGetterWithAuth, true); err != nil {
 		return nil, 0, err
 	}
+	if err := h.validateMuveraSettings(cls, nil); err != nil {
+		return nil, 0, err
+	}
 	// migrate only after validation in completed
 	h.migrateClassSettings(cls)
 
@@ -558,9 +561,12 @@ func (h *Handler) UpdateClass(ctx context.Context, principal *models.Principal,
 	// touching TTL configuration.
 	initial := h.schemaReader.ReadOnlyClass(className)
 	if initial == nil {
-		// Reject here so the body's Class field can't redirect the
-		// update to a different, existing class.
+		// Reject here and on a name change so the body's Class field can't
+		// redirect the update to a different class.
 		return fmt.Errorf("class %q: %w", className, ErrNotFound)
+	}
+	if updated.Class != initial.Class {
+		return fmt.Errorf("class name is immutable: attempted change from %q to %q", initial.Class, updated.Class)
 	}
 	if ttl.IsTtlConfigChanged(initial.ObjectTTLConfig, updated.ObjectTTLConfig) {
 		if err := h.Authorizer.Authorize(ctx, principal, authorization.DELETE, authorization.CollectionsData(className)...); err != nil {
@@ -688,6 +694,10 @@ func (h *Handler) updateClass(ctx context.Context, className string, updated *mo
 	}
 
 	if err := h.validateVectorSettingsAgainst(updated, initial); err != nil {
+		return err
+	}
+
+	if err := h.validateMuveraSettings(updated, initial); err != nil {
 		return err
 	}
 
@@ -1800,27 +1810,23 @@ func rqArms(parsed schemaConfig.VectorIndexConfig) []rqArm {
 
 // validateNewTargetVectors checks each named vector the schema does not store
 // yet. Its name must be valid and short enough for its index's file names,
-// and its vectorizer must be exactly one module. A stored invalid name is
-// accepted, after confirming it with the leader, so its class can still be
+// and its vectorizer must be exactly one module. A stored name that fails these
+// is accepted, after confirming it with the leader, so its class can still be
 // updated.
 func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
-	var stored []string
+	stored := map[string]error{}
 	for targetVector, cfg := range class.VectorConfig {
+		nameErr := h.targetVectorNameError(targetVector, cfg.VectorIndexType)
 		if initial != nil {
 			if _, ok := initial.VectorConfig[targetVector]; ok {
-				if schema.ValidateTargetVectorName(targetVector) != nil {
-					stored = append(stored, targetVector)
+				if nameErr != nil {
+					stored[targetVector] = nameErr
 				}
 				continue
 			}
 		}
-		if err := schema.ValidateTargetVectorName(targetVector); err != nil {
-			return err
-		}
-		if maxLen := helpers.MaxTargetVectorNameLen(cfg.VectorIndexType); len(targetVector) > maxLen {
-			return fmt.Errorf("class.VectorConfig target vector name %q is not valid. "+
-				"Target vector name should not be longer than %d characters for vector index type %q",
-				targetVector, maxLen, cfg.VectorIndexType)
+		if nameErr != nil {
+			return nameErr
 		}
 		if err := schema.ValidateTargetVectorVectorizer(cfg.Vectorizer); err != nil {
 			return err
@@ -1838,12 +1844,113 @@ func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
 	if vcls, ok := vclasses[class.Class]; ok && vcls.Class != nil {
 		leaderVectorConfig = vcls.VectorConfig
 	}
-	for _, targetVector := range stored {
+	for targetVector, nameErr := range stored {
 		if _, ok := leaderVectorConfig[targetVector]; !ok {
-			return schema.ValidateTargetVectorName(targetVector)
+			return nameErr
 		}
 	}
 	return nil
+}
+
+// targetVectorNameError returns why targetVector cannot name a new vector with
+// an index of indexType, or nil.
+func (h *Handler) targetVectorNameError(targetVector, indexType string) error {
+	if err := schema.ValidateTargetVectorName(targetVector); err != nil {
+		return err
+	}
+	if maxLen := helpers.MaxTargetVectorNameLen(indexType); len(targetVector) > maxLen {
+		return fmt.Errorf("class.VectorConfig target vector name %q is not valid. "+
+			"Target vector name should not be longer than %d characters for vector index type %q",
+			targetVector, maxLen, indexType)
+	}
+	return nil
+}
+
+// validateMuveraSettings is the strict check of the muvera parameters on AddClass / UpdateClass
+// (initial == nil on add). It is kept out of the parser, which also runs on restore and log
+// replay of classes persisted before the check existed.
+func (h *Handler) validateMuveraSettings(class, initial *models.Class) error {
+	if modelsext.ClassHasLegacyVectorIndex(class) {
+		parsed, err := h.parseLegacyVectorIndexConfig(class)
+		if err != nil {
+			return err
+		}
+		var initialParsed schemaConfig.VectorIndexConfig
+		if initial != nil {
+			initialParsed, _ = h.parseLegacyVectorIndexConfig(initial)
+		}
+		if err := validateMuveraConfig(parsed, initialParsed); err != nil {
+			return fmt.Errorf("class.VectorIndexConfig: %w", err)
+		}
+	}
+
+	for name, cfg := range class.VectorConfig {
+		if modelsext.IsVectorIndexDropped(cfg) {
+			continue
+		}
+		parsed, err := h.parseNamedVectorIndexConfig(name, cfg)
+		if err != nil {
+			return err
+		}
+		var initialParsed schemaConfig.VectorIndexConfig
+		if initial != nil {
+			if initCfg, ok := initial.VectorConfig[name]; ok && !modelsext.IsVectorIndexDropped(initCfg) {
+				initialParsed, _ = h.parseNamedVectorIndexConfig(name, initCfg)
+			}
+		}
+		if err := validateMuveraConfig(parsed, initialParsed); err != nil {
+			return fmt.Errorf("target vector %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// validateMuveraConfig rejects muvera parameters the encoder cannot be built from. An index that
+// already runs muvera is not re-validated, so a class persisted with bad values still takes
+// unrelated updates, but its parameters cannot change: the encoder is built once from them.
+func validateMuveraConfig(updated, initial schemaConfig.VectorIndexConfig) error {
+	multivector, ok := multivectorFromIndexConfig(updated)
+	if !ok || !multivector.MuveraConfig.Enabled {
+		return nil
+	}
+	muvera := multivector.MuveraConfig
+
+	if initialMultivector, ok := multivectorFromIndexConfig(initial); ok && initialMultivector.MuveraConfig.Enabled {
+		previous := initialMultivector.MuveraConfig
+		for _, field := range []struct {
+			name          string
+			previous, new int
+		}{
+			{"ksim", previous.KSim, muvera.KSim},
+			{"dprojections", previous.DProjections, muvera.DProjections},
+			{"repetitions", previous.Repetitions, muvera.Repetitions},
+		} {
+			if field.previous != field.new {
+				return fmt.Errorf("muvera %s is immutable: attempted change from \"%d\" to \"%d\"",
+					field.name, field.previous, field.new)
+			}
+		}
+		return nil
+	}
+
+	if !multivector.Enabled {
+		return errors.New("invalid muvera config: muvera requires multivector to be enabled")
+	}
+	if err := muvera.Validate(); err != nil {
+		return fmt.Errorf("invalid muvera config: %w", err)
+	}
+	return nil
+}
+
+func multivectorFromIndexConfig(cfg schemaConfig.VectorIndexConfig) (hnsw.MultivectorConfig, bool) {
+	switch c := cfg.(type) {
+	case hnsw.UserConfig:
+		return c.Multivector, true
+	case dynamic.UserConfig:
+		return c.HnswUC.Multivector, true
+	default:
+		return hnsw.MultivectorConfig{}, false
+	}
 }
 
 // parseLegacyVectorIndexConfig returns the typed VectorIndexConfig for

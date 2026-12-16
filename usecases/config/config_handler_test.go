@@ -12,6 +12,7 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -359,10 +360,9 @@ func TestBackupGCSValidate(t *testing.T) {
 	}
 }
 
-// TestConfigValidation_OIDCNamespaceClaims covers the cross-field invariant
-// for AUTHENTICATION_OIDC_NAMESPACE_CLAIM /
-// AUTHENTICATION_OIDC_GLOBAL_PRINCIPAL_CLAIM: required when NS+OIDC are
-// both on, forbidden when NS=off, and unconstrained when OIDC is off.
+// TestConfigValidation_OIDCNamespaceClaims checks that Validate requires the
+// namespace and global-principal claims when NS+OIDC are on and forbids them
+// when NS is off. With NS on, Validate refuses unsafe claim names.
 func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 	type wantErr struct {
 		want   bool
@@ -375,6 +375,8 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 		oidcEnabled       bool
 		nsClaim           string
 		globalClaim       string
+		usernameClaim     string
+		groupsClaim       string
 		want              wantErr
 	}{
 		{
@@ -384,6 +386,24 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 			nsClaim:           "weaviate_namespace",
 			globalClaim:       "weaviate_global_principal",
 			want:              wantErr{},
+		},
+		{
+			name:              "NS+OIDC on, namespace claim user-editable — fail",
+			namespacesEnabled: true,
+			oidcEnabled:       true,
+			nsClaim:           "preferred_username",
+			globalClaim:       "weaviate_global_principal",
+			want:              wantErr{want: true, substr: `"preferred_username"`},
+		},
+		{
+			name:              "NS+OIDC on, username claim equals groups claim — fail",
+			namespacesEnabled: true,
+			oidcEnabled:       true,
+			nsClaim:           "weaviate_namespace",
+			globalClaim:       "weaviate_global_principal",
+			usernameClaim:     "uid",
+			groupsClaim:       "uid",
+			want:              wantErr{want: true, substr: `"uid"`},
 		},
 		{
 			name:              "NS+OIDC on, namespace claim missing — fail",
@@ -433,6 +453,22 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 			globalClaim:       "",
 			want:              wantErr{},
 		},
+		{
+			name:              "NS off, username and groups claims equal — pass",
+			namespacesEnabled: false,
+			oidcEnabled:       true,
+			usernameClaim:     "sub",
+			groupsClaim:       "sub",
+			want:              wantErr{},
+		},
+	}
+
+	// An empty claim column leaves its field nil.
+	claim := func(name string) *runtime.DynamicValue[string] {
+		if name == "" {
+			return nil
+		}
+		return runtime.NewDynamicValue(name)
 	}
 
 	for _, tc := range tests {
@@ -444,6 +480,8 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 						Enabled:              tc.oidcEnabled,
 						NamespaceClaim:       runtime.NewDynamicValue(tc.nsClaim),
 						GlobalPrincipalClaim: runtime.NewDynamicValue(tc.globalClaim),
+						UsernameClaim:        claim(tc.usernameClaim),
+						GroupsClaim:          claim(tc.groupsClaim),
 					},
 				},
 				// RBAC is required whenever NS is on; enable in lockstep.
@@ -455,9 +493,197 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 			if tc.want.want {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.want.substr)
-			} else if err != nil {
-				assert.NotContains(t, err.Error(), "AUTHENTICATION_OIDC_NAMESPACE_CLAIM")
-				assert.NotContains(t, err.Error(), "AUTHENTICATION_OIDC_GLOBAL_PRINCIPAL_CLAIM")
+				return
+			}
+			// Every passing row fails on the persistence check Validate runs next.
+			require.ErrorContains(t, err, "persistence.dataPath must be set")
+		})
+	}
+}
+
+// TestNewRuntimeConfigUpdater_OIDCClaimPair applies each overrides file to a
+// running node, which applied prior first, and to a node starting on the file.
+// Both must end on want, or on the boot pair where want is empty, and apply the
+// file's collections limit. The OIDC hook runs once per username claim change,
+// and with namespaces on no pair held during an apply shares a name.
+func TestNewRuntimeConfigUpdater_OIDCClaimPair(t *testing.T) {
+	type pair struct{ username, groups string }
+	const (
+		nsClaim     = "weaviate_namespace"
+		globalClaim = "weaviate_global_principal"
+		// defaultPrior leaves the running node on sub/roles.
+		defaultPrior     = "authentication_oidc_groups_claim: roles\n"
+		refusalStem      = "runtime overrides: username and groups claims both reset to their startup values"
+		collectionsLimit = 7
+	)
+	boot := pair{"sub", "groups"}
+	limitLine := fmt.Sprintf("maximum_allowed_collections_count: %d\n", collectionsLimit)
+
+	tests := []struct {
+		name          string
+		namespacesOff bool
+		prior, file   string
+		want          pair
+	}{
+		{
+			name: "username takes the current groups claim while groups changes",
+			file: "authentication_oidc_username_claim: roles\nauthentication_oidc_groups_claim: teams\n",
+			want: pair{"roles", "teams"},
+		},
+		{
+			name:  "swap of the current claims",
+			prior: "authentication_oidc_username_claim: a\nauthentication_oidc_groups_claim: b\n",
+			file:  "authentication_oidc_username_claim: b\nauthentication_oidc_groups_claim: a\n",
+			want:  pair{"b", "a"},
+		},
+		{
+			name: "username takes the current groups claim and the groups key is deleted",
+			file: "authentication_oidc_username_claim: roles\n",
+			want: pair{"roles", "groups"},
+		},
+		{
+			name:  "groups takes the current username claim",
+			prior: "authentication_oidc_username_claim: uid\n",
+			file:  "authentication_oidc_username_claim: email\nauthentication_oidc_groups_claim: uid\n",
+			want:  pair{"email", "uid"},
+		},
+		{
+			name: "groups alone changes",
+			file: "authentication_oidc_groups_claim: teams\n",
+			want: pair{"sub", "teams"},
+		},
+		{
+			name: "refused: username equals groups",
+			file: "authentication_oidc_username_claim: teams\nauthentication_oidc_groups_claim: teams\n",
+		},
+		{
+			name: "refused: username equals the namespace claim, groups key deleted",
+			file: "authentication_oidc_username_claim: weaviate_namespace\n",
+		},
+		{
+			name: "refused: username takes the boot groups claim, groups key deleted",
+			file: "authentication_oidc_username_claim: groups\n",
+		},
+		{
+			name: "refused: groups takes the boot username claim, username key deleted",
+			file: "authentication_oidc_groups_claim: sub\n",
+		},
+		{
+			name:  "refused: the running node's groups claim is the boot username claim",
+			prior: "authentication_oidc_username_claim: email\nauthentication_oidc_groups_claim: sub\n",
+			file:  "authentication_oidc_username_claim: teams\nauthentication_oidc_groups_claim: teams\n",
+		},
+		{
+			name: "refused: the username claim fails to decode",
+			file: "authentication_oidc_username_claim: [a, b]\nauthentication_oidc_groups_claim: teams\n",
+		},
+		{
+			name: "refused: the groups claim fails to decode",
+			file: "authentication_oidc_username_claim: email\nauthentication_oidc_groups_claim: [a, b]\n",
+		},
+		{
+			name:          "namespaces off: applied unchecked",
+			namespacesOff: true,
+			file:          "authentication_oidc_username_claim: teams\nauthentication_oidc_groups_claim: teams\n",
+			want:          pair{"teams", "teams"},
+		},
+	}
+
+	// node boots on the boot pair. held records the pair before and after each
+	// SetValue on either claim.
+	type node struct {
+		update runtime.Updater[WeaviateRuntimeConfig]
+		source *WeaviateRuntimeConfig
+		held   []pair
+	}
+	newNode := func(t *testing.T, namespacesOff bool) *node {
+		n := &node{}
+		var username, groups *runtime.DynamicValue[string]
+		var err error
+		username, err = runtime.NewDynamicValueWithValidation(boot.username, func(v string) error {
+			n.held = append(n.held, pair{username.Get(), groups.Get()}, pair{v, groups.Get()})
+			return nil
+		})
+		require.NoError(t, err)
+		groups, err = runtime.NewDynamicValueWithValidation(boot.groups, func(v string) error {
+			n.held = append(n.held, pair{username.Get(), groups.Get()}, pair{username.Get(), v})
+			return nil
+		})
+		require.NoError(t, err)
+		n.held = nil
+
+		ns, global := nsClaim, globalClaim
+		if namespacesOff {
+			ns, global = "", ""
+		}
+		n.update = NewRuntimeConfigUpdater(&Config{
+			Namespaces: Namespaces{Enabled: !namespacesOff},
+			Authentication: Authentication{OIDC: OIDC{
+				Enabled:              true,
+				NamespaceClaim:       runtime.NewDynamicValue(ns),
+				GlobalPrincipalClaim: runtime.NewDynamicValue(global),
+				UsernameClaim:        username,
+				GroupsClaim:          groups,
+			}},
+		})
+		n.source = &WeaviateRuntimeConfig{
+			OIDCUsernameClaim:              username,
+			OIDCGroupsClaim:                groups,
+			MaximumAllowedCollectionsCount: runtime.NewDynamicValue(0),
+		}
+		return n
+	}
+	current := func(n *node) pair {
+		return pair{n.source.OIDCUsernameClaim.Get(), n.source.OIDCGroupsClaim.Get()}
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, logs := logrustest.NewNullLogger()
+			parse := NewRuntimeConfigParser(logger)
+			// apply returns how many times the OIDC hook ran.
+			apply := func(n *node, file string) int {
+				skipped := map[string]struct{}{}
+				parsed, err := parse([]byte(file), skipped)
+				require.NoError(t, err)
+				oidcHookRuns := 0
+				hooks := map[string]func() error{"OIDC": func() error { oidcHookRuns++; return nil }}
+				require.NoError(t, n.update(logger, n.source, parsed, skipped, hooks))
+				return oidcHookRuns
+			}
+
+			running, fresh := newNode(t, tc.namespacesOff), newNode(t, tc.namespacesOff)
+			apply(running, cmp.Or(tc.prior, defaultPrior))
+			want, wantRefusals := tc.want, 0
+			if want == (pair{}) {
+				want, wantRefusals = boot, 2
+			}
+			logs.Reset()
+			for _, n := range []struct {
+				name string
+				node *node
+			}{{"running node", running}, {"fresh node", fresh}} {
+				wantHookRuns := 0
+				if current(n.node).username != want.username {
+					wantHookRuns = 1
+				}
+				hookRuns := apply(n.node, tc.file+limitLine)
+				assert.Equal(t, want, current(n.node), n.name)
+				assert.Equal(t, collectionsLimit, n.node.source.MaximumAllowedCollectionsCount.Get(), n.name)
+				assert.Equal(t, wantHookRuns, hookRuns, "%s: OIDC hook runs", n.name)
+			}
+			refusals := 0
+			for _, e := range logs.AllEntries() {
+				if e.Level == logrus.ErrorLevel && strings.HasPrefix(e.Message, refusalStem) {
+					refusals++
+				}
+			}
+			assert.Equal(t, wantRefusals, refusals, "one refusal line per node on a refused file")
+			if tc.namespacesOff {
+				return
+			}
+			for _, p := range append(running.held, fresh.held...) {
+				assert.NoError(t, validateNamespaceClaimNames(nsClaim, globalClaim, p.username, p.groups), "held %v", p)
 			}
 		})
 	}

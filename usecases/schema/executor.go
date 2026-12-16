@@ -67,6 +67,10 @@ func (e *executor) DropOrphanedClass(ctx context.Context, cls string, hasFrozen 
 	return e.migrator.DropOrphanedClass(ctx, cls, hasFrozen)
 }
 
+func (e *executor) WarnUnownedIndexDirs(ctx context.Context, classes []string) {
+	e.migrator.WarnUnownedIndexDirs(ctx, classes)
+}
+
 // ReloadLocalDB reloads the local database using the latest schema.
 func (e *executor) ReloadLocalDB(ctx context.Context, all []api.UpdateClassRequest) error {
 	cs := make([]*models.Class, len(all))
