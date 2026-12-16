@@ -34,8 +34,10 @@ import (
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/fakes"
+	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 	"github.com/weaviate/weaviate/usecases/sharding"
+	shardingcfg "github.com/weaviate/weaviate/usecases/sharding/config"
 	"github.com/weaviate/weaviate/usecases/usagelimits"
 	wlnamespaces "github.com/weaviate/weaviate/wl/namespaces"
 )
@@ -356,13 +358,15 @@ func TestAddClass_NamespacePlacementErrors(t *testing.T) {
 		exister    fakeNamespacesExister
 		candidates []string
 		factor     int64
+		shardCap   *runtime.DynamicValue[int]
 		wantErr    string
 	}{
 		{
-			name:       "namespace not found",
-			exister:    fakeNamespacesExister{}, // no seed
+			name:       "namespace not found under a shard cap the default count exceeds",
+			exister:    fakeNamespacesExister{},
 			candidates: []string{"node-1"},
 			factor:     1,
+			shardCap:   runtime.NewDynamicValue(0),
 			wantErr:    "namespace not found",
 		},
 		{
@@ -380,6 +384,7 @@ func TestAddClass_NamespacePlacementErrors(t *testing.T) {
 			handler, sm := newTestHandlerWithNamespaces(t, true)
 			sm.storageCandidates = tt.candidates
 			handler.namespacesExister = tt.exister
+			handler.config.UsageLimits.MaxShardsPerCollection = tt.shardCap
 
 			class := &models.Class{
 				Class:             "Movies",
@@ -983,12 +988,6 @@ func TestUpdateClass_NamespaceFactorAboveHomeNodes(t *testing.T) {
 			factor:  2,
 			wantErr: "replication factor 2 exceeds the 1 home node(s) of the namespace",
 		},
-		{
-			name:    "MT class whose namespace is not found raised",
-			exister: fakeNamespacesExister{},
-			mt:      true,
-			factor:  3,
-		},
 	}
 
 	for _, tt := range tests {
@@ -1018,18 +1017,99 @@ func TestUpdateClass_NamespaceFactorAboveHomeNodes(t *testing.T) {
 				reader := args.Get(1).(func(*models.Class, *sharding.State) error)
 				_ = reader(stored, state)
 			}).Return(nil).Maybe()
-			sm.On("ReplaceClass", mock.Anything, mock.Anything, cmd.ClassUpdateOriginUser).Return(nil).Maybe()
 
 			err := handler.UpdateClass(context.Background(), principal, bodyName, class(bodyName, tt.factor))
-			if tt.wantErr != "" {
-				require.ErrorIs(t, err, ErrValidation)
-				assert.ErrorContains(t, err, tt.wantErr)
-				assertErrorOmits(t, err, append([]string{"customer1"}, tt.exister.byName["customer1"].HomeNodes...)...)
+			require.ErrorIs(t, err, ErrValidation)
+			assert.ErrorContains(t, err, tt.wantErr)
+			assertErrorOmits(t, err, append([]string{"customer1"}, tt.exister.byName["customer1"].HomeNodes...)...)
+			sm.AssertNotCalled(t, "ReplaceClass", mock.Anything, mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// nodeCountClusterState reports nodeCount from NodeCount, where
+// fakes.FakeClusterState reports 1.
+type nodeCountClusterState struct {
+	*fakes.FakeClusterState
+	nodeCount int
+}
+
+func (s nodeCountClusterState) NodeCount() int { return s.nodeCount }
+
+// TestUpdateClass_DefaultShardCount pins the desiredCount UpdateClass fills in
+// when the body omits it, and its refusal of a namespace not found.
+func TestUpdateClass_DefaultShardCount(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name             string
+		global           bool
+		namespaceMissing bool
+		wantCount        int
+	}{
+		{
+			// node-2 is the one home node memberlist lists.
+			name:      "namespaced class counts its home nodes memberlist lists",
+			wantCount: 1,
+		},
+		{
+			name:      "class with no namespace counts NodeCount",
+			global:    true,
+			wantCount: 3,
+		},
+		{
+			name:             "namespace not found",
+			namespaceMissing: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			handler, sm := newTestHandlerWithNamespaces(t, true)
+			handler.namespacesExister = homeNodes("node-1", "node-2")
+			if tt.namespaceMissing {
+				handler.namespacesExister = fakeNamespacesExister{}
+			}
+			handler.clusterState = fakes.NewFakeClusterState("node-2", "node-3")
+			handler.parser = *NewParser(nodeCountClusterState{fakes.NewFakeClusterState(), 3},
+				dummyParseVectorConfig, &fakeValidator{}, fakeModulesProvider{}, nil, nil)
+			sm.storageCandidates = []string{"node-1", "node-2", "node-3"}
+
+			principal, storedName := namespacedPrincipal("customer1"), "customer1:Movies"
+			if tt.global {
+				principal, storedName = globalPrincipal(), "Movies"
+			}
+			stored := &models.Class{
+				Class:             storedName,
+				Vectorizer:        "model1",
+				VectorIndexConfig: map[string]interface{}{},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+				ShardingConfig:    shardingcfg.Config{DesiredCount: tt.wantCount},
+			}
+			sm.On("ReadOnlyClass", storedName).Return(stored).Maybe()
+			sm.On("ReadOnlyClassesFromLeader", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
+			var captured *models.Class
+			sm.On("ReplaceClass", mock.MatchedBy(func(c *models.Class) bool {
+				captured = c
+				return true
+			}), mock.Anything, cmd.ClassUpdateOriginUser).Return(nil).Maybe()
+
+			body := &models.Class{
+				Class:             "Movies",
+				Vectorizer:        "model1",
+				VectorIndexConfig: map[string]interface{}{},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			err := handler.UpdateClass(context.Background(), principal, "Movies", body)
+			if tt.namespaceMissing {
+				require.ErrorIs(t, err, namespaces.ErrNotFound)
 				sm.AssertNotCalled(t, "ReplaceClass", mock.Anything, mock.Anything, mock.Anything)
 				return
 			}
 			require.NoError(t, err)
-			sm.AssertCalled(t, "ReplaceClass", mock.Anything, mock.Anything, cmd.ClassUpdateOriginUser)
+			require.NotNil(t, captured, "expected ReplaceClass to be called")
+			assert.Equal(t, tt.wantCount, captured.ShardingConfig.(shardingcfg.Config).DesiredCount)
 		})
 	}
 }

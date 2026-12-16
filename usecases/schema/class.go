@@ -54,6 +54,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/config"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/monitoring"
+	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/replica"
 	"github.com/weaviate/weaviate/usecases/restrictions"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
@@ -187,20 +188,9 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	// migrate only after validation in completed
 	h.migrateClassSettings(cls)
 
-	// An omitted desiredCount defaults to the namespace's live home-node count, or
-	// to a positive DEFAULT_SHARDING_COUNT. A class whose namespace is not found
-	// parses with ParseClass, and namespaceCandidates refuses it below.
-	var ns api.Namespace
-	found := false
-	if h.config.Namespaces.Enabled {
-		ns, found = h.namespacesExister.GetNamespace(namespacing.NamespaceFromQualified(cls.Class))
-	}
-	if found {
-		err = h.parser.parseClassWithNodeCount(cls, h.liveHomeNodeCount(ns))
-	} else {
-		err = h.parser.ParseClass(cls)
-	}
-	if err != nil {
+	// parseClassCountingHomeNodes refuses a missing namespace before the limit
+	// checks below can answer with a 429.
+	if err := h.parseClassCountingHomeNodes(cls, cls.Class); err != nil {
 		return nil, 0, err
 	}
 	shardingCfg := cls.ShardingConfig.(shardingcfg.Config)
@@ -268,10 +258,20 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	return cls, version, err
 }
 
-// liveHomeNodeCount counts the home nodes of ns among memberlist's live members,
-// the nodes a create without namespaces counts for its default desiredCount.
-func (h *Handler) liveHomeNodeCount(ns api.Namespace) int {
-	return len(ns.PlacementNodes(h.clusterState.AllNames()))
+// parseClassCountingHomeNodes parses cls as ParseClass does, but for a
+// namespaced className it counts the namespace's live home nodes in place of
+// NodeCount. It returns [namespaces.ErrNotFound] when that namespace is missing.
+func (h *Handler) parseClassCountingHomeNodes(cls *models.Class, className string) error {
+	nsName := namespacing.NamespaceFromQualified(className)
+	if !h.config.Namespaces.Enabled || nsName == "" {
+		return h.parser.ParseClass(cls)
+	}
+	ns, ok := h.namespacesExister.GetNamespace(nsName)
+	if !ok {
+		h.logger.WithField("namespace", nsName).Warnf("refusing class %q: %v", className, namespaces.ErrNotFound)
+		return namespaces.ErrNotFound
+	}
+	return h.parser.parseClassWithNodeCount(cls, len(ns.PlacementNodes(h.clusterState.AllNames())))
 }
 
 // namespaceCandidates returns every home node that is a storage candidate, in
@@ -293,7 +293,7 @@ func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]st
 	}
 	got, ok := h.namespacesExister.GetNamespace(ns)
 	if !ok {
-		return refuse(logger, errors.New("namespace not found"))
+		return refuse(logger, namespaces.ErrNotFound)
 	}
 	if err := h.checkNamespaceFactor(got, factor); err != nil {
 		return nil, err
@@ -321,7 +321,7 @@ func (h *Handler) checkNamespaceFactor(ns api.Namespace, factor int64) error {
 }
 
 // checkClassFactor runs checkNamespaceFactor against the namespace of
-// className, and passes an unqualified class or a namespace not found.
+// className, and passes an unqualified class.
 func (h *Handler) checkClassFactor(className string, factor int64) error {
 	nsName := namespacing.NamespaceFromQualified(className)
 	if nsName == "" {
@@ -329,7 +329,7 @@ func (h *Handler) checkClassFactor(className string, factor int64) error {
 	}
 	ns, ok := h.namespacesExister.GetNamespace(nsName)
 	if !ok {
-		return nil
+		return namespaces.ErrNotFound
 	}
 	return h.checkNamespaceFactor(ns, factor)
 }
@@ -640,7 +640,7 @@ func (h *Handler) updateClass(ctx context.Context, className string, updated *mo
 		updated.ObjectTTLConfig = ttlConfig
 	}
 
-	if err := h.parser.ParseClass(updated); err != nil {
+	if err := h.parseClassCountingHomeNodes(updated, className); err != nil {
 		return err
 	}
 
