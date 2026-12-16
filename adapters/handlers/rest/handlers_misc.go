@@ -126,11 +126,6 @@ func setupMiscHandlers(api *operations.WeaviateAPI, serverConfig *config.Weaviat
 						DocumentationHref: "https://docs.weaviate.io/weaviate/api/rest#tag/objects",
 					},
 					{
-						Name:              "trigger and view status of classifications",
-						Href:              fmt.Sprintf("%s/v1/classifications{/:id}", origin),
-						DocumentationHref: "https://docs.weaviate.io/weaviate/api/rest#tag/classifications",
-					},
-					{
 						Name:              "check if Weaviate is live (returns 200 on GET when live)",
 						Href:              fmt.Sprintf("%s/v1/.well-known/live", origin),
 						DocumentationHref: "https://docs.weaviate.io/weaviate/api/rest#tag/well-known",

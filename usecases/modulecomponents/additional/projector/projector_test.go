@@ -19,10 +19,8 @@ import (
 	"time"
 
 	"github.com/danaugrs/go-tsne/tsne"
-	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/search"
 	"gonum.org/v1/gonum/mat"
 )
@@ -50,9 +48,7 @@ func TestProjector(t *testing.T) {
 				Schema: map[string]interface{}{"name": "item3"},
 				Vector: vectors[2],
 				AdditionalProperties: map[string]interface{}{
-					"classification": &additional.Classification{ // verify it doesn't remove existing additional props
-						ID: strfmt.UUID("123"),
-					},
+					"existing": "kept", // verify it doesn't remove existing additional props
 				},
 			},
 		}
@@ -60,11 +56,7 @@ func TestProjector(t *testing.T) {
 		res, err := p.Reduce(context.Background(), testData, &Params{})
 		require.Nil(t, err)
 		assert.Len(t, res, len(testData))
-		classification, classificationOK := res[2].AdditionalProperties["classification"]
-		assert.True(t, classificationOK)
-		classificationElement, classificationElementOK := classification.(*additional.Classification)
-		assert.True(t, classificationElementOK)
-		assert.Equal(t, classificationElement.ID, strfmt.UUID("123"),
+		assert.Equal(t, "kept", res[2].AdditionalProperties["existing"],
 			"existing additionals should not be removed")
 		for i := 0; i < 3; i++ {
 			featureProjection, featureProjectionOK := res[i].AdditionalProperties["featureProjection"]

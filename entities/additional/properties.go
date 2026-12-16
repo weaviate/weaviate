@@ -11,21 +11,9 @@
 
 package additional
 
-import "github.com/go-openapi/strfmt"
-
-type Classification struct {
-	BasedOn          []string        `json:"basedOn"`
-	ClassifiedFields []string        `json:"classifiedFields"`
-	Completed        strfmt.DateTime `json:"completed,omitempty"`
-	ID               strfmt.UUID     `json:"id,omitempty"`
-	Scope            []string        `json:"scope"`
-}
-
 type Properties struct {
-	Classification bool     `json:"classification"`
-	RefMeta        bool     `json:"refMeta"`
-	Vector         bool     `json:"vector"`
-	Vectors        []string `json:"vectors"`
+	Vector  bool     `json:"vector"`
+	Vectors []string `json:"vectors"`
 	// IncludeAllTargetVectors indicates that ALL target vectors should be included,
 	// regardless of the Vectors field. This is used internally by MarshalBinary
 	// to include all vectors for persistence. When false (default), the Vectors

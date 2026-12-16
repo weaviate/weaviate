@@ -26,6 +26,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/graphql/descriptions"
 	"github.com/weaviate/weaviate/adapters/handlers/graphql/local/common_filters"
 	restCtx "github.com/weaviate/weaviate/adapters/handlers/rest/context"
+	"github.com/weaviate/weaviate/deprecations"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/dto"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -664,8 +665,7 @@ func extractProperties(className string, selections *ast.SelectionSet,
 					} else if additionalCheck.isAdditional(name, s.Name.Value) {
 						additionalProperty := s.Name.Value
 						if additionalProperty == "classification" {
-							additionalProps.Classification = true
-							continue
+							return nil, additionalProps, nil, deprecations.Err("classification")
 						}
 						if additionalProperty == "certainty" {
 							additionalProps.Certainty = true

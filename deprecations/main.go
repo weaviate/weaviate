@@ -11,11 +11,20 @@
 
 package deprecations
 
-import "github.com/sirupsen/logrus"
+import (
+	"errors"
+
+	"github.com/sirupsen/logrus"
+)
 
 //go:generate go run gen.go
 //go:generate goimports -w data.go
 
 func Log(logger logrus.FieldLogger, id string) {
 	logger.WithField("deprecation", ByID[id]).Warning(ByID[id].Msg)
+}
+
+// Err returns the error that answers a request for the removed feature id.
+func Err(id string) error {
+	return errors.New(ByID[id].Msg + ". " + ByID[id].Mitigation)
 }

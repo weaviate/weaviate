@@ -22,6 +22,11 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
+type MemberLister interface {
+	NodeLister
+	Hostnames() []string
+}
+
 type IdealClusterState struct {
 	memberNames  []string
 	currentState MemberLister

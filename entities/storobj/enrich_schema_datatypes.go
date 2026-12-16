@@ -329,94 +329,38 @@ func parseCrossRef(value []interface{}) (models.MultipleRef, error) {
 			return nil, fmt.Errorf("crossref: expected element %d.beacon to be string - got %T", i, beacon)
 		}
 
-		parsed[i] = &models.SingleRef{
-			Beacon: strfmt.URI(beaconStr),
+		if c, ok := asMap["classification"]; ok && !isRefClassificationMeta(c) {
+			return nil, fmt.Errorf("crossref: element %d has a classification that is not a reference's", i)
 		}
 
-		c, ok := asMap["classification"]
-		if ok {
-			classification, err := parseRefClassificationMeta(c)
-			if err != nil {
-				return nil, errors.Wrap(err, "crossref: parse classifiation meta")
-			}
-
-			parsed[i].Classification = classification
+		parsed[i] = &models.SingleRef{
+			Beacon: strfmt.URI(beaconStr),
 		}
 	}
 
 	return parsed, nil
 }
 
-func parseRefClassificationMeta(in interface{}) (*models.ReferenceMetaClassification, error) {
-	out := &models.ReferenceMetaClassification{}
-	asMap, ok := in.(map[string]interface{})
-	if !ok {
-		return nil, fmt.Errorf("expected classification to be map - got %T", in)
-	}
-
-	if cod, err := extractFloat64(asMap, "closestOverallDistance"); err != nil {
-		return nil, err
-	} else {
-		out.ClosestOverallDistance = cod
-	}
-
-	if mwd, err := extractFloat64(asMap, "meanWinningDistance"); err != nil {
-		return nil, err
-	} else {
-		out.WinningDistance = mwd // deprecated remove in 0.23.0
-		out.MeanWinningDistance = mwd
-	}
-
-	if cwd, err := extractFloat64(asMap, "closestWinningDistance"); err != nil {
-		return nil, err
-	} else {
-		out.ClosestWinningDistance = cwd
-	}
-
-	if mcd, err := extractFloat64(asMap, "meanLosingDistance"); err != nil {
-		return nil, err
-	} else {
-		out.LosingDistance = &mcd // deprecated remove in 0.23.0
-		out.MeanLosingDistance = &mcd
-	}
-
-	if ccd, err := extractFloat64(asMap, "closestLosingDistance"); err != nil {
-		return nil, err
-	} else {
-		out.ClosestLosingDistance = &ccd
-	}
-
-	if oc, err := extractFloat64(asMap, "overallCount"); err != nil {
-		return nil, err
-	} else {
-		out.OverallCount = int64(oc)
-	}
-
-	if wc, err := extractFloat64(asMap, "winningCount"); err != nil {
-		return nil, err
-	} else {
-		out.WinningCount = int64(wc)
-	}
-
-	if lc, err := extractFloat64(asMap, "losingCount"); err != nil {
-		return nil, err
-	} else {
-		out.LosingCount = int64(lc)
-	}
-
-	return out, nil
+// refClassificationKeys are the numeric fields of the classification meta that
+// classification, removed in v1.42, stored on a reference.
+var refClassificationKeys = []string{
+	"closestOverallDistance", "meanWinningDistance", "closestWinningDistance", "meanLosingDistance",
+	"closestLosingDistance", "overallCount", "winningCount", "losingCount",
 }
 
-func extractFloat64(source map[string]interface{}, key string) (float64, error) {
-	value, ok := source[key]
+// isRefClassificationMeta reports whether in has the shape of that meta. An
+// element whose "classification" has any other shape is an object, not a reference.
+func isRefClassificationMeta(in interface{}) bool {
+	asMap, ok := in.(map[string]interface{})
 	if !ok {
-		return 0, nil
+		return false
 	}
-
-	asFloat, ok := value.(float64)
-	if !ok {
-		return 0, fmt.Errorf("expected %s to be float64 - got %T", key, value)
+	for _, key := range refClassificationKeys {
+		if v, ok := asMap[key]; ok {
+			if _, ok := v.(float64); !ok {
+				return false
+			}
+		}
 	}
-
-	return asFloat, nil
+	return true
 }

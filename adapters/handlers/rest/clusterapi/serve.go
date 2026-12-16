@@ -71,7 +71,6 @@ func NewServer(appState *state.State) *Server {
 		appState.ClusterService.Ready,
 	)
 
-	classifications := NewClassifications(appState.ClassificationRepo.TxManager(), auth)
 	nodes := NewNodes(appState.RemoteNodeIncoming, auth)
 	backups := NewBackups(appState.BackupManager, auth)
 	exportsHandler := NewExports(appState.ExportParticipant, auth)
@@ -91,10 +90,6 @@ func NewServer(appState *state.State) *Server {
 	)
 
 	mux := http.NewServeMux()
-	mux.Handle("/classifications/transactions/",
-		http.StripPrefix("/classifications/transactions/",
-			classifications.Transactions()))
-
 	mux.Handle("/cluster/users/db/", dbUsers.Users())
 	mux.Handle("/cluster/object_ttl/", objectTTL.Expired())
 	mux.Handle("/nodes/", monitoring.AddTracingToHTTPMiddleware(nodes.Nodes(), appState.Logger))

@@ -39,6 +39,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/deprecations"
 )
 
 func TestEnrichObjectsWithLinks(t *testing.T) {
@@ -1289,6 +1290,12 @@ func TestParseIncludeParam_VectorIncludesTargetVectors(t *testing.T) {
 	out, err = parseIncludeParam(nil, nil, false, nil)
 	require.NoError(t, err)
 	require.False(t, out.IncludeAllTargetVectors)
+}
+
+func TestParseIncludeParam_ClassificationRemoved(t *testing.T) {
+	include := "vector,classification"
+	_, err := parseIncludeParam(&include, nil, false, nil)
+	require.EqualError(t, err, deprecations.Err("classification").Error())
 }
 
 func TestExtendProperties(t *testing.T) {

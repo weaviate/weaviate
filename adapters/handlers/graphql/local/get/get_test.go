@@ -18,12 +18,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-openapi/strfmt"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/tailor-platform/graphql/language/ast"
 	test_helper "github.com/weaviate/weaviate/adapters/handlers/graphql/test/helper"
+	"github.com/weaviate/weaviate/deprecations"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/filters"
@@ -46,6 +47,30 @@ func TestSimpleFieldParamsOK(t *testing.T) {
 		Return(test_helper.EmptyList(), nil).Once()
 
 	resolver.AssertResolve(t, "{ Get { SomeAction { intField } } }")
+}
+
+// A fragment on the class selection is valid GraphQL and must select the same
+// properties as the plain query.
+func TestFragmentOnClassSelection(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		query string
+	}{
+		{name: "inline fragment", query: "{ Get { SomeAction { ... on SomeAction { intField } } } }"},
+		{name: "fragment spread", query: "fragment f on SomeAction { intField } { Get { SomeAction { ...f } } }"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resolver := newMockResolver()
+			resolver.On("GetClass", dto.GetParams{
+				ClassName:  "SomeAction",
+				Properties: []search.SelectProperty{{Name: "intField", IsPrimitive: true}},
+			}).Return(test_helper.EmptyList(), nil).Once()
+
+			resolver.AssertResolve(t, tt.query)
+		})
+	}
 }
 
 func TestExtractIntField(t *testing.T) {
@@ -475,40 +500,6 @@ func TestExtractAdditionalFields(t *testing.T) {
 			expectedResult: map[string]interface{}{
 				"_additional": map[string]interface{}{
 					"lastUpdateTimeUnix": nowString,
-				},
-			},
-		},
-		{
-			name:  "with _additional classification",
-			query: "{ Get { SomeAction { _additional { classification { id completed classifiedFields scope basedOn }  } } } }",
-			expectedParams: dto.GetParams{
-				ClassName: "SomeAction",
-				AdditionalProperties: additional.Properties{
-					Classification: true,
-				},
-			},
-			resolverReturn: []interface{}{
-				map[string]interface{}{
-					"_additional": models.AdditionalProperties{
-						"classification": &additional.Classification{
-							ID:               "12345",
-							BasedOn:          []string{"primitiveProp"},
-							Scope:            []string{"refprop1", "refprop2", "refprop3"},
-							ClassifiedFields: []string{"refprop3"},
-							Completed:        timeMust(strfmt.ParseDateTime("2006-01-02T15:04:05.000Z")),
-						},
-					},
-				},
-			},
-			expectedResult: map[string]interface{}{
-				"_additional": map[string]interface{}{
-					"classification": map[string]interface{}{
-						"id":               strfmt.UUID("12345"),
-						"basedOn":          []interface{}{"primitiveProp"},
-						"scope":            []interface{}{"refprop1", "refprop2", "refprop3"},
-						"classifiedFields": []interface{}{"refprop3"},
-						"completed":        "2006-01-02T15:04:05.000Z",
-					},
 				},
 			},
 		},
@@ -3539,10 +3530,25 @@ func ptFloat32(in float32) *float32 {
 	return &in
 }
 
-func timeMust(t strfmt.DateTime, err error) strfmt.DateTime {
-	if err != nil {
-		panic(err)
+func TestAdditionalClassificationIsRemoved(t *testing.T) {
+	tests := []struct {
+		name  string
+		query string
+	}{
+		{name: "only classification", query: "{ Get { SomeAction { _additional { classification { id } } } } }"},
+		{name: "with id", query: "{ Get { SomeAction { _additional { id classification { id completed } } } } }"},
+		{name: "in a reference", query: "{ Get { SomeAction { hasAction { ... on SomeAction { _additional { classification { id } } } } } } }"},
+		{name: "in a reference fragment", query: "fragment f on SomeAction { _additional { classification { id } } } { Get { SomeAction { hasAction { ...f } } } }"},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resolver := newMockResolverWithVectorizer("mock-custom-near-text-module")
 
-	return t
+			result := resolver.Resolve(tt.query)
+
+			require.Len(t, result.Errors, 1)
+			assert.Equal(t, deprecations.Err("classification").Error(), result.Errors[0].Message)
+			resolver.AssertNotCalled(t, "GetClass", mock.Anything)
+		})
+	}
 }

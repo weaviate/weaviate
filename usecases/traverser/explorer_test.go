@@ -790,78 +790,6 @@ func Test_Explorer_GetClass(t *testing.T) {
 		})
 	})
 
-	t.Run("when the classification prop is set", func(t *testing.T) {
-		params := dto.GetParams{
-			ClassName:  "BestClass",
-			Pagination: &filters.Pagination{Limit: 100},
-			Filters:    nil,
-			AdditionalProperties: additional.Properties{
-				Classification: true,
-			},
-		}
-
-		searchResults := []search.Result{
-			{
-				ID: "id1",
-				Schema: map[string]interface{}{
-					"name": "Foo",
-				},
-				AdditionalProperties: models.AdditionalProperties{
-					"classification": nil,
-				},
-			},
-			{
-				ID: "id2",
-				Schema: map[string]interface{}{
-					"age": 200,
-				},
-				AdditionalProperties: models.AdditionalProperties{
-					"classification": &additional.Classification{
-						ID: "1234",
-					},
-				},
-			},
-		}
-
-		search := &fakeVectorSearcher{}
-		log, _ := test.NewNullLogger()
-		metrics := &fakeMetrics{}
-		explorer := NewExplorer(search, log, getFakeModulesProvider(), metrics, defaultConfig)
-		explorer.SetSchemaGetter(&fakeSchemaGetter{
-			schema: schema.Schema{Objects: &models.Schema{Classes: []*models.Class{
-				{Class: "BestClass"},
-			}}},
-		})
-		expectedParamsToSearch := params
-		search.
-			On("Search", expectedParamsToSearch).
-			Return(searchResults, nil)
-
-		res, err := explorer.GetClass(context.Background(), params)
-
-		t.Run("class search must be called with right params", func(t *testing.T) {
-			assert.Nil(t, err)
-			search.AssertExpectations(t)
-		})
-
-		t.Run("response must contain concepts4", func(t *testing.T) {
-			require.Len(t, res, 2)
-			assert.Equal(t,
-				map[string]interface{}{
-					"name": "Foo",
-				}, res[0])
-			assert.Equal(t,
-				map[string]interface{}{
-					"age": 200,
-					"_additional": map[string]interface{}{
-						"classification": &additional.Classification{
-							ID: "1234",
-						},
-					},
-				}, res[1])
-		})
-	})
-
 	t.Run("when the interpretation prop is set", func(t *testing.T) {
 		params := dto.GetParams{
 			ClassName:  "BestClass",
@@ -1384,9 +1312,7 @@ func Test_Explorer_GetClass(t *testing.T) {
 					},
 				},
 				AdditionalProperties: models.AdditionalProperties{
-					"classification": &additional.Classification{
-						ID: "1234",
-					},
+					"stored": "1234",
 				},
 			},
 		}
@@ -1453,9 +1379,7 @@ func Test_Explorer_GetClass(t *testing.T) {
 						},
 					},
 					"_additional": map[string]interface{}{
-						"classification": &additional.Classification{
-							ID: "1234",
-						},
+						"stored": "1234",
 					},
 				}, res[1])
 		})
@@ -1542,9 +1466,7 @@ func Test_Explorer_GetClass(t *testing.T) {
 					},
 				},
 				AdditionalProperties: models.AdditionalProperties{
-					"classification": &additional.Classification{
-						ID: "1234",
-					},
+					"stored": "1234",
 				},
 			},
 		}
@@ -1624,9 +1546,7 @@ func Test_Explorer_GetClass(t *testing.T) {
 						},
 					},
 					"_additional": map[string]interface{}{
-						"classification": &additional.Classification{
-							ID: "1234",
-						},
+						"stored": "1234",
 					},
 				}, res[1])
 		})
@@ -1771,9 +1691,7 @@ func Test_Explorer_GetClass(t *testing.T) {
 					},
 				},
 				AdditionalProperties: models.AdditionalProperties{
-					"classification": &additional.Classification{
-						ID: "1234",
-					},
+					"stored": "1234",
 				},
 			},
 		}
@@ -1911,9 +1829,7 @@ func Test_Explorer_GetClass(t *testing.T) {
 						},
 					},
 					"_additional": map[string]interface{}{
-						"classification": &additional.Classification{
-							ID: "1234",
-						},
+						"stored": "1234",
 					},
 				}, res[1])
 		})
@@ -1925,8 +1841,7 @@ func Test_Explorer_GetClass(t *testing.T) {
 			Pagination: &filters.Pagination{Limit: 100},
 			Filters:    nil,
 			AdditionalProperties: additional.Properties{
-				ID:             true,
-				Classification: true,
+				ID: true,
 				ModuleParams: map[string]interface{}{
 					"interpretation":   true,
 					"nearestNeighbors": true,
@@ -1941,9 +1856,7 @@ func Test_Explorer_GetClass(t *testing.T) {
 					"name": "Foo",
 				},
 				AdditionalProperties: models.AdditionalProperties{
-					"classification": &additional.Classification{
-						ID: "1234",
-					},
+					"stored": "1234",
 					"nearestNeighbors": &NearestNeighbors{
 						Neighbors: []*NearestNeighbor{
 							{
@@ -1960,9 +1873,7 @@ func Test_Explorer_GetClass(t *testing.T) {
 					"name": "Bar",
 				},
 				AdditionalProperties: models.AdditionalProperties{
-					"classification": &additional.Classification{
-						ID: "5678",
-					},
+					"stored": "5678",
 					"nearestNeighbors": &NearestNeighbors{
 						Neighbors: []*NearestNeighbor{
 							{
@@ -1985,9 +1896,7 @@ func Test_Explorer_GetClass(t *testing.T) {
 						"name": "Foo",
 					},
 					AdditionalProperties: models.AdditionalProperties{
-						"classification": &additional.Classification{
-							ID: "1234",
-						},
+						"stored": "1234",
 						"interpretation": &Interpretation{
 							Source: []*InterpretationSource{
 								{
@@ -2013,9 +1922,7 @@ func Test_Explorer_GetClass(t *testing.T) {
 						"name": "Bar",
 					},
 					AdditionalProperties: models.AdditionalProperties{
-						"classification": &additional.Classification{
-							ID: "5678",
-						},
+						"stored": "5678",
 						"interpretation": &Interpretation{
 							Source: []*InterpretationSource{
 								{
@@ -2061,10 +1968,8 @@ func Test_Explorer_GetClass(t *testing.T) {
 				map[string]interface{}{
 					"name": "Foo",
 					"_additional": map[string]interface{}{
-						"id": strfmt.UUID("id1"),
-						"classification": &additional.Classification{
-							ID: "1234",
-						},
+						"id":     strfmt.UUID("id1"),
+						"stored": "1234",
 						"nearestNeighbors": &NearestNeighbors{
 							Neighbors: []*NearestNeighbor{
 								{
@@ -2088,10 +1993,8 @@ func Test_Explorer_GetClass(t *testing.T) {
 				map[string]interface{}{
 					"name": "Bar",
 					"_additional": map[string]interface{}{
-						"id": strfmt.UUID("id2"),
-						"classification": &additional.Classification{
-							ID: "5678",
-						},
+						"id":     strfmt.UUID("id2"),
+						"stored": "5678",
 						"nearestNeighbors": &NearestNeighbors{
 							Neighbors: []*NearestNeighbor{
 								{

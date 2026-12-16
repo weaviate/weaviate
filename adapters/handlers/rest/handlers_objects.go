@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations/objects"
 	"github.com/weaviate/weaviate/cluster/router/types"
+	"github.com/weaviate/weaviate/deprecations"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
@@ -985,9 +986,7 @@ func parseIncludeParam(in *string, modulesProvider ModulesProvider, includeModul
 
 	for _, prop := range parts {
 		if prop == "classification" {
-			out.Classification = true
-			out.RefMeta = true
-			continue
+			return out, newErrUnregonizedProperty(deprecations.Err("classification"))
 		}
 		if prop == "vector" {
 			out.Vector = true

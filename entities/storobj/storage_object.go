@@ -306,7 +306,7 @@ func fromBinaryOptionalInternal(data []byte, className string,
 		return nil, fmt.Errorf("read meta length: %w", err)
 	}
 	var meta []byte
-	if addProp.Classification || len(addProp.ModuleParams) > 0 {
+	if len(addProp.ModuleParams) > 0 {
 		if meta, err = rw.ReadBytesFromBufferChecked(uint64(metaLength)); err != nil {
 			return nil, fmt.Errorf("read meta: %w", err)
 		}
@@ -745,12 +745,6 @@ func (ko *Object) PropertiesWithAdditional(
 	additional additional.Properties,
 ) models.PropertySchema {
 	properties := ko.Properties()
-
-	if additional.RefMeta {
-		// nothing to remove
-		return properties
-	}
-
 	asMap, ok := properties.(map[string]interface{})
 	if !ok || asMap == nil {
 		return properties
@@ -791,9 +785,6 @@ func (ko *Object) SearchResult(additional additional.Properties, tenant string) 
 
 	additionalProperties := models.AdditionalProperties{}
 	if ko.AdditionalProperties() != nil {
-		if additional.Classification {
-			additionalProperties["classification"] = ko.AdditionalProperties()["classification"]
-		}
 		if additional.Group {
 			additionalProperties["group"] = ko.AdditionalProperties()["group"]
 		}
@@ -1617,7 +1608,7 @@ func unmarshalRefs(value []byte, count int) (models.MultipleRef, bool) {
 }
 
 // unmarshalRef accepts the elements parseCrossRef accepts, an object with a string
-// beacon and an optional classification that parseRefClassificationMeta parses.
+// beacon and an optional classification that isRefClassificationMeta accepts.
 // It ignores any other key, and of a repeated key it keeps the last, as json.Unmarshal does.
 func unmarshalRef(elem []byte, dt jsonparser.ValueType) (*models.SingleRef, bool) {
 	if dt != jsonparser.Object {
@@ -1642,23 +1633,17 @@ func unmarshalRef(elem []byte, dt jsonparser.ValueType) (*models.SingleRef, bool
 	if err != nil {
 		return nil, false
 	}
-	ref := &models.SingleRef{Beacon: strfmt.URI(s)}
-
 	switch classificationType {
 	case jsonparser.NotExist:
-		return ref, true
 	case jsonparser.Object:
 		asMap, err := unmarshalObject(classification)
-		if err != nil {
+		if err != nil || !isRefClassificationMeta(asMap) {
 			return nil, false
 		}
-		if ref.Classification, err = parseRefClassificationMeta(asMap); err != nil {
-			return nil, false
-		}
-		return ref, true
 	default:
 		return nil, false
 	}
+	return &models.SingleRef{Beacon: strfmt.URI(s)}, true
 }
 
 func parseValues(dt jsonparser.ValueType, value []byte) (interface{}, error) {
@@ -2197,21 +2182,6 @@ func (ko *Object) parseObject(uuid strfmt.UUID, create, update int64, className 
 	if len(additionalB) > 0 {
 		if err := json.Unmarshal(additionalB, &additionalProperties); err != nil {
 			return err
-		}
-
-		if prop, ok := additionalProperties["classification"]; ok {
-			if classificationMap, ok := prop.(map[string]interface{}); ok {
-				marshalled, err := json.Marshal(classificationMap)
-				if err != nil {
-					return err
-				}
-				var classification additional.Classification
-				err = json.Unmarshal(marshalled, &classification)
-				if err != nil {
-					return err
-				}
-				additionalProperties["classification"] = &classification
-			}
 		}
 
 		if prop, ok := additionalProperties["group"]; ok {

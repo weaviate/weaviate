@@ -1085,50 +1085,6 @@ func (p *Provider) MultiVectorFromInput(ctx context.Context,
 	return nil, fmt.Errorf("MultiVectorFromInput was called without vectorizer on class %v for input %v", className, input)
 }
 
-// ParseClassifierSettings parses and adds classifier specific settings
-func (p *Provider) ParseClassifierSettings(name string,
-	params *models.Classification,
-) error {
-	class, err := p.getClass(params.Class)
-	if err != nil {
-		return err
-	}
-	for _, module := range p.GetAll() {
-		if p.shouldIncludeClassArgument(class, module.Name(), module.Type(), p.getModuleAltNames(module)) {
-			if c, ok := module.(modulecapabilities.ClassificationProvider); ok {
-				for _, classifier := range c.Classifiers() {
-					if classifier != nil && classifier.Name() == name {
-						return classifier.ParseClassifierSettings(params)
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// GetClassificationFn returns given module's classification
-func (p *Provider) GetClassificationFn(className, name string,
-	params modulecapabilities.ClassifyParams,
-) (modulecapabilities.ClassifyItemFn, error) {
-	class, err := p.getClass(className)
-	if err != nil {
-		return nil, err
-	}
-	for _, module := range p.GetAll() {
-		if p.shouldIncludeClassArgument(class, module.Name(), module.Type(), p.getModuleAltNames(module)) {
-			if c, ok := module.(modulecapabilities.ClassificationProvider); ok {
-				for _, classifier := range c.Classifiers() {
-					if classifier != nil && classifier.Name() == name {
-						return classifier.ClassifyFn(params)
-					}
-				}
-			}
-		}
-	}
-	return nil, errors.Errorf("classifier %s not found", name)
-}
-
 // GetMeta returns meta information about modules
 func (p *Provider) GetMeta() (map[string]interface{}, error) {
 	metaInfos := map[string]interface{}{}

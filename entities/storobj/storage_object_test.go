@@ -44,9 +44,6 @@ func TestStorageObjectMarshalling(t *testing.T) {
 			LastUpdateTimeUnix: 56789,
 			ID:                 strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168247"),
 			Additional: models.AdditionalProperties{
-				"classification": &additional.Classification{
-					BasedOn: []string{"some", "fields"},
-				},
 				"interpretation": map[string]interface{}{
 					"Source": []interface{}{
 						map[string]interface{}{
@@ -293,9 +290,6 @@ func TestStorageObjectMarshallingMultiVector(t *testing.T) {
 			LastUpdateTimeUnix: 56789,
 			ID:                 strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168247"),
 			Additional: models.AdditionalProperties{
-				"classification": &additional.Classification{
-					BasedOn: []string{"some", "fields"},
-				},
 				"interpretation": map[string]interface{}{
 					"Source": []interface{}{
 						map[string]interface{}{
@@ -366,9 +360,6 @@ func TestStorageObjectUnMarshallingMultiVector(t *testing.T) {
 				LastUpdateTimeUnix: 56789,
 				ID:                 strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168247"),
 				Additional: models.AdditionalProperties{
-					"classification": &additional.Classification{
-						BasedOn: []string{"some", "fields"},
-					},
 					"interpretation": map[string]interface{}{
 						"Source": []interface{}{
 							map[string]interface{}{
@@ -467,9 +458,6 @@ func TestStorageObjectUnMarshallingMultiVector(t *testing.T) {
 				LastUpdateTimeUnix: 56789,
 				ID:                 strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168247"),
 				Additional: models.AdditionalProperties{
-					"classification": &additional.Classification{
-						BasedOn: []string{"some", "fields"},
-					},
 					"interpretation": map[string]interface{}{
 						"Source": []interface{}{
 							map[string]interface{}{
@@ -531,9 +519,6 @@ func TestStorageObjectUnMarshallingMultiVector(t *testing.T) {
 				LastUpdateTimeUnix: 56789,
 				ID:                 strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168247"),
 				Additional: models.AdditionalProperties{
-					"classification": &additional.Classification{
-						BasedOn: []string{"some", "fields"},
-					},
 					"interpretation": map[string]interface{}{
 						"Source": []interface{}{
 							map[string]interface{}{
@@ -615,9 +600,6 @@ func TestStorageObjectUnmarshallingSpecificProps(t *testing.T) {
 			LastUpdateTimeUnix: 56789,
 			ID:                 strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168247"),
 			Additional: models.AdditionalProperties{
-				"classification": &additional.Classification{
-					BasedOn: []string{"some", "fields"},
-				},
 				"interpretation": map[string]interface{}{
 					"Source": []interface{}{
 						map[string]interface{}{
@@ -785,9 +767,6 @@ func TestStorageArrayObjectMarshalling(t *testing.T) {
 			LastUpdateTimeUnix: 56789,
 			ID:                 strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168247"),
 			Additional: models.AdditionalProperties{
-				"classification": &additional.Classification{
-					BasedOn: []string{"some", "fields"},
-				},
 				"interpretation": map[string]interface{}{
 					"Source": []interface{}{
 						map[string]interface{}{
@@ -983,9 +962,6 @@ func TestStorageObjectMarshallingWithGroup(t *testing.T) {
 			LastUpdateTimeUnix: 56789,
 			ID:                 strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168247"),
 			Additional: models.AdditionalProperties{
-				"classification": &additional.Classification{
-					BasedOn: []string{"some", "fields"},
-				},
 				"interpretation": map[string]interface{}{
 					"Source": []interface{}{
 						map[string]interface{}{
@@ -1231,9 +1207,6 @@ func TestVectorFromBinary(t *testing.T) {
 			LastUpdateTimeUnix: 56789,
 			ID:                 strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168247"),
 			Additional: models.AdditionalProperties{
-				"classification": &additional.Classification{
-					BasedOn: []string{"some", "fields"},
-				},
 				"interpretation": map[string]interface{}{
 					"Source": []interface{}{
 						map[string]interface{}{
@@ -1309,9 +1282,6 @@ func TestMultiVectorFromBinary(t *testing.T) {
 			LastUpdateTimeUnix: 56789,
 			ID:                 strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168247"),
 			Additional: models.AdditionalProperties{
-				"classification": &additional.Classification{
-					BasedOn: []string{"some", "fields"},
-				},
 				"interpretation": map[string]interface{}{
 					"Source": []interface{}{
 						map[string]interface{}{
@@ -2608,6 +2578,52 @@ func TestMultiVectorFromBinary_MissingVector(t *testing.T) {
 			var notFound ErrTargetVectorNotFound
 			require.ErrorAs(t, err, &notFound)
 			require.Equal(t, "colbert", notFound.TargetVector)
+		})
+	}
+}
+
+func TestObjectArrayWithBeaconKeyRoundTrips(t *testing.T) {
+	const className = "C"
+	cases := []struct {
+		name    string
+		devices []interface{}
+	}{
+		{
+			name:    "text_classification",
+			devices: []interface{}{map[string]interface{}{"beacon": "abc", "classification": "spam", "rssi": float64(-41)}},
+		},
+		{
+			name:    "mistyped_classification_object",
+			devices: []interface{}{map[string]interface{}{"beacon": "abc", "classification": map[string]interface{}{"overallCount": "many"}, "rssi": float64(-41)}},
+		},
+		{
+			name:    "other_keys",
+			devices: []interface{}{map[string]interface{}{"beacon": "abc", "rssi": float64(-41)}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := FromObject(&models.Object{
+				Class:      className,
+				ID:         strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168247"),
+				Properties: map[string]interface{}{"devices": tc.devices},
+			}, nil, nil, nil)
+			asBinary, err := before.MarshalBinary()
+			require.NoError(t, err)
+
+			pe := NewPropExtraction()
+			pe.Add("devices")
+			for name, decode := range map[string]func() (*Object, error){
+				"json": func() (*Object, error) { return FromBinaryDisk(asBinary, className) },
+				"stored": func() (*Object, error) {
+					return FromBinaryDiskWithProps(asBinary, className, StoredPropertiesExtraction())
+				},
+				"listed": func() (*Object, error) { return FromBinaryDiskWithProps(asBinary, className, pe) },
+			} {
+				after, err := decode()
+				require.NoError(t, err, name)
+				assert.Equal(t, tc.devices, after.Properties().(map[string]interface{})["devices"], name)
+			}
 		})
 	}
 }

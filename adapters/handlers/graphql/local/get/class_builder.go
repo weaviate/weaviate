@@ -19,6 +19,7 @@ import (
 	"github.com/tailor-platform/graphql"
 	"github.com/weaviate/weaviate/adapters/handlers/graphql/descriptions"
 	"github.com/weaviate/weaviate/adapters/handlers/graphql/local/common_filters"
+	"github.com/weaviate/weaviate/deprecations"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
@@ -213,8 +214,11 @@ func (b *classBuilder) additionalIDField() *graphql.Field {
 	}
 }
 
+// additionalClassificationField keeps the removed classification field in the
+// schema; extractProperties fails any query that selects it.
 func (b *classBuilder) additionalClassificationField(class *models.Class) *graphql.Field {
 	return &graphql.Field{
+		DeprecationReason: deprecations.ByID["classification"].Msg,
 		Type: graphql.NewObject(graphql.ObjectConfig{
 			Name: fmt.Sprintf("%sAdditionalClassification", class.Class),
 			Fields: graphql.Fields{

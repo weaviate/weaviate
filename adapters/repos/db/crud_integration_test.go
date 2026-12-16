@@ -220,14 +220,6 @@ func TestCRUD(t *testing.T) {
 			fmt.Errorf("import into non-existing index for WrongClass"), err)
 	})
 
-	timeMust := func(t strfmt.DateTime, err error) strfmt.DateTime {
-		if err != nil {
-			panic(err)
-		}
-
-		return t
-	}
-
 	t.Run("updating the thing", func(t *testing.T) {
 		thing := &models.Object{
 			CreationTimeUnix:   1565612833955,
@@ -429,13 +421,9 @@ func TestCRUD(t *testing.T) {
 					},
 				},
 			},
+			// written by classification before its removal
 			Additional: models.AdditionalProperties{
-				"classification": &additional.Classification{
-					ID:               "foo",
-					Scope:            []string{"scope1", "scope2"},
-					ClassifiedFields: []string{"field1", "field2"},
-					Completed:        timeMust(strfmt.ParseDateTime("2006-01-02T15:04:05.000Z")),
-				},
+				"classification": map[string]interface{}{"id": "foo", "scope": []interface{}{"scope1"}},
 			},
 		}
 		vector := []float32{3, 1, 0.3, 12}
@@ -688,44 +676,16 @@ func TestCRUD(t *testing.T) {
 		assert.Equal(t, expectedRefProp, schema["refProp"])
 	})
 
-	t.Run("searching an action by ID with Classification and Vector additional properties", func(t *testing.T) {
-		item, err := repo.ObjectByID(context.Background(), actionID, search.SelectProperties{}, additional.Properties{Classification: true, Vector: true, RefMeta: true}, "")
+	t.Run("searching an action by ID drops the classification meta stored before its removal", func(t *testing.T) {
+		item, err := repo.ObjectByID(context.Background(), actionID, search.SelectProperties{}, additional.Properties{Vector: true}, "")
 		require.Nil(t, err)
 		require.NotNil(t, item, "must have a result")
 
-		assert.Equal(t, actionID, item.ID, "extracted the ID")
-		assert.Equal(t, "TheBestActionClass", item.ClassName, "matches the class name")
+		assert.Equal(t, models.AdditionalProperties{}, item.AdditionalProperties)
 		schema := item.Schema.(map[string]interface{})
-		assert.Equal(t, "some act-citing value", schema["stringProp"], "has correct string prop")
-		assert.Equal(t, models.AdditionalProperties{
-			"classification": &additional.Classification{
-				ID:               "foo",
-				Scope:            []string{"scope1", "scope2"},
-				ClassifiedFields: []string{"field1", "field2"},
-				Completed:        timeMust(strfmt.ParseDateTime("2006-01-02T15:04:05.000Z")),
-			},
-		}, item.AdditionalProperties, "it should include the object meta as it was explicitly specified")
-		assert.Equal(t, []float32{3, 1, 0.3, 12}, item.Vector, "has Vector property")
-
-		expectedRefProp := models.MultipleRef{
-			&models.SingleRef{
-				Classification: &models.ReferenceMetaClassification{
-					LosingDistance:         ptFloat64(0.7),
-					MeanLosingDistance:     ptFloat64(0.7),
-					ClosestLosingDistance:  ptFloat64(0.65),
-					WinningDistance:        0.3,
-					MeanWinningDistance:    0.3,
-					ClosestWinningDistance: 0.25,
-					ClosestOverallDistance: 0.25,
-					OverallCount:           3,
-					WinningCount:           2,
-					LosingCount:            1,
-				},
-				Beacon: strfmt.URI(
-					crossref.NewLocalhost("", thingID).String()),
-			},
-		}
-		assert.Equal(t, expectedRefProp, schema["refProp"])
+		assert.Equal(t, models.MultipleRef{
+			&models.SingleRef{Beacon: strfmt.URI(crossref.NewLocalhost("", thingID).String())},
+		}, schema["refProp"])
 	})
 
 	t.Run("searching an action by ID with only Vector additional property", func(t *testing.T) {

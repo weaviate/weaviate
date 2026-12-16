@@ -82,6 +82,7 @@ func TestAuthzAllEndpointsViewerDynamically(t *testing.T) {
 		"/replication/replicate",
 		"/replication/replicate/force-delete",
 		"/replication/scale",
+		"/classifications/", // removed: 410 for every caller
 		// Export filters classes (POST) or reads metadata before authz
 		// (GET/DELETE), so a viewer gets 422/404 instead of 403. RBAC for
 		// export is covered in export_test.go.

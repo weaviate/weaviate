@@ -74,8 +74,6 @@ fi
 echo_yellow "Run the !race integration tests with race detector OFF"
 go test $pkgs -count 1 -coverpkg=./adapters/repos/... -tags=$tags "$@" -run Test_NoRace ./adapters/repos/...
 if [[ $onlyvectorpkg == false ]] && [[ $onlyslowpkg == false ]]; then
-  echo_yellow "Run the classification integration tests with race detector ON"
-  go test -count 1 -race -tags=$tags "$@" ./usecases/classification/...
   # only the tagged tests: the package's unit tests already run in the unit job
   echo_yellow "Run the apikey integration tests with race detector ON"
   apikey_tests=$(grep -lE '^//go:build .*integrationTest' ./usecases/auth/authentication/apikey/*_test.go | xargs grep -hoE '^func Test\w+' | sed 's/^func //' | paste -sd'|' -)

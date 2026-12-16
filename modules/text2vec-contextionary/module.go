@@ -22,7 +22,6 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
-	text2vecclassification "github.com/weaviate/weaviate/modules/text2vec-contextionary/classification"
 	"github.com/weaviate/weaviate/modules/text2vec-contextionary/client"
 	"github.com/weaviate/weaviate/modules/text2vec-contextionary/vectorizer"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/additional"
@@ -47,7 +46,6 @@ type ContextionaryModule struct {
 	additionalPropertiesProvider modulecapabilities.AdditionalProperties
 	searcher                     modulecapabilities.Searcher[[]float32]
 	remote                       remoteClient
-	classifierContextual         modulecapabilities.Classifier
 	logger                       logrus.FieldLogger
 	nearTextTransformer          modulecapabilities.TextTransform
 }
@@ -102,10 +100,6 @@ func (m *ContextionaryModule) Init(ctx context.Context,
 
 	m.additionalPropertiesProvider = additional.NewText2VecProvider()
 
-	if err := m.initClassifiers(); err != nil {
-		return errors.Wrap(err, "init classifiers")
-	}
-
 	return nil
 }
 
@@ -138,11 +132,6 @@ func (m *ContextionaryModule) initVectorizer() error {
 
 func (m *ContextionaryModule) initGraphqlProvider() error {
 	m.graphqlProvider = text2vecneartext.New(m.nearTextTransformer)
-	return nil
-}
-
-func (m *ContextionaryModule) initClassifiers() error {
-	m.classifierContextual = text2vecclassification.New(m.remote)
 	return nil
 }
 
@@ -194,10 +183,6 @@ func (m *ContextionaryModule) AdditionalProperties() map[string]modulecapabiliti
 
 func (m *ContextionaryModule) VectorizableProperties(cfg moduletools.ClassConfig) (bool, []string, error) {
 	return true, nil, nil
-}
-
-func (m *ContextionaryModule) Classifiers() []modulecapabilities.Classifier {
-	return []modulecapabilities.Classifier{m.classifierContextual}
 }
 
 func (m *ContextionaryModule) MetaInfo() (map[string]interface{}, error) {

@@ -36,9 +36,6 @@ go run generator.go
 | Backup | usecases/backup/scheduler.go | CREATE → Backups |
 | Restore | usecases/backup/scheduler.go | CREATE → Backups |
 | Cancel | usecases/backup/scheduler.go | DELETE → Backups |
-| Schedule | usecases/classification/classifier.go | UPDATE → CollectionsMetadata |
-| validateFilter | usecases/classification/classifier.go | READ → CollectionsMetadata |
-| Get | usecases/classification/classifier.go | READ → CollectionsMetadata |
 | GetNodeStatus | usecases/nodes/handler.go | READ → Nodes |
 | GetNodeStatistics | usecases/nodes/handler.go | READ → Cluster |
 | AddObject | usecases/objects/add.go | CREATE → ShardsData<br>READ → CollectionsMetadata |

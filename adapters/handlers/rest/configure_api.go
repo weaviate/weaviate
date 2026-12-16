@@ -67,7 +67,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/rest/restcompat"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/tenantactivity"
-	"github.com/weaviate/weaviate/adapters/repos/classifications"
 	"github.com/weaviate/weaviate/adapters/repos/db"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/editops"
@@ -174,7 +173,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/backup"
 	"github.com/weaviate/weaviate/usecases/banner"
 	"github.com/weaviate/weaviate/usecases/build"
-	"github.com/weaviate/weaviate/usecases/classification"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
@@ -219,7 +217,6 @@ func makeConfigureServer(appState *state.State) func(*http.Server, string, strin
 type vectorRepo interface {
 	objects.BatchVectorRepo
 	traverser.VectorSearcher
-	classification.VectorRepo
 	ObjectsByIDWithClassCheck(ctx context.Context, id strfmt.UUID, props search.SelectProperties,
 		additional additional.Properties, tenant, namespace string,
 		check func(class string) (bool, error)) (search.Results, error)
@@ -577,22 +574,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 			Fatalf("could not initialize schema repo: %v", err)
 		os.Exit(1)
 	}
-
-	localClassifierRepo, err := classifications.NewRepo(
-		appState.ServerConfig.Config.Persistence.DataPath, appState.Logger,
-	)
-	if err != nil {
-		appState.Logger.
-			WithField("action", "startup").
-			Fatalf("could not initialize classifications repo: %v", err)
-		os.Exit(1)
-	}
-
-	// TODO: configure http transport for efficient intra-cluster comm
-	classificationsTxClient := clients.NewClusterClassifications(appState.ClusterHttpClient)
-	classifierRepo := classifications.NewDistributeRepo(classificationsTxClient,
-		appState.Cluster, localClassifierRepo, appState.Logger)
-	appState.ClassificationRepo = classifierRepo
 
 	server2port, err := parseNode2Port(appState)
 	if len(server2port) == 0 || err != nil {
@@ -1371,10 +1352,6 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 		appState.Logger.WithFields(logrus.Fields{"action": "restapi_management", "version": build.Version}).Infof(msg, args...)
 	}
 
-	classifier := classification.New(appState.SchemaManager, appState.ClassificationRepo, appState.DB, // the DB is the vectorrepo
-		appState.Authorizer,
-		appState.Logger, appState.Modules)
-
 	setupAuthnHandlers(api,
 		appState.ClusterService.Raft,
 		appState.ServerConfig.Config.Authorization.Rbac,
@@ -1424,7 +1401,7 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 	setupSearchHandlers(api, appState)
 	setupMiscHandlers(api, appState.ServerConfig, appState.Modules,
 		appState.License, appState.Metrics, appState.Logger)
-	setupClassificationHandlers(api, classifier, appState.ServerConfig.Config.Namespaces.Enabled, appState.Metrics, appState.Logger)
+	setupClassificationHandlers(api, appState.Metrics, appState.Logger)
 	backupScheduler := startBackupScheduler(appState)
 	// Lets a DELETE landing on a non-coordinator cancel the create via abort fan-out.
 	appState.BackupManager.SetCoordinatorCanceller(backupScheduler)

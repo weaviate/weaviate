@@ -106,4 +106,21 @@ var ByID = map[string]models.Deprecation{
 		RemovedIn:    ptString("0.23.0"),
 		RemovedTime:  timeMustPtr(time.Parse(time.RFC3339, "2020-11-26T14:58:00.000Z")),
 	},
+	"classification": {
+		ID: "classification",
+		Locations: []string{
+			"POST /v1/classifications",
+			"GET /v1/classifications/{id}",
+			"GET /v1/objects?include=classification",
+			"GET /v1/objects/{className}/{id}?include=classification",
+			"GraphQL Get _additional { classification }",
+		},
+		Status:       "removed",
+		APIType:      "REST, GraphQL",
+		Mitigation:   "Classify objects in your application and write the results back as properties or references.",
+		Msg:          "classification was removed in v1.42.0",
+		SinceVersion: "1.42.0",
+		SinceTime:    timeMust(time.Parse(time.RFC3339, "2026-12-16T00:00:00.000Z")),
+		RemovedIn:    ptString("1.42.0"),
+	},
 }

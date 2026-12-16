@@ -70,7 +70,8 @@ func TestAuthzAllEndpointsNoPermissionDynamically(t *testing.T) {
 		"/replication/replicate/{id}/cancel",
 		"/replication/sharding-state",
 		"/tasks",                // tasks is internal endpoint
-		"/classifications/{id}", // requires to get classification by id first before checking of authz permissions
+		"/classifications/",     // removed: 410 for every caller
+		"/classifications/{id}", // removed: 410 for every caller
 		"/tokenize",             // stateless compute, no authz; POST only because it needs a body
 		// MCP's HTTP methods are protocol operations (GET=SSE session, DELETE=session
 		// close, POST=JSON-RPC envelope), not RBAC-gated resources. Authz runs per

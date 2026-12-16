@@ -21,7 +21,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/graphql"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/tenantactivity"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/types"
-	"github.com/weaviate/weaviate/adapters/repos/classifications"
 	"github.com/weaviate/weaviate/adapters/repos/db"
 	rCluster "github.com/weaviate/weaviate/cluster"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
@@ -79,18 +78,17 @@ type State struct {
 	RemoteNodeIncoming  *sharding.RemoteNodeIncoming
 	Traverser           *traverser.Traverser
 
-	ClassificationRepo *classifications.DistributedRepo
-	Metrics            *monitoring.PrometheusMetrics
-	HTTPServerMetrics  *monitoring.HTTPServerMetrics
-	GRPCServerMetrics  *monitoring.GRPCServerMetrics
-	BackupManager      *backup.Handler
-	ExportParticipant  *exportUsecase.Participant
-	ExportMetrics      *exportUsecase.ExportMetrics
-	DB                 *db.DB
-	BatchManager       *objects.BatchManager
-	AutoSchemaManager  *objects.AutoSchemaManager
-	ClusterHttpClient  *http.Client
-	MemWatch           *memwatch.Monitor
+	Metrics           *monitoring.PrometheusMetrics
+	HTTPServerMetrics *monitoring.HTTPServerMetrics
+	GRPCServerMetrics *monitoring.GRPCServerMetrics
+	BackupManager     *backup.Handler
+	ExportParticipant *exportUsecase.Participant
+	ExportMetrics     *exportUsecase.ExportMetrics
+	DB                *db.DB
+	BatchManager      *objects.BatchManager
+	AutoSchemaManager *objects.AutoSchemaManager
+	ClusterHttpClient *http.Client
+	MemWatch          *memwatch.Monitor
 
 	ClusterService       *rCluster.Service
 	TenantActivity       *tenantactivity.Handler
