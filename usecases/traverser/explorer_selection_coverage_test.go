@@ -211,3 +211,41 @@ func Test_Explorer_HybridSelectionNamedTarget(t *testing.T) {
 		}
 	})
 }
+
+// Test_Explorer_SelectionShortPage: a min distance can leave fewer results than
+// MMR.Limit, and neither search path may pad the page back up.
+func Test_Explorer_SelectionShortPage(t *testing.T) {
+	newExplorer := func() *Explorer {
+		searcher := &fakeVectorSearcher{}
+		searcher.On("VectorSearch", mock.Anything, mock.Anything).Return(makeHybridVectorResults(20), nil)
+		searcher.diversifyFn = func(sel *searchparams.Selection, class, target string, results []search.Result) ([]search.Result, error) {
+			require.InDelta(t, 0.05, sel.MMR.MinDistance, 1e-6)
+			return results[:2], nil
+		}
+		return newTestExplorer(searcher, getFakeModulesProvider())
+	}
+	sel := mmrSel(3, 1)
+	sel.MMR.MinDistance = 0.05
+
+	t.Run("near vector", func(t *testing.T) {
+		res, err := newExplorer().GetClass(context.Background(), dto.GetParams{
+			ClassName:  "TestClass",
+			Pagination: &filters.Pagination{Limit: 10},
+			NearVector: &searchparams.NearVector{Vectors: []models.Vector{[]float32{0.1, 0.2, 0.3}}},
+			Selection:  sel,
+		})
+		require.NoError(t, err)
+		require.Len(t, res, 2)
+	})
+
+	t.Run("hybrid", func(t *testing.T) {
+		res, err := newExplorer().Hybrid(context.Background(), dto.GetParams{
+			ClassName:    "TestClass",
+			Pagination:   &filters.Pagination{Limit: 10},
+			HybridSearch: &searchparams.HybridSearch{Query: "foo", Alpha: 1, Vector: []float32{0.1, 0.2, 0.3}},
+			Selection:    sel,
+		})
+		require.NoError(t, err)
+		require.Len(t, res, 2)
+	})
+}

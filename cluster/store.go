@@ -342,6 +342,11 @@ type Store struct {
 	// pre-commit check reads the other's applied outcome.
 	homeNodesLocks *evictingKeyRWLocker
 
+	// propertyAddLocks serializes AddProperty per class on the leader so the
+	// case-variant check in [schema.SchemaManager.PreApplyFilter] sees every
+	// earlier add already applied.
+	propertyAddLocks *evictingKeyRWLocker
+
 	taskMovementLocks *evictingKeyRWLocker
 
 	metrics *storeMetrics
@@ -499,6 +504,7 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 		tenantAddLocks:          newEvictingKeyRWLocker(),
 		collectionAddLocks:      entsync.NewKeyLocker(),
 		homeNodesLocks:          newEvictingKeyRWLocker(),
+		propertyAddLocks:        newEvictingKeyRWLocker(),
 		taskMovementLocks:       newEvictingKeyRWLocker(),
 		authZManager:            rbacRaft.NewManager(cfg.RBAC, cfg.AuthNConfig, cfg.Logger),
 		dynUserManager:          dynusers.NewManager(cfg.DynamicUserController, cfg.NamespacesController, cfg.NamespacesEnabled, cfg.Logger),
