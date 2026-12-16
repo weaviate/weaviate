@@ -593,6 +593,102 @@ func Test_BatchManager_AddObjects_KeepsAutoSchemaError(t *testing.T) {
 	}
 }
 
+// caseVariantSchemaManager refuses property names that differ only in case from
+// an existing one, as the real schema handler does.
+type caseVariantSchemaManager struct {
+	*fakeSchemaManager
+}
+
+func (m caseVariantSchemaManager) AddClassProperty(ctx context.Context, principal *models.Principal,
+	className string, merge bool, props ...*models.Property,
+) (*models.Class, uint64, error) {
+	var existing, incoming []string
+	for _, c := range m.GetSchemaResponse.Objects.Classes {
+		if c.Class == className {
+			for _, p := range c.Properties {
+				existing = append(existing, p.Name)
+			}
+		}
+	}
+	for _, p := range props {
+		incoming = append(incoming, p.Name)
+	}
+	if err := schema.CaseVariantConflict(className, existing, incoming); err != nil {
+		return nil, 0, err
+	}
+	return m.fakeSchemaManager.AddClassProperty(ctx, principal, className, merge, props...)
+}
+
+// A batch entry whose property name is refused by auto-schema fails alone: the
+// entries around it still land.
+func Test_BatchManager_AddObjects_CaseVariantFailsOnlyItsEntry(t *testing.T) {
+	class := &models.Class{
+		Class:             "Movie",
+		VectorIndexConfig: hnsw.UserConfig{},
+		Properties:        []*models.Property{{Name: "title", DataType: schema.DataTypeText.PropString()}},
+	}
+	objectFinder := &fakeObjectFinder{}
+	objectFinder.On("BatchPutObjects", mock.Anything).Return(nil)
+	cfg := &config.WeaviateConfig{Config: config.Config{AutoSchema: config.AutoSchema{
+		Enabled:       runtime.NewDynamicValue(true),
+		DefaultString: schema.DataTypeText.String(),
+	}}}
+	fake := &fakeSchemaManager{
+		GetSchemaResponse: schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}},
+	}
+	schemaManager := caseVariantSchemaManager{fake}
+	logger, _ := test.NewNullLogger()
+	modulesProvider := getFakeModulesProvider()
+	modulesProvider.On("BatchUpdateVector").Return(nil, nil)
+	manager := NewBatchManager(objectFinder, modulesProvider, schemaManager, cfg, logger,
+		mocks.NewMockAuthorizer(), nil,
+		NewAutoSchemaManager(schemaManager, objectFinder, cfg, logger, prometheus.NewPedanticRegistry()), namespacing.Disabled)
+
+	added, err := manager.AddObjects(context.Background(), nil, []*models.Object{
+		{Class: "Movie", Properties: map[string]interface{}{"title": "Heat"}},
+		{Class: "Movie", Properties: map[string]interface{}{"tITLE": "Ronin"}},
+		{Class: "Movie", Properties: map[string]interface{}{"title": "Alien", "studio": "Fox"}},
+	}, []*string{}, nil)
+	require.NoError(t, err)
+	require.Len(t, added, 3)
+	require.NoError(t, added[0].Err)
+	require.ErrorContains(t, added[1].Err, `differs only in letter case from existing property "title"`)
+	require.NoError(t, added[2].Err)
+}
+
+// An object with two new keys differing only in case is refused before either
+// reaches the schema.
+func Test_BatchManager_AddObjects_NewCaseVariantPairLeavesSchemaAlone(t *testing.T) {
+	class := &models.Class{
+		Class:             "Movie",
+		VectorIndexConfig: hnsw.UserConfig{},
+		Properties:        []*models.Property{{Name: "title", DataType: schema.DataTypeText.PropString()}},
+	}
+	objectFinder := &fakeObjectFinder{}
+	objectFinder.On("BatchPutObjects", mock.Anything).Return(nil)
+	cfg := &config.WeaviateConfig{Config: config.Config{AutoSchema: config.AutoSchema{
+		Enabled:       runtime.NewDynamicValue(true),
+		DefaultString: schema.DataTypeText.String(),
+	}}}
+	schemaManager := caseVariantSchemaManager{&fakeSchemaManager{
+		GetSchemaResponse: schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}},
+	}}
+	logger, _ := test.NewNullLogger()
+	modulesProvider := getFakeModulesProvider()
+	modulesProvider.On("BatchUpdateVector").Return(nil, nil)
+	manager := NewBatchManager(objectFinder, modulesProvider, schemaManager, cfg, logger,
+		mocks.NewMockAuthorizer(), nil,
+		NewAutoSchemaManager(schemaManager, objectFinder, cfg, logger, prometheus.NewPedanticRegistry()), namespacing.Disabled)
+
+	added, err := manager.AddObjects(context.Background(), nil, []*models.Object{
+		{Class: "Movie", Properties: map[string]interface{}{"bazQux": "one", "bazqux": "two"}},
+	}, []*string{}, nil)
+	require.NoError(t, err)
+	require.Len(t, added, 1)
+	require.ErrorContains(t, added[0].Err, "differs only in letter case")
+	require.Len(t, schemaManager.GetSchemaResponse.Objects.Classes[0].Properties, 1)
+}
+
 // Test_BatchManager_AddObjects_LocalSchemaBehind pins that a batch on a node
 // whose schema stays behind the fetched collection fails once, before
 // auto-schema runs, instead of waiting again for every object.

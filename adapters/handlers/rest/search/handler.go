@@ -32,6 +32,7 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/models"
+	schemaEnt "github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/objects"
@@ -351,6 +352,15 @@ func (h *Handler) classGetterWithAuthz(ctx context.Context, principal *models.Pr
 				return nil, err
 			}
 			class = h.schemaReader.ReadOnlyClass(name)
+			// Storage ignores the tenant of a collection without multi-tenancy
+			// and reads all of it, e.g. as a reference target. The tenant check
+			// above still runs first, so a role without read_data on the tenant
+			// cannot learn whether the collection exists.
+			if tenant != "" && class != nil && !schemaEnt.MultiTenancyEnabled(class) {
+				if err := h.authorizer.Authorize(ctx, principal, authorization.READ, authorization.CollectionsData(name)...); err != nil {
+					return nil, err
+				}
+			}
 			authorizedCollections[classTenantName] = class
 		}
 		if class == nil {

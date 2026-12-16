@@ -527,9 +527,12 @@ func (h *Handler) UpdateClass(ctx context.Context, principal *models.Principal,
 	// touching TTL configuration.
 	initial := h.schemaReader.ReadOnlyClass(className)
 	if initial == nil {
-		// Reject here so the body's Class field can't redirect the
-		// update to a different, existing class.
+		// Reject here and on a name change so the body's Class field can't
+		// redirect the update to a different class.
 		return fmt.Errorf("class %q: %w", className, ErrNotFound)
+	}
+	if updated.Class != initial.Class {
+		return fmt.Errorf("class name is immutable: attempted change from %q to %q", initial.Class, updated.Class)
 	}
 	if ttl.IsTtlConfigChanged(initial.ObjectTTLConfig, updated.ObjectTTLConfig) {
 		if err := h.Authorizer.Authorize(ctx, principal, authorization.DELETE, authorization.CollectionsData(className)...); err != nil {
@@ -1676,27 +1679,23 @@ func validateCreateUpdateOnlyBounds(parsed, initialParsed schemaConfig.VectorInd
 
 // validateNewTargetVectors checks each named vector the schema does not store
 // yet. Its name must be valid and short enough for its index's file names,
-// and its vectorizer must be exactly one module. A stored invalid name is
-// accepted, after confirming it with the leader, so its class can still be
+// and its vectorizer must be exactly one module. A stored name that fails these
+// is accepted, after confirming it with the leader, so its class can still be
 // updated.
 func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
-	var stored []string
+	stored := map[string]error{}
 	for targetVector, cfg := range class.VectorConfig {
+		nameErr := h.targetVectorNameError(targetVector, cfg.VectorIndexType)
 		if initial != nil {
 			if _, ok := initial.VectorConfig[targetVector]; ok {
-				if schema.ValidateTargetVectorName(targetVector) != nil {
-					stored = append(stored, targetVector)
+				if nameErr != nil {
+					stored[targetVector] = nameErr
 				}
 				continue
 			}
 		}
-		if err := schema.ValidateTargetVectorName(targetVector); err != nil {
-			return err
-		}
-		if maxLen := helpers.MaxTargetVectorNameLen(cfg.VectorIndexType); len(targetVector) > maxLen {
-			return fmt.Errorf("class.VectorConfig target vector name %q is not valid. "+
-				"Target vector name should not be longer than %d characters for vector index type %q",
-				targetVector, maxLen, cfg.VectorIndexType)
+		if nameErr != nil {
+			return nameErr
 		}
 		if err := schema.ValidateTargetVectorVectorizer(cfg.Vectorizer); err != nil {
 			return err
@@ -1714,10 +1713,24 @@ func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
 	if vcls, ok := vclasses[class.Class]; ok && vcls.Class != nil {
 		leaderVectorConfig = vcls.VectorConfig
 	}
-	for _, targetVector := range stored {
+	for targetVector, nameErr := range stored {
 		if _, ok := leaderVectorConfig[targetVector]; !ok {
-			return schema.ValidateTargetVectorName(targetVector)
+			return nameErr
 		}
+	}
+	return nil
+}
+
+// targetVectorNameError returns why targetVector cannot name a new vector with
+// an index of indexType, or nil.
+func (h *Handler) targetVectorNameError(targetVector, indexType string) error {
+	if err := schema.ValidateTargetVectorName(targetVector); err != nil {
+		return err
+	}
+	if maxLen := helpers.MaxTargetVectorNameLen(indexType); len(targetVector) > maxLen {
+		return fmt.Errorf("class.VectorConfig target vector name %q is not valid. "+
+			"Target vector name should not be longer than %d characters for vector index type %q",
+			targetVector, maxLen, indexType)
 	}
 	return nil
 }

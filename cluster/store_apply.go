@@ -29,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/schema"
+	"github.com/weaviate/weaviate/cluster/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
@@ -58,6 +59,14 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 		defer st.collectionAddLocks.Unlock(ns)
 	}
 
+	// Serialize AddProperty per class so the case-variant check in
+	// [schema.SchemaManager.PreApplyFilter] judges against a schema that
+	// includes the previous add.
+	if req.Type == api.ApplyRequest_TYPE_ADD_PROPERTY {
+		st.propertyAddLocks.Lock(req.Class)
+		defer st.propertyAddLocks.Unlock(req.Class)
+	}
+
 	// Tenant deletes, tenant updates and class deletes hold taskMovementLocks shared until they apply, so a submit waits for them.
 	collection, task, err := st.taskOrMovementCollection(req)
 	if err != nil {
@@ -81,6 +90,12 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 	// up in.
 	if err := st.waitLeaderFSMCaughtUp(); err != nil {
 		return 0, err
+	}
+
+	if req.Type == api.ApplyRequest_TYPE_ADD_PROPERTY {
+		if err := st.applyCommittedIfClassMissing(req.Class); err != nil {
+			return 0, err
+		}
 	}
 
 	// Parse the underlying command before pre execute filtering to avoid queryinf the schema is the underlying command
@@ -118,6 +133,22 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 		return 0, fmt.Errorf("response returned from raft apply is not of type Response instead got: %T, this should not happen", futureResponse)
 	}
 	return resp.Version, resp.Error
+}
+
+// applyCommittedIfClassMissing runs a barrier when the leader's schema does not
+// hold class. A follower can apply a committed ADD_CLASS before the leader's FSM
+// does, and the case-variant check cannot judge a class it cannot read.
+func (st *Store) applyCommittedIfClassMissing(class string) error {
+	rn := st.raft.Load()
+	if rn == nil || st.SchemaReader().ReadOnlyClass(class) != nil {
+		return nil
+	}
+
+	if err := rn.Barrier(st.applyTimeout).Error(); err != nil {
+		st.log.Warnf("leader barrier for missing class %q failed: %v", class, err)
+		return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
+	}
+	return nil
 }
 
 // admitPropose refuses a command whose namespace is not in a state that admits

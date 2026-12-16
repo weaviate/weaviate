@@ -431,6 +431,20 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 		}
 	}
 
+	// Names differing only in letter case would merge into one schema property
+	// while the migrator builds buckets under the new exact name. Exact matches
+	// stay allowed: they are upserts. store.Execute serializes AddProperty per
+	// class, so the properties read here include every earlier add.
+	if req.Type == command.ApplyRequest_TYPE_ADD_PROPERTY {
+		apr := &command.AddPropertyRequest{}
+		if err := json.Unmarshal(req.SubCommand, apr); err != nil {
+			return fmt.Errorf("%w: %w", ErrBadRequest, err)
+		}
+		if err := s.rejectCaseVariantProperties(req.Class, apr.Properties); err != nil {
+			return err
+		}
+	}
+
 	// Older nodes apply a delete that names no tenant as a delete of every
 	// tenant, so it must never be committed.
 	if req.Type == command.ApplyRequest_TYPE_DELETE_TENANT {
@@ -471,6 +485,32 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 	return nil
 }
 
+func (s *SchemaManager) rejectCaseVariantProperties(class string, props []*models.Property) error {
+	var existing []string
+	if err := s.schema.Read(class, false, func(c *models.Class, _ *sharding.State) error {
+		existing = make([]string, len(c.Properties))
+		for i, p := range c.Properties {
+			existing[i] = p.Name
+		}
+		return nil
+	}); err != nil {
+		// Store.Execute runs a barrier before this filter when the class is missing,
+		// so a class still missing here does not exist; the apply reports it.
+		return nil
+	}
+
+	incoming := make([]string, 0, len(props))
+	for _, p := range props {
+		if p != nil {
+			incoming = append(incoming, p.Name)
+		}
+	}
+	if err := entSchema.CaseVariantConflict(class, existing, incoming); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	return nil
+}
+
 func (s *SchemaManager) Load(ctx context.Context, nodeID string) error {
 	if err := s.db.Open(ctx); err != nil {
 		return err
@@ -496,6 +536,13 @@ func (s *SchemaManager) ReloadDBFromSchema(ctx context.Context) {
 
 	// ReloadLocalDB only opens classes the schema still names.
 	s.dropOrphanedClasses()
+
+	names := s.schema.classNames()
+	owned := make([]string, 0, len(names))
+	for name := range names {
+		owned = append(owned, name)
+	}
+	s.db.WarnUnownedIndexDirs(context.Background(), owned)
 }
 
 func (s *SchemaManager) Close(ctx context.Context) (err error) {

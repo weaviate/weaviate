@@ -155,18 +155,24 @@ func TestUpdateClass_StoredInvalidTargetVectorName(t *testing.T) {
 
 // HFresh derives longer file names from the vector name than the other index
 // types, so a name within the general limit can still be too long for it.
+var targetVectorNameLengthCases = []struct {
+	indexType string
+	nameLen   int
+	valid     bool
+}{
+	{indexType: vectorindex.VectorIndexTypeHFresh, nameLen: 220, valid: true},
+	{indexType: vectorindex.VectorIndexTypeHFresh, nameLen: 221},
+	{indexType: vectorindex.VectorIndexTypeHFresh, nameLen: schema.TargetVectorNameMaxLength},
+	{indexType: vectorindex.VectorIndexTypeHNSW, nameLen: schema.TargetVectorNameMaxLength, valid: true},
+	{indexType: vectorindex.VectorIndexTypeFLAT, nameLen: schema.TargetVectorNameMaxLength, valid: true},
+	{indexType: vectorindex.VectorIndexTypeDYNAMIC, nameLen: schema.TargetVectorNameMaxLength, valid: true},
+}
+
 func TestAddClass_TargetVectorNameTooLongForIndexType(t *testing.T) {
-	for _, tc := range []struct {
-		indexType string
-		nameLen   int
-		valid     bool
-	}{
-		{indexType: vectorindex.VectorIndexTypeHFresh, nameLen: 221},
-		{indexType: vectorindex.VectorIndexTypeHFresh, nameLen: schema.TargetVectorNameMaxLength},
-		{indexType: vectorindex.VectorIndexTypeHNSW, nameLen: schema.TargetVectorNameMaxLength, valid: true},
-	} {
+	for _, tc := range targetVectorNameLengthCases {
 		t.Run(fmt.Sprintf("%s/%d", tc.indexType, tc.nameLen), func(t *testing.T) {
 			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			handler.asyncIndexingEnabled = true
 			fakeSchemaManager.On("AddClass", mock.Anything, mock.Anything).Return(nil).Maybe()
 			fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return(nil).Maybe()
 
@@ -174,7 +180,7 @@ func TestAddClass_TargetVectorNameTooLongForIndexType(t *testing.T) {
 			cfg.VectorIndexType = tc.indexType
 			class := &models.Class{
 				Class:             "Book",
-				VectorConfig:      map[string]models.VectorConfig{"a" + strings.Repeat("b", tc.nameLen-1): cfg},
+				VectorConfig:      map[string]models.VectorConfig{strings.Repeat("a", tc.nameLen): cfg},
 				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
 			}
 			_, _, err := handler.AddClass(context.Background(), nil, class)
@@ -182,8 +188,44 @@ func TestAddClass_TargetVectorNameTooLongForIndexType(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			require.ErrorContains(t, err, "should not be longer than 220 characters")
+			require.ErrorContains(t, err, `should not be longer than 220 characters for vector index type "hfresh"`)
 			fakeSchemaManager.AssertNotCalled(t, "AddClass", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+func TestUpdateClass_AddedTargetVectorNameTooLongForIndexType(t *testing.T) {
+	const className = "Book"
+	for _, tc := range targetVectorNameLengthCases {
+		t.Run(fmt.Sprintf("%s/%d", tc.indexType, tc.nameLen), func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			handler.asyncIndexingEnabled = true
+			stored := &models.Class{
+				Class:             className,
+				VectorConfig:      map[string]models.VectorConfig{"existing": namedVectorConfig()},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			fakeSchemaManager.On("ReadOnlyClass", className).Return(stored)
+			fakeSchemaManager.On("QueryReadOnlyClasses", []string{className}).
+				Return(map[string]versioned.Class{className: {Class: stored}}, nil)
+			fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+
+			cfg := namedVectorConfig()
+			cfg.VectorIndexType = tc.indexType
+			err := handler.UpdateClass(context.Background(), nil, className, &models.Class{
+				Class: className,
+				VectorConfig: map[string]models.VectorConfig{
+					"existing":                      namedVectorConfig(),
+					strings.Repeat("a", tc.nameLen): cfg,
+				},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			})
+			if tc.valid {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, `should not be longer than 220 characters for vector index type "hfresh"`)
+			fakeSchemaManager.AssertNotCalled(t, "ReplaceClass", mock.Anything, mock.Anything)
 		})
 	}
 }
@@ -298,6 +340,55 @@ func TestUpdateClass_StoredInvalidTargetVectorNameConfirmedByLeader(t *testing.T
 				return
 			}
 			require.Error(t, err)
+			fakeSchemaManager.AssertNotCalled(t, "ReplaceClass", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// A stored name too long for its index files is kept only while the leader
+// still stores it. A lagging node must not re-introduce one the leader removed.
+func TestUpdateClass_StoredTooLongTargetVectorNameConfirmedByLeader(t *testing.T) {
+	const className = "Book"
+	long := strings.Repeat("a", 225)
+	hfresh := models.VectorConfig{
+		VectorIndexType: "hfresh",
+		Vectorizer:      map[string]interface{}{"text2vec-contextionary": map[string]interface{}{}},
+	}
+	tests := []struct {
+		name         string
+		leaderVecs   map[string]models.VectorConfig
+		wantRejected bool
+	}{
+		{name: "leader still stores the name", leaderVecs: map[string]models.VectorConfig{"existing": namedVectorConfig(), long: hfresh}},
+		{name: "leader no longer stores the name", leaderVecs: map[string]models.VectorConfig{"existing": namedVectorConfig()}, wantRejected: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			handler.asyncIndexingEnabled = true
+			stale := &models.Class{
+				Class:             className,
+				VectorConfig:      map[string]models.VectorConfig{"existing": namedVectorConfig(), long: hfresh},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			leader := &models.Class{Class: className, VectorConfig: tt.leaderVecs, ReplicationConfig: &models.ReplicationConfig{Factor: 1}}
+			fakeSchemaManager.On("ReadOnlyClass", className).Return(stale)
+			fakeSchemaManager.On("QueryReadOnlyClasses", []string{className}).
+				Return(map[string]versioned.Class{className: {Class: leader}}, nil)
+			fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+
+			updated := &models.Class{
+				Class:             className,
+				Description:       "changed",
+				VectorConfig:      map[string]models.VectorConfig{"existing": namedVectorConfig(), long: hfresh},
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			err := ReplaceClassInternal(handler, context.Background(), className, updated)
+			if !tt.wantRejected {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "should not be longer than 220 characters")
 			fakeSchemaManager.AssertNotCalled(t, "ReplaceClass", mock.Anything, mock.Anything)
 		})
 	}
