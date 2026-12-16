@@ -22,8 +22,9 @@ import (
 )
 
 type SelectionMMR struct {
-	Limit   uint32  `json:"limit"`
-	Balance float32 `json:"balance"`
+	Limit       uint32  `json:"limit"`
+	Balance     float32 `json:"balance"`
+	MinDistance float32 `json:"minDistance"`
 }
 
 type Selection struct {

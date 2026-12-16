@@ -14,6 +14,7 @@ package selection
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/weaviate/weaviate/entities/searchparams"
 )
@@ -42,7 +43,11 @@ func New(
 		if sel.MMR.Balance < 0 || sel.MMR.Balance > 1 {
 			return nil, fmt.Errorf("MMR balance must be between 0 and 1")
 		}
-		return newMMRSelector(distFn, vecForID, k, sel.MMR.Balance), nil
+		// the negated form also rejects NaN
+		if !(sel.MMR.MinDistance >= 0) || math.IsInf(float64(sel.MMR.MinDistance), 1) {
+			return nil, fmt.Errorf("MMR min distance must be a finite number of at least 0")
+		}
+		return newMMRSelector(distFn, vecForID, k, sel.MMR.Balance, sel.MMR.MinDistance), nil
 	}
 	return nil, nil
 }

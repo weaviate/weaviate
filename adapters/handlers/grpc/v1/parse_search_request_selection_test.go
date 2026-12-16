@@ -12,10 +12,14 @@
 package v1
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/entities/models"
+	vectorIndex "github.com/weaviate/weaviate/entities/vectorindex/common"
+	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/usecases/byteops"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -190,5 +194,73 @@ func TestParseSelectionMultiVectorRejected(t *testing.T) {
 		}, cfg)
 		require.NoError(t, err)
 		require.NotNil(t, out.Selection)
+	})
+}
+
+func TestParseSelectionMinDistance(t *testing.T) {
+	parser := NewParser(false, getClass, nil, false)
+	cfg := &config.Config{QueryDefaults: config.QueryDefaults{Limit: 10}}
+
+	mmr := func(minDistance *float32) *pb.Selection {
+		return &pb.Selection{Selection: &pb.Selection_Mmr{
+			Mmr: &pb.Selection_MMR{Limit: ptr(uint32(3)), Balance: ptr(float32(1)), MinDistance: minDistance},
+		}}
+	}
+
+	tests := []struct {
+		name        string
+		collection  string
+		minDistance *float32
+		want        float32
+		wantErr     string
+	}{
+		{name: "unset leaves it disabled", collection: classname},
+		{name: "zero leaves it disabled", collection: classname, minDistance: ptr(float32(0))},
+		{name: "positive value is carried over", collection: classname, minDistance: ptr(float32(0.05)), want: 0.05},
+		{name: "negative errors", collection: classname, minDistance: ptr(float32(-0.1)), wantErr: "MMR min distance"},
+		{name: "NaN errors", collection: classname, minDistance: ptr(float32(math.NaN())), wantErr: "MMR min distance"},
+		{name: "infinite errors", collection: classname, minDistance: ptr(float32(math.Inf(1))), wantErr: "MMR min distance"},
+		{name: "dot distance errors", collection: dotClass, minDistance: ptr(float32(0.05)), wantErr: "dot distance"},
+		{name: "dot distance without it is allowed", collection: dotClass},
+		{name: "dot distance with zero is allowed", collection: dotClass, minDistance: ptr(float32(0))},
+	}
+	for _, tt := range tests {
+		reqs := map[string]*pb.SearchRequest{
+			"near_vector": {
+				Collection: tt.collection,
+				NearVector: &pb.NearVector{
+					VectorBytes: byteops.Fp32SliceToBytes([]float32{1, 2, 3}),
+					Selection:   mmr(tt.minDistance),
+				},
+			},
+			"hybrid": {
+				Collection:   tt.collection,
+				HybridSearch: &pb.Hybrid{Query: "q", Selection: mmr(tt.minDistance)},
+			},
+		}
+		for kind, req := range reqs {
+			t.Run(tt.name+" on "+kind, func(t *testing.T) {
+				out, err := parser.Search(req, cfg)
+				if tt.wantErr != "" {
+					require.Error(t, err)
+					require.Contains(t, err.Error(), tt.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				require.NotNil(t, out.Selection)
+				require.Equal(t, tt.want, out.Selection.MMR.MinDistance)
+			})
+		}
+	}
+
+	t.Run("distance is resolved per target vector", func(t *testing.T) {
+		class := &models.Class{VectorConfig: map[string]models.VectorConfig{
+			"dot": {VectorIndexConfig: hnsw.UserConfig{Distance: vectorIndex.DistanceDot}},
+			"cos": {VectorIndexConfig: hnsw.UserConfig{Distance: vectorIndex.DistanceCosine}},
+		}}
+		require.Equal(t, vectorIndex.DistanceDot, targetVectorDistance(class, "dot"))
+		require.Equal(t, vectorIndex.DistanceCosine, targetVectorDistance(class, "cos"))
+		require.Empty(t, targetVectorDistance(class, "missing"))
+		require.Empty(t, targetVectorDistance(class, ""))
 	})
 }
