@@ -2391,11 +2391,6 @@ func parseClusterConfig() (cluster.Config, error) {
 		cfg.DataBindPort = cfg.GossipBindPort + 1
 	}
 
-	cfg.IgnoreStartupSchemaSync = entcfg.Enabled(
-		os.Getenv("CLUSTER_IGNORE_SCHEMA_SYNC"))
-	cfg.SkipSchemaSyncRepair = entcfg.Enabled(
-		os.Getenv("CLUSTER_SKIP_SCHEMA_REPAIR"))
-
 	basicAuthUsername := os.Getenv("CLUSTER_BASIC_AUTH_USERNAME")
 	basicAuthPassword := os.Getenv("CLUSTER_BASIC_AUTH_PASSWORD")
 

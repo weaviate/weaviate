@@ -330,7 +330,7 @@ func hasStalePartialReindexState(
 	// Sidecar bucket dirs, minus the ones backing a completed-but-deferred
 	// migration — those are live state the sweep must preserve.
 	for _, name := range names {
-		if !isSidecarDirOf(name, mainBucketName) {
+		if !schema.IsSidecarDirOf(name, mainBucketName) {
 			continue
 		}
 		if !committed.preservesBucket(name) {

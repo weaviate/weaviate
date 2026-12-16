@@ -67,6 +67,12 @@ func (o *AssignRoleToUserReader) ReadResponse(response runtime.ClientResponse, c
 			return nil, err
 		}
 		return nil, result
+	case 422:
+		result := NewAssignRoleToUserUnprocessableEntity()
+		if err := result.readResponse(response, consumer, o.formats); err != nil {
+			return nil, err
+		}
+		return nil, result
 	case 500:
 		result := NewAssignRoleToUserInternalServerError()
 		if err := result.readResponse(response, consumer, o.formats); err != nil {
@@ -383,6 +389,74 @@ func (o *AssignRoleToUserNotFound) GetPayload() *models.ErrorResponse {
 }
 
 func (o *AssignRoleToUserNotFound) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	o.Payload = new(models.ErrorResponse)
+
+	// response payload
+	if err := consumer.Consume(response.Body(), o.Payload); err != nil && err != io.EOF {
+		return err
+	}
+
+	return nil
+}
+
+// NewAssignRoleToUserUnprocessableEntity creates a AssignRoleToUserUnprocessableEntity with default headers values
+func NewAssignRoleToUserUnprocessableEntity() *AssignRoleToUserUnprocessableEntity {
+	return &AssignRoleToUserUnprocessableEntity{}
+}
+
+/*
+AssignRoleToUserUnprocessableEntity describes a response with status code 422, with default header values.
+
+RBAC is disabled on this cluster, or the request contains invalid values.
+*/
+type AssignRoleToUserUnprocessableEntity struct {
+	Payload *models.ErrorResponse
+}
+
+// IsSuccess returns true when this assign role to user unprocessable entity response has a 2xx status code
+func (o *AssignRoleToUserUnprocessableEntity) IsSuccess() bool {
+	return false
+}
+
+// IsRedirect returns true when this assign role to user unprocessable entity response has a 3xx status code
+func (o *AssignRoleToUserUnprocessableEntity) IsRedirect() bool {
+	return false
+}
+
+// IsClientError returns true when this assign role to user unprocessable entity response has a 4xx status code
+func (o *AssignRoleToUserUnprocessableEntity) IsClientError() bool {
+	return true
+}
+
+// IsServerError returns true when this assign role to user unprocessable entity response has a 5xx status code
+func (o *AssignRoleToUserUnprocessableEntity) IsServerError() bool {
+	return false
+}
+
+// IsCode returns true when this assign role to user unprocessable entity response a status code equal to that given
+func (o *AssignRoleToUserUnprocessableEntity) IsCode(code int) bool {
+	return code == 422
+}
+
+// Code gets the status code for the assign role to user unprocessable entity response
+func (o *AssignRoleToUserUnprocessableEntity) Code() int {
+	return 422
+}
+
+func (o *AssignRoleToUserUnprocessableEntity) Error() string {
+	return fmt.Sprintf("[POST /authz/users/{id}/assign][%d] assignRoleToUserUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *AssignRoleToUserUnprocessableEntity) String() string {
+	return fmt.Sprintf("[POST /authz/users/{id}/assign][%d] assignRoleToUserUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *AssignRoleToUserUnprocessableEntity) GetPayload() *models.ErrorResponse {
+	return o.Payload
+}
+
+func (o *AssignRoleToUserUnprocessableEntity) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
 
 	o.Payload = new(models.ErrorResponse)
 

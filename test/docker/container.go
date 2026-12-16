@@ -16,6 +16,7 @@ import (
 	"math/rand"
 	"os"
 	"strconv"
+	"sync"
 
 	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
@@ -125,10 +126,25 @@ func (d *DockerContainer) RaftRPCURI() string {
 }
 
 func (d *DockerContainer) GetEndpoint(name EndpointName) string {
-	if endpoint, ok := d.endpoints[name]; ok {
+	if endpoint, ok := d.getEndpoints()[name]; ok {
 		return endpoint.uri
 	}
 	return ""
+}
+
+// endpointsMu guards DockerContainer.endpoints. A published map is replaced, never modified.
+var endpointsMu sync.RWMutex
+
+func (d *DockerContainer) getEndpoints() map[EndpointName]endpoint {
+	endpointsMu.RLock()
+	defer endpointsMu.RUnlock()
+	return d.endpoints
+}
+
+func (d *DockerContainer) setEndpoints(endpoints map[EndpointName]endpoint) {
+	endpointsMu.Lock()
+	defer endpointsMu.Unlock()
+	d.endpoints = endpoints
 }
 
 func (d *DockerContainer) Container() testcontainers.Container {

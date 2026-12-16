@@ -315,15 +315,30 @@ func (h *HFresh) AddMulti(ctx context.Context, docID uint64, vectors [][]float32
 	if len(vectors) == 0 || len(vectors[0]) == 0 {
 		return errors.New("multi-vector cannot be empty")
 	}
+	// checked before the once below, a rejected insert must not fix the dimensions of an empty index
+	for i, v := range vectors[1:] {
+		if len(v) != len(vectors[0]) {
+			return fmt.Errorf("multi-vector has inconsistent dimensions: vector[0] has %d but vector[%d] has %d",
+				len(vectors[0]), i+1, len(v))
+		}
+	}
 
 	// the muvera encoding must operate on normalized tokens for cosine so
 	// that the FDE dot product approximates the cosine-based MaxSim used
 	// during rescoring
 	vectors = h.normalizeMultiVec(vectors)
 
+	// checked on every insert, the once below runs a single time
+	if err := h.muveraEncoder.ConfigError(); err != nil {
+		return err
+	}
+
 	var initErr error
 	h.trackMuveraOnce.Do(func() {
-		h.muveraEncoder.InitEncoder(len(vectors[0]))
+		if err := h.muveraEncoder.InitEncoder(len(vectors[0])); err != nil {
+			initErr = err
+			return
+		}
 		capture := &muveraDataCapture{}
 		if err := h.muveraEncoder.PersistMuvera(capture); err != nil {
 			initErr = errors.Wrap(err, "persist muvera data")
@@ -335,6 +350,11 @@ func (h *HFresh) AddMulti(ctx context.Context, docID uint64, vectors [][]float32
 	})
 	if initErr != nil {
 		return initErr
+	}
+	// a shorter token would panic the encoder, a longer one would be silently truncated
+	if muveraDims := h.muveraEncoder.Dimensions(); len(vectors[0]) != muveraDims {
+		return fmt.Errorf("new node has a multi-vector with dimension %d. "+
+			"Existing nodes have dimensions %d", len(vectors[0]), muveraDims)
 	}
 
 	encoded := h.muveraEncoder.EncodeDoc(vectors)

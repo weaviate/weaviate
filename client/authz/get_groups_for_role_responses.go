@@ -68,6 +68,12 @@ func (o *GetGroupsForRoleReader) ReadResponse(response runtime.ClientResponse, c
 			return nil, err
 		}
 		return nil, result
+	case 422:
+		result := NewGetGroupsForRoleUnprocessableEntity()
+		if err := result.readResponse(response, consumer, o.formats); err != nil {
+			return nil, err
+		}
+		return nil, result
 	case 500:
 		result := NewGetGroupsForRoleInternalServerError()
 		if err := result.readResponse(response, consumer, o.formats); err != nil {
@@ -389,6 +395,74 @@ func (o *GetGroupsForRoleNotFound) String() string {
 }
 
 func (o *GetGroupsForRoleNotFound) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	return nil
+}
+
+// NewGetGroupsForRoleUnprocessableEntity creates a GetGroupsForRoleUnprocessableEntity with default headers values
+func NewGetGroupsForRoleUnprocessableEntity() *GetGroupsForRoleUnprocessableEntity {
+	return &GetGroupsForRoleUnprocessableEntity{}
+}
+
+/*
+GetGroupsForRoleUnprocessableEntity describes a response with status code 422, with default header values.
+
+RBAC is disabled on this cluster.
+*/
+type GetGroupsForRoleUnprocessableEntity struct {
+	Payload *models.ErrorResponse
+}
+
+// IsSuccess returns true when this get groups for role unprocessable entity response has a 2xx status code
+func (o *GetGroupsForRoleUnprocessableEntity) IsSuccess() bool {
+	return false
+}
+
+// IsRedirect returns true when this get groups for role unprocessable entity response has a 3xx status code
+func (o *GetGroupsForRoleUnprocessableEntity) IsRedirect() bool {
+	return false
+}
+
+// IsClientError returns true when this get groups for role unprocessable entity response has a 4xx status code
+func (o *GetGroupsForRoleUnprocessableEntity) IsClientError() bool {
+	return true
+}
+
+// IsServerError returns true when this get groups for role unprocessable entity response has a 5xx status code
+func (o *GetGroupsForRoleUnprocessableEntity) IsServerError() bool {
+	return false
+}
+
+// IsCode returns true when this get groups for role unprocessable entity response a status code equal to that given
+func (o *GetGroupsForRoleUnprocessableEntity) IsCode(code int) bool {
+	return code == 422
+}
+
+// Code gets the status code for the get groups for role unprocessable entity response
+func (o *GetGroupsForRoleUnprocessableEntity) Code() int {
+	return 422
+}
+
+func (o *GetGroupsForRoleUnprocessableEntity) Error() string {
+	return fmt.Sprintf("[GET /authz/roles/{id}/group-assignments][%d] getGroupsForRoleUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *GetGroupsForRoleUnprocessableEntity) String() string {
+	return fmt.Sprintf("[GET /authz/roles/{id}/group-assignments][%d] getGroupsForRoleUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *GetGroupsForRoleUnprocessableEntity) GetPayload() *models.ErrorResponse {
+	return o.Payload
+}
+
+func (o *GetGroupsForRoleUnprocessableEntity) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	o.Payload = new(models.ErrorResponse)
+
+	// response payload
+	if err := consumer.Consume(response.Body(), o.Payload); err != nil && err != io.EOF {
+		return err
+	}
 
 	return nil
 }

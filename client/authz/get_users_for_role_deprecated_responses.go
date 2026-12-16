@@ -70,6 +70,12 @@ func (o *GetUsersForRoleDeprecatedReader) ReadResponse(response runtime.ClientRe
 			return nil, err
 		}
 		return nil, result
+	case 422:
+		result := NewGetUsersForRoleDeprecatedUnprocessableEntity()
+		if err := result.readResponse(response, consumer, o.formats); err != nil {
+			return nil, err
+		}
+		return nil, result
 	case 500:
 		result := NewGetUsersForRoleDeprecatedInternalServerError()
 		if err := result.readResponse(response, consumer, o.formats); err != nil {
@@ -452,6 +458,74 @@ func (o *GetUsersForRoleDeprecatedGone) GetPayload() *models.ErrorResponse {
 }
 
 func (o *GetUsersForRoleDeprecatedGone) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	o.Payload = new(models.ErrorResponse)
+
+	// response payload
+	if err := consumer.Consume(response.Body(), o.Payload); err != nil && err != io.EOF {
+		return err
+	}
+
+	return nil
+}
+
+// NewGetUsersForRoleDeprecatedUnprocessableEntity creates a GetUsersForRoleDeprecatedUnprocessableEntity with default headers values
+func NewGetUsersForRoleDeprecatedUnprocessableEntity() *GetUsersForRoleDeprecatedUnprocessableEntity {
+	return &GetUsersForRoleDeprecatedUnprocessableEntity{}
+}
+
+/*
+GetUsersForRoleDeprecatedUnprocessableEntity describes a response with status code 422, with default header values.
+
+RBAC is disabled on this cluster.
+*/
+type GetUsersForRoleDeprecatedUnprocessableEntity struct {
+	Payload *models.ErrorResponse
+}
+
+// IsSuccess returns true when this get users for role deprecated unprocessable entity response has a 2xx status code
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) IsSuccess() bool {
+	return false
+}
+
+// IsRedirect returns true when this get users for role deprecated unprocessable entity response has a 3xx status code
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) IsRedirect() bool {
+	return false
+}
+
+// IsClientError returns true when this get users for role deprecated unprocessable entity response has a 4xx status code
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) IsClientError() bool {
+	return true
+}
+
+// IsServerError returns true when this get users for role deprecated unprocessable entity response has a 5xx status code
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) IsServerError() bool {
+	return false
+}
+
+// IsCode returns true when this get users for role deprecated unprocessable entity response a status code equal to that given
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) IsCode(code int) bool {
+	return code == 422
+}
+
+// Code gets the status code for the get users for role deprecated unprocessable entity response
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) Code() int {
+	return 422
+}
+
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) Error() string {
+	return fmt.Sprintf("[GET /authz/roles/{id}/users][%d] getUsersForRoleDeprecatedUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) String() string {
+	return fmt.Sprintf("[GET /authz/roles/{id}/users][%d] getUsersForRoleDeprecatedUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) GetPayload() *models.ErrorResponse {
+	return o.Payload
+}
+
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
 
 	o.Payload = new(models.ErrorResponse)
 

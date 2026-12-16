@@ -119,6 +119,14 @@ func (s *Raft) FSMHasCaughtUp() bool {
 	return s.store.FSMHasCaughtUp()
 }
 
+// readyToPlan is the rebalance planner's gate. The wait is last, so only a
+// leader starts a barrier. It can block for the apply timeout, so it must not
+// run inside an FSM apply; the planner calls it on its own goroutine.
+func (s *Raft) readyToPlan() bool {
+	return s.store.IsLeader() && s.store.Ready() && s.store.FSMHasCaughtUp() &&
+		s.store.waitLeaderFSMCaughtUp() == nil
+}
+
 func (s *Raft) SchemaReader() schema.SchemaReader {
 	return s.store.SchemaReader()
 }
