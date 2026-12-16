@@ -29,9 +29,8 @@ import (
 )
 
 const (
-	// maxRaftAuthLevel is the highest raft auth level. At this level the
-	// cluster enforces raft auth. Level 0 is before enforcement, and the
-	// level rises only once.
+	// maxRaftAuthLevel is the highest raft auth level, at which the cluster
+	// enforces.
 	maxRaftAuthLevel = 1
 	// raftAuthProbeTimeout bounds one probe of a member's raft auth secret.
 	raftAuthProbeTimeout = 5 * time.Second
@@ -42,8 +41,7 @@ const (
 
 var (
 	// raftAuthLevelKey is the raft.db key holding the agreed raft auth level.
-	raftAuthLevelKey = []byte("weaviate_raft_auth_level")
-	// errAuthProbeNotConfigured is returned by probeAuth when no probe function is set.
+	raftAuthLevelKey          = []byte("weaviate_raft_auth_level")
 	errAuthProbeNotConfigured = errors.New("raft auth probe is not configured")
 )
 
@@ -53,8 +51,6 @@ func (st *Store) setAuthProbe(probe func(ctx context.Context, nodeID, raftAddr s
 	st.authProbe = probe
 }
 
-// probeAuth runs the probe function against the member nodeID at raftAddr,
-// or returns errAuthProbeNotConfigured when none is set.
 func (st *Store) probeAuth(ctx context.Context, nodeID, raftAddr string) (uint32, error) {
 	if st.authProbe == nil {
 		return 0, errAuthProbeNotConfigured
@@ -88,19 +84,17 @@ func (st *Store) runAuthProposer(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// maybeRaiseAuthLevel proposes raft auth level 1, which makes the cluster
-// enforce. It does so only when every other member of the latest
-// configuration, non-voters included, proves the secret. It acts only on a
-// leader that has a secret, while the agreed level is 0.
+// maybeRaiseAuthLevel proposes raft auth level 1 once every other member of the
+// latest configuration, non-voters included, proves the secret. It acts only on
+// a leader that has a secret, while the agreed level is 0.
 // RAFT_AUTH_DISABLE_ENFORCEMENT on this leader does not stop it.
 //
 // It first waits for the leader's FSM to catch up, so a new leader does not
-// judge on state it has not applied. It probes without holding authMu. Under
-// authMu it proposes only if this node still leads in the same term, the
-// agreed level is unchanged, and the configuration's servers are the ones it
-// probed. A join changes the configuration only under authMu, so a member
-// that joined during the probes stops the proposal, and the next call probes
-// it too.
+// judge on state it has not applied. It probes without authMu. Under authMu it
+// proposes only if it still leads in the same term, the agreed level is
+// unchanged and the servers are the ones it probed. A join changes the
+// configuration only under authMu, so a member that joined during the probes
+// stops the proposal, and the next call probes it too.
 func (st *Store) maybeRaiseAuthLevel(ctx context.Context) {
 	if !st.authGuard.Enabled() || st.authGuard.Agreed() >= maxRaftAuthLevel || !st.IsLeader() {
 		return

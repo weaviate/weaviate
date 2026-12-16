@@ -148,8 +148,6 @@ func NewClient(r rpcAddressResolver, rpcMessageMaxSize int, authGuard *raftauth.
 	}
 }
 
-// transportCredentials returns raft auth credentials when the guard holds a
-// secret, and insecure credentials otherwise.
 func (cl *Client) transportCredentials() credentials.TransportCredentials {
 	if raftAuthEnabled(cl.authGuard) {
 		return raftauth.ClientCredentials(cl.authGuard)

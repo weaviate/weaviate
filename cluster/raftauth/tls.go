@@ -55,8 +55,7 @@ var (
 	notBefore = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	notAfter  = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 
-	// levelProtos holds the level protocol of each level, indexed by level:
-	// 0 before enforcement and 1 under it.
+	// levelProtos holds each level's ALPN protocol, indexed by level.
 	levelProtos = []string{levelProto(0), levelProto(1)}
 )
 
@@ -173,7 +172,6 @@ func (g *Guard) newServerConfig(withLevel bool) *tls.Config {
 	return cfg
 }
 
-// serverConfig returns the TLS server config for port p.
 func (g *Guard) serverConfig(p port) (*tls.Config, error) {
 	if !g.Enabled() {
 		return nil, errNoSecret
@@ -200,9 +198,8 @@ func (g *Guard) clientConfig(nextProtos ...string) (*tls.Config, error) {
 	}, nil
 }
 
-// handshakeTLS runs conn's handshake, on the client or the server side. The
-// deadline is handshakeTimeout from now, or ctx's deadline if that is earlier.
-// It clears the deadline afterwards.
+// handshakeTLS runs conn's client or server handshake under a deadline of
+// handshakeTimeout, or ctx's deadline if that is earlier.
 func handshakeTLS(ctx context.Context, conn *tls.Conn) error {
 	deadline := time.Now().Add(handshakeTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {

@@ -30,8 +30,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
-// These are the values of the reason label of
-// weaviate_raft_auth_handshake_failures_total.
+// Reason label values of weaviate_raft_auth_handshake_failures_total.
 const (
 	reasonLegacy  = "legacy"
 	reasonTLS     = "tls"
@@ -57,9 +56,7 @@ var (
 )
 
 // Guard holds the raft auth certificates and levels, and enforces raft auth on
-// every connection of both Raft ports. The agreed level is 0 before
-// enforcement and 1 once the cluster enforces. A node enforces while its
-// working level is 1.
+// every connection of both Raft ports.
 type Guard struct {
 	// pool holds only the authority derived from the secret. pool, cert and
 	// the server configs are nil when no secret is set.
@@ -86,13 +83,9 @@ type Guard struct {
 	conns map[*trackedConn]struct{}
 }
 
-// NewGuard returns a Guard for the node nodeID, holding secret. While
-// disableEnforcement is true the node does not enforce; a nil value reads as
-// false. When a secret is set, NewGuard derives the authority from it and
-// issues this node a certificate naming nodeID, both in memory only. An empty
-// secret means no secret is set. It registers its metrics on reg only when a
-// secret is set, so a node with no secret exposes no raft auth metric.
-// Every method is safe to call on a guard with no secret.
+// NewGuard returns a Guard for node nodeID. An empty secret means no secret is
+// set: the guard then never enforces and registers no metric on reg, and every
+// method stays safe to call. A nil disableEnforcement reads as false.
 func NewGuard(secret string, disableEnforcement *runtime.DynamicValue[bool], nodeID string, reg prometheus.Registerer, logger logrus.FieldLogger) *Guard {
 	g := &Guard{
 		disableEnforcement: disableEnforcement,
@@ -184,12 +177,10 @@ func (g *Guard) Raise(n uint32) {
 	g.logMissingSecret()
 }
 
-// ApplyEnforcementSetting applies a change of RAFT_AUTH_DISABLE_ENFORCEMENT.
-// It sets the level gauges. If the node now enforces, it closes every
-// connection that skipped TLS, on both ports and in both directions, as Raise
-// does. track also holds mu when it reads the setting. So when this call
-// turns enforcement on, a legacy connection either registered first and this
-// call closes it, or it comes later and track refuses it.
+// ApplyEnforcementSetting applies a change of RAFT_AUTH_DISABLE_ENFORCEMENT. If
+// the node now enforces, it closes every tracked connection, as Raise does.
+// track reads the setting under mu too, so a legacy connection either
+// registered first and is closed here, or comes later and is refused.
 func (g *Guard) ApplyEnforcementSetting() {
 	g.mu.Lock()
 	g.setLevelGauges()
@@ -284,21 +275,17 @@ func (g *Guard) reject(port, reason string, remote net.Addr, err error) {
 	l.Warnf("raft auth: rejected connection: %s", truncate(err.Error(), maxFallbackErrLen))
 }
 
-// accept applies the acceptor rule to a raw connection on port p. If the
-// first byte opens a TLS record, it runs the TLS server handshake and returns
-// the *tls.Conn. A guard with no secret declines such a connection instead:
-// it closes it and logs it at Debug only. Any other connection is legacy.
-// Before enforcement, accept tracks a legacy connection and hands it on with
-// the peeked byte put back. While the node enforces, it refuses the
-// connection. On any other error, accept closes conn and counts the
-// rejection.
+// accept applies the acceptor rule of the package doc to a raw connection on
+// port p. It returns a *tls.Conn, or a tracked legacy connection with the
+// peeked byte put back. On any error it closes conn. Every rejection is
+// counted, except a TLS connection that a guard with no secret declines.
 func (g *Guard) accept(conn net.Conn, p port) (net.Conn, error) {
 	c, _, err := g.acceptHandshake(conn, p)
 	return c, err
 }
 
-// acceptHandshake does what accept does. It also reports whether the
-// returned connection is a TLS connection: false means a legacy connection.
+// acceptHandshake does what accept does, and also reports whether the returned
+// connection is TLS rather than legacy.
 func (g *Guard) acceptHandshake(conn net.Conn, p port) (net.Conn, bool, error) {
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 
@@ -346,7 +333,6 @@ func (g *Guard) acceptHandshake(conn net.Conn, p port) (net.Conn, bool, error) {
 	return nil, false, errLegacyRefused
 }
 
-// serverTLS runs the TLS server handshake for port p on conn.
 func (g *Guard) serverTLS(conn net.Conn, p port) (*tls.Conn, error) {
 	cfg, err := g.serverConfig(p)
 	if err != nil {

@@ -279,10 +279,8 @@ func newLoggedGuard(t *testing.T, level uint32, secret string) (*Guard, *logrust
 	return newSettingGuard(t, testNode, nil, level, secret)
 }
 
-// newSettingGuard returns a guard for node nodeID holding secret, with its
-// agreed level seeded to level. The guard reads disableEnforcement as its
-// setting. It also returns a hook that records the guard's log entries at
-// Debug and above.
+// newSettingGuard works like newLoggedGuard, for node nodeID and with
+// disableEnforcement as the guard's setting.
 func newSettingGuard(t *testing.T, nodeID string, disableEnforcement *runtime.DynamicValue[bool], level uint32, secret string) (*Guard, *logrustest.Hook) {
 	t.Helper()
 	logger, hook := logrustest.NewNullLogger()
@@ -332,7 +330,6 @@ func tracked(g *Guard) int {
 	return len(g.conns)
 }
 
-// clientConfig returns g's TLS client config offering nextProtos.
 func clientConfig(t *testing.T, g *Guard, nextProtos ...string) *tls.Config {
 	t.Helper()
 	cfg, err := g.clientConfig(nextProtos...)
@@ -429,7 +426,6 @@ func exchangeTLS(cfg *tls.Config, state *tls.ConnectionState) func(net.Conn) err
 	}
 }
 
-// dialWithGuard runs the TLS client handshake with g's client config.
 func dialWithGuard(g *Guard) func(net.Conn) error {
 	return func(c net.Conn) error {
 		cfg, err := g.clientConfig()

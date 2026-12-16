@@ -305,9 +305,8 @@ weaviate_raft_auth_level{kind="working"} 1
 	})
 }
 
-// trackPipe tracks one end of a new in-memory pipe in g, failing t if g
-// refuses it. It returns the tracked connection and the other end, and
-// closes both when the test ends.
+// trackPipe tracks one end of a new in-memory pipe in g, and returns the
+// tracked connection and the other end.
 func trackPipe(t *testing.T, g *Guard) (net.Conn, net.Conn) {
 	t.Helper()
 	c, p := net.Pipe()
@@ -358,7 +357,6 @@ func requireHooked(t *testing.T, g *Guard, h *logrustest.Hook) {
 	require.Equal(t, "raft_auth_setting", e.Data["action"], "the hook records the guard's log lines")
 }
 
-// entriesAt returns the entries h recorded at level.
 func entriesAt(h *logrustest.Hook, level logrus.Level) []*logrus.Entry {
 	var out []*logrus.Entry
 	for _, e := range h.AllEntries() {

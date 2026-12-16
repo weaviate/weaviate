@@ -34,11 +34,10 @@ var (
 	errNotTCP          = errors.New("local address is not a TCP address")
 )
 
-// streamLayer is a raft.StreamLayer over TCP that applies the guard's
-// acceptor and dialler rules. Its listen and dial logic is copied from
-// raft.TCPStreamLayer. Code outside the raft package cannot reuse that type:
-// its fields and its constructor are unexported, and the exported
-// constructors return a transport with the layer hidden inside.
+// streamLayer is a raft.StreamLayer over TCP that applies the guard's acceptor
+// and dialler rules. Its listen and dial logic is copied from
+// raft.TCPStreamLayer, which cannot be reused: its fields and constructor are
+// unexported, and the exported constructors hide the layer inside a transport.
 type streamLayer struct {
 	guard     *Guard
 	advertise net.Addr
@@ -167,14 +166,11 @@ func (l *streamLayer) Addr() net.Addr {
 }
 
 // Dial dials address within timeout. With no secret it returns a plaintext
-// connection, tracked in the guard. With the secret it runs the TLS client
-// handshake and returns the *tls.Conn, accepting any server certificate
-// issued under the authority. Before enforcement it redials in plaintext in
-// two cases. First, the peer closes before any TLS reply, as an old raft
-// transport and a node with no secret do. Second, this node refuses the
-// peer's certificate, as when the peer holds another secret; it logs that
-// case at Warn. Any other failure, and every failure while the node enforces,
-// is an error.
+// connection. With the secret it starts TLS, and before enforcement redials in
+// plaintext when the peer closes before any TLS reply, as an old raft transport
+// and a node with no secret do, or when this node refuses the peer's
+// certificate (logged at Warn). Every other failure, and every failure while
+// the node enforces, is an error. The guard tracks each plaintext connection.
 func (l *streamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
 	// A zero timeout means no timeout, as for net.DialTimeout.
 	ctx := context.Background()
@@ -226,9 +222,6 @@ func (l *streamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (n
 	return l.trackLegacy(conn)
 }
 
-// trackLegacy tracks conn, a plaintext connection this layer dialled, in the
-// guard. If the guard refuses it because the node now enforces, trackLegacy
-// closes conn and returns errLegacyRefused.
 func (l *streamLayer) trackLegacy(conn net.Conn) (net.Conn, error) {
 	tc, ok := l.guard.track(conn)
 	if !ok {

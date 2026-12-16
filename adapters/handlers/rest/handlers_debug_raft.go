@@ -21,11 +21,10 @@ import (
 	"github.com/weaviate/weaviate/usecases/license"
 )
 
-// setupRaftDebugHandlers registers the RAFT debug endpoints on mux.
-// The admin endpoints are operator escape hatches (see the self-recovery
-// runbook). The acceptance suite also uses them. They are registered only
-// when self-recovery is not off. GET /debug/raft/auth does not depend on the
-// self-recovery mode.
+// setupRaftDebugHandlers registers the RAFT debug endpoints on mux. The admin
+// endpoints are operator escape hatches (see the self-recovery runbook), also
+// used by the acceptance suite, and are registered only when self-recovery is
+// not off. GET /debug/raft/auth does not depend on the self-recovery mode.
 func setupRaftDebugHandlers(mux *http.ServeMux, selfRecoveryMode license.Mode, raft *cluster.Raft,
 	raftAuth func() (agreed, working uint32, enforcementDisabled, enabled bool), logger logrus.FieldLogger,
 ) {
@@ -57,10 +56,9 @@ func setupRaftDebugHandlers(mux *http.ServeMux, selfRecoveryMode license.Mode, r
 	}))
 }
 
-// setupRaftAuthDebugHandler registers GET /debug/raft/auth on mux. The
-// endpoint reports this node's raft auth levels. It registers nothing when no
-// raft auth secret is set, so a node without one answers 404 on that path. It
-// does not depend on the self-recovery mode.
+// setupRaftAuthDebugHandler registers GET /debug/raft/auth on mux, which
+// reports this node's raft auth levels. A node with no raft auth secret
+// registers nothing, so it answers 404 on that path.
 func setupRaftAuthDebugHandler(mux *http.ServeMux, raftAuth func() (agreed, working uint32, enforcementDisabled, enabled bool), logger logrus.FieldLogger) {
 	if _, _, _, enabled := raftAuth(); !enabled {
 		return
@@ -68,7 +66,6 @@ func setupRaftAuthDebugHandler(mux *http.ServeMux, raftAuth func() (agreed, work
 	mux.HandleFunc("/debug/raft/auth", raftAuthHandler(raftAuth, logger))
 }
 
-// raftAuthHandler serves GET /debug/raft/auth from raftAuth.
 func raftAuthHandler(raftAuth func() (agreed, working uint32, enforcementDisabled, enabled bool), logger logrus.FieldLogger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

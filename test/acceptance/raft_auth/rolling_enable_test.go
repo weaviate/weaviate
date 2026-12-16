@@ -102,16 +102,13 @@ var (
 	enforcementDisabled = raftAuthStatus{AgreedLevel: 1, EnforcementDisabled: true, SecretConfigured: true}
 )
 
-// TestRaftAuthRollingEnable turns on raft auth in a running 3-node cluster
-// that starts on a released image, one node at a time. The first run gives
-// each node this build and the secret in one rolling restart. The second run
-// gives each node this build first and the secret in a later restart. It then
-// moves the cluster back to the released image, and then to this build
-// without the secret. Both runs check that the cluster raises itself to level 1, that level 1
-// refuses unauthenticated Raft traffic on both Raft ports, and that
-// raft_auth_disable_enforcement in the runtime overrides file turns that off
-// on a running node. After each step that changes a node, a round of schema
-// changes and replicated writes goes through every node.
+// TestRaftAuthRollingEnable turns on raft auth in a running 3-node cluster that
+// starts on a released image, one node at a time. The first run gives each node
+// this build and the secret in one rolling restart. The second gives each node
+// this build first and the secret in a later restart, then moves the cluster
+// back to the released image and on to this build without the secret. After
+// each step that changes a node, a round of schema changes and replicated
+// writes goes through every node.
 func TestRaftAuthRollingEnable(t *testing.T) {
 	secretEnv := map[string]string{"RAFT_AUTH_SECRET": raftAuthSecret}
 
@@ -124,10 +121,9 @@ func TestRaftAuthRollingEnable(t *testing.T) {
 		t.Run("rolling restart after rollout", func(t *testing.T) {
 			for n := range 3 {
 				c.replaceWatchingRaftPorts(t, n, secretEnv)
-				// The node reads the level from raft.db before either Raft
-				// port accepts a connection, so its first read must already
-				// show enforcement. Waiting here would hide a node that
-				// started lower.
+				// This read does not wait. It passes on a node that started
+				// lower and has since caught up; the start-up watch above is
+				// what catches that node.
 				c.requireLevels(t, n, enforcing)
 				c.requireEnforced(t, n)
 				c.settle(t, n)
@@ -384,17 +380,15 @@ func (c *rollingCluster) requireEnv(t *testing.T, n int, env map[string]string) 
 	}
 }
 
-// replaceWatchingRaftPorts replaces node n like replace, and watches both
-// Raft ports while the new container starts. The watch runs from when the new
-// container is running until ReplaceNodeWithEnv returns, which is after the
-// node reports ready. Every 100ms the watch starts a round on its own
-// goroutine, so a call that stalls holds up only its own round. Each round
-// tries each port twice: once with the secret and once without it. The test
+// replaceWatchingRaftPorts replaces node n like replace, and watches both Raft
+// ports from when the new container is running until ReplaceNodeWithEnv
+// returns, which is after the node reports ready. Every 100ms the watch starts
+// a round on its own goroutine, so a call that stalls holds up only its own
+// round. Each round tries each port with the secret and without it. The test
 // fails if the node accepts any attempt without the secret (see stockAttempt
 // and insecureAttempt). It also fails unless at least two rounds were paired
-// before ready (see pairedBefore). Without such rounds, the watch never saw
-// the ports open before the node was ready. When this check fails, the
-// failure prints what every round saw.
+// before ready (see pairedBefore): without them the watch never saw the ports
+// open before the node was ready. That failure prints what every round saw.
 func (c *rollingCluster) replaceWatchingRaftPorts(t *testing.T, n int, set map[string]string) {
 	t.Helper()
 	env := c.replacementEnv(t, n, set)
@@ -599,7 +593,6 @@ func notReady(err error) bool {
 	return !errors.As(err, &netErr) || !netErr.Timeout()
 }
 
-// timed runs f and returns its result and how long it took.
 func timed[T any](f func() T) (T, time.Duration) {
 	start := time.Now()
 	v := f()
@@ -647,11 +640,10 @@ func watchRecord(found time.Duration, lookups int, rounds []watchRound, ready ti
 	return b.String()
 }
 
-// startedPorts finds the running container that mounts volume and is not
-// oldID. It returns the host address of that container's ports 8080, 8300
-// and 8301, keyed by container port. It returns nil until such a container
-// exists and publishes all three. It returns an error if a docker command
-// fails.
+// startedPorts finds the running container that mounts volume and is not oldID,
+// and returns the host address of its ports 8080, 8300 and 8301, keyed by
+// container port. It returns nil until such a container publishes all three,
+// and an error if a docker command fails.
 func startedPorts(ctx context.Context, host, volume, oldID string) (map[string]string, error) {
 	out, err := exec.CommandContext(ctx, "docker", "ps", "-q", "--no-trunc", "--filter", "volume="+volume).Output()
 	if err != nil {
@@ -1174,13 +1166,12 @@ func peerClosed(err error) bool {
 }
 
 // insecureAttempt sends a Query with insecure credentials to the Raft gRPC
-// address addr. The attempt counts as accepted if the server ever spoke
-// HTTP/2 on the connection, whatever the call returned. An error alone is not
-// a refusal: before its store is open, a node that took the connection
-// answers with an error status. A call that ran to its deadline also counts
-// as accepted, like a read timeout in stockAttempt. The server may have taken
-// the connection and left it unanswered. The attempt counts as refused if the
-// call failed before its deadline and the server never spoke.
+// address addr. The attempt counts as accepted if the server ever spoke HTTP/2
+// on the connection, whatever the call returned: before its store is open, a
+// node that took the connection answers with an error status. A call that ran
+// to its deadline also counts as accepted, like a read timeout in stockAttempt.
+// The attempt counts as refused if the call failed before its deadline and the
+// server never spoke.
 func (c *rollingCluster) insecureAttempt(addr string) attempt {
 	var spoke serverSpoke
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(&spoke))
@@ -1221,7 +1212,6 @@ func (s *serverSpoke) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context
 
 func (s *serverSpoke) HandleConn(context.Context, stats.ConnStats) {}
 
-// requireRefused fails unless a was refused.
 func requireRefused(t *testing.T, a attempt, what string, n int) {
 	t.Helper()
 	require.Equalf(t, refused, a.outcome, "%s to weaviate-%d: %s, error %v", what, n, a.outcome, a.err)

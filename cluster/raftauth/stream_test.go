@@ -557,8 +557,6 @@ func entriesAbove(h *logrustest.Hook, level logrus.Level) []*logrus.Entry {
 	return out
 }
 
-// hasAction reports whether h recorded an entry at level whose action field
-// is action.
 func hasAction(h *logrustest.Hook, level logrus.Level, action string) bool {
 	for _, e := range h.AllEntries() {
 		if e.Level == level && e.Data["action"] == action {
@@ -607,7 +605,6 @@ func serveRPCs(t *testing.T, trans *raft.NetworkTransport) *rpcIDs {
 	return heard
 }
 
-// addrProvider maps server IDs to addresses.
 type addrProvider map[raft.ServerID]raft.ServerAddress
 
 func (p addrProvider) ServerAddr(id raft.ServerID) (raft.ServerAddress, error) {

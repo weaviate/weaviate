@@ -28,16 +28,14 @@ const (
 
 	// frameHeaderLen is the length of an HTTP/2 frame header: a 24-bit
 	// payload length, an 8-bit type, 8 bits of flags and a 32-bit stream id.
-	frameHeaderLen = 9
-	// frameTypeSettings is the type of an HTTP/2 SETTINGS frame.
+	frameHeaderLen    = 9
 	frameTypeSettings = 0x4
 	// maxFirstFrameLen is the largest frame payload HTTP/2 allows before the
 	// peers exchange settings.
 	maxFirstFrameLen = 16384
-	// maxFallbackErrLen is the longest handshake error text a log line
-	// carries. The error can list the names in the peer's certificate, or the
-	// cipher suites and protocols the peer offers, so the peer decides how
-	// long it is.
+	// maxFallbackErrLen caps the handshake error text in a log line. The peer
+	// controls its length: the error can list the peer's certificate names, or
+	// the cipher suites and protocols it offers.
 	maxFallbackErrLen = 512
 )
 
@@ -46,8 +44,8 @@ const (
 // NoSecurity.
 type AuthInfo struct {
 	credentials.CommonAuthInfo
-	// Handshake is true for a TLS connection. It is false for a legacy
-	// connection, on both the client and the server side.
+	// Handshake is true for a TLS connection and false for a legacy one, on
+	// both the client and the server side.
 	Handshake bool
 }
 
@@ -98,18 +96,15 @@ func (c *transportCredentials) ServerHandshake(rawConn net.Conn) (net.Conn, cred
 	return conn, authInfo(handshake), nil
 }
 
-// ClientHandshake always starts TLS and offers h2. Before enforcement it
-// redials in plaintext in two cases. First, the reply is not TLS, as from an
-// old server or one with no secret. Second, this client refuses the server's
-// certificate, as when the server holds another secret. It logs the first
-// case at Debug and the second at Warn. Before enforcement anyone on the
-// network path can already force plaintext by answering without TLS, so
-// refusing the certificate protects nothing. While the node enforces, both
-// failures are returned as errors. The fallback lets a node reach both old
-// peers and enforcing peers.
+// ClientHandshake starts TLS and offers h2. Before enforcement it redials in
+// plaintext when the reply is not TLS (logged at Debug) or when it refuses the
+// server's certificate (logged at Warn). Refusing the certificate protects
+// nothing at that point: anyone on the network path can already force plaintext
+// by answering without TLS. Every other failure, and every failure while the
+// node enforces, is an error.
+//
 // It returns the redialled connection without reading from it, so grpc sends
-// its preface first; see firstFrameConn. Any other failure is returned as an
-// error.
+// its preface first; see firstFrameConn.
 func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	cfg, err := c.guard.clientConfig(alpnH2)
 	if err != nil {
@@ -153,9 +148,6 @@ func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, ra
 	return legacy, authInfo(false), nil
 }
 
-// logCertFallback logs at Warn that a dial on port p to remote falls back to
-// plaintext because this node refused the peer's certificate, with err cut
-// to maxFallbackErrLen bytes.
 func (g *Guard) logCertFallback(p port, remote string, err error) {
 	g.logger.WithFields(logrus.Fields{
 		"action": "raft_auth_fallback",
@@ -164,7 +156,6 @@ func (g *Guard) logCertFallback(p port, remote string, err error) {
 	}).Warnf("raft auth: peer's certificate did not verify, falling back to plaintext: %s", truncate(err.Error(), maxFallbackErrLen))
 }
 
-// truncate returns s cut to limit bytes, with "..." appended if it was cut.
 func truncate(s string, limit int) string {
 	if len(s) <= limit {
 		return s
@@ -172,16 +163,15 @@ func truncate(s string, limit int) string {
 	return s[:limit] + "..."
 }
 
-// firstFrameConn wraps a plaintext redial that is handed to grpc. grpc writes
-// its preface, then waits for the server's first HTTP/2 frame with no
-// deadline. watchFirstFrame sets a read deadline for that wait. Read clears it
-// once the whole frame has arrived.
+// firstFrameConn wraps a plaintext redial handed to grpc. grpc writes its
+// preface, then waits for the server's first HTTP/2 frame with no deadline. So
+// watchFirstFrame sets a read deadline, and Read clears it once that frame has
+// fully arrived.
 //
-// Read returns the socket's bytes unchanged. Until the first frame has fully
-// arrived, Read also checks it. The frame must be SETTINGS, with at most
-// maxFirstFrameLen payload bytes. If it is not, the Read that completes the
-// frame header returns an error and 0 bytes. An old grpc server sends its
-// SETTINGS frame first, so a working old peer always passes.
+// Read passes the socket's bytes through unchanged. The first frame must be
+// SETTINGS with at most maxFirstFrameLen payload bytes; otherwise the Read that
+// completes its header returns an error and 0 bytes. An old grpc server sends
+// SETTINGS first, so a working old peer always passes.
 //
 // Only Read uses the fields below. grpc calls Read from one goroutine.
 type firstFrameConn struct {
@@ -189,17 +179,13 @@ type firstFrameConn struct {
 	header [frameHeaderLen]byte
 	// headerSeen counts the header bytes read so far.
 	headerSeen int
-	// Once the header is complete, payloadLeft counts the payload bytes not
-	// yet read, until the frame is whole.
+	// payloadLeft counts the payload bytes not yet read, once the header is
+	// complete.
 	payloadLeft int
-	// whole is true once the frame has fully arrived and the deadline is
-	// cleared.
+	// whole is true once the frame has fully arrived.
 	whole bool
 }
 
-// watchFirstFrame sets conn's read deadline to handshakeTimeout from now, or
-// to ctx's deadline if that is sooner. It returns conn wrapped in a
-// firstFrameConn.
 func watchFirstFrame(ctx context.Context, conn net.Conn) *firstFrameConn {
 	deadline := time.Now().Add(handshakeTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {

@@ -562,10 +562,9 @@ func startFallbackServer(t *testing.T, redial func(net.Conn)) string {
 }
 
 // startReplyServer answers the first connection it accepts with reply, then
-// reads from it until the client closes it. It closes every later connection
-// at once. It sends the remote address of each connection it accepts on the
-// returned channel, in the order it accepts them, and returns the listen
-// address.
+// reads from it until the client closes it. It closes every later connection at
+// once. The channel carries the remote address of each accepted connection, in
+// order.
 func startReplyServer(t *testing.T, reply []byte) (string, <-chan string) {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")

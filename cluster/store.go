@@ -654,13 +654,12 @@ func (st *Store) Open(ctx context.Context) (err error) {
 	return nil
 }
 
-// openLogStore creates WorkDir, opens raft.db, and seeds the raft auth guard
-// with the level stored there. This makes the level known before either Raft
-// port accepts a connection. It returns an error when the agreed level is 1,
+// openLogStore opens raft.db and seeds the raft auth guard with the level
+// stored there, so the level is known before either Raft port accepts a
+// connection. It fails when the agreed level is 1,
 // RAFT_AUTH_DISABLE_ENFORCEMENT is false and no secret is set. A second call
-// does nothing until closeLogStore runs. This matters because Service.Open
-// calls it before init does, and bbolt blocks if the same file is opened
-// twice.
+// does nothing until closeLogStore runs: Service.Open calls it before init
+// does, and bbolt blocks if the same file is opened twice.
 func (st *Store) openLogStore() error {
 	if st.logStore != nil {
 		return nil
