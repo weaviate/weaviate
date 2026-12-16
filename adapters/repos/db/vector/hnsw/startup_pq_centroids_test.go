@@ -159,6 +159,7 @@ func TestRestart_PQCentroidsChangedInConfig(t *testing.T) {
 				multi := shape.multivector.Enabled
 				tempDir := t.TempDir()
 				store := testinghelpers.NewDummyStoreFromFolder(tempDir, t)
+				t.Cleanup(func() { require.NoError(t, store.Shutdown(ctx)) })
 				config := func(logger *logrus.Logger) Config {
 					cfg := indexConfig("pq-centroids", tempDir, logger, vectors, distancer.NewDotProductProvider())
 					cfg.Logger = logger
