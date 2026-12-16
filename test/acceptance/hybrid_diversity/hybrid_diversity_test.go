@@ -167,4 +167,46 @@ func TestHybridDiversitySelection(t *testing.T) {
 		assert.Contains(t, balance0IDs, baselineIDs[0],
 			"the seed (most relevant) object should remain in the diverse set")
 	})
+
+	// The six objects form three clusters whose members are within 0.001 cosine
+	// distance of each other, so a min distance leaves one result per cluster.
+	minDistanceSelection := func(limit uint32) *pb.Selection {
+		sel := mmrSelection(limit, 1.0)
+		sel.GetMmr().MinDistance = float32Ptr(0.01)
+		return sel
+	}
+	minDistanceReqs := func(limit uint32) map[string]*pb.SearchRequest {
+		hybrid := hybridReq(minDistanceSelection(limit))
+		hybrid.Limit = 6
+		return map[string]*pb.SearchRequest{
+			"hybrid": hybrid,
+			"near vector": {
+				Collection:  className,
+				Limit:       6,
+				Metadata:    &pb.MetadataRequest{Uuid: true},
+				NearVector:  &pb.NearVector{VectorBytes: queryVec, Selection: minDistanceSelection(limit)},
+				Uses_127Api: true,
+			},
+		}
+	}
+
+	for name, req := range minDistanceReqs(6) {
+		t.Run("min distance returns a short page on "+name, func(t *testing.T) {
+			resp, err := grpcClient.Search(ctx, req)
+			require.NoError(t, err)
+			require.Len(t, resp.Results, 3)
+			assert.Equal(t, baselineIDs[0], resp.Results[0].Metadata.Id)
+		})
+	}
+
+	for name, req := range minDistanceReqs(2) {
+		t.Run("min distance fills the page from deeper in the window on "+name, func(t *testing.T) {
+			resp, err := grpcClient.Search(ctx, req)
+			require.NoError(t, err)
+			require.Len(t, resp.Results, 2)
+			assert.Equal(t, baselineIDs[0], resp.Results[0].Metadata.Id)
+			assert.NotContains(t, baselineIDs[1:], resp.Results[1].Metadata.Id,
+				"second result must come from another cluster")
+		})
+	}
 }

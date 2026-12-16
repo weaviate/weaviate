@@ -714,7 +714,7 @@ func migrationReservedDirName(h string) bool {
 }
 
 // A positive shape rule, not a denylist, so it refuses stores added later
-// too. Deliberately as weak as [isSidecarDirOf]: weaviate/weaviate#12621.
+// too. Deliberately as weak as [schema.IsSidecarDirOf]: weaviate/weaviate#12621.
 func migrationHandleIsSidecarShaped(h string) bool {
 	tail, ok := strings.CutPrefix(h, migrationPropertyBucketPrefix)
 	if !ok {

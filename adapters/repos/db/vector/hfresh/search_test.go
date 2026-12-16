@@ -747,3 +747,93 @@ func TestSearchUsesPooledReadsWhenConfigured(t *testing.T) {
 	require.Greater(t, pooledCalls.Load(), int64(0),
 		"rescore must read through the pooled with-view thunk when available")
 }
+
+// More than the first page of 100 matches makes SearchByVectorDistance page:
+// every page must run a new search, also past rescoreLimit.
+func TestSearchByVectorDistancePages(t *testing.T) {
+	const dims, matching, nonMatching = 32, 1500, 500
+
+	query := make([]float32, dims)
+	query[0] = 1
+	far := make([]float32, dims)
+	far[1] = 1
+	vectors := make([][]float32, matching+nonMatching)
+	for i := range vectors {
+		vectors[i] = query
+		if i >= matching {
+			vectors[i] = far
+		}
+	}
+	index := newSearchTestIndex(t, vectors, nil)
+	require.Less(t, int(index.rescoreLimit), matching)
+
+	for _, tc := range []struct {
+		maxLimit int64
+		want     int
+	}{
+		{maxLimit: -1, want: matching},
+		{maxLimit: 10_000, want: matching},
+		{maxLimit: 1000, want: 1000},
+		{maxLimit: 50, want: 50},
+		{maxLimit: 0, want: 0},
+	} {
+		t.Run(fmt.Sprintf("maxLimit=%d", tc.maxLimit), func(t *testing.T) {
+			ids, _, err := index.SearchByVectorDistance(t.Context(), query, 0.5, tc.maxLimit, nil)
+			require.NoError(t, err)
+			require.Len(t, ids, tc.want)
+			seen := make(map[uint64]struct{}, len(ids))
+			for _, id := range ids {
+				require.Less(t, id, uint64(matching))
+				require.NotContains(t, seen, id, "duplicate id")
+				seen[id] = struct{}{}
+			}
+		})
+	}
+
+	t.Run("canceled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, _, err := index.SearchByVectorDistance(ctx, query, 0.5, -1, nil)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+// The multi-vector counterpart of TestSearchByVectorDistancePages.
+func TestSearchByMultiVectorDistancePages(t *testing.T) {
+	const matching, nonMatching = 250, 50
+
+	query := [][]float32{{1, 0, 0, 0}, {0, 1, 0, 0}}
+	far := [][]float32{{0, 0, 1, 0}, {0, 0, 0, 1}}
+	tf := createMuveraHFreshIndex(t, withDistanceProvider(distancer.NewCosineDistanceProvider()))
+	for i := range matching + nonMatching {
+		doc := query
+		if i >= matching {
+			doc = far
+		}
+		addMultiVectorToIndex(t, &tf, uint64(i), doc)
+	}
+
+	for _, tc := range []struct {
+		maxLimit int64
+		want     int
+	}{
+		{maxLimit: -1, want: matching},
+		{maxLimit: 10_000, want: matching},
+		{maxLimit: 150, want: 150},
+		{maxLimit: 50, want: 50},
+		{maxLimit: 0, want: 0},
+	} {
+		t.Run(fmt.Sprintf("maxLimit=%d", tc.maxLimit), func(t *testing.T) {
+			ids, dists, err := tf.Index.SearchByMultiVectorDistance(t.Context(), query, 0.5, tc.maxLimit, nil)
+			require.NoError(t, err)
+			require.Len(t, ids, tc.want)
+			require.Len(t, dists, tc.want)
+			seen := make(map[uint64]struct{}, len(ids))
+			for _, id := range ids {
+				require.Less(t, id, uint64(matching))
+				require.NotContains(t, seen, id, "duplicate id")
+				seen[id] = struct{}{}
+			}
+		})
+	}
+}
