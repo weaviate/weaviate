@@ -21,7 +21,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/sagemakerruntime"
 	"github.com/pkg/errors"
@@ -177,11 +176,9 @@ type Settings struct {
 }
 
 type Client struct {
-	awsAccessKey    string
-	awsSecret       string
-	awsSessionToken string
-	httpClient      *http.Client
-	logger          logrus.FieldLogger
+	credentials *Credentials
+	httpClient  *http.Client
+	logger      logrus.FieldLogger
 }
 
 func New(awsAccessKey, awsSecret, awsSessionToken string,
@@ -189,11 +186,9 @@ func New(awsAccessKey, awsSecret, awsSessionToken string,
 	logger logrus.FieldLogger,
 ) *Client {
 	return &Client{
-		awsAccessKey:    awsAccessKey,
-		awsSecret:       awsSecret,
-		awsSessionToken: awsSessionToken,
-		httpClient:      modulecomponents.NewBaseHttpClient(timeout),
-		logger:          logger,
+		credentials: NewCredentials(awsAccessKey, awsSecret, awsSessionToken),
+		httpClient:  modulecomponents.NewBaseHttpClient(timeout),
+		logger:      logger,
 	}
 }
 
@@ -250,33 +245,25 @@ func (c *Client) vectorizeMultiModal(ctx context.Context, texts, images []string
 
 func (c *Client) vectorize(ctx context.Context, texts, images []string, settings Settings,
 ) ([][]float32, [][]float32, error) {
-	accessKey, err := c.getAwsAccessKey(ctx)
-	if err != nil {
-		return nil, nil, errors.Wrapf(err, "AWS Access Key")
-	}
-	secretKey, err := c.getAwsAccessSecret(ctx)
-	if err != nil {
-		return nil, nil, errors.Wrapf(err, "AWS Secret Key")
-	}
 	if err := modulecomponents.ValidateAWSRegion(settings.Region); err != nil {
 		return nil, nil, enterrors.NewErrModulePrecondition(err)
 	}
-	awsSessionToken, err := c.getAwsSessionToken(ctx)
+	credentials, err := c.credentials.Provider(ctx, settings.Region)
 	if err != nil {
 		return nil, nil, err
 	}
 	maxRetries := 5
 
 	if settings.Service == Bedrock {
-		return c.sendBedrockRequest(ctx, texts, images, accessKey, secretKey, awsSessionToken, maxRetries, settings)
+		return c.sendBedrockRequest(ctx, texts, images, credentials, maxRetries, settings)
 	} else {
-		return c.sendSagemakerRequest(ctx, texts, accessKey, secretKey, awsSessionToken, maxRetries, settings)
+		return c.sendSagemakerRequest(ctx, texts, credentials, maxRetries, settings)
 	}
 }
 
 func (c *Client) sendBedrockRequest(ctx context.Context,
 	texts, images []string,
-	awsKey, awsSecret, awsSessionToken string,
+	credentials aws.CredentialsProvider,
 	maxRetries int,
 	settings Settings,
 ) ([][]float32, [][]float32, error) {
@@ -284,14 +271,14 @@ func (c *Client) sendBedrockRequest(ctx context.Context,
 	if strings.Contains(model, "amazon.") {
 		var textEmbeddings, imageEmbeddings [][]float32
 		for i := range texts {
-			embeddings, err := c.invokeAmazonModel(ctx, texts[i], "", awsKey, awsSecret, awsSessionToken, maxRetries, settings)
+			embeddings, err := c.invokeAmazonModel(ctx, texts[i], "", credentials, maxRetries, settings)
 			if err != nil {
 				return nil, nil, fmt.Errorf("amazon: %w", err)
 			}
 			textEmbeddings = append(textEmbeddings, embeddings)
 		}
 		for i := range images {
-			embeddings, err := c.invokeAmazonModel(ctx, "", images[i], awsKey, awsSecret, awsSessionToken, maxRetries, settings)
+			embeddings, err := c.invokeAmazonModel(ctx, "", images[i], credentials, maxRetries, settings)
 			if err != nil {
 				return nil, nil, fmt.Errorf("amazon: %w", err)
 			}
@@ -302,13 +289,13 @@ func (c *Client) sendBedrockRequest(ctx context.Context,
 		var textEmbeddings, imageEmbeddings [][]float32
 		var err error
 		if len(texts) > 0 {
-			textEmbeddings, err = c.invokeCohereModel(ctx, texts, nil, awsKey, awsSecret, awsSessionToken, maxRetries, settings)
+			textEmbeddings, err = c.invokeCohereModel(ctx, texts, nil, credentials, maxRetries, settings)
 			if err != nil {
 				return nil, nil, fmt.Errorf("cohere: %w", err)
 			}
 		}
 		if len(images) > 0 {
-			imageEmbeddings, err = c.invokeCohereModel(ctx, nil, images, awsKey, awsSecret, awsSessionToken, maxRetries, settings)
+			imageEmbeddings, err = c.invokeCohereModel(ctx, nil, images, credentials, maxRetries, settings)
 			if err != nil {
 				return nil, nil, fmt.Errorf("cohere: %w", err)
 			}
@@ -321,7 +308,7 @@ func (c *Client) sendBedrockRequest(ctx context.Context,
 
 func (c *Client) invokeAmazonModel(ctx context.Context,
 	text, image string,
-	awsKey, awsSecret, awsSessionToken string,
+	credentials aws.CredentialsProvider,
 	maxRetries int,
 	settings Settings,
 ) ([]float32, error) {
@@ -331,7 +318,7 @@ func (c *Client) invokeAmazonModel(ctx context.Context,
 	} else {
 		req = c.createAmazonTitanBody(text, image, settings)
 	}
-	result, err := c.invokeModel(ctx, req, awsKey, awsSecret, awsSessionToken, maxRetries, settings)
+	result, err := c.invokeModel(ctx, req, credentials, maxRetries, settings)
 	if err != nil {
 		return nil, fmt.Errorf("invoke model: %w", err)
 	}
@@ -344,12 +331,12 @@ func (c *Client) invokeAmazonModel(ctx context.Context,
 
 func (c *Client) invokeCohereModel(ctx context.Context,
 	texts, images []string,
-	awsKey, awsSecret, awsSessionToken string,
+	credentials aws.CredentialsProvider,
 	maxRetries int,
 	settings Settings,
 ) ([][]float32, error) {
 	req := c.createCohereBody(texts, images, settings)
-	result, err := c.invokeModel(ctx, req, awsKey, awsSecret, awsSessionToken, maxRetries, settings)
+	result, err := c.invokeModel(ctx, req, credentials, maxRetries, settings)
 	if err != nil {
 		return nil, fmt.Errorf("invoke model: %w", err)
 	}
@@ -422,7 +409,7 @@ func (c *Client) ptrString(in string) *string {
 
 func (c *Client) invokeModel(ctx context.Context,
 	req any,
-	awsKey, awsSecret, awsSessionToken string,
+	credentials aws.CredentialsProvider,
 	maxRetries int,
 	settings Settings,
 ) (*bedrockruntime.InvokeModelOutput, error) {
@@ -434,7 +421,7 @@ func (c *Client) invokeModel(ctx context.Context,
 		return nil, fmt.Errorf("failed to marshal request for model %s: %w", model, err)
 	}
 
-	sdkConfig, err := c.getConfig(ctx, awsKey, awsSecret, awsSessionToken, region, maxRetries)
+	sdkConfig, err := c.getConfig(ctx, credentials, region, maxRetries)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load AWS configuration: %w", err)
 	}
@@ -485,7 +472,7 @@ func (c *Client) parseBedrockAmazonResponse(bodyBytes []byte, statusCode int) ([
 
 func (c *Client) sendSagemakerRequest(ctx context.Context,
 	texts []string,
-	awsKey, awsSecret, awsSessionToken string,
+	credentials aws.CredentialsProvider,
 	maxRetries int,
 	settings Settings,
 ) ([][]float32, [][]float32, error) {
@@ -499,7 +486,7 @@ func (c *Client) sendSagemakerRequest(ctx context.Context,
 		return nil, nil, errors.Wrapf(err, "marshal body")
 	}
 
-	sdkConfig, err := c.getConfig(ctx, awsKey, awsSecret, awsSessionToken, region, maxRetries)
+	sdkConfig, err := c.getConfig(ctx, credentials, region, maxRetries)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to load AWS configuration: %w", err)
 	}
@@ -529,49 +516,13 @@ func (c *Client) parseSagemakerResponse(bodyBytes []byte, statusCode int) ([][]f
 }
 
 func (c *Client) getConfig(ctx context.Context,
-	awsKey, awsSecret, awsSessionToken string,
+	credentials aws.CredentialsProvider,
 	region string,
 	maxRetries int,
 ) (aws.Config, error) {
 	return config.LoadDefaultConfig(ctx,
 		config.WithRegion(region),
-		config.WithCredentialsProvider(
-			credentials.NewStaticCredentialsProvider(awsKey, awsSecret, awsSessionToken),
-		),
+		config.WithCredentialsProvider(credentials),
 		config.WithRetryMaxAttempts(maxRetries),
 	)
-}
-
-func (c *Client) getAwsAccessKey(ctx context.Context) (string, error) {
-	if awsAccessKey := modulecomponents.GetValueFromContext(ctx, "X-Aws-Access-Key"); awsAccessKey != "" {
-		return awsAccessKey, nil
-	}
-	if c.awsAccessKey != "" {
-		return c.awsAccessKey, nil
-	}
-	return "", enterrors.NewErrModulePrecondition(errors.New("no access key found " +
-		"neither in request header: X-AWS-Access-Key " +
-		"nor in environment variable under AWS_ACCESS_KEY_ID or AWS_ACCESS_KEY"))
-}
-
-func (c *Client) getAwsAccessSecret(ctx context.Context) (string, error) {
-	if awsSecret := modulecomponents.GetValueFromContext(ctx, "X-Aws-Secret-Key"); awsSecret != "" {
-		return awsSecret, nil
-	}
-	if c.awsSecret != "" {
-		return c.awsSecret, nil
-	}
-	return "", enterrors.NewErrModulePrecondition(errors.New("no secret found " +
-		"neither in request header: X-AWS-Secret-Key " +
-		"nor in environment variable under AWS_SECRET_ACCESS_KEY or AWS_SECRET_KEY"))
-}
-
-func (c *Client) getAwsSessionToken(ctx context.Context) (string, error) {
-	if awsSessionToken := modulecomponents.GetValueFromContext(ctx, "X-Aws-Session-Token"); awsSessionToken != "" {
-		return awsSessionToken, nil
-	}
-	if c.awsSessionToken != "" {
-		return c.awsSessionToken, nil
-	}
-	return "", nil
 }
