@@ -228,6 +228,7 @@ func TestGenerateSagemakerSignsWithTheResolvedCredentials(t *testing.T) {
 	tests := []struct {
 		name            string
 		startup         [3]string
+		headers         map[string]string
 		useDefaultChain bool
 		wantAccessKey   string
 		wantToken       string
@@ -242,6 +243,12 @@ func TestGenerateSagemakerSignsWithTheResolvedCredentials(t *testing.T) {
 			startup:       [3]string{"startup-access", "startup-secret", "startup-token"},
 			wantAccessKey: "startup-access",
 			wantToken:     "startup-token",
+		},
+		{
+			name:          "header keys do not take the server session token",
+			startup:       [3]string{"startup-access", "startup-secret", "startup-token"},
+			headers:       map[string]string{"X-Aws-Access-Key": "header-access", "X-Aws-Secret-Key": "header-secret"},
+			wantAccessKey: "header-access",
 		},
 		{
 			name:            "default credential chain",
@@ -267,7 +274,7 @@ func TestGenerateSagemakerSignsWithTheResolvedCredentials(t *testing.T) {
 			c.buildSagemakerUrlFn = func(service, region, endpoint string) string { return server.URL }
 			cfg := credentialtest.ClassConfig{"service": "sagemaker", "region": "us-east-1", "endpoint": "e"}
 
-			_, err := c.Generate(context.Background(), cfg, "What is my name?", nil, nil, false)
+			_, err := c.Generate(credentialtest.Context(tt.headers), cfg, "What is my name?", nil, nil, false)
 
 			require.NoError(t, err)
 			require.Len(t, server.Requests(), 1)

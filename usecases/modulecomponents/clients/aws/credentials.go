@@ -35,7 +35,8 @@ import (
 const UseDefaultCredentialsEnv = "MODULES_AWS_USE_DEFAULT_CREDENTIALS"
 
 // maxRegionProviders bounds the per-region cache of default chain providers,
-// because the generative module takes the region from each query.
+// because the generative module takes the region from each query. When the cache
+// is full, a new region evicts an old one.
 const maxRegionProviders = 32
 
 const (
@@ -95,8 +96,21 @@ func (c *Credentials) Provider(ctx context.Context, region string) (aws.Credenti
 			"nor in environment variable under AWS_SECRET_ACCESS_KEY or AWS_SECRET_KEY"+
 			c.defaultChainHint(accessKey))), "AWS Secret Key")
 	}
-	sessionToken := c.value(ctx, sessionTokenHeader, c.sessionToken)
-	return credentials.NewStaticCredentialsProvider(accessKey, secretKey, sessionToken), nil
+	return credentials.NewStaticCredentialsProvider(accessKey, secretKey, c.sessionTokenFor(ctx)), nil
+}
+
+// sessionTokenFor returns the session token that belongs to the access key in use.
+// A caller's access key gets only the caller's token, never the server's: AWS
+// rejects a request signed with a key and a token that do not belong together.
+func (c *Credentials) sessionTokenFor(ctx context.Context) string {
+	headerToken := modulecomponents.GetValueFromContext(ctx, sessionTokenHeader)
+	if modulecomponents.GetValueFromContext(ctx, accessKeyHeader) != "" {
+		return headerToken
+	}
+	if headerToken != "" {
+		return headerToken
+	}
+	return c.sessionToken
 }
 
 func (c *Credentials) value(ctx context.Context, header, startupValue string) string {
@@ -125,6 +139,7 @@ func (c *Credentials) defaultChain(ctx context.Context, region string) (aws.Cred
 	// clear error before any request is built. It is not a precondition error: a
 	// missing role is a server problem, and STS or IMDS errors can be transient.
 	if _, err := provider.Retrieve(ctx); err != nil {
+		c.forgetRegionProvider(region)
 		return nil, fmt.Errorf("no AWS credentials found "+
 			"in request headers, in environment variables or in the AWS default credential chain: %w", err)
 	}
@@ -160,10 +175,25 @@ func (c *Credentials) cachedDefaultProvider(ctx context.Context, region string) 
 	if err != nil {
 		return nil, fmt.Errorf("load AWS default credential chain: %w", err)
 	}
-	if len(c.regionProviders) < maxRegionProviders {
-		c.regionProviders[region] = cfg.Credentials
+	if len(c.regionProviders) >= maxRegionProviders {
+		// Evict any one region, so that a region that becomes active later is still
+		// cached instead of reloading the chain on every request.
+		for evicted := range c.regionProviders {
+			delete(c.regionProviders, evicted)
+			break
+		}
 	}
+	c.regionProviders[region] = cfg.Credentials
 	return cfg.Credentials, nil
+}
+
+// forgetRegionProvider drops the cached provider of a region whose credentials
+// could not be retrieved, so that failed regions do not fill the cache. A later
+// request for that region loads the chain again.
+func (c *Credentials) forgetRegionProvider(region string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.regionProviders, region)
 }
 
 func loadDefaultConfig(ctx context.Context, region string) (aws.Config, error) {

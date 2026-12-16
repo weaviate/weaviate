@@ -64,6 +64,18 @@ func TestCredentialsProvider(t *testing.T) {
 			wantCreds:       aws.Credentials{AccessKeyID: "header-access", SecretAccessKey: "header-secret"},
 		},
 		{
+			name:      "a header key pair does not take the server session token",
+			startup:   [3]string{"startup-access", "startup-secret", "startup-token"},
+			headers:   headerKeys,
+			wantCreds: aws.Credentials{AccessKeyID: "header-access", SecretAccessKey: "header-secret"},
+		},
+		{
+			name:      "a header session token applies to the startup keys",
+			startup:   [3]string{"startup-access", "startup-secret", "startup-token"},
+			headers:   map[string]string{"X-Aws-Session-Token": "header-token"},
+			wantCreds: aws.Credentials{AccessKeyID: "startup-access", SecretAccessKey: "startup-secret", SessionToken: "header-token"},
+		},
+		{
 			name:            "no keys uses the default chain",
 			useDefaultChain: true,
 			wantCreds:       aws.Credentials{AccessKeyID: "chain-access", SecretAccessKey: "chain-secret", SessionToken: "chain-token"},
@@ -195,6 +207,34 @@ func TestCredentialsBoundsThePerRegionCache(t *testing.T) {
 	}
 
 	assert.Len(t, c.regionProviders, maxRegionProviders)
+	assert.Contains(t, c.regionProviders, fmt.Sprintf("region-%d", maxRegionProviders+9),
+		"a new region must evict an old one when the cache is full")
+}
+
+func TestCredentialsCachesAValidRegionAfterFailedRegions(t *testing.T) {
+	loads := map[string]int{}
+	c := NewCredentials("", "", "")
+	c.useDefaultChain = true
+	c.loadDefault = func(_ context.Context, region string) (aws.Config, error) {
+		loads[region]++
+		if strings.HasPrefix(region, "bad-") {
+			return aws.Config{Credentials: aws.NewCredentialsCache(aws.CredentialsProviderFunc(
+				func(context.Context) (aws.Credentials, error) { return aws.Credentials{}, errors.New("no such host") }))}, nil
+		}
+		return aws.Config{Credentials: credentials.NewStaticCredentialsProvider("chain-access", "chain-secret", "")}, nil
+	}
+
+	for i := range maxRegionProviders {
+		_, err := c.Provider(context.Background(), fmt.Sprintf("bad-%d", i))
+		require.Error(t, err)
+	}
+	assert.Empty(t, c.regionProviders, "failed regions must not stay in the cache")
+	for range 3 {
+		_, err := c.Provider(context.Background(), "us-east-1")
+		require.NoError(t, err)
+	}
+
+	assert.Equal(t, 1, loads["us-east-1"], "a valid region must load the chain once")
 }
 
 func TestNewCredentialsReadsTheDefaultChainSwitch(t *testing.T) {
