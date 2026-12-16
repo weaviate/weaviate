@@ -257,6 +257,51 @@ func (o *GetUsersForRoleDeprecatedGone) WriteResponse(rw http.ResponseWriter, pr
 	}
 }
 
+// GetUsersForRoleDeprecatedUnprocessableEntityCode is the HTTP code returned for type GetUsersForRoleDeprecatedUnprocessableEntity
+const GetUsersForRoleDeprecatedUnprocessableEntityCode int = 422
+
+/*
+GetUsersForRoleDeprecatedUnprocessableEntity RBAC is disabled on this cluster.
+
+swagger:response getUsersForRoleDeprecatedUnprocessableEntity
+*/
+type GetUsersForRoleDeprecatedUnprocessableEntity struct {
+
+	/*
+	  In: Body
+	*/
+	Payload *models.ErrorResponse `json:"body,omitempty"`
+}
+
+// NewGetUsersForRoleDeprecatedUnprocessableEntity creates GetUsersForRoleDeprecatedUnprocessableEntity with default headers values
+func NewGetUsersForRoleDeprecatedUnprocessableEntity() *GetUsersForRoleDeprecatedUnprocessableEntity {
+
+	return &GetUsersForRoleDeprecatedUnprocessableEntity{}
+}
+
+// WithPayload adds the payload to the get users for role deprecated unprocessable entity response
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) WithPayload(payload *models.ErrorResponse) *GetUsersForRoleDeprecatedUnprocessableEntity {
+	o.Payload = payload
+	return o
+}
+
+// SetPayload sets the payload to the get users for role deprecated unprocessable entity response
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) SetPayload(payload *models.ErrorResponse) {
+	o.Payload = payload
+}
+
+// WriteResponse to the client
+func (o *GetUsersForRoleDeprecatedUnprocessableEntity) WriteResponse(rw http.ResponseWriter, producer runtime.Producer) {
+
+	rw.WriteHeader(422)
+	if o.Payload != nil {
+		payload := o.Payload
+		if err := producer.Produce(rw, payload); err != nil {
+			panic(err) // let the recovery middleware deal with this
+		}
+	}
+}
+
 // GetUsersForRoleDeprecatedInternalServerErrorCode is the HTTP code returned for type GetUsersForRoleDeprecatedInternalServerError
 const GetUsersForRoleDeprecatedInternalServerErrorCode int = 500
 

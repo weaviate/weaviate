@@ -14,7 +14,6 @@ package clusterapi
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -41,29 +40,9 @@ type txPayload struct {
 	DeadlineMilli int64                   `json:"deadlineMilli"`
 }
 
-type handlerType int
-
-const (
-	// schemaTX left for backward computability
-	schemaTX handlerType = iota
-	classifyTX
-)
-
 type txHandler struct {
-	manager     txManager
-	auth        auth
-	handlerType handlerType
-}
-
-func newTxHandler(manager txManager, auth auth, handlerType handlerType) txHandler {
-	if handlerType != schemaTX && handlerType != classifyTX {
-		panic(fmt.Sprintf("unknown handler type: %v", handlerType))
-	}
-	return txHandler{
-		manager:     manager,
-		auth:        auth,
-		handlerType: handlerType,
-	}
+	manager txManager
+	auth    auth
 }
 
 func (h *txHandler) Transactions() http.Handler {
@@ -129,21 +108,10 @@ func (h *txHandler) incomingTransaction() http.Handler {
 			return
 		}
 
-		var (
-			txPayload interface{}
-			err       error
-		)
-
-		switch h.handlerType {
-		case classifyTX:
-			txPayload, err = classification.UnmarshalTransaction(payload.Type, payload.Payload)
-			if err != nil {
-				http.Error(w, errors.Wrap(err, "decode tx payload").Error(),
-					http.StatusInternalServerError)
-				return
-			}
-		default:
-			http.Error(w, "not implemented", http.StatusInternalServerError)
+		txPayload, err := classification.UnmarshalTransaction(payload.Type, payload.Payload)
+		if err != nil {
+			http.Error(w, errors.Wrap(err, "decode tx payload").Error(),
+				http.StatusInternalServerError)
 			return
 		}
 
@@ -166,10 +134,6 @@ func (h *txHandler) incomingTransaction() http.Handler {
 			return
 		}
 
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			w.Write([]byte(err.Error()))
-		}
 		w.WriteHeader(http.StatusCreated)
 		w.Write(data)
 	})

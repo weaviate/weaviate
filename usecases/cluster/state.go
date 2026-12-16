@@ -147,16 +147,14 @@ func (info memberInfo) dataPort() int {
 }
 
 type Config struct {
-	Hostname                string     `json:"hostname" yaml:"hostname"`
-	GossipBindPort          int        `json:"gossipBindPort" yaml:"gossipBindPort"`
-	DataBindPort            int        `json:"dataBindPort" yaml:"dataBindPort"`
-	Join                    string     `json:"join" yaml:"join"`
-	IgnoreStartupSchemaSync bool       `json:"ignoreStartupSchemaSync" yaml:"ignoreStartupSchemaSync"`
-	SkipSchemaSyncRepair    bool       `json:"skipSchemaSyncRepair" yaml:"skipSchemaSyncRepair"`
-	AuthConfig              AuthConfig `json:"auth" yaml:"auth"`
-	AdvertiseAddr           string     `json:"advertiseAddr" yaml:"advertiseAddr"`
-	BindAddr                string     `json:"bindAddr" yaml:"bindAddr"`
-	AdvertisePort           int        `json:"advertisePort" yaml:"advertisePort"`
+	Hostname       string     `json:"hostname" yaml:"hostname"`
+	GossipBindPort int        `json:"gossipBindPort" yaml:"gossipBindPort"`
+	DataBindPort   int        `json:"dataBindPort" yaml:"dataBindPort"`
+	Join           string     `json:"join" yaml:"join"`
+	AuthConfig     AuthConfig `json:"auth" yaml:"auth"`
+	AdvertiseAddr  string     `json:"advertiseAddr" yaml:"advertiseAddr"`
+	BindAddr       string     `json:"bindAddr" yaml:"bindAddr"`
+	AdvertisePort  int        `json:"advertisePort" yaml:"advertisePort"`
 	// MemberlistFastFailureDetection mostly for testing purpose, it will make memberlist sensitive and detect
 	// failures (down nodes) faster.
 	MemberlistFastFailureDetection bool `json:"memberlistFastFailureDetection" yaml:"memberlistFastFailureDetection"`
@@ -537,14 +535,6 @@ func (s *State) NodeGRPCPort(nodeID string) (int, error) {
 		return 0, fmt.Errorf("node not found: %s", nodeID)
 	}
 	return info.dataPort(), nil
-}
-
-func (s *State) SchemaSyncIgnored() bool {
-	return s.config.IgnoreStartupSchemaSync
-}
-
-func (s *State) SkipSchemaRepair() bool {
-	return s.config.SkipSchemaSyncRepair
 }
 
 func (s *State) NodeInfo(node string) (NodeInfo, bool) {
