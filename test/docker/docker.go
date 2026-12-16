@@ -63,7 +63,7 @@ func (d *DockerCompose) DumpWeaviateLogs(ctx context.Context, w io.Writer, tail 
 		}
 
 		header := fmt.Sprintf("--- %s", c.name)
-		if ep, ok := c.endpoints[HTTP]; ok {
+		if ep, ok := c.getEndpoints()[HTTP]; ok {
 			header += fmt.Sprintf(" (http %s)", ep.uri)
 		}
 		if state, err := c.container.State(ctx); err != nil {
@@ -186,25 +186,24 @@ func (d *DockerCompose) StopAt(ctx context.Context, nodeIndex int, timeout *time
 	// longer reported as HEALTHY. This replaces a hardcoded 3s sleep and adapts
 	// to the actual memberlist failure detection speed.
 	stoppedHostname := stoppedNode.name
-	var survivorURI string
+	var survivorURIs []string
 	for i, c := range d.containers {
 		// Sidecars such as MinIO have an HTTP endpoint too, but no /v1/nodes.
 		if i != nodeIndex && strings.HasPrefix(c.name, "weaviate") {
-			if uri, ok := c.endpoints[HTTP]; ok {
-				survivorURI = uri.uri
-				break
+			if uri, ok := c.getEndpoints()[HTTP]; ok {
+				survivorURIs = append(survivorURIs, uri.uri)
 			}
 		}
 	}
-	if survivorURI != "" {
+	if len(survivorURIs) > 0 {
 		pollCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		for {
 			if pollCtx.Err() != nil {
-				return fmt.Errorf("StopAt[%s]: timed out after 30s waiting for node to be detected as down (polled via %s, ctx err: %w)",
-					stoppedHostname, survivorURI, pollCtx.Err())
+				return fmt.Errorf("StopAt[%s]: timed out after 30s waiting for node to be detected as down (polled via %v, ctx err: %w)",
+					stoppedHostname, survivorURIs, pollCtx.Err())
 			}
-			if !isNodeHealthy(pollCtx, survivorURI, stoppedHostname) {
+			if !isNodeHealthy(pollCtx, survivorURIs, stoppedHostname) {
 				if pollCtx.Err() != nil {
 					continue // cut off by the timeout, not detected as down
 				}
@@ -217,23 +216,36 @@ func (d *DockerCompose) StopAt(ctx context.Context, nodeIndex int, timeout *time
 	return nil
 }
 
-// isNodeHealthy checks whether a node is reported as HEALTHY via /v1/nodes on
-// a surviving node. Returns false if the node is missing, unhealthy, or the
-// request fails.
-func isNodeHealthy(ctx context.Context, survivorURI, nodeName string) bool {
+// isNodeHealthy reports whether the first survivor that answers lists nodeName
+// as HEALTHY on /v1/nodes. It returns false if no survivor answers.
+func isNodeHealthy(ctx context.Context, survivorURIs []string, nodeName string) bool {
+	for _, uri := range survivorURIs {
+		if healthy, answered := nodeStatus(ctx, uri, nodeName); answered {
+			return healthy
+		}
+	}
+	return false
+}
+
+// nodeStatus reports whether survivorURI lists nodeName as HEALTHY on
+// /v1/nodes. answered is false if the survivor gave no valid answer.
+func nodeStatus(ctx context.Context, survivorURI, nodeName string) (healthy, answered bool) {
 	u := url.URL{Scheme: "http", Host: survivorURI, Path: "/v1/nodes"}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return false
+		return false, false
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, false
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return false
+		return false, false
 	}
 	var result struct {
 		Nodes []struct {
@@ -242,14 +254,14 @@ func isNodeHealthy(ctx context.Context, survivorURI, nodeName string) bool {
 		} `json:"nodes"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
-		return false
+		return false, false
 	}
 	for _, n := range result.Nodes {
 		if n.Name == nodeName {
-			return n.Status == "HEALTHY"
+			return n.Status == "HEALTHY", true
 		}
 	}
-	return false // node not in list = not healthy
+	return false, true // node not in list = not healthy
 }
 
 func (d *DockerCompose) StartAt(ctx context.Context, nodeIndex int) error {
@@ -263,7 +275,7 @@ func (d *DockerCompose) StartAt(ctx context.Context, nodeIndex int) error {
 	}
 
 	endPoints := map[EndpointName]endpoint{}
-	for name, e := range c.endpoints {
+	for name, e := range c.getEndpoints() {
 		newURI, err := c.container.PortEndpoint(context.Background(), e.port, "")
 		if err != nil {
 			return fmt.Errorf("failed to get new uri for container %q: %w", c.name, err)
@@ -272,7 +284,7 @@ func (d *DockerCompose) StartAt(ctx context.Context, nodeIndex int) error {
 	}
 	// Published before the readiness wait: a wait that times out must not leave
 	// callers holding the ports the container had before it was stopped.
-	c.endpoints = endPoints
+	c.setEndpoints(endPoints)
 
 	if e, ok := endPoints[HTTP]; ok {
 		waitStrategy := wait.ForHTTP("/v1/.well-known/ready").WithPort(e.port).
@@ -317,7 +329,7 @@ func (d *DockerCompose) RestartAt(ctx context.Context, nodeIndex int, timeout *t
 	}
 
 	endPoints := map[EndpointName]endpoint{}
-	for name, e := range c.endpoints {
+	for name, e := range c.getEndpoints() {
 		newURI, err := c.container.PortEndpoint(ctx, e.port, "")
 		if err != nil {
 			return fmt.Errorf("RestartAt[%s]: failed to resolve port %s: %w",
@@ -327,7 +339,7 @@ func (d *DockerCompose) RestartAt(ctx context.Context, nodeIndex int, timeout *t
 	}
 	// Published before the readiness wait: a wait that times out must not leave
 	// callers holding the ports the container had before it was restarted.
-	c.endpoints = endPoints
+	c.setEndpoints(endPoints)
 
 	if e, ok := endPoints[HTTP]; ok {
 		waitStrategy := wait.ForHTTP("/v1/.well-known/ready").WithPort(e.port).
@@ -415,8 +427,8 @@ func (d *DockerCompose) ReplaceNodeWithEnv(ctx context.Context, n int, set map[s
 
 	env := maps.Clone(old.envSettings)
 	maps.Copy(env, set)
-	_, hasGRPC := old.endpoints[GRPC]
-	_, hasDebug := old.endpoints[DEBUG]
+	_, hasGRPC := old.getEndpoints()[GRPC]
+	_, hasDebug := old.getEndpoints()[DEBUG]
 	// Modules are not passed: the cloned env already carries ENABLE_MODULES.
 	c, err := startWeaviate(ctx, nil /* enableModules */, env,
 		d.network.Name, d.netOctet, os.Getenv(envTestWeaviateImage), old.name, hasGRPC, hasDebug,
