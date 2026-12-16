@@ -1415,6 +1415,20 @@ func Test_UpdateClass(t *testing.T) {
 		fakeSchemaManager.AssertExpectations(t)
 	})
 
+	t.Run("class name in body differs from path", func(t *testing.T) {
+		handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+		initial := &models.Class{Class: "Original", Vectorizer: "none", ReplicationConfig: &models.ReplicationConfig{Factor: 1}}
+		fakeSchemaManager.On("ReadOnlyClass", "Original", mock.Anything).Return(initial).Once()
+		fakeSchemaManager.On("ReadOnlyClass", "Original", mock.Anything).Return(nil)
+		fakeSchemaManager.On("QueryReadOnlyClasses", mock.Anything).Return(nil, nil).Maybe()
+		fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+
+		updated := &models.Class{Class: "Other", Vectorizer: "none", ReplicationConfig: &models.ReplicationConfig{Factor: 1}}
+		err := handler.UpdateClass(context.Background(), nil, "Original", updated)
+		require.EqualError(t, err, `class name is immutable: attempted change from "Original" to "Other"`)
+		fakeSchemaManager.AssertNotCalled(t, "ReplaceClass", mock.Anything, mock.Anything)
+	})
+
 	t.Run("immutable vectorizer properties", func(t *testing.T) {
 		deepCopy := func(t *testing.T, vc *models.Class) *models.Class {
 			t.Helper()
