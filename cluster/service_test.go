@@ -121,11 +121,12 @@ func TestService_SetDistributedTaskSchedulerNotifier(t *testing.T) {
 	}
 
 	t.Run("one wake reaches the scheduler and the planner", func(t *testing.T) {
-		// Run calls RunOnce only after a wake, and RunOnce's first gate is
-		// ReadyToPlan, so a send on gate proves the planner took a wake. The
-		// send never blocks, so Run always returns once ctx is cancelled. If
-		// Run panics, the deferred close still runs before GoWrapper recovers
-		// the panic.
+		// Run calls RunOnce after a wake, and every resyncInterval on the
+		// planner's clock. That clock is fake and never advances here.
+		// RunOnce's first gate is ReadyToPlan, so a send on gate proves the
+		// planner took a wake. The send never blocks, so Run always returns
+		// once ctx is cancelled. If Run panics, the deferred close still runs
+		// before GoWrapper recovers the panic.
 		gate := make(chan struct{}, 1)
 		planner := newPlanner(t, func() bool {
 			select {
