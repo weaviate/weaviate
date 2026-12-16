@@ -11,28 +11,26 @@
 
 package schema
 
-import (
-	"strings"
+import "github.com/weaviate/weaviate/entities/models"
 
-	"github.com/weaviate/weaviate/entities/models"
-)
-
-// DedupProperties removes from newProps slice properties already present in oldProps slice,
-// matching names ignoring case as MergeProps does. If property of nested type (object/object[])
-// is present in both slices, diff is calculated to contain only those nested properties
-// that are missing from old property model.
+// DedupProperties removes from newProps slice properties already present in oldProps slice.
+// If property of nested type (object/object[]) is present in both slices,
+// diff is calculated to contain only those nested properties that are missing from
+// old property model.
+// Names differing in case past the first letter are kept apart, so that adding
+// them reaches [CaseVariantConflict] and is refused.
 func DedupProperties(oldProps, newProps []*models.Property) []*models.Property {
 	uniqueProps := make([]*models.Property, 0, len(newProps))
 
 	oldPropsByName := make(map[string]int, len(oldProps))
 	for idx := range oldProps {
-		oldPropsByName[strings.ToLower(oldProps[idx].Name)] = idx
+		oldPropsByName[oldProps[idx].Name] = idx
 	}
 	uniquePropsByName := make(map[string]int, len(newProps))
 	markedToDiff := make([]string, 0, len(newProps))
 
 	for _, newProp := range newProps {
-		propName := strings.ToLower(newProp.Name)
+		propName := LowercaseFirstLetter(newProp.Name)
 
 		uniqueIdx, uniqueExists := uniquePropsByName[propName]
 		if !uniqueExists {

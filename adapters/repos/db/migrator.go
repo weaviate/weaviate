@@ -328,6 +328,10 @@ func (m *Migrator) DropOrphanedClass(ctx context.Context, className string, hasF
 	return nil
 }
 
+func (m *Migrator) WarnUnownedIndexDirs(_ context.Context, classes []string) {
+	m.db.warnUnownedIndexDirs(classes)
+}
+
 func (m *Migrator) UpdateClass(ctx context.Context, className string, newClassName *string) error {
 	if newClassName != nil {
 		return errors.New("weaviate does not support renaming of classes")
