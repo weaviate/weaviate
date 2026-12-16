@@ -673,9 +673,30 @@ func (m *AutoSchemaManager) determineNestedPropertiesOfArray(ctx context.Context
 	return nestedProperties, nil
 }
 
+// refusedTenants maps a class to the tenant names auto tenant creation refused, each with its reason.
+type refusedTenants map[string]map[string]error
+
+func (r refusedTenants) err(obj *models.Object) error {
+	return r[obj.Class][obj.Tenant]
+}
+
+func (r *refusedTenants) add(class, name string, err error) {
+	if *r == nil {
+		*r = make(refusedTenants)
+	}
+	if (*r)[class] == nil {
+		(*r)[class] = make(map[string]error)
+	}
+	(*r)[class][name] = err
+}
+
+// autoTenants creates the missing tenants objects name. A tenant with an invalid
+// name, or one the leader refuses as invalid input, is refused alone, so the
+// caller can fail just the objects naming it.
 func (m *AutoSchemaManager) autoTenants(ctx context.Context,
-	principal *models.Principal, objects []*models.Object, fetchedClasses map[string]versioned.Class,
-) (uint64, int, error) {
+	principal *models.Principal,
+	objects []*models.Object, fetchedClasses map[string]versioned.Class,
+) (uint64, int, refusedTenants, error) {
 	start := time.Now()
 	defer func() {
 		m.opsDuration.With(prometheus.Labels{
@@ -683,17 +704,21 @@ func (m *AutoSchemaManager) autoTenants(ctx context.Context,
 		}).Observe(time.Since(start).Seconds())
 	}()
 
-	classTenants := make(map[string]map[string]struct{})
-
-	// group by tenants by class
+	// Group tenants by class in batch order, so of two case variants in one call the first one wins.
+	classTenants := make(map[string][]string)
+	seen := make(map[string]map[string]struct{})
 	for _, obj := range objects {
-		if _, ok := classTenants[obj.Class]; !ok {
-			classTenants[obj.Class] = map[string]struct{}{}
+		if _, ok := seen[obj.Class]; !ok {
+			seen[obj.Class] = map[string]struct{}{}
 		}
-		classTenants[obj.Class][obj.Tenant] = struct{}{}
+		if _, ok := seen[obj.Class][obj.Tenant]; !ok {
+			seen[obj.Class][obj.Tenant] = struct{}{}
+			classTenants[obj.Class] = append(classTenants[obj.Class], obj.Tenant)
+		}
 	}
 
 	totalTenants := 0
+	var refused refusedTenants
 	// skip invalid classes, non-MT classes, no auto tenant creation classes
 	maxSchemaVersion := fetchedClasses[objects[0].Class].Version
 	for className, tenantNames := range classTenants {
@@ -709,15 +734,24 @@ func (m *AutoSchemaManager) autoTenants(ctx context.Context,
 			continue
 		}
 		tenants := make([]*models.Tenant, 0, len(tenantNames))
-		for name := range tenantNames {
+		for _, name := range tenantNames {
+			// An invalid name is refused here, or addTenantsRefusingAlone would get
+			// it back as invalid input and halve the request to find it.
+			if err := schema.ValidateTenantName(name); err != nil {
+				refused.add(className, name, NewErrInvalidUserInput("tenant name: %v", err))
+				continue
+			}
 			tenants = append(tenants, &models.Tenant{Name: name})
 		}
-		addStart := time.Now()
-		autoTenantVersion, err := m.addTenants(ctx, principal, className, tenants)
-		if err != nil {
-			return 0, totalTenants, fmt.Errorf("auto-tenant: add tenants to collection %q: %w", className, err)
+		if len(tenants) == 0 {
+			continue
 		}
-		m.tenantsCount.Add(float64(len(tenants)))
+		addStart := time.Now()
+		autoTenantVersion, added, err := m.addTenantsRefusingAlone(ctx, principal, className, tenants, &refused)
+		if err != nil {
+			return 0, totalTenants, nil, fmt.Errorf("auto-tenant: add tenants to collection %q: %w", className, err)
+		}
+		m.tenantsCount.Add(float64(added))
 		m.opsDuration.With(prometheus.Labels{
 			"operation": "add",
 		}).Observe(time.Since(addStart).Seconds())
@@ -730,7 +764,34 @@ func (m *AutoSchemaManager) autoTenants(ctx context.Context,
 		totalTenants = 1
 	}
 
-	return maxSchemaVersion, totalTenants, nil
+	return maxSchemaVersion, totalTenants, refused, nil
+}
+
+// addTenantsRefusingAlone adds tenants, halving a request refused as invalid input
+// until each refused name fails alone. It returns how many were added.
+func (m *AutoSchemaManager) addTenantsRefusingAlone(ctx context.Context, principal *models.Principal,
+	class string, tenants []*models.Tenant, refused *refusedTenants,
+) (uint64, int, error) {
+	version, err := m.addTenants(ctx, principal, class, tenants)
+	var inputErr ErrInvalidUserInput
+	if err == nil || !errors.As(err, &inputErr) {
+		return version, len(tenants), err
+	}
+	if len(tenants) == 1 {
+		refused.add(class, tenants[0].Name, err)
+		return 0, 0, nil
+	}
+
+	mid := len(tenants) / 2
+	v1, n1, err := m.addTenantsRefusingAlone(ctx, principal, class, tenants[:mid], refused)
+	if err != nil {
+		return 0, 0, err
+	}
+	v2, n2, err := m.addTenantsRefusingAlone(ctx, principal, class, tenants[mid:], refused)
+	if err != nil {
+		return 0, 0, err
+	}
+	return max(v1, v2), n1 + n2, nil
 }
 
 func (m *AutoSchemaManager) addTenants(ctx context.Context, principal *models.Principal,
