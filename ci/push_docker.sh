@@ -2,7 +2,23 @@
 
 set -euo pipefail
 
-DOCKER_REPO_WEAVIATE="semitechnologies/weaviate"
+PUBLIC_GITHUB_REPOSITORY="weaviate/weaviate"
+
+# Release tags go to Harbor. Docker Hub takes images from the public repo only, so a
+# private copy of this repo cannot publish there.
+# buildx pushes in this order and stops at the first error: with Harbor first, a
+# failed Harbor push leaves the Docker Hub tags untouched.
+docker_repos=()
+if [ "$GITHUB_REF_TYPE" == "tag" ]; then
+  docker_repos+=("${HARBOR_URL:?must be set to push a release tag}/${HARBOR_PROJECT:?must be set to push a release tag}/weaviate")
+fi
+if [ "$GITHUB_REPOSITORY" == "$PUBLIC_GITHUB_REPOSITORY" ]; then
+  docker_repos+=("semitechnologies/weaviate")
+fi
+if [ "${#docker_repos[@]}" -eq 0 ]; then
+  echo "Outside $PUBLIC_GITHUB_REPOSITORY, only release tags push an image."
+  exit 1
+fi
 
 only_build_amd64=false
 only_build_arm64=false
@@ -49,7 +65,8 @@ function should_tag_latest() {
 }
 
 function release() {
-  DOCKER_REPO=$DOCKER_REPO_WEAVIATE
+  # The repo the Docker report names: Docker Hub if it gets the image, else Harbor.
+  DOCKER_REPO="${docker_repos[${#docker_repos[@]}-1]}"
 
   # for multi-platform build
   if [ "$only_build_amd64" == "false" ] && [ "$only_build_arm64" == "false" ]; then
@@ -128,21 +145,27 @@ function release() {
         "--target=weaviate"
         "--push")
 
+  tags=()
   if [ -n "$tag_exact" ]; then
     # exact tag on main
-    args+=("-t=$tag_exact")
-    if should_tag_latest "$weaviate_version"; then
-      args+=("-t=${DOCKER_REPO}:latest")
+    tags+=("$tag_exact")
+    # A private release never becomes latest.
+    if [ "$GITHUB_REPOSITORY" == "$PUBLIC_GITHUB_REPOSITORY" ] && should_tag_latest "$weaviate_version"; then
+      tags+=("${DOCKER_REPO}:latest")
     fi
   fi
   if [ -n "$tag_preview" ]; then
     # preview tag on PR builds
-    args+=("-t=$tag_preview")
-    args+=("-t=$tag_preview_semver")
+    tags+=("$tag_preview" "$tag_preview_semver")
     if [ -n "$tag_nightly" ]; then
-      args+=("-t=$tag_nightly")
+      tags+=("$tag_nightly")
     fi
   fi
+  for repo in "${docker_repos[@]}"; do
+    for tag in "${tags[@]}"; do
+      args+=("-t=${repo}:${tag#"${DOCKER_REPO}:"}")
+    done
+  done
 
   docker buildx build "${args[@]}" . || exit 1
 

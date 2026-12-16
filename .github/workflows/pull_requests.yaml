@@ -22,8 +22,11 @@ jobs:
   Multi-Arch-Docker-Build:
     name: docker build (multi-arch)
     runs-on: ubuntu-latest
-    if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' && (startsWith(github.ref, 'refs/tags') || startsWith(github.head_ref, 'build') || github.head_ref == '') }} # no PRs from fork
+    if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' && (startsWith(github.ref, 'refs/tags') || startsWith(github.head_ref, 'build') || github.head_ref == '') && (github.repository == 'weaviate/weaviate' || github.ref_type == 'tag') }} # no PRs from fork; a private copy builds release tags only
     timeout-minutes: 45
+    # Release approval and the Harbor secrets; deploys only from v* tags. The empty name
+    # means no environment.
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
     permissions:
       contents: read
       security-events: write  # upload-sarif
@@ -81,7 +84,8 @@ jobs:
           output: "results/"
 
       - name: Upload SARIF file
-        if: always() && steps.vuln-scan.outputs.exit_code != 1
+        # Private repos have no code scanning to upload to.
+        if: always() && steps.vuln-scan.outputs.exit_code != 1 && !github.event.repository.private
         uses: github/codeql-action/upload-sarif@7211b7c8077ea37d8641b6271f6a365a22a5fbfa # v4
         with:
           sarif_file: results/image.sarif
@@ -110,15 +114,26 @@ jobs:
           echo "All security scans passed - proceeding with push"
 
       - name: Login to Docker Hub
+        if: github.repository == 'weaviate/weaviate'
         uses: ./.github/actions/docker-login-oidc
         with:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PUSH_CONNECTIONID }}
 
+      - name: Login to Harbor
+        if: github.ref_type == 'tag'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ secrets.HARBOR_URL }} # host only, no https://
+          username: ${{ secrets.HARBOR_USERNAME }}
+          password: ${{ secrets.HARBOR_PASSWORD }}
+
       - name: Push container (multi-arch)
         id: push
         run: ./ci/push_docker.sh
         env:
+          HARBOR_URL: ${{ secrets.HARBOR_URL }}
+          HARBOR_PROJECT: ${{ secrets.HARBOR_PROJECT }}
           PR_TITLE: "${{ github.event.pull_request.title }}"
 
       - name: Save outputs to artifact
@@ -138,7 +153,7 @@ jobs:
     name: docker build (${{ matrix.arch }})
     # ARM builds run on specific runners to avoid cross-compilation.
     runs-on: ${{ matrix.runner }}
-    if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' && !startsWith(github.ref, 'refs/tags') && !startsWith(github.head_ref, 'build') && !(github.head_ref == '') }} # no PRs from fork
+    if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' && !startsWith(github.ref, 'refs/tags') && !startsWith(github.head_ref, 'build') && !(github.head_ref == '') && github.repository == 'weaviate/weaviate' }} # no PRs from fork or in a private copy
     timeout-minutes: 45
     permissions:
       contents: read
