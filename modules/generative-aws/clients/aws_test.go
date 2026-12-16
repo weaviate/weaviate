@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -74,6 +75,27 @@ func TestAWS_ModelChecks(t *testing.T) {
 	// Mistral
 	assert.True(t, c.isMistralAIModel("mistral.mistral-large-2402-v1:0"))
 	assert.True(t, c.isMistralAIModel("us.mistral.mistral-large-2402-v1:0"))
+}
+
+func TestBedrockClaudeMessagesImageMediaType(t *testing.T) {
+	png := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
+	client := &awsClient{}
+	request, err := client.createRequestBody("Describe the image", awsparams.Params{
+		Service: "bedrock",
+		Model:   "anthropic.claude-3-7-sonnet-20250219-v1:0",
+		Images:  []*string{&png},
+	}, nil)
+	require.NoError(t, err)
+	body, err := json.Marshal(request)
+	require.NoError(t, err)
+	assert.JSONEq(t, fmt.Sprintf(`{
+		"anthropic_version":"bedrock-2023-05-31",
+		"messages":[{"role":"user","content":[
+			{"type":"text","text":"Image 1:"},
+			{"type":"image","source":{"type":"base64","media_type":"image/png","data":%q}},
+			{"type":"text","text":"Describe the image"}
+		]}]
+	}`, png), string(body))
 }
 
 func TestAWS_GetAnswer(t *testing.T) {
