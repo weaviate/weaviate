@@ -988,6 +988,51 @@ func TestListUsersMultinode(t *testing.T) {
 	requireListedOnEveryNode(t, true, []string{})
 }
 
+// A db user deleted with RBAC off keeps its stored role assignment. A user
+// recreated with the same id once RBAC is back on must not inherit it.
+func TestRecreatedUserDoesNotInheritRoles(t *testing.T) {
+	const (
+		adminUser = "admin-user"
+		adminKey  = "admin-key"
+		userName  = "tmp_leftover_user"
+		roleName  = "tmp_leftover_writer"
+	)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	compose, err := docker.New().WithWeaviate().
+		WithApiKey().WithUserApiKey(adminUser, adminKey).
+		WithRBAC().WithRbacRoots(adminUser).
+		WithDbUsers().WithWeaviateDataVolumes().Start(ctx)
+	require.NoError(t, err)
+	defer func() {
+		helper.ResetClient()
+		require.NoError(t, compose.Terminate(ctx))
+	}()
+	setRBAC := func(t *testing.T, enabled bool) {
+		t.Helper()
+		require.NoError(t, compose.ReplaceNodeWithEnv(ctx, 0, map[string]string{"AUTHORIZATION_RBAC_ENABLED": strconv.FormatBool(enabled)}))
+		helper.SetupClient(compose.GetWeaviate().URI())
+	}
+	helper.SetupClient(compose.GetWeaviate().URI())
+
+	helper.CreateRole(t, adminKey, &models.Role{
+		Name: String(roleName),
+		Permissions: []*models.Permission{
+			{Action: String(authorization.CreateCollections), Collections: &models.PermissionCollections{Collection: String("*")}},
+		},
+	})
+	helper.CreateUser(t, userName, adminKey)
+	helper.AssignRoleToUser(t, adminKey, roleName, userName)
+
+	setRBAC(t, false)
+	helper.DeleteUser(t, userName, adminKey)
+
+	setRBAC(t, true)
+	helper.CreateUser(t, userName, adminKey)
+	require.Empty(t, helper.GetRolesForUser(t, userName, adminKey, false))
+}
+
 func TestStaticUserImport(t *testing.T) {
 	rootKey := "root-key"
 	rootUser := "root-user"

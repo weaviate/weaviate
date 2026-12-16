@@ -25,13 +25,16 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 
 	"github.com/go-openapi/runtime/middleware"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations/users"
 	api "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/auth/authentication"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/namespaces"
 )
 
@@ -89,6 +92,7 @@ func TestCreateInternalServerError(t *testing.T) {
 				dynUser.On("CheckUserIdentifierExists", mock.Anything).Return(tt.CheckUserIdentifierExistsValueReturn, tt.CheckUserIdentifierExistsErrorReturn)
 			}
 			if tt.CheckUserIdentifierExistsErrorReturn == nil && !tt.CheckUserIdentifierExistsValueReturn && tt.GetUserReturn == nil {
+				dynUser.On("GetRolesForUserOrGroup", "user", authentication.AuthTypeDb, false).Return(map[string][]authorization.Policy{}, nil)
 				dynUser.On("CreateUser", mock.Anything, "user", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(tt.CreateUserReturn)
 			}
 
@@ -149,6 +153,7 @@ func TestCreateSuccess(t *testing.T) {
 	dynUser := NewMockDbUserAndRolesGetter(t)
 	dynUser.On("GetUsers", user).Return(map[string]apikey.UserView{}, nil)
 	dynUser.On("CheckUserIdentifierExists", mock.Anything).Return(false, nil)
+	dynUser.On("GetRolesForUserOrGroup", user, authentication.AuthTypeDb, false).Return(map[string][]authorization.Policy{}, nil)
 	dynUser.On("CreateUser", mock.Anything, user, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	h := dynUserHandler{
@@ -160,6 +165,66 @@ func TestCreateSuccess(t *testing.T) {
 	parsed, ok := res.(*users.CreateUserCreated)
 	assert.True(t, ok)
 	assert.NotNil(t, parsed)
+}
+
+func TestCreateRevokesLeftoverRoles(t *testing.T) {
+	const user = "user"
+	dbSubject := conv.UserNameWithTypeFromId(user, authentication.AuthTypeDb)
+	leftover := map[string][]authorization.Policy{"writer": {}, "reader": {}}
+	tests := []struct {
+		name        string
+		principal   *models.Principal
+		getRolesErr error
+		revokeErr   error
+		wantCreated bool
+	}{
+		{name: "leftover roles revoked before the create", principal: &models.Principal{Username: "admin"}, wantCreated: true},
+		// With no authorizer configured, an anonymous request has a nil principal.
+		{name: "leftover roles revoked, nil principal", wantCreated: true},
+		{name: "role read fails, user not created", getRolesErr: errors.New("raft query failed")},
+		{name: "revoke fails, user not created", revokeErr: errors.New("raft apply failed")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			authorizer := authorization.NewMockAuthorizer(t)
+			authorizer.On("Authorize", mock.Anything, tt.principal, authorization.CREATE, authorization.Users(user)[0]).Return(nil)
+
+			dynUser := NewMockDbUserAndRolesGetter(t)
+			dynUser.On("GetUsers", user).Return(map[string]apikey.UserView{}, nil)
+			dynUser.On("CheckUserIdentifierExists", mock.Anything).Return(false, nil)
+			dynUser.On("GetRolesForUserOrGroup", user, authentication.AuthTypeDb, false).Return(leftover, tt.getRolesErr)
+			if tt.getRolesErr == nil {
+				revoke := dynUser.On("RevokeRolesForUser", dbSubject, "reader", "writer").Return(tt.revokeErr)
+				if tt.wantCreated {
+					dynUser.On("CreateUser", mock.Anything, user, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+						Return(nil).NotBefore(revoke)
+				}
+			}
+
+			logger, hook := logrustest.NewNullLogger()
+			h := dynUserHandler{
+				dbUsers:       dynUser,
+				authorizer:    authorizer,
+				dbUserEnabled: true,
+				logger:        logger,
+			}
+
+			res := h.createUser(users.CreateUserParams{UserID: user, HTTPRequest: req}, tt.principal)
+			if !tt.wantCreated {
+				require.IsType(t, &users.CreateUserInternalServerError{}, res)
+				return
+			}
+			require.IsType(t, &users.CreateUserCreated{}, res)
+			require.Len(t, hook.Entries, 1)
+			var wantCaller any
+			if tt.principal != nil {
+				wantCaller = tt.principal.Username
+			}
+			assert.Equal(t, []string{"reader", "writer"}, hook.LastEntry().Data["roles"])
+			assert.Equal(t, wantCaller, hook.LastEntry().Data["user"])
+		})
+	}
 }
 
 func TestCreateWithKey(t *testing.T) {
@@ -489,6 +554,7 @@ func TestCreateUser_Namespaces(t *testing.T) {
 				}
 				dynUser.On("GetUsers", tt.authzKey).Return(map[string]apikey.UserView{}, nil)
 				dynUser.On("CheckUserIdentifierExists", mock.Anything).Return(false, nil)
+				dynUser.On("GetRolesForUserOrGroup", tt.authzKey, authentication.AuthTypeDb, false).Return(map[string][]authorization.Policy{}, nil)
 				dynUser.On("CreateUser", mock.Anything, tt.authzKey, mock.Anything, mock.Anything, mock.Anything, expectedNS, mock.Anything).Return(tt.createUserErr)
 			}
 
@@ -617,6 +683,7 @@ func TestCreateUser_MapsApplyNamespaceErrors(t *testing.T) {
 			dynUser := NewMockDbUserAndRolesGetter(t)
 			dynUser.On("GetUsers", userID).Return(map[string]apikey.UserView{}, nil)
 			dynUser.On("CheckUserIdentifierExists", mock.Anything).Return(false, nil)
+			dynUser.On("GetRolesForUserOrGroup", userID, authentication.AuthTypeDb, false).Return(map[string][]authorization.Policy{}, nil)
 			dynUser.On("CreateUser", mock.Anything, userID, mock.Anything, mock.Anything, mock.Anything, "ns1", mock.Anything).Return(tt.applyErr)
 
 			// Active, so the pre-check passes and the apply error under test

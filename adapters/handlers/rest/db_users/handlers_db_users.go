@@ -474,6 +474,24 @@ func (h *dynUserHandler) createUser(params users.CreateUserParams, principal *mo
 		return users.NewCreateUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
+	// An assignment can commit while its user is being deleted, so this id may already hold roles.
+	revoked, err := h.revokeDbUserRoles(internalKey)
+	if err != nil {
+		return users.NewCreateUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("revoking leftover roles: %w", err)))
+	}
+	if len(revoked) > 0 {
+		fields := logrus.Fields{
+			"action":                  "revoke_roles",
+			"component":               authorization.ComponentName,
+			"user_to_assign_roles_to": internalKey,
+			"roles":                   revoked,
+		}
+		if principal != nil {
+			fields["user"] = principal.Username
+		}
+		h.logger.WithFields(fields).Warn("revoked roles already assigned to the db user id before creating it")
+	}
+
 	if err := h.dbUsers.CreateUser(ctx, internalKey, hash, userIdentifier, apiKey[:3], ns, time.Now()); err != nil {
 		// The namespace changed state between the pre-check above and the
 		// apply. Deleting renders 422 like the pre-check does — the namespace
@@ -599,24 +617,30 @@ func (h *dynUserHandler) deleteUser(params users.DeleteUserParams, principal *mo
 		}
 		return users.NewDeleteUserNotFound()
 	}
-	roles, err := h.dbUsers.GetRolesForUserOrGroup(internalKey, authentication.AuthTypeDb, false)
-	if err != nil {
+	if _, err := h.revokeDbUserRoles(internalKey); err != nil {
 		return users.NewDeleteUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
-	}
-	if len(roles) > 0 {
-		roleNames := make([]string, 0, len(roles))
-		for name := range roles {
-			roleNames = append(roleNames, name)
-		}
-		if err := h.dbUsers.RevokeRolesForUser(conv.UserNameWithTypeFromId(internalKey, authentication.AuthTypeDb), roleNames...); err != nil {
-			return users.NewDeleteUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
-		}
 	}
 
 	if err := h.dbUsers.DeleteUser(ctx, internalKey); err != nil {
 		return users.NewDeleteUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 	return users.NewDeleteUserNoContent()
+}
+
+// revokeDbUserRoles revokes every role of the db user internalKey and returns their names, sorted.
+func (h *dynUserHandler) revokeDbUserRoles(internalKey string) ([]string, error) {
+	roles, err := h.dbUsers.GetRolesForUserOrGroup(internalKey, authentication.AuthTypeDb, false)
+	if err != nil {
+		return nil, fmt.Errorf("get roles: %w", err)
+	}
+	if len(roles) == 0 {
+		return nil, nil
+	}
+	roleNames := slices.Sorted(maps.Keys(roles))
+	if err := h.dbUsers.RevokeRolesForUser(conv.UserNameWithTypeFromId(internalKey, authentication.AuthTypeDb), roleNames...); err != nil {
+		return nil, fmt.Errorf("revoke roles: %w", err)
+	}
+	return roleNames, nil
 }
 
 func (h *dynUserHandler) deactivateUser(params users.DeactivateUserParams, principal *models.Principal) middleware.Responder {
