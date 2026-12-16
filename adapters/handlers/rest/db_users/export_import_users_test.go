@@ -24,6 +24,7 @@ import (
 	api "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/dbuser"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/auth/authentication"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
@@ -184,6 +185,7 @@ func TestImportUsersHandler(t *testing.T) {
 		dynUser := NewMockDbUserAndRolesGetter(t)
 		dynUser.On("ExportUsers", key).Return(map[string]dbuser.ExportRecord{}, nil)
 		dynUser.On("CheckUserIdentifierExists", "identifier-16-ch").Return(false, nil)
+		dynUser.On("GetRolesForUserOrGroup", key, authentication.AuthTypeDb, false).Return(map[string][]authorization.Policy{}, nil)
 		dynUser.On("CreateUser", mock.Anything, key, strongHash, "identifier-16-ch", "abc", "ns1", mock.Anything).Return(nil)
 
 		h := dynUserHandler{rbacConfig: rootOnly, dbUsers: dynUser, authorizer: authorizer, dbUserEnabled: true, namespacesEnabled: true, namespaces: activeNsExister(t)}
@@ -325,6 +327,7 @@ func TestImportUsersHandler(t *testing.T) {
 		dynUser := NewMockDbUserAndRolesGetter(t)
 		dynUser.On("ExportUsers", key).Return(map[string]dbuser.ExportRecord{}, nil)
 		dynUser.On("CheckUserIdentifierExists", "identifier-16-ch").Return(false, nil)
+		dynUser.On("GetRolesForUserOrGroup", key, authentication.AuthTypeDb, false).Return(map[string][]authorization.Policy{}, nil)
 		dynUser.On("CreateUser", mock.Anything, key, strongHash, "identifier-16-ch", "abc", "ns1", mock.Anything).Return(nil)
 		dynUser.On("DeactivateUser", mock.Anything, key, false).Return(errors.New("raft down"))
 
@@ -455,6 +458,7 @@ func TestImportUsersHandler(t *testing.T) {
 		// the id between the read and the apply.
 		dynUser.On("ExportUsers", key).Return(map[string]dbuser.ExportRecord{}, nil)
 		dynUser.On("CheckUserIdentifierExists", "identifier-16-ch").Return(false, nil)
+		dynUser.On("GetRolesForUserOrGroup", key, authentication.AuthTypeDb, false).Return(map[string][]authorization.Policy{}, nil)
 		dynUser.On("CreateUser", mock.Anything, key, strongHash, "identifier-16-ch", "abc", "ns1", mock.Anything).
 			Return(fmt.Errorf("creating user: %w", apikey.ErrUserExists))
 

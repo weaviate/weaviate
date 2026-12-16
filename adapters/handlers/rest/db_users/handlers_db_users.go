@@ -479,6 +479,13 @@ func (h *dynUserHandler) createUser(params users.CreateUserParams, principal *mo
 		return users.NewCreateUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
+	if err := h.revokeLeftoverRoles(internalKey); err != nil {
+		if errors.Is(err, apikey.ErrUserExists) {
+			return users.NewCreateUserConflict().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("user '%v' already exists", params.UserID)))
+		}
+		return users.NewCreateUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
+	}
+
 	if err := h.dbUsers.CreateUser(ctx, internalKey, hash, userIdentifier, apiKey[:3], ns, time.Now()); err != nil {
 		// The namespace changed state between the pre-check above and the
 		// apply. Deleting renders 422 like the pre-check does — the namespace
@@ -628,6 +635,43 @@ func (h *dynUserHandler) deleteUser(params users.DeleteUserParams, principal *mo
 		return users.NewDeleteUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 	return users.NewDeleteUserNoContent()
+}
+
+// revokeLeftoverRoles must run right before a new db user is created under
+// internalKey. Any role still assigned to that id was granted to someone else,
+// such as a deleted user whose roles were assigned while the delete ran or whose
+// delete ran with RBAC disabled.
+//
+// It returns [apikey.ErrUserExists] and revokes nothing if a concurrent create
+// took the id since the caller checked it: those roles belong to that user.
+func (h *dynUserHandler) revokeLeftoverRoles(internalKey string) error {
+	roles, err := h.dbUsers.GetRolesForUserOrGroup(internalKey, authentication.AuthTypeDb, false)
+	if err != nil {
+		return fmt.Errorf("checking leftover role assignments: %w", err)
+	}
+	if len(roles) == 0 {
+		return nil
+	}
+
+	existing, err := h.dbUsers.GetUsers(internalKey)
+	if err != nil {
+		return fmt.Errorf("checking user existence: %w", err)
+	}
+	if len(existing) > 0 {
+		return apikey.ErrUserExists
+	}
+
+	roleNames := slices.Sorted(maps.Keys(roles))
+	if err := h.dbUsers.RevokeRolesForUser(conv.UserNameWithTypeFromId(internalKey, authentication.AuthTypeDb), roleNames...); err != nil {
+		return fmt.Errorf("revoking leftover role assignments: %w", err)
+	}
+	h.logger.WithFields(logrus.Fields{
+		"action":    "revoke_leftover_roles",
+		"component": authorization.ComponentName,
+		"user":      internalKey,
+		"roles":     roleNames,
+	}).Warn("revoked roles that were already assigned to the id of a new db user")
+	return nil
 }
 
 func (h *dynUserHandler) deactivateUser(params users.DeactivateUserParams, principal *models.Principal) middleware.Responder {
@@ -942,6 +986,13 @@ func (h *dynUserHandler) importOneUser(ctx context.Context, targetNamespace stri
 	createdAt := time.Time(rec.CreatedAt)
 	if createdAt.IsZero() {
 		createdAt = time.Now()
+	}
+
+	if err := h.revokeLeftoverRoles(key); err != nil {
+		if errors.Is(err, apikey.ErrUserExists) {
+			return errResult("a different credential already exists for this user id")
+		}
+		return errResult(err.Error())
 	}
 
 	if err := h.dbUsers.CreateUser(ctx, key, rec.SecureHash, rec.UserIdentifier, rec.APIKeyFirstLetters, targetNamespace, createdAt); err != nil {
