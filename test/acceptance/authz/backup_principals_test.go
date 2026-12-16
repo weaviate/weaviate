@@ -185,8 +185,7 @@ func TestAuthZBackupPrincipalsJourney(t *testing.T) {
 
 	t.Run("the caller backs up the named user in a class-less backup", func(t *testing.T) {
 		require.NoError(t, create("op-users", nil, []string{dynamicUser}, []string{}))
-		// Class-less backups still need the collections wildcard to poll.
-		helper.ExpectBackupEventuallyCreated(t, "op-users", backend, admin)
+		helper.ExpectBackupEventuallyCreated(t, "op-users", backend, operator)
 	})
 
 	t.Run("the caller backs up the named role", func(t *testing.T) {
@@ -264,7 +263,7 @@ func TestAuthZBackupPrincipalsJourney(t *testing.T) {
 	t.Run("the caller restores users", func(t *testing.T) {
 		helper.DeleteUser(t, dynamicUser, adminKey)
 		require.NoError(t, restore("root-users", models.RestoreConfigUsersOptionsAll, models.RestoreConfigRolesOptionsNoRestore))
-		helper.ExpectBackupEventuallyRestored(t, "root-users", backend, admin)
+		helper.ExpectBackupEventuallyRestored(t, "root-users", backend, operator)
 		require.Equal(t, dynamicUser, *helper.GetUser(t, dynamicUser, adminKey).UserID)
 	})
 

@@ -815,6 +815,40 @@ func descriptorReadFailed(err error) bool {
 	return err != nil && !errors.As(err, &backup.ErrNotFound{}) && !errors.As(err, &syntaxErr)
 }
 
+// authorizeBackupContent authorizes verb on what the descriptor meta records: its
+// collections, and principals, its users and roles resources. For a backup that
+// holds users or roles and no collection, grants covering principals are enough.
+// Without them, such a backup is checked as a nil meta is, against the
+// collections wildcard first, so a refusal does not reveal that it exists.
+func (s *Scheduler) authorizeBackupContent(ctx context.Context, pr *models.Principal, verb string, op Op, id string,
+	meta *backup.DistributedBackupDescriptor, principals []string, readErrs ...error,
+) error {
+	var classes []string
+	if meta != nil {
+		classes = meta.Classes()
+	}
+	if meta != nil && len(classes) == 0 && len(principals) > 0 {
+		err := s.authorizer.AuthorizeSilent(ctx, pr, verb, principals...)
+		// A grant can match the text of a kind wildcard without covering every ID.
+		// Only the wildcards take the cover check, which reads the '.' of an ID as
+		// a pattern.
+		wildcards := slices.DeleteFunc(slices.Clone(principals), func(r string) bool { return !strings.HasSuffix(r, "/*") })
+		if err == nil && len(wildcards) > 0 {
+			err = s.authorizer.AuthorizeSilent(authorization.WithCover(ctx), pr, verb, wildcards...)
+		}
+		if err == nil {
+			return s.recordGrant(ctx, pr, verb, principals)
+		}
+		if !errors.As(err, &authzerrors.Forbidden{}) {
+			return err
+		}
+	}
+	if err := s.authorizeBackupClasses(ctx, pr, verb, classes); err != nil {
+		return s.denyBackupByID(err, op, verb, id, op == OpRestore, readErrs...)
+	}
+	return s.authorizeBackupPrincipals(ctx, pr, verb, principals)
+}
+
 // authorizeBackupByID authorizes the caller against the classes recorded in the
 // first readable of filenames, and against the users and roles resources
 // principals derives from that descriptor. Without a readable descriptor both
@@ -825,21 +859,16 @@ func (s *Scheduler) authorizeBackupByID(ctx context.Context, principal *models.P
 	principals func(*backup.DistributedBackupDescriptor) []string, filenames ...string,
 ) error {
 	var meta *backup.DistributedBackupDescriptor
-	var classes []string
 	readErrs := make([]error, 0, len(filenames))
 	for _, filename := range filenames {
 		m, err := metaWithRetry(ctx, store, filename, overrideBucket, overridePath)
 		if err == nil {
 			meta = m
-			classes = m.Classes()
 			break
 		}
 		readErrs = append(readErrs, err)
 	}
-	if err := s.authorizeBackupClasses(ctx, principal, verb, classes); err != nil {
-		return s.denyBackupByID(err, op, verb, store.backupId, op == OpRestore, readErrs...)
-	}
-	if err := s.authorizeBackupPrincipals(ctx, principal, verb, principals(meta)); err != nil {
+	if err := s.authorizeBackupContent(ctx, principal, verb, op, store.backupId, meta, principals(meta), readErrs...); err != nil {
 		return err
 	}
 	if len(readErrs) > 0 && descriptorReadFailed(readErrs[0]) {
@@ -972,16 +1001,10 @@ func (s *Scheduler) Cancel(ctx context.Context, principal *models.Principal, bac
 	// descriptor is readable; without one it requires the wildcards.
 	var meta *backup.DistributedBackupDescriptor
 	var metaErr error
-	var classes []string
 	if idErr == nil {
-		if meta, metaErr = metaWithRetry(ctx, store, GlobalBackupFile, overrideBucket, overridePath); metaErr == nil {
-			classes = meta.Classes()
-		}
+		meta, metaErr = metaWithRetry(ctx, store, GlobalBackupFile, overrideBucket, overridePath)
 	}
-	if err := s.authorizeBackupClasses(ctx, principal, authorization.DELETE, classes); err != nil {
-		return s.denyBackupByID(err, OpCreate, authorization.DELETE, backupID, false, metaErr)
-	}
-	if err := s.authorizeBackupPrincipals(ctx, principal, authorization.DELETE, s.backupPrincipalResources(meta)); err != nil {
+	if err := s.authorizeBackupContent(ctx, principal, authorization.DELETE, OpCreate, backupID, meta, s.backupPrincipalResources(meta), metaErr); err != nil {
 		return err
 	}
 	if idErr != nil {
@@ -1061,21 +1084,15 @@ func (s *Scheduler) CancelRestore(ctx context.Context, principal *models.Princip
 	// if neither is readable, require wildcard DELETE.
 	var meta, authMeta *backup.DistributedBackupDescriptor
 	var metaErr, backupMetaErr error
-	var classes []string
 	if idErr == nil {
 		var backupMeta *backup.DistributedBackupDescriptor
 		if meta, metaErr = metaWithRetry(ctx, store, GlobalRestoreFile, overrideBucket, overridePath); metaErr == nil {
 			authMeta = meta
-			classes = meta.Classes()
 		} else if backupMeta, backupMetaErr = metaWithRetry(ctx, store, GlobalBackupFile, overrideBucket, overridePath); backupMetaErr == nil {
 			authMeta = backupMeta
-			classes = backupMeta.Classes()
 		}
 	}
-	if err := s.authorizeBackupClasses(ctx, principal, authorization.DELETE, classes); err != nil {
-		return s.denyBackupByID(err, OpRestore, authorization.DELETE, backupID, true, metaErr, backupMetaErr)
-	}
-	if err := s.authorizeBackupPrincipals(ctx, principal, authorization.DELETE, restorePrincipalResources(authMeta)); err != nil {
+	if err := s.authorizeBackupContent(ctx, principal, authorization.DELETE, OpRestore, backupID, authMeta, restorePrincipalResources(authMeta), metaErr, backupMetaErr); err != nil {
 		return err
 	}
 	if idErr != nil {
@@ -1211,7 +1228,8 @@ func (s *Scheduler) List(ctx context.Context, principal *models.Principal, backe
 
 // canReadBackups reports for each backup whether the caller may READ every
 // collection it names, uppercasing those names in place as authorization.Backups
-// does, and every users and roles resource in backupPrincipals. Each distinct
+// does, and every users and roles resource in backupPrincipals. A backup that
+// names none of these requires the collections wildcard. Each distinct
 // resource is authorized once per listing, not once per backup. The trade-off
 // is that it does not stop at the first denial and writes no audit record per denial.
 func (s *Scheduler) canReadBackups(ctx context.Context, principal *models.Principal, backupClasses, backupPrincipals [][]string) ([]bool, error) {
@@ -1244,7 +1262,10 @@ func (s *Scheduler) canReadBackups(ctx context.Context, principal *models.Princi
 	resources := make([][]string, len(backupClasses))
 	named := make(map[string]struct{})
 	for i, classes := range backupClasses {
-		resources[i] = append(authorization.Backups(classes...), backupPrincipals[i]...)
+		resources[i] = backupPrincipals[i]
+		if len(classes) > 0 || len(backupPrincipals[i]) == 0 {
+			resources[i] = append(authorization.Backups(classes...), backupPrincipals[i]...)
+		}
 		for _, resource := range resources[i] {
 			named[resource] = struct{}{}
 		}

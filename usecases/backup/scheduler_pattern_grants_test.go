@@ -49,12 +49,22 @@ func patternGrantAuthorizer(t *testing.T, users, roles string) *rbac.Manager {
 // a hook recording the Manager's audit log.
 func auditedPatternGrantAuthorizer(t *testing.T, users, roles string) (*rbac.Manager, *test.Hook) {
 	t.Helper()
+	return auditedGrantAuthorizer(t, "*", users, roles)
+}
+
+// auditedGrantAuthorizer is an auditedPatternGrantAuthorizer that also takes the
+// collections pattern. An empty pattern grants nothing on that kind.
+func auditedGrantAuthorizer(t *testing.T, collections, users, roles string) (*rbac.Manager, *test.Hook) {
+	t.Helper()
 	logger, _ := test.NewNullLogger()
 	audit, hook := test.NewNullLogger()
 	m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger, audit)
 	require.NoError(t, err)
-	role, action, all := "backup-operator", authorization.ManageBackups, "*"
-	perms := []*models.Permission{{Action: &action, Backups: &models.PermissionBackups{Collection: &all}}}
+	role, action := "backup-operator", authorization.ManageBackups
+	var perms []*models.Permission
+	if collections != "" {
+		perms = append(perms, &models.Permission{Action: &action, Backups: &models.PermissionBackups{Collection: &collections}})
+	}
 	if users != "" {
 		perms = append(perms, &models.Permission{Action: &action, Backups: &models.PermissionBackups{User: &users}})
 	}

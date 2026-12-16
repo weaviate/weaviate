@@ -870,24 +870,6 @@ func TestSchedulerBackupStatus(t *testing.T) {
 		assert.Equal(t, want, got)
 	})
 
-	t.Run("class-less metadata uses wildcard authorization", func(t *testing.T) {
-		fs := newFakeScheduler(nil)
-		bytes := marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
-			StartedAt: starTime, Status: backup.Success,
-			Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: nil}},
-		})
-		fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(bytes, nil)
-		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return(path)
-
-		got, err := fs.scheduler().BackupStatus(ctx, &models.Principal{Username: "test-user"}, backendName, id, "", "")
-		require.NoError(t, err)
-		assert.Equal(t, backup.Success, got.Status)
-		calls := fs.auth.(*mocks.FakeAuthorizer).Calls()
-		require.Len(t, calls, 2)
-		assert.Equal(t, authorization.Backups(), calls[0].Resources)
-		assert.Equal(t, wholeStores, calls[1].Resources)
-	})
-
 	t.Run("RejectSingleNodeMetadata", func(t *testing.T) {
 		fs := newFakeScheduler(nil)
 		bytes := marshalMeta(
@@ -1006,24 +988,6 @@ func TestSchedulerRestorationStatus(t *testing.T) {
 		got, err := fs.scheduler().RestorationStatus(ctx, nil, backendName, id, "", "")
 		assert.Nil(t, err)
 		assert.Equal(t, want, got)
-	})
-
-	t.Run("class-less metadata uses wildcard authorization", func(t *testing.T) {
-		fs := newFakeScheduler(nil)
-		bytes := marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
-			StartedAt: starTime, Status: backup.Success,
-			Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: nil}},
-		})
-		fs.backend.On("GetObject", ctx, id, GlobalRestoreFile).Return(bytes, nil)
-		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return(path)
-
-		got, err := fs.scheduler().RestorationStatus(ctx, &models.Principal{Username: "test-user"}, backendName, id, "", "")
-		require.NoError(t, err)
-		assert.Equal(t, backup.Success, got.Status)
-		calls := fs.auth.(*mocks.FakeAuthorizer).Calls()
-		require.Len(t, calls, 2)
-		assert.Equal(t, authorization.Backups(), calls[0].Resources)
-		assert.Equal(t, wholeStores, calls[1].Resources)
 	})
 }
 
@@ -2683,13 +2647,13 @@ func TestSchedulerList(t *testing.T) {
 			},
 			{
 				// A caller denied cls2 holds no blanket READ either, so deny
-				// both. The wildcard authorizes the backup naming no collection.
+				// both. The wildcard authorizes the backup naming nothing.
 				name:    "one denied collection hides every backup naming it",
 				denied:  append(authorization.Backups(cls2), authorization.Backups()...),
 				wantIDs: []string{withOneClass},
 			},
 			{
-				name:    "denying only the wildcard hides the backup naming no collection",
+				name:    "denying only the wildcard hides the backup naming nothing",
 				denied:  authorization.Backups(),
 				wantIDs: []string{withTwoClasses, withOneClass},
 			},
@@ -2711,6 +2675,7 @@ func TestSchedulerList(t *testing.T) {
 						ID:        withoutClasses,
 						Status:    backup.Success,
 						StartedAt: timestamp.Add(-3 * time.Minute),
+						SkipUsers: true, SkipRoles: true,
 					},
 					{
 						ID:        withOneClass,
@@ -3521,23 +3486,6 @@ func TestCancellingBackup(t *testing.T) {
 		assert.Equal(t, wholeStores, calls[1].Resources)
 		fakeScheduler.backend.AssertExpectations(t)
 	})
-
-	t.Run("class-less metadata uses wildcard authorization", func(t *testing.T) {
-		fs := newFakeScheduler(nil)
-		ds := backup.DistributedBackupDescriptor{
-			ID: backupID, Status: backup.Cancelled,
-			Nodes: map[string]*backup.NodeDescriptor{"node1": {Classes: nil}},
-		}
-		fs.backend.On("GetObject", mock.Anything, backupID, GlobalBackupFile).Return(marshalCoordinatorMeta(ds), nil)
-		fs.backend.On("Initialize", mock.Anything, mock.Anything).Return(nil)
-
-		err := fs.scheduler().Cancel(ctx, &models.Principal{Username: "test-user"}, backendName, backupID, "", "")
-		require.NoError(t, err)
-		calls := fs.auth.(*mocks.FakeAuthorizer).Calls()
-		require.Len(t, calls, 2)
-		assert.Equal(t, authorization.Backups(), calls[0].Resources)
-		assert.Equal(t, wholeStores, calls[1].Resources)
-	})
 }
 
 func TestWildcardExpansion(t *testing.T) {
@@ -3648,23 +3596,6 @@ func TestCancellingRestore(t *testing.T) {
 		err = fakeScheduler.scheduler().CancelRestore(ctx, nil, backendName, backupID, "", "")
 		assert.Nil(t, err) // Should return nil for already cancelled
 		fakeScheduler.backend.AssertExpectations(t)
-	})
-
-	t.Run("class-less metadata uses wildcard authorization", func(t *testing.T) {
-		fs := newFakeScheduler(nil)
-		ds := backup.DistributedBackupDescriptor{
-			ID: backupID, Status: backup.Cancelled,
-			Nodes: map[string]*backup.NodeDescriptor{"node1": {Classes: nil}},
-		}
-		fs.backend.On("GetObject", mock.Anything, backupID, GlobalRestoreFile).Return(marshalCoordinatorMeta(ds), nil)
-		fs.backend.On("Initialize", mock.Anything, mock.Anything).Return(nil)
-
-		err := fs.scheduler().CancelRestore(ctx, &models.Principal{Username: "test-user"}, backendName, backupID, "", "")
-		require.NoError(t, err)
-		calls := fs.auth.(*mocks.FakeAuthorizer).Calls()
-		require.Len(t, calls, 2)
-		assert.Equal(t, authorization.Backups(), calls[0].Resources)
-		assert.Equal(t, wholeStores, calls[1].Resources)
 	})
 
 	t.Run("CancellingFinalizing", func(t *testing.T) {

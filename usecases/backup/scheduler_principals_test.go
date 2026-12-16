@@ -14,6 +14,7 @@ package backup
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -978,7 +979,7 @@ func TestSchedulerDescriptorPrincipals(t *testing.T) {
 	t.Parallel()
 	const backupID = "descriptor-principals"
 	ctx := context.Background()
-	caller := &models.Principal{Username: "operator"}
+	caller := restoreCaller
 
 	type operation struct {
 		name string
@@ -1062,6 +1063,102 @@ func TestSchedulerDescriptorPrincipals(t *testing.T) {
 		}
 		runCase(op, d)
 	}
+
+	t.Run("a backup without collections is authorized by what it holds", func(t *testing.T) {
+		noNodes := map[string]*backup.NodeDescriptor{"node1": {}}
+		wholeStore := backup.DistributedBackupDescriptor{ID: backupID, Status: backup.Cancelled, Nodes: noNodes}
+		onlyAlice := backup.DistributedBackupDescriptor{ID: backupID, Status: backup.Cancelled, Nodes: noNodes, Users: []string{"alice"}, SkipRoles: true}
+		dottedUser := backup.DistributedBackupDescriptor{ID: backupID, Status: backup.Cancelled, Nodes: noNodes, Users: []string{"al.ice"}, SkipRoles: true}
+		holdsNothing := backup.DistributedBackupDescriptor{ID: backupID, Status: backup.Cancelled, Nodes: noNodes, SkipUsers: true, SkipRoles: true}
+		for _, tt := range []struct {
+			name                      string
+			collections, users, roles string
+			meta                      backup.DistributedBackupDescriptor
+			mayBackup, mayRestore     bool
+		}{
+			{name: "users and roles wildcards", users: "*", roles: "*", meta: wholeStore, mayBackup: true, mayRestore: true},
+			{name: "the named user", users: "alice", meta: onlyAlice, mayBackup: true},
+			{name: "a regex that escapes the dot of the named user", users: "al\\.ice", meta: dottedUser, mayBackup: true},
+			{name: "the users wildcard, roles skipped", users: "*", meta: onlyAlice, mayBackup: true, mayRestore: true},
+			{name: "the users wildcard, roles held", users: "*", meta: wholeStore},
+			{name: "a regex that matches the text * but not every ID", users: "[^x]*", roles: "[^x]*", meta: wholeStore},
+			{name: "the collections wildcard, users and roles held", collections: "*", meta: wholeStore},
+			{name: "users and roles wildcards, nothing held", users: "*", roles: "*", meta: holdsNothing},
+			{name: "the collections wildcard, nothing held", collections: "*", meta: holdsNothing, mayBackup: true, mayRestore: true},
+			{name: "an unrelated grant", collections: "Other", meta: wholeStore},
+		} {
+			for _, op := range operations {
+				t.Run(tt.name+": "+op.name, func(t *testing.T) {
+					auth, audit := auditedGrantAuthorizer(t, tt.collections, tt.users, tt.roles)
+					fs := newFakeScheduler(nil)
+					fs.auth = auth
+					serve(fs, tt.meta)
+					err := op.run(fs.scheduler())
+					denials := 0
+					for _, e := range audit.AllEntries() {
+						if e.Message == "authorization denied" {
+							denials++
+						}
+					}
+					if op.restore && tt.mayRestore || !op.restore && tt.mayBackup {
+						require.NoError(t, err)
+						assert.Zero(t, denials)
+						return
+					}
+					require.ErrorAs(t, err, &authzerrors.Forbidden{})
+					assert.Equal(t, 1, denials)
+
+					missing := newFakeScheduler(nil)
+					missing.auth = auth
+					missing.backend.On("GetObject", mock.Anything, backupID, mock.Anything).Return(nil, backup.ErrNotFound{})
+					assert.EqualError(t, err, op.run(missing.scheduler()).Error(), "a missing backup is refused with the same text")
+				})
+			}
+		}
+	})
+
+	// Before the restore writes its descriptor, the backup's decides.
+	t.Run("a restore without collections is authorized by the backup descriptor until it writes its own", func(t *testing.T) {
+		for _, op := range []operation{operations[1], operations[3]} {
+			for _, tt := range []struct {
+				users   string
+				allowed bool
+			}{{users: "*", allowed: true}, {users: "alice"}} {
+				t.Run(op.name+": users "+tt.users, func(t *testing.T) {
+					fs := newFakeScheduler(newFakeNodeResolver([]string{"node1"}))
+					fs.auth, _ = auditedGrantAuthorizer(t, "", tt.users, "")
+					fs.backend.On("GetObject", mock.Anything, backupID, GlobalBackupFile).Return(marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
+						ID: backupID, Status: backup.Success, Nodes: map[string]*backup.NodeDescriptor{"node1": {}}, Users: []string{"alice"}, SkipRoles: true,
+					}), nil)
+					fs.backend.On("GetObject", mock.Anything, backupID, mock.Anything).Return(nil, backup.ErrNotFound{})
+					fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("bucket/" + backupID)
+					fs.backend.On("Initialize", mock.Anything, mock.Anything).Return(ErrAny)
+
+					err := op.run(fs.scheduler())
+					assert.Equal(t, !tt.allowed, errors.As(err, &authzerrors.Forbidden{}), "%v", err)
+				})
+			}
+		}
+	})
+
+	t.Run("a backup without collections records its grant and stops on an authorizer error", func(t *testing.T) {
+		meta := backup.DistributedBackupDescriptor{ID: backupID, Status: backup.Cancelled, Nodes: map[string]*backup.NodeDescriptor{"node1": {}}}
+		for _, op := range operations {
+			silent := mocks.AuthZReq{Principal: caller, Verb: op.verb, Resources: wholeStores, Method: mocks.MethodAuthorizeSilent}
+			audited := mocks.AuthZReq{Principal: caller, Verb: op.verb, Resources: wholeStores, Method: mocks.MethodAuthorize}
+
+			fs := newFakeScheduler(nil)
+			serve(fs, meta)
+			require.NoError(t, op.run(fs.scheduler()), op.name)
+			assert.Equal(t, []mocks.AuthZReq{silent, silent, audited}, fs.auth.(*mocks.FakeAuthorizer).Calls(), op.name)
+
+			fs = newFakeScheduler(nil)
+			fs.auth.(*mocks.FakeAuthorizer).SetErr(ErrAny)
+			serve(fs, meta)
+			require.ErrorIs(t, op.run(fs.scheduler()), ErrAny, op.name)
+			assert.Equal(t, []mocks.AuthZReq{silent}, fs.auth.(*mocks.FakeAuthorizer).Calls(), op.name)
+		}
+	})
 
 	// The descriptor names IDs the caller did not, so a denial names the kind
 	// wildcard and never the denied ID.
@@ -1220,6 +1317,45 @@ func TestSchedulerListPrincipals(t *testing.T) {
 					"backups/users/ns1:alice", "backups/users/ns1:bob",
 				}, Method: mocks.MethodFilterAuthorizedResources},
 			}, authorizer.Calls())
+		})
+	}
+}
+
+func TestSchedulerListWithoutCollections(t *testing.T) {
+	t.Parallel()
+	order := "desc"
+	now := time.Now()
+	backups := []*backup.DistributedBackupDescriptor{
+		{ID: "whole-store", StartedAt: now},
+		{ID: "alice", StartedAt: now.Add(-time.Minute), Users: []string{"alice"}, SkipRoles: true},
+		{ID: "nothing", StartedAt: now.Add(-2 * time.Minute), SkipUsers: true, SkipRoles: true},
+		{
+			ID: "with-collection", StartedAt: now.Add(-3 * time.Minute), SkipRoles: true, Users: []string{"alice"},
+			Nodes: map[string]*backup.NodeDescriptor{"node1": {Classes: []string{"Movies"}}},
+		},
+	}
+	for _, tt := range []struct {
+		name                      string
+		collections, users, roles string
+		want                      []string
+	}{
+		{name: "users and roles wildcards", users: "*", roles: "*", want: []string{"whole-store", "alice"}},
+		{name: "one named user", users: "alice", want: []string{"alice"}},
+		{name: "the collections wildcard", collections: "*", want: []string{"nothing"}},
+		{name: "an unrelated grant", collections: "Other", want: []string{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := newFakeScheduler(nil)
+			fs.auth, _ = auditedGrantAuthorizer(t, tt.collections, tt.users, tt.roles)
+			fs.backend.On("AllBackups", mock.Anything).Return(backups, nil)
+
+			resp, err := fs.scheduler().List(context.Background(), restoreCaller, "gcs", &order, false)
+			require.NoError(t, err)
+			got := make([]string, 0, len(*resp))
+			for _, item := range *resp {
+				got = append(got, item.ID)
+			}
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
