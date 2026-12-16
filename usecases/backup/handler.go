@@ -156,7 +156,7 @@ type BackupBackendProvider interface {
 
 type schemaManger interface {
 	local.ClassReader
-	RestoreClass(ctx context.Context, d *backup.ClassDescriptor, nodeMapping map[string]string, overwriteAlias bool, stripNamespaces bool) error
+	RestoreClass(ctx context.Context, d *backup.ClassDescriptor, nodeMapping map[string]string, overwriteAlias bool, stripNamespaces bool, attemptID string) error
 	NamespacesEnabled() bool
 }
 

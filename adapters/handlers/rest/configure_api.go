@@ -758,6 +758,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		migrator,
 		appState.ClusterService.SchemaReader(),
 		appState.Logger, backup.RestoreClassDir(dataPath),
+		backup.ReleaseRestoreAttempt(dataPath, appState.Logger),
 	)
 
 	offloadmod, _ := appState.Modules.OffloadBackend("offload-s3")

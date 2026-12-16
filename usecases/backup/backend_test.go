@@ -1259,7 +1259,7 @@ func TestRestoreClassDir_OnlyAdoptsIndexDir(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, stage, data)
 			}
-			err := RestoreClassDir(data)("Movies")
+			err := RestoreClassDir(data)("Movies", "")
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 			} else {
@@ -2095,7 +2095,7 @@ func TestRestoreClassDirSkipsStagingMarker(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(staged, "class-a", "segment-1"), []byte("data"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(staged, stagingMarkerFile), []byte("a1"), 0o644))
 
-	require.NoError(t, RestoreClassDir(dataPath)("Class-A"))
+	require.NoError(t, RestoreClassDir(dataPath)("Class-A", ""))
 
 	require.FileExists(t, filepath.Join(dataPath, "class-a", "segment-1"))
 	require.NoFileExists(t, filepath.Join(dataPath, stagingMarkerFile))

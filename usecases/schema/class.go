@@ -400,7 +400,7 @@ func setDefaultQuantization(vectorIndexType string, vectorIndexConfig schemaConf
 	return vectorIndexConfig, nil
 }
 
-func (h *Handler) RestoreClass(ctx context.Context, d *backup.ClassDescriptor, m map[string]string, overwriteAlias bool, stripNamespaces bool) error {
+func (h *Handler) RestoreClass(ctx context.Context, d *backup.ClassDescriptor, m map[string]string, overwriteAlias bool, stripNamespaces bool, attemptID string) error {
 	// get schema and sharding state
 	class := &models.Class{}
 	if err := json.Unmarshal(d.Schema, &class); err != nil {
@@ -477,7 +477,7 @@ func (h *Handler) RestoreClass(ctx context.Context, d *backup.ClassDescriptor, m
 		return fmt.Errorf("error while migrating replication factor: %w", err)
 	}
 	shardingState.ApplyNodeMapping(m)
-	_, err = h.schemaManager.RestoreClass(ctx, class, &shardingState)
+	_, err = h.schemaManager.RestoreClass(ctx, class, &shardingState, attemptID)
 	if err != nil {
 		return fmt.Errorf("error when trying to restore class: %w", err)
 	}

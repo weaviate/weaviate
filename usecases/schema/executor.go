@@ -41,19 +41,22 @@ type executor struct {
 	callbacksLock sync.RWMutex
 	callbacks     []func(updatedSchema schema.SchemaWithAliases)
 
-	logger          logrus.FieldLogger
-	restoreClassDir func(string) error
+	logger                logrus.FieldLogger
+	restoreClassDir       func(class, attemptID string) error
+	releaseRestoreAttempt func(attemptID string) error
 }
 
 // NewManager creates a new manager
 func NewExecutor(migrator Migrator, sr local.SchemaReader,
-	logger logrus.FieldLogger, classBackupDir func(string) error,
+	logger logrus.FieldLogger, classBackupDir func(class, attemptID string) error,
+	releaseRestoreAttempt func(attemptID string) error,
 ) *executor {
 	return &executor{
-		migrator:        migrator,
-		logger:          logger,
-		schemaReader:    sr,
-		restoreClassDir: classBackupDir,
+		migrator:              migrator,
+		logger:                logger,
+		schemaReader:          sr,
+		restoreClassDir:       classBackupDir,
+		releaseRestoreAttempt: releaseRestoreAttempt,
 	}
 }
 
@@ -195,10 +198,15 @@ func (e *executor) ShutdownShard(class string, shard string) {
 	}
 }
 
-// RestoreClassDir restores classes on the filesystem directly from the temporary class backup stored on disk.
-// This function is invoked by the Raft store when a restoration request is sent by the backup coordinator.
-func (e *executor) RestoreClassDir(class string) error {
-	return e.restoreClassDir(class)
+// RestoreClassDir moves a class's staged restore data into place; a non-empty attemptID adopts only that attempt's staging.
+// The Raft store invokes it for RESTORE_CLASS.
+func (e *executor) RestoreClassDir(class, attemptID string) error {
+	return e.restoreClassDir(class, attemptID)
+}
+
+// ReleaseRestoreAttempt removes a restore attempt's staging. The Raft store invokes it for RESTORE_ATTEMPT_DONE.
+func (e *executor) ReleaseRestoreAttempt(attemptID string) error {
+	return e.releaseRestoreAttempt(attemptID)
 }
 
 func (e *executor) UpdateClass(req api.UpdateClassRequest) error {

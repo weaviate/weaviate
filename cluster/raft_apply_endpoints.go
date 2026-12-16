@@ -86,11 +86,11 @@ func (s *Raft) DeleteClass(ctx context.Context, name string) (uint64, error) {
 	return s.Execute(ctx, command)
 }
 
-func (s *Raft) RestoreClass(ctx context.Context, cls *models.Class, ss *sharding.State) (uint64, error) {
+func (s *Raft) RestoreClass(ctx context.Context, cls *models.Class, ss *sharding.State, attemptID string) (uint64, error) {
 	if cls == nil || cls.Class == "" {
 		return 0, fmt.Errorf("nil class or empty class name: %w", schema.ErrBadRequest)
 	}
-	req := cmd.AddClassRequest{Class: cls, State: ss}
+	req := cmd.AddClassRequest{Class: cls, State: ss, RestoreAttemptID: attemptID}
 	subCommand, err := json.Marshal(&req)
 	if err != nil {
 		return 0, fmt.Errorf("marshal request: %w", err)
@@ -101,6 +101,23 @@ func (s *Raft) RestoreClass(ctx context.Context, cls *models.Class, ss *sharding
 		SubCommand: subCommand,
 	}
 	return s.Execute(ctx, command)
+}
+
+// RestoreAttemptDone ends a restore attempt, releasing its staging on every node.
+func (s *Raft) RestoreAttemptDone(ctx context.Context, attemptID string) error {
+	if attemptID == "" {
+		return fmt.Errorf("empty restore attempt id: %w", schema.ErrBadRequest)
+	}
+	subCommand, err := json.Marshal(&cmd.RestoreAttemptDoneRequest{AttemptID: attemptID})
+	if err != nil {
+		return fmt.Errorf("marshal request: %w", err)
+	}
+	command := &cmd.ApplyRequest{
+		Type:       cmd.ApplyRequest_TYPE_RESTORE_ATTEMPT_DONE,
+		SubCommand: subCommand,
+	}
+	_, err = s.Execute(ctx, command)
+	return err
 }
 
 func (s *Raft) AddProperty(ctx context.Context, class string, props ...*models.Property) (uint64, error) {

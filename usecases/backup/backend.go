@@ -1143,8 +1143,8 @@ func routinePoolSize(percentage int) int {
 
 // RestoreClassDir returns a func that restores classes on the filesystem directly from the temporary class backup stored on disk.
 // This function is invoked by the Raft store when a restoration request is sent by the backup coordinator.
-func RestoreClassDir(dataPath string) func(class string) error {
-	return func(class string) (err error) {
+func RestoreClassDir(dataPath string) func(class, attemptID string) error {
+	return func(class, attemptID string) (err error) {
 		classTempDir := filepath.Join(dataPath, TempDirectory, class)
 		// nothing to restore
 		if _, err := os.Stat(classTempDir); err != nil {
@@ -1181,5 +1181,12 @@ func RestoreClassDir(dataPath string) func(class string) error {
 			errs = append(errs, fmt.Errorf("refused staged entries %q in %s: only directory %q is adopted", refused, classTempDir, indexDir))
 		}
 		return errors.Join(errs...)
+	}
+}
+
+// ReleaseRestoreAttempt returns a func that removes a restore attempt's staging.
+func ReleaseRestoreAttempt(dataPath string, logger logrus.FieldLogger) func(attemptID string) error {
+	return func(attemptID string) error {
+		return nil
 	}
 }

@@ -803,10 +803,9 @@ func (s *SchemaManager) RestoreClass(cmd *command.ApplyRequest, nodeID string, s
 	}
 	req.State.SetLocalName(nodeID)
 
-	if err := s.db.RestoreClassDir(cmd.Class); err != nil {
-		s.log.WithField("class", cmd.Class).WithError(err).
-			Error("restore class directory from backup")
+	if err := s.db.RestoreClassDir(cmd.Class, req.RestoreAttemptID); err != nil {
 		// continue since we need to add class to the schema anyway
+		s.log.WithField("class", cmd.Class).Errorf("restore class directory from backup: %v", err)
 	}
 
 	return s.apply(
@@ -818,6 +817,18 @@ func (s *SchemaManager) RestoreClass(cmd *command.ApplyRequest, nodeID string, s
 			enableSchemaCallback: enableSchemaCallback,
 		},
 	)
+}
+
+// RestoreAttemptDone releases a restore attempt's staging. A failure is logged and never fails the apply.
+func (s *SchemaManager) RestoreAttemptDone(cmd *command.ApplyRequest) error {
+	req := command.RestoreAttemptDoneRequest{}
+	if err := json.Unmarshal(cmd.SubCommand, &req); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	if err := s.db.ReleaseRestoreAttempt(req.AttemptID); err != nil {
+		s.log.WithField("attempt_id", req.AttemptID).Errorf("release restore attempt staging: %v", err)
+	}
+	return nil
 }
 
 // ReplaceStatesNodeName it update the node name inside sharding states.

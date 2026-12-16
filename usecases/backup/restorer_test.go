@@ -358,7 +358,7 @@ func TestManagerCoordinatedRestore(t *testing.T) {
 		assert.Contains(t, st.Err, "classifications.db")
 		_, err := os.Stat(filepath.Join(dataPath, TempDirectory, cls))
 		assert.True(t, os.IsNotExist(err), "staging dir must be removed, got %v", err)
-		require.NoError(t, RestoreClassDir(dataPath)(cls))
+		require.NoError(t, RestoreClassDir(dataPath)(cls, ""))
 		got, err := os.ReadFile(rootFile)
 		require.NoError(t, err)
 		assert.Equal(t, "good", string(got))

@@ -23,6 +23,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -2057,6 +2058,39 @@ func TestSchemaManager_UpdateTenantsFillsHomeNodes(t *testing.T) {
 			owners, _, err := sm.schema.ShardReplicas("alpha:Foo", "t1")
 			require.NoError(t, err)
 			assert.ElementsMatch(t, tt.wantNodes, owners)
+		})
+	}
+}
+
+func TestSchemaManager_RestoreAttemptDone(t *testing.T) {
+	const attemptID = "0b5f3d4e-8c1a-4d5e-9f00-1a2b3c4d5e6f"
+	tests := []struct {
+		name       string
+		sub        string
+		releaseErr error
+		wantErr    error
+	}{
+		{name: "releases the attempt", sub: `{"attemptId":"` + attemptID + `"}`},
+		{name: "a release failure is logged, not returned", sub: `{"attemptId":"` + attemptID + `"}`, releaseErr: errors.New("disk on fire")},
+		{name: "a malformed subcommand is refused", sub: `{`, wantErr: ErrBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, hook := logrustest.NewNullLogger()
+			indexer := fakes.NewMockSchemaExecutor()
+			if tt.wantErr == nil {
+				indexer.On("ReleaseRestoreAttempt", attemptID).Return(tt.releaseErr).Once()
+			}
+			sm := NewSchemaManager("n1", indexer, nil, nil, prometheus.NewPedanticRegistry(), logger)
+
+			err := sm.RestoreAttemptDone(&cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_RESTORE_ATTEMPT_DONE, SubCommand: []byte(tt.sub)})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			indexer.AssertExpectations(t)
+			if tt.releaseErr != nil {
+				require.NotNil(t, hook.LastEntry())
+				assert.Contains(t, hook.LastEntry().Message, tt.releaseErr.Error())
+			}
 		})
 	}
 }
