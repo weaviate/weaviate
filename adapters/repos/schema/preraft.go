@@ -20,7 +20,10 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	bolt "go.etcd.io/bbolt"
+
+	"github.com/weaviate/weaviate/entities/diskio"
 )
 
 var (
@@ -32,9 +35,37 @@ var (
 // eTypeClass prefixes the bucket of each class in the per-class layout.
 const eTypeClass byte = 2
 
-// HasPreRaftSchema reports whether dataPath/schema.db holds any class.
-func HasPreRaftSchema(dataPath string) (bool, error) {
+// RetirePreRaftSchema renames dataPath/schema.db to schema.db.pre-raft, never
+// over an earlier one. Without RAFT state it first reads the file: when the file
+// holds classes it reports unmigrated and renames nothing. A failed rename is
+// only logged.
+func RetirePreRaftSchema(dataPath string, hasRaftState bool, logger logrus.FieldLogger) (unmigrated bool, err error) {
 	path := filepath.Join(dataPath, "schema.db")
+	if !hasRaftState {
+		if found, err := hasClasses(path); err != nil || found {
+			return found, err
+		}
+	}
+	if renamed, err := rename(path); err != nil {
+		logger.Warnf("rename %s, which RAFT replaced: %v", path, err)
+	} else if renamed {
+		logger.Infof("renamed %s, which RAFT replaced, to schema.db.pre-raft", path)
+	}
+	return false, nil
+}
+
+func rename(from string) (bool, error) {
+	to := from + ".pre-raft"
+	if exists, err := diskio.FileExists(from); err != nil || !exists {
+		return false, err
+	}
+	if exists, err := diskio.FileExists(to); err != nil || exists {
+		return false, err
+	}
+	return true, os.Rename(from, to)
+}
+
+func hasClasses(path string) (bool, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

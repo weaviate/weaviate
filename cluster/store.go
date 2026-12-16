@@ -160,8 +160,9 @@ type Config struct {
 	DB schema.Indexer
 	// Parser parses class field after deserialization
 	Parser schema.Parser
-	// HasPreRaftSchema reports whether schema.db holds classes of a pre-v1.25 release, which this release no longer migrates.
-	HasPreRaftSchema func() (bool, error)
+	// RetirePreRaftSchema renames schema.db, which RAFT replaced. Without RAFT state it reports unmigrated instead
+	// while the file holds classes of a pre-v1.25 release, which this release no longer migrates.
+	RetirePreRaftSchema func(hasRaftState bool) (unmigrated bool, err error)
 	// IsLocalHost only required when running Weaviate from the console in localhost
 	IsLocalHost bool
 
@@ -574,12 +575,12 @@ func (st *Store) Open(ctx context.Context) (err error) {
 	}
 
 	li := st.lastIndex()
-	if li == 0 && st.cfg.HasPreRaftSchema != nil {
-		found, err := st.cfg.HasPreRaftSchema()
+	if st.cfg.RetirePreRaftSchema != nil {
+		unmigrated, err := st.cfg.RetirePreRaftSchema(li > 0)
 		if err != nil {
 			return fmt.Errorf("check for a pre-v1.25 schema: %w", err)
 		}
-		if found {
+		if unmigrated {
 			return ErrPreRaftSchema
 		}
 	}

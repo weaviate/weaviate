@@ -31,24 +31,35 @@ func TestOpenWithoutRaftStateChecksPreRaftSchema(t *testing.T) {
 	errUnreadable := errors.New("schema.db unreadable")
 	tests := []struct {
 		name    string
-		check   func() (bool, error)
+		check   func(hasRaftState bool) (bool, error)
 		wantErr error
 	}{
 		{name: "no check configured"},
-		{name: "schema.db without classes", check: func() (bool, error) { return false, nil }},
-		{name: "schema.db with classes", check: func() (bool, error) { return true, nil }, wantErr: ErrPreRaftSchema},
-		{name: "schema.db unreadable", check: func() (bool, error) { return false, errUnreadable }, wantErr: errUnreadable},
+		{name: "schema.db without classes", check: func(bool) (bool, error) { return false, nil }},
+		{name: "schema.db with classes", check: func(bool) (bool, error) { return true, nil }, wantErr: ErrPreRaftSchema},
+		{name: "schema.db unreadable", check: func(bool) (bool, error) { return false, errUnreadable }, wantErr: errUnreadable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) { c.HasPreRaftSchema = tt.check })
+			var calls []bool
+			m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) {
+				if tt.check != nil {
+					c.RetirePreRaftSchema = func(hasRaftState bool) (bool, error) {
+						calls = append(calls, hasRaftState)
+						return tt.check(hasRaftState)
+					}
+				}
+			})
 			m.indexer.On("Open", mock.Anything).Return(nil).Maybe()
 			m.indexer.On("Close", mock.Anything).Return(nil).Maybe()
 			m.indexer.On("TriggerSchemaUpdateCallbacks").Return().Maybe()
 			srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
 
 			err := srv.Open(ctx, m.indexer)
+			if tt.check != nil {
+				require.Equal(t, []bool{false}, calls, "a node without RAFT state must be checked once")
+			}
 			if tt.wantErr == nil {
 				require.NoError(t, err)
 				require.NoError(t, srv.Close(ctx))
@@ -66,9 +77,12 @@ func TestOpenWithoutRaftStateChecksPreRaftSchema(t *testing.T) {
 // RAFT state it must start, and the classes must not come back.
 func TestRestartWithRaftStateIgnoresPreRaftSchema(t *testing.T) {
 	ctx := context.Background()
-	preRaftClasses := false
+	var calls []bool
 	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) {
-		c.HasPreRaftSchema = func() (bool, error) { return preRaftClasses, nil }
+		c.RetirePreRaftSchema = func(hasRaftState bool) (bool, error) {
+			calls = append(calls, hasRaftState)
+			return false, nil
+		}
 	})
 	addr := fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)
 	m.indexer.On("Open", mock.Anything).Return(nil)
@@ -83,7 +97,6 @@ func TestRestartWithRaftStateIgnoresPreRaftSchema(t *testing.T) {
 		"no RAFT entry committed")
 	require.NoError(t, srv.Close(ctx))
 
-	preRaftClasses = true
 	s := NewFSM(m.cfg, prometheus.NewPedanticRegistry())
 	s.schemaManager.SetReplicationFSM(m.replicationFSM)
 	m.store = &s
@@ -97,6 +110,7 @@ func TestRestartWithRaftStateIgnoresPreRaftSchema(t *testing.T) {
 	srv = NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
 	require.NoError(t, srv.Open(ctx, m.indexer))
 	defer srv.Close(ctx)
+	require.Equal(t, []bool{false, true}, calls, "the restart must report RAFT state")
 	require.NoError(t, srv.store.Notify(m.cfg.NodeID, addr))
 	require.True(t, tryNTimesWithWait(25, 200*time.Millisecond, srv.store.IsLeader))
 

@@ -617,6 +617,9 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	namespacesController := appState.NamespacesController
 
 	dropVectorDetector := db.NewDropVectorIndexDetector(appState.Logger)
+	retirePreRaftSchema := func(hasRaftState bool) (bool, error) {
+		return schemarepo.RetirePreRaftSchema(dataPath, hasRaftState, appState.Logger)
+	}
 	rConfig := rCluster.Config{
 		WorkDir:                     filepath.Join(dataPath, config.DefaultRaftDir),
 		NodeID:                      nodeName,
@@ -646,7 +649,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		NodeSelector:                appState.Cluster,
 		Logger:                      appState.Logger,
 		IsLocalHost:                 appState.ServerConfig.Config.Cluster.Localhost,
-		HasPreRaftSchema:            func() (bool, error) { return schemarepo.HasPreRaftSchema(dataPath) },
+		RetirePreRaftSchema:         retirePreRaftSchema,
 		TelemetryEnabled:            telemetryEnabled(appState),
 		RBAC:                        appState.RBAC,
 		DynamicUserController:       appState.APIKey.Dynamic,
