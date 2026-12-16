@@ -2132,6 +2132,31 @@ func TestExecute_ChangeOnUnknownClassLeavesNoLock(t *testing.T) {
 	require.Zero(t, lockEntries(s.taskMovementLocks), "taskMovementLocks")
 }
 
+// A property add naming a class nobody is creating appends no barrier before its own entry.
+func TestExecute_AddOnMissingClassAppendsNoBarrier(t *testing.T) {
+	addProp, err := json.Marshal(&cmd.AddPropertyRequest{
+		Properties: []*models.Property{{Name: "title", DataType: []string{"text"}}},
+	})
+	require.NoError(t, err)
+
+	for _, req := range []*cmd.ApplyRequest{
+		{Type: cmd.ApplyRequest_TYPE_ADD_PROPERTY, Class: "Missing", SubCommand: addProp},
+	} {
+		t.Run(req.Type.String(), func(t *testing.T) {
+			s, _ := reindexTenantsStore(t)
+			require.NoError(t, s.waitLeaderFSMCaughtUp())
+			before := settledLogIndex(t, s)
+			_, _ = s.Execute(req)
+
+			for i := before + 1; i <= s.raft.Load().LastIndex(); i++ {
+				var entry raft.Log
+				require.NoError(t, s.logCache.GetLog(i, &entry))
+				require.NotEqual(t, raft.LogBarrier, entry.Type, "a barrier was appended at index %d", i)
+			}
+		})
+	}
+}
+
 func lockRefs(l *evictingKeyRWLocker, key string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()

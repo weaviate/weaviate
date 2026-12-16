@@ -300,6 +300,10 @@ type Store struct {
 	// pre-commit tenant-cap check cannot race the apply that increments the count.
 	tenantAddLocks *evictingKeyRWLocker
 
+	// classCreates tells applyCommittedIfClassMissing which missing classes this
+	// leader is creating.
+	classCreates classCreates
+
 	// collectionAddLocks serializes AddClass per namespace on the leader so the
 	// pre-commit collection-cap check cannot race the apply that increments the
 	// count.
