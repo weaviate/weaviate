@@ -12,6 +12,7 @@
 package schema
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -27,10 +28,12 @@ func TestHasPreRaftSchema(t *testing.T) {
 	tests := []struct {
 		name    string
 		write   func(tx *bolt.Tx) error // nil: no schema.db
+		empty   bool                    // a zero-length schema.db
 		want    bool
 		wantErr bool
 	}{
 		{name: "no schema.db"},
+		{name: "zero-length schema.db", empty: true},
 		{name: "no schema bucket", write: func(tx *bolt.Tx) error { return nil }},
 		{
 			name: "bucket with config only, as v1.25+ creates it",
@@ -96,6 +99,9 @@ func TestHasPreRaftSchema(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
+			if tt.empty {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "schema.db"), nil, 0o600))
+			}
 			if tt.write != nil {
 				db, err := bolt.Open(filepath.Join(dir, "schema.db"), 0o600, nil)
 				require.NoError(t, err)

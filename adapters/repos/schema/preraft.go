@@ -35,11 +35,15 @@ const eTypeClass byte = 2
 // HasPreRaftSchema reports whether dataPath/schema.db holds any class.
 func HasPreRaftSchema(dataPath string) (bool, error) {
 	path := filepath.Join(dataPath, "schema.db")
-	if _, err := os.Stat(path); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}
 		return false, fmt.Errorf("stat %q: %w", path, err)
+	}
+	if info.Size() == 0 { // read-only bolt cannot open a file it never initialised
+		return false, nil
 	}
 
 	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: 5 * time.Second})
