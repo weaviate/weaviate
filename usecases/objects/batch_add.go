@@ -106,7 +106,7 @@ func (b *BatchManager) addObjects(ctx context.Context, principal *models.Princip
 	batchObjects, schemaVersion := b.validateAndGetVector(ctx, principal, objects, repl, fetchedClasses)
 	maxSchemaVersion = max(maxSchemaVersion, schemaVersion)
 
-	schemaVersion, tenantCount, err := b.autoSchemaManager.autoTenants(ctx, principal, objects, fetchedClasses)
+	schemaVersion, tenantCount, refused, err := b.autoSchemaManager.autoTenants(ctx, principal, objects, fetchedClasses)
 	if err != nil {
 		return nil, fmt.Errorf("auto create tenants: %w", err)
 	}
@@ -115,7 +115,13 @@ func (b *BatchManager) addObjects(ctx context.Context, principal *models.Princip
 
 	// ensure tenants are active when AutoTenantActivation is enabled
 	classTenants := make(map[string][]string)
-	for _, obj := range objects {
+	for i, obj := range objects {
+		if err := refused.err(obj); err != nil {
+			if batchObjects[i].Err == nil {
+				batchObjects[i].Err = err
+			}
+			continue
+		}
 		if obj.Tenant == "" {
 			continue
 		}

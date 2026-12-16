@@ -14,6 +14,7 @@ package objects
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -59,12 +60,23 @@ type fakeSchemaManager struct {
 	AddClassErr             error
 	AddClassPropertyErr     error
 	WaitForUpdateErr        error
+	LeaderRefuses           []string // names AddTenants refuses as user input, failing the whole call
+	AddTenantsErr           error
+	TransientFor            []string // if set, AddTenantsErr is returned only for a call naming one of these
 	// observed
 	waitMu                 sync.Mutex
 	WaitedSchemaVersion    uint64
 	MaxWaitedSchemaVersion uint64
 	WaitedVersions         []uint64
 	GetClassCalls          []string
+	AddedTenants           []string
+	ActivatedTenants       []string
+	AddTenantsCalls        int
+}
+
+// leaderRefusal is the error fakeSchemaManager.AddTenants returns for a name in LeaderRefuses.
+func leaderRefusal(name string) error {
+	return NewErrInvalidUserInput("conflict for tenant %q", name)
 }
 
 func (f *fakeSchemaManager) UpdatePropertyAddDataType(ctx context.Context, principal *models.Principal,
@@ -220,6 +232,23 @@ func (f *fakeSchemaManager) AddTenants(ctx context.Context,
 	principal *models.Principal, class string, tenants []*models.Tenant,
 ) (uint64, error) {
 	f.tenantsEnabled = true
+	f.AddTenantsCalls++
+	if f.AddTenantsErr != nil && len(f.TransientFor) == 0 {
+		return 0, f.AddTenantsErr
+	}
+	for _, t := range tenants {
+		if slices.Contains(f.LeaderRefuses, t.Name) {
+			return 0, leaderRefusal(t.Name)
+		}
+	}
+	for _, t := range tenants {
+		if slices.Contains(f.TransientFor, t.Name) {
+			return 0, f.AddTenantsErr
+		}
+	}
+	for _, t := range tenants {
+		f.AddedTenants = append(f.AddedTenants, t.Name)
+	}
 	return f.AddTenantsSchemaVersion, nil
 }
 
@@ -248,6 +277,7 @@ func (f *fakeSchemaManager) ResolveAlias(alias string) string {
 }
 
 func (f *fakeSchemaManager) EnsureTenantActiveForWrite(ctx context.Context, class string, tenants ...string) (uint64, error) {
+	f.ActivatedTenants = append(f.ActivatedTenants, tenants...)
 	return 0, nil
 }
 
