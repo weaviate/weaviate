@@ -110,44 +110,9 @@ type ModuleConfig interface {
 	IsMultiVector(string) bool
 }
 
-// State holds the schema's classes and each class's sharding state.
-type State struct {
-	ObjectSchema  *models.Schema `json:"object"`
-	ShardingState map[string]*sharding.State
-}
-
-// NewState returns a new state with room for nClasses classes
-func NewState(nClasses int) State {
-	return State{
-		ObjectSchema: &models.Schema{
-			Classes: make([]*models.Class, 0, nClasses),
-		},
-		ShardingState: make(map[string]*sharding.State, nClasses),
-	}
-}
-
-// KeyValuePair is used to serialize shards updates
-type KeyValuePair struct {
-	Key   string
-	Value []byte
-}
-
-// ClassPayload is used to serialize class updates
-type ClassPayload struct {
-	Name          string
-	Metadata      []byte
-	ShardingState []byte
-	Shards        []KeyValuePair
-	ReplaceShards bool
-	Error         error
-}
-
 type clusterState interface {
 	cluster.NodeSelector
 	cluster.MemberLister
-
-	SchemaSyncIgnored() bool
-	SkipSchemaRepair() bool
 }
 
 // NewManager creates a new manager
