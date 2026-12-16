@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -68,6 +69,18 @@ func TestCredentialsProvider(t *testing.T) {
 			startup:   [3]string{"startup-access", "startup-secret", "startup-token"},
 			headers:   headerKeys,
 			wantCreds: aws.Credentials{AccessKeyID: "header-access", SecretAccessKey: "header-secret"},
+		},
+		{
+			name:      "a header access key with the startup secret does not take the server session token",
+			startup:   [3]string{"startup-access", "startup-secret", "startup-token"},
+			headers:   map[string]string{"X-Aws-Access-Key": "header-access"},
+			wantCreds: aws.Credentials{AccessKeyID: "header-access", SecretAccessKey: "startup-secret"},
+		},
+		{
+			name:      "the startup access key with a header secret keeps the server session token",
+			startup:   [3]string{"startup-access", "startup-secret", "startup-token"},
+			headers:   map[string]string{"X-Aws-Secret-Key": "header-secret"},
+			wantCreds: aws.Credentials{AccessKeyID: "startup-access", SecretAccessKey: "header-secret", SessionToken: "startup-token"},
 		},
 		{
 			name:      "a header session token applies to the startup keys",
@@ -306,4 +319,71 @@ func TestVectorizeChecksTheRegionBeforeTheDefaultChain(t *testing.T) {
 
 	var precondition enterrors.ErrModulePrecondition
 	assert.True(t, errors.As(err, &precondition), "err: %v", err)
+}
+
+func TestCredentialsKeepsTheProviderWhenTheRequestIsCancelled(t *testing.T) {
+	var loads atomic.Int32
+	c := NewCredentials("", "", "")
+	c.useDefaultChain = true
+	c.loadDefault = func(_ context.Context, region string) (aws.Config, error) {
+		if region == "" {
+			return aws.Config{}, nil
+		}
+		loads.Add(1)
+		return aws.Config{Credentials: aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+			if err := ctx.Err(); err != nil {
+				return aws.Credentials{}, err
+			}
+			return aws.Credentials{AccessKeyID: "chain-access", SecretAccessKey: "chain-secret"}, nil
+		})}, nil
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := c.Provider(cancelled, "us-east-1")
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = c.Provider(context.Background(), "us-east-1")
+	require.NoError(t, err)
+
+	assert.Equal(t, int32(1), loads.Load(), "a cancelled request must not evict the provider")
+}
+
+func TestCredentialsForgetKeepsANewerEntry(t *testing.T) {
+	c := NewCredentials("", "", "")
+	stale := &regionEntry{}
+	fresh := &regionEntry{}
+	c.regionProviders["us-east-1"] = fresh
+
+	c.forgetRegionProvider("us-east-1", stale)
+
+	assert.Same(t, fresh, c.regionProviders["us-east-1"])
+}
+
+func TestCredentialsConcurrentRequestsWithFailingRegions(t *testing.T) {
+	c := NewCredentials("", "", "")
+	c.useDefaultChain = true
+	c.loadDefault = func(_ context.Context, region string) (aws.Config, error) {
+		if strings.HasPrefix(region, "bad-") {
+			return aws.Config{Credentials: aws.NewCredentialsCache(aws.CredentialsProviderFunc(
+				func(context.Context) (aws.Credentials, error) { return aws.Credentials{}, errors.New("no such host") }))}, nil
+		}
+		return aws.Config{Credentials: credentials.NewStaticCredentialsProvider("chain-access", "chain-secret", "")}, nil
+	}
+
+	var wg sync.WaitGroup
+	for i := range 4 * maxRegionProviders {
+		wg.Add(1)
+		enterrors.GoWrapper(func() {
+			defer wg.Done()
+			region := fmt.Sprintf("bad-%d", i%(2*maxRegionProviders))
+			if i%2 == 0 {
+				region = fmt.Sprintf("region-%d", i%8)
+			}
+			_, err := c.Provider(context.Background(), region)
+			assert.Equal(t, strings.HasPrefix(region, "region-"), err == nil, "region %s: %v", region, err)
+		}, nullLogger())
+	}
+	wg.Wait()
+
+	assert.LessOrEqual(t, len(c.regionProviders), maxRegionProviders)
 }
