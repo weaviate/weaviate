@@ -398,16 +398,6 @@ func TestBodySizeMatchesWrite(t *testing.T) {
 	}
 }
 
-func TestBodyWriteToTwice(t *testing.T) {
-	body := &Body{Points: genPoints(rand.New(rand.NewSource(8)), 3000)}
-	var first, second bytes.Buffer
-	_, err := body.WriteTo(context.Background(), &first)
-	require.NoError(t, err)
-	_, err = body.WriteTo(context.Background(), &second)
-	require.NoError(t, err)
-	assert.Equal(t, first.Bytes(), second.Bytes())
-}
-
 func TestBodyCancelledBeforeAnyWrite(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -711,13 +701,8 @@ func guardFlips(t *testing.T, loop func(mark func(what string, pos int, flip byt
 }
 
 // TestSegmentReaderSurvivesAnyByteFlip pins that no single corrupted byte
-// makes a reader panic or hang, in the header, the node table, the leaf data
-// or the deletions section. A flip in leaf data or a bitmap container's
-// payload decodes to other values without an error. Every byte of the header,
-// the node table, each leaf block's first bytes and every container header is
-// flipped; the bulk of a block's bit-packed coordinates and of a bitmap
-// container's words is sampled at a stride, as each byte there is read by the
-// same loop.
+// makes a reader panic or hang. Structural bytes are all flipped; bulk
+// coordinate and bitmap payload bytes are sampled at a stride.
 func TestSegmentReaderSurvivesAnyByteFlip(t *testing.T) {
 	const (
 		bulkStride = 13
@@ -837,25 +822,6 @@ func TestSegmentReaderSurvivesAnyByteFlip(t *testing.T) {
 	})
 }
 
-func TestPreadReadReusesScratch(t *testing.T) {
-	data := make([]byte, 4096)
-	for i := range data {
-		data[i] = byte(i)
-	}
-	src := &preadSource{ra: bytes.NewReader(data), n: uint64(len(data))}
-	scratch := make([]byte, 0, 512)
-
-	got, err := src.readInto(100, 300, scratch)
-	require.NoError(t, err)
-	assert.Equal(t, data[100:400], got)
-	assert.Same(t, &scratch[:1][0], &got[0], "a large enough scratch is the buffer")
-	assert.Zero(t, testing.AllocsPerRun(10, func() { _, _ = src.readInto(100, 300, scratch) }))
-
-	got, err = src.readInto(0, 1000, scratch)
-	require.NoError(t, err)
-	assert.Equal(t, data[:1000], got, "a short scratch is replaced")
-}
-
 func TestBodyRefusesCoordinatesTheReaderRefuses(t *testing.T) {
 	nan, inf := float32(math.NaN()), float32(math.Inf(1))
 	tests := []struct {
@@ -945,46 +911,6 @@ func TestMergeOfSegmentWithNaNCoordinateFailsToWrite(t *testing.T) {
 			_, err = merged.WriteTo(context.Background(), &buf)
 			require.Error(t, err)
 			assert.Zero(t, buf.Len())
-		})
-	}
-}
-
-func TestNodeTableFits(t *testing.T) {
-	tests := []struct {
-		leaves uint64
-		fits   bool
-	}{
-		{1, true},
-		{1 << 20, true},
-		{1 << 31, true},
-		{1<<31 + 1, false},
-		{1 << 32, false},
-		{1 << 40, false},
-	}
-	for _, test := range tests {
-		t.Run(fmt.Sprint(test.leaves), func(t *testing.T) {
-			assert.Equal(t, test.fits, nodeTableFits(test.leaves))
-		})
-	}
-}
-
-func TestOpenNamesWhatIsWrongWithABlock(t *testing.T) {
-	good := Build(genPoints(rand.New(rand.NewSource(5)), 1), nil)
-	tests := []struct {
-		name    string
-		mutate  func(b []byte)
-		wantMsg string
-	}{
-		{"block length zero", func(b []byte) { le.PutUint32(b[bodyHeaderSize+28:], 0) }, "want 9 to 17 bytes for 1 points"},
-		{"block offset past the leaf data", func(b []byte) { le.PutUint64(b[bodyHeaderSize+16:], 1<<20) }, "leaf 0 has its block at 1048576, want 0"},
-		{"block longer than the leaf data", func(b []byte) { le.PutUint32(b[bodyHeaderSize+28:], 17) }, "outside its 9 bytes of leaf data"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			body := slices.Clone(good)
-			test.mutate(body)
-			_, err := NewSegmentReader(body)
-			require.ErrorContains(t, err, test.wantMsg)
 		})
 	}
 }

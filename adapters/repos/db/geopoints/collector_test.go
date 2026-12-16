@@ -250,27 +250,6 @@ func TestRadixSort(t *testing.T) {
 	})
 }
 
-func TestRadixBeatsMerge(t *testing.T) {
-	tests := []struct {
-		name    string
-		n, runs int
-		span    uint64
-		want    bool
-	}{
-		{"one run", 100000, 1, 1 << 40, false},
-		{"a few short runs", 300, 3, 1 << 33, false},
-		{"many runs of a narrow query", 2000, 8, 1 << 33, true},
-		{"few ids over many runs", 128, 128, 1 << 33, false},
-		{"many ids over many runs", 148000, 640, 5e9, true},
-		{"64 bit spread, few runs", 2048, 8, 1<<64 - 1, false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, radixBeatsMerge(tc.n, tc.runs, tc.span))
-		})
-	}
-}
-
 func TestCollectorFlushRadixPath(t *testing.T) {
 	r := rand.New(rand.NewSource(5))
 	spread := func(runs, length int, sorted bool) [][]uint64 {

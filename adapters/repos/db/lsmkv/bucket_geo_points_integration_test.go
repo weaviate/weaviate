@@ -267,10 +267,8 @@ func TestGeoPointsBucketCanonicalCoordinates(t *testing.T) {
 }
 
 // TestGeoPointsBucketRemoveBeforeAdd pins that a removal stands over an add of
-// the same doc ID that arrives after it, in the memtable and across a flush.
-// The shard writes an object's geo points under the object's lock, so this
-// order cannot arise there; the bucket's semantics are the backstop. They end
-// where the removal is compacted into the oldest segment, which drops it.
+// the same doc ID that arrives after it, in the memtable and across a flush,
+// until the removal is compacted into the oldest segment.
 func TestGeoPointsBucketRemoveBeforeAdd(t *testing.T) {
 	ctx := testCtx()
 	b, err := NewBucketCreator().NewBucket(ctx, t.TempDir(), "", nullLogger(), nil,

@@ -460,10 +460,7 @@ func TestMainBucketForProperty(t *testing.T) {
 
 // TestGeoBucketLateWriteAfterDelete pins that a geo write for a doc ID that
 // a delete or update has retired cannot bring it back, in the memtable or
-// after a flush. The write path does the geo write under the object's lock, so
-// an insert's write cannot run after its object's delete; the bucket letting a
-// removal stand over a later add is the backstop, exercised here by repeating
-// the insert's geo write after the delete.
+// after a flush.
 func TestGeoBucketLateWriteAfterDelete(t *testing.T) {
 	ctx := context.Background()
 

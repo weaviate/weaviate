@@ -28,10 +28,8 @@ import (
 )
 
 // TestGeoHNSWRemovedWhenFilterableIndexDisabled pins that turning off the
-// filterable index of a geo property with the HNSW geo index removes that
-// index and its queue, from the shard and from disk, the way
-// TestGeoBucketRemovedWhenFilterableIndexDisabled does for a bucket. The shard
-// keeps taking writes, deletes and a shutdown afterwards.
+// filterable index of an HNSW geo property removes the graph and its queue
+// from the shard and from disk, and the shard keeps working afterwards.
 func TestGeoHNSWRemovedWhenFilterableIndexDisabled(t *testing.T) {
 	tests := []struct {
 		name         string

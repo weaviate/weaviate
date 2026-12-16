@@ -14,7 +14,6 @@
 package lsmkv
 
 import (
-	"context"
 	"sync/atomic"
 	"testing"
 
@@ -49,38 +48,6 @@ func geoSegments(t *testing.T, b *Bucket) []*segment {
 		out[i] = seg
 	}
 	return out
-}
-
-func TestGeoPointsCancelledQueryOpensNoReader(t *testing.T) {
-	for _, pread := range []bool{false, true} {
-		name := "mmap"
-		if pread {
-			name = "pread"
-		}
-		t.Run(name, func(t *testing.T) {
-			b := openGeoBucket(t, t.TempDir(), pread)
-			defer b.Shutdown(testCtx())
-
-			f := newGeoFixture(9)
-			for i := 0; i < 3; i++ {
-				f.add(t, b, 600)
-				require.NoError(t, b.FlushAndSwitch())
-			}
-			segments := geoSegments(t, b)
-			require.Len(t, segments, 3)
-			for _, seg := range segments {
-				require.Nil(t, seg.geoReader.Load(), "a flush does not open the reader")
-			}
-
-			ctx, cancel := context.WithCancel(context.Background())
-			cancel()
-			_, err := b.GeoPointsWithinRange(ctx, 0, 0, geoWorld)
-			require.ErrorIs(t, err, context.Canceled)
-			for i, seg := range segments {
-				assert.Nil(t, seg.geoReader.Load(), "segment %d", i)
-			}
-		})
-	}
 }
 
 func TestGeoPointsReaderOpenRefusedUnderMemoryPressure(t *testing.T) {

@@ -44,11 +44,9 @@ type propValuePair struct {
 	hasFilterableIndex bool
 	hasSearchableIndex bool
 	hasRangeableIndex  bool
-	// a geoRange on a property whose geo index is a geopoints bucket; any
-	// other geoRange is served by the property's HNSW geo index
-	hasGeoBucketIndex bool
-	nested            nestedInfo
-	Class             *models.Class // The schema
+	hasGeoBucketIndex  bool
+	nested             nestedInfo
+	Class              *models.Class // The schema
 
 	// containsKeys holds pre-encoded on-disk keys for a flat, single-property
 	// Contains(Any|All|None) filter. When it holds any, resolveDocIDs routes to

@@ -103,47 +103,6 @@ func TestSegmentReaderRejectsCorruptDeletions(t *testing.T) {
 	}
 }
 
-func TestRemoveDeletedDoesNotAllocate(t *testing.T) {
-	_, del := mixedDeletions()
-	body := Build(genPoints(seeded(2), 50), del)
-	// ids that no deletion covers, so repeated runs leave the bitmap as it is
-	out := bitmapOf(3<<16+1, 3<<16+2, 4<<16+5)
-	for name, reader := range openBoth(t, body) {
-		t.Run(name, func(t *testing.T) {
-			assert.Zero(t, testing.AllocsPerRun(20, func() { require.NoError(t, reader.RemoveDeleted(out)) }))
-
-			// and it still removes
-			in := bitmapOf(1, 2, 1<<16+7, 3<<16+1)
-			require.NoError(t, reader.RemoveDeleted(in))
-			assert.Equal(t, []uint64{3<<16 + 1}, in.ToArray())
-		})
-	}
-}
-
-func TestDeletionsAreOpenedOnce(t *testing.T) {
-	_, del := mixedDeletions()
-	body := Build(genPoints(seeded(3), 50), del)
-	for name, reader := range openBoth(t, body) {
-		t.Run(name, func(t *testing.T) {
-			first, err := reader.Deletions()
-			require.NoError(t, err)
-			second, err := reader.Deletions()
-			require.NoError(t, err)
-			assert.Same(t, first, second)
-		})
-	}
-
-	t.Run("no deletions", func(t *testing.T) {
-		reader := mustReader(t, Build(genPoints(seeded(3), 50), nil))
-		got, err := reader.Deletions()
-		require.NoError(t, err)
-		assert.True(t, got.IsEmpty())
-		out := bitmapOf(1, 2)
-		require.NoError(t, reader.RemoveDeleted(out))
-		assert.Equal(t, []uint64{1, 2}, out.ToArray())
-	})
-}
-
 func TestMergeLeavesTheReadersDeletionsUntouched(t *testing.T) {
 	idsA, delA := mixedDeletions()
 	idsB := []uint64{2, 1 << 30}

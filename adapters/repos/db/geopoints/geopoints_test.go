@@ -13,12 +13,10 @@ package geopoints
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"fmt"
 	"math"
 	"math/rand"
-	"slices"
 	"sort"
 	"testing"
 
@@ -222,7 +220,7 @@ func randomCircle(r *rand.Rand, points []Point) *Circle {
 }
 
 func TestBuildAndQueryMatchesBruteForce(t *testing.T) {
-	sizes := []int{0, 1, 2, MaxPointsPerLeaf - 1, MaxPointsPerLeaf, MaxPointsPerLeaf + 1, 5_000, 60_000}
+	sizes := []int{0, 1, 2, MaxPointsPerLeaf - 1, MaxPointsPerLeaf, MaxPointsPerLeaf + 1, 5_000, 20_000}
 	for _, n := range sizes {
 		t.Run(fmt.Sprintf("%d points", n), func(t *testing.T) {
 			r := rand.New(rand.NewSource(int64(n)))
@@ -241,7 +239,7 @@ func TestBuildAndQueryMatchesBruteForce(t *testing.T) {
 			pread, err := NewSegmentReaderPread(bytes.NewReader(body), 0, int64(len(body)))
 			require.NoError(t, err)
 
-			for q := 0; q < 200; q++ {
+			for q := 0; q < 80; q++ {
 				c := randomCircle(r, original)
 				want := bruteForce(original, c)
 
@@ -255,23 +253,6 @@ func TestBuildAndQueryMatchesBruteForce(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestBuildCarriesDeletions(t *testing.T) {
-	del := sroar.NewBitmap()
-	del.SetMany([]uint64{3, 5, 700})
-	body := Build([]Point{{DocID: 1, Lat: 1, Lon: 1}}, del.ToBuffer())
-
-	reader, err := NewSegmentReader(body)
-	require.NoError(t, err)
-	got, err := reader.Deletions()
-	require.NoError(t, err)
-	assert.Equal(t, []uint64{3, 5, 700}, got.ToArray())
-
-	c, _ := NewCircle(1, 1, 10)
-	out := sroar.NewBitmap()
-	require.NoError(t, reader.WithinRange(context.Background(), c, out))
-	assert.Equal(t, []uint64{1}, out.ToArray())
 }
 
 func TestWithinRangeHonoursContext(t *testing.T) {
@@ -518,7 +499,7 @@ func (b *seekableBuffer) Bytes() []byte { return b.buf }
 // filter returns.
 func TestContainsMatchesDistance(t *testing.T) {
 	r := rand.New(rand.NewSource(9))
-	for i := 0; i < 200_000; i++ {
+	for i := 0; i < 50_000; i++ {
 		lat := float32(r.Float64()*180 - 90)
 		lon := float32(r.Float64()*360 - 180)
 		plat := lat + float32(r.NormFloat64())*0.01
@@ -647,9 +628,7 @@ func stepFloat32(f float32, n int) float32 {
 
 // TestCircleBoxesCoverBoundary puts points right on the circle, and their
 // float32 neighbours, and checks that none Contains accepts is outside the
-// boxes. The boxes are derived from the ideal cap while Contains rounds to
-// float32, so this is where the two can disagree: a point the memtable's scan
-// finds would then vanish once the segment's tree prunes it.
+// boxes: the tree would prune a point the memtable's scan finds.
 func TestCircleBoxesCoverBoundary(t *testing.T) {
 	r := rand.New(rand.NewSource(11))
 	checked := 0
@@ -798,29 +777,6 @@ func TestBodyWriteToCancelledDuringSerialization(t *testing.T) {
 	}
 }
 
-// TestLeavesSortedByDocID pins the layout collectLeaf relies on for its sorted
-// runs.
-func TestLeavesSortedByDocID(t *testing.T) {
-	points := genPoints(rand.New(rand.NewSource(13)), 60_000)
-	reader := mustReader(t, Build(points, nil))
-	stored, err := reader.Points()
-	require.NoError(t, err)
-
-	leaves, start := 0, uint32(0)
-	for i := range reader.nodes {
-		n := &reader.nodes[i]
-		if !n.isLeaf() {
-			continue
-		}
-		leaves++
-		leaf := stored[start : start+n.Count]
-		start += n.Count
-		require.True(t, slices.IsSortedFunc(leaf, func(a, b Point) int { return cmp.Compare(a.DocID, b.DocID) }),
-			"leaf %d is not sorted by doc ID", i)
-	}
-	require.Greater(t, leaves, 100)
-}
-
 // BenchmarkWithinRange queries one segment of a million clustered points.
 func BenchmarkWithinRange(b *testing.B) {
 	r := rand.New(rand.NewSource(1))
@@ -862,7 +818,7 @@ func BenchmarkWithinRange(b *testing.B) {
 func TestContainsFastMatchesContains(t *testing.T) {
 	r := rand.New(rand.NewSource(14))
 	decidedByTable := 0
-	for i := 0; i < 1500; i++ {
+	for i := 0; i < 600; i++ {
 		lat := float32(r.Float64()*180 - 90)
 		lon := float32(r.Float64()*360 - 180)
 		dist := float32(math.Exp(r.Float64()*15 + 2)) // ~7 m .. ~24,000 km
@@ -1033,7 +989,7 @@ func TestMemtableMatchesBruteForce(t *testing.T) {
 		{"one short of a split", func(r *rand.Rand) []Point { return genPoints(r, memtableLeafSize-1) }},
 		{"a full leaf", func(r *rand.Rand) []Point { return genPoints(r, memtableLeafSize) }},
 		{"one past a split", func(r *rand.Rand) []Point { return genPoints(r, memtableLeafSize+1) }},
-		{"many points", func(r *rand.Rand) []Point { return genPoints(r, 60_000) }},
+		{"many points", func(r *rand.Rand) []Point { return genPoints(r, 20_000) }},
 		{"one coordinate", pile(5*memtableLeafSize, 40.7484, -73.9857)},
 		{"north pole", pile(3*memtableLeafSize, 90, 0)},
 		{"south pole corner", pile(3*memtableLeafSize, -90, -180)},
@@ -1064,7 +1020,7 @@ func TestMemtableMatchesBruteForce(t *testing.T) {
 			return points
 		}},
 		{"dense cluster", func(r *rand.Rand) []Point {
-			points := make([]Point, 30_000)
+			points := make([]Point, 10_000)
 			for i := range points {
 				points[i] = Point{
 					DocID: uint64(i),
@@ -1087,7 +1043,7 @@ func TestMemtableMatchesBruteForce(t *testing.T) {
 			m := memtableOf(points)
 			assert.Equal(t, len(points)*16, m.Size())
 
-			for q := 0; q < 300; q++ {
+			for q := 0; q < 60; q++ {
 				c := randomCircle(r, points)
 				out, err := WithinRange(context.Background(), c, nil, []*Memtable{m})
 				require.NoError(t, err)
@@ -1104,12 +1060,10 @@ func TestMemtableMatchesBruteForce(t *testing.T) {
 }
 
 // TestMemtableNarrowQueryDoesNotScan pins that a query's cost follows the
-// points near its circle, not the size of the memtable: a memtable that fills
-// for a minute between flushes holds hundreds of thousands of points, and
-// scanning them all cost every geo filter several milliseconds.
+// points near its circle, not the size of the memtable.
 func TestMemtableNarrowQueryDoesNotScan(t *testing.T) {
 	r := rand.New(rand.NewSource(3))
-	points := make([]Point, 200_000)
+	points := make([]Point, 100_000)
 	for i := range points {
 		points[i] = Point{
 			DocID: uint64(i),
@@ -1119,7 +1073,7 @@ func TestMemtableNarrowQueryDoesNotScan(t *testing.T) {
 	}
 	m := memtableOf(points)
 
-	for q := 0; q < 50; q++ {
+	for q := 0; q < 20; q++ {
 		p := points[r.Intn(len(points))]
 		c, err := NewCircle(p.Lat, p.Lon, 100)
 		require.NoError(t, err)

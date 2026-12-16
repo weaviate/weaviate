@@ -23,10 +23,9 @@ import (
 // lsmkv memtable serializes the writers.
 //
 // The points sit in a quadtree over the whole coordinate range, so a query
-// costs what the points near its circle cost, not the size of the memtable. A
-// memtable holds everything written between two flushes, hundreds of thousands
-// of points during an import, and every geo filter reads it. The tree only
-// grows: a removal is a bit in deleted and the point stays until the flush.
+// costs what the points near its circle cost, not the size of the memtable.
+// The tree only grows: a removal is a bit in deleted and the point stays until
+// the flush.
 type Memtable struct {
 	lock sync.RWMutex
 	// nodes[0] is the root. A node is a leaf holding points until it is split,
