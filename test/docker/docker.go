@@ -216,12 +216,24 @@ func (d *DockerCompose) StopAt(ctx context.Context, nodeIndex int, timeout *time
 	return nil
 }
 
-// isNodeHealthy reports whether the first survivor that answers lists nodeName
-// as HEALTHY on /v1/nodes. It returns false if no survivor answers.
+// isNodeHealthy asks every survivor at once, each under ctx's full deadline, and
+// reports whether the first to answer lists nodeName as HEALTHY on /v1/nodes.
+// It returns false if no survivor answers.
 func isNodeHealthy(ctx context.Context, survivorURIs []string, nodeName string) bool {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type status struct{ healthy, answered bool }
+	statuses := make(chan status, len(survivorURIs))
 	for _, uri := range survivorURIs {
-		if healthy, answered := nodeStatus(ctx, uri, nodeName); answered {
-			return healthy
+		enterrors.GoWrapper(func() {
+			healthy, answered := nodeStatus(ctx, uri, nodeName)
+			statuses <- status{healthy, answered}
+		}, logrus.New())
+	}
+	for range survivorURIs {
+		if s := <-statuses; s.answered {
+			return s.healthy
 		}
 	}
 	return false

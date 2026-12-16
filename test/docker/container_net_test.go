@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestPickNetOctet(t *testing.T) {
@@ -90,10 +91,6 @@ func TestContainerEndpointsConcurrentAccess(t *testing.T) {
 
 // A survivor that is itself restarting must not end StopAt's wait for the stopped node.
 func TestIsNodeHealthySkipsUnreachableSurvivor(t *testing.T) {
-	down := httptest.NewServer(http.NotFoundHandler())
-	downURI := down.Listener.Addr().String()
-	down.Close()
-
 	starting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		fmt.Fprint(w, `{"error":[{"message":"not ready"}]}`)
@@ -101,11 +98,22 @@ func TestIsNodeHealthySkipsUnreachableSurvivor(t *testing.T) {
 	defer starting.Close()
 	startingURI := starting.Listener.Addr().String()
 
+	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer stalled.Close()
+	stalledURI := stalled.Listener.Addr().String()
+
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"nodes":[{"name":"weaviate-1","status":"HEALTHY"}]}`)
 	}))
 	defer up.Close()
 	upURI := up.Listener.Addr().String()
+
+	// Closed last, so no other server here can take its port.
+	down := httptest.NewServer(http.NotFoundHandler())
+	downURI := down.Listener.Addr().String()
+	down.Close()
 
 	tests := []struct {
 		name      string
@@ -114,12 +122,15 @@ func TestIsNodeHealthySkipsUnreachableSurvivor(t *testing.T) {
 	}{
 		{name: "first survivor down", survivors: []string{downURI, upURI}, want: true},
 		{name: "first survivor errors", survivors: []string{startingURI, upURI}, want: true},
+		{name: "first survivor stalls", survivors: []string{stalledURI, upURI}, want: true},
 		{name: "first survivor up", survivors: []string{upURI, downURI}, want: true},
 		{name: "no survivor answers", survivors: []string{downURI}, want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isNodeHealthy(context.Background(), tt.survivors, "weaviate-1"); got != tt.want {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if got := isNodeHealthy(ctx, tt.survivors, "weaviate-1"); got != tt.want {
 				t.Fatalf("want %v, got %v", tt.want, got)
 			}
 		})
