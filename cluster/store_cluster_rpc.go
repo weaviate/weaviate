@@ -50,12 +50,10 @@ func (st *Store) Join(id, addr string, voter bool) error {
 	return st.assertFuture(rn.AddVoter(rID, rAddr, 0, 0))
 }
 
-// maxJoinerTextLen is the most bytes of joiner-chosen text that a refused join
-// shows. The joiner chooses its node id and address, at any length. Both are
-// cut in the refusal's log line and in its returned error. The probe error's
-// text is cut in the log line too, because it can repeat the address. The
-// returned error keeps the probe error in full. It goes back to the caller,
-// and this function does not log it.
+// maxJoinerTextLen caps, in bytes, the joiner-chosen text a refused join logs:
+// its node id, its address, and the probe error's text, which can repeat the
+// address. probeJoiner's returned error cuts the id and address the same way
+// and keeps the probe error in full.
 const maxJoinerTextLen = 512
 
 // probeJoiner checks that the joiner id at addr holds the raft auth secret.

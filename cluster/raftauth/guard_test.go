@@ -61,6 +61,14 @@ func TestGuard(t *testing.T) {
 		require.Equal(t, 0, tracked(g))
 	})
 
+	t.Run("closing a tracked connection untracks it and closes the connection under it", func(t *testing.T) {
+		g := newTestGuard(t, false, s1)
+		conn, peer := trackPipe(t, g)
+		require.NoError(t, conn.Close())
+		require.Equal(t, 0, tracked(g))
+		requireClosed(t, conn, peer)
+	})
+
 	t.Run("no connection stays tracked when track runs concurrently with turning enforcement on", func(t *testing.T) {
 		// This subtest is for the race detector: it checks access to the
 		// guard's conns map.

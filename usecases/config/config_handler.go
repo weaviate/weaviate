@@ -1534,9 +1534,9 @@ type Raft struct {
 
 	// AuthSecret authenticates Raft connections on both Raft ports.
 	AuthSecret string
-	// AuthEnforce makes this node enforce raft auth while it is true. Its
-	// default comes from RAFT_AUTH_ENFORCE, and the runtime overrides file can
-	// change it on a running node.
+	// AuthEnforce makes this node enforce raft auth while it is true and a
+	// secret is set. Its default comes from RAFT_AUTH_ENFORCE, and the runtime
+	// overrides file can change it on a running node.
 	AuthEnforce *runtime.DynamicValue[bool]
 }
 

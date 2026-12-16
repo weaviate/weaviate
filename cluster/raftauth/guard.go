@@ -141,11 +141,11 @@ func (g *Guard) Enforcing() bool {
 // either registered first and is closed here, or comes later and is refused.
 func (g *Guard) ApplyEnforcementSetting() {
 	g.mu.Lock()
-	enforcing := g.Enforcing()
+	enforce := g.enforce.Get()
+	enforcing := g.Enabled() && enforce
 	if enforcing {
 		g.closeTracked()
 	}
-	enforce := g.enforce.Get()
 	g.mu.Unlock()
 
 	g.logger.WithFields(logrus.Fields{

@@ -525,22 +525,30 @@ func TestServerJoinPeerRaftAuth(t *testing.T) {
 	})
 
 	t.Run("a refused JoinPeer logs the requester's id and address cut to 512 bytes", func(t *testing.T) {
-		logger, hook := logrustest.NewNullLogger()
-		members := &recordingMembers{}
-		guard := newRaftAuthGuard(raftAuthTestSecret, "leader", configRuntime.NewDynamicValue(true))
-		server := NewServer(members, &MockExecutor{}, "", raftGrpcMessageMaxSize, nil, guard, logger)
-		id, addr := strings.Repeat("i", 600), strings.Repeat("a", 600)
+		// The id and the address differ in length in two rows, so a cut that
+		// used the other value's length shows.
+		for _, tc := range []struct{ id, addr string }{
+			{strings.Repeat("i", 600), "10.0.0.1:8300"},
+			{"joiner", strings.Repeat("a", 600)},
+			{strings.Repeat("i", 600), strings.Repeat("a", 600)},
+		} {
+			logger, hook := logrustest.NewNullLogger()
+			members := &recordingMembers{}
+			guard := newRaftAuthGuard(raftAuthTestSecret, "leader", configRuntime.NewDynamicValue(true))
+			server := NewServer(members, &MockExecutor{}, "", raftGrpcMessageMaxSize, nil, guard, logger)
+			wantID, wantAddr := tc.id[:min(len(tc.id), 512)], tc.addr[:min(len(tc.addr), 512)]
 
-		_, err := server.JoinPeer(context.Background(), &cmd.JoinPeerRequest{Id: id, Address: addr})
-		require.Equal(t, codes.PermissionDenied, status.Code(err), err)
-		require.Zero(t, members.joins.Load())
+			_, err := server.JoinPeer(context.Background(), &cmd.JoinPeerRequest{Id: tc.id, Address: tc.addr})
+			require.Equal(t, codes.PermissionDenied, status.Code(err), err)
+			require.Zero(t, members.joins.Load())
 
-		require.Len(t, hook.AllEntries(), 1)
-		e := hook.LastEntry()
-		require.Equal(t, logrus.WarnLevel, e.Level)
-		require.Equal(t, fmt.Sprintf("refusing join request from unknown for node %s: the connection did not complete the raft auth handshake", id[:512]), e.Message)
-		require.Equal(t, id[:512], e.Data["node_id"])
-		require.Equal(t, addr[:512], e.Data["node_address"])
+			require.Len(t, hook.AllEntries(), 1)
+			e := hook.LastEntry()
+			require.Equal(t, logrus.WarnLevel, e.Level)
+			require.Equal(t, fmt.Sprintf("refusing join request from unknown for node %s: the connection did not complete the raft auth handshake", wantID), e.Message)
+			require.Equal(t, wantID, e.Data["node_id"])
+			require.Equal(t, wantAddr, e.Data["node_address"])
+		}
 	})
 
 	for _, tc := range []struct {
