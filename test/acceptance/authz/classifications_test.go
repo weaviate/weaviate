@@ -13,12 +13,16 @@ package authz
 
 import (
 	"testing"
+	"time"
 
 	"github.com/go-openapi/strfmt"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/client/authz"
 	"github.com/weaviate/weaviate/client/classifications"
+	"github.com/weaviate/weaviate/client/objects"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/test/helper/sample-schema/articles"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
@@ -214,5 +218,137 @@ func TestAuthzClassification(t *testing.T) {
 	t.Run("get a classification with the correct permissions", func(t *testing.T) {
 		_, err := get(id)
 		require.NoError(t, err)
+	})
+}
+
+func TestAuthzClassificationFilter(t *testing.T) {
+	const (
+		adminKey   = "existing-key"
+		customUser = "custom-user"
+		customKey  = "custom-key"
+		noMatch    = "no classes to be classified"
+	)
+
+	triageRole := "triage"
+
+	_, down := composeUpShared(t)
+	defer down()
+
+	label := &models.Class{Class: "ClassificationLabel", Vectorizer: "none", Properties: []*models.Property{
+		{Name: "name", DataType: schema.DataTypeText.PropString()},
+	}}
+	customer := &models.Class{Class: "ClassificationCustomer", Vectorizer: "none", Properties: []*models.Property{
+		{Name: "tier", DataType: schema.DataTypeText.PropString()},
+	}}
+	ticket := &models.Class{Class: "ClassificationTicket", Vectorizer: "none", Properties: []*models.Property{
+		{Name: "body", DataType: schema.DataTypeText.PropString()},
+		{Name: "label", DataType: []string{label.Class}},
+		{Name: "customer", DataType: []string{customer.Class}},
+	}}
+	for _, class := range []*models.Class{label, customer, ticket} {
+		helper.CreateClassAuth(t, class, adminKey)
+	}
+
+	require.NoError(t, helper.CreateObjectAuth(t, &models.Object{
+		Class: customer.Class, ID: UUID1, Properties: map[string]any{"tier": "enterprise"},
+	}, adminKey))
+	require.NoError(t, helper.CreateObjectAuth(t, &models.Object{
+		Class: ticket.Class, ID: UUID2, Vector: []float32{0.1, 0.2, 0.3},
+		Properties: map[string]any{
+			"body":     "refund",
+			"customer": []any{map[string]any{"beacon": "weaviate://localhost/" + customer.Class + "/" + UUID1.String()}},
+		},
+	}, adminKey))
+
+	// a run rewrites the objects it matches, so the own-property check gets its own
+	require.NoError(t, helper.CreateObjectAuth(t, &models.Object{
+		Class: ticket.Class, ID: UUID3, Vector: []float32{0.1, 0.2, 0.3},
+		Properties: map[string]any{"body": "invoice"},
+	}, adminKey))
+
+	var permissions []*models.Permission
+	for _, class := range []string{ticket.Class, label.Class} {
+		permissions = append(permissions,
+			helper.NewCollectionsPermission().WithAction(authorization.UpdateCollections).WithCollection(class).Permission(),
+			helper.NewCollectionsPermission().WithAction(authorization.ReadCollections).WithCollection(class).Permission(),
+			helper.NewDataPermission().WithAction(authorization.ReadData).WithCollection(class).Permission())
+	}
+	permissions = append(permissions,
+		helper.NewCollectionsPermission().WithAction(authorization.ReadCollections).WithCollection(customer.Class).Permission())
+	helper.CreateRole(t, adminKey, &models.Role{Name: &triageRole, Permissions: permissions})
+	helper.AssignRoleToUser(t, adminKey, triageRole, customUser)
+
+	classify := func(classifyType, value string, path ...string) (*classifications.ClassificationsPostCreated, error) {
+		return helper.Client(t).Classifications.ClassificationsPost(
+			classifications.NewClassificationsPostParams().WithParams(&models.Classification{
+				Class:              ticket.Class,
+				Type:               classifyType,
+				ClassifyProperties: []string{"label"},
+				BasedOnProperties:  []string{"body"},
+				Filters: &models.ClassificationFilters{
+					SourceWhere: &models.WhereFilter{Path: path, Operator: models.WhereFilterOperatorEqual, ValueText: &value},
+				},
+			}), helper.CreateAuth(customKey))
+	}
+	finished := func(t *testing.T, id strfmt.UUID) *models.Classification {
+		t.Helper()
+		var run *models.Classification
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			res, err := helper.Client(t).Classifications.ClassificationsGet(
+				classifications.NewClassificationsGetParams().WithID(id.String()), helper.CreateAuth(customKey))
+			if !assert.NoError(c, err) {
+				return
+			}
+			run = res.Payload
+			assert.NotEqual(c, models.ClassificationStatusRunning, run.Status)
+		}, 30*time.Second, 100*time.Millisecond)
+		return run
+	}
+	assertMatch := func(t *testing.T, want bool, value string, path ...string) {
+		t.Helper()
+		res, err := classify("knn", value, path...)
+		require.NoError(t, err)
+		run := finished(t, res.Payload.ID)
+		if want {
+			require.NotContains(t, run.Error, noMatch)
+			require.EqualValues(t, 1, run.Meta.Count)
+		} else {
+			require.Contains(t, run.Error, noMatch)
+		}
+	}
+
+	_, err := helper.GetObjectAuth(t, customer.Class, UUID1, customKey)
+	var getForbidden *objects.ObjectsClassGetForbidden
+	require.ErrorAs(t, err, &getForbidden, "the role must not read customers directly")
+
+	customerTier := []string{"customer", customer.Class, "tier"}
+
+	t.Run("filter on the own property needs nothing on the referenced collection", func(t *testing.T) {
+		assertMatch(t, true, "invoice", "body")
+		assertMatch(t, false, "other", "body")
+	})
+
+	for _, tt := range []struct {
+		name, classifyType, value string
+		path                      []string
+	}{
+		{"property", "knn", "enterprise", customerTier},
+		{"id", "knn", UUID1.String(), []string{"customer", customer.Class, "_id"}},
+		{"unknown type", "unknown", "enterprise", customerTier},
+	} {
+		t.Run("refuse without read_data on the referenced collection: "+tt.name, func(t *testing.T) {
+			_, err := classify(tt.classifyType, tt.value, tt.path...)
+			var forbidden *classifications.ClassificationsPostForbidden
+			require.ErrorAs(t, err, &forbidden)
+			require.Contains(t, forbidden.Payload.Error[0].Message, authorization.ReadData)
+			require.Contains(t, forbidden.Payload.Error[0].Message, customer.Class)
+		})
+	}
+
+	t.Run("allow with read_data on the referenced collection", func(t *testing.T) {
+		helper.AddPermissions(t, adminKey, triageRole,
+			helper.NewDataPermission().WithAction(authorization.ReadData).WithCollection(customer.Class).Permission())
+		assertMatch(t, false, "free", customerTier...)
+		assertMatch(t, true, "enterprise", customerTier...)
 	})
 }

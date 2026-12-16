@@ -160,7 +160,14 @@ func (c *Classifier) Schedule(ctx context.Context, principal *models.Principal, 
 		return nil, err
 	}
 
-	err = NewValidator(c.classGetterWithAuthzFunc(ctx, principal), params).Do()
+	authorizedGetClass := c.classGetterWithAuthzFunc(ctx, principal)
+	err = NewValidator(authorizedGetClass, params).Do()
+	if err != nil {
+		return nil, err
+	}
+
+	// before the run is stored: a refused filter must not leave it stuck in running
+	filters, err := c.extractFilters(principal, params, authorizedGetClass)
 	if err != nil {
 		return nil, err
 	}
@@ -179,17 +186,14 @@ func (c *Classifier) Schedule(ctx context.Context, principal *models.Principal, 
 	}
 
 	// asynchronously trigger the classification
-	filters, err := c.extractFilters(ctx, principal, params)
-	if err != nil {
-		return nil, err
-	}
-
 	enterrors.GoWrapper(func() { c.run(params, filters) }, c.logger)
 
 	return &params, nil
 }
 
-func (c *Classifier) extractFilters(ctx context.Context, principal *models.Principal, params models.Classification) (Filters, error) {
+func (c *Classifier) extractFilters(principal *models.Principal, params models.Classification,
+	authorizedGetClass func(string) (*models.Class, error),
+) (Filters, error) {
 	if params.Filters == nil {
 		return classificationFilters{}, nil
 	}
@@ -219,51 +223,52 @@ func (c *Classifier) extractFilters(ctx context.Context, principal *models.Princ
 		target:      target,
 	}
 
-	if err = c.validateFilters(ctx, principal, &params, &filters); err != nil {
+	if err = c.validateFilters(authorizedGetClass, filters); err != nil {
 		return nil, err
 	}
 
 	return filters, nil
 }
 
-func (c *Classifier) validateFilters(ctx context.Context, principal *models.Principal, params *models.Classification, filters *classificationFilters) (err error) {
-	if params.Type == TypeKNN {
-		if err = c.validateFilter(ctx, principal, filters.Source()); err != nil {
-			return fmt.Errorf("invalid sourceWhere: %w", err)
+// validateFilters checks every filter that is set, whatever the classification
+// type: the run applies sourceWhere before it rejects an unknown type.
+func (c *Classifier) validateFilters(authorizedGetClass func(string) (*models.Class, error), filters Filters) error {
+	for _, f := range []struct {
+		name   string
+		filter *libfilters.LocalFilter
+	}{
+		{"sourceWhere", filters.Source()},
+		{"trainingSetWhere", filters.TrainingSet()},
+		{"targetWhere", filters.Target()},
+	} {
+		if f.filter == nil {
+			continue
 		}
-		if err = c.validateFilter(ctx, principal, filters.TrainingSet()); err != nil {
-			return fmt.Errorf("invalid trainingSetWhere: %w", err)
+		if err := c.authorizeFilterPaths(authorizedGetClass, f.filter.Root); err != nil {
+			return fmt.Errorf("invalid %s: %w", f.name, err)
+		}
+		if err := libfilters.ValidateFilters(authorizedGetClass, f.filter); err != nil {
+			return fmt.Errorf("invalid %s: %w", f.name, err)
 		}
 	}
-
-	if params.Type == TypeContextual || params.Type == TypeZeroShot {
-		if err = c.validateFilter(ctx, principal, filters.Source()); err != nil {
-			return fmt.Errorf("invalid sourceWhere: %w", err)
-		}
-		if err = c.validateFilter(ctx, principal, filters.Target()); err != nil {
-			return fmt.Errorf("invalid targetWhere: %w", err)
-		}
-	}
-
-	return err
+	return nil
 }
 
-func (c *Classifier) validateFilter(ctx context.Context, principal *models.Principal, filter *libfilters.LocalFilter) error {
-	if filter == nil {
-		return nil
-	}
-	f := func(name string) (*models.Class, error) {
-		if err := c.authorizer.Authorize(ctx, principal, authorization.READ, authorization.CollectionsMetadata(name)...); err != nil {
-			return nil, err
+// authorizeFilterPaths authorizes every collection the filter names, because
+// matching it reads objects from all of them. ValidateFilters only looks up the
+// last collection of a path, and none for _id and timestamp filters.
+func (c *Classifier) authorizeFilterPaths(authorizedGetClass func(string) (*models.Class, error), clause *libfilters.Clause) error {
+	for i := range clause.Operands {
+		if err := c.authorizeFilterPaths(authorizedGetClass, &clause.Operands[i]); err != nil {
+			return err
 		}
-		class := c.schemaGetter.ReadOnlyClass(name)
-		if class == nil {
-			return nil, fmt.Errorf("could not find class %s in schema", name)
-		}
-
-		return class, nil
 	}
-	return libfilters.ValidateFilters(f, filter)
+	for path := clause.On; path != nil; path = path.Child {
+		if _, err := authorizedGetClass(path.Class.String()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *Classifier) assignNewID(params *models.Classification) error {
