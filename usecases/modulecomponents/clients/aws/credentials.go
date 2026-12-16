@@ -34,6 +34,10 @@ import (
 // of the machine that runs Weaviate.
 const UseDefaultCredentialsEnv = "MODULES_AWS_USE_DEFAULT_CREDENTIALS"
 
+// maxRegionProviders bounds the per-region cache of default chain providers,
+// because the generative module takes the region from each query.
+const maxRegionProviders = 32
+
 const (
 	accessKeyHeader    = "X-Aws-Access-Key"
 	secretKeyHeader    = "X-Aws-Secret-Key"
@@ -48,10 +52,14 @@ type Credentials struct {
 	secretKey       string
 	sessionToken    string
 	useDefaultChain bool
-	loadDefault     func(ctx context.Context, region string) (aws.CredentialsProvider, error)
+	// loadDefault loads the SDK default configuration. An empty region keeps the
+	// region of the SDK configuration.
+	loadDefault func(ctx context.Context, region string) (aws.Config, error)
 
-	mu              sync.Mutex
-	defaultProvider aws.CredentialsProvider
+	mu               sync.Mutex
+	sdkRegionChecked bool
+	sharedProvider   aws.CredentialsProvider
+	regionProviders  map[string]aws.CredentialsProvider
 }
 
 // NewCredentials returns a resolver with the keys that the module read at startup.
@@ -61,7 +69,8 @@ func NewCredentials(accessKey, secretKey, sessionToken string) *Credentials {
 		secretKey:       secretKey,
 		sessionToken:    sessionToken,
 		useDefaultChain: entcfg.Enabled(os.Getenv(UseDefaultCredentialsEnv)),
-		loadDefault:     loadDefaultProvider,
+		loadDefault:     loadDefaultConfig,
+		regionProviders: map[string]aws.CredentialsProvider{},
 	}
 }
 
@@ -112,36 +121,54 @@ func (c *Credentials) defaultChain(ctx context.Context, region string) (aws.Cred
 	if err != nil {
 		return nil, err
 	}
-	// Retrieve returns cached credentials until they expire; calling it here turns
-	// a missing identity into a precondition error before any request is built.
+	// Retrieve returns cached credentials until they expire; calling it here gives a
+	// clear error before any request is built. It is not a precondition error: a
+	// missing role is a server problem, and STS or IMDS errors can be transient.
 	if _, err := provider.Retrieve(ctx); err != nil {
-		return nil, enterrors.NewErrModulePrecondition(fmt.Errorf("no AWS credentials found "+
-			"in request headers, in environment variables or in the AWS default credential chain: %w", err))
+		return nil, fmt.Errorf("no AWS credentials found "+
+			"in request headers, in environment variables or in the AWS default credential chain: %w", err)
 	}
 	return provider, nil
 }
 
-// cachedDefaultProvider loads the default chain once per client, so that its
-// credentials cache (and the STS or metadata calls behind it) is shared across
-// requests.
+// cachedDefaultProvider caches the default chain, so that its credentials cache
+// (and the STS or metadata calls behind it) is shared across requests. When the
+// SDK configuration has a region (AWS_REGION, which IRSA sets, or the shared
+// config), one provider serves all requests. Otherwise STS uses the request
+// region, with one provider per region, so that a bad region in one request cannot
+// break the requests for other regions.
 func (c *Credentials) cachedDefaultProvider(ctx context.Context, region string) (aws.CredentialsProvider, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.defaultProvider != nil {
-		return c.defaultProvider, nil
+	if !c.sdkRegionChecked {
+		cfg, err := c.loadDefault(ctx, "")
+		if err != nil {
+			return nil, fmt.Errorf("load AWS default credential chain: %w", err)
+		}
+		c.sdkRegionChecked = true
+		if cfg.Region != "" {
+			c.sharedProvider = cfg.Credentials
+		}
 	}
-	provider, err := c.loadDefault(ctx, region)
+	if c.sharedProvider != nil {
+		return c.sharedProvider, nil
+	}
+	if provider, ok := c.regionProviders[region]; ok {
+		return provider, nil
+	}
+	cfg, err := c.loadDefault(ctx, region)
 	if err != nil {
 		return nil, fmt.Errorf("load AWS default credential chain: %w", err)
 	}
-	c.defaultProvider = provider
-	return provider, nil
-}
-
-func loadDefaultProvider(ctx context.Context, region string) (aws.CredentialsProvider, error) {
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
-	if err != nil {
-		return nil, err
+	if len(c.regionProviders) < maxRegionProviders {
+		c.regionProviders[region] = cfg.Credentials
 	}
 	return cfg.Credentials, nil
+}
+
+func loadDefaultConfig(ctx context.Context, region string) (aws.Config, error) {
+	if region == "" {
+		return config.LoadDefaultConfig(ctx)
+	}
+	return config.LoadDefaultConfig(ctx, config.WithRegion(region))
 }

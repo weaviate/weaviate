@@ -14,9 +14,9 @@ package aws
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -42,6 +42,7 @@ func TestCredentialsProvider(t *testing.T) {
 		chainErr        error
 		wantCreds       aws.Credentials
 		wantErr         string
+		wantPrecondErr  bool
 		wantChainLoads  int32
 	}{
 		{
@@ -69,20 +70,23 @@ func TestCredentialsProvider(t *testing.T) {
 			wantChainLoads:  1,
 		},
 		{
-			name:    "no keys without the default chain is refused",
-			wantErr: "AWS Access Key: no access key found neither in request header: X-AWS-Access-Key nor in environment variable under AWS_ACCESS_KEY_ID or AWS_ACCESS_KEY, and the AWS default credential chain is off (set MODULES_AWS_USE_DEFAULT_CREDENTIALS=true to use it)",
+			name:           "no keys without the default chain is refused",
+			wantErr:        "AWS Access Key: no access key found neither in request header: X-AWS-Access-Key nor in environment variable under AWS_ACCESS_KEY_ID or AWS_ACCESS_KEY, and the AWS default credential chain is off (set MODULES_AWS_USE_DEFAULT_CREDENTIALS=true to use it)",
+			wantPrecondErr: true,
 		},
 		{
 			name:            "an access key without a secret is refused even with the default chain",
 			startup:         [3]string{"startup-access", "", ""},
 			useDefaultChain: true,
 			wantErr:         "AWS Secret Key: no secret found neither in request header: X-AWS-Secret-Key nor in environment variable under AWS_SECRET_ACCESS_KEY or AWS_SECRET_KEY",
+			wantPrecondErr:  true,
 		},
 		{
 			name:            "a header secret without an access key is refused even with the default chain",
 			headers:         map[string]string{"X-Aws-Secret-Key": "header-secret"},
 			useDefaultChain: true,
 			wantErr:         "AWS Access Key: no access key found neither in request header: X-AWS-Access-Key nor in environment variable under AWS_ACCESS_KEY_ID or AWS_ACCESS_KEY",
+			wantPrecondErr:  true,
 		},
 		{
 			name:            "a default chain with no identity is refused",
@@ -97,13 +101,13 @@ func TestCredentialsProvider(t *testing.T) {
 			var chainLoads atomic.Int32
 			c := NewCredentials(tt.startup[0], tt.startup[1], tt.startup[2])
 			c.useDefaultChain = tt.useDefaultChain
-			c.loadDefault = func(context.Context, string) (aws.CredentialsProvider, error) {
+			c.loadDefault = func(context.Context, string) (aws.Config, error) {
 				chainLoads.Add(1)
 				if tt.chainErr != nil {
-					return aws.NewCredentialsCache(aws.CredentialsProviderFunc(
-						func(context.Context) (aws.Credentials, error) { return aws.Credentials{}, tt.chainErr })), nil
+					return aws.Config{Region: "eu-west-1", Credentials: aws.NewCredentialsCache(aws.CredentialsProviderFunc(
+						func(context.Context) (aws.Credentials, error) { return aws.Credentials{}, tt.chainErr }))}, nil
 				}
-				return chain, nil
+				return aws.Config{Region: "eu-west-1", Credentials: chain}, nil
 			}
 
 			provider, err := c.Provider(credentialtest.Context(tt.headers), "us-east-1")
@@ -113,7 +117,7 @@ func TestCredentialsProvider(t *testing.T) {
 				require.Error(t, err)
 				assert.Equal(t, tt.wantErr, err.Error())
 				var precondition enterrors.ErrModulePrecondition
-				assert.True(t, errors.As(err, &precondition), "err: %v", err)
+				assert.Equal(t, tt.wantPrecondErr, errors.As(err, &precondition), "err: %v", err)
 				return
 			}
 			require.NoError(t, err)
@@ -126,28 +130,71 @@ func TestCredentialsProvider(t *testing.T) {
 	}
 }
 
+// With a region in the SDK configuration, as IRSA sets it, one provider serves
+// requests for all regions.
 func TestCredentialsLoadsTheDefaultChainOnce(t *testing.T) {
 	var chainLoads, retrievals atomic.Int32
 	c := NewCredentials("", "", "")
 	c.useDefaultChain = true
-	c.loadDefault = func(context.Context, string) (aws.CredentialsProvider, error) {
+	c.loadDefault = func(context.Context, string) (aws.Config, error) {
 		chainLoads.Add(1)
-		return aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Config{Region: "eu-west-1", Credentials: aws.NewCredentialsCache(aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 			retrievals.Add(1)
 			return aws.Credentials{
 				AccessKeyID: "chain-access", SecretAccessKey: "chain-secret",
 				CanExpire: true, Expires: time.Now().Add(time.Hour),
 			}, nil
-		})), nil
+		}))}, nil
 	}
 
-	for range 3 {
-		_, err := c.Provider(context.Background(), "us-east-1")
+	for _, region := range []string{"us-east-1", "us-west-2", "us-east-1"} {
+		_, err := c.Provider(context.Background(), region)
 		require.NoError(t, err)
 	}
 
 	assert.Equal(t, int32(1), chainLoads.Load())
 	assert.Equal(t, int32(1), retrievals.Load(), "cached credentials must be reused until they expire")
+}
+
+func TestCredentialsUsesTheRequestRegionWhenTheSDKHasNone(t *testing.T) {
+	var loadedRegions []string
+	c := NewCredentials("", "", "")
+	c.useDefaultChain = true
+	c.loadDefault = func(_ context.Context, region string) (aws.Config, error) {
+		loadedRegions = append(loadedRegions, region)
+		if region == "us-east-99" {
+			// STS does not answer in a region that does not exist.
+			return aws.Config{Region: region, Credentials: aws.NewCredentialsCache(aws.CredentialsProviderFunc(
+				func(context.Context) (aws.Credentials, error) { return aws.Credentials{}, errors.New("no such host") }))}, nil
+		}
+		return aws.Config{Region: region, Credentials: credentials.NewStaticCredentialsProvider("chain-access", "chain-secret", "")}, nil
+	}
+
+	_, err := c.Provider(context.Background(), "us-east-99")
+	require.Error(t, err)
+	var precondition enterrors.ErrModulePrecondition
+	assert.False(t, errors.As(err, &precondition), "a chain failure is not the caller's fault: %v", err)
+	_, err = c.Provider(context.Background(), "us-east-1")
+	require.NoError(t, err, "a bad region in one request must not break other regions")
+	_, err = c.Provider(context.Background(), "us-east-1")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"", "us-east-99", "us-east-1"}, loadedRegions)
+}
+
+func TestCredentialsBoundsThePerRegionCache(t *testing.T) {
+	c := NewCredentials("", "", "")
+	c.useDefaultChain = true
+	c.loadDefault = func(_ context.Context, region string) (aws.Config, error) {
+		return aws.Config{Region: region, Credentials: credentials.NewStaticCredentialsProvider("chain-access", "chain-secret", "")}, nil
+	}
+
+	for i := range maxRegionProviders + 10 {
+		_, err := c.Provider(context.Background(), fmt.Sprintf("region-%d", i))
+		require.NoError(t, err)
+	}
+
+	assert.Len(t, c.regionProviders, maxRegionProviders)
 }
 
 func TestNewCredentialsReadsTheDefaultChainSwitch(t *testing.T) {
@@ -187,7 +234,7 @@ func TestVectorizeUsesTheDefaultCredentialChain(t *testing.T) {
 				w.Write([]byte(`[[0.1, 0.2]]`))
 			}))
 			t.Cleanup(srv.Close)
-			isolateDefaultChain(t)
+			credentialtest.IsolateAWSDefaultChain(t)
 			t.Setenv("AWS_ENDPOINT_URL", srv.URL)
 			t.Setenv(UseDefaultCredentialsEnv, "true")
 			// The module reads these at startup; here the AWS SDK reads them through
@@ -209,9 +256,9 @@ func TestVectorizeUsesTheDefaultCredentialChain(t *testing.T) {
 func TestVectorizeChecksTheRegionBeforeTheDefaultChain(t *testing.T) {
 	c := New("", "", "", time.Second, nullLogger())
 	c.credentials.useDefaultChain = true
-	c.credentials.loadDefault = func(context.Context, string) (aws.CredentialsProvider, error) {
+	c.credentials.loadDefault = func(context.Context, string) (aws.Config, error) {
 		t.Fatal("the default chain must not load for an invalid region")
-		return nil, nil
+		return aws.Config{}, nil
 	}
 
 	_, err := c.Vectorize(context.Background(), []string{"text"},
@@ -219,17 +266,4 @@ func TestVectorizeChecksTheRegionBeforeTheDefaultChain(t *testing.T) {
 
 	var precondition enterrors.ErrModulePrecondition
 	assert.True(t, errors.As(err, &precondition), "err: %v", err)
-}
-
-// isolateDefaultChain keeps the developer's AWS config, profile and the EC2
-// metadata service out of the default chain.
-func isolateDefaultChain(t *testing.T) {
-	t.Helper()
-	missing := filepath.Join(t.TempDir(), "missing")
-	t.Setenv("AWS_CONFIG_FILE", missing)
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", missing)
-	t.Setenv("AWS_PROFILE", "")
-	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "")
-	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
-	t.Setenv("AWS_SESSION_TOKEN", "")
 }

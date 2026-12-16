@@ -18,7 +18,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -253,12 +252,7 @@ func TestGenerateSagemakerSignsWithTheResolvedCredentials(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			missing := filepath.Join(t.TempDir(), "missing")
-			t.Setenv("AWS_CONFIG_FILE", missing)
-			t.Setenv("AWS_SHARED_CREDENTIALS_FILE", missing)
-			t.Setenv("AWS_PROFILE", "")
-			t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "")
-			t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+			credentialtest.IsolateAWSDefaultChain(t)
 			// The module reads these at startup; here the AWS SDK reads them through
 			// the default chain, as it would read a web identity token or a role.
 			t.Setenv("AWS_ACCESS_KEY_ID", "chain-access")
