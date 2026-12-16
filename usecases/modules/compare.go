@@ -129,8 +129,16 @@ func renderSourceValue(v any) string {
 			return renderJSON(shaped)
 		}
 		return renderJSON(val)
-	case []any, []map[string]any, []float64, []int, []int64, []bool, []string, []time.Time,
-		*models.GeoCoordinates, *models.PhoneNumber:
+	case []any,
+		[]map[string]any,
+		[]float64,
+		[]int,
+		[]int64,
+		[]bool,
+		[]string,
+		[]time.Time,
+		*models.GeoCoordinates,
+		*models.PhoneNumber:
 		// Arrays, objects, geo and phone values are compared as JSON. []time.Time
 		// marshals to the same strings a date array reads back from disk.
 		// Single dates compare at second precision because that is what gets
@@ -163,11 +171,11 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 	}
 
 	type compareProps struct {
-		Name       string
-		IsArray    bool
-		IsBlobHash bool
-		// Generic marks a non-text source property, compared via renderSourceValue.
-		Generic bool
+		Name        string
+		IsTextArray bool
+		IsBlobHash  bool
+		// IsNotText marks a non-text source property, compared via renderSourceValue.
+		IsNotText bool
 	}
 	propsToCompare := make([]compareProps, 0)
 
@@ -204,20 +212,20 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 		}
 
 		if prop.DataType[0] == schema.DataTypeText.String() && textProps {
-			propsToCompare = append(propsToCompare, compareProps{Name: prop.Name, IsArray: false})
+			propsToCompare = append(propsToCompare, compareProps{Name: prop.Name, IsTextArray: false})
 			continue
 		}
 
 		if prop.DataType[0] == schema.DataTypeTextArray.String() && textProps {
-			propsToCompare = append(propsToCompare, compareProps{Name: prop.Name, IsArray: true})
+			propsToCompare = append(propsToCompare, compareProps{Name: prop.Name, IsTextArray: true})
 			continue
 		}
 
 		if _, ok := mediaPropsSet[prop.Name]; ok {
 			propsToCompare = append(propsToCompare, compareProps{
-				Name:       prop.Name,
-				IsArray:    schema.IsArrayDataType(prop.DataType),
-				IsBlobHash: schema.IsBlobHashDataType(prop.DataType),
+				Name:        prop.Name,
+				IsTextArray: schema.IsArrayDataType(prop.DataType),
+				IsBlobHash:  schema.IsBlobHashDataType(prop.DataType),
 			})
 			continue
 		}
@@ -237,10 +245,20 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 		// objects and their arrays) get vectorized too, so compare them as well.
 		if sourcePropsSet != nil {
 			switch schema.DataType(prop.DataType[0]) {
-			case schema.DataTypeInt, schema.DataTypeNumber, schema.DataTypeBoolean, schema.DataTypeDate,
-				schema.DataTypeIntArray, schema.DataTypeNumberArray, schema.DataTypeBooleanArray, schema.DataTypeDateArray,
-				schema.DataTypeObject, schema.DataTypeObjectArray:
-				propsToCompare = append(propsToCompare, compareProps{Name: prop.Name, Generic: true})
+			case schema.DataTypeInt,
+				schema.DataTypeNumber,
+				schema.DataTypeBoolean,
+				schema.DataTypeDate,
+				schema.DataTypeIntArray,
+				schema.DataTypeNumberArray,
+				schema.DataTypeBooleanArray,
+				schema.DataTypeDateArray,
+				schema.DataTypeObject,
+				schema.DataTypeObjectArray:
+				propsToCompare = append(propsToCompare, compareProps{
+					Name:      prop.Name,
+					IsNotText: true,
+				})
 			default:
 			}
 		}
@@ -282,7 +300,7 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 			continue
 		}
 
-		if propStruct.Generic {
+		if propStruct.IsNotText {
 			// Compare as strings so different Go types for the same value match.
 			if renderSourceValue(valOld) != renderSourceValue(valNew) {
 				return true, nil
@@ -290,7 +308,7 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 			continue
 		}
 
-		if propStruct.IsArray {
+		if propStruct.IsTextArray {
 			// empty strings do not have type information saved with them - the new value can also come from disk if
 			// an update happens
 			if _, ok := valOld.([]any); ok && len(valOld.([]any)) == 0 {
