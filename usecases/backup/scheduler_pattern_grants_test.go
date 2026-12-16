@@ -14,7 +14,7 @@ package backup
 import (
 	"context"
 	"fmt"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,13 +68,6 @@ func auditedPatternGrantAuthorizer(t *testing.T, users, roles string) (*rbac.Man
 	return m, hook
 }
 
-func nilIfEmpty(ids []string) []string {
-	if len(ids) == 0 {
-		return nil
-	}
-	return ids
-}
-
 // roleOnlySnapshot builds an RBAC snapshot holding only the named roles' rows,
 // as a backup filtered to named roles carries, so no built-in role is in it.
 func roleOnlySnapshot(t *testing.T, roleNames ...string) []byte {
@@ -106,14 +99,23 @@ func TestSchedulerPatternGrants(t *testing.T) {
 		desc backup.DistributedBackupDescriptor
 		resp *models.BackupCreateResponse
 		fs   *fakeScheduler
+		logs *test.Hook
 		err  error
 	}
 	// backUp runs a create as restoreCaller under auth against a cluster holding
-	// users and roles, and returns the response and the descriptor it wrote.
-	backUp := func(t *testing.T, auth authorization.Authorizer, users, roles []string, req BackupRequest) createOutcome {
+	// users and roles, and returns the response, the descriptor it wrote and its
+	// log. opts adjust the cluster before the create.
+	backUp := func(t *testing.T, auth authorization.Authorizer, users, roles []string, req BackupRequest,
+		opts ...func(*fakeScheduler),
+	) createOutcome {
 		t.Helper()
 		fs := newFakeScheduler(newFakeNodeResolver([]string{node}))
+		logger, logs := test.NewNullLogger()
+		fs.log = logger
 		fs.auth = auth
+		for _, opt := range opts {
+			opt(fs)
+		}
 		fs.userLister.users = users
 		fs.roleLister.roles = roles
 		fs.selector.On("ListClasses", ctx).Return([]string{cls})
@@ -140,175 +142,222 @@ func TestSchedulerPatternGrants(t *testing.T) {
 		}
 		fs.backend.RLock()
 		defer fs.backend.RUnlock()
-		return createOutcome{desc: fs.backend.glMeta, resp: resp, fs: fs, err: err}
+		return createOutcome{desc: fs.backend.glMeta, resp: resp, fs: fs, logs: logs, err: err}
 	}
+	requireRefused := func(t *testing.T, out createOutcome, kind authorization.BackupPrincipalKind) {
+		t.Helper()
+		require.ErrorAs(t, out.err, &authzerrors.Forbidden{})
+		assert.NotErrorAs(t, out.err, &backup.ErrUnprocessable{})
+		assert.EqualError(t, out.err, principalsRefusal(restoreCaller, kind, authzerrors.Forbidden{}).Error())
+		assert.NotContains(t, out.err.Error(), "xavier")
+		out.fs.backend.AssertNotCalled(t, "Initialize", mock.Anything, mock.Anything)
+		out.fs.client.AssertNotCalled(t, "CanCommit", mock.Anything, mock.Anything, mock.Anything)
+	}
+
+	// req sets the kind's selector to sel (nil omits it) and the other kind's to
+	// an empty list. A refusal can then come only from the kind under test.
+	// picked reads the kind's IDs and skip flag from a descriptor.
+	type principalKind struct {
+		kind   authorization.BackupPrincipalKind
+		field  string
+		req    func(sel []string) BackupRequest
+		picked func(d backup.DistributedBackupDescriptor) ([]string, bool)
+	}
+	kinds := []principalKind{
+		{
+			kind: authorization.BackupPrincipalUsers, field: "includeUsers",
+			req:    func(sel []string) BackupRequest { return BackupRequest{IncludeUsers: sel, IncludeRoles: []string{}} },
+			picked: func(d backup.DistributedBackupDescriptor) ([]string, bool) { return d.Users, d.SkipUsers },
+		},
+		{
+			kind: authorization.BackupPrincipalRoles, field: "includeRoles",
+			req:    func(sel []string) BackupRequest { return BackupRequest{IncludeUsers: []string{}, IncludeRoles: sel} },
+			picked: func(d backup.DistributedBackupDescriptor) ([]string, bool) { return d.Roles, d.SkipRoles },
+		},
+	}
+	namespacesOn := func(fs *fakeScheduler) { fs.schema.namespacesEnabled = true }
 
 	var (
-		users       = []string{"alice", "bob", "xavier"}
-		roles       = []string{authorization.Admin, "editor", authorization.Viewer, "xavier"}
-		shortUsers  = []string{"a", "b"}
-		shortRoles  = []string{authorization.Admin, "e", "w"}
-		permitAll   = []string(nil)
-		permitNoIDs = []string{}
+		users      = []string{"alice", "bob", "xavier"}
+		roles      = []string{authorization.Admin, "editor", authorization.Viewer, "xavier"}
+		shortUsers = []string{"a", "b"}
+		shortRoles = []string{authorization.Admin, "e", "w"}
 	)
-	// Each grant is installed on users and roles alike. A nil want is the whole
-	// store; an empty one is a skipped snapshot.
+	// Each grant is installed on users and roles alike. refused marks a grant
+	// that misses an ID of each store.
 	creates := []struct {
-		name                 string
-		grant                string
-		users, roles         []string
-		wantUsers, wantRoles []string
+		name         string
+		grant        string
+		users, roles []string
+		refused      bool
 	}{
-		{
-			name: "[^x]* leaves out the IDs it does not match", grant: "[^x]*", users: users, roles: roles,
-			wantUsers: []string{"alice", "bob"}, wantRoles: []string{"editor"},
-		},
-		{name: "* keeps today's whole stores", grant: "*", users: users, roles: roles, wantUsers: permitAll, wantRoles: permitAll},
-		{name: ".+ matches every ID and keeps the whole stores", grant: ".+", users: users, roles: roles, wantUsers: permitAll, wantRoles: permitAll},
-		{name: ". matches every single-character ID and keeps the whole stores", grant: ".", users: shortUsers, roles: shortRoles, wantUsers: permitAll, wantRoles: permitAll},
-		{name: ". matches no longer ID and backs up none", grant: ".", users: users, roles: roles, wantUsers: permitNoIDs, wantRoles: permitNoIDs},
+		{name: "[^x]* passes the kind wildcard but misses xavier", grant: "[^x]*", users: users, roles: roles, refused: true},
+		{name: "* covers every ID", grant: "*", users: users, roles: roles},
+		{name: ".+ covers every ID", grant: ".+", users: users, roles: roles},
+		{name: ". covers every single-character ID", grant: ".", users: shortUsers, roles: shortRoles},
+		{name: ". misses every longer ID", grant: ".", users: users, roles: roles, refused: true},
 	}
 
-	t.Run("an omitted selector backs up only what the grant matches", func(t *testing.T) {
-		for _, tt := range creates {
-			t.Run(tt.name, func(t *testing.T) {
-				out := backUp(t, patternGrantAuthorizer(t, tt.grant, tt.grant), tt.users, tt.roles, BackupRequest{})
-				require.NoError(t, out.err)
-				// The descriptor drops an empty list; the skip flag tells it from a whole store.
-				assert.Equal(t, nilIfEmpty(tt.wantUsers), out.desc.Users, "users backed up from %v under %q; a whole store would carry every one", tt.users, tt.grant)
-				assert.Equal(t, nilIfEmpty(tt.wantRoles), out.desc.Roles, "roles backed up from %v under %q; a whole store would carry every one", tt.roles, tt.grant)
-				assert.Equal(t, tt.wantUsers != nil && len(tt.wantUsers) == 0, out.desc.SkipUsers, "users skipped")
-				assert.Equal(t, tt.wantRoles != nil && len(tt.wantRoles) == 0, out.desc.SkipRoles, "roles skipped")
-			})
-		}
-	})
-
-	t.Run("an omitted selector on an empty store keeps the whole store only for the kind wildcard", func(t *testing.T) {
-		// Zero IDs leave nothing for the per-ID check to refuse, so only the kind
-		// wildcard keeps a grantless caller from the full RBAC snapshot.
-		builtIns := []string{authorization.Admin, authorization.Viewer}
-		for _, tt := range []struct {
-			name      string
-			grant     string
-			wantSkips bool
-		}{
-			{name: "a caller without a grant backs up neither store", grant: "", wantSkips: true},
-			{name: "* keeps both whole stores", grant: "*", wantSkips: false},
-		} {
-			t.Run(tt.name, func(t *testing.T) {
-				out := backUp(t, patternGrantAuthorizer(t, tt.grant, tt.grant), []string{}, builtIns, BackupRequest{})
-				require.NoError(t, out.err)
-				assert.Equal(t, tt.wantSkips, out.desc.SkipUsers, "users skipped under %q", tt.grant)
-				assert.Equal(t, tt.wantSkips, out.desc.SkipRoles, "roles skipped under %q", tt.grant)
-				assert.Nil(t, out.desc.Users)
-				assert.Nil(t, out.desc.Roles)
-			})
-		}
-	})
-
-	t.Run("a create answers the same whether a refused ID exists", func(t *testing.T) {
-		// [^x]* passes the kind wildcard but refuses xavier. A store holding
-		// only xavier must answer as an empty store does, or the answer reveals
-		// that xavier exists. Excluding cls leaves the request with no collection.
-		builtIns := []string{authorization.Admin, authorization.Viewer}
-		classless := []string{cls}
-		for _, tt := range []struct {
-			name string
-			// The grant goes on users or on roles; that kind's store holds
-			// xavier in the second of the two stores compared.
-			onRoles bool
-			req     BackupRequest
-			// wantErr is empty for a backup that starts.
-			wantErr string
-		}{
-			{name: "users, with a collection", req: BackupRequest{}},
-			{
-				name:    "users, class-less with roles the caller may not back up",
-				req:     BackupRequest{Exclude: classless},
-				wantErr: "backup selects no collections, users, or roles",
-			},
-			{
-				name:    "users, class-less with roles explicitly empty",
-				req:     BackupRequest{Exclude: classless, IncludeRoles: []string{}},
-				wantErr: "backup selects no collections, users, or roles",
-			},
-			{
-				// The built-in roles count for a caller who passes the roles
-				// wildcard, so the backup proceeds with either store.
-				name: "roles, class-less with users explicitly empty", onRoles: true,
-				req: BackupRequest{Exclude: classless, IncludeUsers: []string{}},
-			},
-		} {
-			t.Run(tt.name, func(t *testing.T) {
-				usersGrant, rolesGrant := "[^x]*", ""
-				users, roles := []string{"xavier"}, builtIns
-				if tt.onRoles {
-					usersGrant, rolesGrant = "", "[^x]*"
-					users, roles = []string{}, append(slices.Clone(builtIns), "xavier")
-				}
-				empty := backUp(t, patternGrantAuthorizer(t, usersGrant, rolesGrant), []string{}, builtIns, tt.req)
-				withXavier := backUp(t, patternGrantAuthorizer(t, usersGrant, rolesGrant), users, roles, tt.req)
-				if tt.wantErr == "" {
-					require.NoError(t, empty.err, "empty store")
-				} else {
-					require.IsType(t, backup.ErrUnprocessable{}, empty.err)
-					require.ErrorContains(t, empty.err, tt.wantErr)
-				}
-				assert.Equal(t, fmt.Sprint(empty.err), fmt.Sprint(withXavier.err), "store with xavier must answer as the empty store does")
-				assert.IsType(t, empty.err, withXavier.err)
-				assert.Equal(t, empty.resp, withXavier.resp)
-			})
-		}
-	})
-
-	t.Run("a pattern selector expands only over what the grant matches", func(t *testing.T) {
-		// A pattern selector names its IDs whatever the grant, so "whole store"
-		// becomes every custom ID.
-		custom := func(ids, store []string) []string {
-			if ids != nil {
-				return ids
+	t.Run("an omitted selector backs up the whole store only when the grant covers every ID", func(t *testing.T) {
+		for _, kind := range kinds {
+			for _, tt := range creates {
+				t.Run(string(kind.kind)+": "+tt.name, func(t *testing.T) {
+					out := backUp(t, patternGrantAuthorizer(t, tt.grant, tt.grant), tt.users, tt.roles, kind.req(nil))
+					if tt.refused {
+						requireRefused(t, out, kind.kind)
+						return
+					}
+					require.NoError(t, out.err)
+					ids, skipped := kind.picked(out.desc)
+					assert.Nil(t, ids, "a whole store names no ID")
+					assert.False(t, skipped)
+				})
 			}
-			out := []string{}
-			for _, id := range store {
-				if id != authorization.Admin && id != authorization.Viewer {
-					out = append(out, id)
-				}
-			}
-			return out
 		}
-		for _, tt := range creates {
-			t.Run(tt.name, func(t *testing.T) {
-				out := backUp(t, patternGrantAuthorizer(t, tt.grant, tt.grant), tt.users, tt.roles,
-					BackupRequest{IncludeUsers: []string{"*"}, IncludeRoles: []string{"*"}})
-				require.NoError(t, out.err)
-				wantUsers, wantRoles := nilIfEmpty(custom(tt.wantUsers, tt.users)), nilIfEmpty(custom(tt.wantRoles, tt.roles))
-				assert.Equal(t, wantUsers, out.desc.Users, "what users '*' expands to under %q from %v", tt.grant, tt.users)
-				assert.Equal(t, wantRoles, out.desc.Roles, "what roles '*' expands to under %q from %v", tt.grant, tt.roles)
-				assert.Equal(t, wantUsers == nil, out.desc.SkipUsers, "users skipped")
-				assert.Equal(t, wantRoles == nil, out.desc.SkipRoles, "roles skipped")
-			})
-		}
+	})
 
-		// A caller with no users or roles grant gets the same 403 whether the
-		// pattern matches an ID that exists or nothing.
-		for _, kind := range []struct {
-			name string
-			req  func(selector string) BackupRequest
+	t.Run("an omitted selector on an empty store still needs the kind wildcard", func(t *testing.T) {
+		builtIns := []string{authorization.Admin, authorization.Viewer}
+		for _, kind := range kinds {
+			for _, tt := range []struct {
+				name    string
+				grant   string
+				refused bool
+			}{
+				{name: "a caller without a grant is refused", grant: "", refused: true},
+				{name: "* keeps the whole store", grant: "*"},
+			} {
+				t.Run(string(kind.kind)+": "+tt.name, func(t *testing.T) {
+					out := backUp(t, patternGrantAuthorizer(t, tt.grant, tt.grant), []string{}, builtIns, kind.req(nil))
+					if tt.refused {
+						requireRefused(t, out, kind.kind)
+						return
+					}
+					require.NoError(t, out.err)
+					ids, skipped := kind.picked(out.desc)
+					assert.Nil(t, ids)
+					assert.False(t, skipped)
+				})
+			}
+		}
+	})
+
+	t.Run("a pattern selector backs up its matches only when the grant covers every one", func(t *testing.T) {
+		for _, kind := range kinds {
+			for _, tt := range creates {
+				t.Run(string(kind.kind)+": "+tt.name, func(t *testing.T) {
+					out := backUp(t, patternGrantAuthorizer(t, tt.grant, tt.grant), tt.users, tt.roles, kind.req([]string{"*"}))
+					if tt.refused {
+						requireRefused(t, out, kind.kind)
+						return
+					}
+					require.NoError(t, out.err)
+					store := tt.users
+					if kind.kind == authorization.BackupPrincipalRoles {
+						store = customRoles(tt.roles)
+					}
+					ids, skipped := kind.picked(out.desc)
+					assert.ElementsMatch(t, store, ids, "'*' names every custom ID")
+					assert.False(t, skipped)
+				})
+			}
+		}
+	})
+
+	// The grant covers ns1:* and the store holds no ns1 ID. So the caller may
+	// back up no listed ID, and the check of the patterns themselves decides.
+	t.Run("a pattern grant covers the same pattern on a store without a match", func(t *testing.T) {
+		storeUsers := []string{"ns3:bob"}
+		storeRoles := []string{authorization.Admin, authorization.Viewer, "ns3:editor"}
+		for _, kind := range kinds {
+			for _, tt := range []struct {
+				name          string
+				sel           []string
+				namespacesOff bool
+				refused       bool
+			}{
+				{name: "ns1:* skips the snapshot", sel: []string{"ns1:*"}},
+				{name: "ns1:* beside an ungranted ns2:* is refused", sel: []string{"ns1:*", "ns2:*"}, refused: true},
+				{name: "* is refused", sel: []string{"*"}, refused: true},
+				{name: "ns1:* with namespaces off is the kind wildcard and is refused", sel: []string{"ns1:*"}, namespacesOff: true, refused: true},
+			} {
+				t.Run(string(kind.kind)+": "+tt.name, func(t *testing.T) {
+					var opts []func(*fakeScheduler)
+					if !tt.namespacesOff {
+						opts = append(opts, namespacesOn)
+					}
+					out := backUp(t, patternGrantAuthorizer(t, "ns1:*", "ns1:*"), storeUsers, storeRoles, kind.req(tt.sel), opts...)
+					if tt.refused {
+						requireRefused(t, out, kind.kind)
+						return
+					}
+					require.NoError(t, out.err)
+					ids, skipped := kind.picked(out.desc)
+					assert.Nil(t, ids)
+					assert.True(t, skipped)
+					var warned bool
+					for _, e := range out.logs.AllEntries() {
+						warned = warned || (e.Level == logrus.WarnLevel && strings.HasPrefix(e.Message, fmt.Sprintf("'%s' %v matches no", kind.field, tt.sel)))
+					}
+					assert.True(t, warned, "the zero-match warning is logged")
+				})
+			}
+		}
+	})
+
+	t.Run("a caller without a grant of the kind is refused the same whatever exists", func(t *testing.T) {
+		for _, store := range []struct {
+			name              string
+			users, roles      []string
+			matching, missing string
+			opts              []func(*fakeScheduler)
 		}{
-			{name: "users", req: func(sel string) BackupRequest { return BackupRequest{IncludeUsers: []string{sel}} }},
-			{name: "roles", req: func(sel string) BackupRequest { return BackupRequest{IncludeRoles: []string{sel}} }},
+			{name: "namespaces off", users: users, roles: roles, matching: "x*", missing: "zz*"},
+			{
+				name: "namespaces on", users: []string{"ns1:alice", "ns1:xavier"}, roles: []string{authorization.Admin, "ns1:xavier"},
+				matching: "ns1:*", missing: "ns9:*", opts: []func(*fakeScheduler){namespacesOn},
+			},
 		} {
-			t.Run("a caller without a "+kind.name+" grant is refused the same whatever exists", func(t *testing.T) {
-				var denials []string
-				for _, sel := range []string{"x*", "zz*"} {
-					out := backUp(t, patternGrantAuthorizer(t, "", ""), users, roles, kind.req(sel))
-					require.ErrorAs(t, out.err, &authzerrors.Forbidden{}, sel)
-					out.fs.client.AssertNotCalled(t, "CanCommit", mock.Anything, mock.Anything, mock.Anything)
-					denials = append(denials, out.err.Error())
-				}
-				assert.Equal(t, denials[0], denials[1])
-				assert.NotContains(t, denials[0], "xavier")
-			})
+			for _, kind := range kinds {
+				t.Run(store.name+", "+string(kind.kind), func(t *testing.T) {
+					for _, sel := range []string{store.matching, store.missing} {
+						out := backUp(t, patternGrantAuthorizer(t, "", ""), store.users, store.roles, kind.req([]string{sel}), store.opts...)
+						requireRefused(t, out, kind.kind)
+					}
+				})
+			}
+		}
+	})
+
+	// The users and roles checks filter IDs through FilterAuthorizedResources,
+	// which writes no audit line, so each refusal writes its own denial.
+	t.Run("each refusal writes one audited denial", func(t *testing.T) {
+		for _, kind := range kinds {
+			for _, tt := range []struct {
+				name, grant string
+				sel         []string
+			}{
+				{name: "omitted, kind wildcard refused", grant: ""},
+				{name: "omitted, one ID refused", grant: "[^x]*"},
+				{name: "pattern, one match refused", grant: "[^x]*", sel: []string{"*"}},
+				{name: "pattern, no permitted ID", grant: "", sel: []string{"x*"}},
+			} {
+				t.Run(string(kind.kind)+": "+tt.name, func(t *testing.T) {
+					auth, audit := auditedPatternGrantAuthorizer(t, tt.grant, tt.grant)
+					out := backUp(t, auth, users, roles, kind.req(tt.sel))
+					requireRefused(t, out, kind.kind)
+					var denials []*logrus.Entry
+					for _, e := range audit.AllEntries() {
+						if e.Message == "authorization denied" {
+							denials = append(denials, e)
+						}
+					}
+					require.Len(t, denials, 1)
+					line, err := denials[0].String()
+					require.NoError(t, err)
+					assert.NotContains(t, line, "xavier")
+				})
+			}
 		}
 	})
 

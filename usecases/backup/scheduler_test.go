@@ -191,6 +191,8 @@ func TestSchedulerValidateCreateBackup(t *testing.T) {
 					Backend: backendName,
 					ID:      "1234",
 					Exclude: tc.exclude,
+					// The caller may back up no user or role.
+					IncludeUsers: []string{}, IncludeRoles: []string{},
 				})
 				require.ErrorContains(t, err, tc.wantErr)
 				assert.NotContains(t, err.Error(), "Hidden")
@@ -224,6 +226,8 @@ func TestSchedulerValidateCreateBackup(t *testing.T) {
 			Backend: backendName,
 			ID:      "1234",
 			Include: []string{"Article?*"},
+			// The caller may back up no user or role.
+			IncludeUsers: []string{}, IncludeRoles: []string{},
 		})
 		require.ErrorContains(t, err, "matches no class")
 		assert.NotContains(t, err.Error(), "ArticleSecret")
@@ -428,6 +432,7 @@ func TestValidateBackupRequest(t *testing.T) {
 			permitted:    []string{"Allowed"},
 			exclude:      []string{"Allowed"},
 			includeUsers: []string{"alice"},
+			includeRoles: []string{},
 			wantUsers:    []string{"alice"},
 			wantSkipRole: true,
 		},
@@ -437,6 +442,7 @@ func TestValidateBackupRequest(t *testing.T) {
 			permitted:    []string{"Allowed", "Allowed?*"},
 			include:      []string{"Allowed?*"},
 			includeUsers: []string{"alice"},
+			includeRoles: []string{},
 			wantUsers:    []string{"alice"},
 			wantSkipRole: true,
 		},
@@ -745,13 +751,11 @@ func TestFilterBackupableClasses(t *testing.T) {
 			ID: "explicit-create", Backend: "s3", Include: []string{"Book*"},
 		})
 		require.Error(t, err)
-		// The omitted users and roles selectors are checked next: the class-less
-		// check counts only what the caller may back up.
+		// The omitted users and roles selectors are checked next, each on its kind
+		// wildcard; both stores are empty, so no ID is checked.
 		assert.Equal(t, []mocks.AuthZReq{
 			{Principal: principal, Verb: authorization.CREATE, Resources: authorization.Backups("Book*"), Method: mocks.MethodAuthorize},
-			{Principal: principal, Verb: authorization.CREATE, Resources: authorization.BackupUsers(), Method: mocks.MethodAuthorizeSilent},
 			{Principal: principal, Verb: authorization.CREATE, Resources: authorization.BackupUsers(), Method: mocks.MethodAuthorize},
-			{Principal: principal, Verb: authorization.CREATE, Resources: authorization.BackupRoles(), Method: mocks.MethodAuthorizeSilent},
 			{Principal: principal, Verb: authorization.CREATE, Resources: authorization.BackupRoles(), Method: mocks.MethodAuthorize},
 		}, fs.auth.(*mocks.FakeAuthorizer).Calls())
 	})
@@ -1579,7 +1583,6 @@ func TestSchedulerCreateBackup(t *testing.T) {
 		assert.Empty(t, resp.Classes)
 		assert.Equal(t, []mocks.AuthZReq{
 			{Principal: &models.Principal{Username: "test-user"}, Verb: authorization.CREATE, Resources: []string{"backups/users/alice"}, Method: mocks.MethodAuthorize},
-			{Principal: &models.Principal{Username: "test-user"}, Verb: authorization.CREATE, Resources: []string{"backups/roles/*"}, Method: mocks.MethodAuthorizeSilent},
 			{Principal: &models.Principal{Username: "test-user"}, Verb: authorization.CREATE, Resources: []string{"backups/roles/*"}, Method: mocks.MethodAuthorize},
 		}, fs.auth.(*mocks.FakeAuthorizer).Calls())
 		require.Eventually(t, func() bool { return s.backupper.lastOp.get().Status == "" },
@@ -3914,7 +3917,7 @@ func TestResolveUsers(t *testing.T) {
 	})
 
 	t.Run("includeUsers without a user lister is rejected", func(t *testing.T) {
-		s := &Scheduler{authorizer: mocks.NewMockAuthorizer()} // userLister nil => dynamic DB users disabled
+		s := &Scheduler{authorizer: mocks.NewMockAuthorizer(), schema: &fakeSchemaManger{}}
 		users, err := s.resolveUsers(context.Background(), nil, []string{"ns1:*"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "dynamic DB users are not enabled")
@@ -4046,7 +4049,7 @@ func TestResolveRoles(t *testing.T) {
 	})
 
 	t.Run("includeRoles without a role lister is rejected", func(t *testing.T) {
-		s := &Scheduler{authorizer: mocks.NewMockAuthorizer()} // roleLister nil => RBAC disabled
+		s := &Scheduler{authorizer: mocks.NewMockAuthorizer(), schema: &fakeSchemaManger{}}
 		roles, err := s.resolveRoles(context.Background(), nil, []string{"ns1:*"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "RBAC is not enabled")

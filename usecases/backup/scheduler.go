@@ -189,8 +189,8 @@ func (s *Scheduler) Backup(ctx context.Context, pr *models.Principal, req *Backu
 		includeCopy := append([]string(nil), req.Include...)
 		explicit = append(explicit, authorization.Backups(includeCopy...)...)
 	}
-	// Pattern entries are not checked here: they expand only over the IDs pr may
-	// back up (patternCandidates).
+	// Pattern entries are checked once the store is read: every ID they match
+	// must be permitted (resolveUsers, resolveRoles).
 	if ids := literalIDs(req.IncludeUsers); len(ids) > 0 {
 		explicit = append(explicit, authorization.BackupUsers(ids...)...)
 	}
@@ -495,27 +495,6 @@ func (s *Scheduler) authorizeResources(ctx context.Context, pr *models.Principal
 	return s.authorizer.Authorize(ctx, pr, verb, resources...)
 }
 
-// authorizeWholeStore reports whether the caller passes the kind-wildcard check,
-// which a pattern grant can pass without covering every ID. Forbidden returns
-// false. Any other authorizer error becomes Unprocessable, as in filterBackupableClasses.
-func (s *Scheduler) authorizeWholeStore(ctx context.Context, pr *models.Principal, wildcard []string) (bool, error) {
-	if err := s.authorizer.AuthorizeSilent(ctx, pr, authorization.CREATE, wildcard...); err != nil {
-		if errors.As(err, &authzerrors.Forbidden{}) {
-			return false, nil
-		}
-		return false, backup.NewErrUnprocessable(err)
-	}
-	// A grant revoked between the probe and the record refuses with an audited
-	// denial and narrows, as a refused probe does.
-	if err := s.recordGrant(ctx, pr, authorization.CREATE, wildcard); err != nil {
-		if errors.As(err, &authzerrors.Forbidden{}) {
-			return false, nil
-		}
-		return false, backup.NewErrUnprocessable(err)
-	}
-	return true, nil
-}
-
 // recordGrant writes the audit grant line for a permission AuthorizeSilent
 // just found on the same verb and resources. The Authorizer has no grant-only
 // audit call, so the line is written by re-authorizing.
@@ -523,44 +502,71 @@ func (s *Scheduler) recordGrant(ctx context.Context, pr *models.Principal, verb 
 	return s.authorizer.Authorize(ctx, pr, verb, resources...)
 }
 
-// omittedSelection decides what an omitted includeUsers or includeRoles backs
-// up; ids holds the current store's IDs. It keeps the whole store (whole is
-// true) only when pr may back up the kind wildcard (wildcard is true) and
-// every ID in ids.
-//
-// An empty list in the descriptor then truly means the whole store, as status,
-// cancel, and list assume. Otherwise the caller backs up permitted as if it
-// were the explicit selector.
-func (s *Scheduler) omittedSelection(ctx context.Context, pr *models.Principal, ids []string,
+// requireWholeStore fails unless pr may back up the whole store of kind. An
+// omitted includeUsers or includeRoles backs up the whole store. pr needs two
+// things. First, the kind wildcard, checked with an audited Authorize even when
+// the store is empty. Second, every ID in ids, the store's current IDs. The
+// second check exists because a pattern grant can pass the wildcard check
+// without covering every ID.
+func (s *Scheduler) requireWholeStore(ctx context.Context, pr *models.Principal, ids []string,
 	kind authorization.BackupPrincipalKind,
-) (permitted []string, whole, wildcard bool, err error) {
-	wildcard, err = s.authorizeWholeStore(ctx, pr, authorization.BackupPrincipals(kind))
-	if err != nil {
-		return nil, false, false, err
+) error {
+	if err := s.authorizer.Authorize(ctx, pr, authorization.CREATE, authorization.BackupPrincipals(kind)...); err != nil {
+		return principalsRefusal(pr, kind, err)
 	}
-	permitted, all, err := s.permittedPrincipalIDs(ctx, pr, authorization.CREATE, ids, kind)
-	if err != nil {
-		return nil, false, false, backup.NewErrUnprocessable(err)
-	}
-	return permitted, wildcard && all, wildcard, nil
+	return principalsRefusal(pr, kind, s.requirePermittedIDs(ctx, pr, ids, kind))
 }
 
-// patternCandidates returns the IDs among candidates that pr may back up, which
-// an includeUsers or includeRoles pattern expands over. With none permitted, the
-// audited kind-wildcard check decides: its Forbidden fails the request, and a
-// pass leaves nothing to expand over. Either way the outcome does not depend on
-// an ID pr may not back up.
-func (s *Scheduler) patternCandidates(ctx context.Context, pr *models.Principal, candidates []string,
+// patternCandidates returns the IDs in listing that pr may back up.
+// requireMatchesPermitted then checks every ID an includeUsers or includeRoles
+// pattern matches in listing against this result.
+// When pr may back up no ID in listing, the pattern entries of include are
+// checked instead of the kind wildcard. Each is checked in its canonical form,
+// with an audited Authorize. A refusal there refuses the request. So a caller
+// with no grant of kind gets the same refusal whatever the patterns match. A
+// caller granted ns1:* may still send ns1:* while ns1 holds no ID.
+func (s *Scheduler) patternCandidates(ctx context.Context, pr *models.Principal, include, listing []string,
 	kind authorization.BackupPrincipalKind,
 ) ([]string, error) {
-	permitted, _, err := s.permittedPrincipalIDs(ctx, pr, authorization.CREATE, candidates, kind)
+	permitted, _, err := s.permittedPrincipalIDs(ctx, pr, authorization.CREATE, listing, kind)
 	if err != nil || len(permitted) > 0 {
 		return permitted, err
 	}
-	if err := s.authorizer.Authorize(ctx, pr, authorization.CREATE, authorization.BackupPrincipals(kind)...); err != nil {
-		return nil, err
+	patterns := s.canonicalIDs(slices.DeleteFunc(slices.Clone(include), func(id string) bool { return !isWildcard(id) }))
+	if err := s.authorizer.Authorize(ctx, pr, authorization.CREATE, authorization.BackupPrincipals(kind, patterns...)...); err != nil {
+		return nil, principalsRefusal(pr, kind, err)
 	}
-	return permitted, nil
+	return nil, nil
+}
+
+// requireMatchesPermitted fails unless every ID in matches is in permitted.
+// permitted is the sorted result of patternCandidates over the same listing
+// that matches came from.
+func (s *Scheduler) requireMatchesPermitted(ctx context.Context, pr *models.Principal, matches, permitted []string,
+	kind authorization.BackupPrincipalKind,
+) error {
+	for _, id := range matches {
+		if _, ok := slices.BinarySearch(permitted, id); !ok {
+			return principalsRefusal(pr, kind, s.denyPrincipals(ctx, pr, kind))
+		}
+	}
+	return nil
+}
+
+// principalsRefusal turns a Forbidden err from a create's users or roles check
+// into a Forbidden that names only the kind wildcard and the two ways out. Its
+// text is the same whichever ID or pattern was refused. Any other err is
+// returned as is.
+func principalsRefusal(pr *models.Principal, kind authorization.BackupPrincipalKind, err error) error {
+	if !errors.As(err, &authzerrors.Forbidden{}) {
+		return err
+	}
+	field := "includeUsers"
+	if kind == authorization.BackupPrincipalRoles {
+		field = "includeRoles"
+	}
+	return fmt.Errorf("%w: the backup selects %s you may not back up; get manage_backups on each of them, or send '%s': [] to leave them out",
+		backupsForbidden(pr, authorization.CREATE, authorization.BackupPrincipals(kind)[0]), kind, field)
 }
 
 // permittedPrincipalIDs returns, sorted, the IDs among ids whose resource pr may
@@ -643,15 +649,21 @@ func (s *Scheduler) requirePermittedIDs(ctx context.Context, pr *models.Principa
 		return err
 	}
 	if !all {
-		wildcard := authorization.BackupPrincipals(kind)[0]
-		if a, ok := s.authorizer.(denialAuditor); ok {
-			if err := a.AuditDenial(ctx, pr, authorization.CREATE, wildcard); err != nil {
-				return err
-			}
-		}
-		return backupsForbidden(pr, authorization.CREATE, wildcard)
+		return s.denyPrincipals(ctx, pr, kind)
 	}
 	return nil
+}
+
+// denyPrincipals audits a CREATE denial on the kind wildcard and returns the
+// Forbidden naming it.
+func (s *Scheduler) denyPrincipals(ctx context.Context, pr *models.Principal, kind authorization.BackupPrincipalKind) error {
+	wildcard := authorization.BackupPrincipals(kind)[0]
+	if a, ok := s.authorizer.(denialAuditor); ok {
+		if err := a.AuditDenial(ctx, pr, authorization.CREATE, wildcard); err != nil {
+			return err
+		}
+	}
+	return backupsForbidden(pr, authorization.CREATE, wildcard)
 }
 
 // denialAuditor is an Authorizer with an audit log, such as rbac.Manager.
@@ -1314,8 +1326,8 @@ type backupSelections struct {
 	baseChainDeduped bool
 	// baseDesignations is the immediate base's dedupeDesignations; nil for non-deduped or pre-feature bases.
 	baseDesignations map[string]map[string]string
-	// Set by an explicit empty list, a wildcard that matches nothing, an
-	// omitted selector where no ID is permitted, and a disabled store.
+	// Set by an explicit empty list, a wildcard that matches nothing, and a
+	// disabled store.
 	skipUsers, skipRoles bool
 	// userBuiltInAssignments and oidcBuiltInAssignments hold the admin and
 	// viewer assignments an RBAC snapshot filtered by roles or skipped leaves
@@ -1329,8 +1341,10 @@ type backupSelections struct {
 
 // validateBackupRequest resolves the request into classes, users, and roles.
 // An empty or wildcard Include selects from the classes pr may back up, and no
-// error names another. Users and roles stay empty without includeUsers/includeRoles;
-// an omitted one the caller may not back up in full narrows to the IDs it may.
+// error names another. Users and roles stay empty when includeUsers or
+// includeRoles is omitted, because an omitted selector backs up the whole
+// store. pr must be permitted every user and role a selector selects, or the
+// request fails with Forbidden.
 func (s *Scheduler) validateBackupRequest(ctx context.Context, store coordStore, pr *models.Principal, req *BackupRequest) (selections backupSelections, err error) {
 	if !store.backend.IsExternal() && s.backupper.nodeResolver.NodeCount() > 1 {
 		return selections, errLocalBackendDBRO
@@ -1381,75 +1395,45 @@ func (s *Scheduler) validateBackupRequest(ctx context.Context, store coordStore,
 		}
 	}
 
+	// An omitted selector backs up the whole enabled store, so the caller must
+	// be permitted all of it. wholeStoreIDs counts what those stores hold, built-in
+	// roles included, for the empty-request check.
+	wholeStoreIDs := 0
 	users, err := s.resolveUsers(ctx, pr, req.IncludeUsers)
 	if err != nil {
 		return selections, err
 	}
 	selections.skipUsers = req.IncludeUsers != nil && len(users) == 0
+	var allUsers []string
+	if s.userLister == nil {
+		selections.skipUsers = true
+	} else if req.IncludeUsers == nil {
+		allUsers = s.userLister.ListAllUsers()
+		if err := s.requireWholeStore(ctx, pr, allUsers, authorization.BackupPrincipalUsers); err != nil {
+			return selections, err
+		}
+		wholeStoreIDs += len(allUsers)
+	}
 
 	roles, err := s.resolveRoles(ctx, pr, req.IncludeRoles)
 	if err != nil {
 		return selections, err
 	}
 	selections.skipRoles = req.IncludeRoles != nil && len(roles) == 0
-
-	// An omitted selector means the whole enabled store, narrowed to the
-	// permitted IDs when the caller may not back up all of it; the request
-	// then reads as if it had named them. The permitted lists come from the
-	// listings just checked, so an ID created after the check never rides
-	// along. The skip flags are final before the carried assignments below
-	// read them. The empty-request check counts permitted IDs (omittedIDs),
-	// so a store holding only refused IDs answers as an empty store does.
-	includeUsers, includeRoles := req.IncludeUsers, req.IncludeRoles
-	omittedIDs := 0
-	var noUsersPermitted, noRolesPermitted bool
-	if s.userLister == nil {
-		selections.skipUsers = true
-	} else if includeUsers == nil {
-		permitted, whole, _, err := s.omittedSelection(ctx, pr, s.userLister.ListAllUsers(), authorization.BackupPrincipalUsers)
-		if err != nil {
-			return selections, err
-		}
-		omittedIDs += len(permitted)
-		if !whole {
-			includeUsers, users = permitted, permitted
-			if len(permitted) == 0 {
-				includeUsers = []string{}
-				selections.skipUsers = true
-				noUsersPermitted = true
-			}
-		}
-	}
 	if s.roleLister == nil {
 		selections.skipRoles = true
-	} else if includeRoles == nil {
+	} else if req.IncludeRoles == nil {
 		allRoles, err := s.roleLister.ListAllRoles()
 		if err != nil {
 			return selections, fmt.Errorf("list all roles: %w", err)
 		}
-		custom := customRoles(allRoles)
-		permitted, whole, wildcard, err := s.omittedSelection(ctx, pr, custom, authorization.BackupPrincipalRoles)
-		if err != nil {
+		if err := s.requireWholeStore(ctx, pr, customRoles(allRoles), authorization.BackupPrincipalRoles); err != nil {
 			return selections, err
 		}
-		omittedIDs += len(permitted)
-		// A whole RBAC snapshot carries the built-in roles. They count for every
-		// caller who passes the roles wildcard, narrowed or not: they exist on
-		// every RBAC cluster, so counting them reveals no custom role.
-		if wildcard {
-			omittedIDs += len(allRoles) - len(custom)
-		}
-		if !whole {
-			includeRoles, roles = permitted, permitted
-			if len(permitted) == 0 {
-				includeRoles = []string{}
-				selections.skipRoles = true
-				noRolesPermitted = true
-			}
-		}
+		wholeStoreIDs += len(allRoles)
 	}
 
-	if len(classes) == 0 && len(users) == 0 && len(roles) == 0 && omittedIDs == 0 {
+	if len(classes) == 0 && len(users) == 0 && len(roles) == 0 && wholeStoreIDs == 0 {
 		if len(req.Include) > 0 && len(include) == 0 {
 			return selections, fmt.Errorf("backup selects no collections, users, or roles: class list 'include' %v matches no class", req.Include)
 		}
@@ -1490,22 +1474,13 @@ func (s *Scheduler) validateBackupRequest(ctx context.Context, store coordStore,
 		s.logger.WithField("action", "try_backup").WithField("backup_id", req.ID).
 			Warnf("'includeRoles' %v matches no role, backing up no custom roles", req.IncludeRoles)
 	}
-	if noUsersPermitted {
-		s.logger.WithField("action", "try_backup").WithField("backup_id", req.ID).
-			Warn("caller may not back up all dynamic users, backing up none: grant manage_backups on users to include them")
-	}
-	if noRolesPermitted {
-		s.logger.WithField("action", "try_backup").WithField("backup_id", req.ID).
-			Warn("caller may not back up all roles, backing up none: grant manage_backups on roles to include them")
-	}
 
 	// The namespaces named by the includeRoles selectors and the roles they
-	// resolve to. An omitted includeRoles narrowed to the permitted roles counts
-	// too. These namespaces key the carried OIDC grants. Only a caller-set
-	// includeRoles limits which users an omitted includeUsers carries.
+	// resolve to. These namespaces key the carried OIDC grants and limit which
+	// users an omitted includeUsers carries.
 	var namespaces []string
-	if includeRoles != nil {
-		for _, name := range slices.Concat(includeRoles, roles) {
+	if req.IncludeRoles != nil {
+		for _, name := range slices.Concat(req.IncludeRoles, roles) {
 			if ns := namespacing.NamespaceFromQualified(name); ns != "" && !slices.Contains(namespaces, ns) {
 				namespaces = append(namespaces, ns)
 			}
@@ -1514,17 +1489,15 @@ func (s *Scheduler) validateBackupRequest(ctx context.Context, store coordStore,
 
 	// Only a full RBAC snapshot holds the backed-up users' admin and viewer
 	// assignments. A role-filtered or skipped snapshot needs them carried.
-	if (includeRoles != nil || selections.skipRoles) && !selections.skipUsers && s.roleLister != nil {
+	if (req.IncludeRoles != nil || selections.skipRoles) && !selections.skipUsers && s.roleLister != nil {
 		carried := users
-		if includeUsers == nil && s.userLister != nil {
-			// An omitted includeUsers backs up every dynamic user.
-			carried = s.userLister.ListAllUsers()
-			// If the caller set includeRoles and it names namespaces, only users
-			// from those namespaces are carried. An omitted includeRoles, even one
-			// narrowed to the permitted roles, carries every user: the user
-			// snapshot holds them all, and a roles restore replaces their
-			// admin/viewer assignments.
-			if req.IncludeRoles != nil && len(namespaces) > 0 {
+		if req.IncludeUsers == nil {
+			// An omitted includeUsers backs up every dynamic user. allUsers is
+			// the listing requireWholeStore checked.
+			carried = allUsers
+			// If includeRoles names namespaces, only users from those
+			// namespaces are carried.
+			if len(namespaces) > 0 {
 				carried = slices.DeleteFunc(slices.Clone(carried), func(id string) bool {
 					return !slices.Contains(namespaces, namespacing.NamespaceFromQualified(id))
 				})
@@ -1555,8 +1528,9 @@ func (s *Scheduler) validateBackupRequest(ctx context.Context, store coordStore,
 }
 
 // resolveUsers preserves nil and empty inputs without consulting the backend.
-// A list holding a pattern resolves against only the users pr may back up, and
-// authorization runs before a disabled user store refuses the request.
+// A list holding a pattern resolves against every user, and pr must be
+// permitted each user it resolves to. Authorization runs before a disabled
+// user store refuses the request.
 func (s *Scheduler) resolveUsers(ctx context.Context, pr *models.Principal, includeUsers []string) ([]string, error) {
 	if len(includeUsers) == 0 {
 		return includeUsers, nil
@@ -1565,16 +1539,22 @@ func (s *Scheduler) resolveUsers(ctx context.Context, pr *models.Principal, incl
 	if s.userLister != nil {
 		candidates = s.userLister.ListAllUsers()
 	}
-	if slices.ContainsFunc(includeUsers, isWildcard) {
+	pattern := slices.ContainsFunc(includeUsers, isWildcard)
+	var permitted []string
+	if pattern {
 		var err error
-		if candidates, err = s.patternCandidates(ctx, pr, candidates, authorization.BackupPrincipalUsers); err != nil {
+		if permitted, err = s.patternCandidates(ctx, pr, includeUsers, candidates, authorization.BackupPrincipalUsers); err != nil {
 			return nil, err
 		}
 	}
 	if s.userLister == nil {
 		return nil, errors.New("'includeUsers' was set but dynamic DB users are not enabled")
 	}
-	return resolveUserSelectors(includeUsers, candidates)
+	users, err := resolveUserSelectors(includeUsers, candidates)
+	if err != nil || !pattern {
+		return users, err
+	}
+	return users, s.requireMatchesPermitted(ctx, pr, users, permitted, authorization.BackupPrincipalUsers)
 }
 
 // resolveUserSelectors mirrors class-selector semantics: '*'/'?' wildcards,
@@ -1601,8 +1581,9 @@ func resolveUserSelectors(includeUsers, allUsers []string) ([]string, error) {
 }
 
 // resolveRoles preserves nil and empty inputs without consulting the backend.
-// A list holding a pattern resolves against only the custom roles pr may back
-// up, and authorization runs before disabled RBAC refuses the request.
+// A list holding a pattern resolves against every custom role, and pr must be
+// permitted each role it resolves to. Authorization runs before disabled RBAC
+// refuses the request.
 func (s *Scheduler) resolveRoles(ctx context.Context, pr *models.Principal, includeRoles []string) ([]string, error) {
 	if len(includeRoles) == 0 {
 		return includeRoles, nil
@@ -1614,20 +1595,26 @@ func (s *Scheduler) resolveRoles(ctx context.Context, pr *models.Principal, incl
 			return nil, fmt.Errorf("list all roles: %w", err)
 		}
 	}
-	if slices.ContainsFunc(includeRoles, isWildcard) {
+	pattern := slices.ContainsFunc(includeRoles, isWildcard)
+	var permitted []string
+	if pattern {
 		var err error
-		if allRoles, err = s.patternCandidates(ctx, pr, customRoles(allRoles), authorization.BackupPrincipalRoles); err != nil {
+		if permitted, err = s.patternCandidates(ctx, pr, includeRoles, customRoles(allRoles), authorization.BackupPrincipalRoles); err != nil {
 			return nil, err
 		}
 	}
 	if s.roleLister == nil {
 		return nil, errors.New("'includeRoles' was set but RBAC is not enabled")
 	}
-	return resolveRoleSelectors(includeRoles, allRoles)
+	roles, err := resolveRoleSelectors(includeRoles, allRoles)
+	if err != nil || !pattern {
+		return roles, err
+	}
+	return roles, s.requireMatchesPermitted(ctx, pr, roles, permitted, authorization.BackupPrincipalRoles)
 }
 
 // customRoles returns roles without the built-in ones: what an includeRoles
-// pattern expands over and what an omitted includeRoles narrows over.
+// pattern expands over and what an omitted includeRoles is checked over.
 func customRoles(roles []string) []string {
 	return slices.DeleteFunc(slices.Clone(roles), func(r string) bool {
 		return slices.Contains(authorization.BuiltInRoles, r)

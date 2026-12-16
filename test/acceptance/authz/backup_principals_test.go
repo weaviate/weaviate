@@ -98,10 +98,11 @@ func TestAuthZBackupPrincipalsJourney(t *testing.T) {
 		}), operator)
 		return err
 	}
-	requireCreateForbidden := func(t *testing.T, err error) {
+	requireCreateForbidden := func(t *testing.T, err error) string {
 		t.Helper()
 		var forbidden *backups.BackupsCreateForbidden
 		require.True(t, errors.As(err, &forbidden), "want 403, got %v", err)
+		return forbidden.Payload.Error[0].Message
 	}
 	requireRestoreForbidden := func(t *testing.T, err error) {
 		t.Helper()
@@ -120,11 +121,11 @@ func TestAuthZBackupPrincipalsJourney(t *testing.T) {
 	}
 
 	t.Run("a collection-only caller cannot back up a named user, even class-less", func(t *testing.T) {
-		requireCreateForbidden(t, create("op-users-denied", nil, []string{dynamicUser}, nil))
+		requireCreateForbidden(t, create("op-users-denied", nil, []string{dynamicUser}, []string{}))
 	})
 
 	t.Run("a collection-only caller cannot back up a named role", func(t *testing.T) {
-		requireCreateForbidden(t, create("op-roles-denied", []string{par.Class}, nil, []string{customRole}))
+		requireCreateForbidden(t, create("op-roles-denied", []string{par.Class}, []string{}, []string{customRole}))
 	})
 
 	t.Run("a collection-only caller cannot restore users", func(t *testing.T) {
@@ -133,6 +134,25 @@ func TestAuthZBackupPrincipalsJourney(t *testing.T) {
 
 	t.Run("a collection-only caller cannot restore roles", func(t *testing.T) {
 		requireRestoreForbidden(t, restore("root-roles", models.RestoreConfigUsersOptionsNoRestore, models.RestoreConfigRolesOptionsAll))
+	})
+
+	t.Run("a collection-only caller is refused a create that omits includeUsers", func(t *testing.T) {
+		msg := requireCreateForbidden(t, create("op-collections", []string{par.Class}, nil, []string{}))
+		require.Contains(t, msg, "backups/users/*")
+		require.Contains(t, msg, "'includeUsers': []")
+		require.NotContains(t, msg, dynamicUser)
+	})
+
+	t.Run("a collection-only caller is refused a create that omits includeRoles", func(t *testing.T) {
+		msg := requireCreateForbidden(t, create("op-collections", []string{par.Class}, []string{}, nil))
+		require.Contains(t, msg, "backups/roles/*")
+		require.Contains(t, msg, "'includeRoles': []")
+		require.NotContains(t, msg, customRole)
+	})
+
+	t.Run("a collection-only caller backs up its collection with both lists empty", func(t *testing.T) {
+		require.NoError(t, create("op-collections", []string{par.Class}, []string{}, []string{}))
+		helper.ExpectBackupEventuallyCreated(t, "op-collections", backend, admin)
 	})
 
 	t.Run("grant manage_backups on the user and the role", func(t *testing.T) {
@@ -164,13 +184,13 @@ func TestAuthZBackupPrincipalsJourney(t *testing.T) {
 	})
 
 	t.Run("the caller backs up the named user in a class-less backup", func(t *testing.T) {
-		require.NoError(t, create("op-users", nil, []string{dynamicUser}, nil))
+		require.NoError(t, create("op-users", nil, []string{dynamicUser}, []string{}))
 		// Class-less backups still need the collections wildcard to poll.
 		helper.ExpectBackupEventuallyCreated(t, "op-users", backend, admin)
 	})
 
 	t.Run("the caller backs up the named role", func(t *testing.T) {
-		require.NoError(t, create("op-roles", []string{par.Class}, nil, []string{customRole}))
+		require.NoError(t, create("op-roles", []string{par.Class}, []string{}, []string{customRole}))
 		helper.ExpectBackupEventuallyCreated(t, "op-roles", backend, admin)
 	})
 
