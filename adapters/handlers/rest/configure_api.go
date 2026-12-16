@@ -570,13 +570,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	vectorRepo = repo
 	// migrator = vectorMigrator
 	explorer := traverser.NewExplorer(repo, appState.Logger, appState.Modules, traverser.NewMetrics(appState.Metrics), appState.ServerConfig.Config)
-	schemaRepo := schemarepo.NewStore(appState.ServerConfig.Config.Persistence.DataPath, appState.Logger)
-	if err = schemaRepo.Open(); err != nil {
-		appState.Logger.
-			WithField("action", "startup").
-			Fatalf("could not initialize schema repo: %v", err)
-		os.Exit(1)
-	}
 
 	localClassifierRepo, err := classifications.NewRepo(
 		appState.ServerConfig.Config.Persistence.DataPath, appState.Logger,
@@ -653,7 +646,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		NodeSelector:                appState.Cluster,
 		Logger:                      appState.Logger,
 		IsLocalHost:                 appState.ServerConfig.Config.Cluster.Localhost,
-		LoadLegacySchema:            schemaRepo.LoadLegacySchema,
+		HasPreRaftSchema:            func() (bool, error) { return schemarepo.HasPreRaftSchema(dataPath) },
 		TelemetryEnabled:            telemetryEnabled(appState),
 		RBAC:                        appState.RBAC,
 		DynamicUserController:       appState.APIKey.Dynamic,

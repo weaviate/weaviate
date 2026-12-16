@@ -1151,20 +1151,6 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 			},
 		},
 		{
-			name: "schema sync disabled",
-			envVars: map[string]string{
-				"CLUSTER_IGNORE_SCHEMA_SYNC": "true",
-			},
-			expectedResult: cluster.Config{
-				Hostname:                hostname,
-				GossipBindPort:          7946,
-				DataBindPort:            7947,
-				IgnoreStartupSchemaSync: true,
-				AuthConfig:              noCreds,
-				MaintenanceNodes:        make([]string, 0),
-			},
-		},
-		{
 			name: "basic auth credentials verify by default",
 			envVars: map[string]string{
 				"CLUSTER_BASIC_AUTH_USERNAME": "user",
