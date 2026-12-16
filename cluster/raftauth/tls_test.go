@@ -52,9 +52,9 @@ func TestTLS(t *testing.T) {
 
 	t.Run("two guards with the same secret connect over TLS with each port's configs", func(t *testing.T) {
 		for _, p := range ports {
-			server := newNodeGuard(t, "a", 0, s1)
+			server := newNodeGuard(t, "a", false, s1)
 			var cs, ss tls.ConnectionState
-			dialErr, accErr := pipe(exchangeTLS(clientConfig(t, newNodeGuard(t, "b", 0, s1), p.protos...), &cs),
+			dialErr, accErr := pipe(exchangeTLS(clientConfig(t, newNodeGuard(t, "b", false, s1), p.protos...), &cs),
 				acceptAndAck(server, p.port, &ss))
 			require.NoError(t, dialErr, p.port.label)
 			require.NoError(t, accErr, p.port.label)
@@ -67,8 +67,8 @@ func TestTLS(t *testing.T) {
 
 	t.Run("a wrong secret fails on both ends", func(t *testing.T) {
 		for _, p := range ports {
-			server := newTestGuard(t, 0, s1)
-			dialErr, accErr := pipe(exchangeTLS(clientConfig(t, newTestGuard(t, 0, s2), p.protos...), nil),
+			server := newTestGuard(t, false, s1)
+			dialErr, accErr := pipe(exchangeTLS(clientConfig(t, newTestGuard(t, false, s2), p.protos...), nil),
 				acceptAndAck(server, p.port, nil))
 			require.ErrorAs(t, dialErr, &x509.UnknownAuthorityError{}, p.port.label)
 			require.Error(t, accErr, p.port.label)
@@ -77,13 +77,13 @@ func TestTLS(t *testing.T) {
 	})
 
 	t.Run("a server refuses a client that accepts any server certificate and holds none under the authority", func(t *testing.T) {
-		other := newTestGuard(t, 0, s2)
+		other := newTestGuard(t, false, s2)
 		for name, certs := range map[string][]tls.Certificate{
 			"no certificate":                     nil,
 			"a certificate of another authority": {*other.cert},
 		} {
 			for _, p := range ports {
-				server := newTestGuard(t, 0, s1)
+				server := newTestGuard(t, false, s1)
 				trustsAny := &tls.Config{
 					MinVersion:         tls.VersionTLS13,
 					InsecureSkipVerify: true,
@@ -99,7 +99,7 @@ func TestTLS(t *testing.T) {
 	})
 
 	t.Run("a server's rejection line cuts the handshake error at maxFallbackErrLen bytes when the client offers many long protocol names", func(t *testing.T) {
-		server, hook := newLoggedGuard(t, 0, s1)
+		server, hook := newLoggedGuard(t, false, s1)
 		var protos []string
 		for i := range 40 {
 			protos = append(protos, strings.Repeat("x", 200+i))
@@ -116,9 +116,9 @@ func TestTLS(t *testing.T) {
 	t.Run("a client refuses a server whose certificate is issued under another authority", func(t *testing.T) {
 		// The server accepts any client and asks for no certificate, so only
 		// the client's check can fail the handshake.
-		other := newTestGuard(t, 0, s2)
+		other := newTestGuard(t, false, s2)
 		anyClient := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{*other.cert}}
-		dialErr, accErr := pipe(handshakeWith(clientConfig(t, newTestGuard(t, 0, s1)), nil), func(c net.Conn) error {
+		dialErr, accErr := pipe(handshakeWith(clientConfig(t, newTestGuard(t, false, s1)), nil), func(c net.Conn) error {
 			return tls.Server(c, anyClient).Handshake()
 		})
 		require.ErrorAs(t, dialErr, &x509.UnknownAuthorityError{})
@@ -131,12 +131,12 @@ func TestTLS(t *testing.T) {
 			// server's ack, so it has processed every message the server sent
 			// before the ack.
 			tickets := &ticketCache{}
-			cfg := clientConfig(t, newNodeGuard(t, "b", 0, s1), p.protos...)
+			cfg := clientConfig(t, newNodeGuard(t, "b", false, s1), p.protos...)
 			cfg.SessionTicketsDisabled = false
 			cfg.ClientSessionCache = tickets
 
 			var cs, ss tls.ConnectionState
-			dialErr, accErr := pipe(exchangeTLS(cfg, &cs), acceptAndAck(newNodeGuard(t, "a", 0, s1), p.port, &ss))
+			dialErr, accErr := pipe(exchangeTLS(cfg, &cs), acceptAndAck(newNodeGuard(t, "a", false, s1), p.port, &ss))
 			require.NoError(t, dialErr, p.port.label)
 			require.NoError(t, accErr, p.port.label)
 			require.Zero(t, tickets.stored, "%s: the server issued a session ticket", p.port.label)
@@ -155,8 +155,8 @@ func TestTLS(t *testing.T) {
 
 	t.Run("the node certificate names the node id and DNS name weaviate-raft for server and client auth, and the authority is a certificate-signing CA with serial 1", func(t *testing.T) {
 		var cs, ss tls.ConnectionState
-		dialErr, accErr := pipe(exchangeTLS(clientConfig(t, newNodeGuard(t, "b", 0, s1)), &cs),
-			acceptAndAck(newNodeGuard(t, "a", 0, s1), portTCP, &ss))
+		dialErr, accErr := pipe(exchangeTLS(clientConfig(t, newNodeGuard(t, "b", false, s1)), &cs),
+			acceptAndAck(newNodeGuard(t, "a", false, s1), portTCP, &ss))
 		require.NoError(t, dialErr)
 		require.NoError(t, accErr)
 		require.NotEmpty(t, cs.PeerCertificates)
@@ -176,7 +176,7 @@ func TestTLS(t *testing.T) {
 	})
 
 	t.Run("a non-TLS reply, such as an HTTP/2 SETTINGS frame, surfaces as a tls.RecordHeaderError with Conn set", func(t *testing.T) {
-		dialErr, _ := pipe(handshakeWith(clientConfig(t, newTestGuard(t, 0, s1), alpnH2), nil), replySettings)
+		dialErr, _ := pipe(handshakeWith(clientConfig(t, newTestGuard(t, false, s1), alpnH2), nil), replySettings)
 		var notTLS tls.RecordHeaderError
 		require.ErrorAs(t, dialErr, &notTLS)
 		require.NotNil(t, notTLS.Conn)
@@ -185,8 +185,8 @@ func TestTLS(t *testing.T) {
 	t.Run("handshakeTLS bounds the handshake by a 3-second deadline and clears it afterwards", func(t *testing.T) {
 		var dc, ac deadlineConn
 		start := time.Now()
-		dialErr, accErr := pipe(withDeadlines(&dc, handshakeWith(clientConfig(t, newTestGuard(t, 0, s1)), nil)),
-			withDeadlines(&ac, acceptWith(newTestGuard(t, 0, s1), portTCP)))
+		dialErr, accErr := pipe(withDeadlines(&dc, handshakeWith(clientConfig(t, newTestGuard(t, false, s1)), nil)),
+			withDeadlines(&ac, acceptWith(newTestGuard(t, false, s1), portTCP)))
 		end := time.Now()
 		require.NoError(t, dialErr)
 		require.NoError(t, accErr)
@@ -200,7 +200,7 @@ func TestTLS(t *testing.T) {
 	})
 
 	t.Run("no error text contains unexpected command", func(t *testing.T) {
-		cfg := clientConfig(t, newTestGuard(t, 0, s1))
+		cfg := clientConfig(t, newTestGuard(t, false, s1))
 		client := handshakeWith(cfg, nil)
 		for _, tc := range []struct {
 			name string
@@ -209,10 +209,10 @@ func TestTLS(t *testing.T) {
 			// fromAcceptor selects which end's error the row checks.
 			fromAcceptor bool
 		}{
-			{name: "dialler holds no secret", dial: dialWithGuard(newTestGuard(t, 0, "")), acc: discard},
+			{name: "dialler holds no secret", dial: dialWithGuard(newTestGuard(t, false, "")), acc: discard},
 			{name: "acceptor closes before its reply", dial: client, acc: func(net.Conn) error { return nil }},
 			{name: "acceptor does not speak TLS", dial: client, acc: replySettings},
-			{name: "acceptor holds another secret", dial: client, acc: acceptWith(newTestGuard(t, 0, s2), portTCP)},
+			{name: "acceptor holds another secret", dial: client, acc: acceptWith(newTestGuard(t, false, s2), portTCP)},
 			{
 				name: "acceptor sends nothing",
 				dial: func(c net.Conn) error {
@@ -222,20 +222,20 @@ func TestTLS(t *testing.T) {
 				},
 				acc: discard,
 			},
-			{name: "acceptor holds no secret", dial: client, acc: acceptWith(newTestGuard(t, 0, ""), portTCP), fromAcceptor: true},
-			{name: "dialler holds another secret", dial: dialWithGuard(newTestGuard(t, 0, s2)), acc: acceptWith(newTestGuard(t, 0, s1), portRPC), fromAcceptor: true},
-			{name: "dialler closes before its first byte", dial: func(net.Conn) error { return nil }, acc: acceptWith(newTestGuard(t, 0, s1), portTCP), fromAcceptor: true},
+			{name: "acceptor holds no secret", dial: client, acc: acceptWith(newTestGuard(t, false, ""), portTCP), fromAcceptor: true},
+			{name: "dialler holds another secret", dial: dialWithGuard(newTestGuard(t, false, s2)), acc: acceptWith(newTestGuard(t, false, s1), portRPC), fromAcceptor: true},
+			{name: "dialler closes before its first byte", dial: func(net.Conn) error { return nil }, acc: acceptWith(newTestGuard(t, false, s1), portTCP), fromAcceptor: true},
 			{
 				name:         "dialler closes inside its ClientHello",
 				dial:         func(c net.Conn) error { _, err := c.Write([]byte{recordTypeHandshake, 3, 1}); return err },
-				acc:          acceptWith(newTestGuard(t, 0, s1), portTCP),
+				acc:          acceptWith(newTestGuard(t, false, s1), portTCP),
 				fromAcceptor: true,
 			},
-			{name: "dialler sends nothing", dial: discard, acc: acceptWith(newTestGuard(t, 0, s1), portTCP), fromAcceptor: true},
+			{name: "dialler sends nothing", dial: discard, acc: acceptWith(newTestGuard(t, false, s1), portTCP), fromAcceptor: true},
 			{
 				name:         "dialler skips TLS under enforcement",
 				dial:         func(c net.Conn) error { _, err := c.Write([]byte{0}); return err },
-				acc:          acceptWith(newTestGuard(t, 1, s1), portTCP),
+				acc:          acceptWith(newTestGuard(t, true, s1), portTCP),
 				fromAcceptor: true,
 			},
 		} {
@@ -260,64 +260,42 @@ const testNode = "peer"
 const marker = "raft-auth-relay-marker-5d2e9c"
 
 // newTestGuard returns a guard for node testNode holding secret, with its
-// agreed level seeded to level and enforcement not disabled.
-func newTestGuard(t *testing.T, level uint32, secret string) *Guard {
+// RAFT_AUTH_ENFORCE setting at enforce.
+func newTestGuard(t *testing.T, enforce bool, secret string) *Guard {
 	t.Helper()
-	return newNodeGuard(t, testNode, level, secret)
+	return newNodeGuard(t, testNode, enforce, secret)
 }
 
-func newNodeGuard(t *testing.T, nodeID string, level uint32, secret string) *Guard {
+func newNodeGuard(t *testing.T, nodeID string, enforce bool, secret string) *Guard {
 	t.Helper()
-	g, _ := newSettingGuard(t, nodeID, nil, level, secret)
+	g, _ := newSettingGuard(t, nodeID, runtime.NewDynamicValue(enforce), secret)
 	return g
 }
 
 // newLoggedGuard works like newTestGuard, and also returns a hook that records
 // the guard's log entries at Debug and above.
-func newLoggedGuard(t *testing.T, level uint32, secret string) (*Guard, *logrustest.Hook) {
+func newLoggedGuard(t *testing.T, enforce bool, secret string) (*Guard, *logrustest.Hook) {
 	t.Helper()
-	return newSettingGuard(t, testNode, nil, level, secret)
+	return newSettingGuard(t, testNode, runtime.NewDynamicValue(enforce), secret)
 }
 
-// newSettingGuard works like newLoggedGuard, for node nodeID and with
-// disableEnforcement as the guard's setting.
-func newSettingGuard(t *testing.T, nodeID string, disableEnforcement *runtime.DynamicValue[bool], level uint32, secret string) (*Guard, *logrustest.Hook) {
+// newSettingGuard works like newLoggedGuard, for node nodeID and with enforce
+// as the guard's setting.
+func newSettingGuard(t *testing.T, nodeID string, enforce *runtime.DynamicValue[bool], secret string) (*Guard, *logrustest.Hook) {
 	t.Helper()
 	logger, hook := logrustest.NewNullLogger()
 	logger.SetLevel(logrus.DebugLevel)
-	g := NewGuard(secret, disableEnforcement, nodeID, prometheus.NewPedanticRegistry(), logger)
-	g.Seed(level)
+	g := NewGuard(secret, enforce, nodeID, prometheus.NewPedanticRegistry(), logger)
 	return g, hook
 }
 
-// notEnforcing lists the two states in which a node holding the secret does
-// not enforce.
-var notEnforcing = []nodeState{
-	{name: "before enforcement"},
-	{name: "with enforcement disabled at agreed level 1", level: 1, disable: true},
-}
-
-type nodeState struct {
-	name    string
-	level   uint32
-	disable bool
-}
-
-// guard returns a guard for node testNode in state s, holding secret, and a
-// hook that records its log entries at Debug and above.
-func (s nodeState) guard(t *testing.T, secret string) (*Guard, *logrustest.Hook) {
+// newSwitchGuard works like newTestGuard, and also returns the setting the
+// guard reads.
+func newSwitchGuard(t *testing.T, enforce bool, secret string) (*Guard, *runtime.DynamicValue[bool]) {
 	t.Helper()
-	return newSettingGuard(t, testNode, runtime.NewDynamicValue(s.disable), s.level, secret)
-}
-
-// newDisabledGuard returns a guard for node testNode holding secret, with its
-// agreed level seeded to level and enforcement disabled. It also returns the
-// setting the guard reads.
-func newDisabledGuard(t *testing.T, level uint32, secret string) (*Guard, *runtime.DynamicValue[bool]) {
-	t.Helper()
-	disable := runtime.NewDynamicValue(true)
-	g, _ := newSettingGuard(t, testNode, disable, level, secret)
-	return g, disable
+	setting := runtime.NewDynamicValue(enforce)
+	g, _ := newSettingGuard(t, testNode, setting, secret)
+	return g, setting
 }
 
 func failures(g *Guard, p port, reason string) float64 {

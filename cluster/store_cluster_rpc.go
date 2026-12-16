@@ -38,74 +38,31 @@ func (st *Store) Join(id, addr string, voter bool) error {
 	}
 
 	rID, rAddr := raft.ServerID(id), raft.ServerAddress(addr)
-	add := func() error {
-		if !voter {
-			return st.assertFuture(rn.AddNonvoter(rID, rAddr, 0, 0))
-		}
-		return st.assertFuture(rn.AddVoter(rID, rAddr, 0, 0))
-	}
-	if !st.authGuard.Enabled() {
-		return add()
-	}
-
-	// This is the raft auth join gate. Waiting for the FSM to catch up stops
-	// a new leader from judging the joiner on state it has not applied yet.
-	if err := st.waitLeaderFSMCaughtUp(); err != nil {
-		return err
-	}
-	agreed, reported, err := st.judgeJoiner(id, addr)
-	if err != nil {
-		return err
-	}
-	// The level proposer re-checks the configuration under authMu. So a join
-	// that adds a server under authMu either stops a pending proposal, or
-	// runs after it and sees the raised level.
-	// The probe ran without authMu, so if the level rose meanwhile, judge
-	// again. The level rises only once, so the second judgement is final.
-	st.authMu.Lock()
-	if st.authGuard.Agreed() != agreed {
-		st.authMu.Unlock()
-		agreed, reported, err = st.judgeJoiner(id, addr)
-		if err != nil {
+	if st.authGuard.Enforcing() {
+		if err := st.probeJoiner(id, addr); err != nil {
 			return err
 		}
-		st.authMu.Lock()
 	}
-	defer st.authMu.Unlock()
-	if err := add(); err != nil {
-		return err
+
+	if !voter {
+		return st.assertFuture(rn.AddNonvoter(rID, rAddr, 0, 0))
 	}
-	// Propose the agreed level again, so a joiner below it receives the level
-	// in a new log entry. The other nodes apply the repeat as a no-op.
-	if reported < agreed {
-		if err := st.proposeAuthLevel(agreed); err != nil {
-			return fmt.Errorf("propose raft auth level %d again after node %s joined: %w", agreed, id, err)
-		}
-	}
-	return nil
+	return st.assertFuture(rn.AddVoter(rID, rAddr, 0, 0))
 }
 
-// judgeJoiner reads the agreed raft auth level. If this leader enforces, it
-// probes the joiner id at addr and returns the level the joiner reports; it
-// returns an error if the probe fails. Otherwise the reported level is the
-// agreed level. The caller must not hold authMu.
-func (st *Store) judgeJoiner(id, addr string) (agreed, reported uint32, err error) {
-	agreed = st.authGuard.Agreed()
-	if st.authGuard.Working() == 0 {
-		return agreed, agreed, nil
-	}
+// probeJoiner checks that the joiner id at addr holds the raft auth secret.
+func (st *Store) probeJoiner(id, addr string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), raftAuthProbeTimeout)
 	defer cancel()
-	reported, err = st.probeAuth(ctx, id, addr)
-	if err != nil {
+	if err := st.probeAuth(ctx, id, addr); err != nil {
 		st.log.WithFields(logrus.Fields{
 			"action":  "raft_auth_join",
 			"id":      id,
 			"address": addr,
 		}).Warnf("refusing join: node %s at %s did not prove the raft auth secret: %v", id, addr, err)
-		return 0, 0, fmt.Errorf("node %s at %s did not prove the raft auth secret: %w", id, addr, err)
+		return fmt.Errorf("node %s at %s did not prove the raft auth secret: %w", id, addr, err)
 	}
-	return agreed, reported, nil
+	return nil
 }
 
 // Remove removes this peer from the cluster

@@ -1890,7 +1890,11 @@ func parseRaftAuthConfig(cfg *Raft) error {
 		return fmt.Errorf("RAFT_AUTH_SECRET must be at least %d bytes long", minRaftAuthSecretLen)
 	}
 
-	cfg.AuthDisableEnforcement = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("RAFT_AUTH_DISABLE_ENFORCEMENT")))
+	enforce := entcfg.Enabled(os.Getenv("RAFT_AUTH_ENFORCE"))
+	if enforce && cfg.AuthSecret == "" {
+		return fmt.Errorf("RAFT_AUTH_ENFORCE is true but RAFT_AUTH_SECRET is not set")
+	}
+	cfg.AuthEnforce = configRuntime.NewDynamicValue(enforce)
 	return nil
 }
 

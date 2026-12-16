@@ -135,7 +135,7 @@ func TestRedactDebugConfigSecrets_RealConfigPipeline(t *testing.T) {
 				},
 			},
 		},
-		Raft: ucfg.Raft{Port: 8300, AuthSecret: raftAuth, AuthDisableEnforcement: configRuntime.NewDynamicValue(true)},
+		Raft: ucfg.Raft{Port: 8300, AuthSecret: raftAuth, AuthEnforce: configRuntime.NewDynamicValue(true)},
 	}
 
 	// Mirror the /debug/config handler exactly.
@@ -171,7 +171,7 @@ func TestRedactDebugConfigSecrets_RealConfigPipeline(t *testing.T) {
 
 	raftM, _ := cleaned["Raft"].(map[string]any)
 	assert.Equal(t, "<redacted>", raftM["AuthSecret"])
-	assert.Equal(t, true, raftM["AuthDisableEnforcement"])
+	assert.Equal(t, true, raftM["AuthEnforce"])
 }
 
 type debugReassignTestIndex struct {

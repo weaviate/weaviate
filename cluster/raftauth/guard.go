@@ -20,7 +20,6 @@ import (
 	"io"
 	"net"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -45,18 +44,18 @@ var errLegacyRefused = errors.New("raft auth: connection without TLS refused whi
 type port struct {
 	// label is the port label of weaviate_raft_auth_handshake_failures_total.
 	label string
-	// levelProto makes the TLS server name its agreed level through ALPN,
-	// as port 8301 does for the probe.
-	levelProto bool
+	// h2 makes the TLS server offer h2 through ALPN, as port 8301 does for
+	// grpc.
+	h2 bool
 }
 
 var (
 	portTCP = port{label: "raft-tcp"}
-	portRPC = port{label: "raft-rpc", levelProto: true}
+	portRPC = port{label: "raft-rpc", h2: true}
 )
 
-// Guard holds the raft auth certificates and levels, and enforces raft auth on
-// every connection of both Raft ports.
+// Guard holds the raft auth certificates and this node's RAFT_AUTH_ENFORCE
+// setting, and enforces raft auth on every connection of both Raft ports.
 type Guard struct {
 	// pool holds only the authority derived from the secret. pool, cert and
 	// the server configs are nil when no secret is set.
@@ -67,17 +66,16 @@ type Guard struct {
 	// 8301.
 	tcpServer, rpcServer *tls.Config
 
-	// disableEnforcement is this node's RAFT_AUTH_DISABLE_ENFORCEMENT
-	// setting. Working reads it on every call.
-	disableEnforcement *runtime.DynamicValue[bool]
-	agreed             atomic.Uint32
-	logger             logrus.FieldLogger
+	// enforce is this node's RAFT_AUTH_ENFORCE setting. Enforcing reads it on
+	// every call.
+	enforce *runtime.DynamicValue[bool]
+	logger  logrus.FieldLogger
 
-	failures *prometheus.CounterVec
-	levels   *prometheus.GaugeVec
+	failures  *prometheus.CounterVec
+	enforcing prometheus.Gauge
 
-	// mu guards conns. Every level change, every ApplyEnforcementSetting call
-	// and every track call holds it, so none of them interleave.
+	// mu guards conns. Every ApplyEnforcementSetting call and every track call
+	// holds it, so none of them interleave.
 	mu sync.Mutex
 	// conns holds every connection the guard handed out that skipped TLS.
 	conns map[*trackedConn]struct{}
@@ -85,12 +83,12 @@ type Guard struct {
 
 // NewGuard returns a Guard for node nodeID. An empty secret means no secret is
 // set: the guard then never enforces and registers no metric on reg, and every
-// method stays safe to call. A nil disableEnforcement reads as false.
-func NewGuard(secret string, disableEnforcement *runtime.DynamicValue[bool], nodeID string, reg prometheus.Registerer, logger logrus.FieldLogger) *Guard {
+// method stays safe to call. A nil enforce reads as false.
+func NewGuard(secret string, enforce *runtime.DynamicValue[bool], nodeID string, reg prometheus.Registerer, logger logrus.FieldLogger) *Guard {
 	g := &Guard{
-		disableEnforcement: disableEnforcement,
-		logger:             logger,
-		conns:              map[*trackedConn]struct{}{},
+		enforce: enforce,
+		logger:  logger,
+		conns:   map[*trackedConn]struct{}{},
 	}
 	if secret != "" {
 		pool, cert, err := newIdentity(secret, nodeID)
@@ -109,25 +107,13 @@ func NewGuard(secret string, disableEnforcement *runtime.DynamicValue[bool], nod
 		Name: "weaviate_raft_auth_handshake_failures_total",
 		Help: "Raft connections rejected by raft auth, by port and reason",
 	}, []string{"port", "reason"})
-	g.levels = r.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "weaviate_raft_auth_level",
-		Help: "Raft auth level of this node: agreed by Raft, or working, which stays 0 while RAFT_AUTH_DISABLE_ENFORCEMENT is set",
-	}, []string{"kind"})
-	g.setLevelGauges()
+	g.enforcing = r.NewGauge(prometheus.GaugeOpts{
+		Name: "weaviate_raft_auth_enforcing",
+		Help: "1 while this node enforces raft auth, 0 otherwise",
+	})
+	g.setEnforcingGauge(g.Enforcing())
+	g.logMissingSecret()
 	return g
-}
-
-// Seed sets the agreed level read from raft.db. Call it before either Raft
-// port accepts a connection. It never lowers the level.
-func (g *Guard) Seed(level uint32) {
-	g.raise(level)
-	if agreed := g.Agreed(); agreed >= 1 && g.EnforcementDisabled() {
-		g.logger.WithFields(logrus.Fields{
-			"action":        "raft_auth_seed",
-			"agreed_level":  agreed,
-			"working_level": g.Working(),
-		}).Warnf("raft auth is not enforced on this node at agreed level %d, because RAFT_AUTH_DISABLE_ENFORCEMENT is set", agreed)
-	}
 }
 
 // Enabled reports whether a secret is set.
@@ -135,97 +121,47 @@ func (g *Guard) Enabled() bool {
 	return g.cert != nil
 }
 
-// EnforcementDisabled returns the current value of this node's
-// RAFT_AUTH_DISABLE_ENFORCEMENT setting.
-func (g *Guard) EnforcementDisabled() bool {
-	return g.disableEnforcement.Get()
+// Enforcing reports whether this node enforces raft auth: it holds a secret
+// and its RAFT_AUTH_ENFORCE setting is true. A node that enforces refuses
+// connections that skip TLS, and its dials do not fall back to plaintext. It
+// reads the setting on every call, so a change applies from the next
+// connection.
+func (g *Guard) Enforcing() bool {
+	return g.Enabled() && g.enforce.Get()
 }
 
-// Agreed returns the level the cluster agreed on through Raft. It only rises.
-func (g *Guard) Agreed() uint32 {
-	return g.agreed.Load()
-}
-
-// Working returns the level this node enforces. It is 0 when no secret is set
-// or enforcement is disabled, and the agreed level otherwise. It reads the
-// setting on every call, so a change applies from the next connection.
-func (g *Guard) Working() uint32 {
-	if !g.Enabled() || g.EnforcementDisabled() {
-		return 0
-	}
-	return g.Agreed()
-}
-
-// enforcing reports whether this node enforces raft auth: it refuses
-// connections that skip TLS, and its dials do not fall back to plaintext.
-func (g *Guard) enforcing() bool {
-	return g.Working() >= 1
-}
-
-// Raise moves the agreed level up to n. When the node then enforces, it
-// closes every connection that skipped TLS, on both ports and in both
-// directions. A lower or equal n is a no-op.
-func (g *Guard) Raise(n uint32) {
-	if !g.raise(n) {
-		return
-	}
-	g.logger.WithFields(logrus.Fields{
-		"action":        "raft_auth_raise",
-		"agreed_level":  n,
-		"working_level": g.Working(),
-	}).Infof("raft auth level raised to %d", n)
-	g.logMissingSecret()
-}
-
-// ApplyEnforcementSetting applies a change of RAFT_AUTH_DISABLE_ENFORCEMENT. If
-// the node now enforces, it closes every tracked connection, as Raise does.
-// track reads the setting under mu too, so a legacy connection either
-// registered first and is closed here, or comes later and is refused.
+// ApplyEnforcementSetting applies a change of RAFT_AUTH_ENFORCE. If the node
+// now enforces, it closes every tracked connection, on both ports and in both
+// directions. track reads the setting under mu too, so a legacy connection
+// either registered first and is closed here, or comes later and is refused.
 func (g *Guard) ApplyEnforcementSetting() {
 	g.mu.Lock()
-	g.setLevelGauges()
-	if g.enforcing() {
+	enforcing := g.Enforcing()
+	g.setEnforcingGauge(enforcing)
+	if enforcing {
 		g.closeTracked()
 	}
-	disabled, agreed, working := g.EnforcementDisabled(), g.Agreed(), g.Working()
+	enforce := g.enforce.Get()
 	g.mu.Unlock()
 
 	g.logger.WithFields(logrus.Fields{
-		"action":               "raft_auth_setting",
-		"enforcement_disabled": disabled,
-		"agreed_level":         agreed,
-		"working_level":        working,
-	}).Infof("raft auth: RAFT_AUTH_DISABLE_ENFORCEMENT is now %t", disabled)
+		"action":    "raft_auth_setting",
+		"enforce":   enforce,
+		"enforcing": enforcing,
+	}).Infof("raft auth: RAFT_AUTH_ENFORCE is now %t", enforce)
 	g.logMissingSecret()
 }
 
-// logMissingSecret logs an Error when this node holds no secret while the
-// cluster enforces raft auth and enforcement is not disabled on this node. A
-// node with no secret cannot enforce, so it keeps accepting plaintext.
+// logMissingSecret logs an Error when RAFT_AUTH_ENFORCE is true on a node
+// that holds no secret. Such a node cannot enforce, so it keeps accepting
+// plaintext.
 func (g *Guard) logMissingSecret() {
-	if g.Enabled() || g.EnforcementDisabled() || g.Agreed() < 1 {
+	if g.Enabled() || !g.enforce.Get() {
 		return
 	}
-	g.logger.WithFields(logrus.Fields{
-		"action":       "raft_auth_no_secret",
-		"agreed_level": g.Agreed(),
-	}).Errorf("raft auth is enforced in this cluster at level %d, but RAFT_AUTH_SECRET is not set on this node: "+
-		"set RAFT_AUTH_SECRET to the cluster's raft auth secret; until then this node accepts Raft connections without TLS", g.Agreed())
-}
-
-func (g *Guard) raise(n uint32) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	if n <= g.agreed.Load() {
-		return false
-	}
-	g.agreed.Store(n)
-	g.setLevelGauges()
-	if g.enforcing() {
-		g.closeTracked()
-	}
-	return true
+	g.logger.WithField("action", "raft_auth_no_secret").
+		Error("RAFT_AUTH_ENFORCE is true, but RAFT_AUTH_SECRET is not set on this node: " +
+			"set RAFT_AUTH_SECRET to the cluster's raft auth secret; until then this node accepts Raft connections without TLS")
 }
 
 // closeTracked closes and forgets every tracked connection. The caller holds
@@ -237,19 +173,22 @@ func (g *Guard) closeTracked() {
 	}
 }
 
-func (g *Guard) setLevelGauges() {
-	g.levels.WithLabelValues("agreed").Set(float64(g.Agreed()))
-	g.levels.WithLabelValues("working").Set(float64(g.Working()))
+func (g *Guard) setEnforcingGauge(enforcing bool) {
+	v := 0.0
+	if enforcing {
+		v = 1
+	}
+	g.enforcing.Set(v)
 }
 
-// track registers conn, which skipped TLS, so that Raise and
-// ApplyEnforcementSetting can close it. It re-reads the working level under
-// mu and returns false while the node enforces. The caller then closes conn.
+// track registers conn, which skipped TLS, so that ApplyEnforcementSetting can
+// close it. It re-reads the setting under mu and returns false while the node
+// enforces. The caller then closes conn.
 func (g *Guard) track(conn net.Conn) (net.Conn, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if g.enforcing() {
+	if g.Enforcing() {
 		return nil, false
 	}
 	tc := &trackedConn{Conn: conn, guard: g}
@@ -322,7 +261,7 @@ func (g *Guard) acceptHandshake(conn net.Conn, p port) (net.Conn, bool, error) {
 		return tc, true, nil
 	}
 
-	if !g.enforcing() {
+	if !g.Enforcing() {
 		if tc, ok := g.track(replay); ok {
 			conn.SetDeadline(time.Time{})
 			return tc, false, nil

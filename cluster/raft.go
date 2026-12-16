@@ -184,14 +184,8 @@ func (s *Raft) ClusterID() string {
 	return s.store.ClusterID()
 }
 
-// RaftAuth returns the agreed and working raft auth levels, the current value
-// of RAFT_AUTH_DISABLE_ENFORCEMENT, and whether a raft auth secret is set.
-func (s *Raft) RaftAuth() (agreed, working uint32, enforcementDisabled, enabled bool) {
-	return s.store.RaftAuth()
-}
-
-// ApplyRaftAuthSetting applies a change of RAFT_AUTH_DISABLE_ENFORCEMENT. Call
-// it after the setting changes.
+// ApplyRaftAuthSetting applies a change of RAFT_AUTH_ENFORCE. Call it after
+// the setting changes.
 func (s *Raft) ApplyRaftAuthSetting() {
 	s.store.ApplyRaftAuthSetting()
 }

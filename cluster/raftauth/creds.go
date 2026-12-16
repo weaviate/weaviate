@@ -96,12 +96,12 @@ func (c *transportCredentials) ServerHandshake(rawConn net.Conn) (net.Conn, cred
 	return conn, authInfo(handshake), nil
 }
 
-// ClientHandshake starts TLS and offers h2. Before enforcement it redials in
-// plaintext when the reply is not TLS (logged at Debug) or when it refuses the
-// server's certificate (logged at Warn). Refusing the certificate protects
-// nothing at that point: anyone on the network path can already force plaintext
-// by answering without TLS. Every other failure, and every failure while the
-// node enforces, is an error.
+// ClientHandshake starts TLS and offers h2. While the node does not enforce, it
+// redials in plaintext when the reply is not TLS (logged at Debug) or when it
+// refuses the server's certificate (logged at Warn). Refusing the certificate
+// protects nothing then: anyone on the network path can already force
+// plaintext by answering without TLS. Every other failure, and every failure
+// while the node enforces, is an error.
 //
 // It returns the redialled connection without reading from it, so grpc sends
 // its preface first; see firstFrameConn.
@@ -115,7 +115,7 @@ func (c *transportCredentials) ClientHandshake(ctx context.Context, _ string, ra
 	if err == nil {
 		return tc, authInfo(true), nil
 	}
-	if c.guard.enforcing() {
+	if c.guard.Enforcing() {
 		return nil, nil, err
 	}
 	var notTLS tls.RecordHeaderError

@@ -44,9 +44,6 @@ const (
 	serverName = "weaviate-raft"
 
 	alpnH2 = "h2"
-	// levelProtoPrefix is the prefix of the ALPN protocol name through which
-	// a port 8301 server names its agreed level.
-	levelProtoPrefix = "weaviate-raft-auth-level-"
 )
 
 var (
@@ -54,20 +51,12 @@ var (
 	// that window accepts it.
 	notBefore = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	notAfter  = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
-
-	// levelProtos holds each level's ALPN protocol, indexed by level.
-	levelProtos = []string{levelProto(0), levelProto(1)}
 )
 
 var (
 	errNoSecret  = errors.New("raft auth: no secret configured")
 	errWrongNode = errors.New("raft auth: peer is not the node dialled")
-	errNoLevel   = errors.New("raft auth: peer named no raft auth level")
 )
-
-func levelProto(level uint32) string {
-	return fmt.Sprintf("%s%d", levelProtoPrefix, level)
-}
 
 // newIdentity derives the authority from secret and issues a certificate
 // under it for the node nodeID. It returns a pool holding only the authority,
@@ -148,11 +137,9 @@ func newNodeCertificate(ca *x509.Certificate, caKey ed25519.PrivateKey, nodeID s
 }
 
 // newServerConfig returns a TLS server config that requires a client
-// certificate issued under the authority. With withLevel, as on port 8301,
-// the server lists two ALPN protocols: first one that names its agreed
-// level, then h2. It reads the agreed level for each connection. Go picks
-// the first server protocol the client offers.
-func (g *Guard) newServerConfig(withLevel bool) *tls.Config {
+// certificate issued under the authority. With h2, as on port 8301, the
+// server offers h2 through ALPN.
+func (g *Guard) newServerConfig(h2 bool) *tls.Config {
 	cfg := &tls.Config{
 		MinVersion:             tls.VersionTLS13,
 		Certificates:           []tls.Certificate{*g.cert},
@@ -160,14 +147,8 @@ func (g *Guard) newServerConfig(withLevel bool) *tls.Config {
 		ClientCAs:              g.pool,
 		SessionTicketsDisabled: true,
 	}
-	if !withLevel {
-		return cfg
-	}
-	base := cfg.Clone()
-	cfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
-		c := base.Clone()
-		c.NextProtos = []string{levelProto(g.Agreed()), alpnH2}
-		return c, nil
+	if h2 {
+		cfg.NextProtos = []string{alpnH2}
 	}
 	return cfg
 }
@@ -176,7 +157,7 @@ func (g *Guard) serverConfig(p port) (*tls.Config, error) {
 	if !g.Enabled() {
 		return nil, errNoSecret
 	}
-	if p.levelProto {
+	if p.h2 {
 		return g.rpcServer, nil
 	}
 	return g.tcpServer, nil

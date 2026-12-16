@@ -1534,11 +1534,10 @@ type Raft struct {
 
 	// AuthSecret authenticates Raft connections on both Raft ports.
 	AuthSecret string
-	// AuthDisableEnforcement stops this node from enforcing raft auth while
-	// it is true, whatever level the cluster agreed on. Its default comes from
-	// RAFT_AUTH_DISABLE_ENFORCEMENT, and the runtime overrides file can change
-	// it on a running node.
-	AuthDisableEnforcement *runtime.DynamicValue[bool]
+	// AuthEnforce makes this node enforce raft auth while it is true. Its
+	// default comes from RAFT_AUTH_ENFORCE, and the runtime overrides file can
+	// change it on a running node.
+	AuthEnforce *runtime.DynamicValue[bool]
 }
 
 func (r *Raft) Validate() error {

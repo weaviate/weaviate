@@ -412,9 +412,7 @@ func TestRaftAuthCredentials(t *testing.T) {
 	const secret = "rpc-test-raft-auth-secret-0123456789"
 	logger, _ := logrustest.NewNullLogger()
 	newGuard := func() *raftauth.Guard {
-		g := raftauth.NewGuard(secret, nil, "leader", prometheus.NewPedanticRegistry(), logger)
-		g.Seed(1)
-		return g
+		return raftauth.NewGuard(secret, configRuntime.NewDynamicValue(true), "leader", prometheus.NewPedanticRegistry(), logger)
 	}
 	addr := fmt.Sprintf("127.0.0.1:%v", utils.MustGetFreeTCPPort())
 	server := NewServer(&MockMembers{leader: addr}, &MockExecutor{}, addr, raftGrpcMessageMaxSize, nil, newGuard(), logger)
@@ -454,22 +452,11 @@ func TestRaftAuthCredentials(t *testing.T) {
 
 const raftAuthTestSecret = "rpc-test-raft-auth-secret-0123456789"
 
-// newRaftAuthGuard returns a guard for node nodeID at the given level. An
-// empty secret gives a disabled guard.
-func newRaftAuthGuard(secret, nodeID string, level uint32) *raftauth.Guard {
+// newRaftAuthGuard returns a guard for node nodeID that reads enforce as its
+// RAFT_AUTH_ENFORCE setting. An empty secret gives a guard with no secret.
+func newRaftAuthGuard(secret, nodeID string, enforce *configRuntime.DynamicValue[bool]) *raftauth.Guard {
 	logger, _ := logrustest.NewNullLogger()
-	g := raftauth.NewGuard(secret, nil, nodeID, prometheus.NewPedanticRegistry(), logger)
-	g.Seed(level)
-	return g
-}
-
-// newDisabledRaftAuthGuard works like newRaftAuthGuard, with
-// RAFT_AUTH_DISABLE_ENFORCEMENT set.
-func newDisabledRaftAuthGuard(secret, nodeID string, level uint32) *raftauth.Guard {
-	logger, _ := logrustest.NewNullLogger()
-	g := raftauth.NewGuard(secret, configRuntime.NewDynamicValue(true), nodeID, prometheus.NewPedanticRegistry(), logger)
-	g.Seed(level)
-	return g
+	return raftauth.NewGuard(secret, enforce, nodeID, prometheus.NewPedanticRegistry(), logger)
 }
 
 // recordingMembers counts the Join calls that reach raftPeers.
@@ -512,28 +499,25 @@ func TestServerJoinPeerRaftAuth(t *testing.T) {
 
 	t.Run("on an enforcing leader an insecure client is refused and Join is not called", func(t *testing.T) {
 		// The acceptor refuses the connection before any request arrives.
-		addr, members := startRaftAuthServer(t, newRaftAuthGuard(raftAuthTestSecret, "leader", 1))
+		addr, members := startRaftAuthServer(t, newRaftAuthGuard(raftAuthTestSecret, "leader", configRuntime.NewDynamicValue(true)))
 		err := joinPeer(t, addr, insecure.NewCredentials())
 		require.Equal(t, codes.Unavailable, status.Code(err), err)
 		require.Zero(t, members.joins.Load())
 	})
 
 	t.Run("JoinPeer on a connection that skipped the handshake returns PermissionDenied once the leader enforces", func(t *testing.T) {
-		// The connection opened while enforcement was disabled. JoinPeer reads
-		// the setting per request, so it refuses the next request on that
-		// connection once the setting is cleared.
-		disable := configRuntime.NewDynamicValue(true)
-		logger, _ := logrustest.NewNullLogger()
-		guard := raftauth.NewGuard(raftAuthTestSecret, disable, "leader", prometheus.NewPedanticRegistry(), logger)
-		guard.Seed(1)
-		addr, members := startRaftAuthServer(t, guard)
+		// The connection opened while the leader did not enforce. JoinPeer
+		// reads the setting per request, so it refuses the next request on
+		// that connection once the setting turns true.
+		enforce := configRuntime.NewDynamicValue(false)
+		addr, members := startRaftAuthServer(t, newRaftAuthGuard(raftAuthTestSecret, "leader", enforce))
 		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		require.NoError(t, err)
 		defer conn.Close()
 		require.NoError(t, joinPeerOn(conn))
 		require.Equal(t, int32(1), members.joins.Load())
 
-		require.NoError(t, disable.SetValue(false))
+		require.NoError(t, enforce.SetValue(true))
 		err = joinPeerOn(conn)
 		require.Equal(t, codes.PermissionDenied, status.Code(err), err)
 		require.Equal(t, int32(1), members.joins.Load(), "Join was not called again")
@@ -545,23 +529,18 @@ func TestServerJoinPeerRaftAuth(t *testing.T) {
 		creds credentials.TransportCredentials
 	}{
 		{
-			name:  "at working level 1 a raft auth client reaches Join",
-			guard: newRaftAuthGuard(raftAuthTestSecret, "leader", 1),
-			creds: raftauth.ClientCredentials(newRaftAuthGuard(raftAuthTestSecret, "joiner", 1)),
+			name:  "on an enforcing leader a raft auth client reaches Join",
+			guard: newRaftAuthGuard(raftAuthTestSecret, "leader", configRuntime.NewDynamicValue(true)),
+			creds: raftauth.ClientCredentials(newRaftAuthGuard(raftAuthTestSecret, "joiner", configRuntime.NewDynamicValue(true))),
 		},
 		{
-			name:  "at working level 0 an insecure client reaches Join",
-			guard: newRaftAuthGuard(raftAuthTestSecret, "leader", 0),
+			name:  "on a leader that does not enforce an insecure client reaches Join",
+			guard: newRaftAuthGuard(raftAuthTestSecret, "leader", configRuntime.NewDynamicValue(false)),
 			creds: insecure.NewCredentials(),
 		},
 		{
-			name:  "on a leader with enforcement disabled at agreed level 1 an insecure client reaches Join",
-			guard: newDisabledRaftAuthGuard(raftAuthTestSecret, "leader", 1),
-			creds: insecure.NewCredentials(),
-		},
-		{
-			name:  "with a disabled guard an insecure client reaches Join",
-			guard: newRaftAuthGuard("", "leader", 1),
+			name:  "on a leader with no secret and the setting true an insecure client reaches Join",
+			guard: newRaftAuthGuard("", "leader", configRuntime.NewDynamicValue(true)),
 			creds: insecure.NewCredentials(),
 		},
 	} {

@@ -120,11 +120,11 @@ func handshakeDone(ctx context.Context) bool {
 
 // JoinPeer will notify the RAFT cluster that a new peer is joining the cluster.
 // Returns an error and the current raft leader if joining fails.
-// At raft auth working level 1 and above, it serves only a connection that
+// While this node enforces raft auth, it serves only a connection that
 // completed the raft auth handshake, and refuses any other with
 // PermissionDenied.
 func (s *Server) JoinPeer(ctx context.Context, req *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error) {
-	if raftAuthEnabled(s.authGuard) && s.authGuard.Working() >= 1 && !handshakeDone(ctx) {
+	if s.authGuard != nil && s.authGuard.Enforcing() && !handshakeDone(ctx) {
 		remote := "unknown"
 		if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
 			remote = p.Addr.String()

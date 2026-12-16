@@ -174,10 +174,10 @@ type Config struct {
 	// RaftAuthSecret authenticates connections on both Raft ports. When it is
 	// empty, raft auth is off.
 	RaftAuthSecret string
-	// RaftAuthDisableEnforcement stops this node from enforcing raft auth
-	// while it is true. The guard reads it on every connection, so a change
+	// RaftAuthEnforce makes this node enforce raft auth while it is true and
+	// a secret is set. The guard reads it on every connection, so a change
 	// from the runtime overrides file applies without a restart.
-	RaftAuthDisableEnforcement *runtime.DynamicValue[bool]
+	RaftAuthEnforce *runtime.DynamicValue[bool]
 
 	// SelfRecoveryEnabled defers a wiped joiner's DB load to the join barrier so missing shards re-hydrate instead of materialising empty.
 	SelfRecoveryEnabled bool
@@ -361,18 +361,9 @@ type Store struct {
 	// authGuard enforces raft auth on both Raft ports. It is never nil; with
 	// no secret configured it is disabled.
 	authGuard *raftauth.Guard
-	// The level proposer holds authMu while it re-checks and proposes. A join
-	// holds it while it re-checks and changes the configuration. So the two
-	// never overlap. Neither holds it during a probe: each takes it after
-	// probing and re-checks what it read before the probe.
-	authMu sync.Mutex
 	// authProbe runs the raft auth handshake against the node whose Raft
-	// address is raftAddr, accepting only the node nodeID, and returns that
-	// node's agreed level.
-	authProbe func(ctx context.Context, nodeID, raftAddr string) (uint32, error)
-	// authHoldingBack lists the members that held back the last raise. The
-	// proposer logs it only when it changes. Guarded by authMu.
-	authHoldingBack string
+	// address is raftAddr, accepting only the node nodeID.
+	authProbe func(ctx context.Context, nodeID, raftAddr string) error
 }
 
 // storeMetrics exposes RAFT store related prometheus metrics
@@ -531,7 +522,7 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 		replicationManager:      replicationManager,
 		distributedTasksManager: distributedTasksManager,
 		metrics:                 newStoreMetrics(cfg.NodeID, reg),
-		authGuard:               raftauth.NewGuard(cfg.RaftAuthSecret, cfg.RaftAuthDisableEnforcement, cfg.NodeID, reg, cfg.Logger),
+		authGuard:               raftauth.NewGuard(cfg.RaftAuthSecret, cfg.RaftAuthEnforce, cfg.NodeID, reg, cfg.Logger),
 	}
 }
 
@@ -654,59 +645,18 @@ func (st *Store) Open(ctx context.Context) (err error) {
 	return nil
 }
 
-// openLogStore opens raft.db and seeds the raft auth guard with the level
-// stored there, so the level is known before either Raft port accepts a
-// connection. It fails when the agreed level is 1,
-// RAFT_AUTH_DISABLE_ENFORCEMENT is false and no secret is set. A second call
-// does nothing until closeLogStore runs: Service.Open calls it before init
-// does, and bbolt blocks if the same file is opened twice.
-func (st *Store) openLogStore() error {
-	if st.logStore != nil {
-		return nil
-	}
+func (st *Store) init() error {
+	var err error
 	if err := os.MkdirAll(st.cfg.WorkDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", st.cfg.WorkDir, err)
 	}
 
-	logStore, err := raftbolt.NewBoltStore(filepath.Join(st.cfg.WorkDir, raftDBName))
+	// log store
+	st.logStore, err = raftbolt.NewBoltStore(filepath.Join(st.cfg.WorkDir, raftDBName))
 	if err != nil {
 		return fmt.Errorf("bolt db: %w", err)
 	}
-	level, err := logStore.GetUint64(raftAuthLevelKey)
-	if err != nil && !errors.Is(err, raftbolt.ErrKeyNotFound) {
-		logStore.Close()
-		return fmt.Errorf("read raft auth level from %s: %w", raftDBName, err)
-	}
-	st.authGuard.Seed(uint32(level))
-	// Working is 0 for every guard with no secret, so the check reads the
-	// agreed level, the setting and the secret itself.
-	if agreed := st.authGuard.Agreed(); agreed >= 1 && !st.authGuard.EnforcementDisabled() && !st.authGuard.Enabled() {
-		logStore.Close()
-		return fmt.Errorf("this node's raft auth level is %d, read from %s, but RAFT_AUTH_SECRET is not set: "+
-			"set RAFT_AUTH_SECRET to the cluster's raft auth secret; only if every node in the cluster "+
-			"already runs with RAFT_AUTH_DISABLE_ENFORCEMENT=true, set RAFT_AUTH_DISABLE_ENFORCEMENT=true on this node instead",
-			agreed, raftDBName)
-	}
-	st.logStore = logStore
-	return nil
-}
 
-// closeLogStore closes raft.db, so the next openLogStore opens it again.
-func (st *Store) closeLogStore() error {
-	if st.logStore == nil {
-		return nil
-	}
-	err := st.logStore.Close()
-	st.logStore = nil
-	return err
-}
-
-func (st *Store) init() error {
-	if err := st.openLogStore(); err != nil {
-		return err
-	}
-
-	var err error
 	// log cache
 	st.logCache, err = raft.NewLogCache(logCacheCapacity, st.logStore)
 	if err != nil {
@@ -852,7 +802,7 @@ func (st *Store) Close(ctx context.Context) error {
 
 	// close log store after raft shutdown to persist final log entries
 	st.log.Info("closing log store ...")
-	if err := st.closeLogStore(); err != nil {
+	if err := st.logStore.Close(); err != nil {
 		return fmt.Errorf("close log store: %w", err)
 	}
 
@@ -1648,25 +1598,6 @@ func isSoleVoter(c raft.Configuration, id raft.ServerID) bool {
 		self = self || s.ID == id
 	}
 	return voters == 1 && self
-}
-
-// raiseAuthLevel raises the agreed raft auth level to level. It writes level
-// to raft.db first. It updates the guard only after the write succeeds, so
-// this node never works at, or reports, a level that is not on disk. A lower
-// or equal level is a no-op. The recovery FSM has no log store, so it raises
-// in memory only.
-func (st *Store) raiseAuthLevel(level uint32) error {
-	if level <= st.authGuard.Agreed() {
-		return nil
-	}
-	if st.logStore != nil {
-		if err := st.logStore.SetUint64(raftAuthLevelKey, uint64(level)); err != nil {
-			st.log.WithField("action", "raft_auth_raise").Errorf("write raft auth level %d to %s: %v", level, raftDBName, err)
-			return fmt.Errorf("write raft auth level %d to %s: %w", level, raftDBName, err)
-		}
-	}
-	st.authGuard.Raise(level)
-	return nil
 }
 
 // setClusterID records the cluster identity in memory, set-once (first

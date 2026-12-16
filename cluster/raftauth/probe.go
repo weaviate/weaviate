@@ -16,18 +16,16 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
-	"slices"
 )
 
 // Probe runs the TLS client handshake against the peer's port 8301 at rpcAddr,
-// with no fallback, and returns the agreed level the peer names through ALPN.
-// It fails for an old binary, a peer with no secret or another secret, and a
-// certificate that names a node other than nodeID. A peer that holds the secret
-// with enforcement disabled passes.
-func (g *Guard) Probe(ctx context.Context, rpcAddr, nodeID string) (uint32, error) {
-	cfg, err := g.clientConfig(levelProtos...)
+// with no fallback. It fails for an old binary, a peer with no secret or
+// another secret, and a certificate that names a node other than nodeID. A
+// peer that holds the secret passes, whatever its RAFT_AUTH_ENFORCE setting.
+func (g *Guard) Probe(ctx context.Context, rpcAddr, nodeID string) error {
+	cfg, err := g.clientConfig()
 	if err != nil {
-		return 0, err
+		return err
 	}
 	// A failed check aborts the handshake on both ends.
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
@@ -40,17 +38,9 @@ func (g *Guard) Probe(ctx context.Context, rpcAddr, nodeID string) (uint32, erro
 	var d net.Dialer
 	raw, err := d.DialContext(ctx, "tcp", rpcAddr)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	conn := tls.Client(raw, cfg)
 	defer conn.Close()
-	if err := handshakeTLS(ctx, conn); err != nil {
-		return 0, err
-	}
-	proto := conn.ConnectionState().NegotiatedProtocol
-	level := slices.Index(levelProtos, proto)
-	if level < 0 {
-		return 0, fmt.Errorf("%w: %s negotiated %q", errNoLevel, rpcAddr, proto)
-	}
-	return uint32(level), nil
+	return handshakeTLS(ctx, conn)
 }

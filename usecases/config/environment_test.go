@@ -3698,14 +3698,14 @@ func TestParseRAFTConfig_AuthSecret(t *testing.T) {
 		short = "short-raft-auth-secret-01234567"
 	)
 	for _, tc := range []struct {
-		name                   string
-		env                    map[string]string
-		wantSecret             string
-		wantDisableEnforcement bool
-		wantErr                string
+		name        string
+		env         map[string]string
+		wantSecret  string
+		wantEnforce bool
+		wantErr     string
 	}{
 		{
-			name: "unset means disabled, and enforcement is not disabled",
+			name: "unset means disabled, and the setting defaults to false",
 		},
 		{
 			name:       "secret only",
@@ -3723,16 +3723,21 @@ func TestParseRAFTConfig_AuthSecret(t *testing.T) {
 			wantSecret: short + "8",
 		},
 		{
-			name:                   "RAFT_AUTH_DISABLE_ENFORCEMENT gives the setting's default",
-			env:                    map[string]string{"RAFT_AUTH_SECRET": secret, "RAFT_AUTH_DISABLE_ENFORCEMENT": "true"},
-			wantSecret:             secret,
-			wantDisableEnforcement: true,
+			name:        "RAFT_AUTH_ENFORCE gives the setting's default",
+			env:         map[string]string{"RAFT_AUTH_SECRET": secret, "RAFT_AUTH_ENFORCE": "true"},
+			wantSecret:  secret,
+			wantEnforce: true,
+		},
+		{
+			name:    "RAFT_AUTH_ENFORCE without a secret is an error",
+			env:     map[string]string{"RAFT_AUTH_ENFORCE": "true"},
+			wantErr: "RAFT_AUTH_ENFORCE is true but RAFT_AUTH_SECRET is not set",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Clear these so the runner's environment cannot leak into a
 			// case. The parser treats an empty value as unset.
-			for _, k := range []string{"RAFT_AUTH_SECRET", "RAFT_AUTH_DISABLE_ENFORCEMENT"} {
+			for _, k := range []string{"RAFT_AUTH_SECRET", "RAFT_AUTH_ENFORCE"} {
 				t.Setenv(k, "")
 			}
 			for k, v := range tc.env {
@@ -3745,8 +3750,8 @@ func TestParseRAFTConfig_AuthSecret(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.wantSecret, cfg.AuthSecret)
-			require.NotNil(t, cfg.AuthDisableEnforcement)
-			require.Equal(t, tc.wantDisableEnforcement, cfg.AuthDisableEnforcement.Get())
+			require.NotNil(t, cfg.AuthEnforce)
+			require.Equal(t, tc.wantEnforce, cfg.AuthEnforce.Get())
 		})
 	}
 }

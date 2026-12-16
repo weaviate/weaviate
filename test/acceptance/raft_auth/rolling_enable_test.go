@@ -60,6 +60,7 @@ import (
 	"github.com/weaviate/weaviate/test/acceptance/replication/common"
 	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
+	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
 const (
@@ -246,10 +247,9 @@ func startReleasedCluster(t *testing.T) *rollingCluster {
 		ctx:        ctx,
 		compose:    compose,
 		logger:     logger,
-		guard:      raftauth.NewGuard(raftAuthSecret, nil, "raft-auth-test", nil, logger),
+		guard:      raftauth.NewGuard(raftAuthSecret, configRuntime.NewDynamicValue(true), "raft-auth-test", nil, logger),
 		wrongGuard: raftauth.NewGuard(wrongSecret, nil, "raft-auth-test", nil, logger),
 	}
-	c.guard.Seed(1)
 	t.Cleanup(func() {
 		for _, p := range c.legacy {
 			if p.trans != nil {
@@ -1058,7 +1058,7 @@ func (c *rollingCluster) authPreVoteAt(name, addr string) error {
 func (c *rollingCluster) probeAt(addr, name string) error {
 	ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 	defer cancel()
-	_, err := c.guard.Probe(ctx, addr, name)
+	err := c.guard.Probe(ctx, addr, name)
 	return err
 }
 
@@ -1225,11 +1225,10 @@ func (c *rollingCluster) requireEnforced(t *testing.T, n int) {
 	require.NoErrorf(t, c.authPreVote(n), "authenticated pre-vote to weaviate-%d", n)
 	requireRefused(t, stockAttempt(c.node(n).Name(), c.node(n).RaftURI()), "stock pre-vote", n)
 
-	level, err := c.guard.Probe(c.ctx, c.node(n).RaftRPCURI(), c.node(n).Name())
+	err := c.guard.Probe(c.ctx, c.node(n).RaftRPCURI(), c.node(n).Name())
 	require.NoErrorf(t, err, "probe weaviate-%d with the secret", n)
-	require.Equalf(t, uint32(1), level, "agreed level of weaviate-%d", n)
 	requireRefused(t, c.insecureAttempt(c.node(n).RaftRPCURI()), "insecure gRPC call", n)
-	_, err = c.wrongGuard.Probe(c.ctx, c.node(n).RaftRPCURI(), c.node(n).Name())
+	err = c.wrongGuard.Probe(c.ctx, c.node(n).RaftRPCURI(), c.node(n).Name())
 	require.ErrorAsf(t, err, &x509.UnknownAuthorityError{}, "probe weaviate-%d with a wrong secret", n)
 }
 

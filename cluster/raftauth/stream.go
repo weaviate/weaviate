@@ -166,11 +166,12 @@ func (l *streamLayer) Addr() net.Addr {
 }
 
 // Dial dials address within timeout. With no secret it returns a plaintext
-// connection. With the secret it starts TLS, and before enforcement redials in
-// plaintext when the peer closes before any TLS reply, as an old raft transport
-// and a node with no secret do, or when this node refuses the peer's
-// certificate (logged at Warn). Every other failure, and every failure while
-// the node enforces, is an error. The guard tracks each plaintext connection.
+// connection. With the secret it starts TLS, and while the node does not
+// enforce it redials in plaintext when the peer closes before any TLS reply, as
+// an old raft transport and a node with no secret do, or when this node refuses
+// the peer's certificate (logged at Warn). Every other failure, and every
+// failure while the node enforces, is an error. The guard tracks each plaintext
+// connection.
 func (l *streamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
 	// A zero timeout means no timeout, as for net.DialTimeout.
 	ctx := context.Background()
@@ -198,7 +199,7 @@ func (l *streamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (n
 		return tc, nil
 	}
 	conn.Close()
-	if l.guard.enforcing() {
+	if l.guard.Enforcing() {
 		return nil, fmt.Errorf("dial %s: %w", address, err)
 	}
 	var badCert *tls.CertificateVerificationError

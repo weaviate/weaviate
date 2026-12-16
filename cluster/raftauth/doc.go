@@ -13,10 +13,10 @@
 // secret alone. A party without the secret cannot connect, and cannot read or
 // change traffic it relays.
 //
-// The cluster agrees on an auth level through Raft. It is 0 before enforcement
-// and rises once, to 1, when every member has proved the secret. A node's
-// working level is the level it enforces: the agreed level, or 0 while it has
-// no secret or its RAFT_AUTH_DISABLE_ENFORCEMENT setting is true.
+// A node enforces raft auth when it holds the secret and its RAFT_AUTH_ENFORCE
+// setting is true. Each node decides for itself. The guard reads the setting on
+// every connection, so a change through the runtime overrides file applies
+// without a restart.
 //
 // Every node holding the secret derives the same certificate authority: HKDF of
 // the secret seeds its Ed25519 key, and its certificate template is fixed. Each
@@ -27,17 +27,18 @@
 //
 // Both ends verify the other's certificate against the authority alone and
 // check no address. Only Guard.Probe also checks the node id, and it never
-// falls back to plaintext. A port 8301 server names its agreed level as its
-// first ALPN protocol, so the probe learns the level from the handshake.
+// falls back to plaintext.
 //
 // A legacy connection is one that does not start TLS: its first byte is not
-// 0x16. Before enforcement the acceptor accepts and tracks it. While the node
-// enforces, the acceptor refuses it, and enforcement closes the tracked ones. A
-// node with no secret closes a TLS connection and logs it at Debug only.
+// 0x16. While the node does not enforce, the acceptor accepts and tracks it.
+// While the node enforces, the acceptor refuses it, and turning enforcement on
+// closes the tracked ones. A node with no secret closes a TLS connection and
+// logs it at Debug only.
 //
 // A node holding the secret always dials with TLS; a node with none dials in
-// plaintext. Before enforcement the dialler redials in plaintext in two cases:
-// the peer cannot answer with TLS (an old node, or one with no secret), or the
-// dialler refuses the peer's certificate (the peer holds another secret), which
-// it logs at Warn. While the node enforces, both cases are errors.
+// plaintext. While the node does not enforce, the dialler redials in plaintext
+// in two cases: the peer cannot answer with TLS (an old node, or one with no
+// secret), or the dialler refuses the peer's certificate (the peer holds
+// another secret), which it logs at Warn. While the node enforces, both cases
+// are errors.
 package raftauth

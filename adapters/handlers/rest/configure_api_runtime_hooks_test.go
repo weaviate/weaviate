@@ -54,7 +54,7 @@ func TestRuntimeConfigHooks(t *testing.T) {
 			wantKeys: []string{
 				"AllowedCompressionTypes", "AllowedVectorIndexTypes", "AsyncReplicationDisabled",
 				"DefaultQuantization", "DefaultVectorIndexType", "DisableGraphQL",
-				"NamespaceCleanup", "ObjectsTTL", "RaftAuthDisableEnforcement", "SuspendReconcile",
+				"NamespaceCleanup", "ObjectsTTL", "RaftAuthEnforce", "SuspendReconcile",
 			},
 		},
 		{
@@ -65,7 +65,7 @@ func TestRuntimeConfigHooks(t *testing.T) {
 			wantKeys: []string{
 				"AllowedCompressionTypes", "AllowedVectorIndexTypes", "AsyncReplicationDisabled",
 				"DefaultQuantization", "DefaultVectorIndexType", "DisableGraphQL",
-				"NamespaceCleanup", "OIDC", "ObjectsTTL", "RaftAuthDisableEnforcement", "SuspendReconcile",
+				"NamespaceCleanup", "OIDC", "ObjectsTTL", "RaftAuthEnforce", "SuspendReconcile",
 			},
 		},
 	}
@@ -78,13 +78,13 @@ func TestRuntimeConfigHooks(t *testing.T) {
 		})
 	}
 
-	t.Run("the RaftAuthDisableEnforcement hook does nothing before the reference is set and calls the set function after", func(t *testing.T) {
+	t.Run("the RaftAuthEnforce hook does nothing before the reference is set and calls the set function after", func(t *testing.T) {
 		ref := &raftAuthRef{}
 		hooks, err := runtimeConfigHooks(appStateWithOIDC(logger, crons, false), t.Context(), &idleShardCollectorRef{}, ref)
 		require.NoError(t, err)
-		hook := hooks["RaftAuthDisableEnforcement"]
+		hook := hooks["RaftAuthEnforce"]
 		require.NotNil(t, hook)
-		require.NoError(t, mergeRuntimeHooks(map[string]func() error{}, map[string]func() error{"RaftAuthDisableEnforcement": hook}))
+		require.NoError(t, mergeRuntimeHooks(map[string]func() error{}, map[string]func() error{"RaftAuthEnforce": hook}))
 
 		require.NoError(t, hook())
 
@@ -96,7 +96,7 @@ func TestRuntimeConfigHooks(t *testing.T) {
 
 		cfg := config.Config{}
 		require.NoError(t, config.FromEnv(&cfg))
-		parsed, err := config.ParseRuntimeConfig([]byte("raft_auth_disable_enforcement: true\n"))
+		parsed, err := config.ParseRuntimeConfig([]byte("raft_auth_enforce: true\n"))
 		require.NoError(t, err)
 		require.NoError(t, config.UpdateRuntimeConfig(logger, config.BuildRegisteredRuntimeConfig(&cfg), parsed, nil, hooks))
 		assert.Equal(t, 3, calls, "a change of the overrides file fires the hook")

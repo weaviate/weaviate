@@ -648,7 +648,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		EnableOneNodeRecovery:       appState.ServerConfig.Config.Raft.EnableOneNodeRecovery,
 		ForceOneNodeRecovery:        appState.ServerConfig.Config.Raft.ForceOneNodeRecovery,
 		RaftAuthSecret:              appState.ServerConfig.Config.Raft.AuthSecret,
-		RaftAuthDisableEnforcement:  appState.ServerConfig.Config.Raft.AuthDisableEnforcement,
+		RaftAuthEnforce:             appState.ServerConfig.Config.Raft.AuthEnforce,
 		SelfRecoveryEnabled:         appState.ServerConfig.Config.Replication.SelfRecoveryEnabled,
 		WipedJoinerBarrierTimeout:   appState.ServerConfig.Config.Replication.SelfRecoveryBarrierTimeout,
 		DB:                          nil,
@@ -761,8 +761,9 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		}
 		srhandlers.SetupHandlers(mux, appState.Logger, orch)
 	})
-	setupRaftDebugHandlers(http.DefaultServeMux, selfRecoveryMode, appState.ClusterService.Raft,
-		appState.ClusterService.RaftAuth, appState.Logger.WithField("handler", "raft_debug"))
+	if selfRecoveryMode != license.FeatureOff {
+		setupRaftDebugHandlers(appState, appState.ClusterService.Raft)
+	}
 
 	executor := schema.NewExecutor(
 		migrator,
@@ -2909,9 +2910,9 @@ func (r *raftAuthRef) set(apply func()) {
 	r.apply.Store(&apply)
 }
 
-// hook applies a change of RAFT_AUTH_DISABLE_ENFORCEMENT to the open
-// connections. Before set, it does nothing. That is safe because set runs
-// before ClusterService.Open, so no Raft connection exists yet.
+// hook applies a change of RAFT_AUTH_ENFORCE to the open connections. Before
+// set, it does nothing. That is safe because set runs before
+// ClusterService.Open, so no Raft connection exists yet.
 func (r *raftAuthRef) hook() error {
 	if apply := r.apply.Load(); apply != nil {
 		(*apply)()
@@ -2967,7 +2968,7 @@ func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context
 
 	// The key is the field's full name. The key "Raft" alone would also fire
 	// on RaftDrainSleep and RaftTimoutsMultiplier.
-	hooks["RaftAuthDisableEnforcement"] = raftAuth.hook
+	hooks["RaftAuthEnforce"] = raftAuth.hook
 
 	// The hooks are built before the DB exists, so registration follows the license mode, not appState.DB.
 	if err := mergeRuntimeHooks(hooks, idleShardCollectorHooks(idleShardCollectorModeFor(appState.ServerConfig.Config), collectorRef)); err != nil {
