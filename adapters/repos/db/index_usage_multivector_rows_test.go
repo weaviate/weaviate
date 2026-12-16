@@ -13,7 +13,12 @@ package db
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/go-openapi/strfmt"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -141,14 +146,18 @@ func TestIndex_UsageForCollection_MultiVectorRows(t *testing.T) {
 					reported(t, shardUsage, singleVector), "a single vector keeps its one entry")
 			}
 
-			shardLike, release, err := index.GetShard(ctx, tenantName)
+			shardLike, releaseShard, err := index.GetShard(ctx, tenantName)
 			require.NoError(t, err)
+			// a failed assertion must not leave the shard pinned for the index shutdown
+			var released sync.Once
+			release := func() { released.Do(releaseShard) }
+			t.Cleanup(release)
 			lazy, ok := shardLike.(*LazyLoadShard)
 			require.True(t, ok)
 			shard := lazy.loadedShard()
 			require.NotNil(t, shard)
 
-			scan, err := shard.calcTargetVectorDimensions(ctx, multiVector)
+			scan, err := shard.calcTargetVectorDimensions(ctx, multiVector, shardusage.ScanOpts{MultiVector: true})
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantRows, scan.Rows)
 
@@ -213,7 +222,88 @@ func TestDimensionMetricsFromRows(t *testing.T) {
 	plain := enthnsw.NewDefaultUserConfig()
 	plain.Multivector.Enabled = true
 
-	assert.Equal(t, floats, totalDimensions(scan))
-	assert.Equal(t, DimensionMetrics{Uncompressed: floats}, dimensionMetricsFrom(plain, scan))
-	assert.Equal(t, DimensionMetrics{}, dimensionMetricsFrom(plain, shardusage.DimensionsScan{}))
+	assert.Equal(t, shardusage.DimensionsTotals{Count: 20, Dimensions: floats, SmallestDimensions: 64}, scan.Totals())
+	assert.Equal(t, DimensionMetrics{Uncompressed: floats}, dimensionMetricsFrom(plain, scan.Totals()))
+	assert.Equal(t, DimensionMetrics{}, dimensionMetricsFrom(plain, shardusage.DimensionsTotals{}))
+}
+
+// TestIndex_UsageForCollection_EmptiedVector pins that compressed vectors whose objects were all
+// deleted report like untracked ones, no dimensionality and no compression, loaded and unloaded.
+func TestIndex_UsageForCollection_EmptiedVector(t *testing.T) {
+	const (
+		multiVector  = "colbert"
+		singleVector = "single"
+		tenantName   = "test-tenant"
+		tokenDim     = 64
+	)
+	ctx := context.Background()
+
+	multiCfg := enthnsw.NewDefaultUserConfig()
+	multiCfg.Multivector.Enabled = true
+	multiCfg.BQ.Enabled = true
+	singleCfg := entflat.NewDefaultUserConfig()
+	singleCfg.BQ.Enabled = true
+
+	index, vectorConfigs := setupPopulatedLazyIndex(ctx, t, usageIndexParams{
+		namedVectors: map[string]models.VectorConfig{
+			multiVector:  {VectorIndexType: multiCfg.IndexType(), VectorIndexConfig: multiCfg},
+			singleVector: {VectorIndexType: singleCfg.IndexType(), VectorIndexConfig: singleCfg},
+		},
+		vectorDimensions:  tokenDim,
+		multiVectorTokens: func(i int) int { return 2 + i%3 },
+	})
+	t.Cleanup(func() { _ = index.Shutdown(ctx) })
+
+	assertReport := func(t *testing.T, usage *types.CollectionUsage, wantCount int, wantRatio float64) {
+		t.Helper()
+		require.Len(t, usage.Shards, 1)
+		seen := 0
+		for _, vectorUsage := range usage.Shards[0].NamedVectors {
+			if vectorUsage.Name != multiVector && vectorUsage.Name != singleVector {
+				continue
+			}
+			seen++
+			count := 0
+			for _, dimensionality := range vectorUsage.Dimensionalities {
+				count += dimensionality.Count
+			}
+			assert.Equal(t, wantCount, count, "objects of %q", vectorUsage.Name)
+			if wantCount == 0 {
+				assert.Empty(t, vectorUsage.Dimensionalities, "dimensionalities of %q", vectorUsage.Name)
+			}
+			assert.InDelta(t, wantRatio, vectorUsage.VectorCompressionRatio, 1e-9, "compression ratio of %q", vectorUsage.Name)
+		}
+		assert.Equal(t, 2, seen)
+	}
+
+	shardLike, releaseShard, err := index.GetShard(ctx, tenantName)
+	require.NoError(t, err)
+	var released sync.Once
+	release := func() { released.Do(releaseShard) }
+	t.Cleanup(release)
+	lazy, ok := shardLike.(*LazyLoadShard)
+	require.True(t, ok)
+	require.NotNil(t, lazy.loadedShard())
+
+	populated, err := index.usageForCollection(ctx, semaphore.NewWeighted(4), true, vectorConfigs)
+	require.NoError(t, err)
+	assertReport(t, populated, int(populatedObjectsCount), 32)
+
+	for i := range int(populatedObjectsCount) {
+		id := strfmt.UUID(fmt.Sprintf("00000000-0000-0000-0000-%012d", i))
+		require.NoError(t, index.deleteObject(ctx, id, time.Now(), nil, tenantName, 0))
+	}
+
+	loaded, err := index.usageForCollection(ctx, semaphore.NewWeighted(4), true, vectorConfigs)
+	release()
+	require.NoError(t, err)
+	assertReport(t, loaded, 0, 1)
+
+	loadedShard, ok := index.shards.LoadAndDelete(tenantName)
+	require.True(t, ok)
+	require.NoError(t, loadedShard.Shutdown(ctx))
+
+	unloaded, err := index.usageForCollection(ctx, semaphore.NewWeighted(4), true, vectorConfigs)
+	require.NoError(t, err)
+	assertReport(t, unloaded, 0, 1)
 }

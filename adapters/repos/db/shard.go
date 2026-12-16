@@ -633,9 +633,10 @@ func (s *Shard) VectorStorageUsage(ctx context.Context, lsmPath string, director
 
 	uncompressedSize := int64(0)
 	scans := map[string]shardusage.DimensionsScan{}
+	configs := s.index.GetVectorIndexConfigs()
 	if err := s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
 		// Get dimensions and object counts from the dimensions bucket for this specific target vector
-		scan, err := s.calcTargetVectorDimensions(ctx, targetVector)
+		scan, err := s.calcTargetVectorDimensions(ctx, targetVector, dimensionsScanOpts(configs[targetVector]))
 		if err != nil {
 			return err
 		}

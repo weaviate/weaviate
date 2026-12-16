@@ -730,12 +730,16 @@ func (l *LazyLoadShard) coldDimensionMetrics(ctx context.Context, configs map[st
 			Warnf("read the vector dimensions of an unloaded shard; it is skipped until they can be read: %v", err)
 		return DimensionMetrics{}, false
 	}
-	l.savedDims.Store(&scans)
-	return savedDimensionMetrics(configs, scans), true
+	dims := make(map[string]shardusage.DimensionsTotals, len(scans))
+	for targetVector, scan := range scans {
+		dims[targetVector] = scan.Totals()
+	}
+	l.savedDims.Store(&dims)
+	return savedDimensionMetrics(configs, dims), true
 }
 
 // savedDimensionMetrics applies the current configs to saved raw figures; a vector missing from either counts 0, as after a reload.
-func savedDimensionMetrics(configs map[string]schemaConfig.VectorIndexConfig, dims map[string]shardusage.DimensionsScan) DimensionMetrics {
+func savedDimensionMetrics(configs map[string]schemaConfig.VectorIndexConfig, dims map[string]shardusage.DimensionsTotals) DimensionMetrics {
 	var total DimensionMetrics
 	for targetVector, cfg := range configs {
 		if d, ok := dims[targetVector]; ok {
@@ -779,12 +783,12 @@ func calcVectorDimensionMetrics(ctx context.Context, sl ShardLike, vecName strin
 
 // dimensionMetricsFrom is calcVectorDimensionMetrics for a vector's raw figures,
 // multiplied out as Shard.Dimensions and Shard.QuantizedDimensions do.
-func dimensionMetricsFrom(vecCfg schemaConfig.VectorIndexConfig, d shardusage.DimensionsScan) DimensionMetrics {
+func dimensionMetricsFrom(vecCfg schemaConfig.VectorIndexConfig, d shardusage.DimensionsTotals) DimensionMetrics {
 	dimInfo := GetDimensionCategoryLegacy(vecCfg)
 	if dimInfo.category == DimensionCategoryPQ {
 		return DimensionMetrics{Uncompressed: 0, Compressed: quantizedDimensions(d, dimInfo.segments)}
 	}
-	return dimInfo.dimensionMetrics(totalDimensions(d))
+	return dimInfo.dimensionMetrics(d.Dimensions)
 }
 
 // dimensionMetrics is the gauge figures of count dimensions for every category but PQ, which counts segments.

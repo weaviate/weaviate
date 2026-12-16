@@ -81,35 +81,29 @@ func dimensionsScanOpts(cfg schemaConfig.VectorIndexConfig) shardusage.ScanOpts 
 
 // Dimensions returns the total number of dimensions for a given vector
 func (s *Shard) Dimensions(ctx context.Context, targetVector string) (int, error) {
-	scan, err := s.calcTargetVectorDimensions(ctx, targetVector)
+	scan, err := s.calcTargetVectorDimensions(ctx, targetVector, dimensionsScanOpts(s.index.vectorIndexConfig(targetVector)))
 	if err != nil {
 		return 0, err
 	}
-	return totalDimensions(scan), nil
+	return scan.TotalDimensions(), nil
 }
 
 func (s *Shard) QuantizedDimensions(ctx context.Context, targetVector string, segments int) (int, error) {
-	scan, err := s.calcTargetVectorDimensions(ctx, targetVector)
+	scan, err := s.calcTargetVectorDimensions(ctx, targetVector, dimensionsScanOpts(s.index.vectorIndexConfig(targetVector)))
 	if err != nil {
 		return 0, err
 	}
-	return quantizedDimensions(scan, segments), nil
+	return quantizedDimensions(scan.Totals(), segments), nil
 }
 
-// totalDimensions is the dimensions of every vector scan counts together.
-func totalDimensions(scan shardusage.DimensionsScan) int {
-	return scan.TotalDimensions()
-}
-
-// quantizedDimensions is the PQ segments of every object scan counts together. For unset
+// quantizedDimensions is the PQ segments of every object counted together. For unset
 // segments the smallest row stands in for a multi-vector whose rows differ.
-func quantizedDimensions(scan shardusage.DimensionsScan, segments int) int {
-	return scan.TotalCount() * correctEmptySegments(segments, scan.SmallestDimensions())
+func quantizedDimensions(totals shardusage.DimensionsTotals, segments int) int {
+	return totals.Count * correctEmptySegments(segments, totals.SmallestDimensions)
 }
 
-func (s *Shard) calcTargetVectorDimensions(ctx context.Context, targetVector string,
+func (s *Shard) calcTargetVectorDimensions(ctx context.Context, targetVector string, opts shardusage.ScanOpts,
 ) (shardusage.DimensionsScan, error) {
-	opts := dimensionsScanOpts(s.index.GetVectorIndexConfigs()[targetVector])
 	if b := s.store.Bucket(helpers.DimensionsBucketLSM); b != nil {
 		return shardusage.ScanTargetVectorDimensions(ctx, b, targetVector, opts)
 	}

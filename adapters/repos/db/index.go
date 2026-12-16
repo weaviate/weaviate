@@ -5499,6 +5499,17 @@ func (i *Index) GetVectorIndexConfigs() map[string]schemaConfig.VectorIndexConfi
 	return configs
 }
 
+// vectorIndexConfig is one entry of GetVectorIndexConfigs without the copy, nil if unknown.
+func (i *Index) vectorIndexConfig(targetVector string) schemaConfig.VectorIndexConfig {
+	i.vectorIndexUserConfigLock.Lock()
+	defer i.vectorIndexUserConfigLock.Unlock()
+
+	if targetVector == "" {
+		return i.vectorIndexUserConfig
+	}
+	return i.vectorIndexUserConfigs[targetVector]
+}
+
 // getTargetVectorIndexConfigs snapshots the named target-vector configs, without
 // the legacy one GetVectorIndexConfigs folds in under "".
 func (i *Index) getTargetVectorIndexConfigs() map[string]schemaConfig.VectorIndexConfig {

@@ -618,6 +618,25 @@ func totalDimensions(rows []types.Dimensionality) int {
 	return total
 }
 
+// removeDims takes docIDs out of a row writeDims wrote.
+func removeDims(t *testing.T, b *lsmkv.Bucket, targetVector string, dims uint32, docIDs []uint64) {
+	t.Helper()
+
+	key := make([]byte, len(targetVector)+4)
+	copy(key, targetVector)
+	binary.LittleEndian.PutUint32(key[len(targetVector):], dims)
+
+	for _, docID := range docIDs {
+		if b.Strategy() == lsmkv.StrategyMapCollection {
+			docIDBytes := make([]byte, 8)
+			binary.LittleEndian.PutUint64(docIDBytes, docID)
+			require.NoError(t, b.MapDeleteKey(key, docIDBytes))
+			continue
+		}
+		require.NoError(t, b.RoaringSetRemoveOne(key, docID))
+	}
+}
+
 // writeDims writes the dimensions-bucket row of a target vector, in whichever strategy the
 // bucket uses.
 func writeDims(t *testing.T, b *lsmkv.Bucket, targetVector string, dims uint32, docIDs []uint64) {
@@ -706,6 +725,7 @@ func TestScanTargetVectorDimensions(t *testing.T) {
 		targetVector string
 		dims         uint32
 		docIDs       []uint64
+		emptied      bool
 	}{
 		{targetVector: "image", dims: 512, docIDs: []uint64{1, 2, 3, 4}},
 		{targetVector: "text", dims: 384, docIDs: []uint64{1, 2, 3}},
@@ -720,6 +740,11 @@ func TestScanTargetVectorDimensions(t *testing.T) {
 		// keys hold the dimensions little-endian, so this row sorts after 12800 in the bucket
 		{targetVector: "colbert", dims: 1281, docIDs: []uint64{9}},
 		{targetVector: "novectors", dims: 0, docIDs: []uint64{1, 2, 3}},
+		// rows whose objects were all deleted no longer come up in a scan
+		{targetVector: "colbert", dims: 640, docIDs: []uint64{10}, emptied: true},
+		{targetVector: "emptied", dims: 768, docIDs: []uint64{1, 2}, emptied: true},
+		{targetVector: "emptiedcolbert", dims: 640, docIDs: []uint64{1}, emptied: true},
+		{targetVector: "emptiedcolbert", dims: 320, docIDs: []uint64{2, 3}, emptied: true},
 	}
 
 	colbertRows := []types.Dimensionality{
@@ -739,6 +764,20 @@ func TestScanTargetVectorDimensions(t *testing.T) {
 		expectedRows     []types.Dimensionality
 		expectedReported []types.Dimensionality
 	}{
+		{
+			name:         "emptied vector reads as untracked",
+			targetVector: "emptied",
+		},
+		{
+			name:         "emptied multi-vector reads as untracked",
+			targetVector: "emptiedcolbert",
+			opts:         ScanOpts{MultiVector: true},
+		},
+		{
+			name:         "emptied muvera vector reads as untracked",
+			targetVector: "emptiedcolbert",
+			opts:         ScanOpts{MultiVector: true, EncodedDimensions: encodedDims},
+		},
 		{
 			name:             "no other name shares the prefix",
 			targetVector:     "image",
@@ -860,6 +899,15 @@ func TestScanTargetVectorDimensions(t *testing.T) {
 					writeDims(t, b, entry.targetVector, entry.dims, entry.docIDs)
 				}
 				if flushed {
+					// the removals land in a later segment than the additions
+					require.NoError(t, b.FlushMemtable())
+				}
+				for _, entry := range stored {
+					if entry.emptied {
+						removeDims(t, b, entry.targetVector, entry.dims, entry.docIDs)
+					}
+				}
+				if flushed {
 					require.NoError(t, b.FlushMemtable())
 				}
 
@@ -871,6 +919,11 @@ func TestScanTargetVectorDimensions(t *testing.T) {
 						assert.Equal(t, tt.expectedReported, scan.Reported, "reported reading")
 						assert.Equal(t, totalCount(tt.expectedRows), scan.TotalCount(), "total count")
 						assert.Equal(t, totalDimensions(tt.expectedRows), scan.TotalDimensions(), "total dimensions")
+						wantRatioDimensions := 0
+						if len(tt.expectedReported) > 0 {
+							wantRatioDimensions = tt.expectedReported[0].Dimensions
+						}
+						assert.Equal(t, wantRatioDimensions, scan.ReportedDimensions(), "dimensions the ratio is derived from")
 					})
 				}
 			})

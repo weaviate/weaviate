@@ -572,6 +572,30 @@ type DimensionsScan struct {
 	Reported []types.Dimensionality
 }
 
+// DimensionsTotals is what the dimension gauges need of a scan, at a fixed size.
+type DimensionsTotals struct {
+	Count              int
+	Dimensions         int
+	SmallestDimensions int
+}
+
+func (s DimensionsScan) Totals() DimensionsTotals {
+	return DimensionsTotals{
+		Count:              s.TotalCount(),
+		Dimensions:         s.TotalDimensions(),
+		SmallestDimensions: s.SmallestDimensions(),
+	}
+}
+
+// WithEncodedDimensions reports a MUVERA target's encoded dimensionality against the
+// object count of all rows. A non-positive encoded leaves the scan as it is.
+func (s DimensionsScan) WithEncodedDimensions(encoded int) DimensionsScan {
+	if encoded > 0 && len(s.Rows) > 0 {
+		s.Reported = []types.Dimensionality{{Dimensions: encoded, Count: s.TotalCount()}}
+	}
+	return s
+}
+
 func (s DimensionsScan) TotalCount() int {
 	total := 0
 	for _, row := range s.Rows {
@@ -880,8 +904,5 @@ func ScanTargetVectorDimensions(ctx context.Context, b *lsmkv.Bucket, targetVect
 		return cmp.Compare(a.Dimensions, b.Dimensions)
 	})
 	scan.Reported = scan.Rows
-	if opts.EncodedDimensions > 0 && len(scan.Rows) > 0 {
-		scan.Reported = []types.Dimensionality{{Dimensions: opts.EncodedDimensions, Count: scan.TotalCount()}}
-	}
-	return scan, nil
+	return scan.WithEncodedDimensions(opts.EncodedDimensions), nil
 }

@@ -405,17 +405,15 @@ func (i *Index) vectorUsages(ctx context.Context, shard *Shard, scans map[string
 		opts := dimensionsScanOpts(vectorIndexConfig)
 		opts.EncodedDimensions = i.muveraEncodedDimensions(shard.Name(), targetVector, vectorIndexConfig)
 		scan, cached := scans[targetVector]
-		switch {
-		case !cached:
+		if !cached {
 			// a target vector added since VectorStorageUsage ran is missing from the map
 			var err error
 			if scan, err = shard.DimensionsUsage(ctx, targetVector, opts); err != nil {
 				return err
 			}
-		case opts.EncodedDimensions > 0 && len(scan.Rows) > 0:
-			// the cached scan knows no MUVERA encoding
-			scan.Reported = []types.Dimensionality{{Dimensions: opts.EncodedDimensions, Count: scan.TotalCount()}}
 		}
+		// the cached scan knows no MUVERA encoding
+		scan = scan.WithEncodedDimensions(opts.EncodedDimensions)
 
 		usages = append(usages, &types.VectorUsage{
 			Name:                   targetVector,
