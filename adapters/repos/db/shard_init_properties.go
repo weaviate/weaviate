@@ -204,7 +204,7 @@ func (s *Shard) updatePropertyBuckets(ctx context.Context,
 				continue
 			}
 			s.retirePropertyOverlay(prop.Name, indexType)
-			if err := s.removeBucket(ctx, mainBucket); err != nil {
+			if err := s.removePropertyIndexBucket(ctx, mainBucket); err != nil {
 				return fmt.Errorf("cannot remove %s index for %s property: %w", indexType, prop.Name, err)
 			}
 			s.cleanStaleSidecarDirs(ctx, mainBucket, sweepState().committed)
@@ -450,6 +450,14 @@ func isSidecarDirOf(name, mainBucketName string) bool {
 // refuses a name of this shape at creation time.
 func sidecarRoleWord(suffix string) string {
 	return schema.SidecarRoleWord(suffix)
+}
+
+// removePropertyIndexBucket is removeBucket, holding off a rebuild of a geo
+// bucket, which would otherwise recreate the bucket this removes.
+func (s *Shard) removePropertyIndexBucket(ctx context.Context, bucketName string) error {
+	s.geoInitLock.Lock()
+	defer s.geoInitLock.Unlock()
+	return s.removeBucket(ctx, bucketName)
 }
 
 func (s *Shard) removeBucket(ctx context.Context, bucketName string) error {

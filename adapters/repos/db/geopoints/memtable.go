@@ -55,6 +55,9 @@ const (
 	// which no split separates. A cell at this depth is under a meter of
 	// latitude, below the resolution of a float32 coordinate.
 	memtableMaxDepth = 26
+	// memtableCancelEvery is how many points a query scans between two checks
+	// of its context: a leaf at the maximum depth and the outliers have no bound.
+	memtableCancelEvery = 4096
 )
 
 // memRoot is the box of canonical coordinates.
@@ -163,13 +166,53 @@ func (m *Memtable) withinRange(ctx context.Context, c *Circle, out *sroar.Bitmap
 		return nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	matches := collectorPool.Get().(*collector)
 	defer matches.release()
 
-	for i := range m.outliers {
-		if p := &m.outliers[i]; c.Contains(p.Lat, p.Lon) {
-			matches.add(p.DocID)
+	const (
+		scanExact = iota // outliers are outside the row table's range
+		scanFast
+		scanAll
+	)
+	scanned := 0
+	scan := func(points []Point, mode int) error {
+		for len(points) > 0 {
+			chunk := points[:min(len(points), memtableCancelEvery-scanned)]
+			points = points[len(chunk):]
+			switch mode {
+			case scanAll:
+				for i := range chunk {
+					matches.add(chunk[i].DocID)
+				}
+			case scanFast:
+				for i := range chunk {
+					if p := &chunk[i]; c.containsFast(p.Lat, p.Lon) {
+						matches.add(p.DocID)
+					}
+				}
+			default:
+				for i := range chunk {
+					if p := &chunk[i]; c.Contains(p.Lat, p.Lon) {
+						matches.add(p.DocID)
+					}
+				}
+			}
+			if scanned += len(chunk); scanned == memtableCancelEvery {
+				scanned = 0
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			}
 		}
+		return nil
+	}
+
+	if err := scan(m.outliers, scanExact); err != nil {
+		return err
 	}
 	matches.endRun()
 
@@ -203,16 +246,12 @@ func (m *Memtable) withinRange(ctx context.Context, c *Circle, out *sroar.Bitmap
 		if len(n.points) == 0 {
 			continue
 		}
+		mode := scanFast
 		if c.ContainsBox(f.box) {
-			for i := range n.points {
-				matches.add(n.points[i].DocID)
-			}
-		} else {
-			for i := range n.points {
-				if p := &n.points[i]; c.containsFast(p.Lat, p.Lon) {
-					matches.add(p.DocID)
-				}
-			}
+			mode = scanAll
+		}
+		if err := scan(n.points, mode); err != nil {
+			return err
 		}
 		// a leaf's doc IDs are in arrival order, which is nearly always sorted;
 		// the collector sorts a run that is not

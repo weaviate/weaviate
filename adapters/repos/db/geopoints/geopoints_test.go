@@ -1059,6 +1059,55 @@ func TestMemtableMatchesBruteForce(t *testing.T) {
 	}
 }
 
+// cancelledAfter is a context that reports cancellation from its nth Err call on.
+type cancelledAfter struct {
+	context.Context
+	calls, after int
+}
+
+func (c *cancelledAfter) Err() error {
+	c.calls++
+	if c.calls > c.after {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestMemtableQueryHonoursContext pins that a query stops inside a leaf no
+// split can shrink and inside the outliers, both of which it scans whole under
+// the read lock that writers wait on.
+func TestMemtableQueryHonoursContext(t *testing.T) {
+	const n = 300_000
+	tests := []struct {
+		name     string
+		lat, lon float32
+	}{
+		{"points piled on one coordinate", 40.7484, -73.9857},
+		{"outliers", 95, 10},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			m := NewMemtable()
+			for i := 0; i < n; i++ {
+				m.Add(uint64(i), test.lat, test.lon)
+			}
+			c, err := NewCircle(40.7484, -73.9857, 1_000)
+			require.NoError(t, err)
+
+			cancelled, cancel := context.WithCancel(context.Background())
+			cancel()
+			_, err = WithinRange(cancelled, c, nil, []*Memtable{m})
+			require.ErrorIs(t, err, context.Canceled, "cancelled before the query")
+
+			// cancelled once the scan is under way
+			ctx := &cancelledAfter{Context: context.Background(), after: 3}
+			_, err = WithinRange(ctx, c, nil, []*Memtable{m})
+			require.ErrorIs(t, err, context.Canceled, "cancelled during the scan")
+			assert.Less(t, ctx.calls, 20, "the scan stops at the first check after the cancellation")
+		})
+	}
+}
+
 // TestMemtableNarrowQueryDoesNotScan pins that a query's cost follows the
 // points near its circle, not the size of the memtable.
 func TestMemtableNarrowQueryDoesNotScan(t *testing.T) {

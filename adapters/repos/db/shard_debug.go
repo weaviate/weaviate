@@ -118,11 +118,7 @@ func (s *Shard) DebugResetVectorIndex(ctx context.Context, targetVector string) 
 // A property with a geo bucket is rebuilt from the stored objects before this
 // returns; the bucket is unavailable meanwhile.
 func (s *Shard) DebugResetGeoIndex(ctx context.Context, propName string) error {
-	class := s.index.getSchema.ReadOnlyClass(s.index.Config.ClassName.String())
-	if class == nil {
-		return fmt.Errorf("could not find class %s in schema", s.index.Config.ClassName)
-	}
-	if prop, err := schema.GetPropertyByName(class, propName); err == nil && usesGeoBucket(prop) {
+	if s.propUsesGeoBucket(propName) {
 		return s.rebuildGeoBucketFromObjects(ctx, propName, s.makeDefaultBucketOptions)
 	}
 

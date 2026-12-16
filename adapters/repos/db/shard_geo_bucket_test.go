@@ -304,6 +304,48 @@ func TestGeoBucketDebugReset(t *testing.T) {
 		geoDocIDsWithin(t, s, "location", berlinCoords, 1_000_000))
 }
 
+// TestGeoBucketConcurrentDebugReset pins that rebuilds of one property running
+// at once leave a complete bucket on disk: unserialized, one removed the
+// directory of the bucket another had just created.
+func TestGeoBucketConcurrentDebugReset(t *testing.T) {
+	ctx := context.Background()
+	s, idx := testGeoBucketShard(t, ctx)
+	defer removeGeoTestRoot(t, idx)
+
+	want := make([]uint64, 200)
+	for i := range want {
+		obj := geoTestObject(map[string]interface{}{"location": berlinCoords})
+		require.NoError(t, s.PutObject(ctx, obj))
+		want[i] = obj.DocID
+	}
+
+	const workers, rounds = 8, 10
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Go(func() {
+			for i := 0; i < rounds && errs[w] == nil; i++ {
+				errs[w] = s.DebugResetGeoIndex(ctx, "location")
+			}
+		})
+	}
+	wg.Wait()
+	for w, err := range errs {
+		require.NoError(t, err, "worker %d", w)
+	}
+
+	bucket := s.store.Bucket(helpers.BucketGeoFromPropNameLSM("location"))
+	require.NotNil(t, bucket)
+	require.DirExists(t, bucket.GetDir())
+	assert.Equal(t, want, geoDocIDsWithin(t, s, "location", berlinCoords, 1_000))
+
+	// the bucket still takes a write and a flush
+	later := geoTestObject(map[string]interface{}{"location": berlinCoords})
+	require.NoError(t, s.PutObject(ctx, later))
+	require.NoError(t, bucket.FlushAndSwitch())
+	assert.Equal(t, append(want, later.DocID), geoDocIDsWithin(t, s, "location", berlinCoords, 1_000))
+}
+
 // TestShardListBackupFilesCoversGeoBucket pins that a backup carries the geo
 // bucket: a restore without it answers every geo filter with nothing.
 func TestShardListBackupFilesCoversGeoBucket(t *testing.T) {
@@ -431,6 +473,15 @@ func TestGeoBucketRemovedWhenFilterableIndexDisabled(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "the geo bucket directory must be gone")
 	assert.True(t, s.hasGeoIndexForProp("home"), "the other geo property keeps its bucket")
 	assert.Equal(t, []uint64{obj.DocID}, geoDocIDsWithin(t, s, "home", munichCoords, 1000))
+
+	// a rebuild that arrives after the index was turned off must not bring the bucket back
+	class := idx.getSchema.ReadOnlyClass(idx.Config.ClassName.String())
+	prop, err := schema.GetPropertyByName(class, "location")
+	require.NoError(t, err)
+	prop.IndexFilterable = &vFalse
+	require.Error(t, s.rebuildGeoBucketFromObjects(ctx, "location", s.makeDefaultBucketOptions))
+	assert.False(t, s.hasGeoIndexForProp("location"))
+	assert.NoDirExists(t, filepath.Join(s.pathLSM(), helpers.BucketGeoFromPropNameLSM("location")))
 }
 
 func TestMainBucketForProperty(t *testing.T) {

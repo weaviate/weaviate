@@ -24,6 +24,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
 )
 
@@ -34,6 +35,15 @@ import (
 // usesGeoBucket: prop's geo index is a geopoints bucket.
 func usesGeoBucket(prop *models.Property) bool {
 	return inverted.HasGeoBucketIndex(prop)
+}
+
+func (s *Shard) propUsesGeoBucket(propName string) bool {
+	class := s.index.getSchema.ReadOnlyClass(s.index.Config.ClassName.String())
+	if class == nil {
+		return false
+	}
+	prop, err := schema.GetPropertyByName(class, propName)
+	return err == nil && usesGeoBucket(prop)
 }
 
 func (s *Shard) initGeoBucket(ctx context.Context, prop *models.Property,
@@ -49,6 +59,16 @@ func (s *Shard) initGeoBucket(ctx context.Context, prop *models.Property,
 func (s *Shard) rebuildGeoBucketFromObjects(ctx context.Context, propName string,
 	makeBucketOptions lsmkv.MakeBucketOptions,
 ) error {
+	// one rebuild or removal of the bucket at a time: a second one would
+	// remove the directory of the bucket this one creates
+	s.geoInitLock.Lock()
+	defer s.geoInitLock.Unlock()
+
+	// the index may have been turned off while this waited for the lock
+	if !s.propUsesGeoBucket(propName) {
+		return fmt.Errorf("geo index %q not found", propName)
+	}
+
 	start := time.Now()
 	bucketName := helpers.BucketGeoFromPropNameLSM(propName)
 
