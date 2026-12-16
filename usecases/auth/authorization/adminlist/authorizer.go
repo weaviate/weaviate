@@ -14,6 +14,7 @@ package adminlist
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/errors"
@@ -29,13 +30,14 @@ type Authorizer struct {
 	readOnlyGroups map[string]int
 }
 
-// New Authorizer using the AdminList method
+// New Authorizer using the AdminList method. Blank entries, e.g. from a trailing
+// comma, are dropped, so an empty username or group claim matches no list.
 func New(cfg Config) *Authorizer {
 	a := &Authorizer{}
-	a.addAdminUserList(cfg.Users)
-	a.addReadOnlyUserList(cfg.ReadOnlyUsers)
-	a.addAdminGroupList(cfg.Groups)
-	a.addReadOnlyGroupList(cfg.ReadOnlyGroups)
+	a.addAdminUserList(nonBlank(cfg.Users))
+	a.addReadOnlyUserList(nonBlank(cfg.ReadOnlyUsers))
+	a.addAdminGroupList(nonBlank(cfg.Groups))
+	a.addReadOnlyGroupList(nonBlank(cfg.ReadOnlyGroups))
 	return a
 }
 
@@ -130,6 +132,16 @@ func (a *Authorizer) addReadOnlyGroupList(groups []string) {
 	for _, group := range groups {
 		a.readOnlyGroups[group] = 1
 	}
+}
+
+func nonBlank(entries []string) []string {
+	kept := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if strings.TrimSpace(entry) != "" {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
 }
 
 func newAnonymousPrincipal() *models.Principal {
