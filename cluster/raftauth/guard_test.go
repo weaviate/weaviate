@@ -31,20 +31,16 @@ import (
 )
 
 func TestGuard(t *testing.T) {
-	t.Run("the enforcing gauge reads 1 only while the guard holds a secret and its setting is true", func(t *testing.T) {
-		for _, tc := range []struct {
-			secret  string
-			enforce bool
-			want    float64
-		}{
-			{secret: s1, enforce: false, want: 0},
-			{secret: s1, enforce: true, want: 1},
-			{secret: "", enforce: true, want: 0},
-		} {
-			g := newTestGuard(t, tc.enforce, tc.secret)
-			require.Equal(t, tc.enforce && tc.secret != "", g.Enforcing(), "secret %q, enforce %t", tc.secret, tc.enforce)
-			require.Equal(t, tc.want, enforcingGauge(g), "secret %q, enforce %t", tc.secret, tc.enforce)
-		}
+	t.Run("the enforcing gauge follows the setting with no call to ApplyEnforcementSetting", func(t *testing.T) {
+		g, enforce, reg := newMetricGuard()
+		require.Equal(t, 0.0, gauge(t, reg, "weaviate_raft_auth_enforcing"))
+
+		require.NoError(t, enforce.SetValue(true))
+		require.True(t, g.Enforcing())
+		require.Equal(t, 1.0, gauge(t, reg, "weaviate_raft_auth_enforcing"))
+
+		require.NoError(t, enforce.SetValue(false))
+		require.Equal(t, 0.0, gauge(t, reg, "weaviate_raft_auth_enforcing"))
 	})
 
 	t.Run("track after turning enforcement on refuses, and a connection tracked before is closed by it", func(t *testing.T) {
@@ -97,7 +93,6 @@ func TestGuard(t *testing.T) {
 		conn, peer := trackPipe(t, g)
 		g.ApplyEnforcementSetting()
 		require.Equal(t, 1, tracked(g), "applying an unchanged false setting closes nothing")
-		require.Equal(t, 0.0, enforcingGauge(g))
 
 		require.NoError(t, enforce.SetValue(true))
 		g.ApplyEnforcementSetting()
@@ -107,13 +102,11 @@ func TestGuard(t *testing.T) {
 		defer p.Close()
 		_, ok := g.track(c)
 		require.False(t, ok, "track refuses the next connection")
-		require.Equal(t, 1.0, enforcingGauge(g))
 
 		require.NoError(t, enforce.SetValue(false))
 		g.ApplyEnforcementSetting()
 		again, againPeer := trackPipe(t, g)
 		require.Equal(t, 1, tracked(g), "track accepts again")
-		require.Equal(t, 0.0, enforcingGauge(g))
 		requireOpen(t, again, againPeer)
 	})
 
@@ -327,6 +320,23 @@ func (timedOutConn) Read([]byte) (int, error) {
 	return 0, os.ErrDeadlineExceeded
 }
 
-func enforcingGauge(g *Guard) float64 {
-	return testutil.ToFloat64(g.enforcing)
+func newMetricGuard() (*Guard, *runtime.DynamicValue[bool], *prometheus.Registry) {
+	logger, _ := logrustest.NewNullLogger()
+	setting := runtime.NewDynamicValue(false)
+	reg := prometheus.NewPedanticRegistry()
+	return NewGuard(s1, setting, testNode, reg, logger), setting, reg
+}
+
+func gauge(t *testing.T, reg prometheus.Gatherer, name string) float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	for _, f := range families {
+		if f.GetName() == name {
+			require.Len(t, f.GetMetric(), 1)
+			return f.GetMetric()[0].GetGauge().GetValue()
+		}
+	}
+	t.Fatalf("gauge %s is not registered", name)
+	return 0
 }

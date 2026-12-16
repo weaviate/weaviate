@@ -101,6 +101,10 @@ func NewServer(
 	}
 }
 
+// maxJoinerTextLen caps the bytes of a joiner's node id and of its address in
+// JoinPeer's refusal log line. The requester chooses both, at any length.
+const maxJoinerTextLen = 512
+
 // raftAuthEnabled reports whether guard holds a raft auth secret. A nil guard
 // is disabled.
 func raftAuthEnabled(guard *raftauth.Guard) bool {
@@ -129,12 +133,13 @@ func (s *Server) JoinPeer(ctx context.Context, req *cmd.JoinPeerRequest) (*cmd.J
 		if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
 			remote = p.Addr.String()
 		}
+		id, addr := req.Id[:min(len(req.Id), maxJoinerTextLen)], req.Address[:min(len(req.Address), maxJoinerTextLen)]
 		s.log.WithFields(logrus.Fields{
 			"action":       "raft_auth_join_refused",
-			"node_id":      req.Id,
-			"node_address": req.Address,
+			"node_id":      id,
+			"node_address": addr,
 			"remote":       remote,
-		}).Warnf("refusing join request from %s for node %s: the connection did not complete the raft auth handshake", remote, req.Id)
+		}).Warnf("refusing join request from %s for node %s: the connection did not complete the raft auth handshake", remote, id)
 		return &cmd.JoinPeerResponse{}, status.Error(codes.PermissionDenied, "join request needs a raft auth handshake connection")
 	}
 

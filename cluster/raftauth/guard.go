@@ -71,8 +71,7 @@ type Guard struct {
 	enforce *runtime.DynamicValue[bool]
 	logger  logrus.FieldLogger
 
-	failures  *prometheus.CounterVec
-	enforcing prometheus.Gauge
+	failures *prometheus.CounterVec
 
 	// mu guards conns. Every ApplyEnforcementSetting call and every track call
 	// holds it, so none of them interleave.
@@ -83,7 +82,9 @@ type Guard struct {
 
 // NewGuard returns a Guard for node nodeID. An empty secret means no secret is
 // set: the guard then never enforces and registers no metric on reg, and every
-// method stays safe to call. A nil enforce reads as false.
+// method stays safe to call. A nil enforce reads as false. The enforcing gauge
+// is computed at scrape time. So it follows a change of the setting even when
+// no ApplyEnforcementSetting call follows it.
 func NewGuard(secret string, enforce *runtime.DynamicValue[bool], nodeID string, reg prometheus.Registerer, logger logrus.FieldLogger) *Guard {
 	g := &Guard{
 		enforce: enforce,
@@ -107,11 +108,15 @@ func NewGuard(secret string, enforce *runtime.DynamicValue[bool], nodeID string,
 		Name: "weaviate_raft_auth_handshake_failures_total",
 		Help: "Raft connections rejected by raft auth, by port and reason",
 	}, []string{"port", "reason"})
-	g.enforcing = r.NewGauge(prometheus.GaugeOpts{
+	r.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "weaviate_raft_auth_enforcing",
 		Help: "1 while this node enforces raft auth, 0 otherwise",
+	}, func() float64 {
+		if g.Enforcing() {
+			return 1
+		}
+		return 0
 	})
-	g.setEnforcingGauge(g.Enforcing())
 	g.logMissingSecret()
 	return g
 }
@@ -137,7 +142,6 @@ func (g *Guard) Enforcing() bool {
 func (g *Guard) ApplyEnforcementSetting() {
 	g.mu.Lock()
 	enforcing := g.Enforcing()
-	g.setEnforcingGauge(enforcing)
 	if enforcing {
 		g.closeTracked()
 	}
@@ -171,14 +175,6 @@ func (g *Guard) closeTracked() {
 		c.Conn.Close()
 		delete(g.conns, c)
 	}
-}
-
-func (g *Guard) setEnforcingGauge(enforcing bool) {
-	v := 0.0
-	if enforcing {
-		v = 1
-	}
-	g.enforcing.Set(v)
 }
 
 // track registers conn, which skipped TLS, so that ApplyEnforcementSetting can

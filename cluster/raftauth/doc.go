@@ -16,7 +16,9 @@
 // A node enforces raft auth when it holds the secret and its RAFT_AUTH_ENFORCE
 // setting is true. Each node decides for itself. The guard reads the setting on
 // every connection, so a change through the runtime overrides file applies
-// without a restart.
+// without a restart. The cluster is protected only once every voter enforces: a
+// node that does not enforce accepts plaintext Raft messages, and a party
+// without the secret can act on the cluster through it.
 //
 // Every node holding the secret derives the same certificate authority: HKDF of
 // the secret seeds its Ed25519 key, and its certificate template is fixed. Each
@@ -32,8 +34,10 @@
 // A legacy connection is one that does not start TLS: its first byte is not
 // 0x16. While the node does not enforce, the acceptor accepts and tracks it.
 // While the node enforces, the acceptor refuses it, and turning enforcement on
-// closes the tracked ones. A node with no secret closes a TLS connection and
-// logs it at Debug only.
+// closes the tracked ones. On port 8300, a node with no secret closes a TLS
+// connection and logs it at Debug only. On port 8301 it serves plain grpc,
+// since rpc.Server.Open installs the raft auth credentials only when a secret
+// is set.
 //
 // A node holding the secret always dials with TLS; a node with none dials in
 // plaintext. While the node does not enforce, the dialler redials in plaintext

@@ -124,6 +124,17 @@ func TestRaftAuthRollingEnable(t *testing.T) {
 				c.round(t)
 			}
 		}},
+		{"a node restarted after its setting is cleared accepts plaintext", func(t *testing.T) {
+			for n := range 3 {
+				// The environment and the emptied overrides file both leave
+				// the setting false. A node that enforces after this restart
+				// is acting on a setting it stored.
+				c.replace(t, n, nil)
+				c.requireAccepts(t, n)
+				c.settle(t, n)
+				c.round(t)
+			}
+		}},
 		{"released image serves the cluster again", c.replaceWithReleased},
 	}
 	for _, s := range steps {

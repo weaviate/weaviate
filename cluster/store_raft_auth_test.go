@@ -121,7 +121,7 @@ func TestRaftAuthProbe(t *testing.T) {
 }
 
 func TestApplyRaftAuthSetting(t *testing.T) {
-	t.Run("turning the setting on closes a tracked plaintext connection and sets the enforcing gauge to 1", func(t *testing.T) {
+	t.Run("turning the setting on closes a tracked plaintext connection and the enforcing gauge reads 1", func(t *testing.T) {
 		ms, reg := newRaftAuthStore(t, testRaftAuthSecret, false)
 		st := ms.store
 		initTestStore(t, st)
@@ -208,6 +208,46 @@ func TestStoreJoinRaftAuth(t *testing.T) {
 			requireNoServer(t, st, id)
 		}
 		require.Equal(t, []string{"127.0.0.1:1", "127.0.0.1:1"}, probe.addrs())
+	})
+
+	t.Run("a refused join logs and returns the joiner's id and address cut to 512 bytes", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, true)
+		hook := logrustest.NewLocal(ms.logger)
+		st := startRaftAuthLeaderFrom(t, ms).store
+		newFakeProbe(st, errProbe)
+		id, addr := strings.Repeat("i", 600), strings.Repeat("a", 600)
+		shownID, shownAddr := id[:512], addr[:512]
+
+		err := st.Join(id, addr, false)
+		require.ErrorIs(t, err, errProbe)
+		require.EqualError(t, err, fmt.Sprintf("node %s at %s did not prove the raft auth secret: probe failed", shownID, shownAddr))
+		requireNoServer(t, st, id)
+
+		refusals := joinRefusals(hook)
+		require.Len(t, refusals, 1)
+		require.Equal(t, logrus.WarnLevel, refusals[0].Level)
+		require.Equal(t, fmt.Sprintf("refusing join: node %s at %s did not prove the raft auth secret: probe failed", shownID, shownAddr), refusals[0].Message)
+		require.Equal(t, shownID, refusals[0].Data["id"])
+		require.Equal(t, shownAddr, refusals[0].Data["address"])
+	})
+
+	t.Run("a refused join logs the probe error cut to 512 bytes and returns it in full", func(t *testing.T) {
+		ms, _ := newRaftAuthStore(t, testRaftAuthSecret, true)
+		hook := logrustest.NewLocal(ms.logger)
+		st := startRaftAuthLeaderFrom(t, ms).store
+		st.setAuthProbe(func(_ context.Context, _, addr string) error {
+			return fmt.Errorf("%w: missing port in address %s", errProbe, addr)
+		})
+		addr := strings.Repeat("a", 600)
+		errText := "probe failed: missing port in address " + addr
+
+		err := st.Join("n2", addr, false)
+		require.ErrorIs(t, err, errProbe)
+		require.EqualError(t, err, fmt.Sprintf("node n2 at %s did not prove the raft auth secret: %s", addr[:512], errText))
+
+		refusals := joinRefusals(hook)
+		require.Len(t, refusals, 1)
+		require.Equal(t, fmt.Sprintf("refusing join: node n2 at %s did not prove the raft auth secret: %s", addr[:512], errText[:512]), refusals[0].Message)
 	})
 
 	t.Run("with no probe function an enforcing leader's join fails and adds nothing", func(t *testing.T) {
@@ -439,6 +479,16 @@ func raftServers(t *testing.T, st *Store) []raft.Server {
 	fut := st.raft.Load().GetConfiguration()
 	require.NoError(t, fut.Error())
 	return fut.Configuration().Servers
+}
+
+func joinRefusals(hook *logrustest.Hook) []*logrus.Entry {
+	var refusals []*logrus.Entry
+	for _, e := range hook.AllEntries() {
+		if e.Data["action"] == "raft_auth_join" {
+			refusals = append(refusals, e)
+		}
+	}
+	return refusals
 }
 
 // fakeProbe answers raft auth probes with one error.

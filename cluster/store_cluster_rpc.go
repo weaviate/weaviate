@@ -50,17 +50,27 @@ func (st *Store) Join(id, addr string, voter bool) error {
 	return st.assertFuture(rn.AddVoter(rID, rAddr, 0, 0))
 }
 
+// maxJoinerTextLen is the most bytes of joiner-chosen text that a refused join
+// shows. The joiner chooses its node id and address, at any length. Both are
+// cut in the refusal's log line and in its returned error. The probe error's
+// text is cut in the log line too, because it can repeat the address. The
+// returned error keeps the probe error in full. It goes back to the caller,
+// and this function does not log it.
+const maxJoinerTextLen = 512
+
 // probeJoiner checks that the joiner id at addr holds the raft auth secret.
 func (st *Store) probeJoiner(id, addr string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), raftAuthProbeTimeout)
 	defer cancel()
 	if err := st.probeAuth(ctx, id, addr); err != nil {
+		shownID, shownAddr := id[:min(len(id), maxJoinerTextLen)], addr[:min(len(addr), maxJoinerTextLen)]
+		errText := err.Error()
 		st.log.WithFields(logrus.Fields{
 			"action":  "raft_auth_join",
-			"id":      id,
-			"address": addr,
-		}).Warnf("refusing join: node %s at %s did not prove the raft auth secret: %v", id, addr, err)
-		return fmt.Errorf("node %s at %s did not prove the raft auth secret: %w", id, addr, err)
+			"id":      shownID,
+			"address": shownAddr,
+		}).Warnf("refusing join: node %s at %s did not prove the raft auth secret: %s", shownID, shownAddr, errText[:min(len(errText), maxJoinerTextLen)])
+		return fmt.Errorf("node %s at %s did not prove the raft auth secret: %w", shownID, shownAddr, err)
 	}
 	return nil
 }
