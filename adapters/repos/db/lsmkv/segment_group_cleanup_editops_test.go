@@ -158,6 +158,55 @@ func TestSegmentCleanerEditOps_DrainsWithCleanupIntervalDisabled(t *testing.T) {
 	require.False(t, cleaned)
 }
 
+// TestSegmentCleanerEditOps_RewritesSegmentUnderItsOwnName pins that a rewrite
+// on a bucket naming new segments with level and strategy keeps the segment's
+// own file name, whether or not that name carries them.
+func TestSegmentCleanerEditOps_RewritesSegmentUnderItsOwnName(t *testing.T) {
+	tests := []struct {
+		name            string
+		writtenWithInfo bool
+	}{
+		{name: "plain segment"},
+		{name: "segment with info in filename", writtenWithInfo: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			logger, _ := test.NewNullLogger()
+
+			openBucket := func(withInfo bool) *Bucket {
+				b, err := NewBucketCreator().NewBucket(ctx, dir, dir, logger, nil,
+					cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+					WithStrategy(StrategyReplace), WithClassName("TestClass"), WithWriteSegmentInfoIntoFileName(withInfo))
+				require.NoError(t, err)
+				b.SetMemtableThreshold(1e9)
+				return b
+			}
+
+			writer := openBucket(tt.writtenWithInfo)
+			require.NoError(t, writer.Put([]byte("k1"), []byte("v1")))
+			require.NoError(t, writer.FlushAndSwitch())
+			require.NoError(t, writer.Shutdown(ctx))
+			written := filesWithExt(t, dir, ".db")
+
+			bucket := openBucket(true)
+			t.Cleanup(func() { require.NoError(t, bucket.Shutdown(ctx)) })
+			editOps := newSegmentEditOpsWithLookup(bucket.disk.dir, "TestClass", staticResolver(map[OpType]OpTransformerFactory{
+				OpTypeRemoveTargetVectors: prefixTransformer,
+			}))
+			bucket.disk.editOps = editOps
+			require.NoError(t, editOps.RegisterOp("op1", OpDescriptor{Type: "remove_target_vectors", CreatedAt: 1}))
+			require.NoError(t, editOps.SnapshotSegments("op1", segIDsOf(bucket)))
+
+			drainEditOpsCleanup(t, bucket)
+
+			require.Equal(t, written, filesWithExt(t, dir, ".db"))
+		})
+	}
+}
+
 // TestSegmentCleanerEditOps_FactorylessOpRowsStayPending pins the
 // mixed-version gate AND its liveness: a rewrite strips only for the ops its
 // transformer was built from, so a factory-less op's rows are never marked
