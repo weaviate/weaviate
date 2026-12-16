@@ -117,6 +117,11 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 		return 0, err
 	}
 
+	if req.Type == api.ApplyRequest_TYPE_ADD_CLASS || req.Type == api.ApplyRequest_TYPE_RESTORE_CLASS {
+		st.classCreates.add(req.Class)
+		defer st.classCreates.done(req.Class)
+	}
+
 	// The change is validated, we can apply it in RAFT
 	fut := st.raft.Load().Apply(cmdBytes, st.applyTimeout)
 
@@ -135,12 +140,13 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 	return resp.Version, resp.Error
 }
 
-// applyCommittedIfClassMissing runs a barrier when the leader's schema does not
-// hold class. A follower can apply a committed ADD_CLASS before the leader's FSM
-// does, and the case-variant check cannot judge a class it cannot read.
+// applyCommittedIfClassMissing runs a barrier when the leader's schema lacks
+// class while this leader's create of it awaits apply. A follower may already
+// show the class, and the case-variant check cannot judge a class it cannot read.
 func (st *Store) applyCommittedIfClassMissing(class string) error {
 	rn := st.raft.Load()
-	if rn == nil || st.SchemaReader().ReadOnlyClass(class) != nil {
+	// classCreates first: ReadOnlyClass retries a missing class before answering.
+	if rn == nil || !st.classCreates.has(class) || st.SchemaReader().ReadOnlyClass(class) != nil {
 		return nil
 	}
 
@@ -149,6 +155,41 @@ func (st *Store) applyCommittedIfClassMissing(class string) error {
 		return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
 	}
 	return nil
+}
+
+// classCreates counts, per class, this leader's creates that may be committed
+// but not yet applied here. Earlier terms' creates are drained by
+// waitLeaderFSMCaughtUp. The zero value is ready to use.
+type classCreates struct {
+	mu    sync.Mutex
+	names map[string]int
+}
+
+func (c *classCreates) add(class string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.names == nil {
+		c.names = make(map[string]int)
+	}
+	c.names[class]++
+}
+
+// done drops the map once empty, so a burst of creates does not keep its buckets.
+func (c *classCreates) done(class string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.names[class]--; c.names[class] <= 0 {
+		delete(c.names, class)
+	}
+	if len(c.names) == 0 {
+		c.names = nil
+	}
+}
+
+func (c *classCreates) has(class string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.names[class] > 0
 }
 
 // admitPropose refuses a command whose namespace is not in a state that admits

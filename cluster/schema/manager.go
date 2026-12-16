@@ -468,8 +468,8 @@ func (s *SchemaManager) rejectCaseVariantProperties(class string, props []*model
 		}
 		return nil
 	}); err != nil {
-		// Store.Execute runs a barrier before this filter when the class is missing,
-		// so a class still missing here does not exist; the apply reports it.
+		// A class missing here is left to the apply. Store.Execute's barrier covers a
+		// create of it this leader has started, not one appended after this check.
 		return nil
 	}
 
