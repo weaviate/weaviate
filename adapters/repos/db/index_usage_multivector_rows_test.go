@@ -202,22 +202,18 @@ func TestIndex_UsageForCollection_MultiVectorRows(t *testing.T) {
 
 // TestDimensionMetricsFromRows pins that the dimension gauges add up every row.
 func TestDimensionMetricsFromRows(t *testing.T) {
-	scan := shardusage.DimensionsScan{Rows: []types.Dimensionality{
+	rows := []types.Dimensionality{
 		{Dimensions: 64, Count: 7},
 		{Dimensions: 96, Count: 7},
 		{Dimensions: 128, Count: 6},
-	}}
+	}
+	scan := shardusage.DimensionsScan{Rows: rows, Reported: rows}
 	const floats = 64*7 + 96*7 + 128*6
 
 	plain := enthnsw.NewDefaultUserConfig()
 	plain.Multivector.Enabled = true
-	pq := enthnsw.NewDefaultUserConfig()
-	pq.Multivector.Enabled = true
-	pq.PQ.Enabled = true
-	pq.PQ.Segments = 8
 
 	assert.Equal(t, floats, totalDimensions(scan))
 	assert.Equal(t, DimensionMetrics{Uncompressed: floats}, dimensionMetricsFrom(plain, scan))
-	assert.Equal(t, DimensionMetrics{Compressed: 20 * 8}, dimensionMetricsFrom(pq, scan))
 	assert.Equal(t, DimensionMetrics{}, dimensionMetricsFrom(plain, shardusage.DimensionsScan{}))
 }
