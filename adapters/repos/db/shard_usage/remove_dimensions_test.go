@@ -168,9 +168,9 @@ func TestRemoveTargetVectorDimensions(t *testing.T) {
 					assertCounts := func(t *testing.T, b *lsmkv.Bucket, when string) {
 						t.Helper()
 						for name, want := range tc.want {
-							scan, err := ScanTargetVectorDimensions(ctx, b, name, 0)
+							scan, err := ScanTargetVectorDimensions(ctx, b, name, ScanOpts{})
 							require.NoError(t, err)
-							require.Equal(t, want, scan.Raw.Count,
+							require.Equal(t, want, scan.TotalCount(),
 								"%s: doc count under %q after removing %q", when, name, tc.remove)
 						}
 					}

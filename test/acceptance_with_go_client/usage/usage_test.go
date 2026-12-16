@@ -866,10 +866,23 @@ func settledShardUsage(t *testing.T, c *client.Client, className, tenantName str
 func namedVectorDimensionalities(t require.TestingT, shard *usagetypes.ShardUsage) map[string]usagetypes.Dimensionality {
 	dimensionalities := make(map[string]usagetypes.Dimensionality, len(shard.NamedVectors))
 	for name, v := range namedVectors(t, shard) {
-		require.NotEmpty(t, v.Dimensionalities, "no dimensionality reported for vector %q", name)
+		require.Len(t, v.Dimensionalities, 1, "vector %q", name)
 		dimensionalities[name] = *v.Dimensionalities[0]
 	}
 	return dimensionalities
+}
+
+// allNamedVectorDimensionalities maps every named vector of a shard usage report to
+// all the dimensionalities it reports.
+func allNamedVectorDimensionalities(t require.TestingT, shard *usagetypes.ShardUsage) map[string][]usagetypes.Dimensionality {
+	all := make(map[string][]usagetypes.Dimensionality, len(shard.NamedVectors))
+	for name, v := range namedVectors(t, shard) {
+		require.NotEmpty(t, v.Dimensionalities, "no dimensionality reported for vector %q", name)
+		for _, dimensionality := range v.Dimensionalities {
+			all[name] = append(all[name], *dimensionality)
+		}
+	}
+	return all
 }
 
 func generateRandomVector(dimensionality int) []float32 {
@@ -1788,9 +1801,8 @@ func testUsageMuvera(t *testing.T, c *client.Client, debug string) {
 	regularVec := "regular"
 
 	const (
-		numObjects  = 20
-		tokenDim    = 32
-		fixedTokens = 3
+		numObjects = 20
+		tokenDim   = 32
 
 		ksim         = 4
 		dprojections = 16
@@ -1798,10 +1810,16 @@ func testUsageMuvera(t *testing.T, c *client.Client, debug string) {
 		encodedDims  = repetitions * (1 << ksim) * dprojections
 	)
 
-	expected := map[string]usagetypes.Dimensionality{
-		muveraVec:  {Dimensions: encodedDims, Count: numObjects},
-		colbertVec: {Dimensions: fixedTokens * tokenDim, Count: numObjects},
-		regularVec: {Dimensions: tokenDim, Count: numObjects},
+	// varying token counts spread the objects over three dimensions rows
+	tokens := func(i int) int { return 2 + i%3 }
+	expected := map[string][]usagetypes.Dimensionality{
+		muveraVec: {{Dimensions: encodedDims, Count: numObjects}},
+		colbertVec: {
+			{Dimensions: 2 * tokenDim, Count: 7},
+			{Dimensions: 3 * tokenDim, Count: 7},
+			{Dimensions: 4 * tokenDim, Count: 6},
+		},
+		regularVec: {{Dimensions: tokenDim, Count: numObjects}},
 	}
 
 	multivectorIndexConfig := func(muvera bool) map[string]any {
@@ -1857,10 +1875,8 @@ func testUsageMuvera(t *testing.T, c *client.Client, debug string) {
 				"name": fmt.Sprintf("name %d", i),
 			},
 			Vectors: models.Vectors{
-				// varying token counts spread the raw dims over several rows, so a
-				// single-row report cannot reach the full count
-				muveraVec:  generateRandomMultiVector(2+i%3, tokenDim),
-				colbertVec: generateRandomMultiVector(fixedTokens, tokenDim),
+				muveraVec:  generateRandomMultiVector(tokens(i), tokenDim),
+				colbertVec: generateRandomMultiVector(tokens(i), tokenDim),
 				regularVec: generateRandomVector(tokenDim),
 			},
 		}
@@ -1885,7 +1901,7 @@ func testUsageMuvera(t *testing.T, c *client.Client, debug string) {
 		if expectedStatus == models.TenantActivityStatusACTIVE {
 			require.Equal(t, expectedObjects, shard.ObjectsCount)
 		}
-		require.Equal(t, expected, namedVectorDimensionalities(t, shard))
+		require.Equal(t, expected, allNamedVectorDimensionalities(t, shard))
 
 		for _, v := range shard.NamedVectors {
 			if v.Name != muveraVec {

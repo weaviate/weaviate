@@ -284,9 +284,9 @@ func dimensionsAfterCrash(t *testing.T, ctx context.Context, s *Shard, targetVec
 	crashed := t.TempDir()
 	copyDirTree(t, filepath.Join(s.path(), "lsm", helpers.DimensionsBucketLSM),
 		filepath.Join(crashed, s.name, "lsm", helpers.DimensionsBucketLSM))
-	got, err := shardusage.CalculateUnloadedDimensionsUsage(ctx, logrus.New(), crashed, s.name, targetVector)
+	got, err := shardusage.CalculateUnloadedDimensionsUsage(ctx, logrus.New(), crashed, s.name, targetVector, shardusage.ScanOpts{})
 	require.NoError(t, err)
-	return got.Count * got.Dimensions
+	return got.TotalDimensions()
 }
 
 // TestDropVectorIndex_DimensionsClearStopsWhenShardIsDropped pins that a clear
@@ -309,9 +309,9 @@ func TestDropVectorIndex_DimensionsClearStopsWhenShardIsDropped(t *testing.T) {
 		"the clear has to stop, and say why")
 
 	scan, err := shardusage.ScanTargetVectorDimensions(ctx,
-		s.store.Bucket(helpers.DimensionsBucketLSM), dropDimsDropped, 0)
+		s.store.Bucket(helpers.DimensionsBucketLSM), dropDimsDropped, shardusage.ScanOpts{})
 	require.NoError(t, err)
-	require.Equal(t, rows, scan.Raw.Count,
+	require.Equal(t, rows, scan.TotalCount(),
 		"the clear kept deleting after its shard's drop cancelled it")
 }
 

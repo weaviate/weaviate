@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
-	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
+	shardusage "github.com/weaviate/weaviate/adapters/repos/db/shard_usage"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	flatent "github.com/weaviate/weaviate/entities/vectorindex/flat"
@@ -216,7 +216,7 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 	}
 	// No pin is left or can start, so the figures are exact; read before shut, so a panic leaves the shard serving.
 	var count int64
-	var dims *map[string]usagetypes.Dimensionality
+	var dims *map[string]shardusage.DimensionsScan
 	var compression *map[string]bool
 	capture := func() {
 		// Not cancellable, like the teardown: a stopped policy must not leave the figures unknown.
@@ -287,17 +287,17 @@ func (l *LazyLoadShard) countBeforeTeardown(ctx context.Context, shard *Shard) i
 	return int64(count)
 }
 
-// dimensionsBeforeTeardown is each target vector's raw dimensionality of a shard
+// dimensionsBeforeTeardown is each target vector's raw dimensions rows of a shard
 // an unload is about to mark shut, read like countBeforeTeardown, or nil if one cannot
 // be read or the gauges are off, which the disk fallback covers once they are
 // back on. The figures are raw, so the observer applies the vector index config
 // current at each pass, as a reload would.
-func (l *LazyLoadShard) dimensionsBeforeTeardown(ctx context.Context, shard *Shard) *map[string]usagetypes.Dimensionality {
+func (l *LazyLoadShard) dimensionsBeforeTeardown(ctx context.Context, shard *Shard) *map[string]shardusage.DimensionsScan {
 	if !shard.index.Config.TrackVectorDimensions || shard.index.Config.DisableDimensionMetrics.Get() {
 		return nil
 	}
 	configs := shard.index.GetVectorIndexConfigs()
-	dims := make(map[string]usagetypes.Dimensionality, len(configs))
+	dims := make(map[string]shardusage.DimensionsScan, len(configs))
 	for targetVector := range configs {
 		d, err := shard.calcTargetVectorDimensions(ctx, targetVector)
 		if err != nil {

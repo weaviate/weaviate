@@ -579,7 +579,7 @@ func TestCalculateUnloadedDimensionsUsage_Concurrent(t *testing.T) {
 			defer wg.Done()
 			<-start
 			for range 10 {
-				if _, err := CalculateUnloadedDimensionsUsage(ctx, logger, dirName, tenantName, "text"); err != nil {
+				if _, err := CalculateUnloadedDimensionsUsage(ctx, logger, dirName, tenantName, "text", ScanOpts{}); err != nil {
 					errs <- err
 				}
 			}
@@ -588,7 +588,7 @@ func TestCalculateUnloadedDimensionsUsage_Concurrent(t *testing.T) {
 			defer wg.Done()
 			<-start
 			for range 10 {
-				if _, err := CalculateUnloadedDimensionsUsageAll(ctx, logger, dirName, tenantName, map[string]int{"text": 0}); err != nil {
+				if _, err := CalculateUnloadedDimensionsUsageAll(ctx, logger, dirName, tenantName, map[string]ScanOpts{"text": {}}); err != nil {
 					errs <- err
 				}
 			}
@@ -600,6 +600,22 @@ func TestCalculateUnloadedDimensionsUsage_Concurrent(t *testing.T) {
 	for err := range errs {
 		require.NoError(t, err)
 	}
+}
+
+func totalCount(rows []types.Dimensionality) int {
+	total := 0
+	for _, row := range rows {
+		total += row.Count
+	}
+	return total
+}
+
+func totalDimensions(rows []types.Dimensionality) int {
+	total := 0
+	for _, row := range rows {
+		total += row.Count * row.Dimensions
+	}
+	return total
 }
 
 // writeDims writes the dimensions-bucket row of a target vector, in whichever strategy the
@@ -638,30 +654,36 @@ func TestCalculateUnloadedDimensionsUsageAll(t *testing.T) {
 
 	writeDims(t, b, "text", 128, []uint64{1, 2, 3, 4, 5})
 	writeDims(t, b, "image", 512, []uint64{1, 2, 3})
+	writeDims(t, b, "colbert", 64, []uint64{1, 2})
+	writeDims(t, b, "colbert", 96, []uint64{3, 4, 5})
 	require.NoError(t, b.FlushMemtable())
 	require.NoError(t, b.Shutdown(ctx))
 
-	targetVectors := map[string]int{"text": 0, "image": 0, "missing": 0}
+	colbertRows := []types.Dimensionality{{Dimensions: 64, Count: 2}, {Dimensions: 96, Count: 3}}
+	targetVectors := map[string]ScanOpts{"text": {}, "image": {}, "colbert": {MultiVector: true}, "missing": {}}
 	all, err := CalculateUnloadedDimensionsUsageAll(ctx, logger, dirName, tenantName, targetVectors)
 	require.NoError(t, err)
 	require.Len(t, all, len(targetVectors))
-	assert.Equal(t, types.Dimensionality{Dimensions: 128, Count: 5}, all["text"].Reported)
-	assert.Equal(t, types.Dimensionality{Dimensions: 512, Count: 3}, all["image"].Reported)
+	assert.Equal(t, []types.Dimensionality{{Dimensions: 128, Count: 5}}, all["text"].Reported)
+	assert.Equal(t, []types.Dimensionality{{Dimensions: 512, Count: 3}}, all["image"].Reported)
+	assert.Equal(t, colbertRows, all["colbert"].Reported)
 	assert.Equal(t, DimensionsScan{}, all["missing"])
 
 	// parity with the single-vector variant
-	for targetVector := range targetVectors {
-		single, err := CalculateUnloadedDimensionsUsage(ctx, logger, dirName, tenantName, targetVector)
+	for targetVector, opts := range targetVectors {
+		single, err := CalculateUnloadedDimensionsUsage(ctx, logger, dirName, tenantName, targetVector, opts)
 		require.NoError(t, err)
-		assert.Equal(t, all[targetVector].Raw, single, targetVector)
+		assert.Equal(t, all[targetVector], single, targetVector)
 	}
 
 	withEncoded, err := CalculateUnloadedDimensionsUsageAll(ctx, logger, dirName, tenantName,
-		map[string]int{"text": 2560, "image": 0})
+		map[string]ScanOpts{"text": {EncodedDimensions: 2560}, "image": {}, "colbert": {MultiVector: true, EncodedDimensions: 2560}})
 	require.NoError(t, err)
-	assert.Equal(t, types.Dimensionality{Dimensions: 2560, Count: 5}, withEncoded["text"].Reported)
-	assert.Equal(t, types.Dimensionality{Dimensions: 128, Count: 5}, withEncoded["text"].Raw)
-	assert.Equal(t, types.Dimensionality{Dimensions: 512, Count: 3}, withEncoded["image"].Reported)
+	assert.Equal(t, []types.Dimensionality{{Dimensions: 2560, Count: 5}}, withEncoded["text"].Reported)
+	assert.Equal(t, []types.Dimensionality{{Dimensions: 128, Count: 5}}, withEncoded["text"].Rows)
+	assert.Equal(t, []types.Dimensionality{{Dimensions: 512, Count: 3}}, withEncoded["image"].Reported)
+	assert.Equal(t, []types.Dimensionality{{Dimensions: 2560, Count: 5}}, withEncoded["colbert"].Reported)
+	assert.Equal(t, colbertRows, withEncoded["colbert"].Rows)
 
 	// no target vectors → nothing to calculate, no bucket open
 	none, err := CalculateUnloadedDimensionsUsageAll(ctx, logger, dirName, tenantName, nil)
@@ -695,85 +717,131 @@ func TestScanTargetVectorDimensions(t *testing.T) {
 		{targetVector: "colbert", dims: 1280, docIDs: []uint64{1, 2}},
 		{targetVector: "colbert", dims: 2560, docIDs: []uint64{3, 4, 5}},
 		{targetVector: "colbert", dims: 12800, docIDs: []uint64{6}},
+		// keys hold the dimensions little-endian, so this row sorts after 12800 in the bucket
+		{targetVector: "colbert", dims: 1281, docIDs: []uint64{9}},
 		{targetVector: "novectors", dims: 0, docIDs: []uint64{1, 2, 3}},
 	}
 
+	colbertRows := []types.Dimensionality{
+		{Dimensions: 1280, Count: 2},
+		{Dimensions: 1281, Count: 1},
+		{Dimensions: 2560, Count: 3},
+		{Dimensions: 12800, Count: 1},
+	}
+	one := func(dims, count int) []types.Dimensionality {
+		return []types.Dimensionality{{Dimensions: dims, Count: count}}
+	}
+
 	tests := []struct {
-		name              string
-		targetVector      string
-		encodedDimensions int
-		expectedRaw       types.Dimensionality
-		expectedReported  types.Dimensionality
+		name             string
+		targetVector     string
+		opts             ScanOpts
+		expectedRows     []types.Dimensionality
+		expectedReported []types.Dimensionality
 	}{
 		{
 			name:             "no other name shares the prefix",
 			targetVector:     "image",
-			expectedRaw:      types.Dimensionality{Dimensions: 512, Count: 4},
-			expectedReported: types.Dimensionality{Dimensions: 512, Count: 4},
+			expectedRows:     one(512, 4),
+			expectedReported: one(512, 4),
 		},
 		{
 			name:             "name is a prefix of two longer names",
 			targetVector:     "text",
-			expectedRaw:      types.Dimensionality{Dimensions: 384, Count: 3},
-			expectedReported: types.Dimensionality{Dimensions: 384, Count: 3},
+			expectedRows:     one(384, 3),
+			expectedReported: one(384, 3),
 		},
 		{
 			name:             "name extends a shorter name",
 			targetVector:     "texts",
-			expectedRaw:      types.Dimensionality{Dimensions: 256, Count: 2},
-			expectedReported: types.Dimensionality{Dimensions: 256, Count: 2},
+			expectedRows:     one(256, 2),
+			expectedReported: one(256, 2),
 		},
 		{
 			name:             "name extends a shorter name and precedes a sibling",
 			targetVector:     "textbook",
-			expectedRaw:      types.Dimensionality{Dimensions: 192, Count: 5},
-			expectedReported: types.Dimensionality{Dimensions: 192, Count: 5},
+			expectedRows:     one(192, 5),
+			expectedReported: one(192, 5),
 		},
 		{
 			name:             "unnamed vector alongside named ones",
 			targetVector:     "",
-			expectedRaw:      types.Dimensionality{Dimensions: 128, Count: 6},
-			expectedReported: types.Dimensionality{Dimensions: 128, Count: 6},
+			expectedRows:     one(128, 6),
+			expectedReported: one(128, 6),
 		},
 		{
-			name:             "vector without entries",
-			targetVector:     "missing",
-			expectedRaw:      types.Dimensionality{},
-			expectedReported: types.Dimensionality{},
+			name:         "vector without entries",
+			targetVector: "missing",
 		},
 		{
-			name:              "muvera vector sums the count across all its rows",
-			targetVector:      "colbert",
-			encodedDimensions: encodedDims,
-			expectedRaw:       types.Dimensionality{Dimensions: 1280, Count: 2},
-			expectedReported:  types.Dimensionality{Dimensions: encodedDims, Count: 6},
-		},
-		{
-			name:             "muvera vector without muvera reporting keeps the raw reading",
+			name:             "multi-vector reports every row in numeric order",
 			targetVector:     "colbert",
-			expectedRaw:      types.Dimensionality{Dimensions: 1280, Count: 2},
-			expectedReported: types.Dimensionality{Dimensions: 1280, Count: 2},
+			opts:             ScanOpts{MultiVector: true},
+			expectedRows:     colbertRows,
+			expectedReported: colbertRows,
 		},
 		{
-			name:              "muvera single-vector name is unaffected by the summing",
-			targetVector:      "image",
-			encodedDimensions: encodedDims,
-			expectedRaw:       types.Dimensionality{Dimensions: 512, Count: 4},
-			expectedReported:  types.Dimensionality{Dimensions: encodedDims, Count: 4},
+			name:             "muvera vector sums the count across all its rows",
+			targetVector:     "colbert",
+			opts:             ScanOpts{MultiVector: true, EncodedDimensions: encodedDims},
+			expectedRows:     colbertRows,
+			expectedReported: one(encodedDims, 7),
 		},
 		{
-			name:              "muvera vector with only objects without a vector",
-			targetVector:      "novectors",
-			encodedDimensions: encodedDims,
-			expectedRaw:       types.Dimensionality{},
-			expectedReported:  types.Dimensionality{},
+			name:             "encoded dimensions alone read every row",
+			targetVector:     "colbert",
+			opts:             ScanOpts{EncodedDimensions: encodedDims},
+			expectedRows:     colbertRows,
+			expectedReported: one(encodedDims, 7),
 		},
 		{
-			name:              "muvera vector without entries",
-			targetVector:      "missing",
-			encodedDimensions: encodedDims,
-			expectedRaw:       types.Dimensionality{},
-			expectedReported:  types.Dimensionality{},
+			name:             "scanned as a single vector stops at the first complete row",
+			targetVector:     "colbert",
+			expectedRows:     one(1280, 2),
+			expectedReported: one(1280, 2),
+		},
+		{
+			name:             "multi-vector whose objects share one token count has one row",
+			targetVector:     "image",
+			opts:             ScanOpts{MultiVector: true},
+			expectedRows:     one(512, 4),
+			expectedReported: one(512, 4),
+		},
+		{
+			name:             "multi-vector name that is a prefix of longer names reads only its own rows",
+			targetVector:     "text",
+			opts:             ScanOpts{MultiVector: true},
+			expectedRows:     one(384, 3),
+			expectedReported: one(384, 3),
+		},
+		{
+			name:             "unnamed multi-vector skips the rows of named vectors",
+			targetVector:     "",
+			opts:             ScanOpts{MultiVector: true},
+			expectedRows:     one(128, 6),
+			expectedReported: one(128, 6),
+		},
+		{
+			name:             "muvera single-row name is unaffected by the summing",
+			targetVector:     "image",
+			opts:             ScanOpts{MultiVector: true, EncodedDimensions: encodedDims},
+			expectedRows:     one(512, 4),
+			expectedReported: one(encodedDims, 4),
+		},
+		{
+			name:         "multi-vector with only objects without a vector",
+			targetVector: "novectors",
+			opts:         ScanOpts{MultiVector: true},
+		},
+		{
+			name:         "muvera vector with only objects without a vector",
+			targetVector: "novectors",
+			opts:         ScanOpts{MultiVector: true, EncodedDimensions: encodedDims},
+		},
+		{
+			name:         "muvera vector without entries",
+			targetVector: "missing",
+			opts:         ScanOpts{MultiVector: true, EncodedDimensions: encodedDims},
 		},
 	}
 
@@ -797,10 +865,12 @@ func TestScanTargetVectorDimensions(t *testing.T) {
 
 				for _, tt := range tests {
 					t.Run(tt.name, func(t *testing.T) {
-						scan, err := ScanTargetVectorDimensions(ctx, b, tt.targetVector, tt.encodedDimensions)
+						scan, err := ScanTargetVectorDimensions(ctx, b, tt.targetVector, tt.opts)
 						require.NoError(t, err)
-						assert.Equal(t, tt.expectedRaw, scan.Raw, "raw reading")
+						assert.Equal(t, tt.expectedRows, scan.Rows, "rows")
 						assert.Equal(t, tt.expectedReported, scan.Reported, "reported reading")
+						assert.Equal(t, totalCount(tt.expectedRows), scan.TotalCount(), "total count")
+						assert.Equal(t, totalDimensions(tt.expectedRows), scan.TotalDimensions(), "total dimensions")
 					})
 				}
 			})
@@ -814,7 +884,7 @@ func TestScanTargetVectorDimensions(t *testing.T) {
 		require.NoError(t, err)
 		defer b.Shutdown(ctx)
 
-		_, err = ScanTargetVectorDimensions(ctx, b, "text", 0)
+		_, err = ScanTargetVectorDimensions(ctx, b, "text", ScanOpts{})
 		require.Error(t, err)
 	})
 }

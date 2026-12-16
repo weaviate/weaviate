@@ -34,7 +34,6 @@ import (
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/cluster/replication/changelog"
 	"github.com/weaviate/weaviate/cluster/router/types"
-	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/backup"
@@ -71,8 +70,8 @@ type LazyLoadShard struct {
 	// coldCount mirrors unloadedCount, -1 while unknown, for readers that must not take mutex; an
 	// idle unload sets it before its teardown, see countBeforeTeardown.
 	coldCount atomic.Int64
-	// savedDims is each target vector's raw dimensionality at the last idle unload, nil while unknown; reset like coldCount.
-	savedDims        atomic.Pointer[map[string]usagetypes.Dimensionality]
+	// savedDims is each target vector's raw dimensions rows at the last idle unload, nil while unknown; reset like coldCount.
+	savedDims        atomic.Pointer[map[string]shardusage.DimensionsScan]
 	mutex            sync.Mutex
 	memMonitor       memwatch.AllocChecker
 	shardLoadLimiter *loadlimiter.LoadLimiter
@@ -565,10 +564,10 @@ func (l *LazyLoadShard) idleUnloadedCompressed() bool {
 	return false
 }
 
-// idleUnloadedDimensionality is each target vector's raw dimensionality of a
+// idleUnloadedDimensionality is each target vector's raw dimensions rows of a
 // shard an idle unload closed, read lock-free; ok is false for any other shard
 // and while the figures are unknown.
-func (l *LazyLoadShard) idleUnloadedDimensionality() (dims map[string]usagetypes.Dimensionality, ok bool) {
+func (l *LazyLoadShard) idleUnloadedDimensionality() (dims map[string]shardusage.DimensionsScan, ok bool) {
 	if !l.idleUnloaded.Load() {
 		return nil, false
 	}
@@ -1062,11 +1061,12 @@ func (l *LazyLoadShard) Dimensions(ctx context.Context, targetVector string) (in
 
 	// For unloaded shards, get dimensions from unloaded shard/tenant calculation
 	idx := l.shardOpts.index
-	dimensionality, err := shardusage.CalculateUnloadedDimensionsUsage(ctx, idx.logger, idx.path(), l.shardOpts.name, targetVector)
+	opts := dimensionsScanOpts(idx.GetVectorIndexConfigs()[targetVector])
+	scan, err := shardusage.CalculateUnloadedDimensionsUsage(ctx, idx.logger, idx.path(), l.shardOpts.name, targetVector, opts)
 	if err != nil {
 		return 0, err
 	}
-	return dimensionality.Count * dimensionality.Dimensions, nil
+	return totalDimensions(scan), nil
 }
 
 func (l *LazyLoadShard) QuantizedDimensions(ctx context.Context, targetVector string, segments int) (int, error) {

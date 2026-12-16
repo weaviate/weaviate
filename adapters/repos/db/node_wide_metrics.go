@@ -23,7 +23,6 @@ import (
 	"github.com/sirupsen/logrus"
 
 	shardusage "github.com/weaviate/weaviate/adapters/repos/db/shard_usage"
-	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/tenantactivity"
@@ -721,9 +720,9 @@ func (l *LazyLoadShard) coldDimensionMetrics(ctx context.Context, configs map[st
 	}
 
 	idx := l.shardOpts.index
-	targets := make(map[string]int, len(configs))
-	for targetVector := range configs {
-		targets[targetVector] = 0
+	targets := make(map[string]shardusage.ScanOpts, len(configs))
+	for targetVector, cfg := range configs {
+		targets[targetVector] = dimensionsScanOpts(cfg)
 	}
 	scans, err := shardusage.CalculateUnloadedDimensionsUsageAll(ctx, idx.logger, idx.path(), l.shardOpts.name, targets)
 	if err != nil {
@@ -731,16 +730,12 @@ func (l *LazyLoadShard) coldDimensionMetrics(ctx context.Context, configs map[st
 			Warnf("read the vector dimensions of an unloaded shard; it is skipped until they can be read: %v", err)
 		return DimensionMetrics{}, false
 	}
-	dims := make(map[string]usagetypes.Dimensionality, len(scans))
-	for targetVector, scan := range scans {
-		dims[targetVector] = scan.Raw
-	}
-	l.savedDims.Store(&dims)
-	return savedDimensionMetrics(configs, dims), true
+	l.savedDims.Store(&scans)
+	return savedDimensionMetrics(configs, scans), true
 }
 
 // savedDimensionMetrics applies the current configs to saved raw figures; a vector missing from either counts 0, as after a reload.
-func savedDimensionMetrics(configs map[string]schemaConfig.VectorIndexConfig, dims map[string]usagetypes.Dimensionality) DimensionMetrics {
+func savedDimensionMetrics(configs map[string]schemaConfig.VectorIndexConfig, dims map[string]shardusage.DimensionsScan) DimensionMetrics {
 	var total DimensionMetrics
 	for targetVector, cfg := range configs {
 		if d, ok := dims[targetVector]; ok {
@@ -784,7 +779,7 @@ func calcVectorDimensionMetrics(ctx context.Context, sl ShardLike, vecName strin
 
 // dimensionMetricsFrom is calcVectorDimensionMetrics for a vector's raw figures,
 // multiplied out as Shard.Dimensions and Shard.QuantizedDimensions do.
-func dimensionMetricsFrom(vecCfg schemaConfig.VectorIndexConfig, d usagetypes.Dimensionality) DimensionMetrics {
+func dimensionMetricsFrom(vecCfg schemaConfig.VectorIndexConfig, d shardusage.DimensionsScan) DimensionMetrics {
 	dimInfo := GetDimensionCategoryLegacy(vecCfg)
 	if dimInfo.category == DimensionCategoryPQ {
 		return DimensionMetrics{Uncompressed: 0, Compressed: quantizedDimensions(d, dimInfo.segments)}

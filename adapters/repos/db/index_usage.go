@@ -338,7 +338,7 @@ func (i *Index) calculateLoadedShardUsage(ctx context.Context, shard *Shard, exa
 		return nil, err
 	}
 
-	vectorStorageSize, uncompressedVectorSize, dimensionalities, err := shard.VectorStorageUsage(ctx, lsmPath, directories)
+	vectorStorageSize, uncompressedVectorSize, dimensionsScans, err := shard.VectorStorageUsage(ctx, lsmPath, directories)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +364,7 @@ func (i *Index) calculateLoadedShardUsage(ctx context.Context, shard *Shard, exa
 		IndexStorageBytes:     indexUsage,                                                                 // lsm property folders and dimensions folder
 		FullShardStorageBytes: vectorCommitLogsStorageSize + otherNonLSMFoldersStorageSize + indexUsage + uint64(objectStorageSize) + uint64(vectorStorageSize),
 	}
-	shardUsage.NamedVectors, err = i.vectorUsages(ctx, shard, dimensionalities)
+	shardUsage.NamedVectors, err = i.vectorUsages(ctx, shard, dimensionsScans)
 	if err != nil {
 		return nil, err
 	}
@@ -372,9 +372,9 @@ func (i *Index) calculateLoadedShardUsage(ctx context.Context, shard *Shard, exa
 }
 
 // vectorUsages builds the usage entry of every vector index of a loaded shard.
-// dimensionalities holds the raw dimensions [Shard.VectorStorageUsage] already read
-// from the dimensions bucket; whatever it cannot answer is read on demand.
-func (i *Index) vectorUsages(ctx context.Context, shard *Shard, dimensionalities map[string]types.Dimensionality) (types.VectorsUsage, error) {
+// scans holds the dimensions rows [Shard.VectorStorageUsage] already read from the
+// dimensions bucket; whatever it cannot answer is read on demand.
+func (i *Index) vectorUsages(ctx context.Context, shard *Shard, scans map[string]shardusage.DimensionsScan) (types.VectorsUsage, error) {
 	vectorConfigs := i.GetVectorIndexConfigs()
 	var usages types.VectorsUsage
 	if err := shard.ForEachVectorIndex(func(targetVector string, vectorIndex VectorIndex) error {
@@ -402,16 +402,19 @@ func (i *Index) vectorUsages(ctx context.Context, shard *Shard, dimensionalities
 		}
 		dimInfo := GetDimensionCategory(vectorIndexConfig, isDynamicUpgraded)
 
-		// a target vector added since VectorStorageUsage ran is missing from the map, and
-		// MUVERA reports encoded dimensions that the raw scan does not carry
-		encodedDimensions := i.muveraEncodedDimensions(shard.Name(), targetVector, vectorIndexConfig)
-		dimensionality, cached := dimensionalities[targetVector]
-		if !cached || encodedDimensions > 0 {
-			scan, err := shard.DimensionsUsage(ctx, targetVector, encodedDimensions)
-			if err != nil {
+		opts := dimensionsScanOpts(vectorIndexConfig)
+		opts.EncodedDimensions = i.muveraEncodedDimensions(shard.Name(), targetVector, vectorIndexConfig)
+		scan, cached := scans[targetVector]
+		switch {
+		case !cached:
+			// a target vector added since VectorStorageUsage ran is missing from the map
+			var err error
+			if scan, err = shard.DimensionsUsage(ctx, targetVector, opts); err != nil {
 				return err
 			}
-			dimensionality = scan.Reported
+		case opts.EncodedDimensions > 0 && len(scan.Rows) > 0:
+			// the cached scan knows no MUVERA encoding
+			scan.Reported = []types.Dimensionality{{Dimensions: opts.EncodedDimensions, Count: scan.TotalCount()}}
 		}
 
 		usages = append(usages, &types.VectorUsage{
@@ -419,10 +422,10 @@ func (i *Index) vectorUsages(ctx context.Context, shard *Shard, dimensionalities
 			Compression:            dimInfo.category.String(),
 			VectorIndexType:        indexType,
 			IsDynamic:              isDynamic,
-			VectorCompressionRatio: vectorCompressionRatio(vectorIndex.CompressionStats(), dimensionality.Dimensions),
+			VectorCompressionRatio: vectorCompressionRatio(vectorIndex.CompressionStats(), scan.ReportedDimensions()),
 			Bits:                   dimInfo.bits,
 			MultiVectorConfig:      multiVectorConfigFromConfig(vectorIndexConfig),
-			Dimensionalities:       trackedDimensionalities(dimensionality),
+			Dimensionalities:       trackedDimensionalities(scan.Reported),
 		})
 		return nil
 	}); err != nil {
@@ -432,14 +435,21 @@ func (i *Index) vectorUsages(ctx context.Context, shard *Shard, dimensionalities
 	return usages, nil
 }
 
-// trackedDimensionalities wraps one target vector's dimensionality for the report,
-// and returns nothing when nothing was tracked. A configured vector holding no data
-// has no dimensionality to bill, rather than one of zero.
-func trackedDimensionalities(dimensionality types.Dimensionality) []*types.Dimensionality {
-	if dimensionality.Count <= 0 && dimensionality.Dimensions <= 0 {
-		return nil
+// trackedDimensionalities wraps one target vector's reported dimensionalities for the
+// report, and returns nothing when nothing was tracked. A configured vector holding no
+// data has no dimensionality to bill, rather than one of zero.
+func trackedDimensionalities(reported []types.Dimensionality) []*types.Dimensionality {
+	var tracked []*types.Dimensionality
+	for _, dimensionality := range reported {
+		if dimensionality.Count <= 0 && dimensionality.Dimensions <= 0 {
+			continue
+		}
+		tracked = append(tracked, &types.Dimensionality{
+			Dimensions: dimensionality.Dimensions,
+			Count:      dimensionality.Count,
+		})
 	}
-	return []*types.Dimensionality{&dimensionality}
+	return tracked
 }
 
 // unloadedVectorState is what a shard's files say about one target vector that
@@ -485,7 +495,7 @@ func (i *Index) unloadedVectorState(shardName, targetVector, indexID string, met
 // shard from its schema config, the dimensions read off disk, and what the shard's
 // files say about the index the config asks for.
 func unloadedVectorUsage(targetVector string, vectorConfig models.VectorConfig,
-	dimensionality types.Dimensionality, state unloadedVectorState,
+	scan shardusage.DimensionsScan, state unloadedVectorState,
 ) (*types.VectorUsage, error) {
 	vectorIndexConfig, ok := vectorConfig.VectorIndexConfig.(schemaConfig.VectorIndexConfig)
 	if !ok {
@@ -497,10 +507,10 @@ func unloadedVectorUsage(targetVector string, vectorConfig models.VectorConfig,
 		Name:                   targetVector,
 		Compression:            dimInfo.category.String(),
 		Bits:                   dimInfo.bits,
-		VectorCompressionRatio: dimInfo.compressionRatio(dimensionality.Dimensions, state.quantizedVectorsExist),
+		VectorCompressionRatio: dimInfo.compressionRatio(scan.ReportedDimensions(), state.quantizedVectorsExist),
 		VectorIndexType:        vectorIndexConfig.IndexType(),
 		IsDynamic:              vectorConfig.VectorIndexType == common.IndexTypeDynamic,
-		Dimensionalities:       trackedDimensionalities(dimensionality),
+		Dimensionalities:       trackedDimensionalities(scan.Reported),
 		MultiVectorConfig:      multiVectorConfigFromConfig(vectorIndexConfig),
 	}
 	if vectorUsage.IsDynamic {
@@ -574,17 +584,19 @@ func (i *Index) calculateUnloadedShardUsage(ctx context.Context, shardName strin
 	}
 
 	// Get named vector data for cold shards from schema configuration
-	encodedDimensions := make(map[string]int, len(vectorConfigs))
+	scanOpts := make(map[string]shardusage.ScanOpts, len(vectorConfigs))
 	for targetVector, vectorConfig := range vectorConfigs {
 		cfg, ok := vectorConfig.VectorIndexConfig.(schemaConfig.VectorIndexConfig)
 		if !ok {
 			return nil, fmt.Errorf("class %s, shard %s: vector index config for target vector %q has unexpected type %T",
 				i.Config.ClassName, shardName, targetVector, vectorConfig.VectorIndexConfig)
 		}
-		encodedDimensions[targetVector] = i.muveraEncodedDimensions(shardName, targetVector, cfg)
+		opts := dimensionsScanOpts(cfg)
+		opts.EncodedDimensions = i.muveraEncodedDimensions(shardName, targetVector, cfg)
+		scanOpts[targetVector] = opts
 	}
 	// open the dimensions bucket once for all target vectors
-	scansAll, err := shardusage.CalculateUnloadedDimensionsUsageAll(ctx, i.logger, i.path(), shardName, encodedDimensions)
+	scansAll, err := shardusage.CalculateUnloadedDimensionsUsageAll(ctx, i.logger, i.path(), shardName, scanOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -607,13 +619,12 @@ func (i *Index) calculateUnloadedShardUsage(ctx context.Context, shardName strin
 	uncompressedVectorSize := uint64(0) // calculate total uncompressed vector size for all vectors
 	for targetVector, vectorConfig := range vectorConfigs {
 		scan := scansAll[targetVector]
-		// disk accounting keeps modelling raw dimensions, which is a single row and so
-		// under-counts multi-vectors with varying token counts
-		uncompressedVectorSize += uint64(scan.Raw.Count) * uint64(scan.Raw.Dimensions) * 4
+		// disk accounting models raw dimensions, whatever MUVERA reports
+		uncompressedVectorSize += uint64(scan.TotalDimensions()) * 4
 
 		state, stateCacheable := i.unloadedVectorState(shardName, targetVector, indexIDs[targetVector], locked, vectorConfig, vectorMetrics)
 		cacheable = cacheable && stateCacheable
-		vectorUsage, err := unloadedVectorUsage(targetVector, vectorConfig, scan.Reported, state)
+		vectorUsage, err := unloadedVectorUsage(targetVector, vectorConfig, scan, state)
 		if err != nil {
 			return nil, err
 		}
