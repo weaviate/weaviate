@@ -47,6 +47,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/fakes"
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/sharding"
+	"github.com/weaviate/weaviate/usecases/usagelimits"
 )
 
 var (
@@ -2132,7 +2133,7 @@ func TestExecute_ChangeOnUnknownClassLeavesNoLock(t *testing.T) {
 	require.Zero(t, lockEntries(s.taskMovementLocks), "taskMovementLocks")
 }
 
-// A property add naming a class nobody is creating appends no barrier before its own entry.
+// A tenant or property add naming a class nobody is creating appends no barrier before its own entry.
 func TestExecute_AddOnMissingClassAppendsNoBarrier(t *testing.T) {
 	addProp, err := json.Marshal(&cmd.AddPropertyRequest{
 		Properties: []*models.Property{{Name: "title", DataType: []string{"text"}}},
@@ -2140,6 +2141,7 @@ func TestExecute_AddOnMissingClassAppendsNoBarrier(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, req := range []*cmd.ApplyRequest{
+		addTenantsCmd(t, "Missing", "alice"),
 		{Type: cmd.ApplyRequest_TYPE_ADD_PROPERTY, Class: "Missing", SubCommand: addProp},
 	} {
 		t.Run(req.Type.String(), func(t *testing.T) {
@@ -2155,6 +2157,266 @@ func TestExecute_AddOnMissingClassAppendsNoBarrier(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A case variant of a tenant whose create is appended but unapplied is refused before it is appended.
+func TestExecute_TenantCaseVariantCreatesAdmitOnlyOne(t *testing.T) {
+	s, m := tenantCaseStore(t)
+	release := stallFSM(t, s, m)
+
+	appended := settledLogIndex(t, s) + 1
+	first := executeAsync(t, s, addTenantsCmd(t, tenantCaseClass, "Alice"))
+	awaitAppended(t, s, first, appended, "the first create")
+
+	second := executeAsync(t, s, addTenantsCmd(t, tenantCaseClass, "alice"))
+	require.ErrorIs(t, awaitBeforeAppend(t, s, second, appended), schema.ErrBadRequest)
+	release()
+
+	require.NoError(t, awaitExecute(t, first))
+	require.False(t, tenantInState(m, tenantCaseClass, "alice"), "both case variants were created")
+	requireNoReservations(t, s)
+}
+
+// A variant of an applied tenant is refused before any of the request's names is reserved.
+func TestExecute_TenantVariantOfAppliedTenantNeverReserves(t *testing.T) {
+	s, _ := tenantCaseStore(t)
+	_, err := s.Execute(addTenantsCmd(t, tenantCaseClass, "alice"))
+	require.NoError(t, err)
+
+	_, err = s.reserveTenants(addTenantsCmd(t, tenantCaseClass, "Bob", "ALICE"))
+	require.ErrorIs(t, err, schema.ErrBadRequest)
+	requireNoReservations(t, s)
+}
+
+// The tenant cap is checked on the decoded names Execute hands to the filter.
+func TestExecute_TenantCapRefusesNewTenant(t *testing.T) {
+	s, _ := tenantCaseStore(t)
+	s.schemaManager.SetTenantLimit(func() int { return 2 }, nil)
+
+	_, err := s.Execute(addTenantsCmd(t, tenantCaseClass, "t1", "t3"))
+	var limitErr *usagelimits.LimitExceededError
+	require.ErrorAs(t, err, &limitErr)
+	requireNoReservations(t, s)
+}
+
+// A re-send of a tenant being deleted must not recreate it beside a case variant created meanwhile.
+func TestExecute_TenantResendAndCaseVariantCreateNeverBothExist(t *testing.T) {
+	s, m := tenantCaseStore(t)
+	_, err := s.Execute(addTenantsCmd(t, tenantCaseClass, "alice"))
+	require.NoError(t, err)
+
+	heldFSM, releaseFSM := holdCall(t, m.replicationFSM.On("DeleteReplicationsByCollection", heldClass))
+	heldDelete, releaseDelete := holdCall(t, m.indexer.On("DeleteTenants", tenantCaseClass, mock.Anything))
+	stall := executeAsync(t, s, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: heldClass})
+	waitHeld(t, heldFSM)
+
+	deleteAppended := settledLogIndex(t, s) + 1
+	deleteAlice := executeAsync(t, s, &cmd.ApplyRequest{
+		Type: cmd.ApplyRequest_TYPE_DELETE_TENANT, Class: tenantCaseClass,
+		SubCommand: mustMarshal(t, &cmd.DeleteTenantsRequest{Tenants: []string{"alice"}}),
+	})
+	awaitAppended(t, s, deleteAlice, deleteAppended, "the delete")
+	resend := executeAsync(t, s, addTenantsCmd(t, tenantCaseClass, "alice"))
+	awaitAppended(t, s, resend, deleteAppended+1, "the re-send")
+
+	// The delete's schema half applies and the re-send stays unapplied behind its store half.
+	releaseFSM()
+	waitHeld(t, heldDelete)
+	create := executeAsync(t, s, addTenantsCmd(t, tenantCaseClass, "Alice"))
+	require.ErrorIs(t, awaitBeforeAppend(t, s, create, deleteAppended+1), schema.ErrBadRequest)
+	releaseDelete()
+
+	require.NoError(t, awaitExecute(t, stall))
+	require.NoError(t, awaitExecute(t, deleteAlice))
+	require.NoError(t, awaitExecute(t, resend))
+	require.True(t, tenantInState(m, tenantCaseClass, "alice"))
+	require.False(t, tenantInState(m, tenantCaseClass, "Alice"), "both case variants exist")
+	requireNoReservations(t, s)
+}
+
+// Re-sends of both tenants of an existing case-variant pair are admitted while both are in flight.
+func TestExecute_TenantResendsOfExistingCasePairBothAdmitted(t *testing.T) {
+	s, m := tenantCaseStore(t)
+	const class = "Pairs"
+	require.NoError(t, s.schemaManager.AddClass(mtClassCmd(t, class, "Alice", "alice"), s.cfg.NodeID, true, false))
+	release := stallFSM(t, s, m)
+
+	appended := settledLogIndex(t, s) + 1
+	first := executeAsync(t, s, addTenantsCmd(t, class, "Alice"))
+	awaitAppended(t, s, first, appended, "the first re-send")
+	second := executeAsync(t, s, addTenantsCmd(t, class, "alice"))
+	awaitAppended(t, s, second, appended+1, "the second re-send")
+	release()
+
+	require.NoError(t, awaitExecute(t, first))
+	require.NoError(t, awaitExecute(t, second))
+	requireNoReservations(t, s)
+}
+
+// Without a tenant cap, a create holds no lock while it waits to apply, so another create is appended meanwhile.
+func TestExecute_TenantCreatesDoNotWaitForEachOther(t *testing.T) {
+	s, m := tenantCaseStore(t)
+	release := stallFSM(t, s, m)
+
+	appended := settledLogIndex(t, s) + 1
+	first := executeAsync(t, s, addTenantsCmd(t, tenantCaseClass, "Alice"))
+	awaitAppended(t, s, first, appended, "the first create")
+	second := executeAsync(t, s, addTenantsCmd(t, tenantCaseClass, "Bob"))
+	awaitAppended(t, s, second, appended+1, "the second create")
+	release()
+
+	require.NoError(t, awaitExecute(t, first))
+	require.NoError(t, awaitExecute(t, second))
+	requireNoReservations(t, s)
+}
+
+// A case variant of a tenant that a committed but unapplied class create holds is refused.
+func TestExecute_TenantCaseVariantJudgedAgainstUnappliedClass(t *testing.T) {
+	for _, typ := range []cmd.ApplyRequest_Type{cmd.ApplyRequest_TYPE_ADD_CLASS, cmd.ApplyRequest_TYPE_RESTORE_CLASS} {
+		t.Run(typ.String(), func(t *testing.T) {
+			s, m := tenantCaseStore(t)
+			m.indexer.On("RestoreClassDir", mock.Anything).Return(nil).Maybe()
+			const class = "Shelf"
+			release := stallFSM(t, s, m)
+
+			appended := settledLogIndex(t, s) + 1
+			createClass := mtClassCmd(t, class, "alice")
+			createClass.Type = typ
+			addClass := executeAsync(t, s, createClass)
+			awaitAppended(t, s, addClass, appended, "the class create")
+			require.Nil(t, s.SchemaReader().ReadOnlyClass(class), "the class create must not be applied yet")
+
+			create := executeAsync(t, s, addTenantsCmd(t, class, "Alice"))
+			// The create appends either a barrier or, without one, itself; release only then.
+			awaitAppended(t, s, create, appended+1, "the barrier")
+			release()
+
+			require.NoError(t, awaitExecute(t, addClass))
+			require.ErrorIs(t, awaitExecute(t, create), schema.ErrBadRequest)
+			require.False(t, tenantInState(m, class, "Alice"), "both case variants were created")
+			requireNoReservations(t, s)
+		})
+	}
+}
+
+const tenantCaseClass = "Books"
+
+func tenantCaseStore(t *testing.T) (*Store, *MockStore) {
+	t.Helper()
+	srv, m := newBarrierTestStore(t)
+	m.indexer.On("AddTenants", mock.Anything, mock.Anything).Return(nil).Maybe()
+	m.replicationFSM.EXPECT().DeleteReplicationsByCollection(mock.MatchedBy(func(c string) bool { return c != heldClass })).Return(nil).Maybe()
+	m.replicationFSM.EXPECT().DeleteReplicationsByTenants(mock.Anything, mock.Anything).Return(nil).Maybe()
+	m.replicationFSM.EXPECT().HasActiveReplicationForShard(mock.Anything, mock.Anything).Return(false).Maybe()
+	require.NoError(t, srv.store.schemaManager.AddClass(addMTClassCmd(t, tenantCaseClass), srv.store.cfg.NodeID, true, false))
+	require.NoError(t, srv.store.schemaManager.AddClass(addClassCmd(t, heldClass), srv.store.cfg.NodeID, true, false))
+	return srv.store, m
+}
+
+func addTenantsCmd(t *testing.T, class string, names ...string) *cmd.ApplyRequest {
+	t.Helper()
+	tenants := make([]*cmd.Tenant, len(names))
+	for i, name := range names {
+		tenants[i] = &cmd.Tenant{Name: name, Status: models.TenantActivityStatusHOT}
+	}
+	return &cmd.ApplyRequest{
+		Type: cmd.ApplyRequest_TYPE_ADD_TENANT, Class: class,
+		SubCommand: mustMarshal(t, &cmd.AddTenantsRequest{ClusterNodes: []string{"Node-1"}, Tenants: tenants}),
+	}
+}
+
+func mustMarshal(t *testing.T, m gproto.Message) []byte {
+	t.Helper()
+	b, err := gproto.Marshal(m)
+	require.NoError(t, err)
+	return b
+}
+
+func executeAsync(t *testing.T, s *Store, req *cmd.ApplyRequest) <-chan error {
+	done := make(chan error, 1)
+	enterrors.GoWrapper(func() {
+		_, err := s.Execute(req)
+		done <- err
+	}, s.log)
+	return done
+}
+
+func awaitExecute(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("Execute never returned")
+		return nil
+	}
+}
+
+// stallFSM holds the FSM on a class delete until the returned release, so later entries are appended but not applied.
+func stallFSM(t *testing.T, s *Store, m *MockStore) (release func()) {
+	t.Helper()
+	held, releaseHeld := holdCall(t, m.replicationFSM.On("DeleteReplicationsByCollection", heldClass))
+	stall := executeAsync(t, s, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: heldClass})
+	waitHeld(t, held)
+	return func() {
+		releaseHeld()
+		require.NoError(t, awaitExecute(t, stall))
+	}
+}
+
+// awaitAppended waits until the log reaches index. It fails at once if the request behind done returns first,
+// or if any request takes a tenant lock, which no AddTenants does without a tenant cap.
+func awaitAppended(t *testing.T, s *Store, done <-chan error, index uint64, what string) {
+	t.Helper()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case err := <-done:
+			t.Fatalf("%s returned before it was appended: %v", what, err)
+		case <-tick.C:
+			if s.raft.Load().LastIndex() >= index {
+				return
+			}
+			if lockEntries(s.tenantAddLocks) > 0 {
+				t.Fatalf("a tenant lock was taken while waiting for %s", what)
+			}
+		case <-deadline:
+			t.Fatalf("%s was never appended", what)
+		}
+	}
+}
+
+// awaitBeforeAppend returns the result of a request that must be refused, failing as soon as the log grows past
+// appended or any request takes a tenant lock.
+func awaitBeforeAppend(t *testing.T, s *Store, done <-chan error, appended uint64) error {
+	t.Helper()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-tick.C:
+			if s.raft.Load().LastIndex() > appended {
+				t.Fatal("the request was appended instead of refused")
+			}
+			if lockEntries(s.tenantAddLocks) > 0 {
+				t.Fatal("a tenant lock was taken while waiting for the refusal")
+			}
+		case <-deadline:
+			t.Fatal("Execute never returned")
+		}
+	}
+}
+
+func requireNoReservations(t *testing.T, s *Store) {
+	t.Helper()
+	s.tenantReservations.mu.Lock()
+	defer s.tenantReservations.mu.Unlock()
+	require.Nil(t, s.tenantReservations.names)
 }
 
 func lockRefs(l *evictingKeyRWLocker, key string) int {
@@ -2214,12 +2476,18 @@ func reindexTenantsStore(t *testing.T, tweaks ...func(*Config)) (*Store, *MockSt
 
 func addMTClassCmd(t *testing.T, class string) *cmd.ApplyRequest {
 	t.Helper()
+	return mtClassCmd(t, class, "t1", "t2")
+}
+
+func mtClassCmd(t *testing.T, class string, tenants ...string) *cmd.ApplyRequest {
+	t.Helper()
+	physical := make(map[string]sharding.Physical, len(tenants))
+	for _, name := range tenants {
+		physical[name] = sharding.Physical{Name: name, BelongsToNodes: []string{"Node-1"}, Status: models.TenantActivityStatusHOT}
+	}
 	sub, err := json.Marshal(cmd.AddClassRequest{
 		Class: &models.Class{Class: class, MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true}},
-		State: &sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{
-			"t1": {Name: "t1", BelongsToNodes: []string{"Node-1"}, Status: models.TenantActivityStatusHOT},
-			"t2": {Name: "t2", BelongsToNodes: []string{"Node-1"}, Status: models.TenantActivityStatusHOT},
-		}},
+		State: &sharding.State{PartitioningEnabled: true, Physical: physical},
 	})
 	require.NoError(t, err)
 	return &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_ADD_CLASS, Class: class, SubCommand: sub}

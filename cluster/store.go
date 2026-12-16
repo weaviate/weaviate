@@ -300,6 +300,10 @@ type Store struct {
 	// pre-commit tenant-cap check cannot race the apply that increments the count.
 	tenantAddLocks *evictingKeyRWLocker
 
+	// tenantReservations holds the names of AddTenants requests in flight on the
+	// leader, so reserveTenants can refuse a case variant of one.
+	tenantReservations tenantReservations
+
 	// classCreates tells applyCommittedIfClassMissing which missing classes this
 	// leader is creating.
 	classCreates classCreates
