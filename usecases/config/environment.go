@@ -739,6 +739,14 @@ func FromEnv(config *Config) error {
 		config.Persistence.IndexFilterableMMapProps = props
 	}
 
+	if v := strings.TrimSpace(os.Getenv(KeyDocColumnEnv)); v != "" {
+		props, err := parseIndexCollectionProps(cptParser, KeyDocColumnEnv, v)
+		if err != nil {
+			return err
+		}
+		config.Persistence.IndexFilterableKeyDocColumn = props
+	}
+
 	if err := parseInt(
 		"HNSW_VISITED_LIST_POOL_MAX_SIZE",
 		func(size int) { config.HNSWVisitedListPoolMaxSize = size },
@@ -2462,6 +2470,10 @@ const AllProperties = "*"
 // AllCollections, given as a whole value, stands for every property of every
 // collection, and is the key that value is stored under.
 const AllCollections = "*"
+
+// KeyDocColumnEnv names, per collection, the properties whose filterable bucket
+// gets a resident key/doc column; see docs/key-doc-column.md. Read once at startup.
+const KeyDocColumnEnv = "INDEX_FILTERABLE_KEY_DOC_COLUMN"
 
 type collectionPropsTenantsParser struct {
 	regexpCollection *regexp.Regexp

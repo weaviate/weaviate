@@ -1178,7 +1178,10 @@ type Persistence struct {
 	IndexRangeableInMemoryProps map[string][]string `json:"indexRangeableInMemoryProps" yaml:"indexRangeableInMemoryProps"`
 	// IndexFilterableMMapProps lists, keyed as IndexRangeableInMemoryProps, the properties
 	// whose filterable buckets read through mmap when PERSISTENCE_LSM_ACCESS_STRATEGY=pread.
-	IndexFilterableMMapProps       map[string][]string `json:"indexFilterableMMapProps" yaml:"indexFilterableMMapProps"`
+	IndexFilterableMMapProps map[string][]string `json:"indexFilterableMMapProps" yaml:"indexFilterableMMapProps"`
+	// IndexFilterableKeyDocColumn lists, keyed as IndexRangeableInMemoryProps, the
+	// properties whose filterable buckets get a resident key/doc column.
+	IndexFilterableKeyDocColumn    map[string][]string `json:"indexFilterableKeyDocColumn" yaml:"indexFilterableKeyDocColumn"`
 	MinMMapSize                    int64               `json:"minMMapSize" yaml:"minMMapSize"`
 	LazySegmentsDisabled           bool                `json:"lazySegmentsDisabled" yaml:"lazySegmentsDisabled"`
 	SegmentInfoIntoFileNameEnabled bool                `json:"segmentFileInfoEnabled" yaml:"segmentFileInfoEnabled"`
@@ -1250,8 +1253,12 @@ func (p Persistence) Validate() error {
 		p.IndexRangeableInMemoryProps); err != nil {
 		return err
 	}
-	return validateCollectionProps("persistence.indexFilterableMMapProps",
-		p.IndexFilterableMMapProps)
+	if err := validateCollectionProps("persistence.indexFilterableMMapProps",
+		p.IndexFilterableMMapProps); err != nil {
+		return err
+	}
+	return validateCollectionProps(KeyDocColumnEnv+" (persistence.indexFilterableKeyDocColumn)",
+		p.IndexFilterableKeyDocColumn)
 }
 
 // migrateIndexRangeableInMemory turns the deprecated bool into its map form. A true
@@ -1294,6 +1301,10 @@ func (c *Config) validateCollectionPropsNamespaces() error {
 		{
 			source:          indexFilterableMMapEnv + " (persistence.indexFilterableMMapProps)",
 			collectionProps: c.Persistence.IndexFilterableMMapProps,
+		},
+		{
+			source:          KeyDocColumnEnv + " (persistence.indexFilterableKeyDocColumn)",
+			collectionProps: c.Persistence.IndexFilterableKeyDocColumn,
 		},
 		{
 			source:          "REINDEX_INDEXES_AT_STARTUP (reindex_indexes_at_startup)",
