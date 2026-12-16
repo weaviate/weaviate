@@ -189,8 +189,7 @@ func (s *Scheduler) Backup(ctx context.Context, pr *models.Principal, req *Backu
 		includeCopy := append([]string(nil), req.Include...)
 		explicit = append(explicit, authorization.Backups(includeCopy...)...)
 	}
-	// Pattern entries are checked once the store is read: every ID they match
-	// must be permitted (resolveUsers, resolveRoles).
+	// Pattern entries are checked in resolveUsers and resolveRoles.
 	if ids := literalIDs(req.IncludeUsers); len(ids) > 0 {
 		explicit = append(explicit, authorization.BackupUsers(ids...)...)
 	}
@@ -502,55 +501,42 @@ func (s *Scheduler) recordGrant(ctx context.Context, pr *models.Principal, verb 
 	return s.authorizer.Authorize(ctx, pr, verb, resources...)
 }
 
-// requireWholeStore fails unless pr may back up the whole store of kind. An
-// omitted includeUsers or includeRoles backs up the whole store. pr needs two
-// things. First, the kind wildcard, checked with an audited Authorize even when
-// the store is empty. Second, every ID in ids, the store's current IDs. The
-// second check exists because a pattern grant can pass the wildcard check
-// without covering every ID.
+// requireWholeStore fails unless pr may back up the whole store of kind, which
+// an omitted includeUsers or includeRoles backs up. One grant of pr must match
+// every ID the store could hold, so the answer does not depend on the IDs it
+// holds. The check of ids, the store's current IDs, is a backstop: it refuses
+// only if the cover check passed a grant that misses one of them.
 func (s *Scheduler) requireWholeStore(ctx context.Context, pr *models.Principal, ids []string,
 	kind authorization.BackupPrincipalKind,
 ) error {
-	if err := s.authorizer.Authorize(ctx, pr, authorization.CREATE, authorization.BackupPrincipals(kind)...); err != nil {
+	if err := s.authorizer.Authorize(authorization.WithCover(ctx), pr, authorization.CREATE, authorization.BackupPrincipals(kind)...); err != nil {
 		return principalsRefusal(pr, kind, err)
 	}
 	return principalsRefusal(pr, kind, s.requirePermittedIDs(ctx, pr, ids, kind))
 }
 
-// patternCandidates returns the IDs in listing that pr may back up.
-// requireMatchesPermitted then checks every ID an includeUsers or includeRoles
-// pattern matches in listing against this result.
-// When pr may back up no ID in listing, the pattern entries of include are
-// checked instead of the kind wildcard. Each is checked in its canonical form,
-// with an audited Authorize. A refusal there refuses the request. So a caller
-// with no grant of kind gets the same refusal whatever the patterns match. A
-// caller granted ns1:* may still send ns1:* while ns1 holds no ID.
-func (s *Scheduler) patternCandidates(ctx context.Context, pr *models.Principal, include, listing []string,
-	kind authorization.BackupPrincipalKind,
-) ([]string, error) {
-	permitted, _, err := s.permittedPrincipalIDs(ctx, pr, authorization.CREATE, listing, kind)
-	if err != nil || len(permitted) > 0 {
-		return permitted, err
-	}
-	patterns := s.canonicalIDs(slices.DeleteFunc(slices.Clone(include), func(id string) bool { return !isWildcard(id) }))
-	if err := s.authorizer.Authorize(ctx, pr, authorization.CREATE, authorization.BackupPrincipals(kind, patterns...)...); err != nil {
-		return nil, principalsRefusal(pr, kind, err)
-	}
-	return nil, nil
-}
-
-// requireMatchesPermitted fails unless every ID in matches is in permitted.
-// permitted is the sorted result of patternCandidates over the same listing
-// that matches came from.
-func (s *Scheduler) requireMatchesPermitted(ctx context.Context, pr *models.Principal, matches, permitted []string,
+// requirePatternsCovered fails unless, for each pattern entry of include, one
+// grant of pr matches every ID the pattern could match. The answer does not
+// depend on the IDs the store holds.
+func (s *Scheduler) requirePatternsCovered(ctx context.Context, pr *models.Principal, include []string,
 	kind authorization.BackupPrincipalKind,
 ) error {
-	for _, id := range matches {
-		if _, ok := slices.BinarySearch(permitted, id); !ok {
-			return principalsRefusal(pr, kind, s.denyPrincipals(ctx, pr, kind))
-		}
+	patterns := s.canonicalIDs(slices.DeleteFunc(slices.Clone(include), func(id string) bool { return !isWildcard(id) }))
+	for i, pattern := range patterns {
+		patterns[i] = selectorToGrant(pattern)
 	}
-	return nil
+	return principalsRefusal(pr, kind, s.authorizer.Authorize(authorization.WithCover(ctx), pr, authorization.CREATE,
+		authorization.BackupPrincipals(kind, patterns...)...))
+}
+
+// selectorToGrant writes a selector pattern as the regex a grant stores. The
+// cover check reads no regex syntax beyond '.' and ".*", so a pattern holding
+// other syntax, such as "[ab]*", becomes ".*", which matches more.
+func selectorToGrant(pattern string) string {
+	if strings.ContainsAny(pattern, `\+()[]{}|^$`) {
+		return ".*"
+	}
+	return strings.NewReplacer("*", ".*", "?", ".").Replace(pattern)
 }
 
 // principalsRefusal turns a Forbidden err from a create's users or roles check
@@ -565,8 +551,8 @@ func principalsRefusal(pr *models.Principal, kind authorization.BackupPrincipalK
 	if kind == authorization.BackupPrincipalRoles {
 		field = "includeRoles"
 	}
-	return fmt.Errorf("%w: the backup selects %s you may not back up; get manage_backups on each of them, or send '%s': [] to leave them out",
-		backupsForbidden(pr, authorization.CREATE, authorization.BackupPrincipals(kind)[0]), kind, field)
+	return fmt.Errorf("%w: the backup selects %s you may not back up; get one manage_backups permission that covers each wildcard you send, or '*' if you omit '%s', or send '%s': [] to leave them out",
+		backupsForbidden(pr, authorization.CREATE, authorization.BackupPrincipals(kind)[0]), kind, field, field)
 }
 
 // permittedPrincipalIDs returns, sorted, the IDs among ids whose resource pr may
@@ -1528,8 +1514,9 @@ func (s *Scheduler) validateBackupRequest(ctx context.Context, store coordStore,
 }
 
 // resolveUsers preserves nil and empty inputs without consulting the backend.
-// A list holding a pattern resolves against every user, and pr must be
-// permitted each user it resolves to. Authorization runs before a disabled
+// A list holding a pattern resolves against every user. pr needs a grant that
+// covers each pattern. The check of each user the list resolves to is a
+// backstop, as in requireWholeStore. The pattern check runs before a disabled
 // user store refuses the request.
 func (s *Scheduler) resolveUsers(ctx context.Context, pr *models.Principal, includeUsers []string) ([]string, error) {
 	if len(includeUsers) == 0 {
@@ -1540,10 +1527,8 @@ func (s *Scheduler) resolveUsers(ctx context.Context, pr *models.Principal, incl
 		candidates = s.userLister.ListAllUsers()
 	}
 	pattern := slices.ContainsFunc(includeUsers, isWildcard)
-	var permitted []string
 	if pattern {
-		var err error
-		if permitted, err = s.patternCandidates(ctx, pr, includeUsers, candidates, authorization.BackupPrincipalUsers); err != nil {
+		if err := s.requirePatternsCovered(ctx, pr, includeUsers, authorization.BackupPrincipalUsers); err != nil {
 			return nil, err
 		}
 	}
@@ -1554,7 +1539,7 @@ func (s *Scheduler) resolveUsers(ctx context.Context, pr *models.Principal, incl
 	if err != nil || !pattern {
 		return users, err
 	}
-	return users, s.requireMatchesPermitted(ctx, pr, users, permitted, authorization.BackupPrincipalUsers)
+	return users, principalsRefusal(pr, authorization.BackupPrincipalUsers, s.requirePermittedIDs(ctx, pr, users, authorization.BackupPrincipalUsers))
 }
 
 // resolveUserSelectors mirrors class-selector semantics: '*'/'?' wildcards,
@@ -1581,8 +1566,9 @@ func resolveUserSelectors(includeUsers, allUsers []string) ([]string, error) {
 }
 
 // resolveRoles preserves nil and empty inputs without consulting the backend.
-// A list holding a pattern resolves against every custom role, and pr must be
-// permitted each role it resolves to. Authorization runs before disabled RBAC
+// A list holding a pattern resolves against every custom role. pr needs a grant
+// that covers each pattern. The check of each role the list resolves to is a
+// backstop, as in requireWholeStore. The pattern check runs before disabled RBAC
 // refuses the request.
 func (s *Scheduler) resolveRoles(ctx context.Context, pr *models.Principal, includeRoles []string) ([]string, error) {
 	if len(includeRoles) == 0 {
@@ -1596,10 +1582,8 @@ func (s *Scheduler) resolveRoles(ctx context.Context, pr *models.Principal, incl
 		}
 	}
 	pattern := slices.ContainsFunc(includeRoles, isWildcard)
-	var permitted []string
 	if pattern {
-		var err error
-		if permitted, err = s.patternCandidates(ctx, pr, includeRoles, customRoles(allRoles), authorization.BackupPrincipalRoles); err != nil {
+		if err := s.requirePatternsCovered(ctx, pr, includeRoles, authorization.BackupPrincipalRoles); err != nil {
 			return nil, err
 		}
 	}
@@ -1610,7 +1594,7 @@ func (s *Scheduler) resolveRoles(ctx context.Context, pr *models.Principal, incl
 	if err != nil || !pattern {
 		return roles, err
 	}
-	return roles, s.requireMatchesPermitted(ctx, pr, roles, permitted, authorization.BackupPrincipalRoles)
+	return roles, principalsRefusal(pr, authorization.BackupPrincipalRoles, s.requirePermittedIDs(ctx, pr, roles, authorization.BackupPrincipalRoles))
 }
 
 // customRoles returns roles without the built-in ones: what an includeRoles

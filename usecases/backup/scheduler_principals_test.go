@@ -215,13 +215,15 @@ func TestSchedulerBackupPrincipals(t *testing.T) {
 			name         string
 			nsEnabled    bool
 			users, roles []string
+			// pattern is what the selector ns1:* is checked as.
+			pattern string
 		}{
 			{
-				name: "namespaces on", nsEnabled: true,
+				name: "namespaces on", nsEnabled: true, pattern: "ns1:.*",
 				users: []string{"backups/users/ns1:alice", "backups/users/ns1:bob"}, roles: []string{"backups/roles/ns1:editor"},
 			},
 			{
-				name:  "namespaces off",
+				name: "namespaces off", pattern: ".*",
 				users: []string{"backups/users/alice", "backups/users/bob"}, roles: []string{"backups/roles/editor"},
 			},
 		} {
@@ -251,7 +253,7 @@ func TestSchedulerBackupPrincipals(t *testing.T) {
 					if sel.wildcards {
 						want = append(want, call("backups/users/*"), filtered(tt.users...), call("backups/roles/*"), filtered(tt.roles...))
 					} else {
-						want = append(want, filtered(tt.users...), filtered(tt.roles...))
+						want = append(want, call("backups/users/"+tt.pattern), filtered(tt.users...), call("backups/roles/"+tt.pattern), filtered(tt.roles...))
 						assert.ElementsMatch(t, []string{"ns1:alice", "ns1:bob"}, nodeReq.Users, "the snapshot keeps the stored IDs")
 						assert.Equal(t, []string{"ns1:editor"}, nodeReq.Roles)
 					}
@@ -339,146 +341,85 @@ func TestSchedulerBackupPrincipals(t *testing.T) {
 		assert.ElementsMatch(t, []string{"editor", "writer"}, nodeReq.Roles)
 	})
 
-	t.Run("a pattern selector checks its literal entries per ID and every ID it matches", func(t *testing.T) {
-		for _, tt := range []struct {
-			name   string
-			deny   []string
-			refuse bool
-		}{
-			{name: "every match permitted", deny: []string{"backups/users/*"}},
-			{name: "one match denied", deny: []string{"backups/users/*", "backups/users/anna"}, refuse: true},
-		} {
-			t.Run(tt.name, func(t *testing.T) {
-				fs := newFakeScheduler(newFakeNodeResolver([]string{node}))
-				fs.auth.(*mocks.FakeAuthorizer).Deny(tt.deny...)
-				nodeReq := setup(fs)
-				fs.userLister.users = []string{"bob", "alice", "anna"}
-
-				err := run(t, fs, &BackupRequest{
-					ID: backupID, Backend: backendName, Include: []string{cls},
-					IncludeUsers: []string{"bob", "a*"},
-				})
-				want := []mocks.AuthZReq{
-					call("backups/collections/Movies", "backups/users/bob"),
-					filtered("backups/users/alice", "backups/users/anna", "backups/users/bob"),
-				}
-				if tt.refuse {
-					requireRefused(t, fs, err, authorization.BackupPrincipalUsers)
-					assert.NotContains(t, err.Error(), "anna")
-					assert.Equal(t, want, fs.auth.(*mocks.FakeAuthorizer).Calls())
-					return
-				}
-				require.NoError(t, err)
-				want = append(want, call("backups/roles/*"), filtered("backups/roles/editor", "backups/roles/writer"))
-				assert.Equal(t, want, fs.auth.(*mocks.FakeAuthorizer).Calls())
-				assert.Equal(t, []string{"bob", "alice", "anna"}, nodeReq.Users)
-			})
-		}
-	})
-
-	// The caller may back up bob and writer by name and nothing else. IDs a
-	// pattern does not match do not count against it.
-	t.Run("a pattern selector is refused when it matches an ID the caller may not back up", func(t *testing.T) {
-		denied := []string{
-			"backups/users/*", "backups/users/alice",
-			"backups/roles/*", "backups/roles/editor",
-		}
-		tests := []struct {
-			name                 string
-			users, roles         []string
-			refused              authorization.BackupPrincipalKind
-			wantUsers, wantRoles []string
-		}{
-			{name: "user pattern matching a denied user", users: []string{"al*"}, refused: authorization.BackupPrincipalUsers},
-			{name: "user pattern matching every user", users: []string{"*"}, refused: authorization.BackupPrincipalUsers},
-			{name: "user pattern matching only an allowed user", users: []string{"b?b"}, wantUsers: []string{"bob"}},
-			{name: "user pattern matching nothing", users: []string{"zz*"}},
-			{name: "role pattern matching a denied role", roles: []string{"ed*"}, refused: authorization.BackupPrincipalRoles},
-			{name: "role pattern matching every role", roles: []string{"*"}, refused: authorization.BackupPrincipalRoles},
-			{name: "role pattern matching only an allowed role", roles: []string{"wr?ter"}, wantRoles: []string{"writer"}},
-			{name: "role pattern matching nothing", roles: []string{"zz*"}},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				fs := newFakeScheduler(newFakeNodeResolver([]string{node}))
-				fs.auth.(*mocks.FakeAuthorizer).Deny(denied...)
-				setup(fs)
-				fs.userLister.users, fs.roleLister.roles = []string{"alice", "bob"}, []string{"editor", "writer"}
-				req := &BackupRequest{ID: backupID, Backend: backendName, IncludeUsers: tt.users, IncludeRoles: tt.roles}
-				if req.IncludeUsers == nil {
-					req.IncludeUsers = []string{}
-				}
-				if req.IncludeRoles == nil {
-					req.IncludeRoles = []string{}
-				}
-
-				err := run(t, fs, req)
-				if tt.refused != "" {
-					requireRefused(t, fs, err, tt.refused)
-					assert.NotContains(t, err.Error(), "alice")
-					assert.NotContains(t, err.Error(), "editor")
-					return
-				}
-				require.NoError(t, err)
-				fs.backend.RLock()
-				defer fs.backend.RUnlock()
-				assert.Equal(t, tt.wantUsers, fs.backend.glMeta.Users)
-				assert.Equal(t, tt.wantRoles, fs.backend.glMeta.Roles)
-				assert.Equal(t, tt.wantUsers == nil, fs.backend.glMeta.SkipUsers)
-				assert.Equal(t, tt.wantRoles == nil, fs.backend.glMeta.SkipRoles)
-			})
-		}
-	})
-
-	// The caller may back up no user and no role, and holds no grant on the
-	// patterns. A pattern then gets the same 403 whatever it matches, after the
-	// audited check of the pattern itself.
-	t.Run("a pattern selector with no permitted ID gets the same 403 whatever it matches", func(t *testing.T) {
-		selectors := []string{"al*", "ed*", "b?b", "wr?ter", "zz*"}
-		denied := []string{
-			"backups/users/*", "backups/users/alice", "backups/users/bob",
-			"backups/roles/*", "backups/roles/editor", "backups/roles/writer",
-		}
-		for _, sel := range selectors {
-			denied = append(denied, "backups/users/"+sel, "backups/roles/"+sel)
-		}
+	t.Run("a pattern after a literal is checked as a pattern, then every ID the list selects", func(t *testing.T) {
 		for _, kind := range []struct {
-			kind   authorization.BackupPrincipalKind
-			req    func(selector string) *BackupRequest
-			listed []string
+			kind             authorization.BackupPrincipalKind
+			literal, pattern string
+			grant            string
+			// ids is the listing; the pattern matches all but the literal.
+			ids    []string
+			req    func(sel []string) BackupRequest
+			picked func(r *Request) []string
 		}{
 			{
-				kind: authorization.BackupPrincipalUsers,
-				req: func(sel string) *BackupRequest {
-					return &BackupRequest{IncludeUsers: []string{sel}, IncludeRoles: []string{}}
-				},
-				listed: []string{"backups/users/alice", "backups/users/bob"},
+				kind: authorization.BackupPrincipalUsers, literal: "bob", pattern: "a*", grant: "a.*", ids: []string{"bob", "anna", "alice"},
+				req:    func(sel []string) BackupRequest { return BackupRequest{IncludeUsers: sel, IncludeRoles: []string{}} },
+				picked: func(r *Request) []string { return r.Users },
 			},
 			{
-				kind: authorization.BackupPrincipalRoles,
-				req: func(sel string) *BackupRequest {
-					return &BackupRequest{IncludeUsers: []string{}, IncludeRoles: []string{sel}}
-				},
-				listed: []string{"backups/roles/editor", "backups/roles/writer"},
+				kind: authorization.BackupPrincipalRoles, literal: "writer", pattern: "e*", grant: "e.*", ids: []string{"writer", "eve", "editor"},
+				req:    func(sel []string) BackupRequest { return BackupRequest{IncludeUsers: []string{}, IncludeRoles: sel} },
+				picked: func(r *Request) []string { return r.Roles },
 			},
 		} {
-			for _, sel := range selectors {
-				t.Run(string(kind.kind)+" "+sel, func(t *testing.T) {
+			resources := func(ids ...string) []string { return authorization.BackupPrincipals(kind.kind, ids...) }
+			patternCheck := call(resources(kind.grant)...)
+			idCheck := filtered(resources(slices.Sorted(slices.Values(kind.ids))...)...)
+			for _, tt := range []struct {
+				name   string
+				deny   []string
+				want   []mocks.AuthZReq
+				refuse bool
+			}{
+				{name: "pattern and IDs permitted", want: []mocks.AuthZReq{patternCheck, idCheck}},
+				{name: "pattern refused", deny: resources(kind.grant), want: []mocks.AuthZReq{patternCheck}, refuse: true},
+				{name: "pattern passed but the backstop refuses a match", deny: resources(kind.ids[2]), want: []mocks.AuthZReq{patternCheck, idCheck}, refuse: true},
+			} {
+				t.Run(string(kind.kind)+": "+tt.name, func(t *testing.T) {
 					fs := newFakeScheduler(newFakeNodeResolver([]string{node}))
-					fs.auth.(*mocks.FakeAuthorizer).Deny(denied...)
-					setup(fs)
-					req := kind.req(sel)
-					req.ID, req.Backend = backupID, backendName
+					fs.auth.(*mocks.FakeAuthorizer).Deny(tt.deny...)
+					nodeReq := setup(fs)
+					if kind.kind == authorization.BackupPrincipalUsers {
+						fs.userLister.users = kind.ids
+					} else {
+						fs.roleLister.roles = kind.ids
+					}
+					req := kind.req([]string{kind.literal, kind.pattern})
+					req.ID, req.Backend, req.Include = backupID, backendName, []string{cls}
 
-					err := run(t, fs, req)
-					requireRefused(t, fs, err, kind.kind)
-					assert.Equal(t, []mocks.AuthZReq{
-						filtered("backups/collections/Movies"),
-						filtered(kind.listed...),
-						call(authorization.BackupPrincipals(kind.kind, sel)...),
-					}, fs.auth.(*mocks.FakeAuthorizer).Calls())
+					err := run(t, fs, &req)
+					literals := call(append([]string{"backups/collections/Movies"}, resources(kind.literal)...)...)
+					assert.Equal(t, append([]mocks.AuthZReq{literals}, tt.want...), fs.auth.(*mocks.FakeAuthorizer).Calls())
+					if tt.refuse {
+						requireRefused(t, fs, err, kind.kind)
+						return
+					}
+					require.NoError(t, err)
+					assert.ElementsMatch(t, kind.ids, kind.picked(nodeReq))
 				})
 			}
+		}
+	})
+
+	t.Run("a non-Forbidden error from the per-ID check fails as Unprocessable", func(t *testing.T) {
+		for _, tt := range []struct {
+			name string
+			sel  []string
+		}{
+			{name: "omitted"},
+			{name: "pattern", sel: []string{"a*"}},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				fs := newFakeScheduler(newFakeNodeResolver([]string{node}))
+				// The collections and kind checks pass; the next call fails.
+				fs.auth.(*mocks.FakeAuthorizer).SetErrAfter(2, ErrAny)
+				setup(fs)
+
+				err := run(t, fs, &BackupRequest{ID: backupID, Backend: backendName, IncludeUsers: tt.sel, IncludeRoles: []string{}})
+				assert.IsType(t, backup.ErrUnprocessable{}, err)
+				assert.ErrorContains(t, err, ErrAny.Error())
+				fs.client.AssertNotCalled(t, "CanCommit", mock.Anything, mock.Anything, mock.Anything)
+			})
 		}
 	})
 
@@ -488,8 +429,8 @@ func TestSchedulerBackupPrincipals(t *testing.T) {
 			req  BackupRequest
 			want string
 		}{
-			{kind: authorization.BackupPrincipalUsers, req: BackupRequest{IncludeUsers: []string{"a*"}}, want: "backups/users/a*"},
-			{kind: authorization.BackupPrincipalRoles, req: BackupRequest{IncludeRoles: []string{"e*"}}, want: "backups/roles/e*"},
+			{kind: authorization.BackupPrincipalUsers, req: BackupRequest{IncludeUsers: []string{"a*"}}, want: "backups/users/a.*"},
+			{kind: authorization.BackupPrincipalRoles, req: BackupRequest{IncludeRoles: []string{"e*"}}, want: "backups/roles/e.*"},
 		} {
 			t.Run(string(tt.kind), func(t *testing.T) {
 				fs := newFakeScheduler(newFakeNodeResolver([]string{node}))
@@ -729,6 +670,16 @@ func runRestorePrincipals(t *testing.T, c restorePrincipalsCase) restorePrincipa
 	}
 }
 
+func TestSelectorToGrant(t *testing.T) {
+	t.Parallel()
+	for selector, want := range map[string]string{
+		"*": ".*", "ns1:*": "ns1:.*", "a?b": "a.b", "*@x.com": ".*@x.com",
+		"[ab]*": ".*", "ns1:[ab]*": ".*", "a\\*": ".*",
+	} {
+		assert.Equal(t, want, selectorToGrant(selector), selector)
+	}
+}
+
 func TestPrincipalsRefusal(t *testing.T) {
 	t.Parallel()
 	caller := &models.Principal{Username: "operator"}
@@ -741,13 +692,13 @@ func TestPrincipalsRefusal(t *testing.T) {
 			name: "a users refusal names the kind wildcard and both ways out",
 			kind: authorization.BackupPrincipalUsers,
 			want: "authorization, forbidden action: user 'operator' has insufficient permissions to create_backups [backups/users/*]: " +
-				"the backup selects users you may not back up; get manage_backups on each of them, or send 'includeUsers': [] to leave them out",
+				"the backup selects users you may not back up; get one manage_backups permission that covers each wildcard you send, or '*' if you omit 'includeUsers', or send 'includeUsers': [] to leave them out",
 		},
 		{
 			name: "a roles refusal names the kind wildcard and both ways out",
 			kind: authorization.BackupPrincipalRoles,
 			want: "authorization, forbidden action: user 'operator' has insufficient permissions to create_backups [backups/roles/*]: " +
-				"the backup selects roles you may not back up; get manage_backups on each of them, or send 'includeRoles': [] to leave them out",
+				"the backup selects roles you may not back up; get one manage_backups permission that covers each wildcard you send, or '*' if you omit 'includeRoles', or send 'includeRoles': [] to leave them out",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

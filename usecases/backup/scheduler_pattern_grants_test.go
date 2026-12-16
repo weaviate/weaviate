@@ -178,94 +178,92 @@ func TestSchedulerPatternGrants(t *testing.T) {
 	namespacesOn := func(fs *fakeScheduler) { fs.schema.namespacesEnabled = true }
 
 	var (
-		users      = []string{"alice", "bob", "xavier"}
-		roles      = []string{authorization.Admin, "editor", authorization.Viewer, "xavier"}
-		shortUsers = []string{"a", "b"}
-		shortRoles = []string{authorization.Admin, "e", "w"}
+		users = []string{"alice", "bob", "xavier"}
+		roles = []string{authorization.Admin, "editor", authorization.Viewer, "xavier"}
 	)
-	// Each grant is installed on users and roles alike. refused marks a grant
-	// that misses an ID of each store.
+	// Each grant is installed on users and roles alike. The cover check reads no
+	// regex syntax beyond '.' and ".*", so .+ covers nothing.
 	creates := []struct {
-		name         string
-		grant        string
-		users, roles []string
-		refused      bool
+		grant   string
+		refused bool
 	}{
-		{name: "[^x]* passes the kind wildcard but misses xavier", grant: "[^x]*", users: users, roles: roles, refused: true},
-		{name: "* covers every ID", grant: "*", users: users, roles: roles},
-		{name: ".+ covers every ID", grant: ".+", users: users, roles: roles},
-		{name: ". covers every single-character ID", grant: ".", users: shortUsers, roles: shortRoles},
-		{name: ". misses every longer ID", grant: ".", users: users, roles: roles, refused: true},
+		{grant: "*"},
+		{grant: ".*"},
+		{grant: "", refused: true},
+		{grant: "a*", refused: true},
+		{grant: "[^x]*", refused: true},
+		{grant: ".+", refused: true},
+		{grant: ".", refused: true},
 	}
 
-	t.Run("an omitted selector backs up the whole store only when the grant covers every ID", func(t *testing.T) {
+	t.Run("a whole-store selector is answered by the grant alone, whatever the store holds", func(t *testing.T) {
 		for _, kind := range kinds {
-			for _, tt := range creates {
-				t.Run(string(kind.kind)+": "+tt.name, func(t *testing.T) {
-					out := backUp(t, patternGrantAuthorizer(t, tt.grant, tt.grant), tt.users, tt.roles, kind.req(nil))
-					if tt.refused {
-						requireRefused(t, out, kind.kind)
-						return
+			for _, sel := range [][]string{nil, {"*"}} {
+				for _, tt := range creates {
+					for _, store := range [][]string{{}, {"a"}, {"a", "xavier"}} {
+						t.Run(fmt.Sprintf("%s: selector %v, grant %q, store %v", kind.kind, sel, tt.grant, store), func(t *testing.T) {
+							withBuiltIns := append([]string{authorization.Admin, authorization.Viewer}, store...)
+							out := backUp(t, patternGrantAuthorizer(t, tt.grant, tt.grant), store, withBuiltIns, kind.req(sel))
+							if tt.refused {
+								requireRefused(t, out, kind.kind)
+								return
+							}
+							require.NoError(t, out.err)
+							ids, skipped := kind.picked(out.desc)
+							if sel == nil {
+								assert.Nil(t, ids, "a whole store names no ID")
+								assert.False(t, skipped)
+								return
+							}
+							assert.ElementsMatch(t, store, ids, "'*' names every custom ID")
+							assert.Equal(t, len(store) == 0, skipped)
+						})
 					}
-					require.NoError(t, out.err)
-					ids, skipped := kind.picked(out.desc)
-					assert.Nil(t, ids, "a whole store names no ID")
-					assert.False(t, skipped)
-				})
+				}
 			}
 		}
 	})
 
-	t.Run("an omitted selector on an empty store still needs the kind wildcard", func(t *testing.T) {
-		builtIns := []string{authorization.Admin, authorization.Viewer}
+	t.Run("a pattern selector is answered by the grant alone, whatever the store holds", func(t *testing.T) {
 		for _, kind := range kinds {
 			for _, tt := range []struct {
-				name    string
-				grant   string
-				refused bool
+				grant string
+				sel   []string
+				// want holds the IDs selected from the store below; nil is refused.
+				want []string
 			}{
-				{name: "a caller without a grant is refused", grant: "", refused: true},
-				{name: "* keeps the whole store", grant: "*"},
+				{grant: "ns1:*", sel: []string{"ns1:*"}, want: []string{"ns1:amy", "ns1:bob"}},
+				{grant: "ns1:*", sel: []string{"ns1:a*"}, want: []string{"ns1:amy"}},
+				{grant: "ns1:*", sel: []string{"ns1:b?b"}, want: []string{"ns1:bob"}},
+				{grant: "*", sel: []string{"ns1:[ab]*"}, want: []string{"ns1:amy", "ns1:bob"}},
+				{grant: "ns1:*", sel: []string{"ns1:*", "ns2:a*"}},
+				{grant: "ns1:*", sel: []string{"ns1:*", "ns2:zz*"}},
+				{grant: "ns1:*", sel: []string{"ns1:amy", "ns2:*"}},
+				{grant: "ns1:*", sel: []string{"*:amy"}},
+				{grant: "ns1:a*", sel: []string{"ns1:*"}},
+				{grant: "ns1:amy", sel: []string{"ns1:am*"}},
 			} {
-				t.Run(string(kind.kind)+": "+tt.name, func(t *testing.T) {
-					out := backUp(t, patternGrantAuthorizer(t, tt.grant, tt.grant), []string{}, builtIns, kind.req(nil))
-					if tt.refused {
-						requireRefused(t, out, kind.kind)
-						return
+				t.Run(fmt.Sprintf("%s: grant %s, selector %v", kind.kind, tt.grant, tt.sel), func(t *testing.T) {
+					for _, ns2 := range [][]string{nil, {"ns2:amy"}} {
+						store := append([]string{"ns1:amy", "ns1:bob"}, ns2...)
+						out := backUp(t, patternGrantAuthorizer(t, tt.grant, tt.grant), store, store, kind.req(tt.sel), namespacesOn)
+						if tt.want == nil {
+							requireRefused(t, out, kind.kind)
+							assert.Empty(t, out.fs.roleLister.oidcCarried)
+							continue
+						}
+						require.NoError(t, out.err)
+						ids, _ := kind.picked(out.desc)
+						assert.ElementsMatch(t, tt.want, ids)
+						if kind.kind == authorization.BackupPrincipalRoles {
+							assert.Equal(t, [][]string{{"ns1"}}, out.fs.roleLister.oidcCarried, "only the granted namespace's OIDC assignments are carried")
+						}
 					}
-					require.NoError(t, out.err)
-					ids, skipped := kind.picked(out.desc)
-					assert.Nil(t, ids)
-					assert.False(t, skipped)
 				})
 			}
 		}
 	})
 
-	t.Run("a pattern selector backs up its matches only when the grant covers every one", func(t *testing.T) {
-		for _, kind := range kinds {
-			for _, tt := range creates {
-				t.Run(string(kind.kind)+": "+tt.name, func(t *testing.T) {
-					out := backUp(t, patternGrantAuthorizer(t, tt.grant, tt.grant), tt.users, tt.roles, kind.req([]string{"*"}))
-					if tt.refused {
-						requireRefused(t, out, kind.kind)
-						return
-					}
-					require.NoError(t, out.err)
-					store := tt.users
-					if kind.kind == authorization.BackupPrincipalRoles {
-						store = customRoles(tt.roles)
-					}
-					ids, skipped := kind.picked(out.desc)
-					assert.ElementsMatch(t, store, ids, "'*' names every custom ID")
-					assert.False(t, skipped)
-				})
-			}
-		}
-	})
-
-	// The grant covers ns1:* and the store holds no ns1 ID. So the caller may
-	// back up no listed ID, and the check of the patterns themselves decides.
 	t.Run("a pattern grant covers the same pattern on a store without a match", func(t *testing.T) {
 		storeUsers := []string{"ns3:bob"}
 		storeRoles := []string{authorization.Admin, authorization.Viewer, "ns3:editor"}
@@ -329,8 +327,6 @@ func TestSchedulerPatternGrants(t *testing.T) {
 		}
 	})
 
-	// The users and roles checks filter IDs through FilterAuthorizedResources,
-	// which writes no audit line, so each refusal writes its own denial.
 	t.Run("each refusal writes one audited denial", func(t *testing.T) {
 		for _, kind := range kinds {
 			for _, tt := range []struct {
@@ -338,9 +334,9 @@ func TestSchedulerPatternGrants(t *testing.T) {
 				sel         []string
 			}{
 				{name: "omitted, kind wildcard refused", grant: ""},
-				{name: "omitted, one ID refused", grant: "[^x]*"},
-				{name: "pattern, one match refused", grant: "[^x]*", sel: []string{"*"}},
-				{name: "pattern, no permitted ID", grant: "", sel: []string{"x*"}},
+				{name: "omitted, grant misses an ID", grant: "[^x]*"},
+				{name: "pattern, grant misses a match", grant: "[^x]*", sel: []string{"*"}},
+				{name: "pattern, no grant", grant: "", sel: []string{"x*"}},
 			} {
 				t.Run(string(kind.kind)+": "+tt.name, func(t *testing.T) {
 					auth, audit := auditedPatternGrantAuthorizer(t, tt.grant, tt.grant)

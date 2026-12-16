@@ -510,6 +510,34 @@ func TestNamespaceAwareMatcher(t *testing.T) {
 			"",
 			true,
 		},
+		{
+			"empty ns, qualified backups/users cover request, same-prefix policy → match",
+			"backups/users/ns1:a.*" + coverSuffix,
+			"backups/users/ns1:.*",
+			"",
+			true,
+		},
+		{
+			"empty ns, qualified backups/users cover request, .+ policy → mismatch",
+			"backups/users/ns1:a.*" + coverSuffix,
+			"backups/users/ns1:.+",
+			"",
+			false,
+		},
+		{
+			"empty ns, qualified backups/roles cover request, same-prefix policy → match",
+			"backups/roles/ns1:a.*" + coverSuffix,
+			"backups/roles/ns1:.*",
+			"",
+			true,
+		},
+		{
+			"empty ns, qualified backups/roles cover request, .+ policy → mismatch",
+			"backups/roles/ns1:a.*" + coverSuffix,
+			"backups/roles/ns1:.+",
+			"",
+			false,
+		},
 	}
 
 	for _, tt := range tests {
