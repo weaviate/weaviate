@@ -460,6 +460,13 @@ func (h *dynUserHandler) createUser(params users.CreateUserParams, principal *mo
 		return users.NewCreateUserUnprocessableEntity().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, errors.New("cannot create db user with admin list name")))
 	}
 
+	// Hashing the key is slow, so do it before the existence check. A stale check would let a create
+	// that loses the race for this id revoke the winner's roles.
+	apiKey, hash, userIdentifier, err := h.getApiKey()
+	if err != nil {
+		return users.NewCreateUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
+	}
+
 	existingUser, err := h.dbUsers.GetUsers(internalKey)
 	if err != nil {
 		return users.NewCreateUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("checking user existence: %w", err)))
@@ -467,11 +474,6 @@ func (h *dynUserHandler) createUser(params users.CreateUserParams, principal *mo
 
 	if len(existingUser) > 0 {
 		return users.NewCreateUserConflict().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("user '%v' already exists", params.UserID)))
-	}
-
-	apiKey, hash, userIdentifier, err := h.getApiKey()
-	if err != nil {
-		return users.NewCreateUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
 	// An assignment can commit while its user is being deleted, so this id may already hold roles.
