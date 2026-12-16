@@ -404,13 +404,11 @@ func TestGRPCBatchRequest(t *testing.T) {
 				},
 				{
 					Name:        "regular_with_type",
-					Index:       0,
 					VectorBytes: byteVector([]float32{0.11, 0.22, 0.33}),
 					Type:        pb.Vectors_VECTOR_TYPE_SINGLE_FP32,
 				},
 				{
 					Name:        "regular_with_explicit_unspecified_type",
-					Index:       0,
 					VectorBytes: byteVector([]float32{0.111, 0.222, 0.333}),
 					Type:        pb.Vectors_VECTOR_TYPE_UNSPECIFIED,
 				},
