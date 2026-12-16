@@ -12,6 +12,7 @@
 package schema_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -29,12 +30,13 @@ import (
 )
 
 // A RAFT log can hold UPDATE_CLASS entries that changed or disabled the
-// quantizer of an hnsw index: every version before the quantizer became
-// immutable applied them. A node replays its log on each restart, so it has to
-// apply them again and arrive at the schema the older version built. A node
-// that refused them would diverge from its peers that restored the same
-// updates from a snapshot, and would refuse every later update of the class as
-// well, because each of those still carries the quantizer the refused one set.
+// quantizer of an hnsw index, or changed the centroids of pq: every version
+// before these became immutable applied them. A node replays its log on each
+// restart, so it has to apply them again and arrive at the schema the older
+// version built. A node that refused them would diverge from its peers that
+// restored the same updates from a snapshot, and would refuse every later
+// update of the class as well, because each of those still carries the
+// quantizer the refused one set.
 //
 // This is why the quantizer is checked before an update is proposed and not
 // when it is applied. The real migrator validates here, as it does on a node.
@@ -105,6 +107,39 @@ func TestSchemaManager_UpdateClass_ReplaysQuantizerChangeFromOlderVersion(t *tes
 		{name: "class-level dynamic", indexType: "dynamic", build: classLevel("dynamic"), config: classLevelConfig},
 		{name: "named hnsw", indexType: "hnsw", build: named("hnsw"), config: namedConfig},
 		{name: "named dynamic", indexType: "dynamic", build: named("dynamic"), config: namedConfig},
+	}
+
+	for _, shape := range shapes {
+		for _, centroids := range [][2]int{{256, 16}, {16, 256}} {
+			from, to := centroids[0], centroids[1]
+			t.Run(fmt.Sprintf("%s/pq centroids %d to %d", shape.name, from, to), func(t *testing.T) {
+				pqConfig := func(centroids, ef int) map[string]any {
+					hnswConfig := map[string]any{
+						"pq": map[string]any{"enabled": true, "centroids": centroids}, "ef": ef,
+					}
+					if shape.indexType == "dynamic" {
+						return map[string]any{"hnsw": hnswConfig}
+					}
+					return hnswConfig
+				}
+				parser := schema.NewParser(fakes.NewFakeClusterState(), vectorindex.ParseAndValidateConfig,
+					&db.Migrator{}, endpointModules{}, nil, nil)
+				sm := clusterSchema.NewSchemaManager("node1", nil, parser, prometheus.NewPedanticRegistry(), logrus.New())
+
+				require.NoError(t, sm.AddClass(
+					addClassRequest(t, shape.build(pqConfig(from, 64))), "node1", true, false))
+				require.NoError(t, sm.UpdateClass(
+					updateClassRequest(t, shape.build(pqConfig(to, 64)), 2), "node1", true, false),
+					"the entry that changed the centroids must replay")
+				require.NoError(t, sm.UpdateClass(
+					updateClassRequest(t, shape.build(pqConfig(to, 123)), 3), "node1", true, false),
+					"a later update of the class must replay")
+
+				uc := hnswConfigOf(t, shape.config(sm.NewSchemaReader().ReadOnlyClass(className)))
+				require.Equal(t, to, uc.PQ.Centroids)
+				require.Equal(t, 123, uc.EF)
+			})
+		}
 	}
 
 	quantizers := []string{"none", "pq", "sq", "rq", "bq"}

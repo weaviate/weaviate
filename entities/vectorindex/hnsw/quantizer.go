@@ -13,6 +13,7 @@ package hnsw
 
 import (
 	"fmt"
+	"math/bits"
 	"strings"
 )
 
@@ -51,6 +52,9 @@ func EnabledQuantizer(c UserConfig) string {
 // quantizer on an uncompressed index stays allowed, that is the deferred
 // upgrade path.
 //
+// The centroid count of PQ is frozen with it. The index keeps the centers it
+// was trained with, so another count never takes effect.
+//
 // This is a check for a class update a user sends, to run before the update is
 // proposed. It must not run when an update is applied: the RAFT log of a
 // cluster that ran a version without this check can hold such a change, and a
@@ -64,5 +68,22 @@ func ValidateQuantizerUnchanged(initial, updated UserConfig) error {
 		return fmt.Errorf("quantizer is immutable once enabled: attempted change from \"%v\" to \"%v\"",
 			oldQuantizer, newQuantizer)
 	}
+	if initial.PQ.Enabled && initial.PQ.Centroids != updated.PQ.Centroids && pqCentroidsCanTrain(initial.PQ) {
+		return fmt.Errorf("pq centroids is immutable once pq is enabled: attempted change from \"%v\" to \"%v\"",
+			initial.PQ.Centroids, updated.PQ.Centroids)
+	}
 	return nil
+}
+
+// pqCentroidsCanTrain reports whether PQ can be trained with the centroid count
+// cfg names. A class is accepted with any count, and one that cannot be trained
+// leaves the index uncompressed. There is nothing to freeze then, and as PQ
+// cannot be disabled either, correcting the count is the only way out.
+func pqCentroidsCanTrain(cfg PQConfig) bool {
+	// a code is one byte
+	if cfg.Centroids < 1 || cfg.Centroids > 256 {
+		return false
+	}
+	// a tile encoder splits a segment into a power of two of tiles
+	return cfg.Encoder.Type != PQEncoderTypeTile || bits.OnesCount(uint(cfg.Centroids)) == 1
 }

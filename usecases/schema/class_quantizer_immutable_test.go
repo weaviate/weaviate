@@ -216,7 +216,8 @@ func TestUpdateClass_QuantizerIsImmutableOnceEnabled(t *testing.T) {
 	}
 }
 
-// Everything within the enabled quantizer stays as mutable as it was.
+// Everything within the enabled quantizer but the centroid count of pq stays as
+// mutable as it was.
 func TestUpdateClass_QuantizerSettingsStayMutable(t *testing.T) {
 	for _, shape := range quantizerClassShapes {
 		t.Run(shape.name, func(t *testing.T) {
@@ -224,7 +225,7 @@ func TestUpdateClass_QuantizerSettingsStayMutable(t *testing.T) {
 			u.leaderHolds(asSentByLeader(t, stored), nil)
 
 			require.NoError(t, u.update(t, shape.class(quantizerIndexConfig(shape.indexType, "pq", map[string]any{
-				"segments": float64(16), "centroids": float64(128), "trainingLimit": float64(50_000),
+				"segments": float64(16), "trainingLimit": float64(50_000),
 			}))))
 			require.NotNil(t, u.proposed)
 		})

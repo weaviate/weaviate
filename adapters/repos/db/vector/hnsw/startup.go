@@ -186,6 +186,7 @@ func (h *hnsw) applyLoadedState(state *ent.DeserializationResult) error {
 				if err != nil {
 					return errors.Wrap(err, "Restoring compressed data.")
 				}
+				h.warnOnPQCentroidsMismatch(pqConfig.Centroids)
 				if !h.multivector.Load() || h.muvera.Load() {
 					h.compressor, err = compressionhelpers.RestoreHNSWPQCompressor(
 						pqConfig,
@@ -369,6 +370,25 @@ func (h *hnsw) warnOnQuantizerMismatch(restored string) {
 		"restored_quantizer":   restored,
 	}).Warn("vector index config does not match the quantizer the index was compressed with: " +
 		"ignoring the config and serving with the quantizer restored from the commit log")
+}
+
+// warnOnPQCentroidsMismatch reports an index that was trained with another
+// centroid count than its config names. The commit log wins: the codes on disk
+// index the centers it holds. As with the quantizer, the config cannot be
+// brought back in line through a class update. A config that does not enable PQ
+// names no count, and warnOnQuantizerMismatch reports it.
+func (h *hnsw) warnOnPQCentroidsMismatch(restored int) {
+	if !h.pqConfig.Enabled || h.pqConfig.Centroids == restored {
+		return
+	}
+	h.logger.WithFields(logrus.Fields{
+		"action":               "restore_from_disk",
+		"shard":                h.shardName,
+		"collection":           h.className,
+		"configured_centroids": h.pqConfig.Centroids,
+		"restored_centroids":   restored,
+	}).Warn("pq.centroids in the vector index config does not match the count the index was compressed with: " +
+		"ignoring the config and serving with the count restored from the commit log")
 }
 
 // followRestoredQuantizer keeps the index from going by a quantizer it is not
