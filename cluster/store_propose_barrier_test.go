@@ -157,6 +157,17 @@ func TestProposeBarrier_IsACatchUpBarrierNotALeadershipCheck(t *testing.T) {
 		"a catch-up barrier is a log entry")
 }
 
+// Red if the planner's gate drops the wait: the term is never stamped.
+func TestProposeBarrier_ReadyToPlanWaitsForTheCatchUp(t *testing.T) {
+	srv, _ := newBarrierTestStore(t)
+	st := srv.store
+
+	st.fsmCaughtUpTerm.Store(0)
+	require.True(t, srv.readyToPlan())
+	require.Equal(t, st.raft.Load().CurrentTerm(), st.fsmCaughtUpTerm.Load(),
+		"the gate reported ready before a barrier confirmed the term")
+}
+
 // Without the term != 0 guard the two zeros match and the gate reports caught
 // up having never run.
 func TestProposeBarrier_TermZeroDoesNotShortCircuit(t *testing.T) {
