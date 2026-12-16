@@ -726,7 +726,7 @@ case $CONFIG in
     -e "MINIO_ROOT_USER=aws_access_key" \
     -e "MINIO_ROOT_PASSWORD=aws_secret_key" \
     -v ${HOME}/minio/data:/data \
-    cgr.dev/chainguard/minio server /data --console-address ":9001"
+    alpine/minio:RELEASE.2025-10-15T17-29-55Z server /data --console-address ":9001"
     ;;
 
   local-node-with-offload)

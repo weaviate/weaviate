@@ -40,6 +40,9 @@ type Migrator interface {
 	AddClass(ctx context.Context, class *models.Class) error
 	DropClass(ctx context.Context, className string, hasFrozen bool) error
 	DropOrphanedClass(ctx context.Context, className string, hasFrozen bool) error
+
+	// WarnUnownedIndexDirs logs shard-holding directories no class in classes owns.
+	WarnUnownedIndexDirs(ctx context.Context, classes []string)
 	// UpdateClass(ctx context.Context, className string,newClassName *string) error
 	GetShardsQueueSize(ctx context.Context, className, tenant string) (map[string]int64, error)
 	LoadShardForMovement(ctx context.Context, class, shard string) error

@@ -30,9 +30,11 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted/stopwords"
 	"github.com/weaviate/weaviate/adapters/repos/db/ttl"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
+	clusterUtils "github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/classcache"
 	entcfg "github.com/weaviate/weaviate/entities/config"
@@ -238,6 +240,12 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 				return nil, 0, usagelimits.NewLimitExceededError(
 					h.errorMessageTemplate(), usagelimits.LimitShards, int64(shardCap))
 			}
+		}
+	}
+
+	if !schema.MultiTenancyEnabled(cls) {
+		if err := shardingCfg.ValidateForCreate(); err != nil {
+			return nil, 0, err
 		}
 	}
 
@@ -497,9 +505,12 @@ func (h *Handler) UpdateClass(ctx context.Context, principal *models.Principal,
 	// touching TTL configuration.
 	initial := h.schemaReader.ReadOnlyClass(className)
 	if initial == nil {
-		// Reject here so the body's Class field can't redirect the
-		// update to a different, existing class.
+		// Reject here and on a name change so the body's Class field can't
+		// redirect the update to a different class.
 		return fmt.Errorf("class %q: %w", className, ErrNotFound)
+	}
+	if updated.Class != initial.Class {
+		return fmt.Errorf("class name is immutable: attempted change from %q to %q", initial.Class, updated.Class)
 	}
 	if ttl.IsTtlConfigChanged(initial.ObjectTTLConfig, updated.ObjectTTLConfig) {
 		if err := h.Authorizer.Authorize(ctx, principal, authorization.DELETE, authorization.CollectionsData(className)...); err != nil {
@@ -534,12 +545,23 @@ func (h *Handler) UpdateClass(ctx context.Context, principal *models.Principal,
 		}
 	}
 
-	return UpdateClassInternal(h, ctx, className, updated)
+	return h.updateClass(ctx, className, updated, nil)
 }
 
 // bypass the auth check for internal class update requests
 func UpdateClassInternal(h *Handler, ctx context.Context, className string, updated *models.Class,
+	field string, more ...string,
 ) error {
+	ctx, cancel := clusterUtils.BoundIfNoDeadline(ctx, h.config.Raft.ConsistencyWaitTimeout)
+	defer cancel()
+	return h.updateClass(ctx, className, updated, append([]string{field}, more...))
+}
+
+func ReplaceClassInternal(h *Handler, ctx context.Context, className string, updated *models.Class) error {
+	return h.updateClass(ctx, className, updated, nil)
+}
+
+func (h *Handler) updateClass(ctx context.Context, className string, updated *models.Class, fields []string) error {
 	// make sure unset optionals on 'updated' don't lead to an error, as all
 	// optionals would have been set with defaults on the initial already
 	if err := h.setClassDefaults(updated, h.config.Replication); err != nil {
@@ -650,8 +672,12 @@ func UpdateClassInternal(h *Handler, ctx context.Context, className string, upda
 		}
 	}
 	// A nil sharding state means that the sharding state will not be updated.
-
-	_, err := h.schemaManager.UpdateClass(ctx, updated, nil)
+	var err error
+	if len(fields) == 0 {
+		_, err = h.schemaManager.ReplaceClass(ctx, updated, nil)
+	} else {
+		_, err = h.schemaManager.UpdateClass(ctx, updated, nil, fields[0], fields[1:]...)
+	}
 	return err
 }
 
@@ -711,6 +737,8 @@ func UpdatePropertyInternal(h *Handler, ctx context.Context, className string, p
 func UpdatePropertyInternalFromMigration(h *Handler, ctx context.Context, className string, run command.MigrationRun,
 	prop *models.Property, fields ...string,
 ) error {
+	ctx, cancel := clusterUtils.BoundIfNoDeadline(ctx, h.config.Raft.ConsistencyWaitTimeout)
+	defer cancel()
 	setPropertyDefaults(prop)
 	version, err := h.schemaManager.UpdatePropertyFromMigration(ctx, className, run, prop, fields...)
 	if err != nil {
@@ -1465,6 +1493,10 @@ func (h *Handler) validateVectorSettings(class *models.Class) error {
 // unrelated edits. Per-type correctness (async-indexing for dynamic,
 // vectorizer compatibility, etc.) always runs.
 func (h *Handler) validateVectorSettingsAgainst(class, initial *models.Class) error {
+	if err := h.validateNewTargetVectors(class, initial); err != nil {
+		return err
+	}
+
 	if modelsext.ClassHasLegacyVectorIndex(class) {
 		typeUnchanged := initial != nil && initial.VectorIndexType == class.VectorIndexType
 		if err := h.validateVectorIndexTypeBasic(class.VectorIndexType); err != nil {
@@ -1538,6 +1570,64 @@ func (h *Handler) validateVectorSettingsAgainst(class, initial *models.Class) er
 		if err := h.validateAllowedCompression(cfg.VectorIndexType, parsed); err != nil {
 			return fmt.Errorf("target vector %q: %w", name, err)
 		}
+	}
+	return nil
+}
+
+// validateNewTargetVectors checks each named vector the schema does not store
+// yet. Its name must be valid and short enough for its index's file names,
+// and its vectorizer must be exactly one module. A stored name that fails these
+// is accepted, after confirming it with the leader, so its class can still be
+// updated.
+func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
+	stored := map[string]error{}
+	for targetVector, cfg := range class.VectorConfig {
+		nameErr := h.targetVectorNameError(targetVector, cfg.VectorIndexType)
+		if initial != nil {
+			if _, ok := initial.VectorConfig[targetVector]; ok {
+				if nameErr != nil {
+					stored[targetVector] = nameErr
+				}
+				continue
+			}
+		}
+		if nameErr != nil {
+			return nameErr
+		}
+		if err := schema.ValidateTargetVectorVectorizer(cfg.Vectorizer); err != nil {
+			return err
+		}
+	}
+	if len(stored) == 0 {
+		return nil
+	}
+
+	vclasses, err := h.schemaManager.QueryReadOnlyClasses(class.Class)
+	if err != nil {
+		return fmt.Errorf("confirm stored named vectors against the schema leader: %w", err)
+	}
+	var leaderVectorConfig map[string]models.VectorConfig
+	if vcls, ok := vclasses[class.Class]; ok && vcls.Class != nil {
+		leaderVectorConfig = vcls.VectorConfig
+	}
+	for targetVector, nameErr := range stored {
+		if _, ok := leaderVectorConfig[targetVector]; !ok {
+			return nameErr
+		}
+	}
+	return nil
+}
+
+// targetVectorNameError returns why targetVector cannot name a new vector with
+// an index of indexType, or nil.
+func (h *Handler) targetVectorNameError(targetVector, indexType string) error {
+	if err := schema.ValidateTargetVectorName(targetVector); err != nil {
+		return err
+	}
+	if maxLen := helpers.MaxTargetVectorNameLen(indexType); len(targetVector) > maxLen {
+		return fmt.Errorf("class.VectorConfig target vector name %q is not valid. "+
+			"Target vector name should not be longer than %d characters for vector index type %q",
+			targetVector, maxLen, indexType)
 	}
 	return nil
 }

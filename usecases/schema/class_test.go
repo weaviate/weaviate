@@ -1415,6 +1415,20 @@ func Test_UpdateClass(t *testing.T) {
 		fakeSchemaManager.AssertExpectations(t)
 	})
 
+	t.Run("class name in body differs from path", func(t *testing.T) {
+		handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+		initial := &models.Class{Class: "Original", Vectorizer: "none", ReplicationConfig: &models.ReplicationConfig{Factor: 1}}
+		fakeSchemaManager.On("ReadOnlyClass", "Original", mock.Anything).Return(initial).Once()
+		fakeSchemaManager.On("ReadOnlyClass", "Original", mock.Anything).Return(nil)
+		fakeSchemaManager.On("QueryReadOnlyClasses", mock.Anything).Return(nil, nil).Maybe()
+		fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+
+		updated := &models.Class{Class: "Other", Vectorizer: "none", ReplicationConfig: &models.ReplicationConfig{Factor: 1}}
+		err := handler.UpdateClass(context.Background(), nil, "Original", updated)
+		require.EqualError(t, err, `class name is immutable: attempted change from "Original" to "Other"`)
+		fakeSchemaManager.AssertNotCalled(t, "ReplaceClass", mock.Anything, mock.Anything)
+	})
+
 	t.Run("immutable vectorizer properties", func(t *testing.T) {
 		deepCopy := func(t *testing.T, vc *models.Class) *models.Class {
 			t.Helper()
@@ -2352,7 +2366,7 @@ func Test_UpdateClass(t *testing.T) {
 				store.parser = handler.parser
 
 				fakeSchemaManager.On("AddClass", test.initial, mock.Anything).Return(nil)
-				fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil)
+				fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything).Return(nil)
 				fakeSchemaManager.On("QueryReadOnlyClasses", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
 				fakeSchemaManager.On("ReadOnlyClass", test.initial.Class, mock.Anything).Return(test.initial)
 				fakeSchemaManager.On("CopyShardingState", mock.Anything).Return(&sharding.State{}, nil)
@@ -2364,7 +2378,7 @@ func Test_UpdateClass(t *testing.T) {
 				assert.Nil(t, err)
 				store.AddClass(test.initial)
 
-				fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil)
+				fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything).Return(nil)
 				fakeSchemaManager.On("QueryReadOnlyClasses", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
 				err = handler.UpdateClass(ctx, nil, test.initial.Class, test.update)
 				if err == nil {
@@ -2452,7 +2466,7 @@ func Test_UpdateClass_ObjectTTLConfig(t *testing.T) {
 			store.parser = handler.parser
 
 			fakeSchemaManager.On("AddClass", initial, mock.Anything).Return(nil)
-			fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil)
+			fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything).Return(nil)
 			fakeSchemaManager.On("QueryReadOnlyClasses", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
 			fakeSchemaManager.On("ReadOnlyClass", initial.Class, mock.Anything).Return(initial)
 
@@ -3789,4 +3803,62 @@ func TestValidatePropertyProcessing_ASCIIFoldIgnoreRequiresFold(t *testing.T) {
 		err := validatePropertyProcessing(prop, pdt, nil)
 		require.NoError(t, err)
 	})
+}
+
+func TestAddClass_ShardingConfigBounds(t *testing.T) {
+	tests := []struct {
+		name           string
+		shardingConfig map[string]interface{}
+		multiTenancy   bool
+		wantErr        string
+		wantVirtual    int
+	}{
+		{name: "defaults", wantVirtual: 128},
+		{name: "virtualPerPhysical at max", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(1024)}, wantVirtual: 1024},
+		{name: "total at max", shardingConfig: map[string]interface{}{"desiredCount": float64(512)}, wantVirtual: 1 << 16},
+		{name: "multi-tenant", multiTenancy: true},
+		{name: "virtualPerPhysical from the report", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(400_000)}, wantErr: "virtualPerPhysical must be between 1 and 1024"},
+		{name: "virtualPerPhysical over max", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(1025)}, wantErr: "virtualPerPhysical must be between 1 and 1024"},
+		{name: "virtualPerPhysical 0", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(0)}, wantErr: "virtualPerPhysical must be between 1 and 1024"},
+		{name: "virtualPerPhysical negative", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(-1)}, wantErr: "virtualPerPhysical must be between 1 and 1024"},
+		{name: "desiredCount 0", shardingConfig: map[string]interface{}{"desiredCount": float64(0)}, wantErr: "desiredCount must be between 1 and 512"},
+		{name: "desiredCount over max", shardingConfig: map[string]interface{}{"desiredCount": float64(513), "virtualPerPhysical": float64(1)}, wantErr: "desiredCount must be between 1 and 512"},
+		{name: "huge desiredCount", shardingConfig: map[string]interface{}{"desiredCount": float64(1e12)}, wantErr: "desiredCount must be between 1 and 512"},
+		{name: "total over max", shardingConfig: map[string]interface{}{"desiredCount": float64(512), "virtualPerPhysical": float64(129)}, wantErr: "must not exceed 65536"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, fakeMgr := newTestHandler(t, &fakeDB{})
+			handler.schemaConfig.MaximumAllowedCollectionsCount = runtime.NewDynamicValue(-1)
+
+			var state *sharding.State
+			fakeMgr.On("AddClass", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+				state = args.Get(1).(*sharding.State)
+			}).Return(nil).Maybe()
+
+			class := &models.Class{
+				Class:             "ShardingBounds",
+				Vectorizer:        "none",
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			if tt.shardingConfig != nil {
+				class.ShardingConfig = tt.shardingConfig
+			}
+			if tt.multiTenancy {
+				class.MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
+			}
+
+			_, _, err := handler.AddClass(context.Background(), nil, class)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				fakeMgr.AssertNotCalled(t, "AddClass", mock.Anything, mock.Anything)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, state)
+			assert.Len(t, state.Virtual, tt.wantVirtual)
+		})
+	}
 }

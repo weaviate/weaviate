@@ -36,6 +36,9 @@ func (s *Shard) MergeObject(ctx context.Context, merge objects.MergeDocument) er
 		// validation needs to happen before any changes are done. Otherwise, insertion is aborted somewhere in-between.
 		vectorIndex, ok := s.GetVectorIndex(targetVector)
 		if !ok {
+			if s.index.leavesMissingVectorIndexUnindexed(targetVector) {
+				continue
+			}
 			return errors.Errorf("validate vector index for update of %v for target vector %s: vector index not found", merge.ID, targetVector)
 		}
 		switch v := vector.(type) {
@@ -236,6 +239,11 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 
 		if err := s.upsertObjectDataLSM(bucket, idBytes, objBytes, status.docID); err != nil {
 			return errors.Wrap(err, "upsert object data")
+		}
+		// Out of the universe right after the row write, so NotEqual cannot match an id the
+		// vector index still holds, and no later failure can strand it there.
+		if status.docIDChanged {
+			s.bitmapFactory.RemoveIds(status.oldDocID)
 		}
 
 		// Tee before hashtree: the bucket is the SSOT for movement catchup.

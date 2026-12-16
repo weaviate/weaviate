@@ -208,17 +208,7 @@ func TestDocIDCount(t *testing.T) {
 	})
 }
 
-// TestBitmapFactoryUniverse pins what a deny-list filter is inverted against.
-// The universe is the half-open range [0, count), so a shard that has allocated
-// no doc ID answers with nothing.
-//
-// The distinction is load-bearing twice over. A phantom ID reaches the caller as
-// a matching document — filteredAggregator reports len(allowList) as the meta
-// count without looking an object up — and it does not stay a read-only error:
-// objectsByDocID finds no object for it, classifies it deleted, and prunes it
-// from the shared prefilled bitmap, which FillUp never restores. The shard's
-// first real object would then be missing from every deny-list filter for the
-// life of the process.
+// TestBitmapFactoryUniverse pins a universe holding a doc id no insert has taken.
 func TestBitmapFactoryUniverse(t *testing.T) {
 	universe := func(t *testing.T, bmf *BitmapFactory) []uint64 {
 		t.Helper()
@@ -244,8 +234,7 @@ func TestBitmapFactoryUniverse(t *testing.T) {
 		count := uint64(0)
 		bmf := NewBitmapFactory(NewBitmapBufPoolNoop(), func() uint64 { return count })
 
-		// a deny-list filter runs before anything is written. Whatever it
-		// returns, objectsByDocID prunes every ID it cannot resolve.
+		// a deny-list filter runs before anything is written, and every id it returns is removed.
 		for _, id := range universe(t, bmf) {
 			bmf.RemoveIds(id)
 		}
@@ -257,6 +246,39 @@ func TestBitmapFactoryUniverse(t *testing.T) {
 		count = 2
 		assert.Equal(t, []uint64{0, 1}, universe(t, bmf))
 	})
+}
+
+// TestBitmapFactoryRemoveIds pins a deleted id coming back when the universe grows past it.
+func TestBitmapFactoryRemoveIds(t *testing.T) {
+	const ceiling = defaultIdIncrement // a factory built at count 0
+	tests := []struct {
+		name string
+		// count is the doc id count when the delete runs.
+		count uint64
+		ids   []uint64
+	}{
+		{name: "below the ceiling", count: 3 * ceiling, ids: []uint64{ceiling / 2}},
+		{name: "at the ceiling, the newest id", count: ceiling + 1, ids: []uint64{ceiling}},
+		{name: "above the ceiling", count: 3 * ceiling, ids: []uint64{2 * ceiling}},
+		{name: "below and above the ceiling in one call", count: 3 * ceiling, ids: []uint64{ceiling / 2, 2 * ceiling, ceiling + 1}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			count := uint64(0)
+			bmf := NewBitmapFactory(NewBitmapBufPoolNoop(), func() uint64 { return count })
+			count = tc.count
+			bmf.RemoveIds(tc.ids...)
+			count = 5 * ceiling // later inserts grow the universe past the deleted ids
+
+			universe, release := bmf.GetBitmap()
+			defer release()
+			for _, id := range tc.ids {
+				require.Falsef(t, universe.Contains(id), "deleted id %d is back in the universe", id)
+			}
+			require.Equal(t, int(count)-len(tc.ids), universe.GetCardinality())
+		})
+	}
 }
 
 func TestBitmapFactory(t *testing.T) {
@@ -403,4 +425,46 @@ func TestIterator(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestDeadDocIDPruner(t *testing.T) {
+	const watermark = 2000
+	tests := []struct {
+		name                 string
+		noted                []uint64
+		wantPrunedUnflushed  int
+		wantPruned, wantKept int
+	}{
+		{name: "below the watermark is pruned", noted: []uint64{0, 3, watermark - 1}, wantPruned: 3},
+		{name: "at and above the watermark is kept", noted: []uint64{watermark, watermark + 5}, wantKept: 2},
+		{
+			name: "the remainder past a full batch is pruned by the flush", noted: slice(0, deadDocIDPruneBatch+6),
+			wantPrunedUnflushed: deadDocIDPruneBatch, wantPruned: deadDocIDPruneBatch + 6,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			count := uint64(watermark)
+			bmf := NewBitmapFactory(NewBitmapBufPoolNoop(), func() uint64 { return count })
+			// ids at or above the watermark are allocated after the factory is built
+			count = watermark + 10
+
+			pruner := bmf.NewDeadDocIDPruner()
+			for _, id := range tc.noted {
+				pruner.Note(id)
+			}
+			require.Equal(t, tc.wantPrunedUnflushed, pruner.Pruned())
+			pruner.Flush()
+			require.Equal(t, tc.wantPruned, pruner.Pruned())
+			require.Equal(t, tc.wantKept, pruner.Kept())
+
+			universe, release := bmf.GetBitmap()
+			defer release()
+			for _, id := range tc.noted {
+				require.Equalf(t, id >= watermark, universe.Contains(id), "doc id %d in the universe", id)
+			}
+			require.Equal(t, int(count)-tc.wantPruned, universe.GetCardinality())
+		})
+	}
 }

@@ -73,7 +73,8 @@ func TestMultiNode_RestartInsideMergedBarrier_CommitsAndServes(t *testing.T) {
 		`{"tokenization":"field"}`)
 	t.Logf("submitted change-tokenization task %s with node %d paused", taskID, lagging)
 
-	awaitNodeUnitsCompleted(t, uri, taskID, holder)
+	// Units are bound at submit, so the paused node's three stay pending while the other six complete.
+	awaitUnitsCompleted(t, uri, taskID, 6)
 	resumeHolder := pauseNode(ctx, t, compose, holder)
 	defer resumeHolder()
 	resumeLagging()
@@ -175,23 +176,15 @@ func taskStatus(t *testing.T, restURI, taskID string) string {
 	return status
 }
 
-func awaitNodeUnitsCompleted(t *testing.T, restURI, taskID string, node int) {
+func awaitUnitsCompleted(t *testing.T, restURI, taskID string, want int64) {
 	t.Helper()
-	nodeName := fmt.Sprintf("weaviate-%d", node-1)
 	require.EventuallyWithTf(t, func(ct *assert.CollectT) {
 		task, ok := fetchTask(restURI, taskID)
-		if !assert.True(ct, ok, "task %s not listed", taskID) {
+		if !assert.True(ct, ok, "task %s not listed", taskID) || !assert.NotNil(ct, task.UnitSummary) {
 			return
 		}
-		seen := 0
-		for _, u := range task.Units {
-			if u.NodeID == nodeName {
-				seen++
-				assert.Equalf(ct, "COMPLETED", u.Status, "unit %s (task %s: %s)", u.ID, task.Status, task.Error)
-			}
-		}
-		assert.Positive(ct, seen, "node %s owns no unit", nodeName)
-	}, 240*time.Second, 100*time.Millisecond, "every unit on node %d must complete", node)
+		assert.Equalf(ct, want, task.UnitSummary.Counts["COMPLETED"], "task %s: %s", task.Status, task.Error)
+	}, 240*time.Second, 100*time.Millisecond, "%d units must complete", want)
 }
 
 func awaitNodeRecordsMerged(ctx context.Context, t *testing.T, compose *docker.DockerCompose,
