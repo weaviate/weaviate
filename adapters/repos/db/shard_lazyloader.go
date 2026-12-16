@@ -91,10 +91,6 @@ type LazyLoadShard struct {
 	unloadPhase atomic.Int32
 	// loadWaiters counts isLoaded calls about to wait on mutex; TryUnload refuses while any does.
 	loadWaiters atomic.Int32
-	// unloadMarkedHook, set only by tests, runs inside TryUnload once shardCreateLocks is released.
-	unloadMarkedHook func()
-	// unloadCountHook, set only by tests, runs inside TryUnload just before it reads the figures of the shard it is about to mark shut.
-	unloadCountHook func()
 	// idleUnloaded is set from a TryUnload's teardown until a load publishes the shard again; see coldStatus.
 	idleUnloaded atomic.Bool
 	// savedManualReadOnly is the last TryUnload's user-set READONLY, which the next load restores.
@@ -110,12 +106,6 @@ type LazyLoadShard struct {
 	reloadMu sync.Mutex
 	// reload is the background reload of an idle-unloaded shard that requests wait on, nil when none runs.
 	reload *reloadFlight
-	// reloadFlightHook, set only by tests, runs first in a reload flight's goroutine.
-	reloadFlightHook func()
-	// reloadDoneHook, set only by tests, runs once a flight is cleared, before its waiters wake.
-	reloadDoneHook func()
-	// coldReadHook, set only by tests, runs once a lock-free count or status read resolved the shard as unloaded.
-	coldReadHook func()
 }
 
 // reloadFlight is one background reload; err is set before done closes.
@@ -598,13 +588,6 @@ func (l *LazyLoadShard) idleUnloadedDimensionality() (dims map[string]usagetypes
 		return nil, false
 	}
 	return *saved, true
-}
-
-// afterColdRead runs shard's coldReadHook, if any.
-func afterColdRead(shard ShardLike) {
-	if l, ok := shard.(*LazyLoadShard); ok && l.coldReadHook != nil {
-		l.coldReadHook()
-	}
 }
 
 // markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty.
@@ -1361,10 +1344,6 @@ func (l *LazyLoadShard) batchDeleteObject(ctx context.Context, id strfmt.UUID, d
 
 func (l *LazyLoadShard) putObjectLSM(ctx context.Context, object *storobj.Object, idBytes []byte) (objectInsertStatus, error) {
 	return l.mustLoad(context.Background()).putObjectLSM(ctx, object, idBytes)
-}
-
-func (l *LazyLoadShard) mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument, idBytes []byte) (mutableMergeResult, error) {
-	return l.mustLoad(context.Background()).mutableMergeObjectLSM(ctx, merge, idBytes)
 }
 
 func (l *LazyLoadShard) updatePropertySpecificIndices(ctx context.Context, object *storobj.Object, status objectInsertStatus) error {

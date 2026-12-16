@@ -59,7 +59,7 @@ func newObjectCountStore(indexPath string) *objectCountStore {
 	return &objectCountStore{path: filepath.Join(indexPath, objectCountsFileName)}
 }
 
-// open opens the file unless an earlier call tried or close has run. A failed
+// open opens the file unless any earlier store call tried or close has run. A failed
 // open is never retried. It returns the open error, or errObjectCountsClosed
 // after close.
 func (s *objectCountStore) open() error {
@@ -69,9 +69,9 @@ func (s *objectCountStore) open() error {
 	return err
 }
 
-// handle opens the file on its first call and returns the handle and the open
-// error. After close, it opens nothing and returns errObjectCountsClosed.
-// Callers hold s.mu.
+// handle opens the file on the first call that close has not preceded, and
+// returns the handle and the open error. After close, it opens nothing and
+// returns errObjectCountsClosed. Callers hold s.mu.
 func (s *objectCountStore) handle() (*bolt.DB, error) {
 	if s.closed {
 		return nil, errObjectCountsClosed
@@ -197,7 +197,7 @@ func (i *Index) forgetObjectCount(name string) {
 func (i *Index) openObjectCounts() {
 	if err := i.objectCounts.open(); err != nil {
 		i.logger.WithField("action", "open_object_counts").
-			Warnf("open object count store; stored counts are unavailable until the next start: %v", err)
+			Warnf("open object count store; stored counts are unavailable while this index is open: %v", err)
 	}
 }
 

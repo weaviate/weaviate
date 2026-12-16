@@ -219,9 +219,6 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 	var dims *map[string]usagetypes.Dimensionality
 	var compression *map[string]bool
 	capture := func() {
-		if l.unloadCountHook != nil {
-			l.unloadCountHook()
-		}
 		// Not cancellable, like the teardown: a stopped policy must not leave the figures unknown.
 		captureCtx := context.WithoutCancel(ctx)
 		dims = l.dimensionsBeforeTeardown(captureCtx, shard)
@@ -250,9 +247,6 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 		l.unloadPhase.Store(unloadPhaseTearing)
 		releaseCreateLock()
 		releaseRead()
-		if l.unloadMarkedHook != nil {
-			l.unloadMarkedHook()
-		}
 	})
 	settled = true
 	switch {

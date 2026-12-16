@@ -12,6 +12,7 @@
 package schema
 
 import (
+	"fmt"
 	"regexp"
 	"regexp/syntax"
 	"strings"
@@ -139,6 +140,38 @@ func TestValidateReservedPropertyName(t *testing.T) {
 	}
 }
 
+func TestValidateReservedPropertyNameIgnoringCase(t *testing.T) {
+	tests := []struct {
+		input   string
+		wantErr bool
+	}{
+		{input: "_additional", wantErr: true},
+		{input: "_id", wantErr: true},
+		{input: "id", wantErr: true},
+		{input: "_ID", wantErr: true},
+		{input: "_Id", wantErr: true},
+		{input: "_iD", wantErr: true},
+		{input: "ID", wantErr: true},
+		{input: "Id", wantErr: true},
+		{input: "iD", wantErr: true},
+		{input: "_ADDITIONAL", wantErr: true},
+		{input: "_Additional", wantErr: true},
+		{input: "_idx", wantErr: false},
+		{input: "my_id", wantErr: false},
+		{input: "identifier", wantErr: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			err := ValidateReservedPropertyNameIgnoringCase(tt.input)
+			if tt.wantErr {
+				require.EqualError(t, err, fmt.Sprintf("'%s' is a reserved property name", tt.input))
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestValidateReservedPropertyNameSuffix(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -156,6 +189,25 @@ func TestValidateReservedPropertyNameSuffix(t *testing.T) {
 		{name: "reject _nullState", input: "foo_nullState", wantErr: true},
 		{name: "reject when suffix is the whole prefix of name", input: "bar_temp", wantErr: true},
 		{name: "reject name equal to suffix only", input: "_temp", wantErr: true},
+		{name: "ok suffix mid-name", input: "foo_rangeable_bar", wantErr: false},
+		{name: "ok mixed-case suffix mid-name", input: "foo_NullStateOf", wantErr: false},
+
+		// "foo_Rangeable" and "foo_rangeable" share a bucket directory on a
+		// case-insensitive filesystem.
+		{name: "reject upper _searchable", input: "foo_SEARCHABLE", wantErr: true},
+		{name: "reject upper _rangeable", input: "foo_RANGEABLE", wantErr: true},
+		{name: "reject upper _temp", input: "foo_TEMP", wantErr: true},
+		{name: "reject upper __meta_count", input: "foo__META_COUNT", wantErr: true},
+		{name: "reject upper _propertyLength", input: "foo_PROPERTYLENGTH", wantErr: true},
+		{name: "reject upper _nullState", input: "foo_NULLSTATE", wantErr: true},
+		{name: "reject mixed _searchable", input: "foo_Searchable", wantErr: true},
+		{name: "reject mixed _rangeable", input: "foo_Rangeable", wantErr: true},
+		{name: "reject mixed _temp", input: "foo_tEmp", wantErr: true},
+		{name: "reject mixed __meta_count", input: "foo__Meta_Count", wantErr: true},
+		{name: "reject mixed _propertyLength", input: "foo_PropertyLength", wantErr: true},
+		{name: "reject mixed _nullState", input: "foo_NullState", wantErr: true},
+		{name: "reject lower _propertyLength", input: "foo_propertylength", wantErr: true},
+		{name: "reject lower _nullState", input: "foo_nullstate", wantErr: true},
 
 		// A migration on property "a" works in directories called
 		// "property_a__<strategy>_<role>_<gen>". A property whose own main
@@ -166,6 +218,11 @@ func TestValidateReservedPropertyNameSuffix(t *testing.T) {
 		{name: "reject real derived name", input: "title__enable_filterable_ingest_3", wantErr: true},
 		{name: "reject map role word", input: "a__blockmax_map_1", wantErr: true},
 		{name: "reject backup role word", input: "a__roaringset_backup", wantErr: true},
+		{name: "reject mixed-case role word", input: "title__enable_filterable_Ingest_3", wantErr: true},
+		{name: "reject upper role word", input: "a__REINDEX", wantErr: true},
+		{name: "reject mixed-case map role word", input: "a__blockmax_Map_1", wantErr: true},
+		{name: "reject mixed-case backup role word", input: "a__roaringset_Backup", wantErr: true},
+		{name: "ok mixed-case role word not in trailing position", input: "a__Reindex_foo", wantErr: false},
 		{name: "ok role word without the double underscore", input: "myreindex", wantErr: false},
 		{name: "ok role word as a plain suffix", input: "a_reindex", wantErr: false},
 		{name: "ok double underscore without a role word", input: "a__foo", wantErr: false},
@@ -587,6 +644,85 @@ func TestValidateQualifiedClassName(t *testing.T) {
 		t.Run("reject/"+name, func(t *testing.T) {
 			_, err := ValidateQualifiedClassName(name)
 			assert.Error(t, err, "expected %q to be rejected", name)
+		})
+	}
+}
+
+func TestValidateTargetVectorName(t *testing.T) {
+	tests := []struct {
+		name         string
+		targetVector string
+		valid        bool
+	}{
+		{name: "path traversal", targetVector: "../../../../../../tmp/x"},
+		{name: "slash", targetVector: "a/b"},
+		{name: "backslash", targetVector: `a\b`},
+		{name: "dot dot", targetVector: ".."},
+		{name: "dot", targetVector: "a.b"},
+		{name: "NUL", targetVector: "a\x00b"},
+		{name: "trailing newline", targetVector: "abc\n"},
+		{name: "leading digit", targetVector: "1vec"},
+		{name: "dash", targetVector: "my-vec"},
+		{name: "space", targetVector: "my vec"},
+		{name: "non-ASCII letter", targetVector: "vék"},
+		{name: "empty", targetVector: ""},
+		{name: "over max length", targetVector: "a" + strings.Repeat("b", TargetVectorNameMaxLength)},
+		{name: "single underscore", targetVector: "_", valid: true},
+		{name: "single letter", targetVector: "a", valid: true},
+		{name: "mixed", targetVector: "Vec_2", valid: true},
+		{name: "max length", targetVector: "a" + strings.Repeat("b", TargetVectorNameMaxLength-1), valid: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateTargetVectorName(tt.targetVector)
+			if tt.valid {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, "target vector name")
+		})
+	}
+}
+
+func TestValidateTargetVectorNameMessages(t *testing.T) {
+	tooLong := strings.Repeat("a", TargetVectorNameMaxLength+1)
+	err := ValidateTargetVectorName(tooLong)
+	assert.EqualError(t, err, "class.VectorConfig target vector name \""+tooLong+"\" is not valid. "+
+		"Target vector name should not be longer than 230 characters.")
+
+	err = ValidateTargetVectorName("my-vec")
+	assert.EqualError(t, err, "class.VectorConfig target vector name \"my-vec\" is not valid, "+
+		"in Weaviate target vector names are restricted to valid GraphQL names, "+
+		"which must be “/[_A-Za-z][_0-9A-Za-z]{0,229}/”.")
+}
+
+func TestTargetVectorNameForLog(t *testing.T) {
+	assert.Equal(t, "vec", TargetVectorNameForLog("vec"))
+	long := strings.Repeat("a", 10_000)
+	got := TargetVectorNameForLog(long)
+	assert.Equal(t, long[:maxLoggedTargetVectorNameLen]+"...", got)
+}
+
+func TestValidateTargetVectorVectorizer(t *testing.T) {
+	tests := []struct {
+		name       string
+		vectorizer any
+		wantErr    string
+	}{
+		{name: "one module", vectorizer: map[string]interface{}{"text2vec-openai": map[string]interface{}{}}},
+		{name: "two modules", vectorizer: map[string]interface{}{"text2vec-openai": map[string]interface{}{}, "none": map[string]interface{}{}}, wantErr: "must consist only 1 configuration"},
+		{name: "no module", vectorizer: map[string]interface{}{}, wantErr: "must consist only 1 configuration"},
+		{name: "not an object", vectorizer: "text2vec-openai", wantErr: "must be an object"},
+		{name: "nil", vectorizer: nil, wantErr: "must be an object"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateTargetVectorVectorizer(tt.vectorizer)
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tt.wantErr)
 		})
 	}
 }

@@ -151,18 +151,27 @@ func (db *DB) localObjectCount(idx *Index, names []string) (sum int64, missing [
 			sum += count
 			continue
 		}
-		afterColdRead(shard)
 		cold = append(cold, name)
 	}
 	if len(cold) == 0 {
 		return sum, nil, nil
 	}
-	var stored int64
+	stored, missing, err := db.storedObjectCount(idx, cold)
+	if err != nil {
+		return 0, nil, err
+	}
+	return sum + stored, missing, nil
+}
+
+// storedObjectCount sums the counts of the shards in cold, which localObjectCount
+// read as not loaded. A shard with no stored count is read again from the shard
+// map, and is missing only if it is still not loaded.
+func (db *DB) storedObjectCount(idx *Index, cold []string) (sum int64, missing []string, err error) {
 	var unstored []string
 	err = idx.objectCounts.view(func(lookup func(string) (int64, bool)) {
 		for _, name := range cold {
 			if count, ok := lookup(name); ok {
-				stored += count
+				sum += count
 			} else {
 				unstored = append(unstored, name)
 			}
@@ -174,12 +183,11 @@ func (db *DB) localObjectCount(idx *Index, names []string) (sum int64, missing [
 	case err != nil:
 		db.logger.WithField("action", "collection_object_count").WithField("index", idx.ID()).
 			Warnf("read stored object counts; %d shards count as 0: %v", len(cold), err)
-		return sum, cold, nil
+		return 0, cold, nil
 	}
-	sum += stored
 	// A load deletes a shard's stored count only after the loaded shard is in
-	// idx.shards. So a shard that loaded after the first pass read it as cold is
-	// found live here.
+	// idx.shards. So a shard that loaded after localObjectCount read it as cold
+	// is found live here.
 	for _, name := range unstored {
 		if count, live := idx.liveObjectCount(idx.shards.Load(name)); live {
 			sum += count

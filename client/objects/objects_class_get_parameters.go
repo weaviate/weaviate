@@ -94,7 +94,7 @@ type ObjectsClassGetParams struct {
 
 	/* Include.
 
-	   Include additional information, such as classification information. Allowed values include: `classification`, `vector` and `interpretation`.
+	   Include additional information, such as classification information. Allowed values include: `classification` and `vector`.
 	*/
 	Include *string
 

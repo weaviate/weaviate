@@ -309,6 +309,9 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 			stats := h.idx.objectCounts.db.Stats()
 			return stats.TxStats.GetWrite()
 		}
+		// delete reaches its key check only once the bucket exists.
+		require.NoError(t, h.idx.objectCounts.put("other", 1))
+		require.NoError(t, h.idx.objectCounts.delete("other"))
 		before := writes()
 		require.False(t, h.lazy(t, "t0").isLoaded())
 		require.False(t, h.lazy(t, "t1").isLoaded())
@@ -835,21 +838,33 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 		t.Run("idle unload, before the shard is marked shut", func(t *testing.T) {
 			h := neverFlushed(t)
 			lazy := h.lazy(t, "t0")
-			var got int64
-			lazy.unloadCountHook = func() { got = h.countReturning(t) }
+			// Parks the unload in the capture of its figures, before the shard is marked shut.
+			p := parkedCompressedIndex{first: &atomic.Bool{}, entered: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(p.release) })
+			defer release()
+			replaceLegacyVectorIndex(t, lazy.currentShard(), func(v VectorIndex) VectorIndex {
+				p.VectorIndex = v
+				return p
+			})
+			unloaded := make(chan bool, 1)
+			enterrors.GoWrapper(func() { unloaded <- lazy.TryUnload(testCtx(), UnloadRequest{}) }, h.idx.logger)
+			<-p.entered
+			require.False(t, lazy.currentShard().shut.Load())
 
-			require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
-			require.EqualValues(t, 3, got)
+			require.EqualValues(t, 3, h.countReturning(t))
+			release()
+			require.True(t, <-unloaded)
 		})
 
 		t.Run("idle unload, after the shard is marked shut", func(t *testing.T) {
 			h := neverFlushed(t)
 			lazy := h.lazy(t, "t0")
 			var got int64
-			lazy.unloadMarkedHook = func() {
-				require.True(t, lazy.currentShard().shut.Load())
+			s := lazy.currentShard()
+			onTeardownFlush(t, lazy, func() {
+				require.True(t, s.shut.Load())
 				got = h.countReturning(t)
-			}
+			})
 
 			require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
 			require.EqualValues(t, 3, got)
@@ -945,19 +960,14 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 		t.Run("a load that finishes between the read of the shard and the store read", func(t *testing.T) {
 			h := neverFlushed(t)
 			h.unload(t, "t0")
-			lazy := h.lazy(t, "t0")
-			loads := 0
-			lazy.coldReadHook = func() {
-				if loads > 0 {
-					return
-				}
-				loads++
-				_, _, err := lazy.loadIfCold(testCtx())
-				require.NoError(t, err)
-			}
+			_, _, err := h.lazy(t, "t0").loadIfCold(testCtx())
+			require.NoError(t, err)
 
-			require.EqualValues(t, 3, h.count(t))
-			require.Equal(t, 1, loads, "the request read t0 as cold")
+			// The request read t0 as cold before the load.
+			sum, missing, err := h.repo.storedObjectCount(h.idx, []string{"t0"})
+			require.NoError(t, err)
+			require.EqualValues(t, 3, sum)
+			require.Empty(t, missing)
 			_, ok := h.stored(t, "t0")
 			require.False(t, ok, "the 3 comes from the loaded shard, not the store")
 		})
@@ -966,21 +976,17 @@ func TestLocalCollectionObjectCount(t *testing.T) {
 			h := neverFlushed(t)
 			h.unload(t, "t0")
 			old := h.lazy(t, "t0")
-			loads := 0
-			old.coldReadHook = func() {
-				if loads > 0 {
-					return
-				}
-				loads++
-				// After these lines the map holds a new, loaded wrapper for t0.
-				h.setStatus(t, models.TenantActivityStatusCOLD, "t0")
-				h.setStatus(t, models.TenantActivityStatusHOT, "t0")
-				_, _, err := h.lazy(t, "t0").loadIfCold(testCtx())
-				require.NoError(t, err)
-			}
+			// After these lines the map holds a new, loaded wrapper for t0.
+			h.setStatus(t, models.TenantActivityStatusCOLD, "t0")
+			h.setStatus(t, models.TenantActivityStatusHOT, "t0")
+			_, _, err := h.lazy(t, "t0").loadIfCold(testCtx())
+			require.NoError(t, err)
 
-			require.EqualValues(t, 3, h.count(t))
-			require.Equal(t, 1, loads, "the request read t0 as cold")
+			// The request read the old wrapper as cold before the reactivation.
+			sum, missing, err := h.repo.storedObjectCount(h.idx, []string{"t0"})
+			require.NoError(t, err)
+			require.EqualValues(t, 3, sum)
+			require.Empty(t, missing)
 			require.NotSame(t, old, h.lazy(t, "t0"), "the map holds a new wrapper")
 			_, ok := h.stored(t, "t0")
 			require.False(t, ok, "the 3 comes from the new wrapper's shard, not the store")

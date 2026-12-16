@@ -86,7 +86,7 @@
 //   - [NWayMerger] - Merges multiple sorted streams by node ID
 //
 // Migration:
-//   - [Migrator] - Handles legacy format migration (.condensed → .sorted)
+//   - [Migrator] - Moves snapshots from .hnsw.snapshot.d/ into .hnsw.commitlog.d/
 //
 // # File Formats
 //
@@ -94,8 +94,8 @@
 //
 // Raw files (no suffix): Freshly flushed from memory, time-ordered commits.
 //
-// Condensed files (.condensed): Legacy v1 format, partially sorted. Deprecated
-// but supported for migration via [Migrator].
+// Condensed files (.condensed): Partially sorted. [Compactor] converts them to
+// .sorted files.
 //
 // Sorted files (.sorted): Fully sorted by node ID, enabling efficient stream
 // merging. This is the preferred intermediate format.

@@ -265,7 +265,6 @@ type CommitLogger interface {
 	AddTombstone(nodeid uint64) error
 	RemoveTombstone(nodeid uint64) error
 	DeleteNode(nodeid uint64) error
-	ClearLinks(nodeid uint64) error
 	ClearLinksAtLevel(nodeid uint64, level uint16) error
 	Reset() error
 	Drop(ctx context.Context) error
@@ -328,6 +327,11 @@ func New(cfg Config, uc ent.UserConfig,
 	// index_id before anything is built from cfg.Logger (cache, compressors):
 	// a centroid graph or geo index inherits its owner's id and must override it
 	cfg.Logger = common.LoggerOrDiscard(cfg.Logger).WithField("index_id", cfg.ID)
+
+	if err := ent.ValidateUpperBounds(uc, nil); err != nil {
+		cfg.Logger.WithField("action", "hnsw_load_config").
+			Warnf("config exceeds the allowed bounds; the index will load, but searches and inserts may exhaust memory: %v", err)
+	}
 
 	if cfg.AllocChecker == nil {
 		// Insert paths call CheckAlloc unconditionally; a caller that does not
