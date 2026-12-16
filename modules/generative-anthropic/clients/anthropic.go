@@ -168,7 +168,6 @@ func (a *anthropic) generate(ctx context.Context, cfg moduletools.ClassConfig, p
 
 	var text strings.Builder
 	for _, block := range resBody.Content {
-		// Keep accepting text from compatible endpoints that omit the block type.
 		if block.Type == "text" || block.Type == "" {
 			text.WriteString(block.Text)
 		}
