@@ -13,16 +13,20 @@ package schema
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	uco "github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
@@ -61,11 +65,14 @@ func TestAddTenants(t *testing.T) {
 		Vectorizer:         "none",
 	}
 	type test struct {
-		name      string
-		class     string
-		tenants   []*models.Tenant
-		errMsgs   []string
-		mockCalls func(fakeSchemaManager *fakeSchemaManager)
+		name    string
+		class   string
+		tenants []*models.Tenant
+		errMsgs []string
+		// wantUserInput asks for the error the object handlers answer with 422,
+		// still carrying the leader's bad request and its forwarded status.
+		wantUserInput bool
+		mockCalls     func(fakeSchemaManager *fakeSchemaManager)
 	}
 
 	tests := []test{
@@ -137,6 +144,18 @@ func TestAddTenants(t *testing.T) {
 				fakeSchemaManager.On("AddTenants", mock.Anything, mock.Anything).Return(nil)
 			},
 		},
+		{
+			name:          "LeaderRefusesAsBadRequest",
+			class:         mtEnabledClass.Class,
+			tenants:       []*models.Tenant{{Name: "alice"}},
+			errMsgs:       []string{`conflict for tenant "alice"`},
+			wantUserInput: true,
+			mockCalls: func(fakeSchemaManager *fakeSchemaManager) {
+				fakeSchemaManager.On("AddTenants", mock.Anything, mock.Anything).Return(errors.Join(
+					status.Error(codes.InvalidArgument, `bad request: class "MTEnabled": conflict for tenant "alice"`),
+					clusterSchema.ErrBadRequest))
+			},
+		},
 		// TODO test with replication factor >= 2
 	}
 
@@ -158,6 +177,11 @@ func TestAddTenants(t *testing.T) {
 				for _, msg := range test.errMsgs {
 					assert.ErrorContains(t, err, msg)
 				}
+			}
+			if test.wantUserInput {
+				assert.ErrorAs(t, err, &uco.ErrInvalidUserInput{})
+				assert.ErrorIs(t, err, clusterSchema.ErrBadRequest)
+				assert.Equal(t, codes.InvalidArgument, status.Code(err))
 			}
 		})
 	}
@@ -644,4 +668,15 @@ func TestAutoTenantActivation_TransitionalStateRejected(t *testing.T) {
 		require.ErrorIs(t, err, clusterSchema.ErrTenantTransitionalState)
 		sm.AssertExpectations(t)
 	})
+}
+
+// TestValidateTenantsKeepsRequestOrder pins request order, so a refusal names the same tenant on every call.
+func TestValidateTenantsKeepsRequestOrder(t *testing.T) {
+	var tenants []*models.Tenant
+	for i := range 20 {
+		tenants = append(tenants, &models.Tenant{Name: fmt.Sprintf("Tenant%02d", 19-i)})
+	}
+	validated, err := validateTenants(tenants, true)
+	require.NoError(t, err)
+	require.Equal(t, tenants, validated)
 }

@@ -431,32 +431,23 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 		}
 	}
 
-	// Per-collection tenant cap, enforced pre-commit. store.Execute serializes
-	// AddTenants per class so this count read can't race the apply increment.
-	if req.Type == command.ApplyRequest_TYPE_ADD_TENANT && s.tenantLimit != nil {
-		if maxTenants := s.tenantLimit(); maxTenants >= 0 {
-			atr := &command.AddTenantsRequest{}
-			if err := gproto.Unmarshal(req.SubCommand, atr); err != nil {
-				return fmt.Errorf("%w: %w", ErrBadRequest, err)
-			}
-			incoming := make([]string, 0, len(atr.Tenants))
-			for _, t := range atr.Tenants {
-				if t != nil {
-					incoming = append(incoming, t.Name)
-				}
-			}
-			if current, additions, ok := s.schema.tenantCapUsage(req.Class, incoming); ok &&
-				current+additions > maxTenants {
-				tmpl := ""
-				if s.tenantLimitErrTemplate != nil {
-					tmpl = s.tenantLimitErrTemplate()
-				}
-				return usagelimits.NewLimitExceededError(tmpl, usagelimits.LimitTenants, int64(maxTenants))
-			}
-		}
-	}
-
 	return nil
+}
+
+// PreApplyFilterAddTenants is PreApplyFilter for an ADD_TENANT, whose names Store.Execute decodes once.
+func (s *SchemaManager) PreApplyFilterAddTenants(class string, names []string) error {
+	if err := s.schema.rejectCaseVariantTenants(class, names); err != nil {
+		return err
+	}
+	// The per-collection tenant cap is enforced pre-commit. store.Execute serializes
+	// AddTenants per class so this count read can't race the apply increment.
+	return s.checkTenantCap(class, names)
+}
+
+// RejectCaseVariantTenants refuses every name in names that differs only in letter
+// case from a tenant of class or from an earlier name.
+func (s *SchemaManager) RejectCaseVariantTenants(class string, names []string) error {
+	return s.schema.rejectCaseVariantTenants(class, names)
 }
 
 func (s *SchemaManager) rejectCaseVariantProperties(class string, props []*models.Property) error {
@@ -481,6 +472,24 @@ func (s *SchemaManager) rejectCaseVariantProperties(class string, props []*model
 	}
 	if err := entSchema.CaseVariantConflict(class, existing, incoming); err != nil {
 		return fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	return nil
+}
+
+func (s *SchemaManager) checkTenantCap(class string, incoming []string) error {
+	if s.tenantLimit == nil {
+		return nil
+	}
+	maxTenants := s.tenantLimit()
+	if maxTenants < 0 {
+		return nil
+	}
+	if current, additions, ok := s.schema.tenantCapUsage(class, incoming); ok && current+additions > maxTenants {
+		tmpl := ""
+		if s.tenantLimitErrTemplate != nil {
+			tmpl = s.tenantLimitErrTemplate()
+		}
+		return usagelimits.NewLimitExceededError(tmpl, usagelimits.LimitTenants, int64(maxTenants))
 	}
 	return nil
 }

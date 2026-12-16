@@ -18,7 +18,6 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	gproto "google.golang.org/protobuf/proto"
 
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/models"
@@ -67,16 +66,7 @@ func TestPreApplyFilter_TenantCap(t *testing.T) {
 	// preApply runs the pre-commit gate for an AddTenants of the given names.
 	preApply := func(t *testing.T, sm *SchemaManager, names ...string) error {
 		t.Helper()
-		sub, err := gproto.Marshal(&api.AddTenantsRequest{
-			ClusterNodes: []string{nodeID},
-			Tenants:      tenants(names...),
-		})
-		require.NoError(t, err)
-		return sm.PreApplyFilter(&api.ApplyRequest{
-			Type:       api.ApplyRequest_TYPE_ADD_TENANT,
-			Class:      className,
-			SubCommand: sub,
-		})
+		return sm.PreApplyFilterAddTenants(className, names)
 	}
 
 	physicalCount := func(sm *SchemaManager) int {
@@ -150,15 +140,12 @@ func TestPreApplyFilter_TenantCap(t *testing.T) {
 		require.NoError(t, preApply(t, sm, "t1", "t2", "t3", "t4", "t5"))
 	})
 
-	t.Run("unknown class is not falsely rejected", func(t *testing.T) {
+	t.Run("unknown class is refused as not found, not as over the limit", func(t *testing.T) {
 		sm := newManager(t, 0)
-		sub, err := gproto.Marshal(&api.AddTenantsRequest{Tenants: tenants("t1")})
-		require.NoError(t, err)
-		require.NoError(t, sm.PreApplyFilter(&api.ApplyRequest{
-			Type:       api.ApplyRequest_TYPE_ADD_TENANT,
-			Class:      "DoesNotExist",
-			SubCommand: sub,
-		}))
+		err := sm.PreApplyFilterAddTenants("DoesNotExist", []string{"t1"})
+		require.ErrorIs(t, err, ErrClassNotFound)
+		_, isLimit := usagelimits.AsLimitExceeded(err)
+		require.False(t, isLimit, "an unknown class was refused as over the tenant limit")
 	})
 
 	t.Run("operator error template renders in the pre-commit rejection", func(t *testing.T) {

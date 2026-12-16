@@ -1644,6 +1644,133 @@ func TestSchemaManager_PreApplyFilterDeleteTenants(t *testing.T) {
 	}
 }
 
+func TestSchemaManager_PreApplyFilterTenantNameCase(t *testing.T) {
+	tests := []struct {
+		name      string
+		existing  []string
+		request   []string
+		tenantCap int // 0 installs no cap
+		notMT     bool
+		wantErr   error
+		wantMsg   string
+	}{
+		{name: "variant of existing", existing: []string{"Alice"}, request: []string{"alice"}, wantErr: ErrBadRequest, wantMsg: `class "C": conflict for tenant "alice": already in use or provided multiple times (differs only in letter case from an existing tenant)`},
+		{name: "variants in one request", request: []string{"Bob", "bob"}, wantErr: ErrBadRequest, wantMsg: `conflict for tenant "bob": already in use or provided multiple times (differs only in letter case from another tenant in the same request)`},
+		{name: "existing re-sent", existing: []string{"Alice"}, request: []string{"Alice"}},
+		{name: "existing pair re-sent", existing: []string{"Alice", "alice"}, request: []string{"alice", "Alice"}},
+		{name: "third variant of existing pair", existing: []string{"Alice", "alice"}, request: []string{"ALICE"}, wantErr: ErrBadRequest, wantMsg: `conflict for tenant "ALICE"`},
+		{name: "existing plus its variant", existing: []string{"alice"}, request: []string{"alice", "ALICE"}, wantErr: ErrBadRequest, wantMsg: `conflict for tenant "ALICE": already in use or provided multiple times (differs only in letter case from an existing tenant)`},
+		{name: "existing plus variant of another", existing: []string{"Alice", "Bob"}, request: []string{"Bob", "alice"}, wantErr: ErrBadRequest, wantMsg: `conflict for tenant "alice"`},
+		{name: "new name", existing: []string{"Alice"}, request: []string{"Alice", "Carol"}},
+		{name: "variant with cap installed", existing: []string{"Alice"}, request: []string{"alice"}, tenantCap: 5, wantErr: ErrBadRequest, wantMsg: "differs only in letter case"},
+		{name: "variant with Z and underscore", existing: []string{"Team_Z"}, request: []string{"team_z"}, wantErr: ErrBadRequest, wantMsg: `conflict for tenant "team_z"`},
+		{
+			name: "every conflict named in request order", existing: []string{"Alice"}, request: []string{"Carol", "alice", "Bob", "bob"},
+			wantErr: ErrBadRequest,
+			wantMsg: "(differs only in letter case from an existing tenant)\n" +
+				`class "C": conflict for tenant "bob"`,
+		},
+		{name: "class without multi-tenancy is left to the apply", request: []string{"a", "A"}, notMT: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sm := newMTSchemaManager(t, "C", tc.existing...)
+			if tc.notMT {
+				sm.schema.metaClass("C").Class.MultiTenancyConfig.Enabled = false
+			}
+			if tc.tenantCap > 0 {
+				sm.SetTenantLimit(func() int { return tc.tenantCap }, nil)
+			}
+			err := sm.PreApplyFilterAddTenants("C", tc.request)
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.wantErr)
+			require.ErrorContains(t, err, tc.wantMsg)
+		})
+	}
+}
+
+func TestTenantCaseConflicts(t *testing.T) {
+	tests := []struct {
+		name     string
+		existing []string
+		request  []string
+		want     map[string]string // refused name -> detail
+	}{
+		{name: "no conflict", existing: []string{"Alice"}, request: []string{"Alice", "Bob"}},
+		{name: "existing pair re-sent", existing: []string{"Alice", "alice"}, request: []string{"alice", "Alice"}},
+		{
+			name: "every conflict is reported", existing: []string{"Alice", "Bob"}, request: []string{"alice", "Carol", "BOB"},
+			want: map[string]string{"alice": "from an existing tenant", "BOB": "from an existing tenant"},
+		},
+		{name: "a Kelvin sign is no case variant", existing: []string{"Kelvin"}, request: []string{"Kelvin"}},
+		{
+			name: "the earlier of two new variants wins", request: []string{"bob", "Bob", "BOB"},
+			want: map[string]string{"Bob": "from another tenant in the same request", "BOB": "from another tenant in the same request"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			physical := make(map[string]sharding.Physical, len(tc.existing))
+			for _, name := range tc.existing {
+				physical[name] = sharding.Physical{Name: name}
+			}
+			got := tenantCaseConflicts("C", physical, tc.request)
+			require.Len(t, got, len(tc.want))
+			for name, detail := range tc.want {
+				require.ErrorContains(t, got[name], fmt.Sprintf(`conflict for tenant %q`, name))
+				require.ErrorContains(t, got[name], detail)
+			}
+		})
+	}
+}
+
+// BenchmarkPreApplyFilterAddTenants sweeps the collection's tenant count for a
+// request naming only existing tenants and one adding a single new name.
+func BenchmarkPreApplyFilterAddTenants(b *testing.B) {
+	for _, count := range []int{1_000, 10_000, 100_000} {
+		existing := make([]string, count)
+		for i := range existing {
+			existing[i] = fmt.Sprintf("Tenant%d", i)
+		}
+		sm := newMTSchemaManager(b, "C", existing...)
+		allExisting := existing[:10]
+		oneNew := append(existing[:10:10], "NewTenant")
+
+		b.Run(fmt.Sprintf("tenants=%d/all-existing", count), func(b *testing.B) {
+			for b.Loop() {
+				if err := sm.PreApplyFilterAddTenants("C", allExisting); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run(fmt.Sprintf("tenants=%d/one-new", count), func(b *testing.B) {
+			for b.Loop() {
+				if err := sm.PreApplyFilterAddTenants("C", oneNew); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func newMTSchemaManager(t testing.TB, class string, tenants ...string) *SchemaManager {
+	t.Helper()
+	physical := make(map[string]sharding.Physical, len(tenants))
+	for _, name := range tenants {
+		physical[name] = sharding.Physical{Name: name, BelongsToNodes: []string{"testNode"}, Status: models.TenantActivityStatusHOT}
+	}
+	sm := NewSchemaManager("testNode", nil, nil, prometheus.NewPedanticRegistry(), logrus.New())
+	require.NoError(t, sm.schema.addClass(&models.Class{
+		Class:              class,
+		MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
+		ReplicationConfig:  &models.ReplicationConfig{Factor: 1},
+	}, &sharding.State{PartitioningEnabled: true, Physical: physical}, 0))
+	return sm
+}
+
 func mustMarshalProto(t *testing.T, m gproto.Message) []byte {
 	t.Helper()
 	b, err := gproto.Marshal(m)

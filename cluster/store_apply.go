@@ -92,7 +92,7 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 		return 0, err
 	}
 
-	if req.Type == api.ApplyRequest_TYPE_ADD_PROPERTY {
+	if req.Type == api.ApplyRequest_TYPE_ADD_PROPERTY || req.Type == api.ApplyRequest_TYPE_ADD_TENANT {
 		if err := st.applyCommittedIfClassMissing(req.Class); err != nil {
 			return 0, err
 		}
@@ -113,7 +113,16 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 	}
 
 	// Call the filtering to avoid committing to the FSM unnecessary updates
-	if err := st.schemaManager.PreApplyFilter(req); err != nil {
+	if req.Type == api.ApplyRequest_TYPE_ADD_TENANT {
+		names, err := st.reserveTenants(req)
+		if err != nil {
+			return 0, err
+		}
+		defer st.tenantReservations.release(req.Class, names)
+		if err := st.schemaManager.PreApplyFilterAddTenants(req.Class, names); err != nil {
+			return 0, err
+		}
+	} else if err := st.schemaManager.PreApplyFilter(req); err != nil {
 		return 0, err
 	}
 
@@ -138,6 +147,34 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 		return 0, fmt.Errorf("response returned from raft apply is not of type Response instead got: %T, this should not happen", futureResponse)
 	}
 	return resp.Version, resp.Error
+}
+
+// reserveTenants reserves the names req adds until it applies, first refusing a variant of an
+// applied tenant so it cannot block re-sends of that tenant. Reserving before PreApplyFilterAddTenants
+// makes the later of two variants in flight find the other's reservation or applied tenant.
+func (st *Store) reserveTenants(req *api.ApplyRequest) ([]string, error) {
+	names, err := schema.DecodeAddTenantNames(req.SubCommand)
+	if err != nil {
+		return nil, err
+	}
+	if err := st.schemaManager.RejectCaseVariantTenants(req.Class, names); err != nil {
+		return nil, err
+	}
+
+	exists := func(name string) bool {
+		var found bool
+		_ = st.SchemaReader().Read(req.Class, false, func(_ *models.Class, ss *sharding.State) error {
+			if ss != nil {
+				_, found = ss.Physical[name]
+			}
+			return nil
+		})
+		return found
+	}
+	if err := st.tenantReservations.reserve(req.Class, names, exists); err != nil {
+		return nil, err
+	}
+	return names, nil
 }
 
 // applyCommittedIfClassMissing runs a barrier when the leader's schema lacks

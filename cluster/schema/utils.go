@@ -12,8 +12,27 @@
 package schema
 
 import (
+	"fmt"
+
+	gproto "google.golang.org/protobuf/proto"
+
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 )
+
+// DecodeAddTenantNames decodes an AddTenantsRequest sub-command into its tenant names.
+func DecodeAddTenantNames(sub []byte) ([]string, error) {
+	atr := &cmd.AddTenantsRequest{}
+	if err := gproto.Unmarshal(sub, atr); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	names := make([]string, 0, len(atr.Tenants))
+	for _, t := range atr.Tenants {
+		if t != nil {
+			names = append(names, t.Name)
+		}
+	}
+	return names, nil
+}
 
 func removeNilTenants(tenants []*cmd.Tenant) []*cmd.Tenant {
 	n := 0
