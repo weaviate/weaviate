@@ -18,6 +18,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,6 +30,7 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	awsparams "github.com/weaviate/weaviate/modules/generative-aws/parameters"
+	modaws "github.com/weaviate/weaviate/usecases/modulecomponents/clients/aws"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
 
@@ -86,10 +89,9 @@ func TestAWS_GetAnswer(t *testing.T) {
 		defer server.Close()
 
 		c := &awsClient{
-			httpClient:   &http.Client{},
-			logger:       nullLogger(),
-			awsAccessKey: "123",
-			awsSecretKey: "123",
+			httpClient:  &http.Client{},
+			logger:      nullLogger(),
+			credentials: modaws.NewCredentials("123", "123", ""),
 			buildBedrockUrlFn: func(service, region, model string) string {
 				return server.URL
 			},
@@ -117,10 +119,9 @@ func TestAWS_GetAnswer(t *testing.T) {
 		defer server.Close()
 
 		c := &awsClient{
-			httpClient:   &http.Client{},
-			logger:       nullLogger(),
-			awsAccessKey: "123",
-			awsSecretKey: "123",
+			httpClient:  &http.Client{},
+			logger:      nullLogger(),
+			credentials: modaws.NewCredentials("123", "123", ""),
 			buildBedrockUrlFn: func(service, region, model string) string {
 				return server.URL
 			},
@@ -219,6 +220,72 @@ func TestGenerateRefusesInvalidRegion(t *testing.T) {
 				assert.Len(t, server.Requests(), 1)
 			} else {
 				assert.Empty(t, server.Requests(), "no request may leave Weaviate")
+			}
+		})
+	}
+}
+
+func TestGenerateSagemakerSignsWithTheResolvedCredentials(t *testing.T) {
+	tests := []struct {
+		name            string
+		startup         [3]string
+		useDefaultChain bool
+		wantAccessKey   string
+		wantToken       string
+	}{
+		{
+			name:          "startup keys",
+			startup:       [3]string{"startup-access", "startup-secret", ""},
+			wantAccessKey: "startup-access",
+		},
+		{
+			name:          "temporary startup keys",
+			startup:       [3]string{"startup-access", "startup-secret", "startup-token"},
+			wantAccessKey: "startup-access",
+			wantToken:     "startup-token",
+		},
+		{
+			name:            "default credential chain",
+			useDefaultChain: true,
+			wantAccessKey:   "chain-access",
+			wantToken:       "chain-token",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			missing := filepath.Join(t.TempDir(), "missing")
+			t.Setenv("AWS_CONFIG_FILE", missing)
+			t.Setenv("AWS_SHARED_CREDENTIALS_FILE", missing)
+			t.Setenv("AWS_PROFILE", "")
+			t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "")
+			t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+			// The module reads these at startup; here the AWS SDK reads them through
+			// the default chain, as it would read a web identity token or a role.
+			t.Setenv("AWS_ACCESS_KEY_ID", "chain-access")
+			t.Setenv("AWS_SECRET_ACCESS_KEY", "chain-secret")
+			t.Setenv("AWS_SESSION_TOKEN", "chain-token")
+			t.Setenv(modaws.UseDefaultCredentialsEnv, strconv.FormatBool(tt.useDefaultChain))
+			server := credentialtest.NewServer(t, sagemakerGenerateResponse{
+				Generations: []Generation{{Id: "1", Text: "John"}},
+			})
+			c := New(tt.startup[0], tt.startup[1], tt.startup[2], 0, nullLogger())
+			c.httpClient = server.Client()
+			c.buildSagemakerUrlFn = func(service, region, endpoint string) string { return server.URL }
+			cfg := credentialtest.ClassConfig{"service": "sagemaker", "region": "us-east-1", "endpoint": "e"}
+
+			_, err := c.Generate(context.Background(), cfg, "What is my name?", nil, nil, false)
+
+			require.NoError(t, err)
+			require.Len(t, server.Requests(), 1)
+			req := server.Requests()[0]
+			auth := req.Header.Get("Authorization")
+			assert.Contains(t, auth, "Credential="+tt.wantAccessKey+"/")
+			assert.Contains(t, auth, "/us-east-1/sagemaker/aws4_request")
+			assert.NotEmpty(t, req.Header.Get("X-Amz-Date"))
+			assert.Contains(t, auth, "x-amz-date", "X-Amz-Date must be a signed header")
+			assert.Equal(t, tt.wantToken, req.Header.Get("X-Amz-Security-Token"))
+			if tt.wantToken != "" {
+				assert.Contains(t, auth, "x-amz-security-token", "X-Amz-Security-Token must be a signed header")
 			}
 		})
 	}
