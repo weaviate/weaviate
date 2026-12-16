@@ -68,17 +68,16 @@ func ParseImageProperties(inputBase64Images []*string, inputImagePropertyNames [
 	return images
 }
 
-// ClaudeImageMediaType reports the media type for a base64 image in a Claude
-// Messages request. It checks only the image prefix and falls back to JPEG if
-// that prefix is absent, unreadable, or not a supported image signature.
+// ClaudeImageMediaType reports the media type for a base64 image in Claude Messages.
+// It returns image/jpeg if the image prefix is missing, unreadable, or unsupported.
 func ClaudeImageMediaType(base64Image *string) string {
 	const jpeg = "image/jpeg"
 	if base64Image == nil {
 		return jpeg
 	}
 
-	// WebP needs the longest signature (14 bytes) in http.DetectContentType.
-	// Decode up to 15 bytes to stay on a base64 group boundary.
+	// WebP needs 14 bytes for detection. Round up to 15 bytes to decode
+	// whole base64 groups.
 	var encodedPrefix [20]byte
 	encodedLen := 0
 	for i := 0; i < len(*base64Image) && encodedLen < len(encodedPrefix); i++ {

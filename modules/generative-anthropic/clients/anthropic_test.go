@@ -13,6 +13,7 @@ package clients
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -141,10 +142,10 @@ func TestGenerate(t *testing.T) {
 
 func TestGenerateSingleResultImageMediaTypes(t *testing.T) {
 	png := "iVBO\r\nRw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
-	gif := "R0lGODlhAQABAA=="
-	webp := "UklGRhoAAABXRUJQVlA4TA0AAAA="
-	jpeg := "/9j/4AAAAAAAAAAAAAAAAA=="
-	bmp := "Qk0AAA=="
+	gif := base64.StdEncoding.EncodeToString([]byte("GIF89a"))
+	webp := base64.StdEncoding.EncodeToString([]byte("RIFF\x1a\x00\x00\x00WEBPVP8L"))
+	jpeg := base64.StdEncoding.EncodeToString([]byte{0xff, 0xd8, 0xff, 0xe0})
+	bmp := base64.StdEncoding.EncodeToString([]byte("BM"))
 	malformed := "%%%%"
 
 	transport := credentialtest.NewTransport(t, generateResponse{Content: []content{{Text: "ok"}}})
