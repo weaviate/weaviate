@@ -141,78 +141,74 @@ func TestSegmentInMemory(t *testing.T) {
 			assertResult(t, creader, 13, filters.OperatorGreaterThanEqual, []uint64{113, 213, 117, 217, 119, 219})
 		}
 
+		// Both cases open a reader while holding another, which hangs once a merge's
+		// real-clock wait expires; synctest's clock stands still while the test runs.
 		t.Run("multiple readers used", func(t *testing.T) {
-			seg := NewSegmentInMemory(logger, nil)
-			seg.MergeMemtableEventually(mt1)
-			seg.MergeMemtableEventually(mt2)
-			seg.MergeMemtableEventually(mt3)
+			synctest.Test(t, func(t *testing.T) {
+				seg := NewSegmentInMemory(logger, nil)
+				seg.MergeMemtableEventually(mt1)
+				seg.MergeMemtableEventually(mt2)
+				seg.MergeMemtableEventually(mt3)
 
-			t.Run("same results before merge", func(t *testing.T) {
-				creader1 := createReader(seg)
-				creader2 := createReader(seg)
-				creader3 := createReader(seg)
-				defer creader1.Close()
-				defer creader2.Close()
-				defer creader3.Close()
+				assertSameResults := func() {
+					creader1 := createReader(seg)
+					creader2 := createReader(seg)
+					creader3 := createReader(seg)
+					defer creader1.Close()
+					defer creader2.Close()
+					defer creader3.Close()
 
-				assertGreaterThanEqual13(t, creader1)
-				assertGreaterThanEqual13(t, creader2)
-				assertGreaterThanEqual13(t, creader3)
-			})
+					assertGreaterThanEqual13(t, creader1)
+					assertGreaterThanEqual13(t, creader2)
+					assertGreaterThanEqual13(t, creader3)
+				}
 
-			waitUntilMemtablesMerged(t, seg)
-
-			t.Run("same results after merge", func(t *testing.T) {
-				creader1 := createReader(seg)
-				creader2 := createReader(seg)
-				creader3 := createReader(seg)
-				defer creader1.Close()
-				defer creader2.Close()
-				defer creader3.Close()
-
-				assertGreaterThanEqual13(t, creader1)
-				assertGreaterThanEqual13(t, creader2)
-				assertGreaterThanEqual13(t, creader3)
+				assertSameResults()
+				waitUntilMemtablesMerged(t, seg)
+				assertSameResults()
 			})
 		})
 
 		t.Run("write when readers in use", func(t *testing.T) {
-			assertGreaterThanEqual13_0 := func(t *testing.T, creader *CombinedReader) {
-				assertResult(t, creader, 13, filters.OperatorGreaterThanEqual, []uint64{})
-			}
-			assertGreaterThanEqual13_1 := func(t *testing.T, creader *CombinedReader) {
-				assertResult(t, creader, 13, filters.OperatorGreaterThanEqual, []uint64{119, 219, 113, 213})
-			}
-			assertGreaterThanEqual13_2 := func(t *testing.T, creader *CombinedReader) {
-				assertResult(t, creader, 13, filters.OperatorGreaterThanEqual, []uint64{117, 217, 119, 219, 113, 213, 15, 25})
-			}
+			synctest.Test(t, func(t *testing.T) {
+				assertGreaterThanEqual13_0 := func(t *testing.T, creader *CombinedReader) {
+					assertResult(t, creader, 13, filters.OperatorGreaterThanEqual, []uint64{})
+				}
+				assertGreaterThanEqual13_1 := func(t *testing.T, creader *CombinedReader) {
+					assertResult(t, creader, 13, filters.OperatorGreaterThanEqual, []uint64{119, 219, 113, 213})
+				}
+				assertGreaterThanEqual13_2 := func(t *testing.T, creader *CombinedReader) {
+					assertResult(t, creader, 13, filters.OperatorGreaterThanEqual, []uint64{117, 217, 119, 219, 113, 213, 15, 25})
+				}
 
-			seg := NewSegmentInMemory(logger, nil)
-			creader0 := createReader(seg)
-			seg.MergeMemtableEventually(mt1)
-			creader1 := createReader(seg)
-			seg.MergeMemtableEventually(mt2)
-			creader2 := createReader(seg)
-			seg.MergeMemtableEventually(mt3)
-			creader3 := createReader(seg)
+				seg := NewSegmentInMemory(logger, nil)
+				creader0 := createReader(seg)
+				seg.MergeMemtableEventually(mt1)
+				creader1 := createReader(seg)
+				seg.MergeMemtableEventually(mt2)
+				creader2 := createReader(seg)
+				seg.MergeMemtableEventually(mt3)
+				creader3 := createReader(seg)
 
-			// before merge
-			assertGreaterThanEqual13_0(t, creader0)
-			assertGreaterThanEqual13_1(t, creader1)
-			assertGreaterThanEqual13_2(t, creader2)
-			assertGreaterThanEqual13(t, creader3)
+				// before merge
+				assertGreaterThanEqual13_0(t, creader0)
+				assertGreaterThanEqual13_1(t, creader1)
+				assertGreaterThanEqual13_2(t, creader2)
+				assertGreaterThanEqual13(t, creader3)
 
-			// close readers to allow merge
-			creader0.Close()
-			creader1.Close()
-			creader2.Close()
-			creader3.Close()
+				// close readers to allow merge
+				creader0.Close()
+				creader1.Close()
+				creader2.Close()
+				creader3.Close()
 
-			waitUntilMemtablesMerged(t, seg)
+				waitUntilMemtablesMerged(t, seg)
 
-			// after merge
-			creader := createReader(seg)
-			assertGreaterThanEqual13(t, creader)
+				// after merge
+				creader := createReader(seg)
+				defer creader.Close()
+				assertGreaterThanEqual13(t, creader)
+			})
 		})
 	})
 }
