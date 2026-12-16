@@ -106,6 +106,13 @@ func ExtractFilters(filterIn *pb.Filters, authorizedGetClass classGetterWithAuth
 			if err != nil {
 				return filters.Clause{}, err
 			}
+			// The filter reads every collection on the path, not only the
+			// one holding the filtered property.
+			for p := path; p != nil; p = p.Child {
+				if _, err := authorizedGetClass(p.Class.String()); err != nil {
+					return filters.Clause{}, err
+				}
+			}
 			returnFilter.On = path
 
 			dataType, err = extractDataType(authorizedGetClass, returnFilter.Operator, className, tenant, filterIn.On)
