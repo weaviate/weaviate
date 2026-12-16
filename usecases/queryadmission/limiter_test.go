@@ -108,10 +108,10 @@ func TestGrantFloorOfOne(t *testing.T) {
 	require.Equal(t, int64(1), l.grantLocked(1000, nil))
 	require.Equal(t, int64(1), evenShare(3, 1000, 4), "4 siblings over 3 free units")
 	require.Equal(t, int64(1), evenShare(25, 12, 13), "13 siblings drain 25 free units after 12 grants")
-	require.Equal(t, int64(3), l.grantLocked(1000, &shardGroup{n: 4, share: 8}), "a share above what remains")
+	require.Equal(t, int64(3), l.grantLocked(1000, &shardGroup{shards: 4, workers: 4, share: 8}), "a share above what remains")
 	l.used = 10 // remaining 0 -> saturated
 	require.Equal(t, int64(0), l.grantLocked(1000, nil))
-	sg := &shardGroup{n: 4}
+	sg := &shardGroup{shards: 4, workers: 4}
 	require.Equal(t, int64(0), l.grantLocked(1000, sg))
 	require.Zero(t, sg.share, "a saturated sibling queues without fixing the share")
 }
@@ -119,25 +119,28 @@ func TestGrantFloorOfOne(t *testing.T) {
 func TestAdmitSiblingsGetEvenShare(t *testing.T) {
 	const capacity, want = 64, 76
 	tests := []struct {
-		name   string
-		used   int64
-		group  int // WithShardGroup size, 0 for none
-		admits int
-		grants []int64
+		name    string
+		used    int64
+		shards  int // 0 for no group
+		workers int
+		admits  int
+		grants  []int64
 	}{
 		// the curve alone grants 10 7 5 4 3 2 from 40 free units
-		{name: "siblings get an even share", used: 24, group: 6, admits: 6, grants: []int64{5, 5, 5, 5, 5, 5}},
-		{name: "a group of one is not grouped", used: 24, group: 1, admits: 3, grants: []int64{10, 7, 5}},
+		{name: "siblings get an even share", used: 24, shards: 6, workers: 6, admits: 6, grants: []int64{5, 5, 5, 5, 5, 5}},
+		{name: "a share is sized for the workers, not every shard", used: 24, shards: 10, workers: 6, admits: 6, grants: []int64{5, 5, 5, 5, 5, 5}},
+		{name: "a group of one is not grouped", used: 24, shards: 1, workers: 6, admits: 3, grants: []int64{10, 7, 5}},
+		{name: "one worker is not grouped", used: 24, shards: 6, workers: 1, admits: 3, grants: []int64{10, 7, 5}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			admit := func(group int) ([]int64, *Limiter) {
+			admit := func(shards, workers int) ([]int64, *Limiter) {
 				l := newLimiter(t, Config{Capacity: capacity})
 				l.used = tt.used
 				// a sibling that queues fails the test instead of hanging it
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				t.Cleanup(cancel)
-				ctx = WithShardGroup(ctx, group)
+				ctx = WithShardGroup(ctx, shards, workers)
 				grants := make([]int64, tt.admits)
 				for i := range grants {
 					admitted, release, err := l.Admit(ctx, want)
@@ -148,9 +151,9 @@ func TestAdmitSiblingsGetEvenShare(t *testing.T) {
 				return grants, l
 			}
 
-			grants, l := admit(tt.group)
+			grants, l := admit(tt.shards, tt.workers)
 			require.Equal(t, tt.grants, grants)
-			base, _ := admit(0)
+			base, _ := admit(0, 0)
 			require.LessOrEqual(t, sum(grants), sum(base))
 			require.Equal(t, tt.used+sum(grants), l.usedForTest())
 		})
@@ -183,7 +186,7 @@ func TestWakeSplitsSiblingGrantsEvenly(t *testing.T) {
 					w := &waiter{want: want, ready: make(chan int64, 1)}
 					if grouped && id != 0 {
 						if groups[id] == nil {
-							groups[id] = &shardGroup{n: 2}
+							groups[id] = &shardGroup{shards: 2, workers: 2}
 						}
 						w.group = groups[id]
 					}
@@ -233,7 +236,7 @@ func TestQueuedSiblingsSplitTheirWakeGrants(t *testing.T) {
 	l.mu.Lock()
 	l.used = capacity
 	l.mu.Unlock()
-	ctx := WithShardGroup(context.Background(), 2)
+	ctx := WithShardGroup(context.Background(), 2, 2)
 	type res struct {
 		g   int
 		rel func()
@@ -263,11 +266,67 @@ func TestQueuedSiblingsSplitTheirWakeGrants(t *testing.T) {
 	require.Equal(t, int64(0), l.inflightForTest())
 }
 
+// Siblings woken before the share is fixed must not be counted again when it is.
+func TestShareExcludesSiblingsWokenBeforeIt(t *testing.T) {
+	const capacity, want = 64, 76
+	tests := []struct {
+		name            string
+		shards, workers int64
+		passes          [][]int64 // per wake pass: units freed, then siblings it wakes
+		admits          int       // siblings admitted without queueing afterwards
+		grants          []int64
+	}{
+		{name: "one woken alone", shards: 3, workers: 3, passes: [][]int64{{40, 1}}, admits: 2, grants: []int64{10, 6, 6}},
+		{name: "two woken in one pass", shards: 3, workers: 3, passes: [][]int64{{40, 2}}, admits: 1, grants: []int64{9, 8, 5}},
+		{name: "two woken by separate releases", shards: 3, workers: 3, passes: [][]int64{{20, 1}, {20, 1}}, admits: 1, grants: []int64{5, 8, 6}},
+		{name: "the last sibling is sized for itself", shards: 3, workers: 2, passes: [][]int64{{40, 2}}, admits: 1, grants: []int64{9, 8, 5}},
+		{name: "a woken sibling frees its worker for a later one", shards: 5, workers: 2, passes: [][]int64{{40, 1}}, admits: 2, grants: []int64{10, 6, 6}},
+		{name: "more woken than workers", shards: 5, workers: 2, passes: [][]int64{{40, 2}, {10, 1}}, admits: 2, grants: []int64{9, 8, 8, 5, 5}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := newLimiter(t, Config{Capacity: capacity, MaxQueue: 8})
+			sg := &shardGroup{shards: tt.shards, workers: tt.workers}
+			var grants []int64
+
+			l.mu.Lock()
+			l.used = capacity
+			for _, p := range tt.passes {
+				freed, wakes := p[0], int(p[1])
+				waiters := make([]*waiter, wakes)
+				for i := range waiters {
+					waiters[i] = &waiter{want: want, group: sg, ready: make(chan int64, 1)}
+					l.waiters.PushBack(waiters[i])
+				}
+				l.used -= freed
+				l.wakeLocked()
+				require.Zero(t, l.waiters.Len(), "every parked sibling is woken")
+				for _, w := range waiters {
+					grants = append(grants, <-w.ready)
+				}
+			}
+			l.mu.Unlock()
+
+			// a sibling that queues fails the test instead of hanging it
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			ctx = context.WithValue(ctx, shardGroupKey{}, sg)
+			for range tt.admits {
+				admitted, release, err := l.Admit(ctx, want)
+				require.NoError(t, err)
+				t.Cleanup(release)
+				grants = append(grants, int64(concurrency.BudgetFromCtx(admitted, -1)))
+			}
+			require.Equal(t, tt.grants, grants)
+		})
+	}
+}
+
 // A wake pass's scratch must stay on the stack, or every release that wakes waiters allocates.
 func TestWakePassDoesNotAllocate(t *testing.T) {
 	const capacity = 64
 	l := newLimiter(t, Config{Capacity: capacity, MaxQueue: 16})
-	sg := &shardGroup{n: 3}
+	sg := &shardGroup{shards: 3, workers: 3}
 	waiters := make([]*waiter, 8)
 	for i := range waiters {
 		waiters[i] = &waiter{want: 4, ready: make(chan int64, 1)}
@@ -715,7 +774,7 @@ func TestConcurrentStress(t *testing.T) {
 
 				// siblings share a group, so a wake pass can split grants among them
 				siblings := 1 + int(r%3)
-				ctx = WithShardGroup(ctx, siblings)
+				ctx = WithShardGroup(ctx, siblings, siblings)
 				var sw sync.WaitGroup
 				for range siblings {
 					sw.Add(1)

@@ -64,12 +64,14 @@ type waiter struct {
 	ready chan int64
 }
 
-// shardGroup marks the local shard searches of one query, so the limiter can
-// grant them evenly instead of each sibling taking a quarter of what the
-// previous one left. Its fields are guarded by Limiter.mu.
+// shardGroup marks the local shard searches of one query, so siblings share
+// grants instead of each taking a quarter of what the previous one left. Its
+// fields are guarded by Limiter.mu.
 type shardGroup struct {
-	n     int64
-	share int64 // grant of a sibling admitted without queueing, 0 until the first one is
+	shards  int64 // sibling searches in the fan-out
+	workers int64 // most siblings running at once
+	share   int64 // grant of a sibling admitted without queueing, 0 until the first one is
+	woken   int64 // siblings granted by a wake pass before share was fixed
 	// grants of the siblings woken in the running wakeLocked pass, 0 outside it
 	wakeSum   int64
 	wakeCount int64
@@ -77,14 +79,15 @@ type shardGroup struct {
 
 type shardGroupKey struct{}
 
-// WithShardGroup returns a ctx under which Admit grants a query's sibling
-// shard searches even shares, sized for n running at once. Admit every
-// sibling under that ctx with the same want. For n < 2 it returns ctx as is.
-func WithShardGroup(ctx context.Context, n int) context.Context {
-	if n < 2 {
+// WithShardGroup groups a query's local shard searches, of which at most workers
+// run at once. Siblings admitted without queueing take one share, sized for those
+// not yet woken. Siblings woken together split their grants evenly, and one woken
+// alone keeps its own. Admit every sibling with the same want.
+func WithShardGroup(ctx context.Context, shards, workers int) context.Context {
+	if min(shards, workers) < 2 {
 		return ctx
 	}
-	return context.WithValue(ctx, shardGroupKey{}, &shardGroup{n: int64(n)})
+	return context.WithValue(ctx, shardGroupKey{}, &shardGroup{shards: int64(shards), workers: int64(workers)})
 }
 
 func shardGroupFromCtx(ctx context.Context) *shardGroup {
@@ -256,9 +259,9 @@ func (l *Limiter) cancelWaiter(w *waiter, elem *list.Element) {
 	l.updateGaugesLocked()
 }
 
-// grantLocked returns the curve grant, or for a sibling of sg the even share
-// fixed by the first sibling granted without queueing, capped at what
-// remains. 0 means saturated.
+// grantLocked returns the curve grant, or for a sibling of sg the share fixed
+// by the first sibling granted without queueing, capped at what remains. 0
+// means saturated.
 func (l *Limiter) grantLocked(want int64, sg *shardGroup) int64 {
 	remaining := l.capacity - l.used
 	if remaining <= 0 {
@@ -268,7 +271,8 @@ func (l *Limiter) grantLocked(want int64, sg *shardGroup) int64 {
 		return curveGrant(remaining, want)
 	}
 	if sg.share == 0 {
-		sg.share = evenShare(remaining, want, sg.n)
+		// siblings not yet started, no more than the workers running them
+		sg.share = evenShare(remaining, want, min(sg.workers, sg.shards-sg.woken))
 	}
 	return min(sg.share, remaining)
 }
@@ -323,6 +327,9 @@ func (l *Limiter) wakeLocked() {
 			// both counters are 0 at the start of every pass
 			sg.wakeSum += g
 			sg.wakeCount++
+			if sg.share == 0 {
+				sg.woken++
+			}
 		}
 		woken = append(woken, wokenWaiter{w: w, grant: g})
 	}

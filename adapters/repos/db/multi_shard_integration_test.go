@@ -300,12 +300,12 @@ func Test_MultiShardJourneys_BM25_Search(t *testing.T) {
 			search   func(ctx context.Context) error
 			budget   int // set on ctx without a grant; 0 for none
 			admitted bool
-			siblings int
+			workers  int
 		}{
-			{name: "keyword", search: keyword, siblings: 3},
-			{name: "vector", search: vector, siblings: 3},
+			{name: "keyword", search: keyword, workers: 3},
+			{name: "vector", search: vector, workers: 3},
 			// only 2 of the 3 shards run at once, so the share is sized for 2
-			{name: "keyword with a budget but no grant", search: keyword, budget: 2, siblings: 2},
+			{name: "keyword with a budget but no grant", search: keyword, budget: 2, workers: 2},
 			{name: "keyword inside an admitted query", search: keyword, admitted: true},
 		}
 		idx := repo.GetIndex(schema.ClassName(className))
@@ -316,8 +316,8 @@ func Test_MultiShardJourneys_BM25_Search(t *testing.T) {
 		newLimiter := func(reg prometheus.Registerer) *queryadmission.Limiter {
 			return queryadmission.New(reg, queryadmission.Config{Capacity: capacity})
 		}
-		shareOf := func(t *testing.T, siblings int) int {
-			shareCtx, release, err := newLimiter(prometheus.NewRegistry()).Admit(queryadmission.WithShardGroup(ctx, siblings), want)
+		shareOf := func(t *testing.T, workers int) int {
+			shareCtx, release, err := newLimiter(prometheus.NewRegistry()).Admit(queryadmission.WithShardGroup(ctx, 3, workers), want)
 			require.NoError(t, err)
 			release()
 			return concurrency.BudgetFromCtx(shareCtx, -1)
@@ -340,7 +340,7 @@ func Test_MultiShardJourneys_BM25_Search(t *testing.T) {
 					searchCtx = admittedCtx
 					wantGrants, wantSum = 1, concurrency.BudgetFromCtx(admittedCtx, -1)
 				} else {
-					wantSum = 3 * shareOf(t, tt.siblings)
+					wantSum = 3 * shareOf(t, tt.workers)
 				}
 				require.NoError(t, tt.search(searchCtx))
 
