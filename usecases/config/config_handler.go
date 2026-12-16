@@ -333,11 +333,12 @@ type Config struct {
 	// This flat may be removed in the future.
 	InvertedSorterDisabled *runtime.DynamicValue[bool] `json:"inverted_sorter_disabled" yaml:"inverted_sorter_disabled"`
 
-	// QueryBatchedContainsEnabled turns on the batched resolution of flat
-	// ContainsAny/ContainsAll/ContainsNone filters (many keys read under one
-	// consistent view, folded without per-value goroutines). Off by default;
-	// when off, every Contains filter takes the desugared per-value path. The
-	// batched path is behaviorally equivalent (pinned by a differential test).
+	// QueryBatchedContainsEnabled gates the batched resolution of flat
+	// ContainsAny/ContainsAll/ContainsNone filters. It is on by default, and off
+	// sends every Contains filter down the per-value path, which answers
+	// identically. QUERY_BATCHED_CONTAINS_ENABLED turns it off for any non-empty
+	// value but on, enabled, 1 or true. Only the runtime overrides file applies
+	// without a restart.
 	QueryBatchedContainsEnabled *runtime.DynamicValue[bool] `json:"query_batched_contains_enabled" yaml:"query_batched_contains_enabled"`
 
 	// LazyPropertyLengthsEnabled defers loading an inverted segment's property

@@ -318,11 +318,11 @@ func TestBatchedContains(t *testing.T) {
 	})
 
 	// Two callers reach the fold by a route Get does not: batch delete through
-	// DocIDsLimited, and Aggregate through a Searcher of its own. Neither can be
-	// checked against the log — AnnotateSlowQueryLog discards the fold's fields
-	// unless the context carries slow_query_details, which only the
-	// object-search paths install — so these assert the answer instead.
+	// DocIDsLimited, and Aggregate through a Searcher of its own. Each writes
+	// its own slow-query entry.
 	t.Run("batch delete answers through DocIDsLimited", func(t *testing.T) {
+		before := weaviate.logs(t, ctx, "fold_strategy")
+
 		// Dry run, so the corpus every other case reads is untouched.
 		resp, err := weaviate.client.Batch().ObjectsBatchDeleter().
 			WithClassName(className).
@@ -336,9 +336,20 @@ func TestBatchedContains(t *testing.T) {
 		require.NotNil(t, resp.Results)
 		require.EqualValues(t, splitValues, resp.Results.Matches,
 			"batch delete must match what the same filter returns through Get")
+
+		// FindUUIDs logs this entry whichever resolver ran, so only its
+		// resolver fields show the batch.
+		added := strings.TrimPrefix(
+			weaviate.logsMatching(t, ctx, findUUIDsQueryRE), before)
+		require.Contains(t, added, "fold_workers",
+			"the delete recorded no fold, so its filter never took the batched path")
+		require.NotContains(t, added, "contains_desugared",
+			"the delete's filter fell back to the desugared per-value path")
 	})
 
 	t.Run("aggregate answers through its own allow list", func(t *testing.T) {
+		before := weaviate.logs(t, ctx, "fold_strategy")
+
 		resp, err := weaviate.client.GraphQL().Aggregate().
 			WithClassName(className).
 			WithWhere(filters.Where().WithPath([]string{"tag"}).
@@ -353,7 +364,75 @@ func TestBatchedContains(t *testing.T) {
 		require.Empty(t, resp.Errors)
 		require.EqualValues(t, splitValues, aggregateCount(t, resp),
 			"aggregate must count what the same filter returns through Get")
+
+		// The count is the same whichever resolver produced it, so the route's
+		// own entry is the only evidence it batched.
+		added := strings.TrimPrefix(
+			weaviate.logsMatching(t, ctx, aggregateQueryRE), before)
+		require.Contains(t, added, "fold_workers",
+			"the aggregate recorded no fold, so its filter never took the batched path")
+		require.NotContains(t, added, "contains_desugared",
+			"the aggregate's filter fell back to the desugared per-value path")
 	})
+
+	// Shard.buildAllowList is reached only by a filtered vector search.
+	t.Run("a filtered vector search answers through buildAllowList", func(t *testing.T) {
+		before := weaviate.logs(t, ctx, "fold_strategy")
+
+		where := filters.Where().WithPath([]string{"num"}).
+			WithOperator(filters.ContainsAny).
+			WithValueInt(0, 1, 2)
+
+		resp, err := weaviate.client.GraphQL().Get().
+			WithClassName(className).
+			WithNearVector(weaviate.client.GraphQL().NearVectorArgBuilder().
+				WithVector(vectorOf(0))).
+			WithWhere(where).
+			WithLimit(objectCount).
+			WithFields(graphql.Field{
+				Name:   "_additional",
+				Fields: []graphql.Field{{Name: "id"}},
+			}).
+			Do(ctx)
+		require.NoError(t, err)
+		require.Empty(t, resp.Errors)
+
+		require.ElementsMatch(t,
+			[]string{idOf(0), idOf(1), idOf(2)},
+			acceptance_with_go_client.GetIds(t, resp, className),
+			"the vector search must return exactly what the filter matched")
+
+		// Those IDs are the same whichever resolver produced them, so the
+		// route's own entry is the only evidence it batched.
+		added := strings.TrimPrefix(
+			weaviate.logsMatching(t, ctx, objectVectorSearchQueryRE), before)
+		require.Contains(t, added, "fold_workers",
+			"the vector search recorded no fold, so its filter never took the batched path")
+		require.NotContains(t, added, "contains_desugared",
+			"the vector search's filter fell back to the desugared per-value path")
+	})
+}
+
+// TestBatchedContainsDisabled pins that QUERY_BATCHED_CONTAINS_ENABLED=false
+// still turns the batched path off.
+func TestBatchedContainsDisabled(t *testing.T) {
+	ctx := context.Background()
+
+	weaviate := startWeaviate(t, ctx, "QUERY_BATCHED_CONTAINS_ENABLED", "false")
+	seed(t, ctx, weaviate.client)
+
+	got := queryIDs(t, ctx, weaviate.client,
+		filters.Where().WithPath([]string{"tag"}).
+			WithOperator(filters.ContainsAny).
+			WithValueText(valuesUpTo(splitValues, tagOf)...))
+	require.Len(t, got, splitValues,
+		"the desugared path must answer the same filter the batched one does")
+
+	logs := weaviate.logs(t, ctx, "contains_desugared")
+	// "not-enabled" is containsDeclineNotEnabled's value, which this module cannot import
+	require.Contains(t, logs, "not-enabled",
+		"the filter desugared, but for some reason other than the setting")
+	require.Empty(t, foldWorkers(logs), "a fold ran with the setting turned off")
 }
 
 // aggregateCount reads meta.count out of an Aggregate response, asserting its
@@ -386,18 +465,25 @@ type instance struct {
 	container *docker.DockerContainer
 }
 
-// startWeaviate brings up one instance with the batched Contains path enabled.
+// startWeaviate brings up one instance, with env as extra name/value settings.
+// With none, QUERY_BATCHED_CONTAINS_ENABLED stays unset, so the run proves the
+// default batches.
 //
 // Slow-query logging is on with a threshold that every query clears, because
 // that log is where the fold records the plan it chose. The threshold cannot be
 // zero: the reporter reads a non-positive one as unset and substitutes its own
 // default, which would log almost nothing.
-func startWeaviate(t *testing.T, ctx context.Context) *instance {
+func startWeaviate(t *testing.T, ctx context.Context, env ...string) *instance {
 	t.Helper()
+	require.Truef(t, len(env)%2 == 0, "env must be name/value pairs, got %d values", len(env))
 
-	compose, err := docker.New().
-		WithWeaviate().
-		WithWeaviateEnv("QUERY_BATCHED_CONTAINS_ENABLED", "true").
+	compose := docker.New().
+		WithWeaviate()
+	for i := 0; i < len(env); i += 2 {
+		compose = compose.WithWeaviateEnv(env[i], env[i+1])
+	}
+
+	composed, err := compose.
 		WithWeaviateEnv("QUERY_SLOW_LOG_ENABLED", "true").
 		WithWeaviateEnv("QUERY_SLOW_LOG_THRESHOLD", "1ns").
 		// The planner takes min(budget, GOMAXPROCS, keys/32), so without this
@@ -409,13 +495,13 @@ func startWeaviate(t *testing.T, ctx context.Context) *instance {
 		WithWeaviateEnv("PERSISTENCE_MEMTABLES_FLUSH_DIRTY_AFTER_SECONDS", "1").
 		Start(ctx)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, compose.Terminate(ctx)) })
+	t.Cleanup(func() { require.NoError(t, composed.Terminate(ctx)) })
 
 	client, err := wvt.NewClient(wvt.Config{
-		Scheme: "http", Host: compose.GetWeaviate().URI(),
+		Scheme: "http", Host: composed.GetWeaviate().URI(),
 	})
 	require.NoError(t, err)
-	return &instance{client: client, container: compose.GetWeaviate()}
+	return &instance{client: client, container: composed.GetWeaviate()}
 }
 
 // readLogs returns everything the instance has written so far. It reports an
@@ -436,42 +522,45 @@ func (in *instance) readLogs(ctx context.Context) (string, error) {
 	return string(out), nil
 }
 
+// pollLogs returns the instance's output once accept passes on it. Docker's
+// stdout capture is asynchronous, so a line written before the query returned
+// may not have reached the stream yet. accept must pass only on something the
+// caller's own query produces, or the first read returns and waits for nothing.
+func (in *instance) pollLogs(t *testing.T, ctx context.Context, timeout time.Duration,
+	want string, accept func(c *assert.CollectT, logs string),
+) string {
+	t.Helper()
+
+	var out string
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		s, err := in.readLogs(ctx)
+		if !assert.NoError(c, err) {
+			return
+		}
+		out = s
+		accept(c, s)
+	}, timeout, 100*time.Millisecond,
+		"the container never logged %s", want)
+	return out
+}
+
 // logsAfterFolds returns the instance's output once it holds at least want
 // fold_workers lines, so a caller waits for its own queries.
 func (in *instance) logsAfterFolds(t *testing.T, ctx context.Context, want int) string {
 	t.Helper()
-
-	var out string
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		s, err := in.readLogs(ctx)
-		if !assert.NoError(c, err) {
-			return
-		}
-		out = s
-		assert.GreaterOrEqual(c, len(foldWorkers(s)), want)
-	}, 30*time.Second, 100*time.Millisecond,
-		"the container never logged %d folds", want)
-	return out
+	return in.pollLogs(t, ctx, 30*time.Second, fmt.Sprintf("%d folds", want),
+		func(c *assert.CollectT, logs string) {
+			assert.GreaterOrEqual(c, len(foldWorkers(logs)), want)
+		})
 }
 
-// logs returns the instance's output once waitFor appears in it. Docker's
-// stdout capture is asynchronous, so a line written before the query returned
-// may not have reached the stream yet. waitFor must be a token the caller's own
-// query produces, or the first read returns and waits for nothing.
+// logs returns the instance's output once waitFor appears in it.
 func (in *instance) logs(t *testing.T, ctx context.Context, waitFor string) string {
 	t.Helper()
-
-	var out string
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		s, err := in.readLogs(ctx)
-		if !assert.NoError(c, err) {
-			return
-		}
-		out = s
-		assert.Contains(c, s, waitFor)
-	}, 10*time.Second, 100*time.Millisecond,
-		"the container never logged %q", waitFor)
-	return out
+	return in.pollLogs(t, ctx, 10*time.Second, fmt.Sprintf("%q", waitFor),
+		func(c *assert.CollectT, logs string) {
+			assert.Contains(c, logs, waitFor)
+		})
 }
 
 // foldWorkers returns every fold_workers the logs recorded, oldest first.
@@ -480,6 +569,28 @@ func (in *instance) logs(t *testing.T, ctx context.Context, waitFor string) stri
 // under either log format: the field renders as `"fold_workers":4` in JSON and
 // `fold_workers:4` inside a formatted map otherwise.
 var foldWorkersRE = regexp.MustCompile(`fold_workers"?\s*[:=]\s*"?(\d+)`)
+
+// logsMatching returns the instance's output once re matches it, for a caller
+// whose evidence is a log field rather than a bare token.
+func (in *instance) logsMatching(t *testing.T, ctx context.Context, re *regexp.Regexp) string {
+	t.Helper()
+	return in.pollLogs(t, ctx, 10*time.Second, fmt.Sprintf("a slow-query entry matching %s", re),
+		func(c *assert.CollectT, logs string) {
+			assert.Regexp(c, re, logs)
+		})
+}
+
+// slowQueryRE matches the slow-query entry a named route writes, under either
+// log format, and not the plain debug lines naming the same method.
+func slowQueryRE(query string) *regexp.Regexp {
+	return regexp.MustCompile(`query"?\s*[:=]\s*"?` + regexp.QuoteMeta(query))
+}
+
+var (
+	findUUIDsQueryRE          = slowQueryRE("FindUUIDs")
+	objectVectorSearchQueryRE = slowQueryRE("ObjectVectorSearch")
+	aggregateQueryRE          = slowQueryRE("Aggregate")
+)
 
 func foldWorkers(logs string) []int {
 	matches := foldWorkersRE.FindAllStringSubmatch(logs, -1)
@@ -504,6 +615,10 @@ func idOf(i int) string        { return fmt.Sprintf("00000000-0000-0000-0000-%01
 func codeOf(i int) string      { return fmt.Sprintf("00000000-0000-0000-0001-%012d", i+1) }
 func scoreOf(i int) float64    { return float64(i) / 4 } // quarters are exact in binary
 func seedTime() time.Time      { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+
+// vectorOf gives each object a distinct vector, so a nearVector search has
+// something to score.
+func vectorOf(i int) []float32 { return []float32{float32(i), 1, 0, 0} }
 
 func whenOf(b time.Time, i int) time.Time {
 	return b.Add(time.Duration(i) * time.Hour)
@@ -620,7 +735,7 @@ func seed(t *testing.T, ctx context.Context, client *wvt.Client) {
 
 	class := &models.Class{
 		Class: className,
-		// the fold is a filter path; vectors would only slow the seed down
+		// vectors are supplied per object, for the one filtered vector search
 		Vectorizer: "none",
 		Properties: []*models.Property{
 			text("tag", schema.DataTypeText),
@@ -657,8 +772,9 @@ func seed(t *testing.T, ctx context.Context, client *wvt.Client) {
 		tags := append([]string{tagOf(i)}, common...)
 
 		batcher.WithObjects(&models.Object{
-			Class: className,
-			ID:    strfmt.UUID(idOf(i)),
+			Class:  className,
+			ID:     strfmt.UUID(idOf(i)),
+			Vector: vectorOf(i),
 			Properties: map[string]interface{}{
 				"tag":     tagOf(i),
 				"wordTag": tagOf(i),
