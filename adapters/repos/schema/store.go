@@ -64,7 +64,7 @@ type config struct {
 }
 
 /*
-Store is responsible for storing and persisting the schema in a structured manner.
+Store reads the schema from a bolt file laid out in a structured manner.
 It ensures that each class has a dedicated bucket, which includes metadata, and sharding state.
 
 Schema Structure:
@@ -76,7 +76,6 @@ Schema Structure for a class Bucket:
   - Sharding state without shards
   - Class shards: individual shard associated with the sharding state
 
-By organizing the schema in this manner, it facilitates efficient management of class specific data during runtime.
 In addition, old schema are backed up and migrated to the new structure for a seamless transitions
 */
 type store struct {
@@ -129,7 +128,7 @@ func initBoltDB(filePath string, version int, cfg *config) (*bolt.DB, error) {
 // Open the underlying DB
 // Deprecated: instead schema now is persistent via RAFT
 // see : cluster package
-// Load and save are left to support backward compatibility
+// Load is left to support backward compatibility
 func (r *store) Open() (err error) {
 	if err := os.MkdirAll(r.homeDir, 0o777); err != nil {
 		return fmt.Errorf("create root directory %q: %w", r.homeDir, err)
@@ -189,7 +188,7 @@ func (r *store) migrate(filePath string, from, to int) (err error) {
 				return err
 			}
 			b.Delete(schemaKey) // remove old schema
-			return r.saveAllTx(context.Background(), b, *state)(tx)
+			return r.saveAllTx(b, *state)(tx)
 		}
 		if err := r.db.Update(f); err != nil {
 			os.Remove(backupPath)
@@ -197,19 +196,6 @@ func (r *store) migrate(filePath string, from, to int) (err error) {
 		}
 	}
 	return nil
-}
-
-// saveSchemaV1 might be needed to migrate from v2 to v0
-func (r *store) saveSchemaV1(schema ucs.State) error {
-	schemaJSON, err := json.Marshal(schema)
-	if err != nil {
-		return fmt.Errorf("marshal schema state to json: %w", err)
-	}
-
-	return r.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(schemaBucket)
-		return b.Put(schemaKey, schemaJSON)
-	})
 }
 
 // loadSchemaV1 is needed to migrate from v0 to v2
@@ -341,54 +327,7 @@ func (r *store) load(ctx context.Context) <-chan ucs.ClassPayload {
 	return ch
 }
 
-// Save saves the complete schema to the persistent storage
-func (r *store) Save(ctx context.Context, ss ucs.State) error {
-	if (ss.ObjectSchema == nil || len(ss.ObjectSchema.Classes) == 0) &&
-		len(ss.ShardingState) == 0 {
-		return nil // empty schema nothing to store
-	}
-
-	if ss.ObjectSchema == nil ||
-		len(ss.ObjectSchema.Classes) == 0 ||
-		len(ss.ShardingState) == 0 {
-		return fmt.Errorf("inconsistent schema: missing required fields")
-	}
-
-	currState, err := r.Load(ctx)
-	if err != nil {
-		return fmt.Errorf("load existing schema state: %w", err)
-	}
-	// If the store already contains the same contents as the incoming
-	// schema state, we don't need to delete and re-put all schema contents.
-	// Doing so can cause a very high MTTR when the number of tenants is on
-	// the order of 100k+.
-	//
-	// Here we have to check equality with rough equivalency checks, because
-	// there is currently no way to make a comparison at the byte-level
-	//
-	// See: https://github.com/weaviate/weaviate/issues/4634
-	if currState.EqualEnough(&ss) {
-		return nil
-	}
-
-	r.log.WithField("action", "save_schema").
-		Infof("Current schema state outdated, updating schema store")
-
-	f := func(tx *bolt.Tx) error {
-		root := tx.Bucket(schemaBucket)
-		return r.saveAllTx(ctx, root, ss)(tx)
-	}
-
-	err = r.db.Update(f)
-	if err == nil {
-		r.log.WithField("action", "save_schema").
-			Infof("Schema store successfully updated")
-	}
-
-	return err
-}
-
-func (r *store) saveAllTx(ctx context.Context, root *bolt.Bucket, ss ucs.State) func(tx *bolt.Tx) error {
+func (r *store) saveAllTx(root *bolt.Bucket, ss ucs.State) func(tx *bolt.Tx) error {
 	return func(tx *bolt.Tx) error {
 		rootCursor := root.Cursor()
 		for cls, _ := rootCursor.First(); cls != nil; {
@@ -401,9 +340,6 @@ func (r *store) saveAllTx(ctx context.Context, root *bolt.Bucket, ss ucs.State) 
 			cls, _ = rootCursor.Next()
 		}
 		for _, cls := range ss.ObjectSchema.Classes {
-			if err := ctx.Err(); err != nil {
-				return fmt.Errorf("context for class %q: %w", cls.Class, err)
-			}
 			sharding := ss.ShardingState[cls.Class]
 			payload, err := createClassPayload(cls, sharding)
 			if err != nil {
