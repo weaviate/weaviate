@@ -1076,6 +1076,71 @@ func TestPersistenceValidateIndexCollectionProps(t *testing.T) {
 	}
 }
 
+func TestLoadConfigDropsBlankAuthorizationEntries(t *testing.T) {
+	type lists map[string][]string
+	tests := []struct {
+		name string
+		env  map[string]string
+		file string
+		want lists
+	}{
+		{
+			name: "admin list from env",
+			env: map[string]string{
+				"AUTHORIZATION_ADMINLIST_ENABLED":         "true",
+				"AUTHORIZATION_ADMINLIST_USERS":           "alice,",
+				"AUTHORIZATION_ADMINLIST_READONLY_USERS":  "bob,",
+				"AUTHORIZATION_ADMINLIST_GROUPS":          "admins, ,",
+				"AUTHORIZATION_ADMINLIST_READONLY_GROUPS": ",readers, ",
+			},
+			want: lists{"users": {"alice"}, "readOnlyUsers": {"bob"}, "groups": {"admins"}, "readOnlyGroups": {"readers"}},
+		},
+		{
+			name: "admin list from config file",
+			file: `{"authorization": {"admin_list": {"enabled": true, "users": ["alice", ""], "read_only_users": ["", "bob"], "groups": ["admins", " "], "read_only_groups": [" ", "readers"]}}}`,
+			want: lists{"users": {"alice"}, "readOnlyUsers": {"bob"}, "groups": {"admins"}, "readOnlyGroups": {"readers"}},
+		},
+		{
+			name: "rbac users",
+			env: map[string]string{
+				"AUTHORIZATION_RBAC_ENABLED":                     "true",
+				"AUTHORIZATION_RBAC_ROOT_USERS":                  "alice,, ",
+				"EXPERIMENTAL_AUTHORIZATION_RBAC_ADMIN_USERS":    ",bob",
+				"EXPERIMENTAL_AUTHORIZATION_RBAC_READONLY_USERS": "carol,",
+			},
+			want: lists{"rootUsers": {"alice"}, "adminUsers": {"bob"}, "viewerUsers": {"carol"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AUTHENTICATION_DB_USERS_ENABLED", "true")
+			t.Setenv("PERSISTENCE_DATA_PATH", t.TempDir())
+			for key, value := range tt.env {
+				t.Setenv(key, value)
+			}
+			configFile := filepath.Join(t.TempDir(), "config.json")
+			if tt.file != "" {
+				require.NoError(t, os.WriteFile(configFile, []byte(tt.file), 0o600))
+			}
+
+			logger, _ := logrustest.NewNullLogger()
+			wc := &WeaviateConfig{}
+			require.NoError(t, wc.LoadConfig(&swag.CommandLineOptionsGroup{Options: &Flags{ConfigFile: configFile}}, logger))
+
+			adminList, rbac := wc.Config.Authorization.AdminList, wc.Config.Authorization.Rbac
+			got := lists{
+				"users": adminList.Users, "readOnlyUsers": adminList.ReadOnlyUsers,
+				"groups": adminList.Groups, "readOnlyGroups": adminList.ReadOnlyGroups,
+				"rootUsers": rbac.RootUsers, "adminUsers": rbac.AdminUsers, "viewerUsers": rbac.ViewerUsers,
+			}
+			for name, entries := range got {
+				assert.Equal(t, tt.want[name], entries, name)
+			}
+		})
+	}
+}
+
 func TestLoadConfigTrimsRbacGroupPrefixes(t *testing.T) {
 	tests := []struct {
 		name         string
