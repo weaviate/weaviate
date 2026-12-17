@@ -1784,6 +1784,9 @@ func (f *WeaviateConfig) LoadConfig(flags *swag.CommandLineOptionsGroup, logger 
 	// Load config from flags
 	f.fromFlags(flags.Options.(*Flags))
 
+	// before Validate, which would report a blank on both admin lists as an overlap
+	f.Config.Authorization.AdminList.DropBlankEntries()
+	f.Config.Authorization.Rbac.DropBlankUsers()
 	if trimmed := f.Config.Authorization.Rbac.NormalizeGroups(); len(trimmed) > 0 {
 		logger.Warnf("rbac: configured groups %q carry the %q prefix; it was removed, set them without it", trimmed, conv.OIDC_GROUP_NAME_PREFIX)
 	}
