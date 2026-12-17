@@ -259,8 +259,8 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 }
 
 // parseClassCountingHomeNodes parses cls as ParseClass does, but for a
-// namespaced className it counts the namespace's live home nodes in place of
-// NodeCount. It returns [namespaces.ErrNotFound] when that namespace is missing.
+// namespaced className it counts the namespace's home nodes, up or down, in
+// place of NodeCount. A missing namespace returns [namespaces.ErrNotFound].
 func (h *Handler) parseClassCountingHomeNodes(cls *models.Class, className string) error {
 	nsName := namespacing.NamespaceFromQualified(className)
 	if !h.config.Namespaces.Enabled || nsName == "" {
@@ -271,7 +271,7 @@ func (h *Handler) parseClassCountingHomeNodes(cls *models.Class, className strin
 		h.logger.WithField("namespace", nsName).Warnf("refusing class %q: %v", className, namespaces.ErrNotFound)
 		return namespaces.ErrNotFound
 	}
-	return h.parser.parseClassWithNodeCount(cls, len(ns.PlacementNodes(h.clusterState.AllNames())))
+	return h.parser.parseClassWithNodeCount(cls, len(ns.HomeNodes))
 }
 
 // namespaceCandidates returns every home node that is a storage candidate, in

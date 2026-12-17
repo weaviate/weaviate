@@ -19,7 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/client/nodes"
-	"github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/test/helper"
 )
@@ -93,11 +92,11 @@ func TestNamespaces_CollectionPinsToHomeNode(t *testing.T) {
 	}, 30*time.Second, 500*time.Millisecond, "collection shard never landed on home_node %q", homeNode)
 }
 
-// TestNamespaces_CreateRefusedWhileHomeNodeDown refuses a create without
-// desiredCount while the namespace's only home node is down. It runs serially,
-// because withNodeStopped stops a node the package's other tests share.
-func TestNamespaces_CreateRefusedWhileHomeNodeDown(t *testing.T) {
-	_, userKey := newNamespaceOnNode(t, restartNodeName)
+// TestNamespaces_CreateWhileHomeNodeDown creates a class without desiredCount
+// while its only home node is down. Once back, the node holds the one shard. It
+// runs serially, because the package's other tests share the stopped node.
+func TestNamespaces_CreateWhileHomeNodeDown(t *testing.T) {
+	ns, userKey := newNamespaceOnNode(t, restartNodeName)
 
 	withNodeStopped(t, restartNodeName, nil, func(t *testing.T) {
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
@@ -110,15 +109,18 @@ func TestNamespaces_CreateRefusedWhileHomeNodeDown(t *testing.T) {
 			}
 		}, 30*time.Second, 500*time.Millisecond, "GET /v1/nodes never stopped listing %q", restartNodeName)
 
-		_, err := helper.Client(t).Schema.SchemaObjectsCreate(
-			schema.NewSchemaObjectsCreateParams().WithObjectClass(&models.Class{Class: "Movies"}),
-			helper.CreateAuth(userKey),
-		)
-		var unproc *schema.SchemaObjectsCreateUnprocessableEntity
-		require.ErrorAs(t, err, &unproc)
-		require.NotEmpty(t, unproc.Payload.Error)
-		assert.Contains(t, unproc.Payload.Error[0].Message, "desiredCount must be between 1 and 512, got: 0")
+		helper.CreateClassAuth(t, &models.Class{Class: "Movies"}, userKey)
+		t.Cleanup(func() { helper.DeleteClassAuth(t, ns+":Movies", adminKey) })
 	})
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		home, other, ok := homeNodeShards(t, c, ns+":Movies", restartNodeName, adminKey)
+		if !ok {
+			return
+		}
+		assert.Len(c, home, 1, "expected one shard on home_node %q", restartNodeName)
+		assert.Zero(c, other, "no shards expected outside home_node")
+	}, 60*time.Second, 500*time.Millisecond, "the shard never loaded on home_node %q", restartNodeName)
 }
 
 // TestNamespaces_TenantPinsToHomeNode covers tenant placement on a

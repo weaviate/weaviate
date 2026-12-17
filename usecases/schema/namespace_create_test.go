@@ -232,7 +232,7 @@ func TestAddClass(t *testing.T) {
 
 // TestAddClass_PinsShardsToNamespaceHomeNode places a namespaced class on its home
 // nodes among the storage candidates, in their order. An omitted desiredCount
-// gives a shard per live home node. A factor above the home-node count is refused.
+// gives a shard per home node. A factor above the home-node count is refused.
 func TestAddClass_PinsShardsToNamespaceHomeNode(t *testing.T) {
 	t.Parallel()
 
@@ -245,7 +245,6 @@ func TestAddClass_PinsShardsToNamespaceHomeNode(t *testing.T) {
 		factor       int64
 		minFactor    int        // REPLICATION_MINIMUM_FACTOR
 		storage      []string   // defaults to allCandidates
-		live         []string   // memberlist's live members; nil keeps node-1
 		desiredCount int        // sent when non-zero
 		wantShards   [][]string // every shard's BelongsToNodes, in order
 		wantErr      string
@@ -253,20 +252,25 @@ func TestAddClass_PinsShardsToNamespaceHomeNode(t *testing.T) {
 		{
 			name:    "NS enabled: RF=1 takes the home node first in storage-candidate order",
 			exister: homeNodes("node-1", "node-2", "node-3"), factor: 1,
-			storage: []string{"node-3", "node-1", "node-2"}, wantShards: [][]string{{"node-3"}},
+			storage: []string{"node-3", "node-1", "node-2"}, desiredCount: 1, wantShards: [][]string{{"node-3"}},
 		},
 		{
 			name:    "NS enabled: home nodes outside the storage candidates are skipped",
-			exister: homeNodes("node-1", "node-9", "node-8", "node-2"), factor: 2, wantShards: [][]string{{"node-1", "node-2"}},
+			exister: homeNodes("node-1", "node-9", "node-8", "node-2"), factor: 2, desiredCount: 1,
+			wantShards: [][]string{{"node-1", "node-2"}},
 		},
 		{
-			name:    "a class without desiredCount gets a shard on each live home node",
-			exister: homeNodes("node-1", "node-3"), factor: 1, live: allCandidates,
-			wantShards: [][]string{{"node-1"}, {"node-3"}},
+			// The handler's memberlist holds node-1 alone.
+			name:    "a class without desiredCount gets a shard on each home node while all of them are down",
+			exister: homeNodes("node-2", "node-3"), factor: 1, wantShards: [][]string{{"node-2"}, {"node-3"}},
+		},
+		{
+			name:    "a home node outside the storage candidates still counts towards an omitted desiredCount",
+			exister: homeNodes("node-1", "node-9"), factor: 1, wantShards: [][]string{{"node-1"}, {"node-1"}},
 		},
 		{
 			name:    "an explicit desiredCount is kept",
-			exister: homeNodes("node-1", "node-2", "node-3"), factor: 1, live: allCandidates, desiredCount: 2,
+			exister: homeNodes("node-1", "node-2", "node-3"), factor: 1, desiredCount: 2,
 			wantShards: [][]string{{"node-1"}, {"node-2"}},
 		},
 		{
@@ -296,9 +300,6 @@ func TestAddClass_PinsShardsToNamespaceHomeNode(t *testing.T) {
 			}
 			handler.namespacesExister = tt.exister
 			handler.config.Replication.MinimumFactor = tt.minFactor
-			if tt.live != nil {
-				handler.clusterState = fakes.NewFakeClusterState(tt.live...)
-			}
 
 			var capturedState *sharding.State
 			sm.On("AddClass", mock.MatchedBy(func(c *models.Class) bool {
@@ -401,42 +402,22 @@ func TestAddClass_NamespacePlacementErrors(t *testing.T) {
 }
 
 // TestAddClass_RejectsZeroDesiredCount refuses a namespaced single-tenant class
-// whose DesiredCount is 0, explicit or defaulted while no home node is live.
+// that sends a desiredCount of 0.
 func TestAddClass_RejectsZeroDesiredCount(t *testing.T) {
 	t.Parallel()
-
-	tests := []struct {
-		name           string
-		live           []string // memberlist's live members; nil keeps node-1
-		shardingConfig any
-	}{
-		{name: "explicit 0", shardingConfig: map[string]any{"desiredCount": 0}},
-		{name: "no home node live and desiredCount omitted", live: []string{"node-2", "node-3"}},
+	handler, sm := newTestHandlerWithNamespaces(t, true)
+	sm.storageCandidates = []string{"node-1", "node-2", "node-3"}
+	handler.namespacesExister = homeNodes("node-1")
+	class := &models.Class{
+		Class:             "Movies",
+		Vectorizer:        "model1",
+		VectorIndexConfig: map[string]interface{}{},
+		ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+		ShardingConfig:    map[string]any{"desiredCount": 0},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			handler, sm := newTestHandlerWithNamespaces(t, true)
-			sm.storageCandidates = []string{"node-1", "node-2", "node-3"}
-			handler.namespacesExister = homeNodes("node-1")
-			if tt.live != nil {
-				handler.clusterState = fakes.NewFakeClusterState(tt.live...)
-			}
-			sm.On("AddClass", mock.Anything, mock.Anything).Return(nil).Maybe()
-
-			class := &models.Class{
-				Class:             "Movies",
-				Vectorizer:        "model1",
-				VectorIndexConfig: map[string]interface{}{},
-				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
-				ShardingConfig:    tt.shardingConfig,
-			}
-			_, _, err := handler.AddClass(context.Background(), namespacedPrincipal("customer1"), class)
-			require.ErrorContains(t, err, "desiredCount must be between 1 and 512, got: 0")
-			sm.AssertNotCalled(t, "AddClass", mock.Anything, mock.Anything)
-		})
-	}
+	_, _, err := handler.AddClass(context.Background(), namespacedPrincipal("customer1"), class)
+	require.ErrorContains(t, err, "desiredCount must be between 1 and 512, got: 0")
+	sm.AssertNotCalled(t, "AddClass", mock.Anything, mock.Anything)
 }
 
 // TestAddClass_NamespacedParseErrorRefused refuses a namespaced create whose
@@ -1048,9 +1029,9 @@ func TestUpdateClass_DefaultShardCount(t *testing.T) {
 		wantCount        int
 	}{
 		{
-			// node-2 is the one home node memberlist lists.
-			name:      "namespaced class counts its home nodes memberlist lists",
-			wantCount: 1,
+			// Of the two home nodes, memberlist lists node-2 alone.
+			name:      "namespaced class counts its home nodes, one of them down",
+			wantCount: 2,
 		},
 		{
 			name:      "class with no namespace counts NodeCount",

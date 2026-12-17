@@ -315,7 +315,7 @@ type Config struct {
 
 	// New classes will be created with this shard count where it is above 0.
 	// A value of 0 (default) means the cluster node count, or for a namespaced
-	// class the number of its namespace's live home nodes.
+	// class the number of its namespace's home nodes.
 	DefaultShardingCount *runtime.DynamicValue[int] `json:"default_sharding_count" yaml:"default_sharding_count"`
 
 	QueryBitmapBufsMaxMemory  int `json:"query_bitmap_bufs_max_memory" yaml:"query_bitmap_bufs_max_memory"`
