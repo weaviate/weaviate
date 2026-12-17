@@ -125,6 +125,12 @@ func TestValidateGroupID(t *testing.T) {
 	}
 }
 
+// TestValidateNotPlaceholderUser_OIDC pins that only the DB user of this name is
+// reserved. The assign and revoke handler tests cover the refusals.
+func TestValidateNotPlaceholderUser_OIDC(t *testing.T) {
+	require.NoError(t, validateNotPlaceholderUser(conv.InternalPlaceHolder, models.UserTypeInputOidc))
+}
+
 // TestAssignEmptyRoleSkipsPlaceholderPolicy: empty roles surface from GetRoles
 // as a single InternalPlaceHolder policy; the assign guard must skip it or no
 // caller below root can assign an empty role.
@@ -340,6 +346,16 @@ func TestAssignRoleToUserBadRequest(t *testing.T) {
 			},
 			principal:     &models.Principal{Username: "user1"},
 			expectedError: "roles can not be empty",
+		},
+		{
+			name: "reserved placeholder user",
+			params: authz.AssignRoleToUserParams{
+				ID:          conv.InternalPlaceHolder,
+				HTTPRequest: req,
+				Body:        authz.AssignRoleToUserBody{Roles: []string{"testRole"}, UserType: models.UserTypeInputDb},
+			},
+			principal:     &models.Principal{Username: "user1"},
+			expectedError: "reserved",
 		},
 	}
 
