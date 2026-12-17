@@ -112,12 +112,12 @@ func callRecovered(fn func() error) (panicked bool, err error) {
 	return false, fn()
 }
 
-func coldUpdate(name string) []*schemaUC.UpdateTenantPayload {
-	return []*schemaUC.UpdateTenantPayload{{Name: name, Status: models.TenantActivityStatusCOLD}}
-}
-
-func hotUpdate(name string) []*schemaUC.UpdateTenantPayload {
-	return []*schemaUC.UpdateTenantPayload{{Name: name, Status: models.TenantActivityStatusHOT}}
+func tenantUpdate(status string, names ...string) []*schemaUC.UpdateTenantPayload {
+	update := make([]*schemaUC.UpdateTenantPayload, 0, len(names))
+	for _, name := range names {
+		update = append(update, &schemaUC.UpdateTenantPayload{Name: name, Status: status})
+	}
+	return update
 }
 
 // pinAndRequestShutdown leaves s pinned with its shutdown requested, so release runs the teardown.
@@ -335,7 +335,7 @@ var shardDrops = []struct {
 	}},
 	{name: "FROZEN apply", drop: func(f shardFixture) error {
 		f.migrator.cluster = noopProcessor{}
-		return f.migrator.UpdateTenants(testCtx(), f.class, []*schemaUC.UpdateTenantPayload{{Name: f.name, Status: models.TenantActivityStatusFROZEN}}, false)
+		return f.migrator.UpdateTenants(testCtx(), f.class, tenantUpdate(models.TenantActivityStatusFROZEN, f.name), false)
 	}},
 	{name: "index drop", removesIndex: true, drop: func(f shardFixture) error {
 		return f.index.drop()
@@ -363,7 +363,7 @@ func TestShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T)
 			return nil
 		}},
 		{name: "COLD apply", wantErr: "panic occurred", teardown: func(t *testing.T, f shardFixture) error {
-			return f.migrator.UpdateTenants(testCtx(), f.class, coldUpdate(f.name), false)
+			return f.migrator.UpdateTenants(testCtx(), f.class, tenantUpdate(models.TenantActivityStatusCOLD, f.name), false)
 		}},
 		{name: "suspend unload", wantPanic: true, teardown: func(t *testing.T, f shardFixture) error {
 			_, err := f.index.UnloadLocalShard(testCtx(), f.name)
@@ -406,7 +406,7 @@ func TestShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T)
 					_, release, err = f.index.getOrInitShard(testCtx(), f.name)
 					release()
 					require.ErrorContains(t, err, "teardown panicked")
-					require.ErrorContains(t, f.migrator.UpdateTenants(testCtx(), f.class, hotUpdate(f.name), false), "teardown panicked")
+					require.ErrorContains(t, f.migrator.UpdateTenants(testCtx(), f.class, tenantUpdate(models.TenantActivityStatusHOT, f.name), false), "teardown panicked")
 					require.Same(t, f.entry, f.index.shards.Load(f.name))
 					err = f.entry.Shutdown(testCtx())
 					require.ErrorIs(t, err, errTeardownFailed)
@@ -547,7 +547,7 @@ func TestShard_DropWhosePanicRepeatsRemovesTheShardDir(t *testing.T) {
 	}{
 		{name: "never torn", teardown: func(*testing.T, shardFixture) {}},
 		{name: "torn by a COLD apply", teardown: func(t *testing.T, f shardFixture) {
-			require.ErrorContains(t, f.migrator.UpdateTenants(testCtx(), f.class, coldUpdate(f.name), false), "panic occurred")
+			require.ErrorContains(t, f.migrator.UpdateTenants(testCtx(), f.class, tenantUpdate(models.TenantActivityStatusCOLD, f.name), false), "panic occurred")
 			require.ErrorContains(t, f.shard.teardownError(), "teardown panicked")
 		}},
 	}
@@ -618,8 +618,7 @@ func TestLazyLoadShard_FailedDropOfAnUnloadedShardRemovesTheShardDir(t *testing.
 func TestUpdateTenants_FrozenReportsAFailedLocalRemoveOnce(t *testing.T) {
 	f := newUnloadFixture(t)
 	f.migrator.cluster = noopProcessor{}
-	update := []*schemaUC.UpdateTenantPayload{{Name: "unremovable\x00tenant", Status: models.TenantActivityStatusFROZEN}}
-	err := f.migrator.UpdateTenants(testCtx(), f.schemaClass, update, false)
+	err := f.migrator.UpdateTenants(testCtx(), f.schemaClass, tenantUpdate(models.TenantActivityStatusFROZEN, "unremovable\x00tenant"), false)
 	require.Error(t, err)
 	require.Equal(t, 1, strings.Count(err.Error(), "attempt to delete local fs"), err.Error())
 }
@@ -689,13 +688,6 @@ func TestShardOperations_ReportEveryRecoveredPanicUnderItsShard(t *testing.T) {
 		replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return panickingDropVectorIndex{v} })
 		t.Cleanup(func() { closeDroppedShard(t, s) })
 	}
-	statusUpdate := func(status string, names []string) []*schemaUC.UpdateTenantPayload {
-		update := make([]*schemaUC.UpdateTenantPayload, 0, len(names))
-		for _, name := range names {
-			update = append(update, &schemaUC.UpdateTenantPayload{Name: name, Status: status})
-		}
-		return update
-	}
 	shardCounts := []struct {
 		name   string
 		state  func() *sharding.State
@@ -710,13 +702,13 @@ func TestShardOperations_ReportEveryRecoveredPanicUnderItsShard(t *testing.T) {
 		op   func(f *addPropertyLazyFixture, names []string) error
 	}{
 		{name: "HOT apply", arm: armLoadPanic, op: func(f *addPropertyLazyFixture, names []string) error {
-			return f.migrator.UpdateTenantsForProcess(testCtx(), f.schemaClass, statusUpdate(models.TenantActivityStatusHOT, names))
+			return f.migrator.UpdateTenantsForProcess(testCtx(), f.schemaClass, tenantUpdate(models.TenantActivityStatusHOT, names...))
 		}},
 		{name: "COLD apply", arm: armTeardownPanic, op: func(f *addPropertyLazyFixture, names []string) error {
-			return f.migrator.UpdateTenants(testCtx(), f.schemaClass, statusUpdate(models.TenantActivityStatusCOLD, names), false)
+			return f.migrator.UpdateTenants(testCtx(), f.schemaClass, tenantUpdate(models.TenantActivityStatusCOLD, names...), false)
 		}},
 		{name: "FROZEN apply", arm: armDropPanic, op: func(f *addPropertyLazyFixture, names []string) error {
-			return f.migrator.UpdateTenants(testCtx(), f.schemaClass, statusUpdate(models.TenantActivityStatusFROZEN, names), false)
+			return f.migrator.UpdateTenants(testCtx(), f.schemaClass, tenantUpdate(models.TenantActivityStatusFROZEN, names...), false)
 		}},
 		{name: "tenant delete", arm: armDropPanic, op: func(f *addPropertyLazyFixture, names []string) error {
 			tenants := make([]*models.Tenant, 0, len(names))
