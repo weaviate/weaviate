@@ -752,10 +752,9 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 						Errorf("loading shard %q failed: %v", name, err)
 				}
 				return nil
-			})
+			}, name)
 		}
-		// Only a recovered panic reaches Wait; dropping it would report the apply as done.
-		ec.Add(eg.Wait())
+		waitTenantApply(eg, ec)
 	}
 
 	if len(cold) > 0 {
@@ -789,11 +788,10 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 				}
 
 				return nil
-			})
+			}, name)
 		}
 
-		// Only a recovered panic reaches Wait; dropping it would report the apply as done.
-		ec.Add(eg.Wait())
+		waitTenantApply(eg, ec)
 	}
 
 	if len(frozen) > 0 {
@@ -812,6 +810,18 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 	}
 
 	return ec.ToError()
+}
+
+// waitTenantApply adds every recovered panic under its tenant; the goroutines return nil, so Wait's error is one of them.
+func waitTenantApply(eg *enterrors.ErrorGroupWrapper, ec errorcompounder.ErrorCompounder) {
+	collected := 0
+	err := eg.WaitAndCollect(func(err error, groups ...string) {
+		collected++
+		ec.AddGroups(err, groups...)
+	})
+	if err != nil && collected == 0 {
+		ec.Add(err)
+	}
 }
 
 func tenantNames(tenants []*schemaUC.UpdateTenantPayload) []string {
