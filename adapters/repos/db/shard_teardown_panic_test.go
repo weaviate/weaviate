@@ -121,7 +121,7 @@ func tenantUpdate(status string, names ...string) []*schemaUC.UpdateTenantPayloa
 	return update
 }
 
-// pinAndRequestShutdown leaves s pinned with its shutdown requested, so release runs the teardown.
+// pinAndRequestShutdown pins the named shard and requests its shutdown, so the returned release runs the teardown.
 func pinAndRequestShutdown(t *testing.T, idx *Index, name string, shutdown func(context.Context) error) (release func()) {
 	t.Helper()
 	_, release, err := idx.GetShard(testCtx(), name)
@@ -138,7 +138,7 @@ func closeQueues(t *testing.T, s *Shard) {
 	require.NoError(t, s.ForEachGeoQueue(func(_ string, q *VectorIndexQueue) error { return q.Close(testCtx()) }))
 }
 
-// closeTornShard closes what a teardown that panicked at the vector index flush left open.
+// closeTornShard closes what a teardown that panicked after closing the queues left open.
 func closeTornShard(t *testing.T, s *Shard) {
 	t.Helper()
 	require.NoError(t, s.ForEachVectorIndex(func(_ string, v VectorIndex) error { return v.Shutdown(testCtx()) }))

@@ -226,7 +226,7 @@ var _ = map[ShardUnloadOutcome]struct{}{
 }
 
 // shutdownOrRestoreShard closes a shard removed from the shard map. A live shard
-// whose close fails is put back, so no later load opens its directory twice.
+// whose close fails or panics is put back, so no later load opens its directory twice.
 // Callers hold the shard's create lock and treat errAlreadyShutdown as success.
 //
 // A shard that stays out of the map stops being counted. Shutdown alone only
@@ -402,9 +402,9 @@ func (s *Shard) tryShutdownIdle(ctx context.Context, stillIdle func() bool, capt
 // shutdownLock for writing and have checked it is not shut and not in use.
 func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 	s.shut.Store(true)
-	// Stands until the body returns, so a panic leaves the shard torn, never cleanly shut over its open files.
+	// Cleared on the last line, so a panic leaves the shard torn instead of cleanly shut with its files still open.
 	s.teardownErr = errTeardownPanicked
-	// loaded -> unloading at the shut mark, finished in a defer so a panic settles the gauges too; a partly initialized shard is not counted.
+	// Counted as unloading from here and as unloaded on every exit, a panic included; a partly initialized shard is not counted.
 	if s.metricsRegistered.Load() {
 		s.metrics.baseMetrics.StartUnloadingShard(s.registration)
 		defer s.metrics.baseMetrics.FinishUnloadingShard(s.registration)
@@ -540,7 +540,7 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 	return ec.ToError()
 }
 
-// markShardTornAfterPanic marks a teardown that panicked SHUTDOWN and names the shard, which the recovered panic does not.
+// markShardTornAfterPanic sets a shard whose teardown panicked to SHUTDOWN and logs its name, which the recovered panic lacks.
 func (s *Shard) markShardTornAfterPanic() {
 	if s.teardownErr == nil {
 		return
@@ -638,7 +638,7 @@ func (s *Shard) refCountSub() {
 }
 
 func (s *Shard) runDeferredShutdown() {
-	// Deferred so a teardown that panics still deregisters; the callback does only while the wrapper is registered for this shard.
+	// Deferred so the lazy wrapper deregisters the shard even when the teardown panics; the callback is set only while it is registered.
 	defer func() {
 		if s.shut.Load() && s.deferredShutdownDone != nil {
 			s.deferredShutdownDone()

@@ -1148,7 +1148,7 @@ func (l *LazyLoadShard) Shutdown(ctx context.Context) error {
 	if shard == nil {
 		return nil
 	}
-	// Deferred so a teardown that panics past the shut mark stops counting as loaded too.
+	// Deferred so a shard marked shut stops counting as loaded even when its teardown panics.
 	defer func() {
 		if shard.shut.Load() {
 			l.markUnloaded()
