@@ -68,6 +68,7 @@ const (
 	_MaxNumberConns       = 16
 	// Bounds the RESTORE_ATTEMPT_DONE proposal; a failure is left to the participants' janitor.
 	_TimeoutRestoreAttemptDone = 30 * time.Second
+	_TimeoutAbortNode          = 10 * time.Second
 )
 
 type nodeMap map[string]*backup.NodeDescriptor
@@ -1130,10 +1131,14 @@ func (c *coordinator) commitAll(ctx context.Context, req *StatusRequest, nodes m
 	return nFailures
 }
 
-// abortAll tells every node to abort transaction
+// abortAll tells every node to abort transaction, even once the caller's request has ended; each node gets its own deadline so a hung one never starves the rest.
 func (c *coordinator) abortAll(ctx context.Context, req *AbortRequest, nodes map[string]string) {
+	ctx = context.WithoutCancel(ctx)
 	for name, hostname := range nodes {
-		if err := c.client.Abort(ctx, hostname, req); err != nil {
+		nctx, cancel := context.WithTimeout(ctx, _TimeoutAbortNode)
+		err := c.client.Abort(nctx, hostname, req)
+		cancel()
+		if err != nil {
 			c.log.WithField("action", req.Method).
 				WithField("backup_id", req.ID).
 				WithField("node", name).Errorf("abort %v", err)

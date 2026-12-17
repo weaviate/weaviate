@@ -1031,15 +1031,16 @@ func (fw *fileWriter) prepare(classTempDir string) error {
 
 // fetch downloads desc's chunks from store, whose {backupID}/{node} prefix keys the pass; colliding per-source chunk ids must never share a pass.
 func (fw *fileWriter) fetch(ctx context.Context, classTempDir string, desc *backup.ClassDescriptor, store nodeStore, overrideBucket, overridePath string, compressionType backup.CompressionType) (err error) {
+	caller := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	eg, ctx := enterrors.NewErrorGroupWithContextWrapper(fw.logger, ctx)
 	eg.SetLimit(fw.GoPoolSize)
 	for k := range desc.Chunks {
-		// Check for cancellation before processing each chunk
-		if err := ctx.Err(); err != nil {
-			return err
+		// Stop launching on cancellation, but still join the extractors already writing into classTempDir.
+		if ctx.Err() != nil {
+			break
 		}
 		chunk := chunkKey(desc.Name, k)
 		eg.Go(func() error {
@@ -1056,6 +1057,9 @@ func (fw *fileWriter) fetch(ctx context.Context, classTempDir string, desc *back
 		for backupId, incrementalBackupInfos := range shard.IncrementalBackupInfo.FilesPerBackup { // can be multiple incremental backups
 			for _, incrementalBackupInfo := range incrementalBackupInfos { // files per base backup
 				for _, chunkId := range incrementalBackupInfo.ChunkKeys { // chunks for file
+					if ctx.Err() != nil {
+						break
+					}
 					eg.Go(func() error {
 						return fw.readAndUnzipChunk(classTempDir, compressionType, chunkId,
 							func(w io.WriteCloser) error {
@@ -1067,7 +1071,11 @@ func (fw *fileWriter) fetch(ctx context.Context, classTempDir string, desc *back
 			}
 		}
 	}
-	return eg.Wait()
+	err = eg.Wait()
+	if cerr := caller.Err(); cerr != nil {
+		return cerr
+	}
+	return err
 }
 
 // finalize applies the namespace-strip rename, once per class after every fetch pass.

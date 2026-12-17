@@ -6088,3 +6088,39 @@ func TestIncludeWildcardMiss(t *testing.T) {
 		assert.Contains(t, err.Error(), "Zzz*")
 	})
 }
+
+type knownHostsResolver struct{ *fakeNodeResolver }
+
+func (r knownHostsResolver) NodeHostname(node string) (string, bool) {
+	h, ok := r.hosts[node]
+	return h, ok
+}
+
+func TestCancelRestoreAbortsTheDescriptorParticipants(t *testing.T) {
+	const backupID = "cancel-participants"
+	ctx := context.Background()
+	fs := newFakeScheduler(knownHostsResolver{&fakeNodeResolver{
+		hosts:  map[string]string{"node1": "host1", "node2": "host2", "node3": "host3"},
+		leader: "node2",
+	}})
+	fs.backend.On("GetObject", mock.Anything, backupID, GlobalRestoreFile).Return(marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
+		ID: backupID, Status: backup.Transferring, NodeMapping: map[string]string{"old1": "node1"},
+		Nodes: map[string]*backup.NodeDescriptor{
+			"old1": {Classes: []string{"Class1"}}, "node2": {Classes: []string{"Class1"}},
+			"node3": {Classes: []string{"Class1"}}, "gone": {Classes: []string{"Class1"}},
+		},
+	}), nil)
+	fs.backend.On("Initialize", mock.Anything, mock.Anything).Return(nil)
+	fs.backend.On("PutObject", mock.Anything, backupID, GlobalRestoreFile, mock.Anything).Return(nil)
+	fs.selector.On("ListClasses", ctx).Return([]string{"Class1"})
+	fs.selector.On("Shards", ctx, "Class1").Return([]string{"node2"}, nil)
+	abort := &AbortRequest{Method: OpRestore, ID: backupID, Backend: "s3"}
+	for _, host := range []string{"host1", "host2", "host3"} {
+		fs.client.On("Abort", mock.Anything, host, abort).Return(nil).Once()
+	}
+
+	require.NoError(t, fs.scheduler().CancelRestore(ctx, nil, "s3", backupID, "", ""))
+
+	fs.client.AssertExpectations(t)
+	fs.client.AssertNumberOfCalls(t, "Abort", 3)
+}

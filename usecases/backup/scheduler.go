@@ -1157,6 +1157,19 @@ func (s *Scheduler) CancelRestore(ctx context.Context, principal *models.Princip
 	if err != nil {
 		return err
 	}
+	// Participants staged by the descriptor's placement, which the current schema may not share.
+	if meta != nil {
+		for name := range meta.Nodes {
+			mapped := meta.ToMappedNodeName(name)
+			host, ok := s.restorer.nodeResolver.NodeHostname(mapped)
+			if !ok {
+				s.logger.WithField("action", "cancel_restore").WithField("backup_id", backupID).
+					Warnf("cannot abort restore participant %q: hostname not resolvable", mapped)
+				continue
+			}
+			nodes[mapped] = host
+		}
+	}
 	s.restorer.abortAll(ctx,
 		&AbortRequest{Method: OpRestore, ID: backupID, Backend: backend, Bucket: overrideBucket, Path: overridePath}, nodes)
 
