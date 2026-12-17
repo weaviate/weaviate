@@ -32,6 +32,7 @@ import (
 	"github.com/weaviate/weaviate/entities/dbuser"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/auth/authentication"
 	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
@@ -68,7 +69,7 @@ func MakeUserKey(userId, namespace string) string {
 // IsOwnUser reports whether userKey is the user principal logged in as with an
 // API key. An OIDC principal with the same name is a different user.
 func IsOwnUser(principal *models.Principal, userKey string) bool {
-	return principal != nil && principal.UserType == models.UserTypeInputDb && principal.Username == userKey
+	return authentication.IsOwnUser(principal, userKey, authentication.AuthTypeDb)
 }
 
 // DBUsers is the cluster-side interface implemented by *cluster.Raft.

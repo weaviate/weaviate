@@ -29,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
+	"github.com/weaviate/weaviate/usecases/config"
 )
 
 func TestGetRolesForUserSuccess(t *testing.T) {
@@ -241,6 +242,9 @@ func TestGetRolesForUserInternalServerError(t *testing.T) {
 			if tt.expectedError != "" {
 				assert.Contains(t, parsed.Payload.Error[0].Message, tt.expectedError)
 			}
+
+			res = h.getRolesForUserDeprecated(authz.GetRolesForUserDeprecatedParams{ID: tt.params.ID, HTTPRequest: req}, tt.principal)
+			require.IsType(t, &authz.GetRolesForUserDeprecatedInternalServerError{}, res)
 		})
 	}
 }
@@ -445,19 +449,20 @@ func TestGetRolesForUser_NameOnlyHidesUnheldGlobalRole(t *testing.T) {
 }
 
 // TestGetRolesForUser_OwnUserSelfReadBypass — the bypass fires when the
-// resolved key equals principal.Username; otherwise authz gates the read.
+// resolved key and the user type are the caller's; otherwise authz gates the
+// read.
 func TestGetRolesForUser_OwnUserSelfReadBypass(t *testing.T) {
 	falseP := false
-	userType := models.UserTypeInputDb
 	principal := &models.Principal{
 		Username:  "customer1:alice",
 		Namespace: "customer1",
-		UserType:  userType,
+		UserType:  models.UserTypeInputDb,
 	}
 
 	tests := []struct {
 		name       string
 		userID     string // short name the caller sends
+		userType   models.UserTypeInput
 		authzKey   string // qualified key the handler resolves to
 		wantStatus any
 	}{
@@ -466,13 +471,22 @@ func TestGetRolesForUser_OwnUserSelfReadBypass(t *testing.T) {
 			// would be an unexpected mock invocation and fail the test.
 			name:       "own roles via short name with no grant",
 			userID:     "alice",
+			userType:   models.UserTypeInputDb,
 			authzKey:   "customer1:alice",
 			wantStatus: &authz.GetRolesForUserOK{},
 		},
 		{
 			name:       "foreign own-ns user via short name with no grant",
 			userID:     "bob",
+			userType:   models.UserTypeInputDb,
 			authzKey:   "customer1:bob",
+			wantStatus: &authz.GetRolesForUserForbidden{},
+		},
+		{
+			name:       "oidc user with the db caller's name with no grant",
+			userID:     "alice",
+			userType:   models.UserTypeInputOidc,
+			authzKey:   "customer1:alice",
 			wantStatus: &authz.GetRolesForUserForbidden{},
 		},
 	}
@@ -494,7 +508,7 @@ func TestGetRolesForUser_OwnUserSelfReadBypass(t *testing.T) {
 			h := &authZHandlers{authorizer: authorizer, controller: controller, logger: logger, namespacesEnabled: true}
 			res := h.getRolesForUser(authz.GetRolesForUserParams{
 				ID:               tt.userID,
-				UserType:         string(userType),
+				UserType:         string(tt.userType),
 				IncludeFullRoles: &falseP,
 				HTTPRequest:      req,
 			}, principal)
@@ -526,4 +540,142 @@ func TestGetRolesForUserDeprecated_DisabledOnNamespacesEnabled(t *testing.T) {
 	}, principal)
 	_, ok := res.(*authz.GetRolesForUserDeprecatedGone)
 	assert.True(t, ok, "expected 410 Gone, got %T", res)
+}
+
+// TestGetRolesForUserDeprecated_SameNameOtherType pins that OIDC user bob needs
+// permission to read the roles of DB user bob, and the other way around. The
+// response merges the roles of both users.
+func TestGetRolesForUserDeprecated_SameNameOtherType(t *testing.T) {
+	const (
+		user     = "bob"
+		dbRole   = "dbRole"
+		oidcRole = "oidcRole"
+	)
+
+	tests := []struct {
+		name          string
+		caller        string               // defaults to user
+		callerType    models.UserTypeInput // defaults to OIDC
+		canReadUser   bool
+		canReadRoles  bool
+		dbRoles       []string
+		oidcRoles     []string
+		wantRoles     []string
+		wantForbidden bool
+	}{
+		{
+			name:         "oidc caller does not see the db user's roles",
+			canReadRoles: true,
+			dbRoles:      []string{dbRole},
+			oidcRoles:    []string{oidcRole},
+			wantRoles:    []string{oidcRole},
+		},
+		{
+			name:         "db caller does not see the oidc user's roles",
+			callerType:   models.UserTypeInputDb,
+			canReadRoles: true,
+			dbRoles:      []string{dbRole},
+			oidcRoles:    []string{oidcRole},
+			wantRoles:    []string{dbRole},
+		},
+		{
+			name:         "caller who may read users and roles sees both",
+			canReadUser:  true,
+			canReadRoles: true,
+			dbRoles:      []string{dbRole},
+			oidcRoles:    []string{oidcRole},
+			wantRoles:    []string{dbRole, oidcRole},
+		},
+		{
+			name:        "caller who may read users but not roles sees only its own",
+			canReadUser: true,
+			dbRoles:     []string{dbRole},
+			oidcRoles:   []string{oidcRole},
+			wantRoles:   []string{oidcRole},
+		},
+		{
+			name:        "caller without roles who may read users but not roles is not refused",
+			canReadUser: true,
+			dbRoles:     []string{dbRole},
+		},
+		{
+			name:          "other user without read on users is refused",
+			caller:        "alice",
+			canReadRoles:  true,
+			dbRoles:       []string{dbRole},
+			wantForbidden: true,
+		},
+		{
+			name:          "other user without read on roles is refused",
+			caller:        "alice",
+			canReadUser:   true,
+			oidcRoles:     []string{oidcRole},
+			wantForbidden: true,
+		},
+		{
+			name:        "other user without roles returns an empty list",
+			caller:      "alice",
+			canReadUser: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			caller := tt.caller
+			if caller == "" {
+				caller = user
+			}
+			callerType := tt.callerType
+			if callerType == "" {
+				callerType = models.UserTypeInputOidc
+			}
+			principal := &models.Principal{Username: caller, UserType: callerType}
+
+			allowedIf := func(allowed bool) error {
+				if allowed {
+					return nil
+				}
+				return fmt.Errorf("not allowed")
+			}
+			authorizer := authorization.NewMockAuthorizer(t)
+			for _, method := range []string{"Authorize", "AuthorizeSilent"} {
+				authorizer.On(method, mock.Anything, principal, authorization.READ, authorization.Users(user)[0]).Return(allowedIf(tt.canReadUser)).Maybe()
+			}
+			for _, scope := range []string{authorization.ROLE_SCOPE_ALL, authorization.ROLE_SCOPE_MATCH} {
+				authorizer.On("Authorize", mock.Anything, principal, authorization.VerbWithScope(authorization.READ, scope), mock.Anything).Return(allowedIf(tt.canReadRoles)).Maybe()
+			}
+
+			rolesWithPolicies := func(names []string) map[string][]authorization.Policy {
+				roles := map[string][]authorization.Policy{}
+				for _, name := range names {
+					roles[name] = []authorization.Policy{{Resource: authorization.Collections("ABC")[0], Verb: authorization.READ, Domain: authorization.SchemaDomain}}
+				}
+				return roles
+			}
+			controller := NewMockControllerAndGetUsers(t)
+			controller.On("GetRolesForUserOrGroup", user, authentication.AuthTypeDb, false).Return(rolesWithPolicies(tt.dbRoles), nil).Maybe()
+			controller.On("GetRolesForUserOrGroup", user, authentication.AuthTypeOIDC, false).Return(rolesWithPolicies(tt.oidcRoles), nil).Maybe()
+
+			logger, _ := test.NewNullLogger()
+			h := &authZHandlers{
+				authorizer:  authorizer,
+				controller:  controller,
+				logger:      logger,
+				oidcConfigs: config.OIDC{Enabled: true},
+			}
+			res := h.getRolesForUserDeprecated(authz.GetRolesForUserDeprecatedParams{ID: user, HTTPRequest: req}, principal)
+			if tt.wantForbidden {
+				require.IsType(t, &authz.GetRolesForUserDeprecatedForbidden{}, res)
+				return
+			}
+
+			parsed, ok := res.(*authz.GetRolesForUserDeprecatedOK)
+			require.True(t, ok, "got %T", res)
+			var gotRoles []string
+			for _, role := range parsed.Payload {
+				gotRoles = append(gotRoles, *role.Name)
+			}
+			require.Equal(t, tt.wantRoles, gotRoles)
+		})
+	}
 }
