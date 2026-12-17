@@ -292,8 +292,8 @@ weaviate_raft_auth_handshake_failures_total{port="raft-tcp",reason="legacy"} 1
 	}
 }
 
-// ioRecorder counts the reads made through it and the deadlines set on it,
-// of any kind.
+// ioRecorder counts the reads made through it and every deadline set on it:
+// read, write or both.
 type ioRecorder struct {
 	net.Conn
 	reads     int

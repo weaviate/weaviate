@@ -522,11 +522,11 @@ func (c *rollingCluster) requireAccepts(t *testing.T, n int) {
 type outcome int
 
 const (
-	// noConnection: the attempt could not connect, or its client could not
-	// be set up. It says nothing about the node.
+	// noConnection means the attempt could not connect, or its client could
+	// not be set up. It says nothing about the node.
 	noConnection outcome = iota
-	// refused: the node closed the connection without answering. The guard
-	// refuses in no other way: it reads one byte, then closes.
+	// refused means the node closed the connection without answering. The
+	// guard refuses in no other way: it reads one byte, then closes.
 	refused
 	accepted
 )
@@ -569,7 +569,7 @@ func stockAttempt(name, addr string) attempt {
 // read error except io.EOF in a type that has Cause but no Unwrap. errors.Is
 // cannot see through that wrapper, so peerClosed follows Cause by hand.
 func peerClosed(err error) bool {
-	// Bounded, in case a Cause chain loops.
+	// The loop is bounded in case a Cause chain cycles.
 	for range 8 {
 		if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
 			return true

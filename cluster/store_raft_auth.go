@@ -22,7 +22,7 @@ const raftAuthProbeTimeout = 5 * time.Second
 
 var errAuthProbeNotConfigured = errors.New("raft auth probe is not configured")
 
-// setAuthProbe sets the function the join gate uses to check that the joiner
+// setAuthProbe sets the function Store.Join uses to check that the joiner
 // nodeID at raftAddr holds the raft auth secret.
 func (st *Store) setAuthProbe(probe func(ctx context.Context, nodeID, raftAddr string) error) {
 	st.authProbe = probe

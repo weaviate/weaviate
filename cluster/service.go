@@ -260,7 +260,7 @@ func New(cfg Config, svrMetrics *monitoring.GRPCServerMetrics) *Service {
 	}
 }
 
-// raftAuthProbe returns the probe used by the join gate. The raft auth
+// raftAuthProbe returns the probe Store.Join runs on a joiner. The raft auth
 // handshake runs on the RPC port, so the probe first resolves a joiner's Raft
 // address to its RPC address. The probe fails unless the joiner is nodeID.
 func raftAuthProbe(guard *raftauth.Guard, rpcResolver *resolver.Rpc) func(ctx context.Context, nodeID, raftAddr string) error {

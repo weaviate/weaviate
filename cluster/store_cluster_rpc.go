@@ -50,10 +50,10 @@ func (st *Store) Join(id, addr string, voter bool) error {
 	return st.assertFuture(rn.AddVoter(rID, rAddr, 0, 0))
 }
 
-// maxJoinerTextLen caps, in bytes, the joiner-chosen text a refused join logs:
-// its node id, its address, and the probe error's text, which can repeat the
-// address. probeJoiner's returned error cuts the id and address the same way
-// and keeps the probe error in full.
+// maxJoinerTextLen caps, in bytes, each piece of text in a refused join's log
+// line that the joiner chooses: its node id, its address, and the probe
+// error's text, which can repeat the address. probeJoiner's returned error
+// cuts the id and address the same way and keeps the probe error in full.
 const maxJoinerTextLen = 512
 
 // probeJoiner checks that the joiner id at addr holds the raft auth secret.

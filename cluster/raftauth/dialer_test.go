@@ -109,8 +109,9 @@ func TestDialRPC(t *testing.T) {
 				conn.Close()
 			}
 			require.Error(t, err)
-			// A dial that ignores the context ends at HandshakeTimeout. Half
-			// of it leaves 1.2 s past the context for a loaded machine.
+			// A dial that ignores the context ends at HandshakeTimeout, 3 s.
+			// The bound is half of that. It leaves 1.2 s after the context
+			// ends, for a loaded machine.
 			require.Less(t, elapsed, HandshakeTimeout/2, "the context, not the handshake deadline, ended it")
 			require.Equal(t, 0, tracked(client))
 			require.Empty(t, fallbacks(hook), "no fallback line")

@@ -149,7 +149,7 @@ func NewClient(r rpcAddressResolver, rpcMessageMaxSize int, authGuard *raftauth.
 
 // transportOptions returns the dial options that set how a connection is made.
 // With a raft auth secret, the guard dials and runs the raft auth handshake,
-// so grpc sees a finished connection.
+// so the connection grpc gets needs no further handshake.
 func (cl *Client) transportOptions() []grpc.DialOption {
 	options := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
 	if raftAuthEnabled(cl.authGuard) {

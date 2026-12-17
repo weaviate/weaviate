@@ -54,9 +54,9 @@
 // grpc SETTINGS frame instead.
 //
 // On port 8301 the acceptor and the dialler run below grpc, through
-// NewRPCListener and Guard.DialRPC. grpc sees a finished connection and runs
-// with insecure transport credentials. A node holding the secret dials port 8301
-// directly, so it ignores HTTPS_PROXY. After a plaintext redial, grpc's connect
-// deadline, not HandshakeTimeout, bounds the wait for the server's first
-// HTTP/2 frame.
+// NewRPCListener and Guard.DialRPC. Every connection grpc sees needs no further
+// handshake, so grpc runs with insecure transport credentials. A node holding
+// the secret dials port 8301 directly, so it ignores HTTPS_PROXY. After a
+// plaintext redial, grpc's connect deadline, not HandshakeTimeout, bounds the
+// wait for the server's first HTTP/2 frame.
 package raftauth

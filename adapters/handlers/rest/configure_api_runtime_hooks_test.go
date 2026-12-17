@@ -27,8 +27,8 @@ import (
 )
 
 // appStateWithOIDC carries the fields runtimeConfigHooks reads while it builds
-// the map. Nothing here calls a hook that reads appState, so the
-// collaborators those hooks capture may stay nil.
+// the map. Nothing here calls a hook that reads appState, so the objects
+// those hooks capture may stay nil.
 func appStateWithOIDC(logger *logrus.Logger, crons *cron.Crons, enabled bool) *state.State {
 	return &state.State{
 		Logger: logger,

@@ -30,7 +30,7 @@ const maxFallbackErrLen = 512
 
 // DialRPC dials addr, a peer's port 8301, for grpc.WithContextDialer. It
 // applies the dialler rule of the package doc, falling back when the peer
-// answers without TLS, and returns a finished connection.
+// answers without TLS. The connection it returns needs no further handshake.
 func (g *Guard) DialRPC(ctx context.Context, addr string) (net.Conn, error) {
 	return g.dial(ctx, portRPC, addr)
 }
