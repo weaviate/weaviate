@@ -35,7 +35,7 @@ import (
 // which is what a search reads least from disk for.
 //
 // What waits in memory is in the index itself (growIndex.pending), which is
-// where the benchmarks read it. Where the index is asked to (growOpen.
+// where the tests read it. Where the index is asked to (growOpen.
 // keepPending) every change that waits is in a bucket too, from the moment it
 // is made until the row that holds it is written: what a sync leaves on disk
 // is then the whole index, and an index that opens finds what waited when it

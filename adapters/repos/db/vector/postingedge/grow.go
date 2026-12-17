@@ -276,13 +276,6 @@ type growStats struct {
 	SplitMap      growIO `json:"splitMapWrites"`
 	SplitCentroid growIO `json:"splitCentroidWrites"`
 
-	// What the store itself counted as read, in the mode it counts in, by
-	// the step of the insert: its search, its inverse edges and its split.
-	// Zero unless the index was given the counter.
-	StoreSearch  growIO `json:"storeSearchReads"`
-	StoreInverse growIO `json:"storeInverseReads"`
-	StoreSplit   growIO `json:"storeSplitReads"`
-
 	// With consolidated edges: the rows of edges written whole, by what had
 	// them written, the rows read to be written again, the distances written
 	// with them, and what waited in memory at its most.
@@ -296,7 +289,6 @@ type growStats struct {
 	RowReads         growIO `json:"rowReads"`
 	RowDists         growIO `json:"rowDistWrites"`
 	RowDeletes       int    `json:"rowDeletes"`
-	StoreRows        growIO `json:"storeRowReads"`
 	PendingPeak      int64  `json:"pendingPeakMembers"`
 	PendingPeakBytes int64  `json:"pendingPeakBytes"`
 	PendingPeakPosts int    `json:"pendingPeakPostings"`
@@ -603,9 +595,6 @@ type growIndex struct {
 	sums  []float64
 	l2    distancer.Provider
 	stats growStats
-	// storeReads, when set, returns what the store has counted as read so
-	// far. An insert then tells what each of its steps read.
-	storeReads func() (reads, bytes uint64, err error)
 	// rowCount, when set, has a fetch read the rows of its postings one
 	// after another and count what each moved (growRowCount).
 	rowCount *growRowCount
@@ -2447,14 +2436,6 @@ func (g *growIndex) listOf(q uint32, u uint64) ([]uint32, error) {
 	return list, nil
 }
 
-// counted reads the store's count of reads, zero without a counter.
-func (g *growIndex) counted() (reads, bytes uint64, err error) {
-	if g.storeReads == nil {
-		return 0, 0, nil
-	}
-	return g.storeReads()
-}
-
 // vectorOfNeighbor returns the exact vector of a neighbor of the insert that
 // runs: the one its rescore read, or read again.
 func (g *growIndex) vectorOfNeighbor(docID uint64) ([]float32, error) {
@@ -2714,23 +2695,14 @@ func (g *growIndex) insert(ctx context.Context, docID uint64, vector []float32) 
 		return err
 	}
 	clock := time.Now()
-	reads, bytes, err := g.counted()
-	if err != nil {
-		return err
-	}
 	plan := g.own
 	plan.work = g.work
 	if err := g.plan(ctx, plan, docID, vector); err != nil {
 		return err
 	}
-	readsAfter, bytesAfter, err := g.counted()
-	if err != nil {
-		return err
-	}
-	g.stats.StoreSearch.add(int(readsAfter-reads), int(bytesAfter-bytes))
 	g.stats.SearchPhase += time.Since(clock)
 	clock = time.Now()
-	err = g.apply(ctx, plan)
+	err := g.apply(ctx, plan)
 	g.stats.ApplyPhase += time.Since(clock)
 	return err
 }
@@ -2826,11 +2798,6 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 	g.stats.SearchVectors.add(plan.vectorReads, plan.vectorReads*4*g.meta.Dims)
 	g.stats.RoutingReads.add(int(plan.codeReads.N), int(plan.codeReads.Bytes))
 	g.stats.SearchTime += plan.searchTime
-	reads, bytes, err := g.counted()
-	if err != nil {
-		return err
-	}
-	var readsAfter, bytesAfter uint64
 
 	// The vector, in its posting, with its edges: of the neighbors, those
 	// outside its posting. The distance of every edge is the exact one from
@@ -2935,16 +2902,10 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 	g.stats.WriteTime += time.Since(clock)
 
 	clock = time.Now()
-	err = g.enterNeighbors(docID, vector, routingCode, p, neighbors, dists, plan.estimated, edges, edgeDists)
+	err := g.enterNeighbors(docID, vector, routingCode, p, neighbors, dists, plan.estimated, edges, edgeDists)
 	if err != nil {
 		return err
 	}
-	readsAfter, bytesAfter, err = g.counted()
-	if err != nil {
-		return err
-	}
-	g.stats.StoreInverse.add(int(readsAfter-reads), int(bytesAfter-bytes))
-	reads, bytes = readsAfter, bytesAfter
 	g.stats.InverseTime += time.Since(clock)
 
 	if int(g.size[p]) > g.meta.Threshold {
@@ -2952,12 +2913,6 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 		if err := g.split(ctx, p); err != nil {
 			return errors.Wrapf(err, "split posting %d", p)
 		}
-		readsAfter, bytesAfter, err = g.counted()
-		if err != nil {
-			return err
-		}
-		g.stats.StoreSplit.add(int(readsAfter-reads), int(bytesAfter-bytes))
-		reads, bytes = readsAfter, bytesAfter
 		g.stats.SplitTime += time.Since(clock)
 	}
 
@@ -2968,11 +2923,6 @@ func (g *growIndex) applyWrites(ctx context.Context, plan *growPlan) error {
 		if err := g.edgeStore.settle(); err != nil {
 			return err
 		}
-		readsAfter, bytesAfter, err = g.counted()
-		if err != nil {
-			return err
-		}
-		g.stats.StoreRows.add(int(readsAfter-reads), int(bytesAfter-bytes))
 		g.stats.RowTime += time.Since(clock)
 	}
 
@@ -3061,18 +3011,9 @@ func (g *growIndex) insertBatch(ctx context.Context, docIDs []uint64, vectors []
 
 	// The searches, at once. Nothing of the index changes meanwhile.
 	clock := time.Now()
-	reads, bytes, err := g.counted()
-	if err != nil {
-		return err
-	}
 	if err := g.planBatch(ctx, plans, docIDs, vectors, searchers); err != nil {
 		return err
 	}
-	readsAfter, bytesAfter, err := g.counted()
-	if err != nil {
-		return err
-	}
-	g.stats.StoreSearch.add(int(readsAfter-reads), int(bytesAfter-bytes))
 	g.stats.SearchPhase += time.Since(clock)
 
 	// The writes, in order. A plan is brought up to what the inserts of

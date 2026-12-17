@@ -353,9 +353,6 @@ func (ix *Index) searchFromEF(ctx context.Context, vector []float32, k int, allo
 			}
 		}
 	}
-	if stats != nil && stats.trace != nil {
-		stats.trace.finish(sc)
-	}
 
 	candidates := sc.pool.sorted()
 	if rescoreLimit == 0 {
@@ -547,10 +544,6 @@ func (s *postingSearch) visit(p uint32, post *posting) error {
 				}
 			}
 		}
-		if tr := s.stats.trace; tr != nil {
-			tr.picked(sc, p)
-			tr.predict(sc, side.postingOf, post, cut)
-		}
 		if hook := s.stats.loadHook; hook != nil {
 			hook(sc, post, cut)
 		}
@@ -580,9 +573,6 @@ func (s *postingSearch) visit(p uint32, post *posting) error {
 	if s.stats != nil {
 		s.stats.ExpandTime += time.Since(clock)
 		s.stats.EndpointsScored += len(sc.unscored)
-		if tr := s.stats.trace; tr != nil {
-			tr.scored(sc, side.postingOf, dists)
-		}
 	}
 	return nil
 }

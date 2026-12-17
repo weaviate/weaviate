@@ -197,3 +197,45 @@ func TestOnePerTargetOfABuild(t *testing.T) {
 		require.Equalf(t, want, got, "slot %d", slot)
 	}
 }
+
+// redundantEdges marks, in a row of edges nearest first, the edges whose
+// target posting a nearer edge of the row already leads to. It reuses marks.
+func redundantEdges(row, postingOf []uint32, marks []bool) []bool {
+	marks = marks[:0]
+	for j, endpoint := range row {
+		target := postingOf[endpoint]
+		redundant := false
+		for _, nearer := range row[:j] {
+			if postingOf[nearer] == target {
+				redundant = true
+				break
+			}
+		}
+		marks = append(marks, redundant)
+	}
+	return marks
+}
+
+func TestRedundantEdges(t *testing.T) {
+	t.Parallel()
+	// slot -> posting: 0, 1 in posting 0; 2, 3, 4 in posting 1; 5 in posting 2
+	postingOf := []uint32{0, 0, 1, 1, 1, 2}
+	tests := []struct {
+		name string
+		row  []uint32
+		want []bool
+	}{
+		{name: "no edges", row: nil, want: []bool{}},
+		{name: "one edge", row: []uint32{2}, want: []bool{false}},
+		{name: "every edge into another posting", row: []uint32{2, 5, 0}, want: []bool{false, false, false}},
+		{name: "a farther edge into a posting of a nearer one", row: []uint32{2, 5, 3}, want: []bool{false, false, true}},
+		{name: "every edge after the first into one posting", row: []uint32{4, 2, 3}, want: []bool{false, true, true}},
+		{name: "two postings, each reached twice", row: []uint32{0, 2, 1, 3}, want: []bool{false, false, true, true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			marks := make([]bool, 7) // reused, longer than any row
+			assert.Equal(t, tt.want, redundantEdges(tt.row, postingOf, marks))
+		})
+	}
+}

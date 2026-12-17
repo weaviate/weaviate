@@ -466,11 +466,8 @@ type diskSearchStats struct {
 	Rescored int
 	// Flat tells that the search was the flat search of a filter, which
 	// loads no posting, and Scored counts the codes it scored.
-	Flat   bool
-	Scored int
-	// Budget is the concurrency budget the query ran with, which whoever
-	// times the search writes down: the search does not.
-	Budget       int
+	Flat         bool
+	Scored       int
 	CentroidTime time.Duration
 	FetchTime    time.Duration
 	VisitTime    time.Duration

@@ -242,9 +242,6 @@ type streamIndex struct {
 	// vector, before the inverse edges of that refresh. The list is the
 	// caller's to keep.
 	onRefresh func(docID uint64, edges []uint32)
-	// traceRefresh, when set, gives the hook the search of a refresh calls
-	// with every posting it loads (SearchStats.loadHook), nil for none.
-	traceRefresh func(docID uint64) func(sc *searchScratch, post *posting, cut float32)
 	// beforeSplit, when set, is called with a posting that an insert left
 	// past the threshold, before it is split: it may make the posting
 	// smaller, and the posting is split only if it is still past it. The
@@ -812,9 +809,6 @@ func (s *streamIndex) refresh(ctx context.Context, docID uint64, out *refreshSta
 
 	// One more than an insert asks for: the search finds the vector itself.
 	var work SearchStats
-	if s.traceRefresh != nil {
-		work.loadHook = s.traceRefresh(docID)
-	}
 	ids, dists, err := s.ix.searchFrom(ctx, s.vectorOf(docID), s.neighbors+1, nil, []uint64{uint64(p)}, &work)
 	if err != nil {
 		return errors.Wrapf(err, "search the neighbors of doc %d", docID)

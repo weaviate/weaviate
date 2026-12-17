@@ -235,8 +235,7 @@ type Config struct {
 
 	// centroidProvider, when set, is the distance of the centroid graph
 	// instead of the l2 one it is built with. It has to be l2 all the same:
-	// only the benchmark and the tests set it, to count the distances the
-	// graph computes.
+	// only the tests set it, to count the distances the graph computes.
 	centroidProvider distancer.Provider
 }
 

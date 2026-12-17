@@ -1071,10 +1071,6 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 		}
 	}
 	g.stats.AssignTime += plan.assignTime
-	reads, bytes, err := g.counted()
-	if err != nil {
-		return err
-	}
 
 	clock := time.Now()
 	routingCode := st.quantizer.Encode(vector)
@@ -1176,23 +1172,12 @@ func (h *growHeal) arrive(ctx context.Context, plan *growPlan) error {
 		if err := g.split(ctx, p); err != nil {
 			return errors.Wrapf(err, "split posting %d", p)
 		}
-		readsAfter, bytesAfter, err := g.counted()
-		if err != nil {
-			return err
-		}
-		g.stats.StoreSplit.add(int(readsAfter-reads), int(bytesAfter-bytes))
-		reads, bytes = readsAfter, bytesAfter
 		g.stats.SplitTime += time.Since(clock)
 	}
 	clock = time.Now()
 	if err := g.edgeStore.settle(); err != nil {
 		return err
 	}
-	readsAfter, bytesAfter, err := g.counted()
-	if err != nil {
-		return err
-	}
-	g.stats.StoreRows.add(int(readsAfter-reads), int(bytesAfter-bytes))
 	g.stats.RowTime += time.Since(clock)
 
 	if g.sinceCycle++; g.sinceCycle >= growCycleEvery {

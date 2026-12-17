@@ -77,7 +77,7 @@ type Index struct {
 	pending *pendingVectors // nil once built
 	closed  bool
 	// shared carries the partition and the assignment from one build to
-	// another, see buildShare. Nil outside benchmarks.
+	// another, see buildShare. Nil unless its owner shares one.
 	shared *buildShare
 
 	presentMu sync.RWMutex
