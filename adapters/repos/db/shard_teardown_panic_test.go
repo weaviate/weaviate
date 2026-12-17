@@ -21,11 +21,14 @@ import (
 
 	"github.com/go-openapi/strfmt"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/propertyspecific"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
@@ -165,6 +168,30 @@ func movedGauges(g teardownGauges, reg monitoring.ShardRegistration, loaded, unl
 	return teardownGauges{legacy: move(g.legacy), labeled: labeled}
 }
 
+func captureIndexLogs(t *testing.T, idx *Index) *logrustest.Hook {
+	t.Helper()
+	switch l := idx.logger.(type) {
+	case *logrus.Logger:
+		return logrustest.NewLocal(l)
+	case *logrus.Entry:
+		return logrustest.NewLocal(l.Logger)
+	default:
+		require.Failf(t, "unexpected index logger", "%T", idx.logger)
+		return nil
+	}
+}
+
+func requireTeardownPanicReported(t *testing.T, logs *logrustest.Hook, s *Shard, status func() storagestate.Status) {
+	t.Helper()
+	require.Equal(t, storagestate.StatusShutdown, status())
+	for _, e := range logs.AllEntries() {
+		if e.Level == logrus.ErrorLevel && e.Data["shard"] == s.ID() && strings.Contains(e.Message, "teardown panicked") {
+			return
+		}
+	}
+	require.Failf(t, "no error log names the torn shard", "shard %q", s.ID())
+}
+
 func requireReopensWithObject(t *testing.T, idx *Index, id strfmt.UUID) {
 	t.Helper()
 	sg, ok := idx.getSchema.(*fakeSchemaGetter)
@@ -223,6 +250,7 @@ func TestLazyLoadShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *te
 				metrics := s.metrics.baseMetrics
 				require.NotNil(t, metrics)
 				before := readShardGauges(metrics)
+				logs := captureIndexLogs(t, f.index)
 				point.arm(t, s)
 
 				panicked, err := runPanicked(func() error { return tt.teardown(t, f) })
@@ -232,6 +260,7 @@ func TestLazyLoadShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *te
 				}
 				disarmTeardownPanic(t, s)
 				require.Equal(t, movedGauges(before, s.registration, -1, 1), readShardGauges(metrics))
+				requireTeardownPanicReported(t, logs, s, f.lazy.GetStatus)
 
 				_, release, err := f.index.GetShard(testCtx(), f.name)
 				release()
@@ -328,6 +357,7 @@ func TestShard_TeardownPanicAtTheShutMarkSettlesTheGauges(t *testing.T) {
 	metrics := s.metrics.baseMetrics
 	require.NotNil(t, metrics)
 	before := readShardGauges(metrics)
+	logs := captureIndexLogs(t, f.index)
 
 	panicked, err := runPanicked(func() error {
 		_, err := s.tryShutdownIdle(testCtx(), func() bool { return true }, nil, func() { panic("injected panic at the shut mark") })
@@ -336,6 +366,7 @@ func TestShard_TeardownPanicAtTheShutMarkSettlesTheGauges(t *testing.T) {
 	require.True(t, panicked)
 	require.NoError(t, err)
 	require.ErrorContains(t, s.teardownError(), "teardown panicked")
+	requireTeardownPanicReported(t, logs, s, f.lazy.GetStatus)
 	require.Equal(t, movedGauges(before, s.registration, -1, 1), readShardGauges(metrics))
 
 	require.NoError(t, f.index.DropLocalShard(f.name))
@@ -436,6 +467,7 @@ func TestShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T)
 				metrics := f.shard.metrics.baseMetrics
 				require.NotNil(t, metrics)
 				before := readShardGauges(metrics)
+				logs := captureIndexLogs(t, f.index)
 				point.arm(t, f.shard)
 				t.Cleanup(func() { closeTornShard(t, f.shard) })
 
@@ -446,6 +478,7 @@ func TestShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T)
 				}
 				disarmTeardownPanic(t, f.shard)
 				require.Equal(t, movedGauges(before, f.shard.registration, -1, 1), readShardGauges(metrics))
+				requireTeardownPanicReported(t, logs, f.shard, f.shard.GetStatus)
 
 				_, release, err := f.index.GetShard(testCtx(), f.name)
 				release()

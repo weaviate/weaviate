@@ -402,25 +402,14 @@ func (s *Shard) tryShutdownIdle(ctx context.Context, stillIdle func() bool, capt
 // shutdownLock for writing and have checked it is not shut and not in use.
 func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 	s.shut.Store(true)
-	completed, unloadingCounted := false, false
-	// loaded -> unloading at the shut mark, so a panic past it settles the gauges; a partly initialized shard is not counted.
+	// Stands until the body returns, so a panic leaves the shard torn, never cleanly shut over its open files.
+	s.teardownErr = errTeardownPanicked
+	// loaded -> unloading at the shut mark, finished in a defer so a panic settles the gauges too; a partly initialized shard is not counted.
 	if s.metricsRegistered.Load() {
 		s.metrics.baseMetrics.StartUnloadingShard(s.registration)
-		unloadingCounted = true
+		defer s.metrics.baseMetrics.FinishUnloadingShard(s.registration)
 	}
-	defer func() {
-		if completed {
-			return
-		}
-		// A panic past the shut mark leaves the shard torn, never cleanly shut over its open files.
-		if s.teardownErr == nil {
-			s.teardownErr = errTeardownPanicked
-		}
-		// Settle the gauges as a finished teardown would, so a later drop's DeleteUnloadedShard balances them.
-		if unloadingCounted {
-			s.metrics.baseMetrics.FinishUnloadingShard(s.registration)
-		}
-	}()
+	defer s.reportTeardownPanic()
 	defer s.releaseCountedStatus()
 	report := s.report.Load()
 	report.Shards().TeardownStarted(s.index.ID(), s.name)
@@ -552,13 +541,25 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 		ec.AddWrapf(err, "stop shard metadata db")
 	}
 
-	// Track shard unloaded: unloading -> unloaded
-	if unloadingCounted {
-		s.metrics.baseMetrics.FinishUnloadingShard(s.registration)
-	}
-
-	completed = true
+	s.teardownErr = nil
 	return ec.ToError()
+}
+
+// reportTeardownPanic marks a teardown that panicked SHUTDOWN and names the shard, which the recovered panic does not.
+func (s *Shard) reportTeardownPanic() {
+	if s.teardownErr == nil {
+		return
+	}
+	// UpdateStatus would also write the status into buckets that may be closed.
+	s.statusLock.Lock()
+	s.status = ShardStatus{Status: storagestate.StatusShutdown, Reason: statusReasonShutdown}
+	s.manualReadOnly.Store(false)
+	s.statusLock.Unlock()
+	s.index.logger.WithFields(logrus.Fields{
+		"action": "shard_shutdown",
+		"class":  s.class.Class,
+		"shard":  s.ID(),
+	}).Error("teardown panicked; the torn shard stays unavailable until a restart or a drop")
 }
 
 // drainRefsForDrop blocks new pins and waits for the in-flight ones to finish,
