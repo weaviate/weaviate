@@ -123,10 +123,10 @@ func (f *persistentFixture) listsAllWhole(from uint64, read *atomic.Int64) error
 // searches and the reads of a block read them, and search: none meets a
 // member without a list, a list and distances of other lengths, an edge
 // twice, an edge into its own posting, or a list of an arrival longer than a
-// list holds or not nearest first. Without the locks of the postings a
-// reader meets the writes of an apply halfway: what waits of a posting
-// changing under it, or its row of edges written again and not yet handed to
-// the store (bench-report.md, "Cerrojos por posting en el apply del sanado").
+// list holds or not nearest first. Without the locks of the postings a reader
+// meets the writes of an apply halfway: what waits of a posting changing
+// under it, or its row of edges written again and not yet handed to the
+// store.
 func TestPersistentHealAppliesNextToTheReaders(t *testing.T) {
 	t.Parallel()
 	const total = brakeBase + 400

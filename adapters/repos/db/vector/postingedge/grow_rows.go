@@ -27,14 +27,12 @@ import (
 	"github.com/weaviate/weaviate/usecases/byteops"
 )
 
-// The consolidated edges of v5.1 and v5.3 (bench-report.md, "v5.1: aristas
-// consolidadas" and "v5.3: la fila de aristas en un valor, junto a la de
-// miembros"): the edges of a posting as one row, written whole, with the
-// changes since it was written waiting in memory. It is the other way of
-// keeping the edges behind growEdges, next to a value per list (growLists,
-// v5.0), and the one the index a shard opens is written with: the row in the
-// bucket of the postings, next to the members (v5.3), which is what a search
-// reads least from disk for.
+// The consolidated edges of v5.1 and v5.3: the edges of a posting as one row,
+// written whole, with the changes since it was written waiting in memory. It
+// is the other way of keeping the edges behind growEdges, next to a value per
+// list (growLists, v5.0), and the one the index a shard opens is written
+// with: the row in the bucket of the postings, next to the members (v5.3),
+// which is what a search reads least from disk for.
 //
 // What waits in memory is in the index itself (growIndex.pending), which is
 // where the benchmarks read it. Where the index is asked to (growOpen.

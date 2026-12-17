@@ -30,8 +30,7 @@ import (
 // nor one written next to its place, nor one that changes in place, which
 // SnapshotMutableFiles copies. The vectors kept aside are in the store. The
 // directory of a build of the base goes too when it holds the list of what
-// the build wrote: without it the index that is restored does not open
-// (integration-plan.md, section 9).
+// the build wrote: without it the index that is restored does not open.
 func TestPersistentBackupListsItsFiles(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

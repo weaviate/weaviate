@@ -39,12 +39,11 @@ var inf32 = float32(math.Inf(1))
 // of its candidates lie in a band narrower than the error of the code that
 // ranks the endpoints (the routing code of 512 bits), so some endpoint always
 // seems to beat the ef-th one and the search loads most of the index: at 1M,
-// 2 937 of 4 107 postings at ef 21 for a query, and up to 3 533 for the search
-// of an insert at its ef of 160, where no other search loads more than 785.
-// The limit is 1.5 times above every search that stops by itself in the
-// measures, at 1M and at 10M, for every ef from 10 to 512 (bench-report.md of
-// feat/posting-edge-index, "las búsquedas desbocadas"), so it changes none of
-// them: it only bounds the searches that run away.
+// 2 937 of 4 107 postings at ef 21 for a query, and up to 3 533 for the
+// search of an insert at its ef of 160, where no other search loads more than
+// 785. The limit is 1.5 times above every search that stops by itself in the
+// measures, at 1M and at 10M, for every ef from 10 to 512, so it changes none
+// of them: it only bounds the searches that run away.
 const (
 	searchLoadBase  = 600
 	searchLoadPerEF = 7
@@ -414,9 +413,9 @@ type postingSearch struct {
 	// into dists. A layout that keeps the codes of the endpoints with the
 	// posting sets it; the index never does.
 	scoreEndpoints func(post *posting, slots []uint32, dists []float32) error
-	// allow, when set, is the filter of the search: a member it leaves out
-	// is scored and is a source like any other, so that the search goes on
-	// through it, and is never a candidate (integration-plan.md, section 8).
+	// allow, when set, is the filter of the search: a member it leaves out is
+	// scored and is a source like any other, so that the search goes on
+	// through it, and is never a candidate.
 	allow helpers.AllowList
 }
 

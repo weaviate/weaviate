@@ -21,15 +21,14 @@ import (
 	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
 )
 
-// The filtered search of the index a shard opens (integration-plan.md,
-// section 8, amendment 1). A filter is the doc ids a search may return. With
-// fewer allowed than the cutoff the search is flat: the routing code of every
-// allowed vector ranks it, and the best are rescored; with no codes in memory
-// the exact vector of every allowed vector is read instead, under a cutoff of
-// its own (the user's order of 2026-11-24). With more, the index is searched
-// as without a filter, and a member the filter leaves out routes and is never
-// a candidate (postingSearch.allow). No path returns a doc id the filter
-// leaves out.
+// The filtered search of the index a shard opens. A filter is the doc ids a
+// search may return. With fewer allowed than the cutoff the search is flat:
+// the routing code of every allowed vector ranks it, and the best are
+// rescored; with no codes in memory the exact vector of every allowed vector
+// is read instead, under a cutoff of its own (the user's order of
+// 2026-11-24). With more, the index is searched as without a filter, and a
+// member the filter leaves out routes and is never a candidate
+// (postingSearch.allow). No path returns a doc id the filter leaves out.
 
 // DefaultFlatSearchCutoff is the allowed vectors under which a filtered
 // search is flat: the flatSearchCutoff of HNSW, compared the same way.
@@ -39,11 +38,11 @@ const DefaultFlatSearchCutoff = 40_000
 // whose flat search reads the exact vector of every allowed vector: 2 400
 // allowed, the user's decision of 2026-11-25. It is where the direct read
 // stops reading fewer vectors than the index, 2 432 by linear interpolation
-// in the untimed measure on 1M dbpedia (integration-plan.md, section 8),
-// rounded. That measure counts reads and not bytes, and the reads of the
-// index in none in it are computed from the index with its codes in memory,
-// one more read per posting loaded. It is to be checked on Linux, where the
-// bytes may weigh more than the count of reads.
+// in the untimed measure on 1M dbpedia, rounded. That measure counts reads
+// and not bytes, and the reads of the index in none in it are computed from
+// the index with its codes in memory, one more read per posting loaded. It is
+// to be checked on Linux, where the bytes may weigh more than the count of
+// reads.
 const defaultNoneFlatCutoff = 2_400
 
 // flatCutoff is the cutoff of the index: the default, the one the config
@@ -127,11 +126,10 @@ func (g *growIndex) liveOf(allow helpers.AllowList) []uint32 {
 // limit, the rule of the rescore applied to that width, and at least four
 // times k; with a limit of its own, that limit and at least k. ef raises it,
 // the one the request asks for or the one of the index (Index.searchEF), so
-// that the flat search too finds more as ef grows (integration-plan.md,
-// section 8, amendment 3). The code that ranks is the routing code, 512 bits
-// at 1 536 dimensions, where the rule gives 507: with the 64 it gives for the
-// full code, the routing code has a ceiling of recall of 0.9255 on dbpedia
-// (integration-plan.md, section 4).
+// that the flat search too finds more as ef grows. The code that ranks is the
+// routing code, 512 bits at 1 536 dimensions, where the rule gives 507: with
+// the 64 it gives for the full code, the routing code has a ceiling of recall
+// of 0.9255 on dbpedia.
 func (p *Persistent) flatRescore(k, bits, askedEF int) int {
 	limit, perK := p.uc.RQ.RescoreLimit, 0
 	if limit == ent.RescoreLimitAuto {

@@ -313,8 +313,7 @@ func leftOfABase(t *testing.T, root, id string) {
 // a build and restored somewhere else, as a backup would one day: the next
 // build writes the base again, whole. With the vectors the base was built
 // from not all kept aside, or something of a base the list does not name, the
-// index does not open and nothing is removed (integration-plan.md, section
-// 9, the decision of the user of 2026-11-23).
+// index does not open and nothing is removed.
 //
 // With no codes in memory the unit tests take three of the cases, of the
 // files a build left when it died: while it wrote the base, with its list

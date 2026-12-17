@@ -20,10 +20,10 @@ import (
 )
 
 // The cleanup of the deleted vectors of an index that grows on disk: cell B
-// of v6.2 (bench-report.md, "v6.2: reparación en el churn"), which the
-// experiments measured in memory. A deleted vector is marked and stays in its
-// posting, where it goes on routing (growIndex.remove). A pass takes out for
-// good the vectors that were marked when it started:
+// of v6.2, which the experiments measured in memory. A deleted vector is
+// marked and stays in its posting, where it goes on routing
+// (growIndex.remove). A pass takes out for good the vectors that were marked
+// when it started:
 //
 //  1. Every edge of a vector that stays which leads to one that leaves gets a
 //     substitute: of the list of the one that leaves, the endpoint nearest
@@ -58,9 +58,9 @@ import (
 // Only an index with consolidated edges is cleaned: its row of edges is
 // written whole. One with a value per list keeps its deleted vectors marked.
 
-// growCleanShare is the share of the vectors of the index that must be
-// marked deleted for a pass to be due: the rounds of the churn of v6.2. The
-// rule is provisional (integration-plan.md, section 7).
+// growCleanShare is the share of the vectors of the index that must be marked
+// deleted for a pass to be due: the rounds of the churn of v6.2. The rule is
+// provisional.
 const growCleanShare = 0.03
 
 // growCleanStats counts what the passes over the deleted vectors did.

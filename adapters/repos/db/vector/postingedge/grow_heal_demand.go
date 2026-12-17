@@ -18,15 +18,14 @@ import (
 )
 
 // The blocks a search chooses: the variant by demand of the healing
-// (grow_heal.go, block-healing-design.md, and bench-report.md of
-// feat/posting-edge-index, "Sanado por bloques, variante por demanda"). The
-// block is the set of postings a search of the index loaded, the ordinary
-// search, which neither loads more nor waits. Of the members of those
-// postings, the recent vectors and the old ones that are badly connected rank
-// all the members of all of them, and the offers and the lists are those of
-// every block (grow_heal_block.go). A recent vector is healed, and old, when a
-// crossing puts fewer entries in its list than it takes to stay recent; a
-// badly connected one is let be when a crossing puts none in its.
+// (grow_heal.go). The block is the set of postings a search of the index
+// loaded, the ordinary search, which neither loads more nor waits. Of the
+// members of those postings, the recent vectors and the old ones that are
+// badly connected rank all the members of all of them, and the offers and the
+// lists are those of every block (grow_heal_block.go). A recent vector is
+// healed, and old, when a crossing puts fewer entries in its list than it
+// takes to stay recent; a badly connected one is let be when a crossing puts
+// none in its.
 //
 // Two triggers, each with its switch, both off by default. The queries: when
 // a search ends it hands over the postings it loaded, to a line that never

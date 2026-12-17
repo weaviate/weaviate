@@ -69,12 +69,11 @@ import (
 // of loads (searchLoadLimit) it may never get there: a vector of the index
 // that a search of itself does not find.
 //
-// Found at 1M (bench-report.md of feat/posting-edge-index, 2026-12-01): over
-// the index of dbpedia-openai-1000k with routing codes of 512 bits, of the 63
-// vectors far from everything, 61 find themselves at ef 21 without the limit
-// and 58 with it; 63 and 60 at ef 160. The two that never do at ef 21 are at
-// a cosine distance of 0.99 to 1.01 of every centroid; their own posting's
-// is the 121st and the 691st nearest.
+// Found at 1M: over the index of dbpedia-openai-1000k with routing codes of
+// 512 bits, of the 63 vectors far from everything, 61 find themselves at ef
+// 21 without the limit and 58 with it; 63 and 60 at ef 160. The two that
+// never do at ef 21 are at a cosine distance of 0.99 to 1.01 of every
+// centroid; their own posting's is the 121st and the 691st nearest.
 //
 // Here, in an index of some 2 000 postings, the own posting of a far vector
 // ranks from about the 20th to about the 1 800th nearest centroid to it, and
@@ -150,13 +149,12 @@ func TestSearchOfAFarVectorFindsItself(t *testing.T) {
 // candidate, and the search would not stop until it had loaded most of the
 // index. With the full code the same queries load what a near one does.
 //
-// Found at 1M (bench-report.md of feat/posting-edge-index, 2026-12-01): over
-// the index of dbpedia-openai-1000k with routing codes of 512 bits, 63 of its
-// vectors and one of its queries, far from everything (their nearest at a
-// cosine distance of 0.87 to 0.98, with some 200 coordinates at exactly 0),
-// load 1 509 to 2 925 of 4 107 postings at ef 20, where every other search of
-// the 1 000 000 loads 245 at most. A garbage query, or the insert of a
-// garbage vector, then reads most of the index.
+// Found at 1M: over the index of dbpedia-openai-1000k with routing codes of
+// 512 bits, 63 of its vectors and one of its queries, far from everything
+// (their nearest at a cosine distance of 0.87 to 0.98, with some 200
+// coordinates at exactly 0), load 1 509 to 2 925 of 4 107 postings at ef 20,
+// where every other search of the 1 000 000 loads 245 at most. A garbage
+// query, or the insert of a garbage vector, then reads most of the index.
 //
 // The fix bounds such a search (searchLoadLimit) without changing any search
 // that stops by itself: a far query loads at most the limit, a near one stays

@@ -16,12 +16,10 @@ import (
 	"time"
 )
 
-// The brake on the arrivals by backlog (bench-report.md of
-// feat/posting-edge-index, "Sanado por bloques: el freno de las llegadas por
-// atraso", and simTimeEnterable of the simulation): once the recent vectors
-// reach B, a vector that comes waits until they are fewer. B is ceil(live
-// postings / D), D = 32 by default, and changes as the splits and the merges
-// change the postings.
+// The brake on the arrivals by backlog: once the recent vectors reach B, a
+// vector that comes waits until they are fewer. B is ceil(live postings / D),
+// D = 32 by default, and changes as the splits and the merges change the
+// postings.
 //
 // A vector is let in before its plan is made, and counts from then on: the
 // backlog the brake reads is the recent vectors and those let in that have

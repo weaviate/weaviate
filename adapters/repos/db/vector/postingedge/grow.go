@@ -35,12 +35,11 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 )
 
-// The index that grows on disk, v5.0 (bench-report.md, "v5.0: inserts en
-// disco"): the incremental path of v2.x (stream_test.go) with the postings in
-// the LSM store instead of in memory. It is keyed by doc id, as the streaming
-// index is: an edge holds the doc id of its endpoint, and the routing codes
-// and the posting map are tables by doc id, so a split moves vectors to new
-// postings without touching an edge.
+// The index that grows on disk, v5.0: the incremental path of v2.x
+// (stream_test.go) with the postings in the LSM store instead of in memory.
+// It is keyed by doc id, as the streaming index is: an edge holds the doc id
+// of its endpoint, and the routing codes and the posting map are tables by
+// doc id, so a split moves vectors to new postings without touching an edge.
 //
 // What is on disk, under one directory:
 //
@@ -161,20 +160,18 @@ type growMeta struct {
 	Splits       int `json:"splits"`
 	SplitsFailed int `json:"splitsFailed"`
 	Live         int `json:"live"`
-	// Consolidate, when positive, tells that the edges are consolidated
-	// (v5.1, bench-report.md, "v5.1: aristas consolidadas"): the changes to
-	// the edges of a posting wait in memory, and its row of edges is written
-	// whole, as one value of the bucket of edges, once it has this many, when
-	// the posting splits and when the index closes. With 0 every change is
-	// a value of its own in the bucket of postings, as in v5.0.
+	// Consolidate, when positive, tells that the edges are consolidated: the
+	// changes to the edges of a posting wait in memory, and its row of edges
+	// is written whole, as one value of the bucket of edges, once it has this
+	// many, when the posting splits and when the index closes. With 0 every
+	// change is a value of its own in the bucket of postings, as in v5.0.
 	Consolidate int `json:"consolidate,omitempty"`
-	// RowsWithMembers, with Consolidate, has the row of edges of a posting
-	// in the bucket of postings, as the one value of the key next to that
-	// of its members, instead of in a bucket of its own (v5.3,
-	// bench-report.md, "v5.3: la fila de aristas en un valor, junto a la de
-	// miembros"). A Set cannot replace a value: every write of the row goes
-	// under a key of its own (rowKey), and the store drops the keys of the
-	// versions before the current one (skipKey).
+	// RowsWithMembers, with Consolidate, has the row of edges of a posting in
+	// the bucket of postings, as the one value of the key next to that of its
+	// members, instead of in a bucket of its own. A Set cannot replace a
+	// value: every write of the row goes under a key of its own (rowKey), and
+	// the store drops the keys of the versions before the current one
+	// (skipKey).
 	RowsWithMembers bool `json:"rowsWithMembers,omitempty"`
 	// RowVersions is RowsWithMembers, of format version 2. The first use of
 	// the row of a posting checks the version the file names against the
@@ -2586,14 +2583,13 @@ func (g *growIndex) anyMarked(docIDs []uint64) bool {
 	return false
 }
 
-// remove marks a vector deleted, on disk and in memory. It keeps its place
-// in its posting, its routing code and its edges, and the edges that lead
-// to it stay: a search scores it and follows its edges, so that it goes on
-// routing, and never returns it (the cell 1b of v6.0, bench-report.md,
-// "v6.0: deletes en memoria"). Nothing is ever taken out here. It tells
-// whether the vector was there to be marked: one the index never held, or
-// one that is marked already, is not an error. It must not run next to a
-// search or an insert.
+// remove marks a vector deleted, on disk and in memory. It keeps its place in
+// its posting, its routing code and its edges, and the edges that lead to it
+// stay: a search scores it and follows its edges, so that it goes on routing,
+// and never returns it (the cell 1b of v6.0). Nothing is ever taken out here.
+// It tells whether the vector was there to be marked: one the index never
+// held, or one that is marked already, is not an error. It must not run next
+// to a search or an insert.
 func (g *growIndex) remove(docID uint64) (bool, error) {
 	if g.marks == nil {
 		return false, errors.New("the index was opened without deletes")
@@ -3037,13 +3033,12 @@ func (g *growIndex) heldNeighbors(neighbors []uint64, dists []float32) ([]uint64
 }
 
 // insertBatch adds the given vectors as insert adds one, with their searches
-// run by the given number of goroutines at once (v5.2, bench-report.md,
-// "inserts con búsquedas en paralelo"). Every search runs over the index as
-// it is when the batch starts, while nobody writes: it does not see the
-// vectors of its batch that come before it. Then the writes of every insert
-// are applied one after another, in the order given, while nobody searches.
-// What it leaves depends on the batches and not on the searchers: a batch of
-// one vector is insert.
+// run by the given number of goroutines at once. Every search runs over the
+// index as it is when the batch starts, while nobody writes: it does not see
+// the vectors of its batch that come before it. Then the writes of every
+// insert are applied one after another, in the order given, while nobody
+// searches. What it leaves depends on the batches and not on the searchers: a
+// batch of one vector is insert.
 func (g *growIndex) insertBatch(ctx context.Context, docIDs []uint64, vectors [][]float32, searchers int) error {
 	if len(docIDs) != len(vectors) {
 		return errors.Errorf("%d doc ids for %d vectors", len(docIDs), len(vectors))

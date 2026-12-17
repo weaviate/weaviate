@@ -43,8 +43,8 @@
 //
 // UserConfig.CodeBits keeps only the first sign bits of every code. The
 // default is the full code, one bit per dimension. What a shorter code costs
-// was measured on dbpedia-openai 1M at 1536 dimensions (bench-report.md, v1.2
-// phase B), against the full code:
+// was measured on dbpedia-openai 1M at 1536 dimensions, against the full
+// code:
 //
 //   - 768 bits is the memory mode: 34% less index heap, a recall@10 of 0.99
 //     within reach, 0.74x of the QPS at a recall of 0.95 and 0.90x at 0.99.
@@ -94,9 +94,4 @@
 // The configuration of a class is in entities/vectorindex/postingedge. The
 // UserConfig of this package is the internal one, with the knobs of the
 // experiments.
-//
-// The comments of this package cite bench-report.md, the report of the
-// experiments the index comes from, by its sections. It is on the branch
-// feat/posting-edge-index, at adapters/repos/db/vector/postingedge, with the
-// data and the bench harness of those experiments.
 package postingedge

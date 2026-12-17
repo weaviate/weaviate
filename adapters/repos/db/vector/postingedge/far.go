@@ -31,9 +31,8 @@ import (
 // leads to it from a posting near the query, since nothing is near it. The
 // search can stop by itself, or at its limit of loads (searchLoadLimit),
 // before it loads the posting of the vector, and then does not find it. At 1M
-// (dbpedia-openai, 1 536 dimensions, routing codes of 512 bits) 2 of the
-// 990 000 vectors do not find themselves at ef 21, and 5 with the limit of
-// loads (bench-report.md of feat/posting-edge-index, 2026-12-01).
+// (dbpedia-openai, 1 536 dimensions, routing codes of 512 bits) 2 of the 990
+// 000 vectors do not find themselves at ef 21, and 5 with the limit of loads.
 //
 // Such a vector is kept in a short list that every search scores, from the
 // code its posting holds, next to what it loads: it is found whatever the

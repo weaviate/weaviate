@@ -22,13 +22,13 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 )
 
-// The blocks of the healing (grow_heal.go, block-healing-design.md): a block
-// is a set of postings, who of their members ranks, and whom each of those
-// ranks. Every vector that ranks orders the members it is given with the
-// kernel, keeps the best, compares them exactly, and every pair compared is
-// offered to the lists of both: a recent vector keeps the nearest of
-// everything offered to it, an old one takes the offer as an inverse edge,
-// and a list with holes takes it anyway.
+// The blocks of the healing (grow_heal.go): a block is a set of postings, who
+// of their members ranks, and whom each of those ranks. Every vector that
+// ranks orders the members it is given with the kernel, keeps the best,
+// compares them exactly, and every pair compared is offered to the lists of
+// both: a recent vector keeps the nearest of everything offered to it, an old
+// one takes the offer as an inverse edge, and a list with holes takes it
+// anyway.
 //
 // This file has what every kind of block shares, its steps and its apply, and
 // the blocks the centroids choose: a seed, the open posting with the most

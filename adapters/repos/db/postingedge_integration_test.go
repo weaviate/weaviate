@@ -553,10 +553,10 @@ func postingEdgeThroughAShard(t *testing.T, async bool, cacheMode string, blockH
 	})
 
 	// A filter leaves the late objects, but for the one deleted: the index
-	// returns those and nothing else, the nearest of them by brute force,
-	// and so after a restart. They are fewer than the cutoff of the flat
-	// search, which a class with no codes in memory runs over the full codes
-	// of their postings (integration-plan.md, section 8, amendment 3).
+	// returns those and nothing else, the nearest of them by brute force, and
+	// so after a restart. They are fewer than the cutoff of the flat search,
+	// which a class with no codes in memory runs over the full codes of their
+	// postings.
 	filtered := func(t *testing.T, repo *DB, at string) {
 		t.Helper()
 		filter := &filters.LocalFilter{Root: &filters.Clause{

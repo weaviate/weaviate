@@ -20,9 +20,8 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 )
 
-// The inserts of the callers that add at once go in batches, as v5.2 had them
-// (bench-report.md of feat/posting-edge-index, "inserts con búsquedas en
-// paralelo"): the callers are the searchers of a batch, and one of them its
+// The inserts of the callers that add at once go in batches, as v5.2 had
+// them: the callers are the searchers of a batch, and one of them its
 // applier.
 //
 // Every caller searches for a window of its vectors and leaves the plans in
@@ -212,10 +211,9 @@ func (p *Persistent) planWindow(ctx context.Context, ids []uint64, vectors [][]f
 	}
 
 	// The search of an insert reads as the budget of its caller allows, as
-	// that of a query does. A budget of one for every insert was worth 3 to
-	// 4 % with the files in the page cache, and halved the inserts of a
-	// caller alone with them out of it (bench-report.md of
-	// feat/posting-edge-index, "El paso 1, con todo").
+	// that of a query does. A budget of one for every insert was worth 3 to 4
+	// % with the files in the page cache, and halved the inserts of a caller
+	// alone with them out of it.
 	entries := make([]*batchEntry, 0, len(ids))
 	p.mu.RLock()
 	defer p.mu.RUnlock()

@@ -19,18 +19,17 @@ import (
 	"github.com/pkg/errors"
 )
 
-// The completion of the badly covered (complete=N/m of the simulation,
-// bench_sim_heal2_test.go, simHeal.complete; bench-report.md of
-// feat/posting-edge-index, "Sanado por bloques, parte 2", c). When a posting
-// settles, each of its recent vectors, old from then on, is checked: of the N
-// postings nearest to it by the centroid graph (*mine*: the simulation finds
-// them exactly, by the cosine of every centroid), those its posting has not
-// crossed with since it last changed are missing, its own counting as
-// crossed. A vector with m or more missing is badly covered, and ranks by
-// code the members of those, keeps the best, compares them exactly, and every
-// pair compared is offered to the lists of the two by the rules of the lists:
-// the completed vector only improves its edges, and a recent vector still on
-// its provisional list takes none. No pair of postings is noted as crossed.
+// The completion of the badly covered (complete=N/m of the simulation). When
+// a posting settles, each of its recent vectors, old from then on, is
+// checked: of the N postings nearest to it by the centroid graph (*mine*: the
+// simulation finds them exactly, by the cosine of every centroid), those its
+// posting has not crossed with since it last changed are missing, its own
+// counting as crossed. A vector with m or more missing is badly covered, and
+// ranks by code the members of those, keeps the best, compares them exactly,
+// and every pair compared is offered to the lists of the two by the rules of
+// the lists: the completed vector only improves its edges, and a recent
+// vector still on its provisional list takes none. No pair of postings is
+// noted as crossed.
 //
 // The badly covered of a posting go together, in one block of their own
 // postings and of every posting missing for one of them (*mine*: the

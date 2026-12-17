@@ -17,17 +17,17 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// The bucket of postings as one segment (bench-report.md, "v5.3"). A load of
-// a posting reads its two rows, and with the bucket in one segment that is
-// two reads of the store and what the rows weigh. Between compactions a row
-// of edges that was written again is in several segments, with the
-// tombstones that carry its old versions, and a load reads all of them.
+// The bucket of postings as one segment. A load of a posting reads its two
+// rows, and with the bucket in one segment that is two reads of the store and
+// what the rows weigh. Between compactions a row of edges that was written
+// again is in several segments, with the tombstones that carry its old
+// versions, and a load reads all of them.
 //
 // The store does not leave the bucket as one segment by itself: it compacts
 // two segments of the same level, and two left-over ones only if they are of
 // similar sizes, so the large segment stays next to the small ones that came
-// after it. That was measured at 1M (integration-plan.md, section 7): three
-// segments, and 3.7 reads a load where one segment gives 2.0.
+// after it. That was measured at 1M: three segments, and 3.7 reads a load
+// where one segment gives 2.0.
 //
 // So the index asks: once enough has been written since the last time, it
 // has the store compact the left-over segments of the bucket whatever their
@@ -42,7 +42,7 @@ const mergeCheckEvery = 2 * time.Second
 
 // mergeShare is the share of the vectors of the index that must have been
 // written since the bucket of postings was last one segment for it to be
-// asked for again. The rule is provisional (integration-plan.md, section 7).
+// asked for again. The rule is provisional.
 const mergeShare = 0.1
 
 // mergeDue tells whether the bucket of postings has more than one segment

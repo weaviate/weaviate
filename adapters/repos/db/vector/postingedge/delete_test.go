@@ -18,11 +18,10 @@ import (
 	"github.com/pkg/errors"
 )
 
-// The deletes experiment of v6.0 (bench-report.md, "v6.0: deletes en
-// memoria"), over the streaming index of v2.x. A delete marks its vector:
-// the search skips a marked member of a posting, so it is never returned
-// (state.deleted). What is done about the marked vectors beyond that is the
-// cells of the experiment, each on top of the one before:
+// The deletes experiment of v6.0, over the streaming index of v2.x. A delete
+// marks its vector: the search skips a marked member of a posting, so it is
+// never returned (state.deleted). What is done about the marked vectors
+// beyond that is the cells of the experiment, each on top of the one before:
 //
 //  1. Nothing: the edges that lead to a deleted vector still have it scored,
 //     from its sidecar code, as a hint of where to go. In its variant 1b a

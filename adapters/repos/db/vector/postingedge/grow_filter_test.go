@@ -28,9 +28,9 @@ import (
 	"github.com/weaviate/weaviate/entities/concurrency"
 )
 
-// testFilter is a filter of the tests, as the measure draws them
-// (integration-plan.md, section 8): a share of the vectors at random, or the
-// share nearest to a pivot, which lies near the queries or far from them.
+// testFilter is a filter of the tests, as the measure draws them: a share of
+// the vectors at random, or the share nearest to a pivot, which lies near the
+// queries or far from them.
 type testFilter struct {
 	name  string
 	allow helpers.AllowList

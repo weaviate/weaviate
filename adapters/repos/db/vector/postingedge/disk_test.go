@@ -37,9 +37,8 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 )
 
-// The first prototype that reads from disk, v4.0 (bench-report.md, "v4.0:
-// primer prototipo que lee de disco"). Only the read path: an index built in
-// batch is written to a directory and searched from it.
+// The first prototype that reads from disk, v4.0. Only the read path: an
+// index built in batch is written to a directory and searched from it.
 //
 // A posting is three blocks, each under a key of its own in a bucket of the
 // LSM store HFresh keeps its postings in (lsmkv, strategy Replace, one value

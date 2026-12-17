@@ -15,11 +15,11 @@ import (
 	"github.com/pkg/errors"
 )
 
-// The degree cap of v1.5 (bench-report.md): one build timed under several caps
-// on the number of edges per vector, each keeping a vector's nearest edges.
-// It did not win at 10M (as fast at recall 0.95, about 30 % slower at 0.99),
-// so it is not a parameter of the index. It stays here, with the tests,
-// because the benchmark that measured it and its tests use it.
+// The degree cap of v1.5: one build timed under several caps on the number of
+// edges per vector, each keeping a vector's nearest edges. It did not win at
+// 10M (as fast at recall 0.95, about 30 % slower at 0.99), so it is not a
+// parameter of the index. It stays here, with the tests, because the
+// benchmark that measured it and its tests use it.
 
 // capDegree keeps at most k edges per source, its k nearest. The rows of
 // buildEdges are nearest first, so a capped row is a prefix of the full one

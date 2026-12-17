@@ -22,13 +22,12 @@ import (
 )
 
 // The exact vectors of an index that grows, by slot, and laying them out
-// again in the order of their postings (bench-report.md, "control de
-// reorganización" and "v5.3"): a rescore reads the vectors of the best
-// candidates, which are in a few postings, and with the vectors of a posting
-// in a row those reads fall close together on disk. The experiments measured
-// it on a copy of the index written once and never grown again
-// (reorganizeGrowIndex). Here the index that grows does it to itself, while it
-// is searched and written to.
+// again in the order of their postings: a rescore reads the vectors of the
+// best candidates, which are in a few postings, and with the vectors of a
+// posting in a row those reads fall close together on disk. The experiments
+// measured it on a copy of the index written once and never grown again
+// (reorganizeGrowIndex). Here the index that grows does it to itself, while
+// it is searched and written to.
 //
 // The vector of a doc id is in the slot its table gives it. A vector that
 // comes in takes the next slot, at the end of the file, and writes its entry
@@ -173,7 +172,7 @@ func (g *growIndex) takeSlot(docID uint64) error {
 
 // layoutDue tells whether the vectors that came in since they were last laid
 // out are as many as those that were laid out then: the index has doubled.
-// The rule is provisional (integration-plan.md, section 7).
+// The rule is provisional.
 func (g *growIndex) layoutDue() bool {
 	return g.layoutDueBy(1)
 }

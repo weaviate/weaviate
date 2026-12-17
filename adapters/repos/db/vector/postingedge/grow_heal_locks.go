@@ -18,17 +18,16 @@ import (
 	"github.com/pkg/errors"
 )
 
-// The locks of the apply of a block of the healing (bench-report.md of
-// feat/posting-edge-index, "Cerrojos por posting en el apply del sanado").
-// A worker applies its block next to the searches, to the arrivals that plan,
-// to the reads of the other workers and to their applies: it holds the lock
-// of the index for reading only, and the lock of the writers (healWrites)
-// for reading too, which keeps out every other writer but the applier of a
-// batch of inserts (Persistent.healStepClocked, growIndex.sharedWrite). An
-// insert of a batch that does not split its posting writes next to them in
-// the same way, its posting locked for writing (grow_insert_shared.go); the
-// others hold the index for writing. What such a write writes is kept from
-// the others by four locks of its own:
+// The locks of the apply of a block of the healing. A worker applies its
+// block next to the searches, to the arrivals that plan, to the reads of the
+// other workers and to their applies: it holds the lock of the index for
+// reading only, and the lock of the writers (healWrites) for reading too,
+// which keeps out every other writer but the applier of a batch of inserts
+// (Persistent.healStepClocked, growIndex.sharedWrite). An insert of a batch
+// that does not split its posting writes next to them in the same way, its
+// posting locked for writing (grow_insert_shared.go); the others hold the
+// index for writing. What such a write writes is kept from the others by four
+// locks of its own:
 //
 //   - the postings whose rows and lists it writes, locked for writing from
 //     before its step to after the step has handed its writes to the store

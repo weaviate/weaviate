@@ -22,13 +22,12 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 )
 
-// The halo of v3.0 (bench-report.md, "v3.0: punto de operación del halo"). A
-// search ranks the postings it has not loaded by the estimated distance to
-// the endpoints of the edges that lead to them, which it reads from the
-// sidecar: the code of every vector, resident in memory. With a halo there
-// is no sidecar. A posting carries, next to its members and their edges, a
-// short code of every distinct endpoint of those edges, and the search ranks
-// the postings with what the postings it loads bring along.
+// The halo of v3.0. A search ranks the postings it has not loaded by the
+// estimated distance to the endpoints of the edges that lead to them, which
+// it reads from the sidecar: the code of every vector, resident in memory.
+// With a halo there is no sidecar. A posting carries, next to its members and
+// their edges, a short code of every distinct endpoint of those edges, and
+// the search ranks the postings with what the postings it loads bring along.
 //
 // Nothing of it is in the index. The experiment takes an index built in
 // batch and gives it a state whose sidecar holds the short codes, while the
@@ -108,13 +107,12 @@ func haloSearch(ctx context.Context, index *Index, query []float32, k int, posti
 	return ids, read, nil
 }
 
-// Pruning the halo, v3.1 (bench-report.md, "v3.1: podar el halo"). The
-// entries of the halo of a posting are the distinct endpoints of the edges of
-// its members, so a posting with fewer edges carries a shorter halo. The
-// edges of a build are pruned with the two filters that were measured before
-// on the layout with the resident sidecar: one edge per target posting
-// (onePerTarget, v1.6) and a cap on the degree (capDegree, v1.5). Neither is
-// a parameter of the index.
+// Pruning the halo, v3.1. The entries of the halo of a posting are the
+// distinct endpoints of the edges of its members, so a posting with fewer
+// edges carries a shorter halo. The edges of a build are pruned with the two
+// filters that were measured before on the layout with the resident sidecar:
+// one edge per target posting (onePerTarget, v1.6) and a cap on the degree
+// (capDegree, v1.5). Neither is a parameter of the index.
 
 // pruneEdges applies to the edges of a build the filter of one edge per
 // target posting, if asked, and then a cap on the degree, if one is given.

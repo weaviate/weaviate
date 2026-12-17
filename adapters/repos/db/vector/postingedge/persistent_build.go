@@ -28,7 +28,7 @@ import (
 
 // What a build of the base leaves in its directory before it writes anything
 // of the base: the list of what it creates, and the doc ids of the vectors it
-// builds the base from (integration-plan.md, section 9).
+// builds the base from.
 const (
 	buildListFile    = "list.json"
 	buildSourcesFile = "sources.u32"
@@ -201,10 +201,9 @@ func (p *Persistent) readBuildList() (*buildList, error) {
 // list names and is there, and nothing else. It removes nothing unless
 // nothing of a base that the list does not name is there, and every vector
 // the base was built from is still kept aside, with its vector or with the
-// mark of a delete made while it was built, which kept tells
-// (integration-plan.md, section 9). It leaves a line in the log with what it
-// removed and why. The meta goes first: a cleanup that stops halfway never
-// leaves a meta next to part of a base.
+// mark of a delete made while it was built, which kept tells. It leaves a
+// line in the log with what it removed and why. The meta goes first: a
+// cleanup that stops halfway never leaves a meta next to part of a base.
 func (p *Persistent) cleanBuild(ctx context.Context, list *buildList, kept func(id uint64) bool, why string) error {
 	files, buckets, err := p.baseLeft()
 	if err != nil {
@@ -321,7 +320,7 @@ func (p *Persistent) removeBuildDir(why string) error {
 // every vector the base was built from is still kept aside; otherwise the
 // index does not open, and nothing is removed. An index with no meta and
 // files of a base that no list names is what a copy or a restore that left
-// the meta out leaves (integration-plan.md, section 9).
+// the meta out leaves.
 func (p *Persistent) openWithoutMeta(ctx context.Context) error {
 	list, err := p.readBuildList()
 	if err != nil {

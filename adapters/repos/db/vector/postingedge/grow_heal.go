@@ -23,10 +23,8 @@ import (
 	"github.com/pkg/errors"
 )
 
-// Healing by blocks, of an index that grows on disk (block-healing-design.md,
-// and bench-report.md of feat/posting-edge-index, "Sanado por bloques, la
-// investigación"). It is another way for a vector to come in, off unless the
-// index is opened with it (growOpen.heal):
+// Healing by blocks, of an index that grows on disk. It is another way for a
+// vector to come in, off unless the index is opened with it (growOpen.heal):
 //
 //   - The vector arrives without a search (provisional, arrive): it goes to
 //     the posting the centroid graph gives it and is written there, with a

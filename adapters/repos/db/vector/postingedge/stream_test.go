@@ -27,10 +27,9 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/visited"
 )
 
-// The streaming experiment of v2.0 (bench-report.md, "v2.0: streaming en
-// memoria"). An index is built in batch over part of a corpus, converted to
-// the representation keyed by doc id, and grown by inserting the rest one
-// vector at a time:
+// The streaming experiment of v2.0. An index is built in batch over part of a
+// corpus, converted to the representation keyed by doc id, and grown by
+// inserting the rest one vector at a time:
 //
 //   - a new vector goes to the posting of the nearest centroid the centroid
 //     graph finds, which need not be the nearest one;
@@ -1109,9 +1108,8 @@ type rebuiltEdges struct {
 // rebuildEdges gives every live vector the edges the batch builder gives it
 // over the partition as it is. The postings, their members, their centroids,
 // the codes and the centroid graph stay: only the edge lists change. It is
-// the diagnostic of v2.2 (bench-report.md, "Diagnóstico: aristas o
-// partición"): what an index grown by inserts gets back with it was lost in
-// its edges, and what it does not, in its partition.
+// the diagnostic of v2.2: what an index grown by inserts gets back with it
+// was lost in its edges, and what it does not, in its partition.
 //
 // The builder is the batch one, with its inputs: the candidates of a vector
 // are the members of the postings of its probe nearest live centroids, found

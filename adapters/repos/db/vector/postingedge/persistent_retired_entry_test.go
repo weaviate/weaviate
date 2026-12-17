@@ -20,14 +20,10 @@ import (
 
 // The graph over the centroids is an HNSW graph with a cleanup of its own,
 // next to the searches: it can return a posting the index retired and told it
-// to delete (bench-report.md, "Corrida a) de 10M sin volcado de fondo: falla
-// a los 4.18M": an insert of a 10M run failed with «the centroid graph
-// returned posting 22937, which is not live»; in rows a query fails too, on
-// the row of a posting the index counts no members in). What the graph returns is not
-// the index's to trust: a retired posting is left out, by an insert and by a
-// query, and the graph asked for more if that leaves too few. No insert
-// fails for it, the vector goes to a live posting, the index stays whole, and
-// it is counted.
+// to delete. What the graph returns is not the index's to trust: a retired
+// posting is left out, by an insert and by a query, and the graph asked for
+// more if that leaves too few. No insert fails for it, the vector goes to a
+// live posting, the index stays whole, and it is counted.
 func TestPersistentCentroidGraphReturnsARetiredPosting(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

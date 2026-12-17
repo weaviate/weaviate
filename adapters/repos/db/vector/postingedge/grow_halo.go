@@ -26,9 +26,8 @@ import (
 // it reads them from a table by doc id. Without them, the code of every
 // endpoint travels with the posting that leads to it: a third row of the
 // posting, next to its members and its edges, which the search reads with
-// them. The index built in batch that the experiments read from disk has it
-// (v4.0, bench-report.md, "v4.0: prototipo en disco"); here it is kept up by
-// every write.
+// them. The index built in batch that the experiments read from disk has it;
+// here it is kept up by every write.
 //
 // What holds, after every write: for every edge of a member of a posting, the
 // halo of that posting has an entry for its endpoint, with the routing code

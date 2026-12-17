@@ -22,13 +22,12 @@ import (
 	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
 )
 
-// The rules of the healing by blocks (grow_heal.go, block-healing-design.md):
-// what an index that heals is configured with, the kernels that rank the
-// members of a block, the policies that choose its seed, the stop by entries
-// changed, and the lists, that of a recent vector, which keeps the nearest of
-// everything offered to it, and that of an old one, which takes an offer as
-// an inverse edge, or anyway while it has holes. Nothing here reads or writes
-// an index.
+// The rules of the healing by blocks (grow_heal.go): what an index that heals
+// is configured with, the kernels that rank the members of a block, the
+// policies that choose its seed, the stop by entries changed, and the lists,
+// that of a recent vector, which keeps the nearest of everything offered to
+// it, and that of an old one, which takes an offer as an inverse edge, or
+// anyway while it has holes. Nothing here reads or writes an index.
 
 const (
 	// The byte of a doc: a recent vector, an old one that a crossing by demand
@@ -121,18 +120,15 @@ type healForm uint8
 
 const (
 	// healFormVotes is the form that worked in the simulation, the arm
-	// 0:hoy:16:votes:complete=16/1:code16 of TestSimTime with the estimator of
-	// a recent vector kept, 8 workers and the brake at 1/32 (bench-report.md
-	// of feat/posting-edge-index, "El sanado por bloques en el índice real: el
-	// prototipo y su medida"): the postings of a block chosen by the votes of
-	// the recent vectors of its seed, the threshold 0, the completion of the
-	// badly covered, the crossing by code with deposits of 16. It is the zero
-	// value.
+	// 0:hoy:16:votes:complete=16/1:code16 of TestSimTime with the estimator
+	// of a recent vector kept, 8 workers and the brake at 1/32: the postings
+	// of a block chosen by the votes of the recent vectors of its seed, the
+	// threshold 0, the completion of the badly covered, the crossing by code
+	// with deposits of 16. It is the zero value.
 	healFormVotes healForm = iota
-	// healFormCentroids is the form as first written (block-healing-design.md,
-	// "The blocks of the centroids"): the next postings of a seed by the
-	// centroid graph, the threshold 0.5, exact comparisons, no completion, no
-	// deposit, no kept estimator, no brake and one worker.
+	// healFormCentroids is the form as first written: the next postings of a
+	// seed by the centroid graph, the threshold 0.5, exact comparisons, no
+	// completion, no deposit, no kept estimator, no brake and one worker.
 	healFormCentroids
 )
 

@@ -21,9 +21,8 @@ import (
 	"github.com/pkg/errors"
 )
 
-// The refresh of the edges of an index that grows on disk, on doubling
-// (bench-report.md, "v2.4: refresco al doblar, en línea"), which the
-// experiments measured in memory. The edges of a vector are those of the
+// The refresh of the edges of an index that grows on disk, on doubling, which
+// the experiments measured in memory. The edges of a vector are those of the
 // neighbors it had when they were built: by the batch build of the base, by
 // its insert, or by its last refresh. As the index grows, nearer vectors come
 // in that it has no edge to but for the ones that entered its list as inverse

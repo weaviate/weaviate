@@ -466,13 +466,12 @@ func (g *growIndex) sameAs(s *streamIndex) error {
 }
 
 // reorganizeGrowIndex writes to dir, which must exist and be empty, the index
-// src holds, laid out again as a reorganization in the background would
-// leave it, without the compaction of the store: the control of v5.0
-// (bench-report.md, "control de reorganización"). Every row of every live
-// posting is read from src and added to a new bucket that is flushed once,
-// so that it ends as one segment, with nothing that was replaced in it. The
-// format of the rows is the same. The other buckets are written again entry
-// by entry, and the centroids and their graph are copied.
+// src holds, laid out again as a reorganization in the background would leave
+// it, without the compaction of the store: the control of v5.0. Every row of
+// every live posting is read from src and added to a new bucket that is
+// flushed once, so that it ends as one segment, with nothing that was
+// replaced in it. The format of the rows is the same. The other buckets are
+// written again entry by entry, and the centroids and their graph are copied.
 //
 // With consolidated edges (the combined control of v5.1) the row of edges of
 // every live posting, which is one value already, is written to a new bucket

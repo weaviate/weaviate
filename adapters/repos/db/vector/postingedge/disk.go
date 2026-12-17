@@ -311,10 +311,9 @@ type centroidCodes struct {
 	id          string
 	file        string
 	dims        int
-	// bits and centering, when bits is set, give other codes than 8-bit RQ:
-	// 4 or 1 bit, centered or not, for the measure of what they save
-	// (bench-report.md, "CRQ4 y CRQ1 para los centroides"). Not a parameter
-	// of the index.
+	// bits and centering, when bits is set, give other codes than 8-bit RQ: 4
+	// or 1 bit, centered or not, for the measure of what they save. Not a
+	// parameter of the index.
 	bits      int
 	centering bool
 }

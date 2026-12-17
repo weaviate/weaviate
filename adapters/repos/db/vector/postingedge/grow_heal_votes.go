@@ -20,17 +20,15 @@ import (
 	"github.com/pkg/errors"
 )
 
-// The blocks of the votes, the form (i) of the simulation (bench-report.md of
-// feat/posting-edge-index, "Sanado por bloques, parte 2", b, and
-// bench_sim_heal2_test.go: simHeal.vote, pickVotes, planVotes). The block of
-// a seed is the seed and the G-1 postings its recent vectors vote most for,
+// The blocks of the votes, the form (i) of the simulation. The block of a
+// seed is the seed and the G-1 postings its recent vectors vote most for,
 // that it has not crossed with since it last changed, filled with its nearest
 // by the centroid graph when fewer have votes. Every recent vector of the
 // seed votes for the postings of the entries of its list (the first hop) and
 // for those of the entries of their lists (the second); the seed takes no
 // vote. The list of a recent vector is its deposit once it entered a
-// crossing, its nearest where the blocks compare exactly, and its
-// provisional list before; that of an old vector is its list of edges.
+// crossing, its nearest where the blocks compare exactly, and its provisional
+// list before; that of an old vector is its list of edges.
 //
 // The votes are counted again every time a seed plans a block, and only then
 // (*mine*, as the simulation charges them to its clock, healVoteUsed): the

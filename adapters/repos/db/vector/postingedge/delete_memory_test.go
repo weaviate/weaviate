@@ -18,10 +18,9 @@ import (
 	"github.com/pkg/errors"
 )
 
-// The repairs of v6.2 (bench-report.md, "v6.2: reparación en el churn"), on
-// top of the maintenance pass of v6.1. That pass takes its share of dead
-// edges anew at every pass, so under small frequent passes the lists get
-// shorter and are never repaired. Three ways around it:
+// The repairs of v6.2, on top of the maintenance pass of v6.1. That pass
+// takes its share of dead edges anew at every pass, so under small frequent
+// passes the lists get shorter and are never repaired. Three ways around it:
 //
 //   - A: a vector remembers how many edges it has lost since a search built
 //     its list, and is repaired when what it has lost and what it is about to

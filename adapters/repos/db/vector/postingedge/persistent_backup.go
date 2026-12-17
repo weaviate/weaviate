@@ -22,8 +22,7 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
-// The backup of the index, as a shard takes it (integration-plan.md, "Backup
-// (revisado el 23 de noviembre)").
+// The backup of the index, as a shard takes it.
 //
 // A shard does not stop its writes for a backup. It prepares its indexes,
 // flushes the memtables of its store, lists the files of the store and of
@@ -33,13 +32,14 @@ import (
 //
 // The buckets of the index are in the store of the shard: the backup holds
 // them as the flush left them. The files of its directory are copied or
-// linked after the flush, and the journal tells every write since the
-// backup began, the applies of the healing among them: while a backup holds the index the journal is not emptied,
-// so the copy of it is every write the buckets of the backup may be missing,
-// and an index that opens from the backup applies them again. The index a
-// backup restores is the one there was when its files were copied. The
-// vectors kept aside before there is a base are only in a bucket: of them
-// the backup holds what the flush wrote, as of every bucket of the shard.
+// linked after the flush, and the journal tells every write since the backup
+// began, the applies of the healing among them: while a backup holds the
+// index the journal is not emptied, so the copy of it is every write the
+// buckets of the backup may be missing, and an index that opens from the
+// backup applies them again. The index a backup restores is the one there was
+// when its files were copied. The vectors kept aside before there is a base
+// are only in a bucket: of them the backup holds what the flush wrote, as of
+// every bucket of the shard.
 //
 // What else the backup holds back: a pass over the vectors, which ends by
 // naming another generation in the meta and removing the files of the one
@@ -143,9 +143,9 @@ func (p *Persistent) lockOutsideBackup(ctx context.Context) error {
 // file of vectors of the generation the meta names, which only grows, and the
 // closed files of the commit log of the centroid graph. The directory of a
 // build of the base goes too when it holds the list of what the build wrote:
-// without it the index that is restored does not open (integration-plan.md,
-// section 9). What changes in place is copied by SnapshotMutableFiles, and
-// the buckets of the index are listed by the store.
+// without it the index that is restored does not open. What changes in place
+// is copied by SnapshotMutableFiles, and the buckets of the index are listed
+// by the store.
 func (p *Persistent) ListFiles(ctx context.Context, basePath string) ([]string, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()

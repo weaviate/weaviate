@@ -1263,11 +1263,11 @@ func TestPersistentInterruptedBase(t *testing.T) {
 	const k = 10
 
 	// Files of a base with no meta and no list of the build that wrote them
-	// are not removed: the index does not open, and says what is there
-	// (integration-plan.md, section 9). Once whoever may has removed them, the
-	// index opens with its vectors aside, and the next vector builds the base.
-	// What a build that lists what it creates leaves is removed when the index
-	// opens: TestPersistentCleansWhatABuildLeft.
+	// are not removed: the index does not open, and says what is there. Once
+	// whoever may has removed them, the index opens with its vectors aside,
+	// and the next vector builds the base. What a build that lists what it
+	// creates leaves is removed when the index opens:
+	// TestPersistentCleansWhatABuildLeft.
 	t.Run("a base without a meta, and without the list of a build", func(t *testing.T) {
 		t.Parallel()
 		f := newPersistentFixture(t, persistentBase)

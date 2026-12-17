@@ -21,12 +21,12 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 )
 
-// One edge per target posting, the prototype of v1.6 (bench-report.md): of
-// the edges of a vector into one posting, the nearest only. A search scores
-// an endpoint only to rank the posting it lives in, so the others reach no
-// posting the nearest does not; they can only lower the rank of one it
-// reaches. It is measured as a filter over a build (onePerTarget, then
-// replaceEdges), and is not a parameter of the index.
+// One edge per target posting, the prototype of v1.6: of the edges of a
+// vector into one posting, the nearest only. A search scores an endpoint only
+// to rank the posting it lives in, so the others reach no posting the nearest
+// does not; they can only lower the rank of one it reaches. It is measured as
+// a filter over a build (onePerTarget, then replaceEdges), and is not a
+// parameter of the index.
 
 // onePerTarget keeps, of every row of edges, the nearest edge into each of its
 // target postings. The rows of buildEdges are nearest first, so that is the

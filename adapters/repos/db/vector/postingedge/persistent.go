@@ -263,9 +263,7 @@ const (
 	// once every 34 to 38 s, and a query that came then waited 345 to 355 ms
 	// for the index, 5.5 to 5.7 ms at p99. With 8 and 2, over copies of that
 	// index, the longest wait was 39.3 ms and the p99 1.40 ms, and at 1M the
-	// index grew no slower (bench-report.md of feat/posting-edge-index,
-	// "Defecto conocido de la base: la parada de 345 ms a 10M" and "`next` a
-	// 1M, las palancas de una en una").
+	// index grew no slower.
 	DefaultApplyChunk = 8
 	DefaultBudgetRows = 2
 	// DefaultLayoutQuiet is how long after its last insert an index still
@@ -276,9 +274,8 @@ const (
 	// vector again and competes with the inserts for the disk: growing to
 	// 3.3M vectors, the eight passes at every doubling wrote a tenth of all
 	// the bytes written, and up to 70 times the bytes of the vectors of a
-	// five-minute stretch (bench-report.md of feat/posting-edge-index, "El
-	// diario y las reorganizaciones de la noche"). What a query pays for
-	// vectors out of order while the index grows is not measured yet.
+	// five-minute stretch. What a query pays for vectors out of order while
+	// the index grows is not measured yet.
 	DefaultLayoutQuiet = time.Minute
 	layoutIngestFactor = 3
 
@@ -352,8 +349,7 @@ type PersistentConfig struct {
 	// flatCutoff is the allowed vectors under which a filtered search is the
 	// flat search and not the search of the index: 0 for the default,
 	// DefaultFlatSearchCutoff, and negative for never. It is not a parameter
-	// of a class: the tests and the experiments set it (integration-plan.md,
-	// section 8).
+	// of a class: the tests and the experiments set it.
 	flatCutoff int
 	// noneFlatCutoff is flatCutoff for an index with no codes in memory
 	// (rq.cacheMode none), whose flat search reads the exact vector of every
@@ -367,8 +363,7 @@ type PersistentConfig struct {
 	// every time it doubles (persistent_refresh.go). It is off by default, by
 	// the user's decision of 2026-11-22: measured at 1M it bought nothing
 	// that growing without it did not have, for 42 % more search on the way
-	// in (integration-plan.md, section 7, piece 3). The code stays, and only
-	// the tests and the experiments turn it on.
+	// in. The code stays, and only the tests and the experiments turn it on.
 	refreshEdges bool
 	// pendingBudget is the cap of growOpen.pendingBudget: DefaultPendingBudget
 	// when zero, none when negative.
@@ -420,7 +415,7 @@ type PersistentConfig struct {
 	// float32Centroids has the graph over the centroids keep them in float32
 	// in memory, as before, and not as 8-bit RQ codes in a bucket of the
 	// store, as HFresh keeps its own: for the tests of the conversion and the
-	// measure of what the codes cost (bench-report.md, "Centroides en RQ8").
+	// measure of what the codes cost.
 	float32Centroids bool
 	// centroidsEveryCycle has the graph over the centroids cleaned in every
 	// cycle of TombstoneCallbacks, and not once every few minutes: for the
@@ -451,15 +446,14 @@ type PersistentConfig struct {
 	// healFlushPace is how long after the last flush of the index a worker of
 	// the healing waits to flush it again: defaultHealFlushPace when zero.
 	healFlushPace time.Duration
-	// blockHeal, when set, has the index heal by blocks (grow_heal.go,
-	// block-healing-design.md): a vector comes in without a search for its
-	// edges, with a provisional list read from its posting alone, and workers
-	// in the background build the edges afterwards, by blocks of postings.
-	// BlockHeal sets it, to its zero value, which is the form that worked in
-	// the simulation with its defaults (healFormVotes), the brake on the
-	// arrivals with it; the tests and the experiments set it themselves. It
-	// is refused with rq.cacheMode none, with listEdges and with
-	// refreshEdges.
+	// blockHeal, when set, has the index heal by blocks (grow_heal.go): a
+	// vector comes in without a search for its edges, with a provisional list
+	// read from its posting alone, and workers in the background build the
+	// edges afterwards, by blocks of postings. BlockHeal sets it, to its zero
+	// value, which is the form that worked in the simulation with its
+	// defaults (healFormVotes), the brake on the arrivals with it; the tests
+	// and the experiments set it themselves. It is refused with rq.cacheMode
+	// none, with listEdges and with refreshEdges.
 	blockHeal *healConfig
 }
 
@@ -807,11 +801,10 @@ func searchConfig(uc ent.UserConfig, scanBits int) UserConfig {
 }
 
 // autoRescoreLimit is the rescore limit of an index that was given none, by
-// the width of the code its postings are scanned by: the larger of 64 and
-// 150 x (768 / bits)^3, the rule the user settled on 2026-11-22
-// (integration-plan.md, "El valor automático de rq.rescoreLimit"). 150 at 768
-// bits leaves a recall of 0.99 within reach of ef alone at 1M and at 10M, and
-// the rule has no term for the size of the index. Under 384 bits there is no
+// the width of the code its postings are scanned by: the larger of 64 and 150
+// x (768 / bits)^3, the rule the user settled on 2026-11-22. 150 at 768 bits
+// leaves a recall of 0.99 within reach of ef alone at 1M and at 10M, and the
+// rule has no term for the size of the index. Under 384 bits there is no
 // measurement at all and the rule grows without bound, so it stops at what it
 // gives there. A query raises it to four times its k (searchConfig).
 func autoRescoreLimit(scanBits int) int {
@@ -1331,12 +1324,12 @@ func (p *Persistent) readStaged() (ids []uint64, vectors [][]float32, err error)
 // buildBase builds the vectors kept aside into the base of the index, in
 // batch, writes it and makes it the index. The base has a meta only once it
 // is whole: if anything fails before, what was written is removed, the
-// vectors stay aside, and the base is tried again once more have come.
-// Before it writes anything of the base, the build leaves the list of what it
+// vectors stay aside, and the base is tried again once more have come. Before
+// it writes anything of the base, the build leaves the list of what it
 // creates in its directory, which is its mark while it runs; and it does not
 // start if anything of that list is there already. Only what the list names
 // is ever removed, here or when the index opens after a build that did not
-// end (cleanBuild, integration-plan.md, section 9).
+// end (cleanBuild).
 //
 // It builds with none of the locks of the index: the vectors that come
 // meanwhile are kept aside as those before them, and the searches go on

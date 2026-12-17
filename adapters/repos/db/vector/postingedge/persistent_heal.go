@@ -22,13 +22,12 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
-// The healing by blocks of the index a shard opens (grow_heal.go,
-// block-healing-design.md), off unless the index is opened with it
-// (PersistentConfig.blockHeal). The vectors come in as ever, through the
-// batches of their callers, and without a search: the plan of an insert is
-// its provisional list, and its writes are those of an arrival
-// (growIndex.plan, growIndex.applyWrites). What is here is the workers that
-// heal the edges afterwards.
+// The healing by blocks of the index a shard opens (grow_heal.go), off unless
+// the index is opened with it (PersistentConfig.blockHeal). The vectors come
+// in as ever, through the batches of their callers, and without a search: the
+// plan of an insert is its provisional list, and its writes are those of an
+// arrival (growIndex.plan, growIndex.applyWrites). What is here is the
+// workers that heal the edges afterwards.
 //
 // A worker is a goroutine of the index that crosses one block after another
 // while there are any. A block reads the index as a search does, a few

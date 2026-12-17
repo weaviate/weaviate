@@ -517,10 +517,9 @@ func TestPersistentFlatSearchWithVectorsKeptAside(t *testing.T) {
 // width of the code that ranks it, never a number of its own: with the
 // automatic limit the rule of the rescore at that width, 507 for the routing
 // code of 512 bits and 64 for a full code of 1 536, with four times k and ef
-// over it; with a limit of the class, that limit, with k and ef over it
-// (integration-plan.md, section 8, amendment 3). R is the larger of that limit
-// and ef, as the user decided on 2026-11-23: it grows with ef past 507, and a
-// limit set by hand is kept.
+// over it; with a limit of the class, that limit, with k and ef over it. R is
+// the larger of that limit and ef, as the user decided on 2026-11-23: it
+// grows with ef past 507, and a limit set by hand is kept.
 func TestFlatRescore(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

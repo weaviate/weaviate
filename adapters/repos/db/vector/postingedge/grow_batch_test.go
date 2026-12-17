@@ -21,9 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The inserts in batches of v5.2 (bench-report.md, "inserts con búsquedas en
-// paralelo"): the searches of a batch run at once over the index as the batch
-// found it, and then the writes of every insert are applied in order.
+// The inserts in batches of v5.2: the searches of a batch run at once over
+// the index as the batch found it, and then the writes of every insert are
+// applied in order.
 
 // A batch of one vector is the insert of always: next to the twin in memory
 // at every insert, and with everything written.

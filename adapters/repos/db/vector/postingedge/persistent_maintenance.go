@@ -29,8 +29,8 @@ import (
 // ends when the index is shut down or dropped.
 //
 // It is a goroutine of the index and not a queue of the scheduler of the
-// node, which is where this work belongs once the index shares the workers
-// of the node (integration-plan.md, section 7): a provisional choice.
+// node, which is where this work belongs once the index shares the workers of
+// the node: a provisional choice.
 //
 // What it does takes the locks of the index as its other callers do. A pass
 // over the vectors reads next to the searches and the inserts, a few vectors
