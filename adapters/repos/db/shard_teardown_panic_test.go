@@ -84,12 +84,19 @@ func armTeardownAsyncReplicationPanic(t *testing.T, s *Shard) {
 	armAsyncReplicationStopPanic(t, s, func() bool { return fired.CompareAndSwap(false, true) })
 }
 
-// disarmTeardownPanic checks the panic left no shard lock held and removes the geo entry armTeardownGeoPanic added.
-func disarmTeardownPanic(t *testing.T, s *Shard) {
+func requireShardLocksFree(t *testing.T, s *Shard) {
 	t.Helper()
 	require.True(t, s.asyncReplicationRWMux.TryLock(), "the panic left asyncReplicationRWMux held")
 	s.asyncReplicationRWMux.Unlock()
-	require.True(t, s.propertyIndicesLock.TryLock(), "the teardown panic left propertyIndicesLock held")
+	require.True(t, s.propertyIndicesLock.TryLock(), "the panic left propertyIndicesLock held")
+	s.propertyIndicesLock.Unlock()
+}
+
+// disarmTeardownPanic checks the panic left no shard lock held and removes the geo entry armTeardownGeoPanic added.
+func disarmTeardownPanic(t *testing.T, s *Shard) {
+	t.Helper()
+	requireShardLocksFree(t, s)
+	s.propertyIndicesLock.Lock()
 	defer s.propertyIndicesLock.Unlock()
 	delete(s.propertyIndices, panickingGeoProp)
 }
@@ -550,6 +557,7 @@ func TestShard_DropWhosePanicRepeatsRemovesTheShardDir(t *testing.T) {
 		{name: "torn by a COLD apply", teardown: func(t *testing.T, f shardFixture) {
 			require.ErrorContains(t, f.migrator.UpdateTenants(testCtx(), f.class, tenantUpdate(models.TenantActivityStatusCOLD, f.name), false), "panic occurred")
 			require.ErrorContains(t, f.shard.teardownError(), "teardown panicked")
+			requireShardLocksFree(t, f.shard)
 		}},
 	}
 	for _, fx := range shardFixtures {
