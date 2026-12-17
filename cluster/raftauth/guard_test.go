@@ -162,8 +162,8 @@ func TestGuard(t *testing.T) {
 		end := time.Now()
 		require.NoError(t, accErr)
 		require.NotEmpty(t, ac.deadlines)
-		require.WithinRange(t, ac.deadlines[0], start.Add(handshakeTimeout), end.Add(handshakeTimeout),
-			"the acceptor bounds the first byte by handshakeTimeout")
+		require.WithinRange(t, ac.deadlines[0], start.Add(HandshakeTimeout), end.Add(HandshakeTimeout),
+			"the acceptor bounds the first byte by HandshakeTimeout")
 		require.True(t, ac.deadlines[len(ac.deadlines)-1].IsZero(), "the last deadline is cleared")
 	})
 
@@ -295,18 +295,6 @@ func requireClosed(t *testing.T, conn, peer net.Conn) {
 	require.ErrorIs(t, err, io.EOF, "the connection was closed")
 	_, err = conn.Write([]byte{1})
 	require.Error(t, err)
-}
-
-// requireHooked checks that h records what g logs. It calls
-// ApplyEnforcementSetting and looks for the Info line that call writes. On a
-// guard that does not enforce, with the setting unchanged, the call closes
-// nothing.
-func requireHooked(t *testing.T, g *Guard, h *logrustest.Hook) {
-	t.Helper()
-	g.ApplyEnforcementSetting()
-	e := h.LastEntry()
-	require.NotNil(t, e, "the hook records the guard's log lines")
-	require.Equal(t, "raft_auth_setting", e.Data["action"], "the hook records the guard's log lines")
 }
 
 func entriesAt(h *logrustest.Hook, level logrus.Level) []*logrus.Entry {

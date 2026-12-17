@@ -36,13 +36,20 @@
 // While the node enforces, the acceptor refuses it, and turning enforcement on
 // closes the tracked ones. On port 8300, a node with no secret closes a TLS
 // connection and logs it at Debug only. On port 8301 it serves plain grpc,
-// since rpc.Server.Open installs the raft auth credentials only when a secret
-// is set.
+// since rpc.Server.Open serves on NewRPCListener only when a secret is set.
 //
 // A node holding the secret always dials with TLS; a node with none dials in
 // plaintext. While the node does not enforce, the dialler redials in plaintext
 // in two cases: the peer cannot answer with TLS (an old node, or one with no
 // secret), or the dialler refuses the peer's certificate (the peer holds
 // another secret), which it logs at Warn. While the node enforces, both cases
-// are errors.
+// are errors. On port 8300, a peer that cannot answer with TLS closes the
+// connection. On port 8301, it sends its grpc SETTINGS frame instead.
+//
+// On port 8301 the acceptor and the dialler run below grpc, through
+// NewRPCListener and Guard.DialRPC. grpc sees a finished connection and runs
+// with insecure transport credentials. A node holding the secret dials port 8301
+// directly, so it ignores HTTPS_PROXY. After a plaintext redial, grpc's connect
+// deadline, not HandshakeTimeout, bounds the wait for the server's first
+// HTTP/2 frame.
 package raftauth

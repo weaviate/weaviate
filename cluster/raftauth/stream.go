@@ -13,13 +13,8 @@ package raftauth
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
-	"fmt"
-	"io"
 	"net"
-	"sync"
-	"syscall"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -38,15 +33,11 @@ var (
 // and dialler rules. Its listen and dial logic is copied from
 // raft.TCPStreamLayer, which cannot be reused: its fields and constructor are
 // unexported, and the exported constructors hide the layer inside a transport.
+// Close closes the listener only; Dial keeps working, as on
+// raft.TCPStreamLayer.
 type streamLayer struct {
-	guard     *Guard
+	*guardedListener
 	advertise net.Addr
-	listener  net.Listener
-	logger    logrus.FieldLogger
-
-	acceptCh  chan net.Conn
-	closeCh   chan struct{}
-	closeOnce sync.Once
 }
 
 // NewTransport returns a raft.NetworkTransport on bindAddr whose stream layer
@@ -80,12 +71,8 @@ func newStreamLayer(guard *Guard, bindAddr string, advertise net.Addr, logger lo
 		return nil, err
 	}
 	l := &streamLayer{
-		guard:     guard,
-		advertise: advertise,
-		listener:  list,
-		logger:    logger,
-		acceptCh:  make(chan net.Conn),
-		closeCh:   make(chan struct{}),
+		guardedListener: newGuardedListener(guard, portTCP, list, logger),
+		advertise:       advertise,
 	}
 
 	addr, ok := l.Addr().(*net.TCPAddr)
@@ -102,76 +89,18 @@ func newStreamLayer(guard *Guard, bindAddr string, advertise net.Addr, logger lo
 	return l, nil
 }
 
-// serve accepts raw connections and runs the acceptor rule on each in its
-// own goroutine, so a silent peer does not delay the others.
-func (l *streamLayer) serve() {
-	const maxDelay = time.Second
-	var delay time.Duration
-	for {
-		conn, err := l.listener.Accept()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return
-			}
-			delay = min(max(2*delay, 5*time.Millisecond), maxDelay)
-			l.logger.WithField("action", "raft_auth_accept").Warnf("accept raft connection: %v", err)
-			time.Sleep(delay)
-			continue
-		}
-		delay = 0
-		enterrors.GoWrapper(func() { l.handle(conn) }, l.logger)
-	}
-}
-
-func (l *streamLayer) handle(raw net.Conn) {
-	conn, err := l.guard.accept(raw, portTCP)
-	if err != nil {
-		return
-	}
-	select {
-	case l.acceptCh <- conn:
-	case <-l.closeCh:
-		conn.Close()
-	}
-}
-
-// Accept returns the next connection the acceptor rule let through. It
-// returns an error only after Close, because raft backs off on every Accept
-// error.
-func (l *streamLayer) Accept() (net.Conn, error) {
-	select {
-	case conn := <-l.acceptCh:
-		return conn, nil
-	case <-l.closeCh:
-		return nil, net.ErrClosed
-	}
-}
-
-// Close closes the listener only; Dial keeps working, as on
-// raft.TCPStreamLayer.
-func (l *streamLayer) Close() error {
-	var err error
-	l.closeOnce.Do(func() {
-		close(l.closeCh)
-		err = l.listener.Close()
-	})
-	return err
-}
-
 func (l *streamLayer) Addr() net.Addr {
 	if l.advertise != nil {
 		return l.advertise
 	}
-	return l.listener.Addr()
+	return l.guardedListener.Addr()
 }
 
-// Dial dials address within timeout. With no secret it returns a plaintext
-// connection. With the secret it starts TLS, and while the node does not
-// enforce it redials in plaintext when the peer closes before any TLS reply, as
-// an old raft transport and a node with no secret do, or when this node refuses
-// the peer's certificate (logged at Warn). Every other failure, and every
-// failure while the node enforces, is an error. The guard tracks each plaintext
-// connection.
+// Dial dials address within timeout, applying the dialler rule of
+// Guard.dial. On this port, a node that does not enforce falls back to
+// plaintext when the peer closes before any TLS reply, as an old raft
+// transport and a node with no secret do. A peer that answers without TLS is
+// an error, not a fallback.
 func (l *streamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
 	// A zero timeout means no timeout, as for net.DialTimeout.
 	ctx := context.Background()
@@ -180,54 +109,5 @@ func (l *streamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (n
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", string(address))
-	if err != nil {
-		return nil, err
-	}
-	if !l.guard.Enabled() {
-		return l.trackLegacy(conn)
-	}
-	cfg, err := l.guard.clientConfig()
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	tc := tls.Client(conn, cfg)
-	err = handshakeTLS(ctx, tc)
-	if err == nil {
-		return tc, nil
-	}
-	conn.Close()
-	if l.guard.Enforcing() {
-		return nil, fmt.Errorf("dial %s: %w", address, err)
-	}
-	var badCert *tls.CertificateVerificationError
-	switch {
-	case errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET):
-		l.logger.WithFields(logrus.Fields{
-			"action": "raft_auth_fallback",
-			"port":   portTCP.label,
-			"remote": string(address),
-		}).Debugf("raft auth: peer closed the connection before any TLS reply, falling back to plaintext: %v", err)
-	case errors.As(err, &badCert):
-		l.guard.logCertFallback(portTCP, string(address), err)
-	default:
-		return nil, fmt.Errorf("dial %s: %w", address, err)
-	}
-
-	conn, err = d.DialContext(ctx, "tcp", string(address))
-	if err != nil {
-		return nil, err
-	}
-	return l.trackLegacy(conn)
-}
-
-func (l *streamLayer) trackLegacy(conn net.Conn) (net.Conn, error) {
-	tc, ok := l.guard.track(conn)
-	if !ok {
-		conn.Close()
-		return nil, errLegacyRefused
-	}
-	return tc, nil
+	return l.guard.dial(ctx, portTCP, string(address))
 }

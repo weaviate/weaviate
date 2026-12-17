@@ -15,8 +15,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
-	"strings"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,9 +27,9 @@ import (
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
@@ -409,7 +410,7 @@ func TestApply(t *testing.T) {
 	}
 }
 
-func TestRaftAuthCredentials(t *testing.T) {
+func TestRaftAuth(t *testing.T) {
 	const secret = "rpc-test-raft-auth-secret-0123456789"
 	logger, _ := logrustest.NewNullLogger()
 	newGuard := func() *raftauth.Guard {
@@ -422,8 +423,8 @@ func TestRaftAuthCredentials(t *testing.T) {
 	req := &cmd.NotifyPeerRequest{Id: "Node1", Address: addr}
 
 	t.Run("an enforcing server refuses an insecure client and serves a raft auth client", func(t *testing.T) {
-		notify := func(creds credentials.TransportCredentials) error {
-			conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
+		notify := func(opts ...grpc.DialOption) error {
+			conn, err := grpc.NewClient(addr, append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))...)
 			require.NoError(t, err)
 			defer conn.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -432,8 +433,8 @@ func TestRaftAuthCredentials(t *testing.T) {
 			return err
 		}
 
-		require.Error(t, notify(insecure.NewCredentials()))
-		require.NoError(t, notify(raftauth.ClientCredentials(newGuard())))
+		require.Error(t, notify())
+		require.NoError(t, notify(grpc.WithContextDialer(newGuard().DialRPC)))
 	})
 
 	t.Run("a client with a guard reaches an enforcing server", func(t *testing.T) {
@@ -448,6 +449,66 @@ func TestRaftAuthCredentials(t *testing.T) {
 		require.NoError(t, err)
 		_, err = client.Apply(ctx, addr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
 		require.NoError(t, err)
+	})
+
+	t.Run("the server closes, within the handshake timeout, a connection that passed the acceptor and then sent nothing", func(t *testing.T) {
+		addr, _ := startRaftAuthServer(t, newRaftAuthGuard(secret, "leader", configRuntime.NewDynamicValue(false)))
+		for name, open := range map[string]func() (net.Conn, error){
+			"TLS": func() (net.Conn, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				return newRaftAuthGuard(secret, "joiner", configRuntime.NewDynamicValue(false)).DialRPC(ctx, addr)
+			},
+			"plaintext": func() (net.Conn, error) {
+				conn, err := net.Dial("tcp", addr)
+				if err != nil {
+					return nil, err
+				}
+				// A first byte that is not TLS passes the acceptor of a server
+				// that does not enforce.
+				_, err = conn.Write([]byte("P"))
+				return conn, err
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				conn, err := open()
+				require.NoError(t, err)
+				defer conn.Close()
+				// The 2 s margin covers a loaded machine under -race. Without
+				// a connection timeout grpc waits 120 s.
+				require.NoError(t, conn.SetReadDeadline(time.Now().Add(raftauth.HandshakeTimeout+2*time.Second)))
+				_, err = io.Copy(io.Discard, conn)
+				require.NotErrorIs(t, err, os.ErrDeadlineExceeded, "the server closed the connection")
+			})
+		}
+	})
+
+	t.Run("a server with no secret keeps a connection open past the handshake timeout while its HTTP/2 setup is unfinished", func(t *testing.T) {
+		for name, guard := range map[string]*raftauth.Guard{
+			"no secret": newRaftAuthGuard("", "leader", configRuntime.NewDynamicValue(false)),
+			"nil guard": nil,
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				addr, _ := startRaftAuthServer(t, guard)
+				conn, err := net.Dial("tcp", addr)
+				require.NoError(t, err)
+				defer conn.Close()
+				// A grpc client sends the preface and then a SETTINGS frame;
+				// this one stops after the preface.
+				_, err = conn.Write([]byte(http2.ClientPreface))
+				require.NoError(t, err)
+				// grpc's default connection timeout is 120 s, so the server
+				// keeps the connection past this deadline. A server that
+				// applies the handshake timeout closes the connection 3 s after
+				// it accepts it. That accept comes after this dial returns, and
+				// can be slow on a loaded machine under -race. The extra 2 s
+				// covers that delay.
+				require.NoError(t, conn.SetReadDeadline(time.Now().Add(raftauth.HandshakeTimeout+2*time.Second)))
+				_, err = io.Copy(io.Discard, conn)
+				require.ErrorIs(t, err, os.ErrDeadlineExceeded, "the server closed the connection")
+			})
+		}
 	})
 }
 
@@ -491,8 +552,9 @@ func TestServerJoinPeerRaftAuth(t *testing.T) {
 		_, err := cmd.NewClusterServiceClient(conn).JoinPeer(ctx, &cmd.JoinPeerRequest{Id: "joiner", Address: "127.0.0.1:1"})
 		return err
 	}
-	joinPeer := func(t *testing.T, addr string, creds credentials.TransportCredentials) error {
-		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
+	// joinPeer sends JoinPeer on a new insecure client of addr with opts.
+	joinPeer := func(t *testing.T, addr string, opts ...grpc.DialOption) error {
+		conn, err := grpc.NewClient(addr, append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))...)
 		require.NoError(t, err)
 		defer conn.Close()
 		return joinPeerOn(conn)
@@ -501,17 +563,15 @@ func TestServerJoinPeerRaftAuth(t *testing.T) {
 	t.Run("on an enforcing leader an insecure client is refused and Join is not called", func(t *testing.T) {
 		// The acceptor refuses the connection before any request arrives.
 		addr, members := startRaftAuthServer(t, newRaftAuthGuard(raftAuthTestSecret, "leader", configRuntime.NewDynamicValue(true)))
-		err := joinPeer(t, addr, insecure.NewCredentials())
+		err := joinPeer(t, addr)
 		require.Equal(t, codes.Unavailable, status.Code(err), err)
 		require.Zero(t, members.joins.Load())
 	})
 
-	t.Run("JoinPeer on a connection that skipped the handshake returns PermissionDenied once the leader enforces", func(t *testing.T) {
-		// The connection opened while the leader did not enforce. JoinPeer
-		// reads the setting per request, so it refuses the next request on
-		// that connection once the setting turns true.
+	t.Run("JoinPeer on a plaintext connection opened before the leader enforces fails with Unavailable once the setting is applied", func(t *testing.T) {
 		enforce := configRuntime.NewDynamicValue(false)
-		addr, members := startRaftAuthServer(t, newRaftAuthGuard(raftAuthTestSecret, "leader", enforce))
+		guard := newRaftAuthGuard(raftAuthTestSecret, "leader", enforce)
+		addr, members := startRaftAuthServer(t, guard)
 		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		require.NoError(t, err)
 		defer conn.Close()
@@ -519,62 +579,34 @@ func TestServerJoinPeerRaftAuth(t *testing.T) {
 		require.Equal(t, int32(1), members.joins.Load())
 
 		require.NoError(t, enforce.SetValue(true))
+		guard.ApplyEnforcementSetting()
 		err = joinPeerOn(conn)
-		require.Equal(t, codes.PermissionDenied, status.Code(err), err)
+		require.Equal(t, codes.Unavailable, status.Code(err), err)
 		require.Equal(t, int32(1), members.joins.Load(), "Join was not called again")
-	})
-
-	t.Run("a refused JoinPeer logs the requester's id and address cut to 512 bytes", func(t *testing.T) {
-		// The id and the address differ in length in two rows, so a cut that
-		// used the other value's length shows.
-		for _, tc := range []struct{ id, addr string }{
-			{strings.Repeat("i", 600), "10.0.0.1:8300"},
-			{"joiner", strings.Repeat("a", 600)},
-			{strings.Repeat("i", 600), strings.Repeat("a", 600)},
-		} {
-			logger, hook := logrustest.NewNullLogger()
-			members := &recordingMembers{}
-			guard := newRaftAuthGuard(raftAuthTestSecret, "leader", configRuntime.NewDynamicValue(true))
-			server := NewServer(members, &MockExecutor{}, "", raftGrpcMessageMaxSize, nil, guard, logger)
-			wantID, wantAddr := tc.id[:min(len(tc.id), 512)], tc.addr[:min(len(tc.addr), 512)]
-
-			_, err := server.JoinPeer(context.Background(), &cmd.JoinPeerRequest{Id: tc.id, Address: tc.addr})
-			require.Equal(t, codes.PermissionDenied, status.Code(err), err)
-			require.Zero(t, members.joins.Load())
-
-			require.Len(t, hook.AllEntries(), 1)
-			e := hook.LastEntry()
-			require.Equal(t, logrus.WarnLevel, e.Level)
-			require.Equal(t, fmt.Sprintf("refusing join request from unknown for node %s: the connection did not complete the raft auth handshake", wantID), e.Message)
-			require.Equal(t, wantID, e.Data["node_id"])
-			require.Equal(t, wantAddr, e.Data["node_address"])
-		}
 	})
 
 	for _, tc := range []struct {
 		name  string
 		guard *raftauth.Guard
-		creds credentials.TransportCredentials
+		opts  []grpc.DialOption
 	}{
 		{
 			name:  "on an enforcing leader a raft auth client reaches Join",
 			guard: newRaftAuthGuard(raftAuthTestSecret, "leader", configRuntime.NewDynamicValue(true)),
-			creds: raftauth.ClientCredentials(newRaftAuthGuard(raftAuthTestSecret, "joiner", configRuntime.NewDynamicValue(true))),
+			opts:  []grpc.DialOption{grpc.WithContextDialer(newRaftAuthGuard(raftAuthTestSecret, "joiner", configRuntime.NewDynamicValue(true)).DialRPC)},
 		},
 		{
 			name:  "on a leader that does not enforce an insecure client reaches Join",
 			guard: newRaftAuthGuard(raftAuthTestSecret, "leader", configRuntime.NewDynamicValue(false)),
-			creds: insecure.NewCredentials(),
 		},
 		{
 			name:  "on a leader with no secret and the setting true an insecure client reaches Join",
 			guard: newRaftAuthGuard("", "leader", configRuntime.NewDynamicValue(true)),
-			creds: insecure.NewCredentials(),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			addr, members := startRaftAuthServer(t, tc.guard)
-			require.NoError(t, joinPeer(t, addr, tc.creds))
+			require.NoError(t, joinPeer(t, addr, tc.opts...))
 			require.Equal(t, int32(1), members.joins.Load())
 		})
 	}

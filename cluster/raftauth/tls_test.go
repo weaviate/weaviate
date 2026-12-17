@@ -16,10 +16,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -40,39 +40,29 @@ const (
 )
 
 func TestTLS(t *testing.T) {
-	// Each port's client offers protos and negotiates want.
-	ports := []struct {
-		port   port
-		protos []string
-		want   string
-	}{
-		{portTCP, nil, ""},
-		{portRPC, []string{alpnH2}, alpnH2},
-	}
+	ports := []port{portTCP, portRPC}
 
-	t.Run("two guards with the same secret connect over TLS with each port's configs", func(t *testing.T) {
+	t.Run("two guards with the same secret connect over TLS on each port", func(t *testing.T) {
 		for _, p := range ports {
 			server := newNodeGuard(t, "a", false, s1)
-			var cs, ss tls.ConnectionState
-			dialErr, accErr := pipe(exchangeTLS(clientConfig(t, newNodeGuard(t, "b", false, s1), p.protos...), &cs),
-				acceptAndAck(server, p.port, &ss))
-			require.NoError(t, dialErr, p.port.label)
-			require.NoError(t, accErr, p.port.label)
-			require.Equal(t, uint16(tls.VersionTLS13), cs.Version, p.port.label)
-			require.Equal(t, p.want, cs.NegotiatedProtocol, p.port.label)
-			require.Equal(t, p.want, ss.NegotiatedProtocol, p.port.label)
-			require.Equal(t, 0, tracked(server), p.port.label)
+			var cs tls.ConnectionState
+			dialErr, accErr := pipe(exchangeTLS(clientConfig(t, newNodeGuard(t, "b", false, s1)), &cs),
+				acceptAndAck(server, p, nil))
+			require.NoError(t, dialErr, p.label)
+			require.NoError(t, accErr, p.label)
+			require.Equal(t, uint16(tls.VersionTLS13), cs.Version, p.label)
+			require.Equal(t, 0, tracked(server), p.label)
 		}
 	})
 
 	t.Run("a wrong secret fails on both ends", func(t *testing.T) {
 		for _, p := range ports {
 			server := newTestGuard(t, false, s1)
-			dialErr, accErr := pipe(exchangeTLS(clientConfig(t, newTestGuard(t, false, s2), p.protos...), nil),
-				acceptAndAck(server, p.port, nil))
-			require.ErrorAs(t, dialErr, &x509.UnknownAuthorityError{}, p.port.label)
-			require.Error(t, accErr, p.port.label)
-			require.Equal(t, 1.0, failures(server, p.port, reasonTLS), p.port.label)
+			dialErr, accErr := pipe(exchangeTLS(clientConfig(t, newTestGuard(t, false, s2)), nil),
+				acceptAndAck(server, p, nil))
+			require.ErrorAs(t, dialErr, &x509.UnknownAuthorityError{}, p.label)
+			require.Error(t, accErr, p.label)
+			require.Equal(t, 1.0, failures(server, p, reasonTLS), p.label)
 		}
 	})
 
@@ -88,25 +78,25 @@ func TestTLS(t *testing.T) {
 					MinVersion:         tls.VersionTLS13,
 					InsecureSkipVerify: true,
 					Certificates:       certs,
-					NextProtos:         p.protos,
 				}
-				dialErr, accErr := pipe(exchangeTLS(trustsAny, nil), acceptAndAck(server, p.port, nil))
-				require.Error(t, dialErr, "%s on %s: the client never reads the ack", name, p.port.label)
-				require.Error(t, accErr, "%s on %s", name, p.port.label)
-				require.Equal(t, 1.0, failures(server, p.port, reasonTLS), "%s on %s", name, p.port.label)
+				dialErr, accErr := pipe(exchangeTLS(trustsAny, nil), acceptAndAck(server, p, nil))
+				require.Error(t, dialErr, "%s on %s: the client never reads the ack", name, p.label)
+				require.Error(t, accErr, "%s on %s", name, p.label)
+				require.Equal(t, 1.0, failures(server, p, reasonTLS), "%s on %s", name, p.label)
 			}
 		}
 	})
 
-	t.Run("a server's rejection line cuts the handshake error at maxFallbackErrLen bytes when the client offers many long protocol names", func(t *testing.T) {
+	t.Run("a server's rejection line cuts the handshake error at maxFallbackErrLen bytes when the client offers many TLS versions", func(t *testing.T) {
 		server, hook := newLoggedGuard(t, false, s1)
-		var protos []string
-		for i := range 40 {
-			protos = append(protos, strings.Repeat("x", 200+i))
+		manyVersions := func(c net.Conn) error {
+			if _, err := c.Write(clientHelloOfVersions(127)); err != nil {
+				return err
+			}
+			return discard(c)
 		}
-		manyProtos := &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true, NextProtos: protos}
-		_, accErr := pipe(exchangeTLS(manyProtos, nil), acceptAndAck(server, portRPC, nil))
-		require.Greater(t, len(accErr.Error()), maxFallbackErrLen, "the handshake error lists the names")
+		_, accErr := pipe(manyVersions, acceptWith(server, portRPC))
+		require.Greater(t, len(accErr.Error()), maxFallbackErrLen, "the handshake error lists the versions")
 		lines := entriesAt(hook, logrus.WarnLevel)
 		require.Len(t, lines, 1)
 		const prefix = "raft auth: rejected connection: "
@@ -131,19 +121,19 @@ func TestTLS(t *testing.T) {
 			// server's ack, so it has processed every message the server sent
 			// before the ack.
 			tickets := &ticketCache{}
-			cfg := clientConfig(t, newNodeGuard(t, "b", false, s1), p.protos...)
+			cfg := clientConfig(t, newNodeGuard(t, "b", false, s1))
 			cfg.SessionTicketsDisabled = false
 			cfg.ClientSessionCache = tickets
 
 			var cs, ss tls.ConnectionState
-			dialErr, accErr := pipe(exchangeTLS(cfg, &cs), acceptAndAck(newNodeGuard(t, "a", false, s1), p.port, &ss))
-			require.NoError(t, dialErr, p.port.label)
-			require.NoError(t, accErr, p.port.label)
-			require.Zero(t, tickets.stored, "%s: the server issued a session ticket", p.port.label)
+			dialErr, accErr := pipe(exchangeTLS(cfg, &cs), acceptAndAck(newNodeGuard(t, "a", false, s1), p, &ss))
+			require.NoError(t, dialErr, p.label)
+			require.NoError(t, accErr, p.label)
+			require.Zero(t, tickets.stored, "%s: the server issued a session ticket", p.label)
 
 			// The chain holds the server's certificate and the authority.
-			require.NotEmpty(t, cs.VerifiedChains, p.port.label)
-			require.NotEmpty(t, ss.PeerCertificates, p.port.label)
+			require.NotEmpty(t, cs.VerifiedChains, p.label)
+			require.NotEmpty(t, ss.PeerCertificates, p.label)
 			certs := append(cs.VerifiedChains[0], ss.PeerCertificates[0])
 			require.Len(t, certs, 3)
 			for _, c := range certs {
@@ -176,7 +166,7 @@ func TestTLS(t *testing.T) {
 	})
 
 	t.Run("a non-TLS reply, such as an HTTP/2 SETTINGS frame, surfaces as a tls.RecordHeaderError with Conn set", func(t *testing.T) {
-		dialErr, _ := pipe(handshakeWith(clientConfig(t, newTestGuard(t, false, s1), alpnH2), nil), replySettings)
+		dialErr, _ := pipe(handshakeWith(clientConfig(t, newTestGuard(t, false, s1)), nil), replySettings)
 		var notTLS tls.RecordHeaderError
 		require.ErrorAs(t, dialErr, &notTLS)
 		require.NotNil(t, notTLS.Conn)
@@ -193,7 +183,7 @@ func TestTLS(t *testing.T) {
 		for name, d := range map[string]*deadlineConn{"client": &dc, "server": &ac} {
 			require.GreaterOrEqual(t, len(d.deadlines), 2, name)
 			for _, at := range d.deadlines[:len(d.deadlines)-1] {
-				require.WithinRange(t, at, start.Add(handshakeTimeout), end.Add(handshakeTimeout), name)
+				require.WithinRange(t, at, start.Add(HandshakeTimeout), end.Add(HandshakeTimeout), name)
 			}
 			require.True(t, d.deadlines[len(d.deadlines)-1].IsZero(), "%s: the last deadline is cleared", name)
 		}
@@ -308,9 +298,9 @@ func tracked(g *Guard) int {
 	return len(g.conns)
 }
 
-func clientConfig(t *testing.T, g *Guard, nextProtos ...string) *tls.Config {
+func clientConfig(t *testing.T, g *Guard) *tls.Config {
 	t.Helper()
-	cfg, err := g.clientConfig(nextProtos...)
+	cfg, err := g.clientConfig()
 	require.NoError(t, err)
 	return cfg
 }
@@ -469,6 +459,36 @@ func discard(c net.Conn) error {
 func replySettings(c net.Conn) error {
 	_, err := c.Write([]byte{0, 0, 0, 4, 0, 0, 0, 0, 0})
 	return err
+}
+
+// clientHelloOfVersions returns a TLS record holding a ClientHello whose
+// supported_versions extension lists n versions, at most 127, that Go's TLS
+// stack does not support. A server's error for it lists every version.
+func clientHelloOfVersions(n int) []byte {
+	var versions []byte
+	for i := range n {
+		versions = binary.BigEndian.AppendUint16(versions, 0x7f00+uint16(i))
+	}
+	ext := binary.BigEndian.AppendUint16(nil, 0x2b) // supported_versions
+	ext = binary.BigEndian.AppendUint16(ext, uint16(1+len(versions)))
+	ext = append(ext, byte(len(versions)))
+	ext = append(ext, versions...)
+
+	hello := []byte{3, 3}                      // legacy_version
+	hello = append(hello, make([]byte, 32)...) // random
+	hello = append(hello, 0)                   // no session id
+	hello = append(hello, 0, 2, 0x13, 0x01)    // TLS_AES_128_GCM_SHA256
+	hello = append(hello, 1, 0)                // null compression
+	hello = binary.BigEndian.AppendUint16(hello, uint16(len(ext)))
+	hello = append(hello, ext...)
+
+	msg := []byte{1, 0} // client_hello and the top byte of its uint24 length
+	msg = binary.BigEndian.AppendUint16(msg, uint16(len(hello)))
+	msg = append(msg, hello...)
+
+	record := []byte{recordTypeHandshake, 3, 1}
+	record = binary.BigEndian.AppendUint16(record, uint16(len(msg)))
+	return append(record, msg...)
 }
 
 // relay listens on addr. It forwards each connection it accepts to a new

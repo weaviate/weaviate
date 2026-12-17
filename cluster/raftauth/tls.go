@@ -27,10 +27,11 @@ import (
 )
 
 const (
-	// handshakeTimeout bounds the acceptor's read of the first byte, the
-	// TLS handshake on either side, and the wait for the server's first frame
-	// after a plaintext redial.
-	handshakeTimeout = 3 * time.Second
+	// HandshakeTimeout bounds the acceptor's read of the first byte and the
+	// TLS handshake on either side. rpc.Server.Open also passes it to
+	// grpc.ConnectionTimeout, which bounds the HTTP/2 setup of each port 8301
+	// connection.
+	HandshakeTimeout = 3 * time.Second
 
 	// recordTypeHandshake is the first byte of a TLS connection: the record
 	// type of the ClientHello.
@@ -42,8 +43,6 @@ const (
 	// serverName is the DNS name of every node certificate. Clients verify it
 	// in place of an address, so no address change affects a connection.
 	serverName = "weaviate-raft"
-
-	alpnH2 = "h2"
 )
 
 var (
@@ -137,35 +136,27 @@ func newNodeCertificate(ca *x509.Certificate, caKey ed25519.PrivateKey, nodeID s
 }
 
 // newServerConfig returns a TLS server config that requires a client
-// certificate issued under the authority. With h2, as on port 8301, the
-// server offers h2 through ALPN.
-func (g *Guard) newServerConfig(h2 bool) *tls.Config {
-	cfg := &tls.Config{
+// certificate issued under the authority.
+func (g *Guard) newServerConfig() *tls.Config {
+	return &tls.Config{
 		MinVersion:             tls.VersionTLS13,
 		Certificates:           []tls.Certificate{*g.cert},
 		ClientAuth:             tls.RequireAndVerifyClientCert,
 		ClientCAs:              g.pool,
 		SessionTicketsDisabled: true,
 	}
-	if h2 {
-		cfg.NextProtos = []string{alpnH2}
-	}
-	return cfg
 }
 
-func (g *Guard) serverConfig(p port) (*tls.Config, error) {
+func (g *Guard) serverConfig() (*tls.Config, error) {
 	if !g.Enabled() {
 		return nil, errNoSecret
 	}
-	if p.h2 {
-		return g.rpcServer, nil
-	}
-	return g.tcpServer, nil
+	return g.server, nil
 }
 
 // clientConfig returns the TLS client config. It accepts any server
-// certificate issued under the authority, and offers nextProtos through ALPN.
-func (g *Guard) clientConfig(nextProtos ...string) (*tls.Config, error) {
+// certificate issued under the authority.
+func (g *Guard) clientConfig() (*tls.Config, error) {
 	if !g.Enabled() {
 		return nil, errNoSecret
 	}
@@ -174,15 +165,14 @@ func (g *Guard) clientConfig(nextProtos ...string) (*tls.Config, error) {
 		Certificates:           []tls.Certificate{*g.cert},
 		RootCAs:                g.pool,
 		ServerName:             serverName,
-		NextProtos:             nextProtos,
 		SessionTicketsDisabled: true,
 	}, nil
 }
 
 // handshakeTLS runs conn's client or server handshake under a deadline of
-// handshakeTimeout, or ctx's deadline if that is earlier.
+// HandshakeTimeout, or ctx's deadline if that is earlier.
 func handshakeTLS(ctx context.Context, conn *tls.Conn) error {
-	deadline := time.Now().Add(handshakeTimeout)
+	deadline := time.Now().Add(HandshakeTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}

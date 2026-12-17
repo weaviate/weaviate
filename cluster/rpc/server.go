@@ -24,7 +24,6 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
 	"github.com/weaviate/weaviate/cluster/distributedtask"
@@ -73,8 +72,8 @@ type Server struct {
 
 	grpcServer *grpc.Server
 	metrics    *monitoring.GRPCServerMetrics
-	// authGuard enforces raft auth on the server's connections when it holds
-	// a secret. A nil guard is disabled.
+	// authGuard applies the raft auth acceptor rule to the server's
+	// connections when it holds a secret. A nil guard is disabled.
 	authGuard *raftauth.Guard
 }
 
@@ -101,48 +100,15 @@ func NewServer(
 	}
 }
 
-// maxJoinerTextLen caps the bytes of a joiner's node id and of its address in
-// JoinPeer's refusal log line. The requester chooses both, at any length.
-const maxJoinerTextLen = 512
-
 // raftAuthEnabled reports whether guard holds a raft auth secret. A nil guard
 // is disabled.
 func raftAuthEnabled(guard *raftauth.Guard) bool {
 	return guard != nil && guard.Enabled()
 }
 
-// handshakeDone reports whether the connection that carried ctx's request
-// completed the raft auth handshake.
-func handshakeDone(ctx context.Context) bool {
-	p, ok := peer.FromContext(ctx)
-	if !ok {
-		return false
-	}
-	info, ok := p.AuthInfo.(raftauth.AuthInfo)
-	return ok && info.Handshake
-}
-
 // JoinPeer will notify the RAFT cluster that a new peer is joining the cluster.
 // Returns an error and the current raft leader if joining fails.
-// While this node enforces raft auth, it serves only a connection that
-// completed the raft auth handshake, and refuses any other with
-// PermissionDenied.
-func (s *Server) JoinPeer(ctx context.Context, req *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error) {
-	if s.authGuard != nil && s.authGuard.Enforcing() && !handshakeDone(ctx) {
-		remote := "unknown"
-		if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
-			remote = p.Addr.String()
-		}
-		id, addr := req.Id[:min(len(req.Id), maxJoinerTextLen)], req.Address[:min(len(req.Address), maxJoinerTextLen)]
-		s.log.WithFields(logrus.Fields{
-			"action":       "raft_auth_join_refused",
-			"node_id":      id,
-			"node_address": addr,
-			"remote":       remote,
-		}).Warnf("refusing join request from %s for node %s: the connection did not complete the raft auth handshake", remote, id)
-		return &cmd.JoinPeerResponse{}, status.Error(codes.PermissionDenied, "join request needs a raft auth handshake connection")
-	}
-
+func (s *Server) JoinPeer(_ context.Context, req *cmd.JoinPeerRequest) (*cmd.JoinPeerResponse, error) {
 	err := s.raftPeers.Join(req.Id, req.Address, req.Voter)
 	if err != nil {
 		return &cmd.JoinPeerResponse{Leader: s.raftPeers.Leader()}, toRPCError(err)
@@ -214,7 +180,11 @@ func (s *Server) Open() error {
 	var options []grpc.ServerOption
 	options = append(options, grpc.MaxRecvMsgSize(s.grpcMessageMaxSize))
 	if raftAuthEnabled(s.authGuard) {
-		options = append(options, grpc.Creds(raftauth.ServerCredentials(s.authGuard)))
+		// The guarded listener runs the raft auth acceptor rule before grpc
+		// sees a connection. grpc then closes a connection whose HTTP/2 setup
+		// has not finished within the handshake timeout.
+		listener = raftauth.NewRPCListener(s.authGuard, listener)
+		options = append(options, grpc.ConnectionTimeout(raftauth.HandshakeTimeout))
 	}
 
 	if s.metrics != nil {

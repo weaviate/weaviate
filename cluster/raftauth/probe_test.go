@@ -30,7 +30,7 @@ func TestProbe(t *testing.T) {
 		return g.Probe(ctx, addr, nodeID)
 	}
 
-	t.Run("a server with no credentials fails it", func(t *testing.T) {
+	t.Run("a server with no secret, which answers without TLS, fails it", func(t *testing.T) {
 		err := probe(newTestGuard(t, false, s1), startGRPC(t, nil), testNode)
 		var notTLS tls.RecordHeaderError
 		require.ErrorAs(t, err, &notTLS)
@@ -38,7 +38,7 @@ func TestProbe(t *testing.T) {
 
 	t.Run("a wrong secret fails it", func(t *testing.T) {
 		server := newTestGuard(t, false, s1)
-		addr := startGRPC(t, ServerCredentials(server))
+		addr := startGRPC(t, server)
 		err := probe(newTestGuard(t, false, s2), addr, testNode)
 		require.ErrorAs(t, err, &x509.UnknownAuthorityError{})
 		require.Eventually(t, func() bool {
@@ -48,14 +48,14 @@ func TestProbe(t *testing.T) {
 
 	t.Run("a matching server named by its own node id passes, whether or not it enforces", func(t *testing.T) {
 		for _, enforce := range []bool{false, true} {
-			addr := startGRPC(t, ServerCredentials(newNodeGuard(t, "b", enforce, s1)))
+			addr := startGRPC(t, newNodeGuard(t, "b", enforce, s1))
 			require.NoError(t, probe(newNodeGuard(t, "a", false, s1), addr, "b"), "server enforce %t", enforce)
 		}
 	})
 
 	t.Run("a server holding the secret as node b fails a probe naming a, both directly and through a TCP relay", func(t *testing.T) {
 		server := newNodeGuard(t, "b", true, s1)
-		addr := startGRPC(t, ServerCredentials(server))
+		addr := startGRPC(t, server)
 		prober := newNodeGuard(t, "c", false, s1)
 
 		for i, target := range []string{addr, startRelay(t, addr, false).addr} {

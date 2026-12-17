@@ -34,7 +34,6 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
@@ -125,8 +124,8 @@ type Client struct {
 	// logger is the logger to log client warns etc.
 	logger *logrus.Logger
 
-	// authGuard runs the raft auth TLS handshake on every dial when it holds a
-	// secret. A nil guard is disabled.
+	// When authGuard holds a secret, it dials every connection and runs the
+	// raft auth TLS handshake. A nil guard is disabled.
 	authGuard *raftauth.Guard
 }
 
@@ -148,11 +147,15 @@ func NewClient(r rpcAddressResolver, rpcMessageMaxSize int, authGuard *raftauth.
 	}
 }
 
-func (cl *Client) transportCredentials() credentials.TransportCredentials {
+// transportOptions returns the dial options that set how a connection is made.
+// With a raft auth secret, the guard dials and runs the raft auth handshake,
+// so grpc sees a finished connection.
+func (cl *Client) transportOptions() []grpc.DialOption {
+	options := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
 	if raftAuthEnabled(cl.authGuard) {
-		return raftauth.ClientCredentials(cl.authGuard)
+		options = append(options, grpc.WithContextDialer(cl.authGuard.DialRPC))
 	}
-	return insecure.NewCredentials()
+	return options
 }
 
 // Join will contact the node at leaderRaftAddr and try to join this node to the cluster leaded by leaderRaftAddress using req
@@ -187,10 +190,9 @@ func (cl *Client) Notify(ctx context.Context, remoteAddr string, req *cmd.Notify
 		return nil, fmt.Errorf("resolve address: %w", err)
 	}
 
-	options := []grpc.DialOption{
-		grpc.WithTransportCredentials(cl.transportCredentials()),
+	options := append(cl.transportOptions(),
 		grpc.WithDefaultServiceConfig(serviceConfig),
-	}
+	)
 
 	conn, err := grpc.NewClient(addr, options...)
 	if err != nil {
@@ -289,11 +291,10 @@ func (cl *Client) dial(leaderRaftAddr string) (*grpc.ClientConn, error) {
 		return nil, fmt.Errorf("resolve address: %w", err)
 	}
 
-	options := []grpc.DialOption{
-		grpc.WithTransportCredentials(cl.transportCredentials()),
+	options := append(cl.transportOptions(),
 		grpc.WithDefaultServiceConfig(serviceConfig),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(cl.rpcMessageMaxSize)),
-	}
+	)
 
 	conn, err := grpc.NewClient(addr, options...)
 	if err != nil {

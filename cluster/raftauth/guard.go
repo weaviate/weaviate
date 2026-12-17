@@ -40,31 +40,33 @@ const (
 
 var errLegacyRefused = errors.New("raft auth: connection without TLS refused while raft auth is enforced")
 
-// port describes one Raft port for the acceptor rule.
+// port describes one Raft port for the acceptor and dialler rules.
 type port struct {
 	// label is the port label of weaviate_raft_auth_handshake_failures_total.
 	label string
-	// h2 makes the TLS server offer h2 through ALPN, as port 8301 does for
-	// grpc.
-	h2 bool
+	// peerNotTLS reports whether a TLS client handshake error means the peer
+	// cannot answer with TLS on this port. A dialler that does not enforce
+	// then redials in plaintext. notTLSReply describes that case in the
+	// dialler's Debug log line.
+	peerNotTLS  func(err error) bool
+	notTLSReply string
 }
 
 var (
-	portTCP = port{label: "raft-tcp"}
-	portRPC = port{label: "raft-rpc", h2: true}
+	portTCP = port{label: "raft-tcp", peerNotTLS: peerClosed, notTLSReply: "peer closed the connection before any TLS reply"}
+	portRPC = port{label: "raft-rpc", peerNotTLS: peerAnsweredPlain, notTLSReply: "peer answered without TLS"}
 )
 
 // Guard holds the raft auth certificates and this node's RAFT_AUTH_ENFORCE
 // setting, and enforces raft auth on every connection of both Raft ports.
 type Guard struct {
 	// pool holds only the authority derived from the secret. pool, cert and
-	// the server configs are nil when no secret is set.
+	// server are nil when no secret is set.
 	pool *x509.CertPool
 	// cert is this node's certificate, issued under the authority.
 	cert *tls.Certificate
-	// tcpServer and rpcServer are the TLS server configs of ports 8300 and
-	// 8301.
-	tcpServer, rpcServer *tls.Config
+	// server is the TLS server config of both ports.
+	server *tls.Config
 
 	// enforce is this node's RAFT_AUTH_ENFORCE setting. Enforcing reads it on
 	// every call.
@@ -98,7 +100,7 @@ func NewGuard(secret string, enforce *runtime.DynamicValue[bool], nodeID string,
 			panic(fmt.Sprintf("raft auth: build certificates: %v", err))
 		}
 		g.pool, g.cert = pool, cert
-		g.tcpServer, g.rpcServer = g.newServerConfig(false), g.newServerConfig(true)
+		g.server = g.newServerConfig()
 	}
 	if !g.Enabled() {
 		reg = nil
@@ -215,14 +217,7 @@ func (g *Guard) reject(port, reason string, remote net.Addr, err error) {
 // peeked byte put back. On any error it closes conn. Every rejection is
 // counted, except a TLS connection that a guard with no secret declines.
 func (g *Guard) accept(conn net.Conn, p port) (net.Conn, error) {
-	c, _, err := g.acceptHandshake(conn, p)
-	return c, err
-}
-
-// acceptHandshake does what accept does, and also reports whether the returned
-// connection is TLS rather than legacy.
-func (g *Guard) acceptHandshake(conn net.Conn, p port) (net.Conn, bool, error) {
-	conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	conn.SetDeadline(time.Now().Add(HandshakeTimeout))
 
 	head := make([]byte, 1)
 	if _, err := io.ReadFull(conn, head); err != nil {
@@ -232,7 +227,7 @@ func (g *Guard) acceptHandshake(conn net.Conn, p port) (net.Conn, bool, error) {
 		}
 		g.reject(p.label, reason, conn.RemoteAddr(), err)
 		conn.Close()
-		return nil, false, err
+		return nil, err
 	}
 	replay := &prefixConn{Conn: conn, prefix: head}
 
@@ -246,30 +241,30 @@ func (g *Guard) acceptHandshake(conn net.Conn, p port) (net.Conn, bool, error) {
 				"remote": conn.RemoteAddr().String(),
 			}).Debug("raft auth: declined a TLS connection, since this node holds no raft auth secret")
 			conn.Close()
-			return nil, false, errNoSecret
+			return nil, errNoSecret
 		}
-		tc, err := g.serverTLS(replay, p)
+		tc, err := g.serverTLS(replay)
 		if err != nil {
 			g.reject(p.label, reasonOf(err, reasonTLS), conn.RemoteAddr(), err)
 			conn.Close()
-			return nil, false, err
+			return nil, err
 		}
-		return tc, true, nil
+		return tc, nil
 	}
 
 	if !g.Enforcing() {
 		if tc, ok := g.track(replay); ok {
 			conn.SetDeadline(time.Time{})
-			return tc, false, nil
+			return tc, nil
 		}
 	}
 	g.reject(p.label, reasonLegacy, conn.RemoteAddr(), errLegacyRefused)
 	conn.Close()
-	return nil, false, errLegacyRefused
+	return nil, errLegacyRefused
 }
 
-func (g *Guard) serverTLS(conn net.Conn, p port) (*tls.Conn, error) {
-	cfg, err := g.serverConfig(p)
+func (g *Guard) serverTLS(conn net.Conn) (*tls.Conn, error) {
+	cfg, err := g.serverConfig()
 	if err != nil {
 		return nil, err
 	}
