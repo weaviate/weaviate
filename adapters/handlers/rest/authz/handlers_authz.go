@@ -695,7 +695,7 @@ func (h *authZHandlers) getRoles(params authz.GetRolesParams, principal *models.
 
 	var response []*models.Role
 	for roleName, policies := range roles {
-		if roleName == authorization.Root && (principal == nil || !slices.Contains(h.rbacconfig.RootUsers, principal.Username)) {
+		if roleName == authorization.Root && (principal == nil || !h.rbacconfig.IsRootUser(principal.Username, nil)) {
 			continue
 		}
 
@@ -1218,7 +1218,7 @@ func (h *authZHandlers) getRolesForUser(params authz.GetRolesForUserParams, prin
 func (h *authZHandlers) getUsersForRole(params authz.GetUsersForRoleParams, principal *models.Principal) middleware.Responder {
 	ctx := params.HTTPRequest.Context()
 
-	if err := validateEnvVarRoles(params.ID); err != nil && !slices.Contains(h.rbacconfig.RootUsers, principal.Username) {
+	if err := validateEnvVarRoles(params.ID); err != nil && !h.rbacconfig.IsRootUser(principal.Username, nil) {
 		return authz.NewGetUsersForRoleForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -1291,7 +1291,7 @@ func (h *authZHandlers) getUsersForRole(params authz.GetUsersForRoleParams, prin
 func (h *authZHandlers) getGroupsForRole(params authz.GetGroupsForRoleParams, principal *models.Principal) middleware.Responder {
 	ctx := params.HTTPRequest.Context()
 
-	if err := validateEnvVarRoles(params.ID); err != nil && !slices.Contains(h.rbacconfig.RootUsers, principal.Username) {
+	if err := validateEnvVarRoles(params.ID); err != nil && !h.rbacconfig.IsRootUser(principal.Username, nil) {
 		return authz.NewGetGroupsForRoleForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -1357,7 +1357,7 @@ func (h *authZHandlers) getUsersForRoleDeprecated(params authz.GetUsersForRoleDe
 		return authz.NewGetUsersForRoleDeprecatedBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
-	if err := validateEnvVarRoles(params.ID); err != nil && !slices.Contains(h.rbacconfig.RootUsers, principal.Username) {
+	if err := validateEnvVarRoles(params.ID); err != nil && !h.rbacconfig.IsRootUser(principal.Username, nil) {
 		return authz.NewGetUsersForRoleForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 

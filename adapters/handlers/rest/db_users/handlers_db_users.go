@@ -1054,12 +1054,7 @@ func (h *dynUserHandler) principalIsRootUser(principal *models.Principal) bool {
 }
 
 func (h *dynUserHandler) isRootUser(name string) bool {
-	for i := range h.rbacConfig.RootUsers {
-		if h.rbacConfig.RootUsers[i] == name {
-			return true
-		}
-	}
-	return false
+	return h.rbacConfig.IsRootUser(name, nil)
 }
 
 func (h *dynUserHandler) isAdminlistUser(name string) bool {
