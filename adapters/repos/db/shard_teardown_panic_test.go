@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/usecases/monitoring"
+	"github.com/weaviate/weaviate/usecases/replica/hashtree"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
@@ -65,20 +66,45 @@ func armTeardownGeoPanic(t *testing.T, s *Shard) {
 	s.propertyIndices[panickingGeoProp] = propertyspecific.Index{Name: panickingGeoProp, Type: schema.DataTypeGeoCoordinates}
 }
 
-// disarmTeardownPanic removes the geo entry armTeardownGeoPanic added, which needs propertyIndicesLock free.
+// armAsyncReplicationStopPanic plants a hash tree whose cancel func panics while the stop holds asyncReplicationRWMux.
+func armAsyncReplicationStopPanic(t *testing.T, s *Shard, panics func() bool) {
+	t.Helper()
+	ht, err := hashtree.NewHashTree(4)
+	require.NoError(t, err)
+	s.asyncReplicationRWMux.Lock()
+	defer s.asyncReplicationRWMux.Unlock()
+	s.hashtree = ht
+	s.asyncReplicationCancelFunc = func() {
+		if panics() {
+			panic("injected async replication stop panic")
+		}
+	}
+}
+
+func armTeardownAsyncReplicationPanic(t *testing.T, s *Shard) {
+	t.Helper()
+	fired := new(atomic.Bool)
+	armAsyncReplicationStopPanic(t, s, func() bool { return fired.CompareAndSwap(false, true) })
+}
+
+// disarmTeardownPanic checks the panic left no shard lock held and removes the geo entry armTeardownGeoPanic added.
 func disarmTeardownPanic(t *testing.T, s *Shard) {
 	t.Helper()
+	require.True(t, s.asyncReplicationRWMux.TryLock(), "the panic left asyncReplicationRWMux held")
+	s.asyncReplicationRWMux.Unlock()
 	require.True(t, s.propertyIndicesLock.TryLock(), "the teardown panic left propertyIndicesLock held")
 	defer s.propertyIndicesLock.Unlock()
 	delete(s.propertyIndices, panickingGeoProp)
 }
 
 var teardownPanicPoints = []struct {
-	name string
-	arm  func(t *testing.T, s *Shard)
+	name      string
+	arm       func(t *testing.T, s *Shard)
+	closeTorn func(t *testing.T, s *Shard)
 }{
-	{name: "vector index flush", arm: armTeardownFlushPanic},
-	{name: "geo index shutdown", arm: armTeardownGeoPanic},
+	{name: "vector index flush", arm: armTeardownFlushPanic, closeTorn: closeTornShard},
+	{name: "geo index shutdown", arm: armTeardownGeoPanic, closeTorn: closeTornShard},
+	{name: "async replication stop", arm: armTeardownAsyncReplicationPanic, closeTorn: closeTornShardWithQueues},
 }
 
 func runPanicked(fn func() error) (panicked bool, err error) {
@@ -116,6 +142,14 @@ func closeTornShard(t *testing.T, s *Shard) {
 	require.NoError(t, s.store.Shutdown(testCtx()))
 	require.NoError(t, s.counter.Close())
 	require.NoError(t, s.metadataDB.Close())
+}
+
+// closeTornShardWithQueues closes what a teardown that panicked before closing the queues left open.
+func closeTornShardWithQueues(t *testing.T, s *Shard) {
+	t.Helper()
+	require.NoError(t, s.ForEachVectorQueue(func(_ string, q *VectorIndexQueue) error { return q.Close(testCtx()) }))
+	require.NoError(t, s.ForEachGeoQueue(func(_ string, q *VectorIndexQueue) error { return q.Close(testCtx()) }))
+	closeTornShard(t, s)
 }
 
 // closeDroppedShard closes what a drop that panicked at the vector index drop left open.
@@ -275,7 +309,7 @@ func TestLazyLoadShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *te
 				require.ErrorIs(t, f.lazy.Shutdown(testCtx()), errTeardownFailed)
 				require.ErrorContains(t, f.lazy.Shutdown(testCtx()), "teardown panicked")
 
-				closeTornShard(t, s)
+				point.closeTorn(t, s)
 				requireReopensWithObject(t, f.index, id)
 			})
 		}
@@ -290,7 +324,7 @@ func TestLazyLoadShard_TeardownPanicThenIndexShutdownKeepsTheTornShard(t *testin
 			f.put(t)
 			s := f.lazy.currentShard()
 			point.arm(t, s)
-			t.Cleanup(func() { closeTornShard(t, s) })
+			t.Cleanup(func() { point.closeTorn(t, s) })
 
 			require.ErrorContains(t, f.index.Shutdown(testCtx()), "panic occurred")
 			disarmTeardownPanic(t, s)
@@ -469,7 +503,7 @@ func TestShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T)
 				before := readShardGauges(metrics)
 				logs := captureIndexLogs(t, f.index)
 				point.arm(t, f.shard)
-				t.Cleanup(func() { closeTornShard(t, f.shard) })
+				t.Cleanup(func() { point.closeTorn(t, f.shard) })
 
 				panicked, err := runPanicked(func() error { return tt.teardown(t, f) })
 				require.Equal(t, tt.wantPanic, panicked)
@@ -503,7 +537,7 @@ func TestShard_TeardownPanicThenIndexShutdownKeepsTheTornShard(t *testing.T) {
 			require.NotNil(t, metrics)
 			before := readShardGauges(metrics)
 			point.arm(t, f.shard)
-			t.Cleanup(func() { closeTornShard(t, f.shard) })
+			t.Cleanup(func() { point.closeTorn(t, f.shard) })
 
 			require.ErrorContains(t, f.index.Shutdown(testCtx()), "panic occurred")
 			disarmTeardownPanic(t, f.shard)
