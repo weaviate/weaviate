@@ -125,21 +125,36 @@ func TestRestoreClassDir_AttemptLayout(t *testing.T) {
 }
 
 func TestReleaseRestoreAttempt(t *testing.T) {
+	legacy := func(d string) string { return filepath.Join(d, TempDirectory, "Movies") }
+	inAttemptX := func(d string) string { return filepath.Join(attemptStagingDir(d, attemptX), "Movies") }
+	type staging struct {
+		dir    func(string) string
+		marker string
+	}
 	tests := []struct {
 		name         string
 		attemptID    string
-		staged       bool
+		staged       []staging
 		wantReleased int
+		wantKept     bool
 	}{
-		{name: "the attempt dir is renamed away", attemptID: attemptX, staged: true, wantReleased: 1},
+		{name: "the attempt dir is released", attemptID: attemptX, staged: []staging{{inAttemptX, ""}}, wantReleased: 1},
+		{name: "a legacy dir with the attempt's marker is released", attemptID: attemptX, staged: []staging{{legacy, attemptX}}, wantReleased: 1},
+		{name: "both layouts are released", attemptID: attemptX, staged: []staging{{inAttemptX, ""}, {legacy, attemptX}}, wantReleased: 2},
+		{name: "a legacy dir with another attempt's marker is kept", attemptID: attemptX, staged: []staging{{legacy, attemptY}}, wantKept: true},
+		{name: "a legacy dir without a marker is kept", attemptID: attemptX, staged: []staging{{legacy, ""}}, wantKept: true},
 		{name: "an absent dir is a no-op", attemptID: attemptX},
-		{name: "an invalid attempt id is ignored", attemptID: ".."},
+		{name: "an invalid attempt id is ignored", attemptID: "..", staged: []staging{{legacy, ".."}}, wantKept: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			data := t.TempDir()
-			if tt.staged {
-				writeTestFile(t, filepath.Join(attemptStagingDir(data, attemptX), "Movies", "movies", "seg.db"), "x")
+			f := newJanitorFixture(t)
+			data := f.root
+			for _, s := range tt.staged {
+				writeTestFile(t, filepath.Join(s.dir(data), "movies", "seg.db"), "x")
+				if s.marker != "" {
+					writeTestFile(t, filepath.Join(s.dir(data), stagingMarkerFile), s.marker)
+				}
 			}
 			writeTestFile(t, filepath.Join(attemptStagingDir(data, attemptY), attemptFile), "{}")
 			release := ReleaseRestoreAttempt(data)
@@ -150,13 +165,25 @@ func TestReleaseRestoreAttempt(t *testing.T) {
 			require.NoError(t, RestoreClassDir(data)("Movies", attemptX))
 			assert.NoDirExists(t, filepath.Join(data, "movies"))
 			assert.DirExists(t, attemptStagingDir(data, attemptY))
-			released := 0
-			for _, n := range attemptsEntries(t, data) {
-				if strings.HasPrefix(n, attemptX+".done-") {
-					released++
-				}
+			assert.NoDirExists(t, inAttemptX(data))
+			if tt.wantKept {
+				assert.DirExists(t, legacy(data))
+			} else {
+				assert.NoDirExists(t, legacy(data))
 			}
-			assert.Equal(t, tt.wantReleased, released)
+			released := func() int {
+				n := 0
+				for _, name := range attemptsEntries(t, data) {
+					if strings.HasPrefix(name, attemptX+releasedAttemptMark) {
+						n++
+					}
+				}
+				return n
+			}
+			assert.Equal(t, tt.wantReleased, released())
+			f.j.sweep(context.Background())
+			assert.Zero(t, released())
+			assert.DirExists(t, attemptStagingDir(data, attemptY))
 		})
 	}
 }

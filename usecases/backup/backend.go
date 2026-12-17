@@ -99,6 +99,12 @@ func writeAttemptRecord(dir string, rec attemptRecord) error {
 	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
 		return fmt.Errorf("create attempt dir %s: %w", dir, err)
 	}
+	// Without its entry an OS crash loses the dir, or keeps staging the janitor reaps as debris.
+	for _, p := range []string{filepath.Dir(dir), filepath.Dir(filepath.Dir(dir))} {
+		if err := diskio.Fsync(p); err != nil {
+			return fmt.Errorf("sync %s: %w", p, err)
+		}
+	}
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("marshal attempt record: %w", err)
@@ -112,7 +118,7 @@ func writeAttemptRecord(dir string, rec attemptRecord) error {
 	if err := diskio.Fsync(tmp); err != nil {
 		return fmt.Errorf("sync %s: %w", tmp, err)
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+	if err := diskio.RenameAndSync(tmp, dst); err != nil {
 		return fmt.Errorf("rename %s: %w", tmp, err)
 	}
 	return nil
@@ -1273,20 +1279,47 @@ func pathExists(p string) bool {
 	return err == nil
 }
 
-// ReleaseRestoreAttempt returns a func that renames an attempt's staging away, O(1) inside the RAFT apply; the janitor deletes it.
+// ReleaseRestoreAttempt returns a func that renames an attempt's staging away inside the RAFT apply; the janitor deletes it.
 func ReleaseRestoreAttempt(dataPath string) func(attemptID string) error {
 	return func(attemptID string) error {
 		if !validAttemptID(attemptID) {
 			return nil
 		}
+		var errs []error
 		dir := attemptStagingDir(dataPath, attemptID)
-		doomed := releasedAttemptDir(dir)
-		if err := os.Rename(dir, doomed); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			return fmt.Errorf("release restore attempt staging %s: %w", dir, err)
+		if err := diskio.RenameAndSync(dir, releasedAttemptDir(dir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("release restore attempt staging %s: %w", dir, err))
 		}
-		return nil
+		if err := releaseLegacyStaging(dataPath, attemptID); err != nil {
+			errs = append(errs, err)
+		}
+		return errors.Join(errs...)
 	}
+}
+
+// releaseLegacyStaging moves the class staging an older binary marked as attemptID's into the attempts dir, where the janitor reaps it.
+func releaseLegacyStaging(dataPath, attemptID string) error {
+	root := filepath.Join(dataPath, TempDirectory)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", root, err)
+	}
+	var errs []error
+	for _, e := range entries {
+		dir := filepath.Join(root, e.Name())
+		if !e.IsDir() || e.Name() == attemptsDir || !stagingMarkerMatches(dir, attemptID) {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Join(root, attemptsDir), os.ModePerm); err != nil {
+			errs = append(errs, fmt.Errorf("create %s: %w", attemptsDir, err))
+			break
+		}
+		if err := diskio.RenameAndSync(dir, releasedAttemptDir(attemptStagingDir(dataPath, attemptID))); err != nil {
+			errs = append(errs, fmt.Errorf("release legacy restore staging %s: %w", dir, err))
+		}
+	}
+	return errors.Join(errs...)
 }
