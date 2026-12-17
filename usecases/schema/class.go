@@ -54,6 +54,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/config"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/monitoring"
+	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/replica"
 	"github.com/weaviate/weaviate/usecases/restrictions"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
@@ -187,18 +188,12 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	// migrate only after validation in completed
 	h.migrateClassSettings(cls)
 
-	// Reject explicit desiredCount != 1 before ParseClass replaces the raw
-	// map — once parsed we can't distinguish user-asked-for-3 from the
-	// NodeCount default.
-	if h.config.Namespaces.Enabled {
-		if err := rejectExplicitMultiShardOnNamespacedClass(cls.ShardingConfig); err != nil {
-			return nil, 0, err
-		}
-	}
-
-	if err := h.parser.ParseClass(cls); err != nil {
+	// parseClassCountingHomeNodes refuses a missing namespace before the limit
+	// checks below can answer with a 429.
+	if err := h.parseClassCountingHomeNodes(cls, cls.Class); err != nil {
 		return nil, 0, err
 	}
+	shardingCfg := cls.ShardingConfig.(shardingcfg.Config)
 
 	// This check fails fast on the local schema, which can lag the leader.
 	// The authoritative cap check runs in the schema FSM's PreApplyFilter
@@ -222,27 +217,9 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 		}
 	}
 
-	candidates, err := h.namespaceCandidates(cls.Class, cls.ReplicationConfig.Factor)
-	if err != nil {
-		return nil, 0, err
-	}
-	shardingCfg := cls.ShardingConfig.(shardingcfg.Config)
-	if h.config.Namespaces.Enabled && !schema.MultiTenancyEnabled(cls) {
-		// A namespaced class has one shard, and InitState puts its replicas on
-		// the first factor nodes namespaceCandidates returned.
-		shardingCfg.DesiredCount = 1
-		shardingCfg.DesiredVirtualCount = shardingCfg.DesiredCount * shardingCfg.VirtualPerPhysical
-		shardingCfg.ActualCount = shardingCfg.DesiredCount
-		shardingCfg.ActualVirtualCount = shardingCfg.DesiredVirtualCount
-		cls.ShardingConfig = shardingCfg
-	}
-
-	// Per-collection shard cap. Config-time check only — shard count comes
-	// straight from the (post-namespace-override) DesiredCount, no live
-	// state to consult. Multi-tenant collections set DesiredCount=0 (shards
-	// are created per-tenant on demand) so the cap is naturally satisfied
-	// for those; the check meaningfully constrains single-tenant
-	// configurations only.
+	// The shard cap checks the parsed DesiredCount, with no live state to
+	// consult. A multi-tenant class has DesiredCount 0, since its shards are
+	// created per tenant, so the cap constrains single-tenant classes only.
 	if dv := h.config.UsageLimits.MaxShardsPerCollection; dv != nil {
 		shardCap := dv.Get()
 		if shardCap >= 0 {
@@ -253,6 +230,10 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 		}
 	}
 
+	candidates, err := h.namespaceCandidates(cls.Class, cls.ReplicationConfig.Factor)
+	if err != nil {
+		return nil, 0, err
+	}
 	if !schema.MultiTenancyEnabled(cls) {
 		if err := shardingCfg.ValidateForCreate(); err != nil {
 			return nil, 0, err
@@ -277,22 +258,20 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	return cls, version, err
 }
 
-// rejectExplicitMultiShardOnNamespacedClass rejects an explicit
-// desiredCount != 1. ParseConfig with nodeCount=1 folds default and
-// explicit-1 together; anything else came from the user. Parse errors
-// fall through to parser.ParseClass below.
-func rejectExplicitMultiShardOnNamespacedClass(shardingConfig any) error {
-	if _, ok := shardingConfig.(map[string]interface{}); !ok {
-		return nil
+// parseClassCountingHomeNodes parses cls as ParseClass does, but for a
+// namespaced className it counts the namespace's home nodes, up or down, in
+// place of NodeCount. A missing namespace returns [namespaces.ErrNotFound].
+func (h *Handler) parseClassCountingHomeNodes(cls *models.Class, className string) error {
+	nsName := namespacing.NamespaceFromQualified(className)
+	if !h.config.Namespaces.Enabled || nsName == "" {
+		return h.parser.ParseClass(cls)
 	}
-	cfg, err := shardingcfg.ParseConfig(shardingConfig, 1)
-	if err != nil {
-		return nil
+	ns, ok := h.namespacesExister.GetNamespace(nsName)
+	if !ok {
+		h.logger.WithField("namespace", nsName).Warnf("refusing class %q: %v", className, namespaces.ErrNotFound)
+		return namespaces.ErrNotFound
 	}
-	if cfg.DesiredCount != 1 {
-		return fmt.Errorf("desiredCount is limited to 1 (got %d)", cfg.DesiredCount)
-	}
-	return nil
+	return h.parser.parseClassWithNodeCount(cls, len(ns.HomeNodes))
 }
 
 // namespaceCandidates returns every home node that is a storage candidate, in
@@ -314,7 +293,7 @@ func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]st
 	}
 	got, ok := h.namespacesExister.GetNamespace(ns)
 	if !ok {
-		return refuse(logger, errors.New("namespace not found"))
+		return refuse(logger, namespaces.ErrNotFound)
 	}
 	if err := h.checkNamespaceFactor(got, factor); err != nil {
 		return nil, err
@@ -342,7 +321,7 @@ func (h *Handler) checkNamespaceFactor(ns api.Namespace, factor int64) error {
 }
 
 // checkClassFactor runs checkNamespaceFactor against the namespace of
-// className, and passes an unqualified class or a namespace not found.
+// className, and passes an unqualified class.
 func (h *Handler) checkClassFactor(className string, factor int64) error {
 	nsName := namespacing.NamespaceFromQualified(className)
 	if nsName == "" {
@@ -350,7 +329,7 @@ func (h *Handler) checkClassFactor(className string, factor int64) error {
 	}
 	ns, ok := h.namespacesExister.GetNamespace(nsName)
 	if !ok {
-		return nil
+		return namespaces.ErrNotFound
 	}
 	return h.checkNamespaceFactor(ns, factor)
 }
@@ -661,7 +640,7 @@ func (h *Handler) updateClass(ctx context.Context, className string, updated *mo
 		updated.ObjectTTLConfig = ttlConfig
 	}
 
-	if err := h.parser.ParseClass(updated); err != nil {
+	if err := h.parseClassCountingHomeNodes(updated, className); err != nil {
 		return err
 	}
 

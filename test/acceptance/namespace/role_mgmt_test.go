@@ -903,7 +903,7 @@ func TestNamespaceHasPermissionOperatorOnLocalRole(t *testing.T) {
 func TestNamespaceDeleteCascadesRBAC(t *testing.T) {
 	t.Parallel()
 	ns := uniqueNS()
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 	uKey := createNamespacedUser(t, "casc", ns, adminKey)
 
 	helper.CreateRole(t, uKey, readCollectionsRole("temp", "*"))
@@ -1594,8 +1594,8 @@ func TestNamespaceGlobalAdminDeniedGroupOps(t *testing.T) {
 func TestNamespaceForeignNamespaceDisclosure(t *testing.T) {
 	t.Parallel()
 	ns1, ns2 := uniqueNS(), uniqueNS()
-	helper.CreateNamespace(t, ns1, adminKey)
-	helper.CreateNamespace(t, ns2, adminKey)
+	createNamespace(t, ns1)
+	createNamespace(t, ns2)
 	t.Cleanup(func() {
 		helper.DeleteNamespace(t, ns1, adminKey)
 		helper.DeleteNamespace(t, ns2, adminKey)

@@ -31,8 +31,8 @@ import (
 func twoNamespaces(t *testing.T) (ns1, ns2, user1Key, user2Key string) {
 	t.Helper()
 	ns1, ns2 = uniqueNS(), uniqueNS()
-	helper.CreateNamespace(t, ns1, adminKey)
-	helper.CreateNamespace(t, ns2, adminKey)
+	createNamespace(t, ns1)
+	createNamespace(t, ns2)
 	t.Cleanup(func() {
 		helper.DeleteNamespace(t, ns1, adminKey)
 		helper.DeleteNamespace(t, ns2, adminKey)

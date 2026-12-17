@@ -36,6 +36,7 @@ func TestAddClass_WithShardLimit(t *testing.T) {
 		name         string
 		shardCap     int
 		desiredCount int
+		namespaced   bool
 		expectExceed bool
 	}{
 		{name: "cap unset (-1) → no enforcement", shardCap: -1, desiredCount: 100, expectExceed: false},
@@ -43,11 +44,19 @@ func TestAddClass_WithShardLimit(t *testing.T) {
 		{name: "exact at cap", shardCap: 1, desiredCount: 1, expectExceed: false},
 		{name: "one over cap", shardCap: 1, desiredCount: 2, expectExceed: true},
 		{name: "many over cap", shardCap: 2, desiredCount: 8, expectExceed: true},
+		{name: "one over cap, namespaced class", shardCap: 1, desiredCount: 2, namespaced: true, expectExceed: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			handler, fakeMgr := newTestHandler(t, &fakeDB{})
+			var principal *models.Principal
+			if tt.namespaced {
+				handler, fakeMgr = newTestHandlerWithNamespaces(t, true)
+				handler.namespacesExister = homeNodes("node-1")
+				fakeMgr.storageCandidates = []string{"node-1"}
+				principal = namespacedPrincipal("customer1")
+			}
 			handler.config.UsageLimits.MaxShardsPerCollection = runtime.NewDynamicValue(tt.shardCap)
 			handler.schemaConfig.MaximumAllowedCollectionsCount = runtime.NewDynamicValue(-1)
 
@@ -64,7 +73,7 @@ func TestAddClass_WithShardLimit(t *testing.T) {
 				},
 			}
 
-			_, _, err := handler.AddClass(context.Background(), nil, class)
+			_, _, err := handler.AddClass(context.Background(), principal, class)
 			if tt.expectExceed {
 				require.Error(t, err)
 				le, ok := usagelimits.AsLimitExceeded(err)

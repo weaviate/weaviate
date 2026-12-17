@@ -313,8 +313,9 @@ type Config struct {
 	// Valid values: "hnsw", "flat", "dynamic", "hfresh".
 	DefaultVectorIndexType *runtime.DynamicValue[string] `json:"default_vector_index" yaml:"default_vector_index"`
 
-	// New classes will be created with this shard count instead of the cluster node count.
-	// A value of 0 means use the cluster node count (default behavior).
+	// New classes will be created with this shard count where it is above 0.
+	// A value of 0 (default) means the cluster node count, or for a namespaced
+	// class the number of its namespace's home nodes.
 	DefaultShardingCount *runtime.DynamicValue[int] `json:"default_sharding_count" yaml:"default_sharding_count"`
 
 	QueryBitmapBufsMaxMemory  int `json:"query_bitmap_bufs_max_memory" yaml:"query_bitmap_bufs_max_memory"`
