@@ -106,7 +106,8 @@ type RebalancePlannerDeps struct {
 	// CurrentTerm is the Raft term the run records; the FSM refuses a completion
 	// whose log entry has another term.
 	CurrentTerm func() uint64
-	// ReadyToPlan is IsLeader() && Ready() && FSMHasCaughtUp().
+	// ReadyToPlan is true on a leader that is ready, has replayed its startup
+	// log, and has applied the log it inherited in its current term.
 	ReadyToPlan func() bool
 	// Enabled is true when both replica movement and rebalancing are enabled.
 	Enabled func() bool
@@ -222,10 +223,8 @@ func New(cfg Config, svrMetrics *monitoring.GRPCServerMetrics) *Service {
 				return rn.CurrentTerm()
 			},
 			// The loop runs on every node; a pass on a follower ends here.
-			ReadyToPlan: func() bool {
-				return raft.store.IsLeader() && raft.store.Ready() && raft.store.FSMHasCaughtUp()
-			},
-			Enabled: func() bool { return movementEnabled() && rebalanceEnabled() },
+			ReadyToPlan: raft.readyToPlan,
+			Enabled:     func() bool { return movementEnabled() && rebalanceEnabled() },
 		})
 		if err != nil {
 			// Reachable only with a nil dependency.

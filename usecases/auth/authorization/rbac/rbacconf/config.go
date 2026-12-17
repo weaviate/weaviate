@@ -91,20 +91,32 @@ func (c *Config) NormalizeGroups() []string {
 	return trimmed
 }
 
+// DropBlankUsers drops blank configured users, e.g. from a trailing comma, which
+// casbin never binds.
+func (c *Config) DropBlankUsers() {
+	for _, users := range []*[]string{&c.RootUsers, &c.AdminUsers, &c.ViewerUsers} {
+		*users = slices.DeleteFunc(*users, func(user string) bool { return strings.TrimSpace(user) == "" })
+	}
+}
+
 // IsRootUser reports whether a principal with the given username and groups
 // would be granted the root role via the static RootUsers/RootGroups
 // bindings. username must be the same form casbin sees — i.e. the
-// namespace-qualified name on namespace-enabled clusters. RootGroups must
-// have been through NormalizeGroups.
+// namespace-qualified name on namespace-enabled clusters. Blank configured
+// entries, e.g. from a trailing comma, match nobody, as applyPredefinedRoles
+// never binds them.
 func (c Config) IsRootUser(username string, groups []string) bool {
 	for _, group := range groups {
 		// Casbin compares conv.PrefixGroupName forms, which are equal exactly when the names are equal after one trim.
 		claim := conv.TrimGroupNamePrefix(group)
 		for _, root := range c.RootGroups {
+			if strings.TrimSpace(root) == "" {
+				continue
+			}
 			if claim == conv.TrimGroupNamePrefix(root) {
 				return true
 			}
 		}
 	}
-	return slices.Contains(c.RootUsers, username)
+	return strings.TrimSpace(username) != "" && slices.Contains(c.RootUsers, username)
 }
