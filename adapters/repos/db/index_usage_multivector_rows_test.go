@@ -28,7 +28,9 @@ import (
 	"github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/diskio"
 	"github.com/weaviate/weaviate/entities/models"
+	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	entflat "github.com/weaviate/weaviate/entities/vectorindex/flat"
+	enthfresh "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
@@ -49,6 +51,7 @@ func TestIndex_UsageForCollection_MultiVectorRows(t *testing.T) {
 		tokenDim int
 		tokens   func(i int) int
 		muvera   bool
+		hfresh   bool
 		wantRows []types.Dimensionality
 		// wantReported defaults to wantRows
 		wantReported []types.Dimensionality
@@ -92,6 +95,19 @@ func TestIndex_UsageForCollection_MultiVectorRows(t *testing.T) {
 			},
 			wantReported: []types.Dimensionality{{Dimensions: muvera.EncodedDimensions(), Count: objectCount}},
 		},
+		{
+			name:     "hfresh muvera with differing token counts",
+			tokenDim: 32,
+			tokens:   func(i int) int { return 2 + i%3 },
+			muvera:   true,
+			hfresh:   true,
+			wantRows: []types.Dimensionality{
+				{Dimensions: 64, Count: 7},
+				{Dimensions: 96, Count: 7},
+				{Dimensions: 128, Count: 6},
+			},
+			wantReported: []types.Dimensionality{{Dimensions: muvera.EncodedDimensions(), Count: objectCount}},
+		},
 	}
 
 	for _, tt := range tests {
@@ -106,11 +122,18 @@ func TestIndex_UsageForCollection_MultiVectorRows(t *testing.T) {
 			if tt.muvera {
 				multiCfg.Multivector.MuveraConfig = muvera
 			}
+			var multiVectorCfg schemaConfig.VectorIndexConfig = multiCfg
+			if tt.hfresh {
+				// hfresh sets only the muvera flag
+				hfreshCfg := enthfresh.NewDefaultUserConfig()
+				hfreshCfg.Multivector.MuveraConfig = muvera
+				multiVectorCfg = hfreshCfg
+			}
 			singleCfg := entflat.NewDefaultUserConfig()
 
 			index, vectorConfigs := setupPopulatedLazyIndex(ctx, t, usageIndexParams{
 				namedVectors: map[string]models.VectorConfig{
-					multiVector:  {VectorIndexType: multiCfg.IndexType(), VectorIndexConfig: multiCfg},
+					multiVector:  {VectorIndexType: multiVectorCfg.IndexType(), VectorIndexConfig: multiVectorCfg},
 					singleVector: {VectorIndexType: singleCfg.IndexType(), VectorIndexConfig: singleCfg},
 				},
 				vectorDimensions:  tt.tokenDim,
@@ -141,6 +164,14 @@ func TestIndex_UsageForCollection_MultiVectorRows(t *testing.T) {
 			}
 			assertReport := func(t *testing.T, shardUsage *types.ShardUsage) {
 				t.Helper()
+				for _, vectorUsage := range shardUsage.NamedVectors {
+					if vectorUsage.Name == multiVector {
+						require.NotNil(t, vectorUsage.MultiVectorConfig)
+						assert.True(t, vectorUsage.MultiVectorConfig.Enabled)
+						require.NotNil(t, vectorUsage.MultiVectorConfig.MuveraConfig)
+						assert.Equal(t, tt.muvera, vectorUsage.MultiVectorConfig.MuveraConfig.Enabled)
+					}
+				}
 				assert.Equal(t, tt.wantReported, reported(t, shardUsage, multiVector))
 				assert.Equal(t, []types.Dimensionality{{Dimensions: tt.tokenDim, Count: objectCount}},
 					reported(t, shardUsage, singleVector), "a single vector keeps its one entry")
@@ -201,9 +232,12 @@ func TestIndex_UsageForCollection_MultiVectorRows(t *testing.T) {
 			assertReport(t, unloaded.Shards[0])
 
 			assert.Equal(t, loaded.Shards[0].NamedVectors, unloaded.Shards[0].NamedVectors)
-			assert.Equal(t, loaded.Shards[0].VectorStorageBytes, unloaded.Shards[0].VectorStorageBytes)
 			assert.Equal(t, loaded.Shards[0].ObjectsStorageBytes, unloaded.Shards[0].ObjectsStorageBytes)
-			assert.Equal(t, loaded.Shards[0].FullShardStorageBytes, unloaded.Shards[0].FullShardStorageBytes)
+			if !tt.hfresh {
+				// hfresh flushes one more segment of its own state on shutdown
+				assert.Equal(t, loaded.Shards[0].VectorStorageBytes, unloaded.Shards[0].VectorStorageBytes)
+				assert.Equal(t, loaded.Shards[0].FullShardStorageBytes, unloaded.Shards[0].FullShardStorageBytes)
+			}
 			assert.GreaterOrEqual(t, unloaded.Shards[0].VectorStorageBytes, uint64(multiVectorFloats+singleVectorFloats)*4)
 		})
 	}

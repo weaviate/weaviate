@@ -39,6 +39,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modelsext"
 	"github.com/weaviate/weaviate/entities/schema"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
+	enthfresh "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
@@ -689,37 +690,49 @@ func emptyShardUsageWithNameAndActivity(shardName, activity string, lazyUnloaded
 	}
 }
 
-// muveraEncodedDimensions returns the MUVERA-encoded dimensionality for HNSW configs with MUVERA enabled, 0 otherwise
+// multivectorConfig returns the multi-vector settings of an HNSW or HFresh config.
+func multivectorConfig(vectorConfig schemaConfig.VectorIndexConfig) enthnsw.MultivectorConfig {
+	switch cfg := vectorConfig.(type) {
+	case enthnsw.UserConfig:
+		return cfg.Multivector
+	case enthfresh.UserConfig:
+		// hfresh only stores multi-vectors MUVERA-encoded and reads the muvera flag alone
+		cfg.Multivector.Enabled = cfg.Multivector.MuveraConfig.Enabled
+		return cfg.Multivector
+	}
+	return enthnsw.MultivectorConfig{}
+}
+
+// muveraEncodedDimensions returns the MUVERA-encoded dimensionality for configs with MUVERA enabled, 0 otherwise
 func (i *Index) muveraEncodedDimensions(shardName, targetVector string, vectorConfig schemaConfig.VectorIndexConfig) int {
-	hnswConfig, ok := vectorConfig.(enthnsw.UserConfig)
-	if !ok || !hnswConfig.Multivector.MuveraEnabled() {
+	multivector := multivectorConfig(vectorConfig)
+	if !multivector.MuveraEnabled() {
 		return 0
 	}
-	encodedDimensions := hnswConfig.Multivector.MuveraConfig.EncodedDimensions()
+	encodedDimensions := multivector.MuveraConfig.EncodedDimensions()
 	if encodedDimensions == 0 {
 		i.logger.WithFields(logrus.Fields{
 			"class":         i.Config.ClassName.String(),
 			"shard":         shardName,
 			"target_vector": targetVector,
 		}).Warnf("muvera config yields no encoded dimensionality (ksim %d, repetitions %d, dprojections %d); reporting raw vector dimensions",
-			hnswConfig.Multivector.MuveraConfig.KSim, hnswConfig.Multivector.MuveraConfig.Repetitions,
-			hnswConfig.Multivector.MuveraConfig.DProjections)
+			multivector.MuveraConfig.KSim, multivector.MuveraConfig.Repetitions, multivector.MuveraConfig.DProjections)
 	}
 	return encodedDimensions
 }
 
 func multiVectorConfigFromConfig(vectorConfig schemaConfig.VectorIndexConfig) *types.MultiVectorConfig {
-	hnswConfig, ok := vectorConfig.(enthnsw.UserConfig)
-	if !ok || !hnswConfig.Multivector.Enabled {
+	multivector := multivectorConfig(vectorConfig)
+	if !multivector.Enabled {
 		return &types.MultiVectorConfig{Enabled: false}
 	}
 	return &types.MultiVectorConfig{
 		Enabled: true,
 		MuveraConfig: &types.MuveraConfig{
-			Enabled:      hnswConfig.Multivector.MuveraConfig.Enabled,
-			KSim:         hnswConfig.Multivector.MuveraConfig.KSim,
-			DProjections: hnswConfig.Multivector.MuveraConfig.DProjections,
-			Repetitions:  hnswConfig.Multivector.MuveraConfig.Repetitions,
+			Enabled:      multivector.MuveraConfig.Enabled,
+			KSim:         multivector.MuveraConfig.KSim,
+			DProjections: multivector.MuveraConfig.DProjections,
+			Repetitions:  multivector.MuveraConfig.Repetitions,
 		},
 	}
 }
