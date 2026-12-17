@@ -519,64 +519,67 @@ func (ri *Index) queryReplicas(
 
 	// Each replica is asked once, then each retry goes to the next replica that
 	// failed in a way a retry can clear, after a backoff, like Envoy's
-	// previous_hosts retry predicate. The replicas share one replica's budget:
-	// maxRetries retries, ending retryTime after the first ask even mid-retry.
-	// The first round is never cut short: it is the failover.
-	retryCtx, cancel := context.WithTimeout(ctx, retryTime)
-	defer cancel()
-	queue := replicas
+	// previous_hosts retry predicate. The replicas share maxRetries retries, but
+	// each has its own retryTime, so one that hangs costs no other its retries.
+	type candidate struct {
+		replicaHost
+		left time.Duration // of its retryTime, spent by its asks and the waits before them
+	}
+	queue := make([]candidate, 0, len(replicas))
+	for _, r := range replicas {
+		queue = append(queue, candidate{r, retryTime})
+	}
 	var bo backoff.BackOff
 	for attempt := 0; len(queue) > 0 && attempt < len(replicas)+maxRetries; attempt++ {
 		r := queue[0]
 		queue = queue[1:]
-		askCtx := ctx
 		if attempt >= len(replicas) {
 			if bo == nil {
 				bo = newRetryBackOff()
 			}
-			if errC := sleep(retryCtx, bo.NextBackOff()); errC != nil {
-				if ctx.Err() != nil {
-					return nil, node, ctx.Err()
-				}
-				break // the retry time is spent
+			wait := bo.NextBackOff()
+			if r.left -= wait; r.left <= 0 {
+				continue
 			}
-			askCtx = retryCtx
+			sleep(ctx, wait)
 		}
 		node = r.node
 		if errC := ctx.Err(); errC != nil {
 			return nil, node, errC
 		}
-		if resp, err = do(askCtx, r.node, r.host); err == nil {
+		start := time.Now()
+		askCtx, cancel := context.WithTimeout(ctx, r.left)
+		resp, err = do(askCtx, r.node, r.host)
+		cancel()
+		if err == nil {
 			return resp, node, nil
 		}
-		if retryable(err) {
+		r.left -= time.Since(start)
+		if retryable(err) && r.left > 0 {
 			queue = append(queue, r)
 		}
 	}
 	return resp, node, err
 }
 
-// maxRetries is the client's MAX_RETRIES: the retries one replica used to get.
-const maxRetries = 9
+const (
+	maxRetries = 9                // the client's MAX_RETRIES
+	retryTime  = 20 * time.Second // the client's QUERY_TIMEOUT_VALUE
+)
 
-// retryTime is the client's QUERY_TIMEOUT_VALUE, which bounded one replica's
-// retries; tests shorten it.
-var retryTime = 20 * time.Second
-
-// newRetryBackOff matches the client's retry backoff; tests shorten it.
+// newRetryBackOff matches the client's retry backoff; a test counts its waits.
 var newRetryBackOff = func() backoff.BackOff {
 	return backoff.NewExponentialBackOff(backoff.WithInitialInterval(100*time.Millisecond),
 		backoff.WithMaxInterval(10*time.Second), backoff.WithMaxElapsedTime(0))
 }
 
-func sleep(ctx context.Context, d time.Duration) error {
+// sleep waits for d or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
 	case <-t.C:
-		return ctx.Err() // both may be ready: an ended context wins
 	}
 }
 

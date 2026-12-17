@@ -16,10 +16,12 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -193,55 +195,96 @@ type countingBackOff struct{ waits *int }
 func (b countingBackOff) NextBackOff() time.Duration { *b.waits++; return 0 }
 func (countingBackOff) Reset()                       {}
 
-// Retries end retryTime after the first ask, even one still running, as the
-// client's timeout ended one replica's retries. The first round is never cut.
-func TestQueryReplicasEndsRetriesAfterTheRetryTime(t *testing.T) {
-	restoreTime, restoreBackOff := retryTime, newRetryBackOff
-	t.Cleanup(func() { retryTime, newRetryBackOff = restoreTime, restoreBackOff })
-	retryTime = 300 * time.Millisecond
-	newRetryBackOff = func() backoff.BackOff { return &backoff.ZeroBackOff{} }
-
-	tests := []struct {
+// Each replica has its own retryTime, as when the client retried it: a search
+// succeeds whenever one replica would on its own, however the others fail, and
+// never takes longer than asking them one after the other.
+func TestQueryReplicasGivesEachReplicaItsOwnTime(t *testing.T) {
+	after := func(ctx context.Context, d time.Duration, err error) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
+			return err
+		}
+	}
+	kinds := []struct {
 		name     string
-		replicas int
-		first    time.Duration // how long each first ask takes before failing retryably
-		retries  int           // retries that start before the time is spent
+		recovers bool
+		ask      func(ctx context.Context, n int) error // n counts the asks before
 	}{
-		// the retry hangs until the time ends it
-		{"one replica", 1, 0, 1},
-		// the first round outlasts the retry time, so no retry starts
-		{"a slow first round", 2, 200 * time.Millisecond, 0},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			resolver, schema := newFakeResolver(0, tc.replicas), newFakeSchema(0, tc.replicas)
-			rindex := Index{"C", &schema, nil, nil, &resolver}
-			asks := 0
-			start := time.Now()
-			_, _, err := rindex.queryReplicas(context.Background(), "S", func(ctx context.Context, _, _ string) (interface{}, error) {
-				asks++
-				if asks <= tc.replicas {
-					_, cut := ctx.Deadline()
-					require.False(t, cut, "the first round is never cut short")
-					time.Sleep(tc.first)
-					return nil, errRetryable{}
-				}
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-time.After(10 * time.Second):
-					return nil, errRetryable{}
-				}
-			}, "")
-			require.Equal(t, tc.replicas+tc.retries, asks)
-			if tc.retries > 0 {
-				require.ErrorIs(t, err, context.DeadlineExceeded, "the running retry is cut at the retry time")
-				require.Less(t, time.Since(start), 5*time.Second)
-			} else {
-				require.ErrorIs(t, err, errRetryable{})
+		{"answers", true, func(context.Context, int) error { return nil }},
+		{"answers late", true, func(ctx context.Context, _ int) error { return after(ctx, 19*time.Second, nil) }},
+		{"sheds once", true, func(_ context.Context, n int) error {
+			if n < 1 {
+				return errRetryable{}
 			}
-		})
+			return nil
+		}},
+		{"sheds twice", true, func(_ context.Context, n int) error {
+			if n < 2 {
+				return errRetryable{}
+			}
+			return nil
+		}},
+		{"fails once after 8s", true, func(ctx context.Context, n int) error {
+			if n < 1 {
+				return after(ctx, 8*time.Second, errRetryable{})
+			}
+			return nil
+		}},
+		{"fails after 8s", false, func(ctx context.Context, _ int) error { return after(ctx, 8*time.Second, errRetryable{}) }},
+		{"fails after 2s", false, func(ctx context.Context, _ int) error { return after(ctx, 2*time.Second, errRetryable{}) }},
+		{"sheds", false, func(context.Context, int) error { return errRetryable{} }},
+		{"hangs", false, func(ctx context.Context, _ int) error { return after(ctx, retryTime, context.DeadlineExceeded) }},
+		{"sheds once, then hangs", false, func(ctx context.Context, n int) error {
+			if n < 1 {
+				return errRetryable{}
+			}
+			return after(ctx, retryTime, context.DeadlineExceeded)
+		}},
+		{"refuses", false, func(context.Context, int) error { return errAny }},
 	}
+
+	var combos [][]int
+	for a := range kinds {
+		combos = append(combos, []int{a})
+		for b := a; b < len(kinds); b++ {
+			combos = append(combos, []int{a, b})
+			for c := b; c < len(kinds); c++ {
+				combos = append(combos, []int{a, b, c})
+			}
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		for _, combo := range combos {
+			var names []string
+			recovers := false
+			for _, k := range combo {
+				names = append(names, kinds[k].name)
+				recovers = recovers || kinds[k].recovers
+			}
+			resolver, schema := newFakeResolver(0, len(combo)), newFakeSchema(0, len(combo))
+			rindex := Index{"C", &schema, nil, nil, &resolver}
+			for range 20 { // the order is random
+				asked := map[string]int{}
+				start := time.Now()
+				_, _, err := rindex.queryReplicas(context.Background(), "S", func(ctx context.Context, node, _ string) (interface{}, error) {
+					n := asked[node]
+					asked[node]++
+					return node, kinds[combo[node[1]-'0']].ask(ctx, n)
+				}, "")
+				if recovers {
+					assert.NoError(t, err, names)
+				} else {
+					assert.Error(t, err, names)
+				}
+				assert.LessOrEqual(t, time.Since(start), time.Duration(len(combo))*retryTime, names)
+				if t.Failed() {
+					return
+				}
+			}
+		}
+	})
 }
 
 // Every order of the replicas that can be asked is equally likely, so neither
