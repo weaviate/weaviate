@@ -89,11 +89,11 @@ type deleteIndex struct {
 	// place since a search last built its list. rebuilt marks the vectors
 	// whose list a search built again, and substitutes holds, by doc id, the
 	// substitutes its list was given since. sub counts what the substitution
-	// did, and trial what its rehearsals did, which change nothing.
+	// did.
 	lost        []uint16
 	rebuilt     []bool
 	substitutes map[uint64][]uint32
-	sub, trial  substituteStats
+	sub         substituteStats
 	// placed has the substitution put every substitute at the place its exact
 	// distance gives it among the edges a vector keeps, as the cleanup of the
 	// index on disk does (growClean.substitute), and not at the end of its
@@ -351,28 +351,6 @@ func (d *deleteIndex) refresh(ctx context.Context) (refreshStats, error) {
 		return stats, err
 	}
 	return stats, d.checkLists(docIDs, "refresh")
-}
-
-// repair is the first phase of the maintenance pass of v6.1: every live
-// vector withDeadEdges lists when it starts builds its list of edges again,
-// by search, as the refresh does. While it runs the deleted vectors are
-// navigable, as in cell 1b: a deleted member that is still in its posting is
-// scored and its edges are followed, and an edge that leads to a deleted
-// vector has it scored. None of them is ever a candidate, so none enters a
-// list: that is checked. The search goes back to what it was when the phase
-// ends.
-func (d *deleteIndex) repair(ctx context.Context, num, den int) (refreshStats, error) {
-	st := d.s.st
-	sources, skip := st.deletedAsSources, st.skipDeletedEndpoints
-	st.deletedAsSources, st.skipDeletedEndpoints = true, false
-	defer func() { st.deletedAsSources, st.skipDeletedEndpoints = sources, skip }()
-
-	docIDs := d.withDeadEdges(num, den)
-	stats, err := d.s.refreshEdges(ctx, docIDs)
-	if err != nil {
-		return stats, err
-	}
-	return stats, d.checkLists(docIDs, "repair")
 }
 
 // eliminate is the second phase of the maintenance pass of v6.1, over the
