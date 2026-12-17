@@ -159,6 +159,14 @@ func closeDroppedShard(t *testing.T, s *Shard) {
 	require.NoError(t, s.counter.Close())
 }
 
+// closeDroppedShardWithQueues closes what a drop that panicked before dropping the queues left open.
+func closeDroppedShardWithQueues(t *testing.T, s *Shard) {
+	t.Helper()
+	require.NoError(t, s.ForEachVectorQueue(func(_ string, q *VectorIndexQueue) error { return q.Close(testCtx()) }))
+	require.NoError(t, s.ForEachGeoQueue(func(_ string, q *VectorIndexQueue) error { return q.Close(testCtx()) }))
+	closeDroppedShard(t, s)
+}
+
 type teardownGauges struct {
 	legacy  shardGauges
 	labeled map[monitoring.ShardRegistration]shardGauges
@@ -224,6 +232,16 @@ func requireTeardownPanicReported(t *testing.T, logs *logrustest.Hook, s *Shard,
 		}
 	}
 	require.Failf(t, "no error log names the torn shard", "shard %q", s.ID())
+}
+
+func requireCycleCallbacksInactive(t *testing.T, s *Shard) {
+	t.Helper()
+	cb := s.cycleCallbacks
+	require.False(t, cb.compactionCallbacksCtrl.IsActive())
+	require.False(t, cb.compactionAuxCallbacksCtrl.IsActive())
+	require.False(t, cb.flushCallbacksCtrl.IsActive())
+	require.False(t, cb.vectorCombinedCallbacksCtrl.IsActive())
+	require.False(t, cb.geoPropsCombinedCallbacksCtrl.IsActive())
 }
 
 func requireReopensWithObject(t *testing.T, idx *Index, id strfmt.UUID) {
@@ -623,6 +641,13 @@ var stickyPanicPoints = []struct {
 		arm:          armTeardownGeoPanic,
 		closeDropped: func(*testing.T, *Shard) {},
 	},
+	{
+		name: "async replication stop panics on every call",
+		arm: func(t *testing.T, s *Shard) {
+			armAsyncReplicationStopPanic(t, s, func() bool { return true })
+		},
+		closeDropped: closeDroppedShardWithQueues,
+	},
 }
 
 type dropTarget struct {
@@ -694,7 +719,7 @@ func TestShard_DropWhosePanicRepeatsRemovesTheShardDir(t *testing.T) {
 
 						require.ErrorContains(t, dr.drop(d), "panic occurred")
 						disarmTeardownPanic(t, d.shard)
-						require.False(t, d.shard.cycleCallbacks.vectorCombinedCallbacksCtrl.IsActive())
+						requireCycleCallbacksInactive(t, d.shard)
 						require.Nil(t, d.index.shards.Load(d.name))
 						require.Equal(t, movedGauges(gauges, d.shard.registration, -1, 0), readShardGauges(metrics))
 						_, err := os.Stat(shardPath(d.index.path(), d.name))
