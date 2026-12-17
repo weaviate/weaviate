@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -665,6 +666,7 @@ func TestWaitAndAddPanicsByName_ReportsEachErrorOnce(t *testing.T) {
 
 func TestShardOperations_ReportEveryRecoveredPanicUnderItsShard(t *testing.T) {
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+	const tornCause = "injected vector index shutdown failure"
 	loaded := func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) *Shard {
 		_, release, err := f.index.GetShard(testCtx(), name)
 		require.NoError(t, err)
@@ -688,59 +690,101 @@ func TestShardOperations_ReportEveryRecoveredPanicUnderItsShard(t *testing.T) {
 		replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return panickingDropVectorIndex{v} })
 		t.Cleanup(func() { closeDroppedShard(t, s) })
 	}
-	shardCounts := []struct {
-		name   string
-		state  func() *sharding.State
-		shards int
+	tearByFailedShutdown := func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
+		s := loaded(t, f, name, lazy)
+		replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return failingShutdownVectorIndex{v} })
+		require.False(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
+		require.ErrorContains(t, s.teardownError(), tornCause)
+	}
+	requireLoaded := func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
+		require.True(t, lazy.isLoaded())
+	}
+	requireUnloaded := func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
+		require.False(t, lazy.isLoaded())
+	}
+	requireRemoved := func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
+		require.Nil(t, f.index.shards.Load(name))
+		_, err := os.Stat(shardPath(f.index.path(), name))
+		require.ErrorIs(t, err, os.ErrNotExist)
+	}
+	cases := []struct {
+		name      string
+		state     func() *sharding.State
+		panicking int
+		torn      int
 	}{
-		{name: "one shard", state: singleShardState, shards: 1},
-		{name: "three shards", state: multiShardState, shards: 3},
+		{name: "one of one panics", state: singleShardState, panicking: 1},
+		{name: "three of three panic", state: multiShardState, panicking: 3},
+		{name: "one of three panics", state: multiShardState, panicking: 1},
+		{name: "one of three panics, one was torn by a failed shutdown", state: multiShardState, panicking: 1, torn: 1},
 	}
 	tests := []struct {
-		name string
-		arm  func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard)
-		op   func(f *addPropertyLazyFixture, names []string) error
+		name         string
+		loadFirst    bool
+		tornReported bool
+		arm          func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard)
+		reached      func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard)
+		op           func(f *addPropertyLazyFixture, names []string) error
 	}{
-		{name: "HOT apply", arm: armLoadPanic, op: func(f *addPropertyLazyFixture, names []string) error {
+		{name: "HOT apply", tornReported: true, arm: armLoadPanic, reached: requireLoaded, op: func(f *addPropertyLazyFixture, names []string) error {
 			return f.migrator.UpdateTenantsForProcess(testCtx(), f.schemaClass, tenantUpdate(models.TenantActivityStatusHOT, names...))
 		}},
-		{name: "COLD apply", arm: armTeardownPanic, op: func(f *addPropertyLazyFixture, names []string) error {
+		{name: "COLD apply", loadFirst: true, tornReported: true, arm: armTeardownPanic, reached: requireUnloaded, op: func(f *addPropertyLazyFixture, names []string) error {
 			return f.migrator.UpdateTenants(testCtx(), f.schemaClass, tenantUpdate(models.TenantActivityStatusCOLD, names...), false)
 		}},
-		{name: "FROZEN apply", arm: armDropPanic, op: func(f *addPropertyLazyFixture, names []string) error {
+		{name: "FROZEN apply", loadFirst: true, arm: armDropPanic, reached: requireRemoved, op: func(f *addPropertyLazyFixture, names []string) error {
 			return f.migrator.UpdateTenants(testCtx(), f.schemaClass, tenantUpdate(models.TenantActivityStatusFROZEN, names...), false)
 		}},
-		{name: "tenant delete", arm: armDropPanic, op: func(f *addPropertyLazyFixture, names []string) error {
+		{name: "tenant delete", loadFirst: true, arm: armDropPanic, reached: requireRemoved, op: func(f *addPropertyLazyFixture, names []string) error {
 			tenants := make([]*models.Tenant, 0, len(names))
 			for _, name := range names {
 				tenants = append(tenants, &models.Tenant{Name: name})
 			}
 			return f.migrator.DeleteTenants(testCtx(), f.schemaClass.Class, tenants)
 		}},
-		{name: "index drop", arm: armDropPanic, op: func(f *addPropertyLazyFixture, _ []string) error {
+		{name: "index drop", loadFirst: true, arm: armDropPanic, reached: requireRemoved, op: func(f *addPropertyLazyFixture, _ []string) error {
 			return f.index.drop()
 		}},
-		{name: "index shutdown", arm: armTeardownPanic, op: func(f *addPropertyLazyFixture, _ []string) error {
+		{name: "index shutdown", loadFirst: true, tornReported: true, arm: armTeardownPanic, reached: requireUnloaded, op: func(f *addPropertyLazyFixture, _ []string) error {
 			return f.index.Shutdown(testCtx())
 		}},
 	}
-	for _, sc := range shardCounts {
+	for _, c := range cases {
 		for _, tt := range tests {
-			t.Run(sc.name+"/"+tt.name, func(t *testing.T) {
-				f := newAddPropertyLazyFixture(t, "ManyPanics", sc.state(), withShardUnloader(newFakeShardUnloader()))
-				var names []string
-				for name, lazy := range f.coldShards(t) {
-					tt.arm(t, f, name, lazy)
-					names = append(names, name)
+			t.Run(c.name+"/"+tt.name, func(t *testing.T) {
+				f := newAddPropertyLazyFixture(t, "ManyPanics", c.state(), withShardUnloader(newFakeShardUnloader()))
+				shards := f.coldShards(t)
+				names := slices.Sorted(maps.Keys(shards))
+				panicking, torn, healthy := names[:c.panicking], names[c.panicking:c.panicking+c.torn], names[c.panicking+c.torn:]
+				for _, name := range panicking {
+					tt.arm(t, f, name, shards[name])
 				}
-				require.Len(t, names, sc.shards)
+				for _, name := range torn {
+					tearByFailedShutdown(t, f, name, shards[name])
+				}
+				for _, name := range healthy {
+					if tt.loadFirst {
+						loaded(t, f, name, shards[name])
+					}
+				}
 
 				err := tt.op(f, names)
 				require.Error(t, err)
-				for _, name := range names {
+				for _, name := range panicking {
 					require.Contains(t, err.Error(), `"`+name+`": {panic occurred`)
 				}
-				require.Equal(t, len(names), strings.Count(err.Error(), "panic occurred"), err.Error())
+				require.Equal(t, len(panicking), strings.Count(err.Error(), "panic occurred"), err.Error())
+				for _, name := range healthy {
+					require.NotContains(t, err.Error(), name)
+					tt.reached(t, f, name, shards[name])
+				}
+				for _, name := range torn {
+					if tt.tornReported {
+						require.Equal(t, 1, strings.Count(err.Error(), tornCause), err.Error())
+						continue
+					}
+					tt.reached(t, f, name, shards[name])
+				}
 			})
 		}
 	}
