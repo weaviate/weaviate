@@ -88,10 +88,6 @@ func createStorage(filePath string) error {
 }
 
 func Init(conf rbacconf.Config, policyPath string, authNconf config.Authentication, namespacesEnabled bool) (*casbin.SyncedCachedEnforcer, error) {
-	if !conf.Enabled {
-		return nil, nil
-	}
-
 	m, err := model.NewModelFromString(MODEL)
 	if err != nil {
 		return nil, fmt.Errorf("load rbac model: %w", err)
@@ -126,12 +122,27 @@ func Init(conf rbacconf.Config, policyPath string, authNconf config.Authenticati
 		return nil, err
 	}
 	versionParts := strings.Split(policyVersion, ".")
+	if len(versionParts) < 2 {
+		return nil, fmt.Errorf("policy version %q in %s has no minor part", policyVersion, rbacStoragePath)
+	}
 	minorVersion, err := strconv.Atoi(versionParts[1])
 	if err != nil {
 		return nil, err
 	}
 
 	if versionParts[0] == "1" && minorVersion < 30 {
+		// The upgrade drops assignments of users whose authentication method is
+		// off, which is likely while RBAC is off too.
+		if !conf.Enabled {
+			groupings, err := enforcer.GetGroupingPolicy()
+			if err != nil {
+				return nil, err
+			}
+			if len(groupings) > 0 {
+				return nil, errors.New("policy file from before v1.30 can only be upgraded with RBAC enabled")
+			}
+		}
+
 		if err := upgradePoliciesFrom129(enforcer, false); err != nil {
 			return nil, err
 		}

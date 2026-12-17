@@ -18,7 +18,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/weaviate/weaviate/client/authz"
 	"github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/test/docker"
@@ -27,9 +26,24 @@ import (
 )
 
 // TestRecreatedUserHasNoRolesOfUserDeletedWithRBACOff pins that a db user does
-// not inherit the roles of an earlier user with the same id. The delete runs
-// with RBAC disabled, so it cannot revoke the stored role assignments.
+// not inherit the roles of an earlier user with the same id when the delete runs
+// with RBAC disabled.
 func TestRecreatedUserHasNoRolesOfUserDeletedWithRBACOff(t *testing.T) {
+	tests := []struct {
+		name                     string
+		recreateWithRBACDisabled bool
+	}{
+		{name: "recreated after RBAC is enabled"},
+		{name: "recreated while RBAC is disabled", recreateWithRBACDisabled: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testRecreatedUserRoles(t, tt.recreateWithRBACDisabled)
+		})
+	}
+}
+
+func testRecreatedUserRoles(t *testing.T, recreateWithRBACDisabled bool) {
 	const (
 		adminUser = "admin-user"
 		adminKey  = "admin-key"
@@ -79,16 +93,23 @@ func TestRecreatedUserHasNoRolesOfUserDeletedWithRBACOff(t *testing.T) {
 	require.NoError(t, createClass("CreatedByFirstUser", oldKey))
 
 	restartWithRBAC("false")
+	roleCreatedWithRBACOff := "createdWithRBACOff"
+	helper.CreateRole(t, adminKey, &models.Role{Name: &roleCreatedWithRBACOff, Permissions: []*models.Permission{
+		{Action: &action, Collections: &models.PermissionCollections{Collection: &all}},
+	}})
 	helper.DeleteUser(t, userID, adminKey)
+	var newKey string
+	if recreateWithRBACDisabled {
+		newKey = helper.CreateUser(t, userID, adminKey)
+	}
 
 	restartWithRBAC("true")
-	// The assignment must still be stored, or the test proves nothing.
-	holders, err := helper.Client(t).Authz.GetUsersForRoleDeprecated(
-		authz.NewGetUsersForRoleDeprecatedParams().WithID(roleName), helper.CreateAuth(adminKey))
-	require.NoError(t, err)
-	require.Contains(t, holders.Payload, userID)
-
-	newKey := helper.CreateUser(t, userID, adminKey)
+	if !recreateWithRBACDisabled {
+		newKey = helper.CreateUser(t, userID, adminKey)
+	}
+	for _, role := range helper.GetRoles(t, adminKey) {
+		require.NotEqual(t, roleCreatedWithRBACOff, *role.Name)
+	}
 	require.Empty(t, helper.GetUser(t, userID, adminKey).Roles)
 	var forbidden *schema.SchemaObjectsCreateForbidden
 	require.ErrorAs(t, createClass("CreatedBySecondUser", newKey), &forbidden)
@@ -96,6 +117,9 @@ func TestRecreatedUserHasNoRolesOfUserDeletedWithRBACOff(t *testing.T) {
 	// A user that was never deleted keeps its role across the same restarts.
 	require.NoError(t, createClass("CreatedByKeptUser", keptKey))
 
+	// So does the new user, once it is given the role.
 	helper.AssignRoleToUser(t, adminKey, roleName, userID)
+	restartWithRBAC("true")
+	require.Equal(t, []string{roleName}, helper.GetUser(t, userID, adminKey).Roles)
 	require.NoError(t, createClass("CreatedBySecondUser", newKey))
 }

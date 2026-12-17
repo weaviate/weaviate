@@ -294,9 +294,12 @@ func (h *dynUserHandler) getUser(params users.GetUserInfoParams, principal *mode
 	}
 	response.DbUserType = &userType
 
-	existingRoles, err := h.dbUsers.GetRolesForUserOrGroup(internalKey, authentication.AuthTypeDb, false)
-	if err != nil {
-		return users.NewGetUserInfoInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("get roles: %w", err)))
+	var existingRoles map[string][]authorization.Policy
+	if h.rbacConfig.Enabled {
+		existingRoles, err = h.dbUsers.GetRolesForUserOrGroup(internalKey, authentication.AuthTypeDb, false)
+		if err != nil {
+			return users.NewGetUserInfoInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("get roles: %w", err)))
+		}
 	}
 
 	own := apikey.IsOwnUser(principal, internalKey)
@@ -640,7 +643,7 @@ func (h *dynUserHandler) deleteUser(params users.DeleteUserParams, principal *mo
 // revokeLeftoverRoles must run right before a new db user is created under
 // internalKey. Any role still assigned to that id was granted to someone else,
 // such as a deleted user whose roles were assigned while the delete ran or whose
-// delete ran with RBAC disabled.
+// delete ran with RBAC disabled on a version that did not revoke roles then.
 //
 // It returns [apikey.ErrUserExists] and revokes nothing if a concurrent create
 // took the id since the caller checked it: those roles belong to that user.

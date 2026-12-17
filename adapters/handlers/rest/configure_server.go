@@ -24,6 +24,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/handlers/graphql"
 	"github.com/weaviate/weaviate/adapters/handlers/graphql/utils"
+	"github.com/weaviate/weaviate/adapters/handlers/rest/authz"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/shutdownreport"
@@ -167,18 +168,26 @@ func configureAnonymousAccess(appState *state.State) *anonymous.Client {
 }
 
 func configureAuthorizer(appState *state.State) error {
-	if appState.ServerConfig.Config.Authorization.Rbac.Enabled {
-		// if rbac enforcer enabled, start forcing all requests using the casbin enforcer
-		rbacController, err := rbac.New(
-			filepath.Join(appState.ServerConfig.Config.Persistence.DataPath, config.DefaultRaftDir),
-			appState.ServerConfig.Config.Authorization.Rbac, appState.ServerConfig.Config.Authentication,
-			appState.ServerConfig.Config.Namespaces.Enabled,
-			appState.NamespacesController,
-			appState.Logger)
-		if err != nil {
+	rbacEnabled := appState.ServerConfig.Config.Authorization.Rbac.Enabled
+	// Built even when RBAC is disabled: deleting a user then must still revoke its
+	// roles, or a new user with the same id gets them once RBAC is enabled.
+	rbacController, err := rbac.New(
+		filepath.Join(appState.ServerConfig.Config.Persistence.DataPath, config.DefaultRaftDir),
+		appState.ServerConfig.Config.Authorization.Rbac, appState.ServerConfig.Config.Authentication,
+		appState.ServerConfig.Config.Namespaces.Enabled,
+		appState.NamespacesController,
+		appState.Logger)
+	if err != nil {
+		if rbacEnabled {
 			return fmt.Errorf("can't init casbin %w", err)
 		}
+		appState.Logger.WithField("action", "rbac_init").
+			Errorf("role changes, including those of deleted users, are not tracked on this node while RBAC is disabled: %v", err)
+	}
+	appState.RBACStore = rbacController
 
+	if rbacEnabled {
+		// if rbac enforcer enabled, start forcing all requests using the casbin enforcer
 		appState.AuthzController = rbacController
 		appState.RBAC = rbacController
 		appState.Authorizer = rbacController
@@ -188,13 +197,22 @@ func configureAuthorizer(appState *state.State) error {
 		appState.Authorizer = &authorization.DummyAuthorizer{}
 	}
 
-	if appState.ServerConfig.Config.Authorization.Rbac.Enabled && appState.RBAC == nil {
+	if rbacEnabled && appState.RBAC == nil {
 		// this in general shall not happen, it's to catch cases were RBAC expected but we weren't able
 		// to assign it.
 		return fmt.Errorf("RBAC is expected to be enabled, but the controller wasn't initialized")
 	}
 
 	return nil
+}
+
+// roleAPIController returns the controller behind the /authz endpoints. With
+// RBAC disabled those have no effect, even after RBAC is enabled.
+func roleAPIController(rbacEnabled bool, raft authz.ControllerAndGetUsers) authz.ControllerAndGetUsers {
+	if rbacEnabled {
+		return raft
+	}
+	return authz.InertController{Users: raft}
 }
 
 func timeTillDeadline(ctx context.Context) string {

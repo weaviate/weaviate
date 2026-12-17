@@ -61,7 +61,13 @@ type Manager struct {
 	restoreLock       sync.RWMutex
 }
 
+// New builds the RBAC store. With RBAC disabled the store still tracks roles and
+// assignments, but ignores the users and groups in rbacConf: they were not
+// validated, and their roles are granted again when RBAC is enabled.
 func New(rbacStoragePath string, rbacConf rbacconf.Config, authNconf config.Authentication, namespacesEnabled bool, namespaces NamespaceLister, logger logrus.FieldLogger) (*Manager, error) {
+	if !rbacConf.Enabled {
+		rbacConf = rbacconf.Config{}
+	}
 	csbin, err := Init(rbacConf, rbacStoragePath, authNconf, namespacesEnabled)
 	if err != nil {
 		return nil, err
@@ -933,7 +939,6 @@ func (m *Manager) ScopedSnapshot(forUsers []string, roles ...string) ([]byte, er
 // If keepGrouping is non-nil, each g-row it returns false for is dropped.
 // The drop happens before the namespace list is computed.
 func (m *Manager) buildSnapshot(roles []string, keepGrouping func(g []string) bool) ([]byte, error) {
-	// snapshot isn't always initialized, e.g. when RBAC is disabled
 	if m == nil {
 		return []byte{}, nil
 	}
@@ -1056,6 +1061,11 @@ func (m *Manager) RestoreRaftSnapshot(b []byte) error {
 	snapshot := snapshot{}
 	if err := json.Unmarshal(b, &snapshot); err != nil {
 		return fmt.Errorf("restore snapshot: decode json: %w", err)
+	}
+	if snapshot.Version == SnapshotVersionV0 && !m.rbacConf.Enabled {
+		m.logger.WithField("action", "restore_rbac_snapshot").
+			Warn("kept the roles from the policy file: upgrading a snapshot from before v1.30 needs RBAC enabled")
+		return nil
 	}
 	snapshot.Policy = m.dropUnstorableRows("p", snapshot.Policy)
 	snapshot.GroupingPolicy = m.dropUnstorableRows("g", snapshot.GroupingPolicy)
