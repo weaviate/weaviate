@@ -21,16 +21,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/weaviate/weaviate/entities/dto"
-	"github.com/weaviate/weaviate/entities/models"
-
+	"github.com/cenkalti/backoff/v4"
 	"github.com/go-openapi/strfmt"
 	"github.com/sirupsen/logrus"
+
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
+	"github.com/weaviate/weaviate/entities/dto"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/filters"
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -326,9 +327,9 @@ func (ri *Index) SearchShard(ctx context.Context, shard string,
 		queryProfiles []helpers.ShardQueryProfile
 	}
 	schemaVersion := ri.schemaVersion()
-	f := func(node, host string, retry bool) (interface{}, error) {
+	f := func(ctx context.Context, node, host string) (interface{}, error) {
 		objs, scores, queryProfiles, err := ri.client.SearchShard(ctx, host, ri.class, shard,
-			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion, retry)
+			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion, false)
 		if err != nil {
 			return nil, err
 		}
@@ -447,6 +448,10 @@ func (ri *Index) queryAllReplicas(
 	if err != nil {
 		return nil, err
 	}
+	// the caller comes here when the local replica cannot serve: with no other, fail loudly
+	if len(remotes) == 0 && errList == nil {
+		return nil, fmt.Errorf("shard %q has no replica to search besides the local one", shard)
+	}
 	var (
 		mu          sync.Mutex // protects resp and errList
 		wg          sync.WaitGroup
@@ -498,7 +503,7 @@ func (ri *Index) queryAllReplicas(
 func (ri *Index) queryReplicas(
 	ctx context.Context,
 	shard string,
-	do func(nodeName, host string, retry bool) (interface{}, error),
+	do func(ctx context.Context, nodeName, host string) (interface{}, error),
 	localNode string,
 ) (resp interface{}, node string, err error) {
 	replicas, local, unresolved, err := ri.resolveReplicas(shard, localNode)
@@ -513,32 +518,67 @@ func (ri *Index) queryReplicas(
 		return nil, "", unresolved
 	}
 
-	// Only the last replica retries itself: before it, the next replica is the faster retry.
-	again := -1
-	for j, r := range replicas {
+	// Each replica is asked once, then each retry goes to the next replica that
+	// failed in a way a retry can clear, after a backoff, like Envoy's
+	// previous_hosts retry predicate. The replicas share one replica's budget:
+	// maxRetries retries, ending retryTime after the first ask even mid-retry.
+	// The first round is never cut short: it is the failover.
+	retryCtx, cancel := context.WithTimeout(ctx, retryTime)
+	defer cancel()
+	queue := replicas
+	var bo backoff.BackOff
+	for attempt := 0; len(queue) > 0 && attempt < len(replicas)+maxRetries; attempt++ {
+		r := queue[0]
+		queue = queue[1:]
+		askCtx := ctx
+		if attempt >= len(replicas) {
+			if bo == nil {
+				bo = newRetryBackOff()
+			}
+			if errC := sleep(retryCtx, bo.NextBackOff()); errC != nil {
+				if ctx.Err() != nil {
+					return nil, node, ctx.Err()
+				}
+				break // the retry time is spent
+			}
+			askCtx = retryCtx
+		}
 		node = r.node
 		if errC := ctx.Err(); errC != nil {
 			return nil, node, errC
 		}
-		if resp, err = do(r.node, r.host, j == len(replicas)-1); err == nil {
+		if resp, err = do(askCtx, r.node, r.host); err == nil {
 			return resp, node, nil
 		}
 		if retryable(err) {
-			again = j
-		}
-	}
-	// the last replica could not use its retry (e.g. it is restarting): give it to one that can
-	if again >= 0 && again < len(replicas)-1 {
-		r := replicas[again]
-		node = r.node
-		if errC := ctx.Err(); errC != nil {
-			return nil, node, errC
-		}
-		if resp, err = do(r.node, r.host, true); err == nil {
-			return resp, node, nil
+			queue = append(queue, r)
 		}
 	}
 	return resp, node, err
+}
+
+// maxRetries is the client's MAX_RETRIES: the retries one replica used to get.
+const maxRetries = 9
+
+// retryTime is the client's QUERY_TIMEOUT_VALUE, which bounded one replica's
+// retries; tests shorten it.
+var retryTime = 20 * time.Second
+
+// newRetryBackOff matches the client's retry backoff; tests shorten it.
+var newRetryBackOff = func() backoff.BackOff {
+	return backoff.NewExponentialBackOff(backoff.WithInitialInterval(100*time.Millisecond),
+		backoff.WithMaxInterval(10*time.Second), backoff.WithMaxElapsedTime(0))
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // retryable reports whether err may clear on the same replica (500, 429, 503),

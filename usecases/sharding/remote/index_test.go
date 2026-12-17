@@ -16,7 +16,9 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
+	"github.com/cenkalti/backoff/v4"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 )
@@ -29,8 +31,8 @@ func TestQueryReplica(t *testing.T) {
 		canceledCtx, cancledFunc = context.WithCancel(ctx)
 	)
 	cancledFunc()
-	doIf := func(targetNode string) func(node, host string, retry bool) (interface{}, error) {
-		return func(node, host string, retry bool) (interface{}, error) {
+	doIf := func(targetNode string) func(ctx context.Context, node, host string) (interface{}, error) {
+		return func(_ context.Context, node, host string) (interface{}, error) {
 			if node != targetNode {
 				return nil, errAny
 			}
@@ -85,86 +87,158 @@ type errRetryable struct{}
 func (errRetryable) Error() string   { return "retryable" }
 func (errRetryable) Retryable() bool { return true }
 
-type replicaCall struct {
-	node  string
-	retry bool
-}
+// Each replica is asked once, then the retries rotate over the replicas that
+// failed in a way a retry can clear, sharing one replica's budget.
+func TestQueryReplicasRotatesRetries(t *testing.T) {
+	var waits int
+	restore := newRetryBackOff
+	newRetryBackOff = func() backoff.BackOff { return countingBackOff{&waits} }
+	t.Cleanup(func() { newRetryBackOff = restore })
 
-func TestQueryReplicasRetryPlacement(t *testing.T) {
+	const (
+		fatal    = "fatal"    // a retry cannot clear it, e.g. a refused connection or a 422
+		stuck    = "stuck"    // fails retryably on every ask
+		recovers = "recovers" // fails retryably once, then answers
+	)
 	all3 := []string{"N0", "N1", "N2"}
 	tests := []struct {
 		name      string
 		resolver  fakeNodeResolver
 		schema    fakeSchema
 		localNode string
-		retryable map[string]bool
-		cancel    bool     // the search ends while the last replica is asked
-		tried     []string // asked once each, in any order
+		kind      map[string]string // a replica not listed is fatal
+		cancel    bool              // the search ends once every replica was asked
+		round     []string          // asked once each, in any order, before any retry
+		answers   string            // the replica that answers in the end, if any
 	}{
-		{"one replica", newFakeResolver(0, 1), newFakeSchema(0, 1), "", nil, false, []string{"N0"}},
-		{"no replica can retry", newFakeResolver(0, 3), newFakeSchema(0, 3), "", nil, false, all3},
-		{"an unresolvable replica is never asked", newFakeResolver(0, 2), newFakeSchema(0, 3), "", nil, false, []string{"N0", "N1"}},
-		{"the local replica is left out", newFakeResolver(0, 3), newFakeSchema(0, 3), "N0", map[string]bool{"N0": true, "N1": true}, false, []string{"N1", "N2"}},
-		{"the local replica is asked when no other can be", newFakeResolver(0, 1), newFakeSchema(0, 2), "N0", nil, false, []string{"N0"}},
-		{"only an earlier replica can retry", newFakeResolver(0, 2), newFakeSchema(0, 2), "", map[string]bool{"N0": true}, false, []string{"N0", "N1"}},
-		{"two of three replicas can retry", newFakeResolver(0, 3), newFakeSchema(0, 3), "", map[string]bool{"N0": true, "N1": true}, false, all3},
-		{"every replica can retry", newFakeResolver(0, 3), newFakeSchema(0, 3), "", map[string]bool{"N0": true, "N1": true, "N2": true}, false, all3},
-		{"the search ended", newFakeResolver(0, 2), newFakeSchema(0, 2), "", map[string]bool{"N0": true}, true, []string{"N0", "N1"}},
+		{"one replica that cannot recover", newFakeResolver(0, 1), newFakeSchema(0, 1), "", map[string]string{"N0": stuck}, false, []string{"N0"}, ""},
+		{"one replica that recovers", newFakeResolver(0, 1), newFakeSchema(0, 1), "", map[string]string{"N0": recovers}, false, []string{"N0"}, "N0"},
+		{"no replica can retry", newFakeResolver(0, 3), newFakeSchema(0, 3), "", nil, false, all3, ""},
+		{"an unresolvable replica is never asked", newFakeResolver(0, 2), newFakeSchema(0, 3), "", nil, false, []string{"N0", "N1"}, ""},
+		{"the local replica is left out", newFakeResolver(0, 3), newFakeSchema(0, 3), "N0", map[string]string{"N0": recovers, "N1": stuck}, false, []string{"N1", "N2"}, ""},
+		{"the local replica is asked when no other can be", newFakeResolver(0, 1), newFakeSchema(0, 2), "N0", map[string]string{"N0": recovers}, false, []string{"N0"}, "N0"},
+		{"retries rotate over the replicas that can retry", newFakeResolver(0, 3), newFakeSchema(0, 3), "", map[string]string{"N0": stuck, "N1": stuck}, false, all3, ""},
+		{"a replica that recovers answers beside a stuck one", newFakeResolver(0, 2), newFakeSchema(0, 2), "", map[string]string{"N0": recovers, "N1": stuck}, false, []string{"N0", "N1"}, "N0"},
+		{"a replica that recovers answers beside stuck and fatal ones", newFakeResolver(0, 3), newFakeSchema(0, 3), "", map[string]string{"N0": recovers, "N1": stuck}, false, all3, "N0"},
+		{"the search ended", newFakeResolver(0, 2), newFakeSchema(0, 2), "", map[string]string{"N0": stuck, "N1": stuck}, true, []string{"N0", "N1"}, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rindex := Index{"C", &tc.schema, nil, nil, &tc.resolver}
 			for range 50 {
 				ctx, cancel := context.WithCancel(context.Background())
-				var calls []replicaCall
-				_, node, err := rindex.queryReplicas(ctx, "S", func(node, _ string, retry bool) (interface{}, error) {
-					calls = append(calls, replicaCall{node, retry})
-					if tc.cancel && len(calls) == len(tc.tried) {
+				var calls []string
+				asked := map[string]int{}
+				waits = 0
+				resp, node, err := rindex.queryReplicas(ctx, "S", func(_ context.Context, node, _ string) (interface{}, error) {
+					calls = append(calls, node)
+					asked[node]++
+					if tc.cancel && len(calls) == len(tc.round) {
 						cancel()
 					}
-					if tc.retryable[node] {
+					switch tc.kind[node] {
+					case recovers:
+						if asked[node] > 1 {
+							return node, nil
+						}
 						return nil, errRetryable{}
+					case stuck:
+						return nil, errRetryable{}
+					default:
+						return nil, errAny
 					}
-					return nil, errAny
 				}, tc.localNode)
 				cancel()
 
-				require.GreaterOrEqual(t, len(calls), len(tc.tried))
-				round, rest := calls[:len(tc.tried)], calls[len(tc.tried):]
-				var asked []string
-				for k, c := range round {
-					asked = append(asked, c.node)
-					require.Equal(t, k == len(round)-1, c.retry, "only the last replica of the round retries itself")
+				require.GreaterOrEqual(t, len(calls), len(tc.round))
+				round, retries := calls[:len(tc.round)], calls[len(tc.round):]
+				require.ElementsMatch(t, tc.round, round, "every replica is asked once first")
+				var order []string
+				for _, n := range round {
+					if tc.kind[n] != "" {
+						order = append(order, n)
+					}
 				}
-				require.ElementsMatch(t, tc.tried, asked)
+				for k, n := range retries {
+					require.Equal(t, order[k%len(order)], n, "retries rotate in the first round's order")
+				}
+				require.LessOrEqual(t, len(retries), maxRetries)
+				if !tc.cancel {
+					require.Equal(t, len(retries), waits, "only a retry waits: the first round asks each replica at once")
+				}
 
-				last := round[len(round)-1].node
-				var want []replicaCall
-				if !tc.retryable[last] {
-					for k := len(round) - 1; k >= 0; k-- {
-						if tc.retryable[round[k].node] {
-							want = []replicaCall{{round[k].node, true}}
-							break
-						}
-					}
-				}
 				switch {
+				case tc.answers != "":
+					require.NoError(t, err)
+					require.Equal(t, tc.answers, resp)
+					require.Equal(t, tc.answers, node)
 				case tc.cancel:
-					require.Empty(t, rest)
-					if want != nil {
-						require.ErrorIs(t, err, context.Canceled)
-					}
-				case want != nil:
-					require.Equal(t, want, rest)
-					require.Equal(t, want[0].node, node)
-					require.ErrorIs(t, err, errRetryable{}, "the error of the replica that retried")
-				case tc.retryable[last]:
-					require.Empty(t, rest)
+					require.Empty(t, retries)
+					require.ErrorIs(t, err, context.Canceled)
+				case len(order) > 0:
+					require.Len(t, retries, maxRetries, "the budget is spent")
 					require.ErrorIs(t, err, errRetryable{})
 				default:
-					require.Empty(t, rest)
+					require.Empty(t, retries)
 					require.ErrorIs(t, err, errAny)
 				}
+			}
+		})
+	}
+}
+
+// countingBackOff waits no time and counts the waits.
+type countingBackOff struct{ waits *int }
+
+func (b countingBackOff) NextBackOff() time.Duration { *b.waits++; return 0 }
+func (countingBackOff) Reset()                       {}
+
+// Retries end retryTime after the first ask, even one still running, as the
+// client's timeout ended one replica's retries. The first round is never cut.
+func TestQueryReplicasEndsRetriesAfterTheRetryTime(t *testing.T) {
+	restoreTime, restoreBackOff := retryTime, newRetryBackOff
+	t.Cleanup(func() { retryTime, newRetryBackOff = restoreTime, restoreBackOff })
+	retryTime = 300 * time.Millisecond
+	newRetryBackOff = func() backoff.BackOff { return &backoff.ZeroBackOff{} }
+
+	tests := []struct {
+		name     string
+		replicas int
+		first    time.Duration // how long each first ask takes before failing retryably
+		retries  int           // retries that start before the time is spent
+	}{
+		// the retry hangs until the time ends it
+		{"one replica", 1, 0, 1},
+		// the first round outlasts the retry time, so no retry starts
+		{"a slow first round", 2, 200 * time.Millisecond, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver, schema := newFakeResolver(0, tc.replicas), newFakeSchema(0, tc.replicas)
+			rindex := Index{"C", &schema, nil, nil, &resolver}
+			asks := 0
+			start := time.Now()
+			_, _, err := rindex.queryReplicas(context.Background(), "S", func(ctx context.Context, _, _ string) (interface{}, error) {
+				asks++
+				if asks <= tc.replicas {
+					_, cut := ctx.Deadline()
+					require.False(t, cut, "the first round is never cut short")
+					time.Sleep(tc.first)
+					return nil, errRetryable{}
+				}
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(10 * time.Second):
+					return nil, errRetryable{}
+				}
+			}, "")
+			require.Equal(t, tc.replicas+tc.retries, asks)
+			if tc.retries > 0 {
+				require.ErrorIs(t, err, context.DeadlineExceeded, "the running retry is cut at the retry time")
+				require.Less(t, time.Since(start), 5*time.Second)
+			} else {
+				require.ErrorIs(t, err, errRetryable{})
 			}
 		})
 	}
@@ -264,6 +338,19 @@ func TestQueryAllReplicasConcurrentErrors(t *testing.T) {
 			t.Fatalf("want results from N2, N4 and N6 (N0 is local), got %d", len(got))
 		}
 	}
+}
+
+// The caller asks the other replicas only when its own cannot serve, so with
+// no other replica the search must fail instead of returning nothing.
+func TestQueryAllReplicasFailsWhenOnlyTheLocalReplicaExists(t *testing.T) {
+	resolver, schema := newFakeResolver(0, 1), newFakeSchema(0, 1)
+	rindex := Index{"C", &schema, nil, nil, &resolver}
+	got, err := rindex.queryAllReplicas(context.Background(), logrus.New(), "S",
+		func(node, _ string) (ReplicasSearchResult, error) {
+			return ReplicasSearchResult{Node: node}, nil
+		}, "N0")
+	require.Empty(t, got)
+	require.ErrorContains(t, err, "no replica to search besides the local one")
 }
 
 func TestQueryAllReplicasFailsWhenNoReplicaResolves(t *testing.T) {

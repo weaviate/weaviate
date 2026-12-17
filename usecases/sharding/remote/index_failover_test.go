@@ -282,3 +282,28 @@ func TestSearchAllReplicasRetriesABriefShed(t *testing.T) {
 		})
 	}
 }
+
+// A replica that shed one search gets its retry even when the other keeps
+// failing in a way a retry could clear, and the stuck one does not take them all.
+func TestSearchShardRetriesAnEarlierReplicaBesideAStuckOne(t *testing.T) {
+	for _, code := range []int{http.StatusInternalServerError, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			stuck := hostOf(serveSearchResults(t, 1<<20, code))
+			for i, shedFirst := 0, 0; shedFirst < 3; i++ {
+				require.Less(t, i, 300, "the shedding replica was never asked first")
+				shed := hostOf(serveSearchResults(t, 1, http.StatusTooManyRequests))
+				tr := &countingTransport{asked: map[string]int{}}
+				ri := remote.NewIndex("C", replicas{"A", "Z"}, func() uint64 { return 0 },
+					hosts{"A": shed, "Z": stuck}, clients.NewRemoteIndex(&http.Client{Transport: tr}))
+
+				node, err := searchShard(ri, "")
+				require.NoError(t, err)
+				require.Equal(t, "A", node)
+				require.LessOrEqual(t, tr.count(stuck), 2, "the stuck replica must not take every retry")
+				if tr.order[0] == shed {
+					shedFirst++
+				}
+			}
+		})
+	}
+}
