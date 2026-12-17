@@ -21,9 +21,11 @@ import (
 
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations/authz"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
 
@@ -32,7 +34,7 @@ func TestGetUsersForRoleSuccess(t *testing.T) {
 	controller := NewMockControllerAndGetUsers(t)
 	logger, _ := test.NewNullLogger()
 
-	principal := &models.Principal{Username: "user1"}
+	principal := &models.Principal{Username: "user1", UserType: models.UserTypeInputOidc}
 	params := authz.GetUsersForRoleParams{
 		ID:          "testuser",
 		HTTPRequest: req,
@@ -47,7 +49,9 @@ func TestGetUsersForRoleSuccess(t *testing.T) {
 	}
 
 	authorizer.On("Authorize", mock.Anything, principal, authorization.VerbWithScope(authorization.READ, authorization.ROLE_SCOPE_ALL), authorization.Roles(params.ID)[0]).Return(nil)
-	authorizer.On("AuthorizeSilent", mock.Anything, principal, authorization.READ, authorization.Users(expectedUsers...)[1]).Return(nil)
+	for _, user := range authorization.Users(expectedUsers...) {
+		authorizer.On("AuthorizeSilent", mock.Anything, principal, authorization.READ, user).Return(nil)
+	}
 	controller.On("GetUsersOrGroupForRole", params.ID, authentication.AuthTypeDb, false).Return(expectedUsers, nil)
 	controller.On("GetUsersOrGroupForRole", params.ID, authentication.AuthTypeOIDC, false).Return(expectedUsers, nil)
 	controller.On("GetUsers", expectedUsers[0], expectedUsers[1]).Return(nil, nil)
@@ -170,6 +174,83 @@ func TestGetUsersForRoleInternalServerError(t *testing.T) {
 			if tt.expectedError != "" {
 				assert.Contains(t, parsed.Payload.Error[0].Message, tt.expectedError)
 			}
+		})
+	}
+}
+
+// TestGetUsersForRole_SameNameOtherType pins that OIDC user bob needs permission
+// to see DB user bob in the list.
+func TestGetUsersForRole_SameNameOtherType(t *testing.T) {
+	const (
+		role      = "testRole"
+		user      = "bob"
+		otherUser = "alice"
+	)
+	oidcEntry := &authz.GetUsersForRoleOKBodyItems0{UserID: user, UserType: models.NewUserTypeOutput(models.UserTypeOutputOidc)}
+	dbEntry := &authz.GetUsersForRoleOKBodyItems0{UserID: user, UserType: models.NewUserTypeOutput(models.UserTypeOutputDbUser)}
+
+	tests := []struct {
+		name        string
+		canReadUser bool
+		dbUsers     []string
+		oidcUsers   []string
+		wantEntries []*authz.GetUsersForRoleOKBodyItems0
+		wantNames   []string // the deprecated endpoint returns names without a type
+	}{
+		{
+			name:      "oidc caller does not see the db user",
+			dbUsers:   []string{user},
+			wantNames: []string{},
+		},
+		{
+			name:        "oidc caller sees only itself when others hold the role",
+			dbUsers:     []string{user},
+			oidcUsers:   []string{otherUser, user},
+			wantEntries: []*authz.GetUsersForRoleOKBodyItems0{oidcEntry},
+			wantNames:   []string{user},
+		},
+		{
+			name:        "caller who may read users sees both, and the name once",
+			canReadUser: true,
+			dbUsers:     []string{user},
+			oidcUsers:   []string{user},
+			wantEntries: []*authz.GetUsersForRoleOKBodyItems0{oidcEntry, dbEntry},
+			wantNames:   []string{user},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			principal := &models.Principal{Username: user, UserType: models.UserTypeInputOidc}
+			var readUserErr error
+			if !tt.canReadUser {
+				readUserErr = fmt.Errorf("not allowed")
+			}
+
+			authorizer := authorization.NewMockAuthorizer(t)
+			authorizer.On("Authorize", mock.Anything, principal, authorization.VerbWithScope(authorization.READ, authorization.ROLE_SCOPE_ALL), authorization.Roles(role)[0]).Return(nil)
+			for _, resource := range authorization.Users(user, otherUser) {
+				authorizer.On("AuthorizeSilent", mock.Anything, principal, authorization.READ, resource).Return(readUserErr).Maybe()
+			}
+
+			controller := NewMockControllerAndGetUsers(t)
+			controller.On("GetUsersOrGroupForRole", role, authentication.AuthTypeDb, false).Return(tt.dbUsers, nil)
+			controller.On("GetUsersOrGroupForRole", role, authentication.AuthTypeOIDC, false).Return(tt.oidcUsers, nil)
+			controller.On("GetUsers").Return(nil, nil).Maybe()
+			controller.On("GetUsers", user).Return(map[string]apikey.UserView{user: {}}, nil).Maybe()
+
+			logger, _ := test.NewNullLogger()
+			h := &authZHandlers{authorizer: authorizer, controller: controller, logger: logger}
+
+			res := h.getUsersForRole(authz.GetUsersForRoleParams{ID: role, HTTPRequest: req}, principal)
+			parsed, ok := res.(*authz.GetUsersForRoleOK)
+			require.True(t, ok, "got %T", res)
+			assert.Equal(t, tt.wantEntries, []*authz.GetUsersForRoleOKBodyItems0(parsed.Payload))
+
+			res = h.getUsersForRoleDeprecated(authz.GetUsersForRoleDeprecatedParams{ID: role, HTTPRequest: req}, principal)
+			parsedDeprecated, ok := res.(*authz.GetUsersForRoleDeprecatedOK)
+			require.True(t, ok, "got %T", res)
+			require.Equal(t, tt.wantNames, parsedDeprecated.Payload)
 		})
 	}
 }
