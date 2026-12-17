@@ -97,7 +97,7 @@ func TestSearchIsExactWhenEverythingIsLoadedAndRescored(t *testing.T) {
 // nothing but the edges can lead to them.
 //
 // This is the small version, over postings of 20: the recall it measures is
-// coarse. TestSearchRecallGrowsWithEFAtScale (build tag postingedgebench)
+// coarse. TestSearchRecallGrowsWithEFAtScale (build tag postingedgeAtScale)
 // measures it over 8 000 vectors.
 func TestSearchRecallGrowsWithEF(t *testing.T) {
 	t.Parallel()

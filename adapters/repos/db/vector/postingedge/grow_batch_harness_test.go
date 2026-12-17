@@ -9,7 +9,7 @@
 //  CONTACT: hello@weaviate.io
 //
 
-//go:build postingedgebench
+//go:build postingedgeAtScale
 
 package postingedge
 
@@ -25,7 +25,7 @@ import (
 // The coverage of inserts in batches of grow_batch_test.go at the scale it
 // was written for: a base of 1 000 vectors of 64 dimensions, 1 200 inserts
 // and eleven ways to batch them. The package keeps fewer ways over a few
-// hundred vectors; this runs apart, with -tags postingedgebench.
+// hundred vectors; this runs apart, with -tags postingedgeAtScale.
 
 // Inserts in batches leave a whole index: every vector in one posting, the
 // map and the rows telling the same, and every member with its list of

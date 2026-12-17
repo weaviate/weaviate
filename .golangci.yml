@@ -3,6 +3,7 @@ run:
   build-tags:
     - integrationTest
     - integrationTestSlow
+    - postingedgeAtScale
 linters:
   enable:
     - bodyclose

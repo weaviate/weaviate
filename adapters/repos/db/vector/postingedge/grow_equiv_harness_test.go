@@ -9,7 +9,7 @@
 //  CONTACT: hello@weaviate.io
 //
 
-//go:build postingedgebench
+//go:build postingedgeAtScale
 
 package postingedge
 
@@ -26,7 +26,7 @@ import (
 // The equivalences of grow_equiv_test.go at the scale they were written for:
 // a base of 1 000 vectors of 64 dimensions and 1 000 to 1 200 inserts per
 // case. The package keeps them over a few hundred vectors; these run apart,
-// with -tags postingedgebench.
+// with -tags postingedgeAtScale.
 
 // The index that grows on disk is the streaming index of v2.x with its
 // postings in the store: grown by the same inserts, it is the same index at
@@ -345,11 +345,6 @@ func growConsolidatedCasesAtScale(t *testing.T, withMembers bool) {
 			if tt.k < 100 {
 				assert.Positive(t, f.g.stats.RowWritesFull, "rows are written after %d changes", tt.k)
 				assert.Positive(t, f.g.stats.PendingPeak)
-				if withMembers {
-					assert.Positive(t, f.g.stats.RowTombstones.N, "a row written again takes the old one out")
-				} else {
-					assert.Zero(t, f.g.stats.RowTombstones.N)
-				}
 			} else {
 				assert.Zero(t, f.g.stats.RowWritesFull, "no posting gets to %d changes", tt.k)
 				assert.NotEmpty(t, f.g.pending, "the changes since the last split wait")

@@ -308,7 +308,7 @@ func (f *growFixture) same(t *testing.T, at string) {
 // 20 and a threshold of 25 split a posting every 5 to 10 inserts into it: 100
 // inserts over a base of 300 split about ten times. The same over a base of
 // 1 000 and 1 200 inserts is TestGrowInsertsEqualMemoryAtScale, with -tags
-// postingedgebench.
+// postingedgeAtScale.
 func TestGrowInsertsEqualMemory(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -782,7 +782,7 @@ func growReorganizedCase(t *testing.T, consolidate int, withMembers bool) {
 // to the members (v5.3), where writing a row again takes the old one out. Each
 // way of writing rows is taken with one of the two places of the rows; every
 // way with both, over a base of 1 000 and 1 200 inserts, is
-// TestGrowConsolidatedEqualsMemoryAtScale, with -tags postingedgebench.
+// TestGrowConsolidatedEqualsMemoryAtScale, with -tags postingedgeAtScale.
 func TestGrowConsolidatedEqualsMemory(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

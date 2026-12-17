@@ -9,7 +9,7 @@
 //  CONTACT: hello@weaviate.io
 //
 
-//go:build postingedgebench
+//go:build postingedgeAtScale
 
 package postingedge
 
@@ -23,7 +23,7 @@ import (
 // The halo tests of grow_halo_test.go at the scale they were written for: a
 // base of 1 000 vectors and 1 200 to 1 600 inserts, or twelve rounds of
 // deletes and inserts. The package keeps them over a few hundred vectors;
-// these run apart, with -tags postingedgebench.
+// these run apart, with -tags postingedgeAtScale.
 
 // An index whose postings carry their halo is the same index with its codes
 // in memory and without them: opened one way and the other over the same

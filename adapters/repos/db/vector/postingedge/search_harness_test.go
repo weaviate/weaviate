@@ -9,7 +9,7 @@
 //  CONTACT: hello@weaviate.io
 //
 
-//go:build postingedgebench
+//go:build postingedgeAtScale
 
 package postingedge
 

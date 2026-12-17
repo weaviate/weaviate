@@ -254,12 +254,12 @@ func diskEquivSearches() []diskEquivSearch {
 
 // Every cell searched from disk returns what its equivalent in memory
 // returns: the same ids in the same order, the same distances and the same
-// work. And what it read is what its postings hold. The cells are one of
-// each kind of code the endpoints are ranked by, where it lives, and how the
+// work. And what it read is what its postings hold. The cells are one of each
+// kind of code the endpoints are ranked by, where it lives, and how the
 // members are scanned, over both distances and over pruned edges; the full
 // matrix over 3 000 vectors is TestDiskSearchEqualsMemoryAtScale, under the
-// postingedgebench tag. It does not run in parallel: the reads it counts are
-// those of every store of the process.
+// postingedgeAtScale tag. It does not run in parallel: the reads it counts
+// are those of every store of the process.
 func TestDiskSearchEqualsMemory(t *testing.T) {
 	checkDiskSearchEqualsMemory(t, 300, 16, diskFixturePostingSize, diskFixtureQueries, []diskEquivCell{
 		{name: "the full code in memory"},

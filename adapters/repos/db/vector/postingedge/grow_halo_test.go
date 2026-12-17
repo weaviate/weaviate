@@ -170,7 +170,7 @@ func haloAnswers(t *testing.T, f *growFixture) (ids [][]uint64, dists [][]float3
 // its search left is the one its writes use; with them it reads no code and
 // reads the halo of the posting of every insert. The same over a base of
 // 1 000 and 1 200 inserts is TestGrowHaloWithAndWithoutCodesAtScale, with
-// -tags postingedgebench.
+// -tags postingedgeAtScale.
 func TestGrowHaloWithAndWithoutCodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -366,7 +366,7 @@ func haloEntries(t *testing.T, g *growIndex, p uint32) (held, needed int) {
 // holds of a halo is what is read of it. With that left out, the same rounds
 // leave halos several times what their edges need. Twelve rounds over a base
 // of 1 000 are TestGrowHaloIsWrittenWholeAgainAtScale, with -tags
-// postingedgebench.
+// postingedgeAtScale.
 func TestGrowHaloIsWrittenWholeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -164,7 +164,7 @@ func TestGrowBatchPlansDoNotDependOnSearchers(t *testing.T) {
 // meet both things a batch can do to them: their posting split before they
 // were applied, and lists they kept changed. Eleven ways to batch 1 200
 // inserts over a base of 1 000 are TestGrowBatchCoverageAtScale, with -tags
-// postingedgebench.
+// postingedgeAtScale.
 func TestGrowBatchCoverage(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
