@@ -1811,6 +1811,38 @@ Corre cuando lo decida el usuario. Medir otra vez la plana y el punto de cruce q
 - **Los ficheros de R** están en `testdata/bench/integration-filters/filters-timed-slowflat-dbpedia-1m*`. El relato completo está en `bench-report.md` de `feat/posting-edge-index` (`5ff992307c`).
 - **La PR no se abre.** Le falta lo que tenía que llevar: la explicación de la plana lenta y A, B y C. Repetir la noche lo decide el usuario.
 
+### La búsqueda plana en `none` por lectura directa (25 de noviembre)
+
+*Orden del usuario del 24 por la noche, adelantada por la del 25 por la mañana, que abrió la PR de filtros primero ([#14023](https://github.com/weaviate/weaviate/pull/14023)).* Esta rama, `feat/posting-edge-none-direct`, sale de `2ea0585696`, para que el diff que se revisa no cambie.
+
+- **Qué hace.** Con menos permitidos que su propio corte, un índice sin códigos en memoria pasa todos sus permitidos vivos al rescore. El rescore lee el vector exacto de cada uno, una vez, en paralelo dentro del presupuesto de la query, y la respuesta es la exacta.
+  - No carga ningún posting ni puntúa ningún código.
+  - `flatRankByPostings` se ha quitado.
+  - El corte es `PersistentConfig.noneFlatCutoff`, sin exportar. El de `routing` no lo gobierna, y `routing` no lo mira.
+- **Los commits:**
+  - `d42b574347`: los tests en rojo;
+  - `45b040f0eb`: el arreglo;
+  - `b990ed4976` y `d9b66bc86b`: el arnés `TestNoneDirectRead`;
+  - `fb0e13acfb`: los datos, en `testdata/bench/integration-filters/nonedirect/`.
+- **Verificación:**
+  - `go test -race` del paquete (2 730 s) y de `entities/vectorindex/postingedge`;
+  - `go test -race -tags integrationTest -run TestPostingEdge ./adapters/repos/db/`;
+  - `golangci-lint` con y sin `postingedgebench`, y `linter_go_routines.sh`.
+- **La medida, sin cronometrar sobre el clon:**
+  - recall 1 en todos los filtros;
+  - al azar, la directa deja de leer menos que el índice en `none` a 0.95 en 2 432 permitidos, interpolado entre 2 000 y 5 000. Las lecturas del índice en `none` son calculadas: un bloque de halo más por carga;
+  - el cruce cae en 1 875 contra las lecturas del índice en `routing`, y en 4 813 por bytes.
+  - El detalle está en `bench-report.md` de `feat/posting-edge-index`.
+- **El corte propuesto: 2 400** (redondeo mío).
+  - Con él solo el correlado al 0.1 % va por el camino que lee más (990 lecturas frente a 214), como con el corte de `routing`.
+- **El corte decidido: 2 400** (decisión del usuario, 25 de noviembre por la tarde). Es `defaultNoneFlatCutoff` en `persistent_filter.go`, sin exportar, y es el valor de `noneFlatCutoff` cuando no se le da otro.
+  - `TestPersistentNoneFlatCutoffDefault` lo fija: en `none`, un filtro de 2 399 permitidos va por la lectura directa y uno de 2 400 por el índice; en `routing`, los dos van por la plana, bajo el corte de 40 000.
+  - Verificado con `go test -race` de los tests de filtros, de la plana, del corte y de `none` (`-run 'Filter|Flat|Cutoff|None|Twins|KeptAside|DirectRead'`, 257 s), y con `golangci-lint` y `linter_go_routines.sh`. El paquete entero con `-race` no cabe en los 9 min 30 s de una ejecución en primer plano, y esta vez no se corrió en segundo plano.
+- **Dos salvedades del corte:**
+  - **Las lecturas del índice en `none` de la medida son calculadas, no medidas.** El clon se creció en `routing`, y los halos solo se escriben en `none`, así que el camino del índice en `none` no se pudo correr sobre él. Sus lecturas son las del índice en `routing` más un bloque de halo por carga.
+  - **El corte se revisará en Linux.** La medida cuenta lecturas, no bytes. Allí los bytes pueden pesar más que el número de lecturas, y por bytes el cruce sale en 4 813 permitidos y no en 2 432.
+- **La rama va en una PR aparte contra `feat/posting-edge-integration-m2`, cuando se mergee [#14023](https://github.com/weaviate/weaviate/pull/14023),** y no dentro de esa PR (decisión del usuario, 25 de noviembre).
+
 ### El 25 de noviembre: A, B, C, la reproducción R y la repetición de los puntos marcados
 
 *Orden del usuario del 25 por la mañana. La PR de filtros se abrió primero ([#14023](https://github.com/weaviate/weaviate/pull/14023)), con las cifras del 23 marcadas como provisionales. Todo corrió bajo `caffeinate -s -i`, y después de cada proceso se leyó el registro de energía: el Mac no se durmió en ninguno de los ocho. Los registros de las cadenas están en `testdata/bench/integration-filters/retime-*.txt`.*
