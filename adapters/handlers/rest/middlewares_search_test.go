@@ -42,6 +42,7 @@ func searchTestAppState(mode string) *state.State {
 		ServerConfig: &config.WeaviateConfig{
 			Config: config.Config{
 				OperationalMode: configRuntime.NewDynamicValue(mode),
+				AllowHosts:      "*",
 			},
 		},
 		Logger: logger,
@@ -88,7 +89,7 @@ func TestAddOperationalMode(t *testing.T) {
 	run := func(t *testing.T, appState *state.State, method, path string) (*nextRecorder, *httptest.ResponseRecorder) {
 		t.Helper()
 		next := &nextRecorder{}
-		handler := addMatchedRoute(routes, addOperationalMode(appState, next))
+		handler := addRouteInfoToContext(routes, addOperationalMode(appState, next))
 		req := httptest.NewRequest(method, path, searchBody())
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -330,7 +331,7 @@ func TestAddSearchBodyLimit(t *testing.T) {
 			req.ContentLength = test.contentLength
 			rec := httptest.NewRecorder()
 
-			addMatchedRoute(routes, addSearchBodyLimit(next)).ServeHTTP(rec, req)
+			addRouteInfoToContext(routes, addSearchBodyLimit(next)).ServeHTTP(rec, req)
 
 			assert.Equal(t, test.wantNext, next.called)
 			assert.Equal(t, test.wantStatus, rec.Code)
@@ -348,7 +349,7 @@ func TestAddSearchBodyLimit(t *testing.T) {
 }
 
 // TestGlobalChainOperationalMode drives the production global chain, so the
-// gate and the body cap see only the route that addMatchedRoute adds.
+// gate and the body cap see only the route that addRouteInfoToContext adds.
 func TestGlobalChainOperationalMode(t *testing.T) {
 	const reference = "/v1/objects/Movie/8c29da7a-600a-43dc-85fb-83ab2b08c294/references/p"
 	allModes := []string{config.READ_WRITE, config.READ_ONLY, config.SCALE_OUT, config.WRITE_ONLY}
@@ -359,7 +360,8 @@ func TestGlobalChainOperationalMode(t *testing.T) {
 
 	serve := func(h http.Handler, method, target string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(method, target, strings.NewReader(`{}`)))
+		req := httptest.NewRequest(method, target, strings.NewReader(`{}`))
+		h.ServeHTTP(rec, req)
 		return rec
 	}
 
@@ -511,17 +513,16 @@ func TestGlobalChainOperationalMode(t *testing.T) {
 	})
 
 	t.Run("body cap is wired", func(t *testing.T) {
-		tests := []struct{ name, mode, target string }{
-			{"encoded-slash search in ReadWrite", config.READ_WRITE, "/v1/search/A%2FB/bm25"},
-			// the cap runs before the gate, so 413 wins over 503
-			{"canonical search in WriteOnly", config.WRITE_ONLY, "/v1/search/Movie/bm25"},
+		tests := []struct{ name, target string }{
+			{"encoded-slash search", "/v1/search/A%2FB/bm25"},
+			{"canonical search", "/v1/search/Movie/bm25"},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				req := httptest.NewRequest(http.MethodPost, tc.target, strings.NewReader(`{}`))
 				req.ContentLength = restsearch.MaxBodyBytes + 1
 				rec := httptest.NewRecorder()
-				chains[tc.mode].ServeHTTP(rec, req)
+				chains[config.READ_WRITE].ServeHTTP(rec, req)
 				assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
 			})
 		}

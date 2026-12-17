@@ -30,6 +30,12 @@ const (
 	DefaultMultivectorAggregation   = "maxSim"
 )
 
+const (
+	MaxMultivectorKSim = 10
+	// MaxMuveraEncodedDimensions caps Repetitions × 2^KSim × DProjections, the encoder allocates in proportion to it.
+	MaxMuveraEncodedDimensions = 1 << 20
+)
+
 // Multivector configuration
 type MultivectorConfig struct {
 	Enabled      bool         `json:"enabled"`
@@ -44,14 +50,33 @@ type MuveraConfig struct {
 	Repetitions  int  `json:"repetitions"`
 }
 
-// MuveraEnabled reports whether vectors are held MUVERA-encoded. The multivector flag is
-// deliberately not part of it, hnsw.New arms the encoder on the muvera flag alone.
+// MuveraEnabled reports whether vectors are held MUVERA-encoded. The muvera flag alone is not
+// enough, a single-vector index has nothing to encode and would read its vectors from an empty bucket.
 func (c MultivectorConfig) MuveraEnabled() bool {
-	return c.MuveraConfig.Enabled
+	return c.Enabled && c.MuveraConfig.Enabled
+}
+
+// Validate rejects parameters the encoder cannot be built from. It is deliberately not part of
+// ParseAndValidateConfig, which also runs on restore and log replay of already persisted classes.
+func (m MuveraConfig) Validate() error {
+	if m.KSim < 0 || m.KSim > MaxMultivectorKSim {
+		return fmt.Errorf("ksim must be between 0 and %d, got %d", MaxMultivectorKSim, m.KSim)
+	}
+	if m.DProjections < 1 || m.DProjections > MaxMuveraEncodedDimensions {
+		return fmt.Errorf("dprojections must be between 1 and %d, got %d", MaxMuveraEncodedDimensions, m.DProjections)
+	}
+	if m.Repetitions < 1 || m.Repetitions > MaxMuveraEncodedDimensions {
+		return fmt.Errorf("repetitions must be between 1 and %d, got %d", MaxMuveraEncodedDimensions, m.Repetitions)
+	}
+	if encoded := int64(m.Repetitions) * int64(m.DProjections) << m.KSim; encoded > MaxMuveraEncodedDimensions {
+		return fmt.Errorf("repetitions × 2^ksim × dprojections must be at most %d, got %d",
+			MaxMuveraEncodedDimensions, encoded)
+	}
+	return nil
 }
 
 // EncodedDimensions returns the dimensionality of a MUVERA-encoded vector: Repetitions × 2^KSim clusters × DProjections.
-// Returns 0 unless all three factors are positive, validation only bounds the upper end of KSim.
+// Returns 0 unless all three factors are positive, parsing only bounds the upper end of KSim.
 func (m MuveraConfig) EncodedDimensions() int {
 	if m.KSim < 0 || m.Repetitions < 1 || m.DProjections < 1 {
 		return 0
@@ -82,6 +107,11 @@ func ValidateMultivectorConfig(cfg MultivectorConfig) error {
 }
 
 func parseMultivectorMap(in map[string]interface{}, multivector *MultivectorConfig, isMultiVector bool) error {
+	if isMultiVector {
+		// also without an explicit flag, which the re-parse of the persisted class would force anyway
+		multivector.Enabled = true
+	}
+
 	multivectorConfigValue, ok := in["multivector"]
 	if !ok {
 		return nil

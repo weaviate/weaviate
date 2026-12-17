@@ -226,6 +226,7 @@ type hnsw struct {
 	multivector       atomic.Bool
 	muvera            atomic.Bool
 	muveraEncoder     *multivector.MuveraEncoder
+	muveraInitErr     error // written once under trackMuveraOnce
 	docIDVectors      map[uint64][]uint64
 	vecIDcounter      uint64
 	maxDocID          uint64
@@ -265,7 +266,6 @@ type CommitLogger interface {
 	AddTombstone(nodeid uint64) error
 	RemoveTombstone(nodeid uint64) error
 	DeleteNode(nodeid uint64) error
-	ClearLinks(nodeid uint64) error
 	ClearLinksAtLevel(nodeid uint64, level uint16) error
 	Reset() error
 	Drop(ctx context.Context) error

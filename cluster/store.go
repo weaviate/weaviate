@@ -75,6 +75,12 @@ const (
 	nRetainedSnapShots = 3
 )
 
+// ErrPreRaftSchema stops a node that would otherwise start with an empty schema and hide its collections.
+var ErrPreRaftSchema = errors.New("schema.db holds the schema of a release before v1.25 and this node has no RAFT state: " +
+	"upgrade to a release from v1.25 to v1.41 first, which migrates it, then to this release " +
+	"(from v1.21 or older, upgrade to v1.24 before that). " +
+	"If this node already ran v1.25 or later and its RAFT directory was removed on purpose, delete schema.db")
+
 type Config struct {
 	// WorkDir is the directory RAFT will use to store config & snapshot
 	WorkDir string
@@ -155,8 +161,9 @@ type Config struct {
 	DB schema.Indexer
 	// Parser parses class field after deserialization
 	Parser schema.Parser
-	// LoadLegacySchema is responsible for loading old schema from boltDB
-	LoadLegacySchema schema.LoadLegacySchema
+	// RetirePreRaftSchema renames schema.db, which RAFT replaced. Without RAFT state it reports unmigrated instead
+	// while the file holds classes of a pre-v1.25 release, which this release no longer migrates.
+	RetirePreRaftSchema func(hasRaftState bool) (unmigrated bool, err error)
 	// IsLocalHost only required when running Weaviate from the console in localhost
 	IsLocalHost bool
 
@@ -234,9 +241,10 @@ type Config struct {
 	ReplicaMovementCleanupInterval         *runtime.DynamicValue[time.Duration]
 	ReplicaMovementCleanupIncludeCancelled *runtime.DynamicValue[bool]
 
-	// The rebalance planner runs only when both flags are on. It re-reads them
-	// on every pass, but a pass fires only on a wake: enabling a flag later
-	// does not retry a plan whose wake was consumed while a flag was off.
+	// The rebalance planner plans only when both flags are on. It reads them
+	// each time a pass decides whether to plan. A pass starts on a wake, or
+	// resyncInterval (wl/rebalance) after the last pass, so a change takes
+	// effect without a restart.
 	ReplicaMovementEnabled  *runtime.DynamicValue[bool]
 	ReplicaRebalanceEnabled *runtime.DynamicValue[bool]
 
@@ -350,6 +358,11 @@ type Store struct {
 	// and tenant commands in its namespace that lockHomeNodes lists, so each
 	// pre-commit check reads the other's applied outcome.
 	homeNodesLocks *evictingKeyRWLocker
+
+	// propertyAddLocks serializes AddProperty per class on the leader so the
+	// case-variant check in [schema.SchemaManager.PreApplyFilter] sees every
+	// earlier add already applied.
+	propertyAddLocks *evictingKeyRWLocker
 
 	taskMovementLocks *evictingKeyRWLocker
 
@@ -515,6 +528,7 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 		tenantAddLocks:          newEvictingKeyRWLocker(),
 		collectionAddLocks:      entsync.NewKeyLocker(),
 		homeNodesLocks:          newEvictingKeyRWLocker(),
+		propertyAddLocks:        newEvictingKeyRWLocker(),
 		taskMovementLocks:       newEvictingKeyRWLocker(),
 		authZManager:            rbacRaft.NewManager(cfg.RBAC, cfg.AuthNConfig, cfg.Logger),
 		dynUserManager:          dynusers.NewManager(cfg.DynamicUserController, cfg.NamespacesController, cfg.NamespacesEnabled, cfg.Logger),
@@ -585,6 +599,15 @@ func (st *Store) Open(ctx context.Context) (err error) {
 	}
 
 	li := st.lastIndex()
+	if st.cfg.RetirePreRaftSchema != nil {
+		unmigrated, err := st.cfg.RetirePreRaftSchema(li > 0)
+		if err != nil {
+			return fmt.Errorf("check for a pre-v1.25 schema: %w", err)
+		}
+		if unmigrated {
+			return ErrPreRaftSchema
+		}
+	}
 	st.lastAppliedIndexToDB.Store(li)
 	st.startedWithoutRaftState.Store(li == 0) // before NewRaft: the Restore reload runs inside it
 	st.metrics.fsmStartupAppliedIndex.Set(float64(li))
@@ -637,10 +660,7 @@ func (st *Store) Open(ctx context.Context) (err error) {
 
 	st.electIfSoleVoter(st.raft.Load())
 
-	// There's no hard limit on the migration, so it should take as long as necessary.
-	// However, we believe that 1 day should be more than sufficient.
-	f := func() { st.onLeaderFound(time.Hour * 24) }
-	enterrors.GoWrapper(f, st.log)
+	enterrors.GoWrapper(st.onLeaderFound, st.log)
 	st.schemaManager.SetShouldLogSlowApply(st.shouldLogSlowApply)
 	return nil
 }
@@ -696,7 +716,7 @@ func (st *Store) init() error {
 }
 
 // onLeaderFound execute specific tasks when the leader is detected
-func (st *Store) onLeaderFound(timeout time.Duration) {
+func (st *Store) onLeaderFound() {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for range t.C {
@@ -708,43 +728,6 @@ func (st *Store) onLeaderFound(timeout time.Duration) {
 			}).Info("current leader")
 		} else {
 			continue
-		}
-
-		// migrate from old non raft schema to the new schema
-		migrate := func() error {
-			legacySchema, err := st.cfg.LoadLegacySchema()
-			if err != nil {
-				return fmt.Errorf("load schema: %w", err)
-			}
-
-			// If the legacy schema is empty we can abort early
-			if len(legacySchema) == 0 {
-				st.log.Info("legacy schema is empty, nothing to migrate")
-				return nil
-			}
-
-			// serialize snapshot
-			b, c, err := schema.LegacySnapshot(st.cfg.NodeID, legacySchema)
-			if err != nil {
-				return fmt.Errorf("create snapshot: %w", err)
-			}
-			rn := st.raft.Load()
-			b.Index = rn.LastIndex()
-			b.Term = 1
-			if err := rn.Restore(b, c, timeout); err != nil {
-				return fmt.Errorf("raft restore: %w", err)
-			}
-			return nil
-		}
-
-		// Only leader can restore the old schema
-		if st.IsLeader() && st.schemaManager.NewSchemaReader().Len() == 0 && st.cfg.LoadLegacySchema != nil {
-			st.log.Info("starting migration from old schema")
-			if err := migrate(); err != nil {
-				st.log.WithError(err).Error("migrate from old schema")
-			} else {
-				st.log.Info("migration from the old schema has been successfully completed")
-			}
 		}
 
 		if st.IsLeader() {

@@ -238,7 +238,7 @@ func (s *schemaWithModules) create(t *testing.T, class *models.Class) *models.Cl
 	require.NoError(t, err)
 	s.store.AddClass(class)
 	s.schemaManager.On("ReadOnlyClass", class.Class).Return(class)
-	s.schemaManager.On("QueryReadOnlyClasses", []string{class.Class}).
+	s.schemaManager.On("ReadOnlyClassesFromLeader", []string{class.Class}).
 		Return(map[string]versioned.Class{class.Class: {Class: class}}, nil)
 	s.schemaManager.On("ReadOnlyClassesFromLeader", []string{class.Class}).
 		Return(map[string]versioned.Class{class.Class: {Class: class}}, nil)

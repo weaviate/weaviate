@@ -13,7 +13,6 @@ package sharding
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"math"
 	mathrand "math/rand"
@@ -366,33 +365,6 @@ func TestStateDeepCopy(t *testing.T) {
 	assert.Equal(t, control, original, "original still matches control even with changes in copy")
 }
 
-func TestBackwardCompatibilityBefore1_17(t *testing.T) {
-	// As part of v1.17, replication is introduced and the structure of the
-	// physical shard is slightly changed. Instead of `belongsToNode string`, the
-	// association is now `belongsToNodes []string`. A migration helper was
-	// introduced to make sure we're backward compatible.
-
-	oldVersion := State{
-		Physical: map[string]Physical{
-			"hello-replication": {
-				Name:                                 "hello-replication",
-				LegacyBelongsToNodeForBackwardCompat: "the-best-node",
-			},
-		},
-	}
-	oldVersionJSON, err := json.Marshal(oldVersion)
-	require.Nil(t, err)
-
-	var newVersion State
-	err = json.Unmarshal(oldVersionJSON, &newVersion)
-	require.Nil(t, err)
-
-	newVersion.MigrateFromOldFormat()
-
-	assert.Equal(t, []string{"the-best-node"},
-		newVersion.Physical["hello-replication"].BelongsToNodes)
-}
-
 func TestValidateShardNames(t *testing.T) {
 	generated, err := InitState("C", config.Config{DesiredCount: 3}, "node1", []string{"node1"}, 1, false)
 	require.NoError(t, err)
@@ -444,18 +416,16 @@ func TestApplyNodeMapping(t *testing.T) {
 			state: State{
 				Physical: map[string]Physical{
 					"hello-node-mapping": {
-						Name:                                 "hello-node-mapping",
-						LegacyBelongsToNodeForBackwardCompat: "node1",
-						BelongsToNodes:                       []string{"node1"},
+						Name:           "hello-node-mapping",
+						BelongsToNodes: []string{"node1"},
 					},
 				},
 			},
 			control: State{
 				Physical: map[string]Physical{
 					"hello-node-mapping": {
-						Name:                                 "hello-node-mapping",
-						LegacyBelongsToNodeForBackwardCompat: "node1",
-						BelongsToNodes:                       []string{"node1"},
+						Name:           "hello-node-mapping",
+						BelongsToNodes: []string{"node1"},
 					},
 				},
 			},
@@ -465,18 +435,16 @@ func TestApplyNodeMapping(t *testing.T) {
 			state: State{
 				Physical: map[string]Physical{
 					"hello-node-mapping": {
-						Name:                                 "hello-node-mapping",
-						LegacyBelongsToNodeForBackwardCompat: "node1",
-						BelongsToNodes:                       []string{"node1"},
+						Name:           "hello-node-mapping",
+						BelongsToNodes: []string{"node1"},
 					},
 				},
 			},
 			control: State{
 				Physical: map[string]Physical{
 					"hello-node-mapping": {
-						Name:                                 "hello-node-mapping",
-						LegacyBelongsToNodeForBackwardCompat: "new-node1",
-						BelongsToNodes:                       []string{"new-node1"},
+						Name:           "hello-node-mapping",
+						BelongsToNodes: []string{"new-node1"},
 					},
 				},
 			},
@@ -487,18 +455,16 @@ func TestApplyNodeMapping(t *testing.T) {
 			state: State{
 				Physical: map[string]Physical{
 					"hello-node-mapping": {
-						Name:                                 "hello-node-mapping",
-						LegacyBelongsToNodeForBackwardCompat: "node1",
-						BelongsToNodes:                       []string{"node1", "node2"},
+						Name:           "hello-node-mapping",
+						BelongsToNodes: []string{"node1", "node2"},
 					},
 				},
 			},
 			control: State{
 				Physical: map[string]Physical{
 					"hello-node-mapping": {
-						Name:                                 "hello-node-mapping",
-						LegacyBelongsToNodeForBackwardCompat: "new-node1",
-						BelongsToNodes:                       []string{"new-node1", "new-node2"},
+						Name:           "hello-node-mapping",
+						BelongsToNodes: []string{"new-node1", "new-node2"},
 					},
 				},
 			},
@@ -509,40 +475,16 @@ func TestApplyNodeMapping(t *testing.T) {
 			state: State{
 				Physical: map[string]Physical{
 					"hello-node-mapping": {
-						Name:                                 "hello-node-mapping",
-						LegacyBelongsToNodeForBackwardCompat: "node1",
-						BelongsToNodes:                       []string{"node1", "node2", "node3"},
+						Name:           "hello-node-mapping",
+						BelongsToNodes: []string{"node1", "node2", "node3"},
 					},
 				},
 			},
 			control: State{
 				Physical: map[string]Physical{
 					"hello-node-mapping": {
-						Name:                                 "hello-node-mapping",
-						LegacyBelongsToNodeForBackwardCompat: "new-node1",
-						BelongsToNodes:                       []string{"new-node1", "new-node2", "node3"},
-					},
-				},
-			},
-			nodeMapping: map[string]string{"node1": "new-node1", "node2": "new-node2"},
-		},
-		{
-			name: "map multiple nodes with legacy exception",
-			state: State{
-				Physical: map[string]Physical{
-					"hello-node-mapping": {
-						Name:                                 "hello-node-mapping",
-						LegacyBelongsToNodeForBackwardCompat: "node3",
-						BelongsToNodes:                       []string{"node1", "node2", "node3"},
-					},
-				},
-			},
-			control: State{
-				Physical: map[string]Physical{
-					"hello-node-mapping": {
-						Name:                                 "hello-node-mapping",
-						LegacyBelongsToNodeForBackwardCompat: "node3",
-						BelongsToNodes:                       []string{"new-node1", "new-node2", "node3"},
+						Name:           "hello-node-mapping",
+						BelongsToNodes: []string{"new-node1", "new-node2", "node3"},
 					},
 				},
 			},

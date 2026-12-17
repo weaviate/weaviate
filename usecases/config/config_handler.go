@@ -13,6 +13,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/go-openapi/swag"
+	"github.com/rs/cors"
 	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 
@@ -234,6 +236,7 @@ type Config struct {
 	IndexMissingTextFilterableAtStartup bool                           `json:"index_missing_text_filterable_at_startup" yaml:"index_missing_text_filterable_at_startup"`
 	DisableGraphQL                      *runtime.DynamicValue[bool]    `json:"disable_graphql" yaml:"disable_graphql"`
 	AvoidMmap                           bool                           `json:"avoid_mmap" yaml:"avoid_mmap"`
+	AllowHosts                          string                         `json:"allow_hosts" yaml:"allow_hosts"`
 	CORS                                CORS                           `json:"cors" yaml:"cors"`
 	DisableTelemetry                    bool                           `json:"disable_telemetry" yaml:"disable_telemetry"`
 	TelemetryURL                        string                         `json:"telemetry_url" yaml:"telemetry_url"`
@@ -504,23 +507,24 @@ func (c *Config) validateQueryBitmapBufsMaxMemory() error {
 	return validateNonNegativeInt(*c.QueryBitmapBufsMaxMemory, queryBitmapBufsMaxMemoryEnv)
 }
 
-// validateOIDCNamespaceClaims requires the namespace + global-principal
-// claim env vars when NAMESPACES_ENABLED and AUTHENTICATION_OIDC_ENABLED
-// are both on, and forbids them when NAMESPACES_ENABLED is off. No-op
-// when OIDC is disabled.
+// validateOIDCNamespaceClaims forbids the namespace and global-principal claims
+// when namespaces are off. With them on it requires both and refuses unsafe
+// claim names.
 func (c *Config) validateOIDCNamespaceClaims() error {
 	if !c.Authentication.OIDC.Enabled {
 		return nil
 	}
 
-	nsClaim := dynamicString(c.Authentication.OIDC.NamespaceClaim)
-	globalClaim := dynamicString(c.Authentication.OIDC.GlobalPrincipalClaim)
+	oidc := &c.Authentication.OIDC
+	nsClaim := dynamicString(oidc.NamespaceClaim)
+	globalClaim := dynamicString(oidc.GlobalPrincipalClaim)
 
 	if c.Namespaces.Enabled {
 		if nsClaim == "" || globalClaim == "" {
 			return fmt.Errorf("AUTHENTICATION_OIDC_NAMESPACE_CLAIM and AUTHENTICATION_OIDC_GLOBAL_PRINCIPAL_CLAIM are required when NAMESPACES_ENABLED=true and AUTHENTICATION_OIDC_ENABLED=true")
 		}
-		return nil
+		return validateNamespaceClaimNames(nsClaim, globalClaim,
+			dynamicString(oidc.UsernameClaim), dynamicString(oidc.GroupsClaim))
 	}
 
 	if nsClaim != "" || globalClaim != "" {
@@ -572,6 +576,134 @@ func dynamicString(v *runtime.DynamicValue[string]) string {
 		return ""
 	}
 	return v.Get()
+}
+
+// validateNamespaceClaimNames names each claim in its errors by the env var,
+// config-file field and runtime override that set it.
+const (
+	namespaceClaimSetting = "namespace claim (AUTHENTICATION_OIDC_NAMESPACE_CLAIM, config file authentication.oidc.namespace_claim)"
+	globalClaimSetting    = "global-principal claim (AUTHENTICATION_OIDC_GLOBAL_PRINCIPAL_CLAIM, config file authentication.oidc.global_principal_claim)"
+	usernameClaimSetting  = "username claim (AUTHENTICATION_OIDC_USERNAME_CLAIM, config file authentication.oidc.username_claim, runtime override " + usernameClaimKey + ")"
+	groupsClaimSetting    = "groups claim (AUTHENTICATION_OIDC_GROUPS_CLAIM, config file authentication.oidc.groups_claim, runtime override " + groupsClaimKey + ")"
+)
+
+// usernameClaimKey and groupsClaimKey are the overrides file keys of
+// WeaviateRuntimeConfig.OIDCUsernameClaim and OIDCGroupsClaim.
+const (
+	usernameClaimKey = "authentication_oidc_username_claim"
+	groupsClaimKey   = "authentication_oidc_groups_claim"
+)
+
+var (
+	// oidcBooleanClaims are the boolean claims of OpenID Connect Core 1.0 § 5.1.
+	oidcBooleanClaims = []string{"email_verified", "phone_number_verified"}
+	// oidcUserEditableClaims are the string claims an end user sets. They edit
+	// those of OpenID Connect Core 1.0 § 5.1 at the identity provider, and their
+	// client sends nonce in the login request.
+	oidcUserEditableClaims = []string{
+		"name", "given_name", "family_name", "middle_name", "nickname", "preferred_username",
+		"profile", "picture", "website", "email", "gender", "birthdate", "zoneinfo", "locale", "phone_number",
+		"nonce",
+	}
+)
+
+// validateNamespaceClaimNames refuses two claims sharing a name, a boolean
+// global-principal claim or a user-editable namespace claim.
+// NewRuntimeConfigUpdater runs it on each overrides file.
+func validateNamespaceClaimNames(namespace, global, username, groups string) error {
+	claims := []struct{ setting, name string }{
+		{namespaceClaimSetting, namespace},
+		{globalClaimSetting, global},
+		{usernameClaimSetting, username},
+		{groupsClaimSetting, groups},
+	}
+	var errs []error
+	for i, a := range claims {
+		for _, b := range claims[i+1:] {
+			if a.name != "" && a.name == b.name {
+				errs = append(errs, fmt.Errorf("the %s and the %s are both %q", a.setting, b.setting, a.name))
+			}
+		}
+	}
+	if slices.Contains(oidcBooleanClaims, global) {
+		errs = append(errs, fmt.Errorf("the %s is %q, a standard OIDC boolean claim", globalClaimSetting, global))
+	}
+	if slices.Contains(oidcUserEditableClaims, namespace) {
+		errs = append(errs, fmt.Errorf("the %s is %q, a standard OIDC claim the end user can edit", namespaceClaimSetting, namespace))
+	}
+	return errors.Join(errs...)
+}
+
+// NewRuntimeConfigUpdater returns the Updater the overrides manager runs. With
+// namespaces and OIDC on, it applies a file's username and groups claims together,
+// or resets both to their boot values where it refuses them. It judges them on the
+// file and the boot values it reads now, so every node holds the same pair.
+func NewRuntimeConfigUpdater(c *Config) runtime.Updater[WeaviateRuntimeConfig] {
+	oidc := c.Authentication.OIDC
+	if !c.Namespaces.Enabled || !oidc.Enabled {
+		return UpdateRuntimeConfig
+	}
+	namespace, global := dynamicString(oidc.NamespaceClaim), dynamicString(oidc.GlobalPrincipalClaim)
+	bootUsername, bootGroups := dynamicString(oidc.UsernameClaim), dynamicString(oidc.GroupsClaim)
+
+	return func(log logrus.FieldLogger, source, parsed *WeaviateRuntimeConfig,
+		skipped map[string]struct{}, hooks map[string]func() error,
+	) error {
+		if source == nil || parsed == nil {
+			return UpdateRuntimeConfig(log, source, parsed, skipped, hooks)
+		}
+		// A key the file lacks is reset to its boot value.
+		username, groups := bootUsername, bootGroups
+		if parsed.OIDCUsernameClaim != nil {
+			username = parsed.OIDCUsernameClaim.Get()
+		}
+		if parsed.OIDCGroupsClaim != nil {
+			groups = parsed.OIDCGroupsClaim.Get()
+		}
+
+		if err := claimPairError(namespace, global, username, groups, skipped); err != nil {
+			log.WithField("action", "runtime_overrides_changed").
+				Errorf("runtime overrides: username and groups claims both reset to their startup values: %v", err)
+			delete(skipped, usernameClaimKey)
+			delete(skipped, groupsClaimKey)
+			reset := *parsed
+			reset.OIDCUsernameClaim = runtime.NewDynamicValue(bootUsername)
+			reset.OIDCGroupsClaim = runtime.NewDynamicValue(bootGroups)
+			parsed, groups = &reset, bootGroups
+		}
+		if err := applyGroupsClaimFirst(log, source, parsed, groups); err != nil {
+			return err
+		}
+		return UpdateRuntimeConfig(log, source, parsed, skipped, hooks)
+	}
+}
+
+// claimPairError returns why the overrides manager must reset both claims to
+// their boot values. A key that failed to decode would keep its current value,
+// which a running node and a restarted one do not share.
+func claimPairError(namespace, global, username, groups string, skipped map[string]struct{}) error {
+	for _, key := range []string{usernameClaimKey, groupsClaimKey} {
+		if _, ok := skipped[key]; ok {
+			return fmt.Errorf("%s failed to decode", key)
+		}
+	}
+	if err := validateNamespaceClaimNames(namespace, global, username, groups); err != nil {
+		return fmt.Errorf("username claim %q and groups claim %q: %w", username, groups, err)
+	}
+	return nil
+}
+
+// applyGroupsClaimFirst sets the groups claim before UpdateRuntimeConfig sets
+// the username claim, so no pair the two claims hold shares a name. It clears
+// the groups claim instead where the new one is the current username claim. It
+// runs no hooks, since the OIDC hook never reads the groups claim.
+func applyGroupsClaimFirst(log logrus.FieldLogger, source, parsed *WeaviateRuntimeConfig, groups string) error {
+	interim := parsed.OIDCGroupsClaim
+	if groups == source.OIDCUsernameClaim.Get() {
+		interim = runtime.NewDynamicValue("")
+	}
+	return UpdateRuntimeConfig(log, &WeaviateRuntimeConfig{OIDCGroupsClaim: source.OIDCGroupsClaim},
+		&WeaviateRuntimeConfig{OIDCGroupsClaim: interim}, nil, nil)
 }
 
 // dynamicIntSet reports whether dv carries a configured (>=0) value. A nil
@@ -1421,9 +1553,102 @@ type ResourceUsage struct {
 }
 
 type CORS struct {
-	AllowOrigin  string `json:"allow_origin" yaml:"allow_origin"`
+	AllowOrigins []string
+	AllowMethods []string
+	AllowHeaders []string
+}
+
+func (c *CORS) setAllowOrigins(origins string) {
+	c.AllowOrigins = c.split(origins)
+}
+
+func (c *CORS) setAllowMethods(methods string) {
+	c.AllowMethods = c.split(methods)
+}
+
+func (c *CORS) setAllowHeaders(headers string) {
+	c.AllowHeaders = c.split(headers)
+}
+
+func (c *CORS) split(s string) []string {
+	ret := strings.Split(s, ",")
+	for i := range ret {
+		ret[i] = strings.TrimSpace(ret[i])
+	}
+	return ret
+}
+
+func (c *CORS) Options() cors.Options {
+	// rs/cors will allow all origins if AllowedOrigins is empty.
+	// We want to deny all origins unless some are explicitly set.
+	origins := c.AllowOrigins
+	if len(origins) == 0 {
+		origins = []string{""}
+	}
+
+	// rs/cors doesn't support * syntax for methods and matches names literally.
+	methods := c.AllowMethods
+	for i := range methods {
+		if methods[i] == "*" {
+			methods = []string{"HEAD", "GET", "POST", "PUT", "PATCH", "DELETE"}
+			break
+		}
+	}
+	return cors.Options{
+		AllowedOrigins: origins,
+		AllowedMethods: methods,
+		AllowedHeaders: c.AllowHeaders,
+	}
+}
+
+var (
+	_ json.Marshaler   = (*CORS)(nil)
+	_ json.Unmarshaler = (*CORS)(nil)
+	_ yaml.Marshaler   = (*CORS)(nil)
+	_ yaml.Unmarshaler = (*CORS)(nil)
+)
+
+type corsJSON struct {
+	AllowOrigins string `json:"allow_origin" yaml:"allow_origin"`
 	AllowMethods string `json:"allow_methods" yaml:"allow_methods"`
 	AllowHeaders string `json:"allow_headers" yaml:"allow_headers"`
+}
+
+func (c *CORS) toJSON() corsJSON {
+	return corsJSON{
+		AllowOrigins: strings.Join(c.AllowOrigins, ","),
+		AllowMethods: strings.Join(c.AllowMethods, ","),
+		AllowHeaders: strings.Join(c.AllowHeaders, ","),
+	}
+}
+
+// MarshalJSON writes slice values as comma-separated lists.
+func (c CORS) MarshalJSON() ([]byte, error) { return json.Marshal(c.toJSON()) }
+
+// MarshalYAML implements [yaml.Marshaler].
+func (c CORS) MarshalYAML() (any, error) { return c.toJSON(), nil }
+
+func (c *CORS) fromJSON(readFunc func(*corsJSON) error) error {
+	var cj corsJSON
+	if err := readFunc(&cj); err != nil {
+		return err
+	}
+	*c = CORS{
+		AllowOrigins: c.split(cj.AllowOrigins),
+		AllowMethods: c.split(cj.AllowMethods),
+		AllowHeaders: c.split(cj.AllowHeaders),
+	}
+	return nil
+}
+
+// UnmarshalJSON splits comma-separated list values into slices.
+func (c *CORS) UnmarshalJSON(data []byte) error {
+	return c.fromJSON(func(cj *corsJSON) error { return json.Unmarshal(data, &cj) })
+}
+
+// UnmarshalYAML splits comma-separated list values into slices.
+func (c *CORS) UnmarshalYAML(n *yaml.Node) error {
+	return c.fromJSON(func(cj *corsJSON) error { return n.Decode(&cj) })
 }
 
 // ShutdownLog is filled by FromEnv from the environment or its defaults, so a
@@ -1489,10 +1714,65 @@ type Namespaces struct {
 	SuspendReconcileInterval *runtime.DynamicValue[time.Duration] `json:"suspend_reconcile_interval" yaml:"suspend_reconcile_interval"`
 }
 
-const (
-	DefaultCORSAllowOrigin  = "*"
-	DefaultCORSAllowMethods = "*"
-	DefaultCORSAllowHeaders = "Content-Type, Authorization, Batch, X-Openai-Api-Key, X-Openai-Organization, X-Openai-Baseurl, X-Anyscale-Baseurl, X-Anyscale-Api-Key, X-Cohere-Api-Key, X-Cohere-Baseurl, X-Huggingface-Api-Key, X-Azure-Api-Key, X-Azure-Deployment-Id, X-Azure-Resource-Name, X-Azure-Concurrency, X-Azure-Block-Size, X-Google-Api-Key, X-Google-Vertex-Api-Key, X-Google-Studio-Api-Key, X-Goog-Api-Key, X-Goog-Vertex-Api-Key, X-Goog-Studio-Api-Key, X-Palm-Api-Key, X-Jinaai-Api-Key, X-Aws-Access-Key, X-Aws-Secret-Key, X-Voyageai-Baseurl, X-Voyageai-Api-Key, X-Mistral-Baseurl, X-Mistral-Api-Key, X-Anthropic-Baseurl, X-Anthropic-Api-Key, X-Databricks-Endpoint, X-Databricks-Token, X-Databricks-User-Agent, X-Friendli-Token, X-Friendli-Baseurl, X-Weaviate-Api-Key, X-Weaviate-Cluster-Url, X-Weaviate-Client, X-Nvidia-Api-Key, X-Nvidia-Baseurl, X-ContextualAI-Baseurl, X-ContextualAI-Api-Key, X-Digitalocean-Baseurl, X-Digitalocean-Api-Key, X-Meta-Baseurl, X-Meta-Api-Key, X-Deepseek-Baseurl, X-Deepseek-Api-Key, X-Twelvelabs-Baseurl, X-Twelvelabs-Api-Key, X-Typesafeai-Api-Key, X-Typesafeai-Baseurl"
+var (
+	DefaultCORSAllowOrigin  = []string{"*"}
+	DefaultCORSAllowMethods = []string{"*"}
+	DefaultCORSAllowHeaders = []string{
+		"Content-Type",
+		"Authorization",
+		"Batch",
+		"X-Openai-Api-Key",
+		"X-Openai-Organization",
+		"X-Openai-Baseurl",
+		"X-Anyscale-Baseurl",
+		"X-Anyscale-Api-Key",
+		"X-Cohere-Api-Key",
+		"X-Cohere-Baseurl",
+		"X-Huggingface-Api-Key",
+		"X-Azure-Api-Key",
+		"X-Azure-Deployment-Id",
+		"X-Azure-Resource-Name",
+		"X-Azure-Concurrency",
+		"X-Azure-Block-Size",
+		"X-Google-Api-Key",
+		"X-Google-Vertex-Api-Key",
+		"X-Google-Studio-Api-Key",
+		"X-Goog-Api-Key",
+		"X-Goog-Vertex-Api-Key",
+		"X-Goog-Studio-Api-Key",
+		"X-Palm-Api-Key",
+		"X-Jinaai-Api-Key",
+		"X-Aws-Access-Key",
+		"X-Aws-Secret-Key",
+		"X-Voyageai-Baseurl",
+		"X-Voyageai-Api-Key",
+		"X-Mistral-Baseurl",
+		"X-Mistral-Api-Key",
+		"X-Anthropic-Baseurl",
+		"X-Anthropic-Api-Key",
+		"X-Databricks-Endpoint",
+		"X-Databricks-Token",
+		"X-Databricks-User-Agent",
+		"X-Friendli-Token",
+		"X-Friendli-Baseurl",
+		"X-Weaviate-Api-Key",
+		"X-Weaviate-Cluster-Url",
+		"X-Weaviate-Client",
+		"X-Nvidia-Api-Key",
+		"X-Nvidia-Baseurl",
+		"X-ContextualAI-Baseurl",
+		"X-ContextualAI-Api-Key",
+		"X-Digitalocean-Baseurl",
+		"X-Digitalocean-Api-Key",
+		"X-Meta-Baseurl",
+		"X-Meta-Api-Key",
+		"X-Deepseek-Baseurl",
+		"X-Deepseek-Api-Key",
+		"X-Twelvelabs-Baseurl",
+		"X-Twelvelabs-Api-Key",
+		"X-Typesafeai-Api-Key",
+		"X-Typesafeai-Baseurl",
+	}
 )
 
 func (r ResourceUsage) Validate() error {

@@ -12,6 +12,7 @@
 package hfresh
 
 import (
+	"math"
 	"math/rand"
 	"sync/atomic"
 	"testing"
@@ -180,6 +181,13 @@ func Test_SearchByVector_SearchProbeOverride(t *testing.T) {
 		require.Equal(t, []int{configured + 50, configured + 100}, details["hfresh_search_probe_requested"])
 		require.Equal(t, []int{configured + 50, configured + 100}, details["hfresh_search_probe_effective"])
 	})
+	t.Run("distance search passes the probe on", func(t *testing.T) {
+		ctx := helpers.InitSlowQueryDetails(t.Context())
+		_, _, err := tf.Index.SearchByVectorDistance(ctx, query, math.MaxFloat32, k, nil,
+			&searchparams.VectorIndexParams{SearchProbe: configured + 100})
+		require.NoError(t, err)
+		require.Equal(t, configured+100, helpers.ExtractSlowQueryDetails(ctx)["hfresh_search_probe_effective"])
+	})
 }
 
 // Test_SearchByMultiVector_SearchProbeOverride checks the MUVERA path reports
@@ -217,4 +225,9 @@ func Test_SearchByMultiVector_SearchProbeOverride(t *testing.T) {
 	details = helpers.ExtractSlowQueryDetails(ctx)
 	require.Equal(t, 1000, details["hfresh_search_probe_requested"])
 	require.Equal(t, 1000, details["hfresh_search_probe_effective"])
+
+	ctx = helpers.InitSlowQueryDetails(t.Context())
+	_, _, err = tf.Index.SearchByMultiVectorDistance(ctx, query, math.MaxFloat32, k, nil, &searchparams.VectorIndexParams{SearchProbe: 1000})
+	require.NoError(t, err)
+	require.Equal(t, 1000, helpers.ExtractSlowQueryDetails(ctx)["hfresh_search_probe_effective"])
 }
