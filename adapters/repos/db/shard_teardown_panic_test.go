@@ -63,7 +63,7 @@ func armTeardownGeoPanic(t *testing.T, s *Shard) {
 	s.propertyIndices[panickingGeoProp] = propertyspecific.Index{Name: panickingGeoProp, Type: schema.DataTypeGeoCoordinates}
 }
 
-// armAsyncReplicationStopPanic plants a hash tree whose cancel func panics while the stop holds asyncReplicationRWMux.
+// armAsyncReplicationStopPanic sets a hash tree and a cancel func that panics while the stop holds asyncReplicationRWMux.
 func armAsyncReplicationStopPanic(t *testing.T, s *Shard, panics func() bool) {
 	t.Helper()
 	ht, err := hashtree.NewHashTree(4)
