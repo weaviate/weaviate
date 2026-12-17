@@ -202,3 +202,19 @@ func TestShard_DropFailingBeforeItsRenameKeepsTheTornBucketClaimed(t *testing.T)
 		}
 	}
 }
+
+func TestIndex_DropWhoseRenameFailsKeepsAnOpenBucketClaimed(t *testing.T) {
+	for _, fx := range tornClaimFixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			d := fx.new(t)
+			tearBucketShutdown(t, d)
+			makeReadOnly(t, filepath.Dir(d.index.path()), filepath.Dir(d.index.path()))
+
+			require.NoError(t, d.migrator.DropClass(testCtx(), d.class.Class, false))
+
+			_, err := os.Stat(tornClaimIDBucket(d, d.name))
+			require.NoError(t, err)
+			requireBucketClaimed(t, tornClaimIDBucket(d, d.name))
+		})
+	}
+}
