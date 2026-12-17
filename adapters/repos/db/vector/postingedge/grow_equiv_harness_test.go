@@ -370,6 +370,9 @@ func growConsolidatedCasesAtScale(t *testing.T, withMembers bool) {
 			if tt.leveled {
 				f.leveled = false
 				f.reopen(t)
+				// The rows read, and so checked: the store drops the versions
+				// of a posting before its own only once it is checked.
+				f.same(t, "with everything written, opened again with the size-tiered compaction")
 			}
 			_, err := f.g.compactAll()
 			require.NoError(t, err)
@@ -378,20 +381,30 @@ func growConsolidatedCasesAtScale(t *testing.T, withMembers bool) {
 				assert.Positive(t, atClose+rows, "rows are written")
 			}
 			// No list lives in the bucket of postings. With the rows of
-			// edges next to the members, the key of the lists of a live
-			// posting holds its row, one value. A retired one holds
-			// nothing after the compaction, which skips its keys.
+			// edges next to the members, a live posting holds its row, one
+			// value, under the key of its version and nothing under those
+			// before. A retired one holds nothing after the compaction,
+			// which skips its keys.
 			for p := range uint32(f.g.meta.Postings) {
 				lists, err := f.g.postings.SetList(diskKey(p, diskBlockEdges))
 				require.NoError(t, err)
-				if withMembers && !f.g.retired[p] {
-					require.Len(t, lists, 1, "posting %d", p)
-					var row growBlock
-					require.NoError(t, row.decode(lists[0]), "posting %d", p)
-					require.Len(t, row.ids, int(f.g.size[p]), "posting %d", p)
+				require.Empty(t, lists, "posting %d", p)
+				if !withMembers {
 					continue
 				}
-				require.Empty(t, lists, "posting %d", p)
+				cur := f.g.rowVerOf(p)
+				for ver := uint32(1); ver <= cur; ver++ {
+					values, err := f.g.postings.SetRawList(rowKey(p, ver))
+					require.NoError(t, err)
+					if f.g.retired[p] || ver < cur {
+						require.Empty(t, values, "posting %d, version %d", p, ver)
+						continue
+					}
+					require.Len(t, values, 1, "posting %d", p)
+					var row growBlock
+					require.NoError(t, row.decode(values[0]), "posting %d", p)
+					require.Len(t, row.ids, int(f.g.size[p]), "posting %d", p)
+				}
 			}
 		})
 	}
