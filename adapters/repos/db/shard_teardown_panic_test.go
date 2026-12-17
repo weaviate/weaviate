@@ -848,7 +848,7 @@ func TestWaitTenantApply_ReportsEachErrorOnce(t *testing.T) {
 	}
 }
 
-func TestUpdateTenants_ReportsEveryRecoveredPanicUnderItsTenant(t *testing.T) {
+func TestShardOperations_ReportEveryRecoveredPanicUnderItsShard(t *testing.T) {
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	loaded := func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) *Shard {
 		_, release, err := f.index.GetShard(testCtx(), name)
@@ -856,53 +856,74 @@ func TestUpdateTenants_ReportsEveryRecoveredPanicUnderItsTenant(t *testing.T) {
 		release()
 		return lazy.currentShard()
 	}
+	armLoadPanic := func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
+		checker := &hookedAllocChecker{AllocChecker: lazy.memMonitor}
+		load := func() error { panic("injected load panic") }
+		checker.hook.Store(&load)
+		lazy.memMonitor = checker
+	}
+	armTeardownPanic := func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
+		s := loaded(t, f, name, lazy)
+		armTeardownFlushPanic(t, s)
+		t.Cleanup(func() { closeTornShard(t, s) })
+	}
+	armDropPanic := func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
+		f.migrator.cluster = noopProcessor{}
+		s := loaded(t, f, name, lazy)
+		replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return panickingDropVectorIndex{v} })
+		t.Cleanup(func() { closeDroppedShard(t, s) })
+	}
+	statusUpdate := func(status string, names []string) []*schemaUC.UpdateTenantPayload {
+		update := make([]*schemaUC.UpdateTenantPayload, 0, len(names))
+		for _, name := range names {
+			update = append(update, &schemaUC.UpdateTenantPayload{Name: name, Status: status})
+		}
+		return update
+	}
 	tests := []struct {
-		status string
-		arm    func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard)
-		apply  func(m *Migrator) func(context.Context, *models.Class, []*schemaUC.UpdateTenantPayload) error
+		name string
+		arm  func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard)
+		op   func(f *addPropertyLazyFixture, names []string) error
 	}{
-		{status: models.TenantActivityStatusHOT, arm: func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
-			checker := &hookedAllocChecker{AllocChecker: lazy.memMonitor}
-			load := func() error { panic("injected load panic") }
-			checker.hook.Store(&load)
-			lazy.memMonitor = checker
-		}, apply: func(m *Migrator) func(context.Context, *models.Class, []*schemaUC.UpdateTenantPayload) error {
-			return m.UpdateTenantsForProcess
+		{name: "HOT apply", arm: armLoadPanic, op: func(f *addPropertyLazyFixture, names []string) error {
+			return f.migrator.UpdateTenantsForProcess(testCtx(), f.schemaClass, statusUpdate(models.TenantActivityStatusHOT, names))
 		}},
-		{status: models.TenantActivityStatusCOLD, arm: func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
-			s := loaded(t, f, name, lazy)
-			armTeardownFlushPanic(t, s)
-			t.Cleanup(func() { closeTornShard(t, s) })
+		{name: "COLD apply", arm: armTeardownPanic, op: func(f *addPropertyLazyFixture, names []string) error {
+			return f.migrator.UpdateTenants(testCtx(), f.schemaClass, statusUpdate(models.TenantActivityStatusCOLD, names), false)
 		}},
-		{status: models.TenantActivityStatusFROZEN, arm: func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
-			f.migrator.cluster = noopProcessor{}
-			s := loaded(t, f, name, lazy)
-			replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return panickingDropVectorIndex{v} })
-			t.Cleanup(func() { closeDroppedShard(t, s) })
+		{name: "FROZEN apply", arm: armDropPanic, op: func(f *addPropertyLazyFixture, names []string) error {
+			return f.migrator.UpdateTenants(testCtx(), f.schemaClass, statusUpdate(models.TenantActivityStatusFROZEN, names), false)
+		}},
+		{name: "tenant delete", arm: armDropPanic, op: func(f *addPropertyLazyFixture, names []string) error {
+			tenants := make([]*models.Tenant, 0, len(names))
+			for _, name := range names {
+				tenants = append(tenants, &models.Tenant{Name: name})
+			}
+			return f.migrator.DeleteTenants(testCtx(), f.schemaClass.Class, tenants)
+		}},
+		{name: "index drop", arm: armDropPanic, op: func(f *addPropertyLazyFixture, _ []string) error {
+			return f.index.drop()
+		}},
+		{name: "index shutdown", arm: armTeardownPanic, op: func(f *addPropertyLazyFixture, _ []string) error {
+			return f.index.Shutdown(testCtx())
 		}},
 	}
 	for _, tt := range tests {
-		t.Run(tt.status, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			f := newAddPropertyLazyFixture(t, "ManyPanics", multiShardState(), withShardUnloader(newFakeShardUnloader()))
-			var update []*schemaUC.UpdateTenantPayload
+			var names []string
 			for name, lazy := range f.coldShards(t) {
 				tt.arm(t, f, name, lazy)
-				update = append(update, &schemaUC.UpdateTenantPayload{Name: name, Status: tt.status})
+				names = append(names, name)
 			}
-			require.Len(t, update, 3)
-			apply := func(ctx context.Context, c *models.Class, u []*schemaUC.UpdateTenantPayload) error {
-				return f.migrator.UpdateTenants(ctx, c, u, false)
-			}
-			if tt.apply != nil {
-				apply = tt.apply(f.migrator)
-			}
+			require.Len(t, names, 3)
 
-			err := apply(testCtx(), f.schemaClass, update)
+			err := tt.op(f, names)
 			require.Error(t, err)
-			for _, u := range update {
-				require.Contains(t, err.Error(), `"`+u.Name+`": {panic occurred`)
+			for _, name := range names {
+				require.Contains(t, err.Error(), `"`+name+`": {panic occurred`)
 			}
-			require.Equal(t, len(update), strings.Count(err.Error(), "panic occurred"), err.Error())
+			require.Equal(t, len(names), strings.Count(err.Error(), "panic occurred"), err.Error())
 		})
 	}
 }
