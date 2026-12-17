@@ -1681,7 +1681,7 @@ func validateRoleID(id string) error {
 	return nil
 }
 
-// validateGroupID rejects a group ID carrying the casbin "group:" prefix, which would alias the unprefixed group.
+// validateGroupID rejects a group ID carrying the casbin "group:" prefix, which would name a different group than the unprefixed ID.
 // The handlers call it before Authorize and validateRootGroup, so the 400 does not reveal whether the group is protected.
 func validateGroupID(id string) error {
 	if strings.HasPrefix(id, conv.OIDC_GROUP_NAME_PREFIX) {

@@ -73,8 +73,8 @@ func validateGrants(setting string, entries []string, subject func(string) strin
 }
 
 // NormalizeGroups drops blank configured groups, which casbin never binds, and
-// removes the "group:" prefix where the remainder binds the same casbin subject,
-// so validateRootGroup matches the bare name. It returns the entries it trimmed.
+// removes a "group:" prefix written once before a name, so "group:admins"
+// configures the group "admins". It returns the entries it trimmed.
 func (c *Config) NormalizeGroups() []string {
 	var trimmed []string
 	for _, groups := range []*[]string{&c.RootGroups, &c.ReadOnlyGroups, &c.MetadataGroups} {
@@ -97,12 +97,8 @@ func (c *Config) NormalizeGroups() []string {
 // have been through NormalizeGroups.
 func (c Config) IsRootUser(username string, groups []string) bool {
 	for _, group := range groups {
-		// Casbin compares conv.PrefixGroupName forms, which are equal exactly when the names are equal after one trim.
-		claim := conv.TrimGroupNamePrefix(group)
-		for _, root := range c.RootGroups {
-			if claim == conv.TrimGroupNamePrefix(root) {
-				return true
-			}
+		if slices.Contains(c.RootGroups, group) {
+			return true
 		}
 	}
 	return slices.Contains(c.RootUsers, username)

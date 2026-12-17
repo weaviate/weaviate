@@ -82,13 +82,6 @@ func TestIsRoot(t *testing.T) {
 			want:     true,
 		},
 		{
-			name:     "prefixed claim matches a bare root group",
-			cfg:      Config{RootGroups: []string{"admins"}},
-			username: "carol",
-			groups:   []string{"group:admins"},
-			want:     true,
-		},
-		{
 			name:     "doubly prefixed root group matches its own spelling",
 			cfg:      Config{RootGroups: []string{"group:group:ops"}},
 			username: "carol",
