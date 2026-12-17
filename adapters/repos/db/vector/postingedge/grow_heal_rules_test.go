@@ -46,7 +46,7 @@ func TestHealSettled(t *testing.T) {
 		{name: "no recent vector", entered: 0, recent: 0, pairs: 7, threshold: 0.5, settled: true},
 		{name: "a negative threshold never settles by entries", entered: 0, recent: 10, pairs: 7, threshold: -1},
 		{name: "and still settles with nobody left", entered: 0, recent: 10, pairs: 0, threshold: -1, settled: true},
-		// The threshold 0 of the form that worked (simHeal.settles): only a
+		// The threshold 0 of the form that worked: only a
 		// block whose pairs of the seed put no entry at all settles it.
 		{name: "0: no entry at all", entered: 0, recent: 10, pairs: 15, threshold: 0, settled: true},
 		{name: "0: one entry, of sixteen pairs and ten recent vectors", entered: 1, recent: 10, pairs: 15, threshold: 0},
@@ -206,7 +206,7 @@ func TestHealOldOffer(t *testing.T) {
 }
 
 // The deposit of a recent vector keeps the nearest by code of what is offered
-// to it, as many as it keeps, each once, never itself (simHeal.poolOffer).
+// to it, as many as it keeps, each once, never itself.
 func TestHealDepositOffer(t *testing.T) {
 	t.Parallel()
 	nan := float32(math.NaN())
@@ -223,7 +223,7 @@ func TestHealDepositOffer(t *testing.T) {
 		dists  []float32
 	}{
 		{
-			// TestSimHealPool's: the deposit of 0 keeps 3.
+			// The deposit of 0 keeps 3, as in the simulation.
 			name: "the three nearest of six, in the places they took", limit: 3,
 			offers: []offer{
 				{1, 0.5, true},
@@ -269,13 +269,13 @@ func TestHealDepositOffer(t *testing.T) {
 
 // An old list takes an offer of the crossing by code by its distance by code
 // against the exact distances of its list, and keeps it at its exact
-// distance, at the place that one gives it (simHeal.offerAt, simHeal.accepts,
-// and TestSimHealPool's list of 6). An offer that would take the place of the
-// worst goes in only if its exact distance beats the worst too: the list
-// never trades an edge for a farther one (B2 of the code check of the
-// diagnosis; the simulation, frozen, keeps the rule it was measured with). A
-// hole takes it whatever its distances. Whether the exact vector is worth
-// reading is still told by the distance by code (accepts).
+// distance, at the place that one gives it, as the simulation does. An offer
+// that would take the place of the worst goes in only if its exact distance
+// beats the worst too: the list never trades an edge for a farther one (B2 of
+// the code check of the diagnosis; the simulation, frozen, keeps the rule it
+// was measured with). A hole takes it whatever its distances. Whether the
+// exact vector is worth reading is still told by the distance by code
+// (accepts).
 func TestHealOldOfferAt(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

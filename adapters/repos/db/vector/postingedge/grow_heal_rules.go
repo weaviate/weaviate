@@ -70,11 +70,11 @@ const (
 	DefaultHealCompleteNearest = 16
 	DefaultHealCompleteMissing = 1
 	// DefaultHealCompleteReach and DefaultHealCompleteKeep are the completion
-	// in the form of the rule of the batch (healCompleteBatch, completeBatch of
-	// the simulation, simHealBatchReach at 1M): a badly covered vector ranks
-	// by code the members of its 256 nearest postings and compares the 64 best
-	// exactly. maxHealCompleteReach and maxHealCompleteKeep are the most either
-	// may be asked for (the rule of the batch at 10M is 320 and 256).
+	// in the form of the rule of the batch (healCompleteBatch, as the
+	// simulation measured it at 1M): a badly covered vector ranks by code the
+	// members of its 256 nearest postings and compares the 64 best exactly.
+	// maxHealCompleteReach and maxHealCompleteKeep are the most either may be
+	// asked for (the rule of the batch at 10M is 320 and 256).
 	DefaultHealCompleteReach = 256
 	DefaultHealCompleteKeep  = 64
 	maxHealCompleteReach     = 1024
@@ -119,12 +119,11 @@ const (
 type healForm uint8
 
 const (
-	// healFormVotes is the form that worked in the simulation, the arm
-	// 0:hoy:16:votes:complete=16/1:code16 of TestSimTime with the estimator
-	// of a recent vector kept, 8 workers and the brake at 1/32: the postings
-	// of a block chosen by the votes of the recent vectors of its seed, the
-	// threshold 0, the completion of the badly covered, the crossing by code
-	// with deposits of 16. It is the zero value.
+	// healFormVotes is the form that worked in the simulation, with the
+	// estimator of a recent vector kept, 8 workers and the brake at 1/32: the
+	// postings of a block chosen by the votes of the recent vectors of its
+	// seed, the threshold 0, the completion of the badly covered, the
+	// crossing by code with deposits of 16. It is the zero value.
 	healFormVotes healForm = iota
 	// healFormCentroids is the form as first written: the next postings of a
 	// seed by the centroid graph, the threshold 0.5, exact comparisons, no
@@ -139,13 +138,13 @@ type healCompleteForm uint8
 
 const (
 	// healCompleteMissing is the completion of the form that worked
-	// (complete=16/1 of the simulation, simHeal.complete): the vector ranks
+	// (complete=16/1 of the simulation): the vector ranks
 	// the members of the postings missing for it, those among its
 	// completeNearest nearest its posting has not crossed with, and keeps
 	// what the kernel keeps. It is the zero value.
 	healCompleteMissing healCompleteForm = iota
 	// healCompleteBatch is the completion with the rule of the batch
-	// (simHeal.completeBatch, the badly covered of batch=16/1): the vector
+	// (the badly covered of batch=16/1 in the simulation): the vector
 	// ranks the members of its completeReach nearest postings by the centroid
 	// graph, its own left out, whether they were crossed or not, and keeps
 	// completeKeep of them by code.
@@ -518,12 +517,12 @@ func (c *healConfig) validate() error {
 // vector of the seed and by pair, than the threshold over the 7 pairs it is
 // quoted for. One with no pair crossed, or with no recent vector, is settled.
 //
-// The threshold 0 is that of the simulation (simHeal.settles): a seed is
-// settled only after a block whose pairs of the seed, one at least, put no
-// entry at all, in either direction, whatever its recent vectors. A block
-// with no pair of the seed, of the seed with itself alone, settles nothing:
-// the seed with nobody left to cross with is settled by its next block,
-// which has neither (healBlock.exhausted).
+// The threshold 0 is that of the simulation: a seed is settled only after a
+// block whose pairs of the seed, one at least, put no entry at all, in either
+// direction, whatever its recent vectors. A block with no pair of the seed,
+// of the seed with itself alone, settles nothing: the seed with nobody left
+// to cross with is settled by its next block, which has neither
+// (healBlock.exhausted).
 func healSettled(entered, recent, pairs int, threshold float64) bool {
 	if threshold == 0 {
 		return pairs > 0 && entered == 0
@@ -668,10 +667,9 @@ type healRecent struct {
 func (r *healRecent) entered() bool { return r.cand != nil || r.dep != nil }
 
 // healDeposit is what the crossings by code offered a recent vector: the
-// nearest by the distance of the codes, at most as many as the deposit
-// keeps, in no order, each once. It is read exactly into the list of the
-// vector when its posting settles (bench_sim_code_test.go, simHeal.poolOffer
-// and simHeal.flushPool).
+// nearest by the distance of the codes, at most as many as the deposit keeps,
+// in no order, each once. It is read exactly into the list of the vector when
+// its posting settles.
 type healDeposit struct {
 	ids   []uint32
 	dists []float32
@@ -869,13 +867,13 @@ func (o *healOld) offer(id uint32, dist float32, limit int) bool {
 	return o.offerAt(id, dist, dist, limit)
 }
 
-// offerAt is offer with the decision taken at one distance and the entry
-// kept at another: crossing by code, an offer to an old list is decided by
-// its distance by code against the exact ones of the list, and, when it goes
-// in, kept with its exact distance, at the place that one gives it
-// (simHeal.offerAt). The worst of a list is its last, as for the insert of
-// today (growIndex.enterNeighbors). An offer that would take the place of the
-// worst goes in only if its exact distance beats the worst too (*mine*: the
+// offerAt is offer with the decision taken at one distance and the entry kept
+// at another: crossing by code, an offer to an old list is decided by its
+// distance by code against the exact ones of the list, and, when it goes in,
+// kept with its exact distance, at the place that one gives it, as in the
+// simulation. The worst of a list is its last, as for the insert of today
+// (growIndex.enterNeighbors). An offer that would take the place of the worst
+// goes in only if its exact distance beats the worst too (*mine*: the
 // simulation keeps it whatever its exact distance): the list never trades an
 // edge for a farther one, which would also make it easier to enter by the
 // next offers by code. A hole takes it whatever its distances.
@@ -904,9 +902,9 @@ func (o *healOld) offerAt(id uint32, decide, store float32, limit int) bool {
 }
 
 // accepts tells whether the list would take vector id offered at the given
-// distance, without taking it: whether it is worth reading its exact vector
-// (simHeal.accepts). Decided by code, one it accepts may still be refused by
-// its exact distance (offerAt).
+// distance, without taking it: whether it is worth reading its exact vector.
+// Decided by code, one it accepts may still be refused by its exact distance
+// (offerAt).
 func (o *healOld) accepts(id uint32, dist float32, limit int) bool {
 	n := len(o.list)
 	switch {

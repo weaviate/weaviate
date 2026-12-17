@@ -59,10 +59,10 @@ func TestHealCountVotes(t *testing.T) {
 	assert.Zero(t, first+second)
 }
 
-// The order of the postings voted for (simHeal.vote): the most voted first;
-// among as many, the nearer by the centroid graph, one among the nearest of
-// the seed before one that is not, and those by the distance of their
-// centroids and then by their number.
+// The order of the postings voted for: the most voted first; among as many,
+// the nearer by the centroid graph, one among the nearest of the seed before
+// one that is not, and those by the distance of their centroids and then by
+// their number.
 func TestHealOrderVotes(t *testing.T) {
 	t.Parallel()
 	votes := []healVote{
@@ -107,9 +107,9 @@ func TestHealPickVoted(t *testing.T) {
 	}
 }
 
-// The postings missing for a vector of a posting that settled: of its nearest,
-// those that are not its own posting nor the one that settled, live, and not
-// crossed with (complete=16/1's detection, simHeal.complete).
+// The postings missing for a vector of a posting that settled: of its
+// nearest, those that are not its own posting nor the one that settled, live,
+// and not crossed with (complete=16/1's detection).
 func TestHealMissing(t *testing.T) {
 	t.Parallel()
 	live := func(q uint32) bool { return q != 13 }

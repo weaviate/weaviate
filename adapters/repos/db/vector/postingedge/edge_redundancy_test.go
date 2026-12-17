@@ -12,9 +12,7 @@
 package postingedge
 
 import (
-	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -116,90 +114,6 @@ func edgeRedundancyOf(edgeStart, edges, postingOf []uint32) edgeRedundancy {
 	return r
 }
 
-// diagnostics are the numbers of the redundancy that go with the other
-// diagnostics of a build.
-func (r *edgeRedundancy) diagnostics() map[string]float64 {
-	if r.Vectors == 0 {
-		return map[string]float64{}
-	}
-	out := map[string]float64{
-		"edgeTargetsPerVector":      float64(r.Targets) / float64(r.Vectors),
-		"vectorsWithSharedTarget":   float64(r.VectorsWithShared) / float64(r.Vectors),
-		"edgeTargetsP50":            float64(histPercentile(r.TargetsHist, 0.50)),
-		"edgeTargetsP95":            float64(histPercentile(r.TargetsHist, 0.95)),
-		"edgesSharingTargetMean":    float64(r.Shared) / float64(r.Vectors),
-		"edgesSharingTargetP95":     float64(histPercentile(r.SharedHist, 0.95)),
-		"edgesSharingTargetShare":   0,
-		"edgesIntoLargestTargetP95": float64(histPercentile(r.LargestHist, 0.95)),
-	}
-	if r.Edges > 0 {
-		out["edgesSharingTargetShare"] = float64(r.Shared) / float64(r.Edges)
-	}
-	return out
-}
-
-// histPercentile is the smallest n such that a share q of the counted
-// vectors have at most n.
-func histPercentile(hist []int, q float64) int {
-	total := 0
-	for _, c := range hist {
-		total += c
-	}
-	if total == 0 {
-		return 0
-	}
-	seen := 0
-	for n, c := range hist {
-		seen += c
-		if float64(seen) >= q*float64(total) {
-			return n
-		}
-	}
-	return len(hist) - 1
-}
-
-// report renders the redundancy as Markdown, for the log and the report.
-func (r *edgeRedundancy) report() string {
-	var b strings.Builder
-	share := func(part, whole int) float64 {
-		if whole == 0 {
-			return 0
-		}
-		return 100 * float64(part) / float64(whole)
-	}
-	fmt.Fprintf(&b, "%d vectors, %d edges (%.2f per vector) into %d distinct target postings (%.2f per vector); "+
-		"%d edges (%.1f%%) share their target posting with a nearer edge of the same vector, in %d vectors (%.1f%%)\n\n",
-		r.Vectors, r.Edges, float64(r.Edges)/float64(max(r.Vectors, 1)), r.Targets, float64(r.Targets)/float64(max(r.Vectors, 1)),
-		r.Shared, share(r.Shared, r.Edges), r.VectorsWithShared, share(r.VectorsWithShared, r.Vectors))
-	b.WriteString("| edges of the vector | vectors | share | distinct target postings, mean |\n|---|---|---|---|\n")
-	for d, row := range r.ByDegree {
-		if row.Vectors == 0 {
-			continue
-		}
-		fmt.Fprintf(&b, "| %d | %d | %.1f%% | %.2f |\n", d, row.Vectors, share(row.Vectors, r.Vectors),
-			float64(row.Targets)/float64(row.Vectors))
-	}
-	b.WriteString("\n| rank of the edge | edges | shared | shared, share |\n|---|---|---|---|\n")
-	for rank, row := range r.ByRank {
-		fmt.Fprintf(&b, "| %d | %d | %d | %.1f%% |\n", rank+1, row.Edges, row.Shared, share(row.Shared, row.Edges))
-	}
-	b.WriteString("\n| n | vectors with n distinct target postings | with n shared edges | whose most targeted posting takes n edges |\n|---|---|---|---|\n")
-	rows := max(len(r.TargetsHist), len(r.SharedHist), len(r.LargestHist))
-	at := func(hist []int, n int) int {
-		if n < len(hist) {
-			return hist[n]
-		}
-		return 0
-	}
-	for n := 0; n < rows; n++ {
-		fmt.Fprintf(&b, "| %d | %d (%.1f%%) | %d (%.1f%%) | %d (%.1f%%) |\n", n,
-			at(r.TargetsHist, n), share(at(r.TargetsHist, n), r.Vectors),
-			at(r.SharedHist, n), share(at(r.SharedHist, n), r.Vectors),
-			at(r.LargestHist, n), share(at(r.LargestHist, n), r.Vectors))
-	}
-	return b.String()
-}
-
 func TestEdgeRedundancyOf(t *testing.T) {
 	t.Parallel()
 	// Slots 0..7 live in postings 0,0,1,1,2,2,3,3.
@@ -267,47 +181,6 @@ func TestEdgeRedundancyOf(t *testing.T) {
 			got := edgeRedundancyOf(tt.edgeStart, tt.edges, postingOf)
 			assert.Equal(t, tt.want, got)
 			assert.Equal(t, got.Edges-got.Targets, got.Shared)
-			report := got.report()
-			assert.NotEmpty(t, report)
-		})
-	}
-}
-
-func TestEdgeRedundancyDiagnostics(t *testing.T) {
-	t.Parallel()
-	// Postings 0,0,1,1,2,2,3,3. Slot 0 -> postings 1, 1, 2; slot 1 -> 3, 2,
-	// 3, 2; slot 2 -> nothing: 7 edges, 4 distinct targets, 3 shared.
-	r := edgeRedundancyOf([]uint32{0, 3, 7, 7}, []uint32{2, 3, 4, 6, 4, 7, 5}, []uint32{0, 0, 1, 1, 2, 2, 3, 3})
-	got := r.diagnostics()
-	assert.InDelta(t, 4.0/3, got["edgeTargetsPerVector"], 1e-12)
-	assert.InDelta(t, 2.0/3, got["vectorsWithSharedTarget"], 1e-12)
-	assert.InDelta(t, 3.0/7, got["edgesSharingTargetShare"], 1e-12)
-	assert.InDelta(t, 1.0, got["edgesSharingTargetMean"], 1e-12)
-	assert.Equal(t, 2.0, got["edgeTargetsP50"])
-	assert.Equal(t, 2.0, got["edgesSharingTargetP95"])
-	assert.Equal(t, 2.0, got["edgesIntoLargestTargetP95"])
-
-	empty := edgeRedundancyOf(nil, nil, nil)
-	assert.Empty(t, empty.diagnostics())
-}
-
-func TestHistPercentile(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		hist []int
-		q    float64
-		want int
-	}{
-		{name: "empty", hist: nil, q: 0.5, want: 0},
-		{name: "one bucket", hist: []int{0, 0, 7}, q: 0.95, want: 2},
-		{name: "median", hist: []int{1, 1, 1, 1}, q: 0.5, want: 1},
-		{name: "tail", hist: []int{90, 5, 5}, q: 0.95, want: 1},
-		{name: "top", hist: []int{90, 5, 5}, q: 1, want: 2},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, histPercentile(tt.hist, tt.q))
 		})
 	}
 }

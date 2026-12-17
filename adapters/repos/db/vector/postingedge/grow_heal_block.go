@@ -1149,7 +1149,7 @@ func (b *healBlock) readSome(reads int) (done bool, err error) {
 		if b.flag[place]&healIsRecent != 0 {
 			// The list of a recent vector that entered a crossing, which a
 			// completion offers to: it takes as many as a list holds
-			// (simHeal.enter gives it the capacity of 16).
+			// (the simulation gives it the capacity of 16).
 			holes = max(b.limit-len(list), 0)
 		}
 		b.work[place] = b.newOld(list, dists, room, holes)
@@ -1395,7 +1395,7 @@ func (b *healBlock) decide() {
 // candidate it kept, with the distance by code, to its deposit, and itself to
 // the deposit of a recent candidate or, read exactly once it takes it, to the
 // list of an old one of another posting; a candidate of its own posting goes
-// only to the deposits (simHeal.crossByCode). It reads nothing of the index.
+// only to the deposits. It reads nothing of the index.
 func (b *healBlock) offerByCode() error {
 	clock := time.Now()
 	defer func() { b.stats.OfferTime += time.Since(clock) }()
@@ -1528,12 +1528,12 @@ func (b *healBlock) wantFlush() {
 }
 
 // flush reads the deposit of every recent vector of a seed that settles
-// exactly into its list (simHeal.flushPool): its list, with what it holds,
-// takes every vector of its deposit that was read, at its exact distance, and
-// keeps the nearest as many as a list holds. It runs with no lock of the index
-// held, and reads nothing of it: those of the list that are of its own posting
-// are no edges, and the apply, which holds the index, leaves them out (apply),
-// as the posting map tells then.
+// exactly into its list: its list, with what it holds, takes every vector of
+// its deposit that was read, at its exact distance, and keeps the nearest as
+// many as a list holds. It runs with no lock of the index held, and reads
+// nothing of it: those of the list that are of its own posting are no edges,
+// and the apply, which holds the index, leaves them out (apply), as the
+// posting map tells then.
 func (b *healBlock) flush() error {
 	clock := time.Now()
 	defer func() { b.stats.OfferTime += time.Since(clock) }()
@@ -1809,10 +1809,10 @@ type healMark struct {
 //
 // A block of a seed first notes what it crossed, and decides whether its seed
 // settles: crossing by code, the lists of the recent vectors of a seed that
-// settles are those its deposits were read into (flush), and are written
-// with the others. The list of a recent vector that enters its first
-// crossing by code is written empty: its provisional list and its notices go,
-// and its deposit takes their place until it settles (simHeal.enter).
+// settles are those its deposits were read into (flush), and are written with
+// the others. The list of a recent vector that enters its first crossing by
+// code is written empty: its provisional list and its notices go, and its
+// deposit takes their place until it settles.
 func (h *growHeal) writeHeld(b *healBlock) (*healCompletion, error) {
 	g := h.g
 	side := g.st.side
@@ -2047,7 +2047,7 @@ func (h *growHeal) settleDecision(b *healBlock) bool {
 // settleSeed settles the seed of a block: its recent vectors become old, and
 // it gets no block until it changes. Comparing exactly, what the nearest of a
 // recent vector lack to be as many as a list holds are its holes; crossing by
-// code, its list is its edges and has no hole (simHealHolesEdges of the
+// code, its list is its edges and has no hole (as in the
 // simulation: the capacity of a list is the edges it has when it settles).
 // Where the vectors of a posting that settles are completed, they wait for
 // it, with the exact vector and the estimator each kept, or the block read:

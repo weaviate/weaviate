@@ -45,8 +45,8 @@ import (
 // the start.
 //
 // The second form, with the rule of the batch (healCompleteBatch, off by
-// default; simHeal.completeBatch of the simulation, its badly covered as
-// batch=16/1 finds them): who is badly covered is found as above, and each
+// default; the completion of the batch in the simulation, its badly covered
+// as batch=16/1 finds them): who is badly covered is found as above, and each
 // badly covered vector then ranks by code the members of its completeReach
 // (256) nearest postings by the centroid graph, crossed or not (*mine*: the
 // simulation finds them exactly, by the cosine of every centroid), its own

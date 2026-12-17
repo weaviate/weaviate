@@ -797,7 +797,7 @@ func (h *growHeal) composeLocked(ctx context.Context, b *healBlock, ask *healNea
 		}
 	}
 	// The seed crosses with itself in its first block since it changed: the
-	// others do not (simHeal.planVotes).
+	// others do not.
 	if !hp.self {
 		b.self = 1
 	}
