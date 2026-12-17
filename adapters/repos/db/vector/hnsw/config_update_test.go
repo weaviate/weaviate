@@ -297,4 +297,11 @@ func TestUserConfigUpdates_QuantizerChangeIsLeftToTheProposer(t *testing.T) {
 			})
 		}
 	}
+
+	t.Run("pq centroids", func(t *testing.T) {
+		initial, updated := withQuantizer("pq"), withQuantizer("pq")
+		initial.PQ.Centroids, updated.PQ.Centroids = 256, 16
+		require.NoError(t, ValidateUserConfigUpdate(initial, updated))
+		require.NoError(t, ValidateUserConfigUpdate(updated, initial))
+	})
 }
