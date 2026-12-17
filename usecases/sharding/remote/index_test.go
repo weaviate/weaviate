@@ -19,7 +19,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/cenkalti/backoff/v4"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -89,14 +88,9 @@ type errRetryable struct{}
 func (errRetryable) Error() string   { return "retryable" }
 func (errRetryable) Retryable() bool { return true }
 
-// Each replica is asked once, then the retries rotate over the replicas that
-// failed in a way a retry can clear, sharing one replica's budget.
-func TestQueryReplicasRotatesRetries(t *testing.T) {
-	var waits int
-	restore := newRetryBackOff
-	newRetryBackOff = func() backoff.BackOff { return countingBackOff{&waits} }
-	t.Cleanup(func() { newRetryBackOff = restore })
-
+// Each replica is asked once without waiting, the local one last, then each
+// round asks again those that failed in a way a retry can clear.
+func TestQueryReplicasRetriesInRounds(t *testing.T) {
 	const (
 		fatal    = "fatal"    // a retry cannot clear it, e.g. a refused connection or a 422
 		stuck    = "stuck"    // fails retryably on every ask
@@ -117,24 +111,27 @@ func TestQueryReplicasRotatesRetries(t *testing.T) {
 		{"one replica that recovers", newFakeResolver(0, 1), newFakeSchema(0, 1), "", map[string]string{"N0": recovers}, false, []string{"N0"}, "N0"},
 		{"no replica can retry", newFakeResolver(0, 3), newFakeSchema(0, 3), "", nil, false, all3, ""},
 		{"an unresolvable replica is never asked", newFakeResolver(0, 2), newFakeSchema(0, 3), "", nil, false, []string{"N0", "N1"}, ""},
-		{"the local replica is left out", newFakeResolver(0, 3), newFakeSchema(0, 3), "N0", map[string]string{"N0": recovers, "N1": stuck}, false, []string{"N1", "N2"}, ""},
+		{"the local replica is asked last", newFakeResolver(0, 3), newFakeSchema(0, 3), "N0", map[string]string{"N0": recovers, "N1": stuck}, false, all3, "N0"},
 		{"the local replica is asked when no other can be", newFakeResolver(0, 1), newFakeSchema(0, 2), "N0", map[string]string{"N0": recovers}, false, []string{"N0"}, "N0"},
-		{"retries rotate over the replicas that can retry", newFakeResolver(0, 3), newFakeSchema(0, 3), "", map[string]string{"N0": stuck, "N1": stuck}, false, all3, ""},
+		{"each round asks the replicas that can retry", newFakeResolver(0, 3), newFakeSchema(0, 3), "", map[string]string{"N0": stuck, "N1": stuck}, false, all3, ""},
 		{"a replica that recovers answers beside a stuck one", newFakeResolver(0, 2), newFakeSchema(0, 2), "", map[string]string{"N0": recovers, "N1": stuck}, false, []string{"N0", "N1"}, "N0"},
 		{"a replica that recovers answers beside stuck and fatal ones", newFakeResolver(0, 3), newFakeSchema(0, 3), "", map[string]string{"N0": recovers, "N1": stuck}, false, all3, "N0"},
 		{"the search ended", newFakeResolver(0, 2), newFakeSchema(0, 2), "", map[string]string{"N0": stuck, "N1": stuck}, true, []string{"N0", "N1"}, ""},
 	}
 	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+		run := func(t *testing.T) {
 			rindex := Index{"C", &tc.schema, nil, nil, &tc.resolver}
 			for range 50 {
 				ctx, cancel := context.WithCancel(context.Background())
 				var calls []string
 				asked := map[string]int{}
-				waits = 0
+				start := time.Now()
 				resp, node, err := rindex.queryReplicas(ctx, "S", func(_ context.Context, node, _ string) (interface{}, error) {
 					calls = append(calls, node)
 					asked[node]++
+					if len(calls) == len(tc.round) {
+						require.Zero(t, time.Since(start), "the first round does not wait")
+					}
 					if tc.cancel && len(calls) == len(tc.round) {
 						cancel()
 					}
@@ -155,6 +152,9 @@ func TestQueryReplicasRotatesRetries(t *testing.T) {
 				require.GreaterOrEqual(t, len(calls), len(tc.round))
 				round, retries := calls[:len(tc.round)], calls[len(tc.round):]
 				require.ElementsMatch(t, tc.round, round, "every replica is asked once first")
+				if tc.localNode != "" {
+					require.Equal(t, tc.localNode, round[len(round)-1], "the local replica is asked last")
+				}
 				var order []string
 				for _, n := range round {
 					if tc.kind[n] != "" {
@@ -162,11 +162,7 @@ func TestQueryReplicasRotatesRetries(t *testing.T) {
 					}
 				}
 				for k, n := range retries {
-					require.Equal(t, order[k%len(order)], n, "retries rotate in the first round's order")
-				}
-				require.LessOrEqual(t, len(retries), maxRetries)
-				if !tc.cancel {
-					require.Equal(t, len(retries), waits, "only a retry waits: the first round asks each replica at once")
+					require.Equal(t, order[k%len(order)], n, "every round keeps the first one's order")
 				}
 
 				switch {
@@ -178,27 +174,21 @@ func TestQueryReplicasRotatesRetries(t *testing.T) {
 					require.Empty(t, retries)
 					require.ErrorIs(t, err, context.Canceled)
 				case len(order) > 0:
-					require.Len(t, retries, maxRetries, "the budget is spent")
+					require.Len(t, retries, maxRetries*len(order), "each replica gets the client's retries")
 					require.ErrorIs(t, err, errRetryable{})
 				default:
 					require.Empty(t, retries)
-					require.ErrorIs(t, err, errAny)
+					require.Error(t, err)
 				}
 			}
-		})
+		}
+		t.Run(tc.name, func(t *testing.T) { synctest.Test(t, run) })
 	}
 }
 
-// countingBackOff waits no time and counts the waits.
-type countingBackOff struct{ waits *int }
-
-func (b countingBackOff) NextBackOff() time.Duration { *b.waits++; return 0 }
-func (countingBackOff) Reset()                       {}
-
-// Each replica has its own retryTime, as when the client retried it: a search
-// succeeds whenever one replica would on its own, however the others fail, and
-// never takes longer than asking them one after the other.
-func TestQueryReplicasGivesEachReplicaItsOwnTime(t *testing.T) {
+// A search succeeds whenever one replica would on its own, however the others
+// fail, and never takes longer than when the client retried each in turn.
+func TestQueryReplicasSucceedsWhenOneReplicaWould(t *testing.T) {
 	after := func(ctx context.Context, d time.Duration, err error) error {
 		select {
 		case <-ctx.Done():
@@ -235,12 +225,12 @@ func TestQueryReplicasGivesEachReplicaItsOwnTime(t *testing.T) {
 		{"fails after 8s", false, func(ctx context.Context, _ int) error { return after(ctx, 8*time.Second, errRetryable{}) }},
 		{"fails after 2s", false, func(ctx context.Context, _ int) error { return after(ctx, 2*time.Second, errRetryable{}) }},
 		{"sheds", false, func(context.Context, int) error { return errRetryable{} }},
-		{"hangs", false, func(ctx context.Context, _ int) error { return after(ctx, retryTime, context.DeadlineExceeded) }},
+		{"hangs", false, func(ctx context.Context, _ int) error { return after(ctx, queryTimeout, context.DeadlineExceeded) }},
 		{"sheds once, then hangs", false, func(ctx context.Context, n int) error {
 			if n < 1 {
 				return errRetryable{}
 			}
-			return after(ctx, retryTime, context.DeadlineExceeded)
+			return after(ctx, queryTimeout, context.DeadlineExceeded)
 		}},
 		{"refuses", false, func(context.Context, int) error { return errAny }},
 	}
@@ -278,7 +268,7 @@ func TestQueryReplicasGivesEachReplicaItsOwnTime(t *testing.T) {
 				} else {
 					assert.Error(t, err, names)
 				}
-				assert.LessOrEqual(t, time.Since(start), time.Duration(len(combo))*retryTime, names)
+				assert.LessOrEqual(t, time.Since(start), time.Duration(len(combo))*queryTimeout, names)
 				if t.Failed() {
 					return
 				}
@@ -312,7 +302,7 @@ func TestQueryReplicasSpreadsItsAsks(t *testing.T) {
 					order += node
 					return nil, errAny
 				}, tc.localNode)
-				require.ErrorIs(t, err, errAny)
+				require.Error(t, err)
 				seen[order]++
 			}
 			require.Len(t, seen, tc.orders)

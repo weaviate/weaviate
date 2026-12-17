@@ -177,8 +177,8 @@ func TestSearchShardRetriesItsOnlyReplica(t *testing.T) {
 }
 
 // A search goes remote when its own replica cannot serve it, e.g. while that
-// replica recovers: it must not spend its one retry there while a peer can answer.
-func TestSearchShardLeavesOutTheLocalReplica(t *testing.T) {
+// replica recovers: it asks there only once every peer has failed.
+func TestSearchShardAsksTheLocalReplicaLast(t *testing.T) {
 	recovering := hostOf(serveStatus(t, http.StatusInternalServerError, "shard is recovering"))
 	peer := hostOf(serveSearchResults(t, 1, http.StatusTooManyRequests))
 	tr := &countingTransport{asked: map[string]int{}}
@@ -191,7 +191,7 @@ func TestSearchShardLeavesOutTheLocalReplica(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "B", node)
 	}
-	require.Zero(t, tr.count(recovering))
+	require.Equal(t, 1, tr.count(recovering), "only the search the peer shed asks it")
 	require.Equal(t, 21, tr.count(peer), "the peer's one 429 is retried")
 }
 

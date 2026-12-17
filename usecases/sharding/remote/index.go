@@ -17,21 +17,23 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/weaviate/weaviate/entities/dto"
+	"github.com/weaviate/weaviate/entities/models"
+
 	"github.com/cenkalti/backoff/v4"
 	"github.com/go-openapi/strfmt"
 	"github.com/sirupsen/logrus"
-
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
-	"github.com/weaviate/weaviate/entities/dto"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/filters"
-	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -100,7 +102,7 @@ type IndexClient interface {
 		additional additional.Properties, targetCombination *dto.TargetCombination, properties []string,
 		vectorIndexParams *searchparams.VectorIndexParams,
 		schemaVersion uint64,
-		retry bool, // retry this host on a retryable failure; false when the caller has another replica to try
+		retry bool, // retry this host on a retryable failure; false when the caller asks other replicas first
 	) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error)
 
 	Aggregate(ctx context.Context, hostname, indexName, shardName string,
@@ -292,8 +294,6 @@ func (ri *Index) SearchAllReplicas(ctx context.Context,
 	vectorIndexParams *searchparams.VectorIndexParams,
 ) ([]ReplicasSearchResult, error) {
 	schemaVersion := ri.schemaVersion()
-	// every replica is asked at once and each one's results count, so a retry
-	// costs no other replica time and keeps a briefly shedding one in the merge
 	remoteShardQuery := func(node, host string) (ReplicasSearchResult, error) {
 		objs, scores, queryProfiles, err := ri.client.SearchShard(ctx, host, ri.class, shard,
 			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion, true)
@@ -408,33 +408,6 @@ func (ri *Index) GetShardStatus(ctx context.Context, shardName, nodeName string)
 	return ri.client.GetShardStatus(ctx, host, ri.class, shardName)
 }
 
-// replicaHost is a shard replica and the host it resolves to.
-type replicaHost struct{ node, host string }
-
-// resolveReplicas returns the shard's replicas that resolve to a host, in
-// random order, with the local replica apart. A replica that does not resolve
-// adds an error to unresolved.
-func (ri *Index) resolveReplicas(shard, localNode string) (remotes []replicaHost, local replicaHost, unresolved, err error) {
-	replicas, err := ri.stateGetter.ShardReplicas(ri.class, shard)
-	if err != nil || len(replicas) == 0 {
-		return nil, local, nil, fmt.Errorf("class %q has no physical shard %q: %w", ri.class, shard, err)
-	}
-	remotes = make([]replicaHost, 0, len(replicas))
-	for _, node := range replicas {
-		host, ok := ri.nodeResolver.NodeHostname(node)
-		switch {
-		case !ok || host == "":
-			unresolved = errors.Join(unresolved, fmt.Errorf("resolve node name %q to host", node))
-		case node == localNode:
-			local = replicaHost{node, host}
-		default:
-			remotes = append(remotes, replicaHost{node, host})
-		}
-	}
-	rand.Shuffle(len(remotes), func(i, j int) { remotes[i], remotes[j] = remotes[j], remotes[i] })
-	return remotes, local, unresolved, nil
-}
-
 func (ri *Index) queryAllReplicas(
 	ctx context.Context,
 	log logrus.FieldLogger,
@@ -442,62 +415,85 @@ func (ri *Index) queryAllReplicas(
 	do func(nodeName, host string) (ReplicasSearchResult, error),
 	localNode string,
 ) (resp []ReplicasSearchResult, err error) {
-	// the caller searches the local replica itself
-	remotes, _, errList, err := ri.resolveReplicas(shard, localNode)
-	if err != nil {
-		return nil, err
+	replicas, err := ri.stateGetter.ShardReplicas(ri.class, shard)
+	if err != nil || len(replicas) == 0 {
+		return nil, fmt.Errorf("class %q has no physical shard %q: %w", ri.class, shard, err)
 	}
-	// the caller comes here when the local replica cannot serve: with no other, fail loudly
-	if len(remotes) == 0 && errList == nil {
-		return nil, fmt.Errorf("shard %q has no replica to search besides the local one", shard)
-	}
-	var (
-		mu          sync.Mutex // protects resp and errList
-		wg          sync.WaitGroup
-		queriesSent atomic.Int64
-	)
-	for _, r := range remotes {
-		wg.Add(1)
-		enterrors.GoWrapper(func() {
-			defer wg.Done()
 
-			if errC := ctx.Err(); errC != nil {
-				mu.Lock()
-				errList = errors.Join(errList, fmt.Errorf("error while searching shard=%s replica node=%s: %w", shard, r.node, errC))
-				mu.Unlock()
-				return
+	queryOne := func(replica string) (ReplicasSearchResult, error) {
+		host, ok := ri.nodeResolver.NodeHostname(replica)
+		if !ok || host == "" {
+			return ReplicasSearchResult{}, fmt.Errorf("unable to resolve node name %q to host", replica)
+		}
+		return do(replica, host)
+	}
+
+	var queriesSent atomic.Int64
+
+	queryAll := func(replicas []string) (resp []ReplicasSearchResult, err error) {
+		var mu sync.Mutex // protect resp + errlist
+		var errList error
+
+		wg := sync.WaitGroup{}
+		for _, node := range replicas {
+			node := node // prevent loop variable capture
+			if node == localNode {
+				// Skip local node to ensure we don't query again our local shard -> it is handled separately in the search
+				continue
 			}
 
-			queriesSent.Add(1)
-			// local: every replica's goroutine runs at once, so it must not
-			// write the enclosing function's err
-			searchResult, err := do(r.node, r.host)
-			if err != nil {
+			wg.Add(1)
+			enterrors.GoWrapper(func() {
+				defer wg.Done()
+
+				if errC := ctx.Err(); errC != nil {
+					mu.Lock()
+					errList = errors.Join(errList, fmt.Errorf("error while searching shard=%s replica node=%s: %w", shard, node, errC))
+					mu.Unlock()
+					return
+				}
+
+				queriesSent.Add(1)
+				// local: every replica's goroutine runs at once, so it must not
+				// write the enclosing function's err
+				searchResult, err := queryOne(node)
+				if err != nil {
+					mu.Lock()
+					errList = errors.Join(errList, fmt.Errorf("error while searching shard=%s replica node=%s: %w", shard, node, err))
+					mu.Unlock()
+					return
+				}
+
 				mu.Lock()
-				errList = errors.Join(errList, fmt.Errorf("error while searching shard=%s replica node=%s: %w", shard, r.node, err))
+				resp = append(resp, searchResult)
 				mu.Unlock()
-				return
+			}, log)
+		}
+		wg.Wait()
+
+		if errList != nil {
+			// Simply log the errors but don't return them unless we have no valid result
+			log.Warnf("errors happened during full replicas search for shard '%s' errors: %s", shard, errList)
+		}
+
+		if len(resp) == 0 {
+			if errList == nil {
+				errList = fmt.Errorf("shard %q has no replica to search besides the local one", shard)
 			}
-
-			mu.Lock()
-			resp = append(resp, searchResult)
-			mu.Unlock()
-		}, log)
+			return nil, errList
+		}
+		if len(resp) != int(queriesSent.Load()) {
+			log.Warnf("full replicas search response does not match amount of queries sent: response=%d replicas=%d", len(resp), queriesSent.Load())
+		}
+		return resp, nil
 	}
-	wg.Wait()
-
-	if errList != nil {
-		// Simply log the errors but don't return them unless we have no valid result
-		log.Warnf("errors happened during full replicas search for shard '%s' errors: %s", shard, errList)
-	}
-	if len(resp) == 0 {
-		return nil, errList
-	}
-	if len(resp) != int(queriesSent.Load()) {
-		log.Warnf("full replicas search response does not match amount of queries sent: response=%d replicas=%d", len(resp), queriesSent.Load())
-	}
-	return resp, nil
+	return queryAll(replicas)
 }
+
+const (
+	maxRetries   = 9                // the client's MAX_RETRIES
+	queryTimeout = 20 * time.Second // the client's QUERY_TIMEOUT_VALUE
+)
 
 func (ri *Index) queryReplicas(
 	ctx context.Context,
@@ -505,89 +501,54 @@ func (ri *Index) queryReplicas(
 	do func(ctx context.Context, nodeName, host string) (interface{}, error),
 	localNode string,
 ) (resp interface{}, node string, err error) {
-	replicas, local, unresolved, err := ri.resolveReplicas(shard, localNode)
-	if err != nil {
-		return nil, "", err
-	}
-	// a search comes here when the local replica cannot serve it: ask it only if no other replica can
-	if len(replicas) == 0 && local.host != "" {
-		replicas = append(replicas, local)
-	}
-	if len(replicas) == 0 {
-		return nil, "", unresolved
+	replicas, err := ri.stateGetter.ShardReplicas(ri.class, shard)
+	if err != nil || len(replicas) == 0 {
+		return nil,
+			"",
+			fmt.Errorf("class %q has no physical shard %q: %w", ri.class, shard, err)
 	}
 
-	// Each replica is asked once, then each retry goes to the next replica that
-	// failed in a way a retry can clear, after a backoff, like Envoy's
-	// previous_hosts retry predicate. The replicas share maxRetries retries, but
-	// each has its own retryTime, so one that hangs costs no other its retries.
-	type candidate struct {
-		replicaHost
-		left time.Duration // of its retryTime, spent by its asks and the waits before them
+	queryOne := func(replica string) (interface{}, error) {
+		host, ok := ri.nodeResolver.NodeHostname(replica)
+		if !ok || host == "" {
+			return nil, fmt.Errorf("resolve node name %q to host", replica)
+		}
+		return do(ctx, replica, host)
 	}
-	queue := make([]candidate, 0, len(replicas))
-	for _, r := range replicas {
-		queue = append(queue, candidate{r, retryTime})
+
+	// the search is remote because the local replica could not serve it: ask it last
+	pending := slices.Clone(replicas)
+	rand.Shuffle(len(pending), func(i, j int) { pending[i], pending[j] = pending[j], pending[i] })
+	if i := slices.Index(pending, localNode); i >= 0 {
+		pending = append(slices.Delete(pending, i, i+1), localNode)
 	}
-	var bo backoff.BackOff
-	for attempt := 0; len(queue) > 0 && attempt < len(replicas)+maxRetries; attempt++ {
-		r := queue[0]
-		queue = queue[1:]
-		if attempt >= len(replicas) {
-			if bo == nil {
-				bo = newRetryBackOff()
+
+	// Each round asks every pending replica once and keeps those whose failure a
+	// retry can clear. Retries and time add up to what the client gave each replica.
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(len(replicas))*queryTimeout)
+	defer cancel()
+	queryRound := func() error {
+		var again []string
+		for _, node = range pending {
+			if errC := ctx.Err(); errC != nil {
+				return backoff.Permanent(errC)
 			}
-			wait := bo.NextBackOff()
-			if r.left -= wait; r.left <= 0 {
-				continue
+			if resp, err = queryOne(node); err == nil {
+				return nil
 			}
-			sleep(ctx, wait)
+			var r interface{ Retryable() bool }
+			if errors.As(err, &r) && r.Retryable() {
+				again = append(again, node)
+			}
 		}
-		node = r.node
-		if errC := ctx.Err(); errC != nil {
-			return nil, node, errC
+		if pending = again; len(pending) == 0 {
+			return backoff.Permanent(err)
 		}
-		start := time.Now()
-		askCtx, cancel := context.WithTimeout(ctx, r.left)
-		resp, err = do(askCtx, r.node, r.host)
-		cancel()
-		if err == nil {
-			return resp, node, nil
-		}
-		r.left -= time.Since(start)
-		if retryable(err) && r.left > 0 {
-			queue = append(queue, r)
-		}
+		return err
 	}
+	err = backoff.Retry(queryRound, backoff.WithContext(
+		backoff.WithMaxRetries(utils.NewExponentialBackoff(100*time.Millisecond, 0), maxRetries), ctx))
 	return resp, node, err
-}
-
-const (
-	maxRetries = 9                // the client's MAX_RETRIES
-	retryTime  = 20 * time.Second // the client's QUERY_TIMEOUT_VALUE
-)
-
-// newRetryBackOff matches the client's retry backoff; a test counts its waits.
-var newRetryBackOff = func() backoff.BackOff {
-	return backoff.NewExponentialBackOff(backoff.WithInitialInterval(100*time.Millisecond),
-		backoff.WithMaxInterval(10*time.Second), backoff.WithMaxElapsedTime(0))
-}
-
-// sleep waits for d or until ctx ends.
-func sleep(ctx context.Context, d time.Duration) {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-	case <-t.C:
-	}
-}
-
-// retryable reports whether err may clear on the same replica (500, 429, 503),
-// unlike a refused connection or a 422 from a replica still catching up.
-func retryable(err error) bool {
-	var r interface{ Retryable() bool }
-	return errors.As(err, &r) && r.Retryable()
 }
 
 // TimedOutPeers holds the peers whose status or queue-size read timed out during one listing, so later reads skip them.
