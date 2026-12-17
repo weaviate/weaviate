@@ -59,25 +59,11 @@ func TestDialRPC(t *testing.T) {
 	})
 
 	t.Run("a server that sends nothing is an error after HandshakeTimeout, not a fallback, under a longer context", func(t *testing.T) {
-		lis, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-		t.Cleanup(func() { lis.Close() })
-		go func() {
-			for {
-				c, err := lis.Accept()
-				if err != nil {
-					return
-				}
-				go func() {
-					io.Copy(io.Discard, c)
-					c.Close()
-				}()
-			}
-		}()
+		addr := startSilentServer(t)
 		client := newTestGuard(t, false, s1)
 
 		start := time.Now()
-		_, err = dialRPC(t, client, lis.Addr().String(), 10*time.Second)
+		_, err := dialRPC(t, client, addr, 10*time.Second)
 		elapsed := time.Since(start)
 		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 		require.GreaterOrEqual(t, elapsed, HandshakeTimeout)
@@ -86,6 +72,27 @@ func TestDialRPC(t *testing.T) {
 		require.Less(t, elapsed, HandshakeTimeout+2*time.Second, "the handshake deadline, not the context, ended it")
 		require.Equal(t, 0, tracked(client))
 	})
+
+	for _, p := range []port{portTCP, portRPC} {
+		t.Run("on "+p.label+", a context that ends during the TLS handshake ends the dial, with no fallback", func(t *testing.T) {
+			addr := startSilentServer(t)
+			client := newTestGuard(t, false, s1)
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+
+			start := time.Now()
+			conn, err := client.dial(ctx, p, addr)
+			elapsed := time.Since(start)
+			if conn != nil {
+				conn.Close()
+			}
+			require.Error(t, err)
+			// A dial that ignores the context ends at HandshakeTimeout. Half
+			// of it leaves 1.2 s past the context for a loaded machine.
+			require.Less(t, elapsed, HandshakeTimeout/2, "the context, not the handshake deadline, ended it")
+			require.Equal(t, 0, tracked(client))
+		})
+	}
 
 	t.Run("a client that falls back sends first, so it reaches a plain grpc server through a relay that connects upstream only after the client's first byte", func(t *testing.T) {
 		relay := startLazyRelay(t, startGRPC(t, nil))
@@ -294,6 +301,27 @@ func TestDialRPC(t *testing.T) {
 			})
 		}
 	})
+}
+
+// startSilentServer accepts connections until the test ends, reads what each
+// sends and writes nothing. It returns the listen address.
+func startSilentServer(t *testing.T) string {
+	t.Helper()
+	lis := listenLocal(t)
+	t.Cleanup(func() { lis.Close() })
+	go func() {
+		for {
+			c, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				io.Copy(io.Discard, c)
+				c.Close()
+			}()
+		}
+	}()
+	return lis.Addr().String()
 }
 
 func listenLocal(t *testing.T) net.Listener {

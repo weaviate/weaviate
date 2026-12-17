@@ -90,7 +90,7 @@ func (l *guardedListener) handle(raw net.Conn) {
 
 // Accept returns the next connection the acceptor rule let through. It
 // returns an error only after Close, because raft backs off on every Accept
-// error and grpc.Server.Serve stops on one.
+// error and grpc.Server.Serve returns on one that is not temporary.
 func (l *guardedListener) Accept() (net.Conn, error) {
 	select {
 	case conn := <-l.acceptCh:
@@ -100,8 +100,8 @@ func (l *guardedListener) Accept() (net.Conn, error) {
 	}
 }
 
-// Close closes the wrapped listener. A connection the acceptor rule lets
-// through after Close is closed.
+// Close closes the wrapped listener. After Close, a connection the acceptor
+// rule lets through is closed, unless an Accept call takes it first.
 func (l *guardedListener) Close() error {
 	var err error
 	l.closeOnce.Do(func() {

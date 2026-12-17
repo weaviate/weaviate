@@ -28,9 +28,9 @@ import (
 
 const (
 	// HandshakeTimeout bounds the acceptor's read of the first byte and the
-	// TLS handshake on either side. rpc.Server.Open also passes it to
-	// grpc.ConnectionTimeout, which bounds the HTTP/2 setup of each port 8301
-	// connection.
+	// TLS handshake on either side. When a secret is set, rpc.Server.Open also
+	// passes it to grpc.ConnectionTimeout, which bounds the HTTP/2 setup of
+	// each port 8301 connection.
 	HandshakeTimeout = 3 * time.Second
 
 	// recordTypeHandshake is the first byte of a TLS connection: the record

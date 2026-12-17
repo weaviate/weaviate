@@ -17,9 +17,12 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -107,6 +110,29 @@ func TestRPCListener(t *testing.T) {
 		_, err = healthpb.NewHealthClient(newGRPCClient(t, addr, nil)).Check(ctx, &healthpb.HealthCheckRequest{})
 		require.NoError(t, err)
 	})
+
+	t.Run("the accept loop keeps serving after the wrapped listener returns an error that is not a close", func(t *testing.T) {
+		server, hook := newLoggedGuard(t, false, s1)
+		lis := listenLocal(t)
+		serveGRPC(t, NewRPCListener(server, &failOnceListener{Listener: lis}))
+
+		require.NoError(t, check(newGRPCClient(t, lis.Addr().String(), nil)))
+		require.True(t, hasAction(hook, logrus.WarnLevel, "raft_auth_accept"))
+	})
+}
+
+// failOnceListener fails its first Accept with an error that is not
+// net.ErrClosed, then accepts from the wrapped listener.
+type failOnceListener struct {
+	net.Listener
+	failed atomic.Bool
+}
+
+func (l *failOnceListener) Accept() (net.Conn, error) {
+	if l.failed.CompareAndSwap(false, true) {
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Err: syscall.EMFILE}
+	}
+	return l.Listener.Accept()
 }
 
 // startGRPC serves the grpc health service on a local port and returns its
@@ -121,13 +147,19 @@ func startGRPC(t *testing.T, g *Guard) string {
 	if g != nil {
 		serveOn = NewRPCListener(g, lis)
 	}
+	serveGRPC(t, serveOn)
+	return lis.Addr().String()
+}
+
+// serveGRPC serves the grpc health service on lis until the test ends.
+func serveGRPC(t *testing.T, lis net.Listener) {
+	t.Helper()
 	srv := grpc.NewServer()
 	hs := health.NewServer()
 	hs.SetServingStatus(marker, healthpb.HealthCheckResponse_SERVING)
 	healthpb.RegisterHealthServer(srv, hs)
-	go srv.Serve(serveOn)
+	go srv.Serve(lis)
 	t.Cleanup(srv.Stop)
-	return lis.Addr().String()
 }
 
 // newGRPCClient returns a client of addr. With a guard it dials through

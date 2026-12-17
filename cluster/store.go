@@ -697,10 +697,15 @@ func (st *Store) init() error {
 	}
 
 	bindAddress := net.JoinHostPort(st.cfg.BindAddr, fmt.Sprintf("%d", st.cfg.RaftPort))
-	// Every node uses the raft auth stream layer, even one with no secret.
-	// So a node with no secret closes a TLS dial quietly. Raft's own
-	// transport would fail it as an unknown RPC type.
-	st.raftTransport, err = raftauth.NewTransport(st.authGuard, bindAddress, tcpAddr, st.raftResolver, tcpMaxPool, tcpTimeout, st.log)
+	// A node with no secret runs raft's own transport, so it runs no raft
+	// auth code on this port. That transport fails a TLS dial as an unknown
+	// RPC type and closes it, and a dialler holding the secret that does not
+	// enforce then redials in plaintext.
+	if st.authGuard.Enabled() {
+		st.raftTransport, err = raftauth.NewTransport(st.authGuard, bindAddress, tcpAddr, st.raftResolver, tcpMaxPool, tcpTimeout, st.log)
+	} else {
+		st.raftTransport, err = st.raftResolver.NewTCPTransport(bindAddress, tcpAddr, tcpMaxPool, tcpTimeout, st.log)
+	}
 	if err != nil {
 		return fmt.Errorf("raft transport address=%v tcpAddress=%v maxPool=%v timeOut=%v: %w", bindAddress, tcpAddr, tcpMaxPool, tcpTimeout, err)
 	}

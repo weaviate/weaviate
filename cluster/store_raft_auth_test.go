@@ -312,7 +312,7 @@ func TestRaftAuthDisabledIsInert(t *testing.T) {
 	require.NoError(t, rpcServer.Open())
 	t.Cleanup(rpcServer.Close)
 
-	t.Run("port 8300 serves a stock-transport RPC, and closes on a TLS ClientHello with nothing logged above Debug", func(t *testing.T) {
+	t.Run("port 8300 runs raft's own transport: it serves a stock-transport RPC, closes on a TLS ClientHello, and logs no raft auth line", func(t *testing.T) {
 		require.NoError(t, testPreVote(t, newStockTransport(t), st.raftTransport.LocalAddr()))
 
 		// The guard and the transport log to ms.logger, which logHook records.
@@ -325,14 +325,21 @@ func TestRaftAuthDisabledIsInert(t *testing.T) {
 		require.Error(t, err)
 		var ne net.Error
 		require.False(t, errors.As(err, &ne) && ne.Timeout(), "the server closed the connection: %v", err)
-		require.Eventually(t, func() bool {
-			return slices.ContainsFunc(logHook.AllEntries(), func(e *logrus.Entry) bool {
-				return e.Level == logrus.DebugLevel && e.Data["action"] == "raft_auth_decline"
-			})
-		}, 5*time.Second, 10*time.Millisecond, "the hook records the guard's Debug line for the declined connection")
-		for _, e := range logHook.AllEntries() {
-			require.Equal(t, logrus.DebugLevel, e.Level, "logged above Debug: %s", e.Message)
-		}
+		// The raft auth acceptor logs its line before it closes, so a line
+		// for this connection would be recorded by now.
+		require.False(t, slices.ContainsFunc(logHook.AllEntries(), func(e *logrus.Entry) bool {
+			action, _ := e.Data["action"].(string)
+			return strings.HasPrefix(action, "raft_auth_")
+		}), "a raft auth line was logged")
+	})
+
+	t.Run("a dialler holding the secret that does not enforce reaches port 8300 by falling back to plaintext", func(t *testing.T) {
+		logger, _ := logrustest.NewNullLogger()
+		g := raftauth.NewGuard(testRaftAuthSecret, configRuntime.NewDynamicValue(false), "dialler", prometheus.NewPedanticRegistry(), logger)
+		trans, err := raftauth.NewTransport(g, "127.0.0.1:0", nil, nil, 2, time.Second, logger)
+		require.NoError(t, err)
+		defer trans.Close()
+		require.NoError(t, testPreVote(t, trans, st.raftTransport.LocalAddr()))
 	})
 
 	t.Run("port 8301 answers a TLS ClientHello with an HTTP/2 SETTINGS frame and serves an insecure client", func(t *testing.T) {
