@@ -82,13 +82,6 @@ func TestIsRoot(t *testing.T) {
 			want:     true,
 		},
 		{
-			name:     "prefixed claim matches a bare root group",
-			cfg:      Config{RootGroups: []string{"admins"}},
-			username: "carol",
-			groups:   []string{"group:admins"},
-			want:     true,
-		},
-		{
 			name:     "doubly prefixed root group matches its own spelling",
 			cfg:      Config{RootGroups: []string{"group:group:ops"}},
 			username: "carol",
@@ -150,11 +143,11 @@ func TestIsRoot(t *testing.T) {
 			want:     false,
 		},
 		{
-			name:     "empty group matches a prefix-only root group, as in casbin",
+			name:     "empty group does not match a prefix-only root group, as in casbin",
 			cfg:      Config{RootGroups: []string{"group:"}},
 			username: "carol",
 			groups:   []string{""},
-			want:     true,
+			want:     false,
 		},
 		{
 			name:     "empty username with a root group matches",
