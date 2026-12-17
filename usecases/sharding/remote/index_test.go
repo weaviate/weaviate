@@ -222,6 +222,7 @@ func TestQueryReplicasSucceedsWhenOneReplicaWould(t *testing.T) {
 			}
 			return nil
 		}},
+		{"fails after 15s", false, func(ctx context.Context, _ int) error { return after(ctx, 15*time.Second, errRetryable{}) }},
 		{"fails after 8s", false, func(ctx context.Context, _ int) error { return after(ctx, 8*time.Second, errRetryable{}) }},
 		{"fails after 2s", false, func(ctx context.Context, _ int) error { return after(ctx, 2*time.Second, errRetryable{}) }},
 		{"sheds", false, func(context.Context, int) error { return errRetryable{} }},

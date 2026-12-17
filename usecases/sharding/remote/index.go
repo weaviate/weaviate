@@ -508,11 +508,16 @@ func (ri *Index) queryReplicas(
 			fmt.Errorf("class %q has no physical shard %q: %w", ri.class, shard, err)
 	}
 
+	spent := make(map[string]time.Duration, len(replicas)) // per replica, of its queryTimeout
 	queryOne := func(replica string) (interface{}, error) {
 		host, ok := ri.nodeResolver.NodeHostname(replica)
 		if !ok || host == "" {
 			return nil, fmt.Errorf("resolve node name %q to host", replica)
 		}
+		ctx, cancel := context.WithTimeout(ctx, queryTimeout-spent[replica])
+		defer cancel()
+		start := time.Now()
+		defer func() { spent[replica] += time.Since(start) }()
 		return do(ctx, replica, host)
 	}
 
@@ -524,7 +529,7 @@ func (ri *Index) queryReplicas(
 	}
 
 	// Each round asks every pending replica once and keeps those whose failure a
-	// retry can clear. Retries and time add up to what the client gave each replica.
+	// retry can clear. Each replica gets the retries and time the client gave it.
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(len(replicas))*queryTimeout)
 	defer cancel()
 	queryRound := func() error {
