@@ -101,6 +101,27 @@ func (p *Persistent) searchIndex(ctx context.Context, vector []float32, k int, a
 	return search.run(ctx, vector, k, nil, stats)
 }
 
+// liveOf lists the allowed doc ids the index holds and has not marked
+// deleted. An insert of a batch may be giving one of them its vector next to
+// the searches: the bytes of live are read under liveMu, which the insert
+// sets its byte under after it wrote the code and the slot of the doc id
+// (grow_insert_shared.go), so that what is read of a doc id found live is
+// what the insert wrote. The caller holds the index for reading.
+func (g *growIndex) liveOf(allow helpers.AllowList) []uint32 {
+	it := allow.Iterator()
+	defer it.Stop()
+	g.liveMu.RLock()
+	defer g.liveMu.RUnlock()
+	ids := make([]uint32, 0, min(allow.Len(), len(g.live)))
+	for id, ok := it.Next(); ok; id, ok = it.Next() {
+		if id >= uint64(len(g.live)) || !g.live[id] || g.deleted != nil && g.deleted[id] {
+			continue
+		}
+		ids = append(ids, uint32(id))
+	}
+	return ids
+}
+
 // flatRescore is how many of the allowed vectors a flat search rescores, by
 // the width in bits of the code that ranks them there: with the automatic
 // limit, the rule of the rescore applied to that width, and at least four
@@ -163,15 +184,7 @@ func (g *growIndex) flatSearch(ctx context.Context, vector []float32, k, rescore
 	stats.Flat = true
 	query := g.ix.normalized(vector)
 
-	it := allow.Iterator()
-	defer it.Stop()
-	ids := make([]uint32, 0, min(allow.Len(), len(g.live)))
-	for id, ok := it.Next(); ok; id, ok = it.Next() {
-		if id >= uint64(len(g.live)) || !g.live[id] || g.deleted != nil && g.deleted[id] {
-			continue
-		}
-		ids = append(ids, uint32(id))
-	}
+	ids := g.liveOf(allow)
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}

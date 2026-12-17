@@ -503,7 +503,7 @@ type growIndex struct {
 	// writing to set the byte of its doc id, and whoever reads the bytes of
 	// doc ids it has not found in a posting, a list or a notice, with the
 	// index held for reading only, takes it for reading (ContainsDoc,
-	// Iterate). Whoever found the doc id read it after the insert published
+	// Iterate, the flat search of a filter: liveOf). Whoever found the doc id read it after the insert published
 	// it, under the lock of its posting or of the healing.
 	liveMu sync.RWMutex
 	// forgotten marks the doc ids whose vectors left the index since it

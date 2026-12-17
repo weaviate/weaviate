@@ -28,8 +28,8 @@ import (
 //   - the posting, the code, the slot and the byte of its doc id, which
 //     nobody reads before it finds the doc id in its posting, under the lock
 //     of the posting, or in what the healing keeps, under growHeal.mu; but
-//     the readers of every doc id (ContainsDoc, Iterate), which read the
-//     bytes of live under liveMu, and the start of a pass of the layout,
+//     the readers of every doc id (ContainsDoc, Iterate) and the flat search
+//     of a filter, which read the bytes of live under liveMu, and the start of a pass of the layout,
 //     which keeps the writers out;
 //   - what the healing keeps of its vector, under growHeal.mu, and its line,
 //     under pickMu;
