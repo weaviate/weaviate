@@ -153,6 +153,9 @@ type coordinator struct {
 
 	// readNodeMeta retry cadence
 	dedupePollInterval time.Duration
+
+	// localNode is this node's name, sent to restore participants as their coordinator.
+	localNode string
 }
 
 // newcoordinator creates an instance which coordinates distributed BRO operations among many shards.
@@ -165,6 +168,7 @@ func newCoordinator(
 	backends BackupBackendProvider,
 	rolesAndUsers rolesAndUsersRestorer,
 	dedupePlanner DedupePlanner,
+	localNode string,
 ) *coordinator {
 	return &coordinator{
 		selector:                      selector,
@@ -183,6 +187,7 @@ func newCoordinator(
 		timeoutNextRound:              _NextRoundPeriod,
 		commitDispatchMargin:          _CommitDispatchMargin,
 		dedupePollInterval:            _DedupePollInterval,
+		localNode:                     localNode,
 	}
 }
 
@@ -727,6 +732,12 @@ func (c *coordinator) canCommit(ctx context.Context, req *Request, plan *DedupeP
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// A restore participant stages under the attempt's own dir and records who coordinates it.
+	attemptStaging, coordinatorName := req.Method == OpRestore, ""
+	if attemptStaging {
+		coordinatorName = c.localNode
+	}
+
 	reqChan := make(chan *Request)
 	g, ctx := enterrors.NewErrorGroupWithContextWrapper(c.log, ctx)
 	g.SetLimit(_MaxNumberConns)
@@ -772,6 +783,8 @@ func (c *coordinator) canCommit(ctx context.Context, req *Request, plan *DedupeP
 				ShardDesignations: projectDesignations(plan, originalName),
 				SourceNodes:       req.SourceNodes,
 				SchemaSourceNode:  req.SchemaSourceNode,
+				AttemptStaging:    attemptStaging,
+				Coordinator:       coordinatorName,
 			}
 		}
 		return nil

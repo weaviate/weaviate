@@ -200,6 +200,7 @@ type Status struct {
 	Err          string
 	Size         float64
 	BaseBackupID string
+	attemptID    string // the restore attempt this status belongs to
 }
 
 // CoordinatorCanceller lets a cluster abort reach the coordinator slot (*Scheduler).
@@ -451,7 +452,7 @@ func (m *Handler) OnStatus(ctx context.Context, req *StatusRequest) *StatusRespo
 			ret.Err = err.Error()
 		}
 	case OpRestore:
-		st, err := m.restorer.status(req.Backend, req.ID)
+		st, err := m.restorer.status(req.Backend, req.ID, req.AttemptID)
 		ret.Status = st.Status
 		ret.Err = st.Err
 		if err != nil {

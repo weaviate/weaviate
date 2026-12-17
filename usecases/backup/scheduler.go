@@ -102,6 +102,7 @@ func NewScheduler(
 	roleLister RoleLister,
 	backends BackupBackendProvider,
 	nodeResolver NodeResolver,
+	localNode string,
 	schema schemaManger,
 	staticAPIKeyUsers []string,
 	rolesAndUsers rolesAndUsersRestorer,
@@ -125,13 +126,13 @@ func NewScheduler(
 			sourcer,
 			client,
 			schema,
-			logger, nodeResolver, backends, nil, dedupePlanner,
+			logger, nodeResolver, backends, nil, dedupePlanner, localNode,
 		),
 		restorer: newCoordinator(
 			sourcer,
 			client,
 			schema,
-			logger, nodeResolver, backends, rolesAndUsers, nil,
+			logger, nodeResolver, backends, rolesAndUsers, nil, localNode,
 		),
 	}
 	return m

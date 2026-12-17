@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
@@ -28,10 +30,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 
 	"github.com/weaviate/weaviate/entities/backup"
+	"github.com/weaviate/weaviate/entities/diskio"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -59,7 +63,52 @@ const (
 	TempDirectory     = ".backup.tmp"
 	// stagingMarkerFile names the attempt that owns a class staging dir; the path itself is class-scoped and shared across attempts.
 	stagingMarkerFile = ".attempt"
+	// attemptsDir holds per-attempt staging; its leading dot cannot collide with a class name.
+	attemptsDir = ".attempts"
+	// attemptFile records the backup and coordinator that own an attempt dir.
+	attemptFile = "attempt.json"
 )
+
+// attemptStagingDir is the staging root of one restore attempt; attemptID must be a valid attempt id.
+func attemptStagingDir(dataPath, attemptID string) string {
+	return filepath.Join(dataPath, TempDirectory, attemptsDir, attemptID)
+}
+
+// validAttemptID reports whether id is a canonical uuid, which keeps it a single safe path element.
+func validAttemptID(id string) bool {
+	u, err := uuid.Parse(id)
+	return err == nil && u.String() == id
+}
+
+// attemptRecord is the content of attemptFile.
+type attemptRecord struct {
+	BackupID    string `json:"backupId"`
+	Coordinator string `json:"coordinator"`
+}
+
+// writeAttemptRecord creates dir and atomically writes its attemptFile.
+func writeAttemptRecord(dir string, rec attemptRecord) error {
+	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
+		return fmt.Errorf("create attempt dir %s: %w", dir, err)
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return fmt.Errorf("marshal attempt record: %w", err)
+	}
+	dst := filepath.Join(dir, attemptFile)
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	// A torn record after an OS crash would keep the attempt dir forever.
+	if err := diskio.Fsync(tmp); err != nil {
+		return fmt.Errorf("sync %s: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return fmt.Errorf("rename %s: %w", tmp, err)
+	}
+	return nil
+}
 
 // numCPU sizes worker pools. GOMAXPROCS (not NumCPU) may reflect the cgroup CPU
 // limit, and is read at the call site so a GOMAXPROCS change during startup
@@ -885,6 +934,7 @@ type fileWriter struct {
 	GoPoolSize     int
 	stagedRecorder func(string) // notified before a class staging dir is (re)created
 	attemptID      string       // stamped into the staging marker so cleanup never removes a sibling attempt's dir
+	attemptStaging bool         // tempDir is the attempt's own dir, which accepts no staging marker
 	logger         logrus.FieldLogger
 }
 
@@ -915,6 +965,13 @@ func (fw *fileWriter) withStagedRecorder(f func(string)) *fileWriter {
 
 func (fw *fileWriter) withAttemptID(id string) *fileWriter {
 	fw.attemptID = id
+	return fw
+}
+
+// withAttemptStagingDir stages under dir, which only this attempt owns.
+func (fw *fileWriter) withAttemptStagingDir(dir string) *fileWriter {
+	fw.tempDir = dir
+	fw.attemptStaging = true
 	return fw
 }
 
@@ -1016,7 +1073,7 @@ func (fw *fileWriter) finalize(classTempDir, descName, materializedName string) 
 			}
 		}
 	}
-	if err := validateStagedClassDir(classTempDir, strings.ToLower(materializedName)); err != nil {
+	if err := validateStagedClassDir(classTempDir, strings.ToLower(materializedName), !fw.attemptStaging); err != nil {
 		return fmt.Errorf("validate staged files: %w", err)
 	}
 	return nil
@@ -1030,15 +1087,15 @@ func isStagingMarker(e os.DirEntry) bool {
 	return e.Name() == stagingMarkerFile && e.Type().IsRegular()
 }
 
-// validateStagedClassDir removes classTempDir if it holds anything besides the indexDir directory and the staging marker.
-func validateStagedClassDir(classTempDir, indexDir string) error {
+// validateStagedClassDir removes classTempDir if it holds anything besides the indexDir directory and, when allowMarker, the staging marker.
+func validateStagedClassDir(classTempDir, indexDir string, allowMarker bool) error {
 	entries, err := os.ReadDir(classTempDir)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", classTempDir, err)
 	}
 	var foreign []string
 	for _, e := range entries {
-		if !isStagedIndexDir(e, indexDir) && !isStagingMarker(e) {
+		if !isStagedIndexDir(e, indexDir) && (!allowMarker || !isStagingMarker(e)) {
 			foreign = append(foreign, e.Name())
 		}
 	}
@@ -1146,6 +1203,17 @@ func routinePoolSize(percentage int) int {
 func RestoreClassDir(dataPath string) func(class, attemptID string) error {
 	return func(class, attemptID string) (err error) {
 		classTempDir := filepath.Join(dataPath, TempDirectory, class)
+		if attemptID != "" {
+			if !validAttemptID(attemptID) {
+				return fmt.Errorf("invalid restore attempt id %q", attemptID)
+			}
+			// Fallback for a node upgraded mid-attempt: legacy staging names its attempt in the marker from v1.40 on.
+			if dir := filepath.Join(attemptStagingDir(dataPath, attemptID), class); pathExists(dir) {
+				classTempDir = dir
+			} else if !stagingMarkerMatches(classTempDir, attemptID) {
+				return nil
+			}
+		}
 		// nothing to restore
 		if _, err := os.Stat(classTempDir); err != nil {
 			return nil
@@ -1184,9 +1252,25 @@ func RestoreClassDir(dataPath string) func(class, attemptID string) error {
 	}
 }
 
-// ReleaseRestoreAttempt returns a func that removes a restore attempt's staging.
-func ReleaseRestoreAttempt(dataPath string, logger logrus.FieldLogger) func(attemptID string) error {
+func pathExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+// ReleaseRestoreAttempt returns a func that renames an attempt's staging away, O(1) inside the RAFT apply; the janitor deletes it.
+func ReleaseRestoreAttempt(dataPath string) func(attemptID string) error {
 	return func(attemptID string) error {
+		if !validAttemptID(attemptID) {
+			return nil
+		}
+		dir := attemptStagingDir(dataPath, attemptID)
+		doomed := fmt.Sprintf("%s.done-%016x", dir, rand.Uint64())
+		if err := os.Rename(dir, doomed); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("release restore attempt staging %s: %w", dir, err)
+		}
 		return nil
 	}
 }

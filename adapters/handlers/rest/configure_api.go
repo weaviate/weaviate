@@ -758,7 +758,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		migrator,
 		appState.ClusterService.SchemaReader(),
 		appState.Logger, backup.RestoreClassDir(dataPath),
-		backup.ReleaseRestoreAttempt(dataPath, appState.Logger),
+		backup.ReleaseRestoreAttempt(dataPath),
 	)
 
 	offloadmod, _ := appState.Modules.OffloadBackend("offload-s3")
@@ -1770,6 +1770,7 @@ func startBackupScheduler(appState *state.State) *backup.Scheduler {
 		clients.NewClusterBackups(appState.ClusterHttpClient),
 		appState.DB, dedupeMode, dedupePlanner, userLister, roleLister, appState.Modules,
 		membership{appState.Cluster, appState.ClusterService},
+		appState.Cluster.LocalName(),
 		appState.SchemaManager,
 		rbac.StaticAPIKeyUsers(appState.ServerConfig.Config.Authentication),
 		appState.ClusterService.Raft,
