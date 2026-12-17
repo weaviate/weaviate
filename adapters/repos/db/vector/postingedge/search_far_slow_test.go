@@ -43,10 +43,14 @@ import (
 //
 // # How to run them
 //
-// They are under the tag of the slow integration tests, integrationTestSlow,
-// which no job of the CI runs with this package: they run by hand, from the
-// root of the repository, and whoever changes the far list, the limit of
-// loads of a search or the routing code runs them before the change goes in:
+// They are under the tag of the slow integration tests, integrationTestSlow.
+// The job of the CI for the integration tests of the vector packages runs
+// that tag (test/integration/run.sh --include-slow), and with it this whole
+// package, these three included, with the race detector and the coverage of
+// all of adapters/repos: 1 415 s of the 3 000 the job gives a package, in its
+// run of 2026-12-08 (d06a0dd603). Whoever changes the far list, the limit of
+// loads of a search or the routing code runs them by hand too, from the root
+// of the repository:
 //
 //	go test -count 1 -tags integrationTestSlow -run TestSearchOfAFar ./adapters/repos/db/vector/postingedge/
 //
@@ -55,12 +59,6 @@ import (
 // seconds together on a laptop of 10 cores, the third one of them, and none
 // needs the race detector: what they pin is how many postings a search loads
 // and what it returns, with one caller.
-//
-// Why not the plain integration tag: under integrationTest the job of the
-// integration tests of the vector packages would run this whole package, as
-// it runs every package whose test files change with the tag, with the race
-// detector and the coverage of all of adapters/repos. These two take 44
-// minutes each there on a laptop, where the job has 50 for every package.
 
 // A vector of the index nearly orthogonal to all the others is far from
 // every centroid, its own posting's included, and no edge leads to it: no
