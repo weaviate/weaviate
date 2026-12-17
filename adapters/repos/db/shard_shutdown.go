@@ -239,15 +239,15 @@ var _ = map[ShardUnloadOutcome]struct{}{
 func shutdownOrRestoreShard(ctx context.Context, idx *Index, name string, shard ShardLike) (ShardUnloadOutcome, error) {
 	shards, logger := &idx.shards, idx.logger
 
-	returned := false
+	shutdownReturned := false
 	defer func() {
 		// A panicking Shutdown must not leave a live or torn shard out of the map.
-		if !returned {
+		if !shutdownReturned {
 			restoreShardIfStillAlive(shards, name, shard)
 		}
 	}()
 	err := shard.Shutdown(ctx)
-	returned = true
+	shutdownReturned = true
 	if err == nil || errors.Is(err, errAlreadyShutdown) {
 		idx.metrics.baseMetrics.DeleteUnloadedShard(shardRegistration(shard))
 		return ShardUnloadOutcomeUnloaded, err
@@ -409,7 +409,7 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 		s.metrics.baseMetrics.StartUnloadingShard(s.registration)
 		defer s.metrics.baseMetrics.FinishUnloadingShard(s.registration)
 	}
-	defer s.reportTeardownPanic()
+	defer s.markShardTornAfterPanic()
 	defer s.releaseCountedStatus()
 	report := s.report.Load()
 	report.Shards().TeardownStarted(s.index.ID(), s.name)
@@ -545,8 +545,8 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 	return ec.ToError()
 }
 
-// reportTeardownPanic marks a teardown that panicked SHUTDOWN and names the shard, which the recovered panic does not.
-func (s *Shard) reportTeardownPanic() {
+// markShardTornAfterPanic marks a teardown that panicked SHUTDOWN and names the shard, which the recovered panic does not.
+func (s *Shard) markShardTornAfterPanic() {
 	if s.teardownErr == nil {
 		return
 	}

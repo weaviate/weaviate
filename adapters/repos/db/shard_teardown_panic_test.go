@@ -103,7 +103,7 @@ var teardownPanicPoints = []struct {
 	{name: "async replication stop", arm: armTeardownAsyncReplicationPanic, closeTorn: closeTornShardWithQueues},
 }
 
-func runPanicked(fn func() error) (panicked bool, err error) {
+func callRecovered(fn func() error) (panicked bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			panicked = true
@@ -390,7 +390,7 @@ func TestShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T)
 					logs := captureIndexLogs(t, f.index)
 					point.arm(t, f.shard)
 
-					panicked, err := runPanicked(func() error { return tt.teardown(t, f) })
+					panicked, err := callRecovered(func() error { return tt.teardown(t, f) })
 					require.Equal(t, tt.wantPanic, panicked)
 					if tt.wantErr != "" {
 						require.ErrorContains(t, err, tt.wantErr)
@@ -459,7 +459,7 @@ func TestShard_TeardownPanicThenDropRemovesTheShard(t *testing.T) {
 					require.NotNil(t, metrics)
 					before := readShardGauges(metrics)
 					point.arm(t, f.shard)
-					panicked, err := runPanicked(func() error { return f.entry.Shutdown(testCtx()) })
+					panicked, err := callRecovered(func() error { return f.entry.Shutdown(testCtx()) })
 					require.True(t, panicked)
 					require.NoError(t, err)
 					disarmTeardownPanic(t, f.shard)
@@ -479,7 +479,7 @@ func TestShard_TeardownPanicThenDropRemovesTheShard(t *testing.T) {
 	}
 }
 
-func TestShard_TeardownPanicAtTheShutMarkSettlesTheGauges(t *testing.T) {
+func TestShard_TeardownPanicAtTheShutMarkKeepsTheGaugesBalanced(t *testing.T) {
 	f := newUnloadFixture(t)
 	f.put(t)
 	s := f.lazy.currentShard()
@@ -488,7 +488,7 @@ func TestShard_TeardownPanicAtTheShutMarkSettlesTheGauges(t *testing.T) {
 	before := readShardGauges(metrics)
 	logs := captureIndexLogs(t, f.index)
 
-	panicked, err := runPanicked(func() error {
+	panicked, err := callRecovered(func() error {
 		_, err := s.tryShutdownIdle(testCtx(), func() bool { return true }, nil, func() { panic("injected panic at the shut mark") })
 		return err
 	})
@@ -506,14 +506,14 @@ type panickingDropVectorIndex struct{ VectorIndex }
 
 func (panickingDropVectorIndex) Drop(context.Context) error { panic("injected drop panic") }
 
-// stickyPanicVectorIndex panics on every Flush and Drop, so a drop after the teardown panic hits it again.
-type stickyPanicVectorIndex struct{ VectorIndex }
+// alwaysPanickingVectorIndex panics on every Flush and Drop, so a drop after the teardown panic hits it again.
+type alwaysPanickingVectorIndex struct{ VectorIndex }
 
-func (stickyPanicVectorIndex) Flush() error { panic("injected teardown panic") }
+func (alwaysPanickingVectorIndex) Flush() error { panic("injected teardown panic") }
 
-func (stickyPanicVectorIndex) Drop(context.Context) error { panic("injected drop panic") }
+func (alwaysPanickingVectorIndex) Drop(context.Context) error { panic("injected drop panic") }
 
-var stickyPanicPoints = []struct {
+var repeatingPanicPoints = []struct {
 	name         string
 	arm          func(t *testing.T, s *Shard)
 	closeDropped func(t *testing.T, s *Shard)
@@ -521,7 +521,7 @@ var stickyPanicPoints = []struct {
 	{
 		name: "vector index flush and drop",
 		arm: func(t *testing.T, s *Shard) {
-			replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return stickyPanicVectorIndex{v} })
+			replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return alwaysPanickingVectorIndex{v} })
 		},
 		closeDropped: closeDroppedShard,
 	},
@@ -541,7 +541,7 @@ var stickyPanicPoints = []struct {
 
 func TestShard_DropWhosePanicRepeatsRemovesTheShardDir(t *testing.T) {
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
-	before := []struct {
+	priorStates := []struct {
 		name     string
 		teardown func(t *testing.T, f shardFixture)
 	}{
@@ -552,17 +552,17 @@ func TestShard_DropWhosePanicRepeatsRemovesTheShardDir(t *testing.T) {
 		}},
 	}
 	for _, fx := range shardFixtures {
-		for _, point := range stickyPanicPoints {
-			for _, b := range before {
+		for _, point := range repeatingPanicPoints {
+			for _, prior := range priorStates {
 				for _, dr := range shardDrops {
-					t.Run(fx.name+"/"+point.name+"/"+b.name+"/"+dr.name, func(t *testing.T) {
+					t.Run(fx.name+"/"+point.name+"/"+prior.name+"/"+dr.name, func(t *testing.T) {
 						f := fx.new(t)
 						metrics := f.shard.metrics.baseMetrics
 						require.NotNil(t, metrics)
 						gauges := readShardGauges(metrics)
 						point.arm(t, f.shard)
 						t.Cleanup(func() { point.closeDropped(t, f.shard) })
-						b.teardown(t, f)
+						prior.teardown(t, f)
 
 						require.ErrorContains(t, dr.drop(f), "panic occurred")
 						disarmTeardownPanic(t, f.shard)
