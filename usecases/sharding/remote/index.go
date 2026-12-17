@@ -411,18 +411,16 @@ func (ri *Index) GetShardStatus(ctx context.Context, shardName, nodeName string)
 // replicaHost is a shard replica and the host it resolves to.
 type replicaHost struct{ node, host string }
 
-// resolveReplicas returns the shard's replicas that resolve to a host, rotated
-// from a random one, with the local replica apart. A replica that does not
-// resolve adds an error to unresolved.
+// resolveReplicas returns the shard's replicas that resolve to a host, in
+// random order, with the local replica apart. A replica that does not resolve
+// adds an error to unresolved.
 func (ri *Index) resolveReplicas(shard, localNode string) (remotes []replicaHost, local replicaHost, unresolved, err error) {
 	replicas, err := ri.stateGetter.ShardReplicas(ri.class, shard)
 	if err != nil || len(replicas) == 0 {
 		return nil, local, nil, fmt.Errorf("class %q has no physical shard %q: %w", ri.class, shard, err)
 	}
 	remotes = make([]replicaHost, 0, len(replicas))
-	first := rand.Intn(len(replicas))
-	for k := range replicas {
-		node := replicas[(first+k)%len(replicas)]
+	for _, node := range replicas {
 		host, ok := ri.nodeResolver.NodeHostname(node)
 		switch {
 		case !ok || host == "":
@@ -433,6 +431,7 @@ func (ri *Index) resolveReplicas(shard, localNode string) (remotes []replicaHost
 			remotes = append(remotes, replicaHost{node, host})
 		}
 	}
+	rand.Shuffle(len(remotes), func(i, j int) { remotes[i], remotes[j] = remotes[j], remotes[i] })
 	return remotes, local, unresolved, nil
 }
 

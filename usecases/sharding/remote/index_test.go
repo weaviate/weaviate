@@ -244,6 +244,42 @@ func TestQueryReplicasEndsRetriesAfterTheRetryTime(t *testing.T) {
 	}
 }
 
+// Every order of the replicas that can be asked is equally likely, so neither
+// the first asks nor the failovers pile up on one of them.
+func TestQueryReplicasSpreadsItsAsks(t *testing.T) {
+	tests := []struct {
+		name      string
+		resolver  fakeNodeResolver
+		schema    fakeSchema
+		localNode string
+		orders    int
+	}{
+		{"three replicas", newFakeResolver(0, 3), newFakeSchema(0, 3), "", 6},
+		{"two replicas beside the local one", newFakeResolver(0, 3), newFakeSchema(0, 3), "N0", 2},
+		{"two replicas beside an unresolvable one", newFakeResolver(0, 2), newFakeSchema(0, 3), "", 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			const searches = 6000
+			rindex := Index{"C", &tc.schema, nil, nil, &tc.resolver}
+			seen := map[string]int{}
+			for range searches {
+				order := ""
+				_, _, err := rindex.queryReplicas(context.Background(), "S", func(_ context.Context, node, _ string) (interface{}, error) {
+					order += node
+					return nil, errAny
+				}, tc.localNode)
+				require.ErrorIs(t, err, errAny)
+				seen[order]++
+			}
+			require.Len(t, seen, tc.orders)
+			for order, n := range seen {
+				require.InDelta(t, 1/float64(tc.orders), float64(n)/searches, 0.05, order)
+			}
+		})
+	}
+}
+
 func newFakeResolver(fromNode, toNode int) fakeNodeResolver {
 	m := make(map[string]string, toNode-fromNode)
 	for i := fromNode; i < toNode; i++ {
