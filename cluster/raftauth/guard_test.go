@@ -136,17 +136,13 @@ func TestGuard(t *testing.T) {
 			},
 		},
 	} {
-		t.Run(tc.name+" logs one Error naming RAFT_AUTH_SECRET and keeps accepting plaintext", func(t *testing.T) {
+		t.Run(tc.name+" logs one Error naming RAFT_AUTH_SECRET", func(t *testing.T) {
 			logger, hook := logrustest.NewNullLogger()
 			enforce := runtime.NewDynamicValue(tc.start)
 			g := NewGuard("", enforce, testNode, prometheus.NewPedanticRegistry(), logger)
-			conn, peer := trackPipe(t, g)
 
 			tc.reach(g, enforce)
 			require.False(t, g.Enforcing())
-			requireOpen(t, conn, peer)
-			trackPipe(t, g) // track keeps accepting
-			require.Equal(t, 2, tracked(g))
 
 			errs := entriesAt(hook, logrus.ErrorLevel)
 			require.Len(t, errs, 1)
@@ -233,7 +229,7 @@ weaviate_raft_auth_handshake_failures_total{port="raft-tcp",reason="legacy"} 1
 `)))
 	})
 
-	t.Run("a guard with no secret registers no metric and every method is safe to call", func(t *testing.T) {
+	t.Run("a guard with no secret registers no metric, and its methods do not panic", func(t *testing.T) {
 		reg := prometheus.NewPedanticRegistry()
 		logger, _ := logrustest.NewNullLogger()
 		g := NewGuard("", nil, testNode, reg, logger)
@@ -246,15 +242,82 @@ weaviate_raft_auth_handshake_failures_total{port="raft-tcp",reason="legacy"} 1
 		defer lis.Close()
 		err = g.Probe(context.Background(), lis.Addr().String(), testNode)
 		require.ErrorIs(t, err, errNoSecret)
-		_, accErr := pipe(func(c net.Conn) error { _, err := c.Write([]byte{recordTypeHandshake}); return err }, acceptWith(g, portRPC))
-		require.ErrorIs(t, accErr, errNoSecret, "a TLS first message is declined")
-		_, accErr = pipe(func(c net.Conn) error { _, err := c.Write([]byte{0}); return err }, acceptWith(g, portTCP))
-		require.NoError(t, accErr, "a legacy connection is accepted")
 
 		families, err := reg.Gather()
 		require.NoError(t, err)
 		require.Empty(t, families)
 	})
+
+	for _, tc := range []struct {
+		name string
+		dial func(net.Conn) error
+	}{
+		{name: "a TLS first byte", dial: func(c net.Conn) error { _, err := c.Write([]byte{recordTypeHandshake}); return err }},
+		{name: "a plaintext first byte", dial: func(c net.Conn) error { _, err := c.Write([]byte{0}); return err }},
+		{name: "a peer that sends nothing", dial: discard},
+		{name: "a peer that closes before its first byte", dial: func(net.Conn) error { return nil }},
+	} {
+		t.Run("accept on a guard with no secret closes the connection without reading it and returns errNoSecret, for "+tc.name, func(t *testing.T) {
+			for _, p := range []port{portTCP, portRPC} {
+				g, hook := newLoggedGuard(t, false, "")
+				var rec ioRecorder
+				var elapsed time.Duration
+				var readErr error
+				_, accErr := pipe(tc.dial, func(c net.Conn) error {
+					rec.Conn = c
+					start := time.Now()
+					_, err := g.accept(&rec, p)
+					elapsed = time.Since(start)
+					_, readErr = c.Read(make([]byte, 1))
+					return err
+				})
+
+				require.ErrorIs(t, accErr, errNoSecret, p.label)
+				// accept does not wait for the peer. The 1.5 s bound leaves room
+				// for a loaded machine under -race. Load can cause a false
+				// failure here, never a false pass.
+				require.Less(t, elapsed, HandshakeTimeout/2, p.label)
+				require.ErrorIs(t, readErr, net.ErrClosed, "%s: accept closed the connection", p.label)
+				require.Zero(t, rec.deadlines, "%s: accept set no deadline", p.label)
+				require.Zero(t, rec.reads, "%s: accept read nothing", p.label)
+				require.Equal(t, 0, tracked(g), p.label)
+				for _, fp := range []port{portTCP, portRPC} {
+					for _, reason := range []string{reasonLegacy, reasonTLS, reasonTimeout, reasonClosed, reasonAborted} {
+						require.Equal(t, 0.0, failures(g, fp, reason), "%s: %s %s", p.label, fp.label, reason)
+					}
+				}
+				require.Empty(t, hook.AllEntries(), p.label)
+			}
+		})
+	}
+}
+
+// ioRecorder counts the reads made through it and the deadlines set on it,
+// of any kind.
+type ioRecorder struct {
+	net.Conn
+	reads     int
+	deadlines int
+}
+
+func (c *ioRecorder) Read(b []byte) (int, error) {
+	c.reads++
+	return c.Conn.Read(b)
+}
+
+func (c *ioRecorder) SetDeadline(t time.Time) error {
+	c.deadlines++
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *ioRecorder) SetReadDeadline(t time.Time) error {
+	c.deadlines++
+	return c.Conn.SetReadDeadline(t)
+}
+
+func (c *ioRecorder) SetWriteDeadline(t time.Time) error {
+	c.deadlines++
+	return c.Conn.SetWriteDeadline(t)
 }
 
 // trackPipe tracks one end of a new in-memory pipe in g, and returns the

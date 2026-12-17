@@ -40,15 +40,18 @@
 // runs raft's own transport, which fails a TLS connection as an unknown RPC
 // type, logs an Error and closes it. On port 8301 it serves plain grpc.
 // cluster.Store builds NewTransport, and rpc.Server.Open serves on
-// NewRPCListener, only when a secret is set.
+// NewRPCListener, only when a secret is set. This package refuses a guard with
+// no secret. Guard.DialRPC and NewTransport return an error and open no
+// connection or listener. The acceptor closes every connection and returns an
+// error, so a listener from NewRPCListener passes none on.
 //
-// A node holding the secret always dials with TLS; a node with none dials in
-// plaintext. While the node does not enforce, the dialler redials in plaintext
-// in two cases: the peer cannot answer with TLS (an old node, or one with no
-// secret), or the dialler refuses the peer's certificate (the peer holds
-// another secret), which it logs at Warn. While the node enforces, both cases
-// are errors. On port 8300, a peer that cannot answer with TLS closes the
-// connection. On port 8301, it sends its grpc SETTINGS frame instead.
+// A node holding the secret always dials with TLS. While the node does not
+// enforce, the dialler redials in plaintext in two cases: the peer cannot
+// answer with TLS (an old node, or one with no secret), or the dialler refuses
+// the peer's certificate (the peer holds another secret), which it logs at
+// Warn. While the node enforces, both cases are errors. On port 8300, a peer
+// that cannot answer with TLS closes the connection. On port 8301, it sends its
+// grpc SETTINGS frame instead.
 //
 // On port 8301 the acceptor and the dialler run below grpc, through
 // NewRPCListener and Guard.DialRPC. grpc sees a finished connection and runs

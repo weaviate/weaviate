@@ -22,6 +22,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,11 +37,12 @@ import (
 
 func TestStreamLayer(t *testing.T) {
 	t.Run("a layer that does not enforce accepts a stock-transport RPC and a TLS RPC", func(t *testing.T) {
-		server := newTestGuard(t, false, s1)
-		addr := newTestTransport(t, server).LocalAddr()
+		trans, server, hook := newHookedTransport(t, testNode, s1)
+		addr := trans.LocalAddr()
 
 		require.NoError(t, preVote(newStockTransport(t), addr))
 		require.Equal(t, 1, tracked(server))
+		require.Empty(t, entriesAbove(hook, logrus.DebugLevel), "accepting the stock transport logs nothing above Debug")
 
 		client := newTestGuard(t, false, s1)
 		require.NoError(t, preVote(newTestTransport(t, client), addr))
@@ -54,46 +56,51 @@ func TestStreamLayer(t *testing.T) {
 		}
 	})
 
-	t.Run("a layer with no secret sends plaintext", func(t *testing.T) {
-		client := newTestGuard(t, false, "")
-		require.Equal(t, byte(4), firstByteDialled(t, client), "raft's rpcRequestPreVote type byte")
-	})
-
 	t.Run("a layer with the secret that does not enforce reaches a stock-transport peer by redialling in plaintext after the peer closes", func(t *testing.T) {
 		stock, stockLog := newLoggedStockTransport(t)
-		client := newTestGuard(t, false, s1)
+		client, hook := newLoggedGuard(t, false, s1)
 
 		require.NoError(t, preVote(newTestTransport(t, client), stock.LocalAddr()))
 		require.Equal(t, 1, tracked(client), "the redialled plaintext connection is tracked")
 		require.Contains(t, stockLog.String(), "unknown rpc type 22", "the stock peer rejected the ClientHello")
+		requireOneDebugFallback(t, hook)
 	})
 
-	t.Run("a layer with the secret that does not enforce and a layer with no secret exchange RPCs both ways, and neither logs a Warn or an Error", func(t *testing.T) {
-		keyed, keyedGuard, keyedLog := newHookedTransport(t, "a", s1)
-		keyless, _, keylessLog := newHookedTransport(t, "b", "")
+	t.Run("a layer with the secret that does not enforce redials in plaintext after the peer resets the connection", func(t *testing.T) {
+		lis, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		require.NoError(t, err)
+		defer lis.Close()
+		redials := make(chan string, 1)
+		go func() {
+			first, err := lis.AcceptTCP()
+			if err != nil {
+				return
+			}
+			// Reading one byte shows the dialler's ClientHello write has
+			// completed. A zero linger makes Close send RST, not FIN.
+			first.Read(make([]byte, 1))
+			first.SetLinger(0)
+			first.Close()
+			redial, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			defer redial.Close()
+			redials <- redial.RemoteAddr().String()
+		}()
+		client, hook := newLoggedGuard(t, false, s1)
+		logger, _ := logrustest.NewNullLogger()
+		l, err := newStreamLayer(client, "127.0.0.1:0", nil, logger)
+		require.NoError(t, err)
+		defer l.Close()
 
-		require.NoError(t, preVote(keyed, keyless.LocalAddr()))
-		require.NoError(t, preVote(keyless, keyed.LocalAddr()))
-		require.Equal(t, 2, tracked(keyedGuard), "the keyed layer's plaintext redial and the keyless layer's connection are tracked")
-
-		for name, hook := range map[string]*logrustest.Hook{"keyed": keyedLog, "keyless": keylessLog} {
-			require.Empty(t, entriesAbove(hook, logrus.InfoLevel), "%s: no Warn or Error", name)
-		}
-		require.True(t, hasAction(keyedLog, logrus.DebugLevel, "raft_auth_fallback"), "the keyed layer logged its fallback at Debug")
-		require.True(t, hasAction(keylessLog, logrus.DebugLevel, "raft_auth_decline"), "the keyless layer logged its decline at Debug")
-	})
-
-	t.Run("a layer with no secret closes a TLS first message and logs nothing above Debug", func(t *testing.T) {
-		trans, guard, hook := newHookedTransport(t, "b", "")
-
-		err := sendClientHello(t, string(trans.LocalAddr()))
-		require.Error(t, err)
-		var ne net.Error
-		require.False(t, errors.As(err, &ne) && ne.Timeout(), "the layer closed the connection: %v", err)
-		require.Eventually(t, func() bool { return hasAction(hook, logrus.DebugLevel, "raft_auth_decline") }, 5*time.Second, 10*time.Millisecond,
-			"the hook records the layer's Debug line")
-		require.Empty(t, entriesAbove(hook, logrus.DebugLevel))
-		require.Equal(t, 0.0, failures(guard, portTCP, reasonTLS), "the decline is not counted")
+		conn, err := l.Dial(raft.ServerAddress(lis.Addr().String()), 5*time.Second)
+		require.NoError(t, err)
+		defer conn.Close()
+		require.Equal(t, conn.LocalAddr().String(), receive(t, redials), "the returned connection is the plaintext redial")
+		require.Equal(t, 1, tracked(client))
+		line := requireOneDebugFallback(t, hook)
+		require.Contains(t, line.Message, syscall.ECONNRESET.Error(), "the dialler's handshake read saw the reset")
 	})
 
 	t.Run("layers that do not enforce and hold different secrets reach each other in plaintext both ways, and each dialler logs one Warn", func(t *testing.T) {
@@ -300,8 +307,7 @@ func TestStreamLayer(t *testing.T) {
 		// The server holds each pre-vote until a second one arrives. So the
 		// two concurrent RPCs below are in flight at once, each on its own
 		// connection.
-		serverLogger, _ := logrustest.NewNullLogger()
-		server, err := NewTransport(newTestGuard(t, false, s1), "127.0.0.1:0", nil, nil, 2, time.Second, serverLogger)
+		server, err := raft.NewTCPTransport("127.0.0.1:0", nil, 2, time.Second, io.Discard)
 		require.NoError(t, err)
 		stop := make(chan struct{})
 		t.Cleanup(func() {
@@ -341,10 +347,10 @@ func TestStreamLayer(t *testing.T) {
 			}
 		}()
 
-		// A client with no secret dials plaintext, so the guard tracks each
-		// connection it holds.
+		// The client falls back to plaintext against raft's own transport, so
+		// the guard tracks each connection it holds.
 		logger, hook := logrustest.NewNullLogger()
-		client := newTestGuard(t, false, "")
+		client := newTestGuard(t, false, s1)
 		trans, err := NewTransport(client, "127.0.0.1:0", nil, addrProvider{"peer": server.LocalAddr()}, 1, 1500*time.Millisecond, logger)
 		require.NoError(t, err)
 		serveRPCs(t, trans)
@@ -369,7 +375,11 @@ func TestStreamLayer(t *testing.T) {
 			}, &resp)
 		}()
 		require.Error(t, receive(t, done))
-		require.WithinRange(t, time.Now(), start.Add(1500*time.Millisecond), start.Add(4*time.Second),
+		// The TLS handshake to the silent peer ends at HandshakeTimeout unless
+		// the transport's timeout ends it first. The 1.5 s gap between the two
+		// leaves room for a loaded machine under -race. Load can cause a false
+		// failure here, never a false pass.
+		require.WithinRange(t, time.Now(), start.Add(1500*time.Millisecond), start.Add(HandshakeTimeout),
 			"the RPC to a silent peer ended at the 1500 ms timeout")
 
 		// An unknown RPC type makes raft log an error on the transport's logger.
@@ -401,6 +411,21 @@ func TestStreamLayer(t *testing.T) {
 		trans.Close()
 	})
 
+	t.Run("NewTransport refuses a guard with no secret before it binds", func(t *testing.T) {
+		logger, _ := logrustest.NewNullLogger()
+		g := newTestGuard(t, false, "")
+		// A bind to a port in use fails. So errNoSecret for that address shows
+		// the refusal comes before the bind.
+		busy := listenLocal(t)
+		defer busy.Close()
+
+		for _, bindAddr := range []string{"127.0.0.1:0", busy.Addr().String()} {
+			trans, err := NewTransport(g, bindAddr, nil, nil, 2, time.Second, logger)
+			require.ErrorIs(t, err, errNoSecret, bindAddr)
+			require.Nil(t, trans, bindAddr)
+		}
+	})
+
 	t.Run("Dial works after Close", func(t *testing.T) {
 		addr := newTestTransport(t, newTestGuard(t, false, s1)).LocalAddr()
 		logger, _ := logrustest.NewNullLogger()
@@ -428,11 +453,11 @@ func TestStreamLayer(t *testing.T) {
 		heard := serveRPCs(t, server)
 		target := string(server.LocalAddr())
 
-		// The server does not enforce, so it accepts plaintext. A dialler with
-		// no secret shows that the relay sees the marker on a plaintext
-		// connection.
+		// The server does not enforce, so it accepts plaintext. A dial from
+		// raft's own transport shows that the relay sees the marker on a
+		// plaintext connection.
 		plain := startRelay(t, target, false)
-		require.NoError(t, preVoteWithID(newTestTransport(t, newNodeGuard(t, "a", false, "")), raft.ServerAddress(plain.addr), marker))
+		require.NoError(t, preVoteWithID(newStockTransport(t), raft.ServerAddress(plain.addr), marker))
 		require.True(t, plain.saw(t, marker))
 
 		relayed := startRelay(t, target, false)
@@ -526,15 +551,17 @@ func firstByteDialled(t *testing.T, g *Guard) byte {
 	return head[0]
 }
 
-// sendClientHello opens a TLS client handshake to addr, accepting any server
-// certificate, and returns the handshake's error.
-func sendClientHello(t *testing.T, addr string) error {
+// requireOneDebugFallback checks that h recorded exactly one
+// raft_auth_fallback line, at Debug and for port raft-tcp, and nothing above
+// Debug. It returns the line.
+func requireOneDebugFallback(t *testing.T, h *logrustest.Hook) *logrus.Entry {
 	t.Helper()
-	conn, err := net.Dial("tcp", addr)
-	require.NoError(t, err)
-	defer conn.Close()
-	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
-	return tls.Client(conn, &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true}).Handshake()
+	require.Empty(t, entriesAbove(h, logrus.DebugLevel), "nothing above Debug")
+	lines := fallbacks(h)
+	require.Len(t, lines, 1)
+	require.Equal(t, logrus.DebugLevel, lines[0].Level)
+	require.Equal(t, portTCP.label, lines[0].Data["port"])
+	return lines[0]
 }
 
 // entriesAbove returns the entries h recorded above level, that is, at a

@@ -42,7 +42,8 @@ type streamLayer struct {
 
 // NewTransport returns a raft.NetworkTransport on bindAddr whose stream layer
 // enforces guard on port 8300. It takes the settings
-// resolver.NewTCPTransport passes to raft.NewTCPTransportWithConfig.
+// resolver.NewTCPTransport passes to raft.NewTCPTransportWithConfig. With a
+// guard that holds no secret it returns errNoSecret and opens no listener.
 func NewTransport(
 	guard *Guard,
 	bindAddr string,
@@ -52,6 +53,9 @@ func NewTransport(
 	timeout time.Duration,
 	logger *logrus.Logger,
 ) (*raft.NetworkTransport, error) {
+	if !guard.Enabled() {
+		return nil, errNoSecret
+	}
 	stream, err := newStreamLayer(guard, bindAddr, advertise, logger)
 	if err != nil {
 		return nil, err

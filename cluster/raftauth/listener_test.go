@@ -13,6 +13,7 @@ package raftauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -110,6 +111,84 @@ func TestRPCListener(t *testing.T) {
 		_, err = healthpb.NewHealthClient(newGRPCClient(t, addr, nil)).Check(ctx, &healthpb.HealthCheckRequest{})
 		require.NoError(t, err)
 	})
+
+	t.Run("a listener on a guard with no secret closes every connection without logging, and Accept returns only after Close", func(t *testing.T) {
+		g, hook := newLoggedGuard(t, false, "")
+		lis := listenLocal(t)
+		l := NewRPCListener(g, lis)
+		type result struct {
+			conn net.Conn
+			err  error
+		}
+		accepted := make(chan result, 1)
+		go func() {
+			conn, err := l.Accept()
+			accepted <- result{conn, err}
+		}()
+
+		for name, first := range map[string][]byte{
+			"a TLS first byte":   {recordTypeHandshake},
+			"a raft first byte":  {0},
+			"the HTTP/2 preface": []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"),
+		} {
+			raw, err := net.Dial("tcp", lis.Addr().String())
+			require.NoError(t, err, name)
+			_, err = raw.Write(first)
+			require.NoError(t, err, name)
+			require.NoError(t, raw.SetReadDeadline(time.Now().Add(5*time.Second)), name)
+			_, err = io.ReadAll(raw)
+			raw.Close()
+			// The listener closes the connection unread, so the peer reads EOF
+			// or a reset.
+			if err != nil {
+				require.ErrorIs(t, err, syscall.ECONNRESET, name)
+			}
+		}
+
+		select {
+		case r := <-accepted:
+			t.Fatalf("Accept returned before Close: %v, %v", r.conn, r.err)
+		default:
+		}
+		require.NoError(t, l.Close())
+		r := receive(t, accepted)
+		require.ErrorIs(t, r.err, net.ErrClosed)
+		require.Nil(t, r.conn)
+		require.Empty(t, hook.AllEntries())
+		require.Equal(t, 0, tracked(g))
+	})
+
+	for _, tc := range []struct {
+		name   string
+		port   port
+		listen func(t *testing.T, g *Guard) string
+	}{
+		{name: "port 8300", port: portTCP, listen: func(t *testing.T, g *Guard) string { return string(newTestTransport(t, g).LocalAddr()) }},
+		{name: "port 8301", port: portRPC, listen: startGRPC},
+	} {
+		t.Run("the acceptor closes a peer that sends nothing once HandshakeTimeout has passed, on "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newTestGuard(t, false, s1)
+			addr := tc.listen(t, g)
+
+			start := time.Now()
+			raw, err := net.Dial("tcp", addr)
+			require.NoError(t, err)
+			defer raw.Close()
+			// The acceptor closes at HandshakeTimeout. The read's own deadline
+			// is 3 s later, so a read that ends on it shows the acceptor left
+			// the connection open.
+			require.NoError(t, raw.SetReadDeadline(start.Add(2*HandshakeTimeout)))
+			_, err = raw.Read(make([]byte, 1))
+			elapsed := time.Since(start)
+
+			require.Error(t, err)
+			var ne net.Error
+			require.False(t, errors.As(err, &ne) && ne.Timeout(), "the acceptor closed the connection: %v", err)
+			require.GreaterOrEqual(t, elapsed, HandshakeTimeout)
+			require.Equal(t, 1.0, failures(g, tc.port, reasonTimeout))
+		})
+	}
 
 	t.Run("the accept loop keeps serving after the wrapped listener returns an error that is not a close", func(t *testing.T) {
 		server, hook := newLoggedGuard(t, false, s1)

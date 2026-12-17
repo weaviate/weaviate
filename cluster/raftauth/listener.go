@@ -36,7 +36,9 @@ type guardedListener struct {
 }
 
 // NewRPCListener returns a listener for port 8301 that applies guard's
-// acceptor rule to every connection lis accepts. Its Addr is lis's.
+// acceptor rule to every connection lis accepts. Its Addr is lis's. With a
+// guard that holds no secret, the listener closes every connection lis accepts
+// and logs nothing about them. Its Accept blocks until Close.
 func NewRPCListener(guard *Guard, lis net.Listener) net.Listener {
 	l := newGuardedListener(guard, portRPC, lis, guard.logger)
 	enterrors.GoWrapper(l.serve, l.logger)

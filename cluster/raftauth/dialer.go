@@ -35,21 +35,22 @@ func (g *Guard) DialRPC(ctx context.Context, addr string) (net.Conn, error) {
 	return g.dial(ctx, portRPC, addr)
 }
 
-// dial dials address on port p. With no secret it returns a plaintext
-// connection. With the secret it runs the TLS client handshake within ctx and
-// HandshakeTimeout. While the node does not enforce, it redials in plaintext
-// when p.peerNotTLS matches the handshake error (logged at Debug), or when it
-// refuses the peer's certificate (logged at Warn). Every other failure, and
-// every failure while the node enforces, is an error. The guard tracks each
-// plaintext connection. The returned connection carries no deadline.
+// dial dials address on port p. With no secret it returns errNoSecret and
+// opens no connection. With the secret it runs the TLS client handshake within
+// ctx and HandshakeTimeout. While the node does not enforce, it redials in
+// plaintext when p.peerNotTLS matches the handshake error (logged at Debug),
+// or when it refuses the peer's certificate (logged at Warn). Every other
+// failure, and every failure while the node enforces, is an error. The guard
+// tracks each plaintext connection. The returned connection carries no
+// deadline.
 func (g *Guard) dial(ctx context.Context, p port, address string) (net.Conn, error) {
+	if !g.Enabled() {
+		return nil, errNoSecret
+	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
-	}
-	if !g.Enabled() {
-		return g.trackDialled(conn)
 	}
 	cfg, err := g.clientConfig()
 	if err != nil {
@@ -96,8 +97,8 @@ func (g *Guard) trackDialled(conn net.Conn) (net.Conn, error) {
 }
 
 // peerClosed reports whether err shows that the peer closed the connection on
-// receiving the ClientHello, as an old raft transport and a guard with no
-// secret do.
+// receiving the ClientHello, as raft's own transport does. An old node and a
+// node with no secret run raft's own transport on port 8300.
 func peerClosed(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
 }

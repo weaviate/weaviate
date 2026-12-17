@@ -48,6 +48,28 @@ func TestDialRPC(t *testing.T) {
 		require.Equal(t, portRPC.label, lines[0].Data["port"])
 	})
 
+	t.Run("a client with no secret refuses to dial and opens no connection", func(t *testing.T) {
+		addr, accepted := startReplyServer(t, nil)
+		client := newTestGuard(t, false, "")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		conn, err := client.dial(ctx, portTCP, addr)
+		require.ErrorIs(t, err, errNoSecret)
+		require.Nil(t, conn)
+		conn, err = dialRPC(t, client, addr, 5*time.Second)
+		require.ErrorIs(t, err, errNoSecret)
+		require.Nil(t, conn)
+
+		// Had the client connected, the listener would accept its connection
+		// before this one.
+		later, err := net.Dial("tcp", addr)
+		require.NoError(t, err)
+		defer later.Close()
+		require.Equal(t, later.LocalAddr().String(), receive(t, accepted), "the listener accepted no connection from the client")
+		require.Equal(t, 0, tracked(client))
+	})
+
 	t.Run("an enforcing client does not fall back on a non-TLS reply", func(t *testing.T) {
 		addr := startGRPC(t, nil)
 		client := newTestGuard(t, true, s1)
@@ -76,7 +98,7 @@ func TestDialRPC(t *testing.T) {
 	for _, p := range []port{portTCP, portRPC} {
 		t.Run("on "+p.label+", a context that ends during the TLS handshake ends the dial, with no fallback", func(t *testing.T) {
 			addr := startSilentServer(t)
-			client := newTestGuard(t, false, s1)
+			client, hook := newLoggedGuard(t, false, s1)
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
 
@@ -91,6 +113,7 @@ func TestDialRPC(t *testing.T) {
 			// of it leaves 1.2 s past the context for a loaded machine.
 			require.Less(t, elapsed, HandshakeTimeout/2, "the context, not the handshake deadline, ended it")
 			require.Equal(t, 0, tracked(client))
+			require.Empty(t, fallbacks(hook), "no fallback line")
 		})
 	}
 

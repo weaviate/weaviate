@@ -214,9 +214,14 @@ func (g *Guard) reject(port, reason string, remote net.Addr, err error) {
 
 // accept applies the acceptor rule of the package doc to a raw connection on
 // port p. It returns a *tls.Conn, or a tracked legacy connection with the
-// peeked byte put back. On any error it closes conn. Every rejection is
-// counted, except a TLS connection that a guard with no secret declines.
+// peeked byte put back. On any error it closes conn. A guard with no secret
+// closes conn unread and returns errNoSecret, and counts and logs nothing. A
+// guard with the secret counts every rejection.
 func (g *Guard) accept(conn net.Conn, p port) (net.Conn, error) {
+	if !g.Enabled() {
+		conn.Close()
+		return nil, errNoSecret
+	}
 	conn.SetDeadline(time.Now().Add(HandshakeTimeout))
 
 	head := make([]byte, 1)
@@ -232,17 +237,6 @@ func (g *Guard) accept(conn net.Conn, p port) (net.Conn, error) {
 	replay := &prefixConn{Conn: conn, prefix: head}
 
 	if head[0] == recordTypeHandshake {
-		if !g.Enabled() {
-			// A dialler holding the secret redials in plaintext when this
-			// node closes, so the close is all the answer it needs.
-			g.logger.WithFields(logrus.Fields{
-				"action": "raft_auth_decline",
-				"port":   p.label,
-				"remote": conn.RemoteAddr().String(),
-			}).Debug("raft auth: declined a TLS connection, since this node holds no raft auth secret")
-			conn.Close()
-			return nil, errNoSecret
-		}
 		tc, err := g.serverTLS(replay)
 		if err != nil {
 			g.reject(p.label, reasonOf(err, reasonTLS), conn.RemoteAddr(), err)
