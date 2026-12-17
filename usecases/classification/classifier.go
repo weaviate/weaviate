@@ -155,6 +155,12 @@ func (c *Classifier) Schedule(ctx context.Context, principal *models.Principal, 
 		return nil, err
 	}
 
+	// The run writes the classified references back to the collection's objects.
+	err = c.authorizer.Authorize(ctx, principal, authorization.UPDATE, authorization.CollectionsData(params.Class)...)
+	if err != nil {
+		return nil, err
+	}
+
 	err = c.parseAndSetDefaults(&params)
 	if err != nil {
 		return nil, err

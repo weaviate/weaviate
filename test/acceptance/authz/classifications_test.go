@@ -95,6 +95,27 @@ func TestAuthzClassification(t *testing.T) {
 		helper.AssignRoleToUser(t, adminKey, postRole, customUser)
 	})
 
+	t.Run("fail to start a classification without update_data:Article", func(t *testing.T) {
+		_, err := classify()
+		require.Error(t, err)
+		parsed, ok := err.(*classifications.ClassificationsPostForbidden) //nolint:errorlint
+		require.True(t, ok)
+		require.Contains(t, parsed.Payload.Error[0].Message, authorization.UpdateData)
+		require.Contains(t, parsed.Payload.Error[0].Message, clsA.Class)
+	})
+
+	t.Run("add the permission to update data in the collection", func(t *testing.T) {
+		_, err := helper.Client(t).Authz.AddPermissions(
+			authz.NewAddPermissionsParams().WithID(postRole).WithBody(authz.AddPermissionsBody{
+				Permissions: []*models.Permission{
+					helper.NewDataPermission().WithAction(authorization.UpdateData).WithCollection(clsA.Class).Permission(),
+				},
+			}),
+			helper.CreateAuth(adminKey),
+		)
+		require.NoError(t, err)
+	})
+
 	t.Run("fail to start a classification without read_data:Article", func(t *testing.T) {
 		_, err := classify()
 		require.Error(t, err)
@@ -274,6 +295,7 @@ func TestAuthzClassificationFilter(t *testing.T) {
 			helper.NewDataPermission().WithAction(authorization.ReadData).WithCollection(class).Permission())
 	}
 	permissions = append(permissions,
+		helper.NewDataPermission().WithAction(authorization.UpdateData).WithCollection(ticket.Class).Permission(),
 		helper.NewCollectionsPermission().WithAction(authorization.ReadCollections).WithCollection(customer.Class).Permission())
 	helper.CreateRole(t, adminKey, &models.Role{Name: &triageRole, Permissions: permissions})
 	helper.AssignRoleToUser(t, adminKey, triageRole, customUser)

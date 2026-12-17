@@ -36,7 +36,7 @@ go run generator.go
 | Backup | usecases/backup/scheduler.go | CREATE → Backups |
 | Restore | usecases/backup/scheduler.go | CREATE → Backups |
 | Cancel | usecases/backup/scheduler.go | DELETE → Backups |
-| Schedule | usecases/classification/classifier.go | UPDATE → CollectionsMetadata |
+| Schedule | usecases/classification/classifier.go | UPDATE → CollectionsMetadata<br>UPDATE → CollectionsData |
 | classGetterWithAuthzFunc | usecases/classification/classifier.go | READ → Collections |
 | Get | usecases/classification/classifier.go | READ → CollectionsMetadata |
 | GetNodeStatus | usecases/nodes/handler.go | READ → Nodes |
