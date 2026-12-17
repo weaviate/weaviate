@@ -243,6 +243,9 @@ func (cs *classSettings) validateAzureConfig(resourceName, deploymentId, apiVers
 	if (resourceName == "" && deploymentId != "") || (resourceName != "" && deploymentId == "") {
 		return fmt.Errorf("both resourceName and deploymentId must be provided")
 	}
+	if err := modulecomponents.ValidateAzureDeploymentID(deploymentId); err != nil {
+		return err
+	}
 	if !basesettings.ValidateSetting(apiVersion, availableApiVersions) {
 		return errors.Errorf("wrong Azure OpenAI apiVersion setting, available api versions are: %v", availableApiVersions)
 	}
