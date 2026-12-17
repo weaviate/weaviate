@@ -114,7 +114,14 @@ func (s *Shard) DebugResetVectorIndex(ctx context.Context, targetVector string) 
 
 // DebugResetGeoIndex is DebugResetVectorIndex for propName's geo index. It is
 // for debugging only, under the same assumptions.
+//
+// A property with a geo bucket is rebuilt from the stored objects before this
+// returns; the bucket is unavailable meanwhile.
 func (s *Shard) DebugResetGeoIndex(ctx context.Context, propName string) error {
+	if s.propUsesGeoBucket(propName) {
+		return s.rebuildGeoBucketFromObjects(ctx, propName, s.makeDefaultBucketOptions)
+	}
+
 	if !s.index.AsyncIndexingEnabled {
 		return fmt.Errorf("async indexing is not enabled")
 	}
