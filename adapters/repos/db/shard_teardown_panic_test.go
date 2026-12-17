@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	"maps"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -89,6 +90,10 @@ func coldUpdate(name string) []*schemaUC.UpdateTenantPayload {
 	return []*schemaUC.UpdateTenantPayload{{Name: name, Status: models.TenantActivityStatusCOLD}}
 }
 
+func hotUpdate(name string) []*schemaUC.UpdateTenantPayload {
+	return []*schemaUC.UpdateTenantPayload{{Name: name, Status: models.TenantActivityStatusHOT}}
+}
+
 // pinAndRequestShutdown leaves s pinned with its shutdown requested, so release runs the teardown.
 func pinAndRequestShutdown(t *testing.T, idx *Index, name string, shutdown func(context.Context) error) (release func()) {
 	t.Helper()
@@ -116,19 +121,47 @@ func closeDroppedShard(t *testing.T, s *Shard) {
 	require.NoError(t, s.counter.Close())
 }
 
-func readShardGauges(m *monitoring.PrometheusMetrics) shardGauges {
+type teardownGauges struct {
+	legacy  shardGauges
+	labeled map[monitoring.ShardRegistration]shardGauges
+}
+
+func readLabeledShardGauges(m *monitoring.PrometheusMetrics, reg monitoring.ShardRegistration) shardGauges {
+	read := func(state monitoring.ShardState) float64 {
+		return testutil.ToFloat64(m.Shards.WithLabelValues(string(state), string(reg)))
+	}
 	return shardGauges{
-		loaded:    testutil.ToFloat64(m.ShardsLoaded),
-		loading:   testutil.ToFloat64(m.ShardsLoading),
-		unloaded:  testutil.ToFloat64(m.ShardsUnloaded),
-		unloading: testutil.ToFloat64(m.ShardsUnloading),
+		loaded:    read(monitoring.ShardStateLoaded),
+		loading:   read(monitoring.ShardStateLoading),
+		unloaded:  read(monitoring.ShardStateUnloaded),
+		unloading: read(monitoring.ShardStateUnloading),
 	}
 }
 
-func movedGauges(g shardGauges, loaded, unloaded float64) shardGauges {
-	g.loaded += loaded
-	g.unloaded += unloaded
-	return g
+func readShardGauges(m *monitoring.PrometheusMetrics) teardownGauges {
+	return teardownGauges{
+		legacy: shardGauges{
+			loaded:    testutil.ToFloat64(m.ShardsLoaded),
+			loading:   testutil.ToFloat64(m.ShardsLoading),
+			unloaded:  testutil.ToFloat64(m.ShardsUnloaded),
+			unloading: testutil.ToFloat64(m.ShardsUnloading),
+		},
+		labeled: map[monitoring.ShardRegistration]shardGauges{
+			monitoring.ShardRegistrationEager: readLabeledShardGauges(m, monitoring.ShardRegistrationEager),
+			monitoring.ShardRegistrationLazy:  readLabeledShardGauges(m, monitoring.ShardRegistrationLazy),
+		},
+	}
+}
+
+func movedGauges(g teardownGauges, reg monitoring.ShardRegistration, loaded, unloaded float64) teardownGauges {
+	move := func(sg shardGauges) shardGauges {
+		sg.loaded += loaded
+		sg.unloaded += unloaded
+		return sg
+	}
+	labeled := maps.Clone(g.labeled)
+	labeled[reg] = move(labeled[reg])
+	return teardownGauges{legacy: move(g.legacy), labeled: labeled}
 }
 
 func requireReopensWithObject(t *testing.T, idx *Index, id strfmt.UUID) {
@@ -186,6 +219,9 @@ func TestLazyLoadShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *te
 				f := newUnloadFixture(t)
 				id := f.put(t)
 				s := f.lazy.currentShard()
+				metrics := s.metrics.baseMetrics
+				require.NotNil(t, metrics)
+				before := readShardGauges(metrics)
 				point.arm(t, s)
 
 				panicked, err := runPanicked(func() error { return tt.teardown(t, f) })
@@ -194,6 +230,7 @@ func TestLazyLoadShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *te
 					require.ErrorContains(t, err, tt.wantErr)
 				}
 				disarmTeardownPanic(t, s)
+				require.Equal(t, movedGauges(before, s.registration, -1, 1), readShardGauges(metrics))
 
 				_, release, err := f.index.GetShard(testCtx(), f.name)
 				release()
@@ -201,6 +238,7 @@ func TestLazyLoadShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *te
 				_, release, err = f.index.getOrInitShard(testCtx(), f.name)
 				release()
 				require.ErrorContains(t, err, "teardown panicked")
+				require.ErrorContains(t, f.migrator.UpdateTenants(testCtx(), f.schemaClass, hotUpdate(f.name), false), "teardown panicked")
 				require.Same(t, f.lazy, f.index.shards.Load(f.name))
 				require.Same(t, s, f.lazy.currentShard())
 				require.Zero(t, f.unloader.registry.Loaded())
@@ -263,10 +301,10 @@ func TestLazyLoadShard_TeardownPanicThenDropRemovesTheShard(t *testing.T) {
 				require.True(t, panicked)
 				require.NoError(t, err)
 				disarmTeardownPanic(t, s)
-				require.Equal(t, movedGauges(before, -1, 1), readShardGauges(metrics))
+				require.Equal(t, movedGauges(before, s.registration, -1, 1), readShardGauges(metrics))
 
 				require.NoError(t, tt.drop(t, f))
-				require.Equal(t, movedGauges(before, -1, 0), readShardGauges(metrics))
+				require.Equal(t, movedGauges(before, s.registration, -1, 0), readShardGauges(metrics))
 				require.Nil(t, f.index.shards.Load(f.name))
 				_, err = os.Stat(shardPath(f.index.path(), f.name))
 				require.ErrorIs(t, err, os.ErrNotExist)
@@ -297,10 +335,10 @@ func TestShard_TeardownPanicAtTheShutMarkSettlesTheGauges(t *testing.T) {
 	require.True(t, panicked)
 	require.NoError(t, err)
 	require.ErrorContains(t, s.teardownError(), "teardown panicked")
-	require.Equal(t, movedGauges(before, -1, 1), readShardGauges(metrics))
+	require.Equal(t, movedGauges(before, s.registration, -1, 1), readShardGauges(metrics))
 
 	require.NoError(t, f.index.DropLocalShard(f.name))
-	require.Equal(t, movedGauges(before, -1, 0), readShardGauges(metrics))
+	require.Equal(t, movedGauges(before, s.registration, -1, 0), readShardGauges(metrics))
 }
 
 func TestLazyLoadShard_TeardownPanicThenIndexDropRemovesTheIndex(t *testing.T) {
@@ -319,7 +357,7 @@ func TestLazyLoadShard_TeardownPanicThenIndexDropRemovesTheIndex(t *testing.T) {
 			disarmTeardownPanic(t, s)
 
 			require.NoError(t, f.index.drop())
-			require.Equal(t, movedGauges(before, -1, 0), readShardGauges(metrics))
+			require.Equal(t, movedGauges(before, s.registration, -1, 0), readShardGauges(metrics))
 			_, err = os.Stat(shardPath(f.index.path(), f.name))
 			require.ErrorIs(t, err, os.ErrNotExist)
 		})
@@ -386,11 +424,17 @@ func TestShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T)
 		{name: "replica reinit", wantPanic: true, teardown: func(t *testing.T, f *eagerShardFixture) error {
 			return f.index.IncomingReinitShard(testCtx(), f.name)
 		}},
+		{name: "migrator shard shutdown", wantPanic: true, teardown: func(t *testing.T, f *eagerShardFixture) error {
+			return f.migrator.ShutdownShard(testCtx(), f.class.Class, f.name)
+		}},
 	}
 	for _, point := range teardownPanicPoints {
 		for _, tt := range tests {
 			t.Run(point.name+"/"+tt.name, func(t *testing.T) {
 				f := newEagerShardFixture(t)
+				metrics := f.shard.metrics.baseMetrics
+				require.NotNil(t, metrics)
+				before := readShardGauges(metrics)
 				point.arm(t, f.shard)
 				t.Cleanup(func() { closeTornShard(t, f.shard) })
 
@@ -400,6 +444,7 @@ func TestShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T)
 					require.ErrorContains(t, err, tt.wantErr)
 				}
 				disarmTeardownPanic(t, f.shard)
+				require.Equal(t, movedGauges(before, f.shard.registration, -1, 1), readShardGauges(metrics))
 
 				_, release, err := f.index.GetShard(testCtx(), f.name)
 				release()
@@ -407,10 +452,34 @@ func TestShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T)
 				_, release, err = f.index.getOrInitShard(testCtx(), f.name)
 				release()
 				require.ErrorContains(t, err, "teardown panicked")
+				require.ErrorContains(t, f.migrator.UpdateTenants(testCtx(), f.class, hotUpdate(f.name), false), "teardown panicked")
 				require.Same(t, f.shard, f.index.shards.Load(f.name))
 				require.ErrorIs(t, f.shard.Shutdown(testCtx()), errTeardownFailed)
 			})
 		}
+	}
+}
+
+func TestShard_TeardownPanicThenIndexShutdownKeepsTheTornShard(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+	for _, point := range teardownPanicPoints {
+		t.Run(point.name, func(t *testing.T) {
+			f := newEagerShardFixture(t)
+			metrics := f.shard.metrics.baseMetrics
+			require.NotNil(t, metrics)
+			before := readShardGauges(metrics)
+			point.arm(t, f.shard)
+			t.Cleanup(func() { closeTornShard(t, f.shard) })
+
+			require.ErrorContains(t, f.index.Shutdown(testCtx()), "panic occurred")
+			disarmTeardownPanic(t, f.shard)
+			require.Same(t, f.shard, f.index.shards.Load(f.name))
+			require.Equal(t, movedGauges(before, f.shard.registration, -1, 1), readShardGauges(metrics))
+			_, release, err := f.index.getOrInitShard(testCtx(), f.name)
+			release()
+			require.ErrorIs(t, err, errAlreadyShutdown)
+			require.ErrorContains(t, f.shard.teardownError(), "teardown panicked")
+		})
 	}
 }
 
@@ -559,7 +628,7 @@ func TestShard_DropWhosePanicRepeatsRemovesTheShardDir(t *testing.T) {
 						disarmTeardownPanic(t, d.shard)
 						require.False(t, d.shard.cycleCallbacks.vectorCombinedCallbacksCtrl.IsActive())
 						require.Nil(t, d.index.shards.Load(d.name))
-						require.Equal(t, movedGauges(gauges, -1, 0), readShardGauges(metrics))
+						require.Equal(t, movedGauges(gauges, d.shard.registration, -1, 0), readShardGauges(metrics))
 						_, err := os.Stat(shardPath(d.index.path(), d.name))
 						require.ErrorIs(t, err, os.ErrNotExist)
 						if !dr.recreate {
