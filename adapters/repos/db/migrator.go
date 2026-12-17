@@ -754,7 +754,7 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 				return nil
 			}, name)
 		}
-		waitTenantApply(eg, ec)
+		waitAndAddPanicsByName(eg, ec)
 	}
 
 	if len(cold) > 0 {
@@ -791,7 +791,7 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 			}, name)
 		}
 
-		waitTenantApply(eg, ec)
+		waitAndAddPanicsByName(eg, ec)
 	}
 
 	if len(frozen) > 0 {
@@ -812,8 +812,8 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 	return ec.ToError()
 }
 
-// waitTenantApply adds every recovered panic under its tenant, and Wait's error unless it is one of them.
-func waitTenantApply(eg *enterrors.ErrorGroupWrapper, ec errorcompounder.ErrorCompounder) {
+// waitAndAddPanicsByName adds every recovered panic under the name its call was given, and Wait's error unless it is one of them.
+func waitAndAddPanicsByName(eg *enterrors.ErrorGroupWrapper, ec errorcompounder.ErrorCompounder) {
 	var collected []error
 	err := eg.WaitAndCollect(func(err error, groups ...string) {
 		collected = append(collected, err)

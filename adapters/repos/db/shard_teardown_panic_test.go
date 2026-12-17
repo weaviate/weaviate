@@ -808,7 +808,7 @@ func TestUpdateTenants_FrozenReportsAFailedLocalRemoveOnce(t *testing.T) {
 	require.Equal(t, 1, strings.Count(err.Error(), "attempt to delete local fs"), err.Error())
 }
 
-func TestWaitTenantApply_ReportsEachErrorOnce(t *testing.T) {
+func TestWaitAndAddPanicsByName_ReportsEachErrorOnce(t *testing.T) {
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	returned := func(string) error { return stderrors.New("returned failure") }
 	panics := func(name string) error { panic("injected " + name + " panic") }
@@ -832,7 +832,7 @@ func TestWaitTenantApply_ReportsEachErrorOnce(t *testing.T) {
 				eg.Go(func() error { return call(name) }, name)
 			}
 			ec := errorcompounder.New()
-			waitTenantApply(eg, ec)
+			waitAndAddPanicsByName(eg, ec)
 
 			err := ec.ToError()
 			if len(tt.want) == 0 {

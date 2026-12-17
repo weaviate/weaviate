@@ -64,7 +64,7 @@ func (m *Migrator) frozen(ctx context.Context, idx *Index, frozen []string, ec e
 			return nil
 		}, name)
 	}
-	waitTenantApply(eg, ec)
+	waitAndAddPanicsByName(eg, ec)
 }
 
 func (m *Migrator) freeze(ctx context.Context, idx *Index, class string, freeze []*schemaUC.UpdateTenantPayload, ec errorcompounder.ErrorCompounder) {
