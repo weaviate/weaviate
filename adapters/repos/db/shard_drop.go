@@ -219,6 +219,13 @@ func (s *Shard) dropPropertyIndices(ctx context.Context) error {
 	return s.propertyIndices.DropAll(ctx)
 }
 
+// shutdownGeoIndices releases propertyIndicesLock even when a geo index shutdown panics.
+func (s *Shard) shutdownGeoIndices(ctx context.Context) error {
+	s.propertyIndicesLock.RLock()
+	defer s.propertyIndicesLock.RUnlock()
+	return s.propertyIndices.ShutdownGeoIndices(ctx)
+}
+
 // renameDroppedShardDir moves the shard dir off its live path and deletes it in the background.
 func (s *Shard) renameDroppedShardDir() error {
 	deleted, err := renameForAsyncDelete(s.path(), s.index.logger)
