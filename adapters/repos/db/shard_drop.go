@@ -82,6 +82,27 @@ func (s *Shard) drop() (err error) {
 	ctx, cancel := context.WithTimeout(context.TODO(), 20*time.Second)
 	defer cancel()
 
+	// Runs last on every exit, a panic included: a shard created again under this name would reopen a dir left behind.
+	callbacksUnregistered := false
+	defer func() {
+		if !callbacksUnregistered {
+			s.unregisterCallbacksAfterFailedDrop()
+		}
+		deleted, rerr := renameForAsyncDelete(s.path(), s.index.logger)
+		if rerr != nil {
+			s.index.logger.WithFields(logrus.Fields{
+				"action": "drop_shard",
+				"class":  s.class.Class,
+				"shard":  s.name,
+			}).Errorf("rename shard for async delete: %v", rerr)
+			err = stderrors.Join(err, fmt.Errorf("rename shard for async delete: %w", rerr))
+			return
+		}
+		if deleted != "" {
+			spawnAsyncDelete(deleted, s.index.logger)
+		}
+	}()
+
 	// Guarantee the lsmkv store is shut down on every exit. The pre-Shutdown
 	// steps below (queue/geo/vector-index Drop, cycle-callback Unregister)
 	// early-return on failure, but store.Shutdown is the ONLY step that
@@ -152,15 +173,10 @@ func (s *Shard) drop() (err error) {
 	}
 
 	// unregister all callbacks at once, in parallel
-	if err = cyclemanager.NewCombinedCallbackCtrl(0, s.index.logger,
-		s.cycleCallbacks.compactionCallbacksCtrl,
-		s.cycleCallbacks.compactionAuxCallbacksCtrl,
-		s.cycleCallbacks.flushCallbacksCtrl,
-		s.cycleCallbacks.vectorCombinedCallbacksCtrl,
-		s.cycleCallbacks.geoPropsCombinedCallbacksCtrl,
-	).Unregister(ctx); err != nil {
+	if err = s.combinedCycleCallbacksCtrl().Unregister(ctx); err != nil {
 		return err
 	}
+	callbacksUnregistered = true
 
 	// A shard shut down before the drop closed its store already, which is the
 	// state this step wants. Failing here would abort the drop and leave the
@@ -193,20 +209,8 @@ func (s *Shard) drop() (err error) {
 		return errors.Wrapf(err, "remove prop length tracker at %s", s.path())
 	}
 
-	s.propertyIndicesLock.Lock()
-	err = s.propertyIndices.DropAll(ctx)
-	s.propertyIndicesLock.Unlock()
-	if err != nil {
+	if err = s.dropPropertyIndices(ctx); err != nil {
 		return errors.Wrapf(err, "remove property specific indices at %s", s.path())
-	}
-
-	// rename sync (must complete even if ctx is expired); RemoveAll async
-	deleted, err := renameForAsyncDelete(s.path(), s.index.logger)
-	if err != nil {
-		return fmt.Errorf("rename shard for async delete: %w", err)
-	}
-	if deleted != "" {
-		spawnAsyncDelete(deleted, s.index.logger)
 	}
 
 	s.index.logger.WithFields(logrus.Fields{
@@ -216,4 +220,34 @@ func (s *Shard) drop() (err error) {
 	}).Debug("shard successfully dropped")
 
 	return nil
+}
+
+// dropPropertyIndices releases propertyIndicesLock even when a geo index drop panics.
+func (s *Shard) dropPropertyIndices(ctx context.Context) error {
+	s.propertyIndicesLock.Lock()
+	defer s.propertyIndicesLock.Unlock()
+	return s.propertyIndices.DropAll(ctx)
+}
+
+func (s *Shard) combinedCycleCallbacksCtrl() cyclemanager.CycleCallbackCtrl {
+	return cyclemanager.NewCombinedCallbackCtrl(0, s.index.logger,
+		s.cycleCallbacks.compactionCallbacksCtrl,
+		s.cycleCallbacks.compactionAuxCallbacksCtrl,
+		s.cycleCallbacks.flushCallbacksCtrl,
+		s.cycleCallbacks.vectorCombinedCallbacksCtrl,
+		s.cycleCallbacks.geoPropsCombinedCallbacksCtrl,
+	)
+}
+
+// unregisterCallbacksAfterFailedDrop stops the cycles a failed drop left running on the dropped shard's indexes.
+func (s *Shard) unregisterCallbacksAfterFailedDrop() {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := s.combinedCycleCallbacksCtrl().Unregister(ctx); err != nil {
+		s.index.logger.WithFields(logrus.Fields{
+			"action": "drop_shard",
+			"class":  s.class.Class,
+			"shard":  s.name,
+		}).Errorf("best-effort cycle callbacks unregister after a failed shard drop: %v", err)
+	}
 }

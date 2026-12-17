@@ -557,6 +557,7 @@ func TestShard_DropWhosePanicRepeatsRemovesTheShardDir(t *testing.T) {
 
 						require.ErrorContains(t, dr.drop(d), "panic occurred")
 						disarmTeardownPanic(t, d.shard)
+						require.False(t, d.shard.cycleCallbacks.vectorCombinedCallbacksCtrl.IsActive())
 						require.Nil(t, d.index.shards.Load(d.name))
 						require.Equal(t, movedGauges(gauges, -1, 0), readShardGauges(metrics))
 						_, err := os.Stat(shardPath(d.index.path(), d.name))
