@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/go-openapi/strfmt"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
@@ -738,6 +739,59 @@ func TestShard_DropWhosePanicRepeatsRemovesTheShardDir(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// conflictingShardMetrics makes NewMetrics fail for l: its registry already holds a counter NewMetrics registers, with other help.
+func conflictingShardMetrics(t *testing.T, l *LazyLoadShard) {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	require.NoError(t, reg.Register(prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: "weaviate",
+		Name:      "async_replication_hashtree_init_count",
+		Help:      "conflicting help",
+	})))
+	pm := *l.shardOpts.promMetrics
+	pm.Registerer = reg
+	l.shardOpts.promMetrics = &pm
+}
+
+func TestLazyLoadShard_FailedDropOfAnUnloadedShardRemovesTheShardDir(t *testing.T) {
+	drops := []struct {
+		name string
+		drop func(f *unloadFixture) error
+	}{
+		{name: "tenant delete", drop: func(f *unloadFixture) error {
+			return f.migrator.DeleteTenants(testCtx(), f.schemaClass.Class, []*models.Tenant{{Name: f.name}})
+		}},
+		{name: "drop local shard", drop: func(f *unloadFixture) error {
+			return f.index.DropLocalShard(f.name)
+		}},
+		{name: "FROZEN apply", drop: func(f *unloadFixture) error {
+			f.migrator.cluster = noopProcessor{}
+			return f.migrator.UpdateTenants(testCtx(), f.schemaClass, []*schemaUC.UpdateTenantPayload{{Name: f.name, Status: models.TenantActivityStatusFROZEN}}, false)
+		}},
+	}
+	for _, dr := range drops {
+		t.Run(dr.name, func(t *testing.T) {
+			f := newUnloadFixture(t)
+			id := f.put(t)
+			require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+			require.False(t, f.lazy.isLoaded())
+			conflictingShardMetrics(t, f.lazy)
+
+			require.ErrorContains(t, dr.drop(f), "shard metrics")
+			require.Nil(t, f.index.shards.Load(f.name))
+			_, err := os.Stat(shardPath(f.index.path(), f.name))
+			require.ErrorIs(t, err, os.ErrNotExist)
+
+			shard, release, err := f.index.getOrInitShard(testCtx(), f.name)
+			require.NoError(t, err)
+			defer release()
+			ok, err := shard.Exists(testCtx(), id)
+			require.NoError(t, err)
+			require.False(t, ok)
+		})
 	}
 }
 
