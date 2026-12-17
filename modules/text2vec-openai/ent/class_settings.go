@@ -20,6 +20,7 @@ import (
 
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	basesettings "github.com/weaviate/weaviate/usecases/modulecomponents/settings"
 )
 
@@ -165,6 +166,9 @@ func (cs *classSettings) Dimensions() *int64 {
 }
 
 func (cs *classSettings) Validate(class *models.Class) error {
+	if err := modulecomponents.ValidateAzureResourceName(cs.ResourceName()); err != nil {
+		return err
+	}
 	if err := cs.BaseClassSettings.Validate(class); err != nil {
 		return err
 	}
@@ -238,6 +242,9 @@ func (cs *classSettings) validateModelVersion(version, model, docType string) er
 func (cs *classSettings) validateAzureConfig(resourceName, deploymentId, apiVersion string) error {
 	if (resourceName == "" && deploymentId != "") || (resourceName != "" && deploymentId == "") {
 		return fmt.Errorf("both resourceName and deploymentId must be provided")
+	}
+	if err := modulecomponents.ValidateAzureDeploymentID(deploymentId); err != nil {
+		return err
 	}
 	if !basesettings.ValidateSetting(apiVersion, availableApiVersions) {
 		return errors.Errorf("wrong Azure OpenAI apiVersion setting, available api versions are: %v", availableApiVersions)
