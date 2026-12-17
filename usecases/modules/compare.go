@@ -15,6 +15,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/weaviate/weaviate/entities/additional"
@@ -49,7 +51,6 @@ func reVectorize(ctx context.Context,
 		class,
 		sourceProperties,
 		findObjectFn,
-		propertyChanged_legacy,
 	)
 	if shouldReVectorize {
 		return shouldReVectorize, nil, nil, nil
@@ -98,7 +99,6 @@ func reVectorizeMulti(ctx context.Context,
 		class,
 		sourceProperties,
 		findObjectFn,
-		propertyChanged_legacy,
 	)
 	if shouldReVectorize {
 		return shouldReVectorize, nil, nil, nil
@@ -181,7 +181,6 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 	class *models.Class,
 	sourceProperties []string,
 	findObjectFn modulecapabilities.FindObjectFn,
-	changedFunc func(propStruct propertyDescriptor, valOld, valNew any) bool,
 ) (bool, *search.Result) {
 	textProps, mediaProps, err := mod.VectorizableProperties(cfg)
 	if err != nil {
@@ -223,18 +222,27 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 		}
 
 		if prop.DataType[0] == schema.DataTypeText.String() && textProps {
-			propsToCompare = append(propsToCompare, propertyDescriptor{Name: prop.Name, IsTextArray: false})
+			propsToCompare = append(propsToCompare, propertyDescriptor{
+				Name:        prop.Name,
+				DataType:    schema.DataTypeText,
+				IsTextArray: false,
+			})
 			continue
 		}
 
 		if prop.DataType[0] == schema.DataTypeTextArray.String() && textProps {
-			propsToCompare = append(propsToCompare, propertyDescriptor{Name: prop.Name, IsTextArray: true})
+			propsToCompare = append(propsToCompare, propertyDescriptor{
+				Name:        prop.Name,
+				DataType:    schema.DataTypeTextArray,
+				IsTextArray: true,
+			})
 			continue
 		}
 
 		if _, ok := mediaPropsSet[prop.Name]; ok {
 			propsToCompare = append(propsToCompare, propertyDescriptor{
 				Name:        prop.Name,
+				DataType:    schema.DataType(prop.DataType[0]),
 				IsTextArray: schema.IsArrayDataType(prop.DataType),
 				IsBlobHash:  schema.IsBlobHashDataType(prop.DataType),
 			})
@@ -311,7 +319,7 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 			continue
 		}
 
-		if changedFunc(propStruct, valOld, valNew) {
+		if propertyChanged(propStruct, valOld, valNew) {
 			return true, nil
 		}
 	}
@@ -320,13 +328,14 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 
 type propertyDescriptor struct {
 	Name        string
+	DataType    schema.DataType
 	IsTextArray bool
 	IsBlobHash  bool
 	// IsNotText marks a non-text source property, compared via renderSourceValue.
 	IsNotText bool
 }
 
-func propertyChanged_legacy(propStruct propertyDescriptor, valOld, valNew any) bool {
+func propertyChanged(propStruct propertyDescriptor, valOld, valNew any) bool {
 	if propStruct.IsNotText {
 		// Compare as strings so different Go types for the same value match.
 		if renderSourceValue(valOld) != renderSourceValue(valNew) {
@@ -377,3 +386,40 @@ func propertyChanged_legacy(propStruct propertyDescriptor, valOld, valNew any) b
 // 1. Collect all properties that are vectorized for the object (across all modules)
 // 2. Compare each of these properties for objNew and objOld. Mark changed properties and vectors that need to be updated.
 // 3. Update each vector.
+func propertyChanged2(desc propertyDescriptor, v1, v2 any) bool {
+	if desc.DataType == schema.DataTypeBlobHash {
+		s2, ok := v2.(string)
+		if ok {
+			// TODO(dyma): should we store the generated blob hash?
+			// Yes, because we don't want to do the job twice.
+			// But we need to keep the original around for generating the vector.
+			v2 = schema.HashBlob(s2)
+		}
+	}
+	switch v1 := v1.(type) {
+	case nil, string, int, float64, bool:
+		// TODO(dyma): should I check the data type for NIL?
+		// TODO(dyma): consider adding all number types because who knows
+		return v1 != v2
+	case []string:
+		return !equalSlice(v1, v2)
+	case []float64:
+		return !equalSlice(v1, v2)
+	case map[string]any:
+		// TODO(dyma): walk
+		return equalMap(v1, v2)
+	}
+	return false
+}
+
+func equalSlice[S ~[]E, E comparable](s1 S, v any) bool {
+	s2, ok := v.(S)
+	return ok && slices.Equal(s1, s2)
+}
+
+func equalMap(m1 map[string]any, v any) bool {
+	m2, ok := v.(map[string]any)
+	return ok && maps.EqualFunc(m1, m2, func(v1, v2 any) bool {
+		return propertyChanged2(propertyDescriptor{}, v1, v2)
+	})
+}
