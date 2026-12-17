@@ -11,119 +11,105 @@
 
 package classification
 
-// import (
-// 	"context"
-// 	"errors"
-// 	"fmt"
-// 	"reflect"
-// 	"testing"
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"testing"
 
-// 	"github.com/go-openapi/strfmt"
-// 	"github.com/weaviate/weaviate/entities/models"
-// 	"github.com/stretchr/testify/assert"
-// 	"github.com/stretchr/testify/require"
-// )
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
-// // A component-test like test suite that makes sure that every available UC is
-// // potentially protected with the Authorization plugin
+	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
+)
 
-// func Test_Classifier_Authorization(t *testing.T) {
+// exactAuthorizer denies one verb on exactly one resource list, so a check made
+// with another verb or a superset of those resources still passes.
+type exactAuthorizer struct {
+	*mocks.FakeAuthorizer
+	verb      string
+	resources []string
+}
 
-// 	type testCase struct {
-// 		methodName       string
-// 		additionalArgs   []interface{}
-// 		expectedVerb     string
-// 		expectedResource string
-// 	}
+func (a *exactAuthorizer) Authorize(ctx context.Context, principal *models.Principal, verb string, resources ...string) error {
+	if err := a.FakeAuthorizer.Authorize(ctx, principal, verb, resources...); err != nil {
+		return err
+	}
+	if verb == a.verb && slices.Equal(resources, a.resources) {
+		return assert.AnError
+	}
+	return nil
+}
 
-// 	tests := []testCase{
-// 		testCase{
-// 			methodName:       "Get",
-// 			additionalArgs:   []interface{}{strfmt.UUID("")},
-// 			expectedVerb:     "get",
-// 			expectedResource: "classifications/*",
-// 		},
-// 		testCase{
-// 			methodName:       "Schedule",
-// 			additionalArgs:   []interface{}{models.Classification{}},
-// 			expectedVerb:     "create",
-// 			expectedResource: "classifications/*",
-// 		},
-// 	}
+func Test_Classifier_Schedule_Authorization(t *testing.T) {
+	tests := []struct {
+		name    string
+		class   string
+		denied  []string
+		wantErr bool
+	}{
+		{name: "all allowed", class: "Article"},
+		{
+			name:    "update data denied",
+			class:   "Article",
+			denied:  authorization.CollectionsData("Article"),
+			wantErr: true,
+		},
+		{
+			name:    "update collection metadata denied",
+			class:   "Article",
+			denied:  authorization.CollectionsMetadata("Article"),
+			wantErr: true,
+		},
+	}
 
-// 	t.Run("verify that a test for every public method exists", func(t *testing.T) {
-// 		testedMethods := make([]string, len(tests), len(tests))
-// 		for i, test := range tests {
-// 			testedMethods[i] = test.methodName
-// 		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newFakeClassificationRepo()
+			vectorRepo := newFakeVectorRepoKNN(testDataToBeClassified(), testDataAlreadyClassified())
+			authorizer := &exactAuthorizer{
+				FakeAuthorizer: mocks.NewMockAuthorizer(),
+				verb:           authorization.UPDATE,
+				resources:      tt.denied,
+			}
+			classifier := New(&fakeSchemaGetter{schema: testSchema()}, repo, vectorRepo, authorizer, newNullLogger(), nil)
 
-// 		for _, method := range allExportedMethods(&Classifier{}) {
-// 			assert.Contains(t, testedMethods, method)
-// 		}
-// 	})
+			class, err := classifier.Schedule(context.Background(), nil, models.Classification{
+				Class:              tt.class,
+				BasedOnProperties:  []string{"description"},
+				ClassifyProperties: []string{"exactCategory", "mainCategory"},
+				Settings:           map[string]interface{}{"k": json.Number("1")},
+			})
 
-// 	t.Run("verify the tested methods require correct permissions from the authorizer", func(t *testing.T) {
-// 		principal := &models.Principal{}
-// 		// logger, _ := test.NewNullLogger()
-// 		for _, test := range tests {
-// 			authorizer := &authDenier{}
-// 			repo := &fakeClassificationRepo{}
-// 			vectorRepo := &fakeVectorRepoKNN{}
-// 			schemaGetter := &fakeSchemaGetter{}
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Nil(t, class)
+				// Schedule returns before spawning the run, so both stores are still empty.
+				repo.Lock()
+				assert.Empty(t, repo.db, "classification must not be stored")
+				repo.Unlock()
+				vectorRepo.Lock()
+				assert.Empty(t, vectorRepo.db, "objects must not be written")
+				vectorRepo.Unlock()
+				return
+			}
 
-// 			classifier := New(schemaGetter, repo, vectorRepo, authorizer)
+			require.NoError(t, err)
+			waitForStatusToNoLongerBeRunning(t, classifier, class.ID)
+			vectorRepo.Lock()
+			assert.NotEmpty(t, vectorRepo.db, "objects must be written")
+			vectorRepo.Unlock()
 
-// 			args := append([]interface{}{context.Background(), principal}, test.additionalArgs...)
-// 			out, _ := callFuncByName(classifier, test.methodName, args...)
-
-// 			require.Len(t, authorizer.calls, 1, "authorizer must be called")
-// 			assert.Equal(t, errors.New("just a test fake"), out[len(out)-1].Interface(),
-// 				"execution must abort with authorizer error")
-// 			assert.Equal(t, authorizeCall{principal, test.expectedVerb, test.expectedResource},
-// 				authorizer.calls[0], "correct parameters must have been used on authorizer")
-// 		}
-// 	})
-// }
-
-// type authorizeCall struct {
-// 	principal *models.Principal
-// 	verb      string
-// 	resource  string
-// }
-
-// type authDenier struct {
-// 	calls []authorizeCall
-// }
-
-// func (a *authDenier) Authorize(principal *models.Principal, verb, resource string) error {
-// 	a.calls = append(a.calls, authorizeCall{principal, verb, resource})
-// 	return errors.New("just a test fake")
-// }
-
-// // inspired by https://stackoverflow.com/a/33008200
-// func callFuncByName(manager interface{}, funcName string, params ...interface{}) (out []reflect.Value, err error) {
-// 	managerValue := reflect.ValueOf(manager)
-// 	m := managerValue.MethodByName(funcName)
-// 	if !m.IsValid() {
-// 		return make([]reflect.Value, 0), fmt.Errorf("Method not found \"%s\"", funcName)
-// 	}
-// 	in := make([]reflect.Value, len(params))
-// 	for i, param := range params {
-// 		in[i] = reflect.ValueOf(param)
-// 	}
-// 	out = m.Call(in)
-// 	return
-// }
-
-// func allExportedMethods(subject interface{}) []string {
-// 	var methods []string
-// 	subjectType := reflect.TypeOf(subject)
-// 	for i := 0; i < subjectType.NumMethod(); i++ {
-// 		name := subjectType.Method(i).Name
-// 		if name[0] >= 'A' && name[0] <= 'Z' {
-// 			methods = append(methods, name)
-// 		}
-// 	}
-
-// 	return methods
-// }
+			var updates [][]string
+			for _, call := range authorizer.Calls() {
+				if call.Verb == authorization.UPDATE {
+					updates = append(updates, call.Resources)
+				}
+			}
+			assert.Contains(t, updates, authorization.CollectionsData("Article"))
+			assert.Contains(t, updates, authorization.CollectionsMetadata("Article"))
+		})
+	}
+}
