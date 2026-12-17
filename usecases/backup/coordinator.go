@@ -40,6 +40,8 @@ type Op string
 const (
 	OpCreate  Op = "create"
 	OpRestore Op = "restore"
+	// OpRestoreAttempt asks a coordinator whether a restore attempt is over; status requests only.
+	OpRestoreAttempt Op = "restore-attempt"
 )
 
 var (
@@ -64,6 +66,8 @@ const (
 	_NextRoundPeriod      = 10 * time.Second
 	_FirstRoundPeriod     = 100 * time.Millisecond
 	_MaxNumberConns       = 16
+	// Bounds the RESTORE_ATTEMPT_DONE proposal; a failure is left to the participants' janitor.
+	_TimeoutRestoreAttemptDone = 30 * time.Second
 )
 
 type nodeMap map[string]*backup.NodeDescriptor
@@ -137,6 +141,8 @@ type coordinator struct {
 	rolesAndUsers rolesAndUsersRestorer
 	// nil on the restorer, which never plans replica dedupe.
 	dedupePlanner DedupePlanner
+	// nil on the backupper, which never restores.
+	attemptEnder restoreAttemptEnder
 
 	// state
 	Participants map[string]participantStatus
@@ -168,6 +174,7 @@ func newCoordinator(
 	backends BackupBackendProvider,
 	rolesAndUsers rolesAndUsersRestorer,
 	dedupePlanner DedupePlanner,
+	attemptEnder restoreAttemptEnder,
 	localNode string,
 ) *coordinator {
 	return &coordinator{
@@ -179,6 +186,7 @@ func newCoordinator(
 		backends:                      backends,
 		rolesAndUsers:                 rolesAndUsers,
 		dedupePlanner:                 dedupePlanner,
+		attemptEnder:                  attemptEnder,
 		Participants:                  make(map[string]participantStatus, 16),
 		timeoutNodeDown:               _TimeoutNodeDown,
 		timeoutQueryStatus:            _TimeoutQueryStatus,
@@ -467,6 +475,8 @@ func (c *coordinator) Restore(
 	statusReq := StatusRequest{Method: OpRestore, ID: desc.ID, Backend: req.Backend, Bucket: overrideBucket, Path: overridePath, AttemptID: req.AttemptID}
 	g := func() {
 		defer c.lastOp.reset()
+		// Runs before the reset: the slot names the attempt until its end is proposed.
+		defer c.endRestoreAttempt(desc.ID, req.AttemptID)
 		ctx := context.Background()
 
 		// checkStorageCancelled reads from storage to check if restore was cancelled.
@@ -558,6 +568,16 @@ func (c *coordinator) Restore(
 	enterrors.GoWrapper(g, c.log)
 
 	return nil
+}
+
+// endRestoreAttempt proposes RESTORE_ATTEMPT_DONE, after which no RESTORE_CLASS of the attempt adopts staging.
+func (c *coordinator) endRestoreAttempt(backupID, attemptID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), _TimeoutRestoreAttemptDone)
+	defer cancel()
+	if err := c.attemptEnder.RestoreAttemptDone(ctx, attemptID); err != nil {
+		c.log.WithField("action", OpRestore).WithField("backup_id", backupID).WithField("attempt_id", attemptID).
+			Warnf("coordinator: end restore attempt, the participants' janitor retries: %v", err)
+	}
 }
 
 // observeRestorePhase records the duration of a restore phase to Prometheus

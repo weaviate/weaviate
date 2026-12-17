@@ -186,6 +186,8 @@ type StatusResponse struct {
 	ID     string
 	Status backup.Status
 	Err    string
+	// AttemptOver answers OpRestoreAttempt: the coordinator no longer runs the attempt.
+	AttemptOver bool `json:"attemptOver,omitempty"`
 }
 
 type (

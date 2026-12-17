@@ -192,6 +192,12 @@ type rolesAndUsersRestorer interface {
 	RestoreRolesAndUsers(ctx context.Context, roles, users []byte, stripNamespaces bool) error
 }
 
+// restoreAttemptEnder proposes the RAFT entry that releases a restore attempt's staging on every node.
+// Implemented by *cluster.Raft.
+type restoreAttemptEnder interface {
+	RestoreAttemptDone(ctx context.Context, attemptID string) error
+}
+
 type Status struct {
 	Path         string
 	StartedAt    time.Time
@@ -203,9 +209,10 @@ type Status struct {
 	attemptID    string // the restore attempt this status belongs to
 }
 
-// CoordinatorCanceller lets a cluster abort reach the coordinator slot (*Scheduler).
+// CoordinatorCanceller lets a cluster abort or status request reach the coordinator slot (*Scheduler).
 type CoordinatorCanceller interface {
 	cancelCoordinatorOp(method Op, id, attemptID string) bool
+	restoreAttemptOver(attemptID string) bool
 }
 
 type Handler struct {
@@ -458,6 +465,11 @@ func (m *Handler) OnStatus(ctx context.Context, req *StatusRequest) *StatusRespo
 		if err != nil {
 			ret.Status = backup.Failed
 			ret.Err = err.Error()
+		}
+	case OpRestoreAttempt:
+		// Only an explicit true releases staging; older nodes answer FAILED without the field.
+		if c := m.coordCanceller.Load(); c != nil {
+			ret.AttemptOver = (*c).restoreAttemptOver(req.AttemptID)
 		}
 	default:
 		ret.Status = backup.Failed

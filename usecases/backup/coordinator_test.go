@@ -635,6 +635,7 @@ type fakeCoordinator struct {
 	// nil unless a test sets one. A cluster with neither RBAC nor dynamic users
 	// has none.
 	rolesAndUsers rolesAndUsersRestorer
+	attemptEnder  recordingAttemptEnder
 }
 
 func newFakeCoordinator(resolver NodeResolver) *fakeCoordinator {
@@ -698,7 +699,7 @@ func newFakeNodeResolver(nodes []string) *fakeNodeResolver {
 }
 
 func (fc *fakeCoordinator) coordinator() *coordinator {
-	c := newCoordinator(&fc.selector, &fc.client, &fc.schema, fc.log, fc.nodeResolver, nil, fc.rolesAndUsers, nil, "coordinator-node")
+	c := newCoordinator(&fc.selector, &fc.client, &fc.schema, fc.log, fc.nodeResolver, nil, fc.rolesAndUsers, nil, &fc.attemptEnder, "coordinator-node")
 	c.timeoutNextRound = time.Millisecond * 200
 	return c
 }

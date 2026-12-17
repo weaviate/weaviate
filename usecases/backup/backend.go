@@ -69,6 +69,14 @@ const (
 	attemptFile = "attempt.json"
 )
 
+// releasedAttemptMark separates an attempt id from the suffix of its released dir, which awaits removal.
+const releasedAttemptMark = ".done-"
+
+// releasedAttemptDir is a unique name an attempt dir is renamed to before its removal.
+func releasedAttemptDir(dir string) string {
+	return fmt.Sprintf("%s%s%016x", dir, releasedAttemptMark, rand.Uint64())
+}
+
 // attemptStagingDir is the staging root of one restore attempt; attemptID must be a valid attempt id.
 func attemptStagingDir(dataPath, attemptID string) string {
 	return filepath.Join(dataPath, TempDirectory, attemptsDir, attemptID)
@@ -1264,7 +1272,7 @@ func ReleaseRestoreAttempt(dataPath string) func(attemptID string) error {
 			return nil
 		}
 		dir := attemptStagingDir(dataPath, attemptID)
-		doomed := fmt.Sprintf("%s.done-%016x", dir, rand.Uint64())
+		doomed := releasedAttemptDir(dir)
 		if err := os.Rename(dir, doomed); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil

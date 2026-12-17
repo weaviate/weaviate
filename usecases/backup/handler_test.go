@@ -242,6 +242,7 @@ type recordingCanceller struct {
 	method  Op
 	id, att string
 	calls   int
+	over    bool
 }
 
 func (r *recordingCanceller) cancelCoordinatorOp(method Op, id, attemptID string) bool {
@@ -249,6 +250,8 @@ func (r *recordingCanceller) cancelCoordinatorOp(method Op, id, attemptID string
 	r.calls++
 	return true
 }
+
+func (r *recordingCanceller) restoreAttemptOver(string) bool { return r.over }
 
 func TestOnAbortReachesCoordinatorCanceller(t *testing.T) {
 	ctx := context.Background()

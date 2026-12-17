@@ -106,6 +106,7 @@ func NewScheduler(
 	schema schemaManger,
 	staticAPIKeyUsers []string,
 	rolesAndUsers rolesAndUsersRestorer,
+	attemptEnder restoreAttemptEnder,
 	namespaces usecasesNamespaces.Exister,
 	logger logrus.FieldLogger,
 ) *Scheduler {
@@ -126,13 +127,13 @@ func NewScheduler(
 			sourcer,
 			client,
 			schema,
-			logger, nodeResolver, backends, nil, dedupePlanner, localNode,
+			logger, nodeResolver, backends, nil, dedupePlanner, nil, localNode,
 		),
 		restorer: newCoordinator(
 			sourcer,
 			client,
 			schema,
-			logger, nodeResolver, backends, rolesAndUsers, nil, localNode,
+			logger, nodeResolver, backends, rolesAndUsers, nil, attemptEnder, localNode,
 		),
 	}
 	return m
@@ -1064,6 +1065,11 @@ func (s *Scheduler) cancelCoordinatorOp(method Op, id, attemptID string) bool {
 		return true
 	}
 	return false
+}
+
+// restoreAttemptOver reports whether the restore attempt is no longer running here; coordinators never resume, so after a restart every attempt is over.
+func (s *Scheduler) restoreAttemptOver(attemptID string) bool {
+	return validAttemptID(attemptID) && s.restorer.lastOp.get().AttemptID != attemptID
 }
 
 func (s *Scheduler) CancelRestore(ctx context.Context, principal *models.Principal, backend, backupID, overrideBucket, overridePath string,

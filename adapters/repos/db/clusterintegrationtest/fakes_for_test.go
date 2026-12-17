@@ -178,7 +178,7 @@ func (n *node) init(t *testing.T, dirName string, allNodes *[]*node, shardingSta
 
 	backupClient := clients.NewClusterBackups(&http.Client{})
 	n.scheduler = ubak.NewScheduler(
-		&fakeAuthorizer{}, backupClient, n.repo, nil, nil, nil, nil, backendProvider, nodeResolver, n.name, n.schemaManager, nil, nil, nil, logger)
+		&fakeAuthorizer{}, backupClient, n.repo, nil, nil, nil, nil, backendProvider, nodeResolver, n.name, n.schemaManager, nil, nil, n.schemaManager, nil, logger)
 
 	n.migrator = db.NewMigrator(n.repo, logger, n.name)
 
@@ -327,6 +327,10 @@ func (f *fakeSchemaManager) ShardFromUUID(class string, uuid []byte) string {
 }
 
 func (f *fakeSchemaManager) RestoreClass(ctx context.Context, d *backup.ClassDescriptor, nodeMapping map[string]string, overwrite bool, stripNamespaces bool, attemptID string) error {
+	return nil
+}
+
+func (f *fakeSchemaManager) RestoreAttemptDone(ctx context.Context, attemptID string) error {
 	return nil
 }
 
