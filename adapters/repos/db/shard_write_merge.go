@@ -435,6 +435,18 @@ func mergeProps(previous *storobj.Object,
 		next.MultiVectors = multiVectorsAsMap(merge.Vectors)
 	}
 
+	if len(merge.AdditionalProperties) > 0 {
+		// DeepCopyDangerous shares the Additional map with previous
+		merged := make(models.AdditionalProperties, len(previous.Object.Additional)+len(merge.AdditionalProperties))
+		for k, v := range previous.Object.Additional {
+			merged[k] = v
+		}
+		for k, v := range merge.AdditionalProperties {
+			merged[k] = v
+		}
+		next.Object.Additional = merged
+	}
+
 	next.Object.LastUpdateTimeUnix = merge.UpdateTime
 	next.SetProperties(properties)
 
