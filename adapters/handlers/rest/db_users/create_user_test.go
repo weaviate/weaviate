@@ -74,8 +74,10 @@ func TestCreateInternalServerError(t *testing.T) {
 		CheckUserIdentifierExistsErrorReturn error
 		CheckUserIdentifierExistsValueReturn bool
 		CreateUserReturn                     error
+		SecondGetUserReturn                  error
 	}{
 		{name: "get user error", GetUserReturn: errors.New("some error")},
+		{name: "get user error on the second check", SecondGetUserReturn: errors.New("some error")},
 		{name: "check identifier exists, error", GetUserReturn: nil, CheckUserIdentifierExistsErrorReturn: errors.New("some error")},
 		{name: "check identifier exists, repeated collision", GetUserReturn: nil, CheckUserIdentifierExistsErrorReturn: nil, CheckUserIdentifierExistsValueReturn: true},
 		{name: "create user error", GetUserReturn: nil, CheckUserIdentifierExistsErrorReturn: nil, CreateUserReturn: errors.New("some error")},
@@ -87,11 +89,15 @@ func TestCreateInternalServerError(t *testing.T) {
 			authorizer.On("Authorize", mock.Anything, principal, authorization.CREATE, authorization.Users("user")[0]).Return(nil)
 
 			dynUser := NewMockDbUserAndRolesGetter(t)
-			dynUser.On("CheckUserIdentifierExists", mock.Anything).Return(tt.CheckUserIdentifierExistsValueReturn, tt.CheckUserIdentifierExistsErrorReturn)
-			if tt.CheckUserIdentifierExistsErrorReturn == nil && !tt.CheckUserIdentifierExistsValueReturn {
-				dynUser.On("GetUsers", "user").Return(nil, tt.GetUserReturn)
+			getUsers := dynUser.On("GetUsers", "user").Return(nil, tt.GetUserReturn)
+			if tt.SecondGetUserReturn != nil {
+				getUsers.Once()
+				dynUser.On("GetUsers", "user").Return(nil, tt.SecondGetUserReturn)
 			}
-			if tt.CheckUserIdentifierExistsErrorReturn == nil && !tt.CheckUserIdentifierExistsValueReturn && tt.GetUserReturn == nil {
+			if tt.GetUserReturn == nil {
+				dynUser.On("CheckUserIdentifierExists", mock.Anything).Return(tt.CheckUserIdentifierExistsValueReturn, tt.CheckUserIdentifierExistsErrorReturn)
+			}
+			if tt.CheckUserIdentifierExistsErrorReturn == nil && !tt.CheckUserIdentifierExistsValueReturn && tt.GetUserReturn == nil && tt.SecondGetUserReturn == nil {
 				dynUser.On("GetRolesForUserOrGroup", "user", authentication.AuthTypeDb, false).Return(map[string][]authorization.Policy{}, nil)
 				dynUser.On("CreateUser", mock.Anything, "user", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(tt.CreateUserReturn)
 			}
@@ -111,11 +117,14 @@ func TestCreateInternalServerError(t *testing.T) {
 
 func TestCreateConflict(t *testing.T) {
 	tests := []struct {
-		name     string
-		rbacConf config.StaticAPIKey
+		name                 string
+		rbacConf             config.StaticAPIKey
+		createdBetweenChecks bool
 	}{
 		{name: "no rbac conf", rbacConf: config.StaticAPIKey{}},
 		{name: "enabled rbac conf", rbacConf: config.StaticAPIKey{Enabled: true, Users: []string{"user"}, AllowedKeys: []string{"key"}}},
+		// The strict mock fails on any role read, revoke or CreateUser call.
+		{name: "user created between the two checks", createdBetweenChecks: true},
 	}
 
 	for _, tt := range tests {
@@ -125,8 +134,11 @@ func TestCreateConflict(t *testing.T) {
 			authorizer := authorization.NewMockAuthorizer(t)
 			dynUser := NewMockDbUserAndRolesGetter(t)
 			authorizer.On("Authorize", mock.Anything, principal, authorization.CREATE, authorization.Users("user")[0]).Return(nil)
-			if !tt.rbacConf.Enabled {
+			if tt.createdBetweenChecks {
+				dynUser.On("GetUsers", "user").Return(map[string]apikey.UserView{}, nil).Once()
 				dynUser.On("CheckUserIdentifierExists", mock.Anything).Return(false, nil)
+			}
+			if !tt.rbacConf.Enabled {
 				dynUser.On("GetUsers", "user").Return(map[string]apikey.UserView{"user": {}}, nil)
 			}
 
@@ -152,8 +164,8 @@ func TestCreateSuccess(t *testing.T) {
 	authorizer.On("Authorize", mock.Anything, principal, authorization.CREATE, authorization.Users(user)[0]).Return(nil)
 
 	dynUser := NewMockDbUserAndRolesGetter(t)
-	keyGen := dynUser.On("CheckUserIdentifierExists", mock.Anything).Return(false, nil)
-	dynUser.On("GetUsers", user).Return(map[string]apikey.UserView{}, nil).NotBefore(keyGen)
+	dynUser.On("GetUsers", user).Return(map[string]apikey.UserView{}, nil)
+	dynUser.On("CheckUserIdentifierExists", mock.Anything).Return(false, nil)
 	dynUser.On("GetRolesForUserOrGroup", user, authentication.AuthTypeDb, false).Return(map[string][]authorization.Policy{}, nil)
 	dynUser.On("CreateUser", mock.Anything, user, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
