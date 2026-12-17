@@ -577,7 +577,7 @@ func sleep(ctx context.Context, d time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-t.C:
-		return nil
+		return ctx.Err() // both may be ready: an ended context wins
 	}
 }
 
