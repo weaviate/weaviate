@@ -159,7 +159,8 @@ type Config struct {
 	Logger       *logrus.Logger
 	Voter        bool
 
-	// MetadataOnlyVoters configures the voters to store metadata exclusively, without storing any other data
+	// MetadataOnlyVoters applies the schema without touching the DB. Only the single-node recovery sets it,
+	// RAFT_METADATA_ONLY_VOTERS does not.
 	MetadataOnlyVoters bool
 
 	// DB is the interface to the weaviate database. It is necessary so that schema changes are reflected to the DB
@@ -613,8 +614,7 @@ func (st *Store) Open(ctx context.Context) (err error) {
 	st.openDatabase(ctx)
 
 	st.log.WithFields(logrus.Fields{
-		"name":                 st.cfg.NodeID,
-		"metadata_only_voters": st.cfg.MetadataOnlyVoters,
+		"name": st.cfg.NodeID,
 	}).Info("construct a new raft node")
 	rn, err := raft.NewRaft(st.raftConfig(), st, st.logCache, st.logStore, st.snapshotStore, st.raftTransport)
 	if err != nil {
