@@ -171,7 +171,7 @@ func TestCatchPanicsMiddlewareResponse(t *testing.T) {
 			req, err := http.NewRequest("POST", "/v1/search/Movie/bm25", nil)
 			require.NoError(t, err)
 
-			makeCatchPanics(logger, &fakeRequestsTotal{})(tt.handler).ServeHTTP(rec, req)
+			addCatchPanics(tt.handler, logger, &fakeRequestsTotal{}).ServeHTTP(rec, req)
 
 			assert.Equal(t, tt.wantStatus, rec.Code)
 			assert.Equal(t, tt.wantBody, rec.Body.String())

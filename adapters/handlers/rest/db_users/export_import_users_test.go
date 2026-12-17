@@ -72,6 +72,15 @@ func TestExportUsersHandler(t *testing.T) {
 		assert.True(t, ok)
 	})
 
+	t.Run("forbidden for an empty group or username next to blank root entries", func(t *testing.T) {
+		blankEntries := rbacconf.Config{Enabled: true, RootUsers: []string{"root-user", ""}, RootGroups: []string{"admins", ""}}
+		for _, caller := range []*models.Principal{{Username: "viewer", Groups: []string{"readers", ""}}, {}} {
+			h := dynUserHandler{rbacConfig: blankEntries, dbUsers: NewMockDbUserAndRolesGetter(t), authorizer: authorization.NewMockAuthorizer(t), dbUserEnabled: true}
+			require.IsType(t, &experimental.ExportUsersForbidden{}, h.exportUsers(experimental.ExportUsersParams{HTTPRequest: req}, caller))
+			require.IsType(t, &experimental.ImportUsersForbidden{}, h.importUsers(experimental.ImportUsersParams{HTTPRequest: req}, caller))
+		}
+	})
+
 	t.Run("forbidden without users read", func(t *testing.T) {
 		authorizer := authorization.NewMockAuthorizer(t)
 		authorizer.On("Authorize", mock.Anything, principal, authorization.READ, authorization.Users("*")[0]).Return(errors.New("denied"))
