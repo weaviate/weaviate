@@ -62,21 +62,6 @@ func (s *State) ValidateShardNames() error {
 	return nil
 }
 
-// MigrateFromOldFormat checks if the old (pre-v1.17) format was used and
-// migrates it into the new format for backward-compatibility with all classes
-// created before v1.17
-func (s *State) MigrateFromOldFormat() {
-	for shardName, shard := range s.Physical {
-		if shard.LegacyBelongsToNodeForBackwardCompat != "" && len(shard.BelongsToNodes) == 0 {
-			shard.BelongsToNodes = []string{
-				shard.LegacyBelongsToNodeForBackwardCompat,
-			}
-			shard.LegacyBelongsToNodeForBackwardCompat = ""
-		}
-		s.Physical[shardName] = shard
-	}
-}
-
 // MigrateShardingStateReplicationFactor sets the ReplicationFactor field if it is unset (zero).
 // For partitioned states, it defaults to 1. For non-partitioned states, it checks that all shards
 // have a consistent number of physical replicas and uses that as the replication factor.
@@ -159,8 +144,7 @@ type Physical struct {
 	OwnsVirtual    []string `json:"ownsVirtual,omitempty"`
 	OwnsPercentage float64  `json:"ownsPercentage"`
 
-	LegacyBelongsToNodeForBackwardCompat string   `json:"belongsToNode,omitempty"`
-	BelongsToNodes                       []string `json:"belongsToNodes,omitempty"`
+	BelongsToNodes []string `json:"belongsToNodes,omitempty"`
 
 	Status string `json:"status,omitempty"`
 }
@@ -595,19 +579,12 @@ func (s *State) DeletePartition(name string) (string, bool, error) {
 }
 
 // ApplyNodeMapping replaces node names with their new value form nodeMapping in s.
-// If s.LegacyBelongsToNodeForBackwardCompat is non empty, it will also perform node name replacement if present in nodeMapping.
 func (s *State) ApplyNodeMapping(nodeMapping map[string]string) {
 	if len(nodeMapping) == 0 {
 		return
 	}
 
 	for k, v := range s.Physical {
-		if v.LegacyBelongsToNodeForBackwardCompat != "" {
-			if newNodeName, ok := nodeMapping[v.LegacyBelongsToNodeForBackwardCompat]; ok {
-				v.LegacyBelongsToNodeForBackwardCompat = newNodeName
-			}
-		}
-
 		for i, nodeName := range v.BelongsToNodes {
 			if newNodeName, ok := nodeMapping[nodeName]; ok {
 				v.BelongsToNodes[i] = newNodeName

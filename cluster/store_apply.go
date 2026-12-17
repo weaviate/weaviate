@@ -79,6 +79,14 @@ func (st *Store) execute(req *api.ApplyRequest) (uint64, error) {
 		defer st.collectionAddLocks.Unlock(ns)
 	}
 
+	// Serialize AddProperty per class so the case-variant check in
+	// [schema.SchemaManager.PreApplyFilter] judges against a schema that
+	// includes the previous add.
+	if req.Type == api.ApplyRequest_TYPE_ADD_PROPERTY {
+		st.propertyAddLocks.Lock(req.Class)
+		defer st.propertyAddLocks.Unlock(req.Class)
+	}
+
 	// An AddTenants or AddClass takes its cap lock above before homeNodesLocks.
 	unlockHomeNodes, err := st.lockHomeNodes(req)
 	if err != nil {
@@ -103,7 +111,7 @@ func (st *Store) execute(req *api.ApplyRequest) (uint64, error) {
 
 	// WriteTenantNodes and PreApplyFilter below read in-memory FSM state, so a
 	// leader that has not drained what it inherited must not run them yet. After the tenant,
-	// collection, home-node and task-movement locks, not before: each is held across the
+	// collection, property, home-node and task-movement locks, not before: each is held across the
 	// apply, so a caller can wait on it long enough for leadership to turn over,
 	// and a term confirmed before the wait says nothing about the term it wakes
 	// up in.
@@ -113,6 +121,12 @@ func (st *Store) execute(req *api.ApplyRequest) (uint64, error) {
 
 	if err := refuseUnknownFields(req); err != nil {
 		return 0, err
+	}
+
+	if req.Type == api.ApplyRequest_TYPE_ADD_PROPERTY {
+		if err := st.applyCommittedIfClassMissing(req.Class); err != nil {
+			return 0, err
+		}
 	}
 
 	// Namespace admission runs before the schema-shape filter so a suspended
@@ -212,6 +226,22 @@ func refuseUnknownFields(req *api.ApplyRequest) error {
 	default:
 		return nil
 	}
+}
+
+// applyCommittedIfClassMissing runs a barrier when the leader's schema does not
+// hold class. A follower can apply a committed ADD_CLASS before the leader's FSM
+// does, and the case-variant check cannot judge a class it cannot read.
+func (st *Store) applyCommittedIfClassMissing(class string) error {
+	rn := st.raft.Load()
+	if rn == nil || st.SchemaReader().ReadOnlyClass(class) != nil {
+		return nil
+	}
+
+	if err := rn.Barrier(st.applyTimeout).Error(); err != nil {
+		st.log.Warnf("leader barrier for missing class %q failed: %v", class, err)
+		return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
+	}
+	return nil
 }
 
 // admitPropose refuses a command whose namespace is not in a state that admits

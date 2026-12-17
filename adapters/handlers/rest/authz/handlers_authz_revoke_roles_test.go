@@ -584,7 +584,7 @@ func TestRevokeRoleFromUserConfiguredGrant(t *testing.T) {
 		})
 	}
 
-	t.Run("with RBAC disabled a configured grant gets the inert response", func(t *testing.T) {
+	t.Run("with InertController a configured grant returns role not found", func(t *testing.T) {
 		authorizer := authorization.NewMockAuthorizer(t)
 		authorizer.On("Authorize", mock.Anything, principal, authorization.USER_AND_GROUP_ASSIGN_AND_REVOKE, authorization.Users("alice")[0]).Return(nil)
 		logger, _ := test.NewNullLogger()

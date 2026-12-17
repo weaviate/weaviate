@@ -570,13 +570,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	vectorRepo = repo
 	// migrator = vectorMigrator
 	explorer := traverser.NewExplorer(repo, appState.Logger, appState.Modules, traverser.NewMetrics(appState.Metrics), appState.ServerConfig.Config)
-	schemaRepo := schemarepo.NewStore(appState.ServerConfig.Config.Persistence.DataPath, appState.Logger)
-	if err = schemaRepo.Open(); err != nil {
-		appState.Logger.
-			WithField("action", "startup").
-			Fatalf("could not initialize schema repo: %v", err)
-		os.Exit(1)
-	}
 
 	localClassifierRepo, err := classifications.NewRepo(
 		appState.ServerConfig.Config.Persistence.DataPath, appState.Logger,
@@ -624,6 +617,9 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	namespacesController := appState.NamespacesController
 
 	dropVectorDetector := db.NewDropVectorIndexDetector(appState.Logger)
+	retirePreRaftSchema := func(hasRaftState bool) (bool, error) {
+		return schemarepo.RetirePreRaftSchema(dataPath, hasRaftState, appState.Logger)
+	}
 	rConfig := rCluster.Config{
 		WorkDir:                     filepath.Join(dataPath, config.DefaultRaftDir),
 		NodeID:                      nodeName,
@@ -653,7 +649,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		NodeSelector:                appState.Cluster,
 		Logger:                      appState.Logger,
 		IsLocalHost:                 appState.ServerConfig.Config.Cluster.Localhost,
-		LoadLegacySchema:            schemaRepo.LoadLegacySchema,
+		RetirePreRaftSchema:         retirePreRaftSchema,
 		TelemetryEnabled:            telemetryEnabled(appState),
 		RBAC:                        appState.RBAC,
 		DynamicUserController:       appState.APIKey.Dynamic,
@@ -778,7 +774,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		appState.ClusterService.Raft,
 		appState.ClusterService.SchemaReader(),
 		executor,
-		schemaRepo,
 		appState.Logger, appState.Authorizer, &appState.ServerConfig.Config.SchemaHandlerConfig, appState.ServerConfig.Config,
 		vectorIndex.ParseAndValidateConfig, appState.Modules, inverted.ValidateConfig,
 		appState.Modules, appState.Cluster,
@@ -2855,7 +2850,7 @@ func initRuntimeOverrides(appState *state.State, registerer prometheus.Registere
 		cm, err := configRuntime.NewConfigManager(
 			appState.ServerConfig.Config.RuntimeOverrides.Path,
 			config.NewRuntimeConfigParser(appState.Logger),
-			config.UpdateRuntimeConfig,
+			config.NewRuntimeConfigUpdater(&appState.ServerConfig.Config),
 			registered,
 			appState.ServerConfig.Config.RuntimeOverrides.LoadInterval,
 			appState.Logger,

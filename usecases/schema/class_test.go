@@ -204,28 +204,28 @@ func Test_AddClass(t *testing.T) {
 		assert.EqualError(t, err, fmt.Sprintf("parse class name: class name `%s` is reserved", config.DefaultRaftDir))
 	})
 
-	t.Run("with property name ending in reserved index suffix", func(t *testing.T) {
-		suffixes := []string{
-			"foo_searchable",
-			"foo_rangeable",
-			"foo_temp",
-			"foo__meta_count",
-			"foo_propertyLength",
-			"foo_nullState",
-		}
-		for _, propName := range suffixes {
-			t.Run(propName, func(t *testing.T) {
+	t.Run("with reserved property name or suffix", func(t *testing.T) {
+		for _, tt := range []struct{ propName, wantErr string }{
+			{propName: "foo_searchable", wantErr: "reserved for internal indices"},
+			{propName: "foo_rangeable", wantErr: "reserved for internal indices"},
+			{propName: "foo_temp", wantErr: "reserved for internal indices"},
+			{propName: "foo__meta_count", wantErr: "reserved for internal indices"},
+			{propName: "foo_propertyLength", wantErr: "reserved for internal indices"},
+			{propName: "foo_nullState", wantErr: "reserved for internal indices"},
+			{propName: "_ID", wantErr: "'_ID' is a reserved property name"},
+		} {
+			t.Run(tt.propName, func(t *testing.T) {
 				handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
 				class := &models.Class{
 					Class: "NewClass",
 					Properties: []*models.Property{
-						{DataType: []string{"text"}, Name: propName},
+						{DataType: []string{"text"}, Name: tt.propName},
 					},
 					Vectorizer:        "none",
 					ReplicationConfig: &models.ReplicationConfig{Factor: 1},
 				}
 				_, _, err := handler.AddClass(ctx, nil, class)
-				require.ErrorContains(t, err, "reserved for internal indices")
+				require.ErrorContains(t, err, tt.wantErr)
 				fakeSchemaManager.AssertNotCalled(t, "AddClass", mock.Anything, mock.Anything)
 			})
 		}
@@ -1415,6 +1415,20 @@ func Test_UpdateClass(t *testing.T) {
 		err := handler.UpdateClass(context.Background(), nil, "WrongClass", &models.Class{ReplicationConfig: &models.ReplicationConfig{Factor: 1}})
 		require.ErrorIs(t, err, ErrNotFound)
 		fakeSchemaManager.AssertExpectations(t)
+	})
+
+	t.Run("class name in body differs from path", func(t *testing.T) {
+		handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+		initial := &models.Class{Class: "Original", Vectorizer: "none", ReplicationConfig: &models.ReplicationConfig{Factor: 1}}
+		fakeSchemaManager.On("ReadOnlyClass", "Original", mock.Anything).Return(initial).Once()
+		fakeSchemaManager.On("ReadOnlyClass", "Original", mock.Anything).Return(nil)
+		fakeSchemaManager.On("ReadOnlyClassesFromLeader", mock.Anything).Return(nil, nil).Maybe()
+		fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+
+		updated := &models.Class{Class: "Other", Vectorizer: "none", ReplicationConfig: &models.ReplicationConfig{Factor: 1}}
+		err := handler.UpdateClass(context.Background(), nil, "Original", updated)
+		require.EqualError(t, err, `class name is immutable: attempted change from "Original" to "Other"`)
+		fakeSchemaManager.AssertNotCalled(t, "ReplaceClass", mock.Anything, mock.Anything, mock.Anything)
 	})
 
 	t.Run("immutable vectorizer properties", func(t *testing.T) {
@@ -2776,6 +2790,31 @@ func TestRestoreClass_KeepsBackedUpVectorConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A backed-up property differing from a reserved name only in case still restores.
+func TestRestoreClass_KeepsReservedNameInOtherCase(t *testing.T) {
+	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+	backedUp := &models.Class{
+		Class:      "Movies",
+		Properties: []*models.Property{{Name: "_ID", DataType: schema.DataTypeText.PropString()}},
+	}
+	schemaBytes, err := json.Marshal(backedUp)
+	require.NoError(t, err)
+	shardingCfg, err := shardingConfig.ParseConfig(nil, 1)
+	require.NoError(t, err)
+	nodes := mocks.NewMockNodeSelector("node1")
+	shardingState, err := sharding.InitState(backedUp.Class, shardingCfg, nodes.LocalName(), nodes.StorageCandidates(), 1, false)
+	require.NoError(t, err)
+	shardingBytes, err := shardingState.JSON()
+	require.NoError(t, err)
+
+	fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return((*models.Class)(nil)).Maybe()
+	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil)
+
+	descriptor := backup.ClassDescriptor{Name: backedUp.Class, Schema: schemaBytes, ShardingState: shardingBytes}
+	require.NoError(t, handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false))
+	fakeSchemaManager.AssertCalled(t, "RestoreClass", mock.Anything, mock.Anything)
 }
 
 // TestRestoreClass_StripNamespaces asserts graduation restore strips cross-ref

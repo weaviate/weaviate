@@ -41,7 +41,8 @@ func TestInertController(t *testing.T) {
 	})
 }
 
-func TestRoleAPI(t *testing.T) {
+// Call the handlers directly to exercise the fallback without requireRBAC's 422 response.
+func TestRoleHandlersWithInertController(t *testing.T) {
 	principal := &models.Principal{Username: "admin"}
 	roleName := "newRole"
 	createParams := authz.CreateRoleParams{
@@ -68,7 +69,7 @@ func TestRoleAPI(t *testing.T) {
 		return res.Payload
 	}
 
-	t.Run("with RBAC disabled a created role is accepted and not listed", func(t *testing.T) {
+	t.Run("creating a role does not store it", func(t *testing.T) {
 		h := newHandlers(InertController{Users: NewMockControllerAndGetUsers(t)})
 
 		assert.IsType(t, &authz.CreateRoleCreated{}, h.createRole(createParams, principal))
@@ -76,7 +77,7 @@ func TestRoleAPI(t *testing.T) {
 		assert.IsType(t, &authz.DeleteRoleNoContent{}, h.deleteRole(authz.DeleteRoleParams{HTTPRequest: req, ID: roleName}, principal))
 	})
 
-	t.Run("with RBAC disabled reads return empty", func(t *testing.T) {
+	t.Run("reads expose no RBAC state", func(t *testing.T) {
 		userSource := NewMockControllerAndGetUsers(t)
 		// getUsersForRole looks up the DB users among the role's (empty) members.
 		userSource.On("GetUsers").Return(map[string]apikey.UserView{}, nil).Once()
@@ -97,7 +98,7 @@ func TestRoleAPI(t *testing.T) {
 		assert.False(t, has.Payload)
 	})
 
-	t.Run("with RBAC disabled an existing DB user's roles read succeeds with no roles", func(t *testing.T) {
+	t.Run("an existing DB user has no visible roles", func(t *testing.T) {
 		users := NewMockControllerAndGetUsers(t)
 		users.On("GetUsers", "dbUser").Return(map[string]apikey.UserView{"dbUser": {}}, nil).Once()
 		h := newHandlers(InertController{Users: users})

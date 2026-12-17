@@ -58,6 +58,8 @@ const (
 	plannerTerm   uint64 = 9
 	// draftVersion is the version of every draft task the tests serve.
 	draftVersion uint64 = 7
+	// resyncInterval is how long the planner waits for a wake, then runs a pass.
+	resyncInterval = 10 * time.Second
 
 	noAcceptablePlanReason = "disk utilisation is unbalanced, and no direct move from a source to a target that fits the target's capacity narrows its spread"
 	inFlightBalancedReason = "in-flight replication operations will balance the cluster"
@@ -105,6 +107,12 @@ type plannerHarness struct {
 	gate chan struct{}
 	// afterReady, when set before a run, runs after each ReadyToPlan evaluation.
 	afterReady func()
+	// onTasksRead, when set before a run, runs at each RebalanceDraftTasks
+	// call, before the call reads the tasks set by setDraftTasks.
+	onTasksRead func()
+	// params are the planner's dependencies. A test that restarts the planner
+	// builds the new one from them.
+	params rebalance.RebalancePlannerParams
 }
 
 // newPlannerHarness returns a leader with both flags on and a PLANNING plan
@@ -175,7 +183,7 @@ func newPlannerHarness(t *testing.T, measure measureFunc, schemaReader *rebalanc
 	}
 	planner, err := rebalance.NewRebalancePlanner(params)
 	require.NoError(t, err)
-	h.planner = planner
+	h.planner, h.params = planner, params
 	return h
 }
 
@@ -202,6 +210,9 @@ func (h *plannerHarness) setDraftTasks(tasks ...replication.DraftTask) {
 }
 
 func (h *plannerHarness) draftTasks() []replication.DraftTask {
+	if h.onTasksRead != nil {
+		h.onTasksRead()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.tasks)
@@ -670,16 +681,20 @@ func requireRunAt(t *testing.T, h *plannerHarness, result string, measuredAt tim
 	return req
 }
 
-// requireCounted asserts the planner counted and timed exactly one run, under
-// result.
-func requireCounted(t *testing.T, h *plannerHarness, result string) {
+// requireCounted asserts the planner counted and timed exactly one run under
+// each result, and no other run. Callers pass distinct results.
+func requireCounted(t *testing.T, h *plannerHarness, results ...string) {
 	t.Helper()
-	require.NoError(t, testutil.GatherAndCompare(h.registry, strings.NewReader(fmt.Sprintf(`
+	var expected strings.Builder
+	fmt.Fprintf(&expected, `
 # HELP %[1]s Total number of rebalance planning runs, by outcome or by why the outcome did not land
 # TYPE %[1]s counter
-%[1]s{result=%[2]q} 1
-`, planningRunsMetric, result)), planningRunsMetric))
-	require.Equal(t, uint64(1), histogramCount(t, h.registry, planningDurationMetric))
+`, planningRunsMetric)
+	for _, result := range results {
+		fmt.Fprintf(&expected, "%s{result=%q} 1\n", planningRunsMetric, result)
+	}
+	require.NoError(t, testutil.GatherAndCompare(h.registry, strings.NewReader(expected.String()), planningRunsMetric))
+	require.Equal(t, uint64(len(results)), histogramCount(t, h.registry, planningDurationMetric))
 }
 
 func warnings(h *plannerHarness) []*logrus.Entry {
@@ -1924,6 +1939,309 @@ func TestRebalancePlanner_NoRun(t *testing.T) {
 			require.Zero(t, runSeries)
 		})
 	}
+}
+
+// resyncLoop is a running Run that no wake reaches, so only the fake clock
+// starts its passes.
+type resyncLoop struct {
+	t *testing.T
+	h *plannerHarness
+}
+
+// startResync starts h's Run and waits until Run blocks on its first timer.
+// When the test ends, it cancels Run and asserts that Run returned.
+func startResync(t *testing.T, h *plannerHarness) *resyncLoop {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	var runErr error
+	runDone := make(chan struct{})
+	logger, _ := logrustest.NewNullLogger()
+	enterrors.GoWrapper(func() {
+		defer close(runDone)
+		runErr = h.planner.Run(ctx)
+	}, logger)
+	t.Cleanup(func() {
+		cancel()
+		<-runDone
+		require.ErrorIs(t, runErr, context.Canceled)
+	})
+	l := &resyncLoop{t: t, h: h}
+	l.await(1)
+	return l
+}
+
+// await blocks until the fake clock has at least the given number of waiters.
+// It returns mid-pass if a pass reaches that number before Run blocks again.
+func (l *resyncLoop) await(waiters int) {
+	l.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	require.NoError(l.t, l.h.clock.BlockUntilContext(ctx, waiters), "the planner loop did not block on its timer")
+}
+
+// pass fires Run's timer by advancing the fake clock, then waits until the pass
+// has ended. waiters is the clock's waiter count once Run blocks again: Run's
+// next timer, plus every measurement timer still pending. Advance sends on the
+// timer's channel, so the pass sees every harness field set before the call.
+func (l *resyncLoop) pass(waiters int) {
+	l.t.Helper()
+	l.h.clock.Advance(resyncInterval)
+	l.await(waiters)
+}
+
+func TestRebalancePlanner_Resync(t *testing.T) {
+	const (
+		completed  = replication.DraftUnitCompleted
+		inProgress = replication.DraftUnitInProgress
+		pending    = replication.DraftUnitPending
+	)
+	// With a nil Measure, each run that reaches collection ends PLANNING_FAILED
+	// and starts no clock timer. So Run's timer is the clock's only waiter.
+
+	t.Run("a node that becomes leader reruns the PLANNING plan with no wake", func(t *testing.T) {
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		h.expectProposals()
+		h.leader.Store(false)
+		l := startResync(t, h)
+
+		l.pass(1)
+		h.drafting.AssertNotCalled(t, "RebalanceDraftTasks")
+		reqs, _ := h.recorded()
+		require.Empty(t, reqs)
+
+		h.term.Store(plannerTerm + 1)
+		h.logTerm = plannerTerm + 1
+		h.leader.Store(true)
+		l.pass(1)
+
+		reqs, errs := h.recorded()
+		require.Len(t, reqs, 1)
+		require.NoError(t, errs[0])
+		require.Equal(t, plannerTerm+1, reqs[0].RunTerm)
+		got, ok := h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, replication.PlanStatePlanningFailed, got.State)
+		require.Equal(t, plannerTerm+1, got.RunTerm)
+	})
+
+	t.Run("a planner restarted over a PLANNING plan restored from a snapshot plans it with no wake", func(t *testing.T) {
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		h.expectProposals()
+		snap, err := h.fsm.Snapshot()
+		require.NoError(t, err)
+		// The restored FSM and the new planner register their metrics again, so
+		// they need a fresh registry.
+		h.registry = prometheus.NewPedanticRegistry()
+		h.fsm = replication.NewShardReplicationFSM(h.registry)
+		require.NoError(t, h.fsm.Restore(snap))
+		h.params.FSM, h.params.Registerer = h.fsm, h.registry
+		h.planner, err = rebalance.NewRebalancePlanner(h.params)
+		require.NoError(t, err)
+		l := startResync(t, h)
+
+		l.pass(1)
+
+		req := requireRunAt(t, h, string(replication.PlanStatePlanningFailed), plannerStart.Add(resyncInterval))
+		got, ok := h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, replication.PlanStatePlanningFailed, got.State)
+		require.Equal(t, req.RunID, got.RunID)
+	})
+
+	t.Run("a failed completion proposal is rerun", func(t *testing.T) {
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		h.expectProposals()
+		h.proposeErr = context.DeadlineExceeded
+		before, _ := h.fsm.GetPlan()
+		l := startResync(t, h)
+
+		l.pass(1)
+		_, errs := h.recorded()
+		require.Len(t, errs, 1)
+		require.ErrorIs(t, errs[0], context.DeadlineExceeded)
+		got, ok := h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, before, got, "the plan stays PLANNING with no outcome")
+
+		h.proposeErr = nil
+		l.pass(1)
+
+		reqs, errs := h.recorded()
+		require.Len(t, reqs, 2)
+		require.NoError(t, errs[1])
+		require.NotEqual(t, reqs[0].RunID, reqs[1].RunID)
+		got, ok = h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, replication.PlanStatePlanningFailed, got.State)
+		require.Equal(t, reqs[1].RunID, got.RunID)
+		requireCounted(t, h, "ERROR", string(replication.PlanStatePlanningFailed))
+	})
+
+	t.Run("a STALE halt is rerun", func(t *testing.T) {
+		// node-2's first measurement fails at once. That early return leaves the
+		// round's 30s attempt timer pending on the clock.
+		var calls nodeCalls
+		h := newPlannerHarness(t, func(_ context.Context, node string) (types.RebalanceNodeMeasurement, error) {
+			if node == "node-2" && calls.next(node) == 1 {
+				return types.RebalanceNodeMeasurement{}, errors.New("connection refused")
+			}
+			return equalNodes()[node], nil
+		}, balancedLayout().mock(t))
+		h.expectProposals()
+		l := startResync(t, h)
+
+		// The pass waits on the attempt timer and the 1s backoff. Leadership is
+		// lost during the backoff, so the next leadership check halts the pass.
+		// Run then waits on its next timer, and the attempt timer stays pending.
+		h.clock.Advance(resyncInterval)
+		l.await(2)
+		h.leader.Store(false)
+		h.clock.Advance(time.Second)
+		l.await(2)
+		reqs, _ := h.recorded()
+		require.Empty(t, reqs)
+		requireCounted(t, h, "STALE")
+		got, ok := h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, replication.PlanStatePlanning, got.State)
+
+		// The second pass's round leaves its own attempt timer pending.
+		h.leader.Store(true)
+		l.pass(3)
+
+		require.Equal(t, replication.PlanStateNotNeeded, h.proposal().Outcome)
+		got, ok = h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, replication.PlanStateNotNeeded, got.State)
+		requireCounted(t, h, "STALE", string(replication.PlanStateNotNeeded))
+	})
+
+	t.Run("a failed draft-task add is rerun", func(t *testing.T) {
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		h.setDraftTasks()
+		h.drafting.EXPECT().AddRebalanceDraftTask(mock.Anything, plannerPlanID, []string{"node-1", "node-2"}).
+			Return(errors.New("no leader found")).Once()
+		h.drafting.EXPECT().AddRebalanceDraftTask(mock.Anything, plannerPlanID, []string{"node-1", "node-2"}).
+			RunAndReturn(func(context.Context, string, []string) error {
+				h.setDraftTasks(draftTask(plannerPlanID, false, "", pending, pending))
+				return nil
+			}).Once()
+		l := startResync(t, h)
+
+		l.pass(1)
+		h.drafting.AssertNumberOfCalls(t, "AddRebalanceDraftTask", 1)
+
+		l.pass(1)
+
+		h.drafting.AssertNumberOfCalls(t, "AddRebalanceDraftTask", 2)
+		require.Equal(t, []replication.DraftTask{draftTask(plannerPlanID, false, "", pending, pending)}, h.draftTasks())
+	})
+
+	t.Run("a failed sweep terminate is rerun", func(t *testing.T) {
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		require.NoError(t, h.fsm.StopPlan(&replication.StopPlanRequest{PlanID: plannerPlanID}))
+		require.NoError(t, h.fsm.CreatePlan(&replication.CreatePlanRequest{
+			PlanID:          "plan-2",
+			SourceNodes:     []string{"node-1"},
+			TargetNodes:     []string{"node-2"},
+			CreatedAtUnixMs: plannerStart.UnixMilli(),
+		}))
+		h.setDraftTasks(draftTask(plannerPlanID, false, "", completed, inProgress))
+		h.drafting.EXPECT().TerminateRebalanceDraftTask(mock.Anything, plannerPlanID, draftVersion).
+			Return(errors.New("no leader found")).Once()
+		h.drafting.EXPECT().TerminateRebalanceDraftTask(mock.Anything, plannerPlanID, draftVersion).
+			RunAndReturn(func(context.Context, string, uint64) error {
+				h.setDraftTasks(draftTask(plannerPlanID, true, "", completed, inProgress))
+				return nil
+			}).Once()
+		h.drafting.EXPECT().AddRebalanceDraftTask(mock.Anything, "plan-2", []string{"node-1", "node-2"}).Return(nil).Once()
+		l := startResync(t, h)
+
+		l.pass(1)
+		h.drafting.AssertNumberOfCalls(t, "TerminateRebalanceDraftTask", 1)
+		h.drafting.AssertNotCalled(t, "AddRebalanceDraftTask", mock.Anything, mock.Anything, mock.Anything)
+
+		l.pass(1)
+
+		h.drafting.AssertNumberOfCalls(t, "TerminateRebalanceDraftTask", 2)
+		h.drafting.AssertNumberOfCalls(t, "AddRebalanceDraftTask", 1)
+	})
+
+	t.Run("with a flag off, a resync pass starts no drafting", func(t *testing.T) {
+		// The plan has no task, so with both flags on the pass would add one.
+		// The drafting mock expects no add.
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		h.rebalanceOn.Store(false)
+		h.setDraftTasks()
+		before, _ := h.fsm.GetPlan()
+		l := startResync(t, h)
+
+		l.pass(1)
+
+		// The pass read the tasks once, for the sweep, and stopped at the flag
+		// gate.
+		h.drafting.AssertNumberOfCalls(t, "RebalanceDraftTasks", 1)
+		got, ok := h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, before, got)
+	})
+}
+
+func TestRebalancePlanner_SweepReadOrder(t *testing.T) {
+	const pending = replication.DraftUnitPending
+	createPlan2 := func(t *testing.T, h *plannerHarness) {
+		require.NoError(t, h.fsm.CreatePlan(&replication.CreatePlanRequest{
+			PlanID:          "plan-2",
+			SourceNodes:     []string{"node-1"},
+			TargetNodes:     []string{"node-2"},
+			CreatedAtUnixMs: plannerStart.UnixMilli(),
+		}))
+	}
+
+	t.Run("a draft task of a plan created between the reads is not terminated", func(t *testing.T) {
+		// Before the first task read returns, the hook stops plan-1 and creates
+		// plan-2 with a running task. A RunOnce that read the plan before the
+		// tasks would hold plan-1 as the PLANNING plan, and its sweep would end
+		// plan-2's task. The drafting mock expects no terminate.
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		h.onTasksRead = sync.OnceFunc(func() {
+			require.NoError(t, h.fsm.StopPlan(&replication.StopPlanRequest{PlanID: plannerPlanID}))
+			createPlan2(t, h)
+			h.setDraftTasks(reportedDraftTask(plannerPlanID), draftTask("plan-2", false, "", pending, pending))
+		})
+
+		h.planner.RunOnce(context.Background())
+
+		h.drafting.AssertNumberOfCalls(t, "RebalanceDraftTasks", 2)
+		h.drafting.AssertNotCalled(t, "TerminateRebalanceDraftTask", mock.Anything, mock.Anything, mock.Anything)
+		got, ok := h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, "plan-2", got.ID)
+		require.Equal(t, replication.PlanStatePlanning, got.State)
+	})
+
+	t.Run("a draft task added between the reads is not added again", func(t *testing.T) {
+		// The first task read finds no task and creates plan-2. Later reads
+		// find plan-2's running task. A draft decision made from the first
+		// read would add a second task. The drafting mock expects no add.
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		require.NoError(t, h.fsm.StopPlan(&replication.StopPlanRequest{PlanID: plannerPlanID}))
+		h.setDraftTasks()
+		reads := 0
+		h.onTasksRead = func() {
+			reads++
+			if reads == 1 {
+				createPlan2(t, h)
+				return
+			}
+			h.setDraftTasks(draftTask("plan-2", false, "", pending, pending))
+		}
+
+		h.planner.RunOnce(context.Background())
+
+		h.drafting.AssertNumberOfCalls(t, "RebalanceDraftTasks", 2)
+		h.drafting.AssertNotCalled(t, "AddRebalanceDraftTask", mock.Anything, mock.Anything, mock.Anything)
+	})
 }
 
 func TestRebalancePlanner_Drafting(t *testing.T) {

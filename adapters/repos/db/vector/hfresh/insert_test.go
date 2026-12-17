@@ -492,3 +492,84 @@ func TestValidateMultiBeforeInsertEmpty(t *testing.T) {
 		require.ErrorContains(t, err, "muvera is not enabled")
 	})
 }
+
+// A muvera config persisted before the bounds existed must fail every insert
+// with an error instead of encoding with an uninitialized encoder.
+func TestAddMultiRejectsInvalidMuveraConfig(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(uc *ent.UserConfig)
+	}{
+		{name: "negative ksim", mutate: func(uc *ent.UserConfig) { uc.Multivector.MuveraConfig.KSim = -1 }},
+		{name: "ksim above the maximum", mutate: func(uc *ent.UserConfig) { uc.Multivector.MuveraConfig.KSim = 11 }},
+		{name: "zero dprojections", mutate: func(uc *ent.UserConfig) { uc.Multivector.MuveraConfig.DProjections = 0 }},
+		{name: "negative repetitions", mutate: func(uc *ent.UserConfig) { uc.Multivector.MuveraConfig.Repetitions = -1 }},
+		{name: "encoded length above the maximum", mutate: func(uc *ent.UserConfig) {
+			uc.Multivector.MuveraConfig.KSim = 10
+			uc.Multivector.MuveraConfig.DProjections = 1024
+			uc.Multivector.MuveraConfig.Repetitions = 2
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			uc := muveraUserConfig()
+			tt.mutate(&uc)
+			tf := newTestIndex(t, uc, newMuveraTestStore())
+
+			// the second insert must not get past the once and panic
+			for docID := uint64(0); docID < 2; docID++ {
+				err := tf.Index.AddMulti(t.Context(), docID, [][]float32{{0.1, 0.2, 0.3, 0.4}})
+				require.ErrorContains(t, err, "invalid muvera config")
+			}
+			require.Zero(t, tf.Index.dims)
+		})
+	}
+}
+
+// AddMulti must not rely on ValidateMultiBeforeInsert alone: two first inserts
+// of different dimensionality both pass it while the index is empty. Tokens of
+// another length than the encoder's used to panic or be silently truncated.
+func TestAddMultiRejectsWrongDimensions(t *testing.T) {
+	valid := [][]float32{{0.1, 0.2, 0.3}, {0.4, 0.5, 0.6}}
+
+	t.Run("inconsistent tokens on an empty index", func(t *testing.T) {
+		tests := []struct {
+			name string
+			vec  [][]float32
+		}{
+			{name: "first token shorter", vec: [][]float32{{0.1, 0.2}, {0.1, 0.2, 0.3}}},
+			{name: "first token longer", vec: [][]float32{{0.1, 0.2, 0.3, 0.4}, {0.1, 0.2, 0.3}}},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				tf := createMuveraHFreshIndex(t)
+				err := tf.Index.AddMulti(t.Context(), 0, tt.vec)
+				require.ErrorContains(t, err, "inconsistent dimensions")
+
+				// the rejected insert must not have fixed the dimensions
+				require.Zero(t, tf.Index.muveraEncoder.Dimensions())
+				require.NoError(t, tf.Index.AddMulti(t.Context(), 1, valid))
+			})
+		}
+	})
+
+	t.Run("other dimensions than the existing nodes", func(t *testing.T) {
+		tests := []struct {
+			name string
+			vec  [][]float32
+		}{
+			{name: "shorter", vec: [][]float32{{0.1, 0.2}}},
+			{name: "longer", vec: [][]float32{{0.1, 0.2, 0.3, 0.4}}},
+		}
+		tf := createMuveraHFreshIndex(t)
+		require.NoError(t, tf.Index.AddMulti(t.Context(), 0, valid))
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				err := tf.Index.AddMulti(t.Context(), 1, tt.vec)
+				require.ErrorContains(t, err, "Existing nodes have dimensions 3")
+			})
+		}
+		require.NoError(t, tf.Index.AddMulti(t.Context(), 2, valid))
+	})
+}
