@@ -1814,11 +1814,8 @@ func testUsageMuvera(t *testing.T, c *client.Client, debug string) {
 	tokens := func(i int) int { return 2 + i%3 }
 	expected := map[string][]usagetypes.Dimensionality{
 		muveraVec: {{Dimensions: encodedDims, Count: numObjects}},
-		colbertVec: {
-			{Dimensions: 2 * tokenDim, Count: 7},
-			{Dimensions: 3 * tokenDim, Count: 7},
-			{Dimensions: 4 * tokenDim, Count: 6},
-		},
+		// one entry at the average of 7x2, 7x3 and 6x4 tokens, rounded to nearest
+		colbertVec: {{Dimensions: (59*tokenDim + numObjects/2) / numObjects, Count: numObjects}},
 		regularVec: {{Dimensions: tokenDim, Count: numObjects}},
 	}
 

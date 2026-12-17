@@ -568,7 +568,8 @@ type ScanOpts struct {
 type DimensionsScan struct {
 	// Rows is sorted ascending by Dimensions. A single vector carries at most one.
 	Rows []types.Dimensionality
-	// Reported is Rows, or the single encoded entry of a MUVERA target.
+	// Reported is one entry counting every object, at most: a single vector's row, the
+	// average dimensionality of a multi-vector's rows, or a MUVERA target's encoded one.
 	Reported []types.Dimensionality
 }
 
@@ -585,6 +586,16 @@ func (s DimensionsScan) Totals() DimensionsTotals {
 		Dimensions:         s.TotalDimensions(),
 		SmallestDimensions: s.SmallestDimensions(),
 	}
+}
+
+// withAverageReported reports all rows as one entry of their average dimensionality,
+// rounded to nearest, so the report does not grow with the distinct token counts.
+func (s DimensionsScan) withAverageReported() DimensionsScan {
+	s.Reported = nil
+	if count := s.TotalCount(); count > 0 {
+		s.Reported = []types.Dimensionality{{Dimensions: (s.TotalDimensions() + count/2) / count, Count: count}}
+	}
+	return s
 }
 
 // WithEncodedDimensions reports a MUVERA target's encoded dimensionality against the
@@ -903,6 +914,5 @@ func ScanTargetVectorDimensions(ctx context.Context, b *lsmkv.Bucket, targetVect
 	slices.SortFunc(scan.Rows, func(a, b types.Dimensionality) int {
 		return cmp.Compare(a.Dimensions, b.Dimensions)
 	})
-	scan.Reported = scan.Rows
-	return scan.WithEncodedDimensions(opts.EncodedDimensions), nil
+	return scan.withAverageReported().WithEncodedDimensions(opts.EncodedDimensions), nil
 }

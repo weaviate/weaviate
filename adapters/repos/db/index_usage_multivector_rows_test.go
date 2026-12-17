@@ -35,8 +35,8 @@ import (
 )
 
 // TestIndex_UsageForCollection_MultiVectorRows pins that a multi-vector whose objects
-// differ in token count, and so spread over several dimensions rows, is reported from
-// all of them on the loaded and the unloaded path.
+// differ in token count, and so spread over several dimensions rows, is reported as one
+// entry averaged over all of them on the loaded and the unloaded path.
 func TestIndex_UsageForCollection_MultiVectorRows(t *testing.T) {
 	const (
 		multiVector  = "colbert"
@@ -65,6 +65,8 @@ func TestIndex_UsageForCollection_MultiVectorRows(t *testing.T) {
 				{Dimensions: 96, Count: 7},
 				{Dimensions: 128, Count: 6},
 			},
+			// 1888 dimensions over 20 objects, 94.4 rounded
+			wantReported: []types.Dimensionality{{Dimensions: 94, Count: objectCount}},
 		},
 		{
 			// little-endian keys put the 200 row last in the bucket
@@ -76,6 +78,7 @@ func TestIndex_UsageForCollection_MultiVectorRows(t *testing.T) {
 				{Dimensions: 300, Count: 7},
 				{Dimensions: 400, Count: 6},
 			},
+			wantReported: []types.Dimensionality{{Dimensions: 295, Count: objectCount}},
 		},
 		{
 			name:     "every object has the same token count",

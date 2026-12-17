@@ -685,7 +685,9 @@ func TestCalculateUnloadedDimensionsUsageAll(t *testing.T) {
 	require.Len(t, all, len(targetVectors))
 	assert.Equal(t, []types.Dimensionality{{Dimensions: 128, Count: 5}}, all["text"].Reported)
 	assert.Equal(t, []types.Dimensionality{{Dimensions: 512, Count: 3}}, all["image"].Reported)
-	assert.Equal(t, colbertRows, all["colbert"].Reported)
+	// (2*64 + 3*96) / 5 = 83.2
+	assert.Equal(t, []types.Dimensionality{{Dimensions: 83, Count: 5}}, all["colbert"].Reported)
+	assert.Equal(t, colbertRows, all["colbert"].Rows)
 	assert.Equal(t, DimensionsScan{}, all["missing"])
 
 	// parity with the single-vector variant
@@ -813,11 +815,12 @@ func TestScanTargetVectorDimensions(t *testing.T) {
 			targetVector: "missing",
 		},
 		{
-			name:             "multi-vector reports every row in numeric order",
+			// 24321 dimensions over 7 objects, 3474.43 rounded
+			name:             "multi-vector reads every row in numeric order and reports their average",
 			targetVector:     "colbert",
 			opts:             ScanOpts{MultiVector: true},
 			expectedRows:     colbertRows,
-			expectedReported: colbertRows,
+			expectedReported: one(3474, 7),
 		},
 		{
 			name:             "muvera vector sums the count across all its rows",
