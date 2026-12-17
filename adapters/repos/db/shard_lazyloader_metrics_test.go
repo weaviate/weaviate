@@ -149,20 +149,20 @@ func (h *shardMetricsHarness) addClass(t *testing.T, className string) string {
 	return shardName
 }
 
-func (h *shardMetricsHarness) gauges() shardGauges {
+func readLegacyShardGauges(m *monitoring.PrometheusMetrics) shardGauges {
 	return shardGauges{
-		loaded:    testutil.ToFloat64(h.metrics.ShardsLoaded),
-		loading:   testutil.ToFloat64(h.metrics.ShardsLoading),
-		unloaded:  testutil.ToFloat64(h.metrics.ShardsUnloaded),
-		unloading: testutil.ToFloat64(h.metrics.ShardsUnloading),
+		loaded:    testutil.ToFloat64(m.ShardsLoaded),
+		loading:   testutil.ToFloat64(m.ShardsLoading),
+		unloaded:  testutil.ToFloat64(m.ShardsUnloaded),
+		unloading: testutil.ToFloat64(m.ShardsUnloading),
 	}
 }
 
-// gaugesFor reads the same four states out of weaviate_shards for one
+// readLabeledShardGauges reads the same four states out of weaviate_shards for one
 // registration, so a test can tell an eagerly-opened shard from a lazy one.
-func (h *shardMetricsHarness) gaugesFor(reg monitoring.ShardRegistration) shardGauges {
+func readLabeledShardGauges(m *monitoring.PrometheusMetrics, reg monitoring.ShardRegistration) shardGauges {
 	read := func(state monitoring.ShardState) float64 {
-		return testutil.ToFloat64(h.metrics.Shards.WithLabelValues(string(state), string(reg)))
+		return testutil.ToFloat64(m.Shards.WithLabelValues(string(state), string(reg)))
 	}
 	return shardGauges{
 		loaded:    read(monitoring.ShardStateLoaded),
@@ -170,6 +170,14 @@ func (h *shardMetricsHarness) gaugesFor(reg monitoring.ShardRegistration) shardG
 		unloaded:  read(monitoring.ShardStateUnloaded),
 		unloading: read(monitoring.ShardStateUnloading),
 	}
+}
+
+func (h *shardMetricsHarness) gauges() shardGauges {
+	return readLegacyShardGauges(h.metrics)
+}
+
+func (h *shardMetricsHarness) gaugesFor(reg monitoring.ShardRegistration) shardGauges {
+	return readLabeledShardGauges(h.metrics, reg)
 }
 
 // TestShardRegistrationSplitsLoadedFromUnloaded pins the question
