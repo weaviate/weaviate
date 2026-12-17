@@ -1083,6 +1083,10 @@ func (cfg growConfig) creates() (files, buckets []string) {
 	if cfg.slots {
 		files = append(files, growSlotsName(gen))
 	}
+	if cfg.rowsWithMembers {
+		// The versions of the rows of edges (grow_rows.go).
+		files = append(files, growRowVersionsFile)
+	}
 	// The list of far vectors (writeBaseFar), written next to its place and
 	// then given its name. A base of a distance with no list writes none,
 	// and a cleanup removes what there is.
