@@ -586,6 +586,8 @@ func (p *Persistent) writeShared(ctx context.Context, g *growIndex, plan *growPl
 	}
 	h.stripes.lockPosting(q)
 	defer h.stripes.unlockPosting(q)
+	// A panic stops the index before the posting is let go.
+	defer g.breakOnPanic()
 	if hook := p.batches.onWrite; hook != nil {
 		hook(plan)
 	}

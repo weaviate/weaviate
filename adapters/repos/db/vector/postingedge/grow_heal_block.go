@@ -1653,6 +1653,8 @@ func (h *growHeal) apply(b *healBlock) (applied bool, err error) {
 		h.stripes.lock(b.stripes)
 		b.clock.lap(healWaitStripes)
 		defer h.stripes.unlock(b.stripes)
+		// A panic stops the index before the postings are let go.
+		defer g.breakOnPanic()
 		if hook := h.cfg.holdingPostings; hook != nil {
 			hook(b.posts)
 		}

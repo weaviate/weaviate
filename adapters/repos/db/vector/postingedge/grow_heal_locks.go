@@ -14,6 +14,8 @@ package postingedge
 import (
 	"slices"
 	"sync"
+
+	"github.com/pkg/errors"
 )
 
 // The locks of the apply of a block of the healing (bench-report.md of
@@ -185,6 +187,18 @@ type growBroken struct {
 // and still holds what it changed locked.
 func (g *growIndex) breakOff(err error) {
 	g.broken.CompareAndSwap(nil, &growBroken{err: err})
+}
+
+// breakOnPanic, deferred by a write next to the searches once it holds the
+// postings it writes locked, marks the index stopped if the write panics,
+// before the postings are let go: whoever waits for one finds the index
+// stopped, as after a write that fails halfway (breakOff), and reads nothing
+// of what the panic left. The panic goes on.
+func (g *growIndex) breakOnPanic() {
+	if r := recover(); r != nil {
+		g.breakOff(errors.Errorf("a write next to the searches panicked part-way: %v", r))
+		panic(r)
+	}
 }
 
 // sharedWrite tells the writer whether it writes next to the searches: it

@@ -100,8 +100,13 @@ func (p *Persistent) healStepClocked(ctx context.Context, clock *healClock) (boo
 	// postings it writes, and only whoever reads those waits for it; another
 	// apply waits for it only for its step of the journal (growIndex.stepMu).
 	// What waits past its budget is written after it, in a hold of its own
-	// with mu held for writing (growIndex.capOwed).
-	write := func(do func() error) error {
+	// with mu held for writing (growIndex.capOwed). A write that panics stops
+	// the index, as one that fails, once it let go of what it held: the
+	// apply marked it stopped before it let go of its postings
+	// (growIndex.breakOnPanic), and the hold of the rows stops it before it
+	// lets go of mu (unlockWrite).
+	write := func(do func() error) (err error) {
+		defer p.stopOnPanicUnheld()
 		clock.lap(healComputeFree)
 		p.healWrites.RLock()
 		clock.lap(healWaitWriteMu)
@@ -110,7 +115,7 @@ func (p *Persistent) healStepClocked(ctx context.Context, clock *healClock) (boo
 			clock.lap(healWriteRest)
 		}()
 		stopped, owed := false, false
-		err := func() error {
+		err = func() error {
 			p.mu.RLock()
 			clock.lap(healWaitWriteLock)
 			defer p.mu.RUnlock()
@@ -134,17 +139,20 @@ func (p *Persistent) healStepClocked(ctx context.Context, clock *healClock) (boo
 		}
 		if owed {
 			clock.lap(healWriteRest)
-			p.mu.Lock()
-			clock.lap(healWaitWriteLock)
-			// Another apply may have written it down since.
-			if g.capOwed() {
-				if err = g.capHold(); err != nil {
-					// Before anybody reads what it left.
-					p.failed = err
+			err = func() (err error) {
+				p.mu.Lock()
+				defer p.unlockWrite()
+				clock.lap(healWaitWriteLock)
+				// Another apply may have written it down since.
+				if g.capOwed() {
+					if err = g.capHold(); err != nil {
+						// Before anybody reads what it left.
+						p.failed = err
+					}
 				}
-			}
-			clock.lap(healWriteStore)
-			p.mu.Unlock()
+				clock.lap(healWriteStore)
+				return err
+			}()
 		}
 		if err != nil {
 			// What the index has in memory is not what is on disk. It stops
