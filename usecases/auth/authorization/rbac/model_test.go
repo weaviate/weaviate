@@ -1417,3 +1417,25 @@ func TestCovers(t *testing.T) {
 	// An unmarked request is a name, matched as before.
 	require.True(t, weaviateKeyMatch("data/collections/Movies/shards/eu/objects/*", "data/collections/Movies/shards/(eu|secret)/objects/.*"))
 }
+
+func TestApplyPredefinedRolesSkipsBlankEntries(t *testing.T) {
+	conf := rbacconf.Config{
+		Enabled:        true,
+		RootUsers:      []string{"alice", "", " "},
+		RootGroups:     []string{"admins", "", " "},
+		ReadOnlyGroups: []string{"readers", "", " "},
+		MetadataGroups: []string{"meta", "", " "},
+	}
+	enforcer, err := Init(conf, freshPolicyDir(t), config.Authentication{OIDC: config.OIDC{Enabled: true}}, false, discardLogger())
+	require.NoError(t, err)
+
+	for role, want := range map[string][]string{
+		authorization.Root:           {"oidc:alice", "group:admins"},
+		authorization.ReadOnly:       {"group:readers"},
+		authorization.MetadataReader: {"group:meta"},
+	} {
+		got, err := enforcer.GetUsersForRole(conv.PrefixRoleName(role))
+		require.NoError(t, err)
+		assert.ElementsMatch(t, want, got, role)
+	}
+}
