@@ -1758,6 +1758,7 @@ var (
 		"X-Weaviate-Api-Key",
 		"X-Weaviate-Cluster-Url",
 		"X-Weaviate-Client",
+		"X-Weaviate-Accept-Backup-Principals",
 		"X-Nvidia-Api-Key",
 		"X-Nvidia-Baseurl",
 		"X-ContextualAI-Baseurl",

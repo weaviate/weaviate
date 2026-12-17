@@ -134,11 +134,7 @@ func (m *Manager) authorize(ctx context.Context, principal *models.Principal, ve
 
 		if !allowed {
 			if !skipAudit {
-				m.auditLogger.WithFields(fields).WithFields(logrus.Fields{
-					"resource":    prettyPermissionsResources(principal, perm),
-					"perm":        prettyPermissionsActions(perm),
-					"permissions": permResults,
-				}).Error("authorization denied")
+				m.logDenial(fields, principal, perm, permResults)
 			}
 			return fmt.Errorf("rbac: %w", errors.NewForbidden(principal, prettyPermissionsActions(perm), prettyPermissionsResources(principal, perm)))
 		}
@@ -149,6 +145,30 @@ func (m *Manager) authorize(ctx context.Context, principal *models.Principal, ve
 		m.allowLogger(principal).WithFields(fields).WithField("permissions", permResults).Info()
 	}
 
+	return nil
+}
+
+// logDenial writes the audit log's denial line for perm. fields are the request's
+// requestFields. permitted lists the resources of the same request that were
+// allowed before the denial.
+func (m *Manager) logDenial(fields logrus.Fields, principal *models.Principal, perm *models.Permission, permitted []logrus.Fields) {
+	m.auditLogger.WithFields(fields).WithFields(logrus.Fields{
+		"resource":    prettyPermissionsResources(principal, perm),
+		"perm":        prettyPermissionsActions(perm),
+		"permissions": permitted,
+	}).Error("authorization denied")
+}
+
+// AuditDenial writes the denial line Authorize writes when it refuses verb on resource.
+func (m *Manager) AuditDenial(ctx context.Context, principal *models.Principal, verb, resource string) error {
+	if principal == nil {
+		return fmt.Errorf("rbac: %w", errors.NewUnauthenticated())
+	}
+	perm, err := conv.PathToPermission(verb, resource)
+	if err != nil {
+		return fmt.Errorf("rbac: %w", err)
+	}
+	m.logDenial(m.requestFields(ctx, principal, verb, "authorize"), principal, perm, []logrus.Fields{})
 	return nil
 }
 

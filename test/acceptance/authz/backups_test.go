@@ -83,6 +83,20 @@ func TestAuthZBackupsManageJourney(t *testing.T) {
 		require.NotContains(t, msg, clsA.Class)
 		require.NotContains(t, msg, clsP.Class)
 	}
+	// createCollectionsOnly backs up className and leaves users and roles out,
+	// because customUser holds no grant for them.
+	createCollectionsOnly := func(t *testing.T, className, id string) (*backups.BackupsCreateOK, error) {
+		params := backups.NewBackupsCreateParams().
+			WithBackend(backend).
+			WithBody(&models.BackupCreateRequest{
+				ID:           id,
+				Include:      []string{className},
+				IncludeUsers: []string{},
+				IncludeRoles: []string{},
+				Config:       helper.DefaultBackupConfig(),
+			})
+		return helper.Client(t).Backups.BackupsCreate(params, helper.CreateAuth(customKey))
+	}
 
 	t.Run("create and assign a role that does have the manage_backups permission", func(t *testing.T) {
 		helper.CreateRole(t, adminKey, &models.Role{
@@ -119,11 +133,23 @@ func TestAuthZBackupsManageJourney(t *testing.T) {
 	})
 
 	t.Run("manage backups of clsA.Class collection", func(t *testing.T) {
-		helper.AddPermissions(t, adminKey, testRoleName, helper.NewBackupPermission().WithAction(authorization.ManageBackups).WithCollection(clsA.Class).Permission())
+		// A legacy add would derive the users and roles wildcards.
+		addPermissionsCapable(t, adminKey, testRoleName, helper.NewBackupPermission().WithAction(authorization.ManageBackups).WithCollection(clsA.Class).Permission())
+	})
+
+	t.Run("a collection-only caller is refused a create that omits users and roles", func(t *testing.T) {
+		_, err := helper.CreateBackupWithAuthz(t, helper.DefaultBackupConfig(), clsA.Class, backend, backupID, helper.CreateAuth(customKey))
+		require.Error(t, err)
+		var parsed *backups.BackupsCreateForbidden
+		require.True(t, errors.As(err, &parsed), "want 403, got %v", err)
+		// Dynamic users are off in this cluster, so the users check is skipped
+		// and the roles check refuses.
+		require.Contains(t, parsed.Payload.Error[0].Message, "backups/roles/*")
+		require.Contains(t, parsed.Payload.Error[0].Message, "'includeRoles': []")
 	})
 
 	t.Run("successfully create a backup with sufficient permissions", func(t *testing.T) {
-		resp, err := helper.CreateBackupWithAuthz(t, helper.DefaultBackupConfig(), clsA.Class, backend, backupID, helper.CreateAuth(customKey))
+		resp, err := createCollectionsOnly(t, clsA.Class, backupID)
 		require.Nil(t, err)
 		require.NotNil(t, resp.Payload)
 		require.Equal(t, "", resp.Payload.Error)
@@ -218,8 +244,10 @@ func TestAuthZBackupsManageJourney(t *testing.T) {
 		params := backups.NewBackupsCreateParams().
 			WithBackend(backend).
 			WithBody(&models.BackupCreateRequest{
-				ID:     filterBackupID,
-				Config: helper.DefaultBackupConfig(),
+				ID:           filterBackupID,
+				IncludeUsers: []string{},
+				IncludeRoles: []string{},
+				Config:       helper.DefaultBackupConfig(),
 			})
 		resp, err := helper.Client(t).Backups.BackupsCreate(params, helper.CreateAuth(customKey))
 		require.Nil(t, err)
@@ -297,7 +325,7 @@ func TestAuthZBackupsManageJourney(t *testing.T) {
 
 	t.Run("successfully cancel an in-progress backup", func(t *testing.T) {
 		backupID = "backup-2"
-		resp, err := helper.CreateBackupWithAuthz(t, helper.DefaultBackupConfig(), clsA.Class, backend, backupID, helper.CreateAuth(customKey))
+		resp, err := createCollectionsOnly(t, clsA.Class, backupID)
 		require.Nil(t, err)
 		require.NotNil(t, resp.Payload)
 		require.Equal(t, "", resp.Payload.Error)
@@ -385,7 +413,7 @@ func TestAuthZBackupsManageJourney(t *testing.T) {
 		// Create a fresh backup, then delete the class so a restore can run
 		// and be cancelled mid-flight.
 		cancelRestoreID := "backup-3"
-		_, err := helper.CreateBackupWithAuthz(t, helper.DefaultBackupConfig(), clsA.Class, backend, cancelRestoreID, helper.CreateAuth(customKey))
+		_, err := createCollectionsOnly(t, clsA.Class, cancelRestoreID)
 		require.Nil(t, err)
 		helper.ExpectBackupEventuallyCreated(t, cancelRestoreID, backend, helper.CreateAuth(customKey))
 
@@ -440,6 +468,27 @@ func TestAuthZBackupsManageJourney(t *testing.T) {
 	_, err = helper.CreateBackupWithBaseAndAuthz(t, helper.DefaultBackupConfig(), clsA.Class, backend, incrementalBackupID, baseBackupID, helper.CreateAuth(adminKey))
 	require.NoError(t, err)
 	helper.ExpectBackupEventuallyCreated(t, incrementalBackupID, backend, helper.CreateAuth(adminKey))
+
+	// The root user's backups carry the whole user and role stores, so reading
+	// them takes the users and roles backup grants on top of the collection one.
+	t.Run("non-root without the users and roles grants cannot read a whole-store backup", func(t *testing.T) {
+		_, err := helper.CreateBackupStatusWithAuthz(t, backend, incrementalBackupID, "", "", helper.CreateAuth(customKey))
+		require.Error(t, err)
+		var parsed *backups.BackupsCreateStatusForbidden
+		require.True(t, errors.As(err, &parsed))
+		require.Contains(t, parsed.Payload.Error[0].Message, "forbidden")
+
+		resp, err := helper.ListBackupsWithAuthz(t, backend, helper.CreateAuth(customKey))
+		require.NoError(t, err)
+		require.Nil(t, findBackupListItem(resp.Payload, incrementalBackupID))
+	})
+
+	t.Run("grant manage_backups on every user and role", func(t *testing.T) {
+		helper.AddPermissions(t, adminKey, testRoleName,
+			helper.NewBackupPermission().WithAction(authorization.ManageBackups).WithUser("*").Permission(),
+			helper.NewBackupPermission().WithAction(authorization.ManageBackups).WithRole("*").Permission(),
+		)
+	})
 
 	t.Run("root sees the base backup id in the create-status response", func(t *testing.T) {
 		resp, err := helper.CreateBackupStatusWithAuthz(t, backend, incrementalBackupID, "", "", helper.CreateAuth(adminKey))

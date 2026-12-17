@@ -29,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/anonymous"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
@@ -365,6 +366,26 @@ func consistencyLevelRequestsTotal(t *testing.T) float64 {
 		total += m.GetCounter().GetValue()
 	}
 	return total
+}
+
+// A browser does not send a request whose preflight refuses one of its headers.
+func TestCORSAllowsAcceptBackupPrincipalsHeader(t *testing.T) {
+	appState := &state.State{ServerConfig: &config.WeaviateConfig{Config: config.Config{
+		CORS: config.CORS{
+			AllowOrigins: config.DefaultCORSAllowOrigin,
+			AllowMethods: config.DefaultCORSAllowMethods,
+			AllowHeaders: config.DefaultCORSAllowHeaders,
+		},
+	}}}
+	req := httptest.NewRequest(http.MethodOptions, "/v1/authz/roles", nil)
+	req.Header.Set("Origin", "http://localhost:3000")
+	req.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	req.Header.Set("Access-Control-Request-Headers", conv.AcceptBackupPrincipalsHeader)
+	rec := httptest.NewRecorder()
+
+	addCORS(&nextRecorder{}, appState).ServeHTTP(rec, req)
+
+	require.NotEmpty(t, rec.Header().Get("Access-Control-Allow-Origin"))
 }
 
 func TestRejectSimplePOST(t *testing.T) {
