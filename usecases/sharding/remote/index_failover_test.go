@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/clients"
@@ -240,6 +241,44 @@ func TestSearchShardRetriesAReplicaThatCanRecover(t *testing.T) {
 					stuckLast++
 				}
 			}
+		})
+	}
+}
+
+// Full-replica search merges every replica, so one that sheds a search must
+// get its retry instead of being dropped, or failing the search when all do.
+func TestSearchAllReplicasRetriesABriefShed(t *testing.T) {
+	tests := []struct {
+		name  string
+		local bool  // the coordinator holds a replica it cannot serve, e.g. recovering
+		codes []int // each peer fails its first search with this code; 0 never fails
+	}{
+		{"every peer overloaded once", false, []int{http.StatusTooManyRequests, http.StatusTooManyRequests}},
+		{"every peer unavailable once", false, []int{http.StatusServiceUnavailable, http.StatusServiceUnavailable, http.StatusServiceUnavailable}},
+		{"one of three peers overloaded once", false, []int{http.StatusTooManyRequests, 0, 0}},
+		{"one peer overloaded once beside the local replica", true, []int{http.StatusTooManyRequests, 0}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			names, addrs := replicas{}, hosts{}
+			if tc.local {
+				names, addrs["X"] = append(names, "X"), "127.0.0.1:1"
+			}
+			for k, code := range tc.codes {
+				failures := int64(1)
+				if code == 0 {
+					failures = 0
+				}
+				name := string(rune('A' + k))
+				names, addrs[name] = append(names, name), hostOf(serveSearchResults(t, failures, code))
+			}
+			ri := remote.NewIndex("C", names, func() uint64 { return 0 },
+				addrs, clients.NewRemoteIndex(&http.Client{}))
+
+			res, err := ri.SearchAllReplicas(context.Background(), logrus.New(), "S", nil, nil, 0, 1,
+				nil, nil, nil, nil, nil, additional.Properties{}, "X", nil, nil, nil)
+			require.NoError(t, err)
+			require.Len(t, res, len(tc.codes), "every peer must be in the merge")
 		})
 	}
 }

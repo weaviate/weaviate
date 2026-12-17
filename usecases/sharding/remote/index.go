@@ -291,9 +291,11 @@ func (ri *Index) SearchAllReplicas(ctx context.Context,
 	vectorIndexParams *searchparams.VectorIndexParams,
 ) ([]ReplicasSearchResult, error) {
 	schemaVersion := ri.schemaVersion()
-	remoteShardQuery := func(node, host string, retry bool) (ReplicasSearchResult, error) {
+	// every replica is asked at once and each one's results count, so a retry
+	// costs no other replica time and keeps a briefly shedding one in the merge
+	remoteShardQuery := func(node, host string) (ReplicasSearchResult, error) {
 		objs, scores, queryProfiles, err := ri.client.SearchShard(ctx, host, ri.class, shard,
-			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion, retry)
+			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion, true)
 		if err != nil {
 			return ReplicasSearchResult{}, err
 		}
@@ -437,7 +439,7 @@ func (ri *Index) queryAllReplicas(
 	ctx context.Context,
 	log logrus.FieldLogger,
 	shard string,
-	do func(nodeName, host string, retry bool) (ReplicasSearchResult, error),
+	do func(nodeName, host string) (ReplicasSearchResult, error),
 	localNode string,
 ) (resp []ReplicasSearchResult, err error) {
 	// the caller searches the local replica itself
@@ -445,9 +447,6 @@ func (ri *Index) queryAllReplicas(
 	if err != nil {
 		return nil, err
 	}
-	// a replica retries only when no other replica can stand in for it
-	retry := len(remotes) == 1
-
 	var (
 		mu          sync.Mutex // protects resp and errList
 		wg          sync.WaitGroup
@@ -468,7 +467,7 @@ func (ri *Index) queryAllReplicas(
 			queriesSent.Add(1)
 			// local: every replica's goroutine runs at once, so it must not
 			// write the enclosing function's err
-			searchResult, err := do(r.node, r.host, retry)
+			searchResult, err := do(r.node, r.host)
 			if err != nil {
 				mu.Lock()
 				errList = errors.Join(errList, fmt.Errorf("error while searching shard=%s replica node=%s: %w", shard, r.node, err))

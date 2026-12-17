@@ -15,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -171,41 +170,6 @@ func TestQueryReplicasRetryPlacement(t *testing.T) {
 	}
 }
 
-func TestQueryAllReplicasRetriesOnlyAnIrreplaceableReplica(t *testing.T) {
-	tests := []struct {
-		name      string
-		resolver  fakeNodeResolver
-		schema    fakeSchema
-		localNode string
-		retry     bool
-	}{
-		{"one remote replica", newFakeResolver(0, 1), newFakeSchema(0, 1), "", true},
-		{"one remote replica beside the local one", newFakeResolver(0, 2), newFakeSchema(0, 2), "N0", true},
-		{"one remote replica beside an unresolvable one", newFakeResolver(0, 1), newFakeSchema(0, 2), "", true},
-		{"two remote replicas", newFakeResolver(0, 2), newFakeSchema(0, 2), "", false},
-		{"two remote replicas beside the local one", newFakeResolver(0, 3), newFakeSchema(0, 3), "N0", false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			rindex := Index{"C", &tc.schema, nil, nil, &tc.resolver}
-			var mu sync.Mutex
-			retries := map[string]bool{}
-			_, err := rindex.queryAllReplicas(context.Background(), logrus.New(), "S",
-				func(node, _ string, retry bool) (ReplicasSearchResult, error) {
-					mu.Lock()
-					defer mu.Unlock()
-					retries[node] = retry
-					return ReplicasSearchResult{Node: node}, nil
-				}, tc.localNode)
-			require.NoError(t, err)
-			require.NotEmpty(t, retries)
-			for node, retry := range retries {
-				require.Equal(t, tc.retry, retry, node)
-			}
-		})
-	}
-}
-
 func newFakeResolver(fromNode, toNode int) fakeNodeResolver {
 	m := make(map[string]string, toNode-fromNode)
 	for i := fromNode; i < toNode; i++ {
@@ -284,7 +248,7 @@ func TestTimedOutPeers(t *testing.T) {
 func TestQueryAllReplicasConcurrentErrors(t *testing.T) {
 	resolver, schema := newFakeResolver(0, 8), newFakeSchema(0, 8)
 	rindex := Index{"C", &schema, nil, nil, &resolver}
-	do := func(node, host string, retry bool) (ReplicasSearchResult, error) {
+	do := func(node, host string) (ReplicasSearchResult, error) {
 		if node == "N1" || node == "N3" || node == "N5" || node == "N7" {
 			return ReplicasSearchResult{}, errAny
 		}
@@ -306,7 +270,7 @@ func TestQueryAllReplicasFailsWhenNoReplicaResolves(t *testing.T) {
 	resolver, schema := newFakeResolver(0, 1), newFakeSchema(0, 3)
 	rindex := Index{"C", &schema, nil, nil, &resolver}
 	got, err := rindex.queryAllReplicas(context.Background(), logrus.New(), "S",
-		func(node, _ string, _ bool) (ReplicasSearchResult, error) {
+		func(node, _ string) (ReplicasSearchResult, error) {
 			return ReplicasSearchResult{Node: node}, nil
 		}, "N0")
 	require.Empty(t, got)
