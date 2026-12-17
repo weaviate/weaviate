@@ -516,11 +516,11 @@ func TestLegacyBackupPrincipalWrites(t *testing.T) {
 		assert.Equal(t, toPolicies(t, manageMovies), writes.removed)
 	})
 
-	t.Run("a role storing no wildcards gets no extras and no extra authorization", func(t *testing.T) {
+	t.Run("a role storing no wildcards has them removed without extra authorization", func(t *testing.T) {
 		auth := allowAll()
 		h, writes := writeHandler(t, auth, map[string][]authorization.Policy{roleName: toPolicies(t, manageMovies, readSchema)})
 		require.IsType(t, &authz.RemovePermissionsOK{}, remove(h, "", manageMovies))
-		assert.Equal(t, toPolicies(t, manageMovies), writes.removed)
+		assert.ElementsMatch(t, append(toPolicies(t, manageMovies), manageWildcards...), writes.removed)
 		assert.Equal(t, 1, countCalls(auth.authorized, updateAll))
 	})
 
@@ -583,6 +583,22 @@ func TestLegacyBackupPrincipalWrites(t *testing.T) {
 				require.True(t, ok, "got %T", res)
 				assert.Contains(t, forbidden.Payload.Error[0].Message, missing.resource)
 				assert.Zero(t, writes.removeCalls)
+			})
+
+			t.Run(legacy.name+": a match-scope caller without "+missing.name+" may remove the last collections grant of a role storing no wildcards", func(t *testing.T) {
+				stored := map[string][]authorization.Policy{roleName: toPolicies(t, manageMovies)}
+				h, writes := writeHandler(t, matchScopeCaller(roleName, missing.resource), stored)
+				require.IsType(t, &authz.RemovePermissionsOK{}, remove(h, legacy.header, manageMovies))
+				assert.ElementsMatch(t, append(toPolicies(t, manageMovies), manageWildcards...), writes.removed)
+			})
+
+			t.Run(legacy.name+": a match-scope caller without "+missing.name+" may remove the last collections grant of a role storing only the other wildcard", func(t *testing.T) {
+				other := slices.DeleteFunc(slices.Clone(manageWildcards), func(p authorization.Policy) bool { return p.Resource == missing.resource })
+				require.Len(t, other, 1)
+				stored := map[string][]authorization.Policy{roleName: append(toPolicies(t, manageMovies), other...)}
+				h, writes := writeHandler(t, matchScopeCaller(roleName, missing.resource), stored)
+				require.IsType(t, &authz.RemovePermissionsOK{}, remove(h, legacy.header, manageMovies))
+				assert.ElementsMatch(t, append(toPolicies(t, manageMovies), manageWildcards...), writes.removed)
 			})
 		}
 
@@ -682,9 +698,15 @@ func TestRoleChangeLogPermissions(t *testing.T) {
 			wantExtras: []string{"manage_backups user=*", "manage_backups role=*"},
 		},
 		{
+			name: "legacy remove from a role storing no wildcards logs the appended wildcards", action: "remove_permissions", write: remove,
+			stored:     unmigrated,
+			request:    []*models.Permission{manageMovies},
+			wantExtras: []string{"manage_backups user=*", "manage_backups role=*"},
+		},
+		{
 			name: "legacy remove appending nothing logs the request", action: "remove_permissions", write: remove,
 			stored:  unmigrated,
-			request: []*models.Permission{manageMovies},
+			request: []*models.Permission{readSchema},
 		},
 		{
 			name: "remove logs the request", action: "remove_permissions", write: remove, header: "true",

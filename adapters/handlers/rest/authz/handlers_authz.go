@@ -380,7 +380,10 @@ func withBackupPrincipalGrants(policies []authorization.Policy) []authorization.
 // backupPrincipalRemovals maintains legacy behaviour with clients on remove. In short,
 // it returns the users and roles backup wildcards that should also be removed when
 // a backups collections policy is removed, ensuring that the role loses the derived
-// backup grants even if the client does not explicitly request them.
+// backup grants even if the client does not explicitly request them. The result
+// includes wildcards the role does not store, because Store.Execute can run the
+// migration that adds them just before it applies the removal. Removing an
+// absent row is a no-op.
 //
 // TODO: remove the legacy view three releases after the
 // X-Weaviate-Accept-Backup-Principals header was introduced.
@@ -397,7 +400,7 @@ func backupPrincipalRemovals(removed, stored []authorization.Policy) []authoriza
 			continue
 		}
 		for _, grant := range grants {
-			if slices.Contains(stored, grant) && !slices.Contains(removed, grant) && !slices.Contains(extras, grant) {
+			if !slices.Contains(removed, grant) && !slices.Contains(extras, grant) {
 				extras = append(extras, grant)
 			}
 		}
@@ -406,7 +409,8 @@ func backupPrincipalRemovals(removed, stored []authorization.Policy) []authoriza
 }
 
 // loggedPermissions appends extras to requested, so a role-change log line
-// names every row the write stores or removes.
+// names every row the write was asked to store or remove. A removal can name
+// rows the role does not hold.
 func (h *authZHandlers) loggedPermissions(requested []*models.Permission, extras []authorization.Policy) []*models.Permission {
 	if len(extras) == 0 {
 		return requested
@@ -693,13 +697,18 @@ func (h *authZHandlers) removePermissions(params authz.RemovePermissionsParams, 
 		// The extras come from the role as read here. A write that lands between
 		// this read and the remove is not re-checked.
 		extras = backupPrincipalRemovals(policies, role[roleName])
-		if len(extras) > 0 {
-			if err := h.authorizeRoleScopes(ctx, principal, authorization.UPDATE, extras, roleName); err != nil {
+		// Only the stored extras are authorized. Otherwise a caller who lacks the
+		// wildcards could not remove a collections grant from a role without them.
+		storedExtras := slices.DeleteFunc(slices.Clone(extras), func(p authorization.Policy) bool {
+			return !slices.Contains(role[roleName], p)
+		})
+		if len(storedExtras) > 0 {
+			if err := h.authorizeRoleScopes(ctx, principal, authorization.UPDATE, storedExtras, roleName); err != nil {
 				return authz.NewRemovePermissionsForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 			}
-			for i := range extras {
-				permissions = append(permissions, &extras[i])
-			}
+		}
+		for i := range extras {
+			permissions = append(permissions, &extras[i])
 		}
 	}
 

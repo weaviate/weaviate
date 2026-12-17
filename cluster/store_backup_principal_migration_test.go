@@ -431,6 +431,19 @@ func TestBackupPrincipalMigrationOrdersRoleWrites(t *testing.T) {
 		}
 	})
 
+	t.Run("a removal naming the wildcards leaves none on an unmigrated role", func(t *testing.T) {
+		base := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort())
+		preMigrationHistory(t, base, func(srv *Raft) {
+			upsert(t, srv, map[string][]authorization.Policy{"operator": {movies}})
+		})
+		m, srv := openWithoutLoop(t, base)
+		require.Equal(t, []authorization.Policy{movies}, rolePolicies(t, m.cfg.RBAC, "operator"))
+		require.NoError(t, srv.RemovePermissions("operator", []*authorization.Policy{&movies, &usersGrant, &rolesGrant}))
+
+		assert.Equal(t, []authorization.Policy{{Resource: conv.InternalPlaceHolder}}, rolePolicies(t, m.cfg.RBAC, "operator"))
+		assert.True(t, backupPrincipalsMigrated(t, m.cfg.RBAC))
+	})
+
 	t.Run("with the marker present, a write proposes no migration entry", func(t *testing.T) {
 		m, srv := openWithoutLoop(t, NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort()))
 		runMigration(t, m.store)
