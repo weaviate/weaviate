@@ -629,7 +629,7 @@ func Test_DedupProperties(t *testing.T) {
 		})
 	})
 
-	t.Run("names differing only in case are the same property", func(t *testing.T) {
+	t.Run("names differing only in case are kept for CaseVariantConflict to refuse", func(t *testing.T) {
 		text := func(name string) *models.Property {
 			return &models.Property{Name: name, DataType: schema.DataTypeText.PropString()}
 		}
@@ -649,21 +649,21 @@ func Test_DedupProperties(t *testing.T) {
 			want     []*models.Property
 		}{
 			{
-				name:     "case variant of existing property is dropped",
+				name:     "case variant of existing property is kept",
 				oldProps: []*models.Property{text("title")},
 				newProps: []*models.Property{text("tITLE")},
-				want:     []*models.Property{},
+				want:     []*models.Property{text("tITLE")},
 			},
 			{
-				name:     "case variant of existing object keeps the stored name",
+				name:     "case variant of existing object is not merged into it",
 				oldProps: []*models.Property{object("meta", "a")},
 				newProps: []*models.Property{object("mETA", "a", "b")},
-				want:     []*models.Property{object("meta", "b")},
+				want:     []*models.Property{object("mETA", "a", "b")},
 			},
 			{
-				name:     "case variants among new properties collapse to the first",
+				name:     "case variants among new properties are all kept",
 				newProps: []*models.Property{text("title"), text("tITLE")},
-				want:     []*models.Property{text("title")},
+				want:     []*models.Property{text("title"), text("tITLE")},
 			},
 		} {
 			t.Run(tt.name, func(t *testing.T) {

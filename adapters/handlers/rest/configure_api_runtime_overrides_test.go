@@ -28,28 +28,67 @@ import (
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
-// A DynamicValue that is declared in WeaviateRuntimeConfig but never assigned in
-// initRuntimeOverrides is a typed nil: the overrides file key parses, SetValue is
-// a no-op on the nil receiver, and the override silently does nothing. This test
-// pins the wiring for disable_dimension_metrics end to end.
-func TestInitRuntimeOverrides_DisableDimensionMetrics(t *testing.T) {
-	overrides := filepath.Join(t.TempDir(), "overrides.yaml")
-	require.NoError(t, os.WriteFile(overrides, []byte("disable_dimension_metrics: true\n"), 0o644))
-
-	logger := logrus.New()
-	logger.SetOutput(io.Discard)
-
-	appState := &state.State{
-		Logger:       logger,
-		ServerConfig: &config.WeaviateConfig{},
+// TestInitRuntimeOverrides writes an overrides file, which initRuntimeOverrides
+// loads once when it builds the config manager, and checks the config it reaches.
+func TestInitRuntimeOverrides(t *testing.T) {
+	tests := []struct {
+		name      string
+		file      string
+		configure func(c *config.Config)
+		check     func(t *testing.T, c *config.Config)
+	}{
+		{
+			// A DynamicValue declared in WeaviateRuntimeConfig but never assigned in
+			// initRuntimeOverrides is a typed nil. Its key parses, SetValue is a
+			// no-op on the nil receiver, and the override silently does nothing.
+			name:      "disable_dimension_metrics reaches the config",
+			file:      "disable_dimension_metrics: true\n",
+			configure: func(c *config.Config) { c.DisableDimensionMetrics = runtime.NewDynamicValue(false) },
+			check:     func(t *testing.T, c *config.Config) { assert.True(t, c.DisableDimensionMetrics.Get()) },
+		},
+		{
+			// Wired with config.UpdateRuntimeConfig instead, the server would apply
+			// this file and leave both claims on "groups".
+			name: "with namespaces on, a username claim equal to the boot groups claim is refused",
+			file: "authentication_oidc_username_claim: groups\n",
+			configure: func(c *config.Config) {
+				c.Namespaces.Enabled = true
+				c.Authentication.OIDC = config.OIDC{
+					Enabled:              true,
+					NamespaceClaim:       runtime.NewDynamicValue("weaviate_namespace"),
+					GlobalPrincipalClaim: runtime.NewDynamicValue("weaviate_global_principal"),
+					UsernameClaim:        runtime.NewDynamicValue("sub"),
+					GroupsClaim:          runtime.NewDynamicValue("groups"),
+				}
+			},
+			check: func(t *testing.T, c *config.Config) {
+				assert.Equal(t, "sub", c.Authentication.OIDC.UsernameClaim.Get())
+				assert.Equal(t, "groups", c.Authentication.OIDC.GroupsClaim.Get())
+			},
+		},
 	}
-	appState.ServerConfig.Config.DisableDimensionMetrics = runtime.NewDynamicValue(false)
-	appState.ServerConfig.Config.RuntimeOverrides.Enabled = true
-	appState.ServerConfig.Config.RuntimeOverrides.Path = overrides
-	appState.ServerConfig.Config.RuntimeOverrides.LoadInterval = time.Hour
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			overrides := filepath.Join(t.TempDir(), "overrides.yaml")
+			require.NoError(t, os.WriteFile(overrides, []byte(tc.file), 0o644))
 
-	cm := initRuntimeOverrides(appState, prometheus.NewRegistry())
-	require.NotNil(t, cm)
+			logger := logrus.New()
+			logger.SetOutput(io.Discard)
 
-	assert.True(t, appState.ServerConfig.Config.DisableDimensionMetrics.Get())
+			appState := &state.State{
+				Logger:       logger,
+				ServerConfig: &config.WeaviateConfig{},
+			}
+			c := &appState.ServerConfig.Config
+			tc.configure(c)
+			c.RuntimeOverrides.Enabled = true
+			c.RuntimeOverrides.Path = overrides
+			c.RuntimeOverrides.LoadInterval = time.Hour
+
+			cm := initRuntimeOverrides(appState, prometheus.NewRegistry())
+			require.NotNil(t, cm)
+
+			tc.check(t, c)
+		})
+	}
 }

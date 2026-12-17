@@ -2127,14 +2127,18 @@ func TestExecute_TenantChangeDuringSubmitRefusesTheTask(t *testing.T) {
 	}
 }
 
-// A tenant add, tenant delete, tenant update or class delete naming a class that does not exist leaves no entry in
-// tenantAddLocks or taskMovementLocks.
+// A tenant add, property add, tenant delete, tenant update or class delete naming a class that does not exist leaves
+// no entry in tenantAddLocks, propertyAddLocks or taskMovementLocks.
 func TestExecute_ChangeOnUnknownClassLeavesNoLock(t *testing.T) {
 	s, _ := reindexTenantsStore(t)
 	s.schemaManager.SetTenantLimit(func() int { return 100 }, nil)
 	addT3, err := gproto.Marshal(&cmd.AddTenantsRequest{
 		ClusterNodes: []string{s.cfg.NodeID},
 		Tenants:      []*cmd.Tenant{{Name: "t3", Status: models.TenantActivityStatusHOT}},
+	})
+	require.NoError(t, err)
+	addProp, err := json.Marshal(&cmd.AddPropertyRequest{
+		Properties: []*models.Property{{Name: "title", DataType: []string{"text"}}},
 	})
 	require.NoError(t, err)
 	deleteT2, err := gproto.Marshal(&cmd.DeleteTenantsRequest{Tenants: []string{"t2"}})
@@ -2147,11 +2151,13 @@ func TestExecute_ChangeOnUnknownClassLeavesNoLock(t *testing.T) {
 	for i := range 50 {
 		class := fmt.Sprintf("Missing%d", i)
 		_, _ = s.Execute(&cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_ADD_TENANT, Class: class, SubCommand: addT3})
+		_, _ = s.Execute(&cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_ADD_PROPERTY, Class: class, SubCommand: addProp})
 		_, _ = s.Execute(&cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_TENANT, Class: class, SubCommand: deleteT2})
 		_, _ = s.Execute(&cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_UPDATE_TENANT, Class: class, SubCommand: updateT2})
 		_, _ = s.Execute(&cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: class})
 	}
 	require.Zero(t, lockEntries(s.tenantAddLocks), "tenantAddLocks")
+	require.Zero(t, lockEntries(s.propertyAddLocks), "propertyAddLocks")
 	require.Zero(t, lockEntries(s.taskMovementLocks), "taskMovementLocks")
 }
 

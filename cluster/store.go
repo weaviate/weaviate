@@ -232,9 +232,10 @@ type Config struct {
 	ReplicaMovementCleanupInterval         *runtime.DynamicValue[time.Duration]
 	ReplicaMovementCleanupIncludeCancelled *runtime.DynamicValue[bool]
 
-	// The rebalance planner runs only when both flags are on. It re-reads them
-	// on every pass, but a pass fires only on a wake: enabling a flag later
-	// does not retry a plan whose wake was consumed while a flag was off.
+	// The rebalance planner plans only when both flags are on. It reads them
+	// each time a pass decides whether to plan. A pass starts on a wake, or
+	// resyncInterval (wl/rebalance) after the last pass, so a change takes
+	// effect without a restart.
 	ReplicaMovementEnabled  *runtime.DynamicValue[bool]
 	ReplicaRebalanceEnabled *runtime.DynamicValue[bool]
 
@@ -348,6 +349,11 @@ type Store struct {
 	// and tenant commands in its namespace that lockHomeNodes lists, so each
 	// pre-commit check reads the other's applied outcome.
 	homeNodesLocks *evictingKeyRWLocker
+
+	// propertyAddLocks serializes AddProperty per class on the leader so the
+	// case-variant check in [schema.SchemaManager.PreApplyFilter] sees every
+	// earlier add already applied.
+	propertyAddLocks *evictingKeyRWLocker
 
 	taskMovementLocks *evictingKeyRWLocker
 
@@ -506,6 +512,7 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 		tenantAddLocks:          newEvictingKeyRWLocker(),
 		collectionAddLocks:      entsync.NewKeyLocker(),
 		homeNodesLocks:          newEvictingKeyRWLocker(),
+		propertyAddLocks:        newEvictingKeyRWLocker(),
 		taskMovementLocks:       newEvictingKeyRWLocker(),
 		authZManager:            rbacRaft.NewManager(cfg.RBAC, cfg.AuthNConfig, cfg.Logger),
 		dynUserManager:          dynusers.NewManager(cfg.DynamicUserController, cfg.NamespacesController, cfg.NamespacesEnabled, cfg.Logger),
