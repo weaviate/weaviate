@@ -919,13 +919,17 @@ func (s *Shard) waitForMinimalHashTreeInitialization(ctx context.Context) error 
 // mayStopAsyncReplication cancels async replication, deregisters the shard, and drains (bounded).
 // With capture it returns the tree for the caller to persist only AFTER the store is durable: a .ht is trusted verbatim, so it must never over-represent the store.
 func (s *Shard) mayStopAsyncReplication(capture bool) hashtree.AggregatedHashTree {
-	s.asyncReplicationRWMux.Lock()
-
 	// A nil tree (async off, or a rebuild's disable→enable window) still requires
 	// the Deregister + drain below: an in-flight cycle from before the disable may
 	// be unwinding, and skipping the drain would let store teardown race it.
 	var capturedHT hashtree.AggregatedHashTree
-	if s.hashtree != nil {
+	// Unlocked in a defer: a panic must not leave the lock held for the drop of the torn shard.
+	func() {
+		s.asyncReplicationRWMux.Lock()
+		defer s.asyncReplicationRWMux.Unlock()
+		if s.hashtree == nil {
+			return
+		}
 		s.asyncReplicationCancelFunc()
 
 		// Capture before clearing state; the caller persists outside any lock.
@@ -936,9 +940,7 @@ func (s *Shard) mayStopAsyncReplication(capture bool) hashtree.AggregatedHashTre
 		s.hashtree = nil
 		s.hashtreeFullyInitialized = false
 		s.clearAsyncCheckpointLocked()
-	}
-
-	s.asyncReplicationRWMux.Unlock()
+	}()
 
 	// Deregister then drain: the bounded drain is the happens-before that no worker touches shard resources after this returns.
 	if s.index.asyncReplicationScheduler != nil {
