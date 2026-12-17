@@ -11,9 +11,17 @@
 
 package authentication
 
+import "github.com/weaviate/weaviate/entities/models"
+
 type AuthType string
 
 const (
 	AuthTypeDb   AuthType = "db"
 	AuthTypeOIDC AuthType = "oidc"
 )
+
+// IsOwnUser reports whether principal is the user with this name and type. An
+// OIDC user and a DB user with the same name are different users.
+func IsOwnUser(principal *models.Principal, userName string, userType AuthType) bool {
+	return principal != nil && AuthType(principal.UserType) == userType && principal.Username == userName
+}
