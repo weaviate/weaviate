@@ -550,10 +550,9 @@ func (s *Shard) reportTeardownPanic() {
 	if s.teardownErr == nil {
 		return
 	}
-	// UpdateStatus would also write the status into buckets that may be closed.
+	// Not UpdateStatus: its bucket write needs open buckets, and its held-mirror gate would refuse SHUTDOWN.
 	s.statusLock.Lock()
-	s.status = ShardStatus{Status: storagestate.StatusShutdown, Reason: statusReasonShutdown}
-	s.manualReadOnly.Store(false)
+	s.setStatusFieldsUnlocked(storagestate.StatusShutdown, statusReasonShutdown)
 	s.statusLock.Unlock()
 	s.index.logger.WithFields(logrus.Fields{
 		"action": "shard_shutdown",
