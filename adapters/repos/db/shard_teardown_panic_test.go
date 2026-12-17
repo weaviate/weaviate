@@ -13,6 +13,8 @@ package db
 
 import (
 	"context"
+	stderrors "errors"
+	"fmt"
 	"maps"
 	"os"
 	"strings"
@@ -27,6 +29,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/propertyspecific"
+	"github.com/weaviate/weaviate/entities/errorcompounder"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storagestate"
@@ -802,6 +806,46 @@ func TestUpdateTenants_FrozenReportsAFailedLocalRemoveOnce(t *testing.T) {
 	err := f.migrator.UpdateTenants(testCtx(), f.schemaClass, update, false)
 	require.Error(t, err)
 	require.Equal(t, 1, strings.Count(err.Error(), "attempt to delete local fs"), err.Error())
+}
+
+func TestWaitTenantApply_ReportsEachErrorOnce(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+	returned := func(string) error { return stderrors.New("returned failure") }
+	panics := func(name string) error { panic("injected " + name + " panic") }
+	tests := []struct {
+		name  string
+		calls []func(name string) error
+		want  []string
+	}{
+		{name: "nothing", calls: []func(string) error{func(string) error { return nil }}},
+		{name: "only panics", calls: []func(string) error{panics, panics}, want: []string{"injected t0 panic", "injected t1 panic"}},
+		{name: "only a returned error", calls: []func(string) error{returned}, want: []string{"returned failure"}},
+		{name: "a returned error then a panic", calls: []func(string) error{returned, panics}, want: []string{"returned failure", "injected t1 panic"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, _ := logrustest.NewNullLogger()
+			eg := enterrors.NewErrorGroupWrapper(logger)
+			eg.SetLimit(1)
+			for i, call := range tt.calls {
+				name := fmt.Sprintf("t%d", i)
+				eg.Go(func() error { return call(name) }, name)
+			}
+			ec := errorcompounder.New()
+			waitTenantApply(eg, ec)
+
+			err := ec.ToError()
+			if len(tt.want) == 0 {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			for _, w := range tt.want {
+				require.Equal(t, 1, strings.Count(err.Error(), w), err.Error())
+			}
+			require.Equal(t, len(tt.want), ec.Len(), err.Error())
+		})
+	}
 }
 
 func TestUpdateTenants_ReportsEveryRecoveredPanicUnderItsTenant(t *testing.T) {
