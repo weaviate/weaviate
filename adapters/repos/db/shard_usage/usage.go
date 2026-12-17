@@ -34,6 +34,7 @@ import (
 	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/diskio"
@@ -575,17 +576,21 @@ type DimensionsScan struct {
 
 // DimensionsTotals is what the dimension gauges need of a scan, at a fixed size.
 type DimensionsTotals struct {
-	Count              int
-	Dimensions         int
-	SmallestDimensions int
+	Count      int
+	Dimensions int
+	// OptimalSegments is the PQ segments of every object when the config leaves segments
+	// unset, each row at the segments PQ derives from its dimensionality.
+	OptimalSegments int
 }
 
 func (s DimensionsScan) Totals() DimensionsTotals {
-	return DimensionsTotals{
-		Count:              s.TotalCount(),
-		Dimensions:         s.TotalDimensions(),
-		SmallestDimensions: s.SmallestDimensions(),
+	totals := DimensionsTotals{}
+	for _, row := range s.Rows {
+		totals.Count += row.Count
+		totals.Dimensions += row.Count * row.Dimensions
+		totals.OptimalSegments += row.Count * common.CalculateOptimalSegments(row.Dimensions)
 	}
+	return totals
 }
 
 // withAverageReported reports all rows as one entry of their average dimensionality,

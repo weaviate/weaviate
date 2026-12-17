@@ -259,7 +259,20 @@ func TestDimensionMetricsFromRows(t *testing.T) {
 	plain := enthnsw.NewDefaultUserConfig()
 	plain.Multivector.Enabled = true
 
-	assert.Equal(t, shardusage.DimensionsTotals{Count: 20, Dimensions: floats, SmallestDimensions: 64}, scan.Totals())
+	// unset PQ segments are half the dimensions of each of these rows
+	assert.Equal(t, shardusage.DimensionsTotals{Count: 20, Dimensions: floats, OptimalSegments: floats / 2}, scan.Totals())
+
+	pq := enthnsw.NewDefaultUserConfig()
+	pq.Multivector.Enabled = true
+	pq.PQ.Enabled = true
+	assert.Equal(t, DimensionMetrics{Compressed: floats / 2}, dimensionMetricsFrom(pq, scan.Totals()),
+		"unset segments are derived from every row")
+	pq.PQ.Segments = 8
+	assert.Equal(t, DimensionMetrics{Compressed: 20 * 8}, dimensionMetricsFrom(pq, scan.Totals()))
+
+	// one short object must not stand in for the long ones
+	skewed := shardusage.DimensionsScan{Rows: []types.Dimensionality{{Dimensions: 384, Count: 1}, {Dimensions: 25600, Count: 999}}}
+	assert.Equal(t, 96+999*3200, quantizedDimensions(skewed.Totals(), 0))
 	assert.Equal(t, DimensionMetrics{Uncompressed: floats}, dimensionMetricsFrom(plain, scan.Totals()))
 	assert.Equal(t, DimensionMetrics{}, dimensionMetricsFrom(plain, shardusage.DimensionsTotals{}))
 }

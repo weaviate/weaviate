@@ -96,10 +96,13 @@ func (s *Shard) QuantizedDimensions(ctx context.Context, targetVector string, se
 	return quantizedDimensions(scan.Totals(), segments), nil
 }
 
-// quantizedDimensions is the PQ segments of every object counted together. For unset
-// segments the smallest row stands in for a multi-vector whose rows differ.
+// quantizedDimensions is the PQ segments of every object counted together. Unset
+// segments are derived per row, as a multi-vector's rows differ in dimensionality.
 func quantizedDimensions(totals shardusage.DimensionsTotals, segments int) int {
-	return totals.Count * correctEmptySegments(segments, totals.SmallestDimensions)
+	if segments > 0 {
+		return totals.Count * segments
+	}
+	return totals.OptimalSegments
 }
 
 func (s *Shard) calcTargetVectorDimensions(ctx context.Context, targetVector string, opts shardusage.ScanOpts,
