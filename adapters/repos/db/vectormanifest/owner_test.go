@@ -103,6 +103,11 @@ func TestCollisions(t *testing.T) {
 			owners: map[string]string{"foo": "vectors_foo", "foo_centroids": "vectors_foo_centroids"},
 			want:   []string{`vectors "foo" and "foo_centroids" share "vectors_compressed_foo_centroids"`},
 		},
+		{
+			name:   "the centroid graph of posting-edge next to its sibling",
+			owners: map[string]string{"foo": "vectors_foo", "foo_pe_graph": "vectors_foo_pe_graph"},
+			want:   []string{`vectors "foo" and "foo_pe_graph" share "vectors_compressed_foo_pe_graph"`},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
