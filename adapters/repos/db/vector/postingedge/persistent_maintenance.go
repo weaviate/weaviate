@@ -48,6 +48,20 @@ const maintenanceFlushEvery = 256
 // and whoever set it calls the work itself.
 func (p *Persistent) startMaintenance() {
 	p.wake = make(chan struct{}, 1)
+	healers := 0
+	if p.cfg.blockHeal != nil {
+		healers = p.cfg.blockHeal.workers
+		if p.cfg.blockHeal.timing {
+			// Before any worker or caller crosses a block: the workers that
+			// start below are its wall.
+			if p.cfg.noMaintenance || p.cfg.noBackground {
+				p.healRun.timing = &healTiming{began: time.Now()}
+			} else {
+				p.healRun.timing = &healTiming{began: time.Now(), workers: healers}
+			}
+		}
+	}
+	p.healWake = make(chan struct{}, max(healers, 1))
 	if p.cfg.noMaintenance || p.cfg.noBackground {
 		p.stopMaintenance = func() {}
 		return
@@ -78,6 +92,28 @@ func (p *Persistent) startMaintenance() {
 			p.maintainInBackground(ctx)
 		}
 	}, p.logger)
+	if healers > 0 {
+		// The workers of the healing by blocks (persistent_heal.go) end with
+		// what runs in the background, and are waited for after it.
+		healed := p.startHeal(ctx, healers)
+		stop := p.stopMaintenance
+		p.stopMaintenance = func() {
+			stop()
+			healed()
+		}
+		p.wakeHeal()
+	}
+	if p.watch.heals {
+		// The watch of the healing (persistent_heal_watch.go) ends with the
+		// rest, and is waited for last.
+		watched := p.startWatch(ctx)
+		stop := p.stopMaintenance
+		p.stopMaintenance = func() {
+			stop()
+			watched()
+		}
+		p.watch.poke()
+	}
 	// Whatever was due when the index was last open.
 	p.wakeMaintenance()
 }
@@ -157,14 +193,15 @@ func (p *Persistent) ingesting() bool {
 
 // Settle does whatever maintenance is due now and returns once nothing is:
 // for whoever needs the index to stay as it is for a while, which what runs in
-// the background does not promise. It runs in the goroutine of the caller, one
+// the background does not promise. It returns with the index flushed, whatever
+// the workers skipped for their pace. It runs in the goroutine of the caller, one
 // pass at a time with the one of the index. Whatever the index is given next
 // may make more work due.
 func (p *Persistent) Settle(ctx context.Context) error {
 	for {
 		due, _ := p.layoutDueNow(true)
-		if !due && !p.cleanOn() && !p.refreshOn() && !p.baseOn() && !p.farOn() {
-			return nil
+		if !due && !p.cleanOn() && !p.refreshOn() && !p.baseOn() && !p.healOn() && !p.farOn() {
+			return p.Flush()
 		}
 		if err := p.maintain(ctx, true); err != nil {
 			return err
@@ -204,6 +241,19 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 			return err
 		}
 	}
+	if atRest && p.healOn() {
+		// Whoever settles the index heals it too, in its own goroutine, next
+		// to the workers if there are any: what runs in the background is
+		// theirs. It is not timed.
+		blocks, err := p.healAll(ctx)
+		if err != nil {
+			return err
+		}
+		if blocks == 0 {
+			// Every block there is to cross is in the hands of a worker.
+			time.Sleep(healWait)
+		}
+	}
 
 	// stillDue is asked again once the pass has its turn: whoever settles
 	// the index and what runs in the background may both find it due when
@@ -235,14 +285,22 @@ func (p *Persistent) maintain(ctx context.Context, atRest bool) error {
 
 // layoutDueLocked tells whether a pass over the vectors is due, by the rule
 // of an index at rest or by whether it is being ingested into (layoutDue),
-// and how many slots the file of vectors has then. None is while a backup
-// holds the index. The caller holds mu.
+// and not held back since one failed (layoutNotBefore), and how many slots
+// the file of vectors has then. None is while a backup holds the index. The
+// counts are read under stepMu: an insert of a batch moves them next to
+// whoever holds the index for reading (Persistent.writeShared). The caller
+// holds mu.
 func (p *Persistent) layoutDueLocked(atRest bool) (bool, int64) {
-	if p.closed || p.failed != nil || p.g == nil || p.backupHeld || !p.layoutDue(atRest) ||
-		int64(p.g.nextSlot) < p.layoutNotBefore.Load() {
+	if p.closed || p.failed != nil || p.g == nil || p.backupHeld {
 		return false, 0
 	}
-	return true, int64(p.g.nextSlot)
+	p.g.stepMu.Lock()
+	defer p.g.stepMu.Unlock()
+	slots := int64(p.g.nextSlot)
+	if !p.layoutDue(atRest) || slots < p.layoutNotBefore.Load() {
+		return false, 0
+	}
+	return true, slots
 }
 
 // layoutDueNow is layoutDueLocked for whoever does not hold mu.
@@ -330,6 +388,11 @@ func (p *Persistent) layOutIf(ctx context.Context, due func() bool) error {
 // beginLayoutIf starts a pass, if due tells it is still due, and the disk
 // has room for it. It tells the pass, nil for none.
 func (p *Persistent) beginLayoutIf(due func() bool) (*growIndex, *growLayout, error) {
+	// Its start reads every vector the index holds, and its count: with the
+	// writers kept out, as its end is. An insert of a batch writes next to
+	// the searches (Persistent.applyBatch).
+	p.lockWrites()
+	defer p.unlockWrites()
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	if p.closed || p.failed != nil || p.g == nil || (due != nil && !due()) {
@@ -378,7 +441,7 @@ func (p *Persistent) endLayout(ctx context.Context, g *growIndex, pass *growLayo
 		pass.abort()
 		return err
 	}
-	defer p.writeMu.Unlock()
+	defer p.unlockWrites()
 	defer p.unlockWrite()
 	if p.closed || p.failed != nil || ctx.Err() != nil {
 		pass.abort()

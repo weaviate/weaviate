@@ -15,8 +15,11 @@
 package postingedge
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	vectorIndexCommon "github.com/weaviate/weaviate/entities/vectorindex/common"
@@ -34,6 +37,20 @@ const (
 	// with. MinimumEFConstruction is the number of edges a vector gets.
 	DefaultEFConstruction = 160
 	MinimumEFConstruction = 16
+	// DefaultConstructionPostings is how many postings a block of the healing
+	// of an index that grows crosses at once, its seed with them: the healing
+	// builds the edges of the vectors an insert put in a posting by crossing
+	// the posting with its nearest postings, a block at a time. Smaller blocks
+	// make an import faster, and leave edges with which a search needs a
+	// larger ef for the same recall. A change applies to the blocks the
+	// healing forms from then on. MinimumConstructionPostings is a seed and
+	// one more posting; MaximumConstructionPostings is the width of the masks
+	// a block keeps of what it crosses, a bit by posting, and of its arrays.
+	// The default was 16: at 1M, blocks of 12 imported in 11 % less time,
+	// and searched at a recall of 0.99 within the noise of blocks of 16.
+	DefaultConstructionPostings = 12
+	MinimumConstructionPostings = 2
+	MaximumConstructionPostings = 32
 	// RescoreLimitAuto asks the index for the rescore limit that fits the
 	// width of its codes. It is the default.
 	RescoreLimitAuto    = -1
@@ -66,11 +83,12 @@ type RQConfig struct {
 
 // UserConfig is the configuration of a posting+edges index in a class.
 type UserConfig struct {
-	Distance         string   `json:"distance"`
-	EF               int      `json:"ef"`
-	EFConstruction   int      `json:"efConstruction"`
-	MaxPostingSizeKB int      `json:"maxPostingSizeKB"`
-	RQ               RQConfig `json:"rq"`
+	Distance             string   `json:"distance"`
+	EF                   int      `json:"ef"`
+	EFConstruction       int      `json:"efConstruction"`
+	ConstructionPostings int      `json:"constructionPostings"`
+	MaxPostingSizeKB     int      `json:"maxPostingSizeKB"`
+	RQ                   RQConfig `json:"rq"`
 }
 
 // IndexType returns the type of the underlying vector index, thus making sure
@@ -92,6 +110,7 @@ func (u *UserConfig) SetDefaults() {
 	u.Distance = vectorIndexCommon.DefaultDistanceMetric
 	u.EF = DefaultEF
 	u.EFConstruction = DefaultEFConstruction
+	u.ConstructionPostings = DefaultConstructionPostings
 	u.MaxPostingSizeKB = DefaultMaxPostingSizeKB
 	u.RQ.RescoreLimit = DefaultRescoreLimit
 	u.RQ.CacheMode = DefaultCacheMode
@@ -120,6 +139,10 @@ func (u UserConfig) Validate() error {
 	if u.EFConstruction < MinimumEFConstruction {
 		errs = append(errs, fmt.Errorf("efConstruction is %d but must be at least %d",
 			u.EFConstruction, MinimumEFConstruction))
+	}
+	if u.ConstructionPostings < MinimumConstructionPostings || u.ConstructionPostings > MaximumConstructionPostings {
+		errs = append(errs, fmt.Errorf("constructionPostings is %d but must be between %d and %d",
+			u.ConstructionPostings, MinimumConstructionPostings, MaximumConstructionPostings))
 	}
 	if u.MaxPostingSizeKB != MaxPostingSizeAuto &&
 		(u.MaxPostingSizeKB < MinimumMaxPostingSizeKB || u.MaxPostingSizeKB > MaximumMaxPostingSizeKB) {
@@ -170,7 +193,7 @@ func parseRQ(ucMap map[string]interface{}, uc *UserConfig) error {
 	}
 
 	bits := 1
-	if err := vectorIndexCommon.OptionalIntFromMap(rqMap, "bits", func(v int) {
+	if err := intFromMap(rqMap, "rq.bits", "bits", func(v int) {
 		bits = v
 	}); err != nil {
 		return err
@@ -189,7 +212,7 @@ func parseRQ(ucMap map[string]interface{}, uc *UserConfig) error {
 		return errors.New("the codes of the posting-edge index are always centered: rq.centering cannot be false")
 	}
 
-	if err := vectorIndexCommon.OptionalIntFromMap(rqMap, "rescoreLimit", func(v int) {
+	if err := intFromMap(rqMap, "rq.rescoreLimit", "rescoreLimit", func(v int) {
 		uc.RQ.RescoreLimit = v
 	}); err != nil {
 		return err
@@ -204,6 +227,48 @@ func parseRQ(ucMap map[string]interface{}, uc *UserConfig) error {
 		}
 		uc.RQ.CacheMode = asString
 	}
+	return nil
+}
+
+// intFromMap reads a whole number of the config under key, as the API gives
+// numbers (float64) or as a schema read from disk does (json.Number); name is
+// how an error calls it. Anything else is an error. The shared parser
+// (vectorIndexCommon.OptionalIntFromMap) takes a value of another type as 0
+// and drops the decimals of a number: "200" as rq.rescoreLimit would be no
+// rescore at all, and "48" as maxPostingSizeKB the automatic size.
+func intFromMap(in map[string]interface{}, name, key string, set func(v int)) error {
+	value, ok := in[key]
+	if !ok {
+		return nil
+	}
+	var asFloat float64
+	switch typed := value.(type) {
+	case float64:
+		asFloat = typed
+	case json.Number:
+		asInt, err := typed.Int64()
+		if errors.Is(err, strconv.ErrRange) {
+			return fmt.Errorf("%s is %s, out of the range of the config", name, typed)
+		}
+		if err != nil {
+			return fmt.Errorf("%s must be a whole number, got %s", name, typed)
+		}
+		if asInt < math.MinInt32 || asInt > math.MaxInt32 {
+			return fmt.Errorf("%s is %d, out of the range of the config", name, asInt)
+		}
+		set(int(asInt))
+		return nil
+	default:
+		return fmt.Errorf("%s must be a whole number, got %#v", name, value)
+	}
+	// NaN is not equal to itself, and the infinities are out of the range.
+	if asFloat != math.Trunc(asFloat) {
+		return fmt.Errorf("%s must be a whole number, got %v", name, asFloat)
+	}
+	if asFloat < math.MinInt32 || asFloat > math.MaxInt32 {
+		return fmt.Errorf("%s is %v, out of the range of the config", name, asFloat)
+	}
+	set(int(asFloat))
 	return nil
 }
 
@@ -267,17 +332,22 @@ func ParseAndValidateConfig(input interface{}, isMultiVector bool) (schemaConfig
 	}); err != nil {
 		return uc, err
 	}
-	if err := vectorIndexCommon.OptionalIntFromMap(asMap, "ef", func(v int) {
+	if err := intFromMap(asMap, "ef", "ef", func(v int) {
 		uc.EF = v
 	}); err != nil {
 		return uc, err
 	}
-	if err := vectorIndexCommon.OptionalIntFromMap(asMap, "efConstruction", func(v int) {
+	if err := intFromMap(asMap, "efConstruction", "efConstruction", func(v int) {
 		uc.EFConstruction = v
 	}); err != nil {
 		return uc, err
 	}
-	if err := vectorIndexCommon.OptionalIntFromMap(asMap, "maxPostingSizeKB", func(v int) {
+	if err := intFromMap(asMap, "constructionPostings", "constructionPostings", func(v int) {
+		uc.ConstructionPostings = v
+	}); err != nil {
+		return uc, err
+	}
+	if err := intFromMap(asMap, "maxPostingSizeKB", "maxPostingSizeKB", func(v int) {
 		uc.MaxPostingSizeKB = v
 	}); err != nil {
 		return uc, err
@@ -288,7 +358,8 @@ func ParseAndValidateConfig(input interface{}, isMultiVector bool) (schemaConfig
 
 // ValidateUserConfigUpdate tells whether a class can go from one config to
 // another. What a search reads on every query can change at any time: ef and
-// rq.rescoreLimit. Everything else shaped what is on disk.
+// rq.rescoreLimit. So can constructionPostings, which sizes the blocks the
+// healing forms from then on. Everything else shaped what is on disk.
 func ValidateUserConfigUpdate(initial, updated schemaConfig.VectorIndexConfig) error {
 	before, ok := initial.(UserConfig)
 	if !ok {

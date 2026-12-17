@@ -520,7 +520,7 @@ func TestGrowHaloThroughBatches(t *testing.T) {
 }
 
 // An index is opened with no codes in memory only if its postings carry
-// their halo, and they carry it only in the format of a shard.
+// their halo (TestGrowWriteRefusesFormats: only in the format of a shard).
 func TestGrowHaloErrors(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -535,14 +535,6 @@ func TestGrowHaloErrors(t *testing.T) {
 	require.ErrorContains(t, err, "do not carry their halo")
 	f.open(t)
 	f.same(t, "opened as it was written")
-
-	st := f.index.state.Load()
-	vectorOf := func(id uint64) []float32 { return f.all[id] }
-	for _, format := range []growConfig{{halo: true}, {halo: true, consolidate: 8}} {
-		format.keys, format.neighbors, format.threshold = total, f.uc.Edges, 30
-		err := writeGrowIndex(ctx, testLogger(), t.TempDir(), st, format, f.provider, vectorOf)
-		require.ErrorContains(t, err, "carry their halo only with their rows of edges next to their members")
-	}
 }
 
 // A doc id that left the index for good and is given again, with another

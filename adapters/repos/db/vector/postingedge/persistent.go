@@ -37,6 +37,7 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 	ent "github.com/weaviate/weaviate/entities/vectorindex/postingedge"
 	"github.com/weaviate/weaviate/usecases/memwatch"
+	"github.com/weaviate/weaviate/usecases/monitoring"
 )
 
 // Persistent is the index as a shard runs it: the index that grows on disk
@@ -88,14 +89,33 @@ type Persistent struct {
 
 	// writeMu lets one writer in at a time: an insert, a delete, a flush, a
 	// change of config, the teardown. An insert is its search and then its
-	// writes, so nothing changes between the two.
+	// writes, so nothing changes between the two. The workers of the healing
+	// do not take it: they apply their blocks next to each other, holding
+	// healWrites for reading.
 	writeMu sync.Mutex
+	// healWrites keeps the applies of the blocks of the healing, which hold it
+	// for reading, from every other writer, which holds it for writing with
+	// writeMu (lockWrites), but for the applier of a batch of inserts: the
+	// writes of its plans hold the index for writing, which keeps the applies
+	// out, and what it does with the index let go changes nothing an apply
+	// reads or writes but in its passes in line, which take it
+	// (Persistent.applyBatch).
+	healWrites sync.RWMutex
 	// mu guards what a search reads. The searches hold it for reading, and
 	// so does the search of an insert. Whatever changes what they read holds
 	// it for writing: the writes of an insert, a delete, the build of the
 	// base, the teardown.
 	mu sync.RWMutex
 	uc ent.UserConfig
+	// blocksFollowClass tells that the blocks of the healing are as large as
+	// the class says (constructionPostings), and change when it does: the
+	// healing of a shard, and that of any config that leaves the size of the
+	// blocks of the votes to its default. constructionPostings is what the
+	// class says now, for the healing the index opens with; a change of the
+	// class sets it, and that of the healing open (growHeal.blockPostings).
+	// It does not change after Open.
+	blocksFollowClass    bool
+	constructionPostings atomic.Int32
 	// noCodes tells that the index keeps no code in memory (rq.cacheMode
 	// "none"): its postings carry their halo, which its searches read. It is
 	// what the index was opened with, and does not change.
@@ -153,6 +173,9 @@ type Persistent struct {
 	// writeMu reads and writes them.
 	refreshing *growRefresh
 	cleaning   *growClean
+	// cleanActive tells, with no lock, whether cleaning is set: what the
+	// watch of the healing reads (healPending).
+	cleanActive atomic.Bool
 	// plans has the plans of the inserts, which every caller takes for the
 	// vectors it is adding and gives back.
 	plans sync.Pool
@@ -167,6 +190,24 @@ type Persistent struct {
 	// batches gathers the plans of the callers into batches
 	// (persistent_batches.go).
 	batches insertBatches
+	// healWake tells the workers of the healing by blocks that there may be
+	// blocks to cross (persistent_heal.go): it has room for one call a worker.
+	healWake chan struct{}
+	// lastFlush is when the last flush that synced the index ended, in
+	// nanoseconds since flushEpoch, zero for none. It is stored under writeMu
+	// and read without it.
+	lastFlush atomic.Int64
+	// healWorkers counts the workers of the healing that run, and
+	// healedInLine the blocks crossed by callers that waited for its brake.
+	healWorkers  atomic.Int32
+	healedInLine atomic.Int64
+	// healRun is what the workers and the callers that cross blocks count of
+	// themselves, with the split of their wall time when it is on
+	// (grow_heal_timing.go).
+	healRun healRunCounts
+	// watch publishes what the index counts, and tells of the moments its
+	// healing settles (persistent_heal_watch.go).
+	watch *healWatch
 }
 
 const (
@@ -213,6 +254,20 @@ const (
 	// vectors of 768 dimensions with the budget scaled per posting), past the
 	// 15 % the rule allowed, and wrote its rows of edges 1.8 times as often.
 	DefaultPendingBudget = 128 << 20
+	// DefaultApplyChunk is how many inserts of a batch are applied in one
+	// hold of the index (PersistentConfig.applyChunk), and DefaultBudgetRows
+	// how many rows of edges such a hold writes at most because what waits is
+	// past its budget (PersistentConfig.budgetRows). Without them the insert
+	// that passes the budget writes every row that is due with the index
+	// held: growing to 10M vectors with 8 callers that was some 2 150 rows at
+	// once every 34 to 38 s, and a query that came then waited 345 to 355 ms
+	// for the index, 5.5 to 5.7 ms at p99. With 8 and 2, over copies of that
+	// index, the longest wait was 39.3 ms and the p99 1.40 ms, and at 1M the
+	// index grew no slower (bench-report.md of feat/posting-edge-index,
+	// "Defecto conocido de la base: la parada de 345 ms a 10M" and "`next` a
+	// 1M, las palancas de una en una").
+	DefaultApplyChunk = 8
+	DefaultBudgetRows = 2
 	// DefaultLayoutQuiet is how long after its last insert an index still
 	// counts as being ingested into, and layoutIngestFactor how many times
 	// the vectors laid out must have come since for a pass to be due
@@ -275,6 +330,20 @@ type PersistentConfig struct {
 	TombstoneCallbacks cyclemanager.CycleCallbackGroup
 	CommitLogCallbacks cyclemanager.CycleCallbackGroup
 	CommitLogThreshold int64
+	// PrometheusMetrics, when set, has the index publish what it counts in
+	// the families and with the labels HFresh publishes its own
+	// (persistent_heal_watch.go). Nil publishes nothing.
+	PrometheusMetrics *monitoring.PrometheusMetrics
+	// BlockHeal has the index heal by blocks (blockHeal), with the defaults
+	// of the form that worked: the zero healConfig through its validate. An
+	// index with no codes in memory (rq.cacheMode none) cannot, and opens
+	// without it, which it says in the log. The refresh of the edges stays
+	// off with it.
+	BlockHeal bool
+	// HealWorkers is how many goroutines of the index heal by blocks with
+	// BlockHeal: DefaultHealWorkers when 0. The server sets it from
+	// POSTINGEDGE_HEAL_WORKERS.
+	HealWorkers int
 
 	// listEdges has the base written as the first version of the index wrote
 	// it: a value per list of edges, and the exact vectors at their doc ids.
@@ -304,6 +373,32 @@ type PersistentConfig struct {
 	// pendingBudget is the cap of growOpen.pendingBudget: DefaultPendingBudget
 	// when zero, none when negative.
 	pendingBudget int64
+	// The four that follow are on by default, by the user's decision of
+	// 2026-11-29, once each was measured with and without. Only the tests and
+	// the experiments turn one off.
+	//
+	// applyChunk is how many inserts of a batch are applied in one hold of
+	// the index (Persistent.applyBatch): after so many, the step of the
+	// journal ends and the index is let go, for whoever waits to search it,
+	// before the batch goes on. DefaultApplyChunk when zero. Negative applies
+	// a batch in one hold, whatever it holds.
+	applyChunk int
+	// budgetRows is how many rows of edges a hold of the index by a batch of
+	// inserts writes at most because what waits is past its budget
+	// (growOpen.budgetRows). DefaultBudgetRows when zero. Negative has the
+	// insert that passes the budget write them all.
+	budgetRows int
+	// The index keeps, by posting, whether it holds a vector that is marked
+	// deleted (growOpen.postingMarks): the scan of a posting that holds none
+	// reads no mark. With noPostingMarks it keeps nothing, and a scan reads
+	// the mark of every member.
+	noPostingMarks bool
+	// A batch of inserts reads the exact vectors of the postings its inserts
+	// will split before it takes the index, several at once
+	// (growOpen.splitPrefetch): the split, with the index taken, finds them
+	// read. With noSplitPrefetch a split reads them one after another with
+	// the index taken.
+	noSplitPrefetch bool
 	// noMaintenance leaves out everything the index does by itself, in the
 	// background and in line with its writes, for the tests and the
 	// experiments that call it themselves. noBackground leaves out only what
@@ -353,6 +448,19 @@ type PersistentConfig struct {
 	// lock of the index, with where it is (Persistent.at): a test panics
 	// there. Nil but in the tests.
 	testPoint func(point string)
+	// healFlushPace is how long after the last flush of the index a worker of
+	// the healing waits to flush it again: defaultHealFlushPace when zero.
+	healFlushPace time.Duration
+	// blockHeal, when set, has the index heal by blocks (grow_heal.go,
+	// block-healing-design.md): a vector comes in without a search for its
+	// edges, with a provisional list read from its posting alone, and workers
+	// in the background build the edges afterwards, by blocks of postings.
+	// BlockHeal sets it, to its zero value, which is the form that worked in
+	// the simulation with its defaults (healFormVotes), the brake on the
+	// arrivals with it; the tests and the experiments set it themselves. It
+	// is refused with rq.cacheMode none, with listEdges and with
+	// refreshEdges.
+	blockHeal *healConfig
 }
 
 func (c *PersistentConfig) validate() error {
@@ -385,6 +493,12 @@ func (c *PersistentConfig) validate() error {
 	if c.pendingBudget == 0 {
 		c.pendingBudget = DefaultPendingBudget
 	}
+	if c.applyChunk == 0 {
+		c.applyChunk = DefaultApplyChunk
+	}
+	if c.budgetRows == 0 {
+		c.budgetRows = DefaultBudgetRows
+	}
 	if c.layoutQuiet == 0 {
 		c.layoutQuiet = DefaultLayoutQuiet
 	}
@@ -393,6 +507,20 @@ func (c *PersistentConfig) validate() error {
 	}
 	if c.diskFree == nil {
 		c.diskFree = diskFree
+	}
+	if c.blockHeal != nil {
+		// A copy, with its defaults: whoever gave the config keeps its own.
+		heal := *c.blockHeal
+		if err := heal.validate(); err != nil {
+			return errors.Wrap(err, "blockHeal")
+		}
+		switch {
+		case c.listEdges:
+			return errors.New("blockHeal: an index heals by blocks with the edges of a posting in one row, not with listEdges")
+		case c.refreshEdges:
+			return errors.New("blockHeal: healing by blocks and the refresh of the edges both build the edges of a vector, and only one is on")
+		}
+		c.blockHeal = &heal
 	}
 	return nil
 }
@@ -403,11 +531,29 @@ const maxFileName = 255
 // Open opens the index of the given id under the root path, with its buckets
 // in the given store: the one that was there, or an empty one.
 func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persistent, err error) {
-	if err := cfg.validate(); err != nil {
-		return nil, errors.Wrap(err, "invalid config")
+	// The healing a shard asks for with BlockHeal is the form that worked, with
+	// its defaults; a config the tests set themselves stays theirs.
+	healByDefault := cfg.BlockHeal && cfg.blockHeal == nil
+	if healByDefault {
+		if cfg.HealWorkers < 0 {
+			return nil, errors.Errorf("invalid config: %d workers of the healing", cfg.HealWorkers)
+		}
+		cfg.blockHeal = &healConfig{workers: cfg.HealWorkers}
 	}
 	if err := uc.Validate(); err != nil {
 		return nil, errors.Wrap(err, "invalid user config")
+	}
+	// The tests that size the blocks themselves, or heal in the form of the
+	// centroids, keep their size.
+	blocksFollowClass := cfg.blockHeal != nil && cfg.blockHeal.form == healFormVotes &&
+		cfg.blockHeal.blockPostings == 0
+	if blocksFollowClass {
+		heal := *cfg.blockHeal
+		heal.blockPostings = uc.ConstructionPostings
+		cfg.blockHeal = &heal
+	}
+	if err := cfg.validate(); err != nil {
+		return nil, errors.Wrap(err, "invalid config")
 	}
 	if store == nil {
 		return nil, errors.New("invalid config: store cannot be nil")
@@ -425,6 +571,22 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 	if noCodes && cfg.listEdges {
 		return nil, errors.New("invalid config: an index with no codes in memory is not written with a value per list of edges")
 	}
+	if noCodes && cfg.blockHeal != nil {
+		if !healByDefault {
+			return nil, errors.Wrap(ErrNotSupported, "invalid config: healing by blocks with rq.cacheMode none: a vector "+
+				"that arrives is ranked by the routing codes in memory")
+		}
+		// A shard opens the index all the same: it builds the edges of every
+		// insert in line, as it does without the healing.
+		cfg.blockHeal = nil
+		cfg.Logger.WithFields(logrus.Fields{
+			"action": "postingedge_block_heal",
+			"class":  cfg.ClassName,
+			"shard":  cfg.ShardName,
+			"id":     cfg.ID,
+		}).Info("the posting-edge index does not heal by blocks: with rq.cacheMode none it keeps no codes in " +
+			"memory, which a vector that arrives is ranked by; every insert builds its edges in line")
+	}
 	p := &Persistent{
 		cfg: cfg,
 		// Whoever opens the index gives it a logger that says which index it
@@ -438,9 +600,17 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 		noCodes:  noCodes,
 		staged:   map[uint64]struct{}{},
 		gone:     map[uint64]struct{}{},
+
+		blocksFollowClass: blocksFollowClass,
 	}
+	p.constructionPostings.Store(int32(uc.ConstructionPostings))
 	p.plans.New = func() any { return newGrowPlan() }
 	p.batches.init()
+	// What the index tells of itself, the healing by blocks with it.
+	p.watch = newHealWatch(&p.cfg)
+	if p.cfg.blockHeal != nil {
+		p.cfg.blockHeal.watch = p.watch
+	}
 	ctx := context.Background()
 	// An index whose drop did not end is dropped: what opens is a new one.
 	if dropping, err := p.hasMark(dropMarkFile); err != nil {
@@ -494,6 +664,7 @@ func Open(cfg PersistentConfig, uc ent.UserConfig, store *lsmkv.Store) (_ *Persi
 	default:
 		return nil, errors.Wrap(statErr, "look for the meta of the index")
 	}
+	p.logHealOn()
 	p.startMaintenance()
 	return p, nil
 }
@@ -535,13 +706,30 @@ func (p *Persistent) growOpen() growOpen {
 		// What waits of the edges takes at most its budget of heap, and no
 		// table of when the edges were built is kept while nothing refreshes
 		// them.
+		heal:          p.healNow(),
 		pendingBudget: max(p.cfg.pendingBudget, 0),
+		budgetRows:    max(p.cfg.budgetRows, 0),
+		postingMarks:  !p.cfg.noPostingMarks,
+		splitPrefetch: !p.cfg.noSplitPrefetch,
 		dropBuilt:     !p.cfg.refreshEdges,
 		cycles: centroidCycles{
 			tombstones: p.cfg.TombstoneCallbacks, commitLogs: p.cfg.CommitLogCallbacks,
 			logThreshold: p.cfg.CommitLogThreshold, everyCycle: p.cfg.centroidsEveryCycle,
 		},
 	}
+}
+
+// healNow is the config of the healing an index opens with now: the one the
+// index was opened with, with the blocks the class says now when they follow
+// it (blocksFollowClass).
+func (p *Persistent) healNow() *healConfig {
+	c := p.cfg.blockHeal
+	if c == nil || !p.blocksFollowClass {
+		return c
+	}
+	now := *c
+	now.blockPostings = int(p.constructionPostings.Load())
+	return &now
 }
 
 func (p *Persistent) openStaging(ctx context.Context) error {
@@ -664,6 +852,10 @@ func (p *Persistent) openGrown(ctx context.Context) error {
 	}
 	g.ix.storeSearchConfig(searchConfig(p.uc, scanBitsOf(&g.meta)))
 	g.insertEF = p.uc.EFConstruction
+	if g.heal != nil {
+		// A query that hands over what it loaded tells the workers.
+		g.heal.wake = p.wakeHeal
+	}
 	p.dims.Store(int32(g.meta.Dims))
 	p.g = g
 	return nil
@@ -738,16 +930,27 @@ func (p *Persistent) stopForPanic(r any) {
 	}
 }
 
-// usable tells why the index takes no call, if it does not.
+// usable tells why the index takes no call, if it does not: a write that
+// failed halfway next to the searches stops it as soon as it failed
+// (growIndex.broken), before it is marked failed.
 func (p *Persistent) usable() error {
 	if p.closed {
 		return errors.New("posting-edge index is shut down")
 	}
 	if p.failed != nil {
-		return errors.Wrap(p.failed, "posting-edge index stopped: a write to it failed halfway, "+
-			"and what it left is not known to be an index")
+		return stoppedBy(p.failed)
+	}
+	if p.g != nil {
+		return p.g.brokenErr()
 	}
 	return nil
+}
+
+// stoppedBy is the error of an index that a write which failed halfway, with
+// err, stopped.
+func stoppedBy(err error) error {
+	return errors.Wrap(err, "posting-edge index stopped: a write to it failed halfway, "+
+		"and what it left is not known to be an index")
 }
 
 func (p *Persistent) Add(ctx context.Context, id uint64, vector []float32) error {
@@ -788,8 +991,8 @@ func (p *Persistent) AddBatch(ctx context.Context, ids []uint64, vectors [][]flo
 // if there are none.
 func (p *Persistent) addAlone(ctx context.Context, ids []uint64, vectors [][]float32,
 ) ([]uint64, [][]float32, error) {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	based, err := p.admit(ids, vectors)
 	if err != nil {
 		return nil, nil, err
@@ -806,9 +1009,18 @@ func (p *Persistent) addAlone(ctx context.Context, ids []uint64, vectors [][]flo
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if err := p.add(ctx, ids[i], distancer.Normalize(vec)); err != nil {
+		normalized := distancer.Normalize(vec)
+		admitted, left, err := p.admitInLine(ctx, ids[i], normalized)
+		if err != nil {
+			return nil, nil, err
+		}
+		if left {
+			continue
+		}
+		if err := p.add(ctx, ids[i], normalized, admitted); err != nil {
 			return nil, nil, errors.Wrapf(err, "add vector of id %d", ids[i])
 		}
+		p.watch.inserted(1)
 		if err := p.payInLine(ctx, ids[i]); err != nil {
 			return nil, nil, err
 		}
@@ -870,45 +1082,60 @@ func (p *Persistent) widen(g *growIndex, docID uint64) error {
 	return g.extend(keysFor(docID))
 }
 
-// write applies the writes of an insert whose search is done. They are not
-// left halfway because whoever asked stopped waiting. The caller holds
-// writeMu, and mu for writing: the applier of a batch, once for all of it.
-func (p *Persistent) write(ctx context.Context, g *growIndex, plan *growPlan) error {
-	ctx = context.WithoutCancel(ctx)
+// prepare is what an insert whose search is done does before its writes:
+// it tells whether they go on, false for a doc id given since, which is left
+// out, and searches again where what it read changed. It writes nothing of
+// the index but a count only the inserts keep (growStats.PlansReassign), and
+// the same plan prepared again is left as it is. The caller holds writeMu,
+// and mu for reading at least: whatever writes next to it, the applies of the
+// healing, changes nothing it reads.
+func (p *Persistent) prepare(ctx context.Context, g *growIndex, plan *growPlan) (bool, error) {
 	if err := p.usable(); err != nil {
-		return err
+		return false, err
 	}
 	if p.placed(plan.docID) {
 		// Another caller gave the doc id since this one was let in: the
 		// later one is left out, as a replay or a conflict.
 		p.leaveOutPlaced(plan.docID, plan.vector)
-		return nil
+		return false, nil
 	}
 	if err := g.insertable(plan.docID, plan.vector); err != nil {
-		return err
+		return false, err
 	}
 	if g.outdated(plan) {
 		// A vector left the index since the search: it runs again, with
 		// nobody else in.
 		if err := g.plan(ctx, plan, plan.docID, plan.vector); err != nil {
-			return err
+			return false, err
 		}
 	} else if err := g.refresh(ctx, plan); err != nil {
 		// The posting the search chose was split since.
-		return err
+		return false, err
+	}
+	return true, nil
+}
+
+// writePrepared applies the writes of an insert whose plan is prepared
+// (prepare), and tells whether the vector went in. They are not left halfway
+// because whoever asked stopped waiting: the caller passes a context that
+// is not cancelled. The caller holds writeMu, and mu for writing.
+func (p *Persistent) writePrepared(ctx context.Context, g *growIndex, plan *growPlan) (bool, error) {
+	if hook := p.batches.onWrite; hook != nil {
+		hook(plan)
 	}
 	if err := g.apply(ctx, plan); err != nil {
 		p.failed = err
-		return err
+		return false, err
 	}
 	p.dirty = true
 	p.lastInsert.Store(p.cfg.now().UnixNano())
-	return nil
+	return true, nil
 }
 
 // payInLine has an insert pay its share of the passes that are on: of the
 // refresh of the edges of the oldest vectors, and of the one that takes the
-// deleted vectors out. The caller holds writeMu.
+// deleted vectors out. The caller holds writeMu and healWrites
+// (lockWrites): with the index let go, it is the one writer.
 func (p *Persistent) payInLine(ctx context.Context, id uint64) error {
 	if err := p.refreshInLine(ctx); err != nil {
 		return errors.Wrapf(err, "refresh edges after the vector of id %d", id)
@@ -929,6 +1156,9 @@ func (p *Persistent) wakeIfDue() {
 		len(p.staged) > 0) {
 		p.wakeMaintenance()
 	}
+	if p.g != nil && p.g.heal != nil && p.g.heal.due() {
+		p.wakeHeal()
+	}
 }
 
 // placed tells whether a doc id is taken: kept aside, or in a posting, where
@@ -944,12 +1174,64 @@ func (p *Persistent) placed(id uint64) bool {
 	return p.g != nil && id < uint64(len(p.g.live)) && p.g.live[id]
 }
 
-// add takes one vector, normalized. The caller holds writeMu.
-func (p *Persistent) add(ctx context.Context, id uint64, vector []float32) error {
+// admitInLine lets one vector of a caller that holds writeMu in through the
+// brake of the healing, once the index has its base: at once if the backlog
+// has room, and otherwise with writeMu let go while it waits, which another
+// caller may give the doc id in. Such a doc id is left out, as a replay
+// (left). admitted tells that the vector counts with the brake.
+func (p *Persistent) admitInLine(ctx context.Context, id uint64, normalized []float32) (admitted, left bool, err error) {
+	if p.g == nil || p.g.heal == nil {
+		return false, false, nil
+	}
+	taken, counted := p.tryAdmitHeal(1)
+	if taken > 0 {
+		return counted, false, nil
+	}
+	p.unlockWrites()
+	_, counted, err = p.admitHeal(ctx, 1)
+	p.lockWrites()
+	if err != nil {
+		return false, false, err
+	}
+	release := func() {
+		if counted {
+			p.releaseHeal(1)
+		}
+	}
+	if err := p.usable(); err != nil {
+		release()
+		return false, false, err
+	}
+	if p.placed(id) {
+		release()
+		p.leaveOutPlaced(id, normalized)
+		return false, true, nil
+	}
+	return counted, false, nil
+}
+
+// add takes one vector, normalized. admitted tells that the brake of the
+// healing let it in, and it is given back if the vector does not arrive. The
+// caller holds writeMu.
+func (p *Persistent) add(ctx context.Context, id uint64, vector []float32, admitted bool) error {
 	g := p.g
 	if g == nil {
+		if admitted {
+			p.releaseHeal(1)
+		}
 		return p.stage(ctx, id, vector)
 	}
+	plan := g.own
+	plan.admitted = admitted
+	defer func() {
+		if plan.admitted {
+			// It did not arrive.
+			plan.admitted = false
+			if g.heal != nil && g.heal.brake != nil {
+				g.heal.brake.release(1)
+			}
+		}
+	}()
 	if id >= uint64(g.meta.Keys) {
 		if err := p.widen(g, id); err != nil {
 			return err
@@ -962,7 +1244,6 @@ func (p *Persistent) add(ctx context.Context, id uint64, vector []float32) error
 	// The search for its edges, which reads and writes nothing: it runs next
 	// to the queries. This is the step that goes to the shared workers of
 	// the node, several at once.
-	plan := g.own
 	plan.work = nil
 	if err := p.planAlone(ctx, g, plan, id, vector); err != nil {
 		return err
@@ -1001,6 +1282,8 @@ func (p *Persistent) stage(ctx context.Context, id uint64, vector []float32) err
 	if err != nil || !due {
 		return err
 	}
+	// The base is due: what is kept aside is what it is built of.
+	p.watch.poke()
 	if p.cfg.noMaintenance || p.cfg.noBackground {
 		// Nothing runs in the background: the base is built here, by
 		// whoever brought the vector that completes it.
@@ -1224,8 +1507,8 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 	ctx = context.WithoutCancel(ctx)
 	ended = true
 	if !holdsWriteMu {
-		p.writeMu.Lock()
-		defer p.writeMu.Unlock()
+		p.lockWrites()
+		defer p.unlockWrites()
 	}
 	p.mu.Lock()
 	defer p.unlockWrite()
@@ -1252,6 +1535,8 @@ func (p *Persistent) buildBase(ctx context.Context, holdsWriteMu bool) (err erro
 		"postings":  p.g.meta.Postings,
 		"leftAside": len(p.staged),
 	}).Info("built the first postings of the index")
+	// What is kept aside now is what the index takes in next.
+	p.watch.poke()
 	return nil
 }
 
@@ -1294,8 +1579,8 @@ func (p *Persistent) baseFailed(built int) {
 // that is deleted already, is not an error: a shard deletes from every index
 // it has, and more than once.
 func (p *Persistent) Delete(ids ...uint64) error {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	if err := p.usable(); err != nil {
 		return err
 	}
@@ -1401,6 +1686,11 @@ func (p *Persistent) search(ctx context.Context, vector []float32, k int, allow 
 	}
 	if p.g != nil {
 		ids, dists, err := p.searchIndex(ctx, vector, k, allow, params.EFOrZero(), stats)
+		if broken := p.g.brokenErr(); broken != nil {
+			// A write next to the search failed halfway: what it read may be
+			// what that write left (grow_heal_locks.go).
+			return nil, nil, broken
+		}
 		if err != nil || len(p.staged) == 0 {
 			return ids, dists, err
 		}
@@ -1475,8 +1765,8 @@ func (p *Persistent) SearchByVectorDistance(ctx context.Context, vector []float3
 func (p *Persistent) UpdateUserConfig(updated schemaConfig.VectorIndexConfig, callback func()) error {
 	defer callback()
 
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	if err := ent.ValidateUserConfigUpdate(p.uc, updated); err != nil {
 		return err
 	}
@@ -1484,6 +1774,24 @@ func (p *Persistent) UpdateUserConfig(updated schemaConfig.VectorIndexConfig, ca
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.blocksFollowClass && parsed.ConstructionPostings != p.uc.ConstructionPostings {
+		// The blocks picked from now on, by the healing open and by the one
+		// an index that is not grown yet opens with.
+		if p.g != nil && p.g.heal != nil {
+			if err := p.g.heal.setBlockPostings(parsed.ConstructionPostings); err != nil {
+				return err
+			}
+		}
+		p.constructionPostings.Store(int32(parsed.ConstructionPostings))
+		p.logger.WithFields(logrus.Fields{
+			"action": "postingedge_construction_postings",
+			"class":  p.cfg.ClassName,
+			"shard":  p.cfg.ShardName,
+			"id":     p.cfg.ID,
+			"from":   p.uc.ConstructionPostings,
+			"to":     parsed.ConstructionPostings,
+		}).Info("the blocks of the healing picked from now on have the postings the class says")
+	}
 	p.uc = parsed
 	if p.g != nil {
 		p.g.ix.storeSearchConfig(searchConfig(parsed, scanBitsOf(&p.g.meta)))
@@ -1508,7 +1816,13 @@ func (p *Persistent) ContainsDoc(docID uint64) bool {
 	if _, staged := p.staged[docID]; staged {
 		return true
 	}
-	return p.g != nil && p.g.holds(docID)
+	if p.g == nil {
+		return false
+	}
+	// An insert may be giving the doc id its vector (growIndex.liveMu).
+	p.g.liveMu.RLock()
+	defer p.g.liveMu.RUnlock()
+	return p.g.holds(docID)
 }
 
 // Iterate calls fn with every doc id the index holds, lowest first, with none
@@ -1532,11 +1846,14 @@ func (p *Persistent) heldIDs() []uint64 {
 		ids = append(ids, id)
 	}
 	if p.g != nil {
+		// An insert may be giving a doc id its vector (growIndex.liveMu).
+		p.g.liveMu.RLock()
 		for id := range p.g.live {
 			if p.g.holds(uint64(id)) {
 				ids = append(ids, uint64(id))
 			}
 		}
+		p.g.liveMu.RUnlock()
 	}
 	slices.Sort(ids)
 	return ids
@@ -1624,11 +1941,35 @@ func (p *Persistent) PostStartup(ctx context.Context) {}
 // the logs of its buckets, the log of the centroid graph and its meta. It
 // does not wait for any of it to reach the disk.
 func (p *Persistent) Flush() error {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	return p.flush(healFlushOther, nil)
+}
+
+// flush is Flush, counted by who called it, with the wait for writeMu and
+// the sync on the clock of a worker or a caller of the healing, if timed.
+func (p *Persistent) flush(from healFlushSource, clock *healClock) error {
+	if from != healFlushWorkers {
+		p.healRun.flushes[from].Add(1)
+	}
+	clock.lap(healComputeFree)
+	p.lockWrites()
+	clock.lap(healWaitFlushMu)
+	defer func() {
+		p.unlockWrites()
+		clock.lap(healFlushSync)
+	}()
 	if p.closed || p.failed != nil || !p.dirty {
 		return nil
 	}
+	// A worker that read the pace before it had the lock may find another
+	// has synced since.
+	if from == healFlushWorkers {
+		if !p.flushPaceOver() {
+			p.healRun.flushesSkipped.Add(1)
+			return nil
+		}
+		p.healRun.flushes[from].Add(1)
+	}
+	p.healRun.syncs[from].Add(1)
 	if p.staging != nil {
 		// Nothing journals the vectors kept aside: their objects reach the
 		// system first.
@@ -1645,17 +1986,67 @@ func (p *Persistent) Flush() error {
 		}
 	}
 	p.dirty = false
+	p.lastFlush.Store(max(1, int64(time.Since(flushEpoch))))
 	return nil
+}
+
+var flushEpoch = time.Now()
+
+// lockWrites takes the index for a writer that is not a worker of the
+// healing: writeMu, and healWrites for writing, which waits for the applies
+// of the workers that run and keeps new ones out until unlockWrites.
+func (p *Persistent) lockWrites() {
+	p.writeMu.Lock()
+	p.healWrites.Lock()
+}
+
+// unlockWrites lets go of what lockWrites took.
+func (p *Persistent) unlockWrites() {
+	p.healWrites.Unlock()
+	p.writeMu.Unlock()
+}
+
+const defaultHealFlushPace = 200 * time.Millisecond
+
+// flushByWorker is the flush of a worker of the healing: skipped when the
+// index was flushed less than a pace ago. Skipping is safe, the journal holds
+// every step already; the flush only bounds it.
+func (p *Persistent) flushByWorker(clock *healClock) error {
+	if !p.flushPaceOver() {
+		p.healRun.flushesSkipped.Add(1)
+		return nil
+	}
+	if err := p.flush(healFlushWorkers, clock); err != nil {
+		return &workerFlushError{err}
+	}
+	return nil
+}
+
+func (p *Persistent) flushPaceOver() bool {
+	last := p.lastFlush.Load()
+	if last == 0 {
+		return true
+	}
+	pace := p.cfg.healFlushPace
+	if pace == 0 {
+		pace = defaultHealFlushPace
+	}
+	return time.Since(flushEpoch)-time.Duration(last) >= pace
 }
 
 // Shutdown writes what the index has not written yet and releases it. Its
 // buckets leave the store: the index that opens them next gives them to it
 // again.
 func (p *Persistent) Shutdown(ctx context.Context) error {
+	// Whoever waits for the brake of the healing is let go first: the workers
+	// it waits for are about to end.
+	p.mu.RLock()
+	p.stopBrake()
+	p.mu.RUnlock()
 	// What runs in the background ends first: it takes the locks below.
 	p.stopMaintenance()
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.teardown(ctx)
@@ -1665,9 +2056,12 @@ func (p *Persistent) Shutdown(ctx context.Context) error {
 // a mark that whoever opens the index after a drop that did not end goes on
 // from (persistent_marks.go).
 func (p *Persistent) Drop(ctx context.Context) error {
+	p.mu.RLock()
+	p.stopBrake()
+	p.mu.RUnlock()
 	p.stopMaintenance()
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.teardown(ctx); err != nil {
@@ -1690,9 +2084,12 @@ func (p *Persistent) teardown(ctx context.Context) error {
 	if p.closed {
 		return nil
 	}
+	p.stopBrake()
 	p.closed = true
 	// A pass that waits for a backup to let go ends: the index is closed.
 	p.releaseBackup()
+	// Nothing of a closed index is pending.
+	p.watch.close()
 	var first error
 	keep := func(err error) {
 		if first == nil {

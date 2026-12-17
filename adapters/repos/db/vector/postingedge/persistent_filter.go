@@ -93,6 +93,11 @@ func (p *Persistent) searchIndex(ctx context.Context, vector []float32, k int, a
 	search := p.g.searcher()
 	search.allow = allow
 	search.ef = askedEF
+	if heal := p.g.heal; heal != nil && heal.cfg.demandQueries {
+		// Where the index heals by what its queries load, the search hands
+		// that over when it ends: it does not wait for it.
+		search.record = heal.record
+	}
 	return search.run(ctx, vector, k, nil, stats)
 }
 

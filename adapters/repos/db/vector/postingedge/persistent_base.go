@@ -108,7 +108,13 @@ func (p *Persistent) settleBase(ctx context.Context) error {
 		if !p.asideNextToBase() {
 			return nil
 		}
-		more, err := p.drainStepAlone(ctx)
+		// A vector kept aside comes into the index as any other: through the
+		// brake of the healing, waited for with no lock of the index held.
+		_, admitted, err := p.admitHeal(ctx, 1)
+		if err != nil {
+			return err
+		}
+		more, err := p.drainStepAlone(ctx, admitted)
 		if err != nil || !more {
 			return err
 		}
@@ -131,20 +137,26 @@ func (p *Persistent) asideNextToBase() bool {
 }
 
 // drainStepAlone is drainStep for whoever does not hold writeMu.
-func (p *Persistent) drainStepAlone(ctx context.Context) (bool, error) {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	return p.drainStep(ctx)
+func (p *Persistent) drainStepAlone(ctx context.Context, admitted bool) (bool, error) {
+	p.lockWrites()
+	defer p.unlockWrites()
+	return p.drainStep(ctx, admitted)
 }
 
 // drainInLine has an insert pay its share of the vectors that are still
-// aside. The caller holds writeMu.
+// aside. The caller holds writeMu and healWrites.
 func (p *Persistent) drainInLine(ctx context.Context) error {
 	if p.cfg.noMaintenance {
 		return nil
 	}
 	for range drainPerInsert {
-		more, err := p.drainStep(ctx)
+		// Holding writeMu it cannot wait for the brake of the healing: what
+		// has no room now is taken later.
+		taken, admitted := p.tryAdmitHeal(1)
+		if taken == 0 {
+			return nil
+		}
+		more, err := p.drainStep(ctx, admitted)
 		if err != nil || !more {
 			return err
 		}
@@ -156,8 +168,18 @@ func (p *Persistent) drainInLine(ctx context.Context) error {
 // one of the lowest doc id, as it takes any vector, and lets it go from
 // where it was kept. It tells whether more are left. A process that dies
 // between the two leaves a vector the index holds aside, which leaves when
-// the index opens. The caller holds writeMu.
-func (p *Persistent) drainStep(ctx context.Context) (bool, error) {
+// the index opens. admitted tells that the brake of the healing let one
+// vector in for it, which is given back if none arrives. The caller holds
+// writeMu.
+func (p *Persistent) drainStep(ctx context.Context, admitted bool) (bool, error) {
+	if admitted {
+		// Given back unless the vector is added, where it is the add's.
+		defer func() {
+			if admitted {
+				p.releaseHeal(1)
+			}
+		}()
+	}
 	id, raw, staged, on, err := p.nextAside()
 	if !on {
 		return false, nil
@@ -180,7 +202,9 @@ func (p *Persistent) drainStep(ctx context.Context) (bool, error) {
 	for i := range vector {
 		vector[i] = getFloat32(raw[4*i:])
 	}
-	if err := p.add(context.WithoutCancel(ctx), id, vector); err != nil {
+	add := admitted
+	admitted = false
+	if err := p.add(context.WithoutCancel(ctx), id, vector, add); err != nil {
 		return false, errors.Wrapf(err, "take in the vector kept aside of doc %d", id)
 	}
 	// It is an insert, and pays its share of the passes that are on as any
@@ -200,6 +224,7 @@ func (p *Persistent) drainStep(ctx context.Context) (bool, error) {
 	}
 	delete(p.staged, id)
 	p.dirty = true
+	p.watch.poke()
 	_ = p.baseHook("a vector kept aside is in the index")
 	if len(p.staged) > 0 {
 		return true, nil

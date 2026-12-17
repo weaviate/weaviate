@@ -28,7 +28,8 @@ import (
 // with every write through its journal.
 func shardFormat(consolidate int) growConfig {
 	return growConfig{
-		consolidate: consolidate, rowsWithMembers: true, slots: true, open: growOpen{keepPending: true, journal: true},
+		consolidate: consolidate, rowsWithMembers: true, slots: true,
+		open: growOpen{keepPending: true, journal: true},
 	}
 }
 
@@ -284,8 +285,10 @@ func TestGrowOpensWhatASyncLeft(t *testing.T) {
 			require.Equal(t, f.g.pendingMembers, c.pendingMembers)
 			for p, pend := range f.g.pending {
 				require.NotNil(t, c.pending[p], "posting %d", p)
-				require.Equal(t, pend.lists, c.pending[p].lists, "posting %d", p)
-				require.Equal(t, pend.dists, c.pending[p].dists, "posting %d", p)
+				wantLists, wantDists := pend.byDoc()
+				lists, dists := c.pending[p].byDoc()
+				require.Equal(t, wantLists, lists, "posting %d", p)
+				require.Equal(t, wantDists, dists, "posting %d", p)
 			}
 			require.NoError(t, c.cleanCentroidGraph())
 			require.NoError(t, c.checkCoverage())

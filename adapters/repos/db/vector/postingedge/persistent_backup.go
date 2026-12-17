@@ -118,18 +118,18 @@ func (p *Persistent) releaseBackup() {
 	}
 }
 
-// lockOutsideBackup takes writeMu and mu once no backup holds the index,
-// waiting for the one that does.
+// lockOutsideBackup takes writeMu and healWrites (lockWrites), and mu, once
+// no backup holds the index, waiting for the one that does.
 func (p *Persistent) lockOutsideBackup(ctx context.Context) error {
 	for {
-		p.writeMu.Lock()
+		p.lockWrites()
 		p.mu.Lock()
 		if !p.backupHeld {
 			return nil
 		}
 		resumed := p.resumed
 		p.mu.Unlock()
-		p.writeMu.Unlock()
+		p.unlockWrites()
 		select {
 		case <-resumed:
 		case <-ctx.Done():

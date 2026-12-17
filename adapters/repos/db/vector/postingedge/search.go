@@ -475,6 +475,12 @@ func (s *postingSearch) visit(p uint32, post *posting) error {
 	separateStop := s.stop != &sc.pool
 	sc.memberDist = sc.memberDist[:0]
 	deleted := s.st.deleted
+	// marks is the marks the scan of this posting reads: none where the index
+	// knows that no member of the posting is marked (state.markedPostings).
+	marks := deleted
+	if marked := s.st.markedPostings; marked != nil && int(p) < len(marked) && !marked[p] {
+		marks = nil
+	}
 	asSources := s.st.deletedAsSources
 	allow := s.allow
 	// A member of the list of far vectors was scored as a candidate already
@@ -484,7 +490,7 @@ func (s *postingSearch) visit(p uint32, post *posting) error {
 	farHere := far.inPosting(p)
 	skipped := 0
 	for i, docID := range post.docIDs {
-		gone := deleted != nil && deleted[post.key(i)]
+		gone := marks != nil && marks[post.key(i)]
 		if gone && !asSources {
 			sc.memberDist = append(sc.memberDist, deletedDist)
 			skipped++
@@ -523,7 +529,7 @@ func (s *postingSearch) visit(p uint32, post *posting) error {
 		// Counted in a pass of its own, outside the timed sections, so
 		// that the loop below stays as it runs without stats.
 		for i := range post.docIDs {
-			if deleted != nil && deleted[post.key(i)] && !asSources {
+			if marks != nil && marks[post.key(i)] && !asSources {
 				continue
 			}
 			if sc.endpoints.Visited(uint64(post.key(i))) {

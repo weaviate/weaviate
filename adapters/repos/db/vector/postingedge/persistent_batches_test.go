@@ -64,12 +64,14 @@ func TestInsertBatchIsDue(t *testing.T) {
 // The callers that add at once are the searchers of one batch, and one of
 // them its applier: the four callers here are held until all of them search,
 // so their sixteen plans are one batch, every one of them searched over the
-// index as it was before the batch, applied with the index held for writing
-// once. A caller returns once its vectors are in the index. Two callers that
-// give the same doc id in a batch both succeed, and the index holds it once.
-// A batch that has its plans while other callers still search is not applied
-// under them: it waits for their searches, and takes their plans. The batch
-// is one record of the journal.
+// index as it was before the batch, applied by one of them. A caller returns
+// once its vectors are in the index. Two callers that give the same doc id in
+// a batch both succeed, and the index holds it once. A batch that has its
+// plans while other callers still search is not applied under them: it waits
+// for their searches, and takes their plans. The batch is applied in holds of
+// DefaultApplyChunk inserts, each a record of the journal, as the index a
+// shard opens applies it, and in one hold and one record by an index opened
+// to (a negative applyChunk).
 func TestPersistentBatchesTheInsertsOfItsCallers(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -78,9 +80,14 @@ func TestPersistentBatchesTheInsertsOfItsCallers(t *testing.T) {
 		same bool
 		// size is how many plans the batch gathers before it is applied.
 		size int
+		// chunk is the applyChunk the index is opened with: 0 for the holds
+		// of the default, negative for a batch in one hold.
+		chunk int
 	}{
 		{name: "four callers, sixteen doc ids", size: 1000},
-		{name: "two callers give the same doc id", size: 1000},
+		{name: "four callers, sixteen doc ids, applied in one hold", size: 1000, chunk: -1},
+		{name: "two callers give the same doc id", same: true, size: 1000},
+		{name: "two callers give the same doc id, applied in one hold", same: true, size: 1000, chunk: -1},
 		// The first caller to end its search finds the batch with its plans:
 		// it waits for the searches that run, whose plans join its batch.
 		{name: "a batch that has its plans while callers search waits for them", size: insertWindow},
@@ -91,9 +98,16 @@ func TestPersistentBatchesTheInsertsOfItsCallers(t *testing.T) {
 			const callers, each = 4, insertWindow
 			const total = persistentBase + callers*each
 			f := newPersistentFixtureMode(t, total, ent.CacheModeRouting, func(cfg *PersistentConfig) {
-				cfg.noBackground = true
+				cfg.noBackground, cfg.applyChunk = true, tt.chunk
 			})
 			f.add(t, 0, persistentBase)
+			// holds is how many times the batch holds the index: once, or
+			// once for every DefaultApplyChunk of its inserts.
+			holds := int64(1)
+			if tt.chunk == 0 {
+				holds = int64((callers*each + DefaultApplyChunk - 1) / DefaultApplyChunk)
+				require.Greater(t, holds, int64(1), "the batch is more than a hold of the default")
+			}
 
 			var joined sync.WaitGroup
 			joined.Add(callers)
@@ -178,7 +192,7 @@ func TestPersistentBatchesTheInsertsOfItsCallers(t *testing.T) {
 			f.index.mu.RLock()
 			live, records := f.index.g.meta.Live, f.index.g.journal.records-recordsBefore
 			f.index.mu.RUnlock()
-			assert.Equal(t, int64(1), records, "the batch is one record of the journal")
+			assert.Equal(t, holds, records, "every hold of the batch is one record of the journal")
 			want := total
 			if tt.same {
 				// The doc id the second caller gave again went in once, and

@@ -433,8 +433,13 @@ func (s *Shard) initVectorIndex(ctx context.Context,
 			// write the log of the objects before it empties its journal:
 			// updateVectorIndex flushes the index before putOne writes the
 			// logs of the store.
-			ObjectExists:    s.objectExistsByDocID,
-			WriteObjectsLog: s.writeObjectsLog,
+			ObjectExists:      s.objectExistsByDocID,
+			WriteObjectsLog:   s.writeObjectsLog,
+			PrometheusMetrics: s.promMetrics,
+			// The healing by blocks, on unless the node turns it off; the
+			// index says in the log that it heals, and how.
+			BlockHeal:   s.index.Config.PostingEdgeBlockHeal,
+			HealWorkers: s.index.Config.PostingEdgeHealWorkers,
 		}, userConfig, s.store)
 		if err != nil {
 			return nil, errors.Wrapf(err, "init shard %q: postingedge index", s.ID())

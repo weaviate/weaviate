@@ -92,8 +92,8 @@ func (p *Persistent) farStepRead(postings int) (on, read bool, err error) {
 // flush too: it marks the index for the next flush, which the writers' lock
 // guards.
 func (p *Persistent) endFar() {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	p.mu.Lock()
 	defer p.unlockWrite()
 	if p.farRebuilding() {
