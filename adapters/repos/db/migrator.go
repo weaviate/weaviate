@@ -812,14 +812,14 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 	return ec.ToError()
 }
 
-// waitTenantApply adds every recovered panic under its tenant; the goroutines return nil, so Wait's error is one of them.
+// waitTenantApply adds every recovered panic under its tenant, and Wait's error unless it is one of them.
 func waitTenantApply(eg *enterrors.ErrorGroupWrapper, ec errorcompounder.ErrorCompounder) {
-	collected := 0
+	var collected []error
 	err := eg.WaitAndCollect(func(err error, groups ...string) {
-		collected++
+		collected = append(collected, err)
 		ec.AddGroups(err, groups...)
 	})
-	if err != nil && collected == 0 {
+	if err != nil && !slices.Contains(collected, err) {
 		ec.Add(err)
 	}
 }
