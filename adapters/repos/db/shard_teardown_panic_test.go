@@ -690,3 +690,62 @@ func TestUpdateTenants_FrozenReportsAFailedLocalRemoveOnce(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, 1, strings.Count(err.Error(), "attempt to delete local fs"), err.Error())
 }
+
+func TestUpdateTenants_ReportsEveryRecoveredPanicUnderItsTenant(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+	loaded := func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) *Shard {
+		_, release, err := f.index.GetShard(testCtx(), name)
+		require.NoError(t, err)
+		release()
+		return lazy.currentShard()
+	}
+	tests := []struct {
+		status string
+		arm    func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard)
+		apply  func(m *Migrator) func(context.Context, *models.Class, []*schemaUC.UpdateTenantPayload) error
+	}{
+		{status: models.TenantActivityStatusHOT, arm: func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
+			checker := &hookedAllocChecker{AllocChecker: lazy.memMonitor}
+			load := func() error { panic("injected load panic") }
+			checker.hook.Store(&load)
+			lazy.memMonitor = checker
+		}, apply: func(m *Migrator) func(context.Context, *models.Class, []*schemaUC.UpdateTenantPayload) error {
+			return m.UpdateTenantsForProcess
+		}},
+		{status: models.TenantActivityStatusCOLD, arm: func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
+			s := loaded(t, f, name, lazy)
+			armTeardownFlushPanic(t, s)
+			t.Cleanup(func() { closeTornShard(t, s) })
+		}},
+		{status: models.TenantActivityStatusFROZEN, arm: func(t *testing.T, f *addPropertyLazyFixture, name string, lazy *LazyLoadShard) {
+			f.migrator.cluster = noopProcessor{}
+			s := loaded(t, f, name, lazy)
+			replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return panickingDropVectorIndex{v} })
+			t.Cleanup(func() { closeDroppedShard(t, s) })
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.status, func(t *testing.T) {
+			f := newAddPropertyLazyFixture(t, "ManyPanics", multiShardState(), withShardUnloader(newFakeShardUnloader()))
+			var update []*schemaUC.UpdateTenantPayload
+			for name, lazy := range f.coldShards(t) {
+				tt.arm(t, f, name, lazy)
+				update = append(update, &schemaUC.UpdateTenantPayload{Name: name, Status: tt.status})
+			}
+			require.Len(t, update, 3)
+			apply := func(ctx context.Context, c *models.Class, u []*schemaUC.UpdateTenantPayload) error {
+				return f.migrator.UpdateTenants(ctx, c, u, false)
+			}
+			if tt.apply != nil {
+				apply = tt.apply(f.migrator)
+			}
+
+			err := apply(testCtx(), f.schemaClass, update)
+			require.Error(t, err)
+			for _, u := range update {
+				require.Contains(t, err.Error(), `"`+u.Name+`": {panic occurred`)
+			}
+			require.Equal(t, len(update), strings.Count(err.Error(), "panic occurred"), err.Error())
+		})
+	}
+}
