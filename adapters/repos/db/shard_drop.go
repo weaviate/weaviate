@@ -52,56 +52,8 @@ func (s *Shard) drop() (err error) {
 		}()
 	}
 
-	// Drain before anything is torn down.
-	if drainErr := s.drainRefsForDrop(); drainErr != nil {
-		s.index.logger.WithFields(logrus.Fields{
-			"action": "drop_shard",
-			"class":  s.class.Class,
-			"shard":  s.name,
-		}).Errorf("proceeding with drop while references are still held; in-flight requests on this shard will fail: %v", drainErr)
-	}
-
-	defer s.releaseCountedStatus()
-
-	s.shutCtxCancel(fmt.Errorf("drop %q", s.ID()))
-
-	s.metrics.DeleteShardLabels(s.index.Config.ClassName.String(), s.name)
-	s.replicationMap.clear()
-
-	s.index.logger.WithFields(logrus.Fields{
-		"action": "drop_shard",
-		"class":  s.class.Class,
-		"shard":  s.name,
-	}).Debug("dropping shard")
-
-	s.clearDimensionMetrics() // not deleted in s.metrics.DeleteShardLabels
-
-	// persistHashtree=false: shard is being destroyed.
-	s.mayStopAsyncReplication(false)
-
-	ctx, cancel := context.WithTimeout(context.TODO(), 20*time.Second)
-	defer cancel()
-
-	// Runs last on every exit, a panic included: a shard created again under this name would reopen a dir left behind.
-	callbacksUnregistered := false
-	defer func() {
-		if !callbacksUnregistered {
-			s.unregisterCallbacksAfterFailedDrop()
-		}
-		deleted, rerr := renameForAsyncDelete(s.path(), s.index.logger)
-		if rerr != nil {
-			s.index.logger.WithFields(logrus.Fields{
-				"action": "drop_shard",
-				"class":  s.class.Class,
-				"shard":  s.name,
-			}).Errorf("rename shard for async delete: %v", rerr)
-			err = stderrors.Join(err, fmt.Errorf("rename shard for async delete: %w", rerr))
-			return
-		}
-		if deleted != "" {
-			spawnAsyncDelete(deleted, s.index.logger)
-		}
-	}()
+	// Registered first so it runs after the store and metadata close, on every exit.
+	defer func() { err = stderrors.Join(err, s.renameDroppedShardDir()) }()
 
 	// Guarantee the lsmkv store is shut down on every exit. The pre-Shutdown
 	// steps below (queue/geo/vector-index Drop, cycle-callback Unregister)
@@ -143,6 +95,44 @@ func (s *Shard) drop() (err error) {
 		}
 	}()
 
+	// A drop that panics or fails before its own unregister must still stop the cycles on the dropped shard's indexes.
+	unregisterAttempted := false
+	defer func() {
+		if !unregisterAttempted {
+			s.unregisterCallbacksAfterFailedDrop()
+		}
+	}()
+
+	// Drain before anything is torn down.
+	if drainErr := s.drainRefsForDrop(); drainErr != nil {
+		s.index.logger.WithFields(logrus.Fields{
+			"action": "drop_shard",
+			"class":  s.class.Class,
+			"shard":  s.name,
+		}).Errorf("proceeding with drop while references are still held; in-flight requests on this shard will fail: %v", drainErr)
+	}
+
+	defer s.releaseCountedStatus()
+
+	s.shutCtxCancel(fmt.Errorf("drop %q", s.ID()))
+
+	s.metrics.DeleteShardLabels(s.index.Config.ClassName.String(), s.name)
+	s.replicationMap.clear()
+
+	s.index.logger.WithFields(logrus.Fields{
+		"action": "drop_shard",
+		"class":  s.class.Class,
+		"shard":  s.name,
+	}).Debug("dropping shard")
+
+	s.clearDimensionMetrics() // not deleted in s.metrics.DeleteShardLabels
+
+	// persistHashtree=false: shard is being destroyed.
+	s.mayStopAsyncReplication(false)
+
+	ctx, cancel := context.WithTimeout(context.TODO(), 20*time.Second)
+	defer cancel()
+
 	// queues need to be closed first to make sure they are not writing anymore
 	// to their associated vector index, as they might still be using the store
 	// and other resources we are about to drop.
@@ -173,10 +163,10 @@ func (s *Shard) drop() (err error) {
 	}
 
 	// unregister all callbacks at once, in parallel
+	unregisterAttempted = true
 	if err = s.combinedCycleCallbacksCtrl().Unregister(ctx); err != nil {
 		return err
 	}
-	callbacksUnregistered = true
 
 	// A shard shut down before the drop closed its store already, which is the
 	// state this step wants. Failing here would abort the drop and leave the
@@ -227,6 +217,24 @@ func (s *Shard) dropPropertyIndices(ctx context.Context) error {
 	s.propertyIndicesLock.Lock()
 	defer s.propertyIndicesLock.Unlock()
 	return s.propertyIndices.DropAll(ctx)
+}
+
+// renameDroppedShardDir moves the shard dir off its live path and deletes it in the background.
+func (s *Shard) renameDroppedShardDir() error {
+	deleted, err := renameForAsyncDelete(s.path(), s.index.logger)
+	if err != nil {
+		renameErr := fmt.Errorf("rename shard for async delete: %w", err)
+		s.index.logger.WithFields(logrus.Fields{
+			"action": "drop_shard",
+			"class":  s.class.Class,
+			"shard":  s.name,
+		}).Error(renameErr)
+		return renameErr
+	}
+	if deleted != "" {
+		spawnAsyncDelete(deleted, s.index.logger)
+	}
+	return nil
 }
 
 func (s *Shard) combinedCycleCallbacksCtrl() cyclemanager.CycleCallbackCtrl {
