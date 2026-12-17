@@ -1948,6 +1948,9 @@ func multivectorFromIndexConfig(cfg schemaConfig.VectorIndexConfig) (hnsw.Multiv
 		return c.Multivector, true
 	case dynamic.UserConfig:
 		return c.HnswUC.Multivector, true
+	case enthfresh.UserConfig:
+		// hfresh keeps encoding with the parameters it was created with
+		return c.Multivector, true
 	default:
 		return hnsw.MultivectorConfig{}, false
 	}

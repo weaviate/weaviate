@@ -22,6 +22,7 @@ import (
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/vectorindex"
 	"github.com/weaviate/weaviate/entities/vectorindex/dynamic"
+	"github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
@@ -176,6 +177,13 @@ func TestValidateMuveraSettings_Update(t *testing.T) {
 		return class
 	}
 	hnswT := vectorindex.VectorIndexTypeHNSW
+	hfreshT := vectorindex.VectorIndexTypeHFresh
+	asHFresh := func(ksim, dprojections, repetitions int) schemaConfig.VectorIndexConfig {
+		uc := hfresh.NewDefaultUserConfig()
+		uc.Multivector.Enabled = true
+		uc.Multivector.MuveraConfig = hnsw.MuveraConfig{Enabled: true, KSim: ksim, DProjections: dprojections, Repetitions: repetitions}
+		return uc
+	}
 
 	tests := []struct {
 		name         string
@@ -227,6 +235,41 @@ func TestValidateMuveraSettings_Update(t *testing.T) {
 			initial:      muveraClass(vectorindex.VectorIndexTypeDYNAMIC, asDynamic(muveraUserConfig(true, 4, 16, 10))),
 			updated:      muveraClass(vectorindex.VectorIndexTypeDYNAMIC, asDynamic(muveraUserConfig(true, 6, 16, 10))),
 			expectErrMsg: `muvera ksim is immutable`,
+		},
+		{
+			name:    "unchanged in an hfresh index",
+			initial: muveraClass(hfreshT, asHFresh(4, 16, 10)),
+			updated: muveraClass(hfreshT, asHFresh(4, 16, 10)),
+		},
+		{
+			name:         "changed ksim in an hfresh index",
+			initial:      muveraClass(hfreshT, asHFresh(2, 4, 2)),
+			updated:      muveraClass(hfreshT, asHFresh(4, 4, 2)),
+			expectErrMsg: `muvera ksim is immutable: attempted change from "2" to "4"`,
+		},
+		{
+			name:         "changed dprojections in an hfresh index",
+			initial:      muveraClass(hfreshT, asHFresh(2, 4, 2)),
+			updated:      muveraClass(hfreshT, asHFresh(2, 16, 2)),
+			expectErrMsg: `muvera dprojections is immutable: attempted change from "4" to "16"`,
+		},
+		{
+			name:         "changed repetitions in an hfresh index",
+			initial:      muveraClass(hfreshT, asHFresh(2, 4, 2)),
+			updated:      muveraClass(hfreshT, asHFresh(2, 4, 10)),
+			expectErrMsg: `muvera repetitions is immutable: attempted change from "2" to "10"`,
+		},
+		{
+			// an update body without the three fields parses to their defaults
+			name:    "parameters left out of an hfresh update fall back to defaults",
+			initial: muveraClass(hfreshT, asHFresh(2, 4, 2)),
+			updated: muveraClass(hfreshT, func() hfresh.UserConfig {
+				uc := hfresh.NewDefaultUserConfig()
+				uc.Multivector.Enabled = true
+				uc.Multivector.MuveraConfig.Enabled = true
+				return uc
+			}()),
+			expectErrMsg: `muvera ksim is immutable: attempted change from "2" to "4"`,
 		},
 		{
 			name:    "added vector with valid parameters",
