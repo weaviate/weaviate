@@ -2094,3 +2094,95 @@ func TestSchemaManager_RestoreAttemptDone(t *testing.T) {
 		})
 	}
 }
+
+func restoreAttemptDoneCmd(t *testing.T, attemptID string) *cmd.ApplyRequest {
+	t.Helper()
+	sub, err := json.Marshal(cmd.RestoreAttemptDoneRequest{AttemptID: attemptID})
+	require.NoError(t, err)
+	return &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_RESTORE_ATTEMPT_DONE, SubCommand: sub}
+}
+
+func TestSchemaManager_RestoreClassAfterItsAttemptEnded(t *testing.T) {
+	const (
+		attemptX = "0b5f3d4e-8c1a-4d5e-9f00-1a2b3c4d5e6f"
+		attemptY = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+	)
+	tests := []struct {
+		name      string
+		ended     []string
+		attemptID string
+		wantAdopt bool
+	}{
+		{name: "an ended attempt adopts nothing", ended: []string{attemptX}, attemptID: attemptX},
+		{name: "another attempt still adopts", ended: []string{attemptX}, attemptID: attemptY, wantAdopt: true},
+		{name: "no attempt id still adopts", ended: []string{attemptX}, wantAdopt: true},
+		{name: "no ended attempt adopts", attemptID: attemptX, wantAdopt: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, hook := logrustest.NewNullLogger()
+			parser := fakes.NewMockParser()
+			parser.On("ParseClass", mock.Anything).Return(nil)
+			indexer := fakes.NewMockSchemaExecutor()
+			for _, id := range tt.ended {
+				indexer.On("ReleaseRestoreAttempt", id).Return(nil).Once()
+			}
+			indexer.On("RestoreClassDir", "C1", tt.attemptID).Return(nil).Maybe()
+			sm := NewSchemaManager("n1", indexer, parser, nil, prometheus.NewPedanticRegistry(), logger)
+			for _, id := range tt.ended {
+				require.NoError(t, sm.RestoreAttemptDone(restoreAttemptDoneCmd(t, id)))
+			}
+			sub, err := json.Marshal(cmd.AddClassRequest{
+				Class:            &models.Class{Class: "C1"},
+				State:            &sharding.State{Physical: map[string]sharding.Physical{"S1": {Name: "S1", BelongsToNodes: []string{"n1"}}}},
+				RestoreAttemptID: tt.attemptID,
+			})
+			require.NoError(t, err)
+
+			err = sm.RestoreClass(&cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_RESTORE_CLASS, Class: "C1", SubCommand: sub, Version: 1}, "n1", true, false)
+
+			require.NoError(t, err)
+			indexer.AssertExpectations(t)
+			if tt.wantAdopt {
+				indexer.AssertNumberOfCalls(t, "RestoreClassDir", 1)
+			} else {
+				indexer.AssertNotCalled(t, "RestoreClassDir", "C1", tt.attemptID)
+			}
+			cls, _ := sm.schema.ReadOnlyClass("C1")
+			require.NotNil(t, cls)
+			assert.Equal(t, !tt.wantAdopt, hook.LastEntry() != nil && hook.LastEntry().Level == logrus.WarnLevel)
+		})
+	}
+}
+
+func TestEndedRestoreAttemptsEvictOldest(t *testing.T) {
+	ids := make([]string, maxEndedRestoreAttempts+1)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("attempt-%04d", i)
+	}
+	tests := []struct {
+		name    string
+		apply   []string
+		wantOut []string
+		wantIn  []string
+	}{
+		{name: "cap+1 evicts the oldest", apply: ids, wantOut: ids[:1], wantIn: ids[1:]},
+		{name: "a repeated end keeps its place", apply: append(append([]string{}, ids[:maxEndedRestoreAttempts]...), ids[0], ids[maxEndedRestoreAttempts]), wantOut: ids[:1], wantIn: ids[1:]},
+		{name: "at cap nothing is evicted", apply: ids[:maxEndedRestoreAttempts], wantIn: ids[:maxEndedRestoreAttempts]},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var e endedRestoreAttempts
+			for _, id := range tt.apply {
+				e.add(id)
+			}
+			for _, id := range tt.wantOut {
+				assert.False(t, e.has(id), id)
+			}
+			for _, id := range tt.wantIn {
+				assert.True(t, e.has(id), id)
+			}
+			assert.Equal(t, tt.wantIn, e.list())
+		})
+	}
+}

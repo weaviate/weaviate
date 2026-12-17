@@ -134,6 +134,9 @@ type SchemaManager struct {
 	// orphanedClasses maps classes dropped while the store went untouched to
 	// whether they held frozen tenants.
 	orphanedClasses map[string]bool
+
+	// endedRestoreAttempts makes a RESTORE_CLASS applied after its attempt's end adopt nothing on every node.
+	endedRestoreAttempts endedRestoreAttempts
 }
 
 // NewSchemaManager returns a SchemaManager. AddTenants and UpdateTenants read
@@ -803,7 +806,10 @@ func (s *SchemaManager) RestoreClass(cmd *command.ApplyRequest, nodeID string, s
 	}
 	req.State.SetLocalName(nodeID)
 
-	if err := s.db.RestoreClassDir(cmd.Class, req.RestoreAttemptID); err != nil {
+	if req.RestoreAttemptID != "" && s.endedRestoreAttempts.has(req.RestoreAttemptID) {
+		s.log.WithFields(logrus.Fields{"class": cmd.Class, "attempt_id": req.RestoreAttemptID}).
+			Warn("restore attempt already ended: class restored without its data")
+	} else if err := s.db.RestoreClassDir(cmd.Class, req.RestoreAttemptID); err != nil {
 		// continue since we need to add class to the schema anyway
 		s.log.WithField("class", cmd.Class).Errorf("restore class directory from backup: %v", err)
 	}
@@ -819,12 +825,13 @@ func (s *SchemaManager) RestoreClass(cmd *command.ApplyRequest, nodeID string, s
 	)
 }
 
-// RestoreAttemptDone releases a restore attempt's staging. A failure is logged and never fails the apply.
+// RestoreAttemptDone ends a restore attempt and releases its staging. A failure is logged and never fails the apply.
 func (s *SchemaManager) RestoreAttemptDone(cmd *command.ApplyRequest) error {
 	req := command.RestoreAttemptDoneRequest{}
 	if err := json.Unmarshal(cmd.SubCommand, &req); err != nil {
 		return fmt.Errorf("%w: %w", ErrBadRequest, err)
 	}
+	s.endedRestoreAttempts.add(req.AttemptID)
 	if err := s.db.ReleaseRestoreAttempt(req.AttemptID); err != nil {
 		s.log.WithField("attempt_id", req.AttemptID).Errorf("release restore attempt staging: %v", err)
 	}
