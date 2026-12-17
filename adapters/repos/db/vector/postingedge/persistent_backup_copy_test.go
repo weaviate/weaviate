@@ -26,8 +26,10 @@ import (
 
 // What changes in place is copied by SnapshotMutableFiles, all of it at one
 // point between two writes of the index: the meta, the journal, the slots of
-// the vectors, the table of when their edges were built, the centroids, and
-// the mark of the centroid graph when there is one. The copy is what the
+// the vectors, the table of when their edges were built, the centroids, the
+// versions of the rows of edges, and the mark of the centroid graph when
+// there is one (the bytes of the healing too, of an index that heals by
+// blocks: persistent_backup_heal_test.go). The copy is what the
 // files were then, whatever is written after it. It is of a backup, and only
 // while one holds the index.
 func TestPersistentBackupCopiesWhatChangesInPlace(t *testing.T) {
@@ -76,6 +78,9 @@ func TestPersistentBackupCopiesWhatChangesInPlace(t *testing.T) {
 				}
 				if tt.split {
 					want = append(want, filepath.Join(dir, growGraphMark))
+				}
+				if g.rowVers != nil {
+					want = append(want, filepath.Join(dir, growRowVersionsFile))
 				}
 			}
 			assert.ElementsMatch(t, want, staged)

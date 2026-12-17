@@ -34,7 +34,7 @@ import (
 // The buckets of the index are in the store of the shard: the backup holds
 // them as the flush left them. The files of its directory are copied or
 // linked after the flush, and the journal tells every write since the
-// backup began: while a backup holds the index the journal is not emptied,
+// backup began, the applies of the healing among them: while a backup holds the index the journal is not emptied,
 // so the copy of it is every write the buckets of the backup may be missing,
 // and an index that opens from the backup applies them again. The index a
 // backup restores is the one there was when its files were copied. The
@@ -190,14 +190,19 @@ func (p *Persistent) ListFiles(ctx context.Context, basePath string) ([]string, 
 // SnapshotMutableFiles copies to dstFor of their paths relative to basePath
 // the files of the index that change in place, all of them at one
 // point between two writes: the meta, the journal, the slots of the vectors,
-// the table of when their edges were built, the centroids, and the mark of
-// the centroid graph when there is one. Of an index whose vectors are at
-// their doc ids, the file of vectors too, which is written in place. It
-// returns their paths relative to basePath, and fails unless a backup holds
-// the index.
+// the table of when their edges were built, the centroids, the versions of
+// the rows of edges and the bytes of the healing where the index has them,
+// and the mark of the centroid graph when there is one. Of an index whose
+// vectors are at their doc ids, the file of vectors too, which is written in
+// place. It returns their paths relative to basePath, and fails unless a
+// backup holds the index.
+//
+// It holds the writers out, the workers of the healing too (lockWrites),
+// which apply their blocks without writeMu: the point is between two writes
+// of any of them.
 func (p *Persistent) SnapshotMutableFiles(ctx context.Context, basePath string, dstFor func(relPath string) string) ([]string, error) {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
+	p.lockWrites()
+	defer p.unlockWrites()
 	switch {
 	case !p.backupHeld:
 		return nil, errors.New("copy the files of the index: no backup holds it")
@@ -222,6 +227,17 @@ func (p *Persistent) SnapshotMutableFiles(ctx context.Context, basePath string, 
 	}
 	if g.graphMarked {
 		names = append(names, growGraphMark)
+	}
+	// Written in place through the journal, where the index has them: the
+	// versions of the rows of edges (grow_rows.go) and the bytes of the
+	// healing (grow_heal.go).
+	for _, name := range []string{growRowVersionsFile, growHealFile} {
+		switch _, err := os.Stat(filepath.Join(p.dir, name)); {
+		case err == nil:
+			names = append(names, name)
+		case !os.IsNotExist(err):
+			return nil, errors.Wrapf(err, "look for %s", name)
+		}
 	}
 	rels := make([]string, 0, len(names))
 	for _, name := range names {
