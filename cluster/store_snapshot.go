@@ -225,8 +225,9 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 			st.wipedJoinerRestoreReload(snapIndex)
 		} else if st.lastAppliedIndexToDB.Load() <= snapIndex {
 			// db shall reload after snapshot applied to schema
-			st.reloadDBFromSchema()
+			st.reloadDBFromSchema(false)
 		}
+		st.wipedJoinerCaughtUp(snapIndex)
 
 		st.log.WithFields(logrus.Fields{
 			"last_applied_index":           st.lastIndex(),

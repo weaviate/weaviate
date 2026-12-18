@@ -305,7 +305,8 @@ func (c *Service) Open(ctx context.Context, db schema.Indexer) error {
 	defer bCancel()
 	if hasState {
 		joiner := bootstrap.NewJoiner(c.rpcClient, c.config.NodeID, c.raftAddr, c.config.Voter)
-		err = joiner.Rejoin(bootstrapCtx, c.logger,
+		var leaderCommitIndex uint64
+		leaderCommitIndex, err = joiner.Rejoin(bootstrapCtx, c.logger,
 			func() map[string]string {
 				return bootstrap.ResolveRemoteNodes(c.config.NodeSelector, c.config.NodeNameToPortMap)
 			},
@@ -314,6 +315,8 @@ func (c *Service) Open(ctx context.Context, db schema.Indexer) error {
 		if err != nil {
 			return fmt.Errorf("could not join raft join list: %w. Weaviate detected this node to have state stored. If the DB is still loading up we will hit this timeout. You can try increasing/setting RAFT_BOOTSTRAP_TIMEOUT env variable to a higher value", err)
 		}
+		// no-op unless a wiped start is resumed
+		c.Raft.store.SetJoinBarrier(leaderCommitIndex)
 	} else {
 		bs := bootstrap.NewBootstrapper(
 			c.rpcClient,

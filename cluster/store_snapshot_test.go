@@ -1444,3 +1444,57 @@ func TestRestoreMarksTheSnapshotIndexApplied(t *testing.T) {
 		})
 	}
 }
+
+// TestSnapshotAfterAFallbackLoad: a snapshot after a fallback load drops what
+// it deleted, as the entries it stands for would have, and keeps the orphans the
+// fallback kept until the barrier.
+func TestSnapshotAfterAFallbackLoad(t *testing.T) {
+	const snapIndex = 42
+	source := NewMockStore(t, "fallback-source", utils.MustGetFreeTCPPort())
+	setupTestSchema(t, source)
+	sink := &mocks.SnapshotSink{Buffer: bytes.NewBuffer(nil)}
+	snapshot, err := source.store.Snapshot()
+	require.NoError(t, err)
+	require.NoError(t, snapshot.Persist(sink))
+
+	tests := []struct {
+		name        string
+		barrier     uint64
+		wantDropped []string
+		wantMarker  bool
+	}{
+		{name: "snapshot before the barrier", barrier: 100, wantDropped: []string{"Gone"}, wantMarker: true},
+		{name: "snapshot at the barrier", barrier: snapIndex, wantDropped: []string{"Gone", "Kept"}},
+		{name: "no barrier", wantDropped: []string{"Gone"}, wantMarker: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, rec := newWipedJoinerApplyStore(t)
+			require.NoError(t, st.init())
+			t.Cleanup(func() { require.NoError(t, st.raftTransport.Close()) })
+			rec.On("RestoreClassDir", mock.Anything).Return(nil)
+			rec.On("UpdateShardStatus", mock.Anything).Return(nil)
+			st.joinBarrier.Store(tt.barrier)
+			applyAt(t, st, 1, classCmd(t, "Kept", cmd.ApplyRequest_TYPE_ADD_CLASS))
+			applyAt(t, st, 2, classCmd(t, "Kept", cmd.ApplyRequest_TYPE_DELETE_CLASS))
+			st.finishWipedJoinerReload(true)
+			applyAt(t, st, 3, classCmd(t, "Gone", cmd.ApplyRequest_TYPE_ADD_CLASS))
+
+			snapshotStore, err := raft.NewFileSnapshotStore(t.TempDir(), 3, nil)
+			require.NoError(t, err)
+			installed, err := snapshotStore.Create(raft.SnapshotVersionMax, snapIndex, 1, raft.Configuration{}, 1, nil)
+			require.NoError(t, err)
+			_, err = installed.Write(sink.Buffer.Bytes())
+			require.NoError(t, err)
+			require.NoError(t, installed.Close())
+			st.snapshotStore = snapshotStore
+
+			require.NoError(t, st.Restore(io.NopCloser(bytes.NewReader(sink.Buffer.Bytes()))))
+
+			require.False(t, schema.IsLaggingSchema(rec.ctx))
+			require.Equal(t, tt.wantDropped, rec.dropped)
+			require.Equal(t, tt.wantMarker, st.wipedJoinerLagged.Load())
+			require.Equal(t, tt.wantMarker, wipedJoinerMarkerExists(t, st))
+		})
+	}
+}

@@ -67,6 +67,11 @@ func (e *executor) DropOrphanedClass(ctx context.Context, cls string, hasFrozen 
 	return e.migrator.DropOrphanedClass(ctx, cls, hasFrozen)
 }
 
+// DropOrphanedTenants returns its error, unlike DeleteTenants, for the same reason.
+func (e *executor) DropOrphanedTenants(ctx context.Context, cls string, tenants []string) error {
+	return e.migrator.DropOrphanedTenants(ctx, cls, tenants)
+}
+
 func (e *executor) WarnUnownedIndexDirs(ctx context.Context, classes []string) {
 	e.migrator.WarnUnownedIndexDirs(ctx, classes)
 }
