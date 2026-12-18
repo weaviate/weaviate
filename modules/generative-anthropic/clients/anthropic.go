@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
@@ -165,7 +166,13 @@ func (a *anthropic) generate(ctx context.Context, cfg moduletools.ClassConfig, p
 		return nil, errors.New("Anthropic API returned no content")
 	}
 
-	textResponse := resBody.Content[0].Text
+	var text strings.Builder
+	for _, block := range resBody.Content {
+		if block.Type == "text" || block.Type == "" {
+			text.WriteString(block.Text)
+		}
+	}
+	textResponse := text.String()
 	return &modulecapabilities.GenerateResponse{
 		Result: &textResponse,
 		Debug:  debugInformation,
