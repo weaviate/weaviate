@@ -23,6 +23,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
 // IMPORTANT:
@@ -314,18 +315,32 @@ func (s *Shard) dropQueuesAndIndexes(ctx context.Context, reached map[string]str
 }
 
 // dropQueuesAfterFailedDrop drops what a panicking drop left, whose queues (HFresh's included) would stay on the scheduler.
+// A panicking item is logged and not retried; the next round goes on with the rest.
 func (s *Shard) dropQueuesAfterFailedDrop(reached map[string]struct{}) {
-	// A drop panicking here leaves the rest to a further round, run only if this one marked something.
-	done, before := false, len(reached)
+	for {
+		before := len(reached)
+		if s.dropQueuesRound(reached) || len(reached) == before {
+			return
+		}
+	}
+}
+
+// dropQueuesRound reports whether the round finished; a panic in it is logged, so the drop's own panic is not replaced.
+func (s *Shard) dropQueuesRound(reached map[string]struct{}) (finished bool) {
 	defer func() {
-		if !done && len(reached) > before {
-			s.dropQueuesAfterFailedDrop(reached)
+		if r := recover(); r != nil {
+			s.index.logger.WithFields(logrus.Fields{
+				"action": "drop_shard",
+				"class":  s.class.Class,
+				"shard":  s.name,
+			}).Errorf("best-effort queue and vector index drop after a failed shard drop panicked: %v", r)
+			enterrors.PrintStack(s.index.logger)
 		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	s.dropQueuesAndIndexes(ctx, reached, s.logFailedQueueDrop)
-	done = true
+	return true
 }
 
 // unregisterLeftoverQueues takes off the scheduler the queues of this shard a failed drop left registered.
