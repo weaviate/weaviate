@@ -64,6 +64,32 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 		return nil
 	}
 
+	if err := s.putObjectIndexes(ctx, uuid, object, status); err != nil {
+		return err
+	}
+
+	if err := s.store.WriteWALs(); err != nil {
+		return errors.Wrap(err, "flush all buffered WALs")
+	}
+
+	if err := s.GetPropertyLengthTracker().Flush(); err != nil {
+		return errors.Wrap(err, "flush prop length tracker to disk")
+	}
+
+	return nil
+}
+
+// putObjectIndexes updates the vector and geo indexes for an object row that
+// putObjectLSM wrote.
+func (s *Shard) putObjectIndexes(ctx context.Context, idBytes []byte, object *storobj.Object,
+	status objectInsertStatus,
+) (err error) {
+	defer func() {
+		if rerr := s.deleteDocIDIfRetired(idBytes, object, status); rerr != nil && err == nil {
+			err = rerr
+		}
+	}()
+
 	for targetVector, vector := range object.Vectors {
 		if err := s.updateVectorIndex(ctx, vector, status, targetVector); err != nil {
 			return errors.Wrapf(err, "update vector index for target vector %s", targetVector)
@@ -90,15 +116,66 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 		return errors.Wrap(err, "update property-specific indices")
 	}
 
-	if err := s.store.WriteWALs(); err != nil {
-		return errors.Wrap(err, "flush all buffered WALs")
-	}
-
-	if err := s.GetPropertyLengthTracker().Flush(); err != nil {
-		return errors.Wrap(err, "flush prop length tracker to disk")
-	}
-
 	return nil
+}
+
+// deleteDocIDIfRetired runs after a write's vector and geo inserts and deletes
+// status.docID from those indexes if the object's row no longer holds it. A
+// concurrent write that moved or deleted the object may have deleted the docID
+// before it was inserted. If the row still holds it, that delete is yet to come.
+func (s *Shard) deleteDocIDIfRetired(idBytes []byte, object *storobj.Object, status objectInsertStatus) error {
+	if status.skipUpsert || status.docIDPreserved {
+		return nil
+	}
+	if len(object.Vector) == 0 && len(object.Vectors) == 0 && len(object.MultiVectors) == 0 && !s.hasGeoIndex() {
+		return nil
+	}
+
+	retired, err := s.docIDRetired(idBytes, status.docID)
+	if err != nil || !retired {
+		return err
+	}
+
+	if err := s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
+		if err := queue.Delete(status.docID); err != nil {
+			return fmt.Errorf("delete retired doc id %d from vector index %q: %w", status.docID, targetVector, err)
+		}
+		return queue.Flush()
+	}); err != nil {
+		return err
+	}
+	return s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
+		if err := queue.Delete(status.docID); err != nil {
+			return fmt.Errorf("delete retired doc id %d from geo index %q: %w", status.docID, propName, err)
+		}
+		return queue.Flush()
+	})
+}
+
+// docIDRetired reports whether the object's row is gone or holds a docID
+// other than docID.
+func (s *Shard) docIDRetired(idBytes []byte, docID uint64) (bool, error) {
+	bucket, release, err := s.objectsBucket()
+	if err != nil {
+		return false, err
+	}
+	defer release()
+
+	lock := &s.docIdLock[s.uuidToIdLockPoolId(idBytes)]
+	lock.Lock()
+	raw, err := bucket.Get(idBytes)
+	lock.Unlock()
+	if err != nil {
+		return false, fmt.Errorf("read object row: %w", err)
+	}
+	if raw == nil {
+		return true, nil
+	}
+	current, _, err := storobj.DocIDAndTimeFromBinary(raw)
+	if err != nil {
+		return false, fmt.Errorf("read doc id from object row: %w", err)
+	}
+	return current != docID, nil
 }
 
 // deleteOldDocIDFromMissingVectors removes oldDocID from the named vector
