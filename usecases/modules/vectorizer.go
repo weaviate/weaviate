@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/flat"
 	hfresh "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
+	"github.com/weaviate/weaviate/entities/vectorindex/postingedge"
 	"github.com/weaviate/weaviate/usecases/config"
 )
 
@@ -550,7 +551,8 @@ func (p *Provider) getVectorIndexConfig(class *models.Class, targetVector string
 	_, okFlat := vectorIndexConfig.(flat.UserConfig)
 	_, okDynamic := vectorIndexConfig.(dynamic.UserConfig)
 	_, okHFresh := vectorIndexConfig.(hfresh.UserConfig)
-	if !(okHnsw || okFlat || okDynamic || okHFresh) {
+	_, okPostingEdge := vectorIndexConfig.(postingedge.UserConfig)
+	if !(okHnsw || okFlat || okDynamic || okHFresh || okPostingEdge) {
 		return hnsw.UserConfig{}, fmt.Errorf(errorVectorIndexType, vectorIndexConfig)
 	}
 	return hnswConfig, nil

@@ -1874,10 +1874,23 @@ type IndexConfig struct {
 	ObjectsTTLPauseEveryNoBatches       *configRuntime.DynamicValue[int]
 	ObjectsTTLPauseDuration             *configRuntime.DynamicValue[time.Duration]
 
-	HNSWMaxLogSize               int64
-	HNSWWaitForCachePrefill      bool
-	HNSWFlatSearchConcurrency    int
-	HNSWAcornFilterRatio         float64
+	HNSWMaxLogSize            int64
+	HNSWWaitForCachePrefill   bool
+	HNSWFlatSearchConcurrency int
+	HNSWAcornFilterRatio      float64
+	// PostingEdgeBaseSize is how many vectors a posting-edge index gathers,
+	// searched exactly, before it builds its first postings. 0 leaves it its
+	// default. Nothing sets it outside the tests yet: no environment variable
+	// reaches it.
+	PostingEdgeBaseSize int
+	// PostingEdgeBlockHeal has a posting-edge index heal its edges by blocks
+	// in the background (postingedge.PersistentConfig.BlockHeal). The server
+	// sets it from POSTINGEDGE_BLOCK_HEAL, on by default.
+	PostingEdgeBlockHeal bool
+	// PostingEdgeHealWorkers is how many goroutines of a posting-edge index
+	// heal by blocks (postingedge.PersistentConfig.HealWorkers). The server
+	// sets it from POSTINGEDGE_HEAL_WORKERS, 8 by default.
+	PostingEdgeHealWorkers       int
 	HNSWGeoIndexEF               int
 	VisitedListPoolMaxSize       int
 	BM25FilterTombMergeGateRatio *configRuntime.DynamicValue[float64]
