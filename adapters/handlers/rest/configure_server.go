@@ -182,7 +182,7 @@ func configureAuthorizer(appState *state.State) error {
 			return fmt.Errorf("can't init casbin %w", err)
 		}
 		appState.Logger.WithField("action", "rbac_init").
-			Errorf("role changes, including those of deleted users, are not tracked on this node while RBAC is disabled: %v", err)
+			Errorf("could not load the RBAC store: this node ignores role changes, and while it is the RAFT leader, deleting a user revokes its roles on no node: %v", err)
 	}
 	appState.RBACStore = rbacController
 

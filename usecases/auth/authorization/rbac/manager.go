@@ -83,6 +83,11 @@ func New(rbacStoragePath string, rbacConf rbacconf.Config, authNconf config.Auth
 	}, nil
 }
 
+// Enabled reports whether RBAC is enabled on this node.
+func (m *Manager) Enabled() bool {
+	return m.rbacConf.Enabled
+}
+
 // there is no different between UpdateRolesPermissions and CreateRolesPermissions, purely to satisfy an interface
 func (m *Manager) UpdateRolesPermissions(roles map[string][]authorization.Policy) error {
 	m.restoreLock.RLock()

@@ -13,6 +13,7 @@ package rbac
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -25,6 +26,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
+	"github.com/weaviate/weaviate/usecases/build"
 	"github.com/weaviate/weaviate/usecases/config"
 )
 
@@ -61,6 +63,30 @@ func applyCreateRole(m *Manager, name string) error {
 		Type:       cmd.ApplyRequest_TYPE_UPSERT_ROLES_PERMISSIONS,
 		SubCommand: sub,
 	})
+}
+
+// TestGetRolesWithRBACDisabled pins that the leader reports no roles with RBAC
+// disabled, so that nodes of older versions refuse to assign one.
+func TestGetRolesWithRBACDisabled(t *testing.T) {
+	old := build.Version
+	build.Version = "1.40.0"
+	t.Cleanup(func() { build.Version = old })
+
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("enabled=%v", enabled), func(t *testing.T) {
+			authZ, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: enabled}, config.Authentication{}, false, nil, logrus.New())
+			require.NoError(t, err)
+			m := NewManager(authZ, config.Authentication{}, logrus.New())
+
+			sub, err := json.Marshal(cmd.QueryGetRolesRequest{Roles: []string{authorization.Admin}})
+			require.NoError(t, err)
+			payload, err := m.GetRoles(&cmd.QueryRequest{SubCommand: sub})
+			require.NoError(t, err)
+			var resp cmd.QueryGetRolesResponse
+			require.NoError(t, json.Unmarshal(payload, &resp))
+			require.Equal(t, enabled, len(resp.Roles) > 0)
+		})
+	}
 }
 
 // TestUpsertRolesPermissionsShortNameConflict pins the apply-layer enforcement

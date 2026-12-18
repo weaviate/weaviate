@@ -23,6 +23,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/config"
 
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 
 	"github.com/go-openapi/runtime/middleware"
 	"github.com/stretchr/testify/assert"
@@ -44,6 +45,7 @@ func TestCreateUnprocessableEntity(t *testing.T) {
 	}{
 		{name: "too long", userId: strings.Repeat("A", 129)},
 		{name: "invalid characters", userId: "#a"},
+		{name: "internal name held by every custom role", userId: conv.InternalPlaceHolder},
 	}
 
 	for _, tt := range tests {

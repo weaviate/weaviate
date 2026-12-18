@@ -1102,6 +1102,11 @@ func validateUserName(name string) error {
 	if !validateUserNameRegex.MatchString(name) {
 		return fmt.Errorf("'%s' is not a valid user name", name)
 	}
+	// Every custom role is assigned to this internal name, so a user with it would
+	// hold them all.
+	if name == conv.InternalPlaceHolder {
+		return fmt.Errorf("'%s' is a reserved user name", name)
+	}
 	return nil
 }
 
