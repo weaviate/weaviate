@@ -27,6 +27,7 @@ import (
 	"connectrpc.com/vanguard/vanguardgrpc"
 	"github.com/rs/cors"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 
 	"github.com/weaviate/weaviate/adapters/handlers/grpc/v1/auth"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
@@ -66,9 +67,15 @@ func withAuth(authHandler *auth.Handler, next http.Handler) http.Handler {
 		}
 		ctx, err := authHandler.Authenticate(r.Context(), r.Header.Values("Authorization"))
 		if err != nil {
-			// Writing the error never reads the request body.
-			if werr := connect.NewErrorWriter().Write(w, r, connect.NewError(connect.CodeUnauthenticated, err)); werr != nil {
-				http.Error(w, err.Error(), http.StatusUnauthorized)
+			code := auth.Code(err)
+			// Writing the error never reads the request body. Connect's codes
+			// share gRPC's numbering.
+			if werr := connect.NewErrorWriter().Write(w, r, connect.NewError(connect.Code(code), err)); werr != nil {
+				status := http.StatusUnauthorized
+				if code == codes.Unavailable {
+					status = http.StatusServiceUnavailable
+				}
+				http.Error(w, err.Error(), status)
 			}
 			return
 		}

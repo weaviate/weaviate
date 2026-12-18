@@ -93,7 +93,7 @@ func TestGrpcWebQueryDeadline(t *testing.T) {
 			svc := &deadlineRecorder{}
 			grpcServer := grpc.NewServer()
 			pb.RegisterWeaviateServer(grpcServer, svc)
-			authHandler := auth.NewHandler(false, func(string, []string) (*models.Principal, error) {
+			authHandler := auth.NewHandler(false, func(context.Context, string, []string) (*models.Principal, error) {
 				time.Sleep(tt.authDelay)
 				return &models.Principal{Username: "alice"}, nil
 			})

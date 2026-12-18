@@ -143,7 +143,7 @@ func makeAuthTapHandle(authHandler *auth.Handler) tap.ServerInHandle {
 		authCtx, err := authHandler.Authenticate(ctx, info.Header.Get("authorization"))
 		if err != nil {
 			// grpc-go stores the returned ctx on the stream even when rejecting it.
-			return ctx, status.Error(codes.Unauthenticated, err.Error())
+			return ctx, status.Error(auth.Code(err), err.Error())
 		}
 		return authCtx, nil
 	}
@@ -262,10 +262,10 @@ func limitExceededToGrpcError(le *usagelimits.LimitExceededError) error {
 	return withDetails.Err()
 }
 
-func makeAuthStreamInterceptor(auth *auth.Handler) grpc.StreamServerInterceptor {
+func makeAuthStreamInterceptor(authHandler *auth.Handler) grpc.StreamServerInterceptor {
 	return func(srv interface{}, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		if _, err := auth.PrincipalFromContext(ss.Context()); err != nil {
-			return status.Error(codes.Unauthenticated, err.Error())
+		if _, err := authHandler.PrincipalFromContext(ss.Context()); err != nil {
+			return status.Error(auth.Code(err), err.Error())
 		}
 		// Mirror makeAuthInterceptor so streams get the same wire contract.
 		err := handler(srv, ss)

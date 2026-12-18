@@ -21,14 +21,17 @@ import (
 	"sync/atomic"
 	"testing"
 
+	openapierrors "github.com/go-openapi/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
 
+	"github.com/weaviate/weaviate/adapters/handlers/grpc/v1/auth"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/entities/models"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -185,6 +188,58 @@ func TestGrpcWebAuthenticatesBeforeReadingBody(t *testing.T) {
 			if tt.wantNoReads {
 				require.Zero(t, serverReads.Load(), "request body must not be read before authentication")
 			}
+		})
+	}
+}
+
+func TestWithAuthMapsCredentialCheckFailures(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "provider keys unavailable",
+			err:        openapierrors.New(http.StatusServiceUnavailable, "timed out waiting for keys"),
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   "unavailable",
+		},
+		{
+			name:       "unauthorized",
+			err:        openapierrors.New(http.StatusUnauthorized, "unauthorized"),
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   "unauthenticated",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			authHandler := auth.NewHandler(false, func(context.Context, string, []string) (*models.Principal, error) {
+				return nil, tt.err
+			})
+			next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("next must not run when authentication fails")
+			})
+			srv := httptest.NewServer(withAuth(authHandler, next))
+			t.Cleanup(srv.Close)
+
+			req, err := http.NewRequest(http.MethodPost, srv.URL+"/weaviate.v1.Weaviate/TenantsGet", strings.NewReader("{}"))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Connect-Protocol-Version", "1")
+			req.Header.Set("Authorization", "Bearer token")
+			res, err := srv.Client().Do(req)
+			require.NoError(t, err)
+			defer res.Body.Close()
+			body, err := io.ReadAll(res.Body)
+			require.NoError(t, err)
+
+			require.Equal(t, tt.wantStatus, res.StatusCode, string(body))
+			var e struct {
+				Code string `json:"code"`
+			}
+			require.NoError(t, json.Unmarshal(body, &e), string(body))
+			require.Equal(t, tt.wantCode, e.Code)
 		})
 	}
 }

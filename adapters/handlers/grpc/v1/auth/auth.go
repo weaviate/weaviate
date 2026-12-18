@@ -13,13 +13,23 @@ package auth
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
+	"time"
 
+	openapierrors "github.com/go-openapi/errors"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/composer"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 )
+
+// validationTimeout bounds one credential check. The tap handle runs the check
+// on the connection's reader goroutine while holding the transport lock, so no
+// other call on that connection makes progress until it returns.
+const validationTimeout = 2 * time.Second
 
 type Handler struct {
 	allowAnonymousAccess bool
@@ -53,7 +63,7 @@ func NewHandlerFromState(s *state.State) *Handler {
 // Authenticate validates the Authorization header values and returns a context
 // that carries the principal, so PrincipalFromContext does not validate again.
 func (h *Handler) Authenticate(ctx context.Context, authorization []string) (context.Context, error) {
-	principal, err := h.principal(authorization)
+	principal, err := h.principal(ctx, authorization)
 	if err != nil {
 		return ctx, err
 	}
@@ -69,27 +79,41 @@ func (h *Handler) PrincipalFromContext(ctx context.Context) (*models.Principal, 
 
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
-		return h.tryAnonymous()
+		return h.tryAnonymous(ctx)
 	}
 
 	// the grpc library will lowercase all md keys, so we need to make sure to
 	// check a lowercase key
-	return h.principal(md["authorization"])
+	return h.principal(ctx, md["authorization"])
 }
 
-func (h *Handler) principal(authorization []string) (*models.Principal, error) {
+func (h *Handler) principal(ctx context.Context, authorization []string) (*models.Principal, error) {
 	if len(authorization) == 0 || !strings.HasPrefix(authorization[0], "Bearer ") {
-		return h.tryAnonymous()
+		return h.tryAnonymous(ctx)
 	}
 
-	token := strings.TrimPrefix(authorization[0], "Bearer ")
-	return h.authComposer(token, nil)
+	return h.validate(ctx, strings.TrimPrefix(authorization[0], "Bearer "))
 }
 
-func (h *Handler) tryAnonymous() (*models.Principal, error) {
+func (h *Handler) tryAnonymous(ctx context.Context) (*models.Principal, error) {
 	if h.allowAnonymousAccess {
 		return nil, nil
 	}
 
-	return h.authComposer("", nil)
+	return h.validate(ctx, "")
+}
+
+func (h *Handler) validate(ctx context.Context, token string) (*models.Principal, error) {
+	ctx, cancel := context.WithTimeout(ctx, validationTimeout)
+	defer cancel()
+	return h.authComposer(ctx, token, nil)
+}
+
+// Code returns the gRPC status code for a failed credential check.
+func Code(err error) codes.Code {
+	var apiErr openapierrors.Error
+	if errors.As(err, &apiErr) && apiErr.Code() == http.StatusServiceUnavailable {
+		return codes.Unavailable
+	}
+	return codes.Unauthenticated
 }

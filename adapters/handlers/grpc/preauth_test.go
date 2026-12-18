@@ -13,13 +13,20 @@ package grpc
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v4"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -32,7 +39,10 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/grpc/v1/auth"
 	"github.com/weaviate/weaviate/entities/models"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
+	"github.com/weaviate/weaviate/usecases/auth/authentication/composer"
+	"github.com/weaviate/weaviate/usecases/auth/authentication/oidc"
 	"github.com/weaviate/weaviate/usecases/config"
+	configruntime "github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
 type rawCodec struct{}
@@ -93,7 +103,7 @@ func TestPreAuthRejectsBeforeDecoding(t *testing.T) {
 				payload = emptyObjectsPayload(1 << 10)
 			}
 			var calls atomic.Int32
-			authHandler := auth.NewHandler(tt.allowAnon, func(token string, _ []string) (*models.Principal, error) {
+			authHandler := auth.NewHandler(tt.allowAnon, func(_ context.Context, token string, _ []string) (*models.Principal, error) {
 				calls.Add(1)
 				if token == "valid" {
 					return alice, nil
@@ -142,7 +152,7 @@ func TestPreAuthRejectsBeforeDecoding(t *testing.T) {
 }
 
 func TestPreAuthSkipsHealthChecks(t *testing.T) {
-	authHandler := auth.NewHandler(false, func(string, []string) (*models.Principal, error) {
+	authHandler := auth.NewHandler(false, func(context.Context, string, []string) (*models.Principal, error) {
 		return nil, fmt.Errorf("unauthenticated")
 	})
 	s := grpc.NewServer(baseServerOptions(config.DefaultGRPCMaxMsgSize, authHandler)...)
@@ -161,4 +171,112 @@ func TestPreAuthSkipsHealthChecks(t *testing.T) {
 	res, err := grpc_health_v1.NewHealthClient(conn).Check(ctx, &grpc_health_v1.HealthCheckRequest{})
 	require.NoError(t, err)
 	require.Equal(t, grpc_health_v1.HealthCheckResponse_SERVING, res.Status)
+}
+
+type slowAuthSvc struct {
+	pb.UnimplementedWeaviateServer
+	delay time.Duration
+}
+
+func (s *slowAuthSvc) BatchObjects(context.Context, *pb.BatchObjectsRequest) (*pb.BatchObjectsReply, error) {
+	time.Sleep(s.delay)
+	return &pb.BatchObjectsReply{}, nil
+}
+
+// A key fetch that never answers must not stall the other calls on the
+// connection for longer than one bounded wait.
+func TestPreAuthBoundsOIDCKeyFetch(t *testing.T) {
+	const (
+		issuer   = "https://issuer.test"
+		clientID = "client"
+	)
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	release := make(chan struct{})
+	jwks := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		jwks.Close()
+	})
+
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
+		Subject: "alice", Issuer: issuer, Audience: jwt.ClaimStrings{clientID},
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	})
+	token, err := tok.SignedString(priv)
+	require.NoError(t, err)
+
+	cfg := config.Config{Authentication: config.Authentication{OIDC: config.OIDC{
+		Enabled:           true,
+		Issuer:            configruntime.NewDynamicValue(issuer),
+		ClientID:          configruntime.NewDynamicValue(clientID),
+		SkipClientIDCheck: configruntime.NewDynamicValue(false),
+		UsernameClaim:     configruntime.NewDynamicValue("sub"),
+		JWKSUrl:           configruntime.NewDynamicValue(jwks.URL),
+	}}}
+	logger := logrus.New()
+	oidcClient, err := oidc.New(cfg, nil, false, logger)
+	require.NoError(t, err)
+	// Anonymous calls need no keys, so they show whether the connection moves.
+	authHandler := auth.NewHandler(true, composer.New(cfg.Authentication, false, logger, nil, oidcClient))
+
+	s := grpc.NewServer(baseServerOptions(config.DefaultGRPCMaxMsgSize, authHandler)...)
+	pb.RegisterWeaviateServer(s, &slowAuthSvc{delay: 200 * time.Millisecond})
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go s.Serve(lis)
+	t.Cleanup(s.Stop)
+
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { conn.Close() })
+	client := pb.NewWeaviateClient(conn)
+
+	call := func(authorization string) (time.Duration, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if authorization != "" {
+			ctx = metadata.AppendToOutgoingContext(ctx, "authorization", authorization)
+		}
+		start := time.Now()
+		_, err := client.BatchObjects(ctx, &pb.BatchObjectsRequest{})
+		return time.Since(start), err
+	}
+
+	elapsed, err := call("Bearer " + token)
+	require.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
+	require.Less(t, elapsed, 5*time.Second)
+
+	const tokenCalls = 5
+	var wg sync.WaitGroup
+	var anonDur time.Duration
+	var anonErr error
+	tokenDur := make([]time.Duration, tokenCalls)
+	tokenErr := make([]error, tokenCalls)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		anonDur, anonErr = call("")
+	}()
+	for i := range tokenCalls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tokenDur[i], tokenErr[i] = call("Bearer " + token)
+		}()
+	}
+	wg.Wait()
+
+	require.NoError(t, anonErr)
+	require.Less(t, anonDur, 1500*time.Millisecond, "a hung key fetch must not stall other calls on the connection")
+	for i := range tokenCalls {
+		require.Equal(t, codes.Unavailable, status.Code(tokenErr[i]), "%v", tokenErr[i])
+		require.Less(t, tokenDur[i], time.Second)
+	}
 }

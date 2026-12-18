@@ -14,11 +14,15 @@ package auth
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"testing"
+	"time"
 
+	openapierrors "github.com/go-openapi/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/models"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -105,7 +109,7 @@ func TestAuth(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			a := &Handler{
 				allowAnonymousAccess: test.allowAnon,
-				authComposer: func(token string, scopes []string) (*models.Principal, error) {
+				authComposer: func(_ context.Context, token string, scopes []string) (*models.Principal, error) {
 					if token == "" {
 						return nil, fmt.Errorf("not allowed")
 					}
@@ -148,7 +152,7 @@ func TestAuthenticate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
-			h := NewHandler(tt.allowAnon, func(token string, _ []string) (*models.Principal, error) {
+			h := NewHandler(tt.allowAnon, func(_ context.Context, token string, _ []string) (*models.Principal, error) {
 				calls++
 				if token == "valid" {
 					return alice, nil
@@ -179,7 +183,7 @@ func TestAuthenticate(t *testing.T) {
 
 func TestPrincipalFromContextWithoutCache(t *testing.T) {
 	calls := 0
-	h := NewHandler(false, func(token string, _ []string) (*models.Principal, error) {
+	h := NewHandler(false, func(_ context.Context, token string, _ []string) (*models.Principal, error) {
 		calls++
 		return &models.Principal{Username: token}, nil
 	})
@@ -190,4 +194,103 @@ func TestPrincipalFromContextWithoutCache(t *testing.T) {
 		require.Equal(t, "bob", p.Username)
 	}
 	require.Equal(t, 2, calls)
+}
+
+func TestComposerReceivesBoundedContext(t *testing.T) {
+	const bearer = "Bearer valid"
+	tests := []struct {
+		name        string
+		callerWait  time.Duration // 0: the caller's ctx has no deadline
+		wantAtMost  time.Duration
+		wantAtLeast time.Duration
+	}{
+		{name: "no caller deadline", wantAtMost: validationTimeout, wantAtLeast: validationTimeout - time.Second},
+		{name: "longer caller deadline", callerWait: time.Hour, wantAtMost: validationTimeout, wantAtLeast: validationTimeout - time.Second},
+		{name: "shorter caller deadline is kept", callerWait: 500 * time.Millisecond, wantAtMost: 500 * time.Millisecond, wantAtLeast: 100 * time.Millisecond},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var remaining time.Duration
+			var hasDeadline bool
+			h := NewHandler(false, func(ctx context.Context, _ string, _ []string) (*models.Principal, error) {
+				var deadline time.Time
+				deadline, hasDeadline = ctx.Deadline()
+				remaining = time.Until(deadline)
+				return &models.Principal{Username: "u"}, nil
+			})
+
+			ctx := context.Background()
+			if tt.callerWait > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tt.callerWait)
+				defer cancel()
+			}
+			_, err := h.Authenticate(ctx, []string{bearer})
+			require.NoError(t, err)
+			require.True(t, hasDeadline)
+			require.LessOrEqual(t, remaining, tt.wantAtMost)
+			require.GreaterOrEqual(t, remaining, tt.wantAtLeast)
+		})
+	}
+
+	t.Run("anonymous check is bounded too", func(t *testing.T) {
+		var hasDeadline bool
+		h := NewHandler(false, func(ctx context.Context, _ string, _ []string) (*models.Principal, error) {
+			_, hasDeadline = ctx.Deadline()
+			return nil, fmt.Errorf("denied")
+		})
+		_, err := h.Authenticate(context.Background(), nil)
+		require.Error(t, err)
+		require.True(t, hasDeadline)
+	})
+
+	t.Run("PrincipalFromContext is bounded too", func(t *testing.T) {
+		var hasDeadline bool
+		h := NewHandler(false, func(ctx context.Context, _ string, _ []string) (*models.Principal, error) {
+			_, hasDeadline = ctx.Deadline()
+			return &models.Principal{Username: "u"}, nil
+		})
+		md := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", bearer))
+		_, err := h.PrincipalFromContext(md)
+		require.NoError(t, err)
+		require.True(t, hasDeadline)
+	})
+}
+
+func TestAuthenticatedContextOutlivesTheCheck(t *testing.T) {
+	calls := 0
+	h := NewHandler(false, func(context.Context, string, []string) (*models.Principal, error) {
+		calls++
+		return &models.Principal{Username: "alice"}, nil
+	})
+
+	ctx, err := h.Authenticate(context.Background(), []string{"Bearer valid"})
+	require.NoError(t, err)
+	_, hasDeadline := ctx.Deadline()
+	require.False(t, hasDeadline)
+	require.NoError(t, ctx.Err())
+
+	p, err := h.PrincipalFromContext(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "alice", p.Username)
+	require.Equal(t, 1, calls)
+}
+
+func TestCode(t *testing.T) {
+	unavailable := openapierrors.New(http.StatusServiceUnavailable, "keys unavailable")
+	tests := []struct {
+		name string
+		err  error
+		want codes.Code
+	}{
+		{name: "503", err: unavailable, want: codes.Unavailable},
+		{name: "wrapped 503", err: fmt.Errorf("check failed: %w", unavailable), want: codes.Unavailable},
+		{name: "401", err: openapierrors.New(http.StatusUnauthorized, "nope"), want: codes.Unauthenticated},
+		{name: "plain error", err: fmt.Errorf("nope"), want: codes.Unauthenticated},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, Code(tt.err))
+		})
+	}
 }
