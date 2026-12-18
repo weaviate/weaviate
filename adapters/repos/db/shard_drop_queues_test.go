@@ -13,10 +13,15 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/queue"
@@ -29,10 +34,11 @@ import (
 )
 
 type dropQueuesShape struct {
-	name   string
-	queues int
-	class  func(name string) *models.Class
-	object func(class string) *storobj.Object
+	name    string
+	queues  int
+	vectors int
+	class   func(name string) *models.Class
+	object  func(class string) *storobj.Object
 }
 
 func hfreshVectorConfig() models.VectorConfig {
@@ -45,8 +51,9 @@ func hfreshVectorConfig() models.VectorConfig {
 
 var dropQueuesShapes = []dropQueuesShape{
 	{
-		name:   "hfresh vector",
-		queues: 5,
+		name:    "hfresh vector",
+		queues:  5,
+		vectors: 1,
 		class: func(name string) *models.Class {
 			return &models.Class{
 				Class:               name,
@@ -62,8 +69,9 @@ var dropQueuesShapes = []dropQueuesShape{
 		},
 	},
 	{
-		name:   "two named hfresh vectors",
-		queues: 10,
+		name:    "two named hfresh vectors",
+		queues:  10,
+		vectors: 2,
 		class: func(name string) *models.Class {
 			return &models.Class{
 				Class:               name,
@@ -78,8 +86,26 @@ var dropQueuesShapes = []dropQueuesShape{
 		},
 	},
 	{
-		name:   "hnsw vector and geo property",
-		queues: 2,
+		name:    "three named hfresh vectors",
+		queues:  15,
+		vectors: 3,
+		class: func(name string) *models.Class {
+			return &models.Class{
+				Class:               name,
+				InvertedIndexConfig: invertedConfig(),
+				VectorConfig:        map[string]models.VectorConfig{"a": hfreshVectorConfig(), "b": hfreshVectorConfig(), "c": hfreshVectorConfig()},
+			}
+		},
+		object: func(class string) *storobj.Object {
+			obj := testObject(class)
+			obj.Vectors = map[string][]float32{"a": {1, 2, 3, 4}, "b": {4, 3, 2, 1}, "c": {1, 3, 2, 4}}
+			return obj
+		},
+	},
+	{
+		name:    "hnsw vector and geo property",
+		queues:  2,
+		vectors: 1,
 		class: func(name string) *models.Class {
 			return &models.Class{
 				Class:               name,
@@ -140,49 +166,107 @@ func putDropQueuesObject(t *testing.T, f shardFixture, obj *storobj.Object) *Sha
 	return underlyingShard(t, shard)
 }
 
-// dropPanicVectorIndex panics once its shard drop has dropped it.
-type dropPanicVectorIndex struct {
+type dropOutcome int
+
+const (
+	dropSucceeds dropOutcome = iota
+	dropPanics
+	dropFails
+)
+
+var errInjectedIndexDrop = errors.New("injected vector index drop failure")
+
+// dropOutcomeIndex gives the shard's n-th vector index drop, once done, the n-th outcome.
+type dropOutcomeIndex struct {
 	VectorIndex
-	fired *atomic.Bool
+	calls    *atomic.Int32
+	outcomes []dropOutcome
 }
 
-func (d dropPanicVectorIndex) Drop(ctx context.Context) error {
+func (d dropOutcomeIndex) Drop(ctx context.Context) error {
 	err := d.VectorIndex.Drop(ctx)
-	if d.fired.CompareAndSwap(false, true) {
-		panic("injected vector index drop panic")
+	n := int(d.calls.Add(1)) - 1
+	if n >= len(d.outcomes) {
+		return err
 	}
-	return err
+	switch d.outcomes[n] {
+	case dropPanics:
+		panic(fmt.Sprintf("injected vector index drop panic %d", n))
+	case dropFails:
+		return errors.Join(err, errInjectedIndexDrop)
+	default:
+		return err
+	}
 }
 
-var dropQueuesPanicPoints = []struct {
-	name            string
-	afterQueueDrops bool
-	arm             func(t *testing.T, s *Shard)
-}{
-	{name: "no panic", arm: func(*testing.T, *Shard) {}},
-	{name: "shut context cancel", arm: func(t *testing.T, s *Shard) {
-		cancel, fired := s.shutCtxCancel, new(atomic.Bool)
-		s.shutCtxCancel = func(cause error) {
-			cancel(cause)
-			if fired.CompareAndSwap(false, true) {
-				panic("injected shut context cancel panic")
-			}
+func armVectorIndexDrops(t *testing.T, s *Shard, outcomes ...dropOutcome) {
+	t.Helper()
+	calls := new(atomic.Int32)
+	var names []string
+	require.NoError(t, s.ForEachVectorIndex(func(name string, _ VectorIndex) error {
+		names = append(names, name)
+		return nil
+	}))
+	for _, name := range names {
+		slot, ok := s.vectors.get(name)
+		require.True(t, ok)
+		require.True(t, s.vectors.Replace(name, dropOutcomeIndex{VectorIndex: slot.index, calls: calls, outcomes: outcomes}))
+	}
+}
+
+func armShutContextCancelPanic(t *testing.T, s *Shard) {
+	t.Helper()
+	cancel, fired := s.shutCtxCancel, new(atomic.Bool)
+	s.shutCtxCancel = func(cause error) {
+		cancel(cause)
+		if fired.CompareAndSwap(false, true) {
+			panic("injected shut context cancel panic")
 		}
-	}},
-	{name: "async replication stop", arm: armTeardownAsyncReplicationPanic},
-	{name: "vector index drop", afterQueueDrops: true, arm: func(t *testing.T, s *Shard) {
-		fired := new(atomic.Bool)
-		var names []string
-		require.NoError(t, s.ForEachVectorIndex(func(name string, _ VectorIndex) error {
-			names = append(names, name)
-			return nil
-		}))
-		for _, name := range names {
-			slot, ok := s.vectors.get(name)
-			require.True(t, ok)
-			require.True(t, s.vectors.Replace(name, dropPanicVectorIndex{VectorIndex: slot.index, fired: fired}))
+	}
+}
+
+type dropQueuesPanicPoint struct {
+	name          string
+	prologuePanic func(t *testing.T, s *Shard)
+	indexDrops    []dropOutcome
+}
+
+// reaches reports whether the drop of a shard with vectors indexes meets outcome.
+func (p dropQueuesPanicPoint) reaches(vectors int, outcome dropOutcome) bool {
+	return slices.Contains(p.indexDrops[:min(vectors, len(p.indexDrops))], outcome)
+}
+
+func (p dropQueuesPanicPoint) arm(t *testing.T, s *Shard) {
+	t.Helper()
+	if p.prologuePanic != nil {
+		p.prologuePanic(t, s)
+	}
+	if len(p.indexDrops) > 0 {
+		armVectorIndexDrops(t, s, p.indexDrops...)
+	}
+}
+
+var dropQueuesPanicPoints = []dropQueuesPanicPoint{
+	{name: "no panic"},
+	{name: "shut context cancel", prologuePanic: armShutContextCancelPanic},
+	{name: "async replication stop", prologuePanic: armTeardownAsyncReplicationPanic},
+	{name: "vector index drop", indexDrops: []dropOutcome{dropPanics}},
+	{name: "two vector index drops", indexDrops: []dropOutcome{dropPanics, dropPanics}},
+	{name: "vector index drop failure then panic", indexDrops: []dropOutcome{dropFails, dropPanics}},
+	{name: "shut context cancel and two vector index drops", prologuePanic: armShutContextCancelPanic, indexDrops: []dropOutcome{dropPanics, dropPanics}},
+}
+
+func requireIndexDropFailureReported(t *testing.T, logs *logrustest.Hook, dropErr error) {
+	t.Helper()
+	if errors.Is(dropErr, errInjectedIndexDrop) {
+		return
+	}
+	for _, e := range logs.AllEntries() {
+		if e.Level == logrus.ErrorLevel && strings.Contains(e.Message, errInjectedIndexDrop.Error()) {
+			return
 		}
-	}},
+	}
+	require.Failf(t, "vector index drop failure lost", "neither returned (%v) nor logged", dropErr)
 }
 
 func TestShard_DropPanicUnregistersShardQueues(t *testing.T) {
@@ -195,8 +279,17 @@ func TestShard_DropPanicUnregistersShardQueues(t *testing.T) {
 						f := newDropQueuesFixture(t, lazy, shape)
 						require.Equal(t, shape.queues, f.index.scheduler.QueueCount())
 						point.arm(t, f.shard)
+						logs := captureIndexLogs(t, f.index)
 
-						t.Logf("drop: %v", dr.drop(f))
+						err := dr.drop(f)
+						if point.prologuePanic != nil || point.reaches(shape.vectors, dropPanics) {
+							require.ErrorContains(t, err, "panic occurred")
+						} else if !point.reaches(shape.vectors, dropFails) {
+							require.NoError(t, err)
+						}
+						if point.reaches(shape.vectors, dropFails) {
+							requireIndexDropFailureReported(t, logs, err)
+						}
 						require.Nil(t, f.index.shards.Load(f.name))
 						require.Zero(t, f.index.scheduler.QueueCount())
 
@@ -242,7 +335,7 @@ func TestShard_DropPanicStopsDispatchingTheDroppedShardsBacklog(t *testing.T) {
 	for _, lazy := range []bool{true, false} {
 		for _, shape := range dropQueuesShapes {
 			for _, point := range dropQueuesPanicPoints {
-				if point.afterQueueDrops {
+				if point.prologuePanic == nil && len(point.indexDrops) > 0 {
 					continue
 				}
 				t.Run(fmt.Sprintf("lazy=%t/%s/%s", lazy, shape.name, point.name), func(t *testing.T) {
