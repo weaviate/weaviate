@@ -13,6 +13,7 @@ package remote_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/clients"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/shared"
 	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/usecases/queryadmission"
 	"github.com/weaviate/weaviate/usecases/sharding/remote"
 )
 
@@ -121,6 +123,54 @@ func searchShard(ri *remote.Index, localNode string) (string, error) {
 	_, _, _, node, err := ri.SearchShard(context.Background(), "S", nil, nil, 0, 1,
 		nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil, localNode)
 	return node, err
+}
+
+// A failed search returns a shed over a peer's error, and that over the local
+// replica's, which only says why the search went remote.
+func TestSearchShardReturnsTheMostTellingError(t *testing.T) {
+	notLoaded := func(t *testing.T) string {
+		return hostOf(serveStatus(t, http.StatusInternalServerError, "local shard not found"))
+	}
+	status := func(code int, msg string) func(t *testing.T) string {
+		return func(t *testing.T) string { return hostOf(serveStatus(t, code, msg)) }
+	}
+	shedThenRecovering := func(t *testing.T) string {
+		var shed atomic.Bool
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if !shed.Swap(true) {
+				http.Error(w, "node overloaded", http.StatusTooManyRequests)
+				return
+			}
+			http.Error(w, "shard recovering from peer", http.StatusInternalServerError)
+		}))
+		t.Cleanup(s.Close)
+		return hostOf(s)
+	}
+	tests := []struct {
+		name        string
+		local, peer func(t *testing.T) string
+		node        string
+		shed        bool
+		msg         string
+	}{
+		{"the peer sheds", notLoaded, status(http.StatusTooManyRequests, "node overloaded"), "B", true, "node overloaded"},
+		{"the local replica sheds", status(http.StatusTooManyRequests, "node overloaded"), status(http.StatusInternalServerError, "shard recovering from peer"), "A", true, "node overloaded"},
+		{"the peer is recovering", notLoaded, status(http.StatusInternalServerError, "shard recovering from peer"), "B", false, "shard recovering from peer"},
+		{"the peer shed, then is recovering", notLoaded, shedThenRecovering, "B", false, "shard recovering from peer"},
+		{"the peer is restarting", notLoaded, status(http.StatusUnprocessableEntity, `local index "C" not found`), "B", false, `local index "C" not found`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ri := remote.NewIndex("C", replicas{"A", "B"}, func() uint64 { return 0 },
+				hosts{"A": tc.local(t), "B": tc.peer(t)}, clients.NewRemoteIndex(&http.Client{}))
+
+			node, err := searchShard(ri, "A")
+			require.ErrorContains(t, err, tc.msg)
+			require.Equal(t, tc.shed, errors.Is(err, queryadmission.ErrOverloaded))
+			require.Equal(t, tc.node, node)
+		})
+	}
 }
 
 // A replica that cannot serve a search right now costs the search one request:

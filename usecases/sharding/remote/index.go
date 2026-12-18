@@ -39,6 +39,7 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/objects"
+	"github.com/weaviate/weaviate/usecases/queryadmission"
 )
 
 type Index struct {
@@ -528,22 +529,47 @@ func (ri *Index) queryReplicas(
 		pending = append(slices.Delete(pending, i, i+1), localNode)
 	}
 
+	// A failed search returns a shed, which tells the client to back off, over a
+	// peer's error, and that over the local replica's, which is why it went remote.
+	rank := func(replica string, err error) int {
+		switch {
+		case errors.Is(err, queryadmission.ErrOverloaded):
+			return 2
+		case replica != localNode:
+			return 1
+		default:
+			return 0
+		}
+	}
+	last := make(map[string]error, len(replicas)) // each replica's latest error
+
 	// Each round asks every pending replica once and keeps those whose failure a
 	// retry can clear. Each replica gets the retries and time the client gave it.
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(len(replicas))*queryTimeout)
 	defer cancel()
 	queryRound := func() error {
 		var again []string
-		for _, node = range pending {
+		for _, replica := range pending {
 			if errC := ctx.Err(); errC != nil {
 				return backoff.Permanent(errC)
 			}
-			if resp, err = queryOne(node); err == nil {
+			res, errQ := queryOne(replica)
+			if errQ == nil {
+				resp, node = res, replica
 				return nil
 			}
+			last[replica] = errQ
 			var r interface{ Retryable() bool }
-			if errors.As(err, &r) && r.Retryable() {
-				again = append(again, node)
+			if errors.As(errQ, &r) && r.Retryable() {
+				again = append(again, replica)
+			}
+		}
+		best := -1
+		for _, replica := range replicas {
+			if errR, ok := last[replica]; ok {
+				if k := rank(replica, errR); k > best {
+					best, node, err = k, replica, errR
+				}
 			}
 		}
 		if pending = again; len(pending) == 0 {
