@@ -49,11 +49,10 @@ type Manager struct {
 
 	// localNodeID is embedded in node-reached-state broadcasts so peers
 	// know who reported.
-	localNodeID                  string
-	submitNodeReached            func(ctx context.Context, req *cmd.ReplicationNodeReachedStateRequest) error
-	inflightDrainer              func(ctx context.Context, class, shard string) error
-	inflightDrainFailuresCounter prometheus.Counter
-	planChanged                  func()
+	localNodeID       string
+	submitNodeReached func(ctx context.Context, req *cmd.ReplicationNodeReachedStateRequest) error
+	inflightDrainer   func(ctx context.Context, class, shard string) error
+	planChanged       func()
 
 	// ctx is cancelled by Close to stop in-flight broadcast/drain retry loops on
 	// shutdown (the drain otherwise retries until the op is drained or terminal).
@@ -72,11 +71,6 @@ func NewManager(schemaReader schema.SchemaReader, nodeSelector cluster.NodeSelec
 		nodeSelector:   nodeSelector,
 		ctx:            ctx,
 		cancel:         cancel,
-		inflightDrainFailuresCounter: prometheus.NewCounter(prometheus.CounterOpts{
-			Namespace: "weaviate",
-			Name:      "inflight_drain_failures_total",
-			Help:      "Total number of failures to drain in-flight writes before transitioning to INTEGRATING or DEHYDRATING state",
-		}),
 	}
 }
 
@@ -193,7 +187,6 @@ func (m *Manager) drainInflight(opID uint64) error {
 		err := m.inflightDrainer(ctx, class, shard)
 		cancel()
 		if err != nil {
-			m.inflightDrainFailuresCounter.Inc()
 			m.logger.WithFields(logrus.Fields{
 				"op_id":   opID,
 				"node_id": m.localNodeID,
