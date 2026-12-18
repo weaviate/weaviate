@@ -53,6 +53,10 @@ type Replicator interface {
 		roots map[string]hashtree.Digest) (divergingShards []string, err error)
 	FindUUIDs(ctx context.Context, indexName, shardName string, filters *filters.LocalFilter, limit int) ([]strfmt.UUID, error)
 	CountObjects(ctx context.Context, indexName, shardName string) (int, error)
+	// LocalCollectionObjectCount sums the object counts of the shards of index
+	// that this node owns. This node owns a shard when it is the shard's first
+	// replica that appears in answering.
+	LocalCollectionObjectCount(ctx context.Context, index string, answering []string, schemaVersion uint64) (int64, error)
 
 	// CreateAsyncCheckpoint: createdAt is the initiator's value, propagated unchanged.
 	CreateAsyncCheckpoint(ctx context.Context, className string, shardNames []string, cutoffMs int64, createdAt time.Time) error

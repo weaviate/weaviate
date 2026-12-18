@@ -250,7 +250,8 @@ func (s *serverState) admit(method string) error {
 		pbv0.Weaviate_Search_FullMethodName,
 		pbv1.Weaviate_Search_FullMethodName,
 		pbv1.Weaviate_Aggregate_FullMethodName,
-		pbv1.Weaviate_TenantsGet_FullMethodName:
+		pbv1.Weaviate_TenantsGet_FullMethodName,
+		pbv1.Weaviate_CollectionObjectCount_FullMethodName:
 
 		if s.ServerConfig.Config.OperationalMode.Get() == config.WRITE_ONLY {
 			err = config.ErrWriteOnlyModeEnabled

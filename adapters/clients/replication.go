@@ -471,6 +471,13 @@ func (c *replicationClient) CountObjects(ctx context.Context, host string, index
 	return resp, err
 }
 
+// LocalCollectionObjectCount exists only so replicationClient satisfies replica.Client.
+// The server never calls it: switchReplicationClient sends this call over gRPC
+// whatever replication_grpc_enabled is set to, and there is no REST route.
+func (c *replicationClient) LocalCollectionObjectCount(context.Context, string, string, []string, uint64) (int64, error) {
+	return 0, errors.New("LocalCollectionObjectCount is served over gRPC only")
+}
+
 func asyncCheckpointURL(host, index string, shards []string, includeShardsInQuery bool) string {
 	u := url.URL{
 		Scheme: "http",

@@ -189,6 +189,11 @@ type RClient interface {
 
 	CountObjects(ctx context.Context, host, index, shard string) (int, error)
 
+	// LocalCollectionObjectCount returns the object count of the shards of index
+	// that host owns. Host's node owns a shard when it is the shard's first
+	// replica that appears in answering.
+	LocalCollectionObjectCount(ctx context.Context, host, index string, answering []string, schemaVersion uint64) (int64, error)
+
 	// Async-checkpoint RPCs: createdAt is the initiator's value, propagated unchanged.
 	GetAsyncCheckpointStatus(ctx context.Context, host, index string, shardNames []string) (map[string]AsyncCheckpointShardStatus, error)
 	CreateAsyncCheckpoint(ctx context.Context, host, index string, shardNames []string, cutoffMs int64, createdAt time.Time) error
@@ -224,6 +229,14 @@ func (fc FinderClient) FullRead(ctx context.Context,
 	numRetries int,
 ) (Replica, error) {
 	return fc.cl.FetchObject(ctx, host, index, shard, id, props, additional, numRetries, fc.schemaVersion())
+}
+
+// LocalCollectionObjectCount asks host for the object count of the shards of
+// index it owns among answering.
+func (fc FinderClient) LocalCollectionObjectCount(ctx context.Context,
+	host, index string, answering []string,
+) (int64, error) {
+	return fc.cl.LocalCollectionObjectCount(ctx, host, index, answering, fc.schemaVersion())
 }
 
 func (fc FinderClient) HashTreeLevel(ctx context.Context,

@@ -161,6 +161,15 @@ func (c *routingReplicationClient) CountObjects(ctx context.Context, host, index
 	return c.remote.CountObjects(ctx, host, index, shard)
 }
 
+func (c *routingReplicationClient) LocalCollectionObjectCount(ctx context.Context, host, index string,
+	answering []string, schemaVersion uint64,
+) (int64, error) {
+	if c.isLocal(host) {
+		return c.local.LocalCollectionObjectCount(ctx, index, answering, schemaVersion)
+	}
+	return c.remote.LocalCollectionObjectCount(ctx, host, index, answering, schemaVersion)
+}
+
 func (c *routingReplicationClient) GetAsyncCheckpointStatus(ctx context.Context, host, index string,
 	shardNames []string,
 ) (map[string]replica.AsyncCheckpointShardStatus, error) {

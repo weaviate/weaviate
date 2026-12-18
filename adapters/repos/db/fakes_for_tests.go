@@ -484,6 +484,10 @@ func (f *FakeReplicationClient) CountObjects(ctx context.Context, host string, i
 	return 0, nil
 }
 
+func (f *FakeReplicationClient) LocalCollectionObjectCount(ctx context.Context, host, index string, answering []string, schemaVersion uint64) (int64, error) {
+	return 0, nil
+}
+
 func (f *FakeReplicationClient) PutObject(ctx context.Context, host, index, shard, requestID string,
 	obj *storobj.Object, schemaVersion uint64,
 ) (replica.SimpleResponse, error) {

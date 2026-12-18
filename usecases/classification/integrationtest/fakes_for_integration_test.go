@@ -647,6 +647,10 @@ func (c *fakeReplicationClient) CountObjects(ctx context.Context, host, index, s
 	return 0, nil
 }
 
+func (c *fakeReplicationClient) LocalCollectionObjectCount(ctx context.Context, host, index string, answering []string, schemaVersion uint64) (int64, error) {
+	return 0, nil
+}
+
 func (c *fakeReplicationClient) CreateAsyncCheckpoint(_ context.Context, _, _ string, _ []string, _ int64, _ time.Time) error {
 	return nil
 }

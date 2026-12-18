@@ -360,6 +360,11 @@ type Index struct {
 	asyncReplicationScheduler    *AsyncReplicationScheduler
 	// unloadedCheckpoints answers the async-checkpoint protocol for shards that are not loaded, from their persisted .ht root.
 	unloadedCheckpoints unloadedCheckpointRegistry
+	// objectCounts holds the object counts of shards that are not loaded. It is
+	// nil on an Index not built by NewIndex.
+	objectCounts *objectCountStore
+	// gatheringObjectCounts is set while gatherObjectCounts runs.
+	gatheringObjectCounts atomic.Bool
 
 	shardLoadLimiter  *loadlimiter.LoadLimiter
 	bucketLoadLimiter *loadlimiter.LoadLimiter
@@ -507,6 +512,7 @@ func NewIndex(
 		bitmapBufPool:           bitmapBufPool,
 		tenantsManager:          tenantsManager,
 	}
+	index.objectCounts = newObjectCountStore(index.path())
 	index.vectorIndexUserConfigs = index.withoutUnindexableTargetVectors(vectorIndexUserConfigs)
 	index.closeRequestedCtx, index.signalCloseRequested = context.WithCancelCause(context.Background())
 	index.stopwordProvider.Store(stopwords.NewProvider(sd, presetDetectors))
@@ -540,6 +546,7 @@ func NewIndex(
 	if err := os.MkdirAll(index.path(), os.ModePerm); err != nil {
 		return nil, fmt.Errorf("init index %q: %w", index.ID(), err)
 	}
+	index.openObjectCounts()
 
 	// Remove the snapshots root to clean up any bucket snapshots left behind
 	// by operations that were interrupted (e.g. server crash). This runs once
@@ -552,6 +559,9 @@ func NewIndex(
 	}
 
 	if err := index.initAndStoreShards(ctx, class, promMetrics); err != nil {
+		// No caller closes an index that NewIndex did not return. bbolt holds
+		// a file lock while the store is open.
+		index.closeObjectCounts()
 		return nil, err
 	}
 
@@ -649,6 +659,9 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 						return err
 					}
 					i.shards.Store(shardName, lazyShard)
+					// Delete the stored count only after the shard is in the map. A count
+					// request that finds no stored count then finds the shard there.
+					i.forgetObjectCount(shardName)
 					startupShards.eager.Add(1)
 					return nil
 				}
@@ -668,6 +681,7 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 				promMetrics.NewLoadedShard()
 				newShard.metricsRegistered.Store(true)
 				i.shards.Store(shardName, newShard)
+				i.forgetObjectCount(shardName)
 				startupShards.eager.Add(1)
 				return nil
 			}
@@ -1348,9 +1362,19 @@ func (i *Index) withEachLoadedShard(f func(name string, shard ShardLike) error) 
 }
 
 // publishShard makes the shard visible under shardName, reconciling it against
-// the resource-pressure flag it may have read before becoming visible.
+// the resource-pressure flag it may have read before becoming visible. A loaded
+// shard's stored object count is deleted once it is visible; a cold wrapper
+// keeps it.
 func (i *Index) publishShard(shardName string, shard ShardLike) {
 	i.shards.Store(shardName, shard)
+	switch s := shard.(type) {
+	case *Shard:
+		i.forgetObjectCount(shardName)
+	case *LazyLoadShard:
+		if s.currentShard() != nil {
+			i.forgetObjectCount(shardName)
+		}
+	}
 	i.db.reconcileShardResourcePressure(shardName, shard)
 }
 
@@ -3980,7 +4004,7 @@ func (i *Index) unloadLocalShard(ctx context.Context, shardName string, forSweep
 		}
 	}
 
-	shardLike, ok := i.shards.LoadAndDelete(shardName)
+	shardLike, ok := i.takeShardForShutdown(shardName)
 	if !ok {
 		return ShardUnloadOutcomeUnloaded, nil // shard was not found, nothing to unload
 	}
@@ -4620,6 +4644,9 @@ func (i *Index) drop() error {
 		}
 	}
 
+	// The count store's file is inside the directory renamed below.
+	i.closeObjectCounts()
+
 	// A backup in flight reads its staging copy, not these files. The rename
 	// must complete even after ctx expires, so it runs synchronously and only
 	// the RemoveAll runs async.
@@ -4712,6 +4739,7 @@ func (i *Index) dropShards(names []string) error {
 			// on this shard invalidates its usage record as it finishes, which
 			// re-creates the count, and the drop is what waits that reference out.
 			shardusage.ForgetComputedUsageGeneration(i.path(), name)
+			i.forgetObjectCount(name)
 			i.unloadedCheckpoints.clear(name)
 
 			return nil
@@ -4820,6 +4848,8 @@ func (i *Index) Shutdown(ctx context.Context) error {
 		}
 		return nil
 	}))
+	// Closed after the shards shut down, because their teardowns write to the count store.
+	i.closeObjectCounts()
 	ec.Add(waitForCycleStops(ctx, "shutdown", cycleStops))
 
 	return ec.ToErrorLimited(maxReportedErrors)

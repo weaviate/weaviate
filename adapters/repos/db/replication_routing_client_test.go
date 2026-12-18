@@ -56,7 +56,17 @@ func (r stubResolver) AllOtherClusterMembers(int) map[string]string {
 // panic if called, which also guards against unexpected fan-out.
 type recordingRemote struct {
 	replica.Client
-	calledHost string
+	calledHost      string
+	calledIndex     string
+	calledAnswering []string
+	calledVersion   uint64
+}
+
+func (r *recordingRemote) LocalCollectionObjectCount(_ context.Context, host, index string,
+	answering []string, schemaVersion uint64,
+) (int64, error) {
+	r.calledHost, r.calledIndex, r.calledAnswering, r.calledVersion = host, index, answering, schemaVersion
+	return 42, nil
 }
 
 func (r *recordingRemote) FetchObject(_ context.Context, host, _, _ string,
@@ -169,6 +179,17 @@ func TestLocalReplicationClient_remoteDelegation(t *testing.T) {
 		require.Len(t, resp.Errors, 1)
 		assert.Equal(t, "from-remote", resp.Errors[0].Msg)
 		assert.Equal(t, remoteHostAddr, remote.calledHost)
+	})
+
+	t.Run("LocalCollectionObjectCount", func(t *testing.T) {
+		c, remote := newRemoteOnlyClient(localHostAddr)
+		count, err := c.LocalCollectionObjectCount(context.Background(), remoteHostAddr, "C", []string{"n1", "n2"}, 7)
+		require.NoError(t, err)
+		assert.Equal(t, int64(42), count)
+		assert.Equal(t, remoteHostAddr, remote.calledHost)
+		assert.Equal(t, "C", remote.calledIndex)
+		assert.Equal(t, []string{"n1", "n2"}, remote.calledAnswering)
+		assert.Equal(t, uint64(7), remote.calledVersion)
 	})
 }
 

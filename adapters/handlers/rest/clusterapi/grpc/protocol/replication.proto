@@ -27,6 +27,7 @@ service ReplicationService {
   rpc CompareHashTreeRoots (CompareHashTreeRootsRequest) returns (CompareHashTreeRootsResponse);
   rpc CompareHashTreeRootsMulti (CompareHashTreeRootsMultiRequest) returns (CompareHashTreeRootsMultiResponse);
   rpc CountObjects (CountObjectsRequest) returns (CountObjectsResponse);
+  rpc LocalCollectionObjectCount (LocalCollectionObjectCountRequest) returns (LocalCollectionObjectCountResponse);
 
   // Async-checkpoint control plane; mirrors /replicas/indices/{class}/async-checkpoint.
   rpc CreateAsyncCheckpoint (CreateAsyncCheckpointRequest) returns (CreateAsyncCheckpointResponse);
@@ -333,6 +334,19 @@ message CountObjectsRequest {
 // CountObjectsResponse carries object count.
 message CountObjectsResponse {
   int32 count = 1;
+}
+
+// LocalCollectionObjectCount counts the objects in the shards of an index that
+// the receiving node owns. A node owns a shard when it is the shard's first
+// replica that appears in answering_nodes.
+message LocalCollectionObjectCountRequest {
+  string index = 1;
+  repeated string answering_nodes = 2;
+  uint64 schema_version = 3;
+}
+
+message LocalCollectionObjectCountResponse {
+  int64 count = 1;
 }
 
 // ── Async-checkpoint requests / responses ────────────────────────────────────

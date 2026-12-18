@@ -664,10 +664,12 @@ func getIndexFilenames(rootDir, indexName string) ([]string, error) {
 		}
 		return nil, err
 	}
-	if len(indexRoot) == 0 {
-		return nil, fmt.Errorf("index root length is 0")
+	// The index directory also holds the count store's file.
+	shardDirs := slices.DeleteFunc(indexRoot, func(e os.DirEntry) bool { return !e.IsDir() })
+	if len(shardDirs) == 0 {
+		return nil, fmt.Errorf("index root holds no shard directory")
 	}
-	shardFiles, err := os.ReadDir(path.Join(rootDir, indexName, indexRoot[0].Name()))
+	shardFiles, err := os.ReadDir(path.Join(rootDir, indexName, shardDirs[0].Name()))
 	if err != nil {
 		return filenames, err
 	}

@@ -174,7 +174,7 @@ func (Boost_DecayCurve) EnumDescriptor() ([]byte, []int) {
 
 type SearchRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// required
+	//required
 	Collection string `protobuf:"bytes,1,opt,name=collection,proto3" json:"collection,omitempty"`
 	// parameters
 	Tenant           string            `protobuf:"bytes,10,opt,name=tenant,proto3" json:"tenant,omitempty"`
@@ -533,9 +533,9 @@ func (x *VectorIndexParams) GetFilterStrategy() FilterStrategy {
 }
 
 type VectorIndexParamsForTarget struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	Target string `protobuf:"bytes,1,opt,name=target,proto3" json:"target,omitempty"`
-	Params        *VectorIndexParams `protobuf:"bytes,2,opt,name=params,proto3" json:"params,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Target        string                 `protobuf:"bytes,1,opt,name=target,proto3" json:"target,omitempty"`
+	Params        *VectorIndexParams     `protobuf:"bytes,2,opt,name=params,proto3" json:"params,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

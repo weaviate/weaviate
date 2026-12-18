@@ -767,6 +767,32 @@ func (c *grpcReplicationClient) CountObjects(ctx context.Context, host, index, s
 	return int(resp.Count), nil
 }
 
+func (c *grpcReplicationClient) LocalCollectionObjectCount(ctx context.Context,
+	host, index string, answering []string, schemaVersion uint64,
+) (int64, error) {
+	client, err := c.getClient(host)
+	if err != nil {
+		return 0, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, QUERY_TIMEOUT_VALUE*time.Second)
+	defer cancel()
+
+	resp, err := client.LocalCollectionObjectCount(ctx, &protocol.LocalCollectionObjectCountRequest{
+		Index:          index,
+		AnsweringNodes: answering,
+		SchemaVersion:  schemaVersion,
+	})
+	if err != nil {
+		if nrErr := asyncNotReadyGRPCError(err); nrErr != nil {
+			return 0, nrErr
+		}
+		return 0, fmt.Errorf("gRPC LocalCollectionObjectCount: %w", err)
+	}
+
+	return resp.GetCount(), nil
+}
+
 func (c *grpcReplicationClient) CreateAsyncCheckpoint(ctx context.Context,
 	host, index string, shardNames []string, cutoffMs int64, createdAt time.Time,
 ) error {

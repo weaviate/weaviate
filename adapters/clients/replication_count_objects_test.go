@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,4 +157,64 @@ func TestGRPCReplicationClient_CountObjects_ErrorClassification(t *testing.T) {
 			assert.Equal(t, tt.maintenance, errors.Is(err, replica.ErrReplicaMaintenance))
 		})
 	}
+}
+
+func TestLocalCollectionObjectCount(t *testing.T) {
+	const (
+		host    = "passthrough:bufnet"
+		version = uint64(7)
+		// count is too large for int32, so a reply cut to int32 would not match.
+		count = int64(1) << 40
+	)
+	answering := []string{"node1", "node2"}
+
+	// restReplica returns a REST client, its host, and the number of requests its server received.
+	restReplica := func(t *testing.T) (*replicationClient, string, *atomic.Int32) {
+		var calls atomic.Int32
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(ts.Close)
+		return newReplicationClient(t, ts.Client()), strings.TrimPrefix(ts.URL, "http://"), &calls
+	}
+
+	t.Run("gRPC round trip", func(t *testing.T) {
+		fake := newFakeGRPCReplicationServer(t)
+		fake.localCollectionObjectCount = count
+		client, cleanup := setupGRPCTestServer(t, fake)
+		defer cleanup()
+
+		got, err := client.LocalCollectionObjectCount(t.Context(), host, "C1", answering, version)
+		require.NoError(t, err)
+		assert.Equal(t, count, got)
+		req := fake.lastLocalCollectionObjectCountReq.Load()
+		require.NotNil(t, req)
+		assert.Equal(t, "C1", req.GetIndex())
+		assert.Equal(t, answering, req.GetAnsweringNodes())
+		assert.Equal(t, version, req.GetSchemaVersion())
+	})
+
+	t.Run("Switch routing", func(t *testing.T) {
+		fake := newFakeGRPCReplicationServer(t)
+		fake.localCollectionObjectCount = count
+		grpcClient, cleanup := setupGRPCTestServer(t, fake)
+		defer cleanup()
+		restClient, _, restCalls := restReplica(t)
+		sw := NewSwitchReplicationClient(grpcClient, restClient, func() bool { return false })
+
+		got, err := sw.LocalCollectionObjectCount(t.Context(), host, "C1", answering, version)
+		require.NoError(t, err)
+		assert.Equal(t, count, got)
+		assert.NotNil(t, fake.lastLocalCollectionObjectCountReq.Load(), "the call must go over gRPC")
+		assert.Zero(t, restCalls.Load(), "the call must not go over REST")
+	})
+
+	t.Run("REST client sends nothing", func(t *testing.T) {
+		restClient, restHost, restCalls := restReplica(t)
+
+		_, err := restClient.LocalCollectionObjectCount(t.Context(), restHost, "C1", answering, version)
+		require.Error(t, err)
+		assert.Zero(t, restCalls.Load())
+	})
 }

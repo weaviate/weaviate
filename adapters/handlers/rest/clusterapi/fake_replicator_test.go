@@ -114,6 +114,10 @@ func (f *fakeReplicator) CountObjects(ctx context.Context, index, shard string) 
 	return 0, nil
 }
 
+func (f *fakeReplicator) LocalCollectionObjectCount(ctx context.Context, index string, answering []string, schemaVersion uint64) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeReplicator) CompareDigests(ctx context.Context, className, shardName string, digests []types.RepairDigest) ([]types.RepairDigest, error) {
 	return nil, nil
 }

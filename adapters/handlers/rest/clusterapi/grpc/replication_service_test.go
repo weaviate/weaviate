@@ -454,6 +454,23 @@ func TestDigestObjectsInRangeEncoding(t *testing.T) {
 	}
 }
 
+func TestLocalCollectionObjectCount(t *testing.T) {
+	t.Run("passes the request through", func(t *testing.T) {
+		const version = uint64(7)
+		answering := []string{"node1", "node2"}
+		mockReplicator := replicaTypes.NewMockReplicator(t)
+		mockReplicator.EXPECT().LocalCollectionObjectCount(mock.Anything, "C1", answering, version).
+			Return(int64(1)<<40, nil).Once()
+		svc := &ReplicationService{server: mockReplicator}
+
+		resp, err := svc.LocalCollectionObjectCount(t.Context(), &pb.LocalCollectionObjectCountRequest{
+			Index: "C1", AnsweringNodes: answering, SchemaVersion: version,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int64(1)<<40, resp.GetCount())
+	})
+}
+
 // TestReplicaReadsHandOnTheSchemaVersion checks that each replica read hands
 // the sender's class version from the request to the replicator.
 func TestReplicaReadsHandOnTheSchemaVersion(t *testing.T) {

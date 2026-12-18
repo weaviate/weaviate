@@ -91,6 +91,10 @@ type fakeGRPCReplicationServer struct {
 
 	countObjectsErr error
 
+	// localCollectionObjectCount is returned by LocalCollectionObjectCount; the last request is captured.
+	localCollectionObjectCount        int64
+	lastLocalCollectionObjectCountReq atomic.Pointer[pb.LocalCollectionObjectCountRequest]
+
 	compareRootsMultiErr     error
 	compareRootsMultiHandler func(*pb.CompareHashTreeRootsMultiRequest) (*pb.CompareHashTreeRootsMultiResponse, error)
 	compareRootsMultiCalls   atomic.Int32
@@ -305,6 +309,11 @@ func (f *fakeGRPCReplicationServer) CountObjects(context.Context, *pb.CountObjec
 		return nil, f.countObjectsErr
 	}
 	return &pb.CountObjectsResponse{Count: 7}, nil
+}
+
+func (f *fakeGRPCReplicationServer) LocalCollectionObjectCount(_ context.Context, req *pb.LocalCollectionObjectCountRequest) (*pb.LocalCollectionObjectCountResponse, error) {
+	f.lastLocalCollectionObjectCountReq.Store(req)
+	return &pb.LocalCollectionObjectCountResponse{Count: f.localCollectionObjectCount}, nil
 }
 
 func (f *fakeGRPCReplicationServer) OverwriteObjects(_ context.Context, req *pb.OverwriteObjectsRequest) (*pb.OverwriteObjectsResponse, error) {
