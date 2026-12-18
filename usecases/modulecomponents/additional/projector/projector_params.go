@@ -13,6 +13,14 @@ package projector
 
 import "github.com/weaviate/weaviate/entities/errorcompounder"
 
+// t-SNE allocates several n×n matrices and runs n² × dimensions work per
+// iteration, so every input that scales it is capped.
+const (
+	maxInputSize  = 1000
+	maxIterations = 1000
+	maxDimensions = 3
+)
+
 type Params struct {
 	Enabled          bool
 	Algorithm        *string // optional parameter
@@ -43,20 +51,28 @@ func (p *Params) validate(inputSize, dims int) error {
 		ec.Addf("algorithm %s is not supported: must be one of: tsne", *p.Algorithm)
 	}
 
+	if inputSize > maxInputSize {
+		ec.Addf("featureProjection supports at most %d results, got: %d", maxInputSize, inputSize)
+	}
+
 	if *p.Perplexity >= inputSize {
 		ec.Addf("perplexity must be smaller than amount of items: %d >= %d", *p.Perplexity, inputSize)
 	}
 
-	if *p.Iterations < 1 {
-		ec.Addf("iterations must be at least 1, got: %d", *p.Iterations)
+	if inputSize > 1 && *p.Perplexity < 1 {
+		ec.Addf("perplexity must be at least 1, got: %d", *p.Perplexity)
+	}
+
+	if *p.Iterations < 1 || *p.Iterations > maxIterations {
+		ec.Addf("iterations must be between 1 and %d, got: %d", maxIterations, *p.Iterations)
 	}
 
 	if *p.LearningRate < 1 {
 		ec.Addf("learningRate must be at least 1, got: %d", *p.LearningRate)
 	}
 
-	if *p.Dimensions < 1 {
-		ec.Addf("dimensions must be at least 1, got: %d", *p.Dimensions)
+	if *p.Dimensions < 1 || *p.Dimensions > maxDimensions {
+		ec.Addf("dimensions must be between 1 and %d, got: %d", maxDimensions, *p.Dimensions)
 	}
 
 	if *p.Dimensions >= dims {

@@ -106,9 +106,13 @@ func diversifyResults(ctx context.Context, selection *searchparams.Selection,
 		return nil, fmt.Errorf("mmr: %w", err)
 	}
 
+	// A min distance makes the page the whole output: backfilling would hand the
+	// dropped near-duplicates straight back to a short page.
+	pageOnly := selection.MMR.MinDistance > 0
+
 	// Fill the slots past the page with the unselected candidates in their
 	// original relevance order, preserving the full-length output contract.
-	if len(selectedIDs) < diverseCount {
+	if !pageOnly && len(selectedIDs) < diverseCount {
 		chosen := make([]bool, diverseCount)
 		for _, id := range selectedIDs {
 			chosen[id] = true
@@ -129,6 +133,9 @@ func diversifyResults(ctx context.Context, selection *searchparams.Selection,
 	out := make([]search.Result, 0, len(results))
 	next := 0
 	for i := range results {
+		if pageOnly && i >= pageSize(selection.MMR, len(results)) {
+			break
+		}
 		if hasVector[i] {
 			if next < len(mmrOrder) {
 				out = append(out, mmrOrder[next])
@@ -145,10 +152,7 @@ func diversifyResults(ctx context.Context, selection *searchparams.Selection,
 // positions — the number of diversified candidates the page can consume.
 // Vectorless results keep their slot, so positions map 1:1 to the input.
 func pageVectorSlots(hasVector []bool, mmr *searchparams.SelectionMMR, n int) int {
-	limit := n
-	if l := int(mmr.Limit); l > 0 && l < limit {
-		limit = l
-	}
+	limit := pageSize(mmr, n)
 	slots := 0
 	for i := 0; i < limit; i++ {
 		if hasVector[i] {
@@ -156,6 +160,14 @@ func pageVectorSlots(hasVector []bool, mmr *searchparams.SelectionMMR, n int) in
 		}
 	}
 	return slots
+}
+
+// pageSize is MMR.Limit capped at the n available results.
+func pageSize(mmr *searchparams.SelectionMMR, n int) int {
+	if l := int(mmr.Limit); l > 0 && l < n {
+		return l
+	}
+	return n
 }
 
 func resultVector(r *search.Result, targetVector string) ([]float32, bool) {

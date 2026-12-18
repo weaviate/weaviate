@@ -64,6 +64,44 @@ func TestVectors(t *testing.T) {
 			},
 			expErr: true,
 		},
+		"named vector without an index because its name escapes the shard is rejected": {
+			class: &models.Class{
+				VectorConfig: map[string]models.VectorConfig{
+					"first":            {VectorIndexType: "hnsw"},
+					"../../../escaped": {VectorIndexType: "hnsw"},
+				},
+			},
+			obj: &models.Object{
+				Vectors: models.Vectors{"first": []float32{1, 2, 3}, "../../../escaped": []float32{1, 2, 3}},
+			},
+			expErr: true,
+		},
+		"named vector with an invalid name that is safe on disk is accepted": {
+			class: &models.Class{
+				VectorConfig: map[string]models.VectorConfig{
+					"first":  {VectorIndexType: "hnsw"},
+					"my-vec": {VectorIndexType: "hnsw"},
+				},
+			},
+			obj: &models.Object{
+				Vectors: models.Vectors{"my-vec": []float32{1, 2, 3}},
+			},
+			expErr: false,
+		},
+		"legacy vector for the only named vector, which has no index, is rejected": {
+			class: &models.Class{
+				VectorConfig: map[string]models.VectorConfig{"../../../escaped": {VectorIndexType: "hnsw"}},
+			},
+			obj:    &models.Object{Vector: []float32{1, 2, 3}},
+			expErr: true,
+		},
+		"legacy vector for the only named vector, which was dropped, is rejected": {
+			class: &models.Class{
+				VectorConfig: map[string]models.VectorConfig{"dropped": {VectorIndexType: "none"}},
+			},
+			obj:    &models.Object{Vector: []float32{1, 2, 3}},
+			expErr: true,
+		},
 		"dropped named vector target is rejected": {
 			// The receiving node must reject dropped targets itself: the
 			// shard-level reject runs on the owner, whose schema view can trail

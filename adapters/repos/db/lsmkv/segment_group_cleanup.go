@@ -535,7 +535,7 @@ func (c *segmentCleanerCommon) cleanupOnce(shouldAbort cyclemanager.ShouldAbortC
 
 		oldSegment := segments[candidateIdx]
 		segmentId := segmentID(oldSegment.getPath())
-		tmpSegmentPath = c.sg.tmpSegmentPath(oldSegment, segmentId)
+		tmpSegmentPath = cleanedSegmentTmpPath(oldSegment)
 		start := time.Now()
 		c.sg.logger.WithFields(logrus.Fields{
 			"action":       "lsm_cleanup",
@@ -831,7 +831,7 @@ func (c *segmentCleanerCommon) cleanPendingSegmentToTmp(segID string,
 	}
 
 	oldSegment := segments[idx]
-	tmpPath = c.sg.tmpSegmentPath(oldSegment, segID)
+	tmpPath = cleanedSegmentTmpPath(oldSegment)
 
 	file, err := os.Create(tmpPath)
 	if err != nil {
@@ -876,16 +876,11 @@ func (c *segmentCleanerCommon) cleanPendingSegmentToTmp(segID string,
 	return idx, tmpPath, true, nil
 }
 
-// tmpSegmentPath returns the .tmp path a cleaned/rewritten segment with the given
-// id writes to, before replaceSegment's stripTmpExtensions renames it to its final
-// name. Both cleanup paths (heuristic and edit-ops) MUST derive this identically —
-// any divergence makes the rename silently mismatch — so they share this helper.
-func (sg *SegmentGroup) tmpSegmentPath(seg Segment, id string) string {
-	filename := "segment-" + id + ".db.tmp"
-	if sg.writeSegmentInfoIntoFileName {
-		filename = "segment-" + id + segmentExtraInfo(seg.getLevel(), seg.getStrategy()) + ".db.tmp"
-	}
-	return filepath.Join(sg.dir, filename)
+// cleanedSegmentTmpPath names the file cleanupOnce and cleanPendingSegmentToTmp
+// rewrite seg into, so replaceSegment renames it over seg's own .db. A name built
+// from writeSegmentInfoIntoFileName would leave the old .db to load on restart.
+func cleanedSegmentTmpPath(seg Segment) string {
+	return seg.getPath() + ".tmp"
 }
 
 func (c *segmentCleanerCommon) markRowsDone(rows []PendingSegment) error {

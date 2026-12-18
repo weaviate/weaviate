@@ -1632,7 +1632,8 @@ func TestGetRolesForUserOrGroupDuringRestore(t *testing.T) {
 
 // TestWholeTableReadsDuringRemoval pins that a read of every p or g row does not
 // share memory with a concurrent RemovePermissions or RevokeRolesForUser, which
-// casbin applies in place. Only a -race run can fail it.
+// casbin applies in place. Both restoreLock and the copies in copyPolicies and
+// copyGroupingPolicies prevent that, so only a -race run with both gone can fail it.
 func TestWholeTableReadsDuringRemoval(t *testing.T) {
 	tests := []struct {
 		name string

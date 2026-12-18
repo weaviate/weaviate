@@ -713,6 +713,18 @@ func (m *Metrics) PutObjectDetermineStatus(start time.Time) {
 	}).Observe(float64(took) / float64(time.Millisecond))
 }
 
+// DocIDLockWait records how long a write waited for its object's docIdLock.
+func (m *Metrics) DocIDLockWait(operation string, start time.Time) {
+	if !m.monitoring {
+		return
+	}
+
+	m.objectTime.With(prometheus.Labels{
+		"operation": operation,
+		"step":      "docid_lock_wait",
+	}).Observe(float64(time.Since(start)) / float64(time.Millisecond))
+}
+
 func (m *Metrics) PutObjectUpsertObject(start time.Time) {
 	took := time.Since(start)
 	m.logger.WithField("action", "store_object_store_upsert_object_data").

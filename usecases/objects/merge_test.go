@@ -1027,3 +1027,75 @@ func Test_vectorEqual(t *testing.T) {
 		})
 	}
 }
+
+// A stored object can carry a vector whose name has no index. No module
+// computes it, so a PATCH must send the stored vector along unchanged,
+// whatever its vectorizer; the shard stores it without indexing it.
+func Test_MergeObject_KeepsVectorWithoutIndex(t *testing.T) {
+	t.Parallel()
+	const (
+		cls         = "PoisonedZoo"
+		unindexable = "../../../escaped"
+	)
+	uuid := strfmt.UUID("dd59815b-142b-4c54-9b12-482434bd54cb")
+	noneVectorizer := map[string]interface{}{config.VectorizerModuleNone: map[string]interface{}{}}
+	moduleVectorizer := map[string]interface{}{"text2vec-contextionary": map[string]interface{}{}}
+
+	tests := []struct {
+		name       string
+		vectorizer map[string]interface{}
+		update     *models.Object
+		// nil keeps the stored vectors as they are
+		wantVectors models.Vectors
+	}{
+		{
+			name:        "none vectorizer, sibling vector updated",
+			vectorizer:  noneVectorizer,
+			update:      &models.Object{Class: cls, ID: uuid, Vectors: models.Vectors{"good": []float32{7, 8, 9}}},
+			wantVectors: models.Vectors{"good": []float32{7, 8, 9}, unindexable: []float32{4, 5, 6}},
+		},
+		{
+			name:        "module vectorizer, sibling vector updated",
+			vectorizer:  moduleVectorizer,
+			update:      &models.Object{Class: cls, ID: uuid, Vectors: models.Vectors{"good": []float32{7, 8, 9}}},
+			wantVectors: models.Vectors{"good": []float32{7, 8, 9}, unindexable: []float32{4, 5, 6}},
+		},
+		{
+			name:       "module vectorizer, only a property updated",
+			vectorizer: moduleVectorizer,
+			update:     &models.Object{Class: cls, ID: uuid, Properties: map[string]interface{}{"name": "zoo2"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			class := &models.Class{
+				Class: cls,
+				VectorConfig: map[string]models.VectorConfig{
+					"good":      {Vectorizer: noneVectorizer, VectorIndexType: "hnsw", VectorIndexConfig: hnsw.UserConfig{}},
+					unindexable: {Vectorizer: tt.vectorizer, VectorIndexType: "hnsw", VectorIndexConfig: hnsw.UserConfig{}},
+				},
+				Properties: []*models.Property{{Name: "name", DataType: schema.DataTypeText.PropString()}},
+			}
+			m := newFakeGetManager(schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}})
+			m.timeSource = fakeTimeSource{}
+			m.repo.On("Object", cls, uuid, search.SelectProperties(nil), additional.Properties{}, "").
+				Return(&search.Result{
+					ClassName: cls,
+					ID:        uuid,
+					Schema:    map[string]interface{}{"name": "zoo"},
+					Vectors:   models.Vectors{"good": []float32{1, 2, 3}, unindexable: []float32{4, 5, 6}},
+				}, nil)
+			var merged MergeDocument
+			m.repo.On("Merge", mock.Anything).Run(func(args mock.Arguments) {
+				merged = args.Get(0).(MergeDocument)
+			}).Return(nil)
+			// The module provider skips a target without an index.
+			m.modulesProvider.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).Maybe().Return(nil, nil)
+
+			err := m.MergeObject(context.Background(), nil, tt.update, nil)
+			require.Nil(t, err)
+			assert.Equal(t, tt.wantVectors, merged.Vectors)
+		})
+	}
+}

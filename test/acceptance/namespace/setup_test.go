@@ -104,6 +104,7 @@ func TestMain(m *testing.M) {
 		WithDbUsers().
 		WithNamespaces().
 		WithMCP().
+		WithRef2VecCentroid().
 		WithOffloadS3("offloading", "us-west-1").
 		// Bounds the upload TestNamespaces_SuspendDuringOffloadAbort fails on
 		// purpose. The 120s default would hold the apply loop for two minutes;

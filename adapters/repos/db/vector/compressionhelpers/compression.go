@@ -401,7 +401,7 @@ func (compressor *quantizedVectorsCompressor[T]) PrefillCache(ctx context.Contex
 	}
 	it := NewParallelIterator(bucket,
 		parallel, compressor.loadId, compressor.quantizer.FromCompressedBytesWithSubsliceBuffer,
-		compressor.logger)
+		compressor.logger, WithExpectedCompressedLength(compressor.expectedCompressedLen()))
 	vecsCh, abortedCh := it.IterateAll(ctx)
 
 	for vectors := range vecsCh {
@@ -459,7 +459,7 @@ func (compressor *quantizedVectorsCompressor[T]) PrefillMultiCache(ctx context.C
 	}
 	it := NewParallelIterator(bucket,
 		parallel, compressor.loadId, compressor.quantizer.FromCompressedBytesWithSubsliceBuffer,
-		compressor.logger)
+		compressor.logger, WithExpectedCompressedLength(compressor.expectedCompressedLen()))
 	vecsCh, abortedCh := it.IterateAll(ctx)
 
 	for vectors := range vecsCh {

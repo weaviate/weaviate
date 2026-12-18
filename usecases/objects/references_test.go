@@ -1115,3 +1115,77 @@ func TestFindObjectForLooksUpClasslessBeaconsInPropertyTargets(t *testing.T) {
 		})
 	}
 }
+
+func TestFindObjectForReadsExplicitClassInSourceNamespace(t *testing.T) {
+	id := strfmt.UUID("a0b1c2d3-1e0d-42ae-bd52-ee09cb5f31cc")
+
+	tests := []struct {
+		name        string
+		source      string
+		beaconClass string
+		wantClass   string // "" means no repo call and a nil result
+	}{
+		{name: "short beacon class under a namespace", source: "customer1:Article", beaconClass: "Animal", wantClass: "customer1:Animal"},
+		{name: "same-namespace qualified beacon class", source: "customer1:Article", beaconClass: "customer1:Animal", wantClass: "customer1:Animal"},
+		{name: "other-namespace beacon class", source: "customer1:Article", beaconClass: "customer2:Animal"},
+		{name: "short beacon class from a global source", source: "Article", beaconClass: "Animal", wantClass: "Animal"},
+		{name: "namespaced beacon class from a global source", source: "Article", beaconClass: "customer1:Animal"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &fakeObjectFinder{}
+			want := &search.Result{ClassName: tt.wantClass, ID: id}
+			if tt.wantClass != "" {
+				repo.On("Object", tt.wantClass, id, mock.Anything, mock.Anything, "").Return(want, nil).Once()
+			}
+
+			res, err := findObjectFor(repo, &models.Class{Class: tt.source})(context.Background(), tt.beaconClass, "hasRef", id,
+				search.SelectProperties{}, additional.Properties{}, "")
+			require.NoError(t, err)
+			if tt.wantClass == "" {
+				require.Nil(t, res)
+				repo.AssertNotCalled(t, "Object", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+			} else {
+				require.Same(t, want, res)
+			}
+			repo.AssertExpectations(t)
+		})
+	}
+}
+
+func TestFindObjectForLooksUpClasslessBeaconsInSourceNamespace(t *testing.T) {
+	id := strfmt.UUID("a0b1c2d3-1e0d-42ae-bd52-ee09cb5f31cc")
+	source := &models.Class{Class: "customer1:Article", Properties: []*models.Property{
+		{Name: "hasRef", DataType: []string{"customer1:Alpha", "customer1:Beta"}},
+	}}
+
+	tests := []struct {
+		name     string
+		held     []string
+		expected string
+	}{
+		{name: "held by a property target", held: []string{"customer1:Secret", "customer1:Beta"}, expected: "customer1:Beta"},
+		{name: "held only outside the property targets", held: []string{"customer1:Secret"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &fakeObjectFinder{}
+			var results search.Results
+			for _, class := range tt.held {
+				results = append(results, search.Result{ClassName: class, ID: id})
+			}
+			repo.On("ObjectsByID", id, mock.Anything, mock.Anything, "", "customer1").Return(results, nil).Once()
+
+			res, err := findObjectFor(repo, source)(context.Background(), "", "hasRef", id,
+				search.SelectProperties{}, additional.Properties{}, "")
+			require.NoError(t, err)
+			if tt.expected == "" {
+				require.Nil(t, res)
+			} else {
+				require.NotNil(t, res)
+				require.Equal(t, tt.expected, res.ClassName)
+			}
+			repo.AssertExpectations(t)
+		})
+	}
+}

@@ -1094,6 +1094,10 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 		return errors.Wrap(err, "delete object from bucket")
 	}
 
+	// Out of the universe right after the row delete, so NotEqual cannot match an id the
+	// vector index still holds, and no later failure can strand it there.
+	s.bitmapFactory.RemoveIds(docID)
+
 	logTime := updateTime
 	if !deletionTime.IsZero() {
 		logTime = deletionTime.UnixMilli()

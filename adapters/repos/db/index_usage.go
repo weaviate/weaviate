@@ -89,12 +89,13 @@ func (i *Index) usageForCollection(ctx context.Context, shardReadSem *semaphore.
 	}
 
 	// A dropped vector index keeps its schema entry but loses its VectorIndexConfig,
-	// so there is nothing to report on. Filtering here, once per collection rather
-	// than once per shard, matches the loaded path, where the shard holds no such
-	// index to enumerate.
+	// and a vector whose name cannot be used in file names never gets an index, so
+	// there is nothing to report on for either. Filtering here, once per collection
+	// rather than once per shard, matches the loaded path, where the shard holds no
+	// such index to enumerate.
 	activeVectorConfigs := make(map[string]models.VectorConfig, len(vectorConfig))
 	for targetVector, cfg := range vectorConfig {
-		if modelsext.IsVectorIndexDropped(cfg) {
+		if modelsext.IsVectorIndexDropped(cfg) || i.isUnindexableTargetVector(targetVector) {
 			continue
 		}
 		activeVectorConfigs[targetVector] = cfg

@@ -19,6 +19,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	basesettings "github.com/weaviate/weaviate/usecases/modulecomponents/settings"
 )
 
@@ -49,7 +50,7 @@ var availableVerbosityValues = []string{
 }
 
 var (
-	DefaultOpenAIModel            = "gpt-5-mini"
+	DefaultOpenAIModel            = "gpt-6.1-terra"
 	DefaultOpenAIMaxTokens        = float64(8192)
 	DefaultOpenAIFrequencyPenalty = 0.0
 	DefaultOpenAIPresencePenalty  = 0.0
@@ -139,6 +140,9 @@ func (ic *classSettings) Validate(class *models.Class) error {
 	if ic.cfg == nil {
 		// we would receive a nil-config on cross-class requests, such as Explore{}
 		return errors.New("empty config")
+	}
+	if err := modulecomponents.ValidateAzureResourceName(ic.ResourceName()); err != nil {
+		return err
 	}
 
 	temperature := ic.Temperature()
@@ -278,6 +282,9 @@ func (ic *classSettings) Verbosity() *string {
 func (ic *classSettings) validateAzureConfig(resourceName string, deploymentId string) error {
 	if (resourceName == "" && deploymentId != "") || (resourceName != "" && deploymentId == "") {
 		return fmt.Errorf("both resourceName and deploymentId must be provided")
+	}
+	if err := modulecomponents.ValidateAzureDeploymentID(deploymentId); err != nil {
+		return err
 	}
 	return nil
 }

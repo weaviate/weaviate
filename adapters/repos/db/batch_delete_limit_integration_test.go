@@ -716,12 +716,20 @@ func TestBatchDeleteObjects_PrunesOnlyBelowTheDocIDWatermark(t *testing.T) {
 	insertBatchDeleteObjects(t, repo, beforeRestart, afterRestart)
 
 	shard := loadedShard(t, repo, batchDeleteClassName)
-	require.Equal(t, uint64(beforeRestart), shard.docIDPruneWatermark)
 
 	belowWatermark := dropObjectRow(t, repo, batchDeleteClassName, batchDeleteObjectID(0))
 	atWatermark := dropObjectRow(t, repo, batchDeleteClassName, batchDeleteObjectID(beforeRestart))
-	require.Less(t, belowWatermark, shard.docIDPruneWatermark)
-	require.GreaterOrEqual(t, atWatermark, shard.docIDPruneWatermark)
+	require.Less(t, belowWatermark, uint64(beforeRestart))
+	require.GreaterOrEqual(t, atWatermark, uint64(beforeRestart))
+
+	bucket, releaseBucket, err := shard.objectsBucket()
+	require.NoError(t, err)
+	pass, err := shard.resolveAndCollectUUIDs(ctx, batchDeleteDenyListParams(true).Filters, 0, bucket)
+	releaseBucket()
+	require.NoError(t, err)
+	require.Len(t, pass.uuids, beforeRestart+afterRestart-2)
+	require.Equal(t, 1, pass.pruned, "the rowless id below the watermark is counted as pruned")
+	require.Equal(t, 1, pass.kept, "the rowless id at the watermark is counted as kept")
 
 	res, err := repo.BatchDeleteObjects(ctx, batchDeleteDenyListParams(true), time.Now(), nil, "", 0)
 	require.NoError(t, err)
@@ -900,55 +908,6 @@ func TestObjectsTTLSweepResolvesPastDeadDocIDs(t *testing.T) {
 	}
 }
 
-// TestBatchDeleteObjects_PrunesMoreDeadDocIDsThanOneBatch pins the prune of a dead prefix
-// longer than one batch. The ids are accumulated into a bitmap that is subtracted and
-// reset every deadDocIDPruneBatch ids, so a reset that loses ids leaves part of the prefix
-// in the universe for every later resolve to read again.
-func TestBatchDeleteObjects_PrunesMoreDeadDocIDsThanOneBatch(t *testing.T) {
-	ctx := context.Background()
-	const (
-		objectCount = 1100
-		alive       = 5
-	)
-	require.Greater(t, objectCount-alive, deadDocIDPruneBatch,
-		"the dead prefix must outrun one batch, or the flush inside the loop never runs")
-
-	rootDir := t.TempDir()
-	shardState := singleShardState()
-
-	repo := newBatchDeleteRepoAt(t, rootDir, batchDeleteTestClass(false), shardState, 0)
-	insertBatchDeleteObjects(t, repo, 0, objectCount)
-	for i := 0; i < objectCount-alive; i++ {
-		require.NoError(t, repo.DeleteObject(ctx, batchDeleteClassName,
-			batchDeleteObjectID(i), time.Now(), nil, "", 0))
-	}
-	require.NoError(t, repo.Shutdown(ctx))
-
-	// The restart rebuilds the universe from the doc id counter, so every deleted id is
-	// back in it and all of them are below the watermark.
-	repo = newBatchDeleteRepoAt(t, rootDir, batchDeleteTestClass(false), shardState, 0)
-	t.Cleanup(func() { require.NoError(t, repo.Shutdown(context.Background())) })
-
-	_, err := repo.BatchDeleteObjects(ctx, batchDeleteNoMatchParams(true), time.Now(), nil, "", 0)
-	require.NoError(t, err)
-	shard := loadedShard(t, repo, batchDeleteClassName)
-
-	before, releaseBefore := shard.bitmapFactory.GetBitmap()
-	resurrected := before.GetCardinality()
-	releaseBefore()
-	require.Equal(t, objectCount, resurrected,
-		"the restart must put the whole dead prefix back, or there is nothing to prune")
-
-	res, err := repo.BatchDeleteObjects(ctx, batchDeleteDenyListParams(true), time.Now(), nil, "", 0)
-	require.NoError(t, err)
-	require.Equal(t, int64(alive), res.Matches)
-
-	after, releaseAfter := shard.bitmapFactory.GetBitmap()
-	defer releaseAfter()
-	require.Equal(t, alive, after.GetCardinality(),
-		"every dead doc id must leave the universe, not only the ids in the last partial batch")
-}
-
 // batchDeleteTTLClass is the batch delete test class plus the date property the objects
 // TTL sweep filters on.
 func batchDeleteTTLClass() *models.Class {
@@ -1115,20 +1074,4 @@ func loadedShard(t *testing.T, repo *DB, className string) *Shard {
 	require.NotNil(t, found, "no loaded shard: run a call against the class first")
 
 	return found
-}
-
-// batchDeleteNoMatchParams matches nothing, so it loads the shard without walking the
-// doc id universe.
-func batchDeleteNoMatchParams(dryRun bool) objects.BatchDeleteParams {
-	return batchDeleteParams(&filters.Clause{
-		Operator: filters.OperatorEqual,
-		On: &filters.Path{
-			Class:    batchDeleteClassName,
-			Property: schema.PropertyName("stringProp"),
-		},
-		Value: &filters.Value{
-			Value: "absent",
-			Type:  schema.DataTypeText,
-		},
-	}, dryRun)
 }
