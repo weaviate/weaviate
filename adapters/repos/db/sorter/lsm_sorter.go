@@ -75,7 +75,10 @@ func (s *lsmSorter) Sort(ctx context.Context, limit int, sort []filters.Sort) ([
 func (s *lsmSorter) sortAllByObjects(ctx context.Context, limit int, sort []filters.Sort) ([]uint64, error) {
 	count, err := s.bucket.Count(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("count object: %w", err)
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("count object: %w", err)
+		}
+		count = limit // the count only caps the result buffer
 	}
 	helper, err := s.createHelper(sort, validateLimit(limit, count))
 	if err != nil {

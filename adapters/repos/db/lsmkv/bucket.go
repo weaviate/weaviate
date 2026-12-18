@@ -1857,14 +1857,15 @@ func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previo
 ) (int, error) {
 	netCount := 0
 
-	// TODO: this uses regular get, given that this may be called quite commonly,
-	// we might consider building a pure Exists(), which skips reading the value
-	// and only checks for tombstones, etc.
 	for i, key := range stats.upsertKeys {
 		if i%contextCheckInterval == 0 && ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		if !b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments) {
+		exists, err := b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments)
+		if err != nil {
+			return 0, err
+		}
+		if !exists {
 			netCount++
 		}
 	}
@@ -1873,7 +1874,11 @@ func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previo
 		if i%contextCheckInterval == 0 && ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		if b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments) {
+		exists, err := b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments)
+		if err != nil {
+			return 0, err
+		}
+		if exists {
 			netCount--
 		}
 	}
@@ -1881,24 +1886,22 @@ func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previo
 	return netCount, nil
 }
 
-func (b *Bucket) existsOnDiskAndPreviousMemtable(previous *countStats, key []byte, segments []Segment) bool {
-	// exists in the previous memtable
+// existsOnDiskAndPreviousMemtable errors when the disk cannot answer: an exact
+// count must not guess.
+func (b *Bucket) existsOnDiskAndPreviousMemtable(previous *countStats, key []byte, segments []Segment) (bool, error) {
 	if previous.hasUpsert(key) {
-		return true
+		return true, nil
 	}
-	// deleted in the previous memtable
 	if previous.hasTombstone(key) {
-		return false
+		return false, nil
 	}
-	// check on disk
-	if _, err := b.disk.getWithSegmentList(key, segments); err != nil {
+	if err := b.disk.existsWithSegmentList(key, segments); err != nil {
 		if lsmkv.IsDeletedOrNotFound(err) {
-			return false
+			return false, nil
 		}
-		// assumes it does not exist in case of error
-		return false
+		return false, fmt.Errorf("Bucket::Count(): %w", err)
 	}
-	return true
+	return true, nil
 }
 
 func (b *Bucket) Shutdown(ctx context.Context) (err error) {

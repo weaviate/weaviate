@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -106,6 +107,43 @@ func TestIncomingProbeShardDataLoadedShard(t *testing.T) {
 				require.Equal(t, tc.wantData, hasData)
 				require.True(t, hosted)
 			}
+		})
+	}
+}
+
+// The probe only asks whether the shard holds data, so an exact count the disk
+// cannot answer falls back to the disk count rather than failing the probe.
+func TestIncomingProbeShardDataCountError(t *testing.T) {
+	cases := []struct {
+		name      string
+		diskCount int64
+		diskErr   error
+		wantData  bool
+		wantErr   string
+	}{
+		{name: "disk holds objects", diskCount: 3, wantData: true},
+		{name: "disk holds none"},
+		{name: "disk count fails too", diskErr: errors.New("disk count failed"), wantErr: "disk count failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			idx := newTestIndexForRecovery(t, &fakeSelfRecoveryOrch{})
+			idx.closingCtx = context.Background()
+			idx.shardCreateLocks = esync.NewKeyRWLocker()
+			shard := NewMockShardLike(t)
+			shard.EXPECT().preventShutdown().Return(func() {}, nil)
+			shard.EXPECT().ObjectCount(mock.Anything).Return(0, errors.New("segment cannot answer"))
+			shard.EXPECT().ObjectCountAsync(mock.Anything).Return(tc.diskCount, tc.diskErr)
+			idx.shards.Store("S", shard)
+
+			hasData, hosted, err := idx.IncomingProbeShardData(context.Background(), "S")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.wantData, hasData)
+			require.Equal(t, tc.wantErr == "", hosted)
 		})
 	}
 }
