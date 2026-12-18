@@ -95,6 +95,13 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 		return results[0], dists[0], nil
 	}
 
+	// Every combination but minimum reads one weight per target vector search. The
+	// check precedes the empty-results return so an empty shard refuses a mismatch too.
+	if targetCombination != nil && targetCombination.Type != dto.Minimum && len(targetCombination.Weights) != len(results) {
+		return nil, nil, fmt.Errorf("number of weights (%d) does not match number of target vector searches (%d)",
+			len(targetCombination.Weights), len(results))
+	}
+
 	allNil := true
 	for i := range results {
 		if len(results[i]) > 0 {
@@ -207,9 +214,6 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 				tmp.distance = min(tmp.distance, dists[i][j])
 			} else {
 				delete(localIDs, uid)
-				if len(targetCombination.Weights) != len(results) {
-					return nil, nil, fmt.Errorf("number of weights in join does not match number of results")
-				}
 				if !ok {
 					tmp = idAndDistance{docId: results[i][j], distance: 0}
 				}
