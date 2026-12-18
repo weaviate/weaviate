@@ -918,11 +918,12 @@ func (s *Shard) waitForMinimalHashTreeInitialization(ctx context.Context) error 
 
 // mayStopAsyncReplication cancels async replication, deregisters the shard, and drains (bounded).
 // With capture it returns the tree for the caller to persist only AFTER the store is durable: a .ht is trusted verbatim, so it must never over-represent the store.
-func (s *Shard) mayStopAsyncReplication(capture bool) hashtree.AggregatedHashTree {
+func (s *Shard) mayStopAsyncReplication(capture bool) (capturedHT hashtree.AggregatedHashTree) {
 	// A nil tree (async off, or a rebuild's disable→enable window) still requires
 	// the Deregister + drain below: an in-flight cycle from before the disable may
 	// be unwinding, and skipping the drain would let store teardown race it.
-	var capturedHT hashtree.AggregatedHashTree
+	// Deferred so a panic in the stop below still deregisters and drains, after the unlock.
+	defer func() { capturedHT = s.deregisterAndDrainAsyncReplication(capturedHT) }()
 	// Unlocked in a defer: a panic must not leave the lock held for the drop of the torn shard.
 	func() {
 		s.asyncReplicationRWMux.Lock()
@@ -942,10 +943,15 @@ func (s *Shard) mayStopAsyncReplication(capture bool) hashtree.AggregatedHashTre
 		s.clearAsyncCheckpointLocked()
 	}()
 
+	return capturedHT
+}
+
+// deregisterAndDrainAsyncReplication returns capturedHT, or nil when a worker outlives the drain.
+func (s *Shard) deregisterAndDrainAsyncReplication(capturedHT hashtree.AggregatedHashTree) hashtree.AggregatedHashTree {
 	// Deregister then drain: the bounded drain is the happens-before that no worker touches shard resources after this returns.
 	if s.index.asyncReplicationScheduler != nil {
 		if err := s.index.asyncReplicationScheduler.Deregister(s); err != nil {
-			s.index.logger.WithField("action", "async_replication").Error(err)
+			s.index.logger.WithField("action", "async_replication").Errorf("deregister from the async replication scheduler: %v", err)
 		}
 	}
 

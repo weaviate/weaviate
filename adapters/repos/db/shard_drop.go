@@ -116,6 +116,14 @@ func (s *Shard) drop() (err error) {
 		}
 	}()
 
+	// A panic before the async replication stop must still take the shard off the async replication scheduler.
+	asyncReplicationStopped := false
+	defer func() {
+		if !asyncReplicationStopped {
+			s.mayStopAsyncReplication(false)
+		}
+	}()
+
 	// Drain before anything is torn down.
 	if drainErr := s.drainRefsForDrop(); drainErr != nil {
 		s.index.logger.WithFields(logrus.Fields{
@@ -141,6 +149,7 @@ func (s *Shard) drop() (err error) {
 	s.clearDimensionMetrics() // not deleted in s.metrics.DeleteShardLabels
 
 	// persistHashtree=false: shard is being destroyed.
+	asyncReplicationStopped = true
 	s.mayStopAsyncReplication(false)
 
 	ctx, cancel := context.WithTimeout(context.TODO(), 20*time.Second)

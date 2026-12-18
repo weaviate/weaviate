@@ -411,6 +411,13 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 	}
 	defer s.markShardTornAfterPanic()
 	defer s.releaseCountedStatus()
+	// A panic before the async replication stop must still take the shard off the async replication scheduler.
+	asyncReplicationStopped := false
+	defer func() {
+		if !asyncReplicationStopped {
+			s.mayStopAsyncReplication(false)
+		}
+	}()
 	report := s.report.Load()
 	report.Shards().TeardownStarted(s.index.ID(), s.name)
 	s.shutdownRequested.Store(false)
@@ -454,6 +461,7 @@ func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 	).Unregister(ctx)
 	ec.Add(err)
 
+	asyncReplicationStopped = true
 	capturedHT := s.mayStopAsyncReplication(true)
 
 	_ = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
