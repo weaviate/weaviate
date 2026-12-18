@@ -22,6 +22,11 @@ import (
 	ent "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
+// ValidateUserConfigUpdate runs whenever a class update is applied, which
+// includes a node replaying its RAFT log. A check added here refuses updates
+// that older versions applied, so it has to hold for every update those
+// versions could have committed. A check that does not belongs in front of the
+// proposal instead, as ent.ValidateQuantizerUnchanged is.
 func ValidateUserConfigUpdate(initial, updated config.VectorIndexConfig) error {
 	initialParsed, ok := initial.(ent.UserConfig)
 	if !ok {
@@ -120,7 +125,10 @@ func (h *hnsw) UpdateUserConfig(updated config.VectorIndexConfig, callback func(
 
 	h.acornSearch.Store(parsed.FilterStrategy == ent.FilterStrategyAcorn)
 
-	if !parsed.PQ.Enabled && !parsed.BQ.Enabled && !parsed.SQ.Enabled && !parsed.RQ.Enabled {
+	// An index that restored its quantizer from the commit log is compressed
+	// whatever the config enables, see followRestoredQuantizer.
+	if !parsed.PQ.Enabled && !parsed.BQ.Enabled && !parsed.SQ.Enabled && !parsed.RQ.Enabled &&
+		h.restoredQuantizer == "" {
 		callback()
 		return nil
 	}
@@ -144,6 +152,7 @@ func (h *hnsw) UpdateUserConfig(updated config.VectorIndexConfig, callback func(
 	h.sqConfig = parsed.SQ
 	h.bqConfig = parsed.BQ
 	h.rqConfig = parsed.RQ
+	h.followRestoredQuantizer()
 	h.compressActionLock.Unlock()
 	if h.asyncIndexingEnabled {
 		callback()

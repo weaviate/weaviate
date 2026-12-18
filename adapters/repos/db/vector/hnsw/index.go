@@ -196,6 +196,11 @@ type hnsw struct {
 	sqConfig   ent.SQConfig
 	rqConfig   ent.RQConfig
 	rqActive   atomic.Bool
+	// restoredQuantizer names the quantizer that was restored from the commit
+	// log, and stays empty for an index that restored none. It is set while
+	// the index is constructed and only read after that. See
+	// followRestoredQuantizer.
+	restoredQuantizer string
 	// rescoring compressed vectors is disk-bound. On cold starts, we cannot
 	// rescore sequentially, as that would take very long. This setting allows us
 	// to define the rescoring concurrency.
