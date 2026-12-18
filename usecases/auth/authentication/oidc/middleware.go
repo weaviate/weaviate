@@ -13,6 +13,7 @@ package oidc
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -23,6 +24,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	errors "github.com/go-openapi/errors"
@@ -37,11 +40,17 @@ import (
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
+const (
+	// keyFetchTimeout bounds one whole key or discovery HTTP exchange.
+	keyFetchTimeout = 30 * time.Second
+	// keyRefetchInterval is the minimum time between two fetches of the same URL.
+	keyRefetchInterval = 10 * time.Second
+)
+
 // Client handles the OIDC setup at startup and provides a middleware to be
 // used with the goswagger API
 type Client struct {
 	Config            config.OIDC
-	verifier          *oidc.IDTokenVerifier
 	logger            logrus.FieldLogger
 	nsExister         namespaces.Exister
 	namespacesEnabled bool
@@ -49,6 +58,16 @@ type Client struct {
 	// would produce a namespaced principal carrying the root role (root is
 	// cluster-global).
 	rbac rbacconf.Config
+
+	keyFetchTimeout    time.Duration
+	keyRefetchInterval time.Duration
+	keys               atomic.Pointer[keySource]
+}
+
+// keySource pairs a verifier with the limiter its key fetches go through.
+type keySource struct {
+	verifier *oidc.IDTokenVerifier
+	fetches  *keyFetchLimiter
 }
 
 // New OIDC Client: It tries to retrieve the JWKs at startup (or fails), it
@@ -87,22 +106,19 @@ func (c *Client) Init() error {
 	}
 	c.logger.WithField("action", "oidc_init").Info("validated OIDC configuration")
 
-	ctx := context.Background()
-	if c.Config.Certificate.Get() != "" || c.Config.SkipTLSVerify.Get() {
-		client, err := c.buildHTTPClient()
-		if err != nil {
-			return fmt.Errorf("could not setup OIDC HTTP client: %w", err)
-		}
-		ctx = oidc.ClientContext(ctx, client)
+	client, fetches, err := c.buildHTTPClient()
+	if err != nil {
+		return fmt.Errorf("could not setup OIDC HTTP client: %w", err)
 	}
+	ctx := oidc.ClientContext(context.Background(), client)
 
+	var verifier *oidc.IDTokenVerifier
 	if c.Config.JWKSUrl.Get() != "" {
 		keySet := oidc.NewRemoteKeySet(ctx, c.Config.JWKSUrl.Get())
-		verifier := oidc.NewVerifier(c.Config.Issuer.Get(), keySet, &oidc.Config{
+		verifier = oidc.NewVerifier(c.Config.Issuer.Get(), keySet, &oidc.Config{
 			ClientID:          c.Config.ClientID.Get(),
 			SkipClientIDCheck: c.Config.SkipClientIDCheck.Get(),
 		})
-		c.verifier = verifier
 		c.logger.WithField("action", "oidc_init").WithField("jwks_url", c.Config.JWKSUrl.Get()).Info("configured OIDC verifier")
 	} else {
 		provider, err := oidc.NewProvider(ctx, c.Config.Issuer.Get())
@@ -113,14 +129,14 @@ func (c *Client) Init() error {
 
 		// oauth2
 
-		verifier := provider.Verifier(&oidc.Config{
+		verifier = provider.Verifier(&oidc.Config{
 			ClientID:          c.Config.ClientID.Get(),
 			SkipClientIDCheck: c.Config.SkipClientIDCheck.Get(),
 		})
-		c.verifier = verifier
 		c.logger.WithField("action", "oidc_init").Info("configured OIDC verifier")
 	}
 
+	c.keys.Store(&keySource{verifier: verifier, fetches: fetches})
 	return nil
 }
 
@@ -153,13 +169,19 @@ func (c *Client) validateConfig() error {
 }
 
 // ValidateAndExtract can be used as a middleware for go-swagger
-func (c *Client) ValidateAndExtract(token string, scopes []string) (*models.Principal, error) {
+func (c *Client) ValidateAndExtract(ctx context.Context, token string, scopes []string) (*models.Principal, error) {
 	if !c.Config.Enabled {
 		return nil, errors.New(401, "oidc auth is not configured, please try another auth scheme or set up weaviate with OIDC configured")
 	}
 
-	parsed, err := c.verifier.Verify(context.Background(), token)
+	keys := c.keys.Load()
+	waitCtx, cancel := keys.fetches.waitContext(ctx)
+	defer cancel()
+	parsed, err := keys.verifier.Verify(waitCtx, token)
 	if err != nil {
+		if keyWaitEnded(waitCtx, err) {
+			return nil, errors.New(http.StatusServiceUnavailable, "oidc: timed out waiting for the provider's signing keys")
+		}
 		return nil, errors.New(401, "unauthorized: %v", err)
 	}
 
@@ -200,6 +222,14 @@ func (c *Client) ValidateAndExtract(token string, scopes []string) (*models.Prin
 		Namespace:        namespace,
 		IsGlobalOperator: isGlobal,
 	}, nil
+}
+
+// keyWaitEnded reports whether verification failed because waitCtx ended.
+// go-oidc flattens the cause with %v, so errors.Is cannot tell a wait that ran
+// out from a token that failed verification.
+func keyWaitEnded(waitCtx context.Context, err error) bool {
+	ctxErr := waitCtx.Err()
+	return ctxErr != nil && strings.Contains(err.Error(), ctxErr.Error())
 }
 
 // namespaceRejectionMessage returns the 401 body for a namespace state error.
@@ -362,10 +392,24 @@ func (c *Client) extractGroups(claims map[string]interface{}) []string {
 	return groups
 }
 
-// buildHTTPClient creates an HTTP client with custom TLS settings derived from
-// the OIDC config. It loads a custom certificate pool when a certificate is
-// configured, and disables TLS verification when SkipTLSVerify is set.
-func (c *Client) buildHTTPClient() (*http.Client, error) {
+// buildHTTPClient creates the HTTP client for key and discovery fetches, with
+// a timeout and a limit on how often a URL is refetched. It loads a custom
+// certificate pool when a certificate is configured, and disables TLS
+// verification when SkipTLSVerify is set.
+func (c *Client) buildHTTPClient() (*http.Client, *keyFetchLimiter, error) {
+	next := http.DefaultTransport
+	if c.Config.Certificate.Get() != "" || c.Config.SkipTLSVerify.Get() {
+		transport, err := c.buildTLSTransport()
+		if err != nil {
+			return nil, nil, err
+		}
+		next = transport
+	}
+	fetches := newKeyFetchLimiter(next, cmp.Or(c.keyRefetchInterval, keyRefetchInterval))
+	return &http.Client{Transport: fetches, Timeout: cmp.Or(c.keyFetchTimeout, keyFetchTimeout)}, fetches, nil
+}
+
+func (c *Client) buildTLSTransport() (*http.Transport, error) {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 
 	if c.Config.Certificate.Get() != "" {
@@ -382,9 +426,7 @@ func (c *Client) buildHTTPClient() (*http.Client, error) {
 		c.logger.WithField("action", "oidc_init").Warn("TLS verification disabled for OIDC connections — do not use in production")
 	}
 
-	return &http.Client{
-		Transport: &http.Transport{TLSClientConfig: tlsCfg},
-	}, nil
+	return &http.Transport{TLSClientConfig: tlsCfg}, nil
 }
 
 // loadCertPool fetches the certificate from the configured source (HTTP URL,

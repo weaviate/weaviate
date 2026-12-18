@@ -91,7 +91,7 @@ func TestGetTenants_PassThrough(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			composer := func(token string, _ []string) (*models.Principal, error) {
+			composer := func(_ context.Context, token string, _ []string) (*models.Principal, error) {
 				return tc.principal, nil
 			}
 			authz := &recordingAuthorizer{}

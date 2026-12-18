@@ -71,7 +71,7 @@ func (stubObjectsManager) Query(context.Context, *models.Principal, *objects.Que
 
 func newReader(t *testing.T, principal *models.Principal, namespacesEnabled bool, classes []*models.Class, aliases map[string]string) *WeaviateReader {
 	t.Helper()
-	composer := func(token string, _ []string) (*models.Principal, error) {
+	composer := func(_ context.Context, token string, _ []string) (*models.Principal, error) {
 		return principal, nil
 	}
 	authHandler := auth.NewAuth(false, composer, &authorization.DummyAuthorizer{}, nil)
