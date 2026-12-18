@@ -42,10 +42,12 @@ else
   echo_yellow "Found no --include-slow flag, skipping the slow ones"
 fi
 
-pkgs=""
+pkgs="./adapters/repos/... ./usecases/classification/..."
 if [[ $withoutvectorpkg == true ]]; then
   echo_yellow "Running integration tests without adapters/repos/db/vector and adapters/repos/db/integrationslowtest packages"
-  pkgs=$(go list ./adapters/repos/... | grep -v "adapters/repos/db/vector" | grep -v "adapters/repos/db/integrationslowtest")
+  # a plain assignment so that set -e stops the script when the listing fails
+  adapters_pkgs=$(go list ./adapters/repos/...)
+  pkgs="$(grep -v -e "adapters/repos/db/vector" -e "adapters/repos/db/integrationslowtest" <<<"$adapters_pkgs") ./usecases/classification/..."
 elif [[ $onlyvectorpkg == true ]]; then
   echo_yellow "Running only adapters/repos/db/vector package integration tests"
   pkgs="./adapters/repos/db/vector/..."
@@ -55,27 +57,36 @@ elif [[ $onlyslowpkg == true ]]; then
 fi
 
 
-# The unit job already runs the untagged tests of every package with the race
-# detector on, so only the packages whose test files change under $tags run here.
-function race_test_files() {
-  go list -race "$@" -f '{{.ImportPath}} {{.TestGoFiles}} {{.XTestGoFiles}}' ${pkgs:-./adapters/repos/...}
+# Prints the test files of $pkgs that a build with the given flags compiles.
+function test_files() {
+  go list "$@" -f '{{$dir := slice .ImportPath (len .Module.Path)}}{{range .TestGoFiles}}.{{$dir}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}.{{$dir}}/{{.}}{{"\n"}}{{end}}' $pkgs
 }
-# plain assignments so that set -e stops the script when a listing fails
-untagged_files=$(race_test_files)
-tagged_files=$(race_test_files -tags=$tags)
-race_pkgs=$(comm -13 <(sort <<<"$untagged_files") <(sort <<<"$tagged_files") | cut -d' ' -f1)
 
-if [[ -z $race_pkgs ]]; then
+# The unit job already runs the untagged tests of every package with the race
+# detector on, so only the tests in files that $tags adds to the build run here.
+# plain assignments so that set -e stops the script when a listing fails
+untagged_files=$(test_files -race)
+tagged_files=$(test_files -race -tags=$tags)
+integration_files=$(comm -13 <(sort <<<"$untagged_files") <(sort <<<"$tagged_files"))
+
+if [[ -z $integration_files ]]; then
   echo_yellow "No package has integration tests that run with race detector ON"
 else
   echo_yellow "Run the regular integration tests with race detector ON"
-  go test $race_pkgs -count 1 -timeout 3000s -coverpkg=./adapters/repos/... -coverprofile=coverage-integration.txt -race -tags=$tags "$@"
+  race_pkgs=$(sed 's|/[^/]*$||' <<<"$integration_files" | sort -u)
+  race_tests=$(xargs grep -hoE '^func (Test|Fuzz|Example)\w*' <<<"$integration_files" | sed 's/^func //' | sort -u | paste -sd'|' -)
+  go test $race_pkgs -count 1 -timeout 3000s -coverpkg=./adapters/repos/... -coverprofile=coverage-integration.txt -race -tags=$tags -run "^($race_tests)\$" "$@"
 fi
-echo_yellow "Run the !race integration tests with race detector OFF"
-go test $pkgs -count 1 -coverpkg=./adapters/repos/... -tags=$tags "$@" -run Test_NoRace ./adapters/repos/...
+
+norace_files=$(test_files -tags=$tags)
+norace_pkgs=$(xargs grep -l '^func Test_NoRace' <<<"$norace_files" | sed 's|/[^/]*$||' | sort -u)
+if [[ -z $norace_pkgs ]]; then
+  echo_yellow "No package has !race integration tests"
+else
+  echo_yellow "Run the !race integration tests with race detector OFF"
+  go test $norace_pkgs -count 1 -coverpkg=./adapters/repos/... -tags=$tags "$@" -run Test_NoRace
+fi
 if [[ $onlyvectorpkg == false ]] && [[ $onlyslowpkg == false ]]; then
-  echo_yellow "Run the classification integration tests with race detector ON"
-  go test -count 1 -race -tags=$tags "$@" ./usecases/classification/...
   # only the tagged tests: the package's unit tests already run in the unit job
   echo_yellow "Run the apikey integration tests with race detector ON"
   apikey_tests=$(grep -lE '^//go:build .*integrationTest' ./usecases/auth/authentication/apikey/*_test.go | xargs grep -hoE '^func Test\w+' | sed 's/^func //' | paste -sd'|' -)
