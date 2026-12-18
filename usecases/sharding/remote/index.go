@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,9 +25,11 @@ import (
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/models"
 
+	"github.com/cenkalti/backoff/v4"
 	"github.com/go-openapi/strfmt"
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -36,6 +39,7 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/objects"
+	"github.com/weaviate/weaviate/usecases/queryadmission"
 )
 
 type Index struct {
@@ -99,6 +103,7 @@ type IndexClient interface {
 		additional additional.Properties, targetCombination *dto.TargetCombination, properties []string,
 		vectorIndexParams *searchparams.VectorIndexParams,
 		schemaVersion uint64,
+		retry bool, // retry this host on a retryable failure; false when the caller asks other replicas first
 	) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error)
 
 	Aggregate(ctx context.Context, hostname, indexName, shardName string,
@@ -292,7 +297,7 @@ func (ri *Index) SearchAllReplicas(ctx context.Context,
 	schemaVersion := ri.schemaVersion()
 	remoteShardQuery := func(node, host string) (ReplicasSearchResult, error) {
 		objs, scores, queryProfiles, err := ri.client.SearchShard(ctx, host, ri.class, shard,
-			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion)
+			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion, true)
 		if err != nil {
 			return ReplicasSearchResult{}, err
 		}
@@ -315,6 +320,7 @@ func (ri *Index) SearchShard(ctx context.Context, shard string,
 	targetCombination *dto.TargetCombination,
 	properties []string,
 	vectorIndexParams *searchparams.VectorIndexParams,
+	localNode string,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, string, error) {
 	type result struct {
 		objects       []*storobj.Object
@@ -322,15 +328,15 @@ func (ri *Index) SearchShard(ctx context.Context, shard string,
 		queryProfiles []helpers.ShardQueryProfile
 	}
 	schemaVersion := ri.schemaVersion()
-	f := func(node, host string) (interface{}, error) {
+	f := func(ctx context.Context, node, host string) (interface{}, error) {
 		objs, scores, queryProfiles, err := ri.client.SearchShard(ctx, host, ri.class, shard,
-			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion)
+			queryVec, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, adds, targetCombination, properties, vectorIndexParams, schemaVersion, false)
 		if err != nil {
 			return nil, err
 		}
 		return result{objs, scores, queryProfiles}, err
 	}
-	rr, node, err := ri.queryReplicas(ctx, shard, f)
+	rr, node, err := ri.queryReplicas(ctx, shard, f, localNode)
 	if err != nil {
 		return nil, nil, nil, node, err
 	}
@@ -472,6 +478,9 @@ func (ri *Index) queryAllReplicas(
 		}
 
 		if len(resp) == 0 {
+			if errList == nil {
+				errList = fmt.Errorf("shard %q has no replica to search besides the local one", shard)
+			}
 			return nil, errList
 		}
 		if len(resp) != int(queriesSent.Load()) {
@@ -482,10 +491,16 @@ func (ri *Index) queryAllReplicas(
 	return queryAll(replicas)
 }
 
+const (
+	maxRetries   = 9                // the client's MAX_RETRIES
+	queryTimeout = 20 * time.Second // the client's QUERY_TIMEOUT_VALUE
+)
+
 func (ri *Index) queryReplicas(
 	ctx context.Context,
 	shard string,
-	do func(nodeName, host string) (interface{}, error),
+	do func(ctx context.Context, nodeName, host string) (interface{}, error),
+	localNode string,
 ) (resp interface{}, node string, err error) {
 	replicas, err := ri.stateGetter.ShardReplicas(ri.class, shard)
 	if err != nil || len(replicas) == 0 {
@@ -494,29 +509,76 @@ func (ri *Index) queryReplicas(
 			fmt.Errorf("class %q has no physical shard %q: %w", ri.class, shard, err)
 	}
 
+	spent := make(map[string]time.Duration, len(replicas)) // per replica, of its queryTimeout
 	queryOne := func(replica string) (interface{}, error) {
 		host, ok := ri.nodeResolver.NodeHostname(replica)
 		if !ok || host == "" {
 			return nil, fmt.Errorf("resolve node name %q to host", replica)
 		}
-		return do(replica, host)
+		ctx, cancel := context.WithTimeout(ctx, queryTimeout-spent[replica])
+		defer cancel()
+		start := time.Now()
+		defer func() { spent[replica] += time.Since(start) }()
+		return do(ctx, replica, host)
 	}
 
-	queryUntil := func(replicas []string) (resp interface{}, node string, err error) {
-		for _, node = range replicas {
+	// the search is remote because the local replica could not serve it: ask it last
+	pending := slices.Clone(replicas)
+	rand.Shuffle(len(pending), func(i, j int) { pending[i], pending[j] = pending[j], pending[i] })
+	if i := slices.Index(pending, localNode); i >= 0 {
+		pending = append(slices.Delete(pending, i, i+1), localNode)
+	}
+
+	// A failed search returns a shed, which tells the client to back off, over a
+	// peer's error, and that over the local replica's, which is why it went remote.
+	rank := func(replica string, err error) int {
+		switch {
+		case errors.Is(err, queryadmission.ErrOverloaded):
+			return 2
+		case replica != localNode:
+			return 1
+		default:
+			return 0
+		}
+	}
+	last := make(map[string]error, len(replicas)) // each replica's latest error
+
+	// Each round asks every pending replica once and keeps those whose failure a
+	// retry can clear. Each replica gets the retries and time the client gave it.
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(len(replicas))*queryTimeout)
+	defer cancel()
+	queryRound := func() error {
+		var again []string
+		for _, replica := range pending {
 			if errC := ctx.Err(); errC != nil {
-				return nil, node, errC
+				return backoff.Permanent(errC)
 			}
-			if resp, err = queryOne(node); err == nil {
-				return resp, node, nil
+			res, errQ := queryOne(replica)
+			if errQ == nil {
+				resp, node = res, replica
+				return nil
+			}
+			last[replica] = errQ
+			var r interface{ Retryable() bool }
+			if errors.As(errQ, &r) && r.Retryable() {
+				again = append(again, replica)
 			}
 		}
-		return resp, node, err
+		best := -1
+		for _, replica := range replicas {
+			if errR, ok := last[replica]; ok {
+				if k := rank(replica, errR); k > best {
+					best, node, err = k, replica, errR
+				}
+			}
+		}
+		if pending = again; len(pending) == 0 {
+			return backoff.Permanent(err)
+		}
+		return err
 	}
-	first := rand.Intn(len(replicas))
-	if resp, node, err = queryUntil(replicas[first:]); err != nil && first != 0 {
-		return queryUntil(replicas[:first])
-	}
+	err = backoff.Retry(queryRound, backoff.WithContext(
+		backoff.WithMaxRetries(utils.NewExponentialBackoff(100*time.Millisecond, 0), maxRetries), ctx))
 	return resp, node, err
 }
 
