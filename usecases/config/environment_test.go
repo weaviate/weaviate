@@ -3766,6 +3766,71 @@ func TestEnvironmentHFreshMaxSearchProbe(t *testing.T) {
 	}
 }
 
+func TestParseRAFTConfig_AuthSecret(t *testing.T) {
+	const (
+		secret = "valid-raft-auth-secret-0123456789"
+		// short is one byte under the 32-byte minimum.
+		short = "short-raft-auth-secret-01234567"
+	)
+	for _, tc := range []struct {
+		name        string
+		env         map[string]string
+		wantSecret  string
+		wantEnforce bool
+		wantErr     string
+	}{
+		{
+			name: "unset means disabled, and the setting defaults to false",
+		},
+		{
+			name:       "secret only",
+			env:        map[string]string{"RAFT_AUTH_SECRET": secret},
+			wantSecret: secret,
+		},
+		{
+			name:    "a short secret is an error",
+			env:     map[string]string{"RAFT_AUTH_SECRET": short},
+			wantErr: "RAFT_AUTH_SECRET must be at least 32 bytes long",
+		},
+		{
+			name:       "a 32-byte secret is accepted",
+			env:        map[string]string{"RAFT_AUTH_SECRET": short + "8"},
+			wantSecret: short + "8",
+		},
+		{
+			name:        "RAFT_AUTH_ENFORCE gives the setting's default",
+			env:         map[string]string{"RAFT_AUTH_SECRET": secret, "RAFT_AUTH_ENFORCE": "true"},
+			wantSecret:  secret,
+			wantEnforce: true,
+		},
+		{
+			name:    "RAFT_AUTH_ENFORCE without a secret is an error",
+			env:     map[string]string{"RAFT_AUTH_ENFORCE": "true"},
+			wantErr: "RAFT_AUTH_ENFORCE is true but RAFT_AUTH_SECRET is not set",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Clear these so the runner's environment cannot leak into a
+			// case. The parser treats an empty value as unset.
+			for _, k := range []string{"RAFT_AUTH_SECRET", "RAFT_AUTH_ENFORCE"} {
+				t.Setenv(k, "")
+			}
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			cfg, err := parseRAFTConfig("node1")
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantSecret, cfg.AuthSecret)
+			require.NotNil(t, cfg.AuthEnforce)
+			require.Equal(t, tc.wantEnforce, cfg.AuthEnforce.Get())
+		})
+	}
+}
+
 func TestDefaultShardingCountRuntimeValidation(t *testing.T) {
 	t.Setenv("DEFAULT_SHARDING_COUNT", "12")
 	conf := Config{}

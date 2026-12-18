@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/KimMachineGun/automemlimit/memlimit"
@@ -248,7 +249,8 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	config.ServerVersion = build.Version
 
 	collectorRef := &idleShardCollectorRef{}
-	appState := startupRoutine(ctx, serverShutdownCtx, options, collectorRef)
+	raftAuth := &raftAuthRef{}
+	appState := startupRoutine(ctx, serverShutdownCtx, options, collectorRef, raftAuth)
 
 	// Initialize OpenTelemetry tracing
 	if err := opentelemetry.Init(appState.Logger); err != nil {
@@ -641,6 +643,8 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		MetadataOnlyVoters:          appState.ServerConfig.Config.Raft.MetadataOnlyVoters,
 		EnableOneNodeRecovery:       appState.ServerConfig.Config.Raft.EnableOneNodeRecovery,
 		ForceOneNodeRecovery:        appState.ServerConfig.Config.Raft.ForceOneNodeRecovery,
+		RaftAuthSecret:              appState.ServerConfig.Config.Raft.AuthSecret,
+		RaftAuthEnforce:             appState.ServerConfig.Config.Raft.AuthEnforce,
 		SelfRecoveryEnabled:         appState.ServerConfig.Config.Replication.SelfRecoveryEnabled,
 		WipedJoinerBarrierTimeout:   appState.ServerConfig.Config.Replication.SelfRecoveryBarrierTimeout,
 		DB:                          nil,
@@ -709,6 +713,9 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	}
 
 	appState.ClusterService = rCluster.New(rConfig, appState.GRPCServerMetrics)
+	// Set this before ClusterService.Open. Then a setting change made after
+	// the first Raft connection always reaches the guard.
+	raftAuth.set(appState.ClusterService.ApplyRaftAuthSetting)
 	migrator.SetCluster(appState.ClusterService.Raft)
 	appState.ClusterService.SetInflightDrainer(repo.WaitForLocalInflightWrites)
 
@@ -1795,7 +1802,7 @@ func startExportScheduler(appState *state.State) *exportusecase.Scheduler {
 }
 
 // TODO: Split up and don't write into global variables. Instead return an appState
-func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.CommandLineOptionsGroup, collectorRef *idleShardCollectorRef) *state.State {
+func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.CommandLineOptionsGroup, collectorRef *idleShardCollectorRef, raftAuth *raftAuthRef) *state.State {
 	appState := &state.State{}
 
 	logger := logger()
@@ -1907,7 +1914,7 @@ func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.Comman
 	}
 
 	// Initialize runtime config hooks and start runtime config background process
-	postInitRuntimeOverrides(appState, serverShutdownCtx, runtimeConfigManager, collectorRef)
+	postInitRuntimeOverrides(appState, serverShutdownCtx, runtimeConfigManager, collectorRef, raftAuth)
 
 	return appState
 }
@@ -2887,10 +2894,31 @@ func mergeRuntimeHooks(dst, src map[string]func() error) error {
 	return nil
 }
 
+// raftAuthRef passes the cluster service's Raft.ApplyRaftAuthSetting to the
+// runtime-config hook. The hook is built before the cluster service exists.
+type raftAuthRef struct {
+	apply atomic.Pointer[func()]
+}
+
+// set makes every later hook call run apply.
+func (r *raftAuthRef) set(apply func()) {
+	r.apply.Store(&apply)
+}
+
+// hook applies a change of RAFT_AUTH_ENFORCE to the open connections. Before
+// set, it does nothing. That is safe because set runs before
+// ClusterService.Open, so no Raft connection exists yet.
+func (r *raftAuthRef) hook() error {
+	if apply := r.apply.Load(); apply != nil {
+		(*apply)()
+	}
+	return nil
+}
+
 // runtimeConfigHooks builds every hook the runtime config manager fires. The
 // cron jobs' hooks merge in last, so the guard in mergeRuntimeHooks sees every
 // key registered by hand ahead of them.
-func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context, collectorRef *idleShardCollectorRef) (map[string]func() error, error) {
+func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context, collectorRef *idleShardCollectorRef, raftAuth *raftAuthRef) (map[string]func() error, error) {
 	hooks := make(map[string]func() error)
 	if appState.ServerConfig.Config.Authentication.OIDC.Enabled {
 		hooks["OIDC"] = appState.OIDC.Init
@@ -2933,6 +2961,10 @@ func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context
 	hooks["DefaultVectorIndexType"] = restrictionHook
 	hooks["DefaultQuantization"] = restrictionHook
 
+	// The key is the field's full name. The key "Raft" alone would also fire
+	// on RaftDrainSleep and RaftTimoutsMultiplier.
+	hooks["RaftAuthEnforce"] = raftAuth.hook
+
 	// The hooks are built before the DB exists, so registration follows the license mode, not appState.DB.
 	if err := mergeRuntimeHooks(hooks, idleShardCollectorHooks(idleShardCollectorModeFor(appState.ServerConfig.Config), collectorRef)); err != nil {
 		return nil, err
@@ -2945,7 +2977,7 @@ func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context
 }
 
 // postInitRuntimeOverrides registers hooks and starts runtime config background process
-func postInitRuntimeOverrides(appState *state.State, serverShutdownCtx context.Context, cm *configRuntime.ConfigManager[config.WeaviateRuntimeConfig], collectorRef *idleShardCollectorRef) {
+func postInitRuntimeOverrides(appState *state.State, serverShutdownCtx context.Context, cm *configRuntime.ConfigManager[config.WeaviateRuntimeConfig], collectorRef *idleShardCollectorRef, raftAuth *raftAuthRef) {
 	if appState.ServerConfig.Config.RuntimeOverrides.Enabled && cm != nil {
 		// register any additional runtime configs
 		if appState.Modules.UsageEnabled() {
@@ -2963,7 +2995,7 @@ func postInitRuntimeOverrides(appState *state.State, serverShutdownCtx context.C
 				registered.UsageVerifyPermissions = appState.ServerConfig.Config.Usage.VerifyPermissions
 			})
 		}
-		hooks, err := runtimeConfigHooks(appState, serverShutdownCtx, collectorRef)
+		hooks, err := runtimeConfigHooks(appState, serverShutdownCtx, collectorRef, raftAuth)
 		if err != nil {
 			appState.Logger.WithField("action", "startup").
 				Fatalf("cannot register cron runtime config hooks: %v", err)

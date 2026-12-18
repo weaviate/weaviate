@@ -15,12 +15,15 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"testing"
 	"time"
 
 	"github.com/go-jose/go-jose/v4/json"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -1230,6 +1233,7 @@ func TestBuildRegisteredRuntimeConfig(t *testing.T) {
 	cfg.Replication.ReplicaMovementCleanupIncludeCancelled = runtime.NewDynamicValue(true)
 	cfg.Namespaces.SuspendReconcileInterval = runtime.NewDynamicValue(time.Minute)
 	cfg.Cluster.AuthConfig.BasicAuth.SendOnly = runtime.NewDynamicValue(true)
+	cfg.Raft.AuthEnforce = runtime.NewDynamicValue(true)
 
 	registered := BuildRegisteredRuntimeConfig(cfg)
 
@@ -1241,6 +1245,7 @@ func TestBuildRegisteredRuntimeConfig(t *testing.T) {
 	require.Same(t, cfg.Replication.ReplicaMovementCleanupIncludeCancelled, registered.ReplicaMovementCleanupIncludeCancelled)
 	require.Same(t, cfg.Namespaces.SuspendReconcileInterval, registered.SuspendReconcileInterval)
 	require.Same(t, cfg.Cluster.AuthConfig.BasicAuth.SendOnly, registered.ClusterBasicAuthSendOnly)
+	require.Same(t, cfg.Raft.AuthEnforce, registered.RaftAuthEnforce)
 }
 
 func TestBackupDedupeConvergenceTimeoutRuntimeOverride(t *testing.T) {
@@ -1414,4 +1419,48 @@ func TestClusterBasicAuthSendOnlyRuntimeOverride(t *testing.T) {
 		require.NoError(t, UpdateRuntimeConfig(log, registered, parsed, nil, nil))
 		assert.Equal(t, step.wantVerify, basicAuth.VerifyEnabled(), "step %d", i)
 	}
+}
+
+func TestRaftAuthEnforceRuntimeOverride(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	// newSetting parses the raft auth environment with both variables unset.
+	// It returns the resulting setting and the registered config that holds it.
+	newSetting := func(t *testing.T) (*runtime.DynamicValue[bool], *WeaviateRuntimeConfig) {
+		t.Setenv("RAFT_AUTH_SECRET", "")
+		t.Setenv("RAFT_AUTH_ENFORCE", "")
+		cfg := &Config{}
+		require.NoError(t, parseRaftAuthConfig(&cfg.Raft))
+		return cfg.Raft.AuthEnforce, BuildRegisteredRuntimeConfig(cfg)
+	}
+
+	t.Run("a file that sets the key makes the setting true as soon as NewConfigManager returns", func(t *testing.T) {
+		setting, registered := newSetting(t)
+		path := filepath.Join(t.TempDir(), "overrides.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("raft_auth_enforce: true\n"), 0o600))
+
+		_, err := runtime.NewConfigManager(path, NewRuntimeConfigParser(log), UpdateRuntimeConfig, registered, time.Hour, log, prometheus.NewPedanticRegistry())
+		require.NoError(t, err)
+		assert.True(t, setting.Get())
+	})
+
+	t.Run("the file sets and clears the setting, and an absent key restores the default", func(t *testing.T) {
+		setting, registered := newSetting(t)
+		for i, step := range []struct {
+			yaml string
+			want bool
+		}{
+			{yaml: "", want: false}, // the environment default
+			{yaml: "raft_auth_enforce: true\n", want: true},
+			{yaml: "raft_auth_enforce: false\n", want: false},
+			{yaml: "raft_auth_enforce: true\n", want: true},
+			{yaml: "", want: false}, // an absent key restores the default
+		} {
+			parsed, err := ParseRuntimeConfig([]byte(step.yaml))
+			require.NoError(t, err)
+			require.NoError(t, UpdateRuntimeConfig(log, registered, parsed, nil, nil))
+			assert.Equal(t, step.want, setting.Get(), "step %d", i)
+		}
+	})
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/hashicorp/raft"
 	"github.com/sirupsen/logrus"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/raftauth"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
@@ -122,6 +123,10 @@ type Client struct {
 
 	// logger is the logger to log client warns etc.
 	logger *logrus.Logger
+
+	// When authGuard holds a secret, it dials every connection and runs the
+	// raft auth TLS handshake. A nil guard is disabled.
+	authGuard *raftauth.Guard
 }
 
 // leaderConn is a connection to one leader address. On a leader change it is closed only after its in-flight RPCs
@@ -133,12 +138,24 @@ type leaderConn struct {
 }
 
 // NewClient returns a Client using the rpcAddressResolver to resolve raft nodes and configured with rpcMessageMaxSize
-func NewClient(r rpcAddressResolver, rpcMessageMaxSize int, logger *logrus.Logger) *Client {
+func NewClient(r rpcAddressResolver, rpcMessageMaxSize int, authGuard *raftauth.Guard, logger *logrus.Logger) *Client {
 	return &Client{
 		addrResolver:      r,
 		rpcMessageMaxSize: rpcMessageMaxSize,
 		logger:            logger,
+		authGuard:         authGuard,
 	}
+}
+
+// transportOptions returns the dial options that set how a connection is made.
+// With a raft auth secret, the guard dials and runs the raft auth handshake,
+// so the connection grpc gets needs no further handshake.
+func (cl *Client) transportOptions() []grpc.DialOption {
+	options := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	if raftAuthEnabled(cl.authGuard) {
+		options = append(options, grpc.WithContextDialer(cl.authGuard.DialRPC))
+	}
+	return options
 }
 
 // Join will contact the node at leaderRaftAddr and try to join this node to the cluster leaded by leaderRaftAddress using req
@@ -173,10 +190,9 @@ func (cl *Client) Notify(ctx context.Context, remoteAddr string, req *cmd.Notify
 		return nil, fmt.Errorf("resolve address: %w", err)
 	}
 
-	options := []grpc.DialOption{
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	options := append(cl.transportOptions(),
 		grpc.WithDefaultServiceConfig(serviceConfig),
-	}
+	)
 
 	conn, err := grpc.NewClient(addr, options...)
 	if err != nil {
@@ -275,11 +291,10 @@ func (cl *Client) dial(leaderRaftAddr string) (*grpc.ClientConn, error) {
 		return nil, fmt.Errorf("resolve address: %w", err)
 	}
 
-	options := []grpc.DialOption{
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	options := append(cl.transportOptions(),
 		grpc.WithDefaultServiceConfig(serviceConfig),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(cl.rpcMessageMaxSize)),
-	}
+	)
 
 	conn, err := grpc.NewClient(addr, options...)
 	if err != nil {

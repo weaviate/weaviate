@@ -192,6 +192,12 @@ func (s *Raft) ClusterID() string {
 	return s.store.ClusterID()
 }
 
+// ApplyRaftAuthSetting applies a change of RAFT_AUTH_ENFORCE. Call it after
+// the setting changes.
+func (s *Raft) ApplyRaftAuthSetting() {
+	s.store.ApplyRaftAuthSetting()
+}
+
 // ForceSnapshot triggers an immediate RAFT snapshot. See Store.ForceSnapshot.
 func (s *Raft) ForceSnapshot() error {
 	return s.store.ForceSnapshot()

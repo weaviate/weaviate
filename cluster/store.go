@@ -38,6 +38,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/log"
 	"github.com/weaviate/weaviate/cluster/namespaces"
 	api "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/raftauth"
 	rbacRaft "github.com/weaviate/weaviate/cluster/rbac"
 	"github.com/weaviate/weaviate/cluster/replication"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
@@ -182,6 +183,14 @@ type Config struct {
 	// committed wrong peer configuration entry that makes it unable to obtain a quorum to start.
 	// WARNING: This should be run on *actual* one node cluster only.
 	ForceOneNodeRecovery bool
+
+	// RaftAuthSecret authenticates connections on both Raft ports. When it is
+	// empty, raft auth is off.
+	RaftAuthSecret string
+	// RaftAuthEnforce makes this node enforce raft auth while it is true and
+	// a secret is set. The guard reads it on every connection, so a change
+	// from the runtime overrides file applies without a restart.
+	RaftAuthEnforce *runtime.DynamicValue[bool]
 
 	// SelfRecoveryEnabled defers a wiped joiner's DB load to the join barrier so missing shards re-hydrate instead of materialising empty.
 	SelfRecoveryEnabled bool
@@ -375,6 +384,13 @@ type Store struct {
 
 	// clusterID is the stable UUID committed once per cluster lifetime via raft.
 	clusterID atomic.Pointer[string]
+
+	// authGuard enforces raft auth on both Raft ports. It is never nil; with
+	// no secret configured it is disabled.
+	authGuard *raftauth.Guard
+	// authProbe runs the raft auth handshake against the node whose Raft
+	// address is raftAddr, accepting only the node nodeID.
+	authProbe func(ctx context.Context, nodeID, raftAddr string) error
 }
 
 // storeMetrics exposes RAFT store related prometheus metrics
@@ -534,6 +550,7 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 		replicationManager:      replicationManager,
 		distributedTasksManager: distributedTasksManager,
 		metrics:                 newStoreMetrics(cfg.NodeID, reg),
+		authGuard:               raftauth.NewGuard(cfg.RaftAuthSecret, cfg.RaftAuthEnforce, cfg.NodeID, reg, cfg.Logger),
 	}
 }
 
@@ -700,7 +717,15 @@ func (st *Store) init() error {
 	}
 
 	bindAddress := net.JoinHostPort(st.cfg.BindAddr, fmt.Sprintf("%d", st.cfg.RaftPort))
-	st.raftTransport, err = st.raftResolver.NewTCPTransport(bindAddress, tcpAddr, tcpMaxPool, tcpTimeout, st.log)
+	// A node with no secret runs raft's own transport, so it runs no raft
+	// auth code on this port. That transport fails a TLS dial as an unknown
+	// RPC type and closes it, and a dialler holding the secret that does not
+	// enforce then redials in plaintext.
+	if st.authGuard.Enabled() {
+		st.raftTransport, err = raftauth.NewTransport(st.authGuard, bindAddress, tcpAddr, st.raftResolver, tcpMaxPool, tcpTimeout, st.log)
+	} else {
+		st.raftTransport, err = st.raftResolver.NewTCPTransport(bindAddress, tcpAddr, tcpMaxPool, tcpTimeout, st.log)
+	}
 	if err != nil {
 		return fmt.Errorf("raft transport address=%v tcpAddress=%v maxPool=%v timeOut=%v: %w", bindAddress, tcpAddr, tcpMaxPool, tcpTimeout, err)
 	}

@@ -441,9 +441,10 @@ func (d *DockerCompose) ReplaceNodeWithEnv(ctx context.Context, n int, set map[s
 	maps.Copy(env, set)
 	_, hasGRPC := old.getEndpoints()[GRPC]
 	_, hasDebug := old.getEndpoints()[DEBUG]
+	_, hasRaft := old.getEndpoints()[RAFT]
 	// Modules are not passed: the cloned env already carries ENABLE_MODULES.
 	c, err := startWeaviate(ctx, nil /* enableModules */, env,
-		d.network.Name, d.netOctet, os.Getenv(envTestWeaviateImage), old.name, hasGRPC, hasDebug,
+		d.network.Name, d.netOctet, os.Getenv(envTestWeaviateImage), old.name, hasGRPC, hasDebug, hasRaft,
 		false /* tmpfsData */, "/v1/.well-known/ready" /* wellKnownEndpoint */, nil /* files */, false /* hostGateway */, true /* dataVolume */)
 	if err != nil {
 		return fmt.Errorf("ReplaceNodeWithEnv[%s]: %w", old.name, err)
