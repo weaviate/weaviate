@@ -26,6 +26,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/namespaces"
@@ -394,6 +395,23 @@ func TestImportUsersHandler(t *testing.T) {
 				require.Contains(t, result.Error, "userIdentifier must be exactly 16 characters")
 			})
 		}
+	})
+
+	t.Run("refuses the reserved placeholder name", func(t *testing.T) {
+		authorizer := authorization.NewMockAuthorizer(t)
+		authorizer.On("Authorize", mock.Anything, principal, authorization.CREATE, authorization.Users(conv.InternalPlaceHolder)[0]).Return(nil)
+		authorizer.On("Authorize", mock.Anything, principal, authorization.UPDATE, authorization.Users(conv.InternalPlaceHolder)[0]).Return(nil)
+		rec := strongRecord(true)
+		rec.UserID = strptr(conv.InternalPlaceHolder)
+
+		// No store method is mocked, because the record is refused before any store call.
+		h := dynUserHandler{rbacConfig: rootOnly, dbUsers: NewMockDbUserAndRolesGetter(t), authorizer: authorizer, dbUserEnabled: true}
+		result := firstResult(t, h.importUsers(experimental.ImportUsersParams{
+			HTTPRequest: req,
+			Body:        &models.UserImportRequest{Users: []*models.DBUserCredential{rec}},
+		}, principal))
+		require.Equal(t, models.UserImportResultStatusError, *result.Status)
+		require.Contains(t, result.Error, "reserved")
 	})
 
 	t.Run("refuses to shadow a static api key user", func(t *testing.T) {

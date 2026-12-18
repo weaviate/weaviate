@@ -23,6 +23,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	authzConv "github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/rolevisibility"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
@@ -47,7 +48,7 @@ func (h *authNHandlers) getOwnInfo(_ users.GetOwnInfoParams, principal *models.P
 	var roles []*models.Role
 	rolenames := map[string]struct{}{}
 	if h.rbacConfig.Enabled {
-		existingRoles, err := h.authzController.GetRolesForUserOrGroup(principal.Username, authentication.AuthType(principal.UserType), false)
+		existingRoles, err := rolevisibility.RolesToShow(h.authzController, principal.Username, authentication.AuthType(principal.UserType))
 		if err != nil {
 			return users.NewGetOwnInfoInternalServerError()
 		}
