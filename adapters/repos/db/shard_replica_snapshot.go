@@ -110,12 +110,34 @@ func (s *Shard) collectShardRelativeFiles(ctx context.Context, stagingRoot strin
 		return nil, fmt.Errorf("list backup files: %w", err)
 	}
 
+	// a file a vector index writes in place is copied, never hard-linked
 	out := make([]string, 0, len(dbRootFiles)+3)
+	copied := make(map[string]bool)
+	err = s.ForEachVectorIndex(func(targetVector string, idx VectorIndex) error {
+		rels, err := idx.SnapshotMutableFiles(ctx, s.path(), func(rel string) string {
+			return filepath.Join(stagingRoot, rel)
+		})
+		if err != nil {
+			return fmt.Errorf("snapshot mutable files of vector %q: %w", targetVector, err)
+		}
+		for _, rel := range rels {
+			copied[rel] = true
+			out = append(out, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	var hardlinks []file.HardlinkPair
 	for _, dbRel := range dbRootFiles {
 		shardRel, err := s.shardRelativePath(dbRel)
 		if err != nil {
 			return nil, err
+		}
+		if copied[shardRel] {
+			continue
 		}
 		hardlinks = append(hardlinks, file.HardlinkPair{
 			Src: filepath.Join(s.index.Config.RootPath, dbRel),
