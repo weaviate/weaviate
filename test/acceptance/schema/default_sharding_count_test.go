@@ -19,11 +19,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
+	"github.com/weaviate/weaviate/client/batch"
 	"github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/test/acceptance/replication/common"
 	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 )
@@ -67,6 +70,84 @@ func TestDefaultShardingCountNotSet(t *testing.T) {
 
 		cls := helper.GetClass(t, className)
 		assert.Equal(t, 3, getDesiredCount(t, cls))
+	})
+}
+
+func TestDefaultShardingCountNodeDown(t *testing.T) {
+	ctx := context.Background()
+
+	compose, err := docker.New().
+		WithWeaviateCluster(3).
+		Start(ctx)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, compose.Terminate(ctx))
+	}()
+
+	helper.SetupClient(compose.GetWeaviate().URI())
+
+	newClass := func(name string) *models.Class {
+		return &models.Class{
+			Class:      name,
+			Vectorizer: "none",
+			Properties: []*models.Property{
+				{Name: "name", DataType: []string{"text"}},
+			},
+		}
+	}
+	updateWithoutShardingConfig := func(t *testing.T, name, description string) {
+		t.Helper()
+		class := helper.GetClass(t, name)
+		want := getDesiredCount(t, class)
+		class.ShardingConfig = nil
+		class.Description = description
+
+		params := schema.NewSchemaObjectsUpdateParams().WithClassName(name).WithObjectClass(class)
+		resp, err := helper.Client(t).Schema.SchemaObjectsUpdate(params, nil)
+		helper.AssertRequestOk(t, resp, err, nil)
+
+		got := helper.GetClass(t, name)
+		require.Equal(t, description, got.Description)
+		require.Equal(t, want, getDesiredCount(t, got))
+	}
+
+	requireWrites := func(t *testing.T, name string) {
+		t.Helper()
+		objects := make([]*models.Object, 30)
+		for i := range objects {
+			objects[i] = &models.Object{
+				Class:      name,
+				ID:         strfmt.UUID(fmt.Sprintf("00000000-0000-0000-0000-%012d", i)),
+				Properties: map[string]any{"name": fmt.Sprintf("object %d", i)},
+			}
+		}
+		require.EventuallyWithT(t, func(ct *assert.CollectT) {
+			params := batch.NewBatchObjectsCreateParams().WithBody(batch.BatchObjectsCreateBody{Objects: objects})
+			resp, err := helper.Client(t).Batch.BatchObjectsCreate(params, nil)
+			require.NoError(ct, err)
+			for _, obj := range resp.Payload {
+				require.Nil(ct, obj.Result.Errors)
+			}
+		}, 60*time.Second, time.Second)
+	}
+
+	helper.CreateClass(t, newClass("CreatedAllUp"))
+
+	common.StopNodeAt(ctx, t, compose, 2)
+
+	t.Run("node down", func(t *testing.T) {
+		helper.CreateClass(t, newClass("CreatedNodeDown"))
+		require.Equal(t, 3, getDesiredCount(t, helper.GetClass(t, "CreatedNodeDown")))
+		requireWrites(t, "CreatedNodeDown")
+		updateWithoutShardingConfig(t, "CreatedAllUp", "updated while a node is down")
+	})
+
+	common.StartNodeAt(ctx, t, compose, 2)
+
+	t.Run("node back", func(t *testing.T) {
+		updateWithoutShardingConfig(t, "CreatedNodeDown", "updated after the node is back")
+		requireWrites(t, "CreatedNodeDown")
+		requireWrites(t, "CreatedAllUp")
 	})
 }
 
