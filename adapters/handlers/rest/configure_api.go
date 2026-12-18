@@ -690,7 +690,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		SentryEnabled:               appState.ServerConfig.Config.Sentry.Enabled,
 		TelemetryEnabled:            telemetryEnabled(appState),
 		AuthzController:             appState.AuthzController,
-		RBAC:                        appState.RBAC,
+		RBAC:                        appState.RBACStore,
 		DynamicUserController:       appState.APIKey.Dynamic,
 		NamespacesController:        namespacesController,
 		NamespacesEnabled:           appState.ServerConfig.Config.Namespaces.Enabled,
@@ -1385,7 +1385,7 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 		appState.ServerConfig.Config.Authorization.Rbac,
 		appState.Logger)
 	authz.SetupHandlers(api,
-		appState.ClusterService.Raft,
+		roleAPIController(appState.ServerConfig.Config.Authorization.Rbac.Enabled, appState.ClusterService.Raft),
 		appState.SchemaManager,
 		appState.ServerConfig.Config.Authentication.APIKey,
 		appState.ServerConfig.Config.Authentication.OIDC,

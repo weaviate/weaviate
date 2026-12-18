@@ -66,6 +66,36 @@ func TestDeleteSuccess(t *testing.T) {
 	}
 }
 
+func TestDeleteKeepsUserWhenRolesCannotBeRevoked(t *testing.T) {
+	tests := []struct {
+		name              string
+		getErr, revokeErr error
+	}{
+		{name: "role lookup fails", getErr: errors.New("no leader")},
+		{name: "revoke fails", revokeErr: errors.New("no leader")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			principal := &models.Principal{}
+			authorizer := authorization.NewMockAuthorizer(t)
+			authorizer.On("Authorize", mock.Anything, principal, authorization.DELETE, authorization.Users("user")[0]).Return(nil)
+
+			// DeleteUser is not expected, so the mock fails the test if it is called.
+			dynUser := NewMockDbUserAndRolesGetter(t)
+			dynUser.On("GetUsers", "user").Return(map[string]apikey.UserView{"user": {}}, nil)
+			dynUser.On("GetRolesForUserOrGroup", "user", authentication.AuthTypeDb, false).Return(map[string][]authorization.Policy{"role": {}}, tt.getErr)
+			if tt.getErr == nil {
+				dynUser.On("RevokeRolesForUser", conv.UserNameWithTypeFromId("user", authentication.AuthTypeDb), "role").Return(tt.revokeErr)
+			}
+
+			h := dynUserHandler{dbUsers: dynUser, authorizer: authorizer, dbUserEnabled: true}
+			res := h.deleteUser(users.DeleteUserParams{UserID: "user", HTTPRequest: req}, principal)
+			assert.IsType(t, &users.DeleteUserInternalServerError{}, res)
+		})
+	}
+}
+
 func TestDeleteForbidden(t *testing.T) {
 	principal := &models.Principal{}
 	authorizer := authorization.NewMockAuthorizer(t)

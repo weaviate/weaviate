@@ -60,8 +60,12 @@ type State struct {
 	APIKeyRemote    *apikey.RemoteApiKey
 	Authorizer      authorization.Authorizer
 	AuthzController authorization.Controller
-	RBAC            *rbac.Manager
-	Crons           *cron.Crons
+	RBAC            *rbac.Manager // enforces and serves roles, nil when RBAC is disabled
+	// RBACStore holds the roles and assignments replicated through RAFT. It is
+	// also set when RBAC is disabled, so that they stay up to date. It is nil only
+	// if the policy file could not be loaded while RBAC is disabled.
+	RBACStore *rbac.Manager
+	Crons     *cron.Crons
 
 	ServerConfig  *config.WeaviateConfig
 	License       *license.State

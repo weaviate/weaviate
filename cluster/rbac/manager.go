@@ -41,7 +41,9 @@ func NewManager(authZ *rbac.Manager, authNconfig config.Authentication, logger l
 }
 
 func (m *Manager) GetRoles(req *cmd.QueryRequest) ([]byte, error) {
-	if m.authZ == nil {
+	// Older versions also send role writes with RBAC disabled, but refuse to
+	// assign a role they cannot find. So find none.
+	if m.authZ == nil || !m.authZ.Enabled() {
 		return json.Marshal(cmd.QueryGetRolesResponse{})
 	}
 
