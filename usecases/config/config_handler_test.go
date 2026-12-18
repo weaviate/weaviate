@@ -1141,22 +1141,22 @@ func TestLoadConfigDropsBlankAuthorizationEntries(t *testing.T) {
 	}
 }
 
-func TestLoadConfigTrimsRbacGroupPrefixes(t *testing.T) {
+func TestLoadConfigKeepsRbacGroupPrefixes(t *testing.T) {
 	tests := []struct {
 		name         string
 		rootEnv      string
 		readOnlyEnv  string
 		wantRoot     []string
 		wantReadOnly []string
-		wantWarnings int
+		wantGroups   []string
 	}{
 		{
 			name:         "prefixed env entries",
 			rootEnv:      "group:admins,ops",
 			readOnlyEnv:  "group:readers",
-			wantRoot:     []string{"admins", "ops"},
-			wantReadOnly: []string{"readers"},
-			wantWarnings: 1,
+			wantRoot:     []string{"group:admins", "ops"},
+			wantReadOnly: []string{"group:readers"},
+			wantGroups:   []string{"group:admins", "group:readers"},
 		},
 		{
 			name:         "bare env entries",
@@ -1189,13 +1189,19 @@ func TestLoadConfigTrimsRbacGroupPrefixes(t *testing.T) {
 			assert.Equal(t, tt.wantRoot, wc.Config.Authorization.Rbac.RootGroups)
 			assert.Equal(t, tt.wantReadOnly, wc.Config.Authorization.Rbac.ReadOnlyGroups)
 
-			var warnings int
+			var warnings []*logrus.Entry
 			for _, e := range hook.AllEntries() {
 				if e.Level == logrus.WarnLevel {
-					warnings++
+					warnings = append(warnings, e)
 				}
 			}
-			assert.Equal(t, tt.wantWarnings, warnings)
+			if tt.wantGroups == nil {
+				assert.Empty(t, warnings)
+				return
+			}
+			require.Len(t, warnings, 1)
+			assert.True(t, strings.HasPrefix(warnings[0].Message, "rbac: configured groups starting with"), warnings[0].Message)
+			assert.Equal(t, tt.wantGroups, warnings[0].Data["groups"])
 		})
 	}
 }

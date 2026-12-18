@@ -73,30 +73,26 @@ func validateGrants(setting string, entries []string, subject func(string) strin
 	return nil
 }
 
-// NormalizeGroups drops blank configured groups, which casbin never binds, and
-// removes a "group:" prefix written once before a name, so "group:admins"
-// configures the group "admins". It returns the entries it trimmed.
-func (c *Config) NormalizeGroups() []string {
-	var trimmed []string
-	for _, groups := range []*[]string{&c.RootGroups, &c.ReadOnlyGroups, &c.MetadataGroups} {
-		*groups = slices.DeleteFunc(*groups, func(group string) bool { return strings.TrimSpace(group) == "" })
-		for i, group := range *groups {
-			bare, ok := strings.CutPrefix(group, conv.OIDC_GROUP_NAME_PREFIX)
-			if ok && strings.TrimSpace(bare) != "" && !strings.HasPrefix(bare, conv.OIDC_GROUP_NAME_PREFIX) {
-				trimmed = append(trimmed, group)
-				(*groups)[i] = bare
+// DropBlankEntries drops blank configured users and groups, e.g. from a trailing
+// comma, which casbin never binds.
+func (c *Config) DropBlankEntries() {
+	for _, entries := range []*[]string{&c.RootUsers, &c.AdminUsers, &c.ViewerUsers, &c.RootGroups, &c.ReadOnlyGroups, &c.MetadataGroups} {
+		*entries = slices.DeleteFunc(*entries, func(entry string) bool { return strings.TrimSpace(entry) == "" })
+	}
+}
+
+// PrefixedGroups returns the configured groups that start with "group:". Each
+// names the OIDC group with that exact name, prefix included.
+func (c Config) PrefixedGroups() []string {
+	var prefixed []string
+	for _, groups := range [][]string{c.RootGroups, c.ReadOnlyGroups, c.MetadataGroups} {
+		for _, group := range groups {
+			if strings.HasPrefix(group, conv.OIDC_GROUP_NAME_PREFIX) {
+				prefixed = append(prefixed, group)
 			}
 		}
 	}
-	return trimmed
-}
-
-// DropBlankUsers drops blank configured users, e.g. from a trailing comma, which
-// casbin never binds.
-func (c *Config) DropBlankUsers() {
-	for _, users := range []*[]string{&c.RootUsers, &c.AdminUsers, &c.ViewerUsers} {
-		*users = slices.DeleteFunc(*users, func(user string) bool { return strings.TrimSpace(user) == "" })
-	}
+	return prefixed
 }
 
 // IsRootUser reports whether a principal with the given username and groups

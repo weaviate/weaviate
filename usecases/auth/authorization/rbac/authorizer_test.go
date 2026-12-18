@@ -1470,7 +1470,8 @@ func TestGroupRolesMatchExactClaim(t *testing.T) {
 		wantRole      string
 	}{
 		{name: "root group, prefixed claim", rootGroup: "admins", claim: "group:admins"},
-		{name: "root group configured with the prefix", rootGroup: "group:admins", claim: "admins", wantRole: authorization.Root},
+		{name: "root group configured with the prefix", rootGroup: "group:admins", claim: "group:admins", wantRole: authorization.Root},
+		{name: "root group configured with the prefix, bare claim", rootGroup: "group:admins", claim: "admins"},
 		{name: "assigned group", assignedGroup: "admins", claim: "admins", wantRole: authorization.Admin},
 		{name: "assigned group, prefixed claim", assignedGroup: "admins", claim: "group:admins"},
 	}
@@ -1479,7 +1480,7 @@ func TestGroupRolesMatchExactClaim(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			logger, _ := test.NewNullLogger()
 			conf := rbacconf.Config{Enabled: true, RootGroups: []string{tt.rootGroup}}
-			conf.NormalizeGroups()
+			conf.DropBlankEntries()
 			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), conf, config.Authentication{OIDC: config.OIDC{Enabled: true}}, false, nil, logger, logger)
 			require.NoError(t, err)
 			if tt.assignedGroup != "" {
