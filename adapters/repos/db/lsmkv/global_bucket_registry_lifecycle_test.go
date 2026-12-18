@@ -90,3 +90,31 @@ func TestRegistryLifecycle_ShutdownDeregistersRegisteredPath(t *testing.T) {
 		})
 	}
 }
+
+// The shutdown hook runs while the bucket still holds its directory, so no new
+// instance can have written to it.
+func TestRegistryLifecycle_ShutdownHookRunsBeforeRelease(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logger, _ := test.NewNullLogger()
+	store, err := New(dir, dir, logger, nil, nil,
+		cyclemanager.NewCallbackGroupNoop(),
+		cyclemanager.NewCallbackGroupNoop(),
+		cyclemanager.NewCallbackGroupNoop())
+	require.NoError(t, err)
+
+	bucketDir := filepath.Join(dir, "objects")
+	ran, claimed := false, false
+	require.NoError(t, store.CreateOrLoadBucket(ctx, "objects", WithStrategy(StrategyReplace),
+		WithShutdownHook(func() {
+			ran = true
+			claimed = GlobalBucketRegistry.TryAdd(bucketDir) != nil
+		})))
+	require.NoError(t, store.Bucket("objects").Put([]byte("k"), []byte("v")))
+	require.NoError(t, store.Shutdown(ctx))
+
+	require.True(t, ran, "the hook ran")
+	require.True(t, claimed, "the hook ran before the directory was released")
+	require.NoError(t, GlobalBucketRegistry.TryAdd(bucketDir), "the directory is released after the hook")
+	GlobalBucketRegistry.Remove(bucketDir)
+}

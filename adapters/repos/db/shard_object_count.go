@@ -13,9 +13,24 @@ package db
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+)
+
+// objectCountFile holds the count saved at a clean teardown and a fingerprint
+// of the objects bucket it counted. A new meaning of the count needs a new
+// version, so that a downgrade does not trust it.
+const (
+	objectCountFile    = "objectcount"
+	objectCountVersion = 1
 )
 
 // liveObjects is a shard's exact object count: seeded from Bucket.Count at
@@ -49,4 +64,81 @@ func (s *Shard) seedLiveObjects(ctx context.Context) {
 		return
 	}
 	s.liveObjects.seed(int64(count))
+}
+
+// saveObjectCount is the objects bucket's shutdown hook: it runs once the
+// bucket is final and before another instance of the shard can write to it.
+func (s *Shard) saveObjectCount() {
+	count, ok := s.liveObjects.get()
+	if !ok {
+		return
+	}
+	if err := writeObjectCount(s.index.path(), s.name, count); err != nil {
+		s.index.logger.WithField("shard", s.name).
+			Warnf("save the object count, the shard is recounted instead: %v", err)
+	}
+}
+
+func writeObjectCount(indexPath, shardName string, count int64) error {
+	fingerprint, err := objectsFingerprint(indexPath, shardName)
+	if err != nil {
+		return err
+	}
+	buf := []byte{objectCountVersion}
+	buf = binary.LittleEndian.AppendUint64(buf, uint64(count))
+	buf = binary.LittleEndian.AppendUint64(buf, fingerprint)
+	path := filepath.Join(shardPath(indexPath, shardName), objectCountFile)
+	if err := os.WriteFile(path+".tmp", buf, 0o644); err != nil {
+		return fmt.Errorf("write object count: %w", err)
+	}
+	if err := os.Rename(path+".tmp", path); err != nil {
+		return fmt.Errorf("publish object count: %w", err)
+	}
+	return nil
+}
+
+// readObjectCount returns the count saved at the shard's last clean teardown.
+// ok is false when there is none, or when any write since, by this binary or
+// another, changed the objects bucket. Only for a shard with no instance: a
+// loaded one can hold writes that have not reached its files yet.
+func readObjectCount(indexPath, shardName string) (count int64, ok bool, err error) {
+	buf, err := os.ReadFile(filepath.Join(shardPath(indexPath, shardName), objectCountFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read object count: %w", err)
+	}
+	if len(buf) != 17 || buf[0] != objectCountVersion {
+		return 0, false, nil
+	}
+	fingerprint, err := objectsFingerprint(indexPath, shardName)
+	if err != nil {
+		return 0, false, err
+	}
+	if binary.LittleEndian.Uint64(buf[9:]) != fingerprint {
+		return 0, false, nil
+	}
+	return int64(binary.LittleEndian.Uint64(buf[1:])), true, nil
+}
+
+// objectsFingerprint hashes the names and sizes of the objects bucket's
+// segments and WALs, which every write changes.
+func objectsFingerprint(indexPath, shardName string) (uint64, error) {
+	entries, err := os.ReadDir(filepath.Join(shardPathLSM(indexPath, shardName), helpers.ObjectsBucketLSM))
+	if err != nil {
+		return 0, fmt.Errorf("list objects bucket: %w", err)
+	}
+	h := fnv.New64a()
+	for _, entry := range entries {
+		if ext := filepath.Ext(entry.Name()); entry.IsDir() || (ext != ".db" && ext != ".wal") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return 0, fmt.Errorf("stat %s: %w", entry.Name(), err)
+		}
+		fmt.Fprintf(h, "%s:%d;", entry.Name(), info.Size())
+	}
+	return h.Sum64(), nil
 }
