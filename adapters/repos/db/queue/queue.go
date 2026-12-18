@@ -127,6 +127,9 @@ type DiskQueue struct {
 	recordCount  uint64
 	diskUsage    int64
 
+	unregisterOnce sync.Once
+	unregisterDone chan struct{}
+
 	rmLock sync.Mutex
 
 	// maintenanceMode prevents processed chunk files from being deleted from disk;
@@ -237,6 +240,31 @@ func (q *DiskQueue) Init() error {
 	return nil
 }
 
+// Unregister stops scheduling and drains active workers once for this handle.
+// It is terminal: after it returns, the queue must not be registered again.
+// Pushes remain allowed until Close, so workers draining other queues can
+// persist follow-up tasks. As in Close, an expired context permits teardown
+// without waiting for workers to finish, including for concurrent callers.
+func (q *DiskQueue) Unregister(ctx context.Context) {
+	if q == nil {
+		return
+	}
+	var first bool
+	q.unregisterOnce.Do(func() {
+		q.unregisterDone = make(chan struct{})
+		first = true
+	})
+	if first {
+		q.scheduler.UnregisterQueue(ctx, q.id)
+		close(q.unregisterDone)
+	} else {
+		select {
+		case <-q.unregisterDone:
+		case <-ctx.Done():
+		}
+	}
+}
+
 // Close the queue, prevent further pushes and unregister it from the scheduler.
 func (q *DiskQueue) Close(ctx context.Context) error {
 	if q == nil {
@@ -251,7 +279,7 @@ func (q *DiskQueue) Close(ctx context.Context) error {
 	q.closed = true
 	q.m.Unlock()
 
-	q.scheduler.UnregisterQueue(ctx, q.id)
+	q.Unregister(ctx)
 
 	q.m.Lock()
 	defer q.m.Unlock()

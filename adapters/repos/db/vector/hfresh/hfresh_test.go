@@ -97,7 +97,7 @@ func makeNoopCommitLogger(opts ...hnsw.CommitlogOption) (hnsw.CommitLogger, erro
 // testScheduleInterval replaces the scheduler's 1s default, which every wait for an idle task queue would pay
 const testScheduleInterval = 10 * time.Millisecond
 
-func makeHFreshConfig(t *testing.T) (*Config, ent.UserConfig) {
+func makeHFreshConfig(t *testing.T, workers ...int) (*Config, ent.UserConfig) {
 	l := logrus.New()
 	tmpDir := t.TempDir()
 	cfg := DefaultConfig()
@@ -129,6 +129,9 @@ func makeHFreshConfig(t *testing.T) (*Config, ent.UserConfig) {
 			ScheduleInterval: testScheduleInterval,
 		},
 	)
+	if len(workers) > 0 {
+		scheduler.Workers = workers[0]
+	}
 	scheduler.Start()
 	cfg.Scheduler = scheduler
 	cfg.PrometheusMetrics = monitoring.GetMetrics()
