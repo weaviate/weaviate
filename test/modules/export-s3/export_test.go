@@ -440,6 +440,9 @@ func TestExport_EmptyCollection(t *testing.T) {
 		},
 	})
 	defer helper.DeleteClass(t, className)
+	// Export resolves classes from the contacted node's local schema, and with
+	// no import first nothing else waits for that node to apply the class.
+	helper.WaitForClassLocal(t, className, "")
 
 	// No objects inserted — export an empty collection
 	_, err := exporttest.CreateExport(t, "s3", exportID, []string{className})
