@@ -440,11 +440,6 @@ namespace on a namespaces cluster.
 |---|---|---|---|---|
 | `query_dimensions_combined_total` | Vector dimensions used by read-queries, aggregated across all classes and shards | `Counter` | `-` | - Low 
 
-#### System Metrics
-| Name | Description | Type | Labels | High Cardinality |
-|---|---|---|---|---|
-| `concurrent_goroutines` | Number of concurrently running goroutines | `Gauge` | `class_name, query_type` | ❌ High 
-
 #### LSM Metrics
 | Name | Description | Type | Labels | High Cardinality |
 |---|---|---|---|---|
@@ -480,8 +475,6 @@ namespace on a namespaces cluster.
 |---|---|---|---|---|
 | `backup_restore_ms` | Duration of a backup restore | `Summary` | `backend_name, class_name` | ❌ High 
 | `backup_restore_class_ms` | Duration restoring class | `Summary` | `class_name` | ❌ High 
-| `backup_restore_init_ms` | Startup phase of a backup restore | `Summary` | `backend_name, class_name` | ❌ High 
-| `backup_restore_from_backend_ms` | File transfer stage of a backup restore | `Summary` | `backend_name, class_name` | ❌ High 
 | `backup_store_to_backend_ms` | File transfer stage of a backup store | `Summary` | `backend_name, class_name` | ❌ High 
 | `bucket_pause_durations_ms` | Bucket pause durations | `Summary` | `bucket_dir` | - Low 
 | `backup_restore_data_transferred` | Total number of bytes transferred during a backup restore | `Counter` | `backend_name, class_name` | ❌ High 
@@ -557,3 +550,6 @@ namespace on a namespaces cluster.
 | `vector_index_tombstone_cleanup_threads` | Number of threads in use to clean up tombstones | `Gauge` | `class_name, shard_name` | Removed to cut per-shard series volume; tombstone cleanup is still observable through `vector_index_tombstones` and the `vector_index_tombstone_cycle_*` gauges | v1.39.11 ([PR #13474](https://github.com/weaviate/weaviate/pull/13474)) |
 | `vector_index_tombstone_unexpected_total` | Total number of unexpected tombstones found | `Counter` | `class_name, operation, shard_name` | Removed to cut per-shard series volume; tombstone cleanup is still observable through `vector_index_tombstones` and the `vector_index_tombstone_cycle_*` gauges | v1.39.11 ([PR #13474](https://github.com/weaviate/weaviate/pull/13474)) |
 | `lsm_segment_objects` | Number of objects/entries of segment by level | `Gauge` | `class_name, level, path, shard_name, strategy` | Never written; emitted no series | v1.42 |
+| `concurrent_goroutines` | Number of concurrently running goroutines | `Gauge` | `class_name, query_type` | Not written since v1.18.1; emitted no series | v1.42 |
+| `backup_restore_init_ms` | Startup phase of a backup restore | `Summary` | `backend_name, class_name` | Never written; emitted no series | v1.42 |
+| `backup_restore_from_backend_ms` | File transfer stage of a backup restore | `Summary` | `backend_name, class_name` | Never written; emitted no series | v1.42 |

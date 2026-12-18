@@ -67,7 +67,6 @@ type PrometheusMetrics struct {
 	QueriesFilteredVectorDurations      *prometheus.SummaryVec
 	QueryDimensions                     *prometheus.CounterVec
 	QueryDimensionsCombined             prometheus.Counter
-	GoroutinesCount                     *prometheus.GaugeVec
 	FileIOWrites                        *prometheus.SummaryVec
 	FileIOReads                         *StripedSummaryVec
 	MmapOperations                      *prometheus.CounterVec
@@ -80,19 +79,17 @@ type PrometheusMetrics struct {
 	ReindexHeldShards                prometheus.Gauge
 
 	// Backup/Restore metrics
-	BackupRestoreDurations            *prometheus.SummaryVec
-	BackupStoreDurations              *prometheus.SummaryVec
-	BucketPauseDurations              *prometheus.SummaryVec
-	BackupRestoreClassDurations       *prometheus.SummaryVec
-	BackupRestoreBackupInitDurations  *prometheus.SummaryVec
-	BackupRestoreFromStorageDurations *prometheus.SummaryVec
-	BackupRestoreDataTransferred      *prometheus.CounterVec
-	BackupDedupePlanningDurations     prometheus.Summary
-	BackupDedupeShards                *prometheus.CounterVec
-	BackupDedupeFallbacks             *prometheus.CounterVec
-	BackupDedupeRestoreAnomalies      *prometheus.CounterVec
-	BackupStoreDataTransferred        *prometheus.CounterVec
-	RestorePhaseDurations             *prometheus.HistogramVec
+	BackupRestoreDurations        *prometheus.SummaryVec
+	BackupStoreDurations          *prometheus.SummaryVec
+	BucketPauseDurations          *prometheus.SummaryVec
+	BackupRestoreClassDurations   *prometheus.SummaryVec
+	BackupRestoreDataTransferred  *prometheus.CounterVec
+	BackupDedupePlanningDurations prometheus.Summary
+	BackupDedupeShards            *prometheus.CounterVec
+	BackupDedupeFallbacks         *prometheus.CounterVec
+	BackupDedupeRestoreAnomalies  *prometheus.CounterVec
+	BackupStoreDataTransferred    *prometheus.CounterVec
+	RestorePhaseDurations         *prometheus.HistogramVec
 
 	// offload metric
 	QueueSize                        *prometheus.GaugeVec
@@ -377,10 +374,7 @@ func (pm *PrometheusMetrics) DeleteClass(className string) error {
 	}
 	pm.QueriesCount.DeletePartialMatch(labels)
 	pm.QueriesDurations.DeletePartialMatch(labels)
-	pm.GoroutinesCount.DeletePartialMatch(labels)
 	pm.BackupRestoreClassDurations.DeletePartialMatch(labels)
-	pm.BackupRestoreBackupInitDurations.DeletePartialMatch(labels)
-	pm.BackupRestoreFromStorageDurations.DeletePartialMatch(labels)
 	pm.BackupStoreDurations.DeletePartialMatch(labels)
 	pm.BackupRestoreDataTransferred.DeletePartialMatch(labels)
 	pm.BackupStoreDataTransferred.DeletePartialMatch(labels)
@@ -574,11 +568,6 @@ func newPrometheusMetrics() *PrometheusMetrics {
 			Name: "queries_filtered_vector_durations_ms",
 			Help: "Duration of queries in milliseconds",
 		}, []string{"class_name", "shard_name", "operation"}),
-
-		GoroutinesCount: promauto.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "concurrent_goroutines",
-			Help: "Number of concurrently running goroutines",
-		}, []string{"class_name", "query_type"}),
 
 		AsyncOperations: promauto.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "async_operations_running",
@@ -806,14 +795,6 @@ func newPrometheusMetrics() *PrometheusMetrics {
 			Name: "backup_restore_class_ms",
 			Help: "Duration restoring class",
 		}, []string{"class_name"}),
-		BackupRestoreBackupInitDurations: promauto.NewSummaryVec(prometheus.SummaryOpts{
-			Name: "backup_restore_init_ms",
-			Help: "startup phase of a backup restore",
-		}, []string{"backend_name", "class_name"}),
-		BackupRestoreFromStorageDurations: promauto.NewSummaryVec(prometheus.SummaryOpts{
-			Name: "backup_restore_from_backend_ms",
-			Help: "file transfer stage of a backup restore",
-		}, []string{"backend_name", "class_name"}),
 		BackupStoreDurations: promauto.NewSummaryVec(prometheus.SummaryOpts{
 			Name: "backup_store_to_backend_ms",
 			Help: "file transfer stage of a backup restore",
