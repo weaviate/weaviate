@@ -43,6 +43,29 @@ func TestGuard(t *testing.T) {
 		require.Equal(t, 0.0, gauge(t, reg, "weaviate_raft_auth_enforcing"))
 	})
 
+	t.Run("the plaintext gauge counts tracked connections by port, drops when one closes, and reads 0 once the node enforces", func(t *testing.T) {
+		g, enforce, reg := newMetricGuard()
+		require.Equal(t, map[string]float64{"raft-tcp": 0, "raft-rpc": 0}, plaintextGauge(t, reg))
+
+		first, _ := trackPipe(t, g)
+		trackPipe(t, g)
+		c, p := net.Pipe()
+		t.Cleanup(func() {
+			c.Close()
+			p.Close()
+		})
+		_, ok := g.track(c, portRPC)
+		require.True(t, ok)
+		require.Equal(t, map[string]float64{"raft-tcp": 2, "raft-rpc": 1}, plaintextGauge(t, reg))
+
+		require.NoError(t, first.Close())
+		require.Equal(t, map[string]float64{"raft-tcp": 1, "raft-rpc": 1}, plaintextGauge(t, reg))
+
+		require.NoError(t, enforce.SetValue(true))
+		g.ApplyEnforcementSetting()
+		require.Equal(t, map[string]float64{"raft-tcp": 0, "raft-rpc": 0}, plaintextGauge(t, reg))
+	})
+
 	t.Run("track after turning enforcement on refuses, and a connection tracked before is closed by it", func(t *testing.T) {
 		// track and ApplyEnforcementSetting both hold g.mu, so only these two
 		// orders can happen. In both, no legacy connection survives
@@ -56,7 +79,7 @@ func TestGuard(t *testing.T) {
 
 		c, p := net.Pipe()
 		defer p.Close()
-		_, ok := g.track(c)
+		_, ok := g.track(c, portTCP)
 		require.False(t, ok, "track refuses once the node enforces")
 		require.Equal(t, 0, tracked(g))
 	})
@@ -80,7 +103,7 @@ func TestGuard(t *testing.T) {
 				defer wg.Done()
 				c, p := net.Pipe()
 				defer p.Close()
-				if _, ok := g.track(c); !ok {
+				if _, ok := g.track(c, portTCP); !ok {
 					c.Close()
 				}
 			}()
@@ -108,7 +131,7 @@ func TestGuard(t *testing.T) {
 		requireClosed(t, conn, peer)
 		c, p := net.Pipe()
 		defer p.Close()
-		_, ok := g.track(c)
+		_, ok := g.track(c, portTCP)
 		require.False(t, ok, "track refuses the next connection")
 
 		require.NoError(t, enforce.SetValue(false))
@@ -212,7 +235,7 @@ func TestGuard(t *testing.T) {
 		})
 	}
 
-	t.Run("the failure counter and enforcing gauge have their exported names, labels and help text", func(t *testing.T) {
+	t.Run("the failure counter and both gauges have their exported names, labels and help text", func(t *testing.T) {
 		reg := prometheus.NewPedanticRegistry()
 		logger, _ := logrustest.NewNullLogger()
 		g := NewGuard(s1, runtime.NewDynamicValue(true), testNode, reg, logger)
@@ -226,6 +249,10 @@ weaviate_raft_auth_enforcing 1
 # HELP weaviate_raft_auth_handshake_failures_total Raft connections rejected by raft auth, by port and reason
 # TYPE weaviate_raft_auth_handshake_failures_total counter
 weaviate_raft_auth_handshake_failures_total{port="raft-tcp",reason="legacy"} 1
+# HELP weaviate_raft_auth_plaintext_connections Open Raft connections on this node that skipped TLS, inbound and outbound, by port
+# TYPE weaviate_raft_auth_plaintext_connections gauge
+weaviate_raft_auth_plaintext_connections{port="raft-rpc"} 0
+weaviate_raft_auth_plaintext_connections{port="raft-tcp"} 0
 `)))
 	})
 
@@ -329,7 +356,7 @@ func trackPipe(t *testing.T, g *Guard) (net.Conn, net.Conn) {
 		c.Close()
 		p.Close()
 	})
-	conn, ok := g.track(c)
+	conn, ok := g.track(c, portTCP)
 	require.True(t, ok, "track accepted the connection")
 	return conn, p
 }
@@ -398,4 +425,26 @@ func gauge(t *testing.T, reg prometheus.Gatherer, name string) float64 {
 	}
 	t.Fatalf("gauge %s is not registered", name)
 	return 0
+}
+
+// plaintextGauge returns weaviate_raft_auth_plaintext_connections from reg,
+// keyed by port label.
+func plaintextGauge(t *testing.T, reg prometheus.Gatherer) map[string]float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	got := map[string]float64{}
+	for _, f := range families {
+		if f.GetName() != "weaviate_raft_auth_plaintext_connections" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "port" {
+					got[l.GetValue()] = m.GetGauge().GetValue()
+				}
+			}
+		}
+	}
+	return got
 }

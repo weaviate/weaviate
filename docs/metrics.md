@@ -275,12 +275,13 @@ Checkpoints of unloaded shards, answered from their persisted hashtree, are coun
 | `weaviate_cluster_store_wait_for_index_gap_entries` | Entries still missing when a wait for a schema version gave up. A couple of entries points at something other than lag; thousands means the node is genuinely catching up | `Histogram` | `nodeID` | - Low 
 
 #### Raft Auth Metrics
-Registered only on a node with `RAFT_AUTH_SECRET` set; a node without the secret exposes neither metric. Only incoming connections on the two Raft ports are counted. A dial that falls back to plaintext is logged, not counted. `port` is `raft-tcp` (8300) or `raft-rpc` (8301), so the counter has at most ten series per node.
+Registered only on a node with `RAFT_AUTH_SECRET` set; a node without the secret exposes none of these metrics. The failure counter counts incoming connections only; a dial that falls back to plaintext is logged, not counted. `port` is `raft-tcp` (8300) or `raft-rpc` (8301), so the counter has at most ten series per node.
 
 | Name | Description | Type | Labels | High Cardinality |
 |---|---|---|---|---|
 | `weaviate_raft_auth_handshake_failures_total` | Incoming Raft connections rejected by raft auth, by port and reason. `reason` is `legacy` (no TLS while the node enforces), `tls` (the TLS handshake failed, for example a wrong secret), `timeout` (no first byte or no finished handshake within 3 seconds), `closed` (the peer closed before its first byte, logged at Debug only) or `aborted` (the first-byte read failed some other way). Every reason but `legacy` is counted whether or not the node enforces | `Counter` | `port, reason` | - Low (at most 10 series) 
 | `weaviate_raft_auth_enforcing` | 1 while this node enforces raft auth (`RAFT_AUTH_ENFORCE`, or `raft_auth_enforce` in runtime config, is true), 0 otherwise. Read at scrape time, so it follows a runtime config change | `Gauge` | `-` | - Low 
+| `weaviate_raft_auth_plaintext_connections` | Open Raft connections on this node that skipped TLS, inbound and outbound, by port. Above 0 means this node still exchanges plaintext with a peer that has no secret, a different secret or an old binary, and turning enforcement on closes those connections. Read at scrape time. On `raft-tcp` it can stay above 0 after every peer holds the secret: raft keeps up to three idle outbound connections per peer address and never closes them, so connections to a peer that restarted at a new address stay counted until this node restarts or enforces. A node without the secret and a node that is down appear in no series, so 0 on every scraped node does not prove every node holds the secret | `Gauge` | `port` | - Low (2 series) 
 
 #### Schema Management Metrics
 | Name | Description | Type | Labels | High Cardinality |

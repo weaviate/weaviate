@@ -42,6 +42,8 @@ func TestStreamLayer(t *testing.T) {
 
 		require.NoError(t, preVote(newStockTransport(t), addr))
 		require.Equal(t, 1, tracked(server))
+		require.Equal(t, 1.0, plaintext(server, portTCP))
+		require.Equal(t, 0.0, plaintext(server, portRPC))
 		require.Empty(t, entriesAbove(hook, logrus.DebugLevel), "accepting the stock transport logs nothing above Debug")
 
 		client := newTestGuard(t, false, s1)
@@ -62,6 +64,8 @@ func TestStreamLayer(t *testing.T) {
 
 		require.NoError(t, preVote(newTestTransport(t, client), stock.LocalAddr()))
 		require.Equal(t, 1, tracked(client), "the redialled plaintext connection is tracked")
+		require.Equal(t, 1.0, plaintext(client, portTCP))
+		require.Equal(t, 0.0, plaintext(client, portRPC))
 		require.Contains(t, stockLog.String(), "unknown rpc type 22", "the stock peer rejected the ClientHello")
 		requireOneDebugFallback(t, hook)
 	})

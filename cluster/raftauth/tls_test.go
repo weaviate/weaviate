@@ -292,6 +292,10 @@ func failures(g *Guard, p port, reason string) float64 {
 	return testutil.ToFloat64(g.failures.WithLabelValues(p.label, reason))
 }
 
+func plaintext(g *Guard, p port) float64 {
+	return g.plaintextConns(p.label)
+}
+
 func tracked(g *Guard) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()

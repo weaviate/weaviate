@@ -84,9 +84,9 @@ type Guard struct {
 
 // NewGuard returns a Guard for node nodeID. An empty secret means no secret is
 // set: the guard then never enforces and registers no metric on reg, and every
-// method stays safe to call. A nil enforce reads as false. The enforcing gauge
-// is computed at scrape time. So it follows a change of the setting even when
-// no ApplyEnforcementSetting call follows it.
+// method stays safe to call. A nil enforce reads as false. The gauges are
+// computed at scrape time. So the enforcing gauge follows a change of the
+// setting even when no ApplyEnforcementSetting call follows it.
 func NewGuard(secret string, enforce *runtime.DynamicValue[bool], nodeID string, reg prometheus.Registerer, logger logrus.FieldLogger) *Guard {
 	g := &Guard{
 		enforce: enforce,
@@ -119,6 +119,13 @@ func NewGuard(secret string, enforce *runtime.DynamicValue[bool], nodeID string,
 		}
 		return 0
 	})
+	for _, p := range []port{portTCP, portRPC} {
+		r.NewGaugeFunc(prometheus.GaugeOpts{
+			Name:        "weaviate_raft_auth_plaintext_connections",
+			Help:        "Open Raft connections on this node that skipped TLS, inbound and outbound, by port",
+			ConstLabels: prometheus.Labels{"port": p.label},
+		}, func() float64 { return g.plaintextConns(p.label) })
+	}
 	g.logMissingSecret()
 	return g
 }
@@ -179,19 +186,34 @@ func (g *Guard) closeTracked() {
 	}
 }
 
-// track registers conn, which skipped TLS, so that ApplyEnforcementSetting can
-// close it. It re-reads the setting under mu and returns false while the node
-// enforces. The caller then closes conn.
-func (g *Guard) track(conn net.Conn) (net.Conn, bool) {
+// track registers conn, which skipped TLS on port p, so that
+// ApplyEnforcementSetting can close it. It re-reads the setting under mu and
+// returns false while the node enforces. The caller then closes conn.
+func (g *Guard) track(conn net.Conn, p port) (net.Conn, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	if g.Enforcing() {
 		return nil, false
 	}
-	tc := &trackedConn{Conn: conn, guard: g}
+	tc := &trackedConn{Conn: conn, guard: g, port: p.label}
 	g.conns[tc] = struct{}{}
 	return tc, true
+}
+
+// plaintextConns returns the number of tracked connections on the port with
+// label label.
+func (g *Guard) plaintextConns(label string) float64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	n := 0
+	for c := range g.conns {
+		if c.port == label {
+			n++
+		}
+	}
+	return float64(n)
 }
 
 // reject counts a rejected connection and logs it: at Debug for a connection
@@ -247,7 +269,7 @@ func (g *Guard) accept(conn net.Conn, p port) (net.Conn, error) {
 	}
 
 	if !g.Enforcing() {
-		if tc, ok := g.track(replay); ok {
+		if tc, ok := g.track(replay, p); ok {
 			conn.SetDeadline(time.Time{})
 			return tc, nil
 		}
@@ -282,6 +304,8 @@ func reasonOf(err error, reason string) string {
 type trackedConn struct {
 	net.Conn
 	guard *Guard
+	// port is the port label of weaviate_raft_auth_plaintext_connections.
+	port string
 }
 
 func (c *trackedConn) Close() error {

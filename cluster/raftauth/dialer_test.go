@@ -134,6 +134,10 @@ func TestDialRPC(t *testing.T) {
 		require.NoError(t, check(newGRPCClient(t, addr, client)))
 		require.Equal(t, 1, tracked(client), "the redialled plaintext connection is tracked")
 		require.Equal(t, 1, tracked(server), "the server accepted the plaintext redial")
+		for _, g := range []*Guard{client, server} {
+			require.Equal(t, 1.0, plaintext(g, portRPC))
+			require.Equal(t, 0.0, plaintext(g, portTCP))
+		}
 		require.Eventually(t, func() bool {
 			return failures(server, portRPC, reasonTLS) >= 1
 		}, 5*time.Second, 10*time.Millisecond)

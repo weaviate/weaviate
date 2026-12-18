@@ -84,11 +84,11 @@ func (g *Guard) dial(ctx context.Context, p port, address string) (net.Conn, err
 	if err != nil {
 		return nil, err
 	}
-	return g.trackDialled(conn)
+	return g.trackDialled(conn, p)
 }
 
-func (g *Guard) trackDialled(conn net.Conn) (net.Conn, error) {
-	tc, ok := g.track(conn)
+func (g *Guard) trackDialled(conn net.Conn, p port) (net.Conn, error) {
+	tc, ok := g.track(conn, p)
 	if !ok {
 		conn.Close()
 		return nil, errLegacyRefused
