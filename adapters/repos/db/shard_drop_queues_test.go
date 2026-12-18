@@ -370,3 +370,59 @@ func TestShard_DropPanicStopsDispatchingTheDroppedShardsBacklog(t *testing.T) {
 		}
 	}
 }
+
+// unfinishedDropIndex panics in the shard's first vector index drop before that index dropped, as a panic early in an HFresh Drop would.
+type unfinishedDropIndex struct {
+	VectorIndex
+	calls *atomic.Int32
+}
+
+func (u unfinishedDropIndex) Drop(ctx context.Context) error {
+	if u.calls.Add(1) == 1 {
+		panic("injected vector index drop panic before the index dropped")
+	}
+	return u.VectorIndex.Drop(ctx)
+}
+
+func armUnfinishedIndexDrop(t *testing.T, s *Shard) {
+	t.Helper()
+	calls := new(atomic.Int32)
+	var names []string
+	require.NoError(t, s.ForEachVectorIndex(func(name string, _ VectorIndex) error {
+		names = append(names, name)
+		return nil
+	}))
+	for _, name := range names {
+		slot, ok := s.vectors.get(name)
+		require.True(t, ok)
+		require.True(t, s.vectors.Replace(name, unfinishedDropIndex{VectorIndex: slot.index, calls: calls}))
+	}
+}
+
+func TestShard_DropPanicBeforeAnIndexDroppedUnregistersItsQueues(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+	for _, lazy := range []bool{true, false} {
+		for _, shape := range dropQueuesShapes {
+			for _, dr := range shardDrops {
+				t.Run(fmt.Sprintf("lazy=%t/%s/%s", lazy, shape.name, dr.name), func(t *testing.T) {
+					f := newDropQueuesFixture(t, lazy, shape)
+					require.Equal(t, shape.queues, f.index.scheduler.QueueCount())
+					armUnfinishedIndexDrop(t, f.shard)
+
+					require.ErrorContains(t, dr.drop(f), "panic occurred")
+					require.Nil(t, f.index.shards.Load(f.name))
+					require.Zero(t, f.index.scheduler.QueueCount())
+
+					if dr.removesIndex {
+						require.NoError(t, f.migrator.DropClass(testCtx(), f.class.Class, false))
+						f = addDropQueuesClass(t, f)
+					} else {
+						requireRecreatedWithoutObject(t, f)
+					}
+					putDropQueuesObject(t, f, shape.object(f.class.Class))
+					require.Equal(t, shape.queues, f.index.scheduler.QueueCount())
+				})
+			}
+		}
+	}
+}
