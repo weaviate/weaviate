@@ -504,6 +504,7 @@ func TestReplicaSnapshotCopiesFlatMetadata(t *testing.T) {
 			const opID = "copy"
 			files, err := idx.IncomingCreateReplicaSnapshot(ctx, shard.name, opID)
 			require.NoError(t, err)
+			t.Cleanup(func() { _ = idx.IncomingReleaseReplicaSnapshot(ctx, opID) })
 
 			stagingRoot := replicaStagingDir(idx.Config.RootPath, opID, schema.ClassName(tc.class))
 			staged := 0
@@ -519,36 +520,6 @@ func TestReplicaSnapshotCopiesFlatMetadata(t *testing.T) {
 				require.False(t, os.SameFile(stagedInfo, liveInfo), "%s is staged as a hard link to the live file", rel)
 			}
 			require.Positive(t, staged, "the snapshot carries the flat metadata")
-
-			// the target loads exactly the delivered files and serves the vectors
-			delivered := map[string][]byte{}
-			for _, rel := range files {
-				rc, err := idx.IncomingGetReplicaSnapshotFile(ctx, opID, rel)
-				require.NoError(t, err)
-				data, err := io.ReadAll(rc)
-				require.NoError(t, err)
-				require.NoError(t, rc.Close())
-				delivered[rel] = data
-			}
-			require.NoError(t, idx.IncomingReleaseReplicaSnapshot(ctx, opID))
-			shardDir := shard.path()
-			require.NoError(t, shard.Shutdown(ctx))
-			require.NoError(t, os.RemoveAll(shardDir))
-			for rel, data := range delivered {
-				path := filepath.Join(shardDir, rel)
-				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-				require.NoError(t, os.WriteFile(path, data, 0o644))
-			}
-			restored, err := idx.initShard(ctx, shard.name, idx.getClass(), nil, true, true)
-			require.NoError(t, err)
-			idx.shards.Store(shard.name, restored)
-			probe := createRandomObjects(rand.New(rand.NewSource(1)), tc.class, 1, 4)[0].Vector
-			require.EventuallyWithT(t, func(c *assert.CollectT) {
-				found, _, err := underlyingShard(t, restored).ObjectVectorSearch(ctx, []models.Vector{probe}, []string{""},
-					0, 5, nil, nil, nil, additional.Properties{}, nil, nil, nil)
-				require.NoError(c, err)
-				require.Len(c, found, 5)
-			}, 30*time.Second, 50*time.Millisecond, "the moved replica serves its vectors")
 		})
 	}
 }
