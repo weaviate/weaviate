@@ -105,9 +105,13 @@ func (s *Shard) drop() (err error) {
 
 	// A panic before the queue and index drops finish must still take their queues off the scheduler.
 	reached := map[string]struct{}{}
+	var dropErrs []error
 	queuesDropped := false
 	defer func() {
 		if !queuesDropped {
+			for _, err := range dropErrs {
+				s.logFailedQueueDrop(err)
+			}
 			s.dropQueuesAfterFailedDrop(reached)
 		}
 	}()
@@ -142,7 +146,7 @@ func (s *Shard) drop() (err error) {
 	ctx, cancel := context.WithTimeout(context.TODO(), 20*time.Second)
 	defer cancel()
 
-	dropErrs := s.dropQueuesAndIndexes(ctx, reached)
+	s.dropQueuesAndIndexes(ctx, reached, func(err error) { dropErrs = append(dropErrs, err) })
 	queuesDropped = true
 	// Every queue and index is dropped before a failure is returned. A queue left
 	// open stays registered on the scheduler, so a shard created again under
@@ -257,7 +261,7 @@ func (s *Shard) unregisterCallbacksAfterFailedDrop() {
 }
 
 // dropQueuesAndIndexes drops the queues, then the vector indexes, not in reached; each is marked first so a panicking one is not retried.
-func (s *Shard) dropQueuesAndIndexes(ctx context.Context, reached map[string]struct{}) []error {
+func (s *Shard) dropQueuesAndIndexes(ctx context.Context, reached map[string]struct{}, report func(error)) {
 	first := func(key string) bool {
 		if _, ok := reached[key]; ok {
 			return false
@@ -269,13 +273,12 @@ func (s *Shard) dropQueuesAndIndexes(ctx context.Context, reached map[string]str
 	// queues need to be closed first to make sure they are not writing anymore
 	// to their associated vector index, as they might still be using the store
 	// and other resources we are about to drop.
-	var dropErrs []error
 	_ = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
 		if !first("queue/" + targetVector) {
 			return nil
 		}
 		if err := queue.Drop(ctx); err != nil {
-			dropErrs = append(dropErrs, fmt.Errorf("close queue of vector %q at %s: %w", targetVector, s.path(), err))
+			report(fmt.Errorf("close queue of vector %q at %s: %w", targetVector, s.path(), err))
 		}
 		return nil
 	})
@@ -284,7 +287,7 @@ func (s *Shard) dropQueuesAndIndexes(ctx context.Context, reached map[string]str
 			return nil
 		}
 		if err := queue.Drop(ctx); err != nil {
-			dropErrs = append(dropErrs, fmt.Errorf("close geo queue of prop %q at %s: %w", propName, s.path(), err))
+			report(fmt.Errorf("close geo queue of prop %q at %s: %w", propName, s.path(), err))
 		}
 		return nil
 	})
@@ -293,22 +296,31 @@ func (s *Shard) dropQueuesAndIndexes(ctx context.Context, reached map[string]str
 			return nil
 		}
 		if err := index.Drop(ctx); err != nil {
-			dropErrs = append(dropErrs, fmt.Errorf("remove vector index of vector %q at %s: %w", targetVector, s.path(), err))
+			report(fmt.Errorf("remove vector index of vector %q at %s: %w", targetVector, s.path(), err))
 		}
 		return nil
 	})
-	return dropErrs
 }
 
 // dropQueuesAfterFailedDrop drops what a panicking drop left, whose queues (HFresh's included) would stay on the scheduler.
 func (s *Shard) dropQueuesAfterFailedDrop(reached map[string]struct{}) {
+	// A drop panicking here leaves the rest to a further round, run only if this one marked something.
+	done, before := false, len(reached)
+	defer func() {
+		if !done && len(reached) > before {
+			s.dropQueuesAfterFailedDrop(reached)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	for _, err := range s.dropQueuesAndIndexes(ctx, reached) {
-		s.index.logger.WithFields(logrus.Fields{
-			"action": "drop_shard",
-			"class":  s.class.Class,
-			"shard":  s.name,
-		}).Errorf("best-effort queue and vector index drop after a failed shard drop: %v", err)
-	}
+	s.dropQueuesAndIndexes(ctx, reached, s.logFailedQueueDrop)
+	done = true
+}
+
+func (s *Shard) logFailedQueueDrop(err error) {
+	s.index.logger.WithFields(logrus.Fields{
+		"action": "drop_shard",
+		"class":  s.class.Class,
+		"shard":  s.name,
+	}).Errorf("best-effort queue and vector index drop after a failed shard drop: %v", err)
 }
