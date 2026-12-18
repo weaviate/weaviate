@@ -53,6 +53,10 @@ type cycleCallbackMeta struct {
 	// abort is the cooperative-abort signal set by deactivate/unregister while running.
 	active bool
 	abort  bool
+	// fenceOnFailedUnregister makes a timed-out unregister fence the callback instead of rolling its abort mark back.
+	fenceOnFailedUnregister bool
+	// fenced: an unregister timed out on the running callback; it never runs again and is removed when the run ends.
+	fenced bool
 	// running is true while the callback body is executing. Set and read only under
 	// the group lock. Deactivate/Unregister use this to decide whether to wait.
 	running bool
@@ -342,6 +346,10 @@ func (g *cycleCallbackGroup) endRun(meta *cycleCallbackMeta) {
 		close(meta.done)
 		meta.done = nil
 	}
+	if meta.fenced {
+		g.remove(meta.callbackId)
+		return
+	}
 	if g.metas[meta.callbackId] != nil && meta.active {
 		g.schedule(meta)
 	}
@@ -414,7 +422,7 @@ func (g *cycleCallbackGroup) activate(callbackId uint32, callbackCustomId string
 	defer g.Unlock()
 
 	meta, ok := g.metas[callbackId]
-	if !ok {
+	if !ok || meta.fenced {
 		return errorActivateCallback(callbackCustomId, g.name, ErrorCallbackNotFound)
 	}
 	meta.abort = false
@@ -431,26 +439,27 @@ func (g *cycleCallbackGroup) activate(callbackId uint32, callbackCustomId string
 // operation is complete (needWait=false, err=nil); or it is running, so the
 // lazily-created done channel is returned to wait on (needWait=true). prevAbort
 // is the flag's value before this attempt set it, so commitIdle's timeout path
-// can undo a mark this operation introduced.
+// can undo a mark this operation introduced. fenceable reports the callback's
+// fenceOnFailedUnregister option.
 func (g *cycleCallbackGroup) tryCommitIdle(callbackId uint32, commit func(*cycleCallbackMeta), notFound error,
-) (done chan struct{}, prevAbort bool, needWait bool, err error) {
+) (done chan struct{}, prevAbort, fenceable, needWait bool, err error) {
 	g.Lock()
 	defer g.Unlock()
 
 	meta, ok := g.metas[callbackId]
 	if !ok {
-		return nil, false, false, notFound
+		return nil, false, false, false, notFound
 	}
-	prevAbort = meta.abort
+	prevAbort, fenceable = meta.abort, meta.fenceOnFailedUnregister
 	meta.abort = true
 	if !meta.running {
 		commit(meta)
-		return nil, prevAbort, false, nil
+		return nil, prevAbort, fenceable, false, nil
 	}
 	if meta.done == nil {
 		meta.done = make(chan struct{})
 	}
-	return meta.done, prevAbort, true, nil
+	return meta.done, prevAbort, fenceable, true, nil
 }
 
 // rollbackAbort clears the abort flag after a timed-out deactivate/unregister.
@@ -461,8 +470,47 @@ func (g *cycleCallbackGroup) rollbackAbort(callbackId uint32) {
 	g.Lock()
 	defer g.Unlock()
 
-	if meta, ok := g.metas[callbackId]; ok {
+	if meta, ok := g.metas[callbackId]; ok && !meta.fenced {
 		meta.abort = false
+	}
+}
+
+// fence makes a timed-out unregister permanent; it reports true when the run already ended and the callback was removed.
+func (g *cycleCallbackGroup) fence(callbackId uint32) (removed bool) {
+	g.Lock()
+	defer g.Unlock()
+
+	meta, ok := g.metas[callbackId]
+	if !ok {
+		return true
+	}
+	if !meta.running {
+		g.remove(callbackId)
+		return true
+	}
+	meta.abort = true
+	meta.active = false
+	meta.fenced = true
+	return false
+}
+
+// fenceExpired fences a fenceable callback for an unregister whose ctx expired before it started; it reports true when the callback was removed.
+func (g *cycleCallbackGroup) fenceExpired(callbackId uint32) bool {
+	g.Lock()
+	meta, ok := g.metas[callbackId]
+	fenceable := ok && meta.fenceOnFailedUnregister
+	g.Unlock()
+	return fenceable && g.fence(callbackId)
+}
+
+// remove deletes the callback. Caller holds the lock.
+func (g *cycleCallbackGroup) remove(callbackId uint32) {
+	delete(g.metas, callbackId)
+	// With no live metas, schedule never runs again, so its size-based
+	// compaction can't reclaim the entries left behind. Drop the heap now,
+	// releasing every stale entry and the backing array.
+	if len(g.metas) == 0 {
+		g.heap = dueHeap{}
 	}
 }
 
@@ -475,18 +523,23 @@ func (g *cycleCallbackGroup) rollbackAbort(callbackId uint32) {
 // completed operation is never reported as a timeout. On timeout the abort mark
 // this operation set is rolled back, so a failed operation leaves the callback
 // fully operational; a mark that predates the operation (a concurrent
-// deactivate/unregister owns it) is left in place. Every result passes through
-// wrap (which maps nil to nil).
+// deactivate/unregister owns it) is left in place. With fenceOnTimeout, a
+// callback registered with FenceOnFailedUnregister is fenced instead, also when
+// ctx expired before the operation started. Every result passes through wrap
+// (which maps nil to nil).
 func (g *cycleCallbackGroup) commitIdle(ctx context.Context, callbackId uint32,
-	commit func(*cycleCallbackMeta), notFound error, wrap func(error) error,
+	commit func(*cycleCallbackMeta), notFound error, wrap func(error) error, fenceOnTimeout bool,
 ) error {
 	if ctx.Err() != nil {
+		if fenceOnTimeout && g.fenceExpired(callbackId) {
+			return wrap(nil)
+		}
 		return wrap(ctx.Err())
 	}
 
 	// Only the first attempt's prevAbort reflects the state before this
 	// operation — retries observe the mark the first attempt set itself.
-	done, prevAbort, needWait, err := g.tryCommitIdle(callbackId, commit, notFound)
+	done, prevAbort, fenceable, needWait, err := g.tryCommitIdle(callbackId, commit, notFound)
 	for {
 		if !needWait {
 			return wrap(err)
@@ -504,13 +557,17 @@ func (g *cycleCallbackGroup) commitIdle(ctx context.Context, callbackId uint32,
 				// callers treat the error as "nothing changed" — they never Activate
 				// afterwards, so a lingering abort would silently short-circuit every
 				// subsequent run. Undo the mark unless it predates this operation.
-				if !prevAbort {
+				if fenceOnTimeout && fenceable {
+					if g.fence(callbackId) {
+						return wrap(nil)
+					}
+				} else if !prevAbort {
 					g.rollbackAbort(callbackId)
 				}
 				return wrap(ctx.Err())
 			}
 		}
-		done, _, needWait, err = g.tryCommitIdle(callbackId, commit, notFound)
+		done, _, _, needWait, err = g.tryCommitIdle(callbackId, commit, notFound)
 	}
 }
 
@@ -519,22 +576,16 @@ func (g *cycleCallbackGroup) deactivate(ctx context.Context, callbackId uint32, 
 		func(m *cycleCallbackMeta) { m.active = false },
 		ErrorCallbackNotFound,
 		func(err error) error { return errorDeactivateCallback(callbackCustomId, g.name, err) },
+		false,
 	)
 }
 
 func (g *cycleCallbackGroup) unregister(ctx context.Context, callbackId uint32, callbackCustomId string) error {
 	return g.commitIdle(ctx, callbackId,
-		func(m *cycleCallbackMeta) {
-			delete(g.metas, callbackId)
-			// With no live metas, schedule never runs again, so its size-based
-			// compaction can't reclaim the entries left behind. Drop the heap now,
-			// releasing every stale entry and the backing array.
-			if len(g.metas) == 0 {
-				g.heap = dueHeap{}
-			}
-		},
+		func(m *cycleCallbackMeta) { g.remove(callbackId) },
 		nil, // an absent callback is a no-op success for unregister
 		func(err error) error { return errorUnregisterCallback(callbackCustomId, g.name, err) },
+		true,
 	)
 }
 

@@ -122,6 +122,21 @@ func (s *Shard) drop() (err error) {
 		}
 	}()
 
+	// A drop failing before its unregister must still fence the cycles, or they keep running over the dropped shard's paths.
+	unregisterAttempted := false
+	defer func() {
+		if unregisterAttempted {
+			return
+		}
+		if uerr := s.combinedCycleCallbacksCtrl().Unregister(ctx); uerr != nil {
+			s.index.logger.WithFields(logrus.Fields{
+				"action": "drop_shard",
+				"class":  s.class.Class,
+				"shard":  s.name,
+			}).Errorf("cycle callbacks unregister after a failed shard drop: %v", uerr)
+		}
+	}()
+
 	// queues need to be closed first to make sure they are not writing anymore
 	// to their associated vector index, as they might still be using the store
 	// and other resources we are about to drop.
@@ -152,13 +167,8 @@ func (s *Shard) drop() (err error) {
 	}
 
 	// unregister all callbacks at once, in parallel
-	if err = cyclemanager.NewCombinedCallbackCtrl(0, s.index.logger,
-		s.cycleCallbacks.compactionCallbacksCtrl,
-		s.cycleCallbacks.compactionAuxCallbacksCtrl,
-		s.cycleCallbacks.flushCallbacksCtrl,
-		s.cycleCallbacks.vectorCombinedCallbacksCtrl,
-		s.cycleCallbacks.geoPropsCombinedCallbacksCtrl,
-	).Unregister(ctx); err != nil {
+	unregisterAttempted = true
+	if err = s.combinedCycleCallbacksCtrl().Unregister(ctx); err != nil {
 		return err
 	}
 
@@ -205,6 +215,8 @@ func (s *Shard) drop() (err error) {
 	if err != nil {
 		return fmt.Errorf("rename shard for async delete: %w", err)
 	}
+	// A bucket whose shutdown failed keeps its claim; its handles now sit in the renamed dir, so a re-create cannot reopen them.
+	lsmkv.GlobalBucketRegistry.RemoveByPrefixes(s.pathLSM())
 	if deleted != "" {
 		spawnAsyncDelete(deleted, s.index.logger)
 	}
@@ -216,4 +228,14 @@ func (s *Shard) drop() (err error) {
 	}).Debug("shard successfully dropped")
 
 	return nil
+}
+
+func (s *Shard) combinedCycleCallbacksCtrl() cyclemanager.CycleCallbackCtrl {
+	return cyclemanager.NewCombinedCallbackCtrl(0, s.index.logger,
+		s.cycleCallbacks.compactionCallbacksCtrl,
+		s.cycleCallbacks.compactionAuxCallbacksCtrl,
+		s.cycleCallbacks.flushCallbacksCtrl,
+		s.cycleCallbacks.vectorCombinedCallbacksCtrl,
+		s.cycleCallbacks.geoPropsCombinedCallbacksCtrl,
+	)
 }
