@@ -40,9 +40,11 @@ import (
 	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/storobj"
 	esync "github.com/weaviate/weaviate/entities/sync"
 	dynamicent "github.com/weaviate/weaviate/entities/vectorindex/dynamic"
+	flatent "github.com/weaviate/weaviate/entities/vectorindex/flat"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
@@ -458,6 +460,95 @@ func TestReplicaTransferCarriesTheDynamicUpgrade(t *testing.T) {
 			after, _, err := target.ObjectVectorSearch(ctx, []models.Vector{probe}, []string{""}, 0, 5, nil, nil, nil, additional.Properties{}, nil, nil, nil)
 			require.NoError(t, err)
 			require.Len(t, after, 5, "the moved replica serves its vectors")
+		})
+	}
+}
+
+// The flat index's metadata is a bbolt file written in place. A replica snapshot
+// that hard-links it shares the live inode, so a metadata write during the
+// transfer tears what the target receives. It must stage a copy, as backups do.
+func TestReplicaSnapshotCopiesFlatMetadata(t *testing.T) {
+	duc := dynamicent.UserConfig{}
+	duc.SetDefaults()
+	for _, tc := range []struct {
+		name  string
+		class string
+		vic   schemaConfig.VectorIndexConfig
+		async bool
+	}{
+		{name: "flat", class: "ReplicaSnapshotFlat", vic: flatent.NewDefaultUserConfig()},
+		{name: "dynamic before its upgrade", class: "ReplicaSnapshotDynamic", vic: duc, async: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			shd, idx := testShardWithSettings(t, ctx, &models.Class{Class: tc.class}, tc.vic, false, tc.async)
+			shard := shd.(*Shard)
+			t.Cleanup(func() { _ = idx.drop() })
+
+			r := rand.New(rand.NewSource(1))
+			for _, err := range shd.PutObjectBatch(ctx, createRandomObjects(r, tc.class, 5, 4)) {
+				require.NoError(t, err)
+			}
+			require.Eventually(t, func() bool {
+				entries, err := os.ReadDir(shard.path())
+				require.NoError(t, err)
+				for _, e := range entries {
+					if flatent.IsMetadataFile(e.Name()) {
+						return true
+					}
+				}
+				return false
+			}, 30*time.Second, 50*time.Millisecond, "the flat index writes its metadata")
+
+			idx.replicaSnapshotOpLocks = esync.NewKeyRWLocker()
+			const opID = "copy"
+			files, err := idx.IncomingCreateReplicaSnapshot(ctx, shard.name, opID)
+			require.NoError(t, err)
+
+			stagingRoot := replicaStagingDir(idx.Config.RootPath, opID, schema.ClassName(tc.class))
+			staged := 0
+			for _, rel := range files {
+				if !flatent.IsMetadataFile(rel) {
+					continue
+				}
+				staged++
+				stagedInfo, err := os.Stat(filepath.Join(stagingRoot, rel))
+				require.NoError(t, err)
+				liveInfo, err := os.Stat(filepath.Join(shard.path(), rel))
+				require.NoError(t, err)
+				require.False(t, os.SameFile(stagedInfo, liveInfo), "%s is staged as a hard link to the live file", rel)
+			}
+			require.Positive(t, staged, "the snapshot carries the flat metadata")
+
+			// the target loads exactly the delivered files and serves the vectors
+			delivered := map[string][]byte{}
+			for _, rel := range files {
+				rc, err := idx.IncomingGetReplicaSnapshotFile(ctx, opID, rel)
+				require.NoError(t, err)
+				data, err := io.ReadAll(rc)
+				require.NoError(t, err)
+				require.NoError(t, rc.Close())
+				delivered[rel] = data
+			}
+			require.NoError(t, idx.IncomingReleaseReplicaSnapshot(ctx, opID))
+			shardDir := shard.path()
+			require.NoError(t, shard.Shutdown(ctx))
+			require.NoError(t, os.RemoveAll(shardDir))
+			for rel, data := range delivered {
+				path := filepath.Join(shardDir, rel)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+				require.NoError(t, os.WriteFile(path, data, 0o644))
+			}
+			restored, err := idx.initShard(ctx, shard.name, idx.getClass(), nil, true, true)
+			require.NoError(t, err)
+			idx.shards.Store(shard.name, restored)
+			probe := createRandomObjects(rand.New(rand.NewSource(1)), tc.class, 1, 4)[0].Vector
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				found, _, err := underlyingShard(t, restored).ObjectVectorSearch(ctx, []models.Vector{probe}, []string{""},
+					0, 5, nil, nil, nil, additional.Properties{}, nil, nil, nil)
+				require.NoError(c, err)
+				require.Len(c, found, 5)
+			}, 30*time.Second, 50*time.Millisecond, "the moved replica serves its vectors")
 		})
 	}
 }

@@ -110,18 +110,44 @@ func (s *Shard) collectShardRelativeFiles(ctx context.Context, stagingRoot strin
 		return nil, fmt.Errorf("list backup files: %w", err)
 	}
 
-	out := make([]string, 0, len(dbRootFiles)+3)
+	// a file a vector index writes in place is copied: a hard link would let
+	// a write during the transfer tear the staged copy
+	copied := make(map[string]struct{})
+	err = s.ForEachVectorIndex(func(targetVector string, idx VectorIndex) error {
+		rels, err := idx.SnapshotMutableFiles(ctx, s.path(), func(rel string) string {
+			return filepath.Join(stagingRoot, rel)
+		})
+		if err != nil {
+			return fmt.Errorf("snapshot mutable files of vector %q: %w", targetVector, err)
+		}
+		for _, rel := range rels {
+			copied[rel] = struct{}{}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]string, 0, len(dbRootFiles)+len(copied)+3)
 	var hardlinks []file.HardlinkPair
 	for _, dbRel := range dbRootFiles {
 		shardRel, err := s.shardRelativePath(dbRel)
 		if err != nil {
 			return nil, err
 		}
+		out = append(out, shardRel)
+		if _, ok := copied[shardRel]; ok {
+			delete(copied, shardRel)
+			continue
+		}
 		hardlinks = append(hardlinks, file.HardlinkPair{
 			Src: filepath.Join(s.index.Config.RootPath, dbRel),
 			Dst: filepath.Join(stagingRoot, shardRel),
 		})
-		out = append(out, shardRel)
+	}
+	for rel := range copied {
+		out = append(out, rel)
 	}
 	if err := file.HardlinkFiles(hardlinks); err != nil {
 		return nil, fmt.Errorf("hardlink replica snapshot files to staging: %w", err)
