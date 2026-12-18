@@ -37,6 +37,7 @@ import (
 	authmocks "github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
+	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/objects/validation"
 )
 
@@ -1775,6 +1776,38 @@ func Test_autoSchemaManager_getProperties_beaconWithoutClass(t *testing.T) {
 			lookupIn:    "customer1",
 			repoErr:     assert.AnError,
 			expectedErr: "cannot resolve the collection of beacon",
+		},
+		{
+			name:        "suspended namespace is named as the reason",
+			principal:   globalOperator,
+			sourceClass: "customer1:Library",
+			lookupIn:    "customer1",
+			repoErr:     fmt.Errorf("search index customer1_movies: %w", namespaces.ErrNamespaceSuspended),
+			expectedErr: "element [0]: namespace is suspended",
+		},
+		{
+			name:        "resuming namespace is named as the reason",
+			principal:   globalOperator,
+			sourceClass: "customer1:Library",
+			lookupIn:    "customer1",
+			repoErr:     fmt.Errorf("search index customer1_movies: %w", namespaces.ErrNamespaceResuming),
+			expectedErr: "element [0]: namespace is resuming",
+		},
+		{
+			name:        "deleting namespace is named as the reason",
+			principal:   globalOperator,
+			sourceClass: "customer1:Library",
+			lookupIn:    "customer1",
+			repoErr:     fmt.Errorf("search index customer1_movies: %w", namespaces.ErrNamespaceDeleting),
+			expectedErr: "element [0]: namespace is being deleted",
+		},
+		{
+			name:        "a refusal another node answered is named as the reason",
+			principal:   globalOperator,
+			sourceClass: "customer1:Library",
+			lookupIn:    "customer1",
+			repoErr:     errors.New("search index customer1_movies: get remote object: shard=s1: unexpected status code 500 (namespace is suspended\n)"),
+			expectedErr: "element [0]: namespace is suspended",
 		},
 		{
 			name:           "authorization backend failure is returned",
