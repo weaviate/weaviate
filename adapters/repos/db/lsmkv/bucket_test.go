@@ -247,7 +247,7 @@ func TestBucket_MemtableCountWithFlushing(t *testing.T) {
 	b := Bucket{
 		// by using an empty segment group for the disk portion, we can test the
 		// memtable portion in isolation
-		disk:   &SegmentGroup{},
+		disk:   &SegmentGroup{strategy: StrategyReplace},
 		logger: nullLogger(),
 	}
 

@@ -66,10 +66,20 @@ func (i *Index) IncomingProbeShardData(ctx context.Context, shardName string) (h
 		return false, false, fmt.Errorf("incoming probe shard data get shard is nil: %s", shardName)
 	}
 	count, err := shard.ObjectCount(ctx)
+	if err == nil {
+		return count > 0, true, nil
+	}
+	if ctx.Err() != nil {
+		return false, false, fmt.Errorf("incoming probe shard data object count %s: %w", shardName, err)
+	}
+	// a segment that cannot answer an exact count still holds data
+	i.logger.WithField("shard", shardName).
+		Warnf("incoming probe shard data: exact object count failed, using the disk count: %v", err)
+	diskCount, err := shard.ObjectCountAsync(ctx)
 	if err != nil {
 		return false, false, fmt.Errorf("incoming probe shard data object count %s: %w", shardName, err)
 	}
-	return count > 0, true, nil
+	return diskCount > 0, true, nil
 }
 
 func (i *Index) asShardBusyIfReindexInFlight(err error) error {

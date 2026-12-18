@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segmentindex"
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/testinghelpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/lsmkv"
@@ -312,6 +313,81 @@ func TestBucketFlushOverCorruptLowerSegment(t *testing.T) {
 	}
 }
 
+// An exact count must fail when a lower segment cannot say whether a memtable
+// key exists: counting the key as absent is off by one either way.
+func TestBucketCountOverCorruptLowerSegmentErrors(t *testing.T) {
+	ctx := context.Background()
+	logger, _ := test.NewNullLogger()
+
+	writes := []struct {
+		name  string
+		write func(t *testing.T, b *Bucket, key []byte)
+	}{
+		{
+			name: "puts over it",
+			write: func(t *testing.T, b *Bucket, key []byte) {
+				require.NoError(t, b.Put(key, []byte("v2")))
+			},
+		},
+		{
+			name: "deletes over it",
+			write: func(t *testing.T, b *Bucket, key []byte) {
+				require.NoError(t, b.Delete(key))
+			},
+		},
+	}
+	// parked is how many of the 16 writes sit in a memtable that is flushing
+	memtables := []struct {
+		name   string
+		parked int
+	}{
+		{name: "active", parked: 0},
+		{name: "flushing", parked: 16},
+		{name: "active over flushing", parked: 8},
+	}
+
+	for _, lazy := range []bool{false, true} {
+		for _, w := range writes {
+			for _, m := range memtables {
+				t.Run(fmt.Sprintf("lazy=%t/%s/%s", lazy, w.name, m.name), func(t *testing.T) {
+					open := func(dir string) *Bucket {
+						return openCorruptTestBucket(t, ctx, dir, logger, WithStrategy(StrategyReplace),
+							WithCalcCountNetAdditions(true), WithLazySegmentLoading(lazy))
+					}
+					dir := t.TempDir()
+					keys := make([][]byte, 16)
+					b := open(dir)
+					for i := range keys {
+						keys[i] = []byte(fmt.Sprintf("key-%03d", i))
+						require.NoError(t, b.Put(keys[i], []byte("v1")))
+					}
+					require.NoError(t, b.FlushAndSwitch())
+					require.NoError(t, b.Shutdown(ctx))
+
+					corruptRootChildPointers(t, dir)
+
+					b = open(dir)
+					t.Cleanup(func() {
+						shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+						defer cancel()
+						require.NoError(t, b.Shutdown(shutdownCtx))
+					})
+					for i, key := range keys {
+						w.write(t, b, key)
+						if i+1 == m.parked {
+							parkFlush(t, b)
+						}
+					}
+
+					count, err := b.Count(ctx)
+					require.Error(t, err, "counted %d over a segment that could not answer", count)
+					require.NotErrorIs(t, err, lsmkv.NotFound)
+				})
+			}
+		}
+	}
+}
+
 // Every read of a corrupt segment meets the same error, so it names itself once
 // rather than once per read. An operator still needs the file.
 func TestBucketReadOnCorruptSegmentNamesTheSegmentOnce(t *testing.T) {
@@ -569,7 +645,7 @@ func corruptRootChildPointers(t *testing.T, dir string) (repair func()) {
 
 	before, err := os.ReadFile(matches[0])
 	require.NoError(t, err)
-	corruptSegmentRootChildPointers(t, matches[0])
+	testinghelpers.CorruptSegmentRootChildPointers(t, matches[0])
 
 	return func() {
 		require.NoError(t, os.WriteFile(matches[0], before, 0o644))
@@ -587,43 +663,10 @@ func corruptSegmentByAge(t *testing.T, dir string, oldest bool) {
 
 	sort.Strings(matches)
 	if oldest {
-		corruptSegmentRootChildPointers(t, matches[0])
+		testinghelpers.CorruptSegmentRootChildPointers(t, matches[0])
 		return
 	}
-	corruptSegmentRootChildPointers(t, matches[len(matches)-1])
-}
-
-func corruptSegmentRootChildPointers(t *testing.T, path string) {
-	t.Helper()
-
-	contents, err := os.ReadFile(path)
-	require.NoError(t, err)
-
-	header, err := segmentindex.ParseHeader(contents[:segmentindex.HeaderSize])
-	require.NoError(t, err)
-
-	// with secondary indices the header points at their offset table, and the
-	// primary index starts after it. Damage every index the segment carries, so
-	// a read descending any of them meets the corruption.
-	starts := []uint64{header.IndexStart}
-	if header.SecondaryIndices > 0 {
-		starts[0] = header.IndexStart + uint64(header.SecondaryIndices)*8
-		for i := uint64(0); i < uint64(header.SecondaryIndices); i++ {
-			starts = append(starts, binary.LittleEndian.Uint64(contents[header.IndexStart+i*8:]))
-		}
-	}
-
-	past := uint64(len(contents)) + 1
-	for _, start := range starts {
-		// node layout: [keyLen:4][key:keyLen][start:8][end:8][left:8][right:8]
-		keyLen := binary.LittleEndian.Uint32(contents[start:])
-		childBase := start + 4 + uint64(keyLen) + 16
-		require.Less(t, childBase+16, uint64(len(contents)), "root node past the file")
-		binary.LittleEndian.PutUint64(contents[childBase:], past)
-		binary.LittleEndian.PutUint64(contents[childBase+8:], past)
-	}
-
-	require.NoError(t, os.WriteFile(path, contents, 0o644))
+	testinghelpers.CorruptSegmentRootChildPointers(t, matches[len(matches)-1])
 }
 
 // Only the segment's own bounds tell a corrupt offset from a live one. Without
