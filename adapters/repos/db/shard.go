@@ -470,6 +470,8 @@ type Shard struct {
 
 	// tornStoreReported keeps reportTornStoreAccess to one line per shard
 	tornStoreReported atomic.Bool
+
+	liveObjects liveObjects
 }
 
 func (s *Shard) ID() string {

@@ -443,6 +443,9 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 		if err := s.upsertObjectDataLSM(bucket, idBytes, objBinary, status.docID); err != nil {
 			return errors.Wrap(err, "upsert object data")
 		}
+		if prevObj == nil {
+			s.liveObjects.add(1)
+		}
 		s.metrics.PutObjectUpsertObject(before)
 		// Out of the universe right after the row write, so NotEqual cannot match an id the
 		// vector index still holds, and no later failure can strand it there.
