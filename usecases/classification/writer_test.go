@@ -12,14 +12,20 @@
 package classification
 
 import (
+	"context"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sirupsen/logrus/hooks/test"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/search"
+	"github.com/weaviate/weaviate/usecases/objects"
 )
 
 var logger, _ = test.NewNullLogger()
@@ -108,4 +114,67 @@ func TestWriter_ParallelLoadWrites(t *testing.T) {
 	assert.Equal(t, int64(searchResultsToBeSavedCount2), res2.SuccessCount())
 	assert.Equal(t, int64(0), res2.ErrorCount())
 	assert.Equal(t, nil, res2.Err())
+}
+
+type recordingVectorRepo struct {
+	vectorRepo
+	mu      sync.Mutex
+	merges  []objects.MergeDocument
+	mergeFn func(ctx context.Context, call int) error
+}
+
+func (f *recordingVectorRepo) Merge(ctx context.Context, merge objects.MergeDocument,
+	_ *additional.ReplicationProperties, _ string, _ uint64,
+) error {
+	f.mu.Lock()
+	f.merges = append(f.merges, merge)
+	call := len(f.merges)
+	f.mu.Unlock()
+	if f.mergeFn == nil {
+		return nil
+	}
+	return f.mergeFn(ctx, call)
+}
+
+func (f *recordingVectorRepo) Exists(ctx context.Context, _ string, _ strfmt.UUID,
+	_ *additional.ReplicationProperties, _ string,
+) (bool, error) {
+	return true, ctx.Err()
+}
+
+func TestBatchWriter_EachMergeHasItsOwnTimeout(t *testing.T) {
+	repo := &recordingVectorRepo{mergeFn: func(ctx context.Context, call int) error {
+		if call == 1 {
+			<-ctx.Done()
+		}
+		return ctx.Err()
+	}}
+	w, ok := newBatchWriter(repo, logger).(*batchWriter)
+	require.True(t, ok)
+	w.mergeTimeout = 200 * time.Millisecond
+
+	w.Start()
+	for _, item := range generateSearchResultsToSave(5) {
+		require.Nil(t, w.Store(item))
+	}
+	res := w.Stop()
+
+	assert.Equal(t, int64(1), res.ErrorCount())
+	assert.Equal(t, int64(4), res.SuccessCount())
+}
+
+func TestBatchWriter_StampsUpdateTimeAtWrite(t *testing.T) {
+	repo := &recordingVectorRepo{}
+	w := newBatchWriter(repo, logger)
+
+	w.Start()
+	require.Nil(t, w.Store(generateSearchResultsToSave(1)[0]))
+	time.Sleep(5 * time.Millisecond)
+	before := time.Now().UnixMilli()
+	w.Stop()
+
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	require.Len(t, repo.merges, 1)
+	assert.GreaterOrEqual(t, repo.merges[0].UpdateTime, before)
 }

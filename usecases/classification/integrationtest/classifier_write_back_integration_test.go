@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,10 +45,21 @@ import (
 )
 
 // hookedRepo runs afterLoad once GetUnclassified has returned: the run holds
-// its copies and has written nothing yet.
+// its copies and has written nothing yet. beforeMerge runs at the start of
+// every Merge the run issues.
 type hookedRepo struct {
 	*db.DB
-	afterLoad func(loaded []search.Result)
+	afterLoad   func(loaded []search.Result)
+	beforeMerge func(doc objects.MergeDocument)
+}
+
+func (h *hookedRepo) Merge(ctx context.Context, merge objects.MergeDocument,
+	repl *additional.ReplicationProperties, tenant string, schemaVersion uint64,
+) error {
+	if h.beforeMerge != nil {
+		h.beforeMerge(merge)
+	}
+	return h.DB.Merge(ctx, merge, repl, tenant, schemaVersion)
 }
 
 func (h *hookedRepo) GetUnclassified(ctx context.Context, class string,
@@ -326,4 +338,47 @@ func Test_Classifier_WriteBack_StoredShape(t *testing.T) {
 	}
 
 	assert.Empty(t, f.unclassifiedIDs(t), "ref-count index must reflect the classification")
+}
+
+// A queued object edited before the batch is written keeps an update time no
+// older than the edit.
+func Test_Classifier_WriteBack_KeepsUpdateTimeOfQueuedEdit(t *testing.T) {
+	f := newWriteBackFixture(t)
+
+	var (
+		once      sync.Once
+		edited    strfmt.UUID
+		editTime  int64
+		hookError error
+	)
+	f.repo.beforeMerge = func(doc objects.MergeDocument) {
+		once.Do(func() {
+			for _, id := range f.ids {
+				if id != doc.ID {
+					edited = id
+					break
+				}
+			}
+			time.Sleep(2 * time.Millisecond)
+			editTime = time.Now().UnixMilli()
+			hookError = f.repo.DB.Merge(context.Background(), objects.MergeDocument{
+				Class:           "Article",
+				ID:              edited,
+				PrimitiveSchema: map[string]interface{}{"name": "patched"},
+				UpdateTime:      editTime,
+			}, nil, "", 0)
+		})
+	}
+
+	done := f.run(t)
+	require.Equal(t, models.ClassificationStatusCompleted, done.Status, done.Error)
+	require.Nil(t, hookError)
+	require.NotEmpty(t, edited)
+
+	got := f.get(t, edited)
+	require.NotNil(t, got)
+	props := got.Schema.(map[string]interface{})
+	assert.Equal(t, "patched", props["name"])
+	assert.NotEmpty(t, singleRef(t, props, "exactCategory").Beacon, "classification must land")
+	assert.GreaterOrEqual(t, got.Updated, editTime)
 }

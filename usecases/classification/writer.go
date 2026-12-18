@@ -54,6 +54,7 @@ type batchWriter struct {
 	cancel          chan struct{}
 	batchThreshold  int
 	logger          logrus.FieldLogger
+	mergeTimeout    time.Duration
 }
 
 func newBatchWriter(vectorRepo vectorRepo, logger logrus.FieldLogger) Writer {
@@ -67,6 +68,7 @@ func newBatchWriter(vectorRepo vectorRepo, logger logrus.FieldLogger) Writer {
 		cancel:          make(chan struct{}),
 		batchThreshold:  100,
 		logger:          logger,
+		mergeTimeout:    30 * time.Second,
 	}
 }
 
@@ -113,22 +115,23 @@ func (r *batchWriter) batchSave() {
 }
 
 func (r *batchWriter) saveObjects(items []objects.MergeDocument) {
-	// we need to allow quite some time as this is now a batch, no longer just a
-	// single item and we don't have any control over what other load is
-	// currently going on, such as imports. TODO: should this be
-	// user-configurable?
-	ctx, cancel := contextWithTimeout(30 * time.Second)
+	for _, doc := range items {
+		r.saveObject(doc)
+	}
+}
+
+func (r *batchWriter) saveObject(doc objects.MergeDocument) {
+	ctx, cancel := contextWithTimeout(r.mergeTimeout)
 	defer cancel()
 
-	for _, doc := range items {
-		if err := r.vectorRepo.Merge(ctx, doc, nil, "", 0); err != nil {
-			// an object deleted during the run has nothing left to classify
-			if exists, existsErr := r.vectorRepo.Exists(ctx, doc.Class, doc.ID, nil, ""); existsErr == nil && !exists {
-				continue
-			}
-			r.ec.Add(err)
-			r.errorCount++
+	doc.UpdateTime = time.Now().UnixMilli()
+	if err := r.vectorRepo.Merge(ctx, doc, nil, "", 0); err != nil {
+		// an object deleted during the run has nothing left to classify
+		if exists, existsErr := r.vectorRepo.Exists(ctx, doc.Class, doc.ID, nil, ""); existsErr == nil && !exists {
+			return
 		}
+		r.ec.Add(err)
+		r.errorCount++
 	}
 }
 
@@ -136,9 +139,8 @@ func (r *batchWriter) saveObjects(items []objects.MergeDocument) {
 // item, so everything else on the stored object is left untouched.
 func mergeDocumentFor(item search.Result) objects.MergeDocument {
 	doc := objects.MergeDocument{
-		Class:      item.ClassName,
-		ID:         item.ID,
-		UpdateTime: time.Now().UnixMilli(),
+		Class: item.ClassName,
+		ID:    item.ID,
 	}
 
 	schemaMap, _ := item.Schema.(map[string]interface{})
