@@ -161,18 +161,11 @@ func closeTornShardWithQueues(t *testing.T, s *Shard) {
 	closeTornShard(t, s)
 }
 
-// closeDroppedShard closes what a drop that panicked at the vector index drop left open.
+// closeDroppedShard closes what a panicking drop left open: the counter and a vector index whose own drop panicked.
 func closeDroppedShard(t *testing.T, s *Shard) {
 	t.Helper()
 	require.NoError(t, s.ForEachVectorIndex(func(_ string, v VectorIndex) error { return v.Shutdown(testCtx()) }))
 	require.NoError(t, s.counter.Close())
-}
-
-// closeDroppedShardWithQueues closes what a drop that panicked before dropping the queues left open.
-func closeDroppedShardWithQueues(t *testing.T, s *Shard) {
-	t.Helper()
-	closeQueues(t, s)
-	closeDroppedShard(t, s)
 }
 
 type teardownGauges struct {
@@ -543,7 +536,7 @@ var repeatingPanicPoints = []struct {
 		arm: func(t *testing.T, s *Shard) {
 			armAsyncReplicationStopPanic(t, s, func() bool { return true })
 		},
-		closeDropped: closeDroppedShardWithQueues,
+		closeDropped: closeDroppedShard,
 	},
 }
 

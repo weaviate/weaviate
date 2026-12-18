@@ -103,6 +103,15 @@ func (s *Shard) drop() (err error) {
 		}
 	}()
 
+	// A panic before the queue and index drops finish must still take their queues off the scheduler.
+	reached := map[string]struct{}{}
+	queuesDropped := false
+	defer func() {
+		if !queuesDropped {
+			s.dropQueuesAfterFailedDrop(reached)
+		}
+	}()
+
 	// Drain before anything is torn down.
 	if drainErr := s.drainRefsForDrop(); drainErr != nil {
 		s.index.logger.WithFields(logrus.Fields{
@@ -133,28 +142,8 @@ func (s *Shard) drop() (err error) {
 	ctx, cancel := context.WithTimeout(context.TODO(), 20*time.Second)
 	defer cancel()
 
-	// queues need to be closed first to make sure they are not writing anymore
-	// to their associated vector index, as they might still be using the store
-	// and other resources we are about to drop.
-	var dropErrs []error
-	_ = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
-		if err := queue.Drop(ctx); err != nil {
-			dropErrs = append(dropErrs, fmt.Errorf("close queue of vector %q at %s: %w", targetVector, s.path(), err))
-		}
-		return nil
-	})
-	_ = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
-		if err := queue.Drop(ctx); err != nil {
-			dropErrs = append(dropErrs, fmt.Errorf("close geo queue of prop %q at %s: %w", propName, s.path(), err))
-		}
-		return nil
-	})
-	_ = s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
-		if err := index.Drop(ctx); err != nil {
-			dropErrs = append(dropErrs, fmt.Errorf("remove vector index of vector %q at %s: %w", targetVector, s.path(), err))
-		}
-		return nil
-	})
+	dropErrs := s.dropQueuesAndIndexes(ctx, reached)
+	queuesDropped = true
 	// Every queue and index is dropped before a failure is returned. A queue left
 	// open stays registered on the scheduler, so a shard created again under
 	// this name could not register its own.
@@ -264,5 +253,62 @@ func (s *Shard) unregisterCallbacksAfterFailedDrop() {
 			"class":  s.class.Class,
 			"shard":  s.name,
 		}).Errorf("best-effort cycle callbacks unregister after a failed shard drop: %v", err)
+	}
+}
+
+// dropQueuesAndIndexes drops the queues, then the vector indexes, not in reached; each is marked first so a panicking one is not retried.
+func (s *Shard) dropQueuesAndIndexes(ctx context.Context, reached map[string]struct{}) []error {
+	first := func(key string) bool {
+		if _, ok := reached[key]; ok {
+			return false
+		}
+		reached[key] = struct{}{}
+		return true
+	}
+
+	// queues need to be closed first to make sure they are not writing anymore
+	// to their associated vector index, as they might still be using the store
+	// and other resources we are about to drop.
+	var dropErrs []error
+	_ = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
+		if !first("queue/" + targetVector) {
+			return nil
+		}
+		if err := queue.Drop(ctx); err != nil {
+			dropErrs = append(dropErrs, fmt.Errorf("close queue of vector %q at %s: %w", targetVector, s.path(), err))
+		}
+		return nil
+	})
+	_ = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
+		if !first("geo/" + propName) {
+			return nil
+		}
+		if err := queue.Drop(ctx); err != nil {
+			dropErrs = append(dropErrs, fmt.Errorf("close geo queue of prop %q at %s: %w", propName, s.path(), err))
+		}
+		return nil
+	})
+	_ = s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
+		if !first("index/" + targetVector) {
+			return nil
+		}
+		if err := index.Drop(ctx); err != nil {
+			dropErrs = append(dropErrs, fmt.Errorf("remove vector index of vector %q at %s: %w", targetVector, s.path(), err))
+		}
+		return nil
+	})
+	return dropErrs
+}
+
+// dropQueuesAfterFailedDrop drops what a panicking drop left, whose queues (HFresh's included) would stay on the scheduler.
+func (s *Shard) dropQueuesAfterFailedDrop(reached map[string]struct{}) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, err := range s.dropQueuesAndIndexes(ctx, reached) {
+		s.index.logger.WithFields(logrus.Fields{
+			"action": "drop_shard",
+			"class":  s.class.Class,
+			"shard":  s.name,
+		}).Errorf("best-effort queue and vector index drop after a failed shard drop: %v", err)
 	}
 }
