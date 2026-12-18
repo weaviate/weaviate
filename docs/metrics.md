@@ -453,7 +453,7 @@ namespace on a namespaces cluster.
 | Name | Description | Type | Labels | High Cardinality |
 |---|---|---|---|---|
 | `tokenizer_duration_seconds` | Duration of a tokenizer operation | `Histogram` | `tokenizer` | - Low 
-| `tokenizer_requests_total` | Number of tokenizer requests | `Counter` | `tokenizer` | - Low 
+| `tokenizer_requests_total` | Number of tokenizer requests; values tokenized together as one batch count once | `Counter` | `tokenizer` | - Low 
 | `tokenizer_initialize_duration_seconds` | Duration of a tokenizer initialization operation | `Histogram` | `tokenizer` | - Low 
 | `token_count_total` | Number of tokens processed | `Counter` | `tokenizer` | - Low 
 | `token_count_per_request` | Number of tokens processed per request | `Histogram` | `tokenizer` | - Low 

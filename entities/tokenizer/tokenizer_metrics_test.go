@@ -107,3 +107,113 @@ func TestGseChRecordsUnderOwnLabel(t *testing.T) {
 	require.Equal(t, gseBefore, tokenCount(models.PropertyTokenizationGse),
 		"gse_ch tokenization must not record under gse")
 }
+
+func tokenizerRequests(label string) float64 {
+	return testutil.ToFloat64(monitoring.GetMetrics().TokenizerRequests.WithLabelValues(label))
+}
+
+// TestTokenizerRequestsCounted pins tokenizer_requests_total: one increment
+// per recorded tokenization, under the dispatched label only, and one per
+// batch regardless of how many values the batch holds.
+func TestTokenizerRequestsCounted(t *testing.T) {
+	const unknown = "no_such_tokenization"
+	labels := []string{
+		models.PropertyTokenizationWord,
+		models.PropertyTokenizationLowercase,
+		models.PropertyTokenizationWhitespace,
+		models.PropertyTokenizationField,
+		models.PropertyTokenizationTrigram,
+		"word_with_wildcards",
+		"trigram_with_wildcards",
+		unknown,
+	}
+
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+		want map[string]float64 // labels not listed must stay unchanged
+	}{
+		{
+			name: "single value",
+			run:  func(*testing.T) { Tokenize(models.PropertyTokenizationWord, "Hello World") },
+			want: map[string]float64{models.PropertyTokenizationWord: 1},
+		},
+		{
+			name: "every call counts",
+			run: func(*testing.T) {
+				Tokenize(models.PropertyTokenizationField, "a")
+				TokenizeForClass(models.PropertyTokenizationField, "b", "C")
+			},
+			want: map[string]float64{models.PropertyTokenizationField: 2},
+		},
+		{
+			name: "empty input still counts",
+			run:  func(*testing.T) { Tokenize(models.PropertyTokenizationWhitespace, "") },
+			want: map[string]float64{models.PropertyTokenizationWhitespace: 1},
+		},
+		{
+			name: "lowercase does not count its whitespace split",
+			run:  func(*testing.T) { Tokenize(models.PropertyTokenizationLowercase, "Hello World") },
+			want: map[string]float64{models.PropertyTokenizationLowercase: 1},
+		},
+		{
+			name: "word with wildcards",
+			run: func(*testing.T) {
+				TokenizeWithWildcardsForClass(models.PropertyTokenizationWord, "Hel?o W*", "")
+			},
+			want: map[string]float64{"word_with_wildcards": 1},
+		},
+		{
+			name: "trigram with wildcards does not count its word split",
+			run: func(*testing.T) {
+				TokenizeWithWildcardsForClass(models.PropertyTokenizationTrigram, "Hello W?rld*", "")
+			},
+			want: map[string]float64{"trigram_with_wildcards": 1},
+		},
+		{
+			name: "wildcard call on a tokenization without a wildcard variant",
+			run: func(*testing.T) {
+				TokenizeWithWildcardsForClass(models.PropertyTokenizationField, "Hel*", "")
+			},
+			want: map[string]float64{models.PropertyTokenizationField: 1},
+		},
+		{
+			name: "batch counts once",
+			run: func(t *testing.T) {
+				_, err := AnalyzeBatch([]string{"one two", "three", "four"}, models.PropertyTokenizationWord, "C", nil, nil)
+				require.NoError(t, err)
+			},
+			want: map[string]float64{models.PropertyTokenizationWord: 1},
+		},
+		{
+			name: "empty batch counts nothing",
+			run: func(t *testing.T) {
+				_, err := AnalyzeBatch(nil, models.PropertyTokenizationWord, "C", nil, nil)
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "unknown tokenization counts nothing",
+			run: func(t *testing.T) {
+				Tokenize(unknown, "Hello World")
+				_, err := AnalyzeBatch([]string{"Hello World"}, unknown, "C", nil, nil)
+				require.NoError(t, err)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := make(map[string]float64, len(labels))
+			for _, label := range labels {
+				before[label] = tokenizerRequests(label)
+			}
+
+			tt.run(t)
+
+			for _, label := range labels {
+				require.Equal(t, before[label]+tt.want[label], tokenizerRequests(label), "label %q", label)
+			}
+		})
+	}
+}
