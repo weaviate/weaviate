@@ -36,7 +36,19 @@ type parkFixture struct {
 // block is applied.
 func newParkFixture(t *testing.T, block int, hook func(f *parkFixture)) *parkFixture {
 	t.Helper()
-	const base, total = 4000, 4300
+	return newParkFixtureOf(t, 4000, 4300, block, hook)
+}
+
+// newSmallParkFixture is newParkFixture over a quarter of the base, which
+// opens fewer postings: for the tests that need no more than one seed and a
+// posting for it to wait for.
+func newSmallParkFixture(t *testing.T, block int, hook func(f *parkFixture)) *parkFixture {
+	t.Helper()
+	return newParkFixtureOf(t, 1000, 1300, block, hook)
+}
+
+func newParkFixtureOf(t *testing.T, base, total, block int, hook func(f *parkFixture)) *parkFixture {
+	t.Helper()
 	pf := &parkFixture{}
 	heal := healConfig{blockPostings: block, completeNearest: -1}
 	if hook != nil {
@@ -600,7 +612,7 @@ func TestPersistentHealSeedCountsItsVotesAgainAfterADelete(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			f := newParkFixture(t, 8, nil)
+			f := newSmallParkFixture(t, 8, nil)
 			deleteFrom := func(seed uint32) {
 				var docs []uint64
 				f.index.mu.RLock()
@@ -633,7 +645,7 @@ func TestPersistentHealSeedCountsItsVotesAgainAfterADelete(t *testing.T) {
 // its votes is picked, and the others go on.
 func TestPersistentHealParkedSeedWithEveryRecentVectorDeletedIsNotPicked(t *testing.T) {
 	t.Parallel()
-	f := newParkFixture(t, 8, nil)
+	f := newSmallParkFixture(t, 8, nil)
 	seed, _ := f.parkSeed(t)
 	var docs []uint64
 	f.picking(func(h *growHeal) {

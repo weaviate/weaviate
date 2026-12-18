@@ -24,7 +24,7 @@ import (
 // waits.
 func TestPersistentHealWakeHoldsOneCall(t *testing.T) {
 	t.Parallel()
-	f := newParkFixture(t, 8, nil)
+	f := newSmallParkFixture(t, 8, nil)
 	p := f.index
 	for _, calls := range []int{1, 2, 16} {
 		t.Run(strconv.Itoa(calls), func(t *testing.T) {
@@ -44,7 +44,7 @@ func TestPersistentHealWakeHoldsOneCall(t *testing.T) {
 // nothing to pick does not.
 func TestPersistentHealPickedWakesTheNextWorker(t *testing.T) {
 	t.Parallel()
-	f := newParkFixture(t, 8, nil)
+	f := newSmallParkFixture(t, 8, nil)
 	var picked atomic.Int64
 	f.index.mu.Lock()
 	f.index.g.heal.picked = func() { picked.Add(1) }
@@ -72,7 +72,7 @@ func TestPersistentHealPickedWakesTheNextWorker(t *testing.T) {
 // The index of the healing by blocks tells the next worker when one picks.
 func TestPersistentHealOpenWiresPicked(t *testing.T) {
 	t.Parallel()
-	f := newParkFixture(t, 8, nil)
+	f := newSmallParkFixture(t, 8, nil)
 	f.index.mu.RLock()
 	defer f.index.mu.RUnlock()
 	require.NotNil(t, f.index.g.heal.picked)
