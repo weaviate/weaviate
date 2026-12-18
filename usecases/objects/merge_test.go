@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/weaviate/weaviate/entities/storagestate"
 	"testing"
 	"time"
 
@@ -174,6 +175,43 @@ func Test_MergeObject(t *testing.T) {
 			},
 			errMerge: errAny,
 			wantCode: StatusInternalServerError,
+			stage:    stageCount,
+		},
+		{
+			// A shard that ran out of disk answers writes with a read-only
+			// error. It is an expected state, not a bug in the request, so it
+			// must not surface as a 500.
+			name: "merge failure on a read-only shard",
+			previous: &models.Object{
+				Class:      cls,
+				Properties: map[string]interface{}{},
+				Vectors:    map[string]models.Vector{},
+			},
+			updated: &models.Object{
+				Class: cls,
+				ID:    uuid,
+				Properties: map[string]interface{}{
+					"name": "My little pony zoo with extra sparkles",
+				},
+			},
+			vectorizerCalledWith: &models.Object{
+				Class: cls,
+				Properties: map[string]interface{}{
+					"name": "My little pony zoo with extra sparkles",
+				},
+			},
+			expectedOutput: &MergeDocument{
+				UpdateTime: lastTime,
+				Class:      cls,
+				ID:         uuid,
+				Vector:     []float32{1, 2, 3},
+				PrimitiveSchema: map[string]interface{}{
+					"name": "My little pony zoo with extra sparkles",
+				},
+				Vectors: nil,
+			},
+			errMerge: storagestate.ErrStatusReadOnlyWithReason("disk quota exceeded"),
+			wantCode: StatusUnprocessableEntity,
 			stage:    stageCount,
 		},
 		{
