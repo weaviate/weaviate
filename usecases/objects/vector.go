@@ -117,6 +117,9 @@ func findObjectFor(repo VectorRepo, q namespacing.Qualifier, sourceClass *models
 		if prop, err := schema.GetPropertyByName(sourceClass, property); err == nil {
 			targets = prop.DataType
 		}
+		// To clarify, this "check" only applies to reference properties. I.e., repo
+		// will not search collections which aren't configured as possible targets for this
+		// property.
 		namespace := namespacing.NamespaceFromQualified(sourceClass.Class)
 		results, err := repo.ObjectsByIDWithClassCheck(ctx, id, props, addl, tenant, namespace,
 			func(class string) (bool, error) { return slices.Contains(targets, class), nil })

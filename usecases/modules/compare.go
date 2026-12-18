@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"maps"
 	"slices"
 	"time"
@@ -39,6 +40,8 @@ func reVectorize(ctx context.Context,
 	findObjectFn modulecapabilities.FindObjectFn,
 	reVectorizeDisabled bool,
 ) (bool, models.AdditionalProperties, []float32, error) {
+	// TODO(dyma): if _revectorization check_ is disabled, we shouldn't call
+	// this function at all.
 	if reVectorizeDisabled {
 		return true, nil, nil, nil
 	}
@@ -391,9 +394,55 @@ func propertyChanged2(desc propertyDescriptor, v1, v2 any) bool {
 		s2, ok := v2.(string)
 		if ok {
 			// TODO(dyma): should we store the generated blob hash?
-			// Yes, because we don't want to do the job twice.
-			// But we need to keep the original around for generating the vector.
+			// We don't want to do the job twice; we need to keep the original
+			// around for generating the vector.
 			v2 = schema.HashBlob(s2)
+		}
+	}
+
+	// TODO(dyma): we're going to do the conversion here for now,
+	// but in the next step we should make sure to convert the properties
+	// before calling this function. It should not have to deal with all
+	// kind of permutations.
+	if desc.DataType == schema.DataTypeDate {
+		switch v := v1.(type) {
+		case time.Time:
+		case string:
+			v1, _ = time.Parse(time.RFC3339, v)
+		default:
+			log.Fatalf("time v1 what? %T", v1)
+		}
+
+		switch v := v2.(type) {
+		case time.Time:
+		case string:
+			v2, _ = time.Parse(time.RFC3339, v)
+		default:
+			log.Fatalf("time v2 what? %T", v1)
+		}
+	} else if desc.DataType == schema.DataTypeDateArray {
+		switch v := v1.(type) {
+		case []time.Time:
+		case []string:
+			ts := make([]time.Time, len(v))
+			for i := range v {
+				ts[i], _ = time.Parse(time.RFC3339, v[i])
+			}
+			v1 = ts
+		default:
+			log.Fatalf("time v1 what? %T", v1)
+		}
+
+		switch v := v2.(type) {
+		case []time.Time:
+		case []string:
+			ts := make([]time.Time, len(v))
+			for i := range v {
+				ts[i], _ = time.Parse(time.RFC3339, v[i])
+			}
+			v2 = ts
+		default:
+			log.Fatalf("time v2 what? %T", v2)
 		}
 	}
 	switch v1 := v1.(type) {
@@ -401,10 +450,21 @@ func propertyChanged2(desc propertyDescriptor, v1, v2 any) bool {
 		// TODO(dyma): should I check the data type for NIL?
 		// TODO(dyma): consider adding all number types because who knows
 		return v1 != v2
+	case time.Time:
+		t1 := v1.Truncate(time.Second)
+		t2 := v2.(time.Time).Truncate(time.Second)
+		return t1 != t2
 	case []string:
 		return !equalSlice(v1, v2)
 	case []float64:
 		return !equalSlice(v1, v2)
+	case []time.Time:
+		s2, ok := v2.([]time.Time)
+		return !ok || !slices.EqualFunc(v1, s2, func(t1, t2 time.Time) bool {
+			t1 = t1.Truncate(time.Second)
+			t2 = t2.Truncate(time.Second)
+			return t1 == t2
+		})
 	case map[string]any:
 		// TODO(dyma): walk
 		return equalMap(v1, v2)
