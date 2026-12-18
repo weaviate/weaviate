@@ -109,6 +109,8 @@ func (s *Shard) drop() (err error) {
 	queuesDropped := false
 	defer func() {
 		if !queuesDropped {
+			// Last: an index whose own drop panicked is not retried, and its queues (HFresh's) must not stay registered.
+			defer s.unregisterLeftoverQueues()
 			for _, err := range dropErrs {
 				s.logFailedQueueDrop(err)
 			}
@@ -324,6 +326,22 @@ func (s *Shard) dropQueuesAfterFailedDrop(reached map[string]struct{}) {
 	defer cancel()
 	s.dropQueuesAndIndexes(ctx, reached, s.logFailedQueueDrop)
 	done = true
+}
+
+// unregisterLeftoverQueues takes off the scheduler the queues of this shard a failed drop left registered.
+func (s *Shard) unregisterLeftoverQueues() {
+	if s.index.scheduler == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if ids := s.index.scheduler.UnregisterShardQueues(ctx, s.index.Config.ClassName.String(), s.name); len(ids) > 0 {
+		s.index.logger.WithFields(logrus.Fields{
+			"action": "drop_shard",
+			"class":  s.class.Class,
+			"shard":  s.name,
+		}).Warnf("unregistered queues a failed shard drop left on the scheduler: %v", ids)
+	}
 }
 
 func (s *Shard) logFailedQueueDrop(err error) {
