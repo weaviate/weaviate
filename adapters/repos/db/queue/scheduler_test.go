@@ -28,6 +28,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/storagestate"
+	"github.com/weaviate/weaviate/usecases/monitoring"
 )
 
 func TestScheduler(t *testing.T) {
@@ -981,4 +982,27 @@ func TestMarkAsScheduled_SkipsAPausedQueue(t *testing.T) {
 	q.Resume()
 	require.True(t, state.MarkAsScheduled())
 	state.MarkAsUnscheduled()
+}
+
+func TestSchedulerQueueCountMetricUnderConcurrentUnregister(t *testing.T) {
+	s := NewScheduler(SchedulerOptions{Logger: newTestLogger(), Metrics: monitoring.GetMetrics()})
+	s.Start()
+	defer s.Close(t.Context())
+
+	_, decoder := streamExecutor()
+	queues := make([]*DiskQueue, 8)
+	for i := range queues {
+		queues[i] = makeQueueWith(t, s, decoder, 0, t.TempDir())
+	}
+
+	var wg sync.WaitGroup
+	for _, q := range queues {
+		wg.Add(1)
+		enterrors.GoWrapper(func() {
+			defer wg.Done()
+			s.UnregisterQueue(t.Context(), q.ID())
+		}, newTestLogger())
+	}
+	wg.Wait()
+	require.Zero(t, s.QueueCount())
 }
