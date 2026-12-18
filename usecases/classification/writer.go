@@ -18,7 +18,9 @@ import (
 	"github.com/sirupsen/logrus"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 
+	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/objects"
 )
@@ -45,27 +47,28 @@ type batchWriter struct {
 	mutex           sync.RWMutex
 	vectorRepo      vectorRepo
 	batchItemsCount int
-	batchIndex      int
-	batchObjects    objects.BatchObjects
-	saveObjectItems chan objects.BatchObjects
+	batchObjects    []objects.MergeDocument
+	saveObjectItems chan []objects.MergeDocument
 	errorCount      int64
 	ec              errorcompounder.ErrorCompounder
 	cancel          chan struct{}
 	batchThreshold  int
 	logger          logrus.FieldLogger
+	mergeTimeout    time.Duration
 }
 
 func newBatchWriter(vectorRepo vectorRepo, logger logrus.FieldLogger) Writer {
 	return &batchWriter{
 		vectorRepo:      vectorRepo,
 		batchItemsCount: 0,
-		batchObjects:    objects.BatchObjects{},
-		saveObjectItems: make(chan objects.BatchObjects),
+		batchObjects:    []objects.MergeDocument{},
+		saveObjectItems: make(chan []objects.MergeDocument),
 		errorCount:      0,
 		ec:              errorcompounder.NewSafe(),
 		cancel:          make(chan struct{}),
 		batchThreshold:  100,
 		logger:          logger,
+		mergeTimeout:    30 * time.Second,
 	}
 }
 
@@ -89,18 +92,11 @@ func (r *batchWriter) Stop() WriterResults {
 }
 
 func (r *batchWriter) storeObject(item search.Result) error {
-	batchObject := objects.BatchObject{
-		UUID:          item.ID,
-		Object:        item.Object(),
-		OriginalIndex: r.batchIndex,
-	}
 	r.batchItemsCount++
-	r.batchIndex++
-	r.batchObjects = append(r.batchObjects, batchObject)
+	r.batchObjects = append(r.batchObjects, mergeDocumentFor(item))
 	if len(r.batchObjects) >= r.batchThreshold {
 		r.saveObjectItems <- r.batchObjects
-		r.batchObjects = objects.BatchObjects{}
-		r.batchIndex = 0
+		r.batchObjects = []objects.MergeDocument{}
 	}
 	return nil
 }
@@ -118,24 +114,45 @@ func (r *batchWriter) batchSave() {
 	}
 }
 
-func (r *batchWriter) saveObjects(items objects.BatchObjects) {
-	// we need to allow quite some time as this is now a batch, no longer just a
-	// single item and we don't have any control over what other load is
-	// currently going on, such as imports. TODO: should this be
-	// user-configurable?
-	ctx, cancel := contextWithTimeout(30 * time.Second)
+func (r *batchWriter) saveObjects(items []objects.MergeDocument) {
+	for _, doc := range items {
+		r.saveObject(doc)
+	}
+}
+
+func (r *batchWriter) saveObject(doc objects.MergeDocument) {
+	ctx, cancel := contextWithTimeout(r.mergeTimeout)
 	defer cancel()
 
-	if len(items) > 0 {
-		saved, err := r.vectorRepo.BatchPutObjects(ctx, items, nil, 0)
-		if err != nil {
-			r.ec.Add(err)
+	doc.UpdateTime = time.Now().UnixMilli()
+	if err := r.vectorRepo.Merge(ctx, doc, nil, "", 0); err != nil {
+		// an object deleted during the run has nothing left to classify
+		if exists, existsErr := r.vectorRepo.Exists(ctx, doc.Class, doc.ID, nil, ""); existsErr == nil && !exists {
+			return
 		}
-		for i := range saved {
-			if saved[i].Err != nil {
-				r.ec.Add(saved[i].Err)
-				r.errorCount++
+		r.ec.Add(err)
+		r.errorCount++
+	}
+}
+
+// mergeDocumentFor builds a merge carrying only what the run classified on the
+// item, so everything else on the stored object is left untouched.
+func mergeDocumentFor(item search.Result) objects.MergeDocument {
+	doc := objects.MergeDocument{
+		Class: item.ClassName,
+		ID:    item.ID,
+	}
+
+	schemaMap, _ := item.Schema.(map[string]interface{})
+	if meta, ok := item.AdditionalProperties["classification"].(additional.Classification); ok {
+		doc.AdditionalProperties = models.AdditionalProperties{"classification": meta}
+		doc.PrimitiveSchema = make(map[string]interface{}, len(meta.ClassifiedFields))
+		for _, prop := range meta.ClassifiedFields {
+			if refs, ok := schemaMap[prop].(models.MultipleRef); ok && len(refs) > 0 {
+				doc.PrimitiveSchema[prop] = refs
 			}
 		}
 	}
+
+	return doc
 }

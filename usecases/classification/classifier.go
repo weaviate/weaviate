@@ -111,8 +111,10 @@ type VectorRepo interface {
 
 type vectorRepo interface {
 	VectorRepo
-	BatchPutObjects(ctx context.Context, objects objects.BatchObjects,
-		repl *additional.ReplicationProperties, schemaVersion uint64) (objects.BatchObjects, error)
+	Merge(ctx context.Context, merge objects.MergeDocument,
+		repl *additional.ReplicationProperties, tenant string, schemaVersion uint64) error
+	Exists(ctx context.Context, class string, id strfmt.UUID,
+		repl *additional.ReplicationProperties, tenant string) (bool, error)
 }
 
 // NeighborRef is the result of an aggregation of the ref properties of k
