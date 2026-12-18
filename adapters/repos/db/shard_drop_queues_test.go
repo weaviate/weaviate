@@ -426,3 +426,39 @@ func TestShard_DropPanicBeforeAnIndexDroppedUnregistersItsQueues(t *testing.T) {
 		}
 	}
 }
+
+func requirePanicReported(t *testing.T, logs *logrustest.Hook, dropErr error, msg string) {
+	t.Helper()
+	if dropErr != nil && strings.Contains(dropErr.Error(), msg) {
+		return
+	}
+	for _, e := range logs.AllEntries() {
+		if strings.Contains(e.Message, msg) {
+			return
+		}
+	}
+	require.Failf(t, "vector index drop panic lost", "%q neither returned (%v) nor logged", msg, dropErr)
+}
+
+func TestShard_DropReportsEveryVectorIndexDropPanic(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+	for _, lazy := range []bool{true, false} {
+		for _, shape := range dropQueuesShapes {
+			if shape.vectors < 2 {
+				continue
+			}
+			for _, dr := range shardDrops {
+				t.Run(fmt.Sprintf("lazy=%t/%s/%s", lazy, shape.name, dr.name), func(t *testing.T) {
+					f := newDropQueuesFixture(t, lazy, shape)
+					armVectorIndexDrops(t, f.shard, dropPanics, dropPanics)
+					logs := captureIndexLogs(t, f.index)
+
+					err := dr.drop(f)
+					require.ErrorContains(t, err, "panic occurred")
+					requirePanicReported(t, logs, err, "injected vector index drop panic 0")
+					requirePanicReported(t, logs, err, "injected vector index drop panic 1")
+				})
+			}
+		}
+	}
+}
