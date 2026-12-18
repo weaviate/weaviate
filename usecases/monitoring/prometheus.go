@@ -55,7 +55,6 @@ type PrometheusMetrics struct {
 	LSMCompressedVecsBucketSegmentCount *prometheus.GaugeVec
 	LSMSegmentCountByLevel              *prometheus.GaugeVec
 	LSMSegmentUnloaded                  *prometheus.GaugeVec
-	LSMSegmentObjects                   *prometheus.GaugeVec
 	LSMSegmentSize                      *prometheus.GaugeVec
 	LSMMemtableSize                     *prometheus.GaugeVec
 	LSMMemtableDurations                *prometheus.SummaryVec
@@ -599,10 +598,6 @@ func newPrometheusMetrics() *PrometheusMetrics {
 			Name: "lsm_compressed_vecs_bucket_segment_count",
 			Help: "Number of segments per shard in the vectors_compressed bucket",
 		}, []string{"strategy", "class_name", "shard_name", "path"}),
-		LSMSegmentObjects: promauto.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "lsm_segment_objects",
-			Help: "Number of objects/entries of segment by level",
-		}, []string{"strategy", "class_name", "shard_name", "path", "level"}),
 		LSMSegmentSize: promauto.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "lsm_segment_size",
 			Help: "Size of segment by level and unit",

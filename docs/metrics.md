@@ -450,7 +450,6 @@ namespace on a namespaces cluster.
 |---|---|---|---|---|
 | `lsm_objects_bucket_segment_count` | Number of segments per shard in the objects bucket | `Gauge` | `class_name, path, shard_name, strategy` | ❌ High 
 | `lsm_compressed_vecs_bucket_segment_count` | Number of segments per shard in the vectors_compressed bucket | `Gauge` | `class_name, path, shard_name, strategy` | ❌ High 
-| `lsm_segment_objects` | Number of objects/entries of segment by level | `Gauge` | `class_name, level, path, shard_name, strategy` | ❌ High 
 | `lsm_segment_size` | Size of segment by level and unit | `Gauge` | `class_name, level, path, shard_name, strategy, unit` | ❌ High 
 | `lsm_segment_count` | Number of segments by level | `Gauge` | `class_name, level, path, shard_name, strategy` | ❌ High 
 | `lsm_segment_unloaded` | Number of unloaded segments | `Gauge` | `class_name, path, shard_name, strategy` | ❌ High 
@@ -557,3 +556,4 @@ namespace on a namespaces cluster.
 | `vector_index_tombstone_cleaned` | Total number of deleted objects that have been cleaned up | `Counter` | `class_name, shard_name` | Removed to cut per-shard series volume; tombstone cleanup is still observable through `vector_index_tombstones` and the `vector_index_tombstone_cycle_*` gauges | v1.39.11 ([PR #13474](https://github.com/weaviate/weaviate/pull/13474)) |
 | `vector_index_tombstone_cleanup_threads` | Number of threads in use to clean up tombstones | `Gauge` | `class_name, shard_name` | Removed to cut per-shard series volume; tombstone cleanup is still observable through `vector_index_tombstones` and the `vector_index_tombstone_cycle_*` gauges | v1.39.11 ([PR #13474](https://github.com/weaviate/weaviate/pull/13474)) |
 | `vector_index_tombstone_unexpected_total` | Total number of unexpected tombstones found | `Counter` | `class_name, operation, shard_name` | Removed to cut per-shard series volume; tombstone cleanup is still observable through `vector_index_tombstones` and the `vector_index_tombstone_cycle_*` gauges | v1.39.11 ([PR #13474](https://github.com/weaviate/weaviate/pull/13474)) |
+| `lsm_segment_objects` | Number of objects/entries of segment by level | `Gauge` | `class_name, level, path, shard_name, strategy` | Never written; emitted no series | v1.42 |
