@@ -259,6 +259,37 @@ func TestCombiner(t *testing.T) {
 	}
 }
 
+// TestCombinerRefusesWeightCountMismatch feeds what gRPC sends when a
+// multi-vector for a regular target expands into one search per vector.
+func TestCombinerRefusesWeightCountMismatch(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	targets := []string{"custom", "custom"}
+	searchVectors := []models.Vector{[]float32{1, 2, 3}, []float32{4, 5, 6}}
+	ids := [][]uint64{{1, 2}, {2, 1}}
+	dists := [][]float32{{0.1, 0.2}, {0.3, 0.4}}
+
+	cases := []struct {
+		name       string
+		ids        [][]uint64
+		joinMethod *dto.TargetCombination
+	}{
+		{name: "relative score, fewer weights", joinMethod: &dto.TargetCombination{Type: dto.RelativeScore, Weights: []float32{1}}},
+		{name: "relative score, more weights", joinMethod: &dto.TargetCombination{Type: dto.RelativeScore, Weights: []float32{1, 1, 1}}},
+		{name: "manual weights, fewer weights", joinMethod: &dto.TargetCombination{Type: dto.ManualWeights, Weights: []float32{1}}},
+		{name: "relative score, every search empty", ids: [][]uint64{nil, nil}, joinMethod: &dto.TargetCombination{Type: dto.RelativeScore, Weights: []float32{1}}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			idsIn := ids
+			if tt.ids != nil {
+				idsIn = tt.ids
+			}
+			_, _, err := CombineMultiTargetResults(context.Background(), fakeS{}, logger, idsIn, dists, targets, searchVectors, tt.joinMethod, 10, 0)
+			require.ErrorContains(t, err, "number of weights")
+		})
+	}
+}
+
 type fakeS struct {
 	missingElements        map[uint64][]string
 	missingDistancesResult map[uint64]map[string]float32
