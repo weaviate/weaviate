@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
@@ -221,6 +222,14 @@ func TestListInactiveLSMFiles(t *testing.T) {
 	}
 }
 
+// writeEmptyIndexDB creates the shard's index.db with nothing recorded.
+func writeEmptyIndexDB(t *testing.T, shardDir string) {
+	t.Helper()
+	db, err := shardmeta.Open(shardDir, time.Second)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+}
+
 func TestListInactiveShardFiles(t *testing.T) {
 	indexID := "myclass"
 	shardName := "tenant1"
@@ -316,6 +325,10 @@ func TestListInactiveShardFiles(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(shardDir, "version"), []byte("2"), 0o644))
 
 			for _, name := range test.rootFiles {
+				if name == shardmeta.FileName {
+					writeEmptyIndexDB(t, shardDir) // read for its rebuild tasks
+					continue
+				}
 				require.NoError(t, os.WriteFile(filepath.Join(shardDir, name), []byte("bolt"), 0o644))
 			}
 
@@ -513,7 +526,7 @@ func TestBackupInactiveShardCopyVsHardlink(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(bucketDir, "segment-123.wal"), walContent, 0o644))
 
 	// Dynamic index state DB at the shard root (mutable).
-	require.NoError(t, os.WriteFile(filepath.Join(shardDir, shardmeta.FileName), []byte("bolt-data"), 0o644))
+	writeEmptyIndexDB(t, shardDir)
 
 	// Flat vector index metadata (mutable), at the shard root where flat.New writes it.
 	require.NoError(t, os.WriteFile(filepath.Join(shardDir, "meta.db"), []byte("boltdb-data"), 0o644))
@@ -1766,4 +1779,74 @@ func TestReleaseBackupResumeRetry(t *testing.T) {
 		require.NoError(t, index.ReleaseBackup(ctx, "backup-1"))
 		require.False(t, cold.isLoaded(), "the release must not load the shard")
 	})
+}
+
+// The backup of a shard that is not loaded leaves out the index its rebuild
+// task names and its record does not, which the next load deletes.
+func TestBackupInactiveShardLeavesUnrecordedIndexesOut(t *testing.T) {
+	const candidate = "3f2a9c1e-0b7d"
+	tests := []struct {
+		name       string
+		recordedID string
+		// kept and left are the storage IDs of the indexes backed up and not
+		kept, left string
+	}{
+		{name: "during the build", recordedID: "vectors_foo", kept: "vectors_foo", left: "vectors_" + candidate},
+		{name: "after the switch", recordedID: candidate, kept: "vectors_" + candidate, left: "vectors_foo"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rootDir := t.TempDir()
+			shardDir := filepath.Join(rootDir, "myclass", "shard1")
+			require.NoError(t, os.MkdirAll(shardDir, 0o755))
+			for _, name := range []string{"indexcount", "proplengths", "version"} {
+				require.NoError(t, os.WriteFile(filepath.Join(shardDir, name), []byte("1"), 0o644))
+			}
+			db, err := shardmeta.Open(shardDir, time.Second)
+			require.NoError(t, err)
+			require.NoError(t, newManifestRecords(db).Initialize(map[string]manifestRecord{"foo": {
+				PhysicalID: tt.recordedID, IndexType: "hnsw", State: "ready", QueueID: "vectors_foo",
+				Config: enthnsw.NewDefaultUserConfig(),
+			}}))
+			require.NoError(t, newManifestTasks(db).Put("foo", manifestTask{
+				TaskID: "task-1", TaskVersion: 1,
+				Source:    manifestTaskIndex{PhysicalID: "vectors_foo", IndexType: "hnsw"},
+				Candidate: manifestTaskIndex{PhysicalID: candidate, IndexType: "hnsw"},
+			}))
+			require.NoError(t, db.Close())
+			indexFile := func(id string) []string {
+				return []string{
+					filepath.Join("myclass", "shard1", "lsm", helpers.CompressedBucketNameForID(id), "segment-1.db"),
+					filepath.Join("myclass", "shard1", helpers.HNSWCommitLogDirNameForID(id), "1"),
+				}
+			}
+			for _, id := range []string{"vectors_foo", "vectors_" + candidate} {
+				for _, rel := range indexFile(id) {
+					path := filepath.Join(rootDir, rel)
+					require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+					require.NoError(t, os.WriteFile(path, []byte("x"), 0o644))
+				}
+			}
+			stagingRoot := filepath.Join(rootDir, "staging")
+			require.NoError(t, os.MkdirAll(stagingRoot, 0o755))
+			idx := &Index{
+				Config:    IndexConfig{NodeName: "node1", RootPath: rootDir, ClassName: "MyClass"},
+				getSchema: &fakeSchemaGetter{},
+				db:        stubDBWithNoLiveReindex(),
+			}
+
+			var sd backup.ShardDescriptor
+			err = idx.backupInactiveShardWithHardlinks("shard1", &sd, nil,
+				backup.NewShardStaging(stagingRoot, "shard1", 255), newReindexGate(idx.db, reindexGateMaxAge))
+			require.NoError(t, err)
+
+			files := sd.Files
+			for _, f := range indexFile(tt.kept) {
+				assert.Contains(t, files, f)
+			}
+			for _, f := range indexFile(tt.left) {
+				assert.NotContains(t, files, f)
+			}
+		})
+	}
 }

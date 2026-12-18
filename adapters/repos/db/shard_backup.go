@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/geo"
 	"github.com/weaviate/weaviate/entities/backup"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -197,76 +198,87 @@ func (s *Shard) structuralVectorOpInFlight() (busy bool, reason string) {
 // a staging directory, then immediately resumes compaction. This minimizes the
 // compaction pause to just the time needed for enumeration and hardlink creation
 // (typically 2-5s), rather than blocking for the entire upload duration.
-// shardStaging.Dir must not exist, and its parent must.
+// shardStaging.Dir must not exist, and its parent must. No vector index changes
+// meanwhile, and the indexes no record names are left out.
 func (s *Shard) CreateBackupSnapshot(ctx context.Context, sd *backup.ShardDescriptor, shardStaging backup.ShardStaging, gate reindexGate) (files []string, err error) {
-	if err := s.haltForTransfer(ctx, false, gate); err != nil {
-		return nil, fmt.Errorf("halt for snapshot: %w", err)
-	}
-	// The caller's ctx can already be cancelled, and the resume must still run.
-	defer func() {
-		if rerr := s.resumeMaintenanceCycles(context.Background()); rerr != nil && err == nil {
-			err = fmt.Errorf("resume maintenance after backup snapshot: %w", rerr)
+	err = s.vectorLifecycle.Snapshot(func(unused helpers.VectorIndexArtifacts) (err error) {
+		if err := s.haltForTransfer(ctx, false, gate); err != nil {
+			return fmt.Errorf("halt for snapshot: %w", err)
 		}
-	}()
+		// The caller's ctx can already be cancelled, and the resume must still run.
+		defer func() {
+			if rerr := s.resumeMaintenanceCycles(context.Background()); rerr != nil && err == nil {
+				err = fmt.Errorf("resume maintenance after backup snapshot: %w", rerr)
+			}
+		}()
 
-	files, err = s.ListBackupFiles(ctx, sd)
-	if err != nil {
-		return nil, fmt.Errorf("list backup files: %w", err)
-	}
-	if err := os.Mkdir(shardStaging.Dir, 0o755); err != nil {
-		return nil, fmt.Errorf("create shard staging dir: %w", err)
-	}
-
-	staged := make(map[string]struct{})
-	dstFor := func(relPath string) string { return backup.StagedFilePath(shardStaging, relPath) }
-
-	err = s.ForEachVectorIndex(func(targetVector string, idx VectorIndex) error {
-		relPaths, err := idx.SnapshotMutableFiles(ctx, s.index.Config.RootPath, dstFor)
+		files, err = s.ListBackupFiles(ctx, sd)
 		if err != nil {
-			return fmt.Errorf("snapshot mutable files of vector %q: %w", targetVector, err)
+			return fmt.Errorf("list backup files: %w", err)
 		}
-		for _, relPath := range relPaths {
+		files, err = withoutIndexFiles(files, s.index.Config.RootPath, s.path(), s.pathLSM(), unused)
+		if err != nil {
+			return err
+		}
+		if err := os.Mkdir(shardStaging.Dir, 0o755); err != nil {
+			return fmt.Errorf("create shard staging dir: %w", err)
+		}
+
+		staged := make(map[string]struct{})
+		dstFor := func(relPath string) string { return backup.StagedFilePath(shardStaging, relPath) }
+
+		err = s.ForEachVectorIndex(func(targetVector string, idx VectorIndex) error {
+			relPaths, err := idx.SnapshotMutableFiles(ctx, s.index.Config.RootPath, dstFor)
+			if err != nil {
+				return fmt.Errorf("snapshot mutable files of vector %q: %w", targetVector, err)
+			}
+			for _, relPath := range relPaths {
+				staged[relPath] = struct{}{}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+
+		if s.metadataDB != nil {
+			relPath, err := s.metadataDB.Snapshot(s.index.Config.RootPath, dstFor)
+			if err != nil {
+				return err
+			}
 			staged[relPath] = struct{}{}
 		}
+
+		listed := make(map[string]struct{}, len(files))
+		for _, relPath := range files {
+			listed[relPath] = struct{}{}
+		}
+		for relPath := range staged {
+			if _, ok := listed[relPath]; !ok {
+				files = append(files, relPath)
+			}
+		}
+
+		pairs := make([]file.HardlinkPair, 0, len(files))
+		for _, relPath := range files {
+			if _, ok := staged[relPath]; ok {
+				// already written as a consistent copy above; do not hardlink over it
+				continue
+			}
+			pairs = append(pairs, file.HardlinkPair{
+				Src: filepath.Join(s.index.Config.RootPath, relPath),
+				Dst: dstFor(relPath),
+			})
+		}
+		if err := file.HardlinkFiles(pairs); err != nil {
+			return fmt.Errorf("hardlink backup files to staging: %w", err)
+		}
+
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-
-	if s.metadataDB != nil {
-		relPath, err := s.metadataDB.Snapshot(s.index.Config.RootPath, dstFor)
-		if err != nil {
-			return nil, err
-		}
-		staged[relPath] = struct{}{}
-	}
-
-	listed := make(map[string]struct{}, len(files))
-	for _, relPath := range files {
-		listed[relPath] = struct{}{}
-	}
-	for relPath := range staged {
-		if _, ok := listed[relPath]; !ok {
-			files = append(files, relPath)
-		}
-	}
-
-	pairs := make([]file.HardlinkPair, 0, len(files))
-	for _, relPath := range files {
-		if _, ok := staged[relPath]; ok {
-			// already written as a consistent copy above; do not hardlink over it
-			continue
-		}
-		pairs = append(pairs, file.HardlinkPair{
-			Src: filepath.Join(s.index.Config.RootPath, relPath),
-			Dst: dstFor(relPath),
-		})
-	}
-	if err := file.HardlinkFiles(pairs); err != nil {
-		return nil, fmt.Errorf("hardlink backup files to staging: %w", err)
-	}
-
 	return files, nil
 }
 
