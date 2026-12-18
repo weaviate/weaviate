@@ -58,10 +58,9 @@ var netAdditionsBufferPool = sync.Pool{
 	},
 }
 
-// computeNetAdditions takes a key exists cannot answer for as new, as
-// Bucket.existsOnDiskAndPreviousMemtable does, so the count can overstate.
-// Reported rather than returned: a flush failing here strands writes whose
-// commit log is already gone.
+// computeNetAdditions takes a key exists cannot answer for as new, so the
+// count can overstate. Reported rather than returned, unlike Bucket.Count: a
+// flush failing here strands writes whose commit log is already gone.
 func (s *segment) computeNetAdditions(exists existsOnLowerSegmentsFn) int {
 	var lookupErr error
 	unanswered := 0
