@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/queue"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -230,6 +231,11 @@ func (c countingAddIndex) AddBatch(ctx context.Context, ids []uint64, vectors []
 	return c.VectorIndex.AddBatch(ctx, ids, vectors)
 }
 
+// pausedQueueRegistered reports whether q, paused before the drop, is still on the scheduler.
+func pausedQueueRegistered(s *queue.Scheduler, q *VectorIndexQueue) bool {
+	return s.IsQueuePaused(q.ID())
+}
+
 func TestShard_DropPanicStopsDispatchingTheDroppedShardsBacklog(t *testing.T) {
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	t.Setenv("ASYNC_INDEXING_STALE_TIMEOUT", "1ns")
@@ -260,14 +266,11 @@ func TestShard_DropPanicStopsDispatchingTheDroppedShardsBacklog(t *testing.T) {
 					point.arm(t, f.shard)
 
 					t.Logf("drop: %v", f.index.DropLocalShard(f.name))
-					stale := false
 					for _, q := range queues {
-						stale = stale || f.index.scheduler.IsQueuePaused(q.ID())
+						require.False(t, pausedQueueRegistered(f.index.scheduler, q), q.ID())
 						f.index.scheduler.ResumeQueue(q.ID())
 					}
-					for stale && adds.Load() == 0 {
-						f.index.scheduler.Schedule(testCtx())
-					}
+					f.index.scheduler.Schedule(testCtx())
 					require.Zero(t, adds.Load())
 				})
 			}
