@@ -58,7 +58,11 @@ type Manager struct {
 	rbacConf          rbacconf.Config
 	namespacesEnabled bool
 	namespaces        NamespaceLister
-	restoreLock       sync.RWMutex
+	// restoreLock is held for writing by every policy change, including Restore, and
+	// for reading by every check and policy read. casbin caches a decision after it
+	// releases its own lock. Without restoreLock, a change could empty the cache just
+	// before a check stores the decision it reached under the old policies.
+	restoreLock sync.RWMutex
 }
 
 func New(rbacStoragePath string, rbacConf rbacconf.Config, authNconf config.Authentication, namespacesEnabled bool, namespaces NamespaceLister, logger logrus.FieldLogger) (*Manager, error) {
@@ -79,15 +83,15 @@ func New(rbacStoragePath string, rbacConf rbacconf.Config, authNconf config.Auth
 
 // there is no different between UpdateRolesPermissions and CreateRolesPermissions, purely to satisfy an interface
 func (m *Manager) UpdateRolesPermissions(roles map[string][]authorization.Policy) error {
-	m.restoreLock.RLock()
-	defer m.restoreLock.RUnlock()
+	m.restoreLock.Lock()
+	defer m.restoreLock.Unlock()
 
 	return m.upsertRolesPermissions(roles)
 }
 
 func (m *Manager) CreateRolesPermissions(roles map[string][]authorization.Policy) error {
-	m.restoreLock.RLock()
-	defer m.restoreLock.RUnlock()
+	m.restoreLock.Lock()
+	defer m.restoreLock.Unlock()
 
 	return m.upsertRolesPermissions(roles)
 }
@@ -183,8 +187,8 @@ func (m *Manager) GetRoles(names ...string) (map[string][]authorization.Policy, 
 }
 
 // getRoles is GetRoles for a caller that already holds restoreLock for reading.
-// Taking that read lock twice on one goroutine parks it forever once Restore is
-// queued for the write lock.
+// Taking that read lock twice on one goroutine parks it forever once a role write
+// or Restore is queued for the write lock.
 func (m *Manager) getRoles(names ...string) (map[string][]authorization.Policy, error) {
 	var (
 		casbinStoragePolicies    [][][]string
@@ -237,8 +241,8 @@ func (m *Manager) getRoles(names ...string) (map[string][]authorization.Policy, 
 }
 
 // copyPolicies returns every p row in a slice casbin does not hold. GetNamedPolicy
-// returns casbin's own slice, which RemovePermissions rewrites in place while the
-// caller still reads it. The filtered read copies it under casbin's lock.
+// returns casbin's own slice, which RemovePermissions rewrites in place. The
+// filtered read copies it under casbin's lock.
 func (m *Manager) copyPolicies() ([][]string, error) {
 	return m.casbin.GetFilteredNamedPolicy("p", 0)
 }
@@ -331,8 +335,8 @@ func (m *Manager) CountNamespaceLocalRBAC(namespace string) (int, error) {
 }
 
 func (m *Manager) RemovePermissions(roleName string, permissions []*authorization.Policy) error {
-	m.restoreLock.RLock()
-	defer m.restoreLock.RUnlock()
+	m.restoreLock.Lock()
+	defer m.restoreLock.Unlock()
 
 	changed := false
 	for _, permission := range permissions {
@@ -370,14 +374,14 @@ func (m *Manager) HasPermission(roleName string, permission *authorization.Polic
 }
 
 func (m *Manager) DeleteRoles(roles ...string) error {
-	m.restoreLock.RLock()
-	defer m.restoreLock.RUnlock()
+	m.restoreLock.Lock()
+	defer m.restoreLock.Unlock()
 
 	changed := false
 	for _, roleName := range roles {
-		// Assignments go before permissions. getRoles reads p rows before g rows and
-		// returns g rows with no p rows as a role with no permissions. Callers who lack
-		// the deleted role's permissions may see such a role.
+		// Assignments go before permissions. In the other order, a failed second removal
+		// leaves g rows with no p rows, which getRoles returns as a role with no
+		// permissions. Callers who lack the deleted role's permissions may see such a role.
 		roleAssignmentsRemoved, err := m.casbin.RemoveFilteredGroupingPolicy(1, conv.PrefixRoleName(roleName))
 		if err != nil {
 			return fmt.Errorf("RemoveFilteredGroupingPolicy: %w", err)
@@ -408,8 +412,8 @@ func (m *Manager) DeleteRoles(roles ...string) error {
 // AddRolesFroUser NOTE: user has to be prefixed by user:, group:, key: etc.
 // see func PrefixUserName(user) it will prefix username and nop-op if already prefixed
 func (m *Manager) AddRolesForUser(user string, roles []string) error {
-	m.restoreLock.RLock()
-	defer m.restoreLock.RUnlock()
+	m.restoreLock.Lock()
+	defer m.restoreLock.Unlock()
 
 	if !conv.NameHasPrefix(user) {
 		return errors.New("user does not contain a prefix")
@@ -494,8 +498,8 @@ func (m *Manager) GetUsersOrGroupForRole(roleName string, authType authenticatio
 }
 
 func (m *Manager) RevokeRolesForUser(userName string, roles ...string) error {
-	m.restoreLock.RLock()
-	defer m.restoreLock.RUnlock()
+	m.restoreLock.Lock()
+	defer m.restoreLock.Unlock()
 
 	if !conv.NameHasPrefix(userName) {
 		return errors.New("user does not contain a prefix")
