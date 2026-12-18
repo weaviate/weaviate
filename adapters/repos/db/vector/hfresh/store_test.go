@@ -12,16 +12,22 @@
 package hfresh
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/maypok86/otter/v2"
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/testinghelpers"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
 func NewPostingStoreTest(store *lsmkv.Store, metrics *Metrics, id string, cfg StoreConfig) (*PostingStore, error) {
@@ -158,6 +164,88 @@ func TestStore(t *testing.T) {
 		require.Equal(t, v, p[0])
 		require.Equal(t, v2, p[1])
 	})
+}
+
+func TestPostingStorePutPreservedAcrossConcurrentFlush(t *testing.T) {
+	ctx := context.Background()
+	logger, _ := test.NewNullLogger()
+	store := testinghelpers.NewDummyStore(t)
+	t.Cleanup(func() { require.NoError(t, store.Shutdown(ctx)) })
+	s, err := NewPostingStoreTest(store, NewMetrics(nil, "n/a", "n/a"), "flush", StoreConfig{
+		MakeBucketOptions: lsmkv.MakeRegularBucketOptions,
+	})
+	require.NoError(t, err)
+	original := Posting{NewVector(1, 1, []byte{1, 2, 3, 4})}
+	replacement := Posting{NewVector(2, 1, []byte{5, 6, 7, 8})}
+	require.NoError(t, s.Put(ctx, 1, original))
+
+	// Compute holds the cache's writer lock without changing its value.
+	// Cached reads still see version 1 while Put waits to publish version 2.
+	entered, resume, cacheDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	enterrors.GoWrapper(func() {
+		defer close(cacheDone)
+		s.versions.cache.Compute(1, func(old uint8, _ bool) (uint8, otter.ComputeOp) {
+			close(entered)
+			<-resume
+			return old, otter.CancelOp
+		})
+	}, logger)
+	defer func() { release(); <-cacheDone }()
+	<-entered
+
+	putErr := errors.New("Put did not return")
+	putDone := make(chan struct{})
+	enterrors.GoWrapper(func() {
+		defer close(putDone)
+		putErr = s.Put(ctx, 1, replacement)
+	}, logger)
+	defer func() { release(); <-putDone }()
+
+	sharedBucket := store.Bucket(s.versions.bucket.name)
+	require.Eventually(t, func() bool {
+		version, err := sharedBucket.Get(s.versions.key(1))
+		return err == nil && bytes.Equal(version, []byte{2})
+	}, 10*time.Second, time.Millisecond, "Put did not reach version publication")
+	version, ok := s.versions.cache.GetIfPresent(1)
+	require.True(t, ok)
+	require.Equal(t, uint8(1), version)
+
+	flushErr := errors.New("flush did not return")
+	flushDone := make(chan struct{})
+	enterrors.GoWrapper(func() {
+		defer close(flushDone)
+		flushErr = store.Bucket(s.bucket.name).FlushAndSwitch()
+	}, logger)
+	defer func() { release(); <-flushDone }()
+
+	// Wait for the actual pruning decision: an unlocked flush completes;
+	// a synchronized one is parked in the callback until Put can finish.
+	stacks := make([]byte, 1<<20)
+	require.Eventually(t, func() bool {
+		select {
+		case <-flushDone:
+			return true
+		default:
+		}
+		for _, stack := range bytes.Split(stacks[:runtime.Stack(stacks, true)], []byte("\n\n")) {
+			if bytes.Contains(stack, []byte("[sync.RWMutex.RLock]")) &&
+				bytes.Contains(stack, []byte("hfresh.NewPostingStore.func1")) &&
+				bytes.Contains(stack, []byte("lsmkv.(*Bucket).FlushAndSwitch")) {
+				return true
+			}
+		}
+		return false
+	}, 10*time.Second, time.Millisecond, "flush did not reach the posting pruning callback")
+
+	release()
+	<-putDone
+	<-flushDone
+	require.NoError(t, putErr)
+	require.NoError(t, flushErr)
+	posting, err := s.Get(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, replacement, posting, "posting was lost after a successful Put")
 }
 
 // The tests below cover what HFresh does when the buckets under it are torn

@@ -91,6 +91,7 @@ func NewPostingStore(store *lsmkv.Store, sharedBucket bucketRef, metrics *Metric
 	bName := postingsBucketName(id)
 
 	versions := NewPostingVersionsStore(sharedBucket)
+	locks := common.NewDefaultShardedRWLocks()
 
 	err := store.CreateOrLoadBucket(context.Background(),
 		bName,
@@ -105,6 +106,10 @@ func NewPostingStore(store *lsmkv.Store, sharedBucket bucketRef, metrics *Metric
 					}
 					postingID := binary.LittleEndian.Uint64(key[1:9])
 					segmentPostingVersion := key[9]
+					// A flush can see SetAdd before Put publishes the new version.
+					// Wait for that write before deciding whether the key is stale.
+					locks.RLock(postingID)
+					defer locks.RUnlock(postingID)
 					currentPostingVersion, err := versions.Get(ctx, postingID)
 					if err != nil {
 						if errors.Is(err, lsmkv.ErrBucketNotFound) {
@@ -135,7 +140,7 @@ func NewPostingStore(store *lsmkv.Store, sharedBucket bucketRef, metrics *Metric
 	return &PostingStore{
 		store:    store,
 		bucket:   newBucketRef(store, bName),
-		locks:    common.NewDefaultShardedRWLocks(),
+		locks:    locks,
 		metrics:  metrics,
 		versions: versions,
 	}, nil
