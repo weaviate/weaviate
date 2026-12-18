@@ -44,7 +44,7 @@ func (r *restorer) waitForCompletion(backend, id string, n, ms int) Status {
 	for i := 0; i < n; i++ {
 		delay := time.Millisecond * time.Duration(ms)
 		time.Sleep(delay)
-		status, err := r.status(backend, id)
+		status, err := r.status(backend, id, "")
 		if err != nil {
 			continue
 		}
@@ -66,7 +66,7 @@ func TestRestoreStatus(t *testing.T) {
 		path        = "bucket/backups/" + nodeHome
 	)
 	// initial state
-	_, err := m.restorer.status(backendType, id)
+	_, err := m.restorer.status(backendType, id, "")
 	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Errorf("must return an error if backup doesn't exist")
 	}
@@ -77,7 +77,7 @@ func TestRestoreStatus(t *testing.T) {
 		Status:    backup.Transferring,
 		Path:      path,
 	}
-	st, err := m.restorer.status(backendType, id)
+	st, err := m.restorer.status(backendType, id, "")
 	if err != nil {
 		t.Errorf("get active status: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestRestoreStatus(t *testing.T) {
 	m.restorer.lastOp.reset()
 	st.CompletedAt = starTime
 	m.restorer.restoreStatusMap.Store("s3/"+id, st)
-	st, err = m.restorer.status(backendType, id)
+	st, err = m.restorer.status(backendType, id, "")
 	if err != nil {
 		t.Errorf("fetch status from map: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestManagerCoordinatedRestore(t *testing.T) {
 		assert.Contains(t, st.Err, "classifications.db")
 		_, err := os.Stat(filepath.Join(dataPath, TempDirectory, cls))
 		assert.True(t, os.IsNotExist(err), "staging dir must be removed, got %v", err)
-		require.NoError(t, RestoreClassDir(dataPath)(cls))
+		require.NoError(t, RestoreClassDir(dataPath)(cls, ""))
 		got, err := os.ReadFile(rootFile)
 		require.NoError(t, err)
 		assert.Equal(t, "good", string(got))

@@ -33,14 +33,14 @@ func restoreClassWithRealParser(t *testing.T, class *models.Class) (error, bool)
 
 	schemaManager.On("ReadOnlyClass", mock.Anything).Return((*models.Class)(nil)).Maybe()
 	restored := false
-	schemaManager.On("RestoreClass", mock.Anything, mock.Anything).
+	schemaManager.On("RestoreClass", mock.Anything, mock.Anything, mock.Anything).
 		Run(func(mock.Arguments) { restored = true }).
 		Return(nil).Maybe()
 
 	schemaBytes, err := json.Marshal(class)
 	require.NoError(t, err)
 	descriptor := backup.ClassDescriptor{Name: class.Class, Schema: schemaBytes}
-	err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false)
+	err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false, "")
 	return err, restored
 }
 

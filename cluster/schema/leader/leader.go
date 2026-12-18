@@ -80,7 +80,8 @@ type SchemaWriter interface {
 // ClassWriter changes classes and their properties.
 type ClassWriter interface {
 	AddClass(ctx context.Context, cls *models.Class, ss *sharding.State) (uint64, error)
-	RestoreClass(ctx context.Context, cls *models.Class, ss *sharding.State) (uint64, error)
+	// RestoreClass's attemptID names the restore attempt whose staging the entry adopts.
+	RestoreClass(ctx context.Context, cls *models.Class, ss *sharding.State, attemptID string) (uint64, error)
 	// UpdateClass takes only the named ClassField* fields from cls.
 	UpdateClass(ctx context.Context, cls *models.Class, ss *sharding.State, origin cmd.ClassUpdateOrigin, field string, more ...string) (uint64, error)
 	ReplaceClass(ctx context.Context, cls *models.Class, ss *sharding.State, origin cmd.ClassUpdateOrigin) (uint64, error)

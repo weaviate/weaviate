@@ -248,7 +248,7 @@ func TestRestoreClass_ModuleValidation(t *testing.T) {
 			t.Setenv(modulecomponents.AllowedBaseURLsEnv, "")
 			s := newSchemaWithBaseURLModules(t)
 			s.SchemaManager.On("ReadOnlyClass", tt.class.Class).Return(nil).Maybe()
-			s.SchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil)
+			s.SchemaManager.On("RestoreClass", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 			schemaBytes, err := json.Marshal(tt.class)
 			require.NoError(t, err)
@@ -260,14 +260,14 @@ func TestRestoreClass_ModuleValidation(t *testing.T) {
 			require.NoError(t, err)
 
 			descriptor := backup.ClassDescriptor{Name: tt.class.Class, Schema: schemaBytes, ShardingState: stateBytes}
-			err = s.Handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false)
+			err = s.Handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false, "")
 			if tt.wantErr == "" {
 				require.NoError(t, err)
-				s.SchemaManager.AssertCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+				s.SchemaManager.AssertCalled(t, "RestoreClass", mock.Anything, mock.Anything, mock.Anything)
 				return
 			}
 			require.ErrorContains(t, err, tt.wantErr)
-			s.SchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+			s.SchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything, mock.Anything)
 		})
 	}
 }

@@ -25,14 +25,17 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/backup"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/usecases/config"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
@@ -1259,7 +1262,7 @@ func TestRestoreClassDir_OnlyAdoptsIndexDir(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, stage, data)
 			}
-			err := RestoreClassDir(data)("Movies")
+			err := RestoreClassDir(data)("Movies", "")
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 			} else {
@@ -2095,7 +2098,7 @@ func TestRestoreClassDirSkipsStagingMarker(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(staged, "class-a", "segment-1"), []byte("data"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(staged, stagingMarkerFile), []byte("a1"), 0o644))
 
-	require.NoError(t, RestoreClassDir(dataPath)("Class-A"))
+	require.NoError(t, RestoreClassDir(dataPath)("Class-A", ""))
 
 	require.FileExists(t, filepath.Join(dataPath, "class-a", "segment-1"))
 	require.NoFileExists(t, filepath.Join(dataPath, stagingMarkerFile))
@@ -2294,4 +2297,47 @@ func TestValidateBaseChunkKeys(t *testing.T) {
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
+}
+
+type gatedReadBackend struct {
+	*fakeBackend
+	gate  chan struct{}
+	calls atomic.Int32
+}
+
+func (b *gatedReadBackend) Read(ctx context.Context, _, _, _, _ string, w io.WriteCloser) (int64, error) {
+	defer w.Close()
+	<-ctx.Done()
+	if b.calls.Add(1) > 1 {
+		<-b.gate
+	}
+	return 0, ctx.Err()
+}
+
+func TestFetchJoinsStartedExtractorsOnCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &gatedReadBackend{fakeBackend: newFakeBackend(), gate: make(chan struct{})}
+		store := nodeStore{objectStore{backend: backend, backupId: "b/N1", node: "N1"}}
+		logger, _ := test.NewNullLogger()
+		fw := &fileWriter{GoPoolSize: 2, logger: logger}
+		desc := &backup.ClassDescriptor{Name: "C", Chunks: map[int32][]string{1: {"S1"}, 2: {"S2"}, 3: {"S3"}, 4: {"S4"}}}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		enterrors.GoWrapper(func() {
+			done <- fw.fetch(ctx, t.TempDir(), desc, store, "", "", backup.CompressionNone)
+		}, logger)
+		synctest.Wait()
+
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("fetch returned before its extractors ended: %v", err)
+		default:
+		}
+
+		close(backend.gate)
+		synctest.Wait()
+		require.Equal(t, context.Canceled, <-done)
+	})
 }

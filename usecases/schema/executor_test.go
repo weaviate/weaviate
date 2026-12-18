@@ -36,7 +36,7 @@ var (
 
 func newMockExecutor(m *fakeMigrator, s *fakeSchemaManager) *executor {
 	logger, _ := test.NewNullLogger()
-	x := NewExecutor(m, s, logger, func(string) error { return nil })
+	x := NewExecutor(m, s, logger, func(string, string) error { return nil }, func(string) error { return nil })
 	x.RegisterSchemaUpdateCallback(func(updatedSchema schema.SchemaWithAliases) {})
 	return x
 }

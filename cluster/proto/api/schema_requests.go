@@ -20,6 +20,13 @@ import (
 type AddClassRequest struct {
 	Class *models.Class
 	State *sharding.State
+	// RestoreAttemptID names the restore attempt whose staging a RESTORE_CLASS adopts.
+	RestoreAttemptID string `json:"restoreAttemptId,omitempty"`
+}
+
+// RestoreAttemptDoneRequest ends a restore attempt: no later RESTORE_CLASS adopts its staging.
+type RestoreAttemptDoneRequest struct {
+	AttemptID string `json:"attemptId"`
 }
 
 // ClassUpdateOrigin names what an UPDATE_CLASS command is for. Nothing

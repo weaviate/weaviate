@@ -293,7 +293,7 @@ func newAuthzTestScheduler(t *testing.T, methodName string, classes []string, au
 	selector.On("ListClasses", mock.Anything).Return(classes).Maybe()
 	selector.On("Backupable", mock.Anything, mock.Anything).Return(nil).Maybe()
 
-	s := NewScheduler(authorizer, nil, selector, nil, nil, nil, nil, backupProvider, nodeResolver, &fakeSchemaManger{}, nil, nil, nil, logger)
+	s := NewScheduler(authorizer, nil, selector, nil, nil, nil, nil, backupProvider, nodeResolver, "", &fakeSchemaManger{}, nil, nil, &recordingAttemptEnder{}, nil, logger)
 	require.NotNil(t, s)
 	return s
 }
