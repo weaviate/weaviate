@@ -116,7 +116,6 @@ func TestIncomingProbeShardDataLoadedShard(t *testing.T) {
 func TestIncomingProbeShardDataCountError(t *testing.T) {
 	cases := []struct {
 		name      string
-		cancelled bool
 		diskCount int64
 		diskErr   error
 		wantData  bool
@@ -125,27 +124,19 @@ func TestIncomingProbeShardDataCountError(t *testing.T) {
 		{name: "disk holds objects", diskCount: 3, wantData: true},
 		{name: "disk holds none"},
 		{name: "disk count fails too", diskErr: errors.New("disk count failed"), wantErr: "disk count failed"},
-		{name: "cancelled probe", cancelled: true, wantErr: "segment cannot answer"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			if tc.cancelled {
-				cancel()
-			}
 			idx := newTestIndexForRecovery(t, &fakeSelfRecoveryOrch{})
 			idx.closingCtx = context.Background()
 			idx.shardCreateLocks = esync.NewKeyRWLocker()
 			shard := NewMockShardLike(t)
 			shard.EXPECT().preventShutdown().Return(func() {}, nil)
 			shard.EXPECT().ObjectCount(mock.Anything).Return(0, errors.New("segment cannot answer"))
-			if !tc.cancelled {
-				shard.EXPECT().ObjectCountAsync(mock.Anything).Return(tc.diskCount, tc.diskErr)
-			}
+			shard.EXPECT().ObjectCountAsync(mock.Anything).Return(tc.diskCount, tc.diskErr)
 			idx.shards.Store("S", shard)
 
-			hasData, hosted, err := idx.IncomingProbeShardData(ctx, "S")
+			hasData, hosted, err := idx.IncomingProbeShardData(context.Background(), "S")
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 			} else {

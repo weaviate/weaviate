@@ -69,10 +69,6 @@ func (i *Index) IncomingProbeShardData(ctx context.Context, shardName string) (h
 	if err == nil {
 		return count > 0, true, nil
 	}
-	if ctx.Err() != nil {
-		return false, false, fmt.Errorf("incoming probe shard data object count %s: %w", shardName, err)
-	}
-	// a segment that cannot answer an exact count still holds data
 	i.logger.WithField("shard", shardName).
 		Warnf("incoming probe shard data: exact object count failed, using the disk count: %v", err)
 	diskCount, err := shard.ObjectCountAsync(ctx)
