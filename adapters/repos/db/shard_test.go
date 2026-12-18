@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"math/rand"
 	"os"
 	"path"
 	"sync"
@@ -36,6 +37,7 @@ import (
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/storagestate"
@@ -1023,4 +1025,112 @@ func TestShard_MultiVectorOnIndexWithoutMultiSupport(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The shard's object count follows every write that creates or deletes an
+// object, under concurrent writers too, and a reload seeds the same count.
+func TestShard_LiveObjects(t *testing.T) {
+	ctx := context.Background()
+	const className = "LiveObjects"
+	shd, idx := testShard(t, ctx, className)
+	shard := underlyingShard(t, shd)
+	objs := createRandomObjects(rand.New(rand.NewSource(1)), className, 40, 4)
+
+	requireCount := func(t *testing.T, s *Shard, want int64) {
+		t.Helper()
+		got, ok := s.liveObjects.get()
+		require.True(t, ok, "the count is unknown")
+		require.Equal(t, want, got)
+		exact, err := s.ObjectCount(ctx)
+		require.NoError(t, err)
+		require.Equal(t, want, int64(exact), "the count drifted from Bucket.Count")
+	}
+	put := func(t *testing.T, o *storobj.Object) { require.NoError(t, shd.PutObject(ctx, o)) }
+	del := func(t *testing.T, o *storobj.Object) { require.NoError(t, shd.DeleteObject(ctx, o.ID(), time.Time{})) }
+
+	for _, step := range []struct {
+		name  string
+		write func(t *testing.T)
+		want  int64
+	}{
+		{name: "batch of new objects", want: 30, write: func(t *testing.T) {
+			for _, err := range shd.PutObjectBatch(ctx, objs[:30]) {
+				require.NoError(t, err)
+			}
+		}},
+		{name: "put of a new object", want: 31, write: func(t *testing.T) { put(t, objs[30]) }},
+		{name: "put over a live object", want: 31, write: func(t *testing.T) {
+			objs[0].Vector = []float32{1, 2, 3, 4}
+			put(t, objs[0])
+		}},
+		{name: "merge", want: 31, write: func(t *testing.T) {
+			require.NoError(t, shd.MergeObject(ctx, objects.MergeDocument{
+				Class: className, ID: objs[1].ID(), Vector: []float32{4, 3, 2, 1}, UpdateTime: time.Now().UnixMilli(),
+			}))
+		}},
+		{name: "delete", want: 30, write: func(t *testing.T) { del(t, objs[2]) }},
+		{name: "delete of a deleted object", want: 30, write: func(t *testing.T) { del(t, objs[2]) }},
+		{name: "batch delete with a deleted and an unknown id", want: 25, write: func(t *testing.T) {
+			ids := []strfmt.UUID{objs[2].ID(), strfmt.UUID(uuid.NewString())}
+			for _, o := range objs[3:8] {
+				ids = append(ids, o.ID())
+			}
+			for _, res := range shd.DeleteObjectBatch(ctx, ids, time.Time{}, false) {
+				require.NoError(t, res.Err)
+			}
+		}},
+		{name: "put of a deleted object", want: 26, write: func(t *testing.T) { put(t, objs[2]) }},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			step.write(t)
+			requireCount(t, shard, step.want)
+		})
+	}
+
+	t.Run("concurrent writers", func(t *testing.T) {
+		var wg sync.WaitGroup
+		for w := range 8 {
+			wg.Add(1)
+			enterrors.GoWrapper(func() {
+				defer wg.Done()
+				batch := createRandomObjects(rand.New(rand.NewSource(int64(w+2))), className, 10, 4)
+				for _, o := range batch {
+					assert.NoError(t, shd.PutObject(ctx, o))
+				}
+				for _, o := range batch[:5] {
+					assert.NoError(t, shd.DeleteObject(ctx, o.ID(), time.Time{}))
+				}
+			}, idx.logger)
+		}
+		wg.Wait()
+		requireCount(t, shard, 26+8*5)
+	})
+
+	t.Run("a cancelled load ctx still seeds", func(t *testing.T) {
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		shard.seedLiveObjects(cancelled)
+		requireCount(t, shard, 26+8*5)
+	})
+
+	t.Run("reload seeds the count", func(t *testing.T) {
+		require.NoError(t, shard.Shutdown(ctx))
+		restored, err := idx.initShard(ctx, shard.name, idx.getClass(), nil, true, true)
+		require.NoError(t, err)
+		idx.shards.Store(shard.name, restored)
+		requireCount(t, underlyingShard(t, restored), 26+8*5)
+	})
+}
+
+func TestShard_LiveObjectsUnknown(t *testing.T) {
+	var unseeded liveObjects
+	unseeded.add(1)
+	_, ok := unseeded.get()
+	require.False(t, ok, "a count never seeded is unknown")
+
+	var negative liveObjects
+	negative.seed(0)
+	negative.add(-1)
+	_, ok = negative.get()
+	require.False(t, ok, "a count that went negative is unknown")
 }

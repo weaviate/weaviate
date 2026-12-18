@@ -208,6 +208,7 @@ func (s *Shard) initObjectBucket(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("create objects bucket: %w", err)
 	}
+	s.seedLiveObjects(ctx)
 
 	return nil
 }
