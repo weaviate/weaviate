@@ -26,6 +26,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
 func (m *Manager) updateRefVector(ctx context.Context,
@@ -92,18 +93,28 @@ func (m *Manager) withoutDroppedVectors(class *models.Class, vectors models.Vect
 // findObjectFor returns the lookup that vectorizing an object of sourceClass
 // uses. A beacon without a class is looked up only in the collections its
 // property targets, the only ones writing it authorizes reading.
+// References cannot cross namespaces, so sourceClass's namespace decides where
+// a beacon's short class is read.
 func findObjectFor(repo VectorRepo, sourceClass *models.Class) modulecapabilities.FindObjectFn {
 	return func(ctx context.Context, class, property string, id strfmt.UUID,
 		props search.SelectProperties, addl additional.Properties, tenant string,
 	) (*search.Result, error) {
+		var namespace string
+		if sourceClass != nil {
+			namespace = namespacing.NamespaceFromQualified(sourceClass.Class)
+		}
 		if class != "" {
-			return repo.Object(ctx, class, id, props, addl, nil, tenant)
+			if ns := namespacing.NamespaceFromQualified(class); ns != "" && ns != namespace {
+				return nil, nil
+			}
+			qualified := namespacing.QualifiedName(namespace, namespacing.StripQualification(class))
+			return repo.Object(ctx, qualified, id, props, addl, nil, tenant)
 		}
 		var targets []string
 		if prop, err := schema.GetPropertyByName(sourceClass, property); err == nil {
 			targets = prop.DataType
 		}
-		results, err := repo.ObjectsByIDWithClassCheck(ctx, id, props, addl, tenant, "",
+		results, err := repo.ObjectsByIDWithClassCheck(ctx, id, props, addl, tenant, namespace,
 			func(class string) (bool, error) { return slices.Contains(targets, class), nil })
 		if err != nil || len(results) == 0 {
 			return nil, err
