@@ -13,6 +13,7 @@ package shardusage
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -33,6 +34,7 @@ import (
 	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/diskio"
@@ -257,37 +259,35 @@ func shutdownDimensionsBucket(ctx context.Context, bucket *lsmkv.Bucket, err *er
 }
 
 // CalculateUnloadedDimensionsUsage calculates dimensions and object count for an unloaded shard without loading it into memory
-func CalculateUnloadedDimensionsUsage(ctx context.Context, logger logrus.FieldLogger, path, tenantName, targetVector string) (_ types.Dimensionality, err error) {
+func CalculateUnloadedDimensionsUsage(ctx context.Context, logger logrus.FieldLogger,
+	path, tenantName, targetVector string, opts ScanOpts,
+) (_ DimensionsScan, err error) {
 	bucketPath := shardPathDimensionsLSM(path, tenantName)
 	if err := unloadedDimensionsBucketLocks.LockWithContext(bucketPath, ctx); err != nil {
-		return types.Dimensionality{}, fmt.Errorf("lock dimensions bucket: %w", err)
+		return DimensionsScan{}, fmt.Errorf("lock dimensions bucket: %w", err)
 	}
 	defer unloadedDimensionsBucketLocks.Unlock(bucketPath)
 
 	// opening a bucket dir that a migration has left missing would create an empty one
 	if err := recoverDimensionsBucketMigration(logger, bucketPath); err != nil {
-		return types.Dimensionality{}, fmt.Errorf("recover dimensions bucket migration: %w", err)
+		return DimensionsScan{}, fmt.Errorf("recover dimensions bucket migration: %w", err)
 	}
 
 	bucket, err := openUnloadedDimensionsBucket(ctx, logger, path, bucketPath)
 	if err != nil {
-		return types.Dimensionality{}, err
+		return DimensionsScan{}, err
 	}
 	defer shutdownDimensionsBucket(ctx, bucket, &err)
 
-	scan, err := ScanTargetVectorDimensions(ctx, bucket, targetVector, 0)
-	if err != nil {
-		return types.Dimensionality{}, err
-	}
-	return scan.Raw, nil
+	return ScanTargetVectorDimensions(ctx, bucket, targetVector, opts)
 }
 
 // CalculateUnloadedDimensionsUsageAll calculates dimensions and object count for all target
 // vectors of an unloaded shard without loading it into memory. The dimensions bucket is opened
 // once and shared by all target vector calculations, instead of once per target vector.
-// targetVectors maps each vector name to its MUVERA-encoded dimensionality, or 0 if not MUVERA.
+// targetVectors maps each vector name to its scan options.
 func CalculateUnloadedDimensionsUsageAll(ctx context.Context,
-	logger logrus.FieldLogger, path, tenantName string, targetVectors map[string]int,
+	logger logrus.FieldLogger, path, tenantName string, targetVectors map[string]ScanOpts,
 ) (_ map[string]DimensionsScan, err error) {
 	if len(targetVectors) == 0 {
 		return nil, nil
@@ -311,8 +311,8 @@ func CalculateUnloadedDimensionsUsageAll(ctx context.Context,
 	defer shutdownDimensionsBucket(ctx, bucket, &err)
 
 	scans := make(map[string]DimensionsScan, len(targetVectors))
-	for targetVector, encodedDimensions := range targetVectors {
-		scan, err := ScanTargetVectorDimensions(ctx, bucket, targetVector, encodedDimensions)
+	for targetVector, opts := range targetVectors {
+		scan, err := ScanTargetVectorDimensions(ctx, bucket, targetVector, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -557,9 +557,90 @@ func nonLSMStorage(shardPath string, files map[string]int64, dirs []string) (uin
 	return vectorCommitLogsStorageSize, otherNonLSMFoldersStorageSize, nil
 }
 
+type ScanOpts struct {
+	// MultiVector reads every row: a multi-vector's rows are keyed by tokens x dimensions,
+	// so objects with different token counts land in different rows.
+	MultiVector bool
+	// EncodedDimensions, when positive, is the MUVERA-encoded dimensionality reported
+	// against the object count of all rows. Implies reading every row.
+	EncodedDimensions int
+}
+
 type DimensionsScan struct {
-	Raw      types.Dimensionality
-	Reported types.Dimensionality
+	// Rows is sorted ascending by Dimensions. A single vector carries at most one.
+	Rows []types.Dimensionality
+	// Reported is one entry counting every object, at most: a single vector's row, the
+	// average dimensionality of a multi-vector's rows, or a MUVERA target's encoded one.
+	Reported []types.Dimensionality
+}
+
+// DimensionsTotals is what the dimension gauges need of a scan, at a fixed size.
+type DimensionsTotals struct {
+	Count      int
+	Dimensions int
+	// OptimalSegments is the PQ segments of every object when the config leaves segments
+	// unset, each row at the segments PQ derives from its dimensionality.
+	OptimalSegments int
+}
+
+func (s DimensionsScan) Totals() DimensionsTotals {
+	totals := DimensionsTotals{}
+	for _, row := range s.Rows {
+		totals.Count += row.Count
+		totals.Dimensions += row.Count * row.Dimensions
+		totals.OptimalSegments += row.Count * common.CalculateOptimalSegments(row.Dimensions)
+	}
+	return totals
+}
+
+// withAverageReported reports all rows as one entry of their average dimensionality,
+// rounded to nearest, so the report does not grow with the distinct token counts.
+func (s DimensionsScan) withAverageReported() DimensionsScan {
+	s.Reported = nil
+	if count := s.TotalCount(); count > 0 {
+		s.Reported = []types.Dimensionality{{Dimensions: (s.TotalDimensions() + count/2) / count, Count: count}}
+	}
+	return s
+}
+
+// WithEncodedDimensions reports a MUVERA target's encoded dimensionality against the
+// object count of all rows. A non-positive encoded leaves the scan as it is.
+func (s DimensionsScan) WithEncodedDimensions(encoded int) DimensionsScan {
+	if encoded > 0 && len(s.Rows) > 0 {
+		s.Reported = []types.Dimensionality{{Dimensions: encoded, Count: s.TotalCount()}}
+	}
+	return s
+}
+
+func (s DimensionsScan) TotalCount() int {
+	total := 0
+	for _, row := range s.Rows {
+		total += row.Count
+	}
+	return total
+}
+
+// TotalDimensions is every row's object count times its dimensionality, summed.
+func (s DimensionsScan) TotalDimensions() int {
+	total := 0
+	for _, row := range s.Rows {
+		total += row.Count * row.Dimensions
+	}
+	return total
+}
+
+func (s DimensionsScan) SmallestDimensions() int {
+	if len(s.Rows) == 0 {
+		return 0
+	}
+	return s.Rows[0].Dimensions
+}
+
+func (s DimensionsScan) ReportedDimensions() int {
+	if len(s.Reported) == 0 {
+		return 0
+	}
+	return s.Reported[0].Dimensions
 }
 
 const contextCheckInterval = 1024
@@ -755,11 +836,10 @@ func RemoveTargetVectorDimensions(ctx context.Context, b *lsmkv.Bucket, targetVe
 }
 
 // ScanTargetVectorDimensions calculates dimensions and object count for a target vector from an
-// LSMKV bucket. A non-zero encodedDimensions reports that fixed dimensionality against the object
-// count summed across all rows, which costs a scan of the whole prefix instead of stopping at the
-// first complete row.
+// LSMKV bucket. A multi-vector or MUVERA target costs a scan of the whole prefix instead of
+// stopping at the first complete row.
 func ScanTargetVectorDimensions(ctx context.Context, b *lsmkv.Bucket, targetVector string,
-	encodedDimensions int,
+	opts ScanOpts,
 ) (DimensionsScan, error) {
 	scan := DimensionsScan{}
 
@@ -770,7 +850,7 @@ func ScanTargetVectorDimensions(ctx context.Context, b *lsmkv.Bucket, targetVect
 	prefix := []byte(targetVector)
 	nameLen := len(targetVector)
 	expectedKeyLen := nameLen + 4 // vector name + uint32
-	totalCount := 0
+	scanAllRows := opts.MultiVector || opts.EncodedDimensions > 0
 	rows := 0
 	addRow := func(k []byte, count int) (done bool) {
 		// a full-prefix scan is long enough to need cancelling; the error is picked up after the loop
@@ -782,20 +862,13 @@ func ScanTargetVectorDimensions(ctx context.Context, b *lsmkv.Bucket, targetVect
 			return false
 		}
 		dimLength := binary.LittleEndian.Uint32(k[nameLen:])
-		if dimLength == 0 {
+		if dimLength == 0 || count == 0 {
 			return false
 		}
-		if scan.Raw.Dimensions == 0 || scan.Raw.Count == 0 {
-			scan.Raw.Dimensions = int(dimLength)
-			scan.Raw.Count = count
-		}
-		if encodedDimensions > 0 {
-			totalCount += count
-			return false
-		}
+		scan.Rows = append(scan.Rows, types.Dimensionality{Dimensions: int(dimLength), Count: count})
 		// remaining keys cannot change a complete result, and an empty name
 		// matches every key so the prefix break above never fires
-		return scan.Raw.Dimensions != 0 && scan.Raw.Count != 0
+		return !scanAllRows
 	}
 	var k []byte
 
@@ -839,12 +912,12 @@ func ScanTargetVectorDimensions(ctx context.Context, b *lsmkv.Bucket, targetVect
 	}
 
 	if err := ctx.Err(); err != nil {
-		return scan, err
+		return DimensionsScan{}, err
 	}
 
-	scan.Reported = scan.Raw
-	if encodedDimensions > 0 && totalCount > 0 {
-		scan.Reported = types.Dimensionality{Dimensions: encodedDimensions, Count: totalCount}
-	}
-	return scan, nil
+	// keys are little-endian, so cursor order is not numeric order
+	slices.SortFunc(scan.Rows, func(a, b types.Dimensionality) int {
+		return cmp.Compare(a.Dimensions, b.Dimensions)
+	})
+	return scan.withAverageReported().WithEncodedDimensions(opts.EncodedDimensions), nil
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	shardusage "github.com/weaviate/weaviate/adapters/repos/db/shard_usage"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/models"
@@ -156,6 +157,8 @@ func TestDimensionInfoCompressionRatio(t *testing.T) {
 
 func TestUnloadedVectorUsage(t *testing.T) {
 	dimensionality := types.Dimensionality{Dimensions: 64, Count: 10}
+	rows := []types.Dimensionality{dimensionality}
+	scan := shardusage.DimensionsScan{Rows: rows, Reported: rows}
 
 	tests := []struct {
 		name            string
@@ -308,7 +311,7 @@ func TestUnloadedVectorUsage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			usage, err := unloadedVectorUsage("vec", tt.vectorConfig, dimensionality, tt.state)
+			usage, err := unloadedVectorUsage("vec", tt.vectorConfig, scan, tt.state)
 			if tt.wantErr {
 				require.Error(t, err)
 				return
