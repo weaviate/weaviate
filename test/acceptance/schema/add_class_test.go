@@ -468,6 +468,48 @@ func TestUpdateDistanceSettings(t *testing.T) {
 //		// And verify that the class does not exist anymore.
 //		assert.NotContains(t, GetThingClassNames(t), randomThingClassName)
 //	}
+func TestAddClassWithUnknownVectorDistanceLeavesNoClass(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	compose, err := docker.New().WithWeaviate().Start(ctx)
+	require.NoError(t, err)
+	defer func() {
+		if err := compose.Terminate(ctx); err != nil {
+			t.Fatalf("failed to terminate test containers: %v", err)
+		}
+	}()
+
+	helper.SetupClient(compose.GetWeaviate().URI())
+	defer helper.ResetClient()
+
+	className := "InvalidDistanceClass"
+	class := &models.Class{
+		Class:             className,
+		Vectorizer:        "none",
+		VectorIndexType:   "hnsw",
+		VectorIndexConfig: map[string]interface{}{"distance": "cosin"},
+	}
+
+	params := clschema.NewSchemaObjectsCreateParams().WithObjectClass(class)
+	resp, err := helper.Client(t).Schema.SchemaObjectsCreate(params, nil)
+	helper.AssertRequestFail(t, resp, err, func() {
+		var parsed *clschema.SchemaObjectsCreateUnprocessableEntity
+		require.True(t, errors.As(err, &parsed), "error should be unprocessable entity, got %T: %v", err, err)
+		require.NotNil(t, parsed.Payload)
+		require.NotEmpty(t, parsed.Payload.Error)
+		assert.Contains(t, parsed.Payload.Error[0].Message, `init vector index: unrecognized distance metric "cosin"`)
+	})
+
+	assert.NotContains(t, GetObjectClassNames(t), className)
+
+	class.VectorIndexConfig = map[string]interface{}{"distance": "cosine"}
+	params = clschema.NewSchemaObjectsCreateParams().WithObjectClass(class)
+	resp, err = helper.Client(t).Schema.SchemaObjectsCreate(params, nil)
+	helper.AssertRequestOk(t, resp, err, nil)
+	assert.Contains(t, GetObjectClassNames(t), className)
+}
+
 func TestMaximumAllowedCollectionsCount(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
