@@ -18,7 +18,20 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/client/schema"
+	"github.com/weaviate/weaviate/test/helper"
 )
+
+// getShardNameForClass returns the first shard name for the given class.
+func getShardNameForClass(t *testing.T, className string) string {
+	t.Helper()
+	res, err := helper.Client(t).Schema.SchemaObjectsShardsGet(
+		schema.NewSchemaObjectsShardsGetParams().WithClassName(className), nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Payload, "no shards found for class")
+	return res.Payload[0].Name
+}
 
 // holdView sends POST to the debug endpoint to hold a consistent view on a bucket.
 func holdView(t *testing.T, debugHost, col, shard, bucket string) {

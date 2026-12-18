@@ -26,7 +26,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
@@ -34,16 +33,6 @@ import (
 )
 
 const collection = "CompactionTest"
-
-// getShardName returns the first shard name for the collection.
-func getShardName(t *testing.T) string {
-	t.Helper()
-	res, err := helper.Client(t).Schema.SchemaObjectsShardsGet(
-		schema.NewSchemaObjectsShardsGetParams().WithClassName(collection), nil)
-	require.NoError(t, err)
-	require.NotEmpty(t, res.Payload, "no shards found for collection")
-	return res.Payload[0].Name
-}
 
 // TestAsyncDeletion_HighLimit verifies that .deleteme files from non-blocking
 // segment deletion are cleaned up after a crash and restart:
@@ -84,7 +73,7 @@ func TestAsyncDeletion_CrashRecovery(t *testing.T) {
 	var shardName string
 	require.Eventually(t, func() bool {
 		compactions.ImportBatch(t, collection)
-		shardName = getShardName(t)
+		shardName = getShardNameForClass(t, collection)
 		return shardName != ""
 	}, 60*time.Second, 2*time.Second, "shard never appeared")
 
