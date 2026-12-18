@@ -140,7 +140,6 @@ Notes:
 #### Module Usage Metrics
 | Name | Description | Type | Labels | High Cardinality |
 |---|---|---|---|---|
-| `weaviate_<module>_operation_latency_seconds` | Latency of usage operations in seconds | `Histogram` | `operation` | - Low 
 | `weaviate_<module>_uploaded_file_size_bytes` | Size of the last uploaded usage file in bytes | `Gauge` | `-` | - Low 
 
 #### Shard Lifecycle Metrics
@@ -527,7 +526,6 @@ namespace on a namespaces cluster.
 | Name | Description | Type | Labels | High Cardinality |
 |---|---|---|---|---|
 | `tenant_offload_fetched_bytes_total` | Total bytes fetched during tenant offload operations | `Counter` | `-` | - Low 
-| `tenant_offload_transferred_bytes_total` | Total bytes transferred during tenant offload operations | `Counter` | `-` | - Low 
 
 #### Checksum Metrics
 | Name | Description | Type | Labels | High Cardinality |
@@ -553,3 +551,5 @@ namespace on a namespaces cluster.
 | `concurrent_goroutines` | Number of concurrently running goroutines | `Gauge` | `class_name, query_type` | Not written since v1.18.1; emitted no series | v1.42 |
 | `backup_restore_init_ms` | Startup phase of a backup restore | `Summary` | `backend_name, class_name` | Never written; emitted no series | v1.42 |
 | `backup_restore_from_backend_ms` | File transfer stage of a backup restore | `Summary` | `backend_name, class_name` | Never written; emitted no series | v1.42 |
+| `tenant_offload_transferred_bytes_total` | Total bytes transferred during tenant offload operations | `Counter` | `-` | Never written; always read 0 | v1.42 |
+| `weaviate_<module>_operation_latency_seconds` | Latency of usage operations in seconds | `Histogram` | `operation` | Never registered; emitted no series | v1.42 |
