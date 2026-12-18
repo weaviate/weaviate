@@ -123,7 +123,6 @@ type PrometheusMetrics struct {
 	VectorCacheArenaSlabBytes           prometheus.Gauge
 	VectorCacheArenaLiveVectors         prometheus.Gauge
 
-	StartupProgress  *prometheus.GaugeVec
 	StartupDurations *prometheus.SummaryVec
 	StartupDiskIO    *prometheus.SummaryVec
 
@@ -258,11 +257,10 @@ func NewHTTPServerMetrics(namespace string, reg prometheus.Registerer) *HTTPServ
 
 // HTTPServerMetrics exposes set of prometheus metrics for http servers.
 type HTTPServerMetrics struct {
-	TCPActiveConnections *prometheus.GaugeVec
-	RequestDuration      *prometheus.HistogramVec
-	RequestBodySize      *prometheus.HistogramVec
-	ResponseBodySize     *prometheus.HistogramVec
-	InflightRequests     *prometheus.GaugeVec
+	RequestDuration  *prometheus.HistogramVec
+	RequestBodySize  *prometheus.HistogramVec
+	ResponseBodySize *prometheus.HistogramVec
+	InflightRequests *prometheus.GaugeVec
 }
 
 // GRPCServerMetrics exposes set of prometheus metrics for grpc servers.
@@ -349,7 +347,6 @@ func (pm *PrometheusMetrics) DeleteShard(className, shardName string) error {
 	pm.VectorIndexBackgroundOperationsDurations.DeletePartialMatch(labels)
 	pm.VectorIndexStoreOperationsDurations.DeletePartialMatch(labels)
 	pm.VectorIndexSize.DeletePartialMatch(labels)
-	pm.StartupProgress.DeletePartialMatch(labels)
 	pm.StartupDurations.DeletePartialMatch(labels)
 	pm.StartupDiskIO.DeletePartialMatch(labels)
 	pm.RangeableInMemoryRebuildDegraded.DeletePartialMatch(labels)
@@ -751,11 +748,6 @@ func newPrometheusMetrics() *PrometheusMetrics {
 		}),
 
 		// Startup metrics
-		// TODO: remove StartupProgress (and its DeleteShard call) in the next minor; nothing mints it any more
-		StartupProgress: promauto.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "startup_progress",
-			Help: "A ratio (percentage) of startup progress for a particular component in a shard",
-		}, []string{"operation", "class_name", "shard_name"}),
 		StartupDurations: promauto.NewSummaryVec(prometheus.SummaryOpts{
 			Name: "startup_durations_ms",
 			Help: "Duration of individual startup operations in ms",
