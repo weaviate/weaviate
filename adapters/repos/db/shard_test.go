@@ -20,6 +20,7 @@ import (
 	"math/rand"
 	"os"
 	"path"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -1133,4 +1134,99 @@ func TestShard_LiveObjectsUnknown(t *testing.T) {
 	negative.add(-1)
 	_, ok = negative.get()
 	require.False(t, ok, "a count that went negative is unknown")
+}
+
+// A cold shard's saved count is trusted only while the objects bucket is as
+// the last clean teardown left it, with or without a reused WAL.
+func TestShard_SavedObjectCount(t *testing.T) {
+	for _, walReuse := range []int64{0, 4096} {
+		t.Run(fmt.Sprintf("wal reuse %d", walReuse), func(t *testing.T) {
+			testSavedObjectCount(t, walReuse)
+		})
+	}
+}
+
+func testSavedObjectCount(t *testing.T, walReuse int64) {
+	ctx := context.Background()
+	const className = "SavedObjectCount"
+	shd, idx := testShard(t, ctx, className, func(i *Index) { i.Config.MaxReuseWalSize = walReuse })
+	shard := underlyingShard(t, shd)
+	newObjects := func(seed int64, n int) []*storobj.Object {
+		return createRandomObjects(rand.New(rand.NewSource(seed)), className, n, 4)
+	}
+	for _, err := range shd.PutObjectBatch(ctx, newObjects(1, 5)) {
+		require.NoError(t, err)
+	}
+	countFile := path.Join(shardPath(idx.path(), shard.name), objectCountFile)
+	requireSaved := func(t *testing.T, want int64) {
+		t.Helper()
+		count, ok, err := readObjectCount(idx.path(), shard.name)
+		require.NoError(t, err)
+		require.True(t, ok, "no saved count")
+		require.Equal(t, want, count)
+	}
+	requireNotSaved := func(t *testing.T) {
+		t.Helper()
+		_, ok, err := readObjectCount(idx.path(), shard.name)
+		require.NoError(t, err)
+		require.False(t, ok, "a saved count is trusted")
+	}
+	reload := func(t *testing.T) {
+		t.Helper()
+		restored, err := idx.initShard(ctx, shard.name, idx.getClass(), nil, true, true)
+		require.NoError(t, err)
+		idx.shards.Store(shard.name, restored)
+		shard = underlyingShard(t, restored)
+	}
+	writeOne := func(t *testing.T, seed int64) {
+		t.Helper()
+		require.NoError(t, shard.PutObject(ctx, newObjects(seed, 1)[0]))
+		require.NoError(t, shard.store.WriteWALs())
+	}
+
+	require.NoError(t, shard.Shutdown(ctx))
+	requireSaved(t, 5)
+	wals, err := filepath.Glob(path.Join(shardPathLSM(idx.path(), shard.name), helpers.ObjectsBucketLSM, "*.wal"))
+	require.NoError(t, err)
+	require.Equal(t, walReuse > 0, len(wals) > 0, "the teardown keeps the WAL only when it is reused")
+
+	t.Run("a load without writes keeps it", func(t *testing.T) {
+		reload(t)
+		requireSaved(t, 5)
+	})
+	t.Run("a crash after a durable write leaves it untrusted", func(t *testing.T) {
+		writeOne(t, 2)
+		requireNotSaved(t)
+	})
+	t.Run("the next teardown saves the new count", func(t *testing.T) {
+		require.NoError(t, shard.Shutdown(ctx))
+		requireSaved(t, 6)
+	})
+	t.Run("the startup rebuild's open saves it", func(t *testing.T) {
+		require.NoError(t, os.Remove(countFile))
+		_, closeShard, err := idx.openUnloadedShard(ctx, idx.getClass(), shard.name)
+		require.NoError(t, err)
+		require.NoError(t, closeShard())
+		requireSaved(t, 6)
+	})
+	t.Run("an unknown count is not saved", func(t *testing.T) {
+		reload(t)
+		shard.liveObjects.known.Store(false)
+		writeOne(t, 3)
+		require.NoError(t, shard.Shutdown(ctx))
+		requireNotSaved(t)
+	})
+	t.Run("a file of another version is ignored", func(t *testing.T) {
+		require.NoError(t, writeObjectCount(idx.path(), shard.name, 7))
+		requireSaved(t, 7)
+		buf, err := os.ReadFile(countFile)
+		require.NoError(t, err)
+		buf[0]++
+		require.NoError(t, os.WriteFile(countFile, buf, 0o644))
+		requireNotSaved(t)
+	})
+	t.Run("a torn file is ignored", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(countFile, []byte{1, 2, 3}, 0o644))
+		requireNotSaved(t)
+	})
 }

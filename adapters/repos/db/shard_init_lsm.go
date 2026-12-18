@@ -194,6 +194,7 @@ func (s *Shard) initObjectBucket(ctx context.Context) error {
 		lsmkv.WithCalcCountNetAdditions(true),
 		lsmkv.WithLazySegmentLoading(false), // always load
 		lsmkv.WithClassName(s.index.Config.ClassName.String()),
+		lsmkv.WithShutdownHook(s.saveObjectCount),
 	)
 
 	if s.metrics != nil && !s.metrics.grouped {
