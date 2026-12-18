@@ -72,6 +72,8 @@ func TestAuthorizeNearObjectBeacon(t *testing.T) {
 		aliases    map[string]string
 		// classes are the collections the schema holds
 		classes []string
+		// multiTenant are the classes that have multi-tenancy enabled
+		multiTenant []string
 		// expectResources is what the authorizer must be asked for;
 		// empty means the check must not call the authorizer at all
 		expectResources []string
@@ -124,6 +126,43 @@ func TestAuthorizeNearObjectBeacon(t *testing.T) {
 			className:       "Books",
 			tenant:          "tenantA",
 			expectResources: []string{authorization.Objects("Papers", "tenantA")},
+		},
+		{
+			name:            "beacon to a single-tenant collection is authorized without the request tenant",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/Papers/" + anchorID.String()},
+			className:       "Books",
+			tenant:          "tenantA",
+			classes:         []string{"Books", "Papers"},
+			multiTenant:     []string{"Books"},
+			expectResources: []string{authorization.Objects("Papers", "")},
+		},
+		{
+			name:            "beacon to a multi-tenant collection carries the request tenant",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/Papers/" + anchorID.String()},
+			className:       "Books",
+			tenant:          "tenantA",
+			classes:         []string{"Books", "Papers"},
+			multiTenant:     []string{"Books", "Papers"},
+			expectResources: []string{authorization.Objects("Papers", "tenantA")},
+		},
+		{
+			name:            "beacon in other casing to a single-tenant collection is authorized without the request tenant",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/PAPERS/" + anchorID.String()},
+			className:       "Books",
+			tenant:          "tenantA",
+			classes:         []string{"Books", "Papers"},
+			multiTenant:     []string{"Books"},
+			expectResources: []string{authorization.Objects("Papers", "")},
+		},
+		{
+			name:            "beacon naming an alias of a single-tenant collection is authorized without the request tenant",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/PapersAlias/" + anchorID.String()},
+			className:       "Books",
+			tenant:          "tenantA",
+			classes:         []string{"Books", "Papers"},
+			multiTenant:     []string{"Books"},
+			aliases:         map[string]string{"PapersAlias": "Papers"},
+			expectResources: []string{authorization.Objects("Papers", "")},
 		},
 		{
 			name:            "cross-class beacon from Explore (no searched collection)",
@@ -200,6 +239,9 @@ func TestAuthorizeNearObjectBeacon(t *testing.T) {
 			authorizer := mocks.NewMockAuthorizer()
 			logger, _ := test.NewNullLogger()
 			schemaGetter := newAliasSchemaGetter(tc.classes, tc.aliases)
+			for _, name := range tc.multiTenant {
+				schemaGetter.schema.GetClass(name).MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
+			}
 			traverser := NewTraverser(&config.WeaviateConfig{}, logger, authorizer,
 				&fakeVectorRepo{}, &fakeExplorer{}, schemaGetter, nil, nil, -1)
 

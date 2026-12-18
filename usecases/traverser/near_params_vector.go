@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
+	"github.com/weaviate/weaviate/usecases/objects"
 	libvectorizer "github.com/weaviate/weaviate/usecases/vectorizer"
 )
 
@@ -489,7 +490,15 @@ func (v *nearParamsVector) vectorFromNearObjectParams(ctx context.Context,
 		targetVector = params.TargetVectors[0]
 	}
 
-	return v.findVectorForNearObject(ctx, targetClassName, id, tenant, targetVector)
+	vec, key, err := v.findVectorForNearObject(ctx, targetClassName, id, tenant, targetVector)
+	if err != nil && tenant != "" && !strings.EqualFold(targetClassName, className) &&
+		errors.As(err, &objects.ErrMultiTenancy{}) {
+		// The beacon may name a single-tenant collection, which is read without a tenant.
+		if vec, key, retryErr := v.findVectorForNearObject(ctx, targetClassName, id, "", targetVector); retryErr == nil {
+			return vec, key, nil
+		}
+	}
+	return vec, key, err
 }
 
 func (v *nearParamsVector) extractCertaintyFromParams(nearVector *searchparams.NearVector,

@@ -562,7 +562,8 @@ func TestDedicatedRefTargetAuthorizationFailureIsInternal(t *testing.T) {
 			calls := authz.Calls()
 			require.Len(t, calls, 2)
 			require.Equal(t, authorization.READ, calls[1].Verb)
-			require.Equal(t, authorization.ShardsData(target, tenant), calls[1].Resources)
+			// Animal is single-tenant, so it is authorized without the request tenant.
+			require.Equal(t, authorization.ShardsData(target, ""), calls[1].Resources)
 			repo.AssertExpectations(t)
 		})
 	}
