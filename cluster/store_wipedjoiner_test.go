@@ -115,7 +115,7 @@ func TestWipedJoinerRestoreReloadDefersBelowBarrier(t *testing.T) {
 	logger, _ := logrustest.NewNullLogger()
 	st := &Store{
 		log:     logger,
-		cfg:     Config{MetadataOnlyVoters: true},
+		cfg:     Config{MetadataOnlyVoters: true, WorkDir: t.TempDir()},
 		metrics: newStoreMetrics("n1", prometheus.NewPedanticRegistry()),
 	}
 	st.wipedJoinerCandidate.Store(true)
@@ -137,7 +137,7 @@ func TestWipedJoinerRestoreReloadCompletesWhenCovered(t *testing.T) {
 	t.Run("snapshot at barrier reloads", func(t *testing.T) {
 		st := &Store{
 			log:     logger,
-			cfg:     Config{MetadataOnlyVoters: true},
+			cfg:     Config{MetadataOnlyVoters: true, WorkDir: t.TempDir()},
 			metrics: newStoreMetrics("n1", prometheus.NewPedanticRegistry()),
 		}
 		st.wipedJoinerCandidate.Store(true)
@@ -152,7 +152,7 @@ func TestWipedJoinerRestoreReloadCompletesWhenCovered(t *testing.T) {
 	t.Run("joined pre-barrier leader keeps legacy restore-time reload", func(t *testing.T) {
 		st := &Store{
 			log:     logger,
-			cfg:     Config{MetadataOnlyVoters: true},
+			cfg:     Config{MetadataOnlyVoters: true, WorkDir: t.TempDir()},
 			metrics: newStoreMetrics("n1", prometheus.NewPedanticRegistry()),
 		}
 		st.wipedJoinerCandidate.Store(true)
@@ -165,7 +165,7 @@ func TestWipedJoinerRestoreReloadCompletesWhenCovered(t *testing.T) {
 	t.Run("join in flight defers until the barrier can arrive", func(t *testing.T) {
 		st := &Store{
 			log:     logger,
-			cfg:     Config{MetadataOnlyVoters: true},
+			cfg:     Config{MetadataOnlyVoters: true, WorkDir: t.TempDir()},
 			metrics: newStoreMetrics("n1", prometheus.NewPedanticRegistry()),
 		}
 		st.wipedJoinerCandidate.Store(true)
@@ -209,7 +209,7 @@ func TestNeedsJoinBarrier(t *testing.T) {
 
 	t.Run("satisfied once a barrier is set", func(t *testing.T) {
 		logger, _ := logrustest.NewNullLogger()
-		st := &Store{log: logger}
+		st := &Store{log: logger, cfg: Config{WorkDir: t.TempDir()}}
 		st.wipedJoinerCandidate.Store(true)
 		st.SetJoinBarrier(99)
 		assert.False(t, st.NeedsJoinBarrier())
@@ -217,7 +217,7 @@ func TestNeedsJoinBarrier(t *testing.T) {
 
 	t.Run("satisfied by a joined pre-barrier leader", func(t *testing.T) {
 		logger, _ := logrustest.NewNullLogger()
-		st := &Store{log: logger}
+		st := &Store{log: logger, cfg: Config{WorkDir: t.TempDir()}}
 		st.wipedJoinerCandidate.Store(true)
 		st.SetJoinBarrier(0)
 		assert.False(t, st.NeedsJoinBarrier())
@@ -240,7 +240,7 @@ func TestSetJoinBarrier(t *testing.T) {
 	logger, _ := logrustest.NewNullLogger()
 
 	t.Run("candidate + barrier sets barrier and joined", func(t *testing.T) {
-		st := &Store{log: logger}
+		st := &Store{log: logger, cfg: Config{WorkDir: t.TempDir()}}
 		st.wipedJoinerCandidate.Store(true)
 
 		st.SetJoinBarrier(99)
@@ -250,7 +250,7 @@ func TestSetJoinBarrier(t *testing.T) {
 	})
 
 	t.Run("older leader (barrier 0) marks joined but leaves barrier 0", func(t *testing.T) {
-		st := &Store{log: logger}
+		st := &Store{log: logger, cfg: Config{WorkDir: t.TempDir()}}
 		st.wipedJoinerCandidate.Store(true)
 
 		st.SetJoinBarrier(0)
@@ -260,7 +260,7 @@ func TestSetJoinBarrier(t *testing.T) {
 	})
 
 	t.Run("non-candidate is a no-op", func(t *testing.T) {
-		st := &Store{log: logger}
+		st := &Store{log: logger, cfg: Config{WorkDir: t.TempDir()}}
 
 		st.SetJoinBarrier(99)
 
@@ -269,7 +269,7 @@ func TestSetJoinBarrier(t *testing.T) {
 	})
 
 	t.Run("already reloaded is a no-op", func(t *testing.T) {
-		st := &Store{log: logger}
+		st := &Store{log: logger, cfg: Config{WorkDir: t.TempDir()}}
 		st.wipedJoinerCandidate.Store(true)
 		st.wipedJoinerReloaded.Store(true)
 
@@ -320,18 +320,18 @@ func TestFinishWipedJoinerReloadCompletion(t *testing.T) {
 	logger, _ := logrustest.NewNullLogger()
 	st := &Store{
 		log:     logger,
-		cfg:     Config{MetadataOnlyVoters: true},
+		cfg:     Config{MetadataOnlyVoters: true, WorkDir: t.TempDir()},
 		metrics: newStoreMetrics("n1", prometheus.NewPedanticRegistry()),
 	}
 	st.wipedJoinerCandidate.Store(true)
 
-	st.finishWipedJoinerReload()
+	st.finishWipedJoinerReload(false)
 
 	require.True(t, st.wipedJoinerReloaded.Load())
 	require.False(t, st.wipedJoinerCandidate.Load(), "candidate must clear so later snapshot restores reload the DB")
 	require.True(t, st.dbLoaded.Load())
 
-	st.finishWipedJoinerReload()
+	st.finishWipedJoinerReload(false)
 	require.True(t, st.wipedJoinerReloaded.Load())
 }
 

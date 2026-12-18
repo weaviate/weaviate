@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -23,6 +24,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/weaviate/weaviate/entities/diskio"
 
 	"github.com/google/uuid"
 	"github.com/hashicorp/raft"
@@ -291,8 +294,12 @@ type Store struct {
 	wipedJoinerJoined atomic.Bool
 	// leader's committed index at join (0 until SetJoinBarrier); the catch-up target.
 	joinBarrier atomic.Uint64
+	// a fallback loaded the DB before the barrier; its orphans wait for the barrier.
+	wipedJoinerLagged atomic.Bool
 	// closed by watchWipedJoiner on exit; Close waits on it so shutdown can't race a reload.
 	wipedJoinerDone chan struct{}
+	// closed by Close: the watcher may never have seen the store open.
+	wipedJoinerStop chan struct{}
 
 	// backupPrincipalMigrationMu is held for a whole migrateBackupPrincipalGrants
 	// call, so the loop and a role write cannot both propose.
@@ -623,7 +630,13 @@ func (st *Store) Open(ctx context.Context) (err error) {
 		}
 	}
 	st.lastAppliedIndexToDB.Store(li)
-	st.startedWithoutRaftState.Store(li == 0) // before NewRaft: the Restore reload runs inside it
+	resumed, err := st.openWipedJoinerMarker(li)
+	if err != nil {
+		return err
+	}
+	st.startedWithoutRaftState.Store(li == 0 || resumed) // before NewRaft: the Restore reload runs inside it
+	// Before NewRaft: its Restore must leave the load to the barrier.
+	st.wipedJoinerCandidate.Store(resumed)
 	st.metrics.fsmStartupAppliedIndex.Set(float64(li))
 
 	// we have to open the DB before constructing new raft in case of restore calls
@@ -654,14 +667,17 @@ func (st *Store) Open(ctx context.Context) (err error) {
 		st.dbLoaded.Store(true)
 
 		if wipedJoinerIsCandidate(st.cfg.SelfRecoveryEnabled, st.cfg.MetadataOnlyVoters, st.lastAppliedIndexToDB.Load(), snapIndex) {
-			// Force schema-only catch-up so a joiner doesn't materialise empty shards; spawned after recoverSingleNode so the watcher never sees a concurrent st.raft reassignment.
 			st.wipedJoinerCandidate.Store(true)
-			st.wipedJoinerDone = make(chan struct{})
-			enterrors.GoWrapper(func() {
-				defer close(st.wipedJoinerDone)
-				st.watchWipedJoiner()
-			}, st.log)
 		}
+	}
+	if st.wipedJoinerCandidate.Load() {
+		// Force schema-only catch-up so a joiner doesn't materialise empty shards; spawned after recoverSingleNode so the watcher never sees a concurrent st.raft reassignment.
+		st.wipedJoinerDone = make(chan struct{})
+		st.wipedJoinerStop = make(chan struct{})
+		enterrors.GoWrapper(func() {
+			defer close(st.wipedJoinerDone)
+			st.watchWipedJoiner()
+		}, st.log)
 	}
 
 	st.lastAppliedIndex.Store(rn.AppliedIndex())
@@ -805,6 +821,7 @@ func (st *Store) Close(ctx context.Context) error {
 
 	// Wait for the watcher before closing the schema manager so shutdown can't race a reload; bounded by ctx.
 	if st.wipedJoinerDone != nil {
+		close(st.wipedJoinerStop)
 		select {
 		case <-st.wipedJoinerDone:
 		case <-ctx.Done():
@@ -1044,20 +1061,24 @@ func wipedJoinerSnapshotCoversBarrier(joined bool, barrier, snapIndex uint64) bo
 // SetJoinBarrier: no-op unless an un-reloaded candidate; a 0 index falls back to the watcher timeouts.
 func (st *Store) SetJoinBarrier(leaderCommitIndex uint64) {
 	if !st.wipedJoinerCandidate.Load() || st.wipedJoinerReloaded.Load() {
+		// A fallback that loaded before the join still needs one to drop orphans at.
+		if leaderCommitIndex != 0 && st.wipedJoinerLagged.Load() {
+			st.joinBarrier.CompareAndSwap(0, leaderCommitIndex)
+		}
 		return
 	}
 	// Self-leader "join" (barrier 0): the watcher's leader path reloads.
 	if leaderCommitIndex == 0 && st.IsLeader() {
 		return
 	}
+	// Before joined: a reader that sees joined without a barrier loads as lagging.
+	if leaderCommitIndex != 0 {
+		st.joinBarrier.Store(leaderCommitIndex)
+		st.log.WithField("join_barrier", leaderCommitIndex).
+			Info("wiped joiner: catch-up barrier set; deferring DB load until caught up")
+	}
 	// Mark joined even without a barrier so the watcher arms the bounded zero-barrier deadline.
 	st.wipedJoinerJoined.Store(true)
-	if leaderCommitIndex == 0 {
-		return
-	}
-	st.joinBarrier.Store(leaderCommitIndex)
-	st.log.WithField("join_barrier", leaderCommitIndex).
-		Info("wiped joiner: catch-up barrier set; deferring DB load until caught up")
 }
 
 // NeedsJoinBarrier keeps the bootstrapper joining until a join RPC delivers the barrier.
@@ -1067,13 +1088,76 @@ func (st *Store) NeedsJoinBarrier() bool {
 }
 
 // finishWipedJoinerReload runs the reload exactly once; reloaded latches only AFTER it, so applies stay schemaOnly for its whole duration.
-func (st *Store) finishWipedJoinerReload() {
+// lagging: the schema may be older than the node's data.
+func (st *Store) finishWipedJoinerReload(lagging bool) {
 	if !st.claimWipedJoinerReload() {
 		return
 	}
-	st.reloadDBFromSchema()
+	st.reloadDBFromSchema(lagging)
+	// Every later entry is new to the DB, even below a resumed start's log end.
+	st.lastAppliedIndexToDB.Store(0)
+	st.wipedJoinerLagged.Store(lagging)
 	st.wipedJoinerReloaded.Store(true)
 	st.wipedJoinerCandidate.Store(false)
+	if !lagging {
+		st.removeWipedJoinerMarker()
+	}
+}
+
+// wipedJoinerMarker exists from a wiped start until the DB loads on a schema as
+// new as the data, so a restart in between resumes the wiped start.
+const wipedJoinerMarker = "wiped_joiner"
+
+// openWipedJoinerMarker writes the marker on a wiped start, and reports whether
+// a wiped start before this one left it. That one is finished even if
+// self-recovery was turned off since.
+func (st *Store) openWipedJoinerMarker(li uint64) (resumed bool, err error) {
+	if st.cfg.MetadataOnlyVoters {
+		return false, nil
+	}
+	path := filepath.Join(st.cfg.WorkDir, wipedJoinerMarker)
+	if wipedJoinerIsCandidate(st.cfg.SelfRecoveryEnabled, st.cfg.MetadataOnlyVoters, li, 0) {
+		// On disk before any log entry is.
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			return false, fmt.Errorf("write wiped-joiner marker: %w", err)
+		}
+		if err := diskio.Fsync(st.cfg.WorkDir); err != nil {
+			return false, fmt.Errorf("sync wiped-joiner marker: %w", err)
+		}
+		return false, nil
+	}
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		st.log.WithField("path", path).Warnf("read wiped-joiner marker, resuming the wiped start: %v", err)
+	}
+	st.log.Info("wiped joiner restarted before its DB loaded; catching up to a join barrier again")
+	return true, nil
+}
+
+// removeWipedJoinerMarker: a crash may bring the marker back, which only
+// repeats the catch-up.
+func (st *Store) removeWipedJoinerMarker() {
+	path := filepath.Join(st.cfg.WorkDir, wipedJoinerMarker)
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		st.log.WithField("path", path).Warnf("remove wiped-joiner marker: %v", err)
+	}
+}
+
+// wipedJoinerCaughtUp does what a fallback load skipped once the log reached
+// the barrier at index, where the schema names everything the data may hold.
+func (st *Store) wipedJoinerCaughtUp(index uint64) {
+	if !st.wipedJoinerLagged.Load() {
+		return
+	}
+	if barrier := st.joinBarrier.Load(); barrier == 0 || index < barrier {
+		return
+	}
+	if !st.wipedJoinerLagged.CompareAndSwap(true, false) {
+		return
+	}
+	st.schemaManager.DropDeferredOrphans()
+	st.removeWipedJoinerMarker()
 }
 
 // claimWipedJoinerReload latches the claim for exactly one caller.
@@ -1082,16 +1166,20 @@ func (st *Store) claimWipedJoinerReload() bool {
 }
 
 // finishWipedJoinerReloadExclusive is the watcher-side reload: excludes FSM mutations for its duration.
-func (st *Store) finishWipedJoinerReloadExclusive() {
+func (st *Store) finishWipedJoinerReloadExclusive(lagging bool) {
 	st.wipedJoinerApplyMu.Lock()
 	defer st.wipedJoinerApplyMu.Unlock()
-	st.finishWipedJoinerReload()
+	st.finishWipedJoinerReload(lagging)
 }
 
 // wipedJoinerRestoreReload reloads at Restore unless entries in (snapIndex, joinBarrier] remain — reloading early would full-apply them outside the tagged pass and materialize empty shards. Reports whether it ran.
 func (st *Store) wipedJoinerRestoreReload(snapIndex uint64) bool {
-	if wipedJoinerSnapshotCoversBarrier(st.wipedJoinerJoined.Load(), st.joinBarrier.Load(), snapIndex) {
-		st.finishWipedJoinerReload()
+	// Joined first: SetJoinBarrier stores the barrier before it.
+	joined := st.wipedJoinerJoined.Load()
+	barrier := st.joinBarrier.Load()
+	if wipedJoinerSnapshotCoversBarrier(joined, barrier, snapIndex) {
+		// Without a barrier, nothing says the snapshot is as new as the data.
+		st.finishWipedJoinerReload(barrier == 0)
 		return true
 	}
 	st.log.WithFields(logrus.Fields{
@@ -1140,7 +1228,12 @@ func (st *Store) watchWipedJoiner() {
 	var zeroBarrierSince time.Time
 	// Treat open=false as shutdown only after seeing it true, else an early tick disables the fallbacks.
 	opened := false
-	for range t.C {
+	for {
+		select {
+		case <-st.wipedJoinerStop:
+			return
+		case <-t.C:
+		}
 		if st.wipedJoinerReloaded.Load() {
 			return
 		}
@@ -1166,13 +1259,13 @@ func (st *Store) watchWipedJoiner() {
 			}
 			st.log.WithField("applied_index", applied).
 				Info("wiped joiner: applied up to join barrier (watcher); running self-recovery reload")
-			st.finishWipedJoinerReloadExclusive()
+			st.finishWipedJoinerReloadExclusive(false)
 			return
 		}
 
 		if wipedJoinerSelfLeaderReady(st.IsLeader(), commit, applied) {
 			st.log.Info("wiped joiner: this node is the leader (nothing to catch up); loading")
-			st.finishWipedJoinerReloadExclusive()
+			st.finishWipedJoinerReloadExclusive(false)
 			return
 		}
 
@@ -1184,7 +1277,7 @@ func (st *Store) watchWipedJoiner() {
 			if time.Since(zeroBarrierSince) >= timeout {
 				st.log.WithField("applied_index", applied).
 					Warn("wiped joiner: leader supplied no catch-up barrier; proceeding with eager load (some shards may start empty and rely on async replication / manual recovery)")
-				st.finishWipedJoinerReloadExclusive()
+				st.finishWipedJoinerReloadExclusive(true)
 				return
 			}
 			continue
@@ -1206,7 +1299,7 @@ func (st *Store) watchWipedJoiner() {
 		if time.Since(stableSince) >= timeout {
 			st.log.WithField("applied_index", applied).
 				Warn("wiped joiner: catch-up barrier not reached before timeout; proceeding with eager load (some shards may start empty and rely on async replication / manual recovery)")
-			st.finishWipedJoinerReloadExclusive()
+			st.finishWipedJoinerReloadExclusive(true)
 			return
 		}
 	}
@@ -1394,7 +1487,7 @@ func (st *Store) openDatabase(ctx context.Context) {
 // on constructing raft.NewRaft(..) the raft lib. will
 // call Restore() first to restore from snapshots if there is any and
 // then later will call Apply() on any new committed log
-func (st *Store) reloadDBFromSchema() {
+func (st *Store) reloadDBFromSchema(lagging bool) {
 	if !st.cfg.MetadataOnlyVoters {
 		func() {
 			stop := st.trackDBLoadProgress()
@@ -1402,6 +1495,9 @@ func (st *Store) reloadDBFromSchema() {
 			ctx := context.Background()
 			if st.startedWithoutRaftState.Load() {
 				ctx = enterrors.WithStartedWithoutRaftState(ctx)
+			}
+			if lagging {
+				ctx = schema.WithLaggingSchema(ctx)
 			}
 			st.schemaManager.ReloadDBFromSchema(ctx)
 		}()
