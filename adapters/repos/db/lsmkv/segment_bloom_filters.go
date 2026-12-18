@@ -14,9 +14,11 @@ package lsmkv
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -257,6 +259,10 @@ func writeWithChecksum(bufWriter byteops.ReadWriter, path string, observeFileWri
 	chksm := crc32.ChecksumIEEE(bufWriter.Buffer[byteops.Uint32Len:])
 	bufWriter.MoveBufferToAbsolutePosition(0)
 	bufWriter.WriteUint32(chksm)
+	// a backup or replica copy may hard-link the old file: never write through it
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove previous file: %w", err)
+	}
 	f, err := os.Create(path)
 	if err != nil {
 		return fmt.Errorf("open file for writing: %w", err)
