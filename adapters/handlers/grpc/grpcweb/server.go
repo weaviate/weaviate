@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	"connectrpc.com/vanguard"
@@ -28,6 +30,7 @@ import (
 	"github.com/rs/cors"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/weaviate/weaviate/adapters/handlers/grpc/v1/auth"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
@@ -40,8 +43,9 @@ import (
 // outside the REST middleware chain; see Mount) and exposes the gRPC trailer
 // headers so browsers can read the RPC status. tracker sits under the CORS
 // layer, so the 503 it returns while draining carries CORS headers. Requests
-// are authenticated before the transcoder reads their body. A query is
-// bounded by the server's write timeout; see withQueryDeadline.
+// are authenticated before the transcoder reads their body. The client's
+// timeout starts before authentication (see withClientTimeout), and a query is
+// bounded by the server's write timeout (see withQueryDeadline).
 func NewHandler(grpcServer *grpc.Server, state *state.State, tracker *Tracker) (http.Handler, error) {
 	return newHandler(grpcServer, state, tracker, auth.NewHandlerFromState(state))
 }
@@ -53,12 +57,13 @@ func newHandler(grpcServer *grpc.Server, state *state.State, tracker *Tracker, a
 	if err != nil {
 		return nil, fmt.Errorf("build grpc-web transcoder: %w", err)
 	}
-	return cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(tracker.wrap(withQueryDeadline(withAuth(authHandler, transcoder)))), nil
+	return cors.New(corsOptions(state.ServerConfig.Config.CORS)).Handler(tracker.wrap(withQueryDeadline(withClientTimeout(withAuth(authHandler, transcoder))))), nil
 }
 
 // withAuth rejects unauthenticated requests before the transcoder buffers and
 // decodes the body. It sits under CORS so preflights need no credentials, and
-// under withQueryDeadline so credential checks count against the query budget.
+// under withQueryDeadline and withClientTimeout so credential checks count
+// against both.
 func withAuth(authHandler *auth.Handler, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if config.IsGPRCHealthCheck(r.URL.Path) {
@@ -67,20 +72,31 @@ func withAuth(authHandler *auth.Handler, next http.Handler) http.Handler {
 		}
 		ctx, err := authHandler.Authenticate(r.Context(), r.Header.Values("Authorization"))
 		if err != nil {
-			code := auth.Code(err)
-			// Writing the error never reads the request body. Connect's codes
-			// share gRPC's numbering.
-			if werr := connect.NewErrorWriter().Write(w, r, connect.NewError(connect.Code(code), err)); werr != nil {
-				status := http.StatusUnauthorized
-				if code == codes.Unavailable {
-					status = http.StatusServiceUnavailable
-				}
-				http.Error(w, err.Error(), status)
-			}
+			writeError(w, r, auth.Code(err), err)
+			return
+		}
+		// A deadline that ended during the credential check fails the call
+		// before the transcoder buffers and decodes its body.
+		if err := ctx.Err(); err != nil {
+			writeError(w, r, status.FromContextError(err).Code(), err)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// writeError answers in the client's protocol without reading the request body.
+func writeError(w http.ResponseWriter, r *http.Request, code codes.Code, err error) {
+	// Connect's codes share gRPC's numbering.
+	if werr := connect.NewErrorWriter().Write(w, r, connect.NewError(connect.Code(code), err)); werr != nil {
+		httpStatus := http.StatusUnauthorized
+		if code == codes.Unavailable {
+			httpStatus = http.StatusServiceUnavailable
+		} else if code != codes.Unauthenticated {
+			httpStatus = http.StatusGatewayTimeout
+		}
+		http.Error(w, err.Error(), httpStatus)
+	}
 }
 
 // withQueryDeadline bounds a Search or Aggregate request by the write timeout
@@ -100,6 +116,75 @@ func withQueryDeadline(next http.Handler) http.Handler {
 		defer cancel()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// withClientTimeout bounds the request by the timeout the client sent. The
+// transcoder and grpc-go only start that timeout once they run, which is after
+// authentication; a missing or malformed header is left for the transcoder to
+// report.
+func withClientTimeout(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		timeout, ok := clientTimeout(r.Header)
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// clientTimeout reads the timeout header the transcoder would honour for the
+// request: Grpc-Timeout for gRPC and grpc-web, Connect-Timeout-Ms otherwise.
+// Values that overflow a duration are clamped.
+func clientTimeout(h http.Header) (time.Duration, bool) {
+	if strings.HasPrefix(h.Get("Content-Type"), "application/grpc") {
+		return parseGrpcTimeout(h.Get("Grpc-Timeout"))
+	}
+	return parseConnectTimeout(h.Get("Connect-Timeout-Ms"))
+}
+
+func parseGrpcTimeout(s string) (time.Duration, bool) {
+	if len(s) < 2 || len(s) > 9 {
+		return 0, false
+	}
+	var unit time.Duration
+	switch s[len(s)-1] {
+	case 'H':
+		unit = time.Hour
+	case 'M':
+		unit = time.Minute
+	case 'S':
+		unit = time.Second
+	case 'm':
+		unit = time.Millisecond
+	case 'u':
+		unit = time.Microsecond
+	case 'n':
+		unit = time.Nanosecond
+	default:
+		return 0, false
+	}
+	n, err := strconv.ParseUint(s[:len(s)-1], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	if n > uint64(math.MaxInt64/unit) {
+		return time.Duration(math.MaxInt64), true
+	}
+	return unit * time.Duration(n), true
+}
+
+func parseConnectTimeout(s string) (time.Duration, bool) {
+	ms, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || ms < 0 {
+		return 0, false
+	}
+	if ms > math.MaxInt64/int64(time.Millisecond) {
+		return time.Duration(math.MaxInt64), true
+	}
+	return time.Duration(ms) * time.Millisecond, true
 }
 
 func isQueryMethod(urlPath string) bool {
