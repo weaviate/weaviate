@@ -13,6 +13,7 @@ package oidc
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -23,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -49,7 +51,6 @@ const (
 // used with the goswagger API
 type Client struct {
 	Config            config.OIDC
-	verifier          *oidc.IDTokenVerifier
 	logger            logrus.FieldLogger
 	nsExister         namespaces.Exister
 	namespacesEnabled bool
@@ -60,7 +61,13 @@ type Client struct {
 
 	keyFetchTimeout    time.Duration
 	keyRefetchInterval time.Duration
-	keyFetches         *keyFetchLimiter
+	keys               atomic.Pointer[keySource]
+}
+
+// keySource pairs a verifier with the limiter its key fetches go through.
+type keySource struct {
+	verifier *oidc.IDTokenVerifier
+	fetches  *keyFetchLimiter
 }
 
 // New OIDC Client: It tries to retrieve the JWKs at startup (or fails), it
@@ -99,26 +106,19 @@ func (c *Client) Init() error {
 	}
 	c.logger.WithField("action", "oidc_init").Info("validated OIDC configuration")
 
-	if c.keyFetchTimeout == 0 {
-		c.keyFetchTimeout = keyFetchTimeout
-	}
-	if c.keyRefetchInterval == 0 {
-		c.keyRefetchInterval = keyRefetchInterval
-	}
-
-	client, err := c.buildHTTPClient()
+	client, fetches, err := c.buildHTTPClient()
 	if err != nil {
 		return fmt.Errorf("could not setup OIDC HTTP client: %w", err)
 	}
 	ctx := oidc.ClientContext(context.Background(), client)
 
+	var verifier *oidc.IDTokenVerifier
 	if c.Config.JWKSUrl.Get() != "" {
 		keySet := oidc.NewRemoteKeySet(ctx, c.Config.JWKSUrl.Get())
-		verifier := oidc.NewVerifier(c.Config.Issuer.Get(), keySet, &oidc.Config{
+		verifier = oidc.NewVerifier(c.Config.Issuer.Get(), keySet, &oidc.Config{
 			ClientID:          c.Config.ClientID.Get(),
 			SkipClientIDCheck: c.Config.SkipClientIDCheck.Get(),
 		})
-		c.verifier = verifier
 		c.logger.WithField("action", "oidc_init").WithField("jwks_url", c.Config.JWKSUrl.Get()).Info("configured OIDC verifier")
 	} else {
 		provider, err := oidc.NewProvider(ctx, c.Config.Issuer.Get())
@@ -129,14 +129,14 @@ func (c *Client) Init() error {
 
 		// oauth2
 
-		verifier := provider.Verifier(&oidc.Config{
+		verifier = provider.Verifier(&oidc.Config{
 			ClientID:          c.Config.ClientID.Get(),
 			SkipClientIDCheck: c.Config.SkipClientIDCheck.Get(),
 		})
-		c.verifier = verifier
 		c.logger.WithField("action", "oidc_init").Info("configured OIDC verifier")
 	}
 
+	c.keys.Store(&keySource{verifier: verifier, fetches: fetches})
 	return nil
 }
 
@@ -174,9 +174,10 @@ func (c *Client) ValidateAndExtract(ctx context.Context, token string, scopes []
 		return nil, errors.New(401, "oidc auth is not configured, please try another auth scheme or set up weaviate with OIDC configured")
 	}
 
-	waitCtx, cancel := c.keyFetches.waitContext(ctx)
+	keys := c.keys.Load()
+	waitCtx, cancel := keys.fetches.waitContext(ctx)
 	defer cancel()
-	parsed, err := c.verifier.Verify(waitCtx, token)
+	parsed, err := keys.verifier.Verify(waitCtx, token)
 	if err != nil {
 		if keyWaitEnded(waitCtx, err) {
 			return nil, errors.New(http.StatusServiceUnavailable, "oidc: timed out waiting for the provider's signing keys")
@@ -395,17 +396,17 @@ func (c *Client) extractGroups(claims map[string]interface{}) []string {
 // a timeout and a limit on how often a URL is refetched. It loads a custom
 // certificate pool when a certificate is configured, and disables TLS
 // verification when SkipTLSVerify is set.
-func (c *Client) buildHTTPClient() (*http.Client, error) {
+func (c *Client) buildHTTPClient() (*http.Client, *keyFetchLimiter, error) {
 	next := http.DefaultTransport
 	if c.Config.Certificate.Get() != "" || c.Config.SkipTLSVerify.Get() {
 		transport, err := c.buildTLSTransport()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		next = transport
 	}
-	c.keyFetches = newKeyFetchLimiter(next, c.keyRefetchInterval)
-	return &http.Client{Transport: c.keyFetches, Timeout: c.keyFetchTimeout}, nil
+	fetches := newKeyFetchLimiter(next, cmp.Or(c.keyRefetchInterval, keyRefetchInterval))
+	return &http.Client{Transport: fetches, Timeout: cmp.Or(c.keyFetchTimeout, keyFetchTimeout)}, fetches, nil
 }
 
 func (c *Client) buildTLSTransport() (*http.Transport, error) {

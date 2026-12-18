@@ -141,6 +141,8 @@ func TestOIDCKeyFetch_HungEndpointBoundsTheWait(t *testing.T) {
 	srv := newJWKSTestServer(t)
 	srv.hang.Store(true)
 	c := newKeyTestClient(t, srv.URL, nil)
+	var skew atomic.Int64
+	c.keys.Load().fetches.now = func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
 	tok := signedWithKid(t, "unknown-kid", keyTestClientID, time.Minute)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -151,9 +153,9 @@ func TestOIDCKeyFetch_HungEndpointBoundsTheWait(t *testing.T) {
 	requireCode(t, err, http.StatusServiceUnavailable)
 	require.Equal(t, int32(1), srv.hits.Load())
 
-	// The fetch now looks older than any budget, so the margin below does not
+	// The fetch looks older than any budget, so the margin below does not
 	// depend on scheduling.
-	c.keyFetches.now = func() time.Time { return time.Now().Add(time.Hour) }
+	skew.Store(int64(time.Hour))
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	start = time.Now()

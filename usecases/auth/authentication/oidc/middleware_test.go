@@ -328,7 +328,7 @@ func Test_Middleware_SkipTLSVerify_BuildsInsecureClient(t *testing.T) {
 			logger: logger.WithField("component", "oidc"),
 		}
 
-		httpClient, err := client.buildHTTPClient()
+		httpClient, _, err := client.buildHTTPClient()
 		require.NoError(t, err)
 		require.NotNil(t, httpClient)
 
@@ -349,7 +349,7 @@ func Test_Middleware_SkipTLSVerify_BuildsInsecureClient(t *testing.T) {
 			logger: logger.WithField("component", "oidc"),
 		}
 
-		httpClient, err := client.buildHTTPClient()
+		httpClient, _, err := client.buildHTTPClient()
 		require.NoError(t, err)
 		require.NotNil(t, httpClient)
 
@@ -477,7 +477,7 @@ func Test_Middleware_CertificateDownload(t *testing.T) {
 
 	t.Run("certificate string", func(t *testing.T) {
 		client, loggerHook := newClientWithCertificate(testingCertificate)
-		clientWithCertificate, err := client.buildHTTPClient()
+		clientWithCertificate, _, err := client.buildHTTPClient()
 		require.NoError(t, err)
 		require.NotNil(t, clientWithCertificate)
 		verifyLogs(t, loggerHook, "environment variable")
@@ -488,7 +488,7 @@ func Test_Middleware_CertificateDownload(t *testing.T) {
 		defer certificateServer.Close()
 		source := certificateURL(certificateServer)
 		client, loggerHook := newClientWithCertificate(source)
-		clientWithCertificate, err := client.buildHTTPClient()
+		clientWithCertificate, _, err := client.buildHTTPClient()
 		require.NoError(t, err)
 		require.NotNil(t, clientWithCertificate)
 		verifyLogs(t, loggerHook, source)
@@ -496,7 +496,7 @@ func Test_Middleware_CertificateDownload(t *testing.T) {
 
 	t.Run("unparseable string", func(t *testing.T) {
 		client, _ := newClientWithCertificate("unparseable")
-		clientWithCertificate, err := client.buildHTTPClient()
+		clientWithCertificate, _, err := client.buildHTTPClient()
 		require.Nil(t, clientWithCertificate)
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "failed to decode certificate")
