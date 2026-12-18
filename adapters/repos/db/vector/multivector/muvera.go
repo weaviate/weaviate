@@ -118,7 +118,7 @@ func (e *MuveraEncoder) encode(fullVec [][]float32, isDoc bool) []float32 {
 	tmpVec := make([]float32, e.config.NumClusters*e.config.Dimensions)
 	for rep := 0; rep < e.config.Repetitions; rep++ {
 		// Get SimHash for each token
-		repetitionClusterCounts := make([]uint16, e.config.NumClusters)
+		repetitionClusterCounts := make([]int, e.config.NumClusters)
 		clusterMappings := make([]uint64, len(fullVec))
 		for relative, token := range fullVec {
 			cluster := e.simHash(token, e.gaussians[rep])

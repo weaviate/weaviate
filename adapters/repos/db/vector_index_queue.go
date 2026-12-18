@@ -28,11 +28,17 @@ import (
 	"github.com/weaviate/weaviate/entities/dto"
 )
 
+// The op codes are stored in queue records: never renumber them.
 const (
-	vectorIndexQueueInsertOp uint8 = iota + 1
-	vectorIndexQueueDeleteOp
-	vectorIndexQueueMultiInsertOp
-	vectorIndexQueueMultiDeleteOp
+	vectorIndexQueueInsertOp uint8 = 1
+	vectorIndexQueueDeleteOp uint8 = 2
+	// vectorIndexQueueLegacyMultiInsertOp records count tokens on 2 bytes, which
+	// wraps at 65,536. They are only read, for records queued before op 5.
+	vectorIndexQueueLegacyMultiInsertOp uint8 = 3
+	vectorIndexQueueMultiDeleteOp       uint8 = 4
+	// vectorIndexQueueMultiInsertOp records count tokens on 4 bytes. Records
+	// of both multi-insert ops decode to tasks of this op.
+	vectorIndexQueueMultiInsertOp uint8 = 5
 )
 
 type VectorIndexQueue struct {
@@ -351,18 +357,34 @@ func (v *vectorIndexQueueDecoder) DecodeTask(data []byte) (queue.Task, error) {
 			id:  uint64(id),
 			idx: v.q.vectorIndex,
 		}, nil
-	case vectorIndexQueueMultiInsertOp:
+	case vectorIndexQueueLegacyMultiInsertOp, vectorIndexQueueMultiInsertOp:
 		// decode id
 		id := binary.BigEndian.Uint64(data)
 		data = data[8:]
 
-		// decode array size on 2 bytes
-		alen := binary.BigEndian.Uint16(data)
-		data = data[2:]
+		var count int
+		if op == vectorIndexQueueLegacyMultiInsertOp {
+			count = int(binary.BigEndian.Uint16(data))
+			data = data[2:]
+		} else {
+			count = int(binary.BigEndian.Uint32(data))
+			data = data[4:]
+		}
+		alen, err := countMultiVectorTokens(data)
+		if err != nil {
+			return nil, errors.Wrapf(err, "multi-vector record of doc %d", id)
+		}
+		// a legacy count wrapped past 65,535 tokens, but the record holds them all
+		if op == vectorIndexQueueLegacyMultiInsertOp && uint16(alen) == uint16(count) {
+			count = alen
+		}
+		if alen != count {
+			return nil, errors.Errorf("multi-vector record of doc %d counts %d tokens but holds %d", id, count, alen)
+		}
 
 		// decode vector
 		multiVec := make([][]float32, alen)
-		for i := 0; i < int(alen); i++ {
+		for i := 0; i < alen; i++ {
 			alenvec := binary.BigEndian.Uint16(data)
 			data = data[2:]
 			vec := make([]float32, int(alenvec))
@@ -375,7 +397,7 @@ func (v *vectorIndexQueueDecoder) DecodeTask(data []byte) (queue.Task, error) {
 		}
 
 		return &Task[[][]float32]{
-			op:     op,
+			op:     vectorIndexQueueMultiInsertOp,
 			id:     uint64(id),
 			vector: multiVec,
 			idx:    v.q.vectorIndex,
@@ -392,6 +414,24 @@ func (v *vectorIndexQueueDecoder) DecodeTask(data []byte) (queue.Task, error) {
 	}
 
 	return nil, errors.Errorf("unknown operation: %d", op)
+}
+
+// countMultiVectorTokens counts the tokens of a multi-vector record's
+// payload, each a 2-byte dimension count followed by its floats.
+func countMultiVectorTokens(data []byte) (int, error) {
+	var n int
+	for len(data) > 0 {
+		if len(data) < 2 {
+			return 0, errors.Errorf("token %d cut short", n)
+		}
+		size := 2 + 4*int(binary.BigEndian.Uint16(data))
+		if len(data) < size {
+			return 0, errors.Errorf("token %d cut short", n)
+		}
+		data = data[size:]
+		n++
+	}
+	return n, nil
 }
 
 type Task[T dto.Embedding] struct {
@@ -499,7 +539,7 @@ func encodeVector(buf []byte, vectorRec common.VectorRecord) ([]byte, error) {
 		// put multi or normal vector operation header!
 		buf = binary.BigEndian.AppendUint64(buf, v.ID)
 		// write the vector
-		buf = binary.BigEndian.AppendUint16(buf, uint16(len(v.Vector)))
+		buf = binary.BigEndian.AppendUint32(buf, uint32(len(v.Vector)))
 		for _, v := range v.Vector {
 			buf = binary.BigEndian.AppendUint16(buf, uint16(len(v)))
 			for _, v := range v {

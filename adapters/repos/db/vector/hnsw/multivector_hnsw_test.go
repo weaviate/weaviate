@@ -637,3 +637,77 @@ func TestEmptyMuvera(t *testing.T) {
 		require.Equal(t, []uint64{}, ids)
 	})
 }
+
+func TestMultiVectorEmptyInputIsRefused(t *testing.T) {
+	ctx := context.Background()
+	newIndex := func(t *testing.T, muvera bool) *hnsw {
+		index, err := New(Config{
+			RootPath:              "doesnt-matter-as-committlogger-is-mocked-out",
+			ID:                    "empty-multivector",
+			MakeCommitLoggerThunk: MakeNoopCommitLogger,
+			DistanceProvider:      distancer.NewDotProductProvider(),
+			VectorForIDThunk: func(ctx context.Context, id uint64) ([]float32, error) {
+				return nil, errors.New("can not use VectorForIDThunk with multivector")
+			},
+			MultiVectorForIDThunk: func(ctx context.Context, id uint64) ([][]float32, error) {
+				return multiVectors[id], nil
+			},
+			MakeBucketOptions: lsmkv.MakeNoopBucketOptions,
+			AllocChecker:      memwatch.NewDummyMonitor(),
+			GetViewThunk:      func() common.BucketView { return &multivectorNoopBucketView{} },
+			TempMultiVectorForIDWithViewThunk: func(ctx context.Context, id uint64, container *common.VectorSlice, view common.BucketView) ([][]float32, error) {
+				return multiVectors[id], nil
+			},
+		}, ent.UserConfig{
+			VectorCacheMaxObjects: 1e12,
+			MaxConnections:        8,
+			EFConstruction:        64,
+			EF:                    64,
+			Multivector: ent.MultivectorConfig{
+				Enabled: true,
+				MuveraConfig: ent.MuveraConfig{
+					Enabled:      muvera,
+					KSim:         2,
+					DProjections: 3,
+					Repetitions:  5,
+				},
+			},
+		}, cyclemanager.NewCallbackGroupNoop(), testinghelpers.NewDummyStore(t))
+		require.NoError(t, err)
+		return index
+	}
+
+	const badID = 100
+	cases := []struct {
+		name string
+		bad  [][]float32
+	}{
+		{name: "no tokens", bad: [][]float32{}},
+		{name: "one empty token", bad: [][]float32{{}}},
+		{name: "empty token after a valid one", bad: [][]float32{{0.1, 0.2, 0.3}, {}}},
+	}
+	for _, muvera := range []bool{false, true} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("muvera=%v/%s", muvera, tc.name), func(t *testing.T) {
+				index := newIndex(t, muvera)
+
+				// as the index's first object, so a panic would leave the
+				// one-time dimension or muvera setup marked done but not done
+				err := index.AddMulti(ctx, badID, tc.bad)
+				require.ErrorContains(t, err, fmt.Sprint(badID))
+
+				// the valid documents of a batch are indexed despite the bad one
+				err = index.AddMultiBatch(ctx,
+					[]uint64{0, badID, 1, 2},
+					[][][]float32{multiVectors[0], tc.bad, multiVectors[1], multiVectors[2]})
+				require.ErrorContains(t, err, fmt.Sprint(badID))
+
+				for _, query := range multiQueries {
+					ids, _, err := index.SearchByMultiVector(ctx, query, 10, nil)
+					require.NoError(t, err)
+					require.ElementsMatch(t, []uint64{0, 1, 2}, ids)
+				}
+			})
+		}
+	}
+}

@@ -12,6 +12,8 @@
 package multivector
 
 import (
+	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -76,6 +78,33 @@ func TestEncodedVectorMatchesConfiguredDimensions(t *testing.T) {
 			assert.Positive(t, expected)
 			assert.Len(t, encoder.EncodeDoc(tokens), expected)
 			assert.Len(t, encoder.EncodeQuery(tokens), expected)
+		})
+	}
+}
+
+// Positive multiples of a token share its cluster in every repetition, so a
+// document of a and 3a in equal numbers, plus 2a when odd, averages to 2a and
+// fills empty clusters with a, like the document [a, 3a].
+func TestEncodeDocAveragesClustersOfMoreThan65535Tokens(t *testing.T) {
+	encoder := NewMuveraEncoder(ent.MuveraConfig{
+		KSim:         ent.DefaultMultivectorKSim,
+		DProjections: ent.DefaultMultivectorDProjections,
+		Repetitions:  ent.DefaultMultivectorRepetitions,
+	}, nil)
+	scaled := func(k float32) []float32 { return []float32{0.5 * k, 0.25 * k, 1 * k, 0.125 * k} }
+	encoder.InitEncoder(len(scaled(1)))
+	want := encoder.EncodeDoc([][]float32{scaled(1), scaled(3)})
+
+	for _, n := range []int{math.MaxUint16 + 1, math.MaxUint16 + 2} {
+		t.Run(fmt.Sprintf("%d tokens", n), func(t *testing.T) {
+			doc := make([][]float32, 0, n)
+			for len(doc)+2 <= n {
+				doc = append(doc, scaled(1), scaled(3))
+			}
+			if len(doc) < n {
+				doc = append(doc, scaled(2))
+			}
+			assert.InDeltaSlice(t, want, encoder.EncodeDoc(doc), 1e-4)
 		})
 	}
 }
