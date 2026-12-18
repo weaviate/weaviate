@@ -12,7 +12,6 @@
 package test
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -274,20 +273,12 @@ func testAddNonTenantBatchToMultiClass(t *testing.T, implicitTenants bool) {
 			Objects: nonTenantObjects,
 		})
 	resp, err := helper.Client(t).Batch.BatchObjectsCreate(params, nil)
-	if implicitTenants {
-		require.Nil(t, resp)
-		require.NotNil(t, err)
-		batchErr := &batch.BatchObjectsCreateUnprocessableEntity{}
-		as := errors.As(err, &batchErr)
-		require.True(t, as)
-		require.NotNil(t, batchErr.Payload)
-		require.Len(t, batchErr.Payload.Error, 1)
-		require.Contains(t, batchErr.Payload.Error[0].Message, "empty tenant name")
-	} else {
-		require.NotNil(t, resp)
-		require.Nil(t, err)
-		for _, r := range resp.Payload {
-			require.NotEmpty(t, r.Result.Errors.Error[0].Message)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	for _, r := range resp.Payload {
+		require.NotEmpty(t, r.Result.Errors.Error[0].Message)
+		if implicitTenants {
+			require.Contains(t, r.Result.Errors.Error[0].Message, "empty tenant name")
 		}
 	}
 }

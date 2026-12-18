@@ -92,7 +92,7 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 		return 0, err
 	}
 
-	if req.Type == api.ApplyRequest_TYPE_ADD_PROPERTY {
+	if req.Type == api.ApplyRequest_TYPE_ADD_PROPERTY || req.Type == api.ApplyRequest_TYPE_ADD_TENANT {
 		if err := st.applyCommittedIfClassMissing(req.Class); err != nil {
 			return 0, err
 		}
@@ -113,8 +113,22 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 	}
 
 	// Call the filtering to avoid committing to the FSM unnecessary updates
-	if err := st.schemaManager.PreApplyFilter(req); err != nil {
+	if req.Type == api.ApplyRequest_TYPE_ADD_TENANT {
+		names, err := st.reserveTenants(req)
+		if err != nil {
+			return 0, err
+		}
+		defer st.tenantReservations.release(req.Class, names)
+		if err := st.schemaManager.PreApplyFilterAddTenants(req.Class, names); err != nil {
+			return 0, err
+		}
+	} else if err := st.schemaManager.PreApplyFilter(req); err != nil {
 		return 0, err
+	}
+
+	if req.Type == api.ApplyRequest_TYPE_ADD_CLASS || req.Type == api.ApplyRequest_TYPE_RESTORE_CLASS {
+		st.classCreates.add(req.Class)
+		defer st.classCreates.done(req.Class)
 	}
 
 	// The change is validated, we can apply it in RAFT
@@ -135,12 +149,41 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 	return resp.Version, resp.Error
 }
 
-// applyCommittedIfClassMissing runs a barrier when the leader's schema does not
-// hold class. A follower can apply a committed ADD_CLASS before the leader's FSM
-// does, and the case-variant check cannot judge a class it cannot read.
+// reserveTenants reserves the names req adds until it applies, first refusing a variant of an
+// applied tenant so it cannot block re-sends of that tenant. Reserving before PreApplyFilterAddTenants
+// makes the later of two variants in flight find the other's reservation or applied tenant.
+func (st *Store) reserveTenants(req *api.ApplyRequest) ([]string, error) {
+	names, err := schema.DecodeAddTenantNames(req.SubCommand)
+	if err != nil {
+		return nil, err
+	}
+	if err := st.schemaManager.RejectCaseVariantTenants(req.Class, names); err != nil {
+		return nil, err
+	}
+
+	exists := func(name string) bool {
+		var found bool
+		_ = st.SchemaReader().Read(req.Class, false, func(_ *models.Class, ss *sharding.State) error {
+			if ss != nil {
+				_, found = ss.Physical[name]
+			}
+			return nil
+		})
+		return found
+	}
+	if err := st.tenantReservations.reserve(req.Class, names, exists); err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
+// applyCommittedIfClassMissing runs a barrier when the leader's schema lacks
+// class while this leader's create of it awaits apply. A follower may already
+// show the class, and the case-variant check cannot judge a class it cannot read.
 func (st *Store) applyCommittedIfClassMissing(class string) error {
 	rn := st.raft.Load()
-	if rn == nil || st.SchemaReader().ReadOnlyClass(class) != nil {
+	// classCreates first: ReadOnlyClass retries a missing class before answering.
+	if rn == nil || !st.classCreates.has(class) || st.SchemaReader().ReadOnlyClass(class) != nil {
 		return nil
 	}
 
@@ -149,6 +192,41 @@ func (st *Store) applyCommittedIfClassMissing(class string) error {
 		return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
 	}
 	return nil
+}
+
+// classCreates counts, per class, this leader's creates that may be committed
+// but not yet applied here. Earlier terms' creates are drained by
+// waitLeaderFSMCaughtUp. The zero value is ready to use.
+type classCreates struct {
+	mu    sync.Mutex
+	names map[string]int
+}
+
+func (c *classCreates) add(class string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.names == nil {
+		c.names = make(map[string]int)
+	}
+	c.names[class]++
+}
+
+// done drops the map once empty, so a burst of creates does not keep its buckets.
+func (c *classCreates) done(class string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.names[class]--; c.names[class] <= 0 {
+		delete(c.names, class)
+	}
+	if len(c.names) == 0 {
+		c.names = nil
+	}
+}
+
+func (c *classCreates) has(class string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.names[class] > 0
 }
 
 // admitPropose refuses a command whose namespace is not in a state that admits

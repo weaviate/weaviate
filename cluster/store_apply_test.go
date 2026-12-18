@@ -809,3 +809,20 @@ func TestStore_Apply_DeleteClass_CascadesOnSchemaOnlyReplay(t *testing.T) {
 		t.Fatalf("post-replay-delete: got %d tasks, want 0 (cascade must fire even on schemaOnly apply)", got)
 	}
 }
+
+// A class stays marked as being created until every overlapping create of it is done, then the map is dropped.
+func TestClassCreates_CountsOverlappingCreates(t *testing.T) {
+	var c classCreates
+	c.add("Books")
+	c.add("Books")
+	c.add("Movies")
+
+	c.done("Books")
+	assert.True(t, c.has("Books"), "done by one create of two")
+	c.done("Books")
+	assert.False(t, c.has("Books"))
+	assert.True(t, c.has("Movies"))
+
+	c.done("Movies")
+	assert.Nil(t, c.names, "the last done kept the map")
+}
