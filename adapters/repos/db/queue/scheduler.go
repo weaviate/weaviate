@@ -155,9 +155,8 @@ func (s *Scheduler) UnregisterQueue(ctx context.Context, id string) {
 	// the queue is paused, so it's safe to remove it
 	s.queues.Lock()
 	delete(s.queues.m, id)
-	s.queues.Unlock()
-
 	s.updateQueueCountMetric()
+	s.queues.Unlock()
 }
 
 func (s *Scheduler) Start() {
@@ -328,6 +327,7 @@ func (s *Scheduler) updatePausedMetric() {
 	s.Metrics.QueuePaused.Set(float64(count))
 }
 
+// updateQueueCountMetric reads the queue map: callers hold s.queues.
 func (s *Scheduler) updateQueueCountMetric() {
 	if s.Metrics == nil {
 		return
