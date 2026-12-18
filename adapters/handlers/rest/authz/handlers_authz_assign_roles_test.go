@@ -65,62 +65,54 @@ func TestAssignRoleToUserSuccess(t *testing.T) {
 	assert.NotNil(t, parsed)
 }
 
+// TestAssignRoleToGroupSuccess checks that a group ID names the group with that
+// exact name, so the prefixed form of a configured group is a different group.
 func TestAssignRoleToGroupSuccess(t *testing.T) {
-	authorizer := authorization.NewMockAuthorizer(t)
-	controller := NewMockControllerAndGetUsers(t)
-	logger, _ := test.NewNullLogger()
-
-	principal := &models.Principal{Username: "root-user"}
-	params := authz.AssignRoleToGroupParams{
-		ID:          "group1",
-		HTTPRequest: req,
-		Body: authz.AssignRoleToGroupBody{
-			Roles:     []string{"testRole"},
-			GroupType: models.GroupTypeOidc,
-		},
-	}
-
-	authorizer.On("Authorize", mock.Anything, principal, authorization.USER_AND_GROUP_ASSIGN_AND_REVOKE, authorization.Groups(authentication.AuthType(params.Body.GroupType), params.ID)[0]).Return(nil)
-	controller.On("GetRoles", params.Body.Roles[0]).Return(map[string][]authorization.Policy{params.Body.Roles[0]: {}}, nil)
-	controller.On("AddRolesForUser", conv.PrefixGroupName(params.ID), params.Body.Roles).Return(nil)
-
-	h := &authZHandlers{
-		authorizer:     authorizer,
-		controller:     controller,
-		apiKeysConfigs: config.StaticAPIKey{Enabled: true, Users: []string{"user1"}},
-		logger:         logger,
-		rbacconfig: rbacconf.Config{
-			RootUsers:      []string{"root-user"},
-			RootGroups:     []string{"root-group"},
-			ReadOnlyGroups: []string{"viewer-root-group"},
-			MetadataGroups: []string{"metadata-group"},
-		},
-	}
-	res := h.assignRoleToGroup(params, principal)
-	parsed, ok := res.(*authz.AssignRoleToGroupOK)
-	assert.True(t, ok)
-	assert.NotNil(t, parsed)
-}
-
-func TestValidateGroupID(t *testing.T) {
 	tests := []struct {
 		id      string
-		wantErr bool
+		subject string
 	}{
-		{id: "group:admins", wantErr: true},
-		{id: "group:group:admins", wantErr: true},
-		{id: "admins"},
-		{id: "Group:admins"},
-		{id: "eng:group:admins"},
+		{id: "group1", subject: "group:group1"},
+		{id: "group:root-group", subject: "group:group:root-group"},
+		{id: "prefixed-root-group", subject: "group:prefixed-root-group"},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.id, func(t *testing.T) {
-			err := validateGroupID(tt.id)
-			if tt.wantErr {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
+			authorizer := authorization.NewMockAuthorizer(t)
+			controller := NewMockControllerAndGetUsers(t)
+			logger, _ := test.NewNullLogger()
+
+			principal := &models.Principal{Username: "root-user"}
+			params := authz.AssignRoleToGroupParams{
+				ID:          tt.id,
+				HTTPRequest: req,
+				Body: authz.AssignRoleToGroupBody{
+					Roles:     []string{"testRole"},
+					GroupType: models.GroupTypeOidc,
+				},
 			}
+
+			authorizer.On("Authorize", mock.Anything, principal, authorization.USER_AND_GROUP_ASSIGN_AND_REVOKE, authorization.Groups(authentication.AuthType(params.Body.GroupType), params.ID)[0]).Return(nil)
+			controller.On("GetRoles", params.Body.Roles[0]).Return(map[string][]authorization.Policy{params.Body.Roles[0]: {}}, nil)
+			controller.On("AddRolesForUser", tt.subject, params.Body.Roles).Return(nil)
+
+			h := &authZHandlers{
+				authorizer:     authorizer,
+				controller:     controller,
+				apiKeysConfigs: config.StaticAPIKey{Enabled: true, Users: []string{"user1"}},
+				logger:         logger,
+				rbacconfig: rbacconf.Config{
+					RootUsers:      []string{"root-user"},
+					RootGroups:     []string{"root-group", "group:prefixed-root-group"},
+					ReadOnlyGroups: []string{"viewer-root-group"},
+					MetadataGroups: []string{"metadata-group"},
+				},
+			}
+			res := h.assignRoleToGroup(params, principal)
+			parsed, ok := res.(*authz.AssignRoleToGroupOK)
+			require.True(t, ok, "got %T", res)
+			assert.NotNil(t, parsed)
 		})
 	}
 }
@@ -398,18 +390,6 @@ func TestAssignRoleToGroupBadRequest(t *testing.T) {
 			expectedError: "roles can not be empty",
 		},
 	}
-	for _, group := range []string{"root-group", "viewer-root-group", "metadata-group"} {
-		tests = append(tests, testCase{
-			name: "prefixed " + group,
-			params: authz.AssignRoleToGroupParams{
-				ID:          conv.PrefixGroupName(group),
-				HTTPRequest: req,
-				Body:        authz.AssignRoleToGroupBody{Roles: []string{"some-role"}, GroupType: models.GroupTypeOidc},
-			},
-			principal:     &models.Principal{Username: "root-user"},
-			expectedError: "must not start with 'group:'",
-		})
-	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -563,16 +543,18 @@ func TestAssignRoleToGroupForbidden(t *testing.T) {
 			principal:     &models.Principal{Username: "root-user"},
 			expectedError: "assigning: cannot assign or revoke from root group metadata-group",
 		},
-		{
-			name: "root group configured with the prefix",
+	}
+	for _, group := range []string{"group:prefixed-root-group", "group:prefixed-viewer-group", "group:prefixed-metadata-group"} {
+		tests = append(tests, testCase{
+			name: "group configured as " + group,
 			params: authz.AssignRoleToGroupParams{
-				ID:          "prefixed-root-group",
+				ID:          group,
 				HTTPRequest: req,
 				Body:        authz.AssignRoleToGroupBody{Roles: []string{"some-role"}, GroupType: models.GroupTypeOidc},
 			},
 			principal:     &models.Principal{Username: "root-user"},
-			expectedError: "assigning: cannot assign or revoke from root group prefixed-root-group",
-		},
+			expectedError: "assigning: cannot assign or revoke from root group " + group,
+		})
 	}
 
 	for _, tt := range tests {
@@ -589,7 +571,6 @@ func TestAssignRoleToGroupForbidden(t *testing.T) {
 				ReadOnlyGroups: []string{"viewer-root-group", "group:prefixed-viewer-group"},
 				MetadataGroups: []string{"metadata-group", "group:prefixed-metadata-group"},
 			}
-			rbacconfig.NormalizeGroups()
 			h := &authZHandlers{
 				authorizer: authorizer,
 				controller: controller,

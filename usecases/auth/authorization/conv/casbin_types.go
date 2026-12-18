@@ -740,11 +740,11 @@ func PrefixRoleName(name string) string {
 	return fmt.Sprintf("%s%s", ROLE_NAME_PREFIX, name)
 }
 
+// PrefixGroupName returns the casbin subject of an OIDC group. It prefixes a name
+// that already starts with "group:" too, since a token can carry such a group and
+// must not receive the roles of the group without the prefix.
 func PrefixGroupName(name string) string {
-	if strings.HasPrefix(name, OIDC_GROUP_NAME_PREFIX) {
-		return name
-	}
-	return fmt.Sprintf("%s%s", OIDC_GROUP_NAME_PREFIX, name)
+	return OIDC_GROUP_NAME_PREFIX + name
 }
 
 func NameHasPrefix(name string) bool {
@@ -761,10 +761,6 @@ func UserNameWithTypeFromId(username string, authType authentication.AuthType) s
 
 func TrimRoleNamePrefix(name string) string {
 	return strings.TrimPrefix(name, ROLE_NAME_PREFIX)
-}
-
-func TrimGroupNamePrefix(name string) string {
-	return strings.TrimPrefix(name, OIDC_GROUP_NAME_PREFIX)
 }
 
 // GetUserAndPrefix splits an internal casbin user key into the user

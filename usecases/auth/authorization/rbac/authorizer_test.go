@@ -14,6 +14,7 @@ package rbac
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1453,6 +1454,53 @@ func TestAuthorize_DenialKeepsGroupGrants(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, granted, allowed)
 			assert.Equal(t, tt.groups, principal.Groups)
+		})
+	}
+}
+
+// TestGroupRolesMatchExactClaim checks that a token's group holds only the roles
+// of the group with that exact name, configured or assigned, and that IsRootUser
+// agrees with casbin.
+func TestGroupRolesMatchExactClaim(t *testing.T) {
+	tests := []struct {
+		name          string
+		rootGroup     string
+		assignedGroup string
+		claim         string
+		wantRole      string
+	}{
+		{name: "root group, prefixed claim", rootGroup: "admins", claim: "group:admins"},
+		{name: "root group configured with the prefix", rootGroup: "group:admins", claim: "group:admins", wantRole: authorization.Root},
+		{name: "root group configured with the prefix, bare claim", rootGroup: "group:admins", claim: "admins"},
+		{name: "assigned group", assignedGroup: "admins", claim: "admins", wantRole: authorization.Admin},
+		{name: "assigned group, prefixed claim", assignedGroup: "admins", claim: "group:admins"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			conf := rbacconf.Config{Enabled: true, RootGroups: []string{tt.rootGroup}}
+			conf.DropBlankEntries()
+			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), conf, config.Authentication{OIDC: config.OIDC{Enabled: true}}, false, nil, logger, logger)
+			require.NoError(t, err)
+			if tt.assignedGroup != "" {
+				require.NoError(t, m.AddRolesForUser(conv.PrefixGroupName(tt.assignedGroup), []string{authorization.Admin}))
+			}
+
+			principal := &models.Principal{Username: "alice", Groups: []string{tt.claim}, UserType: models.UserTypeInputOidc}
+			allowed, err := m.checkPermissions(principal, authorization.CollectionsMetadata("Movies")[0], authorization.DELETE)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantRole != "", allowed)
+
+			roles, err := m.GetRolesForUserOrGroup(tt.claim, authentication.AuthTypeOIDC, true)
+			require.NoError(t, err)
+			var wantRoles []string
+			if tt.wantRole != "" {
+				wantRoles = []string{tt.wantRole}
+			}
+			assert.ElementsMatch(t, wantRoles, slices.Collect(maps.Keys(roles)))
+
+			assert.Equal(t, tt.wantRole == authorization.Root, conf.IsRootUser(principal.Username, principal.Groups))
 		})
 	}
 }
