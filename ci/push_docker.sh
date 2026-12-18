@@ -4,18 +4,44 @@ set -euo pipefail
 
 PUBLIC_GITHUB_REPOSITORY="weaviate/weaviate"
 
+# Succeeds if a release tag already has its image in the repo. Exits on any error
+# other than "not found", so an unreachable registry is not mistaken for a missing image.
+function release_image_exists() {
+  local ref="$1:${GITHUB_REF_NAME#v}"
+  local out
+
+  [ "$GITHUB_REF_TYPE" == "tag" ] || return 1
+  if out="$(docker buildx imagetools inspect "$ref" 2>&1 >/dev/null)"; then
+    echo "$ref already exists, skipping it."
+    return 0
+  fi
+  if [[ "$out" == *": not found"* ]]; then
+    return 1
+  fi
+  echo "::error::Could not check whether $ref exists: $out" >&2
+  exit 1
+}
+
 # Release tags go to Harbor. Docker Hub takes images from the public repo only, so a
 # private copy of this repo cannot publish there.
 # buildx pushes in this order and stops at the first error: with Harbor first, a
 # failed Harbor push leaves the Docker Hub tags untouched.
+# A repo that already holds the release image is left out, so a failed push can be rerun.
 docker_repos=()
 if [ "$GITHUB_REF_TYPE" == "tag" ]; then
-  docker_repos+=("${HARBOR_URL:?must be set to push a release tag}/${HARBOR_PROJECT:?must be set to push a release tag}/weaviate")
+  harbor_repo="${HARBOR_URL:?must be set to push a release tag}/${HARBOR_PROJECT:?must be set to push a release tag}/weaviate"
+  if ! release_image_exists "$harbor_repo"; then
+    docker_repos+=("$harbor_repo")
+  fi
 fi
-if [ "$GITHUB_REPOSITORY" == "$PUBLIC_GITHUB_REPOSITORY" ]; then
+if [ "$GITHUB_REPOSITORY" == "$PUBLIC_GITHUB_REPOSITORY" ] && ! release_image_exists "semitechnologies/weaviate"; then
   docker_repos+=("semitechnologies/weaviate")
 fi
 if [ "${#docker_repos[@]}" -eq 0 ]; then
+  if [ "$GITHUB_REF_TYPE" == "tag" ]; then
+    echo "$GITHUB_REF_NAME is already pushed to every repo."
+    exit 0
+  fi
   echo "Outside $PUBLIC_GITHUB_REPOSITORY, only release tags push an image."
   exit 1
 fi
