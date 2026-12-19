@@ -92,7 +92,7 @@ func TestLazyLoadShard_CrashImageDuringUnloadKeepsAcknowledgedWrites(t *testing.
 			onTeardownQueueFlush(t, lazy.currentShard(), image)
 		}},
 		{name: "after the vector queue flush, before the vector index flush", arm: func(t *testing.T, lazy *LazyLoadShard, image func()) {
-			onTeardownFlush(t, lazy, image)
+			onTeardownFlush(t, lazy.currentShard(), image)
 		}},
 		{name: "vector index shut down before the store flush", arm: func(t *testing.T, lazy *LazyLoadShard, image func()) {
 			replaceLegacyVectorIndex(t, lazy.currentShard(), func(v VectorIndex) VectorIndex {

@@ -33,7 +33,7 @@ func unloadParkedInTeardown(t *testing.T, l *LazyLoadShard) (release func(), unl
 	entered, unblock := make(chan struct{}), make(chan struct{})
 	release = sync.OnceFunc(func() { close(unblock) })
 	t.Cleanup(release)
-	onTeardownFlush(t, l, func() {
+	onTeardownFlush(t, l.currentShard(), func() {
 		close(entered)
 		<-unblock
 	})

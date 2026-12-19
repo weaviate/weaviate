@@ -70,6 +70,7 @@ var (
 	errDropInProgress     = errors.New("shard drop in progress")
 	errShardStillInUse    = errors.New("shard still in use")
 	errTeardownFailed     = errors.New("previous shutdown attempt failed mid-teardown")
+	errTeardownPanicked   = errors.New("teardown panicked")
 )
 
 // shardWriter is the object-mutation and status surface of a shard. Callbacks
@@ -409,8 +410,8 @@ type Shard struct {
 
 	// indicates whether shard is shut down or dropped (or ongoing)
 	shut atomic.Bool
-	// teardownErr records a teardown failure that happened AFTER shut was
-	// marked (guarded by shutdownLock); performShutdown's idempotent branch
+	// teardownErr records a teardown failure or panic that happened AFTER shut
+	// was marked (guarded by shutdownLock); performShutdown's idempotent branch
 	// re-surfaces it instead of swallowing it into a silent nil.
 	teardownErr error
 	// indicates whether shard in being used at the moment (e.g. write request)
