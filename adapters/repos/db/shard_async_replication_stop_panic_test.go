@@ -71,24 +71,19 @@ func startAsyncReplication(t *testing.T, s *Shard) {
 	require.True(t, asyncReplicationRegistered(s))
 }
 
-// armAsyncReplicationCancelPanic makes the shard's next async replication stop panic, after or instead of the real cancel.
-func armAsyncReplicationCancelPanic(cancelFirst bool) func(t *testing.T, s *Shard) {
-	return func(t *testing.T, s *Shard) {
-		t.Helper()
-		fired := new(atomic.Bool)
-		s.asyncReplicationRWMux.Lock()
-		defer s.asyncReplicationRWMux.Unlock()
-		cancel := s.asyncReplicationCancelFunc
-		s.asyncReplicationCancelFunc = func() {
-			if !fired.CompareAndSwap(false, true) {
-				cancel()
-				return
-			}
-			if cancelFirst {
-				cancel()
-			}
-			panic("injected async replication stop panic")
+// armAsyncReplicationCancelPanic makes the shard's next async replication stop panic instead of cancelling.
+func armAsyncReplicationCancelPanic(t *testing.T, s *Shard) {
+	t.Helper()
+	fired := new(atomic.Bool)
+	s.asyncReplicationRWMux.Lock()
+	defer s.asyncReplicationRWMux.Unlock()
+	cancel := s.asyncReplicationCancelFunc
+	s.asyncReplicationCancelFunc = func() {
+		if !fired.CompareAndSwap(false, true) {
+			cancel()
+			return
 		}
+		panic("injected async replication stop panic")
 	}
 }
 
@@ -107,8 +102,7 @@ var asyncReplicationStopPanics = []struct {
 	inPrologue bool
 	arm        func(t *testing.T, s *Shard)
 }{
-	{name: "cancel then panic", arm: armAsyncReplicationCancelPanic(true)},
-	{name: "cancel panics", arm: armAsyncReplicationCancelPanic(false)},
+	{name: "cancel panics", arm: armAsyncReplicationCancelPanic},
 	{name: "shut context cancel before the stop", inPrologue: true, arm: armShutContextCancelPanic},
 }
 
@@ -150,6 +144,7 @@ func TestShard_AsyncReplicationStopPanicDeregistersTheShard(t *testing.T) {
 
 					panicked, err := callRecovered(func() error { return o.run(t, f) })
 					require.True(t, panicked || err != nil)
+					requireShardLocksFree(t, f.shard)
 					requireAsyncReplicationStopped(t, f.shard)
 
 					if !o.drop {

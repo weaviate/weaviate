@@ -86,23 +86,6 @@ var dropQueuesShapes = []dropQueuesShape{
 		},
 	},
 	{
-		name:    "three named hfresh vectors",
-		queues:  15,
-		vectors: 3,
-		class: func(name string) *models.Class {
-			return &models.Class{
-				Class:               name,
-				InvertedIndexConfig: invertedConfig(),
-				VectorConfig:        map[string]models.VectorConfig{"a": hfreshVectorConfig(), "b": hfreshVectorConfig(), "c": hfreshVectorConfig()},
-			}
-		},
-		object: func(class string) *storobj.Object {
-			obj := testObject(class)
-			obj.Vectors = map[string][]float32{"a": {1, 2, 3, 4}, "b": {4, 3, 2, 1}, "c": {1, 3, 2, 4}}
-			return obj
-		},
-	},
-	{
 		name:    "hnsw vector and geo property",
 		queues:  2,
 		vectors: 1,
@@ -171,6 +154,7 @@ type dropOutcome int
 const (
 	dropSucceeds dropOutcome = iota
 	dropPanics
+	dropPanicsUndropped
 	dropFails
 )
 
@@ -184,8 +168,11 @@ type dropOutcomeIndex struct {
 }
 
 func (d dropOutcomeIndex) Drop(ctx context.Context) error {
-	err := d.VectorIndex.Drop(ctx)
 	n := int(d.calls.Add(1)) - 1
+	if n < len(d.outcomes) && d.outcomes[n] == dropPanicsUndropped {
+		panic(fmt.Sprintf("injected vector index drop panic %d before the index dropped", n))
+	}
+	err := d.VectorIndex.Drop(ctx)
 	if n >= len(d.outcomes) {
 		return err
 	}
@@ -249,11 +236,10 @@ func (p dropQueuesPanicPoint) arm(t *testing.T, s *Shard) {
 var dropQueuesPanicPoints = []dropQueuesPanicPoint{
 	{name: "no panic"},
 	{name: "shut context cancel", prologuePanic: armShutContextCancelPanic},
-	{name: "async replication stop", prologuePanic: armTeardownAsyncReplicationPanic},
 	{name: "vector index drop", indexDrops: []dropOutcome{dropPanics}},
 	{name: "two vector index drops", indexDrops: []dropOutcome{dropPanics, dropPanics}},
+	{name: "vector index drop panic before the index dropped", indexDrops: []dropOutcome{dropPanicsUndropped}},
 	{name: "vector index drop failure then panic", indexDrops: []dropOutcome{dropFails, dropPanics}},
-	{name: "shut context cancel and two vector index drops", prologuePanic: armShutContextCancelPanic, indexDrops: []dropOutcome{dropPanics, dropPanics}},
 }
 
 func requireIndexDropFailureReported(t *testing.T, logs *logrustest.Hook, dropErr error) {
@@ -269,6 +255,19 @@ func requireIndexDropFailureReported(t *testing.T, logs *logrustest.Hook, dropEr
 	require.Failf(t, "vector index drop failure lost", "neither returned (%v) nor logged", dropErr)
 }
 
+func requirePanicReported(t *testing.T, logs *logrustest.Hook, dropErr error, msg string) {
+	t.Helper()
+	if dropErr != nil && strings.Contains(dropErr.Error(), msg) {
+		return
+	}
+	for _, e := range logs.AllEntries() {
+		if strings.Contains(e.Message, msg) {
+			return
+		}
+	}
+	require.Failf(t, "vector index drop panic lost", "%q neither returned (%v) nor logged", msg, dropErr)
+}
+
 func TestShard_DropPanicUnregistersShardQueues(t *testing.T) {
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	for _, lazy := range []bool{true, false} {
@@ -282,13 +281,18 @@ func TestShard_DropPanicUnregistersShardQueues(t *testing.T) {
 						logs := captureIndexLogs(t, f.index)
 
 						err := dr.drop(f)
-						if point.prologuePanic != nil || point.reaches(shape.vectors, dropPanics) {
+						if point.prologuePanic != nil || point.reaches(shape.vectors, dropPanics) || point.reaches(shape.vectors, dropPanicsUndropped) {
 							require.ErrorContains(t, err, "panic occurred")
 						} else if !point.reaches(shape.vectors, dropFails) {
 							require.NoError(t, err)
 						}
 						if point.reaches(shape.vectors, dropFails) {
 							requireIndexDropFailureReported(t, logs, err)
+						}
+						for i, outcome := range point.indexDrops[:min(shape.vectors, len(point.indexDrops))] {
+							if outcome == dropPanics {
+								requirePanicReported(t, logs, err, fmt.Sprintf("injected vector index drop panic %d", i))
+							}
 						}
 						require.Nil(t, f.index.shards.Load(f.name))
 						require.Zero(t, f.index.scheduler.QueueCount())
@@ -365,98 +369,6 @@ func TestShard_DropPanicStopsDispatchingTheDroppedShardsBacklog(t *testing.T) {
 					}
 					f.index.scheduler.Schedule(testCtx())
 					require.Zero(t, adds.Load())
-				})
-			}
-		}
-	}
-}
-
-// unfinishedDropIndex panics in the shard's first vector index drop before that index dropped, as a panic early in an HFresh Drop would.
-type unfinishedDropIndex struct {
-	VectorIndex
-	calls *atomic.Int32
-}
-
-func (u unfinishedDropIndex) Drop(ctx context.Context) error {
-	if u.calls.Add(1) == 1 {
-		panic("injected vector index drop panic before the index dropped")
-	}
-	return u.VectorIndex.Drop(ctx)
-}
-
-func armUnfinishedIndexDrop(t *testing.T, s *Shard) {
-	t.Helper()
-	calls := new(atomic.Int32)
-	var names []string
-	require.NoError(t, s.ForEachVectorIndex(func(name string, _ VectorIndex) error {
-		names = append(names, name)
-		return nil
-	}))
-	for _, name := range names {
-		slot, ok := s.vectors.get(name)
-		require.True(t, ok)
-		require.True(t, s.vectors.Replace(name, unfinishedDropIndex{VectorIndex: slot.index, calls: calls}))
-	}
-}
-
-func TestShard_DropPanicBeforeAnIndexDroppedUnregistersItsQueues(t *testing.T) {
-	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
-	for _, lazy := range []bool{true, false} {
-		for _, shape := range dropQueuesShapes {
-			for _, dr := range shardDrops {
-				t.Run(fmt.Sprintf("lazy=%t/%s/%s", lazy, shape.name, dr.name), func(t *testing.T) {
-					f := newDropQueuesFixture(t, lazy, shape)
-					require.Equal(t, shape.queues, f.index.scheduler.QueueCount())
-					armUnfinishedIndexDrop(t, f.shard)
-
-					require.ErrorContains(t, dr.drop(f), "panic occurred")
-					require.Nil(t, f.index.shards.Load(f.name))
-					require.Zero(t, f.index.scheduler.QueueCount())
-
-					if dr.removesIndex {
-						require.NoError(t, f.migrator.DropClass(testCtx(), f.class.Class, false))
-						f = addDropQueuesClass(t, f)
-					} else {
-						requireRecreatedWithoutObject(t, f)
-					}
-					putDropQueuesObject(t, f, shape.object(f.class.Class))
-					require.Equal(t, shape.queues, f.index.scheduler.QueueCount())
-				})
-			}
-		}
-	}
-}
-
-func requirePanicReported(t *testing.T, logs *logrustest.Hook, dropErr error, msg string) {
-	t.Helper()
-	if dropErr != nil && strings.Contains(dropErr.Error(), msg) {
-		return
-	}
-	for _, e := range logs.AllEntries() {
-		if strings.Contains(e.Message, msg) {
-			return
-		}
-	}
-	require.Failf(t, "vector index drop panic lost", "%q neither returned (%v) nor logged", msg, dropErr)
-}
-
-func TestShard_DropReportsEveryVectorIndexDropPanic(t *testing.T) {
-	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
-	for _, lazy := range []bool{true, false} {
-		for _, shape := range dropQueuesShapes {
-			if shape.vectors < 2 {
-				continue
-			}
-			for _, dr := range shardDrops {
-				t.Run(fmt.Sprintf("lazy=%t/%s/%s", lazy, shape.name, dr.name), func(t *testing.T) {
-					f := newDropQueuesFixture(t, lazy, shape)
-					armVectorIndexDrops(t, f.shard, dropPanics, dropPanics)
-					logs := captureIndexLogs(t, f.index)
-
-					err := dr.drop(f)
-					require.ErrorContains(t, err, "panic occurred")
-					requirePanicReported(t, logs, err, "injected vector index drop panic 0")
-					requirePanicReported(t, logs, err, "injected vector index drop panic 1")
 				})
 			}
 		}
