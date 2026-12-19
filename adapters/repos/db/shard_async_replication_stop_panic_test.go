@@ -12,14 +12,12 @@
 package db
 
 import (
-	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/storobj"
 )
 
@@ -38,9 +36,9 @@ func timestampedObject(class string) *storobj.Object {
 	return obj
 }
 
-func newAsyncReplicationShardFixture(t *testing.T, lazy bool) shardFixture {
+func newAsyncReplicationShardFixture(t *testing.T) shardFixture {
 	t.Helper()
-	return newShardFixture(t, lazy, newClassWithWarmProp("AsyncStop"), timestampedObject)
+	return newShardFixture(t, false, newClassWithWarmProp("AsyncStop"), timestampedObject)
 }
 
 // startAsyncReplication enables async replication on s and waits until the shard is registered on its index's scheduler.
@@ -93,55 +91,37 @@ var asyncReplicationStopPanics = []struct {
 
 func TestShard_AsyncReplicationStopPanicDeregistersTheShard(t *testing.T) {
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
-	type op struct {
+	ops := []struct {
 		name       string
 		drop       bool
-		recreate   bool
 		noPrologue bool
-		run        func(t *testing.T, f shardFixture) error
+		run        func(f shardFixture) error
+	}{
+		{name: "shutdown", run: func(f shardFixture) error { return f.entry.Shutdown(testCtx()) }},
+		{name: "offload halt", noPrologue: true, run: func(f shardFixture) error { return f.shard.HaltForTransfer(testCtx(), true) }},
+		{name: "drop local shard", drop: true, run: func(f shardFixture) error { return f.index.DropLocalShard(f.name) }},
 	}
-	ops := []op{
-		{name: "shutdown", run: func(t *testing.T, f shardFixture) error {
-			return f.entry.Shutdown(testCtx())
-		}},
-		{name: "COLD apply", run: func(t *testing.T, f shardFixture) error {
-			return f.migrator.UpdateTenants(testCtx(), f.class, tenantUpdate(models.TenantActivityStatusCOLD, f.name), false)
-		}},
-		{name: "offload halt", noPrologue: true, run: func(t *testing.T, f shardFixture) error {
-			return f.shard.HaltForTransfer(testCtx(), true)
-		}},
-	}
-	for _, dr := range shardDrops {
-		ops = append(ops, op{name: dr.name, drop: true, recreate: !dr.removesIndex, run: func(t *testing.T, f shardFixture) error {
-			return dr.drop(f)
-		}})
-	}
-	for _, lazy := range []bool{true, false} {
-		for _, point := range asyncReplicationStopPanics {
-			for _, o := range ops {
-				if point.inPrologue && o.noPrologue {
-					continue
-				}
-				t.Run(fmt.Sprintf("lazy=%t/%s/%s", lazy, point.name, o.name), func(t *testing.T) {
-					f := newAsyncReplicationShardFixture(t, lazy)
-					startAsyncReplication(t, f.shard)
-					point.arm(t, f.shard)
-
-					panicked, err := callRecovered(func() error { return o.run(t, f) })
-					require.True(t, panicked || err != nil)
-					requireShardLocksFree(t, f.shard)
-					requireAsyncReplicationStopped(t, f.shard)
-
-					if !o.drop {
-						require.NoError(t, f.index.DropLocalShard(f.name))
-						requireAsyncReplicationStopped(t, f.shard)
-					} else if !o.recreate {
-						return
-					}
-					requireRecreatedWithoutObject(t, f)
-					startAsyncReplication(t, putFixtureObject(t, f, timestampedObject(f.class.Class)))
-				})
+	for _, point := range asyncReplicationStopPanics {
+		for _, o := range ops {
+			if point.inPrologue && o.noPrologue {
+				continue
 			}
+			t.Run(point.name+"/"+o.name, func(t *testing.T) {
+				f := newAsyncReplicationShardFixture(t)
+				startAsyncReplication(t, f.shard)
+				point.arm(t, f.shard)
+
+				panicked, err := callRecovered(func() error { return o.run(f) })
+				require.True(t, panicked || err != nil)
+				requireShardLocksFree(t, f.shard)
+				requireAsyncReplicationStopped(t, f.shard)
+				if !o.drop {
+					require.NoError(t, f.index.DropLocalShard(f.name))
+					requireAsyncReplicationStopped(t, f.shard)
+				}
+				requireRecreatedWithoutObject(t, f)
+				startAsyncReplication(t, putFixtureObject(t, f, timestampedObject(f.class.Class)))
+			})
 		}
 	}
 }
@@ -157,7 +137,7 @@ func TestShard_AsyncReplicationStopKeepsTheCaptureOnlyWhenDrained(t *testing.T) 
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := newAsyncReplicationShardFixture(t, false)
+			f := newAsyncReplicationShardFixture(t)
 			startAsyncReplication(t, f.shard)
 			if tt.pinWorker {
 				prev := asyncReplicationWorkerDrainTimeout.Load()

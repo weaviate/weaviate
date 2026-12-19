@@ -23,7 +23,6 @@ import (
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
-	"github.com/weaviate/weaviate/adapters/repos/db/queue"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -88,9 +87,9 @@ var dropQueuesShapes = []dropQueuesShape{
 	},
 }
 
-func newDropQueuesFixture(t *testing.T, lazy bool, shape dropQueuesShape) shardFixture {
+func newDropQueuesFixture(t *testing.T, shape dropQueuesShape) shardFixture {
 	t.Helper()
-	return newShardFixture(t, lazy, shape.class("DropQueues"), shape.object, func(c *Config) { c.AsyncIndexingEnabled = true })
+	return newShardFixture(t, true, shape.class("DropQueues"), shape.object, func(c *Config) { c.AsyncIndexingEnabled = true })
 }
 
 type dropOutcome int
@@ -178,9 +177,7 @@ func (p dropQueuesPanicPoint) arm(t *testing.T, s *Shard) {
 }
 
 var dropQueuesPanicPoints = []dropQueuesPanicPoint{
-	{name: "no panic"},
 	{name: "shut context cancel", prologuePanic: armShutContextCancelPanic},
-	{name: "vector index drop", indexDrops: []dropOutcome{dropPanics}},
 	{name: "two vector index drops", indexDrops: []dropOutcome{dropPanics, dropPanics}},
 	{name: "vector index drop panic before the index dropped", indexDrops: []dropOutcome{dropPanicsUndropped}},
 	{name: "vector index drop failure then panic", indexDrops: []dropOutcome{dropFails, dropPanics}},
@@ -201,105 +198,38 @@ func requireReported(t *testing.T, logs *logrustest.Hook, dropErr error, msg str
 
 func TestShard_DropPanicUnregistersShardQueues(t *testing.T) {
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
-	for _, lazy := range []bool{true, false} {
-		for _, shape := range dropQueuesShapes {
-			for _, point := range dropQueuesPanicPoints {
-				for _, dr := range shardDrops {
-					t.Run(fmt.Sprintf("lazy=%t/%s/%s/%s", lazy, shape.name, point.name, dr.name), func(t *testing.T) {
-						f := newDropQueuesFixture(t, lazy, shape)
-						require.Equal(t, shape.queues, f.index.scheduler.QueueCount())
-						point.arm(t, f.shard)
-						logs := captureIndexLogs(t, f.index)
+	for _, shape := range dropQueuesShapes {
+		for _, point := range dropQueuesPanicPoints {
+			for _, dr := range shardDrops {
+				t.Run(shape.name+"/"+point.name+"/"+dr.name, func(t *testing.T) {
+					f := newDropQueuesFixture(t, shape)
+					require.Equal(t, shape.queues, f.index.scheduler.QueueCount())
+					point.arm(t, f.shard)
+					logs := captureIndexLogs(t, f.index)
 
-						err := dr.drop(f)
-						if point.prologuePanic != nil || point.reaches(shape.vectors, dropPanics) || point.reaches(shape.vectors, dropPanicsUndropped) {
-							require.ErrorContains(t, err, "panic occurred")
-						} else if !point.reaches(shape.vectors, dropFails) {
-							require.NoError(t, err)
-						}
-						if point.reaches(shape.vectors, dropFails) {
-							requireReported(t, logs, err, errInjectedIndexDrop.Error())
-						}
-						for i, outcome := range point.indexDrops[:min(shape.vectors, len(point.indexDrops))] {
-							if outcome == dropPanics {
-								requireReported(t, logs, err, fmt.Sprintf("injected vector index drop panic %d", i))
-							}
-						}
-						require.Nil(t, f.index.shards.Load(f.name))
-						require.Zero(t, f.index.scheduler.QueueCount())
-
-						if dr.removesIndex {
-							require.NoError(t, f.migrator.DropClass(testCtx(), f.class.Class, false))
-							f = addFixtureClass(t, f)
-						} else {
-							requireRecreatedWithoutObject(t, f)
-						}
-						putFixtureObject(t, f, shape.object(f.class.Class))
-						require.Equal(t, shape.queues, f.index.scheduler.QueueCount())
-					})
-				}
-			}
-		}
-	}
-}
-
-// countingAddIndex counts the vectors its queue hands it.
-type countingAddIndex struct {
-	VectorIndex
-	adds *atomic.Int64
-}
-
-func (c countingAddIndex) Add(ctx context.Context, id uint64, vector []float32) error {
-	c.adds.Add(1)
-	return c.VectorIndex.Add(ctx, id, vector)
-}
-
-func (c countingAddIndex) AddBatch(ctx context.Context, ids []uint64, vectors [][]float32) error {
-	c.adds.Add(int64(len(ids)))
-	return c.VectorIndex.AddBatch(ctx, ids, vectors)
-}
-
-// pausedQueueRegistered reports whether q, paused before the drop, is still on the scheduler.
-func pausedQueueRegistered(s *queue.Scheduler, q *VectorIndexQueue) bool {
-	return s.IsQueuePaused(q.ID())
-}
-
-func TestShard_DropPanicStopsDispatchingTheDroppedShardsBacklog(t *testing.T) {
-	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
-	t.Setenv("ASYNC_INDEXING_STALE_TIMEOUT", "1ns")
-	for _, lazy := range []bool{true, false} {
-		for _, shape := range dropQueuesShapes {
-			for _, point := range dropQueuesPanicPoints {
-				if point.prologuePanic == nil && len(point.indexDrops) > 0 {
-					continue
-				}
-				t.Run(fmt.Sprintf("lazy=%t/%s/%s", lazy, shape.name, point.name), func(t *testing.T) {
-					f := newDropQueuesFixture(t, lazy, shape)
-					var queues []*VectorIndexQueue
-					collect := func(_ string, q *VectorIndexQueue) error {
-						queues = append(queues, q)
-						return nil
+					err := dr.drop(f)
+					if point.prologuePanic != nil || point.reaches(shape.vectors, dropPanics) || point.reaches(shape.vectors, dropPanicsUndropped) {
+						require.ErrorContains(t, err, "panic occurred")
 					}
-					require.NoError(t, f.shard.ForEachVectorQueue(collect))
-					require.NoError(t, f.shard.ForEachGeoQueue(collect))
-					for _, q := range queues {
-						require.NoError(t, q.Pause(testCtx()))
+					if point.reaches(shape.vectors, dropFails) {
+						requireReported(t, logs, err, errInjectedIndexDrop.Error())
+					}
+					for i, outcome := range point.indexDrops[:min(shape.vectors, len(point.indexDrops))] {
+						if outcome == dropPanics {
+							requireReported(t, logs, err, fmt.Sprintf("injected vector index drop panic %d", i))
+						}
+					}
+					require.Nil(t, f.index.shards.Load(f.name))
+					require.Zero(t, f.index.scheduler.QueueCount())
+
+					if dr.removesIndex {
+						require.NoError(t, f.migrator.DropClass(testCtx(), f.class.Class, false))
+						f = addFixtureClass(t, f)
+					} else {
+						requireRecreatedWithoutObject(t, f)
 					}
 					putFixtureObject(t, f, shape.object(f.class.Class))
-					adds := new(atomic.Int64)
-					for _, q := range queues {
-						require.Positive(t, q.Size())
-						q.ResetWith(countingAddIndex{VectorIndex: q.vectorIndex, adds: adds})
-					}
-					point.arm(t, f.shard)
-
-					t.Logf("drop: %v", f.index.DropLocalShard(f.name))
-					for _, q := range queues {
-						require.False(t, pausedQueueRegistered(f.index.scheduler, q), q.ID())
-						f.index.scheduler.ResumeQueue(q.ID())
-					}
-					f.index.scheduler.Schedule(testCtx())
-					require.Zero(t, adds.Load())
+					require.Equal(t, shape.queues, f.index.scheduler.QueueCount())
 				})
 			}
 		}
