@@ -335,7 +335,7 @@ func (v *awsClient) createRequestBody(prompt string, params awsparams.Params, cf
 				Type: "image",
 				Source: &bedrockAnthropicClaudeV3Source{
 					ContentType: "base64",
-					MediaType:   "image/jpeg",
+					MediaType:   generativecomponents.ClaudeImageMediaType(params.Images[i]),
 					Data:        params.Images[i],
 				},
 			})
@@ -709,8 +709,7 @@ type bedrockAnthropicClaude3UsageResponse struct {
 type bedrockAnthropicClaudeV3Source struct {
 	// possible values are: base64
 	ContentType string `json:"type,omitempty"`
-	// possible values are: image/jpeg
-	MediaType string `json:"media_type,omitempty"`
+	MediaType   string `json:"media_type,omitempty"`
 	// base64 encoded image
 	Data *string `json:"data,omitempty"`
 }
