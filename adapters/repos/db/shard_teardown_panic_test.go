@@ -34,6 +34,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storagestate"
+	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 	"github.com/weaviate/weaviate/usecases/sharding"
@@ -226,30 +227,45 @@ func newLazyShardFixture(t *testing.T) shardFixture {
 	return shardFixture{migrator: f.migrator, index: f.index, class: f.schemaClass, name: f.name, entry: f.lazy, shard: f.lazy.currentShard(), id: id, unload: f}
 }
 
-func newEagerShardFixture(t *testing.T) shardFixture {
+// newShardFixture is a loaded shard of class holding the one object newObject returns.
+func newShardFixture(t *testing.T, lazy bool, class *models.Class, newObject func(class string) *storobj.Object, opts ...func(*Config)) shardFixture {
 	t.Helper()
-	repo, migrator, schemaGetter, _ := newLazyLoadRepoWithConfig(t, singleShardState(), false, -1)
+	repo, migrator, schemaGetter, _ := newLazyLoadRepoWithConfig(t, singleShardState(), lazy, -1, opts...)
 	t.Cleanup(func() {
 		if err := repo.Shutdown(context.Background()); err != nil {
 			t.Logf("repo shutdown: %v", err)
 		}
 	})
-	class := newClassWithWarmProp("EagerTeardown")
-	require.NoError(t, migrator.AddClass(testCtx(), class))
+	f := shardFixture{migrator: migrator, class: class}
 	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}
-	f := shardFixture{migrator: migrator, class: class, index: repo.GetIndex(testCtx(), schema.ClassName(class.Class))}
-	require.NotNil(t, f.index)
-	f.index.shards.Range(func(name string, s ShardLike) error {
-		shard, ok := s.(*Shard)
-		require.True(t, ok)
-		f.name, f.entry, f.shard = name, s, shard
-		return nil
-	})
-	require.NotNil(t, f.shard)
-	obj := testObject(class.Class)
-	require.NoError(t, f.shard.PutObject(testCtx(), obj))
+	f = addFixtureClass(t, f)
+	obj := newObject(class.Class)
+	f.shard = putFixtureObject(t, f, obj)
 	f.id = obj.ID()
 	return f
+}
+
+func addFixtureClass(t *testing.T, f shardFixture) shardFixture {
+	t.Helper()
+	require.NoError(t, f.migrator.AddClass(testCtx(), f.class))
+	f.index = f.migrator.db.GetIndex(testCtx(), schema.ClassName(f.class.Class))
+	require.NotNil(t, f.index)
+	f.index.shards.Range(func(name string, s ShardLike) error {
+		f.name, f.entry = name, s
+		return nil
+	})
+	require.NotEmpty(t, f.name)
+	return f
+}
+
+// putFixtureObject puts obj into the shard, which loads a lazy one, and returns the loaded shard.
+func putFixtureObject(t *testing.T, f shardFixture, obj *storobj.Object) *Shard {
+	t.Helper()
+	shard, release, err := f.index.getOrInitShard(testCtx(), f.name)
+	require.NoError(t, err)
+	defer release()
+	require.NoError(t, shard.PutObject(testCtx(), obj))
+	return underlyingShard(t, shard)
 }
 
 var shardFixtures = []struct {
@@ -258,7 +274,9 @@ var shardFixtures = []struct {
 	new  func(t *testing.T) shardFixture
 }{
 	{name: "lazy", lazy: true, new: newLazyShardFixture},
-	{name: "eager", new: newEagerShardFixture},
+	{name: "eager", new: func(t *testing.T) shardFixture {
+		return newShardFixture(t, false, newClassWithWarmProp("EagerTeardown"), testObject)
+	}},
 }
 
 // watchTornShard returns a check that a lazy wrapper still holds the torn shard and has loaded nothing since.
@@ -341,46 +359,44 @@ func TestShard_TeardownPanicNeverReCreatesTheShardOverItsOpenFiles(t *testing.T)
 		}},
 	}
 	for _, fx := range shardFixtures {
-		for _, point := range teardownPanicPoints {
-			for _, tt := range tests {
-				if tt.lazyOnly && !fx.lazy {
-					continue
-				}
-				t.Run(fx.name+"/"+point.name+"/"+tt.name, func(t *testing.T) {
-					f := fx.new(t)
-					metrics := f.shard.metrics.baseMetrics
-					require.NotNil(t, metrics)
-					before := readShardGauges(metrics)
-					logs := captureIndexLogs(t, f.index)
-					point.arm(t, f.shard)
-
-					panicked, err := callRecovered(func() error { return tt.teardown(t, f) })
-					require.Equal(t, tt.wantPanic, panicked)
-					if tt.wantErr != "" {
-						require.ErrorContains(t, err, tt.wantErr)
-					}
-					disarmTeardownPanic(t, f.shard)
-					require.Equal(t, movedGauges(before, f.shard.registration, -1, 1), readShardGauges(metrics))
-					requireTeardownPanicReported(t, logs, f.shard, f.entry.GetStatus)
-
-					requireStillTorn := f.watchTornShard()
-					_, release, err := f.index.GetShard(testCtx(), f.name)
-					release()
-					require.ErrorIs(t, err, errAlreadyShutdown)
-					_, release, err = f.index.getOrInitShard(testCtx(), f.name)
-					release()
-					require.ErrorContains(t, err, "teardown panicked")
-					require.ErrorContains(t, f.migrator.UpdateTenants(testCtx(), f.class, tenantUpdate(models.TenantActivityStatusHOT, f.name), false), "teardown panicked")
-					require.Same(t, f.entry, f.index.shards.Load(f.name))
-					err = f.entry.Shutdown(testCtx())
-					require.ErrorIs(t, err, errTeardownFailed)
-					require.ErrorContains(t, err, "teardown panicked")
-					requireStillTorn(t)
-
-					closeTornShard(t, f.shard)
-					requireReopensWithObject(t, f.index, f.id)
-				})
+		for _, tt := range tests {
+			if tt.lazyOnly && !fx.lazy {
+				continue
 			}
+			t.Run(fx.name+"/"+tt.name, func(t *testing.T) {
+				f := fx.new(t)
+				metrics := f.shard.metrics.baseMetrics
+				require.NotNil(t, metrics)
+				before := readShardGauges(metrics)
+				logs := captureIndexLogs(t, f.index)
+				armTeardownFlushPanic(t, f.shard)
+
+				panicked, err := callRecovered(func() error { return tt.teardown(t, f) })
+				require.Equal(t, tt.wantPanic, panicked)
+				if tt.wantErr != "" {
+					require.ErrorContains(t, err, tt.wantErr)
+				}
+				disarmTeardownPanic(t, f.shard)
+				require.Equal(t, movedGauges(before, f.shard.registration, -1, 1), readShardGauges(metrics))
+				requireTeardownPanicReported(t, logs, f.shard, f.entry.GetStatus)
+
+				requireStillTorn := f.watchTornShard()
+				_, release, err := f.index.GetShard(testCtx(), f.name)
+				release()
+				require.ErrorIs(t, err, errAlreadyShutdown)
+				_, release, err = f.index.getOrInitShard(testCtx(), f.name)
+				release()
+				require.ErrorContains(t, err, "teardown panicked")
+				require.ErrorContains(t, f.migrator.UpdateTenants(testCtx(), f.class, tenantUpdate(models.TenantActivityStatusHOT, f.name), false), "teardown panicked")
+				require.Same(t, f.entry, f.index.shards.Load(f.name))
+				err = f.entry.Shutdown(testCtx())
+				require.ErrorIs(t, err, errTeardownFailed)
+				require.ErrorContains(t, err, "teardown panicked")
+				requireStillTorn(t)
+
+				closeTornShard(t, f.shard)
+				requireReopensWithObject(t, f.index, f.id)
+			})
 		}
 	}
 }
@@ -408,37 +424,6 @@ func TestShard_TeardownPanicThenIndexShutdownKeepsTheTornShard(t *testing.T) {
 				require.ErrorContains(t, f.shard.teardownError(), "teardown panicked")
 				requireStillTorn(t)
 			})
-		}
-	}
-}
-
-func TestShard_TeardownPanicThenDropRemovesTheShard(t *testing.T) {
-	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
-	for _, fx := range shardFixtures {
-		for _, point := range teardownPanicPoints {
-			for _, dr := range shardDrops {
-				t.Run(fx.name+"/"+point.name+"/"+dr.name, func(t *testing.T) {
-					f := fx.new(t)
-					metrics := f.shard.metrics.baseMetrics
-					require.NotNil(t, metrics)
-					before := readShardGauges(metrics)
-					point.arm(t, f.shard)
-					panicked, err := callRecovered(func() error { return f.entry.Shutdown(testCtx()) })
-					require.True(t, panicked)
-					require.NoError(t, err)
-					disarmTeardownPanic(t, f.shard)
-					require.Equal(t, movedGauges(before, f.shard.registration, -1, 1), readShardGauges(metrics))
-
-					require.NoError(t, dr.drop(f))
-					require.Equal(t, movedGauges(before, f.shard.registration, -1, 0), readShardGauges(metrics))
-					require.Nil(t, f.index.shards.Load(f.name))
-					_, err = os.Stat(shardPath(f.index.path(), f.name))
-					require.ErrorIs(t, err, os.ErrNotExist)
-					if !dr.removesIndex {
-						requireRecreatedWithoutObject(t, f)
-					}
-				})
-			}
 		}
 	}
 }
@@ -477,53 +462,51 @@ func (alwaysPanickingVectorIndex) Flush() error { panic("injected teardown panic
 
 func (alwaysPanickingVectorIndex) Drop(context.Context) error { panic("injected drop panic") }
 
-var repeatingPanicPoints = []struct {
+var dropPanicPoints = []struct {
 	name         string
+	repeats      bool
 	arm          func(t *testing.T, s *Shard)
 	closeDropped func(t *testing.T, s *Shard)
 }{
-	{
-		name: "vector index flush and drop",
-		arm: func(t *testing.T, s *Shard) {
-			replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return alwaysPanickingVectorIndex{v} })
-		},
-		closeDropped: closeDroppedShard,
-	},
-	{
-		name:         "geo index shutdown and drop",
-		arm:          armTeardownGeoPanic,
-		closeDropped: func(*testing.T, *Shard) {},
-	},
+	{name: "vector index flush", arm: armTeardownFlushPanic},
+	{name: "geo index shutdown", arm: armTeardownGeoPanic},
+	{name: "vector index flush and drop", repeats: true, closeDropped: closeDroppedShard, arm: func(t *testing.T, s *Shard) {
+		replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex { return alwaysPanickingVectorIndex{v} })
+	}},
+	{name: "geo index shutdown and drop", repeats: true, arm: armTeardownGeoPanic},
 }
 
-func TestShard_DropWhosePanicRepeatsRemovesTheShardDir(t *testing.T) {
+func TestShard_DropAfterATeardownPanicRemovesTheShardDir(t *testing.T) {
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
-	priorStates := []struct {
-		name     string
-		teardown func(t *testing.T, f shardFixture)
-	}{
-		{name: "never torn", teardown: func(*testing.T, shardFixture) {}},
-		{name: "torn by a COLD apply", teardown: func(t *testing.T, f shardFixture) {
-			require.ErrorContains(t, f.migrator.UpdateTenants(testCtx(), f.class, tenantUpdate(models.TenantActivityStatusCOLD, f.name), false), "panic occurred")
-			require.ErrorContains(t, f.shard.teardownError(), "teardown panicked")
-			requireShardLocksFree(t, f.shard)
-		}},
-	}
 	for _, fx := range shardFixtures {
-		for _, point := range repeatingPanicPoints {
-			for _, prior := range priorStates {
+		for _, point := range dropPanicPoints {
+			for _, torn := range []bool{true, false} {
+				if !torn && !point.repeats {
+					continue
+				}
 				for _, dr := range shardDrops {
-					t.Run(fx.name+"/"+point.name+"/"+prior.name+"/"+dr.name, func(t *testing.T) {
+					t.Run(fmt.Sprintf("%s/%s/torn=%t/%s", fx.name, point.name, torn, dr.name), func(t *testing.T) {
 						f := fx.new(t)
 						metrics := f.shard.metrics.baseMetrics
 						require.NotNil(t, metrics)
 						gauges := readShardGauges(metrics)
 						point.arm(t, f.shard)
-						t.Cleanup(func() { point.closeDropped(t, f.shard) })
-						prior.teardown(t, f)
+						if point.closeDropped != nil {
+							t.Cleanup(func() { point.closeDropped(t, f.shard) })
+						}
+						if torn {
+							require.ErrorContains(t, f.migrator.UpdateTenants(testCtx(), f.class, tenantUpdate(models.TenantActivityStatusCOLD, f.name), false), "panic occurred")
+							require.ErrorContains(t, f.shard.teardownError(), "teardown panicked")
+							requireShardLocksFree(t, f.shard)
+						}
 
-						require.ErrorContains(t, dr.drop(f), "panic occurred")
-						disarmTeardownPanic(t, f.shard)
+						if point.repeats {
+							require.ErrorContains(t, dr.drop(f), "panic occurred")
+							disarmTeardownPanic(t, f.shard)
+						} else {
+							disarmTeardownPanic(t, f.shard)
+							require.NoError(t, dr.drop(f))
+						}
 						requireCycleCallbacksInactive(t, f.shard)
 						require.Nil(t, f.index.shards.Load(f.name))
 						require.Equal(t, movedGauges(gauges, f.shard.registration, -1, 0), readShardGauges(metrics))

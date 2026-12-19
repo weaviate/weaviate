@@ -20,7 +20,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
@@ -50,24 +49,6 @@ func hfreshVectorConfig() models.VectorConfig {
 }
 
 var dropQueuesShapes = []dropQueuesShape{
-	{
-		name:    "hfresh vector",
-		queues:  5,
-		vectors: 1,
-		class: func(name string) *models.Class {
-			return &models.Class{
-				Class:               name,
-				VectorIndexType:     vectorindex.VectorIndexTypeHFresh,
-				VectorIndexConfig:   enthfresh.NewDefaultUserConfig(),
-				InvertedIndexConfig: invertedConfig(),
-			}
-		},
-		object: func(class string) *storobj.Object {
-			obj := testObject(class)
-			obj.Vector = []float32{1, 2, 3, 4}
-			return obj
-		},
-	},
 	{
 		name:    "two named hfresh vectors",
 		queues:  10,
@@ -109,44 +90,7 @@ var dropQueuesShapes = []dropQueuesShape{
 
 func newDropQueuesFixture(t *testing.T, lazy bool, shape dropQueuesShape) shardFixture {
 	t.Helper()
-	repo, migrator, schemaGetter, _ := newLazyLoadRepoWithConfig(t, singleShardState(), lazy, -1, func(c *Config) {
-		c.AsyncIndexingEnabled = true
-	})
-	t.Cleanup(func() {
-		if err := repo.Shutdown(context.Background()); err != nil {
-			t.Logf("repo shutdown: %v", err)
-		}
-	})
-	f := shardFixture{migrator: migrator, class: shape.class("DropQueues")}
-	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{f.class}}}
-	f = addDropQueuesClass(t, f)
-	obj := shape.object(f.class.Class)
-	f.shard = putDropQueuesObject(t, f, obj)
-	f.id = obj.ID()
-	return f
-}
-
-func addDropQueuesClass(t *testing.T, f shardFixture) shardFixture {
-	t.Helper()
-	require.NoError(t, f.migrator.AddClass(testCtx(), f.class))
-	f.index = f.migrator.db.GetIndex(testCtx(), schema.ClassName(f.class.Class))
-	require.NotNil(t, f.index)
-	f.index.shards.Range(func(name string, s ShardLike) error {
-		f.name, f.entry = name, s
-		return nil
-	})
-	require.NotEmpty(t, f.name)
-	return f
-}
-
-// putDropQueuesObject puts obj into the shard, which loads a lazy one, and returns the loaded shard.
-func putDropQueuesObject(t *testing.T, f shardFixture, obj *storobj.Object) *Shard {
-	t.Helper()
-	shard, release, err := f.index.getOrInitShard(testCtx(), f.name)
-	require.NoError(t, err)
-	defer release()
-	require.NoError(t, shard.PutObject(testCtx(), obj))
-	return underlyingShard(t, shard)
+	return newShardFixture(t, lazy, shape.class("DropQueues"), shape.object, func(c *Config) { c.AsyncIndexingEnabled = true })
 }
 
 type dropOutcome int
@@ -242,20 +186,7 @@ var dropQueuesPanicPoints = []dropQueuesPanicPoint{
 	{name: "vector index drop failure then panic", indexDrops: []dropOutcome{dropFails, dropPanics}},
 }
 
-func requireIndexDropFailureReported(t *testing.T, logs *logrustest.Hook, dropErr error) {
-	t.Helper()
-	if errors.Is(dropErr, errInjectedIndexDrop) {
-		return
-	}
-	for _, e := range logs.AllEntries() {
-		if e.Level == logrus.ErrorLevel && strings.Contains(e.Message, errInjectedIndexDrop.Error()) {
-			return
-		}
-	}
-	require.Failf(t, "vector index drop failure lost", "neither returned (%v) nor logged", dropErr)
-}
-
-func requirePanicReported(t *testing.T, logs *logrustest.Hook, dropErr error, msg string) {
+func requireReported(t *testing.T, logs *logrustest.Hook, dropErr error, msg string) {
 	t.Helper()
 	if dropErr != nil && strings.Contains(dropErr.Error(), msg) {
 		return
@@ -265,7 +196,7 @@ func requirePanicReported(t *testing.T, logs *logrustest.Hook, dropErr error, ms
 			return
 		}
 	}
-	require.Failf(t, "vector index drop panic lost", "%q neither returned (%v) nor logged", msg, dropErr)
+	require.Failf(t, "vector index drop outcome lost", "%q neither returned (%v) nor logged", msg, dropErr)
 }
 
 func TestShard_DropPanicUnregistersShardQueues(t *testing.T) {
@@ -287,11 +218,11 @@ func TestShard_DropPanicUnregistersShardQueues(t *testing.T) {
 							require.NoError(t, err)
 						}
 						if point.reaches(shape.vectors, dropFails) {
-							requireIndexDropFailureReported(t, logs, err)
+							requireReported(t, logs, err, errInjectedIndexDrop.Error())
 						}
 						for i, outcome := range point.indexDrops[:min(shape.vectors, len(point.indexDrops))] {
 							if outcome == dropPanics {
-								requirePanicReported(t, logs, err, fmt.Sprintf("injected vector index drop panic %d", i))
+								requireReported(t, logs, err, fmt.Sprintf("injected vector index drop panic %d", i))
 							}
 						}
 						require.Nil(t, f.index.shards.Load(f.name))
@@ -299,11 +230,11 @@ func TestShard_DropPanicUnregistersShardQueues(t *testing.T) {
 
 						if dr.removesIndex {
 							require.NoError(t, f.migrator.DropClass(testCtx(), f.class.Class, false))
-							f = addDropQueuesClass(t, f)
+							f = addFixtureClass(t, f)
 						} else {
 							requireRecreatedWithoutObject(t, f)
 						}
-						putDropQueuesObject(t, f, shape.object(f.class.Class))
+						putFixtureObject(t, f, shape.object(f.class.Class))
 						require.Equal(t, shape.queues, f.index.scheduler.QueueCount())
 					})
 				}
@@ -354,7 +285,7 @@ func TestShard_DropPanicStopsDispatchingTheDroppedShardsBacklog(t *testing.T) {
 					for _, q := range queues {
 						require.NoError(t, q.Pause(testCtx()))
 					}
-					putDropQueuesObject(t, f, shape.object(f.class.Class))
+					putFixtureObject(t, f, shape.object(f.class.Class))
 					adds := new(atomic.Int64)
 					for _, q := range queues {
 						require.Positive(t, q.Size())

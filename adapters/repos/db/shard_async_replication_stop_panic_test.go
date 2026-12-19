@@ -12,7 +12,6 @@
 package db
 
 import (
-	"context"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -21,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
 )
 
@@ -40,22 +38,9 @@ func timestampedObject(class string) *storobj.Object {
 	return obj
 }
 
-// newAsyncReplicationShardFixture is a loaded shard holding one object a hash tree can index.
 func newAsyncReplicationShardFixture(t *testing.T, lazy bool) shardFixture {
 	t.Helper()
-	repo, migrator, schemaGetter, _ := newLazyLoadRepoWithConfig(t, singleShardState(), lazy, -1)
-	t.Cleanup(func() {
-		if err := repo.Shutdown(context.Background()); err != nil {
-			t.Logf("repo shutdown: %v", err)
-		}
-	})
-	f := shardFixture{migrator: migrator, class: newClassWithWarmProp("AsyncStop")}
-	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{f.class}}}
-	f = addDropQueuesClass(t, f)
-	obj := timestampedObject(f.class.Class)
-	f.shard = putDropQueuesObject(t, f, obj)
-	f.id = obj.ID()
-	return f
+	return newShardFixture(t, lazy, newClassWithWarmProp("AsyncStop"), timestampedObject)
 }
 
 // startAsyncReplication enables async replication on s and waits until the shard is registered on its index's scheduler.
@@ -154,7 +139,7 @@ func TestShard_AsyncReplicationStopPanicDeregistersTheShard(t *testing.T) {
 						return
 					}
 					requireRecreatedWithoutObject(t, f)
-					startAsyncReplication(t, putDropQueuesObject(t, f, timestampedObject(f.class.Class)))
+					startAsyncReplication(t, putFixtureObject(t, f, timestampedObject(f.class.Class)))
 				})
 			}
 		}
