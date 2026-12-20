@@ -54,9 +54,8 @@ func (a *Auth) Authorize(ctx context.Context, req mcp.CallToolRequest, verb stri
 }
 
 // AuthorizeCollectionData checks that the principal has the given verb permission
-// on the specified collection and tenant data, matching the authorization pattern
-// used by the gRPC endpoint (service.go classGetterWithAuthzFunc): use
-// CollectionsData when no tenant is specified, ShardsData when one is.
+// on the specified collection and tenant data: CollectionsData when no tenant
+// is specified, ShardsData when one is.
 func (a *Auth) AuthorizeCollectionData(ctx context.Context, principal *models.Principal, verb, collection, tenant string) error {
 	resources := authorization.CollectionsData(collection)
 	if tenant != "" {
