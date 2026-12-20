@@ -76,7 +76,10 @@ func ExtractHybridSearch(source map[string]interface{}, explainScore bool) (*sea
 		switch {
 		case subsearch["sparseSearch"] != nil:
 			bm25 := subsearch["sparseSearch"].(map[string]interface{})
-			arguments := ExtractBM25(bm25, explainScore)
+			arguments, err := ExtractBM25(bm25, explainScore)
+			if err != nil {
+				return nil, nil, err
+			}
 
 			weightedSearchResults = append(weightedSearchResults, searchparams.WeightedSearchResult{
 				SearchParams: arguments,
@@ -169,6 +172,9 @@ func ExtractHybridSearch(source map[string]interface{}, explainScore bool) (*sea
 		args.SearchOperator = operator["operator"].(string)
 		if operator["minimumOrTokensMatch"] != nil {
 			args.MinimumOrTokensMatch = int(operator["minimumOrTokensMatch"].(int))
+			if err := ValidateMinimumOrTokensMatch(args.MinimumOrTokensMatch); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 

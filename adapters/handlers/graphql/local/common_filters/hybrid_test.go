@@ -64,3 +64,15 @@ func TestHybrid(t *testing.T) {
 		})
 	}
 }
+
+func TestHybridRejectsNegativeMinimumOrTokensMatch(t *testing.T) {
+	for _, minimum := range []int{-1, -5} {
+		_, _, err := ExtractHybridSearch(map[string]interface{}{
+			"bm25SearchOperator": map[string]interface{}{
+				"operator":             SearchOperatorOr,
+				"minimumOrTokensMatch": minimum,
+			},
+		}, false)
+		require.EqualError(t, err, "minimumOrTokensMatch must be greater than or equal to 0")
+	}
+}
