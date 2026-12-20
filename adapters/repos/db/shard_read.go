@@ -799,6 +799,32 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 			defer release()
 
 			targetParams := vectorIndexParams.ForTarget(targetVector)
+			if allowList != nil && allowList.Len() == 0 {
+				// An empty allow list prevents the index from comparing the query
+				// vector with any stored vector, where dimension mismatches are
+				// normally detected. Validate against the index before returning
+				// the empty result so filters do not change query validation.
+				switch searchVector := searchVectors[i].(type) {
+				case []float32:
+					if err := checkVectorKind(vidx, targetVector, false); err != nil {
+						return fmt.Errorf("vector search: %w", err)
+					}
+					if err := vidx.ValidateBeforeInsert(searchVector); err != nil {
+						return fmt.Errorf("vector search: %w", err)
+					}
+				case [][]float32:
+					multiIndex, err := asMultiVectorIndex(vidx, targetVector)
+					if err != nil {
+						return fmt.Errorf("multi vector search: %w", err)
+					}
+					if err := multiIndex.ValidateMultiBeforeInsert(searchVector); err != nil {
+						return fmt.Errorf("multi vector search: %w", err)
+					}
+				default:
+					return fmt.Errorf("vector search: unsupported type: %T", searchVectors[i])
+				}
+				return nil
+			}
 
 			if limit < 0 {
 				switch searchVector := searchVectors[i].(type) {
