@@ -248,8 +248,6 @@ func (p *DropVectorIndexProvider) processUnits(
 	ctx context.Context, task *distributedtask.Task,
 	payload *DropVectorIndexTaskPayload, localUnits []string,
 ) {
-	buckets := p.localBuckets(ctx, payload, localUnits)
-
 	pending := make([]string, 0, len(localUnits))
 	for _, unitID := range localUnits {
 		if unit := task.Units[unitID]; unit != nil && unit.Status == distributedtask.UnitStatusCompleted {
@@ -258,31 +256,25 @@ func (p *DropVectorIndexProvider) processUnits(
 		pending = append(pending, unitID)
 	}
 
-	// Last check before the destructive ops arm: the marker commit and the task
-	// enqueue are not atomic, so the class may have been deleted+re-created (or the
-	// entry otherwise revived) since. Arming against a live vector would strip user
-	// data; refuse instead — the failed task deletes its ops and leaves any real
-	// marker for a retry. The leader read gets the same bounded tolerance as the
-	// drain poll: a momentary leader blip must not fail a whole drop task.
-	stillDropped, verifyErr := p.targetsStillDroppedWithRetry(ctx, payload)
-	if verifyErr != nil {
-		if ctx.Err() != nil {
-			return // shutdown: leave units in place, the task resumes after restart
-		}
-		for _, unitID := range pending {
-			p.failUnit(ctx, task, unitID, "verify targets still marked dropped: "+verifyErr.Error())
-		}
+	if len(pending) == 0 {
 		return
 	}
-	if !stillDropped {
-		for _, unitID := range pending {
-			p.failUnit(ctx, task, unitID, "a target vector is no longer marked dropped; refusing to arm cleanup")
-		}
+
+	// targetsStillDroppedOrFail runs before localBuckets, so a refused round
+	// loads no shard. It runs again after, so loading the shards does not widen
+	// the gap between the check and armUnit.
+	if !p.targetsStillDroppedOrFail(ctx, task, payload, pending) {
 		return
 	}
 
 	if payload.VerifyOnly {
 		p.verifyUnits(ctx, task, payload, pending)
+		return
+	}
+
+	// localBuckets loads lazy shards, which then stay in memory.
+	buckets := p.localBuckets(ctx, payload, pending)
+	if !p.targetsStillDroppedOrFail(ctx, task, payload, pending) {
 		return
 	}
 
@@ -306,6 +298,34 @@ func (p *DropVectorIndexProvider) processUnits(
 		}
 		p.drainUnit(ctx, task, payload, unitID, buckets[payload.UnitToShard[unitID]])
 	}
+}
+
+// targetsStillDroppedOrFail reports whether every target is still marked
+// dropped, and fails unitIDs when one is not or the leader read fails. The
+// marker commit and the task enqueue are not atomic, so the class may have been
+// deleted and re-created since. Arming against a live vector would strip user
+// data, while a failed task deletes its ops and leaves any real marker for a
+// retry. On shutdown it fails nothing, so the task resumes after restart.
+func (p *DropVectorIndexProvider) targetsStillDroppedOrFail(ctx context.Context,
+	task *distributedtask.Task, payload *DropVectorIndexTaskPayload, unitIDs []string,
+) bool {
+	stillDropped, verifyErr := p.targetsStillDroppedWithRetry(ctx, payload)
+	if verifyErr != nil {
+		if ctx.Err() != nil {
+			return false
+		}
+		for _, unitID := range unitIDs {
+			p.failUnit(ctx, task, unitID, "verify targets still marked dropped: "+verifyErr.Error())
+		}
+		return false
+	}
+	if !stillDropped {
+		for _, unitID := range unitIDs {
+			p.failUnit(ctx, task, unitID, "a target vector is no longer marked dropped; refusing to arm cleanup")
+		}
+		return false
+	}
+	return true
 }
 
 // verifyUnits runs a verify-only round's local units: no op is armed, and the
@@ -435,13 +455,14 @@ func (p *DropVectorIndexProvider) undrainedLocalShards(
 	return undrained, nil
 }
 
-// localBuckets resolves the objects bucket for every local unit's shard in one
-// walk. Returns nil on a lookup error; per-unit handling then fails the units.
+// localBuckets resolves the objects bucket for each unit's shard in one walk,
+// loading lazy shards. Returns nil on a lookup error; per-unit handling then
+// fails the units.
 func (p *DropVectorIndexProvider) localBuckets(
-	ctx context.Context, payload *DropVectorIndexTaskPayload, localUnits []string,
+	ctx context.Context, payload *DropVectorIndexTaskPayload, unitIDs []string,
 ) map[string]editOpBucket {
-	shardNames := make([]string, 0, len(localUnits))
-	for _, unitID := range localUnits {
+	shardNames := make([]string, 0, len(unitIDs))
+	for _, unitID := range unitIDs {
 		shardNames = append(shardNames, payload.UnitToShard[unitID])
 	}
 	buckets, err := p.shards.EditOpBucketsForShards(ctx, payload.Collection, shardNames)
