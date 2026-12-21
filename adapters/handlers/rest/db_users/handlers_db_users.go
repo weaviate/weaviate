@@ -614,7 +614,8 @@ func (h *dynUserHandler) deleteUser(params users.DeleteUserParams, principal *mo
 	if err != nil {
 		return users.NewDeleteUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
-	if len(roles) > 0 {
+	// Revoking the placeholder's roles would delete every role without permissions.
+	if len(roles) > 0 && internalKey != conv.InternalPlaceHolder {
 		roleNames := make([]string, 0, len(roles))
 		for name := range roles {
 			roleNames = append(roleNames, name)
@@ -1047,6 +1048,11 @@ func validateUserName(name string) error {
 	}
 	if !validateUserNameRegex.MatchString(name) {
 		return fmt.Errorf("'%s' is not a valid user name", name)
+	}
+	// checkPermissions denies a DB user of this name everything, because the
+	// placeholder assigned to every custom role has the same subject.
+	if name == conv.InternalPlaceHolder {
+		return fmt.Errorf("'%s' is reserved and cannot be used as a user name", name)
 	}
 	return nil
 }

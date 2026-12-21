@@ -836,6 +836,10 @@ func (h *authZHandlers) assignRoleToUser(params authz.AssignRoleToUserParams, pr
 		return authz.NewAssignRoleToUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
+	if err := validateNotPlaceholderUser(internalID, params.Body.UserType); err != nil {
+		return authz.NewAssignRoleToUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
+	}
+
 	if len(params.Body.Roles) == 0 {
 		return authz.NewAssignRoleToUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("roles can not be empty")))
 	}
@@ -1013,7 +1017,7 @@ func (h *authZHandlers) getRolesForUserDeprecated(params authz.GetRolesForUserDe
 		return authz.NewGetRolesForUserDeprecatedNotFound()
 	}
 
-	existingRolesDB, err := h.controller.GetRolesForUserOrGroup(params.ID, authentication.AuthTypeDb, false)
+	existingRolesDB, err := rolevisibility.RolesToShow(h.controller, params.ID, authentication.AuthTypeDb)
 	if err != nil {
 		return authz.NewGetRolesForUserDeprecatedInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("GetUsersOrGroupsWithRoles: %w", err)))
 	}
@@ -1144,7 +1148,7 @@ func (h *authZHandlers) getRolesForUser(params authz.GetRolesForUserParams, prin
 		return authz.NewGetRolesForUserNotFound()
 	}
 
-	existingRoles, err := h.controller.GetRolesForUserOrGroup(internalID, userType, false)
+	existingRoles, err := rolevisibility.RolesToShow(h.controller, internalID, userType)
 	if err != nil {
 		return authz.NewGetRolesForUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("GetUsersOrGroupsWithRoles: %w", err)))
 	}
@@ -1382,6 +1386,10 @@ func (h *authZHandlers) revokeRoleFromUser(params authz.RevokeRoleFromUserParams
 	}
 
 	if err := h.validateUserTypeForNamespaces(params.Body.UserType); err != nil {
+		return authz.NewRevokeRoleFromUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
+	}
+
+	if err := validateNotPlaceholderUser(internalID, params.Body.UserType); err != nil {
 		return authz.NewRevokeRoleFromUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -1686,6 +1694,16 @@ func validateRoleID(id string) error {
 func validateGroupID(id string) error {
 	if strings.HasPrefix(id, conv.OIDC_GROUP_NAME_PREFIX) {
 		return fmt.Errorf("group id '%s' must not start with '%s'", id, conv.OIDC_GROUP_NAME_PREFIX)
+	}
+	return nil
+}
+
+// validateNotPlaceholderUser rejects the DB user id every custom role is assigned to.
+// Revoking a role without permissions from it would delete the role. An empty
+// userType is rejected too, because it also selects the DB user.
+func validateNotPlaceholderUser(id string, userType models.UserTypeInput) error {
+	if id == conv.InternalPlaceHolder && userType != models.UserTypeInputOidc {
+		return fmt.Errorf("user id '%s' is reserved", id)
 	}
 	return nil
 }

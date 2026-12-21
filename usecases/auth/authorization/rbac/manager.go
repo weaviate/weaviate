@@ -139,14 +139,10 @@ func (m *Manager) GetUsersOrGroupsWithRoles(isGroup bool, authType authenticatio
 }
 
 func (m *Manager) upsertRolesPermissions(roles map[string][]authorization.Policy) error {
-	// Every role is assigned to this internal user, so a role without
-	// permissions still exists: g, db:wv_internal_empty, role:roleName
-	anchorUser := conv.UserNameWithTypeFromId(conv.InternalPlaceHolder, authentication.AuthTypeDb)
-
 	// Check every row before writing any, so a refused upsert stores nothing. The
 	// authz handlers check first, but an older leader may have committed such a row.
 	for roleName, policies := range roles {
-		if err := conv.ValidateStorableRow("g", anchorUser, conv.PrefixRoleName(roleName)); err != nil {
+		if err := conv.ValidateStorableRow("g", conv.InternalPlaceHolderUser, conv.PrefixRoleName(roleName)); err != nil {
 			return err
 		}
 		for _, policy := range policies {
@@ -157,7 +153,7 @@ func (m *Manager) upsertRolesPermissions(roles map[string][]authorization.Policy
 	}
 
 	for roleName, policies := range roles {
-		if _, err := m.casbin.AddRoleForUser(anchorUser, conv.PrefixRoleName(roleName)); err != nil {
+		if _, err := m.casbin.AddRoleForUser(conv.InternalPlaceHolderUser, conv.PrefixRoleName(roleName)); err != nil {
 			return fmt.Errorf("AddRoleForUser: %w", err)
 		}
 		for _, policy := range policies {
@@ -1161,7 +1157,13 @@ func (m *Manager) checkPermissions(principal *models.Principal, resource, verb s
 	}
 
 	// If no group permissions, check user permissions
-	return m.casbin.Enforce(conv.UserNameWithTypeFromPrincipal(principal), resource, verb, ns)
+	user := conv.UserNameWithTypeFromPrincipal(principal)
+	// The placeholder is assigned to every custom role, so a login under its name
+	// would hold the permissions of all of them.
+	if user == conv.InternalPlaceHolderUser {
+		return false, nil
+	}
+	return m.casbin.Enforce(user, resource, verb, ns)
 }
 
 func prettyPermissionsActions(perm *models.Permission) string {

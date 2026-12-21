@@ -21,11 +21,22 @@ import (
 	"strings"
 
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/auth/authentication"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	authzerrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
+
+// RolesToShow returns a user's roles, and none for a DB user named wv_internal_empty.
+// GetRolesForUserOrGroup still returns that user's roles, because rotateKey checks the
+// caller against them. Nodes not yet upgraded grant its key every custom role.
+func RolesToShow(controller authorization.Controller, userName string, userType authentication.AuthType) (map[string][]authorization.Policy, error) {
+	if conv.UserNameWithTypeFromId(userName, userType) == conv.InternalPlaceHolderUser {
+		return map[string][]authorization.Policy{}, nil
+	}
+	return controller.GetRolesForUserOrGroup(userName, userType, false)
+}
 
 // CallerConfined reports whether the principal is a namespace-confined caller —
 // its RBAC reads and writes scope to its own namespace. False for global callers

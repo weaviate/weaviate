@@ -15,14 +15,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/weaviate/weaviate/usecases/config"
 
 	"github.com/weaviate/weaviate/usecases/auth/authentication"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
 
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -420,4 +424,33 @@ func TestRotateKeyRootTarget(t *testing.T) {
 			dynUser.AssertNotCalled(t, "RotateKey", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 		})
 	}
+}
+
+// TestRotateKeyPlaceholderTarget pins that update_users alone does not rotate the key
+// of a DB user named wv_internal_empty. Nodes not yet upgraded grant that key every
+// custom role, so the role lookup has to keep returning them to rotateKey.
+func TestRotateKeyPlaceholderTarget(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	rbacConfig := rbacconf.Config{Enabled: true}
+	m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacConfig, config.Authentication{}, false, nil, logger)
+	require.NoError(t, err)
+	require.NoError(t, m.CreateRolesPermissions(map[string][]authorization.Policy{
+		"finance-reader": {{Resource: authorization.CollectionsMetadata("Invoices")[0], Verb: authorization.READ, Domain: authorization.SchemaDomain}},
+		"user-updater":   {{Resource: authorization.Users("*")[0], Verb: authorization.UPDATE, Domain: authorization.UsersDomain}},
+	}))
+	require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("mallory", authentication.AuthTypeDb), []string{"user-updater"}))
+	roles, err := m.GetRolesForUserOrGroup(conv.InternalPlaceHolder, authentication.AuthTypeDb, false)
+	require.NoError(t, err)
+
+	// No RotateKey is mocked, because the rotation is refused before the store call.
+	dynUser := NewMockDbUserAndRolesGetter(t)
+	dynUser.On("GetUsers", conv.InternalPlaceHolder).Return(map[string]apikey.UserView{conv.InternalPlaceHolder: {InternalIdentifier: "old-id"}}, nil)
+	dynUser.On("GetRolesForUserOrGroup", conv.InternalPlaceHolder, authentication.AuthTypeDb, false).Return(roles, nil)
+	h := dynUserHandler{dbUsers: dynUser, authorizer: m, dbUserEnabled: true, rbacConfig: rbacConfig}
+
+	res := h.rotateKey(users.RotateUserAPIKeyParams{UserID: conv.InternalPlaceHolder, HTTPRequest: req},
+		&models.Principal{Username: "mallory", UserType: models.UserTypeInputDb})
+	forbidden, ok := res.(*users.RotateUserAPIKeyForbidden)
+	require.True(t, ok, "expected 403, got %T", res)
+	require.Contains(t, forbidden.Payload.Error[0].Message, "less or equal permissions")
 }

@@ -1310,6 +1310,27 @@ func TestAuthorize_DenialKeepsGroupGrants(t *testing.T) {
 	}
 }
 
+// TestPlaceholderUserIsDenied pins that the db:wv_internal_empty row every custom
+// role has grants nothing to a DB user of that name. An OIDC user of that name is
+// another subject and keeps the role assigned to it.
+func TestPlaceholderUserIsDenied(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	m, err := setupTestManager(t, logger)
+	require.NoError(t, err)
+	invoices := authorization.CollectionsMetadata("Invoices")
+	require.NoError(t, m.CreateRolesPermissions(map[string][]authorization.Policy{
+		"finance-reader": {{Resource: invoices[0], Verb: authorization.READ, Domain: authorization.SchemaDomain}},
+	}))
+	require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId(conv.InternalPlaceHolder, authentication.AuthTypeOIDC), []string{"finance-reader"}))
+	ctx := context.Background()
+
+	dbUser := &models.Principal{Username: conv.InternalPlaceHolder, UserType: models.UserTypeInputDb}
+	require.ErrorAs(t, m.Authorize(ctx, dbUser, authorization.READ, invoices...), new(authzErrors.Forbidden))
+
+	oidcUser := &models.Principal{Username: conv.InternalPlaceHolder, UserType: models.UserTypeInputOidc}
+	require.NoError(t, m.Authorize(ctx, oidcUser, authorization.READ, invoices...))
+}
+
 // TestTenantGrantDoesNotReachCollection checks that a tenant grant whose
 // pattern also matches the collection-level "#" updates and deletes tenants,
 // never the collection itself, for global and namespace-confined callers.

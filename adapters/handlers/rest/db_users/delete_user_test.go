@@ -35,30 +35,39 @@ func TestDeleteSuccess(t *testing.T) {
 	tests := []struct {
 		name      string
 		principal *models.Principal
+		userID    string // "user" when empty
+		keepRoles bool
 	}{
 		{name: "authenticated", principal: &models.Principal{}},
 		// With RBAC and adminlist off, DummyAuthorizer lets an anonymous request's nil principal through.
 		{name: "nil principal", principal: nil},
 		{name: "oidc principal named like the user", principal: &models.Principal{Username: "user", UserType: models.UserTypeInputOidc}},
+		{name: "placeholder user keeps its roles", principal: &models.Principal{}, userID: conv.InternalPlaceHolder, keepRoles: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			userID := tt.userID
+			if userID == "" {
+				userID = "user"
+			}
 			authorizer := authorization.NewMockAuthorizer(t)
-			authorizer.On("Authorize", mock.Anything, tt.principal, authorization.DELETE, authorization.Users("user")[0]).Return(nil)
+			authorizer.On("Authorize", mock.Anything, tt.principal, authorization.DELETE, authorization.Users(userID)[0]).Return(nil)
 
 			dynUser := NewMockDbUserAndRolesGetter(t)
-			dynUser.On("GetRolesForUserOrGroup", "user", authentication.AuthTypeDb, false).Return(map[string][]authorization.Policy{"role": {}}, nil)
-			dynUser.On("RevokeRolesForUser", conv.UserNameWithTypeFromId("user", authentication.AuthType(models.UserTypeInputDb)), "role").Return(nil)
-			dynUser.On("DeleteUser", mock.Anything, "user").Return(nil)
-			dynUser.On("GetUsers", "user").Return(map[string]apikey.UserView{"user": {}}, nil)
+			dynUser.On("GetRolesForUserOrGroup", userID, authentication.AuthTypeDb, false).Return(map[string][]authorization.Policy{"role": {}}, nil)
+			if !tt.keepRoles {
+				dynUser.On("RevokeRolesForUser", conv.UserNameWithTypeFromId(userID, authentication.AuthTypeDb), "role").Return(nil)
+			}
+			dynUser.On("DeleteUser", mock.Anything, userID).Return(nil)
+			dynUser.On("GetUsers", userID).Return(map[string]apikey.UserView{userID: {}}, nil)
 
 			h := dynUserHandler{
 				dbUsers:    dynUser,
 				authorizer: authorizer, dbUserEnabled: true,
 			}
 
-			res := h.deleteUser(users.DeleteUserParams{UserID: "user", HTTPRequest: req}, tt.principal)
+			res := h.deleteUser(users.DeleteUserParams{UserID: userID, HTTPRequest: req}, tt.principal)
 			parsed, ok := res.(*users.DeleteUserNoContent)
 			assert.True(t, ok)
 			assert.NotNil(t, parsed)

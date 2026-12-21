@@ -41,6 +41,9 @@ const (
 	VALID_VERBS = "(C)|(R)|(U)|(D)|(A)"
 	// InternalPlaceHolder is a place holder to mark empty roles
 	InternalPlaceHolder = "wv_internal_empty"
+	// InternalPlaceHolderUser is the subject every custom role is assigned to, so that
+	// a role without permissions still exists. It grants nothing to a user of that name.
+	InternalPlaceHolderUser = string(authentication.AuthTypeDb) + PREFIX_SEPARATOR + InternalPlaceHolder
 )
 
 // BuiltInWildcardVerb is the wildcard verb pattern Casbin registers for each
