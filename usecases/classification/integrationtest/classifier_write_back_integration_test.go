@@ -466,6 +466,10 @@ func Test_Classifier_WriteBack_WritesNothingAfterTheRunEnded(t *testing.T) {
 	done := f.run(t)
 
 	assert.Equal(t, models.ClassificationStatusFailed, done.Status, done.Error)
+	require.NotNil(t, done.Meta)
+	assert.Equal(t, int64(writeBackObjects), done.Meta.Count)
+	assert.Equal(t, int64(0), done.Meta.CountSucceeded)
+	assert.Equal(t, int64(writeBackObjects), done.Meta.CountFailed)
 	for _, id := range f.ids {
 		got := f.get(t, id)
 		require.NotNil(t, got)
@@ -494,4 +498,8 @@ func Test_Classifier_WriteBack_FailsWhenTheCollectionIsDroppedDuringTheFlush(t *
 	require.Nil(t, dropErr)
 	assert.Equal(t, models.ClassificationStatusFailed, done.Status, done.Error)
 	assert.NotEmpty(t, done.Error)
+	require.NotNil(t, done.Meta)
+	assert.Equal(t, int64(writeBackObjects), done.Meta.Count)
+	assert.Equal(t, int64(0), done.Meta.CountSucceeded)
+	assert.Equal(t, int64(writeBackObjects), done.Meta.CountFailed)
 }
