@@ -16,6 +16,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,9 +27,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	testhelper "github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
+	"github.com/weaviate/weaviate/usecases/objects"
 )
 
 func newNullLogger() *logrus.Logger {
@@ -616,4 +620,62 @@ func waitForStatusToNoLongerBeRunning(t *testing.T, classifier *Classifier, id s
 
 		return class.Status != models.ClassificationStatusRunning
 	}, 100*time.Millisecond, 20*time.Second, "wait until status in no longer running")
+}
+
+type blockingMergeRepo struct {
+	*fakeVectorRepoKNN
+	mergeStarted chan struct{}
+	startOnce    sync.Once
+}
+
+func (r *blockingMergeRepo) Merge(ctx context.Context, _ objects.MergeDocument,
+	_ *additional.ReplicationProperties, _ string, _ uint64,
+) error {
+	r.startOnce.Do(func() { close(r.mergeStarted) })
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+type vanishingSchemaGetter struct {
+	*fakeSchemaGetter
+	gone atomic.Bool
+}
+
+func (s *vanishingSchemaGetter) ReadOnlyClass(class string) *models.Class {
+	if s.gone.Load() {
+		return nil
+	}
+	return s.fakeSchemaGetter.ReadOnlyClass(class)
+}
+
+func Test_Classifier_DeletedClassEndsPendingWrites(t *testing.T) {
+	sg := &vanishingSchemaGetter{fakeSchemaGetter: &fakeSchemaGetter{testSchema()}}
+	repo := newFakeClassificationRepo()
+	vectorRepo := &blockingMergeRepo{
+		fakeVectorRepoKNN: newFakeVectorRepoKNN(testDataToBeClassified(), testDataAlreadyClassified()),
+		mergeStarted:      make(chan struct{}),
+	}
+	classifier := New(sg, repo, vectorRepo, mocks.NewMockAuthorizer(), newNullLogger(), nil)
+
+	class, err := classifier.Schedule(context.Background(), nil, models.Classification{
+		Class:              "Article",
+		BasedOnProperties:  []string{"description"},
+		ClassifyProperties: []string{"exactCategory", "mainCategory"},
+		Settings:           map[string]interface{}{"k": json.Number("1")},
+	})
+	require.Nil(t, err)
+
+	select {
+	case <-vectorRepo.mergeStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("classification never reached the write-back")
+	}
+	sg.gone.Store(true)
+
+	// well below the 30s merge timeout
+	testhelper.AssertEventuallyEqualWithFrequencyAndTimeout(t, models.ClassificationStatusFailed, func() interface{} {
+		got, err := classifier.Get(context.Background(), nil, class.ID)
+		require.Nil(t, err)
+		return got.Status
+	}, 100*time.Millisecond, 5*time.Second, "run fails once the class is gone")
 }

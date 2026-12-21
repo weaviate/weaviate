@@ -12,7 +12,10 @@
 package classification
 
 import (
+	"context"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -44,31 +47,34 @@ func (w batchWriterResults) Err() error {
 }
 
 type batchWriter struct {
-	mutex           sync.RWMutex
-	vectorRepo      vectorRepo
-	batchItemsCount int
-	batchObjects    []objects.MergeDocument
-	saveObjectItems chan []objects.MergeDocument
-	errorCount      int64
-	ec              errorcompounder.ErrorCompounder
-	cancel          chan struct{}
-	batchThreshold  int
-	logger          logrus.FieldLogger
-	mergeTimeout    time.Duration
+	mutex            sync.RWMutex
+	ctx              context.Context
+	vectorRepo       vectorRepo
+	batchItemsCount  int
+	batchObjects     []objects.MergeDocument
+	saveObjectItems  chan []objects.MergeDocument
+	errorCount       atomic.Int64
+	ec               errorcompounder.ErrorCompounder
+	cancel           chan struct{}
+	batchThreshold   int
+	logger           logrus.FieldLogger
+	mergeTimeout     time.Duration
+	mergeConcurrency int
 }
 
-func newBatchWriter(vectorRepo vectorRepo, logger logrus.FieldLogger) Writer {
+func newBatchWriter(ctx context.Context, vectorRepo vectorRepo, logger logrus.FieldLogger) Writer {
 	return &batchWriter{
-		vectorRepo:      vectorRepo,
-		batchItemsCount: 0,
-		batchObjects:    []objects.MergeDocument{},
-		saveObjectItems: make(chan []objects.MergeDocument),
-		errorCount:      0,
-		ec:              errorcompounder.NewSafe(),
-		cancel:          make(chan struct{}),
-		batchThreshold:  100,
-		logger:          logger,
-		mergeTimeout:    30 * time.Second,
+		ctx:              ctx,
+		vectorRepo:       vectorRepo,
+		batchItemsCount:  0,
+		batchObjects:     []objects.MergeDocument{},
+		saveObjectItems:  make(chan []objects.MergeDocument),
+		ec:               errorcompounder.NewSafe(),
+		cancel:           make(chan struct{}),
+		batchThreshold:   100,
+		logger:           logger,
+		mergeTimeout:     30 * time.Second,
+		mergeConcurrency: 2 * runtime.GOMAXPROCS(0),
 	}
 }
 
@@ -88,7 +94,8 @@ func (r *batchWriter) Start() {
 func (r *batchWriter) Stop() WriterResults {
 	r.cancel <- struct{}{}
 	r.saveObjects(r.batchObjects)
-	return batchWriterResults{int64(r.batchItemsCount) - r.errorCount, r.errorCount, r.ec.ToError()}
+	errorCount := r.errorCount.Load()
+	return batchWriterResults{int64(r.batchItemsCount) - errorCount, errorCount, r.ec.ToError()}
 }
 
 func (r *batchWriter) storeObject(item search.Result) error {
@@ -115,13 +122,19 @@ func (r *batchWriter) batchSave() {
 }
 
 func (r *batchWriter) saveObjects(items []objects.MergeDocument) {
+	eg := enterrors.NewErrorGroupWrapper(r.logger)
+	eg.SetLimit(r.mergeConcurrency)
 	for _, doc := range items {
-		r.saveObject(doc)
+		eg.Go(func() error {
+			r.saveObject(doc)
+			return nil
+		})
 	}
+	_ = eg.Wait()
 }
 
 func (r *batchWriter) saveObject(doc objects.MergeDocument) {
-	ctx, cancel := contextWithTimeout(r.mergeTimeout)
+	ctx, cancel := context.WithTimeout(r.ctx, r.mergeTimeout)
 	defer cancel()
 
 	doc.UpdateTime = time.Now().UnixMilli()
@@ -131,7 +144,7 @@ func (r *batchWriter) saveObject(doc objects.MergeDocument) {
 			return
 		}
 		r.ec.Add(err)
-		r.errorCount++
+		r.errorCount.Add(1)
 	}
 }
 

@@ -90,7 +90,7 @@ type runWorkers struct {
 	logger       logrus.FieldLogger
 }
 
-func newRunWorkers(amount int, classifyFn ClassifyItemFn,
+func newRunWorkers(ctx context.Context, amount int, classifyFn ClassifyItemFn,
 	params models.Classification, filters Filters, vectorRepo vectorRepo, logger logrus.FieldLogger,
 ) *runWorkers {
 	var successCount int64
@@ -104,7 +104,7 @@ func newRunWorkers(amount int, classifyFn ClassifyItemFn,
 		classify:     classifyFn,
 		params:       params,
 		filters:      filters,
-		batchWriter:  newBatchWriter(vectorRepo, logger),
+		batchWriter:  newBatchWriter(ctx, vectorRepo, logger),
 		logger:       logger,
 	}
 

@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -45,21 +46,21 @@ import (
 )
 
 // hookedRepo runs afterLoad once GetUnclassified has returned: the run holds
-// its copies and has written nothing yet. beforeMerge runs at the start of
-// every Merge the run issues.
+// its copies and has written nothing yet. beforeSearch runs at the start of
+// every kNN search.
 type hookedRepo struct {
 	*db.DB
-	afterLoad   func(loaded []search.Result)
-	beforeMerge func(doc objects.MergeDocument)
+	afterLoad    func(loaded []search.Result)
+	beforeSearch func(vector []float32)
 }
 
-func (h *hookedRepo) Merge(ctx context.Context, merge objects.MergeDocument,
-	repl *additional.ReplicationProperties, tenant string, schemaVersion uint64,
-) error {
-	if h.beforeMerge != nil {
-		h.beforeMerge(merge)
+func (h *hookedRepo) AggregateNeighbors(ctx context.Context, vector []float32,
+	class string, properties []string, k int, filter *filters.LocalFilter,
+) ([]classification.NeighborRef, error) {
+	if h.beforeSearch != nil {
+		h.beforeSearch(vector)
 	}
-	return h.DB.Merge(ctx, merge, repl, tenant, schemaVersion)
+	return h.DB.AggregateNeighbors(ctx, vector, class, properties, k, filter)
 }
 
 func (h *hookedRepo) GetUnclassified(ctx context.Context, class string,
@@ -346,24 +347,35 @@ func Test_Classifier_WriteBack_KeepsUpdateTimeOfQueuedEdit(t *testing.T) {
 	f := newWriteBackFixture(t)
 
 	var (
-		once      sync.Once
+		mu        sync.Mutex
+		targetSet bool
 		edited    strfmt.UUID
+		once      sync.Once
 		editTime  int64
 		hookError error
 	)
-	f.repo.beforeMerge = func(doc objects.MergeDocument) {
-		once.Do(func() {
-			for _, id := range f.ids {
-				if id != doc.ID {
-					edited = id
-					break
+	f.repo.beforeSearch = func(vector []float32) {
+		mu.Lock()
+		if !targetSet {
+			targetSet = true
+			for i := range f.ids {
+				if slices.Equal(vector, writeBackVector(i)) {
+					edited = f.ids[i]
 				}
 			}
-			time.Sleep(2 * time.Millisecond)
+			mu.Unlock()
+			return
+		}
+		target := edited
+		mu.Unlock()
+
+		once.Do(func() {
+			// lets the first object reach the writer's buffer
+			time.Sleep(50 * time.Millisecond)
 			editTime = time.Now().UnixMilli()
-			hookError = f.repo.DB.Merge(context.Background(), objects.MergeDocument{
+			hookError = f.repo.Merge(context.Background(), objects.MergeDocument{
 				Class:           "Article",
-				ID:              edited,
+				ID:              target,
 				PrimitiveSchema: map[string]interface{}{"name": "patched"},
 				UpdateTime:      editTime,
 			}, nil, "", 0)

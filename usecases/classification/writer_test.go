@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,7 +60,7 @@ func TestWriter_SimpleWrite(t *testing.T) {
 	// given
 	searchResultsToBeSaved := testDataToBeClassified()
 	vectorRepo := newFakeVectorRepoKNN(searchResultsToBeSaved, testDataAlreadyClassified())
-	batchWriter := newBatchWriter(vectorRepo, logger)
+	batchWriter := newBatchWriter(context.Background(), vectorRepo, logger)
 	// when
 	batchWriter.Start()
 	for _, item := range searchResultsToBeSaved {
@@ -77,7 +78,7 @@ func TestWriter_LoadWrites(t *testing.T) {
 	searchResultsCount := 640
 	searchResultsToBeSaved := generateSearchResultsToSave(searchResultsCount)
 	vectorRepo := newFakeVectorRepoKNN(searchResultsToBeSaved, testDataAlreadyClassified())
-	batchWriter := newBatchWriter(vectorRepo, logger)
+	batchWriter := newBatchWriter(context.Background(), vectorRepo, logger)
 	// when
 	batchWriter.Start()
 	for _, item := range searchResultsToBeSaved {
@@ -97,10 +98,10 @@ func TestWriter_ParallelLoadWrites(t *testing.T) {
 	searchResultsToBeSaved1 := generateSearchResultsToSave(searchResultsToBeSavedCount1)
 	searchResultsToBeSaved2 := generateSearchResultsToSave(searchResultsToBeSavedCount2)
 	vectorRepo1 := newFakeVectorRepoKNN(searchResultsToBeSaved1, testDataAlreadyClassified())
-	batchWriter1 := newBatchWriter(vectorRepo1, logger)
+	batchWriter1 := newBatchWriter(context.Background(), vectorRepo1, logger)
 	resChannel1 := make(chan WriterResults)
 	vectorRepo2 := newFakeVectorRepoKNN(searchResultsToBeSaved2, testDataAlreadyClassified())
-	batchWriter2 := newBatchWriter(vectorRepo2, logger)
+	batchWriter2 := newBatchWriter(context.Background(), vectorRepo2, logger)
 	resChannel2 := make(chan WriterResults)
 	// when
 	go testParallelBatchWrite(batchWriter1, searchResultsToBeSaved1, resChannel1)
@@ -149,7 +150,7 @@ func TestBatchWriter_EachMergeHasItsOwnTimeout(t *testing.T) {
 		}
 		return ctx.Err()
 	}}
-	w, ok := newBatchWriter(repo, logger).(*batchWriter)
+	w, ok := newBatchWriter(context.Background(), repo, logger).(*batchWriter)
 	require.True(t, ok)
 	w.mergeTimeout = 200 * time.Millisecond
 
@@ -165,7 +166,7 @@ func TestBatchWriter_EachMergeHasItsOwnTimeout(t *testing.T) {
 
 func TestBatchWriter_StampsUpdateTimeAtWrite(t *testing.T) {
 	repo := &recordingVectorRepo{}
-	w := newBatchWriter(repo, logger)
+	w := newBatchWriter(context.Background(), repo, logger)
 
 	w.Start()
 	require.Nil(t, w.Store(generateSearchResultsToSave(1)[0]))
@@ -177,4 +178,98 @@ func TestBatchWriter_StampsUpdateTimeAtWrite(t *testing.T) {
 	defer repo.mu.Unlock()
 	require.Len(t, repo.merges, 1)
 	assert.GreaterOrEqual(t, repo.merges[0].UpdateTime, before)
+}
+
+func TestBatchWriter_MergesABatchConcurrentlyUpToTheLimit(t *testing.T) {
+	const limit = 4
+	var inFlight, maxInFlight atomic.Int64
+	barrier := make(chan struct{})
+	var openBarrier sync.Once
+
+	repo := &recordingVectorRepo{mergeFn: func(ctx context.Context, _ int) error {
+		n := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			cur := maxInFlight.Load()
+			if n <= cur || maxInFlight.CompareAndSwap(cur, n) {
+				break
+			}
+		}
+		if n == limit {
+			openBarrier.Do(func() { close(barrier) })
+		}
+		select {
+		case <-barrier:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	w, ok := newBatchWriter(context.Background(), repo, logger).(*batchWriter)
+	require.True(t, ok)
+	w.mergeConcurrency = limit
+	w.mergeTimeout = 2 * time.Second
+
+	w.Start()
+	for _, item := range generateSearchResultsToSave(20) {
+		require.Nil(t, w.Store(item))
+	}
+	res := w.Stop()
+
+	assert.Equal(t, int64(0), res.ErrorCount())
+	assert.Equal(t, int64(20), res.SuccessCount())
+	assert.Equal(t, int64(limit), maxInFlight.Load())
+}
+
+func TestBatchWriter_RunContextEndsTheWrites(t *testing.T) {
+	tests := []struct {
+		name             string
+		cancelBeforeStop bool
+	}{
+		{name: "cancelled before the flush", cancelBeforeStop: true},
+		{name: "cancelled during a merge", cancelBeforeStop: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			started := make(chan struct{}, 100)
+			repo := &recordingVectorRepo{mergeFn: func(ctx context.Context, _ int) error {
+				started <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+			w := newBatchWriter(runCtx, repo, logger)
+
+			w.Start()
+			items := generateSearchResultsToSave(10)
+			for _, item := range items {
+				require.Nil(t, w.Store(item))
+			}
+
+			if tt.cancelBeforeStop {
+				cancel()
+			}
+			done := make(chan WriterResults, 1)
+			go func() { done <- w.Stop() }()
+			if !tt.cancelBeforeStop {
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("no merge started")
+				}
+				cancel()
+			}
+
+			select {
+			case res := <-done:
+				assert.Equal(t, int64(len(items)), res.ErrorCount())
+				assert.Equal(t, int64(0), res.SuccessCount())
+			case <-time.After(5 * time.Second):
+				t.Fatal("Stop did not return after the run context ended")
+			}
+		})
+	}
 }
