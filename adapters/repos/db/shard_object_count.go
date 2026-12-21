@@ -21,8 +21,11 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"time"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/usecases/namespaces"
 )
 
 // objectCountFile holds the count saved at a clean teardown and a fingerprint
@@ -141,4 +144,97 @@ func objectsFingerprint(indexPath, shardName string) (uint64, error) {
 		fmt.Fprintf(h, "%s:%d;", entry.Name(), info.Size())
 	}
 	return h.Sum64(), nil
+}
+
+// backfillObjectCount counts a shard that has no instance and no trusted saved
+// count by opening only its objects bucket, and closing it saves the count.
+// ok is false, with a nil error, when the shard is loaded, busy or must stay
+// closed, or no bucket permit frees up by waitUntil, so the caller tries again
+// later. Like an idle unload it never waits on a shard lock, and readers take
+// a lazy shard it holds as cold.
+func (i *Index) backfillObjectCount(ctx context.Context, name string, waitUntil time.Time) (count int64, ok bool, err error) {
+	// before any lock, so none is held while queued for it
+	if i.bucketLoadLimiter != nil {
+		waitCtx, cancel := context.WithDeadline(ctx, waitUntil)
+		err := i.bucketLoadLimiter.Acquire(waitCtx)
+		cancel()
+		if err != nil {
+			return 0, false, ctx.Err()
+		}
+		defer i.bucketLoadLimiter.Release()
+	}
+	if !i.tryEnterRead() {
+		return 0, false, nil
+	}
+	defer i.exitRead()
+	if i.closeRequestedCause() != nil {
+		return 0, false, nil
+	}
+	if !i.shardCreateLocks.TryLock(name) {
+		return 0, false, nil
+	}
+	defer i.shardCreateLocks.Unlock(name)
+
+	var lazy *LazyLoadShard
+	switch shard := i.shards.Load(name).(type) {
+	case nil: // a COLD tenant
+	case *LazyLoadShard:
+		if !shard.mutex.TryLock() {
+			return 0, false, nil
+		}
+		defer shard.mutex.Unlock()
+		shard.unloadPhase.Store(unloadPhaseTearing)
+		defer shard.unloadPhase.Store(unloadPhaseNone)
+		// after the phase, as in TryUnload: a load that announced its wait before is seen here
+		if shard.currentShard() != nil || shard.loadBlocked || shard.loadWaiters.Load() > 0 {
+			return 0, false, nil
+		}
+		lazy = shard
+	default:
+		return 0, false, nil
+	}
+	if !i.mayOpenUnloadedShard(name) {
+		return 0, false, nil
+	}
+	// also a shard with no folder, which opening would create
+	if i.unloadedShardIsEmpty(name) {
+		return 0, true, nil
+	}
+
+	s, closeShard, err := i.openUnloadedShard(ctx, i.getClass(), name, nil)
+	if err != nil {
+		return 0, false, fmt.Errorf("open shard %q: %w", name, err)
+	}
+	count, ok = s.liveObjects.get()
+	if err := closeShard(); err != nil {
+		return 0, false, fmt.Errorf("close shard %q: %w", name, err)
+	}
+	if !ok {
+		return 0, false, fmt.Errorf("count objects of shard %q failed", name)
+	}
+	if lazy != nil {
+		// the open recovered its WAL, so a cached disk count is stale
+		lazy.unloadedCount = &count
+		lazy.coldCount.Store(count)
+	}
+	return count, true, nil
+}
+
+// mayOpenUnloadedShard is read under the shard's locks, after any wait.
+func (i *Index) mayOpenUnloadedShard(name string) bool {
+	if i.db.resourcePressureReadOnly() {
+		return false
+	}
+	if state, err := i.namespaceState(); err != nil || !namespaces.ShardsShouldBeOpen(state) {
+		return false
+	}
+	if _, held := i.heldForMovement(name); held {
+		return false
+	}
+	if m := i.db.memMonitor; m != nil {
+		if err := m.CheckMappingAndReserve(3, int(lsmkv.FlushAfterDirtyDefault.Seconds())); err != nil {
+			return false
+		}
+	}
+	return true
 }

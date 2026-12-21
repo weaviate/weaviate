@@ -214,12 +214,8 @@ func (l *LazyLoadShard) loadedShardUnlessTearing() *Shard {
 }
 
 // lockUnlessTearing takes l.mutex, or reports false without waiting while a
-// TryUnload holds it for a teardown, so the caller answers as for a cold shard.
+// TryUnload or a count backfill holds it for a cold shard, so the caller answers as for a cold shard.
 func (l *LazyLoadShard) lockUnlessTearing() bool {
-	if l.unloader() == nil {
-		l.mutex.Lock()
-		return true
-	}
 	for {
 		switch l.unloadPhase.Load() {
 		case unloadPhaseTearing:
@@ -1397,11 +1393,9 @@ func (l *LazyLoadShard) isLoaded() bool {
 	return loaded
 }
 
-// loadState is isLoaded that also reports a running TryUnload teardown, which reads as not loaded.
+// loadState is isLoaded that also reports a running TryUnload teardown or
+// count backfill, which reads as not loaded.
 func (l *LazyLoadShard) loadState() (loaded, tearing bool) {
-	if l.unloader() == nil {
-		return l.loadedShard() != nil, false
-	}
 	for {
 		switch l.unloadPhase.Load() {
 		case unloadPhaseTearing:
