@@ -137,7 +137,8 @@ func (c *Classifier) runItems(ctx context.Context, classifyItem ClassifyItemFn, 
 		workerCount = len(items)
 	}
 
-	workers := newRunWorkers(ctx, workerCount, classifyItem, params, filters, c.vectorRepo, c.logger)
+	classExists := func(class string) bool { return c.schemaGetter.ReadOnlyClass(class) != nil }
+	workers := newRunWorkers(ctx, workerCount, classifyItem, params, filters, c.vectorRepo, classExists, c.logger)
 	workers.addJobs(items)
 	res := workers.work(ctx)
 

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
+	"github.com/weaviate/weaviate/entities/versioned"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/classification"
 	"github.com/weaviate/weaviate/usecases/cluster"
@@ -47,11 +49,21 @@ import (
 
 // hookedRepo runs afterLoad once GetUnclassified has returned: the run holds
 // its copies and has written nothing yet. beforeSearch runs at the start of
-// every kNN search.
+// every kNN search, beforeMerge at the start of every Merge the run issues.
 type hookedRepo struct {
 	*db.DB
 	afterLoad    func(loaded []search.Result)
 	beforeSearch func(vector []float32)
+	beforeMerge  func(doc objects.MergeDocument)
+}
+
+func (h *hookedRepo) Merge(ctx context.Context, merge objects.MergeDocument,
+	repl *additional.ReplicationProperties, tenant string, schemaVersion uint64,
+) error {
+	if h.beforeMerge != nil {
+		h.beforeMerge(merge)
+	}
+	return h.DB.Merge(ctx, merge, repl, tenant, schemaVersion)
 }
 
 func (h *hookedRepo) AggregateNeighbors(ctx context.Context, vector []float32,
@@ -73,11 +85,35 @@ func (h *hookedRepo) GetUnclassified(ctx context.Context, class string,
 	return res, err
 }
 
+// vanishingSchema lets a test hide the class from the classifier while the
+// database keeps serving it.
+type vanishingSchema struct {
+	*fakeSchemaGetter
+	gone     atomic.Bool
+	polled   chan struct{}
+	pollOnce sync.Once
+}
+
+func newVanishingSchema(sg *fakeSchemaGetter) *vanishingSchema {
+	return &vanishingSchema{fakeSchemaGetter: sg, polled: make(chan struct{})}
+}
+
+func (v *vanishingSchema) ReadOnlyClass(name string) *models.Class {
+	if v.gone.Load() {
+		v.pollOnce.Do(func() { close(v.polled) })
+		return nil
+	}
+	return v.fakeSchemaGetter.ReadOnlyClass(name)
+}
+
 type writeBackFixture struct {
-	repo   *hookedRepo
-	sg     *fakeSchemaGetter
-	logger logrus.FieldLogger
-	ids    []strfmt.UUID
+	repo     *hookedRepo
+	sg       *fakeSchemaGetter
+	migrator *db.Migrator
+	// classifierSchema overrides what the classifier sees; the DB keeps sg.
+	classifierSchema schemaUC.SchemaGetter
+	logger           logrus.FieldLogger
+	ids              []strfmt.UUID
 }
 
 const (
@@ -101,6 +137,7 @@ func newWriteBackFixture(t *testing.T) *writeBackFixture {
 
 	mockSchemaReader := schemaUC.NewMockSchemaReader(t)
 	mockSchemaReader.EXPECT().Shards(mock.Anything).Return(shardState.AllPhysicalShards(), nil).Maybe()
+	mockSchemaReader.EXPECT().ReadOnlyVersionedClass(mock.Anything).Return(versioned.Class{}).Maybe()
 	mockSchemaReader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(className string, retryIfClassNotFound bool, readFunc func(*models.Class, *sharding.State) error) error {
 		class := &models.Class{Class: className}
 		return readFunc(class, shardState)
@@ -136,7 +173,7 @@ func newWriteBackFixture(t *testing.T) *writeBackFixture {
 	}
 	sg.schema = testSchema()
 
-	f := &writeBackFixture{repo: &hookedRepo{DB: vrepo}, sg: sg, logger: logger}
+	f := &writeBackFixture{repo: &hookedRepo{DB: vrepo}, sg: sg, migrator: migrator, logger: logger}
 
 	for _, elem := range testDataAlreadyClassified() {
 		require.Nil(t, vrepo.PutObject(context.Background(), elem.Object(), elem.Vector, nil, nil, nil, 0))
@@ -166,7 +203,11 @@ func (f *writeBackFixture) original(i int, id strfmt.UUID) *models.Object {
 func (f *writeBackFixture) run(t *testing.T) models.Classification {
 	t.Helper()
 	repo := newFakeClassificationRepo()
-	classifier := classification.New(f.sg, repo, f.repo, mocks.NewMockAuthorizer(), f.logger, nil)
+	var classifierSchema schemaUC.SchemaGetter = f.sg
+	if f.classifierSchema != nil {
+		classifierSchema = f.classifierSchema
+	}
+	classifier := classification.New(classifierSchema, repo, f.repo, mocks.NewMockAuthorizer(), f.logger, nil)
 
 	class, err := classifier.Schedule(context.Background(), nil, models.Classification{
 		Class:              "Article",
@@ -393,4 +434,64 @@ func Test_Classifier_WriteBack_KeepsUpdateTimeOfQueuedEdit(t *testing.T) {
 	assert.Equal(t, "patched", props["name"])
 	assert.NotEmpty(t, singleRef(t, props, "exactCategory").Beacon, "classification must land")
 	assert.GreaterOrEqual(t, got.Updated, editTime)
+}
+
+func Test_Classifier_WriteBack_WritesNothingAfterTheRunEnded(t *testing.T) {
+	f := newWriteBackFixture(t)
+	vs := newVanishingSchema(f.sg)
+	f.classifierSchema = vs
+
+	var (
+		mu    sync.Mutex
+		calls int
+	)
+	f.repo.beforeSearch = func([]float32) {
+		mu.Lock()
+		calls++
+		last := calls == writeBackObjects
+		mu.Unlock()
+		if !last {
+			return
+		}
+		vs.gone.Store(true)
+		select {
+		case <-vs.polled:
+		case <-time.After(10 * time.Second):
+			t.Error("the run monitor never polled the schema")
+		}
+		// the monitor cancels the run right after that poll
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	done := f.run(t)
+
+	assert.Equal(t, models.ClassificationStatusFailed, done.Status, done.Error)
+	for _, id := range f.ids {
+		got := f.get(t, id)
+		require.NotNil(t, got)
+		props := got.Schema.(map[string]interface{})
+		assert.Nil(t, props["exactCategory"], "object %s must not be classified", id)
+	}
+	assert.ElementsMatch(t, f.ids, f.unclassifiedIDs(t))
+}
+
+func Test_Classifier_WriteBack_FailsWhenTheCollectionIsDroppedDuringTheFlush(t *testing.T) {
+	f := newWriteBackFixture(t)
+	vs := newVanishingSchema(f.sg)
+	f.classifierSchema = vs
+
+	var once sync.Once
+	var dropErr error
+	f.repo.beforeMerge = func(objects.MergeDocument) {
+		once.Do(func() {
+			vs.gone.Store(true)
+			dropErr = f.migrator.DropClass(context.Background(), "Article", false)
+		})
+	}
+
+	done := f.run(t)
+
+	require.Nil(t, dropErr)
+	assert.Equal(t, models.ClassificationStatusFailed, done.Status, done.Error)
+	assert.NotEmpty(t, done.Error)
 }

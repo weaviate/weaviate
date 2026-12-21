@@ -13,6 +13,7 @@ package classification
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -60,7 +61,7 @@ func TestWriter_SimpleWrite(t *testing.T) {
 	// given
 	searchResultsToBeSaved := testDataToBeClassified()
 	vectorRepo := newFakeVectorRepoKNN(searchResultsToBeSaved, testDataAlreadyClassified())
-	batchWriter := newBatchWriter(context.Background(), vectorRepo, logger)
+	batchWriter := newBatchWriter(context.Background(), vectorRepo, classAlwaysExists, logger)
 	// when
 	batchWriter.Start()
 	for _, item := range searchResultsToBeSaved {
@@ -78,7 +79,7 @@ func TestWriter_LoadWrites(t *testing.T) {
 	searchResultsCount := 640
 	searchResultsToBeSaved := generateSearchResultsToSave(searchResultsCount)
 	vectorRepo := newFakeVectorRepoKNN(searchResultsToBeSaved, testDataAlreadyClassified())
-	batchWriter := newBatchWriter(context.Background(), vectorRepo, logger)
+	batchWriter := newBatchWriter(context.Background(), vectorRepo, classAlwaysExists, logger)
 	// when
 	batchWriter.Start()
 	for _, item := range searchResultsToBeSaved {
@@ -98,10 +99,10 @@ func TestWriter_ParallelLoadWrites(t *testing.T) {
 	searchResultsToBeSaved1 := generateSearchResultsToSave(searchResultsToBeSavedCount1)
 	searchResultsToBeSaved2 := generateSearchResultsToSave(searchResultsToBeSavedCount2)
 	vectorRepo1 := newFakeVectorRepoKNN(searchResultsToBeSaved1, testDataAlreadyClassified())
-	batchWriter1 := newBatchWriter(context.Background(), vectorRepo1, logger)
+	batchWriter1 := newBatchWriter(context.Background(), vectorRepo1, classAlwaysExists, logger)
 	resChannel1 := make(chan WriterResults)
 	vectorRepo2 := newFakeVectorRepoKNN(searchResultsToBeSaved2, testDataAlreadyClassified())
-	batchWriter2 := newBatchWriter(context.Background(), vectorRepo2, logger)
+	batchWriter2 := newBatchWriter(context.Background(), vectorRepo2, classAlwaysExists, logger)
 	resChannel2 := make(chan WriterResults)
 	// when
 	go testParallelBatchWrite(batchWriter1, searchResultsToBeSaved1, resChannel1)
@@ -119,10 +120,13 @@ func TestWriter_ParallelLoadWrites(t *testing.T) {
 
 type recordingVectorRepo struct {
 	vectorRepo
-	mu      sync.Mutex
-	merges  []objects.MergeDocument
-	mergeFn func(ctx context.Context, call int) error
+	mu       sync.Mutex
+	merges   []objects.MergeDocument
+	mergeFn  func(ctx context.Context, call int) error
+	existsFn func() (bool, error)
 }
+
+func classAlwaysExists(string) bool { return true }
 
 func (f *recordingVectorRepo) Merge(ctx context.Context, merge objects.MergeDocument,
 	_ *additional.ReplicationProperties, _ string, _ uint64,
@@ -140,6 +144,9 @@ func (f *recordingVectorRepo) Merge(ctx context.Context, merge objects.MergeDocu
 func (f *recordingVectorRepo) Exists(ctx context.Context, _ string, _ strfmt.UUID,
 	_ *additional.ReplicationProperties, _ string,
 ) (bool, error) {
+	if f.existsFn != nil {
+		return f.existsFn()
+	}
 	return true, ctx.Err()
 }
 
@@ -150,7 +157,7 @@ func TestBatchWriter_EachMergeHasItsOwnTimeout(t *testing.T) {
 		}
 		return ctx.Err()
 	}}
-	w, ok := newBatchWriter(context.Background(), repo, logger).(*batchWriter)
+	w, ok := newBatchWriter(context.Background(), repo, classAlwaysExists, logger).(*batchWriter)
 	require.True(t, ok)
 	w.mergeTimeout = 200 * time.Millisecond
 
@@ -166,7 +173,7 @@ func TestBatchWriter_EachMergeHasItsOwnTimeout(t *testing.T) {
 
 func TestBatchWriter_StampsUpdateTimeAtWrite(t *testing.T) {
 	repo := &recordingVectorRepo{}
-	w := newBatchWriter(context.Background(), repo, logger)
+	w := newBatchWriter(context.Background(), repo, classAlwaysExists, logger)
 
 	w.Start()
 	require.Nil(t, w.Store(generateSearchResultsToSave(1)[0]))
@@ -205,7 +212,7 @@ func TestBatchWriter_MergesABatchConcurrentlyUpToTheLimit(t *testing.T) {
 			return ctx.Err()
 		}
 	}}
-	w, ok := newBatchWriter(context.Background(), repo, logger).(*batchWriter)
+	w, ok := newBatchWriter(context.Background(), repo, classAlwaysExists, logger).(*batchWriter)
 	require.True(t, ok)
 	w.mergeConcurrency = limit
 	w.mergeTimeout = 2 * time.Second
@@ -241,7 +248,7 @@ func TestBatchWriter_RunContextEndsTheWrites(t *testing.T) {
 				<-ctx.Done()
 				return ctx.Err()
 			}}
-			w := newBatchWriter(runCtx, repo, logger)
+			w := newBatchWriter(runCtx, repo, classAlwaysExists, logger)
 
 			w.Start()
 			items := generateSearchResultsToSave(10)
@@ -267,9 +274,105 @@ func TestBatchWriter_RunContextEndsTheWrites(t *testing.T) {
 			case res := <-done:
 				assert.Equal(t, int64(len(items)), res.ErrorCount())
 				assert.Equal(t, int64(0), res.SuccessCount())
+				if tt.cancelBeforeStop {
+					repo.mu.Lock()
+					assert.Empty(t, repo.merges, "no merge once the run context ended")
+					repo.mu.Unlock()
+				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("Stop did not return after the run context ended")
 			}
+		})
+	}
+}
+
+func TestBatchWriter_CountsAPanickingMergeAsFailed(t *testing.T) {
+	const items = 10
+	repo := &recordingVectorRepo{mergeFn: func(_ context.Context, call int) error {
+		if call == 4 {
+			panic("merge blew up")
+		}
+		return nil
+	}}
+	w := newBatchWriter(context.Background(), repo, classAlwaysExists, logger)
+
+	w.Start()
+	for _, item := range generateSearchResultsToSave(items) {
+		require.Nil(t, w.Store(item))
+	}
+	res := w.Stop()
+
+	assert.Equal(t, int64(1), res.ErrorCount())
+	assert.Equal(t, int64(items-1), res.SuccessCount())
+	assert.NotNil(t, res.Err())
+}
+
+func TestBatchWriter_SkipsAMissingObjectOnlyInALiveRunOfAnExistingClass(t *testing.T) {
+	const items = 3
+	tests := []struct {
+		name         string
+		exists       func() (bool, error)
+		classExists  bool
+		cancelInFlow bool
+		wantErrors   int64
+	}{
+		{
+			name:        "object missing, class exists, run alive",
+			exists:      func() (bool, error) { return false, nil },
+			classExists: true,
+			wantErrors:  0,
+		},
+		{
+			name:        "object missing, class gone",
+			exists:      func() (bool, error) { return false, nil },
+			classExists: false,
+			wantErrors:  items,
+		},
+		{
+			name:         "object missing, run cancelled during the merge",
+			exists:       func() (bool, error) { return false, nil },
+			classExists:  true,
+			cancelInFlow: true,
+			wantErrors:   items,
+		},
+		{
+			name:        "object exists",
+			exists:      func() (bool, error) { return true, nil },
+			classExists: true,
+			wantErrors:  items,
+		},
+		{
+			name:        "exists check fails",
+			exists:      func() (bool, error) { return false, errors.New("exists failed") },
+			classExists: true,
+			wantErrors:  items,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			repo := &recordingVectorRepo{
+				existsFn: tt.exists,
+				mergeFn: func(context.Context, int) error {
+					if tt.cancelInFlow {
+						cancel()
+					}
+					return errors.New("merge failed")
+				},
+			}
+			w := newBatchWriter(runCtx, repo, func(string) bool { return tt.classExists }, logger)
+
+			w.Start()
+			for _, item := range generateSearchResultsToSave(items) {
+				require.Nil(t, w.Store(item))
+			}
+			res := w.Stop()
+
+			assert.Equal(t, tt.wantErrors, res.ErrorCount())
+			assert.Equal(t, int64(items)-tt.wantErrors, res.SuccessCount())
 		})
 	}
 }

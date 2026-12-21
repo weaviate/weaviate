@@ -50,6 +50,7 @@ type batchWriter struct {
 	mutex            sync.RWMutex
 	ctx              context.Context
 	vectorRepo       vectorRepo
+	classExists      func(class string) bool
 	batchItemsCount  int
 	batchObjects     []objects.MergeDocument
 	saveObjectItems  chan []objects.MergeDocument
@@ -62,10 +63,13 @@ type batchWriter struct {
 	mergeConcurrency int
 }
 
-func newBatchWriter(ctx context.Context, vectorRepo vectorRepo, logger logrus.FieldLogger) Writer {
+func newBatchWriter(ctx context.Context, vectorRepo vectorRepo, classExists func(class string) bool,
+	logger logrus.FieldLogger,
+) Writer {
 	return &batchWriter{
 		ctx:              ctx,
 		vectorRepo:       vectorRepo,
+		classExists:      classExists,
 		batchItemsCount:  0,
 		batchObjects:     []objects.MergeDocument{},
 		saveObjectItems:  make(chan []objects.MergeDocument),
@@ -130,24 +134,33 @@ func (r *batchWriter) saveObjects(items []objects.MergeDocument) {
 			return nil
 		})
 	}
-	_ = eg.WaitAndCollect(func(err error, _ ...string) {
-		r.ec.Add(err)
-		r.errorCount.Add(1)
-	})
+	_ = eg.WaitAndCollect(func(err error, _ ...string) { r.fail(err) })
+}
+
+func (r *batchWriter) fail(err error) {
+	r.ec.Add(err)
+	r.errorCount.Add(1)
 }
 
 func (r *batchWriter) saveObject(doc objects.MergeDocument) {
+	if err := r.ctx.Err(); err != nil {
+		r.fail(err)
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.ctx, r.mergeTimeout)
 	defer cancel()
 
 	doc.UpdateTime = time.Now().UnixMilli()
 	if err := r.vectorRepo.Merge(ctx, doc, nil, "", 0); err != nil {
-		// an object deleted during the run has nothing left to classify
-		if exists, existsErr := r.vectorRepo.Exists(ctx, doc.Class, doc.ID, nil, ""); existsErr == nil && !exists {
+		// An object deleted during the run has nothing left to classify. Exists
+		// also reports a dropped collection as missing, so the class is checked
+		// after it.
+		if exists, existsErr := r.vectorRepo.Exists(ctx, doc.Class, doc.ID, nil, ""); existsErr == nil && !exists &&
+			r.ctx.Err() == nil && r.classExists(doc.Class) {
 			return
 		}
-		r.ec.Add(err)
-		r.errorCount.Add(1)
+		r.fail(err)
 	}
 }
 
