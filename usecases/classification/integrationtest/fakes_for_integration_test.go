@@ -663,3 +663,7 @@ func (c *fakeReplicationClient) GetAsyncCheckpointStatus(_ context.Context, _, _
 func (f *fakeRemoteNodeClient) GetObjectCounts(ctx context.Context, hostName string, req objectcount.Request) (objectcount.Response, error) {
 	return objectcount.Response{}, nil
 }
+
+func (f *fakeRemoteNodeClient) GetObjectCountTotal(ctx context.Context, hostName string, req objectcount.TotalRequest) (objectcount.Total, error) {
+	return objectcount.Total{}, nil
+}

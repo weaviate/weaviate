@@ -100,6 +100,7 @@ func NewServer(appState *state.State) *Server {
 	mux.Handle("/cluster/users/db/", dbUsers.Users())
 	mux.Handle("/cluster/object_ttl/", objectTTL.Expired())
 	mux.Handle(objectcount.Path, objectCounts.Handler())
+	mux.Handle(objectcount.TotalPath, objectCounts.TotalHandler())
 	mux.Handle("/nodes/", monitoring.AddTracingToHTTPMiddleware(nodes.Nodes(), appState.Logger))
 	mux.Handle("/replication/rebalance/measurement", rebalanceMeasurement.Measurement())
 	mux.Handle("/indices/", monitoring.AddTracingToHTTPMiddleware(indices.Indices(), appState.Logger))

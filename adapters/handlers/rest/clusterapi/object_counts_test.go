@@ -31,6 +31,48 @@ func (f objectCountsFunc) PeerObjectCounts(req objectcount.Request) objectcount.
 	return f(req)
 }
 
+func (objectCountsFunc) ObjectCountTotal(string) (objectcount.Total, bool) {
+	return objectcount.Total{}, false
+}
+
+type objectCountTotals map[string]objectcount.Total
+
+func (objectCountTotals) PeerObjectCounts(objectcount.Request) objectcount.Response { return nil }
+
+func (t objectCountTotals) ObjectCountTotal(collection string) (objectcount.Total, bool) {
+	total, ok := t[collection]
+	return total, ok
+}
+
+func TestObjectCountTotal(t *testing.T) {
+	handler := NewObjectCounts(objectCountTotals{"C": {Count: 7, Counted: 2, Uncounted: 1}}, NewNoopAuthHandler()).TotalHandler()
+	for _, tc := range []struct {
+		name   string
+		method string
+		body   string
+		status int
+		want   string
+	}{
+		{
+			name: "answers with the total", method: http.MethodPost, body: `{"collection":"C"}`,
+			status: http.StatusOK, want: `{"count":7,"counted":2,"uncounted":1}`,
+		},
+		{name: "404 for a collection not counted yet", method: http.MethodPost, body: `{"collection":"D"}`, status: http.StatusNotFound},
+		{name: "only to a POST", method: http.MethodGet, status: http.StatusMethodNotAllowed},
+		{name: "not to a broken body", method: http.MethodPost, body: `{"collection":`, status: http.StatusBadRequest},
+		{name: "not without a collection", method: http.MethodPost, body: `{}`, status: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(tc.method, objectcount.TotalPath, strings.NewReader(tc.body)))
+			require.Equal(t, tc.status, rec.Code)
+			if tc.want != "" {
+				require.JSONEq(t, tc.want, rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestObjectCounts(t *testing.T) {
 	var got objectcount.Request
 	handler := NewObjectCounts(objectCountsFunc(func(req objectcount.Request) objectcount.Response {
@@ -71,22 +113,25 @@ func TestObjectCounts_BoundsConcurrentAnswers(t *testing.T) {
 	release := make(chan struct{})
 	releaseAll := sync.OnceFunc(func() { close(release) })
 	var answered atomic.Int32
-	server := httptest.NewServer(NewObjectCounts(objectCountsFunc(func(objectcount.Request) objectcount.Response {
+	server := httptest.NewServer(NewObjectCounts(objectCountsFunc(func(req objectcount.Request) objectcount.Response {
 		answered.Add(1)
-		<-release
+		if req.Collection == "" {
+			<-release
+		}
 		return objectcount.Response{}
 	}), NewNoopAuthHandler()).Handler())
 	t.Cleanup(server.Close)
 	t.Cleanup(releaseAll)
-	pull := func(timeout time.Duration) (int, error) {
+	post := func(timeout time.Duration, body string) (int, error) {
 		client := &http.Client{Timeout: timeout}
-		res, err := client.Post(server.URL+objectcount.Path, "application/json", strings.NewReader(`{"owner":"node1"}`))
+		res, err := client.Post(server.URL+objectcount.Path, "application/json", strings.NewReader(body))
 		if err != nil {
 			return 0, err
 		}
 		defer res.Body.Close()
 		return res.StatusCode, nil
 	}
+	pull := func(timeout time.Duration) (int, error) { return post(timeout, `{"owner":"node1"}`) }
 
 	done := make(chan int, maxConcurrentAnswers)
 	for range maxConcurrentAnswers {
@@ -101,14 +146,17 @@ func TestObjectCounts_BoundsConcurrentAnswers(t *testing.T) {
 		require.Error(t, err, "a pull past the bound waits")
 	}
 	time.Sleep(100 * time.Millisecond) // the server sees those owners leave
+	code, err := post(5*time.Second, `{"owner":"node2","collection":"C"}`)
+	require.NoError(t, err, "a request for one collection's counts does not wait for the pulls")
+	require.Equal(t, http.StatusOK, code)
 
 	releaseAll()
 	for range maxConcurrentAnswers {
 		require.Equal(t, http.StatusOK, <-done)
 	}
-	code, err := pull(5 * time.Second)
+	code, err = pull(5 * time.Second)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, code)
 	server.Close() // waits for every handler
-	require.Equal(t, int32(maxConcurrentAnswers+1), answered.Load(), "owners that gave up get no answer")
+	require.Equal(t, int32(maxConcurrentAnswers+2), answered.Load(), "owners that gave up get no answer")
 }

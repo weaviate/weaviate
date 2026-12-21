@@ -163,3 +163,50 @@ func TestRemoteNode_GetObjectCounts(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteNode_GetObjectCountTotal(t *testing.T) {
+	req := objectcount.TotalRequest{Collection: "C"}
+	for _, tc := range []struct {
+		name      string
+		status    int
+		body      string
+		want      objectcount.Total
+		wantErrAs any
+	}{
+		{
+			name:   "200 decodes the total",
+			status: http.StatusOK,
+			body:   `{"count":7,"counted":2,"uncounted":1}`,
+			want:   objectcount.Total{Count: 7, Counted: 2, Uncounted: 1},
+		},
+		{
+			name:      "404 from a node that has not counted the collection is an error",
+			status:    http.StatusNotFound,
+			body:      "collection not counted here yet",
+			wantErrAs: &enterrors.ErrUnexpectedStatusCode{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, objectcount.TotalPath, r.URL.Path)
+				var got objectcount.TotalRequest
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+				assert.Equal(t, req, got)
+				w.WriteHeader(tc.status)
+				w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			u, err := url.Parse(server.URL)
+			require.NoError(t, err)
+
+			got, err := NewRemoteNode(server.Client()).GetObjectCountTotal(context.Background(), u.Host, req)
+			if tc.wantErrAs != nil {
+				require.ErrorAs(t, err, tc.wantErrAs)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}

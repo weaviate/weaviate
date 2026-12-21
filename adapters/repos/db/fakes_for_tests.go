@@ -605,3 +605,7 @@ func (c *FakeReplicationClient) CompareHashTreeRoots(ctx context.Context, host, 
 func (f *FakeRemoteNodeClient) GetObjectCounts(ctx context.Context, hostName string, req objectcount.Request) (objectcount.Response, error) {
 	return objectcount.Response{}, nil
 }
+
+func (f *FakeRemoteNodeClient) GetObjectCountTotal(ctx context.Context, hostName string, req objectcount.TotalRequest) (objectcount.Total, error) {
+	return objectcount.Total{}, nil
+}

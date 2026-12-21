@@ -23,6 +23,10 @@ import (
 // Path is where a node answers a pull, on the internal cluster API.
 const Path = "/cluster/object_counts"
 
+// TotalPath is where a node answers for its part of a collection's total, on
+// the internal cluster API.
+const TotalPath = "/cluster/object_count_total"
+
 const (
 	// bucketSize is about how many shards a bucket holds.
 	bucketSize = 64
@@ -30,11 +34,28 @@ const (
 	maxBuckets = 1 << 20
 )
 
-// Request asks a peer for its counts of the shards Owner owns. ETags holds, by
-// collection, the ETag of each bucket of counts Owner already has from it.
+// Request asks a peer for its counts of the shards Owner owns, of Collection
+// only if set. ETags holds, by collection, the ETag of each bucket of counts
+// the asking node already has from it.
 type Request struct {
-	Owner string              `json:"owner"`
-	ETags map[string][]uint64 `json:"etags,omitempty"`
+	Owner      string              `json:"owner"`
+	Collection string              `json:"collection,omitempty"`
+	ETags      map[string][]uint64 `json:"etags,omitempty"`
+}
+
+// TotalRequest asks a node for its Total of a collection.
+type TotalRequest struct {
+	Collection string `json:"collection"`
+}
+
+// Total is a node's distinct count of the shards of a collection it owns: of
+// each, the max count over its replicas, as of the node's last pull.
+type Total struct {
+	Count int64 `json:"count"`
+	// Counted are the shards with a count from at least one replica.
+	Counted int `json:"counted"`
+	// Uncounted are the shards no replica has a count of yet.
+	Uncounted int `json:"uncounted"`
 }
 
 // Response is a peer's counts by collection. A collection is left out when the
