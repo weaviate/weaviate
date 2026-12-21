@@ -277,14 +277,23 @@ func (l *LazyLoadShard) TryUnload(ctx context.Context, req UnloadRequest) bool {
 // mark shut, or -1 if it cannot be read. No pin is left or can start, so no write
 // changes it. A disk count after the teardown would miss the memtable it
 // flushes: that segment gets the sidecar a cold count reads only at its next load.
+// An exact count the disk cannot answer falls back to the approximate one, which
+// counts a key it cannot look up as new: unknown would read as none, and usage
+// limits would let the namespace grow past its quota.
 func (l *LazyLoadShard) countBeforeTeardown(ctx context.Context, shard *Shard) int64 {
 	count, err := shard.ObjectCount(ctx)
-	if err != nil {
-		l.shardOpts.index.logger.WithField("action", "lazy_shard_unload").WithField("shard", l.shardOpts.name).
-			Warnf("count objects before the unload; the unloaded shard counts as unknown until it loads: %v", err)
-		return -1
+	if err == nil {
+		return int64(count)
 	}
-	return int64(count)
+	logger := l.shardOpts.index.logger.WithField("action", "lazy_shard_unload").WithField("shard", l.shardOpts.name)
+	if b := shard.store.Bucket(helpers.ObjectsBucketLSM); b != nil {
+		if approx, approxErr := b.CountApproximate(); approxErr == nil {
+			logger.Warnf("count objects before the unload; the unloaded shard counts the approximate %d: %v", approx, err)
+			return int64(approx)
+		}
+	}
+	logger.Warnf("count objects before the unload; the unloaded shard counts as unknown until it loads: %v", err)
+	return -1
 }
 
 // dimensionsBeforeTeardown is each target vector's raw dimensions totals of a shard
