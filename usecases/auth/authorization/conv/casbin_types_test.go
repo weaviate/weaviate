@@ -1290,6 +1290,10 @@ func TestValidVerb(t *testing.T) {
 	}
 }
 
+func TestPrefixGroupName(t *testing.T) {
+	require.Equal(t, "group:group:admins", PrefixGroupName("group:admins"))
+}
+
 // TestGetUserAndPrefix locks in that the auth-type prefix is taken from the
 // first ":" and the remainder is returned as-is. Namespaced users
 // (`<authtype>:<namespace>:<username>`) must not be rejected as malformed —
@@ -1390,6 +1394,9 @@ func TestIsOpaqueIDResource(t *testing.T) {
 		{"data/collections/Movies/shards/T/objects/*", false},
 		{"roles/editor", false},
 		{"cluster/*", false},
+		{"backups/users/urn:foo", true},
+		{"backups/roles/ns1:editor", true},
+		{"backups/collections/ns1:Movies", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.resource, func(t *testing.T) {

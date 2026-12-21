@@ -14,6 +14,7 @@ package rbac
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -934,17 +935,120 @@ func TestAudit_UnclassifiedPrincipal_DeniedAndWarns(t *testing.T) {
 	}
 }
 
+// TestAuditLoggerRouting pins which logger receives each authorization
+// decision, by the levels of the entries each logger gets.
+func TestAuditLoggerRouting(t *testing.T) {
+	namespaced := &models.Principal{Username: "alpha:alice", Namespace: "alpha", UserType: models.UserTypeInputDb}
+	operator := &models.Principal{Username: "admin-key", IsGlobalOperator: true, UserType: models.UserTypeInputDb}
+	allow := []logrus.Level{logrus.InfoLevel}
+	deny := []logrus.Level{logrus.ErrorLevel}
+
+	authorize := func(m *Manager, p *models.Principal, _ string, resources []string) error {
+		return m.Authorize(context.Background(), p, authorization.READ, resources...)
+	}
+	filter := func(m *Manager, p *models.Principal, _ string, resources []string) error {
+		_, err := m.FilterAuthorizedResources(context.Background(), p, authorization.READ, resources...)
+		return err
+	}
+	requireActive := func(m *Manager, p *models.Principal, class string, resources []string) error {
+		return m.AuthorizeAndRequireActiveNamespace(context.Background(), p, authorization.READ, class, resources...)
+	}
+
+	tests := []struct {
+		name        string
+		nsDisabled  bool
+		principal   *models.Principal
+		denied      bool
+		suspended   bool
+		brokenVerb  bool
+		call        func(m *Manager, p *models.Principal, class string, resources []string) error
+		wantAudit   []logrus.Level
+		wantRegular []logrus.Level
+	}{
+		{name: "namespaced allow", principal: namespaced, call: authorize, wantRegular: allow},
+		{name: "namespaced filter allow", principal: namespaced, call: filter, wantRegular: allow},
+		{name: "global operator allow", principal: operator, call: authorize, wantAudit: allow},
+		{name: "global operator filter allow", principal: operator, call: filter, wantAudit: allow},
+		{name: "operator flag on a namespace-disabled cluster", nsDisabled: true, principal: operator, call: authorize, wantRegular: allow},
+		{name: "namespaced denial", principal: namespaced, denied: true, call: authorize, wantAudit: deny},
+		// Authorize writes its allow to the regular logger, and the refusal goes to the audit logger.
+		{name: "namespace refusal", principal: namespaced, suspended: true, call: requireActive, wantAudit: allow, wantRegular: allow},
+		// An enforce failure logs at error level, as a denial does. namespaceAwareMatcher
+		// refuses a namespaced principal before regexMatch runs, so these rows use an
+		// operator on a namespace-disabled cluster.
+		{name: "enforce failure", nsDisabled: true, principal: operator, brokenVerb: true, call: authorize, wantAudit: deny},
+		{name: "enforce failure in filter", nsDisabled: true, principal: operator, brokenVerb: true, call: filter, wantAudit: deny},
+	}
+
+	levels := func(h *test.Hook) []logrus.Level {
+		var out []logrus.Level
+		for _, e := range h.AllEntries() {
+			out = append(out, e.Level)
+		}
+		return out
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state, class := cmd.NamespaceStateActive, "alpha:Movies"
+			if tt.suspended {
+				state = cmd.NamespaceStateSuspended
+			}
+			if tt.nsDisabled {
+				class = "Movies"
+			}
+			regular, regularHook := test.NewNullLogger()
+			audit, auditHook := test.NewNullLogger()
+			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{},
+				!tt.nsDisabled, fakeNamespaceLister{"alpha": state}, regular, audit)
+			require.NoError(t, err)
+			resources := authorization.CollectionsData(class)
+			switch {
+			case tt.brokenVerb:
+				grantBrokenAliasVerb(t, m, tt.principal.Username)
+				resources = authorization.Aliases(class, "Foo")
+			case !tt.denied:
+				grantDataRead(t, m, tt.principal.Username)
+			}
+			regularHook.Reset()
+			auditHook.Reset()
+
+			err = tt.call(m, tt.principal, class, resources)
+			require.Equal(t, tt.denied || tt.suspended || tt.brokenVerb, err != nil, "err: %v", err)
+			if tt.brokenVerb {
+				require.ErrorContains(t, err, "rbac: enforce policy")
+			}
+			require.Equal(t, tt.wantAudit, levels(auditHook), "audit logger")
+			require.Equal(t, tt.wantRegular, levels(regularHook), "regular logger")
+		})
+	}
+}
+
+// TestAuditOmitsSourceIPWhenDisabled pins that IpInAuditDisabled drops
+// source_ip from the audit line, and a client identifier adds client_identifier.
+func TestAuditOmitsSourceIPWhenDisabled(t *testing.T) {
+	ctx := context.WithValue(context.Background(), "sourceIp", "10.0.0.1")
+	ctx = context.WithValue(ctx, "clientIdentifier", "weaviate-client-python/4.10.0")
+	logger, hook := test.NewNullLogger()
+	m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true, IpInAuditDisabled: true},
+		config.Authentication{}, false, nil, logger, logger)
+	require.NoError(t, err)
+
+	alice := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}
+	require.Error(t, m.Authorize(ctx, alice, authorization.READ, authorization.CollectionsData("Movies")...))
+	entry := hook.LastEntry()
+	require.NotNil(t, entry)
+	assert.NotContains(t, entry.Data, "source_ip")
+	assert.Equal(t, "weaviate-client-python/4.10.0", entry.Data["client_identifier"])
+}
+
 // TestAuthorizeEnforceErrorOmitsStack checks that a matcher panic on a stored
 // pattern keeps casbin's goroutine stack in the log and out of the error.
 func TestAuthorizeEnforceErrorOmitsStack(t *testing.T) {
 	logger, hook := test.NewNullLogger()
 	m, err := setupTestManager(t, logger)
 	require.NoError(t, err)
-	// The authz API never stores a verb that does not compile, and casbin's
-	// regexMatch panics on one.
-	_, err = m.casbin.AddNamedPolicy("p", conv.PrefixRoleName("bad"), "aliases/collections/.*/aliases/.*", "(", authorization.AliasesDomain)
-	require.NoError(t, err)
-	require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb), []string{"bad"}))
+	grantBrokenAliasVerb(t, m, "alice")
 	principal := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}
 	resource := "aliases/collections/Movies/aliases/Foo"
 
@@ -964,6 +1068,17 @@ func TestAuthorizeEnforceErrorOmitsStack(t *testing.T) {
 		_, err := m.FilterAuthorizedResources(context.Background(), principal, authorization.READ, resource)
 		check(t, err)
 	})
+}
+
+// grantBrokenAliasVerb gives the user a role on every alias whose verb "(" does
+// not compile, so casbin's regexMatch panics and Enforce fails. The authz API
+// never stores such a verb.
+func grantBrokenAliasVerb(t *testing.T, m *Manager, username string) {
+	t.Helper()
+
+	_, err := m.casbin.AddNamedPolicy("p", conv.PrefixRoleName("bad"), "aliases/collections/.*/aliases/.*", "(", authorization.AliasesDomain)
+	require.NoError(t, err)
+	require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId(username, authentication.AuthTypeDb), []string{"bad"}))
 }
 
 func setupTestManager(t *testing.T, logger *logrus.Logger) (*Manager, error) {
@@ -987,7 +1102,7 @@ func setupTestManager(t *testing.T, logger *logrus.Logger) (*Manager, error) {
 		Enabled: true,
 	}
 
-	return New(policyPath, conf, config.Authentication{OIDC: config.OIDC{Enabled: true}, APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, false, nil, logger)
+	return New(policyPath, conf, config.Authentication{OIDC: config.OIDC{Enabled: true}, APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, false, nil, logger, logger)
 }
 
 // setupTestManagerWithStaticUsers is setupTestManager with a caller-chosen
@@ -1007,7 +1122,7 @@ func setupTestManagerWithAPIKey(t *testing.T, logger *logrus.Logger, apiKey conf
 
 	return New(filepath.Join(rbacDir, "policy.csv"), rbacconf.Config{Enabled: true},
 		config.Authentication{OIDC: config.OIDC{Enabled: true}, APIKey: apiKey},
-		false, nil, logger)
+		false, nil, logger, logger)
 }
 
 // fakeNamespaceLister reports a fixed namespace set and each namespace's state,
@@ -1063,7 +1178,7 @@ func setupNSEnabledTestManagerWithLister(t *testing.T, logger *logrus.Logger, li
 
 	return New(policyPath, rbacconf.Config{Enabled: true},
 		config.Authentication{OIDC: config.OIDC{Enabled: true}, APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}},
-		true, lister, logger)
+		true, lister, logger, logger)
 }
 
 // TestNarrowedViewerVsReadOnly_ClusterReadDenied asserts enforcement of
@@ -1343,6 +1458,53 @@ func TestAuthorize_DenialKeepsGroupGrants(t *testing.T) {
 	}
 }
 
+// TestGroupRolesMatchExactClaim checks that a token's group holds only the roles
+// of the group with that exact name, configured or assigned, and that IsRootUser
+// agrees with casbin.
+func TestGroupRolesMatchExactClaim(t *testing.T) {
+	tests := []struct {
+		name          string
+		rootGroup     string
+		assignedGroup string
+		claim         string
+		wantRole      string
+	}{
+		{name: "root group, prefixed claim", rootGroup: "admins", claim: "group:admins"},
+		{name: "root group configured with the prefix", rootGroup: "group:admins", claim: "group:admins", wantRole: authorization.Root},
+		{name: "root group configured with the prefix, bare claim", rootGroup: "group:admins", claim: "admins"},
+		{name: "assigned group", assignedGroup: "admins", claim: "admins", wantRole: authorization.Admin},
+		{name: "assigned group, prefixed claim", assignedGroup: "admins", claim: "group:admins"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			conf := rbacconf.Config{Enabled: true, RootGroups: []string{tt.rootGroup}}
+			conf.DropBlankEntries()
+			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), conf, config.Authentication{OIDC: config.OIDC{Enabled: true}}, false, nil, logger, logger)
+			require.NoError(t, err)
+			if tt.assignedGroup != "" {
+				require.NoError(t, m.AddRolesForUser(conv.PrefixGroupName(tt.assignedGroup), []string{authorization.Admin}))
+			}
+
+			principal := &models.Principal{Username: "alice", Groups: []string{tt.claim}, UserType: models.UserTypeInputOidc}
+			allowed, err := m.checkPermissions(principal, authorization.CollectionsMetadata("Movies")[0], authorization.DELETE)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantRole != "", allowed)
+
+			roles, err := m.GetRolesForUserOrGroup(tt.claim, authentication.AuthTypeOIDC, true)
+			require.NoError(t, err)
+			var wantRoles []string
+			if tt.wantRole != "" {
+				wantRoles = []string{tt.wantRole}
+			}
+			assert.ElementsMatch(t, wantRoles, slices.Collect(maps.Keys(roles)))
+
+			assert.Equal(t, tt.wantRole == authorization.Root, conf.IsRootUser(principal.Username, principal.Groups))
+		})
+	}
+}
+
 // TestTenantGrantDoesNotReachCollection checks that a tenant grant whose
 // pattern also matches the collection-level "#" updates and deletes tenants,
 // never the collection itself, for global and namespace-confined callers.
@@ -1353,7 +1515,7 @@ func TestTenantGrantDoesNotReachCollection(t *testing.T) {
 		for _, namespace := range []string{"", "customer1"} {
 			t.Run(tc.tenantPattern+"/namespace="+namespace, func(t *testing.T) {
 				logger, _ := test.NewNullLogger()
-				m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, namespace != "", nil, logger)
+				m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, namespace != "", nil, logger, logger)
 				require.NoError(t, err)
 				var perms []*models.Permission
 				for _, action := range []string{authorization.UpdateTenants, authorization.DeleteTenants} {
@@ -1408,7 +1570,7 @@ func TestNamespacedAdminCoversBuiltInRoles(t *testing.T) {
 	for _, role := range []string{authorization.Viewer, authorization.Admin} {
 		t.Run(role, func(t *testing.T) {
 			logger, _ := test.NewNullLogger()
-			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, true, nil, logger)
+			m, err := New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, true, nil, logger, logger)
 			require.NoError(t, err)
 			require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb), []string{authorization.Admin}))
 			alice := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb, Namespace: "customer1"}

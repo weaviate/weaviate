@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/KimMachineGun/automemlimit/memlimit"
@@ -248,7 +249,8 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	config.ServerVersion = build.Version
 
 	collectorRef := &idleShardCollectorRef{}
-	appState := startupRoutine(ctx, serverShutdownCtx, options, collectorRef)
+	raftAuth := &raftAuthRef{}
+	appState := startupRoutine(ctx, serverShutdownCtx, options, collectorRef, raftAuth)
 
 	// Initialize OpenTelemetry tracing
 	if err := opentelemetry.Init(appState.Logger); err != nil {
@@ -454,8 +456,8 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		SeparateObjectsCompactions:          appState.ServerConfig.Config.Persistence.LSMSeparateObjectsCompactions,
 		MaxSegmentSize:                      appState.ServerConfig.Config.Persistence.LSMMaxSegmentSize,
 		CycleManagerRoutinesFactor:          appState.ServerConfig.Config.Persistence.LSMCycleManagerRoutinesFactor,
-		IndexRangeableInMemory:              appState.ServerConfig.Config.Persistence.IndexRangeableInMemory,
 		IndexRangeableInMemoryProps:         appState.ServerConfig.Config.Persistence.IndexRangeableInMemoryProps,
+		IndexFilterableMMapProps:            appState.ServerConfig.Config.Persistence.IndexFilterableMMapProps,
 		RootPath:                            appState.ServerConfig.Config.Persistence.DataPath,
 		QueryLimit:                          appState.ServerConfig.Config.QueryDefaults.Limit,
 		QueryMaximumResults:                 appState.ServerConfig.Config.QueryMaximumResults,
@@ -570,13 +572,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	vectorRepo = repo
 	// migrator = vectorMigrator
 	explorer := traverser.NewExplorer(repo, appState.Logger, appState.Modules, traverser.NewMetrics(appState.Metrics), appState.ServerConfig.Config)
-	schemaRepo := schemarepo.NewStore(appState.ServerConfig.Config.Persistence.DataPath, appState.Logger)
-	if err = schemaRepo.Open(); err != nil {
-		appState.Logger.
-			WithField("action", "startup").
-			Fatalf("could not initialize schema repo: %v", err)
-		os.Exit(1)
-	}
 
 	localClassifierRepo, err := classifications.NewRepo(
 		appState.ServerConfig.Config.Persistence.DataPath, appState.Logger,
@@ -624,6 +619,9 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	namespacesController := appState.NamespacesController
 
 	dropVectorDetector := db.NewDropVectorIndexDetector(appState.Logger)
+	retirePreRaftSchema := func(hasRaftState bool) (bool, error) {
+		return schemarepo.RetirePreRaftSchema(dataPath, hasRaftState, appState.Logger)
+	}
 	rConfig := rCluster.Config{
 		WorkDir:                     filepath.Join(dataPath, config.DefaultRaftDir),
 		NodeID:                      nodeName,
@@ -645,6 +643,8 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		MetadataOnlyVoters:          appState.ServerConfig.Config.Raft.MetadataOnlyVoters,
 		EnableOneNodeRecovery:       appState.ServerConfig.Config.Raft.EnableOneNodeRecovery,
 		ForceOneNodeRecovery:        appState.ServerConfig.Config.Raft.ForceOneNodeRecovery,
+		RaftAuthSecret:              appState.ServerConfig.Config.Raft.AuthSecret,
+		RaftAuthEnforce:             appState.ServerConfig.Config.Raft.AuthEnforce,
 		SelfRecoveryEnabled:         appState.ServerConfig.Config.Replication.SelfRecoveryEnabled,
 		WipedJoinerBarrierTimeout:   appState.ServerConfig.Config.Replication.SelfRecoveryBarrierTimeout,
 		DB:                          nil,
@@ -653,7 +653,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		NodeSelector:                appState.Cluster,
 		Logger:                      appState.Logger,
 		IsLocalHost:                 appState.ServerConfig.Config.Cluster.Localhost,
-		LoadLegacySchema:            schemaRepo.LoadLegacySchema,
+		RetirePreRaftSchema:         retirePreRaftSchema,
 		TelemetryEnabled:            telemetryEnabled(appState),
 		RBAC:                        appState.RBAC,
 		DynamicUserController:       appState.APIKey.Dynamic,
@@ -713,6 +713,9 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	}
 
 	appState.ClusterService = rCluster.New(rConfig, appState.GRPCServerMetrics)
+	// Set this before ClusterService.Open. Then a setting change made after
+	// the first Raft connection always reaches the guard.
+	raftAuth.set(appState.ClusterService.ApplyRaftAuthSetting)
 	migrator.SetCluster(appState.ClusterService.Raft)
 	appState.ClusterService.SetInflightDrainer(repo.WaitForLocalInflightWrites)
 
@@ -766,14 +769,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 
 	offloadmod, _ := appState.Modules.OffloadBackend("offload-s3")
 
-	collectionRetrievalStrategyConfigFlag := configRuntime.NewFeatureFlag(
-		configRuntime.CollectionRetrievalStrategyLDKey,
-		string(configRuntime.LeaderOnly),
-		appState.LDIntegration,
-		configRuntime.CollectionRetrievalStrategyEnvVariable,
-		appState.Logger,
-	)
-
 	// Created here (not in the DTM wiring) so it can be injected into the schema
 	// manager at construction, and so the edit-op liveness provider is installed
 	// before ClusterService.Open drives restore-time shard loads.
@@ -786,12 +781,11 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		appState.ClusterService.Raft,
 		appState.ClusterService.SchemaReader(),
 		executor,
-		schemaRepo,
 		appState.Logger, appState.Authorizer, &appState.ServerConfig.Config.SchemaHandlerConfig, appState.ServerConfig.Config,
 		vectorIndex.ParseAndValidateConfig, appState.Modules, inverted.ValidateConfig,
 		appState.Modules, appState.Cluster,
 		offloadmod, *schemaParser,
-		collectionRetrievalStrategyConfigFlag,
+		configRuntime.CollectionRetrievalStrategyFromEnv(appState.Logger),
 		appState.NamespacesController,
 		dropVectorEnqueuer,
 		appState.NamespaceQualifier,
@@ -822,6 +816,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	repo.SetSchemaGetter(appState.SchemaManager)
 	repo.SetTenantsActivityManager(appState.SchemaManager)
 	repo.SetRaftMembership(appState.ClusterService.Raft)
+	repo.SetNodeReady(appState.ClusterService.Ready)
 
 	// initialize needed services after all components are ready
 	postInitModules(appState)
@@ -1726,9 +1721,7 @@ func shutdownHooks(d shutdownHooksConfig) (func(), func()) {
 			case <-stopped:
 				d.Report.Clients().GRPCStopped(stopTook, false)
 			case <-time.After(d.Timeout):
-				// Stop is not awaited: it blocks while GracefulStop waits on a
-				// handler that ignores ctx after its client disconnected
-				// (grpc/grpc-go#9393; fix #9394 targets v1.85.0).
+				// Stop is not awaited, so that it cannot delay Shutdown past Timeout.
 				d.Logger.Warn("grpc graceful stop timed out, forcing stop without waiting")
 				enterrors.GoWrapper(d.Server.Stop, d.Logger)
 				d.Report.Clients().GRPCStopped(time.Since(start), true)
@@ -1809,7 +1802,7 @@ func startExportScheduler(appState *state.State) *exportusecase.Scheduler {
 }
 
 // TODO: Split up and don't write into global variables. Instead return an appState
-func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.CommandLineOptionsGroup, collectorRef *idleShardCollectorRef) *state.State {
+func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.CommandLineOptionsGroup, collectorRef *idleShardCollectorRef, raftAuth *raftAuthRef) *state.State {
 	appState := &state.State{}
 
 	logger := logger()
@@ -1818,15 +1811,10 @@ func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.Comman
 	logger.WithField("action", "startup").WithField("startup_time_left", timeTillDeadline(ctx)).
 		Debug("created startup context, nothing done so far")
 
-	ldInteg, err := configRuntime.ConfigureLDIntegration()
-	if err != nil {
-		logger.WithField("action", "startup").Infof("Feature flag LD integration disabled: %s", err)
-	}
-	appState.LDIntegration = ldInteg
 	// Load the config using the flags
 	serverConfig := &config.WeaviateConfig{}
 	appState.ServerConfig = serverConfig
-	err = serverConfig.LoadConfig(options, logger)
+	err := serverConfig.LoadConfig(options, logger)
 	if err != nil {
 		logger.WithField("action", "startup").Errorf("could not load config: %v", err)
 		logger.Exit(1)
@@ -1926,7 +1914,7 @@ func startupRoutine(ctx, serverShutdownCtx context.Context, options *swag.Comman
 	}
 
 	// Initialize runtime config hooks and start runtime config background process
-	postInitRuntimeOverrides(appState, serverShutdownCtx, runtimeConfigManager, collectorRef)
+	postInitRuntimeOverrides(appState, serverShutdownCtx, runtimeConfigManager, collectorRef, raftAuth)
 
 	return appState
 }
@@ -2869,7 +2857,7 @@ func initRuntimeOverrides(appState *state.State, registerer prometheus.Registere
 		cm, err := configRuntime.NewConfigManager(
 			appState.ServerConfig.Config.RuntimeOverrides.Path,
 			config.NewRuntimeConfigParser(appState.Logger),
-			config.UpdateRuntimeConfig,
+			config.NewRuntimeConfigUpdater(&appState.ServerConfig.Config),
 			registered,
 			appState.ServerConfig.Config.RuntimeOverrides.LoadInterval,
 			appState.Logger,
@@ -2906,10 +2894,31 @@ func mergeRuntimeHooks(dst, src map[string]func() error) error {
 	return nil
 }
 
+// raftAuthRef passes the cluster service's Raft.ApplyRaftAuthSetting to the
+// runtime-config hook. The hook is built before the cluster service exists.
+type raftAuthRef struct {
+	apply atomic.Pointer[func()]
+}
+
+// set makes every later hook call run apply.
+func (r *raftAuthRef) set(apply func()) {
+	r.apply.Store(&apply)
+}
+
+// hook applies a change of RAFT_AUTH_ENFORCE to the open connections. Before
+// set, it does nothing. That is safe because set runs before
+// ClusterService.Open, so no Raft connection exists yet.
+func (r *raftAuthRef) hook() error {
+	if apply := r.apply.Load(); apply != nil {
+		(*apply)()
+	}
+	return nil
+}
+
 // runtimeConfigHooks builds every hook the runtime config manager fires. The
 // cron jobs' hooks merge in last, so the guard in mergeRuntimeHooks sees every
 // key registered by hand ahead of them.
-func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context, collectorRef *idleShardCollectorRef) (map[string]func() error, error) {
+func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context, collectorRef *idleShardCollectorRef, raftAuth *raftAuthRef) (map[string]func() error, error) {
 	hooks := make(map[string]func() error)
 	if appState.ServerConfig.Config.Authentication.OIDC.Enabled {
 		hooks["OIDC"] = appState.OIDC.Init
@@ -2952,6 +2961,10 @@ func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context
 	hooks["DefaultVectorIndexType"] = restrictionHook
 	hooks["DefaultQuantization"] = restrictionHook
 
+	// The key is the field's full name. The key "Raft" alone would also fire
+	// on RaftDrainSleep and RaftTimoutsMultiplier.
+	hooks["RaftAuthEnforce"] = raftAuth.hook
+
 	// The hooks are built before the DB exists, so registration follows the license mode, not appState.DB.
 	if err := mergeRuntimeHooks(hooks, idleShardCollectorHooks(idleShardCollectorModeFor(appState.ServerConfig.Config), collectorRef)); err != nil {
 		return nil, err
@@ -2964,7 +2977,7 @@ func runtimeConfigHooks(appState *state.State, serverShutdownCtx context.Context
 }
 
 // postInitRuntimeOverrides registers hooks and starts runtime config background process
-func postInitRuntimeOverrides(appState *state.State, serverShutdownCtx context.Context, cm *configRuntime.ConfigManager[config.WeaviateRuntimeConfig], collectorRef *idleShardCollectorRef) {
+func postInitRuntimeOverrides(appState *state.State, serverShutdownCtx context.Context, cm *configRuntime.ConfigManager[config.WeaviateRuntimeConfig], collectorRef *idleShardCollectorRef, raftAuth *raftAuthRef) {
 	if appState.ServerConfig.Config.RuntimeOverrides.Enabled && cm != nil {
 		// register any additional runtime configs
 		if appState.Modules.UsageEnabled() {
@@ -2982,7 +2995,7 @@ func postInitRuntimeOverrides(appState *state.State, serverShutdownCtx context.C
 				registered.UsageVerifyPermissions = appState.ServerConfig.Config.Usage.VerifyPermissions
 			})
 		}
-		hooks, err := runtimeConfigHooks(appState, serverShutdownCtx, collectorRef)
+		hooks, err := runtimeConfigHooks(appState, serverShutdownCtx, collectorRef, raftAuth)
 		if err != nil {
 			appState.Logger.WithField("action", "startup").
 				Fatalf("cannot register cron runtime config hooks: %v", err)

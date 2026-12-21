@@ -34,7 +34,6 @@ import (
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/cluster/replication/changelog"
 	"github.com/weaviate/weaviate/cluster/router/types"
-	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/backup"
@@ -71,8 +70,8 @@ type LazyLoadShard struct {
 	// coldCount mirrors unloadedCount, -1 while unknown, for readers that must not take mutex; an
 	// idle unload sets it before its teardown, see countBeforeTeardown.
 	coldCount atomic.Int64
-	// savedDims is each target vector's raw dimensionality at the last idle unload, nil while unknown; reset like coldCount.
-	savedDims        atomic.Pointer[map[string]usagetypes.Dimensionality]
+	// savedDims is each target vector's raw dimensions totals at the last idle unload, nil while unknown; reset like coldCount.
+	savedDims        atomic.Pointer[map[string]shardusage.DimensionsTotals]
 	mutex            sync.Mutex
 	memMonitor       memwatch.AllocChecker
 	shardLoadLimiter *loadlimiter.LoadLimiter
@@ -91,10 +90,6 @@ type LazyLoadShard struct {
 	unloadPhase atomic.Int32
 	// loadWaiters counts isLoaded calls about to wait on mutex; TryUnload refuses while any does.
 	loadWaiters atomic.Int32
-	// unloadMarkedHook, set only by tests, runs inside TryUnload once shardCreateLocks is released.
-	unloadMarkedHook func()
-	// unloadCountHook, set only by tests, runs inside TryUnload just before it counts the shard it is about to mark shut.
-	unloadCountHook func()
 	// idleUnloaded is set from a TryUnload's teardown until a load publishes the shard again; see coldStatus.
 	idleUnloaded atomic.Bool
 	// savedManualReadOnly is the last TryUnload's user-set READONLY, which the next load restores.
@@ -110,12 +105,6 @@ type LazyLoadShard struct {
 	reloadMu sync.Mutex
 	// reload is the background reload of an idle-unloaded shard that requests wait on, nil when none runs.
 	reload *reloadFlight
-	// reloadFlightHook, set only by tests, runs first in a reload flight's goroutine.
-	reloadFlightHook func()
-	// reloadDoneHook, set only by tests, runs once a flight is cleared, before its waiters wake.
-	reloadDoneHook func()
-	// coldReadHook, set only by tests, runs once a lock-free count or status read resolved the shard as unloaded.
-	coldReadHook func()
 }
 
 // reloadFlight is one background reload; err is set before done closes.
@@ -575,10 +564,10 @@ func (l *LazyLoadShard) idleUnloadedCompressed() bool {
 	return false
 }
 
-// idleUnloadedDimensionality is each target vector's raw dimensionality of a
+// idleUnloadedDimensionality is each target vector's raw dimensions totals of a
 // shard an idle unload closed, read lock-free; ok is false for any other shard
 // and while the figures are unknown.
-func (l *LazyLoadShard) idleUnloadedDimensionality() (dims map[string]usagetypes.Dimensionality, ok bool) {
+func (l *LazyLoadShard) idleUnloadedDimensionality() (dims map[string]shardusage.DimensionsTotals, ok bool) {
 	if !l.idleUnloaded.Load() {
 		return nil, false
 	}
@@ -587,13 +576,6 @@ func (l *LazyLoadShard) idleUnloadedDimensionality() (dims map[string]usagetypes
 		return nil, false
 	}
 	return *saved, true
-}
-
-// afterColdRead runs shard's coldReadHook, if any.
-func afterColdRead(shard ShardLike) {
-	if l, ok := shard.(*LazyLoadShard); ok && l.coldReadHook != nil {
-		l.coldReadHook()
-	}
 }
 
 // markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty.
@@ -1079,11 +1061,12 @@ func (l *LazyLoadShard) Dimensions(ctx context.Context, targetVector string) (in
 
 	// For unloaded shards, get dimensions from unloaded shard/tenant calculation
 	idx := l.shardOpts.index
-	dimensionality, err := shardusage.CalculateUnloadedDimensionsUsage(ctx, idx.logger, idx.path(), l.shardOpts.name, targetVector)
+	opts := dimensionsScanOpts(idx.vectorIndexConfig(targetVector))
+	scan, err := shardusage.CalculateUnloadedDimensionsUsage(ctx, idx.logger, idx.path(), l.shardOpts.name, targetVector, opts)
 	if err != nil {
 		return 0, err
 	}
-	return dimensionality.Count * dimensionality.Dimensions, nil
+	return scan.TotalDimensions(), nil
 }
 
 func (l *LazyLoadShard) QuantizedDimensions(ctx context.Context, targetVector string, segments int) (int, error) {
@@ -1350,10 +1333,6 @@ func (l *LazyLoadShard) batchDeleteObject(ctx context.Context, id strfmt.UUID, d
 
 func (l *LazyLoadShard) putObjectLSM(ctx context.Context, object *storobj.Object, idBytes []byte) (objectInsertStatus, error) {
 	return l.mustLoad(context.Background()).putObjectLSM(ctx, object, idBytes)
-}
-
-func (l *LazyLoadShard) mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument, idBytes []byte) (mutableMergeResult, error) {
-	return l.mustLoad(context.Background()).mutableMergeObjectLSM(ctx, merge, idBytes)
 }
 
 func (l *LazyLoadShard) updatePropertySpecificIndices(ctx context.Context, object *storobj.Object, status objectInsertStatus) error {

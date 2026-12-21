@@ -148,6 +148,24 @@ func (f failingShutdownVectorIndex) Shutdown(ctx context.Context) error {
 	return errors.Join(f.VectorIndex.Shutdown(ctx), errors.New("injected vector index shutdown failure"))
 }
 
+// flushingVectorIndex runs onFlush first in Flush, which of the shard's code only its teardown calls, once the shard is marked shut.
+type flushingVectorIndex struct {
+	VectorIndex
+	onFlush func()
+}
+
+func (f flushingVectorIndex) Flush() error {
+	f.onFlush()
+	return f.VectorIndex.Flush()
+}
+
+func onTeardownFlush(t *testing.T, l *LazyLoadShard, onFlush func()) {
+	t.Helper()
+	replaceLegacyVectorIndex(t, l.currentShard(), func(v VectorIndex) VectorIndex {
+		return flushingVectorIndex{VectorIndex: v, onFlush: onFlush}
+	})
+}
+
 func replaceLegacyVectorIndex(t *testing.T, s *Shard, wrap func(VectorIndex) VectorIndex) func() {
 	t.Helper()
 	slot, ok := s.vectors.get("")
@@ -415,9 +433,9 @@ func TestLazyLoadShard_TryUnloadReleasesAdmissionBeforeTheStatusRead(t *testing.
 	done := make(chan bool, 1)
 	enterrors.GoWrapper(func() { done <- f.lazy.TryUnload(testCtx(), UnloadRequest{}) }, f.index.logger)
 
-	require.Eventually(t, func() bool { return f.lazy.unloadPhase.Load() == unloadPhaseTearing }, 5*time.Second, time.Millisecond,
-		"a blocked status read must not hold the deciding phase")
-	require.True(t, f.index.shardCreateLocks.TryLock(f.name), "a blocked status read must not hold shard-create admission")
+	awaitState(func() bool {
+		return f.lazy.unloadPhase.Load() == unloadPhaseTearing && f.index.shardCreateLocks.TryLock(f.name)
+	})
 	f.index.shardCreateLocks.Unlock(f.name)
 	unlock()
 	require.True(t, <-done)

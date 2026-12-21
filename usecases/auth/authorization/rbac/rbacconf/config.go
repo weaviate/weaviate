@@ -73,38 +73,39 @@ func validateGrants(setting string, entries []string, subject func(string) strin
 	return nil
 }
 
-// NormalizeGroups drops blank configured groups, which casbin never binds, and
-// removes the "group:" prefix where the remainder binds the same casbin subject,
-// so validateRootGroup matches the bare name. It returns the entries it trimmed.
-func (c *Config) NormalizeGroups() []string {
-	var trimmed []string
-	for _, groups := range []*[]string{&c.RootGroups, &c.ReadOnlyGroups, &c.MetadataGroups} {
-		*groups = slices.DeleteFunc(*groups, func(group string) bool { return strings.TrimSpace(group) == "" })
-		for i, group := range *groups {
-			bare, ok := strings.CutPrefix(group, conv.OIDC_GROUP_NAME_PREFIX)
-			if ok && strings.TrimSpace(bare) != "" && !strings.HasPrefix(bare, conv.OIDC_GROUP_NAME_PREFIX) {
-				trimmed = append(trimmed, group)
-				(*groups)[i] = bare
+// DropBlankEntries drops blank configured users and groups, e.g. from a trailing
+// comma, which casbin never binds.
+func (c *Config) DropBlankEntries() {
+	for _, entries := range []*[]string{&c.RootUsers, &c.AdminUsers, &c.ViewerUsers, &c.RootGroups, &c.ReadOnlyGroups, &c.MetadataGroups} {
+		*entries = slices.DeleteFunc(*entries, func(entry string) bool { return strings.TrimSpace(entry) == "" })
+	}
+}
+
+// PrefixedGroups returns the configured groups that start with "group:". Each
+// names the OIDC group with that exact name, prefix included.
+func (c Config) PrefixedGroups() []string {
+	var prefixed []string
+	for _, groups := range [][]string{c.RootGroups, c.ReadOnlyGroups, c.MetadataGroups} {
+		for _, group := range groups {
+			if strings.HasPrefix(group, conv.OIDC_GROUP_NAME_PREFIX) {
+				prefixed = append(prefixed, group)
 			}
 		}
 	}
-	return trimmed
+	return prefixed
 }
 
 // IsRootUser reports whether a principal with the given username and groups
 // would be granted the root role via the static RootUsers/RootGroups
 // bindings. username must be the same form casbin sees — i.e. the
-// namespace-qualified name on namespace-enabled clusters. RootGroups must
-// have been through NormalizeGroups.
+// namespace-qualified name on namespace-enabled clusters. Blank configured
+// entries, e.g. from a trailing comma, match nobody, as applyPredefinedRoles
+// never binds them.
 func (c Config) IsRootUser(username string, groups []string) bool {
 	for _, group := range groups {
-		// Casbin compares conv.PrefixGroupName forms, which are equal exactly when the names are equal after one trim.
-		claim := conv.TrimGroupNamePrefix(group)
-		for _, root := range c.RootGroups {
-			if claim == conv.TrimGroupNamePrefix(root) {
-				return true
-			}
+		if strings.TrimSpace(group) != "" && slices.Contains(c.RootGroups, group) {
+			return true
 		}
 	}
-	return slices.Contains(c.RootUsers, username)
+	return strings.TrimSpace(username) != "" && slices.Contains(c.RootUsers, username)
 }

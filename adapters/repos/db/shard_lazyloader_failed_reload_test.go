@@ -90,7 +90,7 @@ func TestIdleUnloadSavesOrForgetsItsFigures(t *testing.T) {
 		}},
 		{name: "context ending mid-capture still saves the figures", run: func(t *testing.T, f *unloadFixture) {
 			ctx, cancel := context.WithCancel(testCtx())
-			f.lazy.unloadCountHook = cancel
+			cancel()
 			require.True(t, f.lazy.TryUnload(ctx, UnloadRequest{}))
 			require.EqualValues(t, idleDimsObjects, f.lazy.coldCount.Load())
 			require.NotNil(t, f.lazy.savedDims.Load())

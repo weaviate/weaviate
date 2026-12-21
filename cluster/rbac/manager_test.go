@@ -34,7 +34,7 @@ func newTestManager(t *testing.T) *Manager {
 
 func newTestManagerWithNamespaces(t *testing.T, namespaces rbac.NamespaceLister) *Manager {
 	t.Helper()
-	authZ, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, true, namespaces, logrus.New())
+	authZ, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, true, namespaces, logrus.New(), logrus.New())
 	require.NoError(t, err)
 	return NewManager(authZ, config.Authentication{}, logrus.New())
 }
@@ -208,7 +208,7 @@ func TestAddRolesForUser(t *testing.T) {
 	t.Run("an env admin grant entry replays into a restart without the env var", func(t *testing.T) {
 		authNconf := config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"alice"}}}
 		boot := func(conf rbacconf.Config) *Manager {
-			authZ, err := rbac.New(t.TempDir(), conf, authNconf, false, nil, logrus.New())
+			authZ, err := rbac.New(t.TempDir(), conf, authNconf, false, nil, logrus.New(), logrus.New())
 			require.NoError(t, err)
 			return NewManager(authZ, authNconf, logrus.New())
 		}

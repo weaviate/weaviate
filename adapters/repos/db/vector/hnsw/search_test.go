@@ -82,16 +82,10 @@ func TestNilCheckOnPartiallyCleanedNode(t *testing.T) {
 			{0, 1, 2},
 		})
 		vectorIndex.nodes = []*vertex{
-			{
-				// must be on a non-zero layer for this bug to occur
-				level:       1,
-				connections: *conns1,
-			},
+			// must be on a non-zero layer for this bug to occur
+			vertexWithConnections(1, conns1),
 			nil, // corrupt node
-			{
-				level:       0,
-				connections: *conns2,
-			},
+			vertexWithConnections(0, conns2),
 		}
 	})
 
@@ -576,7 +570,7 @@ func TestRescoreBoundsCandidates(t *testing.T) {
 			if test.keepAll {
 				expectedReads = test.candidates
 			}
-			expectedIDs, _ := testinghelpers.BruteForce(logger, vectors[:expectedReads], queries[0],
+			_, expectedDists := testinghelpers.BruteForce(logger, vectors[:expectedReads], queries[0],
 				min(test.k, expectedReads), distFn)
 
 			var reads atomic.Int64
@@ -600,12 +594,19 @@ func TestRescoreBoundsCandidates(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, int64(expectedReads), reads.Load(), "uncompressed vector reads")
 
-			resultIDs := make([]uint64, res.Len())
+			// distances are compared, not ids: two random vectors can be at
+			// the same distance, and their order is then not defined
+			resultDists := make([]float32, res.Len())
+			seen := make(map[uint64]struct{}, res.Len())
 			for res.Len() > 0 {
 				item := res.Pop()
-				resultIDs[res.Len()] = item.ID
+				resultDists[res.Len()] = item.Dist
+				require.Less(t, item.ID, uint64(expectedReads), "result is one of the rescored candidates")
+				assert.Equal(t, distFn(queries[0], vectors[item.ID]), item.Dist, "distance of id %d", item.ID)
+				seen[item.ID] = struct{}{}
 			}
-			assert.Equal(t, expectedIDs, resultIDs)
+			assert.Len(t, seen, len(resultDists), "results are distinct")
+			assert.Equal(t, expectedDists, resultDists)
 		})
 	}
 }

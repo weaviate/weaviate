@@ -17,8 +17,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync/atomic"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
@@ -279,7 +277,7 @@ func (s *Shard) CleanStalePartialReindexState(ctx context.Context, propName, ind
 	loaded := s.store.GetBucketsByName()
 	var shutDown []string
 	for bucketName := range loaded {
-		if !isSidecarDirOf(bucketName, mainBucketName) {
+		if !schema.IsSidecarDirOf(bucketName, mainBucketName) {
 			continue
 		}
 		if committed.preservesBucket(bucketName) {
@@ -339,7 +337,7 @@ func (s *Shard) cleanStaleSidecarDirs(ctx context.Context, mainBucketName string
 ) {
 	keep := map[string]bool{}
 	for bucketName := range s.store.GetBucketsByName() {
-		if !isSidecarDirOf(bucketName, mainBucketName) {
+		if !schema.IsSidecarDirOf(bucketName, mainBucketName) {
 			continue
 		}
 		if key, prop, ok := committed.mirrorFor(bucketName); ok {
@@ -371,7 +369,7 @@ func (s *Shard) cleanStaleSidecarDirsWithPreserved(mainBucketName string, commit
 			continue
 		}
 		name := entry.Name()
-		if !isSidecarDirOf(name, mainBucketName) {
+		if !schema.IsSidecarDirOf(name, mainBucketName) {
 			continue
 		}
 		if committed.preservesBucket(name) {
@@ -401,26 +399,6 @@ func (s *Shard) cleanStaleSidecarDirsWithPreserved(mainBucketName string, commit
 // sidecarRoleWords are the words every migration sidecar suffix ends in, once
 // the generation tail is off, plus "backup"/"map" that only upgrades bring in.
 var sidecarRoleWords = schema.SidecarRoleWords
-
-// isSidecarDirOf reports whether name is a per-property sidecar of
-// mainBucketName. "__" alone isn't enough: property names may contain "__"
-// too, so "property_a__b" is "a__b"'s own main bucket, not a sidecar of "a"
-// — the trailing role word decides instead. Shared with
-// [hasStalePartialReindexState] for the same hydrate-or-skip decision.
-//
-// Still too weak: a property named "a__<word>_<role>" (or "a___del") reads as
-// a sidecar of "a" on all three index types, so sweeping "a" deletes that
-// property's live bucket. weaviate/weaviate#12621
-func isSidecarDirOf(name, mainBucketName string) bool {
-	if name == mainBucketName+lsmkv.ReplacedBucketDirSuffix {
-		return true
-	}
-	suffix, ok := strings.CutPrefix(name, mainBucketName+"__")
-	if !ok {
-		return false
-	}
-	return slices.Contains(sidecarRoleWords, sidecarRoleWord(suffix))
-}
 
 // sidecarRoleWord returns a sidecar suffix's trailing word, ignoring the
 // "_<gen>" tail [genSuffix] appends. Shared with the property-name check that
@@ -470,7 +448,7 @@ func (s *Shard) createPropertyValueIndex(ctx context.Context, prop *models.Prope
 		if schema.IsRefDataType(prop.DataType) {
 			if err := s.store.CreateOrLoadBucket(ctx,
 				helpers.BucketFromPropNameMetaCountLSM(prop.Name),
-				makeBucketOptions(lsmkv.StrategyRoaringSet)...,
+				makeBucketOptions(lsmkv.StrategyRoaringSet, s.filterableReadMode(prop.Name))...,
 			); err != nil {
 				return err
 			}
@@ -478,7 +456,7 @@ func (s *Shard) createPropertyValueIndex(ctx context.Context, prop *models.Prope
 
 		if err := s.store.CreateOrLoadBucket(ctx,
 			helpers.BucketFromPropNameLSM(prop.Name),
-			makeBucketOptions(lsmkv.StrategyRoaringSet)...,
+			makeBucketOptions(lsmkv.StrategyRoaringSet, s.filterableReadMode(prop.Name))...,
 		); err != nil {
 			return err
 		}
@@ -516,11 +494,9 @@ func (s *Shard) createPropertyValueIndex(ctx context.Context, prop *models.Prope
 	}
 
 	if inverted.HasRangeableIndex(prop) {
-		// Appended last so it wins over makeDefaultBucketOptions' value.
-		opts := append(makeBucketOptions(lsmkv.StrategyRoaringSetRange),
-			lsmkv.WithKeepSegmentsInMemory(s.index.Config.keepRangeableInMemory(prop.Name)))
 		if err := s.store.CreateOrLoadBucket(ctx,
-			helpers.BucketRangeableFromPropNameLSM(prop.Name), opts...,
+			helpers.BucketRangeableFromPropNameLSM(prop.Name),
+			makeBucketOptions(lsmkv.StrategyRoaringSetRange, s.rangeableMemoryMode(prop.Name))...,
 		); err != nil {
 			return err
 		}
@@ -546,7 +522,7 @@ func (s *Shard) createPropertyLengthIndex(ctx context.Context, prop *models.Prop
 
 	return s.store.CreateOrLoadBucket(ctx,
 		helpers.BucketFromPropNameLengthLSM(prop.Name),
-		makeBucketOptions(lsmkv.StrategyRoaringSet)...,
+		makeBucketOptions(lsmkv.StrategyRoaringSet, s.filterableReadMode(prop.Name))...,
 	)
 }
 
@@ -559,7 +535,7 @@ func (s *Shard) createPropertyNullIndex(ctx context.Context, prop *models.Proper
 
 	return s.store.CreateOrLoadBucket(ctx,
 		helpers.BucketFromPropNameNullLSM(prop.Name),
-		makeBucketOptions(lsmkv.StrategyRoaringSet)...,
+		makeBucketOptions(lsmkv.StrategyRoaringSet, s.filterableReadMode(prop.Name))...,
 	)
 }
 
@@ -570,7 +546,8 @@ func (s *Shard) addIDProperty(ctx context.Context) error {
 
 	err := s.store.CreateOrLoadBucket(ctx,
 		helpers.BucketFromPropNameLSM(filters.InternalPropID),
-		s.makeDefaultBucketOptions(lsmkv.StrategySetCollection)...,
+		s.makeDefaultBucketOptions(lsmkv.StrategySetCollection,
+			s.filterableReadMode(filters.InternalPropID))...,
 	)
 	if err != nil {
 		return fmt.Errorf("create id property: %w", err)
@@ -643,14 +620,16 @@ func (s *Shard) addTimestampProperties(ctx context.Context) error {
 func (s *Shard) addCreationTimeUnixProperty(ctx context.Context) error {
 	return s.store.CreateOrLoadBucket(ctx,
 		helpers.BucketFromPropNameLSM(filters.InternalPropCreationTimeUnix),
-		s.makeDefaultBucketOptions(lsmkv.StrategyRoaringSet)...,
+		s.makeDefaultBucketOptions(lsmkv.StrategyRoaringSet,
+			s.filterableReadMode(filters.InternalPropCreationTimeUnix))...,
 	)
 }
 
 func (s *Shard) addLastUpdateTimeUnixProperty(ctx context.Context) error {
 	return s.store.CreateOrLoadBucket(ctx,
 		helpers.BucketFromPropNameLSM(filters.InternalPropLastUpdateTimeUnix),
-		s.makeDefaultBucketOptions(lsmkv.StrategyRoaringSet)...,
+		s.makeDefaultBucketOptions(lsmkv.StrategyRoaringSet,
+			s.filterableReadMode(filters.InternalPropLastUpdateTimeUnix))...,
 	)
 }
 

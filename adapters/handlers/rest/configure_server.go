@@ -182,7 +182,8 @@ func configureAuthorizer(appState *state.State) error {
 		appState.ServerConfig.Config.Authorization.Rbac, appState.ServerConfig.Config.Authentication,
 		appState.ServerConfig.Config.Namespaces.Enabled,
 		appState.NamespacesController,
-		appState.Logger)
+		appState.Logger,
+		auditLogger(appState.Logger))
 	if err != nil {
 		return fmt.Errorf("can't init casbin %w", err)
 	}
@@ -194,15 +195,19 @@ func configureAuthorizer(appState *state.State) error {
 	} else if appState.ServerConfig.Config.Authorization.AdminList.Enabled {
 		appState.Authorizer = adminlist.New(appState.ServerConfig.Config.Authorization.AdminList)
 	} else {
+		if appState.ServerConfig.Config.Authentication.AnonymousAccess.Enabled {
+			appState.Logger.Warn("Anonymous access is enabled and no authorization is configured. Server will grant full admin permissions for unauthenticated requests.")
+		}
 		appState.Authorizer = &authorization.DummyAuthorizer{}
 	}
 
 	return nil
 }
 
-// roleAPIController returns the controller behind the /authz endpoints, which
-// is authz.InertController when RBAC is disabled. A mutation InertController
-// accepts does not take effect when RBAC is enabled later.
+// roleAPIController selects authz.InertController when RBAC is disabled, even
+// though requireRBAC rejects requests with 422. RAFT still persists RBAC state,
+// so writes from an unguarded handler could otherwise take effect when RBAC
+// is re-enabled.
 func roleAPIController(rbacEnabled bool, raft authz.ControllerAndGetUsers) authz.ControllerAndGetUsers {
 	if rbacEnabled {
 		return raft

@@ -523,7 +523,6 @@ func TestModule_MetricsPrefixGeneration(t *testing.T) {
 	// Verify metrics are created
 	assert.NotNil(t, metrics)
 	assert.NotNil(t, metrics.OperationTotal)
-	assert.NotNil(t, metrics.OperationLatency)
 	assert.NotNil(t, metrics.ResourceCount)
 	assert.NotNil(t, metrics.UploadedFileSize)
 

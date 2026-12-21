@@ -29,8 +29,8 @@ import (
 	"github.com/weaviate/weaviate/modules/generative-google/config"
 	googleparams "github.com/weaviate/weaviate/modules/generative-google/parameters"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/apikey"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/generative"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/googlecommon"
 )
 
 type harmCategory string
@@ -140,7 +140,7 @@ func buildURL(useGenerativeAI bool, apiEndpoint, projectID, modelID, region, loc
 type google struct {
 	apiKey        string
 	useGoogleAuth bool
-	googleApiKey  *apikey.GoogleApiKey
+	googleApiKey  *googlecommon.ApiKey
 	buildUrlFn    func(useGenerativeAI bool, apiEndpoint, projectID, modelID, region, location string) string
 	httpClient    *http.Client
 	logger        logrus.FieldLogger
@@ -150,7 +150,7 @@ func New(apiKey string, useGoogleAuth bool, timeout time.Duration, logger logrus
 	return &google{
 		apiKey:        apiKey,
 		useGoogleAuth: useGoogleAuth,
-		googleApiKey:  apikey.NewGoogleApiKey(),
+		googleApiKey:  googlecommon.NewApiKey(),
 		httpClient:    modulecomponents.NewBaseHttpClient(timeout),
 		buildUrlFn:    buildURL,
 		logger:        logger,
@@ -205,6 +205,7 @@ func (v *google) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 		return nil, errors.Wrapf(err, "Google API Key")
 	}
 	req.Header.Add("Content-Type", "application/json")
+	googlecommon.SetAPIClientHeader(req.Header)
 	if useGenerativeAIEndpoint {
 		req.Header.Add("x-goog-api-key", apiKey)
 	} else {
@@ -258,22 +259,22 @@ func (v *google) parseGenerateMessageResponse(statusCode int, bodyBytes []byte, 
 // domain or to a different API. A GraphQL or gRPC request can set them without
 // any schema permission, so the class config check alone is not enough.
 func (v *google) validateURLSettings(params googleparams.Params) error {
-	if err := modulecomponents.ValidateGoogleApiEndpoint(params.ApiEndpoint); err != nil {
+	if err := googlecommon.ValidateApiEndpoint(params.ApiEndpoint); err != nil {
 		return err
 	}
-	if err := modulecomponents.ValidateGoogleLocation("region", params.Region); err != nil {
+	if err := googlecommon.ValidateLocation("region", params.Region); err != nil {
 		return err
 	}
-	if err := modulecomponents.ValidateGoogleLocation("location", params.Location); err != nil {
+	if err := googlecommon.ValidateLocation("location", params.Location); err != nil {
 		return err
 	}
-	if err := modulecomponents.ValidateGoogleProjectID(params.ProjectID); err != nil {
+	if err := googlecommon.ValidateProjectID(params.ProjectID); err != nil {
 		return err
 	}
-	if err := modulecomponents.ValidateGoogleModel(params.Model); err != nil {
+	if err := googlecommon.ValidateModel(params.Model); err != nil {
 		return err
 	}
-	return modulecomponents.ValidateGoogleModel(params.EndpointID)
+	return googlecommon.ValidateModel(params.EndpointID)
 }
 
 func (v *google) getParameters(cfg moduletools.ClassConfig, options interface{}, imagePropertiesArray []map[string]*string) googleparams.Params {

@@ -196,9 +196,9 @@ func TestDB_PrepareDimensionsAtStartup(t *testing.T) {
 			} else {
 				require.FileExists(t, usageFile)
 			}
-			usage, err := shardusage.CalculateUnloadedDimensionsUsage(ctx, restarted.logger, index.path(), shardName, "")
+			usage, err := shardusage.CalculateUnloadedDimensionsUsage(ctx, restarted.logger, index.path(), shardName, "", shardusage.ScanOpts{})
 			require.NoError(t, err)
-			assert.Equal(t, tt.expectDims, usage.Count*usage.Dimensions)
+			assert.Equal(t, tt.expectDims, usage.TotalDimensions())
 
 			if tt.configure != nil && restarted.dimensionsReindex.enabled {
 				require.NoError(t, NewMigrator(restarted, restarted.logger, "node1").ReportVectorDimensionsReindex(ctx),

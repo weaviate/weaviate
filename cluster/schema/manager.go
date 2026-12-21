@@ -457,6 +457,32 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 		}
 	}
 
+	// Names differing only in letter case would merge into one schema property
+	// while the migrator builds buckets under the new exact name. Exact matches
+	// stay allowed: they are upserts. store.Execute serializes AddProperty per
+	// class, so the properties read here include every earlier add.
+	if req.Type == command.ApplyRequest_TYPE_ADD_PROPERTY {
+		apr := &command.AddPropertyRequest{}
+		if err := json.Unmarshal(req.SubCommand, apr); err != nil {
+			return fmt.Errorf("%w: %w", ErrBadRequest, err)
+		}
+		if err := s.rejectCaseVariantProperties(req.Class, apr.Properties); err != nil {
+			return err
+		}
+	}
+
+	// Older nodes apply a delete that names no tenant as a delete of every
+	// tenant, so it must never be committed.
+	if req.Type == command.ApplyRequest_TYPE_DELETE_TENANT {
+		dtr := &command.DeleteTenantsRequest{}
+		if err := gproto.Unmarshal(req.SubCommand, dtr); err != nil {
+			return fmt.Errorf("%w: %w", ErrBadRequest, err)
+		}
+		if len(dtr.Tenants) == 0 {
+			return fmt.Errorf("%w: no tenant names given", ErrBadRequest)
+		}
+	}
+
 	// Per-collection tenant cap, enforced pre-commit. store.Execute serializes
 	// AddTenants per class so this count read can't race the apply increment.
 	if req.Type == command.ApplyRequest_TYPE_ADD_TENANT && s.tenantLimit != nil {
@@ -652,6 +678,32 @@ func (s *SchemaManager) checkHomeNodesAgainstClassFactors(req *command.ApplyRequ
 	return nil
 }
 
+func (s *SchemaManager) rejectCaseVariantProperties(class string, props []*models.Property) error {
+	var existing []string
+	if err := s.schema.Read(class, false, func(c *models.Class, _ *sharding.State) error {
+		existing = make([]string, len(c.Properties))
+		for i, p := range c.Properties {
+			existing[i] = p.Name
+		}
+		return nil
+	}); err != nil {
+		// Store.Execute runs a barrier before this filter when the class is missing,
+		// so a class still missing here does not exist; the apply reports it.
+		return nil
+	}
+
+	incoming := make([]string, 0, len(props))
+	for _, p := range props {
+		if p != nil {
+			incoming = append(incoming, p.Name)
+		}
+	}
+	if err := entSchema.CaseVariantConflict(class, existing, incoming); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadRequest, err)
+	}
+	return nil
+}
+
 func (s *SchemaManager) Load(ctx context.Context, nodeID string) error {
 	if err := s.db.Open(ctx); err != nil {
 		return err
@@ -677,6 +729,13 @@ func (s *SchemaManager) ReloadDBFromSchema(ctx context.Context) {
 
 	// ReloadLocalDB only opens classes the schema still names.
 	s.dropOrphanedClasses()
+
+	names := s.schema.classNames()
+	owned := make([]string, 0, len(names))
+	for name := range names {
+		owned = append(owned, name)
+	}
+	s.db.WarnUnownedIndexDirs(context.Background(), owned)
 }
 
 func (s *SchemaManager) Close(ctx context.Context) (err error) {
@@ -1345,7 +1404,14 @@ func (s *SchemaManager) DeleteTenants(cmd *command.ApplyRequest, schemaOnly bool
 		}
 	}
 
-	tenants, err := s.schema.getTenants(cmd.Class, req.Tenants)
+	// getTenants returns every tenant for an empty list, so an empty delete must
+	// not reach it: the schema half would remove nothing while the store dropped
+	// every tenant's data.
+	var tenants []*models.Tenant
+	var err error
+	if len(req.Tenants) > 0 {
+		tenants, err = s.schema.getTenants(cmd.Class, req.Tenants)
+	}
 	if err != nil {
 		// error are handled by the updateSchema, so they are ignored here.
 		// Instead, we log the error to detect tenant status before deleting
@@ -1373,6 +1439,9 @@ func (s *SchemaManager) DeleteTenants(cmd *command.ApplyRequest, schemaOnly bool
 				return nil
 			},
 			updateStore: func() error {
+				if len(tenants) == 0 {
+					return nil
+				}
 				return s.db.DeleteTenants(cmd.Class, tenants)
 			},
 			schemaOnly: schemaOnly,

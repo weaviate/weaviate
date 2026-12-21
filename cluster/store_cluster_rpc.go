@@ -12,6 +12,7 @@
 package cluster
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -37,11 +38,39 @@ func (st *Store) Join(id, addr string, voter bool) error {
 	}
 
 	rID, rAddr := raft.ServerID(id), raft.ServerAddress(addr)
+	if st.authGuard.Enforcing() {
+		if err := st.probeJoiner(id, addr); err != nil {
+			return err
+		}
+	}
 
 	if !voter {
 		return st.assertFuture(rn.AddNonvoter(rID, rAddr, 0, 0))
 	}
 	return st.assertFuture(rn.AddVoter(rID, rAddr, 0, 0))
+}
+
+// maxJoinerTextLen caps, in bytes, each piece of text in a refused join's log
+// line that the joiner chooses: its node id, its address, and the probe
+// error's text, which can repeat the address. probeJoiner's returned error
+// cuts the id and address the same way and keeps the probe error in full.
+const maxJoinerTextLen = 512
+
+// probeJoiner checks that the joiner id at addr holds the raft auth secret.
+func (st *Store) probeJoiner(id, addr string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), raftAuthProbeTimeout)
+	defer cancel()
+	if err := st.probeAuth(ctx, id, addr); err != nil {
+		shownID, shownAddr := id[:min(len(id), maxJoinerTextLen)], addr[:min(len(addr), maxJoinerTextLen)]
+		errText := err.Error()
+		st.log.WithFields(logrus.Fields{
+			"action":  "raft_auth_join",
+			"id":      shownID,
+			"address": shownAddr,
+		}).Warnf("refusing join: node %s at %s did not prove the raft auth secret: %s", shownID, shownAddr, errText[:min(len(errText), maxJoinerTextLen)])
+		return fmt.Errorf("node %s at %s did not prove the raft auth secret: %w", shownID, shownAddr, err)
+	}
+	return nil
 }
 
 // Remove removes this peer from the cluster

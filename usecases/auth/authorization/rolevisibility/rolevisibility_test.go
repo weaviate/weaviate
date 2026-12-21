@@ -349,7 +349,7 @@ func TestRegexSegmentsToWildcard(t *testing.T) {
 // past the caller's pattern, though that pattern matches the wildcard's text.
 func TestRolePoliciesVisibleToPrincipalCasbin(t *testing.T) {
 	logger, _ := test.NewNullLogger()
-	m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, true, nil, logger)
+	m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true}, config.Authentication{}, true, nil, logger, logger)
 	require.NoError(t, err)
 	updateUsers := func(name, users string) *models.Role {
 		return &models.Role{Name: authorization.String(name), Permissions: []*models.Permission{{
@@ -478,7 +478,7 @@ func TestAuthorizeRolePermissionsCasbin(t *testing.T) {
 	managers := map[bool]*rbac.Manager{}
 	for _, namespacesEnabled := range []bool{false, true} {
 		m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true, RootUsers: []string{"root"}},
-			config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"root"}}}, namespacesEnabled, nil, logger)
+			config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"root"}}}, namespacesEnabled, nil, logger, logger)
 		require.NoError(t, err)
 		require.NoError(t, m.CreateRolesPermissions(custom))
 		managers[namespacesEnabled] = m

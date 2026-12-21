@@ -510,6 +510,34 @@ func TestNamespaceAwareMatcher(t *testing.T) {
 			"",
 			true,
 		},
+		{
+			"empty ns, qualified backups/users cover request, same-prefix policy → match",
+			"backups/users/ns1:a.*" + coverSuffix,
+			"backups/users/ns1:.*",
+			"",
+			true,
+		},
+		{
+			"empty ns, qualified backups/users cover request, .+ policy → mismatch",
+			"backups/users/ns1:a.*" + coverSuffix,
+			"backups/users/ns1:.+",
+			"",
+			false,
+		},
+		{
+			"empty ns, qualified backups/roles cover request, same-prefix policy → match",
+			"backups/roles/ns1:a.*" + coverSuffix,
+			"backups/roles/ns1:.*",
+			"",
+			true,
+		},
+		{
+			"empty ns, qualified backups/roles cover request, .+ policy → mismatch",
+			"backups/roles/ns1:a.*" + coverSuffix,
+			"backups/roles/ns1:.+",
+			"",
+			false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -794,7 +822,7 @@ func freshPolicyDir(t *testing.T) string {
 func mustNew(t *testing.T, conf rbacconf.Config, authNconf config.Authentication, namespacesEnabled bool) *Manager {
 	t.Helper()
 	logger, _ := test.NewNullLogger()
-	m, err := New(freshPolicyDir(t), conf, authNconf, namespacesEnabled, nil, logger)
+	m, err := New(freshPolicyDir(t), conf, authNconf, namespacesEnabled, nil, logger, logger)
 	require.NoError(t, err)
 	return m
 }
@@ -1416,4 +1444,26 @@ func TestCovers(t *testing.T) {
 	}
 	// An unmarked request is a name, matched as before.
 	require.True(t, weaviateKeyMatch("data/collections/Movies/shards/eu/objects/*", "data/collections/Movies/shards/(eu|secret)/objects/.*"))
+}
+
+func TestApplyPredefinedRolesSkipsBlankEntries(t *testing.T) {
+	conf := rbacconf.Config{
+		Enabled:        true,
+		RootUsers:      []string{"alice", "", " "},
+		RootGroups:     []string{"admins", "", " "},
+		ReadOnlyGroups: []string{"readers", "", " "},
+		MetadataGroups: []string{"meta", "", " "},
+	}
+	enforcer, err := Init(conf, freshPolicyDir(t), config.Authentication{OIDC: config.OIDC{Enabled: true}}, false, discardLogger())
+	require.NoError(t, err)
+
+	for role, want := range map[string][]string{
+		authorization.Root:           {"oidc:alice", "group:admins"},
+		authorization.ReadOnly:       {"group:readers"},
+		authorization.MetadataReader: {"group:meta"},
+	} {
+		got, err := enforcer.GetUsersForRole(conv.PrefixRoleName(role))
+		require.NoError(t, err)
+		assert.ElementsMatch(t, want, got, role)
+	}
 }

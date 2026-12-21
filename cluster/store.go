@@ -13,6 +13,7 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -37,6 +38,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/log"
 	"github.com/weaviate/weaviate/cluster/namespaces"
 	api "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/raftauth"
 	rbacRaft "github.com/weaviate/weaviate/cluster/rbac"
 	"github.com/weaviate/weaviate/cluster/replication"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
@@ -54,6 +56,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
 const (
@@ -72,7 +75,17 @@ const (
 	logCacheCapacity = 512
 
 	nRetainedSnapShots = 3
+
+	// backupPrincipalMigrationInterval is how often the leader checks for the
+	// backup principal migration marker.
+	backupPrincipalMigrationInterval = 5 * time.Second
 )
+
+// ErrPreRaftSchema stops a node that would otherwise start with an empty schema and hide its collections.
+var ErrPreRaftSchema = errors.New("schema.db holds the schema of a release before v1.25 and this node has no RAFT state: " +
+	"upgrade to a release from v1.25 to v1.41 first, which migrates it, then to this release " +
+	"(from v1.21 or older, upgrade to v1.24 before that). " +
+	"If this node already ran v1.25 or later and its RAFT directory was removed on purpose, delete schema.db")
 
 type Config struct {
 	// WorkDir is the directory RAFT will use to store config & snapshot
@@ -154,8 +167,9 @@ type Config struct {
 	DB schema.Indexer
 	// Parser parses class field after deserialization
 	Parser schema.Parser
-	// LoadLegacySchema is responsible for loading old schema from boltDB
-	LoadLegacySchema schema.LoadLegacySchema
+	// RetirePreRaftSchema renames schema.db, which RAFT replaced. Without RAFT state it reports unmigrated instead
+	// while the file holds classes of a pre-v1.25 release, which this release no longer migrates.
+	RetirePreRaftSchema func(hasRaftState bool) (unmigrated bool, err error)
 	// IsLocalHost only required when running Weaviate from the console in localhost
 	IsLocalHost bool
 
@@ -169,6 +183,14 @@ type Config struct {
 	// committed wrong peer configuration entry that makes it unable to obtain a quorum to start.
 	// WARNING: This should be run on *actual* one node cluster only.
 	ForceOneNodeRecovery bool
+
+	// RaftAuthSecret authenticates connections on both Raft ports. When it is
+	// empty, raft auth is off.
+	RaftAuthSecret string
+	// RaftAuthEnforce makes this node enforce raft auth while it is true and
+	// a secret is set. The guard reads it on every connection, so a change
+	// from the runtime overrides file applies without a restart.
+	RaftAuthEnforce *runtime.DynamicValue[bool]
 
 	// SelfRecoveryEnabled defers a wiped joiner's DB load to the join barrier so missing shards re-hydrate instead of materialising empty.
 	SelfRecoveryEnabled bool
@@ -225,9 +247,10 @@ type Config struct {
 	ReplicaMovementCleanupInterval         *runtime.DynamicValue[time.Duration]
 	ReplicaMovementCleanupIncludeCancelled *runtime.DynamicValue[bool]
 
-	// The rebalance planner runs only when both flags are on. It re-reads them
-	// on every pass, but a pass fires only on a wake: enabling a flag later
-	// does not retry a plan whose wake was consumed while a flag was off.
+	// The rebalance planner plans only when both flags are on. It reads them
+	// each time a pass decides whether to plan. A pass starts on a wake, or
+	// resyncInterval (wl/rebalance) after the last pass, so a change takes
+	// effect without a restart.
 	ReplicaMovementEnabled  *runtime.DynamicValue[bool]
 	ReplicaRebalanceEnabled *runtime.DynamicValue[bool]
 
@@ -270,6 +293,14 @@ type Store struct {
 	joinBarrier atomic.Uint64
 	// closed by watchWipedJoiner on exit; Close waits on it so shutdown can't race a reload.
 	wipedJoinerDone chan struct{}
+
+	// backupPrincipalMigrationMu is held for a whole migrateBackupPrincipalGrants
+	// call, so the loop and a role write cannot both propose.
+	backupPrincipalMigrationMu sync.Mutex
+	// Close closes backupPrincipalMigrationStop to end the loop Open starts.
+	// The loop closes backupPrincipalMigrationDone on exit.
+	backupPrincipalMigrationStop chan struct{}
+	backupPrincipalMigrationDone chan struct{}
 
 	// raft implementation from external library
 	// raft is atomically published: Open assigns it while concurrently-served RPCs (JoinPeer/Leader) read it.
@@ -342,12 +373,24 @@ type Store struct {
 	// pre-commit check reads the other's applied outcome.
 	homeNodesLocks *evictingKeyRWLocker
 
+	// propertyAddLocks serializes AddProperty per class on the leader so the
+	// case-variant check in [schema.SchemaManager.PreApplyFilter] sees every
+	// earlier add already applied.
+	propertyAddLocks *evictingKeyRWLocker
+
 	taskMovementLocks *evictingKeyRWLocker
 
 	metrics *storeMetrics
 
 	// clusterID is the stable UUID committed once per cluster lifetime via raft.
 	clusterID atomic.Pointer[string]
+
+	// authGuard enforces raft auth on both Raft ports. It is never nil; with
+	// no secret configured it is disabled.
+	authGuard *raftauth.Guard
+	// authProbe runs the raft auth handshake against the node whose Raft
+	// address is raftAddr, accepting only the node nodeID.
+	authProbe func(ctx context.Context, nodeID, raftAddr string) error
 }
 
 // storeMetrics exposes RAFT store related prometheus metrics
@@ -499,6 +542,7 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 		tenantAddLocks:          newEvictingKeyRWLocker(),
 		collectionAddLocks:      entsync.NewKeyLocker(),
 		homeNodesLocks:          newEvictingKeyRWLocker(),
+		propertyAddLocks:        newEvictingKeyRWLocker(),
 		taskMovementLocks:       newEvictingKeyRWLocker(),
 		authZManager:            rbacRaft.NewManager(cfg.RBAC, cfg.AuthNConfig, cfg.Logger),
 		dynUserManager:          dynusers.NewManager(cfg.DynamicUserController, cfg.NamespacesController, cfg.NamespacesEnabled, cfg.Logger),
@@ -506,6 +550,7 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 		replicationManager:      replicationManager,
 		distributedTasksManager: distributedTasksManager,
 		metrics:                 newStoreMetrics(cfg.NodeID, reg),
+		authGuard:               raftauth.NewGuard(cfg.RaftAuthSecret, cfg.RaftAuthEnforce, cfg.NodeID, reg, cfg.Logger),
 	}
 }
 
@@ -568,6 +613,15 @@ func (st *Store) Open(ctx context.Context) (err error) {
 	}
 
 	li := st.lastIndex()
+	if st.cfg.RetirePreRaftSchema != nil {
+		unmigrated, err := st.cfg.RetirePreRaftSchema(li > 0)
+		if err != nil {
+			return fmt.Errorf("check for a pre-v1.25 schema: %w", err)
+		}
+		if unmigrated {
+			return ErrPreRaftSchema
+		}
+	}
 	st.lastAppliedIndexToDB.Store(li)
 	st.startedWithoutRaftState.Store(li == 0) // before NewRaft: the Restore reload runs inside it
 	st.metrics.fsmStartupAppliedIndex.Set(float64(li))
@@ -579,6 +633,7 @@ func (st *Store) Open(ctx context.Context) (err error) {
 		"name":                 st.cfg.NodeID,
 		"metadata_only_voters": st.cfg.MetadataOnlyVoters,
 	}).Info("construct a new raft node")
+	st.schemaManager.SetShouldLogSlowApply(st.shouldLogSlowApply)
 	rn, err := raft.NewRaft(st.raftConfig(), st, st.logCache, st.logStore, st.snapshotStore, st.raftTransport)
 	if err != nil {
 		return fmt.Errorf("raft.NewRaft %v %w", st.raftTransport.LocalAddr(), err)
@@ -620,11 +675,13 @@ func (st *Store) Open(ctx context.Context) (err error) {
 
 	st.electIfSoleVoter(st.raft.Load())
 
-	// There's no hard limit on the migration, so it should take as long as necessary.
-	// However, we believe that 1 day should be more than sufficient.
-	f := func() { st.onLeaderFound(time.Hour * 24) }
-	enterrors.GoWrapper(f, st.log)
-	st.schemaManager.SetShouldLogSlowApply(st.shouldLogSlowApply)
+	enterrors.GoWrapper(st.onLeaderFound, st.log)
+	st.backupPrincipalMigrationStop = make(chan struct{})
+	st.backupPrincipalMigrationDone = make(chan struct{})
+	enterrors.GoWrapper(func() {
+		defer close(st.backupPrincipalMigrationDone)
+		st.backupPrincipalMigrationLoop(st.backupPrincipalMigrationStop)
+	}, st.log)
 	return nil
 }
 
@@ -660,7 +717,15 @@ func (st *Store) init() error {
 	}
 
 	bindAddress := net.JoinHostPort(st.cfg.BindAddr, fmt.Sprintf("%d", st.cfg.RaftPort))
-	st.raftTransport, err = st.raftResolver.NewTCPTransport(bindAddress, tcpAddr, tcpMaxPool, tcpTimeout, st.log)
+	// A node with no secret runs raft's own transport, so it runs no raft
+	// auth code on this port. That transport fails a TLS dial as an unknown
+	// RPC type and closes it, and a dialler holding the secret that does not
+	// enforce then redials in plaintext.
+	if st.authGuard.Enabled() {
+		st.raftTransport, err = raftauth.NewTransport(st.authGuard, bindAddress, tcpAddr, st.raftResolver, tcpMaxPool, tcpTimeout, st.log)
+	} else {
+		st.raftTransport, err = st.raftResolver.NewTCPTransport(bindAddress, tcpAddr, tcpMaxPool, tcpTimeout, st.log)
+	}
 	if err != nil {
 		return fmt.Errorf("raft transport address=%v tcpAddress=%v maxPool=%v timeOut=%v: %w", bindAddress, tcpAddr, tcpMaxPool, tcpTimeout, err)
 	}
@@ -676,7 +741,7 @@ func (st *Store) init() error {
 }
 
 // onLeaderFound execute specific tasks when the leader is detected
-func (st *Store) onLeaderFound(timeout time.Duration) {
+func (st *Store) onLeaderFound() {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for range t.C {
@@ -690,43 +755,6 @@ func (st *Store) onLeaderFound(timeout time.Duration) {
 			continue
 		}
 
-		// migrate from old non raft schema to the new schema
-		migrate := func() error {
-			legacySchema, err := st.cfg.LoadLegacySchema()
-			if err != nil {
-				return fmt.Errorf("load schema: %w", err)
-			}
-
-			// If the legacy schema is empty we can abort early
-			if len(legacySchema) == 0 {
-				st.log.Info("legacy schema is empty, nothing to migrate")
-				return nil
-			}
-
-			// serialize snapshot
-			b, c, err := schema.LegacySnapshot(st.cfg.NodeID, legacySchema)
-			if err != nil {
-				return fmt.Errorf("create snapshot: %w", err)
-			}
-			rn := st.raft.Load()
-			b.Index = rn.LastIndex()
-			b.Term = 1
-			if err := rn.Restore(b, c, timeout); err != nil {
-				return fmt.Errorf("raft restore: %w", err)
-			}
-			return nil
-		}
-
-		// Only leader can restore the old schema
-		if st.IsLeader() && st.schemaManager.NewSchemaReader().Len() == 0 && st.cfg.LoadLegacySchema != nil {
-			st.log.Info("starting migration from old schema")
-			if err := migrate(); err != nil {
-				st.log.WithError(err).Error("migrate from old schema")
-			} else {
-				st.log.Info("migration from the old schema has been successfully completed")
-			}
-		}
-
 		if st.IsLeader() {
 			st.maybeCommitClusterID()
 		}
@@ -738,6 +766,10 @@ func (st *Store) onLeaderFound(timeout time.Duration) {
 func (st *Store) Close(ctx context.Context) error {
 	if !st.open.Load() {
 		return nil
+	}
+
+	if st.backupPrincipalMigrationStop != nil {
+		close(st.backupPrincipalMigrationStop)
 	}
 
 	// transfer leadership: it stops accepting client requests, ensures
@@ -777,6 +809,14 @@ func (st *Store) Close(ctx context.Context) error {
 		case <-st.wipedJoinerDone:
 		case <-ctx.Done():
 			st.log.Warnf("wiped-joiner watcher still running at shutdown deadline; proceeding: %v", ctx.Err())
+		}
+	}
+	// This wait comes after raft shutdown. The shutdown makes any execute call the loop is blocked in fail with ErrRaftShutdown.
+	if st.backupPrincipalMigrationDone != nil {
+		select {
+		case <-st.backupPrincipalMigrationDone:
+		case <-ctx.Done():
+			st.log.Warnf("backup principal migration loop still running at shutdown deadline; proceeding: %v", ctx.Err())
 		}
 	}
 
@@ -1635,4 +1675,83 @@ func (st *Store) maybeCommitClusterID() {
 	if _, err := st.Execute(applyReq); err != nil {
 		st.log.WithFields(logrus.Fields{"cluster_id": id}).Warnf("commit cluster-id set command: %v", err)
 	}
+}
+
+// backupPrincipalMigrationLoop runs migrateBackupPrincipalGrants every
+// backupPrincipalMigrationInterval until stop closes. It keeps running after a
+// migration, because a roles restore can drop the marker.
+func (st *Store) backupPrincipalMigrationLoop(stop <-chan struct{}) {
+	t := time.NewTicker(backupPrincipalMigrationInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		if _, err := st.migrateBackupPrincipalGrants(); err != nil {
+			st.log.WithField("action", "backup_principal_migration").Warnf("migrate backup principal grants, retrying in %s: %v", backupPrincipalMigrationInterval, err)
+		}
+	}
+}
+
+// migrateBackupPrincipalGrants acts only on the leader, and only when the
+// store lacks the conv.BackupPrincipalsMigratedRole marker. It proposes one
+// roles upsert. The upsert gives each custom role the two wildcards its
+// backups collections grants derive, backups/users/* and backups/roles/*.
+// It also writes the marker. Every released binary applies an entry of this
+// shape: an upsert at RBACLatestCommandPolicyVersion without RoleCreation.
+// proposed reports whether an entry was committed.
+//
+// Execute calls it before a role upsert, permission removal or role delete
+// while the marker is absent. It commits its entry through the unexported
+// execute, which skips that check.
+//
+// cfg.RBAC is nil only for a Store built without an RBAC manager, as tests
+// build it. Production sets it whether or not RBAC is enabled
+// (configureAuthorizer), so a cluster with RBAC disabled also proposes the
+// entry.
+func (st *Store) migrateBackupPrincipalGrants() (proposed bool, err error) {
+	st.backupPrincipalMigrationMu.Lock()
+	defer st.backupPrincipalMigrationMu.Unlock()
+
+	if st.cfg.RBAC == nil || !st.IsLeader() {
+		return false, nil
+	}
+	// The marker check reads the applied state, which can lag this leader's log.
+	if err := st.waitLeaderFSMCaughtUp(); err != nil {
+		return false, err
+	}
+	migrated, err := st.cfg.RBAC.BackupPrincipalsMigrated()
+	if err != nil {
+		return false, err
+	}
+	if migrated {
+		return false, nil
+	}
+
+	roles, err := st.cfg.RBAC.BackupPrincipalMigration()
+	if err != nil {
+		return false, err
+	}
+	// admitPropose rejects the whole entry if any role's namespace is not
+	// active. Such roles are left out and stay without the wildcards.
+	for name := range roles {
+		if err := usecasesNamespaces.RequireActive(st.namespaceManager, namespacing.NamespaceFromQualified(name)); err != nil {
+			st.log.WithField("action", "backup_principal_migration").WithField("role", name).
+				Warnf("skipping role whose namespace is not active: %v", err)
+			delete(roles, name)
+		}
+	}
+
+	subCmd, err := json.Marshal(&api.CreateRolesRequest{Roles: roles, Version: api.RBACLatestCommandPolicyVersion})
+	if err != nil {
+		return false, fmt.Errorf("marshal upsert-roles subcommand: %w", err)
+	}
+	if _, err := st.execute(&api.ApplyRequest{Type: api.ApplyRequest_TYPE_UPSERT_ROLES_PERMISSIONS, SubCommand: subCmd}); err != nil {
+		return false, fmt.Errorf("commit backup principal migration: %w", err)
+	}
+	st.log.WithField("action", "backup_principal_migration").WithField("roles", len(roles)-1).
+		Info("gave custom roles holding a backups collections grant the backups users and roles wildcards")
+	return true, nil
 }

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sirupsen/logrus/hooks/test"
@@ -128,6 +129,19 @@ func TestTryingToCommitIncomingTransactionPastTTL(t *testing.T) {
 	// make sure it is possible to open future transactions
 	_, err = man.BeginTransaction(context.Background(), trType, payload, 0)
 	require.Nil(t, err)
+}
+
+func TestIncomingTransactionWithNoTimeLeft(t *testing.T) {
+	man := newTestTxManager() // its slow log never stops, so it stays outside the bubble
+	synctest.Test(t, func(t *testing.T) {
+		tx := &Transaction{ID: "123456", Type: "my-type", Deadline: time.Now()}
+
+		_, err := man.IncomingBeginTransaction(context.Background(), tx)
+		require.NoError(t, err)
+		synctest.Wait()
+
+		require.ErrorContains(t, man.IncomingCommitTransaction(context.Background(), tx), "transaction TTL")
+	})
 }
 
 func TestLettingATransactionExpire(t *testing.T) {

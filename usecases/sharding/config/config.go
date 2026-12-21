@@ -23,6 +23,12 @@ const (
 	DefaultKey                = "_id"
 	DefaultStrategy           = "hash"
 	DefaultFunction           = "murmur3"
+
+	// MaxDesiredCount, MaxVirtualPerPhysical and MaxVirtualCount bound the work
+	// and RAFT entry size of creating a single-tenant collection.
+	MaxDesiredCount       = 512
+	MaxVirtualPerPhysical = 1024
+	MaxVirtualCount       = MaxDesiredCount * DefaultVirtualPerPhysical
 )
 
 type Config struct {
@@ -69,6 +75,28 @@ func (c *Config) validate() error {
 	if c.DesiredCount < 0 {
 		return errors.Errorf("sharding config: desiredCount must not be negative, "+
 			"got: %d", c.DesiredCount)
+	}
+
+	return nil
+}
+
+// ValidateForCreate bounds the shard counts of a new single-tenant collection.
+// It is not part of validate: ParseConfig also runs on RAFT apply and snapshot
+// restore, where collections created before these bounds must still load.
+func (c Config) ValidateForCreate() error {
+	if c.DesiredCount < 1 || c.DesiredCount > MaxDesiredCount {
+		return errors.Errorf("sharding config: desiredCount must be between 1 and %d, "+
+			"got: %d", MaxDesiredCount, c.DesiredCount)
+	}
+
+	if c.VirtualPerPhysical < 1 || c.VirtualPerPhysical > MaxVirtualPerPhysical {
+		return errors.Errorf("sharding config: virtualPerPhysical must be between 1 and %d, "+
+			"got: %d", MaxVirtualPerPhysical, c.VirtualPerPhysical)
+	}
+
+	if c.DesiredCount*c.VirtualPerPhysical > MaxVirtualCount {
+		return errors.Errorf("sharding config: desiredCount * virtualPerPhysical must not exceed %d, "+
+			"got: %d * %d", MaxVirtualCount, c.DesiredCount, c.VirtualPerPhysical)
 	}
 
 	return nil

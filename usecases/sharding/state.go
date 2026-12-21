@@ -62,21 +62,6 @@ func (s *State) ValidateShardNames() error {
 	return nil
 }
 
-// MigrateFromOldFormat checks if the old (pre-v1.17) format was used and
-// migrates it into the new format for backward-compatibility with all classes
-// created before v1.17
-func (s *State) MigrateFromOldFormat() {
-	for shardName, shard := range s.Physical {
-		if shard.LegacyBelongsToNodeForBackwardCompat != "" && len(shard.BelongsToNodes) == 0 {
-			shard.BelongsToNodes = []string{
-				shard.LegacyBelongsToNodeForBackwardCompat,
-			}
-			shard.LegacyBelongsToNodeForBackwardCompat = ""
-		}
-		s.Physical[shardName] = shard
-	}
-}
-
 // MigrateShardingStateReplicationFactor sets the ReplicationFactor field if it is unset (zero).
 // For partitioned states, it defaults to 1. For non-partitioned states, it checks that all shards
 // have a consistent number of physical replicas and uses that as the replication factor.
@@ -159,8 +144,7 @@ type Physical struct {
 	OwnsVirtual    []string `json:"ownsVirtual,omitempty"`
 	OwnsPercentage float64  `json:"ownsPercentage"`
 
-	LegacyBelongsToNodeForBackwardCompat string   `json:"belongsToNode,omitempty"`
-	BelongsToNodes                       []string `json:"belongsToNodes,omitempty"`
+	BelongsToNodes []string `json:"belongsToNodes,omitempty"`
 
 	Status string `json:"status,omitempty"`
 }
@@ -595,19 +579,12 @@ func (s *State) DeletePartition(name string) (string, bool, error) {
 }
 
 // ApplyNodeMapping replaces node names with their new value form nodeMapping in s.
-// If s.LegacyBelongsToNodeForBackwardCompat is non empty, it will also perform node name replacement if present in nodeMapping.
 func (s *State) ApplyNodeMapping(nodeMapping map[string]string) {
 	if len(nodeMapping) == 0 {
 		return
 	}
 
 	for k, v := range s.Physical {
-		if v.LegacyBelongsToNodeForBackwardCompat != "" {
-			if newNodeName, ok := nodeMapping[v.LegacyBelongsToNodeForBackwardCompat]; ok {
-				v.LegacyBelongsToNodeForBackwardCompat = newNodeName
-			}
-		}
-
 		for i, nodeName := range v.BelongsToNodes {
 			if newNodeName, ok := nodeMapping[nodeName]; ok {
 				v.BelongsToNodes[i] = newNodeName
@@ -649,27 +626,18 @@ func (s *State) initVirtual() {
 // want to support dynamic sharding, we need to come up with something better
 // than this
 func (s *State) distributeVirtualAmongPhysical() {
-	ids := make([]string, len(s.Virtual))
-	for i, v := range s.Virtual {
-		ids[i] = v.Name
-	}
-
-	rand.Shuffle(len(s.Virtual), func(a, b int) {
-		ids[a], ids[b] = ids[b], ids[a]
-	})
-
 	physicalIDs := make([]string, 0, len(s.Physical))
 	for name := range s.Physical {
 		physicalIDs = append(physicalIDs, name)
 	}
 
-	for i, vid := range ids {
+	for i, vi := range rand.Perm(len(s.Virtual)) {
 		pickedPhysical := physicalIDs[i%len(physicalIDs)]
 
-		virtual := s.VirtualByName(vid)
+		virtual := &s.Virtual[vi]
 		virtual.AssignedToPhysical = pickedPhysical
 		physical := s.Physical[pickedPhysical]
-		physical.OwnsVirtual = append(physical.OwnsVirtual, vid)
+		physical.OwnsVirtual = append(physical.OwnsVirtual, virtual.Name)
 		physical.OwnsPercentage += virtual.OwnsPercentage
 		s.Physical[pickedPhysical] = physical
 	}
@@ -687,16 +655,14 @@ func (s *State) VirtualByName(name string) *Virtual {
 	return nil
 }
 
+// virtualByToken relies on s.Virtual being sorted by Upper, which initVirtual
+// has guaranteed since virtual shards were introduced.
 func (s *State) virtualByToken(token uint64) *Virtual {
-	for i := range s.Virtual {
-		if token > s.Virtual[i].Upper {
-			continue
-		}
-
-		return &s.Virtual[i]
+	i := sort.Search(len(s.Virtual), func(i int) bool { return s.Virtual[i].Upper >= token })
+	if i == len(s.Virtual) {
+		return &s.Virtual[0]
 	}
-
-	return &s.Virtual[0]
+	return &s.Virtual[i]
 }
 
 const shardNameChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"

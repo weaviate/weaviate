@@ -29,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/anonymous"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
@@ -140,7 +141,7 @@ func TestMakeAddMonitoring(t *testing.T) {
 	const body = `{"objects":[]}`
 	routes := routableContext(t)
 	monitored := func(metrics *monitoring.PrometheusMetrics, next http.Handler) http.Handler {
-		return addMatchedRoute(routes, makeAddMonitoring(metrics)(next))
+		return addRouteInfoToContext(routes, addMonitoring(next, metrics))
 	}
 
 	t.Run("content length is observed with the handler's namespace", func(t *testing.T) {
@@ -365,4 +366,101 @@ func consistencyLevelRequestsTotal(t *testing.T) float64 {
 		total += m.GetCounter().GetValue()
 	}
 	return total
+}
+
+// A browser does not send a request whose preflight refuses one of its headers.
+func TestCORSAllowsAcceptBackupPrincipalsHeader(t *testing.T) {
+	appState := &state.State{ServerConfig: &config.WeaviateConfig{Config: config.Config{
+		CORS: config.CORS{
+			AllowOrigins: config.DefaultCORSAllowOrigin,
+			AllowMethods: config.DefaultCORSAllowMethods,
+			AllowHeaders: config.DefaultCORSAllowHeaders,
+		},
+	}}}
+	req := httptest.NewRequest(http.MethodOptions, "/v1/authz/roles", nil)
+	req.Header.Set("Origin", "http://localhost:3000")
+	req.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	req.Header.Set("Access-Control-Request-Headers", conv.AcceptBackupPrincipalsHeader)
+	rec := httptest.NewRecorder()
+
+	addCORS(&nextRecorder{}, appState).ServeHTTP(rec, req)
+
+	require.NotEmpty(t, rec.Header().Get("Access-Control-Allow-Origin"))
+}
+
+func TestRejectSimplePOST(t *testing.T) {
+	h := addRejectSimplePOST(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	)
+
+	t.Run("OPTIONS for POST", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodOptions, "http://example.com", nil)
+		req.Header.Set("Origin", "http://foo.bar")
+		req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+		accept := resp.Header().Values("Accept-Post")
+		require.Contains(t, accept, "application/json", "Accept-Post response header")
+		require.Contains(t, accept, "application/yaml", "Accept-Post response header")
+	})
+
+	t.Run("simple POST", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req.Header.Set("Origin", "http://foo.bar")
+		req.Header.Set("Content-Type", "text/plain")
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusUnsupportedMediaType, resp.Code, "status code")
+		accept := resp.Header().Values("Accept-Post")
+		require.Contains(t, accept, "application/json", "Accept-Post response header")
+		require.Contains(t, accept, "application/yaml", "Accept-Post response header")
+	})
+
+	t.Run("POST not browser", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+	})
+
+	t.Run("POST with JSON body", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", strings.NewReader(`{}`))
+		req.Header.Set("Origin", "http://foo.bar")
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+	})
+
+	t.Run("POST with YAML body", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", strings.NewReader(`{}`))
+		req.Header.Set("Origin", "http://foo.bar")
+		req.Header.Set("Content-Type", "application/yaml")
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+	})
+
+	t.Run("GET request", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+		req.Header.Set("Origin", "http://foo.bar")
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+	})
 }

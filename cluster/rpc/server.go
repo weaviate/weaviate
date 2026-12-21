@@ -28,6 +28,7 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/raftauth"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
@@ -71,6 +72,9 @@ type Server struct {
 
 	grpcServer *grpc.Server
 	metrics    *monitoring.GRPCServerMetrics
+	// authGuard applies the raft auth acceptor rule to the server's
+	// connections when it holds a secret. A nil guard is disabled.
+	authGuard *raftauth.Guard
 }
 
 // NewServer returns the Server implementing the RPC interface for RAFT peers management and execute/query commands.
@@ -82,6 +86,7 @@ func NewServer(
 	listenAddress string,
 	grpcMessageMaxSize int,
 	metrics *monitoring.GRPCServerMetrics,
+	authGuard *raftauth.Guard,
 	log *logrus.Logger,
 ) *Server {
 	return &Server{
@@ -91,7 +96,14 @@ func NewServer(
 		log:                log,
 		grpcMessageMaxSize: grpcMessageMaxSize,
 		metrics:            metrics,
+		authGuard:          authGuard,
 	}
+}
+
+// raftAuthEnabled reports whether guard holds a raft auth secret. A nil guard
+// is disabled.
+func raftAuthEnabled(guard *raftauth.Guard) bool {
+	return guard != nil && guard.Enabled()
 }
 
 // JoinPeer will notify the RAFT cluster that a new peer is joining the cluster.
@@ -167,6 +179,13 @@ func (s *Server) Open() error {
 
 	var options []grpc.ServerOption
 	options = append(options, grpc.MaxRecvMsgSize(s.grpcMessageMaxSize))
+	if raftAuthEnabled(s.authGuard) {
+		// The guarded listener runs the raft auth acceptor rule before grpc
+		// sees a connection. grpc then closes a connection whose HTTP/2 setup
+		// has not finished within the handshake timeout.
+		listener = raftauth.NewRPCListener(s.authGuard, listener)
+		options = append(options, grpc.ConnectionTimeout(raftauth.HandshakeTimeout))
+	}
 
 	if s.metrics != nil {
 		options = append(options, monitoring.InstrumentGrpc(s.metrics)...)

@@ -220,6 +220,53 @@ func TestVectorIndexParamsMultiTarget_REST(t *testing.T) {
 		}
 	})
 
+	// On twoVectorShared both targets hold the same vector, so every
+	// combination method ranks alike and a swapped method would pass the
+	// parity checks above. distinctVectorShared holds different vectors per
+	// target: each method must still match gRPC id by id, and the methods
+	// must rank differently from each other on some queries (sum and average
+	// order alike by construction, average being sum/2).
+	t.Run("combination methods are discriminable", func(t *testing.T) {
+		class, ds := distinctVectorShared.get(t)
+		targets := []string{leftTarget, rightTarget}
+		weights := map[string]float64{leftTarget: 0.9, rightTarget: 0.1}
+		methods := []struct {
+			name     string
+			grpc     pb.CombinationMethod
+			weighted bool
+		}{
+			{"sum", sum, false},
+			{"average", pb.CombinationMethod_COMBINATION_METHOD_TYPE_AVERAGE, false},
+			{"minimum", pb.CombinationMethod_COMBINATION_METHOD_TYPE_MIN, false},
+			{"manualWeights", manual, true},
+			{"relativeScore", pb.CombinationMethod_COMBINATION_METHOD_TYPE_RELATIVE_SCORE, true},
+		}
+		got := map[string][][]string{}
+		for _, m := range methods {
+			combination := map[string]any{"method": m.name}
+			if m.weighted {
+				combination["weights"] = weights
+			}
+			got[m.name] = make([][]string, len(ds.queries))
+			for qi, q := range ds.queries {
+				rest := restOKIDs(t, uri, class, "near-vector", map[string]any{
+					"vector": q, "limit": k, "targetVectors": targets, "targetCombination": combination,
+				})
+				require.Len(t, rest, k, "%s query %d", m.name, qi)
+				tq := []targetQuery{{leftTarget, q, float32(weights[leftTarget])}, {rightTarget, q, float32(weights[rightTarget])}}
+				want := searchIDs(t, c, multiTargetRequest(class, k, m.grpc, tq, nil))
+				require.Equal(t, want, rest, "%s query %d", m.name, qi)
+				got[m.name][qi] = rest
+			}
+		}
+		require.Equal(t, got["sum"], got["average"], "average is sum/2, so both must rank alike")
+		for _, pair := range [][2]string{{"sum", "minimum"}, {"sum", "manualWeights"}, {"minimum", "manualWeights"}, {"manualWeights", "relativeScore"}} {
+			n := countDiffering(got[pair[0]], got[pair[1]])
+			t.Logf("%s and %s differ on %d of %d queries", pair[0], pair[1], n, len(ds.queries))
+			require.Positive(t, n, "%s and %s never differ, so a swapped method would pass the parity check", pair[0], pair[1])
+		}
+	})
+
 	t.Run("errors", func(t *testing.T) {
 		q := ds.queries[0]
 		vpt := map[string]any{graphTarget: q, ivfTarget: q}

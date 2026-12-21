@@ -27,6 +27,7 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/bootstrap"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
+	"github.com/weaviate/weaviate/cluster/raftauth"
 	"github.com/weaviate/weaviate/cluster/replication"
 	"github.com/weaviate/weaviate/cluster/replication/metrics"
 	"github.com/weaviate/weaviate/cluster/resolver"
@@ -106,7 +107,8 @@ type RebalancePlannerDeps struct {
 	// CurrentTerm is the Raft term the run records; the FSM refuses a completion
 	// whose log entry has another term.
 	CurrentTerm func() uint64
-	// ReadyToPlan is IsLeader() && Ready() && FSMHasCaughtUp().
+	// ReadyToPlan is true on a leader that is ready, has replayed its startup
+	// log, and has applied the log it inherited in its current term.
 	ReadyToPlan func() bool
 	// Enabled is true when both replica movement and rebalancing are enabled.
 	Enabled func() bool
@@ -141,9 +143,10 @@ type Service struct {
 // nodes.
 // Raft store will be initialized and ready to be started. To start the service call Open().
 func New(cfg Config, svrMetrics *monitoring.GRPCServerMetrics) *Service {
-	client := rpc.NewClient(resolver.NewRpc(cfg.IsLocalHost, cfg.RPCPort), cfg.RaftRPCMessageMaxSize, cfg.Logger)
-
 	fsm := NewFSM(cfg, prometheus.DefaultRegisterer)
+	rpcResolver := resolver.NewRpc(cfg.IsLocalHost, cfg.RPCPort)
+	client := rpc.NewClient(rpcResolver, cfg.RaftRPCMessageMaxSize, fsm.authGuard, cfg.Logger)
+	fsm.setAuthProbe(raftAuthProbe(fsm.authGuard, rpcResolver))
 	raft := NewRaft(cfg.NodeSelector, &fsm, client)
 	// Every state-transition apply on this node broadcasts the new state
 	// into every peer's PerNodeState map; the consumer waits on it locally.
@@ -177,7 +180,7 @@ func New(cfg Config, svrMetrics *monitoring.GRPCServerMetrics) *Service {
 		replicationEngineShutdownTimeout,
 		metrics.NewReplicationEngineCallbacks(prometheus.DefaultRegisterer),
 	)
-	svr := rpc.NewServer(&fsm, raft, net.JoinHostPort(cfg.BindAddr, fmt.Sprintf("%d", cfg.RPCPort)), cfg.RaftRPCMessageMaxSize, svrMetrics, cfg.Logger)
+	svr := rpc.NewServer(&fsm, raft, net.JoinHostPort(cfg.BindAddr, fmt.Sprintf("%d", cfg.RPCPort)), cfg.RaftRPCMessageMaxSize, svrMetrics, fsm.authGuard, cfg.Logger)
 
 	opCleaner, err := replication.NewOpCleaner(replication.OpCleanerParams{
 		Logger:     cfg.Logger,
@@ -222,10 +225,8 @@ func New(cfg Config, svrMetrics *monitoring.GRPCServerMetrics) *Service {
 				return rn.CurrentTerm()
 			},
 			// The loop runs on every node; a pass on a follower ends here.
-			ReadyToPlan: func() bool {
-				return raft.store.IsLeader() && raft.store.Ready() && raft.store.FSMHasCaughtUp()
-			},
-			Enabled: func() bool { return movementEnabled() && rebalanceEnabled() },
+			ReadyToPlan: raft.readyToPlan,
+			Enabled:     func() bool { return movementEnabled() && rebalanceEnabled() },
 		})
 		if err != nil {
 			// Reachable only with a nil dependency.
@@ -256,6 +257,19 @@ func New(cfg Config, svrMetrics *monitoring.GRPCServerMetrics) *Service {
 		closeBootstrapper:  make(chan struct{}, 1),
 		closeOnFSMCaughtUp: make(chan struct{}, 1),
 		closeWaitForDB:     make(chan struct{}, 1),
+	}
+}
+
+// raftAuthProbe returns the probe Store.Join runs on a joiner. The raft auth
+// handshake runs on the RPC port, so the probe first resolves a joiner's Raft
+// address to its RPC address. The probe fails unless the joiner is nodeID.
+func raftAuthProbe(guard *raftauth.Guard, rpcResolver *resolver.Rpc) func(ctx context.Context, nodeID, raftAddr string) error {
+	return func(ctx context.Context, nodeID, raftAddr string) error {
+		rpcAddr, err := rpcResolver.Address(raftAddr)
+		if err != nil {
+			return fmt.Errorf("resolve address: %w", err)
+		}
+		return guard.Probe(ctx, rpcAddr, nodeID)
 	}
 }
 

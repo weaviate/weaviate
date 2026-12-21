@@ -82,7 +82,6 @@ func TestMetrics_Initialization(t *testing.T) {
 
 	assert.NotNil(t, metrics)
 	assert.NotNil(t, metrics.OperationTotal)
-	assert.NotNil(t, metrics.OperationLatency)
 	assert.NotNil(t, metrics.ResourceCount)
 	assert.NotNil(t, metrics.UploadedFileSize)
 }

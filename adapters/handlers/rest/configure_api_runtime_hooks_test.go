@@ -27,8 +27,8 @@ import (
 )
 
 // appStateWithOIDC carries the fields runtimeConfigHooks reads while it builds
-// the map. The hooks it stores are closures nothing here calls, so the
-// collaborators they capture may stay nil.
+// the map. Nothing here calls a hook that reads appState, so the objects
+// those hooks capture may stay nil.
 func appStateWithOIDC(logger *logrus.Logger, crons *cron.Crons, enabled bool) *state.State {
 	return &state.State{
 		Logger: logger,
@@ -54,7 +54,7 @@ func TestRuntimeConfigHooks(t *testing.T) {
 			wantKeys: []string{
 				"AllowedCompressionTypes", "AllowedVectorIndexTypes", "AsyncReplicationDisabled",
 				"DefaultQuantization", "DefaultVectorIndexType", "DisableGraphQL",
-				"NamespaceCleanup", "ObjectsTTL", "SuspendReconcile",
+				"NamespaceCleanup", "ObjectsTTL", "RaftAuthEnforce", "SuspendReconcile",
 			},
 		},
 		{
@@ -65,18 +65,42 @@ func TestRuntimeConfigHooks(t *testing.T) {
 			wantKeys: []string{
 				"AllowedCompressionTypes", "AllowedVectorIndexTypes", "AsyncReplicationDisabled",
 				"DefaultQuantization", "DefaultVectorIndexType", "DisableGraphQL",
-				"NamespaceCleanup", "OIDC", "ObjectsTTL", "SuspendReconcile",
+				"NamespaceCleanup", "OIDC", "ObjectsTTL", "RaftAuthEnforce", "SuspendReconcile",
 			},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			hooks, err := runtimeConfigHooks(appStateWithOIDC(logger, crons, tt.oidc), t.Context(), &idleShardCollectorRef{})
+			hooks, err := runtimeConfigHooks(appStateWithOIDC(logger, crons, tt.oidc), t.Context(), &idleShardCollectorRef{}, &raftAuthRef{})
 
 			require.NoError(t, err, "the map a real deployment registers must pass the merge guard")
 			assert.Equal(t, tt.wantKeys, slices.Sorted(maps.Keys(hooks)))
 		})
 	}
+
+	t.Run("the RaftAuthEnforce hook does nothing before the reference is set and calls the set function after", func(t *testing.T) {
+		ref := &raftAuthRef{}
+		hooks, err := runtimeConfigHooks(appStateWithOIDC(logger, crons, false), t.Context(), &idleShardCollectorRef{}, ref)
+		require.NoError(t, err)
+		hook := hooks["RaftAuthEnforce"]
+		require.NotNil(t, hook)
+		require.NoError(t, mergeRuntimeHooks(map[string]func() error{}, map[string]func() error{"RaftAuthEnforce": hook}))
+
+		require.NoError(t, hook())
+
+		calls := 0
+		ref.set(func() { calls++ })
+		require.NoError(t, hook())
+		require.NoError(t, hook())
+		assert.Equal(t, 2, calls)
+
+		cfg := config.Config{}
+		require.NoError(t, config.FromEnv(&cfg))
+		parsed, err := config.ParseRuntimeConfig([]byte("raft_auth_enforce: true\n"))
+		require.NoError(t, err)
+		require.NoError(t, config.UpdateRuntimeConfig(logger, config.BuildRegisteredRuntimeConfig(&cfg), parsed, nil, hooks))
+		assert.Equal(t, 3, calls, "a change of the overrides file fires the hook")
+	})
 }
 
 func TestMergeRuntimeHooks(t *testing.T) {
@@ -91,7 +115,7 @@ func TestMergeRuntimeHooks(t *testing.T) {
 	// taken from the builder itself and stripped of what the merge adds, so a
 	// key renamed there cannot leave this test asserting against a stale one.
 	registered := func() map[string]func() error {
-		hooks, err := runtimeConfigHooks(appStateWithOIDC(logger, crons, true), t.Context(), &idleShardCollectorRef{})
+		hooks, err := runtimeConfigHooks(appStateWithOIDC(logger, crons, true), t.Context(), &idleShardCollectorRef{}, &raftAuthRef{})
 		require.NoError(t, err)
 		for key := range crons.RuntimeConfigHooks() {
 			delete(hooks, key)

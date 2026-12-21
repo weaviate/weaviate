@@ -15,8 +15,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"time"
+	"unsafe"
 
 	"github.com/weaviate/weaviate/entities/concurrency"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -27,6 +29,7 @@ import (
 	invnested "github.com/weaviate/weaviate/adapters/repos/db/inverted/nested"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted/stopwords"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bloomhash"
 	"github.com/weaviate/weaviate/adapters/repos/db/propertyspecific"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	"github.com/weaviate/weaviate/adapters/repos/db/sorter"
@@ -1204,13 +1207,42 @@ func containsValueCount(value interface{}) int {
 	}
 }
 
+// containsEncoding is everything buildContainsKeys reads besides the values, so
+// a Value's cached keys are reused only by a property that encodes them alike.
+type containsEncoding struct {
+	batchType containsBatchType
+	// className and analyzer are zero unless batchType is containsBatchTextField.
+	// className is compared because encodeTextFieldKeys passes it to AnalyzeBatch,
+	// which may pick a tokenizer by class.
+	className string
+	analyzer  models.TextAnalyzerConfig
+}
+
+func newContainsEncoding(batchType containsBatchType, property *models.Property, class *models.Class) *containsEncoding {
+	enc := &containsEncoding{batchType: batchType}
+	if batchType != containsBatchTextField {
+		return enc
+	}
+	enc.className = class.Class
+	if property.TextAnalyzer != nil {
+		enc.analyzer = *property.TextAnalyzer
+	}
+	return enc
+}
+
+// Equal compares the whole analyzer config, so a field the build starts reading
+// cannot be missed. Configs differing only in unread fields cost one more build.
+func (e *containsEncoding) Equal(other filters.ContainsEncoding) bool {
+	o, ok := other.(*containsEncoding)
+	return ok && e.batchType == o.batchType && e.className == o.className &&
+		reflect.DeepEqual(&e.analyzer, &o.analyzer)
+}
+
 // buildContainsKeys extracts the typed values and encodes them for the batch
 // type classifyContainsBatch chose. A value that fails to encode is an error
 // rather than a desugar, which would only fail again per value.
-func (s *Searcher) buildContainsKeys(batchType containsBatchType, value interface{},
-	property *models.Property, class *models.Class,
-) (inverted.SortedKeys, error) {
-	switch batchType {
+func (s *Searcher) buildContainsKeys(encoding *containsEncoding, value interface{}) (inverted.SortedKeys, error) {
+	switch batchType := encoding.batchType; batchType {
 	case containsBatchUUID:
 		values, err := s.extractStringArray(value)
 		if err != nil {
@@ -1222,7 +1254,7 @@ func (s *Searcher) buildContainsKeys(batchType containsBatchType, value interfac
 		if err != nil {
 			return inverted.SortedKeys{}, err
 		}
-		return encodeTextFieldKeys(property, class, values)
+		return encodeTextFieldKeys(encoding.className, &encoding.analyzer, values)
 	case containsBatchInt:
 		values, err := s.extractIntArray(value)
 		if err != nil {
@@ -1256,9 +1288,9 @@ func (s *Searcher) buildContainsKeys(batchType containsBatchType, value interfac
 // encodeTextFieldKeys encodes string values on a FIELD-tokenized text property,
 // one key per value. One batched analysis replaces per-value Analyze calls, so
 // metrics are recorded once and the tokens share one backing array.
-func encodeTextFieldKeys(property *models.Property, class *models.Class, values []string) (inverted.SortedKeys, error) {
-	prepared := tokenizer.NewPreparedAnalyzer(property.TextAnalyzer)
-	batch, err := tokenizer.AnalyzeBatch(values, models.PropertyTokenizationField, class.Class, prepared, nil)
+func encodeTextFieldKeys(className string, analyzer *models.TextAnalyzerConfig, values []string) (inverted.SortedKeys, error) {
+	prepared := tokenizer.NewPreparedAnalyzer(analyzer)
+	batch, err := tokenizer.AnalyzeBatch(values, models.PropertyTokenizationField, className, prepared, nil)
 	if err != nil {
 		return inverted.SortedKeys{}, err
 	}
@@ -1293,13 +1325,34 @@ func (s *Searcher) extractContains(ctx context.Context,
 		return s.desugaredContains(ctx, operator, class, path, operands, declineReason)
 	}
 
-	keys, err := value.ContainsKeys(func() (inverted.SortedKeys, error) {
-		return s.buildContainsKeys(batchType, value.Value, property, class)
+	encoding := newContainsEncoding(batchType, property, class)
+	keys, err := value.ContainsKeys(encoding, func() (inverted.SortedKeys, error) {
+		keys, err := s.buildContainsKeys(encoding, value.Value)
+		if err != nil {
+			return inverted.SortedKeys{}, err
+		}
+		// Inside the build, so every shard reading this value shares one table.
+		if value.ContainsHashesShared() && sharesContainsHashes(operator, keys.Len()) {
+			return keys.WithHashes(bloomhash.Sum), nil
+		}
+		return keys, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return newBatchedContainsPair(property, operator, class, keys)
+}
+
+// containsSharedHashesMaxBytes bounds the one hash table a query shares across
+// its local shards; a longer list goes without one, and each shard hashes per probe.
+const containsSharedHashesMaxBytes = 64 << 20 // 64 MiB
+
+// sharesContainsHashes reports whether a key build attaches a shared hash table.
+// ContainsAll takes none, because its fold can stop after a few keys and the
+// first HashAt hashes them all.
+func sharesContainsHashes(operator filters.Operator, numKeys int) bool {
+	return operator != filters.ContainsAll &&
+		numKeys <= containsSharedHashesMaxBytes/int(unsafe.Sizeof(inverted.BloomHash{}))
 }
 
 // extractContainsOperands turns a Contains filter's values into one Equal

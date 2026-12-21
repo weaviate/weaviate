@@ -549,7 +549,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -625,6 +625,12 @@ func init() {
           "404": {
             "description": "Role or group not found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -695,6 +701,12 @@ func init() {
           },
           "404": {
             "description": "Role or group not found."
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
@@ -768,7 +780,7 @@ func init() {
             "description": "The specified group was not found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -811,6 +823,12 @@ func init() {
           },
           "403": {
             "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -869,7 +887,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -928,6 +946,12 @@ func init() {
           "404": {
             "description": "No role found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -970,6 +994,12 @@ func init() {
           },
           "403": {
             "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1047,7 +1077,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1121,6 +1151,12 @@ func init() {
           "404": {
             "description": "The specified role was not found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -1185,7 +1221,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1262,7 +1298,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1336,6 +1372,12 @@ func init() {
           "404": {
             "description": "No role found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -1396,6 +1438,12 @@ func init() {
           },
           "410": {
             "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1474,6 +1522,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -1548,6 +1602,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -1610,7 +1670,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1688,7 +1748,7 @@ func init() {
             "description": "No roles found for specified user."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -8715,14 +8775,14 @@ func init() {
           }
         },
         "includeRoles": {
-          "description": "List of RBAC roles to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole RBAC state is captured, including built-in roles and assignments. An empty list or wildcards matching nothing omit the RBAC snapshot; restoring it leaves existing roles untouched. Otherwise, only matching roles are captured. An exact role name that does not exist is rejected. Explicit selectors cannot select built-in roles: exact names are rejected and wildcards exclude them. Selected roles, including built-in roles selected by omission, permit a backup with zero collections. No per-role permission check is applied.",
+          "description": "List of RBAC roles to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole RBAC state is captured, including built-in roles and assignments; this requires permission on all roles (` + "`" + `backups/roles/*` + "`" + `), and the request is refused with 403 otherwise. An empty list or wildcards matching nothing omit the RBAC snapshot, though the backed-up users' built-in role assignments are still carried: restoring such a backup with rolesOptions ` + "`" + `all` + "`" + ` applies those assignments as the whole RBAC state, deleting every existing custom role. When no assignments were carried, the restore leaves existing roles untouched. Send an empty list to back up collections without roles. Otherwise, the matching custom roles are captured. An exact role name that does not exist is rejected. Explicit selectors cannot select built-in roles: exact names are rejected and wildcards exclude them. Selected roles, including built-in roles selected by omission, permit a backup with zero collections. Each named role requires permission on ` + "`" + `backups/roles/\u003cname\u003e` + "`" + `. A wildcard selector expands over every existing custom role and requires one permission that covers everything it could match, whether or not a match exists, or the request is refused with 403: with namespaces enabled, permission on ` + "`" + `ns1:*` + "`" + ` covers ` + "`" + `ns1:*` + "`" + ` and ` + "`" + `ns1:e*` + "`" + `, but permission on ` + "`" + `ns1:editor` + "`" + ` does not cover ` + "`" + `ns1:ed*` + "`" + `. A permission written as a regex, e.g. ` + "`" + `.+` + "`" + `, covers no wildcard selector and no omitted list; use ` + "`" + `*` + "`" + `.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "includeUsers": {
-          "description": "List of dynamic DB users to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole dynamic-user store is captured. An empty list or wildcards matching nothing omit the user snapshot; restoring it leaves existing users untouched. Otherwise, only matching users are captured. An exact user name that does not exist is rejected. Selected users, including those selected by omission, permit a backup with zero collections. No per-user permission check is applied.",
+          "description": "List of dynamic DB users to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole dynamic-user store is captured; this requires permission on all users (` + "`" + `backups/users/*` + "`" + `), and the request is refused with 403 otherwise. An empty list or wildcards matching nothing omit the user snapshot; restoring it leaves existing users untouched. Send an empty list to back up collections without users. Otherwise, the matching users are captured. An exact user name that does not exist is rejected. Selected users, including those selected by omission, permit a backup with zero collections. Each named user requires permission on ` + "`" + `backups/users/\u003cid\u003e` + "`" + `. A wildcard selector expands over every existing user and requires one permission that covers everything it could match, whether or not a match exists, or the request is refused with 403: with namespaces enabled, permission on ` + "`" + `ns1:*` + "`" + ` covers ` + "`" + `ns1:*` + "`" + ` and ` + "`" + `ns1:a*` + "`" + `, but permission on ` + "`" + `ns1:alice` + "`" + ` does not cover ` + "`" + `ns1:al*` + "`" + `. A permission written as a regex, e.g. ` + "`" + `.+` + "`" + `, covers no wildcard selector and no omitted list; use ` + "`" + `*` + "`" + `.",
           "type": "array",
           "items": {
             "type": "string"
@@ -10709,13 +10769,23 @@ func init() {
           }
         },
         "backups": {
-          "description": "Resources applicable for backup actions.",
+          "description": "Resources applicable for backup actions. At most one of ` + "`" + `collection` + "`" + `, ` + "`" + `user` + "`" + ` and ` + "`" + `role` + "`" + ` may be set; with none set, the permission applies to all collections.",
           "type": "object",
           "properties": {
             "collection": {
-              "description": "A string that specifies which collections this permission applies to. Can be an exact collection name or a regex pattern. The default value ` + "`" + `*` + "`" + ` applies the permission to all collections.",
+              "description": "A string that specifies which collections this permission applies to. Can be an exact collection name or a regex pattern. The default value ` + "`" + `*` + "`" + ` applies the permission to all collections. Cannot be combined with ` + "`" + `user` + "`" + ` or ` + "`" + `role` + "`" + `.",
               "type": "string",
               "default": "*"
+            },
+            "role": {
+              "description": "A string that specifies which custom roles this permission allows to be backed up. Can be an exact role name or a regex pattern; ` + "`" + `*` + "`" + ` applies the permission to all roles. Restoring replaces the whole RBAC store, so a restore that applies roles, with its status and cancellation, requires ` + "`" + `*` + "`" + `. The status, cancellation and listing of a backup require the roles it names; one capturing the whole RBAC state requires ` + "`" + `*` + "`" + `. Cannot be combined with ` + "`" + `collection` + "`" + ` or ` + "`" + `user` + "`" + `.",
+              "type": "string",
+              "x-nullable": true
+            },
+            "user": {
+              "description": "A string that specifies which dynamic users this permission allows to be backed up. Can be an exact user ID or a regex pattern; ` + "`" + `*` + "`" + ` applies the permission to all users. Restoring replaces the whole user store, so a restore that applies users, with its status and cancellation, requires ` + "`" + `*` + "`" + `. The status, cancellation and listing of a backup require the users it names; one capturing the whole store requires ` + "`" + `*` + "`" + `. Cannot be combined with ` + "`" + `collection` + "`" + ` or ` + "`" + `role` + "`" + `.",
+              "type": "string",
+              "x-nullable": true
             }
           }
         },
@@ -11925,7 +11995,7 @@ func init() {
           "type": "string"
         },
         "rolesOptions": {
-          "description": "How roles should be restored",
+          "description": "How roles should be restored. ` + "`" + `all` + "`" + ` replaces the whole RBAC store with the backup's RBAC snapshot and requires the ` + "`" + `backups/roles/*` + "`" + ` permission; ` + "`" + `noRestore` + "`" + ` leaves existing roles untouched.",
           "type": "string",
           "default": "noRestore",
           "enum": [
@@ -11934,7 +12004,7 @@ func init() {
           ]
         },
         "usersOptions": {
-          "description": "How users should be restored",
+          "description": "How users should be restored. ` + "`" + `all` + "`" + ` replaces the whole dynamic-user store with the backup's user snapshot and requires the ` + "`" + `backups/users/*` + "`" + ` permission; ` + "`" + `noRestore` + "`" + ` leaves existing users untouched.",
           "type": "string",
           "default": "noRestore",
           "enum": [
@@ -13401,7 +13471,7 @@ func init() {
     },
     "CommonIncludeParameterQuery": {
       "type": "string",
-      "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+      "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
       "name": "include",
       "in": "query"
     },
@@ -14047,7 +14117,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14123,6 +14193,12 @@ func init() {
           "404": {
             "description": "Role or group not found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -14193,6 +14269,12 @@ func init() {
           },
           "404": {
             "description": "Role or group not found."
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
@@ -14266,7 +14348,7 @@ func init() {
             "description": "The specified group was not found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14309,6 +14391,12 @@ func init() {
           },
           "403": {
             "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14367,7 +14455,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14426,6 +14514,12 @@ func init() {
           "404": {
             "description": "No role found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -14468,6 +14562,12 @@ func init() {
           },
           "403": {
             "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14545,7 +14645,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14606,6 +14706,12 @@ func init() {
           },
           "404": {
             "description": "The specified role was not found."
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
@@ -14671,7 +14777,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14748,7 +14854,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14810,6 +14916,12 @@ func init() {
           "404": {
             "description": "No role found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -14870,6 +14982,12 @@ func init() {
           },
           "410": {
             "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14948,6 +15066,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -15022,6 +15146,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -15084,7 +15214,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -15162,7 +15292,7 @@ func init() {
             "description": "No roles found for specified user."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -17128,7 +17258,7 @@ func init() {
           },
           {
             "type": "string",
-            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
             "name": "include",
             "in": "query"
           },
@@ -17357,7 +17487,7 @@ func init() {
           },
           {
             "type": "string",
-            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
             "name": "include",
             "in": "query"
           },
@@ -18075,7 +18205,7 @@ func init() {
           },
           {
             "type": "string",
-            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
             "name": "include",
             "in": "query"
           }
@@ -22311,14 +22441,14 @@ func init() {
           }
         },
         "includeRoles": {
-          "description": "List of RBAC roles to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole RBAC state is captured, including built-in roles and assignments. An empty list or wildcards matching nothing omit the RBAC snapshot; restoring it leaves existing roles untouched. Otherwise, only matching roles are captured. An exact role name that does not exist is rejected. Explicit selectors cannot select built-in roles: exact names are rejected and wildcards exclude them. Selected roles, including built-in roles selected by omission, permit a backup with zero collections. No per-role permission check is applied.",
+          "description": "List of RBAC roles to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole RBAC state is captured, including built-in roles and assignments; this requires permission on all roles (` + "`" + `backups/roles/*` + "`" + `), and the request is refused with 403 otherwise. An empty list or wildcards matching nothing omit the RBAC snapshot, though the backed-up users' built-in role assignments are still carried: restoring such a backup with rolesOptions ` + "`" + `all` + "`" + ` applies those assignments as the whole RBAC state, deleting every existing custom role. When no assignments were carried, the restore leaves existing roles untouched. Send an empty list to back up collections without roles. Otherwise, the matching custom roles are captured. An exact role name that does not exist is rejected. Explicit selectors cannot select built-in roles: exact names are rejected and wildcards exclude them. Selected roles, including built-in roles selected by omission, permit a backup with zero collections. Each named role requires permission on ` + "`" + `backups/roles/\u003cname\u003e` + "`" + `. A wildcard selector expands over every existing custom role and requires one permission that covers everything it could match, whether or not a match exists, or the request is refused with 403: with namespaces enabled, permission on ` + "`" + `ns1:*` + "`" + ` covers ` + "`" + `ns1:*` + "`" + ` and ` + "`" + `ns1:e*` + "`" + `, but permission on ` + "`" + `ns1:editor` + "`" + ` does not cover ` + "`" + `ns1:ed*` + "`" + `. A permission written as a regex, e.g. ` + "`" + `.+` + "`" + `, covers no wildcard selector and no omitted list; use ` + "`" + `*` + "`" + `.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "includeUsers": {
-          "description": "List of dynamic DB users to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole dynamic-user store is captured. An empty list or wildcards matching nothing omit the user snapshot; restoring it leaves existing users untouched. Otherwise, only matching users are captured. An exact user name that does not exist is rejected. Selected users, including those selected by omission, permit a backup with zero collections. No per-user permission check is applied.",
+          "description": "List of dynamic DB users to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole dynamic-user store is captured; this requires permission on all users (` + "`" + `backups/users/*` + "`" + `), and the request is refused with 403 otherwise. An empty list or wildcards matching nothing omit the user snapshot; restoring it leaves existing users untouched. Send an empty list to back up collections without users. Otherwise, the matching users are captured. An exact user name that does not exist is rejected. Selected users, including those selected by omission, permit a backup with zero collections. Each named user requires permission on ` + "`" + `backups/users/\u003cid\u003e` + "`" + `. A wildcard selector expands over every existing user and requires one permission that covers everything it could match, whether or not a match exists, or the request is refused with 403: with namespaces enabled, permission on ` + "`" + `ns1:*` + "`" + ` covers ` + "`" + `ns1:*` + "`" + ` and ` + "`" + `ns1:a*` + "`" + `, but permission on ` + "`" + `ns1:alice` + "`" + ` does not cover ` + "`" + `ns1:al*` + "`" + `. A permission written as a regex, e.g. ` + "`" + `.+` + "`" + `, covers no wildcard selector and no omitted list; use ` + "`" + `*` + "`" + `.",
           "type": "array",
           "items": {
             "type": "string"
@@ -24469,13 +24599,23 @@ func init() {
           }
         },
         "backups": {
-          "description": "Resources applicable for backup actions.",
+          "description": "Resources applicable for backup actions. At most one of ` + "`" + `collection` + "`" + `, ` + "`" + `user` + "`" + ` and ` + "`" + `role` + "`" + ` may be set; with none set, the permission applies to all collections.",
           "type": "object",
           "properties": {
             "collection": {
-              "description": "A string that specifies which collections this permission applies to. Can be an exact collection name or a regex pattern. The default value ` + "`" + `*` + "`" + ` applies the permission to all collections.",
+              "description": "A string that specifies which collections this permission applies to. Can be an exact collection name or a regex pattern. The default value ` + "`" + `*` + "`" + ` applies the permission to all collections. Cannot be combined with ` + "`" + `user` + "`" + ` or ` + "`" + `role` + "`" + `.",
               "type": "string",
               "default": "*"
+            },
+            "role": {
+              "description": "A string that specifies which custom roles this permission allows to be backed up. Can be an exact role name or a regex pattern; ` + "`" + `*` + "`" + ` applies the permission to all roles. Restoring replaces the whole RBAC store, so a restore that applies roles, with its status and cancellation, requires ` + "`" + `*` + "`" + `. The status, cancellation and listing of a backup require the roles it names; one capturing the whole RBAC state requires ` + "`" + `*` + "`" + `. Cannot be combined with ` + "`" + `collection` + "`" + ` or ` + "`" + `user` + "`" + `.",
+              "type": "string",
+              "x-nullable": true
+            },
+            "user": {
+              "description": "A string that specifies which dynamic users this permission allows to be backed up. Can be an exact user ID or a regex pattern; ` + "`" + `*` + "`" + ` applies the permission to all users. Restoring replaces the whole user store, so a restore that applies users, with its status and cancellation, requires ` + "`" + `*` + "`" + `. The status, cancellation and listing of a backup require the users it names; one capturing the whole store requires ` + "`" + `*` + "`" + `. Cannot be combined with ` + "`" + `collection` + "`" + ` or ` + "`" + `role` + "`" + `.",
+              "type": "string",
+              "x-nullable": true
             }
           }
         },
@@ -24639,13 +24779,23 @@ func init() {
       }
     },
     "PermissionBackups": {
-      "description": "Resources applicable for backup actions.",
+      "description": "Resources applicable for backup actions. At most one of ` + "`" + `collection` + "`" + `, ` + "`" + `user` + "`" + ` and ` + "`" + `role` + "`" + ` may be set; with none set, the permission applies to all collections.",
       "type": "object",
       "properties": {
         "collection": {
-          "description": "A string that specifies which collections this permission applies to. Can be an exact collection name or a regex pattern. The default value ` + "`" + `*` + "`" + ` applies the permission to all collections.",
+          "description": "A string that specifies which collections this permission applies to. Can be an exact collection name or a regex pattern. The default value ` + "`" + `*` + "`" + ` applies the permission to all collections. Cannot be combined with ` + "`" + `user` + "`" + ` or ` + "`" + `role` + "`" + `.",
           "type": "string",
           "default": "*"
+        },
+        "role": {
+          "description": "A string that specifies which custom roles this permission allows to be backed up. Can be an exact role name or a regex pattern; ` + "`" + `*` + "`" + ` applies the permission to all roles. Restoring replaces the whole RBAC store, so a restore that applies roles, with its status and cancellation, requires ` + "`" + `*` + "`" + `. The status, cancellation and listing of a backup require the roles it names; one capturing the whole RBAC state requires ` + "`" + `*` + "`" + `. Cannot be combined with ` + "`" + `collection` + "`" + ` or ` + "`" + `user` + "`" + `.",
+          "type": "string",
+          "x-nullable": true
+        },
+        "user": {
+          "description": "A string that specifies which dynamic users this permission allows to be backed up. Can be an exact user ID or a regex pattern; ` + "`" + `*` + "`" + ` applies the permission to all users. Restoring replaces the whole user store, so a restore that applies users, with its status and cancellation, requires ` + "`" + `*` + "`" + `. The status, cancellation and listing of a backup require the users it names; one capturing the whole store requires ` + "`" + `*` + "`" + `. Cannot be combined with ` + "`" + `collection` + "`" + ` or ` + "`" + `role` + "`" + `.",
+          "type": "string",
+          "x-nullable": true
         }
       }
     },
@@ -25871,7 +26021,7 @@ func init() {
           "type": "string"
         },
         "rolesOptions": {
-          "description": "How roles should be restored",
+          "description": "How roles should be restored. ` + "`" + `all` + "`" + ` replaces the whole RBAC store with the backup's RBAC snapshot and requires the ` + "`" + `backups/roles/*` + "`" + ` permission; ` + "`" + `noRestore` + "`" + ` leaves existing roles untouched.",
           "type": "string",
           "default": "noRestore",
           "enum": [
@@ -25880,7 +26030,7 @@ func init() {
           ]
         },
         "usersOptions": {
-          "description": "How users should be restored",
+          "description": "How users should be restored. ` + "`" + `all` + "`" + ` replaces the whole dynamic-user store with the backup's user snapshot and requires the ` + "`" + `backups/users/*` + "`" + ` permission; ` + "`" + `noRestore` + "`" + ` leaves existing users untouched.",
           "type": "string",
           "default": "noRestore",
           "enum": [
@@ -27362,7 +27512,7 @@ func init() {
     },
     "CommonIncludeParameterQuery": {
       "type": "string",
-      "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+      "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
       "name": "include",
       "in": "query"
     },

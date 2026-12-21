@@ -87,3 +87,32 @@ var twoVectorShared = &fixture{
 		})
 	},
 }
+
+// Named vectors of distinctVectorShared: two uncompressed HNSW indexes that
+// hold different vectors per object, so the combination methods of a
+// multi-target search rank differently and a mis-mapped method is visible.
+const (
+	leftTarget  = "left"
+	rightTarget = "right"
+)
+
+const distinctVectorObjects = 1000
+
+// distinctVectorShared is the collection of the combination-method checks:
+// object i holds dataset 60 under left and dataset 61 under right. Its
+// dataset field is the left one; the queries are shared by both.
+var distinctVectorShared = &fixture{
+	class: "TwoVectorDistinct",
+	build: func(t *testing.T, f *fixture) {
+		f.ds = newDataset(60, distinctVectorObjects, numQueries)
+		right := newDataset(61, distinctVectorObjects, 0)
+		indexes := map[string]namedIndex{leftTarget: {"hnsw", nil}, rightTarget: {"hnsw", nil}}
+		defineNamedVectorCollectionWith(t, f.class, indexes, nil, f.ds, distinctVectorObjects, types.ConsistencyLevelQuorum,
+			func(target string, i int) []float32 {
+				if target == rightTarget {
+					return right.vectors[i]
+				}
+				return f.ds.vectors[i]
+			})
+	},
+}

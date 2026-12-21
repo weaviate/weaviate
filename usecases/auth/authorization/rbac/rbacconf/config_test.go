@@ -71,22 +71,11 @@ func TestIsRoot(t *testing.T) {
 			want:     false,
 		},
 		{
-			name: "bare claim matches a root group configured with the prefix",
-			cfg: func() Config {
-				c := Config{RootGroups: []string{"group:admins"}}
-				c.NormalizeGroups()
-				return c
-			}(),
+			name:     "bare claim does not match a root group configured with the prefix",
+			cfg:      Config{RootGroups: []string{"group:admins"}},
 			username: "carol",
 			groups:   []string{"admins"},
-			want:     true,
-		},
-		{
-			name:     "prefixed claim matches a bare root group",
-			cfg:      Config{RootGroups: []string{"admins"}},
-			username: "carol",
-			groups:   []string{"group:admins"},
-			want:     true,
+			want:     false,
 		},
 		{
 			name:     "doubly prefixed root group matches its own spelling",
@@ -107,6 +96,60 @@ func TestIsRoot(t *testing.T) {
 			cfg:      Config{RootGroups: []string{"group:"}},
 			username: "carol",
 			groups:   []string{"group:"},
+			want:     true,
+		},
+		{
+			name:     "empty group does not match a blank root group",
+			cfg:      Config{RootGroups: []string{"admins", ""}},
+			username: "carol",
+			groups:   []string{"readers", ""},
+			want:     false,
+		},
+		{
+			name:     "whitespace group does not match a blank root group",
+			cfg:      Config{RootGroups: []string{"admins", " "}},
+			username: "carol",
+			groups:   []string{" "},
+			want:     false,
+		},
+		{
+			name:     "prefix-only group does not match a blank root group",
+			cfg:      Config{RootGroups: []string{"admins", ""}},
+			username: "carol",
+			groups:   []string{"group:"},
+			want:     false,
+		},
+		{
+			name:     "root group after a blank one still matches",
+			cfg:      Config{RootGroups: []string{"", "admins"}},
+			username: "carol",
+			groups:   []string{"", "admins"},
+			want:     true,
+		},
+		{
+			name:     "empty username does not match a blank root user",
+			cfg:      Config{RootUsers: []string{"alice", ""}},
+			username: "",
+			want:     false,
+		},
+		{
+			name:     "whitespace username does not match a blank root user",
+			cfg:      Config{RootUsers: []string{"alice", " "}},
+			username: " ",
+			want:     false,
+		},
+		{
+			name:     "empty group does not match a prefix-only root group, as in casbin",
+			cfg:      Config{RootGroups: []string{"group:"}},
+			username: "carol",
+			groups:   []string{""},
+			want:     false,
+		},
+		{
+			name:     "empty username with a root group matches",
+			cfg:      Config{RootUsers: []string{""}, RootGroups: []string{"admins"}},
+			username: "",
+			groups:   []string{"admins"},
 			want:     true,
 		},
 		{
@@ -150,66 +193,46 @@ func TestConfigIsRootUser(t *testing.T) {
 	}
 }
 
-func TestNormalizeGroups(t *testing.T) {
+func TestDropBlankEntries(t *testing.T) {
+	cfg := Config{
+		RootUsers: []string{"alice", ""}, AdminUsers: []string{" "}, ViewerUsers: []string{"bob"},
+		RootGroups: []string{"admins", ""}, ReadOnlyGroups: []string{"  ", "group:readers"}, MetadataGroups: []string{"", "group:"},
+	}
+	cfg.DropBlankEntries()
+	assert.Equal(t, Config{
+		RootUsers: []string{"alice"}, AdminUsers: []string{}, ViewerUsers: []string{"bob"},
+		RootGroups: []string{"admins"}, ReadOnlyGroups: []string{"group:readers"}, MetadataGroups: []string{"group:"},
+	}, cfg)
+}
+
+func TestPrefixedGroups(t *testing.T) {
 	tests := []struct {
-		name        string
-		cfg         Config
-		want        Config
-		wantTrimmed []string
+		name string
+		cfg  Config
+		want []string
 	}{
 		{
-			name:        "root groups",
-			cfg:         Config{RootGroups: []string{"group:admins", "ops"}},
-			want:        Config{RootGroups: []string{"admins", "ops"}},
-			wantTrimmed: []string{"group:admins"},
+			name: "bare and embedded prefixes",
+			cfg:  Config{RootGroups: []string{"admins", "eng-group:ops"}},
 		},
 		{
-			name:        "read-only groups",
-			cfg:         Config{ReadOnlyGroups: []string{"readers", "group:viewers"}},
-			want:        Config{ReadOnlyGroups: []string{"readers", "viewers"}},
-			wantTrimmed: []string{"group:viewers"},
-		},
-		{
-			name:        "metadata groups",
-			cfg:         Config{MetadataGroups: []string{"group:meta"}},
-			want:        Config{MetadataGroups: []string{"meta"}},
-			wantTrimmed: []string{"group:meta"},
-		},
-		{
-			name: "all three lists",
+			name: "all three group lists",
 			cfg: Config{
-				RootGroups:     []string{"group:a"},
+				RootGroups:     []string{"group:a", "ops"},
 				ReadOnlyGroups: []string{"group:b"},
-				MetadataGroups: []string{"group:c"},
+				MetadataGroups: []string{"group:group:c", "group:"},
 			},
-			want:        Config{RootGroups: []string{"a"}, ReadOnlyGroups: []string{"b"}, MetadataGroups: []string{"c"}},
-			wantTrimmed: []string{"group:a", "group:b", "group:c"},
+			want: []string{"group:a", "group:b", "group:group:c", "group:"},
 		},
 		{
-			name: "blank entries dropped from every list",
-			cfg: Config{
-				RootGroups:     []string{"admins", ""},
-				ReadOnlyGroups: []string{"  ", "readers"},
-				MetadataGroups: []string{""},
-			},
-			want: Config{RootGroups: []string{"admins"}, ReadOnlyGroups: []string{"readers"}, MetadataGroups: []string{}},
-		},
-		{
-			name: "bare, embedded, prefix-only and doubly prefixed entries untouched",
-			cfg:  Config{RootGroups: []string{"admins", "eng-group:ops"}, ReadOnlyGroups: []string{"group:", "group: "}, MetadataGroups: []string{"group:group:meta"}},
-			want: Config{RootGroups: []string{"admins", "eng-group:ops"}, ReadOnlyGroups: []string{"group:", "group: "}, MetadataGroups: []string{"group:group:meta"}},
-		},
-		{
-			name: "user lists untouched",
-			cfg:  Config{RootUsers: []string{"group:alice"}},
-			want: Config{RootUsers: []string{"group:alice"}},
+			name: "user lists",
+			cfg:  Config{RootUsers: []string{"group:alice"}, AdminUsers: []string{"group:bob"}},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.wantTrimmed, tt.cfg.NormalizeGroups())
-			assert.Equal(t, tt.want, tt.cfg)
+			assert.Equal(t, tt.want, tt.cfg.PrefixedGroups())
 		})
 	}
 }

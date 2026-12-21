@@ -37,7 +37,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vectormanifest"
 	"github.com/weaviate/weaviate/cluster/replication/changelog"
 	"github.com/weaviate/weaviate/cluster/router/types"
-	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/backup"
@@ -175,7 +174,6 @@ type ShardLike interface {
 	// batchDeleteObject reports whether it wrote a tombstone; an absent object writes none.
 	batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) (bool, error)
 	putObjectLSM(ctx context.Context, object *storobj.Object, idBytes []byte) (objectInsertStatus, error)
-	mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument, idBytes []byte) (mutableMergeResult, error)
 	updatePropertySpecificIndices(ctx context.Context, object *storobj.Object, status objectInsertStatus) error
 	updateVectorIndexIgnoreDelete(ctx context.Context, vector []float32, status objectInsertStatus) error
 	updateVectorIndexesIgnoreDelete(ctx context.Context, vectors map[string][]float32, status objectInsertStatus) error
@@ -502,19 +500,18 @@ func vectorIndexID(targetVector string) string {
 	return helpers.VectorIndexIDForTarget(targetVector)
 }
 
-// uuidToIdLockPoolId computes a lock pool id for a given uuid. The lock pool
-// is used to synchronize access to the same uuid. The pool size is fixed and
-// defined by IdLockPoolSize.
-// The function uses the XOR of the two halves of the UUID to ensure a good
-// distribution of UUIDs to lock pool ids. This helps to minimize lock
-// contention when multiple goroutines are accessing different UUIDs.
-// The result is then taken modulo the pool size to ensure it fits within the
-// bounds of the lock pool array.
+// uuidToIdLockPoolId maps a uuid to its slot in the docIdLock pool. The bits
+// are mixed before the modulo: structured uuids (sequential, v7) vary mostly
+// in bits a plain modulo drops, which would put them all on a few locks.
 func (s *Shard) uuidToIdLockPoolId(uuidBytes []byte) uint {
-	lo := binary.LittleEndian.Uint64(uuidBytes[:8])
-	hi := binary.LittleEndian.Uint64(uuidBytes[8:16])
-
-	return uint((lo ^ hi) % IdLockPoolSize)
+	x := binary.LittleEndian.Uint64(uuidBytes[:8]) ^ binary.LittleEndian.Uint64(uuidBytes[8:16])
+	// murmur3 fmix64 finalizer
+	x ^= x >> 33
+	x *= 0xff51afd7ed558ccd
+	x ^= x >> 33
+	x *= 0xc4ceb9fe1a85ec53
+	x ^= x >> 33
+	return uint(x % IdLockPoolSize)
 }
 
 // noopCallback is passed to VectorIndex.UpdateUserConfig, which invokes the
@@ -627,33 +624,30 @@ func (s *Shard) ObjectStorageSize(ctx context.Context) (int64, error) {
 }
 
 // VectorStorageUsage calculates the total storage size of all vector indexes in the shard. It also
-// returns every target vector's dimensionality, so callers need not re-read the dimensions bucket.
-func (s *Shard) VectorStorageUsage(ctx context.Context, lsmPath string, directories []string) (int64, int64, map[string]usagetypes.Dimensionality, error) {
+// returns every target vector's dimensions scan, so callers need not re-read the dimensions bucket.
+func (s *Shard) VectorStorageUsage(ctx context.Context, lsmPath string, directories []string) (int64, int64, map[string]shardusage.DimensionsScan, error) {
 	vectorMetrics, err := shardusage.CalculateUnloadedVectorsMetrics(lsmPath, directories)
 	if err != nil {
 		return 0, 0, nil, err
 	}
 
 	uncompressedSize := int64(0)
-	dimensionalities := map[string]usagetypes.Dimensionality{}
+	scans := map[string]shardusage.DimensionsScan{}
+	configs := s.index.GetVectorIndexConfigs()
 	if err := s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
-		// Get dimensions and object count from the dimensions bucket for this specific target vector
-		dimensionality, err := s.calcTargetVectorDimensions(ctx, targetVector)
+		// Get dimensions and object counts from the dimensions bucket for this specific target vector
+		scan, err := s.calcTargetVectorDimensions(ctx, targetVector, dimensionsScanOpts(configs[targetVector]))
 		if err != nil {
 			return err
 		}
-		dimensionalities[targetVector] = dimensionality
-		if dimensionality.Count == 0 || dimensionality.Dimensions == 0 {
-			return nil
-		}
-
-		uncompressedSize += int64(dimensionality.Count) * int64(dimensionality.Dimensions) * 4
+		scans[targetVector] = scan
+		uncompressedSize += int64(scan.TotalDimensions()) * 4
 		return nil
 	}); err != nil {
 		return 0, 0, nil, err
 	}
 
-	return vectorMetrics.StorageBytes, uncompressedSize, dimensionalities, nil
+	return vectorMetrics.StorageBytes, uncompressedSize, scans, nil
 }
 
 func (s *Shard) isFallbackToSearchable() bool {

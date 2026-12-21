@@ -91,7 +91,6 @@ This document is the single source of truth for Prometheus metrics exposed by We
 | `weaviate_startup_duration_seconds` | Seconds from process start until the node first passed the readiness check behind `/v1/.well-known/ready` (raft store open, local DB loaded, leader known, not in maintenance mode, cluster healthy, modules answering), polled once the API server is configured. 0 until ready. | `Gauge` | `-` | - Low (1 series) |
 | `weaviate_vector_index_restore_duration_seconds` | Seconds to rebuild a vector index from its on-disk state (snapshot, commit logs, compressed vectors), whenever a shard opens: at boot, on tenant activation, on replica movement. Only observed when there was state to restore. `_sum` and `_count` only. | `Summary` | `-` | - Low (2 series) |
 | `weaviate_vector_cache_prefill_duration_seconds` | Seconds a vector cache prefill took to complete, whenever a shard opens. Aborted and failed prefills, and shards with nothing to prefill, are not observed. `_sum` and `_count` only. | `Summary` | `-` | - Low (2 series) |
-| `startup_progress` | Deprecated: it was never set, and no series is minted for it any more. Removed in a later release. | `Gauge` | `class_name, operation, shard_name` | ❌ High 
 | `startup_diskio_throughput` | Disk I/O throughput in bytes per second | `Summary` | `class_name, operation, shard_name` | ❌ High 
 
 Notes:
@@ -140,7 +139,6 @@ Notes:
 #### Module Usage Metrics
 | Name | Description | Type | Labels | High Cardinality |
 |---|---|---|---|---|
-| `weaviate_<module>_operation_latency_seconds` | Latency of usage operations in seconds | `Histogram` | `operation` | - Low 
 | `weaviate_<module>_uploaded_file_size_bytes` | Size of the last uploaded usage file in bytes | `Gauge` | `-` | - Low 
 
 #### Shard Lifecycle Metrics
@@ -273,6 +271,15 @@ Checkpoints of unloaded shards, answered from their persisted hashtree, are coun
 | `weaviate_cluster_store_fsm_startup_applied_index` | Previous applied index of the cluster store FSM in local node | `Gauge` | `nodeID` | - Low 
 | `weaviate_cluster_store_wait_for_index_duration_seconds` | Time spent waiting for the local FSM to reach a schema version. `outcome` is `immediate` (already applied, nothing waited for), `caught_up`, `deadline`, or `canceled` (the caller went away, which says nothing about FSM speed and so is kept out of `deadline`). The deadline is the sooner of `RAFT_CONSISTENCY_WAIT_TIMEOUT` and the caller's remaining context, so a short `deadline` observation means the request arrived with little budget rather than that the FSM was slow | `Histogram` | `nodeID, outcome` | - Low 
 | `weaviate_cluster_store_wait_for_index_gap_entries` | Entries still missing when a wait for a schema version gave up. A couple of entries points at something other than lag; thousands means the node is genuinely catching up | `Histogram` | `nodeID` | - Low 
+
+#### Raft Auth Metrics
+Registered only on a node with `RAFT_AUTH_SECRET` set; a node without the secret exposes none of these metrics. The failure counter counts incoming connections only; a dial that falls back to plaintext is logged, not counted. `port` is `raft-tcp` (8300) or `raft-rpc` (8301), so the counter has at most ten series per node.
+
+| Name | Description | Type | Labels | High Cardinality |
+|---|---|---|---|---|
+| `weaviate_raft_auth_handshake_failures_total` | Incoming Raft connections rejected by raft auth, by port and reason. `reason` is `legacy` (no TLS while the node enforces), `tls` (the TLS handshake failed, for example a wrong secret), `timeout` (no first byte or no finished handshake within 3 seconds), `closed` (the peer closed before its first byte, logged at Debug only) or `aborted` (the first-byte read failed some other way). Every reason but `legacy` is counted whether or not the node enforces | `Counter` | `port, reason` | - Low (at most 10 series) 
+| `weaviate_raft_auth_enforcing` | 1 while this node enforces raft auth (`RAFT_AUTH_ENFORCE`, or `raft_auth_enforce` in runtime config, is true), 0 otherwise. Read at scrape time, so it follows a runtime config change | `Gauge` | `-` | - Low 
+| `weaviate_raft_auth_plaintext_connections` | Open Raft connections on this node that skipped TLS, inbound and outbound, by port. Above 0 means this node still exchanges plaintext with a peer that has no secret, a different secret or an old binary, and turning enforcement on closes those connections. Read at scrape time. On `raft-tcp` it can stay above 0 after every peer holds the secret: raft keeps up to three idle outbound connections per peer address and never closes them, so connections to a peer that restarted at a new address stay counted until this node restarts or enforces. A node without the secret and a node that is down appear in no series, so 0 on every scraped node does not prove every node holds the secret | `Gauge` | `port` | - Low (2 series) 
 
 #### Schema Management Metrics
 | Name | Description | Type | Labels | High Cardinality |
@@ -440,17 +447,11 @@ namespace on a namespaces cluster.
 |---|---|---|---|---|
 | `query_dimensions_combined_total` | Vector dimensions used by read-queries, aggregated across all classes and shards | `Counter` | `-` | - Low 
 
-#### System Metrics
-| Name | Description | Type | Labels | High Cardinality |
-|---|---|---|---|---|
-| `concurrent_goroutines` | Number of concurrently running goroutines | `Gauge` | `class_name, query_type` | ❌ High 
-
 #### LSM Metrics
 | Name | Description | Type | Labels | High Cardinality |
 |---|---|---|---|---|
 | `lsm_objects_bucket_segment_count` | Number of segments per shard in the objects bucket | `Gauge` | `class_name, path, shard_name, strategy` | ❌ High 
 | `lsm_compressed_vecs_bucket_segment_count` | Number of segments per shard in the vectors_compressed bucket | `Gauge` | `class_name, path, shard_name, strategy` | ❌ High 
-| `lsm_segment_objects` | Number of objects/entries of segment by level | `Gauge` | `class_name, level, path, shard_name, strategy` | ❌ High 
 | `lsm_segment_size` | Size of segment by level and unit | `Gauge` | `class_name, level, path, shard_name, strategy, unit` | ❌ High 
 | `lsm_segment_count` | Number of segments by level | `Gauge` | `class_name, level, path, shard_name, strategy` | ❌ High 
 | `lsm_segment_unloaded` | Number of unloaded segments | `Gauge` | `class_name, path, shard_name, strategy` | ❌ High 
@@ -481,8 +482,6 @@ namespace on a namespaces cluster.
 |---|---|---|---|---|
 | `backup_restore_ms` | Duration of a backup restore | `Summary` | `backend_name, class_name` | ❌ High 
 | `backup_restore_class_ms` | Duration restoring class | `Summary` | `class_name` | ❌ High 
-| `backup_restore_init_ms` | Startup phase of a backup restore | `Summary` | `backend_name, class_name` | ❌ High 
-| `backup_restore_from_backend_ms` | File transfer stage of a backup restore | `Summary` | `backend_name, class_name` | ❌ High 
 | `backup_store_to_backend_ms` | File transfer stage of a backup store | `Summary` | `backend_name, class_name` | ❌ High 
 | `bucket_pause_durations_ms` | Bucket pause durations | `Summary` | `bucket_dir` | - Low 
 | `backup_restore_data_transferred` | Total number of bytes transferred during a backup restore | `Counter` | `backend_name, class_name` | ❌ High 
@@ -535,7 +534,6 @@ namespace on a namespaces cluster.
 | Name | Description | Type | Labels | High Cardinality |
 |---|---|---|---|---|
 | `tenant_offload_fetched_bytes_total` | Total bytes fetched during tenant offload operations | `Counter` | `-` | - Low 
-| `tenant_offload_transferred_bytes_total` | Total bytes transferred during tenant offload operations | `Counter` | `-` | - Low 
 
 #### Checksum Metrics
 | Name | Description | Type | Labels | High Cardinality |
@@ -557,3 +555,10 @@ namespace on a namespaces cluster.
 | `vector_index_tombstone_cleaned` | Total number of deleted objects that have been cleaned up | `Counter` | `class_name, shard_name` | Removed to cut per-shard series volume; tombstone cleanup is still observable through `vector_index_tombstones` and the `vector_index_tombstone_cycle_*` gauges | v1.39.11 ([PR #13474](https://github.com/weaviate/weaviate/pull/13474)) |
 | `vector_index_tombstone_cleanup_threads` | Number of threads in use to clean up tombstones | `Gauge` | `class_name, shard_name` | Removed to cut per-shard series volume; tombstone cleanup is still observable through `vector_index_tombstones` and the `vector_index_tombstone_cycle_*` gauges | v1.39.11 ([PR #13474](https://github.com/weaviate/weaviate/pull/13474)) |
 | `vector_index_tombstone_unexpected_total` | Total number of unexpected tombstones found | `Counter` | `class_name, operation, shard_name` | Removed to cut per-shard series volume; tombstone cleanup is still observable through `vector_index_tombstones` and the `vector_index_tombstone_cycle_*` gauges | v1.39.11 ([PR #13474](https://github.com/weaviate/weaviate/pull/13474)) |
+| `lsm_segment_objects` | Number of objects/entries of segment by level | `Gauge` | `class_name, level, path, shard_name, strategy` | Never written; emitted no series | v1.42 |
+| `concurrent_goroutines` | Number of concurrently running goroutines | `Gauge` | `class_name, query_type` | Not written since v1.18.1; emitted no series | v1.42 |
+| `backup_restore_init_ms` | Startup phase of a backup restore | `Summary` | `backend_name, class_name` | Never written; emitted no series | v1.42 |
+| `backup_restore_from_backend_ms` | File transfer stage of a backup restore | `Summary` | `backend_name, class_name` | Never written; emitted no series | v1.42 |
+| `tenant_offload_transferred_bytes_total` | Total bytes transferred during tenant offload operations | `Counter` | `-` | Never written; always read 0 | v1.42 |
+| `weaviate_<module>_operation_latency_seconds` | Latency of usage operations in seconds | `Histogram` | `operation` | Never registered; emitted no series | v1.42 |
+| `startup_progress` | A ratio (percentage) of startup progress for a particular component in a shard | `Gauge` | `class_name, operation, shard_name` | Never written; always read 0 | v1.42 |
