@@ -16,6 +16,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,9 +30,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/entities/additional"
+	libfilters "github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/search"
 	testhelper "github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
+	"github.com/weaviate/weaviate/usecases/objects"
 )
 
 func newNullLogger() *logrus.Logger {
@@ -616,4 +625,269 @@ func waitForStatusToNoLongerBeRunning(t *testing.T, classifier *Classifier, id s
 
 		return class.Status != models.ClassificationStatusRunning
 	}, 100*time.Millisecond, 20*time.Second, "wait until status in no longer running")
+}
+
+type blockingMergeRepo struct {
+	*fakeVectorRepoKNN
+	mergeStarted chan struct{}
+	startOnce    sync.Once
+}
+
+func (r *blockingMergeRepo) Merge(ctx context.Context, _ objects.MergeDocument,
+	_ *additional.ReplicationProperties, _ string, _ uint64,
+) error {
+	r.startOnce.Do(func() { close(r.mergeStarted) })
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+type vanishingSchemaGetter struct {
+	*fakeSchemaGetter
+	gone            atomic.Bool
+	polledAfterGone atomic.Bool
+}
+
+func (s *vanishingSchemaGetter) ReadOnlyClass(class string) *models.Class {
+	if s.gone.Load() {
+		s.polledAfterGone.Store(true)
+		return nil
+	}
+	return s.fakeSchemaGetter.ReadOnlyClass(class)
+}
+
+func Test_Classifier_DeletedClassEndsPendingWrites(t *testing.T) {
+	sg := &vanishingSchemaGetter{fakeSchemaGetter: &fakeSchemaGetter{testSchema()}}
+	repo := newFakeClassificationRepo()
+	vectorRepo := &blockingMergeRepo{
+		fakeVectorRepoKNN: newFakeVectorRepoKNN(testDataToBeClassified(), testDataAlreadyClassified()),
+		mergeStarted:      make(chan struct{}),
+	}
+	classifier := New(sg, repo, vectorRepo, mocks.NewMockAuthorizer(), newNullLogger(), nil)
+
+	class, err := classifier.Schedule(context.Background(), nil, models.Classification{
+		Class:              "Article",
+		BasedOnProperties:  []string{"description"},
+		ClassifyProperties: []string{"exactCategory", "mainCategory"},
+		Settings:           map[string]interface{}{"k": json.Number("1")},
+	})
+	require.Nil(t, err)
+
+	select {
+	case <-vectorRepo.mergeStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("classification never reached the write-back")
+	}
+	sg.gone.Store(true)
+
+	// well below the 30s merge timeout
+	testhelper.AssertEventuallyEqualWithFrequencyAndTimeout(t, models.ClassificationStatusFailed, func() interface{} {
+		got, err := classifier.Get(context.Background(), nil, class.ID)
+		require.Nil(t, err)
+		return got.Status
+	}, 100*time.Millisecond, 5*time.Second, "run fails once the class is gone")
+}
+
+type countsRepo struct {
+	*fakeVectorRepoKNN
+	mergeErr     func(id strfmt.UUID) error
+	missing      func(id strfmt.UUID) bool
+	aggregateErr func(vector []float32) error
+}
+
+func (r *countsRepo) Merge(ctx context.Context, merge objects.MergeDocument,
+	repl *additional.ReplicationProperties, tenant string, schemaVersion uint64,
+) error {
+	if r.mergeErr != nil {
+		if err := r.mergeErr(merge.ID); err != nil {
+			return err
+		}
+	}
+	return r.fakeVectorRepoKNN.Merge(ctx, merge, repl, tenant, schemaVersion)
+}
+
+func (r *countsRepo) Exists(ctx context.Context, class string, id strfmt.UUID,
+	repl *additional.ReplicationProperties, tenant string,
+) (bool, error) {
+	if r.missing != nil && r.missing(id) {
+		return false, nil
+	}
+	return r.fakeVectorRepoKNN.Exists(ctx, class, id, repl, tenant)
+}
+
+func (r *countsRepo) AggregateNeighbors(ctx context.Context, vector []float32, class string,
+	properties []string, k int, filter *libfilters.LocalFilter,
+) ([]NeighborRef, error) {
+	if r.aggregateErr != nil {
+		if err := r.aggregateErr(vector); err != nil {
+			return nil, err
+		}
+	}
+	return r.fakeVectorRepoKNN.AggregateNeighbors(ctx, vector, class, properties, k, filter)
+}
+
+func Test_Classifier_RunCounts(t *testing.T) {
+	toBeClassified := testDataToBeClassified()
+	n := int64(len(toBeClassified))
+	chosen := toBeClassified[0]
+	isChosen := func(id strfmt.UUID) bool { return id == chosen.ID }
+
+	tests := []struct {
+		name           string
+		items          func() search.Results
+		setup          func(base *fakeVectorRepoKNN, sg *vanishingSchemaGetter) vectorRepo
+		wantStatus     string
+		wantSucceeded  int64
+		wantFailed     int64
+		wantSaveMarker bool
+	}{
+		{
+			name: "every object is saved",
+			setup: func(base *fakeVectorRepoKNN, _ *vanishingSchemaGetter) vectorRepo {
+				return base
+			},
+			wantStatus:    models.ClassificationStatusCompleted,
+			wantSucceeded: n,
+		},
+		{
+			name: "the write of one object fails",
+			setup: func(base *fakeVectorRepoKNN, _ *vanishingSchemaGetter) vectorRepo {
+				return &countsRepo{fakeVectorRepoKNN: base, mergeErr: func(id strfmt.UUID) error {
+					if isChosen(id) {
+						return errors.New("merge failed")
+					}
+					return nil
+				}}
+			},
+			wantStatus:     models.ClassificationStatusFailed,
+			wantSucceeded:  n - 1,
+			wantFailed:     1,
+			wantSaveMarker: true,
+		},
+		{
+			name: "every write fails",
+			setup: func(base *fakeVectorRepoKNN, _ *vanishingSchemaGetter) vectorRepo {
+				return &countsRepo{fakeVectorRepoKNN: base, mergeErr: func(strfmt.UUID) error {
+					return errors.New("merge failed")
+				}}
+			},
+			wantStatus:     models.ClassificationStatusFailed,
+			wantFailed:     n,
+			wantSaveMarker: true,
+		},
+		{
+			name: "one object fails to classify",
+			setup: func(base *fakeVectorRepoKNN, _ *vanishingSchemaGetter) vectorRepo {
+				return &countsRepo{fakeVectorRepoKNN: base, aggregateErr: func(v []float32) error {
+					if slices.Equal(v, chosen.Vector) {
+						return errors.New("aggregate failed")
+					}
+					return nil
+				}}
+			},
+			wantStatus:    models.ClassificationStatusFailed,
+			wantSucceeded: n - 1,
+			wantFailed:    1,
+		},
+		{
+			name: "one object is deleted during the run",
+			setup: func(base *fakeVectorRepoKNN, _ *vanishingSchemaGetter) vectorRepo {
+				return &countsRepo{
+					fakeVectorRepoKNN: base,
+					mergeErr: func(id strfmt.UUID) error {
+						if isChosen(id) {
+							return errors.New("object not found")
+						}
+						return nil
+					},
+					missing: isChosen,
+				}
+			},
+			wantStatus:    models.ClassificationStatusCompleted,
+			wantSucceeded: n,
+		},
+		{
+			name: "the class disappears while writes are pending",
+			setup: func(base *fakeVectorRepoKNN, sg *vanishingSchemaGetter) vectorRepo {
+				repo := &blockingMergeRepo{fakeVectorRepoKNN: base, mergeStarted: make(chan struct{})}
+				go func() {
+					<-repo.mergeStarted
+					sg.gone.Store(true)
+				}()
+				return repo
+			},
+			wantStatus:     models.ClassificationStatusFailed,
+			wantFailed:     n,
+			wantSaveMarker: true,
+		},
+		{
+			name: "the run ends while workers still have objects to classify",
+			items: func() search.Results {
+				items := make(search.Results, 3*runtime.GOMAXPROCS(0))
+				for i := range items {
+					items[i] = search.Result{
+						ID:        strfmt.UUID(fmt.Sprintf("75ba35af-6a08-40ae-b442-3bec69b35%03d", i)),
+						ClassName: "Article",
+						Vector:    []float32{0.78, 0, 0},
+						Schema:    map[string]interface{}{"description": "Barack Obama is a former US president"},
+					}
+				}
+				return items
+			},
+			setup: func(base *fakeVectorRepoKNN, sg *vanishingSchemaGetter) vectorRepo {
+				release := make(chan struct{})
+				var once sync.Once
+				return &countsRepo{fakeVectorRepoKNN: base, aggregateErr: func([]float32) error {
+					once.Do(func() {
+						sg.gone.Store(true)
+						deadline := time.Now().Add(10 * time.Second)
+						for !sg.polledAfterGone.Load() && time.Now().Before(deadline) {
+							time.Sleep(5 * time.Millisecond)
+						}
+						time.Sleep(20 * time.Millisecond)
+						close(release)
+					})
+					<-release
+					return nil
+				}}
+			},
+			wantStatus:     models.ClassificationStatusFailed,
+			wantSaveMarker: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			items := toBeClassified
+			if tt.items != nil {
+				items = tt.items()
+			}
+			n := int64(len(items))
+			wantSucceeded, wantFailed := tt.wantSucceeded, tt.wantFailed
+			if tt.items != nil {
+				wantFailed = n
+			}
+			sg := &vanishingSchemaGetter{fakeSchemaGetter: &fakeSchemaGetter{testSchema()}}
+			base := newFakeVectorRepoKNN(items, testDataAlreadyClassified())
+			classifier := New(sg, newFakeClassificationRepo(), tt.setup(base, sg),
+				mocks.NewMockAuthorizer(), newNullLogger(), nil)
+
+			class, err := classifier.Schedule(context.Background(), nil, models.Classification{
+				Class:              "Article",
+				BasedOnProperties:  []string{"description"},
+				ClassifyProperties: []string{"exactCategory", "mainCategory"},
+				Settings:           map[string]interface{}{"k": json.Number("1")},
+			})
+			require.Nil(t, err)
+			waitForStatusToNoLongerBeRunning(t, classifier, class.ID)
+
+			got, err := classifier.Get(context.Background(), nil, class.ID)
+			require.Nil(t, err)
+			require.NotNil(t, got.Meta)
+			assert.Equal(t, tt.wantStatus, got.Status, got.Error)
+			assert.Equal(t, n, got.Meta.Count)
+			assert.Equal(t, wantSucceeded, got.Meta.CountSucceeded)
+			assert.Equal(t, wantFailed, got.Meta.CountFailed)
+			assert.Equal(t, tt.wantSaveMarker, strings.Contains(got.Error, "data save error"), got.Error)
+		})
+	}
 }
