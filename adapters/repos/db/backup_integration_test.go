@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	entBackup "github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/models"
@@ -877,6 +878,64 @@ func TestBackup_SplitSizeReducesChunkSize(t *testing.T) {
 	for _, class := range classes {
 		require.Nil(t, db.ReleaseBackup(ctx, backupID+"-2", class))
 	}
+}
+
+// TestBackup_CompactionRunsDuringBackup checks that a shard can compact again once
+// its snapshot is taken, before the backup is released. The backup stays open
+// until the test releases it, however long the next compaction takes.
+func TestBackup_CompactionRunsDuringBackup(t *testing.T) {
+	ctx := context.Background()
+	className := "CompactionDuringBackup"
+	backupID := "backup-compaction"
+
+	db := setupTestDB(t, t.TempDir(), makeTestClass(className))
+	defer func() {
+		require.NoError(t, db.Shutdown(ctx))
+	}()
+
+	putObject := func(id strfmt.UUID) {
+		vec := []float32{1, 2, 3}
+		require.NoError(t, db.PutObject(ctx, &models.Object{Class: className, ID: id, Vector: vec},
+			vec, nil, nil, nil, 0))
+	}
+
+	shard := loadedShard(t, db, className)
+	objects := shard.Store().Bucket(helpers.ObjectsBucketLSM)
+
+	putObject("ff9fcae5-57b8-431c-b8e2-000000000001")
+
+	var classDescs []entBackup.ClassDescriptor
+	for d := range db.BackupDescriptors(ctx, backupID, []string{className}, nil) {
+		require.NoError(t, d.Error)
+		classDescs = append(classDescs, d)
+	}
+	require.Len(t, classDescs, 1)
+	require.False(t, shard.haltedForTransfer(), "the snapshot left the shard halted")
+
+	snapshotSegments, err := filepath.Glob(filepath.Join(objects.GetDir(), "segment-*.db"))
+	require.NoError(t, err)
+	require.Len(t, snapshotSegments, 1)
+
+	const noSplit = 100 * 1024 * 1024
+	beforeMerge := backupWithSizes(t, ctx, db.config.RootPath, classDescs, noSplit, noSplit)
+
+	// A merge needs this second segment, so it can only happen while the backup is
+	// open. It deletes the older of the two, which is the one in the snapshot.
+	putObject("ff9fcae5-57b8-431c-b8e2-000000000002")
+	require.NoError(t, objects.FlushAndSwitch())
+
+	// The compaction cycle waits at most 60s between runs. A merge renames the old
+	// segment to .deleteme before it deletes it, so the glob matches both names.
+	require.Eventually(t, func() bool {
+		left, err := filepath.Glob(snapshotSegments[0] + "*")
+		return err == nil && len(left) == 0
+	}, 2*time.Minute, 100*time.Millisecond, "no segments were merged while the backup was open")
+
+	// Only the staging dir still holds the deleted segment, and the upload reads it there.
+	afterMerge := backupWithSizes(t, ctx, db.config.RootPath, classDescs, noSplit, noSplit)
+	require.Equal(t, beforeMerge.chunks, afterMerge.chunks, "the snapshot changed while the backup was open")
+
+	require.NoError(t, db.ReleaseBackup(ctx, backupID, className))
 }
 
 func makeTestClass(className string) *models.Class {

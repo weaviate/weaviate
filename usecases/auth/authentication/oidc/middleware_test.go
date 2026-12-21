@@ -12,6 +12,7 @@
 package oidc
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -45,7 +46,7 @@ func Test_Middleware_NotConfigured(t *testing.T) {
 	client, err := New(cfg, nil, false, logger)
 	require.Nil(t, err)
 
-	principal, err := client.ValidateAndExtract("token-doesnt-matter", []string{})
+	principal, err := client.ValidateAndExtract(context.Background(), "token-doesnt-matter", []string{})
 	assert.Nil(t, principal)
 	assert.Equal(t, expectedErr, err)
 }
@@ -96,7 +97,7 @@ func Test_Middleware_WithValidToken(t *testing.T) {
 		client, err := New(cfg, nil, false, logger)
 		require.Nil(t, err)
 
-		principal, err := client.ValidateAndExtract(token, []string{})
+		principal, err := client.ValidateAndExtract(context.Background(), token, []string{})
 		require.Nil(t, err)
 		assert.Equal(t, "best-user", principal.Username)
 	})
@@ -123,7 +124,7 @@ func Test_Middleware_WithValidToken(t *testing.T) {
 		client, err := New(cfg, nil, false, logger)
 		require.Nil(t, err)
 
-		principal, err := client.ValidateAndExtract(token, []string{})
+		principal, err := client.ValidateAndExtract(context.Background(), token, []string{})
 		require.Nil(t, err)
 		assert.Equal(t, "foo@bar.com", principal.Username)
 	})
@@ -150,7 +151,7 @@ func Test_Middleware_WithValidToken(t *testing.T) {
 		client, err := New(cfg, nil, false, logger)
 		require.Nil(t, err)
 
-		principal, err := client.ValidateAndExtract(token, []string{})
+		principal, err := client.ValidateAndExtract(context.Background(), token, []string{})
 		require.Nil(t, err)
 		assert.Equal(t, "best-user", principal.Username)
 		assert.Equal(t, []string{"group1", "group2"}, principal.Groups)
@@ -178,7 +179,7 @@ func Test_Middleware_WithValidToken(t *testing.T) {
 		client, err := New(cfg, nil, false, logger)
 		require.Nil(t, err)
 
-		principal, err := client.ValidateAndExtract(token, []string{})
+		principal, err := client.ValidateAndExtract(context.Background(), token, []string{})
 		require.Nil(t, err)
 		assert.Equal(t, "best-user", principal.Username)
 		assert.Equal(t, []string{"group1"}, principal.Groups)
@@ -257,7 +258,7 @@ func TestValidateAndExtract_NamespaceState(t *testing.T) {
 			require.NoError(t, err)
 
 			tok := tokenWithClaims(t, "alice", server.URL, "best_client", claims{Namespace: "customer1"})
-			principal, err := client.ValidateAndExtract(tok, []string{})
+			principal, err := client.ValidateAndExtract(context.Background(), tok, []string{})
 
 			if tc.wantAuthN {
 				require.NoError(t, err)
@@ -327,11 +328,13 @@ func Test_Middleware_SkipTLSVerify_BuildsInsecureClient(t *testing.T) {
 			logger: logger.WithField("component", "oidc"),
 		}
 
-		httpClient, err := client.buildHTTPClient()
+		httpClient, _, err := client.buildHTTPClient()
 		require.NoError(t, err)
 		require.NotNil(t, httpClient)
 
-		transport, ok := httpClient.Transport.(*http.Transport)
+		limiter, ok := httpClient.Transport.(*keyFetchLimiter)
+		require.True(t, ok)
+		transport, ok := limiter.next.(*http.Transport)
 		require.True(t, ok)
 		require.NotNil(t, transport.TLSClientConfig)
 		assert.True(t, transport.TLSClientConfig.InsecureSkipVerify)
@@ -346,11 +349,13 @@ func Test_Middleware_SkipTLSVerify_BuildsInsecureClient(t *testing.T) {
 			logger: logger.WithField("component", "oidc"),
 		}
 
-		httpClient, err := client.buildHTTPClient()
+		httpClient, _, err := client.buildHTTPClient()
 		require.NoError(t, err)
 		require.NotNil(t, httpClient)
 
-		transport, ok := httpClient.Transport.(*http.Transport)
+		limiter, ok := httpClient.Transport.(*keyFetchLimiter)
+		require.True(t, ok)
+		transport, ok := limiter.next.(*http.Transport)
 		require.True(t, ok)
 		require.NotNil(t, transport.TLSClientConfig)
 		assert.False(t, transport.TLSClientConfig.InsecureSkipVerify)
@@ -432,7 +437,7 @@ func Test_Middleware_SkipTLSVerify_WithTLSServer(t *testing.T) {
 		require.NoError(t, err)
 
 		tok := token(t, "best-user", server.URL, "best_client")
-		principal, err := client.ValidateAndExtract(tok, []string{})
+		principal, err := client.ValidateAndExtract(context.Background(), tok, []string{})
 		require.NoError(t, err)
 		assert.Equal(t, "best-user", principal.Username)
 	})
@@ -472,7 +477,7 @@ func Test_Middleware_CertificateDownload(t *testing.T) {
 
 	t.Run("certificate string", func(t *testing.T) {
 		client, loggerHook := newClientWithCertificate(testingCertificate)
-		clientWithCertificate, err := client.buildHTTPClient()
+		clientWithCertificate, _, err := client.buildHTTPClient()
 		require.NoError(t, err)
 		require.NotNil(t, clientWithCertificate)
 		verifyLogs(t, loggerHook, "environment variable")
@@ -483,7 +488,7 @@ func Test_Middleware_CertificateDownload(t *testing.T) {
 		defer certificateServer.Close()
 		source := certificateURL(certificateServer)
 		client, loggerHook := newClientWithCertificate(source)
-		clientWithCertificate, err := client.buildHTTPClient()
+		clientWithCertificate, _, err := client.buildHTTPClient()
 		require.NoError(t, err)
 		require.NotNil(t, clientWithCertificate)
 		verifyLogs(t, loggerHook, source)
@@ -491,7 +496,7 @@ func Test_Middleware_CertificateDownload(t *testing.T) {
 
 	t.Run("unparseable string", func(t *testing.T) {
 		client, _ := newClientWithCertificate("unparseable")
-		clientWithCertificate, err := client.buildHTTPClient()
+		clientWithCertificate, _, err := client.buildHTTPClient()
 		require.Nil(t, clientWithCertificate)
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "failed to decode certificate")
