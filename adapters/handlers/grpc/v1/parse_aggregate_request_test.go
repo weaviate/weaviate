@@ -355,3 +355,46 @@ func TestGRPCAggregateRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestGRPCAggregateHybridMinimumOrTokensMatch(t *testing.T) {
+	tests := []struct {
+		name    string
+		minimum int32
+		wantErr bool
+	}{
+		{name: "negative", minimum: -1, wantErr: true},
+		{name: "zero", minimum: 0},
+		{name: "positive", minimum: 2},
+	}
+
+	parser := NewAggregateParser(getClass, namespacing.Disabled, nil)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := parser.Aggregate(&pb.AggregateRequest{
+				Collection:   mixedVectorsClass,
+				ObjectsCount: true,
+				Search: &pb.AggregateRequest_Hybrid{
+					Hybrid: &pb.Hybrid{
+						Query: "apple banana",
+						Bm25SearchOperator: &pb.SearchOperatorOptions{
+							Operator:             pb.SearchOperatorOptions_OPERATOR_OR,
+							MinimumOrTokensMatch: &tt.minimum,
+						},
+					},
+				},
+			})
+
+			if tt.wantErr {
+				require.EqualError(t, err, "minimumOrTokensMatch must be greater than or equal to 0")
+				require.Nil(t, out)
+				return
+			}
+
+			require.NoError(t, err)
+			require.NotNil(t, out)
+			require.NotNil(t, out.Hybrid)
+			require.Equal(t, int(tt.minimum), out.Hybrid.MinimumOrTokensMatch)
+			require.Equal(t, pb.SearchOperatorOptions_OPERATOR_OR.String(), out.Hybrid.SearchOperator)
+		})
+	}
+}
