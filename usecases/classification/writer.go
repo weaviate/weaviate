@@ -130,7 +130,10 @@ func (r *batchWriter) saveObjects(items []objects.MergeDocument) {
 			return nil
 		})
 	}
-	_ = eg.Wait()
+	_ = eg.WaitAndCollect(func(err error, _ ...string) {
+		r.ec.Add(err)
+		r.errorCount.Add(1)
+	})
 }
 
 func (r *batchWriter) saveObject(doc objects.MergeDocument) {
