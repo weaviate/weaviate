@@ -12,8 +12,10 @@
 package clients
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -23,6 +25,7 @@ import (
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/objectcount"
 	"github.com/weaviate/weaviate/usecases/replica"
 )
 
@@ -136,4 +139,33 @@ func (c *RemoteNode) GetRebalanceDraft(ctx context.Context, hostName, taskID str
 	}
 
 	return measurement, nil
+}
+
+// GetObjectCounts pulls hostName's counts of the shards req.Owner owns.
+func (c *RemoteNode) GetObjectCounts(ctx context.Context, hostName string, req objectcount.Request) (objectcount.Response, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("marshal object count request: %w", err)
+	}
+	u := url.URL{Scheme: "http", Host: hostName, Path: objectcount.Path}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, enterrors.NewErrOpenHttpRequest(err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	res, err := c.client.Do(httpReq)
+	if err != nil {
+		return nil, enterrors.NewErrSendHttpRequest(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(res.Body)
+		return nil, enterrors.NewErrUnexpectedStatusCode(res.StatusCode, msg)
+	}
+	var resp objectcount.Response
+	if err := json.NewDecoder(res.Body).Decode(&resp); err != nil {
+		return nil, enterrors.NewErrUnmarshalBody(err)
+	}
+	return resp, nil
 }

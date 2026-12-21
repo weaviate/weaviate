@@ -29,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/objectcount"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
@@ -599,4 +600,8 @@ func (c *FakeReplicationClient) CompareHashTreeRoots(ctx context.Context, host, 
 	roots map[string]hashtree.Digest,
 ) ([]string, error) {
 	return nil, nil
+}
+
+func (f *FakeRemoteNodeClient) GetObjectCounts(ctx context.Context, hostName string, req objectcount.Request) (objectcount.Response, error) {
+	return objectcount.Response{}, nil
 }

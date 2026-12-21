@@ -14,27 +14,72 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	entcfg "github.com/weaviate/weaviate/entities/config"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/objectcount"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
 // LocalObjectCounts is this node's count of a collection's local HOT or COLD
-// shards as of the object counter's last pass. Readers must not change it.
-type LocalObjectCounts struct {
-	// Shards is the exact object count of each counted shard.
-	Shards map[string]int64
+// shards as of the object counter's last pass, by each shard's owner, as
+// objectcount.Owner picks it. Readers must not change it.
+type LocalObjectCounts map[string]*OwnedObjectCounts
+
+// OwnedObjectCounts is this node's count of the local shards one node owns.
+type OwnedObjectCounts struct {
+	// Buckets hold the exact object count of each counted shard.
+	Buckets objectcount.Buckets
 	// Uncounted are the shards without a count yet, such as a cold one
 	// waiting for a backfill.
 	Uncounted []string
+}
+
+// PeerObjectCounts answers a shard owner's pull: by collection, the buckets
+// of this node's counts of the shards req.Owner owns that changed since the
+// ones the owner has, as of the last pass.
+func (db *DB) PeerObjectCounts(req objectcount.Request) objectcount.Response {
+	resp := objectcount.Response{}
+	if db.objectCounter == nil {
+		return resp
+	}
+	all := db.objectCounter.counts.Load()
+	if all == nil {
+		return resp
+	}
+	for class, local := range *all {
+		if owned := local[req.Owner]; owned != nil {
+			resp[class] = objectcount.Counts{
+				Buckets: len(owned.Buckets),
+				Changed: owned.Buckets.Changed(req.ETags[class]),
+			}
+		}
+	}
+	return resp
+}
+
+// peerCounts are a peer's counts of the shards this node owns, by collection.
+type peerCounts map[string]objectcount.Buckets
+
+// peerObjectCounts are, by peer, its counts of the shards this node owns, as
+// of the last pull; a peer that failed it is left out.
+func (db *DB) peerObjectCounts() map[string]peerCounts {
+	if db.objectCounter == nil {
+		return nil
+	}
+	if peers := db.objectCounter.peers.Load(); peers != nil {
+		return *peers
+	}
+	return nil
 }
 
 // LocalObjectCounts is this node's count of class's local shards as of the
@@ -60,6 +105,12 @@ type objectCounter struct {
 	db       *DB
 	interval *configRuntime.DynamicValue[time.Duration]
 	counts   atomic.Pointer[map[string]LocalObjectCounts]
+	peers    atomic.Pointer[map[string]peerCounts]
+	// held is each peer's last applied counts, the base of its next pull,
+	// kept while it fails; failing are the peers whose last pull failed.
+	// Only pull touches them.
+	held    map[string]peerCounts
+	failing map[string]bool
 
 	// saved is each index's checked count files; only the loop touches it.
 	saved  map[*Index]map[string]savedCount
@@ -92,6 +143,7 @@ func newObjectCounter(db *DB, interval *configRuntime.DynamicValue[time.Duration
 		db:       db,
 		interval: interval,
 		saved:    map[*Index]map[string]savedCount{},
+		failing:  map[string]bool{},
 		ctx:      ctx,
 		cancel:   cancel,
 		done:     make(chan struct{}),
@@ -148,16 +200,18 @@ func (c *objectCounter) recoveredPass(next time.Time) {
 	c.pass(next)
 }
 
-// pass publishes a new count of every collection, then backfills the cold
-// shards it could not count until next.
+// pass publishes a new count of every collection, pulls the peers' counts of
+// the shards this node owns, then backfills the cold shards it could not
+// count until next.
 func (c *objectCounter) pass(next time.Time) {
 	c.passes++
 	indices := c.db.copyIndices()
 	counts := make(map[string]LocalObjectCounts, len(indices))
 	saved := make(map[*Index]map[string]savedCount, len(indices))
+	peers := map[string]struct{}{}
 	var cold []coldShard
 	for _, idx := range indices {
-		names, err := idx.countedLocalShards()
+		shards, err := idx.countedLocalShards(c.db.localNodeName, peers)
 		if err != nil {
 			// the collection reads as not counted
 			continue
@@ -166,20 +220,29 @@ func (c *objectCounter) pass(next time.Time) {
 		if files == nil {
 			files = map[string]savedCount{}
 		}
-		local := LocalObjectCounts{Shards: make(map[string]int64, len(names))}
-		for _, name := range names {
+		local := LocalObjectCounts{}
+		counted := map[string][]objectcount.Entry{}
+		for _, shard := range shards {
 			if c.ctx.Err() != nil {
 				return
 			}
-			count, ok, isCold := c.countShard(idx, name, files)
+			owned := local[shard.owner]
+			if owned == nil {
+				owned = &OwnedObjectCounts{}
+				local[shard.owner] = owned
+			}
+			count, ok, isCold := c.countShard(idx, shard.name, files)
 			if ok {
-				local.Shards[name] = count
+				counted[shard.owner] = append(counted[shard.owner], objectcount.Entry{Shard: shard.name, Count: count})
 				continue
 			}
-			local.Uncounted = append(local.Uncounted, name)
+			owned.Uncounted = append(owned.Uncounted, shard.name)
 			if isCold {
-				cold = append(cold, coldShard{index: idx, name: name})
+				cold = append(cold, coldShard{index: idx, name: shard.name})
 			}
+		}
+		for owner, owned := range local {
+			owned.Buckets = objectcount.NewBuckets(counted[owner])
 		}
 		// also drops a shard that loaded since, as its next teardown saves anew
 		for name, file := range files {
@@ -192,7 +255,87 @@ func (c *objectCounter) pass(next time.Time) {
 	}
 	c.saved = saved
 	c.counts.Store(&counts)
+	c.pull(peers, next)
 	c.backfill(cold, next)
+}
+
+// maxPullTime bounds a pull, which also ends at the next pass.
+const maxPullTime = 30 * time.Second
+
+// pull asks each peer at once for its counts of the shards this node owns,
+// sending the ETags of what it has, and publishes what they hold. A peer that
+// fails, such as one too old to answer, is left out until it answers again,
+// then sends only what changed since the counts this node had.
+func (c *objectCounter) pull(peers map[string]struct{}, next time.Time) {
+	ctx, cancel := context.WithTimeout(c.ctx, min(maxPullTime, max(time.Until(next), time.Second)))
+	defer cancel()
+	held := make(map[string]peerCounts, len(peers))
+	for peer := range peers {
+		if had, ok := c.held[peer]; ok {
+			held[peer] = had
+		}
+	}
+	pulled := make(map[string]peerCounts, len(peers))
+	var mu sync.Mutex
+	eg := enterrors.NewErrorGroupWrapper(c.db.logger)
+	for peer := range peers {
+		had := c.held[peer]
+		eg.Go(func() error {
+			got, err := c.pullFrom(ctx, peer, had)
+			if c.ctx.Err() != nil {
+				return nil // shutting down, the peer did not fail
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			c.noteFailing(peer, err)
+			if err == nil {
+				held[peer], pulled[peer] = got, got
+			}
+			return nil
+		})
+	}
+	_ = eg.Wait()
+	for peer := range c.failing {
+		if _, ok := peers[peer]; !ok {
+			delete(c.failing, peer)
+		}
+	}
+	c.held = held
+	c.peers.Store(&pulled)
+}
+
+func (c *objectCounter) pullFrom(ctx context.Context, peer string, had peerCounts) (peerCounts, error) {
+	etags := make(map[string][]uint64, len(had))
+	for class, buckets := range had {
+		etags[class] = buckets.ETags()
+	}
+	resp, err := c.db.remoteNode.GetObjectCounts(ctx, peer,
+		objectcount.Request{Owner: c.db.localNodeName, ETags: etags})
+	if err != nil {
+		return nil, err
+	}
+	got := make(peerCounts, len(resp))
+	for class, counts := range resp {
+		buckets, err := had[class].Apply(counts)
+		if err != nil {
+			return nil, fmt.Errorf("counts of collection %q: %w", class, err)
+		}
+		got[class] = buckets
+	}
+	return got, nil
+}
+
+// noteFailing logs a peer's pulls when they start failing and when they recover.
+func (c *objectCounter) noteFailing(peer string, err error) {
+	logger := c.db.logger.WithField("action", "object_count_pull").WithField("peer", peer)
+	switch {
+	case err != nil && !c.failing[peer]:
+		c.failing[peer] = true
+		logger.Warnf("pull the peer's object counts, its replicas count as missing until it answers: %v", err)
+	case err == nil && c.failing[peer]:
+		delete(c.failing, peer)
+		logger.Info("pulled the peer's object counts again")
+	}
 }
 
 // countShard is the exact object count of shard name. cold is true for a
@@ -269,20 +412,36 @@ func (c *objectCounter) backfill(shards []coldShard, next time.Time) {
 	}
 }
 
-// countedLocalShards are this node's replicas of the collection's shards that
-// hold objects here: every shard of a single-tenant collection, and its HOT
-// or COLD tenants.
-func (i *Index) countedLocalShards() ([]string, error) {
-	var names []string
+type countedShard struct {
+	name  string
+	owner string
+}
+
+// countedLocalShards are node's replicas of the collection's shards that hold
+// objects here, with each one's owner: every shard of a single-tenant
+// collection, and its HOT or COLD tenants. The other replicas of the shards
+// node owns are added to peers.
+func (i *Index) countedLocalShards(node string, peers map[string]struct{}) ([]countedShard, error) {
+	var shards []countedShard
 	err := i.schemaReader.Read(i.Config.ClassName.String(), false, func(_ *models.Class, state *sharding.State) error {
 		for name, physical := range state.Physical {
-			if state.IsLocalPhysical(physical) && tenantHasLocalData(physical.ActivityStatus()) {
-				names = append(names, name)
+			if !physical.IsLocalShard(node) || !tenantHasLocalData(physical.ActivityStatus()) {
+				continue
+			}
+			owner := objectcount.Owner(name, physical.BelongsToNodes)
+			shards = append(shards, countedShard{name: name, owner: owner})
+			if owner != node {
+				continue
+			}
+			for _, replica := range physical.BelongsToNodes {
+				if replica != "" && replica != node {
+					peers[replica] = struct{}{}
+				}
 			}
 		}
 		return nil
 	})
-	return names, err
+	return shards, err
 }
 
 // readSmallFile reads up to len(buf) bytes of the file at path, without the
