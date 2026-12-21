@@ -6968,6 +6968,63 @@ func init() {
         ]
       }
     },
+    "/schema/{className}/statistics": {
+      "get": {
+        "description": "Returns statistics of the specified collection (` + "`" + `className` + "`" + `) across the cluster, read from values each node prepares in the background; a request never counts objects or loads tenants. The values are eventually consistent: they can lag behind writes by about a minute (` + "`" + `OBJECT_COUNT_SYNC_INTERVAL` + "`" + `).",
+        "tags": [
+          "schema"
+        ],
+        "summary": "Get the statistics of a collection",
+        "operationId": "schema.objects.statistics.get",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "The name of the collection (class) or alias.",
+            "name": "className",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The collection's statistics.",
+            "schema": {
+              "$ref": "#/definitions/CollectionStatistics"
+            }
+          },
+          "401": {
+            "description": "Unauthorized or invalid credentials."
+          },
+          "403": {
+            "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "404": {
+            "description": "Collection not found.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "Invalid collection name provided (e.g. malformed namespace prefix). Check the ErrorResponse for details.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "500": {
+            "description": "An error occurred while reading the statistics. Check the ErrorResponse for details.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          }
+        },
+        "x-serviceIds": [
+          "weaviate.local.get.meta"
+        ]
+      }
+    },
     "/schema/{className}/tenants": {
       "get": {
         "description": "Retrieves a list of all tenants currently associated with the specified collection.",
@@ -9460,6 +9517,30 @@ func init() {
         },
         "synchronized": {
           "type": "boolean",
+          "x-omitempty": false
+        }
+      }
+    },
+    "CollectionStatistics": {
+      "description": "Statistics of a collection across the cluster.",
+      "type": "object",
+      "properties": {
+        "missingShards": {
+          "description": "Shards for which no replica answered with a count: a collection or tenant created within about the last minute (` + "`" + `OBJECT_COUNT_SYNC_INTERVAL` + "`" + `), replicas that are unreachable or run an older version, or replicas that hold the shard without a count yet while another replica is unreachable. They are not included in ` + "`" + `totalDistinctObjectCount` + "`" + `.",
+          "type": "integer",
+          "format": "int64",
+          "x-omitempty": false
+        },
+        "totalDistinctObjectCount": {
+          "description": "The number of distinct objects in the collection: over its active (` + "`" + `HOT` + "`" + `) and inactive (` + "`" + `COLD` + "`" + `) tenants, or all its shards, the sum of each one's highest object count across its replicas. Tenants that are offloaded or moving to or from offload storage (` + "`" + `FROZEN` + "`" + `, ` + "`" + `FREEZING` + "`" + `, ` + "`" + `UNFREEZING` + "`" + `) are not counted and are in neither ` + "`" + `uncountedShards` + "`" + ` nor ` + "`" + `missingShards` + "`" + `. Shards in ` + "`" + `uncountedShards` + "`" + ` and ` + "`" + `missingShards` + "`" + ` are not included.",
+          "type": "integer",
+          "format": "int64",
+          "x-omitempty": false
+        },
+        "uncountedShards": {
+          "description": "Shards that a replica holds without a count yet, such as an inactive tenant whose count is still being prepared after an upgrade. They are not included in ` + "`" + `totalDistinctObjectCount` + "`" + `.",
+          "type": "integer",
+          "format": "int64",
           "x-omitempty": false
         }
       }
@@ -20634,6 +20715,63 @@ func init() {
         ]
       }
     },
+    "/schema/{className}/statistics": {
+      "get": {
+        "description": "Returns statistics of the specified collection (` + "`" + `className` + "`" + `) across the cluster, read from values each node prepares in the background; a request never counts objects or loads tenants. The values are eventually consistent: they can lag behind writes by about a minute (` + "`" + `OBJECT_COUNT_SYNC_INTERVAL` + "`" + `).",
+        "tags": [
+          "schema"
+        ],
+        "summary": "Get the statistics of a collection",
+        "operationId": "schema.objects.statistics.get",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "The name of the collection (class) or alias.",
+            "name": "className",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The collection's statistics.",
+            "schema": {
+              "$ref": "#/definitions/CollectionStatistics"
+            }
+          },
+          "401": {
+            "description": "Unauthorized or invalid credentials."
+          },
+          "403": {
+            "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "404": {
+            "description": "Collection not found.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "Invalid collection name provided (e.g. malformed namespace prefix). Check the ErrorResponse for details.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "500": {
+            "description": "An error occurred while reading the statistics. Check the ErrorResponse for details.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          }
+        },
+        "x-serviceIds": [
+          "weaviate.local.get.meta"
+        ]
+      }
+    },
     "/schema/{className}/tenants": {
       "get": {
         "description": "Retrieves a list of all tenants currently associated with the specified collection.",
@@ -23237,6 +23375,30 @@ func init() {
         },
         "synchronized": {
           "type": "boolean",
+          "x-omitempty": false
+        }
+      }
+    },
+    "CollectionStatistics": {
+      "description": "Statistics of a collection across the cluster.",
+      "type": "object",
+      "properties": {
+        "missingShards": {
+          "description": "Shards for which no replica answered with a count: a collection or tenant created within about the last minute (` + "`" + `OBJECT_COUNT_SYNC_INTERVAL` + "`" + `), replicas that are unreachable or run an older version, or replicas that hold the shard without a count yet while another replica is unreachable. They are not included in ` + "`" + `totalDistinctObjectCount` + "`" + `.",
+          "type": "integer",
+          "format": "int64",
+          "x-omitempty": false
+        },
+        "totalDistinctObjectCount": {
+          "description": "The number of distinct objects in the collection: over its active (` + "`" + `HOT` + "`" + `) and inactive (` + "`" + `COLD` + "`" + `) tenants, or all its shards, the sum of each one's highest object count across its replicas. Tenants that are offloaded or moving to or from offload storage (` + "`" + `FROZEN` + "`" + `, ` + "`" + `FREEZING` + "`" + `, ` + "`" + `UNFREEZING` + "`" + `) are not counted and are in neither ` + "`" + `uncountedShards` + "`" + ` nor ` + "`" + `missingShards` + "`" + `. Shards in ` + "`" + `uncountedShards` + "`" + ` and ` + "`" + `missingShards` + "`" + ` are not included.",
+          "type": "integer",
+          "format": "int64",
+          "x-omitempty": false
+        },
+        "uncountedShards": {
+          "description": "Shards that a replica holds without a count yet, such as an inactive tenant whose count is still being prepared after an upgrade. They are not included in ` + "`" + `totalDistinctObjectCount` + "`" + `.",
+          "type": "integer",
+          "format": "int64",
           "x-omitempty": false
         }
       }
