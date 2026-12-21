@@ -214,7 +214,7 @@ func (i *Index) rebuildUnloadedShard(ctx context.Context, class *models.Class, n
 		return 0, errs
 	}
 
-	s, closeShard, err := i.openUnloadedShard(ctx, class, name)
+	s, closeShard, err := i.openUnloadedShard(ctx, class, name, i.bucketLoadLimiter)
 	if err != nil {
 		for j := range errs {
 			errs[j] = err
