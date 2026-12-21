@@ -16,11 +16,13 @@ package db
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"testing"
@@ -37,6 +39,7 @@ import (
 	hnswindex "github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 	"github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
@@ -50,8 +53,12 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/flat"
 	"github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
+	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
+	"github.com/weaviate/weaviate/usecases/memwatch"
+	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/replica/hashtree"
+	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
 func TestShard_UpdateStatus(t *testing.T) {
@@ -1212,12 +1219,20 @@ func testSavedObjectCount(t *testing.T, walReuse int64) {
 		require.NoError(t, closeShard())
 		requireSaved(t, 6)
 	})
-	t.Run("an unknown count is not saved", func(t *testing.T) {
+	t.Run("an unknown count removes the saved one", func(t *testing.T) {
 		reload(t)
 		shard.liveObjects.known.Store(false)
 		writeOne(t, 3)
 		require.NoError(t, shard.Shutdown(ctx))
-		requireNotSaved(t)
+		_, err := os.Stat(countFile)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+	t.Run("a failed teardown removes the saved one", func(t *testing.T) {
+		require.NoError(t, writeObjectCount(idx.path(), shard.name, 7))
+		shard.liveObjects.seed(7)
+		shard.saveObjectCount(errors.New("flush failed"))
+		_, err := os.Stat(countFile)
+		require.ErrorIs(t, err, os.ErrNotExist)
 	})
 	t.Run("a file of another version is ignored", func(t *testing.T) {
 		require.NoError(t, writeObjectCount(idx.path(), shard.name, 7))
@@ -1517,4 +1532,245 @@ func testBackfillLeavesReadersAlone(t *testing.T, unloader ShardUnloader) {
 		require.True(t, ok)
 		require.Equal(t, int64(3), live)
 	})
+}
+
+// schemaWithState answers Read for one class with a fixed sharding state.
+type schemaWithState struct {
+	local.SchemaReader
+	class string
+	state func() *sharding.State
+}
+
+func (r schemaWithState) Read(class string, retry bool, read func(*models.Class, *sharding.State) error) error {
+	if class != r.class {
+		return r.SchemaReader.Read(class, retry, read)
+	}
+	return read(nil, r.state())
+}
+
+// The object counter publishes each local HOT or COLD shard's exact count, so
+// reading counts never counts, and backfills cold shards it cannot count.
+func TestObjectCounter(t *testing.T) {
+	ctx := context.Background()
+	const className = "ObjectCounter"
+	shd, idx := testShard(t, ctx, className)
+	name := shd.Name()
+	for _, err := range shd.PutObjectBatch(ctx, createRandomObjects(rand.New(rand.NewSource(1)), className, 5, 4)) {
+		require.NoError(t, err)
+	}
+	countFile := path.Join(shardPath(idx.path(), name), objectCountFile)
+
+	statuses := map[string]string{
+		name:            models.TenantActivityStatusHOT,
+		"never-written": models.TenantActivityStatusHOT,
+		"frozen":        models.TenantActivityStatusFROZEN,
+	}
+	idx.schemaReader = schemaWithState{SchemaReader: idx.schemaReader, class: className, state: func() *sharding.State {
+		state := &sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{
+			"elsewhere": {Name: "elsewhere", BelongsToNodes: []string{"other-node"}},
+		}}
+		for tenant, status := range statuses {
+			state.Physical[tenant] = sharding.Physical{Name: tenant, BelongsToNodes: []string{"local-node"}, Status: status}
+		}
+		state.SetLocalName("local-node")
+		return state
+	}}
+	idx.db.indexLock.Lock()
+	idx.db.indices[idx.ID()] = idx
+	idx.db.indexLock.Unlock()
+	t.Cleanup(func() {
+		idx.db.indexLock.Lock()
+		delete(idx.db.indices, idx.ID())
+		idx.db.indexLock.Unlock()
+	})
+	counter := newObjectCounter(idx.db, nil)
+	idx.db.objectCounter = counter
+	t.Cleanup(func() { idx.db.objectCounter = nil })
+
+	_, ok := idx.db.LocalObjectCounts(className)
+	require.False(t, ok, "nothing is counted before the first pass")
+	requireCounts := func(t *testing.T, count int64, uncounted ...string) {
+		t.Helper()
+		counter.pass(time.Now().Add(time.Minute))
+		counts, ok := idx.db.LocalObjectCounts(className)
+		require.True(t, ok)
+		want := LocalObjectCounts{Shards: map[string]int64{"never-written": 0}, Uncounted: uncounted}
+		if len(uncounted) == 0 {
+			want.Shards[name] = count
+		}
+		require.Equal(t, want, counts)
+	}
+
+	t.Run("a loaded shard counts live", func(t *testing.T) {
+		requireCounts(t, 5)
+		require.NoError(t, shd.PutObject(ctx, createRandomObjects(rand.New(rand.NewSource(2)), className, 1, 4)[0]))
+		requireCounts(t, 6)
+	})
+	t.Run("a loaded shard without a count is uncounted", func(t *testing.T) {
+		live := underlyingShard(t, shd)
+		live.liveObjects.known.Store(false)
+		defer live.liveObjects.known.Store(true)
+		requireCounts(t, 0, name)
+	})
+	require.NoError(t, shd.Shutdown(ctx))
+
+	lazy := NewLazyLoadShard(ctx, nil, name, idx, idx.getClass(), idx.centralJobQueue,
+		nil, idx.shardLoadLimiter, idx.shardReindexer, false, idx.bitmapBufPool)
+	for _, tc := range []struct {
+		name  string
+		setup func()
+	}{
+		{name: "an unloaded lazy shard", setup: func() { idx.shards.Store(name, lazy) }},
+		{name: "a COLD tenant", setup: func() {
+			idx.shards.LoadAndDelete(name)
+			statuses[name] = models.TenantActivityStatusCOLD
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.setup()
+			t.Run("counts from its saved count", func(t *testing.T) {
+				requireCounts(t, 6)
+				requireCounts(t, 6)
+			})
+			t.Run("a changed count file is checked again", func(t *testing.T) {
+				require.NoError(t, writeObjectCount(idx.path(), name, 9))
+				requireCounts(t, 9)
+			})
+			t.Run("a missing count is backfilled, even past the pass's time", func(t *testing.T) {
+				require.NoError(t, os.Remove(countFile))
+				counter.pass(time.Now().Add(-time.Second))
+				counts, _ := idx.db.LocalObjectCounts(className)
+				require.Equal(t, []string{name}, counts.Uncounted)
+				requireCounts(t, 6)
+			})
+			t.Run("a load storm leaves it for a later pass", func(t *testing.T) {
+				require.NoError(t, os.Remove(countFile))
+				limiter := loadlimiter.NewLoadLimiter(nil, "object_counter_test", 1)
+				require.NoError(t, limiter.Acquire(ctx))
+				release := sync.OnceFunc(limiter.Release)
+				defer release()
+				prev := idx.bucketLoadLimiter
+				idx.bucketLoadLimiter = limiter
+				defer func() { idx.bucketLoadLimiter = prev }()
+
+				passed := make(chan struct{})
+				enterrors.GoWrapper(func() {
+					counter.pass(time.Now().Add(100 * time.Millisecond))
+					close(passed)
+				}, idx.logger)
+				select {
+				case <-passed:
+				case <-time.After(10 * time.Second):
+					t.Fatal("the pass waits for a load permit past the next pass")
+				}
+				counts, _ := idx.db.LocalObjectCounts(className)
+				require.Equal(t, []string{name}, counts.Uncounted)
+				release()
+				requireCounts(t, 0, name)
+				requireCounts(t, 6)
+			})
+			t.Run("a count that no longer matches its files is backfilled", func(t *testing.T) {
+				buf, err := os.ReadFile(countFile)
+				require.NoError(t, err)
+				buf[1], buf[9] = 99, buf[9]+1
+				require.NoError(t, os.WriteFile(countFile, buf, 0o644))
+				requireCounts(t, 0, name)
+				requireCounts(t, 6)
+			})
+			require.False(t, lazy.isLoaded(), "counting never loads the shard")
+		})
+	}
+
+	t.Run("a FROZEN tenant is not counted", func(t *testing.T) {
+		statuses[name] = models.TenantActivityStatusFROZEN
+		counter.pass(time.Now().Add(time.Minute))
+		counts, ok := idx.db.LocalObjectCounts(className)
+		require.True(t, ok)
+		require.Equal(t, LocalObjectCounts{Shards: map[string]int64{"never-written": 0}}, counts)
+	})
+}
+
+// A db configured with an interval counts its shards from startup on.
+func TestDB_ObjectCounterRunsFromStartup(t *testing.T) {
+	class := &models.Class{Class: "CountedFromStartup", InvertedIndexConfig: invertedConfig()}
+	db := openTestDatabase(t, t.TempDir(), singleShardState(), monitoring.GetMetrics(), func(c *Config) {
+		c.ObjectCountSyncInterval = configRuntime.NewDynamicValue(time.Millisecond)
+	}, nil, class)
+	require.Eventually(t, func() bool {
+		counts, ok := db.LocalObjectCounts(class.Class)
+		return ok && len(counts.Shards) == 1
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
+// A pass that panics does not stop the counter.
+func TestObjectCounter_SurvivesAPanickingPass(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+	ctx := context.Background()
+	const className = "ObjectCounterPanic"
+	shd, idx := testShard(t, ctx, className)
+	panics := true
+	idx.schemaReader = schemaWithState{SchemaReader: idx.schemaReader, class: className, state: func() *sharding.State {
+		if panics {
+			panic("a broken sharding state")
+		}
+		state := &sharding.State{Physical: map[string]sharding.Physical{
+			shd.Name(): {Name: shd.Name(), BelongsToNodes: []string{"local-node"}},
+		}}
+		state.SetLocalName("local-node")
+		return state
+	}}
+	idx.db.indexLock.Lock()
+	idx.db.indices[idx.ID()] = idx
+	idx.db.indexLock.Unlock()
+	t.Cleanup(func() {
+		idx.db.indexLock.Lock()
+		delete(idx.db.indices, idx.ID())
+		idx.db.indexLock.Unlock()
+	})
+	counter := newObjectCounter(idx.db, nil)
+
+	require.NotPanics(t, func() { counter.recoveredPass(time.Now().Add(time.Minute)) })
+	panics = false
+	counter.recoveredPass(time.Now().Add(time.Minute))
+	counts := *counter.counts.Load()
+	require.Equal(t, map[string]int64{shd.Name(): 0}, counts[className].Shards)
+}
+
+// Back-to-back backfills must not use up the memory mappings budget loads need.
+func TestIndex_BackfillObjectCountReservesNoMappings(t *testing.T) {
+	t.Setenv("MAX_MEMORY_MAPPINGS", "1000000")
+	ctx := context.Background()
+	const className = "BackfillMappings"
+	shd, idx := testShard(t, ctx, className)
+	for _, err := range shd.PutObjectBatch(ctx, createRandomObjects(rand.New(rand.NewSource(1)), className, 3, 4)) {
+		require.NoError(t, err)
+	}
+	require.NoError(t, shd.Shutdown(ctx))
+	idx.shards.LoadAndDelete(shd.Name()) // a COLD tenant
+	require.NoError(t, os.Remove(path.Join(shardPath(idx.path(), shd.Name()), objectCountFile)))
+
+	monitor := memwatch.NewMonitor(memwatch.LiveHeapReader, debug.SetMemoryLimit, 1)
+	prev := idx.db.memMonitor
+	idx.db.memMonitor = monitor
+	t.Cleanup(func() { idx.db.memMonitor = prev })
+	// the most mappings a load could still take, found without reserving any
+	headroom := func() int64 {
+		lo, hi := int64(0), int64(1_000_000)
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			if monitor.CheckMappingAndReserve(mid, 0) == nil {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		return lo
+	}
+
+	before := headroom()
+	count, ok, err := idx.backfillObjectCount(ctx, shd.Name(), time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, int64(3), count)
+	require.Equal(t, before, headroom())
 }

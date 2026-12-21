@@ -15,6 +15,7 @@ package lsmkv
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -105,16 +106,39 @@ func TestRegistryLifecycle_ShutdownHookRunsBeforeRelease(t *testing.T) {
 
 	bucketDir := filepath.Join(dir, "objects")
 	ran, claimed := false, false
+	var hookErr error
 	require.NoError(t, store.CreateOrLoadBucket(ctx, "objects", WithStrategy(StrategyReplace),
-		WithShutdownHook(func() {
-			ran = true
+		WithShutdownHook(func(err error) {
+			ran, hookErr = true, err
 			claimed = GlobalBucketRegistry.TryAdd(bucketDir) != nil
 		})))
 	require.NoError(t, store.Bucket("objects").Put([]byte("k"), []byte("v")))
 	require.NoError(t, store.Shutdown(ctx))
 
 	require.True(t, ran, "the hook ran")
+	require.NoError(t, hookErr)
 	require.True(t, claimed, "the hook ran before the directory was released")
 	require.NoError(t, GlobalBucketRegistry.TryAdd(bucketDir), "the directory is released after the hook")
 	GlobalBucketRegistry.Remove(bucketDir)
+}
+
+func TestRegistryLifecycle_ShutdownHookSeesAFailedShutdown(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := t.TempDir()
+	b := openReplaceBucket(t, dir)
+	var hookErr error
+	ran := false
+	b.shutdownHook = func(err error) { ran, hookErr = true, err }
+	failFlush(t, b)
+	// the flush at shutdown cannot write its segment
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	err := b.Shutdown(context.Background())
+	require.Error(t, err)
+	require.True(t, ran, "the hook ran")
+	require.ErrorIs(t, hookErr, err)
+	require.ErrorIs(t, GlobalBucketRegistry.TryAdd(dir), ErrBucketAlreadyRegistered, "a failed shutdown keeps the directory")
 }

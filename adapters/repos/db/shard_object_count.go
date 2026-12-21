@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
-	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/usecases/namespaces"
 )
 
@@ -34,6 +33,8 @@ import (
 const (
 	objectCountFile    = "objectcount"
 	objectCountVersion = 1
+	// objectCountSize is the version byte, the count and the fingerprint.
+	objectCountSize = 17
 )
 
 // liveObjects is a shard's exact object count: seeded from Bucket.Count at
@@ -69,17 +70,26 @@ func (s *Shard) seedLiveObjects(ctx context.Context) {
 	s.liveObjects.seed(int64(count))
 }
 
-// saveObjectCount is the objects bucket's shutdown hook: it runs once the
-// bucket is final and before another instance of the shard can write to it.
-func (s *Shard) saveObjectCount() {
-	count, ok := s.liveObjects.get()
-	if !ok {
-		return
-	}
-	if err := writeObjectCount(s.index.path(), s.name, count); err != nil {
+// saveObjectCount is the objects bucket's shutdown hook: it runs once a
+// teardown ends and before another instance of the shard can write to it.
+// Without a count to save it removes the last one, so that a saved count
+// always matches the files it was saved with; see objectCounter.savedCount.
+func (s *Shard) saveObjectCount(teardownErr error) {
+	if count, ok := s.liveObjects.get(); ok && teardownErr == nil {
+		err := writeObjectCount(s.index.path(), s.name, count)
+		if err == nil {
+			return
+		}
 		s.index.logger.WithField("shard", s.name).
 			Warnf("save the object count, the shard is recounted instead: %v", err)
 	}
+	if err := os.Remove(objectCountPath(s.index.path(), s.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.index.logger.WithField("shard", s.name).Warnf("remove the saved object count: %v", err)
+	}
+}
+
+func objectCountPath(indexPath, shardName string) string {
+	return filepath.Join(shardPath(indexPath, shardName), objectCountFile)
 }
 
 func writeObjectCount(indexPath, shardName string, count int64) error {
@@ -90,7 +100,7 @@ func writeObjectCount(indexPath, shardName string, count int64) error {
 	buf := []byte{objectCountVersion}
 	buf = binary.LittleEndian.AppendUint64(buf, uint64(count))
 	buf = binary.LittleEndian.AppendUint64(buf, fingerprint)
-	path := filepath.Join(shardPath(indexPath, shardName), objectCountFile)
+	path := objectCountPath(indexPath, shardName)
 	if err := os.WriteFile(path+".tmp", buf, 0o644); err != nil {
 		return fmt.Errorf("write object count: %w", err)
 	}
@@ -105,14 +115,19 @@ func writeObjectCount(indexPath, shardName string, count int64) error {
 // another, changed the objects bucket. Only for a shard with no instance: a
 // loaded one can hold writes that have not reached its files yet.
 func readObjectCount(indexPath, shardName string) (count int64, ok bool, err error) {
-	buf, err := os.ReadFile(filepath.Join(shardPath(indexPath, shardName), objectCountFile))
+	buf, err := os.ReadFile(objectCountPath(indexPath, shardName))
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, false, nil
 	}
 	if err != nil {
 		return 0, false, fmt.Errorf("read object count: %w", err)
 	}
-	if len(buf) != 17 || buf[0] != objectCountVersion {
+	return parseObjectCount(indexPath, shardName, buf)
+}
+
+// parseObjectCount is readObjectCount of the count file's content buf.
+func parseObjectCount(indexPath, shardName string, buf []byte) (count int64, ok bool, err error) {
+	if len(buf) != objectCountSize || buf[0] != objectCountVersion {
 		return 0, false, nil
 	}
 	fingerprint, err := objectsFingerprint(indexPath, shardName)
@@ -231,8 +246,10 @@ func (i *Index) mayOpenUnloadedShard(name string) bool {
 	if _, held := i.heldForMovement(name); held {
 		return false
 	}
+	// only a check: the backfill unmaps before it returns, and a reservation
+	// for each of many in a row would refuse loads
 	if m := i.db.memMonitor; m != nil {
-		if err := m.CheckMappingAndReserve(3, int(lsmkv.FlushAfterDirtyDefault.Seconds())); err != nil {
+		if err := m.CheckMappingAndReserve(3, 0); err != nil {
 			return false
 		}
 	}
