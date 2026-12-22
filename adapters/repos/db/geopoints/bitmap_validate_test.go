@@ -12,6 +12,7 @@
 package geopoints
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"slices"
@@ -130,6 +131,58 @@ func TestValidateDeletionsAcceptsWhatSroarWrites(t *testing.T) {
 				require.NotEmpty(t, buf, name)
 				require.NoError(t, validateDeletions(buf), name)
 			}
+		})
+	}
+}
+
+func TestValidateDeletionsContainerLayout(t *testing.T) {
+	// Set places a container where its key is first used, so the offsets ascend
+	// in the order of keys 0, 2, 1
+	bm := sroar.NewBitmap()
+	for _, id := range []uint64{1, 2<<16 + 1, 1<<16 + 1} {
+		bm.Set(id)
+	}
+	good := bm.ToBuffer()
+	offsetWord := func(key int) int { return 8 * (3 + 2*key) }
+	at := func(key int) uint64 { return le.Uint64(good[offsetWord(key):]) }
+	require.Less(t, at(0), at(2))
+	require.Less(t, at(2), at(1))
+	require.EqualValues(t, 64, le.Uint16(good[2*at(0):]))
+
+	resize := func(key int, size uint16) func([]byte) {
+		return func(b []byte) { le.PutUint16(b[2*at(key):], size) }
+	}
+	tests := []struct {
+		name    string
+		mutate  func(b []byte)
+		wantErr string // empty for a bitmap that must be accepted
+	}{
+		{"as written", func([]byte) {}, ""},
+		{"a gap between containers", resize(0, 32), ""},
+		{
+			"first container raised over the second", resize(0, 96),
+			fmt.Sprintf("container 0 at offset %d with size 96 overlaps container 2 at offset %d", at(0), at(2)),
+		},
+		{
+			"overlap between neighbours by offset, not by key", resize(2, 96),
+			fmt.Sprintf("container 2 at offset %d with size 96 overlaps container 1 at offset %d", at(2), at(1)),
+		},
+		{
+			"two keys at one offset",
+			func(b []byte) { le.PutUint64(b[offsetWord(1):], at(0)) },
+			"overlaps",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			buf := slices.Clone(good)
+			test.mutate(buf)
+			err := validateDeletions(buf)
+			if test.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, test.wantErr)
 		})
 	}
 }

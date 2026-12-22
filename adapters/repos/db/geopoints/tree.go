@@ -271,7 +271,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// prepare builds the tree once and refuses one the reader would refuse. A failed
+// prepare builds the tree once and refuses a body the reader would refuse. A failed
 // attempt is not remembered: the points are only reordered, so a later one
 // starts over.
 func (b *Body) prepare(ctx context.Context) error {
@@ -303,6 +303,11 @@ func (b *Body) prepare(ctx context.Context) error {
 	hdr := bodyHeader{nodeCount: uint32(len(nodes)), pointCount: uint64(len(b.Points)), leafDataLen: off + leafPadding}
 	if err := validateNodes(nodes, hdr); err != nil {
 		return fmt.Errorf("geopoints: points do not lay out as a readable tree: %w", err)
+	}
+	if len(b.Deletions) > 0 {
+		if err := validateDeletions(b.Deletions); err != nil {
+			return fmt.Errorf("geopoints: deletions are not readable: %w", err)
+		}
 	}
 	b.nodes, b.leafLen, b.prepared = nodes, off+leafPadding, true
 	return nil

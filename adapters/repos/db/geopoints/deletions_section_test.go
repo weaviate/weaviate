@@ -81,7 +81,9 @@ func TestSegmentReaderRejectsCorruptDeletions(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			del := test.mutate(slices.Clone(good))
-			body := Build(genPoints(seeded(1), 50), del)
+			// Body refuses a damaged section, so it is spliced into a written one
+			body := append(Build(genPoints(seeded(1), 50), nil), del...)
+			le.PutUint64(body[16:], uint64(len(del)))
 			opened := map[string]func() (*SegmentReader, error){
 				"mapped": func() (*SegmentReader, error) { return NewSegmentReader(body) },
 				"pread": func() (*SegmentReader, error) {
