@@ -14,6 +14,7 @@ package objects
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -277,6 +278,32 @@ func Test_GetAction(t *testing.T) {
 		_, err := manager.GetObjects(context.Background(), &models.Principal{}, ptInt64(150), ptInt64(150), nil, nil, nil, additional.Properties{}, "")
 		require.NotNil(t, err)
 		assert.Contains(t, err.Error(), "query maximum results exceeded")
+	})
+
+	t.Run("with a page no list can serve", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			offset, limit int64
+			wantErr       string
+		}{
+			{"the sum overflows", math.MaxInt64, 2, "query maximum results exceeded"},
+			{"the sum overflows by the limit", 2, math.MaxInt64, "query maximum results exceeded"},
+			{"a negative offset", -1, 2, "must not be negative"},
+			{"a negative limit", 0, -1, "must not be negative"},
+			{"a negative limit past an offset", 5, -1, "must not be negative"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				reset()
+
+				_, err := manager.GetObjects(context.Background(), &models.Principal{}, &tc.offset, &tc.limit, nil, nil, nil, additional.Properties{}, "")
+				require.ErrorContains(t, err, tc.wantErr)
+
+				_, qerr := manager.Query(context.Background(), &models.Principal{}, &QueryParams{Class: "ActionClass", Offset: &tc.offset, Limit: &tc.limit})
+				require.NotNil(t, qerr)
+				require.Equal(t, StatusBadRequest, qerr.Code)
+				require.ErrorContains(t, qerr.Err, tc.wantErr)
+			})
+		}
 	})
 
 	t.Run("additional props", func(t *testing.T) {
