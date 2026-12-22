@@ -12,8 +12,8 @@
 package helpers
 
 import (
+	"cmp"
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -120,6 +120,22 @@ func AnnotateSlowQueryLogAppendReducible[T any, R any](ctx context.Context, key 
 	}
 
 	registerReducerLocked(details, key, reduce)
+}
+
+// AnnotateSlowQueryLogDistinct records value under key without overwriting
+// earlier values, for keys several searches of one request write (one per
+// target vector or shard). The log shows the single value when all agree,
+// otherwise the sorted distinct values.
+func AnnotateSlowQueryLogDistinct[T cmp.Ordered](ctx context.Context, key string, value T) {
+	AnnotateSlowQueryLogAppendReducible(ctx, key, value, distinctValues[T])
+}
+
+func distinctValues[T cmp.Ordered](values []T) any {
+	distinct := slices.Compact(slices.Sorted(slices.Values(values)))
+	if len(distinct) == 1 {
+		return distinct[0]
+	}
+	return distinct
 }
 
 // AnnotateSlowQueryLogAppendManyReducible is AnnotateSlowQueryLogAppendReducible
@@ -277,17 +293,6 @@ func appendValuesLocked[T any](details *SlowQueryDetails, key string, values []T
 
 	details.values[key] = append(asList, values...)
 	return true
-}
-
-func SprintfWithNesting(nesting int, format string, args ...any) string {
-	nestingPrefix := "  "
-	listItem := " - "
-	prefix := ""
-	for i := 0; i < nesting; i++ {
-		prefix += nestingPrefix
-	}
-	prefix += listItem
-	return fmt.Sprintf("%s%s", prefix, fmt.Sprintf(format, args...))
 }
 
 // ExtractSlowQueryDetails reduces a copy and leaves the stored lists intact,

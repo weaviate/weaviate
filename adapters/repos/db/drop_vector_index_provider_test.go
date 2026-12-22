@@ -897,6 +897,115 @@ func TestStartTask_QuarantineAppearsMidDrain_UnitFailed(t *testing.T) {
 	require.Empty(t, rec.completed)
 }
 
+// TestStartTask_VerifyOnly pins the round that finalizes a drop whose remaining
+// work vanished with a deleted tenant: its unit arms nothing, and it completes
+// only once every shard of the drop that is loaded on the node has drained the
+// epoch's op.
+func TestStartTask_VerifyOnly(t *testing.T) {
+	tests := []struct {
+		name string
+		// inherited is the bucket of a shard the node holds but has no unit on.
+		inherited      *fakeEditOpBucket
+		wantCompleted  bool
+		wantFailure    string
+		wantRequeued   bool
+		wantMinPolls   int
+		cancelMidDrain bool
+	}{
+		{
+			name:          "re-pended rows on an inherited shard hold the unit until they drain",
+			inherited:     &fakeEditOpBucket{pendingSeq: [][]string{{"seg1"}, {"seg1"}, {}}},
+			wantCompleted: true,
+			wantMinPolls:  3,
+		},
+		{
+			name:           "rows that never drain keep the unit open",
+			inherited:      &fakeEditOpBucket{pendingSeq: [][]string{{"seg1"}}, polled: make(chan struct{}, 1)},
+			cancelMidDrain: true,
+		},
+		{
+			name:          "quarantined rows get one fresh retry budget",
+			inherited:     &fakeEditOpBucket{quarantinedSeq: [][]string{{"seg1"}, {}}},
+			wantCompleted: true,
+			wantRequeued:  true,
+		},
+		{
+			name:         "rows quarantined again fail the unit",
+			inherited:    &fakeEditOpBucket{quarantined: []string{"seg1"}},
+			wantFailure:  "quarantined",
+			wantRequeued: true,
+		},
+		{
+			name:        "persistent read errors fail the unit",
+			inherited:   &fakeEditOpBucket{pendingErr: errors.New("sidecar closed")},
+			wantFailure: "sidecar closed",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			own := &fakeEditOpBucket{}
+			// "unloaded" has no bucket: it cannot be checked and is skipped.
+			shards := &fakeShards{buckets: map[string]editOpBucket{"shard1": own, "inherited": tt.inherited}}
+			rec := newFakeRecorder()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			p := newTestDropProviderCtx(shards, &fakeFinalizer{}, rec, ctx)
+
+			payload := &DropVectorIndexTaskPayload{
+				Collection:    "Collection",
+				Targets:       []string{"v1"},
+				OpID:          "op1",
+				DropEpochID:   "op1",
+				UnitToNode:    map[string]string{"u1": "node1"},
+				UnitToShard:   map[string]string{"u1": "shard1"},
+				CleanedShards: []string{"shard1", "inherited", "unloaded"},
+				VerifyOnly:    true,
+			}
+			enc, err := payload.encode()
+			require.NoError(t, err)
+			task := &distributedtask.Task{
+				Namespace:      DropVectorIndexNamespace,
+				TaskDescriptor: distributedtask.TaskDescriptor{ID: "t1", Version: 1},
+				Payload:        enc,
+				Status:         distributedtask.TaskStatusStarted,
+				Units:          map[string]*distributedtask.Unit{"u1": {ID: "u1", Status: distributedtask.UnitStatusPending}},
+			}
+
+			h, err := p.StartTask(task)
+			require.NoError(t, err)
+			if tt.cancelMidDrain {
+				select {
+				case <-tt.inherited.polled:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the inherited shard was never checked")
+				}
+				require.Empty(t, rec.completed, "the unit must not complete while rows are pending")
+				cancel()
+			}
+			waitDone(t, h)
+
+			require.NotContains(t, own.registered, "op1", "a verify-only unit must not arm its shard")
+			if tt.wantRequeued {
+				require.Contains(t, tt.inherited.registered, "op1")
+			} else {
+				require.NotContains(t, tt.inherited.registered, "op1")
+			}
+			if tt.wantCompleted {
+				require.Equal(t, []string{"u1"}, rec.completed)
+				require.Empty(t, rec.failed)
+			} else {
+				require.Empty(t, rec.completed)
+			}
+			if tt.wantFailure != "" {
+				require.Contains(t, rec.failed["u1"], tt.wantFailure)
+			} else {
+				require.Empty(t, rec.failed)
+			}
+			require.GreaterOrEqual(t, tt.inherited.callIdx, tt.wantMinPolls)
+		})
+	}
+}
+
 // TestStartTask_QuarantineReadErrorPersistent_UnitFailed pins that a
 // quarantine-read failure shares the poll's blip tolerance: persistent errors
 // fail the unit after maxConsecutivePollErrors.
@@ -1441,9 +1550,9 @@ func TestOnTaskCompleted_UncoveredTenant_DefersFinalize(t *testing.T) {
 
 // TestOnTaskCompleted_ReconcileNudge pins when the completion callback pokes
 // the reconcile loop: on every path that leaves the marker waiting for another
-// round (FAILED/CANCELLED terminal, uncovered-shard deferral) it must nudge so
-// healing starts within dropVectorNudgeDelay instead of a full poll interval —
-// and on paths reconciliation cannot help (success, replay) it must stay quiet.
+// round (FAILED/CANCELLED terminal, uncovered-shard deferral, FINISHED seen
+// without SWAPPING) it must nudge so healing starts within dropVectorNudgeDelay
+// instead of a full poll interval, and after a clean finalize it must stay quiet.
 // The hook is optional (nil at construction); unset must not panic.
 func TestOnTaskCompleted_ReconcileNudge(t *testing.T) {
 	tests := []struct {
@@ -1456,7 +1565,7 @@ func TestOnTaskCompleted_ReconcileNudge(t *testing.T) {
 		{name: "CANCELLED nudges", status: distributedtask.TaskStatusCancelled, wantNudge: true},
 		{name: "uncovered deferral nudges", status: distributedtask.TaskStatusSwapping, uncovered: true, wantNudge: true},
 		{name: "clean finalize does not nudge", status: distributedtask.TaskStatusSwapping},
-		{name: "FINISHED replay does not nudge", status: distributedtask.TaskStatusFinished},
+		{name: "FINISHED seen without SWAPPING nudges", status: distributedtask.TaskStatusFinished, wantNudge: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1547,24 +1656,38 @@ func activeDropTask(id, collection string, targets ...string) *distributedtask.T
 	}
 }
 
+func headerOf(t *testing.T, decoder distributedtask.HeaderDecoder, payload []byte) distributedtask.TaskHeader {
+	t.Helper()
+	header, err := decoder.DecodeHeader(payload)
+	require.NoError(t, err)
+	return header
+}
+
 func TestCheckConflict(t *testing.T) {
 	p := NewDropVectorIndexDetector(logrus.New())
 	newPayload, _ := (&DropVectorIndexTaskPayload{Collection: "C", Targets: []string{"v1"}, OpID: "new"}).encode()
 
 	t.Run("overlapping target same collection conflicts", func(t *testing.T) {
-		err := p.CheckConflict(newPayload, []*distributedtask.Task{activeDropTask("t1", "C", "v1", "v2")})
+		err := p.CheckConflict(nil, newPayload, []*distributedtask.Task{activeDropTask("t1", "C", "v1", "v2")})
 		require.Error(t, err)
 	})
 	t.Run("different collection does not conflict", func(t *testing.T) {
-		require.NoError(t, p.CheckConflict(newPayload, []*distributedtask.Task{activeDropTask("t1", "Other", "v1")}))
+		require.NoError(t, p.CheckConflict(nil, newPayload, []*distributedtask.Task{activeDropTask("t1", "Other", "v1")}))
 	})
 	t.Run("disjoint targets do not conflict", func(t *testing.T) {
-		require.NoError(t, p.CheckConflict(newPayload, []*distributedtask.Task{activeDropTask("t1", "C", "v9")}))
+		require.NoError(t, p.CheckConflict(nil, newPayload, []*distributedtask.Task{activeDropTask("t1", "C", "v9")}))
 	})
 	t.Run("terminal task does not conflict", func(t *testing.T) {
 		done := activeDropTask("t1", "C", "v1")
 		done.Status = distributedtask.TaskStatusFinished
-		require.NoError(t, p.CheckConflict(newPayload, []*distributedtask.Task{done}))
+		require.NoError(t, p.CheckConflict(nil, newPayload, []*distributedtask.Task{done}))
+	})
+	t.Run("a task known to be on another collection is not decoded", func(t *testing.T) {
+		logger, hook := test.NewNullLogger()
+		other := loadTasks(t, DropVectorIndexNamespace, activeDropTask("t1", "Other", "v1"))
+		other[0].Payload = []byte("garbage")
+		require.NoError(t, NewDropVectorIndexDetector(logger).CheckConflict(nil, newPayload, other))
+		require.Empty(t, hook.AllEntries(), "decoding it warns about an unparseable payload")
 	})
 }
 
@@ -1765,7 +1888,7 @@ func TestCheckConflict_InheritanceSourceGuard(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := p.CheckConflict(tt.payload, tt.tasks)
+			err := p.CheckConflict(nil, tt.payload, tt.tasks)
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 			} else {
@@ -1836,12 +1959,79 @@ func deferringDropTaskCovering(id, collection string, shards, deferred []string,
 		panic(err)
 	}
 	payload.DeferredShards = deferred
+	payload.DropEpochID = "E1"
 	enc, err := payload.encode()
 	if err != nil {
 		panic(err)
 	}
 	task.Payload = enc
 	return task
+}
+
+// TestCheckVectorConfigRemovalAtPropose pins where the leader-side check
+// differs from the apply-time gate: the deletion-resolved proof alone does not
+// let a removal be proposed, and everything else is judged the same.
+func TestCheckVectorConfigRemovalAtPropose(t *testing.T) {
+	tests := []struct {
+		name         string
+		tasks        []*distributedtask.Task
+		shards       []string
+		wantApplyErr bool
+		wantErr      bool
+	}{
+		{
+			name:    "deferred tenant deleted, no round finalizing",
+			tasks:   []*distributedtask.Task{deferringDropTaskCovering("t1", "C", []string{"s1", "s2"}, []string{"s3"}, "v1")},
+			shards:  []string{"s1", "s2"},
+			wantErr: true,
+		},
+		{
+			name: "deferred tenant deleted, verify-only round finalizing",
+			tasks: []*distributedtask.Task{
+				deferringDropTaskCovering("t1", "C", []string{"s1", "s2"}, []string{"s3"}, "v1"),
+				swappingDropTaskCovering("t2", "C", []string{"s1", "s2"}, "v1"),
+			},
+			shards: []string{"s1", "s2"},
+		},
+		{
+			name:   "finalizing round covers every shard",
+			tasks:  []*distributedtask.Task{swappingDropTaskCovering("t1", "C", []string{"s1", "s2"}, "v1")},
+			shards: []string{"s1", "s2"},
+		},
+		{
+			name:         "finalizing round misses a shard",
+			tasks:        []*distributedtask.Task{swappingDropTaskCovering("t1", "C", []string{"s1"}, "v1")},
+			shards:       []string{"s1", "s2"},
+			wantApplyErr: true,
+			wantErr:      true,
+		},
+		{
+			name:         "a round is still stripping",
+			tasks:        []*distributedtask.Task{activeDropTask("t1", "C", "v1")},
+			shards:       []string{"s1"},
+			wantApplyErr: true,
+			wantErr:      true,
+		},
+		{
+			name:  "no tenants left",
+			tasks: []*distributedtask.Task{deferringDropTaskCovering("t1", "C", []string{"s1"}, []string{"s3"}, "v1")},
+		},
+		{
+			name:         "no record of the drop",
+			shards:       []string{"s1"},
+			wantApplyErr: true,
+			wantErr:      true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewDropVectorIndexDetector(logrus.New())
+			applyErr := p.CheckVectorConfigRemoval("C", []string{"v1"}, tt.shards, tt.tasks)
+			require.Equal(t, tt.wantApplyErr, applyErr != nil, "apply-time gate: %v", applyErr)
+			err := p.CheckVectorConfigRemovalAtPropose("C", []string{"v1"}, tt.shards, tt.tasks)
+			require.Equal(t, tt.wantErr, err != nil, "propose-time gate: %v", err)
+		})
+	}
 }
 
 // TestCheckVectorConfigRemoval_DeletionResolvedVoucher pins the one case where
@@ -1889,6 +2079,30 @@ func TestCheckVectorConfigRemoval_DeletionResolvedVoucher(t *testing.T) {
 				deferringDropTaskCovering("t1", "C", []string{"s1"}, []string{"s3"}, "v1"),
 			})
 		require.Error(t, err)
+	})
+
+	t.Run("inherited cleaned shard has no record of the epoch behind it: refused", func(t *testing.T) {
+		// The round claims s1 as cleaned by an earlier round, but no record of
+		// its epoch stripped s1.
+		payload := &DropVectorIndexTaskPayload{
+			Collection: "C", Targets: []string{"v1"}, OpID: "E1", DropEpochID: "E1",
+			UnitToShard:   map[string]string{"s2__n1": "s2", "s3__n1": "s3"},
+			CleanedShards: []string{"s1"},
+		}
+		enc, err := payload.encode()
+		require.NoError(t, err)
+		err = p.CheckVectorConfigRemoval("C", []string{"v1"}, []string{"s1", "s2"},
+			[]*distributedtask.Task{{
+				Namespace:      DropVectorIndexNamespace,
+				TaskDescriptor: distributedtask.TaskDescriptor{ID: "t1", Version: 1},
+				Payload:        enc,
+				Status:         distributedtask.TaskStatusFailed,
+				Units: map[string]*distributedtask.Unit{
+					"s2__n1": {Status: distributedtask.UnitStatusCompleted},
+					"s3__n1": {Status: distributedtask.UnitStatusFailed},
+				},
+			}})
+		require.ErrorContains(t, err, "only the completing cleanup task")
 	})
 }
 
@@ -2245,17 +2459,16 @@ func TestCheckConflict_SkipsCorruptActiveTask(t *testing.T) {
 		Payload:   []byte("not json"),
 		Status:    distributedtask.TaskStatusStarted,
 	}
-	require.NoError(t, p.CheckConflict(newPayload, []*distributedtask.Task{corrupt}))
+	require.NoError(t, p.CheckConflict(nil, newPayload, []*distributedtask.Task{corrupt}))
 }
 
-func TestExtractDropVectorIndexTaskCollection(t *testing.T) {
+func TestDropVectorIndexHeaderCollection(t *testing.T) {
+	p := NewDropVectorIndexDetector(logrus.New())
 	enc, _ := (&DropVectorIndexTaskPayload{Collection: "C", Targets: []string{"v"}, OpID: "op"}).encode()
-	got, ok := ExtractDropVectorIndexTaskCollection(enc)
-	require.True(t, ok)
-	require.Equal(t, "C", got)
+	require.Equal(t, "C", headerOf(t, p, enc).Collection())
 
-	_, ok = ExtractDropVectorIndexTaskCollection([]byte("not json"))
-	require.False(t, ok)
+	_, err := p.DecodeHeader([]byte("not json"))
+	require.Error(t, err)
 }
 
 func TestExtractDropVectorIndexTaskTargets(t *testing.T) {

@@ -11,6 +11,12 @@
 
 package runtime
 
+import (
+	"os"
+
+	"github.com/sirupsen/logrus"
+)
+
 type CollectionRetrievalStrategy string
 
 const (
@@ -19,5 +25,19 @@ const (
 	LeaderOnMismatch CollectionRetrievalStrategy = "LeaderOnMismatch"
 
 	CollectionRetrievalStrategyEnvVariable = "COLLECTION_RETRIEVAL_STRATEGY"
-	CollectionRetrievalStrategyLDKey       = "collection-retrieval-strategy"
 )
+
+// CollectionRetrievalStrategyFromEnv reads COLLECTION_RETRIEVAL_STRATEGY; unset or unknown values mean LeaderOnly.
+func CollectionRetrievalStrategyFromEnv(logger logrus.FieldLogger) CollectionRetrievalStrategy {
+	v, ok := os.LookupEnv(CollectionRetrievalStrategyEnvVariable)
+	if !ok {
+		return LeaderOnly
+	}
+	switch s := CollectionRetrievalStrategy(v); s {
+	case LeaderOnly, LocalOnly, LeaderOnMismatch:
+		return s
+	default:
+		logger.WithField("value", v).Warnf("unknown %s, using %s", CollectionRetrievalStrategyEnvVariable, LeaderOnly)
+		return LeaderOnly
+	}
+}

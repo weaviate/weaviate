@@ -12,10 +12,12 @@
 package cluster
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/schema"
+	"github.com/weaviate/weaviate/cluster/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
@@ -35,6 +38,26 @@ import (
 )
 
 func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
+	// The backup principal migration entry commits before any role write.
+	// So the migration never adds grants to a role written after the upgrade.
+	if st.cfg.RBAC != nil && (req.Type == api.ApplyRequest_TYPE_UPSERT_ROLES_PERMISSIONS ||
+		req.Type == api.ApplyRequest_TYPE_REMOVE_PERMISSIONS || req.Type == api.ApplyRequest_TYPE_DELETE_ROLES) {
+		migrated, err := st.cfg.RBAC.BackupPrincipalsMigrated()
+		if err != nil {
+			return 0, err
+		}
+		if !migrated {
+			if _, err := st.migrateBackupPrincipalGrants(); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return st.execute(req)
+}
+
+// execute proposes req without the backup principal migration guard.
+// migrateBackupPrincipalGrants commits through it.
+func (st *Store) execute(req *api.ApplyRequest) (uint64, error) {
 	st.log.WithFields(logrus.Fields{
 		"type":  api.ApplyRequest_Type_name[int32(req.Type)],
 		"class": req.Class,
@@ -56,19 +79,39 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 		defer st.collectionAddLocks.Unlock(ns)
 	}
 
-	// taskMovementLocks is held until the apply returns, so a second submit on the same collection is checked only after the first has applied. Like tenantAddLocks and collectionAddLocks it is taken before waitLeaderFSMCaughtUp, and none of them nest.
+	// Serialize AddProperty per class so the case-variant check in
+	// [schema.SchemaManager.PreApplyFilter] judges against a schema that
+	// includes the previous add.
+	if req.Type == api.ApplyRequest_TYPE_ADD_PROPERTY {
+		st.propertyAddLocks.Lock(req.Class)
+		defer st.propertyAddLocks.Unlock(req.Class)
+	}
+
+	// An AddTenants or AddClass takes its cap lock above before homeNodesLocks.
+	unlockHomeNodes, err := st.lockHomeNodes(req)
+	if err != nil {
+		return 0, err
+	}
+	defer unlockHomeNodes()
+
+	// Tenant deletes, tenant updates and class deletes hold taskMovementLocks shared until they apply, so a submit waits for them.
 	collection, task, err := st.taskOrMovementCollection(req)
 	if err != nil {
 		return 0, err
 	}
-	if collection != "" {
-		st.taskMovementLocks.Lock(collection)
-		defer st.taskMovementLocks.Unlock(collection)
+	switch key := classLockKey(cmp.Or(collection, req.Class)); {
+	case collection != "":
+		st.taskMovementLocks.Lock(key)
+		defer st.taskMovementLocks.Unlock(key)
+	case req.Type == api.ApplyRequest_TYPE_DELETE_TENANT || req.Type == api.ApplyRequest_TYPE_UPDATE_TENANT ||
+		req.Type == api.ApplyRequest_TYPE_DELETE_CLASS:
+		st.taskMovementLocks.RLock(key)
+		defer st.taskMovementLocks.RUnlock(key)
 	}
 
-	// PreApplyFilter below judges against in-memory FSM state, so a leader that
-	// has not drained what it inherited must not judge yet. After the tenant,
-	// collection and task-movement locks, not before: each is held across the
+	// WriteTenantNodes and PreApplyFilter below read in-memory FSM state, so a
+	// leader that has not drained what it inherited must not run them yet. After the tenant,
+	// collection, property, home-node and task-movement locks, not before: each is held across the
 	// apply, so a caller can wait on it long enough for leadership to turn over,
 	// and a term confirmed before the wait says nothing about the term it wakes
 	// up in.
@@ -76,15 +119,14 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 		return 0, err
 	}
 
-	// Parse the underlying command before pre execute filtering to avoid queryinf the schema is the underlying command
-	// is invalid
-	cmdBytes, err := proto.Marshal(req)
-	if err != nil {
-		return 0, fmt.Errorf("marshal command: %w", err)
-	}
-
 	if err := refuseUnknownFields(req); err != nil {
 		return 0, err
+	}
+
+	if req.Type == api.ApplyRequest_TYPE_ADD_PROPERTY {
+		if err := st.applyCommittedIfClassMissing(req.Class); err != nil {
+			return 0, err
+		}
 	}
 
 	// Namespace admission runs before the schema-shape filter so a suspended
@@ -92,6 +134,25 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 	// entity the caller named.
 	if err := st.admitPropose(req, collection, task); err != nil {
 		return 0, err
+	}
+
+	// WriteTenantNodes runs after admitPropose, so a suspended namespace still
+	// answers with its state, and before the entry is encoded, since it rewrites req.
+	err = st.schemaManager.WriteTenantNodes(req, st.storageCandidates)
+	if errors.Is(err, schema.ErrClassNotFound) {
+		// A follower can forward req for a class it has applied and this leader has
+		// only committed. Barrier waits for that apply, and WriteTenantNodes looks again.
+		if err := st.raft.Load().Barrier(st.applyTimeout).Error(); err != nil {
+			return 0, fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
+		}
+		err = st.schemaManager.WriteTenantNodes(req, st.storageCandidates)
+	}
+	if err != nil {
+		return 0, err
+	}
+	cmdBytes, err := proto.Marshal(req)
+	if err != nil {
+		return 0, fmt.Errorf("marshal command: %w", err)
 	}
 
 	// Call the filtering to avoid committing to the FSM unnecessary updates
@@ -117,6 +178,42 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 	return resp.Version, resp.Error
 }
 
+// lockHomeNodes locks the namespace whose HomeNodes PreApplyFilter reads for a class
+// create, restore or update, and WriteTenantNodes for a tenant add. Those commands
+// share it, and an UPDATE_NAMESPACE takes it exclusively. A tenant update skips it, so
+// no activation waits behind a home-node update. WriteTenantNodes can then give an
+// unfreeze the HomeNodes a pending UPDATE_NAMESPACE replaces.
+func (st *Store) lockHomeNodes(req *api.ApplyRequest) (func(), error) {
+	switch req.Type {
+	case api.ApplyRequest_TYPE_UPDATE_NAMESPACE:
+		ns, err := updatedNamespace(req)
+		if err != nil {
+			return nil, err
+		}
+		st.homeNodesLocks.Lock(ns)
+		return func() { st.homeNodesLocks.Unlock(ns) }, nil
+	case api.ApplyRequest_TYPE_ADD_CLASS, api.ApplyRequest_TYPE_RESTORE_CLASS, api.ApplyRequest_TYPE_UPDATE_CLASS,
+		api.ApplyRequest_TYPE_ADD_TENANT:
+		ns := namespacing.NamespaceFromQualified(req.Class)
+		if ns == "" {
+			return func() {}, nil
+		}
+		st.homeNodesLocks.RLock(ns)
+		return func() { st.homeNodesLocks.RUnlock(ns) }, nil
+	default:
+		return func() {}, nil
+	}
+}
+
+// updatedNamespace returns the name of the namespace an UPDATE_NAMESPACE changes.
+func updatedNamespace(req *api.ApplyRequest) (string, error) {
+	sub := &api.UpdateNamespaceRequest{}
+	if err := json.Unmarshal(req.SubCommand, sub); err != nil {
+		return "", fmt.Errorf("%w: unmarshal update-namespace subcommand: %w", usecasesNamespaces.ErrBadRequest, err)
+	}
+	return sub.Namespace.Name, nil
+}
+
 // refuseUnknownFields refuses an update carrying a field this binary does not
 // know before it is appended. Once committed, only newer nodes could apply it.
 func refuseUnknownFields(req *api.ApplyRequest) error {
@@ -129,6 +226,22 @@ func refuseUnknownFields(req *api.ApplyRequest) error {
 	default:
 		return nil
 	}
+}
+
+// applyCommittedIfClassMissing runs a barrier when the leader's schema does not
+// hold class. A follower can apply a committed ADD_CLASS before the leader's FSM
+// does, and the case-variant check cannot judge a class it cannot read.
+func (st *Store) applyCommittedIfClassMissing(class string) error {
+	rn := st.raft.Load()
+	if rn == nil || st.SchemaReader().ReadOnlyClass(class) != nil {
+		return nil
+	}
+
+	if err := rn.Barrier(st.applyTimeout).Error(); err != nil {
+		st.log.Warnf("leader barrier for missing class %q failed: %v", class, err)
+		return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
+	}
+	return nil
 }
 
 // admitPropose refuses a command whose namespace is not in a state that admits
@@ -151,7 +264,7 @@ func refuseUnknownFields(req *api.ApplyRequest) error {
 // apply whose schema half has committed. An Apply-side check would not close
 // that window either: the DB half runs after the schema half commits, so a flip
 // landing in between produces the same state.
-// admitPropose also refuses a replicate while a task is active on its collection, and a task while a movement is. It also refuses a task whose units no longer match the current replicas of the shards they name. collection is "" unless the command is a replicate or a task whose namespace registered a collection extractor.
+// admitPropose also refuses a replicate while a task is active on its collection, and a task while a movement is. It also refuses a task whose units no longer match the current replicas of the shards they name. collection is "" unless the command is a replicate or a task whose namespace has a header decoder that reads a collection from its payload.
 func (st *Store) admitPropose(req *api.ApplyRequest, collection string, task *api.AddDistributedTaskRequest) error {
 	if err := st.admitDestructive(req); err != nil {
 		return err
@@ -160,6 +273,9 @@ func (st *Store) admitPropose(req *api.ApplyRequest, collection string, task *ap
 		return err
 	}
 	if err := st.admitShardStatus(req); err != nil {
+		return err
+	}
+	if err := st.admitNamespaceUpdate(req); err != nil {
 		return err
 	}
 	if err := st.admitReplicaMovement(req); err != nil {
@@ -171,28 +287,37 @@ func (st *Store) admitPropose(req *api.ApplyRequest, collection string, task *ap
 	return st.admitTaskReplicas(task, collection)
 }
 
-// admitTaskReplicas refuses a task whose units no longer match the current replicas of the shards they name, since a replica with no unit is never reindexed.
+// classLockKey gives every spelling of a class one key, since the schema matches class names with strings.EqualFold.
+func classLockKey(class string) string {
+	return strings.ToLower(strings.ToUpper(class))
+}
+
+// admitTaskReplicas refuses a task naming a shard that is not HOT, or one whose units no longer match the current replicas of the shards they name. A replica with no unit is never reindexed.
 // A copy that finishes between the REST handler's read and this check has already changed the sharding state read here.
-// A payload the extractor cannot parse is admitted unchecked, because the reindex conflict check in Apply parses the same payload and rejects it.
 func (st *Store) admitTaskReplicas(task *api.AddDistributedTaskRequest, collection string) error {
 	if task == nil || collection == "" {
 		return nil
 	}
-	extract := st.cfg.DistributedTaskShardReplicasExtractors[task.Namespace]
-	if extract == nil {
-		return nil
+	taskReplicas := map[string][]string{}
+	for _, spec := range task.UnitSpecs {
+		if spec.Shard != "" {
+			taskReplicas[spec.Shard] = append(taskReplicas[spec.Shard], spec.Node)
+		}
 	}
-	taskReplicas, ok := extract(task.Payload)
-	if !ok {
+	if len(taskReplicas) == 0 {
 		return nil
 	}
 
-	changed := false
+	changed, notHot := false, false
 	if err := st.schemaManager.NewSchemaReader().Read(collection, false, func(_ *models.Class, state *sharding.State) error {
 		for shard, nodes := range taskReplicas {
-			if !sameNodes(nodes, state.Physical[shard].BelongsToNodes) {
+			physical := state.Physical[shard]
+			if !sameNodes(nodes, physical.BelongsToNodes) {
 				changed = true
 				return nil
+			}
+			if physical.ActivityStatus() != models.TenantActivityStatusHOT {
+				notHot = true
 			}
 		}
 		return nil
@@ -203,6 +328,9 @@ func (st *Store) admitTaskReplicas(task *api.AddDistributedTaskRequest, collecti
 	}
 	if changed {
 		return distributedtask.NewReplicasChangedError(collection)
+	}
+	if notHot {
+		return distributedtask.NewTenantsNotHotError(collection)
 	}
 	return nil
 }
@@ -289,6 +417,20 @@ func (st *Store) admitShardStatus(req *api.ApplyRequest) error {
 	// The command names its class outright, and Handler.UpdateShardStatus
 	// qualifies it before the propose.
 	return usecasesNamespaces.RequireActive(st.namespaceManager, namespacing.NamespaceFromQualified(req.Class))
+}
+
+// admitNamespaceUpdate runs AdmitNamespaceUpdate before PreApplyFilter can
+// refuse the update for its class factors. The command carries no Class, so
+// the name comes off the subcommand.
+func (st *Store) admitNamespaceUpdate(req *api.ApplyRequest) error {
+	if req.Type != api.ApplyRequest_TYPE_UPDATE_NAMESPACE {
+		return nil
+	}
+	ns, err := updatedNamespace(req)
+	if err != nil {
+		return err
+	}
+	return usecasesNamespaces.AdmitNamespaceUpdate(st.namespaceManager, ns)
 }
 
 // admitCreateLike refuses a create-like, property or class update command

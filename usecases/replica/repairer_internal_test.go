@@ -43,7 +43,7 @@ func TestRepairBatchPartTimeBasedLiveWinnerFailedRefetch(t *testing.T) {
 
 	rc := NewMockRClient(t)
 	// Winner refetch fails so result stays nil (repairer.go err branch after FullReads).
-	rc.EXPECT().FetchObjects(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+	rc.EXPECT().FetchObjects(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return(nil, errors.New("refetch failed")).Maybe()
 	rc.EXPECT().OverwriteObjects(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return(nil, nil).Maybe()
@@ -55,7 +55,7 @@ func TestRepairBatchPartTimeBasedLiveWinnerFailedRefetch(t *testing.T) {
 	r := &repairer{
 		class:               class,
 		getDeletionStrategy: func() string { return models.ReplicationConfigDeletionStrategyTimeBasedResolution },
-		client:              NewFinderClient(rc, logger),
+		client:              NewFinderClient(rc, nil, logger),
 		metrics:             metrics,
 		logger:              logger,
 	}
@@ -103,10 +103,10 @@ func TestRepairBatchPartDeleteOnConflictSurvivesFailedFetch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			rc := NewMockRClient(t)
 			if tt.fetchFails {
-				rc.EXPECT().FetchObjects(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				rc.EXPECT().FetchObjects(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 					Return(nil, errors.New("fetch failed")).Maybe()
 			} else {
-				rc.EXPECT().FetchObjects(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				rc.EXPECT().FetchObjects(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 					Return([]Replica{{
 						ID: id,
 						Object: &storobj.Object{Object: models.Object{
@@ -134,7 +134,7 @@ func TestRepairBatchPartDeleteOnConflictSurvivesFailedFetch(t *testing.T) {
 			r := &repairer{
 				class:               class,
 				getDeletionStrategy: func() string { return models.ReplicationConfigDeletionStrategyDeleteOnConflict },
-				client:              NewFinderClient(rc, logger),
+				client:              NewFinderClient(rc, nil, logger),
 				metrics:             metrics,
 				logger:              logger,
 			}
@@ -174,8 +174,8 @@ func TestRepairBatchPartDeleteOnConflictSkipsContentFetch(t *testing.T) {
 
 	var fetches atomic.Int32
 	rc := NewMockRClient(t)
-	rc.EXPECT().FetchObjects(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
-		RunAndReturn(func(context.Context, string, string, string, []strfmt.UUID) ([]Replica, error) {
+	rc.EXPECT().FetchObjects(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		RunAndReturn(func(context.Context, string, string, string, []strfmt.UUID, uint64) ([]Replica, error) {
 			fetches.Add(1)
 			return nil, nil
 		}).Maybe()
@@ -189,7 +189,7 @@ func TestRepairBatchPartDeleteOnConflictSkipsContentFetch(t *testing.T) {
 	r := &repairer{
 		class:               "C1",
 		getDeletionStrategy: func() string { return models.ReplicationConfigDeletionStrategyDeleteOnConflict },
-		client:              NewFinderClient(rc, logger),
+		client:              NewFinderClient(rc, nil, logger),
 		metrics:             metrics,
 		logger:              logger,
 	}
@@ -222,7 +222,7 @@ func TestRepairBatchPartWithoutCallerCopy(t *testing.T) {
 	r := &repairer{
 		class:               "C1",
 		getDeletionStrategy: func() string { return models.ReplicationConfigDeletionStrategyNoAutomatedResolution },
-		client:              NewFinderClient(NewMockRClient(t), logger),
+		client:              NewFinderClient(NewMockRClient(t), nil, logger),
 		metrics:             metrics,
 		logger:              logger,
 	}
@@ -252,7 +252,7 @@ func TestRepairOneWithoutCallerCopy(t *testing.T) {
 		return &repairer{
 			class:               "C1",
 			getDeletionStrategy: func() string { return strategy },
-			client:              NewFinderClient(NewMockRClient(t), logger),
+			client:              NewFinderClient(NewMockRClient(t), nil, logger),
 			metrics:             metrics,
 			logger:              logger,
 		}
@@ -342,7 +342,7 @@ func TestRepairOneDeleteOnlyPathsNeedNoCallerCopy(t *testing.T) {
 		r := &repairer{
 			class:               "C1",
 			getDeletionStrategy: func() string { return models.ReplicationConfigDeletionStrategyDeleteOnConflict },
-			client:              NewFinderClient(rc, logger),
+			client:              NewFinderClient(rc, nil, logger),
 			metrics:             metrics,
 			logger:              logger,
 		}
@@ -357,7 +357,7 @@ func TestRepairOneDeleteOnlyPathsNeedNoCallerCopy(t *testing.T) {
 		r := &repairer{
 			class:               "C1",
 			getDeletionStrategy: func() string { return models.ReplicationConfigDeletionStrategyNoAutomatedResolution },
-			client:              NewFinderClient(NewMockRClient(t), logger),
+			client:              NewFinderClient(NewMockRClient(t), nil, logger),
 			metrics:             metrics,
 			logger:              logger,
 		}
@@ -381,7 +381,7 @@ func TestRepairExistWithoutReplies(t *testing.T) {
 	r := &repairer{
 		class:               "C1",
 		getDeletionStrategy: func() string { return models.ReplicationConfigDeletionStrategyNoAutomatedResolution },
-		client:              NewFinderClient(NewMockRClient(t), logger),
+		client:              NewFinderClient(NewMockRClient(t), nil, logger),
 		metrics:             metrics,
 		logger:              logger,
 	}

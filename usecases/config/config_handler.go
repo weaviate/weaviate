@@ -13,7 +13,9 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"regexp"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/go-openapi/swag"
+	"github.com/rs/cors"
 	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 
@@ -30,8 +33,9 @@ import (
 	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/replication"
 	"github.com/weaviate/weaviate/entities/schema"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/vectorindex/common"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/license"
@@ -161,12 +165,15 @@ type RuntimeOverrides struct {
 
 // Config outline of the config file
 type Config struct {
-	Backup                           Backup                   `json:"backup" yaml:"backup"`
-	BackupGCS                        BackupGCS                `json:"backup_gcs" yaml:"backup_gcs"`
-	Name                             string                   `json:"name" yaml:"name"`
-	Debug                            bool                     `json:"debug" yaml:"debug"`
-	QueryDefaults                    QueryDefaults            `json:"query_defaults" yaml:"query_defaults"`
-	QueryMaximumResults              int64                    `json:"query_maximum_results" yaml:"query_maximum_results"`
+	Backup              Backup        `json:"backup" yaml:"backup"`
+	BackupGCS           BackupGCS     `json:"backup_gcs" yaml:"backup_gcs"`
+	Name                string        `json:"name" yaml:"name"`
+	Debug               bool          `json:"debug" yaml:"debug"`
+	QueryDefaults       QueryDefaults `json:"query_defaults" yaml:"query_defaults"`
+	QueryMaximumResults int64         `json:"query_maximum_results" yaml:"query_maximum_results"`
+	// per-request ef / searchProbe caps; 0 = default
+	HNSWMaxSearchEF                  int64                    `json:"hnsw_max_search_ef" yaml:"hnsw_max_search_ef"`
+	HFreshMaxSearchProbe             int64                    `json:"hfresh_max_search_probe" yaml:"hfresh_max_search_probe"`
 	QueryHybridMaximumResults        int64                    `json:"query_hybrid_maximum_results" yaml:"query_hybrid_maximum_results"`
 	QueryBoostDefaultDepth           int                      `json:"query_boost_default_depth" yaml:"query_boost_default_depth"`
 	QueryNestedCrossReferenceLimit   int64                    `json:"query_nested_cross_reference_limit" yaml:"query_nested_cross_reference_limit"`
@@ -223,11 +230,13 @@ type Config struct {
 	LazyLoadShardWarmupMinObjects       int64                          `json:"lazy_load_shard_warmup_min_objects" yaml:"lazy_load_shard_warmup_min_objects"`
 	ForceFullReplicasSearch             bool                           `json:"force_full_replicas_search" yaml:"force_full_replicas_search"`
 	HaltForTransferTimeout              time.Duration                  `json:"halt_for_transfer_timeout" yaml:"halt_for_transfer_timeout"`
+	ShutdownLog                         ShutdownLog                    `json:"shutdown_log" yaml:"-"`
 	RecountPropertiesAtStartup          bool                           `json:"recount_properties_at_startup" yaml:"recount_properties_at_startup"`
 	ReindexSetToRoaringsetAtStartup     bool                           `json:"reindex_set_to_roaringset_at_startup" yaml:"reindex_set_to_roaringset_at_startup"`
 	IndexMissingTextFilterableAtStartup bool                           `json:"index_missing_text_filterable_at_startup" yaml:"index_missing_text_filterable_at_startup"`
 	DisableGraphQL                      *runtime.DynamicValue[bool]    `json:"disable_graphql" yaml:"disable_graphql"`
 	AvoidMmap                           bool                           `json:"avoid_mmap" yaml:"avoid_mmap"`
+	AllowHosts                          string                         `json:"allow_hosts" yaml:"allow_hosts"`
 	CORS                                CORS                           `json:"cors" yaml:"cors"`
 	DisableTelemetry                    bool                           `json:"disable_telemetry" yaml:"disable_telemetry"`
 	TelemetryURL                        string                         `json:"telemetry_url" yaml:"telemetry_url"`
@@ -240,7 +249,6 @@ type Config struct {
 	BM25FilterTombMergeGateRatio        *runtime.DynamicValue[float64] `json:"bm25_filter_tombstone_merge_gate_ratio" yaml:"bm25_filter_tombstone_merge_gate_ratio"`
 	HNSWGeoIndexEF                      int                            `json:"hnsw_geo_index_ef" yaml:"hnsw_geo_index_ef"`
 	AsyncIndexingEnabled                bool                           `json:"async_indexing_enabled" yaml:"async_indexing_enabled"`
-	Sentry                              *entsentry.ConfigOpts          `json:"sentry" yaml:"sentry"`
 	MetadataServer                      MetadataServer                 `json:"metadata_server" yaml:"metadata_server"`
 	SchemaHandlerConfig                 SchemaHandlerConfig            `json:"schema" yaml:"schema"`
 	UsageLimits                         UsageLimitsConfig              `json:"usage_limits" yaml:"usage_limits"`
@@ -265,6 +273,10 @@ type Config struct {
 	// off by default. With it off, new reindex submissions are refused and
 	// the backup path performs no reindex check.
 	RuntimeReindexEnabled bool `json:"runtime_reindex_enabled" yaml:"runtime_reindex_enabled"`
+
+	// RedactInternals (REDACT_INTERNALS) removes the hostname, the license ID and
+	// the backup modules' MetaInfo from /v1/meta.
+	RedactInternals bool `json:"redact_internals" yaml:"redact_internals"`
 
 	// TenantActivityReadLogLevel is 'debug' by default as every single READ
 	// interaction with a tenant leads to a log line. However, this may
@@ -308,8 +320,10 @@ type Config struct {
 	// A value of 0 means use the cluster node count (default behavior).
 	DefaultShardingCount *runtime.DynamicValue[int] `json:"default_sharding_count" yaml:"default_sharding_count"`
 
-	QueryBitmapBufsMaxMemory  int `json:"query_bitmap_bufs_max_memory" yaml:"query_bitmap_bufs_max_memory"`
-	QueryBitmapBufsMaxBufSize int `json:"query_bitmap_bufs_max_buf_size" yaml:"query_bitmap_bufs_max_buf_size"`
+	// QueryBitmapBufsMaxMemory is nil when unset, so QueryBitmapBufsIdleBudget derives the budget.
+	// A set 0 turns the in-memory tier off.
+	QueryBitmapBufsMaxMemory  *int `json:"query_bitmap_bufs_max_memory" yaml:"query_bitmap_bufs_max_memory"`
+	QueryBitmapBufsMaxBufSize int  `json:"query_bitmap_bufs_max_buf_size" yaml:"query_bitmap_bufs_max_buf_size"`
 
 	// InvertedSorterDisabled forces the "objects bucket" strategy and doesn't
 	// not consider inverted sorting, even when the query planner thinks this is
@@ -342,6 +356,23 @@ type Config struct {
 	// Namespaces configures cluster-level namespace support. Namespaces can
 	// only be enabled on newly bootstrapped clusters (enforced at startup).
 	Namespaces Namespaces `json:"namespaces" yaml:"namespaces"`
+
+	// DisableObjectIDEndpointsWithoutClass makes the /objects/{id} and
+	// /objects/{id}/references/{propertyName} endpoints that leave out the
+	// class answer 410 Gone, as they do with namespaces on.
+	DisableObjectIDEndpointsWithoutClass *runtime.DynamicValue[bool] `json:"disable_object_id_endpoints_without_class" yaml:"disable_object_id_endpoints_without_class"`
+
+	// DisableObjectsListWithoutClass makes GET /objects without the class
+	// parameter answer 410 Gone, as it does with namespaces on.
+	DisableObjectsListWithoutClass *runtime.DynamicValue[bool] `json:"disable_objects_list_without_class" yaml:"disable_objects_list_without_class"`
+
+	// DisableMultiTargetReferencesWithoutClass makes writes and validation refuse
+	// a beacon without a class on a property with several target classes, as
+	// with namespaces on. Deleting such a reference still works.
+	DisableMultiTargetReferencesWithoutClass *runtime.DynamicValue[bool] `json:"disable_multi_target_references_without_class" yaml:"disable_multi_target_references_without_class"`
+
+	// IdleShardCollector holds the runtime knobs of the licensed idle shard collector.
+	IdleShardCollector IdleShardCollector `json:"-" yaml:"-"`
 
 	// Configuration options for the batch streaming logic, e.g. soft memory backpressure.
 	BatchStream BatchStream `json:"batch_stream" yaml:"batch_stream"`
@@ -420,6 +451,14 @@ func (c *Config) Validate() error {
 		return configErr(err)
 	}
 
+	if err := c.validateCollectionPropsNamespaces(); err != nil {
+		return configErr(err)
+	}
+
+	if err := c.validateStaticAPIKeyUserNames(); err != nil {
+		return configErr(err)
+	}
+
 	if err := c.Persistence.Validate(); err != nil {
 		return configErr(err)
 	}
@@ -452,26 +491,40 @@ func (c *Config) Validate() error {
 		return configErr(err)
 	}
 
+	if err := c.validateQueryBitmapBufsMaxMemory(); err != nil {
+		return configErr(err)
+	}
+
 	return nil
 }
 
-// validateOIDCNamespaceClaims requires the namespace + global-principal
-// claim env vars when NAMESPACES_ENABLED and AUTHENTICATION_OIDC_ENABLED
-// are both on, and forbids them when NAMESPACES_ENABLED is off. No-op
-// when OIDC is disabled.
+// validateQueryBitmapBufsMaxMemory refuses a negative config-file value, which
+// the environment parser already refuses.
+func (c *Config) validateQueryBitmapBufsMaxMemory() error {
+	if c.QueryBitmapBufsMaxMemory == nil {
+		return nil
+	}
+	return validateNonNegativeInt(*c.QueryBitmapBufsMaxMemory, queryBitmapBufsMaxMemoryEnv)
+}
+
+// validateOIDCNamespaceClaims forbids the namespace and global-principal claims
+// when namespaces are off. With them on it requires both and refuses unsafe
+// claim names.
 func (c *Config) validateOIDCNamespaceClaims() error {
 	if !c.Authentication.OIDC.Enabled {
 		return nil
 	}
 
-	nsClaim := dynamicString(c.Authentication.OIDC.NamespaceClaim)
-	globalClaim := dynamicString(c.Authentication.OIDC.GlobalPrincipalClaim)
+	oidc := &c.Authentication.OIDC
+	nsClaim := dynamicString(oidc.NamespaceClaim)
+	globalClaim := dynamicString(oidc.GlobalPrincipalClaim)
 
 	if c.Namespaces.Enabled {
 		if nsClaim == "" || globalClaim == "" {
 			return fmt.Errorf("AUTHENTICATION_OIDC_NAMESPACE_CLAIM and AUTHENTICATION_OIDC_GLOBAL_PRINCIPAL_CLAIM are required when NAMESPACES_ENABLED=true and AUTHENTICATION_OIDC_ENABLED=true")
 		}
-		return nil
+		return validateNamespaceClaimNames(nsClaim, globalClaim,
+			dynamicString(oidc.UsernameClaim), dynamicString(oidc.GroupsClaim))
 	}
 
 	if nsClaim != "" || globalClaim != "" {
@@ -480,13 +533,30 @@ func (c *Config) validateOIDCNamespaceClaims() error {
 	return nil
 }
 
-// validateUsageLimitsReplicationLinkage enforces the RF=1 precondition for the
-// object/tenant/shard usage limits: only the RF=1 deployment shape is
-// supported, so when any of those caps is set we require
-// REPLICATION_MAXIMUM_FACTOR=1 so per-class RF cannot exceed 1. The collection
-// cap is excluded because it predates this PR and tying it would be a breaking
-// change for existing operators.
+// validateStaticAPIKeyUserNames rejects a static API-key user named like
+// "acme:ops" on a namespace-enabled cluster. Permission checks and namespace
+// deletion would treat that global user as a user of namespace acme.
+func (c *Config) validateStaticAPIKeyUserNames() error {
+	if !c.Namespaces.Enabled || !c.Authentication.APIKey.Enabled {
+		return nil
+	}
+	for _, u := range c.Authentication.APIKey.Users {
+		if strings.Contains(u, schema.NamespaceSeparator) {
+			return fmt.Errorf("NAMESPACES_ENABLED=true requires static API-key user names without ':', got %q; "+
+				"revoke its roles before renaming it, or a dynamic user created later as %q inherits them", u, u)
+		}
+	}
+	return nil
+}
+
+// validateUsageLimitsReplicationLinkage requires REPLICATION_MAXIMUM_FACTOR=1
+// when NAMESPACES_ENABLED is false and an object, tenant or shard cap is set,
+// because those caps need RF=1 there (docs/usage_limits.md). The collection
+// cap is left out, so nodes whose operators already set it still start.
 func (c *Config) validateUsageLimitsReplicationLinkage() error {
+	if c.Namespaces.Enabled {
+		return nil
+	}
 	hasLimit := dynamicIntSet(c.UsageLimits.MaxObjectsCount) ||
 		dynamicIntSet(c.UsageLimits.MaxTenantsPerCollection) ||
 		dynamicIntSet(c.UsageLimits.MaxShardsPerCollection)
@@ -506,6 +576,134 @@ func dynamicString(v *runtime.DynamicValue[string]) string {
 		return ""
 	}
 	return v.Get()
+}
+
+// validateNamespaceClaimNames names each claim in its errors by the env var,
+// config-file field and runtime override that set it.
+const (
+	namespaceClaimSetting = "namespace claim (AUTHENTICATION_OIDC_NAMESPACE_CLAIM, config file authentication.oidc.namespace_claim)"
+	globalClaimSetting    = "global-principal claim (AUTHENTICATION_OIDC_GLOBAL_PRINCIPAL_CLAIM, config file authentication.oidc.global_principal_claim)"
+	usernameClaimSetting  = "username claim (AUTHENTICATION_OIDC_USERNAME_CLAIM, config file authentication.oidc.username_claim, runtime override " + usernameClaimKey + ")"
+	groupsClaimSetting    = "groups claim (AUTHENTICATION_OIDC_GROUPS_CLAIM, config file authentication.oidc.groups_claim, runtime override " + groupsClaimKey + ")"
+)
+
+// usernameClaimKey and groupsClaimKey are the overrides file keys of
+// WeaviateRuntimeConfig.OIDCUsernameClaim and OIDCGroupsClaim.
+const (
+	usernameClaimKey = "authentication_oidc_username_claim"
+	groupsClaimKey   = "authentication_oidc_groups_claim"
+)
+
+var (
+	// oidcBooleanClaims are the boolean claims of OpenID Connect Core 1.0 § 5.1.
+	oidcBooleanClaims = []string{"email_verified", "phone_number_verified"}
+	// oidcUserEditableClaims are the string claims an end user sets. They edit
+	// those of OpenID Connect Core 1.0 § 5.1 at the identity provider, and their
+	// client sends nonce in the login request.
+	oidcUserEditableClaims = []string{
+		"name", "given_name", "family_name", "middle_name", "nickname", "preferred_username",
+		"profile", "picture", "website", "email", "gender", "birthdate", "zoneinfo", "locale", "phone_number",
+		"nonce",
+	}
+)
+
+// validateNamespaceClaimNames refuses two claims sharing a name, a boolean
+// global-principal claim or a user-editable namespace claim.
+// NewRuntimeConfigUpdater runs it on each overrides file.
+func validateNamespaceClaimNames(namespace, global, username, groups string) error {
+	claims := []struct{ setting, name string }{
+		{namespaceClaimSetting, namespace},
+		{globalClaimSetting, global},
+		{usernameClaimSetting, username},
+		{groupsClaimSetting, groups},
+	}
+	var errs []error
+	for i, a := range claims {
+		for _, b := range claims[i+1:] {
+			if a.name != "" && a.name == b.name {
+				errs = append(errs, fmt.Errorf("the %s and the %s are both %q", a.setting, b.setting, a.name))
+			}
+		}
+	}
+	if slices.Contains(oidcBooleanClaims, global) {
+		errs = append(errs, fmt.Errorf("the %s is %q, a standard OIDC boolean claim", globalClaimSetting, global))
+	}
+	if slices.Contains(oidcUserEditableClaims, namespace) {
+		errs = append(errs, fmt.Errorf("the %s is %q, a standard OIDC claim the end user can edit", namespaceClaimSetting, namespace))
+	}
+	return errors.Join(errs...)
+}
+
+// NewRuntimeConfigUpdater returns the Updater the overrides manager runs. With
+// namespaces and OIDC on, it applies a file's username and groups claims together,
+// or resets both to their boot values where it refuses them. It judges them on the
+// file and the boot values it reads now, so every node holds the same pair.
+func NewRuntimeConfigUpdater(c *Config) runtime.Updater[WeaviateRuntimeConfig] {
+	oidc := c.Authentication.OIDC
+	if !c.Namespaces.Enabled || !oidc.Enabled {
+		return UpdateRuntimeConfig
+	}
+	namespace, global := dynamicString(oidc.NamespaceClaim), dynamicString(oidc.GlobalPrincipalClaim)
+	bootUsername, bootGroups := dynamicString(oidc.UsernameClaim), dynamicString(oidc.GroupsClaim)
+
+	return func(log logrus.FieldLogger, source, parsed *WeaviateRuntimeConfig,
+		skipped map[string]struct{}, hooks map[string]func() error,
+	) error {
+		if source == nil || parsed == nil {
+			return UpdateRuntimeConfig(log, source, parsed, skipped, hooks)
+		}
+		// A key the file lacks is reset to its boot value.
+		username, groups := bootUsername, bootGroups
+		if parsed.OIDCUsernameClaim != nil {
+			username = parsed.OIDCUsernameClaim.Get()
+		}
+		if parsed.OIDCGroupsClaim != nil {
+			groups = parsed.OIDCGroupsClaim.Get()
+		}
+
+		if err := claimPairError(namespace, global, username, groups, skipped); err != nil {
+			log.WithField("action", "runtime_overrides_changed").
+				Errorf("runtime overrides: username and groups claims both reset to their startup values: %v", err)
+			delete(skipped, usernameClaimKey)
+			delete(skipped, groupsClaimKey)
+			reset := *parsed
+			reset.OIDCUsernameClaim = runtime.NewDynamicValue(bootUsername)
+			reset.OIDCGroupsClaim = runtime.NewDynamicValue(bootGroups)
+			parsed, groups = &reset, bootGroups
+		}
+		if err := applyGroupsClaimFirst(log, source, parsed, groups); err != nil {
+			return err
+		}
+		return UpdateRuntimeConfig(log, source, parsed, skipped, hooks)
+	}
+}
+
+// claimPairError returns why the overrides manager must reset both claims to
+// their boot values. A key that failed to decode would keep its current value,
+// which a running node and a restarted one do not share.
+func claimPairError(namespace, global, username, groups string, skipped map[string]struct{}) error {
+	for _, key := range []string{usernameClaimKey, groupsClaimKey} {
+		if _, ok := skipped[key]; ok {
+			return fmt.Errorf("%s failed to decode", key)
+		}
+	}
+	if err := validateNamespaceClaimNames(namespace, global, username, groups); err != nil {
+		return fmt.Errorf("username claim %q and groups claim %q: %w", username, groups, err)
+	}
+	return nil
+}
+
+// applyGroupsClaimFirst sets the groups claim before UpdateRuntimeConfig sets
+// the username claim, so no pair the two claims hold shares a name. It clears
+// the groups claim instead where the new one is the current username claim. It
+// runs no hooks, since the OIDC hook never reads the groups claim.
+func applyGroupsClaimFirst(log logrus.FieldLogger, source, parsed *WeaviateRuntimeConfig, groups string) error {
+	interim := parsed.OIDCGroupsClaim
+	if groups == source.OIDCUsernameClaim.Get() {
+		interim = runtime.NewDynamicValue("")
+	}
+	return UpdateRuntimeConfig(log, &WeaviateRuntimeConfig{OIDCGroupsClaim: source.OIDCGroupsClaim},
+		&WeaviateRuntimeConfig{OIDCGroupsClaim: interim}, nil, nil)
 }
 
 // dynamicIntSet reports whether dv carries a configured (>=0) value. A nil
@@ -883,6 +1081,10 @@ type Backup struct {
 	// Env: BACKUP_DEDUPE_CONVERGENCE_TIMEOUT, runtime config: backup_dedupe_convergence_timeout.
 	DedupeConvergenceTimeout *runtime.DynamicValue[time.Duration] `json:"dedupe_convergence_timeout" yaml:"dedupe_convergence_timeout"`
 
+	// DedupeEnabled lets create requests carry dedupeReplicas; read per request, so a runtime override needs no restart.
+	// Env: BACKUP_DEDUPE_ENABLED, runtime config: backup_dedupe_enabled.
+	DedupeEnabled *runtime.DynamicValue[bool] `json:"dedupe_enabled" yaml:"dedupe_enabled"`
+
 	// SkipAccessCheck disables the write+delete probe the backup client runs on
 	// initialize, deferring write/permission errors to backup time. Use it for
 	// least-privilege credentials that can write but lack DeleteObject.
@@ -1107,21 +1309,26 @@ type DistributedTasksConfig struct {
 }
 
 type Persistence struct {
-	DataPath                            string `json:"dataPath" yaml:"dataPath"`
-	MemtablesFlushDirtyAfter            int    `json:"flushDirtyMemtablesAfter" yaml:"flushDirtyMemtablesAfter"`
-	MemtablesMaxSizeMB                  int    `json:"memtablesMaxSizeMB" yaml:"memtablesMaxSizeMB"`
-	MemtablesMinActiveDurationSeconds   int    `json:"memtablesMinActiveDurationSeconds" yaml:"memtablesMinActiveDurationSeconds"`
-	MemtablesMaxActiveDurationSeconds   int    `json:"memtablesMaxActiveDurationSeconds" yaml:"memtablesMaxActiveDurationSeconds"`
-	LSMMaxSegmentSize                   int64  `json:"lsmMaxSegmentSize" yaml:"lsmMaxSegmentSize"`
-	LSMSegmentsCleanupIntervalSeconds   int    `json:"lsmSegmentsCleanupIntervalSeconds" yaml:"lsmSegmentsCleanupIntervalSeconds"`
-	LSMSeparateObjectsCompactions       bool   `json:"lsmSeparateObjectsCompactions" yaml:"lsmSeparateObjectsCompactions"`
-	LSMEnableSegmentsChecksumValidation bool   `json:"lsmEnableSegmentsChecksumValidation" yaml:"lsmEnableSegmentsChecksumValidation"`
-	LSMSkipWriteClassNameEnabled        bool   `json:"lsmSkipClassNameEnabled" yaml:"lsmSkipClassNameEnabled"`
-	LSMCycleManagerRoutinesFactor       int    `json:"lsmCycleManagerRoutinesFactor" yaml:"lsmCycleManagerRoutinesFactor"`
-	IndexRangeableInMemory              bool   `json:"indexRangeableInMemory" yaml:"indexRangeableInMemory"`
+	DataPath                            string                                  `json:"dataPath" yaml:"dataPath"`
+	MemtablesFlushDirtyAfter            int                                     `json:"flushDirtyMemtablesAfter" yaml:"flushDirtyMemtablesAfter"`
+	MemtablesMaxSizeMB                  int                                     `json:"memtablesMaxSizeMB" yaml:"memtablesMaxSizeMB"`
+	MemtablesMinActiveDurationSeconds   int                                     `json:"memtablesMinActiveDurationSeconds" yaml:"memtablesMinActiveDurationSeconds"`
+	MemtablesMaxActiveDurationSeconds   int                                     `json:"memtablesMaxActiveDurationSeconds" yaml:"memtablesMaxActiveDurationSeconds"`
+	LSMMaxSegmentSize                   *runtime.DynamicValue[runtime.ByteSize] `json:"lsmMaxSegmentSize" yaml:"lsmMaxSegmentSize"`
+	LSMSegmentsCleanupIntervalSeconds   int                                     `json:"lsmSegmentsCleanupIntervalSeconds" yaml:"lsmSegmentsCleanupIntervalSeconds"`
+	LSMSeparateObjectsCompactions       bool                                    `json:"lsmSeparateObjectsCompactions" yaml:"lsmSeparateObjectsCompactions"`
+	LSMEnableSegmentsChecksumValidation bool                                    `json:"lsmEnableSegmentsChecksumValidation" yaml:"lsmEnableSegmentsChecksumValidation"`
+	LSMSkipWriteClassNameEnabled        bool                                    `json:"lsmSkipClassNameEnabled" yaml:"lsmSkipClassNameEnabled"`
+	LSMCycleManagerRoutinesFactor       int                                     `json:"lsmCycleManagerRoutinesFactor" yaml:"lsmCycleManagerRoutinesFactor"`
+	// Deprecated: use INDEX_RANGEABLE_IN_MEMORY=true. A true value is read once from the
+	// config file as every property of every collection in IndexRangeableInMemoryProps.
+	IndexRangeableInMemory bool `json:"indexRangeableInMemory" yaml:"indexRangeableInMemory"`
 	// Properties whose rangeable index keeps its segments in memory, per
-	// collection. Read only when IndexRangeableInMemory is false.
-	IndexRangeableInMemoryProps    map[string][]string `json:"indexRangeableInMemoryProps" yaml:"indexRangeableInMemoryProps"`
+	// collection, or under AllCollections for every collection.
+	IndexRangeableInMemoryProps map[string][]string `json:"indexRangeableInMemoryProps" yaml:"indexRangeableInMemoryProps"`
+	// IndexFilterableMMapProps lists, keyed as IndexRangeableInMemoryProps, the properties
+	// whose filterable buckets read through mmap when PERSISTENCE_LSM_ACCESS_STRATEGY=pread.
+	IndexFilterableMMapProps       map[string][]string `json:"indexFilterableMMapProps" yaml:"indexFilterableMMapProps"`
 	MinMMapSize                    int64               `json:"minMMapSize" yaml:"minMMapSize"`
 	LazySegmentsDisabled           bool                `json:"lazySegmentsDisabled" yaml:"lazySegmentsDisabled"`
 	SegmentInfoIntoFileNameEnabled bool                `json:"segmentFileInfoEnabled" yaml:"segmentFileInfoEnabled"`
@@ -1188,19 +1395,121 @@ func (p Persistence) Validate() error {
 		return fmt.Errorf("persistence.dataPath must be set")
 	}
 
-	// A config file writes this field past the environment parser's refusals.
-	for collection, props := range p.IndexRangeableInMemoryProps {
-		if _, err := schema.ValidateClassName(collection); err != nil {
-			return fmt.Errorf("persistence.indexRangeableInMemoryProps names %q: %w",
-				collection, err)
-		}
-		if len(props) == 0 {
-			return fmt.Errorf("persistence.indexRangeableInMemoryProps names %q with no "+
-				"properties: list them, or write %q for every rangeable property it has",
-				collection, AllProperties)
+	// A config file writes these fields past the environment parser's refusals.
+	if err := validateCollectionProps("persistence.indexRangeableInMemoryProps",
+		p.IndexRangeableInMemoryProps); err != nil {
+		return err
+	}
+	return validateCollectionProps("persistence.indexFilterableMMapProps",
+		p.IndexFilterableMMapProps)
+}
+
+// migrateIndexRangeableInMemory turns the deprecated bool into its map form. A true
+// bool replaces any map the same file sets.
+func (p *Persistence) migrateIndexRangeableInMemory(logger logrus.FieldLogger) {
+	if !p.IndexRangeableInMemory {
+		return
+	}
+	switch {
+	case strings.TrimSpace(os.Getenv(indexRangeableInMemoryEnv)) != "":
+		// FromEnv runs next and replaces whatever this sets
+		logger.Warnf("persistence.indexRangeableInMemory is deprecated and has no effect, "+
+			"since %s is set: remove it", indexRangeableInMemoryEnv)
+	case len(p.IndexRangeableInMemoryProps) > 0:
+		logger.Warnf("persistence.indexRangeableInMemory is deprecated and replaces "+
+			"persistence.indexRangeableInMemoryProps with every property of every collection: "+
+			"set %s=true and remove both", indexRangeableInMemoryEnv)
+	default:
+		// v1.40 refuses the map form's "*" key and earlier releases ignore the map, so
+		// only the env form survives a rollback.
+		logger.Warnf("persistence.indexRangeableInMemory is deprecated: "+
+			"set %s=true instead", indexRangeableInMemoryEnv)
+	}
+	p.IndexRangeableInMemoryProps = map[string][]string{AllCollections: {AllProperties}}
+	p.IndexRangeableInMemory = false
+}
+
+// validateCollectionPropsNamespaces refuses a collection the per-collection settings
+// can never match: an unqualified one when NAMESPACES_ENABLED=true stores every
+// collection as "<namespace>:<Collection>", and a qualified one when it does not.
+func (c *Config) validateCollectionPropsNamespaces() error {
+	settings := []struct {
+		source          string
+		collectionProps map[string][]string
+	}{
+		{
+			source:          indexRangeableInMemoryEnv + " (persistence.indexRangeableInMemoryProps)",
+			collectionProps: c.Persistence.IndexRangeableInMemoryProps,
+		},
+		{
+			source:          indexFilterableMMapEnv + " (persistence.indexFilterableMMapProps)",
+			collectionProps: c.Persistence.IndexFilterableMMapProps,
+		},
+		{
+			source:          "REINDEX_INDEXES_AT_STARTUP (reindex_indexes_at_startup)",
+			collectionProps: c.ReindexIndexesAtStartup,
+		},
+	}
+	for _, setting := range settings {
+		for _, collection := range slices.Sorted(maps.Keys(setting.collectionProps)) {
+			if collection == AllCollections {
+				continue
+			}
+			if _, err := schema.ValidateQualifiedClassName(collection); err != nil {
+				return fmt.Errorf("%s names %q: %w", setting.source, collection, err)
+			}
+			qualified := strings.Contains(collection, schema.NamespaceSeparator)
+			if c.Namespaces.Enabled && !qualified {
+				return fmt.Errorf("%s names %q, which NAMESPACES_ENABLED=true never matches: "+
+					"write it as \"<namespace>:%s\"", setting.source, collection, collection)
+			}
+			if !c.Namespaces.Enabled && qualified {
+				return fmt.Errorf("%s names %q, which only NAMESPACES_ENABLED=true can match",
+					setting.source, collection)
+			}
 		}
 	}
+	return nil
+}
 
+func validateCollectionProps(field string, collectionProps map[string][]string) error {
+	for collection, props := range collectionProps {
+		if collection == AllCollections {
+			if !slices.Equal(props, []string{AllProperties}) {
+				return fmt.Errorf("%s names %q with %q: every collection takes only %q",
+					field, collection, props, AllProperties)
+			}
+			continue
+		}
+		if _, err := schema.ValidateQualifiedClassName(collection); err != nil {
+			return fmt.Errorf("%s names %q: %w", field, collection, err)
+		}
+		if len(props) == 0 {
+			return fmt.Errorf("%s names %q with no properties: list them, or write %q "+
+				"for every property it has", field, collection, AllProperties)
+		}
+		if err := validatePropNames(props); err != nil {
+			return fmt.Errorf("%s names %q: %w", field, collection, err)
+		}
+	}
+	return nil
+}
+
+// validatePropNames refuses a property name the schema never stores, so it would never
+// match: one that is not a valid property name, or that starts with an uppercase letter.
+func validatePropNames(props []string) error {
+	for _, prop := range props {
+		if prop == AllProperties {
+			continue
+		}
+		if _, err := schema.ValidatePropertyName(prop); err != nil {
+			return err
+		}
+		if lower := schema.LowercaseFirstLetter(prop); prop != lower {
+			return fmt.Errorf("property %q starts with an uppercase letter, "+
+				"which no stored property name does: write %q", prop, lower)
+		}
+	}
 	return nil
 }
 
@@ -1244,9 +1553,110 @@ type ResourceUsage struct {
 }
 
 type CORS struct {
-	AllowOrigin  string `json:"allow_origin" yaml:"allow_origin"`
+	AllowOrigins []string
+	AllowMethods []string
+	AllowHeaders []string
+}
+
+func (c *CORS) setAllowOrigins(origins string) {
+	c.AllowOrigins = c.split(origins)
+}
+
+func (c *CORS) setAllowMethods(methods string) {
+	c.AllowMethods = c.split(methods)
+}
+
+func (c *CORS) setAllowHeaders(headers string) {
+	c.AllowHeaders = c.split(headers)
+}
+
+func (c *CORS) split(s string) []string {
+	ret := strings.Split(s, ",")
+	for i := range ret {
+		ret[i] = strings.TrimSpace(ret[i])
+	}
+	return ret
+}
+
+func (c *CORS) Options() cors.Options {
+	// rs/cors will allow all origins if AllowedOrigins is empty.
+	// We want to deny all origins unless some are explicitly set.
+	origins := c.AllowOrigins
+	if len(origins) == 0 {
+		origins = []string{""}
+	}
+
+	// rs/cors doesn't support * syntax for methods and matches names literally.
+	methods := c.AllowMethods
+	for i := range methods {
+		if methods[i] == "*" {
+			methods = []string{"HEAD", "GET", "POST", "PUT", "PATCH", "DELETE"}
+			break
+		}
+	}
+	return cors.Options{
+		AllowedOrigins: origins,
+		AllowedMethods: methods,
+		AllowedHeaders: c.AllowHeaders,
+	}
+}
+
+var (
+	_ json.Marshaler   = (*CORS)(nil)
+	_ json.Unmarshaler = (*CORS)(nil)
+	_ yaml.Marshaler   = (*CORS)(nil)
+	_ yaml.Unmarshaler = (*CORS)(nil)
+)
+
+type corsJSON struct {
+	AllowOrigins string `json:"allow_origin" yaml:"allow_origin"`
 	AllowMethods string `json:"allow_methods" yaml:"allow_methods"`
 	AllowHeaders string `json:"allow_headers" yaml:"allow_headers"`
+}
+
+func (c *CORS) toJSON() corsJSON {
+	return corsJSON{
+		AllowOrigins: strings.Join(c.AllowOrigins, ","),
+		AllowMethods: strings.Join(c.AllowMethods, ","),
+		AllowHeaders: strings.Join(c.AllowHeaders, ","),
+	}
+}
+
+// MarshalJSON writes slice values as comma-separated lists.
+func (c CORS) MarshalJSON() ([]byte, error) { return json.Marshal(c.toJSON()) }
+
+// MarshalYAML implements [yaml.Marshaler].
+func (c CORS) MarshalYAML() (any, error) { return c.toJSON(), nil }
+
+func (c *CORS) fromJSON(readFunc func(*corsJSON) error) error {
+	var cj corsJSON
+	if err := readFunc(&cj); err != nil {
+		return err
+	}
+	*c = CORS{
+		AllowOrigins: c.split(cj.AllowOrigins),
+		AllowMethods: c.split(cj.AllowMethods),
+		AllowHeaders: c.split(cj.AllowHeaders),
+	}
+	return nil
+}
+
+// UnmarshalJSON splits comma-separated list values into slices.
+func (c *CORS) UnmarshalJSON(data []byte) error {
+	return c.fromJSON(func(cj *corsJSON) error { return json.Unmarshal(data, &cj) })
+}
+
+// UnmarshalYAML splits comma-separated list values into slices.
+func (c *CORS) UnmarshalYAML(n *yaml.Node) error {
+	return c.fromJSON(func(cj *corsJSON) error { return n.Decode(&cj) })
+}
+
+// ShutdownLog is filled by FromEnv from the environment or its defaults, so a
+// config-file value never takes effect.
+type ShutdownLog struct {
+	HeartbeatAfter    time.Duration             `json:"heartbeat_after"`
+	HeartbeatInterval time.Duration             `json:"heartbeat_interval"`
+	Thresholds        shutdownreport.Thresholds `json:"thresholds"`
 }
 
 // Export holds operator-level configuration for data exports.
@@ -1304,10 +1714,66 @@ type Namespaces struct {
 	SuspendReconcileInterval *runtime.DynamicValue[time.Duration] `json:"suspend_reconcile_interval" yaml:"suspend_reconcile_interval"`
 }
 
-const (
-	DefaultCORSAllowOrigin  = "*"
-	DefaultCORSAllowMethods = "*"
-	DefaultCORSAllowHeaders = "Content-Type, Authorization, Batch, X-Openai-Api-Key, X-Openai-Organization, X-Openai-Baseurl, X-Anyscale-Baseurl, X-Anyscale-Api-Key, X-Cohere-Api-Key, X-Cohere-Baseurl, X-Huggingface-Api-Key, X-Azure-Api-Key, X-Azure-Deployment-Id, X-Azure-Resource-Name, X-Azure-Concurrency, X-Azure-Block-Size, X-Google-Api-Key, X-Google-Vertex-Api-Key, X-Google-Studio-Api-Key, X-Goog-Api-Key, X-Goog-Vertex-Api-Key, X-Goog-Studio-Api-Key, X-Palm-Api-Key, X-Jinaai-Api-Key, X-Aws-Access-Key, X-Aws-Secret-Key, X-Voyageai-Baseurl, X-Voyageai-Api-Key, X-Mistral-Baseurl, X-Mistral-Api-Key, X-Anthropic-Baseurl, X-Anthropic-Api-Key, X-Databricks-Endpoint, X-Databricks-Token, X-Databricks-User-Agent, X-Friendli-Token, X-Friendli-Baseurl, X-Weaviate-Api-Key, X-Weaviate-Cluster-Url, X-Weaviate-Client, X-Nvidia-Api-Key, X-Nvidia-Baseurl, X-ContextualAI-Baseurl, X-ContextualAI-Api-Key, X-Digitalocean-Baseurl, X-Digitalocean-Api-Key, X-Meta-Baseurl, X-Meta-Api-Key, X-Deepseek-Baseurl, X-Deepseek-Api-Key, X-Twelvelabs-Baseurl, X-Twelvelabs-Api-Key"
+var (
+	DefaultCORSAllowOrigin  = []string{"*"}
+	DefaultCORSAllowMethods = []string{"*"}
+	DefaultCORSAllowHeaders = []string{
+		"Content-Type",
+		"Authorization",
+		"Batch",
+		"X-Openai-Api-Key",
+		"X-Openai-Organization",
+		"X-Openai-Baseurl",
+		"X-Anyscale-Baseurl",
+		"X-Anyscale-Api-Key",
+		"X-Cohere-Api-Key",
+		"X-Cohere-Baseurl",
+		"X-Huggingface-Api-Key",
+		"X-Azure-Api-Key",
+		"X-Azure-Deployment-Id",
+		"X-Azure-Resource-Name",
+		"X-Azure-Concurrency",
+		"X-Azure-Block-Size",
+		"X-Google-Api-Key",
+		"X-Google-Vertex-Api-Key",
+		"X-Google-Studio-Api-Key",
+		"X-Goog-Api-Key",
+		"X-Goog-Vertex-Api-Key",
+		"X-Goog-Studio-Api-Key",
+		"X-Palm-Api-Key",
+		"X-Jinaai-Api-Key",
+		"X-Aws-Access-Key",
+		"X-Aws-Secret-Key",
+		"X-Voyageai-Baseurl",
+		"X-Voyageai-Api-Key",
+		"X-Mistral-Baseurl",
+		"X-Mistral-Api-Key",
+		"X-Anthropic-Baseurl",
+		"X-Anthropic-Api-Key",
+		"X-Databricks-Endpoint",
+		"X-Databricks-Token",
+		"X-Databricks-User-Agent",
+		"X-Friendli-Token",
+		"X-Friendli-Baseurl",
+		"X-Weaviate-Api-Key",
+		"X-Weaviate-Cluster-Url",
+		"X-Weaviate-Client",
+		"X-Weaviate-Accept-Backup-Principals",
+		"X-Nvidia-Api-Key",
+		"X-Nvidia-Baseurl",
+		"X-ContextualAI-Baseurl",
+		"X-ContextualAI-Api-Key",
+		"X-Digitalocean-Baseurl",
+		"X-Digitalocean-Api-Key",
+		"X-Meta-Baseurl",
+		"X-Meta-Api-Key",
+		"X-Deepseek-Baseurl",
+		"X-Deepseek-Api-Key",
+		"X-Twelvelabs-Baseurl",
+		"X-Twelvelabs-Api-Key",
+		"X-Typesafeai-Api-Key",
+		"X-Typesafeai-Baseurl",
+	}
 )
 
 func (r ResourceUsage) Validate() error {
@@ -1346,6 +1812,13 @@ type Raft struct {
 
 	EnableOneNodeRecovery bool
 	ForceOneNodeRecovery  bool
+
+	// AuthSecret authenticates Raft connections on both Raft ports.
+	AuthSecret string
+	// AuthEnforce makes this node enforce raft auth while it is true and a
+	// secret is set. Its default comes from RAFT_AUTH_ENFORCE, and the runtime
+	// overrides file can change it on a running node.
+	AuthEnforce *runtime.DynamicValue[bool]
 }
 
 func (r *Raft) Validate() error {
@@ -1456,6 +1929,7 @@ func (f *WeaviateConfig) LoadConfig(flags *swag.CommandLineOptionsGroup, logger 
 			return configErr(err)
 		}
 		f.Config = config
+		f.Config.Persistence.migrateIndexRangeableInMemory(logger)
 
 		deprecations.Log(logger, "config-files")
 	}
@@ -1467,6 +1941,13 @@ func (f *WeaviateConfig) LoadConfig(flags *swag.CommandLineOptionsGroup, logger 
 
 	// Load config from flags
 	f.fromFlags(flags.Options.(*Flags))
+
+	// before Validate, which would report a blank on both admin lists as an overlap
+	f.Config.Authorization.AdminList.DropBlankEntries()
+	f.Config.Authorization.Rbac.DropBlankEntries()
+	if prefixed := f.Config.Authorization.Rbac.PrefixedGroups(); len(prefixed) > 0 {
+		logger.WithField("groups", prefixed).Warnf("rbac: configured groups starting with %q match only the token group with that exact name, prefix included. Earlier releases matched the group without the prefix, so remove the prefix to keep that binding", conv.OIDC_GROUP_NAME_PREFIX)
+	}
 
 	return f.Config.Validate()
 }

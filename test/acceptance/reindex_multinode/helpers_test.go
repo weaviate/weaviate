@@ -296,12 +296,7 @@ func awaitReindexMidFlight(t *testing.T, restURI, taskID string, timeout time.Du
 			if task.Status != "STARTED" {
 				return false
 			}
-			for _, u := range task.Units {
-				if u.Status == "IN_PROGRESS" {
-					return true
-				}
-			}
-			return false
+			return task.UnitSummary != nil && task.UnitSummary.Counts["IN_PROGRESS"] > 0
 		}
 		return false
 	}, timeout, 50*time.Millisecond,

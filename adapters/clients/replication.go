@@ -31,9 +31,11 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/klauspost/compress/zstd"
 	"github.com/pkg/errors"
+
 	clusterapi "github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/shared"
 	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/entities/backgroundaccess"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -85,10 +87,10 @@ func NewReplicationClient(httpClient *http.Client) (*replicationClient, error) {
 // FetchObject fetches one object it exits
 func (c *replicationClient) FetchObject(ctx context.Context, host, index,
 	shard string, id strfmt.UUID, selectProps search.SelectProperties,
-	additional additional.Properties, numRetries int,
+	additional additional.Properties, numRetries int, schemaVersion uint64,
 ) (replica.Replica, error) {
 	resp := replica.Replica{}
-	req, err := newHttpReplicaRequest(ctx, http.MethodGet, host, index, shard, "", id.String(), nil, 0)
+	req, err := newHttpReplicaRequest(ctx, http.MethodGet, host, index, shard, "", id.String(), nil, schemaVersion)
 	if err != nil {
 		return resp, fmt.Errorf("create http request: %w", err)
 	}
@@ -97,7 +99,7 @@ func (c *replicationClient) FetchObject(ctx context.Context, host, index,
 }
 
 func (c *replicationClient) DigestObjects(ctx context.Context,
-	host, index, shard string, ids []strfmt.UUID, numRetries int,
+	host, index, shard string, ids []strfmt.UUID, numRetries int, schemaVersion uint64,
 ) (result []types.RepairResponse, err error) {
 	var resp []types.RepairResponse
 	body, err := json.Marshal(ids)
@@ -106,7 +108,7 @@ func (c *replicationClient) DigestObjects(ctx context.Context,
 	}
 	req, err := newHttpReplicaRequest(
 		ctx, http.MethodGet, host, index, shard,
-		"", "_digest", bytes.NewReader(body), 0)
+		"", "_digest", bytes.NewReader(body), schemaVersion)
 	if err != nil {
 		return resp, fmt.Errorf("create http request: %w", err)
 	}
@@ -115,7 +117,7 @@ func (c *replicationClient) DigestObjects(ctx context.Context,
 }
 
 func (c *replicationClient) DigestObjectsInRange(ctx context.Context,
-	host, index, shard string, initialUUID, finalUUID strfmt.UUID, limit int,
+	host, index, shard string, initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64,
 ) ([]types.RepairDigest, error) {
 	body, err := json.Marshal(replica.DigestObjectsInRangeReq{
 		InitialUUID: initialUUID,
@@ -131,7 +133,7 @@ func (c *replicationClient) DigestObjectsInRange(ctx context.Context,
 
 	req, err := newHttpReplicaRequest(
 		ctx, http.MethodPost, host, index, shard,
-		"", "digestsInRange", bytes.NewReader(body), 0)
+		"", "digestsInRange", bytes.NewReader(body), schemaVersion)
 	if err != nil {
 		return nil, fmt.Errorf("create http request: %w", err)
 	}
@@ -463,6 +465,9 @@ func (c *replicationClient) CountObjects(ctx context.Context, host string, index
 	// CountObjects is used as a best-effort consistency check during aggregation, so we don't want to retry on error
 	// We just accept the error and return it so it can be ignored in the reconciliation logic
 	err = c.do(c.timeoutUnit*QUERY_TIMEOUT_VALUE, req, nil, &resp, 0)
+	if he, ok := AsHTTPError(err); ok && he.Code == http.StatusTeapot {
+		return resp, fmt.Errorf("%w: %s", replica.ErrReplicaMaintenance, he.Body)
+	}
 	return resp, err
 }
 
@@ -652,7 +657,7 @@ func (c *replicationClient) OverwriteObjects(ctx context.Context,
 }
 
 func (c *replicationClient) FetchObjects(ctx context.Context, host,
-	index, shard string, ids []strfmt.UUID,
+	index, shard string, ids []strfmt.UUID, schemaVersion uint64,
 ) ([]replica.Replica, error) {
 	resp := make(replica.Replicas, len(ids))
 	idsBytes, err := json.Marshal(ids)
@@ -662,12 +667,14 @@ func (c *replicationClient) FetchObjects(ctx context.Context, host,
 
 	idsEncoded := base64.StdEncoding.EncodeToString(idsBytes)
 
-	req, err := newHttpReplicaRequest(ctx, http.MethodGet, host, index, shard, "", "", nil, 0)
+	req, err := newHttpReplicaRequest(ctx, http.MethodGet, host, index, shard, "", "", nil, schemaVersion)
 	if err != nil {
 		return nil, fmt.Errorf("create http request: %w", err)
 	}
 
-	req.URL.RawQuery = url.Values{"ids": []string{idsEncoded}}.Encode()
+	query := req.URL.Query()
+	query.Set("ids", idsEncoded)
+	req.URL.RawQuery = query.Encode()
 	err = c.doCustomUnmarshal(c.timeoutUnit*COMMIT_TIMEOUT_VALUE, req, nil, resp.UnmarshalBinary, MAX_RETRIES)
 	return resp, err
 }
@@ -775,6 +782,7 @@ func (c *replicationClient) DeleteObjects(ctx context.Context, host, index, shar
 	}
 
 	clusterapi.IndicesPayloads.BatchDeleteParams.SetContentTypeHeaderReq(req)
+	backgroundaccess.SetHeader(req)
 	err = c.do(c.timeoutUnit*COMMIT_TIMEOUT_VALUE, req, body, &resp, MAX_RETRIES)
 	return resp, err
 }
@@ -798,6 +806,7 @@ func (c *replicationClient) FindUUIDs(ctx context.Context, hostName, indexName,
 	}
 
 	clusterapi.IndicesPayloads.FindUUIDsParams.SetContentTypeHeaderReq(req)
+	backgroundaccess.SetHeader(req)
 	res, err := c.client.Do(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "send http request")
@@ -907,7 +916,7 @@ func (c *replicationClient) doRetry(req *http.Request, body []byte, resp interfa
 
 		if code := res.StatusCode; code != http.StatusOK {
 			b, _ := io.ReadAll(res.Body)
-			return shouldRetry(code), fmt.Errorf("status code: %v, error: %s", code, b)
+			return shouldRetry(code), &HTTPError{Code: code, Body: b}
 		}
 		if err := json.NewDecoder(res.Body).Decode(resp); err != nil {
 			return false, fmt.Errorf("decode response: %w", err)

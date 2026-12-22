@@ -24,9 +24,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/additional"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/schema/crossref"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	authzerrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
+	authzmocks "github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 	wlnamespaces "github.com/weaviate/weaviate/wl/namespaces"
 )
@@ -140,7 +146,7 @@ func TestValidator_extractAndValidateProperty(t *testing.T) {
 				exists: tt.fields.exists,
 				config: tt.fields.config,
 			}
-			got, err := v.extractAndValidateProperty(tt.args.ctx, tt.args.propertyName, tt.args.pv, tt.args.className, tt.args.dataType, "")
+			got, err := v.extractAndValidateProperty(tt.args.ctx, tt.args.propertyName, tt.args.pv, tt.args.className, tt.args.dataType, "", nil)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Validator.extractAndValidateProperty() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -154,6 +160,243 @@ func TestValidator_extractAndValidateProperty(t *testing.T) {
 
 func getDataType(dataType schema.DataType) *schema.DataType {
 	return &dataType
+}
+
+func TestParseAndValidateSingleRefAuthorizesTarget(t *testing.T) {
+	const refID = "8e555f0d-8590-48c2-a9a6-70772ed14c0a"
+	type probe struct{ class, tenant string }
+	tests := []struct {
+		name        string
+		principal   *models.Principal
+		qualifier   namespacing.Qualifier
+		sourceClass string
+		beacon      string
+		refTargets  []string
+		deny        []string
+		missingIn   string
+		tenantRetry bool
+		wantForbid  bool
+		wantAuth    [][]string
+		wantProbed  []probe
+		wantBeacon  string
+	}{
+		{
+			name:        "qualified namespace target",
+			principal:   &models.Principal{Username: "writer", Namespace: "customer1"},
+			qualifier:   wlnamespaces.NewPrefixing(),
+			sourceClass: "customer1:Zoo",
+			beacon:      "weaviate://localhost/Animal/" + refID,
+			wantAuth:    [][]string{authorization.ShardsData("customer1:Animal", "tenantA")},
+			wantProbed:  []probe{{"customer1:Animal", "tenantA"}},
+			wantBeacon:  "weaviate://localhost/Animal/" + refID,
+		},
+		{
+			// Denying every collection pins that only the property's targets are needed.
+			name:        "classless target is checked in the property's targets",
+			sourceClass: "Source",
+			beacon:      "weaviate://localhost/" + refID,
+			refTargets:  []string{"Alpha", "Beta"},
+			deny:        authorization.ShardsData("", ""),
+			missingIn:   "Alpha",
+			wantAuth: [][]string{append(authorization.ShardsData("Alpha", ""),
+				authorization.ShardsData("Beta", "")...)},
+			wantProbed: []probe{{"Alpha", "tenantA"}, {"Beta", "tenantA"}},
+			wantBeacon: "weaviate://localhost/" + refID,
+		},
+		{
+			name:        "denied target is not probed",
+			sourceClass: "Zoo",
+			beacon:      "weaviate://localhost/Animal/" + refID,
+			deny:        authorization.ShardsData("Animal", "tenantA"),
+			wantForbid:  true,
+			wantAuth:    [][]string{authorization.ShardsData("Animal", "tenantA")},
+		},
+		{
+			name:        "denied tenantless retry is not probed",
+			sourceClass: "Zoo",
+			beacon:      "weaviate://localhost/Animal/" + refID,
+			deny:        authorization.ShardsData("Animal", ""),
+			tenantRetry: true,
+			wantForbid:  true,
+			wantAuth: [][]string{
+				authorization.ShardsData("Animal", "tenantA"),
+				authorization.ShardsData("Animal", ""),
+			},
+			wantProbed: []probe{{"Animal", "tenantA"}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.qualifier == nil {
+				tc.qualifier = namespacing.Disabled
+			}
+			authorizer := authzmocks.NewMockAuthorizer()
+			authorizer.Deny(tc.deny...)
+			var probed []probe
+			validator := &Validator{
+				principal:  tc.principal,
+				qualifier:  tc.qualifier,
+				authorizer: authorizer,
+				exists: func(_ context.Context, class string, _ strfmt.UUID, _ *additional.ReplicationProperties, tenant string) (bool, error) {
+					probed = append(probed, probe{class, tenant})
+					if tc.tenantRetry && tenant != "" {
+						return false, fmt.Errorf("class %s %w", class, enterrors.ErrTenantForNonMultiTenantClass)
+					}
+					return class != tc.missingIn, nil
+				},
+			}
+
+			ref, err := validator.parseAndValidateSingleRef(context.Background(), "hasTarget",
+				map[string]interface{}{"beacon": tc.beacon}, tc.sourceClass, "tenantA", tc.refTargets)
+			if tc.wantForbid {
+				require.ErrorAs(t, err, &authzerrors.Forbidden{})
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, strfmt.URI(tc.wantBeacon), ref.Beacon)
+			}
+			require.Equal(t, tc.wantProbed, probed)
+
+			var gotAuth [][]string
+			for _, call := range authorizer.Calls() {
+				require.Equal(t, authorization.READ, call.Verb)
+				gotAuth = append(gotAuth, call.Resources)
+			}
+			require.Equal(t, tc.wantAuth, gotAuth)
+		})
+	}
+}
+
+func TestParseAndValidateSingleRefAuthorizesEachTargetOnce(t *testing.T) {
+	const refID = "8e555f0d-8590-48c2-a9a6-70772ed14c0a"
+	type step struct {
+		beacon     string
+		tenant     string
+		refTargets []string
+		wantForbid bool
+	}
+	animal := "weaviate://localhost/Animal/" + refID
+	plant := "weaviate://localhost/Plant/" + refID
+	classless := "weaviate://localhost/" + refID
+
+	tests := []struct {
+		name     string
+		deny     []string
+		steps    []step
+		wantAuth [][]string
+	}{
+		{
+			name:     "same target twice",
+			steps:    []step{{beacon: animal, tenant: "t"}, {beacon: animal, tenant: "t"}},
+			wantAuth: [][]string{authorization.ShardsData("Animal", "t")},
+		},
+		{
+			name:  "different targets",
+			steps: []step{{beacon: animal, tenant: "t"}, {beacon: plant, tenant: "t"}},
+			wantAuth: [][]string{
+				authorization.ShardsData("Animal", "t"),
+				authorization.ShardsData("Plant", "t"),
+			},
+		},
+		{
+			name:  "different tenants",
+			steps: []step{{beacon: animal, tenant: "t1"}, {beacon: animal, tenant: "t2"}},
+			wantAuth: [][]string{
+				authorization.ShardsData("Animal", "t1"),
+				authorization.ShardsData("Animal", "t2"),
+			},
+		},
+		{
+			name: "classless targets authorize only the classes not yet authorized",
+			steps: []step{
+				{beacon: animal},
+				{beacon: classless, refTargets: []string{"Animal", "Plant"}},
+				{beacon: classless, refTargets: []string{"Animal", "Plant"}},
+			},
+			wantAuth: [][]string{
+				authorization.ShardsData("Animal", ""),
+				authorization.ShardsData("Plant", ""),
+			},
+		},
+		{
+			name:  "denied target is checked and denied again",
+			deny:  authorization.ShardsData("Animal", "t"),
+			steps: []step{{beacon: animal, tenant: "t", wantForbid: true}, {beacon: animal, tenant: "t", wantForbid: true}},
+			wantAuth: [][]string{
+				authorization.ShardsData("Animal", "t"),
+				authorization.ShardsData("Animal", "t"),
+			},
+		},
+		{
+			name: "denial of one target does not discard another's authorization",
+			deny: authorization.ShardsData("Plant", "t"),
+			steps: []step{
+				{beacon: animal, tenant: "t"},
+				{beacon: plant, tenant: "t", wantForbid: true},
+				{beacon: animal, tenant: "t"},
+			},
+			wantAuth: [][]string{
+				authorization.ShardsData("Animal", "t"),
+				authorization.ShardsData("Plant", "t"),
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			authorizer := authzmocks.NewMockAuthorizer()
+			authorizer.Deny(tc.deny...)
+			validator := &Validator{
+				qualifier:  namespacing.Disabled,
+				authorizer: authorizer,
+				exists: func(context.Context, string, strfmt.UUID, *additional.ReplicationProperties, string) (bool, error) {
+					return true, nil
+				},
+			}
+			for _, st := range tc.steps {
+				_, err := validator.parseAndValidateSingleRef(context.Background(), "hasTarget",
+					map[string]interface{}{"beacon": st.beacon}, "Source", st.tenant, st.refTargets)
+				if st.wantForbid {
+					require.ErrorAs(t, err, &authzerrors.Forbidden{})
+				} else {
+					require.NoError(t, err)
+				}
+			}
+
+			var gotAuth [][]string
+			for _, call := range authorizer.Calls() {
+				require.Equal(t, authorization.READ, call.Verb)
+				gotAuth = append(gotAuth, call.Resources)
+			}
+			require.Equal(t, tc.wantAuth, gotAuth)
+		})
+	}
+}
+
+func TestTargetExistsAuthorizesTenantlessRetryOnce(t *testing.T) {
+	authorizer := authzmocks.NewMockAuthorizer()
+	validator := &Validator{
+		qualifier:  namespacing.Disabled,
+		authorizer: authorizer,
+		exists: func(_ context.Context, class string, _ strfmt.UUID, _ *additional.ReplicationProperties, tenant string) (bool, error) {
+			if tenant != "" {
+				return false, fmt.Errorf("class %s %w", class, enterrors.ErrTenantForNonMultiTenantClass)
+			}
+			return true, nil
+		},
+	}
+	ref := &crossref.Ref{Class: "Animal", TargetID: "8e555f0d-8590-48c2-a9a6-70772ed14c0a"}
+	for range 3 {
+		ok, err := validator.targetExists(context.Background(), ref, "t")
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+
+	var gotAuth [][]string
+	for _, call := range authorizer.Calls() {
+		gotAuth = append(gotAuth, call.Resources)
+	}
+	require.Equal(t, [][]string{authorization.ShardsData("Animal", "")}, gotAuth)
 }
 
 func TestProperties(t *testing.T) {
@@ -212,9 +455,13 @@ func TestProperties(t *testing.T) {
 	}
 	for name, spec := range specs {
 		t.Run(name, func(t *testing.T) {
-			validator := &Validator{qualifier: namespacing.Disabled, exists: func(_ context.Context, class string, _ strfmt.UUID, _ *additional.ReplicationProperties, _ string) (bool, error) {
-				return true, nil
-			}}
+			validator := &Validator{
+				authorizer: &authorization.DummyAuthorizer{},
+				qualifier:  namespacing.Disabled,
+				exists: func(_ context.Context, class string, _ strfmt.UUID, _ *additional.ReplicationProperties, _ string) (bool, error) {
+					return true, nil
+				},
+			}
 			gotErr := validator.properties(context.Background(), spec.class, spec.obj, nil)
 			if spec.expErr {
 				require.Error(t, gotErr)
@@ -231,20 +478,14 @@ func TestProperties(t *testing.T) {
 	}
 }
 
-// TestProperties_MultiTargetClasslessBeacon_NSGate pins the symmetric write
-// gate added in batch_references_add.go and references_delete.go. Inline
-// refs submitted through the Properties payload (POST/PUT/PATCH /v1/objects)
-// went through autodetect, which short-circuits on multi-target props (line
-// 117 of properties_validation.go) and left the beacon classless. Downstream
-// the existence check would key on Class=="" and hit DB.anyExists — scanning
-// every index across every namespace (cross-namespace existence oracle) —
-// and the stored beacon would be wildcard-deletable because removeReference's
-// short-class match treats classless as "any class with this TargetID".
-//
-// On NS-enabled clusters the gate must reject this per-row with the same
-// wording the other write paths use. Non-NS clusters keep the legacy
-// pass-through (byte-exact compare on delete makes classless writes safe).
-func TestProperties_MultiTargetClasslessBeacon_NSGate(t *testing.T) {
+type countingRefCounter struct{ n int }
+
+func (c *countingRefCounter) MultiTargetRefWithoutClassInc() { c.n++ }
+
+// An inline classless beacon on a multi-target property is always counted.
+// Namespaces or DisableMultiTargetReferencesWithoutClass refuse it before
+// Exists, which otherwise runs with an empty class and searches every collection.
+func TestProperties_MultiTargetClasslessBeacon(t *testing.T) {
 	const refID = "8e555f0d-8590-48c2-a9a6-70772ed14c0a"
 	classWithMulti := &models.Class{
 		Class: "Source",
@@ -252,47 +493,62 @@ func TestProperties_MultiTargetClasslessBeacon_NSGate(t *testing.T) {
 			{Name: "hasOther", DataType: []string{"Alpha", "Beta"}}, // multi-target
 		},
 	}
-	classlessBeacon := "weaviate://localhost/" + refID
 
-	makeObj := func() *models.Object {
-		return &models.Object{
-			Class: "Source",
-			Properties: map[string]any{"hasOther": []any{map[string]any{
-				"beacon": classlessBeacon,
-			}}},
-		}
+	tests := []struct {
+		name        string
+		config      config.Config
+		qualifier   namespacing.Qualifier
+		wantRefused bool
+	}{
+		{
+			name:        "namespaces enabled",
+			config:      config.Config{Namespaces: config.Namespaces{Enabled: true}},
+			qualifier:   wlnamespaces.NewPrefixing(),
+			wantRefused: true,
+		},
+		{
+			name:        "DisableMultiTargetReferencesWithoutClass set",
+			config:      config.Config{DisableMultiTargetReferencesWithoutClass: runtime.NewDynamicValue(true)},
+			wantRefused: true,
+		},
+		{name: "neither"},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.qualifier == nil {
+				tt.qualifier = namespacing.Disabled
+			}
+			var existsClasses []string
+			counter := &countingRefCounter{}
+			v := &Validator{
+				config:     &config.WeaviateConfig{Config: tt.config},
+				authorizer: &authorization.DummyAuthorizer{},
+				qualifier:  tt.qualifier,
+				refCounter: counter,
+				exists: func(_ context.Context, class string, _ strfmt.UUID, _ *additional.ReplicationProperties, _ string) (bool, error) {
+					existsClasses = append(existsClasses, class)
+					return true, nil
+				},
+			}
+			obj := &models.Object{
+				Class: "Source",
+				Properties: map[string]any{"hasOther": []any{map[string]any{
+					"beacon": "weaviate://localhost/" + refID,
+				}}},
+			}
 
-	t.Run("NS-enabled: classless multi-target ref is rejected before existence check", func(t *testing.T) {
-		existsCalled := false
-		v := &Validator{
-			qualifier: wlnamespaces.NewPrefixing(),
-			exists: func(_ context.Context, _ string, _ strfmt.UUID, _ *additional.ReplicationProperties, _ string) (bool, error) {
-				existsCalled = true
-				return true, nil
-			},
-		}
-		err := v.properties(context.Background(), classWithMulti, makeObj(), nil)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "multi-target references require the class name in the target beacon url")
-		assert.False(t, existsCalled,
-			"existence check must NOT run for a classless multi-target beacon — "+
-				"would otherwise reach DB.anyExists, a cross-namespace oracle")
-	})
+			err := v.properties(context.Background(), classWithMulti, obj, nil)
 
-	t.Run("non-NS: classless multi-target ref still passes through (legacy)", func(t *testing.T) {
-		// Non-NS clusters do byte-exact beacon compare on delete, so a
-		// classless stored beacon is matched only by a classless delete.
-		// Preserve the legacy behaviour to avoid breaking pre-NS callers.
-		v := &Validator{
-			qualifier: namespacing.Disabled,
-			exists: func(_ context.Context, _ string, _ strfmt.UUID, _ *additional.ReplicationProperties, _ string) (bool, error) {
-				return true, nil
-			},
-		}
-		err := v.properties(context.Background(), classWithMulti, makeObj(), nil)
-		require.NoError(t, err)
-	})
+			assert.Equal(t, 1, counter.n)
+			if tt.wantRefused {
+				require.ErrorIs(t, err, ErrMultiTargetRefWithoutClass)
+				assert.Empty(t, existsClasses)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []string{"Alpha"}, existsClasses)
+		})
+	}
 }
 
 func extractBeacon(t *testing.T, props models.PropertySchema) strfmt.URI {

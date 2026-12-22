@@ -31,8 +31,12 @@ import (
 // swagger:model Namespace
 type Namespace struct {
 
-	// The cluster node where this namespace's shards are placed. Set at create time and updatable later. Updating it only affects future placement decisions; existing live shards are not moved.
+	// Deprecated: use home_nodes. Holds the first entry of `home_nodes`.
 	HomeNode string `json:"home_node,omitempty"`
+
+	// The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. Of the entries that are storage nodes, a collection with replication factor N goes on the N with the most free disk when it is created. So does a tenant when it is unfrozen. The tenants one request adds spread over every entry that is a storage node, starting at the one with the most free disk.
+	// Max Items: 64
+	HomeNodes []string `json:"home_nodes"`
 
 	// The unique name of the namespace.
 	Name string `json:"name,omitempty"`
@@ -46,6 +50,10 @@ type Namespace struct {
 func (m *Namespace) Validate(formats strfmt.Registry) error {
 	var res []error
 
+	if err := m.validateHomeNodes(formats); err != nil {
+		res = append(res, err)
+	}
+
 	if err := m.validateState(formats); err != nil {
 		res = append(res, err)
 	}
@@ -53,6 +61,20 @@ func (m *Namespace) Validate(formats strfmt.Registry) error {
 	if len(res) > 0 {
 		return errors.CompositeValidationError(res...)
 	}
+	return nil
+}
+
+func (m *Namespace) validateHomeNodes(formats strfmt.Registry) error {
+	if swag.IsZero(m.HomeNodes) { // not required
+		return nil
+	}
+
+	iHomeNodesSize := int64(len(m.HomeNodes))
+
+	if err := validate.MaxItems("home_nodes", "body", iHomeNodesSize, 64); err != nil {
+		return err
+	}
+
 	return nil
 }
 

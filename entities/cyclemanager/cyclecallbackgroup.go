@@ -23,7 +23,6 @@ import (
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 )
 
 // CycleCallbackGroup holds multiple callbacks and exposes them as one combined
@@ -385,7 +384,6 @@ func (g *cycleCallbackGroup) runOne(meta *cycleCallbackMeta, shouldAbort ShouldA
 
 func (g *cycleCallbackGroup) recover(meta *cycleCallbackMeta) {
 	if r := recover(); r != nil {
-		entsentry.Recover(r)
 		enterrors.PrintStack(g.logger)
 		g.logger.WithFields(logrus.Fields{
 			"action":       "cyclemanager",

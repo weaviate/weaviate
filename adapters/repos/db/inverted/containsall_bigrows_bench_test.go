@@ -105,7 +105,7 @@ func newRoaringRowsFixture(tb testing.TB, rows [][]uint64, docIDCount uint64) *r
 	// the production pooled buffer pool, so allocation numbers reflect pooled
 	// reads rather than the noop pool's per-read allocations
 	bufPool, closePool := roaringset.NewBitmapBufPoolDefault(logger, nil,
-		config.DefaultQueryBitmapBufsMaxBufSize, config.DefaultQueryBitmapBufsMaxMemory)
+		config.DefaultQueryBitmapBufsMaxBufSize, config.QueryBitmapBufsMaxMemoryFloor)
 	tb.Cleanup(closePool)
 
 	store, err := lsmkv.New(dir, dir, logger, nil, nil,
@@ -231,7 +231,7 @@ func BenchmarkDocIDs_ContainsAllBigRows(b *testing.B) {
 	f := newBigRowsFixture(b)
 	ctx := context.Background()
 
-	planner := containsFoldPlanner{docIDCount: bigRowsDocs}
+	planner := containsFoldPlanner{docIDCount: bigRowsDocs, memtableCount: 1}
 	b.Logf("corpus: %d keys x %d docs/row, %d doc IDs; clamp affords %d workers, GOMAXPROCS %d",
 		bigRowsKeys, bigRowsRowSize, bigRowsDocs,
 		planner.clampWorkers(concurrency.GOMAXPROCS), concurrency.GOMAXPROCS)

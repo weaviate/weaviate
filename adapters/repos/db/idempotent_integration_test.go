@@ -255,9 +255,9 @@ func TestMigrator_UpdateIndex(t *testing.T) {
 		}()
 
 		t.Run("before index update", func(t *testing.T) {
-			existing := localMigrator.db.GetIndex(schema.ClassName(existingClass.Class))
+			existing := localMigrator.db.GetIndex(context.Background(), schema.ClassName(existingClass.Class))
 			assert.NotNil(t, existing)
-			missing := localMigrator.db.GetIndex(schema.ClassName(missingClass.Class))
+			missing := localMigrator.db.registeredIndex(schema.ClassName(missingClass.Class))
 			assert.Nil(t, missing)
 		})
 
@@ -271,9 +271,9 @@ func TestMigrator_UpdateIndex(t *testing.T) {
 		})
 
 		t.Run("after index update", func(t *testing.T) {
-			existing := localMigrator.db.GetIndex(schema.ClassName(existingClass.Class))
+			existing := localMigrator.db.GetIndex(context.Background(), schema.ClassName(existingClass.Class))
 			assert.NotNil(t, existing)
-			missing := localMigrator.db.GetIndex(schema.ClassName(missingClass.Class))
+			missing := localMigrator.db.GetIndex(context.Background(), schema.ClassName(missingClass.Class))
 			assert.NotNil(t, missing)
 		})
 	})
@@ -544,7 +544,7 @@ func TestMigrator_UpdateIndex(t *testing.T) {
 			require.NoError(t, migrator.db.Shutdown(context.Background()))
 		}()
 
-		idx := migrator.db.GetIndex(schema.ClassName(class1Name))
+		idx := migrator.db.GetIndex(context.Background(), schema.ClassName(class1Name))
 		require.NotNil(t, idx)
 
 		var shard *Shard
@@ -599,7 +599,7 @@ func TestMigrator_UpdateIndex(t *testing.T) {
 			require.NoError(t, migrator.db.Shutdown(context.Background()))
 		}()
 
-		idx := migrator.db.GetIndex(schema.ClassName(class1Name))
+		idx := migrator.db.GetIndex(context.Background(), schema.ClassName(class1Name))
 		require.NotNil(t, idx)
 
 		var shard *Shard

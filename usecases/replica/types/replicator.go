@@ -36,12 +36,12 @@ type Replicator interface {
 	CommitReplication(ctx context.Context, className, shardName, requestID string) any
 	AbortReplication(ctx context.Context, className, shardName, requestID string) any
 	OverwriteObjects(ctx context.Context, className, shard string, vobjects []*objects.VObject) ([]types.RepairResponse, error)
-	// Read endpoints
-	FetchObject(ctx context.Context, className, shardName string, id strfmt.UUID) (replica.Replica, error)
-	FetchObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID) ([]replica.Replica, error)
-	DigestObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID) (result []types.RepairResponse, err error)
+	// Read endpoints; schemaVersion is the asking node's class version, 0 from older nodes.
+	FetchObject(ctx context.Context, className, shardName string, id strfmt.UUID, schemaVersion uint64) (replica.Replica, error)
+	FetchObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID, schemaVersion uint64) ([]replica.Replica, error)
+	DigestObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID, schemaVersion uint64) (result []types.RepairResponse, err error)
 	DigestObjectsInRange(ctx context.Context, className, shardName string,
-		initialUUID, finalUUID strfmt.UUID, limit int) (result []types.RepairDigest, err error)
+		initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64) (result []types.RepairDigest, err error)
 	// CompareDigests accepts a batch of source digests and returns only those that require repair
 	// (missing, stale, or tombstoned on this node). Eliminates the two-round-trip pattern.
 	CompareDigests(ctx context.Context, className, shardName string, digests []types.RepairDigest) ([]types.RepairDigest, error)

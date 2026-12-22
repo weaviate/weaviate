@@ -129,7 +129,7 @@ func TestBM25FUserDictTest(t *testing.T) {
 	logger := logrus.New()
 	repo, schemaGetter, props, migrator := setupUserDictClass(t, logger, config.DefaultBM25k1, config.DefaultBM25b)
 	className := schema.ClassName("MyClass")
-	idx := repo.GetIndex(className)
+	idx := repo.GetIndex(context.Background(), className)
 	require.NotNil(t, idx)
 	shard := singleShard(t, repo, className.String())
 

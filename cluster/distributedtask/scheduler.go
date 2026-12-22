@@ -44,30 +44,25 @@ import (
 // [Scheduler.perTaskStateLocked].
 //
 //   - completedCallbackFired: per-task one-shot for [UnitAwareProvider.OnTaskCompleted].
-//   - groupCallbackFired: per-group one-shot for [UnitAwareProvider.OnGroupCompleted]
-//     (PHASE B / non-barrier path) and [UnitAwareProvider.OnSwapRequested] (barrier PHASE B).
-//   - preparationCallbackFired: per-group one-shot for [UnitAwareProvider.OnGroupCompleted]
-//     in barrier PHASE A.
+//   - swapPending / prepPending: groups PHASE B / PHASE A may still act on; nil until the first tick.
 //   - postCompletionAckEmitted: per-task one-shot for emitting the per-node
 //     PostCompletionAck via [PostCompletionAckRecorder.RecordDistributedTaskPostCompletionAck].
-//   - preparationAckEmitted: per-task one-shot for emitting the per-node
-//     PreparationCompleteAck.
-//   - postCompletionGroupErrors / preparationCompletionGroupErrors: capture
-//     return values from the per-group callbacks (incl. nil) so the
-//     ack-emission gate can distinguish "fired and succeeded" from "not
-//     fired yet".
 type taskSchedulerState struct {
 	completedCallbackFired           bool
-	groupCallbackFired               map[string]bool
-	preparationCallbackFired         map[string]bool
+	swapPending                      map[string]struct{}
+	prepPending                      map[string]struct{}
 	postCompletionAckEmitted         bool
-	preparationAckEmitted            bool
 	postCompletionGroupErrors        map[string]error
 	preparationCompletionGroupErrors map[string]error
+	swapAcksPending                  map[string]error
 	// completedCallbackAttempts counts transient OnTaskCompleted failures on
 	// the SWAPPING path; at [maxCompletedCallbackAttempts] the scheduler stops
 	// retrying and fails the task (weaviate/0-weaviate-issues#297).
 	completedCallbackAttempts int
+	completedCallbackRetryAt  time.Time
+	// swapCheck and prepCheck name the changed groups a phase looks at, since only those can have become ready.
+	swapCheck, prepCheck changedGroups
+	localGroupsOut       map[string]struct{}
 
 	// Stale detection records the local time each unit's state was first
 	// observed. A unit is stale when (now - firstObserved) exceeds the
@@ -128,10 +123,13 @@ const maxCompletedCallbackAttempts = 5
 type Scheduler struct {
 	mu           sync.Mutex
 	runningTasks map[string]map[TaskDescriptor]TaskHandle
+	// startLogged holds each started task's last launch time. Each tick prunes it, since some providers never report tasks for cleanup.
+	startLogged map[string]map[TaskDescriptor]time.Time
 
 	providers          map[string]Provider // namespace -> Provider
 	completionRecorder TaskCompletionRecorder
-	taskLister         TaskLister
+	taskSource         TaskCopySource
+	taskCopy           TaskCopy
 	taskCleaner        TaskCleaner
 	taskFinalizer      TaskFinalizer
 	ackRecorder        PostCompletionAckRecorder
@@ -150,6 +148,9 @@ type Scheduler struct {
 	// sharing sampledLogger's budget would crowd out its one-off errors.
 	unrecognizedStatusLogger *logrusext.Sampler
 	postCompletionAckLogger  *logrusext.Sampler
+	relaunchLogger           *logrusext.Sampler
+	swapRetryLogger          *logrusext.Sampler
+	finalizeLogger           *logrusext.Sampler
 
 	tasksRunning *prometheus.GaugeVec
 
@@ -160,8 +161,6 @@ type Scheduler struct {
 	// The label set the gauge carried last tick, so a namespace that
 	// stopped reporting can be dropped one series at a time. Tick loop only.
 	unrecognizedStatusNamespaces map[string]struct{}
-
-	localTaskInspector LocalTaskInspector
 
 	// perTaskState holds all per-scheduler-instance per-task state for
 	// the two-phase callback firing and ack emission. Entries are
@@ -192,25 +191,14 @@ type Scheduler struct {
 
 	stopCh chan struct{}
 
-	// wakeCh signals the run loop to fire a scheduling cycle immediately
-	// instead of waiting for the next periodic tick. Sized 1 so concurrent
-	// callers coalesce — a pending wake-up is equivalent to any number of
-	// queued wake-ups, because the next loop iteration reads cluster-wide
-	// task state from scratch.
-	//
-	// Why this exists: with the default 1-minute tickInterval, a barrier
-	// opening (last unit terminal) on the leader was followed by up to a
-	// minute of "the followers haven't fired their OnGroupCompleted /
-	// OnTaskCompleted yet" — the FSM apply path knows the barrier is open,
-	// but the followers' scheduler loops are still asleep on their ticker.
-	// Wake() (called from the Manager's RAFT-apply paths) lets us collapse
-	// that gap to roughly one channel-send + one loop iteration.
+	// wakeCh holds at most one pending wake-up, which covers any number of Wake calls
+	// because UpdateTaskCopy hands the next tick every change logged since the last one.
 	wakeCh chan struct{}
 }
 
 type SchedulerParams struct {
 	CompletionRecorder TaskCompletionRecorder
-	TaskLister         TaskLister
+	TaskSource         TaskCopySource
 	TaskCleaner        TaskCleaner
 	TaskFinalizer      TaskFinalizer
 	// AckRecorder publishes per-node phase results via RAFT. nil in unit
@@ -218,18 +206,22 @@ type SchedulerParams struct {
 	AckRecorder PostCompletionAckRecorder
 	// ForceTerminator proposes force-terminate via Raft.
 	// nil in unit tests; configure_api.go sets it in production.
-	ForceTerminator ForceTerminator
-	// nil in unit tests that don't exercise the unrecognized-status warn.
-	LocalTaskInspector LocalTaskInspector
-	Providers          map[string]Provider
-	Clock              clockwork.Clock
-	Logger             logrus.FieldLogger
-	MetricsRegisterer  prometheus.Registerer
+	ForceTerminator   ForceTerminator
+	Providers         map[string]Provider
+	Clock             clockwork.Clock
+	Logger            logrus.FieldLogger
+	MetricsRegisterer prometheus.Registerer
 
 	LocalNode        string
 	CompletedTaskTTL time.Duration
 	TickInterval     time.Duration
 }
+
+// minWakeSpacing folds a burst of wakes into one tick, short so nodes woken by one apply act together.
+const minWakeSpacing = 100 * time.Millisecond
+
+// retryFloor keeps work that fails or exits early from repeating on every woken tick.
+const retryFloor = 2 * time.Second
 
 func NewScheduler(params SchedulerParams) *Scheduler {
 	if params.Clock == nil {
@@ -242,16 +234,16 @@ func NewScheduler(params SchedulerParams) *Scheduler {
 
 	return &Scheduler{
 		runningTasks: map[string]map[TaskDescriptor]TaskHandle{},
+		startLogged:  map[string]map[TaskDescriptor]time.Time{},
 
 		providers:          params.Providers,
 		completionRecorder: params.CompletionRecorder,
 		perTaskState:       map[TaskDescriptor]*taskSchedulerState{},
-		taskLister:         params.TaskLister,
+		taskSource:         params.TaskSource,
 		taskCleaner:        params.TaskCleaner,
 		taskFinalizer:      params.TaskFinalizer,
 		ackRecorder:        params.AckRecorder,
 		forceTerminator:    params.ForceTerminator,
-		localTaskInspector: params.LocalTaskInspector,
 		clock:              params.Clock,
 
 		localNode:        params.LocalNode,
@@ -263,6 +255,9 @@ func NewScheduler(params SchedulerParams) *Scheduler {
 
 		unrecognizedStatusLogger: logrusext.NewSampler(params.Logger, 3, unrecognizedStatusWarnWindow),
 		postCompletionAckLogger:  logrusext.NewSampler(params.Logger, 5, 5*params.TickInterval),
+		relaunchLogger:           logrusext.NewSampler(params.Logger, 5, 5*params.TickInterval),
+		swapRetryLogger:          logrusext.NewSampler(params.Logger, 5, 5*params.TickInterval),
+		finalizeLogger:           logrusext.NewSampler(params.Logger, 5, 5*params.TickInterval),
 
 		tasksRunning: promauto.With(params.MetricsRegisterer).NewGaugeVec(prometheus.GaugeOpts{
 			Name: "weaviate_distributed_tasks_running",
@@ -280,10 +275,7 @@ func NewScheduler(params SchedulerParams) *Scheduler {
 	}
 }
 
-// Wake requests an immediate scheduling cycle. Non-blocking: a pending
-// wake-up coalesces additional calls (the next loop iteration sees the
-// latest cluster-wide task state regardless of how many wakes accumulated).
-// Safe to call from any goroutine, including RAFT-apply paths.
+// Wake requests a scheduling cycle, at least minWakeSpacing after the last one. Safe to call from any goroutine, including RAFT-apply paths.
 //
 // Wake is a no-op after [Scheduler.Close] returns — the run loop has
 // already exited and won't observe the signal.
@@ -314,7 +306,7 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	// once the cluster is ready, and will run the deferred bootstrap on the
 	// first successful tick so post-restart callback replay is still
 	// suppressed.
-	tasksByNamespace, err := s.listTasks(ctx)
+	tasksByNamespace, err := s.listTasks()
 	if err != nil {
 		s.logger.Warnf("initial distributed task listing failed; bootstrap deferred to first successful tick: %v", err)
 	} else {
@@ -355,7 +347,7 @@ func (s *Scheduler) bootstrapProviders(tasksByNamespace map[string]map[TaskDescr
 	for namespace, provider := range s.providers {
 		startedTasks := s.filterStartedTasks(tasksByNamespace[namespace])
 
-		s.cleanupStaleTasks(namespace, provider, startedTasks)
+		s.cleanupStaleTasks(namespace, provider, tasksByNamespace[namespace])
 		s.startActiveTasks(namespace, provider, startedTasks)
 
 		s.tasksRunning.
@@ -363,27 +355,14 @@ func (s *Scheduler) bootstrapProviders(tasksByNamespace map[string]map[TaskDescr
 			Set(float64(len(startedTasks)))
 	}
 
-	// Pre-mark callbacks for already-terminal tasks as fired so the tick
-	// loop's `!s.completedCallbackFired[desc]` and
-	// `!s.groupCallbackFired[desc][groupID]` guards skip them. This MUST
-	// happen for every provider's tasks, not just the providers we have
-	// registered locally — a task in a namespace we don't host can still
-	// appear in tasksByNamespace via RAFT replication.
+	// Pre-mark already-terminal tasks so the tick skips their callbacks, for
+	// every namespace, including ones this node hosts no provider for.
 	s.preMarkTerminalCallbacksLocked(tasksByNamespace)
 	s.bootstrapped = true
 }
 
-// preMarkTerminalCallbacksLocked sets s.completedCallbackFired and
-// s.groupCallbackFired for every task that is already terminal in the
-// provided snapshot. The intent is to suppress post-restart callback
-// replay: the in-memory `*CallbackFired` maps are empty on every fresh
-// scheduler, and without this pre-mark the tick loop would re-fire
-// OnGroupCompleted + OnTaskCompleted for every task still in the FSM
-// (including tasks whose callbacks already fired before the restart).
-// For semantic migrations that produce a cluster-wide schema flip
-// (change-tokenization, enable-searchable), an older task replaying
-// after a newer one has already committed its flip silently reverts
-// the schema cluster-wide.
+// preMarkTerminalCallbacksLocked marks terminal tasks fired so a restart does not replay their callbacks:
+// an older task replaying after a newer one's flip would silently revert the schema cluster-wide.
 //
 // Caller MUST hold s.mu.
 func (s *Scheduler) preMarkTerminalCallbacksLocked(tasksByNamespace map[string]map[TaskDescriptor]*Task) {
@@ -428,37 +407,20 @@ func (s *Scheduler) preMarkTerminalCallbacksLocked(tasksByNamespace map[string]m
 			}
 			state := s.perTaskStateLockedOrInit(desc)
 			state.completedCallbackFired = true
-			if state.groupCallbackFired == nil {
-				state.groupCallbackFired = map[string]bool{}
+			state.prepPending = map[string]struct{}{}
+			if !task.NeedsPreparationBarrier {
+				state.swapPending = map[string]struct{}{}
 			}
-			if state.preparationCallbackFired == nil {
-				state.preparationCallbackFired = map[string]bool{}
-			}
-			for _, groupID := range task.Groups() {
-				state.groupCallbackFired[groupID] = true
-				// Pre-mark prep as fired too — a terminal task is past
-				// both phases of the barrier so neither the prep nor
-				// the swap callback should re-fire on this scheduler
-				// instance.
-				state.preparationCallbackFired[groupID] = true
-			}
-			// Tasks that were already terminal at bootstrap have, by
-			// definition, already gone through the ack barrier (or
-			// were FAILED/CANCELLED, which bypasses it). Mark BOTH the
-			// per-node prep-ack and the swap-ack as emitted so the
-			// next tick does not re-emit for a task that's already
-			// past either gate.
 			state.postCompletionAckEmitted = true
-			state.preparationAckEmitted = true
 		}
 	}
 }
 
 // cleanupStaleTasks removes local state for tasks that the provider knows about
-// but that are no longer active in the cluster.
-func (s *Scheduler) cleanupStaleTasks(namespace string, provider Provider, startedTasks map[TaskDescriptor]*Task) {
+// but that are no longer in the task list.
+func (s *Scheduler) cleanupStaleTasks(namespace string, provider Provider, tasks map[TaskDescriptor]*Task) {
 	for _, taskDesc := range provider.GetLocalTasks() {
-		if _, ok := startedTasks[taskDesc]; ok {
+		if _, ok := tasks[taskDesc]; ok {
 			continue
 		}
 
@@ -475,7 +437,8 @@ func (s *Scheduler) cleanupStaleTasks(namespace string, provider Provider, start
 // startActiveTasks launches tasks that are currently active and have pending work on this node.
 func (s *Scheduler) startActiveTasks(namespace string, provider Provider, startedTasks map[TaskDescriptor]*Task) {
 	for desc, task := range startedTasks {
-		handle, err := provider.StartTask(task)
+		// StartTask gets a clone, because its handle reads the task after later updates write the copy.
+		handle, err := provider.StartTask(task.Clone())
 		if err != nil {
 			s.loggerWithTask(namespace, desc).
 				Errorf("failed to start distributed task during bootstrap: %v", err)
@@ -514,18 +477,22 @@ func filterTasks(tasks map[TaskDescriptor]*Task, predicate func(task *Task) bool
 func (s *Scheduler) loop() {
 	ticker := s.clock.NewTicker(s.tickInterval)
 	defer ticker.Stop()
+	var lastTick time.Time
 
 	for {
 		select {
 		case <-ticker.Chan():
+			lastTick = s.clock.Now()
 			s.tick()
 		case <-s.wakeCh:
-			// Reactive wake-up from a RAFT-apply path (typically the
-			// Manager observing a unit transition that opens a group
-			// barrier). Fire a tick immediately instead of waiting for
-			// the next ticker. The periodic ticker keeps running as a
-			// fallback — late wake-ups, missed signals, and any state
-			// drift get cleaned up at the next periodic tick.
+			if wait := minWakeSpacing - s.clock.Since(lastTick); wait > 0 {
+				select {
+				case <-s.clock.After(wait):
+				case <-s.stopCh:
+					return
+				}
+			}
+			lastTick = s.clock.Now()
 			s.tick()
 		case <-s.stopCh:
 			return
@@ -543,14 +510,7 @@ const unrecognizedStatusWarnWindow = time.Hour
 // One aggregated sorted line per tick: naming the tasks one at a time let
 // the sampler's budget pick an arbitrary three by map-iteration order,
 // which is not a set an operator can act on.
-//
-// leaderListAvailable says whether tasksByNamespace is the cluster's task
-// list or nothing at all. It gates the metric prune: only the cluster's
-// list knows which namespaces exist.
-func (s *Scheduler) warnOnUnrecognizedStatuses(
-	tasksByNamespace map[string]map[TaskDescriptor]*Task,
-	leaderListAvailable bool,
-) {
+func (s *Scheduler) warnOnUnrecognizedStatuses(tasksByNamespace map[string]map[TaskDescriptor]*Task) {
 	counts := make(map[string]int, len(tasksByNamespace))
 	var named []string
 	for namespace, tasks := range tasksByNamespace {
@@ -564,33 +524,6 @@ func (s *Scheduler) warnOnUnrecognizedStatuses(
 				namespace, task.ID, task.Version, task.Status))
 		}
 	}
-	if s.localTaskInspector != nil {
-		for namespace, tasks := range s.localTaskInspector.LocalUnrecognizedDistributedTasks() {
-			if _, ok := counts[namespace]; !ok {
-				counts[namespace] = 0
-			}
-			for _, task := range tasks {
-				// Skip only what the loop above already counted. Skipping on
-				// the leader having any copy at all loses the task whose copy
-				// the leader can name and this node cannot — counted nowhere,
-				// while this node keeps refusing schema mutations for it.
-				leaderCopy, onLeaderList := tasksByNamespace[namespace][task.TaskDescriptor]
-				if onLeaderList && !leaderCopy.Status.IsRecognized() {
-					continue
-				}
-				counts[namespace]++
-				// Naming the cluster's status is what makes the line
-				// actionable: it says this node has fallen behind the rest,
-				// rather than that the task exists nowhere else.
-				where := "this node only"
-				if onLeaderList {
-					where = fmt.Sprintf("this node only; cluster reports %s", leaderCopy.Status)
-				}
-				named = append(named, fmt.Sprintf("%s/%s@%d=%s (%s)",
-					namespace, task.ID, task.Version, task.Status, where))
-			}
-		}
-	}
 
 	// Write every namespace's value before dropping the ones that stopped
 	// reporting. Reset-then-Set drops every series first, and a scrape in
@@ -599,16 +532,10 @@ func (s *Scheduler) warnOnUnrecognizedStatuses(
 		s.tasksUnrecognizedStatus.WithLabelValues(namespace).Set(float64(count))
 		s.unrecognizedStatusNamespaces[namespace] = struct{}{}
 	}
-	// A tick without the cluster's list saw only this node's own
-	// unrecognized copies, which say nothing about the namespaces that
-	// have none. Pruning off that view drops the series reporting zero
-	// and the ones reporting a real count alike.
-	if leaderListAvailable {
-		for namespace := range s.unrecognizedStatusNamespaces {
-			if _, stillReporting := counts[namespace]; !stillReporting {
-				s.tasksUnrecognizedStatus.DeleteLabelValues(namespace)
-				delete(s.unrecognizedStatusNamespaces, namespace)
-			}
+	for namespace := range s.unrecognizedStatusNamespaces {
+		if _, stillReporting := counts[namespace]; !stillReporting {
+			s.tasksUnrecognizedStatus.DeleteLabelValues(namespace)
+			delete(s.unrecognizedStatusNamespaces, namespace)
 		}
 	}
 
@@ -628,15 +555,11 @@ func (s *Scheduler) warnOnUnrecognizedStatuses(
 }
 
 func (s *Scheduler) tick() {
-	tasksByNamespace, err := s.listTasks(context.Background())
+	tasksByNamespace, err := s.listTasks()
 	if err != nil {
 		s.sampledLogger.WithSampling(func(l logrus.FieldLogger) {
 			l.Errorf("failed to list distributed tasks: %v", err)
 		})
-		// Warn on the error path rather than returning: returning would
-		// freeze the gauge at its last value for as long as the failure
-		// lasts, and this node's own copies need no leader anyway.
-		s.warnOnUnrecognizedStatuses(nil, false)
 		return
 	}
 
@@ -664,7 +587,7 @@ func (s *Scheduler) tick() {
 		s.logger.Info("distributed task scheduler: deferred bootstrap pre-mark complete on first successful tick")
 	}
 
-	s.warnOnUnrecognizedStatuses(tasksByNamespace, true)
+	s.warnOnUnrecognizedStatuses(tasksByNamespace)
 
 	for namespace, provider := range providers {
 		tasks := tasksByNamespace[namespace]
@@ -682,51 +605,19 @@ func (s *Scheduler) tick() {
 		// their callbacks fire — the FINISHED transition is committed by
 		// [TaskFinalizer.MarkDistributedTaskFinalized] below only AFTER
 		// OnTaskCompleted returns successfully, so a task in the FINISHED
-		// state is by construction past this point. The callback-fired
-		// maps' pre-mark from [Scheduler.bootstrapProviders] (and the
-		// deferred-bootstrap path in this tick) also marks FINISHED tasks
-		// as already-fired so a node restart cannot replay them.
+		// state is by construction past this point. The bootstrap pre-mark stops a restart replaying it.
 		suProvider, providerIsUnitAware := provider.(UnitAwareProvider)
 		if providerIsUnitAware {
 			for desc, task := range tasks {
-				// CANCELLED skips the ack barriers: [Manager.CancelTask] only cancels from STARTED, before any barrier opens.
-				switch task.Status {
-				case TaskStatusCancelled:
-					// Skip PHASE A / PHASE B / ack barriers; Phase 2
-					// below still fires OnTaskCompleted exactly once
-					// so the provider can run its cancel-cleanup.
-
-				default:
-
-					// PHASE A: PREP-phase callback firing for barrier tasks
-					// in PREPARING. SWAP is deferred until the cluster-wide
-					// PreparationCompleteAck barrier lifts.
-					//
-					// Snapshot/process/commit: under s.mu we collect the
-					// per-group work items into prepWorklist (and set the
-					// fired marks pre-callback); s.mu is dropped exactly
-					// once for the whole phase while the provider runs
-					// real I/O (fs moves, fsyncs) and the ack RAFT-write;
-					// then s.mu is re-acquired and we commit results into
-					// per-task state with the load-bearing state re-fetch
-					// (local cleanup may have deleted the entry while we
-					// ran callbacks — a nil state means "nothing to record").
-					if task.NeedsPreparationBarrier && task.Status == TaskStatusPreparing {
-						s.runPreparationPhase(namespace, desc, task, suProvider)
-					}
-
-					// PHASE B: SWAP-phase callback firing. Barrier tasks fire
-					// OnSwapRequested only after postStarted (FSM gates SWAP
-					// on the cluster-wide barrier); non-barrier tasks fire
-					// OnGroupCompleted mid-flight via AllGroupUnitsTerminal.
-					//
-					// Snapshot/process/commit: same shape as PHASE A —
-					// snapshot the per-group work items under s.mu (set
-					// the fired marks pre-callback), drop s.mu for the
-					// whole phase (provider callbacks + the per-node
-					// post-completion ack RAFT-write), re-acquire and
-					// commit with the load-bearing state re-fetch.
+				if task.NeedsPreparationBarrier {
+					s.runDecidedSwapPhase(namespace, desc, task, suProvider)
+				} else if task.Status != TaskStatusCancelled {
 					s.runSwapPhase(namespace, desc, task, suProvider)
+				}
+
+				if task.NeedsPreparationBarrier &&
+					(task.Status == TaskStatusStarted || task.Status == TaskStatusPreparing) {
+					s.runPreparationPhase(namespace, desc, task, suProvider)
 				}
 
 				// Phase 2: fire OnTaskCompleted on SWAPPING/FAILED/FINISHED/
@@ -856,8 +747,16 @@ func (s *Scheduler) reconcileRunningTasks(
 			}
 		}
 		startedTasks = s.filterStartedTasks(tasks)
+		for desc := range s.startLogged[namespace] {
+			if _, ok := startedTasks[desc]; !ok {
+				delete(s.startLogged[namespace], desc)
+			}
+		}
 		for _, activeTask := range startedTasks {
 			if _, alreadyLaunched := s.runningTasks[namespace][activeTask.TaskDescriptor]; alreadyLaunched {
+				continue
+			}
+			if launchedAt, ok := s.startLogged[namespace][activeTask.TaskDescriptor]; ok && s.clock.Since(launchedAt) < retryFloor {
 				continue
 			}
 			toStart = append(toStart, activeTask)
@@ -874,7 +773,7 @@ func (s *Scheduler) reconcileRunningTasks(
 	// Phase 2: launch and terminate without the lock — both can block on
 	// I/O. Each per-handle commit is its own deferred-Unlock closure.
 	for _, activeTask := range toStart {
-		handle, err := provider.StartTask(activeTask)
+		handle, err := provider.StartTask(activeTask.Clone())
 		if err != nil {
 			s.sampledLogger.WithSampling(func(l logrus.FieldLogger) {
 				s.loggerWithTask(namespace, activeTask.TaskDescriptor).
@@ -882,12 +781,25 @@ func (s *Scheduler) reconcileRunningTasks(
 			})
 			continue
 		}
-		func() {
+		relaunch := func() bool {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.recordRunningTaskHandleLocked(namespace, activeTask.TaskDescriptor, handle)
+			if s.startLogged[namespace] == nil {
+				s.startLogged[namespace] = map[TaskDescriptor]time.Time{}
+			}
+			_, logged := s.startLogged[namespace][activeTask.TaskDescriptor]
+			s.startLogged[namespace][activeTask.TaskDescriptor] = s.clock.Now()
+			return logged
 		}()
-		s.loggerWithTask(namespace, activeTask.TaskDescriptor).Info("started distributed task execution")
+		if !relaunch {
+			s.loggerWithTask(namespace, activeTask.TaskDescriptor).Info("started distributed task execution")
+			continue
+		}
+		// A handle that ends before the apply finishing its last unit lands is relaunched on the first tick at least retryFloor later.
+		s.relaunchLogger.WithSampling(func(logrus.FieldLogger) {
+			s.loggerWithTask(namespace, activeTask.TaskDescriptor).Info("started distributed task execution")
+		})
 	}
 	for _, kill := range toTerminate {
 		kill.handle.Terminate()
@@ -904,128 +816,111 @@ type preparationGroupWork struct {
 	localIDs []string
 }
 
-// runPreparationPhase executes PHASE A (preparation barrier) for a single
-// task. Owns its own lock lifecycle:
-//
-//   - Lock to snapshot the per-group worklist and pre-set fired marks.
-//   - Unlock for the OnGroupCompleted batch.
-//   - Lock to commit per-result group errors (with the load-bearing
-//     per-result state re-fetch — a concurrent local-cleanup tick may
-//     have deleted the entry).
-//   - Lock again to snapshot ack eligibility (success/joined identity),
-//     unlock for the ack RAFT-write, lock to commit ack-emitted + the
-//     FAILED flip onto task.
-//
-// No outer lock inherited.
+// runPreparationPhase: s.mu is never held across provider callbacks or RAFT writes.
 func (s *Scheduler) runPreparationPhase(
 	namespace string,
 	desc TaskDescriptor,
 	task *Task,
 	suProvider UnitAwareProvider,
 ) {
-	// Snapshot: collect per-group work + pre-set fired marks, under a
-	// deferred-Unlock closure for panic safety.
 	worklist := func() []preparationGroupWork {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		state := s.perTaskStateLockedOrInit(desc)
+		if state.prepPending == nil {
+			state.prepPending = task.groupSet()
+			state.prepCheck.all = true
+		}
 		var list []preparationGroupWork
-		for _, groupID := range task.Groups() {
-			state := s.perTaskStateLocked(desc)
-			if state != nil && state.preparationCallbackFired[groupID] {
+		for _, groupID := range state.prepCheck.take(state.prepPending) {
+			if task.GroupSwapDecided(groupID) {
+				delete(state.prepPending, groupID)
 				continue
 			}
-			localIDs := task.LocalGroupUnitIDs(groupID, s.localNode)
-			if len(localIDs) == 0 {
+			if !task.AllGroupUnitsTerminal(groupID) {
 				continue
 			}
-			state = s.perTaskStateLockedOrInit(desc)
-			if state.preparationCallbackFired == nil {
-				state.preparationCallbackFired = map[string]bool{}
+			delete(state.prepPending, groupID)
+			if ids := task.LocalGroupUnitIDs(groupID, s.localNode); len(ids) > 0 {
+				list = append(list, preparationGroupWork{groupID: groupID, localIDs: ids})
 			}
-			state.preparationCallbackFired[groupID] = true
-			list = append(list, preparationGroupWork{groupID: groupID, localIDs: localIDs})
 		}
 		return list
 	}()
 
-	// Process without the lock. Provider does real I/O.
 	groupErrors := make([]error, len(worklist))
 	for i, w := range worklist {
 		groupErrors[i] = suProvider.OnGroupCompleted(task, w.groupID, w.localIDs)
 	}
 
-	// Commit group errors + ack eligibility snapshot under deferred-Unlock.
-	// Returns the ack-snapshot result (eligible=false means caller skips
-	// the RAFT-write).
-	type prepAckSnapshot struct {
-		eligible bool
-		success  bool
-		joined   string
-	}
-	ackSnap := func() prepAckSnapshot {
+	acks := func() []groupAck {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		state := s.perTaskStateLocked(desc)
+		if state == nil {
+			return nil
+		}
 		for i, w := range worklist {
-			groupErr := groupErrors[i]
-			state := s.perTaskStateLocked(desc)
-			if state == nil {
-				continue
-			}
-			// context.Canceled is the provider's retryable signal; dropping the mark lets a retry happen.
-			if errors.Is(groupErr, context.Canceled) {
-				delete(state.preparationCallbackFired, w.groupID)
+			if errors.Is(groupErrors[i], context.Canceled) {
+				state.prepPending[w.groupID] = struct{}{}
+				state.prepCheck.add(w.groupID)
+				// This line is at Debug because a step that waits on an operator re-fires every tick, and the provider logs that wait itself.
 				s.loggerWithTask(namespace, desc).
 					WithField("groupID", w.groupID).
-					Info("PREP phase did not complete and is retryable; a later tick or the next boot re-fires it and emits the prep-complete ack")
+					Debugf("PREP phase did not complete and is retryable; a later tick or the next boot re-fires it and emits the prep-complete ack: %v", groupErrors[i])
 				continue
 			}
 			if state.preparationCompletionGroupErrors == nil {
 				state.preparationCompletionGroupErrors = map[string]error{}
 			}
-			state.preparationCompletionGroupErrors[w.groupID] = groupErr
+			state.preparationCompletionGroupErrors[w.groupID] = groupErrors[i]
 		}
-		prepState := s.perTaskStateLocked(desc)
-		if s.ackRecorder == nil ||
-			(prepState != nil && prepState.preparationAckEmitted) ||
-			!s.allLocalGroupsPreparationFiredLocked(task, desc) {
-			return prepAckSnapshot{}
+		if s.ackRecorder == nil {
+			return nil
 		}
-		success, joined := s.aggregatePreparationAckErrorsLocked(task, desc)
-		return prepAckSnapshot{eligible: true, success: success, joined: joined}
+		var pending []groupAck
+		for _, groupID := range slices.Sorted(maps.Keys(state.preparationCompletionGroupErrors)) {
+			pending = append(pending, groupAck{groupID: groupID, err: state.preparationCompletionGroupErrors[groupID]})
+		}
+		return pending
 	}()
-	if !ackSnap.eligible {
-		return
-	}
-	success, joined := ackSnap.success, ackSnap.joined
 
-	// Ack RAFT-write without the lock.
-	ackErr := s.ackRecorder.RecordDistributedTaskPreparationCompleteAck(
-		context.Background(), namespace, task.ID, task.Version,
-		s.localNode, success, joined,
-	)
+	s.sendGroupAcks(namespace, desc, "prep-complete", acks,
+		func(groupID string, success bool, errMsg string) error {
+			return s.ackRecorder.RecordDistributedTaskPreparationCompleteAck(
+				context.Background(), namespace, task.ID, task.Version, groupID, s.localNode, success, errMsg)
+		},
+		func(state *taskSchedulerState) map[string]error { return state.preparationCompletionGroupErrors })
+}
 
-	// Commit ack outcome.
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if ackErr != nil {
-		s.loggerWithTask(namespace, desc).
-			Warnf("failed to record distributed task prep-complete ack; will retry on next tick or wake: %v", ackErr)
-		return
-	}
-	if afterAckState := s.perTaskStateLocked(desc); afterAckState != nil {
-		afterAckState.preparationAckEmitted = true
-	}
-	if task.PreparationCompletionAcks == nil {
-		task.PreparationCompletionAcks = map[string]PostCompletionAck{}
-	}
-	task.PreparationCompletionAcks[s.localNode] = PostCompletionAck{
-		Success: success,
-		Error:   joined,
-		AckedAt: s.clock.Now(),
-	}
-	// Mirrors the FSM's FAILED flip so later phases this tick see it on task.Status.
-	if !success && task.Status == TaskStatusPreparing {
-		task.markTerminal(TaskStatusFailed, s.clock.Now())
+type groupAck struct {
+	groupID string
+	err     error
+}
+
+func (s *Scheduler) sendGroupAcks(namespace string, desc TaskDescriptor, kind string, acks []groupAck,
+	record func(groupID string, success bool, errMsg string) error,
+	pendingOf func(*taskSchedulerState) map[string]error,
+) {
+	for i, ack := range acks {
+		var errMsg string
+		if ack.err != nil {
+			errMsg = ack.err.Error()
+		}
+		if ackErr := record(ack.groupID, ack.err == nil, errMsg); ackErr != nil {
+			s.postCompletionAckLogger.WithSampling(func(l logrus.FieldLogger) {
+				s.loggerWithTask(namespace, desc).WithField("pending_group_count", len(acks)-i).
+					Warnf("failed to record distributed task %s acks; will retry on next tick or wake: %v", kind, ackErr)
+			})
+			return
+		}
+		func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if state := s.perTaskStateLocked(desc); state != nil {
+				delete(pendingOf(state), ack.groupID)
+			}
+		}()
 	}
 }
 
@@ -1035,18 +930,8 @@ func (s *Scheduler) runPreparationPhase(
 type swapGroupWork struct {
 	groupID  string
 	localIDs []string
-	// isSwap distinguishes barrier (OnSwapRequested) from non-barrier
-	// (OnGroupCompleted) callbacks; captured at snapshot time so the
-	// process loop has no branching dependency on task state.
-	isSwap bool
 }
 
-// runSwapPhase executes PHASE B (swap callback firing) for a single task.
-// Same lock lifecycle shape as runPreparationPhase. No outer lock inherited.
-//
-// Barrier tasks fire OnSwapRequested only after postStarted (FSM gates SWAP
-// on the cluster-wide barrier); non-barrier tasks fire OnGroupCompleted
-// mid-flight via AllGroupUnitsTerminal.
 func (s *Scheduler) runSwapPhase(
 	namespace string,
 	desc TaskDescriptor,
@@ -1057,55 +942,32 @@ func (s *Scheduler) runSwapPhase(
 		task.Status == TaskStatusFailed ||
 		task.Status == TaskStatusFinished
 
-	// Snapshot: per-group eligibility + pre-set fired marks under a
-	// deferred-Unlock closure.
 	worklist := func() []swapGroupWork {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		state := s.perTaskStateLockedOrInit(desc)
+		if state.swapPending == nil {
+			state.swapPending = task.groupSet()
+			state.swapCheck.all = true
+		}
 		var list []swapGroupWork
-		for _, groupID := range task.Groups() {
-			state := s.perTaskStateLocked(desc)
-			if state != nil && state.groupCallbackFired[groupID] {
+		for _, groupID := range state.swapCheck.take(state.swapPending) {
+			if !postStarted && !task.AllGroupUnitsTerminal(groupID) {
 				continue
 			}
-			if task.NeedsPreparationBarrier {
-				if !postStarted {
-					continue
-				}
-			} else {
-				if !postStarted && !task.AllGroupUnitsTerminal(groupID) {
-					continue
-				}
+			delete(state.swapPending, groupID)
+			if localIDs := task.LocalGroupUnitIDs(groupID, s.localNode); len(localIDs) > 0 {
+				list = append(list, swapGroupWork{groupID: groupID, localIDs: localIDs})
 			}
-			localIDs := task.LocalGroupUnitIDs(groupID, s.localNode)
-			if len(localIDs) == 0 {
-				continue
-			}
-			state = s.perTaskStateLockedOrInit(desc)
-			if state.groupCallbackFired == nil {
-				state.groupCallbackFired = map[string]bool{}
-			}
-			state.groupCallbackFired[groupID] = true
-			list = append(list, swapGroupWork{
-				groupID:  groupID,
-				localIDs: localIDs,
-				isSwap:   task.NeedsPreparationBarrier,
-			})
 		}
 		return list
 	}()
 
-	// Process without the lock.
 	groupErrors := make([]error, len(worklist))
 	for i, w := range worklist {
-		if w.isSwap {
-			groupErrors[i] = suProvider.OnSwapRequested(task, w.groupID, w.localIDs)
-		} else {
-			groupErrors[i] = suProvider.OnGroupCompleted(task, w.groupID, w.localIDs)
-		}
+		groupErrors[i] = suProvider.OnGroupCompleted(task, w.groupID, w.localIDs)
 	}
 
-	// Commit group errors + ack eligibility snapshot under deferred-Unlock.
 	type swapAckSnapshot struct {
 		eligible bool
 		success  bool
@@ -1114,48 +976,45 @@ func (s *Scheduler) runSwapPhase(
 	ackSnap := func() swapAckSnapshot {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		state := s.perTaskStateLocked(desc)
+		if state == nil {
+			return swapAckSnapshot{}
+		}
 		for i, w := range worklist {
-			groupErr := groupErrors[i]
-			state := s.perTaskStateLocked(desc)
-			if state == nil {
-				continue
-			}
-			if errors.Is(groupErr, context.Canceled) {
-				delete(state.groupCallbackFired, w.groupID)
+			if errors.Is(groupErrors[i], context.Canceled) {
+				state.swapPending[w.groupID] = struct{}{}
+				state.swapCheck.add(w.groupID)
 				s.loggerWithTask(namespace, desc).
 					WithField("groupID", w.groupID).
-					Info("SWAP callback did not complete and is retryable; a later tick or the next boot re-fires it and emits the post-completion ack")
+					Debugf("SWAP callback did not complete and is retryable; a later tick or the next boot re-fires it and emits the post-completion ack: %v", groupErrors[i])
 				continue
 			}
-			// Record nil too so the ack-emission gate can tell "fired and
-			// succeeded" from "not fired yet".
+			// Record nil too: the ack gate must tell "succeeded" from "not returned".
 			if state.postCompletionGroupErrors == nil {
 				state.postCompletionGroupErrors = map[string]error{}
 			}
-			state.postCompletionGroupErrors[w.groupID] = groupErr
+			state.postCompletionGroupErrors[w.groupID] = groupErrors[i]
+			delete(state.localGroupsOut, w.groupID)
 		}
-		ackState := s.perTaskStateLocked(desc)
-		if s.ackRecorder == nil ||
-			(ackState != nil && ackState.postCompletionAckEmitted) ||
-			task.Status == TaskStatusStarted ||
-			!s.allLocalGroupsFiredLocked(task, desc) {
+		if s.ackRecorder == nil || state.postCompletionAckEmitted || task.Status != TaskStatusSwapping {
 			return swapAckSnapshot{}
 		}
-		success, joined := s.aggregateAckErrorsLocked(task, desc)
+		// A failure is acked at once; only a success waits for every group.
+		success, joined := s.joinGroupErrors(state.postCompletionGroupErrors)
+		if success && !s.allLocalGroupsReturnedLocked(task, state) {
+			return swapAckSnapshot{}
+		}
 		return swapAckSnapshot{eligible: true, success: success, joined: joined}
 	}()
 	if !ackSnap.eligible {
 		return
 	}
-	success, joined := ackSnap.success, ackSnap.joined
 
-	// Ack RAFT-write without the lock.
 	ackErr := s.ackRecorder.RecordDistributedTaskPostCompletionAck(
 		context.Background(), namespace, task.ID, task.Version,
-		s.localNode, success, joined,
+		"", s.localNode, ackSnap.success, ackSnap.joined,
 	)
 
-	// Commit ack outcome.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ackErr != nil {
@@ -1170,18 +1029,110 @@ func (s *Scheduler) runSwapPhase(
 	if afterAckState := s.perTaskStateLocked(desc); afterAckState != nil {
 		afterAckState.postCompletionAckEmitted = true
 	}
-	// Mirrors the FSM's ack record onto the per-tick clone so later phases see it without re-listing.
 	if task.PostCompletionAcks == nil {
 		task.PostCompletionAcks = map[string]PostCompletionAck{}
 	}
 	task.PostCompletionAcks[s.localNode] = PostCompletionAck{
-		Success: success,
-		Error:   joined,
+		Success: ackSnap.success,
+		Error:   ackSnap.joined,
 		AckedAt: s.clock.Now(),
 	}
-	if !success && task.Status == TaskStatusSwapping {
+	if !ackSnap.success {
 		task.markTerminal(TaskStatusFailed, s.clock.Now())
 	}
+}
+
+func (s *Scheduler) runDecidedSwapPhase(
+	namespace string,
+	desc TaskDescriptor,
+	task *Task,
+	suProvider UnitAwareProvider,
+) {
+	worklist := func() []swapGroupWork {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		state := s.perTaskStateLockedOrInit(desc)
+		if state.swapPending == nil && task.Status.IsTerminal() {
+			state.swapPending = make(map[string]struct{}, len(task.SwapsOwed))
+			for groupID := range task.SwapsOwed {
+				state.swapPending[groupID] = struct{}{}
+			}
+			state.swapCheck.all = true
+		} else if state.swapPending == nil {
+			state.swapPending = task.groupSet()
+			state.swapCheck.all = true
+		}
+		var list []swapGroupWork
+		for _, groupID := range state.swapCheck.take(state.swapPending) {
+			if !task.GroupSwapDecided(groupID) {
+				if task.Status.IsTerminal() {
+					delete(state.swapPending, groupID)
+				}
+				continue
+			}
+			delete(state.swapPending, groupID)
+			if !task.SwapOwedBy(groupID, s.localNode) {
+				continue
+			}
+			list = append(list, swapGroupWork{groupID: groupID, localIDs: task.LocalGroupUnitIDs(groupID, s.localNode)})
+		}
+		return list
+	}()
+
+	groupErrors := make([]error, len(worklist))
+	for i, w := range worklist {
+		groupErrors[i] = suProvider.OnSwapRequested(task, w.groupID, w.localIDs)
+	}
+
+	acks := func() []groupAck {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		state := s.perTaskStateLocked(desc)
+		if state == nil {
+			return nil
+		}
+		for i, w := range worklist {
+			err := groupErrors[i]
+			if err != nil {
+				state.swapPending[w.groupID] = struct{}{}
+				state.swapCheck.add(w.groupID)
+				if errors.Is(err, context.Canceled) {
+					// Checked first so a discarded debug line spends no sampler budget.
+					if logrusext.LevelEnabled(s.logger, logrus.DebugLevel) {
+						s.relaunchLogger.WithSampling(func(logrus.FieldLogger) {
+							s.loggerWithTask(namespace, desc).WithField("groupID", w.groupID).
+								Debugf("swap of a decided group did not complete and is retryable; a later tick re-fires it: %v", err)
+						})
+					}
+				} else {
+					s.swapRetryLogger.WithSampling(func(l logrus.FieldLogger) {
+						l.WithField("taskID", desc.ID).WithField("groupID", w.groupID).WithField("node", s.localNode).
+							Errorf("swap of a decided group failed on this node; retrying it next tick: %v", err)
+					})
+				}
+				continue
+			}
+			if state.swapAcksPending == nil {
+				state.swapAcksPending = map[string]error{}
+			}
+			state.swapAcksPending[w.groupID] = nil
+		}
+		if s.ackRecorder == nil {
+			return nil
+		}
+		pending := make([]groupAck, 0, len(state.swapAcksPending))
+		for _, groupID := range slices.Sorted(maps.Keys(state.swapAcksPending)) {
+			pending = append(pending, groupAck{groupID: groupID, err: state.swapAcksPending[groupID]})
+		}
+		return pending
+	}()
+
+	s.sendGroupAcks(namespace, desc, "swap", acks,
+		func(groupID string, success bool, errMsg string) error {
+			return s.ackRecorder.RecordDistributedTaskPostCompletionAck(
+				context.Background(), namespace, task.ID, task.Version, groupID, s.localNode, success, errMsg)
+		},
+		func(state *taskSchedulerState) map[string]error { return state.swapAcksPending })
 }
 
 // runCompletedCallbackPhase fires OnTaskCompleted for a single task in
@@ -1194,8 +1145,8 @@ func (s *Scheduler) runSwapPhase(
 // see the "Idempotency contract" note at the rollback site.
 //
 // SWAPPING-path error handling (weaviate/0-weaviate-issues#297): a non-nil
-// error withholds FINISHED and retries next tick; [ErrTaskCompletionPermanent]
-// or exhausting [maxCompletedCallbackAttempts] fails the task instead.
+// error withholds FINISHED and retries on the first tick at least [retryFloor] later;
+// [ErrTaskCompletionPermanent] or exhausting [maxCompletedCallbackAttempts] fails the task instead.
 // Terminal-status errors are best-effort cleanup and never reopen the task.
 func (s *Scheduler) runCompletedCallbackPhase(
 	namespace string,
@@ -1211,7 +1162,10 @@ func (s *Scheduler) runCompletedCallbackPhase(
 		return
 	}
 	if s.ackRecorder != nil && task.Status == TaskStatusSwapping {
-		if len(task.MissingPostCompletionAckNodes()) > 0 {
+		if task.NeedsPreparationBarrier && len(task.SwapsOwed) > 0 {
+			return
+		}
+		if !task.NeedsPreparationBarrier && len(task.MissingPostCompletionAckNodes()) > 0 {
 			return
 		}
 	}
@@ -1221,7 +1175,8 @@ func (s *Scheduler) runCompletedCallbackPhase(
 	alreadyFired := func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if phase2State := s.perTaskStateLocked(desc); phase2State != nil && phase2State.completedCallbackFired {
+		if phase2State := s.perTaskStateLocked(desc); phase2State != nil &&
+			(phase2State.completedCallbackFired || s.clock.Now().Before(phase2State.completedCallbackRetryAt)) {
 			return true
 		}
 		s.perTaskStateLockedOrInit(desc).completedCallbackFired = true
@@ -1260,8 +1215,6 @@ func (s *Scheduler) runCompletedCallbackPhase(
 		return
 	}
 
-	// Clear the fired mark so the next tick re-fires; a permanent error fails
-	// now, a transient one only once the retry budget is exhausted.
 	failMsg := func() string {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1273,21 +1226,20 @@ func (s *Scheduler) runCompletedCallbackPhase(
 		}
 		state.completedCallbackFired = false
 		state.completedCallbackAttempts++
+		state.completedCallbackRetryAt = s.clock.Now().Add(retryFloor)
 		permanent := errors.Is(cbErr, ErrTaskCompletionPermanent)
 		if permanent || state.completedCallbackAttempts >= maxCompletedCallbackAttempts {
 			return cbErr.Error()
 		}
 		s.loggerWithTask(namespace, desc).
-			Warnf("OnTaskCompleted failed (attempt %d/%d); withholding finalize, will retry next tick: %v",
-				state.completedCallbackAttempts, maxCompletedCallbackAttempts, cbErr)
+			Warnf("OnTaskCompleted failed (attempt %d/%d); withholding finalize, will retry after %s: %v",
+				state.completedCallbackAttempts, maxCompletedCallbackAttempts, retryFloor, cbErr)
 		return ""
 	}()
 	if failMsg == "" {
 		return
 	}
 
-	// Fired mark stays cleared so a failed MarkDistributedTaskFailed call
-	// retries next tick (idempotent at the FSM layer).
 	if s.taskFinalizer == nil {
 		return
 	}
@@ -1295,11 +1247,11 @@ func (s *Scheduler) runCompletedCallbackPhase(
 		context.Background(), namespace, task.ID, task.Version, failMsg,
 	); err != nil {
 		s.loggerWithTask(namespace, desc).
-			Warnf("failed to mark distributed task failed after OnTaskCompleted error; will retry on next tick: %v", err)
+			Warnf("failed to mark distributed task failed after OnTaskCompleted error; will retry after %s: %v", retryFloor, err)
 		return
 	}
 	s.loggerWithTask(namespace, desc).
-		Errorf("distributed task transitioned to FAILED: OnTaskCompleted did not succeed: %s", failMsg)
+		Errorf("distributed task marked FAILED, or FINISHED if its cutover write landed: OnTaskCompleted did not succeed: %s", failMsg)
 }
 
 // finalizeWork captures one finalize-phase task identity. Populated under
@@ -1362,8 +1314,10 @@ func (s *Scheduler) runFinalizePhase(
 		if finErr == nil {
 			continue
 		}
-		s.loggerWithTask(namespace, w.desc).
-			Warnf("failed to mark distributed task finalized; will retry on next tick or wake: %v", finErr)
+		s.finalizeLogger.WithSampling(func(logrus.FieldLogger) {
+			s.loggerWithTask(namespace, w.desc).
+				Warnf("failed to mark distributed task finalized; will retry on next tick or wake: %v", finErr)
+		})
 		// Clearing completedCallbackFired re-fires OnTaskCompleted next tick;
 		// safe now that [UnitAwareProvider.OnTaskCompleted] requires idempotency.
 		if providerIsUnitAware {
@@ -1374,20 +1328,30 @@ func (s *Scheduler) runFinalizePhase(
 	}
 }
 
-func (s *Scheduler) listTasks(ctx context.Context) (map[string]map[TaskDescriptor]*Task, error) {
-	tasksByNamespace, err := s.taskLister.ListDistributedTasks(ctx)
-	if err != nil {
+func (s *Scheduler) listTasks() (map[string]map[TaskDescriptor]*Task, error) {
+	if err := s.taskSource.UpdateTaskCopy(&s.taskCopy); err != nil {
 		return nil, fmt.Errorf("list distributed tasks: %w", err)
 	}
+	s.mergeChanged(s.taskCopy.takeChanged())
+	return s.taskCopy.Tasks(), nil
+}
 
-	result := make(map[string]map[TaskDescriptor]*Task, len(tasksByNamespace))
-	for namespace, tasks := range tasksByNamespace {
-		result[namespace] = make(map[TaskDescriptor]*Task, len(tasks))
-		for _, task := range tasks {
-			result[namespace][task.TaskDescriptor] = task
+// mergeChanged skips a task with no scheduler state yet, whose phases start by checking every group.
+func (s *Scheduler) mergeChanged(changed map[TaskDescriptor]*changedGroups) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for desc, groups := range changed {
+		state := s.perTaskStateLocked(desc)
+		if state == nil {
+			continue
+		}
+		if len(state.prepPending) > 0 {
+			state.prepCheck.merge(groups)
+		}
+		if len(state.swapPending) > 0 {
+			state.swapCheck.merge(groups)
 		}
 	}
-	return result, nil
 }
 
 // recordRunningTaskHandleLocked stores a freshly-launched task handle in
@@ -1434,67 +1398,17 @@ func (s *Scheduler) loggerWithTask(namespace string, taskDesc TaskDescriptor) *l
 	})
 }
 
-// allLocalGroupsFiredLocked returns true iff every group of the task
-// for which this node has at least one local unit has had its
-// OnGroupCompleted fire on THIS scheduler instance (i.e.
-// s.groupCallbackFired[desc][groupID] == true). Caller must hold s.mu.
-//
-// Used as the gating predicate for emitting the per-node post-completion
-// ack: we only ack after every relevant local group has fired, so the
-// aggregated success/error reflects the full local picture for the task.
-//
-// Groups in which this node has zero local units are skipped — those
-// groups' OnGroupCompleted only fires on the nodes that own units in
-// them, so this node never has anything to ack for them.
-func (s *Scheduler) allLocalGroupsFiredLocked(task *Task, desc TaskDescriptor) bool {
-	state := s.perTaskStateLocked(desc)
-	for _, groupID := range task.Groups() {
-		localIDs := task.LocalGroupUnitIDs(groupID, s.localNode)
-		if len(localIDs) == 0 {
-			continue
-		}
-		if state == nil || !state.groupCallbackFired[groupID] {
-			return false
+// allLocalGroupsReturnedLocked builds localGroupsOut once per task version. A non-barrier task loses no group, so the set only shrinks.
+func (s *Scheduler) allLocalGroupsReturnedLocked(task *Task, state *taskSchedulerState) bool {
+	if state.localGroupsOut == nil {
+		state.localGroupsOut = map[string]struct{}{}
+		for _, groupID := range task.Groups() {
+			if _, returned := state.postCompletionGroupErrors[groupID]; !returned && task.groupHasUnitOn(groupID, s.localNode) {
+				state.localGroupsOut[groupID] = struct{}{}
+			}
 		}
 	}
-	return true
-}
-
-// allLocalGroupsPreparationFiredLocked — PREP counterpart to allLocalGroupsFiredLocked.
-// Gates per-node RecordPreparationCompleteAck emission. Caller must hold s.mu.
-func (s *Scheduler) allLocalGroupsPreparationFiredLocked(task *Task, desc TaskDescriptor) bool {
-	state := s.perTaskStateLocked(desc)
-	for _, groupID := range task.Groups() {
-		localIDs := task.LocalGroupUnitIDs(groupID, s.localNode)
-		if len(localIDs) == 0 {
-			continue
-		}
-		if state == nil || !state.preparationCallbackFired[groupID] {
-			return false
-		}
-	}
-	return true
-}
-
-// aggregateAckErrorsLocked returns (success, joined-error-message) for
-// THIS node's OnGroupCompleted results captured in
-// postCompletionGroupErrors[desc]. Caller must hold s.mu.
-func (s *Scheduler) aggregateAckErrorsLocked(task *Task, desc TaskDescriptor) (bool, string) {
-	state := s.perTaskStateLocked(desc)
-	if state == nil {
-		return true, ""
-	}
-	return s.joinGroupErrors(state.postCompletionGroupErrors)
-}
-
-// aggregatePreparationAckErrorsLocked — PREP counterpart to aggregateAckErrorsLocked.
-// Caller must hold s.mu.
-func (s *Scheduler) aggregatePreparationAckErrorsLocked(task *Task, desc TaskDescriptor) (bool, string) {
-	state := s.perTaskStateLocked(desc)
-	if state == nil {
-		return true, ""
-	}
-	return s.joinGroupErrors(state.preparationCompletionGroupErrors)
+	return len(state.localGroupsOut) == 0
 }
 
 // maxReportedGroupErrors bounds the ack error (stored in the RAFT log and

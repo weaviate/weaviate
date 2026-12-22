@@ -196,6 +196,9 @@ type fakeHandler struct {
 
 func (f *fakeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	assert.Equal(f.t, http.MethodPost, r.Method)
+	assert.Equal(f.t, "application/json", r.Header.Get("Content-Type"))
+	assert.Equal(f.t, "token", r.Header.Get("Authorization"))
+	assert.NotEmpty(f.t, r.Header.Get("X-Weaviate-Cluster-Url"))
 
 	if f.serverError != nil {
 		embeddingError := map[string]interface{}{

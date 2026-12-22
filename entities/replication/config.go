@@ -21,6 +21,8 @@ import (
 // individual class
 type GlobalConfig struct {
 	AsyncReplicationDisabled *runtime.DynamicValue[bool] `json:"async_replication_disabled" yaml:"async_replication_disabled"`
+	// AsyncReplicationInMaintenanceEnabled lets async replication run in and out of a node in maintenance mode.
+	AsyncReplicationInMaintenanceEnabled *runtime.DynamicValue[bool] `json:"async_replication_in_maintenance_enabled" yaml:"async_replication_in_maintenance_enabled"`
 
 	// Async replication knobs. A zero value means "not configured at the cluster
 	// level"; the per-class API override (or the hardcoded code default) takes
@@ -48,13 +50,14 @@ type GlobalConfig struct {
 	AsyncReplicationRootPrefilterBatchSize *runtime.DynamicValue[int] `json:"async_replication_root_prefilter_batch_size" yaml:"async_replication_root_prefilter_batch_size"`
 	// MinimumFactor can enforce replication. For example, with MinimumFactor set
 	// to 2, users can no longer create classes with a factor of 1, therefore
-	// forcing them to have replicated classes.
+	// forcing them to have replicated classes. With NAMESPACES_ENABLED it also
+	// refuses a namespace create or update whose home_nodes is shorter than it.
 	MinimumFactor int `json:"minimum_factor" yaml:"minimum_factor"`
 
-	// MaximumFactor caps the replication factor allowed on any class. A value
-	// <= 0 means "no cap". Set via REPLICATION_MAXIMUM_FACTOR. Used by the
-	// usage-limits guardrails: when any object/tenant/shard cap is set,
-	// MaximumFactor must be 1 (only the RF=1 deployment shape is supported).
+	// MaximumFactor caps the replication factor allowed on any class, set via
+	// REPLICATION_MAXIMUM_FACTOR. A value <= 0 means "no cap". With
+	// NAMESPACES_ENABLED, a namespace create without home_nodes picks this many
+	// home nodes, and a value <= 0 refuses that create.
 	MaximumFactor int `json:"maximum_factor" yaml:"maximum_factor"`
 
 	DeletionStrategy string `json:"deletion_strategy" yaml:"deletion_strategy"`

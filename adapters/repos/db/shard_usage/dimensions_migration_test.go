@@ -248,11 +248,11 @@ func TestMigrateDimensionsBucketToRoaringSet_UsageUnchanged(t *testing.T) {
 		},
 		{{targetVector: "text", dims: 384, docIDs: []uint64{2}, remove: true}},
 	})
-	targetVectors := map[string]int{"": 0, "text": 0, "texts": 2560, "missing": 0}
+	targetVectors := map[string]ScanOpts{"": {}, "text": {}, "texts": {EncodedDimensions: 2560}, "missing": {}}
 
 	before, err := CalculateUnloadedDimensionsUsageAll(ctx, logger, indexPath, migrationTestShard, targetVectors)
 	require.NoError(t, err)
-	require.Equal(t, types.Dimensionality{Dimensions: 384, Count: 2}, before["text"].Raw)
+	require.Equal(t, []types.Dimensionality{{Dimensions: 384, Count: 2}}, before["text"].Rows)
 
 	migrated, err := MigrateDimensionsBucketToRoaringSet(ctx, logger, indexPath, migrationTestShard)
 	require.NoError(t, err)
@@ -417,7 +417,7 @@ func TestRecoverDimensionsBucketMigration(t *testing.T) {
 func TestCalculateUnloadedDimensionsUsage_RecoversInterruptedMigration(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	ctx := context.Background()
-	expected := types.Dimensionality{Dimensions: 128, Count: 3}
+	expected := []types.Dimensionality{{Dimensions: 128, Count: 3}}
 
 	interrupt := func(t *testing.T) string {
 		indexPath := t.TempDir()
@@ -434,17 +434,17 @@ func TestCalculateUnloadedDimensionsUsage_RecoversInterruptedMigration(t *testin
 
 	t.Run("single target vector", func(t *testing.T) {
 		indexPath := interrupt(t)
-		dimensionality, err := CalculateUnloadedDimensionsUsage(ctx, logger, indexPath, migrationTestShard, "text")
+		scan, err := CalculateUnloadedDimensionsUsage(ctx, logger, indexPath, migrationTestShard, "text", ScanOpts{})
 		require.NoError(t, err)
-		assert.Equal(t, expected, dimensionality)
+		assert.Equal(t, expected, scan.Rows)
 		requireNoMigrationLeftovers(t, indexPath)
 	})
 
 	t.Run("all target vectors", func(t *testing.T) {
 		indexPath := interrupt(t)
-		scans, err := CalculateUnloadedDimensionsUsageAll(ctx, logger, indexPath, migrationTestShard, map[string]int{"text": 0})
+		scans, err := CalculateUnloadedDimensionsUsageAll(ctx, logger, indexPath, migrationTestShard, map[string]ScanOpts{"text": {}})
 		require.NoError(t, err)
-		assert.Equal(t, expected, scans["text"].Raw)
+		assert.Equal(t, expected, scans["text"].Rows)
 		requireNoMigrationLeftovers(t, indexPath)
 	})
 }
@@ -556,9 +556,9 @@ func TestPrepareDimensionsBucket_LeftoverCannotBeRemoved(t *testing.T) {
 				assert.GreaterOrEqual(t, unremoved, 2, "a leftover that cannot be removed is logged on every load, not failed on")
 			}
 
-			usage, err := CalculateUnloadedDimensionsUsage(ctx, logger, indexPath, migrationTestShard, "text")
+			usage, err := CalculateUnloadedDimensionsUsage(ctx, logger, indexPath, migrationTestShard, "text", ScanOpts{})
 			require.NoError(t, err)
-			assert.Equal(t, 3*128, usage.Count*usage.Dimensions, "the bucket in use must be left as it was")
+			assert.Equal(t, 3*128, usage.TotalDimensions(), "the bucket in use must be left as it was")
 		})
 	}
 }

@@ -1566,7 +1566,7 @@ func testBatchDeleteObjectsJourney(repo *DB, queryMaximumResults int64) func(t *
 func storedObjectCount(t *testing.T, repo *DB, className string) int {
 	t.Helper()
 
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, index)
 
 	stored := 0

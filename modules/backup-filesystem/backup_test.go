@@ -23,6 +23,9 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/entities/backup"
+	"github.com/weaviate/weaviate/entities/moduletools"
 )
 
 func TestBackend_StoreBackup(t *testing.T) {
@@ -58,7 +61,42 @@ func TestBackend_StoreBackup(t *testing.T) {
 	})
 }
 
+func TestInitAllowedPaths(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     string
+		want    []string
+		wantErr bool
+	}{
+		{name: "empty allows only the backups path"},
+		{name: "spaces and trailing comma are cleaned", env: " /mnt/a , /mnt/b/../c/ ,", want: []string{"/mnt/a", "/mnt/c"}},
+		{name: "relative entry fails", env: "/mnt/a,mnt/b", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(backupsPathName, t.TempDir())
+			t.Setenv(allowedPathsName, tt.env)
+			params := moduletools.NewMockModuleInitParams(t)
+			params.EXPECT().GetLogger().Return(logrus.New())
+			params.EXPECT().GetDataPath().Return(t.TempDir())
+
+			m := New()
+			err := m.Init(context.Background(), params)
+			if tt.wantErr {
+				require.ErrorContains(t, err, allowedPathsName)
+				return
+			}
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tt.want, m.allowedPaths)
+		})
+	}
+}
+
 func TestResolvePath(t *testing.T) {
+	root := t.TempDir()
+	allowed := filepath.Join(t.TempDir(), "allowed")
+	outside := t.TempDir()
+
 	tests := []struct {
 		name         string
 		backupsPath  string
@@ -66,39 +104,36 @@ func TestResolvePath(t *testing.T) {
 		wantPath     string
 		wantErr      string
 	}{
-		{
-			name:        "uses config path when no override",
-			backupsPath: "/var/backups",
-			wantPath:    "/var/backups",
-		},
-		{
-			name:         "override replaces config path",
-			backupsPath:  "/var/backups",
-			overridePath: "/tmp/exports",
-			wantPath:     "/tmp/exports",
-		},
-		{
-			name:    "empty config path without override returns error",
-			wantErr: "backup path must not be empty",
-		},
-		{
-			name:         "empty config path with override succeeds",
-			overridePath: "/tmp/exports",
-			wantPath:     "/tmp/exports",
-		},
+		{name: "empty override uses the root", backupsPath: root, wantPath: root},
+		{name: "relative override stays inside the root", backupsPath: root, overridePath: "a/b", wantPath: filepath.Join(root, "a", "b")},
+		{name: "relative override whose name starts with dots", backupsPath: root, overridePath: "..nightly", wantPath: filepath.Join(root, "..nightly")},
+		{name: "relative override escapes the root", backupsPath: root, overridePath: "../x", wantErr: `"../x"`},
+		{name: "relative override escapes through a subdir", backupsPath: root, overridePath: "a/../../x", wantErr: `"a/../../x"`},
+		{name: "absolute override equal to the root", backupsPath: root, overridePath: root, wantPath: root},
+		{name: "absolute override under the root", backupsPath: root, overridePath: root + "/a/./b", wantPath: filepath.Join(root, "a", "b")},
+		{name: "absolute override dot-dot out of the root", backupsPath: root, overridePath: root + "/../x", wantErr: "/../x"},
+		{name: "absolute override under an allowed root", backupsPath: root, overridePath: allowed + "/a", wantPath: filepath.Join(allowed, "a")},
+		{name: "absolute override sharing a prefix with an allowed root", backupsPath: root, overridePath: allowed + "-x", wantErr: allowed + "-x"},
+		{name: "absolute override outside every root", backupsPath: root, overridePath: outside, wantErr: outside},
+		{name: "export backend trusts the override", overridePath: outside, wantPath: outside},
+		{name: "export backend without override fails", wantErr: "backup path must not be empty"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m := &Module{backupsPath: tt.backupsPath}
+			m := &Module{backupsPath: tt.backupsPath, allowedPaths: []string{allowed}}
 			p, err := m.resolvePath(tt.overridePath)
 			if tt.wantErr != "" {
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), tt.wantErr)
-			} else {
-				require.NoError(t, err)
-				assert.Equal(t, tt.wantPath, p)
+				require.ErrorContains(t, err, tt.wantErr)
+				if tt.backupsPath != "" {
+					assert.True(t, errors.As(err, &backup.ErrUnprocessable{}), "want 422, got %v", err)
+					assert.Equal(t, filepath.Join(tt.overridePath, "id"), m.HomeDir("id", "", tt.overridePath))
+				}
+				return
 			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantPath, p)
+			assert.Equal(t, filepath.Join(tt.wantPath, "id"), m.HomeDir("id", "", tt.overridePath))
 		})
 	}
 }
@@ -213,4 +248,76 @@ func TestWriteStoresOnlyCompleteFiles(t *testing.T) {
 			require.ErrorIs(t, err, os.ErrNotExist, "temp file must not survive the write")
 		})
 	}
+}
+
+type bufWriteCloser struct{ bytes.Buffer }
+
+func (*bufWriteCloser) Close() error { return nil }
+
+func TestObjectPathStaysInsideRoot(t *testing.T) {
+	setup := func(t *testing.T) (string, *Module) {
+		root := t.TempDir()
+		backups := filepath.Join(root, "backups")
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "escape", "node1"), os.ModePerm))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "secret.tar"), []byte("secret"), os.ModePerm))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "escape", "node1", "chunk"), []byte("secret"), os.ModePerm))
+		return root, &Module{backupsPath: backups, logger: logrus.New()}
+	}
+	reads := []struct{ name, backupID, key string }{
+		{name: "key", backupID: "base/node1", key: "../../../secret.tar"},
+		{name: "backup id", backupID: "../escape/node1", key: "chunk"},
+		{name: "absolute key", backupID: "base/node1", key: "/secret.tar"},
+		{name: "empty key", backupID: "base/node1", key: ""},
+	}
+	for _, tc := range reads {
+		t.Run("read "+tc.name, func(t *testing.T) {
+			_, m := setup(t)
+			w := &bufWriteCloser{}
+			_, err := m.Read(context.Background(), tc.backupID, tc.key, "", "", w)
+			require.Error(t, err)
+			assert.False(t, errors.As(err, &backup.ErrNotFound{}))
+			assert.Zero(t, w.Len())
+
+			got, err := m.GetObject(context.Background(), tc.backupID, tc.key, "", "")
+			require.Error(t, err)
+			assert.False(t, errors.As(err, &backup.ErrNotFound{}))
+			assert.Empty(t, got)
+		})
+	}
+
+	writes := []struct{ name, backupID, key string }{
+		{name: "backup id", backupID: "../x", key: "k"},
+		{name: "key", backupID: "id", key: "../../x"},
+		{name: "nested key", backupID: "id", key: "Class/../../../x"},
+	}
+	for _, tc := range writes {
+		t.Run("write "+tc.name, func(t *testing.T) {
+			root, m := setup(t)
+			_, err := m.Write(context.Background(), tc.backupID, tc.key, "", "",
+				&stubReader{payload: bytes.NewReader([]byte("evil"))})
+			require.Error(t, err)
+			require.Error(t, m.PutObject(context.Background(), tc.backupID, tc.key, "", "", []byte("evil")))
+			_, err = os.Stat(filepath.Join(root, "x"))
+			require.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
+
+	t.Run("canonical paths round-trip", func(t *testing.T) {
+		_, m := setup(t)
+		ctx := context.Background()
+		_, err := m.Write(ctx, "id/node1", "Class/chunk-1", "", "", &stubReader{payload: bytes.NewReader([]byte("data"))})
+		require.NoError(t, err)
+		w := &bufWriteCloser{}
+		_, err = m.Read(ctx, "id/node1", "Class/chunk-1", "", "", w)
+		require.NoError(t, err)
+		assert.Equal(t, "data", w.String())
+
+		require.NoError(t, m.PutObject(ctx, "id/node1", "backup.json", "", "", []byte("{}")))
+		got, err := m.GetObject(ctx, "id/node1", "backup.json", "", "")
+		require.NoError(t, err)
+		assert.Equal(t, "{}", string(got))
+
+		_, err = m.GetObject(ctx, "id/node1", "missing.json", "", "")
+		assert.True(t, errors.As(err, &backup.ErrNotFound{}))
+	})
 }

@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -35,7 +34,6 @@ import (
 	"github.com/weaviate/weaviate/entities/modelsext"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
-	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
@@ -51,23 +49,21 @@ var (
 )
 
 type Provider struct {
-	vectorsLock               sync.RWMutex
-	registered                map[string]modulecapabilities.Module
-	altNames                  map[string]string
-	schemaGetter              local.ClassReader
-	hasMultipleVectorizers    bool
-	targetVectorNameValidator *regexp.Regexp
-	logger                    logrus.FieldLogger
-	cfg                       config.Config
+	vectorsLock            sync.RWMutex
+	registered             map[string]modulecapabilities.Module
+	altNames               map[string]string
+	schemaGetter           local.ClassReader
+	hasMultipleVectorizers bool
+	logger                 logrus.FieldLogger
+	cfg                    config.Config
 }
 
 func NewProvider(logger logrus.FieldLogger, cfg config.Config) *Provider {
 	return &Provider{
-		registered:                map[string]modulecapabilities.Module{},
-		altNames:                  map[string]string{},
-		targetVectorNameValidator: regexp.MustCompile(`^` + schema.TargetVectorNameRegex + `$`),
-		logger:                    logger,
-		cfg:                       cfg,
+		registered: map[string]modulecapabilities.Module{},
+		altNames:   map[string]string{},
+		logger:     logger,
+		cfg:        cfg,
 	}
 }
 
@@ -1138,6 +1134,10 @@ func (p *Provider) GetMeta() (map[string]interface{}, error) {
 	metaInfos := map[string]interface{}{}
 	for _, module := range p.GetAll() {
 		if c, ok := module.(modulecapabilities.MetaProvider); ok {
+			if p.cfg.RedactInternals && module.Type() == modulecapabilities.Backup {
+				metaInfos[module.Name()] = map[string]interface{}{}
+				continue
+			}
 			meta, err := c.MetaInfo()
 			if err != nil {
 				metaInfos[module.Name()] = map[string]interface{}{

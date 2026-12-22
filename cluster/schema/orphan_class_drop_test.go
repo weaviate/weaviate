@@ -34,6 +34,8 @@ type recordingIndexer struct {
 	Indexer
 
 	deleted  []string
+	warned   [][]string
+	events   []string
 	frozen   map[string]bool
 	dropErr  error
 	onReload func([]command.UpdateClassRequest)
@@ -41,6 +43,7 @@ type recordingIndexer struct {
 
 func (r *recordingIndexer) DropOrphanedClass(_ context.Context, class string, hasFrozen bool) error {
 	r.deleted = append(r.deleted, class)
+	r.events = append(r.events, "drop")
 	if r.frozen == nil {
 		r.frozen = map[string]bool{}
 	}
@@ -55,6 +58,11 @@ func (r *recordingIndexer) ReloadLocalDB(_ context.Context, all []command.Update
 		r.onReload(all)
 	}
 	return nil
+}
+
+func (r *recordingIndexer) WarnUnownedIndexDirs(_ context.Context, classes []string) {
+	r.warned = append(r.warned, classes)
+	r.events = append(r.events, "warn")
 }
 
 func addClass(t *testing.T, sm *SchemaManager, class string) {
@@ -168,7 +176,7 @@ func TestReloadDropsClassesTheSchemaNoLongerNames(t *testing.T) {
 			idx := &recordingIndexer{}
 			parser := fakes.NewMockParser()
 			parser.On("ParseClass", mock.Anything).Return(nil)
-			sm := NewSchemaManager("node1", idx, parser, prometheus.NewPedanticRegistry(), logrus.New())
+			sm := NewSchemaManager("node1", idx, parser, nil, prometheus.NewPedanticRegistry(), logrus.New())
 
 			tt.seed(t, sm)
 			sm.ReloadDBFromSchema(context.Background())
@@ -185,7 +193,7 @@ func TestMetadataOnlyNodesRecordNoOrphans(t *testing.T) {
 	parser := fakes.NewMockParser()
 	parser.On("ParseClass", mock.Anything).Return(nil)
 	idx := &recordingIndexer{}
-	sm := NewSchemaManager("node1", idx, parser, prometheus.NewPedanticRegistry(), logrus.New())
+	sm := NewSchemaManager("node1", idx, parser, nil, prometheus.NewPedanticRegistry(), logrus.New())
 	sm.SetMetadataOnly(true)
 
 	addClass(t, sm, "Orphan")
@@ -203,7 +211,7 @@ func TestFailedDropIsRetriedOnTheNextReload(t *testing.T) {
 	parser := fakes.NewMockParser()
 	parser.On("ParseClass", mock.Anything).Return(nil)
 	idx := &recordingIndexer{dropErr: errors.New("disk gone")}
-	sm := NewSchemaManager("node1", idx, parser, prometheus.NewPedanticRegistry(), logrus.New())
+	sm := NewSchemaManager("node1", idx, parser, nil, prometheus.NewPedanticRegistry(), logrus.New())
 
 	addClass(t, sm, "Orphan")
 	deleteClassSchemaOnly(t, sm, "Orphan")
@@ -253,7 +261,7 @@ func TestRestoreCarriesTheFrozenFlag(t *testing.T) {
 	parser := fakes.NewMockParser()
 	parser.On("ParseClass", mock.Anything).Return(nil)
 	idx := &recordingIndexer{}
-	sm := NewSchemaManager("node1", idx, parser, prometheus.NewPedanticRegistry(), logrus.New())
+	sm := NewSchemaManager("node1", idx, parser, nil, prometheus.NewPedanticRegistry(), logrus.New())
 
 	addFrozenTenantClass(t, sm, "Frozen")
 	addClass(t, sm, "Hot")
@@ -352,7 +360,7 @@ func TestReloadNeverDropsAClassThatDiffersOnlyByCase(t *testing.T) {
 			idx := &recordingIndexer{}
 			parser := fakes.NewMockParser()
 			parser.On("ParseClass", mock.Anything).Return(nil)
-			sm := NewSchemaManager("node1", idx, parser, prometheus.NewPedanticRegistry(), logrus.New())
+			sm := NewSchemaManager("node1", idx, parser, nil, prometheus.NewPedanticRegistry(), logrus.New())
 
 			tt.seed(t, sm)
 			sm.ReloadDBFromSchema(context.Background())
@@ -360,4 +368,22 @@ func TestReloadNeverDropsAClassThatDiffersOnlyByCase(t *testing.T) {
 			require.ElementsMatch(t, tt.wantDeleted, idx.deleted)
 		})
 	}
+}
+
+// TestReloadWarnsAboutUnownedDirsAfterDropping pins that the unowned-directory
+// scan sees the current schema's classes, and runs after orphans are dropped so
+// their data is not reported.
+func TestReloadWarnsAboutUnownedDirsAfterDropping(t *testing.T) {
+	idx := &recordingIndexer{}
+	parser := fakes.NewMockParser()
+	parser.On("ParseClass", mock.Anything).Return(nil)
+	sm := NewSchemaManager("node1", idx, parser, nil, prometheus.NewPedanticRegistry(), logrus.New())
+
+	addClass(t, sm, "Kept")
+	addClass(t, sm, "Orphan")
+	deleteClassSchemaOnly(t, sm, "Orphan")
+	sm.ReloadDBFromSchema(context.Background())
+
+	require.Equal(t, []string{"drop", "warn"}, idx.events)
+	require.Equal(t, [][]string{{"Kept"}}, idx.warned)
 }

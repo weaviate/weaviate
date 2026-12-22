@@ -59,7 +59,8 @@ func TestTargetHostAddrsForShardBufferReuse(t *testing.T) {
 	nodeResolver.EXPECT().NodeHostname(local).Return("10.0.0.1:8080", true)
 
 	finder := NewFinder(class, mr, nodeResolver, local,
-		NewMockRClient(t), metrics, logger, func() string { return "" })
+		NewMockRClient(t),
+		nil, metrics, logger, func() string { return "" })
 
 	first, err := finder.targetHostAddrsForShard("s1", nil)
 	require.NoError(t, err)

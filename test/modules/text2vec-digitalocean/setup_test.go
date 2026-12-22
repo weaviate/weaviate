@@ -47,6 +47,7 @@ func createSingleNodeEnvironment(ctx context.Context, apiKey string,
 func composeModules(apiKey string) (composeModules *docker.Compose) {
 	composeModules = docker.New().
 		WithText2VecDigitalOcean(apiKey).
-		WithWeaviateEnv("MODULES_CLIENT_TIMEOUT", "120s")
+		WithWeaviateEnv("MODULES_CLIENT_TIMEOUT", "120s").
+		WithWeaviateEnv("DIGITALOCEAN_TEXT2VEC_DEFAULT_MODEL", "bge-m3")
 	return composeModules
 }

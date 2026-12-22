@@ -179,7 +179,7 @@ func setupStopwordPresetRepo(t *testing.T, useBlockMaxWAND bool) (*DB, *fakeSche
 }
 
 func runStopwordPresetTests(t *testing.T, repo *DB, props []string) {
-	idx := repo.GetIndex("StopwordPresetClass")
+	idx := repo.GetIndex(context.Background(), "StopwordPresetClass")
 	require.NotNil(t, idx)
 
 	addit := additional.Properties{}

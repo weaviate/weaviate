@@ -27,6 +27,11 @@ type ShardInvertedReindexTask_SpecifiedIndex struct {
 	classNamesWithPropertyNames map[string]map[string]struct{}
 }
 
+func (t *ShardInvertedReindexTask_SpecifiedIndex) appliesToClass(className string) bool {
+	_, ok := t.classNamesWithPropertyNames[className]
+	return ok
+}
+
 func (t *ShardInvertedReindexTask_SpecifiedIndex) GetPropertiesToReindex(ctx context.Context,
 	shard ShardLike,
 ) ([]ReindexableProperty, error) {

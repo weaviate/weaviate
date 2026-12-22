@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/entities/modelsext"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	vectorindexcommon "github.com/weaviate/weaviate/entities/vectorindex/common"
@@ -30,16 +32,18 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/flat"
 	enthfresh "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
-	"golang.org/x/exp/maps"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted/stopwords"
 	"github.com/weaviate/weaviate/adapters/repos/db/ttl"
 	"github.com/weaviate/weaviate/cluster/proto/api"
+	clusterUtils "github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/classcache"
 	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/replication"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/tokenizer"
@@ -154,6 +158,9 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	}
 
 	for _, prop := range cls.Properties {
+		if err := schema.ValidateReservedPropertyNameIgnoringCase(prop.Name); err != nil {
+			return nil, 0, err
+		}
 		if err := schema.ValidateReservedPropertyNameSuffix(prop.Name); err != nil {
 			return nil, 0, err
 		}
@@ -172,6 +179,9 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 	}
 
 	if err := h.validateCanAddClass(ctx, cls, originalClassName, classGetterWithAuth, true); err != nil {
+		return nil, 0, err
+	}
+	if err := h.validateMuveraSettings(cls, nil); err != nil {
 		return nil, 0, err
 	}
 	// migrate only after validation in completed
@@ -212,16 +222,15 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 		}
 	}
 
-	candidates, err := h.namespaceCandidates(cls.Class)
+	candidates, err := h.namespaceCandidates(cls.Class, cls.ReplicationConfig.Factor)
 	if err != nil {
 		return nil, 0, err
 	}
 	shardingCfg := cls.ShardingConfig.(shardingcfg.Config)
 	if h.config.Namespaces.Enabled && !schema.MultiTenancyEnabled(cls) {
-		// Cap shard count to the candidate list; otherwise the parser's
-		// nodeCount default would have initPhysical place duplicate shards
-		// on the single home_node.
-		shardingCfg.DesiredCount = len(candidates)
+		// A namespaced class has one shard, and InitState puts its replicas on
+		// the first factor nodes namespaceCandidates returned.
+		shardingCfg.DesiredCount = 1
 		shardingCfg.DesiredVirtualCount = shardingCfg.DesiredCount * shardingCfg.VirtualPerPhysical
 		shardingCfg.ActualCount = shardingCfg.DesiredCount
 		shardingCfg.ActualVirtualCount = shardingCfg.DesiredVirtualCount
@@ -241,6 +250,12 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 				return nil, 0, usagelimits.NewLimitExceededError(
 					h.errorMessageTemplate(), usagelimits.LimitShards, int64(shardCap))
 			}
+		}
+	}
+
+	if !schema.MultiTenancyEnabled(cls) {
+		if err := shardingCfg.ValidateForCreate(); err != nil {
+			return nil, 0, err
 		}
 	}
 
@@ -280,31 +295,64 @@ func rejectExplicitMultiShardOnNamespacedClass(shardingConfig any) error {
 	return nil
 }
 
-// namespaceCandidates returns the storage-candidate list for placing
-// qualifiedClass's shards. On NS-disabled clusters it returns the full
-// cluster candidates; on NS-enabled clusters it returns
-// [namespace.home_node] so every shard pins to that one node.
-func (h *Handler) namespaceCandidates(qualifiedClass string) ([]string, error) {
+// namespaceCandidates returns every home node that is a storage candidate, in
+// storage-candidate order, or every storage candidate with namespaces disabled.
+// It refuses when fewer than factor home nodes are storage candidates.
+func (h *Handler) namespaceCandidates(qualifiedClass string, factor int64) ([]string, error) {
 	if !h.config.Namespaces.Enabled {
 		return h.membership.StorageCandidates(), nil
 	}
+	factor = max(factor, 1)
 	ns := namespacing.NamespaceFromQualified(qualifiedClass)
 	if ns == "" {
 		return nil, fmt.Errorf("expected namespace-qualified class name, got %q", qualifiedClass)
 	}
+	logger := h.logger.WithField("namespace", ns)
+	refuse := func(entry logrus.FieldLogger, err error) ([]string, error) {
+		entry.Warnf("refusing shard placement: %v", err)
+		return nil, err
+	}
 	got, ok := h.namespacesExister.GetNamespace(ns)
 	if !ok {
-		return nil, fmt.Errorf("namespace %q not found", ns)
+		return refuse(logger, errors.New("namespace not found"))
 	}
-	homeNode := got.Primary()
-	if homeNode == "" {
-		return nil, fmt.Errorf("namespace %q has no home_node; refusing placement", ns)
+	if err := h.checkNamespaceFactor(got, factor); err != nil {
+		return nil, err
 	}
 	candidates := h.membership.StorageCandidates()
-	if !slices.Contains(candidates, homeNode) {
-		return nil, fmt.Errorf("namespace %q home_node %q is not a current storage candidate", ns, homeNode)
+	placed := got.PlacementNodes(candidates)
+	if int64(len(placed)) < factor {
+		missing := got.MissingHomeNodes(candidates)
+		return refuse(logger.WithField("home_nodes", missing), fmt.Errorf(
+			"only %d of the namespace's %d home node(s) are storage candidates, fewer than "+
+				"replication factor %d; placement resumes when the others rejoin, or an administrator must "+
+				"replace them in its home_nodes",
+			len(placed), len(got.HomeNodes), factor))
 	}
-	return []string{homeNode}, nil
+	return placed, nil
+}
+
+// checkNamespaceFactor refuses a factor above the HomeNodes count of ns.
+func (h *Handler) checkNamespaceFactor(ns api.Namespace, factor int64) error {
+	if err := ns.CheckReplicationFactor(factor, int64(h.config.Replication.MinimumFactor)); err != nil {
+		h.logger.WithField("namespace", ns.Name).Warnf("refusing replication factor: %v", err)
+		return fmt.Errorf("%w: %w", ErrValidation, err)
+	}
+	return nil
+}
+
+// checkClassFactor runs checkNamespaceFactor against the namespace of
+// className, and passes an unqualified class or a namespace not found.
+func (h *Handler) checkClassFactor(className string, factor int64) error {
+	nsName := namespacing.NamespaceFromQualified(className)
+	if nsName == "" {
+		return nil
+	}
+	ns, ok := h.namespacesExister.GetNamespace(nsName)
+	if !ok {
+		return nil
+	}
+	return h.checkNamespaceFactor(ns, factor)
 }
 
 func (h *Handler) enableQuantization(class *models.Class, defaultQuantization *configRuntime.DynamicValue[string]) {
@@ -424,7 +472,6 @@ func (h *Handler) RestoreClass(ctx context.Context, d *backup.ClassDescriptor, m
 		return err
 	}
 
-	shardingState.MigrateFromOldFormat()
 	err = shardingState.MigrateShardingStateReplicationFactor()
 	if err != nil {
 		return fmt.Errorf("error while migrating replication factor: %w", err)
@@ -515,9 +562,12 @@ func (h *Handler) UpdateClass(ctx context.Context, principal *models.Principal,
 	// touching TTL configuration.
 	initial := h.schemaReader.ReadOnlyClass(className)
 	if initial == nil {
-		// Reject here so the body's Class field can't redirect the
-		// update to a different, existing class.
+		// Reject here and on a name change so the body's Class field can't
+		// redirect the update to a different class.
 		return fmt.Errorf("class %q: %w", className, ErrNotFound)
+	}
+	if updated.Class != initial.Class {
+		return fmt.Errorf("class name is immutable: attempted change from %q to %q", initial.Class, updated.Class)
 	}
 	if ttl.IsTtlConfigChanged(initial.ObjectTTLConfig, updated.ObjectTTLConfig) {
 		if err := h.Authorizer.Authorize(ctx, principal, authorization.DELETE, authorization.CollectionsData(className)...); err != nil {
@@ -552,13 +602,23 @@ func (h *Handler) UpdateClass(ctx context.Context, principal *models.Principal,
 		}
 	}
 
-	return UpdateClassInternal(h, ctx, className, updated, api.ClassUpdateOriginUser)
+	return h.updateClass(ctx, className, updated, api.ClassUpdateOriginUser, nil)
 }
 
 // UpdateClassInternal updates a class without an authorization check.
 func UpdateClassInternal(h *Handler, ctx context.Context, className string, updated *models.Class,
-	origin api.ClassUpdateOrigin,
+	origin api.ClassUpdateOrigin, field string, more ...string,
 ) error {
+	ctx, cancel := clusterUtils.BoundIfNoDeadline(ctx, h.config.Raft.ConsistencyWaitTimeout)
+	defer cancel()
+	return h.updateClass(ctx, className, updated, origin, append([]string{field}, more...))
+}
+
+func ReplaceClassInternal(h *Handler, ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin) error {
+	return h.updateClass(ctx, className, updated, origin, nil)
+}
+
+func (h *Handler) updateClass(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin, fields []string) error {
 	cur := h.schemaReader.ReadOnlyClass(className)
 
 	// An update body that omits the legacy vector fields is still validated
@@ -638,6 +698,10 @@ func UpdateClassInternal(h *Handler, ctx context.Context, className string, upda
 		return err
 	}
 
+	if err := h.validateMuveraSettings(updated, initial); err != nil {
+		return err
+	}
+
 	if initial != nil {
 		_, err := validateUpdatingMT(initial, updated)
 		if err != nil {
@@ -652,6 +716,12 @@ func UpdateClassInternal(h *Handler, ctx context.Context, className string, upda
 		}
 
 		if initialRF < updatedRF {
+			// checkClassFactor goes first, so the caller gets its error rather than
+			// the loop's "not enough replicas in shard" one. The loop alone passes an
+			// MT class with no tenants.
+			if err := h.checkClassFactor(className, updatedRF); err != nil {
+				return err
+			}
 			var shardingState *sharding.State
 			h.schemaReader.Read(className, true, func(c *models.Class, s *sharding.State) error {
 				stateCopy := s.DeepCopy()
@@ -674,19 +744,21 @@ func UpdateClassInternal(h *Handler, ctx context.Context, className string, upda
 			return err
 		}
 
-		allowed, err := mutableSettingsChanges(h.parser.modules, initial, updated, func(module, targetVector string) error {
-			return h.moduleConfig.ValidateModuleConfig(ctx, updated, module, targetVector)
-		})
-		if err != nil {
+		allowed := mutableSettingsChanges(h.parser.modules, initial, updated)
+		if err := validateImmutableFields(initial, updated, h.parser.modules, allowed); err != nil {
 			return err
 		}
-		if err := validateImmutableFields(initial, updated, h.parser.modules, allowed); err != nil {
+		if err := h.validateChangedModuleConfigs(ctx, initial, updated); err != nil {
 			return err
 		}
 	}
 	// A nil sharding state means that the sharding state will not be updated.
-
-	_, err := h.schemaManager.UpdateClass(ctx, updated, nil, origin)
+	var err error
+	if len(fields) == 0 {
+		_, err = h.schemaManager.ReplaceClass(ctx, updated, nil, origin)
+	} else {
+		_, err = h.schemaManager.UpdateClass(ctx, updated, nil, origin, fields[0], fields[1:]...)
+	}
 	return err
 }
 
@@ -733,9 +805,8 @@ func UpdatePropertyInternal(h *Handler, ctx context.Context, className string, p
 // variant of [UpdatePropertyInternal]. It routes the RAFT command
 // through [SchemaManager.UpdatePropertyFromMigration], which sets the
 // [api.UpdatePropertyRequest.FromInFlightMigration] flag so the schema
-// FSM's cross-FSM MutationGuard bypasses the in-flight-reindex check
-// for this single update. The flag also lets the update through while
-// its namespace is not active.
+// FSM checks it with MutationGuard.CheckMigrationPropertyUpdate. The flag
+// also lets the update through while its namespace is not active.
 //
 // Used by the reindex provider's
 // [adapters/repos/db.applyPerPropertySchemaUpdate] from the scheduler's
@@ -745,11 +816,13 @@ func UpdatePropertyInternal(h *Handler, ctx context.Context, className string, p
 // applies to external mutations.
 //
 // Returns only after the local FSM has applied the update.
-func UpdatePropertyInternalFromMigration(h *Handler, ctx context.Context, className string, prop *models.Property,
-	fields ...string,
+func UpdatePropertyInternalFromMigration(h *Handler, ctx context.Context, className string, run api.MigrationRun,
+	prop *models.Property, fields ...string,
 ) error {
+	ctx, cancel := clusterUtils.BoundIfNoDeadline(ctx, h.config.Raft.ConsistencyWaitTimeout)
+	defer cancel()
 	setPropertyDefaults(prop)
-	version, err := h.schemaManager.UpdatePropertyFromMigration(ctx, className, prop, fields...)
+	version, err := h.schemaManager.UpdatePropertyFromMigration(ctx, className, run, prop, fields...)
 	if err != nil {
 		return err
 	}
@@ -869,10 +942,7 @@ func setPropertyDefaults(props ...*models.Property) {
 
 // clearInternalPropertyFields nils RAFT-internal per-property fields on
 // client-provided properties so they can only be set inside the engine.
-// SearchableBlockmax comes from on-disk state or the read-repair (which only
-// touches nil stamps); a client-seeded value would be a wrong stamp nothing
-// corrects. Create paths only — UpdateProperty's DeepEqual guard already
-// blocks mutation on update.
+// SearchableBlockmax is set only by a migration's cutover; nothing corrects a client value. Create paths only.
 func clearInternalPropertyFields(props ...*models.Property) {
 	for _, prop := range props {
 		if prop != nil {
@@ -1217,6 +1287,10 @@ func rejectVectorIndexTypeNone(prev, next *models.Class) error {
 	return nil
 }
 
+// validateClassInvariants checks a class on create and on backup restore.
+// restoring skips the create/update-only vector index checks: a restored
+// class was accepted when it was first written and is persisted state, like
+// a class parsed at startup, so a limit added since must not refuse it.
 func (h *Handler) validateClassInvariants(
 	ctx context.Context, class *models.Class, originalName string, classGetterWithAuth func(string) (*models.Class, error),
 	relaxCrossRefValidation bool, restoring bool,
@@ -1520,6 +1594,10 @@ func (h *Handler) validateVectorSettingsAgainst(class, initial *models.Class) er
 // was accepted when it was first written and is persisted state, like a
 // class parsed at startup, so a limit added since must not refuse it.
 func (h *Handler) validateVectorSettingsFor(class, initial *models.Class, restoring bool) error {
+	if err := h.validateNewTargetVectors(class, initial); err != nil {
+		return err
+	}
+
 	if modelsext.ClassHasLegacyVectorIndex(class) {
 		typeUnchanged := initial != nil && initial.VectorIndexType == class.VectorIndexType
 		if err := h.validateVectorIndexTypeBasic(class.VectorIndexType); err != nil {
@@ -1546,6 +1624,9 @@ func (h *Handler) validateVectorSettingsFor(class, initial *models.Class, restor
 			var initialParsed schemaConfig.VectorIndexConfig
 			if initial != nil {
 				initialParsed, _ = h.parseLegacyVectorIndexConfig(initial)
+			}
+			if err := validateCreateUpdateOnlyBounds(parsed, initialParsed); err != nil {
+				return err
 			}
 			if err := validateRQDistance(parsed, initialParsed); err != nil {
 				return err
@@ -1624,14 +1705,14 @@ func (h *Handler) validateVectorSettingsFor(class, initial *models.Class, restor
 		// out-of-range class must not prevent the node from starting. For
 		// the same reason they are skipped on backup restore.
 		if !restoring {
-			if err := validateCreateUpdateOnlyBounds(parsed); err != nil {
-				return fmt.Errorf("target vector %q: %w", name, err)
-			}
 			var initialParsed schemaConfig.VectorIndexConfig
 			if initial != nil {
 				if initCfg, ok := initial.VectorConfig[name]; ok {
 					initialParsed, _ = h.parseNamedVectorIndexConfig(name, initCfg)
 				}
+			}
+			if err := validateCreateUpdateOnlyBounds(parsed, initialParsed); err != nil {
+				return fmt.Errorf("target vector %q: %w", name, err)
 			}
 			if err := validateRQDistance(parsed, initialParsed); err != nil {
 				return fmt.Errorf("target vector %q: %w", name, err)
@@ -1655,11 +1736,27 @@ func (h *Handler) validateVectorSettingsFor(class, initial *models.Class, restor
 }
 
 // validateCreateUpdateOnlyBounds enforces limits that only apply to schema
-// writes (AddClass/UpdateClass), never to parsing persisted schemas at
-// startup, during RAFT log replay, or on backup restore.
-func validateCreateUpdateOnlyBounds(parsed schemaConfig.VectorIndexConfig) error {
-	if uc, ok := parsed.(enthfresh.UserConfig); ok {
+// writes (AddClass/UpdateClass), never to persisted schemas: startup
+// parsing, RAFT log replay or backup restore.
+func validateCreateUpdateOnlyBounds(parsed, initialParsed schemaConfig.VectorIndexConfig) error {
+	switch uc := parsed.(type) {
+	case enthfresh.UserConfig:
+		if err := enthfresh.ValidateMultiVectorRequiresMuvera(uc); err != nil {
+			return err
+		}
 		return enthfresh.ValidateMuveraUpperBounds(uc)
+	case hnsw.UserConfig:
+		var stored *hnsw.UserConfig
+		if init, ok := initialParsed.(hnsw.UserConfig); ok {
+			stored = &init
+		}
+		return hnsw.ValidateUpperBounds(uc, stored)
+	case dynamic.UserConfig:
+		var stored *hnsw.UserConfig
+		if init, ok := initialParsed.(dynamic.UserConfig); ok {
+			stored = &init.HnswUC
+		}
+		return hnsw.ValidateUpperBounds(uc.HnswUC, stored)
 	}
 	return nil
 }
@@ -1708,6 +1805,154 @@ func rqArms(parsed schemaConfig.VectorIndexConfig) []rqArm {
 		}
 	}
 	return nil
+}
+
+// validateNewTargetVectors checks each named vector the schema does not store
+// yet. Its name must be valid and short enough for its index's file names,
+// and its vectorizer must be exactly one module. A stored name that fails these
+// is accepted, after confirming it with the leader, so its class can still be
+// updated.
+func (h *Handler) validateNewTargetVectors(class, initial *models.Class) error {
+	stored := map[string]error{}
+	for targetVector, cfg := range class.VectorConfig {
+		nameErr := h.targetVectorNameError(targetVector, cfg.VectorIndexType)
+		if initial != nil {
+			if _, ok := initial.VectorConfig[targetVector]; ok {
+				if nameErr != nil {
+					stored[targetVector] = nameErr
+				}
+				continue
+			}
+		}
+		if nameErr != nil {
+			return nameErr
+		}
+		if err := schema.ValidateTargetVectorVectorizer(cfg.Vectorizer); err != nil {
+			return err
+		}
+	}
+	if len(stored) == 0 {
+		return nil
+	}
+
+	vclasses, err := h.schemaManager.ReadOnlyClassesFromLeader(class.Class)
+	if err != nil {
+		return fmt.Errorf("confirm stored named vectors against the schema leader: %w", err)
+	}
+	var leaderVectorConfig map[string]models.VectorConfig
+	if vcls, ok := vclasses[class.Class]; ok && vcls.Class != nil {
+		leaderVectorConfig = vcls.VectorConfig
+	}
+	for targetVector, nameErr := range stored {
+		if _, ok := leaderVectorConfig[targetVector]; !ok {
+			return nameErr
+		}
+	}
+	return nil
+}
+
+// targetVectorNameError returns why targetVector cannot name a new vector with
+// an index of indexType, or nil.
+func (h *Handler) targetVectorNameError(targetVector, indexType string) error {
+	if err := schema.ValidateTargetVectorName(targetVector); err != nil {
+		return err
+	}
+	if maxLen := helpers.MaxTargetVectorNameLen(indexType); len(targetVector) > maxLen {
+		return fmt.Errorf("class.VectorConfig target vector name %q is not valid. "+
+			"Target vector name should not be longer than %d characters for vector index type %q",
+			targetVector, maxLen, indexType)
+	}
+	return nil
+}
+
+// validateMuveraSettings is the strict check of the muvera parameters on AddClass / UpdateClass
+// (initial == nil on add). It is kept out of the parser, which also runs on restore and log
+// replay of classes persisted before the check existed.
+func (h *Handler) validateMuveraSettings(class, initial *models.Class) error {
+	if modelsext.ClassHasLegacyVectorIndex(class) {
+		parsed, err := h.parseLegacyVectorIndexConfig(class)
+		if err != nil {
+			return err
+		}
+		var initialParsed schemaConfig.VectorIndexConfig
+		if initial != nil {
+			initialParsed, _ = h.parseLegacyVectorIndexConfig(initial)
+		}
+		if err := validateMuveraConfig(parsed, initialParsed); err != nil {
+			return fmt.Errorf("class.VectorIndexConfig: %w", err)
+		}
+	}
+
+	for name, cfg := range class.VectorConfig {
+		if modelsext.IsVectorIndexDropped(cfg) {
+			continue
+		}
+		parsed, err := h.parseNamedVectorIndexConfig(name, cfg)
+		if err != nil {
+			return err
+		}
+		var initialParsed schemaConfig.VectorIndexConfig
+		if initial != nil {
+			if initCfg, ok := initial.VectorConfig[name]; ok && !modelsext.IsVectorIndexDropped(initCfg) {
+				initialParsed, _ = h.parseNamedVectorIndexConfig(name, initCfg)
+			}
+		}
+		if err := validateMuveraConfig(parsed, initialParsed); err != nil {
+			return fmt.Errorf("target vector %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// validateMuveraConfig rejects muvera parameters the encoder cannot be built from. An index that
+// already runs muvera is not re-validated, so a class persisted with bad values still takes
+// unrelated updates, but its parameters cannot change: the encoder is built once from them.
+func validateMuveraConfig(updated, initial schemaConfig.VectorIndexConfig) error {
+	multivector, ok := multivectorFromIndexConfig(updated)
+	if !ok || !multivector.MuveraConfig.Enabled {
+		return nil
+	}
+	muvera := multivector.MuveraConfig
+
+	if initialMultivector, ok := multivectorFromIndexConfig(initial); ok && initialMultivector.MuveraConfig.Enabled {
+		previous := initialMultivector.MuveraConfig
+		for _, field := range []struct {
+			name          string
+			previous, new int
+		}{
+			{"ksim", previous.KSim, muvera.KSim},
+			{"dprojections", previous.DProjections, muvera.DProjections},
+			{"repetitions", previous.Repetitions, muvera.Repetitions},
+		} {
+			if field.previous != field.new {
+				return fmt.Errorf("muvera %s is immutable: attempted change from \"%d\" to \"%d\"",
+					field.name, field.previous, field.new)
+			}
+		}
+		return nil
+	}
+
+	if !multivector.Enabled {
+		return errors.New("invalid muvera config: muvera requires multivector to be enabled")
+	}
+	if err := muvera.Validate(); err != nil {
+		return fmt.Errorf("invalid muvera config: %w", err)
+	}
+	return nil
+}
+
+func multivectorFromIndexConfig(cfg schemaConfig.VectorIndexConfig) (hnsw.MultivectorConfig, bool) {
+	switch c := cfg.(type) {
+	case hnsw.UserConfig:
+		return c.Multivector, true
+	case dynamic.UserConfig:
+		return c.HnswUC.Multivector, true
+	case enthfresh.UserConfig:
+		// hfresh keeps encoding with the parameters it was created with
+		return c.Multivector, true
+	default:
+		return hnsw.MultivectorConfig{}, false
+	}
 }
 
 // parseLegacyVectorIndexConfig returns the typed VectorIndexConfig for
@@ -2109,9 +2354,7 @@ func validateUpdatingMT(current, update *models.Class) (enabled bool, err error)
 func rejectUnknownModules(modules modulesProvider, initial, updated *models.Class) error {
 	updatedConfig, _ := updated.ModuleConfig.(map[string]any)
 	initialConfig, _ := initial.ModuleConfig.(map[string]any)
-	added := maps.Keys(updatedConfig)
-	slices.Sort(added)
-	for _, module := range added {
+	for _, module := range slices.Sorted(maps.Keys(updatedConfig)) {
 		if _, stored := initialConfig[module]; stored {
 			continue
 		}
@@ -2223,39 +2466,96 @@ func deepEqualVectorizerSettings(initial, updated any) bool {
 }
 
 // mutableSettingsChanges returns the modules whose settings changed in a way the module allows, keyed by target
-// vector ("" for the class-level moduleConfig), and stops at the first error validate returns for one of them.
-// It must run before MigrateVectorizerSettings overwrites initial.
-func mutableSettingsChanges(modulesProvider modulesProvider, initial, updated *models.Class,
-	validate func(module, targetVector string) error,
-) (map[string][]string, error) {
+// vector ("" for the class-level moduleConfig). It must run before MigrateVectorizerSettings overwrites initial.
+func mutableSettingsChanges(modulesProvider modulesProvider, initial, updated *models.Class) map[string][]string {
 	changes := map[string][]string{}
-	collect := func(targetVector string, initialConfig, updatedConfig map[string]any) error {
+	collect := func(targetVector string, initialConfig, updatedConfig map[string]any) {
 		for module := range updatedConfig {
 			initialSettings, _ := initialConfig[module].(map[string]any)
 			updatedSettings, _ := updatedConfig[module].(map[string]any)
 			if initialSettings != nil && updatedSettings != nil && !reflect.DeepEqual(initialSettings, updatedSettings) &&
 				modulesProvider.MutableSettings(module, initialSettings, updatedSettings) {
-				if err := validate(module, targetVector); err != nil {
-					return err
-				}
 				changes[targetVector] = append(changes[targetVector], module)
 			}
 		}
-		return nil
 	}
 
-	if err := collect("", structToMap(initial.ModuleConfig), structToMap(updated.ModuleConfig)); err != nil {
-		return nil, err
-	}
+	collect("", structToMap(initial.ModuleConfig), structToMap(updated.ModuleConfig))
 	for name, vectorConfig := range updated.VectorConfig {
 		initialVectorizer, updatedVectorizer := structToMap(initial.VectorConfig[name].Vectorizer), structToMap(vectorConfig.Vectorizer)
 		if len(initialVectorizer) == 1 && len(updatedVectorizer) == 1 {
-			if err := collect(name, initialVectorizer, updatedVectorizer); err != nil {
-				return nil, err
+			collect(name, initialVectorizer, updatedVectorizer)
+		}
+	}
+	return changes
+}
+
+// validateChangedModuleConfigs runs module validation on every module config that updated adds or changes: a
+// generative or reranker module set or replaced, a module added to the class-level moduleConfig, a vectorizer whose
+// settings the module allows to change, and the vectorizer of a named vector the update adds. Settings left as
+// initial holds them are not validated again, so a stored class keeps accepting updates that leave them alone.
+func (h *Handler) validateChangedModuleConfigs(ctx context.Context, initial, updated *models.Class) error {
+	initialModuleConfig, updatedModuleConfig := structToMap(initial.ModuleConfig), structToMap(updated.ModuleConfig)
+	addedClassLevelModule := false
+	for _, module := range slices.Sorted(maps.Keys(updatedModuleConfig)) {
+		if err := h.validateChangedModuleConfig(ctx, updated, module, "", initialModuleConfig, updatedModuleConfig); err != nil {
+			return err
+		}
+		if _, ok := initialModuleConfig[module]; !ok {
+			addedClassLevelModule = true
+		}
+	}
+	// Create counts the vectorizers of a class without named vectors, so a module added to its class-level config
+	// is checked the same way.
+	if addedClassLevelModule && len(updated.VectorConfig) == 0 && updated.Vectorizer != "none" {
+		if err := h.moduleConfig.ValidateClassLevelVectorizers(updated); err != nil {
+			return err
+		}
+	}
+	for _, targetVector := range slices.Sorted(maps.Keys(updated.VectorConfig)) {
+		initialVectorizer := structToMap(initial.VectorConfig[targetVector].Vectorizer)
+		updatedVectorizer := structToMap(updated.VectorConfig[targetVector].Vectorizer)
+		for _, module := range slices.Sorted(maps.Keys(updatedVectorizer)) {
+			if err := h.validateChangedModuleConfig(ctx, updated, module, targetVector, initialVectorizer, updatedVectorizer); err != nil {
+				return err
 			}
 		}
 	}
-	return changes, nil
+	return nil
+}
+
+func (h *Handler) validateChangedModuleConfig(ctx context.Context, updated *models.Class, module, targetVector string,
+	initialConfig, updatedConfig map[string]any,
+) error {
+	vectorizer := targetVector != "" || module == updated.Vectorizer
+	if stored, ok := initialConfig[module]; ok && h.storedModuleSettingsUnchanged(module, vectorizer, stored, updatedConfig[module]) {
+		return nil
+	}
+	return h.moduleConfig.ValidateModuleConfig(ctx, updated, module, targetVector)
+}
+
+// storedModuleSettingsUnchanged reports whether updated holds the stored settings of module once the update's own
+// rewrites are applied to a copy of them. setClassDefaults gives a vectorizer the module's current defaults, and the
+// immutability check migrates renamed settings, so a class stored before either still compares equal.
+func (h *Handler) storedModuleSettingsUnchanged(module string, vectorizer bool, stored, updated any) bool {
+	if reflect.DeepEqual(stored, updated) {
+		return true
+	}
+	baseline := structToMap(stored)
+	if baseline == nil {
+		baseline = map[string]any{}
+	}
+	if configurator, ok := h.moduleConfig.GetByName(module).(modulecapabilities.ClassConfigurator); ok && vectorizer {
+		for key, value := range configurator.ClassConfigDefaults() {
+			if _, set := baseline[key]; !set {
+				baseline[key] = value
+			}
+		}
+	}
+	storedConfig := map[string]any{module: baseline}
+	updatedConfig := structToMap(map[string]any{module: updated})
+	h.parser.modules.MigrateVectorizerSettings(storedConfig, updatedConfig)
+	return deepEqualVectorizerSettings(storedConfig[module], updatedConfig[module])
 }
 
 func structToMap(obj any) (objMap map[string]any) {

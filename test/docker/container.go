@@ -16,6 +16,7 @@ import (
 	"math/rand"
 	"os"
 	"strconv"
+	"sync"
 
 	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
@@ -74,6 +75,8 @@ var (
 	DEBUG   EndpointName = "debug"
 	CLUSTER EndpointName = "cluster"
 	MCP     EndpointName = "mcp"
+	RAFT    EndpointName = "raft"
+	RAFTRPC EndpointName = "raft-rpc"
 )
 
 type endpoint struct {
@@ -112,11 +115,36 @@ func (d *DockerContainer) ClusterURI() string {
 	return d.GetEndpoint(CLUSTER)
 }
 
+// RaftURI returns the host address of the Raft TCP port (8300).
+func (d *DockerContainer) RaftURI() string {
+	return d.GetEndpoint(RAFT)
+}
+
+// RaftRPCURI returns the host address of the Raft gRPC port (8301).
+func (d *DockerContainer) RaftRPCURI() string {
+	return d.GetEndpoint(RAFTRPC)
+}
+
 func (d *DockerContainer) GetEndpoint(name EndpointName) string {
-	if endpoint, ok := d.endpoints[name]; ok {
+	if endpoint, ok := d.getEndpoints()[name]; ok {
 		return endpoint.uri
 	}
 	return ""
+}
+
+// endpointsMu guards DockerContainer.endpoints. A published map is replaced, never modified.
+var endpointsMu sync.RWMutex
+
+func (d *DockerContainer) getEndpoints() map[EndpointName]endpoint {
+	endpointsMu.RLock()
+	defer endpointsMu.RUnlock()
+	return d.endpoints
+}
+
+func (d *DockerContainer) setEndpoints(endpoints map[EndpointName]endpoint) {
+	endpointsMu.Lock()
+	defer endpointsMu.Unlock()
+	d.endpoints = endpoints
 }
 
 func (d *DockerContainer) Container() testcontainers.Container {

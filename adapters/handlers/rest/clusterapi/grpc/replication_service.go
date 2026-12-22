@@ -21,11 +21,13 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/grpc/generated/protocol"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/shared"
 	"github.com/weaviate/weaviate/cluster/router/types"
+	"github.com/weaviate/weaviate/entities/backgroundaccess"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -105,7 +107,7 @@ func (s *ReplicationService) DeleteObjects(ctx context.Context, req *pb.DeleteOb
 	uuids := shared.StringsToUUIDs(req.GetUuids())
 	deletionTime := time.UnixMilli(req.GetDeletionTimeUnixMilli())
 
-	resp := s.server.ReplicateDeletions(ctx, req.GetIndex(), req.GetShard(), req.GetRequestId(),
+	resp := s.server.ReplicateDeletions(backgroundAccessFromMetadata(ctx), req.GetIndex(), req.GetShard(), req.GetRequestId(),
 		uuids, deletionTime, req.GetDryRun(), req.GetSchemaVersion())
 	if shared.LocalIndexNotReady(resp) {
 		return nil, status.Errorf(codes.Unavailable, replica.LocalIndexNotReadyMsg+": %v", resp.FirstError())
@@ -155,7 +157,7 @@ func (s *ReplicationService) Abort(ctx context.Context, req *pb.AbortRequest) (*
 // ── Read operations ──────────────────────────────────────────────────────────
 
 func (s *ReplicationService) FetchObject(ctx context.Context, req *pb.FetchObjectRequest) (*pb.FetchObjectResponse, error) {
-	resp, err := s.server.FetchObject(ctx, req.GetIndex(), req.GetShard(), strfmt.UUID(req.GetUuid()))
+	resp, err := s.server.FetchObject(ctx, req.GetIndex(), req.GetShard(), strfmt.UUID(req.GetUuid()), req.GetSchemaVersion())
 	if err != nil {
 		return nil, replicationErrorToGRPC(err)
 	}
@@ -170,7 +172,7 @@ func (s *ReplicationService) FetchObject(ctx context.Context, req *pb.FetchObjec
 func (s *ReplicationService) FetchObjects(ctx context.Context, req *pb.FetchObjectsRequest) (*pb.FetchObjectsResponse, error) {
 	uuids := shared.StringsToUUIDs(req.GetUuids())
 
-	resp, err := s.server.FetchObjects(ctx, req.GetIndex(), req.GetShard(), uuids)
+	resp, err := s.server.FetchObjects(ctx, req.GetIndex(), req.GetShard(), uuids, req.GetSchemaVersion())
 	if err != nil {
 		return nil, replicationErrorToGRPC(err)
 	}
@@ -185,7 +187,7 @@ func (s *ReplicationService) FetchObjects(ctx context.Context, req *pb.FetchObje
 func (s *ReplicationService) DigestObjects(ctx context.Context, req *pb.DigestObjectsRequest) (*pb.DigestObjectsResponse, error) {
 	ids := shared.StringsToUUIDs(req.GetIds())
 
-	results, err := s.server.DigestObjects(ctx, req.GetIndex(), req.GetShard(), ids)
+	results, err := s.server.DigestObjects(ctx, req.GetIndex(), req.GetShard(), ids, req.GetSchemaVersion())
 	if err != nil {
 		return nil, replicationErrorToGRPC(err)
 	}
@@ -195,7 +197,7 @@ func (s *ReplicationService) DigestObjects(ctx context.Context, req *pb.DigestOb
 
 func (s *ReplicationService) DigestObjectsInRange(ctx context.Context, req *pb.DigestObjectsInRangeRequest) (*pb.DigestObjectsInRangeResponse, error) {
 	results, err := s.server.DigestObjectsInRange(ctx, req.GetIndex(), req.GetShard(),
-		strfmt.UUID(req.GetInitialUuid()), strfmt.UUID(req.GetFinalUuid()), int(req.GetLimit()))
+		strfmt.UUID(req.GetInitialUuid()), strfmt.UUID(req.GetFinalUuid()), int(req.GetLimit()), req.GetSchemaVersion())
 	if err != nil {
 		return nil, replicationErrorToGRPC(err)
 	}
@@ -281,7 +283,7 @@ func (s *ReplicationService) FindUUIDs(ctx context.Context, req *pb.FindUUIDsReq
 		}
 	}
 
-	uuids, err := s.server.FindUUIDs(ctx, req.GetIndex(), req.GetShard(), filter, int(req.GetLimit()))
+	uuids, err := s.server.FindUUIDs(backgroundAccessFromMetadata(ctx), req.GetIndex(), req.GetShard(), filter, int(req.GetLimit()))
 	if err != nil {
 		return nil, replicationErrorToGRPC(err)
 	}
@@ -528,4 +530,14 @@ func replicationErrorToGRPC(err error) error {
 		return status.Errorf(codes.FailedPrecondition, "%v", err)
 	}
 	return status.Errorf(codes.Internal, "%v", err)
+}
+
+// backgroundAccessFromMetadata restores a sender's background-access mark from the incoming gRPC metadata.
+func backgroundAccessFromMetadata(ctx context.Context) context.Context {
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if v := md.Get(backgroundaccess.MetadataKey); len(v) > 0 {
+			return backgroundaccess.FromValue(ctx, v[0])
+		}
+	}
+	return ctx
 }

@@ -66,7 +66,7 @@ func (v *xai) generate(ctx context.Context, cfg moduletools.ClassConfig, prompt 
 	params := v.getParameters(cfg, options)
 	debugInformation := v.getDebugInformation(debug, prompt)
 
-	xaiUrl, err := v.getXaiUrl(ctx, params.BaseURL)
+	xaiUrl, err := v.getXaiUrl(ctx, params.BaseURL, config.NewClassSettings(cfg).BaseURL())
 	if err != nil {
 		return nil, err
 	}
@@ -85,6 +85,10 @@ func (v *xai) generate(ctx context.Context, cfg moduletools.ClassConfig, prompt 
 	apiKey, err := v.getApiKey(ctx)
 	if err != nil {
 		return nil, errors.Wrapf(err, "xAI API Key")
+	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Xai-Api-Key", xaiUrl,
+		[]string{v.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
 	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
@@ -110,6 +114,9 @@ func (v *xai) generate(ctx context.Context, cfg moduletools.ClassConfig, prompt 
 			return nil, errors.Errorf("connection to xAI API failed with status: %d error: %s", res.StatusCode, resBody.Error.Message)
 		}
 		return nil, errors.Errorf("connection to xAI API failed with status: %d", res.StatusCode)
+	}
+	if len(resBody.Choices) == 0 || resBody.Choices[0].Message == nil {
+		return nil, errors.Errorf("xAI API returned no message")
 	}
 
 	textResponse := resBody.Choices[0].Message.Content
@@ -210,8 +217,8 @@ func GetResponseParams(result map[string]interface{}) *responseParams {
 	return nil
 }
 
-func (v *xai) getXaiUrl(ctx context.Context, baseURL string) (string, error) {
-	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Xai-Baseurl", baseURL)
+func (v *xai) getXaiUrl(ctx context.Context, baseURL, classBaseURL string) (string, error) {
+	passedBaseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Xai-Baseurl", baseURL, classBaseURL, "X-Xai-Api-Key")
 	if err != nil {
 		return "", err
 	}

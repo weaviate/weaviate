@@ -204,7 +204,7 @@ func (db *DB) BatchDeleteObjects(ctx context.Context, params objects.BatchDelete
 	start := time.Now()
 	// get index for a given class
 	className := params.ClassName
-	idx := db.GetIndex(className)
+	idx := db.GetIndex(ctx, className)
 	if idx == nil {
 		return objects.BatchDeleteResult{}, errors.Errorf("cannot find index for class %v", className)
 	}

@@ -57,7 +57,7 @@ type BackupConfig struct {
 	// Minimum: 1
 	DedupeConvergenceTimeoutSeconds int64 `json:"dedupeConvergenceTimeoutSeconds,omitempty"`
 
-	// If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true (else 422) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.
+	// If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true or runtime config backup_dedupe_enabled (else 422; re-read per request) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.
 	DedupeReplicas bool `json:"dedupeReplicas,omitempty"`
 }
 

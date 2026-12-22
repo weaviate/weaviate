@@ -62,7 +62,7 @@ func (db *DB) cleanStalePartialReindexState(
 	tenants []string,
 	dirs *dirNamesCache,
 ) error {
-	idx := db.GetIndex(schema.ClassName(collection))
+	idx := db.GetIndex(ctx, schema.ClassName(collection))
 	if idx == nil {
 		// Reported as dropped rather than clean; see the doc comment above.
 		return fmt.Errorf("%w: no local index for collection %q",
@@ -95,11 +95,42 @@ var ErrCleanupCollectionDropped = errors.New("partial-reindex cleanup skipped: t
 // errors.Is.
 var ErrCleanupShardFailed = errors.New("partial-reindex cleanup could not sweep every shard it reached")
 
+var errCleanupShardWithheld = errors.New("cleanup withheld")
+
+type cleanupWithheldError struct{ faults []MigrationRecordUnreadable }
+
+func (e *cleanupWithheldError) Error() string {
+	return fmt.Sprintf("%d migration record fault(s), first %q: %s",
+		len(e.faults), e.faults[0].FileName, e.faults[0].Reason)
+}
+
+func (e *cleanupWithheldError) Is(target error) bool { return target == errCleanupShardWithheld }
+
 // IsCleanupCollectionDropped reports whether the collection being gone is the
 // whole of what a sweep error says. Unlike a bare errors.Is check, it returns
 // false if a shard also failed before the delete landed.
 func IsCleanupCollectionDropped(err error) bool {
-	return errors.Is(err, ErrCleanupCollectionDropped) && !errors.Is(err, ErrCleanupShardFailed)
+	return errors.Is(err, ErrCleanupCollectionDropped) && !errors.Is(err, ErrCleanupShardFailed) &&
+		!errors.Is(err, errCleanupShardWithheld)
+}
+
+// pinForSweep pins lazy while the collector runs, so an idle unload cannot tear
+// it down mid-sweep. It pins under the create lock while mapped is still the map
+// entry, so a reload the pin makes after an unload cannot leave an orphan; mapped
+// is false once the entry changed. Index literals in tests carry no create locks.
+func (i *Index) pinForSweep(name string, mapped ShardLike, lazy *LazyLoadShard) (*Shard, func(), bool, error) {
+	if i.shardCreateLocks != nil {
+		i.shardCreateLocks.RLock(name)
+		defer i.shardCreateLocks.RUnlock(name)
+		if i.shards.Load(name) != mapped {
+			return nil, func() {}, false, nil
+		}
+	}
+	shard, release, err := lazy.pinLoaded(context.Background(), loadOpts{noAccess: true})
+	if err != nil {
+		return nil, func() {}, false, err
+	}
+	return shard, release, true, nil
 }
 
 // truncatedByCancellation re-reports a shard error that a cancelled context
@@ -175,7 +206,7 @@ func (i *Index) cleanStalePartialReindexState(
 	if _, ok := mainBucketForPropertyIndex(propName, indexType); !ok {
 		return fmt.Errorf("%w: unknown indexType %q", ErrCleanupSweepTruncated, indexType)
 	}
-	shardErrs := errorcompounder.New()
+	shardErrs, withheldShards := errorcompounder.New(), errorcompounder.New()
 	skippedShards := 0
 	// One cache serves every sweep of a request, so only the delta belongs to
 	// this one; its running total would re-report the first sweep's refusals.
@@ -217,11 +248,28 @@ func (i *Index) cleanStalePartialReindexState(
 				return nil
 			}
 			shard = unwrapped
+			if i.Config.ShardUnloader != nil {
+				pinned, release, mapped, pinErr := i.pinForSweep(name, shardLike, lazy)
+				if pinErr != nil {
+					shardErrs.Add(fmt.Errorf("shard %q: pin for partial-reindex cleanup: %w", name, pinErr))
+					return nil
+				}
+				if !mapped {
+					skippedShards++
+					return nil
+				}
+				defer release()
+				shard = pinned
+			}
 		}
 		if err := shard.CleanStalePartialReindexState(ctx, propName, indexType, dirs); err != nil {
 			reported := fmt.Errorf("shard %q: %w", name, err)
 			if truncated := truncatedByCancellation(reported); truncated != nil {
 				return truncated
+			}
+			if errors.Is(err, errCleanupShardWithheld) {
+				withheldShards.Add(reported)
+				return nil
 			}
 			shardErrs.Add(reported)
 		}
@@ -231,7 +279,8 @@ func (i *Index) cleanStalePartialReindexState(
 	if reported := shardErrs.ToErrorLimited(maxReportedErrors); reported != nil {
 		failedShards = fmt.Errorf("%w: %w", ErrCleanupShardFailed, reported)
 	}
-	sweepErr := errors.Join(failedShards, classifyIncompleteWalk(walkErr))
+	sweepErr := errors.Join(failedShards, withheldShards.ToErrorLimited(maxReportedErrors),
+		classifyIncompleteWalk(walkErr))
 
 	outcome, _ := ClassifyCleanupSweep(sweepErr)
 	msg, level := CleanupSweepSummary(sweepPhaseIndexCleanup, outcome)
@@ -281,7 +330,7 @@ func hasStalePartialReindexState(
 	// Sidecar bucket dirs, minus the ones backing a completed-but-deferred
 	// migration — those are live state the sweep must preserve.
 	for _, name := range names {
-		if !isSidecarDirOf(name, mainBucketName) {
+		if !schema.IsSidecarDirOf(name, mainBucketName) {
 			continue
 		}
 		if !committed.preservesBucket(name) {

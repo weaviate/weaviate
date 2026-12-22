@@ -12,11 +12,15 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-openapi/swag"
+	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
@@ -356,10 +360,9 @@ func TestBackupGCSValidate(t *testing.T) {
 	}
 }
 
-// TestConfigValidation_OIDCNamespaceClaims covers the cross-field invariant
-// for AUTHENTICATION_OIDC_NAMESPACE_CLAIM /
-// AUTHENTICATION_OIDC_GLOBAL_PRINCIPAL_CLAIM: required when NS+OIDC are
-// both on, forbidden when NS=off, and unconstrained when OIDC is off.
+// TestConfigValidation_OIDCNamespaceClaims checks that Validate requires the
+// namespace and global-principal claims when NS+OIDC are on and forbids them
+// when NS is off. With NS on, Validate refuses unsafe claim names.
 func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 	type wantErr struct {
 		want   bool
@@ -372,6 +375,8 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 		oidcEnabled       bool
 		nsClaim           string
 		globalClaim       string
+		usernameClaim     string
+		groupsClaim       string
 		want              wantErr
 	}{
 		{
@@ -381,6 +386,24 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 			nsClaim:           "weaviate_namespace",
 			globalClaim:       "weaviate_global_principal",
 			want:              wantErr{},
+		},
+		{
+			name:              "NS+OIDC on, namespace claim user-editable — fail",
+			namespacesEnabled: true,
+			oidcEnabled:       true,
+			nsClaim:           "preferred_username",
+			globalClaim:       "weaviate_global_principal",
+			want:              wantErr{want: true, substr: `"preferred_username"`},
+		},
+		{
+			name:              "NS+OIDC on, username claim equals groups claim — fail",
+			namespacesEnabled: true,
+			oidcEnabled:       true,
+			nsClaim:           "weaviate_namespace",
+			globalClaim:       "weaviate_global_principal",
+			usernameClaim:     "uid",
+			groupsClaim:       "uid",
+			want:              wantErr{want: true, substr: `"uid"`},
 		},
 		{
 			name:              "NS+OIDC on, namespace claim missing — fail",
@@ -430,6 +453,22 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 			globalClaim:       "",
 			want:              wantErr{},
 		},
+		{
+			name:              "NS off, username and groups claims equal — pass",
+			namespacesEnabled: false,
+			oidcEnabled:       true,
+			usernameClaim:     "sub",
+			groupsClaim:       "sub",
+			want:              wantErr{},
+		},
+	}
+
+	// An empty claim column leaves its field nil.
+	claim := func(name string) *runtime.DynamicValue[string] {
+		if name == "" {
+			return nil
+		}
+		return runtime.NewDynamicValue(name)
 	}
 
 	for _, tc := range tests {
@@ -441,6 +480,8 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 						Enabled:              tc.oidcEnabled,
 						NamespaceClaim:       runtime.NewDynamicValue(tc.nsClaim),
 						GlobalPrincipalClaim: runtime.NewDynamicValue(tc.globalClaim),
+						UsernameClaim:        claim(tc.usernameClaim),
+						GroupsClaim:          claim(tc.groupsClaim),
 					},
 				},
 				// RBAC is required whenever NS is on; enable in lockstep.
@@ -452,25 +493,223 @@ func TestConfigValidation_OIDCNamespaceClaims(t *testing.T) {
 			if tc.want.want {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.want.substr)
-			} else if err != nil {
-				assert.NotContains(t, err.Error(), "AUTHENTICATION_OIDC_NAMESPACE_CLAIM")
-				assert.NotContains(t, err.Error(), "AUTHENTICATION_OIDC_GLOBAL_PRINCIPAL_CLAIM")
+				return
+			}
+			// Every passing row fails on the persistence check Validate runs next.
+			require.ErrorContains(t, err, "persistence.dataPath must be set")
+		})
+	}
+}
+
+// TestNewRuntimeConfigUpdater_OIDCClaimPair applies each overrides file to a
+// running node, which applied prior first, and to a node starting on the file.
+// Both must end on want, or on the boot pair where want is empty, and apply the
+// file's collections limit. The OIDC hook runs once per username claim change,
+// and with namespaces on no pair held during an apply shares a name.
+func TestNewRuntimeConfigUpdater_OIDCClaimPair(t *testing.T) {
+	type pair struct{ username, groups string }
+	const (
+		nsClaim     = "weaviate_namespace"
+		globalClaim = "weaviate_global_principal"
+		// defaultPrior leaves the running node on sub/roles.
+		defaultPrior     = "authentication_oidc_groups_claim: roles\n"
+		refusalStem      = "runtime overrides: username and groups claims both reset to their startup values"
+		collectionsLimit = 7
+	)
+	boot := pair{"sub", "groups"}
+	limitLine := fmt.Sprintf("maximum_allowed_collections_count: %d\n", collectionsLimit)
+
+	tests := []struct {
+		name          string
+		namespacesOff bool
+		prior, file   string
+		want          pair
+	}{
+		{
+			name: "username takes the current groups claim while groups changes",
+			file: "authentication_oidc_username_claim: roles\nauthentication_oidc_groups_claim: teams\n",
+			want: pair{"roles", "teams"},
+		},
+		{
+			name:  "swap of the current claims",
+			prior: "authentication_oidc_username_claim: a\nauthentication_oidc_groups_claim: b\n",
+			file:  "authentication_oidc_username_claim: b\nauthentication_oidc_groups_claim: a\n",
+			want:  pair{"b", "a"},
+		},
+		{
+			name: "username takes the current groups claim and the groups key is deleted",
+			file: "authentication_oidc_username_claim: roles\n",
+			want: pair{"roles", "groups"},
+		},
+		{
+			name:  "groups takes the current username claim",
+			prior: "authentication_oidc_username_claim: uid\n",
+			file:  "authentication_oidc_username_claim: email\nauthentication_oidc_groups_claim: uid\n",
+			want:  pair{"email", "uid"},
+		},
+		{
+			name: "groups alone changes",
+			file: "authentication_oidc_groups_claim: teams\n",
+			want: pair{"sub", "teams"},
+		},
+		{
+			name: "refused: username equals groups",
+			file: "authentication_oidc_username_claim: teams\nauthentication_oidc_groups_claim: teams\n",
+		},
+		{
+			name: "refused: username equals the namespace claim, groups key deleted",
+			file: "authentication_oidc_username_claim: weaviate_namespace\n",
+		},
+		{
+			name: "refused: username takes the boot groups claim, groups key deleted",
+			file: "authentication_oidc_username_claim: groups\n",
+		},
+		{
+			name: "refused: groups takes the boot username claim, username key deleted",
+			file: "authentication_oidc_groups_claim: sub\n",
+		},
+		{
+			name:  "refused: the running node's groups claim is the boot username claim",
+			prior: "authentication_oidc_username_claim: email\nauthentication_oidc_groups_claim: sub\n",
+			file:  "authentication_oidc_username_claim: teams\nauthentication_oidc_groups_claim: teams\n",
+		},
+		{
+			name: "refused: the username claim fails to decode",
+			file: "authentication_oidc_username_claim: [a, b]\nauthentication_oidc_groups_claim: teams\n",
+		},
+		{
+			name: "refused: the groups claim fails to decode",
+			file: "authentication_oidc_username_claim: email\nauthentication_oidc_groups_claim: [a, b]\n",
+		},
+		{
+			name:          "namespaces off: applied unchecked",
+			namespacesOff: true,
+			file:          "authentication_oidc_username_claim: teams\nauthentication_oidc_groups_claim: teams\n",
+			want:          pair{"teams", "teams"},
+		},
+	}
+
+	// node boots on the boot pair. held records the pair before and after each
+	// SetValue on either claim.
+	type node struct {
+		update runtime.Updater[WeaviateRuntimeConfig]
+		source *WeaviateRuntimeConfig
+		held   []pair
+	}
+	newNode := func(t *testing.T, namespacesOff bool) *node {
+		n := &node{}
+		var username, groups *runtime.DynamicValue[string]
+		var err error
+		username, err = runtime.NewDynamicValueWithValidation(boot.username, func(v string) error {
+			n.held = append(n.held, pair{username.Get(), groups.Get()}, pair{v, groups.Get()})
+			return nil
+		})
+		require.NoError(t, err)
+		groups, err = runtime.NewDynamicValueWithValidation(boot.groups, func(v string) error {
+			n.held = append(n.held, pair{username.Get(), groups.Get()}, pair{username.Get(), v})
+			return nil
+		})
+		require.NoError(t, err)
+		n.held = nil
+
+		ns, global := nsClaim, globalClaim
+		if namespacesOff {
+			ns, global = "", ""
+		}
+		n.update = NewRuntimeConfigUpdater(&Config{
+			Namespaces: Namespaces{Enabled: !namespacesOff},
+			Authentication: Authentication{OIDC: OIDC{
+				Enabled:              true,
+				NamespaceClaim:       runtime.NewDynamicValue(ns),
+				GlobalPrincipalClaim: runtime.NewDynamicValue(global),
+				UsernameClaim:        username,
+				GroupsClaim:          groups,
+			}},
+		})
+		n.source = &WeaviateRuntimeConfig{
+			OIDCUsernameClaim:              username,
+			OIDCGroupsClaim:                groups,
+			MaximumAllowedCollectionsCount: runtime.NewDynamicValue(0),
+		}
+		return n
+	}
+	current := func(n *node) pair {
+		return pair{n.source.OIDCUsernameClaim.Get(), n.source.OIDCGroupsClaim.Get()}
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, logs := logrustest.NewNullLogger()
+			parse := NewRuntimeConfigParser(logger)
+			// apply returns how many times the OIDC hook ran.
+			apply := func(n *node, file string) int {
+				skipped := map[string]struct{}{}
+				parsed, err := parse([]byte(file), skipped)
+				require.NoError(t, err)
+				oidcHookRuns := 0
+				hooks := map[string]func() error{"OIDC": func() error { oidcHookRuns++; return nil }}
+				require.NoError(t, n.update(logger, n.source, parsed, skipped, hooks))
+				return oidcHookRuns
+			}
+
+			running, fresh := newNode(t, tc.namespacesOff), newNode(t, tc.namespacesOff)
+			apply(running, cmp.Or(tc.prior, defaultPrior))
+			want, wantRefusals := tc.want, 0
+			if want == (pair{}) {
+				want, wantRefusals = boot, 2
+			}
+			logs.Reset()
+			for _, n := range []struct {
+				name string
+				node *node
+			}{{"running node", running}, {"fresh node", fresh}} {
+				wantHookRuns := 0
+				if current(n.node).username != want.username {
+					wantHookRuns = 1
+				}
+				hookRuns := apply(n.node, tc.file+limitLine)
+				assert.Equal(t, want, current(n.node), n.name)
+				assert.Equal(t, collectionsLimit, n.node.source.MaximumAllowedCollectionsCount.Get(), n.name)
+				assert.Equal(t, wantHookRuns, hookRuns, "%s: OIDC hook runs", n.name)
+			}
+			refusals := 0
+			for _, e := range logs.AllEntries() {
+				if e.Level == logrus.ErrorLevel && strings.HasPrefix(e.Message, refusalStem) {
+					refusals++
+				}
+			}
+			assert.Equal(t, wantRefusals, refusals, "one refusal line per node on a refused file")
+			if tc.namespacesOff {
+				return
+			}
+			for _, p := range append(running.held, fresh.held...) {
+				assert.NoError(t, validateNamespaceClaimNames(nsClaim, globalClaim, p.username, p.groups), "held %v", p)
 			}
 		})
 	}
 }
 
-// TestConfigValidation_Namespaces covers the two cross-field requirements that
-// NAMESPACES_ENABLED=true mandates: DISABLE_GRAPHQL=true and RBAC enabled. We
-// assert on the error substring to distinguish these from downstream validation
-// noise. The graphql check runs before the RBAC check, so each row isolates a
-// single expected failure.
+// TestConfigValidation_Namespaces pins the DISABLE_GRAPHQL, RBAC and static
+// API-key user-name checks NAMESPACES_ENABLED=true adds to Validate by their
+// error substrings. Each row breaks at most one requirement.
 func TestConfigValidation_Namespaces(t *testing.T) {
+	const (
+		graphQLErr     = "NAMESPACES_ENABLED=true requires DISABLE_GRAPHQL=true"
+		rbacErr        = "NAMESPACES_ENABLED=true requires RBAC to be enabled"
+		staticUserErr  = "NAMESPACES_ENABLED=true requires static API-key user names without ':'"
+		unqualifiedErr = "which NAMESPACES_ENABLED=true never matches"
+		qualifiedErr   = "which only NAMESPACES_ENABLED=true can match"
+	)
 	tests := []struct {
 		name              string
 		namespacesEnabled bool
 		disableGraphQL    bool
 		rbacEnabled       bool
+		// apiKeyUsers defaults to the single user "u".
+		apiKeyUsers    []string
+		apiKeyDisabled bool
+		persistence    Persistence
+		reindex        map[string][]string
 		// wantErrSubstr is empty when no namespace cross-field error is expected.
 		wantErrSubstr string
 	}{
@@ -486,14 +725,14 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 			namespacesEnabled: true,
 			disableGraphQL:    true,
 			rbacEnabled:       false,
-			wantErrSubstr:     "NAMESPACES_ENABLED=true requires RBAC to be enabled",
+			wantErrSubstr:     rbacErr,
 		},
 		{
 			name:              "namespaces enabled without DISABLE_GRAPHQL — requires DISABLE_GRAPHQL error",
 			namespacesEnabled: true,
 			disableGraphQL:    false,
 			rbacEnabled:       true,
-			wantErrSubstr:     "NAMESPACES_ENABLED=true requires DISABLE_GRAPHQL=true",
+			wantErrSubstr:     graphQLErr,
 		},
 		{
 			name:              "namespaces enabled with DISABLE_GRAPHQL and RBAC — no namespace error",
@@ -502,25 +741,149 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 			rbacEnabled:       true,
 			wantErrSubstr:     "",
 		},
+		{
+			name:              "namespaces enabled with a static API-key user containing ':' — names the user",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			apiKeyUsers:       []string{"ops", "acme:ops"},
+			wantErrSubstr:     staticUserErr + `, got "acme:ops"; revoke its roles before renaming it`,
+		},
+		{
+			name:              "namespaces disabled with a static API-key user containing ':' — no namespace error",
+			namespacesEnabled: false,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			apiKeyUsers:       []string{"acme:ops"},
+			wantErrSubstr:     "",
+		},
+		{
+			name:              "namespaces enabled with API keys disabled and a listed user containing ':' — no namespace error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			apiKeyUsers:       []string{"acme:ops"},
+			apiKeyDisabled:    true,
+			wantErrSubstr:     "",
+		},
+		{
+			name:              "namespaces enabled with an unqualified collection for rangeable in memory — names both sources",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexRangeableInMemoryProps: map[string][]string{"Movies": {"price"}}},
+			wantErrSubstr: `INDEX_RANGEABLE_IN_MEMORY (persistence.indexRangeableInMemoryProps) names "Movies", ` +
+				unqualifiedErr + `: write it as "<namespace>:Movies"`,
+		},
+		{
+			name:              "namespaces enabled with an unqualified collection for filterable mmap — names both sources",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableMMapProps: map[string][]string{"Movies": {"title"}}},
+			wantErrSubstr:     `INDEX_FILTERABLE_MMAP (persistence.indexFilterableMMapProps) names "Movies"`,
+		},
+		{
+			name:              "namespaces enabled with a qualified collection — no namespace error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence: Persistence{
+				IndexRangeableInMemoryProps: map[string][]string{"acme:Movies": {"price"}},
+				IndexFilterableMMapProps:    map[string][]string{"acme:Movies": {"title"}},
+			},
+			wantErrSubstr: "",
+		},
+		{
+			name:              "namespaces enabled with an unqualified collection to reindex — names it",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			reindex:           map[string][]string{"Movies": {"title"}},
+			wantErrSubstr:     `REINDEX_INDEXES_AT_STARTUP (reindex_indexes_at_startup) names "Movies", ` + unqualifiedErr,
+		},
+		{
+			name:              "namespaces enabled with a qualified collection to reindex — no namespace error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			reindex:           map[string][]string{"acme:Movies": {"title"}},
+			wantErrSubstr:     "",
+		},
+		{
+			name:              "namespaces disabled with a qualified collection — names it",
+			namespacesEnabled: false,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableMMapProps: map[string][]string{"acme:Movies": {"title"}}},
+			wantErrSubstr:     `INDEX_FILTERABLE_MMAP (persistence.indexFilterableMMapProps) names "acme:Movies", ` + qualifiedErr,
+		},
+		{
+			name:              "namespaces enabled with every collection named — no namespace error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence: Persistence{
+				IndexRangeableInMemoryProps: map[string][]string{AllCollections: {AllProperties}},
+				IndexFilterableMMapProps:    map[string][]string{AllCollections: {AllProperties}},
+			},
+			wantErrSubstr: "",
+		},
+		{
+			name:              "namespaces disabled with a collection named — no namespace error",
+			namespacesEnabled: false,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableMMapProps: map[string][]string{"Movies": {"title"}}},
+			wantErrSubstr:     "",
+		},
+		{
+			name:              "namespaces enabled with a malformed collection — names the class-name error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableMMapProps: map[string][]string{"foo": {"title"}}},
+			wantErrSubstr:     `INDEX_FILTERABLE_MMAP (persistence.indexFilterableMMapProps) names "foo": 'foo' is not a valid class name`,
+		},
+		{
+			name:              "namespaces enabled with a malformed collection to reindex — names the class-name error",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			reindex:           map[string][]string{"acme:foo": {"title"}},
+			wantErrSubstr:     `REINDEX_INDEXES_AT_STARTUP (reindex_indexes_at_startup) names "acme:foo": 'acme:foo' is not a valid class name`,
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			users := tc.apiKeyUsers
+			if users == nil {
+				users = []string{"u"}
+			}
 			c := &Config{
-				Authentication: Authentication{APIKey: StaticAPIKey{Enabled: true, Users: []string{"u"}, AllowedKeys: []string{"k"}}},
-				Authorization:  Authorization{Rbac: rbacconf.Config{Enabled: tc.rbacEnabled}},
-				DisableGraphQL: runtime.NewDynamicValue(tc.disableGraphQL),
-				Namespaces:     Namespaces{Enabled: tc.namespacesEnabled},
+				Authentication: Authentication{
+					APIKey: StaticAPIKey{Enabled: !tc.apiKeyDisabled, Users: users, AllowedKeys: []string{"k"}},
+					// DB users keep an auth method selected when a row disables API keys,
+					// so Validate gets past Authentication.Validate to the namespace checks.
+					DBUsers: DbUsers{Enabled: true},
+				},
+				Authorization:           Authorization{Rbac: rbacconf.Config{Enabled: tc.rbacEnabled}},
+				DisableGraphQL:          runtime.NewDynamicValue(tc.disableGraphQL),
+				Namespaces:              Namespaces{Enabled: tc.namespacesEnabled},
+				Persistence:             tc.persistence,
+				ReindexIndexesAtStartup: tc.reindex,
 			}
 			err := c.Validate()
 			if tc.wantErrSubstr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErrSubstr)
 			} else if err != nil {
-				// Validate may still fail on unrelated fields (e.g. Persistence);
-				// only assert it does NOT fail on either namespace cross-field check.
-				assert.NotContains(t, err.Error(), "NAMESPACES_ENABLED=true requires DISABLE_GRAPHQL=true")
-				assert.NotContains(t, err.Error(), "NAMESPACES_ENABLED=true requires RBAC to be enabled")
+				// Validate may still fail on an unrelated field such as Persistence,
+				// so the row only asserts that no namespace check fired.
+				for _, nsErr := range []string{graphQLErr, rbacErr, staticUserErr, unqualifiedErr, qualifiedErr} {
+					assert.NotContains(t, err.Error(), nsErr)
+				}
 			}
 		})
 	}
@@ -544,9 +907,83 @@ func TestBackupGCSUseGRPCOrDefault(t *testing.T) {
 	}
 }
 
+// The deprecated config-file bool must still keep every rangeable bucket in memory.
+func TestLoadConfigIndexRangeableInMemoryBool(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		// json, when set, is the whole file, written as config.json instead
+		json     string
+		env      string
+		expected map[string][]string
+		// warning is the deprecation warning's advice, empty when none is logged
+		warning string
+	}{
+		{
+			name:     "bool alone keeps everything in memory",
+			yaml:     "indexRangeableInMemory: true",
+			expected: map[string][]string{AllCollections: {AllProperties}},
+			warning:  "set INDEX_RANGEABLE_IN_MEMORY=true instead",
+		},
+		{
+			name:     "bool wins over the map in the same file",
+			yaml:     "indexRangeableInMemory: true\n  indexRangeableInMemoryProps: {Movies: [price]}",
+			expected: map[string][]string{AllCollections: {AllProperties}},
+			warning:  "replaces persistence.indexRangeableInMemoryProps",
+		},
+		{
+			name:     "environment wins over the bool",
+			yaml:     "indexRangeableInMemory: true",
+			env:      "Movies:price",
+			expected: map[string][]string{"Movies": {"price"}},
+			warning:  "has no effect, since INDEX_RANGEABLE_IN_MEMORY is set",
+		},
+		{
+			name: "false changes nothing",
+			yaml: "indexRangeableInMemory: false",
+		},
+		{
+			name:     "bool read from a json file",
+			json:     `{"persistence": {"indexRangeableInMemory": true}}`,
+			expected: map[string][]string{AllCollections: {AllProperties}},
+			warning:  "set INDEX_RANGEABLE_IN_MEMORY=true instead",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(indexRangeableInMemoryEnv, tt.env)
+			path, content := filepath.Join(t.TempDir(), "config.yaml"), "persistence:\n  "+tt.yaml+"\n"
+			if tt.json != "" {
+				path, content = filepath.Join(t.TempDir(), "config.json"), tt.json
+			}
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+			weaviateConfig := &WeaviateConfig{}
+			flags := &swag.CommandLineOptionsGroup{Options: &Flags{ConfigFile: path}}
+			logger, hook := logrustest.NewNullLogger()
+			require.NoError(t, weaviateConfig.LoadConfig(flags, logger))
+
+			assert.Equal(t, tt.expected, weaviateConfig.Config.Persistence.IndexRangeableInMemoryProps)
+			var warnings []string
+			for _, e := range hook.AllEntries() {
+				if strings.Contains(e.Message, "indexRangeableInMemory is deprecated") {
+					warnings = append(warnings, e.Message)
+				}
+			}
+			if tt.warning == "" {
+				assert.Empty(t, warnings)
+				return
+			}
+			require.Len(t, warnings, 1)
+			assert.Contains(t, warnings[0], tt.warning)
+		})
+	}
+}
+
 // A config file is unmarshalled straight into Persistence, past every refusal
 // the environment parser makes.
-func TestPersistenceValidateIndexRangeableInMemoryProps(t *testing.T) {
+func TestPersistenceValidateIndexCollectionProps(t *testing.T) {
 	tests := []struct {
 		name   string
 		props  map[string][]string
@@ -564,9 +1001,42 @@ func TestPersistenceValidateIndexRangeableInMemoryProps(t *testing.T) {
 			props: map[string][]string{"Foo": {AllProperties}},
 		},
 		{
+			name:  "every collection",
+			props: map[string][]string{AllCollections: {AllProperties}},
+		},
+		{
+			name:   "named properties of every collection are refused",
+			props:  map[string][]string{AllCollections: {"price"}},
+			errMsg: "every collection takes only",
+		},
+		{
+			name:   "every collection with no properties is refused",
+			props:  map[string][]string{AllCollections: {}},
+			errMsg: "every collection takes only",
+		},
+		{
+			name:  "a namespaced collection",
+			props: map[string][]string{"acme:Foo": {"price"}},
+		},
+		{
+			name:   "a namespace starting with an uppercase letter is refused",
+			props:  map[string][]string{"Acme:Foo": {"price"}},
+			errMsg: "not a valid class name",
+		},
+		{
 			name:   "a collection with no properties is refused",
 			props:  map[string][]string{"Foo": {}},
 			errMsg: "with no properties",
+		},
+		{
+			name:   "a property starting with an uppercase letter is refused",
+			props:  map[string][]string{"Foo": {"price", "Weight"}},
+			errMsg: `property "Weight" starts with an uppercase letter`,
+		},
+		{
+			name:   "a property name the schema cannot hold is refused as invalid",
+			props:  map[string][]string{"Foo": {"émail"}},
+			errMsg: `'émail' is not a valid property name`,
 		},
 		{
 			name:   "a key that is not a collection name is refused",
@@ -575,15 +1045,163 @@ func TestPersistenceValidateIndexRangeableInMemoryProps(t *testing.T) {
 		},
 	}
 
+	fields := []struct {
+		name string
+		set  func(*Persistence, map[string][]string)
+	}{
+		{
+			name: "persistence.indexRangeableInMemoryProps",
+			set:  func(p *Persistence, m map[string][]string) { p.IndexRangeableInMemoryProps = m },
+		},
+		{
+			name: "persistence.indexFilterableMMapProps",
+			set:  func(p *Persistence, m map[string][]string) { p.IndexFilterableMMapProps = m },
+		},
+	}
+
+	for _, field := range fields {
+		for _, tt := range tests {
+			t.Run(field.name+"/"+tt.name, func(t *testing.T) {
+				p := Persistence{DataPath: "./data"}
+				field.set(&p, tt.props)
+				err := p.Validate()
+				if tt.errMsg != "" {
+					require.ErrorContains(t, err, tt.errMsg)
+					require.ErrorContains(t, err, field.name)
+					return
+				}
+				require.NoError(t, err)
+			})
+		}
+	}
+}
+
+func TestLoadConfigDropsBlankAuthorizationEntries(t *testing.T) {
+	type lists map[string][]string
+	tests := []struct {
+		name string
+		env  map[string]string
+		file string
+		want lists
+	}{
+		{
+			name: "admin list from env",
+			env: map[string]string{
+				"AUTHORIZATION_ADMINLIST_ENABLED":         "true",
+				"AUTHORIZATION_ADMINLIST_USERS":           "alice,",
+				"AUTHORIZATION_ADMINLIST_READONLY_USERS":  "bob,",
+				"AUTHORIZATION_ADMINLIST_GROUPS":          "admins, ,",
+				"AUTHORIZATION_ADMINLIST_READONLY_GROUPS": ",readers, ",
+			},
+			want: lists{"users": {"alice"}, "readOnlyUsers": {"bob"}, "groups": {"admins"}, "readOnlyGroups": {"readers"}},
+		},
+		{
+			name: "admin list from config file",
+			file: `{"authorization": {"admin_list": {"enabled": true, "users": ["alice", ""], "read_only_users": ["", "bob"], "groups": ["admins", " "], "read_only_groups": [" ", "readers"]}}}`,
+			want: lists{"users": {"alice"}, "readOnlyUsers": {"bob"}, "groups": {"admins"}, "readOnlyGroups": {"readers"}},
+		},
+		{
+			name: "rbac users",
+			env: map[string]string{
+				"AUTHORIZATION_RBAC_ENABLED":                     "true",
+				"AUTHORIZATION_RBAC_ROOT_USERS":                  "alice,, ",
+				"EXPERIMENTAL_AUTHORIZATION_RBAC_ADMIN_USERS":    ",bob",
+				"EXPERIMENTAL_AUTHORIZATION_RBAC_READONLY_USERS": "carol,",
+			},
+			want: lists{"rootUsers": {"alice"}, "adminUsers": {"bob"}, "viewerUsers": {"carol"}},
+		},
+	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := Persistence{DataPath: "./data", IndexRangeableInMemoryProps: tt.props}
-			err := p.Validate()
-			if tt.errMsg != "" {
-				require.ErrorContains(t, err, tt.errMsg)
+			t.Setenv("AUTHENTICATION_DB_USERS_ENABLED", "true")
+			t.Setenv("PERSISTENCE_DATA_PATH", t.TempDir())
+			for key, value := range tt.env {
+				t.Setenv(key, value)
+			}
+			configFile := filepath.Join(t.TempDir(), "config.json")
+			if tt.file != "" {
+				require.NoError(t, os.WriteFile(configFile, []byte(tt.file), 0o600))
+			}
+
+			logger, _ := logrustest.NewNullLogger()
+			wc := &WeaviateConfig{}
+			require.NoError(t, wc.LoadConfig(&swag.CommandLineOptionsGroup{Options: &Flags{ConfigFile: configFile}}, logger))
+
+			adminList, rbac := wc.Config.Authorization.AdminList, wc.Config.Authorization.Rbac
+			got := lists{
+				"users": adminList.Users, "readOnlyUsers": adminList.ReadOnlyUsers,
+				"groups": adminList.Groups, "readOnlyGroups": adminList.ReadOnlyGroups,
+				"rootUsers": rbac.RootUsers, "adminUsers": rbac.AdminUsers, "viewerUsers": rbac.ViewerUsers,
+			}
+			for name, entries := range got {
+				assert.Equal(t, tt.want[name], entries, name)
+			}
+		})
+	}
+}
+
+func TestLoadConfigKeepsRbacGroupPrefixes(t *testing.T) {
+	tests := []struct {
+		name         string
+		rootEnv      string
+		readOnlyEnv  string
+		wantRoot     []string
+		wantReadOnly []string
+		wantGroups   []string
+	}{
+		{
+			name:         "prefixed env entries",
+			rootEnv:      "group:admins,ops",
+			readOnlyEnv:  "group:readers",
+			wantRoot:     []string{"group:admins", "ops"},
+			wantReadOnly: []string{"group:readers"},
+			wantGroups:   []string{"group:admins", "group:readers"},
+		},
+		{
+			name:         "bare env entries",
+			rootEnv:      "admins",
+			readOnlyEnv:  "readers",
+			wantRoot:     []string{"admins"},
+			wantReadOnly: []string{"readers"},
+		},
+		{
+			name:         "trailing comma leaves no blank entry",
+			rootEnv:      "admins,",
+			readOnlyEnv:  "readers",
+			wantRoot:     []string{"admins"},
+			wantReadOnly: []string{"readers"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AUTHENTICATION_DB_USERS_ENABLED", "true")
+			t.Setenv("AUTHORIZATION_RBAC_ENABLED", "true")
+			t.Setenv("AUTHORIZATION_RBAC_ROOT_GROUPS", tt.rootEnv)
+			t.Setenv("AUTHORIZATION_RBAC_READONLY_GROUPS", tt.readOnlyEnv)
+
+			logger, hook := logrustest.NewNullLogger()
+			wc := &WeaviateConfig{}
+			flags := &swag.CommandLineOptionsGroup{Options: &Flags{ConfigFile: filepath.Join(t.TempDir(), "absent.yaml")}}
+			require.NoError(t, wc.LoadConfig(flags, logger))
+
+			assert.Equal(t, tt.wantRoot, wc.Config.Authorization.Rbac.RootGroups)
+			assert.Equal(t, tt.wantReadOnly, wc.Config.Authorization.Rbac.ReadOnlyGroups)
+
+			var warnings []*logrus.Entry
+			for _, e := range hook.AllEntries() {
+				if e.Level == logrus.WarnLevel {
+					warnings = append(warnings, e)
+				}
+			}
+			if tt.wantGroups == nil {
+				assert.Empty(t, warnings)
 				return
 			}
-			require.NoError(t, err)
+			require.Len(t, warnings, 1)
+			assert.True(t, strings.HasPrefix(warnings[0].Message, "rbac: configured groups starting with"), warnings[0].Message)
+			assert.Equal(t, tt.wantGroups, warnings[0].Data["groups"])
 		})
 	}
 }

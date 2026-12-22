@@ -56,6 +56,7 @@ type NamespaceLister interface {
 type Manager struct {
 	casbin            *casbin.SyncedCachedEnforcer
 	logger            logrus.FieldLogger
+	auditLogger       logrus.FieldLogger
 	authNconf         config.Authentication
 	rbacConf          rbacconf.Config
 	namespacesEnabled bool
@@ -65,8 +66,10 @@ type Manager struct {
 
 // New builds the RBAC manager. namespaces must be non-nil when namespacesEnabled is
 // true, because the first namespace-qualified class reads its state.
-// configureAuthorizer refuses to boot without it.
-func New(raftDir string, rbacConf rbacconf.Config, authNconf config.Authentication, namespacesEnabled bool, namespaces NamespaceLister, logger logrus.FieldLogger) (*Manager, error) {
+// configureAuthorizer refuses to boot without it. auditLogger receives the
+// denials Authorize logs, enforce failures, namespace refusals, and the allows
+// allowLogger picks it for.
+func New(raftDir string, rbacConf rbacconf.Config, authNconf config.Authentication, namespacesEnabled bool, namespaces NamespaceLister, logger, auditLogger logrus.FieldLogger) (*Manager, error) {
 	if !rbacConf.Enabled {
 		rbacConf = rbacconf.Config{}
 	}
@@ -78,6 +81,7 @@ func New(raftDir string, rbacConf rbacconf.Config, authNconf config.Authenticati
 	return &Manager{
 		casbin:            csbin,
 		logger:            logger,
+		auditLogger:       auditLogger,
 		authNconf:         authNconf,
 		rbacConf:          rbacConf,
 		namespacesEnabled: namespacesEnabled,
@@ -238,6 +242,9 @@ func (m *Manager) getRoles(names ...string) (map[string][]authorization.Policy, 
 	if err != nil {
 		return nil, fmt.Errorf("CasbinPolicies: %w", err)
 	}
+	// The marker is bookkeeping, not a role. Dropping it here hides it from
+	// listings and from lookups by name alike.
+	delete(policies, conv.BackupPrincipalsMigratedRole)
 	return policies, nil
 }
 
@@ -670,6 +677,150 @@ func MergeSnapshots(a, b []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// ReplaceDynamicUserAssignments returns backup with its dynamic-user role
+// assignments swapped for target's.
+//
+// A dynamic-user row is a g-row (role assignment) whose subject is "db:<id>".
+// The id is not the role placeholder and is not in staticAPIKeyUsers.
+//
+// The result keeps every backup p-row (permission) and every backup g-row that
+// is not a dynamic-user row. It then adds each target dynamic-user row whose
+// role is live. A role is live if it is built in, or if a kept row defines or
+// assigns it. Target rows for other roles are dropped: they would bring the
+// role back as an empty role.
+//
+// An empty backup is returned unchanged. The result keeps backup's Version and
+// Namespaces.
+func ReplaceDynamicUserAssignments(backup, target []byte, staticAPIKeyUsers []string) ([]byte, error) {
+	if len(backup) == 0 {
+		return backup, nil
+	}
+
+	var sb, st snapshot
+	if err := json.Unmarshal(backup, &sb); err != nil {
+		return nil, fmt.Errorf("replace dynamic user assignments: decode backup: %w", err)
+	}
+	// Manager.Snapshot returns an empty blob when RBAC holds no store.
+	if len(target) > 0 {
+		if err := json.Unmarshal(target, &st); err != nil {
+			return nil, fmt.Errorf("replace dynamic user assignments: decode target: %w", err)
+		}
+	}
+
+	isDynamicUserRow := dynamicUserRowClassifier(staticAPIKeyUsers)
+
+	live := make(map[string]struct{}, len(authorization.BuiltInRoles))
+	for _, r := range authorization.BuiltInRoles {
+		live[conv.PrefixRoleName(r)] = struct{}{}
+	}
+	for _, p := range sb.Policy {
+		if len(p) > 0 {
+			live[p[0]] = struct{}{}
+		}
+	}
+	var groupingPolicy [][]string
+	for _, g := range sb.GroupingPolicy {
+		if _, ok := isDynamicUserRow(g); ok {
+			continue
+		}
+		groupingPolicy = append(groupingPolicy, g)
+		if len(g) > 1 {
+			live[g[1]] = struct{}{}
+		}
+	}
+	for _, g := range st.GroupingPolicy {
+		if _, ok := isDynamicUserRow(g); len(g) < 2 || !ok {
+			continue
+		}
+		if _, ok := live[g[1]]; ok {
+			groupingPolicy = append(groupingPolicy, g)
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(snapshot{
+		Policy:         sb.Policy,
+		GroupingPolicy: groupingPolicy,
+		Version:        sb.Version,
+		Namespaces:     sb.Namespaces,
+	}); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// DropMissingDynamicUserAssignments returns blob minus each dynamic-user row
+// that current does not hold. A row matches only when every field is equal.
+// All other rows are kept, so the result is a subset of blob.
+//
+// An empty blob is returned unchanged. An empty current drops every dynamic-user
+// row. The result keeps blob's Version and Namespaces.
+func DropMissingDynamicUserAssignments(blob, current []byte, staticAPIKeyUsers []string) ([]byte, error) {
+	if len(blob) == 0 {
+		return blob, nil
+	}
+
+	var sb, sc snapshot
+	if err := json.Unmarshal(blob, &sb); err != nil {
+		return nil, fmt.Errorf("drop missing dynamic user assignments: decode blob: %w", err)
+	}
+	// Manager.Snapshot returns an empty blob when RBAC holds no store.
+	if len(current) > 0 {
+		if err := json.Unmarshal(current, &sc); err != nil {
+			return nil, fmt.Errorf("drop missing dynamic user assignments: decode current: %w", err)
+		}
+	}
+
+	present := make(map[string]struct{}, len(sc.GroupingPolicy))
+	for _, g := range sc.GroupingPolicy {
+		present[fmt.Sprintf("%q", g)] = struct{}{}
+	}
+	isDynamicUserRow := dynamicUserRowClassifier(staticAPIKeyUsers)
+	var groupingPolicy [][]string
+	for _, g := range sb.GroupingPolicy {
+		if _, ok := isDynamicUserRow(g); ok {
+			if _, ok := present[fmt.Sprintf("%q", g)]; !ok {
+				continue
+			}
+		}
+		groupingPolicy = append(groupingPolicy, g)
+	}
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(snapshot{
+		Policy:         sb.Policy,
+		GroupingPolicy: groupingPolicy,
+		Version:        sb.Version,
+		Namespaces:     sb.Namespaces,
+	}); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// dynamicUserRowClassifier returns a function that takes a g-row. When the row
+// assigns a role to a dynamic user, it returns that user's id and true.
+// A subject that does not parse is never a dynamic user.
+func dynamicUserRowClassifier(staticAPIKeyUsers []string) func(g []string) (string, bool) {
+	static := make(map[string]struct{}, len(staticAPIKeyUsers))
+	for _, u := range staticAPIKeyUsers {
+		static[u] = struct{}{}
+	}
+	return func(g []string) (string, bool) {
+		if len(g) == 0 {
+			return "", false
+		}
+		user, prefix, err := conv.GetUserAndPrefix(g[0])
+		if err != nil || prefix != string(authentication.AuthTypeDb) || user == conv.InternalPlaceHolder {
+			return "", false
+		}
+		if _, ok := static[user]; ok {
+			return "", false
+		}
+		return user, true
+	}
+}
+
 // referencedNamespaces returns the namespaces the given rows refer to, in sorted order.
 //
 // Only the prefixes the strip has to resolve are candidates: role names, resource paths,
@@ -749,6 +900,39 @@ type snapshot struct {
 // come along too. A selection of custom roles carries no admin or viewer assignments
 // ([Manager.BuiltInAssignments] and [Manager.OIDCBuiltInAssignments] carry those).
 func (m *Manager) Snapshot(roles ...string) ([]byte, error) {
+	return m.buildSnapshot(roles, nil)
+}
+
+// ScopedSnapshot is [Manager.Snapshot] minus the dynamic-user role assignments
+// of users not in forUsers. A backup that carries only some dynamic users calls
+// it, so every carried assignment belongs to a carried user.
+//
+// forUsers holds user ids in the dynamic-user store's form: "ns1:alice" matches
+// the subject "db:ns1:alice". An empty forUsers drops every dynamic-user
+// assignment. All p-rows and all other g-rows are kept.
+func (m *Manager) ScopedSnapshot(forUsers []string, roles ...string) ([]byte, error) {
+	if m == nil {
+		return []byte{}, nil
+	}
+	isDynamicUserRow := dynamicUserRowClassifier(StaticAPIKeyUsers(m.authNconf))
+	carried := make(map[string]struct{}, len(forUsers))
+	for _, u := range forUsers {
+		carried[u] = struct{}{}
+	}
+	return m.buildSnapshot(roles, func(g []string) bool {
+		user, ok := isDynamicUserRow(g)
+		if !ok {
+			return true
+		}
+		_, ok = carried[user]
+		return ok
+	})
+}
+
+// buildSnapshot encodes the rows that [Manager.Snapshot] selects for roles.
+// If keepGrouping is non-nil, each g-row it returns false for is dropped.
+// The drop happens before the namespace list is computed.
+func (m *Manager) buildSnapshot(roles []string, keepGrouping func(g []string) bool) ([]byte, error) {
 	if m == nil {
 		return []byte{}, nil
 	}
@@ -790,6 +974,23 @@ func (m *Manager) Snapshot(roles ...string) ([]byte, error) {
 			policy = append(policy, ps...)
 			groupingPolicy = append(groupingPolicy, gs...)
 		}
+		// A restore replaces the whole store. Without the marker row the
+		// leader would rerun the migration and re-add grants that were removed
+		// after it first ran.
+		marker, err := m.casbin.GetFilteredNamedGroupingPolicy("g", 1, conv.PrefixRoleName(conv.BackupPrincipalsMigratedRole))
+		if err != nil {
+			return nil, fmt.Errorf("GetFilteredNamedGroupingPolicy: %w", err)
+		}
+		groupingPolicy = append(groupingPolicy, marker...)
+	}
+	if keepGrouping != nil {
+		var kept [][]string
+		for _, g := range groupingPolicy {
+			if keepGrouping(g) {
+				kept = append(kept, g)
+			}
+		}
+		groupingPolicy = kept
 	}
 
 	// Use a buffer to stream the JSON encoding
@@ -886,13 +1087,11 @@ func (m *Manager) replacePolicies(snapshot snapshot) error {
 	// we need to clear the policies before adding the new ones
 	m.casbin.ClearPolicy()
 
-	_, err := m.casbin.AddPolicies(snapshot.Policy)
-	if err != nil {
+	if _, err := m.casbin.AddPolicies(snapshot.Policy); err != nil {
 		return fmt.Errorf("add policies: %w", err)
 	}
 
-	_, err = m.casbin.AddGroupingPolicies(snapshot.GroupingPolicy)
-	if err != nil {
+	if _, err := m.casbin.AddGroupingPolicies(snapshot.GroupingPolicy); err != nil {
 		return fmt.Errorf("add grouping policies: %w", err)
 	}
 
@@ -928,6 +1127,68 @@ func (m *Manager) replacePolicies(snapshot snapshot) error {
 	return nil
 }
 
+// BackupPrincipalMigration returns the rows each custom role still lacks.
+// These are the rows conv.BackupPrincipalGrants derives from the role's
+// backups collections rows. Roles that need no rows are absent.
+// conv.BackupPrincipalsMigratedRole is always present with no rows, so
+// upserting the result also writes the marker. Built-in roles are left out,
+// because applyPredefinedRoles rewrites their rows on every load. It does not
+// change the store.
+func (m *Manager) BackupPrincipalMigration() (map[string][]authorization.Policy, error) {
+	m.restoreLock.RLock()
+	defer m.restoreLock.RUnlock()
+
+	rows, err := m.copyPolicies()
+	if err != nil {
+		return nil, fmt.Errorf("copyPolicies: %w", err)
+	}
+	held := map[string]map[authorization.Policy]struct{}{}
+	for _, row := range rows {
+		if len(row) < 4 {
+			continue
+		}
+		if held[row[0]] == nil {
+			held[row[0]] = map[authorization.Policy]struct{}{}
+		}
+		held[row[0]][authorization.Policy{Resource: row[1], Verb: row[2], Domain: row[3]}] = struct{}{}
+	}
+
+	out := map[string][]authorization.Policy{conv.BackupPrincipalsMigratedRole: {}}
+	for _, row := range rows {
+		if len(row) < 4 {
+			continue
+		}
+		name := conv.TrimRoleNamePrefix(row[0])
+		if slices.Contains(authorization.BuiltInRoles, name) || name == conv.BackupPrincipalsMigratedRole {
+			continue
+		}
+		for _, g := range conv.BackupPrincipalGrants(authorization.Policy{Resource: row[1], Verb: row[2], Domain: row[3]}) {
+			if _, ok := held[row[0]][g]; ok {
+				continue
+			}
+			held[row[0]][g] = struct{}{}
+			out[name] = append(out[name], g)
+		}
+	}
+	return out, nil
+}
+
+// BackupPrincipalsMigrated reports whether the store holds the placeholder
+// row of conv.BackupPrincipalsMigratedRole. Upserting the result of
+// BackupPrincipalMigration writes that row.
+func (m *Manager) BackupPrincipalsMigrated() (bool, error) {
+	m.restoreLock.RLock()
+	defer m.restoreLock.RUnlock()
+
+	ok, err := m.casbin.HasNamedGroupingPolicy("g",
+		conv.UserNameWithTypeFromId(conv.InternalPlaceHolder, authentication.AuthTypeDb),
+		conv.PrefixRoleName(conv.BackupPrincipalsMigratedRole))
+	if err != nil {
+		return false, fmt.Errorf("HasNamedGroupingPolicy: %w", err)
+	}
+	return ok, nil
+}
+
 func validateStorableRows(ptype string, rows [][]string) error {
 	for _, row := range rows {
 		if err := validateStorableRow(ptype, row); err != nil {
@@ -959,6 +1220,13 @@ func validateStorableRow(ptype string, row []string) error {
 func (m *Manager) checkPermissions(principal *models.Principal, resource, verb string) (bool, error) {
 	m.restoreLock.RLock()
 	defer m.restoreLock.RUnlock()
+
+	// ConfinedNamespace returns "" for a principal failing namespacing.IsClassified.
+	// With that "", namespaceAwareMatcher would skip its operator-only deny and
+	// widen unqualified policy segments to every namespace.
+	if m.namespacesEnabled && !namespacing.IsClassified(principal) {
+		return false, nil
+	}
 
 	ns := namespacing.ConfinedNamespace(principal)
 
@@ -996,6 +1264,12 @@ func prettyPermissionsResources(principal *models.Principal, perm *models.Permis
 		s := fmt.Sprintf("Domain: %s,", authorization.BackupsDomain)
 		if perm.Backups.Collection != nil && *perm.Backups.Collection != "" {
 			s += fmt.Sprintf("Collection: %s", strip(*perm.Backups.Collection))
+		}
+		if perm.Backups.User != nil && *perm.Backups.User != "" {
+			s += fmt.Sprintf(" User: %s", strip(*perm.Backups.User))
+		}
+		if perm.Backups.Role != nil && *perm.Backups.Role != "" {
+			s += fmt.Sprintf(" Role: %s", strip(*perm.Backups.Role))
 		}
 		s = strings.TrimSuffix(s, ",")
 		res += fmt.Sprintf("[%s]", s)

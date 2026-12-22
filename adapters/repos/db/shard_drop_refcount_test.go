@@ -227,7 +227,7 @@ func TestObjectReadsAfterStoreTeardownReturnErrors(t *testing.T) {
 		"object vector search": func() error {
 			_, _, err := shard.ObjectVectorSearch(context.Background(),
 				[]models.Vector{[]float32{1, 2, 3, 4}}, []string{""}, 0, 10, nil, nil, nil,
-				additional.Properties{}, nil, nil)
+				additional.Properties{}, nil, nil, nil)
 			return err
 		},
 	}
@@ -269,14 +269,15 @@ func TestObjectWritesAfterStoreTeardownReturnErrors(t *testing.T) {
 			return err
 		},
 		"batch delete": func() error {
-			return shard.batchDeleteObject(context.Background(), id, time.Now())
+			_, err := shard.batchDeleteObject(context.Background(), id, time.Now())
+			return err
 		},
 		"merge": func() error {
 			_, _, err := shard.mergeObjectInStorage(context.Background(), merge, idBytes, index.getClass())
 			return err
 		},
 		"mutable merge": func() error {
-			_, err := shard.mutableMergeObjectLSM(context.Background(), merge, idBytes)
+			_, err := shard.mutableMergeObjectLSMThen(context.Background(), merge, idBytes, func(mutableMergeResult) error { return nil })
 			return err
 		},
 	}

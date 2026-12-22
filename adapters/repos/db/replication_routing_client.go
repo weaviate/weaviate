@@ -83,21 +83,21 @@ func (c *routingReplicationClient) isLocal(host string) bool {
 // ── Read operations (RClient) ────────────────────────────────────────────────
 
 func (c *routingReplicationClient) FetchObject(ctx context.Context, host, index, shard string,
-	id strfmt.UUID, props search.SelectProperties, addl additional.Properties, numRetries int,
+	id strfmt.UUID, props search.SelectProperties, addl additional.Properties, numRetries int, schemaVersion uint64,
 ) (replica.Replica, error) {
 	if c.isLocal(host) {
-		return c.local.FetchObject(ctx, index, shard, id)
+		return c.local.FetchObject(ctx, index, shard, id, schemaVersion)
 	}
-	return c.remote.FetchObject(ctx, host, index, shard, id, props, addl, numRetries)
+	return c.remote.FetchObject(ctx, host, index, shard, id, props, addl, numRetries, schemaVersion)
 }
 
 func (c *routingReplicationClient) FetchObjects(ctx context.Context, host, index, shard string,
-	ids []strfmt.UUID,
+	ids []strfmt.UUID, schemaVersion uint64,
 ) ([]replica.Replica, error) {
 	if c.isLocal(host) {
-		return c.local.FetchObjects(ctx, index, shard, ids)
+		return c.local.FetchObjects(ctx, index, shard, ids, schemaVersion)
 	}
-	return c.remote.FetchObjects(ctx, host, index, shard, ids)
+	return c.remote.FetchObjects(ctx, host, index, shard, ids, schemaVersion)
 }
 
 func (c *routingReplicationClient) OverwriteObjects(ctx context.Context, host, index, shard string,
@@ -110,21 +110,21 @@ func (c *routingReplicationClient) OverwriteObjects(ctx context.Context, host, i
 }
 
 func (c *routingReplicationClient) DigestObjects(ctx context.Context, host, index, shard string,
-	ids []strfmt.UUID, numRetries int,
+	ids []strfmt.UUID, numRetries int, schemaVersion uint64,
 ) ([]types.RepairResponse, error) {
 	if c.isLocal(host) {
-		return c.local.DigestObjects(ctx, index, shard, ids)
+		return c.local.DigestObjects(ctx, index, shard, ids, schemaVersion)
 	}
-	return c.remote.DigestObjects(ctx, host, index, shard, ids, numRetries)
+	return c.remote.DigestObjects(ctx, host, index, shard, ids, numRetries, schemaVersion)
 }
 
 func (c *routingReplicationClient) DigestObjectsInRange(ctx context.Context, host, index, shard string,
-	initialUUID, finalUUID strfmt.UUID, limit int,
+	initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64,
 ) ([]types.RepairDigest, error) {
 	if c.isLocal(host) {
-		return c.local.DigestObjectsInRange(ctx, index, shard, initialUUID, finalUUID, limit)
+		return c.local.DigestObjectsInRange(ctx, index, shard, initialUUID, finalUUID, limit, schemaVersion)
 	}
-	return c.remote.DigestObjectsInRange(ctx, host, index, shard, initialUUID, finalUUID, limit)
+	return c.remote.DigestObjectsInRange(ctx, host, index, shard, initialUUID, finalUUID, limit, schemaVersion)
 }
 
 func (c *routingReplicationClient) CompareDigests(ctx context.Context, host, index, shard string,

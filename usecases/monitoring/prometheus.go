@@ -55,7 +55,6 @@ type PrometheusMetrics struct {
 	LSMCompressedVecsBucketSegmentCount *prometheus.GaugeVec
 	LSMSegmentCountByLevel              *prometheus.GaugeVec
 	LSMSegmentUnloaded                  *prometheus.GaugeVec
-	LSMSegmentObjects                   *prometheus.GaugeVec
 	LSMSegmentSize                      *prometheus.GaugeVec
 	LSMMemtableSize                     *prometheus.GaugeVec
 	LSMMemtableDurations                *prometheus.SummaryVec
@@ -68,7 +67,6 @@ type PrometheusMetrics struct {
 	QueriesFilteredVectorDurations      *prometheus.SummaryVec
 	QueryDimensions                     *prometheus.CounterVec
 	QueryDimensionsCombined             prometheus.Counter
-	GoroutinesCount                     *prometheus.GaugeVec
 	FileIOWrites                        *prometheus.SummaryVec
 	FileIOReads                         *StripedSummaryVec
 	MmapOperations                      *prometheus.CounterVec
@@ -78,21 +76,20 @@ type PrometheusMetrics struct {
 	RangeableInMemoryRebuildDegraded *prometheus.CounterVec
 	MigrationRecordsWedged           prometheus.Counter
 	MigrationRecordsNotUnderstood    prometheus.Counter
+	ReindexHeldShards                prometheus.Gauge
 
 	// Backup/Restore metrics
-	BackupRestoreDurations            *prometheus.SummaryVec
-	BackupStoreDurations              *prometheus.SummaryVec
-	BucketPauseDurations              *prometheus.SummaryVec
-	BackupRestoreClassDurations       *prometheus.SummaryVec
-	BackupRestoreBackupInitDurations  *prometheus.SummaryVec
-	BackupRestoreFromStorageDurations *prometheus.SummaryVec
-	BackupRestoreDataTransferred      *prometheus.CounterVec
-	BackupDedupePlanningDurations     prometheus.Summary
-	BackupDedupeShards                *prometheus.CounterVec
-	BackupDedupeFallbacks             *prometheus.CounterVec
-	BackupDedupeRestoreAnomalies      *prometheus.CounterVec
-	BackupStoreDataTransferred        *prometheus.CounterVec
-	RestorePhaseDurations             *prometheus.HistogramVec
+	BackupRestoreDurations        *prometheus.SummaryVec
+	BackupStoreDurations          *prometheus.SummaryVec
+	BucketPauseDurations          *prometheus.SummaryVec
+	BackupRestoreClassDurations   *prometheus.SummaryVec
+	BackupRestoreDataTransferred  *prometheus.CounterVec
+	BackupDedupePlanningDurations prometheus.Summary
+	BackupDedupeShards            *prometheus.CounterVec
+	BackupDedupeFallbacks         *prometheus.CounterVec
+	BackupDedupeRestoreAnomalies  *prometheus.CounterVec
+	BackupStoreDataTransferred    *prometheus.CounterVec
+	RestorePhaseDurations         *prometheus.HistogramVec
 
 	// offload metric
 	QueueSize                        *prometheus.GaugeVec
@@ -126,7 +123,6 @@ type PrometheusMetrics struct {
 	VectorCacheArenaSlabBytes           prometheus.Gauge
 	VectorCacheArenaLiveVectors         prometheus.Gauge
 
-	StartupProgress  *prometheus.GaugeVec
 	StartupDurations *prometheus.SummaryVec
 	StartupDiskIO    *prometheus.SummaryVec
 
@@ -144,6 +140,8 @@ type PrometheusMetrics struct {
 	Shards *prometheus.GaugeVec
 
 	LazyShardWarmupDecisions *prometheus.CounterVec
+	// LazyShardReloadAfterUnload only gets samples on a node whose idle shard collector unloads shards.
+	LazyShardReloadAfterUnload prometheus.Histogram
 
 	// RAFT-based schema metrics.
 	SchemaWrites              *prometheus.HistogramVec
@@ -210,10 +208,6 @@ func NewTenantOffloadMetrics(cfg Config, reg prometheus.Registerer) *TenantOfflo
 			Namespace: cfg.MetricsNamespace,
 			Name:      "tenant_offload_fetched_bytes_total",
 		}),
-		TransferredBytes: r.NewCounter(prometheus.CounterOpts{
-			Namespace: cfg.MetricsNamespace,
-			Name:      "tenant_offload_transferred_bytes_total",
-		}),
 		OpsDuration: r.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: cfg.MetricsNamespace,
 			Name:      "tenant_offload_operation_duration_seconds",
@@ -226,9 +220,8 @@ type TenantOffloadMetrics struct {
 	// NOTE: These ops are not GET or PUT requests to object storage.
 	// these are one of the `download`, `upload` or `delete`. Because we use s5cmd to talk
 	// to object storage currently. Which supports these operations at high level.
-	FetchedBytes     prometheus.Counter
-	TransferredBytes prometheus.Counter
-	OpsDuration      *prometheus.HistogramVec
+	FetchedBytes prometheus.Counter
+	OpsDuration  *prometheus.HistogramVec
 }
 
 // NewHTPServerMetrics return the ServerMetrics that can be used in any of the grpc or http servers.
@@ -264,11 +257,10 @@ func NewHTTPServerMetrics(namespace string, reg prometheus.Registerer) *HTTPServ
 
 // HTTPServerMetrics exposes set of prometheus metrics for http servers.
 type HTTPServerMetrics struct {
-	TCPActiveConnections *prometheus.GaugeVec
-	RequestDuration      *prometheus.HistogramVec
-	RequestBodySize      *prometheus.HistogramVec
-	ResponseBodySize     *prometheus.HistogramVec
-	InflightRequests     *prometheus.GaugeVec
+	RequestDuration  *prometheus.HistogramVec
+	RequestBodySize  *prometheus.HistogramVec
+	ResponseBodySize *prometheus.HistogramVec
+	InflightRequests *prometheus.GaugeVec
 }
 
 // GRPCServerMetrics exposes set of prometheus metrics for grpc servers.
@@ -355,7 +347,6 @@ func (pm *PrometheusMetrics) DeleteShard(className, shardName string) error {
 	pm.VectorIndexBackgroundOperationsDurations.DeletePartialMatch(labels)
 	pm.VectorIndexStoreOperationsDurations.DeletePartialMatch(labels)
 	pm.VectorIndexSize.DeletePartialMatch(labels)
-	pm.StartupProgress.DeletePartialMatch(labels)
 	pm.StartupDurations.DeletePartialMatch(labels)
 	pm.StartupDiskIO.DeletePartialMatch(labels)
 	pm.RangeableInMemoryRebuildDegraded.DeletePartialMatch(labels)
@@ -375,10 +366,7 @@ func (pm *PrometheusMetrics) DeleteClass(className string) error {
 	}
 	pm.QueriesCount.DeletePartialMatch(labels)
 	pm.QueriesDurations.DeletePartialMatch(labels)
-	pm.GoroutinesCount.DeletePartialMatch(labels)
 	pm.BackupRestoreClassDurations.DeletePartialMatch(labels)
-	pm.BackupRestoreBackupInitDurations.DeletePartialMatch(labels)
-	pm.BackupRestoreFromStorageDurations.DeletePartialMatch(labels)
 	pm.BackupStoreDurations.DeletePartialMatch(labels)
 	pm.BackupRestoreDataTransferred.DeletePartialMatch(labels)
 	pm.BackupStoreDataTransferred.DeletePartialMatch(labels)
@@ -573,11 +561,6 @@ func newPrometheusMetrics() *PrometheusMetrics {
 			Help: "Duration of queries in milliseconds",
 		}, []string{"class_name", "shard_name", "operation"}),
 
-		GoroutinesCount: promauto.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "concurrent_goroutines",
-			Help: "Number of concurrently running goroutines",
-		}, []string{"class_name", "query_type"}),
-
 		AsyncOperations: promauto.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "async_operations_running",
 			Help: "Number of currently ongoing async operations",
@@ -596,10 +579,6 @@ func newPrometheusMetrics() *PrometheusMetrics {
 			Name: "lsm_compressed_vecs_bucket_segment_count",
 			Help: "Number of segments per shard in the vectors_compressed bucket",
 		}, []string{"strategy", "class_name", "shard_name", "path"}),
-		LSMSegmentObjects: promauto.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "lsm_segment_objects",
-			Help: "Number of objects/entries of segment by level",
-		}, []string{"strategy", "class_name", "shard_name", "path", "level"}),
 		LSMSegmentSize: promauto.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "lsm_segment_size",
 			Help: "Size of segment by level and unit",
@@ -647,6 +626,10 @@ func newPrometheusMetrics() *PrometheusMetrics {
 		MigrationRecordsWedged: promauto.NewCounter(prometheus.CounterOpts{
 			Name: "migration_records_wedged_total",
 			Help: "Reindex migration records a reconciliation pass left standing, either wedged for a reason no later load can change or with a reconciliation that errored. A shard load counts every one it found, and a periodic pass counts only the ones it newly wedged, so the total is a sum of diagnoses rather than a count of distinct records; the log line for each names the record and the shard.",
+		}),
+		ReindexHeldShards: promauto.NewGauge(prometheus.GaugeOpts{
+			Name: "reindex_held_shards",
+			Help: "Shards on this node held READONLY because a reindex migration's double-write mirror could not arm and its Unmirrored stamp could not be written. Each needs its cause cleared; the node's Error log line names the shard and the cause.",
 		}),
 		MigrationRecordsNotUnderstood: promauto.NewCounter(prometheus.CounterOpts{
 			Name: "migration_records_not_understood_total",
@@ -765,11 +748,6 @@ func newPrometheusMetrics() *PrometheusMetrics {
 		}),
 
 		// Startup metrics
-		// TODO: remove StartupProgress (and its DeleteShard call) in the next minor; nothing mints it any more
-		StartupProgress: promauto.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "startup_progress",
-			Help: "A ratio (percentage) of startup progress for a particular component in a shard",
-		}, []string{"operation", "class_name", "shard_name"}),
 		StartupDurations: promauto.NewSummaryVec(prometheus.SummaryOpts{
 			Name: "startup_durations_ms",
 			Help: "Duration of individual startup operations in ms",
@@ -804,14 +782,6 @@ func newPrometheusMetrics() *PrometheusMetrics {
 			Name: "backup_restore_class_ms",
 			Help: "Duration restoring class",
 		}, []string{"class_name"}),
-		BackupRestoreBackupInitDurations: promauto.NewSummaryVec(prometheus.SummaryOpts{
-			Name: "backup_restore_init_ms",
-			Help: "startup phase of a backup restore",
-		}, []string{"backend_name", "class_name"}),
-		BackupRestoreFromStorageDurations: promauto.NewSummaryVec(prometheus.SummaryOpts{
-			Name: "backup_restore_from_backend_ms",
-			Help: "file transfer stage of a backup restore",
-		}, []string{"backend_name", "class_name"}),
 		BackupStoreDurations: promauto.NewSummaryVec(prometheus.SummaryOpts{
 			Name: "backup_store_to_backend_ms",
 			Help: "file transfer stage of a backup restore",
@@ -876,6 +846,11 @@ func newPrometheusMetrics() *PrometheusMetrics {
 			Name: "weaviate_lazy_shard_warmup_decisions_total",
 			Help: "Number of shards the startup warmup sweep considered, by what it did with each",
 		}, []string{"outcome"}),
+		LazyShardReloadAfterUnload: promauto.NewHistogram(prometheus.HistogramOpts{
+			Name:    "weaviate_lazy_shard_reload_after_unload_seconds",
+			Help:    "Time between unloading a lazy shard and its next load; low values mean thrashing",
+			Buckets: prometheus.ExponentialBuckets(1, 2, 16),
+		}),
 
 		// Namespaced for consistency with the rest of the weaviate_* family.
 		SchemaWrites: promauto.NewHistogramVec(prometheus.HistogramOpts{
@@ -1133,6 +1108,15 @@ func (m *PrometheusMetrics) AddMigrationRecordsWedged(wedged, notUnderstood int)
 	if notUnderstood > 0 {
 		m.MigrationRecordsNotUnderstood.Add(float64(notUnderstood))
 	}
+}
+
+// AddReindexHeldShards is unlabelled for the same reason. A gauge works here because
+// every held shard moves it back down when it is lifted, shut down or dropped.
+func (m *PrometheusMetrics) AddReindexHeldShards(delta float64) {
+	if m == nil {
+		return
+	}
+	m.ReindexHeldShards.Add(delta)
 }
 
 const (

@@ -64,6 +64,12 @@ func (o *ObjectsClassDeleteReader) ReadResponse(response runtime.ClientResponse,
 			return nil, err
 		}
 		return nil, result
+	case 410:
+		result := NewObjectsClassDeleteGone()
+		if err := result.readResponse(response, consumer, o.formats); err != nil {
+			return nil, err
+		}
+		return nil, result
 	case 422:
 		result := NewObjectsClassDeleteUnprocessableEntity()
 		if err := result.readResponse(response, consumer, o.formats); err != nil {
@@ -381,6 +387,74 @@ func (o *ObjectsClassDeleteNotFound) String() string {
 }
 
 func (o *ObjectsClassDeleteNotFound) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	return nil
+}
+
+// NewObjectsClassDeleteGone creates a ObjectsClassDeleteGone with default headers values
+func NewObjectsClassDeleteGone() *ObjectsClassDeleteGone {
+	return &ObjectsClassDeleteGone{}
+}
+
+/*
+ObjectsClassDeleteGone describes a response with status code 410, with default header values.
+
+Endpoint not available in the current cluster configuration.
+*/
+type ObjectsClassDeleteGone struct {
+	Payload *models.ErrorResponse
+}
+
+// IsSuccess returns true when this objects class delete gone response has a 2xx status code
+func (o *ObjectsClassDeleteGone) IsSuccess() bool {
+	return false
+}
+
+// IsRedirect returns true when this objects class delete gone response has a 3xx status code
+func (o *ObjectsClassDeleteGone) IsRedirect() bool {
+	return false
+}
+
+// IsClientError returns true when this objects class delete gone response has a 4xx status code
+func (o *ObjectsClassDeleteGone) IsClientError() bool {
+	return true
+}
+
+// IsServerError returns true when this objects class delete gone response has a 5xx status code
+func (o *ObjectsClassDeleteGone) IsServerError() bool {
+	return false
+}
+
+// IsCode returns true when this objects class delete gone response a status code equal to that given
+func (o *ObjectsClassDeleteGone) IsCode(code int) bool {
+	return code == 410
+}
+
+// Code gets the status code for the objects class delete gone response
+func (o *ObjectsClassDeleteGone) Code() int {
+	return 410
+}
+
+func (o *ObjectsClassDeleteGone) Error() string {
+	return fmt.Sprintf("[DELETE /objects/{className}/{id}][%d] objectsClassDeleteGone  %+v", 410, o.Payload)
+}
+
+func (o *ObjectsClassDeleteGone) String() string {
+	return fmt.Sprintf("[DELETE /objects/{className}/{id}][%d] objectsClassDeleteGone  %+v", 410, o.Payload)
+}
+
+func (o *ObjectsClassDeleteGone) GetPayload() *models.ErrorResponse {
+	return o.Payload
+}
+
+func (o *ObjectsClassDeleteGone) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	o.Payload = new(models.ErrorResponse)
+
+	// response payload
+	if err := consumer.Consume(response.Body(), o.Payload); err != nil && err != io.EOF {
+		return err
+	}
 
 	return nil
 }

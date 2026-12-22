@@ -16,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/sirupsen/logrus"
 )
 
 var errAny = errors.New("anyErr")
@@ -60,7 +62,7 @@ func TestQueryReplica(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		rindex := Index{"C", &test.schema, nil, &test.resolver}
+		rindex := Index{"C", &test.schema, nil, nil, &test.resolver}
 		got, lastNode, err := rindex.queryReplicas(test.ctx, "S", doIf(test.targetNode))
 		if !test.success {
 			if got != nil {
@@ -121,4 +123,53 @@ func (f *fakeSchema) ShardOwner(class, shard string) (string, error) {
 
 func (f *fakeSchema) ShardReplicas(class, shard string) ([]string, error) {
 	return f.nodes, nil
+}
+
+func TestTimedOutPeers(t *testing.T) {
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	timedOut := fmt.Errorf("connect: %w", context.DeadlineExceeded)
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{name: "its own call timed out", ctx: t.Context(), err: timedOut, want: true},
+		{name: "it answered an error", ctx: t.Context(), err: errors.New("status code: 500")},
+		{name: "it answered", ctx: t.Context()},
+		{name: "the listing ended", ctx: ended, err: timedOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var peers TimedOutPeers
+			peers.Record(tc.ctx, "node1", tc.err)
+			if got := peers.Has("node1"); got != tc.want {
+				t.Errorf("Has(node1) = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestQueryAllReplicasConcurrentErrors fans out to several remote replicas at
+// once, half of them failing. Every goroutine must report its own error
+// without touching state shared with the others (run with -race).
+func TestQueryAllReplicasConcurrentErrors(t *testing.T) {
+	resolver, schema := newFakeResolver(0, 8), newFakeSchema(0, 8)
+	rindex := Index{"C", &schema, nil, nil, &resolver}
+	do := func(node, host string) (ReplicasSearchResult, error) {
+		if node == "N1" || node == "N3" || node == "N5" || node == "N7" {
+			return ReplicasSearchResult{}, errAny
+		}
+		return ReplicasSearchResult{Node: node}, nil
+	}
+
+	for range 20 {
+		got, err := rindex.queryAllReplicas(context.Background(), logrus.New(), "S", do, "N0")
+		if err != nil {
+			t.Fatalf("partial failure must still return the healthy replicas, got error: %v", err)
+		}
+		if len(got) != 3 {
+			t.Fatalf("want results from N2, N4 and N6 (N0 is local), got %d", len(got))
+		}
+	}
 }

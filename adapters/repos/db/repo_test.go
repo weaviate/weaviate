@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -27,56 +28,194 @@ import (
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/replication"
 	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/versioned"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
 func TestGetIndex(t *testing.T) {
-	db := testDB(t, t.TempDir(), []*models.Class{}, make(map[string]*sharding.State))
+	const class = "Article"
+	registered := &Index{}
 
-	// empty indices
-	db.indices = map[string]*Index{}
-	idx := db.GetIndex(schema.ClassName("test1"))
-	require.Nil(t, idx)
+	tests := []struct {
+		name string
+		// indices is db.indices when GetIndex is called; afterWait replaces it
+		// once the wait returns.
+		indices   map[string]*Index
+		afterWait map[string]*Index
+		// version is the class version in the local schema, 0 for a class it
+		// does not hold. waitErr is what waiting for it returns.
+		version uint64
+		waitErr error
+		want    *Index
+	}{
+		{
+			name:    "a registered index needs no schema lookup",
+			indices: map[string]*Index{"article": registered},
+			want:    registered,
+		},
+		{
+			name: "a class the local schema does not hold is missing at once",
+		},
+		{
+			name:      "a class being applied is found once its version is applied",
+			version:   7,
+			afterWait: map[string]*Index{"article": registered},
+			want:      registered,
+		},
+		{
+			name:    "a class whose apply registered no index is missing",
+			version: 7,
+		},
+		{
+			name:    "a failed wait reads as missing",
+			version: 7,
+			waitErr: errors.New("wait timed out"),
+		},
+	}
 
-	// after 20 ms
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		db.indexLock.Lock()
-		defer db.indexLock.Unlock()
-		db.indices = map[string]*Index{
-			"test1": {},
-		}
-	}()
-	idx = db.GetIndex(schema.ClassName("test1"))
-	require.NotNil(t, idx)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			schemaReader := local.NewMockSchemaReader(t)
+			db := &DB{logger: logger, indices: tt.indices, schemaReader: schemaReader}
+			if tt.indices == nil {
+				db.indices = map[string]*Index{}
+				schemaReader.EXPECT().ReadOnlyVersionedClass(class).
+					Return(versioned.Class{Version: tt.version}).Once()
+			}
+			if tt.version > 0 {
+				schemaReader.EXPECT().WaitForUpdate(mock.Anything, tt.version).
+					RunAndReturn(func(context.Context, uint64) error {
+						if tt.afterWait != nil {
+							db.indexLock.Lock()
+							db.indices = tt.afterWait
+							db.indexLock.Unlock()
+						}
+						return tt.waitErr
+					}).Once()
+			}
 
-	// after 50 ms
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		db.indexLock.Lock()
-		defer db.indexLock.Unlock()
-		db.indices = map[string]*Index{
-			"test2": {},
-		}
-	}()
-	idx = db.GetIndex(schema.ClassName("test2"))
-	require.NotNil(t, idx)
+			require.Same(t, tt.want, db.GetIndex(context.Background(), class))
+		})
+	}
+}
 
-	// after 100 ms
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		db.indexLock.Lock()
-		defer db.indexLock.Unlock()
-		db.indices = map[string]*Index{
-			"test3": {},
-		}
-	}()
-	idx = db.GetIndex(schema.ClassName("test3"))
-	require.NotNil(t, idx)
+// The wait runs on the caller's ctx, so a request that goes away stops it.
+func TestGetIndexWaitsOnTheCallersContext(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	schemaReader := local.NewMockSchemaReader(t)
+	db := &DB{logger: logger, indices: map[string]*Index{}, schemaReader: schemaReader}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var waitErr error
+	schemaReader.EXPECT().ReadOnlyVersionedClass("Article").Return(versioned.Class{Version: 7}).Once()
+	schemaReader.EXPECT().WaitForUpdate(mock.Anything, uint64(7)).
+		RunAndReturn(func(waitCtx context.Context, _ uint64) error {
+			waitErr = waitCtx.Err()
+			return waitErr
+		}).Once()
+
+	require.Nil(t, db.GetIndex(ctx, "Article"))
+	require.ErrorIs(t, waitErr, context.Canceled)
+}
+
+// TestIndexForIncoming checks a read another node sent waits for the asker's
+// class version only, and that an index this node has still answers when that
+// wait fails. The mock fails any read of this node's own class version.
+func TestIndexForIncoming(t *testing.T) {
+	const class = "Article"
+	errWait := errors.New("wait timed out")
+
+	tests := []struct {
+		name string
+		// registered: this node has the index from the start; registerOnWait:
+		// the wait's apply registers it.
+		registered, registerOnWait bool
+		askerVersion               uint64
+		waitErr                    error
+		wantIndex                  bool
+		wantErr                    error
+	}{
+		{
+			name: "a node with the class waits for the asker's version", registered: true,
+			askerVersion: 7, wantIndex: true,
+		},
+		{
+			name: "a node without the class waits for the asker's version", registerOnWait: true,
+			askerVersion: 9, wantIndex: true,
+		},
+		{
+			name: "a node stuck behind a slow apply still answers from its index", registered: true,
+			askerVersion: 9, waitErr: errWait, wantIndex: true,
+		},
+		{
+			name:         "a node without the class reports a failed wait",
+			askerVersion: 9, waitErr: errWait, wantErr: errWait,
+		},
+		{
+			// e.g. a class created again after the asker's version
+			name:         "a node that has the asker's version but no index reads as missing",
+			askerVersion: 7,
+		},
+		{
+			name: "an older asker sends no version and reads a class this node has", registered: true,
+			wantIndex: true,
+		},
+		{
+			name: "an older asker sends no version and reads a class this node lacks as missing",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			index := &Index{}
+			schemaReader := local.NewMockSchemaReader(t)
+			db := &DB{indices: map[string]*Index{}, schemaReader: schemaReader}
+			if tt.registered {
+				db.indices["article"] = index
+			}
+			if tt.askerVersion > 0 {
+				schemaReader.EXPECT().WaitForUpdate(mock.Anything, tt.askerVersion).
+					RunAndReturn(func(context.Context, uint64) error {
+						if tt.registerOnWait {
+							db.indexLock.Lock()
+							db.indices["article"] = index
+							db.indexLock.Unlock()
+						}
+						return tt.waitErr
+					}).Once()
+			}
+
+			got, err := db.indexForIncoming(t.Context(), class, tt.askerVersion)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			if tt.wantIndex {
+				require.Same(t, index, got)
+			} else {
+				require.Nil(t, got)
+			}
+		})
+	}
+}
+
+// TestIndexForIncomingReadLogsAFailedWait checks a failed wait with no index
+// is logged and reads as a missing index, as in GetIndexForIncomingSharding.
+func TestIndexForIncomingReadLogsAFailedWait(t *testing.T) {
+	logger, hook := test.NewNullLogger()
+	schemaReader := local.NewMockSchemaReader(t)
+	schemaReader.EXPECT().WaitForUpdate(mock.Anything, uint64(9)).Return(errors.New("wait timed out")).Once()
+	db := &DB{logger: logger, indices: map[string]*Index{}, schemaReader: schemaReader}
+
+	require.Nil(t, db.IndexForIncomingRead(t.Context(), "Article", 9))
+	require.Len(t, hook.AllEntries(), 1)
+	require.Contains(t, hook.LastEntry().Message, "look up index for incoming request")
+	require.Contains(t, hook.LastEntry().Message, "wait timed out")
 }
 
 // TestDB_scanStartupProgress covers the subtle counting in scanStartupProgress
@@ -493,8 +632,9 @@ func TestOpenLocalShardNames(t *testing.T) {
 		idx.Config.RootPath = t.TempDir()
 
 		return &DB{
-			indices:  map[string]*Index{indexID(idx.Config.ClassName): idx},
-			shutdown: make(chan struct{}),
+			indices:      map[string]*Index{indexID(idx.Config.ClassName): idx},
+			shutdown:     make(chan struct{}),
+			schemaReader: emptySchemaReader(t),
 		}, idx
 	}
 
@@ -646,8 +786,9 @@ func TestUnloadShard(t *testing.T) {
 		shard.On("Shutdown", mock.Anything).Return(nil).Maybe()
 		idx.shards.Store(shardName, shard)
 		return &DB{
-			indices:  map[string]*Index{indexID(idx.Config.ClassName): idx},
-			shutdown: make(chan struct{}),
+			indices:      map[string]*Index{indexID(idx.Config.ClassName): idx},
+			shutdown:     make(chan struct{}),
+			schemaReader: emptySchemaReader(t),
 		}, idx
 	}
 

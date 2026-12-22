@@ -40,11 +40,11 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/versioned"
 	modstgfs "github.com/weaviate/weaviate/modules/backup-filesystem"
 	ubak "github.com/weaviate/weaviate/usecases/backup"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config"
-	"github.com/weaviate/weaviate/usecases/license"
 	"github.com/weaviate/weaviate/usecases/memwatch"
 	"github.com/weaviate/weaviate/usecases/modules"
 	"github.com/weaviate/weaviate/usecases/sharding"
@@ -116,6 +116,10 @@ func (n *node) init(t *testing.T, dirName string, allNodes *[]*node, shardingSta
 	}).Maybe()
 	mockSchemaReader.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: nil}).Maybe()
 	mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
+	// Version 1 makes remote reads exercise the receiving node's version wait.
+	mockSchemaReader.EXPECT().ReadOnlyVersionedClass(mock.Anything).RunAndReturn(func(className string) versioned.Class {
+		return versioned.Class{Class: n.schemaManager.ReadOnlyClass(className), Version: 1}
+	}).Maybe()
 	mockSchemaReader.EXPECT().ReadOnlyClass(mock.Anything).RunAndReturn(func(className string) *models.Class {
 		return n.schemaManager.ReadOnlyClass(className)
 	}).Maybe()
@@ -174,7 +178,7 @@ func (n *node) init(t *testing.T, dirName string, allNodes *[]*node, shardingSta
 
 	backupClient := clients.NewClusterBackups(&http.Client{})
 	n.scheduler = ubak.NewScheduler(
-		&fakeAuthorizer{}, backupClient, n.repo, license.FeatureOff, nil, nil, nil, backendProvider, nodeResolver, n.schemaManager, nil, nil, nil, logger)
+		&fakeAuthorizer{}, backupClient, n.repo, nil, nil, nil, nil, backendProvider, nodeResolver, n.schemaManager, nil, nil, nil, logger)
 
 	n.migrator = db.NewMigrator(n.repo, logger, n.name)
 
@@ -220,6 +224,10 @@ func (r fakeRbacBackupWrapper) WriteBackupItems(context.Context, map[string][]by
 }
 
 func (r fakeRbacBackupWrapper) Snapshot(roles ...string) ([]byte, error) {
+	return nil, nil
+}
+
+func (r fakeRbacBackupWrapper) ScopedSnapshot([]string, ...string) ([]byte, error) {
 	return nil, nil
 }
 

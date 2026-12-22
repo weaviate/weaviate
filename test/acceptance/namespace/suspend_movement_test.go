@@ -197,11 +197,12 @@ func requireShardListedThrough(t *testing.T, qualifiedClass, shardName, node str
 	require.Positive(t, listed.Load(), "no shard listing finished on %q", node)
 }
 
-// requireShardListedUntil reads the shard on each node of live, then the op, until
-// the op reaches want or d passes, and returns the state it last read. It fails
-// when a node stops listing the shard while the op is short of want, or never
-// lists it at all. It lets target never list it while the op is short of
-// FINALIZING. It skips t when the first read already reached want.
+// requireShardListedUntil reads the op, the shard on each node of live, then the
+// op again, until the op reaches want or d passes, and returns the state it last
+// read. It fails when a node stops listing the shard while the op is short of
+// want, or when a node other than target never lists it. target must list it on
+// every tick that began at or past INTEGRATING and ended short of want. It skips
+// t when the op had reached want by the end of the first tick.
 func requireShardListedUntil(t *testing.T, qualifiedClass, shardName string, opID strfmt.UUID,
 	want api.ShardReplicationState, d time.Duration, live map[string]presentShard, target string,
 ) api.ShardReplicationState {
@@ -211,13 +212,21 @@ func requireShardListedUntil(t *testing.T, qualifiedClass, shardName string, opI
 		got              api.ShardReplicationState
 		finished, failed int
 		listedTicks      = map[string]int{}
+		targetHeldTicks  int
 		wantAtFirstTick  bool
 	)
 	deadline := time.Now().Add(d)
 	for tick := 0; ; tick++ {
+		// The op never moves back, so the reads before and after the listings
+		// bound the states they ran in.
+		before, beforeErr := currentMovementState(t, opID)
 		var dropped []string
+		targetAnswered, targetListed := false, false
 		for node, anchor := range live {
 			listed, answered, err := shardListedOnLiveNode(t, qualifiedClass, shardName, node, anchor)
+			if node == target {
+				targetAnswered, targetListed = err == nil && answered, listed
+			}
 			switch {
 			case err != nil:
 				failed++
@@ -233,8 +242,6 @@ func requireShardListedUntil(t *testing.T, qualifiedClass, shardName string, opI
 			}
 		}
 
-		// The op is read after the listings because it never moves back, so a
-		// shard missing before a read short of want was missing while it was needed.
 		if state, err := currentMovementState(t, opID); err == nil {
 			got = state
 			if atOrPast(got, want) {
@@ -242,6 +249,13 @@ func requireShardListedUntil(t *testing.T, qualifiedClass, shardName string, opI
 				break
 			}
 			require.Empty(t, dropped, "these nodes stopped listing %q with the op in %s", shardName, got)
+			// target loads the shard before the op leaves FINALIZING and holds it
+			// until READY.
+			if beforeErr == nil && atOrPast(before, api.INTEGRATING) && targetAnswered {
+				require.True(t, targetListed, "%q did not list shard %q with the op between %s and %s",
+					target, shardName, before, got)
+				targetHeldTicks++
+			}
 		}
 		if time.Now().After(deadline) {
 			break
@@ -252,14 +266,18 @@ func requireShardListedUntil(t *testing.T, qualifiedClass, shardName string, opI
 	require.Zero(t, failed, "listing shard %q failed", shardName)
 	require.Positive(t, finished, "no listing of shard %q finished", shardName)
 	if wantAtFirstTick {
-		t.Skipf("the op was already in %s at the first read, so no listing of shard %q ran with it short of %s", got, shardName, want)
+		t.Skipf("the op was in %s at the end of the first tick, so no listing of shard %q is known to have run with it short of %s", got, shardName, want)
 	}
 	for node := range live {
-		// The target loads the shard only in FINALIZING.
-		if node == target && !atOrPast(got, api.FINALIZING) {
-			continue
+		if node != target {
+			require.Positive(t, listedTicks[node], "%q never listed shard %q", node, shardName)
 		}
-		require.Positive(t, listedTicks[node], "%q never listed shard %q", node, shardName)
+	}
+	// A COPY with no writes to replay can pass through INTEGRATING between two
+	// ticks. TestNamespaces_SuspendKeepsIntegratingMove holds a target there.
+	if _, ok := live[target]; ok && targetHeldTicks == 0 {
+		t.Logf("no tick began at or past INTEGRATING and ended short of %s, so %q's hold on shard %q went unchecked",
+			want, target, shardName)
 	}
 	return got
 }

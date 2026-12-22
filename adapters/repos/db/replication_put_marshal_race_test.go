@@ -46,7 +46,7 @@ func TestReplicatedPutCommitDoesNotRaceWireMarshal(t *testing.T) {
 		}},
 	}
 	db := createTestDatabaseWithClass(t, monitoring.GetMetrics(), class)
-	idx := db.GetIndex(schema.ClassName(className))
+	idx := db.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, idx)
 	var shardName string
 	require.NoError(t, idx.ForEachShard(func(name string, _ ShardLike) error {

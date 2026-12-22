@@ -166,6 +166,8 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 			}
 		}
 
+		// A snapshot without an RBAC section leaves policy.csv as the base: it
+		// alone holds the roles written before that snapshot.
 		if snap.RBAC != nil {
 			if err := st.authZManager.Restore(snap.RBAC); err != nil {
 				st.log.WithError(err).Error("restoring rbac from snapshot")
@@ -205,11 +207,19 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 			st.setClusterID(snap.ClusterID)
 		}
 
+		snapIndex := lastSnapshotIndex(st.snapshotStore)
+		// Only Apply moves lastAppliedIndex otherwise, so a version wait for a
+		// restored class would block until the next log entry.
+		defer func() {
+			if snapIndex > st.lastAppliedIndex.Load() {
+				st.lastAppliedIndex.Store(snapIndex)
+			}
+		}()
+
 		if st.cfg.MetadataOnlyVoters {
 			return nil
 		}
 
-		snapIndex := lastSnapshotIndex(st.snapshotStore)
 		if st.wipedJoinerCandidate.Load() {
 			// Caught up via InstallSnapshot; a snapshot below the join barrier defers to the barrier path.
 			st.wipedJoinerRestoreReload(snapIndex)

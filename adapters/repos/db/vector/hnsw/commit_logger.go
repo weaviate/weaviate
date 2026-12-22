@@ -138,6 +138,12 @@ func commitLogDirectory(rootPath, name string) string {
 	return rootPath + "/" + name + ".hnsw.commitlog.d"
 }
 
+// CommitLogDirectory is the directory holding the commit logs of the index
+// with this root path and id.
+func CommitLogDirectory(rootPath, id string) string {
+	return commitLogDirectory(rootPath, id)
+}
+
 // createNewCommitFile always starts a fresh raw commit log file, regardless
 // of what already exists in the directory. Before creating the new file, any
 // zero-byte raw files left behind by previous startups (that the compactor
@@ -283,68 +289,6 @@ func listRawCommitLogFiles(dirPath string) ([]os.DirEntry, error) {
 	return raws, nil
 }
 
-type HnswCommitType uint8 // 256 options, plenty of room for future extensions
-
-const (
-	AddNode HnswCommitType = iota
-	SetEntryPointMaxLevel
-	AddLinkAtLevel
-	ReplaceLinksAtLevel
-	AddTombstone
-	RemoveTombstone
-	ClearLinks
-	DeleteNode
-	ResetIndex
-	ClearLinksAtLevel // added in v1.8.0-rc.1, see https://github.com/weaviate/weaviate/issues/1701
-	AddLinksAtLevel   // added in v1.8.0-rc.1, see https://github.com/weaviate/weaviate/issues/1705
-	AddPQ
-	AddSQ
-	AddMuvera
-	AddRQ
-	AddBRQ
-	AddRQCentered // AddRQ plus the centering mean vector and layout flags
-)
-
-func (t HnswCommitType) String() string {
-	switch t {
-	case AddNode:
-		return "AddNode"
-	case SetEntryPointMaxLevel:
-		return "SetEntryPointWithMaxLayer"
-	case AddLinkAtLevel:
-		return "AddLinkAtLevel"
-	case AddLinksAtLevel:
-		return "AddLinksAtLevel"
-	case ReplaceLinksAtLevel:
-		return "ReplaceLinksAtLevel"
-	case AddTombstone:
-		return "AddTombstone"
-	case RemoveTombstone:
-		return "RemoveTombstone"
-	case ClearLinks:
-		return "ClearLinks"
-	case DeleteNode:
-		return "DeleteNode"
-	case ResetIndex:
-		return "ResetIndex"
-	case ClearLinksAtLevel:
-		return "ClearLinksAtLevel"
-	case AddPQ:
-		return "AddProductQuantizer"
-	case AddSQ:
-		return "AddScalarQuantizer"
-	case AddMuvera:
-		return "AddMuvera"
-	case AddRQ:
-		return "AddRotationalQuantizer"
-	case AddBRQ:
-		return "AddBRQCompression"
-	case AddRQCentered:
-		return "AddRQCentered"
-	}
-	return "unknown commit type"
-}
-
 func (l *hnswCommitLogger) ID() string {
 	return l.id
 }
@@ -458,16 +402,6 @@ func (l *hnswCommitLogger) RemoveTombstone(nodeid uint64) error {
 		return ErrCommitLogClosed
 	}
 	return l.walWriter.WriteRemoveTombstone(nodeid)
-}
-
-func (l *hnswCommitLogger) ClearLinks(nodeid uint64) error {
-	l.Lock()
-	defer l.Unlock()
-
-	if l.closed {
-		return ErrCommitLogClosed
-	}
-	return l.walWriter.WriteClearLinks(nodeid)
 }
 
 func (l *hnswCommitLogger) ClearLinksAtLevel(nodeid uint64, level uint16) error {

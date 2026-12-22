@@ -47,7 +47,11 @@ type UpdateClassRequest struct {
 	// Origin is in the RAFT log, so keep its type. Reading it on apply is a
 	// compatibility change, and no check may exempt ClassUpdateOriginUnspecified.
 	Origin ClassUpdateOrigin `json:"Origin"`
+	// FieldsToUpdate names the ClassField* paths the apply takes from Class. Without any, the apply replaces the whole class.
+	FieldsToUpdate []string `json:",omitempty"`
 }
+
+const ClassFieldUsingBlockMaxWAND = "invertedIndexConfig.usingBlockMaxWAND"
 
 type AddPropertyRequest struct {
 	Properties []*models.Property
@@ -111,10 +115,7 @@ type UpdatePropertyRequest struct {
 	// FromInFlightMigration, when true, signals that this request was
 	// emitted by the in-process distributed-task scheduler's own schema
 	// flip (see adapters/repos/db/reindex_provider.go's
-	// flipSemanticMigrationSchema). The schema FSM uses this to bypass
-	// the in-flight-reindex MutationGuard that otherwise blocks property
-	// mutations while a reindex on the same (collection, property) is
-	// STARTED or FINALIZING.
+	// flipSemanticMigrationSchema); the FSM then checks MutationGuard.CheckMigrationPropertyUpdate instead.
 	//
 	// Store.admitCreateLike admits a request carrying it in every namespace
 	// state, so a suspend does not stop a reindex from finishing.
@@ -129,15 +130,23 @@ type UpdatePropertyRequest struct {
 	// against this property.
 	//
 	// Wire-format compatibility: old leaders/followers that don't know
-	// about this field unmarshal to false (legacy behavior — no bypass).
+	// about this field unmarshal to false (CheckPropertyUpdate applies).
 	// Old leaders emit commands with this field absent → new followers
 	// see false → MutationGuard applies as if the flag were not set,
 	// which is the conservative direction (reject during rolling
 	// upgrades when in doubt). The migration completion path always
 	// goes through new code on every node (the scheduler is per-node)
 	// so a mid-rolling-upgrade migration completion would still see the
-	// bypass on whichever node issues the flip.
+	// migration check on whichever node issues the flip.
 	FromInFlightMigration bool `json:"FromInFlightMigration"`
+	// MigrationRun names the run a flip completes; older binaries wrote none and replay admits those.
+	MigrationRun *MigrationRun `json:"MigrationRun,omitempty"`
+}
+
+type MigrationRun struct {
+	Namespace string `json:"namespace"`
+	ID        string `json:"id"`
+	Version   uint64 `json:"version"`
 }
 
 type DeleteClassRequest struct {

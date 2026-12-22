@@ -56,7 +56,7 @@ type fakeObjectsRepo struct {
 	mock.Mock
 }
 
-func (r *fakeObjectsRepo) Object(ctx context.Context, class string,
+func (r *fakeObjectsRepo) Object(ctx context.Context, class, _ string,
 	id strfmt.UUID, props search.SelectProperties,
 	addl additional.Properties, tenant string,
 ) (*search.Result, error) {

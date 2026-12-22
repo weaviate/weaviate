@@ -17,6 +17,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/license"
@@ -345,6 +347,41 @@ func TestEnvironmentDistributedTasksIntervals(t *testing.T) {
 	}
 }
 
+func TestEnvironmentLSMAccessStrategy(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    []string
+		config   Config
+		expected bool
+	}{
+		{name: "not given defaults to pread", value: []string{}, expected: true},
+		{name: "empty defaults to pread", value: []string{""}, expected: true},
+		{name: "pread", value: []string{"pread"}, expected: true},
+		{name: "mmap", value: []string{"mmap"}, expected: false},
+		{name: "unknown value falls back to pread", value: []string{"MMAP"}, expected: true},
+		{
+			name:     "mmap does not override avoid_mmap from config",
+			value:    []string{"mmap"},
+			config:   Config{AvoidMmap: true},
+			expected: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Setenv registers the restore, so the unset case is isolated from the process env
+			t.Setenv("PERSISTENCE_LSM_ACCESS_STRATEGY", "")
+			if len(tt.value) == 1 {
+				t.Setenv("PERSISTENCE_LSM_ACCESS_STRATEGY", tt.value[0])
+			} else {
+				require.NoError(t, os.Unsetenv("PERSISTENCE_LSM_ACCESS_STRATEGY"))
+			}
+			conf := tt.config
+			require.NoError(t, FromEnv(&conf))
+			assert.Equal(t, tt.expected, conf.AvoidMmap)
+		})
+	}
+}
+
 func TestEnvironmentMemtable_MaxSize(t *testing.T) {
 	factors := []struct {
 		name        string
@@ -471,6 +508,108 @@ func TestEnvironmentLazyLoadShardCountThreshold(t *testing.T) {
 					assert.True(t, *conf.EnableLazyLoadShards)
 				}
 			}
+		})
+	}
+}
+
+func intPtr(v int) *int { return &v }
+
+func TestEnvironmentQueryBitmapBufsMaxMemory(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		expected *int
+	}{
+		{"unset leaves nil for the budget to derive", "", nil},
+		{"zero is kept to turn the tier off", "0", intPtr(0)},
+		{"set is parsed", "256MiB", intPtr(256 << 20)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(queryBitmapBufsMaxMemoryEnv, tt.value)
+
+			conf := Config{}
+			require.NoError(t, FromEnv(&conf))
+			assert.Equal(t, tt.expected, conf.QueryBitmapBufsMaxMemory)
+		})
+	}
+}
+
+func TestConfigFileQueryBitmapBufsMaxMemorySurvivesFromEnv(t *testing.T) {
+	tests := []struct {
+		name     string
+		fileName string
+		content  string
+		env      string
+		expected *int
+		errMsg   string
+	}{
+		{name: "yaml missing key", fileName: "c.yaml", content: "query_bitmap_bufs_max_buf_size: 1\n"},
+		{name: "yaml zero", fileName: "c.yaml", content: "query_bitmap_bufs_max_memory: 0\n", expected: intPtr(0)},
+		{name: "json zero", fileName: "c.json", content: `{"query_bitmap_bufs_max_memory": 0}`, expected: intPtr(0)},
+		{
+			name: "env overrides the file", fileName: "c.yaml", content: "query_bitmap_bufs_max_memory: 0\n",
+			env: "256MiB", expected: intPtr(256 << 20),
+		},
+		{
+			name: "negative is refused", fileName: "c.yaml", content: "query_bitmap_bufs_max_memory: -1\n",
+			expected: intPtr(-1), errMsg: "QUERY_BITMAP_BUFS_MAX_MEMORY must be an integer greater than or equal 0. Got -1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(queryBitmapBufsMaxMemoryEnv, tt.env)
+
+			conf, err := (&WeaviateConfig{}).parseConfigFile([]byte(tt.content), tt.fileName)
+			require.NoError(t, err)
+			require.NoError(t, FromEnv(&conf))
+			assert.Equal(t, tt.expected, conf.QueryBitmapBufsMaxMemory)
+
+			err = conf.validateQueryBitmapBufsMaxMemory()
+			if tt.errMsg != "" {
+				require.ErrorContains(t, err, tt.errMsg)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestQueryBitmapBufsIdleBudget(t *testing.T) {
+	const (
+		mib = int64(1) << 20
+		gib = int64(1) << 30
+	)
+	tests := []struct {
+		name           string
+		configured     *int
+		memLimit       int64
+		expectedBudget int
+		expectedSource string
+		expectedAbove  bool
+	}{
+		{"configured zero turns the tier off", intPtr(0), 100 * gib, 0, "configured", false},
+		{"configured below the floor", intPtr(1 << 20), 100 * gib, 1 << 20, "configured", false},
+		{"configured above the cap", intPtr(2 << 30), 100 * gib, 2 << 30, "configured", false},
+		{"configured above the soft limit", intPtr(4 << 30), 2 * gib, 4 << 30, "configured", true},
+		{"configured exactly the soft limit", intPtr(2 << 30), 2 * gib, 2 << 30, "configured", false},
+		{"configured with no soft limit", intPtr(4 << 30), math.MaxInt64, 4 << 30, "configured", false},
+		{"no soft limit", nil, math.MaxInt64, 1 << 27, "floor", false},
+		{"share below the floor", nil, 4 * gib, 1 << 27, "floor", false},
+		{"share exactly the floor", nil, 12800 * mib, 1 << 27, "derived", false},
+		{"share between floor and cap", nil, 50 * gib, 512 << 20, "derived", false},
+		{"share exactly the cap", nil, 100 * gib, 1 << 30, "derived", false},
+		{"share above the cap", nil, 400 * gib, 1 << 30, "cap", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			budget, source, above := QueryBitmapBufsIdleBudget(tt.configured, tt.memLimit)
+			assert.Equal(t, tt.expectedBudget, budget)
+			assert.Equal(t, tt.expectedSource, source)
+			assert.Equal(t, tt.expectedAbove, above, "a budget is above the soft limit only when larger than it")
 		})
 	}
 }
@@ -879,8 +1018,76 @@ func TestEnvironmentHaltForTransferTimeout(t *testing.T) {
 	}
 }
 
+func TestEnvironmentShutdownLog(t *testing.T) {
+	after := func(c Config) any { return c.ShutdownLog.HeartbeatAfter }
+	interval := func(c Config) any { return c.ShutdownLog.HeartbeatInterval }
+	drain := func(c Config) any { return c.ShutdownLog.Thresholds.ClientDrain }
+	internalClose := func(c Config) any { return c.ShutdownLog.Thresholds.InternalClose }
+	db := func(c Config) any { return c.ShutdownLog.Thresholds.DB }
+	total := func(c Config) any { return c.ShutdownLog.Thresholds.Total }
+	tests := []struct {
+		env         map[string]string
+		get         func(Config) any
+		expected    any
+		expectedErr bool
+	}{
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_AFTER": ""}, get: after, expected: 15 * time.Second},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_AFTER": "0s"}, get: after, expected: time.Duration(0)},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_AFTER": "-1s"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_INTERVAL": ""}, get: interval, expected: 10 * time.Second},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_INTERVAL": "1s"}, get: interval, expected: time.Second},
+		{env: map[string]string{"SHUTDOWN_HEARTBEAT_INTERVAL": "999ms"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_CLIENT_DRAIN_THRESHOLD": ""}, get: drain, expected: 15 * time.Second},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_CLIENT_DRAIN_THRESHOLD": "0s"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_INTERNAL_CLOSE_THRESHOLD": ""}, get: internalClose, expected: 10 * time.Second},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_INTERNAL_CLOSE_THRESHOLD": "0s"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_DB_THRESHOLD": ""}, get: db, expected: 30 * time.Second},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_DB_THRESHOLD": "0s"}, expectedErr: true},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_TOTAL_THRESHOLD": ""}, get: total, expected: 30 * time.Second},
+		{env: map[string]string{"SHUTDOWN_SLOW_LOG_TOTAL_THRESHOLD": "0s"}, expectedErr: true},
+		{
+			env: map[string]string{
+				"SHUTDOWN_HEARTBEAT_AFTER":                   "1s",
+				"SHUTDOWN_HEARTBEAT_INTERVAL":                "2s",
+				"SHUTDOWN_SLOW_LOG_CLIENT_DRAIN_THRESHOLD":   "3s",
+				"SHUTDOWN_SLOW_LOG_INTERNAL_CLOSE_THRESHOLD": "4s",
+				"SHUTDOWN_SLOW_LOG_DB_THRESHOLD":             "5s",
+				"SHUTDOWN_SLOW_LOG_TOTAL_THRESHOLD":          "6s",
+			},
+			get: func(c Config) any {
+				return []any{c.ShutdownLog.HeartbeatAfter, c.ShutdownLog.HeartbeatInterval, c.ShutdownLog.Thresholds}
+			},
+			expected: []any{1 * time.Second, 2 * time.Second, shutdownreport.Thresholds{
+				ClientDrain:   3 * time.Second,
+				InternalClose: 4 * time.Second,
+				DB:            5 * time.Second,
+				Total:         6 * time.Second,
+			}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprint(tt.env), func(t *testing.T) {
+			for name, value := range tt.env {
+				t.Setenv(name, value)
+			}
+
+			conf := Config{}
+			err := FromEnv(&conf)
+
+			if tt.expectedErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, tt.get(conf))
+		})
+	}
+}
+
 func TestEnvironmentParseClusterConfig(t *testing.T) {
 	hostname, _ := os.Hostname()
+	// SendOnly is always a non-nil runtime value, so the overrides key can set it.
+	noCreds := cluster.AuthConfig{BasicAuth: cluster.BasicAuth{SendOnly: configRuntime.NewDynamicValue(false)}}
 	tests := []struct {
 		name           string
 		envVars        map[string]string
@@ -901,6 +1108,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				DataBindPort:     7101,
 				AdvertiseAddr:    "193.0.0.1",
 				AdvertisePort:    9999,
+				AuthConfig:       noCreds,
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
@@ -911,6 +1119,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				GossipBindPort:   DefaultGossipBindPort,
 				DataBindPort:     DefaultGossipBindPort + 1,
 				AdvertiseAddr:    "",
+				AuthConfig:       noCreds,
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
@@ -923,6 +1132,7 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				Hostname:         hostname,
 				GossipBindPort:   7777,
 				DataBindPort:     7778,
+				AuthConfig:       noCreds,
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
@@ -936,20 +1146,22 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 				Hostname:         hostname,
 				GossipBindPort:   7100,
 				DataBindPort:     7111,
+				AuthConfig:       noCreds,
 				MaintenanceNodes: make([]string, 0),
 			},
 		},
 		{
-			name: "schema sync disabled",
+			name: "basic auth credentials verify by default",
 			envVars: map[string]string{
-				"CLUSTER_IGNORE_SCHEMA_SYNC": "true",
+				"CLUSTER_BASIC_AUTH_USERNAME": "user",
+				"CLUSTER_BASIC_AUTH_PASSWORD": "pass",
 			},
 			expectedResult: cluster.Config{
-				Hostname:                hostname,
-				GossipBindPort:          7946,
-				DataBindPort:            7947,
-				IgnoreStartupSchemaSync: true,
-				MaintenanceNodes:        make([]string, 0),
+				Hostname:         hostname,
+				GossipBindPort:   7946,
+				DataBindPort:     7947,
+				AuthConfig:       cluster.AuthConfig{BasicAuth: cluster.BasicAuth{Username: "user", Password: "pass", SendOnly: configRuntime.NewDynamicValue(false)}},
+				MaintenanceNodes: make([]string, 0),
 			},
 		},
 	}
@@ -966,6 +1178,9 @@ func TestEnvironmentParseClusterConfig(t *testing.T) {
 			} else {
 				assert.Nil(t, err, "expected nil, got: %v", err)
 				assert.EqualValues(t, test.expectedResult, cfg)
+				// with a nil pointer, the runtime override would do nothing and report no error
+				require.NotNil(t, cfg.AuthConfig.BasicAuth.SendOnly)
+				assert.False(t, cfg.AuthConfig.BasicAuth.SendOnly.Get())
 			}
 		})
 	}
@@ -1051,27 +1266,66 @@ func TestEnvironmentMaxConcurrentGetRequests(t *testing.T) {
 
 func TestEnvironmentCORS_Origin(t *testing.T) {
 	factors := []struct {
-		name        string
-		value       []string
-		expected    string
-		expectedErr bool
+		name           string
+		authentication Authentication
+		allowOrigin    []string
+		expected       []string
+		expectedErr    bool
 	}{
-		{"Valid", []string{"http://foo.com"}, "http://foo.com", false},
-		{"not given", []string{}, DefaultCORSAllowOrigin, false},
+		{
+			name:        "provided in env",
+			allowOrigin: []string{"http://foo.com"},
+			expected:    []string{"http://foo.com"},
+			expectedErr: false,
+		},
+		{
+			name: "provided in env anonymous",
+			authentication: Authentication{
+				AnonymousAccess: AnonymousAccess{
+					Enabled: true,
+				},
+			},
+			allowOrigin: []string{"http://foo.com"},
+			expected:    []string{"http://foo.com"},
+			expectedErr: false,
+		},
+		{
+			name: "not provided in env",
+			authentication: Authentication{
+				APIKey: StaticAPIKey{
+					Enabled:     true,
+					AllowedKeys: []string{"xxx"},
+				},
+			},
+			allowOrigin: []string{},
+			expected:    DefaultCORSAllowOrigin,
+			expectedErr: false,
+		},
+		{
+			name: "not provided in env anonymous",
+			authentication: Authentication{
+				AnonymousAccess: AnonymousAccess{
+					Enabled: true,
+				},
+			},
+			allowOrigin: []string{},
+			expected:    []string{""},
+			expectedErr: false,
+		},
 	}
 	for _, tt := range factors {
 		t.Run(tt.name, func(t *testing.T) {
 			os.Clearenv()
-			if len(tt.value) == 1 {
-				os.Setenv("CORS_ALLOW_ORIGIN", tt.value[0])
+			if len(tt.allowOrigin) > 0 {
+				os.Setenv("CORS_ALLOW_ORIGIN", tt.allowOrigin[0])
 			}
-			conf := Config{}
+			conf := Config{Authentication: tt.authentication}
 			err := FromEnv(&conf)
 
 			if tt.expectedErr {
 				require.NotNil(t, err)
 			} else {
-				require.Equal(t, tt.expected, conf.CORS.AllowOrigin)
+				require.Equal(t, tt.expected, conf.CORS.Options().AllowedOrigins)
 			}
 		})
 	}
@@ -1103,6 +1357,56 @@ func TestEnvironmentGRPCPort(t *testing.T) {
 			} else {
 				require.Equal(t, tt.expected, conf.GRPC.Port)
 			}
+		})
+	}
+}
+
+func TestEnvironmentAllowHosts(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		conf string         // Initial value in Config.AllowHosts.
+		env  string         // Value of ALLOW_HOSTS environment variable.
+		auth Authentication // Configured Authentication.
+		want string         // Expected value in Config.AllowHosts.
+	}{
+		{
+			name: "from config file",
+			conf: "example.com",
+			want: "example.com",
+		},
+		{
+			name: "from environment",
+			conf: "example.com",
+			env:  "other.com",
+			want: "other.com",
+		},
+		{
+			name: "default value with authentication",
+			auth: Authentication{
+				APIKey: StaticAPIKey{
+					Enabled: true,
+				},
+			},
+			want: "*",
+		},
+		{
+			name: "default with anonymous access",
+			auth: Authentication{
+				AnonymousAccess: AnonymousAccess{
+					Enabled: true,
+				},
+			},
+			want: "localhost,127.0.0.1,::1",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ALLOW_HOSTS", tt.env)
+			conf := Config{
+				AllowHosts:     tt.conf,
+				Authentication: tt.auth,
+			}
+			require.NoError(t, FromEnv(&conf))
+			require.Equal(t, tt.want, conf.AllowHosts)
 		})
 	}
 }
@@ -1145,10 +1449,10 @@ func TestEnvironmentCORS_Methods(t *testing.T) {
 	factors := []struct {
 		name        string
 		value       []string
-		expected    string
+		expected    []string
 		expectedErr bool
 	}{
-		{"Valid", []string{"POST"}, "POST", false},
+		{"Valid", []string{"POST"}, []string{"POST"}, false},
 		{"not given", []string{}, DefaultCORSAllowMethods, false},
 	}
 	for _, tt := range factors {
@@ -1197,6 +1501,30 @@ func TestEnvironmentDisableGraphQL(t *testing.T) {
 			} else {
 				require.Equal(t, tt.expected, conf.DisableGraphQL.Get())
 			}
+		})
+	}
+}
+
+func TestEnvironmentRedactInternals(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    []string
+		fromFile bool
+		expected bool
+	}{
+		{name: "env true", value: []string{"true"}, expected: true},
+		{name: "env on", value: []string{"on"}, expected: true},
+		{name: "file on, env not given", fromFile: true, expected: true},
+		{name: "file on, env false", value: []string{"false"}, fromFile: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.value) == 1 {
+				t.Setenv("REDACT_INTERNALS", tt.value[0])
+			}
+			conf := Config{RedactInternals: tt.fromFile}
+			require.NoError(t, FromEnv(&conf))
+			require.Equal(t, tt.expected, conf.RedactInternals)
 		})
 	}
 }
@@ -1385,10 +1713,10 @@ func TestEnvironmentCORS_Headers(t *testing.T) {
 	factors := []struct {
 		name        string
 		value       []string
-		expected    string
+		expected    []string
 		expectedErr bool
 	}{
-		{"Valid", []string{"Authorization"}, "Authorization", false},
+		{"Valid", []string{"Authorization"}, []string{"Authorization"}, false},
 		{"not given", []string{}, DefaultCORSAllowHeaders, false},
 	}
 	for _, tt := range factors {
@@ -1918,6 +2246,39 @@ func TestParseCollectionPropsTenants(t *testing.T) {
 			},
 		},
 
+		// namespaced collections, in every form an unqualified one takes
+		{
+			env: "acme:Collection1;ns-2:Collection2:prop1;acme:Collection3:prop2:tenant1;acme:Collection4::tenant2",
+			expected: []CollectionPropsTenants{
+				{Collection: "acme:Collection1"},
+				{Collection: "ns-2:Collection2", Props: []string{"prop1"}},
+				{Collection: "acme:Collection3", Props: []string{"prop2"}, Tenants: []string{"tenant1"}},
+				{Collection: "acme:Collection4", Tenants: []string{"tenant2"}},
+			},
+		},
+		{
+			// whitespace around a namespace is trimmed
+			env:      "acme :Collection1:prop1",
+			expected: []CollectionPropsTenants{{Collection: "acme:Collection1", Props: []string{"prop1"}}},
+		},
+		{
+			// a collection starts with an uppercase letter, so this is not a namespace
+			env: "Collection1:prop1:tenant1",
+			expected: []CollectionPropsTenants{
+				{Collection: "Collection1", Props: []string{"prop1"}, Tenants: []string{"tenant1"}},
+			},
+		},
+		{
+			// a lowercase collection reads as a namespace, and the error says so
+			env:            "movies:title",
+			expectedErrMsg: "'movies' read as a namespace, since a collection starts with an uppercase letter: invalid collection name 'title'",
+		},
+		{
+			env:            "acme:Collection1;acme:Collection1:prop1",
+			expected:       []CollectionPropsTenants{{Collection: "acme:Collection1"}},
+			expectedErrMsg: "both with and without a property list",
+		},
+
 		// every property
 		{
 			env: "Collection1:*",
@@ -2080,6 +2441,45 @@ func TestEnvironmentPersistenceMinMMapSize(t *testing.T) {
 			} else {
 				require.Equal(t, tt.expected, conf.Persistence.MinMMapSize)
 			}
+		})
+	}
+}
+
+func TestEnvironmentPersistenceLSMMaxSegmentSize(t *testing.T) {
+	tests := []struct {
+		name       string
+		value      []string
+		configFile string
+		want       configRuntime.ByteSize
+		wantErr    bool
+	}{
+		{"with unit", []string{"5GiB"}, "", 5 << 30, false},
+		{"zero means no limit", []string{"0"}, "", 0, false},
+		{"not given", []string{}, "", math.MaxInt64, false},
+		{"unknown unit", []string{"10XB"}, "", 0, true},
+		{"config file only", []string{}, "10GiB", 10 << 30, false},
+		{"config file plain number", []string{}, "1024", 1024, false},
+		{"env overrides config file", []string{"5GiB"}, "10GiB", 5 << 30, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.value) == 1 {
+				t.Setenv("PERSISTENCE_LSM_MAX_SEGMENT_SIZE", tt.value[0])
+			}
+			conf := Config{}
+			if tt.configFile != "" {
+				var err error
+				conf, err = (&WeaviateConfig{}).parseConfigFile(
+					[]byte("persistence:\n  lsmMaxSegmentSize: "+tt.configFile+"\n"), "config.yaml")
+				require.NoError(t, err)
+			}
+			err := FromEnv(&conf)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "PERSISTENCE_LSM_MAX_SEGMENT_SIZE")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, conf.Persistence.LSMMaxSegmentSize.Get())
 		})
 	}
 }
@@ -2654,6 +3054,34 @@ func TestEnvironmentAsyncReplicationGlobalSentinels(t *testing.T) {
 	}
 }
 
+func TestEnvironmentAsyncReplicationInMaintenanceEnabled(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		set      bool
+		expected bool
+	}{
+		{name: "unset defaults to off", expected: false},
+		{name: "true", value: "true", set: true, expected: true},
+		{name: "1", value: "1", set: true, expected: true},
+		{name: "on", value: "on", set: true, expected: true},
+		{name: "false", value: "false", set: true, expected: false},
+		{name: "0", value: "0", set: true, expected: false},
+		{name: "garbage", value: "maybe", set: true, expected: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.set {
+				t.Setenv("ASYNC_REPLICATION_IN_MAINTENANCE_ENABLED", tt.value)
+			}
+			conf := Config{}
+			require.NoError(t, FromEnv(&conf))
+			require.NotNil(t, conf.Replication.AsyncReplicationInMaintenanceEnabled)
+			require.Equal(t, tt.expected, conf.Replication.AsyncReplicationInMaintenanceEnabled.Get())
+		})
+	}
+}
+
 func TestNamespaceIntervalValidation(t *testing.T) {
 	// Neither knob is gated on NAMESPACES_ENABLED, so both parse with it off.
 	t.Setenv("NAMESPACES_ENABLED", "false")
@@ -2913,71 +3341,28 @@ func TestEnvironmentQueryAdmissionControlDisabled(t *testing.T) {
 	}
 }
 
-// The index is resident for the life of the process, so the wide reading of a
-// value is the expensive one. "*" is written out, and a tenant is refused.
-func TestEnvironmentIndexRangeableInMemory(t *testing.T) {
-	tests := []struct {
-		name          string
-		env           string
-		expectedAll   bool
-		expectedProps map[string][]string
-		errMsg        string
-	}{
+type indexCollectionPropsCase struct {
+	name          string
+	env           string
+	expectedProps map[string][]string
+	errMsg        string
+}
+
+// A value both variables share must parse alike, and an error must name the variable that failed.
+func TestEnvironmentIndexCollectionProps(t *testing.T) {
+	everything := map[string][]string{AllCollections: {AllProperties}}
+
+	shared := []indexCollectionPropsCase{
 		{
 			// the config file's value stands, which is why every other row
-			// starts from a pre-set true
-			name:        "unset leaves the config file's value alone",
-			expectedAll: true,
+			// starts from a pre-set value
+			name:          "unset leaves the config file's value alone",
+			expectedProps: everything,
 		},
 		{
-			name:        "true covers every collection",
-			env:         "true",
-			expectedAll: true,
-		},
-		{
-			name:        "1 covers every collection",
-			env:         "1",
-			expectedAll: true,
-		},
-		{
-			name:        "on covers every collection",
-			env:         "on",
-			expectedAll: true,
-		},
-		{
-			// "True" matches ClassNameRegexCore, so a parse-first order would
-			// read it as a collection of that name
-			name:        "True covers every collection",
-			env:         "True",
-			expectedAll: true,
-		},
-		{
-			name: "false covers nothing",
-			env:  "false",
-		},
-		{
-			name: "off covers nothing",
-			env:  "off",
-		},
-		{
-			name:        "enabled covers every collection",
-			env:         "enabled",
-			expectedAll: true,
-		},
-		{
-			name: "0 covers nothing",
-			env:  "0",
-		},
-		{
-			// naming no collection, so it stays off rather than failing startup
-			name: "no covers nothing rather than failing",
-			env:  "no",
-		},
-		{
-			// a ConfigMap written as a "|" block scalar delivers this
-			name:        "a trailing newline is trimmed, not parsed",
-			env:         "true\n",
-			expectedAll: true,
+			name:          "* covers every property of every collection",
+			env:           "*",
+			expectedProps: everything,
 		},
 		{
 			name:          "surrounding spaces are trimmed, not parsed",
@@ -2998,6 +3383,36 @@ func TestEnvironmentIndexRangeableInMemory(t *testing.T) {
 			name:          "every property of a collection",
 			env:           "Foo:*",
 			expectedProps: map[string][]string{"Foo": {"*"}},
+		},
+		{
+			name:          "a namespaced collection",
+			env:           "acme:Foo:prop1;Bar:prop2",
+			expectedProps: map[string][]string{"acme:Foo": {"prop1"}, "Bar": {"prop2"}},
+		},
+		{
+			name:   "a namespaced collection with a tenant is refused",
+			env:    "acme:Foo:prop1:tenantA",
+			errMsg: "takes no tenants",
+		},
+		{
+			name:   "a namespaced collection with no properties is refused",
+			env:    "acme:Foo:",
+			errMsg: "with no properties",
+		},
+		{
+			name:   "a property starting with an uppercase letter is refused",
+			env:    "Foo:prop1,Prop2",
+			errMsg: `property "Prop2" starts with an uppercase letter`,
+		},
+		{
+			name:          "an internal property is taken as written",
+			env:           "Foo:_id",
+			expectedProps: map[string][]string{"Foo": {"_id"}},
+		},
+		{
+			name:   "* is not a collection beside properties",
+			env:    "*:prop1",
+			errMsg: "invalid collection name '*'",
 		},
 		{
 			// the same string means no properties to REINDEX_INDEXES_AT_STARTUP,
@@ -3029,28 +3444,69 @@ func TestEnvironmentIndexRangeableInMemory(t *testing.T) {
 		{
 			name:   "an unparseable value fails",
 			env:    "foo:prop1",
-			errMsg: "INDEX_RANGEABLE_IN_MEMORY",
+			errMsg: "parse",
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// spelled out rather than taken from the constant, because this
-			// is what an operator types
-			t.Setenv("INDEX_RANGEABLE_IN_MEMORY", tt.env)
+	envs := []struct {
+		name  string
+		props func(*Persistence) *map[string][]string
+		cases []indexCollectionPropsCase
+	}{
+		{
+			name:  "INDEX_RANGEABLE_IN_MEMORY",
+			props: func(p *Persistence) *map[string][]string { return &p.IndexRangeableInMemoryProps },
+			// only this variable takes a boolean
+			cases: []indexCollectionPropsCase{
+				{name: "true covers everything", env: "true", expectedProps: everything},
+				{name: "1 covers everything", env: "1", expectedProps: everything},
+				{name: "on covers everything", env: "on", expectedProps: everything},
+				{name: "enabled covers everything", env: "enabled", expectedProps: everything},
+				// "True" matches ClassNameRegexCore, so a parse-first order would
+				// read it as a collection of that name
+				{name: "True covers everything", env: "True", expectedProps: everything},
+				// a ConfigMap written as a "|" block scalar delivers this
+				{name: "a trailing newline is trimmed, not parsed", env: "true\n", expectedProps: everything},
+				{name: "false covers nothing", env: "false"},
+				{name: "off covers nothing", env: "off"},
+				{name: "0 covers nothing", env: "0"},
+				{name: "no covers nothing rather than failing", env: "no"},
+			},
+		},
+		{
+			name:  "INDEX_FILTERABLE_MMAP",
+			props: func(p *Persistence) *map[string][]string { return &p.IndexFilterableMMapProps },
+			// "*" is its only way to say everything
+			cases: []indexCollectionPropsCase{
+				{name: "true is refused", env: "true", errMsg: "invalid collection name"},
+				{name: "True is refused", env: "True", errMsg: "with no properties"},
+				{name: "false is refused", env: "false", errMsg: "invalid collection name"},
+				{name: "1 is refused", env: "1", errMsg: "invalid collection name"},
+			},
+		},
+	}
 
-			// pre-set the way a config file would, so a value that selects
-			// properties is seen to replace it rather than add to it
-			conf := Config{Persistence: Persistence{IndexRangeableInMemory: true}}
-			err := FromEnv(&conf)
-			if tt.errMsg != "" {
-				require.ErrorContains(t, err, tt.errMsg)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, tt.expectedAll, conf.Persistence.IndexRangeableInMemory)
-			require.Equal(t, tt.expectedProps, conf.Persistence.IndexRangeableInMemoryProps)
-		})
+	for _, env := range envs {
+		for _, tt := range append(slices.Clone(shared), env.cases...) {
+			t.Run(env.name+"/"+tt.name, func(t *testing.T) {
+				// spelled out rather than taken from the constant, because this
+				// is what an operator types
+				t.Setenv(env.name, tt.env)
+
+				// pre-set the way a config file would, so a value is seen to
+				// replace it rather than add to it
+				conf := Config{}
+				*env.props(&conf.Persistence) = everything
+				err := FromEnv(&conf)
+				if tt.errMsg != "" {
+					require.ErrorContains(t, err, tt.errMsg)
+					require.ErrorContains(t, err, env.name, "the error names the variable that failed")
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, tt.expectedProps, *env.props(&conf.Persistence))
+			})
+		}
 	}
 }
 
@@ -3118,6 +3574,43 @@ func TestEnvironmentReindexVectorDimensions(t *testing.T) {
 	}
 }
 
+func TestEnvironmentBackupDedupeEnabled(t *testing.T) {
+	strPtr := func(v string) *string { return &v }
+	boolPtr := func(v bool) *bool { return &v }
+	tests := []struct {
+		name     string
+		env      *string
+		fromFile *bool
+		expected bool
+	}{
+		{name: "unset defaults to off", expected: false},
+		{name: "unset keeps the config file value", fromFile: boolPtr(true), expected: true},
+		{name: "empty is off", env: strPtr(""), expected: false},
+		{name: "false is off", env: strPtr("false"), expected: false},
+		{name: "true is on", env: strPtr("true"), expected: true},
+		{name: "on is on", env: strPtr("on"), expected: true},
+		{name: "env overrides the config file value", env: strPtr("false"), fromFile: boolPtr(true), expected: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BACKUP_DEDUPE_ENABLED", "")
+			if tc.env == nil {
+				require.NoError(t, os.Unsetenv("BACKUP_DEDUPE_ENABLED"))
+			} else {
+				t.Setenv("BACKUP_DEDUPE_ENABLED", *tc.env)
+			}
+
+			conf := Config{}
+			if tc.fromFile != nil {
+				conf.Backup.DedupeEnabled = configRuntime.NewDynamicValue(*tc.fromFile)
+			}
+			require.NoError(t, FromEnv(&conf))
+			assert.Equal(t, tc.expected, conf.Backup.DedupeEnabled.Get())
+		})
+	}
+}
+
 func TestEnvironmentBackupDedupeConvergenceTimeout(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -3152,4 +3645,215 @@ func TestEnvironmentBackupDedupeConvergenceTimeout(t *testing.T) {
 			assert.Equal(t, tc.expected, conf.Backup.DedupeConvergenceTimeout.Get())
 		})
 	}
+}
+
+func TestEnvironmentHNSWMaxSearchEF(t *testing.T) {
+	tests := []struct {
+		name          string
+		maxResults    string
+		maxEF         string
+		fileMaxEF     int64 // hnsw_max_search_ef parsed from the config file
+		expectedMaxEF int64
+		expectErr     bool
+	}{
+		{name: "unset uses the cap's own default", expectedMaxEF: DefaultHNSWMaxSearchEF},
+		// the cap is a beam width, QUERY_MAXIMUM_RESULTS a result count: a
+		// deployment that lowers the latter keeps the ef its collections run at
+		{name: "QUERY_MAXIMUM_RESULTS does not apply", maxResults: "100", expectedMaxEF: DefaultHNSWMaxSearchEF},
+		{name: "explicit value wins", maxResults: "5000", maxEF: "20000", expectedMaxEF: 20000},
+		{name: "zero falls back to the default", maxResults: "5000", maxEF: "0", expectedMaxEF: DefaultHNSWMaxSearchEF},
+		{name: "negative rejected", maxEF: "-1", expectErr: true},
+		{name: "not a number rejected", maxEF: "abc", expectErr: true},
+		{name: "broken QUERY_MAXIMUM_RESULTS leaves the cap alone", maxResults: "0", expectedMaxEF: DefaultHNSWMaxSearchEF},
+		{name: "config file value kept when env unset", maxResults: "5000", fileMaxEF: 777, expectedMaxEF: 777},
+		{name: "env overrides config file value", fileMaxEF: 777, maxEF: "20000", expectedMaxEF: 20000},
+		{name: "zero env falls back to config file value", fileMaxEF: 777, maxEF: "0", expectedMaxEF: 777},
+		{name: "negative config file value rejected", fileMaxEF: -5, expectErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.maxResults != "" {
+				t.Setenv("QUERY_MAXIMUM_RESULTS", tt.maxResults)
+			}
+			if tt.maxEF != "" {
+				t.Setenv("HNSW_MAX_SEARCH_EF", tt.maxEF)
+			}
+			conf := Config{HNSWMaxSearchEF: tt.fileMaxEF}
+			err := FromEnv(&conf)
+
+			if tt.expectErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.expectedMaxEF, conf.HNSWMaxSearchEF)
+		})
+	}
+}
+
+func TestEnvironmentDefaultShardingCount(t *testing.T) {
+	tests := []struct {
+		name        string
+		value       string
+		expected    int
+		expectError bool
+	}{
+		{"default when unset", "", 0, false},
+		{"zero", "0", 0, false},
+		{"custom", "12", 12, false},
+		{"at max", "512", 512, false},
+		{"over max rejected", "513", 0, true},
+		{"negative rejected", "-1", 0, true},
+		{"unparseable rejected", "abc", 0, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DEFAULT_SHARDING_COUNT", tt.value)
+
+			conf := Config{}
+			err := FromEnv(&conf)
+
+			if tt.expectError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tt.expected, conf.DefaultShardingCount.Get())
+			}
+		})
+	}
+}
+
+func TestEnvironmentHFreshMaxSearchProbe(t *testing.T) {
+	tests := []struct {
+		name             string
+		maxResults       string
+		maxProbe         string
+		fileMaxProbe     int64 // hfresh_max_search_probe parsed from the config file
+		expectedMaxProbe int64
+		expectErr        bool
+	}{
+		{name: "unset uses the cap's own default", expectedMaxProbe: DefaultHFreshMaxSearchProbe},
+		{name: "QUERY_MAXIMUM_RESULTS does not apply", maxResults: "100", expectedMaxProbe: DefaultHFreshMaxSearchProbe},
+		{name: "explicit value wins", maxResults: "5000", maxProbe: "20000", expectedMaxProbe: 20000},
+		{name: "zero falls back to the default", maxResults: "5000", maxProbe: "0", expectedMaxProbe: DefaultHFreshMaxSearchProbe},
+		{name: "negative rejected", maxProbe: "-1", expectErr: true},
+		{name: "not a number rejected", maxProbe: "abc", expectErr: true},
+		{name: "broken QUERY_MAXIMUM_RESULTS leaves the cap alone", maxResults: "0", expectedMaxProbe: DefaultHFreshMaxSearchProbe},
+		{name: "config file value kept when env unset", maxResults: "5000", fileMaxProbe: 777, expectedMaxProbe: 777},
+		{name: "env overrides config file value", fileMaxProbe: 777, maxProbe: "20000", expectedMaxProbe: 20000},
+		{name: "zero env falls back to config file value", fileMaxProbe: 777, maxProbe: "0", expectedMaxProbe: 777},
+		{name: "negative config file value rejected", fileMaxProbe: -5, expectErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.maxResults != "" {
+				t.Setenv("QUERY_MAXIMUM_RESULTS", tt.maxResults)
+			}
+			if tt.maxProbe != "" {
+				t.Setenv("HFRESH_MAX_SEARCH_PROBE", tt.maxProbe)
+			}
+			conf := Config{HFreshMaxSearchProbe: tt.fileMaxProbe}
+			err := FromEnv(&conf)
+
+			if tt.expectErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.expectedMaxProbe, conf.HFreshMaxSearchProbe)
+		})
+	}
+}
+
+func TestParseRAFTConfig_AuthSecret(t *testing.T) {
+	const (
+		secret = "valid-raft-auth-secret-0123456789"
+		// short is one byte under the 32-byte minimum.
+		short = "short-raft-auth-secret-01234567"
+	)
+	for _, tc := range []struct {
+		name        string
+		env         map[string]string
+		wantSecret  string
+		wantEnforce bool
+		wantErr     string
+	}{
+		{
+			name: "unset means disabled, and the setting defaults to false",
+		},
+		{
+			name:       "secret only",
+			env:        map[string]string{"RAFT_AUTH_SECRET": secret},
+			wantSecret: secret,
+		},
+		{
+			name:    "a short secret is an error",
+			env:     map[string]string{"RAFT_AUTH_SECRET": short},
+			wantErr: "RAFT_AUTH_SECRET must be at least 32 bytes long",
+		},
+		{
+			name:       "a 32-byte secret is accepted",
+			env:        map[string]string{"RAFT_AUTH_SECRET": short + "8"},
+			wantSecret: short + "8",
+		},
+		{
+			name:        "RAFT_AUTH_ENFORCE gives the setting's default",
+			env:         map[string]string{"RAFT_AUTH_SECRET": secret, "RAFT_AUTH_ENFORCE": "true"},
+			wantSecret:  secret,
+			wantEnforce: true,
+		},
+		{
+			name:    "RAFT_AUTH_ENFORCE without a secret is an error",
+			env:     map[string]string{"RAFT_AUTH_ENFORCE": "true"},
+			wantErr: "RAFT_AUTH_ENFORCE is true but RAFT_AUTH_SECRET is not set",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Clear these so the runner's environment cannot leak into a
+			// case. The parser treats an empty value as unset.
+			for _, k := range []string{"RAFT_AUTH_SECRET", "RAFT_AUTH_ENFORCE"} {
+				t.Setenv(k, "")
+			}
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			cfg, err := parseRAFTConfig("node1")
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantSecret, cfg.AuthSecret)
+			require.NotNil(t, cfg.AuthEnforce)
+			require.Equal(t, tc.wantEnforce, cfg.AuthEnforce.Get())
+		})
+	}
+}
+
+func TestDefaultShardingCountRuntimeValidation(t *testing.T) {
+	t.Setenv("DEFAULT_SHARDING_COUNT", "12")
+	conf := Config{}
+	require.NoError(t, FromEnv(&conf))
+	registered := BuildRegisteredRuntimeConfig(&conf)
+	logger, _ := logrustest.NewNullLogger()
+
+	apply := func(yaml string) {
+		t.Helper()
+		parsed, err := ParseRuntimeConfig([]byte(yaml))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(logger, registered, parsed, map[string]struct{}{}, nil))
+	}
+
+	apply("default_sharding_count: 8\n")
+	assert.Equal(t, 8, conf.DefaultShardingCount.Get())
+
+	apply("default_sharding_count: 513\n")
+	assert.Equal(t, 8, conf.DefaultShardingCount.Get(), "an override above the max must not apply")
+
+	apply("default_sharding_count: -1\n")
+	assert.Equal(t, 8, conf.DefaultShardingCount.Get(), "a negative override must not apply")
+
+	apply("default_sharding_count: 512\n")
+	assert.Equal(t, 512, conf.DefaultShardingCount.Get())
 }

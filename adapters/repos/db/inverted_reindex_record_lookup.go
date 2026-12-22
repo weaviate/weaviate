@@ -15,6 +15,8 @@ import (
 	"slices"
 
 	"github.com/sirupsen/logrus"
+
+	"github.com/weaviate/weaviate/entities/schema"
 )
 
 func migrationRecordsAt(lsmPath string, logger logrus.FieldLogger) (records []MigrationRecord, unreadable []MigrationRecordUnreadable, recordSetErr error) {
@@ -110,15 +112,13 @@ func migrationPropertyLoadCanStillAct(rec MigrationRecord, prop string) bool {
 func (s migrationPreservedState) bucketsOf(mainBucketName string) []string {
 	out := make([]string, 0, len(s.buckets))
 	for dir := range s.buckets {
-		if isSidecarDirOf(dir, mainBucketName) {
+		if schema.IsSidecarDirOf(dir, mainBucketName) {
 			out = append(out, dir)
 		}
 	}
 	slices.Sort(out)
 	return out
 }
-
-func migrationRecordStagingIncomplete(rec MigrationRecord) bool { return !rec.StagedDataComplete() }
 
 func migrationRecordFor(records []MigrationRecord, migrationType ReindexMigrationType,
 	properties []string, want func(MigrationRecord) bool,
@@ -137,9 +137,11 @@ func migrationRecordFor(records []MigrationRecord, migrationType ReindexMigratio
 	return false
 }
 
-// Only a record awaiting its flip can fall behind: before there is nothing staged, after the canonical name holds the data.
 func migrationRecordStampedUnmirrored(rec MigrationRecord) (MigrationRecord, bool) {
 	switch typed := rec.(type) {
+	case MigrationRecordIterating:
+		typed.subject.Unmirrored = true
+		return typed, true
 	case MigrationRecordIterated:
 		typed.subject.Unmirrored = true
 		return typed, true

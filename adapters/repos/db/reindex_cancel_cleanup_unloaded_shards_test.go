@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/entities/schema"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
@@ -922,12 +923,12 @@ func TestIndexCleanStalePartialReindexStateReportsAnUnlistableMigrationsDir(t *t
 
 	sweepErr := idx.cleanStalePartialReindexState(ctx, propName, indexType, nil, nil)
 
-	require.ErrorIs(t, sweepErr, ErrCleanupShardFailed)
 	outcome, _ := ClassifyCleanupSweep(sweepErr)
-	require.Equal(t, CleanupSweepFailed, outcome)
+	require.Equal(t, CleanupSweepWithheld, outcome, "nothing was removed, so nothing is partly swept")
+	wantMsg, wantLevel := CleanupSweepSummary(sweepPhaseIndexCleanup, CleanupSweepWithheld)
 	summary := onlySweepSummary(t, hook)
-	require.Equal(t, logrus.ErrorLevel, summary.Level)
-	require.Contains(t, summary.Message, "could not be swept")
+	require.Equal(t, wantLevel, summary.Level)
+	require.True(t, strings.HasPrefix(summary.Message, wantMsg), summary.Message)
 
 	require.True(t, dirExistsAt(t, lsm, staleSidecar),
 		"the state the summary must not report as swept")
@@ -1231,7 +1232,7 @@ func TestMainBucketForPropertyIndexHasAKnownNameCollision(t *testing.T) {
 	require.Equal(t, searchableOfCat, filterableOfCatSearchable,
 		"two properties share one bucket name; a sweep of either reaches the other's sidecars")
 	require.True(t,
-		isSidecarDirOf(searchableOfCat+"__enable_filterable_ingest_1", filterableOfCatSearchable),
+		schema.IsSidecarDirOf(searchableOfCat+"__enable_filterable_ingest_1", filterableOfCatSearchable),
 		"and the sidecar rule cannot tell them apart either")
 }
 
@@ -1278,7 +1279,7 @@ func strategiesByCode(generation int) map[MigrationStrategyCode]MigrationStrateg
 }
 
 // Every migration strategy's sidecar suffix must be recognized by
-// [isSidecarDirOf]; extend [sidecarRoleWords] if a new one is added.
+// [schema.IsSidecarDirOf]; extend [sidecarRoleWords] if a new one is added.
 func TestEverySidecarSuffixIsASidecar(t *testing.T) {
 	const main = "property_category"
 
@@ -1295,7 +1296,7 @@ func TestEverySidecarSuffixIsASidecar(t *testing.T) {
 			for _, suffix := range []string{
 				strategy.ReindexSuffix(), strategy.IngestSuffix(),
 			} {
-				assert.Truef(t, isSidecarDirOf(main+suffix, main),
+				assert.Truef(t, schema.IsSidecarDirOf(main+suffix, main),
 					"%T's %q is not recognized as a sidecar suffix", strategy, suffix)
 				roles[sidecarRoleWord(strings.TrimPrefix(suffix, "__"))] = struct{}{}
 			}
@@ -1348,7 +1349,7 @@ func TestIsSidecarDirOfRejectsOtherPropertiesBuckets(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, isSidecarDirOf(tc.dir, main))
+			require.Equal(t, tc.want, schema.IsSidecarDirOf(tc.dir, main))
 		})
 	}
 }

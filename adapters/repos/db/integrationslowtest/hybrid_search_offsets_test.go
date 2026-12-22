@@ -97,7 +97,7 @@ func TestHybridOffsets(t *testing.T) {
 	}}, class)
 	seedPaginationObjects(t, repo, seed)
 
-	idx := repo.GetIndex(paginationClassName)
+	idx := repo.GetIndex(context.Background(), paginationClassName)
 	require.NotNil(t, idx)
 
 	queries := [][2]interface{}{

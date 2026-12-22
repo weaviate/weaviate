@@ -64,7 +64,7 @@ func TestSuspendedNamespace_UnflushedWriteSurvivesACrash(t *testing.T) {
 	}).Maybe()
 	booted := setupTestDBWithShardState(t, crashDir, shardState, nil, exister, makeTestClass(className))
 	t.Cleanup(func() { require.NoError(t, booted.Shutdown(context.Background())) })
-	idx := booted.GetIndex(schema.ClassName(className))
+	idx := booted.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, idx)
 	assert.Empty(t, registeredShards(t, idx), "a suspended namespace's shard must not open at boot")
 

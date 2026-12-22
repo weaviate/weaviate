@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
@@ -31,7 +30,6 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 	ent "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/memwatch"
-	"github.com/weaviate/weaviate/usecases/monitoring"
 	monitoringhelpers "github.com/weaviate/weaviate/usecases/monitoring/testinghelpers"
 )
 
@@ -265,15 +263,4 @@ func TestStartupMetricsPrefillThatLoadsNothingNotObserved(t *testing.T) {
 	index.prefillWg.Wait()
 
 	require.Equal(t, before, hnswPrefillCount(t), "a prefill that loaded no vector is not observed")
-}
-
-// startup_progress was never set; minting it exported a permanent zero per shard
-func TestStartupProgressSeriesNotMinted(t *testing.T) {
-	prom := monitoring.GetMetrics()
-
-	before := testutil.CollectAndCount(prom.StartupProgress)
-	newMetrics(prom, "StartupProgressNotMinted", "not-minted-shard", false)
-
-	require.Equal(t, before, testutil.CollectAndCount(prom.StartupProgress),
-		"building the hnsw metrics must not mint a startup_progress series")
 }

@@ -107,7 +107,7 @@ func TestEntrypointRepair_GlobalEntrypointUnderMaintenance(t *testing.T) {
 
 	assert.Equal(t, originalEntrypoint, index.getEntrypoint(), "an entrypoint under maintenance is not replaced")
 	assert.Equal(t, persisted, commitLogger.setEntrypointCalls.Load(), "nothing to persist")
-	ids, _, err := index.SearchByVector(ctx, newVector, len(vectors)+1, nil)
+	ids, _, err := index.SearchByVector(ctx, newVector, len(vectors)+1, nil, nil)
 	require.NoError(t, err)
 	assert.Contains(t, ids, newID)
 }
@@ -135,7 +135,7 @@ func TestEntrypointRepair_DeadEntrypoint(t *testing.T) {
 	assert.True(t, index.hasTombstone(originalEntrypoint), "the dead entrypoint is tombstoned")
 	assert.False(t, index.hasTombstone(repaired))
 	assert.Equal(t, persisted+1, commitLogger.setEntrypointCalls.Load(), "one repair persisted")
-	ids, _, err := index.SearchByVector(ctx, newVector, len(vectors)+1, nil)
+	ids, _, err := index.SearchByVector(ctx, newVector, len(vectors)+1, nil, nil)
 	require.NoError(t, err)
 	assert.Contains(t, ids, newID)
 	assert.NotContains(t, ids, originalEntrypoint)
@@ -173,7 +173,7 @@ func TestEntrypointRepair_AllNodesUnderMaintenance(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("insert did not terminate while every node was under maintenance")
 	}
-	ids, _, err := index.SearchByVector(ctx, newVector, len(vectors)+1, nil)
+	ids, _, err := index.SearchByVector(ctx, newVector, len(vectors)+1, nil, nil)
 	require.NoError(t, err)
 	assert.Contains(t, ids, newID)
 }
@@ -266,7 +266,7 @@ func TestEntrypointRepair_ConcurrentRepairAlreadyChanged(t *testing.T) {
 				"entrypoint may only differ from the concurrent repair value via promotion of the new node")
 			newNode := index.nodeByID(newID)
 			require.NotNil(t, newNode)
-			assert.Greater(t, int(newNode.level), prevMaxLayer,
+			assert.Greater(t, newNode.levelNoLock(), prevMaxLayer,
 				"new node may only become entrypoint if it was promoted to a higher layer")
 		}
 
@@ -359,7 +359,7 @@ func TestEntrypointRepair_ConcurrentInserts(t *testing.T) {
 		for i := 0; i < numConcurrentInserts; i++ {
 			node := index.nodeByID(uint64(len(vectors) + i))
 			require.NotNil(t, node, "inserted node should exist in the index")
-			if int(node.level) > 0 {
+			if node.levelNoLock() > 0 {
 				promotionCandidates++
 			}
 		}

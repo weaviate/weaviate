@@ -12,6 +12,7 @@
 package authorization
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -60,6 +61,12 @@ var (
 
 	AllBackups = &models.PermissionBackups{
 		Collection: All,
+	}
+	AllBackupUsers = &models.PermissionBackups{
+		User: All,
+	}
+	AllBackupRoles = &models.PermissionBackups{
+		Role: All,
 	}
 	AllData = &models.PermissionData{
 		Collection: All,
@@ -266,6 +273,21 @@ func IsOperatorReservedRoleName(shortName string) bool {
 		}
 	}
 	return false
+}
+
+type coverKey struct{}
+
+// WithCover marks the resources Authorize and AuthorizeSilent check under ctx as
+// granted patterns rather than names. RBAC then allows each only through one
+// held permission that matches every name it matches.
+func WithCover(ctx context.Context) context.Context {
+	return context.WithValue(ctx, coverKey{}, true)
+}
+
+// IsCover reports whether ctx was marked by WithCover.
+func IsCover(ctx context.Context) bool {
+	cover, _ := ctx.Value(coverKey{}).(bool)
+	return cover
 }
 
 // BuiltInPermissionsFor returns the canonical permission shape of the four
@@ -588,6 +610,43 @@ func Backups(classes ...string) []string {
 	return resources
 }
 
+// BackupUsers returns the resources for backing up and restoring the given
+// dynamic users, or "backups/users/*" when none (or a single "" or "*") is given.
+// IDs are case-sensitive, so unlike Backups it neither uppercases nor rewrites
+// its input.
+func BackupUsers(users ...string) []string {
+	return BackupPrincipals(BackupPrincipalUsers, users...)
+}
+
+// BackupRoles is BackupUsers for custom roles: "backups/roles/<name>", or
+// "backups/roles/*".
+func BackupRoles(roles ...string) []string {
+	return BackupPrincipals(BackupPrincipalRoles, roles...)
+}
+
+// BackupPrincipalKind names the users or roles segment of a backup principal
+// resource, "backups/<kind>/<id>".
+type BackupPrincipalKind string
+
+const (
+	BackupPrincipalUsers BackupPrincipalKind = "users"
+	BackupPrincipalRoles BackupPrincipalKind = "roles"
+)
+
+// BackupPrincipals returns the resources for backing up and restoring the
+// given IDs of kind, or the kind wildcard "backups/<kind>/*" when none (or a
+// single "" or "*") is given. BackupUsers and BackupRoles are its two kinds.
+func BackupPrincipals(kind BackupPrincipalKind, ids ...string) []string {
+	if len(ids) == 0 || (len(ids) == 1 && (ids[0] == "" || ids[0] == "*")) {
+		return []string{fmt.Sprintf("%s/%s/*", BackupsDomain, kind)}
+	}
+	resources := make([]string, len(ids))
+	for i, id := range ids {
+		resources[i] = fmt.Sprintf("%s/%s/%s", BackupsDomain, kind, id)
+	}
+	return resources
+}
+
 // Replications generates a replication resource string for a given class and shard.
 //
 // Parameters:
@@ -654,6 +713,14 @@ func viewerPermissions() []*models.Permission {
 			Namespaces:  AllNamespaces,
 		})
 	}
+	// Every role shown with this list is enforced by one wildcard read row, and
+	// that row already grants these reads. Listing them keeps two things in step
+	// with enforcement: the display, and the assign and visibility checks that
+	// read this list.
+	for _, target := range []*models.PermissionBackups{AllBackupUsers, AllBackupRoles} {
+		action := ReadBackups
+		perms = append(perms, &models.Permission{Action: &action, Backups: target})
+	}
 
 	return perms
 }
@@ -676,6 +743,8 @@ func metadataReaderPermissions() []*models.Permission {
 		{Action: &readRoles, Roles: AllRoles},
 		{Action: &readGroups, Groups: AllOIDCGroups},
 		{Action: &readBackups, Backups: AllBackups},
+		{Action: &readBackups, Backups: AllBackupUsers},
+		{Action: &readBackups, Backups: AllBackupRoles},
 	}
 }
 
@@ -697,6 +766,12 @@ func adminPermissions() []*models.Permission {
 			Groups:      AllOIDCGroups,
 			Namespaces:  AllNamespaces,
 		})
+	}
+	// A permission names one backups target, so the users and roles wildcards
+	// are grants of their own.
+	for _, target := range []*models.PermissionBackups{AllBackupUsers, AllBackupRoles} {
+		action := ManageBackups
+		perms = append(perms, &models.Permission{Action: &action, Backups: target})
 	}
 
 	return perms

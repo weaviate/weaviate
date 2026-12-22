@@ -31,7 +31,7 @@ type client struct {
 
 func New(openAIApiKey, openAIOrganization, azureApiKey string, timeout time.Duration, logger logrus.FieldLogger) *client {
 	return &client{
-		client: openai.New(openAIApiKey, openAIOrganization, azureApiKey, timeout, logger),
+		client: openai.New(openAIApiKey, openAIOrganization, azureApiKey, ent.DefaultBaseURL, timeout, logger),
 		logger: logger,
 	}
 }

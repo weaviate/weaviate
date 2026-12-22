@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/weaviate/weaviate/modules/text2vec-voyageai/ent"
+
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
@@ -36,7 +38,8 @@ func TestClient(t *testing.T) {
 	t.Run("when all is fine", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
-		c := &vectorizer{voyageai.New("apiKey", 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/embeddings"}, nullLogger())}
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+		c := &vectorizer{voyageai.New("apiKey", ent.DefaultBaseURL, 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/embeddings"}, nullLogger())}
 		expected := &modulecomponents.VectorizationResult[[]float32]{
 			Text:       []string{"This is my text"},
 			Vector:     [][]float32{{0.1, 0.2, 0.3}},
@@ -51,7 +54,7 @@ func TestClient(t *testing.T) {
 	t.Run("when the context is expired", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
-		c := &vectorizer{voyageai.New("apiKey", 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/embeddings"}, nullLogger())}
+		c := &vectorizer{voyageai.New("apiKey", ent.DefaultBaseURL, 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/embeddings"}, nullLogger())}
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now())
 		defer cancel()
 
@@ -67,7 +70,8 @@ func TestClient(t *testing.T) {
 			serverError: errors.Errorf("nope, not gonna happen"),
 		})
 		defer server.Close()
-		c := &vectorizer{voyageai.New("apiKey", 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/embeddings"}, nullLogger())}
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+		c := &vectorizer{voyageai.New("apiKey", ent.DefaultBaseURL, 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/embeddings"}, nullLogger())}
 		_, _, _, err := c.Vectorize(context.Background(), []string{"This is my text"}, fakeClassConfig{classConfig: map[string]interface{}{"Model": "voyage-2", "baseURL": server.URL}})
 
 		require.NotNil(t, err)
@@ -77,7 +81,7 @@ func TestClient(t *testing.T) {
 	t.Run("when VoyageAI key is passed using VoyageAIre-Api-Key header", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
-		c := &vectorizer{voyageai.New("apiKey", 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/embeddings"}, nullLogger())}
+		c := &vectorizer{voyageai.New("apiKey", ent.DefaultBaseURL, 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/embeddings"}, nullLogger())}
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Voyageai-Api-Key", []string{"some-key"})
 
@@ -95,7 +99,7 @@ func TestClient(t *testing.T) {
 	t.Run("when VoyageAI key is empty", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
-		c := &vectorizer{voyageai.New("", 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/embeddings"}, nullLogger())}
+		c := &vectorizer{voyageai.New("", ent.DefaultBaseURL, 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/embeddings"}, nullLogger())}
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now())
 		defer cancel()
 
@@ -110,7 +114,7 @@ func TestClient(t *testing.T) {
 	t.Run("when X-VoyageAI-Api-Key header is passed but empty", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
-		c := &vectorizer{voyageai.New("", 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/embeddings"}, nullLogger())}
+		c := &vectorizer{voyageai.New("", ent.DefaultBaseURL, 0, &voyageaiUrlBuilder{origin: server.URL, pathMask: "/embeddings"}, nullLogger())}
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-VoyageAI-Api-Key", []string{""})
 

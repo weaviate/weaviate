@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/pkg/errors"
@@ -60,24 +61,18 @@ func NewLSMSorter(store *lsmkv.Store, fn func(string) *models.Class, className s
 	return &lsmSorter{bucket, dataTypesHelper, comparableValuesExtractor, store, invertedDisabled}, nil
 }
 
+func checkLimit(limit int) error {
+	if limit < 0 {
+		return fmt.Errorf("negative sort limit %d", limit)
+	}
+	return nil
+}
+
 func (s *lsmSorter) Sort(ctx context.Context, limit int, sort []filters.Sort) ([]uint64, error) {
-	queryPlanner := NewQueryPlanner(s.store, s.dataTypesHelper, s.invertedSorterDisabled)
-	useInverted, err := queryPlanner.Do(ctx, nil, limit, sort)
-	if err != nil {
-		return nil, fmt.Errorf("plan sort query: %w", err)
-	}
+	return s.SortDocIDs(ctx, limit, sort, nil)
+}
 
-	startTime := time.Now()
-	helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner", "START EXECUTING")
-	defer func() {
-		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
-			fmt.Sprintf("COMPLETED EXECUTING in %s", time.Since(startTime)))
-	}()
-
-	if useInverted {
-		is := NewInvertedSorter(s.store, s.dataTypesHelper)
-		return is.SortDocIDs(ctx, limit, sort, nil)
-	}
+func (s *lsmSorter) sortAllByObjects(ctx context.Context, limit int, sort []filters.Sort) ([]uint64, error) {
 	count, err := s.bucket.Count(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("count object: %w", err)
@@ -89,30 +84,109 @@ func (s *lsmSorter) Sort(ctx context.Context, limit int, sort []filters.Sort) ([
 	return helper.getSorted(ctx)
 }
 
+// SortDocIDs sorts the objects in ids, or every object when ids is nil.
 func (s *lsmSorter) SortDocIDs(ctx context.Context, limit int, sort []filters.Sort, ids helpers.AllowList) ([]uint64, error) {
-	queryPlanner := NewQueryPlanner(s.store, s.dataTypesHelper, s.invertedSorterDisabled)
-	useInverted, err := queryPlanner.Do(ctx, ids, limit, sort)
+	if err := checkLimit(limit); err != nil {
+		return nil, err
+	}
+	propNames, _, err := extractPropNamesAndOrders(sort)
 	if err != nil {
 		return nil, fmt.Errorf("plan sort query: %w", err)
 	}
+	queryPlanner := NewQueryPlanner(s.store, s.dataTypesHelper, s.invertedSorterDisabled)
+	reader := newSortIndexReader(ctx, s.store, propNames[0])
+	defer reader.Close()
+	useInverted := queryPlanner.Do(ctx, ids, limit, sort, reader)
 
 	startTime := time.Now()
-	helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner", "START EXECUTING")
+	helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
+		fmt.Sprintf("START EXECUTING with %s strategy", strategyName(useInverted, sort)))
 	defer func() {
 		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
 			fmt.Sprintf("COMPLETED EXECUTING in %s", time.Since(startTime)))
 	}()
 
 	if useInverted {
-		is := NewInvertedSorter(s.store, s.dataTypesHelper)
-		return is.SortDocIDs(ctx, limit, sort, ids)
+		return s.sortInverted(ctx, limit, sort, ids, reader)
 	}
+	// sampling may have opened it, and an objects sort can run long
+	reader.Close()
+	return s.sortByObjects(ctx, limit, sort, ids)
+}
 
+// sortByObjects sorts the objects in ids, or every object when ids is nil,
+// from the objects bucket.
+func (s *lsmSorter) sortByObjects(ctx context.Context, limit int, sort []filters.Sort,
+	ids helpers.AllowList,
+) ([]uint64, error) {
+	if ids == nil {
+		return s.sortAllByObjects(ctx, limit, sort)
+	}
 	helper, err := s.createHelper(sort, validateLimit(limit, ids.Len()))
 	if err != nil {
 		return nil, err
 	}
 	return helper.getSortedDocIDs(ctx, ids)
+}
+
+// sortInverted sorts through the first property's inverted index, falling back
+// to the objects bucket when that index was dropped after planning.
+func (s *lsmSorter) sortInverted(ctx context.Context, limit int, sort []filters.Sort,
+	ids helpers.AllowList, reader *sortIndexReader,
+) ([]uint64, error) {
+	sorted, err := s.sortByInvertedIndex(ctx, limit, sort, ids, reader)
+	if errors.Is(err, lsmkv.ErrBucketNotFound) {
+		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
+			fmt.Sprintf("inverted index gone (%v), sorting from objects bucket", err))
+		return s.sortByObjects(ctx, limit, sort, ids)
+	}
+	return sorted, err
+}
+
+// sortByInvertedIndex walks the first property's inverted index. A multi-property
+// sort then orders only the candidates it yields through the objects bucket, or,
+// unfiltered past FullScanCandidateShare of the objects, reads them all.
+func (s *lsmSorter) sortByInvertedIndex(ctx context.Context, limit int, sort []filters.Sort,
+	ids helpers.AllowList, reader *sortIndexReader,
+) ([]uint64, error) {
+	is := NewInvertedSorter(reader, s.dataTypesHelper)
+	if len(sort) == 1 {
+		return is.SortDocIDs(ctx, limit, sort[0], ids)
+	}
+
+	maxCandidates := math.MaxInt
+	if ids == nil {
+		count, err := s.bucket.CountApproximate()
+		if err != nil {
+			return nil, fmt.Errorf("count object: %w", err)
+		}
+		maxCandidates = int(FullScanCandidateShare * float64(count))
+	}
+	candidates, err := is.Candidates(ctx, limit, sort[0], ids, maxCandidates)
+	if errors.Is(err, errTooManyCandidates) {
+		helpers.AnnotateSlowQueryLogAppend(ctx, "sort_query_planner",
+			fmt.Sprintf("more than %d sort candidates, sorting from objects bucket", maxCandidates))
+		return s.sortByObjects(ctx, limit, sort, ids)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("collect sort candidates: %w", err)
+	}
+	helper, err := s.createHelper(sort, validateLimit(limit, len(candidates)))
+	if err != nil {
+		return nil, err
+	}
+	return helper.getSortedDocIDs(ctx, helpers.NewAllowList(candidates...))
+}
+
+func strategyName(useInverted bool, sort []filters.Sort) string {
+	switch {
+	case !useInverted:
+		return "objects bucket"
+	case len(sort) == 1:
+		return "inverted index"
+	default:
+		return "inverted index candidates"
+	}
 }
 
 func (s *lsmSorter) SortDocIDsAndDists(ctx context.Context, limit int, sort []filters.Sort,

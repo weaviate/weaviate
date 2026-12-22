@@ -1509,7 +1509,7 @@ func Test_PatchNoOpSkipsSearchableBucketRewrite(t *testing.T) {
 		},
 	}, []float32{0.1}, nil, nil, nil, 0))
 
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NoError(t, index.ForEachShard(func(_ string, shard ShardLike) error {
 		return shard.Store().PauseCompaction(ctx)
 	}))
@@ -1770,7 +1770,7 @@ func Test_PatchUnrelatedPropertyKeepsAveragePropertyLength(t *testing.T) {
 		},
 	}, []float32{0.2}, nil, nil, nil, 0))
 
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	averagePropertyLength := func() float64 {
 		var avg float64
 		require.NoError(t, index.ForEachShard(func(_ string, shard ShardLike) error {

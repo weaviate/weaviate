@@ -52,7 +52,7 @@ func (c *Copier) TailAndApply(ctx context.Context, srcNodeId, indexName, shardNa
 		return 0, err
 	}
 
-	index := c.dbWrapper.GetIndex(schema.ClassName(indexName))
+	index := c.dbWrapper.GetIndex(ctx, schema.ClassName(indexName))
 	if index == nil {
 		return 0, fmt.Errorf("local index %q not found", indexName)
 	}

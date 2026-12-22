@@ -79,34 +79,52 @@ func (s *Raft) SetDistributedTaskSchedulerNotifier(notifier distributedtask.Sche
 	s.store.SetDistributedTaskSchedulerNotifier(notifier)
 }
 
-// LocalUnrecognizedDistributedTasks implements
-// [distributedtask.LocalTaskInspector].
-func (s *Raft) LocalUnrecognizedDistributedTasks() map[string][]*distributedtask.Task {
-	return s.store.LocalUnrecognizedDistributedTasks()
-}
-
 // LocalDistributedTasks reads this node's own FSM, not the leader. The schema
 // lives in that same FSM at the same applied index, so a caller that reads
 // tasks and then a schema flag gets a flag at least as new as the tasks. It
-// can trail the leader: use [Raft.ListDistributedTasks] when a decision needs
-// the cluster's latest state.
+// can trail the leader, so a decision on the leader's state uses [Raft.ListDistributedTaskHeaders],
+// or [Raft.ListDistributedTasks] where it reads units.
 func (s *Raft) LocalDistributedTasks() map[string][]*distributedtask.Task {
 	return s.store.LocalDistributedTasks()
 }
 
 // LocalTaskStatuses reads this node's FSM, which can lag behind the leader. A task the
 // leader holds may be missing here or show an older status.
-func (s *Raft) LocalTaskStatuses(namespace string) []distributedtask.TaskStatusEntry {
-	return s.store.LocalTaskStatuses(namespace)
+func (s *Raft) LocalTaskStatuses(namespace, shard string) []distributedtask.TaskStatusEntry {
+	return s.store.LocalTaskStatuses(namespace, shard)
+}
+
+func (s *Raft) LocalTaskHasUnit(namespace string, desc distributedtask.TaskDescriptor, unitID func(node string) string) (has, known bool) {
+	return s.store.distributedTasksManager.TaskHasUnit(namespace, desc, unitID)
 }
 
 func (s *Raft) Ready() bool {
 	return s.store.Ready()
 }
 
+// SchedulerTaskSource fails while no leader is known, so a quorum loss skips the tick.
+func (s *Raft) SchedulerTaskSource() distributedtask.TaskCopySource { return schedulerTaskSource{s} }
+
+type schedulerTaskSource struct{ s *Raft }
+
+func (l schedulerTaskSource) UpdateTaskCopy(c *distributedtask.TaskCopy) error {
+	if l.s.store.Leader() == "" {
+		return l.s.leaderErr()
+	}
+	return l.s.store.distributedTasksManager.UpdateTaskCopy(c)
+}
+
 // FSMHasCaughtUp reports only that the log held at store open was replayed.
 func (s *Raft) FSMHasCaughtUp() bool {
 	return s.store.FSMHasCaughtUp()
+}
+
+// readyToPlan is the rebalance planner's gate. The wait is last, so only a
+// leader starts a barrier. It can block for the apply timeout, so it must not
+// run inside an FSM apply; the planner calls it on its own goroutine.
+func (s *Raft) readyToPlan() bool {
+	return s.store.IsLeader() && s.store.Ready() && s.store.FSMHasCaughtUp() &&
+		s.store.waitLeaderFSMCaughtUp() == nil
 }
 
 func (s *Raft) SchemaReader() schema.SchemaReader {
@@ -172,6 +190,12 @@ func (s *Raft) IsLeader() bool {
 // ClusterID returns the stable cluster identity UUIDv7, or "" if not yet committed.
 func (s *Raft) ClusterID() string {
 	return s.store.ClusterID()
+}
+
+// ApplyRaftAuthSetting applies a change of RAFT_AUTH_ENFORCE. Call it after
+// the setting changes.
+func (s *Raft) ApplyRaftAuthSetting() {
+	s.store.ApplyRaftAuthSetting()
 }
 
 // ForceSnapshot triggers an immediate RAFT snapshot. See Store.ForceSnapshot.

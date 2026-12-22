@@ -22,9 +22,14 @@ type cohereUrlBuilder struct {
 	path   string
 }
 
+// Origins are the hosts Cohere serves its API on. A collection may point a
+// Cohere module at either without listing it. The first is the one
+// NewCohereUrlBuilder sends to when no base URL is set.
+var Origins = []string{"https://api.cohere.ai", "https://api.cohere.com"}
+
 func NewCohereUrlBuilder(path string) UrlBuilder {
 	return &cohereUrlBuilder{
-		origin: "https://api.cohere.ai",
+		origin: Origins[0],
 		path:   path,
 	}
 }

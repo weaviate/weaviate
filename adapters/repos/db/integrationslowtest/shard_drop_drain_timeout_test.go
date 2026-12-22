@@ -50,7 +50,7 @@ func TestShardDropProceedsWhenDrainTimesOut(t *testing.T) {
 			[]float32{v, v + 1, v + 2, v + 3}, nil, nil, nil, 0))
 	}
 
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	shard := singleShard(t, repo, className)
 	_, release, err := index.GetShard(ctx, shard.Name()) // pin is never released before the drop
 	require.NoError(t, err)

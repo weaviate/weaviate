@@ -1212,7 +1212,8 @@ func TestIndex_incomingDeleteObjectsExpired(t *testing.T) {
 			client := newTTLReplicaClient(expired)
 			replicator, err := replica.NewReplicator(className, f.router, cluster.NewMockNodeResolver(t), "node1",
 				func() string { return models.ReplicationConfigDeletionStrategyNoAutomatedResolution },
-				client, monitoring.GetMetrics(), logger)
+				client,
+				nil, monitoring.GetMetrics(), logger)
 			require.NoError(t, err, "create replicator")
 
 			index := Index{

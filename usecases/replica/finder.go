@@ -117,11 +117,12 @@ func NewFinder(className string,
 	nodeResolver cluster.NodeResolver,
 	nodeName string,
 	client RClient,
+	classVersion func() uint64,
 	metrics *Metrics,
 	l logrus.FieldLogger,
 	getDeletionStrategy func() string,
 ) *Finder {
-	cl := FinderClient{cl: client, log: l}
+	cl := NewFinderClient(client, classVersion, l)
 	return &Finder{
 		router:       router,
 		nodeResolver: nodeResolver,

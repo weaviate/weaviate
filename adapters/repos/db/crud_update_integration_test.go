@@ -374,7 +374,7 @@ func extractPropValues(in search.Results, propName string) []interface{} {
 }
 
 func getTracker(repo *DB, className string) *inverted.JsonShardMetaData {
-	index := repo.GetIndex("UpdateTestClass")
+	index := repo.GetIndex(context.Background(), "UpdateTestClass")
 	var shard ShardLike
 	index.ForEachShard(func(name string, shardv ShardLike) error {
 		shard = shardv

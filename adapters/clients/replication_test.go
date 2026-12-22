@@ -466,7 +466,7 @@ func TestReplicationFetchObject(t *testing.T) {
 
 	c := newReplicationClient(t, server.Client())
 	resp, err := c.FetchObject(context.Background(), server.URL[7:],
-		"C1", "S1", expected.ID, nil, additional.Properties{}, 9)
+		"C1", "S1", expected.ID, nil, additional.Properties{}, 9, 0)
 	require.Nil(t, err)
 	assert.Equal(t, expected.ID, resp.ID)
 	assert.Equal(t, expected.Deleted, resp.Deleted)
@@ -514,7 +514,7 @@ func TestReplicationFetchObjects(t *testing.T) {
 	}))
 
 	c := newReplicationClient(t, server.Client())
-	resp, err := c.FetchObjects(context.Background(), server.URL[7:], "C1", "S1", []strfmt.UUID{expected[0].ID})
+	resp, err := c.FetchObjects(context.Background(), server.URL[7:], "C1", "S1", []strfmt.UUID{expected[0].ID}, 0)
 	require.Nil(t, err)
 	require.Len(t, resp, 2)
 	assert.Equal(t, expected[0].ID, resp[0].ID)
@@ -552,7 +552,7 @@ func TestReplicationDigestObjects(t *testing.T) {
 	resp, err := c.DigestObjects(context.Background(), server.URL[7:], "C1", "S1", []strfmt.UUID{
 		strfmt.UUID(expected[0].ID),
 		strfmt.UUID(expected[1].ID),
-	}, 9)
+	}, 9, 0)
 	require.Nil(t, err)
 	require.Len(t, resp, 2)
 	assert.Equal(t, expected[0].ID, resp[0].ID)
@@ -762,7 +762,7 @@ func TestReplicationDigestObjectsInRange(t *testing.T) {
 		defer server.Close()
 
 		c := newReplicationClient(t, server.Client())
-		got, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10)
+		got, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10, 0)
 		require.NoError(t, err)
 		require.Len(t, got, 2)
 		assert.Equal(t, uuid.MustParse(expected[0].ID), got[0].ID)
@@ -780,7 +780,7 @@ func TestReplicationDigestObjectsInRange(t *testing.T) {
 		defer server.Close()
 
 		c := newReplicationClient(t, server.Client())
-		got, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10)
+		got, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10, 0)
 		require.NoError(t, err)
 		require.Len(t, got, 2)
 		assert.Equal(t, uuid.MustParse(expected[0].ID), got[0].ID)
@@ -798,14 +798,14 @@ func TestReplicationDigestObjectsInRange(t *testing.T) {
 		defer server.Close()
 
 		c := newReplicationClient(t, server.Client())
-		got, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10)
+		got, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10, 0)
 		require.NoError(t, err)
 		assert.Empty(t, got)
 	})
 
 	t.Run("ConnectionError", func(t *testing.T) {
 		c := newReplicationClient(t, &http.Client{})
-		_, err := c.DigestObjectsInRange(context.Background(), "127.0.0.1:0", "C1", "S1", UUID1, UUID2, 10)
+		_, err := c.DigestObjectsInRange(context.Background(), "127.0.0.1:0", "C1", "S1", UUID1, UUID2, 10, 0)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "connect")
 	})
@@ -817,7 +817,7 @@ func TestReplicationDigestObjectsInRange(t *testing.T) {
 		defer server.Close()
 
 		c := newReplicationClient(t, server.Client())
-		_, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10)
+		_, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10, 0)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "status code")
 	})
@@ -832,7 +832,7 @@ func TestReplicationDigestObjectsInRange(t *testing.T) {
 
 		c := newReplicationClient(t, server.Client())
 		c.timeoutUnit = time.Second
-		_, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10)
+		_, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10, 0)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "read digest in range record")
 	})
@@ -1259,4 +1259,33 @@ func TestAsyncNotReadyErrorStatusMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestReplicaReadsCarryTheSchemaVersion checks each replica read puts the
+// coordinator's class version on the wire, as writes do.
+func TestReplicaReadsCarryTheSchemaVersion(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	got := map[string]url.Values{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got[r.URL.Path] = r.URL.Query()
+		mu.Unlock()
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	c, host, ctx := newReplicationClient(t, server.Client()), server.URL[7:], t.Context()
+
+	_, _ = c.FetchObject(ctx, host, "C1", "S1", UUID1, nil, additional.Properties{}, 0, 7)
+	_, _ = c.FetchObjects(ctx, host, "C1", "S1", []strfmt.UUID{UUID1}, 7)
+	_, _ = c.DigestObjects(ctx, host, "C1", "S1", []strfmt.UUID{UUID1}, 0, 7)
+	_, _ = c.DigestObjectsInRange(ctx, host, "C1", "S1", UUID1, UUID2, 10, 7)
+
+	mu.Lock()
+	defer mu.Unlock()
+	objects := "/replicas/indices/C1/shards/S1/objects"
+	for _, path := range []string{objects + "/" + UUID1.String(), objects, objects + "/_digest", objects + "/digestsInRange"} {
+		assert.Equal(t, "7", got[path].Get(replica.SchemaVersionKey), path)
+	}
+	assert.NotEmpty(t, got[objects].Get("ids"), "a full read keeps its ids next to the version")
 }

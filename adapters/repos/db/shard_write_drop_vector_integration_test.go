@@ -16,9 +16,11 @@ package db
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +42,7 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/objects"
+	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 const dropVecClassName = "DropVectorWriteRejectClass"
@@ -267,10 +270,11 @@ func TestDropVectorIndex_CompletionSweepRetriesThroughLoadedShard(t *testing.T) 
 	markDropped(class, "foo")
 
 	// what a drop that failed after its record write leaves behind
-	rec, ok, err := shard.mapping.Get("foo")
+	_, ok, err := recordsOf(shard).Get("foo")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.NoError(t, shard.markVectorIndexDropping("foo", rec))
+	_, err = shard.manifest.BeginDrop("foo")
+	require.NoError(t, err)
 	require.NotEmpty(t, entriesNamed(t, shard, "foo"))
 
 	db := &DB{localNodeName: "node1", logger: shard.index.logger, indices: map[string]*Index{shard.index.ID(): shard.index}}
@@ -280,7 +284,7 @@ func TestDropVectorIndex_CompletionSweepRetriesThroughLoadedShard(t *testing.T) 
 	assert.Less(t, time.Since(start), time.Second)
 
 	assert.Empty(t, entriesNamed(t, shard, "foo"), "the sweep finished the drop")
-	_, ok, err = shard.mapping.Get("foo")
+	_, ok, err = recordsOf(shard).Get("foo")
 	require.NoError(t, err)
 	assert.False(t, ok)
 
@@ -299,10 +303,10 @@ func TestDropVectorIndex_DeletesTheMappingRecord(t *testing.T) {
 	markDropped(class, "foo")
 	require.NoError(t, shard.DropVectorIndex(ctx, "foo"))
 
-	records, initialized, err := shard.mapping.Load()
+	records, initialized, err := recordsOf(shard).Load()
 	require.NoError(t, err)
 	assert.True(t, initialized)
-	assert.Equal(t, map[string]vectorIndexRecord{
+	assert.Equal(t, map[string]manifestRecord{
 		"":   recorded(shard, "", "main", "ready"),
 		"mv": recorded(shard, "mv", "vectors_mv", "ready"),
 	}, records)
@@ -321,7 +325,7 @@ func TestDropVectorIndex_UninitializedMapping(t *testing.T) {
 	markDropped(class, "foo")
 	require.NoError(t, shard.DropVectorIndex(ctx, "foo"))
 
-	records, initialized, err := shard.mapping.Load()
+	records, initialized, err := recordsOf(shard).Load()
 	require.NoError(t, err)
 	assert.False(t, initialized)
 	assert.Empty(t, records)
@@ -334,7 +338,7 @@ func TestDropVectorIndex_UninitializedMapping(t *testing.T) {
 // older backup restores it.
 func wipeMapping(t *testing.T, shard *Shard) {
 	t.Helper()
-	ns := shard.metadataDB.Namespace(vectorIndexMappingNamespace)
+	ns := shard.metadataDB.Namespace(manifestNamespace)
 	var keys [][]byte
 	require.NoError(t, ns.ForEach(func(key, _ []byte) error {
 		keys = append(keys, key)
@@ -360,7 +364,7 @@ func TestDropVectorIndex_CompletionSweepRefusesAShardShuttingDown(t *testing.T) 
 	err := db.EnsureDroppedVectorFilesRemoved(class.Class, shard.name, []string{"foo"})
 	require.ErrorIs(t, err, errShutdownInProgress)
 
-	records, _, err := shard.mapping.Load()
+	records, _, err := recordsOf(shard).Load()
 	require.NoError(t, err)
 	assert.Equal(t, foo, records["foo"], "nothing was swept, so the record stays for the retry")
 }
@@ -414,12 +418,12 @@ func TestDropVectorIndex_CompletionSweepWaitsForAnUnload(t *testing.T) {
 }
 
 // reopenMapping reads a shut-down shard's mapping through a fresh handle.
-func reopenMapping(t *testing.T, shardDir string) (map[string]vectorIndexRecord, bool, error) {
+func reopenMapping(t *testing.T, shardDir string) (map[string]manifestRecord, bool, error) {
 	t.Helper()
 	db, err := shardmeta.Open(shardDir, entlsmkv.BoltFlockTimeout)
 	require.NoError(t, err)
 	defer db.Close()
-	return newVectorIndexMapping(db).Load()
+	return newManifestRecords(db).Load()
 }
 
 // entriesNamed lists every entry under the shard directory and its lsm
@@ -460,7 +464,7 @@ func TestDropVectorIndex_LeavesNothingBehind(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, found)
 	assert.Empty(t, entriesNamed(t, shard, "foo"), "no file of foo under the shard")
-	_, ok, err := shard.mapping.Get("foo")
+	_, ok, err := recordsOf(shard).Get("foo")
 	require.NoError(t, err)
 	assert.False(t, ok)
 	found, err = shard.WithVectorIndex("mv", func(VectorIndex) error { return nil })
@@ -482,16 +486,44 @@ func TestDropVectorIndex_MarksTheRecordDroppingFirst(t *testing.T) {
 	dropErr := make(chan error, 1)
 	go func() { dropErr <- shard.DropVectorIndex(ctx, "foo") }()
 	require.Eventually(t, func() bool {
-		rec, ok, err := shard.mapping.Get("foo")
+		rec, ok, err := recordsOf(shard).Get("foo")
 		require.NoError(t, err)
-		return ok && rec.State == vectorIndexStateDropping
+		return ok && rec.State == "dropping"
 	}, time.Second, 10*time.Millisecond)
 
 	slot.release()
 	require.NoError(t, <-dropErr)
-	_, ok, err := shard.mapping.Get("foo")
+	_, ok, err := recordsOf(shard).Get("foo")
 	require.NoError(t, err)
 	assert.False(t, ok, "the record goes with the files")
+}
+
+// A drop that would take what another vector uses is refused before the index
+// and its queue are torn down.
+func TestDropVectorIndex_RefusesSharedFilesBeforeTheTeardown(t *testing.T) {
+	ctx := testCtx()
+	shard, class := setupDropVectorShard(t, ctx)
+	require.NoError(t, shard.PutObject(ctx, dropVecObject(t, "one", true)))
+	foo := recorded(shard, "foo", "vectors_foo", "ready")
+	shared := foo
+	shared.QueueID = "vectors_mv"
+	require.NoError(t, recordsOf(shard).Put("foo", shared))
+	markDropped(class, "foo")
+
+	before := entriesNamed(t, shard, "foo")
+	require.ErrorContains(t, shard.DropVectorIndex(ctx, "foo"), `both record queue "vectors_mv"`)
+
+	assert.Equal(t, before, entriesNamed(t, shard, "foo"), "every file stays")
+	found, err := shard.WithVectorIndex("foo", func(index VectorIndex) error {
+		assert.True(t, index.ContainsDoc(0))
+		return nil
+	})
+	require.NoError(t, err)
+	assert.True(t, found, "the index is still open")
+	rec, _, err := recordsOf(shard).Get("foo")
+	require.NoError(t, err)
+	assert.Equal(t, shared, rec)
+	require.NoError(t, recordsOf(shard).Put("foo", foo))
 }
 
 // remapFoo reloads the shard with foo recorded at vectors_foo_v2, writes an
@@ -499,9 +531,9 @@ func TestDropVectorIndex_MarksTheRecordDroppingFirst(t *testing.T) {
 // rule's path that no drop of foo may touch.
 func remapFoo(t *testing.T, ctx context.Context, shard *Shard, class *models.Class) (*Shard, string) {
 	t.Helper()
-	remapped := vectorIndexRecord{PhysicalID: "vectors_foo_v2", IndexType: "hnsw", State: "ready"}
+	remapped := manifestRecord{PhysicalID: "vectors_foo_v2", IndexType: "hnsw", State: "ready"}
 	shard = reloadAfter(t, ctx, shard, class, func() {
-		withOfflineMapping(t, shard.path(), func(m *vectorIndexMapping, _ *shardmeta.Namespace) {
+		withOfflineMapping(t, shard.path(), func(m *manifestRecords, _ *shardmeta.Namespace) {
 			require.NoError(t, m.Put("foo", remapped))
 		})
 	})
@@ -526,7 +558,7 @@ func TestDropVectorIndex_DeletesAtTheRecordedID(t *testing.T) {
 	assert.Empty(t, entriesWithID(t, shard, "vectors_foo_v2"))
 	_, err := os.Stat(decoy)
 	assert.NoError(t, err, "the naming rule's paths were not touched")
-	_, ok, err := shard.mapping.Get("foo")
+	_, ok, err := recordsOf(shard).Get("foo")
 	require.NoError(t, err)
 	assert.False(t, ok)
 
@@ -606,6 +638,65 @@ func TestDropVectorIndex_CompletionSweepHoldsTheLoaderDuringOfflineCleanup(t *te
 	assert.Empty(t, entriesNamed(t, shard, "foo"))
 }
 
+// The completion sweep leaves a vector in place when this node's schema does not
+// mark it dropped, whichever route the shard's state picks.
+func TestDropVectorIndex_CompletionSweepSparesVectorsNotMarkedDropped(t *testing.T) {
+	tests := []struct {
+		name    string
+		arrange func(t *testing.T, ctx context.Context, shard *Shard, class *models.Class) *Shard
+	}{
+		{
+			name: "loaded shard",
+			arrange: func(t *testing.T, ctx context.Context, shard *Shard, _ *models.Class) *Shard {
+				return shard
+			},
+		},
+		{
+			name: "loaded lazy shard",
+			arrange: func(t *testing.T, ctx context.Context, shard *Shard, class *models.Class) *Shard {
+				require.NoError(t, shard.Shutdown(ctx))
+				lazy := newColdLazyShard(ctx, shard, class)
+				loaded, _, err := lazy.loadIfCold(ctx)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = loaded.Shutdown(ctx) })
+				return loaded
+			},
+		},
+		{
+			name: "cold lazy shard",
+			arrange: func(t *testing.T, ctx context.Context, shard *Shard, class *models.Class) *Shard {
+				require.NoError(t, shard.Shutdown(ctx))
+				newColdLazyShard(ctx, shard, class)
+				return shard
+			},
+		},
+		{
+			name: "shard not in the map",
+			arrange: func(t *testing.T, ctx context.Context, shard *Shard, _ *models.Class) *Shard {
+				require.NoError(t, shard.Shutdown(ctx))
+				shard.index.shards.LoadAndDelete(shard.name)
+				return shard
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			shard, class := setupDropVectorShard(t, ctx)
+			require.NoError(t, shard.PutObject(ctx, dropVecObject(t, "one", true)))
+			idx := shard.index
+			shard = tt.arrange(t, ctx, shard, class)
+			require.NotEmpty(t, entriesNamed(t, shard, "foo"), "precondition: foo has index files")
+
+			db := &DB{logger: idx.logger, indices: map[string]*Index{idx.ID(): idx}}
+			require.NoError(t, db.EnsureDroppedVectorFilesRemoved(class.Class, shard.name, []string{"foo", "mv"}))
+
+			assert.NotEmpty(t, entriesNamed(t, shard, "foo"), "the sweep removed a vector the local schema does not mark dropped")
+			assert.NotEmpty(t, entriesNamed(t, shard, "mv"), "the sweep removed the live sibling")
+		})
+	}
+}
+
 // A loaded lazy tenant is swept through its shard's own drop, never offline.
 func TestDropVectorIndex_CompletionSweepRetriesThroughLoadedLazyShard(t *testing.T) {
 	ctx := testCtx()
@@ -620,17 +711,18 @@ func TestDropVectorIndex_CompletionSweepRetriesThroughLoadedLazyShard(t *testing
 	// what a drop that failed after its record write leaves behind
 	require.NoError(t, loaded.PutObject(ctx, dropVecObject(t, "one", true)))
 	markDropped(class, "foo")
-	rec, ok, err := loaded.mapping.Get("foo")
+	_, ok, err := recordsOf(loaded).Get("foo")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.NoError(t, loaded.markVectorIndexDropping("foo", rec))
+	_, err = loaded.manifest.BeginDrop("foo")
+	require.NoError(t, err)
 
 	db := &DB{logger: idx.logger, indices: map[string]*Index{idx.ID(): idx}}
 	require.NoError(t, db.EnsureDroppedVectorFilesRemoved(class.Class, shard.name, []string{"foo"}))
 	// the offline route would have skipped on the loaded shard's lock, leaving
 	// the record and the files; the shard's own drop finishes them
 	assert.Empty(t, entriesNamed(t, loaded, "foo"), "the sweep finished the drop")
-	_, ok, err = loaded.mapping.Get("foo")
+	_, ok, err = recordsOf(loaded).Get("foo")
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -638,7 +730,7 @@ func TestDropVectorIndex_CompletionSweepRetriesThroughLoadedLazyShard(t *testing
 // liveCreate rebuilds the index of targetVector from its mapping record,
 // as an index that was unpublished without a teardown.
 func liveCreate(ctx context.Context, shard *Shard, targetVector string) error {
-	rec, ok, err := shard.mapping.Get(targetVector)
+	rec, ok, err := recordsOf(shard).Get(targetVector)
 	if err != nil {
 		return err
 	}
@@ -646,13 +738,13 @@ func liveCreate(ctx context.Context, shard *Shard, targetVector string) error {
 		return fmt.Errorf("no mapping record for %q", targetVector)
 	}
 	cfg := shard.index.GetVectorIndexConfig(targetVector)
-	return shard.createVectorIndex(ctx, targetVector, rec.PhysicalID, rec.queueIDOrDefault(), cfg, false)
+	return shard.createVectorIndex(ctx, targetVector, rec.PhysicalID, rec.queueID(), cfg, false)
 }
 
 // searchIDs returns the IDs the index of targetVector finds for vector.
 func searchIDs(t *testing.T, ctx context.Context, shard *Shard, targetVector string, vector []float32) []strfmt.UUID {
 	t.Helper()
-	objs, _, err := shard.ObjectVectorSearch(ctx, []models.Vector{vector}, []string{targetVector}, 0, 10, nil, nil, nil, additional.Properties{}, nil, nil)
+	objs, _, err := shard.ObjectVectorSearch(ctx, []models.Vector{vector}, []string{targetVector}, 0, 10, nil, nil, nil, additional.Properties{}, nil, nil, nil)
 	require.NoError(t, err)
 	ids := make([]strfmt.UUID, 0, len(objs))
 	for _, obj := range objs {
@@ -761,4 +853,150 @@ func TestMergeObject_FailsOnAMissingIndexOfACarriedOverVector(t *testing.T) {
 	got, err := shard.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
 	require.NoError(t, err)
 	assert.Empty(t, got.Vectors)
+}
+
+// classGetter serves the collection's class through read.
+type classGetter struct {
+	schemaUC.SchemaGetter
+	read func() *models.Class
+}
+
+func (g *classGetter) ReadOnlyClass(string) *models.Class {
+	return g.read()
+}
+
+// withDropMarker is class with target marked dropped, class itself unchanged.
+func withDropMarker(class *models.Class, target string) *models.Class {
+	marked := *class
+	marked.VectorConfig = maps.Clone(class.VectorConfig)
+	markDropped(&marked, target)
+	return &marked
+}
+
+// A drop that lands while a lazy shard loads waits for the load. Whichever of
+// the load's class reads it lands on, the vector is gone once both are done:
+// the load deletes it, or leaves it recorded for the drop to delete.
+func TestDropVectorIndex_DuringALazyLoad(t *testing.T) {
+	// the loader's read, then the one that follows the vector configs
+	for _, landsOn := range []int32{1, 2} {
+		t.Run(fmt.Sprintf("on class read %d", landsOn), func(t *testing.T) {
+			ctx := testCtx()
+			shard, class := setupDropVectorShard(t, ctx)
+			idx := shard.index
+			require.NoError(t, shard.PutObject(ctx, dropVecObject(t, "one", true)))
+			require.NoError(t, shard.Shutdown(ctx))
+			simulateProcessRestartBucketCleanup(t, shard.pathLSM())
+			require.NotEmpty(t, entriesNamed(t, shard, "foo"))
+			lazy := newColdLazyShard(ctx, shard, class)
+
+			var current atomic.Pointer[models.Class]
+			current.Store(class)
+			var reads atomic.Int32
+			dropErr := make(chan error, 1)
+			idx.getSchema = &classGetter{SchemaGetter: idx.getSchema, read: func() *models.Class {
+				read := current.Load()
+				if reads.Add(1) == landsOn {
+					// as a RAFT apply does: the schema, then the store
+					current.Store(withDropMarker(class, "foo"))
+					go func() { dropErr <- idx.dropVectorIndex(ctx, "foo") }()
+					require.Eventually(t, func() bool {
+						_, ok := idx.getTargetVectorIndexConfigs()["foo"]
+						return !ok
+					}, 5*time.Second, time.Millisecond)
+				}
+				return read
+			}}
+
+			loaded, _, err := lazy.loadIfCold(ctx)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = loaded.Shutdown(ctx) })
+			require.GreaterOrEqual(t, reads.Load(), landsOn)
+			require.NoError(t, <-dropErr)
+
+			assert.Empty(t, entriesNamed(t, loaded, "foo"))
+			assert.NotEmpty(t, entriesNamed(t, loaded, "mv"), "the sibling stays")
+			_, ok, err := recordsOf(loaded).Get("foo")
+			require.NoError(t, err)
+			assert.False(t, ok)
+		})
+	}
+}
+
+// A shard that loaded before the marker and was published after the drop walked
+// the shards still serves the vector. The drop's completion sweep deletes it.
+func TestDropVectorIndex_SweepDropsFromAShardTheDropDidNotSee(t *testing.T) {
+	ctx := testCtx()
+	shard, class := setupDropVectorShard(t, ctx)
+	idx := shard.index
+	require.NoError(t, shard.PutObject(ctx, dropVecObject(t, "one", true)))
+
+	idx.shards.LoadAndDelete(shard.name)
+	// as a RAFT apply does: the schema, then the store
+	markDropped(class, "foo")
+	require.NoError(t, idx.dropVectorIndex(ctx, "foo"))
+	idx.shards.Store(shard.name, shard)
+	found, err := shard.WithVectorIndex("foo", func(VectorIndex) error { return nil })
+	require.NoError(t, err)
+	require.True(t, found, "precondition: the drop did not see the shard")
+
+	db := &DB{logger: idx.logger, indices: map[string]*Index{idx.ID(): idx}}
+	require.NoError(t, db.EnsureDroppedVectorFilesRemoved(class.Class, shard.name, []string{"foo"}))
+	assert.Empty(t, entriesNamed(t, shard, "foo"))
+	assert.NotEmpty(t, entriesNamed(t, shard, "mv"), "the sibling stays")
+	found, err = shard.WithVectorIndex("foo", func(VectorIndex) error { return nil })
+	require.NoError(t, err)
+	assert.False(t, found)
+}
+
+// A load that started from a class older than the drop, for a shard the drop
+// did not see, deletes the vector too, so the name starts clean once it is
+// free again. The drop's delete of the config may not have happened yet.
+func TestDropVectorIndex_LoadWithAClassOlderThanTheDrop(t *testing.T) {
+	tests := []struct {
+		name      string
+		recorded  bool
+		hasConfig bool
+	}{
+		{name: "recorded", recorded: true},
+		{name: "not recorded"},
+		{name: "recorded, its config still there", recorded: true, hasConfig: true},
+		{name: "not recorded, its config still there", hasConfig: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			shard, class := setupDropVectorShard(t, ctx)
+			idx := shard.index
+			require.NoError(t, shard.PutObject(ctx, dropVecObject(t, "one", true)))
+			if !tt.recorded {
+				wipeMapping(t, shard)
+			}
+			if !tt.hasConfig {
+				idx.vectorIndexUserConfigLock.Lock()
+				delete(idx.vectorIndexUserConfigs, "foo")
+				idx.vectorIndexUserConfigLock.Unlock()
+			}
+			getSchema := idx.getSchema
+			idx.getSchema = &classGetter{SchemaGetter: getSchema, read: func() *models.Class {
+				return withDropMarker(class, "foo")
+			}}
+
+			shard = reload(t, ctx, shard, class)
+			assert.Empty(t, entriesNamed(t, shard, "foo"))
+			assert.NotEmpty(t, entriesNamed(t, shard, "mv"), "the sibling stays")
+			found, err := shard.WithVectorIndex("foo", func(VectorIndex) error { return nil })
+			require.NoError(t, err)
+			assert.False(t, found)
+			require.NoError(t, idx.dropVectorIndex(ctx, "foo"), "the drop finds nothing left to do")
+
+			idx.getSchema = &classGetter{SchemaGetter: getSchema, read: func() *models.Class { return class }}
+			require.NoError(t, idx.updateVectorIndexConfigs(ctx, map[string]schemaConfig.VectorIndexConfig{"foo": hnsw.NewDefaultUserConfig()}))
+			found, err = shard.WithVectorIndex("foo", func(index VectorIndex) error {
+				assert.False(t, index.ContainsDoc(0), "the new index does not open the old one's files")
+				return nil
+			})
+			require.NoError(t, err)
+			assert.True(t, found)
+		})
+	}
 }

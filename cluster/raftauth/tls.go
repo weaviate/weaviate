@@ -1,0 +1,182 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+package raftauth
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/hkdf"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"fmt"
+	"math/big"
+	"time"
+)
+
+const (
+	// HandshakeTimeout bounds the acceptor's read of the first byte and the
+	// TLS handshake on either side. When a secret is set, rpc.Server.Open also
+	// passes it to grpc.ConnectionTimeout, which bounds the HTTP/2 setup of
+	// each port 8301 connection.
+	HandshakeTimeout = 3 * time.Second
+
+	// recordTypeHandshake is the first byte of a TLS connection: the record
+	// type of the ClientHello.
+	recordTypeHandshake = 0x16
+
+	// authorityInfo is the HKDF info that derives the authority's key from
+	// the secret.
+	authorityInfo = "weaviate-raft-auth-ca-v1"
+	// serverName is the DNS name of every node certificate. Clients verify it
+	// in place of an address, so no address change affects a connection.
+	serverName = "weaviate-raft"
+)
+
+var (
+	// Every certificate is valid from notBefore to notAfter, so any clock in
+	// that window accepts it.
+	notBefore = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	notAfter  = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+)
+
+var (
+	errNoSecret  = errors.New("raft auth: no secret configured")
+	errWrongNode = errors.New("raft auth: peer is not the node dialled")
+)
+
+// newIdentity derives the authority from secret and issues a certificate
+// under it for the node nodeID. It returns a pool holding only the authority,
+// and the node certificate with its key.
+func newIdentity(secret, nodeID string) (*x509.CertPool, *tls.Certificate, error) {
+	ca, caKey, err := newAuthority(secret)
+	if err != nil {
+		return nil, nil, fmt.Errorf("authority: %w", err)
+	}
+	cert, err := newNodeCertificate(ca, caKey, nodeID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("node certificate: %w", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+	return pool, cert, nil
+}
+
+// newAuthority returns the self-signed authority certificate and its key.
+// The key is derived from secret, the template is fixed, and Ed25519 signs
+// deterministically. So every node holding secret builds the same authority.
+func newAuthority(secret string) (*x509.Certificate, ed25519.PrivateKey, error) {
+	seed, err := hkdf.Key(sha256.New, []byte(secret), nil, authorityInfo, ed25519.SeedSize)
+	if err != nil {
+		return nil, nil, err
+	}
+	key := ed25519.NewKeyFromSeed(seed)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "weaviate raft auth authority"},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		return nil, nil, err
+	}
+	ca, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ca, key, nil
+}
+
+// newNodeCertificate issues a certificate for the node nodeID under ca, with
+// a fresh key. It names nodeID as its common name and serverName as its DNS
+// name, and serves as both a server and a client certificate.
+func newNodeCertificate(ca *x509.Certificate, caKey ed25519.PrivateKey, nodeID string) (*tls.Certificate, error) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: nodeID},
+		DNSNames:     []string{serverName},
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, pub, caKey)
+	if err != nil {
+		return nil, err
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, nil
+}
+
+// newServerConfig returns a TLS server config that requires a client
+// certificate issued under the authority.
+func (g *Guard) newServerConfig() *tls.Config {
+	return &tls.Config{
+		MinVersion:             tls.VersionTLS13,
+		Certificates:           []tls.Certificate{*g.cert},
+		ClientAuth:             tls.RequireAndVerifyClientCert,
+		ClientCAs:              g.pool,
+		SessionTicketsDisabled: true,
+	}
+}
+
+func (g *Guard) serverConfig() (*tls.Config, error) {
+	if !g.Enabled() {
+		return nil, errNoSecret
+	}
+	return g.server, nil
+}
+
+// clientConfig returns the TLS client config. It accepts any server
+// certificate issued under the authority.
+func (g *Guard) clientConfig() (*tls.Config, error) {
+	if !g.Enabled() {
+		return nil, errNoSecret
+	}
+	return &tls.Config{
+		MinVersion:             tls.VersionTLS13,
+		Certificates:           []tls.Certificate{*g.cert},
+		RootCAs:                g.pool,
+		ServerName:             serverName,
+		SessionTicketsDisabled: true,
+	}, nil
+}
+
+// handshakeTLS runs conn's client or server handshake under a deadline of
+// HandshakeTimeout, or ctx's deadline if that is earlier.
+func handshakeTLS(ctx context.Context, conn *tls.Conn) error {
+	deadline := time.Now().Add(HandshakeTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	conn.SetDeadline(deadline)
+	defer conn.SetDeadline(time.Time{})
+	return conn.HandshakeContext(ctx)
+}

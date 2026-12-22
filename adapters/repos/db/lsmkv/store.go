@@ -30,7 +30,7 @@ import (
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	wsync "github.com/weaviate/weaviate/entities/sync"
 )
@@ -180,6 +180,8 @@ func (s *Store) GetDir() string {
 // CreateOrLoadBucket registers a bucket with the given name. If state on disk
 // exists for this bucket it is loaded, otherwise created. Pass [BucketOptions]
 // to configure the strategy of a bucket. The strategy defaults to "replace".
+// When the bucket is already loaded, opts are ignored and a strategy it cannot
+// serve is only logged.
 // For example, to load or create a map-type bucket, do:
 //
 //	ctx := context.Background()
@@ -198,8 +200,6 @@ func (s *Store) CreateOrLoadBucket(ctx context.Context, bucketName string,
 			return
 		}
 
-		entsentry.Recover(p)
-
 		err = fmt.Errorf("unexpected error loading bucket %q at path %q: %v",
 			bucketName, s.rootDir, p)
 		// logger is already annotated to identify the store (e.g. collection +
@@ -212,7 +212,7 @@ func (s *Store) CreateOrLoadBucket(ctx context.Context, bucketName string,
 				"dir":      s.dir,
 				"bucket":   bucketName,
 			}).
-			WithError(err).Errorf("unexpected error loading shard")
+			Errorf("unexpected error loading shard: %v", err)
 		enterrors.PrintStack(s.logger)
 	}()
 
@@ -234,6 +234,7 @@ func (s *Store) CreateOrLoadBucket(ctx context.Context, bucketName string,
 	defer s.bucketsLocks.Unlock(bucketName)
 
 	if b := s.Bucket(bucketName); b != nil {
+		s.logStrategyMismatch(bucketName, b, opts)
 		return nil
 	}
 
@@ -253,6 +254,41 @@ func (s *Store) CreateOrLoadBucket(ctx context.Context, bucketName string,
 	s.setBucket(bucketName, b)
 
 	return nil
+}
+
+// logStrategyMismatch logs when an already loaded bucket cannot serve the
+// strategy requested by opts, which happens when two indexes resolve to the
+// same bucket name.
+func (s *Store) logStrategyMismatch(bucketName string, loaded *Bucket, opts []BucketOption) {
+	requested := &Bucket{strategy: unsetStrategy, logger: s.logger}
+	for _, opt := range opts {
+		if opt(requested) != nil {
+			return
+		}
+	}
+	want := requested.strategy
+	if want == unsetStrategy || strategyServedBy(loaded, want) {
+		return
+	}
+
+	s.logger.
+		WithFields(logrus.Fields{
+			"action": "lsm_create_or_load_bucket",
+			"bucket": bucketName,
+			"dir":    s.dir,
+		}).
+		Errorf("bucket %q already loaded with strategy %q, requested %q: two properties share this bucket, "+
+			"so dropping or rebuilding either index also affects the other's data",
+			bucketName, loaded.Strategy(), want)
+}
+
+// strategyServedBy reports whether b can serve the requested strategy: it
+// matches the strategy b is meant to have, or both are map-like, which a
+// searchable bucket switches between.
+func strategyServedBy(b *Bucket, requested string) bool {
+	desired := b.DesiredStrategy()
+	isMapLike := func(st string) bool { return st == StrategyMapCollection || st == StrategyInverted }
+	return requested == desired || (isMapLike(requested) && isMapLike(desired))
 }
 
 func (s *Store) setBucket(name string, b *Bucket) {
@@ -546,7 +582,7 @@ func (s *Store) CreateBucket(ctx context.Context, bucketName string,
 // ReplacedBucketDirSuffix names the dir the displaced bucket sits at between
 // [Store.ReplaceBuckets]' two renames. A crash in that window leaves it on
 // disk, where only the per-property cleanup sweep in package db picks it up.
-const ReplacedBucketDirSuffix = "___del"
+const ReplacedBucketDirSuffix = schema.ReplacedBucketDirSuffix
 
 // replaceBucket drains the displaced bucket and swaps the two directories on
 // disk. Caller must hold replacementBucket.flushLock (flushLock OUTER →
@@ -811,6 +847,16 @@ func (s *Store) renameFlushedBucket(currBucket *Bucket, bucketName, newBucketNam
 // entry which is cleaned up by the caller's subsequent Shutdown of the
 // returned bucket — that path is NOT released here.
 func (s *Store) SwapBucketPointer(ctx context.Context, targetName, sourceName string) (*Bucket, error) {
+	return s.swapBucketPointer(targetName, sourceName, true)
+}
+
+// InstallOrSwapBucketPointer is [Store.SwapBucketPointer] for a migration that adds an index: no bucket serves the
+// target name until the swap, so the source is installed there and the returned old bucket is nil.
+func (s *Store) InstallOrSwapBucketPointer(ctx context.Context, targetName, sourceName string) (*Bucket, error) {
+	return s.swapBucketPointer(targetName, sourceName, false)
+}
+
+func (s *Store) swapBucketPointer(targetName, sourceName string, requireTarget bool) (*Bucket, error) {
 	s.closeLock.RLock()
 	defer s.closeLock.RUnlock()
 
@@ -823,7 +869,7 @@ func (s *Store) SwapBucketPointer(ctx context.Context, targetName, sourceName st
 	defer s.bucketAccessLock.Unlock()
 
 	oldBucket, ok := s.bucketsByName[targetName]
-	if !ok {
+	if !ok && requireTarget {
 		return nil, fmt.Errorf("target bucket %q not found in store %q", targetName, s.dir)
 	}
 

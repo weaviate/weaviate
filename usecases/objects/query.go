@@ -18,6 +18,8 @@ import (
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/filter"
 )
@@ -105,7 +107,7 @@ func (m *Manager) Query(ctx context.Context, principal *models.Principal, params
 		return nil, &Error{err.Error(), StatusForbidden, err}
 	}
 
-	res, rerr := m.vectorRepo.Query(ctx, filteredQuery[0])
+	res, rerr := m.queryRepo(ctx, filteredQuery[0])
 	if rerr != nil {
 		return nil, rerr
 	}
@@ -122,4 +124,21 @@ func (m *Manager) Query(ctx context.Context, principal *models.Principal, params
 	}
 
 	return res.ObjectsWithVector(q.Additional.Vector), nil
+}
+
+// queryRepo answers a class that checkExactClass refuses as DB.Query answers a
+// class it has no index for, checking the limit and then the sort first.
+func (m *Manager) queryRepo(ctx context.Context, q *QueryInput) (search.Results, *Error) {
+	if m.checkExactClass(q.Class) == nil {
+		return m.vectorRepo.Query(ctx, q)
+	}
+	if q.Offset+q.Limit == 0 {
+		return nil, nil
+	}
+	if len(q.Sort) > 0 {
+		noClass := func(string) *models.Class { return nil }
+		err := filters.ValidateSort(noClass, schema.ClassName(q.Class), q.Sort)
+		return nil, &Error{Msg: "sorting", Code: StatusBadRequest, Err: err}
+	}
+	return nil, &Error{Msg: "class not found " + q.Class, Code: StatusNotFound}
 }

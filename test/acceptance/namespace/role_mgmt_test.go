@@ -21,6 +21,7 @@ import (
 
 	"github.com/weaviate/weaviate/client/authz"
 	"github.com/weaviate/weaviate/client/objects"
+	"github.com/weaviate/weaviate/client/users"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
@@ -1451,6 +1452,65 @@ func TestNamespaceCrossNamespaceTargetUser(t *testing.T) {
 
 	after := roleNames(helper.GetRolesForUser(t, ns2+":u2", adminKey, false))
 	require.ElementsMatch(t, before, after, "ns2 user's bindings must be unchanged by ns1 admin's cross-namespace attempts")
+}
+
+// TestNamespaceAssignGlobalRoleBoundToForeignNamespace pins what a namespaced
+// admin may assign from an operator's global role naming another namespace.
+// assignRoleToUser skips a users/<ns2>:<id> grant, which no ns1 subject can
+// use, and checks a namespaces/<ns2> grant as written, which the admin lacks.
+func TestNamespaceAssignGlobalRoleBoundToForeignNamespace(t *testing.T) {
+	t.Parallel()
+	ns1, ns2, u1Key, _ := twoNamespaces(t)
+
+	helper.CreateUserWithNamespace(t, "victim", ns2, adminKey)
+	t.Cleanup(func() { helper.DeleteUser(t, ns2+":victim", adminKey) })
+	bobKey := helper.CreateUserWithNamespace(t, "bob", ns1, adminKey)
+	t.Cleanup(func() { helper.DeleteUser(t, ns1+":bob", adminKey) })
+	helper.WaitForAPIKeyRecognized(t, bobKey, "bob")
+
+	createGlobalRole := func(t *testing.T, permission *models.Permission) string {
+		t.Helper()
+		name := uniqueRole()
+		helper.CreateRole(t, adminKey, &models.Role{
+			Name:        authorization.String(name),
+			Permissions: []*models.Permission{permission},
+		})
+		t.Cleanup(func() { helper.DeleteRole(t, adminKey, name) })
+		return name
+	}
+
+	t.Run("a grant on a foreign user is assignable and lets bob's key rotate", func(t *testing.T) {
+		role := createGlobalRole(t, &models.Permission{
+			Action: authorization.String(authorization.UpdateUsers),
+			Users:  &models.PermissionUsers{Users: authorization.String(ns2 + ":victim")},
+		})
+
+		helper.AssignRoleToUser(t, u1Key, role, "bob")
+		helper.WaitForOwnRole(t, bobKey, role)
+
+		_, err := helper.Client(t).Users.DeactivateUser(
+			users.NewDeactivateUserParams().WithUserID(ns2+":victim").WithBody(users.DeactivateUserBody{}),
+			helper.CreateAuth(bobKey))
+		var unproc *users.DeactivateUserUnprocessableEntity
+		require.True(t, errors.As(err, &unproc), "the qualified foreign id must be refused before bob's roles are read, got %T: %v", err, err)
+		require.True(t, *helper.GetUser(t, ns2+":victim", adminKey).Active, "the foreign grant must not let bob deactivate victim")
+
+		// rotateKey runs the same must-hold check over bob's roles.
+		helper.RotateKey(t, "bob", u1Key)
+	})
+
+	t.Run("an operator-only grant naming another namespace is refused", func(t *testing.T) {
+		role := createGlobalRole(t,
+			helper.NewNamespacesPermission().WithAction(authorization.ManageNamespaces).WithNamespace(ns2).Permission())
+
+		_, err := helper.Client(t).Authz.AssignRoleToUser(
+			authz.NewAssignRoleToUserParams().WithID("bob").
+				WithBody(authz.AssignRoleToUserBody{Roles: []string{role}, UserType: models.UserTypeInputDb}),
+			helper.CreateAuth(u1Key))
+		var forbidden *authz.AssignRoleToUserForbidden
+		require.True(t, errors.As(err, &forbidden), "expected AssignRoleToUserForbidden, got %T: %v", err, err)
+		require.NotContains(t, roleNames(helper.GetRolesForUser(t, ns1+":bob", adminKey, false)), role)
+	})
 }
 
 // TestNamespaceRevokeBeyondCallerRights pins the current, deliberately-open

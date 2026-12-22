@@ -13,10 +13,8 @@ package backup
 
 import (
 	"fmt"
-	"os"
 	"time"
 
-	"github.com/weaviate/weaviate/entities/diskio"
 	"github.com/weaviate/weaviate/entities/schema"
 )
 
@@ -65,9 +63,11 @@ type DistributedBackupDescriptor struct {
 	DedupeDesignations map[string]map[string]string `json:"dedupeDesignations,omitempty"`
 	// DedupeSkippedBytes: bytes attributed to skipping replicas; real archived ≈ PreCompressionSizeBytes − DedupeSkippedBytes.
 	DedupeSkippedBytes int64 `json:"dedupeSkippedBytes,omitempty"`
-	// SkipUsers/SkipRoles record an explicit user-supplied empty list or if user-supplied wildcards matched nothing.
-	// Restore discards any user or RBAC blob a node uploaded anyway, which a participant predating the request-level skip flag does.
-	// That discard leaves BuiltInRoleAssignments in place.
+	// SkipUsers/SkipRoles leave that subsystem out. Backup sets them when the
+	// subsystem is disabled or its include list is empty or matches nothing.
+	// Restore discards the blob of a skipped subsystem, if the artifact has
+	// one, and keeps BuiltInRoleAssignments. On a restore descriptor they mark
+	// a blob the restore does not apply.
 	SkipUsers bool `json:"skipUsers,omitempty"`
 	SkipRoles bool `json:"skipRoles,omitempty"`
 	// BuiltInRoleAssignments is an RBAC snapshot of the admin and viewer assignments the backup
@@ -127,6 +127,19 @@ func (d *DistributedBackupDescriptor) UserList() []string {
 	lst := make([]string, 0, len(set))
 	for u := range set {
 		lst = append(lst, u)
+	}
+	return lst
+}
+
+// RoleList returns the deduped role names recorded in d (empty when none).
+func (d *DistributedBackupDescriptor) RoleList() []string {
+	set := make(map[string]struct{}, len(d.Roles))
+	for _, r := range d.Roles {
+		set[r] = struct{}{}
+	}
+	lst := make([]string, 0, len(set))
+	for r := range set {
+		lst = append(lst, r)
 	}
 	return lst
 }
@@ -331,7 +344,7 @@ func (s *ShardDescriptor) ClearTemporary() {
 	s.PropLengthTracker = nil
 }
 
-func (s *ShardDescriptor) FillFileInfo(files []string, shardBaseDescrs []ShardAndID, rootPath string) error {
+func (s *ShardDescriptor) FillFileInfo(files []string, shardBaseDescrs []ShardAndID, src FileSource) error {
 	if len(shardBaseDescrs) == 0 {
 		s.Files = files
 		return nil
@@ -341,11 +354,7 @@ FilesLoop:
 	for _, file := range files {
 		for _, shardBaseDescr := range shardBaseDescrs {
 			if info, ok := shardBaseDescr.ShardDesc.BigFilesChunk[file]; ok {
-				absPath, err := diskio.SanitizeFilePathJoin(rootPath, file)
-				if err != nil {
-					return fmt.Errorf("sanitize file path %v: %w", file, err)
-				}
-				infoNew, err := os.Stat(absPath)
+				infoNew, err := src.Stat(file)
 				if err != nil {
 					return fmt.Errorf("stat big file %v: %w", file, err)
 				}
@@ -503,7 +512,8 @@ type ClassDescriptor struct {
 	// aliases
 	AliasesIncluded         bool               `json:"aliasesIncluded"`
 	Chunks                  map[int32][]string `json:"chunks,omitempty"`
-	StagingDir              string             `json:"-"` // non-serialized; staging dir for hard-linked snapshot files
+	StagingDir              string             `json:"-"` // holds one flat dir per shard, which the uploader reads, so a class with shards must set it
+	StagingNameMax          int                `json:"-"` // the byte length StagedFilePath cuts this class's staged names to, set from StagedNameMax
 	Error                   error              `json:"-"`
 	PreCompressionSizeBytes int64              `json:"preCompressionSizeBytes"` // Size of this class's backup in bytes before compression
 }

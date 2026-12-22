@@ -54,7 +54,7 @@ func newResourcePressureFixture(t *testing.T) *resourcePressureFixture {
 	require.NoError(t, migrator.AddClass(ctx, class))
 	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}
 
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, index)
 
 	// The scan is a no-op unless the threshold is configured.
@@ -491,7 +491,7 @@ func TestNewCollection_InheritsResourcePressure(t *testing.T) {
 		Classes: []*models.Class{f.class, class},
 	}}
 
-	index := f.repo.GetIndex(schema.ClassName(className))
+	index := f.repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, index)
 
 	eagerShards := 0
@@ -532,7 +532,7 @@ func TestNewCollection_InheritsResourcePressureBeforeReconcile(t *testing.T) {
 	// visible with its shards built, waiting on the stalled reconcile.
 	var index *Index
 	require.Eventually(t, func() bool {
-		index = f.repo.GetIndex(schema.ClassName(className))
+		index = f.repo.registeredIndex(schema.ClassName(className))
 		return index != nil
 	}, 10*time.Second, time.Millisecond, "the index was never published")
 

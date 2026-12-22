@@ -59,6 +59,22 @@ func (h *hnsw) ValidateBeforeInsert(vector []float32) error {
 }
 
 func (h *hnsw) ValidateMultiBeforeInsert(vector [][]float32) error {
+	if len(vector) == 0 {
+		return errors.New("multi vector array is empty")
+	}
+	for i := range vector {
+		// reject before the object is stored, an empty index would let it through below
+		if len(vector[i]) == 0 {
+			return fmt.Errorf("multi vector array contains an empty vector at position %v", i)
+		}
+	}
+	if h.muvera.Load() {
+		// reject before the object is stored, the insert could only fail after it
+		if err := h.muveraEncoder.ConfigError(); err != nil {
+			return err
+		}
+	}
+
 	dims := int(h.dims.Load())
 
 	// no vectors exist
@@ -246,7 +262,7 @@ func (h *hnsw) AddBatch(ctx context.Context, ids []uint64, vectors [][]float32) 
 		}
 
 		vector := vectors[i]
-		node := &vertex{level: uint16(levels[i])}
+		node := newVertex(int(levels[i]))
 		globalBefore := time.Now()
 		if len(vector) == 0 {
 			return errors.Errorf("insert called with nil-vector")
@@ -283,16 +299,9 @@ func (h *hnsw) AddMultiBatch(ctx context.Context, docIDs []uint64, vectors [][][
 	}
 
 	if h.muvera.Load() {
-		h.trackMuveraOnce.Do(func() {
-			h.muveraEncoder.InitEncoder(len(vectors[0][0]))
-			h.Lock()
-			if err := h.muveraEncoder.PersistMuvera(h.commitLog); err != nil {
-				h.Unlock()
-				h.logger.WithField("action", "persist muvera").Error(err)
-				return
-			}
-			h.Unlock()
-		})
+		if err := h.initMuveraEncoder(vectors...); err != nil {
+			return err
+		}
 		// Process all vectors
 		processedVectors := make([][]float32, len(vectors))
 		for i, v := range vectors {
@@ -410,7 +419,7 @@ func (h *hnsw) AddMultiBatch(ctx context.Context, docIDs []uint64, vectors [][][
 			nodeId := counter
 			counter++
 
-			node := &vertex{level: uint16(levels[j])}
+			node := newVertex(int(levels[j]))
 
 			h.Lock()
 			h.docIDVectors[docID] = append(h.docIDVectors[docIDs[i]], nodeId)
@@ -487,7 +496,7 @@ func (h *hnsw) addOne(ctx context.Context, id uint64, vector []float32, node *ve
 		h.Unlock()
 	}
 
-	targetLevel := int(node.level)
+	targetLevel := node.levelNoLock()
 	node.connections.GrowLayersTo(uint8(targetLevel))
 
 	var distancer compressionhelpers.CompressorDistancer
@@ -561,7 +570,7 @@ func (h *hnsw) addOne(ctx context.Context, id uint64, vector []float32, node *ve
 
 // publishNode makes the node part of the graph
 func (h *hnsw) publishNode(id uint64, node *vertex, vector []float32) error {
-	if err := h.commitLog.AddNode(id, node.level); err != nil {
+	if err := h.commitLog.AddNode(id, uint16(node.levelNoLock())); err != nil {
 		return err
 	}
 
@@ -591,9 +600,9 @@ func (h *hnsw) insertInitialElement(id uint64, node *vertex, nodeVec []float32) 
 
 	h.entryPointID = id
 	h.currentMaximumLayer = 0
-	node.level = 0
+	node.setLevelNoLock(0)
 	node.connections.GrowLayersTo(0)
-	if err := h.commitLog.AddNode(id, node.level); err != nil {
+	if err := h.commitLog.AddNode(id, uint16(node.levelNoLock())); err != nil {
 		return err
 	}
 

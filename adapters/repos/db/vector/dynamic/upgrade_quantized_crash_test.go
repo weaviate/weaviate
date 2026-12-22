@@ -86,6 +86,9 @@ func (i *interruptingIndex) AddBatch(ctx context.Context, ids []uint64, vectors 
 // the flat compressed bucket from the intact raw vectors bucket, so searches
 // succeed with the flat stage's own codes again. The restart here goes through a
 // full store shutdown + reopen, so recovery runs against the on-disk buckets.
+//
+// The in-progress HNSW now keeps out of the bucket, so this interruption no
+// longer pollutes it; the tests below fabricate a polluted one.
 func TestUpgrade_InterruptedQuantizedUpgradeCorruptsCompressedBucket(t *testing.T) {
 	rq8 := func() flatent.UserConfig {
 		fuc := flatent.UserConfig{}
@@ -101,13 +104,7 @@ func TestUpgrade_InterruptedQuantizedUpgradeCorruptsCompressedBucket(t *testing.
 		return fuc
 	}
 	hnswWith := func(mutate func(*hnswent.UserConfig)) hnswent.UserConfig {
-		hnswuc := hnswent.UserConfig{
-			MaxConnections:        30,
-			EFConstruction:        64,
-			EF:                    32,
-			VectorCacheMaxObjects: 1_000_000,
-		}
-		hnswuc.SetDefaults()
+		hnswuc := smallHNSWUserConfig()
 		mutate(&hnswuc)
 		return hnswuc
 	}
@@ -226,13 +223,13 @@ func runInterruptedQuantizedUpgrade(t *testing.T, targetVector string, flatUC fl
 	// just silenced the length error or returned garbage).
 	baseline := make([][]uint64, queriesSize)
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoError(t, err)
 		baseline[i] = ids
 	}
 
 	// Interrupt the upgrade mid-copy, before the second copy batch, after the first
-	// has already written HNSW codes over the flat codes for ids 0..batchSize-1.
+	// went into the HNSW for ids 0..batchSize-1.
 	// runtime.Goexit ends the upgrade goroutine without a panic — none of
 	// doUpgrade's error/cleanup paths run, leaving exactly the on-disk residue a
 	// hard crash leaves. (A panic would depend on GoWrapper's recover, which is
@@ -285,7 +282,7 @@ func runInterruptedQuantizedUpgrade(t *testing.T, targetVector string, flatUC fl
 	// "vector lengths don't match". With the fix, results must match the
 	// pre-upgrade baseline exactly.
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoErrorf(t, err,
 			"search after an interrupted quantized upgrade must not fail on a corrupt compressed bucket (query %d)", i)
 		assert.ElementsMatchf(t, baseline[i], ids,
@@ -331,10 +328,7 @@ func TestUpgrade_InterruptedUpgradeRepairIsDurableAcrossCrash(t *testing.T) {
 	fuc.RQ.Enabled = true
 	fuc.RQ.Bits = 8
 
-	hnswuc := hnswent.UserConfig{
-		MaxConnections: 30, EFConstruction: 64, EF: 32, VectorCacheMaxObjects: 1_000_000,
-	}
-	hnswuc.SetDefaults()
+	hnswuc := smallHNSWUserConfig()
 	hnswuc.BQ.Enabled = true
 
 	uc := ent.UserConfig{Threshold: uint64(vectorsSize), Distance: dist.Type(), HnswUC: hnswuc, FlatUC: fuc}
@@ -375,7 +369,7 @@ func TestUpgrade_InterruptedUpgradeRepairIsDurableAcrossCrash(t *testing.T) {
 
 	baseline := make([][]uint64, queriesSize)
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoError(t, err)
 		baseline[i] = ids
 	}
@@ -396,7 +390,7 @@ func TestUpgrade_InterruptedUpgradeRepairIsDurableAcrossCrash(t *testing.T) {
 	idx.PostStartup(ctx)
 	require.False(t, idx.IsUpgraded())
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, baseline[i], ids)
 	}
@@ -429,7 +423,7 @@ func TestUpgrade_InterruptedUpgradeRepairIsDurableAcrossCrash(t *testing.T) {
 	// snapshot has the cleared marker over the still-corrupt bucket and this
 	// search fails with "vector lengths don't match".
 	for i := range queries {
-		ids, _, err := idx2.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx2.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoErrorf(t, err, "post-crash search must succeed (query %d): repair was not durable", i)
 		assert.ElementsMatch(t, baseline[i], ids)
 	}
@@ -518,8 +512,7 @@ func TestUpgrade_OrdinaryUpgradeFailureRecoversInline(t *testing.T) {
 	fuc.SetDefaults()
 	fuc.RQ.Enabled = true
 	fuc.RQ.Bits = 8
-	hnswuc := hnswent.UserConfig{MaxConnections: 30, EFConstruction: 64, EF: 32, VectorCacheMaxObjects: 1_000_000}
-	hnswuc.SetDefaults()
+	hnswuc := smallHNSWUserConfig()
 	hnswuc.BQ.Enabled = true
 
 	config := Config{
@@ -550,7 +543,7 @@ func TestUpgrade_OrdinaryUpgradeFailureRecoversInline(t *testing.T) {
 
 	baseline := make([][]uint64, queriesSize)
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoError(t, err)
 		baseline[i] = ids
 	}
@@ -579,7 +572,7 @@ func TestUpgrade_OrdinaryUpgradeFailureRecoversInline(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, present, "inline recovery must clear the in-progress marker on an ordinary abort")
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoErrorf(t, err, "the live flat index must serve correctly right after an aborted upgrade (query %d)", i)
 		assert.ElementsMatch(t, baseline[i], ids)
 	}
@@ -641,8 +634,7 @@ func TestUpgrade_FailedRebuildKeepsMarker(t *testing.T) {
 	fuc.SetDefaults()
 	fuc.RQ.Enabled = true
 	fuc.RQ.Bits = 8
-	hnswuc := hnswent.UserConfig{MaxConnections: 30, EFConstruction: 64, EF: 32, VectorCacheMaxObjects: 1_000_000}
-	hnswuc.SetDefaults()
+	hnswuc := smallHNSWUserConfig()
 	hnswuc.BQ.Enabled = true
 
 	config := Config{
@@ -711,8 +703,7 @@ func TestUpgrade_OrphanedCompressedCodeReconciledOnRecovery(t *testing.T) {
 	fuc.SetDefaults()
 	fuc.RQ.Enabled = true
 	fuc.RQ.Bits = 8
-	hnswuc := hnswent.UserConfig{MaxConnections: 30, EFConstruction: 64, EF: 32, VectorCacheMaxObjects: 1_000_000}
-	hnswuc.SetDefaults()
+	hnswuc := smallHNSWUserConfig()
 	hnswuc.BQ.Enabled = true
 
 	config := Config{
@@ -741,10 +732,10 @@ func TestUpgrade_OrphanedCompressedCodeReconciledOnRecovery(t *testing.T) {
 	}
 	require.True(t, idx.Compressed())
 
-	// delete the first id of batch 1 during that batch (it was already snapshotted
-	// into the batch), so the batch's AddBatch re-writes its compressed code as an
-	// orphan; then abort before batch 2. Delete via the underlying flat index to
-	// avoid re-entering the dynamic read lock held by the copy.
+	// delete the first id of batch 1 during that batch and write an HNSW-format
+	// code for it, as older versions' AddBatch did; then abort before batch 2.
+	// Delete via the underlying flat index to avoid re-entering the dynamic read
+	// lock held by the copy.
 	var victim uint64
 	var deleted bool
 	idx.upgradeFn = func() error {
@@ -753,6 +744,9 @@ func TestUpgrade_OrphanedCompressedCodeReconciledOnRecovery(t *testing.T) {
 				if call == 1 {
 					victim = ids[0]
 					require.NoError(t, idx.index.Delete(victim))
+					key := make([]byte, 8)
+					binary.BigEndian.PutUint64(key, victim)
+					require.NoError(t, idx.store.Bucket(idx.getCompressedBucketName()).Put(key, make([]byte, 8)))
 					deleted = true
 				}
 				if call >= 2 {
@@ -773,7 +767,7 @@ func TestUpgrade_OrphanedCompressedCodeReconciledOnRecovery(t *testing.T) {
 	// deleted id is gone.
 	require.False(t, idx.ContainsDoc(victim), "the deleted id must not survive as an orphan")
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoErrorf(t, err, "scan must not trip on an orphaned compressed code (query %d)", i)
 		for _, id := range ids {
 			assert.NotEqualf(t, victim, id, "deleted id %d resurrected in query %d results", victim, i)
