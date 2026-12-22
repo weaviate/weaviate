@@ -15,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"sync/atomic"
 	"time"
@@ -220,12 +219,19 @@ func (c *objectCounter) countShard(idx *Index, name string, files map[string]sav
 // read on every pass but checked against the shard's files only once it
 // changed.
 func (c *objectCounter) savedCount(idx *Index, name string, files map[string]savedCount) (int64, bool) {
+	if count, ok := c.checkedCount(idx, name, files); ok {
+		return count, true
+	}
+	// with no usable count file: a shard that never held an object has none to
+	// count, and a backfill leaves it unopened
+	return 0, idx.unloadedShardIsEmpty(name)
+}
+
+// checkedCount is the count in shard name's count file, if it still matches
+// the shard's files.
+func (c *objectCounter) checkedCount(idx *Index, name string, files map[string]savedCount) (int64, bool) {
 	var buf [objectCountSize + 1]byte // one more, to tell a longer file
 	n, err := readSmallFile(objectCountPath(idx.path(), name), buf[:])
-	if errors.Is(err, fs.ErrNotExist) {
-		// a shard that never held an object has none to count
-		return 0, idx.unloadedShardIsEmpty(name)
-	}
 	if err != nil || n != objectCountSize {
 		return 0, false
 	}

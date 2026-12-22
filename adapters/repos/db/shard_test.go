@@ -1606,6 +1606,20 @@ func TestObjectCounter(t *testing.T) {
 		require.NoError(t, shd.PutObject(ctx, createRandomObjects(rand.New(rand.NewSource(2)), className, 1, 4)[0]))
 		requireCounts(t, 6)
 	})
+	t.Run("a never-written tenant with an unusable count file counts 0", func(t *testing.T) {
+		dir := shardPath(idx.path(), "never-written")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+		otherVersion := make([]byte, objectCountSize)
+		otherVersion[0] = objectCountVersion + 1
+		stale := make([]byte, objectCountSize)
+		stale[0] = objectCountVersion
+		for _, raw := range [][]byte{{objectCountVersion, 1, 2}, otherVersion, stale} {
+			require.NoError(t, os.WriteFile(path.Join(dir, objectCountFile), raw, 0o644))
+			requireCounts(t, 6)
+			requireCounts(t, 6)
+		}
+	})
 	t.Run("a loaded shard without a count is uncounted", func(t *testing.T) {
 		live := underlyingShard(t, shd)
 		live.liveObjects.known.Store(false)
