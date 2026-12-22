@@ -17,11 +17,32 @@ import (
 	"github.com/tphakala/simd/f32"
 )
 
-func squaredNorm(v []float32) float32 {
+// normalize writes the unit vector to dst, which may be v itself.
+func normalize(dst, v []float32) {
 	if len(v) == 0 {
-		return 0
+		return
 	}
-	return dotProductImplementation(v, v)
+	norm2 := dotProductImplementation(v, v)
+	const minNormalFloat32 = 0x1p-126
+	if norm2 >= minNormalFloat32 && norm2 <= math.MaxFloat32 {
+		f32.Scale(dst, v, float32(1/math.Sqrt(float64(norm2))))
+		return
+	}
+
+	// A finite vector's squared norm can overflow or underflow float32.
+	// Keep the reciprocal in float64 too, as it may itself be out of range.
+	var sum float64
+	for _, x := range v {
+		sum += float64(x) * float64(x)
+	}
+	if sum == 0 {
+		clear(dst)
+		return
+	}
+	scale := 1 / math.Sqrt(sum)
+	for i, x := range v {
+		dst[i] = float32(float64(x) * scale)
+	}
 }
 
 // Normalize returns v scaled to unit length as a new slice. A zero vector
@@ -30,11 +51,7 @@ func squaredNorm(v []float32) float32 {
 // and differs from it by at most one ulp per element.
 func Normalize(v []float32) []float32 {
 	out := make([]float32, len(v))
-	norm2 := squaredNorm(v)
-	if norm2 == 0 {
-		return out
-	}
-	f32.Scale(out, v, float32(1/math.Sqrt(float64(norm2))))
+	normalize(out, v)
 	return out
 }
 
@@ -42,11 +59,7 @@ func Normalize(v []float32) []float32 {
 // Use this when you own the vector and don't need to preserve the original.
 // A zero vector is left unchanged.
 func NormalizeInPlace(v []float32) {
-	norm2 := squaredNorm(v)
-	if norm2 == 0 {
-		return
-	}
-	f32.Scale(v, v, float32(1/math.Sqrt(float64(norm2))))
+	normalize(v, v)
 }
 
 // NormalizeInto normalizes v into the caller-provided buffer dst, growing it
@@ -58,11 +71,6 @@ func NormalizeInto(dst, v []float32) []float32 {
 		dst = make([]float32, len(v))
 	}
 	dst = dst[:len(v)]
-	norm2 := squaredNorm(v)
-	if norm2 == 0 {
-		clear(dst)
-		return dst
-	}
-	f32.Scale(dst, v, float32(1/math.Sqrt(float64(norm2))))
+	normalize(dst, v)
 	return dst
 }

@@ -12,6 +12,7 @@
 package distancer
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -58,6 +59,33 @@ func TestL2Distancer(t *testing.T) {
 		assert.Equal(t, control, dist)
 		assert.Equal(t, expectedDistance, dist)
 	})
+}
+
+func TestL2SquaredOverflow(t *testing.T) {
+	provider := NewL2SquaredProvider()
+	zero := []float32{0, 0}
+	for _, tc := range []struct {
+		name string
+		v    []float32
+		want float32
+	}{
+		{"below limit", []float32{1.84e19, 0}, float32(1.84e19) * float32(1.84e19)},
+		{"sum overflows", []float32{1.4e19, 1.4e19}, math.MaxFloat32},
+		{"square overflows", []float32{1.85e19, 0}, math.MaxFloat32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dist, err := provider.New(tc.v).Distance(zero)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, dist)
+
+			single, err := provider.SingleDist(zero, tc.v)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, single)
+
+			sum := provider.Step(tc.v[:1], zero[:1]) + provider.Step(tc.v[1:], zero[1:])
+			assert.Equal(t, tc.want, provider.Wrap(sum))
+		})
+	}
 }
 
 func TestL2DistancerStepbyStep(t *testing.T) {
