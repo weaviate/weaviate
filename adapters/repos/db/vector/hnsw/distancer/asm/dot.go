@@ -98,6 +98,7 @@ func main() {
 	VADDPS(result, tail, result)
 	VHADDPS(result, result, result)
 	VHADDPS(result, result, result)
+	VZEROUPPER()
 	Store(result, ReturnIndex(0))
 
 	RET()
