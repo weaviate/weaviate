@@ -664,8 +664,7 @@ func (st *Store) Open(ctx context.Context) (err error) {
 		}
 	}
 
-	st.lastAppliedIndex.Store(rn.AppliedIndex())
-
+	// Only Restore and Apply set lastAppliedIndex: raft's applied index already counts queued entries.
 	st.log.WithFields(logrus.Fields{
 		"raft_applied_index":                rn.AppliedIndex(),
 		"raft_last_index":                   rn.LastIndex(),
