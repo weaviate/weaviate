@@ -16,7 +16,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
 	"github.com/weaviate/weaviate/entities/filters"
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/storobj"
 )
 
@@ -413,4 +415,31 @@ func extractCityNames(in []*storobj.Object) []string {
 		}
 	}
 	return out
+}
+
+// A merge fed in a fixed order must keep ties in it, or a page boundary inside a
+// run of equal values moves between offsets.
+func TestObjectsSorterKeepsTiesInInputOrder(t *testing.T) {
+	var in, even, odd []*storobj.Object
+	for i := range 64 {
+		obj := &storobj.Object{DocID: uint64(i), Object: models.Object{
+			Class: "City", Properties: map[string]interface{}{"population": float64(i % 2)},
+		}}
+		in = append(in, obj)
+		if i%2 == 0 {
+			even = append(even, obj)
+		} else {
+			odd = append(odd, obj)
+		}
+	}
+	got, _, err := NewObjectsSorter(sorterCitySchema().GetClass).Sort(in, nil, 0, sort1("population", "asc"))
+	require.NoError(t, err)
+	require.Equal(t, append(even, odd...), got)
+}
+
+// A delete removes the class from the schema before it drops the index.
+func TestObjectsSorterWithoutClass(t *testing.T) {
+	noClass := func(string) *models.Class { return nil }
+	_, _, err := NewObjectsSorter(noClass).Sort([]*storobj.Object{cityNil, cityNil2}, nil, 0, sort1("name", "asc"))
+	require.ErrorContains(t, err, "class City not found")
 }
