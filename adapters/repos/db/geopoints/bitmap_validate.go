@@ -12,7 +12,6 @@
 package geopoints
 
 import (
-	"cmp"
 	"encoding/binary"
 	"fmt"
 	"slices"
@@ -65,8 +64,7 @@ func validateDeletions(buf []byte) error {
 		return fmt.Errorf("geopoints deletions declare %d keys in a key node of %d words", numKeys, nodeSize)
 	}
 
-	type span struct{ idx, off, size uint64 }
-	spans := make([]span, numKeys)
+	offsets := make([]uint64, numKeys)
 	var prev uint64
 	for i := uint64(0); i < numKeys; i++ {
 		key, off := u64(2+2*i), u64(3+2*i)
@@ -85,7 +83,7 @@ func validateDeletions(buf []byte) error {
 			return fmt.Errorf("geopoints deletions container %d at offset %d has size %d, want %d to %d",
 				i, off, size, bitmapContainerHeader, total-off)
 		}
-		spans[i] = span{i, off, size}
+		offsets[i] = off
 		switch typ {
 		case bitmapTypeArray:
 			if card > size-bitmapContainerHeader {
@@ -101,11 +99,11 @@ func validateDeletions(buf []byte) error {
 		}
 	}
 	// keys are in order, their containers need not be
-	slices.SortFunc(spans, func(a, b span) int { return cmp.Compare(a.off, b.off) })
-	for i := 1; i < len(spans); i++ {
-		if a, b := spans[i-1], spans[i]; a.off+a.size > b.off {
-			return fmt.Errorf("geopoints deletions container %d at offset %d with size %d overlaps container %d at offset %d",
-				a.idx, a.off, a.size, b.idx, b.off)
+	slices.Sort(offsets)
+	for i := 1; i < len(offsets); i++ {
+		if off, next := offsets[i-1], offsets[i]; off+u16(off) > next {
+			return fmt.Errorf("geopoints deletions container at offset %d with size %d overlaps the one at offset %d",
+				off, u16(off), next)
 		}
 	}
 	return nil

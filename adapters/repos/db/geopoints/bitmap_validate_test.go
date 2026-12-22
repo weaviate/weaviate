@@ -161,11 +161,11 @@ func TestValidateDeletionsContainerLayout(t *testing.T) {
 		{"a gap between containers", resize(0, 32), ""},
 		{
 			"first container raised over the second", resize(0, 96),
-			fmt.Sprintf("container 0 at offset %d with size 96 overlaps container 2 at offset %d", at(0), at(2)),
+			fmt.Sprintf("container at offset %d with size 96 overlaps the one at offset %d", at(0), at(2)),
 		},
 		{
 			"overlap between neighbours by offset, not by key", resize(2, 96),
-			fmt.Sprintf("container 2 at offset %d with size 96 overlaps container 1 at offset %d", at(2), at(1)),
+			fmt.Sprintf("container at offset %d with size 96 overlaps the one at offset %d", at(2), at(1)),
 		},
 		{
 			"two keys at one offset",
