@@ -1366,6 +1366,47 @@ func testBackfillObjectCount(t *testing.T, walReuse int64) {
 	})
 }
 
+// A backfill that finds a lazy shard loaded never shows it to readers as
+// unloaded, so a walk over loaded shards, such as addProperty's, sees it.
+func TestIndex_BackfillObjectCountKeepsLoadedShardLoaded(t *testing.T) {
+	ctx := context.Background()
+	const className = "BackfillLoaded"
+	shd, idx := testShard(t, ctx, className)
+	name := shd.Name()
+	require.NoError(t, shd.Shutdown(ctx))
+	lazy := NewLazyLoadShard(ctx, nil, name, idx, idx.getClass(), idx.centralJobQueue,
+		nil, idx.shardLoadLimiter, idx.shardReindexer, false, idx.bitmapBufPool)
+	idx.shards.Store(name, lazy)
+	lazy.mustLoad(ctx)
+	t.Cleanup(func() { require.NoError(t, lazy.Shutdown(ctx)) })
+
+	stop := make(chan struct{})
+	done := make(chan error, 1)
+	enterrors.GoWrapper(func() {
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			if _, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute)); err != nil || ok {
+				done <- fmt.Errorf("a loaded shard was backfilled: ok %v, err %w", ok, err)
+				return
+			}
+		}
+	}, idx.logger)
+	unloaded := 0
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		if !lazy.isLoaded() {
+			unloaded++
+		}
+	}
+	close(stop)
+	require.NoError(t, <-done)
+	require.Zero(t, unloaded, "readers saw the loaded shard as unloaded")
+}
+
 // A backfill holds no lock while it waits for a bucket permit, checks again
 // after that wait whether it may open the shard, and readers of a lazy shard it
 // holds take it as cold instead of waiting for it, with or without an unloader.
