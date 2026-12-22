@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -1316,5 +1317,44 @@ func TestIndex_SearchFanOutSharesContainsHashes(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A tenant shard reads as never written only with a zero index counter and an
+// objects bucket without data: the counter is not synced, so a power loss can
+// zero it next to synced segments.
+func TestIndex_UnloadedShardIsEmpty(t *testing.T) {
+	const name = "tenant"
+	counter := func(n uint64) []byte { return binary.LittleEndian.AppendUint64(nil, n) }
+	for _, tc := range []struct {
+		name    string
+		counter []byte // nil: no indexcount file
+		objects map[string][]byte
+		empty   bool
+	}{
+		{name: "no folder", empty: true},
+		{name: "zero counter, no objects bucket", counter: counter(0), empty: true},
+		{name: "zero counter, objects bucket without files", counter: counter(0), objects: map[string][]byte{}, empty: true},
+		{name: "zero counter, empty WAL", counter: counter(0), objects: map[string][]byte{"segment-1.wal": {}}, empty: true},
+		{name: "counter set", counter: counter(3), empty: false},
+		{name: "empty counter, a segment", counter: []byte{}, objects: map[string][]byte{"segment-1.db": {1}}, empty: false},
+		{name: "no counter, a written WAL", objects: map[string][]byte{"segment-1.wal": {1}}, empty: false},
+		{name: "zero counter, a segment", counter: counter(0), objects: map[string][]byte{"segment-1.db": {1}}, empty: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			idx := &Index{Config: IndexConfig{RootPath: t.TempDir(), ClassName: "Empty"}}
+			if tc.counter != nil {
+				require.NoError(t, os.MkdirAll(shardPath(idx.path(), name), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(shardPath(idx.path(), name), "indexcount"), tc.counter, 0o644))
+			}
+			if tc.objects != nil {
+				dir := filepath.Join(shardPathLSM(idx.path(), name), helpers.ObjectsBucketLSM)
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				for file, content := range tc.objects {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, file), content, 0o644))
+				}
+			}
+			require.Equal(t, tc.empty, idx.unloadedShardIsEmpty(name))
+		})
 	}
 }
