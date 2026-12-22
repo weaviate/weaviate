@@ -115,9 +115,11 @@ func TestHybridSparseSearchMinimumOrTokensMatch(t *testing.T) {
 
 			require.NoError(t, err)
 			require.NotNil(t, hybrid)
-			require.Len(t, hybrid.SubSearches, len(tt.minima))
+			searches, ok := hybrid.SubSearches.([]searchparams.WeightedSearchResult)
+			require.True(t, ok)
+			require.Len(t, searches, len(tt.minima))
 			for i, minimum := range tt.minima {
-				ranking, ok := hybrid.SubSearches[i].SearchParams.(searchparams.KeywordRanking)
+				ranking, ok := searches[i].SearchParams.(searchparams.KeywordRanking)
 				require.True(t, ok)
 				require.Equal(t, minimum, ranking.MinimumOrTokensMatch)
 				require.Equal(t, SearchOperatorOr, ranking.SearchOperator)
