@@ -37,9 +37,11 @@ const deterministicClass = "DeterministicOrdering"
 // returns deterministic ordering when multiple results have identical distances.
 //
 // This test reproduces the flaky test scenario from issue #11609:
-// - Distributed search across multiple shards
-// - Results with intentionally equal distances
-// - Repeated searches must return exact same ordering
+//   - Distributed search across multiple shards
+//   - Results with intentionally equal distances
+//   - Repeated searches must return exact same ordering, from any coordinator
+//   - A search for k hits is a prefix of a search for k+1 hits, so paging with
+//     offset returns every tied object exactly once
 func TestDeterministicOrderingForEqualDistances(t *testing.T) {
 	dirName := t.TempDir()
 
@@ -67,11 +69,9 @@ func TestDeterministicOrderingForEqualDistances(t *testing.T) {
 	}
 
 	// Create objects with IDENTICAL vectors - this guarantees equal distances
-	// We use different IDs so tie-breaking by ID should produce deterministic order
 	identicalVector := []float32{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0}
 
 	// Create 6 objects with the same vector, distributed across shards
-	// Using UUIDs that sort in a known order: aaaa < bbbb < cccc < dddd < eeee < ffff
 	objectIDs := []strfmt.UUID{
 		strfmt.UUID("aaaaaaaa-0000-0000-0000-000000000001"),
 		strfmt.UUID("bbbbbbbb-0000-0000-0000-000000000002"),
@@ -133,28 +133,62 @@ func TestDeterministicOrderingForEqualDistances(t *testing.T) {
 		if searchNum == 0 {
 			// Record the first result order
 			firstResultOrder = resultIDs
-
-			// Verify the expected ordering: sorted by ID ascending (tie-breaker)
-			expectedOrder := []strfmt.UUID{
-				strfmt.UUID("aaaaaaaa-0000-0000-0000-000000000001"),
-				strfmt.UUID("bbbbbbbb-0000-0000-0000-000000000002"),
-				strfmt.UUID("cccccccc-0000-0000-0000-000000000003"),
-				strfmt.UUID("dddddddd-0000-0000-0000-000000000004"),
-				strfmt.UUID("eeeeeeee-0000-0000-0000-000000000005"),
-				strfmt.UUID("ffffffff-0000-0000-0000-000000000006"),
-			}
-			assert.Equal(t, expectedOrder, resultIDs,
-				"first search should return IDs sorted by ID (tie-breaker for equal distances)")
+			assert.ElementsMatch(t, objectIDs, resultIDs, "first search should return every object")
 		} else {
-			// All subsequent searches must return the same order
+			// All subsequent searches must return the same order, whichever
+			// node coordinates them
 			assert.Equal(t, firstResultOrder, resultIDs,
 				"search %d: ordering must be deterministic across repeated searches", searchNum)
 		}
 	}
 
+	// the order also has to hold at every depth, or paging with offset
+	// repeats one tied object and skips another
+	for _, n := range nodes {
+		assertPagedSearchConsistent(t, n, queryVector, objectIDs)
+	}
+
 	// Cleanup
 	for _, n := range nodes {
 		n.repo.Shutdown(context.Background())
+	}
+}
+
+// assertPagedSearchConsistent checks that a search for k hits is a prefix of
+// a search for k+1 hits and that paging with offset over all objects returns
+// each of them exactly once, for every page size.
+func assertPagedSearchConsistent(t *testing.T, n *node, queryVector []float32, all []strfmt.UUID) {
+	search := func(offset, limit int) []strfmt.UUID {
+		res, err := n.repo.VectorSearch(context.Background(), dto.GetParams{
+			Pagination: &filters.Pagination{Offset: offset, Limit: limit},
+			ClassName:  deterministicClass,
+		}, []string{""}, []models.Vector{queryVector})
+		require.NoError(t, err)
+		ids := make([]strfmt.UUID, len(res))
+		for i, r := range res {
+			ids[i] = r.ID
+		}
+		return ids
+	}
+
+	previous := []strfmt.UUID{}
+	for k := 1; k <= len(all); k++ {
+		ids := search(0, k)
+		require.Len(t, ids, k)
+		assert.Equal(t, previous, ids[:len(previous)], "%s: limit %d is not an extension of limit %d", n.name, k, k-1)
+		previous = ids
+	}
+
+	for pageSize := 1; pageSize <= len(all); pageSize++ {
+		seen := map[strfmt.UUID]int{}
+		for offset := 0; offset < len(all); offset += pageSize {
+			for _, id := range search(offset, pageSize) {
+				seen[id]++
+			}
+		}
+		for _, id := range all {
+			assert.Equalf(t, 1, seen[id], "%s: page size %d: object %s seen %d times", n.name, pageSize, id, seen[id])
+		}
 	}
 }
 
@@ -246,24 +280,24 @@ func TestDeterministicOrderingMixedDistances(t *testing.T) {
 		if searchNum == 0 {
 			firstResultOrder = resultIDs
 
-			// Expected order: sorted by distance, then by ID within each distance group
-			expectedOrder := []strfmt.UUID{
-				// Group 1 (distance ~0): sorted by ID
-				strfmt.UUID("aaaaaaaa-1111-1111-1111-111111111111"),
-				strfmt.UUID("bbbbbbbb-1111-1111-1111-111111111111"),
-				// Group 2 (distance ~0.1): sorted by ID
-				strfmt.UUID("cccccccc-2222-2222-2222-222222222222"),
-				strfmt.UUID("dddddddd-2222-2222-2222-222222222222"),
-				// Group 3 (distance ~0.2): sorted by ID
-				strfmt.UUID("eeeeeeee-3333-3333-3333-333333333333"),
-				strfmt.UUID("ffffffff-3333-3333-3333-333333333333"),
+			// sorted by distance: each tie group holds its two objects, in
+			// whatever order the shards gave them
+			for group := 0; group < 3; group++ {
+				assert.ElementsMatch(t, []strfmt.UUID{objects[2*group].id, objects[2*group+1].id},
+					resultIDs[2*group:2*group+2], "distance group %d", group)
 			}
-			assert.Equal(t, expectedOrder, resultIDs,
-				"results should be sorted by distance, then by ID for ties")
 		} else {
 			assert.Equal(t, firstResultOrder, resultIDs,
 				"search %d: ordering must be deterministic", searchNum)
 		}
+	}
+
+	allIDs := make([]strfmt.UUID, len(objects))
+	for i, obj := range objects {
+		allIDs[i] = obj.id
+	}
+	for _, n := range nodes {
+		assertPagedSearchConsistent(t, n, queryVector, allIDs)
 	}
 
 	for _, n := range nodes {
@@ -327,11 +361,18 @@ func TestDeterministicOrderingMatchesBruteForce(t *testing.T) {
 
 	queryVector := identicalVector
 
-	// Get brute-force ground truth (uses deterministic tie-breaking)
+	// Get brute-force ground truth. Ties are the shards' call, so the oracle
+	// only decides the set of ids: here every object is tied.
 	groundTruth := bruteForceObjectsByQuery(data, queryVector)
+	groundTruthIDs := make([]strfmt.UUID, len(groundTruth))
+	for i, obj := range groundTruth {
+		groundTruthIDs[i] = obj.ID
+	}
 
-	// Run distributed search multiple times
+	// Run distributed search multiple times from every node; the order must
+	// not depend on the coordinator
 	const numSearches = 10
+	var firstResultOrder []strfmt.UUID
 	for searchNum := 0; searchNum < numSearches; searchNum++ {
 		node := nodes[searchNum%numNodes]
 
@@ -342,11 +383,21 @@ func TestDeterministicOrderingMatchesBruteForce(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, res, numObjects)
 
-		// Verify ordering matches brute-force ground truth
-		for i, obj := range res {
-			assert.Equal(t, groundTruth[i].ID, obj.ID,
-				"search %d, position %d: distributed search should match brute-force ordering", searchNum, i)
+		resultIDs := make([]strfmt.UUID, len(res))
+		for i, r := range res {
+			resultIDs[i] = r.ID
 		}
+		if searchNum == 0 {
+			firstResultOrder = resultIDs
+			assert.ElementsMatch(t, groundTruthIDs, resultIDs, "distributed search should return the brute-force set")
+		} else {
+			assert.Equal(t, firstResultOrder, resultIDs,
+				"search %d: ordering must not depend on the coordinating node", searchNum)
+		}
+	}
+
+	for _, n := range nodes {
+		assertPagedSearchConsistent(t, n, queryVector, groundTruthIDs)
 	}
 
 	for _, n := range nodes {
