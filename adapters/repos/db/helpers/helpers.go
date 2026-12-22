@@ -31,6 +31,10 @@ var (
 
 const ObjectsBucketLSMDocIDSecondaryIndex int = 0
 
+// ObjectCountFile, in a shard's directory, holds the object count its last
+// clean teardown saved. A load removes it.
+const ObjectCountFile = "objectcount"
+
 func GetCompressedBucketName(targetVector string) string {
 	if targetVector != "" {
 		return fmt.Sprintf("%s_%s", VectorsCompressedBucketLSM, targetVector)

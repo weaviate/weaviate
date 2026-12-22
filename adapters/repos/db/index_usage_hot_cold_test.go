@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/models"
 	entflat "github.com/weaviate/weaviate/entities/vectorindex/flat"
@@ -276,7 +277,8 @@ func TestIndex_UsageForCollection_CountsEveryByteOnDisk(t *testing.T) {
 	}
 }
 
-// shardBytesOnDisk sums every regular file under a shard directory.
+// shardBytesOnDisk sums every regular file under a shard directory but the
+// saved object count, which only a cold shard has.
 func shardBytesOnDisk(t *testing.T, shardPath string) uint64 {
 	t.Helper()
 	var total uint64
@@ -284,7 +286,7 @@ func shardBytesOnDisk(t *testing.T, shardPath string) uint64 {
 		if err != nil {
 			return err
 		}
-		if !d.Type().IsRegular() {
+		if !d.Type().IsRegular() || path == filepath.Join(shardPath, helpers.ObjectCountFile) {
 			return nil
 		}
 		info, err := d.Info()

@@ -32,7 +32,7 @@ import (
 // of the objects bucket it counted. A new meaning of the count needs a new
 // version, so that a downgrade does not trust it.
 const (
-	objectCountFile    = "objectcount"
+	objectCountFile    = helpers.ObjectCountFile
 	objectCountVersion = 1
 )
 
@@ -57,16 +57,23 @@ func (l *liveObjects) get() (int64, bool) {
 }
 
 // seedLiveObjects runs once the objects bucket has loaded, before any write
-// can reach it. A lazy load's client can disconnect mid-load, and a cancelled
-// seed would leave the count unknown for as long as the shard stays loaded.
-func (s *Shard) seedLiveObjects(ctx context.Context) {
+// can reach it. It removes the saved count first, so that a copy of a loaded
+// shard's files, as a freeze uploads, carries none, and fails the load where
+// it cannot: kept, the count would outlive the writes. A lazy load's client
+// can disconnect mid-load, and a cancelled seed would leave the count unknown
+// for as long as the shard stays loaded.
+func (s *Shard) seedLiveObjects(ctx context.Context) error {
+	if err := os.Remove(objectCountPath(s.index.path(), s.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove the saved object count: %w", err)
+	}
 	count, err := s.store.Bucket(helpers.ObjectsBucketLSM).Count(context.WithoutCancel(ctx))
 	if err != nil {
 		s.index.logger.WithField("shard", s.name).
 			Warnf("count objects at load, the shard's object count is unknown until it loads again: %v", err)
-		return
+		return nil
 	}
 	s.liveObjects.seed(int64(count))
+	return nil
 }
 
 // saveObjectCount is the objects bucket's shutdown hook: it runs once the
@@ -82,6 +89,10 @@ func (s *Shard) saveObjectCount() {
 	}
 }
 
+func objectCountPath(indexPath, shardName string) string {
+	return filepath.Join(shardPath(indexPath, shardName), objectCountFile)
+}
+
 func writeObjectCount(indexPath, shardName string, count int64) error {
 	fingerprint, err := objectsFingerprint(indexPath, shardName)
 	if err != nil {
@@ -90,7 +101,7 @@ func writeObjectCount(indexPath, shardName string, count int64) error {
 	buf := []byte{objectCountVersion}
 	buf = binary.LittleEndian.AppendUint64(buf, uint64(count))
 	buf = binary.LittleEndian.AppendUint64(buf, fingerprint)
-	path := filepath.Join(shardPath(indexPath, shardName), objectCountFile)
+	path := objectCountPath(indexPath, shardName)
 	if err := os.WriteFile(path+".tmp", buf, 0o644); err != nil {
 		return fmt.Errorf("write object count: %w", err)
 	}
@@ -105,7 +116,7 @@ func writeObjectCount(indexPath, shardName string, count int64) error {
 // another, changed the objects bucket. Only for a shard with no instance: a
 // loaded one can hold writes that have not reached its files yet.
 func readObjectCount(indexPath, shardName string) (count int64, ok bool, err error) {
-	buf, err := os.ReadFile(filepath.Join(shardPath(indexPath, shardName), objectCountFile))
+	buf, err := os.ReadFile(objectCountPath(indexPath, shardName))
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, false, nil
 	}
