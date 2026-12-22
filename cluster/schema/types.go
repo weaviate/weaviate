@@ -56,6 +56,10 @@ type Indexer interface {
 	// dropped. Only call it for a class the schema really held.
 	DropOrphanedClass(ctx context.Context, className string, hasFrozen bool) error
 
+	// DropOrphanedTenants removes the local data of tenants the schema already
+	// dropped. It returns an error when nothing was dropped, so the caller retries.
+	DropOrphanedTenants(ctx context.Context, className string, tenants []string) error
+
 	// WarnUnownedIndexDirs logs the shard-holding directories under the data
 	// root that none of classes owns. It never changes anything on disk.
 	WarnUnownedIndexDirs(ctx context.Context, classes []string)

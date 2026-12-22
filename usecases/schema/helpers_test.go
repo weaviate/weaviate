@@ -141,6 +141,10 @@ func (f *fakeDB) DropOrphanedClass(ctx context.Context, class string, hasFrozen 
 	return nil
 }
 
+func (f *fakeDB) DropOrphanedTenants(ctx context.Context, class string, tenants []string) error {
+	return nil
+}
+
 func (f *fakeDB) WarnUnownedIndexDirs(ctx context.Context, classes []string) {}
 
 func (f *fakeDB) DeleteClass(class string, hasFrozen bool) error {
@@ -323,6 +327,10 @@ func (f *fakeMigrator) GetShardsQueueSize(ctx context.Context, className, tenant
 }
 
 func (f *fakeMigrator) DropOrphanedClass(ctx context.Context, className string, hasFrozen bool) error {
+	return nil
+}
+
+func (f *fakeMigrator) DropOrphanedTenants(ctx context.Context, className string, tenants []string) error {
 	return nil
 }
 

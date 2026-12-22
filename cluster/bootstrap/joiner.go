@@ -104,12 +104,13 @@ func (j *Joiner) Do(ctx context.Context, lg *logrus.Logger, remoteNodes map[stri
 	return "", 0, fmt.Errorf("could not join a cluster from %v", remoteNodes)
 }
 
-// Rejoin calls Do until it succeeds or ctx ends. A failed attempt is retried
-// after retryPeriod, or sooner if this node learns of a leader in the
-// meantime, as a sole voter does milliseconds after starting.
+// Rejoin calls Do until it succeeds or ctx ends, and returns the leader's
+// committed index at join. A failed attempt is retried after retryPeriod, or
+// sooner if this node learns of a leader in the meantime, as a sole voter does
+// milliseconds after starting.
 func (j *Joiner) Rejoin(ctx context.Context, lg *logrus.Logger, resolveNodes func() map[string]string,
 	hasLeader func() bool, retryPeriod, pollPeriod time.Duration,
-) error {
+) (uint64, error) {
 	poll := time.NewTicker(pollPeriod)
 	defer poll.Stop()
 	var nextAttempt time.Time
@@ -117,16 +118,15 @@ func (j *Joiner) Rejoin(ctx context.Context, lg *logrus.Logger, resolveNodes fun
 	for {
 		if !time.Now().Before(nextAttempt) || (!leaderKnown && hasLeader()) {
 			leaderKnown = hasLeader()
-			// Node has existing state, not a wiped joiner; barrier discarded.
-			_, _, err := j.Do(ctx, lg, resolveNodes())
+			_, leaderCommitIndex, err := j.Do(ctx, lg, resolveNodes())
 			if err == nil {
-				return nil
+				return leaderCommitIndex, nil
 			}
 			nextAttempt = time.Now().Add(retryPeriod)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return 0, ctx.Err()
 		case <-poll.C:
 		}
 	}
