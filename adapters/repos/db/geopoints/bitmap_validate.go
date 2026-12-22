@@ -14,6 +14,7 @@ package geopoints
 import (
 	"encoding/binary"
 	"fmt"
+	"slices"
 )
 
 // Layout of a serialized sroar bitmap, in uint16 units:
@@ -33,8 +34,9 @@ const (
 )
 
 // validateDeletions checks that buf is a serialized sroar bitmap whose key node
-// and container headers lie inside it, so that Contains, AndNot, Or, Clone,
-// ToArray, IsEmpty and GetCardinality can read it without leaving the buffer.
+// and containers lie inside it without overlapping, so that Contains, AndNot, Or,
+// Clone, ToArray, IsEmpty and GetCardinality can read it without leaving the
+// buffer.
 // It reads the key node and one header per container, not the payloads: a
 // corrupt payload yields wrong doc IDs, never an out-of-range access.
 func validateDeletions(buf []byte) error {
@@ -62,6 +64,7 @@ func validateDeletions(buf []byte) error {
 		return fmt.Errorf("geopoints deletions declare %d keys in a key node of %d words", numKeys, nodeSize)
 	}
 
+	offsets := make([]uint64, numKeys)
 	var prev uint64
 	for i := uint64(0); i < numKeys; i++ {
 		key, off := u64(2+2*i), u64(3+2*i)
@@ -80,6 +83,7 @@ func validateDeletions(buf []byte) error {
 			return fmt.Errorf("geopoints deletions container %d at offset %d has size %d, want %d to %d",
 				i, off, size, bitmapContainerHeader, total-off)
 		}
+		offsets[i] = off
 		switch typ {
 		case bitmapTypeArray:
 			if card > size-bitmapContainerHeader {
@@ -92,6 +96,14 @@ func validateDeletions(buf []byte) error {
 			}
 		default:
 			return fmt.Errorf("geopoints deletions container %d has unknown type %d", i, typ)
+		}
+	}
+	// keys are in order, their containers need not be
+	slices.Sort(offsets)
+	for i := 1; i < len(offsets); i++ {
+		if off, next := offsets[i-1], offsets[i]; off+u16(off) > next {
+			return fmt.Errorf("geopoints deletions container at offset %d with size %d overlaps the one at offset %d",
+				off, u16(off), next)
 		}
 	}
 	return nil

@@ -14,7 +14,9 @@ package geopoints
 import (
 	"bytes"
 	"context"
+	"errors"
 	"math/rand"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -81,7 +83,9 @@ func TestSegmentReaderRejectsCorruptDeletions(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			del := test.mutate(slices.Clone(good))
-			body := Build(genPoints(seeded(1), 50), del)
+			// Body refuses a damaged section, so it is spliced into a written one
+			body := append(Build(genPoints(seeded(1), 50), nil), del...)
+			le.PutUint64(body[16:], uint64(len(del)))
 			opened := map[string]func() (*SegmentReader, error){
 				"mapped": func() (*SegmentReader, error) { return NewSegmentReader(body) },
 				"pread": func() (*SegmentReader, error) {
@@ -99,6 +103,54 @@ func TestSegmentReaderRejectsCorruptDeletions(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, ids, got.ToArray(), name)
 			}
+		})
+	}
+}
+
+// not parallel: it reads the process-wide allocation counter
+func TestSegmentReaderAllocCheckCoversOpen(t *testing.T) {
+	// one ID per 65,536 gives every ID its own key and container
+	ids := make([]uint64, 4000)
+	for i := range ids {
+		ids[i] = uint64(i) << 16
+	}
+	body := Build(nil, bitmapOf(ids...).ToBuffer())
+
+	tests := []struct {
+		name string
+		open func(opts ...OpenOption) (*SegmentReader, error)
+	}{
+		{"mapped", func(opts ...OpenOption) (*SegmentReader, error) {
+			return NewSegmentReader(body, opts...)
+		}},
+		{"pread", func(opts ...OpenOption) (*SegmentReader, error) {
+			return NewSegmentReaderPread(bytes.NewReader(body), 0, int64(len(body)), opts...)
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var asked int64
+			record := WithAllocCheck(func(n int64) error {
+				asked += n
+				return nil
+			})
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			_, err := test.open(record)
+			runtime.ReadMemStats(&after)
+			require.NoError(t, err)
+			allocated := int64(after.TotalAlloc - before.TotalAlloc)
+			t.Logf("asked %d bytes, allocated %d", asked, allocated)
+			assert.GreaterOrEqual(t, asked, allocated)
+
+			refused := errors.New("no memory")
+			_, err = test.open(WithAllocCheck(func(n int64) error {
+				if n > 0 {
+					return refused
+				}
+				return nil
+			}))
+			require.ErrorIs(t, err, refused)
 		})
 	}
 }

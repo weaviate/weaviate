@@ -289,14 +289,14 @@ func decodeLeaf(t *testing.T, blk []byte, n *decodedNode) decodedLeaf {
 
 func TestBodyLayout(t *testing.T) {
 	t.Run("a single point is a bare block", func(t *testing.T) {
-		del := []byte{1, 2, 3}
+		del := bitmapOf(7).ToBuffer()
 		b := Build([]Point{{DocID: 7, Lat: 1, Lon: 2}}, del)
 
 		want := make([]byte, 0, 100)
 		want = append(want, 2, 0, 0, 0) // version, reserved
 		want = le.AppendUint32(want, 1)
 		want = le.AppendUint64(want, 1)
-		want = le.AppendUint64(want, 3)
+		want = le.AppendUint64(want, uint64(len(del)))
 		want = le.AppendUint64(want, 9+8) // block and padding
 		for _, f := range []float32{1, 1, 2, 2} {
 			want = le.AppendUint32(want, math.Float32bits(f))
@@ -319,15 +319,16 @@ func TestBodyLayout(t *testing.T) {
 			{DocID: 1_000_001, Lat: 48.75, Lon: 2.75},
 		}
 		points[2].Lat = negZero()
-		b := Build(slices.Clone(points), []byte{9, 9})
+		del := bitmapOf(9).ToBuffer()
+		b := Build(slices.Clone(points), del)
 		d := decodeBody(t, b)
 
 		assert.Equal(t, uint16(2), d.version)
 		assert.Equal(t, uint16(0), d.reserved)
 		assert.Equal(t, uint32(1), d.nodeCount)
 		assert.Equal(t, uint64(4), d.pointCount)
-		assert.Equal(t, uint64(2), d.delLen)
-		assert.Equal(t, []byte{9, 9}, d.deletions)
+		assert.Equal(t, uint64(len(del)), d.delLen)
+		assert.Equal(t, del, d.deletions)
 		assert.Equal(t, make([]byte, 8), d.leafPads)
 
 		n := d.nodes[0]
@@ -395,6 +396,35 @@ func TestBodySizeMatchesWrite(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestBodyRefusesUnreadableDeletions(t *testing.T) {
+	overlapping := sroar.NewBitmap()
+	overlapping.Set(1)
+	overlapping.Set(1<<16 + 1)
+	sharedOffset := overlapping.ToBufferWithCopy()
+	le.PutUint64(sharedOffset[8*5:], le.Uint64(sharedOffset[8*3:]))
+
+	tests := []struct {
+		name      string
+		deletions []byte
+	}{
+		{"not a bitmap", []byte{9, 9}},
+		{"odd length", []byte{1, 2, 3}},
+		{"two containers at one offset", sharedOffset},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			body := &Body{Points: genPoints(seeded(7), 600), Deletions: test.deletions}
+
+			var buf bytes.Buffer
+			written, err := body.WriteTo(context.Background(), &buf)
+			require.ErrorContains(t, err, "deletions")
+			assert.Zero(t, written)
+			assert.Zero(t, buf.Len())
+			assert.Zero(t, body.Size())
+		})
 	}
 }
 
@@ -819,6 +849,80 @@ func TestSegmentReaderSurvivesAnyByteFlip(t *testing.T) {
 			}
 		})
 		require.NotZero(t, opened, "some corrupt deletions must get past open, or the reads are never exercised")
+	})
+
+	// every bit of the key node and of each container header, then a merge that
+	// ors into those containers
+	t.Run("merged deletions", func(t *testing.T) {
+		// Set leaves spare room in the containers and places them in the order of
+		// first use; the range makes a bitmap container
+		deleted := sroar.NewBitmap()
+		for _, id := range []uint64{1, 2<<16 + 1, 1<<16 + 1, 1<<16 + 2, 5<<16 + 1} {
+			deleted.Set(id)
+		}
+		deleted.SetMany(rangeIDs(3<<16, 3<<16+3000))
+		deletions := deleted.ToBuffer()
+
+		points := genPoints(rand.New(rand.NewSource(6)), 20)
+		good := Build(points, deletions)
+		first := len(good) - len(deletions)
+
+		var headers []int
+		for pos := range 2 * int(le.Uint64(deletions)) {
+			headers = append(headers, pos)
+		}
+		for i := range int(le.Uint64(deletions[8:])) {
+			at := 2 * int(le.Uint64(deletions[8*(3+2*i):]))
+			for pos := at; pos < at+2*bitmapContainerHeader; pos++ {
+				headers = append(headers, pos)
+			}
+		}
+
+		var few, many []uint64
+		for _, key := range []uint64{0, 1, 2, 3, 4, 5} {
+			few = append(few, key<<16+100, key<<16+101)
+			many = append(many, rangeIDs(key<<16+200, key<<16+200+3000)...)
+		}
+		others := []*SegmentReader{
+			mustReader(t, Build(genPoints(rand.New(rand.NewSource(7)), 20), bitmapOf(few...).ToBuffer())),
+			mustReader(t, Build(genPoints(rand.New(rand.NewSource(7)), 20), bitmapOf(many...).ToBuffer())),
+		}
+
+		opened := 0
+		guardFlips(t, func(mark func(string, int, byte)) {
+			for _, pos := range headers {
+				for bit := range 8 {
+					flip := byte(1) << bit
+					body := slices.Clone(good)
+					body[first+pos] ^= flip
+					reader, err := NewSegmentReader(body)
+					if err != nil {
+						continue
+					}
+					opened++
+					mark("merge", pos, flip)
+					for _, other := range others {
+						for _, pair := range [][2]*SegmentReader{{reader, other}, {other, reader}} {
+							merged, err := Merge(context.Background(), pair[0], pair[1], false)
+							if err != nil {
+								continue
+							}
+							var buf bytes.Buffer
+							if _, err := merged.WriteTo(context.Background(), &buf); err != nil {
+								continue
+							}
+							reopened, err := NewSegmentReader(buf.Bytes())
+							if !assert.NoError(t, err, "byte %d ^ %#x", pos, flip) {
+								return
+							}
+							del, _ := reopened.Deletions()
+							_ = del.ToArray()
+						}
+					}
+				}
+			}
+		})
+		require.NotZero(t, opened, "some corrupt deletions must get past open, or no merge is exercised")
 	})
 }
 

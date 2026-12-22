@@ -113,9 +113,11 @@ func NewSegmentReaderPread(ra io.ReaderAt, offset, size int64, opts ...OpenOptio
 }
 
 // openAllocation is what opening a body of this header allocates: the decoded
-// nodes, and for a source that copies also the raw node table and the deletions.
+// nodes, the deletions validation scratch, and for a source that copies also the
+// raw node table and the deletions. The scratch is an upper bound, as the header
+// does not give the deletions' key count.
 func openAllocation(hdr bodyHeader, src source) int64 {
-	n := uint64(hdr.nodeCount) * nodeSize
+	n := uint64(hdr.nodeCount)*nodeSize + hdr.deletionsLen/2
 	if src.copies() {
 		n += uint64(hdr.nodeCount)*nodeSize + hdr.deletionsLen
 	}
