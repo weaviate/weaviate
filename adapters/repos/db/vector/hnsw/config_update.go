@@ -62,6 +62,18 @@ func ValidateUserConfigUpdate(initial, updated config.VectorIndexConfig) error {
 			name:     "muvera enabled",
 			accessor: func(c ent.UserConfig) interface{} { return c.Multivector.MuveraConfig.Enabled },
 		},
+		{
+			name:     "muvera ksim",
+			accessor: func(c ent.UserConfig) interface{} { return c.Multivector.MuveraConfig.KSim },
+		},
+		{
+			name:     "muvera dprojections",
+			accessor: func(c ent.UserConfig) interface{} { return c.Multivector.MuveraConfig.DProjections },
+		},
+		{
+			name:     "muvera repetitions",
+			accessor: func(c ent.UserConfig) interface{} { return c.Multivector.MuveraConfig.Repetitions },
+		},
 	}
 
 	for _, u := range immutableFields {

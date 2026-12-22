@@ -52,6 +52,76 @@ func TestHFreshUserConfigUpdates(t *testing.T) {
 						"attempted change from \"4\" to \"8\""),
 			},
 			{
+				name: "attempting to change muvera ksim",
+				initial: ent.UserConfig{Multivector: hnsw.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: hnsw.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 16, Repetitions: 5,
+					},
+				}},
+				update: ent.UserConfig{Multivector: hnsw.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: hnsw.MuveraConfig{
+						Enabled: true, KSim: 5, DProjections: 16, Repetitions: 5,
+					},
+				}},
+				expectedError: errors.Errorf(
+					"multivector.muvera.ksim is immutable: " +
+						"attempted change from \"4\" to \"5\""),
+			},
+			{
+				name: "attempting to change muvera dprojections",
+				initial: ent.UserConfig{Multivector: hnsw.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: hnsw.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 16, Repetitions: 5,
+					},
+				}},
+				update: ent.UserConfig{Multivector: hnsw.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: hnsw.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 32, Repetitions: 5,
+					},
+				}},
+				expectedError: errors.Errorf(
+					"multivector.muvera.dprojections is immutable: " +
+						"attempted change from \"16\" to \"32\""),
+			},
+			{
+				name: "attempting to change muvera repetitions",
+				initial: ent.UserConfig{Multivector: hnsw.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: hnsw.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 16, Repetitions: 5,
+					},
+				}},
+				update: ent.UserConfig{Multivector: hnsw.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: hnsw.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 16, Repetitions: 7,
+					},
+				}},
+				expectedError: errors.Errorf(
+					"multivector.muvera.repetitions is immutable: " +
+						"attempted change from \"5\" to \"7\""),
+			},
+			{
+				name: "keeping muvera encoding parameters unchanged",
+				initial: ent.UserConfig{Multivector: hnsw.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: hnsw.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 16, Repetitions: 5,
+					},
+				}},
+				update: ent.UserConfig{Multivector: hnsw.MultivectorConfig{
+					Enabled: true,
+					MuveraConfig: hnsw.MuveraConfig{
+						Enabled: true, KSim: 4, DProjections: 16, Repetitions: 5,
+					},
+				}},
+				expectedError: nil,
+			},
+			{
 				name:          "changing maxPostingSize",
 				initial:       ent.UserConfig{MaxPostingSizeKB: 50},
 				update:        ent.UserConfig{MaxPostingSizeKB: 100},
