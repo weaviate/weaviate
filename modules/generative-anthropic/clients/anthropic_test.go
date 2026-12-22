@@ -59,6 +59,15 @@ func TestGenerate(t *testing.T) {
 			expectedResult: "John",
 		},
 		{
+			name: "when thinking precedes multiple text blocks",
+			answer: generateResponse{Content: []content{
+				{Type: "thinking"},
+				{Type: "text", Text: "Hello"},
+				{Type: "text", Text: ", John!"},
+			}},
+			expectedResult: "Hello, John!",
+		},
+		{
 			name:        "when the server has an error",
 			status:      http.StatusInternalServerError,
 			answer:      apiError("some error from the server"),
