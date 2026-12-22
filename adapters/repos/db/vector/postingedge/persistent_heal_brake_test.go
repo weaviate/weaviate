@@ -447,7 +447,12 @@ func TestPersistentHealBrakeTakesTheVectorsKeptAside(t *testing.T) {
 	assert.Zero(t, stats.BrakeOver, "arrivals that left more recent vectors than B")
 	assert.Zero(t, stats.BrakeGaveWay)
 	assert.LessOrEqual(t, stats.BrakeMostRecent, stats.BrakeCap)
-	assert.Zero(t, stats.BrakeAdmitted)
+	// What runs in the background may have been let in for a vector the
+	// settle took first: it gives that back once it finds nothing aside.
+	assert.Eventually(t, func() bool {
+		stats, _ := f.index.healStats()
+		return stats.BrakeAdmitted == 0
+	}, 10*time.Second, time.Millisecond, "what the brake let in and did not arrive is given back")
 	assert.Zero(t, stats.RecentVectors)
 	for id := range uint64(total) {
 		require.True(t, f.index.ContainsDoc(id), "doc %d", id)
