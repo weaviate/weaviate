@@ -116,6 +116,9 @@ func (s *Shard) drop() (err error) {
 				s.logFailedQueueDrop(err)
 			}
 			s.dropQueuesAfterFailedDrop(reached)
+		} else if s.teardownError() != nil {
+			// A teardown that panicked closing a queue left it registered; the drop's second close is a no-op.
+			s.unregisterLeftoverQueues()
 		}
 	}()
 
@@ -343,7 +346,7 @@ func (s *Shard) dropQueuesRound(reached map[string]struct{}) (finished bool) {
 	return true
 }
 
-// unregisterLeftoverQueues takes off the scheduler the queues of this shard a failed drop left registered.
+// unregisterLeftoverQueues takes off the scheduler the queues of this shard a failed teardown or drop left registered.
 func (s *Shard) unregisterLeftoverQueues() {
 	if s.index.scheduler == nil {
 		return
@@ -355,7 +358,7 @@ func (s *Shard) unregisterLeftoverQueues() {
 			"action": "drop_shard",
 			"class":  s.class.Class,
 			"shard":  s.name,
-		}).Warnf("unregistered queues a failed shard drop left on the scheduler: %v", ids)
+		}).Warnf("unregistered queues a failed shard teardown or drop left on the scheduler: %v", ids)
 	}
 }
 
