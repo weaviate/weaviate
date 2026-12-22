@@ -17,7 +17,7 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path"
+	"path/filepath"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -27,7 +27,6 @@ import (
 	"github.com/weaviate/weaviate/cluster/replication/changelog"
 	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/additional"
-	"github.com/weaviate/weaviate/entities/diskio"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
@@ -757,24 +756,54 @@ func (i *Index) IncomingRemoveAllAsyncReplicationTargetNodes(ctx context.Context
 func (s *Shard) filePutter(ctx context.Context,
 	filePath string,
 ) (io.WriteCloser, error) {
-	// filePath originates from an attacker-controllable cluster API URL segment,
-	// so it must be confined to the shard root before it is used, mirroring the
-	// read-side sanitization in GetFile/GetFileMetadata.
-	finalPath, err := diskio.SanitizeFilePathJoin(s.Index().Config.RootPath, filePath)
+	// filePath originates from an attacker-controllable cluster API URL segment.
+	// It uses the same data-root-relative format as the read side
+	// (GetFile/GetFileMetadata), but a write must never land outside this
+	// shard's own directory.
+	relPath, err := s.shardRelativeFilePath(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("sanitize file path %q: %w", filePath, err)
 	}
-	dir := path.Dir(finalPath)
-	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
-		return nil, fmt.Errorf("create parent folder for %s: %w", filePath, err)
+
+	// os.Root confines every path operation to the shard directory, including
+	// symlinks in intermediate directories or at the destination file, and is
+	// not subject to check-then-use races.
+	root, err := os.OpenRoot(s.path())
+	if err != nil {
+		return nil, fmt.Errorf("open shard root for %s: %w", filePath, err)
+	}
+	defer root.Close()
+
+	if dir := filepath.Dir(relPath); dir != "." {
+		if err := root.MkdirAll(dir, os.ModePerm); err != nil {
+			return nil, fmt.Errorf("create parent folder for %s: %w", filePath, err)
+		}
 	}
 
-	f, err := os.Create(finalPath)
+	f, err := root.Create(relPath)
 	if err != nil {
 		return nil, fmt.Errorf("open file %q for writing: %w", filePath, err)
 	}
 
 	return f, nil
+}
+
+// shardRelativeFilePath validates a data-root-relative file path
+// (<index>/<shard>/...) and returns it relative to the shard directory. It
+// rejects absolute paths, traversal and paths that belong to another index or
+// shard.
+func (s *Shard) shardRelativeFilePath(filePath string) (string, error) {
+	cleanFilePath := filepath.Clean(filePath)
+	if !filepath.IsLocal(cleanFilePath) {
+		return "", fmt.Errorf("file path %q is not a local relative path", filePath)
+	}
+
+	shardPrefix := filepath.Join(s.index.ID(), s.name)
+	relPath, err := filepath.Rel(shardPrefix, cleanFilePath)
+	if err != nil || relPath == "." || !filepath.IsLocal(relPath) {
+		return "", fmt.Errorf("file path %q is outside shard directory %q", filePath, shardPrefix)
+	}
+	return relPath, nil
 }
 
 // OverwriteObjects if their state didn't change in the meantime

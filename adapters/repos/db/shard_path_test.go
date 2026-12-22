@@ -75,26 +75,97 @@ func TestShardFilePutterSanitize(t *testing.T) {
 	className := "TestClassFilePutter"
 	shd, idx := testShard(t, ctx, className)
 	rootPath := idx.Config.RootPath
+	shardDir := filepath.Join(rootPath, idx.ID(), shd.Name())
+	shardPrefix := filepath.Join(idx.ID(), shd.Name())
 
-	// A relative path that traverses out of the shard root must be rejected,
-	// and nothing may be written outside the root. The cluster files endpoint
-	// forwards the URL segment verbatim, so filePutter is the write-side
-	// counterpart of the GetFile sanitization checked above.
-	escapeName := "escape-outside-root.txt"
-	wc, err := idx.IncomingFilePutter(ctx, shd.Name(), filepath.Join("..", escapeName))
-	require.Error(t, err)
-	require.Nil(t, wc)
-	_, statErr := os.Stat(filepath.Join(filepath.Dir(rootPath), escapeName))
-	require.True(t, os.IsNotExist(statErr), "file must not be written outside shard root")
+	requireRejected := func(t *testing.T, name string) {
+		t.Helper()
+		wc, err := idx.IncomingFilePutter(ctx, shd.Name(), name)
+		require.Error(t, err)
+		require.Nil(t, wc)
+	}
 
-	// An absolute path must be rejected as well.
-	wc, err = idx.IncomingFilePutter(ctx, shd.Name(), filepath.Join(t.TempDir(), "abs.txt"))
-	require.Error(t, err)
-	require.Nil(t, wc)
+	t.Run("traversal out of the data root", func(t *testing.T) {
+		escapeName := "escape-outside-root.txt"
+		requireRejected(t, filepath.Join("..", escapeName))
+		requireRejected(t, filepath.Join(shardPrefix, "..", "..", "..", escapeName))
+		_, err := os.Stat(filepath.Join(filepath.Dir(rootPath), escapeName))
+		require.True(t, os.IsNotExist(err), "file must not be written outside the data root")
+	})
 
-	// A valid relative path under the shard still works.
-	wc, err = idx.IncomingFilePutter(ctx, shd.Name(), filepath.Join(shd.Name(), "valid.txt"))
-	require.NoError(t, err)
-	require.NotNil(t, wc)
-	require.NoError(t, wc.Close())
+	t.Run("absolute path", func(t *testing.T) {
+		target := filepath.Join(t.TempDir(), "abs.txt")
+		requireRejected(t, target)
+		_, err := os.Stat(target)
+		require.True(t, os.IsNotExist(err))
+	})
+
+	t.Run("sibling collection", func(t *testing.T) {
+		requireRejected(t, filepath.Join("otherclass", "othershard", "injected.txt"))
+		_, err := os.Stat(filepath.Join(rootPath, "otherclass"))
+		require.True(t, os.IsNotExist(err), "another collection's directory must not be created")
+	})
+
+	t.Run("sibling collection with existing file", func(t *testing.T) {
+		otherDir := filepath.Join(rootPath, "victimclass", "victimshard")
+		require.NoError(t, os.MkdirAll(otherDir, 0o700))
+		victim := filepath.Join(otherDir, "data.txt")
+		require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o600))
+
+		requireRejected(t, filepath.Join("victimclass", "victimshard", "data.txt"))
+		content, err := os.ReadFile(victim)
+		require.NoError(t, err)
+		require.Equal(t, "keep", string(content), "another collection's file must not be truncated")
+	})
+
+	t.Run("sibling shard of the same collection", func(t *testing.T) {
+		requireRejected(t, filepath.Join(idx.ID(), "othershard", "injected.txt"))
+		_, err := os.Stat(filepath.Join(rootPath, idx.ID(), "othershard"))
+		require.True(t, os.IsNotExist(err))
+	})
+
+	t.Run("shard directory itself", func(t *testing.T) {
+		requireRejected(t, shardPrefix)
+		requireRejected(t, idx.ID())
+	})
+
+	t.Run("symlinked parent directory escaping the shard", func(t *testing.T) {
+		outside := t.TempDir()
+		require.NoError(t, os.Symlink(outside, filepath.Join(shardDir, "linkdir")))
+
+		requireRejected(t, filepath.Join(shardPrefix, "linkdir", "pwned.txt"))
+		requireRejected(t, filepath.Join(shardPrefix, "linkdir", "sub", "pwned.txt"))
+		entries, err := os.ReadDir(outside)
+		require.NoError(t, err)
+		require.Empty(t, entries, "nothing may be created through an escaping symlink")
+	})
+
+	t.Run("symlinked destination file escaping the shard", func(t *testing.T) {
+		victim := filepath.Join(t.TempDir(), "victim.txt")
+		require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o600))
+		require.NoError(t, os.Symlink(victim, filepath.Join(shardDir, "linkfile.txt")))
+
+		requireRejected(t, filepath.Join(shardPrefix, "linkfile.txt"))
+		content, err := os.ReadFile(victim)
+		require.NoError(t, err)
+		require.Equal(t, "keep", string(content), "file behind a symlink must not be truncated")
+	})
+
+	t.Run("valid paths inside the shard", func(t *testing.T) {
+		for _, name := range []string{
+			filepath.Join(shardPrefix, "valid.txt"),
+			filepath.Join(shardPrefix, "lsm", "objects", "segment-1.db"),
+		} {
+			wc, err := idx.IncomingFilePutter(ctx, shd.Name(), name)
+			require.NoError(t, err)
+			require.NotNil(t, wc)
+			_, err = wc.Write([]byte("data"))
+			require.NoError(t, err)
+			require.NoError(t, wc.Close())
+
+			content, err := os.ReadFile(filepath.Join(rootPath, name))
+			require.NoError(t, err)
+			require.Equal(t, "data", string(content))
+		}
+	})
 }
