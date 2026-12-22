@@ -1226,6 +1226,14 @@ func testSavedObjectCount(t *testing.T, walReuse int64) {
 		require.NoError(t, os.WriteFile(countFile, buf, 0o644))
 		requireNotSaved(t)
 	})
+	t.Run("a flipped count byte is ignored", func(t *testing.T) {
+		require.NoError(t, writeObjectCount(idx.path(), shard.name, 7))
+		buf, err := os.ReadFile(countFile)
+		require.NoError(t, err)
+		buf[1] ^= 1
+		require.NoError(t, os.WriteFile(countFile, buf, 0o644))
+		requireNotSaved(t)
+	})
 	t.Run("a torn file is ignored", func(t *testing.T) {
 		require.NoError(t, os.WriteFile(countFile, []byte{1, 2, 3}, 0o644))
 		requireNotSaved(t)
