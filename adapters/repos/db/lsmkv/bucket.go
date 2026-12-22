@@ -1936,7 +1936,10 @@ func (b *Bucket) Shutdown(ctx context.Context) (err error) {
 		// one may leave open handles, and the claim is what makes a re-open
 		// over them refuse up front instead of racing a still-live instance
 		// (see the claim in NewBucket). A retried or restart shutdown clears
-		// it once the teardown actually finishes.
+		// it once the teardown actually finishes. A panic leaves err nil.
+		if r := recover(); r != nil {
+			panic(r)
+		}
 		if err != nil {
 			return
 		}
