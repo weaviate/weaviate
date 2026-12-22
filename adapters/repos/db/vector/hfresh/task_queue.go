@@ -171,6 +171,13 @@ func (tq *TaskQueue) Register() error {
 }
 
 func (tq *TaskQueue) Close(ctx context.Context) error {
+	// Drain every producer before closing any writer: workers can enqueue
+	// follow-up tasks into another queue or their own. These tasks are flushed
+	// below and replayed when the index reopens.
+	for _, q := range []*queue.DiskQueue{tq.analyzeQueue.DiskQueue, tq.splitQueue, tq.reassignQueue, tq.mergeQueue} {
+		q.Unregister(ctx)
+	}
+
 	var errs []error
 	if err := tq.Flush(); err != nil {
 		errs = append(errs, errors.Wrap(err, "failed to flush task queue before close"))
