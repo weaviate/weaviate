@@ -13,14 +13,25 @@ package db
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/compact"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 )
+
+func hnswCommitLogDir(t *testing.T, s *Shard) string {
+	t.Helper()
+	dirs, err := filepath.Glob(filepath.Join(s.path(), "*.hnsw.commitlog.d"))
+	require.NoError(t, err)
+	require.Len(t, dirs, 1)
+	return dirs[0]
+}
 
 func TestShard_CycleCallbacksAreFencedOnAFailedUnregister(t *testing.T) {
 	type groups struct {
@@ -74,6 +85,71 @@ func TestShard_CycleCallbacksAreFencedOnAFailedUnregister(t *testing.T) {
 			g.outer.CycleCallback(func() bool { return false })
 
 			require.Zero(t, runs.Load())
+		})
+	}
+}
+
+// failingDropVectorIndex drops the wrapped index, then fails.
+type failingDropVectorIndex struct{ VectorIndex }
+
+func (f failingDropVectorIndex) Drop(ctx context.Context) error {
+	if err := f.VectorIndex.Drop(ctx); err != nil {
+		return err
+	}
+	return errors.New("injected vector index drop failure")
+}
+
+func TestShard_RecreateIsRefusedWhileAFailedDropsCallbackIsStillRunning(t *testing.T) {
+	dropLocal := func(_ *testing.T, f recreatableShard) error { return f.index.DropLocalShard(f.name) }
+	recreateLocal := func(f recreatableShard) error {
+		_, release, err := f.index.getOrInitShard(testCtx(), f.name)
+		if err == nil {
+			release()
+		}
+		return err
+	}
+	tests := []struct {
+		name        string
+		drop        func(t *testing.T, f recreatableShard) error
+		wantDropErr bool
+		recreate    func(f recreatableShard) error
+	}{
+		{name: "drop local shard", drop: dropLocal, wantDropErr: true, recreate: recreateLocal},
+		{name: "vector index drop fails", drop: func(t *testing.T, f recreatableShard) error {
+			replaceLegacyVectorIndex(t, f.shard, func(v VectorIndex) VectorIndex { return failingDropVectorIndex{VectorIndex: v} })
+			return dropLocal(t, f)
+		}, wantDropErr: true, recreate: recreateLocal},
+		{name: "class drop", drop: func(_ *testing.T, f recreatableShard) error {
+			return f.migrator.DropClass(testCtx(), f.class.Class, false)
+		}, recreate: func(f recreatableShard) error { return f.migrator.AddClass(testCtx(), f.class) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRecreatableShard(t)
+			dir := hnswCommitLogDir(t, f.shard)
+
+			started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			first := true
+			f.shard.cycleCallbacks.vectorCommitLoggerCallbacks.Register("long-running maintenance", func(cyclemanager.ShouldAbortCallback) bool {
+				if !first {
+					return false
+				}
+				first = false
+				close(started)
+				<-release
+				_, err := compact.NewCompactor(compact.DefaultCompactorConfig(dir), f.index.logger).RunCycle(func() bool { return false })
+				close(finished)
+				return err == nil
+			})
+			<-started
+			dropErr := tt.drop(t, f)
+
+			err := tt.recreate(f)
+			close(release)
+			<-finished
+
+			require.Equal(t, tt.wantDropErr, dropErr != nil, dropErr)
+			require.Error(t, err)
 		})
 	}
 }
