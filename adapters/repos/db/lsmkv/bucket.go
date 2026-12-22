@@ -284,7 +284,7 @@ type Bucket struct {
 	// be read sequentially. Set via WithSequentialAccess for snapshot buckets.
 	sequentialAccess bool
 
-	shutdownHook func(err error)
+	shutdownHook func()
 }
 
 // bucketCreator satisfies BucketCreator without being a Bucket itself: a Bucket
@@ -1866,7 +1866,11 @@ func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previo
 		if i%contextCheckInterval == 0 && ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		if !b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments) {
+		exists, err := b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments)
+		if err != nil {
+			return 0, err
+		}
+		if !exists {
 			netCount++
 		}
 	}
@@ -1875,7 +1879,11 @@ func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previo
 		if i%contextCheckInterval == 0 && ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		if b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments) {
+		exists, err := b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments)
+		if err != nil {
+			return 0, err
+		}
+		if exists {
 			netCount--
 		}
 	}
@@ -1883,24 +1891,25 @@ func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previo
 	return netCount, nil
 }
 
-func (b *Bucket) existsOnDiskAndPreviousMemtable(previous *countStats, key []byte, segments []Segment) bool {
+// existsOnDiskAndPreviousMemtable fails where the disk cannot answer, so that
+// Count is never off by a key it took as new.
+func (b *Bucket) existsOnDiskAndPreviousMemtable(previous *countStats, key []byte, segments []Segment) (bool, error) {
 	// exists in the previous memtable
 	if previous.hasUpsert(key) {
-		return true
+		return true, nil
 	}
 	// deleted in the previous memtable
 	if previous.hasTombstone(key) {
-		return false
+		return false, nil
 	}
 	// check on disk
 	if _, err := b.disk.getWithSegmentList(key, segments); err != nil {
 		if lsmkv.IsDeletedOrNotFound(err) {
-			return false
+			return false, nil
 		}
-		// assumes it does not exist in case of error
-		return false
+		return false, fmt.Errorf("count: look up a key on disk: %w", err)
 	}
-	return true
+	return true, nil
 }
 
 func (b *Bucket) Shutdown(ctx context.Context) (err error) {
@@ -1936,12 +1945,15 @@ func (b *Bucket) Shutdown(ctx context.Context) (err error) {
 		// one may leave open handles, and the claim is what makes a re-open
 		// over them refuse up front instead of racing a still-live instance
 		// (see the claim in NewBucket). A retried or restart shutdown clears
-		// it once the teardown actually finishes.
-		if b.shutdownHook != nil {
-			b.shutdownHook(err)
+		// it once the teardown actually finishes. A panic leaves err nil.
+		if r := recover(); r != nil {
+			panic(r)
 		}
 		if err != nil {
 			return
+		}
+		if b.shutdownHook != nil {
+			b.shutdownHook()
 		}
 		// read at exit, not on entry: a concurrent ReplaceBuckets may still move the bucket
 		b.flushLock.RLock()
