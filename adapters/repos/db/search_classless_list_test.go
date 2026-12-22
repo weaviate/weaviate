@@ -15,8 +15,10 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"math/rand/v2"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/assert"
@@ -25,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/router"
 	routerTypes "github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -101,6 +104,16 @@ func (s *hookedShard) ObjectSearch(ctx context.Context, limit int, filters *filt
 	}
 	defer s.after()
 	return s.ShardLike.ObjectSearch(ctx, limit, filters, keywordRanking, sort, cursor, addl, properties)
+}
+
+func (s *hookedShard) ObjectVectorSearch(ctx context.Context, searchVectors []models.Vector, targetVectors []string,
+	targetDist float32, limit int, filters *filters.LocalFilter, sort []filters.Sort, groupBy *searchparams.GroupBy,
+	addl additional.Properties, targetCombination *dto.TargetCombination, properties []string,
+	indexParams *searchparams.VectorIndexParams,
+) ([]*storobj.Object, []float32, error) {
+	defer s.after()
+	return s.ShardLike.ObjectVectorSearch(ctx, searchVectors, targetVectors, targetDist, limit, filters, sort, groupBy,
+		addl, targetCombination, properties, indexParams)
 }
 
 func TestObjectSearchWithoutClass(t *testing.T) {
@@ -214,6 +227,55 @@ type panickingRouter struct{ routerTypes.Router }
 
 func (panickingRouter) BuildReadRoutingPlan(routerTypes.RoutingPlanBuildOptions) (routerTypes.ReadRoutingPlan, error) {
 	panic(errRouterPanicked)
+}
+
+// Shards answer in any order, yet a page boundary inside a run of equal sort
+// values must not move between offsets.
+func TestObjectSearchPagesStably(t *testing.T) {
+	const n = 24
+	classes := []*models.Class{listClass("A", schema.DataTypeText), listClass("B", schema.DataTypeText)}
+	var objs []listedObject
+	for id := range n {
+		objs = append(objs, listedObject{class: classes[id%2].Class, id: id, name: "same"})
+	}
+	db := listObjectsDB(t, multiShardState(), classes, objs)
+	for _, c := range classes {
+		hookShards(t, db.GetIndex(t.Context(), schema.ClassName(c.Class)), func() error { return nil },
+			func() { time.Sleep(time.Duration(rand.IntN(5)) * time.Millisecond) })
+	}
+
+	for name, sort := range map[string][]filters.Sort{"unsorted": nil, "sorted": sortByName} {
+		t.Run(name, func(t *testing.T) {
+			all, err := db.ObjectSearch(t.Context(), 0, n, nil, sort, additional.Properties{}, "")
+			require.NoError(t, err)
+			require.Len(t, all, n)
+			for range 10 {
+				var paged []strfmt.UUID
+				for offset := 0; offset < n; offset += 5 {
+					res, err := db.ObjectSearch(t.Context(), offset, 5, nil, sort, additional.Properties{}, "")
+					require.NoError(t, err)
+					paged = append(paged, listedIDs(res)...)
+				}
+				require.Equal(t, listedIDs(all), paged)
+			}
+		})
+	}
+
+	t.Run("sorted vector search", func(t *testing.T) {
+		var first []*storobj.Object
+		for range 10 {
+			res, _, err := db.GetIndex(t.Context(), "A").objectVectorSearch(t.Context(), []models.Vector{[]float32{1, 2, 3}},
+				[]string{""}, 0, n, nil, sortByName, nil, additional.Properties{}, nil, "", nil, nil, nil)
+			require.NoError(t, err)
+			require.Len(t, res, n/2)
+			if first == nil {
+				first = res
+			}
+			for i := range res {
+				require.Equal(t, first[i].ID(), res[i].ID(), "the same query changed its order")
+			}
+		}
+	})
 }
 
 // A sort is not validated against collections lacking the tenant, and a failed
