@@ -765,6 +765,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		migrator,
 		appState.ClusterService.SchemaReader(),
 		appState.Logger, backup.RestoreClassDir(dataPath),
+		backup.ReleaseRestoreAttempt(dataPath),
 	)
 
 	offloadmod, _ := appState.Modules.OffloadBackend("offload-s3")
@@ -1431,6 +1432,9 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 	backupScheduler := startBackupScheduler(appState)
 	// Lets a DELETE landing on a non-coordinator cancel the create via abort fan-out.
 	appState.BackupManager.SetCoordinatorCanceller(backupScheduler)
+	// The data path is where participants stage (the backup modules' SourceDataPath) and RESTORE_CLASS adopts from.
+	appState.BackupManager.StartRestoreAttemptJanitor(serverShutdownCtx, appState.ServerConfig.Config.Persistence.DataPath,
+		clients.NewClusterBackups(appState.ClusterHttpClient), appState.Cluster, appState.ClusterService.Raft)
 	setupBackupHandlers(api, backupScheduler, appState.ServerConfig.Config.Authorization.Rbac, appState.Metrics, appState.Logger)
 	exportScheduler := startExportScheduler(appState)
 	setupExportHandlers(api, exportScheduler, appState.Metrics, appState.Logger)
@@ -1776,8 +1780,10 @@ func startBackupScheduler(appState *state.State) *backup.Scheduler {
 		clients.NewClusterBackups(appState.ClusterHttpClient),
 		appState.DB, dedupeMode, dedupePlanner, userLister, roleLister, appState.Modules,
 		membership{appState.Cluster, appState.ClusterService},
+		appState.Cluster.LocalName(),
 		appState.SchemaManager,
 		rbac.StaticAPIKeyUsers(appState.ServerConfig.Config.Authentication),
+		appState.ClusterService.Raft,
 		appState.ClusterService.Raft,
 		appState.NamespacesController,
 		appState.Logger,

@@ -635,6 +635,7 @@ type fakeCoordinator struct {
 	// nil unless a test sets one. A cluster with neither RBAC nor dynamic users
 	// has none.
 	rolesAndUsers rolesAndUsersRestorer
+	attemptEnder  recordingAttemptEnder
 }
 
 func newFakeCoordinator(resolver NodeResolver) *fakeCoordinator {
@@ -698,7 +699,7 @@ func newFakeNodeResolver(nodes []string) *fakeNodeResolver {
 }
 
 func (fc *fakeCoordinator) coordinator() *coordinator {
-	c := newCoordinator(&fc.selector, &fc.client, &fc.schema, fc.log, fc.nodeResolver, nil, fc.rolesAndUsers, nil)
+	c := newCoordinator(&fc.selector, &fc.client, &fc.schema, fc.log, fc.nodeResolver, nil, fc.rolesAndUsers, nil, &fc.attemptEnder, "coordinator-node")
 	c.timeoutNextRound = time.Millisecond * 200
 	return c
 }
@@ -1653,4 +1654,30 @@ func TestCoordinatorCommitPollsQuicklyAtFirst(t *testing.T) {
 	assert.Less(t, time.Since(start), 2*time.Second)
 	assert.Equal(t, backup.Transferred, c.descriptor.Status)
 	fc.client.AssertNumberOfCalls(t, "Status", 3)
+}
+
+func TestAbortAllBoundsEachNodeAndOutlivesTheCaller(t *testing.T) {
+	var (
+		ctxs []context.Context
+		errs []error
+	)
+	client := &fakeClient{}
+	client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		ctxs = append(ctxs, args.Get(0).(context.Context))
+		errs = append(errs, ctxs[len(ctxs)-1].Err())
+	})
+	logger, _ := test.NewNullLogger()
+	c := newCoordinator(&fakeSelector{}, client, &fakeSchemaManger{}, logger, newFakeNodeResolver(nil), nil, nil, nil, nil, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	c.abortAll(ctx, &AbortRequest{Method: OpRestore, ID: "1"}, map[string]string{"N1": "h1", "N2": "h2"})
+
+	require.Len(t, ctxs, 2)
+	assert.Equal(t, []error{nil, nil}, errs)
+	for _, ctx := range ctxs {
+		_, ok := ctx.Deadline()
+		assert.True(t, ok)
+	}
+	assert.NotSame(t, ctxs[0], ctxs[1])
 }

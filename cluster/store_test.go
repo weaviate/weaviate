@@ -214,7 +214,7 @@ func TestStoreApply(t *testing.T) {
 			resp: Response{Error: nil},
 			doBefore: func(m *MockStore) {
 				m.parser.On("ParseClass", mock.Anything).Return(nil)
-				m.indexer.On("RestoreClassDir", cls.Class).Return(nil)
+				m.indexer.On("RestoreClassDir", cls.Class, "").Return(nil)
 				m.indexer.On("AddClass", mock.Anything).Return(nil)
 				m.indexer.On("TriggerSchemaUpdateCallbacks").Return()
 			},
@@ -1268,7 +1268,7 @@ func TestStoreApply(t *testing.T) {
 			resp: Response{Error: nil},
 			doBefore: func(m *MockStore) {
 				m.parser.On("ParseClass", mock.Anything).Return(nil)
-				m.indexer.On("RestoreClassDir", cls.Class).Return(nil)
+				m.indexer.On("RestoreClassDir", cls.Class, "").Return(nil)
 				m.indexer.On("AddClass", mock.Anything).Return(nil)
 				m.indexer.On("TriggerSchemaUpdateCallbacks").Return()
 			},
@@ -2246,4 +2246,35 @@ func reindexTitleTaskCmd(t *testing.T, class string) *cmd.ApplyRequest {
 	})
 	require.NoError(t, err)
 	return &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DISTRIBUTED_TASK_ADD, SubCommand: sub}
+}
+
+func TestStoreApply_RestoreAttemptAdoptsBeforeItsEnd(t *testing.T) {
+	for _, lastAppliedIndexDB := range []uint64{0, 5} {
+		t.Run(fmt.Sprintf("db applied up to %d", lastAppliedIndexDB), func(t *testing.T) {
+			m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort())
+			m.store.lastAppliedIndexToDB.Store(lastAppliedIndexDB)
+			var calls []string
+			m.parser.On("ParseClass", mock.Anything).Return(nil)
+			m.indexer.On("AddClass", mock.Anything).Return(nil).Maybe()
+			m.indexer.On("TriggerSchemaUpdateCallbacks").Return().Maybe()
+			m.indexer.On("RestoreClassDir", "C1", restoreAttemptID).Return(nil).Once().
+				Run(func(mock.Arguments) { calls = append(calls, "adopt") })
+			m.indexer.On("ReleaseRestoreAttempt", restoreAttemptID).Return(nil).Once().
+				Run(func(mock.Arguments) { calls = append(calls, "release") })
+			ss := &sharding.State{Physical: map[string]sharding.Physical{"S1": {Name: "S1", BelongsToNodes: []string{"Node-1"}}}}
+
+			for i, data := range [][]byte{
+				cmdAsBytes("C1", cmd.ApplyRequest_TYPE_RESTORE_CLASS,
+					cmd.AddClassRequest{Class: &models.Class{Class: "C1"}, State: ss, RestoreAttemptID: restoreAttemptID}, nil),
+				cmdAsBytes("", cmd.ApplyRequest_TYPE_RESTORE_ATTEMPT_DONE, cmd.RestoreAttemptDoneRequest{AttemptID: restoreAttemptID}, nil),
+			} {
+				resp, ok := m.store.Apply(&raft.Log{Index: uint64(i + 1), Data: data}).(Response)
+				require.True(t, ok)
+				require.NoError(t, resp.Error)
+			}
+
+			assert.Equal(t, []string{"adopt", "release"}, calls)
+			m.indexer.AssertExpectations(t)
+		})
+	}
 }
