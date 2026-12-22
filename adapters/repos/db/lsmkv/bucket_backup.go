@@ -74,6 +74,11 @@ func (b *Bucket) listFiles(bucketRoot, basePath string) ([]string, error) {
 			continue
 		}
 
+		// Also live-writable bolt state; a missing file is recreated on open.
+		if entry.Name() == cleanupDbFileName {
+			continue
+		}
+
 		files = append(files, path.Join(basePath, entry.Name()))
 	}
 

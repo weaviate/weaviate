@@ -466,7 +466,7 @@ func TestReplicaTransferCarriesTheDynamicUpgrade(t *testing.T) {
 
 // The flat index's metadata is a bbolt file written in place. A replica snapshot
 // that hard-links it shares the live inode, so a metadata write during the
-// transfer tears what the target receives. It must stage a copy, as backups do.
+// transfer can fail the target's checksum. It must stage a copy, as backups do.
 func TestReplicaSnapshotCopiesFlatMetadata(t *testing.T) {
 	duc := dynamicent.UserConfig{}
 	duc.SetDefaults()
