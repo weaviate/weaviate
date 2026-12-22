@@ -1767,6 +1767,25 @@ func TestObjectCounter(t *testing.T) {
 		})
 	}
 
+	t.Run("a freeze round trip between passes leaves no stale count", func(t *testing.T) {
+		requireCounts(t, 6)
+		// activated and written, then uploaded while loaded, as a freeze does
+		loaded, err := idx.initShard(ctx, name, idx.getClass(), nil, true, true)
+		require.NoError(t, err)
+		live := underlyingShard(t, loaded)
+		require.NoError(t, live.PutObject(ctx, createRandomObjects(rand.New(rand.NewSource(3)), className, 1, 4)[0]))
+		require.NoError(t, live.store.WriteWALs())
+		dir := shardPath(idx.path(), name)
+		uploaded := t.TempDir()
+		require.NoError(t, os.CopyFS(uploaded, os.DirFS(dir)))
+		require.NoError(t, loaded.Shutdown(ctx))
+		// unfrozen to COLD, from the upload
+		require.NoError(t, os.RemoveAll(dir))
+		require.NoError(t, os.CopyFS(dir, os.DirFS(uploaded)))
+		requireCounts(t, 0, name)
+		requireCounts(t, 7)
+	})
+
 	t.Run("a FROZEN tenant is not counted", func(t *testing.T) {
 		statuses[name] = models.TenantActivityStatusFROZEN
 		counter.pass(time.Now().Add(time.Minute))
