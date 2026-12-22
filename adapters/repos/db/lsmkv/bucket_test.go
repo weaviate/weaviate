@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -1375,7 +1376,12 @@ func TestBucketRoaringSetRangeStrategyConsistentViewUsingReader(t *testing.T) {
 // strategy and with usage of ReaderRoaringSetRange. See other test for detailed comments.
 func TestBucketRoaringSetRangeStrategyConsistentViewUsingReaderInMemo(t *testing.T) {
 	t.Parallel()
+	// reader1 stays open while later readers open, which hangs once a merge's
+	// real-clock wait expires; synctest's clock stands still while the test runs.
+	synctest.Test(t, testBucketRoaringSetRangeStrategyConsistentViewUsingReaderInMemo)
+}
 
+func testBucketRoaringSetRangeStrategyConsistentViewUsingReaderInMemo(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 
 	key1 := uint64(1)
