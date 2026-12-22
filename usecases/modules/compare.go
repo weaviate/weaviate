@@ -15,6 +15,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/weaviate/weaviate/entities/additional"
@@ -41,7 +43,15 @@ func reVectorize(ctx context.Context,
 		return true, nil, nil, nil
 	}
 
-	shouldReVectorize, oldObject := reVectorizeEmbeddings(ctx, cfg, mod, object, class, sourceProperties, findObjectFn)
+	shouldReVectorize, oldObject := reVectorizeEmbeddings(
+		ctx,
+		cfg,
+		mod,
+		object,
+		class,
+		sourceProperties,
+		findObjectFn,
+	)
 	if shouldReVectorize {
 		return shouldReVectorize, nil, nil, nil
 	}
@@ -82,7 +92,14 @@ func reVectorizeMulti(ctx context.Context,
 		return true, nil, nil, nil
 	}
 
-	shouldReVectorize, oldObject := reVectorizeEmbeddings(ctx, cfg, mod, object, class, sourceProperties, findObjectFn)
+	shouldReVectorize, oldObject := reVectorizeEmbeddings(ctx,
+		cfg,
+		mod,
+		object,
+		class,
+		sourceProperties,
+		findObjectFn,
+	)
 	if shouldReVectorize {
 		return shouldReVectorize, nil, nil, nil
 	}
@@ -129,8 +146,16 @@ func renderSourceValue(v any) string {
 			return renderJSON(shaped)
 		}
 		return renderJSON(val)
-	case []any, []map[string]any, []float64, []int, []int64, []bool, []string, []time.Time,
-		*models.GeoCoordinates, *models.PhoneNumber:
+	case []any,
+		[]map[string]any,
+		[]float64,
+		[]int,
+		[]int64,
+		[]bool,
+		[]string,
+		[]time.Time,
+		*models.GeoCoordinates,
+		*models.PhoneNumber:
 		// Arrays, objects, geo and phone values are compared as JSON. []time.Time
 		// marshals to the same strings a date array reads back from disk.
 		// Single dates compare at second precision because that is what gets
@@ -162,14 +187,7 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 		return true, nil
 	}
 
-	type compareProps struct {
-		Name       string
-		IsArray    bool
-		IsBlobHash bool
-		// Generic marks a non-text source property, compared via renderSourceValue.
-		Generic bool
-	}
-	propsToCompare := make([]compareProps, 0)
+	propsToCompare := make([]propertyDescriptor, 0)
 
 	var sourcePropsSet map[string]struct{} = nil
 	if len(sourceProperties) > 0 {
@@ -204,20 +222,29 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 		}
 
 		if prop.DataType[0] == schema.DataTypeText.String() && textProps {
-			propsToCompare = append(propsToCompare, compareProps{Name: prop.Name, IsArray: false})
+			propsToCompare = append(propsToCompare, propertyDescriptor{
+				Name:        prop.Name,
+				DataType:    schema.DataTypeText,
+				IsTextArray: false,
+			})
 			continue
 		}
 
 		if prop.DataType[0] == schema.DataTypeTextArray.String() && textProps {
-			propsToCompare = append(propsToCompare, compareProps{Name: prop.Name, IsArray: true})
+			propsToCompare = append(propsToCompare, propertyDescriptor{
+				Name:        prop.Name,
+				DataType:    schema.DataTypeTextArray,
+				IsTextArray: true,
+			})
 			continue
 		}
 
 		if _, ok := mediaPropsSet[prop.Name]; ok {
-			propsToCompare = append(propsToCompare, compareProps{
-				Name:       prop.Name,
-				IsArray:    schema.IsArrayDataType(prop.DataType),
-				IsBlobHash: schema.IsBlobHashDataType(prop.DataType),
+			propsToCompare = append(propsToCompare, propertyDescriptor{
+				Name:        prop.Name,
+				DataType:    schema.DataType(prop.DataType[0]),
+				IsTextArray: schema.IsArrayDataType(prop.DataType),
+				IsBlobHash:  schema.IsBlobHashDataType(prop.DataType),
 			})
 			continue
 		}
@@ -226,7 +253,7 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 		// for blobHash the stored value is a hash, so compare hashes. Modules that
 		// do not vectorize text never see blobs, unless source properties list them.
 		if (textProps || sourcePropsSet != nil) && schema.IsBlobLikeDataType(prop.DataType) {
-			propsToCompare = append(propsToCompare, compareProps{
+			propsToCompare = append(propsToCompare, propertyDescriptor{
 				Name:       prop.Name,
 				IsBlobHash: schema.IsBlobHashDataType(prop.DataType),
 			})
@@ -237,10 +264,20 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 		// objects and their arrays) get vectorized too, so compare them as well.
 		if sourcePropsSet != nil {
 			switch schema.DataType(prop.DataType[0]) {
-			case schema.DataTypeInt, schema.DataTypeNumber, schema.DataTypeBoolean, schema.DataTypeDate,
-				schema.DataTypeIntArray, schema.DataTypeNumberArray, schema.DataTypeBooleanArray, schema.DataTypeDateArray,
-				schema.DataTypeObject, schema.DataTypeObjectArray:
-				propsToCompare = append(propsToCompare, compareProps{Name: prop.Name, Generic: true})
+			case schema.DataTypeInt,
+				schema.DataTypeNumber,
+				schema.DataTypeBoolean,
+				schema.DataTypeDate,
+				schema.DataTypeIntArray,
+				schema.DataTypeNumberArray,
+				schema.DataTypeBooleanArray,
+				schema.DataTypeDateArray,
+				schema.DataTypeObject,
+				schema.DataTypeObjectArray:
+				propsToCompare = append(propsToCompare, propertyDescriptor{
+					Name:      prop.Name,
+					IsNotText: true,
+				})
 			default:
 			}
 		}
@@ -282,47 +319,107 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 			continue
 		}
 
-		if propStruct.Generic {
-			// Compare as strings so different Go types for the same value match.
-			if renderSourceValue(valOld) != renderSourceValue(valNew) {
-				return true, nil
-			}
-			continue
-		}
-
-		if propStruct.IsArray {
-			// empty strings do not have type information saved with them - the new value can also come from disk if
-			// an update happens
-			if _, ok := valOld.([]any); ok && len(valOld.([]any)) == 0 {
-				valOld = []string{}
-			}
-			if _, ok := valNew.([]any); ok && len(valNew.([]any)) == 0 {
-				valNew = []string{}
-			}
-
-			if len(valOld.([]string)) != len(valNew.([]string)) {
-				return true, nil
-			}
-			for i, val := range valOld.([]string) {
-				if val != valNew.([]string)[i] {
-					return true, nil
-				}
-			}
-		} else {
-			// For BlobHash properties, the stored (old) value is a hash while
-			// the incoming (new) value is the raw base64 data. Hash the new
-			// value so we compare hashes consistently.
-			if propStruct.IsBlobHash {
-				if newStr, ok := valNew.(string); ok {
-					if !schema.IsLikelySHA256Hash(newStr) {
-						valNew = schema.HashBlob(newStr)
-					}
-				}
-			}
-			if valOld != valNew {
-				return true, nil
-			}
+		if propertyChanged(propStruct, valOld, valNew) {
+			return true, nil
 		}
 	}
 	return false, oldObject
+}
+
+type propertyDescriptor struct {
+	Name        string
+	DataType    schema.DataType
+	IsTextArray bool
+	IsBlobHash  bool
+	// IsNotText marks a non-text source property, compared via renderSourceValue.
+	IsNotText bool
+}
+
+func propertyChanged(propStruct propertyDescriptor, valOld, valNew any) bool {
+	if propStruct.IsNotText {
+		// Compare as strings so different Go types for the same value match.
+		if renderSourceValue(valOld) != renderSourceValue(valNew) {
+			return true
+		}
+		return false
+	}
+
+	if propStruct.IsTextArray {
+		// empty strings do not have type information saved with them - the new value can also come from disk if
+		// an update happens
+		if _, ok := valOld.([]any); ok && len(valOld.([]any)) == 0 {
+			valOld = []string{}
+		}
+		if _, ok := valNew.([]any); ok && len(valNew.([]any)) == 0 {
+			valNew = []string{}
+		}
+
+		if len(valOld.([]string)) != len(valNew.([]string)) {
+			return true
+		}
+		for i, val := range valOld.([]string) {
+			if val != valNew.([]string)[i] {
+				return true
+			}
+		}
+	} else {
+		// For BlobHash properties, the stored (old) value is a hash while
+		// the incoming (new) value is the raw base64 data. Hash the new
+		// value so we compare hashes consistently.
+		if propStruct.IsBlobHash {
+			// TODO(dyma): the hash of the blob property should be calculated before
+			// The valNew that we calculate here is lost work.
+			if newStr, ok := valNew.(string); ok {
+				if !schema.IsLikelySHA256Hash(newStr) {
+					valNew = schema.HashBlob(newStr)
+				}
+			}
+		}
+		if valOld != valNew {
+			return true
+		}
+	}
+	return false
+}
+
+// This is what we need to do, high level:
+// 1. Collect all properties that are vectorized for the object (across all modules)
+// 2. Compare each of these properties for objNew and objOld. Mark changed properties and vectors that need to be updated.
+// 3. Update each vector.
+func propertyChanged2(desc propertyDescriptor, v1, v2 any) bool {
+	if desc.DataType == schema.DataTypeBlobHash {
+		s2, ok := v2.(string)
+		if ok {
+			// TODO(dyma): should we store the generated blob hash?
+			// Yes, because we don't want to do the job twice.
+			// But we need to keep the original around for generating the vector.
+			v2 = schema.HashBlob(s2)
+		}
+	}
+	switch v1 := v1.(type) {
+	case nil, string, int, float64, bool:
+		// TODO(dyma): should I check the data type for NIL?
+		// TODO(dyma): consider adding all number types because who knows
+		return v1 != v2
+	case []string:
+		return !equalSlice(v1, v2)
+	case []float64:
+		return !equalSlice(v1, v2)
+	case map[string]any:
+		// TODO(dyma): walk
+		return equalMap(v1, v2)
+	}
+	return false
+}
+
+func equalSlice[S ~[]E, E comparable](s1 S, v any) bool {
+	s2, ok := v.(S)
+	return ok && slices.Equal(s1, s2)
+}
+
+func equalMap(m1 map[string]any, v any) bool {
+	m2, ok := v.(map[string]any)
+	return ok && maps.EqualFunc(m1, m2, func(v1, v2 any) bool {
+		return propertyChanged2(propertyDescriptor{}, v1, v2)
+	})
 }
