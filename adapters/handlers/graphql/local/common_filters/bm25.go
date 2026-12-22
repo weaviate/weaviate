@@ -66,8 +66,16 @@ func GenerateBM25SearchOperatorFields(prefixName string) *graphql.InputObjectFie
 	}
 }
 
+// ValidateMinimumOrTokensMatch rejects values that cannot represent a token count.
+func ValidateMinimumOrTokensMatch(value int) error {
+	if value < 0 {
+		return fmt.Errorf("minimumOrTokensMatch must be greater than or equal to 0")
+	}
+	return nil
+}
+
 // ExtractBM25
-func ExtractBM25(source map[string]interface{}, explainScore bool) searchparams.KeywordRanking {
+func ExtractBM25(source map[string]interface{}, explainScore bool) (searchparams.KeywordRanking, error) {
 	var args searchparams.KeywordRanking
 
 	p, ok := source["properties"]
@@ -93,8 +101,11 @@ func ExtractBM25(source map[string]interface{}, explainScore bool) searchparams.
 		args.SearchOperator = operator["operator"].(string)
 		if operator["minimumOrTokensMatch"] != nil {
 			args.MinimumOrTokensMatch = int(operator["minimumOrTokensMatch"].(int))
+			if err := ValidateMinimumOrTokensMatch(args.MinimumOrTokensMatch); err != nil {
+				return searchparams.KeywordRanking{}, err
+			}
 		}
 	}
 
-	return args
+	return args, nil
 }

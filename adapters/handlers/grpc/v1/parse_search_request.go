@@ -122,6 +122,9 @@ func (p *Parser) Search(req *pb.SearchRequest, config *config.Config) (dto.GetPa
 		if bm25.SearchOperator != nil {
 			if bm25.SearchOperator.MinimumOrTokensMatch != nil {
 				out.KeywordRanking.MinimumOrTokensMatch = int(*bm25.SearchOperator.MinimumOrTokensMatch)
+				if err := common_filters.ValidateMinimumOrTokensMatch(out.KeywordRanking.MinimumOrTokensMatch); err != nil {
+					return dto.GetParams{}, err
+				}
 			}
 			out.KeywordRanking.SearchOperator = bm25.SearchOperator.Operator.String()
 		}
@@ -351,6 +354,9 @@ func (p *Parser) Search(req *pb.SearchRequest, config *config.Config) (dto.GetPa
 		if hs.Bm25SearchOperator != nil {
 			if hs.Bm25SearchOperator.MinimumOrTokensMatch != nil {
 				out.HybridSearch.MinimumOrTokensMatch = int(*hs.Bm25SearchOperator.MinimumOrTokensMatch)
+				if err := common_filters.ValidateMinimumOrTokensMatch(out.HybridSearch.MinimumOrTokensMatch); err != nil {
+					return dto.GetParams{}, err
+				}
 			}
 			out.HybridSearch.SearchOperator = hs.Bm25SearchOperator.Operator.String()
 		}

@@ -64,3 +64,66 @@ func TestHybrid(t *testing.T) {
 		})
 	}
 }
+
+func TestHybridRejectsNegativeMinimumOrTokensMatch(t *testing.T) {
+	for _, minimum := range []int{-1, -5} {
+		_, _, err := ExtractHybridSearch(map[string]interface{}{
+			"bm25SearchOperator": map[string]interface{}{
+				"operator":             SearchOperatorOr,
+				"minimumOrTokensMatch": minimum,
+			},
+		}, false)
+		require.EqualError(t, err, "minimumOrTokensMatch must be greater than or equal to 0")
+	}
+}
+
+func TestHybridSparseSearchMinimumOrTokensMatch(t *testing.T) {
+	tests := []struct {
+		name    string
+		minima  []int
+		wantErr bool
+	}{
+		{name: "negative first operand", minima: []int{-1, 2}, wantErr: true},
+		{name: "negative later operand", minima: []int{0, -1}, wantErr: true},
+		{name: "zero and positive operands", minima: []int{0, 2}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			operands := make([]interface{}, 0, len(tt.minima))
+			for _, minimum := range tt.minima {
+				operands = append(operands, map[string]interface{}{
+					"weight": float64(1),
+					"sparseSearch": map[string]interface{}{
+						"query": "apple banana",
+						"searchOperator": map[string]interface{}{
+							"operator":             SearchOperatorOr,
+							"minimumOrTokensMatch": minimum,
+						},
+					},
+				})
+			}
+
+			hybrid, _, err := ExtractHybridSearch(map[string]interface{}{
+				"operands": operands,
+			}, false)
+			if tt.wantErr {
+				require.EqualError(t, err, "minimumOrTokensMatch must be greater than or equal to 0")
+				require.Nil(t, hybrid)
+				return
+			}
+
+			require.NoError(t, err)
+			require.NotNil(t, hybrid)
+			searches, ok := hybrid.SubSearches.([]searchparams.WeightedSearchResult)
+			require.True(t, ok)
+			require.Len(t, searches, len(tt.minima))
+			for i, minimum := range tt.minima {
+				ranking, ok := searches[i].SearchParams.(searchparams.KeywordRanking)
+				require.True(t, ok)
+				require.Equal(t, minimum, ranking.MinimumOrTokensMatch)
+				require.Equal(t, SearchOperatorOr, ranking.SearchOperator)
+			}
+		})
+	}
+}
