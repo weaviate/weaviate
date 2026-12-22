@@ -291,8 +291,8 @@ func (index *flat) storeGenericVector(id uint64, vector []byte, bucketName strin
 	return bucket.Put(idBytes, vector)
 }
 
-// decrementCount stops at zero: the count restored at startup ignores the
-// unflushed memtable, so more ids can be deleted than were counted.
+// decrementCount stops at zero instead of wrapping around: a wrapped count
+// would read as a huge index and upgrade a dynamic index right away.
 func (index *flat) decrementCount() {
 	for {
 		oldCount := atomic.LoadUint64(&index.count)
@@ -355,7 +355,11 @@ func (index *flat) initBuckets(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer release()
-	atomic.StoreUint64(&index.count, uint64(bucket.CountAsync()))
+	count, err := bucket.Count(ctx)
+	if err != nil {
+		return fmt.Errorf("count flat vectors: %w", err)
+	}
+	atomic.StoreUint64(&index.count, uint64(count))
 
 	return nil
 }

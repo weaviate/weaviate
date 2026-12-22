@@ -14,6 +14,7 @@ package flat
 import (
 	"context"
 	"encoding/binary"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,12 +29,20 @@ import (
 func newLiveCountIndex(t *testing.T, uc flatent.UserConfig) (*flat, *lsmkv.Store) {
 	t.Helper()
 
-	store := testinghelpers.NewDummyStore(t)
+	index, store := openLiveCountIndex(t, t.TempDir(), uc)
 	t.Cleanup(func() { store.Shutdown(context.Background()) })
+	return index, store
+}
 
+// openLiveCountIndex loads the index from dir, so reopening the same dir is a
+// restart.
+func openLiveCountIndex(t *testing.T, dir string, uc flatent.UserConfig) (*flat, *lsmkv.Store) {
+	t.Helper()
+
+	store := testinghelpers.NewDummyStoreFromFolder(dir, t)
 	index, err := New(Config{
 		ID:                "live-count",
-		RootPath:          t.TempDir(),
+		RootPath:          dir,
 		DistanceProvider:  distancer.NewCosineDistanceProvider(),
 		MakeBucketOptions: lsmkv.MakeRegularBucketOptions,
 	}, uc, store)
@@ -208,5 +217,107 @@ func TestFlatAlreadyIndexedWhenCompressedBucketFails(t *testing.T) {
 			}
 			require.Equal(t, want, index.AlreadyIndexed())
 		})
+	}
+}
+
+// The count loaded at startup must include what WAL recovery puts back into
+// the memtable: a shutdown with a small WAL keeps it instead of flushing a
+// segment, and so does a crash.
+func TestFlatAlreadyIndexedAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	vector := []float32{1, 0}
+	add := func(t *testing.T, index *flat, ids ...uint64) {
+		t.Helper()
+		for _, id := range ids {
+			require.NoError(t, index.Add(ctx, id, vector))
+		}
+	}
+	flush := func(t *testing.T, index *flat, store *lsmkv.Store) {
+		t.Helper()
+		require.NoError(t, store.Bucket(index.getBucketName()).FlushAndSwitch())
+	}
+
+	tests := []struct {
+		name   string
+		before func(t *testing.T, index *flat, store *lsmkv.Store)
+		crash  bool
+		want   uint64
+	}{
+		{
+			name:   "adds kept in the WAL",
+			before: func(t *testing.T, index *flat, _ *lsmkv.Store) { add(t, index, 1, 2, 3) },
+			want:   3,
+		},
+		{
+			name:   "adds left in the WAL by a crash",
+			before: func(t *testing.T, index *flat, _ *lsmkv.Store) { add(t, index, 1, 2, 3) },
+			crash:  true,
+			want:   3,
+		},
+		{
+			name: "delete of a flushed id kept in the WAL",
+			before: func(t *testing.T, index *flat, store *lsmkv.Store) {
+				add(t, index, 1, 2, 3)
+				flush(t, index, store)
+				require.NoError(t, index.Delete(1))
+			},
+			want: 2,
+		},
+		{
+			name: "replacement of a flushed id and a new id kept in the WAL",
+			before: func(t *testing.T, index *flat, store *lsmkv.Store) {
+				add(t, index, 1, 2, 3)
+				flush(t, index, store)
+				add(t, index, 2, 4)
+			},
+			want: 4,
+		},
+		{
+			name: "everything flushed",
+			before: func(t *testing.T, index *flat, store *lsmkv.Store) {
+				add(t, index, 1, 2, 3)
+				flush(t, index, store)
+			},
+			want: 3,
+		},
+	}
+
+	configs := []struct {
+		name string
+		uc   flatent.UserConfig
+	}{
+		{name: "uncompressed", uc: defaultLiveCountConfig()},
+		{name: "bq", uc: flatent.UserConfig{
+			VectorCacheMaxObjects: 1_000,
+			BQ:                    flatent.CompressionUserConfig{Enabled: true, RescoreLimit: 100},
+		}},
+	}
+
+	for _, config := range configs {
+		for _, test := range tests {
+			t.Run(config.name+"/"+test.name, func(t *testing.T) {
+				dir := t.TempDir()
+				index, store := openLiveCountIndex(t, dir, config.uc)
+				test.before(t, index, store)
+				if test.crash {
+					require.NoError(t, store.WriteWALs())
+					crashed := t.TempDir()
+					require.NoError(t, os.CopyFS(crashed, os.DirFS(dir)))
+					dir = crashed
+				}
+				require.NoError(t, store.Shutdown(ctx))
+
+				index, store = openLiveCountIndex(t, dir, config.uc)
+				t.Cleanup(func() { store.Shutdown(context.Background()) })
+				require.Equal(t, test.want, index.AlreadyIndexed())
+
+				add(t, index, 2)
+				require.Equal(t, test.want, index.AlreadyIndexed())
+				require.NoError(t, index.Delete(2))
+				require.Equal(t, test.want-1, index.AlreadyIndexed())
+				require.NoError(t, index.Delete(2))
+				require.Equal(t, test.want-1, index.AlreadyIndexed())
+			})
+		}
 	}
 }
