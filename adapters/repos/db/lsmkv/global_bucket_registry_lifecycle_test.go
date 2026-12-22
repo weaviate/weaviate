@@ -106,31 +106,30 @@ func TestRegistryLifecycle_ShutdownHookRunsBeforeRelease(t *testing.T) {
 
 	bucketDir := filepath.Join(dir, "objects")
 	ran, claimed := false, false
-	var hookErr error
 	require.NoError(t, store.CreateOrLoadBucket(ctx, "objects", WithStrategy(StrategyReplace),
-		WithShutdownHook(func(err error) {
-			ran, hookErr = true, err
+		WithShutdownHook(func() {
+			ran = true
 			claimed = GlobalBucketRegistry.TryAdd(bucketDir) != nil
 		})))
 	require.NoError(t, store.Bucket("objects").Put([]byte("k"), []byte("v")))
 	require.NoError(t, store.Shutdown(ctx))
 
 	require.True(t, ran, "the hook ran")
-	require.NoError(t, hookErr)
 	require.True(t, claimed, "the hook ran before the directory was released")
 	require.NoError(t, GlobalBucketRegistry.TryAdd(bucketDir), "the directory is released after the hook")
 	GlobalBucketRegistry.Remove(bucketDir)
 }
 
-func TestRegistryLifecycle_ShutdownHookSeesAFailedShutdown(t *testing.T) {
+// A failed teardown did not complete: the bucket keeps its directory and runs
+// no hook.
+func TestRegistryLifecycle_FailedShutdownRunsNoHook(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
 	dir := t.TempDir()
 	b := openReplaceBucket(t, dir)
-	var hookErr error
 	ran := false
-	b.shutdownHook = func(err error) { ran, hookErr = true, err }
+	b.shutdownHook = func() { ran = true }
 	failFlush(t, b)
 	// the flush at shutdown cannot write its segment
 	require.NoError(t, os.Chmod(dir, 0o500))
@@ -138,7 +137,37 @@ func TestRegistryLifecycle_ShutdownHookSeesAFailedShutdown(t *testing.T) {
 
 	err := b.Shutdown(context.Background())
 	require.Error(t, err)
-	require.True(t, ran, "the hook ran")
-	require.ErrorIs(t, hookErr, err)
+	require.False(t, ran, "the hook ran")
 	require.ErrorIs(t, GlobalBucketRegistry.TryAdd(dir), ErrBucketAlreadyRegistered, "a failed shutdown keeps the directory")
 }
+
+// A teardown that panics did not complete: the bucket keeps its directory and
+// runs no hook.
+func TestRegistryLifecycle_PanickingShutdownKeepsTheClaim(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logger, _ := test.NewNullLogger()
+	store, err := New(dir, dir, logger, nil, nil,
+		cyclemanager.NewCallbackGroupNoop(),
+		cyclemanager.NewCallbackGroupNoop(),
+		cyclemanager.NewCallbackGroupNoop())
+	require.NoError(t, err)
+
+	bucketDir := filepath.Join(dir, "objects")
+	t.Cleanup(func() { GlobalBucketRegistry.Remove(bucketDir) })
+	ran := false
+	require.NoError(t, store.CreateOrLoadBucket(ctx, "objects", WithStrategy(StrategyReplace),
+		WithShutdownHook(func() { ran = true })))
+	bucket := store.Bucket("objects")
+	require.NoError(t, bucket.Put([]byte("k"), []byte("v")))
+	bucket.flushCallbackCtrl = panickingCallbackCtrl{bucket.flushCallbackCtrl}
+
+	require.Panics(t, func() { _ = bucket.Shutdown(ctx) })
+	require.False(t, ran, "the hook ran")
+	require.ErrorIs(t, GlobalBucketRegistry.TryAdd(bucketDir), ErrBucketAlreadyRegistered,
+		"the directory was released")
+}
+
+type panickingCallbackCtrl struct{ cyclemanager.CycleCallbackCtrl }
+
+func (panickingCallbackCtrl) Unregister(context.Context) error { panic("unregister") }

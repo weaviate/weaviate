@@ -1406,8 +1406,9 @@ func (l *LazyLoadShard) loadState() (loaded, tearing bool) {
 			continue
 		default:
 		}
-		// A published shard means no load is in flight; the mutex is only needed to wait for one.
-		if l.currentShard() != nil {
+		// A published shard means no load is in flight; the mutex is only needed
+		// to wait for one, or for a Shutdown of a shut one to clear it.
+		if s := l.currentShard(); s != nil && !s.shut.Load() {
 			return true, false
 		}
 		if l.mutex.TryLock() {
