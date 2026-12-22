@@ -16,6 +16,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"hash/fnv"
 	"io/fs"
 	"os"
@@ -34,6 +35,9 @@ import (
 const (
 	objectCountFile    = helpers.ObjectCountFile
 	objectCountVersion = 1
+	// objectCountSize is the version byte, the count, the fingerprint and a
+	// checksum of the three.
+	objectCountSize = 21
 )
 
 // liveObjects is a shard's exact object count: seeded from Bucket.Count at
@@ -101,6 +105,7 @@ func writeObjectCount(indexPath, shardName string, count int64) error {
 	buf := []byte{objectCountVersion}
 	buf = binary.LittleEndian.AppendUint64(buf, uint64(count))
 	buf = binary.LittleEndian.AppendUint64(buf, fingerprint)
+	buf = binary.LittleEndian.AppendUint32(buf, crc32.ChecksumIEEE(buf))
 	path := objectCountPath(indexPath, shardName)
 	if err := os.WriteFile(path+".tmp", buf, 0o644); err != nil {
 		return fmt.Errorf("write object count: %w", err)
@@ -123,7 +128,8 @@ func readObjectCount(indexPath, shardName string) (count int64, ok bool, err err
 	if err != nil {
 		return 0, false, fmt.Errorf("read object count: %w", err)
 	}
-	if len(buf) != 17 || buf[0] != objectCountVersion {
+	if len(buf) != objectCountSize || buf[0] != objectCountVersion ||
+		binary.LittleEndian.Uint32(buf[17:]) != crc32.ChecksumIEEE(buf[:17]) {
 		return 0, false, nil
 	}
 	fingerprint, err := objectsFingerprint(indexPath, shardName)
