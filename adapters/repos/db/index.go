@@ -4626,7 +4626,11 @@ func (i *Index) drop() error {
 	deleted, err := renameForAsyncDelete(i.path(), i.logger)
 	if err != nil {
 		ec.Add(fmt.Errorf("rename index for async delete: %w", err))
-	} else if deleted != "" {
+		return ec.ToErrorLimited(maxReportedErrors)
+	}
+	// Only now: a bucket whose shutdown failed keeps its handles open, and before the rename they sit where a re-created class would reopen them.
+	lsmkv.GlobalBucketRegistry.RemoveByPrefixes(i.path())
+	if deleted != "" {
 		spawnAsyncDelete(deleted, i.logger)
 	}
 	return ec.ToErrorLimited(maxReportedErrors)
@@ -4800,6 +4804,8 @@ func (i *Index) Shutdown(ctx context.Context) error {
 	if err := i.beginClose(); err != nil {
 		return err
 	}
+	// Terminal registry sweep: every bucket-registering init path re-checks i.closed, so none can register now.
+	lsmkv.GlobalBucketRegistry.RemoveByPrefixes(i.path())
 
 	// requestCycleStops runs first so the cycles start no compaction or flush
 	// during the shard shutdown. waitForCycleStops runs after the shards, so a
@@ -5738,10 +5744,6 @@ func (i *Index) beginClose() error {
 		return errAlreadyShutdown
 	}
 	i.closed = true
-	// Terminal registry sweep. Safe because i.closed is set under closeLock.Lock and every
-	// bucket-registering init path re-checks it under closeLock.RLock, so no live
-	// bucket for this index can register once the drop begins.
-	defer lsmkv.GlobalBucketRegistry.RemoveByPrefixes(i.path())
 	i.closingCancel()
 	i.closeLock.Unlock()
 
