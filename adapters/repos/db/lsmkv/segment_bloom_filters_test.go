@@ -160,6 +160,85 @@ func TestRepairCorruptedBloomOnInit(t *testing.T) {
 	assert.Equal(t, []byte("world"), value)
 }
 
+// A backup or replica copy stages a segment's sidecars as hard links. Repairing
+// a corrupt sidecar must not rewrite the staged copy through the shared inode.
+func TestRepairedSidecarLeavesHardLinkedCopyIntact(t *testing.T) {
+	ctx := context.Background()
+	logger, _ := test.NewNullLogger()
+
+	for _, tt := range []struct {
+		name   string
+		suffix string
+		opts   []BucketOption
+	}{
+		{
+			name:   "count",
+			suffix: ".cna",
+			opts:   []BucketOption{WithStrategy(StrategyReplace), WithCalcCountNetAdditions(true)},
+		},
+		{
+			name:   "bloom filter",
+			suffix: ".bloom",
+			opts:   []BucketOption{WithStrategy(StrategyReplace)},
+		},
+		{
+			name:   "secondary bloom filter",
+			suffix: ".secondary.0.bloom",
+			opts:   []BucketOption{WithStrategy(StrategyReplace), WithSecondaryIndices(1)},
+		},
+		{
+			name:   "metadata",
+			suffix: ".metadata",
+			opts: []BucketOption{
+				WithStrategy(StrategyReplace), WithCalcCountNetAdditions(true), WithWriteMetadata(true),
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			openBucket := func() *Bucket {
+				b, err := NewBucketCreator().NewBucket(ctx, dir, "", logger, nil,
+					cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(), tt.opts...)
+				require.NoError(t, err)
+				return b
+			}
+
+			b := openBucket()
+			require.NoError(t, b.Put([]byte("hello"), []byte("world"), WithSecondaryKey(0, []byte("bonjour"))))
+			require.NoError(t, b.FlushMemtable())
+			require.NoError(t, b.Shutdown(ctx))
+
+			files, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			name, ok := findFileWithExt(files, tt.suffix)
+			require.True(t, ok)
+			sidecar := path.Join(dir, name)
+
+			corrupt, err := os.ReadFile(sidecar)
+			require.NoError(t, err)
+			corrupt[len(corrupt)-1] ^= 0xff
+			require.NoError(t, os.WriteFile(sidecar, corrupt, 0o644))
+
+			staged := path.Join(t.TempDir(), name)
+			require.NoError(t, os.Link(sidecar, staged))
+
+			b = openBucket()
+			defer b.Shutdown(ctx)
+			value, err := b.Get([]byte("hello"))
+			require.NoError(t, err)
+			require.Equal(t, []byte("world"), value)
+
+			repaired, err := os.ReadFile(sidecar)
+			require.NoError(t, err)
+			require.NotEqual(t, corrupt, repaired, "the corrupt sidecar was not repaired")
+
+			stagedNow, err := os.ReadFile(staged)
+			require.NoError(t, err)
+			require.Equal(t, corrupt, stagedNow, "the repair wrote through the hard link")
+		})
+	}
+}
+
 func TestRepairTooShortBloomOnInit(t *testing.T) {
 	ctx := context.Background()
 	dirName := t.TempDir()
