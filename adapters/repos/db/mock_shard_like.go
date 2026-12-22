@@ -4450,6 +4450,54 @@ func (_c *MockShardLike_commitReplication_Call) RunAndReturn(run func(context.Co
 	return _c
 }
 
+// deleteDocIDIfRetired provides a mock function with given fields: idBytes, object, status
+func (_m *MockShardLike) deleteDocIDIfRetired(idBytes []byte, object *storobj.Object, status objectInsertStatus) error {
+	ret := _m.Called(idBytes, object, status)
+
+	if len(ret) == 0 {
+		panic("no return value specified for deleteDocIDIfRetired")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func([]byte, *storobj.Object, objectInsertStatus) error); ok {
+		r0 = rf(idBytes, object, status)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockShardLike_deleteDocIDIfRetired_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'deleteDocIDIfRetired'
+type MockShardLike_deleteDocIDIfRetired_Call struct {
+	*mock.Call
+}
+
+// deleteDocIDIfRetired is a helper method to define mock.On call
+//   - idBytes []byte
+//   - object *storobj.Object
+//   - status objectInsertStatus
+func (_e *MockShardLike_Expecter) deleteDocIDIfRetired(idBytes interface{}, object interface{}, status interface{}) *MockShardLike_deleteDocIDIfRetired_Call {
+	return &MockShardLike_deleteDocIDIfRetired_Call{Call: _e.mock.On("deleteDocIDIfRetired", idBytes, object, status)}
+}
+
+func (_c *MockShardLike_deleteDocIDIfRetired_Call) Run(run func(idBytes []byte, object *storobj.Object, status objectInsertStatus)) *MockShardLike_deleteDocIDIfRetired_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].([]byte), args[1].(*storobj.Object), args[2].(objectInsertStatus))
+	})
+	return _c
+}
+
+func (_c *MockShardLike_deleteDocIDIfRetired_Call) Return(_a0 error) *MockShardLike_deleteDocIDIfRetired_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockShardLike_deleteDocIDIfRetired_Call) RunAndReturn(run func([]byte, *storobj.Object, objectInsertStatus) error) *MockShardLike_deleteDocIDIfRetired_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // drop provides a mock function with given fields: keepFiles
 func (_m *MockShardLike) drop(keepFiles bool) error {
 	ret := _m.Called(keepFiles)
