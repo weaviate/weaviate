@@ -51,6 +51,9 @@ func (s *Shard) initCycleCallbacks() {
 		return cyclemanager.WithIntervals(intervals)
 	}
 
+	// A teardown whose unregister times out must not leave the shard's cycles running over paths a re-created shard reuses.
+	fenced := cyclemanager.FenceOnFailedUnregister()
+
 	var compactionCallbacks cyclemanager.CycleCallbackGroup
 	var compactionCallbacksCtrl cyclemanager.CycleCallbackCtrl
 	var compactionAuxCallbacks cyclemanager.CycleCallbackGroup
@@ -61,39 +64,39 @@ func (s *Shard) initCycleCallbacks() {
 		compactionCallbacks = cyclemanager.NewCallbackGroup(compactionId, s.index.logger, 1)
 		compactionCallbacksCtrl = s.index.cycleCallbacks.compactionCallbacks.Register(
 			compactionId, compactionCallbacks.CycleCallback,
-			withIntervals(cyclemanager.CompactionCycleIntervals()))
+			withIntervals(cyclemanager.CompactionCycleIntervals()), fenced)
 		compactionAuxCallbacksCtrl = cyclemanager.NewCallbackCtrlNoop()
 	} else {
 		compactionId := id("compaction-non-objects")
 		compactionCallbacks = cyclemanager.NewCallbackGroup(compactionId, s.index.logger, 1)
 		compactionCallbacksCtrl = s.index.cycleCallbacks.compactionCallbacks.Register(
 			compactionId, compactionCallbacks.CycleCallback,
-			withIntervals(cyclemanager.CompactionCycleIntervals()))
+			withIntervals(cyclemanager.CompactionCycleIntervals()), fenced)
 
 		compactionAuxId := id("compaction-objects")
 		compactionAuxCallbacks = cyclemanager.NewCallbackGroup(compactionAuxId, s.index.logger, 1)
 		compactionAuxCallbacksCtrl = s.index.cycleCallbacks.compactionAuxCallbacks.Register(
 			compactionAuxId, compactionAuxCallbacks.CycleCallback,
-			withIntervals(cyclemanager.CompactionCycleIntervals()))
+			withIntervals(cyclemanager.CompactionCycleIntervals()), fenced)
 	}
 
 	flushId := id("flush")
 	flushCallbacks := cyclemanager.NewCallbackGroup(flushId, s.index.logger, 1)
 	flushCallbacksCtrl := s.index.cycleCallbacks.flushCallbacks.Register(
 		flushId, flushCallbacks.CycleCallback,
-		withIntervals(cyclemanager.MemtableFlushCycleIntervals()))
+		withIntervals(cyclemanager.MemtableFlushCycleIntervals()), fenced)
 
 	vectorCommitLoggerId := id("vector", "commit_logger")
 	vectorCommitLoggerCallbacks := cyclemanager.NewCallbackGroup(vectorCommitLoggerId, s.index.logger, 1)
 	vectorCommitLoggerCallbacksCtrl := s.index.cycleCallbacks.vectorCommitLoggerCallbacks.Register(
 		vectorCommitLoggerId, vectorCommitLoggerCallbacks.CycleCallback,
-		withIntervals(cyclemanager.HnswCommitLoggerCycleIntervals()))
+		withIntervals(cyclemanager.HnswCommitLoggerCycleIntervals()), fenced)
 
 	vectorTombstoneCleanupId := id("vector", "tombstone_cleanup")
 	vectorTombstoneCleanupCallbacks := cyclemanager.NewCallbackGroup(vectorTombstoneCleanupId, s.index.logger, 1)
 	// fixed interval on class level, no need to specify separate on shard level
 	vectorTombstoneCleanupCallbacksCtrl := s.index.cycleCallbacks.vectorTombstoneCleanupCallbacks.Register(
-		vectorTombstoneCleanupId, vectorTombstoneCleanupCallbacks.CycleCallback)
+		vectorTombstoneCleanupId, vectorTombstoneCleanupCallbacks.CycleCallback, fenced)
 
 	vectorCombinedCallbacksCtrl := cyclemanager.NewCombinedCallbackCtrl(2, s.index.logger,
 		vectorCommitLoggerCallbacksCtrl, vectorTombstoneCleanupCallbacksCtrl)
@@ -102,13 +105,13 @@ func (s *Shard) initCycleCallbacks() {
 	geoPropsCommitLoggerCallbacks := cyclemanager.NewCallbackGroup(geoPropsCommitLoggerId, s.index.logger, 1)
 	geoPropsCommitLoggerCallbacksCtrl := s.index.cycleCallbacks.geoPropsCommitLoggerCallbacks.Register(
 		geoPropsCommitLoggerId, geoPropsCommitLoggerCallbacks.CycleCallback,
-		withIntervals(cyclemanager.GeoCommitLoggerCycleIntervals()))
+		withIntervals(cyclemanager.GeoCommitLoggerCycleIntervals()), fenced)
 
 	geoPropsTombstoneCleanupId := id("geoProps", "tombstone_cleanup")
 	geoPropsTombstoneCleanupCallbacks := cyclemanager.NewCallbackGroup(geoPropsTombstoneCleanupId, s.index.logger, 1)
 	// fixed interval on class level, no need to specify separate on shard level
 	geoPropsTombstoneCleanupCallbacksCtrl := s.index.cycleCallbacks.geoPropsTombstoneCleanupCallbacks.Register(
-		geoPropsTombstoneCleanupId, geoPropsTombstoneCleanupCallbacks.CycleCallback)
+		geoPropsTombstoneCleanupId, geoPropsTombstoneCleanupCallbacks.CycleCallback, fenced)
 
 	geoPropsCombinedCallbacksCtrl := cyclemanager.NewCombinedCallbackCtrl(2, s.index.logger,
 		geoPropsCommitLoggerCallbacksCtrl, geoPropsTombstoneCleanupCallbacksCtrl)
