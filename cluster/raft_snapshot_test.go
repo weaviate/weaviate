@@ -14,11 +14,15 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/raft"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -217,6 +221,104 @@ func TestSnapshotRestoreReloadsDBBeforeWaitToRestoreDB(t *testing.T) {
 
 	m.indexer.On("Close", Anything).Return(nil)
 	require.NoError(t, srv.Close(ctx))
+}
+
+func openSoleVoter(t *testing.T) (MockStore, *Raft) {
+	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort())
+	m.indexer.On("Open", Anything).Return(nil)
+	m.indexer.On("Close", Anything).Return(nil)
+	m.indexer.On("TriggerSchemaUpdateCallbacks").Return()
+	m.indexer.On("AddClass", Anything).Return(nil)
+	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
+	require.NoError(t, srv.Open(context.Background(), m.indexer))
+	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
+	require.True(t, tryNTimesWithWait(20, time.Millisecond*200, srv.store.IsLeader))
+	return m, srv
+}
+
+type openHook struct{ fire func() }
+
+func (openHook) Levels() []logrus.Level { return logrus.AllLevels }
+
+func (h openHook) Fire(e *logrus.Entry) error {
+	if e.Data["action"] == "replace_states_node_name" {
+		h.fire()
+	}
+	return nil
+}
+
+// The hook holds Open after raft has started, while a command is queued but still inside the FSM.
+func TestOpenDoesNotCountAQueuedCommandAsApplied(t *testing.T) {
+	ctx := context.Background()
+	m, srv := openSoleVoter(t)
+	require.NoError(t, srv.Close(ctx))
+
+	m.cfg.NodeID = "Node-2"
+	m.cfg.EnableOneNodeRecovery, m.cfg.ForceOneNodeRecovery = true, true
+	s := NewFSM(m.cfg, prometheus.NewPedanticRegistry())
+	srv = NewRaft(mocks.NewMockNodeSelector(), &s, nil)
+
+	inFSM, release := make(chan struct{}), make(chan struct{})
+	m.parser.On("ParseClass", mock.Anything).Run(func(mock.Arguments) {
+		close(inFSM)
+		<-release
+	}).Return(nil)
+	var queued raft.ApplyFuture
+	m.logger.AddHook(openHook{fire: func() {
+		require.True(t, tryNTimesWithWait(100, 100*time.Millisecond, s.IsLeader))
+		rn := s.raft.Load()
+		queued = rn.Apply(cmdAsBytes("C", api.ApplyRequest_TYPE_ADD_CLASS, api.AddClassRequest{Class: &models.Class{Class: "C"}, State: &sharding.State{}}, nil), 0)
+		<-inFSM
+		require.Eventually(t, func() bool { return rn.AppliedIndex() >= rn.LastIndex() }, 10*time.Second, 10*time.Millisecond)
+	}})
+
+	require.NoError(t, srv.Open(ctx, m.indexer))
+	t.Cleanup(func() { require.NoError(t, srv.Close(ctx)) })
+	version := s.raft.Load().LastIndex()
+	applied := s.lastAppliedIndex.Load()
+	close(release)
+	require.NotNil(t, queued)
+	require.NoError(t, queued.Error())
+	require.Equal(t, version, queued.Index())
+	require.Less(t, applied, version, "the FSM had not run the command yet")
+	require.Eventually(t, func() bool { return s.lastAppliedIndex.Load() == version }, 10*time.Second, 10*time.Millisecond)
+}
+
+// raft falls back to an older snapshot when it cannot open the newest one.
+func TestOpenFallsBackToAnOlderSnapshot(t *testing.T) {
+	ctx := context.Background()
+	m, srv := openSoleVoter(t)
+	release := make(chan struct{})
+	var restarted atomic.Bool
+	m.parser.On("ParseClass", mock.Anything).Run(func(args mock.Arguments) {
+		if restarted.Load() && args.Get(0).(*models.Class).Class == "C2" {
+			<-release
+		}
+	}).Return(nil)
+	for _, class := range []string{"C1", "C2"} {
+		_, err := srv.AddClass(ctx, &models.Class{Class: class}, &sharding.State{})
+		require.NoError(t, err)
+		require.NoError(t, srv.store.ForceSnapshot())
+	}
+	snaps, err := srv.store.snapshotStore.List()
+	require.NoError(t, err)
+	require.Len(t, snaps, 2)
+	require.NoError(t, srv.Close(ctx))
+	newest, older := snaps[0], snaps[1]
+	require.Greater(t, newest.Index, older.Index)
+	require.NoError(t, os.WriteFile(filepath.Join(m.cfg.WorkDir, "snapshots", newest.ID, "state.bin"), []byte("corrupt"), 0o600))
+
+	restarted.Store(true)
+	s := NewFSM(m.cfg, prometheus.NewPedanticRegistry())
+	srv = NewRaft(mocks.NewMockNodeSelector(), &s, nil)
+	require.NoError(t, srv.Open(ctx, m.indexer))
+	t.Cleanup(func() { require.NoError(t, srv.Close(ctx)) })
+	applied, loaded := s.lastAppliedIndex.Load(), s.dbLoaded.Load()
+	close(release)
+	assert.Equal(t, older.Index, applied, "C2 has not been replayed yet")
+	assert.False(t, loaded, "the DB must load only once C2 is in the schema")
+	require.Eventually(t, func() bool { return s.dbLoaded.Load() && s.lastAppliedIndex.Load() >= newest.Index }, 10*time.Second, 10*time.Millisecond)
+	require.NotNil(t, s.SchemaReader().ReadOnlyClass("C2"))
 }
 
 func getTenantStatus(t *testing.T, schemaReader interface{}, className, tenantName string) string {

@@ -12,11 +12,14 @@
 package cluster
 
 import (
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/raft"
+	raftbolt "github.com/hashicorp/raft-boltdb/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -172,31 +175,6 @@ func TestWipedJoinerRestoreReloadCompletesWhenCovered(t *testing.T) {
 
 		require.False(t, st.wipedJoinerRestoreReload(50))
 		require.True(t, st.wipedJoinerCandidate.Load())
-	})
-}
-
-// Pins the enqueued-vs-consumed skew: the watcher must not reload while LogCommands below the barrier are still draining.
-func TestWipedJoinerFSMCaughtUp(t *testing.T) {
-	t.Run("FSM past the barrier -> caught up", func(t *testing.T) {
-		st := &Store{}
-		st.lastAppliedIndex.Store(220)
-		require.True(t, st.wipedJoinerFSMCaughtUp(220))
-	})
-
-	t.Run("stable below barrier, no pipeline -> config-only gap, caught up", func(t *testing.T) {
-		st := &Store{}
-		st.lastAppliedIndex.Store(100)
-		require.True(t, st.wipedJoinerFSMCaughtUp(220))
-	})
-
-	t.Run("still draining -> not caught up", func(t *testing.T) {
-		st := &Store{}
-		st.lastAppliedIndex.Store(100)
-		go func() {
-			time.Sleep(20 * time.Millisecond)
-			st.lastAppliedIndex.Store(150)
-		}()
-		require.False(t, st.wipedJoinerFSMCaughtUp(220))
 	})
 }
 
@@ -369,6 +347,54 @@ func TestWatchWipedJoinerZeroBarrierDeadline(t *testing.T) {
 	}
 	require.True(t, st.wipedJoinerReloaded.Load())
 	require.True(t, st.dbLoaded.Load())
+}
+
+func TestWatchWipedJoinerAtTheBarrier(t *testing.T) {
+	tests := []struct {
+		name       string
+		unreadable bool
+		timeout    time.Duration
+	}{
+		{name: "the last command drains, then applies", timeout: time.Minute},
+		{name: "the log is unreadable until the timeout", unreadable: true, timeout: 2 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st := NewMockStore(t, "node-1", 0, func(c *Config) {
+				c.MetadataOnlyVoters = true
+				c.WipedJoinerBarrierTimeout = tt.timeout
+			}).store
+			follower := attachFollowerRaft(t, st)
+			_, leader := raft.NewInmemTransport("leader")
+			leader.Connect(follower.LocalAddr(), follower)
+			require.NoError(t, leader.AppendEntries("node-1", follower.LocalAddr(), &raft.AppendEntriesRequest{
+				RPCHeader:         raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax, ID: []byte("leader"), Addr: []byte("leader")},
+				Term:              1,
+				Entries:           []*raft.Log{{Index: 1, Term: 1, Type: raft.LogNoop}, {Index: 2, Term: 1, Type: raft.LogNoop}},
+				LeaderCommitIndex: 2,
+			}, &raft.AppendEntriesResponse{}))
+
+			logs, err := raftbolt.NewBoltStore(filepath.Join(t.TempDir(), "raft.db"))
+			require.NoError(t, err)
+			t.Cleanup(func() { logs.Close() })
+			require.NoError(t, logs.StoreLogs([]*raft.Log{{Index: 1, Type: raft.LogCommand}, {Index: 2, Type: raft.LogNoop}}))
+			if tt.unreadable {
+				require.NoError(t, logs.Close())
+			}
+			st.logStore = logs
+			st.joinBarrier.Store(2)
+			st.wipedJoinerJoined.Store(true)
+			st.wipedJoinerCandidate.Store(true)
+			st.open.Store(true)
+
+			go st.watchWipedJoiner()
+			require.Never(t, st.wipedJoinerReloaded.Load, 1200*time.Millisecond, 50*time.Millisecond)
+			if !tt.unreadable {
+				st.lastAppliedIndex.Store(1)
+			}
+			require.Eventually(t, st.wipedJoinerReloaded.Load, 10*time.Second, 50*time.Millisecond)
+		})
+	}
 }
 
 func TestNonCandidateNotSuppressed(t *testing.T) {
