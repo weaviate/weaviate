@@ -817,7 +817,9 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 					if err != nil {
 						return fmt.Errorf("multi vector search: %w", err)
 					}
-					if err := multiIndex.ValidateMultiBeforeInsert(searchVector); err != nil {
+					// The multi-vector search handles empty allowlists using query
+					// dimensions rather than insertion/compression constraints.
+					if _, _, err := multiIndex.SearchByMultiVector(ctx, searchVector, 1, allowList, targetParams); err != nil {
 						return fmt.Errorf("multi vector search: %w", err)
 					}
 				default:

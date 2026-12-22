@@ -20,8 +20,10 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/queue"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/testinghelpers"
@@ -572,4 +574,39 @@ func TestAddMultiRejectsWrongDimensions(t *testing.T) {
 		}
 		require.NoError(t, tf.Index.AddMulti(t.Context(), 2, valid))
 	})
+}
+
+func TestMuveraEmptyFilterConcurrentFirstInsert(t *testing.T) {
+	tf := createMuveraHFreshIndex(t)
+	vectors := [][]float32{{0.1, 0.2, 0.3}}
+	allow := helpers.NewAllowList()
+	defer allow.Close()
+
+	// Keep querying with an empty allowlist while the first insert publishes
+	// the encoder dimensions. Running with -race catches unsynchronized reads.
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		<-started
+		done <- tf.Index.AddMulti(t.Context(), 0, [][]float32{{0.1, 0.2, 0.3}})
+	}()
+	close(started)
+	timeout := time.After(30 * time.Second)
+
+	for {
+		ids, dists, err := tf.Index.SearchByMultiVector(t.Context(), vectors, 1, allow, nil)
+		require.NoError(t, err)
+		require.Empty(t, ids)
+		require.Empty(t, dists)
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+			_, _, err = tf.Index.SearchByMultiVector(t.Context(), [][]float32{{0.1, 0.2}}, 1, allow, nil)
+			require.ErrorIs(t, err, common.ErrWrongDimensions)
+			return
+		case <-timeout:
+			t.Fatal("first insert did not finish")
+		default:
+		}
+	}
 }
