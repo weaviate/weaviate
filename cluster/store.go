@@ -633,7 +633,7 @@ func (st *Store) Open(ctx context.Context) (err error) {
 		"metadata_only_voters": st.cfg.MetadataOnlyVoters,
 	}).Info("construct a new raft node")
 	st.schemaManager.SetShouldLogSlowApply(st.shouldLogSlowApply)
-	rn, err := raft.NewRaft(st.raftConfig(), st, st.logCache, st.logStore, st.snapshotStore, st.raftTransport)
+	rn, err := raft.NewRaft(st.raftConfig(), st, st.logCache, st.logStore, indexedSnapshotStore{st.snapshotStore}, st.raftTransport)
 	if err != nil {
 		return fmt.Errorf("raft.NewRaft %v %w", st.raftTransport.LocalAddr(), err)
 	}
@@ -1593,13 +1593,13 @@ func (st *Store) recoverSingleNode(force bool) error {
 		&tempFSM,
 		st.logCache,
 		st.logStore,
-		st.snapshotStore,
+		indexedSnapshotStore{st.snapshotStore},
 		st.raftTransport,
 		raft.Configuration{Servers: []raft.Server{newNode}}); err != nil {
 		return err
 	}
 
-	rn, err := raft.NewRaft(st.raftConfig(), st, st.logCache, st.logStore, st.snapshotStore, st.raftTransport)
+	rn, err := raft.NewRaft(st.raftConfig(), st, st.logCache, st.logStore, indexedSnapshotStore{st.snapshotStore}, st.raftTransport)
 	if err != nil {
 		return fmt.Errorf("raft.NewRaft %v %w", st.raftTransport.LocalAddr(), err)
 	}

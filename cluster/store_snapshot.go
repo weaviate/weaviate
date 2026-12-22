@@ -112,6 +112,32 @@ func (st *Store) Snapshot() (raft.FSMSnapshot, error) {
 	}}, nil
 }
 
+// indexedSnapshotStore tells Restore which snapshot it reads: raft falls back to an older one when the newest is unreadable.
+type indexedSnapshotStore struct{ *raft.FileSnapshotStore }
+
+type indexedSnapshot struct {
+	io.ReadCloser
+	index uint64
+}
+
+func (s indexedSnapshotStore) Open(id string) (*raft.SnapshotMeta, io.ReadCloser, error) {
+	meta, rc, err := s.FileSnapshotStore.Open(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	return meta, indexedSnapshot{ReadCloser: rc, index: meta.Index}, nil
+}
+
+func (st *Store) restoredSnapshotIndex(rc io.ReadCloser) uint64 {
+	if w, ok := rc.(raft.ReadCloserWrapper); ok {
+		rc = w.WrappedReadCloser()
+	}
+	if s, ok := rc.(indexedSnapshot); ok {
+		return s.index
+	}
+	return lastSnapshotIndex(st.snapshotStore)
+}
+
 // Restore is used to restore an FSM from a snapshot. It is not called
 // concurrently with any other command. The FSM must discard all previous
 // state before restoring the snapshot.
@@ -207,7 +233,7 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 			st.setClusterID(snap.ClusterID)
 		}
 
-		snapIndex := lastSnapshotIndex(st.snapshotStore)
+		snapIndex := st.restoredSnapshotIndex(rc)
 		// Only Apply moves lastAppliedIndex otherwise, so a version wait for a
 		// restored class would block until the next log entry.
 		// Deferred past the reload, so versioned reads find the reloaded indexes.
