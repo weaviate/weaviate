@@ -1784,7 +1784,7 @@ func TestObjectCounter(t *testing.T) {
 		for range 8 {
 			counter.pass(time.Now().Add(time.Minute))
 			counts, _ := idx.db.LocalObjectCounts(className)
-			require.Equal(t, []string{broken}, counts.Uncounted)
+			require.Equal(t, []string{broken}, counts[node].Uncounted)
 			fails = append(fails, counter.retries[key].fails)
 		}
 		require.Equal(t, []int{1, 1, 2, 2, 2, 2, 3, 3}, fails, "tried on passes 1, 3 and 7")
