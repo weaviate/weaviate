@@ -37,6 +37,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/adapters/repos/db/indexcounter"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
 	dynamicindex "github.com/weaviate/weaviate/adapters/repos/db/vector/dynamic"
 	hnswindex "github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw"
@@ -1349,6 +1350,17 @@ func testBackfillObjectCount(t *testing.T, walReuse int64) {
 		require.False(t, ok, "nothing was opened")
 	})
 
+	t.Run("a count its teardown cannot save is a failure", func(t *testing.T) {
+		countFile := path.Join(shardPath(idx.path(), name), objectCountFile)
+		require.NoError(t, os.RemoveAll(countFile))
+		// a folder in the count file's place, which the teardown can neither replace nor remove
+		require.NoError(t, os.MkdirAll(path.Join(countFile, "blocked"), 0o755))
+		_, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute))
+		require.Error(t, err)
+		require.False(t, ok)
+		require.NoError(t, os.RemoveAll(countFile))
+	})
+
 	t.Run("a shard with no folder is not created", func(t *testing.T) {
 		count, ok, err := idx.backfillObjectCount(ctx, "never-created", time.Now().Add(time.Minute))
 		require.NoError(t, err)
@@ -1357,6 +1369,47 @@ func testBackfillObjectCount(t *testing.T, walReuse int64) {
 		_, err = os.Stat(shardPath(idx.path(), "never-created"))
 		require.ErrorIs(t, err, os.ErrNotExist)
 	})
+}
+
+// A backfill that finds a lazy shard loaded never shows it to readers as
+// unloaded, so a walk over loaded shards, such as addProperty's, sees it.
+func TestIndex_BackfillObjectCountKeepsLoadedShardLoaded(t *testing.T) {
+	ctx := context.Background()
+	const className = "BackfillLoaded"
+	shd, idx := testShard(t, ctx, className)
+	name := shd.Name()
+	require.NoError(t, shd.Shutdown(ctx))
+	lazy := NewLazyLoadShard(ctx, nil, name, idx, idx.getClass(), idx.centralJobQueue,
+		nil, idx.shardLoadLimiter, idx.shardReindexer, false, idx.bitmapBufPool)
+	idx.shards.Store(name, lazy)
+	lazy.mustLoad(ctx)
+	t.Cleanup(func() { require.NoError(t, lazy.Shutdown(ctx)) })
+
+	stop := make(chan struct{})
+	done := make(chan error, 1)
+	enterrors.GoWrapper(func() {
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			if _, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute)); err != nil || ok {
+				done <- fmt.Errorf("a loaded shard was backfilled: ok %v, err %w", ok, err)
+				return
+			}
+		}
+	}, idx.logger)
+	unloaded := 0
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		if !lazy.isLoaded() {
+			unloaded++
+		}
+	}
+	close(stop)
+	require.NoError(t, <-done)
+	require.Zero(t, unloaded, "readers saw the loaded shard as unloaded")
 }
 
 // A backfill holds no lock while it waits for a bucket permit, checks again
@@ -1613,6 +1666,20 @@ func TestObjectCounter(t *testing.T) {
 		require.NoError(t, shd.PutObject(ctx, createRandomObjects(rand.New(rand.NewSource(2)), className, 1, 4)[0]))
 		requireCounts(t, 6)
 	})
+	t.Run("a never-written tenant with an unusable count file counts 0", func(t *testing.T) {
+		dir := shardPath(idx.path(), "never-written")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+		otherVersion := make([]byte, objectCountSize)
+		otherVersion[0] = objectCountVersion + 1
+		stale := make([]byte, objectCountSize)
+		stale[0] = objectCountVersion
+		for _, raw := range [][]byte{{objectCountVersion, 1, 2}, otherVersion, stale} {
+			require.NoError(t, os.WriteFile(path.Join(dir, objectCountFile), raw, 0o644))
+			requireCounts(t, 6)
+			requireCounts(t, 6)
+		}
+	})
 	t.Run("a loaded shard without a count is uncounted", func(t *testing.T) {
 		live := underlyingShard(t, shd)
 		live.liveObjects.known.Store(false)
@@ -1695,6 +1762,36 @@ func TestObjectCounter(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, map[string]int64{"never-written": 0}, countsOf(counts[node].Buckets))
 		require.Empty(t, counts[node].Uncounted)
+	})
+
+	t.Run("a shard whose backfill fails waits longer each time", func(t *testing.T) {
+		const broken = "broken"
+		// a written shard with an objects bucket that cannot open
+		lsm := shardPathLSM(idx.path(), broken)
+		require.NoError(t, os.MkdirAll(lsm, 0o755))
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(shardPath(idx.path(), broken))) })
+		require.NoError(t, os.WriteFile(filepath.Join(lsm, helpers.ObjectsBucketLSM), nil, 0o644))
+		written, err := indexcounter.New(shardPath(idx.path(), broken))
+		require.NoError(t, err)
+		_, err = written.GetAndInc()
+		require.NoError(t, err)
+		require.NoError(t, written.Close())
+		statuses[broken] = models.TenantActivityStatusCOLD
+		t.Cleanup(func() { delete(statuses, broken) })
+
+		key := coldShard{index: idx, name: broken}
+		var fails []int
+		for range 8 {
+			counter.pass(time.Now().Add(time.Minute))
+			counts, _ := idx.db.LocalObjectCounts(className)
+			require.Equal(t, []string{broken}, counts.Uncounted)
+			fails = append(fails, counter.retries[key].fails)
+		}
+		require.Equal(t, []int{1, 1, 2, 2, 2, 2, 3, 3}, fails, "tried on passes 1, 3 and 7")
+
+		delete(statuses, broken)
+		counter.pass(time.Now().Add(time.Minute))
+		require.NotContains(t, counter.retries, key, "a shard no longer cold drops its retry")
 	})
 }
 

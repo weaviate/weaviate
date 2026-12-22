@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"slices"
@@ -133,9 +132,11 @@ type objectCounter struct {
 	held    map[string]peerCounts
 	failing map[string]bool
 
-	// saved is each index's checked count files; only the loop touches it.
-	saved  map[*Index]map[string]savedCount
-	passes uint64
+	// saved is each index's checked count files, and retries the cold shards
+	// whose backfill failed; only the loop touches them.
+	saved   map[*Index]map[string]savedCount
+	retries map[coldShard]retry
+	passes  uint64
 
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -156,6 +157,12 @@ type savedCount struct {
 type coldShard struct {
 	index *Index
 	name  string
+}
+
+// retry is when a cold shard whose backfill failed is tried again.
+type retry struct {
+	fails int
+	pass  uint64
 }
 
 func newObjectCounter(db *DB, interval *configRuntime.DynamicValue[time.Duration]) *objectCounter {
@@ -613,12 +620,19 @@ func (c *objectCounter) countShard(idx *Index, name string, files map[string]sav
 // read on every pass but checked against the shard's files only once it
 // changed.
 func (c *objectCounter) savedCount(idx *Index, name string, files map[string]savedCount) (int64, bool) {
+	if count, ok := c.checkedCount(idx, name, files); ok {
+		return count, true
+	}
+	// with no usable count file: a shard that never held an object has none to
+	// count, and a backfill leaves it unopened
+	return 0, idx.unloadedShardIsEmpty(name)
+}
+
+// checkedCount is the count in shard name's count file, if it still matches
+// the shard's files.
+func (c *objectCounter) checkedCount(idx *Index, name string, files map[string]savedCount) (int64, bool) {
 	var buf [objectCountSize + 1]byte // one more, to tell a longer file
 	n, err := readSmallFile(objectCountPath(idx.path(), name), buf[:])
-	if errors.Is(err, fs.ErrNotExist) {
-		// a shard that never held an object has none to count
-		return 0, idx.unloadedShardIsEmpty(name)
-	}
 	if err != nil || n != objectCountSize {
 		return 0, false
 	}
@@ -636,29 +650,51 @@ func (c *objectCounter) savedCount(idx *Index, name string, files map[string]sav
 	return file.count, file.ok
 }
 
-// backfill counts shards one at a time until next, and at least one.
+// backfill counts shards one at a time until next, and at least one. A shard
+// whose backfill failed waits 2, 4, ... up to 64 passes before its next try.
 func (c *objectCounter) backfill(shards []coldShard, next time.Time) {
-	failed := 0
+	// a shard counted since, or gone, drops its retry
+	retries := make(map[coldShard]retry, len(c.retries))
+	for _, shard := range shards {
+		if r, ok := c.retries[shard]; ok {
+			retries[shard] = r
+		}
+	}
+	c.retries = retries
+
+	tried, failed := 0, 0
 	var firstErr error
-	for j, shard := range shards {
-		if c.ctx.Err() != nil || (j > 0 && time.Now().After(next)) {
+	for _, shard := range shards {
+		if c.ctx.Err() != nil || (tried > 0 && time.Now().After(next)) {
 			break
 		}
+		r, failedBefore := retries[shard]
+		if failedBefore && c.passes < r.pass {
+			continue
+		}
+		tried++
 		// a load storm holds the permits: wait for one until the next pass only
 		waitUntil := next
 		if earliest := time.Now().Add(time.Second); waitUntil.Before(earliest) {
 			waitUntil = earliest
 		}
-		if _, _, err := shard.index.backfillObjectCount(c.ctx, shard.name, waitUntil); err != nil && c.ctx.Err() == nil {
+		_, ok, err := shard.index.backfillObjectCount(c.ctx, shard.name, waitUntil)
+		switch {
+		case ok:
+			delete(retries, shard)
+		case err != nil && c.ctx.Err() == nil:
 			failed++
 			if firstErr == nil {
 				firstErr = err
 			}
+			r.fails++
+			r.pass = c.passes + 1<<min(r.fails, 6)
+			retries[shard] = r
 		}
 	}
 	if failed > 0 {
 		c.db.logger.WithField("action", "object_count_backfill").
-			Warnf("%d shards could not be counted, they are retried on the next pass; the first error: %v", failed, firstErr)
+			Warnf("%d shards could not be counted, each is retried after 2 to 64 passes; the first error: %v", failed, firstErr)
 	}
 }
 
