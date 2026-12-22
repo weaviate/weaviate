@@ -1041,3 +1041,32 @@ func TestValidator_ValuesCasting(t *testing.T) {
 		}
 	})
 }
+
+func TestDateValRFC3339TimezoneOffsets(t *testing.T) {
+	testCases := []struct {
+		name  string
+		value string
+		valid bool
+	}{
+		{name: "UTC", value: "2026-12-13T21:00:00Z", valid: true},
+		{name: "maximum offset", value: "2026-12-13T21:00:00+23:59", valid: true},
+		{name: "negative offset", value: "2026-12-13T21:00:00-14:00", valid: true},
+		{name: "offset minutes at 60", value: "2026-12-13T21:00:00+14:60", valid: false},
+		{name: "offset minutes above 60", value: "2026-12-13T21:00:00+14:99", valid: false},
+		{name: "offset minutes at UTC", value: "2026-12-13T21:00:00+00:60", valid: false},
+		{name: "offset hours at 24", value: "2026-12-13T21:00:00+24:00", valid: false},
+		{name: "negative offset hours at 24", value: "2026-12-13T21:00:00-24:00", valid: false},
+		{name: "offset hours above 24", value: "2026-12-13T21:00:00+25:00", valid: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := dateVal(tc.value)
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}
