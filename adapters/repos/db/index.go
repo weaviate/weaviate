@@ -3128,7 +3128,7 @@ func (i *Index) objectSearchByShard(ctx context.Context, limit int, filters *fil
 	keywordRanking *searchparams.KeywordRanking, sort []filters.Sort, cursor *filters.Cursor,
 	addlProps additional.Properties, tenant string, readPlan routerTypes.ReadRoutingPlan, properties []string,
 ) ([]*storobj.Object, []float32, error) {
-	resultObjects, resultScores := objectSearchPreallocate(limit, readPlan.Shards())
+	var results shardResults
 
 	eg := enterrors.NewErrorGroupWrapper(i.logger, "filters:", filters)
 	// When running in fractional CPU environments, _NUMCPU will be 1
@@ -3144,7 +3144,6 @@ func (i *Index) objectSearchByShard(ctx context.Context, limit int, filters *fil
 		ctx = concurrency.CtxWithBudget(ctx, max(1, budget/workers))
 	}
 	eg.SetLimit(workers)
-	shardResultLock := sync.Mutex{}
 
 	remoteSearch := func(shardName string) error {
 		objs, scores, queryProfiles, nodeName, err := i.remote.SearchShard(ctx, shardName, nil, nil, 0, limit, filters, keywordRanking, sort, cursor, nil, addlProps, nil, properties, nil, i.Config.NodeName)
@@ -3157,10 +3156,7 @@ func (i *Index) objectSearchByShard(ctx context.Context, limit int, filters *fil
 			storobj.AddOwnership(objs, nodeName, shardName)
 		}
 
-		shardResultLock.Lock()
-		resultObjects = append(resultObjects, objs...)
-		resultScores = append(resultScores, scores...)
-		shardResultLock.Unlock()
+		results.add(shardName, objs, scores)
 
 		helpers.AddRemoteQueryProfiles(ctx, queryProfiles)
 
@@ -3195,10 +3191,7 @@ func (i *Index) objectSearchByShard(ctx context.Context, limit int, filters *fil
 					storobj.AddOwnership(objs, nodeName, shardName)
 				}
 
-				shardResultLock.Lock()
-				resultObjects = append(resultObjects, objs...)
-				resultScores = append(resultScores, scores...)
-				shardResultLock.Unlock()
+				results.add(shardName, objs, scores)
 
 				return nil
 			},
@@ -3236,6 +3229,7 @@ func (i *Index) objectSearchByShard(ctx context.Context, limit int, filters *fil
 		return nil, nil, err
 	}
 
+	resultObjects, resultScores := results.merge()
 	if len(resultObjects) == len(resultScores) {
 		// Force a stable sort order by UUID
 		type resultSortable struct {
@@ -3434,15 +3428,6 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 		}
 	}
 
-	// a limit of -1 is used to signal a search by distance. if that is
-	// the case we have to adjust how we calculate the output capacity
-	var shardCap int
-	if limit < 0 {
-		shardCap = len(readPlan.Shards()) * hnsw.DefaultSearchByDistInitialLimit
-	} else {
-		shardCap = len(readPlan.Shards()) * limit
-	}
-
 	eg := enterrors.NewErrorGroupWrapper(i.logger, "tenant:", tenant)
 	// When running in fractional CPU environments, _NUMCPU will be 1
 	// Most cloud deployments of Weaviate are in HA clusters with rf=3
@@ -3450,10 +3435,8 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 	// so that single-tenant rf=3 queries are not serialized. For any higher value of
 	// _NUMCPU, e.g. 8, the extra goroutine will not be a significant overhead (16 -> 17)
 	eg.SetLimit(_NUMCPU*2 + 1)
-	m := &sync.Mutex{}
 
-	out := make([]*storobj.Object, 0, shardCap)
-	dists := make([]float32, 0, shardCap)
+	var results shardResults
 	var localSearches atomic.Int64
 	var localResponses atomic.Int64
 	var remoteSearches atomic.Int64
@@ -3466,11 +3449,8 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 			return fmt.Errorf(
 				"remote shard object search %s: %w", shardName, err2)
 		}
-		m.Lock()
 		remoteResponses.Add(1)
-		out = append(out, remoteShardObject...)
-		dists = append(dists, remoteShardScores...)
-		m.Unlock()
+		results.add(shardName, remoteShardObject, remoteShardScores)
 		return nil
 	}
 	localSearch := func(shardName string) error {
@@ -3490,11 +3470,8 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 					"local shard object search %s: %w", shard.ID(), err1)
 			}
 
-			m.Lock()
 			localResponses.Add(1)
-			out = append(out, localShardResult...)
-			dists = append(dists, localShardScores...)
-			m.Unlock()
+			results.add(shardName, localShardResult, localShardScores)
 		} else {
 			return remoteSearch(shardName)
 		}
@@ -3530,6 +3507,8 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 	if err := eg.Wait(); err != nil {
 		return nil, nil, err
 	}
+
+	out, dists := results.merge()
 
 	// If we are force querying all replicas, we need to run deduplication on the result.
 	if i.Config.ForceFullReplicasSearch {
@@ -5458,16 +5437,40 @@ func defaultConsistency(defaultOverride ...routerTypes.ConsistencyLevel) *additi
 	return rp
 }
 
-func objectSearchPreallocate(limit int, shards []string) ([]*storobj.Object, []float32) {
-	perShardLimit := config.DefaultQueryMaximumResults
-	if perShardLimit > int64(limit) {
-		perShardLimit = int64(limit)
-	}
-	capacity := perShardLimit * int64(len(shards))
-	objects := make([]*storobj.Object, 0, capacity)
-	scores := make([]float32, 0, capacity)
+// shardResults collects what each shard answered. A sort keeps ties in input
+// order, so merging in the order shards happened to answer would move them
+// between two runs of the same query.
+type shardResults struct {
+	mu     sync.Mutex
+	shards []shardAnswer
+}
 
-	return objects, scores
+type shardAnswer struct {
+	shard  string
+	objs   []*storobj.Object
+	scores []float32
+}
+
+func (r *shardResults) add(shard string, objs []*storobj.Object, scores []float32) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.shards = append(r.shards, shardAnswer{shard, objs, scores})
+}
+
+// merge joins the results in shard name order, the same on every node.
+func (r *shardResults) merge() ([]*storobj.Object, []float32) {
+	slices.SortStableFunc(r.shards, func(a, b shardAnswer) int { return strings.Compare(a.shard, b.shard) })
+	var nObjs, nScores int
+	for _, s := range r.shards {
+		nObjs += len(s.objs)
+		nScores += len(s.scores)
+	}
+	objs, scores := make([]*storobj.Object, 0, nObjs), make([]float32, 0, nScores)
+	for _, s := range r.shards {
+		objs = append(objs, s.objs...)
+		scores = append(scores, s.scores...)
+	}
+	return objs, scores
 }
 
 // GetVectorIndexConfig returns a vector index configuration associated with targetVector.

@@ -15,6 +15,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/refcache"
+	"github.com/weaviate/weaviate/adapters/repos/db/sorter"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/dto"
@@ -316,7 +318,7 @@ func (db *DB) Query(ctx context.Context, q *objects.QueryInput) (search.Results,
 		}).Debugf("query completed in %s", took)
 	}()
 	totalLimit := q.Offset + q.Limit
-	if totalLimit == 0 {
+	if q.Limit == 0 {
 		return nil, nil
 	}
 	if len(q.Sort) > 0 {
@@ -383,59 +385,128 @@ func (db *DB) objectSearch(ctx context.Context, offset, limit int,
 		return nil, errLookupWithoutClass
 	}
 
-	var found []*storobj.Object
-
-	// Not under indexLock: a remote read can wait on a lagging peer, and a
-	// queued collection create/drop then blocks every lookup on this node.
-	collections := db.listedCollections()
-	if err := validateSort(collections, sort); err != nil {
-		return nil, errors.Wrap(err, "search")
+	if limit == 0 {
+		return nil, ctx.Err() // a limit of 0 means "all" to the sorters
 	}
-
 	totalLimit := offset + limit
-	// TODO: Search in parallel, rather than sequentially or this will be
-	// painfully slow on large schemas
-	for _, c := range collections {
-		index, class := c.index, c.class
-		// TODO support all additional props
-		propsNames := make([]string, len(class.Properties))
-		for i, prop := range class.Properties {
-			propsNames[i] = prop.Name
+	listed := listableCollections(db.copyIndices(), tenant)
+	sorted := len(sort) > 0
+	if sorted {
+		var err error
+		if listed, err = holdingTenant(ctx, listed, tenant); err != nil {
+			return nil, err
 		}
+		if err := validateSort(listed, sort); err != nil {
+			return nil, errors.Wrap(err, "search")
+		}
+	}
+	// validateSort made every class compare alike
+	merger := sorter.NewObjectsSorter(func(string) *models.Class { return listed[0].class })
 
-		res, _, err := index.objectSearch(ctx, totalLimit,
-			filters, nil, sort, nil, additional, nil, tenant, 0, propsNames)
-		if err != nil {
-			// Multi tenancy specific errors
-			if errors.As(err, &objects.ErrMultiTenancy{}) {
-				// validation failed (either MT class without tenant or non-MT class with tenant)
-				if strings.Contains(err.Error(), "has multi-tenancy enabled, but request was without tenant") ||
-					strings.Contains(err.Error(), "has multi-tenancy disabled, but request was with tenant") {
-					continue
-				}
-				// tenant not added to class
-				if strings.Contains(err.Error(), "no tenant found with key") {
-					continue
-				}
-				// tenant does belong to this class
-				if errors.Is(err, enterrors.ErrTenantNotFound) {
-					continue // tenant does belong to this class
-				}
+	// Name order pages stably. A first collection that fills the page is the only
+	// one searched, unless sorted: then any collection can hold the global top.
+	var found []*storobj.Object
+	for start, end := 0, 1; start < len(listed) && ctx.Err() == nil && (sorted || len(found) < totalLimit); start, end = end, end+listConcurrency {
+		res, errs := db.searchCollections(ctx, listed[start:min(end, len(listed))], totalLimit, filters, sort, additional, tenant)
+		for i := range res {
+			if !sorted && len(found) >= totalLimit {
+				break // a sequential walk would not have reached the rest
 			}
-			if ctx.Err() == nil && index.beingDropped() {
-				continue
+			if errs[i] != nil {
+				return nil, errs[i]
 			}
-			return nil, errors.Wrapf(err, "search index %s", index.ID())
+			found = append(found, res[i]...)
 		}
-
-		found = append(found, res...)
-		if len(found) >= totalLimit {
-			// we are done
-			break
+		if sorted {
+			var err error
+			if found, _, err = merger.Sort(found, nil, totalLimit, sort); err != nil {
+				return nil, errors.Wrap(err, "sort")
+			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // a search cut short by cancellation can leave even a full page wrong
 	}
 
 	return db.getSearchResults(storobj.SearchResults(found, additional, tenant), offset, limit), nil
+}
+
+// listConcurrency is how many collections a class-less list searches at once:
+// each search holds up to shards × (offset+limit) objects.
+const listConcurrency = 2
+
+// listedCollection is a collection the class-less list reads, with its class
+// read once.
+type listedCollection struct {
+	index *Index
+	class *models.Class
+}
+
+// listableCollections returns, by name, the collections still in the schema
+// that match the request's tenancy. They may lack the tenant itself.
+func listableCollections(indices map[string]*Index, tenant string) []listedCollection {
+	listed := make([]listedCollection, 0, len(indices))
+	for _, index := range indices {
+		// gone from the schema: its drop follows
+		class := index.getSchema.ReadOnlyClass(index.Config.ClassName.String())
+		if class != nil && index.partitioningEnabled == (tenant != "") {
+			listed = append(listed, listedCollection{index: index, class: class})
+		}
+	}
+	slices.SortFunc(listed, func(a, b listedCollection) int { return strings.Compare(a.class.Class, b.class.Class) })
+	return listed
+}
+
+// holdingTenant leaves out collections without tenant, so a sort is not
+// validated against them. The leader settles a tenant missing locally.
+func holdingTenant(ctx context.Context, listed []listedCollection, tenant string) ([]listedCollection, error) {
+	if tenant == "" {
+		return listed, nil
+	}
+	var holding []listedCollection
+	for _, c := range listed {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		status, err := c.index.getSchema.OptimisticTenantStatus(ctx, c.class.Class, tenant, true)
+		if err != nil && !c.index.beingDropped() {
+			return nil, errors.Wrapf(err, "find tenant in index %s", c.index.ID())
+		}
+		if _, ok := status[tenant]; ok {
+			holding = append(holding, c)
+		}
+	}
+	return holding, nil
+}
+
+// searchCollections searches listed in parallel; results and errors line up with it.
+func (db *DB) searchCollections(ctx context.Context, listed []listedCollection, limit int,
+	filters *filters.LocalFilter, sort []filters.Sort, additional additional.Properties, tenant string,
+) ([][]*storobj.Object, []error) {
+	res := make([][]*storobj.Object, len(listed))
+	errs := make([]error, len(listed))
+	eg := enterrors.NewErrorGroupWrapper(db.logger)
+	for i, c := range listed {
+		eg.Go(func() error {
+			// TODO support all additional props
+			propsNames := make([]string, len(c.class.Properties))
+			for j, prop := range c.class.Properties {
+				propsNames[j] = prop.Name
+			}
+			// recovered here, so that a panic lands in errs
+			err := enterrors.RunRecovered(db.logger, func() (err error) {
+				res[i], _, err = c.index.objectSearch(ctx, limit, filters, nil, sort, nil, additional, nil, tenant, 0, propsNames)
+				return err
+			})
+			if err != nil && (errors.Is(err, enterrors.ErrTenantNotFound) || (ctx.Err() == nil && c.index.beingDropped())) {
+				return nil
+			}
+			errs[i] = errors.Wrapf(err, "search index %s", c.index.ID())
+			return nil
+		}, c.class.Class)
+	}
+	_ = eg.Wait() // every goroutine reports through errs
+	return res, errs
 }
 
 // ResolveReferences takes a list of search results and enriches them
@@ -478,41 +549,32 @@ func (db *DB) ResolveReferences(ctx context.Context, objs search.Results,
 	return res, nil
 }
 
-// listedCollection is a collection the class-less list reads, with its class
-// read once.
-type listedCollection struct {
-	index *Index
-	class *models.Class
-}
-
-// listedCollections reads each collection's class once, so a delete that lands
-// later cannot fail the list after its sort was validated. A collection whose
-// class already left the schema is left out: the drop follows.
-func (db *DB) listedCollections() []listedCollection {
-	indices := db.copyIndices()
-	collections := make([]listedCollection, 0, len(indices))
-	for _, index := range indices {
-		if class := index.getSchema.ReadOnlyClass(string(index.Config.ClassName)); class != nil {
-			collections = append(collections, listedCollection{index: index, class: class})
+// validateSort also requires one data type per sorted property: merging compares values.
+func validateSort(listed []listedCollection, sort []filters.Sort) error {
+	var errorMsgs []string
+	dataTypes := map[string]string{}
+	for _, c := range listed {
+		getClass := func(string) *models.Class { return c.class }
+		if err := filters.ValidateSort(getClass, c.index.Config.ClassName, sort); err != nil {
+			errorMsgs = append(errorMsgs, fmt.Sprintf("search index %s: %v", c.index.ID(), err))
+			continue
+		}
+		for _, clause := range sort {
+			name := clause.Path[0]
+			prop, err := schema.GetPropertyByName(c.class, name)
+			if err != nil {
+				continue // an internal property, the same in every collection
+			}
+			dataType := strings.Replace(prop.DataType[0], "int", "number", 1) // both compare as float64
+			if seen, ok := dataTypes[name]; ok && seen != dataType {
+				return objects.NewErrInvalidUserInput("sort property %q has data type %s in one collection "+
+					"and %s in another; set a class to sort by it", name, seen, dataType)
+			}
+			dataTypes[name] = dataType
 		}
 	}
-	return collections
-}
-
-func validateSort(collections []listedCollection, sort []filters.Sort) error {
-	if len(sort) > 0 {
-		var errorMsgs []string
-		for _, c := range collections {
-			getClass := func(string) *models.Class { return c.class }
-			err := filters.ValidateSort(getClass, c.index.Config.ClassName, sort)
-			if err != nil {
-				errorMsg := errors.Wrapf(err, "search index %s", c.index.ID()).Error()
-				errorMsgs = append(errorMsgs, errorMsg)
-			}
-		}
-		if len(errorMsgs) > 0 {
-			return errors.Errorf("%s", strings.Join(errorMsgs, ", "))
-		}
+	if len(errorMsgs) > 0 {
+		return objects.NewErrInvalidUserInput("%s", strings.Join(errorMsgs, ", "))
 	}
 	return nil
 }
