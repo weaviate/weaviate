@@ -66,10 +66,16 @@ func (i *Index) IncomingProbeShardData(ctx context.Context, shardName string) (h
 		return false, false, fmt.Errorf("incoming probe shard data get shard is nil: %s", shardName)
 	}
 	count, err := shard.ObjectCount(ctx)
-	if err != nil {
-		return false, false, fmt.Errorf("incoming probe shard data object count %s: %w", shardName, err)
+	if err == nil {
+		return count > 0, true, nil
 	}
-	return count > 0, true, nil
+	// The disk count misses the memtable, so only objects on disk answer for a failed exact count.
+	if diskCount, diskErr := shard.ObjectCountAsync(ctx); diskErr == nil && diskCount > 0 {
+		i.logger.WithField("shard", shardName).
+			Warnf("incoming probe shard data: exact object count failed, the disk holds objects: %v", err)
+		return true, true, nil
+	}
+	return false, false, fmt.Errorf("incoming probe shard data object count %s: %w", shardName, err)
 }
 
 func (i *Index) asShardBusyIfReindexInFlight(err error) error {

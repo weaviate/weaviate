@@ -694,6 +694,12 @@ var (
 	answerUnreachable probeAnswer = func() (*protocol.ProbeShardDataResponse, error) {
 		return nil, status.Error(codes.Unavailable, "connection refused")
 	}
+	// a peer whose exact count failed over objects it holds in its memtable only
+	answerCountFailed probeAnswer = func() (*protocol.ProbeShardDataResponse, error) {
+		return nil, status.Error(codes.Internal, `failed to probe shard data for index "C", shard "S": `+
+			`incoming probe shard data object count S: Bucket::Count(): SegmentGroup::existsWithSegmentList() `+
+			`"segment-1.db": corrupt segment index: node at 1485 out of range`)
+	}
 )
 
 func TestRunOne_EmptyFallbackBucketByPeerAnswers(t *testing.T) {
@@ -719,6 +725,9 @@ func TestRunOne_EmptyFallbackBucketByPeerAnswers(t *testing.T) {
 		{name: "answer without hosted field", answers: map[string]probeAnswer{"peer1": answerLegacyEmpty}, wantAction: actionEmptyFallback, wantBucket: bucketCritical},
 		{name: "hosted with data", answers: map[string]probeAnswer{"peer1": answerHostedData, "peer2": answerHostedEmpty}, wantAction: actionRegisterOp},
 		{name: "hosted empty and unreachable", answers: map[string]probeAnswer{"peer1": answerHostedEmpty, "peer2": answerUnreachable}, wantAction: actionRetry},
+		{name: "count failed", answers: map[string]probeAnswer{"peer1": answerCountFailed}, wantAction: actionRetry},
+		{name: "hosted empty and count failed", answers: map[string]probeAnswer{"peer1": answerHostedEmpty, "peer2": answerCountFailed}, wantAction: actionRetry},
+		{name: "not found and count failed", answers: map[string]probeAnswer{"peer1": answerNotFound, "peer2": answerCountFailed}, wantAction: actionRetry},
 	}
 	for _, tc := range cases {
 		for _, wiped := range []bool{false, true} {

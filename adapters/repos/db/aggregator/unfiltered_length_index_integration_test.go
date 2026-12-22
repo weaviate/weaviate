@@ -16,6 +16,7 @@ package aggregator
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	lsmtesting "github.com/weaviate/weaviate/adapters/repos/db/lsmkv/testinghelpers"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	entinverted "github.com/weaviate/weaviate/entities/inverted"
@@ -252,6 +254,54 @@ func TestUnfilteredCount_FromLengthIndex(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The count only checks the length index, so a count a lower segment cannot
+// answer falls back to reading the objects instead of failing the aggregation.
+func TestUnfilteredCount_FromLengthIndexWhenCountFails(t *testing.T) {
+	ctx := context.Background()
+	store := newLengthTestStore(t, ctx, nil)
+	objects := store.Bucket(helpers.ObjectsBucketLSM)
+	key := []byte(uuid.NewSHA1(uuid.Nil, []byte("0")).String())
+	value, err := objects.Get(key)
+	require.NoError(t, err)
+	require.NoError(t, objects.FlushAndSwitch())
+	dir := objects.GetDir()
+	require.NoError(t, store.ShutdownBucket(ctx, helpers.ObjectsBucketLSM))
+	segments, err := filepath.Glob(filepath.Join(dir, "*.db"))
+	require.NoError(t, err)
+	require.Len(t, segments, 1)
+	lsmtesting.CorruptSegmentRootChildPointers(t, segments[0])
+	require.NoError(t, store.CreateOrLoadBucket(ctx, helpers.ObjectsBucketLSM,
+		lsmkv.WithStrategy(lsmkv.StrategyReplace),
+		lsmkv.WithSecondaryIndices(1),
+		lsmkv.WithCalcCountNetAdditions(true),
+		lsmkv.WithClassName(lengthTestClass),
+	))
+	objects = store.Bucket(helpers.ObjectsBucketLSM)
+	require.NoError(t, objects.Put(key, value, lsmkv.WithSecondaryKey(0, make([]byte, 8))))
+	_, err = objects.Count(ctx)
+	require.Error(t, err, "the count must meet the corrupt segment")
+
+	prop := aggregation.ParamProperty{
+		Name:        schema.PropertyName(lengthTestProps[schema.DataTypeTextArray]),
+		Aggregators: []aggregation.Aggregator{aggregation.CountAggregator, aggregation.TypeAggregator},
+	}
+	logger, _ := test.NewNullLogger()
+	ua := unfilteredAggregator{Aggregator: &Aggregator{
+		store:     store,
+		logger:    logger,
+		getSchema: lengthTestSchema(t, true),
+		params: aggregation.Params{
+			ClassName:  lengthTestClass,
+			Properties: []aggregation.ParamProperty{prop},
+		},
+	}}
+	before := openedReplaceCursors(t)
+	got, err := ua.properties(ctx)
+	require.NoError(t, err)
+	require.Positive(t, openedReplaceCursors(t)-before, "the objects must be read")
+	require.Equal(t, lengthTestCount(schema.DataTypeTextArray), lengthTestCountOf(t, got[prop.Name.String()]))
 }
 
 func lengthTestCount(dt schema.DataType) int {

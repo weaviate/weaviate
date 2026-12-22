@@ -460,3 +460,15 @@ func TestTryShutdownIdleChecksInUseBeforeIdle(t *testing.T) {
 		require.False(t, s.shut.Load())
 	}
 }
+
+// An idle-unloaded shard whose exact count the disk cannot answer must not
+// count as unknown, which reads as none and lets usage limits pass the quota:
+// it counts the approximate figure, which never reads fewer than it holds.
+func TestCountBeforeTeardownOverUnreadableSegment(t *testing.T) {
+	const class = "UnloadCountOverUnreadable"
+	f := newAddPropertyLazyFixture(t, class, singleShardState())
+	for name, shard := range f.coldShards(t) {
+		live := liveObjectsOverUnreadableSegment(t, f, name, shard, class)
+		require.GreaterOrEqual(t, shard.countBeforeTeardown(testCtx(), shard.liveShard()), int64(live))
+	}
+}
