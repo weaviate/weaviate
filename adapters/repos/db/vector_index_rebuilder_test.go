@@ -62,7 +62,7 @@ func flatRebuildConfig() entflat.UserConfig {
 
 // fooRebuild rebuilds "foo" with cfg at testCandidateID.
 func fooRebuild(shard *Shard, cfg schemaConfig.VectorIndexConfig) *vectorIndexRebuilder {
-	return newVectorIndexRebuilder(shard, "foo", vectormanifest.Rebuild{
+	return newVectorIndexRebuilder(shard.vectorLifecycle, "foo", vectormanifest.Rebuild{
 		TaskID: "task-1", TaskVersion: 1, CandidateID: testCandidateID, Config: cfg,
 	})
 }

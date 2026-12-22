@@ -36,16 +36,19 @@ func (s *Shard) CreateReplicaSnapshot(ctx context.Context, stagingRoot string) (
 	if err := s.refuseIfEditOpsPending(); err != nil {
 		return nil, err
 	}
-	if err := s.HaltForTransfer(ctx, false); err != nil {
-		return nil, fmt.Errorf("halt for replica snapshot: %w", err)
-	}
-	defer func() {
-		if rerr := s.resumeMaintenanceCycles(context.Background()); rerr != nil && err == nil {
-			err = fmt.Errorf("resume maintenance after replica snapshot: %w", rerr)
+	err = s.vectorLifecycle.Snapshot(func(unused helpers.VectorIndexArtifacts) (err error) {
+		if err := s.HaltForTransfer(ctx, false); err != nil {
+			return fmt.Errorf("halt for replica snapshot: %w", err)
 		}
-	}()
+		defer func() {
+			if rerr := s.resumeMaintenanceCycles(context.Background()); rerr != nil && err == nil {
+				err = fmt.Errorf("resume maintenance after replica snapshot: %w", rerr)
+			}
+		}()
 
-	files, err = s.collectShardRelativeFiles(ctx, stagingRoot)
+		files, err = s.collectShardRelativeFiles(ctx, stagingRoot, unused)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +93,7 @@ func (s *Shard) refuseIfEditOpsPending() error {
 	return nil
 }
 
-func (s *Shard) collectShardRelativeFiles(ctx context.Context, stagingRoot string) ([]string, error) {
+func (s *Shard) collectShardRelativeFiles(ctx context.Context, stagingRoot string, unused helpers.VectorIndexArtifacts) ([]string, error) {
 	// Backstop for the pre-halt refusal (see refuseIfEditOpsPending): it closes
 	// the window where an op arms between that check and this one.
 	//
@@ -108,6 +111,10 @@ func (s *Shard) collectShardRelativeFiles(ctx context.Context, stagingRoot strin
 	dbRootFiles, err := s.ListBackupFiles(ctx, &sd)
 	if err != nil {
 		return nil, fmt.Errorf("list backup files: %w", err)
+	}
+	dbRootFiles, err = withoutIndexFiles(dbRootFiles, s.index.Config.RootPath, s.path(), s.pathLSM(), unused)
+	if err != nil {
+		return nil, err
 	}
 
 	out := make([]string, 0, len(dbRootFiles)+3)

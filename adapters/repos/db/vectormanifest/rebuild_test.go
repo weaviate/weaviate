@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	enthfresh "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
@@ -451,6 +452,56 @@ func TestManifest_OpenAfterEachRebuildStep(t *testing.T) {
 				assert.FileExists(t, chunk+".processed")
 			}
 			requireTasks(t, m, nil)
+		})
+	}
+}
+
+// The files a backup leaves out are those of the index the task names and the
+// record does not: the candidate before the switch, the source after it.
+func TestManifest_UnrecordedIndexFiles(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, m *Manifest, dir string, r Rebuild)
+		want    helpers.VectorIndexArtifacts
+	}{
+		{
+			name:    "no rebuild",
+			prepare: func(*testing.T, *Manifest, string, Rebuild) {},
+		},
+		{
+			name: "during the build",
+			prepare: func(t *testing.T, m *Manifest, dir string, r Rebuild) {
+				begin(t, m, dir, r)
+			},
+			want: helpers.VectorIndexArtifactNamesForID("vectors_a-b"),
+		},
+		{
+			name: "after the switch",
+			prepare: func(t *testing.T, m *Manifest, dir string, r Rebuild) {
+				begin(t, m, dir, r)
+				require.NoError(t, m.SwitchRebuild("title", r))
+			},
+			want: helpers.VectorIndexArtifactNamesForID("vectors_title"),
+		},
+		{
+			name: "after the finish",
+			prepare: func(t *testing.T, m *Manifest, dir string, r Rebuild) {
+				begin(t, m, dir, r)
+				require.NoError(t, m.SwitchRebuild("title", r))
+				require.NoError(t, m.FinishRebuild(t.Context(), "title", r))
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			m := loaded(t, dir, "title", "body")
+			tt.prepare(t, m, dir, testRebuild())
+
+			got, err := m.UnrecordedIndexFiles()
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tt.want.LSMBuckets, got.LSMBuckets)
+			assert.ElementsMatch(t, tt.want.ShardDirs, got.ShardDirs)
 		})
 	}
 }
