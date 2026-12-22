@@ -247,7 +247,7 @@ func TestBucket_MemtableCountWithFlushing(t *testing.T) {
 	b := Bucket{
 		// by using an empty segment group for the disk portion, we can test the
 		// memtable portion in isolation
-		disk:   &SegmentGroup{},
+		disk:   &SegmentGroup{strategy: StrategyReplace},
 		logger: nullLogger(),
 	}
 
@@ -723,6 +723,47 @@ func TestNetCountComputationAtInit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, count)
 }
+
+// Count fails rather than taking a key the disk cannot look up as new or gone.
+func TestCountFailsOnADiskLookupError(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		write func(b *Bucket) error
+	}{
+		{name: "update of a flushed key", write: func(b *Bucket) error { return b.Put([]byte("key-a"), []byte("value-2")) }},
+		{name: "delete of a flushed key", write: func(b *Bucket) error { return b.Delete([]byte("key-a")) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := NewBucketCreator().NewBucket(ctx, t.TempDir(), "", logger, nil,
+				cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+				WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace), WithMinWalThreshold(0),
+			)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, b.Shutdown(ctx)) })
+			require.NoError(t, b.Put([]byte("key-a"), []byte("value")))
+			require.NoError(t, b.FlushMemtable())
+			require.NoError(t, tc.write(b))
+
+			view := b.GetConsistentView()
+			defer view.ReleaseView()
+			disk := view.Disk
+			view.Disk = make([]Segment, len(disk))
+			for i, s := range disk {
+				view.Disk[i] = unreadableSegment{s}
+			}
+			_, err = b.countFromCV(ctx, view)
+			require.ErrorIs(t, err, errUnreadable)
+		})
+	}
+}
+
+var errUnreadable = errors.New("unreadable")
+
+type unreadableSegment struct{ Segment }
+
+func (unreadableSegment) get([]byte) ([]byte, error) { return nil, errUnreadable }
 
 func TestCountApproximate(t *testing.T) {
 	logger, _ := test.NewNullLogger()
