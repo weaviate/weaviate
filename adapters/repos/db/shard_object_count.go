@@ -198,12 +198,15 @@ func (i *Index) backfillObjectCount(ctx context.Context, name string, waitUntil 
 			return 0, false, nil
 		}
 		defer shard.mutex.Unlock()
-		shard.unloadPhase.Store(unloadPhaseTearing)
+		// Deciding, as in TryUnload: readers wait out the check, and a load that
+		// announced its wait before is seen here
+		shard.unloadPhase.Store(unloadPhaseDeciding)
 		defer shard.unloadPhase.Store(unloadPhaseNone)
-		// after the phase, as in TryUnload: a load that announced its wait before is seen here
 		if shard.currentShard() != nil || shard.loadBlocked || shard.loadWaiters.Load() > 0 {
 			return 0, false, nil
 		}
+		// cold now, and no load can start while the mutex is held
+		shard.unloadPhase.Store(unloadPhaseTearing)
 		lazy = shard
 	default:
 		return 0, false, nil
@@ -231,6 +234,14 @@ func (i *Index) backfillObjectCount(ctx context.Context, name string, waitUntil 
 		// the open recovered its WAL, so a cached disk count is stale
 		lazy.unloadedCount = &count
 		lazy.coldCount.Store(count)
+	}
+	// a count its teardown could not save would have every pass open it again
+	_, saved, err := readObjectCount(i.path(), name)
+	if err != nil {
+		return 0, false, fmt.Errorf("read the saved object count of shard %q: %w", name, err)
+	}
+	if !saved {
+		return 0, false, fmt.Errorf("the object count of shard %q was not saved", name)
 	}
 	return count, true, nil
 }
