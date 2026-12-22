@@ -13,6 +13,7 @@ package db
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -44,6 +45,24 @@ var tornClaimFixtures = []struct {
 	}},
 }
 
+var tornClaimTears = []struct {
+	name    string
+	tear    func(t *testing.T, d recreatableShard)
+	dropErr string
+}{
+	{name: "torn before the drop", tear: func(t *testing.T, d recreatableShard) {
+		bucket := tornClaimIDBucket(d, d.name)
+		require.NoError(t, os.Chmod(bucket, 0o555))
+		err := d.migrator.UpdateTenants(testCtx(), d.class, []*schemaUC.UpdateTenantPayload{{Name: d.name, Status: models.TenantActivityStatusCOLD}}, false)
+		require.NoError(t, os.Chmod(bucket, 0o755))
+		require.ErrorContains(t, err, "permission denied")
+		require.Error(t, d.shard.teardownError())
+	}},
+	{name: "torn in the drop", dropErr: "permission denied", tear: func(t *testing.T, d recreatableShard) {
+		makeReadOnly(t, d, tornClaimIDBucket(d, d.name))
+	}},
+}
+
 var tornClaimDrops = []struct {
 	name      string
 	drop      func(d recreatableShard) error
@@ -68,50 +87,23 @@ func tornClaimIDBucket(d recreatableShard, shardName string) string {
 	return filepath.Join(shardPathLSM(d.index.path(), shardName), helpers.BucketFromPropNameLSM(filters.InternalPropID))
 }
 
-// makeReadOnly chmods dir to 0555 until the test ends, restoring every dir under root wherever a drop renamed it.
-func makeReadOnly(t *testing.T, dir, root string) {
+// makeReadOnly chmods dirs to 0555 until the test ends, restoring every dir under the db root wherever a drop renamed it.
+func makeReadOnly(t *testing.T, d recreatableShard, dirs ...string) {
 	t.Helper()
-	skipAsRoot(t)
-	require.NoError(t, os.Chmod(dir, 0o555))
+	for _, dir := range dirs {
+		require.NoError(t, os.Chmod(dir, 0o555))
+	}
 	t.Cleanup(func() {
-		require.NoError(t, filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
-			if errors.Is(err, fs.ErrNotExist) || (err == nil && !e.IsDir()) {
+		require.NoError(t, filepath.WalkDir(filepath.Dir(d.index.path()), func(path string, e fs.DirEntry, err error) error {
+			if err == nil && e.IsDir() {
+				err = os.Chmod(path, 0o755)
+			}
+			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
-			if err != nil {
-				return err
-			}
-			if err := os.Chmod(path, 0o755); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-			return nil
+			return err
 		}))
 	})
-}
-
-func skipAsRoot(t *testing.T) {
-	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions, so a read-only dir cannot make a write or rename fail")
-	}
-}
-
-// tearBucketShutdown makes the id bucket's flush, and so its Shutdown, fail with permission denied.
-func tearBucketShutdown(t *testing.T, d recreatableShard) {
-	t.Helper()
-	makeReadOnly(t, tornClaimIDBucket(d, d.name), filepath.Dir(d.index.path()))
-}
-
-// tearBeforeDrop leaves the shard torn by a COLD apply whose bucket shutdown failed, with its bucket dir writable again.
-func tearBeforeDrop(t *testing.T, d recreatableShard) {
-	t.Helper()
-	skipAsRoot(t)
-	bucket := tornClaimIDBucket(d, d.name)
-	require.NoError(t, os.Chmod(bucket, 0o555))
-	err := d.migrator.UpdateTenants(testCtx(), d.class, []*schemaUC.UpdateTenantPayload{{Name: d.name, Status: models.TenantActivityStatusCOLD}}, false)
-	require.NoError(t, os.Chmod(bucket, 0o755))
-	require.ErrorContains(t, err, "permission denied")
-	require.Error(t, d.shard.teardownError())
 }
 
 func requireBucketClaimed(t *testing.T, bucket string) {
@@ -119,103 +111,56 @@ func requireBucketClaimed(t *testing.T, bucket string) {
 	require.ErrorIs(t, lsmkv.GlobalBucketRegistry.TryAdd(bucket), lsmkv.ErrBucketAlreadyRegistered)
 }
 
-// claimPrefixSibling claims the id bucket of a tenant whose name extends d's, as that tenant's open bucket would.
-func claimPrefixSibling(t *testing.T, d recreatableShard) string {
-	t.Helper()
-	sibling := tornClaimIDBucket(d, d.name+"b")
-	require.NoError(t, lsmkv.GlobalBucketRegistry.TryAdd(sibling))
-	t.Cleanup(func() { lsmkv.GlobalBucketRegistry.Remove(sibling) })
-	return sibling
-}
-
-func recreateTornClaimShard(t *testing.T, d recreatableShard, classDrop bool) {
-	t.Helper()
-	idx := d.index
-	if classDrop {
-		require.NoError(t, d.migrator.AddClass(testCtx(), d.class))
-		idx = d.migrator.db.GetIndex(testCtx(), schema.ClassName(d.class.Class))
-		require.NotNil(t, idx)
+func TestDropOfATornShardReleasesItsBucketClaimsOnlyOnceRenamed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions, so a read-only dir cannot make a write or rename fail")
 	}
-	_, release, err := idx.getOrInitShard(testCtx(), d.name)
-	require.NoError(t, err)
-	release()
-}
-
-var tornClaimTears = []struct {
-	name    string
-	tear    func(t *testing.T, d recreatableShard)
-	dropErr string
-}{
-	{name: "torn before the drop", tear: tearBeforeDrop},
-	{name: "torn in the drop", tear: tearBucketShutdown, dropErr: "permission denied"},
-}
-
-func TestShard_DropOfATornShardReleasesItsBucketClaims(t *testing.T) {
 	for _, fx := range tornClaimFixtures {
 		for _, tr := range tornClaimTears {
 			for _, dr := range tornClaimDrops {
-				t.Run(fx.name+"/"+tr.name+"/"+dr.name, func(t *testing.T) {
-					d := fx.new(t)
-					tr.tear(t, d)
-					sibling := claimPrefixSibling(t, d)
+				for _, renameFails := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/%s/%s/rename fails %v", fx.name, tr.name, dr.name, renameFails), func(t *testing.T) {
+						d := fx.new(t)
+						tr.tear(t, d)
+						sibling := tornClaimIDBucket(d, d.name+"b")
+						require.NoError(t, lsmkv.GlobalBucketRegistry.TryAdd(sibling))
+						t.Cleanup(func() { lsmkv.GlobalBucketRegistry.Remove(sibling) })
+						if renameFails {
+							makeReadOnly(t, d, d.index.path(), filepath.Dir(d.index.path()))
+						}
 
-					err := dr.drop(d)
-					if tr.dropErr == "" || dr.classDrop {
+						err := dr.drop(d)
+						wantErr := tr.dropErr
+						if renameFails {
+							wantErr = "rename shard for async delete"
+						}
+						if dr.classDrop || wantErr == "" {
+							require.NoError(t, err)
+						} else {
+							require.ErrorContains(t, err, wantErr)
+						}
+
+						_, err = os.Stat(shardPath(d.index.path(), d.name))
+						if renameFails {
+							require.NoError(t, err)
+							requireBucketClaimed(t, tornClaimIDBucket(d, d.name))
+							requireBucketClaimed(t, sibling)
+							return
+						}
+						require.ErrorIs(t, err, os.ErrNotExist)
+						idx := d.index
+						if dr.classDrop {
+							require.NoError(t, d.migrator.AddClass(testCtx(), d.class))
+							idx = d.migrator.db.GetIndex(testCtx(), schema.ClassName(d.class.Class))
+						} else {
+							requireBucketClaimed(t, sibling)
+						}
+						_, release, err := idx.getOrInitShard(testCtx(), d.name)
 						require.NoError(t, err)
-					} else {
-						require.ErrorContains(t, err, tr.dropErr)
-					}
-
-					_, err = os.Stat(shardPath(d.index.path(), d.name))
-					require.ErrorIs(t, err, os.ErrNotExist)
-					if !dr.classDrop {
-						requireBucketClaimed(t, sibling)
-					}
-					recreateTornClaimShard(t, d, dr.classDrop)
-				})
-			}
-		}
-	}
-}
-
-func TestShard_DropWhoseRenameFailsKeepsTheTornBucketClaimed(t *testing.T) {
-	for _, fx := range tornClaimFixtures {
-		for _, tr := range tornClaimTears {
-			for _, dr := range tornClaimDrops {
-				if dr.classDrop {
-					continue
+						release()
+					})
 				}
-				t.Run(fx.name+"/"+tr.name+"/"+dr.name, func(t *testing.T) {
-					d := fx.new(t)
-					tr.tear(t, d)
-					sibling := claimPrefixSibling(t, d)
-					makeReadOnly(t, d.index.path(), filepath.Dir(d.index.path()))
-
-					require.ErrorContains(t, dr.drop(d), "rename shard for async delete")
-
-					_, err := os.Stat(shardPath(d.index.path(), d.name))
-					require.NoError(t, err)
-					requireBucketClaimed(t, tornClaimIDBucket(d, d.name))
-					requireBucketClaimed(t, sibling)
-				})
 			}
 		}
-	}
-}
-
-func TestIndex_DropWhoseRenameFailsKeepsAnOpenBucketClaimed(t *testing.T) {
-	for _, fx := range tornClaimFixtures {
-		t.Run(fx.name, func(t *testing.T) {
-			d := fx.new(t)
-			tearBucketShutdown(t, d)
-			makeReadOnly(t, d.index.path(), filepath.Dir(d.index.path()))
-			makeReadOnly(t, filepath.Dir(d.index.path()), filepath.Dir(d.index.path()))
-
-			require.NoError(t, d.migrator.DropClass(testCtx(), d.class.Class, false))
-
-			_, err := os.Stat(tornClaimIDBucket(d, d.name))
-			require.NoError(t, err)
-			requireBucketClaimed(t, tornClaimIDBucket(d, d.name))
-		})
 	}
 }
