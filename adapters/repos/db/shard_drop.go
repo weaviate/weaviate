@@ -246,6 +246,8 @@ func (s *Shard) renameDroppedShardDir() error {
 		}).Error(renameErr)
 		return renameErr
 	}
+	// A bucket whose shutdown failed keeps its claim; its handles now sit in the renamed dir, so a re-create cannot reopen them.
+	lsmkv.GlobalBucketRegistry.RemoveByPrefixes(s.pathLSM())
 	if deleted != "" {
 		spawnAsyncDelete(deleted, s.index.logger)
 	}
