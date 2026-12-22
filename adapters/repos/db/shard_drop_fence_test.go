@@ -145,11 +145,15 @@ func TestShard_RecreateIsRefusedWhileAFailedDropsCallbackIsStillRunning(t *testi
 			dropErr := tt.drop(t, f)
 
 			err := tt.recreate(f)
+			claimed := inFlightTeardowns.done(f.shard.path())
 			close(release)
 			<-finished
+			require.NotNil(t, claimed)
+			<-claimed
 
 			require.Equal(t, tt.wantDropErr, dropErr != nil, dropErr)
-			require.Error(t, err)
+			require.ErrorIs(t, err, errShardTeardownInFlight)
+			require.NoError(t, tt.recreate(f))
 		})
 	}
 }
