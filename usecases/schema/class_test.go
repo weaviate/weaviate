@@ -15,6 +15,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,6 +43,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/cluster/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
+	"github.com/weaviate/weaviate/usecases/fakes"
 	"github.com/weaviate/weaviate/usecases/sharding"
 	shardingConfig "github.com/weaviate/weaviate/usecases/sharding/config"
 	"github.com/weaviate/weaviate/usecases/usagelimits"
@@ -4270,6 +4273,154 @@ func TestAddClass_ShardingConfigBounds(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, state)
 			assert.Len(t, state.Virtual, tt.wantVirtual)
+		})
+	}
+}
+
+// liveNodes is a cluster state in which node-1 to node-n are alive.
+type liveNodes struct {
+	*fakes.FakeClusterState
+	n int
+}
+
+func (l liveNodes) NodeCount() int { return l.n }
+
+func (l liveNodes) AllNames() []string { return nodeNames(l.n) }
+
+func nodeNames(n int) (names []string) {
+	for i := range n {
+		names = append(names, fmt.Sprintf("node-%d", i+1))
+	}
+	return names
+}
+
+func parserWithLiveNodes(live, defaultCount int) *Parser {
+	return NewParser(liveNodes{n: live}, dummyParseVectorConfig,
+		&fakeValidator{}, fakeModulesProvider{}, nil, runtime.NewDynamicValue(defaultCount))
+}
+
+// setNodes makes live nodes alive and storage nodes part of the RAFT configuration.
+func setNodes(h *Handler, sm *fakeSchemaManager, live, storage, defaultCount int) {
+	h.parser = *parserWithLiveNodes(live, defaultCount)
+	h.clusterState = liveNodes{FakeClusterState: fakes.NewFakeClusterState(), n: live}
+	sm.storageCandidates = nodeNames(storage)
+}
+
+func TestAddClass_DefaultShardCount(t *testing.T) {
+	tests := []struct {
+		name                        string
+		live, storage, defaultCount int
+		sent                        any // shardingConfig of the request
+		multiTenant                 bool
+		factor                      int64
+		want                        int
+		wantNodes                   int // node-1 to node-wantNodes hold the shards
+	}{
+		{name: "all nodes live", live: 3, storage: 3, factor: 1, want: 3, wantNodes: 3},
+		{name: "node down, enough live for the factor", live: 2, storage: 3, factor: 2, want: 3, wantNodes: 2},
+		{name: "node down, factor needs it", live: 2, storage: 3, factor: 3, want: 3, wantNodes: 3},
+		{name: "metadata-only voters hold no shards", live: 5, storage: 3, factor: 1, want: 3, wantNodes: 3},
+		{name: "only virtualPerPhysical sent", live: 2, storage: 3, sent: map[string]any{"virtualPerPhysical": float64(64)}, factor: 1, want: 3, wantNodes: 2},
+		{name: "configured default, most nodes down", live: 2, storage: 5, defaultCount: 10, factor: 1, want: 10, wantNodes: 5},
+		{name: "desiredCount sent, most nodes down", live: 2, storage: 5, sent: map[string]any{"desiredCount": float64(10)}, factor: 2, want: 10, wantNodes: 5},
+		{name: "desiredCount sent wins over the configured default", live: 3, storage: 3, defaultCount: 12, sent: map[string]any{"desiredCount": float64(5)}, factor: 1, want: 5, wantNodes: 3},
+		{name: "multi-tenant", live: 2, storage: 3, multiTenant: true, factor: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, sm := newTestHandler(t, &fakeDB{})
+			setNodes(handler, sm, tt.live, tt.storage, tt.defaultCount)
+			var state *sharding.State
+			sm.On("AddClass", mock.Anything, mock.Anything).
+				Run(func(args mock.Arguments) { state = args.Get(1).(*sharding.State) }).Return(nil)
+
+			class, _, err := handler.AddClass(context.Background(), nil, &models.Class{
+				Class:              "Movies",
+				Vectorizer:         "none",
+				ShardingConfig:     tt.sent,
+				MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: tt.multiTenant},
+				ReplicationConfig:  &models.ReplicationConfig{Factor: tt.factor},
+			})
+			require.NoError(t, err)
+			require.Equal(t, tt.want, class.ShardingConfig.(shardingConfig.Config).DesiredCount)
+			require.Len(t, state.Physical, tt.want)
+
+			used := map[string]struct{}{}
+			for _, shard := range state.Physical {
+				for _, node := range shard.BelongsToNodes {
+					used[node] = struct{}{}
+				}
+			}
+			require.ElementsMatch(t, nodeNames(tt.wantNodes), slices.Collect(maps.Keys(used)))
+		})
+	}
+}
+
+func TestUpdateClass_OmittedShardingConfigKeepsStored(t *testing.T) {
+	count := func(n int) map[string]any { return map[string]any{"desiredCount": float64(n)} }
+	virtual := func(n int) map[string]any { return map[string]any{"virtualPerPhysical": float64(n)} }
+
+	tests := []struct {
+		name                  string
+		created, sent         any // shardingConfig of the create and the update request
+		createdMT, sentMT     bool
+		live, configuredCount int // when the update arrives
+		wantErr               string
+	}{
+		{name: "node down", created: count(3), live: 2},
+		{name: "cluster scaled out", created: count(3), live: 5},
+		{name: "configured default set later", created: count(2), live: 3, configuredCount: 3},
+		{name: "empty sharding config", created: count(2), sent: map[string]any{}, live: 3},
+		{name: "only virtualPerPhysical sent", created: count(2), sent: virtual(128), live: 3},
+		{name: "only desiredCount sent", created: virtual(64), sent: count(1), live: 3},
+		{name: "more shards than a create allows today", created: count(1000), live: 3},
+		{name: "changed desiredCount", created: count(2), sent: count(3), live: 3, wantErr: "shard count is immutable"},
+		{name: "changed virtualPerPhysical", created: count(2), sent: virtual(64), live: 3, wantErr: "virtual shards per physical is immutable"},
+		{name: "multi-tenant", createdMT: true, sentMT: true, live: 3},
+		{name: "multi-tenancy turned off", createdMT: true, live: 3, wantErr: "multi-tenancy"},
+		{name: "multi-tenancy turned on", sentMT: true, live: 3, wantErr: "multi-tenancy"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, sm := newTestHandler(t, &fakeDB{})
+			class := func(shardingConfig any, multiTenant bool) *models.Class {
+				return &models.Class{
+					Class:              "Movies",
+					Vectorizer:         "none",
+					ShardingConfig:     shardingConfig,
+					MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: multiTenant},
+					ReplicationConfig:  &models.ReplicationConfig{Factor: 1},
+				}
+			}
+			stored := class(tt.created, tt.createdMT)
+			require.NoError(t, handler.setNewClassDefaults(stored, handler.config.Replication))
+			require.NoError(t, handler.parser.ParseClass(stored))
+			before := stored.ShardingConfig
+
+			setNodes(handler, sm, tt.live, tt.live, tt.configuredCount)
+			sm.On("ReadOnlyClass", "Movies").Return(stored)
+			sm.On("ReadOnlyClassesFromLeader", mock.Anything).Return(nil, nil)
+			var proposed []byte
+			sm.On("ReplaceClass", mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+				var err error
+				proposed, err = json.Marshal(args.Get(0))
+				require.NoError(t, err)
+			}).Return(nil)
+
+			applied := &models.Class{}
+			err := handler.UpdateClass(context.Background(), nil, "Movies", class(tt.sent, tt.sentMT))
+			if err == nil {
+				// A node with other live nodes and another default applies the same values.
+				require.NoError(t, json.Unmarshal(proposed, applied))
+				applied, err = parserWithLiveNodes(7, 9).ParseClassUpdate(stored, applied)
+			}
+			require.Equal(t, before, stored.ShardingConfig)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, before, applied.ShardingConfig)
 		})
 	}
 }

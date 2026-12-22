@@ -297,6 +297,7 @@ func TestAddClass_PinsShardsToNamespaceHomeNode(t *testing.T) {
 				Vectorizer:        "model1",
 				VectorIndexConfig: map[string]interface{}{},
 				ReplicationConfig: &models.ReplicationConfig{Factor: tt.factor},
+				ShardingConfig:    map[string]any{"desiredCount": float64(1)},
 			}
 			_, _, err := handler.AddClass(context.Background(), principal, class)
 			if tt.wantErr != "" {
@@ -476,6 +477,7 @@ func TestAddClass_OmittedShardingConfigPinsToHomeNode(t *testing.T) {
 
 	handler, sm := newTestHandlerWithNamespaces(t, true)
 	sm.storageCandidates = []string{"node-1", "node-2", "node-3"}
+	handler.parser = *parserWithLiveNodes(3, 0)
 	handler.namespacesExister = fakeNamespacesExister{byName: map[string]cmd.Namespace{
 		"customer1": {Name: "customer1", HomeNodes: []string{"node-2"}, State: cmd.NamespaceStateActive},
 	}}
