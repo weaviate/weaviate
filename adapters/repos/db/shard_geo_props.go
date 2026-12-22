@@ -291,6 +291,22 @@ func (s *Shard) addToGeoIndex(ctx context.Context, propName string,
 	return nil
 }
 
+// flushGeoQueues flushes the indexes of the properties of coordinates, or
+// their queues when indexing is asynchronous. The write of one object calls it
+// after the store has written its logs, as a batch and a delete do
+// (objectsBatcher.flushWALs, deleteObject): what such an index logged of the
+// coordinates of the object is otherwise still in a buffer of the process when
+// the write returns, and a process that dies then leaves the object on disk
+// and out of every filter by range, with nothing to put it back.
+func (s *Shard) flushGeoQueues() error {
+	return s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
+		if err := queue.Flush(); err != nil {
+			return fmt.Errorf("flush geo index queue WALs of prop %q: %w", propName, err)
+		}
+		return nil
+	})
+}
+
 func (s *Shard) deleteFromGeoIndex(propName string, index propertyspecific.Index,
 	docID uint64,
 ) error {
