@@ -12,14 +12,14 @@
 package cluster
 
 import (
-	"errors"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/raft"
+	raftbolt "github.com/hashicorp/raft-boltdb/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -351,43 +351,47 @@ func TestWatchWipedJoinerZeroBarrierDeadline(t *testing.T) {
 
 func TestWatchWipedJoinerAtTheBarrier(t *testing.T) {
 	tests := []struct {
-		name      string
-		readFails bool
-		timeout   time.Duration
+		name       string
+		unreadable bool
+		timeout    time.Duration
 	}{
 		{name: "the last command drains, then applies", timeout: time.Minute},
-		{name: "the log is unreadable until the timeout", readFails: true, timeout: 2 * time.Second},
+		{name: "the log is unreadable until the timeout", unreadable: true, timeout: 2 * time.Second},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			logger, _ := logrustest.NewNullLogger()
-			st := &Store{
-				log:     logger,
-				cfg:     Config{MetadataOnlyVoters: true, WipedJoinerBarrierTimeout: tt.timeout},
-				metrics: newStoreMetrics("n1", prometheus.NewPedanticRegistry()),
-			}
-			barrier := attachLeaderRaft(t, st).AppliedIndex()
-			logs := raft.NewInmemStore()
-			for i := uint64(1); i < barrier; i++ {
-				require.NoError(t, logs.StoreLog(&raft.Log{Index: i, Type: raft.LogCommand}))
-			}
-			require.NoError(t, logs.StoreLog(&raft.Log{Index: barrier, Type: raft.LogNoop}))
-			var store raft.LogStore = logs
-			if tt.readFails {
-				store = failingLogStore{logs}
-			}
-			cache, err := raft.NewLogCache(16, store)
+			st := NewMockStore(t, "node-1", 0, func(c *Config) {
+				c.MetadataOnlyVoters = true
+				c.WipedJoinerBarrierTimeout = tt.timeout
+			}).store
+			follower := attachFollowerRaft(t, st)
+			_, leader := raft.NewInmemTransport("leader")
+			leader.Connect(follower.LocalAddr(), follower)
+			require.NoError(t, leader.AppendEntries("node-1", follower.LocalAddr(), &raft.AppendEntriesRequest{
+				RPCHeader:         raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax, ID: []byte("leader"), Addr: []byte("leader")},
+				Term:              1,
+				Entries:           []*raft.Log{{Index: 1, Term: 1, Type: raft.LogNoop}, {Index: 2, Term: 1, Type: raft.LogNoop}},
+				LeaderCommitIndex: 2,
+			}, &raft.AppendEntriesResponse{}))
+
+			logs, err := raftbolt.NewBoltStore(filepath.Join(t.TempDir(), "raft.db"))
 			require.NoError(t, err)
-			st.logCache = cache
-			st.lastAppliedIndex.Store(barrier - 2)
-			st.joinBarrier.Store(barrier)
+			t.Cleanup(func() { logs.Close() })
+			require.NoError(t, logs.StoreLogs([]*raft.Log{{Index: 1, Type: raft.LogCommand}, {Index: 2, Type: raft.LogNoop}}))
+			if tt.unreadable {
+				require.NoError(t, logs.Close())
+			}
+			st.logStore = logs
+			st.joinBarrier.Store(2)
 			st.wipedJoinerJoined.Store(true)
 			st.wipedJoinerCandidate.Store(true)
 			st.open.Store(true)
 
 			go st.watchWipedJoiner()
 			require.Never(t, st.wipedJoinerReloaded.Load, 1200*time.Millisecond, 50*time.Millisecond)
-			st.lastAppliedIndex.Store(barrier - 1)
+			if !tt.unreadable {
+				st.lastAppliedIndex.Store(1)
+			}
 			require.Eventually(t, st.wipedJoinerReloaded.Load, 10*time.Second, 50*time.Millisecond)
 		})
 	}
@@ -397,101 +401,4 @@ func TestNonCandidateNotSuppressed(t *testing.T) {
 	st := &Store{}
 	require.False(t, st.wipedJoinerCandidate.Load())
 	assert.False(t, st.wipedJoinerCandidate.Load() && !st.wipedJoinerReloaded.Load())
-}
-
-func TestFSMReachedIndexWaitsForTheLastCommand(t *testing.T) {
-	entries := []raft.LogType{raft.LogConfiguration, raft.LogCommand, raft.LogCommand, raft.LogNoop, raft.LogConfiguration}
-	tests := []struct {
-		name      string
-		compacted uint64
-		hole      uint64
-		applied   uint64
-		index     uint64
-		want      bool
-	}{
-		{name: "the FSM is at the index", applied: 5, index: 5, want: true},
-		{name: "the last command is applied", applied: 3, index: 5, want: true},
-		{name: "the last command is queued", applied: 2, index: 5},
-		{name: "the log does not reach the index", applied: 3, index: 6},
-		{name: "a snapshot holds every command", compacted: 3, applied: 3, index: 5, want: true},
-		{name: "a hole below the index", hole: 4, applied: 3, index: 5, want: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			st := NewMockStore(t, "node1", 0).store
-			for r := attachLeaderRaft(t, st); r.AppliedIndex() < 5; {
-				require.NoError(t, r.Barrier(5*time.Second).Error())
-			}
-			logs := raft.NewInmemStore()
-			for i, typ := range entries {
-				require.NoError(t, logs.StoreLog(&raft.Log{Index: uint64(i + 1), Type: typ}))
-			}
-			if tt.compacted > 0 {
-				require.NoError(t, logs.DeleteRange(1, tt.compacted))
-			}
-			if tt.hole > 0 {
-				require.NoError(t, logs.DeleteRange(tt.hole, tt.hole))
-			}
-			cache, err := raft.NewLogCache(16, logs)
-			require.NoError(t, err)
-			st.logCache = cache
-			st.lastAppliedIndex.Store(tt.applied)
-
-			got, err := st.fsmReachedIndex(tt.index)
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
-type failingLogStore struct{ raft.LogStore }
-
-func (failingLogStore) GetLog(uint64, *raft.Log) error { return errors.New("disk read failed") }
-
-// A failed read must not pass for a compacted log, because raft's applied index already covers the barrier.
-func TestFSMReachedIndexFailsClosedOnALogReadError(t *testing.T) {
-	st := NewMockStore(t, "node1", 0).store
-	r := attachLeaderRaft(t, st)
-	logs := raft.NewInmemStore()
-	for i := uint64(1); i <= 3; i++ {
-		require.NoError(t, logs.StoreLog(&raft.Log{Index: i, Type: raft.LogCommand}))
-	}
-	cache, err := raft.NewLogCache(16, failingLogStore{logs})
-	require.NoError(t, err)
-	st.logCache = cache
-
-	index := r.AppliedIndex()
-	require.NotZero(t, index)
-	got, err := st.fsmReachedIndex(index)
-	require.ErrorContains(t, err, "disk read failed")
-	assert.False(t, got)
-
-	st.logCache = nil
-	_, err = st.fsmReachedIndex(index)
-	require.ErrorContains(t, err, "raft log is not open")
-}
-
-// attachLeaderRaft gives store a bootstrapped single-node raft that has won its election.
-func attachLeaderRaft(t *testing.T, store *Store) *raft.Raft {
-	t.Helper()
-	cfg := raft.DefaultConfig()
-	cfg.LocalID = raft.ServerID("node1")
-	cfg.Logger = hclog.NewNullLogger()
-	cfg.HeartbeatTimeout = 50 * time.Millisecond
-	cfg.ElectionTimeout = 50 * time.Millisecond
-	cfg.LeaderLeaseTimeout = 50 * time.Millisecond
-	logs := raft.NewInmemStore()
-	snapshots := raft.NewInmemSnapshotStore()
-	addr, transport := raft.NewInmemTransport("")
-	require.NoError(t, raft.BootstrapCluster(cfg, logs, logs, snapshots, transport,
-		raft.Configuration{Servers: []raft.Server{{ID: cfg.LocalID, Address: addr}}}))
-
-	r, err := raft.NewRaft(cfg, store, logs, logs, snapshots, transport)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, r.Shutdown().Error()) })
-	require.Eventually(t, func() bool { return r.State() == raft.Leader }, 5*time.Second, 10*time.Millisecond)
-	require.NoError(t, r.Barrier(5*time.Second).Error())
-
-	store.raft.Store(r)
-	return r
 }

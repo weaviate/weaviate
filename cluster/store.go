@@ -1100,51 +1100,6 @@ func (st *Store) wipedJoinerRestoreReload(snapIndex uint64) bool {
 	return false
 }
 
-// Config and noop entries never advance lastAppliedIndex, and raft's applied index moves on enqueue.
-func (st *Store) fsmReachedIndex(index uint64) (bool, error) {
-	applied := st.lastAppliedIndex.Load()
-	if applied >= index {
-		return true, nil
-	}
-	last, found, err := st.lastCommandAtOrBelow(index)
-	if err != nil {
-		return false, err
-	}
-	if found {
-		return applied >= last, nil
-	}
-	// No command at or below index in the log, so raft's index decides.
-	rn := st.raft.Load()
-	return rn != nil && rn.AppliedIndex() >= index, nil
-}
-
-// found is false when the walk hits the log's start or a missing entry before any command.
-func (st *Store) lastCommandAtOrBelow(index uint64) (last uint64, found bool, err error) {
-	if st.logCache == nil {
-		return 0, false, errors.New("raft log is not open")
-	}
-	first, err := st.logCache.FirstIndex()
-	if err != nil {
-		return 0, false, fmt.Errorf("read first log index: %w", err)
-	}
-	if first == 0 {
-		return 0, false, nil
-	}
-	var entry raft.Log
-	for i := index; i >= first; i-- {
-		if err := st.logCache.GetLog(i, &entry); err != nil {
-			if errors.Is(err, raft.ErrLogNotFound) {
-				return 0, false, nil
-			}
-			return 0, false, fmt.Errorf("read log %d: %w", i, err)
-		}
-		if entry.Type == raft.LogCommand {
-			return i, true, nil
-		}
-	}
-	return 0, false, nil
-}
-
 func (st *Store) wipedJoinerBarrierTimeout() time.Duration {
 	if st.cfg.WipedJoinerBarrierTimeout > 0 {
 		return st.cfg.WipedJoinerBarrierTimeout
@@ -1163,7 +1118,6 @@ func (st *Store) watchWipedJoiner() {
 	var zeroBarrierSince time.Time
 	// Treat open=false as shutdown only after seeing it true, else an early tick disables the fallbacks.
 	opened := false
-	var readErrSince time.Time
 	for range t.C {
 		if st.wipedJoinerReloaded.Load() {
 			return
@@ -1185,30 +1139,18 @@ func (st *Store) watchWipedJoiner() {
 
 		// Barrier reached but the entry there was a config/noop (no Apply-thread trigger); catch it here.
 		if wipedJoinerBarrierReached(st.wipedJoinerReloaded.Load(), barrier, applied) {
-			// Reloading mid-drain would full-apply queued ADD_CLASS into empty shards.
-			caughtUp, err := st.fsmReachedIndex(barrier)
-			if err != nil {
-				if readErrSince.IsZero() {
-					readErrSince = time.Now()
-					st.log.WithField("join_barrier", barrier).
-						Warnf("wiped joiner: waiting, cannot read the log up to the join barrier: %v", err)
-				}
-				if time.Since(readErrSince) < timeout {
-					continue
-				}
-				st.log.WithField("join_barrier", barrier).
-					Warnf("wiped joiner: cannot read the log up to the join barrier before timeout; proceeding with eager load (some shards may start empty and rely on async replication / manual recovery): %v", err)
+			// raft counts entries as applied once queued; reloading before the FSM ran them would leave empty shards.
+			lastCommand, err := st.LastAppliedCommand()
+			if err == nil && st.lastAppliedIndex.Load() < lastCommand {
+				continue
+			}
+			if err == nil {
+				st.log.WithField("applied_index", applied).
+					Info("wiped joiner: applied up to join barrier (watcher); running self-recovery reload")
 				st.finishWipedJoinerReloadExclusive()
 				return
 			}
-			readErrSince = time.Time{}
-			if !caughtUp {
-				continue
-			}
-			st.log.WithField("applied_index", applied).
-				Info("wiped joiner: applied up to join barrier (watcher); running self-recovery reload")
-			st.finishWipedJoinerReloadExclusive()
-			return
+			// Unreadable log: the no-progress timeout below decides.
 		}
 
 		if wipedJoinerSelfLeaderReady(st.IsLeader(), commit, applied) {

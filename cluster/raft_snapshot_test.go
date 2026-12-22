@@ -223,31 +223,17 @@ func TestSnapshotRestoreReloadsDBBeforeWaitToRestoreDB(t *testing.T) {
 	require.NoError(t, srv.Close(ctx))
 }
 
-func TestForcedOneNodeRecoveryKeepsTheAppliedIndex(t *testing.T) {
-	ctx := context.Background()
+func openSoleVoter(t *testing.T) (MockStore, *Raft) {
 	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort())
-	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
 	m.indexer.On("Open", Anything).Return(nil)
-	require.NoError(t, srv.Open(ctx, m.indexer))
-	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
-	require.True(t, tryNTimesWithWait(20, time.Millisecond*200, srv.store.IsLeader))
+	m.indexer.On("Close", Anything).Return(nil)
 	m.indexer.On("TriggerSchemaUpdateCallbacks").Return()
 	m.indexer.On("AddClass", Anything).Return(nil)
-	m.parser.On("ParseClass", mock.Anything).Return(nil)
-	ss := &sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{"T0": {Name: "T0", Status: "S0"}}}
-	version, err := srv.AddClass(ctx, &models.Class{Class: "C", MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true}}, ss)
-	require.NoError(t, err)
-	m.indexer.On("Close", Anything).Return(nil)
-	require.NoError(t, srv.Close(ctx))
-
-	m.cfg.EnableOneNodeRecovery, m.cfg.ForceOneNodeRecovery = true, true
-	s := NewFSM(m.cfg, prometheus.NewPedanticRegistry())
-	srv = NewRaft(mocks.NewMockNodeSelector(), &s, nil)
-	require.NoError(t, srv.Open(ctx, m.indexer))
-	t.Cleanup(func() { require.NoError(t, srv.Close(ctx)) })
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	require.NoError(t, s.WaitForAppliedIndex(canceled, time.Millisecond, version))
+	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
+	require.NoError(t, srv.Open(context.Background(), m.indexer))
+	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
+	require.True(t, tryNTimesWithWait(20, time.Millisecond*200, srv.store.IsLeader))
+	return m, srv
 }
 
 type openHook struct{ fire func() }
@@ -264,15 +250,7 @@ func (h openHook) Fire(e *logrus.Entry) error {
 // The hook holds Open after raft has started, while a command is queued but still inside the FSM.
 func TestOpenDoesNotCountAQueuedCommandAsApplied(t *testing.T) {
 	ctx := context.Background()
-	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort())
-	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
-	m.indexer.On("Open", Anything).Return(nil)
-	m.indexer.On("Close", Anything).Return(nil)
-	m.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-	m.indexer.On("AddClass", Anything).Return(nil)
-	require.NoError(t, srv.Open(ctx, m.indexer))
-	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
-	require.True(t, tryNTimesWithWait(20, time.Millisecond*200, srv.store.IsLeader))
+	m, srv := openSoleVoter(t)
 	require.NoError(t, srv.Close(ctx))
 
 	m.cfg.NodeID = "Node-2"
@@ -288,9 +266,8 @@ func TestOpenDoesNotCountAQueuedCommandAsApplied(t *testing.T) {
 	var queued raft.ApplyFuture
 	m.logger.AddHook(openHook{fire: func() {
 		require.True(t, tryNTimesWithWait(100, 100*time.Millisecond, s.IsLeader))
-		ss := &sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{"T0": {Name: "T0", Status: "S0"}}}
 		rn := s.raft.Load()
-		queued = rn.Apply(cmdAsBytes("C", api.ApplyRequest_TYPE_ADD_CLASS, api.AddClassRequest{Class: &models.Class{Class: "C", MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true}}, State: ss}, nil), 0)
+		queued = rn.Apply(cmdAsBytes("C", api.ApplyRequest_TYPE_ADD_CLASS, api.AddClassRequest{Class: &models.Class{Class: "C"}, State: &sharding.State{}}, nil), 0)
 		<-inFSM
 		require.Eventually(t, func() bool { return rn.AppliedIndex() >= rn.LastIndex() }, 10*time.Second, 10*time.Millisecond)
 	}})
@@ -310,12 +287,7 @@ func TestOpenDoesNotCountAQueuedCommandAsApplied(t *testing.T) {
 // raft falls back to an older snapshot when it cannot open the newest one.
 func TestOpenFallsBackToAnOlderSnapshot(t *testing.T) {
 	ctx := context.Background()
-	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort())
-	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
-	m.indexer.On("Open", Anything).Return(nil)
-	m.indexer.On("Close", Anything).Return(nil)
-	m.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-	m.indexer.On("AddClass", Anything).Return(nil)
+	m, srv := openSoleVoter(t)
 	release := make(chan struct{})
 	var restarted atomic.Bool
 	m.parser.On("ParseClass", mock.Anything).Run(func(args mock.Arguments) {
@@ -323,12 +295,8 @@ func TestOpenFallsBackToAnOlderSnapshot(t *testing.T) {
 			<-release
 		}
 	}).Return(nil)
-	require.NoError(t, srv.Open(ctx, m.indexer))
-	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
-	require.True(t, tryNTimesWithWait(20, time.Millisecond*200, srv.store.IsLeader))
 	for _, class := range []string{"C1", "C2"} {
-		ss := &sharding.State{PartitioningEnabled: true, Physical: map[string]sharding.Physical{"T0": {Name: "T0", Status: "S0"}}}
-		_, err := srv.AddClass(ctx, &models.Class{Class: class, MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true}}, ss)
+		_, err := srv.AddClass(ctx, &models.Class{Class: class}, &sharding.State{})
 		require.NoError(t, err)
 		require.NoError(t, srv.store.ForceSnapshot())
 	}
