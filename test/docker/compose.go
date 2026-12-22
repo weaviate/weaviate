@@ -1269,8 +1269,11 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 
 	settings["RAFT_PORT"] = "8300"
 	settings["RAFT_INTERNAL_RPC_PORT"] = "8301"
-	settings["RAFT_JOIN"] = raft_join
-	settings["RAFT_BOOTSTRAP_EXPECT"] = strconv.Itoa(d.withWeaviateClusterSize)
+	// A test's own voters win.
+	if _, ok := settings["RAFT_JOIN"]; !ok {
+		settings["RAFT_JOIN"] = raft_join
+		settings["RAFT_BOOTSTRAP_EXPECT"] = strconv.Itoa(d.withWeaviateClusterSize)
+	}
 
 	// first node
 	config1 := copySettings(settings)
