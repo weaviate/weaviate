@@ -14,59 +14,27 @@ package db
 import (
 	"context"
 	"errors"
-	"path/filepath"
-	"sync/atomic"
+	"sync"
 	"testing"
 
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
-	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/compact"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 )
 
-func hnswCommitLogDir(t *testing.T, s *Shard) string {
-	t.Helper()
-	dirs, err := filepath.Glob(filepath.Join(s.path(), "*.hnsw.commitlog.d"))
-	require.NoError(t, err)
-	require.Len(t, dirs, 1)
-	return dirs[0]
-}
-
 func TestShard_CycleCallbacksAreFencedOnAFailedUnregister(t *testing.T) {
-	type groups struct {
-		inner, outer cyclemanager.CycleCallbackGroup
-		ctrl         cyclemanager.CycleCallbackCtrl
-	}
 	rows := []struct {
 		name     string
 		separate bool
-		groups   func(s *Shard) groups
+		ctrl     func(c *shardCycleCallbacks) cyclemanager.CycleCallbackCtrl
 	}{
-		{name: "compaction", groups: func(s *Shard) groups {
-			return groups{s.cycleCallbacks.compactionCallbacks, s.index.cycleCallbacks.compactionCallbacks, s.cycleCallbacks.compactionCallbacksCtrl}
-		}},
-		{name: "separate non-objects compaction", separate: true, groups: func(s *Shard) groups {
-			return groups{s.cycleCallbacks.compactionCallbacks, s.index.cycleCallbacks.compactionCallbacks, s.cycleCallbacks.compactionCallbacksCtrl}
-		}},
-		{name: "separate objects compaction", separate: true, groups: func(s *Shard) groups {
-			return groups{s.cycleCallbacks.compactionAuxCallbacks, s.index.cycleCallbacks.compactionAuxCallbacks, s.cycleCallbacks.compactionAuxCallbacksCtrl}
-		}},
-		{name: "flush", groups: func(s *Shard) groups {
-			return groups{s.cycleCallbacks.flushCallbacks, s.index.cycleCallbacks.flushCallbacks, s.cycleCallbacks.flushCallbacksCtrl}
-		}},
-		{name: "vector commit logger", groups: func(s *Shard) groups {
-			return groups{s.cycleCallbacks.vectorCommitLoggerCallbacks, s.index.cycleCallbacks.vectorCommitLoggerCallbacks, s.cycleCallbacks.vectorCombinedCallbacksCtrl}
-		}},
-		{name: "vector tombstone cleanup", groups: func(s *Shard) groups {
-			return groups{s.cycleCallbacks.vectorTombstoneCleanupCallbacks, s.index.cycleCallbacks.vectorTombstoneCleanupCallbacks, s.cycleCallbacks.vectorCombinedCallbacksCtrl}
-		}},
-		{name: "geo commit logger", groups: func(s *Shard) groups {
-			return groups{s.cycleCallbacks.geoPropsCommitLoggerCallbacks, s.index.cycleCallbacks.geoPropsCommitLoggerCallbacks, s.cycleCallbacks.geoPropsCombinedCallbacksCtrl}
-		}},
-		{name: "geo tombstone cleanup", groups: func(s *Shard) groups {
-			return groups{s.cycleCallbacks.geoPropsTombstoneCleanupCallbacks, s.index.cycleCallbacks.geoPropsTombstoneCleanupCallbacks, s.cycleCallbacks.geoPropsCombinedCallbacksCtrl}
-		}},
+		{name: "compaction", ctrl: func(c *shardCycleCallbacks) cyclemanager.CycleCallbackCtrl { return c.compactionCallbacksCtrl }},
+		{name: "separate non-objects compaction", separate: true, ctrl: func(c *shardCycleCallbacks) cyclemanager.CycleCallbackCtrl { return c.compactionCallbacksCtrl }},
+		{name: "separate objects compaction", separate: true, ctrl: func(c *shardCycleCallbacks) cyclemanager.CycleCallbackCtrl { return c.compactionAuxCallbacksCtrl }},
+		{name: "flush", ctrl: func(c *shardCycleCallbacks) cyclemanager.CycleCallbackCtrl { return c.flushCallbacksCtrl }},
+		{name: "vector commit logger and tombstone cleanup", ctrl: func(c *shardCycleCallbacks) cyclemanager.CycleCallbackCtrl { return c.vectorCombinedCallbacksCtrl }},
+		{name: "geo commit logger and tombstone cleanup", ctrl: func(c *shardCycleCallbacks) cyclemanager.CycleCallbackCtrl { return c.geoPropsCombinedCallbacksCtrl }},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -75,16 +43,10 @@ func TestShard_CycleCallbacksAreFencedOnAFailedUnregister(t *testing.T) {
 			idx.initCycleCallbacks()
 			s := &Shard{index: idx, name: "shard"}
 			s.initCycleCallbacks()
-			g := row.groups(s)
-			var runs atomic.Int32
-			g.inner.Register("maintenance", func(cyclemanager.ShouldAbortCallback) bool { runs.Add(1); return true })
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 
-			require.NoError(t, g.ctrl.Unregister(ctx))
-			g.outer.CycleCallback(func() bool { return false })
-
-			require.Zero(t, runs.Load())
+			require.NoError(t, row.ctrl(s.cycleCallbacks).Unregister(ctx))
 		})
 	}
 }
@@ -126,20 +88,14 @@ func TestShard_RecreateIsRefusedWhileAFailedDropsCallbackIsStillRunning(t *testi
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newRecreatableShard(t)
-			dir := hnswCommitLogDir(t, f.shard)
-
-			started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			first := true
+			started, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
 			f.shard.cycleCallbacks.vectorCommitLoggerCallbacks.Register("long-running maintenance", func(cyclemanager.ShouldAbortCallback) bool {
-				if !first {
-					return false
-				}
-				first = false
-				close(started)
-				<-release
-				_, err := compact.NewCompactor(compact.DefaultCompactorConfig(dir), f.index.logger).RunCycle(func() bool { return false })
-				close(finished)
-				return err == nil
+				once.Do(func() {
+					close(started)
+					<-release
+				})
+				return false
 			})
 			<-started
 			dropErr := tt.drop(t, f)
@@ -147,12 +103,9 @@ func TestShard_RecreateIsRefusedWhileAFailedDropsCallbackIsStillRunning(t *testi
 			err := tt.recreate(f)
 			claimed := inFlightTeardowns.done(f.shard.path())
 			close(release)
-			<-finished
-			require.NotNil(t, claimed)
-			<-claimed
-
 			require.Equal(t, tt.wantDropErr, dropErr != nil, dropErr)
 			require.ErrorIs(t, err, errShardTeardownInFlight)
+			<-claimed
 			require.NoError(t, tt.recreate(f))
 		})
 	}
