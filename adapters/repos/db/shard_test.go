@@ -34,6 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/adapters/repos/db/indexcounter"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
 	dynamicindex "github.com/weaviate/weaviate/adapters/repos/db/vector/dynamic"
 	hnswindex "github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw"
@@ -1344,6 +1345,17 @@ func testBackfillObjectCount(t *testing.T, walReuse int64) {
 		require.False(t, ok, "nothing was opened")
 	})
 
+	t.Run("a count its teardown cannot save is a failure", func(t *testing.T) {
+		countFile := path.Join(shardPath(idx.path(), name), objectCountFile)
+		require.NoError(t, os.RemoveAll(countFile))
+		// a folder in the count file's place, which the teardown can neither replace nor remove
+		require.NoError(t, os.MkdirAll(path.Join(countFile, "blocked"), 0o755))
+		_, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute))
+		require.Error(t, err)
+		require.False(t, ok)
+		require.NoError(t, os.RemoveAll(countFile))
+	})
+
 	t.Run("a shard with no folder is not created", func(t *testing.T) {
 		count, ok, err := idx.backfillObjectCount(ctx, "never-created", time.Now().Add(time.Minute))
 		require.NoError(t, err)
@@ -1701,6 +1713,36 @@ func TestObjectCounter(t *testing.T) {
 		counts, ok := idx.db.LocalObjectCounts(className)
 		require.True(t, ok)
 		require.Equal(t, LocalObjectCounts{Shards: map[string]int64{"never-written": 0}}, counts)
+	})
+
+	t.Run("a shard whose backfill fails waits longer each time", func(t *testing.T) {
+		const broken = "broken"
+		// a written shard with an objects bucket that cannot open
+		lsm := shardPathLSM(idx.path(), broken)
+		require.NoError(t, os.MkdirAll(lsm, 0o755))
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(shardPath(idx.path(), broken))) })
+		require.NoError(t, os.WriteFile(filepath.Join(lsm, helpers.ObjectsBucketLSM), nil, 0o644))
+		written, err := indexcounter.New(shardPath(idx.path(), broken))
+		require.NoError(t, err)
+		_, err = written.GetAndInc()
+		require.NoError(t, err)
+		require.NoError(t, written.Close())
+		statuses[broken] = models.TenantActivityStatusCOLD
+		t.Cleanup(func() { delete(statuses, broken) })
+
+		key := coldShard{index: idx, name: broken}
+		var fails []int
+		for range 8 {
+			counter.pass(time.Now().Add(time.Minute))
+			counts, _ := idx.db.LocalObjectCounts(className)
+			require.Equal(t, []string{broken}, counts.Uncounted)
+			fails = append(fails, counter.retries[key].fails)
+		}
+		require.Equal(t, []int{1, 1, 2, 2, 2, 2, 3, 3}, fails, "tried on passes 1, 3 and 7")
+
+		delete(statuses, broken)
+		counter.pass(time.Now().Add(time.Minute))
+		require.NotContains(t, counter.retries, key, "a shard no longer cold drops its retry")
 	})
 }
 

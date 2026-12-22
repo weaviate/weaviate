@@ -232,6 +232,14 @@ func (i *Index) backfillObjectCount(ctx context.Context, name string, waitUntil 
 		lazy.unloadedCount = &count
 		lazy.coldCount.Store(count)
 	}
+	// a count its teardown could not save would have every pass open it again
+	_, saved, err := readObjectCount(i.path(), name)
+	if err != nil {
+		return 0, false, fmt.Errorf("read the saved object count of shard %q: %w", name, err)
+	}
+	if !saved {
+		return 0, false, fmt.Errorf("the object count of shard %q was not saved", name)
+	}
 	return count, true, nil
 }
 
