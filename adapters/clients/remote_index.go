@@ -416,6 +416,7 @@ func (c *RemoteIndex) SearchShard(ctx context.Context, host, index, shard string
 	properties []string,
 	vectorIndexParams *searchparams.VectorIndexParams,
 	schemaVersion uint64,
+	retry bool,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	// new request
 	body, err := clusterapi.IndicesPayloads.SearchParams.
@@ -432,8 +433,12 @@ func (c *RemoteIndex) SearchShard(ctx context.Context, host, index, shard string
 	clusterapi.IndicesPayloads.SearchParams.SetContentTypeHeaderReq(req)
 
 	// send request
+	numRetries := 0
+	if retry {
+		numRetries = MAX_RETRIES
+	}
 	resp := &searchShardResp{}
-	err = c.doWithCustomMarshaller(c.timeoutUnit*QUERY_TIMEOUT_VALUE, req, body, resp.decode, successCode, MAX_RETRIES)
+	err = c.doWithCustomMarshaller(c.timeoutUnit*QUERY_TIMEOUT_VALUE, req, body, resp.decode, successCode, numRetries)
 	if err != nil {
 		// Rehydrate the shed's identity (429) past retry exhaustion so it
 		// reaches the ingress mapping instead of a generic 500.
