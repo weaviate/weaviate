@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
@@ -231,6 +232,84 @@ func TestShard_DropPanicUnregistersShardQueues(t *testing.T) {
 					putFixtureObject(t, f, shape.object(f.class.Class))
 					require.Equal(t, shape.queues, f.index.scheduler.QueueCount())
 				})
+			}
+		}
+	}
+}
+
+// queuePausePanicHook panics once when the scheduler pauses a queue whose ID starts with kind.
+type queuePausePanicHook struct {
+	kind  string
+	fired atomic.Bool
+}
+
+func (h *queuePausePanicHook) Levels() []logrus.Level { return []logrus.Level{logrus.DebugLevel} }
+
+func (h *queuePausePanicHook) Fire(e *logrus.Entry) error {
+	if id, _ := e.Data["id"].(string); e.Message == "queue paused" && strings.HasPrefix(id, h.kind+"/") && h.fired.CompareAndSwap(false, true) {
+		panic("injected panic unregistering queue " + id)
+	}
+	return nil
+}
+
+func armQueueUnregisterPanic(t *testing.T, idx *Index, kind string) *queuePausePanicHook {
+	t.Helper()
+	entry, ok := idx.scheduler.Logger.(*logrus.Entry)
+	require.True(t, ok)
+	h := &queuePausePanicHook{kind: kind}
+	entry.Logger.AddHook(h)
+	level := entry.Logger.GetLevel()
+	entry.Logger.SetLevel(logrus.DebugLevel)
+	t.Cleanup(func() {
+		entry.Logger.SetLevel(level)
+		entry.Logger.ReplaceHooks(make(logrus.LevelHooks))
+	})
+	return h
+}
+
+func TestShard_DropOfAShardTornWhileClosingAQueueUnregistersItsQueues(t *testing.T) {
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+	tears := []struct {
+		name string
+		tear func(f shardFixture) error
+	}{
+		{name: "COLD apply", tear: func(f shardFixture) error {
+			return f.migrator.UpdateTenants(testCtx(), f.class, tenantUpdate(models.TenantActivityStatusCOLD, f.name), false)
+		}},
+		{name: "shutdown", tear: func(f shardFixture) error {
+			_, err := callRecovered(func() error { return f.entry.Shutdown(testCtx()) })
+			return err
+		}},
+	}
+	for _, shape := range dropQueuesShapes {
+		for _, kind := range []string{"vector_index_queue", "hfresh_analyze"} {
+			if kind == "hfresh_analyze" && !strings.Contains(shape.name, "hfresh") {
+				continue
+			}
+			for _, tr := range tears {
+				for _, dr := range shardDrops {
+					t.Run(shape.name+"/"+kind+"/"+tr.name+"/"+dr.name, func(t *testing.T) {
+						f := newDropQueuesFixture(t, shape)
+						hook := armQueueUnregisterPanic(t, f.index, kind)
+
+						_ = tr.tear(f)
+						require.True(t, hook.fired.Load())
+						require.ErrorContains(t, f.shard.teardownError(), "teardown panicked")
+
+						_ = dr.drop(f)
+						require.Nil(t, f.index.shards.Load(f.name))
+						require.Zero(t, f.index.scheduler.QueueCount())
+
+						if dr.removesIndex {
+							require.NoError(t, f.migrator.DropClass(testCtx(), f.class.Class, false))
+							f = addFixtureClass(t, f)
+						} else {
+							requireRecreatedWithoutObject(t, f)
+						}
+						putFixtureObject(t, f, shape.object(f.class.Class))
+						require.Equal(t, shape.queues, f.index.scheduler.QueueCount())
+					})
+				}
 			}
 		}
 	}
