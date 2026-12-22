@@ -936,6 +936,10 @@ func (s *Searcher) extractTokenizableProp(prop *models.Property, propType schema
 	}
 
 	if len(propValuePairs) > 1 {
+		if operator == filters.OperatorNotEqual {
+			// By De Morgan's law, !(t1 AND t2 ...) == (!t1 OR !t2 ...).
+			return &propValuePair{operator: filters.OperatorOr, children: propValuePairs, Class: class}, nil
+		}
 		return &propValuePair{operator: filters.OperatorAnd, children: propValuePairs, Class: class}, nil
 	}
 	if len(propValuePairs) == 1 {
