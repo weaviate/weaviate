@@ -225,7 +225,7 @@ func (c *objectCounter) countShard(idx *Index, name string, files map[string]sav
 
 // savedCount is the count shard name's last teardown saved. Its count file is
 // read on every pass but checked against the shard's files only once it
-// changed.
+// changed: a load removes it and only a completed teardown writes it.
 func (c *objectCounter) savedCount(idx *Index, name string, files map[string]savedCount) (int64, bool) {
 	if count, ok := c.checkedCount(idx, name, files); ok {
 		return count, true

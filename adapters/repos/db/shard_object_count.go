@@ -79,21 +79,16 @@ func (s *Shard) seedLiveObjects(ctx context.Context) error {
 	return nil
 }
 
-// saveObjectCount is the objects bucket's shutdown hook: it runs once a
-// teardown ends and before another instance of the shard can write to it.
-// Without a count to save it removes the last one, so that a saved count
-// always matches the files it was saved with; see objectCounter.savedCount.
-func (s *Shard) saveObjectCount(teardownErr error) {
-	if count, ok := s.liveObjects.get(); ok && teardownErr == nil {
-		err := writeObjectCount(s.index.path(), s.name, count)
-		if err == nil {
-			return
-		}
+// saveObjectCount is the objects bucket's shutdown hook: it runs once the
+// bucket is final and before another instance of the shard can write to it.
+func (s *Shard) saveObjectCount() {
+	count, ok := s.liveObjects.get()
+	if !ok {
+		return
+	}
+	if err := writeObjectCount(s.index.path(), s.name, count); err != nil {
 		s.index.logger.WithField("shard", s.name).
 			Warnf("save the object count, the shard is recounted instead: %v", err)
-	}
-	if err := os.Remove(objectCountPath(s.index.path(), s.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		s.index.logger.WithField("shard", s.name).Warnf("remove the saved object count: %v", err)
 	}
 }
 

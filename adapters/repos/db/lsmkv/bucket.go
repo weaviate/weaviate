@@ -284,7 +284,7 @@ type Bucket struct {
 	// be read sequentially. Set via WithSequentialAccess for snapshot buckets.
 	sequentialAccess bool
 
-	shutdownHook func(err error)
+	shutdownHook func()
 }
 
 // bucketCreator satisfies BucketCreator without being a Bucket itself: a Bucket
@@ -1949,11 +1949,11 @@ func (b *Bucket) Shutdown(ctx context.Context) (err error) {
 		if r := recover(); r != nil {
 			panic(r)
 		}
-		if b.shutdownHook != nil {
-			b.shutdownHook(err)
-		}
 		if err != nil {
 			return
+		}
+		if b.shutdownHook != nil {
+			b.shutdownHook()
 		}
 		// read at exit, not on entry: a concurrent ReplaceBuckets may still move the bucket
 		b.flushLock.RLock()

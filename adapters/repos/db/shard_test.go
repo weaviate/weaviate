@@ -16,7 +16,6 @@ package db
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"hash/crc32"
 	"math/rand"
@@ -1224,13 +1223,6 @@ func testSavedObjectCount(t *testing.T, walReuse int64) {
 		shard.liveObjects.known.Store(false)
 		writeOne(t, 3)
 		require.NoError(t, shard.Shutdown(ctx))
-		_, err := os.Stat(countFile)
-		require.ErrorIs(t, err, os.ErrNotExist)
-	})
-	t.Run("a failed teardown removes the saved one", func(t *testing.T) {
-		require.NoError(t, writeObjectCount(idx.path(), shard.name, 7))
-		shard.liveObjects.seed(7)
-		shard.saveObjectCount(errors.New("flush failed"))
 		_, err := os.Stat(countFile)
 		require.ErrorIs(t, err, os.ErrNotExist)
 	})
