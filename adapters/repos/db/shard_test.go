@@ -18,6 +18,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"math/rand"
 	"os"
 	"path"
@@ -1121,7 +1122,7 @@ func TestShard_LiveObjects(t *testing.T) {
 	t.Run("a cancelled load ctx still seeds", func(t *testing.T) {
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
-		shard.seedLiveObjects(cancelled)
+		require.NoError(t, shard.seedLiveObjects(cancelled))
 		requireCount(t, shard, 26+8*5)
 	})
 
@@ -1201,15 +1202,13 @@ func testSavedObjectCount(t *testing.T, walReuse int64) {
 	require.NoError(t, err)
 	require.Equal(t, walReuse > 0, len(wals) > 0, "the teardown keeps the WAL only when it is reused")
 
-	t.Run("a load without writes keeps it", func(t *testing.T) {
+	t.Run("a load removes it, so a copy of a loaded shard carries none", func(t *testing.T) {
 		reload(t)
-		requireSaved(t, 5)
-	})
-	t.Run("a crash after a durable write leaves it untrusted", func(t *testing.T) {
-		writeOne(t, 2)
-		requireNotSaved(t)
+		_, err := os.Stat(countFile)
+		require.ErrorIs(t, err, os.ErrNotExist)
 	})
 	t.Run("the next teardown saves the new count", func(t *testing.T) {
+		writeOne(t, 2)
 		require.NoError(t, shard.Shutdown(ctx))
 		requireSaved(t, 6)
 	})
@@ -1244,8 +1243,35 @@ func testSavedObjectCount(t *testing.T, walReuse int64) {
 		require.NoError(t, os.WriteFile(countFile, buf, 0o644))
 		requireNotSaved(t)
 	})
+	t.Run("a flipped count byte is ignored", func(t *testing.T) {
+		require.NoError(t, writeObjectCount(idx.path(), shard.name, 7))
+		buf, err := os.ReadFile(countFile)
+		require.NoError(t, err)
+		buf[1] ^= 1
+		require.NoError(t, os.WriteFile(countFile, buf, 0o644))
+		requireNotSaved(t)
+	})
 	t.Run("a torn file is ignored", func(t *testing.T) {
 		require.NoError(t, os.WriteFile(countFile, []byte{1, 2, 3}, 0o644))
+		requireNotSaved(t)
+	})
+	t.Run("a load that cannot remove it fails", func(t *testing.T) {
+		require.NoError(t, os.RemoveAll(countFile))
+		// a folder in its place, which cannot be removed
+		require.NoError(t, os.MkdirAll(path.Join(countFile, "blocked"), 0o755))
+		_, err := idx.initShard(ctx, shard.name, idx.getClass(), nil, true, true)
+		require.Error(t, err)
+
+		require.NoError(t, os.RemoveAll(countFile))
+		reload(t)
+		require.NoError(t, shard.Shutdown(ctx))
+		requireSaved(t, 7)
+	})
+	t.Run("a change by a binary that keeps it at load leaves it untrusted", func(t *testing.T) {
+		require.NoError(t, writeObjectCount(idx.path(), shard.name, 7))
+		requireSaved(t, 7)
+		segment := path.Join(shardPathLSM(idx.path(), shard.name), helpers.ObjectsBucketLSM, "segment-1.db")
+		require.NoError(t, os.WriteFile(segment, []byte{1}, 0o644))
 		requireNotSaved(t)
 	})
 }
@@ -1740,6 +1766,7 @@ func TestObjectCounter(t *testing.T) {
 				buf, err := os.ReadFile(countFile)
 				require.NoError(t, err)
 				buf[1], buf[9] = 99, buf[9]+1
+				binary.LittleEndian.PutUint32(buf[17:], crc32.ChecksumIEEE(buf[:17]))
 				require.NoError(t, os.WriteFile(countFile, buf, 0o644))
 				requireCounts(t, 0, name)
 				requireCounts(t, 6)

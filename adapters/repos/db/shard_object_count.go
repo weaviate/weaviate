@@ -16,6 +16,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"hash/fnv"
 	"io/fs"
 	"os"
@@ -31,10 +32,11 @@ import (
 // of the objects bucket it counted. A new meaning of the count needs a new
 // version, so that a downgrade does not trust it.
 const (
-	objectCountFile    = "objectcount"
+	objectCountFile    = helpers.ObjectCountFile
 	objectCountVersion = 1
-	// objectCountSize is the version byte, the count and the fingerprint.
-	objectCountSize = 17
+	// objectCountSize is the version byte, the count, the fingerprint and a
+	// checksum of the three.
+	objectCountSize = 21
 )
 
 // liveObjects is a shard's exact object count: seeded from Bucket.Count at
@@ -58,16 +60,23 @@ func (l *liveObjects) get() (int64, bool) {
 }
 
 // seedLiveObjects runs once the objects bucket has loaded, before any write
-// can reach it. A lazy load's client can disconnect mid-load, and a cancelled
-// seed would leave the count unknown for as long as the shard stays loaded.
-func (s *Shard) seedLiveObjects(ctx context.Context) {
+// can reach it. It removes the saved count first, so that a copy of a loaded
+// shard's files, as a freeze uploads, carries none, and fails the load where
+// it cannot: kept, the count would outlive the writes. A lazy load's client
+// can disconnect mid-load, and a cancelled seed would leave the count unknown
+// for as long as the shard stays loaded.
+func (s *Shard) seedLiveObjects(ctx context.Context) error {
+	if err := os.Remove(objectCountPath(s.index.path(), s.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove the saved object count: %w", err)
+	}
 	count, err := s.store.Bucket(helpers.ObjectsBucketLSM).Count(context.WithoutCancel(ctx))
 	if err != nil {
 		s.index.logger.WithField("shard", s.name).
 			Warnf("count objects at load, the shard's object count is unknown until it loads again: %v", err)
-		return
+		return nil
 	}
 	s.liveObjects.seed(int64(count))
+	return nil
 }
 
 // saveObjectCount is the objects bucket's shutdown hook: it runs once a
@@ -100,6 +109,7 @@ func writeObjectCount(indexPath, shardName string, count int64) error {
 	buf := []byte{objectCountVersion}
 	buf = binary.LittleEndian.AppendUint64(buf, uint64(count))
 	buf = binary.LittleEndian.AppendUint64(buf, fingerprint)
+	buf = binary.LittleEndian.AppendUint32(buf, crc32.ChecksumIEEE(buf))
 	path := objectCountPath(indexPath, shardName)
 	if err := os.WriteFile(path+".tmp", buf, 0o644); err != nil {
 		return fmt.Errorf("write object count: %w", err)
@@ -127,7 +137,8 @@ func readObjectCount(indexPath, shardName string) (count int64, ok bool, err err
 
 // parseObjectCount is readObjectCount of the count file's content buf.
 func parseObjectCount(indexPath, shardName string, buf []byte) (count int64, ok bool, err error) {
-	if len(buf) != objectCountSize || buf[0] != objectCountVersion {
+	if len(buf) != objectCountSize || buf[0] != objectCountVersion ||
+		binary.LittleEndian.Uint32(buf[17:]) != crc32.ChecksumIEEE(buf[:17]) {
 		return 0, false, nil
 	}
 	fingerprint, err := objectsFingerprint(indexPath, shardName)

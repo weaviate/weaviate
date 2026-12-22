@@ -508,10 +508,10 @@ func nonLSMStorage(shardPath string, files map[string]int64, dirs []string) (uin
 
 	// Add sizes of all files in the shard root directory
 	for file, size := range files {
-		if file == usageTmpFileName {
-			// a shard must not grow by the size of its own saved usage: the file only
-			// exists while the shard is cold, so counting it would also make a cold
-			// shard report more than the same shard loaded
+		if file == usageTmpFileName || file == helpers.ObjectCountFile {
+			// a shard must not grow by the size of its own saved usage or object
+			// count: the files only exist while the shard is cold, so counting them
+			// would also make a cold shard report more than the same shard loaded
 			continue
 		}
 		otherNonLSMFoldersStorageSize += uint64(size)

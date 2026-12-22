@@ -142,3 +142,34 @@ func TestRegistryLifecycle_ShutdownHookSeesAFailedShutdown(t *testing.T) {
 	require.ErrorIs(t, hookErr, err)
 	require.ErrorIs(t, GlobalBucketRegistry.TryAdd(dir), ErrBucketAlreadyRegistered, "a failed shutdown keeps the directory")
 }
+
+// A teardown that panics did not complete: the bucket keeps its directory and
+// runs no hook.
+func TestRegistryLifecycle_PanickingShutdownKeepsTheClaim(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logger, _ := test.NewNullLogger()
+	store, err := New(dir, dir, logger, nil, nil,
+		cyclemanager.NewCallbackGroupNoop(),
+		cyclemanager.NewCallbackGroupNoop(),
+		cyclemanager.NewCallbackGroupNoop())
+	require.NoError(t, err)
+
+	bucketDir := filepath.Join(dir, "objects")
+	t.Cleanup(func() { GlobalBucketRegistry.Remove(bucketDir) })
+	ran := false
+	require.NoError(t, store.CreateOrLoadBucket(ctx, "objects", WithStrategy(StrategyReplace),
+		WithShutdownHook(func(error) { ran = true })))
+	bucket := store.Bucket("objects")
+	require.NoError(t, bucket.Put([]byte("k"), []byte("v")))
+	bucket.flushCallbackCtrl = panickingCallbackCtrl{bucket.flushCallbackCtrl}
+
+	require.Panics(t, func() { _ = bucket.Shutdown(ctx) })
+	require.False(t, ran, "the hook ran")
+	require.ErrorIs(t, GlobalBucketRegistry.TryAdd(bucketDir), ErrBucketAlreadyRegistered,
+		"the directory was released")
+}
+
+type panickingCallbackCtrl struct{ cyclemanager.CycleCallbackCtrl }
+
+func (panickingCallbackCtrl) Unregister(context.Context) error { panic("unregister") }

@@ -70,6 +70,48 @@ func TestLazyLoadShard_IsLoadedWaitsForALoadInFlight(t *testing.T) {
 	require.Zero(t, f.lazy.loadWaiters.Load())
 }
 
+// A shard whose Shutdown, as a deactivation runs it, is in its teardown reads
+// as unloaded once that ends: read as loaded, a caller would go on to reload
+// it. With or without an unloader.
+func TestLazyLoadShard_IsLoadedWaitsForAShutdown(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []func(*Config)
+	}{
+		{name: "without an unloader"},
+		{name: "with an unloader", opts: []func(*Config){withShardUnloader(newFakeShardUnloader())}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAddPropertyLazyFixture(t, "IsLoadedShutdown", singleShardState(), tc.opts...)
+			var lazy *LazyLoadShard
+			for _, l := range f.coldShards(t) {
+				lazy = l
+			}
+			lazy.mustLoad(testCtx())
+			entered, unblock := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(unblock) })
+			t.Cleanup(release)
+			onTeardownFlush(t, lazy, func() {
+				close(entered)
+				<-unblock
+			})
+			var shutdownErr error
+			_, waitShutdown := returnsWithin(0, func() { shutdownErr = lazy.Shutdown(testCtx()) })
+			<-entered
+
+			var loaded bool
+			_, waitRead := returnsWithin(0, func() { loaded = lazy.isLoaded() })
+			waiting := assert.Eventually(t, func() bool { return lazy.loadWaiters.Load() == 1 }, 5*time.Second, time.Millisecond)
+			release()
+			waitShutdown()
+			waitRead()
+			require.NoError(t, shutdownErr)
+			require.True(t, waiting, "the read waits for the shutdown")
+			require.False(t, loaded, "a shut down shard reads as unloaded")
+		})
+	}
+}
+
 func coldReadsDuringATeardown(t *testing.T, f *unloadFixture) {
 	ready := storagestate.StatusReady.String()
 	require.Equal(t, storagestate.StatusReady, f.lazy.GetStatus())
