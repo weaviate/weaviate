@@ -221,6 +221,9 @@ func (m *Manager) patchObject(ctx context.Context, prevObj, updates *models.Obje
 			m.logger.WithError(err).Debugf("object %s/%s not found, possibly due to replication consistency races", cls, id)
 			return &Error{"not found", StatusNotFound, err}
 		}
+		if isReadOnlyError(err) {
+			return &Error{"repo.merge", StatusUnprocessableEntity, err}
+		}
 		return &Error{"repo.merge", StatusInternalServerError, err}
 	}
 
