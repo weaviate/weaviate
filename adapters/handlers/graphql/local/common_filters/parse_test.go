@@ -12,6 +12,7 @@
 package common_filters
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/tailor-platform/graphql/gqlerrors"
@@ -370,6 +371,17 @@ func TestExtractNearVector(t *testing.T) {
 		query := `{ SomeAction(nearVector: {vector: [1, 2, 3], distance: 0.4, certainty: 0.7})}`
 		resolver := newMockResolver(t, mockParams{reportNearVector: true})
 		resolver.AssertFailToResolve(t, query)
+	})
+
+	t.Run("with out-of-range certainty provided", func(t *testing.T) {
+		t.Parallel()
+
+		for _, certainty := range []float64{-0.01, 1.01} {
+			query := fmt.Sprintf(`{ SomeAction(nearVector: {vector: [1, 2, 3], certainty: %f})}`, certainty)
+			resolver := newMockResolver(t, mockParams{reportNearVector: true})
+			resolver.AssertFailToResolve(t, query,
+				fmt.Sprintf("certainty must be between 0 and 1, but got '%f'", certainty))
+		}
 	})
 }
 
