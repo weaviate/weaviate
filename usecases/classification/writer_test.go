@@ -287,6 +287,8 @@ func TestBatchWriter_RunContextEndsTheWrites(t *testing.T) {
 }
 
 func TestBatchWriter_CountsAPanickingMergeAsFailed(t *testing.T) {
+	// the integration job disables recovery, which this test depends on
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	const items = 10
 	repo := &recordingVectorRepo{mergeFn: func(_ context.Context, call int) error {
 		if call == 4 {
