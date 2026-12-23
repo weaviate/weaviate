@@ -44,7 +44,7 @@ type Property struct {
 	// If set to false, allows multiple references to the same target object within this property. Setting it to true will enforce uniqueness of references within this property. By default, this is set to true.
 	DisableDuplicatedReferences *bool `json:"disableDuplicatedReferences,omitempty"`
 
-	// The index that serves `withinGeoRange` filters on this property. Applicable only to properties of data type `geoCoordinates` with a filterable index. Immutable after creation.<br/><br/>- `hnsw` (default): An HNSW graph. A filter returns at most 800 objects (`HNSW_GEO_INDEX_EF`).<br/>- `bkd`: A BKD tree per LSM segment. Filters are exact and unbounded.
+	// The index that serves `withinGeoRange` filters on this property. Applicable only to properties of data type `geoCoordinates` with a filterable index. Immutable after creation.<br/><br/>- `hnsw` (default): An HNSW graph. A filter returns a bounded number of objects per shard, controllable via `HNSW_GEO_INDEX_EF`.<br/>- `bkd`: A BKD tree per LSM segment. Filters are exact and unbounded.
 	// Enum: [hnsw bkd]
 	GeoIndexType string `json:"geoIndexType,omitempty"`
 

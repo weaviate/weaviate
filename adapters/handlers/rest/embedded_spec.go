@@ -10952,7 +10952,7 @@ func init() {
           "x-nullable": true
         },
         "geoIndexType": {
-          "description": "The index that serves ` + "`" + `withinGeoRange` + "`" + ` filters on this property. Applicable only to properties of data type ` + "`" + `geoCoordinates` + "`" + ` with a filterable index. Immutable after creation.\u003cbr/\u003e\u003cbr/\u003e- ` + "`" + `hnsw` + "`" + ` (default): An HNSW graph. A filter returns at most 800 objects (` + "`" + `HNSW_GEO_INDEX_EF` + "`" + `).\u003cbr/\u003e- ` + "`" + `bkd` + "`" + `: A BKD tree per LSM segment. Filters are exact and unbounded.",
+          "description": "The index that serves ` + "`" + `withinGeoRange` + "`" + ` filters on this property. Applicable only to properties of data type ` + "`" + `geoCoordinates` + "`" + ` with a filterable index. Immutable after creation.\u003cbr/\u003e\u003cbr/\u003e- ` + "`" + `hnsw` + "`" + ` (default): An HNSW graph. A filter returns a bounded number of objects per shard, controllable via ` + "`" + `HNSW_GEO_INDEX_EF` + "`" + `.\u003cbr/\u003e- ` + "`" + `bkd` + "`" + `: A BKD tree per LSM segment. Filters are exact and unbounded.",
           "type": "string",
           "enum": [
             "hnsw",
@@ -24888,7 +24888,7 @@ func init() {
           "x-nullable": true
         },
         "geoIndexType": {
-          "description": "The index that serves ` + "`" + `withinGeoRange` + "`" + ` filters on this property. Applicable only to properties of data type ` + "`" + `geoCoordinates` + "`" + ` with a filterable index. Immutable after creation.\u003cbr/\u003e\u003cbr/\u003e- ` + "`" + `hnsw` + "`" + ` (default): An HNSW graph. A filter returns at most 800 objects (` + "`" + `HNSW_GEO_INDEX_EF` + "`" + `).\u003cbr/\u003e- ` + "`" + `bkd` + "`" + `: A BKD tree per LSM segment. Filters are exact and unbounded.",
+          "description": "The index that serves ` + "`" + `withinGeoRange` + "`" + ` filters on this property. Applicable only to properties of data type ` + "`" + `geoCoordinates` + "`" + ` with a filterable index. Immutable after creation.\u003cbr/\u003e\u003cbr/\u003e- ` + "`" + `hnsw` + "`" + ` (default): An HNSW graph. A filter returns a bounded number of objects per shard, controllable via ` + "`" + `HNSW_GEO_INDEX_EF` + "`" + `.\u003cbr/\u003e- ` + "`" + `bkd` + "`" + `: A BKD tree per LSM segment. Filters are exact and unbounded.",
           "type": "string",
           "enum": [
             "hnsw",
