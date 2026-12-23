@@ -12,6 +12,7 @@
 package storobj
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -1439,17 +1440,7 @@ func UnmarshalProperties(data []byte, properties map[string]interface{}, propert
 			properties[propertyName] = val
 		case jsonparser.Array: // can be a beacon or an actual array
 			arrayEntries := value[1 : len(value)-1] // without leading and trailing []
-			// this checks if refs are present - the return points to the underlying memory, dont use without copying
-			_, errBeacon := jsonparser.GetUnsafeString(arrayEntries, "beacon")
-			if errBeacon == nil {
-				// there can be more than one
-				var beacons []interface{}
-				handler := func(beaconByte []byte, dataType jsonparser.ValueType, offset int, err error) {
-					beaconVal, err2 := jsonparser.GetString(beaconByte, "beacon")
-					returnError = err2
-					beacons = append(beacons, map[string]interface{}{"beacon": beaconVal})
-				}
-				_, returnError = jsonparser.ArrayEach(value, handler)
+			if beacons, ok := unmarshalBeacons(value); ok {
 				properties[propertyName] = beacons
 			} else {
 				// check how many entries there are in the array by counting the ",". This allows us to allocate an
@@ -1508,12 +1499,58 @@ func UnmarshalProperties(data []byte, properties map[string]interface{}, propert
 				returnError = err
 			}
 			properties[propertyName] = nestedProps
+		case jsonparser.Null:
+			// left unset, like a property that is not stored: filtered aggregations
+			// fail on a nil value
 		default:
 			returnError = fmt.Errorf("unknown data type %v", dataType)
 		}
 	}, propertyPaths...)
 
 	return returnError
+}
+
+// unmarshalBeacons returns the beacons of a JSON array of references. ok is false if
+// it is empty, not one by the rules of parseCrossRef, or has a classification (needs a
+// full decode).
+func unmarshalBeacons(value []byte) (beacons []interface{}, ok bool) {
+	// most arrays hold no beacon: skip the walk per element
+	if _, err := jsonparser.GetUnsafeString(value[1:len(value)-1], "beacon"); err != nil {
+		return nil, false
+	}
+
+	var beacon []byte
+	beaconType := jsonparser.NotExist
+	otherKeys := false
+	readKey := func(key, val []byte, dt jsonparser.ValueType, _ int) error {
+		switch k := string(key); {
+		case k == "beacon":
+			beacon, beaconType = val, dt
+		case k == "classification" || !isRefKey(k):
+			otherKeys = true
+		}
+		return nil
+	}
+
+	ok = true
+	_, err := jsonparser.ArrayEach(value, func(elem []byte, dt jsonparser.ValueType, _ int, _ error) {
+		beaconType = jsonparser.NotExist
+		if !ok || dt != jsonparser.Object || jsonparser.ObjectEach(elem, readKey) != nil ||
+			otherKeys || beaconType != jsonparser.String {
+			ok = false
+			return
+		}
+		str, err := jsonparser.ParseString(beacon)
+		if err != nil || !isRefBeacon(str) {
+			ok = false
+			return
+		}
+		if beacons == nil {
+			beacons = make([]interface{}, 0, bytes.Count(value, []byte{'{'}))
+		}
+		beacons = append(beacons, map[string]interface{}{"beacon": str})
+	})
+	return beacons, ok && err == nil
 }
 
 func parseValues(dt jsonparser.ValueType, value []byte) (interface{}, error) {
