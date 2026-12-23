@@ -220,6 +220,11 @@ func (l *Logger) AddLinkAtLevel(id uint64, level int, target uint64) error {
 // chunks links in increments of 8, so that we never have to allocate a dynamic
 // []byte size which would be guaranteed to escape to the heap
 func (l *Logger) ReplaceLinksAtLevel(id uint64, level int, targets []uint64) error {
+	// the count field is a uint16, the payload must never exceed what it announces
+	if len(targets) > math.MaxUint16 {
+		targets = targets[:math.MaxUint16]
+	}
+
 	headers := make([]byte, 13)
 	headers[0] = byte(ReplaceLinksAtLevel)
 	binary.LittleEndian.PutUint64(headers[1:9], id)
