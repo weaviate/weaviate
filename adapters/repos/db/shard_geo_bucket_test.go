@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -273,79 +274,6 @@ func TestGeoBucketDeletePaths(t *testing.T) {
 	}
 }
 
-func TestGeoBucketDebugReset(t *testing.T) {
-	ctx := context.Background()
-	s, idx := testGeoBucketShard(t, ctx)
-	defer removeGeoTestRoot(t, idx)
-
-	objs := []*storobj.Object{
-		geoTestObject(map[string]interface{}{"location": berlinCoords}),
-		geoTestObject(map[string]interface{}{"location": munichCoords}),
-	}
-	for _, obj := range objs {
-		require.NoError(t, s.PutObject(ctx, obj))
-	}
-
-	// a point lost from the bucket while the object is still there
-	bucket := s.store.Bucket(helpers.BucketGeoFromPropNameLSM("location"))
-	require.NoError(t, bucket.GeoPointsRemove(objs[0].DocID))
-	require.Equal(t, []uint64{objs[1].DocID}, geoDocIDsWithin(t, s, "location", berlinCoords, 1_000_000))
-
-	require.NoError(t, s.DebugResetGeoIndex(ctx, "location"))
-	assert.Equal(t, []uint64{objs[0].DocID, objs[1].DocID}, geoDocIDsWithin(t, s, "location", berlinCoords, 1_000_000))
-
-	require.Error(t, s.DebugResetGeoIndex(ctx, "name"), "a text property has no geo index")
-	require.Error(t, s.DebugResetGeoIndex(ctx, "missing"))
-
-	// the bucket keeps working after the reset
-	later := geoTestObject(map[string]interface{}{"location": hamburgCoords})
-	require.NoError(t, s.PutObject(ctx, later))
-	assert.Equal(t, []uint64{objs[0].DocID, objs[1].DocID, later.DocID},
-		geoDocIDsWithin(t, s, "location", berlinCoords, 1_000_000))
-}
-
-// TestGeoBucketConcurrentDebugReset pins that rebuilds of one property running
-// at once leave a complete bucket on disk: unserialized, one removed the
-// directory of the bucket another had just created.
-func TestGeoBucketConcurrentDebugReset(t *testing.T) {
-	ctx := context.Background()
-	s, idx := testGeoBucketShard(t, ctx)
-	defer removeGeoTestRoot(t, idx)
-
-	want := make([]uint64, 200)
-	for i := range want {
-		obj := geoTestObject(map[string]interface{}{"location": berlinCoords})
-		require.NoError(t, s.PutObject(ctx, obj))
-		want[i] = obj.DocID
-	}
-
-	const workers, rounds = 8, 10
-	errs := make([]error, workers)
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Go(func() {
-			for i := 0; i < rounds && errs[w] == nil; i++ {
-				errs[w] = s.DebugResetGeoIndex(ctx, "location")
-			}
-		})
-	}
-	wg.Wait()
-	for w, err := range errs {
-		require.NoError(t, err, "worker %d", w)
-	}
-
-	bucket := s.store.Bucket(helpers.BucketGeoFromPropNameLSM("location"))
-	require.NotNil(t, bucket)
-	require.DirExists(t, bucket.GetDir())
-	assert.Equal(t, want, geoDocIDsWithin(t, s, "location", berlinCoords, 1_000))
-
-	// the bucket still takes a write and a flush
-	later := geoTestObject(map[string]interface{}{"location": berlinCoords})
-	require.NoError(t, s.PutObject(ctx, later))
-	require.NoError(t, bucket.FlushAndSwitch())
-	assert.Equal(t, append(want, later.DocID), geoDocIDsWithin(t, s, "location", berlinCoords, 1_000))
-}
-
 // TestShardListBackupFilesCoversGeoBucket pins that a backup carries the geo
 // bucket: a restore without it answers every geo filter with nothing.
 func TestShardListBackupFilesCoversGeoBucket(t *testing.T) {
@@ -473,15 +401,6 @@ func TestGeoBucketRemovedWhenFilterableIndexDisabled(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "the geo bucket directory must be gone")
 	assert.True(t, s.hasGeoIndexForProp("home"), "the other geo property keeps its bucket")
 	assert.Equal(t, []uint64{obj.DocID}, geoDocIDsWithin(t, s, "home", munichCoords, 1000))
-
-	// a rebuild that arrives after the index was turned off must not bring the bucket back
-	class := idx.getSchema.ReadOnlyClass(idx.Config.ClassName.String())
-	prop, err := schema.GetPropertyByName(class, "location")
-	require.NoError(t, err)
-	prop.IndexFilterable = &vFalse
-	require.Error(t, s.rebuildGeoBucketFromObjects(ctx, "location", s.makeDefaultBucketOptions))
-	assert.False(t, s.hasGeoIndexForProp("location"))
-	assert.NoDirExists(t, filepath.Join(s.pathLSM(), helpers.BucketGeoFromPropNameLSM("location")))
 }
 
 func TestMainBucketForProperty(t *testing.T) {
@@ -524,7 +443,10 @@ func TestGeoBucketLateWriteAfterDelete(t *testing.T) {
 		require.NoError(t, s.DeleteObject(ctx, obj.Object.ID, time.Time{}))
 
 		// the straggling geo write of the insert
-		require.NoError(t, s.updateGeoBuckets(ctx, obj, objectInsertStatus{docID: obj.DocID}))
+		writes, err := s.pinGeoBuckets(obj, nil)
+		require.NoError(t, err)
+		defer writes.release()
+		require.NoError(t, s.updateGeoBuckets(writes, objectInsertStatus{docID: obj.DocID}))
 		assert.Empty(t, geoDocIDsWithin(t, s, "location", berlinCoords, 1000))
 		require.NoError(t, s.store.FlushMemtables(ctx))
 		assert.Empty(t, geoDocIDsWithin(t, s, "location", berlinCoords, 1000))
@@ -541,7 +463,10 @@ func TestGeoBucketLateWriteAfterDelete(t *testing.T) {
 		require.NoError(t, s.PutObject(ctx, updated))
 		require.NotEqual(t, obj.DocID, updated.DocID)
 
-		require.NoError(t, s.updateGeoBuckets(ctx, obj, objectInsertStatus{docID: obj.DocID}))
+		writes, err := s.pinGeoBuckets(obj, nil)
+		require.NoError(t, err)
+		defer writes.release()
+		require.NoError(t, s.updateGeoBuckets(writes, objectInsertStatus{docID: obj.DocID}))
 		assert.Empty(t, geoDocIDsWithin(t, s, "location", berlinCoords, 1000))
 		assert.Equal(t, []uint64{updated.DocID}, geoDocIDsWithin(t, s, "location", munichCoords, 1000))
 		require.NoError(t, s.store.FlushMemtables(ctx))
@@ -597,8 +522,7 @@ func TestGeoBucketConcurrentPutDelete(t *testing.T) {
 
 // TestGeoBucketNameDoesNotCollide pins that the geo bucket of "location" is
 // not the filterable bucket of a property named "location_geo": a schema may
-// hold both, and a shared directory would have the geo rebuild remove the
-// other property's index.
+// hold both, and a shared directory would put two strategies in one bucket.
 func TestGeoBucketNameDoesNotCollide(t *testing.T) {
 	require.NotEqual(t, helpers.BucketFromPropNameLSM("location_geo"), helpers.BucketGeoFromPropNameLSM("location"))
 
@@ -626,37 +550,9 @@ func TestGeoBucketNameDoesNotCollide(t *testing.T) {
 	}
 	assert.Equal(t, []uint64{obj.DocID}, textFilter())
 	assert.Equal(t, []uint64{obj.DocID}, geoDocIDsWithin(t, s, "location", berlinCoords, 1000))
-
-	// the geo rebuild replaces its own bucket only
-	require.NoError(t, s.DebugResetGeoIndex(ctx, "location"))
-	assert.Equal(t, []uint64{obj.DocID}, textFilter(), "the text property's index must survive the geo rebuild")
-	assert.Equal(t, []uint64{obj.DocID}, geoDocIDsWithin(t, s, "location", berlinCoords, 1000))
 	textBucket := s.store.Bucket(helpers.BucketFromPropNameLSM("location_geo"))
 	require.NotNil(t, textBucket)
 	assert.Equal(t, lsmkv.StrategyRoaringSet, textBucket.Strategy())
-}
-
-// TestGeoBucketRebuildAfterChurn pins that the rebuild indexes the live
-// objects after many versions of them were written and most were deleted.
-func TestGeoBucketRebuildAfterChurn(t *testing.T) {
-	ctx := context.Background()
-	s, idx := testGeoBucketShard(t, ctx)
-	defer removeGeoTestRoot(t, idx)
-
-	kept := geoTestObject(map[string]interface{}{"location": berlinCoords})
-	for i := 0; i < 50; i++ {
-		// each put is a new version and a new doc ID
-		kept.Object.Properties = map[string]interface{}{"location": geoAt(52.52, 13.405+float32(i)*0.0001)}
-		require.NoError(t, s.PutObject(ctx, kept))
-		churn := geoTestObject(map[string]interface{}{"location": munichCoords})
-		require.NoError(t, s.PutObject(ctx, churn))
-		require.NoError(t, s.DeleteObject(ctx, churn.Object.ID, time.Time{}))
-	}
-	require.NoError(t, s.store.FlushMemtables(ctx))
-
-	require.NoError(t, s.DebugResetGeoIndex(ctx, "location"))
-	assert.Equal(t, []uint64{kept.DocID}, geoDocIDsWithin(t, s, "location", berlinCoords, 1000))
-	assert.Empty(t, geoDocIDsWithin(t, s, "location", munichCoords, 1000))
 }
 
 // TestGeoIndexTypeSelectsIndex pins that geoIndexType alone decides which
@@ -810,5 +706,280 @@ func TestGeoMergeWithMapValuedCoordinates(t *testing.T) {
 				assert.Equal(t, []uint64{other.DocID}, geoFilterDocIDs(t, s, "location", hamburgCoords, 1000))
 			})
 		}
+	}
+}
+
+// TestGeoBucketDeleteWhileBucketMissing pins that a delete goes through when
+// a geo bucket is missing: the object row is gone by the time the geo cleanup
+// runs, so an error there leaves the rest of the cleanup undone and a retry
+// finds nothing to clean.
+func TestGeoBucketDeleteWhileBucketMissing(t *testing.T) {
+	tests := []struct {
+		name   string
+		delete func(ctx context.Context, s *Shard, id strfmt.UUID) error
+	}{
+		{
+			name: "single-object delete",
+			delete: func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+				return s.DeleteObject(ctx, id, time.Time{})
+			},
+		},
+		{
+			name: "batch delete",
+			delete: func(ctx context.Context, s *Shard, id strfmt.UUID) error {
+				for _, result := range s.DeleteObjectBatch(ctx, []strfmt.UUID{id}, time.Time{}, false) {
+					if result.Err != nil {
+						return result.Err
+					}
+				}
+				return nil
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			s, idx := testGeoBucketShard(t, ctx)
+			defer removeGeoTestRoot(t, idx)
+
+			obj := geoTestObject(map[string]interface{}{"location": munichCoords, "home": berlinCoords})
+			require.NoError(t, s.PutObject(ctx, obj))
+
+			require.NoError(t, s.removeBucket(ctx, helpers.BucketGeoFromPropNameLSM("location")))
+
+			require.NoError(t, test.delete(ctx, s, obj.Object.ID))
+			exists, err := s.Exists(ctx, obj.ID())
+			require.NoError(t, err)
+			assert.False(t, exists)
+			assert.Empty(t, geoDocIDsWithin(t, s, "home", berlinCoords, 1000),
+				"the property whose bucket exists is still cleaned up")
+		})
+	}
+}
+
+// TestGeoBucketCreatedOnReadOnlyShard pins that a bkd property added while the
+// shard is read-only gets its bucket: without one, every write fails once the
+// shard is writable again, until the next load creates it.
+func TestGeoBucketCreatedOnReadOnlyShard(t *testing.T) {
+	ctx := context.Background()
+	s, idx := testGeoBucketShard(t, ctx)
+	defer removeGeoTestRoot(t, idx)
+
+	require.NoError(t, s.SetStatusReadonly("test"))
+	added := &models.Property{
+		Name: "work", DataType: schema.DataTypeGeoCoordinates.PropString(),
+		GeoIndexType: models.PropertyGeoIndexTypeBkd,
+	}
+	eg := enterrors.NewErrorGroupWrapper(idx.logger)
+	s.initPropertyBuckets(ctx, eg, false, added)
+	require.NoError(t, eg.Wait())
+	require.NotNil(t, s.store.Bucket(helpers.BucketGeoFromPropNameLSM("work")))
+
+	require.NoError(t, s.UpdateStatus("READY", "test"))
+	bucket := s.store.Bucket(helpers.BucketGeoFromPropNameLSM("work"))
+	require.NoError(t, bucket.GeoPointsAdd(7, *berlinCoords.Latitude, *berlinCoords.Longitude))
+	assert.Equal(t, []uint64{7}, geoDocIDsWithin(t, s, "work", berlinCoords, 1000))
+}
+
+// TestGeoBucketDebugResetIsRefused pins that the debug rebuild, which exists
+// for the HNSW geo index, refuses a bkd property and leaves the shard as it
+// was, also for a name that only starts with the property's.
+func TestGeoBucketDebugResetIsRefused(t *testing.T) {
+	ctx := context.Background()
+	s, idx := testGeoBucketShard(t, ctx)
+	defer removeGeoTestRoot(t, idx)
+
+	obj := geoTestObject(map[string]interface{}{"location": berlinCoords})
+	require.NoError(t, s.PutObject(ctx, obj))
+	require.NoError(t, s.store.FlushMemtables(ctx))
+	before, err := os.ReadDir(s.pathLSM())
+	require.NoError(t, err)
+
+	tests := []struct {
+		name            string
+		wantUnsupported bool
+	}{
+		{name: "location", wantUnsupported: true},
+		{name: "home", wantUnsupported: true},
+		{name: "name"},
+		{name: "missing"},
+		{name: "location./../objects"},
+		{name: "location.foo"},
+		{name: "location/../objects"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := s.DebugResetGeoIndex(ctx, test.name)
+			require.Error(t, err)
+			assert.Equal(t, test.wantUnsupported, errors.Is(err, ErrGeoRebuildUnsupported), "got: %v", err)
+
+			after, err := os.ReadDir(s.pathLSM())
+			require.NoError(t, err)
+			require.Equal(t, len(before), len(after), "the bucket directories changed")
+			for i := range before {
+				require.Equal(t, before[i].Name(), after[i].Name())
+			}
+			exists, err := s.Exists(ctx, obj.ID())
+			require.NoError(t, err)
+			assert.True(t, exists, "the stored object is gone")
+			assert.Equal(t, []uint64{obj.DocID}, geoDocIDsWithin(t, s, "location", berlinCoords, 1000))
+		})
+	}
+}
+
+// TestGeoBucketWriteWhileBucketMissing pins what a write does while a bkd
+// property has no bucket yet, as between the property being added and its
+// bucket being created. A write that needs the bucket fails before the object
+// is stored, so its retry is a full write; stored first, the retry found the
+// object unchanged and left it out of every index. A write that carries no
+// coordinates for the property, old or new, does not need the bucket.
+func TestGeoBucketWriteWhileBucketMissing(t *testing.T) {
+	nameFilter := func(t *testing.T, s *Shard, name string) []uint64 {
+		t.Helper()
+		filter := &filters.LocalFilter{Root: &filters.Clause{
+			Operator: filters.OperatorEqual,
+			On:       &filters.Path{Class: schema.ClassName(geoBucketClass), Property: "name"},
+			Value:    &filters.Value{Value: name, Type: schema.DataTypeText},
+		}}
+		allow, err := s.buildAllowList(context.Background(), filter, additional.Properties{})
+		require.NoError(t, err)
+		return allow.Slice()
+	}
+	put := func(ctx context.Context, s *Shard, obj *storobj.Object) error {
+		return s.PutObject(ctx, obj)
+	}
+	batch := func(ctx context.Context, s *Shard, obj *storobj.Object) error {
+		return s.PutObjectBatch(ctx, []*storobj.Object{obj})[0]
+	}
+	merge := func(props map[string]interface{}) func(context.Context, *Shard, *storobj.Object) error {
+		return func(ctx context.Context, s *Shard, obj *storobj.Object) error {
+			return s.MergeObject(ctx, objects.MergeDocument{
+				Class: geoBucketClass, ID: obj.ID(), PrimitiveSchema: props, UpdateTime: time.Now().UnixMilli(),
+			})
+		}
+	}
+	asMap := func(c *models.GeoCoordinates) map[string]interface{} {
+		return map[string]interface{}{"latitude": float64(*c.Latitude), "longitude": float64(*c.Longitude)}
+	}
+
+	tests := []struct {
+		name string
+		// before is stored while the bucket exists; nil for a first write
+		before map[string]interface{}
+		// props of the version written while the bucket is missing
+		props map[string]interface{}
+		write func(ctx context.Context, s *Shard, obj *storobj.Object) error
+		// needsBucket: the write touches the missing bucket of "location"
+		needsBucket bool
+		// wantName is the name the object is found under once the write went through
+		wantName string
+		// wantAt is where the "location" filter finds it then, nil for nowhere
+		wantAt *models.GeoCoordinates
+	}{
+		{
+			name:  "put without coordinates",
+			props: map[string]interface{}{"name": "new", "home": munichCoords}, write: put,
+			wantName: "new",
+		},
+		{
+			name:  "batch put without coordinates",
+			props: map[string]interface{}{"name": "new", "home": munichCoords}, write: batch,
+			wantName: "new",
+		},
+		{
+			name:  "put with coordinates",
+			props: map[string]interface{}{"name": "new", "location": berlinCoords}, write: put,
+			needsBucket: true, wantName: "new", wantAt: berlinCoords,
+		},
+		{
+			name:  "batch put with coordinates",
+			props: map[string]interface{}{"name": "new", "location": berlinCoords}, write: batch,
+			needsBucket: true, wantName: "new", wantAt: berlinCoords,
+		},
+		{
+			name:   "update that adds coordinates",
+			before: map[string]interface{}{"name": "old"},
+			props:  map[string]interface{}{"name": "new", "location": berlinCoords}, write: put,
+			needsBucket: true, wantName: "new", wantAt: berlinCoords,
+		},
+		{
+			name:   "update that drops coordinates",
+			before: map[string]interface{}{"name": "old", "location": berlinCoords},
+			props:  map[string]interface{}{"name": "new"}, write: put,
+			needsBucket: true, wantName: "new",
+		},
+		{
+			name:   "update of an object without coordinates",
+			before: map[string]interface{}{"name": "old"},
+			props:  map[string]interface{}{"name": "new"}, write: put,
+			wantName: "new",
+		},
+		{
+			name:        "merge that sets coordinates",
+			before:      map[string]interface{}{"name": "old"},
+			write:       merge(map[string]interface{}{"name": "new", "location": asMap(berlinCoords)}),
+			needsBucket: true, wantName: "new", wantAt: berlinCoords,
+		},
+		{
+			// the coordinates are unchanged, so the doc ID is kept and nothing is written
+			name:     "merge of another property over coordinates",
+			before:   map[string]interface{}{"name": "old", "location": berlinCoords},
+			write:    merge(map[string]interface{}{"name": "new"}),
+			wantName: "new",
+		},
+		{
+			name:     "merge of an object without coordinates",
+			before:   map[string]interface{}{"name": "old"},
+			write:    merge(map[string]interface{}{"name": "new"}),
+			wantName: "new",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			s, idx := testGeoBucketShard(t, ctx)
+			defer removeGeoTestRoot(t, idx)
+
+			obj := geoTestObject(test.before)
+			if test.before != nil {
+				require.NoError(t, s.PutObject(ctx, obj))
+			}
+			next := geoTestObject(test.props)
+			next.Object.ID = obj.Object.ID
+
+			bucketName := helpers.BucketGeoFromPropNameLSM("location")
+			require.NoError(t, s.removeBucket(ctx, bucketName))
+
+			err := test.write(ctx, s, next)
+			if test.needsBucket {
+				require.ErrorContains(t, err, `no geo bucket for prop "location" found`)
+				// nothing of the failed write is visible
+				assert.Empty(t, nameFilter(t, s, "new"))
+				exists, err := s.Exists(ctx, obj.ID())
+				require.NoError(t, err)
+				assert.Equal(t, test.before != nil, exists)
+				if test.before != nil {
+					assert.Len(t, nameFilter(t, s, "old"), 1, "the stored version must still be indexed")
+				}
+
+				// the bucket arrives, rebuilt here from nothing as a new property's is
+				class := idx.getSchema.ReadOnlyClass(geoBucketClass)
+				prop, err := schema.GetPropertyByName(class, "location")
+				require.NoError(t, err)
+				require.NoError(t, s.initGeoBucket(ctx, prop, s.makeDefaultBucketOptions))
+				require.NoError(t, test.write(ctx, s, next), "the retry")
+			} else {
+				require.NoError(t, err)
+				require.NoError(t, s.initGeoBucket(ctx, &models.Property{Name: "location"}, s.makeDefaultBucketOptions))
+			}
+
+			found := nameFilter(t, s, test.wantName)
+			require.Len(t, found, 1, "the object is not in the inverted index")
+			assert.Empty(t, nameFilter(t, s, "old"))
+			if test.wantAt != nil {
+				assert.Equal(t, found, geoDocIDsWithin(t, s, "location", test.wantAt, 1000))
+			}
+		})
 	}
 }

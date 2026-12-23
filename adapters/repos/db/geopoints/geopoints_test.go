@@ -1180,3 +1180,60 @@ func BenchmarkMemtableAdd(b *testing.B) {
 		memtableOf(points)
 	}
 }
+
+// TestContainsFastBandEndingAtAPole pins a circle whose latitude band stops
+// just short of a pole: rounded to float32 the band stepped past it, and the
+// row table then rejected points next to the pole that Contains accepts.
+func TestContainsFastBandEndingAtAPole(t *testing.T) {
+	tests := []struct {
+		name           string
+		lat, lon, dist float32
+		pole           float32
+	}{
+		{"south pole", -80, 0, 1_111_945.6, -90},
+		{"north pole", 60, 20, 3_335_842, 90},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewCircle(tc.lat, tc.lon, tc.dist)
+			require.NoError(t, err)
+			for _, b := range c.boxes {
+				require.GreaterOrEqual(t, b.MinLat, float32(-90))
+				require.LessOrEqual(t, b.MaxLat, float32(90))
+			}
+			fast, err := NewCircle(tc.lat, tc.lon, tc.dist)
+			require.NoError(t, err)
+			fast.checks = rowBuildAfter
+
+			r := rand.New(rand.NewSource(7))
+			inside := 0
+			for i := 0; i < 40_000; i++ {
+				plat := tc.pole - float32(math.Copysign(r.Float64()*0.5, float64(tc.pole)))
+				plon := float32(r.Float64()*360 - 180)
+				want := c.Contains(plat, plon)
+				if want {
+					inside++
+				}
+				require.Equal(t, want, fast.containsFast(plat, plon), "point (%v,%v)", plat, plon)
+			}
+			require.NotNil(t, fast.rows, "the checks did not go through the row table")
+			require.Positive(t, inside, "no point was inside, so nothing was tested")
+		})
+	}
+}
+
+// TestContainsFastTinyRadius pins that a circle of (nearly) no radius keeps
+// matching its own center past the check that builds the row table.
+func TestContainsFastTinyRadius(t *testing.T) {
+	for _, lat := range []float32{32, 0.015625, -47.3, 0, 89.5} {
+		for _, dist := range []float32{0, 1e-30, 1e-6, 1, 7.9} {
+			t.Run(fmt.Sprintf("lat=%v/dist=%v", lat, dist), func(t *testing.T) {
+				c, err := NewCircle(lat, 10, dist)
+				require.NoError(t, err)
+				for i := 0; i < 2*rowBuildAfter; i++ {
+					require.True(t, c.containsFast(lat, 10), "check %d", i)
+				}
+			})
+		}
+	}
+}

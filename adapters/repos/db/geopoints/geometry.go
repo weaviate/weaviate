@@ -193,7 +193,11 @@ func (c *Circle) bounds() []Box {
 			MinLon: -180, MaxLon: 180,
 		}}
 	}
-	latBand := Box{MinLat: nextDown32(minLat), MaxLat: nextUp32(maxLat), MinLon: -180, MaxLon: 180}
+	// the float32 rounding can step past a pole the float64 band stops short of
+	latBand := Box{
+		MinLat: max(nextDown32(minLat), -90), MaxLat: min(nextUp32(maxLat), 90),
+		MinLon: -180, MaxLon: 180,
+	}
 
 	// the cosines' slack folded into the radius: a point the formula accepts is
 	// within the cap whose haversine term is the radius' divided by (1 - slack)
@@ -408,7 +412,9 @@ func wrapOffset(d float64) float64 {
 // cosineSlack of the latitudes involved, so each row folds its own slack into
 // the thresholds; rows near a pole, where that slack is large, decide nothing.
 func (c *Circle) buildRows() *rowTable {
-	if c.aBelow >= 1 {
+	// under paddingMeters the box is all padding, and at a radius near zero the
+	// axis latitude's rounding alone puts the center outside its own row
+	if c.aBelow >= 1 || c.Distance < paddingMeters {
 		c.rowsFailed = true
 		return nil
 	}
@@ -494,6 +500,10 @@ func (c *Circle) axisLat(a float64) (lat float64, trough bool) {
 // Contains decides as Distance would, bit for bit, but compares the haversine
 // term against the radius' first and finishes the formula only for points
 // within the band around the boundary.
+//
+// A point within a few km of the center's antipode can round to a term above
+// 1, whose distance is NaN. With a radius of nearly half the circumference
+// such a point is in the band and is dropped, also when it is inside.
 func (c *Circle) Contains(lat, lon float32) bool {
 	a := c.haversine(lat, lon)
 	if a < c.aBelow {

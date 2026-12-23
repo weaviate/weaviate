@@ -230,7 +230,6 @@ func newMemtable(cl memtableCommitLogger, metrics *Metrics, logger logrus.FieldL
 		primaryIndex:                 &binarySearchTree{}, // todo, sort upfront
 		roaringSet:                   &roaringset.BinarySearchTree{},
 		roaringSetRange:              roaringsetrange.NewMemtable(logger),
-		geoPoints:                    geopoints.NewMemtable(),
 		commitlog:                    cl,
 		path:                         config.path,
 		strategy:                     config.strategy,
@@ -243,6 +242,10 @@ func newMemtable(cl memtableCommitLogger, metrics *Metrics, logger logrus.FieldL
 		writeSegmentInfoIntoFileName: config.writeSegmentInfoIntoFileName,
 		shouldSkipKeyFunc:            config.shouldSkipKeyFunc,
 		skipSecondaryKeyCheck:        config.skipSecondaryKeyCheck,
+	}
+
+	if m.strategy == StrategyGeoPoints {
+		m.geoPoints = geopoints.NewMemtable()
 	}
 
 	if m.secondaryIndices > 0 {

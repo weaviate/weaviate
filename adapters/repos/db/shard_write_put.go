@@ -429,6 +429,15 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 			return nil
 		}
 
+		// before the row is stored, for the reason given in pinGeoBuckets
+		var geoWrites geoBucketWrites
+		if !status.docIDPreserved {
+			if geoWrites, err = s.pinGeoBuckets(obj, prevObj); err != nil {
+				return errors.Wrap(err, "update geo buckets")
+			}
+			defer geoWrites.release()
+		}
+
 		var objBinary []byte
 		if obj.PrecomputedDiskBinary != nil {
 			// raw path: persist source bytes verbatim, only patching our docID.
@@ -465,7 +474,7 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 
 		// under the object lock: a delete or update of this object running in
 		// between would retire the doc ID this write is about to index
-		if err := s.updateGeoBuckets(ctx, obj, status); err != nil {
+		if err := s.updateGeoBuckets(geoWrites, status); err != nil {
 			return errors.Wrap(err, "update geo buckets")
 		}
 

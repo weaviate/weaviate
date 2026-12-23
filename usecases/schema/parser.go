@@ -385,12 +385,25 @@ func (p *Parser) validatePropertiesForUpdate(existing []*models.Property, new []
 			continue
 		}
 
+		keepStoredGeoIndexType(prop, new[i])
 		if err := p.validatePropertyForUpdate(prop, new[i]); err != nil {
 			return errors.Wrapf(err, "property %q", prop.Name)
 		}
 	}
 
 	return nil
+}
+
+// keepStoredGeoIndexType gives the update the stored geoIndexType where it
+// names the same index: the type is immutable, a client or node that predates
+// the field leaves it out, and an empty value means hnsw. The stored value is
+// kept because the update's properties replace the stored ones.
+func keepStoredGeoIndexType(existing, update *models.Property) {
+	omitted := update.GeoIndexType == ""
+	sameDefault := update.GeoIndexType == models.PropertyGeoIndexTypeHnsw && existing.GeoIndexType == ""
+	if omitted || sameDefault {
+		update.GeoIndexType = existing.GeoIndexType
+	}
 }
 
 func propertyAsMap(in any) (map[string]any, error) {

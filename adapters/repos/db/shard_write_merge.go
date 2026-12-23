@@ -226,6 +226,15 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 			return nil
 		}
 
+		// before the row is stored, for the reason given in pinGeoBuckets
+		var geoWrites geoBucketWrites
+		if !status.docIDPreserved {
+			if geoWrites, err = s.pinGeoBuckets(obj, prevObj); err != nil {
+				return errors.Wrap(err, "update geo buckets")
+			}
+			defer geoWrites.release()
+		}
+
 		objBytes, err := obj.MarshalBinaryDisk(s.index.Config.SkipWriteClassNameOnDisk)
 		if err != nil {
 			return errors.Wrapf(err, "marshal object %s to binary", obj.ID())
@@ -253,7 +262,7 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 		s.asyncReplicationRWMux.RUnlock()
 
 		// under the object lock, for the reason given in putObjectLSM
-		if err := s.updateGeoBuckets(ctx, obj, status); err != nil {
+		if err := s.updateGeoBuckets(geoWrites, status); err != nil {
 			return errors.Wrap(err, "update geo buckets")
 		}
 

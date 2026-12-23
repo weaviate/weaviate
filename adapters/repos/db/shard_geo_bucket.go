@@ -15,14 +15,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
-	"time"
 
 	"github.com/pkg/errors"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
-	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -37,13 +34,17 @@ func usesGeoBucket(prop *models.Property) bool {
 	return inverted.HasGeoBucketIndex(prop)
 }
 
+// ErrGeoRebuildUnsupported: the debug rebuild is for the HNSW geo index only.
+var ErrGeoRebuildUnsupported = errors.New(`rebuild is not supported for a geo index of type "bkd"`)
+
 func (s *Shard) propUsesGeoBucket(propName string) bool {
 	class := s.index.getSchema.ReadOnlyClass(s.index.Config.ClassName.String())
 	if class == nil {
 		return false
 	}
+	// the exact name only: GetPropertyByName matches on the text before the first dot
 	prop, err := schema.GetPropertyByName(class, propName)
-	return err == nil && usesGeoBucket(prop)
+	return err == nil && prop.Name == propName && usesGeoBucket(prop)
 }
 
 func (s *Shard) initGeoBucket(ctx context.Context, prop *models.Property,
@@ -51,110 +52,6 @@ func (s *Shard) initGeoBucket(ctx context.Context, prop *models.Property,
 ) error {
 	return s.store.CreateOrLoadBucket(ctx, helpers.BucketGeoFromPropNameLSM(prop.Name),
 		makeBucketOptions(lsmkv.StrategyGeoPoints)...)
-}
-
-// rebuildGeoBucketFromObjects replaces propName's geo bucket with one built
-// from the stored objects and flushed to a segment. The bucket is gone for the
-// duration, so writes and geo filters on the property fail while it runs.
-func (s *Shard) rebuildGeoBucketFromObjects(ctx context.Context, propName string,
-	makeBucketOptions lsmkv.MakeBucketOptions,
-) error {
-	// one rebuild or removal of the bucket at a time: a second one would
-	// remove the directory of the bucket this one creates
-	s.geoInitLock.Lock()
-	defer s.geoInitLock.Unlock()
-
-	// the index may have been turned off while this waited for the lock
-	if !s.propUsesGeoBucket(propName) {
-		return fmt.Errorf("geo index %q not found", propName)
-	}
-
-	start := time.Now()
-	bucketName := helpers.BucketGeoFromPropNameLSM(propName)
-
-	if err := s.removeBucket(ctx, bucketName); err != nil {
-		return fmt.Errorf("remove geo bucket: %w", err)
-	}
-	if err := s.store.CreateOrLoadBucket(ctx, bucketName,
-		makeBucketOptions(lsmkv.StrategyGeoPoints)...); err != nil {
-		return fmt.Errorf("create geo bucket: %w", err)
-	}
-	bucket := s.store.Bucket(bucketName)
-	if bucket == nil {
-		return fmt.Errorf("geo bucket %q missing after creation", bucketName)
-	}
-
-	count, err := s.indexGeoPointsFromObjects(ctx, bucket, propName)
-	if err != nil {
-		return errors.Wrap(err, "index stored objects")
-	}
-
-	// on disk before the caller removes what the rebuild replaces: a written
-	// but unsynced WAL is only in the page cache, and the bucket directory
-	// itself was just recreated, so its entry in the parent needs syncing too
-	if err := bucket.FlushAndSwitch(); err != nil {
-		return fmt.Errorf("flush geo bucket: %w", err)
-	}
-	for _, dir := range []string{bucket.GetDir(), filepath.Dir(bucket.GetDir())} {
-		if err := fsyncDir(dir); err != nil {
-			return fmt.Errorf("fsync %q: %w", dir, err)
-		}
-	}
-
-	s.index.logger.
-		WithField("count", count).
-		WithField("took", time.Since(start)).
-		WithField("shard_id", s.ID()).
-		WithField("geo", propName).
-		Info("rebuilt geo bucket from LSM store")
-	return nil
-}
-
-// indexGeoPointsFromObjects adds the coordinates of every live object to the
-// bucket, scanning the objects bucket rather than probing every doc ID ever
-// written, and returns how many it added.
-func (s *Shard) indexGeoPointsFromObjects(ctx context.Context, bucket *lsmkv.Bucket,
-	propName string,
-) (int, error) {
-	objects, release, err := s.objectsBucket()
-	if err != nil {
-		return 0, err
-	}
-	defer release()
-	className, err := objects.ClassName()
-	if err != nil {
-		return 0, fmt.Errorf("getting bucket class name: %w", err)
-	}
-	propExtraction := storobj.NewPropExtraction().Add(propName)
-
-	cursor := objects.CursorReplaceReusable()
-	defer cursor.Close()
-
-	count, seen := 0, 0
-	for k, v := cursor.First(); k != nil; k, v = cursor.Next() {
-		seen++
-		if seen%1024 == 0 {
-			if err := ctx.Err(); err != nil {
-				return count, err
-			}
-		}
-		obj, err := storobj.FromBinaryOptionalDisk(v, className, additional.Properties{}, propExtraction)
-		if err != nil {
-			return count, errors.Wrap(err, "unmarshal object")
-		}
-		coordinates, err := geoPointOfProp(obj, propName)
-		if err != nil {
-			return count, fmt.Errorf("doc %d: %w", obj.DocID, err)
-		}
-		if coordinates == nil {
-			continue
-		}
-		if err := bucket.GeoPointsAdd(obj.DocID, *coordinates.Latitude, *coordinates.Longitude); err != nil {
-			return count, fmt.Errorf("doc %d: %w", obj.DocID, err)
-		}
-		count++
-	}
-	return count, nil
 }
 
 func geoBucketProps(class *models.Class) []*models.Property {
@@ -165,16 +62,6 @@ func geoBucketProps(class *models.Class) []*models.Property {
 		}
 	}
 	return out
-}
-
-// geoBucket errors when the shard has none: an unindexed coordinate would be a
-// silent gap.
-func (s *Shard) geoBucket(propName string) (*lsmkv.Bucket, error) {
-	bucket := s.store.Bucket(helpers.BucketGeoFromPropNameLSM(propName))
-	if bucket == nil {
-		return nil, fmt.Errorf("no geo bucket for prop %q found", propName)
-	}
-	return bucket, nil
 }
 
 // geoPointOfProp returns propName's coordinates, or nil if the object has
@@ -218,13 +105,71 @@ func geoPointOfProp(obj *storobj.Object, propName string) (*models.GeoCoordinate
 	return coordinates, nil
 }
 
-// updateGeoBuckets writes the object's coordinates to every geo bucket of its
-// class, after removing its previous doc ID from each (the update may have
-// dropped the property). The caller holds the doc ID lock, so a delete of the
-// same object cannot retire the doc ID this adds in between.
-func (s *Shard) updateGeoBuckets(ctx context.Context, object *storobj.Object,
-	status objectInsertStatus,
-) error {
+// geoBucketWrite is one geo bucket a write touches, pinned until released.
+type geoBucketWrite struct {
+	prop        string
+	bucket      *lsmkv.Bucket
+	coordinates *models.GeoCoordinates // nil when the new version has none
+	release     func()
+}
+
+type geoBucketWrites []geoBucketWrite
+
+func (w geoBucketWrites) release() {
+	for i := range w {
+		w[i].release()
+	}
+}
+
+// pinGeoBuckets resolves the geo buckets a write of next over prev touches. It
+// runs before the object row is stored: a row stored without its geo write is
+// skipped as unchanged on the retry, and the indexes written after the geo
+// buckets never see it. A property with coordinates in neither version is left
+// out, so a bucket that is not there yet, as for a property being added, fails
+// only the writes that need it. The caller releases the result.
+func (s *Shard) pinGeoBuckets(next, prev *storobj.Object) (geoBucketWrites, error) {
+	class := s.index.getSchema.ReadOnlyClass(next.Class().String())
+	if class == nil {
+		return nil, fmt.Errorf("could not find class %s in schema", next.Class().String())
+	}
+
+	var writes geoBucketWrites
+	for _, prop := range geoBucketProps(class) {
+		coordinates, err := geoPointOfProp(next, prop.Name)
+		if err != nil {
+			writes.release()
+			return nil, err
+		}
+		if coordinates == nil && !hasGeoPoint(prev, prop.Name) {
+			continue
+		}
+		bucket, release := s.store.AcquireBucketForRead(helpers.BucketGeoFromPropNameLSM(prop.Name))
+		if bucket == nil {
+			writes.release()
+			return nil, fmt.Errorf("no geo bucket for prop %q found", prop.Name)
+		}
+		writes = append(writes, geoBucketWrite{
+			prop: prop.Name, bucket: bucket, coordinates: coordinates, release: release,
+		})
+	}
+	return writes, nil
+}
+
+// hasGeoPoint: obj may have a point in propName's bucket. A value that does
+// not parse counts, as it says nothing about what an earlier write indexed.
+func hasGeoPoint(obj *storobj.Object, propName string) bool {
+	if obj == nil {
+		return false
+	}
+	coordinates, err := geoPointOfProp(obj, propName)
+	return err != nil || coordinates != nil
+}
+
+// updateGeoBuckets writes the object's coordinates to the pinned geo buckets,
+// after removing its previous doc ID from each (the update may have dropped
+// the property). The caller holds the doc ID lock, so a delete of the same
+// object cannot retire the doc ID this adds in between.
+func (s *Shard) updateGeoBuckets(writes geoBucketWrites, status objectInsertStatus) error {
 	if err := s.isReadOnly(); err != nil {
 		return err
 	}
@@ -234,32 +179,17 @@ func (s *Shard) updateGeoBuckets(ctx context.Context, object *storobj.Object,
 		return nil
 	}
 
-	class := s.index.getSchema.ReadOnlyClass(object.Class().String())
-	if class == nil {
-		return fmt.Errorf("could not find class %s in schema", object.Class().String())
-	}
-
-	for _, prop := range geoBucketProps(class) {
-		bucket, err := s.geoBucket(prop.Name)
-		if err != nil {
-			return err
-		}
-
+	for _, w := range writes {
 		if status.docIDChanged {
-			if err := bucket.GeoPointsRemove(status.oldDocID); err != nil {
-				return errors.Wrapf(err, "delete old doc id from geo index of prop %q", prop.Name)
+			if err := w.bucket.GeoPointsRemove(status.oldDocID); err != nil {
+				return errors.Wrapf(err, "delete old doc id from geo index of prop %q", w.prop)
 			}
 		}
-
-		coordinates, err := geoPointOfProp(object, prop.Name)
-		if err != nil {
-			return err
-		}
-		if coordinates == nil {
+		if w.coordinates == nil {
 			continue
 		}
-		if err := bucket.GeoPointsAdd(status.docID, *coordinates.Latitude, *coordinates.Longitude); err != nil {
-			return errors.Wrapf(err, "insert into geo index of prop %q", prop.Name)
+		if err := w.bucket.GeoPointsAdd(status.docID, *w.coordinates.Latitude, *w.coordinates.Longitude); err != nil {
+			return errors.Wrapf(err, "insert into geo index of prop %q", w.prop)
 		}
 	}
 	return nil
@@ -279,9 +209,12 @@ func (s *Shard) deleteFromGeoBuckets(previous *storobj.Object, docID uint64) err
 		if coordinates == nil {
 			continue
 		}
-		bucket, err := s.geoBucket(prop.Name)
-		if err != nil {
-			return err
+		// a missing bucket holds no point. The object row is already gone, so
+		// failing here would strand the doc ID in every index cleaned up after
+		// this one.
+		bucket := s.store.Bucket(helpers.BucketGeoFromPropNameLSM(prop.Name))
+		if bucket == nil {
+			continue
 		}
 		if err := bucket.GeoPointsRemove(docID); err != nil {
 			return errors.Wrapf(err, "delete from geo index of prop %q", prop.Name)

@@ -115,11 +115,11 @@ func (s *Shard) DebugResetVectorIndex(ctx context.Context, targetVector string) 
 // DebugResetGeoIndex is DebugResetVectorIndex for propName's geo index. It is
 // for debugging only, under the same assumptions.
 //
-// A property with a geo bucket is rebuilt from the stored objects before this
-// returns; the bucket is unavailable meanwhile.
+// Only the HNSW geo index has a rebuild; a property of geoIndexType "bkd" is
+// refused with ErrGeoRebuildUnsupported.
 func (s *Shard) DebugResetGeoIndex(ctx context.Context, propName string) error {
 	if s.propUsesGeoBucket(propName) {
-		return s.rebuildGeoBucketFromObjects(ctx, propName, s.makeDefaultBucketOptions)
+		return fmt.Errorf("geo index %q: %w", propName, ErrGeoRebuildUnsupported)
 	}
 
 	if !s.index.AsyncIndexingEnabled {

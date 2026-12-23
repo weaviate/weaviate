@@ -14,6 +14,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -904,17 +905,15 @@ func newRebuildVectorIndexHandler(logger logrus.FieldLogger, asyncIndexingEnable
 	getIndex func(context.Context, schema.ClassName) debugVectorIndexResetter,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !asyncIndexingEnabled {
+			http.Error(w, "async indexing is not enabled", http.StatusNotImplemented)
+			return
+		}
+
 		colName := r.URL.Query().Get("collection")
 		shardName := r.URL.Query().Get("shard")
 		targetVector := r.URL.Query().Get("vector")
 		geoProp := r.URL.Query().Get("geo")
-
-		// a geo bucket is rebuilt synchronously from the objects and needs no
-		// queue; a geo hnsw does, which its shard reports
-		if !asyncIndexingEnabled && geoProp == "" {
-			http.Error(w, "async indexing is not enabled", http.StatusNotImplemented)
-			return
-		}
 
 		if colName == "" || shardName == "" {
 			http.Error(w, "collection and shard are required", http.StatusBadRequest)
@@ -949,8 +948,8 @@ func newRebuildVectorIndexHandler(logger logrus.FieldLogger, asyncIndexingEnable
 				http.Error(w, notFound, http.StatusNotFound)
 				return
 			}
-			if strings.Contains(err.Error(), "async indexing is not enabled") {
-				http.Error(w, "async indexing is not enabled", http.StatusNotImplemented)
+			if errors.Is(err, db.ErrGeoRebuildUnsupported) {
+				http.Error(w, db.ErrGeoRebuildUnsupported.Error(), http.StatusBadRequest)
 				return
 			}
 

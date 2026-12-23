@@ -204,7 +204,7 @@ func (s *Shard) updatePropertyBuckets(ctx context.Context,
 				continue
 			}
 			s.retirePropertyOverlay(prop.Name, indexType)
-			if err := s.removePropertyIndexBucket(ctx, mainBucket); err != nil {
+			if err := s.removeBucket(ctx, mainBucket); err != nil {
 				return fmt.Errorf("cannot remove %s index for %s property: %w", indexType, prop.Name, err)
 			}
 			s.cleanStaleSidecarDirs(ctx, mainBucket, sweepState().committed)
@@ -452,14 +452,6 @@ func sidecarRoleWord(suffix string) string {
 	return schema.SidecarRoleWord(suffix)
 }
 
-// removePropertyIndexBucket is removeBucket, holding off a rebuild of a geo
-// bucket, which would otherwise recreate the bucket this removes.
-func (s *Shard) removePropertyIndexBucket(ctx context.Context, bucketName string) error {
-	s.geoInitLock.Lock()
-	defer s.geoInitLock.Unlock()
-	return s.removeBucket(ctx, bucketName)
-}
-
 func (s *Shard) removeBucket(ctx context.Context, bucketName string) error {
 	// Shutdown the bucket first - after this point, the bucket cannot be used
 	if s.store.Bucket(bucketName) != nil {
@@ -489,13 +481,17 @@ func removeDirIfExists(parentDir, dirName string) error {
 func (s *Shard) createPropertyValueIndex(ctx context.Context, prop *models.Property,
 	makeBucketOptions lsmkv.MakeBucketOptions,
 ) error {
+	// before the read-only check: a property added while the shard is
+	// read-only would otherwise have no bucket until the next load, failing
+	// every write once the shard is writable again
+	if usesGeoBucket(prop) {
+		return s.initGeoBucket(ctx, prop, makeBucketOptions)
+	}
+
 	if err := s.isReadOnly(); err != nil {
 		return err
 	}
 
-	if usesGeoBucket(prop) {
-		return s.initGeoBucket(ctx, prop, makeBucketOptions)
-	}
 	if createsGeoIndex(prop) {
 		return s.initGeoProp(prop)
 	}
