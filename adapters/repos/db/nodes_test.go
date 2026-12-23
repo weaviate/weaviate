@@ -753,6 +753,7 @@ func scannableShards(t *testing.T, shardNames []string,
 		shard.EXPECT().ForEachVectorIndex(mock.Anything).Return(nil).Maybe()
 		shard.EXPECT().getAsyncReplicationStats(mock.Anything).Return(nil).Maybe()
 		shard.EXPECT().Shutdown(mock.Anything).Return(nil).Maybe()
+		shard.EXPECT().preventShutdown().Return(func() {}, nil).Maybe()
 		shard.EXPECT().ObjectCountAsync(mock.Anything).RunAndReturn(func(ctx context.Context) (int64, error) {
 			first := scanned.Add(1) == 1
 			if blocking && first {

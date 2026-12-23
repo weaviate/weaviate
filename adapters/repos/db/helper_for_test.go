@@ -709,11 +709,12 @@ func newTestIndex(t *testing.T, logger logrus.FieldLogger, className string,
 	t.Cleanup(closingCancel)
 
 	idx := &Index{
-		Config:        IndexConfig{NodeName: "node1", ClassName: schema.ClassName(className)},
-		logger:        logger,
-		schemaReader:  reader,
-		closingCtx:    closingCtx,
-		closingCancel: closingCancel,
+		Config:           IndexConfig{NodeName: "node1", ClassName: schema.ClassName(className)},
+		logger:           logger,
+		schemaReader:     reader,
+		closingCtx:       closingCtx,
+		closingCancel:    closingCancel,
+		shardCreateLocks: esync.NewKeyRWLocker(),
 	}
 	idx.closeRequestedCtx, idx.signalCloseRequested = context.WithCancelCause(context.Background())
 	for name, shard := range shards {
