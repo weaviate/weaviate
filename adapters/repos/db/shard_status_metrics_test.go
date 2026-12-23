@@ -242,7 +242,7 @@ func TestShardStatusGaugeReleasedWhenShardLeavesNode(t *testing.T) {
 				// Read-only shard dir makes drop return early while still counted READY.
 				dir := e.shard.(*Shard).path()
 				require.NoError(t, os.Chmod(dir, 0o555))
-				t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+				t.Cleanup(func() { restoreDirMode(t, dir) })
 			},
 			act: func(t *testing.T, e env) {
 				shard, ok := e.idx.shards.LoadAndDelete(e.shardName)

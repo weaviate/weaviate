@@ -3172,7 +3172,7 @@ func (i *Index) objectSearchByShard(ctx context.Context, limit int, filters *fil
 	shardResultLock := sync.Mutex{}
 
 	remoteSearch := func(shardName string) error {
-		objs, scores, queryProfiles, nodeName, err := i.remote.SearchShard(ctx, shardName, nil, nil, 0, limit, filters, keywordRanking, sort, cursor, nil, addlProps, nil, properties, nil)
+		objs, scores, queryProfiles, nodeName, err := i.remote.SearchShard(ctx, shardName, nil, nil, 0, limit, filters, keywordRanking, sort, cursor, nil, addlProps, nil, properties, nil, i.Config.NodeName)
 		if err != nil {
 			return fmt.Errorf(
 				"remote shard object search %s: %w", shardName, err)
@@ -3420,7 +3420,7 @@ func (i *Index) remoteShardSearch(ctx context.Context, searchVectors []models.Ve
 		// Search only what is necessary
 		remoteResult, remoteDists, queryProfiles, nodeName, err := i.remote.SearchShard(ctx,
 			shardName, searchVectors, targetVectors, distance, limit, localFilters,
-			nil, sort, nil, groupBy, additional, targetCombination, properties, vectorIndexParams)
+			nil, sort, nil, groupBy, additional, targetCombination, properties, vectorIndexParams, i.Config.NodeName)
 		if err != nil {
 			return nil, nil, errors.Wrapf(err, "remote shard %s", shardName)
 		}
@@ -4617,15 +4617,15 @@ func (i *Index) drop() error {
 			}
 
 			return nil
-		})
+		}, shardName)
 		return nil
 	}
 
 	i.shards.Range(dropShard)
 
-	// the error group only carries a recovered worker panic, which would
-	// otherwise leave the shard un-dropped without failing the call
-	ec.Add(eg.Wait())
+	// the error group only carries recovered worker panics, which would
+	// otherwise leave the shards un-dropped without failing the call
+	waitAndAddPanicsByName(eg, ec)
 
 	// Covers the inactive tenants too: they were never in i.shards, but a cold
 	// usage scan creates a count for any shard it reads.
@@ -4740,12 +4740,12 @@ func (i *Index) dropShards(names []string) error {
 			i.unloadedCheckpoints.clear(name)
 
 			return nil
-		})
+		}, name)
 	}
 
-	// the error group only carries a recovered worker panic, which would
-	// otherwise leave the shard un-dropped without failing the call
-	ec.Add(eg.Wait())
+	// the error group only carries recovered worker panics, which would
+	// otherwise leave the shards un-dropped without failing the call
+	waitAndAddPanicsByName(eg, ec)
 
 	i.purgeUnloadedShardRegistry(unloadedNames)
 	i.Config.DimensionsReindex.forget(i.ID(), names...)
@@ -4832,19 +4832,26 @@ func (i *Index) Shutdown(ctx context.Context) error {
 	cycleStops := i.requestCycleStops()
 
 	ec := errorcompounder.NewSafe()
-	ec.Add(i.shards.RangeConcurrently(i.logger, func(name string, shard ShardLike) error {
-		i.backupLock.RLock(name)
-		defer i.backupLock.RUnlock(name)
+	// Its own group rather than RangeConcurrently, whose Wait reports only the first panic.
+	eg := enterrors.NewErrorGroupWrapper(i.logger)
+	eg.SetLimit(_NUMCPU)
+	i.shards.Range(func(name string, shard ShardLike) error {
+		eg.Go(func() error {
+			i.backupLock.RLock(name)
+			defer i.backupLock.RUnlock(name)
 
-		if err := shard.Shutdown(ctx); err != nil {
-			if !errors.Is(err, errAlreadyShutdown) {
-				ec.AddWrapf(err, "shutdown shard %q", name)
-				return nil
+			if err := shard.Shutdown(ctx); err != nil {
+				if !errors.Is(err, errAlreadyShutdown) {
+					ec.AddWrapf(err, "shutdown shard %q", name)
+					return nil
+				}
+				i.logger.WithField("shard", shard.Name()).Debug("was already shut or dropped")
 			}
-			i.logger.WithField("shard", shard.Name()).Debug("was already shut or dropped")
-		}
+			return nil
+		}, name)
 		return nil
-	}))
+	})
+	waitAndAddPanicsByName(eg, ec)
 	ec.Add(waitForCycleStops(ctx, "shutdown", cycleStops))
 
 	return ec.ToErrorLimited(maxReportedErrors)
