@@ -108,6 +108,13 @@ func TestResolverErrorStatus(t *testing.T) {
 			},
 		},
 		{
+			name: "collection statistics", otherStatus: http.StatusUnprocessableEntity,
+			respond: func(err error) middleware.Responder {
+				h := &collectionStatisticsHandlers{qualifier: namespacing.Refusing(err)}
+				return h.getStatistics(schemaops.SchemaObjectsStatisticsGetParams{HTTPRequest: req, ClassName: "Movies"}, principal)
+			},
+		},
+		{
 			name: "search", otherStatus: http.StatusBadRequest,
 			respond: func(err error) middleware.Responder {
 				h := restsearch.NewHandler(restsearch.HandlerConfig{Qualifier: namespacing.Refusing(err), Logger: logger})
