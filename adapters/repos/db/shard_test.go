@@ -16,6 +16,7 @@ package db
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"math/rand"
@@ -23,7 +24,10 @@ import (
 	"path"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -47,6 +51,7 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/objectcount"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -54,6 +59,7 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/flat"
 	"github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
+	"github.com/weaviate/weaviate/entities/versioned"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/memwatch"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -1630,6 +1636,7 @@ func TestObjectCounter(t *testing.T) {
 		require.NoError(t, err)
 	}
 	countFile := path.Join(shardPath(idx.path(), name), objectCountFile)
+	node := idx.db.localNodeName
 
 	statuses := map[string]string{
 		name:            models.TenantActivityStatusHOT,
@@ -1641,9 +1648,8 @@ func TestObjectCounter(t *testing.T) {
 			"elsewhere": {Name: "elsewhere", BelongsToNodes: []string{"other-node"}},
 		}}
 		for tenant, status := range statuses {
-			state.Physical[tenant] = sharding.Physical{Name: tenant, BelongsToNodes: []string{"local-node"}, Status: status}
+			state.Physical[tenant] = sharding.Physical{Name: tenant, BelongsToNodes: []string{node}, Status: status}
 		}
-		state.SetLocalName("local-node")
 		return state
 	}}
 	idx.db.indexLock.Lock()
@@ -1665,11 +1671,13 @@ func TestObjectCounter(t *testing.T) {
 		counter.pass(time.Now().Add(time.Minute))
 		counts, ok := idx.db.LocalObjectCounts(className)
 		require.True(t, ok)
-		want := LocalObjectCounts{Shards: map[string]int64{"never-written": 0}, Uncounted: uncounted}
+		require.Len(t, counts, 1, "this node owns every shard")
+		want := map[string]int64{"never-written": 0}
 		if len(uncounted) == 0 {
-			want.Shards[name] = count
+			want[name] = count
 		}
-		require.Equal(t, want, counts)
+		require.Equal(t, want, countsOf(counts[node].Buckets))
+		require.Equal(t, uncounted, counts[node].Uncounted)
 	}
 
 	t.Run("a loaded shard counts live", func(t *testing.T) {
@@ -1725,7 +1733,7 @@ func TestObjectCounter(t *testing.T) {
 				require.NoError(t, os.Remove(countFile))
 				counter.pass(time.Now().Add(-time.Second))
 				counts, _ := idx.db.LocalObjectCounts(className)
-				require.Equal(t, []string{name}, counts.Uncounted)
+				require.Equal(t, []string{name}, counts[node].Uncounted)
 				requireCounts(t, 6)
 			})
 			t.Run("a load storm leaves it for a later pass", func(t *testing.T) {
@@ -1749,7 +1757,7 @@ func TestObjectCounter(t *testing.T) {
 					t.Fatal("the pass waits for a load permit past the next pass")
 				}
 				counts, _ := idx.db.LocalObjectCounts(className)
-				require.Equal(t, []string{name}, counts.Uncounted)
+				require.Equal(t, []string{name}, counts[node].Uncounted)
 				release()
 				requireCounts(t, 0, name)
 				requireCounts(t, 6)
@@ -1791,7 +1799,8 @@ func TestObjectCounter(t *testing.T) {
 		counter.pass(time.Now().Add(time.Minute))
 		counts, ok := idx.db.LocalObjectCounts(className)
 		require.True(t, ok)
-		require.Equal(t, LocalObjectCounts{Shards: map[string]int64{"never-written": 0}}, counts)
+		require.Equal(t, map[string]int64{"never-written": 0}, countsOf(counts[node].Buckets))
+		require.Empty(t, counts[node].Uncounted)
 	})
 
 	t.Run("a shard whose backfill fails waits longer each time", func(t *testing.T) {
@@ -1814,7 +1823,7 @@ func TestObjectCounter(t *testing.T) {
 		for range 8 {
 			counter.pass(time.Now().Add(time.Minute))
 			counts, _ := idx.db.LocalObjectCounts(className)
-			require.Equal(t, []string{broken}, counts.Uncounted)
+			require.Equal(t, []string{broken}, counts[node].Uncounted)
 			fails = append(fails, counter.retries[key].fails)
 		}
 		require.Equal(t, []int{1, 1, 2, 2, 2, 2, 3, 3}, fails, "tried on passes 1, 3 and 7")
@@ -1833,7 +1842,7 @@ func TestDB_ObjectCounterRunsFromStartup(t *testing.T) {
 	}, nil, class)
 	require.Eventually(t, func() bool {
 		counts, ok := db.LocalObjectCounts(class.Class)
-		return ok && len(counts.Shards) == 1
+		return ok && counts[db.localNodeName] != nil && len(countsOf(counts[db.localNodeName].Buckets)) == 1
 	}, 10*time.Second, 10*time.Millisecond)
 }
 
@@ -1848,11 +1857,9 @@ func TestObjectCounter_SurvivesAPanickingPass(t *testing.T) {
 		if panics {
 			panic("a broken sharding state")
 		}
-		state := &sharding.State{Physical: map[string]sharding.Physical{
-			shd.Name(): {Name: shd.Name(), BelongsToNodes: []string{"local-node"}},
+		return &sharding.State{Physical: map[string]sharding.Physical{
+			shd.Name(): {Name: shd.Name(), BelongsToNodes: []string{idx.db.localNodeName}},
 		}}
-		state.SetLocalName("local-node")
-		return state
 	}}
 	idx.db.indexLock.Lock()
 	idx.db.indices[idx.ID()] = idx
@@ -1868,7 +1875,7 @@ func TestObjectCounter_SurvivesAPanickingPass(t *testing.T) {
 	panics = false
 	counter.recoveredPass(time.Now().Add(time.Minute))
 	counts := *counter.counts.Load()
-	require.Equal(t, map[string]int64{shd.Name(): 0}, counts[className].Shards)
+	require.Equal(t, map[string]int64{shd.Name(): 0}, countsOf(counts[className][idx.db.localNodeName].Buckets))
 }
 
 // Back-to-back backfills must not use up the memory mappings budget loads need.
@@ -1908,4 +1915,448 @@ func TestIndex_BackfillObjectCountReservesNoMappings(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, int64(3), count)
 	require.Equal(t, before, headroom())
+}
+
+// countsOf is every shard's count in b.
+func countsOf(b objectcount.Buckets) map[string]int64 {
+	all := map[string]int64{}
+	for _, bucket := range b {
+		for shard, count := range bucket.Shards {
+			all[shard] = count
+		}
+	}
+	return all
+}
+
+// nodeNames resolves every node to a host of the same name.
+type nodeNames struct{}
+
+func (nodeNames) NodeHostname(name string) (string, bool) { return name, true }
+
+type reply func(ctx context.Context) (objectcount.Response, error)
+
+// scriptedObjectCounts answers each pull with the next scripted reply.
+type scriptedObjectCounts struct {
+	FakeRemoteNodeClient
+	hosts    []string
+	requests []objectcount.Request
+	replies  []reply
+}
+
+func (s *scriptedObjectCounts) GetObjectCounts(ctx context.Context, host string, req objectcount.Request) (objectcount.Response, error) {
+	s.hosts = append(s.hosts, host)
+	s.requests = append(s.requests, req)
+	next := s.replies[0]
+	s.replies = s.replies[1:]
+	return next(ctx)
+}
+
+// A shard's owner, one of its replicas, pulls the shard's count from the
+// other replicas, which answer from their last pass with the buckets of
+// counts that changed.
+func TestObjectCounter_OwnersAndPull(t *testing.T) {
+	ctx := context.Background()
+	const className = "ObjectCounterOwners"
+	shd, idx := testShard(t, ctx, className)
+	name := shd.Name()
+	for _, err := range shd.PutObjectBatch(ctx, createRandomObjects(rand.New(rand.NewSource(1)), className, 5, 4)) {
+		require.NoError(t, err)
+	}
+	node := idx.db.localNodeName
+	// replicaOf is a node holding shard with this node, owning it unless this node does
+	replicaOf := func(shard string, localOwns bool) string {
+		for i := 0; ; i++ {
+			peer := fmt.Sprintf("%s-replica-%d", shard, i)
+			if (objectcount.Owner(shard, []string{node, peer}) == node) == localOwns {
+				return peer
+			}
+		}
+	}
+	mine, theirs := replicaOf(name, true), replicaOf("theirs", false)
+	replicas := map[string][]string{name: {mine, node}, "theirs": {node, theirs}, "solo": {node}}
+	idx.schemaReader = schemaWithState{SchemaReader: idx.schemaReader, class: className, state: func() *sharding.State {
+		state := &sharding.State{Physical: map[string]sharding.Physical{}}
+		for shard, nodes := range replicas {
+			state.Physical[shard] = sharding.Physical{Name: shard, BelongsToNodes: nodes}
+		}
+		return state
+	}}
+	idx.db.indexLock.Lock()
+	idx.db.indices[idx.ID()] = idx
+	idx.db.indexLock.Unlock()
+	t.Cleanup(func() {
+		idx.db.indexLock.Lock()
+		delete(idx.db.indices, idx.ID())
+		idx.db.indexLock.Unlock()
+	})
+	peer := &scriptedObjectCounts{}
+	remoteNode := idx.db.remoteNode
+	idx.db.remoteNode = sharding.NewRemoteNode(nodeNames{}, peer)
+	counter := newObjectCounter(idx.db, nil)
+	idx.db.objectCounter = counter
+	t.Cleanup(func() { idx.db.objectCounter, idx.db.remoteNode = nil, remoteNode })
+	pass := func(replies ...reply) {
+		peer.replies = replies
+		counter.pass(time.Now().Add(time.Minute))
+		require.Empty(t, peer.replies, "every peer was pulled")
+	}
+	answer := func(resp objectcount.Response, err error) reply {
+		return func(context.Context) (objectcount.Response, error) { return resp, err }
+	}
+	pulled := func() map[string]int64 { return countsOf(idx.db.peerObjectCounts()[mine][className]) }
+	theirCounts := func(count int64) objectcount.Response {
+		b := objectcount.NewBuckets([]objectcount.Entry{{Shard: name, Count: count}})
+		return objectcount.Response{className: {Buckets: len(b), Changed: b.Changed(nil)}}
+	}
+
+	var whilePulled objectcount.Total
+	var answering bool
+	pass(func(context.Context) (objectcount.Response, error) {
+		whilePulled, answering = idx.db.ObjectCountTotal(className)
+		return theirCounts(7), nil
+	})
+	require.True(t, answering, "it answers for its total before its first pull ends")
+	require.Equal(t, objectcount.Total{Count: 5, Counted: 2}, whilePulled, "its own counts until then")
+	counts, ok := idx.db.LocalObjectCounts(className)
+	require.True(t, ok)
+	require.Equal(t, map[string]int64{name: 5, "solo": 0}, countsOf(counts[node].Buckets))
+	require.Equal(t, map[string]int64{"theirs": 0}, countsOf(counts[theirs].Buckets))
+	require.Equal(t, []string{mine}, peer.hosts, "only the replicas of the shards this node owns are pulled")
+	require.Equal(t, objectcount.Request{Owner: node, ETags: map[string][]uint64{}}, peer.requests[0])
+	require.Equal(t, map[string]int64{name: 7}, pulled())
+
+	t.Run("a peer answers from its last pass, only for the owner's shards", func(t *testing.T) {
+		owned := counts[theirs].Buckets
+		require.Equal(t, objectcount.Response{className: {Buckets: 1, Changed: owned.Changed(nil)}},
+			idx.db.PeerObjectCounts(objectcount.Request{Owner: theirs}))
+		require.Equal(t, objectcount.Response{className: {Buckets: 1}},
+			idx.db.PeerObjectCounts(objectcount.Request{Owner: theirs, ETags: map[string][]uint64{className: owned.ETags()}}))
+		require.Empty(t, idx.db.PeerObjectCounts(objectcount.Request{Owner: mine}), "it owns nothing here")
+		require.Equal(t, objectcount.Response{className: {Buckets: 1, Changed: owned.Changed(nil)}},
+			idx.db.PeerObjectCounts(objectcount.Request{Owner: theirs, Collection: className}))
+		require.Empty(t, idx.db.PeerObjectCounts(objectcount.Request{Owner: theirs, Collection: "Other"}))
+	})
+	t.Run("the owner's total takes each owned shard's max over its replicas", func(t *testing.T) {
+		total, ok := idx.db.ObjectCountTotal(className)
+		require.True(t, ok)
+		require.Equal(t, objectcount.Total{Count: 7, Counted: 2}, total, "the peer's 7 over this node's 5, and solo's 0")
+		_, ok = idx.db.ObjectCountTotal("Other")
+		require.False(t, ok, "not a collection this node counted")
+	})
+	t.Run("a count changes only its owner's ETags", func(t *testing.T) {
+		require.NoError(t, shd.PutObject(ctx, createRandomObjects(rand.New(rand.NewSource(2)), className, 1, 4)[0]))
+		pass(answer(objectcount.Response{className: {Buckets: 1}}, nil))
+		after, _ := idx.db.LocalObjectCounts(className)
+		require.NotEqual(t, counts[node].Buckets.ETags(), after[node].Buckets.ETags())
+		require.Equal(t, counts[theirs].Buckets.ETags(), after[theirs].Buckets.ETags())
+	})
+	t.Run("the owner sends the ETags it has and keeps unchanged buckets", func(t *testing.T) {
+		pass(answer(objectcount.Response{className: {Buckets: 1}}, nil))
+		require.Equal(t, map[string][]uint64{className: {theirCounts(7)[className].Changed[0].ETag}},
+			peer.requests[len(peer.requests)-1].ETags)
+		require.Equal(t, map[string]int64{name: 7}, pulled())
+	})
+	t.Run("a changed bucket replaces the owner's", func(t *testing.T) {
+		pass(answer(theirCounts(8), nil))
+		require.Equal(t, map[string]int64{name: 8}, pulled())
+	})
+	t.Run("a collection the peer no longer answers for is dropped", func(t *testing.T) {
+		pass(answer(objectcount.Response{}, nil))
+		require.Empty(t, pulled())
+		pass(answer(theirCounts(8), nil))
+	})
+	t.Run("a failing peer is left out, then sends only what changed", func(t *testing.T) {
+		pass(answer(nil, errors.New("404: an older peer")))
+		require.Empty(t, idx.db.peerObjectCounts())
+		pass(answer(objectcount.Response{className: {Buckets: 1}}, nil))
+		require.Equal(t, map[string][]uint64{className: {theirCounts(8)[className].Changed[0].ETag}},
+			peer.requests[len(peer.requests)-1].ETags, "the ETags of the counts it had")
+		require.Equal(t, map[string]int64{name: 8}, pulled())
+	})
+	t.Run("a broken answer fails the peer", func(t *testing.T) {
+		pass(answer(objectcount.Response{className: {Buckets: 3}}, nil))
+		require.Empty(t, idx.db.peerObjectCounts())
+	})
+	t.Run("a peer that does not answer ends its pull by the next pass", func(t *testing.T) {
+		started := time.Now()
+		peer.replies = []reply{func(ctx context.Context) (objectcount.Response, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		counter.pass(time.Now().Add(100 * time.Millisecond))
+		require.Less(t, time.Since(started), 10*time.Second)
+		require.Empty(t, idx.db.peerObjectCounts())
+	})
+	t.Run("a replica that no longer shares an owned shard is not pulled", func(t *testing.T) {
+		replicas[name] = []string{node}
+		pass()
+		require.Empty(t, idx.db.peerObjectCounts())
+		require.Empty(t, counter.held, "nor kept")
+	})
+}
+
+func TestOwnedTotals(t *testing.T) {
+	const node, peer, other, class = "node", "peer", "other", "C"
+	owned := func(counts map[string]int64, uncounted ...string) LocalObjectCounts {
+		var entries []objectcount.Entry
+		for shard, count := range counts {
+			entries = append(entries, objectcount.Entry{Shard: shard, Count: count})
+		}
+		return LocalObjectCounts{node: {Buckets: objectcount.NewBuckets(entries), Uncounted: uncounted}}
+	}
+	peerHas := func(counts map[string]int64) map[string]peerCounts {
+		var entries []objectcount.Entry
+		for shard, count := range counts {
+			entries = append(entries, objectcount.Entry{Shard: shard, Count: count})
+		}
+		return map[string]peerCounts{peer: {class: objectcount.NewBuckets(entries)}}
+	}
+	for _, tc := range []struct {
+		name  string
+		local LocalObjectCounts
+		peers map[string]peerCounts
+		want  objectcount.Total
+	}{
+		{name: "its own count without peers", local: owned(map[string]int64{"a": 5}), want: objectcount.Total{Count: 5, Counted: 1}},
+		{name: "a peer's higher count", local: owned(map[string]int64{"a": 5}), peers: peerHas(map[string]int64{"a": 7}), want: objectcount.Total{Count: 7, Counted: 1}},
+		{name: "its own higher count", local: owned(map[string]int64{"a": 5}), peers: peerHas(map[string]int64{"a": 3}), want: objectcount.Total{Count: 5, Counted: 1}},
+		{name: "a peer counts a shard it has not", local: owned(nil, "a"), peers: peerHas(map[string]int64{"a": 3}), want: objectcount.Total{Count: 3, Counted: 1}},
+		{name: "a shard no replica counted", local: owned(nil, "a"), want: objectcount.Total{Uncounted: 1}},
+		{name: "a peer's count of a shard it does not own here", local: owned(map[string]int64{"a": 5}), peers: peerHas(map[string]int64{"b": 9}), want: objectcount.Total{Count: 5, Counted: 1}},
+		{name: "another node's shards", local: LocalObjectCounts{other: {Buckets: objectcount.NewBuckets([]objectcount.Entry{{Shard: "a", Count: 5}})}}, want: objectcount.Total{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			totals := ownedTotals(node, map[string]LocalObjectCounts{class: tc.local}, tc.peers)
+			require.Equal(t, map[string]objectcount.Total{class: tc.want}, totals)
+		})
+	}
+}
+
+type totalAnswer func(ctx context.Context) (objectcount.Total, error)
+
+// clusterObjectCounts answers each node's total, and its counts of each owner's shards.
+type clusterObjectCounts struct {
+	FakeRemoteNodeClient
+	totals  map[string]totalAnswer
+	counts  map[string]map[string]map[string]int64 // by node, then owner
+	mu      sync.Mutex
+	asked   []string // the nodes asked for an owner's counts of a collection
+	totaled []string // the nodes asked for their totals
+}
+
+func (c *clusterObjectCounts) GetObjectCountTotal(ctx context.Context, host string, _ objectcount.TotalRequest) (objectcount.Total, error) {
+	c.mu.Lock()
+	c.totaled = append(c.totaled, host)
+	c.mu.Unlock()
+	answer, ok := c.totals[host]
+	if !ok {
+		return objectcount.Total{}, errors.New("404: not counted here yet")
+	}
+	return answer(ctx)
+}
+
+func (c *clusterObjectCounts) GetObjectCounts(ctx context.Context, host string, req objectcount.Request) (objectcount.Response, error) {
+	if req.Collection != "" {
+		c.mu.Lock()
+		c.asked = append(c.asked, host+" for "+req.Owner)
+		c.mu.Unlock()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	counts, ok := c.counts[host][req.Owner]
+	if !ok {
+		return nil, errors.New("404: an older node")
+	}
+	var entries []objectcount.Entry
+	for shard, count := range counts {
+		entries = append(entries, objectcount.Entry{Shard: shard, Count: count})
+	}
+	b := objectcount.NewBuckets(entries)
+	return objectcount.Response{"ObjectCountTotal": {Buckets: len(b), Changed: b.Changed(nil)}}, nil
+}
+
+// A collection's total sums what each node holding its shards answers for the
+// shards it owns. For a node that does not answer, the others send their
+// counts of the shards it owns, and each counts with its max.
+func TestDB_TotalDistinctObjectCount(t *testing.T) {
+	ctx := context.Background()
+	const className = "ObjectCountTotal"
+	shd, idx := testShard(t, ctx, className)
+	name := shd.Name()
+	for _, err := range shd.PutObjectBatch(ctx, createRandomObjects(rand.New(rand.NewSource(1)), className, 5, 4)) {
+		require.NoError(t, err)
+	}
+	node := idx.db.localNodeName
+	var p1 string
+	for i := 0; p1 == "" || objectcount.Owner(name, []string{node, p1}) != node; i++ {
+		p1 = fmt.Sprintf("p1-%d", i)
+	}
+	ownedBy := func(prefix, owner string, replicas ...string) string {
+		for i := 0; ; i++ {
+			if shard := fmt.Sprintf("%s-%d", prefix, i); objectcount.Owner(shard, replicas) == owner {
+				return shard
+			}
+		}
+	}
+	b, c := ownedBy("b", "p2", p1, "p2"), ownedBy("c", "p2", p1, "p2", "p3")
+	var schemaReads atomic.Int32
+	idx.schemaReader = schemaWithState{SchemaReader: idx.schemaReader, class: className, state: func() *sharding.State {
+		schemaReads.Add(1)
+		return &sharding.State{Physical: map[string]sharding.Physical{
+			name:     {Name: name, BelongsToNodes: []string{node, p1}},
+			b:        {Name: b, BelongsToNodes: []string{p1, "p2"}},
+			c:        {Name: c, BelongsToNodes: []string{p1, "p2", "p3"}},
+			"frozen": {Name: "frozen", BelongsToNodes: []string{"p2"}, Status: models.TenantActivityStatusFROZEN},
+			"orphan": {Name: "orphan"},
+		}}
+	}}
+	idx.db.indexLock.Lock()
+	idx.db.indices[idx.ID()] = idx
+	idx.db.indexLock.Unlock()
+	t.Cleanup(func() {
+		idx.db.indexLock.Lock()
+		delete(idx.db.indices, idx.ID())
+		idx.db.indexLock.Unlock()
+	})
+	cluster := &clusterObjectCounts{counts: map[string]map[string]map[string]int64{p1: {node: {name: 7}}}}
+	remoteNode := idx.db.remoteNode
+	idx.db.remoteNode = sharding.NewRemoteNode(nodeNames{}, cluster)
+	counter := newObjectCounter(idx.db, nil)
+	idx.db.objectCounter = counter
+	t.Cleanup(func() { idx.db.objectCounter, idx.db.remoteNode = nil, remoteNode })
+	counter.pass(time.Now().Add(time.Minute))
+	own, ok := idx.db.ObjectCountTotal(className)
+	require.True(t, ok)
+	require.Equal(t, objectcount.Total{Count: 7, Counted: 1}, own, "the peer's 7 over this node's 5")
+
+	answers := func(total objectcount.Total) totalAnswer {
+		return func(context.Context) (objectcount.Total, error) { return total, nil }
+	}
+	hangs := func(ctx context.Context) (objectcount.Total, error) {
+		<-ctx.Done()
+		return objectcount.Total{}, ctx.Err()
+	}
+	none := answers(objectcount.Total{})
+	for _, tc := range []struct {
+		name           string
+		totals         map[string]totalAnswer
+		counts         map[string]map[string]map[string]int64
+		localUncounted bool
+		noView         bool
+		want           TotalObjectCount
+		wantAsked      []string
+	}{
+		{
+			name:   "every node answers for the shards it owns",
+			totals: map[string]totalAnswer{p1: none, "p2": answers(objectcount.Total{Count: 13, Counted: 2}), "p3": none},
+			want:   TotalObjectCount{Count: 20, MissingShards: 1},
+		},
+		{
+			name:   "a shard no replica counted yet",
+			totals: map[string]totalAnswer{p1: none, "p2": answers(objectcount.Total{Count: 4, Counted: 1, Uncounted: 1}), "p3": none},
+			want:   TotalObjectCount{Count: 11, UncountedShards: 1, MissingShards: 1},
+		},
+		{
+			name:      "the other replicas answer for a node that does not, each shard with its max",
+			totals:    map[string]totalAnswer{p1: none, "p3": none},
+			counts:    map[string]map[string]map[string]int64{p1: {"p2": {b: 4, c: 6}}, "p3": {"p2": {c: 9}}},
+			want:      TotalObjectCount{Count: 20, MissingShards: 1},
+			wantAsked: []string{p1 + " for p2", "p3 for p2"},
+		},
+		{
+			name:      "a shard no other replica counted is missing",
+			totals:    map[string]totalAnswer{p1: none, "p3": none},
+			counts:    map[string]map[string]map[string]int64{p1: {"p2": {c: 6}}},
+			want:      TotalObjectCount{Count: 13, MissingShards: 2},
+			wantAsked: []string{p1 + " for p2", "p3 for p2"},
+		},
+		{
+			name:      "a node without a total is not asked for the others' shards",
+			totals:    map[string]totalAnswer{p1: none},
+			counts:    map[string]map[string]map[string]int64{p1: {"p2": {b: 4, c: 6}}},
+			want:      TotalObjectCount{Count: 17, MissingShards: 1},
+			wantAsked: []string{p1 + " for p2", p1 + " for p3"},
+		},
+		{
+			name:           "the others answer for this node while it has not counted the collection",
+			totals:         map[string]totalAnswer{p1: none, "p2": answers(objectcount.Total{Count: 13, Counted: 2}), "p3": none},
+			counts:         map[string]map[string]map[string]int64{p1: {node: {name: 7}}},
+			localUncounted: true,
+			want:           TotalObjectCount{Count: 20, MissingShards: 1},
+			wantAsked:      []string{p1 + " for " + node, "p2 for " + node, "p3 for " + node},
+		},
+		{
+			name:   "a coordinator that has not counted the collection reads its shards from the schema",
+			totals: map[string]totalAnswer{p1: none, "p2": answers(objectcount.Total{Count: 13, Counted: 2}), "p3": none},
+			noView: true,
+			want:   TotalObjectCount{Count: 20, MissingShards: 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster.totals, cluster.counts, cluster.asked = tc.totals, tc.counts, nil
+			if tc.localUncounted {
+				had := counter.totals.Load()
+				counter.totals.Store(&map[string]objectcount.Total{})
+				t.Cleanup(func() { counter.totals.Store(had) })
+			}
+			if tc.noView {
+				had := counter.views.Load()
+				counter.views.Store(&map[string]collectionView{})
+				t.Cleanup(func() { counter.views.Store(had) })
+			}
+			reads := schemaReads.Load()
+			got, err := idx.db.TotalDistinctObjectCount(ctx, className)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+			if !tc.noView {
+				require.Equal(t, reads, schemaReads.Load(), "the shards as the last pass saw them, not the schema")
+			}
+			slices.Sort(cluster.asked)
+			require.Equal(t, tc.wantAsked, cluster.asked)
+		})
+	}
+	t.Run("a name in another case is not the collection", func(t *testing.T) {
+		// callers authorize the name they pass, so it must not read the collection
+		_, err := idx.db.TotalDistinctObjectCount(ctx, strings.ToUpper(className))
+		require.ErrorIs(t, err, ErrCollectionNotFound)
+	})
+	t.Run("a caller that gives up gets its error, and the others share the answer", func(t *testing.T) {
+		cluster.totals, cluster.totaled = map[string]totalAnswer{p1: none, "p2": hangs, "p3": none}, nil
+		cluster.counts = map[string]map[string]map[string]int64{p1: {"p2": {b: 4, c: 6}}}
+		short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer cancel()
+		started := time.Now()
+		_, err := idx.db.TotalDistinctObjectCount(short, className)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Less(t, time.Since(started), 2*time.Second)
+
+		results := make(chan TotalObjectCount, 2)
+		for range 2 {
+			go func() {
+				got, err := idx.db.TotalDistinctObjectCount(ctx, className)
+				assert.NoError(t, err)
+				results <- got
+			}()
+		}
+		for range 2 {
+			require.Equal(t, TotalObjectCount{Count: 17, MissingShards: 1}, <-results, "p2 gave no total by the round's end")
+		}
+		asked := 0
+		for _, host := range cluster.totaled {
+			if host == "p2" {
+				asked++
+			}
+		}
+		require.Equal(t, 1, asked, "one fan-out for every caller")
+	})
+	t.Run("a collection this node does not know", func(t *testing.T) {
+		reader := local.NewMockSchemaReader(t)
+		reader.EXPECT().ReadOnlyVersionedClass("Unknown").Return(versioned.Class{})
+		dbReader := idx.db.schemaReader
+		idx.db.schemaReader = reader
+		t.Cleanup(func() { idx.db.schemaReader = dbReader })
+		_, err := idx.db.TotalDistinctObjectCount(ctx, "Unknown")
+		require.ErrorIs(t, err, ErrCollectionNotFound)
+	})
 }

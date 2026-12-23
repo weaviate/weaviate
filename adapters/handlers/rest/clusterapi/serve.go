@@ -28,6 +28,7 @@ import (
 	repodb "github.com/weaviate/weaviate/adapters/repos/db"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/objectcount"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
 
@@ -73,6 +74,7 @@ func NewServer(appState *state.State) *Server {
 
 	classifications := NewClassifications(appState.ClassificationRepo.TxManager(), auth)
 	nodes := NewNodes(appState.RemoteNodeIncoming, auth)
+	objectCounts := NewObjectCounts(appState.DB, auth)
 	backups := NewBackups(appState.BackupManager, auth)
 	exportsHandler := NewExports(appState.ExportParticipant, auth)
 	dbUsers := NewDbUsers(appState.APIKeyRemote, auth)
@@ -97,6 +99,8 @@ func NewServer(appState *state.State) *Server {
 
 	mux.Handle("/cluster/users/db/", dbUsers.Users())
 	mux.Handle("/cluster/object_ttl/", objectTTL.Expired())
+	mux.Handle(objectcount.Path, objectCounts.Handler())
+	mux.Handle(objectcount.TotalPath, objectCounts.TotalHandler())
 	mux.Handle("/nodes/", monitoring.AddTracingToHTTPMiddleware(nodes.Nodes(), appState.Logger))
 	mux.Handle("/replication/rebalance/measurement", rebalanceMeasurement.Measurement())
 	mux.Handle("/indices/", monitoring.AddTracingToHTTPMiddleware(indices.Indices(), appState.Logger))

@@ -13,6 +13,7 @@ package clients
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/objectcount"
 	"github.com/weaviate/weaviate/entities/verbosity"
 	"github.com/weaviate/weaviate/usecases/replica"
 )
@@ -110,4 +112,101 @@ func TestRemoteNodeStatusCarriesTheSchemaVersion(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, "7", got)
+}
+
+func TestRemoteNode_GetObjectCounts(t *testing.T) {
+	req := objectcount.Request{Owner: "node1", ETags: map[string][]uint64{"C": {7, 8}}}
+	for _, tc := range []struct {
+		name      string
+		status    int
+		body      string
+		want      objectcount.Response
+		wantErrAs any
+	}{
+		{
+			name:   "200 decodes the counts",
+			status: http.StatusOK,
+			body:   `{"C":{"buckets":2,"changed":{"1":{"etag":9,"shards":{"s":3}}}},"D":{"buckets":1}}`,
+			want: objectcount.Response{
+				"C": {Buckets: 2, Changed: map[int]objectcount.Bucket{1: {ETag: 9, Shards: map[string]int64{"s": 3}}}},
+				"D": {Buckets: 1},
+			},
+		},
+		{
+			name:      "404 from a node without the endpoint is an error",
+			status:    http.StatusNotFound,
+			body:      "404 page not found",
+			wantErrAs: &enterrors.ErrUnexpectedStatusCode{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, objectcount.Path, r.URL.Path)
+				var got objectcount.Request
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+				assert.Equal(t, req, got)
+				w.WriteHeader(tc.status)
+				w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			u, err := url.Parse(server.URL)
+			require.NoError(t, err)
+
+			got, err := NewRemoteNode(server.Client()).GetObjectCounts(context.Background(), u.Host, req)
+			if tc.wantErrAs != nil {
+				require.ErrorAs(t, err, tc.wantErrAs)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRemoteNode_GetObjectCountTotal(t *testing.T) {
+	req := objectcount.TotalRequest{Collection: "C"}
+	for _, tc := range []struct {
+		name      string
+		status    int
+		body      string
+		want      objectcount.Total
+		wantErrAs any
+	}{
+		{
+			name:   "200 decodes the total",
+			status: http.StatusOK,
+			body:   `{"count":7,"counted":2,"uncounted":1}`,
+			want:   objectcount.Total{Count: 7, Counted: 2, Uncounted: 1},
+		},
+		{
+			name:      "404 from a node that has not counted the collection is an error",
+			status:    http.StatusNotFound,
+			body:      "collection not counted here yet",
+			wantErrAs: &enterrors.ErrUnexpectedStatusCode{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, objectcount.TotalPath, r.URL.Path)
+				var got objectcount.TotalRequest
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+				assert.Equal(t, req, got)
+				w.WriteHeader(tc.status)
+				w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			u, err := url.Parse(server.URL)
+			require.NoError(t, err)
+
+			got, err := NewRemoteNode(server.Client()).GetObjectCountTotal(context.Background(), u.Host, req)
+			if tc.wantErrAs != nil {
+				require.ErrorAs(t, err, tc.wantErrAs)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
 }

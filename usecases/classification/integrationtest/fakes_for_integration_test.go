@@ -32,6 +32,7 @@ import (
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/objectcount"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
@@ -657,4 +658,12 @@ func (c *fakeReplicationClient) DeleteAsyncCheckpoint(_ context.Context, _, _ st
 
 func (c *fakeReplicationClient) GetAsyncCheckpointStatus(_ context.Context, _, _ string, _ []string) (map[string]replica.AsyncCheckpointShardStatus, error) {
 	return map[string]replica.AsyncCheckpointShardStatus{}, nil
+}
+
+func (f *fakeRemoteNodeClient) GetObjectCounts(ctx context.Context, hostName string, req objectcount.Request) (objectcount.Response, error) {
+	return objectcount.Response{}, nil
+}
+
+func (f *fakeRemoteNodeClient) GetObjectCountTotal(ctx context.Context, hostName string, req objectcount.TotalRequest) (objectcount.Total, error) {
+	return objectcount.Total{}, nil
 }
