@@ -13,6 +13,7 @@ package compact
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"math"
 	"testing"
@@ -962,5 +963,60 @@ func TestWALReader_TornTailAtEveryOffset(t *testing.T) {
 			require.ErrorIs(t, err, io.ErrUnexpectedEOF, "cut at %d is inside a commit", cut)
 		}
 		require.Equal(t, int64(lastBoundary), r.LastValidOffset(), "cut at %d", cut)
+	}
+}
+
+// the commit after an oversized links commit must read back intact
+func TestWALRoundTrip_OversizedLinksKeepFollowingCommitAligned(t *testing.T) {
+	writers := []struct {
+		name  string
+		write func(w *WALWriter, targets []uint64) error
+	}{
+		{"add_links", func(w *WALWriter, targets []uint64) error { return w.WriteAddLinksAtLevel(1, 0, targets) }},
+		{"replace_links", func(w *WALWriter, targets []uint64) error { return w.WriteReplaceLinksAtLevel(1, 0, targets) }},
+	}
+	lengths := []int{math.MaxUint16 - 1, math.MaxUint16, math.MaxUint16 + 1, math.MaxUint16 + 2, math.MaxUint16 + 100, 2 * (math.MaxUint16 + 1)}
+
+	for _, wr := range writers {
+		for _, length := range lengths {
+			t.Run(fmt.Sprintf("%s_%d", wr.name, length), func(t *testing.T) {
+				targets := make([]uint64, length)
+				for i := range targets {
+					targets[i] = uint64(i)
+				}
+
+				var buf bytes.Buffer
+				writer := NewWALWriter(&buf)
+				require.NoError(t, wr.write(writer, targets))
+				require.NoError(t, writer.WriteAddNode(77, 3))
+
+				written := min(length, math.MaxUint16)
+				require.Equal(t, 13+written*8+11, buf.Len(), "count field and payload disagree")
+
+				reader := NewWALCommitReader(&buf, testLogger())
+				commit, err := reader.ReadNextCommit()
+				require.NoError(t, err)
+				var got []uint64
+				switch c := commit.(type) {
+				case *AddLinksAtLevelCommit:
+					got = c.Targets
+				case *ReplaceLinksAtLevelCommit:
+					got = c.Targets
+				default:
+					t.Fatalf("unexpected commit %T", commit)
+				}
+				assert.Equal(t, targets[:maxConnectionsPerNodeReader], got)
+
+				commit, err = reader.ReadNextCommit()
+				require.NoError(t, err)
+				addNode, ok := commit.(*AddNodeCommit)
+				require.True(t, ok, "expected AddNodeCommit, got %T", commit)
+				assert.Equal(t, uint64(77), addNode.ID)
+				assert.Equal(t, uint16(3), addNode.Level)
+
+				_, err = reader.ReadNextCommit()
+				assert.ErrorIs(t, err, io.EOF)
+			})
+		}
 	}
 }
