@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/vectorindex"
 	enthfresh "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
@@ -807,4 +808,47 @@ func TestParseClass_MultiVectorModuleWithHFresh(t *testing.T) {
 	require.True(t, uc.Multivector.Enabled)
 	require.True(t, uc.Multivector.MuveraConfig.Enabled)
 	require.True(t, uc.IsMultiVector())
+}
+
+// TestValidatePropertiesForUpdateGeoIndexType pins that a class update is not
+// refused over a geoIndexType it leaves out or spells as the default, and that
+// the stored type survives such an update.
+func TestValidatePropertiesForUpdateGeoIndexType(t *testing.T) {
+	const hnsw, bkd = models.PropertyGeoIndexTypeHnsw, models.PropertyGeoIndexTypeBkd
+	tests := []struct {
+		name            string
+		stored, update  string
+		wantErr         bool
+		wantAfterUpdate string
+	}{
+		{name: "unset stays unset", stored: "", update: "", wantAfterUpdate: ""},
+		{name: "unset to hnsw is the same index", stored: "", update: hnsw, wantAfterUpdate: ""},
+		{name: "hnsw to unset keeps hnsw", stored: hnsw, update: "", wantAfterUpdate: hnsw},
+		{name: "hnsw stays hnsw", stored: hnsw, update: hnsw, wantAfterUpdate: hnsw},
+		{name: "bkd stays bkd", stored: bkd, update: bkd, wantAfterUpdate: bkd},
+		{name: "bkd omitted by the update keeps bkd", stored: bkd, update: "", wantAfterUpdate: bkd},
+		{name: "unset to bkd is refused", stored: "", update: bkd, wantErr: true},
+		{name: "hnsw to bkd is refused", stored: hnsw, update: bkd, wantErr: true},
+		{name: "bkd to hnsw is refused", stored: bkd, update: hnsw, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			prop := func(geoIndexType string) []*models.Property {
+				return []*models.Property{
+					{Name: "name", DataType: schema.DataTypeText.PropString()},
+					{Name: "location", DataType: schema.DataTypeGeoCoordinates.PropString(), GeoIndexType: geoIndexType},
+				}
+			}
+			stored, update := prop(test.stored), prop(test.update)
+			err := (&Parser{}).validatePropertiesForUpdate(stored, update)
+			if test.wantErr {
+				require.ErrorIs(t, err, errPropertiesUpdatedInClassUpdate)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, test.wantAfterUpdate, update[0].GeoIndexType)
+			assert.Equal(t, test.stored, stored[0].GeoIndexType, "the stored class must not change")
+			assert.Empty(t, update[1].GeoIndexType, "a text property gets no geo index type")
+		})
+	}
 }

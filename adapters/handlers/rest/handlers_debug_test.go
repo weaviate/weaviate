@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -377,6 +378,7 @@ func TestRebuildVectorIndexHandler(t *testing.T) {
 		{name: "named vector accepted", query: "collection=C&shard=s&vector=v", async: true, wantStatus: http.StatusAccepted, wantCalled: "vector=v"},
 		{name: "geo accepted", query: "collection=C&shard=s&geo=location", async: true, wantStatus: http.StatusAccepted, wantCalled: "geo=location"},
 		{name: "unknown geo prop", query: "collection=C&shard=s&geo=location", async: true, resetErr: errors.New(`geo index "location" not found`), wantStatus: http.StatusNotFound, wantBody: "shard or geo index not found\n"},
+		{name: "geo index type without a rebuild", query: "collection=C&shard=s&geo=location", async: true, resetErr: fmt.Errorf("failed to reset geo index: %w", db.ErrGeoRebuildUnsupported), wantStatus: http.StatusBadRequest, wantBody: db.ErrGeoRebuildUnsupported.Error() + "\n"},
 		{name: "vector and geo", query: "collection=C&shard=s&vector=v&geo=location", async: true, wantStatus: http.StatusBadRequest, wantBody: "vector and geo cannot both be set\n"},
 	}
 	for _, tc := range tests {

@@ -25,6 +25,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/geopoints"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segmentindex"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
@@ -316,6 +317,24 @@ func discardSegmentFile(f *os.File, path string, err error) error {
 // abortPollInterval bounds how often the poller reads shouldAbort.
 const abortPollInterval = 50 * time.Millisecond
 
+// skipGeoCompactionOnMemoryPressure turns a reader open that the memory check
+// refused into a skipped compaction; any other open error fails it.
+func (sg *SegmentGroup) skipGeoCompactionOnMemoryPressure(err error, what string) (bool, error) {
+	if !stderrors.Is(err, enterrors.ErrNotEnoughMemory) {
+		return false, fmt.Errorf("%s: %w", what, err)
+	}
+	sg.logGeoCompactionSkipped(err)
+	return false, nil
+}
+
+func (sg *SegmentGroup) logGeoCompactionSkipped(err error) {
+	sg.logger.WithFields(logrus.Fields{
+		"action": "lsm_compaction",
+		"event":  "compaction_skipped_oom",
+		"path":   sg.dir,
+	}).Warnf("skipping geopoints compaction due to memory pressure: %v", err)
+}
+
 // compactOnce performs one compaction iteration.
 func (sg *SegmentGroup) compactOnce(ctx context.Context) (bool, error) {
 	return sg.compactOnceAbortable(ctx, nil)
@@ -544,6 +563,33 @@ func (sg *SegmentGroup) compactOnceAbortable(ctx context.Context,
 			return false, nil
 		}
 
+	case segmentindex.StrategyGeoPoints:
+		leftReader, err := left.geoPointsReader()
+		if err != nil {
+			return sg.skipGeoCompactionOnMemoryPressure(err, "open left segment")
+		}
+		rightReader, err := right.geoPointsReader()
+		if err != nil {
+			return sg.skipGeoCompactionOnMemoryPressure(err, "open right segment")
+		}
+		// the merge holds every point of both segments, which the general
+		// check above does not size
+		if sg.allocChecker != nil {
+			if err := sg.allocChecker.CheckAlloc(geopoints.MergeMemoryEstimate(leftReader, rightReader)); err != nil {
+				sg.logGeoCompactionSkipped(err)
+				return false, nil
+			}
+		}
+		c := geopoints.NewCompactor(f, leftReader, rightReader,
+			level, cleanupTombstones, sg.enableChecksumValidation, maxNewFileSize)
+
+		aborted, err := runCompactor(c.Do)
+		if err != nil {
+			return false, err
+		}
+		if aborted {
+			return false, nil
+		}
 	case segmentindex.StrategyRoaringSetRange:
 		c := roaringsetrange.NewCompactor(f, left.newRoaringSetRangeCursor(), right.newRoaringSetRangeCursor(),
 			level, cleanupTombstones, sg.enableChecksumValidation, maxNewFileSize)

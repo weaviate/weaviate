@@ -14,6 +14,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -946,6 +947,10 @@ func newRebuildVectorIndexHandler(logger logrus.FieldLogger, asyncIndexingEnable
 				Errorf("failed to reset vector index: %v", err)
 			if strings.Contains(err.Error(), "not found") {
 				http.Error(w, notFound, http.StatusNotFound)
+				return
+			}
+			if errors.Is(err, db.ErrGeoRebuildUnsupported) {
+				http.Error(w, db.ErrGeoRebuildUnsupported.Error(), http.StatusBadRequest)
 				return
 			}
 
