@@ -982,3 +982,32 @@ func TestMarkAsScheduled_SkipsAPausedQueue(t *testing.T) {
 	require.True(t, state.MarkAsScheduled())
 	state.MarkAsUnscheduled()
 }
+
+func TestSchedulerUnregisterShardQueues(t *testing.T) {
+	s := makeScheduler(t)
+	s.Start()
+	defer s.Close(t.Context())
+
+	_, decoder := streamExecutor()
+	ids := []string{
+		ShardQueueID("vector_index_queue", "C", "a", "vectors_x"),
+		ShardQueueID("hfresh_merge", "C", "a", "vectors_x"),
+		ShardQueueID("hfresh_merge", "C", "ab", "vectors_x"),
+		ShardQueueID("hfresh_merge", "C2", "a", "vectors_x"),
+		ShardQueueID("hfresh_merge", "Ca", "", "vectors_x"),
+		"test_queue_unscoped",
+	}
+	for _, id := range ids {
+		q, err := NewDiskQueue(DiskQueueOptions{ID: id, Scheduler: s, Logger: newTestLogger(), Dir: t.TempDir(), TaskDecoder: decoder})
+		require.NoError(t, err)
+		require.NoError(t, q.Init())
+		require.NoError(t, s.RegisterQueue(q))
+	}
+
+	require.ElementsMatch(t, ids[:2], s.UnregisterShardQueues(t.Context(), "C", "a"))
+	require.Equal(t, len(ids)-2, s.QueueCount())
+	for _, id := range ids[2:] {
+		require.NotNil(t, s.getQueue(id), id)
+	}
+	require.Empty(t, s.UnregisterShardQueues(t.Context(), "C", "a"))
+}
