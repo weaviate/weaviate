@@ -12,23 +12,20 @@
 package errors
 
 import (
-	"fmt"
 	"os"
 
 	entcfg "github.com/weaviate/weaviate/entities/config"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 
 	"github.com/sirupsen/logrus"
 )
 
-func GoWrapper(f func(), logger logrus.FieldLogger) {
+// GoWrapper runs f on a new goroutine, logging its panic with localVars.
+func GoWrapper(f func(), logger logrus.FieldLogger, localVars ...interface{}) {
 	go func() {
 		defer func() {
 			if !entcfg.Enabled(os.Getenv("DISABLE_RECOVERY_ON_PANIC")) {
 				if r := recover(); r != nil {
-					logger.Errorf("Recovered from panic: %v", r)
-					entsentry.Recover(r)
-					PrintStack(logger)
+					_ = reportPanic(r, logger, localVars, nil)
 				}
 			}
 		}()
@@ -36,16 +33,15 @@ func GoWrapper(f func(), logger logrus.FieldLogger) {
 	}()
 }
 
-func GoWrapperWithErrorCh(f func(), logger logrus.FieldLogger) chan error {
+// GoWrapperWithErrorCh runs f on a new goroutine and sends its panic, or nil,
+// on the returned channel. localVars are reported as RunRecovered reports them.
+func GoWrapperWithErrorCh(f func(), logger logrus.FieldLogger, localVars ...interface{}) chan error {
 	errChan := make(chan error, 1)
 	go func() {
 		defer func() {
 			if !entcfg.Enabled(os.Getenv("DISABLE_RECOVERY_ON_PANIC")) {
 				if r := recover(); r != nil {
-					logger.Errorf("Recovered from panic: %v", r)
-					entsentry.Recover(r)
-					PrintStack(logger)
-					errChan <- fmt.Errorf("panic occurred: %v", r)
+					errChan <- reportPanic(r, logger, localVars, nil)
 				}
 			}
 		}()
@@ -55,6 +51,7 @@ func GoWrapperWithErrorCh(f func(), logger logrus.FieldLogger) chan error {
 	return errChan
 }
 
-func GoWrapperWithBlock(f func(), logger logrus.FieldLogger) error {
-	return <-GoWrapperWithErrorCh(f, logger)
+// GoWrapperWithBlock runs f as GoWrapperWithErrorCh does and waits for it.
+func GoWrapperWithBlock(f func(), logger logrus.FieldLogger, localVars ...interface{}) error {
+	return <-GoWrapperWithErrorCh(f, logger, localVars...)
 }
