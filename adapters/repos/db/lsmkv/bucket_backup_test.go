@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
@@ -38,6 +39,11 @@ func Test_BucketBackup(t *testing.T) {
 			name: "bucketBackup_ListFiles",
 			f:    bucketBackup_ListFiles,
 			opts: []BucketOption{WithStrategy(StrategyReplace), WithCalcCountNetAdditions(true)},
+		},
+		{
+			name: "bucketBackup_ListFilesExcludesCleanupDB",
+			f:    bucketBackup_ListFilesExcludesCleanupDB,
+			opts: []BucketOption{WithStrategy(StrategyReplace), WithSegmentsCleanupInterval(time.Hour)},
 		},
 	}
 	tests.run(ctx, t)
@@ -101,4 +107,21 @@ func bucketBackup_ListFiles(ctx context.Context, t *testing.T, opts []BucketOpti
 	assert.Contains(t, exts, ".cna")   // the segment's count net additions
 
 	require.NoError(t, b.Shutdown(context.Background()))
+}
+
+func bucketBackup_ListFilesExcludesCleanupDB(ctx context.Context, t *testing.T, opts []BucketOption) {
+	dirName := t.TempDir()
+
+	b, err := NewBucketCreator().NewBucket(ctx, dirName, dirName, logrus.New(), nil,
+		cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(), opts...)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, b.Shutdown(ctx)) }()
+	require.NoError(t, b.Put([]byte("k"), []byte("v")))
+	require.NoError(t, b.FlushMemtable())
+	require.FileExists(t, filepath.Join(dirName, cleanupDbFileName))
+
+	files, err := b.ListFiles(ctx, dirName)
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	require.NotContains(t, files, path.Join(dirName, cleanupDbFileName))
 }

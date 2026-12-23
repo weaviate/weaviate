@@ -23,6 +23,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
 // IMPORTANT:
@@ -52,35 +53,8 @@ func (s *Shard) drop() (err error) {
 		}()
 	}
 
-	// Drain before anything is torn down.
-	if drainErr := s.drainRefsForDrop(); drainErr != nil {
-		s.index.logger.WithFields(logrus.Fields{
-			"action": "drop_shard",
-			"class":  s.class.Class,
-			"shard":  s.name,
-		}).Errorf("proceeding with drop while references are still held; in-flight requests on this shard will fail: %v", drainErr)
-	}
-
-	defer s.releaseCountedStatus()
-
-	s.shutCtxCancel(fmt.Errorf("drop %q", s.ID()))
-
-	s.metrics.DeleteShardLabels(s.index.Config.ClassName.String(), s.name)
-	s.replicationMap.clear()
-
-	s.index.logger.WithFields(logrus.Fields{
-		"action": "drop_shard",
-		"class":  s.class.Class,
-		"shard":  s.name,
-	}).Debug("dropping shard")
-
-	s.clearDimensionMetrics() // not deleted in s.metrics.DeleteShardLabels
-
-	// persistHashtree=false: shard is being destroyed.
-	s.mayStopAsyncReplication(false)
-
-	ctx, cancel := context.WithTimeout(context.TODO(), 20*time.Second)
-	defer cancel()
+	// Registered first so it runs after the store and metadata close, on every exit.
+	defer func() { err = stderrors.Join(err, s.renameDroppedShardDir()) }()
 
 	// Guarantee the lsmkv store is shut down on every exit. The pre-Shutdown
 	// steps below (queue/geo/vector-index Drop, cycle-callback Unregister)
@@ -122,28 +96,73 @@ func (s *Shard) drop() (err error) {
 		}
 	}()
 
-	// queues need to be closed first to make sure they are not writing anymore
-	// to their associated vector index, as they might still be using the store
-	// and other resources we are about to drop.
+	// A drop that panics or fails before its own unregister must still stop the cycles on the dropped shard's indexes.
+	unregisterAttempted := false
+	defer func() {
+		if !unregisterAttempted {
+			s.unregisterCallbacksAfterFailedDrop()
+		}
+	}()
+
+	// A panic before the queue and index drops finish must still take their queues off the scheduler.
+	reached := map[string]struct{}{}
 	var dropErrs []error
-	_ = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
-		if err := queue.Drop(ctx); err != nil {
-			dropErrs = append(dropErrs, fmt.Errorf("close queue of vector %q at %s: %w", targetVector, s.path(), err))
+	queuesDropped := false
+	defer func() {
+		if !queuesDropped {
+			// Last: an index whose own drop panicked is not retried, and its queues (HFresh's) must not stay registered.
+			defer s.unregisterLeftoverQueues()
+			for _, err := range dropErrs {
+				s.logFailedQueueDrop(err)
+			}
+			s.dropQueuesAfterFailedDrop(reached)
+		} else if s.teardownError() != nil {
+			// A teardown that panicked closing a queue left it registered; the drop's second close is a no-op.
+			s.unregisterLeftoverQueues()
 		}
-		return nil
-	})
-	_ = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
-		if err := queue.Drop(ctx); err != nil {
-			dropErrs = append(dropErrs, fmt.Errorf("close geo queue of prop %q at %s: %w", propName, s.path(), err))
+	}()
+
+	// A panic before the async replication stop must still take the shard off the async replication scheduler.
+	asyncReplicationStopped := false
+	defer func() {
+		if !asyncReplicationStopped {
+			s.mayStopAsyncReplication(false)
 		}
-		return nil
-	})
-	_ = s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
-		if err := index.Drop(ctx); err != nil {
-			dropErrs = append(dropErrs, fmt.Errorf("remove vector index of vector %q at %s: %w", targetVector, s.path(), err))
-		}
-		return nil
-	})
+	}()
+
+	// Drain before anything is torn down.
+	if drainErr := s.drainRefsForDrop(); drainErr != nil {
+		s.index.logger.WithFields(logrus.Fields{
+			"action": "drop_shard",
+			"class":  s.class.Class,
+			"shard":  s.name,
+		}).Errorf("proceeding with drop while references are still held; in-flight requests on this shard will fail: %v", drainErr)
+	}
+
+	defer s.releaseCountedStatus()
+
+	s.shutCtxCancel(fmt.Errorf("drop %q", s.ID()))
+
+	s.metrics.DeleteShardLabels(s.index.Config.ClassName.String(), s.name)
+	s.replicationMap.clear()
+
+	s.index.logger.WithFields(logrus.Fields{
+		"action": "drop_shard",
+		"class":  s.class.Class,
+		"shard":  s.name,
+	}).Debug("dropping shard")
+
+	s.clearDimensionMetrics() // not deleted in s.metrics.DeleteShardLabels
+
+	// persistHashtree=false: shard is being destroyed.
+	asyncReplicationStopped = true
+	s.mayStopAsyncReplication(false)
+
+	ctx, cancel := context.WithTimeout(context.TODO(), 20*time.Second)
+	defer cancel()
+
+	s.dropQueuesAndIndexes(ctx, reached, func(err error) { dropErrs = append(dropErrs, err) })
+	queuesDropped = true
 	// Every queue and index is dropped before a failure is returned. A queue left
 	// open stays registered on the scheduler, so a shard created again under
 	// this name could not register its own.
@@ -152,13 +171,8 @@ func (s *Shard) drop() (err error) {
 	}
 
 	// unregister all callbacks at once, in parallel
-	if err = cyclemanager.NewCombinedCallbackCtrl(0, s.index.logger,
-		s.cycleCallbacks.compactionCallbacksCtrl,
-		s.cycleCallbacks.compactionAuxCallbacksCtrl,
-		s.cycleCallbacks.flushCallbacksCtrl,
-		s.cycleCallbacks.vectorCombinedCallbacksCtrl,
-		s.cycleCallbacks.geoPropsCombinedCallbacksCtrl,
-	).Unregister(ctx); err != nil {
+	unregisterAttempted = true
+	if err = s.combinedCycleCallbacksCtrl().Unregister(ctx); err != nil {
 		return err
 	}
 
@@ -193,20 +207,8 @@ func (s *Shard) drop() (err error) {
 		return errors.Wrapf(err, "remove prop length tracker at %s", s.path())
 	}
 
-	s.propertyIndicesLock.Lock()
-	err = s.propertyIndices.DropAll(ctx)
-	s.propertyIndicesLock.Unlock()
-	if err != nil {
+	if err = s.dropPropertyIndices(ctx); err != nil {
 		return errors.Wrapf(err, "remove property specific indices at %s", s.path())
-	}
-
-	// rename sync (must complete even if ctx is expired); RemoveAll async
-	deleted, err := renameForAsyncDelete(s.path(), s.index.logger)
-	if err != nil {
-		return fmt.Errorf("rename shard for async delete: %w", err)
-	}
-	if deleted != "" {
-		spawnAsyncDelete(deleted, s.index.logger)
 	}
 
 	s.index.logger.WithFields(logrus.Fields{
@@ -216,4 +218,154 @@ func (s *Shard) drop() (err error) {
 	}).Debug("shard successfully dropped")
 
 	return nil
+}
+
+// dropPropertyIndices releases propertyIndicesLock even when a geo index drop panics.
+func (s *Shard) dropPropertyIndices(ctx context.Context) error {
+	s.propertyIndicesLock.Lock()
+	defer s.propertyIndicesLock.Unlock()
+	return s.propertyIndices.DropAll(ctx)
+}
+
+// shutdownGeoIndices releases propertyIndicesLock even when a geo index shutdown panics.
+func (s *Shard) shutdownGeoIndices(ctx context.Context) error {
+	s.propertyIndicesLock.RLock()
+	defer s.propertyIndicesLock.RUnlock()
+	return s.propertyIndices.ShutdownGeoIndices(ctx)
+}
+
+// renameDroppedShardDir moves the shard dir off its live path and deletes it in the background.
+func (s *Shard) renameDroppedShardDir() error {
+	deleted, err := renameForAsyncDelete(s.path(), s.index.logger)
+	if err != nil {
+		renameErr := fmt.Errorf("rename shard for async delete: %w", err)
+		s.index.logger.WithFields(logrus.Fields{
+			"action": "drop_shard",
+			"class":  s.class.Class,
+			"shard":  s.name,
+		}).Error(renameErr)
+		return renameErr
+	}
+	if deleted != "" {
+		spawnAsyncDelete(deleted, s.index.logger)
+	}
+	return nil
+}
+
+func (s *Shard) combinedCycleCallbacksCtrl() cyclemanager.CycleCallbackCtrl {
+	return cyclemanager.NewCombinedCallbackCtrl(0, s.index.logger,
+		s.cycleCallbacks.compactionCallbacksCtrl,
+		s.cycleCallbacks.compactionAuxCallbacksCtrl,
+		s.cycleCallbacks.flushCallbacksCtrl,
+		s.cycleCallbacks.vectorCombinedCallbacksCtrl,
+		s.cycleCallbacks.geoPropsCombinedCallbacksCtrl,
+	)
+}
+
+// unregisterCallbacksAfterFailedDrop stops the cycles a failed drop left running on the dropped shard's indexes.
+func (s *Shard) unregisterCallbacksAfterFailedDrop() {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := s.combinedCycleCallbacksCtrl().Unregister(ctx); err != nil {
+		s.index.logger.WithFields(logrus.Fields{
+			"action": "drop_shard",
+			"class":  s.class.Class,
+			"shard":  s.name,
+		}).Errorf("best-effort cycle callbacks unregister after a failed shard drop: %v", err)
+	}
+}
+
+// dropQueuesAndIndexes drops the queues, then the vector indexes, not in reached; each is marked first so a panicking one is not retried.
+func (s *Shard) dropQueuesAndIndexes(ctx context.Context, reached map[string]struct{}, report func(error)) {
+	first := func(key string) bool {
+		if _, ok := reached[key]; ok {
+			return false
+		}
+		reached[key] = struct{}{}
+		return true
+	}
+
+	// queues need to be closed first to make sure they are not writing anymore
+	// to their associated vector index, as they might still be using the store
+	// and other resources we are about to drop.
+	_ = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
+		if !first("queue/" + targetVector) {
+			return nil
+		}
+		if err := queue.Drop(ctx); err != nil {
+			report(fmt.Errorf("close queue of vector %q at %s: %w", targetVector, s.path(), err))
+		}
+		return nil
+	})
+	_ = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
+		if !first("geo/" + propName) {
+			return nil
+		}
+		if err := queue.Drop(ctx); err != nil {
+			report(fmt.Errorf("close geo queue of prop %q at %s: %w", propName, s.path(), err))
+		}
+		return nil
+	})
+	_ = s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
+		if !first("index/" + targetVector) {
+			return nil
+		}
+		if err := index.Drop(ctx); err != nil {
+			report(fmt.Errorf("remove vector index of vector %q at %s: %w", targetVector, s.path(), err))
+		}
+		return nil
+	})
+}
+
+// dropQueuesAfterFailedDrop drops what a panicking drop left, whose queues (HFresh's included) would stay on the scheduler.
+// A panicking item is logged and not retried; the next round goes on with the rest.
+func (s *Shard) dropQueuesAfterFailedDrop(reached map[string]struct{}) {
+	for {
+		before := len(reached)
+		if s.dropQueuesRound(reached) || len(reached) == before {
+			return
+		}
+	}
+}
+
+// dropQueuesRound reports whether the round finished; a panic in it is logged, so the drop's own panic is not replaced.
+func (s *Shard) dropQueuesRound(reached map[string]struct{}) (finished bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.index.logger.WithFields(logrus.Fields{
+				"action": "drop_shard",
+				"class":  s.class.Class,
+				"shard":  s.name,
+			}).Errorf("best-effort queue and vector index drop after a failed shard drop panicked: %v", r)
+			enterrors.PrintStack(s.index.logger)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s.dropQueuesAndIndexes(ctx, reached, s.logFailedQueueDrop)
+	return true
+}
+
+// unregisterLeftoverQueues takes off the scheduler the queues of this shard a failed teardown or drop left registered.
+func (s *Shard) unregisterLeftoverQueues() {
+	if s.index.scheduler == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if ids := s.index.scheduler.UnregisterShardQueues(ctx, s.index.Config.ClassName.String(), s.name); len(ids) > 0 {
+		s.index.logger.WithFields(logrus.Fields{
+			"action": "drop_shard",
+			"class":  s.class.Class,
+			"shard":  s.name,
+		}).Warnf("unregistered queues a failed shard teardown or drop left on the scheduler: %v", ids)
+	}
+}
+
+func (s *Shard) logFailedQueueDrop(err error) {
+	s.index.logger.WithFields(logrus.Fields{
+		"action": "drop_shard",
+		"class":  s.class.Class,
+		"shard":  s.name,
+	}).Errorf("best-effort queue and vector index drop after a failed shard drop: %v", err)
 }

@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"runtime"
@@ -829,7 +830,7 @@ func (l *LazyLoadShard) ID() string {
 	return shardId(l.shardOpts.index.ID(), l.shardOpts.name)
 }
 
-func (l *LazyLoadShard) drop() error {
+func (l *LazyLoadShard) drop() (err error) {
 	// if not loaded, execute simplified drop without loading shard:
 	// - perform required actions
 	// - remove entire shard directory
@@ -847,33 +848,35 @@ func (l *LazyLoadShard) drop() error {
 		className := idx.Config.ClassName.String()
 		shardName := l.shardOpts.name
 
+		// Deferred so a failed or panicking metrics cleanup still moves the dir off its live path.
+		defer func() {
+			// The registry tracks open buckets in memory, not files, so purge the
+			// shard's residual entries before deleting the files
+			lsmkv.GlobalBucketRegistry.RemoveByPrefixes(shardPathLSM(idx.path(), shardName))
+
+			// rename sync (must complete even if ctx is expired); RemoveAll async.
+			// Mirrors Shard.drop so the unloaded path doesn't reintroduce the
+			// blocking RemoveAll the loaded path was changed to avoid.
+			deleted, rerr := renameForAsyncDelete(shardPath(idx.path(), shardName), idx.logger)
+			if rerr != nil {
+				err = stderrors.Join(err, fmt.Errorf("rename shard for async delete: %w", rerr))
+				return
+			}
+			if deleted != "" {
+				spawnAsyncDelete(deleted, idx.logger)
+			}
+		}()
+
 		// cleanup metrics
-		metrics, err := NewMetrics(idx.logger, l.shardOpts.promMetrics, className, shardName)
-		if err != nil {
-			return fmt.Errorf("shard metrics: %w", err)
+		metrics, merr := NewMetrics(idx.logger, l.shardOpts.promMetrics, className, shardName)
+		if merr != nil {
+			return fmt.Errorf("shard metrics: %w", merr)
 		}
 
 		metrics.DeleteShardLabels(className, shardName)
 
 		// cleanup dimensions: not deleted in s.metrics.DeleteShardLabels
 		clearDimensionMetrics(idx.Config, l.shardOpts.promMetrics, className, shardName)
-
-		// The registry tracks open buckets in memory, not files, so purge the
-		// shard's residual entries before deleting the files
-		lsmkv.GlobalBucketRegistry.RemoveByPrefixes(shardPathLSM(idx.path(), shardName))
-
-		// rename sync (must complete even if ctx is expired); RemoveAll async.
-		// Mirrors Shard.drop so the unloaded path doesn't reintroduce the
-		// blocking RemoveAll the loaded path was changed to avoid.
-		path := shardPath(idx.path(), shardName)
-		deleted, err := renameForAsyncDelete(path, idx.logger)
-		if err != nil {
-			return fmt.Errorf("rename shard for async delete: %w", err)
-		}
-		if deleted != "" {
-			spawnAsyncDelete(deleted, idx.logger)
-		}
-
 		return nil
 	}
 
@@ -1141,17 +1144,19 @@ func (l *LazyLoadShard) Shutdown(ctx context.Context) error {
 	if shard == nil {
 		return nil
 	}
-
-	if err := shard.Shutdown(ctx); err != nil {
+	// Deferred so a shard marked shut stops counting as loaded even when its teardown panics.
+	defer func() {
 		if shard.shut.Load() {
 			l.markUnloaded()
 		}
+	}()
+
+	if err := shard.Shutdown(ctx); err != nil {
 		return err
 	}
 
 	// Mark as unloaded so drop() knows the correct state
 	l.shard.Store(nil)
-	l.markUnloaded()
 	return nil
 }
 
