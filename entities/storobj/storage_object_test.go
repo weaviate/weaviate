@@ -15,6 +15,7 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"runtime"
@@ -876,6 +877,18 @@ func TestUnmarshalProperties(t *testing.T) {
 			want:  map[string]interface{}{},
 		},
 		{
+			name:  "null followed by references",
+			props: []byte(`{"nothing":null,"refs":[{"beacon":"weaviate://localhost/73f2eb5f-5abf-447a-81ca-74b1dd168247"}]}`),
+			want: map[string]interface{}{"refs": []interface{}{
+				map[string]interface{}{"beacon": "weaviate://localhost/73f2eb5f-5abf-447a-81ca-74b1dd168247"},
+			}},
+		},
+		{
+			name:  "null followed by text",
+			props: []byte(`{"nothing":null,"text":"a"}`),
+			want:  map[string]interface{}{"text": "a"},
+		},
+		{
 			name:            "property blob without its opening brace",
 			props:           []byte(`"text":"a"}`),
 			wantErrContains: "malformed",
@@ -885,7 +898,7 @@ func TestUnmarshalProperties(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			got := map[string]interface{}{}
-			err := UnmarshalProperties(test.props, got, [][]string{{"text"}})
+			err := UnmarshalProperties(test.props, got, [][]string{{"text"}, {"nothing"}, {"refs"}})
 
 			if test.wantErrContains != "" {
 				require.ErrorContains(t, err, test.wantErrContains)
@@ -1628,6 +1641,96 @@ func TestMemoryReuse(t *testing.T) {
 
 	for i, afterProp := range afterProps {
 		assert.Equal(t, props[i], afterProp)
+	}
+}
+
+// Every decoder tells references from an object[] with a beacon field.
+func TestDecodeTellsReferencesFromObjectArrays(t *testing.T) {
+	const (
+		className = "MyFavoriteClass"
+		id1       = "73f2eb5f-5abf-447a-81ca-74b1dd168247"
+		id2       = "a1b2c3d4-5abf-447a-81ca-74b1dd168247"
+		ref1      = "weaviate://localhost/SomeClass/" + id1
+		ref2      = "weaviate://localhost/SomeClass/" + id2
+	)
+	refs := func(beacons ...string) models.MultipleRef {
+		out := make(models.MultipleRef, len(beacons))
+		for i, beacon := range beacons {
+			out[i] = &models.SingleRef{Beacon: strfmt.URI(beacon)}
+		}
+		return out
+	}
+
+	tests := []struct {
+		name     string
+		stored   string
+		wantRefs models.MultipleRef // nil: want the stored list unchanged
+	}{
+		{name: "references", stored: `[{"beacon":"` + ref1 + `"},{"beacon":"` + ref2 + `"}]`, wantRefs: refs(ref1, ref2)},
+		{name: "reference without a class", stored: `[{"beacon":"weaviate://localhost/` + id1 + `"}]`, wantRefs: refs("weaviate://localhost/" + id1)},
+		{name: "reference in the format before v1.0", stored: `[{"beacon":"weaviate://localhost/things/` + id1 + `"}]`, wantRefs: refs("weaviate://localhost/things/" + id1)},
+		{name: "reference stored without the weaviate scheme", stored: `[{"beacon":"//localhost/` + id1 + `"}]`, wantRefs: refs("//localhost/" + id1)},
+		{name: "references with class and href", stored: `[{"beacon":"` + ref1 + `","class":"SomeClass","href":"/v1/objects/SomeClass/` + id1 + `"},{"beacon":"` + ref2 + `"}]`, wantRefs: refs(ref1, ref2)},
+		{name: "reference with a schema", stored: `[{"schema":{"name":"x"},"beacon":"` + ref1 + `"}]`, wantRefs: refs(ref1)},
+		{
+			name:   "reference that a classification stored",
+			stored: `[{"beacon":"` + ref1 + `","classification":{"overallCount":3,"winningCount":3,"closestOverallDistance":0.1,"closestWinningDistance":0.1,"meanWinningDistance":0.2,"winningDistance":0.2}}]`,
+			wantRefs: models.MultipleRef{{Beacon: ref1, Classification: &models.ReferenceMetaClassification{
+				OverallCount: 3, WinningCount: 3, ClosestOverallDistance: 0.1, ClosestWinningDistance: 0.1,
+				MeanWinningDistance: 0.2, WinningDistance: 0.2,
+				ClosestLosingDistance: new(float64), LosingDistance: new(float64), MeanLosingDistance: new(float64),
+			}}},
+		},
+
+		{name: "objects with a text beacon", stored: `[{"beacon":"abc","rssi":-41},{"beacon":"def","rssi":-42}]`},
+		{name: "objects with only a text beacon", stored: `[{"beacon":"abc"}]`},
+		{name: "objects with a number as beacon", stored: `[{"beacon":17}]`},
+		{name: "objects with null as beacon", stored: `[{"beacon":null}]`},
+		{name: "objects with an empty beacon", stored: `[{"beacon":"","rssi":-41}]`},
+		{name: "objects with an address and another field", stored: `[{"beacon":"` + ref1 + `","rssi":-41}]`},
+		{name: "objects with an address and a nested object", stored: `[{"beacon":"` + ref1 + `","at":{"beacon":"` + ref2 + `"}}]`},
+		{name: "objects with the address of another host", stored: `[{"beacon":"https://example.com/items/` + id1 + `","href":"/items/1"}]`},
+		{name: "objects with a text classification", stored: `[{"beacon":"` + ref1 + `","classification":"indoor"}]`},
+		{name: "objects of which the last has no beacon", stored: `[{"beacon":"` + ref1 + `"},{"rssi":-41}]`},
+		{name: "objects of which the first has no beacon", stored: `[{"rssi":-41},{"beacon":"` + ref1 + `"}]`},
+		{name: "objects of which one has another field", stored: `[{"beacon":"` + ref1 + `"},{"beacon":"` + ref2 + `","rssi":-41}]`},
+	}
+
+	decoders := []struct {
+		name   string
+		decode func(data []byte) (*Object, error)
+	}{
+		{"disk", func(data []byte) (*Object, error) { return FromBinaryDisk(data, className) }},
+		{"disk with properties", func(data []byte) (*Object, error) {
+			return FromBinaryDiskWithProps(data, className, NewPropExtraction().Add("list"))
+		}},
+		{"network", FromBinaryNetwork},
+	}
+
+	for _, tt := range tests {
+		for _, dec := range decoders {
+			t.Run(tt.name+"/"+dec.name, func(t *testing.T) {
+				before := FromObject(&models.Object{
+					Class: className, ID: id1,
+					Properties: map[string]interface{}{"list": json.RawMessage(tt.stored)},
+				}, nil, nil, nil)
+				data, err := before.MarshalBinary()
+				require.NoError(t, err)
+
+				after, err := dec.decode(data)
+				require.NoError(t, err)
+				got := after.Properties().(map[string]interface{})["list"]
+
+				if tt.wantRefs != nil {
+					require.Equal(t, tt.wantRefs, got)
+					return
+				}
+				require.IsType(t, []interface{}{}, got)
+				rewritten, err := json.Marshal(got)
+				require.NoError(t, err)
+				require.JSONEq(t, tt.stored, string(rewritten))
+			})
+		}
 	}
 }
 
