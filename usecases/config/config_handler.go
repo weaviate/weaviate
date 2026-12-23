@@ -90,6 +90,9 @@ const (
 	DefaultObjectsTTLPauseEveryNoBatches = 10
 	DefaultObjectsTTLPauseDuration       = time.Minute
 
+	// DefaultObjectCountSyncInterval is how often a node refreshes its shards' object counts.
+	DefaultObjectCountSyncInterval = time.Minute
+
 	// DefaultExportParallelism is the number of concurrent scan workers per
 	// export. Defaults to 0 which means GOMAXPROCS at runtime. The value is
 	// dynamically configurable via runtime overrides.
@@ -394,6 +397,9 @@ type Config struct {
 	// ExportParallelism controls the number of concurrent scan workers per
 	// export. 0 (default) means GOMAXPROCS at runtime.
 	ExportParallelism *runtime.DynamicValue[int] `json:"export_parallelism" yaml:"export_parallelism"`
+
+	// ObjectCountSyncInterval is how often a node refreshes its shards' object counts, at least a second.
+	ObjectCountSyncInterval *runtime.DynamicValue[time.Duration] `json:"object_count_sync_interval" yaml:"object_count_sync_interval"`
 
 	// The specific mode of operation for the instance itself. Is an enum of Full, WriteOnly, ReadOnly, ScaleOut
 	OperationalMode *runtime.DynamicValue[string] `json:"operational_mode" yaml:"operational_mode"`

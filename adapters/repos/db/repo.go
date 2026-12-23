@@ -113,6 +113,9 @@ type DB struct {
 	// node-centric, rather than shard-centric
 	metricsObserver *nodeWideMetricsObserver
 
+	// objectCounter is nil unless Config.ObjectCountSyncInterval is set.
+	objectCounter *objectCounter
+
 	shardLoadLimiter  *loadlimiter.LoadLimiter
 	bucketLoadLimiter *loadlimiter.LoadLimiter
 
@@ -242,6 +245,10 @@ func (db *DB) WaitForStartup(ctx context.Context) error {
 	// while one is still being assembled would reach its shards through neither
 	// path.
 	db.scanResourceUsage()
+	// after init, as its backfills open cold shards that init may open too
+	if db.objectCounter != nil {
+		db.objectCounter.start()
+	}
 
 	return nil
 }
@@ -412,6 +419,10 @@ func New(logger logrus.FieldLogger, localNodeName string, config Config,
 	// The reconciler walks this node's loaded shards, so it needs a way back.
 	db.migrationCluster.db = db
 
+	if config.ObjectCountSyncInterval != nil {
+		db.objectCounter = newObjectCounter(db, config.ObjectCountSyncInterval)
+	}
+
 	if db.maxNumberGoroutines == 0 {
 		return db, errors.New("no workers to add batch-jobs configured.")
 	}
@@ -507,6 +518,9 @@ type Config struct {
 	ObjectsTTLPauseEveryNoBatches       *configRuntime.DynamicValue[int]
 	ObjectsTTLPauseDuration             *configRuntime.DynamicValue[time.Duration]
 	ObjectsTTLConcurrencyFactor         *configRuntime.DynamicValue[float64]
+	// ObjectCountSyncInterval is how often the shards' object counts are
+	// refreshed, at least a second; nil counts nothing.
+	ObjectCountSyncInterval *configRuntime.DynamicValue[time.Duration]
 
 	// RuntimeReindexDisabled mirrors an off RUNTIME_REINDEX_ENABLED.
 	// Stated negatively so the zero value keeps today's behavior for the
@@ -935,6 +949,12 @@ func (db *DB) Shutdown(ctx context.Context) error {
 	if u := db.config.ShardUnloader; u != nil {
 		if err := u.Close(ctx); err != nil {
 			db.logger.Warnf("idle shard collector: Close did not drain in time; workers may still be running: %v", err)
+		}
+	}
+	// Before any index shuts down: a backfill holds an index open.
+	if c := db.objectCounter; c != nil {
+		if err := c.close(ctx); err != nil {
+			db.logger.Warnf("object counter: close did not drain in time: %v", err)
 		}
 	}
 	db.bitmapBufPoolClose()

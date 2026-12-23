@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
-	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/usecases/namespaces"
 )
 
@@ -128,6 +127,11 @@ func readObjectCount(indexPath, shardName string) (count int64, ok bool, err err
 	if err != nil {
 		return 0, false, fmt.Errorf("read object count: %w", err)
 	}
+	return parseObjectCount(indexPath, shardName, buf)
+}
+
+// parseObjectCount is readObjectCount of the count file's content buf.
+func parseObjectCount(indexPath, shardName string, buf []byte) (count int64, ok bool, err error) {
 	if len(buf) != objectCountSize || buf[0] != objectCountVersion ||
 		binary.LittleEndian.Uint32(buf[17:]) != crc32.ChecksumIEEE(buf[:17]) {
 		return 0, false, nil
@@ -237,6 +241,14 @@ func (i *Index) backfillObjectCount(ctx context.Context, name string, waitUntil 
 		lazy.unloadedCount = &count
 		lazy.coldCount.Store(count)
 	}
+	// a count its teardown could not save would have every pass open it again
+	_, saved, err := readObjectCount(i.path(), name)
+	if err != nil {
+		return 0, false, fmt.Errorf("read the saved object count of shard %q: %w", name, err)
+	}
+	if !saved {
+		return 0, false, fmt.Errorf("the object count of shard %q was not saved", name)
+	}
 	return count, true, nil
 }
 
@@ -251,8 +263,10 @@ func (i *Index) mayOpenUnloadedShard(name string) bool {
 	if _, held := i.heldForMovement(name); held {
 		return false
 	}
+	// only a check: the backfill unmaps before it returns, and a reservation
+	// for each of many in a row would refuse loads
 	if m := i.db.memMonitor; m != nil {
-		if err := m.CheckMappingAndReserve(3, int(lsmkv.FlushAfterDirtyDefault.Seconds())); err != nil {
+		if err := m.CheckMappingAndReserve(3, 0); err != nil {
 			return false
 		}
 	}

@@ -14,6 +14,7 @@ package indexcounter
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -83,19 +84,14 @@ func Read(shardPath string) (uint64, error) {
 	}
 	defer f.Close()
 
-	stat, err := f.Stat()
-	if err != nil {
-		return 0, err
-	}
-	if stat.Size() == 0 {
-		return 0, nil
-	}
-
-	var count uint64
-	if err := binary.Read(f, binary.LittleEndian, &count); err != nil {
+	var buf [8]byte
+	if _, err := io.ReadFull(f, buf[:]); err != nil {
+		if errors.Is(err, io.EOF) { // an empty file
+			return 0, nil
+		}
 		return 0, errors.Wrap(err, "read counter from file")
 	}
-	return count, nil
+	return binary.LittleEndian.Uint64(buf[:]), nil
 }
 
 func (c *Counter) Get() uint64 {

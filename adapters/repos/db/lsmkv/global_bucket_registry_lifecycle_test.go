@@ -15,6 +15,7 @@ package lsmkv
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -117,6 +118,27 @@ func TestRegistryLifecycle_ShutdownHookRunsBeforeRelease(t *testing.T) {
 	require.True(t, claimed, "the hook ran before the directory was released")
 	require.NoError(t, GlobalBucketRegistry.TryAdd(bucketDir), "the directory is released after the hook")
 	GlobalBucketRegistry.Remove(bucketDir)
+}
+
+// A failed teardown did not complete: the bucket keeps its directory and runs
+// no hook.
+func TestRegistryLifecycle_FailedShutdownRunsNoHook(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := t.TempDir()
+	b := openReplaceBucket(t, dir)
+	ran := false
+	b.shutdownHook = func() { ran = true }
+	failFlush(t, b)
+	// the flush at shutdown cannot write its segment
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	err := b.Shutdown(context.Background())
+	require.Error(t, err)
+	require.False(t, ran, "the hook ran")
+	require.ErrorIs(t, GlobalBucketRegistry.TryAdd(dir), ErrBucketAlreadyRegistered, "a failed shutdown keeps the directory")
 }
 
 // A teardown that panics did not complete: the bucket keeps its directory and
