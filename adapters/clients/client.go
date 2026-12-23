@@ -46,6 +46,11 @@ func (e *HTTPError) StatusCode() int {
 	return e.Code
 }
 
+// Retryable reports whether the same request to the same host may still succeed.
+func (e *HTTPError) Retryable() bool {
+	return shouldRetry(e.Code)
+}
+
 // AsHTTPError returns the *HTTPError in err's chain, if any.
 func AsHTTPError(err error) (*HTTPError, bool) {
 	if err == nil {
@@ -80,13 +85,13 @@ func (c *retryClient) doWithCustomMarshaller(timeout time.Duration,
 		}
 		defer res.Body.Close()
 
+		// a failed status decides the retry even if its body is cut short, as in do
 		respBody, err := clusterapi.ReadBody(res.Body, res.ContentLength)
-		if err != nil {
-			return shouldRetry(res.StatusCode), fmt.Errorf("read response: %w", err)
-		}
-
 		if code := res.StatusCode; !success(code) {
 			return shouldRetry(code), &HTTPError{Code: code, Body: respBody}
+		}
+		if err != nil {
+			return false, fmt.Errorf("read response: %w", err)
 		}
 
 		if err := decode(respBody); err != nil {

@@ -752,9 +752,9 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 						Errorf("loading shard %q failed: %v", name, err)
 				}
 				return nil
-			})
+			}, name)
 		}
-		eg.Wait()
+		waitAndAddPanicsByName(eg, ec)
 	}
 
 	if len(cold) > 0 {
@@ -788,10 +788,10 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 				}
 
 				return nil
-			})
+			}, name)
 		}
 
-		eg.Wait()
+		waitAndAddPanicsByName(eg, ec)
 	}
 
 	if len(frozen) > 0 {
@@ -810,6 +810,18 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 	}
 
 	return ec.ToError()
+}
+
+// waitAndAddPanicsByName adds every recovered panic under the name its call was given, and Wait's error unless it is one of them.
+func waitAndAddPanicsByName(eg *enterrors.ErrorGroupWrapper, ec errorcompounder.ErrorCompounder) {
+	var collected []error
+	err := eg.WaitAndCollect(func(err error, groups ...string) {
+		collected = append(collected, err)
+		ec.AddGroups(err, groups...)
+	})
+	if err != nil && !slices.Contains(collected, err) {
+		ec.Add(err)
+	}
 }
 
 func tenantNames(tenants []*schemaUC.UpdateTenantPayload) []string {

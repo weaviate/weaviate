@@ -486,7 +486,7 @@ func TestRemoteIndexSearchShardShedRehydratesOverloaded(t *testing.T) {
 	}
 
 	_, _, _, err := client.SearchShard(ctx, fs.host, "C1", "S1",
-		nil, nil, 0, 10, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil, 0)
+		nil, nil, 0, 10, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil, 0, true)
 	require.Error(t, err)
 	require.ErrorIs(t, err, queryadmission.ErrOverloaded,
 		"a cross-node admission shed (429) surviving retry exhaustion must carry ErrOverloaded, got: %v", err)
@@ -512,7 +512,7 @@ func TestRemoteIndexSearchShardNon429NotOverloaded(t *testing.T) {
 	}
 
 	_, _, _, err := client.SearchShard(ctx, fs.host, "C1", "S1",
-		nil, nil, 0, 10, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil, 0)
+		nil, nil, 0, 10, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil, 0, true)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, queryadmission.ErrOverloaded)
 }
@@ -670,7 +670,7 @@ func TestRemoteIndexReadsCarryTheSchemaVersion(t *testing.T) {
 	_, _ = client.GetObject(ctx, host, "C1", "S1", id, nil, additional.Properties{}, 7)
 	_, _ = client.Exists(ctx, host, "C1", "S1", id, 7)
 	_, _ = client.MultiGetObjects(ctx, host, "C1", "S1", []strfmt.UUID{id}, 7)
-	_, _, _, _ = client.SearchShard(ctx, host, "C1", "S1", nil, nil, 0, 1, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil, 7)
+	_, _, _, _ = client.SearchShard(ctx, host, "C1", "S1", nil, nil, 0, 1, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil, 7, true)
 	_, _ = client.Aggregate(ctx, host, "C1", "S1", aggregation.Params{}, 7)
 	_, _ = client.FindUUIDs(ctx, host, "C1", "S1", nil, 1, 7)
 
