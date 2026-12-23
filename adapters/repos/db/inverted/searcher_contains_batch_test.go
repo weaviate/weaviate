@@ -68,6 +68,8 @@ func newContainsBatchGateFixture(t testing.TB) *containsBatchGateFixture {
 	vTrue, vFalse := true, false
 	class := &models.Class{
 		Class: containsBatchTestClass,
+		// the length guards in readFromBucket and the classifier both read it
+		InvertedIndexConfig: &models.InvertedIndexConfig{IndexPropertyLength: true},
 		Properties: []*models.Property{
 			{Name: "prop-uuid", DataType: schema.DataTypeUUID.PropString(), IndexFilterable: &vTrue},
 			{Name: "prop-text-field", DataType: schema.DataTypeText.PropString(), Tokenization: models.PropertyTokenizationField, IndexFilterable: &vTrue},
@@ -81,6 +83,9 @@ func newContainsBatchGateFixture(t testing.TB) *containsBatchGateFixture {
 			{Name: "prop-not-filterable", DataType: schema.DataTypeInt.PropString(), IndexFilterable: &vFalse, IndexSearchable: &vTrue},
 			{Name: "prop-nonroaringset", DataType: schema.DataTypeInt.PropString(), IndexFilterable: &vTrue},
 			{Name: "prop-no-bucket", DataType: schema.DataTypeInt.PropString(), IndexFilterable: &vTrue},
+			// a name only a restore or startup load can introduce, since class
+			// creation rejects the reserved suffix
+			{Name: "prop-restored" + filters.InternalPropertyLength, DataType: schema.DataTypeInt.PropString(), IndexFilterable: &vTrue},
 			{Name: "prop-ref", DataType: []string{"SomeOtherClass"}},
 			{Name: "prop-geo", DataType: schema.DataTypeGeoCoordinates.PropString()},
 			{Name: "prop-nested", DataType: schema.DataTypeObject.PropString()},
@@ -92,6 +97,9 @@ func newContainsBatchGateFixture(t testing.TB) *containsBatchGateFixture {
 		"prop-uuid", "prop-text-field", "prop-int", "prop-number", "prop-bool",
 		"prop-date", "prop-text-word", "prop-text-whitespace", "prop-fallback",
 		"prop-not-filterable", "prop-code",
+		// a bucket of its own, so the suffix guard is what declines it rather
+		// than the bucket probe one check later
+		"prop-restored" + filters.InternalPropertyLength,
 	}
 	for _, propName := range roaringProps {
 		require.NoError(t, store.CreateOrLoadBucket(ctx, helpers.BucketFromPropNameLSM(propName),
@@ -115,7 +123,6 @@ func newContainsBatchGateFixture(t testing.TB) *containsBatchGateFixture {
 		getClass:               func(name string) *models.Class { return f.class },
 		isFallbackToSearchable: func() bool { return f.fallback },
 		stopwordProvider:       stopwords.NewProvider(fakeStopwordDetector{}, nil),
-		batchedContainsEnabled: runtime.NewDynamicValue(true),
 	}
 	return f
 }
@@ -207,6 +214,8 @@ func TestExtractContainsBatch_EligibleFamilies(t *testing.T) {
 		{"text FIELD", "prop-text-field", schema.DataTypeText, filters.ContainsAll, textValues, 3, textKey},
 		{"text FIELD []interface{}", "prop-text-field", schema.DataTypeText, filters.ContainsAll, []interface{}{"alpha", "beta", "gamma"}, 3, textKey},
 		{"int", "prop-int", schema.DataTypeInt, filters.ContainsAny, intValues, 3, intKey},
+		// the fixture indexes lengths, so the suffix guard lets this name batch
+		{"int, name carries the length suffix", "prop-restored" + filters.InternalPropertyLength, schema.DataTypeInt, filters.ContainsAny, intValues, 3, intKey},
 		{"int ContainsNone", "prop-int", schema.DataTypeInt, filters.ContainsNone, intValues, 3, intKey},
 		{"text FIELD ContainsNone", "prop-text-field", schema.DataTypeText, filters.ContainsNone, textValues, 3, textKey},
 		// the API layers unmarshal numeric values as float64
@@ -338,7 +347,7 @@ func TestExtractContainsBatch_Ineligible(t *testing.T) {
 			name: "property length meta-filter, suffix spelling",
 			path: containsPath("prop-int" + filters.InternalPropertyLength), propType: schema.DataTypeInt,
 			value: []int{1, 2}, operator: filters.ContainsAny,
-			wantErr: true, // fixture class does not index property lengths
+			wantErr: true, // the per-value path finds no property by this name
 			// the suffix spelling is not a schema property name, so the
 			// classifier declines it one check later than len()
 			wantReason: containsDeclinePropertyNotFound,
@@ -348,6 +357,16 @@ func TestExtractContainsBatch_Ineligible(t *testing.T) {
 			path: containsPath("len(prop-int)"), propType: schema.DataTypeInt,
 			value: []int{1, 2}, operator: filters.ContainsAny,
 			wantReason: containsDeclineLengthFilter,
+		},
+		{
+			name: "property whose name carries the length suffix",
+			path: containsPath("prop-restored" + filters.InternalPropertyLength), propType: schema.DataTypeInt,
+			value: []int{1, 2}, operator: filters.ContainsAny,
+			setup: func(t *testing.T) {
+				f.class.InvertedIndexConfig.IndexPropertyLength = false
+				t.Cleanup(func() { f.class.InvertedIndexConfig.IndexPropertyLength = true })
+			},
+			wantReason: containsDeclineLengthNotIndexed,
 		},
 		{
 			name: "property not found",
@@ -800,12 +819,12 @@ func TestNewBatchedContainsPair_RejectsNoKeys(t *testing.T) {
 	}
 }
 
-// TestExtractContainsBatch_OptInGate pins that the batched resolution is
-// opt-in: an unwired (nil) gate and a gate flipped off at runtime both
-// route an otherwise eligible shape through the per-value desugared path,
-// and flipping the gate back on at runtime restores batching without a
-// searcher rebuild.
-func TestExtractContainsBatch_OptInGate(t *testing.T) {
+// TestExtractContainsBatch_DefaultOnGate pins that the batched resolution is
+// on unless something turns it off: an unwired (nil) gate batches an eligible
+// shape, only a gate holding false routes it through the per-value desugared
+// path, and either value set at runtime takes effect without a searcher
+// rebuild.
+func TestExtractContainsBatch_DefaultOnGate(t *testing.T) {
 	f := newContainsBatchGateFixture(t)
 	s := f.searcher
 
@@ -814,14 +833,12 @@ func TestExtractContainsBatch_OptInGate(t *testing.T) {
 			containsValue(schema.DataTypeInt, []int{1, 2, 3}), filters.ContainsAny, f.class)
 	}
 
-	t.Run("nil gate declines", func(t *testing.T) {
+	t.Run("nil gate batches", func(t *testing.T) {
 		s.batchedContainsEnabled = nil
-		ctx := helpers.InitSlowQueryDetails(context.Background())
-		pv, err := extract(ctx)
+		pv, err := extract(context.Background())
 		require.NoError(t, err)
-		require.Zero(t, pv.containsKeys.Len())
-		require.NotEmpty(t, pv.children, "with the gate unwired, Contains must desugar per value")
-		require.Equal(t, containsDeclineNotEnabled, extractContainsDesugaredReason(t, ctx))
+		require.Equal(t, 3, pv.containsKeys.Len(), "an unwired gate must not cost the fast path")
+		require.Empty(t, pv.children, "with the gate unwired, Contains must not desugar")
 	})
 
 	t.Run("runtime toggle", func(t *testing.T) {
@@ -847,6 +864,25 @@ func TestExtractContainsBatch_OptInGate(t *testing.T) {
 		require.Zero(t, pv.containsKeys.Len(), "gate flipped off at runtime must desugar again")
 		require.Equal(t, containsDeclineNotEnabled, extractContainsDesugaredReason(t, ctx))
 	})
+}
+
+// TestNewSearcher_WithBatchedContainsEnabled pins that the option reaches the
+// searcher, which no other gate test covers because they assign the field.
+func TestNewSearcher_WithBatchedContainsEnabled(t *testing.T) {
+	f := newContainsBatchGateFixture(t)
+
+	s := NewSearcher(f.searcher.logger, f.searcher.store, f.searcher.getClass,
+		nil, nil, f.searcher.stopwordProvider, 0, f.searcher.isFallbackToSearchable,
+		nil, "", 0, f.searcher.bitmapFactory).
+		WithBatchedContainsEnabled(runtime.NewDynamicValue(false))
+
+	ctx := helpers.InitSlowQueryDetails(context.Background())
+	pv, err := s.extractContains(ctx, containsPath("prop-int"),
+		containsValue(schema.DataTypeInt, []int{1, 2, 3}), filters.ContainsAny, f.class)
+	require.NoError(t, err)
+	require.Zero(t, pv.containsKeys.Len())
+	require.NotEmpty(t, pv.children, "the gate must reach the searcher through the option")
+	require.Equal(t, containsDeclineNotEnabled, extractContainsDesugaredReason(t, ctx))
 }
 
 // TestFetchContainsBatch_EmptyKeySet pins that a batch with no keys is rejected

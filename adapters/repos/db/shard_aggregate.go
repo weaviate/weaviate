@@ -14,8 +14,10 @@ package db
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/aggregator"
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/concurrency"
 	"github.com/weaviate/weaviate/usecases/modules"
@@ -31,6 +33,22 @@ func (s *Shard) Aggregate(ctx context.Context, params aggregation.Params, module
 	defer release()
 
 	var vectorIndex VectorIndex
+
+	start := time.Now()
+	// InitSlowQueryDetails collects the Searcher's resolver annotations, so a slow
+	// Aggregate reports which Contains path answered. It runs only when LogIfSlow logs.
+	if s.index.Config.QuerySlowLogEnabled.Get() {
+		ctx = helpers.InitSlowQueryDetails(ctx)
+	}
+	defer func() {
+		s.slowQueryReporter.LogIfSlow(ctx, start, map[string]any{
+			"collection": s.index.Config.ClassName,
+			"shard":      s.ID(),
+			"tenant":     s.tenant(),
+			"query":      "Aggregate",
+			"filters":    params.Filters.LogSummary(),
+		})
+	}()
 
 	// we only need the index queue for vector search
 	if params.NearObject != nil || params.NearVector != nil || params.Hybrid != nil || params.SearchVector != nil {
