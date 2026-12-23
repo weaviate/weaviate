@@ -789,11 +789,36 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 // unloadedShardIsEmpty reports whether a not-yet-loaded tenant shard has never
 // held any objects, read from the persisted index counter without materializing
 // the shard. The counter is incremented on every write, so it also accounts for
-// data still in an unflushed/reused WAL (unlike segment metadata). On any error it
+// data still in an unflushed/reused WAL (unlike segment metadata). It is never
+// synced, while a flush syncs its segment, so after a power loss it can read 0
+// next to objects: the objects bucket must hold none either. On any error it
 // returns false so the shard is loaded normally.
 func (i *Index) unloadedShardIsEmpty(shardName string) bool {
 	count, err := indexcounter.Read(shardPath(i.path(), shardName))
-	return err == nil && count == 0
+	return err == nil && count == 0 && !objectsBucketHoldsData(i.path(), shardName)
+}
+
+// objectsBucketHoldsData reports whether the objects bucket has a segment or a
+// written WAL, or cannot be listed. Its WAL is created at the first write.
+func objectsBucketHoldsData(indexPath, shardName string) bool {
+	entries, err := os.ReadDir(filepath.Join(shardPathLSM(indexPath, shardName), helpers.ObjectsBucketLSM))
+	if stderrors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		switch filepath.Ext(entry.Name()) {
+		case ".db":
+			return true
+		case ".wal":
+			if info, err := entry.Info(); err != nil || info.Size() > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // skipLoadingEmptyShard keeps a never-written tenant shard unloaded, except when only async replication in maintenance can refill it.

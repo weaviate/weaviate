@@ -1102,6 +1102,7 @@ func (s *Shard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionT
 	if err != nil {
 		return false, errors.Wrap(err, "delete object from bucket")
 	}
+	s.liveObjects.add(-1)
 
 	// Out of the universe right after the row delete, so NotEqual cannot match an id the
 	// vector index still holds, and no later failure can strand it there.

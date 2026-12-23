@@ -363,3 +363,13 @@ func WithSequentialAccess(v bool) BucketOption {
 		return nil
 	}
 }
+
+// WithShutdownHook runs fn once a shutdown has completed, before the bucket's
+// directory is released for another instance to open and write. fn runs under
+// the bucket's lifetime lock, so it must not use the bucket.
+func WithShutdownHook(fn func()) BucketOption {
+	return func(b *Bucket) error {
+		b.shutdownHook = fn
+		return nil
+	}
+}

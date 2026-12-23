@@ -17,9 +17,12 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"math/rand"
 	"os"
 	"path"
+	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -33,9 +36,12 @@ import (
 	dynamicindex "github.com/weaviate/weaviate/adapters/repos/db/vector/dynamic"
 	hnswindex "github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
+	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/models"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/storagestate"
@@ -1023,4 +1029,558 @@ func TestShard_MultiVectorOnIndexWithoutMultiSupport(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The shard's object count follows every write that creates or deletes an
+// object, under concurrent writers too, and a reload seeds the same count.
+func TestShard_LiveObjects(t *testing.T) {
+	ctx := context.Background()
+	const className = "LiveObjects"
+	shd, idx := testShard(t, ctx, className)
+	shard := underlyingShard(t, shd)
+	objs := createRandomObjects(rand.New(rand.NewSource(1)), className, 40, 4)
+
+	requireCount := func(t *testing.T, s *Shard, want int64) {
+		t.Helper()
+		got, ok := s.liveObjects.get()
+		require.True(t, ok, "the count is unknown")
+		require.Equal(t, want, got)
+		exact, err := s.ObjectCount(ctx)
+		require.NoError(t, err)
+		require.Equal(t, want, int64(exact), "the count drifted from Bucket.Count")
+	}
+	put := func(t *testing.T, o *storobj.Object) { require.NoError(t, shd.PutObject(ctx, o)) }
+	del := func(t *testing.T, o *storobj.Object) { require.NoError(t, shd.DeleteObject(ctx, o.ID(), time.Time{})) }
+
+	for _, step := range []struct {
+		name  string
+		write func(t *testing.T)
+		want  int64
+	}{
+		{name: "batch of new objects", want: 30, write: func(t *testing.T) {
+			for _, err := range shd.PutObjectBatch(ctx, objs[:30]) {
+				require.NoError(t, err)
+			}
+		}},
+		{name: "put of a new object", want: 31, write: func(t *testing.T) { put(t, objs[30]) }},
+		{name: "put over a live object", want: 31, write: func(t *testing.T) {
+			objs[0].Vector = []float32{1, 2, 3, 4}
+			put(t, objs[0])
+		}},
+		{name: "merge", want: 31, write: func(t *testing.T) {
+			require.NoError(t, shd.MergeObject(ctx, objects.MergeDocument{
+				Class: className, ID: objs[1].ID(), Vector: []float32{4, 3, 2, 1}, UpdateTime: time.Now().UnixMilli(),
+			}))
+		}},
+		{name: "delete", want: 30, write: func(t *testing.T) { del(t, objs[2]) }},
+		{name: "delete of a deleted object", want: 30, write: func(t *testing.T) { del(t, objs[2]) }},
+		{name: "batch delete with a deleted and an unknown id", want: 25, write: func(t *testing.T) {
+			ids := []strfmt.UUID{objs[2].ID(), strfmt.UUID(uuid.NewString())}
+			for _, o := range objs[3:8] {
+				ids = append(ids, o.ID())
+			}
+			for _, res := range shd.DeleteObjectBatch(ctx, ids, time.Time{}, false) {
+				require.NoError(t, res.Err)
+			}
+		}},
+		{name: "put of a deleted object", want: 26, write: func(t *testing.T) { put(t, objs[2]) }},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			step.write(t)
+			requireCount(t, shard, step.want)
+		})
+	}
+
+	t.Run("concurrent writers", func(t *testing.T) {
+		var wg sync.WaitGroup
+		for w := range 8 {
+			wg.Add(1)
+			enterrors.GoWrapper(func() {
+				defer wg.Done()
+				batch := createRandomObjects(rand.New(rand.NewSource(int64(w+2))), className, 10, 4)
+				for _, o := range batch {
+					assert.NoError(t, shd.PutObject(ctx, o))
+				}
+				for _, o := range batch[:5] {
+					assert.NoError(t, shd.DeleteObject(ctx, o.ID(), time.Time{}))
+				}
+			}, idx.logger)
+		}
+		wg.Wait()
+		requireCount(t, shard, 26+8*5)
+	})
+
+	t.Run("a cancelled load ctx still seeds", func(t *testing.T) {
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		require.NoError(t, shard.seedLiveObjects(cancelled))
+		requireCount(t, shard, 26+8*5)
+	})
+
+	t.Run("reload seeds the count", func(t *testing.T) {
+		require.NoError(t, shard.Shutdown(ctx))
+		restored, err := idx.initShard(ctx, shard.name, idx.getClass(), nil, true, true)
+		require.NoError(t, err)
+		idx.shards.Store(shard.name, restored)
+		requireCount(t, underlyingShard(t, restored), 26+8*5)
+	})
+}
+
+func TestShard_LiveObjectsUnknown(t *testing.T) {
+	var unseeded liveObjects
+	unseeded.add(1)
+	_, ok := unseeded.get()
+	require.False(t, ok, "a count never seeded is unknown")
+
+	var negative liveObjects
+	negative.seed(0)
+	negative.add(-1)
+	_, ok = negative.get()
+	require.False(t, ok, "a count that went negative is unknown")
+}
+
+// A cold shard's saved count is trusted only while the objects bucket is as
+// the last clean teardown left it, with or without a reused WAL.
+func TestShard_SavedObjectCount(t *testing.T) {
+	for _, walReuse := range []int64{0, 4096} {
+		t.Run(fmt.Sprintf("wal reuse %d", walReuse), func(t *testing.T) {
+			testSavedObjectCount(t, walReuse)
+		})
+	}
+}
+
+func testSavedObjectCount(t *testing.T, walReuse int64) {
+	ctx := context.Background()
+	const className = "SavedObjectCount"
+	shd, idx := testShard(t, ctx, className, func(i *Index) { i.Config.MaxReuseWalSize = walReuse })
+	shard := underlyingShard(t, shd)
+	newObjects := func(seed int64, n int) []*storobj.Object {
+		return createRandomObjects(rand.New(rand.NewSource(seed)), className, n, 4)
+	}
+	for _, err := range shd.PutObjectBatch(ctx, newObjects(1, 5)) {
+		require.NoError(t, err)
+	}
+	countFile := path.Join(shardPath(idx.path(), shard.name), objectCountFile)
+	requireSaved := func(t *testing.T, want int64) {
+		t.Helper()
+		count, ok, err := readObjectCount(idx.path(), shard.name)
+		require.NoError(t, err)
+		require.True(t, ok, "no saved count")
+		require.Equal(t, want, count)
+	}
+	requireNotSaved := func(t *testing.T) {
+		t.Helper()
+		_, ok, err := readObjectCount(idx.path(), shard.name)
+		require.NoError(t, err)
+		require.False(t, ok, "a saved count is trusted")
+	}
+	reload := func(t *testing.T) {
+		t.Helper()
+		restored, err := idx.initShard(ctx, shard.name, idx.getClass(), nil, true, true)
+		require.NoError(t, err)
+		idx.shards.Store(shard.name, restored)
+		shard = underlyingShard(t, restored)
+	}
+	writeOne := func(t *testing.T, seed int64) {
+		t.Helper()
+		require.NoError(t, shard.PutObject(ctx, newObjects(seed, 1)[0]))
+		require.NoError(t, shard.store.WriteWALs())
+	}
+
+	require.NoError(t, shard.Shutdown(ctx))
+	requireSaved(t, 5)
+	wals, err := filepath.Glob(path.Join(shardPathLSM(idx.path(), shard.name), helpers.ObjectsBucketLSM, "*.wal"))
+	require.NoError(t, err)
+	require.Equal(t, walReuse > 0, len(wals) > 0, "the teardown keeps the WAL only when it is reused")
+
+	t.Run("a load removes it, so a copy of a loaded shard carries none", func(t *testing.T) {
+		reload(t)
+		_, err := os.Stat(countFile)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+	t.Run("the next teardown saves the new count", func(t *testing.T) {
+		writeOne(t, 2)
+		require.NoError(t, shard.Shutdown(ctx))
+		requireSaved(t, 6)
+	})
+	t.Run("the startup rebuild's open saves it", func(t *testing.T) {
+		require.NoError(t, os.Remove(countFile))
+		_, closeShard, err := idx.openUnloadedShard(ctx, idx.getClass(), shard.name, idx.bucketLoadLimiter)
+		require.NoError(t, err)
+		require.NoError(t, closeShard())
+		requireSaved(t, 6)
+	})
+	t.Run("an unknown count is not saved", func(t *testing.T) {
+		reload(t)
+		shard.liveObjects.known.Store(false)
+		writeOne(t, 3)
+		require.NoError(t, shard.Shutdown(ctx))
+		requireNotSaved(t)
+	})
+	t.Run("a file of another version is ignored", func(t *testing.T) {
+		require.NoError(t, writeObjectCount(idx.path(), shard.name, 7))
+		requireSaved(t, 7)
+		buf, err := os.ReadFile(countFile)
+		require.NoError(t, err)
+		buf[0]++
+		require.NoError(t, os.WriteFile(countFile, buf, 0o644))
+		requireNotSaved(t)
+	})
+	t.Run("a flipped count byte is ignored", func(t *testing.T) {
+		require.NoError(t, writeObjectCount(idx.path(), shard.name, 7))
+		buf, err := os.ReadFile(countFile)
+		require.NoError(t, err)
+		buf[1] ^= 1
+		require.NoError(t, os.WriteFile(countFile, buf, 0o644))
+		requireNotSaved(t)
+	})
+	t.Run("a torn file is ignored", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(countFile, []byte{1, 2, 3}, 0o644))
+		requireNotSaved(t)
+	})
+	t.Run("a load that cannot remove it fails", func(t *testing.T) {
+		require.NoError(t, os.RemoveAll(countFile))
+		// a folder in its place, which cannot be removed
+		require.NoError(t, os.MkdirAll(path.Join(countFile, "blocked"), 0o755))
+		_, err := idx.initShard(ctx, shard.name, idx.getClass(), nil, true, true)
+		require.Error(t, err)
+
+		require.NoError(t, os.RemoveAll(countFile))
+		reload(t)
+		require.NoError(t, shard.Shutdown(ctx))
+		requireSaved(t, 7)
+	})
+	t.Run("a change by a binary that keeps it at load leaves it untrusted", func(t *testing.T) {
+		require.NoError(t, writeObjectCount(idx.path(), shard.name, 7))
+		requireSaved(t, 7)
+		segment := path.Join(shardPathLSM(idx.path(), shard.name), helpers.ObjectsBucketLSM, "segment-1.db")
+		require.NoError(t, os.WriteFile(segment, []byte{1}, 0o644))
+		requireNotSaved(t)
+	})
+}
+
+// A shard with no trusted saved count is counted by opening only its objects
+// bucket, never while an instance exists or the shard is busy.
+func TestIndex_BackfillObjectCount(t *testing.T) {
+	for _, walReuse := range []int64{0, 4096} {
+		t.Run(fmt.Sprintf("wal reuse %d", walReuse), func(t *testing.T) {
+			testBackfillObjectCount(t, walReuse)
+		})
+	}
+}
+
+func testBackfillObjectCount(t *testing.T, walReuse int64) {
+	ctx := context.Background()
+	const className = "BackfillObjectCount"
+	shd, idx := testShard(t, ctx, className, func(i *Index) { i.Config.MaxReuseWalSize = walReuse })
+	name := shd.Name()
+	for _, err := range shd.PutObjectBatch(ctx, createRandomObjects(rand.New(rand.NewSource(1)), className, 7, 4)) {
+		require.NoError(t, err)
+	}
+	requireNotBackfilled := func(t *testing.T) {
+		t.Helper()
+		_, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute))
+		require.NoError(t, err)
+		require.False(t, ok)
+	}
+
+	t.Run("a loaded shard is not backfilled", requireNotBackfilled)
+	require.NoError(t, shd.Shutdown(ctx))
+
+	lazy := NewLazyLoadShard(ctx, nil, name, idx, idx.getClass(), idx.centralJobQueue,
+		nil, idx.shardLoadLimiter, idx.shardReindexer, false, idx.bitmapBufPool)
+	for _, tc := range []struct {
+		name  string
+		lazy  *LazyLoadShard
+		setup func()
+	}{
+		{name: "an unloaded lazy shard", lazy: lazy, setup: func() { idx.shards.Store(name, lazy) }},
+		{name: "a COLD tenant", setup: func() { idx.shards.LoadAndDelete(name) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.setup()
+			require.NoError(t, os.Remove(path.Join(shardPath(idx.path(), name), objectCountFile)))
+
+			t.Run("busy creating the shard", func(t *testing.T) {
+				idx.shardCreateLocks.Lock(name)
+				defer idx.shardCreateLocks.Unlock(name)
+				requireNotBackfilled(t)
+			})
+			if tc.lazy != nil {
+				t.Run("busy loading the shard", func(t *testing.T) {
+					tc.lazy.mutex.Lock()
+					defer tc.lazy.mutex.Unlock()
+					requireNotBackfilled(t)
+				})
+				t.Run("a load waits for the shard", func(t *testing.T) {
+					tc.lazy.loadWaiters.Add(1)
+					defer tc.lazy.loadWaiters.Add(-1)
+					requireNotBackfilled(t)
+				})
+				t.Run("loading is blocked", func(t *testing.T) {
+					tc.lazy.loadBlocked = true
+					defer func() { tc.lazy.loadBlocked = false }()
+					requireNotBackfilled(t)
+				})
+			}
+
+			count, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute))
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, int64(7), count)
+			saved, ok, err := readObjectCount(idx.path(), name)
+			require.NoError(t, err)
+			require.True(t, ok, "the backfill saves the count")
+			require.Equal(t, int64(7), saved)
+			require.False(t, lazy.isLoaded())
+			if tc.lazy != nil {
+				require.Equal(t, int64(7), tc.lazy.coldCount.Load(), "the cold count is the exact one")
+			}
+		})
+	}
+
+	t.Run("not under disk pressure or in a suspended namespace", func(t *testing.T) {
+		require.NoError(t, os.Remove(path.Join(shardPath(idx.path(), name), objectCountFile)))
+		idx.db.resourceScanState.isReadOnly.Store(true)
+		requireNotBackfilled(t)
+		idx.db.resourceScanState.isReadOnly.Store(false)
+
+		namespace, exister := idx.namespace, idx.namespacesExister
+		idx.namespace, idx.namespacesExister = "alpha", existerWithState(t, api.NamespaceStateSuspended)
+		requireNotBackfilled(t)
+		idx.namespace, idx.namespacesExister = namespace, exister
+		_, ok, err := readObjectCount(idx.path(), name)
+		require.NoError(t, err)
+		require.False(t, ok, "nothing was opened")
+	})
+
+	t.Run("a shard with no folder is not created", func(t *testing.T) {
+		count, ok, err := idx.backfillObjectCount(ctx, "never-created", time.Now().Add(time.Minute))
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Zero(t, count)
+		_, err = os.Stat(shardPath(idx.path(), "never-created"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+}
+
+// A backfill that finds a lazy shard loaded never shows it to readers as
+// unloaded, so a walk over loaded shards, such as addProperty's, sees it.
+func TestIndex_BackfillObjectCountKeepsLoadedShardLoaded(t *testing.T) {
+	ctx := context.Background()
+	const className = "BackfillLoaded"
+	shd, idx := testShard(t, ctx, className)
+	name := shd.Name()
+	require.NoError(t, shd.Shutdown(ctx))
+	lazy := NewLazyLoadShard(ctx, nil, name, idx, idx.getClass(), idx.centralJobQueue,
+		nil, idx.shardLoadLimiter, idx.shardReindexer, false, idx.bitmapBufPool)
+	idx.shards.Store(name, lazy)
+	lazy.mustLoad(ctx)
+	t.Cleanup(func() { require.NoError(t, lazy.Shutdown(ctx)) })
+
+	stop := make(chan struct{})
+	done := make(chan error, 1)
+	enterrors.GoWrapper(func() {
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			if _, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute)); err != nil || ok {
+				done <- fmt.Errorf("a loaded shard was backfilled: ok %v, err %w", ok, err)
+				return
+			}
+		}
+	}, idx.logger)
+	unloaded := 0
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		if !lazy.isLoaded() {
+			unloaded++
+		}
+	}
+	close(stop)
+	require.NoError(t, <-done)
+	require.Zero(t, unloaded, "readers saw the loaded shard as unloaded")
+}
+
+// A backfill holds no lock while it waits for a bucket permit, checks again
+// after that wait whether it may open the shard, and readers of a lazy shard it
+// holds take it as cold instead of waiting for it, with or without an unloader.
+func TestIndex_BackfillObjectCountLeavesReadersAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		unloader ShardUnloader
+	}{
+		{name: "with an unloader", unloader: newFakeShardUnloader()},
+		{name: "without an unloader"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testBackfillLeavesReadersAlone(t, tc.unloader) })
+	}
+}
+
+func testBackfillLeavesReadersAlone(t *testing.T, unloader ShardUnloader) {
+	ctx := context.Background()
+	const className = "BackfillReaders"
+	shd, idx := testShard(t, ctx, className)
+	name := shd.Name()
+	for _, err := range shd.PutObjectBatch(ctx, createRandomObjects(rand.New(rand.NewSource(1)), className, 3, 4)) {
+		require.NoError(t, err)
+	}
+	require.NoError(t, shd.Shutdown(ctx))
+	countFile := path.Join(shardPath(idx.path(), name), objectCountFile)
+	idx.Config.ShardUnloader = unloader
+	lazy := NewLazyLoadShard(ctx, nil, name, idx, idx.getClass(), idx.centralJobQueue,
+		nil, idx.shardLoadLimiter, idx.shardReindexer, false, idx.bitmapBufPool)
+	idx.shards.Store(name, lazy)
+
+	type result struct {
+		count int64
+		ok    bool
+		err   error
+	}
+	backfill := func() <-chan result {
+		done := make(chan result, 1)
+		enterrors.GoWrapper(func() {
+			count, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute))
+			done <- result{count, ok, err}
+		}, idx.logger)
+		return done
+	}
+	requireReadersAnswer := func(t *testing.T) {
+		t.Helper()
+		answered := make(chan bool, 1)
+		enterrors.GoWrapper(func() {
+			_ = lazy.GetStatus()
+			loaded := lazy.isLoaded()
+			idx.ForEachLoadedShard(func(string, ShardLike) error { return nil })
+			answered <- loaded
+		}, idx.logger)
+		select {
+		case loaded := <-answered:
+			require.False(t, loaded)
+		case <-time.After(5 * time.Second):
+			t.Fatal("a reader waits for the backfill")
+		}
+	}
+
+	t.Run("queued for a bucket permit", func(t *testing.T) {
+		require.NoError(t, os.Remove(countFile))
+		limiter := loadlimiter.NewLoadLimiter(nil, "backfill_test", 1)
+		require.NoError(t, limiter.Acquire(ctx))
+		prev := idx.bucketLoadLimiter
+		idx.bucketLoadLimiter = limiter
+		defer func() { idx.bucketLoadLimiter = prev }()
+
+		done := backfill()
+		require.Never(t, func() bool {
+			if !idx.shardCreateLocks.TryLock(name) {
+				return true
+			}
+			idx.shardCreateLocks.Unlock(name)
+			return false
+		}, 200*time.Millisecond, 5*time.Millisecond, "a lock is held while queued")
+		requireReadersAnswer(t)
+
+		// the namespace suspends while the backfill waits
+		namespace, exister := idx.namespace, idx.namespacesExister
+		idx.namespace, idx.namespacesExister = "alpha", existerWithState(t, api.NamespaceStateSuspended)
+		limiter.Release()
+		res := <-done
+		idx.namespace, idx.namespacesExister = namespace, exister
+		require.NoError(t, res.err)
+		require.False(t, res.ok, "the gates are read again after the wait")
+		_, err := os.Stat(countFile)
+		require.ErrorIs(t, err, os.ErrNotExist, "the shard was not opened")
+
+		count, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute))
+		require.NoError(t, err)
+		require.True(t, ok, "it opens once the namespace is active again")
+		require.Equal(t, int64(3), count)
+	})
+
+	t.Run("no bucket permit in time", func(t *testing.T) {
+		require.NoError(t, os.Remove(countFile))
+		limiter := loadlimiter.NewLoadLimiter(nil, "backfill_test", 1)
+		require.NoError(t, limiter.Acquire(ctx))
+		release := sync.OnceFunc(limiter.Release)
+		defer release()
+		prev := idx.bucketLoadLimiter
+		idx.bucketLoadLimiter = limiter
+		defer func() { idx.bucketLoadLimiter = prev }()
+
+		done := make(chan result, 1)
+		enterrors.GoWrapper(func() {
+			count, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(50*time.Millisecond))
+			done <- result{count, ok, err}
+		}, idx.logger)
+		var res result
+		select {
+		case res = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the backfill waits for a permit past its time")
+		}
+		require.NoError(t, res.err, "a load storm is not a failure")
+		require.False(t, res.ok, "the shard is left for a later pass")
+		_, err := os.Stat(countFile)
+		require.ErrorIs(t, err, os.ErrNotExist, "the shard was not opened")
+
+		release()
+		count, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute))
+		require.NoError(t, err)
+		require.True(t, ok, "the next pass counts it")
+		require.Equal(t, int64(3), count)
+	})
+
+	t.Run("parked in the open while a request loads the shard", func(t *testing.T) {
+		require.NoError(t, os.Remove(countFile))
+		sidecars, err := filepath.Glob(path.Join(shardPathLSM(idx.path(), name), helpers.ObjectsBucketLSM, "*.cna"))
+		require.NoError(t, err)
+		require.Len(t, sidecars, 1)
+		// opening it blocks, like a hung disk, until a writer answers with an invalid sidecar
+		require.NoError(t, os.Remove(sidecars[0]))
+		require.NoError(t, syscall.Mkfifo(sidecars[0], 0o600))
+		// Answers only a parked reader. Repeated, since a signal can restart the reader's open after the answer.
+		answer := func() {
+			if w, err := os.OpenFile(sidecars[0], os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+				_ = w.Close()
+			}
+		}
+		t.Cleanup(answer)
+
+		done := backfill()
+		require.Eventually(t, func() bool { return lazy.unloadPhase.Load() == unloadPhaseTearing },
+			5*time.Second, time.Millisecond)
+		requireReadersAnswer(t)
+		loaded := make(chan error, 1)
+		enterrors.GoWrapper(func() {
+			_, _, err := lazy.loadIfCold(ctx)
+			loaded <- err
+		}, idx.logger)
+
+		// the request's load may open the sidecar too, so answer until both end
+		var res result
+		var loadErr error
+		backfilled, requested := false, false
+		require.Eventually(t, func() bool {
+			answer()
+			select {
+			case res = <-done:
+				backfilled = true
+			case loadErr = <-loaded:
+				requested = true
+			default:
+			}
+			return backfilled && requested
+		}, 30*time.Second, 5*time.Millisecond, "the backfill and the request end once answered")
+		require.NoError(t, res.err)
+		require.True(t, res.ok)
+		require.Equal(t, int64(3), res.count)
+
+		require.NoError(t, loadErr, "the request loads the shard after the backfill")
+		live, ok := lazy.currentShard().liveObjects.get()
+		require.True(t, ok)
+		require.Equal(t, int64(3), live)
+	})
 }
