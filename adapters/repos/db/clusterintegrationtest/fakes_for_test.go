@@ -43,7 +43,6 @@ import (
 	ubak "github.com/weaviate/weaviate/usecases/backup"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config"
-	"github.com/weaviate/weaviate/usecases/license"
 	"github.com/weaviate/weaviate/usecases/memwatch"
 	"github.com/weaviate/weaviate/usecases/modules"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
@@ -173,7 +172,7 @@ func (n *node) init(t *testing.T, dirName string, allNodes *[]*node, shardingSta
 
 	backupClient := clients.NewClusterBackups(&http.Client{})
 	n.scheduler = ubak.NewScheduler(
-		&fakeAuthorizer{}, backupClient, n.repo, license.FeatureOff, nil, nil, nil, backendProvider, nodeResolver, n.schemaManager, nil, nil, nil, logger)
+		&fakeAuthorizer{}, backupClient, n.repo, nil, nil, nil, nil, backendProvider, nodeResolver, n.schemaManager, nil, nil, nil, logger)
 
 	n.migrator = db.NewMigrator(n.repo, logger, n.name)
 
@@ -219,6 +218,10 @@ func (r fakeRbacBackupWrapper) WriteBackupItems(context.Context, map[string][]by
 }
 
 func (r fakeRbacBackupWrapper) Snapshot(roles ...string) ([]byte, error) {
+	return nil, nil
+}
+
+func (r fakeRbacBackupWrapper) ScopedSnapshot([]string, ...string) ([]byte, error) {
 	return nil, nil
 }
 
@@ -526,7 +529,7 @@ func (f *fakeBackupBackend) successGlobalMeta() backup.DistributedBackupDescript
 		},
 		Status:        "SUCCESS",
 		Version:       ubak.Version,
-		ServerVersion: "x.x.x",
+		ServerVersion: "1.38.0",
 	}
 }
 
@@ -534,7 +537,7 @@ func (f *fakeBackupBackend) successLocalMeta() backup.BackupDescriptor {
 	return backup.BackupDescriptor{
 		ID:            f.backupID,
 		Status:        "SUCCESS",
-		ServerVersion: "x.x.x",
+		ServerVersion: "1.38.0",
 		Version:       ubak.Version,
 		StartedAt:     f.startedAt,
 		Classes: []backup.ClassDescriptor{
@@ -553,7 +556,7 @@ func (f *fakeBackupBackend) successLocalMeta() backup.BackupDescriptor {
 						PropLengthTrackerPath: ".",
 					},
 				},
-				ShardingState: []byte("sharding state!"),
+				ShardingState: []byte(`{"physical":{"123":{"name":"123","belongsToNodes":["node-0"]}}}`),
 				Schema:        []byte("schema!"),
 			},
 		},

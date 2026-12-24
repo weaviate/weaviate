@@ -144,6 +144,12 @@ func ParseAndValidateConfig(input interface{}, isMultiVector bool) (config.Vecto
 	uc := UserConfig{}
 	uc.SetDefaults()
 
+	// a multi-vector vectorizer implies a multi-vector index, even without a
+	// "multivector" block for parseMultivectorMap to see
+	if isMultiVector {
+		uc.Multivector.Enabled = true
+	}
+
 	if input == nil {
 		return uc, nil
 	}
@@ -322,8 +328,8 @@ func (u *UserConfig) validate() error {
 		return fmt.Errorf("invalid hnsw config: rq centering is not supported for multivector indexes")
 	}
 
-	if u.Multivector.MuveraConfig.Enabled && u.Multivector.MuveraConfig.KSim > 10 {
-		return fmt.Errorf("invalid hnsw config: ksim must be at most 10")
+	if u.Multivector.MuveraConfig.Enabled && u.Multivector.MuveraConfig.KSim > MaxMultivectorKSim {
+		return fmt.Errorf("invalid hnsw config: ksim must be at most %d", MaxMultivectorKSim)
 	}
 
 	return nil

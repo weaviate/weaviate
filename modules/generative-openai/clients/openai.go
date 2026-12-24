@@ -95,15 +95,14 @@ func (v *openai) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	monitoring.GetMetrics().ModuleExternalRequests.WithLabelValues("generate", "openai").Inc()
 	startTime := time.Now()
 	params := v.getParameters(cfg, options, imageProperties)
-	isAzure := config.IsAzure(params.IsAzure, params.ResourceName, params.DeploymentID)
 	debugInformation := v.getDebugInformation(debug, prompt)
 
-	oaiUrl, err := v.buildOpenAIUrl(ctx, params)
+	oaiUrl, isAzure, err := v.buildOpenAIUrl(ctx, params, config.NewClassSettings(cfg))
 	if err != nil {
-		return nil, errors.Wrap(err, "url join path")
+		return nil, err
 	}
 
-	input, err := v.generateInput(prompt, params)
+	input, err := v.generateInput(prompt, params, isAzure)
 	if err != nil {
 		return nil, errors.Wrap(err, "generate input")
 	}
@@ -127,6 +126,11 @@ func (v *openai) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	apiKey, err := v.getApiKey(ctx, isAzure)
 	if err != nil {
 		return nil, errors.Wrapf(err, "OpenAI API Key")
+	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, v.apiKeyHeader(isAzure), oaiUrl,
+		[]string{v.openAIApiKey, v.azureApiKey},
+		modulecomponents.OpenAIServerKeyHosts(isAzure, config.NewClassSettings(cfg).ResourceName(), config.DefaultOpenAIBaseURL)...); err != nil {
+		return nil, err
 	}
 	req.Header.Add(v.getApiKeyHeaderAndValue(apiKey, isAzure))
 	if openAIOrganization := v.getOpenAIOrganization(ctx); openAIOrganization != "" {
@@ -165,12 +169,15 @@ func (v *openai) generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	}
 
 	if res.StatusCode != 200 || resBody.Error != nil {
-		return nil, v.getError(res.StatusCode, requestID, resBody.Error, params.IsAzure)
+		return nil, v.getError(res.StatusCode, requestID, resBody.Error, isAzure)
+	}
+	if len(resBody.Choices) == 0 {
+		return nil, errors.Errorf("%s returned no choices (request-id: %q)", apiName(isAzure), requestID)
 	}
 
 	responseParams := v.getResponseParams(resBody.Usage)
 	textResponse := resBody.Choices[0].Text
-	if len(resBody.Choices) > 0 && textResponse != "" {
+	if textResponse != "" {
 		trimmedResponse := strings.Trim(textResponse, "\n")
 		return &modulecapabilities.GenerateResponse{
 			Result: &trimmedResponse,
@@ -283,30 +290,39 @@ func GetResponseParams(result map[string]interface{}) *responseParams {
 	return nil
 }
 
-func (v *openai) buildOpenAIUrl(ctx context.Context, params openaiparams.Params) (string, error) {
+// buildOpenAIUrl returns the URL and whether it is an Azure one. isAzure
+// includes the X-Azure-* headers, so the key lookup must use it.
+func (v *openai) buildOpenAIUrl(ctx context.Context, params openaiparams.Params, settings config.ClassSettings,
+) (endpoint string, isAzure bool, err error) {
 	deploymentID := params.DeploymentID
-	resourceName := params.ResourceName
-
-	baseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Openai-Baseurl", params.BaseURL)
-	if err != nil {
-		return "", err
-	}
-
 	if headerDeploymentID := modulecomponents.GetValueFromContext(ctx, "X-Azure-Deployment-Id"); headerDeploymentID != "" {
 		deploymentID = headerDeploymentID
 	}
 
+	resourceName := params.ResourceName
 	if headerResourceName := modulecomponents.GetValueFromContext(ctx, "X-Azure-Resource-Name"); headerResourceName != "" {
 		resourceName = headerResourceName
 	}
 
-	isLegacy := config.IsLegacy(params.Model)
-	isAzure := config.IsAzure(params.IsAzure, resourceName, deploymentID)
+	isAzure = config.IsAzure(params.IsAzure, resourceName, deploymentID)
 
-	return v.buildUrl(isLegacy, isAzure, resourceName, deploymentID, baseURL, params.ApiVersion)
+	baseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Openai-Baseurl", params.BaseURL, settings.BaseURL(), v.apiKeyHeader(isAzure))
+	if err != nil {
+		return "", false, err
+	}
+	// A request that turns Azure on for a non-Azure collection would send the
+	// server's Azure key to the collection's host.
+	if isAzure && !settings.IsAzure() {
+		if err := modulecomponents.RequireRequestAPIKey(ctx, "a request that turns on Azure", v.apiKeyHeader(isAzure)); err != nil {
+			return "", false, err
+		}
+	}
+
+	endpoint, err = v.buildUrl(config.IsLegacy(params.Model), isAzure, resourceName, deploymentID, baseURL, params.ApiVersion)
+	return endpoint, isAzure, err
 }
 
-func (v *openai) generateInput(prompt string, params openaiparams.Params) (generateInput, error) {
+func (v *openai) generateInput(prompt string, params openaiparams.Params, isAzure bool) (generateInput, error) {
 	if config.IsLegacy(params.Model) {
 		return generateInput{
 			Prompt:              prompt,
@@ -371,7 +387,7 @@ func (v *openai) generateInput(prompt string, params openaiparams.Params) (gener
 			ReasoningEffort:     params.ReasoningEffort,
 			Verbosity:           params.Verbosity,
 		}
-		if !config.IsAzure(params.IsAzure, params.ResourceName, params.DeploymentID) {
+		if !isAzure {
 			// model is mandatory for OpenAI calls, but obsolete for Azure calls
 			input.Model = params.Model
 			if strings.HasPrefix(input.Model, "gpt-4o") {
@@ -383,11 +399,15 @@ func (v *openai) generateInput(prompt string, params openaiparams.Params) (gener
 	}
 }
 
-func (v *openai) getError(statusCode int, requestID string, resBodyError *openAIApiError, isAzure bool) error {
-	endpoint := "OpenAI API"
+func apiName(isAzure bool) string {
 	if isAzure {
-		endpoint = "Azure OpenAI API"
+		return "Azure OpenAI API"
 	}
+	return "OpenAI API"
+}
+
+func (v *openai) getError(statusCode int, requestID string, resBodyError *openAIApiError, isAzure bool) error {
+	endpoint := apiName(isAzure)
 	errorMsg := fmt.Sprintf("connection to: %s failed with status: %d", endpoint, statusCode)
 	if requestID != "" {
 		errorMsg = fmt.Sprintf("%s request-id: %s", errorMsg, requestID)
@@ -426,20 +446,19 @@ func (v *openai) getApiKeyHeaderAndValue(apiKey string, isAzure bool) (string, s
 	return "Authorization", fmt.Sprintf("Bearer %s", apiKey)
 }
 
-func (v *openai) getApiKey(ctx context.Context, isAzure bool) (string, error) {
-	var apiKey, envVarValue, envVar string
-
+func (v *openai) apiKeyHeader(isAzure bool) string {
 	if isAzure {
-		apiKey = "X-Azure-Api-Key"
-		envVar = "AZURE_APIKEY"
-		envVarValue = v.azureApiKey
-	} else {
-		apiKey = "X-Openai-Api-Key"
-		envVar = "OPENAI_APIKEY"
-		envVarValue = v.openAIApiKey
+		return "X-Azure-Api-Key"
 	}
+	return "X-Openai-Api-Key"
+}
 
-	return v.getApiKeyFromContext(ctx, apiKey, envVarValue, envVar)
+func (v *openai) getApiKey(ctx context.Context, isAzure bool) (string, error) {
+	envVar, envVarValue := "OPENAI_APIKEY", v.openAIApiKey
+	if isAzure {
+		envVar, envVarValue = "AZURE_APIKEY", v.azureApiKey
+	}
+	return v.getApiKeyFromContext(ctx, v.apiKeyHeader(isAzure), envVarValue, envVar)
 }
 
 func (v *openai) getApiKeyFromContext(ctx context.Context, apiKey, envVarValue, envVar string) (string, error) {

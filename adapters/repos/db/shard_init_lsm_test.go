@@ -25,13 +25,6 @@ import (
 // and both consumers read it as one: the universe GetBitmap builds is the
 // half-open range [0, count), and the fold's row-footprint hint is the ranges
 // that span. Neither wants a highest-ID, which is why nothing reports one.
-//
-// Getting the universe wrong is not a read-only error. Searcher.docIDs inverts
-// a deny-list filter against it, filteredAggregator reports the allow list's
-// length as the meta count without resolving an object, and objectsByDocID
-// prunes any ID it cannot resolve from the shared prefilled bitmap — which
-// FillUp never restores. A phantom ID here costs the shard's first real object
-// for the life of the process.
 func TestBitmapFactoryOnEmptyShard(t *testing.T) {
 	ctx := context.Background()
 	shard, index := testShard(t, ctx, "TestClass")

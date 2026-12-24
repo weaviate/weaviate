@@ -636,6 +636,59 @@ func TestDB_DropForgetsStartupRebuilds(t *testing.T) {
 	}
 }
 
+func TestDB_EmptyDropKeepsStartupRebuilds(t *testing.T) {
+	class := &models.Class{
+		Class:               "Test",
+		VectorIndexConfig:   enthnsw.NewDefaultUserConfig(),
+		InvertedIndexConfig: invertedConfig(),
+	}
+	tests := []struct {
+		name string
+		drop func(t *testing.T, db *DB, index *Index)
+	}{
+		{
+			name: "nil shard names",
+			drop: func(t *testing.T, _ *DB, index *Index) { require.NoError(t, index.dropShards(nil)) },
+		},
+		{
+			name: "empty shard names",
+			drop: func(t *testing.T, _ *DB, index *Index) { require.NoError(t, index.dropShards([]string{})) },
+		},
+		{
+			name: "no tenants",
+			drop: func(t *testing.T, db *DB, _ *Index) {
+				m := NewMigrator(db, db.logger, "node1")
+				require.NoError(t, m.DeleteTenants(testCtx(), class.Class, nil))
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := createTestDatabaseWithClass(t, monitoring.GetMetrics(), class)
+			db.dimensionsReindex.enabled = true
+			db.propLengthsRecount.enabled = true
+			index := db.GetIndex(schema.ClassName(class.Class))
+			require.NoError(t, db.PutObject(testCtx(), &models.Object{Class: class.Class, ID: strfmt.UUID(uuid.NewString())},
+				randVector(3), nil, nil, nil, 0))
+			var shard string
+			require.NoError(t, index.ForEachShard(func(name string, _ ShardLike) error {
+				shard = name
+				return nil
+			}))
+			require.False(t, db.dimensionsReindex.pending(index.ID(), shard))
+			require.False(t, db.propLengthsRecount.pending(index.ID(), shard))
+
+			tt.drop(t, db, index)
+
+			assert.NotNil(t, index.shards.Load(shard), "dropping no shards must keep the shard")
+			assert.False(t, db.dimensionsReindex.pending(index.ID(), shard),
+				"dropping no shards must keep the shard's reindex record")
+			assert.False(t, db.propLengthsRecount.pending(index.ID(), shard),
+				"dropping no shards must keep the shard's recount record")
+		})
+	}
+}
+
 // Complete is reported only when nothing is left, as the operator removes the flag then.
 func TestReportStartupRebuild(t *testing.T) {
 	class := &models.Class{

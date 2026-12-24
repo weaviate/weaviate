@@ -53,14 +53,12 @@ func TestSchedulerStartTaskRetry(t *testing.T) {
 		}
 
 		manager := NewManager(ManagerParameters{
-			Clock:            clock,
-			CompletedTaskTTL: 24 * time.Hour,
-			Logger:           logger,
+			Logger: logger,
 		})
 
 		scheduler := NewScheduler(SchedulerParams{
 			CompletionRecorder: &stubRecorder{},
-			TaskLister:         manager,
+			TaskSource:         manager,
 			TaskCleaner:        &stubCleaner{},
 			Providers:          map[string]Provider{"ns": provider},
 			Clock:              clock,
@@ -114,14 +112,12 @@ func TestSchedulerStartTaskRetry(t *testing.T) {
 		}
 
 		manager := NewManager(ManagerParameters{
-			Clock:            clock,
-			CompletedTaskTTL: 24 * time.Hour,
-			Logger:           logger,
+			Logger: logger,
 		})
 
 		scheduler := NewScheduler(SchedulerParams{
 			CompletionRecorder: &stubRecorder{},
-			TaskLister:         manager,
+			TaskSource:         manager,
 			TaskCleaner:        &stubCleaner{},
 			Providers:          map[string]Provider{"ns": provider},
 			Clock:              clock,
@@ -168,14 +164,12 @@ func TestStaleTaskDetection(t *testing.T) {
 		ft := &fakeForceTerminator{}
 
 		manager := NewManager(ManagerParameters{
-			Clock:            clock,
-			CompletedTaskTTL: 24 * time.Hour,
-			Logger:           logger,
+			Logger: logger,
 		})
 
 		scheduler := NewScheduler(SchedulerParams{
 			CompletionRecorder: &stubRecorder{},
-			TaskLister:         manager,
+			TaskSource:         manager,
 			TaskCleaner:        &stubCleaner{},
 			ForceTerminator:    ft,
 			Providers:          map[string]Provider{ns: &stubProvider{startTask: stubStartOK}},
@@ -430,6 +424,7 @@ func TestStaleTaskDetection(t *testing.T) {
 				"node-1": {Success: true},
 			},
 		}
+		task.countUnits()
 		tasks := map[TaskDescriptor]*Task{desc: task}
 
 		scheduler.runStaleDetectionPhase(tasks)
@@ -498,14 +493,12 @@ func TestStaleTaskDetection(t *testing.T) {
 		ft := &fakeForceTerminator{}
 
 		manager := NewManager(ManagerParameters{
-			Clock:            clock,
-			CompletedTaskTTL: 24 * time.Hour,
-			Logger:           logger,
+			Logger: logger,
 		})
 
 		scheduler := NewScheduler(SchedulerParams{
 			CompletionRecorder: &stubRecorder{},
-			TaskLister:         manager,
+			TaskSource:         manager,
 			TaskCleaner:        &stubCleaner{},
 			ForceTerminator:    ft,
 			Providers:          map[string]Provider{ns: &stubProvider{startTask: stubStartOK}},
@@ -583,14 +576,12 @@ func TestTerminalCleanupRefire(t *testing.T) {
 		}
 
 		manager := NewManager(ManagerParameters{
-			Clock:            clock,
-			CompletedTaskTTL: 24 * time.Hour,
-			Logger:           logger,
+			Logger: logger,
 		})
 
 		scheduler := NewScheduler(SchedulerParams{
 			CompletionRecorder: &stubRecorder{},
-			TaskLister:         manager,
+			TaskSource:         manager,
 			TaskCleaner:        &stubCleaner{},
 			Providers:          map[string]Provider{"ns": provider},
 			Clock:              clock,
@@ -662,14 +653,12 @@ func TestTerminalCleanupRefire(t *testing.T) {
 		}
 
 		manager := NewManager(ManagerParameters{
-			Clock:            clock,
-			CompletedTaskTTL: 24 * time.Hour,
-			Logger:           logger,
+			Logger: logger,
 		})
 
 		scheduler := NewScheduler(SchedulerParams{
 			CompletionRecorder: &stubRecorder{},
-			TaskLister:         manager,
+			TaskSource:         manager,
 			TaskCleaner:        &stubCleaner{},
 			Providers:          map[string]Provider{"ns": provider},
 			Clock:              clock,
@@ -759,14 +748,12 @@ func TestTerminalCleanupRefire(t *testing.T) {
 		}
 
 		manager := NewManager(ManagerParameters{
-			Clock:            clock,
-			CompletedTaskTTL: 24 * time.Hour,
-			Logger:           logger,
+			Logger: logger,
 		})
 
 		scheduler := NewScheduler(SchedulerParams{
 			CompletionRecorder: &stubRecorder{},
-			TaskLister:         manager,
+			TaskSource:         manager,
 			TaskCleaner:        &stubCleaner{},
 			TaskFinalizer:      finalizer,
 			Providers:          map[string]Provider{"ns": provider},
@@ -835,9 +822,7 @@ func TestTerminalCleanupRefire(t *testing.T) {
 		}
 
 		manager := NewManager(ManagerParameters{
-			Clock:            clock,
-			CompletedTaskTTL: 24 * time.Hour,
-			Logger:           logger,
+			Logger: logger,
 		})
 
 		// Task is already FAILED before scheduler starts (restart scenario).
@@ -859,7 +844,7 @@ func TestTerminalCleanupRefire(t *testing.T) {
 
 		scheduler := NewScheduler(SchedulerParams{
 			CompletionRecorder: &stubRecorder{},
-			TaskLister:         manager,
+			TaskSource:         manager,
 			TaskCleaner:        &stubCleaner{},
 			Providers:          map[string]Provider{"ns": provider},
 			Clock:              clock,

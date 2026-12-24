@@ -170,8 +170,8 @@ func (m *Migrator) AddClass(ctx context.Context, class *models.Class) error {
 			SegmentsCleanupIntervalSeconds: m.db.config.SegmentsCleanupIntervalSeconds,
 			SeparateObjectsCompactions:     m.db.config.SeparateObjectsCompactions,
 			CycleManagerRoutinesFactor:     m.db.config.CycleManagerRoutinesFactor,
-			IndexRangeableInMemory:         m.db.config.IndexRangeableInMemory,
-			IndexRangeableInMemoryProps:    m.db.config.IndexRangeableInMemoryProps[class.Class],
+			IndexRangeableInMemoryProps:    collectionProps(m.db.config.IndexRangeableInMemoryProps, class.Class),
+			IndexFilterableMMapProps:       collectionProps(m.db.config.IndexFilterableMMapProps, class.Class),
 			ObjectsTTLBatchSize:            m.db.config.ObjectsTTLBatchSize,
 			ObjectsTTLPauseEveryNoBatches:  m.db.config.ObjectsTTLPauseEveryNoBatches,
 			ObjectsTTLPauseDuration:        m.db.config.ObjectsTTLPauseDuration,
@@ -326,6 +326,10 @@ func (m *Migrator) DropOrphanedClass(ctx context.Context, className string, hasF
 		return m.cloud.Delete(ctx, className, "", "")
 	}
 	return nil
+}
+
+func (m *Migrator) WarnUnownedIndexDirs(_ context.Context, classes []string) {
+	m.db.warnUnownedIndexDirs(classes)
 }
 
 func (m *Migrator) UpdateClass(ctx context.Context, className string, newClassName *string) error {

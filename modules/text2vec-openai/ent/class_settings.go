@@ -20,6 +20,7 @@ import (
 
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	basesettings "github.com/weaviate/weaviate/usecases/modulecomponents/settings"
 )
 
@@ -51,11 +52,6 @@ var availableV3Models = []string{
 	// new v3 models
 	TextEmbedding3Small,
 	TextEmbedding3Large,
-}
-
-var availableV3ModelsDimensions = map[string][]int64{
-	TextEmbedding3Small: {512, TextEmbedding3SmallDefaultDimensions},
-	TextEmbedding3Large: {256, 1024, TextEmbedding3LargeDefaultDimensions},
 }
 
 var availableOpenAIModels = []string{
@@ -170,6 +166,9 @@ func (cs *classSettings) Dimensions() *int64 {
 }
 
 func (cs *classSettings) Validate(class *models.Class) error {
+	if err := modulecomponents.ValidateAzureResourceName(cs.ResourceName()); err != nil {
+		return err
+	}
 	if err := cs.BaseClassSettings.Validate(class); err != nil {
 		return err
 	}
@@ -194,18 +193,6 @@ func (cs *classSettings) Validate(class *models.Class) error {
 	version := cs.ModelVersion()
 	if err := cs.validateModelVersion(version, model, docType); err != nil {
 		return err
-	}
-
-	dimensions := cs.Dimensions()
-	if !cs.IsThirdPartyProvider() && version == "" && dimensions != nil {
-		// validate dimensions setting only for V3 models
-		if !basesettings.ValidateSetting(model, availableV3Models) {
-			return errors.Errorf("dimensions setting can only be used with V3 embedding models: %v", availableV3Models)
-		}
-		availableDimensions := availableV3ModelsDimensions[model]
-		if !basesettings.ValidateSetting(*dimensions, availableDimensions) {
-			return errors.Errorf("wrong dimensions setting for %s model, available dimensions are: %v", model, availableDimensions)
-		}
 	}
 
 	if cs.IsAzure() {

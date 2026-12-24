@@ -12,13 +12,18 @@
 package classification
 
 import (
+	"context"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sirupsen/logrus"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 
+	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/objects"
 )
@@ -42,30 +47,38 @@ func (w batchWriterResults) Err() error {
 }
 
 type batchWriter struct {
-	mutex           sync.RWMutex
-	vectorRepo      vectorRepo
-	batchItemsCount int
-	batchIndex      int
-	batchObjects    objects.BatchObjects
-	saveObjectItems chan objects.BatchObjects
-	errorCount      int64
-	ec              errorcompounder.ErrorCompounder
-	cancel          chan struct{}
-	batchThreshold  int
-	logger          logrus.FieldLogger
+	mutex            sync.RWMutex
+	ctx              context.Context
+	vectorRepo       vectorRepo
+	classExists      func(class string) bool
+	batchItemsCount  int
+	batchObjects     []objects.MergeDocument
+	saveObjectItems  chan []objects.MergeDocument
+	errorCount       atomic.Int64
+	ec               errorcompounder.ErrorCompounder
+	cancel           chan struct{}
+	batchThreshold   int
+	logger           logrus.FieldLogger
+	mergeTimeout     time.Duration
+	mergeConcurrency int
 }
 
-func newBatchWriter(vectorRepo vectorRepo, logger logrus.FieldLogger) Writer {
+func newBatchWriter(ctx context.Context, vectorRepo vectorRepo, classExists func(class string) bool,
+	logger logrus.FieldLogger,
+) Writer {
 	return &batchWriter{
-		vectorRepo:      vectorRepo,
-		batchItemsCount: 0,
-		batchObjects:    objects.BatchObjects{},
-		saveObjectItems: make(chan objects.BatchObjects),
-		errorCount:      0,
-		ec:              errorcompounder.NewSafe(),
-		cancel:          make(chan struct{}),
-		batchThreshold:  100,
-		logger:          logger,
+		ctx:              ctx,
+		vectorRepo:       vectorRepo,
+		classExists:      classExists,
+		batchItemsCount:  0,
+		batchObjects:     []objects.MergeDocument{},
+		saveObjectItems:  make(chan []objects.MergeDocument),
+		ec:               errorcompounder.NewSafe(),
+		cancel:           make(chan struct{}),
+		batchThreshold:   100,
+		logger:           logger,
+		mergeTimeout:     30 * time.Second,
+		mergeConcurrency: 2 * runtime.GOMAXPROCS(0),
 	}
 }
 
@@ -85,22 +98,16 @@ func (r *batchWriter) Start() {
 func (r *batchWriter) Stop() WriterResults {
 	r.cancel <- struct{}{}
 	r.saveObjects(r.batchObjects)
-	return batchWriterResults{int64(r.batchItemsCount) - r.errorCount, r.errorCount, r.ec.ToError()}
+	errorCount := r.errorCount.Load()
+	return batchWriterResults{int64(r.batchItemsCount) - errorCount, errorCount, r.ec.ToError()}
 }
 
 func (r *batchWriter) storeObject(item search.Result) error {
-	batchObject := objects.BatchObject{
-		UUID:          item.ID,
-		Object:        item.Object(),
-		OriginalIndex: r.batchIndex,
-	}
 	r.batchItemsCount++
-	r.batchIndex++
-	r.batchObjects = append(r.batchObjects, batchObject)
+	r.batchObjects = append(r.batchObjects, mergeDocumentFor(item))
 	if len(r.batchObjects) >= r.batchThreshold {
 		r.saveObjectItems <- r.batchObjects
-		r.batchObjects = objects.BatchObjects{}
-		r.batchIndex = 0
+		r.batchObjects = []objects.MergeDocument{}
 	}
 	return nil
 }
@@ -118,24 +125,63 @@ func (r *batchWriter) batchSave() {
 	}
 }
 
-func (r *batchWriter) saveObjects(items objects.BatchObjects) {
-	// we need to allow quite some time as this is now a batch, no longer just a
-	// single item and we don't have any control over what other load is
-	// currently going on, such as imports. TODO: should this be
-	// user-configurable?
-	ctx, cancel := contextWithTimeout(30 * time.Second)
+func (r *batchWriter) saveObjects(items []objects.MergeDocument) {
+	eg := enterrors.NewErrorGroupWrapper(r.logger)
+	eg.SetLimit(r.mergeConcurrency)
+	for _, doc := range items {
+		eg.Go(func() error {
+			r.saveObject(doc)
+			return nil
+		})
+	}
+	_ = eg.WaitAndCollect(func(err error, _ ...string) { r.fail(err) })
+}
+
+func (r *batchWriter) fail(err error) {
+	r.ec.Add(err)
+	r.errorCount.Add(1)
+}
+
+func (r *batchWriter) saveObject(doc objects.MergeDocument) {
+	if err := r.ctx.Err(); err != nil {
+		r.fail(err)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.ctx, r.mergeTimeout)
 	defer cancel()
 
-	if len(items) > 0 {
-		saved, err := r.vectorRepo.BatchPutObjects(ctx, items, nil, 0)
-		if err != nil {
-			r.ec.Add(err)
+	doc.UpdateTime = time.Now().UnixMilli()
+	if err := r.vectorRepo.Merge(ctx, doc, nil, "", 0); err != nil {
+		// An object deleted during the run has nothing left to classify. Exists
+		// also reports a dropped collection as missing, so the class is checked
+		// after it.
+		if exists, existsErr := r.vectorRepo.Exists(ctx, doc.Class, doc.ID, nil, ""); existsErr == nil && !exists &&
+			r.ctx.Err() == nil && r.classExists(doc.Class) {
+			return
 		}
-		for i := range saved {
-			if saved[i].Err != nil {
-				r.ec.Add(saved[i].Err)
-				r.errorCount++
+		r.fail(err)
+	}
+}
+
+// mergeDocumentFor builds a merge carrying only what the run classified on the
+// item, so everything else on the stored object is left untouched.
+func mergeDocumentFor(item search.Result) objects.MergeDocument {
+	doc := objects.MergeDocument{
+		Class: item.ClassName,
+		ID:    item.ID,
+	}
+
+	schemaMap, _ := item.Schema.(map[string]interface{})
+	if meta, ok := item.AdditionalProperties["classification"].(additional.Classification); ok {
+		doc.AdditionalProperties = models.AdditionalProperties{"classification": meta}
+		doc.PrimitiveSchema = make(map[string]interface{}, len(meta.ClassifiedFields))
+		for _, prop := range meta.ClassifiedFields {
+			if refs, ok := schemaMap[prop].(models.MultipleRef); ok && len(refs) > 0 {
+				doc.PrimitiveSchema[prop] = refs
 			}
 		}
 	}
+
+	return doc
 }

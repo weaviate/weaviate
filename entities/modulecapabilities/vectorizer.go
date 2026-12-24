@@ -34,7 +34,9 @@ type Vectorizer[T dto.Embedding] interface {
 	VectorizeBatch(ctx context.Context, objs []*models.Object, skipObject []bool, cfg moduletools.ClassConfig) ([]T, []models.AdditionalProperties, map[int]error)
 }
 
-type FindObjectFn = func(ctx context.Context, class string, id strfmt.UUID,
+// FindObjectFn finds the object a beacon read from the reference property
+// points to. class is empty for a beacon without a class.
+type FindObjectFn = func(ctx context.Context, class, property string, id strfmt.UUID,
 	props search.SelectProperties, adds additional.Properties, tenant string) (*search.Result, error)
 
 // ReferenceVectorizer is implemented by ref2vec modules, which calculate a target

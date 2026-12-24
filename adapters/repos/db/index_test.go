@@ -25,29 +25,44 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-openapi/strfmt"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
-	mock "github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/clients"
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	resolver "github.com/weaviate/weaviate/adapters/repos/db/sharding"
+	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
+	"github.com/weaviate/weaviate/cluster/router"
 	"github.com/weaviate/weaviate/cluster/router/types"
+	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
+	"github.com/weaviate/weaviate/entities/dto"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
+	"github.com/weaviate/weaviate/entities/search"
+	"github.com/weaviate/weaviate/entities/searchparams"
 	"github.com/weaviate/weaviate/entities/storagestate"
+	"github.com/weaviate/weaviate/entities/storobj"
 	esync "github.com/weaviate/weaviate/entities/sync"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/cluster"
+	clusterMocks "github.com/weaviate/weaviate/usecases/cluster/mocks"
+	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/replica"
+	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
@@ -278,6 +293,334 @@ func TestIndex_aggregateCount(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIndex_aggregateCount_UnreachableReplicas(t *testing.T) {
+	const (
+		className     = "Abc"
+		shardName     = "abc"
+		downShardName = "xyz"
+	)
+
+	logger, _ := test.NewNullLogger()
+	metrics, err := NewMetrics(logger, monitoring.GetMetrics(), className, "n/a")
+	require.NoError(t, err, "create index metrics")
+
+	replicaMetrics, err := replica.NewMetrics(monitoring.GetMetrics())
+	require.NoError(t, err, "create replica metrics")
+
+	// startReplica starts a replica server reporting count and returns its address,
+	// which is also its node name.
+	startReplica := func(t *testing.T, count int) string {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, strconv.Itoa(count))
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL[7:]
+	}
+
+	for _, tt := range []struct {
+		name         string
+		counts       []int    // Counts reported by each reachable replica.
+		unreachable  []string // Replicas of the shard that the node selector does not know.
+		downReplicas []string // Replicas of a second shard, all unknown to the node selector; nil means no second shard.
+		want         int
+		wantErr      error
+	}{
+		{
+			name:        "rf3_one_unreachable",
+			counts:      []int{92, 92},
+			unreachable: []string{"down-1"},
+			want:        92,
+		},
+		{
+			name:        "rf3_two_unreachable",
+			counts:      []int{92},
+			unreachable: []string{"down-1", "down-2"},
+			want:        92,
+		},
+		{
+			name:        "rf2_one_unreachable",
+			counts:      []int{92},
+			unreachable: []string{"down-1"},
+			want:        92,
+		},
+		{
+			name:         "second_shard_all_unreachable",
+			counts:       []int{92, 92, 92},
+			downReplicas: []string{"down-1", "down-2", "down-3"},
+			wantErr:      replicaerrors.ErrReplicas,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Arrange
+			var reachable []string
+			for _, count := range tt.counts {
+				reachable = append(reachable, startReplica(t, count))
+			}
+			replicas := append(slices.Clone(reachable), tt.unreachable...)
+
+			state := &sharding.State{Physical: map[string]sharding.Physical{
+				shardName: {Name: shardName, BelongsToNodes: replicas},
+			}}
+			shards := []string{shardName}
+			schemaReader := schemaUC.NewMockSchemaReader(t)
+			fsmReader := replicationTypes.NewMockReplicationFSMReader(t)
+			if tt.downReplicas != nil {
+				state.Physical[downShardName] = sharding.Physical{Name: downShardName, BelongsToNodes: tt.downReplicas}
+				shards = append(shards, downShardName)
+				schemaReader.EXPECT().ShardReplicas(className, downShardName).Return(tt.downReplicas, nil)
+				fsmReader.EXPECT().FilterOneShardReplicasRead(className, downShardName, tt.downReplicas).Return(tt.downReplicas)
+			}
+			schemaReader.EXPECT().Shards(className).Return(shards, nil)
+			// Only the per-shard counts read the sharding state. A rejected plan never runs them.
+			schemaReader.EXPECT().Read(className, mock.Anything, mock.Anything).RunAndReturn(
+				func(className string, _ bool, readFunc func(*models.Class, *sharding.State) error) error {
+					return readFunc(&models.Class{Class: className}, state)
+				}).Maybe()
+			schemaReader.EXPECT().ShardReplicas(className, shardName).Return(replicas, nil)
+			fsmReader.EXPECT().FilterOneShardReplicasRead(className, shardName, replicas).Return(replicas)
+
+			indexRouter := router.NewBuilder(className, false, clusterMocks.NewMockNodeSelector(reachable...),
+				schemaUC.NewMockSchemaGetter(t), schemaReader, fsmReader).Build()
+
+			index := Index{
+				router: indexRouter,
+				replicator: &replica.Replicator{
+					Finder: replica.NewFinder(
+						className,
+						indexRouter,
+						cluster.NewMockNodeResolver(t),
+						"node-1",
+						func() replica.Client {
+							c, err := clients.NewReplicationClient(&http.Client{})
+							require.NoError(t, err)
+							return c
+						}(),
+						replicaMetrics,
+						logger,
+						func() string { return "Delete" }),
+				},
+				shardCreateLocks: esync.NewKeyRWLocker(),
+				Config:           IndexConfig{ClassName: schema.ClassName(className)},
+				metrics:          metrics,
+				logger:           logger,
+			}
+
+			// Act
+			res, err := index.aggregate(t.Context(), nil, aggregation.Params{IncludeMetaCount: true}, nil)
+
+			// Assert
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr, "aggregate")
+				return
+			}
+			require.NoError(t, err, "aggregate")
+			require.Len(t, res.Groups, 1, "number of groups")
+			require.Equal(t, tt.want, res.Groups[0].Count, "object count")
+		})
+	}
+}
+
+// unreachableShardFixture is the shared arrange for tests that drive one shard
+// through the real router while some of its replicas are missing from the node
+// selector. Callers add the expectations their path needs on the mocks.
+type unreachableShardFixture struct {
+	schemaGetter *schemaUC.MockSchemaGetter
+	schemaReader *schemaUC.MockSchemaReader
+	fsmReader    *replicationTypes.MockReplicationFSMReader
+	router       types.Router
+}
+
+func newUnreachableShardFixture(t *testing.T, className, shardName string,
+	replicas []string, nodeSelector cluster.NodeSelector,
+) *unreachableShardFixture {
+	schemaGetter := schemaUC.NewMockSchemaGetter(t)
+	schemaReader := schemaUC.NewMockSchemaReader(t)
+	schemaReader.EXPECT().Read(className, mock.Anything, mock.Anything).RunAndReturn(
+		func(className string, _ bool, readFunc func(*models.Class, *sharding.State) error) error {
+			return readFunc(&models.Class{Class: className}, &sharding.State{Physical: map[string]sharding.Physical{
+				shardName: {Name: shardName, BelongsToNodes: replicas},
+			}})
+		})
+	schemaReader.EXPECT().ShardReplicas(className, shardName).Return(replicas, nil)
+	fsmReader := replicationTypes.NewMockReplicationFSMReader(t)
+	fsmReader.EXPECT().FilterOneShardReplicasRead(className, shardName, replicas).Return(replicas)
+
+	return &unreachableShardFixture{
+		schemaGetter: schemaGetter,
+		schemaReader: schemaReader,
+		fsmReader:    fsmReader,
+		router:       router.NewBuilder(className, false, nodeSelector, schemaGetter, schemaReader, fsmReader).Build(),
+	}
+}
+
+func TestIndex_objectSearch_UnreachableReplicas(t *testing.T) {
+	const (
+		className = "Abc"
+		shardName = "abc"
+		objectID  = strfmt.UUID("6ae8f8e1-39b4-4a5c-a8a1-91d5b01c5a7e")
+	)
+	// The coordinator holds no replica, so the search reaches node1 remotely.
+	replicas := []string{"node1", "node2", "node3"}
+	nodeSelector := clusterMocks.NewMockNodeSelector("coordinator", "node1")
+
+	replicaMetrics, err := replica.NewMetrics(monitoring.GetMetrics())
+	require.NoError(t, err, "create replica metrics")
+
+	for _, level := range []types.ConsistencyLevel{types.ConsistencyLevelQuorum, types.ConsistencyLevelAll} {
+		t.Run(string(level), func(t *testing.T) {
+			// Arrange
+			logger, hook := test.NewNullLogger()
+			f := newUnreachableShardFixture(t, className, shardName, replicas, nodeSelector)
+			f.schemaReader.EXPECT().Shards(className).Return([]string{shardName}, nil)
+
+			index := Index{
+				router: f.router,
+				remote: sharding.NewRemoteIndex(className, fakeShardReplicas(replicas), nodeSelector,
+					&searchRemoteClient{objects: []*storobj.Object{
+						storobj.FromObject(&models.Object{Class: className, ID: objectID}, nil, nil, nil),
+					}}),
+				replicator: &replica.Replicator{
+					Finder: replica.NewFinder(className, f.router, cluster.NewMockNodeResolver(t), "coordinator",
+						nil, replicaMetrics, logger, func() string { return "Delete" }),
+				},
+				Config: IndexConfig{ClassName: schema.ClassName(className), ReplicationFactor: 3},
+				logger: logger,
+			}
+
+			// Act
+			objs, _, err := index.objectSearch(t.Context(), 10, nil, nil, nil, nil, additional.Properties{},
+				&additional.ReplicationProperties{ConsistencyLevel: string(level)}, "", 0, nil)
+
+			// Assert
+			require.NoError(t, err, "object search")
+			require.Len(t, objs, 1, "number of objects")
+			require.Equal(t, objectID, objs[0].ID(), "object id")
+			require.False(t, objs[0].IsConsistent, "object marked consistent")
+
+			var readRepairLogged bool
+			for _, entry := range hook.AllEntries() {
+				if entry.Level == logrus.ErrorLevel && strings.Contains(entry.Message, "failed to check consistency of search results") {
+					require.Contains(t, entry.Message, "cannot reach enough replicas", "read repair error")
+					readRepairLogged = true
+				}
+			}
+			require.True(t, readRepairLogged, "read repair failure is logged")
+		})
+	}
+}
+
+// TestIndex_objectByID runs the near-object source lookup through the real router
+// with a majority of the shard's replicas missing from the node selector.
+func TestIndex_objectByID(t *testing.T) {
+	const (
+		className = "Abc"
+		shardName = "abc"
+		objectID  = strfmt.UUID("6ae8f8e1-39b4-4a5c-a8a1-91d5b01c5a7e")
+	)
+	one := &additional.ReplicationProperties{ConsistencyLevel: string(types.ConsistencyLevelOne)}
+
+	logger, _ := test.NewNullLogger()
+	replicaMetrics, err := replica.NewMetrics(monitoring.GetMetrics())
+	require.NoError(t, err, "create replica metrics")
+
+	for _, tt := range []struct {
+		name     string
+		replicas []string // Only node1 is known to the node selector.
+		repl     *additional.ReplicationProperties
+		wantErr  error
+	}{
+		{
+			name:     "rf3 with two unreachable replicas reads at ONE",
+			replicas: []string{"node1", "down-1", "down-2"},
+			repl:     one,
+		},
+		{
+			name:     "rf2 with one unreachable replica reads at ONE",
+			replicas: []string{"node1", "down-1"},
+			repl:     one,
+		},
+		{
+			name:     "rf3 with two unreachable replicas rejects the QUORUM default",
+			replicas: []string{"node1", "down-1", "down-2"},
+			wantErr:  replicaerrors.ErrReplicas,
+		},
+		{
+			name:     "rf2 with one unreachable replica rejects the QUORUM default",
+			replicas: []string{"node1", "down-1"},
+			wantErr:  replicaerrors.ErrReplicas,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Arrange
+			f := newUnreachableShardFixture(t, className, shardName, tt.replicas, clusterMocks.NewMockNodeSelector("node1"))
+			f.schemaGetter.EXPECT().ShardFromUUID(className, mock.Anything).Return(shardName)
+
+			index := Index{
+				router:        f.router,
+				shardResolver: resolver.NewShardResolver(className, false, f.schemaGetter),
+				replicator: &replica.Replicator{
+					Finder: replica.NewFinder(className, f.router, cluster.NewMockNodeResolver(t), "node1",
+						&objectReplicaClient{obj: storobj.FromObject(&models.Object{Class: className, ID: objectID}, nil, nil, nil)},
+						replicaMetrics, logger, func() string { return "Delete" }),
+				},
+				Config: IndexConfig{ClassName: schema.ClassName(className), ReplicationFactor: int64(len(tt.replicas))},
+				logger: logger,
+			}
+
+			// Act
+			obj, err := index.objectByID(t.Context(), objectID, nil, additional.Properties{}, tt.repl, "")
+
+			// Assert
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr, "object by id")
+				return
+			}
+			require.NoError(t, err, "object by id")
+			require.NotNil(t, obj, "object")
+			require.Equal(t, objectID, obj.ID(), "object id")
+		})
+	}
+}
+
+// objectReplicaClient answers every replica fetch with obj.
+type objectReplicaClient struct {
+	FakeReplicationClient
+	obj *storobj.Object
+}
+
+func (c *objectReplicaClient) FetchObject(ctx context.Context, hostName, indexName,
+	shardName string, id strfmt.UUID, props search.SelectProperties,
+	additional additional.Properties, numRetries int,
+) (replica.Replica, error) {
+	return replica.Replica{ID: c.obj.ID(), Object: c.obj, LastUpdateTimeUnixMilli: c.obj.LastUpdateTimeUnix()}, nil
+}
+
+type fakeShardReplicas []string
+
+func (f fakeShardReplicas) ShardOwner(class, shard string) (string, error) {
+	return f[0], nil
+}
+
+func (f fakeShardReplicas) ShardReplicas(class, shard string) ([]string, error) {
+	return f, nil
+}
+
+// searchRemoteClient answers every remote shard search with objects.
+type searchRemoteClient struct {
+	FakeRemoteClient
+	objects []*storobj.Object
+}
+
+func (c *searchRemoteClient) SearchShard(ctx context.Context, hostName, indexName,
+	shardName string, vector []models.Vector, targetVector []string, distance float32, limit int,
+	filters *filters.LocalFilter, _ *searchparams.KeywordRanking, sort []filters.Sort,
+	cursor *filters.Cursor, groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination,
+	properties []string,
+) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
+	return c.objects, make([]float32, len(c.objects)), nil, nil
 }
 
 type fakeRouter struct {
@@ -686,7 +1029,7 @@ func TestPropertyWorkPinsShardAgainstTeardown(t *testing.T) {
 			name: "updateProperty",
 			expect: func(shard *MockShardLike, schedule func(*enterrors.ErrorGroupWrapper)) {
 				shard.EXPECT().updatePropertyBuckets(mock.Anything, mock.Anything, mock.Anything, mock.Anything).
-					Run(func(_ context.Context, eg *enterrors.ErrorGroupWrapper, _ *models.Property, _ *atomic.Int64) {
+					Run(func(_ context.Context, eg *enterrors.ErrorGroupWrapper, _ *models.Property, _ *migrationSweepCounts) {
 						schedule(eg)
 					})
 			},
@@ -774,5 +1117,159 @@ func TestUpdateVectorIndexConfigPinsEachShard(t *testing.T) {
 			require.NoError(t, idx.updateVectorIndexConfig(context.Background(), enthnsw.NewDefaultUserConfig()))
 			require.Zero(t, activePins.Load(), "the walk leaked a pin")
 		})
+	}
+}
+
+func TestIndexConfigFilterableUsesPread(t *testing.T) {
+	tests := []struct {
+		name      string
+		avoidMMap bool
+		props     []string
+		want      map[string]bool
+	}{
+		{
+			name: "mmap everywhere leaves nothing on pread",
+			want: map[string]bool{"price": false, "weight": false},
+		},
+		{
+			name:      "pread everywhere when nothing is configured",
+			avoidMMap: true,
+			want:      map[string]bool{"price": true, "weight": true},
+		},
+		{
+			name:      "a named property, and only that one",
+			avoidMMap: true,
+			props:     []string{"price"},
+			want:      map[string]bool{"price": false, "weight": true},
+		},
+		{
+			name:      "every property of the collection",
+			avoidMMap: true,
+			props:     []string{config.AllProperties},
+			want:      map[string]bool{"price": false, "weight": false},
+		},
+		{
+			name:      "a name differing in case does not match",
+			avoidMMap: true,
+			props:     []string{"price"},
+			want:      map[string]bool{"Price": true},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := IndexConfig{AvoidMMap: tt.avoidMMap, IndexFilterableMMapProps: tt.props}
+			for propName, want := range tt.want {
+				require.Equal(t, want, cfg.filterableUsesPread(propName), propName)
+			}
+		})
+	}
+}
+
+// Each local shard must see the mark when it searches, so setting it after the
+// searches finish fails here too.
+func TestIndex_SearchFanOutSharesContainsHashes(t *testing.T) {
+	const className = "ContainsKeysFanOut"
+	nodeResolver := cluster.NewMockNodeResolver(t)
+	nodeResolver.EXPECT().NodeHostname(mock.Anything).Return("remote-host", true).Maybe()
+	_, idx := testShardWithSettings(t, t.Context(), &models.Class{Class: className},
+		enthnsw.NewDefaultUserConfig(), false, false, func(i *Index) {
+			i.shardResolver = resolver.NewShardResolver(className, false, i.getSchema)
+			i.remote = sharding.NewRemoteIndex(className, i.getSchema, nodeResolver, &FakeRemoteClient{})
+		})
+	// The helper's router answers with a fixed plan, so this test installs its own.
+	router := types.NewMockRouter(t)
+	idx.router = router
+	localNode := idx.replicator.LocalNodeName()
+
+	var (
+		mu   sync.Mutex
+		seen []bool
+		plan types.ReadRoutingPlan
+	)
+	recordMark := func(filter *filters.LocalFilter) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, filter.Root.Value.ContainsHashesShared())
+	}
+	router.EXPECT().BuildReadRoutingPlan(mock.Anything).RunAndReturn(
+		func(types.RoutingPlanBuildOptions) (types.ReadRoutingPlan, error) { return plan, nil }).Maybe()
+	router.EXPECT().GetReadReplicasLocation(mock.Anything, mock.Anything, mock.Anything).Return(
+		types.ReadReplicaSet{Replicas: []types.Replica{{NodeName: localNode}}}, nil).Maybe()
+
+	for _, name := range []string{"local1", "local2"} {
+		shard := NewMockShardLike(t)
+		shard.On("preventShutdown").Return(func() {}, nil).Maybe()
+		shard.On("ID").Return(name).Maybe()
+		shard.On("GetStatus").Return(storagestate.StatusReady).Maybe()
+		shard.On("ObjectSearch", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything,
+			mock.Anything, mock.Anything, mock.Anything).
+			Run(func(args mock.Arguments) { recordMark(args.Get(2).(*filters.LocalFilter)) }).
+			Return(nil, nil, nil).Maybe()
+		shard.On("ObjectVectorSearch", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything,
+			mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			Run(func(args mock.Arguments) { recordMark(args.Get(5).(*filters.LocalFilter)) }).
+			Return(nil, nil, nil).Maybe()
+		idx.shards.Store(name, shard)
+		t.Cleanup(func() { idx.shards.LoadAndDelete(name) })
+	}
+
+	searches := []struct {
+		name string
+		run  func(t *testing.T, filter *filters.LocalFilter) error
+	}{
+		{"objectSearchByShard", func(t *testing.T, filter *filters.LocalFilter) error {
+			_, _, err := idx.objectSearchByShard(t.Context(), 10, filter, nil, nil, nil,
+				additional.Properties{}, "", plan, nil)
+			return err
+		}},
+		{"objectVectorSearch", func(t *testing.T, filter *filters.LocalFilter) error {
+			_, _, err := idx.objectVectorSearch(t.Context(), []models.Vector{[]float32{1, 2, 3}},
+				[]string{""}, 0, 10, filter, nil, nil, additional.Properties{}, nil, "", nil, nil)
+			return err
+		}},
+	}
+	local := func(shard string) types.Replica { return types.Replica{ShardName: shard, NodeName: localNode} }
+	remote := func(shard string) types.Replica {
+		return types.Replica{ShardName: shard, NodeName: "other-node", HostAddr: "remote-host"}
+	}
+	plans := []struct {
+		name       string
+		replicas   []types.Replica
+		wantShared bool
+		wantLocal  int
+		// The remote shards exist in no schema, so their searches fail. The group has no
+		// context and Wait returns after every goroutine, so every local shard still runs.
+		wantRemoteErr bool
+	}{
+		{"two local shards", []types.Replica{local("local1"), local("local2")}, true, 2, false},
+		{"one local shard", []types.Replica{local("local1")}, false, 1, false},
+		{"one local and one remote shard", []types.Replica{local("local1"), remote("remote1")}, false, 1, true},
+		{"remote shards only", []types.Replica{remote("remote1"), remote("remote2")}, false, 0, true},
+	}
+
+	for _, search := range searches {
+		for _, tt := range plans {
+			t.Run(search.name+"/"+tt.name, func(t *testing.T) {
+				plan = types.ReadRoutingPlan{
+					LocalHostname: localNode,
+					ReplicaSet:    types.ReadReplicaSet{Replicas: tt.replicas},
+				}
+				seen = nil
+				value := &filters.Value{}
+				err := search.run(t, &filters.LocalFilter{Root: &filters.Clause{Value: value}})
+				if tt.wantRemoteErr {
+					require.ErrorContains(t, err, "no physical shard")
+				} else {
+					require.NoError(t, err)
+				}
+
+				require.Equal(t, tt.wantShared, value.ContainsHashesShared())
+				require.Len(t, seen, tt.wantLocal)
+				for _, shared := range seen {
+					require.Equal(t, tt.wantShared, shared, "a local shard searched with the wrong mark")
+				}
+			})
+		}
 	}
 }

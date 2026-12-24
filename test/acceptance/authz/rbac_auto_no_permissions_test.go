@@ -76,10 +76,9 @@ func TestAuthzAllEndpointsNoPermissionDynamically(t *testing.T) {
 		// close, POST=JSON-RPC envelope), not RBAC-gated resources. Authz runs per
 		// tool-call inside the JSON-RPC handler. RBAC is covered in mcp_test.go.
 		"/mcp",
-		// TODO: these leak status (404 for aliases, 501 for replication) before
-		// authz runs, so a caller without permission learns the resource exists.
-		// Fix by moving authz to the top of each handler, then drop these entries.
-		"/aliases/{aliasName}",
+		// TODO: these leak status (501 for replication) before authz runs, so a
+		// caller without permission learns the resource exists. Fix by moving
+		// authz to the top of each handler, then drop these entries.
 		"/replication/replicate",
 		"/replication/replicate/force-delete",
 		"/replication/replicate/list",
@@ -97,11 +96,10 @@ func TestAuthzAllEndpointsNoPermissionDynamically(t *testing.T) {
 		"/namespaces/{namespace_id}/resume",
 	}
 
-	// These leak 404 on a non-existent backup ID because the meta is read
-	// before class-aware authz runs. RBAC for them is covered in backups_test.go.
+	// Restore leaks 404 on a non-existent backup ID because the meta is read
+	// before class-aware authz runs. RBAC for restore is covered in backups_test.go.
 	ignoreEndpointMethods := map[string]map[string]bool{
-		"/backups/{backend}/{id}":         {http.MethodGet: true},
-		"/backups/{backend}/{id}/restore": {http.MethodGet: true, http.MethodPost: true},
+		"/backups/{backend}/{id}/restore": {http.MethodPost: true},
 	}
 
 	ignoreGetAll := []string{

@@ -13,6 +13,7 @@ package authz
 
 import (
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/weaviate/weaviate/usecases/auth/authentication"
@@ -29,6 +30,9 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
+	"github.com/weaviate/weaviate/usecases/config"
 )
 
 func TestGetRolesForUserSuccess(t *testing.T) {
@@ -501,6 +505,45 @@ func TestGetRolesForUser_OwnUserSelfReadBypass(t *testing.T) {
 			assert.IsType(t, tt.wantStatus, res)
 		})
 	}
+}
+
+// TestGetRolesForUser_PlaceholderUserReadsNoRoles runs both role-read endpoints
+// against a real rbac.Manager. A user reading its own roles skips Authorize, so only
+// RolesToShow can hide the custom roles assigned to db:wv_internal_empty.
+func TestGetRolesForUser_PlaceholderUserReadsNoRoles(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	apiKeys := config.StaticAPIKey{Enabled: true, Users: []string{conv.InternalPlaceHolder}}
+	m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
+		config.Authentication{APIKey: apiKeys}, false, nil, logger)
+	require.NoError(t, err)
+	require.NoError(t, m.CreateRolesPermissions(map[string][]authorization.Policy{
+		"finance-reader": {{Resource: authorization.CollectionsMetadata("Invoices")[0], Verb: authorization.READ, Domain: authorization.SchemaDomain}},
+	}))
+	h := &authZHandlers{authorizer: m, controller: rbacController{m}, logger: logger, apiKeysConfigs: apiKeys}
+	principal := &models.Principal{Username: conv.InternalPlaceHolder, UserType: models.UserTypeInputDb}
+
+	t.Run("by user type", func(t *testing.T) {
+		truep := true
+		res := h.getRolesForUser(authz.GetRolesForUserParams{
+			ID:               conv.InternalPlaceHolder,
+			UserType:         string(models.UserTypeInputDb),
+			IncludeFullRoles: &truep,
+			HTTPRequest:      req,
+		}, principal)
+		parsed, ok := res.(*authz.GetRolesForUserOK)
+		require.True(t, ok, "got %T", res)
+		assert.Empty(t, parsed.Payload)
+	})
+
+	t.Run("deprecated", func(t *testing.T) {
+		res := h.getRolesForUserDeprecated(authz.GetRolesForUserDeprecatedParams{
+			ID:          conv.InternalPlaceHolder,
+			HTTPRequest: req,
+		}, principal)
+		parsed, ok := res.(*authz.GetRolesForUserDeprecatedOK)
+		require.True(t, ok, "got %T", res)
+		assert.Empty(t, parsed.Payload)
+	})
 }
 
 // TestGetRolesForUserDeprecated_DisabledOnNamespacesEnabled — the deprecated

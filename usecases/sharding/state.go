@@ -43,6 +43,21 @@ type State struct {
 	localNodeName string // TODO: localNodeName is static it is better to store just once
 }
 
+// ValidateShardNames rejects a physical shard whose map key or name is not a
+// valid tenant name. A shard's name is its directory under the index, so a
+// state read from a backup must pass this before any of it is applied.
+func (s *State) ValidateShardNames() error {
+	for key, physical := range s.Physical {
+		if err := schema.ValidateTenantName(key); err != nil {
+			return fmt.Errorf("shard %q: %w", key, err)
+		}
+		if err := schema.ValidateTenantName(physical.Name); err != nil {
+			return fmt.Errorf("shard %q: %w", physical.Name, err)
+		}
+	}
+	return nil
+}
+
 // MigrateFromOldFormat checks if the old (pre-v1.17) format was used and
 // migrates it into the new format for backward-compatibility with all classes
 // created before v1.17
@@ -601,27 +616,18 @@ func (s *State) initVirtual() {
 // want to support dynamic sharding, we need to come up with something better
 // than this
 func (s *State) distributeVirtualAmongPhysical() {
-	ids := make([]string, len(s.Virtual))
-	for i, v := range s.Virtual {
-		ids[i] = v.Name
-	}
-
-	rand.Shuffle(len(s.Virtual), func(a, b int) {
-		ids[a], ids[b] = ids[b], ids[a]
-	})
-
 	physicalIDs := make([]string, 0, len(s.Physical))
 	for name := range s.Physical {
 		physicalIDs = append(physicalIDs, name)
 	}
 
-	for i, vid := range ids {
+	for i, vi := range rand.Perm(len(s.Virtual)) {
 		pickedPhysical := physicalIDs[i%len(physicalIDs)]
 
-		virtual := s.VirtualByName(vid)
+		virtual := &s.Virtual[vi]
 		virtual.AssignedToPhysical = pickedPhysical
 		physical := s.Physical[pickedPhysical]
-		physical.OwnsVirtual = append(physical.OwnsVirtual, vid)
+		physical.OwnsVirtual = append(physical.OwnsVirtual, virtual.Name)
 		physical.OwnsPercentage += virtual.OwnsPercentage
 		s.Physical[pickedPhysical] = physical
 	}
@@ -639,16 +645,14 @@ func (s *State) VirtualByName(name string) *Virtual {
 	return nil
 }
 
+// virtualByToken relies on s.Virtual being sorted by Upper, which initVirtual
+// has guaranteed since virtual shards were introduced.
 func (s *State) virtualByToken(token uint64) *Virtual {
-	for i := range s.Virtual {
-		if token > s.Virtual[i].Upper {
-			continue
-		}
-
-		return &s.Virtual[i]
+	i := sort.Search(len(s.Virtual), func(i int) bool { return s.Virtual[i].Upper >= token })
+	if i == len(s.Virtual) {
+		return &s.Virtual[0]
 	}
-
-	return &s.Virtual[0]
+	return &s.Virtual[i]
 }
 
 const shardNameChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"

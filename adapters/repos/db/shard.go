@@ -50,6 +50,7 @@ import (
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/file"
@@ -121,8 +122,8 @@ type ShardLike interface {
 	// against the halt watchdog. No-op on unhalted shards.
 	MayResetTransferInactivityTimer()
 	initPropertyBuckets(ctx context.Context, eg *enterrors.ErrorGroupWrapper, lazyLoadSegments bool, props ...*models.Property)
-	// payloadReads must be non-nil; the sweep cost accrues there instead of being logged per call.
-	updatePropertyBuckets(ctx context.Context, eg *enterrors.ErrorGroupWrapper, property *models.Property, payloadReads *atomic.Int64)
+	// counts must be non-nil; the sweep cost accrues there instead of being logged per call.
+	updatePropertyBuckets(ctx context.Context, eg *enterrors.ErrorGroupWrapper, property *models.Property, counts *migrationSweepCounts)
 	CreateBackupSnapshot(ctx context.Context, sd *backup.ShardDescriptor, stagingRoot string, gate reindexGate) ([]string, error)
 	CreateReplicaSnapshot(ctx context.Context, stagingRoot string) ([]string, error)
 	ListReplicaSnapshotFiles(ctx context.Context, stagingRoot string) ([]string, error)
@@ -159,6 +160,7 @@ type ShardLike interface {
 	isReadOnly() error
 	pathLSM() string
 	migrationRecordStore() *MigrationRecordStore
+	migrationMirrorRegistry() *migrationMirrorRegistry
 
 	commitReplication(context.Context, string) interface{}
 	abortReplication(context.Context, string) replica.SimpleResponse
@@ -175,7 +177,6 @@ type ShardLike interface {
 	addJobToQueue(job job)
 	batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) error
 	putObjectLSM(ctx context.Context, object *storobj.Object, idBytes []byte) (objectInsertStatus, error)
-	mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument, idBytes []byte) (mutableMergeResult, error)
 	updatePropertySpecificIndices(ctx context.Context, object *storobj.Object, status objectInsertStatus) error
 	updateVectorIndexIgnoreDelete(ctx context.Context, vector []float32, status objectInsertStatus) error
 	updateVectorIndexesIgnoreDelete(ctx context.Context, vectors map[string][]float32, status objectInsertStatus) error
@@ -376,28 +377,14 @@ type Shard struct {
 	// query?" answer that gates whether the query path can route range
 	// queries to the local rangeable bucket.
 	//
-	// True means the local rangeable bucket has all the data for this
-	// property — either the property was created with
-	// IndexRangeFilters=true (no migration ever ran) or an
-	// enable-rangeable / repair-rangeable migration completed locally
-	// (markTidied fired in [runtimeSwap]).
-	//
-	// False means the rangeable bucket is mid-migration on THIS replica:
-	// a PreReindexHook created an empty main bucket but the per-shard
-	// runtimeSwap that prepends ingest+reindex segments into it hasn't
-	// run yet on this node.
-	//
 	// repair-rangeable is where the false earns its keep: it runs with
 	// the cluster-wide flag already true, so only this entry keeps range
 	// queries off the empty bucket until the local swap catches up.
-	//
-	// Read on every range-filter query plan, so kept under a fast
-	// RWMutex rather than a sync.Map. Default value (missing key)
-	// returns true via IsRangeableLocallyReady — at shard init we
-	// pessimistically set false for any in-flight migration tracker
-	// found on disk, and the post-tidy hook flips it back to true.
 	rangeableLocalReadyMu sync.RWMutex
 	rangeableLocalReady   map[string]bool
+
+	// Shard-wide because an unreadable migration record names no property.
+	rangeableUndecidable atomic.Bool
 
 	// Bridges this shard's bucket swap and the cluster-wide schema flip: a
 	// write in that window is otherwise lost (weaviate/etienne-claude-issues#449).
@@ -407,12 +394,6 @@ type Shard struct {
 	cycleCallbacks *shardCycleCallbacks
 	bitmapFactory  *roaringset.BitmapFactory
 	bitmapBufPool  roaringset.BitmapBufPool
-	// docIDPruneWatermark is the doc id counter read at shard init. Every id below it
-	// is written or dead forever, so a scan that finds no object row for it may drop it
-	// from the doc id universe. An id at or above it may belong to an insert that has
-	// allocated the id and not yet written the row; dropping that one would hide a live
-	// object from every deny-list filter until the next shard init.
-	docIDPruneWatermark uint64
 	// unreadableRowSampler rate-limits FindUUIDs' warning about rows with no readable id.
 	// Such a row is never pruned or deleted, so every later call would warn about it again.
 	unreadableRowSampler *logrusext.Sampler
@@ -448,6 +429,10 @@ type Shard struct {
 	propertyValueIndexCallbacksMu sync.Mutex
 
 	migrationRecords *MigrationRecordStore
+
+	migrationMirrors migrationMirrorRegistry
+	// Held by the retry goroutine, not its caller, so a lift arriving during a stuck retry is refused.
+	liftRetry sync.Mutex
 	// stores names of properties that are searchable and use buckets of
 	// inverted strategy. for such properties delta analyzer should avoid
 	// computing delta between previous and current values of properties
@@ -458,6 +443,9 @@ type Shard struct {
 
 	// shutdownRequested marks shard as requested for shutdown
 	shutdownRequested atomic.Bool
+	// report is the one the last Shutdown call carried in its ctx.
+	// performShutdown records into it, also when refCountSub runs it.
+	report atomic.Pointer[shutdownreport.Report]
 	// dropRequested marks shard as requested for drop.
 	dropRequested atomic.Bool
 
@@ -505,19 +493,18 @@ func vectorIndexID(targetVector string) string {
 	return helpers.VectorIndexIDForTarget(targetVector)
 }
 
-// uuidToIdLockPoolId computes a lock pool id for a given uuid. The lock pool
-// is used to synchronize access to the same uuid. The pool size is fixed and
-// defined by IdLockPoolSize.
-// The function uses the XOR of the two halves of the UUID to ensure a good
-// distribution of UUIDs to lock pool ids. This helps to minimize lock
-// contention when multiple goroutines are accessing different UUIDs.
-// The result is then taken modulo the pool size to ensure it fits within the
-// bounds of the lock pool array.
+// uuidToIdLockPoolId maps a uuid to its slot in the docIdLock pool. The bits
+// are mixed before the modulo: structured uuids (sequential, v7) vary mostly
+// in bits a plain modulo drops, which would put them all on a few locks.
 func (s *Shard) uuidToIdLockPoolId(uuidBytes []byte) uint {
-	lo := binary.LittleEndian.Uint64(uuidBytes[:8])
-	hi := binary.LittleEndian.Uint64(uuidBytes[8:16])
-
-	return uint((lo ^ hi) % IdLockPoolSize)
+	x := binary.LittleEndian.Uint64(uuidBytes[:8]) ^ binary.LittleEndian.Uint64(uuidBytes[8:16])
+	// murmur3 fmix64 finalizer
+	x ^= x >> 33
+	x *= 0xff51afd7ed558ccd
+	x ^= x >> 33
+	x *= 0xc4ceb9fe1a85ec53
+	x ^= x >> 33
+	return uint(x % IdLockPoolSize)
 }
 
 // noopCallback is passed to VectorIndex.UpdateUserConfig, which invokes the
@@ -676,27 +663,6 @@ func (s *Shard) isFallbackToSearchable() bool {
 // IsRangeableLocallyReady reports whether this shard's local rangeable
 // bucket for the given property is fully populated and safe to query.
 // See [rangeableLocalReady] for the full rationale.
-//
-// Returns true when:
-//   - The per-shard map has an explicit `true` entry. Set by
-//     [setRangeableLocallyReady] after a local
-//     enable-rangeable / repair-rangeable migration's swap completes
-//     (markTidied + OnMigrationComplete), OR
-//   - There is no explicit entry in the map AND the rangeable bucket
-//     for this prop exists in the LSM store. This covers native
-//     rangeable props (created with IndexRangeFilters=true, bucket
-//     populated on initial import) and props whose migrations
-//     completed before this shard restarted (the per-shard map is
-//     in-memory only and starts empty).
-//
-// Returns false when:
-//   - The per-shard map has an explicit `false` entry (set by the
-//     migration's PreReindexHook), OR
-//   - There is no explicit entry AND the rangeable bucket does not exist in
-//     the LSM store yet. repair-rangeable runs with `IndexRangeFilters`
-//     already true, so between this replica joining the task and its
-//     PreReindexHook firing the query path would otherwise look up a bucket
-//     that isn't there and fail with "bucket for prop %s not found".
 func (s *Shard) IsRangeableLocallyReady(propName string) bool {
 	s.rangeableLocalReadyMu.RLock()
 	if s.rangeableLocalReady != nil {
@@ -706,6 +672,10 @@ func (s *Shard) IsRangeableLocallyReady(propName string) bool {
 		}
 	}
 	s.rangeableLocalReadyMu.RUnlock()
+
+	if s.rangeableUndecidable.Load() {
+		return false
+	}
 
 	// Default: ready iff the rangeable bucket physically exists in the
 	// store. Cheap (a map lookup under bucketAccessLock.RLock in
@@ -817,6 +787,10 @@ func (s *Shard) retirePropertyOverlay(propName, indexType string) {
 	}
 	s.propertyOverlayMu.Lock()
 	defer s.propertyOverlayMu.Unlock()
+	s.retirePropertyOverlayLocked(propName, indexType)
+}
+
+func (s *Shard) retirePropertyOverlayLocked(propName, indexType string) {
 	entry, ok := s.propertyOverlay[propName]
 	if !ok {
 		return
@@ -915,47 +889,6 @@ func bucketKeyPropertyNull(isNull bool) ([]byte, error) {
 // Activity score for read and write
 func (s *Shard) Activity() (int32, int32) {
 	return s.activityTrackerRead.Load(), s.activityTrackerWrite.Load()
-}
-
-// registerAddToPropertyValueIndex appends callback to the folded write-path
-// snapshot and returns a disarm func that REMOVES it again (by id, copy-on-write
-// under the mutex). Removing rather than flagging keeps the slice bounded: the
-// backup-window migration path (re)registers a pair per run, so a
-// flag-and-keep disarm would leak one entry per migration onto the hot path for
-// the life of the shard. Disarm is idempotent — a second call finds no matching
-// id and no-ops.
-func (s *Shard) registerAddToPropertyValueIndex(callback onAddToPropertyValueIndex) func() {
-	var id uint64
-	s.mutatePropValueIndexState(func(cur propValueIndexState) propValueIndexState {
-		id = cur.nextCallbackID
-		cur.nextCallbackID++
-		cur.add = appendAddCallback(cur.add, id, callback)
-		return cur
-	})
-
-	return func() {
-		s.mutatePropValueIndexState(func(cur propValueIndexState) propValueIndexState {
-			cur.add = removeAddCallback(cur.add, id)
-			return cur
-		})
-	}
-}
-
-func (s *Shard) registerDeleteFromPropertyValueIndex(callback onDeleteFromPropertyValueIndex) func() {
-	var id uint64
-	s.mutatePropValueIndexState(func(cur propValueIndexState) propValueIndexState {
-		id = cur.nextCallbackID
-		cur.nextCallbackID++
-		cur.del = appendDeleteCallback(cur.del, id, callback)
-		return cur
-	})
-
-	return func() {
-		s.mutatePropValueIndexState(func(cur propValueIndexState) propValueIndexState {
-			cur.del = removeDeleteCallback(cur.del, id)
-			return cur
-		})
-	}
 }
 
 // AnyActiveMovement reports whether a replica movement is in flight for this shard.

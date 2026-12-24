@@ -28,10 +28,12 @@ import (
 	"github.com/weaviate/weaviate/entities/errorcompounder"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/sentry"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config/parser"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/license"
+	shardingcfg "github.com/weaviate/weaviate/usecases/sharding/config"
 )
 
 const (
@@ -77,7 +79,7 @@ const (
 	DefaultReplicationEngineFileCopyWorkers   = 10
 	DefaultReplicationEngineFileCopyChunkSize = 1 * 1024 * 1024 // 1 MB
 
-	DefaultMaxShardingCount = 512
+	DefaultMaxShardingCount = shardingcfg.MaxDesiredCount
 
 	DefaultTransferInactivityTimeout = 5 * time.Minute
 	DefaultHaltForTransferTimeout    = time.Hour
@@ -247,6 +249,51 @@ func FromEnv(config *Config) error {
 		DefaultHaltForTransferTimeout,
 	)
 	if err != nil {
+		return err
+	}
+
+	if err := parseNonNegativeDuration("SHUTDOWN_HEARTBEAT_AFTER",
+		func(val time.Duration) { config.ShutdownLog.HeartbeatAfter = val },
+		shutdownreport.DefaultHeartbeatAfter,
+	); err != nil {
+		return err
+	}
+	// A typo such as 1ms for 1m would log a heartbeat line every millisecond.
+	if err := parseDurationVerify("SHUTDOWN_HEARTBEAT_INTERVAL",
+		func(val time.Duration) { config.ShutdownLog.HeartbeatInterval = val },
+		shutdownreport.DefaultHeartbeatInterval,
+		func(d time.Duration) error {
+			if d < time.Second {
+				return fmt.Errorf("SHUTDOWN_HEARTBEAT_INTERVAL must be a duration of at least 1s. Got: %v", d)
+			}
+			return nil
+		},
+	); err != nil {
+		return err
+	}
+	thresholds := shutdownreport.DefaultThresholds()
+	if err := parsePositiveDuration("SHUTDOWN_SLOW_LOG_CLIENT_DRAIN_THRESHOLD",
+		func(val time.Duration) { config.ShutdownLog.Thresholds.ClientDrain = val },
+		thresholds.ClientDrain,
+	); err != nil {
+		return err
+	}
+	if err := parsePositiveDuration("SHUTDOWN_SLOW_LOG_INTERNAL_CLOSE_THRESHOLD",
+		func(val time.Duration) { config.ShutdownLog.Thresholds.InternalClose = val },
+		thresholds.InternalClose,
+	); err != nil {
+		return err
+	}
+	if err := parsePositiveDuration("SHUTDOWN_SLOW_LOG_DB_THRESHOLD",
+		func(val time.Duration) { config.ShutdownLog.Thresholds.DB = val },
+		thresholds.DB,
+	); err != nil {
+		return err
+	}
+	if err := parsePositiveDuration("SHUTDOWN_SLOW_LOG_TOTAL_THRESHOLD",
+		func(val time.Duration) { config.ShutdownLog.Thresholds.Total = val },
+		thresholds.Total,
+	); err != nil {
 		return err
 	}
 
@@ -528,15 +575,17 @@ func FromEnv(config *Config) error {
 		config.AvoidMmap = true
 	}
 
-	if v := os.Getenv("PERSISTENCE_LSM_MAX_SEGMENT_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
-		if err != nil {
-			return fmt.Errorf("parse PERSISTENCE_LSM_MAX_SEGMENT_SIZE: %w", err)
-		}
-
-		config.Persistence.LSMMaxSegmentSize = parsed
-	} else {
-		config.Persistence.LSMMaxSegmentSize = DefaultPersistenceLSMMaxSegmentSize
+	lsmMaxSegmentSize := configRuntime.ByteSize(DefaultPersistenceLSMMaxSegmentSize)
+	if config.Persistence.LSMMaxSegmentSize != nil {
+		lsmMaxSegmentSize = config.Persistence.LSMMaxSegmentSize.Get()
+	}
+	if err := parser.ParseDynamicByteSizeWithValidation("PERSISTENCE_LSM_MAX_SEGMENT_SIZE",
+		lsmMaxSegmentSize,
+		parser.ValidateByteSizeGreaterThanEqual0,
+		func(val *configRuntime.DynamicValue[configRuntime.ByteSize]) {
+			config.Persistence.LSMMaxSegmentSize = val
+		}); err != nil {
+		return err
 	}
 
 	if err := parseNonNegativeInt(
@@ -560,7 +609,7 @@ func FromEnv(config *Config) error {
 	}
 
 	if v := os.Getenv("PERSISTENCE_MIN_MMAP_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
+		parsed, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("parse PERSISTENCE_MIN_MMAP_SIZE: %w", err)
 		}
@@ -587,7 +636,7 @@ func FromEnv(config *Config) error {
 	}
 
 	if v := os.Getenv("PERSISTENCE_MAX_REUSE_WAL_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
+		parsed, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("parse PERSISTENCE_MAX_REUSE_WAL_SIZE: %w", err)
 		}
@@ -606,7 +655,7 @@ func FromEnv(config *Config) error {
 	}
 
 	if v := os.Getenv("PERSISTENCE_HNSW_MAX_LOG_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
+		parsed, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("parse PERSISTENCE_HNSW_MAX_LOG_SIZE: %w", err)
 		}
@@ -669,23 +718,32 @@ func FromEnv(config *Config) error {
 	); err != nil {
 		return err
 	}
-	if defaultShardingCount > DefaultMaxShardingCount {
-		return fmt.Errorf("DEFAULT_SHARDING_COUNT must be <= %d, got %d",
-			DefaultMaxShardingCount, defaultShardingCount)
+	// Validates the startup value and, via SetValue, runtime overrides.
+	defaultShardingCountDV, err := configRuntime.NewDynamicValueWithValidation(defaultShardingCount, func(v int) error {
+		if v < 0 || v > DefaultMaxShardingCount {
+			return fmt.Errorf("DEFAULT_SHARDING_COUNT must be between 0 and %d, got %d", DefaultMaxShardingCount, v)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	config.DefaultShardingCount = configRuntime.NewDynamicValue(defaultShardingCount)
-
-	if entcfg.Enabled(os.Getenv("INDEX_RANGEABLE_IN_MEMORY")) {
-		config.Persistence.IndexRangeableInMemory = true
-	}
+	config.DefaultShardingCount = defaultShardingCountDV
 
 	if v := strings.TrimSpace(os.Getenv(indexRangeableInMemoryEnv)); v != "" {
-		all, props, err := parseIndexRangeableInMemory(cptParser, v)
+		props, err := parseIndexRangeableInMemory(cptParser, v)
 		if err != nil {
 			return err
 		}
-		config.Persistence.IndexRangeableInMemory = all
 		config.Persistence.IndexRangeableInMemoryProps = props
+	}
+
+	if v := strings.TrimSpace(os.Getenv(indexFilterableMMapEnv)); v != "" {
+		props, err := parseIndexCollectionProps(cptParser, indexFilterableMMapEnv, v)
+		if err != nil {
+			return err
+		}
+		config.Persistence.IndexFilterableMMapProps = props
 	}
 
 	if err := parseInt(
@@ -798,7 +856,7 @@ func FromEnv(config *Config) error {
 	}
 
 	if v := os.Getenv("BACKUP_MIN_CHUNK_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
+		parsed, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("parse BACKUP_MIN_CHUNK_SIZE: %w", err)
 		}
@@ -809,7 +867,7 @@ func FromEnv(config *Config) error {
 	}
 
 	if v := os.Getenv("BACKUP_CHUNK_TARGET_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
+		parsed, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("parse BACKUP_CHUNK_TARGET_SIZE: %w", err)
 		}
@@ -820,7 +878,7 @@ func FromEnv(config *Config) error {
 	}
 
 	if v := os.Getenv("BACKUP_SPLIT_FILE_SIZE"); v != "" {
-		parsed, err := parseResourceString(v)
+		parsed, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("parse BACKUP_SPLIT_FILE_SIZE: %w", err)
 		}
@@ -835,6 +893,19 @@ func FromEnv(config *Config) error {
 		parser.ValidateIntGreaterThan0,
 		func(val *configRuntime.DynamicValue[int]) { config.Backup.MaxIndividualFiles = val }); err != nil {
 		return err
+	}
+
+	if err := parser.ParseDynamicDurationWithValidation("BACKUP_DEDUPE_CONVERGENCE_TIMEOUT",
+		DefaultBackupDedupeConvergenceTimeout,
+		validateBackupDedupeConvergenceTimeout,
+		func(val *configRuntime.DynamicValue[time.Duration]) { config.Backup.DedupeConvergenceTimeout = val }); err != nil {
+		return err
+	}
+
+	if v, ok := os.LookupEnv("BACKUP_DEDUPE_ENABLED"); ok {
+		config.Backup.DedupeEnabled = configRuntime.NewDynamicValue(entcfg.Enabled(v))
+	} else if config.Backup.DedupeEnabled == nil {
+		config.Backup.DedupeEnabled = configRuntime.NewDynamicValue(false)
 	}
 
 	if entcfg.Enabled(os.Getenv("BACKUP_SKIP_ACCESS_CHECK")) {
@@ -1139,6 +1210,9 @@ func FromEnv(config *Config) error {
 	}
 
 	config.DisableGraphQL = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_GRAPHQL")))
+	config.DisableObjectIDEndpointsWithoutClass = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_OBJECT_ID_ENDPOINTS_WITHOUT_CLASS")))
+	config.DisableObjectsListWithoutClass = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_OBJECTS_LIST_WITHOUT_CLASS")))
+	config.DisableMultiTargetReferencesWithoutClass = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_MULTI_TARGET_REFERENCES_WITHOUT_CLASS")))
 	licenseState, err := resolveLicenseState()
 	if err != nil {
 		return err
@@ -1179,6 +1253,7 @@ func FromEnv(config *Config) error {
 	}
 
 	config.Replication.AsyncReplicationDisabled = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("ASYNC_REPLICATION_DISABLED")))
+	config.Replication.AsyncReplicationInMaintenanceEnabled = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("ASYNC_REPLICATION_IN_MAINTENANCE_ENABLED")))
 
 	if v := os.Getenv("REPLICA_MOVEMENT_ENABLED"); v != "" {
 		config.ReplicaMovementEnabled = entcfg.Enabled(v)
@@ -1403,6 +1478,10 @@ func FromEnv(config *Config) error {
 		config.DisableTelemetry = true
 	}
 
+	if v := os.Getenv("REDACT_INTERNALS"); v != "" {
+		config.RedactInternals = entcfg.Enabled(v)
+	}
+
 	// Telemetry URL override (useful for local development with telemetry dashboard)
 	if v := os.Getenv("TELEMETRY_URL"); v != "" {
 		config.TelemetryURL = v
@@ -1570,9 +1649,6 @@ func FromEnv(config *Config) error {
 		return err
 	}
 
-	// 0 = clean completed tasks on the next tick. Unsafe until the cluster is
-	// fully on the stamp version: a pre-stamp node still derives blockmax truth
-	// from the FINISHED task list, which GCing strands on a cold/unloaded shard.
 	if err = parseIntVerify(
 		"DISTRIBUTED_TASKS_COMPLETED_TASK_TTL_HOURS",
 		int(DefaultDistributedTasksCompletedTaskTTL.Hours()),
@@ -1632,7 +1708,7 @@ func FromEnv(config *Config) error {
 	envName := "QUERY_BITMAP_BUFS_MAX_MEMORY"
 	config.QueryBitmapBufsMaxMemory = DefaultQueryBitmapBufsMaxMemory
 	if v := os.Getenv(envName); v != "" {
-		bytes, err := parseResourceString(v)
+		bytes, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("%s: %w", envName, err)
 		}
@@ -1642,7 +1718,7 @@ func FromEnv(config *Config) error {
 	envName = "QUERY_BITMAP_BUFS_MAX_BUF_SIZE"
 	config.QueryBitmapBufsMaxBufSize = DefaultQueryBitmapBufsMaxBufSize
 	if v := os.Getenv(envName); v != "" {
-		bytes, err := parseResourceString(v)
+		bytes, err := entcfg.ParseResourceString(v)
 		if err != nil {
 			return fmt.Errorf("%s: %w", envName, err)
 		}
@@ -2030,13 +2106,33 @@ func parseIntVerify(envName string, defaultValue int, cb func(val int), verify f
 // pointer always get an initialized pointer. Callers that use DynamicValue treat a Get() result
 // of 0 as "fall through to the per-class or code default".
 func parsePositiveDuration(envName string, cb func(val time.Duration), defaultValue time.Duration) error {
+	return parseDurationVerify(envName, cb, defaultValue, func(d time.Duration) error {
+		if d <= 0 {
+			return fmt.Errorf("%s must be a duration greater than 0. Got: %v", envName, d)
+		}
+		return nil
+	})
+}
+
+func parseNonNegativeDuration(envName string, cb func(val time.Duration), defaultValue time.Duration) error {
+	return parseDurationVerify(envName, cb, defaultValue, func(d time.Duration) error {
+		if d < 0 {
+			return fmt.Errorf("%s must be a duration greater than or equal 0. Got: %v", envName, d)
+		}
+		return nil
+	})
+}
+
+func parseDurationVerify(envName string, cb func(val time.Duration), defaultValue time.Duration,
+	verify func(d time.Duration) error,
+) error {
 	if v := os.Getenv(envName); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return fmt.Errorf("parse %s as duration: %w", envName, err)
 		}
-		if d <= 0 {
-			return fmt.Errorf("%s must be a duration greater than 0. Got: %v", envName, d)
+		if err := verify(d); err != nil {
+			return err
 		}
 		cb(d)
 		return nil
@@ -2283,6 +2379,7 @@ func parseClusterConfig() (cluster.Config, error) {
 		BasicAuth: cluster.BasicAuth{
 			Username: basicAuthUsername,
 			Password: basicAuthPassword,
+			SendOnly: configRuntime.NewDynamicValue(false),
 		},
 	}
 
@@ -2311,52 +2408,66 @@ func parseClusterConfig() (cluster.Config, error) {
 	return cfg, nil
 }
 
-const indexRangeableInMemoryEnv = "INDEX_RANGEABLE_IN_MEMORY"
+const (
+	indexRangeableInMemoryEnv = "INDEX_RANGEABLE_IN_MEMORY"
+	indexFilterableMMapEnv    = "INDEX_FILTERABLE_MMAP"
+)
 
-// parseIndexRangeableInMemory reads INDEX_RANGEABLE_IN_MEMORY, which is either a
-// value [entcfg.Enabled] accepts or the "Col1:prop1,prop2;Col2:*" shape naming
-// the properties that get the index. [entcfg.Enabled] is asked first because
-// "True" matches [schema.ClassNameRegexCore]. A namespaced collection cannot be
-// named, since [schema.NamespaceSeparator] is the ":" a segment splits on.
+// parseIndexRangeableInMemory reads INDEX_RANGEABLE_IN_MEMORY as
+// parseIndexCollectionProps does, and also reads a value [entcfg.Enabled] accepts
+// as [AllCollections]. It asks first, since "True" matches [schema.ClassNameRegexCore].
 func parseIndexRangeableInMemory(p *collectionPropsTenantsParser, v string,
-) (all bool, props map[string][]string, err error) {
+) (map[string][]string, error) {
 	if entcfg.Enabled(v) {
-		return true, nil, nil
+		v = AllCollections
+	} else if v != AllCollections && !strings.ContainsAny(v, ":;") &&
+		!p.regexpCollection.MatchString(v) {
+		// Naming no collection leaves the index off, so "false" and "2" still start.
+		return nil, nil
 	}
-	// Naming no collection leaves the index off, so "false" and "2" still start.
-	if !strings.ContainsAny(v, ":;") && !p.regexpCollection.MatchString(v) {
-		return false, nil, nil
+	return parseIndexCollectionProps(p, indexRangeableInMemoryEnv, v)
+}
+
+// parseIndexCollectionProps parses v, the value of the variable env names, in the
+// shape "Col1:prop1,prop2;Col2:*" or "acme:Col1:prop1", or as [AllCollections] alone.
+func parseIndexCollectionProps(p *collectionPropsTenantsParser, env, v string,
+) (map[string][]string, error) {
+	if v == AllCollections {
+		return map[string][]string{AllCollections: {AllProperties}}, nil
 	}
 
 	cpts, err := p.parse(v)
 	if err != nil {
-		return false, nil, fmt.Errorf("parse %s as class with props: %w", indexRangeableInMemoryEnv, err)
+		return nil, fmt.Errorf("parse %s as class with props: %w", env, err)
 	}
 
-	// Refused rather than guessed at, since either reading costs memory for the
-	// life of the process. A tenant narrows nothing, because an index is built
-	// per shard. A bare collection means no properties to the reindex variable.
-	props = make(map[string][]string, len(cpts))
+	// A tenant is refused, since the setting is resolved per collection. A bare
+	// collection is refused rather than read as every property, since
+	// REINDEX_INDEXES_AT_STARTUP reads the same string as no properties.
+	props := make(map[string][]string, len(cpts))
 	for _, cpt := range cpts {
 		if len(cpt.Tenants) > 0 {
-			return false, nil, fmt.Errorf("%s takes no tenants, and %q names %d: the in-memory "+
-				"rangeable index is built per shard, so it covers every tenant of a "+
-				"collection or none", indexRangeableInMemoryEnv, cpt.Collection, len(cpt.Tenants))
+			return nil, fmt.Errorf("%s takes no tenants, and %q names %d: the setting "+
+				"applies to every shard, so it covers every tenant of a collection or none",
+				env, cpt.Collection, len(cpt.Tenants))
 		}
 		if len(cpt.Props) == 0 {
-			return false, nil, fmt.Errorf("%s names %q with no properties: list them, or write %q "+
-				"for every rangeable property it has", indexRangeableInMemoryEnv,
-				cpt.Collection, cpt.Collection+":"+AllProperties)
+			return nil, fmt.Errorf("%s names %q with no properties: list them, or write %q "+
+				"for every property it has", env, cpt.Collection, cpt.Collection+":"+AllProperties)
+		}
+		if err := validatePropNames(cpt.Props); err != nil {
+			return nil, fmt.Errorf("%s names %q: %w", env, cpt.Collection, err)
 		}
 		props[cpt.Collection] = cpt.Props
 	}
-	return false, props, nil
+	return props, nil
 }
 
 /*
-parses variable of format "colName1:propNames1:tenantNames1;colName2:propNames2:tenantNames2"
+parses variable of format "[ns1:]colName1:propNames1:tenantNames1;[ns2:]colName2:propNames2:tenantNames2"
 propNames = prop1,prop2,...
 tenantNames = tenant1,tenant2,...
+A first part matching the namespace name format is a namespace, e.g. "acme:ColName1:propName1".
 
 examples:
   - collection:
@@ -2371,6 +2482,8 @@ examples:
   - collection + tenants/shards:
     "ColName1::tenantName1"
     "ColName1::tenantName1,tenantName2;ColName2::tenantName3"
+  - namespaced collection, in any of the forms above:
+    "acme:ColName1:propName1"
 
 A property may be given as "*". Each consumer either reads it as every property
 of the collection or refuses it.
@@ -2379,10 +2492,15 @@ of the collection or refuses it.
 // property can be named this, so it is never ambiguous.
 const AllProperties = "*"
 
+// AllCollections, given as a whole value, stands for every property of every
+// collection, and is the key that value is stored under.
+const AllCollections = "*"
+
 type collectionPropsTenantsParser struct {
 	regexpCollection *regexp.Regexp
 	regexpProp       *regexp.Regexp
 	regexpTenant     *regexp.Regexp
+	regexpNamespace  *regexp.Regexp
 }
 
 func newCollectionPropsTenantsParser() *collectionPropsTenantsParser {
@@ -2390,7 +2508,8 @@ func newCollectionPropsTenantsParser() *collectionPropsTenantsParser {
 		regexpCollection: regexp.MustCompile(`^` + schema.ClassNameRegexCore + `$`),
 		regexpProp: regexp.MustCompile(`^(` + schema.PropertyNameRegex + `|` +
 			regexp.QuoteMeta(AllProperties) + `)$`),
-		regexpTenant: regexp.MustCompile(`^` + schema.ShardNameRegexCore + `$`),
+		regexpTenant:    regexp.MustCompile(`^` + schema.ShardNameRegexCore + `$`),
+		regexpNamespace: regexp.MustCompile(`^` + schema.NamespaceNameRegexCore + `$`),
 	}
 }
 
@@ -2428,7 +2547,24 @@ func (p *collectionPropsTenantsParser) parse(v string) ([]CollectionPropsTenants
 	return cpts, ec.ToError()
 }
 
+// parseSingle parses "[<namespace>:]<Collection>[:<props>[:<tenants>]]". The first part
+// is a namespace when it matches [schema.NamespaceNameRegexCore], which no collection
+// does, since a collection starts with an uppercase letter.
 func (p *collectionPropsTenantsParser) parseSingle(single string) (CollectionPropsTenants, error) {
+	first, rest, found := strings.Cut(single, schema.NamespaceSeparator)
+	if namespace := strings.TrimSpace(first); found && p.regexpNamespace.MatchString(namespace) {
+		cpt, err := p.parseUnqualified(rest)
+		if err != nil {
+			return cpt, fmt.Errorf("'%s' read as a namespace, since a collection starts "+
+				"with an uppercase letter: %w", namespace, err)
+		}
+		cpt.Collection = namespace + schema.NamespaceSeparator + cpt.Collection
+		return cpt, nil
+	}
+	return p.parseUnqualified(single)
+}
+
+func (p *collectionPropsTenantsParser) parseUnqualified(single string) (CollectionPropsTenants, error) {
 	split := strings.Split(single, ":")
 	empty := CollectionPropsTenants{}
 
@@ -2662,6 +2798,13 @@ func (c *Config) parseBatchStreamConfig() error {
 func validateBackupGCSConnPool(val int, setting string) error {
 	if val < 1 || val > MaxBackupGCSGRPCConnPool {
 		return fmt.Errorf("%s must be an integer between 1 and %d. Got: %v", setting, MaxBackupGCSGRPCConnPool, val)
+	}
+	return nil
+}
+
+func validateBackupDedupeConvergenceTimeout(val time.Duration) error {
+	if val < MinBackupDedupeConvergenceTimeout || val > MaxBackupDedupeConvergenceTimeout {
+		return fmt.Errorf("duration between %s and %s expected, got %s", MinBackupDedupeConvergenceTimeout, MaxBackupDedupeConvergenceTimeout, val)
 	}
 	return nil
 }

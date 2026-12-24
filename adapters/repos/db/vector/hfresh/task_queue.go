@@ -15,7 +15,6 @@ import (
 	"context"
 	"encoding/binary"
 	stderrors "errors"
-	"fmt"
 	"path/filepath"
 
 	"github.com/cespare/xxhash/v2"
@@ -75,12 +74,13 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	// create queue for analyze operations
 	aq, err := queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:               fmt.Sprintf("hfresh_analyze_queue_%s_%s", index.config.ShardName, index.config.ID),
+			ID:               queue.ShardQueueID("hfresh_analyze", index.config.ClassName, index.config.ShardName, index.config.ID),
 			Logger:           index.logger,
 			Scheduler:        index.scheduler,
 			Dir:              filepath.Join(index.config.RootPath, "analyze.queue.d"),
 			TaskDecoder:      &tq,
 			OnBatchProcessed: tq.OnBatchProcessed,
+			OnChunkRemoved:   tq.OnChunkRemoved,
 			ChunkSize:        analyzeTaskQueueChunkSize,
 		},
 	)
@@ -95,12 +95,13 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	// create queue for split operations
 	tq.splitQueue, err = queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:               fmt.Sprintf("hfresh_split_queue_%s_%s", index.config.ShardName, index.config.ID),
+			ID:               queue.ShardQueueID("hfresh_split", index.config.ClassName, index.config.ShardName, index.config.ID),
 			Logger:           index.logger,
 			Scheduler:        index.scheduler,
 			Dir:              filepath.Join(index.config.RootPath, "split.queue.d"),
 			TaskDecoder:      &tq,
 			OnBatchProcessed: tq.OnBatchProcessed,
+			OnChunkRemoved:   tq.OnChunkRemoved,
 			ChunkSize:        splitTaskQueueChunkSize,
 		},
 	)
@@ -115,12 +116,13 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	// create queue for reassign operations
 	tq.reassignQueue, err = queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:               fmt.Sprintf("hfresh_reassign_queue_%s_%s", index.config.ShardName, index.config.ID),
+			ID:               queue.ShardQueueID("hfresh_reassign", index.config.ClassName, index.config.ShardName, index.config.ID),
 			Logger:           index.logger,
 			Scheduler:        index.scheduler,
 			Dir:              filepath.Join(index.config.RootPath, "reassign.queue.d"),
 			TaskDecoder:      &tq,
 			OnBatchProcessed: tq.OnBatchProcessed,
+			OnChunkRemoved:   tq.OnChunkRemoved,
 			ChunkSize:        reassignTaskQueueChunkSize,
 		},
 	)
@@ -137,12 +139,13 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	// create queue for merge operations
 	tq.mergeQueue, err = queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:               fmt.Sprintf("hfresh_merge_queue_%s_%s", index.config.ShardName, index.config.ID),
+			ID:               queue.ShardQueueID("hfresh_merge", index.config.ClassName, index.config.ShardName, index.config.ID),
 			Logger:           index.logger,
 			Scheduler:        index.scheduler,
 			Dir:              filepath.Join(index.config.RootPath, "merge.queue.d"),
 			TaskDecoder:      &tq,
 			OnBatchProcessed: tq.OnBatchProcessed,
+			OnChunkRemoved:   tq.OnChunkRemoved,
 			ChunkSize:        mergeTaskQueueChunkSize,
 		},
 	)
@@ -157,11 +160,14 @@ func NewTaskQueue(index *HFresh, _ bucketRef) (*TaskQueue, error) {
 	return &tq, nil
 }
 
-func (tq *TaskQueue) Register() {
-	tq.scheduler.RegisterQueue(tq.analyzeQueue)
-	tq.scheduler.RegisterQueue(tq.splitQueue)
-	tq.scheduler.RegisterQueue(tq.reassignQueue)
-	tq.scheduler.RegisterQueue(tq.mergeQueue)
+func (tq *TaskQueue) Register() error {
+	for _, q := range []queue.Queue{tq.analyzeQueue, tq.splitQueue, tq.reassignQueue, tq.mergeQueue} {
+		err := tq.scheduler.RegisterQueue(q)
+		if err != nil {
+			return errors.Wrap(err, "register hfresh task queue")
+		}
+	}
+	return nil
 }
 
 func (tq *TaskQueue) Close(ctx context.Context) error {
@@ -295,13 +301,25 @@ func (tq *TaskQueue) EnqueueReassign(postingID uint64, vecID uint64) error {
 	return nil
 }
 
-// Flush the vector index after a batch is processed
-// and update pending metrics now that the queue sizes have been decremented.
-func (tq *TaskQueue) OnBatchProcessed() {
-	if err := tq.index.Flush(); err != nil {
-		tq.index.logger.WithError(err).Error("failed to flush vector index")
+// Flush the vector index after a batch is processed.
+// A non-nil error keeps the processed chunk on disk so the queue replays it
+// on a later cycle.
+func (tq *TaskQueue) OnBatchProcessed() error {
+	// postings live in the shard's buckets, and the centroid commit log must
+	// not reach the file before them
+	if tq.index.store != nil {
+		err := tq.index.store.WriteWALs()
+		if err != nil {
+			return err
+		}
 	}
 
+	return tq.index.Flush()
+}
+
+// OnChunkRemoved updates the pending metrics now that the queue sizes have
+// been decremented.
+func (tq *TaskQueue) OnChunkRemoved() {
 	tq.index.metrics.SetPendingAnalyzeTasks(tq.analyzeQueue.Size())
 	tq.index.metrics.SetPendingSplitTasks(tq.splitQueue.Size())
 	tq.index.metrics.SetPendingMergeTasks(tq.mergeQueue.Size())

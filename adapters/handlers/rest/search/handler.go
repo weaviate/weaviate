@@ -32,9 +32,11 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/models"
+	schemaEnt "github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/objects"
+	"github.com/weaviate/weaviate/usecases/queryadmission"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
@@ -266,6 +268,14 @@ func (h *Handler) logAPIError(op, collection string, apiErr *APIError) {
 		entry.Errorf("%s failed: %v", op, apiErr.Cause())
 		return
 	}
+
+	var precondition enterrors.ErrModulePrecondition
+	missingPrecondition := errors.As(apiErr.Cause(), &precondition)
+	overloaded := errors.Is(apiErr.Cause(), queryadmission.ErrOverloaded)
+	if missingPrecondition || overloaded {
+		entry.Warnf("%s rejected: %v", op, apiErr.Cause())
+		return
+	}
 	entry.Debugf("%s rejected: %v", op, apiErr.Cause())
 }
 
@@ -342,6 +352,15 @@ func (h *Handler) classGetterWithAuthz(ctx context.Context, principal *models.Pr
 				return nil, err
 			}
 			class = h.schemaReader.ReadOnlyClass(name)
+			// Storage ignores the tenant of a collection without multi-tenancy
+			// and reads all of it, e.g. as a reference target. The tenant check
+			// above still runs first, so a role without read_data on the tenant
+			// cannot learn whether the collection exists.
+			if tenant != "" && class != nil && !schemaEnt.MultiTenancyEnabled(class) {
+				if err := h.authorizer.Authorize(ctx, principal, authorization.READ, authorization.CollectionsData(name)...); err != nil {
+					return nil, err
+				}
+			}
 			authorizedCollections[classTenantName] = class
 		}
 		if class == nil {
@@ -364,10 +383,10 @@ const errClassNotFoundMarker = "could not find class"
 // errors.Is/As. This relies on the wrap chain staying %w/Wrapf (never
 // %v/%s), or the typed matches silently degrade to 500.
 //
-// ORDERING: ErrNoVectorizerModule (422), ErrSourceObjectNotFound (400),
-// ErrSourceObjectNoVector (422) and ErrDirtyReadOfDeletedObject (400) must
-// precede ErrQueryVectorization (500) — each arrives wrapped inside the
-// latter.
+// ORDERING: ErrNoVectorizerModule (422), ErrModulePrecondition (422),
+// ErrSourceObjectNotFound (400), ErrSourceObjectNoVector (422) and
+// ErrDirtyReadOfDeletedObject (400) must come before ErrQueryVectorization
+// (500), because each one arrives wrapped inside it.
 func statusFromError(err error) *APIError {
 	var forbidden autherrs.Forbidden
 	if errors.As(err, &forbidden) {
@@ -377,10 +396,15 @@ func statusFromError(err error) *APIError {
 	if errors.As(err, &rateLimit) {
 		return &APIError{Status: http.StatusTooManyRequests, Err: err}
 	}
+	if errors.Is(err, queryadmission.ErrOverloaded) {
+		// server too busy: answer 429 like GraphQL, logAPIError keeps the shard detail in log
+		return &APIError{Status: http.StatusTooManyRequests, Err: enterrors.NewErrRateLimit(), cause: err}
+	}
 
 	var (
 		multiTenancy  objects.ErrMultiTenancy
 		noVectorizer  enterrors.ErrNoVectorizerModule
+		precondition  enterrors.ErrModulePrecondition
 		srcNotFound   enterrors.ErrSourceObjectNotFound
 		srcNoVector   enterrors.ErrSourceObjectNoVector
 		dirtyRead     objects.ErrDirtyReadOfDeletedObject
@@ -401,6 +425,9 @@ func statusFromError(err error) *APIError {
 	case errors.As(err, &noVectorizer):
 		// must stay above ErrQueryVectorization (see func doc)
 		return &APIError{Status: http.StatusUnprocessableEntity, Err: err}
+	case errors.As(err, &precondition):
+		// the module's sentence only; the chain goes to the log
+		return &APIError{Status: http.StatusUnprocessableEntity, Err: precondition, cause: err}
 	case errors.As(err, &srcNotFound):
 		// near-object: the id names no object — a bad body value, like an
 		// unknown targetVector (must stay above ErrQueryVectorization)

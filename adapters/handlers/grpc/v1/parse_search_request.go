@@ -13,6 +13,7 @@ package v1
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
+	vectorIndex "github.com/weaviate/weaviate/entities/vectorindex/common"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/usecases/byteops"
 	additional2 "github.com/weaviate/weaviate/usecases/modulecomponents/additional"
@@ -275,7 +277,10 @@ func (p *Parser) Search(req *pb.SearchRequest, config *config.Config) (dto.GetPa
 				return dto.GetParams{}, fmt.Errorf("hybrid: only 1 vector supported, found %d vectors", len(hs.Vectors))
 			}
 		} else if len(hs.VectorBytes) > 0 {
-			vector = byteops.Fp32SliceFromBytes(hs.VectorBytes)
+			vector, err = byteops.Fp32SliceFromBytesChecked(hs.VectorBytes)
+			if err != nil {
+				return dto.GetParams{}, fmt.Errorf("hybrid: vector_bytes: %w", err)
+			}
 		} else if len(hs.Vector) > 0 {
 			vector = hs.Vector
 		}
@@ -448,6 +453,10 @@ func (p *Parser) Search(req *pb.SearchRequest, config *config.Config) (dto.GetPa
 			if mmr.Balance < 0 || mmr.Balance > 1 {
 				return dto.GetParams{}, errors.New("MMR balance must be between 0 and 1")
 			}
+			// the negated form also rejects NaN
+			if !(mmr.MinDistance >= 0) || math.IsInf(float64(mmr.MinDistance), 1) {
+				return dto.GetParams{}, errors.New("MMR min distance must be a finite number of at least 0")
+			}
 		}
 		selectionTargets := targetVectors
 		if len(selectionTargets) == 0 {
@@ -456,6 +465,10 @@ func (p *Parser) Search(req *pb.SearchRequest, config *config.Config) (dto.GetPa
 		for _, tv := range selectionTargets {
 			if isTargetVectorMultiVector(class, tv) {
 				return dto.GetParams{}, fmt.Errorf("MMR selection is not supported with multi-vector indexes (target vector %q)", tv)
+			}
+			// dot distances are negated products, so no fixed threshold separates near results
+			if mmr := out.Selection.MMR; mmr != nil && mmr.MinDistance > 0 && targetVectorDistance(class, tv) == vectorIndex.DistanceDot {
+				return dto.GetParams{}, fmt.Errorf("MMR min distance is not supported with the dot distance (target vector %q)", tv)
 			}
 		}
 	}
@@ -1359,7 +1372,10 @@ func parseNearVec(nv *pb.NearVector, targetVectors []string,
 			return nil, nil, fmt.Errorf("near_vector: only 1 vector supported, found %d vectors", len(nv.Vectors))
 		}
 	} else if len(nv.VectorBytes) > 0 {
-		vector = byteops.Fp32SliceFromBytes(nv.VectorBytes)
+		vector, err = byteops.Fp32SliceFromBytesChecked(nv.VectorBytes)
+		if err != nil {
+			return nil, nil, fmt.Errorf("near_vector: vector_bytes: %w", err)
+		}
 	} else if len(nv.Vector) > 0 {
 		vector = nv.Vector
 	}
@@ -1426,7 +1442,10 @@ func parseNearVec(nv *pb.NearVector, targetVectors []string,
 					return nil, nil, fmt.Errorf("near_vector: vector for targets: extract vectors[%v]: %w", i, err)
 				}
 			} else {
-				vectors[i] = byteops.Fp32SliceFromBytes(nv.VectorForTargets[i].VectorBytes)
+				vectors[i], err = byteops.Fp32SliceFromBytesChecked(nv.VectorForTargets[i].VectorBytes)
+				if err != nil {
+					return nil, nil, fmt.Errorf("near_vector: vector for target %s: vector_bytes: %w", nv.VectorForTargets[i].Name, err)
+				}
 			}
 		}
 	} else if nv.VectorPerTarget != nil {
@@ -1435,7 +1454,10 @@ func parseNearVec(nv *pb.NearVector, targetVectors []string,
 		}
 		for i, target := range targetVectorsTmp {
 			if vec, ok := nv.VectorPerTarget[target]; ok {
-				vectors[i] = byteops.Fp32SliceFromBytes(vec)
+				vectors[i], err = byteops.Fp32SliceFromBytesChecked(vec)
+				if err != nil {
+					return nil, nil, fmt.Errorf("near_vector: vector per target %s: %w", target, err)
+				}
 			} else {
 				var allNames []string
 				for k := range nv.VectorPerTarget {
@@ -1527,6 +1549,9 @@ func parseSelection(sel *pb.Selection) *searchparams.Selection {
 		if mmr.Balance != nil {
 			out.MMR.Balance = *mmr.Balance
 		}
+		if mmr.MinDistance != nil {
+			out.MMR.MinDistance = *mmr.MinDistance
+		}
 		return out
 	}
 	return nil
@@ -1599,7 +1624,11 @@ func extractVector(vector *pb.Vectors) (models.Vector, error) {
 	if vector != nil {
 		switch vector.Type {
 		case *pb.Vectors_VECTOR_TYPE_UNSPECIFIED.Enum(), *pb.Vectors_VECTOR_TYPE_SINGLE_FP32.Enum():
-			return byteops.Fp32SliceFromBytes(vector.VectorBytes), nil
+			out, err := byteops.Fp32SliceFromBytesChecked(vector.VectorBytes)
+			if err != nil {
+				return nil, fmt.Errorf("extract vector: %w", err)
+			}
+			return out, nil
 		case *pb.Vectors_VECTOR_TYPE_MULTI_FP32.Enum():
 			out, err := byteops.Fp32SliceOfSlicesFromBytes(vector.VectorBytes)
 			if err != nil {
@@ -1611,6 +1640,17 @@ func extractVector(vector *pb.Vectors) (models.Vector, error) {
 		}
 	}
 	return nil, fmt.Errorf("cannot extract vector: empty vectors")
+}
+
+func targetVectorDistance(class *models.Class, targetVector string) string {
+	indexConfig := class.VectorIndexConfig
+	if targetVector != "" {
+		indexConfig = class.VectorConfig[targetVector].VectorIndexConfig
+	}
+	if vc, ok := indexConfig.(schemaConfig.VectorIndexConfig); ok {
+		return vc.DistanceName()
+	}
+	return ""
 }
 
 func isTargetVectorMultiVector(class *models.Class, targetVector string) bool {

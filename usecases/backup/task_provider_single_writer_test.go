@@ -13,6 +13,7 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,17 +37,17 @@ import (
 const awaitingTicks = 5 + 2
 
 // completionScheduler runs a distributedtask scheduler over one backup task
-// served unchanged on every listing, and counts the proposals it makes.
+// that never changes, and counts the proposals it makes.
 type completionScheduler struct {
-	task      *distributedtask.Task
+	mgr       *distributedtask.Manager
 	listCalls atomic.Int32
 	finalized atomic.Int32
 	failed    atomic.Int32
 }
 
-func (c *completionScheduler) ListDistributedTasks(context.Context) (map[string][]*distributedtask.Task, error) {
+func (c *completionScheduler) UpdateTaskCopy(tc *distributedtask.TaskCopy) error {
 	c.listCalls.Add(1)
-	return map[string][]*distributedtask.Task{BackupTaskNamespace: {c.task.Clone()}}, nil
+	return c.mgr.UpdateTaskCopy(tc)
 }
 
 func (c *completionScheduler) MarkDistributedTaskFinalized(context.Context, string, string, uint64) error {
@@ -71,11 +72,15 @@ func startCompletionScheduler(t *testing.T, node string, provider *BackupTaskPro
 	for _, unitID := range []string{"node-1/Article", "node-1/Book", "node-2/Article"} {
 		task.Units[unitID] = &distributedtask.Unit{ID: unitID, Status: distributedtask.UnitStatusCompleted}
 	}
-	c := &completionScheduler{task: task}
 	logger, _ := test.NewNullLogger()
+	mgr := distributedtask.NewManager(distributedtask.ManagerParameters{Logger: logger})
+	snapshot, err := json.Marshal(map[string]map[string][]*distributedtask.Task{"tasks": {task.Namespace: {task}}})
+	require.NoError(t, err)
+	require.NoError(t, mgr.Restore(snapshot))
+	c := &completionScheduler{mgr: mgr}
 	s := distributedtask.NewScheduler(distributedtask.SchedulerParams{
 		CompletionRecorder: &threadSafeRecorder{},
-		TaskLister:         c,
+		TaskSource:         c,
 		TaskCleaner:        c,
 		TaskFinalizer:      c,
 		Providers:          map[string]distributedtask.Provider{BackupTaskNamespace: provider},
@@ -89,7 +94,7 @@ func startCompletionScheduler(t *testing.T, node string, provider *BackupTaskPro
 	return c
 }
 
-// waitForTicks waits until the scheduler has listed tasks at least n times.
+// waitForTicks waits until the scheduler has refreshed its task copy at least n times.
 func (c *completionScheduler) waitForTicks(t *testing.T, n int32) {
 	t.Helper()
 	require.Eventually(t, func() bool { return c.listCalls.Load() >= n }, 10*time.Second, time.Millisecond)

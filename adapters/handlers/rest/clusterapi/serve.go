@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 
 	sentryhttp "github.com/getsentry/sentry-go/http"
 
@@ -39,6 +40,7 @@ type Server struct {
 	server   *http.Server
 	appState *state.State
 	grpc     *grpc.Server
+	running  atomic.Int64
 }
 
 // Ensure Server implements interfaces.ClusterServer
@@ -53,11 +55,17 @@ func NewServer(appState *state.State) *Server {
 		WithField("action", "cluster_api_startup").
 		Debugf("serving cluster api on port %d", port)
 
+	// Get is nil-safe on an unset DynamicValue; the runtime config manager updates the same pointer.
+	asyncReplicationInMaintenanceEnabled := func() bool {
+		return appState.ServerConfig.Config.Replication.AsyncReplicationInMaintenanceEnabled.Get()
+	}
+
 	indices := NewIndices(appState.RemoteIndexIncoming, appState.DB, auth, appState.Cluster.MaintenanceModeEnabledForLocalhost, appState.Logger)
 	replicatedIndices := NewReplicatedIndices(
 		appState.DB,
 		auth,
 		appState.Cluster.MaintenanceModeEnabledForLocalhost,
+		asyncReplicationInMaintenanceEnabled,
 		appState.Logger,
 		appState.ClusterService.Ready)
 
@@ -92,12 +100,13 @@ func NewServer(appState *state.State) *Server {
 	mux.Handle("/", index())
 
 	grpcServer := grpc.NewServer(grpc.Config{
-		State:                              appState,
-		Replicator:                         appState.DB,
-		FileReplicationRepo:                appState.DB,
-		FileReplicationSchema:              appState.ClusterService.SchemaReader(),
-		MaintenanceModeEnabledForLocalhost: appState.Cluster.MaintenanceModeEnabledForLocalhost,
-		NodeReady:                          appState.ClusterService.Ready,
+		State:                                appState,
+		Replicator:                           appState.DB,
+		FileReplicationRepo:                  appState.DB,
+		FileReplicationSchema:                appState.ClusterService.SchemaReader(),
+		MaintenanceModeEnabledForLocalhost:   appState.Cluster.MaintenanceModeEnabledForLocalhost,
+		AsyncReplicationInMaintenanceEnabled: asyncReplicationInMaintenanceEnabled,
+		NodeReady:                            appState.ClusterService.Ready,
 	})
 
 	var handler http.Handler
@@ -135,15 +144,27 @@ func NewServer(appState *state.State) *Server {
 	protocols.SetHTTP1(true)
 	protocols.SetUnencryptedHTTP2(true)
 
-	return &Server{
-		server: &http.Server{
-			Addr:      fmt.Sprintf(":%d", port),
-			Handler:   handler,
-			Protocols: &protocols,
-		},
-		appState: appState,
-		grpc:     grpcServer,
+	s := &Server{appState: appState, grpc: grpcServer}
+	s.server = &http.Server{
+		Addr:      fmt.Sprintf(":%d", port),
+		Handler:   s.countRunning(handler),
+		Protocols: &protocols,
 	}
+	return s
+}
+
+// RequestsRunning returns how many internal REST and gRPC requests are being
+// handled.
+func (s *Server) RequestsRunning() int64 {
+	return s.running.Load()
+}
+
+func (s *Server) countRunning(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.running.Add(1)
+		defer s.running.Add(-1)
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Serve starts the server and blocks until an error occurs
@@ -219,8 +240,9 @@ var clusterv1Regexp = regexp.MustCompile("/v1/cluster/*")
 // addClusterHandlerMiddleware will inject a middleware that will catch all requests matching clusterv1Regexp.
 // If the request match, it will route it to a dedicated http.Handler and skip the next middleware.
 // If the request doesn't match, it will continue to the next handler.
-// The dedicated http.Handler is wrapped with the provided auth so /v1/cluster/* endpoints
-// require basic auth when it is enabled in the cluster auth config.
+// The dedicated http.Handler is wrapped with the provided auth. /v1/cluster/* endpoints check
+// basic auth when credentials are set in the cluster auth config and the runtime setting
+// cluster_basic_auth_send_only is off.
 func addClusterHandlerMiddleware(next http.Handler, appState *state.State, auth auth) http.Handler {
 	// Instantiate the router outside the returned lambda to avoid re-allocating everytime a new request comes in
 	raftRouter := raft.ClusterRouter(appState.SchemaManager.Handler)

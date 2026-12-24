@@ -36,6 +36,7 @@ func TestClient(t *testing.T) {
 	t.Run("when all is fine", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			client: cohere.New("apiKey", 1*time.Minute, nullLogger()),
 			logger: nullLogger(),
@@ -55,6 +56,7 @@ func TestClient(t *testing.T) {
 	t.Run("when the context is expired", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			client: cohere.New("apiKey", 1*time.Minute, nullLogger()),
 			logger: nullLogger(),
@@ -75,6 +77,7 @@ func TestClient(t *testing.T) {
 			serverError: errors.Errorf("nope, not gonna happen"),
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		cfg := fakeClassConfig{classConfig: map[string]interface{}{"Model": "large", "baseURL": server.URL}}
 		c := &vectorizer{
 			client: cohere.New("apiKey", 1*time.Minute, nullLogger()),

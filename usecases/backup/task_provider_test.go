@@ -994,6 +994,7 @@ func TestBackupTaskProvider(t *testing.T) {
 			"node-1/Book":    {Status: distributedtask.UnitStatusCompleted, NodeID: "node-1"},
 			"node-2/Article": {Status: distributedtask.UnitStatusPending},
 		}
+		task.IndexGroups()
 		// An unclaimed unit counts for every node, so the scheduler starts node-1.
 		require.True(t, task.NodeHasNonTerminalUnits("node-1"))
 
@@ -1859,6 +1860,7 @@ func TestBackupTerminalDescriptor(t *testing.T) {
 			task.PostCompletionAcks = map[string]distributedtask.PostCompletionAck{
 				"node-1": {Success: true},
 			}
+			task.IndexGroups()
 			st, errMsg := backupVerdict(task)
 			assert.Equal(t, backup.Success, st)
 			assert.Empty(t, errMsg)
@@ -1871,6 +1873,7 @@ func TestBackupTerminalDescriptor(t *testing.T) {
 				Status: distributedtask.UnitStatusFailed,
 				Error:  "upload timeout",
 			}
+			task.IndexGroups()
 			st, errMsg := backupVerdict(task)
 			assert.Equal(t, backup.Failed, st)
 			assert.Contains(t, errMsg, "upload timeout")
@@ -1882,6 +1885,7 @@ func TestBackupTerminalDescriptor(t *testing.T) {
 			task.PostCompletionAcks = map[string]distributedtask.PostCompletionAck{
 				"node-1": {Success: false, Error: "ack error"},
 			}
+			task.IndexGroups()
 			st, errMsg := backupVerdict(task)
 			assert.Equal(t, backup.Failed, st)
 			assert.Contains(t, errMsg, "ack error")
@@ -2424,7 +2428,7 @@ func newDTMProposeFixture(t *testing.T) *dtmProposeFixture {
 func TestBackupDTMDedupe(t *testing.T) {
 	t.Run("dedupe request is admitted and proposed with dedupe fields", func(t *testing.T) {
 		fixture := newDTMProposeFixture(t)
-		fixture.scheduler.dedupeMode = license.FeatureLicensed
+		fixture.scheduler.dedupeMode = fixedDedupeMode(license.FeatureLicensed)
 		fixture.scheduler.backupper.dedupePlanner = &fakeDedupePlanner{}
 		fixture.req.DedupeReplicas = true
 		fixture.req.DedupeConvergenceTimeoutSeconds = 30
@@ -2442,7 +2446,7 @@ func TestBackupDTMDedupe(t *testing.T) {
 
 	t.Run("unlicensed dedupe request is refused before it is proposed", func(t *testing.T) {
 		fixture := newDTMProposeFixture(t)
-		fixture.scheduler.dedupeMode = license.FeatureUnlicensed
+		fixture.scheduler.dedupeMode = fixedDedupeMode(license.FeatureUnlicensed)
 		fixture.req.DedupeReplicas = true
 
 		_, err := fixture.scheduler.Backup(context.Background(), nil, fixture.req)

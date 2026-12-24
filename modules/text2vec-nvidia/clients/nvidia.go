@@ -31,7 +31,7 @@ type vectorizer struct {
 
 func New(apiKey string, timeout time.Duration, logger logrus.FieldLogger) *vectorizer {
 	return &vectorizer{
-		client: nvidia.New(apiKey, timeout, logger),
+		client: nvidia.New(apiKey, ent.DefaultBaseURL, timeout, logger),
 		logger: logger,
 	}
 }

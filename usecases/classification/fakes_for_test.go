@@ -228,7 +228,7 @@ func (f *fakeVectorRepoKNN) VectorSearch(ctx context.Context,
 	return nil, fmt.Errorf("vector class search not implemented in fake")
 }
 
-func (f *fakeVectorRepoKNN) BatchPutObjects(ctx context.Context, objects objects.BatchObjects, repl *additional.ReplicationProperties, schemaVersion uint64) (objects.BatchObjects, error) {
+func (f *fakeVectorRepoKNN) Merge(ctx context.Context, merge objects.MergeDocument, repl *additional.ReplicationProperties, tenant string, schemaVersion uint64) error {
 	f.Lock()
 	defer f.Unlock()
 
@@ -236,10 +236,17 @@ func (f *fakeVectorRepoKNN) BatchPutObjects(ctx context.Context, objects objects
 		time.Sleep(f.batchStorageDelay)
 	}
 
-	for _, batchObject := range objects {
-		f.db[batchObject.Object.ID] = batchObject.Object
+	if !fakeKnows(f.db, f.unclassified, merge.ID) {
+		return fmt.Errorf("object %s not found", merge.ID)
 	}
-	return objects, nil
+	f.db[merge.ID] = fakeMerged(f.db, f.unclassified, merge)
+	return nil
+}
+
+func (f *fakeVectorRepoKNN) Exists(ctx context.Context, class string, id strfmt.UUID, repl *additional.ReplicationProperties, tenant string) (bool, error) {
+	f.Lock()
+	defer f.Unlock()
+	return fakeKnows(f.db, f.unclassified, id), nil
 }
 
 func (f *fakeVectorRepoKNN) get(id strfmt.UUID) (*models.Object, bool) {
@@ -295,13 +302,21 @@ func (f *fakeVectorRepoContextual) ZeroShotSearch(ctx context.Context, vector []
 	panic("not implemented")
 }
 
-func (f *fakeVectorRepoContextual) BatchPutObjects(ctx context.Context, objects objects.BatchObjects, repl *additional.ReplicationProperties, schemaVersion uint64) (objects.BatchObjects, error) {
+func (f *fakeVectorRepoContextual) Merge(ctx context.Context, merge objects.MergeDocument, repl *additional.ReplicationProperties, tenant string, schemaVersion uint64) error {
 	f.Lock()
 	defer f.Unlock()
-	for _, batchObject := range objects {
-		f.db[batchObject.Object.ID] = batchObject.Object
+
+	if !fakeKnows(f.db, f.unclassified, merge.ID) {
+		return fmt.Errorf("object %s not found", merge.ID)
 	}
-	return objects, nil
+	f.db[merge.ID] = fakeMerged(f.db, f.unclassified, merge)
+	return nil
+}
+
+func (f *fakeVectorRepoContextual) Exists(ctx context.Context, class string, id strfmt.UUID, repl *additional.ReplicationProperties, tenant string) (bool, error) {
+	f.Lock()
+	defer f.Unlock()
+	return fakeKnows(f.db, f.unclassified, id), nil
 }
 
 func (f *fakeVectorRepoContextual) VectorSearch(ctx context.Context,
@@ -474,4 +489,56 @@ func (m *fakeModulesProvider) GetClassificationFn(className, name string,
 		return m.fakeModuleClassifyFn.classifyFn, nil
 	}
 	return nil, errors.Errorf("classifier %s not found", name)
+}
+
+func fakeKnows(db map[strfmt.UUID]*models.Object, unclassified []search.Result, id strfmt.UUID) bool {
+	if _, ok := db[id]; ok {
+		return true
+	}
+	for _, item := range unclassified {
+		if item.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// fakeMerged overlays the merge onto the stored object, or onto the loaded
+// unclassified item if nothing has been stored yet.
+func fakeMerged(db map[strfmt.UUID]*models.Object, unclassified []search.Result, merge objects.MergeDocument) *models.Object {
+	var base *models.Object
+	if stored, ok := db[merge.ID]; ok {
+		base = stored
+	} else {
+		for _, item := range unclassified {
+			if item.ID == merge.ID {
+				base = item.Object()
+			}
+		}
+	}
+
+	out := *base
+	props := map[string]interface{}{}
+	if existing, ok := base.Properties.(map[string]interface{}); ok {
+		for k, v := range existing {
+			props[k] = v
+		}
+	}
+	for k, v := range merge.PrimitiveSchema {
+		props[k] = v
+	}
+	out.Properties = props
+
+	if len(merge.AdditionalProperties) > 0 {
+		additional := models.AdditionalProperties{}
+		for k, v := range base.Additional {
+			additional[k] = v
+		}
+		for k, v := range merge.AdditionalProperties {
+			additional[k] = v
+		}
+		out.Additional = additional
+	}
+	out.LastUpdateTimeUnix = merge.UpdateTime
+	return &out
 }

@@ -33,9 +33,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/sroar"
-	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bloomhash"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segmentindex"
 	"github.com/weaviate/weaviate/entities/diskio"
+	"github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/schema"
 	entsentry "github.com/weaviate/weaviate/entities/sentry"
@@ -92,8 +92,8 @@ type Segment interface {
 	quantileKeys(q int) [][]byte
 	ReadOnlyTombstones() (*sroar.Bitmap, error)
 	replaceStratParseData(in []byte) ([]byte, []byte, error)
-	roaringSetGet(key []byte, h bloomhash.Hash, bitmapBufPool roaringset.BitmapBufPool) (*sroar.Bitmap, func(), error)
-	roaringSetMergeWith(key []byte, h bloomhash.Hash, additions *sroar.Bitmap, bitmapBufPool roaringset.BitmapBufPool, maxConc int) error
+	roaringSetGet(key []byte, h inverted.BloomHash, bitmapBufPool roaringset.BitmapBufPool) (*sroar.Bitmap, func(), error)
+	roaringSetMergeWith(key []byte, h inverted.BloomHash, additions *sroar.Bitmap, bitmapBufPool roaringset.BitmapBufPool, maxConc int) error
 
 	// map/bmw specific
 	getInvertedNodeAndDocCount(key []byte) (segmentindex.Node, uint64, bool)
@@ -799,8 +799,8 @@ func (n *nodeReader) Release() {
 }
 
 // meteredOffsetReader reads a file sequentially from off through ReadAt, so
-// concurrent readers never share the file's own offset, and meters each
-// successful read.
+// concurrent readers never share the file's own offset, and meters the bytes
+// of each read, including those a read returns together with io.EOF.
 type meteredOffsetReader struct {
 	ra      readerAt
 	off     int64
@@ -810,12 +810,12 @@ type meteredOffsetReader struct {
 func (r *meteredOffsetReader) Read(p []byte) (int, error) {
 	n, err := r.ra.ReadAt(p, r.off)
 	r.off += int64(n)
-	if err != nil {
+	if err != nil && n == 0 {
 		return n, err
 	}
 	// the observer records bytes only, so the read is not timed
 	r.observe(int64(n), 0)
-	return n, nil
+	return n, err
 }
 
 type nodeOffset struct {

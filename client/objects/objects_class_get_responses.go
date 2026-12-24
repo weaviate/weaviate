@@ -64,6 +64,12 @@ func (o *ObjectsClassGetReader) ReadResponse(response runtime.ClientResponse, co
 			return nil, err
 		}
 		return nil, result
+	case 410:
+		result := NewObjectsClassGetGone()
+		if err := result.readResponse(response, consumer, o.formats); err != nil {
+			return nil, err
+		}
+		return nil, result
 	case 422:
 		result := NewObjectsClassGetUnprocessableEntity()
 		if err := result.readResponse(response, consumer, o.formats); err != nil {
@@ -393,6 +399,74 @@ func (o *ObjectsClassGetNotFound) String() string {
 }
 
 func (o *ObjectsClassGetNotFound) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	return nil
+}
+
+// NewObjectsClassGetGone creates a ObjectsClassGetGone with default headers values
+func NewObjectsClassGetGone() *ObjectsClassGetGone {
+	return &ObjectsClassGetGone{}
+}
+
+/*
+ObjectsClassGetGone describes a response with status code 410, with default header values.
+
+Endpoint not available in the current cluster configuration.
+*/
+type ObjectsClassGetGone struct {
+	Payload *models.ErrorResponse
+}
+
+// IsSuccess returns true when this objects class get gone response has a 2xx status code
+func (o *ObjectsClassGetGone) IsSuccess() bool {
+	return false
+}
+
+// IsRedirect returns true when this objects class get gone response has a 3xx status code
+func (o *ObjectsClassGetGone) IsRedirect() bool {
+	return false
+}
+
+// IsClientError returns true when this objects class get gone response has a 4xx status code
+func (o *ObjectsClassGetGone) IsClientError() bool {
+	return true
+}
+
+// IsServerError returns true when this objects class get gone response has a 5xx status code
+func (o *ObjectsClassGetGone) IsServerError() bool {
+	return false
+}
+
+// IsCode returns true when this objects class get gone response a status code equal to that given
+func (o *ObjectsClassGetGone) IsCode(code int) bool {
+	return code == 410
+}
+
+// Code gets the status code for the objects class get gone response
+func (o *ObjectsClassGetGone) Code() int {
+	return 410
+}
+
+func (o *ObjectsClassGetGone) Error() string {
+	return fmt.Sprintf("[GET /objects/{className}/{id}][%d] objectsClassGetGone  %+v", 410, o.Payload)
+}
+
+func (o *ObjectsClassGetGone) String() string {
+	return fmt.Sprintf("[GET /objects/{className}/{id}][%d] objectsClassGetGone  %+v", 410, o.Payload)
+}
+
+func (o *ObjectsClassGetGone) GetPayload() *models.ErrorResponse {
+	return o.Payload
+}
+
+func (o *ObjectsClassGetGone) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	o.Payload = new(models.ErrorResponse)
+
+	// response payload
+	if err := consumer.Consume(response.Body(), o.Payload); err != nil && err != io.EOF {
+		return err
+	}
 
 	return nil
 }

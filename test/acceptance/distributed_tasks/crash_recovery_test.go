@@ -159,7 +159,7 @@ func verifyCrashRecoveryResult(t *testing.T, ctx context.Context, compose *docke
 
 	task := findTask(t, restURI, taskID)
 	assert.Equal(t, "FINISHED", task.Status)
-	assert.Len(t, task.Units, 9)
+	assert.Equal(t, int64(9), completedUnits(task))
 
 	awaitProcessingMarkers(t, ctx, compose, taskID, unitIDs, className)
 	awaitFinalizedUnits(t, ctx, compose, taskID, unitIDs, className)
@@ -197,15 +197,7 @@ func awaitAnyUnitInProgress(t *testing.T, restURI, taskID string) {
 
 	require.Eventually(t, func() bool {
 		task := findTaskSafe(t, restURI, taskID)
-		if task == nil {
-			return false
-		}
-		for _, u := range task.Units {
-			if u.Status == "IN_PROGRESS" {
-				return true
-			}
-		}
-		return false
+		return task != nil && task.UnitSummary != nil && task.UnitSummary.Counts["IN_PROGRESS"] > 0
 	}, 30*time.Second, 500*time.Millisecond, "expected at least one unit to be IN_PROGRESS")
 }
 

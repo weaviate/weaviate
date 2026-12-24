@@ -137,12 +137,12 @@ func TestShard_ChangeLog_AllWritePaths_Roundtrip(t *testing.T) {
 	// path via batch-reference writes, which need cross-class fixtures.
 	idBytes, err := uuid.MustParse(id1).MarshalBinary()
 	require.NoError(t, err)
-	_, err = shard.mutableMergeObjectLSM(ctx, objects.MergeDocument{
+	_, err = shard.mutableMergeObjectLSMThen(ctx, objects.MergeDocument{
 		ID:              strfmt.UUID(id1),
 		Class:           "ChangelogTestClass",
 		PrimitiveSchema: map[string]interface{}{"label": "merged-mutable"},
 		UpdateTime:      3_000,
-	}, idBytes)
+	}, idBytes, func(mutableMergeResult) error { return nil })
 	require.NoError(t, err)
 
 	// Site 4: DELETE single.

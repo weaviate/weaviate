@@ -29,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/entities/versioned"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
@@ -133,33 +134,65 @@ func Test_BatchManager_AddObjects_WithNoVectorizerModule(t *testing.T) {
 	})
 
 	t.Run("object without class", func(t *testing.T) {
-		reset()
-		objectFinder.On("BatchPutObjects", mock.Anything).Return(nil).Once()
-		objects := []*models.Object{
+		ids := []strfmt.UUID{"8d5a3aa2-3c8c-4f4e-9a3c-7d6f2bfa0c11", "8d5a3aa2-3c8c-4f4e-9a3c-7d6f2bfa0c12"}
+		namespaced := &models.Principal{Username: "u", Namespace: "customer1"}
+		tests := []struct {
+			name          string
+			principal     *models.Principal
+			nsEnabled     bool
+			class         string
+			secondClass   string
+			denyAll       bool
+			wantActivated map[string][]string
+		}{
+			{name: "namespaces off", class: "Foo", secondClass: "Foo", wantActivated: map[string][]string{"Foo": {"t1"}}},
 			{
-				Class:  "",
-				Vector: []float32{0.1, 0.1, 0.1111},
+				name: "namespaced caller", principal: namespaced, nsEnabled: true, class: "customer1:Foo", secondClass: "Foo",
+				wantActivated: map[string][]string{"customer1:Foo": {"t1"}},
 			},
-			{
-				Class:  "Foo",
-				Vector: []float32{0.2, 0.2, 0.2222},
-			},
+			{name: "every object, caller denied everything", class: "Foo", denyAll: true},
 		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				classes := []*models.Class{{
+					Class: tt.class, Vectorizer: config.VectorizerModuleNone, VectorIndexConfig: hnsw.UserConfig{},
+					MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
+				}}
+				var sm *fakeSchemaManager
+				_, b, repo, mp, authz := newNSManagers(t, classes, tt.nsEnabled, func(_ *config.WeaviateConfig, s *fakeSchemaManager) { sm = s })
+				// Deny the every-collection resource, as RBAC does for a caller scoped to named collections.
+				authz.Deny(authorization.ShardsData("", "")...)
+				if tt.denyAll {
+					authz.SetErr(errors.New("forbidden"))
+				}
+				repo.On("BatchPutObjects", mock.Anything).Return(nil).Once()
+				mp.On("BatchUpdateVector").Return(nil, nil)
 
-		for range objects {
-			modulesProvider.On("BatchUpdateVector").
-				Return(nil, nil)
+				objs := []*models.Object{
+					{Class: "", ID: ids[0], Tenant: "t2", Vector: []float32{0.1, 0.1, 0.1111}},
+					{Class: tt.secondClass, ID: ids[1], Tenant: "t1", Vector: []float32{0.2, 0.2, 0.2222}},
+				}
+				resp, err := b.AddObjects(ctx, tt.principal, objs, []*string{}, nil)
+				require.NoError(t, err)
+				require.Len(t, resp, 2)
+
+				for i, entry := range resp {
+					if objs[i].Class != "" {
+						require.NoError(t, entry.Err)
+						require.Equal(t, tt.class, entry.Object.Class)
+						continue
+					}
+					require.ErrorIs(t, entry.Err, ErrEmptyClass)
+					require.Same(t, objs[i], entry.Object)
+					require.Equal(t, ids[i], entry.UUID)
+				}
+				if tt.denyAll {
+					require.Empty(t, authz.Calls())
+				}
+				// BatchPutObjects writes no failed entry, so its tenant stays inactive.
+				require.Equal(t, tt.wantActivated, sm.ActivatedTenants)
+			})
 		}
-
-		resp, err := manager.AddObjects(ctx, nil, objects, []*string{}, nil)
-		repoCalledWithObjects := objectFinder.Calls[0].Arguments[0].(BatchObjects)
-		assert.Nil(t, err)
-		assert.NotNil(t, resp)
-		require.Len(t, repoCalledWithObjects, 2)
-
-		require.NotNil(t, resp[0].Err)
-		require.Equal(t, resp[0].Err.Error(), "object has an empty class")
-		require.Nil(t, resp[1].Err)
 	})
 
 	t.Run("with objects without IDs and nonexistent class and auto schema enabled", func(t *testing.T) {
@@ -558,6 +591,102 @@ func Test_BatchManager_AddObjects_KeepsAutoSchemaError(t *testing.T) {
 			assert.ErrorContains(t, added[0].Err, "unrecognized data type")
 		})
 	}
+}
+
+// caseVariantSchemaManager refuses property names that differ only in case from
+// an existing one, as the real schema handler does.
+type caseVariantSchemaManager struct {
+	*fakeSchemaManager
+}
+
+func (m caseVariantSchemaManager) AddClassProperty(ctx context.Context, principal *models.Principal,
+	className string, merge bool, props ...*models.Property,
+) (*models.Class, uint64, error) {
+	var existing, incoming []string
+	for _, c := range m.GetSchemaResponse.Objects.Classes {
+		if c.Class == className {
+			for _, p := range c.Properties {
+				existing = append(existing, p.Name)
+			}
+		}
+	}
+	for _, p := range props {
+		incoming = append(incoming, p.Name)
+	}
+	if err := schema.CaseVariantConflict(className, existing, incoming); err != nil {
+		return nil, 0, err
+	}
+	return m.fakeSchemaManager.AddClassProperty(ctx, principal, className, merge, props...)
+}
+
+// A batch entry whose property name is refused by auto-schema fails alone: the
+// entries around it still land.
+func Test_BatchManager_AddObjects_CaseVariantFailsOnlyItsEntry(t *testing.T) {
+	class := &models.Class{
+		Class:             "Movie",
+		VectorIndexConfig: hnsw.UserConfig{},
+		Properties:        []*models.Property{{Name: "title", DataType: schema.DataTypeText.PropString()}},
+	}
+	objectFinder := &fakeObjectFinder{}
+	objectFinder.On("BatchPutObjects", mock.Anything).Return(nil)
+	cfg := &config.WeaviateConfig{Config: config.Config{AutoSchema: config.AutoSchema{
+		Enabled:       runtime.NewDynamicValue(true),
+		DefaultString: schema.DataTypeText.String(),
+	}}}
+	fake := &fakeSchemaManager{
+		GetSchemaResponse: schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}},
+	}
+	schemaManager := caseVariantSchemaManager{fake}
+	logger, _ := test.NewNullLogger()
+	modulesProvider := getFakeModulesProvider()
+	modulesProvider.On("BatchUpdateVector").Return(nil, nil)
+	manager := NewBatchManager(objectFinder, modulesProvider, schemaManager, cfg, logger,
+		mocks.NewMockAuthorizer(), nil,
+		NewAutoSchemaManager(schemaManager, objectFinder, cfg, logger, prometheus.NewPedanticRegistry()), namespacing.Disabled)
+
+	added, err := manager.AddObjects(context.Background(), nil, []*models.Object{
+		{Class: "Movie", Properties: map[string]interface{}{"title": "Heat"}},
+		{Class: "Movie", Properties: map[string]interface{}{"tITLE": "Ronin"}},
+		{Class: "Movie", Properties: map[string]interface{}{"title": "Alien", "studio": "Fox"}},
+	}, []*string{}, nil)
+	require.NoError(t, err)
+	require.Len(t, added, 3)
+	require.NoError(t, added[0].Err)
+	require.ErrorContains(t, added[1].Err, `differs only in letter case from existing property "title"`)
+	require.NoError(t, added[2].Err)
+}
+
+// An object with two new keys differing only in case is refused before either
+// reaches the schema.
+func Test_BatchManager_AddObjects_NewCaseVariantPairLeavesSchemaAlone(t *testing.T) {
+	class := &models.Class{
+		Class:             "Movie",
+		VectorIndexConfig: hnsw.UserConfig{},
+		Properties:        []*models.Property{{Name: "title", DataType: schema.DataTypeText.PropString()}},
+	}
+	objectFinder := &fakeObjectFinder{}
+	objectFinder.On("BatchPutObjects", mock.Anything).Return(nil)
+	cfg := &config.WeaviateConfig{Config: config.Config{AutoSchema: config.AutoSchema{
+		Enabled:       runtime.NewDynamicValue(true),
+		DefaultString: schema.DataTypeText.String(),
+	}}}
+	schemaManager := caseVariantSchemaManager{&fakeSchemaManager{
+		GetSchemaResponse: schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}},
+	}}
+	logger, _ := test.NewNullLogger()
+	modulesProvider := getFakeModulesProvider()
+	modulesProvider.On("BatchUpdateVector").Return(nil, nil)
+	manager := NewBatchManager(objectFinder, modulesProvider, schemaManager, cfg, logger,
+		mocks.NewMockAuthorizer(), nil,
+		NewAutoSchemaManager(schemaManager, objectFinder, cfg, logger, prometheus.NewPedanticRegistry()), namespacing.Disabled)
+
+	added, err := manager.AddObjects(context.Background(), nil, []*models.Object{
+		{Class: "Movie", Properties: map[string]interface{}{"bazQux": "one", "bazqux": "two"}},
+	}, []*string{}, nil)
+	require.NoError(t, err)
+	require.Len(t, added, 1)
+	require.ErrorContains(t, added[0].Err, "differs only in letter case")
+	require.Len(t, schemaManager.GetSchemaResponse.Objects.Classes[0].Properties, 1)
 }
 
 // Test_BatchManager_AddObjects_LocalSchemaBehind pins that a batch on a node

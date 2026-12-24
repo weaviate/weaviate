@@ -14,10 +14,15 @@ package hfresh
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/queue"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/testinghelpers"
 )
@@ -59,7 +64,7 @@ func TestTaskQueueRegisterIsExplicit(t *testing.T) {
 
 	require.Equal(t, 0, scheduler.QueueCount())
 
-	index.taskQueue.Register()
+	require.NoError(t, index.taskQueue.Register())
 
 	require.Equal(t, 4, scheduler.QueueCount())
 }
@@ -90,6 +95,94 @@ func TestWaitForMaintenanceDrainsFollowUpTasks(t *testing.T) {
 	require.Zero(t, tf.Index.taskQueue.Size())
 	require.Zero(t, tf.Index.taskQueue.analyzeList.LivePages())
 	require.Zero(t, tf.Index.taskQueue.reassignList.LivePages())
+}
+
+// The pending-task gauges are updated once a processed chunk is removed, so a
+// drained queue reports no backlog.
+func TestTaskQueuePendingMetricsAfterProcessing(t *testing.T) {
+	store := testinghelpers.NewDummyStore(t)
+	cfg, ucfg := makeHFreshConfig(t)
+	index := makeHFreshWithConfig(t, store, cfg, ucfg)
+
+	require.NoError(t, index.taskQueue.EnqueueAnalyze(1))
+	require.Equal(t, 1.0, testutil.ToFloat64(index.metrics.analyzePending))
+
+	require.Eventually(t, func() bool {
+		return index.taskQueue.analyzeQueue.Size() == 0
+	}, 10*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(index.metrics.analyzePending) == 0
+	}, time.Second, 10*time.Millisecond, "the gauge still reports the processed chunk")
+}
+
+// Tenants of different collections often share a name, and all shards share
+// the database's scheduler: each must keep its own task queues scheduled.
+func TestTaskQueuesOfSameTenantInTwoCollections(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		closeB bool
+	}{
+		{name: "both loaded"},
+		{name: "other tenant closed", closeB: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgA, uc := makeHFreshConfig(t)
+			cfgB, _ := makeHFreshConfig(t)
+			cfgB.Scheduler = cfgA.Scheduler
+			cfgA.ClassName, cfgB.ClassName = "CollectionA", "CollectionB"
+			cfgA.ShardName, cfgB.ShardName = "tenant", "tenant"
+
+			newIndex := func(cfg *Config) (*HFresh, *testVectorStore) {
+				vectors := &testVectorStore{m: make(map[uint64][]float32)}
+				cfg.VectorForIDThunk = vectors.get
+				return makeHFreshWithConfig(t, testinghelpers.NewDummyStore(t), cfg, uc), vectors
+			}
+			a, vectorsA := newIndex(cfgA)
+			b, vectorsB := newIndex(cfgB)
+			if tc.closeB {
+				require.NoError(t, b.Shutdown(t.Context()))
+			}
+
+			vecs, _ := testinghelpers.RandomVecs(20, 0, 16)
+			for i, v := range vecs {
+				vectorsA.put(uint64(i), v)
+				require.NoError(t, a.Add(t.Context(), uint64(i), v))
+				if !tc.closeB {
+					vectorsB.put(uint64(i), v)
+					require.NoError(t, b.Add(t.Context(), uint64(i), v))
+				}
+			}
+
+			require.Eventually(t, func() bool {
+				return a.taskQueue.Size() == 0 && (tc.closeB || b.taskQueue.Size() == 0)
+			}, 10*time.Second, 10*time.Millisecond, "a tenant's tasks never ran")
+		})
+	}
+}
+
+// New fails when one of its queue IDs, not the first, is taken, and leaves
+// none of its queues registered.
+func TestNewFailsWhenOneOfItsQueueIDsIsTaken(t *testing.T) {
+	cfg, uc := makeHFreshConfig(t)
+	taken, err := queue.NewDiskQueue(queue.DiskQueueOptions{
+		ID:          queue.ShardQueueID("hfresh_split", cfg.ClassName, cfg.ShardName, cfg.ID),
+		Logger:      cfg.Logger,
+		Scheduler:   cfg.Scheduler,
+		Dir:         t.TempDir(),
+		TaskDecoder: &TaskQueue{},
+	})
+	require.NoError(t, err)
+	require.NoError(t, taken.Init())
+	require.NoError(t, cfg.Scheduler.RegisterQueue(taken))
+	t.Cleanup(func() { require.NoError(t, taken.Close(t.Context())) })
+
+	store := testinghelpers.NewDummyStore(t)
+	createObjectsBucket(t, store)
+	_, err = New(cfg, uc, store)
+	require.Error(t, err)
+	// closing the failed index's queues also removes the queue that held the
+	// ID, which outside this test can only be a stale registration
+	require.Zero(t, cfg.Scheduler.QueueCount())
 }
 
 func TestDecodeReassignTaskLegacyFormat(t *testing.T) {
@@ -207,4 +300,31 @@ func TestDecodeTaskNonReassignFormatsUnchanged(t *testing.T) {
 			require.IsType(t, tt.want, task)
 		})
 	}
+}
+
+// Postings live in the shard's buckets, so the task queue hook writes their
+// logs out before the queue removes the processed chunk.
+func TestTaskQueueOnBatchProcessedWritesLSMLogs(t *testing.T) {
+	store := testinghelpers.NewDummyStore(t)
+	cfg, ucfg := makeHFreshConfig(t)
+	index := makeHFreshWithConfig(t, store, cfg, ucfg)
+
+	bucket := store.Bucket(helpers.ObjectsBucketLSM)
+	// small enough to stay in the log's buffer
+	require.NoError(t, bucket.Put([]byte("key"), []byte("value")))
+	walSize := func() int64 {
+		paths, err := filepath.Glob(filepath.Join(bucket.GetDir(), "*.wal"))
+		require.NoError(t, err)
+		var size int64
+		for _, p := range paths {
+			fi, err := os.Stat(p)
+			require.NoError(t, err)
+			size += fi.Size()
+		}
+		return size
+	}
+	before := walSize()
+
+	require.NoError(t, index.taskQueue.OnBatchProcessed())
+	require.Greater(t, walSize(), before, "the bucket log was not written out")
 }

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
@@ -33,6 +34,7 @@ func TestClient(t *testing.T) {
 	t.Run("when all is fine", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			apiKey:     "apiKey",
 			httpClient: &http.Client{},
@@ -52,6 +54,7 @@ func TestClient(t *testing.T) {
 	t.Run("when the context is expired", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			apiKey:     "apiKey",
 			httpClient: &http.Client{},
@@ -72,6 +75,7 @@ func TestClient(t *testing.T) {
 			serverError: errors.Errorf("nope, not gonna happen"),
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			apiKey:     "apiKey",
 			httpClient: &http.Client{},
@@ -86,6 +90,7 @@ func TestClient(t *testing.T) {
 	t.Run("when Mistral key is passed using Mistral-Api-Key header", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			apiKey:     "",
 			httpClient: &http.Client{},
@@ -108,6 +113,7 @@ func TestClient(t *testing.T) {
 	t.Run("when Mistral key is empty", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			apiKey:     "",
 			httpClient: &http.Client{},
@@ -127,6 +133,7 @@ func TestClient(t *testing.T) {
 	t.Run("when X-Mistral-Api-Key header is passed but empty", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &vectorizer{
 			apiKey:     "",
 			httpClient: &http.Client{},
@@ -185,4 +192,65 @@ func (f *fakeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func nullLogger() logrus.FieldLogger {
 	l, _ := test.NewNullLogger()
 	return l
+}
+
+func TestVectorizeServerKeyHost(t *testing.T) {
+	const (
+		serverKey = "server-key"
+		callerKey = "caller-key"
+	)
+	tests := []struct {
+		name     string
+		baseURL  string
+		headers  map[string]string
+		wantErr  string
+		wantHost string
+		wantAuth string
+	}{
+		{
+			name:     "server key to the default base URL",
+			wantHost: "api.mistral.ai",
+			wantAuth: "Bearer " + serverKey,
+		},
+		{
+			name:    "server key to a stored foreign base URL",
+			baseURL: "https://attacker.example",
+			wantErr: `custom base URL "https://attacker.example" needs the X-Mistral-Api-Key header`,
+		},
+		{
+			name:     "caller's own key to a stored foreign base URL",
+			baseURL:  "https://attacker.example",
+			headers:  map[string]string{"X-Mistral-Api-Key": callerKey},
+			wantHost: "attacker.example",
+			wantAuth: "Bearer " + callerKey,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, "")
+			transport := credentialtest.NewTransport(t, embeddingsResponse{
+				Data: []embeddingsDataResponse{{Embedding: []float32{0.1, 0.2, 0.3}}},
+			})
+			c := New(serverKey, 0, nullLogger())
+			c.httpClient = &http.Client{Transport: transport}
+			classConfig := credentialtest.ClassConfig{}
+			if tt.baseURL != "" {
+				classConfig["baseURL"] = tt.baseURL
+			}
+
+			_, _, _, err := c.Vectorize(credentialtest.Context(tt.headers), []string{"This is my text"}, classConfig)
+
+			got := transport.Requests()
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Empty(t, got, "no request may leave Weaviate")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, tt.wantHost, got[0].URL.Host)
+			assert.Equal(t, tt.wantAuth, got[0].Header.Get("Authorization"))
+		})
+	}
 }

@@ -13,6 +13,7 @@ package namespace
 
 import (
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -173,6 +174,73 @@ func TestNamespacedUserCrossNamespaceIsolation(t *testing.T) {
 	require.Error(t, err)
 	var notFound *users.GetUserInfoNotFound
 	require.True(t, errors.As(err, &notFound))
+}
+
+// TestNamespacedAdminCrossNamespaceUserUpdates pins that a namespaced admin
+// cannot rotate, deactivate or activate another namespace's user. The qualified
+// id is refused, the short id names a missing user of its own namespace, and
+// the foreign users keep their state and key.
+func TestNamespacedAdminCrossNamespaceUserUpdates(t *testing.T) {
+	t.Parallel()
+	ns1, ns2 := uniqueNS(), uniqueNS()
+	helper.CreateNamespace(t, ns1, adminKey)
+	helper.CreateNamespace(t, ns2, adminKey)
+	ns1AdminKey := createNamespacedUser(t, "alice", ns1, adminKey)
+	t.Cleanup(func() { helper.DeleteUser(t, ns1+":alice", adminKey) })
+
+	// bob is active and carl inactive, so each operation below would change one.
+	bobKey := helper.CreateUserWithNamespace(t, "bob", ns2, adminKey)
+	t.Cleanup(func() { helper.DeleteUser(t, ns2+":bob", adminKey) })
+	helper.WaitForAPIKeyRecognized(t, bobKey, "bob")
+	helper.CreateUserWithNamespace(t, "carl", ns2, adminKey)
+	t.Cleanup(func() { helper.DeleteUser(t, ns2+":carl", adminKey) })
+	helper.DeactivateUser(t, adminKey, ns2+":carl", false)
+
+	ops := []struct {
+		name   string
+		target string
+		call   func(t *testing.T, id string) error
+	}{
+		{name: "rotate", target: "bob", call: func(t *testing.T, id string) error {
+			_, err := helper.Client(t).Users.RotateUserAPIKey(
+				users.NewRotateUserAPIKeyParams().WithUserID(id), helper.CreateAuth(ns1AdminKey))
+			return err
+		}},
+		{name: "deactivate", target: "bob", call: func(t *testing.T, id string) error {
+			_, err := helper.Client(t).Users.DeactivateUser(
+				users.NewDeactivateUserParams().WithUserID(id).WithBody(users.DeactivateUserBody{}),
+				helper.CreateAuth(ns1AdminKey))
+			return err
+		}},
+		{name: "activate", target: "carl", call: func(t *testing.T, id string) error {
+			_, err := helper.Client(t).Users.ActivateUser(
+				users.NewActivateUserParams().WithUserID(id), helper.CreateAuth(ns1AdminKey))
+			return err
+		}},
+	}
+	for _, op := range ops {
+		ids := []struct {
+			form       string
+			id         string
+			wantStatus int
+		}{
+			{form: "short id", id: op.target, wantStatus: http.StatusNotFound},
+			{form: "qualified id", id: ns2 + ":" + op.target, wantStatus: http.StatusUnprocessableEntity},
+		}
+		for _, tc := range ids {
+			t.Run(op.name+" "+tc.form, func(t *testing.T) {
+				err := op.call(t, tc.id)
+				var resp interface{ Code() int }
+				require.True(t, errors.As(err, &resp), "expected an error response, got %T: %v", err, err)
+				assert.Equal(t, tc.wantStatus, resp.Code())
+			})
+		}
+	}
+
+	require.True(t, *helper.GetUser(t, ns2+":bob", adminKey).Active, "bob must stay active")
+	_, err := helper.Client(t).Users.GetOwnInfo(users.NewGetOwnInfoParams(), helper.CreateAuth(bobKey))
+	require.NoError(t, err, "bob's key must survive the rotate attempts")
+	require.False(t, *helper.GetUser(t, ns2+":carl", adminKey).Active, "carl must stay inactive")
 }
 
 // TestNamespacedViewerDeniedUserMutations — viewer in a namespace can read

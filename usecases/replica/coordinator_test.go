@@ -14,6 +14,7 @@ package replica_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -24,7 +25,9 @@ import (
 	"time"
 
 	"github.com/go-openapi/strfmt"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/clients"
@@ -635,4 +638,158 @@ func TestPullFailsOverOffARefusingReplica(t *testing.T) {
 		"the replica that can serve must be reached, so a caller needing one answer gets it")
 	require.Less(t, elapsed, 10*time.Second,
 		"a refusing replica must not be retried into the caller's timeout (took %s)", elapsed)
+}
+
+const (
+	metricReadsSucceedAll  = "weaviate_replication_coordinator_reads_succeed_all"
+	metricReadsSucceedSome = "weaviate_replication_coordinator_reads_succeed_some"
+	metricReadsFailed      = "weaviate_replication_coordinator_reads_failed"
+	metricReadDuration     = "weaviate_replication_coordinator_reads_duration_seconds"
+)
+
+func TestPullCountsEverySuccessfulReply(t *testing.T) {
+	const (
+		cls   = "C1"
+		shard = "S1"
+	)
+	a := types.Replica{NodeName: "A", ShardName: shard, HostAddr: "a:7001"}
+	b := types.Replica{NodeName: "B", ShardName: shard, HostAddr: "b:7001"}
+	c := types.Replica{NodeName: "C", ShardName: shard, HostAddr: "c:7001"}
+
+	transient := errors.New("connection reset by peer")
+	notReady := fmt.Errorf("status code: 503, error: 503 %s", replica.NodeNotReadyMsg)
+	ok := func(int) error { return nil }
+	always := func(err error) func(int) error { return func(int) error { return err } }
+	failsOnce := func(attempt int) error {
+		if attempt == 1 {
+			return transient
+		}
+		return nil
+	}
+
+	tests := []struct {
+		name     string
+		cl       types.ConsistencyLevel
+		replicas []types.Replica
+		// answer returns the error a host gives on its nth attempt, counted from 1.
+		answer      map[string]func(attempt int) error
+		wantCounter string
+	}{
+		{
+			name:        "one: backup answers after the first host fails",
+			cl:          types.ConsistencyLevelOne,
+			replicas:    []types.Replica{a, b, c},
+			answer:      map[string]func(int) error{a.HostAddr: always(transient), b.HostAddr: ok, c.HostAddr: ok},
+			wantCounter: metricReadsSucceedAll,
+		},
+		{
+			name:        "one: the only host answers on retry",
+			cl:          types.ConsistencyLevelOne,
+			replicas:    []types.Replica{a},
+			answer:      map[string]func(int) error{a.HostAddr: failsOnce},
+			wantCounter: metricReadsSucceedAll,
+		},
+		{
+			name:        "one: backup answers after the first host cannot serve",
+			cl:          types.ConsistencyLevelOne,
+			replicas:    []types.Replica{a, b, c},
+			answer:      map[string]func(int) error{a.HostAddr: always(notReady), b.HostAddr: ok, c.HostAddr: ok},
+			wantCounter: metricReadsSucceedAll,
+		},
+		{
+			name:        "quorum: one first try, one from the retry queue",
+			cl:          types.ConsistencyLevelQuorum,
+			replicas:    []types.Replica{a, b, c},
+			answer:      map[string]func(int) error{a.HostAddr: ok, b.HostAddr: always(transient), c.HostAddr: ok},
+			wantCounter: metricReadsSucceedAll,
+		},
+		{
+			name:        "all: both workers answer on retry",
+			cl:          types.ConsistencyLevelAll,
+			replicas:    []types.Replica{a, b},
+			answer:      map[string]func(int) error{a.HostAddr: failsOnce, b.HostAddr: failsOnce},
+			wantCounter: metricReadsSucceedAll,
+		},
+		{
+			name:        "quorum: only one replica can serve",
+			cl:          types.ConsistencyLevelQuorum,
+			replicas:    []types.Replica{a, b, c},
+			answer:      map[string]func(int) error{a.HostAddr: always(notReady), b.HostAddr: ok, c.HostAddr: always(notReady)},
+			wantCounter: metricReadsSucceedSome,
+		},
+		{
+			name:        "one: no replica can serve",
+			cl:          types.ConsistencyLevelOne,
+			replicas:    []types.Replica{a, b, c},
+			answer:      map[string]func(int) error{a.HostAddr: always(notReady), b.HostAddr: always(notReady), c.HostAddr: always(notReady)},
+			wantCounter: metricReadsFailed,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			reg := prometheus.NewPedanticRegistry()
+			metrics, err := replica.NewMetrics(&monitoring.PrometheusMetrics{Registerer: reg})
+			require.NoError(t, err)
+
+			options := types.RoutingPlanBuildOptions{Shard: shard, ConsistencyLevel: tc.cl, AllowTenantActivation: true}
+			router := types.NewMockRouter(t)
+			router.EXPECT().BuildRoutingPlanOptions(shard, shard, tc.cl, "").Return(options).Once()
+			router.EXPECT().BuildReadRoutingPlan(options).Return(types.ReadRoutingPlan{
+				Shard:               shard,
+				ReplicaSet:          types.ReadReplicaSet{Replicas: tc.replicas},
+				ConsistencyLevel:    tc.cl,
+				IntConsistencyLevel: tc.cl.ToInt(len(tc.replicas)),
+			}, nil).Once()
+
+			var mu sync.Mutex
+			attempts := map[string]int{}
+			op := func(_ context.Context, host string, _ bool) (int, error) {
+				mu.Lock()
+				attempts[host]++
+				n := attempts[host]
+				mu.Unlock()
+				if err := tc.answer[host](n); err != nil {
+					return 0, err
+				}
+				return 1, nil
+			}
+
+			coord := replica.NewReadCoordinator[int](router, metrics, cls, shard, "", logger)
+			replyCh, _, err := coord.Pull(context.Background(), tc.cl, op, "", time.Minute)
+			require.NoError(t, err)
+			for range replyCh {
+			}
+
+			// Not a package-level helper: newer branches declare gatheredMetric.
+			gathered := func(t require.TestingT, name string) (counter float64, samples uint64) {
+				families, err := reg.Gather()
+				require.NoError(t, err)
+				for _, fam := range families {
+					if fam.GetName() == name {
+						require.Len(t, fam.GetMetric(), 1)
+						m := fam.GetMetric()[0]
+						return m.GetCounter().GetValue(), m.GetHistogram().GetSampleCount()
+					}
+				}
+				return 0, 0
+			}
+
+			// The counters are bumped after replyCh closes, just before the duration.
+			require.EventuallyWithT(t, func(ct *assert.CollectT) {
+				_, samples := gathered(ct, metricReadDuration)
+				assert.Equal(ct, uint64(1), samples)
+			}, 5*time.Second, 10*time.Millisecond)
+
+			for _, name := range []string{metricReadsSucceedAll, metricReadsSucceedSome, metricReadsFailed} {
+				want := 0.0
+				if name == tc.wantCounter {
+					want = 1
+				}
+				got, _ := gathered(t, name)
+				require.Equal(t, want, got, name)
+			}
+		})
+	}
 }

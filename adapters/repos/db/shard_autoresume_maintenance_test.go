@@ -247,7 +247,7 @@ func TestShard_HaltForTransferTimeoutBoundsGeoQueuePreparation(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, q.Init())
-	scheduler.RegisterQueue(q)
+	require.NoError(t, scheduler.RegisterQueue(q))
 
 	s.propertyIndicesLock.Lock()
 	s.geoQueues["location"] = &VectorIndexQueue{DiskQueue: q}

@@ -20,6 +20,8 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/cluster/distributedtask"
 )
 
 // Wave 2 S1: cleanup-vs-status-visibility race in
@@ -44,9 +46,8 @@ import (
 //      one tuple never bleeds into a sibling tuple.
 //   5. The builder closure exposes a fresh probe each time so the
 //      backup gate sees the live state, not a stale snapshot.
-//   6. uniqueShardsFromPayload dedupes shards across UnitToShard
-//      entries (multi-property migrations route multiple units to
-//      the same shard).
+//   6. uniqueTaskShards counts each shard once, whatever number of
+//      replica units name it.
 
 // newCleanupRegistryProvider builds a minimal *ReindexProvider with
 // only the cleanup registry initialized. Mirrors the literal-
@@ -224,52 +225,31 @@ func TestCleanupInProgress_ConcurrentRegisterUnregister(t *testing.T) {
 		"final state must be an empty map")
 }
 
-// TestUniqueShardsFromPayload_Dedupes pins that the helper used by
-// [autoCleanupAfterTerminal] to enumerate shards collapses duplicates
-// — multi-property semantic migrations route N units to the same
-// shard, and we must register each shard exactly once so the
-// matching unregister loop releases the slot symmetrically.
-func TestUniqueShardsFromPayload_Dedupes(t *testing.T) {
-	payload := &ReindexTaskPayload{
-		Collection: "C",
-		UnitToShard: map[string]string{
-			"u1": "shardA",
-			"u2": "shardB",
-			"u3": "shardA", // dup
-			"u4": "shardB", // dup
-			"u5": "shardC",
+// A shard registered twice would keep its cleanup slot after the one unregister per shard.
+func TestUniqueTaskShards(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		task *distributedtask.Task
+		want []string
+	}{
+		{
+			name: "every replica of a shard counts once",
+			task: shardTask("shardA", "shardB", "shardA", "shardB", "shardC"),
+			want: []string{"shardA", "shardB", "shardC"},
 		},
+		{name: "no units", task: &distributedtask.Task{}},
+		{name: "empty unit map", task: shardTask()},
+		{name: "unit without a shard", task: shardTask("shardA", ""), want: []string{"shardA"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := uniqueTaskShards(tc.task)
+			if tc.want == nil {
+				require.Empty(t, got)
+				return
+			}
+			assert.ElementsMatch(t, tc.want, got)
+		})
 	}
-	out := uniqueShardsFromPayload(payload)
-	assert.ElementsMatch(t, []string{"shardA", "shardB", "shardC"}, out,
-		"unique shards must include each distinct value exactly once")
-}
-
-// TestUniqueShardsFromPayload_EmptyPayload pins the boundary: an
-// empty UnitToShard returns a nil slice (callers iterate it with
-// range, so nil is correct).
-func TestUniqueShardsFromPayload_EmptyPayload(t *testing.T) {
-	payload := &ReindexTaskPayload{Collection: "C", UnitToShard: nil}
-	require.Nil(t, uniqueShardsFromPayload(payload))
-
-	payload = &ReindexTaskPayload{Collection: "C", UnitToShard: map[string]string{}}
-	require.Nil(t, uniqueShardsFromPayload(payload))
-}
-
-// TestUniqueShardsFromPayload_SkipsEmptyShardName pins defensive
-// handling of a UnitToShard entry whose value is an empty string —
-// a malformed payload should not produce a zero-string registration
-// that the gate would silently never match.
-func TestUniqueShardsFromPayload_SkipsEmptyShardName(t *testing.T) {
-	payload := &ReindexTaskPayload{
-		Collection: "C",
-		UnitToShard: map[string]string{
-			"u1": "shardA",
-			"u2": "",
-		},
-	}
-	out := uniqueShardsFromPayload(payload)
-	assert.ElementsMatch(t, []string{"shardA"}, out)
 }
 
 // A dropped collection is not a failed sweep, and a sweep that did not reach
@@ -277,8 +257,8 @@ func TestUniqueShardsFromPayload_SkipsEmptyShardName(t *testing.T) {
 // wording is the only place that difference reaches the operator.
 //
 // The two sweep paths look at the same disk, so the phase is the only thing
-// that may differ between their lines. A shard that could not be swept is the
-// one outcome that confirms state remains, so it alone is an Error.
+// that may differ between their lines. A shard that could not be swept and one
+// whose cleanup was withheld both need an operator, so both are Errors.
 func TestCleanupSweepSummary(t *testing.T) {
 	const (
 		unchecked = ": the sweep did not reach every shard, so what is on the ones it missed or did not finish is unverified"
@@ -319,6 +299,12 @@ func TestCleanupSweepSummary(t *testing.T) {
 			wantTail:  ": a shard could not be swept, so it is left partly swept with nothing scheduled to finish it",
 		},
 		{
+			name:      "a shard's cleanup was withheld",
+			outcome:   CleanupSweepWithheld,
+			wantLevel: logrus.ErrorLevel,
+			wantTail:  ": a shard has a migration record fault, so its cleanup is withheld. Fix that fault and restart the node (or deactivate and reactivate the tenant)",
+		},
+		{
 			// A new outcome nobody wired in here arrives through the max fold,
 			// and reads as a clean sweep unless the unchecked line is what
 			// falls out by default.
@@ -337,94 +323,6 @@ func TestCleanupSweepSummary(t *testing.T) {
 				require.Equal(t, tc.wantLevel, level,
 					"%q must not rank this outcome differently from the other sweep path", phase)
 			}
-		})
-	}
-}
-
-// The fold must keep the worst outcome, not the last one: a clean sweep on
-// the last tuple must not mask a shard an earlier one left state on. The fold
-// is a max, so the constants' order is what decides that.
-func TestSweepEachPropertyIndexType(t *testing.T) {
-	require.Greater(t, CleanupSweepFailed, CleanupSweepUnknown,
-		"knowing state is on disk outranks not knowing")
-	require.Greater(t, CleanupSweepUnknown, CleanupSweepDropped,
-		"a shard nobody looked at outranks a collection that is going away")
-	require.Greater(t, CleanupSweepDropped, CleanupSweepClean)
-
-	diskFull := fmt.Errorf("%w: %w", ErrCleanupShardFailed, errors.New("disk is full"))
-	truncated := classifyIncompleteWalk(errIndexShutdown)
-	dropped := classifyIncompleteWalk(errIndexDropped)
-
-	tests := []struct {
-		name string
-		// errs is what each sweep returns, in call order.
-		errs         []error
-		wantOutcome  CleanupSweepOutcome
-		wantFailures int
-	}{
-		{
-			name:        "every sweep clean",
-			errs:        []error{nil, nil, nil, nil},
-			wantOutcome: CleanupSweepClean,
-		},
-		{
-			name:         "a failure on the first tuple, clean after",
-			errs:         []error{diskFull, nil, nil, nil},
-			wantOutcome:  CleanupSweepFailed,
-			wantFailures: 1,
-		},
-		{
-			name:         "a failure on the last tuple",
-			errs:         []error{nil, nil, nil, diskFull},
-			wantOutcome:  CleanupSweepFailed,
-			wantFailures: 1,
-		},
-		{
-			name:         "a failure outranks a later truncation",
-			errs:         []error{diskFull, truncated, nil, nil},
-			wantOutcome:  CleanupSweepFailed,
-			wantFailures: 2,
-		},
-		{
-			name:         "a truncation outranks a later drop",
-			errs:         []error{truncated, dropped, nil, nil},
-			wantOutcome:  CleanupSweepUnknown,
-			wantFailures: 1,
-		},
-		{
-			name:        "a drop outranks a clean sweep",
-			errs:        []error{nil, dropped, nil, nil},
-			wantOutcome: CleanupSweepDropped,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			props, indexTypes := []string{"a", "b"}, []string{"filterable", "searchable"}
-			var calls int
-			var seen []string
-			var failures int
-
-			outcome := sweepEachPropertyIndexType(props, indexTypes,
-				func(propName, indexType string) error {
-					seen = append(seen, propName+"/"+indexType)
-					err := tc.errs[calls]
-					calls++
-					return err
-				},
-				func(propName, indexType string, outcome CleanupSweepOutcome, failure error) {
-					want, _ := ClassifyCleanupSweep(tc.errs[calls-1])
-					require.Equal(t, want, outcome,
-						"a failure is reported with its own tuple's outcome, not the fold")
-					failures++
-				})
-
-			require.Equal(t, tc.wantOutcome, outcome)
-			require.Equal(t, tc.wantFailures, failures,
-				"every failure reaches the log on its own, whatever the fold reports")
-			require.Equal(t, []string{
-				"a/filterable", "a/searchable", "b/filterable", "b/searchable",
-			}, seen, "every (property, index type) is swept exactly once")
 		})
 	}
 }
@@ -487,6 +385,13 @@ func TestClassifyCleanupSweep(t *testing.T) {
 			wantFailure: diskFull,
 		},
 		{
+			name: "a shard's cleanup was withheld and then the collection was deleted",
+			err: errors.Join(fmt.Errorf("shard %q: %w", "tenant-1", errCleanupShardWithheld),
+				classifyIncompleteWalk(errIndexDropped)),
+			wantOutcome: CleanupSweepWithheld,
+			wantFailure: errCleanupShardWithheld,
+		},
+		{
 			name:        "a shard failed and the walk was cut short",
 			err:         errors.Join(shardFailed(diskFull), classifyIncompleteWalk(errIndexShutdown)),
 			wantOutcome: CleanupSweepFailed,
@@ -509,43 +414,236 @@ func TestClassifyCleanupSweep(t *testing.T) {
 	}
 }
 
-// The terminal-state probe asks the same shard directory once per (index type,
-// property), so without memos a 3-property change-tokenization pays six
-// listings and re-parses the same tracker payloads. The payload parse is the
-// expensive half: megabytes per tracker, on a path that runs for every shard
-// the task touched.
-func TestHasCompletedMigrationTrackerSharesItsMemosAcrossTuples(t *testing.T) {
-	const migrationType = ReindexTypeChangeTokenization
-	// "bird" settles by name on both trackers, so it is the property that
-	// proves the memo is not just hiding an unconditional read.
-	properties := []string{"cat", "dog", "bird"}
+func TestLocalUnitSealCountsEveryWorkerOnTheUnit(t *testing.T) {
+	desc := distributedtask.TaskDescriptor{ID: "Books:enable-rangeable:price:ab12", Version: 7}
+	other := distributedtask.TaskDescriptor{ID: "Books:enable-rangeable:price:ab12", Version: 8}
 
-	lsm := t.TempDir()
-	// Multi-property names: only the payload can say whose tracker each is.
-	mkTrackerDir(t, lsm, "enable_searchable_cat_dog_1", "started.mig")
-	mkRecoveryPayload(t, lsm, "enable_searchable_cat_dog_1", "cat", "dog")
-	mkTrackerDir(t, lsm, "enable_filterable_cat_dog_1", "started.mig")
-	mkRecoveryPayload(t, lsm, "enable_filterable_cat_dog_1", "cat", "dog")
-
-	// What the probe read when every tuple brought its own caches.
-	perTupleListings, perTupleReads := 0, 0
-	for _, indexType := range semanticMigrationIndexTypes(migrationType) {
-		for _, propName := range properties {
-			dirs, props := &dirNamesCache{}, &taskPropsCache{}
-			completedMigrationGens(
-				migrationDirsOf(lsm, dirs, propName, indexType).cachingProps(props))
-			perTupleListings += len(dirs.listings)
-			perTupleReads += props.count()
-		}
+	tests := []struct {
+		name     string
+		hold     int
+		release  int
+		askDesc  distributedtask.TaskDescriptor
+		askUnit  string
+		wantLive bool
+	}{
+		{
+			name: "nobody is working on it", askDesc: desc, askUnit: "shard-1__node-0",
+		},
+		{
+			name: "one worker holds it", hold: 1,
+			askDesc: desc, askUnit: "shard-1__node-0", wantLive: true,
+		},
+		{
+			name: "two workers, one has finished", hold: 2, release: 1,
+			askDesc: desc, askUnit: "shard-1__node-0", wantLive: true,
+		},
+		{
+			name: "every worker has finished", hold: 2, release: 2,
+			askDesc: desc, askUnit: "shard-1__node-0",
+		},
+		{
+			name: "a worker on another unit of the same task", hold: 1,
+			askDesc: desc, askUnit: "shard-2__node-0",
+		},
+		{
+			name: "a worker on another version of the same task", hold: 1,
+			askDesc: other, askUnit: "shard-1__node-0",
+		},
 	}
-	require.Equal(t, 6, perTupleListings, "one listing per (index type, property)")
-	require.Equal(t, 4, perTupleReads, "the same two payloads, re-parsed per property")
 
-	dirs, props := &dirNamesCache{}, &taskPropsCache{}
-	require.False(t, hasCompletedMigrationTracker(lsm, migrationType, properties, dirs, props),
-		"no tracker is tidied or merged, so every tuple is visited")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := structuralInvariantNewBareProvider()
+			var releases []func()
+			for i := 0; i < tt.hold; i++ {
+				release, entered := p.enterLocalUnit(desc, "shard-1__node-0")
+				require.True(t, entered)
+				releases = append(releases, release)
+			}
+			for i := 0; i < tt.release; i++ {
+				releases[i]()
+			}
 
-	require.Zero(t, dirs.refusedListings())
-	require.Len(t, dirs.listings, 1, "every tuple asks about the same .migrations")
-	require.Equal(t, 2, props.count(), "one parse per tracker payload, not per property")
+			unseal, sealed := p.SealLocalUnit(tt.askDesc, tt.askUnit)
+			require.Equal(t, tt.wantLive, !sealed)
+			if sealed {
+				unseal()
+			}
+
+			for i := tt.release; i < len(releases); i++ {
+				releases[i]()
+			}
+			require.Empty(t, p.liveUnits, "a released unit leaves no entry behind")
+			require.Empty(t, p.sealedUnits, "a released seal leaves no entry behind")
+		})
+	}
+}
+
+func TestSealedUnitRefusesLateEntrants(t *testing.T) {
+	desc := distributedtask.TaskDescriptor{ID: "Books:enable-rangeable:price:ab12", Version: 7}
+	other := distributedtask.TaskDescriptor{ID: "Books:enable-rangeable:price:ab12", Version: 8}
+	const unit = "shard-1__node-0"
+
+	tests := []struct {
+		name  string
+		seals []struct {
+			desc distributedtask.TaskDescriptor
+			unit string
+		}
+		releaseSeals int
+		enterDesc    distributedtask.TaskDescriptor
+		enterUnit    string
+		wantEntered  bool
+	}{
+		{
+			name: "nothing is being torn down", enterDesc: desc, enterUnit: unit, wantEntered: true,
+		},
+		{
+			name: "a teardown holds this very unit",
+			seals: []struct {
+				desc distributedtask.TaskDescriptor
+				unit string
+			}{{desc, unit}},
+			enterDesc: desc, enterUnit: unit,
+		},
+		{
+			name: "the teardown has finished",
+			seals: []struct {
+				desc distributedtask.TaskDescriptor
+				unit string
+			}{{desc, unit}},
+			releaseSeals: 1,
+			enterDesc:    desc, enterUnit: unit, wantEntered: true,
+		},
+		{
+			name: "two teardowns hold it and one has finished",
+			seals: []struct {
+				desc distributedtask.TaskDescriptor
+				unit string
+			}{
+				{desc, unit}, {desc, unit},
+			},
+			releaseSeals: 1,
+			enterDesc:    desc, enterUnit: unit,
+		},
+		{
+			name: "a teardown holds another unit of the same task",
+			seals: []struct {
+				desc distributedtask.TaskDescriptor
+				unit string
+			}{{desc, "shard-2__node-0"}},
+			enterDesc: desc, enterUnit: unit, wantEntered: true,
+		},
+		{
+			name: "a teardown holds the same unit of another version of the task",
+			seals: []struct {
+				desc distributedtask.TaskDescriptor
+				unit string
+			}{{other, unit}},
+			enterDesc: desc, enterUnit: unit, wantEntered: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := structuralInvariantNewBareProvider()
+			var unseals []func()
+			for _, seal := range tt.seals {
+				unseal, sealed := p.SealLocalUnit(seal.desc, seal.unit)
+				require.True(t, sealed, "nothing is running, so every seal is granted")
+				unseals = append(unseals, unseal)
+			}
+			for i := 0; i < tt.releaseSeals; i++ {
+				unseals[i]()
+			}
+
+			release, entered := p.enterLocalUnit(tt.enterDesc, tt.enterUnit)
+			require.Equal(t, tt.wantEntered, entered)
+			if entered {
+				release()
+			}
+
+			for i := tt.releaseSeals; i < len(unseals); i++ {
+				unseals[i]()
+			}
+			require.Empty(t, p.liveUnits)
+			require.Empty(t, p.sealedUnits)
+		})
+	}
+}
+
+func TestASealReleaseNeverFreesASealItDoesNotHold(t *testing.T) {
+	desc := distributedtask.TaskDescriptor{ID: "Books:enable-rangeable:price:ab12", Version: 7}
+	const unit = "shard-1__node-0"
+
+	p := &ReindexProvider{}
+	releaseFirst, sealed := p.sealLocalTask(desc)
+	require.True(t, sealed)
+	releaseSecond, sealed := p.sealLocalTask(desc)
+	require.True(t, sealed, "two teardowns may hold the same task at once")
+	defer releaseSecond()
+
+	releaseFirst()
+	releaseFirst()
+
+	require.Equal(t, 1, p.sealedTasks[desc][""], "the teardown holding it now still does")
+	_, entered := p.enterLocalUnit(desc, unit)
+	require.False(t, entered, "a worker must not enter a unit a teardown still holds")
+}
+
+func TestADropNeverUndoesAClaimItDoesNotHold(t *testing.T) {
+	desc := distributedtask.TaskDescriptor{ID: "Books:enable-rangeable:price:ab12", Version: 7}
+	const unit = "shard-1__node-0"
+
+	for _, tt := range []struct {
+		name    string
+		sibling string
+	}{
+		{name: "the unit was the last one claimed"},
+		{name: "another unit of the same task is still claimed", sibling: "shard-2__node-0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &ReindexProvider{}
+			if tt.sibling != "" {
+				releaseSibling, ok := p.enterLocalUnit(desc, tt.sibling)
+				require.True(t, ok)
+				defer releaseSibling()
+			}
+
+			releaseFirst, ok := p.enterLocalUnit(desc, unit)
+			require.True(t, ok)
+			releaseFirst()
+			releaseSecond, ok := p.enterLocalUnit(desc, unit)
+			require.True(t, ok)
+			defer releaseSecond()
+
+			releaseFirst()
+
+			require.Equal(t, 1, p.liveUnits[desc][unit], "the worker holding it now still does")
+			_, sealed := p.SealLocalUnit(desc, unit)
+			require.False(t, sealed, "a teardown must not take the unit out from under it")
+		})
+	}
+}
+
+func TestLookupShardByName(t *testing.T) {
+	open := &Index{}
+	open.shards.Store("tenant-a", &Shard{})
+	closing, closingTenant := closingIndexWithAnUnvisitedShard(t)
+
+	tests := []struct {
+		name    string
+		idx     *Index
+		shard   string
+		wantErr string
+	}{
+		{name: "missing shard", idx: open, shard: "tenant-b", wantErr: `shard "tenant-b" not found`},
+		{name: "index closing", idx: closing, shard: closingTenant, wantErr: fmt.Sprintf("shard %q not found", closingTenant)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := lookupShardByName(tt.idx, tt.shard)
+			require.EqualError(t, err, tt.wantErr)
+		})
+	}
 }

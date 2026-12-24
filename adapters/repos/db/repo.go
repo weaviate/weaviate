@@ -42,6 +42,7 @@ import (
 	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/replication"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -126,23 +127,8 @@ type DB struct {
 	schemaReader   schemaUC.SchemaReader
 	replicationFSM types.ReplicationFSMReader
 
-	// reindexAuditMu guards the audit deps installed by
-	// [DB.SetReindexAuditDeps] and the backup-gate activity lookup
-	// installed by [DB.SetShardReindexActivityLookup] so they are
-	// safely visible from any post-restore goroutine.
-	//
-	// reindexAuditDeferredRequests counts the number of times
-	// [DB.AuditOrphanReindexTrackersIfReady] was called BEFORE deps
-	// were installed (typically from the per-class-dir restore hook
-	// firing during RAFT replay while the SetReindexAuditDeps
-	// goroutine is still waiting on metaStoreReady). On the first
-	// SetReindexAuditDeps call, if the counter is non-zero, the
-	// install path runs a single replay sweep so the deferred
-	// per-class audits are not silently lost. Closes B2.
-	reindexAuditMu                     sync.RWMutex
-	reindexAuditLookupBuilder          KnownReindexTaskLookupBuilder
-	reindexAuditLogger                 logrus.FieldLogger
-	reindexAuditDeferredRequests       int
+	// reindexLookupsMu guards the two lookups below: written at scheduler start, read from backup.
+	reindexLookupsMu                   sync.RWMutex
 	shardReindexActivityLookupBuilder  ShardReindexActivityLookupBuilder
 	reindexCleanupInProgressLookupBldr CleanupInProgressLookupBuilder
 
@@ -472,7 +458,7 @@ type Config struct {
 	MaxReuseWalSize                int64
 	SegmentsCleanupIntervalSeconds int
 	SeparateObjectsCompactions     bool
-	MaxSegmentSize                 int64
+	MaxSegmentSize                 *configRuntime.DynamicValue[configRuntime.ByteSize]
 	TrackVectorDimensions          bool
 	TrackVectorDimensionsInterval  time.Duration
 	MigrateDimensionsToRoaringSet  bool
@@ -505,8 +491,8 @@ type Config struct {
 	QueryAdmissionMaxQueue              int
 	QueryAdmissionControlDisabled       *configRuntime.DynamicValue[bool]
 	CycleManagerRoutinesFactor          int
-	IndexRangeableInMemory              bool
 	IndexRangeableInMemoryProps         map[string][]string
+	IndexFilterableMMapProps            map[string][]string
 	ObjectsTTLBatchSize                 *configRuntime.DynamicValue[int]
 	ObjectsTTLPauseEveryNoBatches       *configRuntime.DynamicValue[int]
 	ObjectsTTLPauseDuration             *configRuntime.DynamicValue[time.Duration]
@@ -855,6 +841,8 @@ func (db *DB) deleteIndex(className schema.ClassName) (collided bool, err error)
 }
 
 func (db *DB) Shutdown(ctx context.Context) error {
+	report := shutdownreport.From(ctx)
+	defer report.StartStep(shutdownreport.StepDB)()
 	// Close, never send: a send reaches one receiver, and a recovered panic in
 	// scanResourceUsage would hang the whole shutdown on it until SIGKILL.
 	db.shutdownOnce.Do(func() { close(db.shutdown) })
@@ -891,8 +879,13 @@ func (db *DB) Shutdown(ctx context.Context) error {
 	db.indexLock.Lock()
 	defer db.indexLock.Unlock()
 	defer db.asyncReplicationScheduler.Close()
+	report.Indexes().SetTotal(len(db.indices))
 	for id, index := range db.indices {
-		if err := index.Shutdown(ctx); err != nil && !errors.Is(err, errAlreadyShutdown) {
+		report.Indexes().Started(id)
+		start := time.Now()
+		err := index.Shutdown(ctx)
+		report.Indexes().Done(id, time.Since(start))
+		if err != nil && !errors.Is(err, errAlreadyShutdown) {
 			ec.AddWrapf(err, "shutdown index %q", id)
 		}
 	}

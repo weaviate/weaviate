@@ -222,14 +222,21 @@ func TestMissingPropertyIndexedUnderEachFlag(t *testing.T) {
 	}
 }
 
-func createRepo(t *testing.T) (*Migrator, *DB, *fakeSchemaGetter) {
-	shardState := singleShardState()
+func createRepo(t *testing.T, configure ...func(*Config)) (*Migrator, *DB, *fakeSchemaGetter) {
+	return openRepoAt(t, t.TempDir(), singleShardState(), nil, configure...)
+}
+
+// openRepoAt opens a DB on dirName whose schema already holds classes, so startup loads them
+// the way a restart does. A reopen must pass the same shardState, whose shard names are random.
+// The caller owns the shutdown.
+func openRepoAt(t *testing.T, dirName string, shardState *sharding.State, classes []*models.Class,
+	configure ...func(*Config),
+) (*Migrator, *DB, *fakeSchemaGetter) {
 	schemaGetter := &fakeSchemaGetter{
-		schema:     schema.Schema{Objects: &models.Schema{Classes: nil}},
+		schema:     schema.Schema{Objects: &models.Schema{Classes: classes}},
 		shardState: shardState,
 	}
 	logger, _ := test.NewNullLogger()
-	dirName := t.TempDir()
 	mockSchemaReader := schema2.NewMockSchemaReader(t)
 	mockSchemaReader.EXPECT().Shards(mock.Anything).Return(shardState.AllPhysicalShards(), nil).Maybe()
 	mockSchemaReader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(className string, retryIfClassNotFound bool, readFunc func(*models.Class, *sharding.State) error) error {
@@ -246,13 +253,17 @@ func createRepo(t *testing.T) (*Migrator, *DB, *fakeSchemaGetter) {
 	mockNodeSelector := cluster.NewMockNodeSelector(t)
 	mockNodeSelector.EXPECT().LocalName().Return("node1").Maybe()
 	mockNodeSelector.EXPECT().NodeHostname(mock.Anything).Return("node1", true).Maybe()
-	repo, err := New(logger, "node1", Config{
+	cfg := Config{
 		MemtablesFlushDirtyAfter:  60,
 		RootPath:                  dirName,
 		QueryMaximumResults:       10,
 		QueryHybridMaximumResults: config.DefaultQueryHybridMaximumResults,
 		MaxImportGoroutinesFactor: 1,
-	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, memwatch.NewDummyMonitor(),
+	}
+	for _, c := range configure {
+		c(&cfg)
+	}
+	repo, err := New(logger, "node1", cfg, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
 	repo.SetSchemaGetter(schemaGetter)

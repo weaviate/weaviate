@@ -25,7 +25,6 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
-	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
 )
@@ -397,31 +396,19 @@ func (pv *propValuePair) fetchContainsBatch(ctx context.Context, s *Searcher) (_
 
 	// Narrowed once, so every worker's reader sees the same memtables. Built
 	// before the annotation reads it, so the closure never sees nil.
-	source := &roaringSetBatchReaderSource{
-		view: view.WithoutEmptyActiveMemtable(),
-		// Sized at what the budget affords, since the plan is not made yet and
-		// the annotation below must not read a nil source. A test override can
-		// ask for more, which append handles.
-		readers: make([]*lsmkv.RoaringSetBatchReader, 0, maxContainsFoldWorkers),
-	}
+	source := &roaringSetBatchReaderSource{view: view.WithoutEmptyActiveMemtable()}
 	// Zero until the fold has planned, so a filter rejected before then is timed
 	// without inventing a strategy it never chose.
 	var plan containsFoldPlan
 	// Deferred so a filter that fails partway is timed and reports what it did
 	// before it stopped.
-	defer func() {
-		if !helpers.HasSlowQueryDetails(ctx) {
-			return
-		}
-		took := time.Since(before)
+	defer helpers.AnnotateSlowQueryLogSlowest(ctx, docBitmapSlowLogKey, before, func() map[string]any {
 		fields := map[string]any{
-			"prop":        pv.prop,
-			"operator":    pv.operator.Name(),
-			"took":        took,
-			"took_string": took.String(),
-			"count":       dbm.count(),
-			"failed":      err != nil,
-			"strategy":    b.Strategy(),
+			"prop":     pv.prop,
+			"operator": pv.operator.Name(),
+			"count":    dbm.count(),
+			"failed":   err != nil,
+			"strategy": b.Strategy(),
 			// Distinct keys, not filter values: dedup means a boolean
 			// filter reports at most two regardless of value count.
 			"batched_keys": pv.containsKeys.Len(),
@@ -448,8 +435,8 @@ func (pv *propValuePair) fetchContainsBatch(ctx context.Context, s *Searcher) (_
 			// one.
 			fields["memtables"] = st.Memtables
 		}
-		helpers.AnnotateSlowQueryLogAppendReducible(ctx, docBitmapSlowLogKey, fields, helpers.ReduceToSlowest)
-	}()
+		return fields
+	})
 
 	dbm, plan, err = s.docBitmapContainsBatch(ctx, source, pv)
 	if err != nil {

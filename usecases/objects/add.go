@@ -31,6 +31,7 @@ import (
 	authzerrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/memwatch"
 	"github.com/weaviate/weaviate/usecases/objects/validation"
+	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
 	"github.com/weaviate/weaviate/usecases/usagelimits"
 )
 
@@ -38,6 +39,12 @@ import (
 func (m *Manager) AddObject(ctx context.Context, principal *models.Principal, object *models.Object,
 	repl *additional.ReplicationProperties,
 ) (*models.Object, error) {
+	// checkIDOrAssignNew would pass an empty class to Exists, which searches every
+	// collection for the id. resolveNS turns a namespaced caller's "" into "<ns>:".
+	if object.Class == "" {
+		return nil, NewErrInvalidUserInput("invalid object: %s", validation.ErrorMissingClass)
+	}
+
 	className, _, err := m.resolveNS(principal, object.Class)
 	if err != nil {
 		return nil, userInputOrForbidden(err)
@@ -95,12 +102,13 @@ func (m *Manager) addObjectToConnectorAndSchema(ctx context.Context, principal *
 	}
 	object.ID = id
 
-	autoSchemaVersion, err := m.autoSchemaManager.autoSchema(ctx, principal, true, fetchedClasses, object)
+	autoSchemaVersion, err := m.autoSchemaManager.autoSchema(ctx, principal, m.authorizer, true, fetchedClasses, object)
 	if err != nil {
-		// A denial and a usage limit keep their own status. Every other error,
+		// Authorization failures and usage limits keep their own status. Every other error,
 		// a cluster failure writing the schema included, is reported as invalid
 		// input.
-		if _, limited := usagelimits.AsLimitExceeded(err); limited || errors.As(err, &authzerrs.Forbidden{}) {
+		if _, limited := usagelimits.AsLimitExceeded(err); limited ||
+			errors.As(err, &authzerrs.Forbidden{}) || isAutoSchemaAuthorizationError(err) {
 			return nil, fmt.Errorf("invalid object: %w", err)
 		}
 		return nil, NewErrInvalidUserInput("invalid object: %v", err)
@@ -118,6 +126,9 @@ func (m *Manager) addObjectToConnectorAndSchema(ctx context.Context, principal *
 
 	err = m.validateObjectAndNormalizeNames(ctx, principal, repl, object, nil, fetchedClasses)
 	if err != nil {
+		if errors.Is(err, replicaerrors.ErrReplicas) {
+			return nil, NewErrInternal("validate object: %w", err)
+		}
 		return nil, NewErrInvalidUserInput("invalid object: %v", err)
 	}
 
@@ -128,7 +139,7 @@ func (m *Manager) addObjectToConnectorAndSchema(ctx context.Context, principal *
 		object.Properties = map[string]interface{}{}
 	}
 
-	err = m.modulesProvider.UpdateVector(ctx, object, class, m.findObject, m.logger)
+	err = m.modulesProvider.UpdateVector(ctx, object, class, findObjectFor(m.vectorRepo, class), m.logger)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +217,7 @@ func (m *Manager) validateObjectAndNormalizeNames(ctx context.Context,
 	class := fetchedClasses[incoming.Class].Class
 
 	return validation.New(m.vectorRepo.Exists, m.config, repl,
-		principal, m.qualifier).
+		principal, m.qualifier, m.metrics).
 		Object(ctx, class, incoming, existing)
 }
 

@@ -42,6 +42,8 @@ import (
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	entreplication "github.com/weaviate/weaviate/entities/replication"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
+	"github.com/weaviate/weaviate/entities/shutdownreport/shutdownreporttest"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
@@ -1715,17 +1717,17 @@ func asyncWriteJourneys(names ...string) []asyncWriteJourney {
 			},
 		},
 		{
-			name: "mutableMergeObjectLSM",
+			name: "mutableMergeObjectLSMThen",
 			write: func(s *Shard, id strfmt.UUID, updateTime int64) error {
 				idBytes, err := bytesFromUUID(id)
 				if err != nil {
 					return err
 				}
-				_, err = s.mutableMergeObjectLSM(context.Background(), objects.MergeDocument{
+				_, err = s.mutableMergeObjectLSMThen(context.Background(), objects.MergeDocument{
 					Class:      s.class.Class,
 					ID:         id,
 					UpdateTime: updateTime,
-				}, idBytes)
+				}, idBytes, func(mutableMergeResult) error { return nil })
 				return err
 			},
 		},
@@ -1760,7 +1762,7 @@ func TestMergeWritesNoDeadlockUnderAsyncReplicationFlapping(t *testing.T) {
 
 	ids := []strfmt.UUID{uuidLow, uuidMid, uuidHigh}
 
-	for _, tc := range asyncWriteJourneys("MergeObject", "mutableMergeObjectLSM") {
+	for _, tc := range asyncWriteJourneys("MergeObject", "mutableMergeObjectLSMThen") {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			sl, _ := testShard(t, ctx, "MergeDeadlock"+tc.name, withAsyncScheduler(t))
@@ -2458,7 +2460,8 @@ func TestDumpHashTreeWithTimeoutSkipsLatePublication(t *testing.T) {
 
 	release := make(chan struct{})
 	start := time.Now()
-	s.dumpHashTreeWithTimeout(blockingSerializeHashTree{release: release}, 25*time.Millisecond)
+	published := s.dumpHashTreeWithTimeout(blockingSerializeHashTree{release: release}, 25*time.Millisecond)
+	require.False(t, published, "a timed-out dump must not report a snapshot")
 	require.Less(t, time.Since(start), 5*time.Second, "timed-out dump must not wait for the writer")
 	require.Empty(t, htFilesInDir(t, s.pathHashTree()))
 
@@ -2706,16 +2709,36 @@ func TestRebuildHashtreeRetriesAfterFailure(t *testing.T) {
 
 // TestPerformShutdownPersistsHashtreeAfterStoreFlush: the full shutdown path still produces a snapshot.
 func TestPerformShutdownPersistsHashtreeAfterStoreFlush(t *testing.T) {
-	ctx := context.Background()
-	sl, s := newAsyncTestShard(t, ctx, "ShutdownPersistsAfterFlushTest")
-	for _, id := range []strfmt.UUID{uuidLow, uuidMid, uuidHigh} {
-		require.NoError(t, sl.PutObject(ctx, testObjWithTime("ShutdownPersistsAfterFlushTest", id, tsFarPast)))
+	tests := []struct {
+		name        string
+		failDump    bool
+		wantSkipped int64
+	}{
+		{name: "clean shutdown publishes the snapshot"},
+		{name: "a failed dump after the store flush is counted as skipped", failDump: true, wantSkipped: 1},
 	}
-	enableAndAwaitAsync(t, ctx, s)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			sl, s := newAsyncTestShard(t, ctx, "ShutdownPersistsAfterFlushTest")
+			for _, id := range []strfmt.UUID{uuidLow, uuidMid, uuidHigh} {
+				require.NoError(t, sl.PutObject(ctx, testObjWithTime("ShutdownPersistsAfterFlushTest", id, tsFarPast)))
+			}
+			enableAndAwaitAsync(t, ctx, s)
+			if tt.failDump {
+				require.NoError(t, os.RemoveAll(s.pathHashTree()))
+				require.NoError(t, os.WriteFile(s.pathHashTree(), nil, 0o600)) // a file where the directory belongs
+			}
+			report := shutdownreport.New("node1")
 
-	require.NoError(t, sl.Shutdown(ctx))
-	require.Len(t, htFilesInDir(t, s.pathHashTree()), 1,
-		"a clean shutdown must publish the snapshot after the store flush")
+			require.NoError(t, sl.Shutdown(shutdownreport.With(ctx, report)))
+			if !tt.failDump {
+				require.Len(t, htFilesInDir(t, s.pathHashTree()), 1,
+					"a clean shutdown must publish the snapshot after the store flush")
+			}
+			require.Equal(t, tt.wantSkipped, shutdownreporttest.Summary(t, report)["hashtree_dumps_skipped"])
+		})
+	}
 }
 
 // TestPerformShutdownSkipsDumpWhenStoreShutdownFails: a snapshot must never outlive writes the store failed to flush.
@@ -2730,10 +2753,13 @@ func TestPerformShutdownSkipsDumpWhenStoreShutdownFails(t *testing.T) {
 	// the store is closed first to make its shutdown fail. The teardown itself
 	// runs to completion whatever the caller's context does
 	require.NoError(t, s.store.Shutdown(ctx))
+	report := shutdownreport.New("node1")
+	s.report.Store(report)
 	require.ErrorContains(t, s.performShutdown(ctx), "stop lsmkv store",
 		"the store flush itself must have failed for this test to be meaningful")
 	require.Empty(t, htFilesInDir(t, s.pathHashTree()),
 		"no snapshot may be published when the store flush did not complete")
+	require.Equal(t, int64(1), shutdownreporttest.Summary(t, report)["hashtree_dumps_skipped"])
 }
 
 // TestRebuildFromScratchSkipsShutShard: a shut shard's snapshot survives and no tree is installed.
@@ -2915,13 +2941,32 @@ func TestMayStopSkipsCaptureOnDrainTimeout(t *testing.T) {
 	asyncReplicationWorkerDrainTimeout.Store(int64(50 * time.Millisecond))
 	t.Cleanup(func() { asyncReplicationWorkerDrainTimeout.Store(prev) })
 
-	ctx := context.Background()
-	_, s := newSeededAsyncShard(t, ctx, "MayStopDrainTimeoutTest")
+	tests := []struct {
+		name        string
+		seeded      bool
+		wantSkipped int64
+	}{
+		{name: "a dropped tree is a skipped dump", seeded: true, wantSkipped: 1},
+		{name: "no tree to drop counts nothing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			newShard := newAsyncTestShard
+			if tt.seeded {
+				newShard = newSeededAsyncShard
+			}
+			_, s := newShard(t, ctx, "MayStopDrainTimeoutTest")
+			report := shutdownreport.New("node1")
+			s.report.Store(report)
 
-	s.asyncRepWg.Add(1)
-	defer s.asyncRepWg.Done()
+			s.asyncRepWg.Add(1)
+			defer s.asyncRepWg.Done()
 
-	require.Nil(t, s.mayStopAsyncReplication(true), "timed-out drain must not capture")
+			require.Nil(t, s.mayStopAsyncReplication(true), "timed-out drain must not capture")
+			require.Equal(t, tt.wantSkipped, shutdownreporttest.Summary(t, report)["hashtree_dumps_skipped"])
+		})
+	}
 }
 
 // TestLazyWrappersDoNotLoad: async-rep wrappers on an unloaded shard must not trigger a load (a load attempt would nil-deref).
@@ -3140,4 +3185,96 @@ func TestEnableAsyncReplicationInvalidHeightLeavesHashtreeNil(t *testing.T) {
 
 	enableAndAwaitAsync(t, ctx, s)
 	require.NoError(t, s.disableAsyncReplication(ctx))
+}
+
+// TestRunHashbeatCycleMaintenanceGate: a not-ready peer error proves the cycle reached the replicator; a nil error with the skip log proves the gate held.
+func TestRunHashbeatCycleMaintenanceGate(t *testing.T) {
+	ctx := context.Background()
+	const skipMsg = "skipping async replication in maintenance mode"
+
+	newGatedShard := func(t *testing.T, class string, maintenance *atomic.Bool, flag *configRuntime.DynamicValue[bool]) (*Shard, *test.Hook) {
+		logger, hook := test.NewNullLogger()
+		sl, idx := testShard(t, ctx, class, asyncSchedulerOption(t, ctx),
+			withRemoteReplicaClient(t, &notReadyHashTreeClient{}),
+			func(i *Index) {
+				i.logger = logger
+				i.Config.MaintenanceModeEnabled = maintenance.Load
+				i.globalreplicationConfig = &entreplication.GlobalConfig{AsyncReplicationInMaintenanceEnabled: flag}
+			},
+		)
+		s := concreteShard(t, sl)
+		idx.SetReplicationFSMReader(nil)
+		setShardReplicas(t, idx, "node1", "node2")
+		enableAndAwaitAsync(t, ctx, s)
+		return s, hook
+	}
+
+	hasSkipLog := func(hook *test.Hook) bool {
+		for _, e := range hook.AllEntries() {
+			if e.Message == skipMsg {
+				return true
+			}
+		}
+		return false
+	}
+
+	tests := []struct {
+		name        string
+		maintenance bool
+		flag        *configRuntime.DynamicValue[bool]
+		wantBlocked bool
+	}{
+		{name: "maintenance off, flag nil", maintenance: false, flag: nil, wantBlocked: false},
+		{name: "maintenance off, flag off", maintenance: false, flag: configRuntime.NewDynamicValue(false), wantBlocked: false},
+		{name: "maintenance off, flag on", maintenance: false, flag: configRuntime.NewDynamicValue(true), wantBlocked: false},
+		{name: "maintenance on, flag nil", maintenance: true, flag: nil, wantBlocked: true},
+		{name: "maintenance on, flag off", maintenance: true, flag: configRuntime.NewDynamicValue(false), wantBlocked: true},
+		{name: "maintenance on, flag on", maintenance: true, flag: configRuntime.NewDynamicValue(true), wantBlocked: false},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var maintenance atomic.Bool
+			maintenance.Store(tt.maintenance)
+			s, hook := newGatedShard(t, fmt.Sprintf("HashbeatMaintenanceGate%d", i), &maintenance, tt.flag)
+
+			propagated, err := s.runHashbeatCycle(ctx, minAsyncReplicationConfig())
+			require.False(t, propagated)
+			if tt.wantBlocked {
+				require.NoError(t, err)
+				require.True(t, hasSkipLog(hook))
+				return
+			}
+			require.ErrorIs(t, err, errAsyncReplicationNotActive)
+			require.False(t, hasSkipLog(hook))
+		})
+	}
+
+	t.Run("flag flip between cycles applies on the next cycle", func(t *testing.T) {
+		var maintenance atomic.Bool
+		maintenance.Store(true)
+		flag := configRuntime.NewDynamicValue(false)
+		s, hook := newGatedShard(t, "HashbeatMaintenanceGateFlip", &maintenance, flag)
+
+		_, err := s.runHashbeatCycle(ctx, minAsyncReplicationConfig())
+		require.NoError(t, err)
+		require.True(t, hasSkipLog(hook))
+
+		require.NoError(t, flag.SetValue(true))
+		hook.Reset()
+		_, err = s.runHashbeatCycle(ctx, minAsyncReplicationConfig())
+		require.ErrorIs(t, err, errAsyncReplicationNotActive)
+		require.False(t, hasSkipLog(hook))
+
+		flag.Reset()
+		hook.Reset()
+		_, err = s.runHashbeatCycle(ctx, minAsyncReplicationConfig())
+		require.NoError(t, err)
+		require.True(t, hasSkipLog(hook))
+
+		maintenance.Store(false)
+		hook.Reset()
+		_, err = s.runHashbeatCycle(ctx, minAsyncReplicationConfig())
+		require.ErrorIs(t, err, errAsyncReplicationNotActive)
+		require.False(t, hasSkipLog(hook))
+	})
 }

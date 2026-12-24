@@ -16,8 +16,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/weaviate/weaviate/usecases/auth/authorization"
-
 	"github.com/go-openapi/strfmt"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/classcache"
@@ -25,7 +23,9 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/objects/validation"
+	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
@@ -101,7 +101,7 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 	}
 
 	validator := validation.New(m.vectorRepo.Exists, m.config, repl,
-		principal, m.qualifier)
+		principal, m.qualifier, m.metrics)
 	parsedTargetRefs, err := input.validate(validator, class)
 	if err != nil {
 		if errors.As(err, &ErrMultiTenancy{}) {
@@ -110,7 +110,7 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 		return &Error{"bad inputs", StatusBadRequest, err}
 	}
 
-	previouslyAuthorized := map[string]struct{}{}
+	previouslyAuthorized := map[classAndShard]struct{}{}
 	for i := range input.Refs {
 		if parsedTargetRefs[i].Class == "" {
 			toClass, toBeacon, replace, err := m.autodetectToClass(class, input.Property, parsedTargetRefs[i])
@@ -124,12 +124,14 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 				parsedTargetRefs[i].Class = string(toClass)
 			}
 		}
-		// NS-enabled: classless beacon on a multi-target prop would reach
-		// validateExistence → DB.anyExists and persist a wildcard-deletable
-		// classless beacon.
-		if m.config.Config.Namespaces.Enabled && parsedTargetRefs[i].Class == "" {
-			err := fmt.Errorf("multi-target references require the class name in the target beacon url")
-			return &Error{err.Error(), StatusBadRequest, err}
+		// A classless beacon on a multi-target prop would reach
+		// validateExistence with Class=="", which scans every collection; with
+		// NAMESPACES_ENABLED, DB.anyExists refuses that lookup, so refuse the
+		// beacon as a bad request.
+		if parsedTargetRefs[i].Class == "" {
+			if err := validation.CheckMultiTargetRefWithoutClass(m.config, m.metrics); err != nil {
+				return &Error{err.Error(), StatusBadRequest, err}
+			}
 		}
 		if parsedTargetRefs[i].Class != "" {
 			// Qualified for authz/existence, short for the stored beacon.
@@ -143,16 +145,26 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 			input.Refs[i].Beacon = strfmt.URI(crossref.NewLocalhost(shortTarget, parsedTargetRefs[i].TargetID).String())
 		}
 
+		targetClasses, targetTenant, err := refTargetScope(class, input.Property, parsedTargetRefs[i].Class, tenant)
+		if err != nil {
+			return &Error{"bad inputs", StatusBadRequest, err}
+		}
 		// only check authZ once per class/tenant combination
-		checkName := parsedTargetRefs[i].Class + "#" + tenant
-		if _, ok := previouslyAuthorized[checkName]; !ok {
-			if err := m.authorizer.Authorize(ctx, principal, authorization.READ, authorization.ShardsData(parsedTargetRefs[i].Class, tenant)...); err != nil {
-				return &Error{err.Error(), StatusForbidden, err}
+		for _, targetClass := range targetClasses {
+			checkName := classAndShard{Class: targetClass, Shard: targetTenant}
+			if _, ok := previouslyAuthorized[checkName]; ok {
+				continue
+			}
+			if err := m.authorizer.Authorize(ctx, principal, authorization.READ, authorization.ShardsData(targetClass, targetTenant)...); err != nil {
+				return referenceAuthorizationError(err)
 			}
 			previouslyAuthorized[checkName] = struct{}{}
 		}
 
-		if err := input.validateExistence(ctx, validator, tenant, parsedTargetRefs[i]); err != nil {
+		if err := validateRefTargetExistence(ctx, validator, parsedTargetRefs[i], targetClasses, tenant); err != nil {
+			if errors.Is(err, replicaerrors.ErrReplicas) {
+				return &Error{"validate existence", StatusInternalServerError, err}
+			}
 			return &Error{"validate existence", StatusBadRequest, err}
 		}
 	}
@@ -173,7 +185,8 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 			Err:  err,
 		}
 	}
-	vectors, multiVectors, err := dto.GetVectors(res.Vectors)
+	obj.Vectors = m.withoutDroppedVectors(class, obj.Vectors)
+	vectors, multiVectors, err := dto.GetVectors(obj.Vectors)
 	if err != nil {
 		return &Error{"repo.putobject", StatusInternalServerError, fmt.Errorf("cannot get vectors: %w", err)}
 	}
@@ -191,13 +204,6 @@ func (req *PutReferenceInput) validate(v *validation.Validator, class *models.Cl
 	}
 
 	return refs, validateReferenceSchema(class, req.Property)
-}
-
-func (req *PutReferenceInput) validateExistence(
-	ctx context.Context,
-	v *validation.Validator, tenant string, ref *crossref.Ref,
-) error {
-	return v.ValidateExistence(ctx, ref, "validate reference", tenant)
 }
 
 func validateReferenceSchema(c *models.Class, property string) error {

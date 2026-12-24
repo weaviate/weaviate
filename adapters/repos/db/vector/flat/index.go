@@ -38,7 +38,6 @@ import (
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	flatent "github.com/weaviate/weaviate/entities/vectorindex/flat"
 	"github.com/weaviate/weaviate/usecases/byteops"
-	"github.com/weaviate/weaviate/usecases/floatcomp"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
 
@@ -59,6 +58,7 @@ type flat struct {
 	metadata          *bolt.DB
 	metadataLock      *sync.RWMutex
 	store             *lsmkv.Store
+	makeBucketOptions lsmkv.MakeBucketOptions
 	logger            logrus.FieldLogger
 	distancerProvider distancer.Provider
 	initOnce          sync.Once
@@ -105,6 +105,7 @@ func New(cfg Config, uc flatent.UserConfig, store *lsmkv.Store) (*flat, error) {
 		compressionType:      extractCompression(uc),
 		pool:                 newPools(),
 		store:                store,
+		makeBucketOptions:    cfg.MakeBucketOptions,
 		concurrentCacheReads: runtime.GOMAXPROCS(0) * 2,
 	}
 	if err := index.initBuckets(context.Background(), cfg); err != nil {
@@ -300,24 +301,8 @@ func (index *flat) initBuckets(ctx context.Context, cfg Config) error {
 	); err != nil {
 		return fmt.Errorf("create or load flat vectors bucket: %w", err)
 	}
-	if index.compressionType != CompressionNone {
-		if err := index.store.CreateOrLoadBucket(ctx, index.getCompressedBucketName(),
-			cfg.MakeBucketOptions(lsmkv.StrategyReplace,
-				lsmkv.WithForceCompaction(forceCompaction),
-				lsmkv.WithUseBloomFilter(false),
-				// Pread=false flag introduced around ~v1.25.9. Before that, the pread flag
-				// was simply missing. Now we want to explicitly set it to false for
-				// performance reasons. There are pread performance improvements in the
-				// pipeline, but as of now, mmap is much more performant – especially for
-				// parallel cache prefilling.
-				//
-				// In the future when the pure pread performance is on par with mmap, we
-				// should update this to pass the global setting.
-				lsmkv.WithPread(false),
-			)...,
-		); err != nil {
-			return fmt.Errorf("create or load flat compressed vectors bucket: %w", err)
-		}
+	if err := index.CreateOrLoadCompressedBucket(ctx); err != nil {
+		return err
 	}
 
 	bucket, release, err := index.getBucket(index.getBucketName())
@@ -327,6 +312,30 @@ func (index *flat) initBuckets(ctx context.Context, cfg Config) error {
 	defer release()
 	atomic.StoreUint64(&index.count, uint64(bucket.CountAsync()))
 
+	return nil
+}
+
+func (index *flat) CreateOrLoadCompressedBucket(ctx context.Context) error {
+	if index.compressionType == CompressionNone {
+		return nil
+	}
+	if err := index.store.CreateOrLoadBucket(ctx, index.getCompressedBucketName(),
+		index.makeBucketOptions(lsmkv.StrategyReplace,
+			lsmkv.WithForceCompaction(shouldForceCompaction()),
+			lsmkv.WithUseBloomFilter(false),
+			// Pread=false flag introduced around ~v1.25.9. Before that, the pread flag
+			// was simply missing. Now we want to explicitly set it to false for
+			// performance reasons. There are pread performance improvements in the
+			// pipeline, but as of now, mmap is much more performant – especially for
+			// parallel cache prefilling.
+			//
+			// In the future when the pure pread performance is on par with mmap, we
+			// should update this to pass the global setting.
+			lsmkv.WithPread(false),
+		)...,
+	); err != nil {
+		return fmt.Errorf("create or load flat compressed vectors bucket: %w", err)
+	}
 	return nil
 }
 
@@ -793,65 +802,8 @@ func (index *flat) normalized(vector []float32) []float32 {
 func (index *flat) SearchByVectorDistance(ctx context.Context, vector []float32,
 	targetDistance float32, maxLimit int64, allow helpers.AllowList,
 ) ([]uint64, []float32, error) {
-	var (
-		searchParams = newSearchByDistParams(maxLimit)
-
-		resultIDs  []uint64
-		resultDist []float32
-	)
-
-	recursiveSearch := func() (bool, error) {
-		totalLimit := searchParams.TotalLimit()
-		ids, dist, err := index.SearchByVector(ctx, vector, totalLimit, allow)
-		if err != nil {
-			return false, errors.Wrap(err, "vector search")
-		}
-
-		// if there is less results than given limit search can be stopped
-		shouldContinue := !(len(ids) < totalLimit)
-
-		// ensures the indexes aren't out of range
-		offsetCap := searchParams.OffsetCapacity(ids)
-		totalLimitCap := searchParams.TotalLimitCapacity(ids)
-
-		if offsetCap == totalLimitCap {
-			return false, nil
-		}
-
-		ids, dist = ids[offsetCap:totalLimitCap], dist[offsetCap:totalLimitCap]
-		for i := range ids {
-			if aboveThresh := dist[i] <= targetDistance; aboveThresh ||
-				floatcomp.InDelta(float64(dist[i]), float64(targetDistance), 1e-6) {
-				resultIDs = append(resultIDs, ids[i])
-				resultDist = append(resultDist, dist[i])
-			} else {
-				// as soon as we encounter a certainty which
-				// is below threshold, we can stop searching
-				shouldContinue = false
-				break
-			}
-		}
-
-		return shouldContinue, nil
-	}
-
-	var shouldContinue bool
-	var err error
-	for shouldContinue, err = recursiveSearch(); shouldContinue && err == nil; {
-		searchParams.Iterate()
-		if searchParams.MaxLimitReached() {
-			index.logger.
-				WithField("action", "unlimited_vector_search").
-				Warnf("maximum search limit of %d results has been reached",
-					searchParams.MaximumSearchLimit())
-			break
-		}
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return resultIDs, resultDist, nil
+	return common.SearchByDistance(ctx, vector, targetDistance, maxLimit, allow,
+		index.SearchByVector, index.logger)
 }
 
 func (index *flat) UpdateUserConfig(updated schemaConfig.VectorIndexConfig, callback func()) error {
@@ -934,7 +886,14 @@ func (index *flat) ListFiles(ctx context.Context, basePath string) ([]string, er
 
 func (index *flat) metadataRelPath(basePath string) (string, error) {
 	fullPath := filepath.Join(index.rootPath, index.getMetadataFile())
-	return filepath.Rel(basePath, fullPath)
+	relPath, err := filepath.Rel(basePath, fullPath)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsLocal(relPath) {
+		return "", fmt.Errorf("flat metadata %q is outside backup base %q", fullPath, basePath)
+	}
+	return relPath, nil
 }
 
 func (index *flat) GetKeys(id uint64) (uint64, uint64, error) {
@@ -1262,13 +1221,6 @@ func (index *flat) Iterate(fn func(docID uint64) bool) {
 			break
 		}
 	}
-}
-
-func newSearchByDistParams(maxLimit int64) *common.SearchByDistParams {
-	initialOffset := 0
-	initialLimit := common.DefaultSearchByDistInitialLimit
-
-	return common.NewSearchByDistParams(initialOffset, initialLimit, initialOffset+initialLimit, maxLimit)
 }
 
 type immutableParameter struct {

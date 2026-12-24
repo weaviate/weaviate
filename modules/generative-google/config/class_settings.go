@@ -18,7 +18,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
-	"github.com/weaviate/weaviate/usecases/modulecomponents"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/googlecommon"
 	basesettings "github.com/weaviate/weaviate/usecases/modulecomponents/settings"
 )
 
@@ -93,22 +93,22 @@ func (ic *classSettings) Validate(class *models.Class) error {
 
 	apiEndpoint := ic.ApiEndpoint()
 	projectID := ic.ProjectID()
-	if err := modulecomponents.ValidateGoogleApiEndpoint(apiEndpoint); err != nil {
+	if err := googlecommon.ValidateApiEndpoint(apiEndpoint); err != nil {
 		errorMessages = append(errorMessages, err.Error())
 	}
-	if err := modulecomponents.ValidateGoogleLocation(regionProperty, ic.Region()); err != nil {
+	if err := googlecommon.ValidateLocation(regionProperty, ic.Region()); err != nil {
 		errorMessages = append(errorMessages, err.Error())
 	}
-	if err := modulecomponents.ValidateGoogleLocation(locationProperty, ic.Location()); err != nil {
+	if err := googlecommon.ValidateLocation(locationProperty, ic.Location()); err != nil {
 		errorMessages = append(errorMessages, err.Error())
 	}
-	if err := modulecomponents.ValidateGoogleProjectID(projectID); err != nil {
+	if err := googlecommon.ValidateProjectID(projectID); err != nil {
 		errorMessages = append(errorMessages, err.Error())
 	}
-	if err := modulecomponents.ValidateGoogleModel(ic.getModel()); err != nil {
+	if err := googlecommon.ValidateModel(ic.getModel()); err != nil {
 		errorMessages = append(errorMessages, err.Error())
 	}
-	if err := modulecomponents.ValidateGoogleModel(ic.EndpointID()); err != nil {
+	if err := googlecommon.ValidateModel(ic.EndpointID()); err != nil {
 		errorMessages = append(errorMessages, err.Error())
 	}
 	if apiEndpoint != DefaulGenerativeAIApiEndpoint && projectID == "" {

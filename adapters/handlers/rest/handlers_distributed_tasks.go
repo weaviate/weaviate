@@ -17,6 +17,7 @@ import (
 	"github.com/go-openapi/runtime/middleware"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations/distributed_tasks"
+	"github.com/weaviate/weaviate/adapters/repos/db"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
@@ -25,9 +26,10 @@ import (
 	distributedtaskUC "github.com/weaviate/weaviate/usecases/distributedtask"
 )
 
-func setupDistributedTasksHandlers(api *operations.WeaviateAPI, authorizer authorization.Authorizer, taskLister distributedtask.TaskLister) {
+func setupDistributedTasksHandlers(api *operations.WeaviateAPI, authorizer authorization.Authorizer, taskLister distributedtask.TaskHeaderLister) {
 	h := distributedTasksHandlers{
-		handler: distributedtaskUC.NewHandler(authorizer, taskLister),
+		handler: distributedtaskUC.NewHandler(authorizer, taskLister,
+			[]string{db.ReindexNamespace, db.DropVectorIndexNamespace}, listRetryingCatchUp),
 	}
 
 	api.DistributedTasksDistributedTasksGetHandler = distributed_tasks.DistributedTasksGetHandlerFunc(h.getTasks)
@@ -41,7 +43,8 @@ func (h *distributedTasksHandlers) getTasks(params distributed_tasks.Distributed
 	tasks, err := h.handler.ListTasks(params.HTTPRequest.Context(), principal)
 	if err != nil {
 		if errors.As(err, &autherrs.Forbidden{}) {
-			return distributed_tasks.NewDistributedTasksGetForbidden()
+			return distributed_tasks.NewDistributedTasksGetForbidden().
+				WithPayload(errPayloadFromSingleErr(principal, err))
 		}
 		return distributed_tasks.NewDistributedTasksGetInternalServerError().
 			WithPayload(errPayloadFromSingleErr(principal, err))

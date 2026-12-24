@@ -39,7 +39,7 @@ type fakeReindexTaskLister struct {
 	tasks map[string][]*distributedtask.Task
 }
 
-func (f fakeReindexTaskLister) ListDistributedTasks(ctx context.Context) (map[string][]*distributedtask.Task, error) {
+func (f fakeReindexTaskLister) ListDistributedTaskHeaders(ctx context.Context) (map[string][]*distributedtask.Task, error) {
 	return f.tasks, nil
 }
 
@@ -137,6 +137,26 @@ func TestShardsStorageStatusErrResponder(t *testing.T) {
 			name: "an invalid class name maps to unprocessable entity",
 			err:  fmt.Errorf("%w: %w", schemaUC.ErrValidation, errors.New("'a:Foo' is not a valid class name")),
 			want: schema.NewSchemaObjectsShardsGetUnprocessableEntity(),
+		},
+		{
+			name: "suspended namespace is unprocessable",
+			err:  namespaces.ErrNamespaceSuspended,
+			want: schema.NewSchemaObjectsShardsGetUnprocessableEntity(),
+		},
+		{
+			name: "deleting namespace is unprocessable",
+			err:  namespaces.ErrNamespaceDeleting,
+			want: schema.NewSchemaObjectsShardsGetUnprocessableEntity(),
+		},
+		{
+			name: "missing namespace is unprocessable",
+			err:  namespaces.ErrNamespaceGone,
+			want: schema.NewSchemaObjectsShardsGetUnprocessableEntity(),
+		},
+		{
+			name: "resuming namespace falls through",
+			err:  namespaces.ErrNamespaceResuming,
+			want: schema.NewSchemaObjectsShardsGetInternalServerError(),
 		},
 		{
 			name: "anything else stays a server error",

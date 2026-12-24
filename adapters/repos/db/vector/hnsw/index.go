@@ -226,6 +226,7 @@ type hnsw struct {
 	multivector       atomic.Bool
 	muvera            atomic.Bool
 	muveraEncoder     *multivector.MuveraEncoder
+	muveraInitErr     error // written once under trackMuveraOnce
 	docIDVectors      map[uint64][]uint64
 	vecIDcounter      uint64
 	maxDocID          uint64
@@ -328,6 +329,11 @@ func New(cfg Config, uc ent.UserConfig,
 	// index_id before anything is built from cfg.Logger (cache, compressors):
 	// a centroid graph or geo index inherits its owner's id and must override it
 	cfg.Logger = common.LoggerOrDiscard(cfg.Logger).WithField("index_id", cfg.ID)
+
+	if err := ent.ValidateUpperBounds(uc, nil); err != nil {
+		cfg.Logger.WithField("action", "hnsw_load_config").
+			Warnf("config exceeds the allowed bounds; the index will load, but searches and inserts may exhaust memory: %v", err)
+	}
 
 	if cfg.AllocChecker == nil {
 		// Insert paths call CheckAlloc unconditionally; a caller that does not

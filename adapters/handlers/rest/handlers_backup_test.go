@@ -184,7 +184,7 @@ func TestBackupCancel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logger, _ := logrustest.NewNullLogger()
 			dtm := &swappingBackupDTM{}
-			scheduler := ubak.NewScheduler(mocks.NewMockAuthorizer(), nil, nil, license.FeatureOff, nil, nil, nil,
+			scheduler := ubak.NewScheduler(mocks.NewMockAuthorizer(), nil, nil, func() license.Mode { return license.FeatureOff }, nil, nil, nil,
 				noMetaBackends{}, nil, nil, nil, nil, nil, logger)
 			scheduler.SetDTMClient(dtm, config.Backup{DistributedTasksEnabled: true}, nil)
 			h := &backupHandlers{manager: scheduler, metricRequestsTotal: newBackupRequestsTotal(nil, logger), logger: logger}

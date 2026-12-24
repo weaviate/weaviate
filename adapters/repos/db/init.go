@@ -17,7 +17,6 @@ import (
 	"os"
 	"path"
 	"sync/atomic"
-	"time"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
@@ -34,23 +33,14 @@ import (
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/multitenancy"
 	"github.com/weaviate/weaviate/usecases/replica"
-	migratefs "github.com/weaviate/weaviate/usecases/schema/migrate/fs"
 )
 
-// init gets the current schema and creates one index object per class.
-// The indices will in turn create shards, which will either read an
-// existing db file from disk, or create a new one if none exists
+// init creates one index per class the schema getter returns. On node start
+// that schema is still empty, since the DB opens before raft restores it; the
+// schema reload builds the indexes afterwards.
 func (db *DB) init(ctx context.Context) error {
 	if err := os.MkdirAll(db.config.RootPath, 0o777); err != nil {
 		return fmt.Errorf("create root path directory at %s: %w", db.config.RootPath, err)
-	}
-
-	// As of v1.22, db files are stored in a hierarchical structure
-	// rather than a flat one. If weaviate is started with files
-	// that are still in the flat structure, we will migrate them
-	// over.
-	if err := db.migrateFileStructureIfNecessary(); err != nil {
-		return err
 	}
 
 	objects := db.schemaGetter.GetSchemaSkipAuth().Objects
@@ -137,8 +127,8 @@ func (db *DB) init(ctx context.Context) error {
 				SegmentsCleanupIntervalSeconds: db.config.SegmentsCleanupIntervalSeconds,
 				SeparateObjectsCompactions:     db.config.SeparateObjectsCompactions,
 				CycleManagerRoutinesFactor:     db.config.CycleManagerRoutinesFactor,
-				IndexRangeableInMemory:         db.config.IndexRangeableInMemory,
-				IndexRangeableInMemoryProps:    db.config.IndexRangeableInMemoryProps[class.Class],
+				IndexRangeableInMemoryProps:    collectionProps(db.config.IndexRangeableInMemoryProps, class.Class),
+				IndexFilterableMMapProps:       collectionProps(db.config.IndexFilterableMMapProps, class.Class),
 				ObjectsTTLBatchSize:            db.config.ObjectsTTLBatchSize,
 				ObjectsTTLPauseEveryNoBatches:  db.config.ObjectsTTLPauseEveryNoBatches,
 				ObjectsTTLPauseDuration:        db.config.ObjectsTTLPauseDuration,
@@ -357,46 +347,4 @@ func (db *DB) totalShardSizeBytes(className schema.ClassName, shardNames []strin
 
 func (db *DB) LocalTenantActivity(filter tenantactivity.UsageFilter) tenantactivity.ByCollection {
 	return db.metricsObserver.Usage(filter)
-}
-
-func (db *DB) migrateFileStructureIfNecessary() error {
-	fsMigrationPath := path.Join(db.config.RootPath, "migration1.22.fs.hierarchy")
-	exists, err := diskio.FileExists(fsMigrationPath)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		if err = db.migrateToHierarchicalFS(); err != nil {
-			return fmt.Errorf("migrate to hierarchical fs: %w", err)
-		}
-		f, err := os.Create(fsMigrationPath)
-		if err != nil {
-			return fmt.Errorf("create hierarchical fs indicator: %w", err)
-		}
-		if err := f.Close(); err != nil {
-			return fmt.Errorf("close hierarchical fs indicator: %w", err)
-		}
-	}
-	return nil
-}
-
-func (db *DB) migrateToHierarchicalFS() error {
-	before := time.Now()
-
-	schema := db.schemaReader.ReadOnlySchema()
-	collections := make([]migratefs.ClassShards, 0, len(schema.Classes))
-	for _, class := range schema.Classes {
-		shards, err := db.schemaReader.Shards(class.Class)
-		if err != nil {
-			return fmt.Errorf("unable to retrieve shards for class %q: %w", class.Class, err)
-		}
-		collections = append(collections, migratefs.ClassShards{Class: class, Shards: shards})
-	}
-
-	if err := migratefs.MigrateToHierarchicalFS(db.config.RootPath, collections); err != nil {
-		return err
-	}
-	db.logger.WithField("action", "hierarchical_fs_migration").
-		Debugf("fs migration took %s\n", time.Since(before))
-	return nil
 }

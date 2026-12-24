@@ -42,10 +42,13 @@ type BitmapFactory struct {
 	lock           *sync.RWMutex
 	prefilled      *sroar.Bitmap
 	prefilledMaxId uint64
+	// pruneWatermark is the doc id count read when the factory was built.
+	pruneWatermark uint64
 }
 
 func NewBitmapFactory(bufPool BitmapBufPool, countGetter DocIDCountGetterFunc) *BitmapFactory {
-	prefilledMaxId := countGetter() + defaultIdIncrement
+	count := countGetter()
+	prefilledMaxId := count + defaultIdIncrement
 
 	return &BitmapFactory{
 		bufPool:        bufPool,
@@ -53,6 +56,7 @@ func NewBitmapFactory(bufPool BitmapBufPool, countGetter DocIDCountGetterFunc) *
 		lock:           new(sync.RWMutex),
 		prefilled:      sroar.Prefill(prefilledMaxId),
 		prefilledMaxId: prefilledMaxId,
+		pruneWatermark: count,
 	}
 }
 
@@ -100,18 +104,8 @@ func (bmf *BitmapFactory) GetBitmap() (cloned *sroar.Bitmap, release func()) {
 			defer bmf.lock.Unlock()
 
 			count = bmf.countGetter()
+			bmf.growLocked(count)
 			prefilledMaxId = bmf.prefilledMaxId
-
-			// 2nd check to ensure bitmap wasn't expanded by
-			// concurrent request white waiting for write lock
-			if count <= prefilledMaxId {
-				return bmf.bufPool.CloneToBuf(bmf.prefilled)
-			}
-
-			// expand bitmap with additional ids
-			prefilledMaxId = count + defaultIdIncrement
-			bmf.prefilled.FillUp(prefilledMaxId)
-			bmf.prefilledMaxId = prefilledMaxId
 			return bmf.bufPool.CloneToBuf(bmf.prefilled)
 		}()
 	}
@@ -119,7 +113,7 @@ func (bmf *BitmapFactory) GetBitmap() (cloned *sroar.Bitmap, release func()) {
 	return cloned, release
 }
 
-func (bmf *BitmapFactory) Remove(ids *sroar.Bitmap) {
+func (bmf *BitmapFactory) remove(ids *sroar.Bitmap) {
 	bmf.lock.Lock()
 	defer bmf.lock.Unlock()
 
@@ -127,13 +121,80 @@ func (bmf *BitmapFactory) Remove(ids *sroar.Bitmap) {
 }
 
 func (bmf *BitmapFactory) RemoveIds(ids ...uint64) {
+	if len(ids) == 0 {
+		return
+	}
+
 	bmf.lock.Lock()
 	defer bmf.lock.Unlock()
 
+	// FillUp refills from the highest bit still set, so an id at or past prefilledMaxId
+	// removed before the grow would come back.
+	bmf.growLocked(bmf.countGetter())
 	for _, id := range ids {
 		bmf.prefilled.Remove(id)
 	}
 }
+
+// growLocked extends the prefilled universe once count passes its ceiling, and is a
+// no-op when a concurrent caller already grew it. The caller holds bmf.lock for writing.
+func (bmf *BitmapFactory) growLocked(count uint64) {
+	if count <= bmf.prefilledMaxId {
+		return
+	}
+	bmf.prefilledMaxId = count + defaultIdIncrement
+	bmf.prefilled.FillUp(bmf.prefilledMaxId)
+}
+
+// deadDocIDPruneBatch is how many doc ids DeadDocIDPruner collects before it
+// removes them from the universe in one go.
+const deadDocIDPruneBatch = 1024
+
+// DeadDocIDPruner removes doc ids a read found no object row for from the factory's
+// universe. It keeps ids at or above the count read when the factory was built, since
+// an insert may have taken one without writing its row yet. It is not safe for concurrent use.
+type DeadDocIDPruner struct {
+	bmf     *BitmapFactory
+	batch   *sroar.Bitmap
+	batched int
+	pruned  int
+	kept    int
+}
+
+func (bmf *BitmapFactory) NewDeadDocIDPruner() *DeadDocIDPruner {
+	return &DeadDocIDPruner{bmf: bmf, batch: sroar.NewBitmap()}
+}
+
+// Note records one doc id with no object row behind it.
+func (p *DeadDocIDPruner) Note(docID uint64) {
+	if docID >= p.bmf.pruneWatermark {
+		p.kept++
+		return
+	}
+	if p.batch.Set(docID) {
+		if p.batched++; p.batched >= deadDocIDPruneBatch {
+			p.Flush()
+		}
+	}
+}
+
+// Flush removes the ids batched since the last flush. A caller runs it when done noting.
+func (p *DeadDocIDPruner) Flush() {
+	if p.batched == 0 {
+		return
+	}
+	p.bmf.remove(p.batch)
+	p.pruned += p.batched
+	p.batch.Reset()
+	p.batched = 0
+}
+
+// Pruned is how many noted ids have been flushed. They are out of the universe now, but
+// some may have been removed earlier, by a delete or another read.
+func (p *DeadDocIDPruner) Pruned() int { return p.pruned }
+
+// Kept is how many noted ids were at or above the watermark and left in place.
+func (p *DeadDocIDPruner) Kept() int { return p.kept }
 
 // ----------------------------------------------------------------------------
 

@@ -22,6 +22,7 @@ import (
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations/authz"
 	"github.com/weaviate/weaviate/entities/models"
@@ -177,6 +178,7 @@ func TestRevokeRoleFromGroupSuccess(t *testing.T) {
 				logger:         logger,
 				rbacconfig: rbacconf.Config{
 					RootUsers: []string{"root-user"}, RootGroups: []string{"root-group"},
+					ReadOnlyGroups: []string{"viewer-root-group"}, MetadataGroups: []string{"metadata-group"},
 				},
 			}
 			res := h.revokeRoleFromGroup(tt.params, tt.principal)
@@ -210,6 +212,17 @@ func TestRevokeRoleFromUserBadRequest(t *testing.T) {
 			principal:     &models.Principal{Username: "user1"},
 			expectedError: "one or more of the roles you want to revoke is empty",
 			existedRoles:  map[string][]authorization.Policy{},
+		},
+		{
+			// With OIDC enabled and no user type, the revoke covers the db subject even when no such user exists.
+			name: "reserved placeholder user",
+			params: authz.RevokeRoleFromUserParams{
+				ID:          conv.InternalPlaceHolder,
+				HTTPRequest: req,
+				Body:        authz.RevokeRoleFromUserBody{Roles: []string{"testRole"}},
+			},
+			principal:     &models.Principal{Username: "user1"},
+			expectedError: "reserved",
 		},
 	}
 
@@ -264,6 +277,18 @@ func TestRevokeRoleFromGroupBadRequest(t *testing.T) {
 			existedRoles:  map[string][]authorization.Policy{},
 		},
 	}
+	for _, group := range []string{"root-group", "viewer-root-group", "metadata-group"} {
+		tests = append(tests, testCase{
+			name: "prefixed " + group,
+			params: authz.RevokeRoleFromGroupParams{
+				ID:          conv.PrefixGroupName(group),
+				HTTPRequest: req,
+				Body:        authz.RevokeRoleFromGroupBody{Roles: []string{"some-role"}, GroupType: models.GroupTypeOidc},
+			},
+			principal:     &models.Principal{Username: "root-user"},
+			expectedError: "must not start with 'group:'",
+		})
+	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -279,10 +304,16 @@ func TestRevokeRoleFromGroupBadRequest(t *testing.T) {
 				authorizer: authorizer,
 				controller: controller,
 				logger:     logger,
+				rbacconfig: rbacconf.Config{
+					RootUsers:      []string{"root-user"},
+					RootGroups:     []string{"root-group"},
+					ReadOnlyGroups: []string{"viewer-root-group"},
+					MetadataGroups: []string{"metadata-group"},
+				},
 			}
 			res := h.revokeRoleFromGroup(tt.params, tt.principal)
 			parsed, ok := res.(*authz.RevokeRoleFromGroupBadRequest)
-			assert.True(t, ok)
+			require.True(t, ok, "got %T", res)
 
 			if tt.expectedError != "" {
 				assert.Contains(t, parsed.Payload.Error[0].Message, tt.expectedError)
@@ -518,6 +549,36 @@ func TestRevokeRoleFromGroupForbidden(t *testing.T) {
 			expectedError: "revoking: cannot assign or revoke from root group",
 		},
 		{
+			name: "revoke role from root group",
+			params: authz.RevokeRoleFromGroupParams{
+				ID:          "root-group",
+				HTTPRequest: req,
+				Body:        authz.RevokeRoleFromGroupBody{Roles: []string{"something"}, GroupType: models.GroupTypeOidc},
+			},
+			principal:     &models.Principal{Username: "root-user"},
+			expectedError: "revoking: cannot assign or revoke from root group root-group",
+		},
+		{
+			name: "revoke role from metadata group",
+			params: authz.RevokeRoleFromGroupParams{
+				ID:          "metadata-group",
+				HTTPRequest: req,
+				Body:        authz.RevokeRoleFromGroupBody{Roles: []string{"something"}, GroupType: models.GroupTypeOidc},
+			},
+			principal:     &models.Principal{Username: "root-user"},
+			expectedError: "revoking: cannot assign or revoke from root group metadata-group",
+		},
+		{
+			name: "revoke role from root group configured with the prefix",
+			params: authz.RevokeRoleFromGroupParams{
+				ID:          "prefixed-root-group",
+				HTTPRequest: req,
+				Body:        authz.RevokeRoleFromGroupBody{Roles: []string{"something"}, GroupType: models.GroupTypeOidc},
+			},
+			principal:     &models.Principal{Username: "root-user"},
+			expectedError: "revoking: cannot assign or revoke from root group prefixed-root-group",
+		},
+		{
 			name: "revoke configured root role",
 			params: authz.RevokeRoleFromGroupParams{
 				ID:          "testUser",
@@ -542,15 +603,18 @@ func TestRevokeRoleFromGroupForbidden(t *testing.T) {
 				authorizer.On("Authorize", mock.Anything, tt.principal, authorization.USER_AND_GROUP_ASSIGN_AND_REVOKE, authorization.Groups(authentication.AuthType(tt.params.Body.GroupType), tt.params.ID)[0]).Return(tt.authorizeErr)
 			}
 
+			rbacconfig := rbacconf.Config{
+				RootUsers:      []string{"root-user"},
+				RootGroups:     []string{"root-group", "group:prefixed-root-group"},
+				ReadOnlyGroups: []string{"viewer-root-group", "group:prefixed-viewer-group"},
+				MetadataGroups: []string{"metadata-group", "group:prefixed-metadata-group"},
+			}
+			rbacconfig.NormalizeGroups()
 			h := &authZHandlers{
 				authorizer: authorizer,
 				controller: controller,
 				logger:     logger,
-				rbacconfig: rbacconf.Config{
-					RootUsers:      []string{"root-user"},
-					RootGroups:     []string{"root-group"},
-					ReadOnlyGroups: []string{"viewer-root-group"},
-				},
+				rbacconfig: rbacconfig,
 			}
 			res := h.revokeRoleFromGroup(tt.params, tt.principal)
 			parsed, ok := res.(*authz.RevokeRoleFromGroupForbidden)

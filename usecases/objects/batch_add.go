@@ -32,6 +32,9 @@ import (
 
 var errEmptyObjects = NewErrInvalidUserInput("invalid param 'objects': cannot be empty, need at least one object for batching")
 
+// ErrEmptyClass fails one batch object that names no class.
+var ErrEmptyClass = errors.New("object has an empty class")
+
 // AddObjects Class Instances in batch to the connected DB
 func (b *BatchManager) AddObjects(ctx context.Context, principal *models.Principal,
 	objects []*models.Object, fields []*string, repl *additional.ReplicationProperties,
@@ -40,6 +43,12 @@ func (b *BatchManager) AddObjects(ctx context.Context, principal *models.Princip
 
 	classesShards := make(map[string][]string)
 	for _, obj := range objects {
+		// validateAndGetVector rejects an empty class for this object alone.
+		// Resolving it would qualify it to "<namespace>:" for a namespaced caller,
+		// and authorizing it would check every collection and fail the batch.
+		if obj.Class == "" {
+			continue
+		}
 		cls, _, err := b.resolveNS(principal, obj.Class)
 		if err != nil {
 			return nil, userInputOrForbidden(err)
@@ -113,10 +122,11 @@ func (b *BatchManager) addObjects(ctx context.Context, principal *models.Princip
 
 	maxSchemaVersion = max(maxSchemaVersion, schemaVersion)
 
-	// ensure tenants are active when AutoTenantActivation is enabled
+	// ensure tenants are active when AutoTenantActivation is enabled. A failed
+	// entry is skipped because BatchPutObjects does not write it.
 	classTenants := make(map[string][]string)
-	for _, obj := range objects {
-		if obj.Tenant == "" {
+	for i, obj := range objects {
+		if obj.Tenant == "" || batchObjects[i].Err != nil {
 			continue
 		}
 		classTenants[obj.Class] = append(classTenants[obj.Class], obj.Tenant)
@@ -183,20 +193,24 @@ func (b *BatchManager) validateAndGetVector(ctx context.Context, principal *mode
 		objectsPerClass       = make(map[string][]*models.Object)
 		originalIndexPerClass = make(map[string][]int)
 		validator             = validation.New(b.vectorRepo.Exists, b.config, repl,
-			principal, b.qualifier)
+			principal, b.qualifier, b.metrics)
 	)
 
 	// validate each object and sort by class (==vectorizer)
 	var maxSchemaVersion uint64
 	for i, obj := range objects {
 		batchObjects[i].OriginalIndex = i
+		// BatchPutObjects and the REST response read Object on every entry, a
+		// failed one too.
+		batchObjects[i].Object = obj
 
 		if obj.Class == "" {
-			batchObjects[i].Err = errors.New("object has an empty class")
+			batchObjects[i].UUID = obj.ID
+			batchObjects[i].Err = ErrEmptyClass
 			continue
 		}
 
-		schemaVersion, err := b.autoSchemaManager.autoSchema(ctx, principal, true, fetchedClasses, obj)
+		schemaVersion, err := b.autoSchemaManager.autoSchema(ctx, principal, b.authorizer, true, fetchedClasses, obj)
 		if err != nil {
 			batchObjects[i].Err = err
 		}
@@ -222,7 +236,6 @@ func (b *BatchManager) validateAndGetVector(ctx context.Context, principal *mode
 		}
 		obj.CreationTimeUnix = now
 		obj.LastUpdateTimeUnix = now
-		batchObjects[i].Object = obj
 		batchObjects[i].UUID = obj.ID
 		if batchObjects[i].Err != nil {
 			continue
@@ -249,7 +262,7 @@ func (b *BatchManager) validateAndGetVector(ctx context.Context, principal *mode
 
 	for className, objectsForClass := range objectsPerClass {
 		class := fetchedClasses[className]
-		errorsPerObj, err := b.modulesProvider.BatchUpdateVector(ctx, class.Class, objectsForClass, b.findObject, b.logger)
+		errorsPerObj, err := b.modulesProvider.BatchUpdateVector(ctx, class.Class, objectsForClass, findObjectFor(b.vectorRepo, class.Class), b.logger)
 		if err != nil {
 			for i := range objectsForClass {
 				origIndex := originalIndexPerClass[className][i]

@@ -34,6 +34,7 @@ import (
 
 	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted/terms"
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bloomhash"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringsetrange"
 	"github.com/weaviate/weaviate/entities/concurrency"
@@ -43,7 +44,10 @@ import (
 	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
+	"github.com/weaviate/weaviate/entities/shutdownreport/shutdownreporttest"
 	"github.com/weaviate/weaviate/entities/storobj"
+	"github.com/weaviate/weaviate/usecases/config"
 )
 
 type bucketTest struct {
@@ -1175,10 +1179,34 @@ func TestBucketRoaringSetStrategyConsistentView(t *testing.T) {
 	defer view3.ReleaseView()
 
 	// the original memtable was flushed to disk
-	v, release, err := b.disk.roaringSetGet([]byte("key1"), view3.Disk, concurrency.SROAR_MERGE)
+	v, release, err := b.disk.roaringSetGet([]byte("key1"), bloomhash.Sum([]byte("key1")), view3.Disk, concurrency.SROAR_MERGE)
 	assert.Equal(t, []uint64{1, 2}, v.ToArray())
 	require.NoError(t, err)
 	release()
+}
+
+// An undercount mid-flush lets the Contains fold exceed its memory budget.
+func TestNarrowedConsistentViewMemtableCount(t *testing.T) {
+	written := func() memtable { return newTestMemtableRoaringSet(map[string][]uint64{"k": {1}}) }
+	empty := func() memtable { return newTestMemtableRoaringSet(nil) }
+
+	tests := []struct {
+		name     string
+		active   memtable
+		flushing memtable
+		want     int
+	}{
+		{name: "empty active", active: empty(), want: 0},
+		{name: "written active", active: written(), want: 1},
+		{name: "empty active and flushing", active: empty(), flushing: written(), want: 1},
+		{name: "written active and flushing", active: written(), flushing: written(), want: 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			view := BucketConsistentView{Active: tc.active, Flushing: tc.flushing}
+			require.Equal(t, tc.want, view.WithoutEmptyActiveMemtable().MemtableCount())
+		})
+	}
 }
 
 // TestBucketRoaringSetStrategyWriteVsFlush verifies that writers can keep
@@ -1246,7 +1274,7 @@ func TestBucketRoaringSetStrategyWriteVsFlush(t *testing.T) {
 	view := b.GetConsistentView()
 	defer view.ReleaseView()
 
-	bm, release, err := b.disk.roaringSetGet([]byte("key1"), view.Disk, concurrency.SROAR_MERGE)
+	bm, release, err := b.disk.roaringSetGet([]byte("key1"), bloomhash.Sum([]byte("key1")), view.Disk, concurrency.SROAR_MERGE)
 	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 2, 3}, bm.ToArray())
 	release()
@@ -3220,4 +3248,83 @@ func TestApplyToObjectDigestsWithFlushingMemtable(t *testing.T) {
 	completeParkedFlush(t, b)
 
 	require.Equal(t, want, scan(t, b), "root must not depend on whether the flushing memtable had landed")
+}
+
+func TestBucketShutdownReport(t *testing.T) {
+	expired := func() (context.Context, context.CancelFunc) {
+		return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	}
+	live := func() (context.Context, context.CancelFunc) { return context.Background(), func() {} }
+	tests := []struct {
+		name      string
+		ctx       func() (context.Context, context.CancelFunc)
+		valueSize int
+		wantErr   error
+		wantKey   string
+	}{
+		{name: "WAL below the reuse threshold", ctx: live, valueSize: 10, wantKey: "buckets_wal_reused"},
+		{
+			name: "WAL above the reuse threshold", ctx: live,
+			valueSize: config.DefaultPersistenceMaxReuseWalSize + 1, wantKey: "buckets_flushed",
+		},
+		{name: "expired ctx", ctx: expired, valueSize: 10, wantErr: context.DeadlineExceeded, wantKey: "buckets_ctx_expired"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			b, err := NewBucketCreator().NewBucket(context.Background(), t.TempDir(), "", logger, nil,
+				cyclemanager.NewCallbackGroup("compaction", logger, 1), cyclemanager.NewCallbackGroup("flush", logger, 1),
+				WithStrategy(StrategyReplace))
+			require.NoError(t, err)
+			require.NoError(t, b.Put([]byte("key"), make([]byte, tt.valueSize)))
+			ctx, cancel := tt.ctx()
+			defer cancel()
+			report := shutdownreport.New("node-1")
+
+			err = b.Shutdown(shutdownreport.With(ctx, report))
+
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			f := shutdownreporttest.Summary(t, report)
+			for _, key := range []string{"buckets_flushed", "buckets_wal_reused", "buckets_ctx_expired", "buckets_failed"} {
+				want := int64(0)
+				if key == tt.wantKey {
+					want = 1
+				}
+				assert.Equal(t, want, f[key], key)
+			}
+		})
+	}
+}
+
+func TestBucketOutcome(t *testing.T) {
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	errX := errors.New("disk full")
+	tests := []struct {
+		name      string
+		err       error
+		walReused bool
+		ctx       context.Context
+		want      shutdownreport.BucketOutcome
+	}{
+		{name: "success past the deadline", ctx: expired, want: shutdownreport.BucketFlushed},
+		{
+			name: "error wrapping the expired deadline", err: fmt.Errorf("x: %w", context.DeadlineExceeded),
+			ctx: expired, want: shutdownreport.BucketCtxExpired,
+		},
+		{
+			name: "WAL reused, then the deadline expired", err: context.DeadlineExceeded, walReused: true,
+			ctx: expired, want: shutdownreport.BucketCtxExpired,
+		},
+		{name: "other error past the deadline", err: errX, ctx: expired, want: shutdownreport.BucketFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, bucketOutcome(tt.ctx, tt.err, tt.walReused))
+		})
+	}
 }

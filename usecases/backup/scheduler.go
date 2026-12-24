@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -28,7 +27,6 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/entities/backup"
-	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -41,6 +39,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/license"
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
+	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
 var (
@@ -53,10 +52,10 @@ var (
 // DedupeFeature names deduplicated backups in the license refusal and the startup warning.
 const DedupeFeature = "deduplicated backups"
 
-// DedupeEnabled reports the BACKUP_DEDUPE_ENABLED flag; startup folds it into the dedupe license.Mode.
-func DedupeEnabled() bool {
-	return entcfg.Enabled(os.Getenv("BACKUP_DEDUPE_ENABLED"))
-}
+// DedupeModeFunc reports the current dedupe license.Mode; called once per dedupeReplicas create request.
+type DedupeModeFunc func() license.Mode
+
+func dedupeOff() license.Mode { return license.FeatureOff }
 
 const (
 	errMsgHigherVersion = "unable to restore backup as it was produced by a higher version"
@@ -95,8 +94,8 @@ type Scheduler struct {
 	backupper  *coordinator
 	restorer   *coordinator
 	backends   BackupBackendProvider
-	// dedupeMode gates dedupeReplicas create requests; backupper.dedupePlanner is set only in FeatureLicensed.
-	dedupeMode license.Mode
+	// dedupeMode gates dedupeReplicas create requests; backupper.dedupePlanner is set only on licensed nodes.
+	dedupeMode DedupeModeFunc
 	// nil when dynamic DB users are not enabled.
 	userLister UserLister
 	// nil when RBAC is not enabled.
@@ -120,7 +119,7 @@ func NewScheduler(
 	authorizer authorization.Authorizer,
 	client client,
 	sourcer Selector,
-	dedupeMode license.Mode,
+	dedupeMode DedupeModeFunc,
 	dedupePlanner DedupePlanner,
 	userLister UserLister,
 	roleLister RoleLister,
@@ -132,6 +131,9 @@ func NewScheduler(
 	namespaces usecasesNamespaces.Exister,
 	logger logrus.FieldLogger,
 ) *Scheduler {
+	if dedupeMode == nil {
+		dedupeMode = dedupeOff
+	}
 	m := &Scheduler{
 		logger:            logger,
 		authorizer:        authorizer,
@@ -458,9 +460,9 @@ func (s *Scheduler) buildDTMCreateResponse(req *BackupRequest, sel backupSelecti
 
 // dedupeGate refuses a dedupeReplicas create request unless this node runs the feature licensed and wired.
 func (s *Scheduler) dedupeGate() error {
-	switch s.dedupeMode {
+	switch s.dedupeMode() {
 	case license.FeatureOff:
-		return backup.NewErrUnprocessable(fmt.Errorf("dedupeReplicas is not enabled on this cluster; set BACKUP_DEDUPE_ENABLED=true or retry without the option"))
+		return backup.NewErrUnprocessable(fmt.Errorf("dedupeReplicas is not enabled on this cluster; set BACKUP_DEDUPE_ENABLED=true (runtime config: backup_dedupe_enabled) or retry without the option"))
 	case license.FeatureLicensed:
 		if s.backupper.dedupePlanner == nil {
 			return errDedupePlannerMissing
@@ -526,13 +528,41 @@ func (s *Scheduler) Restore(ctx context.Context, pr *models.Principal,
 	if meta.SkipRoles {
 		rbacBlob = nil
 	}
-	// Merge before the strip and reference checks below, so they also check the
-	// built-in assignments. noRestore applies no role blob, so it skips the merge
-	// and any merge decode error.
+	// Build the role blob to apply before the strip and reference checks below,
+	// so those checks see the rows that will be applied. rolesOptions=noRestore
+	// applies no role blob, so it skips this block and its decode errors.
+	//
+	// The backup's dynamic-user role assignments apply only with the backup's
+	// users. No backup users apply when usersOptions=noRestore, when dynamic users
+	// are disabled on this node, or when the backup has no user snapshot. Then
+	// the backup's dynamic-user rows are replaced with this node's current ones.
+	// Just before dispatch, the coordinator drops any of those rows that this
+	// node no longer holds.
+	blobs := rolesAndUsersBlobs{}
 	if req.RbacRestoreOption != models.RestoreConfigRolesOptionsNoRestore && s.roleLister != nil {
 		if rbacBlob, err = rbac.MergeSnapshots(rbacBlob, meta.BuiltInRoleAssignments); err != nil {
 			return nil, backup.NewErrUnprocessable(fmt.Errorf("merge built-in role assignments: %w", err))
 		}
+		if req.UserRestoreOption == models.RestoreConfigUsersOptionsNoRestore || s.userLister == nil || len(userBlob) == 0 {
+			current, err := s.roleLister.Snapshot()
+			if err != nil {
+				return nil, err
+			}
+			if rbacBlob, err = rbac.ReplaceDynamicUserAssignments(rbacBlob, current, s.staticAPIKeyUsers); err != nil {
+				return nil, backup.NewErrUnprocessable(fmt.Errorf("replace dynamic user assignments: %w", err))
+			}
+			blobs.refreshRoles = func(roles []byte) ([]byte, error) {
+				current, err := s.roleLister.Snapshot()
+				if err != nil {
+					return nil, err
+				}
+				return rbac.DropMissingDynamicUserAssignments(roles, current, s.staticAPIKeyUsers)
+			}
+		}
+	}
+
+	if err := validateShardNames(schema, meta.Classes()); err != nil {
+		return nil, backup.NewErrUnprocessable(err)
 	}
 
 	if err := s.validateNamespaceStripping(ctx, schema, userBlob, rbacBlob, meta.Classes(), req.UserRestoreOption, req.RbacRestoreOption); err != nil {
@@ -545,7 +575,6 @@ func (s *Scheduler) Restore(ctx context.Context, pr *models.Principal,
 
 	// A nil lister means that subsystem is disabled. Its blob stays empty, so
 	// nothing is applied for it, and the restore proceeds.
-	blobs := rolesAndUsersBlobs{}
 	if req.RbacRestoreOption != models.RestoreConfigRolesOptionsNoRestore {
 		if s.roleLister != nil {
 			blobs.roles = rbacBlob
@@ -664,23 +693,62 @@ func backupsForbidden(pr *models.Principal, verb string) error {
 	return authzerrors.NewForbidden(pr, action, resource)
 }
 
-// authorizeBackupByID authorizes the caller against the classes recorded in the
-// backup meta. A missing meta is a no-op (the 404 may leak the id); any other
-// backend error fails closed.
-func (s *Scheduler) authorizeBackupByID(ctx context.Context, principal *models.Principal, verb string,
-	store coordStore, filename, overrideBucket, overridePath string,
-) error {
-	meta, err := store.Meta(ctx, filename, overrideBucket, overridePath)
-	if err != nil {
-		// A read concurrent with a write yields a partial file that fails to
-		// unmarshal; treat it as not-found so a mid-write status poll retries.
-		var syntaxErr *json.SyntaxError
-		if errors.As(err, &backup.ErrNotFound{}) || errors.As(err, &syntaxErr) {
-			return nil
-		}
-		return err
+// denyBackupByID adds to authErr, a denial of op on backup id, a reason that
+// holds whether or not the backup exists, so its text does not reveal which. It
+// logs readErrs the denial hides: a backend failure, but not a missing or partial
+// descriptor.
+func (s *Scheduler) denyBackupByID(authErr error, op Op, verb, id string, readErrs ...error) error {
+	if !errors.As(authErr, &authzerrors.Forbidden{}) {
+		return authErr
 	}
-	return s.authorizeBackupClasses(ctx, principal, verb, meta.Classes())
+	for _, err := range readErrs {
+		if descriptorReadFailed(err) {
+			s.logger.WithField("action", op).WithField("backup_id", id).
+				Warnf("denied a caller without the wildcard backup permission, since the descriptor could not be read: %v", err)
+		}
+	}
+	may := "manage"
+	if verb == authorization.READ {
+		may = "read"
+	}
+	if op == OpRestore {
+		return fmt.Errorf("%w: no restore of backup %q was found at this location, or it includes collections you may not %s",
+			authErr, id, may)
+	}
+	return fmt.Errorf("%w: backup %q was not found at this location or includes collections you may not %s", authErr, id, may)
+}
+
+// descriptorReadFailed reports whether err is a backend failure to read a
+// descriptor, rather than a missing one or a partial one mid-write.
+func descriptorReadFailed(err error) bool {
+	var syntaxErr *json.SyntaxError
+	return err != nil && !errors.As(err, &backup.ErrNotFound{}) && !errors.As(err, &syntaxErr)
+}
+
+// authorizeBackupByID authorizes the caller against the classes recorded in the
+// first readable of filenames. Without one the caller needs the wildcard backup
+// permission. Only a caller who passes gets a read error of filenames[0] other
+// than not-found.
+func (s *Scheduler) authorizeBackupByID(ctx context.Context, principal *models.Principal, verb string, op Op,
+	store coordStore, overrideBucket, overridePath string, filenames ...string,
+) error {
+	var classes []string
+	readErrs := make([]error, 0, len(filenames))
+	for _, filename := range filenames {
+		meta, err := metaWithRetry(ctx, store, filename, overrideBucket, overridePath)
+		if err == nil {
+			classes = meta.Classes()
+			break
+		}
+		readErrs = append(readErrs, err)
+	}
+	if err := s.authorizeBackupClasses(ctx, principal, verb, classes); err != nil {
+		return s.denyBackupByID(err, op, verb, store.backupId, readErrs...)
+	}
+	if len(readErrs) > 0 && descriptorReadFailed(readErrs[0]) {
+		return readErrs[0]
+	}
+	return nil
 }
 
 // authorizeTaskClasses authorizes the caller against the classes carried by a
@@ -739,7 +807,8 @@ func (s *Scheduler) BackupStatus(ctx context.Context, principal *models.Principa
 		return nil, backup.NewErrUnprocessable(err)
 	}
 
-	if err := s.authorizeBackupByID(ctx, principal, authorization.READ, store, GlobalBackupFile, overrideBucket, overridePath); err != nil {
+	if err := s.authorizeBackupByID(ctx, principal, authorization.READ, OpCreate, store, overrideBucket, overridePath,
+		GlobalBackupFile); err != nil {
 		return nil, err
 	}
 
@@ -782,7 +851,10 @@ func (s *Scheduler) RestorationStatus(ctx context.Context, principal *models.Pri
 		err = fmt.Errorf("no backup provider %q: %w, did you enable the right module?", backend, err)
 		return nil, backup.NewErrUnprocessable(err)
 	}
-	if err := s.authorizeBackupByID(ctx, principal, authorization.READ, store, GlobalRestoreFile, overrideBucket, overridePath); err != nil {
+	// Before a restore starts, its status is authorized like CancelRestore's, against
+	// the backup descriptor, so a caller who may read the backup gets 404, not 403.
+	if err := s.authorizeBackupByID(ctx, principal, authorization.READ, OpRestore, store, overrideBucket, overridePath,
+		GlobalRestoreFile, GlobalBackupFile); err != nil {
 		return nil, err
 	}
 	req := &StatusRequest{Method: OpRestore, ID: backupID, Backend: backend, Bucket: overrideBucket, Path: overridePath}
@@ -820,15 +892,15 @@ func (s *Scheduler) CancelWithForce(ctx context.Context, principal *models.Princ
 	// Authorize before validating the id so an unpermitted caller gets 403, not a
 	// hint about the id. Scope to the backup's classes when readable, else wildcard.
 	var meta *backup.DistributedBackupDescriptor
+	var metaErr error
 	var classes []string
 	if idErr == nil {
-		if m, err := metaWithRetry(ctx, store, GlobalBackupFile, overrideBucket, overridePath); err == nil {
-			meta = m
-			classes = m.Classes()
+		if meta, metaErr = metaWithRetry(ctx, store, GlobalBackupFile, overrideBucket, overridePath); metaErr == nil {
+			classes = meta.Classes()
 		}
 	}
 	if err := s.authorizeBackupClasses(ctx, principal, authorization.DELETE, classes); err != nil {
-		return err
+		return s.denyBackupByID(err, OpCreate, authorization.DELETE, backupID, metaErr)
 	}
 	if idErr != nil {
 		return backup.NewErrUnprocessable(idErr)
@@ -950,17 +1022,18 @@ func (s *Scheduler) CancelRestore(ctx context.Context, principal *models.Princip
 	// hint about the id. Prefer the restore descriptor, else the backup descriptor;
 	// if neither is readable, require wildcard DELETE.
 	var meta *backup.DistributedBackupDescriptor
-	var metaErr error
+	var metaErr, backupMetaErr error
 	var classes []string
 	if idErr == nil {
+		var backupMeta *backup.DistributedBackupDescriptor
 		if meta, metaErr = metaWithRetry(ctx, store, GlobalRestoreFile, overrideBucket, overridePath); metaErr == nil {
 			classes = meta.Classes()
-		} else if backupMeta, err := metaWithRetry(ctx, store, GlobalBackupFile, overrideBucket, overridePath); err == nil {
+		} else if backupMeta, backupMetaErr = metaWithRetry(ctx, store, GlobalBackupFile, overrideBucket, overridePath); backupMetaErr == nil {
 			classes = backupMeta.Classes()
 		}
 	}
 	if err := s.authorizeBackupClasses(ctx, principal, authorization.DELETE, classes); err != nil {
-		return err
+		return s.denyBackupByID(err, OpRestore, authorization.DELETE, backupID, metaErr, backupMetaErr)
 	}
 	if idErr != nil {
 		return backup.NewErrUnprocessable(idErr)
@@ -1580,6 +1653,26 @@ func (s *Scheduler) validateRestoreRequest(ctx context.Context, store coordStore
 	return meta, nil
 }
 
+// validateShardNames refuses a selected class whose sharding state names an
+// invalid shard. RestoreClass refuses it too, but only once every node has
+// downloaded the backup and the classes before it were applied.
+func validateShardNames(descriptors []backup.ClassDescriptor, selectedClasses []string) error {
+	for i := range descriptors {
+		d := &descriptors[i]
+		if d.ShardingState == nil || !slices.Contains(selectedClasses, d.Name) {
+			continue
+		}
+		var ss sharding.State
+		if err := json.Unmarshal(d.ShardingState, &ss); err != nil {
+			return fmt.Errorf("class %q: unmarshal sharding state: %w", d.Name, err)
+		}
+		if err := ss.ValidateShardNames(); err != nil {
+			return fmt.Errorf("class %q: sharding state: %w", d.Name, err)
+		}
+	}
+	return nil
+}
+
 // validateNamespaceStripping fails a restore into a namespace-disabled
 // cluster when stripping the "<namespace>:" qualification would collide
 // distinct backup entities (usecases/schema.Handler.RestoreClass and the
@@ -1746,7 +1839,7 @@ func (s *Scheduler) validateNamespaceReferences(userBlob, rbacBlob []byte, userR
 		return nil
 	}
 	slices.Sort(errs)
-	return fmt.Errorf("backup references namespaces that are missing or deleting on this cluster: %s. Create the namespaces first, or restore without 'rolesOptions'/'usersOptions'", strings.Join(errs, "; "))
+	return fmt.Errorf("the restore would apply roles or users that reference namespaces missing or deleting on this cluster: %s. Create the namespaces first, or restore without 'rolesOptions'/'usersOptions'", strings.Join(errs, "; "))
 }
 
 // logSubsystemDisabled is the only signal that the restore skipped roles or

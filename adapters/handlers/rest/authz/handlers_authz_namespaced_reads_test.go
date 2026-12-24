@@ -418,6 +418,26 @@ func TestHasPermissionNamespacedVisibility(t *testing.T) {
 		require.NotContains(t, gotResource, "customer1:", "operator's bare resource must not be re-qualified")
 	})
 
+	// hasPermission qualifies the "..*" row into the caller's namespace, as it
+	// does the row conv stores.
+	t.Run("dot-star target finds the qualified row that expands every star", func(t *testing.T) {
+		h, controller := nsReadHandler(t, false, nsRoles(), adminHeld(), nil)
+		controller.On("HasPermission", "customer1:editor", mock.Anything).
+			Return(func(role string, permission *authorization.Policy) bool {
+				return permission.Resource == "schema/collections/customer1:Films..*/shards/#"
+			}, nil)
+
+		dotStar := &models.Permission{
+			Action:      String(authorization.CreateCollections),
+			Collections: &models.PermissionCollections{Collection: String("Films.*")},
+		}
+		principal := &models.Principal{Username: "u", Namespace: "customer1"}
+		res := h.hasPermission(authz.HasPermissionParams{HTTPRequest: req, ID: "editor", Body: dotStar}, principal)
+		parsed, ok := res.(*authz.HasPermissionOK)
+		require.True(t, ok, "got %T", res)
+		require.True(t, parsed.Payload)
+	})
+
 	t.Run("role beyond caller permissions forbidden", func(t *testing.T) {
 		held := map[string]bool{
 			policyKey(collPolicy(authorization.READ, "customer1:Movies")): true,

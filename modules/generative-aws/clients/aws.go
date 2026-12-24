@@ -27,6 +27,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	generativeconfig "github.com/weaviate/weaviate/modules/generative-aws/config"
@@ -95,6 +96,9 @@ func (v *awsClient) Generate(ctx context.Context, cfg moduletools.ClassConfig, p
 	secretKey, err := v.getAwsAccessSecret(ctx)
 	if err != nil {
 		return nil, errors.Wrapf(err, "AWS Secret Key")
+	}
+	if err := modulecomponents.ValidateAWSRegion(params.Region); err != nil {
+		return nil, enterrors.NewErrModulePrecondition(err)
 	}
 	awsSessionToken, err := v.getAwsSessionToken(ctx)
 	if err != nil {

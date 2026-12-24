@@ -628,4 +628,47 @@ func Test_DedupProperties(t *testing.T) {
 			},
 		})
 	})
+
+	t.Run("names differing only in case are kept for CaseVariantConflict to refuse", func(t *testing.T) {
+		text := func(name string) *models.Property {
+			return &models.Property{Name: name, DataType: schema.DataTypeText.PropString()}
+		}
+		object := func(name string, nested ...string) *models.Property {
+			p := &models.Property{Name: name, DataType: schema.DataTypeObject.PropString()}
+			for _, n := range nested {
+				p.NestedProperties = append(p.NestedProperties,
+					&models.NestedProperty{Name: n, DataType: schema.DataTypeInt.PropString()})
+			}
+			return p
+		}
+
+		for _, tt := range []struct {
+			name     string
+			oldProps []*models.Property
+			newProps []*models.Property
+			want     []*models.Property
+		}{
+			{
+				name:     "case variant of existing property is kept",
+				oldProps: []*models.Property{text("title")},
+				newProps: []*models.Property{text("tITLE")},
+				want:     []*models.Property{text("tITLE")},
+			},
+			{
+				name:     "case variant of existing object is not merged into it",
+				oldProps: []*models.Property{object("meta", "a")},
+				newProps: []*models.Property{object("mETA", "a", "b")},
+				want:     []*models.Property{object("mETA", "a", "b")},
+			},
+			{
+				name:     "case variants among new properties are all kept",
+				newProps: []*models.Property{text("title"), text("tITLE")},
+				want:     []*models.Property{text("title"), text("tITLE")},
+			},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				test_utils.AssertPropsMatch(t, schema.DedupProperties(tt.oldProps, tt.newProps), tt.want)
+			})
+		}
+	})
 }

@@ -16,7 +16,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/go-openapi/runtime"
+	"github.com/weaviate/weaviate/usecases/auth/authentication"
 	"github.com/weaviate/weaviate/usecases/config"
 )
 
@@ -70,25 +70,5 @@ func (c *Client) Middleware(next http.Handler) http.Handler {
 }
 
 func hasBearerAuth(r *http.Request) bool {
-	// The following logic to decide whether OIDC information is set is taken
-	// straight from go-swagger to make sure the decision matches:
-	// https://github.com/go-openapi/runtime/blob/109737172424d8a656fd1199e28c9f5cc89b0cca/security/authenticator.go#L208-L225
-	const prefix = "Bearer "
-	var token string
-	hdr := r.Header.Get("Authorization")
-	if strings.HasPrefix(hdr, prefix) {
-		token = strings.TrimPrefix(hdr, prefix)
-	}
-	if token == "" {
-		qs := r.URL.Query()
-		token = qs.Get("access_token")
-	}
-	//#nosec
-	ct, _, _ := runtime.ContentType(r.Header)
-	if token == "" && (ct == "application/x-www-form-urlencoded" || ct == "multipart/form-data") {
-		token = r.FormValue("access_token")
-	}
-	// End of go-swagger logic
-
-	return token != ""
+	return authentication.BearerToken(r) != ""
 }

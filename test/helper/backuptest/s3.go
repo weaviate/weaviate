@@ -20,16 +20,18 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	dockercontainer "github.com/docker/docker/api/types/container"
 	"github.com/docker/go-connections/nat"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/weaviate/weaviate/test/docker"
 )
 
 const (
 	// S3 backend constants
 	s3ContainerName = "backuptest-minio"
-	s3Image         = "cgr.dev/chainguard/minio"
 	s3Port          = "9000/tcp"
 	s3AccessKey     = "minioadmin"
 	s3SecretKey     = "minioadmin"
@@ -104,7 +106,7 @@ func (b *S3Backend) Start(ctx context.Context) error {
 	// Start MinIO container
 	port := nat.Port(s3Port)
 	req := testcontainers.ContainerRequest{
-		Image:        s3Image,
+		Image:        docker.MinIOImage,
 		ExposedPorts: []string{s3Port},
 		Name:         s3ContainerName,
 		Hostname:     s3ContainerName,
@@ -118,6 +120,9 @@ func (b *S3Backend) Start(ctx context.Context) error {
 			"MINIO_ROOT_PASSWORD": s3SecretKey,
 		},
 		Cmd: []string{"server", "/data"},
+		ConfigModifier: func(c *dockercontainer.Config) {
+			c.User = "root"
+		},
 		WaitingFor: wait.ForAll(
 			wait.ForListeningPort(port),
 			wait.ForHTTP("/minio/health/ready").WithPort(port),
