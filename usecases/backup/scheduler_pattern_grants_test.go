@@ -13,7 +13,9 @@ package backup
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +78,32 @@ func auditedGrantAuthorizer(t *testing.T, collections, users, roles string) (*rb
 	require.NoError(t, m.CreateRolesPermissions(policies))
 	require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromPrincipal(restoreCaller), []string{role}))
 	return m, hook
+}
+
+func countDenials(hook *test.Hook) int {
+	n := 0
+	for _, e := range hook.AllEntries() {
+		if e.Message == "authorization denied" {
+			n++
+		}
+	}
+	return n
+}
+
+// idDenier is a Manager whose FilterAuthorizedResources refuses the users and
+// roles in ids, whatever grants the Manager holds. No real grant can reach the
+// per-ID check of a restore and fail it, because the wildcard check runs first
+// and refuses every grant that misses an ID.
+type idDenier struct {
+	*rbac.Manager
+	ids []string
+}
+
+func (d idDenier) FilterAuthorizedResources(ctx context.Context, pr *models.Principal, verb string, resources ...string) ([]string, error) {
+	allowed, err := d.Manager.FilterAuthorizedResources(ctx, pr, verb, resources...)
+	return slices.DeleteFunc(allowed, func(r string) bool {
+		return slices.Contains(d.ids, r[strings.LastIndex(r, "/")+1:])
+	}), err
 }
 
 // roleOnlySnapshot builds an RBAC snapshot holding only the named roles' rows,
@@ -367,9 +395,117 @@ func TestSchedulerPatternGrants(t *testing.T) {
 		}
 	})
 
-	t.Run("a restore is refused when the grant misses an ID the apply touches", func(t *testing.T) {
-		usersDenial := authzerrors.NewForbidden(restoreCaller, "create_backups", "backups/users/*").Error()
-		rolesDenial := authzerrors.NewForbidden(restoreCaller, "create_backups", "backups/roles/*").Error()
+	usersDenial := authzerrors.NewForbidden(restoreCaller, "create_backups", "backups/users/*").Error()
+	rolesDenial := authzerrors.NewForbidden(restoreCaller, "create_backups", "backups/roles/*").Error()
+
+	// The stores hold no xavier, so a refusal comes from the grant alone. This
+	// protects an ID created after the check. The restore replaces that ID too,
+	// and no check of the current IDs can see it.
+	t.Run("a restore is answered by the grant alone, whatever the store holds", func(t *testing.T) {
+		for _, scope := range []struct {
+			name             string
+			userOpt, rbacOpt string
+			denial           string
+		}{
+			{name: "users and roles", denial: usersDenial},
+			{name: "users", rbacOpt: models.RestoreConfigRolesOptionsNoRestore, denial: usersDenial},
+			{name: "roles", userOpt: models.RestoreConfigUsersOptionsNoRestore, denial: rolesDenial},
+		} {
+			for _, classless := range []bool{false, true} {
+				for _, tt := range creates {
+					t.Run(fmt.Sprintf("%s: classless %t, grant %q", scope.name, classless, tt.grant), func(t *testing.T) {
+						auth, audit := auditedPatternGrantAuthorizer(t, tt.grant, tt.grant)
+						out := runRestorePrincipals(t, restorePrincipalsCase{
+							auth: auth, classless: classless, userOpt: scope.userOpt, rbacOpt: scope.rbacOpt,
+							currentUsers: []string{"a"}, blobUsers: []string{"a"},
+							currentRoles: []string{"a"}, rbacBlob: roleOnlySnapshot(t, "a"),
+						})
+						if !tt.refused {
+							require.NoError(t, out.err)
+							assert.Len(t, out.applied, 1)
+							assert.Zero(t, countDenials(audit))
+							return
+						}
+						require.ErrorAs(t, out.err, &authzerrors.Forbidden{})
+						assert.EqualError(t, out.err, scope.denial)
+						assert.Equal(t, 1, countDenials(audit))
+						out.fs.client.AssertNotCalled(t, "CanCommit", mock.Anything, mock.Anything, mock.Anything)
+						assert.Empty(t, out.applied)
+					})
+				}
+			}
+		}
+	})
+
+	// "A|[^X]*" matches the text "*" but not the collection Xavier.
+	t.Run("including every collection takes a grant that covers every collection", func(t *testing.T) {
+		readable := marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
+			ID: backupID, StartedAt: time.Now().UTC(), Version: Version, ServerVersion: "1.39.6", Status: backup.Failed,
+			Nodes: map[string]*backup.NodeDescriptor{node: {Classes: []string{cls}}}, SkipUsers: true, SkipRoles: true,
+		})
+		all := []string{"*"}
+		for _, op := range []struct {
+			name string
+			meta []byte
+			run  func(s *Scheduler) error
+		}{
+			{name: "create", run: func(s *Scheduler) error {
+				_, err := s.Backup(ctx, restoreCaller, &BackupRequest{ID: backupID, Backend: backendName, Include: all, IncludeUsers: []string{}, IncludeRoles: []string{}})
+				return err
+			}},
+			{name: "restore of a missing backup", run: func(s *Scheduler) error {
+				_, err := s.Restore(ctx, restoreCaller, &BackupRequest{ID: backupID, Backend: backendName, Include: all}, false)
+				return err
+			}},
+			{name: "restore of a failed backup", meta: readable, run: func(s *Scheduler) error {
+				_, err := s.Restore(ctx, restoreCaller, &BackupRequest{ID: backupID, Backend: backendName, Include: all}, false)
+				return err
+			}},
+		} {
+			for _, tt := range []struct {
+				grant   string
+				refused bool
+			}{{grant: "*"}, {grant: "A|.*"}, {grant: "A|[^X]*", refused: true}, {grant: cls, refused: true}} {
+				t.Run(op.name+": grant "+tt.grant, func(t *testing.T) {
+					auth, audit := auditedGrantAuthorizer(t, tt.grant, "", "")
+					fs := newFakeScheduler(newFakeNodeResolver([]string{node}))
+					fs.auth = auth
+					fs.selector.On("ListClasses", ctx).Return([]string{cls})
+					fs.selector.On("Backupable", ctx, mock.Anything).Return(ErrAny)
+					if op.meta != nil {
+						fs.backend.On("GetObject", ctx, backupID, GlobalBackupFile).Return(op.meta, nil)
+					}
+					fs.backend.On("GetObject", ctx, backupID, mock.Anything).Return(nil, backup.ErrNotFound{})
+					fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("dst/path")
+
+					err := op.run(fs.scheduler())
+					require.Error(t, err)
+					assert.Equal(t, tt.refused, errors.As(err, &authzerrors.Forbidden{}), "%v", err)
+					want := 0
+					if tt.refused {
+						want = 1
+					}
+					assert.Equal(t, want, countDenials(audit))
+				})
+			}
+		}
+	})
+
+	t.Run("a restore whose every collection is refused audits one denial", func(t *testing.T) {
+		auth, audit := auditedGrantAuthorizer(t, "A|[^M]*", "*", "*")
+		fs := newFakeScheduler(newFakeNodeResolver([]string{node}))
+		fs.auth = auth
+		fs.backend.On("GetObject", ctx, backupID, GlobalBackupFile).Return(marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
+			ID: backupID, Status: backup.Success, Nodes: map[string]*backup.NodeDescriptor{node: {Classes: []string{cls}}},
+		}), nil)
+		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("dst/path")
+
+		_, err := fs.scheduler().Restore(ctx, restoreCaller, &BackupRequest{ID: backupID, Backend: backendName}, false)
+		require.ErrorAs(t, err, &authzerrors.Forbidden{})
+		assert.Equal(t, 1, countDenials(audit))
+	})
+
+	t.Run("a restore is refused when the per-ID check refuses an ID the apply touches", func(t *testing.T) {
 		// Each case puts xavier on exactly one leg of one subsystem. The
 		// descriptors name no IDs, as a backup of the whole store records
 		// none, so only the snapshot blobs carry the snapshot leg.
@@ -432,10 +568,10 @@ func TestSchedulerPatternGrants(t *testing.T) {
 		for _, leg := range legs {
 			t.Run(leg.name, func(t *testing.T) {
 				c := leg.c
-				auth, audit := auditedPatternGrantAuthorizer(t, "[^x]*", "[^x]*")
-				c.auth = auth
+				auth, audit := auditedPatternGrantAuthorizer(t, "*", "*")
+				c.auth = idDenier{Manager: auth, ids: []string{"xavier"}}
 				out := runRestorePrincipals(t, c)
-				require.ErrorAs(t, out.err, &authzerrors.Forbidden{}, "a [^x]* grant restored over xavier")
+				require.ErrorAs(t, out.err, &authzerrors.Forbidden{}, "restored over a refused xavier")
 				assert.EqualError(t, out.err, leg.want)
 				out.fs.client.AssertNotCalled(t, "CanCommit", mock.Anything, mock.Anything, mock.Anything)
 				assert.Empty(t, out.applied)
@@ -452,20 +588,18 @@ func TestSchedulerPatternGrants(t *testing.T) {
 				require.NoError(t, err)
 				assert.NotContains(t, line, "xavier")
 
-				for _, grant := range []string{"*", ".+"} {
-					c.auth = patternGrantAuthorizer(t, grant, grant)
-					out := runRestorePrincipals(t, c)
-					require.NoError(t, out.err, "a %q grant covers xavier", grant)
-					assert.Len(t, out.applied, 1, grant)
-				}
+				c.auth = auth
+				out = runRestorePrincipals(t, c)
+				require.NoError(t, out.err, "the same restore with xavier permitted")
+				assert.Len(t, out.applied, 1)
 			})
 		}
 
 		// The restore re-applies root's assignments from config, so a current
-		// root role needs no grant.
-		t.Run(". restores stores of single-character IDs", func(t *testing.T) {
+		// root role is not checked.
+		t.Run("an env-configured built-in role on the cluster is not checked", func(t *testing.T) {
 			out := runRestorePrincipals(t, restorePrincipalsCase{
-				auth:         patternGrantAuthorizer(t, ".", "."),
+				auth:         idDenier{Manager: patternGrantAuthorizer(t, "*", "*"), ids: []string{authorization.Root}},
 				currentUsers: []string{"a", "b"}, blobUsers: []string{"a", "c"},
 				currentRoles: []string{"e", "w", authorization.Root}, rbacBlob: roleOnlySnapshot(t, "e", "r"),
 			})
@@ -475,7 +609,7 @@ func TestSchedulerPatternGrants(t *testing.T) {
 
 		t.Run("an API-managed built-in role on the cluster is checked", func(t *testing.T) {
 			out := runRestorePrincipals(t, restorePrincipalsCase{
-				auth:         patternGrantAuthorizer(t, ".", "."),
+				auth:         idDenier{Manager: patternGrantAuthorizer(t, "*", "*"), ids: []string{authorization.Admin}},
 				currentUsers: []string{"a", "b"}, blobUsers: []string{"a", "c"},
 				currentRoles: []string{"e", "w", authorization.Admin}, rbacBlob: roleOnlySnapshot(t, "e", "r"),
 			})
@@ -486,10 +620,9 @@ func TestSchedulerPatternGrants(t *testing.T) {
 		})
 
 		t.Run("built-in role rows in the snapshot are checked", func(t *testing.T) {
-			// A full RBAC snapshot carries the built-in roles' rows; "." matches
-			// none of their names.
+			// A full RBAC snapshot carries the built-in roles' rows.
 			out := runRestorePrincipals(t, restorePrincipalsCase{
-				auth:         patternGrantAuthorizer(t, ".", "."),
+				auth:         idDenier{Manager: patternGrantAuthorizer(t, "*", "*"), ids: []string{authorization.Root}},
 				currentUsers: []string{"a"}, blobUsers: []string{"a"},
 				currentRoles: []string{"e"}, blobRoles: []string{"e"},
 			})
@@ -524,7 +657,7 @@ func TestSchedulerPatternGrants(t *testing.T) {
 			} {
 				t.Run(tt.name, func(t *testing.T) {
 					c := tt.c
-					c.auth = patternGrantAuthorizer(t, "[^x]*", "[^x]*")
+					c.auth = patternGrantAuthorizer(t, "*", "*")
 					out := runRestorePrincipals(t, c)
 					require.IsType(t, backup.ErrUnprocessable{}, out.err)
 					assert.EqualError(t, out.err, tt.want)

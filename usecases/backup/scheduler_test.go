@@ -2598,10 +2598,12 @@ func TestSchedulerList(t *testing.T) {
 		require.Len(t, *resp, 2)
 
 		calls := authorizer.Calls()
-		require.Len(t, calls, 2, "the blanket probe, then one call covering the collections both backups name")
+		require.Len(t, calls, 3, "the blanket probe, one call for the collections both backups name, one for the wildcards")
 		assert.Equal(t, listWildcards, calls[0].Resources)
 		assert.Equal(t, authorization.READ, calls[1].Verb)
-		assert.ElementsMatch(t, append(authorization.Backups(cls1, cls2), wholeStores...), calls[1].Resources)
+		assert.ElementsMatch(t, authorization.Backups(cls1, cls2), calls[1].Resources)
+		assert.Equal(t, authorization.READ, calls[2].Verb)
+		assert.ElementsMatch(t, wholeStores, calls[2].Resources)
 	})
 
 	t.Run("AuthorizesEachCollectionOnceForADeniedCaller", func(t *testing.T) {
@@ -2626,7 +2628,7 @@ func TestSchedulerList(t *testing.T) {
 		resp, err := fs.scheduler().List(ctx, nil, backendName, defaultListOrdering, false)
 		require.NoError(t, err)
 		require.Len(t, *resp, 0)
-		require.Len(t, authorizer.Calls(), 2, "a caller who may read nothing still costs the blanket probe and one filter")
+		require.Len(t, authorizer.Calls(), 3, "a caller who may read nothing still costs the blanket probe and two filters")
 	})
 
 	t.Run("FiltersByReadPermission", func(t *testing.T) {
