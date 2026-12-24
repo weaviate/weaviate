@@ -1564,6 +1564,44 @@ func TestAuthorizeRefusesNUL(t *testing.T) {
 	require.Equal(t, []string{"users/bob"}, got)
 }
 
+func TestFilterAuthorizedResourcesCover(t *testing.T) {
+	const wildcard, id = "backups/users/*", "backups/users/alice"
+	for _, tt := range []struct {
+		grant        string
+		plain, cover []string
+	}{
+		{grant: "*", plain: []string{wildcard, id}, cover: []string{wildcard, id}},
+		{grant: "[^x]*", plain: []string{wildcard, id}, cover: []string{id}},
+		{grant: ".+", plain: []string{wildcard, id}, cover: []string{id}},
+		{grant: "alice", plain: []string{id}, cover: []string{id}},
+		{grant: "bob", plain: []string{}, cover: []string{}},
+	} {
+		t.Run(tt.grant, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			m, err := setupTestManager(t, logger)
+			require.NoError(t, err)
+			policies, err := conv.RolesToPolicies(&models.Role{Name: authorization.String("operator"), Permissions: []*models.Permission{{
+				Action: authorization.String(authorization.ManageBackups), Backups: &models.PermissionBackups{User: &tt.grant},
+			}}})
+			require.NoError(t, err)
+			require.NoError(t, m.CreateRolesPermissions(policies))
+			require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId("op", authentication.AuthTypeDb), []string{"operator"}))
+			op := &models.Principal{Username: "op", UserType: models.UserTypeInputDb}
+			ctx := context.Background()
+
+			got, err := m.FilterAuthorizedResources(ctx, op, authorization.READ, wildcard, id)
+			require.NoError(t, err)
+			assert.Equal(t, tt.plain, got)
+
+			covered := authorization.WithCover(ctx)
+			got, err = m.FilterAuthorizedResources(covered, op, authorization.READ, wildcard, id)
+			require.NoError(t, err)
+			assert.Equal(t, tt.cover, got)
+			assert.Equal(t, slices.Contains(tt.cover, wildcard), m.Authorize(covered, op, authorization.READ, wildcard) == nil, "Authorize agrees")
+		})
+	}
+}
+
 // TestNamespacedAdminCoversBuiltInRoles pins that a namespaced admin holds
 // every permission of the built-in roles it may see and assign, mcp included.
 func TestNamespacedAdminCoversBuiltInRoles(t *testing.T) {

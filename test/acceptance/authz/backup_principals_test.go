@@ -14,6 +14,7 @@ package authz
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -110,8 +111,17 @@ func TestAuthZBackupPrincipalsJourney(t *testing.T) {
 		require.True(t, errors.As(err, &forbidden), "want 403, got %v", err)
 	}
 
-	// Class-less backups taken by root, for the restore steps.
+	requireWholeStoreListed := func(t *testing.T, want bool) {
+		t.Helper()
+		resp, err := helper.ListBackupsWithAuthz(t, backend, operator)
+		require.NoError(t, err)
+		require.Equal(t, want, slices.ContainsFunc(resp.Payload, func(b *models.BackupListResponseItems0) bool { return b.ID == "root-whole" }))
+	}
+
+	// Root takes these backups. The restore steps use the two class-less ones.
+	// root-whole holds every user and every role.
 	for id, body := range map[string]*models.BackupCreateRequest{
+		"root-whole": {ID: "root-whole", Include: []string{par.Class}, Config: helper.DefaultBackupConfig()},
 		"root-users": {ID: "root-users", Exclude: []string{par.Class}, IncludeUsers: []string{dynamicUser}, Config: helper.DefaultBackupConfig()},
 		"root-roles": {ID: "root-roles", Exclude: []string{par.Class}, IncludeRoles: []string{customRole}, Config: helper.DefaultBackupConfig()},
 	} {
@@ -201,11 +211,37 @@ func TestAuthZBackupPrincipalsJourney(t *testing.T) {
 		requireRestoreForbidden(t, restore("root-roles", models.RestoreConfigUsersOptionsNoRestore, models.RestoreConfigRolesOptionsAll))
 	})
 
+	// "[^x]*" matches the text "*", but no ID that contains an x.
+	t.Run("regex grants that miss an ID allow no whole-store operation", func(t *testing.T) {
+		helper.AddPermissions(t, adminKey, operatorRole,
+			helper.NewBackupPermission().WithAction(authorization.ManageBackups).WithUser("[^x]*").Permission(),
+			helper.NewBackupPermission().WithAction(authorization.ManageBackups).WithRole("[^x]*").Permission(),
+		)
+		requireRestoreForbidden(t, restore("root-users", models.RestoreConfigUsersOptionsAll, models.RestoreConfigRolesOptionsNoRestore))
+		requireRestoreForbidden(t, restore("root-roles", models.RestoreConfigUsersOptionsNoRestore, models.RestoreConfigRolesOptionsAll))
+
+		_, err := helper.CreateBackupStatusWithAuthz(t, backend, "root-whole", "", "", operator)
+		var statusForbidden *backups.BackupsCreateStatusForbidden
+		require.True(t, errors.As(err, &statusForbidden), "want 403, got %v", err)
+
+		err = helper.CancelBackupWithAuthz(t, backend, "root-whole", operator)
+		var cancelForbidden *backups.BackupsCancelForbidden
+		require.True(t, errors.As(err, &cancelForbidden), "want 403, got %v", err)
+
+		requireWholeStoreListed(t, false)
+	})
+
 	t.Run("grant the users and roles wildcards", func(t *testing.T) {
 		helper.AddPermissions(t, adminKey, operatorRole,
 			helper.NewBackupPermission().WithAction(authorization.ManageBackups).WithUser("*").Permission(),
 			helper.NewBackupPermission().WithAction(authorization.ManageBackups).WithRole("*").Permission(),
 		)
+	})
+
+	t.Run("the caller reads and lists the whole-store backup", func(t *testing.T) {
+		_, err := helper.CreateBackupStatusWithAuthz(t, backend, "root-whole", "", "", operator)
+		require.NoError(t, err)
+		requireWholeStoreListed(t, true)
 	})
 
 	t.Run("a request without the header reads no users or roles grants", func(t *testing.T) {

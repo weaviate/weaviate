@@ -817,11 +817,18 @@ func TestSchedulerRestorePrincipals(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			out := runRestorePrincipals(t, tt.c)
 			require.ErrorAs(t, out.err, &authzerrors.Forbidden{})
-			assert.EqualError(t, out.err, authzerrors.NewForbidden(caller, authorization.CREATE, tt.c.deny[0]).Error())
+			assert.EqualError(t, out.err, backupsForbidden(caller, authorization.CREATE, tt.c.deny[0]).Error())
 			out.fs.client.AssertNotCalled(t, "CanCommit", mock.Anything, mock.Anything, mock.Anything)
 			out.fs.backend.AssertNotCalled(t, "PutObject", mock.Anything, mock.Anything, GlobalRestoreFile, mock.Anything)
 			assert.Empty(t, out.applied)
 		})
+	}
+
+	// deniedWholeStores lists the calls of a refused restore. The first is audited.
+	// The second is silent and picks the wildcard that the error names.
+	deniedWholeStores := []mocks.AuthZReq{
+		{Principal: caller, Verb: authorization.CREATE, Resources: wholeStores, Method: mocks.MethodAuthorize},
+		{Principal: caller, Verb: authorization.CREATE, Resources: wholeStores[:1], Method: mocks.MethodAuthorizeSilent},
 	}
 
 	// Each snapshot fails a content check the restore runs, and that check's 422
@@ -857,11 +864,11 @@ func TestSchedulerRestorePrincipals(t *testing.T) {
 			c.deny = wholeStores
 			out := runRestorePrincipals(t, c)
 			require.ErrorAs(t, out.err, &authzerrors.Forbidden{})
-			assert.EqualError(t, out.err, authzerrors.NewForbidden(caller, authorization.CREATE, "backups/users/*").Error())
+			assert.EqualError(t, out.err, backupsForbidden(caller, authorization.CREATE, "backups/users/*").Error())
 			for _, name := range tt.names {
 				assert.NotContains(t, out.err.Error(), name)
 			}
-			assert.Equal(t, []mocks.AuthZReq{collections, {Principal: caller, Verb: authorization.CREATE, Resources: wholeStores, Method: mocks.MethodAuthorize}}, out.calls)
+			assert.Equal(t, append([]mocks.AuthZReq{collections}, deniedWholeStores...), out.calls)
 			out.fs.client.AssertNotCalled(t, "CanCommit", mock.Anything, mock.Anything, mock.Anything)
 		})
 	}
@@ -899,7 +906,7 @@ func TestSchedulerRestorePrincipals(t *testing.T) {
 					classless: true, noBlobs: true, deny: wholeStores,
 				},
 				forbidden: "backups/users/*",
-				calls:     []mocks.AuthZReq{{Principal: caller, Verb: authorization.CREATE, Resources: wholeStores, Method: mocks.MethodAuthorize}},
+				calls:     deniedWholeStores,
 			},
 			{
 				name: "whose blobs leave nothing to apply is refused to a wildcard holder",
@@ -914,7 +921,7 @@ func TestSchedulerRestorePrincipals(t *testing.T) {
 					classless: true, status: backup.Failed, deny: wholeStores,
 				},
 				forbidden: "backups/users/*",
-				calls:     []mocks.AuthZReq{{Principal: caller, Verb: authorization.CREATE, Resources: wholeStores, Method: mocks.MethodAuthorize}},
+				calls:     deniedWholeStores,
 			},
 			{
 				name: "with dynamic users and RBAC disabled is refused before any check",
@@ -930,7 +937,7 @@ func TestSchedulerRestorePrincipals(t *testing.T) {
 				out := runRestorePrincipals(t, tt.c)
 				if tt.forbidden != "" {
 					require.ErrorAs(t, out.err, &authzerrors.Forbidden{})
-					assert.EqualError(t, out.err, authzerrors.NewForbidden(caller, authorization.CREATE, tt.forbidden).Error())
+					assert.EqualError(t, out.err, backupsForbidden(caller, authorization.CREATE, tt.forbidden).Error())
 				} else {
 					require.IsType(t, backup.ErrUnprocessable{}, out.err)
 					assert.ErrorContains(t, out.err, "nothing to restore")
@@ -1082,6 +1089,8 @@ func TestSchedulerDescriptorPrincipals(t *testing.T) {
 			{name: "the users wildcard, roles skipped", users: "*", meta: onlyAlice, mayBackup: true, mayRestore: true},
 			{name: "the users wildcard, roles held", users: "*", meta: wholeStore},
 			{name: "a regex that matches the text * but not every ID", users: "[^x]*", roles: "[^x]*", meta: wholeStore},
+			{name: "that regex and the collections wildcard", collections: "*", users: "[^x]*", roles: "[^x]*", meta: wholeStore},
+			{name: "a collections regex that matches the text *, nothing held", collections: "A|[^X]*", users: "*", roles: "*", meta: holdsNothing},
 			{name: "the collections wildcard, users and roles held", collections: "*", meta: wholeStore},
 			{name: "users and roles wildcards, nothing held", users: "*", roles: "*", meta: holdsNothing},
 			{name: "the collections wildcard, nothing held", collections: "*", meta: holdsNothing, mayBackup: true, mayRestore: true},
@@ -1094,12 +1103,7 @@ func TestSchedulerDescriptorPrincipals(t *testing.T) {
 					fs.auth = auth
 					serve(fs, tt.meta)
 					err := op.run(fs.scheduler())
-					denials := 0
-					for _, e := range audit.AllEntries() {
-						if e.Message == "authorization denied" {
-							denials++
-						}
-					}
+					denials := countDenials(audit)
 					if op.restore && tt.mayRestore || !op.restore && tt.mayBackup {
 						require.NoError(t, err)
 						assert.Zero(t, denials)
@@ -1114,6 +1118,77 @@ func TestSchedulerDescriptorPrincipals(t *testing.T) {
 					assert.EqualError(t, err, op.run(missing.scheduler()).Error(), "a missing backup is refused with the same text")
 				})
 			}
+		}
+	})
+
+	t.Run("a backup with collections needs grants that cover the whole stores it holds", func(t *testing.T) {
+		movies := map[string]*backup.NodeDescriptor{"node1": {Classes: []string{"Movies"}}}
+		wholeStore := backup.DistributedBackupDescriptor{ID: backupID, Status: backup.Cancelled, Nodes: movies}
+		dottedUserAllRoles := backup.DistributedBackupDescriptor{ID: backupID, Status: backup.Cancelled, Nodes: movies, Users: []string{"al.ice"}}
+		for _, tt := range []struct {
+			name                  string
+			users, roles          string
+			meta                  backup.DistributedBackupDescriptor
+			mayBackup, mayRestore bool
+			// refused is the wildcard that a backup operation's error names.
+			refused string
+		}{
+			{name: "both wildcards", users: "*", roles: "*", meta: wholeStore, mayBackup: true, mayRestore: true},
+			{name: "regexes that match the text * but not every ID", users: "[^x]*", roles: "[^x]*", meta: wholeStore, refused: "backups/users/*"},
+			{name: "a roles regex that matches the text * but not every ID", users: "*", roles: "[^x]*", meta: wholeStore, refused: "backups/roles/*"},
+			{name: "a regex the cover check does not read", users: ".+", roles: ".+", meta: wholeStore, refused: "backups/users/*"},
+			{name: "the named user escaped, all roles", users: "al\\.ice", roles: "*", meta: dottedUserAllRoles, mayBackup: true, refused: "backups/users/*"},
+			{name: "the named user, a roles regex", users: "al\\.ice", roles: "[^x]*", meta: dottedUserAllRoles, refused: "backups/roles/*"},
+			{name: "neither the named user nor all roles", meta: dottedUserAllRoles, refused: "backups/users/*"},
+		} {
+			for _, op := range operations {
+				t.Run(tt.name+": "+op.name, func(t *testing.T) {
+					auth, audit := auditedGrantAuthorizer(t, "Movies", tt.users, tt.roles)
+					fs := newFakeScheduler(nil)
+					fs.auth = auth
+					serve(fs, tt.meta)
+
+					err := op.run(fs.scheduler())
+					if op.restore && tt.mayRestore || !op.restore && tt.mayBackup {
+						require.NoError(t, err)
+						assert.Zero(t, countDenials(audit))
+						return
+					}
+					want := tt.refused
+					if op.restore {
+						// A restore needs both wildcards. Its error names the first one
+						// the caller lacks.
+						want = "backups/users/*"
+						if tt.users == "*" {
+							want = "backups/roles/*"
+						}
+					}
+					require.ErrorAs(t, err, &authzerrors.Forbidden{})
+					assert.EqualError(t, err, backupsForbidden(caller, op.verb, want).Error())
+					require.Equal(t, 1, countDenials(audit))
+					auditedKind := "User: "
+					if want == "backups/roles/*" {
+						auditedKind = "Role: "
+					}
+					for _, e := range audit.AllEntries() {
+						if e.Message == "authorization denied" {
+							assert.Contains(t, e.Data["resource"], auditedKind, "the audit log and the error name the same kind")
+						}
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("without a descriptor, a collections regex that matches the text * is refused", func(t *testing.T) {
+		for _, op := range operations {
+			t.Run(op.name, func(t *testing.T) {
+				fs := newFakeScheduler(nil)
+				fs.auth, _ = auditedGrantAuthorizer(t, "A|[^X]*", "*", "*")
+				fs.backend.On("GetObject", mock.Anything, backupID, mock.Anything).Return(nil, backup.ErrNotFound{})
+
+				require.ErrorAs(t, op.run(fs.scheduler()), &authzerrors.Forbidden{})
+			})
 		}
 	})
 
@@ -1150,7 +1225,7 @@ func TestSchedulerDescriptorPrincipals(t *testing.T) {
 			fs := newFakeScheduler(nil)
 			serve(fs, meta)
 			require.NoError(t, op.run(fs.scheduler()), op.name)
-			assert.Equal(t, []mocks.AuthZReq{silent, silent, audited}, fs.auth.(*mocks.FakeAuthorizer).Calls(), op.name)
+			assert.Equal(t, []mocks.AuthZReq{silent, audited}, fs.auth.(*mocks.FakeAuthorizer).Calls(), op.name)
 
 			fs = newFakeScheduler(nil)
 			fs.auth.(*mocks.FakeAuthorizer).SetErr(ErrAny)
@@ -1313,9 +1388,9 @@ func TestSchedulerListPrincipals(t *testing.T) {
 			assert.Equal(t, []mocks.AuthZReq{
 				{Principal: caller, Verb: authorization.READ, Resources: listWildcards, Method: mocks.MethodAuthorizeSilent},
 				{Principal: caller, Verb: authorization.READ, Resources: []string{
-					"backups/collections/Movies", "backups/roles/*", "backups/users/*",
-					"backups/users/ns1:alice", "backups/users/ns1:bob",
+					"backups/collections/Movies", "backups/users/ns1:alice", "backups/users/ns1:bob",
 				}, Method: mocks.MethodFilterAuthorizedResources},
+				{Principal: caller, Verb: authorization.READ, Resources: []string{"backups/roles/*", "backups/users/*"}, Method: mocks.MethodFilterAuthorizedResources},
 			}, authorizer.Calls())
 		})
 	}
@@ -1348,6 +1423,62 @@ func TestSchedulerListWithoutCollections(t *testing.T) {
 			fs := newFakeScheduler(nil)
 			fs.auth, _ = auditedGrantAuthorizer(t, tt.collections, tt.users, tt.roles)
 			fs.backend.On("AllBackups", mock.Anything).Return(backups, nil)
+
+			resp, err := fs.scheduler().List(context.Background(), restoreCaller, "gcs", &order, false)
+			require.NoError(t, err)
+			got := make([]string, 0, len(*resp))
+			for _, item := range *resp {
+				got = append(got, item.ID)
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestSchedulerListPatternGrants(t *testing.T) {
+	t.Parallel()
+	order := "desc"
+	now := time.Now()
+	nodes := func(class string) map[string]*backup.NodeDescriptor {
+		return map[string]*backup.NodeDescriptor{"node1": {Classes: []string{class}}}
+	}
+	backups := []*backup.DistributedBackupDescriptor{
+		{ID: "whole-store", StartedAt: now, Nodes: nodes("Movies")},
+		{ID: "whole-store-classless", StartedAt: now.Add(-time.Minute)},
+		{ID: "user-xavier", StartedAt: now.Add(-2 * time.Minute), Nodes: nodes("Movies"), Users: []string{"xavier"}, SkipRoles: true},
+		{ID: "user-al.ice", StartedAt: now.Add(-3 * time.Minute), Nodes: nodes("Movies"), Users: []string{"al.ice"}, SkipRoles: true},
+		{ID: "collection-Xavier", StartedAt: now.Add(-4 * time.Minute), Nodes: nodes("Xavier"), SkipUsers: true, SkipRoles: true},
+	}
+	for _, tt := range []struct {
+		name                      string
+		collections, users, roles string
+		want                      []string
+	}{
+		{
+			name: "all three wildcards", collections: "*", users: "*", roles: "*",
+			want: []string{"whole-store", "whole-store-classless", "user-xavier", "user-al.ice", "collection-Xavier"},
+		},
+		{
+			name: "users and roles regexes with the collections wildcard", collections: "*", users: "[^x]*", roles: "[^x]*",
+			want: []string{"user-al.ice", "collection-Xavier"},
+		},
+		{
+			name: "users and roles regexes with one collection", collections: "Movies", users: "[^x]*", roles: "[^x]*",
+			want: []string{"user-al.ice"},
+		},
+		{
+			name: "a regex that escapes the dot of the named user", collections: "Movies", users: "al\\.ice",
+			want: []string{"user-al.ice"},
+		},
+		{
+			name: "a collections regex that matches the text *", collections: "A|[^X]*", users: "*", roles: "*",
+			want: []string{"whole-store", "whole-store-classless", "user-xavier", "user-al.ice"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := newFakeScheduler(nil)
+			fs.auth, _ = auditedGrantAuthorizer(t, tt.collections, tt.users, tt.roles)
+			fs.backend.On("AllBackups", mock.Anything).Return(slices.Clone(backups), nil)
 
 			resp, err := fs.scheduler().List(context.Background(), restoreCaller, "gcs", &order, false)
 			require.NoError(t, err)
