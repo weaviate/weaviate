@@ -798,6 +798,14 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 			}
 			defer release()
 
+			// The index only compares vector lengths while it compares
+			// candidates, so a filter that matches no objects skips that check
+			// entirely and the query returns an empty result instead of an
+			// error. Validate the query vector against the index up front.
+			if err := validateQueryVectors(vidx, targetVector, searchVectors[i]); err != nil {
+				return err
+			}
+
 			targetParams := vectorIndexParams.ForTarget(targetVector)
 
 			if limit < 0 {
