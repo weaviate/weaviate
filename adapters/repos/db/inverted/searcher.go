@@ -583,6 +583,9 @@ func (s *Searcher) extractPropValuePairs(ctx context.Context,
 	if class == nil {
 		return nil, fmt.Errorf("class %q not found", className)
 	}
+	if operator == filters.OperatorAnd || operator == filters.OperatorOr {
+		operands = deduplicateClauses(operands)
+	}
 	children := make([]*propValuePair, len(operands))
 	eg := enterrors.NewErrorGroupWrapper(s.logger)
 	outerConcurrencyLimit := concurrency.BudgetFromCtx(ctx, concurrency.GOMAXPROCS)
