@@ -44,6 +44,7 @@ function main() {
   run_integration_tests_only_vector_package=false
   run_integration_tests_without_vector_package=false
   run_integration_tests_only_slow_package=false
+  integration_db_shard=""
   run_benchmark=false
   run_module_only_backup_tests=false
   run_module_only_offload_tests=false
@@ -93,6 +94,8 @@ function main() {
           --integration-vector-package-only|-ivpo) run_all_tests=false; run_integration_tests=true; run_integration_tests_only_vector_package=true;;
           --integration-without-vector-package|-iwvp) run_all_tests=false; run_integration_tests=true; run_integration_tests_without_vector_package=true;;
           --integration-slow-package-only|-ispo) run_all_tests=false; run_integration_tests=true; run_integration_tests_only_slow_package=true;;
+          --integration-db-package-1|-idp1) run_all_tests=false; run_integration_tests=true; integration_db_shard="1/2";;
+          --integration-db-package-2|-idp2) run_all_tests=false; run_integration_tests=true; integration_db_shard="2/2";;
           --acceptance-only|--e2e-only|-a) run_all_tests=false; run_acceptance_tests=true ;;
           --acceptance-only-fast|-aof) run_all_tests=false; run_acceptance_only_fast_group_1=true; run_acceptance_only_fast_group_2=true; run_acceptance_only_fast_group_3=true; run_acceptance_only_fast_group_4=true; run_acceptance_only_fast_group_5=true; run_acceptance_only_fast_group_6=true;;
           --acceptance-only-fast-group-1|-aof-g1) run_all_tests=false; run_acceptance_only_fast_group_1=true;;
@@ -171,6 +174,8 @@ function main() {
               "--integration-vector-package-only | -ivpo"\
               "--integration-without-vector-package | -iwvp"\
               "--integration-slow-package-only | -ispo"\
+              "--integration-db-package-1 | -idp1"\
+              "--integration-db-package-2 | -idp2"\
               "--acceptance-only | -a"\
               "--acceptance-only-fast | -aof"\
               "--acceptance-only-fast-group-1 | -aof-g1"\
@@ -629,6 +634,8 @@ function run_integration_tests() {
     ./test/integration/run.sh --include-slow --without-vector-pkg
   elif $run_integration_tests_only_slow_package; then
     ./test/integration/run.sh --include-slow --only-slow-pkg
+  elif [[ -n $integration_db_shard ]]; then
+    ./test/integration/run.sh --include-slow --only-db-pkg="$integration_db_shard"
   else
     ./test/integration/run.sh --include-slow
   fi
