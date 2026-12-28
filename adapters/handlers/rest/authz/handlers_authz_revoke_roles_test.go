@@ -213,6 +213,17 @@ func TestRevokeRoleFromUserBadRequest(t *testing.T) {
 			expectedError: "one or more of the roles you want to revoke is empty",
 			existedRoles:  map[string][]authorization.Policy{},
 		},
+		{
+			// With OIDC enabled and no user type, the revoke covers the db subject even when no such user exists.
+			name: "reserved placeholder user",
+			params: authz.RevokeRoleFromUserParams{
+				ID:          conv.InternalPlaceHolder,
+				HTTPRequest: req,
+				Body:        authz.RevokeRoleFromUserBody{Roles: []string{"testRole"}},
+			},
+			principal:     &models.Principal{Username: "user1"},
+			expectedError: "reserved",
+		},
 	}
 
 	for _, tt := range tests {

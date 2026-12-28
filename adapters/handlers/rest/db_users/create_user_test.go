@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/weaviate/weaviate/usecases/auth/authorization/adminlist"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
 
 	"github.com/weaviate/weaviate/usecases/config"
@@ -57,6 +58,7 @@ func TestCreateUnprocessableEntity(t *testing.T) {
 		{name: "invalid characters", userId: "#a"},
 		{name: "past expiry", userId: "user", body: users.CreateUserBody{ExpiresAt: &pastAt}},
 		{name: "expiry on import", userId: "user", body: users.CreateUserBody{Import: &tp, ExpiresAt: &futureAt}},
+		{name: "reserved placeholder name", userId: conv.InternalPlaceHolder},
 	}
 
 	for _, tt := range tests {

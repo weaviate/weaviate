@@ -118,6 +118,7 @@ func TestTracker(t *testing.T) {
 		require.True(t, tracker.Drain(nil))
 		handler, err := NewHandler(grpc.NewServer(), &state.State{
 			ServerConfig: &config.WeaviateConfig{Config: config.Config{
+				Authentication: config.Authentication{AnonymousAccess: config.AnonymousAccess{Enabled: true}},
 				CORS: config.CORS{
 					AllowOrigin:  config.DefaultCORSAllowOrigin,
 					AllowMethods: config.DefaultCORSAllowMethods,
