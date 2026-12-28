@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/additional"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/multi"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -202,6 +203,21 @@ func TestExistsWithoutClassFailsOnUnreadableCollection(t *testing.T) {
 	assert.NotContains(t, strings.ToLower(err.Error()), "secretplain")
 	require.NotNil(t, hook.LastEntry())
 	assert.Equal(t, "SecretPlain", hook.LastEntry().Data["collection"])
+}
+
+// Reference validation retries without a tenant only on this error.
+func TestExistsWithTenantOnSingleTenantClass(t *testing.T) {
+	id := strfmt.UUID("5a9e1c2b-0d3f-4e6a-9b8c-7d1e2f3a4b5c")
+	logger, _ := test.NewNullLogger()
+	db := &DB{logger: logger, indices: map[string]*Index{}}
+	db.indices[indexID("Plain")] = objectsByIDTestIndex(t, "Plain", false, id)
+
+	_, err := db.Exists(t.Context(), "Plain", id, nil, "t1")
+	require.ErrorIs(t, err, enterrors.ErrTenantForNonMultiTenantClass)
+
+	ok, err := db.Exists(t.Context(), "Plain", id, nil, "")
+	require.NoError(t, err)
+	assert.True(t, ok)
 }
 
 // A failure starts no further lookup, so an outage costs one round of timeouts.
