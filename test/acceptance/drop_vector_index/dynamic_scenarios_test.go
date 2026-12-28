@@ -53,40 +53,18 @@ func dynamicVectorConfig(threshold int) models.VectorConfig {
 // Both shard states at drop time are covered. Cold is where the key used to
 // survive; hot is where the shard holds index.db open. The sibling dynamic
 // vector is what keeps that file open, and must come through with its own key.
-func testDynamicUpgradeVerdictCleared(compose *docker.DockerCompose) func(*testing.T) {
+//
+// coldAtDrop deactivates the tenant for the drop and reactivates it afterwards,
+// so the shard is unloaded while the drop is applied.
+func testDynamicUpgradeVerdictCleared(
+	compose *docker.DockerCompose, className string, coldAtDrop bool,
+) func(*testing.T) {
 	return func(t *testing.T) {
-		// Own client setup: this runs outside runSuite, whose deferred
-		// ResetClient has already pointed the helper back at the default
-		// localhost - which may be some unrelated local Weaviate.
-		helper.SetupClient(compose.GetWeaviate().URI())
-		defer helper.ResetClient()
-
 		grpcConn, err := helper.CreateGrpcConnectionClient(compose.GetWeaviate().GrpcURI())
 		require.NoError(t, err)
 		defer grpcConn.Close()
 		grpcClient := helper.CreateGrpcWeaviateClient(grpcConn)
 
-		for _, test := range []struct {
-			name      string
-			className string
-			// coldAtDrop deactivates the tenant for the drop and reactivates it
-			// afterwards, so the shard is unloaded while the drop is applied.
-			coldAtDrop bool
-		}{
-			{name: "shard cold at the drop", className: "DropVectorIndexDynamicCold", coldAtDrop: true},
-			{name: "shard loaded at the drop", className: "DropVectorIndexDynamicHot"},
-		} {
-			t.Run(test.name, testDynamicUpgradeVerdictClearedCase(
-				compose, grpcClient, test.className, test.coldAtDrop))
-		}
-	}
-}
-
-func testDynamicUpgradeVerdictClearedCase(
-	compose *docker.DockerCompose, grpcClient pb.WeaviateClient,
-	className string, coldAtDrop bool,
-) func(*testing.T) {
-	return func(t *testing.T) {
 		ctx := context.Background()
 		const (
 			dropped = "dyn"
@@ -168,7 +146,7 @@ func testDynamicUpgradeVerdictClearedCase(
 			}
 
 			eventuallyTargetVectorRemoved(t, className, dropped)
-			waitForNoActiveDropTask(t)
+			waitForNoActiveDropTask(t, className)
 
 			all := vectorDirsOnEveryNode(ctx, t, compose)
 			require.Empty(t, hnswCommitLogDirs(all, className, dropped),

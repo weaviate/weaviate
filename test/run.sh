@@ -823,7 +823,8 @@ function run_acceptance_licensed() {
 # Optional env vars (read by this function):
 #   AOF_GROUP_RUN  - if non-empty, passed as `-run "$AOF_GROUP_RUN"` to go test
 #   AOF_GROUP_SKIP - if non-empty, passed as `-skip "$AOF_GROUP_SKIP"` to go test
-# Use these to shard a heavy test package across multiple CI jobs.
+#   AOF_GROUP_PARALLEL - if non-empty, passed as `-parallel "$AOF_GROUP_PARALLEL"` to go test
+# Use AOF_GROUP_RUN and AOF_GROUP_SKIP to shard a heavy test package across multiple CI jobs.
 #
 # Stress tests automatically get different flags (no timeout, no race detector).
 # Returns 1 if any test fails, 0 if all succeed.
@@ -850,6 +851,10 @@ function run_aof_group() {
   fi
   if [[ -n "${AOF_GROUP_SKIP:-}" ]]; then
     extra_flags+=(-skip "$AOF_GROUP_SKIP")
+  fi
+  if [[ -n "${AOF_GROUP_PARALLEL:-}" ]]; then
+    echo "  -parallel: $AOF_GROUP_PARALLEL"
+    extra_flags+=(-parallel "$AOF_GROUP_PARALLEL")
   fi
 
   local testFailed=0
@@ -1281,24 +1286,29 @@ function run_acceptance_self_recovery_intact() {
 }
 
 
+# DROP_VECTOR_INDEX_PARALLEL is the number of cases in the largest
+# drop-vector-index group. The cases mostly wait, and go test would otherwise
+# run only one per CPU at a time.
+DROP_VECTOR_INDEX_PARALLEL=16
+
 function run_acceptance_drop_vector_index() {
   build_weaviate_test_image
   echo_green "acceptance — drop-vector-index"
-  run_aof_group "drop-vector-index" \
+  AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" run_aof_group "drop-vector-index" \
     test/acceptance/drop_vector_index
 }
 
 function run_acceptance_drop_vector_index_cluster_group1() {
   build_weaviate_test_image
   echo_green "acceptance — drop-vector-index-cluster-group1"
-  AOF_GROUP_RUN='^TestDropVectorIndex_Cluster_Group1$' \
+  AOF_GROUP_RUN='^TestDropVectorIndex_Cluster_Group1$' AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" \
     run_aof_group "drop-vector-index-cluster-group1" test/acceptance/drop_vector_index
 }
 
 function run_acceptance_drop_vector_index_cluster_group2() {
   build_weaviate_test_image
   echo_green "acceptance — drop-vector-index-cluster-group2"
-  AOF_GROUP_RUN='^TestDropVectorIndex_Cluster_Group2$' \
+  AOF_GROUP_RUN='^TestDropVectorIndex_Cluster_Group2$' AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" \
     run_aof_group "drop-vector-index-cluster-group2" test/acceptance/drop_vector_index
 }
 
@@ -1312,14 +1322,14 @@ function run_acceptance_drop_vector_index_restart_cluster() {
 function run_acceptance_drop_vector_index_async_indexing_group1() {
   build_weaviate_test_image
   echo_green "acceptance — drop-vector-index-async-indexing-group1"
-  AOF_GROUP_RUN='^TestDropVectorIndex_AsyncIndexing_Group1$' \
+  AOF_GROUP_RUN='^TestDropVectorIndex_AsyncIndexing_Group1$' AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" \
     run_aof_group "drop-vector-index-async-indexing-group1" test/acceptance/drop_vector_index
 }
 
 function run_acceptance_drop_vector_index_async_indexing_group2() {
   build_weaviate_test_image
   echo_green "acceptance — drop-vector-index-async-indexing-group2"
-  AOF_GROUP_RUN='^TestDropVectorIndex_AsyncIndexing_Group2$' \
+  AOF_GROUP_RUN='^TestDropVectorIndex_AsyncIndexing_Group2$' AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" \
     run_aof_group "drop-vector-index-async-indexing-group2" test/acceptance/drop_vector_index
 }
 

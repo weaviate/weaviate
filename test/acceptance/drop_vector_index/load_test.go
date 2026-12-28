@@ -111,15 +111,15 @@ func testSustainedLoad(compose *docker.DockerCompose) func(t *testing.T) {
 		})
 
 		t.Run("marker is visible on every node", func(t *testing.T) {
-			defer helper.SetupClient(compose.GetWeaviate().URI())
 			for _, uri := range weaviateNodeURIs(compose) {
-				helper.SetupClient(uri)
+				node := helper.NewClient(t, uri)
 				require.EventuallyWithT(t, func(collect *assert.CollectT) {
-					got, err := helper.GetClassWithoutAssert(t, className, "")
+					resp, err := node.Schema.SchemaObjectsGet(
+						clschema.NewSchemaObjectsGetParams().WithClassName(className), nil)
 					if !assert.NoError(collect, err) {
 						return
 					}
-					cfg, ok := got.VectorConfig[dropped]
+					cfg, ok := resp.Payload.VectorConfig[dropped]
 					if assert.True(collect, ok) {
 						assert.Equal(collect, "none", cfg.VectorIndexType)
 					}
