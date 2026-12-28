@@ -687,16 +687,9 @@ func (sg *SegmentGroup) preinitializeNewSegment(newPathTmp string, oldPos ...int
 		return nil, fmt.Errorf("pre computing a segment expects a .tmp segment path")
 	}
 
-	updatedCountNetAdditions := 0
-	if len(oldPos) > 0 {
-		func() {
-			sg.maintenanceLock.RLock()
-			defer sg.maintenanceLock.RUnlock()
-
-			for i := range oldPos {
-				updatedCountNetAdditions += sg.segments[oldPos[i]].getCountNetAdditions()
-			}
-		}()
+	updatedCountNetAdditions, err := sg.sumCountNetAdditions(oldPos)
+	if err != nil {
+		return nil, err
 	}
 
 	seg, err := newSegment(newPathTmp, sg.logger, sg.metrics, nil,
@@ -720,6 +713,39 @@ func (sg *SegmentGroup) preinitializeNewSegment(newPathTmp string, oldPos ...int
 	}
 
 	return seg, nil
+}
+
+// sumCountNetAdditions sums the counts of the segments at positions. An unknown
+// count is computed again against the segments below it: a count computed from
+// the new segment would miss the rows cleanup dropped below the old ones.
+func (sg *SegmentGroup) sumCountNetAdditions(positions []int) (int, error) {
+	sum, known := 0, true
+	sg.maintenanceLock.RLock()
+	for _, pos := range positions {
+		count, err := sg.segments[pos].getCountNetAdditions()
+		sum += count
+		known = known && err == nil
+	}
+	sg.maintenanceLock.RUnlock()
+	if known {
+		return sum, nil
+	}
+
+	segments, release := sg.getConsistentViewOfSegments()
+	defer release()
+
+	sum = 0
+	for _, pos := range positions {
+		count, err := segments[pos].getCountNetAdditions()
+		if err != nil {
+			count, err = segments[pos].computeNetAdditions(sg.makeExistsOn(segments[:pos]))
+		}
+		if err != nil {
+			return 0, fmt.Errorf("count net additions of %s: %w", segments[pos].getPath(), err)
+		}
+		sum += count
+	}
+	return sum, nil
 }
 
 func (sg *SegmentGroup) waitForReferenceCountToReachZero(segments ...Segment) {

@@ -1815,7 +1815,10 @@ func (b *Bucket) countFromCV(ctx context.Context, view BucketConsistentView) (in
 		memtableCount = deltaActive + deltaFlushing
 	}
 
-	diskCount := b.disk.countWithSegmentList(view.Disk)
+	diskCount, err := b.disk.countWithSegmentList(view.Disk)
+	if err != nil {
+		return 0, err
+	}
 
 	if b.monitorCount {
 		b.metrics.ObjectCount(memtableCount + diskCount)
@@ -1827,13 +1830,12 @@ func (b *Bucket) countFromCV(ctx context.Context, view BucketConsistentView) (in
 // reflects what has been already flushed. This in turn makes it very cheap to
 // call, so it can be used for observability purposes where eventual
 // consistency on the count is fine, but a large cost is not.
-func (b *Bucket) CountAsync() int {
+func (b *Bucket) CountAsync() (int, error) {
 	return b.disk.count()
 }
 
-// CountApproximate is a cheap O(#segments) alternative to Count. It can drift:
-// the memtable counter approximates (see Memtable.netCountAdditions), and an
-// unreadable lower segment makes a key count as new.
+// CountApproximate is a cheap O(#segments) alternative to Count. It can drift
+// as the memtable counter approximates (see Memtable.netCountAdditions).
 func (b *Bucket) CountApproximate() (int, error) {
 	if err := CheckExpectedStrategy(b.strategy, StrategyReplace); err != nil {
 		return 0, fmt.Errorf("Bucket::CountApproximate(): %w", err)
@@ -1842,7 +1844,11 @@ func (b *Bucket) CountApproximate() (int, error) {
 	view := b.GetConsistentView()
 	defer view.ReleaseView()
 
-	count := b.disk.countWithSegmentList(view.Disk) + view.Active.netCount()
+	count, err := b.disk.countWithSegmentList(view.Disk)
+	if err != nil {
+		return 0, err
+	}
+	count += view.Active.netCount()
 	if view.Flushing != nil {
 		count += view.Flushing.netCount()
 	}
@@ -2522,7 +2528,9 @@ func (b *Bucket) addDiskSegmentAndRemoveFlushingLocked(seg Segment) error {
 		if b.monitorCount {
 			// having just flushed the memtable we now have the most up2date count which
 			// is a good place to update the metric
-			b.metrics.ObjectCount(b.disk.count())
+			if count, err := b.disk.count(); err == nil {
+				b.metrics.ObjectCount(count)
+			}
 		}
 
 	case StrategyRoaringSetRange:

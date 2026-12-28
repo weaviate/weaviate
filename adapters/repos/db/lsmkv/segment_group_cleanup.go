@@ -461,6 +461,11 @@ func (c *segmentCleanerCommon) cleanupOnce(shouldAbort cyclemanager.ShouldAbortC
 	if c.sg.isReadyOnly() {
 		return false, nil
 	}
+	// an unknown count is computed again against the segments below it, which
+	// must still hold every row it was flushed over
+	if _, err := c.sg.count(); err != nil {
+		return false, nil
+	}
 
 	// While any edit operation has pending segments, cleanup is driven by the
 	// pending set (every pending segment must be rewritten through the

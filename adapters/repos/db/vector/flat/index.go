@@ -317,7 +317,12 @@ func (index *flat) initBuckets(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer release()
-	atomic.StoreUint64(&index.count, uint64(bucket.CountAsync()))
+	count, err := bucket.CountAsync()
+	if err != nil {
+		// the count then covers new vectors only
+		index.logger.WithField("action", "flat_init").Warnf("vector count unknown: %v", err)
+	}
+	atomic.StoreUint64(&index.count, uint64(count))
 
 	return nil
 }

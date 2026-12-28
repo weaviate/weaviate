@@ -190,7 +190,8 @@ func TestBucketCollectionReadOverTwoSegmentsFailsOnCorruptOne(t *testing.T) {
 }
 
 // A flush must survive an unreadable lower segment: its commit log is already
-// gone. An unresolved key inflates the count, never drops it.
+// gone. The count it cannot complete stays unknown, not saved, until a load
+// can compute it.
 func TestBucketFlushOverCorruptLowerSegment(t *testing.T) {
 	ctx := context.Background()
 
@@ -198,35 +199,22 @@ func TestBucketFlushOverCorruptLowerSegment(t *testing.T) {
 		name string
 		// same keys as round one, so the bloom filter passes and the count must
 		// descend the corrupt segment
-		write  func(t *testing.T, b *Bucket, key []byte, i int)
-		verify func(t *testing.T, b *Bucket, keys [][]byte, count int)
+		write func(t *testing.T, b *Bucket, key []byte, i int)
+		want  func(keys [][]byte) int
 	}{
 		{
 			name: "writes over it",
 			write: func(t *testing.T, b *Bucket, key []byte, i int) {
 				require.NoError(t, b.Put(key, []byte(fmt.Sprintf("v2-%03d", i))))
 			},
-			verify: func(t *testing.T, b *Bucket, keys [][]byte, count int) {
-				for i, key := range keys {
-					value, err := b.Get(key)
-					require.NoError(t, err)
-					require.Equal(t, fmt.Sprintf("v2-%03d", i), string(value))
-				}
-				require.Greater(t, count, len(keys),
-					"a key the lower segment could not answer for is counted as new, so "+
-						"the total exceeds what the bucket holds")
-			},
+			want: func(keys [][]byte) int { return len(keys) },
 		},
 		{
 			name: "deletes over it",
 			write: func(t *testing.T, b *Bucket, key []byte, i int) {
 				require.NoError(t, b.Delete(key))
 			},
-			verify: func(t *testing.T, b *Bucket, keys [][]byte, count int) {
-				require.Positive(t, count,
-					"a delete the lower segment cannot confirm must not subtract, or the "+
-						"count would fall short of what the bucket may still hold")
-			},
+			want: func([][]byte) int { return 0 },
 		},
 	}
 
@@ -266,48 +254,52 @@ func TestBucketFlushOverCorruptLowerSegment(t *testing.T) {
 					defer cancel()
 					require.NoError(t, b.Shutdown(shutdownCtx))
 				}
-				defer shutdown()
 
 				for i, key := range keys {
 					round.write(t, b, key, i)
 				}
 				require.NoError(t, b.FlushAndSwitch(),
 					"a flush must not fail because a lower segment's index is unreadable")
+				if round.want(keys) > 0 {
+					for i, key := range keys {
+						value, err := b.Get(key)
+						require.NoError(t, err)
+						require.Equal(t, fmt.Sprintf("v2-%03d", i), string(value))
+					}
+				}
 
-				count, err := b.Count(ctx)
-				require.NoError(t, err)
-				round.verify(t, b, keys, count)
+				_, err := b.Count(ctx)
+				require.Error(t, err, "a count that could not be computed must not be guessed")
 
-				// the log is the only thing that tells an operator the count is inflated
-				var inflated int
+				var unknown int
 				for _, entry := range hook.AllEntries() {
-					if strings.Contains(entry.Message, "object count takes") {
-						inflated++
+					if strings.Contains(entry.Message, "object count unknown") {
+						unknown++
 						require.Equal(t, logrus.ErrorLevel, entry.Level)
 					}
 				}
-				require.NotZero(t, inflated, "an incomplete count must say so")
+				require.NotZero(t, unknown, "an incomplete count must say so")
 
-				// and the segment is complete, sidecar included
 				segments, err := filepath.Glob(filepath.Join(dir, "*.db"))
 				require.NoError(t, err)
 				require.Len(t, segments, 2,
 					"expected the corrupt segment and the one flushed over it")
 				sort.Strings(segments)
 				newest := strings.TrimSuffix(segments[len(segments)-1], ".db")
-				require.FileExists(t, newest+sidecar.suffix)
+				require.NoFileExists(t, newest+sidecar.suffix, "an unknown count must not be saved")
 
-				// count read back after restart is what the flush wrote, not recomputed:
-				// repairing first would let a recompute resolve every key and answer lower
+				shutdown()
+				b = countingBucket(t, ctx, dir, logger, sidecar.writeMetadata)
+				_, err = b.Count(ctx)
+				require.Error(t, err, "still unreadable after a reload")
+
 				shutdown()
 				repair()
-				reopened := countingBucket(t, ctx, dir, logger, sidecar.writeMetadata)
-				t.Cleanup(func() { require.NoError(t, reopened.Shutdown(ctx)) })
-				b = reopened
-				reloaded, err := reopened.Count(ctx)
+				b = countingBucket(t, ctx, dir, logger, sidecar.writeMetadata)
+				defer shutdown()
+				count, err := b.Count(ctx)
 				require.NoError(t, err)
-				require.Equal(t, count, reloaded,
-					"the sidecar must report what the flush counted, not a fresh count")
+				require.Equal(t, round.want(keys), count, "the count computed once the segment reads again")
 			})
 		}
 	}

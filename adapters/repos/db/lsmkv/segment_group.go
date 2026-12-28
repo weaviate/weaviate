@@ -529,7 +529,9 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 	}
 
 	if sg.monitorCount {
-		sg.metrics.ObjectCount(sg.count())
+		if count, err := sg.count(); err == nil {
+			sg.metrics.ObjectCount(count)
+		}
 	}
 
 	// Recover the sidecar AFTER WAL recovery so it judges the settled segment
@@ -1303,7 +1305,7 @@ func (sg *SegmentGroup) roaringSetGet(key []byte, h inverted.BloomHash, segments
 	return bm, acquired, nil
 }
 
-func (sg *SegmentGroup) count() int {
+func (sg *SegmentGroup) count() (int, error) {
 	segments, release := sg.getConsistentViewOfSegments()
 	defer release()
 
@@ -1319,13 +1321,17 @@ func (sg *SegmentGroup) roaringSetRangeDiskSegmentCount() int {
 	return len(sg.segments)
 }
 
-func (sg *SegmentGroup) countWithSegmentList(segments []Segment) int {
+func (sg *SegmentGroup) countWithSegmentList(segments []Segment) (int, error) {
 	count := 0
 	for _, seg := range segments {
-		count += seg.getCountNetAdditions()
+		n, err := seg.getCountNetAdditions()
+		if err != nil {
+			return 0, err
+		}
+		count += n
 	}
 
-	return count
+	return count, nil
 }
 
 func (sg *SegmentGroup) shutdown(ctx context.Context) error {

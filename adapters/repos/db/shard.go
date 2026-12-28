@@ -613,7 +613,8 @@ func (s *Shard) ObjectCountAsync(_ context.Context) (int64, error) {
 		return 0, nil
 	}
 
-	return int64(b.CountAsync()), nil
+	count, err := b.CountAsync()
+	return int64(count), err
 }
 
 func (s *Shard) ObjectStorageSize(ctx context.Context) (int64, error) {

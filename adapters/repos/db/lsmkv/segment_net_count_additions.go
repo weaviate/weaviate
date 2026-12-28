@@ -58,10 +58,8 @@ var netAdditionsBufferPool = sync.Pool{
 	},
 }
 
-// computeNetAdditions takes a key exists cannot answer for as new, so the
-// count can overstate. Reported rather than returned, unlike Bucket.Count: a
-// flush failing here strands writes whose commit log is already gone.
-func (s *segment) computeNetAdditions(exists existsOnLowerSegmentsFn) int {
+// computeNetAdditions fails if exists cannot answer for any key.
+func (s *segment) computeNetAdditions(exists existsOnLowerSegmentsFn) (int, error) {
 	var lookupErr error
 	unanswered := 0
 	countNet := 0
@@ -70,7 +68,7 @@ func (s *segment) computeNetAdditions(exists existsOnLowerSegmentsFn) int {
 		if err != nil {
 			lookupErr = err
 			unanswered++
-			existedOnPrior = false
+			return
 		}
 
 		if tombstone && existedOnPrior {
@@ -93,11 +91,27 @@ func (s *segment) computeNetAdditions(exists existsOnLowerSegmentsFn) int {
 	extr.do()
 
 	if lookupErr != nil {
-		s.logger.WithField("path", s.path).
-			Errorf("object count takes %d keys as new because their lower segments could not be read, last error: %v",
-				unanswered, lookupErr)
+		return 0, fmt.Errorf("%d keys could not be looked up in the lower segments, last error: %w",
+			unanswered, lookupErr)
 	}
-	return countNet
+	return countNet, nil
+}
+
+// initNetAdditions reports false, rather than failing a flush whose commit log
+// is already gone, for a count it could not compute. That count stays unknown,
+// so Count fails, and must not be persisted, so the next load computes it again.
+func (s *segment) initNetAdditions(exists existsOnLowerSegmentsFn, precomputed *int) (ok bool) {
+	if precomputed != nil {
+		s.countNetAdditions = *precomputed
+		return true
+	}
+	s.countNetAdditions, s.countNetAdditionsErr = s.computeNetAdditions(exists)
+	if s.countNetAdditionsErr != nil {
+		s.logger.WithField("path", s.path).
+			Errorf("object count unknown, Count fails until a compaction or a load computes it: %v", s.countNetAdditionsErr)
+		return false
+	}
+	return true
 }
 
 func (s *segment) initCountNetAdditions(exists existsOnLowerSegmentsFn, overwrite bool, precomputedCNAValue *int, existingFilesList map[string]int64) error {
@@ -133,10 +147,8 @@ func (s *segment) initCountNetAdditions(exists existsOnLowerSegmentsFn, overwrit
 		}
 	}
 
-	if precomputedCNAValue != nil {
-		s.countNetAdditions = *precomputedCNAValue
-	} else {
-		s.countNetAdditions = s.computeNetAdditions(exists)
+	if !s.initNetAdditions(exists, precomputedCNAValue) {
+		return nil
 	}
 
 	if err := s.storeCountNetOnDisk(); err != nil {

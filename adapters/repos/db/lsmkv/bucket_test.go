@@ -668,6 +668,145 @@ func verifyFileInfo(t *testing.T, path string, oldEntries []string, segmentInfo 
 	return fileNames
 }
 
+// A flush that cannot look up a key in the segments below must not save a
+// count that takes an update as a new object: Count is exact or fails, also
+// after a compaction, a cleanup or a reload.
+func TestFlushedNetCountWithALookupError(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	ctx := context.Background()
+
+	compact := func(t *testing.T, b *Bucket) {
+		compacted, err := b.disk.compactOnce(ctx)
+		require.NoError(t, err)
+		require.True(t, compacted)
+		count, err := b.Count(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
+	}
+	cleanup := func(t *testing.T, b *Bucket) bool {
+		cleaned, err := b.disk.segmentCleaner.cleanupOnce(func() bool { return false })
+		require.NoError(t, err)
+		return cleaned
+	}
+
+	journeys := []struct {
+		name string
+		opts []BucketOption
+		// before runs ahead of the flush that cannot count, after runs past it
+		before, after func(t *testing.T, b *Bucket)
+	}{
+		{name: "reload"},
+		{
+			name: "compaction while lookups fail",
+			after: func(t *testing.T, b *Bucket) {
+				defer failLookups(b)()
+				_, _ = b.disk.compactOnce(ctx)
+			},
+		},
+		{name: "compaction", after: compact},
+		{
+			// a cleanup can drop the row below that the count looks for again
+			name:  "cleanup",
+			opts:  []BucketOption{WithSegmentsCleanupInterval(time.Second)},
+			after: func(t *testing.T, b *Bucket) { cleanup(t, b) },
+		},
+		{
+			// the unknown segment merges with one that superseded a row cleanup
+			// dropped below them
+			name: "compaction after a cleanup",
+			opts: []BucketOption{WithSegmentsCleanupInterval(time.Second)},
+			before: func(t *testing.T, b *Bucket) {
+				// a level-1 bottom segment, so compaction pairs the two above it
+				require.NoError(t, b.Put([]byte("key-a"), []byte("value-0")))
+				require.NoError(t, b.FlushAndSwitch())
+				compacted, err := b.disk.compactOnce(ctx)
+				require.NoError(t, err)
+				require.True(t, compacted)
+
+				require.NoError(t, b.Put([]byte("key-a"), []byte("value-1")))
+				require.NoError(t, b.FlushAndSwitch())
+				require.True(t, cleanup(t, b))
+			},
+			after: compact,
+		},
+	}
+
+	for _, j := range journeys {
+		for _, writeMetadata := range []bool{false, true} {
+			for _, lazy := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/metadata %v/lazy %v", j.name, writeMetadata, lazy), func(t *testing.T) {
+					dir := t.TempDir()
+					open := func() *Bucket {
+						b, err := NewBucketCreator().NewBucket(ctx, dir, "", logger, nil,
+							cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+							append([]BucketOption{
+								WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace),
+								WithWriteMetadata(writeMetadata), WithLazySegmentLoading(lazy),
+							}, j.opts...)...)
+						require.NoError(t, err)
+						return b
+					}
+					requireExactOrFails := func(b *Bucket) {
+						t.Helper()
+						if count, err := b.Count(ctx); err == nil {
+							require.Equal(t, 1, count)
+						}
+					}
+
+					b := open()
+					require.NoError(t, b.Put([]byte("key-a"), []byte("value")))
+					require.NoError(t, b.FlushAndSwitch())
+					if j.before != nil {
+						j.before(t, b)
+					}
+					require.NoError(t, b.Put([]byte("key-a"), []byte("value-2")))
+					restore := failLookups(b)
+					require.NoError(t, b.FlushAndSwitch())
+					restore()
+					requireExactOrFails(b)
+
+					if j.after != nil {
+						j.after(t, b)
+					}
+					requireExactOrFails(b)
+
+					require.NoError(t, b.Shutdown(ctx))
+					b = open()
+					defer b.Shutdown(ctx)
+					count, err := b.Count(ctx)
+					require.NoError(t, err)
+					require.Equal(t, 1, count)
+				})
+			}
+		}
+	}
+}
+
+// failLookups makes every lookup in b's segments fail until the returned
+// restore runs.
+func failLookups(b *Bucket) (restore func()) {
+	b.disk.maintenanceLock.Lock()
+	defer b.disk.maintenanceLock.Unlock()
+	for i, s := range b.disk.segments {
+		b.disk.segments[i] = lookupFailingSegment{s}
+	}
+	return func() {
+		b.disk.maintenanceLock.Lock()
+		defer b.disk.maintenanceLock.Unlock()
+		for i, s := range b.disk.segments {
+			if f, ok := s.(lookupFailingSegment); ok {
+				b.disk.segments[i] = f.Segment
+			}
+		}
+	}
+}
+
+type lookupFailingSegment struct{ Segment }
+
+func (lookupFailingSegment) exists([]byte) error { return errors.New("unreadable") }
+
+func (lookupFailingSegment) get([]byte) ([]byte, error) { return nil, errors.New("unreadable") }
+
 func TestNetCountComputationAtInit(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 
