@@ -98,8 +98,15 @@ func (i *Index) probeShardDataOnDisk(shardName string) (hasData, onDisk bool, er
 	if err != nil {
 		return false, false, fmt.Errorf("incoming probe shard data read counter %s: %w", shardName, err)
 	}
+	if count > 0 {
+		return true, true, nil
+	}
 	// a counter a crash left behind can read 0 next to written segments
-	return count > 0 || objectsBucketHoldsData(i.path(), shardName), true, nil
+	holdsData, err := objectsBucketHoldsData(i.path(), shardName)
+	if err != nil {
+		return false, false, fmt.Errorf("incoming probe shard data list objects %s: %w", shardName, err)
+	}
+	return holdsData, true, nil
 }
 
 func (i *Index) IncomingCreateReplicaSnapshot(ctx context.Context, shardName, opID string) ([]string, error) {

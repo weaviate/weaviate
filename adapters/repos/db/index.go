@@ -800,31 +800,39 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 // returns false so the shard is loaded normally.
 func (i *Index) unloadedShardIsEmpty(shardName string) bool {
 	count, err := indexcounter.Read(shardPath(i.path(), shardName))
-	return err == nil && count == 0 && !objectsBucketHoldsData(i.path(), shardName)
+	if err != nil || count != 0 {
+		return false
+	}
+	holdsData, err := objectsBucketHoldsData(i.path(), shardName)
+	return err == nil && !holdsData
 }
 
 // objectsBucketHoldsData reports whether the objects bucket has a segment, a
-// written WAL or a temp file, which can be a compaction's only copy, or cannot
-// be listed. Its WAL is created at the first write.
-func objectsBucketHoldsData(indexPath, shardName string) bool {
+// written WAL or a temp file, which can be a compaction's only copy. Its WAL is
+// created at the first write.
+func objectsBucketHoldsData(indexPath, shardName string) (bool, error) {
 	entries, err := os.ReadDir(filepath.Join(shardPathLSM(indexPath, shardName), helpers.ObjectsBucketLSM))
 	if stderrors.Is(err, fs.ErrNotExist) {
-		return false
+		return false, nil
 	}
 	if err != nil {
-		return true
+		return false, err
 	}
 	for _, entry := range entries {
 		switch filepath.Ext(entry.Name()) {
 		case ".db", ".tmp":
-			return true
+			return true, nil
 		case ".wal":
-			if info, err := entry.Info(); err != nil || info.Size() > 0 {
-				return true
+			info, err := entry.Info()
+			if err != nil {
+				return false, err
+			}
+			if info.Size() > 0 {
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 // skipLoadingEmptyShard keeps a never-written tenant shard unloaded, except when only async replication in maintenance can refill it.

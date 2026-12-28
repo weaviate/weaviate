@@ -1330,7 +1330,9 @@ func TestIndex_UnloadedShardIsEmpty(t *testing.T) {
 		name    string
 		counter []byte // nil: no indexcount file
 		objects map[string][]byte
-		empty   bool
+		// unlisted: a file where the objects bucket's folder belongs
+		unlisted bool
+		empty    bool
 	}{
 		{name: "no folder", empty: true},
 		{name: "zero counter, no objects bucket", counter: counter(0), empty: true},
@@ -1341,6 +1343,7 @@ func TestIndex_UnloadedShardIsEmpty(t *testing.T) {
 		{name: "no counter, a written WAL", objects: map[string][]byte{"segment-1.wal": {1}}, empty: false},
 		{name: "zero counter, a segment", counter: counter(0), objects: map[string][]byte{"segment-1.db": {1}}, empty: false},
 		{name: "zero counter, a compaction's segment", counter: counter(0), objects: map[string][]byte{"segment-1_2.db.tmp": {1}}, empty: false},
+		{name: "zero counter, objects that cannot be listed", counter: counter(0), unlisted: true, empty: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			idx := &Index{Config: IndexConfig{RootPath: t.TempDir(), ClassName: "Empty"}}
@@ -1354,6 +1357,10 @@ func TestIndex_UnloadedShardIsEmpty(t *testing.T) {
 				for file, content := range tc.objects {
 					require.NoError(t, os.WriteFile(filepath.Join(dir, file), content, 0o644))
 				}
+			}
+			if tc.unlisted {
+				require.NoError(t, os.MkdirAll(shardPathLSM(idx.path(), name), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(shardPathLSM(idx.path(), name), helpers.ObjectsBucketLSM), []byte{1}, 0o644))
 			}
 			require.Equal(t, tc.empty, idx.unloadedShardIsEmpty(name))
 		})
