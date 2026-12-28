@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -112,38 +113,43 @@ func (s *Shard) merge(ctx context.Context, idBytes []byte, doc objects.MergeDocu
 		return nil
 	}
 
-	for targetVector, vector := range obj.Vectors {
-		if isDroppedVectorIndex(class, targetVector) {
-			continue
+	indexErr := func() error {
+		for targetVector, vector := range obj.Vectors {
+			if isDroppedVectorIndex(class, targetVector) {
+				continue
+			}
+			if err = s.updateVectorIndex(ctx, vector, status, targetVector); err != nil {
+				return errors.Wrapf(err, "update vector index for target vector %s", targetVector)
+			}
 		}
-		if err = s.updateVectorIndex(ctx, vector, status, targetVector); err != nil {
-			return errors.Wrapf(err, "update vector index for target vector %s", targetVector)
+		for targetVector, vector := range obj.MultiVectors {
+			if isDroppedVectorIndex(class, targetVector) {
+				continue
+			}
+			if err = s.updateMultiVectorIndex(ctx, vector, status, targetVector); err != nil {
+				return errors.Wrapf(err, "update multi vector index for target vector %s", targetVector)
+			}
 		}
-	}
-	for targetVector, vector := range obj.MultiVectors {
-		if isDroppedVectorIndex(class, targetVector) {
-			continue
-		}
-		if err = s.updateMultiVectorIndex(ctx, vector, status, targetVector); err != nil {
-			return errors.Wrapf(err, "update multi vector index for target vector %s", targetVector)
-		}
-	}
 
-	if s.hasLegacyVectorIndex() {
-		if err = s.updateVectorIndex(ctx, obj.Vector, status, ""); err != nil {
-			return errors.Wrap(err, "update vector index")
+		if s.hasLegacyVectorIndex() {
+			if err = s.updateVectorIndex(ctx, obj.Vector, status, ""); err != nil {
+				return errors.Wrap(err, "update vector index")
+			}
 		}
-	}
 
-	if err := s.updatePropertySpecificIndices(ctx, obj, status); err != nil {
-		return errors.Wrap(err, "update property-specific indices")
-	}
+		if err := s.updatePropertySpecificIndices(ctx, obj, status); err != nil {
+			return errors.Wrap(err, "update property-specific indices")
+		}
 
-	if err := s.store.WriteWALs(); err != nil {
-		return errors.Wrap(err, "flush all buffered WALs")
-	}
+		return nil
+	}()
 
-	return nil
+	// The new row is already visible and a retry skips the indexes, so the old
+	// doc ID has to go even if an insert failed.
+	if err := s.persistRowThenDeleteOldDocID(status); err != nil {
+		return stderrors.Join(indexErr, err)
+	}
+	return indexErr
 }
 
 func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDocument,
