@@ -91,7 +91,7 @@ func TestLazyLoadShard_IsLoadedWaitsForAShutdown(t *testing.T) {
 			entered, unblock := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(unblock) })
 			t.Cleanup(release)
-			onTeardownFlush(t, lazy, func() {
+			onTeardownFlush(t, lazy.currentShard(), func() {
 				close(entered)
 				<-unblock
 			})
