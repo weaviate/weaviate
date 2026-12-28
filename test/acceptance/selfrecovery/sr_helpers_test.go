@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -227,6 +228,68 @@ func wipeAndRestart(ctx context.Context, t *testing.T, compose *docker.DockerCom
 	common.WipeNodeDataAt(ctx, t, compose, idx)
 	common.StartNodeAt(ctx, t, compose, idx)
 	helper.SetupClient(compose.GetWeaviate().URI())
+}
+
+// forceRaftSnapshot needs WithWeaviateWithDebugPort: /debug/* lives on the profiling port.
+func forceRaftSnapshot(ctx context.Context, t *testing.T, compose *docker.DockerCompose, idx int) {
+	t.Helper()
+	c, err := compose.ContainerAt(idx)
+	require.NoError(t, err, "forceRaftSnapshot[%d]: container", idx)
+	uri := c.DebugURI()
+	require.NotEmpty(t, uri, "forceRaftSnapshot[%d]: empty DebugURI (did you call WithWeaviateWithDebugPort?)", idx)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		"http://"+uri+"/debug/raft/snapshot", nil)
+	require.NoError(t, err, "forceRaftSnapshot[%d]: build request", idx)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err, "forceRaftSnapshot[%d]: do request", idx)
+	defer resp.Body.Close()
+	require.Less(t, resp.StatusCode, 300, "forceRaftSnapshot[%d]: status %d", idx, resp.StatusCode)
+}
+
+// readUntilRecovered reads ids of class through uri at consistency=ONE until node's ops registered since opsBefore are all READY and cover every one of recovering, which are single-shard collections.
+func readUntilRecovered(t *testing.T, uri, class string, ids []strfmt.UUID, node string, opsBefore map[string]string, recovering []string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Minute)
+	probes := 0
+	for ; time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		for _, id := range ids {
+			exists, err := common.ObjectExistsCL(t, uri, class, id, types.ConsistencyLevelOne)
+			require.NoError(t, err, "consistency=ONE probe failed during recovery (probe #%d, id=%s)", probes, id)
+			require.True(t, exists, "consistency=ONE probe missing object during recovery (probe #%d, id=%s)", probes, id)
+		}
+		probes++
+
+		body, err := helper.Client(t).Replication.ListReplication(
+			replication.NewListReplicationParams().WithTargetNode(&node), nil)
+		if err != nil {
+			continue
+		}
+		allReady := true
+		ready := map[string]bool{}
+		for _, op := range body.Payload {
+			if op.Type == nil || *op.Type != "SELF_RECOVERY" || op.ID == nil || op.Collection == nil {
+				continue
+			}
+			if _, seen := opsBefore[op.ID.String()]; seen {
+				continue
+			}
+			if op.Status == nil || op.Status.State != models.ReplicationReplicateDetailsReplicaStatusStateREADY {
+				allReady = false
+				continue
+			}
+			ready[*op.Collection] = true
+		}
+		// Ops register one by one, so all READY is not enough while a collection has none yet.
+		for _, c := range recovering {
+			allReady = allReady && ready[c]
+		}
+		if allReady {
+			t.Logf("recovery finished after %d probes", probes)
+			return
+		}
+	}
+	dumpSelfRecoveryOps(t, node)
+	t.Fatalf("%s did not get a READY SELF_RECOVERY op for each of %v within the deadline; %d probes succeeded", node, recovering, probes)
 }
 
 // waitSelfRecoveryOpFired blocks until a SELF_RECOVERY op exists for node.

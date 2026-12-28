@@ -53,7 +53,7 @@ func srParagraphObjects(class, idPrefix string, n int, tenant string) []*models.
 	return objs
 }
 
-// Pins snapshot-tail divergence: changes between last snapshot and join barrier must still self-recover.
+// Pins a wiped node's rejoin from a RAFT snapshot: data from before the snapshot and changes between it and the join barrier both self-recover, while reads at consistency=ONE keep working.
 func TestSelfRecoverySnapshotTailChangesRecover(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
@@ -65,6 +65,8 @@ func TestSelfRecoverySnapshotTailChangesRecover(t *testing.T) {
 		tailClass       = "TailPara"
 		tenantedClass   = "TailTenanted"
 		tailTenant      = "tail-tenant"
+		baseIDPrefix    = "00000000-0000-0000-0000"
+		tailIDPrefix    = "22222222-2222-2222-2222"
 		baseCount       = 300
 		tailCount       = 250
 		tailTenantCount = 200
@@ -72,6 +74,10 @@ func TestSelfRecoverySnapshotTailChangesRecover(t *testing.T) {
 	)
 	wipedNodeName := docker.Weaviate2
 	allNodes := []string{docker.Weaviate0, docker.Weaviate1, docker.Weaviate2}
+	objID := func(prefix string, i int) strfmt.UUID {
+		return strfmt.UUID(fmt.Sprintf("%s-%012d", prefix, i+1))
+	}
+	var opsBefore map[string]string
 
 	mustRun(t, "wait for cluster to form quorum", func(t *testing.T) {
 		waitClusterHealthy(t)
@@ -86,12 +92,13 @@ func TestSelfRecoverySnapshotTailChangesRecover(t *testing.T) {
 	})
 
 	mustRun(t, "verify all 3 nodes report shard loaded", func(t *testing.T) {
+		// Ingesting before every shard is loaded races the founders' join-barrier reload.
 		waitForSelfRecoveryToSettle(t, allNodes, 3*time.Minute)
 		waitShardsLoaded(t, baseClass, 1)
 	})
 
 	mustRun(t, "ingest baseline objects", func(t *testing.T) {
-		submitBatch(t, srParagraphObjects(baseClass, "00000000-0000-0000-0000", baseCount, ""), "")
+		submitBatch(t, srParagraphObjects(baseClass, baseIDPrefix, baseCount, ""), "")
 	})
 
 	mustRun(t, "force a RAFT snapshot on every node", func(t *testing.T) {
@@ -107,11 +114,12 @@ func TestSelfRecoverySnapshotTailChangesRecover(t *testing.T) {
 	})
 
 	mustRun(t, "wipe and stop node-3", func(t *testing.T) {
+		opsBefore = mustSelfRecoveryOpTargets(t, wipedNodeName)
 		common.WipeNodeDataAt(ctx, t, compose, wipedIdx)
 	})
 
 	mustRun(t, "commit tail data while node-3 is down", func(t *testing.T) {
-		submitBatch(t, srParagraphObjects(tailClass, "22222222-2222-2222-2222", tailCount, ""), types.ConsistencyLevelQuorum)
+		submitBatch(t, srParagraphObjects(tailClass, tailIDPrefix, tailCount, ""), types.ConsistencyLevelQuorum)
 		submitBatch(t, srParagraphObjects(tenantedClass, "33333333-3333-3333-3333", tailTenantCount, tailTenant), types.ConsistencyLevelQuorum)
 	})
 
@@ -120,8 +128,13 @@ func TestSelfRecoverySnapshotTailChangesRecover(t *testing.T) {
 		helper.SetupClient(compose.GetWeaviate().URI())
 	})
 
-	mustRun(t, "a SELF_RECOVERY op was registered for node-3", func(t *testing.T) {
-		waitSelfRecoveryOpFired(t, wipedNodeName)
+	mustRun(t, "reads at consistency=ONE keep working until node-3's SELF_RECOVERY ops are READY", func(t *testing.T) {
+		var ids []strfmt.UUID
+		for _, i := range []int{0, baseCount / 4, baseCount / 2, 3 * baseCount / 4, baseCount - 1} {
+			ids = append(ids, objID(baseIDPrefix, i))
+		}
+		readUntilRecovered(t, compose.GetWeaviate().URI(), baseClass, ids, wipedNodeName, opsBefore,
+			[]string{baseClass, tailClass, tenantedClass})
 	})
 
 	mustRun(t, "pre-snapshot collection recovers on node-3", func(t *testing.T) {
@@ -136,14 +149,16 @@ func TestSelfRecoverySnapshotTailChangesRecover(t *testing.T) {
 		assertNodeRecovered(t, tenantedClass, wipedNodeName, 1, int64(tailTenantCount))
 	})
 
-	mustRun(t, "direct query to node-3 returns tail data at consistency=ONE", func(t *testing.T) {
+	mustRun(t, "direct query to node-3 returns pre-snapshot and tail data at consistency=ONE", func(t *testing.T) {
 		assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-			for i := 0; i < 10; i++ {
-				id := strfmt.UUID(fmt.Sprintf("22222222-2222-2222-2222-%012d", i+1))
-				exists, err := common.ObjectExistsCL(t, compose.ContainerURI(wipedIdx), tailClass, id, types.ConsistencyLevelOne)
-				assert.NoError(ct, err)
-				assert.True(ct, exists, "tail object %s missing on node-3", id)
+			for class, prefix := range map[string]string{baseClass: baseIDPrefix, tailClass: tailIDPrefix} {
+				for i := 0; i < 10; i++ {
+					id := objID(prefix, i)
+					exists, err := common.ObjectExistsCL(t, compose.ContainerURI(wipedIdx), class, id, types.ConsistencyLevelOne)
+					assert.NoError(ct, err)
+					assert.True(ct, exists, "%s object %s missing on node-3", class, id)
+				}
 			}
-		}, 30*time.Second, 1*time.Second, "node-3 tail data not available at consistency=ONE")
+		}, 30*time.Second, 1*time.Second, "node-3 data not available at consistency=ONE")
 	})
 }
