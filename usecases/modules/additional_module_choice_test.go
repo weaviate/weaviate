@@ -91,7 +91,7 @@ func TestRerankModuleChoiceIsStable(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	var served []string
 	p := NewProvider(logger, config.Config{})
-	p.SetClassReader(rerankSchemaReader(t))
+	p.SetSchemaGetter(rerankSchemaReader(t))
 	for _, name := range []string{"reranker-m", "reranker-z", "reranker-a"} {
 		p.Register(plainReranker{dummyNonVectorizerModule: dummyNonVectorizerModule{name: name}, served: &served})
 	}
@@ -135,7 +135,7 @@ func (m graphQLReranker) AdditionalProperties() map[string]modulecapabilities.Ad
 func TestRerankGraphQLChoiceIsStable(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	p := NewProvider(logger, config.Config{})
-	p.SetClassReader(rerankSchemaReader(t))
+	p.SetSchemaGetter(rerankSchemaReader(t))
 	for _, name := range []string{"reranker-m", "reranker-z", "reranker-a"} {
 		p.Register(graphQLReranker{dummyNonVectorizerModule{name: name}})
 	}
@@ -193,7 +193,7 @@ func TestGenerativeDefaultProviderIsStable(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	var served []string
 	p := NewProvider(logger, config.Config{})
-	p.SetClassReader(newMockSchemaReader(t, enitiesSchema.Schema{Objects: &models.Schema{
+	p.SetSchemaGetter(newMockSchemaReader(t, enitiesSchema.Schema{Objects: &models.Schema{
 		Classes: []*models.Class{{
 			Class: "ClassTwoGenerative",
 			ModuleConfig: map[string]interface{}{
@@ -236,7 +236,7 @@ func TestAdditionalExtendWithoutModuleParamsReadsNoModule(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	var calls int
 	p := NewProvider(logger, config.Config{})
-	p.SetClassReader(rerankSchemaReader(t))
+	p.SetSchemaGetter(rerankSchemaReader(t))
 	p.Register(countingReranker{
 		plainReranker: plainReranker{dummyNonVectorizerModule: dummyNonVectorizerModule{name: "reranker-a"}},
 		calls:         &calls,

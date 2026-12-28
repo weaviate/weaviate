@@ -94,7 +94,7 @@ func TestProvider_UsingRef2Vec(t *testing.T) {
 			}},
 		}}
 		p := NewProvider(logger, config.Config{})
-		p.SetClassReader(newMockSchemaReader(t, sch))
+		p.SetSchemaGetter(newMockSchemaReader(t, sch))
 		p.Register(mod)
 		assert.True(t, p.UsingRef2Vec(className))
 	})
@@ -112,7 +112,7 @@ func TestProvider_UsingRef2Vec(t *testing.T) {
 			}},
 		}}
 		p := NewProvider(logger, config.Config{})
-		p.SetClassReader(newMockSchemaReader(t, sch))
+		p.SetSchemaGetter(newMockSchemaReader(t, sch))
 		p.Register(mod)
 		assert.False(t, p.UsingRef2Vec(className))
 	})
@@ -122,7 +122,7 @@ func TestProvider_UsingRef2Vec(t *testing.T) {
 		mod := newDummyModule("", "")
 
 		p := NewProvider(logger, config.Config{})
-		p.SetClassReader(newMockSchemaReader(t, schema.Schema{}))
+		p.SetSchemaGetter(newMockSchemaReader(t, schema.Schema{}))
 		p.Register(mod)
 		assert.False(t, p.UsingRef2Vec(className))
 	})
@@ -137,7 +137,7 @@ func TestProvider_UsingRef2Vec(t *testing.T) {
 			}},
 		}}
 		p := NewProvider(logger, config.Config{})
-		p.SetClassReader(newMockSchemaReader(t, sch))
+		p.SetSchemaGetter(newMockSchemaReader(t, sch))
 		p.Register(mod)
 		assert.False(t, p.UsingRef2Vec(className))
 	})
@@ -154,7 +154,7 @@ func TestProvider_UsingRef2Vec(t *testing.T) {
 			}},
 		}}
 		p := NewProvider(logger, config.Config{})
-		p.SetClassReader(newMockSchemaReader(t, sch))
+		p.SetSchemaGetter(newMockSchemaReader(t, sch))
 		assert.False(t, p.UsingRef2Vec(className))
 	})
 
@@ -200,7 +200,7 @@ func TestProvider_UsingRef2Vec(t *testing.T) {
 					Classes: []*models.Class{{Class: className, VectorConfig: tt.vectorConfig}},
 				}}
 				p := NewProvider(logger, config.Config{})
-				p.SetClassReader(newMockSchemaReader(t, sch))
+				p.SetSchemaGetter(newMockSchemaReader(t, sch))
 				p.Register(newDummyModule("ref2vec", modulecapabilities.Ref2Vec))
 				p.Register(newDummyModule("text2vec", modulecapabilities.Text2Vec))
 				assert.Equal(t, tt.expected, p.UsingRef2Vec(className))
@@ -245,7 +245,7 @@ func TestProvider_UpdateRefVector(t *testing.T) {
 			}
 			p := NewProvider(logger, config.Config{})
 			p.Register(modcentroid.New())
-			p.SetClassReader(newMockSchemaReader(t, schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}))
+			p.SetSchemaGetter(newMockSchemaReader(t, schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}))
 
 			obj := &models.Object{
 				Class:      class.Class,
@@ -294,7 +294,7 @@ func dropVectorTestProvider(t *testing.T, class *models.Class, modName string) (
 	p := NewProvider(logger, config.Config{})
 	p.Register(newDummyModule(modName, modulecapabilities.Text2Vec))
 	sch := schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}
-	p.SetClassReader(newMockSchemaReader(t, sch))
+	p.SetSchemaGetter(newMockSchemaReader(t, sch))
 	return p, logger
 }
 
@@ -395,7 +395,7 @@ func TestProvider_UpdateVector(t *testing.T) {
 
 		p := NewProvider(logger, config.Config{})
 		p.Register(mod)
-		p.SetClassReader(newMockSchemaReader(t, sch))
+		p.SetSchemaGetter(newMockSchemaReader(t, sch))
 
 		obj := &models.Object{Class: className, ID: newUUID()}
 		err := p.UpdateVector(ctx, obj, &class, repo.Object, logger)
@@ -414,7 +414,7 @@ func TestProvider_UpdateVector(t *testing.T) {
 
 		p := NewProvider(logger, config.Config{})
 		p.Register(mod)
-		p.SetClassReader(newMockSchemaReader(t, schema.Schema{}))
+		p.SetSchemaGetter(newMockSchemaReader(t, schema.Schema{}))
 
 		obj := &models.Object{Class: class.Class, ID: newUUID()}
 		err := p.UpdateVector(ctx, obj, class, (&fakeObjectsRepo{}).Object, logger)
@@ -483,7 +483,7 @@ func TestProvider_UpdateVector(t *testing.T) {
 				logger, _ := test.NewNullLogger()
 
 				p := NewProvider(logger, config.Config{})
-				p.SetClassReader(newMockSchemaReader(t, sch))
+				p.SetSchemaGetter(newMockSchemaReader(t, sch))
 
 				tt.object.ID = newUUID()
 				err := p.UpdateVector(ctx, tt.object, class, (&fakeObjectsRepo{}).Object, logger)
@@ -528,7 +528,7 @@ func TestProvider_UpdateVector(t *testing.T) {
 
 		p := NewProvider(logger, config.Config{})
 		p.Register(mod)
-		p.SetClassReader(newMockSchemaReader(t, sch))
+		p.SetSchemaGetter(newMockSchemaReader(t, sch))
 
 		obj := &models.Object{Class: className, ID: newUUID()}
 		err := p.UpdateVector(ctx, obj, class, repo.Object, logger)
@@ -556,7 +556,7 @@ func TestProvider_UpdateVector(t *testing.T) {
 
 		p := NewProvider(logger, config.Config{})
 		p.Register(mod)
-		p.SetClassReader(newMockSchemaReader(t, sch))
+		p.SetSchemaGetter(newMockSchemaReader(t, sch))
 
 		obj := &models.Object{Class: className, ID: newUUID()}
 
@@ -591,7 +591,7 @@ func TestProvider_UpdateVector(t *testing.T) {
 
 		p := NewProvider(logger, config.Config{})
 		p.Register(mod)
-		p.SetClassReader(newMockSchemaReader(t, sch))
+		p.SetSchemaGetter(newMockSchemaReader(t, sch))
 
 		obj := &models.Object{Class: className, ID: newUUID()}
 		err := p.UpdateVector(ctx, obj, &class, repo.Object, logger)

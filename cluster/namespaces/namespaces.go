@@ -24,6 +24,13 @@ import (
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
 )
 
+// SchemaNamespaceLister returns the classes and aliases that belong to a
+// namespace.
+type SchemaNamespaceLister interface {
+	ClassesInNamespace(namespace string) ([]string, error)
+	AliasesInNamespace(namespace string) []string
+}
+
 // DynusersNamespaceLister returns the dynamic DB users that belong to a
 // namespace.
 type DynusersNamespaceLister interface {
@@ -46,7 +53,7 @@ type NamespaceMetricsDeleter interface {
 // Manager is the RAFT FSM adapter. It does not own state.
 type Manager struct {
 	controller *usecasesNamespaces.Controller
-	schema     usecasesNamespaces.SchemaNamespaceLister
+	schema     SchemaNamespaceLister
 	dynusers   DynusersNamespaceLister
 	rbac       RBACNamespaceLister
 	metrics    NamespaceMetricsDeleter
@@ -59,7 +66,7 @@ type Manager struct {
 // pass nil.
 func NewManager(
 	controller *usecasesNamespaces.Controller,
-	schema usecasesNamespaces.SchemaNamespaceLister,
+	schema SchemaNamespaceLister,
 	dynusers DynusersNamespaceLister,
 	rbac RBACNamespaceLister,
 	metrics NamespaceMetricsDeleter,

@@ -56,6 +56,12 @@ type namespaceLister interface {
 	ListDeleting() []string
 }
 
+// schemaLister returns the classes and aliases that belong to a namespace.
+type schemaLister interface {
+	ClassesInNamespace(namespace string) ([]string, error)
+	AliasesInNamespace(namespace string) []string
+}
+
 // userLister returns the DB users bound to a namespace.
 type userLister interface {
 	UsersInNamespace(namespace string) []string
@@ -87,7 +93,7 @@ type RBACLister interface {
 // so those re-checks, not RAFT, bound a stale pass to one write.
 type Coordinator struct {
 	namespaces namespaceLister
-	schema     namespaces.SchemaNamespaceLister
+	schema     schemaLister
 	users      userLister
 	raft       raftExecutor
 	rbac       RBACLister
@@ -98,7 +104,7 @@ type Coordinator struct {
 
 func NewCoordinator(
 	nsLister namespaceLister,
-	schema namespaces.SchemaNamespaceLister,
+	schema schemaLister,
 	users userLister,
 	raft raftExecutor,
 	rbac RBACLister,

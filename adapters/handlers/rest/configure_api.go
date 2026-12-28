@@ -79,7 +79,6 @@ import (
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	"github.com/weaviate/weaviate/cluster/replication/copier"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
-	"github.com/weaviate/weaviate/cluster/schema/leader"
 	"github.com/weaviate/weaviate/cluster/usage"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/concurrency"
@@ -225,8 +224,6 @@ type vectorRepo interface {
 	ObjectsByIDWithClassCheck(ctx context.Context, id strfmt.UUID, props search.SelectProperties,
 		additional additional.Properties, tenant, namespace string,
 		check func(class string) (bool, error)) (search.Results, error)
-	SetLeaderSchema(leader.SchemaReader)
-	SetTenantActivator(schema.TenantActivator)
 	WaitForStartup(ctx context.Context) error
 	Shutdown(ctx context.Context) error
 }
@@ -815,7 +812,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	repo.SetNodeSelector(appState.ClusterService.NodeSelector())
 	repo.SetSchemaReader(appState.ClusterService.SchemaReader())
 	repo.SetReplicationFSM(appState.ClusterService.ReplicationFsm())
-	repo.SetLeaderSchema(appState.SchemaManager)
+	repo.SetLeaderSchema(appState.ClusterService.Raft)
 	repo.SetTenantActivator(appState.SchemaManager)
 	repo.SetRaftMembership(appState.ClusterService.Raft)
 	repo.SetNodeReady(appState.ClusterService.Ready)
@@ -844,10 +841,8 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	appState.InternalServer = clusterapi.NewServer(appState)
 	enterrors.GoWrapper(func() { appState.InternalServer.Serve() }, appState.Logger)
 
-	vectorRepo.SetLeaderSchema(schemaManager)
-	vectorRepo.SetTenantActivator(schemaManager)
-	explorer.SetClassReader(schemaManager)
-	appState.Modules.SetClassReader(schemaManager)
+	explorer.SetSchemaGetter(schemaManager)
+	appState.Modules.SetSchemaGetter(schemaManager)
 
 	appState.Traverser = traverser.NewTraverser(appState.ServerConfig,
 		appState.Logger, appState.Authorizer, vectorRepo, explorer, schemaManager,

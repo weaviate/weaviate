@@ -52,19 +52,13 @@ type Manager struct {
 	Handler
 
 	local.SchemaReader
-	leaderSchemaReader
 }
 
-// leaderSchemaReader lets Manager embed leader.SchemaReader next to
-// local.SchemaReader, whose embedded field would otherwise have the same name.
-type leaderSchemaReader = leader.SchemaReader
-
-// Manager serves the local and leader schema reads itself; its own methods must
+// Manager serves the local schema reads itself; its own methods must
 // not shadow them.
 var (
-	_ local.SchemaReader  = (*Manager)(nil)
-	_ leader.SchemaReader = (*Manager)(nil)
-	_ TenantActivator     = (*Manager)(nil)
+	_ local.SchemaReader = (*Manager)(nil)
+	_ TenantActivator    = (*Manager)(nil)
 )
 
 // UpdateClassInternal updates a class without an authorization check.
@@ -158,13 +152,12 @@ func NewManager(validator validator,
 		return nil, fmt.Errorf("cannot init handler: %w", err)
 	}
 	m := &Manager{
-		validator:          validator,
-		logger:             logger,
-		clusterState:       clusterState,
-		Handler:            handler,
-		SchemaReader:       schemaReader,
-		leaderSchemaReader: schemaManager,
-		Authorizer:         authorizer,
+		validator:    validator,
+		logger:       logger,
+		clusterState: clusterState,
+		Handler:      handler,
+		SchemaReader: schemaReader,
+		Authorizer:   authorizer,
 	}
 
 	return m, nil

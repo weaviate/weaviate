@@ -52,7 +52,7 @@ type Provider struct {
 	vectorsLock            sync.RWMutex
 	registered             map[string]modulecapabilities.Module
 	altNames               map[string]string
-	classReader            local.ClassReader
+	schemaGetter           local.ClassReader
 	hasMultipleVectorizers bool
 	logger                 logrus.FieldLogger
 	cfg                    config.Config
@@ -127,8 +127,8 @@ func (p *Provider) Close() error {
 	return nil
 }
 
-func (p *Provider) SetClassReader(classReader local.ClassReader) {
-	p.classReader = classReader
+func (p *Provider) SetSchemaGetter(sg local.ClassReader) {
+	p.schemaGetter = sg
 }
 
 func (p *Provider) Init(ctx context.Context,
@@ -1152,7 +1152,7 @@ func (p *Provider) GetMeta() (map[string]interface{}, error) {
 }
 
 func (p *Provider) getClass(className string) (*models.Class, error) {
-	class := p.classReader.ReadOnlyClass(className)
+	class := p.schemaGetter.ReadOnlyClass(className)
 	if class == nil {
 		return nil, errors.Errorf("class %q not found in schema", className)
 	}

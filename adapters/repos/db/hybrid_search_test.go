@@ -544,7 +544,7 @@ func TestRFJourney(t *testing.T) {
 
 		prov := modules.NewProvider(logger, config.Config{})
 		prov.SetClassDefaults(class)
-		prov.SetClassReader(schemaGetter)
+		prov.SetSchemaGetter(schemaGetter)
 		testerModule := &TesterModule{}
 		testerModule.AddVector("elephant", elephantVector())
 		testerModule.AddVector("journey", JourneyVector())
@@ -552,7 +552,7 @@ func TestRFJourney(t *testing.T) {
 
 		log, _ := test.NewNullLogger()
 		explorer := traverser.NewExplorer(repo, log, prov, nil, defaultConfig)
-		explorer.SetClassReader(schemaGetter)
+		explorer.SetSchemaGetter(schemaGetter)
 		hybridResults, err := explorer.Hybrid(context.TODO(), params)
 		require.Nil(t, err)
 
@@ -582,7 +582,7 @@ func TestRFJourney(t *testing.T) {
 
 		prov := modules.NewProvider(logger, config.Config{})
 		prov.SetClassDefaults(class)
-		prov.SetClassReader(schemaGetter)
+		prov.SetSchemaGetter(schemaGetter)
 		testerModule := &TesterModule{}
 		testerModule.AddVector("elephant", elephantVector())
 		testerModule.AddVector("Elephant Parade", elephantVector())
@@ -591,7 +591,7 @@ func TestRFJourney(t *testing.T) {
 
 		log, _ := test.NewNullLogger()
 		explorer := traverser.NewExplorer(repo, log, prov, nil, defaultConfig)
-		explorer.SetClassReader(schemaGetter)
+		explorer.SetSchemaGetter(schemaGetter)
 		hybridResults, err := explorer.Hybrid(context.TODO(), params)
 
 		fmt.Println("--- Start results for hybrid with negative limit ---")
@@ -622,7 +622,7 @@ func TestRFJourney(t *testing.T) {
 
 		prov := modules.NewProvider(logger, config.Config{})
 		prov.SetClassDefaults(class)
-		prov.SetClassReader(schemaGetter)
+		prov.SetSchemaGetter(schemaGetter)
 		testerModule := &TesterModule{}
 		testerModule.AddVector("elephant", elephantVector())
 		testerModule.AddVector("Elephant Parade", elephantVector())
@@ -631,7 +631,7 @@ func TestRFJourney(t *testing.T) {
 
 		log, _ := test.NewNullLogger()
 		explorer := traverser.NewExplorer(repo, log, prov, nil, defaultConfig)
-		explorer.SetClassReader(schemaGetter)
+		explorer.SetSchemaGetter(schemaGetter)
 		hybridResults, err := explorer.Hybrid(context.TODO(), params)
 
 		fmt.Println("--- Start results for hybrid with offset 2 ---")
@@ -664,7 +664,7 @@ func TestRFJourney(t *testing.T) {
 
 		prov := modules.NewProvider(logger, config.Config{})
 		prov.SetClassDefaults(class)
-		prov.SetClassReader(schemaGetter)
+		prov.SetSchemaGetter(schemaGetter)
 		testerModule := &TesterModule{}
 		testerModule.AddVector("elephant", elephantVector())
 		testerModule.AddVector("Elephant Parade", elephantVector())
@@ -673,7 +673,7 @@ func TestRFJourney(t *testing.T) {
 
 		log, _ := test.NewNullLogger()
 		explorer := traverser.NewExplorer(repo, log, prov, nil, defaultConfig)
-		explorer.SetClassReader(schemaGetter)
+		explorer.SetSchemaGetter(schemaGetter)
 		hybridResults, err := explorer.Hybrid(context.TODO(), params)
 
 		fmt.Println("--- Start results for hybrid with offset 4 ---")
@@ -808,7 +808,7 @@ func TestRFJourneyWithFilters(t *testing.T) {
 
 		prov := modules.NewProvider(logger, config.Config{})
 		prov.SetClassDefaults(class)
-		prov.SetClassReader(schemaGetter)
+		prov.SetSchemaGetter(schemaGetter)
 		testerModule := &TesterModule{}
 		testerModule.AddVector("elephant", elephantVector())
 		testerModule.AddVector("journey", JourneyVector())
@@ -816,7 +816,7 @@ func TestRFJourneyWithFilters(t *testing.T) {
 
 		log, _ := test.NewNullLogger()
 		explorer := traverser.NewExplorer(repo, log, prov, nil, defaultConfig)
-		explorer.SetClassReader(schemaGetter)
+		explorer.SetSchemaGetter(schemaGetter)
 		hybridResults, err := explorer.Hybrid(context.TODO(), params)
 		require.Nil(t, err)
 		require.Equal(t, 0, len(hybridResults))
@@ -839,7 +839,7 @@ func TestRFJourneyWithFilters(t *testing.T) {
 
 		prov := modules.NewProvider(logger, config.Config{})
 		prov.SetClassDefaults(class)
-		prov.SetClassReader(schemaGetter)
+		prov.SetSchemaGetter(schemaGetter)
 		testerModule := &TesterModule{}
 		testerModule.AddVector("elephant", elephantVector())
 		testerModule.AddVector("journey", JourneyVector())
@@ -847,7 +847,7 @@ func TestRFJourneyWithFilters(t *testing.T) {
 
 		log, _ := test.NewNullLogger()
 		explorer := traverser.NewExplorer(repo, log, prov, nil, defaultConfig)
-		explorer.SetClassReader(schemaGetter)
+		explorer.SetSchemaGetter(schemaGetter)
 		hybridResults, err := explorer.Hybrid(context.TODO(), params)
 		require.Nil(t, err)
 		require.Equal(t, 3, len(hybridResults))
@@ -880,7 +880,7 @@ func TestRFJourneyWithFilters(t *testing.T) {
 
 		prov := modules.NewProvider(logger, config.Config{})
 		prov.SetClassDefaults(class)
-		prov.SetClassReader(schemaGetter)
+		prov.SetSchemaGetter(schemaGetter)
 		testerModule := &TesterModule{}
 		testerModule.AddVector("elephant", elephantVector())
 		testerModule.AddVector("journey", JourneyVector())
@@ -888,7 +888,7 @@ func TestRFJourneyWithFilters(t *testing.T) {
 
 		log, _ := test.NewNullLogger()
 		explorer := traverser.NewExplorer(repo, log, prov, nil, defaultConfig)
-		explorer.SetClassReader(schemaGetter)
+		explorer.SetSchemaGetter(schemaGetter)
 		hybridResults, err := explorer.Hybrid(context.TODO(), params)
 		require.Nil(t, err)
 		require.Equal(t, 1, len(hybridResults))
@@ -1145,7 +1145,7 @@ func TestHybridOverSearch(t *testing.T) {
 
 		prov := modules.NewProvider(logger, config.Config{})
 		prov.SetClassDefaults(class)
-		prov.SetClassReader(schemaGetter)
+		prov.SetSchemaGetter(schemaGetter)
 		testerModule := &TesterModule{}
 		testerModule.AddVector("elephant", elephantVector())
 		testerModule.AddVector("journey", JourneyVector())
@@ -1153,7 +1153,7 @@ func TestHybridOverSearch(t *testing.T) {
 
 		log, _ := test.NewNullLogger()
 		explorer := traverser.NewExplorer(fos, log, prov, nil, defaultConfig)
-		explorer.SetClassReader(schemaGetter)
+		explorer.SetSchemaGetter(schemaGetter)
 		hybridResults, err := explorer.Hybrid(context.TODO(), params)
 		require.Nil(t, err)
 		require.Equal(t, 1, len(hybridResults))

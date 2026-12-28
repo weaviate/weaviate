@@ -38,7 +38,7 @@ func newTestManager(t *testing.T) *Manager {
 	return NewManager(usecasesNamespaces.NewController(logger), stubLeftovers{}, nil, nil, nil, logger)
 }
 
-func newTestManagerWithLeftovers(t *testing.T, schema usecasesNamespaces.SchemaNamespaceLister, dynusers DynusersNamespaceLister, rbac RBACNamespaceLister, metrics NamespaceMetricsDeleter) *Manager {
+func newTestManagerWithLeftovers(t *testing.T, schema SchemaNamespaceLister, dynusers DynusersNamespaceLister, rbac RBACNamespaceLister, metrics NamespaceMetricsDeleter) *Manager {
 	t.Helper()
 	logger, _ := test.NewNullLogger()
 	logger.SetLevel(logrus.DebugLevel)
@@ -136,7 +136,7 @@ func TestNewManager_RequiredArgsPanic(t *testing.T) {
 	tests := []struct {
 		name       string
 		controller *usecasesNamespaces.Controller
-		schema     usecasesNamespaces.SchemaNamespaceLister
+		schema     SchemaNamespaceLister
 	}{
 		{name: "nil controller panics", controller: nil, schema: stubLeftovers{}},
 		{name: "nil schema lister panics", controller: controller, schema: nil},
