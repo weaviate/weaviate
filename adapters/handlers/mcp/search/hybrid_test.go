@@ -91,7 +91,7 @@ func (r *recordingTraverser) GetClass(ctx context.Context, principal *models.Pri
 
 func newSearcher(t *testing.T, principal *models.Principal, qualifier namespacing.Qualifier, aliases map[string]string) (*WeaviateSearcher, *recordingTraverser) {
 	t.Helper()
-	composer := func(token string, _ []string) (*models.Principal, error) {
+	composer := func(_ context.Context, token string, _ []string) (*models.Principal, error) {
 		return principal, nil
 	}
 	authHandler := auth.NewAuth(false, composer, &authorization.DummyAuthorizer{}, nil)
@@ -223,7 +223,7 @@ func (s *stubTraverser) GetClass(ctx context.Context, principal *models.Principa
 
 func newSearcherWithResults(t *testing.T, principal *models.Principal, results []any) *WeaviateSearcher {
 	t.Helper()
-	composer := func(token string, _ []string) (*models.Principal, error) { return principal, nil }
+	composer := func(_ context.Context, token string, _ []string) (*models.Principal, error) { return principal, nil }
 	authHandler := auth.NewAuth(false, composer, &authorization.DummyAuthorizer{}, nil)
 	logger, _ := test.NewNullLogger()
 	return NewWeaviateSearcher(authHandler, &stubTraverser{results: results},
@@ -334,7 +334,9 @@ func TestHybrid_DefaultSelectProperties(t *testing.T) {
 	newSearcherWithSchema := func(t *testing.T) (*WeaviateSearcher, *recordingTraverser) {
 		t.Helper()
 		reader := schemaReaderWith(t, owner, class)
-		composer := func(token string, _ []string) (*models.Principal, error) { return &models.Principal{}, nil }
+		composer := func(_ context.Context, token string, _ []string) (*models.Principal, error) {
+			return &models.Principal{}, nil
+		}
 		authHandler := auth.NewAuth(false, composer, &authorization.DummyAuthorizer{}, nil)
 		trav := &recordingTraverser{}
 		logger, _ := test.NewNullLogger()
@@ -539,7 +541,9 @@ func modelOperatorEnum(t *testing.T) []string {
 
 func newAuthzSearcher(t *testing.T, authorizer authorization.Authorizer, classes map[string]*models.Class) (*WeaviateSearcher, *recordingTraverser) {
 	t.Helper()
-	composer := func(token string, _ []string) (*models.Principal, error) { return &models.Principal{}, nil }
+	composer := func(_ context.Context, token string, _ []string) (*models.Principal, error) {
+		return &models.Principal{}, nil
+	}
 	trav := &recordingTraverser{}
 	logger, _ := test.NewNullLogger()
 	seeded := make([]*models.Class, 0, len(classes))
