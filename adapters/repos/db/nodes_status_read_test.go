@@ -389,6 +389,18 @@ func TestShardNodeStatusReadsTheLiveShardUnpinned(t *testing.T) {
 				require.Equal(t, 2, count)
 			},
 		},
+		{
+			name: "deactivated and re-created", wantLoaded: true, wantCount: 2,
+			during: func(t *testing.T, index *Index, name string, _ *LazyLoadShard, _ *Shard) func() {
+				return once(func() {
+					_, err := index.UnloadLocalShard(testCtx(), name)
+					require.NoError(t, err)
+					_, release, err := index.getOrInitShard(testCtx(), name)
+					require.NoError(t, err)
+					release()
+				})
+			},
+		},
 	} {
 		for _, c := range statusShardConfigs {
 			if tt.collectorOnly && !c.collector {
