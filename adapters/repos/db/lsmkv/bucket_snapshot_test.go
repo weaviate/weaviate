@@ -467,6 +467,79 @@ func TestSnapshotNoFlushRaceDuringHardlink(t *testing.T) {
 		"all baseline keys must be present in the snapshot")
 }
 
+// A crash between a compaction marking its left segment for deletion and
+// renaming the merged one leaves the merged .tmp as the only copy of the
+// left's keys. A snapshot of the unloaded bucket keeps them, and its load
+// leaves the bucket's own files as they were.
+func TestSnapshotFromDisk_KeepsAnInterruptedCompaction(t *testing.T) {
+	ctx := context.Background()
+	noopCB := cyclemanager.NewCallbackGroupNoop()
+	open := func(dir string) *Bucket {
+		b, err := NewBucketCreator().NewBucket(ctx, dir, dir, testLogger(), nil, noopCB, noopCB,
+			WithStrategy(StrategyReplace))
+		require.NoError(t, err)
+		return b
+	}
+	put := func(b *Bucket, prefix string) {
+		for i := range 10 {
+			require.NoError(t, b.Put([]byte(fmt.Sprintf("%s-%d", prefix, i)), []byte(prefix)))
+		}
+	}
+
+	bucketDir := t.TempDir()
+	b := open(bucketDir)
+	for _, prefix := range []string{"left", "right"} {
+		put(b, prefix)
+		require.NoError(t, b.FlushAndSwitch())
+	}
+	require.NoError(t, b.Shutdown(ctx))
+	both, err := filepath.Glob(filepath.Join(bucketDir, "segment-*.db"))
+	require.NoError(t, err)
+	require.Len(t, both, 2)
+	left, right := segmentID(both[0]), segmentID(both[1])
+
+	// the merged segment, written as a compaction would before its switch
+	mergedDir := t.TempDir()
+	merged := open(mergedDir)
+	put(merged, "left")
+	put(merged, "right")
+	require.NoError(t, merged.FlushAndSwitch())
+	require.NoError(t, merged.Shutdown(ctx))
+	mergedSegment, err := filepath.Glob(filepath.Join(mergedDir, "segment-*.db"))
+	require.NoError(t, err)
+	require.Len(t, mergedSegment, 1)
+	content, err := os.ReadFile(mergedSegment[0])
+	require.NoError(t, err)
+	tmp := filepath.Join(bucketDir, "segment-"+left+"_"+right+".db.tmp")
+	require.NoError(t, os.WriteFile(tmp, content, 0o644))
+
+	// the crash: the left segment and its sidecars are marked, the rest is not
+	leftFiles, err := filepath.Glob(filepath.Join(bucketDir, "segment-"+left+".*"))
+	require.NoError(t, err)
+	for _, file := range leftFiles {
+		require.NoError(t, os.Rename(file, file+".1"+DeleteMarkerSuffix))
+	}
+	before, err := os.ReadDir(bucketDir)
+	require.NoError(t, err)
+
+	snapshotDir, err := SnapshotBucketFromDisk(bucketDir, t.TempDir(), "interrupted-compaction")
+	require.NoError(t, err)
+	snapshot, err := NewSnapshotBucket(ctx, snapshotDir, testLogger(), WithStrategy(StrategyReplace))
+	require.NoError(t, err)
+	defer snapshot.Shutdown(ctx)
+	for _, prefix := range []string{"left", "right"} {
+		for i := range 10 {
+			value, err := snapshot.Get([]byte(fmt.Sprintf("%s-%d", prefix, i)))
+			require.NoError(t, err)
+			require.Equal(t, []byte(prefix), value, "%s-%d", prefix, i)
+		}
+	}
+	after, err := os.ReadDir(bucketDir)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "the snapshot's load leaves the bucket's files alone")
+	require.FileExists(t, tmp)
+}
+
 // TestSnapshotFromDisk_WALIsolation verifies that a snapshot taken from an
 // unloaded bucket's disk directory is isolated from subsequent writes to the
 // original WAL.
