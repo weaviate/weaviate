@@ -1139,6 +1139,9 @@ func TestShard_LiveObjectsUnknown(t *testing.T) {
 	negative.add(-1)
 	_, ok = negative.get()
 	require.False(t, ok, "a count that went negative is unknown")
+	negative.add(1)
+	_, ok = negative.get()
+	require.False(t, ok, "a count that drifted stays unknown until the next seed")
 }
 
 // A cold shard's saved count is trusted only while the objects bucket is as

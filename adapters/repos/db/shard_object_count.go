@@ -42,7 +42,8 @@ const (
 
 // liveObjects is a shard's exact object count: seeded from Bucket.Count at
 // load, then moved by each create or delete under the object's docIdLock.
-// The zero value is unknown, as is a count that went negative.
+// The zero value is unknown, as is a count that went negative: it drifted, and
+// stays unknown until the next seed.
 type liveObjects struct {
 	known atomic.Bool
 	n     atomic.Int64
@@ -53,7 +54,11 @@ func (l *liveObjects) seed(n int64) {
 	l.known.Store(true)
 }
 
-func (l *liveObjects) add(delta int64) { l.n.Add(delta) }
+func (l *liveObjects) add(delta int64) {
+	if l.n.Add(delta) < 0 {
+		l.known.Store(false)
+	}
+}
 
 func (l *liveObjects) get() (int64, bool) {
 	n := l.n.Load()
