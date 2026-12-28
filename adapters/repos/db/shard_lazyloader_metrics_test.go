@@ -276,10 +276,12 @@ func TestShardRemovalStopsCountingIt(t *testing.T) {
 			},
 		},
 		{
-			name:      "IncomingReinitShard counts the shard it puts back once",
+			name:      "LoadLocalShardForTenantAdd after an unload counts the shard once",
 			loadFirst: true,
 			remove: func(t *testing.T, h *shardMetricsHarness, shardName string) {
-				require.NoError(t, h.repo.GetIndex(className).IncomingReinitShard(ctx, shardName))
+				index := h.repo.GetIndex(className)
+				require.NoError(t, index.UnloadLocalShard(ctx, shardName))
+				require.NoError(t, index.LoadLocalShardForTenantAdd(ctx, shardName))
 			},
 			want: shardGauges{unloaded: 1},
 		},

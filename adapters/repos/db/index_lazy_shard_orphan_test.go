@@ -117,9 +117,12 @@ func TestLazyShardTeardownRacingRequestsLeavesNoOrphan(t *testing.T) {
 			return pinned(shard)
 		})
 	}
-	loop("reinit", func() error {
+	loop("unload-register", func() error {
 		time.Sleep(time.Millisecond)
-		return f.index.IncomingReinitShard(ctx, name)
+		if err := f.index.UnloadLocalShard(ctx, name); err != nil {
+			return err
+		}
+		return f.index.LoadLocalShardForTenantAdd(ctx, name)
 	})
 
 	time.Sleep(3 * time.Second)
@@ -142,7 +145,7 @@ func TestLazyShardTeardownRacingRequestsLeavesNoOrphan(t *testing.T) {
 	defer mu.Unlock()
 	require.NoError(t, err, "an orphan instance still holds the metadata db\ntrail:\n%s", strings.Join(trail, "\n"))
 	require.Empty(t, unexpected, "trail:\n%s\n\ngoroutines at first unexpected error:\n%s", strings.Join(trail, "\n"), firstDump)
-	for _, op := range []string{"load-unload", "read", "reinit"} {
+	for _, op := range []string{"load-unload", "read", "unload-register"} {
 		require.Positive(t, ok[op], op)
 	}
 	t.Logf("attempts=%v ok=%v", attempts, ok)

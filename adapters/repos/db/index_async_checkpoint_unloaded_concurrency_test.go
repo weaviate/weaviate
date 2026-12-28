@@ -32,7 +32,7 @@ import (
 )
 
 // The persisted-root checkpoint path nests closeLock.R, shardCreateLocks.R and the lazy mutex; this races it against loads, unloads and the closeLock writer.
-func TestUnloadedAsyncCheckpoint_ConcurrentLoadUnloadReinit(t *testing.T) {
+func TestUnloadedAsyncCheckpoint_ConcurrentLoadUnloadRegister(t *testing.T) {
 	ctx := testCtx()
 	f := newUnloadedCheckpointFixture(t, "UnloadedCkptConcurrent", true)
 	writePersistedHashtree(t, f.dir, "hashtree-0000000000000001.ht", 7)
@@ -144,9 +144,18 @@ func TestUnloadedAsyncCheckpoint_ConcurrentLoadUnloadReinit(t *testing.T) {
 		}
 		return nil
 	})
-	loop("reinit", func() error {
+	loop("unload-register", func() error {
 		time.Sleep(time.Millisecond)
-		return f.index.IncomingReinitShard(ctx, f.name)
+		if err := f.index.UnloadLocalShard(ctx, f.name); err != nil {
+			return err
+		}
+		return f.index.LoadLocalShardForTenantAdd(ctx, f.name)
+	})
+	loop("close-lock-writer", func() error {
+		time.Sleep(10 * time.Microsecond)
+		f.index.closeLock.Lock()
+		defer f.index.closeLock.Unlock()
+		return nil
 	})
 
 	time.Sleep(3 * time.Second)
@@ -163,7 +172,7 @@ func TestUnloadedAsyncCheckpoint_ConcurrentLoadUnloadReinit(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Empty(t, unexpected, "trail:\n%s\n\ngoroutines at first unexpected error:\n%s", strings.Join(trail, "\n"), firstDump)
-	for _, op := range []string{"create", "status", "delete", "load-unload", "reinit"} {
+	for _, op := range []string{"create", "status", "delete", "load-unload", "unload-register", "close-lock-writer"} {
 		require.Positive(t, attempts[op], op)
 	}
 	require.Positive(t, ok["load-unload"])

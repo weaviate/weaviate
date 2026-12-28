@@ -1031,13 +1031,6 @@ func (l *LazyLoadShard) abortReplication(ctx context.Context, shardID string) re
 	return l.shard.abortReplication(ctx, shardID)
 }
 
-func (l *LazyLoadShard) filePutter(ctx context.Context, shardID string) (io.WriteCloser, error) {
-	if err := l.Load(ctx); err != nil {
-		return nil, err
-	}
-	return l.shard.filePutter(ctx, shardID)
-}
-
 func (l *LazyLoadShard) addToPropertySetBucket(bucket *lsmkv.Bucket, docID uint64, key []byte) error {
 	l.mustLoad()
 	return l.shard.addToPropertySetBucket(bucket, docID, key)

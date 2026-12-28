@@ -16,7 +16,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -413,12 +412,6 @@ func (f *FakeRemoteClient) GetShardStatus(ctx context.Context,
 
 func (f *FakeRemoteClient) UpdateShardStatus(ctx context.Context, hostName, indexName, shardName,
 	targetStatus string, schemaVersion uint64,
-) error {
-	return nil
-}
-
-func (f *FakeRemoteClient) PutFile(ctx context.Context, hostName, indexName, shardName,
-	fileName string, payload io.ReadSeekCloser,
 ) error {
 	return nil
 }
