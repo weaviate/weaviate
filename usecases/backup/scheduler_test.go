@@ -1515,6 +1515,8 @@ func TestSchedulerCreateBackup(t *testing.T) {
 		fs.selector.On("ListClasses", ctx).Return([]string(nil))
 		fs.backend.On("GetObject", ctx, backupID, GlobalBackupFile).Return(nil, backup.ErrNotFound{})
 		fs.backend.On("GetObject", ctx, backupID, BackupFile).Return(nil, backup.ErrNotFound{})
+		fs.backend.On("GetObject", ctx, backupID+"/"+node, BackupFile).
+			Return(marshalMeta(backup.BackupDescriptor{Status: backup.Success}), nil)
 		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return(path)
 		fs.backend.On("Initialize", ctx, mock.Anything).Return(nil)
 		fs.client.On("CanCommit", any, node, mock.MatchedBy(func(req *Request) bool {
@@ -1533,6 +1535,7 @@ func TestSchedulerCreateBackup(t *testing.T) {
 		assert.Empty(t, fs.auth.(*mocks.FakeAuthorizer).Calls())
 		require.Eventually(t, func() bool { return s.backupper.lastOp.get().Status == "" },
 			10*time.Second, 10*time.Millisecond, "backup did not finish")
+		assert.Equal(t, backup.Success, fs.backend.globalMetaStatus())
 		fs.client.AssertExpectations(t)
 	})
 }

@@ -719,7 +719,7 @@ func TestDeleteFromShardsContainsAPanicToItsShard(t *testing.T) {
 
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			// the integration job disables recovery, under which a panic here kills the binary
+			// test/run.sh turns panic recovery off, and recovery is what this test needs.
 			t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
 			logger, _ := logrustest.NewNullLogger()

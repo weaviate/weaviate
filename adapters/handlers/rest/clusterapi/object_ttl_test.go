@@ -427,7 +427,7 @@ func TestIncomingDeleteReportsRecoveredPanics(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			// the integration job disables recovery, under which a panic takes the
+			// test/run.sh turns panic recovery off, under which a panic takes the
 			// test binary down instead of reaching the group
 			t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
