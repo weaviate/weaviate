@@ -313,19 +313,19 @@ func (h *objectHandlers) query(params objects.ObjectsListParams,
 	resultSet, rerr := h.manager.Query(ctx, principal, &req)
 	if rerr != nil {
 		h.metricRequestsTotal.logError(req.Class, rerr)
-		switch rerr.Code {
-		case uco.StatusForbidden:
+		switch {
+		case rerr.Forbidden():
 			return objects.NewObjectsListForbidden().
 				WithPayload(errPayloadFromSingleErr(principal, rerr))
-		case uco.StatusNotFound:
+		case rerr.NotFound():
 			return objects.NewObjectsListNotFound()
-		case uco.StatusBadRequest:
+		case rerr.BadRequest():
 			return objects.NewObjectsListUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, rerr))
-		case uco.StatusUnprocessableEntity:
+		case rerr.UnprocessableEntity(), cerrors.NamespaceErrRendersUnprocessable(rerr):
 			return objects.NewObjectsListUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, rerr))
-		case uco.StatusTooManyRequests:
+		case rerr.Code == uco.StatusTooManyRequests:
 			// No generated 429 responder for this operation.
 			return tooManyRequestsResponder(principal, rerr)
 		default:
@@ -457,7 +457,7 @@ func (h *objectHandlers) headObject(params objects.ObjectsClassHeadParams,
 		case objErr.Forbidden():
 			return objects.NewObjectsClassHeadForbidden().
 				WithPayload(errPayloadFromSingleErr(principal, objErr))
-		case objErr.UnprocessableEntity():
+		case objErr.UnprocessableEntity(), cerrors.NamespaceErrRendersUnprocessable(objErr):
 			return objects.NewObjectsClassHeadUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, objErr))
 		default:
@@ -501,7 +501,7 @@ func (h *objectHandlers) patchObject(params objects.ObjectsClassPatchParams, pri
 		case objErr.BadRequest():
 			return objects.NewObjectsClassPatchUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, objErr))
-		case objErr.UnprocessableEntity():
+		case objErr.UnprocessableEntity(), cerrors.NamespaceErrRendersUnprocessable(objErr):
 			return objects.NewObjectsClassPatchUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, objErr))
 		default:
@@ -549,7 +549,7 @@ func (h *objectHandlers) addObjectReference(
 		case objErr.BadRequest():
 			return objects.NewObjectsClassReferencesCreateUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, objErr))
-		case objErr.UnprocessableEntity():
+		case objErr.UnprocessableEntity(), cerrors.NamespaceErrRendersUnprocessable(objErr):
 			return objects.NewObjectsClassReferencesCreateUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, objErr))
 		default:
@@ -597,7 +597,7 @@ func (h *objectHandlers) putObjectReferences(params objects.ObjectsClassReferenc
 		case objErr.BadRequest():
 			return objects.NewObjectsClassReferencesPutUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, objErr))
-		case objErr.UnprocessableEntity():
+		case objErr.UnprocessableEntity(), cerrors.NamespaceErrRendersUnprocessable(objErr):
 			return objects.NewObjectsClassReferencesPutUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, objErr))
 		default:
@@ -632,19 +632,19 @@ func (h *objectHandlers) deleteObjectReference(params objects.ObjectsClassRefere
 	objErr := h.manager.DeleteObjectReference(ctx, principal, &input, repl, tenant)
 	if objErr != nil {
 		h.metricRequestsTotal.logError(params.ClassName, objErr)
-		switch objErr.Code {
-		case uco.StatusForbidden:
+		switch {
+		case objErr.Forbidden():
 			return objects.NewObjectsClassReferencesDeleteForbidden().
 				WithPayload(errPayloadFromSingleErr(principal, objErr))
-		case uco.StatusNotFound:
+		case objErr.NotFound():
 			return objects.NewObjectsClassReferencesDeleteNotFound()
-		case uco.StatusGone:
+		case objErr.Gone():
 			return objects.NewObjectsClassReferencesDeleteGone().
 				WithPayload(errPayloadFromSingleErr(principal, objErr))
-		case uco.StatusBadRequest:
+		case objErr.BadRequest():
 			return objects.NewObjectsClassReferencesDeleteUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, objErr))
-		case uco.StatusUnprocessableEntity:
+		case objErr.UnprocessableEntity(), cerrors.NamespaceErrRendersUnprocessable(objErr):
 			return objects.NewObjectsClassReferencesDeleteUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, objErr))
 		default:

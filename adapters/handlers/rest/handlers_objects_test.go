@@ -1097,9 +1097,15 @@ func TestEnrichObjectsWithLinks(t *testing.T) {
 // TestNamespaces_SuspendedNamespaceLoadsNoShardsAfterRestart.
 func TestObjectHandlers_NamespaceRefusal(t *testing.T) {
 	err := fmt.Errorf("repo: object by id: %w", namespaces.ErrNamespaceSuspended)
+	// The use cases code a refusal that lands after their own check as a 500.
+	repoErr := &uco.Error{Msg: "repo", Code: uco.StatusInternalServerError, Err: err}
 	logger, hook := logrustest.NewNullLogger()
 	h := &objectHandlers{
-		manager:             &fakeManager{getObjectErr: err, updateObjectErr: err, deleteObjectReturn: err},
+		manager: &fakeManager{
+			getObjectErr: err, updateObjectErr: err, deleteObjectReturn: err,
+			queryErr: repoErr, headObjectErr: repoErr, patchObjectReturn: repoErr,
+			addRefErr: repoErr, putRefErr: repoErr, deleteRefErr: repoErr,
+		},
 		metricRequestsTotal: newObjectsRequestsTotal(nil, logger),
 	}
 	r := httptest.NewRequest(http.MethodGet, "/v1/objects/alpha:Movies/123", nil)
@@ -1112,6 +1118,19 @@ func TestObjectHandlers_NamespaceRefusal(t *testing.T) {
 		}, nil))
 	assert.IsType(t, &objects.ObjectsClassDeleteUnprocessableEntity{},
 		h.deleteObject(objects.ObjectsClassDeleteParams{HTTPRequest: r, ClassName: "alpha:Movies", ID: "123"}, nil))
+	class := "alpha:Movies"
+	assert.IsType(t, &objects.ObjectsListUnprocessableEntity{},
+		h.getObjects(objects.ObjectsListParams{HTTPRequest: r, Class: &class}, nil))
+	assert.IsType(t, &objects.ObjectsClassHeadUnprocessableEntity{},
+		h.headObject(objects.ObjectsClassHeadParams{HTTPRequest: r, ClassName: class, ID: "123"}, nil))
+	assert.IsType(t, &objects.ObjectsClassPatchUnprocessableEntity{},
+		h.patchObject(objects.ObjectsClassPatchParams{HTTPRequest: r, ClassName: class, ID: "123", Body: &models.Object{}}, nil))
+	assert.IsType(t, &objects.ObjectsClassReferencesCreateUnprocessableEntity{},
+		h.addObjectReference(objects.ObjectsClassReferencesCreateParams{HTTPRequest: r, ClassName: class, ID: "123", Body: &models.SingleRef{}}, nil))
+	assert.IsType(t, &objects.ObjectsClassReferencesPutUnprocessableEntity{},
+		h.putObjectReferences(objects.ObjectsClassReferencesPutParams{HTTPRequest: r, ClassName: class, ID: "123"}, nil))
+	assert.IsType(t, &objects.ObjectsClassReferencesDeleteUnprocessableEntity{},
+		h.deleteObjectReference(objects.ObjectsClassReferencesDeleteParams{HTTPRequest: r, ClassName: class, ID: "123", Body: &models.SingleRef{}}, nil))
 	assert.Empty(t, hook.AllEntries())
 }
 
