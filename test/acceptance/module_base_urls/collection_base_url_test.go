@@ -56,7 +56,7 @@ func TestCollectionBaseURLNeedsOperatorAllowList(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		if err := compose.Terminate(ctx); err != nil {
-			t.Logf("failed to terminate test containers: %v", err)
+			t.Errorf("failed to terminate test containers: %v", err)
 		}
 	})
 	helper.SetupClient(compose.GetWeaviate().URI())

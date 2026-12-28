@@ -45,7 +45,7 @@ func TestUpdateShardStatusViaFollowerWhileTenantCold(t *testing.T) {
 	require.NoError(t, err)
 	defer func() {
 		// cluster may be wedged if the regression is back; Docker stop is forceful
-		_ = compose.Terminate(context.Background())
+		require.NoError(t, compose.Terminate(context.Background()))
 	}()
 
 	const (

@@ -369,6 +369,23 @@ function main() {
     ns_exit=$?
     set -e
 
+    # Stop first, so the logs also hold a panic during shutdown.
+    docker compose -f docker-compose-namespaces-test.yml stop || ns_exit=1
+
+    # Docker restarts a node that panics, so pytest can pass and --tail can miss the trace.
+    for node in weaviate-ns-1 weaviate-ns-2 weaviate-ns-3; do
+      if ! node_log=$(docker compose -f docker-compose-namespaces-test.yml logs --no-color --no-log-prefix "$node"); then
+        echo "python-namespaces: cannot read log of $node" >&2
+        ns_exit=1
+      elif grep -E -A 200 '^(panic|fatal error): ' <<<"$node_log"; then
+        echo "python-namespaces: $node panicked" >&2
+        ns_exit=1
+      fi
+    done
+    if [ $ns_exit -ne 0 ]; then
+      docker compose -f docker-compose-namespaces-test.yml logs --tail=200 || true
+    fi
+
     docker compose -f docker-compose-namespaces-test.yml down --remove-orphans || true
 
     if [ $ns_exit -ne 0 ]; then
