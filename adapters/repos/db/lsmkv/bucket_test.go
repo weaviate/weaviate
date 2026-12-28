@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -779,6 +780,49 @@ func TestFlushedNetCountWithALookupError(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestCountRecomputedAboveACleanedSegment pins a known bug (red): a segment's count recomputed at load misses the rows cleanup dropped
+// below it, while the cleaned segment keeps the count it had with them.
+func TestCountRecomputedAboveACleanedSegment(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	ctx := context.Background()
+	for _, writeMetadata := range []bool{false, true} {
+		t.Run(map[bool]string{false: "cna", true: "metadata"}[writeMetadata], func(t *testing.T) {
+			dir := t.TempDir()
+			open := func() *Bucket {
+				b, err := NewBucketCreator().NewBucket(ctx, dir, "", logger, nil,
+					cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+					WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace),
+					WithWriteMetadata(writeMetadata), WithSegmentsCleanupInterval(time.Second))
+				require.NoError(t, err)
+				return b
+			}
+
+			b := open()
+			require.NoError(t, b.Put([]byte("key-a"), []byte("value")))
+			require.NoError(t, b.FlushAndSwitch())
+			require.NoError(t, b.Put([]byte("key-a"), []byte("value-2")))
+			require.NoError(t, b.FlushAndSwitch())
+			cleaned, err := b.disk.segmentCleaner.cleanupOnce(func() bool { return false })
+			require.NoError(t, err)
+			require.True(t, cleaned)
+			newest := strings.TrimSuffix(b.disk.segments[1].getPath(), ".db")
+			require.NoError(t, b.Shutdown(ctx))
+
+			// a lost or corrupt sidecar sends the load to compute the count again
+			for _, ext := range []string{".cna", ".metadata", ".bloom"} {
+				if err := os.Remove(newest + ext); err != nil {
+					require.ErrorIs(t, err, os.ErrNotExist)
+				}
+			}
+			b = open()
+			defer b.Shutdown(ctx)
+			count, err := b.Count(ctx)
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+		})
 	}
 }
 
