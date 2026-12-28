@@ -704,59 +704,6 @@ func (c *RemoteIndex) UpdateShardStatus(ctx context.Context, hostName, indexName
 	return c.retry(ctx, MAX_RETRIES, try)
 }
 
-func (c *RemoteIndex) CreateShard(ctx context.Context,
-	hostName, indexName, shardName string,
-) error {
-	req, err := setupRequest(ctx, http.MethodPost, hostName,
-		fmt.Sprintf("/indices/%s/shards/%s", indexName, shardName),
-		"", nil)
-	if err != nil {
-		return fmt.Errorf("create http request: %w", err)
-	}
-	try := func(ctx context.Context) (bool, error) {
-		res, err := c.client.Do(req)
-		if err != nil {
-			return ctx.Err() == nil, fmt.Errorf("connect: %w", err)
-		}
-		defer res.Body.Close()
-
-		if code := res.StatusCode; code != http.StatusCreated {
-			body, _ := io.ReadAll(res.Body)
-			return shouldRetry(code), fmt.Errorf("status code: %v body: (%s)", code, body)
-		}
-		return false, nil
-	}
-
-	return c.retry(ctx, MAX_RETRIES, try)
-}
-
-func (c *RemoteIndex) ReInitShard(ctx context.Context,
-	hostName, indexName, shardName string,
-) error {
-	req, err := setupRequest(ctx, http.MethodPut, hostName,
-		fmt.Sprintf("/indices/%s/shards/%s:reinit", indexName, shardName),
-		"", nil)
-	if err != nil {
-		return fmt.Errorf("create http request: %w", err)
-	}
-	try := func(ctx context.Context) (bool, error) {
-		res, err := c.client.Do(req)
-		if err != nil {
-			return ctx.Err() == nil, fmt.Errorf("connect: %w", err)
-		}
-		defer res.Body.Close()
-
-		if code := res.StatusCode; code != http.StatusNoContent {
-			body, _ := io.ReadAll(res.Body)
-			return shouldRetry(code), fmt.Errorf("status code: %v body: (%s)", code, body)
-
-		}
-		return false, nil
-	}
-
-	return c.retry(ctx, MAX_RETRIES, try)
-}
-
 // AddAsyncReplicationTargetNode configures and starts async replication for the given
 // host with the specified override.
 func (c *RemoteIndex) AddAsyncReplicationTargetNode(

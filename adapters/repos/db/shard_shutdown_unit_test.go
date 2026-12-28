@@ -151,7 +151,7 @@ func TestShutdown_RequestFlagAfterFailure(t *testing.T) {
 
 // TestRestoreShardIfStillAlive pins the shared restore helper used by every
 // failed-shutdown site (UpdateTenants cold path, ShutdownShard,
-// UnloadLocalShard, IncomingReinitShard).
+// UnloadLocalShard).
 func TestRestoreShardIfStillAlive(t *testing.T) {
 	var m shardMap
 

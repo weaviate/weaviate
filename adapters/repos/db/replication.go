@@ -464,42 +464,6 @@ func (i *Index) AbortReplication(ctx context.Context, shard, requestID string) a
 	return localShard.abortReplication(ctx, requestID)
 }
 
-func (i *Index) IncomingCreateShard(ctx context.Context, className string, shardName string) error {
-	if err := i.initLocalShard(ctx, shardName); err != nil {
-		return fmt.Errorf("incoming create shard: %w", err)
-	}
-	return nil
-}
-
-func (i *Index) IncomingReinitShard(ctx context.Context, shardName string) error {
-	err := func() error {
-		i.closeLock.Lock()
-		defer i.closeLock.Unlock()
-
-		if i.closed {
-			return errAlreadyShutdown
-		}
-
-		i.shardCreateLocks.Lock(shardName)
-		defer i.shardCreateLocks.Unlock(shardName)
-
-		shard, ok := i.shards.LoadAndDelete(shardName)
-		if ok {
-			if err := shutdownOrRestoreShard(ctx, i, shardName, shard); err != nil &&
-				!errors.Is(err, errAlreadyShutdown) {
-				return err
-			}
-		}
-
-		return nil
-	}()
-	if err != nil {
-		return err
-	}
-
-	return i.initLocalShard(ctx, shardName)
-}
-
 func (i *Index) IncomingStartChangeCapture(ctx context.Context, shardName, opID string) error {
 	const action = "incoming start change capture"
 	loaded, err := i.withShardForChangeLog(ctx, shardName, true, func(shard shardChangeLogger) error {
@@ -893,12 +857,6 @@ func (idx *Index) OverwriteObjects(ctx context.Context,
 	return result, nil
 }
 
-func (i *Index) IncomingOverwriteObjects(ctx context.Context,
-	shardName string, vobjects []*objects.VObject,
-) ([]types.RepairResponse, error) {
-	return i.OverwriteObjects(ctx, shardName, vobjects)
-}
-
 // ChangeLogReplayEntry is the decoded form of a single changelog frame for
 // target-side replay.
 type ChangeLogReplayEntry struct {
@@ -1084,12 +1042,6 @@ func (i *Index) DigestObjects(ctx context.Context,
 	return objs, nil
 }
 
-func (i *Index) IncomingDigestObjects(ctx context.Context,
-	shardName string, ids []strfmt.UUID,
-) (result []types.RepairResponse, err error) {
-	return i.DigestObjects(ctx, shardName, ids)
-}
-
 func (i *Index) DigestObjectsInRange(ctx context.Context,
 	shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
 ) (result []types.RepairDigest, err error) {
@@ -1104,12 +1056,6 @@ func (i *Index) DigestObjectsInRange(ctx context.Context,
 	}
 
 	return shard.ObjectDigestsInRange(ctx, initialUUID, finalUUID, limit)
-}
-
-func (i *Index) IncomingDigestObjectsInRange(ctx context.Context,
-	shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
-) (result []types.RepairDigest, err error) {
-	return i.DigestObjectsInRange(ctx, shardName, initialUUID, finalUUID, limit)
 }
 
 func (i *Index) CompareDigests(ctx context.Context,
@@ -1142,12 +1088,6 @@ func (i *Index) HashTreeLevel(ctx context.Context,
 	}
 
 	return shard.HashTreeLevel(ctx, level, discriminant)
-}
-
-func (i *Index) IncomingHashTreeLevel(ctx context.Context,
-	shardName string, level int, discriminant *hashtree.Bitset,
-) (digests []hashtree.Digest, err error) {
-	return i.HashTreeLevel(ctx, shardName, level, discriminant)
 }
 
 // CompareHashTreeRoots: differing, not-ready, or erroring shards diverge (source descends); unloaded ones are omitted without loading.

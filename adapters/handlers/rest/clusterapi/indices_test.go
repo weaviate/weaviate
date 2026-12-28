@@ -39,8 +39,6 @@ func TestMaintenanceModeIndices(t *testing.T) {
 		{"POST", "/objects/_search"},
 		{"POST", "/objects/_find"},
 		{"POST", "/objects/_aggregations"},
-		{"PUT", "/objects:overwrite"},
-		{"GET", "/objects:digest"},
 		{"GET", "/objects/deadbeef"},
 		{"DELETE", "/objects/deadbeef"},
 		{"PATCH", "/objects/deadbeef"},
@@ -51,8 +49,6 @@ func TestMaintenanceModeIndices(t *testing.T) {
 		{"GET", "/queuesize"},
 		{"GET", "/status"},
 		{"POST", "/status"},
-		{"POST", ""},
-		{"PUT", ":reinit"},
 	}
 	for _, testRequest := range indicesTestRequests {
 		t.Run(fmt.Sprintf("%s on %s returns maintenance mode status", testRequest.method, testRequest.suffix), func(t *testing.T) {
