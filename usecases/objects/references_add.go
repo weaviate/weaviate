@@ -89,7 +89,7 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 	}
 
 	validator := validation.New(m.vectorRepo.Exists, m.config, repl,
-		principal, m.config.Config.Namespaces.Enabled)
+		principal, m.authorizer, m.config.Config.Namespaces.Enabled)
 	targetRef, err := input.validate(validator, class)
 	if err != nil {
 		if errors.As(err, &ErrMultiTenancy{}) {
@@ -115,9 +115,7 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		}
 	}
 
-	// NS-enabled: classless beacon on a multi-target prop would reach
-	// Exists with Class=="" → DB.anyExists scans every namespace's
-	// indices, and the stored beacon would be wildcard-deletable.
+	// With namespaces on, no DELETE could remove a stored classless beacon.
 	if m.config.Config.Namespaces.Enabled && targetRef.Class == "" {
 		err := fmt.Errorf("multi-target references require the class name in the target beacon url")
 		return &Error{err.Error(), StatusBadRequest, err}
@@ -136,14 +134,18 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		input.Ref.Beacon = strfmt.URI(crossref.NewLocalhost(shortTarget, targetRef.TargetID).String())
 	}
 
-	targetClasses, targetTenant, err := refTargetScope(class, input.Property, targetRef.Class, tenant)
-	if err != nil {
-		return &Error{"validate inputs", StatusBadRequest, err}
+	propertyTargets, typedErr := refPropertyTargets(class, input.Property)
+	if typedErr != nil {
+		return typedErr
 	}
-	if err := m.authorizer.Authorize(ctx, principal, authorization.READ, refTargetResources(targetClasses, targetTenant)...); err != nil {
+	targetClasses, targetTenant := validation.ReferenceTargetScope(targetRef.Class, propertyTargets, tenant)
+	if err := m.authorizer.Authorize(ctx, principal, authorization.READ, validation.ReferenceTargetResources(targetClasses, targetTenant)...); err != nil {
 		return referenceAuthorizationError(err)
 	}
-	if err := validateRefTargetExistence(ctx, validator, targetRef, targetClasses, tenant); err != nil {
+	if err := validator.ValidateExistenceIn(ctx, targetRef, targetClasses, "validate reference", tenant); err != nil {
+		if errors.As(err, &autherrs.Forbidden{}) || validation.IsReferenceAuthorizationError(err) {
+			return referenceAuthorizationError(err)
+		}
 		if errors.Is(err, replicaerrors.ErrReplicas) {
 			return &Error{"validate existence", StatusInternalServerError, err}
 		}

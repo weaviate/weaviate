@@ -75,11 +75,13 @@ func TestClasslessBeaconDoesNotNameMultiTenantCollections(t *testing.T) {
 
 	roleName := t.Name() + "-role"
 	readData, createData := authorization.ReadData, authorization.CreateData
-	articleName := article
+	articleName, bookName, filmName := article, book, film
 	helper.CreateRole(t, adminKey, &models.Role{
 		Name: &roleName,
 		Permissions: []*models.Permission{
 			{Action: &readData, Data: &models.PermissionData{Collection: &articleName}},
+			{Action: &readData, Data: &models.PermissionData{Collection: &bookName}},
+			{Action: &readData, Data: &models.PermissionData{Collection: &filmName}},
 			{Action: &createData, Data: &models.PermissionData{Collection: &articleName}},
 		},
 	})

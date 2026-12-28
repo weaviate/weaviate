@@ -29,6 +29,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/entities/versioned"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
@@ -680,6 +681,75 @@ func Test_BatchManager_AddObjects_LocalSchemaBehind(t *testing.T) {
 			assert.Equal(t, []uint64{classVersion}, schemaManager.WaitedVersions, "the batch waits once")
 			assert.Len(t, class.Properties, 1, "no property is added")
 			objectFinder.AssertNotCalled(t, "BatchPutObjects", mock.Anything)
+		})
+	}
+}
+
+func Test_BatchManager_AddObjects_AuthorizesSharedReferenceTargetOnce(t *testing.T) {
+	const (
+		targetA = "weaviate://localhost/Target/5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc"
+		targetB = "weaviate://localhost/Other/8b1fc0c1-1a1c-4bd4-9a0b-9f4b7b1f0c2d"
+	)
+	tests := []struct {
+		name    string
+		beacons []string
+		want    [][]string
+	}{
+		{
+			name:    "same target",
+			beacons: []string{targetA, targetA},
+			want:    [][]string{authorization.ShardsData("Target", "")},
+		},
+		{
+			name:    "different targets",
+			beacons: []string{targetA, targetB},
+			want: [][]string{
+				authorization.ShardsData("Target", ""),
+				authorization.ShardsData("Other", ""),
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sch := schema.Schema{Objects: &models.Schema{Classes: []*models.Class{
+				{
+					Class: "Source", VectorIndexConfig: hnsw.UserConfig{},
+					Properties: []*models.Property{{Name: "friend", DataType: []string{"Target", "Other"}}},
+				},
+				{Class: "Target", VectorIndexConfig: hnsw.UserConfig{}},
+				{Class: "Other", VectorIndexConfig: hnsw.UserConfig{}},
+			}}}
+			objectFinder := &fakeObjectFinder{}
+			objectFinder.On("Exists", mock.Anything, mock.Anything).Return(true, nil)
+			objectFinder.On("BatchPutObjects", mock.Anything).Return(nil)
+			cfg := &config.WeaviateConfig{}
+			schemaManager := &fakeSchemaManager{GetSchemaResponse: sch}
+			logger, _ := test.NewNullLogger()
+			modulesProvider := getFakeModulesProvider()
+			modulesProvider.On("BatchUpdateVector").Return(nil, nil)
+			authorizer := mocks.NewMockAuthorizer()
+			manager := NewBatchManager(objectFinder, modulesProvider, schemaManager, cfg, logger, authorizer, nil,
+				NewAutoSchemaManager(schemaManager, objectFinder, cfg, logger, prometheus.NewPedanticRegistry()))
+
+			objs := make([]*models.Object, len(tc.beacons))
+			for i, beacon := range tc.beacons {
+				objs[i] = &models.Object{Class: "Source", Properties: map[string]any{
+					"friend": []any{map[string]any{"beacon": beacon}},
+				}}
+			}
+			added, err := manager.AddObjects(context.Background(), nil, objs, []*string{}, nil)
+			require.NoError(t, err)
+			for _, a := range added {
+				require.NoError(t, a.Err)
+			}
+
+			var got [][]string
+			for _, call := range authorizer.Calls() {
+				if call.Verb == authorization.READ {
+					got = append(got, call.Resources)
+				}
+			}
+			require.Equal(t, tc.want, got)
 		})
 	}
 }
