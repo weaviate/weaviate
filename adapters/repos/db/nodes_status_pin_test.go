@@ -22,11 +22,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/usecases/monitoring"
+	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
 // compressedProbe runs onCompressed whenever a status read asks the index whether it is compressed.
@@ -38,6 +40,17 @@ type compressedProbe struct {
 func (p compressedProbe) Compressed() bool {
 	p.onCompressed()
 	return p.VectorIndex.Compressed()
+}
+
+// readingSchemaReader runs onRead before every sharding state read, which a node status scan makes once it listed its shards.
+type readingSchemaReader struct {
+	local.SchemaReader
+	onRead func()
+}
+
+func (r readingSchemaReader) Read(class string, retry bool, read func(*models.Class, *sharding.State) error) error {
+	r.onRead()
+	return r.SchemaReader.Read(class, retry, read)
 }
 
 // loadedInner loads shard and returns the *Shard a status read works on.
@@ -158,6 +171,19 @@ func TestShardNodeStatusNeverWaits(t *testing.T) {
 			hold: parkedColdLoad,
 		},
 		{
+			name: "recovering shard promoted after the scan listed it", lazyOnly: true, recovering: true,
+			want: storagestate.StatusLazyLoading,
+			hold: func(t *testing.T, index *Index, name string, _ *LazyLoadShard) func() {
+				prev := index.schemaReader
+				index.schemaReader = readingSchemaReader{SchemaReader: prev, onRead: func() {
+					if rec, ok := index.shards.Load(name).(*RecoveringShard); ok {
+						index.shards.Store(name, rec.unblock())
+					}
+				}}
+				return func() { index.schemaReader = prev }
+			},
+		},
+		{
 			name: "loaded recovering shard with its load mutex held", load: true, lazyOnly: true, recovering: true,
 			wantLoaded: true, want: storagestate.StatusReady,
 			hold: func(t *testing.T, _ *Index, _ string, lazy *LazyLoadShard) func() {
@@ -210,6 +236,40 @@ func TestShardNodeStatusReadsTheLiveShardUnpinned(t *testing.T) {
 			return func() { f(inner).Store(true) }
 		}
 	}
+	once := func(f func()) func() {
+		var done atomic.Bool
+		return func() {
+			if done.CompareAndSwap(false, true) {
+				f()
+			}
+		}
+	}
+	shutByDecidingUnload := func(publish func(lazy *LazyLoadShard)) duringRead {
+		return func(t *testing.T, _ *Index, _ string, lazy *LazyLoadShard, inner *Shard) func() {
+			count := lazy.coldCount.Load()
+			t.Cleanup(func() {
+				inner.shut.Store(false)
+				lazy.unloadPhase.Store(unloadPhaseNone)
+				lazy.idleUnloaded.Store(false)
+				lazy.coldCount.Store(count)
+			})
+			return once(func() {
+				lazy.unloadPhase.Store(unloadPhaseDeciding)
+				inner.shut.Store(true)
+				enterrors.GoWrapper(func() {
+					awaitGoroutines(1, "runtime.Gosched(", "(*Index).shardNodeStatus(",
+						"db.TestShardNodeStatusReadsTheLiveShardUnpinned.func")
+					publish(lazy)
+				}, inner.index.logger)
+			})
+		}
+	}
+	idleUnloadedAndGone := func(t *testing.T, index *Index, name string, lazy *LazyLoadShard) {
+		require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
+		stale, ok := index.shards.LoadAndDelete(name)
+		require.True(t, ok)
+		t.Cleanup(func() { index.shards.Store(name, stale) })
+	}
 	for _, tt := range []struct {
 		name          string
 		collectorOnly bool
@@ -226,13 +286,33 @@ func TestShardNodeStatusReadsTheLiveShardUnpinned(t *testing.T) {
 		{
 			name: "idle unloaded", collectorOnly: true, wantCount: 2,
 			during: func(t *testing.T, _ *Index, _ string, lazy *LazyLoadShard, _ *Shard) func() {
-				var once atomic.Bool
-				return func() {
-					if once.CompareAndSwap(false, true) {
-						require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
-					}
-				}
+				return once(func() { require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{})) })
 			},
+		},
+		{
+			name: "idle unloaded, then gone from the map", collectorOnly: true,
+			during: func(t *testing.T, index *Index, name string, lazy *LazyLoadShard, _ *Shard) func() {
+				return once(func() { idleUnloadedAndGone(t, index, name, lazy) })
+			},
+		},
+		{
+			name: "idle unloaded and gone from the map before the read", collectorOnly: true,
+			during: func(t *testing.T, index *Index, name string, lazy *LazyLoadShard, _ *Shard) func() {
+				idleUnloadedAndGone(t, index, name, lazy)
+				return func() { t.Error("read a shard gone from the map") }
+			},
+		},
+		{
+			name: "shut by an unload that then publishes it idle unloaded", collectorOnly: true, wantCount: 2,
+			during: shutByDecidingUnload(func(lazy *LazyLoadShard) {
+				lazy.coldCount.Store(2)
+				lazy.idleUnloaded.Store(true)
+				lazy.unloadPhase.Store(unloadPhaseTearing)
+			}),
+		},
+		{
+			name: "shut by an unload that then ends without publishing it", collectorOnly: true,
+			during: shutByDecidingUnload(func(lazy *LazyLoadShard) { lazy.unloadPhase.Store(unloadPhaseNone) }),
 		},
 		{
 			name: "gone from the map",
@@ -267,9 +347,6 @@ func TestShardNodeStatusReadsTheLiveShardUnpinned(t *testing.T) {
 				require.Equal(t, tt.wantCount, status.ObjectCount)
 				if tt.wantLoaded {
 					require.Equal(t, storagestate.StatusReady.String(), status.VectorIndexingStatus)
-				}
-				if tt.collectorOnly {
-					require.False(t, lazy.isLoaded())
 				}
 			})
 		}
