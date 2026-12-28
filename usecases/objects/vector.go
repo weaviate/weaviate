@@ -19,6 +19,7 @@ import (
 
 	"github.com/go-openapi/strfmt"
 
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/models"
@@ -43,7 +44,7 @@ func (m *Manager) updateRefVector(ctx context.Context,
 		obj := parent.Object()
 
 		if err := m.modulesProvider.UpdateRefVector(
-			ctx, obj, class, findObjectFor(m.vectorRepo, m.qualifier, class), m.logger); err != nil {
+			ctx, obj, class, findObjectFor(m.vectorRepo, m.schemaManager, m.qualifier, class), m.logger); err != nil {
 			return fmt.Errorf("calculate ref vector for '%s/%s': %w",
 				className, id, err)
 		}
@@ -99,7 +100,9 @@ func (m *Manager) withoutDroppedVectors(class *models.Class, vectors models.Vect
 // namespace decides where a beacon's short class is read. A beacon without a
 // class is looked up only in the collections its property targets, the only ones
 // writing it authorizes reading.
-func findObjectFor(repo VectorRepo, q namespacing.Qualifier, sourceClass *models.Class) modulecapabilities.FindObjectFn {
+func findObjectFor(repo VectorRepo, classes local.ClassReader, q namespacing.Qualifier,
+	sourceClass *models.Class,
+) modulecapabilities.FindObjectFn {
 	return func(ctx context.Context, class, property string, id strfmt.UUID,
 		props search.SelectProperties, addl additional.Properties, tenant string,
 	) (*search.Result, error) {
@@ -107,6 +110,9 @@ func findObjectFor(repo VectorRepo, q namespacing.Qualifier, sourceClass *models
 			qualified, _, err := q.QualifyRefTarget(sourceClass.Class, class)
 			if err != nil {
 				return nil, err
+			}
+			if !storesTargetClass(classes, qualified) {
+				return nil, nil
 			}
 			return repo.Object(ctx, qualified, id, props, addl, nil, tenant)
 		}

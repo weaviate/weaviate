@@ -69,6 +69,7 @@ type fakeSchemaManager struct {
 	MaxWaitedSchemaVersion uint64
 	WaitedVersions         []uint64
 	GetClassCalls          []string
+	ReadOnlyClassCalls     []string
 	ActivatedTenants       map[string][]string
 }
 
@@ -112,6 +113,10 @@ func schemaWithClasses(names ...string) schema.Schema {
 		classes[i] = &models.Class{Class: name}
 	}
 	return schema.Schema{Objects: &models.Schema{Classes: classes}}
+}
+
+func storing(classes ...string) *fakeSchemaManager {
+	return &fakeSchemaManager{GetSchemaResponse: schemaWithClasses(classes...)}
 }
 
 func (f *fakeSchemaManager) findClass(name string) *models.Class {
@@ -162,7 +167,12 @@ func (f *fakeSchemaManager) GetCachedClassNoAuth(ctx context.Context, names ...s
 
 // ReadOnlyClass ignores GetschemaErr, as the local schema read it stands in for cannot fail.
 func (f *fakeSchemaManager) ReadOnlyClass(name string) *models.Class {
+	f.ReadOnlyClassCalls = append(f.ReadOnlyClassCalls, name)
 	return f.findClass(name)
+}
+
+func (f *fakeSchemaManager) ReadOnlyVersionedClass(name string) versioned.Class {
+	return versioned.Class{Class: f.findClass(name)}
 }
 
 func (f *fakeSchemaManager) AddClass(ctx context.Context, principal *models.Principal,

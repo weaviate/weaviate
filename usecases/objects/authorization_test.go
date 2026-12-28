@@ -832,9 +832,13 @@ func Test_Kinds_CaseVariantReferenceTarget(t *testing.T) {
 				repo.On("Merge", mock.Anything).Return(nil).Maybe()
 				repo.On("AddReference", mock.Anything, mock.Anything).Return(nil).Maybe()
 				repo.On("BatchPutObjects", mock.Anything).Return(nil).Maybe()
-				return tt.call(m, b, target)
+				err := tt.call(m, b, target)
+				assert.NotContains(t, m.schemaManager.(*fakeSchemaManager).ReadOnlyClassCalls, target,
+					"ReadOnlyClass retries a missing name, which adds up in a batch")
+				return err
 			}
 			variant := strings.ToUpper(caseVariantTarget)
+			require.ErrorContains(t, respond(caseVariantTarget, false), "no object with id")
 			require.NoError(t, respond(caseVariantTarget, true))
 			if tt.method != "AddObjectReference" { // its multi-tenancy check needs the stored name
 				require.NoError(t, respond(schema.LowercaseFirstLetter(caseVariantTarget), true))
