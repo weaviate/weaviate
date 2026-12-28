@@ -130,12 +130,19 @@ func TestCollectionBaseURLNeedsOperatorAllowList(t *testing.T) {
 	})
 
 	t.Run("server Azure key is refused for a resource the request names", func(t *testing.T) {
-		err := generate(t, "AzureArticle", "x-azure-resource-name", "attacker.example/x?")
+		err := generate(t, "AzureArticle", "x-azure-resource-name", "callers-resource")
 		require.ErrorContains(t, err, "MODULES_ALLOWED_BASE_URLS")
 	})
 
+	// Unlike the hosts above, callers-resource.openai.azure.com may resolve, so a
+	// response from Azure also shows that the request left Weaviate.
 	t.Run("caller's own Azure key may go to a resource the request names", func(t *testing.T) {
+		err := generate(t, "AzureArticle", "x-azure-resource-name", "callers-resource", "x-azure-api-key", "caller-key")
+		require.Regexp(t, "send POST request|failed to parse generative response|connection to: Azure OpenAI API failed with status", err.Error())
+	})
+
+	t.Run("resource name that is not a host label is refused before any request", func(t *testing.T) {
 		err := generate(t, "AzureArticle", "x-azure-resource-name", "attacker.example/x?", "x-azure-api-key", "caller-key")
-		require.ErrorContains(t, err, "send POST request")
+		require.ErrorContains(t, err, `resourceName "attacker.example/x?" is not a valid Azure resource name`)
 	})
 }
