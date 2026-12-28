@@ -62,9 +62,9 @@ type LazyLoadShard struct {
 	// holders store it. Readers take it once through currentShard or loadedShard,
 	// so a load or shutdown mid-call does not change which shard they work on.
 	shard atomic.Pointer[Shard]
-	// unloadedCount caches the object count read off disk while the shard is
-	// cold, which a cold shard cannot change without loading first. nil means
-	// not read yet; loadIfCold clears it.
+	// unloadedCount caches a cold shard's object count, either read off disk or the
+	// zero markUnloadedEmpty stores. nil means no count is cached. loadIfCold and
+	// clearLoadBlock clear it, since a load or a recovered copy changes the files.
 	unloadedCount    *int64
 	mutex            sync.Mutex
 	memMonitor       memwatch.AllocChecker
@@ -327,7 +327,7 @@ func (l *LazyLoadShard) ObjectCountAsync(ctx context.Context) (int64, error) {
 	return count, nil
 }
 
-// markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty.
+// markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty or missing.
 func (l *LazyLoadShard) markUnloadedEmpty() {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()

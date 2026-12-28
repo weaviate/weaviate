@@ -3880,6 +3880,8 @@ func (i *Index) seedEmptyFallbackCount(shard ShardLike, shardName string) {
 	if !ok {
 		return
 	}
+	// A plain lazy shard never went through unblock, so its cached count predates the promoted folder.
+	lazyShard.clearLoadBlock()
 	entries, err := os.ReadDir(shardPath(i.path(), shardName))
 	if err != nil {
 		i.logger.WithField("shard", shardName).Warnf("failed to list promoted shard folder, applying the warmup rules unseeded: %v", err)

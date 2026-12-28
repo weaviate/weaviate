@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,12 +36,9 @@ import (
 // the gauge to it can tell "published this total" from "published nothing".
 const gaugeUntouched = -1
 
-// Every initialized shard writes this file; an empty folder is a lazy registration that never loaded.
-const initializedShardMarker = "version"
-
 // newObjectCountTestIndex builds an index observeObjectCount can walk. It
-// creates each shard's tenant directory with a marker file, because
-// observedShardObjectCount skips a shard whose directory is missing or empty.
+// creates no shard folder, so a shard is counted only if nothing checks its
+// folder first.
 func newObjectCountTestIndex(t *testing.T, className string, shards map[string]ShardLike) *Index {
 	t.Helper()
 
@@ -52,9 +50,6 @@ func newObjectCountTestIndex(t *testing.T, className string, shards map[string]S
 	index.allShardsReady.Store(true)
 
 	for name, shard := range shards {
-		dir := shardPath(index.path(), name)
-		require.NoError(t, os.MkdirAll(dir, 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, initializedShardMarker), nil, 0o644))
 		index.shards.Store(name, shard)
 	}
 	return index
@@ -99,6 +94,23 @@ func untouchedShard(t *testing.T) *MockShardLike {
 	t.Helper()
 
 	return NewMockShardLike(t)
+}
+
+// requireCountWarnings asserts that hook holds exactly want warnings, each about
+// a failed object count.
+func requireCountWarnings(t *testing.T, hook *test.Hook, want int) {
+	t.Helper()
+
+	warnings := 0
+	for _, entry := range hook.AllEntries() {
+		if entry.Level != logrus.WarnLevel {
+			continue
+		}
+		require.True(t, strings.HasPrefix(entry.Message, "error while getting object count for shard"),
+			"unexpected warning: %s", entry.Message)
+		warnings++
+	}
+	require.Equal(t, want, warnings)
 }
 
 func TestObserveObjectCount(t *testing.T) {
@@ -182,30 +194,6 @@ func TestObserveObjectCount(t *testing.T) {
 					}),
 					deleted,
 				}
-			},
-			want: 3,
-		},
-		{
-			name: "a shard whose directory is gone is skipped",
-			indices: func(t *testing.T) []*Index {
-				index := newObjectCountTestIndex(t, "Col1", map[string]ShardLike{
-					"tenant-0": countingShard(t, 3),
-					"tenant-1": untouchedShard(t),
-				})
-				require.NoError(t, os.RemoveAll(shardPath(index.path(), "tenant-1")))
-				return []*Index{index}
-			},
-			want: 3,
-		},
-		{
-			name: "a shard whose directory is empty is skipped",
-			indices: func(t *testing.T) []*Index {
-				index := newObjectCountTestIndex(t, "Col1", map[string]ShardLike{
-					"tenant-0": countingShard(t, 3),
-					"tenant-1": untouchedShard(t),
-				})
-				require.NoError(t, os.Remove(filepath.Join(shardPath(index.path(), "tenant-1"), initializedShardMarker)))
-				return []*Index{index}
 			},
 			want: 3,
 		},
@@ -417,14 +405,84 @@ func TestObservedShardObjectCount(t *testing.T) {
 			}
 
 			require.Equal(t, tt.want, got)
-			warnings := 0
-			for _, entry := range hook.AllEntries() {
-				if entry.Level == logrus.WarnLevel &&
-					strings.HasPrefix(entry.Message, "error while getting object count for shard") {
-					warnings++
+			requireCountWarnings(t, hook, tt.wantWarnings)
+		})
+	}
+}
+
+func TestObservedShardObjectCountWithoutObjectsFolder(t *testing.T) {
+	const name = "tenant-0"
+	// Every initialized shard writes this file.
+	const initializedShardMarker = "version"
+
+	tests := []struct {
+		name string
+		// prepareFolder puts the shard's folder in the state under test. Without
+		// it the folder is missing.
+		prepareFolder func(t *testing.T, dir string)
+		recovering    bool
+		// wantFailure expects a warning and no cached count. Otherwise the zero is
+		// cached and nothing is logged.
+		wantFailure bool
+	}{
+		{
+			name: "an empty folder is cached as zero",
+			prepareFolder: func(t *testing.T, dir string) {
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+			},
+		},
+		{
+			name:       "a recovering shard whose folder is missing is cached as zero",
+			recovering: true,
+		},
+		{
+			name: "a folder holding other files is a failed count",
+			prepareFolder: func(t *testing.T, dir string) {
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, initializedShardMarker), nil, 0o644))
+			},
+			wantFailure: true,
+		},
+		{
+			name: "a folder that cannot be listed is a failed count",
+			prepareFolder: func(t *testing.T, dir string) {
+				if os.Geteuid() == 0 {
+					t.Skip("root can list any folder")
 				}
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				require.NoError(t, os.Chmod(dir, 0o300))
+				t.Cleanup(func() { require.NoError(t, os.Chmod(dir, 0o755)) })
+			},
+			wantFailure: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cold := &LazyLoadShard{shardOpts: &deferredShardOpts{name: name}}
+			var shard ShardLike = cold
+			if tt.recovering {
+				shard = &RecoveringShard{LazyLoadShard: cold}
 			}
-			require.Equal(t, tt.wantWarnings, warnings)
+			index := newObjectCountTestIndex(t, "Col1", map[string]ShardLike{name: shard})
+			cold.shardOpts.index = index
+			if tt.prepareFolder != nil {
+				tt.prepareFolder(t, shardPath(index.path(), name))
+			}
+			o, db, _ := newObjectCountObserver(index)
+			hook := test.NewLocal(db.logger.(*logrus.Logger))
+
+			require.Zero(t, o.observedShardObjectCount(context.Background(), index, name))
+
+			later, err := shard.ObjectCountAsync(context.Background())
+			require.Zero(t, later)
+			if tt.wantFailure {
+				require.ErrorIs(t, err, fs.ErrNotExist)
+				requireCountWarnings(t, hook, 1)
+			} else {
+				require.NoError(t, err)
+				requireCountWarnings(t, hook, 0)
+			}
 		})
 	}
 }
