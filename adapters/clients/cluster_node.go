@@ -12,8 +12,10 @@
 package clients
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -23,6 +25,7 @@ import (
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/objectcount"
 	"github.com/weaviate/weaviate/usecases/replica"
 )
 
@@ -136,4 +139,45 @@ func (c *RemoteNode) GetRebalanceDraft(ctx context.Context, hostName, taskID str
 	}
 
 	return measurement, nil
+}
+
+// GetObjectCounts pulls hostName's counts of the shards req.Owner owns.
+func (c *RemoteNode) GetObjectCounts(ctx context.Context, hostName string, req objectcount.Request) (objectcount.Response, error) {
+	var resp objectcount.Response
+	err := c.postObjectCount(ctx, hostName, objectcount.Path, req, &resp)
+	return resp, err
+}
+
+// GetObjectCountTotal asks hostName for its total of a collection.
+func (c *RemoteNode) GetObjectCountTotal(ctx context.Context, hostName string, req objectcount.TotalRequest) (objectcount.Total, error) {
+	var total objectcount.Total
+	err := c.postObjectCount(ctx, hostName, objectcount.TotalPath, req, &total)
+	return total, err
+}
+
+func (c *RemoteNode) postObjectCount(ctx context.Context, hostName, path string, req, resp any) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return fmt.Errorf("marshal object count request: %w", err)
+	}
+	u := url.URL{Scheme: "http", Host: hostName, Path: path}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return enterrors.NewErrOpenHttpRequest(err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	res, err := c.client.Do(httpReq)
+	if err != nil {
+		return enterrors.NewErrSendHttpRequest(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(res.Body)
+		return enterrors.NewErrUnexpectedStatusCode(res.StatusCode, msg)
+	}
+	if err := json.NewDecoder(res.Body).Decode(resp); err != nil {
+		return enterrors.NewErrUnmarshalBody(err)
+	}
+	return nil
 }
