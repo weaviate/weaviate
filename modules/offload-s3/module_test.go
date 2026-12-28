@@ -13,7 +13,9 @@ package modsloads3
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,8 +23,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/usecases/monitoring"
 )
 
 func TestUpload_ConcurrentNoFlagRedefinedPanic(t *testing.T) {
@@ -97,6 +102,156 @@ func TestUploadArgs_SkipsScratchFiles(t *testing.T) {
 		"/var/lib/weaviate/testclass/tenant-0/*",
 		"s3://weaviate-offload-test/testclass/tenant-0/node1/",
 	}, args)
+}
+
+// TestUpload_ReplacesEarlierUpload: keys a failed freeze or a failed post-unfreeze delete left
+// under the node's prefix must not come back on the next unfreeze next to the shard's current files.
+func TestUpload_ReplacesEarlierUpload(t *testing.T) {
+	const prefix = "s3://weaviate-offload-test/testclass/tenant-0/"
+	cases := []struct {
+		name  string
+		stale map[string]string
+		local map[string]string // nil: the node holds no shard directory
+	}{
+		{
+			name: "segments compacted and a wal flushed since the earlier upload",
+			stale: map[string]string{
+				"lsm/objects/segment-1.l0.s0.db": "object k",
+				"lsm/objects/segment-2.wal":      "writes before k was deleted",
+			},
+			local: map[string]string{
+				"lsm/objects/segment-2.l1.s0.db": "segments 1 and 2 compacted, k and its tombstone dropped",
+			},
+		},
+		{
+			name:  "reused file name takes the new content",
+			stale: map[string]string{"indexcount": "1"},
+			local: map[string]string{"indexcount": "2"},
+		},
+		{
+			name:  "shard without local data clears what the prefix held",
+			stale: map[string]string{"lsm/objects/segment-1.db": "a deleted tenant of the same name"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			bucket := fakeBucket{
+				prefix + "node10/keep": "another node",
+				prefix + "node2/keep":  "another node",
+			}
+			for k, v := range tc.stale {
+				bucket[prefix+"node1/"+k] = v
+			}
+			m := newFakeBucketModule(t, bucket)
+			if tc.local != nil {
+				require.NoError(t, writeTree(filepath.Join(m.DataPath, "testclass", "tenant-0"), tc.local))
+			}
+
+			require.NoError(t, m.Upload(ctx, "TestClass", "tenant-0", "node1"))
+
+			dst := t.TempDir()
+			require.NoError(t, m.DownloadToPath(ctx, "TestClass", "tenant-0", "node1", dst))
+			got, err := readTree(dst)
+			require.NoError(t, err)
+			want := tc.local
+			if want == nil {
+				want = map[string]string{}
+			}
+			require.Equal(t, want, got)
+			require.Equal(t, "another node", bucket[prefix+"node10/keep"])
+			require.Equal(t, "another node", bucket[prefix+"node2/keep"])
+		})
+	}
+}
+
+// fakeBucket maps s3 URLs to content with s5cmd's semantics for the argv the module builds
+// (flags ignored): cp adds or overwrites keys and never removes one, rm takes a trailing wildcard.
+type fakeBucket map[string]string
+
+func (b fakeBucket) run(_ context.Context, args []string) error {
+	var pos []string
+	for _, a := range args[2:] {
+		if !strings.HasPrefix(a, "--") {
+			pos = append(pos, a)
+		}
+	}
+	src := strings.TrimSuffix(pos[0], "*")
+	found := false
+	switch {
+	case args[1] == "rm":
+		for k := range b {
+			if strings.HasPrefix(k, src) {
+				delete(b, k)
+				found = true
+			}
+		}
+	case strings.HasPrefix(src, "s3://"):
+		for k, v := range b {
+			if rel, ok := strings.CutPrefix(k, src); ok {
+				if err := writeTree(pos[1], map[string]string{rel: v}); err != nil {
+					return err
+				}
+				found = true
+			}
+		}
+	default:
+		files, err := readTree(src)
+		if err != nil {
+			return err
+		}
+		for rel, v := range files {
+			b[pos[1]+rel] = v
+			found = true
+		}
+	}
+	if !found {
+		return errors.New("no object found")
+	}
+	return nil
+}
+
+func newFakeBucketModule(t *testing.T, bucket fakeBucket) *Module {
+	logger, _ := test.NewNullLogger()
+	return &Module{
+		Bucket:      "weaviate-offload-test",
+		Concurrency: 1,
+		DataPath:    t.TempDir(),
+		logger:      logger,
+		timeout:     10 * time.Second,
+		metrics:     monitoring.NewTenantOffloadMetrics(monitoring.Config{}, prometheus.NewRegistry()),
+		run:         bucket.run,
+	}
+}
+
+func writeTree(dir string, files map[string]string) error {
+	for rel, content := range files {
+		path := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readTree(dir string) (map[string]string, error) {
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		files[filepath.ToSlash(rel)] = string(content)
+		return err
+	})
+	return files, err
 }
 
 func shardName(i int) string {

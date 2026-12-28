@@ -70,6 +70,8 @@ type Module struct {
 	workersCount int
 
 	metrics *monitoring.TenantOffloadMetrics
+	// run replaces s5cmd in tests
+	run func(ctx context.Context, args []string) error
 }
 
 func New() *Module {
@@ -92,6 +94,13 @@ func New() *Module {
 			MetricsNamespace: "weaviate",
 		}, prometheus.DefaultRegisterer),
 	}
+}
+
+func (m *Module) s5cmd(ctx context.Context, args []string) error {
+	if m.run != nil {
+		return m.run(ctx, args)
+	}
+	return m.newApp().RunContext(ctx, args)
 }
 
 // newApp constructs a fresh *cli.App for a single RunContext invocation.
@@ -289,16 +298,22 @@ func (m *Module) Upload(ctx context.Context, className, shardName, nodeName stri
 		return err
 	}
 
+	localPath := fmt.Sprintf("%s/%s/%s", m.DataPath, strings.ToLower(className), shardName)
+	entries, dirErr := os.ReadDir(localPath)
+	if dirErr != nil && !os.IsNotExist(dirErr) {
+		return dirErr
+	}
+
+	// cp never removes keys, so files an earlier upload left would come back on unfreeze
+	if err := m.Delete(ctx, className, shardName, nodeName); err != nil {
+		return fmt.Errorf("clear previous upload: %w", err)
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, m.timeout)
 	defer cancel()
 
-	localPath := fmt.Sprintf("%s/%s/%s", m.DataPath, strings.ToLower(className), shardName)
 	// Skip s5cmd when path is missing or empty so "path/*" doesn't fail; treat as success.
-	entries, dirErr := os.ReadDir(localPath)
-	if dirErr != nil || len(entries) == 0 {
-		if dirErr != nil && !os.IsNotExist(dirErr) {
-			return dirErr
-		}
+	if len(entries) == 0 {
 		m.logger.Warn("no data to upload for shard", "className", className, "shardName", shardName)
 		m.metrics.OpsDuration.WithLabelValues("upload", "success").Observe(time.Since(start).Seconds())
 		return nil
@@ -319,7 +334,7 @@ func (m *Module) Upload(ctx context.Context, className, shardName, nodeName stri
 		m.metrics.OpsDuration.WithLabelValues("upload", status).Observe(time.Since(start).Seconds())
 	}()
 
-	err = m.newApp().RunContext(ctx, m.uploadArgs(localPath, className, shardName, nodeName))
+	err = m.s5cmd(ctx, m.uploadArgs(localPath, className, shardName, nodeName))
 	return err
 }
 
@@ -382,7 +397,7 @@ func (m *Module) DownloadToPath(ctx context.Context, className, shardName, nodeN
 		m.metrics.OpsDuration.WithLabelValues("download", status).Observe(time.Since(start).Seconds())
 	}()
 
-	err = m.newApp().RunContext(ctx, cmd)
+	err = m.s5cmd(ctx, cmd)
 	// Empty S3 prefix (cold tenant frozen with no data): treat as success; do not create empty dir.
 	if err != nil {
 		errStr := strings.ToLower(err.Error())
@@ -443,7 +458,7 @@ func (m *Module) Delete(ctx context.Context, className, shardName, nodeName stri
 		m.metrics.OpsDuration.WithLabelValues("delete", status).Observe(time.Since(start).Seconds())
 	}()
 
-	err = m.newApp().RunContext(ctx, cmd)
+	err = m.s5cmd(ctx, cmd)
 	if err != nil && !strings.Contains(err.Error(), "no object found") {
 		return err
 	}
