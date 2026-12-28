@@ -359,6 +359,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
         uses: ./.github/actions/setup-go
+        with:
+          # PRs restore the branch's cache; saving their own would evict it
+          save-cache: ${{ github.event_name == 'push' && github.ref_type == 'branch' && matrix.name == 'non-adapters' }}
       - name: Unit test
         run: ./test/run.sh ${{ matrix.test }}
       - name: Archive code coverage results
@@ -383,6 +386,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
         uses: ./.github/actions/setup-go
+        with:
+          # PRs restore the branch's cache; saving their own would evict it
+          save-cache: ${{ github.event_name == 'push' && github.ref_type == 'branch' && matrix.name == 'without vector' }}
       - name: Cache vector datasets
         if: matrix.name == 'with vectors'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
