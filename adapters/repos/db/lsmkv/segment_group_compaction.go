@@ -82,6 +82,9 @@ func (sg *SegmentGroup) findCompactionCandidates() (pair []int, level uint16) {
 			Debug("compaction halted due to shard READONLY status")
 		return nil, 0
 	}
+	if sg.maintenanceStopped.Load() {
+		return nil, 0
+	}
 
 	sg.maintenanceLock.RLock()
 	defer sg.maintenanceLock.RUnlock()

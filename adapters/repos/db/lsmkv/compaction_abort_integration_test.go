@@ -261,6 +261,131 @@ func TestCompactor_FailedSwitchKeepsNewSegment(t *testing.T) {
 	require.NoError(t, err, "the new segment must survive a failed switch")
 }
 
+// TestSegmentGroup_StopsAfterFailedSwitch covers a switch that fails once it has
+// started marking files. A compaction's .tmp can then be the only copy of a
+// source segment, so no later compaction, cleanup or restart may lose a key.
+func TestSegmentGroup_StopsAfterFailedSwitch(t *testing.T) {
+	ctx := context.Background()
+
+	// each plants a non-empty directory where the switch renames a file to, runs
+	// the switch into it and returns the directory
+	failures := []struct {
+		name string
+		fail func(t *testing.T, sg *SegmentGroup) string
+	}{
+		{
+			name: "compaction, right segment mark fails",
+			fail: func(t *testing.T, sg *SegmentGroup) string {
+				right := sg.segments[1].(*segment)
+				blocker := right.getPath() + right.deleteMarkerSuffix
+				require.NoError(t, os.MkdirAll(filepath.Join(blocker, "occupied"), 0o755))
+				_, err := sg.compactOnce(ctx)
+				require.Error(t, err)
+				return blocker
+			},
+		},
+		{
+			name: "compaction, new segment rename fails",
+			fail: func(t *testing.T, sg *SegmentGroup) string {
+				left, right := sg.segments[0], sg.segments[1]
+				blocker := filepath.Join(sg.dir,
+					"segment-"+segmentID(right.getPath())+segmentExtraInfo(1, left.getStrategy())+".db")
+				require.NoError(t, os.MkdirAll(filepath.Join(blocker, "occupied"), 0o755))
+				_, err := sg.compactOnce(ctx)
+				require.Error(t, err)
+				return blocker
+			},
+		},
+		{
+			name: "cleanup, sidecar mark fails",
+			fail: func(t *testing.T, sg *SegmentGroup) string {
+				candidate := sg.segments[0].(*segment)
+				blocker := candidate.bloomFilterPath() + candidate.deleteMarkerSuffix
+				require.NoError(t, os.MkdirAll(filepath.Join(blocker, "occupied"), 0o755))
+				_, err := sg.segmentCleaner.cleanupOnce(func() bool { return false })
+				require.Error(t, err)
+				return blocker
+			},
+		},
+	}
+
+	retries := []struct {
+		name  string
+		retry func(sg *SegmentGroup) (bool, error)
+	}{
+		{name: "restart"},
+		{name: "compaction aborts", retry: func(sg *SegmentGroup) (bool, error) {
+			return sg.compactOnceAbortable(ctx, func() bool { return true })
+		}},
+		{name: "compaction completes", retry: func(sg *SegmentGroup) (bool, error) {
+			return sg.compactOnce(ctx)
+		}},
+		{name: "cleanup aborts", retry: func(sg *SegmentGroup) (bool, error) {
+			calls := 0
+			return sg.segmentCleaner.cleanupOnce(func() bool { calls++; return calls > 1 })
+		}},
+		{name: "cleanup completes", retry: func(sg *SegmentGroup) (bool, error) {
+			return sg.segmentCleaner.cleanupOnce(func() bool { return false })
+		}},
+	}
+
+	open := func(t *testing.T, dir string) *Bucket {
+		b, err := NewBucketCreator().NewBucket(ctx, dir, dir, nullLogger(), nil,
+			cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+			WithStrategy(StrategyReplace),
+			WithWriteSegmentInfoIntoFileName(true),
+			WithSegmentsCleanupInterval(time.Second),
+			WithCalcCountNetAdditions(true),
+		)
+		require.NoError(t, err)
+		b.SetMemtableThreshold(1e9)
+		return b
+	}
+	write := func(t *testing.T, b *Bucket, prefix string) {
+		for i := 0; i < 200; i++ {
+			require.NoError(t, b.Put([]byte(fmt.Sprintf("%s-%03d", prefix, i)), []byte(prefix)))
+		}
+		require.NoError(t, b.FlushAndSwitch())
+	}
+	requireAll := func(t *testing.T, b *Bucket) {
+		for _, prefix := range []string{"left", "right", "new"} {
+			for i := 0; i < 200; i++ {
+				key := fmt.Sprintf("%s-%03d", prefix, i)
+				v, err := b.Get([]byte(key))
+				require.NoError(t, err)
+				require.Equal(t, prefix, string(v), key)
+			}
+		}
+	}
+
+	for _, f := range failures {
+		for _, r := range retries {
+			t.Run(f.name+", then "+r.name, func(t *testing.T) {
+				dir := t.TempDir()
+				bucket := open(t, dir)
+				write(t, bucket, "left")
+				write(t, bucket, "right")
+				require.Len(t, bucket.disk.segments, 2)
+
+				blocker := f.fail(t, bucket.disk)
+				if r.retry != nil {
+					didWork, err := r.retry(bucket.disk)
+					require.NoError(t, err)
+					require.False(t, didWork, "the segments no longer match the disk until a reload")
+				}
+				write(t, bucket, "new")
+				requireAll(t, bucket)
+				require.NoError(t, bucket.Shutdown(ctx))
+
+				require.NoError(t, os.RemoveAll(blocker))
+				bucket = open(t, dir)
+				defer bucket.Shutdown(ctx)
+				requireAll(t, bucket)
+			})
+		}
+	}
+}
+
 // deleteMarkers lists the files in dir that are marked for deletion.
 func deleteMarkers(t *testing.T, dir string) []string {
 	t.Helper()
