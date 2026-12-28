@@ -22,6 +22,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/objects"
 )
@@ -436,10 +437,5 @@ func (b *referencesBatcher) getSchemaProp(name string) (*models.Property, error)
 		return nil, err
 	}
 
-	for _, prop := range class.Properties {
-		if prop.Name == name {
-			return prop, nil
-		}
-	}
-	return nil, fmt.Errorf("property '%s' not found in schema", name)
+	return schema.GetRefPropertyByName(class, name)
 }
