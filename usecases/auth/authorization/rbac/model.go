@@ -551,7 +551,7 @@ func wildcardsCovered(reqObj, polObj string) bool {
 var (
 	// keyMatch5Brace is the "{...}" token KeyMatch5 rewrites to "[^/]+".
 	keyMatch5Brace = regexp.MustCompile(`\{[^/]+\}`)
-	// conv stores a typed ".*" as "..*" and "**" as ".*.*".
+	// Roles saved before 1.40 hold a typed ".*" as "..*"; "**" is stored as ".*.*".
 	everyString = parsePatterns(".*", ".+", "..*", ".*.*")
 	// These miss '/' or a space, which only user and group ids can hold.
 	everyPlainName = parsePatterns("[^/]+", `\S+`)
