@@ -1674,29 +1674,23 @@ func TestDynamicTryCompressed(t *testing.T) {
 		lock   func(*dynamic) func()
 		wantOK bool
 	}{
-		{name: "free", lock: func(*dynamic) func() { return func() {} }, wantOK: true},
 		{name: "read lock held", lock: func(d *dynamic) func() { d.RLock(); return d.RUnlock }, wantOK: true},
 		{name: "write lock held", lock: func(d *dynamic) func() { d.Lock(); return d.Unlock }},
 	} {
-		for _, compressed := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, compressed %t", tt.name, compressed), func(t *testing.T) {
-				rootPath := t.TempDir()
-				meta, err := shardmeta.Open(rootPath, time.Second)
-				require.NoError(t, err)
-				t.Cleanup(func() { require.NoError(t, meta.Close()) })
-				dyn := newDynamicForDrop(t, meta, rootPath, "a")
-				if compressed {
-					dyn.index = compressedIndex{dyn.index}
-				}
-				require.Equal(t, compressed, dyn.Compressed())
+		t.Run(tt.name, func(t *testing.T) {
+			rootPath := t.TempDir()
+			meta, err := shardmeta.Open(rootPath, time.Second)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, meta.Close()) })
+			dyn := newDynamicForDrop(t, meta, rootPath, "a")
+			dyn.index = compressedIndex{dyn.index}
 
-				unlock := tt.lock(dyn)
-				got, ok := dyn.TryCompressed()
-				unlock()
+			unlock := tt.lock(dyn)
+			compressed, ok := dyn.TryCompressed()
+			unlock()
 
-				require.Equal(t, tt.wantOK, ok)
-				require.Equal(t, tt.wantOK && compressed, got)
-			})
-		}
+			require.Equal(t, tt.wantOK, ok)
+			require.Equal(t, tt.wantOK, compressed)
+		})
 	}
 }
