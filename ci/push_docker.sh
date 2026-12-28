@@ -4,44 +4,16 @@ set -euo pipefail
 
 PUBLIC_GITHUB_REPOSITORY="weaviate/weaviate"
 
-# Succeeds if a release tag already has its image in the repo. Exits on any error
-# other than "not found", so an unreachable registry is not mistaken for a missing image.
-function release_image_exists() {
-  local ref="$1:${GITHUB_REF_NAME#v}"
-  local out
-
-  [ "$GITHUB_REF_TYPE" == "tag" ] || return 1
-  if out="$(docker buildx imagetools inspect "$ref" 2>&1 >/dev/null)"; then
-    echo "$ref already exists, skipping it."
-    return 0
-  fi
-  if [[ "$out" == *": not found"* ]]; then
-    return 1
-  fi
-  echo "::error::Could not check whether $ref exists: $out" >&2
-  exit 1
-}
-
 # Release tags go to Harbor. Docker Hub takes images from the public repo only, so a
 # private copy of this repo cannot publish there.
-# buildx pushes in this order and stops at the first error: with Harbor first, a
-# failed Harbor push leaves the Docker Hub tags untouched.
-# A repo that already holds the release image is left out, so a failed push can be rerun.
 docker_repos=()
 if [ "$GITHUB_REF_TYPE" == "tag" ]; then
-  harbor_repo="${HARBOR_URL:?must be set to push a release tag}/${HARBOR_PROJECT:?must be set to push a release tag}/weaviate"
-  if ! release_image_exists "$harbor_repo"; then
-    docker_repos+=("$harbor_repo")
-  fi
+  docker_repos+=("${HARBOR_URL:?must be set to push a release tag}/${HARBOR_PROJECT:?must be set to push a release tag}/weaviate")
 fi
-if [ "$GITHUB_REPOSITORY" == "$PUBLIC_GITHUB_REPOSITORY" ] && ! release_image_exists "semitechnologies/weaviate"; then
+if [ "$GITHUB_REPOSITORY" == "$PUBLIC_GITHUB_REPOSITORY" ]; then
   docker_repos+=("semitechnologies/weaviate")
 fi
 if [ "${#docker_repos[@]}" -eq 0 ]; then
-  if [ "$GITHUB_REF_TYPE" == "tag" ]; then
-    echo "$GITHUB_REF_NAME is already pushed to every repo."
-    exit 0
-  fi
   echo "Outside $PUBLIC_GITHUB_REPOSITORY, only release tags push an image."
   exit 1
 fi
@@ -90,6 +62,47 @@ function should_tag_latest() {
   [[ "$version" == "$highest" ]]
 }
 
+# Writes one row of the job summary table that push_release starts.
+function report_push() {
+  local ref="$1" result="$2" digest="$3"
+  echo "| $ref | $result | $digest |" >> "$GITHUB_STEP_SUMMARY"
+}
+
+# Copies the built image to one tag and reports the result.
+function push_tag() {
+  local image="$1" ref="$2"
+
+  if ! docker buildx imagetools create -t "$ref" "$image"; then
+    echo "::error::Could not push $ref"
+    report_push "$ref" "failed" "-"
+    return 1
+  fi
+  report_push "$ref" "pushed" "${image##*@}"
+}
+
+# Pushes the built image to every repo, and fails at the end if any push failed.
+# Nothing here checks whether the version already exists, so version tags must be
+# immutable in both registries. A repo that rejects one keeps its latest tag.
+function push_release() {
+  local image="$1" version="$2" tag_latest="$3"
+  local repo
+  local failed=false
+
+  printf '%s\n' "### Release image push" "" "| Tag | Result | Digest |" "| --- | --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+  for repo in "${docker_repos[@]}"; do
+    if ! push_tag "$image" "${repo}:${version}"; then
+      failed=true
+      if $tag_latest; then
+        report_push "${repo}:latest" "skipped" "-"
+      fi
+    elif $tag_latest; then
+      push_tag "$image" "${repo}:latest" || failed=true
+    fi
+  done
+
+  [ "$failed" == "false" ]
+}
+
 function release() {
   # The repo the Docker report names: Docker Hub if it gets the image, else Harbor.
   DOCKER_REPO="${docker_repos[${#docker_repos[@]}-1]}"
@@ -105,7 +118,7 @@ function release() {
   docker buildx inspect >/dev/null 2>&1 || docker buildx create --use
 
   # Main branch builds include nightly; eligible stable releases include latest.
-  # Check latest eligibility before building, then push all selected tags together.
+  # Check latest eligibility before building.
   tag_exact=
   tag_preview=
   tag_preview_semver=
@@ -168,32 +181,29 @@ function release() {
         "--build-arg=BUILD_DATE=$build_date"
         "--build-arg=CGO_ENABLED=0" # Force-disable CGO for cross-compilation - Fixes segmentation faults on arm64 (https://docs.docker.com/docker-hub/image-library/trusted-content/#alpine-images)
         "--platform=$build_platform"
-        "--target=weaviate"
-        "--push")
+        "--target=weaviate")
 
-  tags=()
   if [ -n "$tag_exact" ]; then
-    # exact tag on main
-    tags+=("$tag_exact")
     # A private release never becomes latest.
+    tag_latest=false
     if [ "$GITHUB_REPOSITORY" == "$PUBLIC_GITHUB_REPOSITORY" ] && should_tag_latest "$weaviate_version"; then
-      tags+=("${DOCKER_REPO}:latest")
+      tag_latest=true
     fi
-  fi
-  if [ -n "$tag_preview" ]; then
-    # preview tag on PR builds
-    tags+=("$tag_preview" "$tag_preview_semver")
-    if [ -n "$tag_nightly" ]; then
-      tags+=("$tag_nightly")
-    fi
-  fi
-  for repo in "${docker_repos[@]}"; do
-    for tag in "${tags[@]}"; do
-      args+=("-t=${repo}:${tag#"${DOCKER_REPO}:"}")
-    done
-  done
 
-  docker buildx build "${args[@]}" . || exit 1
+    # Build to a local directory, so every repo gets the same digest and a failed push
+    # to one repo does not stop the push to the other.
+    build_dir="$(mktemp -d)"
+    docker buildx build "${args[@]}" --output "type=oci,dest=$build_dir/image,tar=false" --metadata-file "$build_dir/metadata.json" . || exit 1
+    digest="$(jq -er '."containerimage.digest"' "$build_dir/metadata.json")"
+    push_release "oci-layout://$build_dir/image@$digest" "$weaviate_version" "$tag_latest" || exit 1
+  else
+    # Branch and PR builds push their preview tags directly, and main also pushes nightly.
+    args+=("--push" "-t=$tag_preview" "-t=$tag_preview_semver")
+    if [ -n "$tag_nightly" ]; then
+      args+=("-t=$tag_nightly")
+    fi
+    docker buildx build "${args[@]}" . || exit 1
+  fi
 
   if [ -n "$tag_preview" ]; then
     echo "PREVIEW_TAG=$tag_preview" >> "$GITHUB_OUTPUT"
