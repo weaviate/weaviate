@@ -15,6 +15,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
@@ -46,4 +47,48 @@ func TestBucket_FlushCycleConcurrentWithFlushAndSwitch(t *testing.T) {
 		}()
 		wg.Wait()
 	}
+}
+
+// The flush cycle fsyncs a small commit log without flushLock, so a FlushAndSwitch
+// called meanwhile does not make reads and writes of the bucket wait for the disk.
+func TestBucket_FlushAndSwitchDuringPeriodicSync(t *testing.T) {
+	ctx := context.Background()
+	logger, _ := test.NewNullLogger()
+	b, err := NewBucketCreator().NewBucket(ctx, t.TempDir(), "", logger, nil,
+		cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+		WithStrategy(StrategyReplace))
+	require.NoError(t, err)
+	defer b.Shutdown(ctx)
+	require.NoError(t, b.Put([]byte("key1"), []byte("value1")))
+
+	flushed := make(chan error, 1)
+	active := b.active.(*Memtable)
+	active.commitlog = &commitLogWithSyncHooks{
+		memtableCommitLogger: active.commitlog,
+		onSync: func() error {
+			go func() { flushed <- b.FlushAndSwitch() }()
+			require.Eventually(t, func() bool {
+				if !b.flushLock.TryRLock() {
+					return false
+				}
+				defer b.flushLock.RUnlock()
+				return b.flushing != nil
+			}, 5*time.Second, time.Millisecond, "flushLock is held during the fsync")
+
+			require.NoError(t, b.Put([]byte("key2"), []byte("value2")))
+			value, err := b.Get([]byte("key1"))
+			require.NoError(t, err)
+			require.Equal(t, []byte("value1"), value)
+
+			select {
+			case err := <-flushed:
+				t.Errorf("the flush closed the commit log during the fsync: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			return nil
+		},
+	}
+
+	require.True(t, b.flushAndSwitchIfThresholdsMet(func() bool { return false }))
+	require.NoError(t, <-flushed)
 }
