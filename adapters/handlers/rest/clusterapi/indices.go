@@ -20,7 +20,6 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -78,8 +77,6 @@ type indices struct {
 	regexpShard               *regexp.Regexp
 	regexpShardReinit         *regexp.Regexp
 
-	regexpAsyncReplicationTargetNode *regexp.Regexp
-
 	logger logrus.FieldLogger
 }
 
@@ -117,8 +114,6 @@ var (
 		`\/shards\/(` + sh + `)$`
 	urlPatternShardReinit = `\/indices\/(` + cl + `)` +
 		`\/shards\/(` + sh + `):reinit`
-	urlPatternAsyncReplicationTargetNode = `\/indices\/(` + cl + `)` +
-		`\/shards\/(` + sh + `)\/async-replication-target-node`
 )
 
 type shards interface {
@@ -169,12 +164,6 @@ type shards interface {
 		filePath string) (io.WriteCloser, error)
 	CreateShard(ctx context.Context, indexName, shardName string) error
 	ReInitShard(ctx context.Context, indexName, shardName string) error
-	// AddAsyncReplicationTargetNode See adapters/clients.RemoteIndex.AddAsyncReplicationTargetNode
-	AddAsyncReplicationTargetNode(ctx context.Context, indexName, shardName string,
-		targetNodeOverride additional.AsyncReplicationTargetNodeOverride, schemaVersion uint64) error
-	// RemoveAsyncReplicationTargetNode See adapters/clients.RemoteIndex.RemoveAsyncReplicationTargetNode
-	RemoveAsyncReplicationTargetNode(ctx context.Context, indexName, shardName string,
-		targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error
 }
 
 type db interface {
@@ -190,20 +179,19 @@ func NewIndices(shards shards, db db, auth auth, maintenanceModeEnabled func() b
 		regexpObjectsSearch:       regexp.MustCompile(urlPatternObjectsSearch),
 		regexpObjectsFind:         regexp.MustCompile(urlPatternObjectsFind),
 
-		regexpObjectsAggregations:        regexp.MustCompile(urlPatternObjectsAggregations),
-		regexpObject:                     regexp.MustCompile(urlPatternObject),
-		regexpReferences:                 regexp.MustCompile(urlPatternReferences),
-		regexpShardsQueueSize:            regexp.MustCompile(urlPatternShardsQueueSize),
-		regexpShardsStatus:               regexp.MustCompile(urlPatternShardsStatus),
-		regexpShardFiles:                 regexp.MustCompile(urlPatternShardFiles),
-		regexpShard:                      regexp.MustCompile(urlPatternShard),
-		regexpShardReinit:                regexp.MustCompile(urlPatternShardReinit),
-		regexpAsyncReplicationTargetNode: regexp.MustCompile(urlPatternAsyncReplicationTargetNode),
-		shards:                           shards,
-		db:                               db,
-		auth:                             auth,
-		maintenanceModeEnabled:           maintenanceModeEnabled,
-		logger:                           logger,
+		regexpObjectsAggregations: regexp.MustCompile(urlPatternObjectsAggregations),
+		regexpObject:              regexp.MustCompile(urlPatternObject),
+		regexpReferences:          regexp.MustCompile(urlPatternReferences),
+		regexpShardsQueueSize:     regexp.MustCompile(urlPatternShardsQueueSize),
+		regexpShardsStatus:        regexp.MustCompile(urlPatternShardsStatus),
+		regexpShardFiles:          regexp.MustCompile(urlPatternShardFiles),
+		regexpShard:               regexp.MustCompile(urlPatternShard),
+		regexpShardReinit:         regexp.MustCompile(urlPatternShardReinit),
+		shards:                    shards,
+		db:                        db,
+		auth:                      auth,
+		maintenanceModeEnabled:    maintenanceModeEnabled,
+		logger:                    logger,
 	}
 }
 
@@ -339,17 +327,6 @@ func (i *indices) indicesHandler() http.HandlerFunc {
 		case i.regexpShardReinit.MatchString(path):
 			if r.Method == http.MethodPut {
 				i.putShardReinit().ServeHTTP(w, r)
-				return
-			}
-			http.Error(w, "405 Method not Allowed", http.StatusMethodNotAllowed)
-			return
-		case i.regexpAsyncReplicationTargetNode.MatchString(path):
-			if r.Method == http.MethodPost {
-				i.postAddAsyncReplicationTargetNode().ServeHTTP(w, r)
-				return
-			}
-			if r.Method == http.MethodDelete {
-				i.deleteAsyncReplicationTargetNode().ServeHTTP(w, r)
 				return
 			}
 			http.Error(w, "405 Method not Allowed", http.StatusMethodNotAllowed)
@@ -1334,72 +1311,6 @@ func (i *indices) putShardReinit() http.Handler {
 
 		err := i.shards.ReInitShard(r.Context(), index, shard)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		w.WriteHeader(http.StatusNoContent)
-	})
-}
-
-func (i *indices) postAddAsyncReplicationTargetNode() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		args := i.regexpAsyncReplicationTargetNode.FindStringSubmatch(r.URL.Path)
-		if len(args) != 3 {
-			http.Error(w, "invalid URI", http.StatusBadRequest)
-			return
-		}
-
-		indexName, shardName := args[1], args[2]
-		schemaVersion, err := extractSchemaVersionFromUrlQuery(r.URL.Query())
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		var targetNodeOverride additional.AsyncReplicationTargetNodeOverride
-		if err := json.NewDecoder(r.Body).Decode(&targetNodeOverride); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		err = i.shards.AddAsyncReplicationTargetNode(r.Context(), indexName, shardName, targetNodeOverride, schemaVersion)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		w.WriteHeader(http.StatusOK)
-	})
-}
-
-func (i *indices) deleteAsyncReplicationTargetNode() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		args := i.regexpAsyncReplicationTargetNode.FindStringSubmatch(r.URL.Path)
-		if len(args) != 3 {
-			http.Error(w, "invalid URI", http.StatusBadRequest)
-			return
-		}
-
-		indexName, shardName := args[1], args[2]
-
-		var targetNodeOverride additional.AsyncReplicationTargetNodeOverride
-		if err := json.NewDecoder(r.Body).Decode(&targetNodeOverride); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		err := i.shards.RemoveAsyncReplicationTargetNode(r.Context(), indexName, shardName, targetNodeOverride)
-		if err != nil {
-			// There's no easy to have a re-usable error type via all our interfaces to reach the shard/index
-			if strings.Contains(err.Error(), "shard not found") {
-				http.Error(w, err.Error(), http.StatusNotFound)
-				return
-			}
-			if strings.Contains(err.Error(), fmt.Sprintf("local index %q not found", indexName)) {
-				http.Error(w, err.Error(), http.StatusNotFound)
-				return
-			}
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

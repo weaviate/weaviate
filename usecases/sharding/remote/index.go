@@ -117,11 +117,6 @@ type IndexClient interface {
 
 	PutFile(ctx context.Context, hostName, indexName, shardName, fileName string,
 		payload io.ReadSeekCloser) error
-
-	// AddAsyncReplicationTargetNode adds the async replication target node for a shard.
-	AddAsyncReplicationTargetNode(ctx context.Context, hostName, indexName, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride, schemaVersion uint64) error
-	// RemoveAsyncReplicationTargetNode removes the async replication target node for a shard.
-	RemoveAsyncReplicationTargetNode(ctx context.Context, hostName, indexName, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error
 }
 
 func (ri *Index) PutObject(ctx context.Context, shardName string,

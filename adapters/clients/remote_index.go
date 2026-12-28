@@ -45,14 +45,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/usagelimits"
 )
 
-const (
-	asyncReplicationTargetNodeEndpointPattern = "/indices/%s/shards/%s/async-replication-target-node"
-)
-
-func AsyncReplicationTargetNodeEndpoint(indexName, shardName string) string {
-	return fmt.Sprintf(asyncReplicationTargetNodeEndpointPattern, indexName, shardName)
-}
-
 type RemoteIndex struct {
 	retryClient
 }
@@ -777,80 +769,6 @@ func (c *RemoteIndex) ReInitShard(ctx context.Context,
 		return false, nil
 	}
 
-	return c.retry(ctx, MAX_RETRIES, try)
-}
-
-// AddAsyncReplicationTargetNode configures and starts async replication for the given
-// host with the specified override.
-func (c *RemoteIndex) AddAsyncReplicationTargetNode(
-	ctx context.Context,
-	hostName, indexName, shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-	schemaVersion uint64,
-) error {
-	body, err := clusterapi.IndicesPayloads.AsyncReplicationTargetNode.Marshal(targetNodeOverride)
-	if err != nil {
-		return fmt.Errorf("marshal target node override: %w", err)
-	}
-	value := []string{strconv.FormatUint(schemaVersion, 10)}
-	req, err := setupRequest(ctx, http.MethodPost, hostName,
-		AsyncReplicationTargetNodeEndpoint(indexName, shardName),
-		url.Values{replica.SchemaVersionKey: value}.Encode(),
-		bytes.NewReader(body),
-	)
-	if err != nil {
-		return fmt.Errorf("create http request: %w", err)
-	}
-	clusterapi.IndicesPayloads.AsyncReplicationTargetNode.SetContentTypeHeaderReq(req)
-
-	try := func(ctx context.Context) (bool, error) {
-		res, err := c.client.Do(req)
-		if err != nil {
-			return ctx.Err() == nil, fmt.Errorf("connect: %w", err)
-		}
-		defer res.Body.Close()
-
-		if code := res.StatusCode; code != http.StatusOK {
-			body, _ := io.ReadAll(res.Body)
-			return shouldRetry(code), fmt.Errorf("status code: %v body: (%s)", code, body)
-		}
-		return false, nil
-	}
-	return c.retry(ctx, MAX_RETRIES, try)
-}
-
-// RemoveAsyncReplicationTargetNode removes the given target node override for async replication.
-func (c *RemoteIndex) RemoveAsyncReplicationTargetNode(
-	ctx context.Context,
-	hostName, indexName, shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-) error {
-	body, err := clusterapi.IndicesPayloads.AsyncReplicationTargetNode.Marshal(targetNodeOverride)
-	if err != nil {
-		return fmt.Errorf("marshal target node override: %w", err)
-	}
-
-	req, err := setupRequest(ctx, http.MethodDelete, hostName,
-		AsyncReplicationTargetNodeEndpoint(indexName, shardName),
-		"", bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("create http request: %w", err)
-	}
-	clusterapi.IndicesPayloads.AsyncReplicationTargetNode.SetContentTypeHeaderReq(req)
-
-	try := func(ctx context.Context) (bool, error) {
-		res, err := c.client.Do(req)
-		if err != nil {
-			return ctx.Err() == nil, fmt.Errorf("connect: %w", err)
-		}
-		defer res.Body.Close()
-
-		if code := res.StatusCode; code != http.StatusNoContent {
-			body, _ := io.ReadAll(res.Body)
-			return shouldRetry(code), fmt.Errorf("status code: %v body: (%s)", code, body)
-		}
-		return false, nil
-	}
 	return c.retry(ctx, MAX_RETRIES, try)
 }
 

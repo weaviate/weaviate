@@ -374,7 +374,6 @@ func (f *Finder) localReadRoutingPlan(shardName string) (types.ReadRoutingPlan, 
 // and have some (but not all) of its fields set.
 func (f *Finder) CollectShardDifferences(ctx context.Context,
 	shardName string, ht hashtree.AggregatedHashTree, diffTimeoutPerNode time.Duration,
-	targetNodeOverrides []additional.AsyncReplicationTargetNodeOverride,
 ) (diffReader *ShardDifferenceReader, err error) {
 	routingPlan, err := f.localReadRoutingPlan(shardName)
 	if err != nil {
@@ -455,21 +454,8 @@ func (f *Finder) CollectShardDifferences(ctx context.Context,
 
 	ec := errorcompounder.New()
 
-	// If the caller provided a list of target node overrides, filter the replicas to only include
-	// the relevant overrides so that we only "push" updates to the specified nodes.
 	localNodeName := f.LocalNodeName()
-	var targetNodesToUse []string
-	if len(targetNodeOverrides) > 0 {
-		targetNodesToUse = make([]string, 0, len(targetNodeOverrides))
-		for _, override := range targetNodeOverrides {
-			if override.SourceNode == localNodeName && override.CollectionID == f.class && override.ShardID == shardName {
-				targetNodesToUse = append(targetNodesToUse, override.TargetNode)
-			}
-		}
-	} else {
-		targetNodesToUse = routingPlan.NodeNames()
-	}
-
+	targetNodesToUse := routingPlan.NodeNames()
 	replicaNodeNames := make([]string, 0, len(targetNodesToUse))
 	replicasHostAddrs := make([]string, 0, len(targetNodesToUse))
 	for _, replica := range targetNodesToUse {

@@ -102,10 +102,6 @@ type IndexIncomingRepo interface {
 	IncomingReleaseReplicaSnapshot(ctx context.Context, opID string) error
 	IncomingGetReplicaSnapshotFileMetadata(ctx context.Context, opID, relativeFilePath string) (file.FileMetadata, error)
 	IncomingGetReplicaSnapshotFile(ctx context.Context, opID, relativeFilePath string) (io.ReadCloser, error)
-	// IncomingAddAsyncReplicationTargetNode See adapters/clients.RemoteIndex.AddAsyncReplicationTargetNode
-	IncomingAddAsyncReplicationTargetNode(ctx context.Context, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error
-	// IncomingRemoveAsyncReplicationTargetNode See adapters/clients.RemoteIndex.RemoveAsyncReplicationTargetNode
-	IncomingRemoveAsyncReplicationTargetNode(ctx context.Context, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error
 
 	// IncomingStartChangeCapture activates a new change-capture log on the shard.
 	IncomingStartChangeCapture(ctx context.Context, shardName, opID string) error
@@ -396,31 +392,4 @@ func (rii *IndexIncoming) CountObjects(ctx context.Context, indexName, shardName
 	}
 
 	return index.IncomingCountObjects(ctx, shardName)
-}
-
-func (rii *IndexIncoming) AddAsyncReplicationTargetNode(
-	ctx context.Context,
-	indexName, shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-	schemaVersion uint64,
-) error {
-	index, err := rii.IndexForIncomingWrite(ctx, indexName, schemaVersion)
-	if err != nil {
-		return fmt.Errorf("local index %q not found: %w", indexName, err)
-	}
-
-	return index.IncomingAddAsyncReplicationTargetNode(ctx, shardName, targetNodeOverride)
-}
-
-func (rii *IndexIncoming) RemoveAsyncReplicationTargetNode(
-	ctx context.Context,
-	indexName, shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-) error {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return fmt.Errorf("local index %q not found", indexName)
-	}
-
-	return index.IncomingRemoveAsyncReplicationTargetNode(ctx, shardName, targetNodeOverride)
 }
