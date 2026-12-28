@@ -22,11 +22,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/storagestate"
+	dynamicent "github.com/weaviate/weaviate/entities/vectorindex/dynamic"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
@@ -79,16 +81,24 @@ var statusShardConfigs = []statusShardConfig{
 	{name: "lazy shard, collector on", lazy: true, collector: true},
 }
 
-// nodeStatusFixture returns the only shard of an index built as c says, cold when lazy.
-func nodeStatusFixture(t *testing.T, c statusShardConfig) (*Index, string, ShardLike) {
+// nodeStatusFixture returns the only shard of an index built as c says, cold when lazy, with a dynamic vector index if asked.
+func nodeStatusFixture(t *testing.T, c statusShardConfig, dynamicIndex bool) (*Index, string, ShardLike) {
 	t.Helper()
+	opts := []func(*Config){func(cfg *Config) {
+		cfg.EnableLazyLoadShards = boolPtr(c.lazy)
+		cfg.AsyncIndexingEnabled = dynamicIndex
+	}}
 	if c.collector {
-		f := newUnloadFixture(t)
-		return f.index, f.name, f.lazy
+		opts = append(opts, withShardUnloader(newFakeShardUnloader()))
 	}
-	f := newAddPropertyLazyFixture(t, "StatusPin", singleShardState(),
-		func(cfg *Config) { cfg.EnableLazyLoadShards = boolPtr(c.lazy) })
-	require.Nil(t, f.index.Config.ShardUnloader)
+	f := newClassLazyFixture(t, func() *models.Class {
+		class := newClassWithWarmProp("StatusPin")
+		if dynamicIndex {
+			class.VectorIndexType, class.VectorIndexConfig = "dynamic", dynamicent.NewDefaultUserConfig()
+		}
+		return class
+	}, singleShardState(), opts...)
+	require.Equal(t, c.collector, f.index.Config.ShardUnloader != nil)
 	var name string
 	var shard ShardLike
 	require.NoError(t, f.index.shards.Range(func(n string, s ShardLike) error {
@@ -136,17 +146,33 @@ func TestShardNodeStatusNeverWaits(t *testing.T) {
 		})
 	}
 	for _, tt := range []struct {
-		name                                     string
-		load, lazyOnly, recovering, listedBefore bool
-		hold                                     holder
-		wantLoaded                               bool
-		want                                     storagestate.Status
+		name                                              string
+		load, lazyOnly, recovering, listedBefore, dynamic bool
+		hold                                              holder
+		wantLoaded                                        bool
+		wantCount                                         int64
+		want                                              storagestate.Status
 	}{
 		{
 			name: "create lock held on a loaded shard", load: true, wantLoaded: true, want: storagestate.StatusReady,
 			hold: func(t *testing.T, index *Index, name string, _ *LazyLoadShard) func() {
 				index.shardCreateLocks.Lock(name)
 				return func() { index.shardCreateLocks.Unlock(name) }
+			},
+		},
+		{
+			name: "dynamic index write lock held on a loaded shard", load: true, dynamic: true,
+			wantLoaded: true, wantCount: 2, want: storagestate.StatusReady,
+			hold: func(t *testing.T, index *Index, name string, _ *LazyLoadShard) func() {
+				putFlushed(t, index, name, 2)
+				var locker sync.Locker
+				require.NoError(t, loadedInner(t, index.shards.Load(name)).ForEachVectorIndex(func(_ string, v VectorIndex) error {
+					require.True(t, common.IsDynamic(v.Type()))
+					locker = v.(sync.Locker)
+					return nil
+				}))
+				locker.Lock()
+				return locker.Unlock
 			},
 		},
 		{
@@ -196,7 +222,7 @@ func TestShardNodeStatusNeverWaits(t *testing.T) {
 				continue
 			}
 			t.Run(tt.name+", "+c.name, func(t *testing.T) {
-				index, name, shard := nodeStatusFixture(t, c)
+				index, name, shard := nodeStatusFixture(t, c, tt.dynamic)
 				lazy, _ := shard.(*LazyLoadShard)
 				if tt.load {
 					loadedInner(t, shard)
@@ -219,6 +245,8 @@ func TestShardNodeStatusNeverWaits(t *testing.T) {
 				}
 
 				require.Equal(t, tt.wantLoaded, status.Loaded)
+				require.Equal(t, tt.wantCount, status.ObjectCount)
+				require.False(t, status.Compressed)
 				require.Equal(t, tt.want.String(), status.VectorIndexingStatus)
 				if lazy != nil {
 					require.Equal(t, tt.load, lazy.currentShard() != nil)
@@ -329,7 +357,7 @@ func TestShardNodeStatusReadsTheLiveShardUnpinned(t *testing.T) {
 				continue
 			}
 			t.Run(tt.name+", "+c.name, func(t *testing.T) {
-				index, name, shard := nodeStatusFixture(t, c)
+				index, name, shard := nodeStatusFixture(t, c, false)
 				putFlushed(t, index, name, 2)
 				inner := loadedInner(t, shard)
 				lazy, _ := shard.(*LazyLoadShard)

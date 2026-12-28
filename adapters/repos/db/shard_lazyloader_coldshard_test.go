@@ -145,17 +145,24 @@ func newLazyLoadRepoWithConfig(t *testing.T, shardState *sharding.State,
 
 func newAddPropertyLazyFixture(t *testing.T, className string, shardState *sharding.State, opts ...func(*Config)) *addPropertyLazyFixture {
 	t.Helper()
+	return newClassLazyFixture(t, func() *models.Class { return newClassWithWarmProp(className) }, shardState, opts...)
+}
+
+// newClassLazyFixture is newAddPropertyLazyFixture for the class newClass returns on each call.
+func newClassLazyFixture(t *testing.T, newClass func() *models.Class, shardState *sharding.State, opts ...func(*Config)) *addPropertyLazyFixture {
+	t.Helper()
 	ctx := testCtx()
 	repo, migrator, schemaGetter := newLazyLoadRepo(t, shardState, opts...)
 	t.Cleanup(func() { repo.Shutdown(context.Background()) })
 
-	require.NoError(t, migrator.AddClass(ctx, newClassWithWarmProp(className)))
+	class := newClass()
+	require.NoError(t, migrator.AddClass(ctx, class))
 	// Serve a distinct class object from getClass() so that only the code path
 	// that re-reads the schema at load sees a property added after AddClass.
-	schemaClass := newClassWithWarmProp(className)
+	schemaClass := newClass()
 	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{schemaClass}}}
 
-	index := repo.GetIndex(context.Background(), schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(class.Class))
 	require.NotNil(t, index)
 
 	return &addPropertyLazyFixture{migrator: migrator, index: index, schemaClass: schemaClass}
