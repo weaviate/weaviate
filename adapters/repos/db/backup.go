@@ -28,6 +28,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/diskio"
@@ -882,7 +883,8 @@ func appendFilesBelow(files []string, dir, rootPath string) ([]string, error) {
 // listInactiveLSMFiles walks the LSM directory of an INACTIVE shard, collecting all
 // stable files. Unlike the ACTIVE path, .wal files are included because an INACTIVE
 // shard's Bucket.Shutdown may have used flushWAL rather than flush, leaving
-// data only in the WAL.
+// data only in the WAL, and so is the merged segment of a compaction a crash
+// interrupted, which the next load adopts.
 func listInactiveLSMFiles(lsmDir, rootPath string) ([]string, error) {
 	entries, err := os.ReadDir(lsmDir)
 	if err != nil {
@@ -939,7 +941,7 @@ func listInactiveLSMFiles(lsmDir, rootPath string) ([]string, error) {
 			if be.IsDir() {
 				continue
 			}
-			if filepath.Ext(be.Name()) == tmpExt {
+			if filepath.Ext(be.Name()) == tmpExt && !lsmkv.IsInterruptedCompaction(be.Name()) {
 				continue
 			}
 			files = append(files, filepath.Join(basePath, be.Name()))
