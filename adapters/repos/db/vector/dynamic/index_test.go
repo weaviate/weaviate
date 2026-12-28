@@ -1663,3 +1663,40 @@ func TestDynamicUpgradedIndexDropsNodeIDBeyondDocIDCounter(t *testing.T) {
 		assert.Zero(t, st.Size(), "commit log must be truncated before the out-of-limit record")
 	}
 }
+
+type compressedIndex struct{ VectorIndex }
+
+func (compressedIndex) Compressed() bool { return true }
+
+func TestDynamicTryCompressed(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		lock   func(*dynamic) func()
+		wantOK bool
+	}{
+		{name: "free", lock: func(*dynamic) func() { return func() {} }, wantOK: true},
+		{name: "read lock held", lock: func(d *dynamic) func() { d.RLock(); return d.RUnlock }, wantOK: true},
+		{name: "write lock held", lock: func(d *dynamic) func() { d.Lock(); return d.Unlock }},
+	} {
+		for _, compressed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, compressed %t", tt.name, compressed), func(t *testing.T) {
+				rootPath := t.TempDir()
+				meta, err := shardmeta.Open(rootPath, time.Second)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, meta.Close()) })
+				dyn := newDynamicForDrop(t, meta, rootPath, "a")
+				if compressed {
+					dyn.index = compressedIndex{dyn.index}
+				}
+				require.Equal(t, compressed, dyn.Compressed())
+
+				unlock := tt.lock(dyn)
+				got, ok := dyn.TryCompressed()
+				unlock()
+
+				require.Equal(t, tt.wantOK, ok)
+				require.Equal(t, tt.wantOK && compressed, got)
+			})
+		}
+	}
+}

@@ -495,13 +495,22 @@ func (i *Index) readReplicationDetails() (replicationFactor int64, replicaCounts
 	return replicationFactor, replicaCounts
 }
 
+// isAnyVectorIndexCompressed counts an index whose lock a teardown or an upgrade holds as uncompressed rather than wait for it.
 func isAnyVectorIndexCompressed(shard ShardLike) bool {
 	var compressed bool
 	shard.ForEachVectorIndex(func(_ string, index VectorIndex) error {
-		compressed = compressed || index.Compressed()
+		compressed = compressed || vectorIndexCompressedNoWait(index)
 		return nil
 	})
 	return compressed
+}
+
+func vectorIndexCompressedNoWait(index VectorIndex) bool {
+	if try, ok := index.(interface{ TryCompressed() (bool, bool) }); ok {
+		compressed, _ := try.TryCompressed()
+		return compressed
+	}
+	return index.Compressed()
 }
 
 func (db *DB) GetNodeStatistics(ctx context.Context) ([]*models.Statistics, error) {
