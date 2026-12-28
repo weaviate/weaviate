@@ -220,6 +220,11 @@ func (i *Index) backfillObjectCount(ctx context.Context, name string, waitUntil 
 	if i.unloadedShardIsEmpty(name) {
 		return 0, true, nil
 	}
+	if m := i.db.memMonitor; m != nil {
+		if err := m.CheckMappingAndReserve(3, int(lsmkv.FlushAfterDirtyDefault.Seconds())); err != nil {
+			return 0, false, nil
+		}
+	}
 
 	s, closeShard, err := i.openUnloadedShard(ctx, i.getClass(), name, nil)
 	if err != nil {
@@ -248,13 +253,6 @@ func (i *Index) mayOpenUnloadedShard(name string) bool {
 	if state, err := i.namespaceState(); err != nil || !namespaces.ShardsShouldBeOpen(state) {
 		return false
 	}
-	if _, held := i.heldForMovement(name); held {
-		return false
-	}
-	if m := i.db.memMonitor; m != nil {
-		if err := m.CheckMappingAndReserve(3, int(lsmkv.FlushAfterDirtyDefault.Seconds())); err != nil {
-			return false
-		}
-	}
-	return true
+	_, held := i.heldForMovement(name)
+	return !held
 }

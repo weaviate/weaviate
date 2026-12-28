@@ -50,6 +50,7 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/flat"
 	"github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
+	"github.com/weaviate/weaviate/usecases/memwatch"
 	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/replica/hashtree"
 )
@@ -1363,6 +1364,19 @@ func testBackfillObjectCount(t *testing.T, walReuse int64) {
 		require.Zero(t, count)
 		_, err = os.Stat(shardPath(idx.path(), "never-created"))
 		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("only a shard it opens takes memory mappings", func(t *testing.T) {
+		t.Setenv("MAX_MEMORY_MAPPINGS", "0")
+		monitor := idx.db.memMonitor
+		idx.db.memMonitor = memwatch.NewMonitor(func() int64 { return 0 }, func(int64) int64 { return 100 }, 1.0)
+		defer func() { idx.db.memMonitor = monitor }()
+
+		count, ok, err := idx.backfillObjectCount(ctx, "never-created", time.Now().Add(time.Minute))
+		require.NoError(t, err)
+		require.True(t, ok, "an empty shard needs no mappings")
+		require.Zero(t, count)
+		requireNotBackfilled(t)
 	})
 }
 
