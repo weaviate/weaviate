@@ -196,6 +196,8 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 		}
 	}
 
+	sent, _ := cls.ShardingConfig.(map[string]any)
+	_, countSent := sent["desiredCount"]
 	if err := h.parser.ParseClass(cls); err != nil {
 		return nil, 0, err
 	}
@@ -227,10 +229,21 @@ func (h *Handler) AddClass(ctx context.Context, principal *models.Principal,
 		return nil, 0, err
 	}
 	shardingCfg := cls.ShardingConfig.(shardingcfg.Config)
-	if h.config.Namespaces.Enabled && !schema.MultiTenancyEnabled(cls) {
-		// A namespaced class has one shard, and InitState puts its replicas on
-		// the first factor nodes namespaceCandidates returned.
-		shardingCfg.DesiredCount = 1
+	if !schema.MultiTenancyEnabled(cls) {
+		if h.config.Namespaces.Enabled {
+			// A namespaced class has one shard, and InitState puts its replicas on
+			// the first factor nodes namespaceCandidates returned.
+			shardingCfg.DesiredCount = 1
+		} else if !countSent && h.parser.defaultShardingCount.Get() <= 0 {
+			// One shard per storage node, also for those that are down. They go on the
+			// live nodes if those are enough, so that the class works right away.
+			shardingCfg.DesiredCount = max(1, len(candidates))
+			names := h.clusterState.AllNames()
+			live := slices.DeleteFunc(slices.Clone(candidates), func(node string) bool { return !slices.Contains(names, node) })
+			if int64(len(live)) >= max(1, cls.ReplicationConfig.Factor) {
+				candidates = live
+			}
+		}
 		shardingCfg.DesiredVirtualCount = shardingCfg.DesiredCount * shardingCfg.VirtualPerPhysical
 		shardingCfg.ActualCount = shardingCfg.DesiredCount
 		shardingCfg.ActualVirtualCount = shardingCfg.DesiredVirtualCount
@@ -618,6 +631,19 @@ func ReplaceClassInternal(h *Handler, ctx context.Context, className string, upd
 	return h.updateClass(ctx, className, updated, origin, nil)
 }
 
+// keepShardSettings fills the shard settings updated leaves out, which can't
+// change. It runs before the RAFT proposal, so nodes of all versions agree.
+func keepShardSettings(stored, updated *models.Class) {
+	cfg, ok := stored.ShardingConfig.(shardingcfg.Config)
+	sent, isMap := updated.ShardingConfig.(map[string]any)
+	if !ok || (!isMap && updated.ShardingConfig != nil) {
+		return
+	}
+	filled := map[string]any{"desiredCount": cfg.DesiredCount, "virtualPerPhysical": cfg.VirtualPerPhysical}
+	maps.Copy(filled, sent)
+	updated.ShardingConfig = filled
+}
+
 func (h *Handler) updateClass(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin, fields []string) error {
 	cur := h.schemaReader.ReadOnlyClass(className)
 
@@ -660,6 +686,9 @@ func (h *Handler) updateClass(ctx context.Context, className string, updated *mo
 		updated.ObjectTTLConfig = ttlConfig
 	}
 
+	if cur != nil {
+		keepShardSettings(cur, updated)
+	}
 	if err := h.parser.ParseClass(updated); err != nil {
 		return err
 	}
