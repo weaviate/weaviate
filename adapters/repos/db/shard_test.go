@@ -16,6 +16,7 @@ package db
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -1258,6 +1259,31 @@ func testSavedObjectCount(t *testing.T, walReuse int64) {
 			segment := path.Join(shardPathLSM(idx.path(), shard.name), helpers.ObjectsBucketLSM, file)
 			require.NoError(t, os.WriteFile(segment, []byte{1}, 0o644))
 			requireNotSaved(t)
+		})
+	}
+}
+
+// A count at load that panics on a corrupt segment leaves the count unknown
+// instead of failing the load.
+func TestRecoverPanic(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count func() (int, error)
+		want  int
+		err   string
+	}{
+		{name: "a count", count: func() (int, error) { return 7, nil }, want: 7},
+		{name: "an error", count: func() (int, error) { return 0, errors.New("unreadable") }, err: "unreadable"},
+		{name: "a panic", count: func() (int, error) { panic("index out of range") }, err: "panic: index out of range"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := recoverPanic(tc.count)
+			if tc.err != "" {
+				require.EqualError(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, n)
 		})
 	}
 }

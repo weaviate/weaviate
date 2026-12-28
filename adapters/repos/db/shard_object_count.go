@@ -70,7 +70,9 @@ func (s *Shard) seedLiveObjects(ctx context.Context) error {
 	if err := os.Remove(objectCountPath(s.index.path(), s.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove the saved object count: %w", err)
 	}
-	count, err := s.store.Bucket(helpers.ObjectsBucketLSM).Count(context.WithoutCancel(ctx))
+	count, err := recoverPanic(func() (int, error) {
+		return s.store.Bucket(helpers.ObjectsBucketLSM).Count(context.WithoutCancel(ctx))
+	})
 	if err != nil {
 		s.index.logger.WithField("shard", s.name).
 			Warnf("count objects at load, the shard's object count is unknown until it loads again: %v", err)
@@ -78,6 +80,17 @@ func (s *Shard) seedLiveObjects(ctx context.Context) error {
 	}
 	s.liveObjects.seed(int64(count))
 	return nil
+}
+
+// recoverPanic is count's result, with a panic as its error: a corrupt
+// segment makes a lookup panic, which must not fail a load that only counts.
+func recoverPanic(count func() (int, error)) (n int, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v", p)
+		}
+	}()
+	return count()
 }
 
 // saveObjectCount is the objects bucket's shutdown hook: it runs once the
