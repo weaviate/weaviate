@@ -199,16 +199,18 @@ func requireRefused(t *testing.T, call func() error, alsoContains ...string) {
 	}, 30*time.Second, 200*time.Millisecond, "the refusal never reached the node the request went to")
 }
 
-// requireRESTRefusedAs is requireRESTRefused with the status pinned. Use it where
-// the status is what separates this gate's refusal from another layer's.
-func requireRESTRefusedAs(t *testing.T, wantStatus int, call func() (int, map[string]any)) {
+// requireRESTRefusedAs is requireRESTRefused with the status and every
+// alsoContains pinned. Pass gateCode where the shard guard answers wantStatus too.
+func requireRESTRefusedAs(t *testing.T, wantStatus int, call func() (int, map[string]any), alsoContains ...string) {
 	t.Helper()
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		status, body := call()
 		if !assert.Equal(c, wantStatus, status, "body: %v", body) {
 			return
 		}
-		assert.Contains(c, restErrMessage(body), "suspended")
+		for _, want := range append([]string{"suspended"}, alsoContains...) {
+			assert.Contains(c, restErrMessage(body), want)
+		}
 	}, 30*time.Second, 200*time.Millisecond, "the refusal never reached the node the request went to")
 }
 
