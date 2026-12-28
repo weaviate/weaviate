@@ -655,7 +655,8 @@ function run_acceptance_lsmkv() {
     echo "This test runs without the race detector because it asserts performance"
     cd 'test/acceptance_lsmkv'
     for pkg in $(go list ./...); do
-      if ! go test -timeout=15m -count 1 "$pkg"; then
+      # -v prints a passing test's logs, which hold the measured latencies
+      if ! go test -v -timeout=15m -count 1 "$pkg"; then
         echo "Test for $pkg failed" >&2
         return 1
       fi
