@@ -16,9 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -753,7 +751,6 @@ func scannableShards(t *testing.T, shardNames []string,
 		shard.EXPECT().ForEachVectorIndex(mock.Anything).Return(nil).Maybe()
 		shard.EXPECT().getAsyncReplicationStats(mock.Anything).Return(nil).Maybe()
 		shard.EXPECT().Shutdown(mock.Anything).Return(nil).Maybe()
-		shard.EXPECT().preventShutdown().Return(func() {}, nil).Maybe()
 		shard.EXPECT().ObjectCountAsync(mock.Anything).RunAndReturn(func(ctx context.Context) (int64, error) {
 			first := scanned.Add(1) == 1
 			if blocking && first {
@@ -927,12 +924,7 @@ func TestNodeStatusScanDoesNotDeadlockAPendingCloseLockWriter(t *testing.T) {
 	selector, ok := repo.nodeSelector.(*cluster.MockNodeSelector)
 	require.True(t, ok)
 	selector.EXPECT().ClusterHealthScore().Return(0).Maybe()
-	var deadlocked atomic.Bool
-	t.Cleanup(func() {
-		if !deadlocked.Load() {
-			require.NoError(t, repo.Shutdown(context.Background()))
-		}
-	})
+	t.Cleanup(func() { require.NoError(t, repo.Shutdown(context.Background())) })
 	class := newClassWithWarmProp("NodesCloseLock")
 	require.NoError(t, migrator.AddClass(testCtx(), class))
 	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}
@@ -948,56 +940,9 @@ func TestNodeStatusScanDoesNotDeadlockAPendingCloseLockWriter(t *testing.T) {
 	require.Greater(t, len(names), 1)
 
 	idx.shardCreateLocks.Lock(names[0])
-	var unlock sync.Once
-	release := func() { unlock.Do(func() { idx.shardCreateLocks.Unlock(names[0]) }) }
-	defer release()
-	scanDone, writeDone := make(chan error, 1), make(chan error, 1)
-	enterrors.GoWrapper(func() {
-		_, err := repo.LocalNodeStatus(testCtx(), "", "", verbosity.OutputVerbose)
-		scanDone <- err
-	}, idx.logger)
-	require.Eventually(t, func() bool {
-		return goroutineParkedIn("(*Index).nodeStatusShard(", "(*KeyRWLocker).RLock(")
-	}, 10*time.Second, time.Millisecond)
-	enterrors.GoWrapper(func() {
-		idx.closeLock.Lock()
-		defer idx.closeLock.Unlock()
-		writeDone <- nil
-	}, idx.logger)
-	require.Eventually(t, func() bool {
-		if idx.closeLock.TryRLock() {
-			idx.closeLock.RUnlock()
-			return false
-		}
-		return true
-	}, 10*time.Second, time.Millisecond)
+	_, scanErr := repo.LocalNodeStatus(testCtx(), "", "", verbosity.OutputVerbose)
+	idx.shardCreateLocks.Unlock(names[0])
 
-	release()
-	for name, done := range map[string]chan error{"scan": scanDone, "writer": writeDone} {
-		select {
-		case err := <-done:
-			require.NoError(t, err, name)
-		case <-time.After(10 * time.Second):
-			deadlocked.Store(true)
-			t.Fatalf("%s deadlocked on closeLock", name)
-		}
-	}
-}
-
-func goroutineParkedIn(frames ...string) bool {
-	buf := make([]byte, 1<<22)
-	n := runtime.Stack(buf, true)
-	for ; n == len(buf); n = runtime.Stack(buf, true) {
-		buf = make([]byte, 2*len(buf))
-	}
-	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
-		parked := true
-		for _, frame := range frames {
-			parked = parked && strings.Contains(g, frame)
-		}
-		if parked {
-			return true
-		}
-	}
-	return false
+	require.NoError(t, scanErr)
+	require.NoError(t, idx.IncomingReinitShard(testCtx(), names[len(names)-1]))
 }

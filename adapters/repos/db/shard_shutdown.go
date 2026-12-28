@@ -590,6 +590,11 @@ func (s *Shard) shutOrDropped() bool {
 	return s.shut.Load() || (s.shutCtx != nil && s.shutCtx.Err() != nil)
 }
 
+// shutOrDropRequested reports a teardown or drop that started; both flags only go true.
+func (s *Shard) shutOrDropRequested() bool {
+	return s.shut.Load() || s.dropRequested.Load()
+}
+
 // teardownFinished reports that a shutdown has run to completion. shut alone
 // only says one has started: performShutdown sets it before flushing anything
 // and holds shutdownLock for writing until the store is closed, so taking the
