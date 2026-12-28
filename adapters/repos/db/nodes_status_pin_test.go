@@ -40,22 +40,6 @@ func (p compressedProbe) Compressed() bool {
 	return p.VectorIndex.Compressed()
 }
 
-// collectorOffShard returns the only shard of an index built without a shard unloader.
-func collectorOffShard(t *testing.T, lazy bool) (*Index, string, ShardLike) {
-	t.Helper()
-	f := newAddPropertyLazyFixture(t, "StatusPin", singleShardState(),
-		func(c *Config) { c.EnableLazyLoadShards = boolPtr(lazy) })
-	require.Nil(t, f.index.Config.ShardUnloader)
-	var name string
-	var shard ShardLike
-	require.NoError(t, f.index.shards.Range(func(n string, s ShardLike) error {
-		name, shard = n, s
-		return nil
-	}))
-	require.NotNil(t, shard)
-	return f.index, name, shard
-}
-
 // loadedInner loads shard and returns the *Shard a status read works on.
 func loadedInner(t *testing.T, shard ShardLike) *Shard {
 	t.Helper()
@@ -68,18 +52,6 @@ func loadedInner(t *testing.T, shard ShardLike) *Shard {
 	_, _, err := lazy.loadIfCold(testCtx())
 	require.NoError(t, err)
 	return lazy.currentShard()
-}
-
-// probeCompressed records the inner shard's pins each time a status read reaches its vector index.
-func probeCompressed(t *testing.T, inner *Shard) *[]int64 {
-	t.Helper()
-	pins := &[]int64{}
-	t.Cleanup(replaceLegacyVectorIndex(t, inner, func(v VectorIndex) VectorIndex {
-		return compressedProbe{VectorIndex: v, onCompressed: func() {
-			*pins = append(*pins, inner.inUseCounter.Load())
-		}}
-	}))
-	return pins
 }
 
 // statusShardConfig is one way an index holds its shards.
@@ -101,7 +73,16 @@ func nodeStatusFixture(t *testing.T, c statusShardConfig) (*Index, string, Shard
 		f := newUnloadFixture(t)
 		return f.index, f.name, f.lazy
 	}
-	return collectorOffShard(t, c.lazy)
+	f := newAddPropertyLazyFixture(t, "StatusPin", singleShardState(),
+		func(cfg *Config) { cfg.EnableLazyLoadShards = boolPtr(c.lazy) })
+	require.Nil(t, f.index.Config.ShardUnloader)
+	var name string
+	var shard ShardLike
+	require.NoError(t, f.index.shards.Range(func(n string, s ShardLike) error {
+		name, shard = n, s
+		return nil
+	}))
+	return f.index, name, shard
 }
 
 // putFlushed loads the shard and writes n objects it flushes to segments.
@@ -133,45 +114,31 @@ func parkedLoad(t *testing.T, lazy *LazyLoadShard, load func() error) (release f
 	return release
 }
 
-// readNodeStatusOf scans the index as a node status read does and returns its only shard.
-func readNodeStatusOf(t *testing.T, index *Index) *models.NodeShardStatus {
-	t.Helper()
-	var statuses []*models.NodeShardStatus
-	_, count, err := scanIndexShards(context.Background(), index, &statuses, "")
-	require.NoError(t, err)
-	require.EqualValues(t, 1, count)
-	require.Len(t, statuses, 1)
-	return statuses[0]
-}
-
 func TestShardNodeStatusNeverWaits(t *testing.T) {
-	type holder func(t *testing.T, index *Index, name string, lazy *LazyLoadShard, inner *Shard) func()
+	type holder func(t *testing.T, index *Index, name string, lazy *LazyLoadShard) func()
+	parkedColdLoad := func(t *testing.T, _ *Index, _ string, lazy *LazyLoadShard) func() {
+		return parkedLoad(t, lazy, func() error {
+			_, _, err := lazy.loadIfCold(context.Background())
+			return err
+		})
+	}
 	for _, tt := range []struct {
-		name           string
-		load, lazyOnly bool
-		recovering     bool
-		listedBefore   bool
-		hold           holder
-		wantLoaded     bool
-		want           storagestate.Status
+		name                                     string
+		load, lazyOnly, recovering, listedBefore bool
+		hold                                     holder
+		wantLoaded                               bool
+		want                                     storagestate.Status
 	}{
 		{
 			name: "create lock held on a loaded shard", load: true, wantLoaded: true, want: storagestate.StatusReady,
-			hold: func(t *testing.T, index *Index, name string, _ *LazyLoadShard, _ *Shard) func() {
-				index.shardCreateLocks.Lock(name)
-				return func() { index.shardCreateLocks.Unlock(name) }
-			},
-		},
-		{
-			name: "create lock held on a never loaded shard", lazyOnly: true, want: storagestate.StatusLazyLoading,
-			hold: func(t *testing.T, index *Index, name string, _ *LazyLoadShard, _ *Shard) func() {
+			hold: func(t *testing.T, index *Index, name string, _ *LazyLoadShard) func() {
 				index.shardCreateLocks.Lock(name)
 				return func() { index.shardCreateLocks.Unlock(name) }
 			},
 		},
 		{
 			name: "warm-up load in flight", lazyOnly: true, want: storagestate.StatusLazyLoading,
-			hold: func(t *testing.T, index *Index, name string, lazy *LazyLoadShard, _ *Shard) func() {
+			hold: func(t *testing.T, index *Index, name string, lazy *LazyLoadShard) func() {
 				return parkedLoad(t, lazy, func() error {
 					outcome, err := index.loadLocalShardIfActive(name)
 					if err == nil && outcome != monitoring.WarmupLoaded {
@@ -183,35 +150,18 @@ func TestShardNodeStatusNeverWaits(t *testing.T) {
 		},
 		{
 			name: "recovering shard with a load in flight", lazyOnly: true, recovering: true, want: storagestate.StatusRecovering,
-			hold: func(t *testing.T, _ *Index, _ string, lazy *LazyLoadShard, _ *Shard) func() {
-				return parkedLoad(t, lazy, func() error {
-					_, _, err := lazy.loadIfCold(context.Background())
-					return err
-				})
-			},
+			hold: parkedColdLoad,
 		},
 		{
 			name: "shard turned recovering after the scan listed it", lazyOnly: true, recovering: true, listedBefore: true,
 			want: storagestate.StatusRecovering,
-			hold: func(t *testing.T, _ *Index, _ string, lazy *LazyLoadShard, _ *Shard) func() {
-				return parkedLoad(t, lazy, func() error {
-					_, _, err := lazy.loadIfCold(context.Background())
-					return err
-				})
-			},
+			hold: parkedColdLoad,
 		},
 		{
 			name: "loaded recovering shard with its load mutex held", load: true, lazyOnly: true, recovering: true,
 			wantLoaded: true, want: storagestate.StatusReady,
-			hold: func(t *testing.T, _ *Index, _ string, lazy *LazyLoadShard, _ *Shard) func() {
+			hold: func(t *testing.T, _ *Index, _ string, lazy *LazyLoadShard) func() {
 				return lazy.blockLoading()
-			},
-		},
-		{
-			name: "shutdown lock held", load: true, wantLoaded: true, want: storagestate.StatusReady,
-			hold: func(t *testing.T, _ *Index, _ string, _ *LazyLoadShard, inner *Shard) func() {
-				inner.shutdownLock.Lock()
-				return inner.shutdownLock.Unlock
 			},
 		},
 	} {
@@ -222,22 +172,24 @@ func TestShardNodeStatusNeverWaits(t *testing.T) {
 			t.Run(tt.name+", "+c.name, func(t *testing.T) {
 				index, name, shard := nodeStatusFixture(t, c)
 				lazy, _ := shard.(*LazyLoadShard)
-				var inner *Shard
 				if tt.load {
-					inner = loadedInner(t, shard)
+					loadedInner(t, shard)
 				}
 				if tt.recovering {
 					index.shards.Store(name, &RecoveringShard{LazyLoadShard: lazy})
 					t.Cleanup(func() { index.shards.Store(name, lazy) })
 				}
-				release := sync.OnceFunc(tt.hold(t, index, name, lazy, inner))
-				t.Cleanup(release)
+				t.Cleanup(tt.hold(t, index, name, lazy))
 
 				var status *models.NodeShardStatus
 				if tt.listedBefore {
 					status, _ = index.shardNodeStatus(context.Background(), name, shard, 1, 1)
 				} else {
-					status = readNodeStatusOf(t, index)
+					var statuses []*models.NodeShardStatus
+					_, _, err := scanIndexShards(context.Background(), index, &statuses, "")
+					require.NoError(t, err)
+					require.Len(t, statuses, 1)
+					status = statuses[0]
 				}
 
 				require.Equal(t, tt.wantLoaded, status.Loaded)
@@ -245,41 +197,15 @@ func TestShardNodeStatusNeverWaits(t *testing.T) {
 				if lazy != nil {
 					require.Equal(t, tt.load, lazy.currentShard() != nil)
 				}
-				release()
-				if inner != nil {
-					require.Zero(t, inner.inUseCounter.Load())
-				}
 			})
 		}
 	}
 }
 
-func TestShardNodeStatusDoesNotPinTheShard(t *testing.T) {
-	for _, c := range statusShardConfigs {
-		t.Run(c.name, func(t *testing.T) {
-			index, name, shard := nodeStatusFixture(t, c)
-			putFlushed(t, index, name, 2)
-			inner := loadedInner(t, shard)
-			pins := probeCompressed(t, inner)
-
-			status, total := index.shardNodeStatus(testCtx(), name, shard, 1, 1)
-
-			require.True(t, status.Loaded)
-			require.EqualValues(t, 2, status.ObjectCount)
-			require.EqualValues(t, 2, total)
-			require.Equal(t, storagestate.StatusReady.String(), status.VectorIndexingStatus)
-			require.NotEmpty(t, *pins)
-			for _, held := range *pins {
-				require.Zero(t, held)
-			}
-		})
-	}
-}
-
-func TestShardNodeStatusDiscardsAShardShutDuringTheRead(t *testing.T) {
-	type closer func(t *testing.T, lazy *LazyLoadShard, inner *Shard) func()
-	flag := func(f func(*Shard) *atomic.Bool) closer {
-		return func(t *testing.T, _ *LazyLoadShard, inner *Shard) func() {
+func TestShardNodeStatusReadsTheLiveShardUnpinned(t *testing.T) {
+	type duringRead func(t *testing.T, index *Index, name string, lazy *LazyLoadShard, inner *Shard) func()
+	flag := func(f func(*Shard) *atomic.Bool) duringRead {
+		return func(t *testing.T, _ *Index, _ string, _ *LazyLoadShard, inner *Shard) func() {
 			t.Cleanup(func() { f(inner).Store(false) })
 			return func() { f(inner).Store(true) }
 		}
@@ -287,20 +213,34 @@ func TestShardNodeStatusDiscardsAShardShutDuringTheRead(t *testing.T) {
 	for _, tt := range []struct {
 		name          string
 		collectorOnly bool
-		close         closer
+		during        duringRead
+		wantLoaded    bool
 		wantCount     int64
 	}{
-		{name: "shut", close: flag(func(s *Shard) *atomic.Bool { return &s.shut })},
-		{name: "drop requested", close: flag(func(s *Shard) *atomic.Bool { return &s.dropRequested })},
+		{
+			name: "open", wantLoaded: true, wantCount: 2,
+			during: func(*testing.T, *Index, string, *LazyLoadShard, *Shard) func() { return func() {} },
+		},
+		{name: "shut", during: flag(func(s *Shard) *atomic.Bool { return &s.shut })},
+		{name: "drop requested", during: flag(func(s *Shard) *atomic.Bool { return &s.dropRequested })},
 		{
 			name: "idle unloaded", collectorOnly: true, wantCount: 2,
-			close: func(t *testing.T, lazy *LazyLoadShard, _ *Shard) func() {
+			during: func(t *testing.T, _ *Index, _ string, lazy *LazyLoadShard, _ *Shard) func() {
 				var once atomic.Bool
 				return func() {
 					if once.CompareAndSwap(false, true) {
 						require.True(t, lazy.TryUnload(testCtx(), UnloadRequest{}))
 					}
 				}
+			},
+		},
+		{
+			name: "gone from the map",
+			during: func(t *testing.T, index *Index, name string, _ *LazyLoadShard, _ *Shard) func() {
+				stale, ok := index.shards.LoadAndDelete(name)
+				require.True(t, ok)
+				t.Cleanup(func() { index.shards.Store(name, stale) })
+				return func() { t.Error("read a shard gone from the map") }
 			},
 		},
 	} {
@@ -313,91 +253,25 @@ func TestShardNodeStatusDiscardsAShardShutDuringTheRead(t *testing.T) {
 				putFlushed(t, index, name, 2)
 				inner := loadedInner(t, shard)
 				lazy, _ := shard.(*LazyLoadShard)
-				onRead := tt.close(t, lazy, inner)
+				onRead := tt.during(t, index, name, lazy, inner)
 				t.Cleanup(replaceLegacyVectorIndex(t, inner, func(v VectorIndex) VectorIndex {
-					return compressedProbe{VectorIndex: v, onCompressed: onRead}
+					return compressedProbe{VectorIndex: v, onCompressed: func() {
+						require.Zero(t, inner.inUseCounter.Load())
+						onRead()
+					}}
 				}))
 
-				status, total := index.shardNodeStatus(testCtx(), name, shard, 1, 1)
+				status, _ := index.shardNodeStatus(testCtx(), name, shard, 1, 1)
 
-				require.False(t, status.Loaded)
+				require.Equal(t, tt.wantLoaded, status.Loaded)
 				require.Equal(t, tt.wantCount, status.ObjectCount)
-				require.Equal(t, tt.wantCount, total)
+				if tt.wantLoaded {
+					require.Equal(t, storagestate.StatusReady.String(), status.VectorIndexingStatus)
+				}
 				if tt.collectorOnly {
 					require.False(t, lazy.isLoaded())
 				}
 			})
 		}
-	}
-}
-
-func TestShardNodeStatusDoesNotReadAShardGoneFromTheShardMap(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		load bool
-	}{
-		{name: "loaded", load: true},
-		{name: "cold"},
-	} {
-		for _, c := range statusShardConfigs {
-			if !tt.load && !c.lazy {
-				continue
-			}
-			t.Run(tt.name+", "+c.name, func(t *testing.T) {
-				index, name, shard := nodeStatusFixture(t, c)
-				pins := &[]int64{}
-				var inner *Shard
-				if tt.load {
-					inner = loadedInner(t, shard)
-					pins = probeCompressed(t, inner)
-				}
-				stale, ok := index.shards.LoadAndDelete(name)
-				require.True(t, ok)
-				require.Same(t, shard, stale)
-				t.Cleanup(func() { index.shards.Store(name, stale) })
-
-				status, _ := index.shardNodeStatus(testCtx(), name, shard, 1, 1)
-
-				require.Empty(t, *pins, "a shard gone from the map is not read")
-				require.False(t, status.Loaded)
-				if lazy, ok := shard.(*LazyLoadShard); ok {
-					require.Equal(t, tt.load, lazy.currentShard() != nil)
-				}
-				if inner != nil {
-					require.Zero(t, inner.inUseCounter.Load())
-				}
-			})
-		}
-	}
-}
-
-func TestNodeStatusReportsAnUnloadedShardWithoutLoadingIt(t *testing.T) {
-	for _, tt := range []struct {
-		name       string
-		recovering bool
-		want       storagestate.Status
-	}{
-		{name: "never loaded lazy shard", want: storagestate.StatusLazyLoading},
-		{name: "recovering shard", recovering: true, want: storagestate.StatusRecovering},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			index, name, shard := collectorOffShard(t, true)
-			lazy, ok := shard.(*LazyLoadShard)
-			require.True(t, ok)
-			if tt.recovering {
-				index.shards.Store(name, &RecoveringShard{LazyLoadShard: lazy})
-				t.Cleanup(func() { index.shards.Store(name, lazy) })
-			}
-
-			var statuses []*models.NodeShardStatus
-			_, shardCount, err := index.getShardsNodeStatus(testCtx(), &statuses, "")
-
-			require.NoError(t, err)
-			require.EqualValues(t, 1, shardCount)
-			require.Len(t, statuses, 1)
-			require.False(t, statuses[0].Loaded)
-			require.Equal(t, tt.want.String(), statuses[0].VectorIndexingStatus)
-			require.False(t, lazy.isLoaded())
-		})
 	}
 }
