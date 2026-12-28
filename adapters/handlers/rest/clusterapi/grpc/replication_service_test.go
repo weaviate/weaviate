@@ -435,7 +435,7 @@ func TestDigestObjectsInRangeEncoding(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			mockReplicator := replicaTypes.NewMockReplicator(t)
 			svc := &ReplicationService{server: mockReplicator}
-			mockReplicator.EXPECT().DigestObjectsInRange(mock.Anything, index, shard, initial, final, 10).
+			mockReplicator.EXPECT().DigestObjectsInRange(mock.Anything, index, shard, initial, final, 10, mock.Anything).
 				Return(results, nil)
 			resp, err := svc.DigestObjectsInRange(context.Background(), &pb.DigestObjectsInRangeRequest{
 				Index: index, Shard: shard,
@@ -452,4 +452,34 @@ func TestDigestObjectsInRangeEncoding(t *testing.T) {
 			assert.Equal(t, tt.wantProtoIDs, gotIDs)
 		})
 	}
+}
+
+// TestReplicaReadsHandOnTheSchemaVersion checks that each replica read hands
+// the sender's class version from the request to the replicator.
+func TestReplicaReadsHandOnTheSchemaVersion(t *testing.T) {
+	const version = uint64(7)
+	id := strfmt.UUID("8d4f2c1a-3b5e-4f6a-9c7d-1e2f3a4b5c6d")
+	mockReplicator := replicaTypes.NewMockReplicator(t)
+	svc := &ReplicationService{server: mockReplicator}
+	ctx := t.Context()
+
+	mockReplicator.EXPECT().FetchObject(mock.Anything, "C1", "S1", id, version).
+		Return(replica.Replica{ID: id, Deleted: true}, nil).Once()
+	mockReplicator.EXPECT().FetchObjects(mock.Anything, "C1", "S1", []strfmt.UUID{id}, version).
+		Return(nil, nil).Once()
+	mockReplicator.EXPECT().DigestObjects(mock.Anything, "C1", "S1", []strfmt.UUID{id}, version).
+		Return(nil, nil).Once()
+	mockReplicator.EXPECT().DigestObjectsInRange(mock.Anything, "C1", "S1", id, id, 10, version).
+		Return(nil, nil).Once()
+
+	_, err := svc.FetchObject(ctx, &pb.FetchObjectRequest{Index: "C1", Shard: "S1", Uuid: id.String(), SchemaVersion: version})
+	require.NoError(t, err)
+	_, err = svc.FetchObjects(ctx, &pb.FetchObjectsRequest{Index: "C1", Shard: "S1", Uuids: []string{id.String()}, SchemaVersion: version})
+	require.NoError(t, err)
+	_, err = svc.DigestObjects(ctx, &pb.DigestObjectsRequest{Index: "C1", Shard: "S1", Ids: []string{id.String()}, SchemaVersion: version})
+	require.NoError(t, err)
+	_, err = svc.DigestObjectsInRange(ctx, &pb.DigestObjectsInRangeRequest{
+		Index: "C1", Shard: "S1", InitialUuid: id.String(), FinalUuid: id.String(), Limit: 10, SchemaVersion: version,
+	})
+	require.NoError(t, err)
 }

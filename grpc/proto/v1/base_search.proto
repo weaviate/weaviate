@@ -39,6 +39,7 @@ message Selection {
   message MMR {
     optional uint32 limit = 1;
     optional float balance = 2;
+    optional float min_distance = 3;
   }
   oneof selection {
     MMR mmr = 1;

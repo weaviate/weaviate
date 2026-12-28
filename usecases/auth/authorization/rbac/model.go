@@ -12,14 +12,16 @@
 package rbac
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/auth/authentication"
@@ -32,9 +34,9 @@ import (
 	fileadapter "github.com/casbin/casbin/v2/persist/file-adapter"
 	casbinutil "github.com/casbin/casbin/v2/util"
 	"github.com/pkg/errors"
+	"github.com/sirupsen/logrus"
 
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
-	"github.com/weaviate/weaviate/usecases/build"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
@@ -62,33 +64,9 @@ const (
 `
 )
 
-func createStorage(filePath string) error {
-	if err := os.MkdirAll(filepath.Dir(filePath), os.ModePerm); err != nil {
-		return fmt.Errorf("failed to create directories: %w", err)
-	}
-
-	_, err := os.Stat(filePath)
-	if err == nil { // file exists
-		return nil
-	}
-
-	if os.IsNotExist(err) {
-		file, err := os.Create(filePath)
-		if err != nil {
-			return fmt.Errorf("failed to create file: %w", err)
-		}
-		defer file.Close()
-		return nil
-	}
-
-	return err
-}
-
-func Init(conf rbacconf.Config, policyPath string, authNconf config.Authentication, namespacesEnabled bool) (*casbin.SyncedCachedEnforcer, error) {
-	if !conf.Enabled {
-		return nil, nil
-	}
-
+// Init builds the in-memory enforcer. It attaches no persistence adapter: RAFT snapshot restore and log replay rebuild the RBAC state on every start.
+// If the legacy seed fails and conf.Enabled is false, Init logs the error and keeps no seeded rows. If conf.Enabled is true, Init returns the error.
+func Init(conf rbacconf.Config, raftDir string, authNconf config.Authentication, namespacesEnabled bool, logger logrus.FieldLogger) (*casbin.SyncedCachedEnforcer, error) {
 	m, err := model.NewModelFromString(MODEL)
 	if err != nil {
 		return nil, fmt.Errorf("load rbac model: %w", err)
@@ -105,38 +83,21 @@ func Init(conf rbacconf.Config, policyPath string, authNconf config.Authenticati
 	// explicitly invalidating the cache.
 	enforcer.SetExpireTime(1 * time.Hour)
 
-	rbacStoragePath := fmt.Sprintf("%s/rbac", policyPath)
-	rbacStorageFilePath := fmt.Sprintf("%s/rbac/policy.csv", policyPath)
-
-	if err := createStorage(rbacStorageFilePath); err != nil {
-		return nil, errors.Wrapf(err, "create storage path: %v", rbacStorageFilePath)
-	}
-
-	enforcer.SetAdapter(fileadapter.NewAdapter(rbacStorageFilePath))
-
-	if err := enforcer.LoadPolicy(); err != nil {
-		return nil, err
-	}
-	// parse version string to check if upgrade is needed
-	policyVersion, err := getVersion(rbacStoragePath)
-	if err != nil {
-		return nil, err
-	}
-	versionParts := strings.Split(policyVersion, ".")
-	minorVersion, err := strconv.Atoi(versionParts[1])
-	if err != nil {
-		return nil, err
-	}
-
-	if versionParts[0] == "1" && minorVersion < 30 {
-		if err := upgradePoliciesFrom129(enforcer, false); err != nil {
+	legacyDir := legacyRBACDir(raftDir)
+	if err := seedFromLegacyPolicyFile(enforcer, legacyDir, authNconf); err != nil {
+		if conf.Enabled {
 			return nil, err
 		}
-
-		if err := upgradeGroupingsFrom129(enforcer, authNconf); err != nil {
-			return nil, err
+		// The seed can fail after LoadPolicy added rows and role links.
+		// ClearPolicy drops the rows but keeps the links. BuildRoleLinks then
+		// rebuilds the links from the empty model.
+		enforcer.ClearPolicy()
+		if err := enforcer.BuildRoleLinks(); err != nil {
+			return nil, fmt.Errorf("clear legacy role links: %w", err)
 		}
+		logger.WithField("path", filepath.Join(legacyDir, "policy.csv")).Warnf("RBAC is disabled, booting without the legacy RBAC policy files: %v", err)
 	}
+
 	// docs: https://casbin.org/docs/function/
 	enforcer.AddFunction("namespaceAwareMatcher", makeNamespaceAwareMatcherFunc(namespacesEnabled))
 
@@ -144,12 +105,60 @@ func Init(conf rbacconf.Config, policyPath string, authNconf config.Authenticati
 		return nil, errors.Wrapf(err, "apply env config")
 	}
 
-	// update version after casbin policy has been written
-	if err := writeVersion(rbacStoragePath, build.Version); err != nil {
-		return nil, err
+	return enforcer, nil
+}
+
+// legacyRBACDir returns the dir under raftDir where earlier releases wrote policy.csv and version.
+func legacyRBACDir(raftDir string) string {
+	return filepath.Join(raftDir, "rbac")
+}
+
+// seedFromLegacyPolicyFile loads the policy.csv earlier releases wrote under
+// legacyDir, so an upgraded cluster keeps its roles until a RAFT snapshot
+// carries RBAC state. It never writes policy.csv or the version file, so the
+// <1.30 upgrade reads the same rows on every boot.
+func seedFromLegacyPolicyFile(enforcer *casbin.SyncedCachedEnforcer, legacyDir string, authNconf config.Authentication) error {
+	policyFile := filepath.Join(legacyDir, "policy.csv")
+	if _, err := os.Stat(policyFile); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("stat legacy policy file %s: %w", policyFile, err)
 	}
 
-	return enforcer, nil
+	enforcer.SetAdapter(fileadapter.NewAdapter(policyFile))
+	err := enforcer.LoadPolicy()
+	// casbin writes every mutation through an attached adapter, so detaching
+	// it keeps all later changes in memory.
+	enforcer.SetAdapter(nil)
+	if err != nil {
+		return fmt.Errorf("load legacy policy file %s: %w", policyFile, err)
+	}
+
+	// parse version string to check if upgrade is needed
+	policyVersion, err := getVersion(legacyDir)
+	if err != nil {
+		return err
+	}
+	versionParts := strings.Split(policyVersion, ".")
+	if len(versionParts) < 2 {
+		return fmt.Errorf("legacy version file %s: version %q has no minor part", filepath.Join(legacyDir, "version"), policyVersion)
+	}
+	minorVersion, err := strconv.Atoi(versionParts[1])
+	if err != nil {
+		return err
+	}
+
+	if versionParts[0] == "1" && minorVersion < 30 {
+		if err := upgradePoliciesFrom129(enforcer, false); err != nil {
+			return err
+		}
+
+		if err := upgradeGroupingsFrom129(enforcer, authNconf); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // applyPredefinedRoles adds pre-defined roles (admin/viewer/root) and assigns them to the users provided in the
@@ -162,8 +171,8 @@ func applyPredefinedRoles(enforcer *casbin.SyncedCachedEnforcer, conf rbacconf.C
 	}
 
 	// Wipe all built-in role policies before re-registering. The
-	// canonical shape lives in code; rebuilding from scratch on every boot
-	// keeps the on-disk policy CSV honest.
+	// canonical shape lives in code, so rows seedFromLegacyPolicyFile loaded or a
+	// restored snapshot held are replaced by it on every boot and restore.
 	for _, role := range authorization.BuiltInRoles {
 		if _, err := enforcer.RemoveFilteredNamedPolicy("p", 0, conv.PrefixRoleName(role)); err != nil {
 			return err
@@ -235,40 +244,11 @@ func applyPredefinedRoles(enforcer *casbin.SyncedCachedEnforcer, conf rbacconf.C
 		}
 	}
 
-	// temporary to enable import of existing keys to WCD (Admin + readonly)
-	for i := range conf.AdminUsers {
-		if strings.TrimSpace(conf.AdminUsers[i]) == "" {
-			continue
-		}
-
-		if authNconf.APIKey.Enabled && slices.Contains(authNconf.APIKey.Users, conf.AdminUsers[i]) {
-			if _, err := enforcer.AddRoleForUser(conv.UserNameWithTypeFromId(conf.AdminUsers[i], authentication.AuthTypeDb), conv.PrefixRoleName(authorization.Admin)); err != nil {
-				return fmt.Errorf("add role for user: %w", err)
-			}
-		}
-
-		if authNconf.OIDC.Enabled {
-			if _, err := enforcer.AddRoleForUser(conv.UserNameWithTypeFromId(conf.AdminUsers[i], authentication.AuthTypeOIDC), conv.PrefixRoleName(authorization.Admin)); err != nil {
-				return fmt.Errorf("add role for user: %w", err)
-			}
-		}
-	}
-
-	for i := range conf.ViewerUsers {
-		if strings.TrimSpace(conf.ViewerUsers[i]) == "" {
-			continue
-		}
-
-		if authNconf.APIKey.Enabled && slices.Contains(authNconf.APIKey.Users, conf.ViewerUsers[i]) {
-			if _, err := enforcer.AddRoleForUser(conv.UserNameWithTypeFromId(conf.ViewerUsers[i], authentication.AuthTypeDb), conv.PrefixRoleName(authorization.Viewer)); err != nil {
-				return fmt.Errorf("add role for user: %w", err)
-			}
-		}
-
-		if authNconf.OIDC.Enabled {
-			if _, err := enforcer.AddRoleForUser(conv.UserNameWithTypeFromId(conf.ViewerUsers[i], authentication.AuthTypeOIDC), conv.PrefixRoleName(authorization.Viewer)); err != nil {
-				return fmt.Errorf("add role for user: %w", err)
-			}
+	// The boot writer in adapters/handlers/rest submits the same grants as RAFT
+	// entries. This in-memory add makes them effective before RAFT is up.
+	for _, g := range AdminViewerGrants(conf, authNconf) {
+		if _, err := enforcer.AddRoleForUser(g.Subject, conv.PrefixRoleName(g.Role)); err != nil {
+			return fmt.Errorf("add role for user: %w", err)
 		}
 	}
 
@@ -299,11 +279,42 @@ func applyPredefinedRoles(enforcer *casbin.SyncedCachedEnforcer, conf rbacconf.C
 		}
 	}
 
-	if err := enforcer.SavePolicy(); err != nil {
-		return errors.Wrapf(err, "save policy")
-	}
-
 	return nil
+}
+
+// RoleGrant assigns the built-in role Role (unprefixed) to Subject (a
+// db: or oidc: prefixed user name).
+type RoleGrant struct {
+	Subject string
+	Role    string
+}
+
+// AdminViewerGrants returns the grants conf.AdminUsers and conf.ViewerUsers
+// configure. A user gets a db: grant when an enabled APIKey config lists it,
+// and an oidc: grant when OIDC is enabled.
+func AdminViewerGrants(conf rbacconf.Config, authNconf config.Authentication) []RoleGrant {
+	var grants []RoleGrant
+	// temporary to enable import of existing keys to WCD (Admin + readonly)
+	for _, byRole := range []struct {
+		role  string
+		users []string
+	}{
+		{authorization.Admin, conf.AdminUsers},
+		{authorization.Viewer, conf.ViewerUsers},
+	} {
+		for _, user := range byRole.users {
+			if strings.TrimSpace(user) == "" {
+				continue
+			}
+			if authNconf.APIKey.Enabled && slices.Contains(authNconf.APIKey.Users, user) {
+				grants = append(grants, RoleGrant{Subject: conv.UserNameWithTypeFromId(user, authentication.AuthTypeDb), Role: byRole.role})
+			}
+			if authNconf.OIDC.Enabled {
+				grants = append(grants, RoleGrant{Subject: conv.UserNameWithTypeFromId(user, authentication.AuthTypeOIDC), Role: byRole.role})
+			}
+		}
+	}
+	return grants
 }
 
 var (
@@ -393,19 +404,176 @@ func operatorOnlyResource(path string) bool {
 		strings.HasPrefix(path, groupsPrefix)
 }
 
-// weaviateKeyMatch runs the `/shards/#` vs `/shards/.*` carve-out then
-// KeyMatch5: a collection-level request must not match a per-tenant policy.
+// namespaceFreeResource reports whether a namespaced caller may match path
+// literally instead of being denied by the shape check in
+// namespaceAwareMatcher.
+//
+// Only mcp qualifies. Its resource is the bare string "mcp" with no collection
+// segment, so it always fails the shape check. Without this exception no
+// namespaced caller could use MCP, not even one whose role grants read_mcp
+// explicitly. Letting it through is safe because the mcp check only opens the
+// door to the tools. Each tool then checks the collection it touches under its
+// namespaced name, so data access is never decided on "mcp" alone. A caller
+// whose only grant is a bare "*" passes the mcp check, but every tool still
+// denies them.
+//
+// A new global domain belongs in operatorOnlyResource, not here.
+func namespaceFreeResource(path string) bool {
+	return path == authorization.McpDomain
+}
+
+// weaviateKeyMatch runs the `/shards/#` carve-out then KeyMatch5: a
+// collection-level request must not match a per-tenant policy, whatever its
+// tenant pattern, since ".", ".+" or "(.*)" also match the text "#".
 //
 // A verbose nodes policy on any collection also satisfies the minimal nodes request.
-func weaviateKeyMatch(reqObj, polObj string) bool {
-	if strings.HasSuffix(reqObj, "/shards/#") && strings.HasSuffix(polObj, "/shards/.*") {
+//
+// Past those carve-outs, a policy whose pattern does not compile matches
+// nothing. KeyMatch5 panics on it, which casbin turns into an error failing
+// the whole Enforce call.
+func weaviateKeyMatch(reqObj, polObj string) (matched bool) {
+	reqObj, cover := strings.CutSuffix(reqObj, coverSuffix)
+	if strings.HasSuffix(reqObj, collectionShardSuffix) && tenantLevelPolicy(polObj) {
 		return false
 	}
 	if reqObj == nodesMinimalResource && strings.HasPrefix(polObj, nodesVerbosePrefix) {
 		return true
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			if err, ok := r.(error); !ok || !errors.As(err, new(*syntax.Error)) {
+				panic(r)
+			}
+			matched = false
+		}
+	}()
+	// A granted pattern without '.' or '*' is a single name, matched as one.
+	if cover && strings.ContainsAny(reqObj, ".*") {
+		return covers(polObj, reqObj)
+	}
 	return casbinutil.KeyMatch5(reqObj, polObj)
 }
+
+// collectionShardSuffix ends a collection-level request; "#" names no tenant.
+const collectionShardSuffix = namespacing.ShardsMidSeg + "#"
+
+// tenantLevelPolicy reports whether polObj is a collection policy whose shards
+// segment is not the collection-level "#". Names cannot carry '/', so the last
+// "/shards/" starts it. A user or group id may contain "/shards/".
+func tenantLevelPolicy(polObj string) bool {
+	if !strings.HasPrefix(polObj, namespacing.SchemaCollectionsPrefix) {
+		return false
+	}
+	i := strings.LastIndex(polObj, namespacing.ShardsMidSeg)
+	return i >= 0 && polObj[i+len(namespacing.ShardsMidSeg):] != "#"
+}
+
+// coverSuffix marks a request for a granted pattern (authorization.WithCover).
+// authorize and FilterAuthorizedResources refuse any resource already holding a NUL.
+const coverSuffix = "\x00cover"
+
+// covers reports whether policy matches every resource that pattern matches.
+// The pattern holds only literals, '.' and ".*", written as text with its '.'
+// and ".*" as two reserved runes. The policy becomes a regexp over that text in
+// which a literal matches itself, '.' any element but a ".*", ".*" anything,
+// the namespace class anyNamespacePattern adds only literals, and a group of
+// such branches what one branch matches. A policy with other regex syntax
+// covers no pattern, and a bare "*" matches anything.
+func covers(policy, pattern string) bool {
+	if policy == "*" {
+		return true
+	}
+	// KeyMatch5 reads "/*" in a policy as "/.*", and the pattern is one.
+	text, ok := coverText(strings.ReplaceAll(pattern, "/*", "/.*"))
+	if !ok {
+		return false
+	}
+	expr, ok := coverExpr(strings.ReplaceAll(policy, "/*", "/.*"))
+	if !ok {
+		return false
+	}
+	re, err := regexp.Compile(expr)
+	return err == nil && re.MatchString(text)
+}
+
+const (
+	coverAnyChar   = "\uE000" // a '.' in the pattern
+	coverAnyString = "\uE001" // a ".*" in the pattern
+)
+
+func coverText(pattern string) (string, bool) {
+	if !utf8.ValidString(pattern) || strings.ContainsAny(pattern, coverAnyChar+coverAnyString) {
+		return "", false
+	}
+	text := strings.ReplaceAll(pattern, ".*", coverAnyString)
+	text = strings.ReplaceAll(text, ".", coverAnyChar)
+	return text, regexp.QuoteMeta(text) == text
+}
+
+func coverExpr(policy string) (string, bool) {
+	if !utf8.ValidString(policy) || strings.ContainsAny(policy, coverAnyChar+coverAnyString) {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString(`\A(?:`)
+	for {
+		open := strings.IndexByte(policy, '(')
+		if open < 0 {
+			if !writeCoverAtoms(&b, policy) {
+				return "", false
+			}
+			break
+		}
+		end := strings.IndexByte(policy[open:], ')') + open
+		if end < open || !writeCoverAtoms(&b, policy[:open]) {
+			return "", false
+		}
+		body := policy[open+1 : end]
+		if strings.HasPrefix(body, "?") || strings.Contains(body, "(") {
+			return "", false
+		}
+		// A group matches what one of its branches matches. Every branch must
+		// be plain, so no '|' in it was escaped or inside a class or quote.
+		b.WriteString("(?:")
+		for i, branch := range strings.Split(body, "|") {
+			if i > 0 {
+				b.WriteByte('|')
+			}
+			if !writeCoverAtoms(&b, branch) {
+				return "", false
+			}
+		}
+		b.WriteString(")")
+		policy = policy[end+1:]
+	}
+	b.WriteString(`)\z`)
+	return b.String(), true
+}
+
+// writeCoverAtoms writes s, which may hold only literals, '.', ".*" and the
+// namespace class, as a regexp over coverText's output.
+func writeCoverAtoms(b *strings.Builder, s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch {
+		case strings.HasPrefix(s[i:], namespaceClass):
+			b.WriteString(`[^/:` + coverAnyChar + coverAnyString + `]+`)
+			i += len(namespaceClass) - 1
+		case strings.HasPrefix(s[i:], ".*"):
+			b.WriteString(`[^\n]*`)
+			i++
+		case s[i] == '.':
+			b.WriteString(`[^\n` + coverAnyString + `]`)
+		case regexp.QuoteMeta(s[i:i+1]) != s[i:i+1]:
+			return false
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return true
+}
+
+// namespaceClass is anyNamespacePattern without its ':'.
+var namespaceClass = strings.TrimSuffix(anyNamespacePattern, schema.NamespaceSeparator)
 
 // namespaceAwareMatcher reports whether policy resource pattern polObj
 // authorizes a request for reqObj issued in namespace ns ("" for
@@ -419,17 +587,23 @@ func weaviateKeyMatch(reqObj, polObj string) bool {
 //     non-namespaceable shape: no rewrite.
 //
 // Namespaced callers are denied the operator-only domains (backups, nodes,
-// replicate, cluster, namespaces, groups) outright.
+// replicate, cluster, namespaces, groups) outright. They are also denied any
+// request or policy shape FindNamespaceSegments does not know, such as a bare
+// "*", unless the request is mcp.
 func namespaceAwareMatcher(reqObj, polObj, ns string) bool {
+	// The shape checks read the resource without the cover marker;
+	// weaviateKeyMatch still gets the marker.
+	resource := strings.TrimSuffix(reqObj, coverSuffix)
+
 	// Namespaced callers have no access to operator-only domains, whatever the policy.
-	if ns != "" && operatorOnlyResource(reqObj) {
+	if ns != "" && operatorOnlyResource(resource) {
 		return false
 	}
 
 	// Trivial passthrough: a global caller that needs no widening matches the
 	// policy literally. Only collection/data/aliases/roles segments treat ':'
 	// as a namespace boundary.
-	if ns == "" && !namespacing.GlobalCallerWidens(reqObj) {
+	if ns == "" && !namespacing.GlobalCallerWidens(resource) {
 		return weaviateKeyMatch(reqObj, polObj)
 	}
 
@@ -464,13 +638,15 @@ func namespaceAwareMatcher(reqObj, polObj, ns string) bool {
 	//    The request side only needs end+hasAlias (for the shape check
 	//    below); we don't rewrite the request, so its start is discarded.
 	_, polColEnd, polHasAlias := namespacing.FindNamespaceSegments(polObj)
-	_, reqColEnd, reqHasAlias := namespacing.FindNamespaceSegments(reqObj)
+	_, reqColEnd, reqHasAlias := namespacing.FindNamespaceSegments(resource)
 
 	// 2. Shape check. If either path isn't a namespaceable shape (end==0),
-	//    or the two disagree on alias-ness (one is schema/data, the other
-	//    aliases), there's nothing meaningful to rewrite — defer to plain
-	//    KeyMatch5 (which returns false on a shape mismatch anyway).
+	//    or the two disagree on alias-ness, there's nothing to rewrite. A
+	//    namespaced caller is denied, since a bare "*" matches any namespace.
 	if reqColEnd == 0 || polColEnd == 0 || reqHasAlias != polHasAlias {
+		if ns != "" && !namespaceFreeResource(resource) {
+			return false
+		}
 		return weaviateKeyMatch(reqObj, polObj)
 	}
 
@@ -521,35 +697,4 @@ func getVersion(path string) (string, error) {
 		return "", err
 	}
 	return string(b), nil
-}
-
-func writeVersion(path, version string) error {
-	tmpFile, err := os.CreateTemp(path, "policy-temp-*.tmp")
-	if err != nil {
-		return err
-	}
-	tempFilename := tmpFile.Name()
-
-	defer func() {
-		tmpFile.Close()
-		os.Remove(tempFilename) // Remove temp file if it still exists
-	}()
-
-	writer := bufio.NewWriter(tmpFile)
-	if _, err := fmt.Fprint(writer, version); err != nil {
-		return err
-	}
-
-	// Flush the writer to ensure all data is written, then sync and flush tmpfile and atomically rename afterwards
-	if err := writer.Flush(); err != nil {
-		return err
-	}
-	if err := tmpFile.Sync(); err != nil {
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-
-	return os.Rename(tempFilename, path+"/version")
 }

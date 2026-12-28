@@ -163,7 +163,7 @@ func setupASCIIFoldIgnoreRepo(t *testing.T, useBlockMaxWAND bool) (*DB, *fakeSch
 }
 
 func runASCIIFoldIgnoreTests(t *testing.T, repo *DB, props []string) {
-	idx := repo.GetIndex("ASCIIFoldIgnoreClass")
+	idx := repo.GetIndex(context.Background(), "ASCIIFoldIgnoreClass")
 	require.NotNil(t, idx)
 
 	addit := additional.Properties{}
@@ -325,7 +325,7 @@ func runASCIIFoldIgnoreUpdateTest(t *testing.T, useBlockMaxWAND bool) {
 	repo, schemaGetter, props := setupASCIIFoldIgnoreRepo(t, useBlockMaxWAND)
 	defer repo.Shutdown(context.Background())
 
-	idx := repo.GetIndex("ASCIIFoldIgnoreClass")
+	idx := repo.GetIndex(context.Background(), "ASCIIFoldIgnoreClass")
 	require.NotNil(t, idx)
 
 	addit := additional.Properties{}

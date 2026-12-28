@@ -22,14 +22,10 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
-	text2vecadditional "github.com/weaviate/weaviate/modules/text2vec-contextionary/additional"
-	text2vecinterpretation "github.com/weaviate/weaviate/modules/text2vec-contextionary/additional/interpretation"
-	text2vecnn "github.com/weaviate/weaviate/modules/text2vec-contextionary/additional/nearestneighbors"
-	text2vecsempath "github.com/weaviate/weaviate/modules/text2vec-contextionary/additional/sempath"
 	text2vecclassification "github.com/weaviate/weaviate/modules/text2vec-contextionary/classification"
 	"github.com/weaviate/weaviate/modules/text2vec-contextionary/client"
 	"github.com/weaviate/weaviate/modules/text2vec-contextionary/vectorizer"
-	text2vecprojector "github.com/weaviate/weaviate/usecases/modulecomponents/additional/projector"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/additional"
 	text2vecneartext "github.com/weaviate/weaviate/usecases/modulecomponents/arguments/nearText"
 )
 
@@ -59,7 +55,6 @@ type ContextionaryModule struct {
 type remoteClient interface {
 	vectorizer.RemoteClient
 	vectorizer.CorpiVectorizer
-	text2vecsempath.Remote
 	modulecapabilities.MetaProvider
 	modulecapabilities.VectorizerClient
 	WaitForStartupAndValidateVersion(ctx context.Context, version string,
@@ -105,9 +100,7 @@ func (m *ContextionaryModule) Init(ctx context.Context,
 		return errors.Wrap(err, "init vectorizer")
 	}
 
-	if err := m.initGraphqlAdditionalPropertiesProvider(); err != nil {
-		return errors.Wrap(err, "init graphql additional properties provider")
-	}
+	m.additionalPropertiesProvider = additional.NewText2VecProvider()
 
 	if err := m.initClassifiers(); err != nil {
 		return errors.Wrap(err, "init classifiers")
@@ -145,15 +138,6 @@ func (m *ContextionaryModule) initVectorizer() error {
 
 func (m *ContextionaryModule) initGraphqlProvider() error {
 	m.graphqlProvider = text2vecneartext.New(m.nearTextTransformer)
-	return nil
-}
-
-func (m *ContextionaryModule) initGraphqlAdditionalPropertiesProvider() error {
-	nnExtender := text2vecnn.NewExtender(m.remote)
-	featureProjector := text2vecprojector.New()
-	pathBuilder := text2vecsempath.New(m.remote)
-	interpretation := text2vecinterpretation.New()
-	m.additionalPropertiesProvider = text2vecadditional.New(nnExtender, featureProjector, pathBuilder, interpretation)
 	return nil
 }
 

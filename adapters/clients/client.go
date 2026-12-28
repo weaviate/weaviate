@@ -46,6 +46,11 @@ func (e *HTTPError) StatusCode() int {
 	return e.Code
 }
 
+// Retryable reports whether the same request to the same host may still succeed.
+func (e *HTTPError) Retryable() bool {
+	return shouldRetry(e.Code)
+}
+
 // AsHTTPError returns the *HTTPError in err's chain, if any.
 func AsHTTPError(err error) (*HTTPError, bool) {
 	if err == nil {
@@ -58,11 +63,17 @@ func AsHTTPError(err error) (*HTTPError, bool) {
 	return nil, false
 }
 
+// doWithCustomMarshaller bounds the request and its retries by timeout, or only
+// by the request's own context when timeout is 0.
 func (c *retryClient) doWithCustomMarshaller(timeout time.Duration,
 	req *http.Request, data []byte, decode func([]byte) error, success func(code int) bool, numRetries int,
 ) (err error) {
-	ctx, cancel := context.WithTimeout(req.Context(), timeout)
-	defer cancel()
+	ctx := req.Context()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	req = req.WithContext(ctx)
 	try := func(ctx context.Context) (b bool, e error) {
 		if data != nil {
@@ -74,13 +85,13 @@ func (c *retryClient) doWithCustomMarshaller(timeout time.Duration,
 		}
 		defer res.Body.Close()
 
+		// a failed status decides the retry even if its body is cut short, as in do
 		respBody, err := clusterapi.ReadBody(res.Body, res.ContentLength)
-		if err != nil {
-			return shouldRetry(res.StatusCode), fmt.Errorf("read response: %w", err)
-		}
-
 		if code := res.StatusCode; !success(code) {
 			return shouldRetry(code), &HTTPError{Code: code, Body: respBody}
+		}
+		if err != nil {
+			return false, fmt.Errorf("read response: %w", err)
 		}
 
 		if err := decode(respBody); err != nil {

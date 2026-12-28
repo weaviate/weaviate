@@ -164,6 +164,51 @@ func (o *DeleteRoleForbidden) WriteResponse(rw http.ResponseWriter, producer run
 	}
 }
 
+// DeleteRoleUnprocessableEntityCode is the HTTP code returned for type DeleteRoleUnprocessableEntity
+const DeleteRoleUnprocessableEntityCode int = 422
+
+/*
+DeleteRoleUnprocessableEntity RBAC is disabled on this cluster.
+
+swagger:response deleteRoleUnprocessableEntity
+*/
+type DeleteRoleUnprocessableEntity struct {
+
+	/*
+	  In: Body
+	*/
+	Payload *models.ErrorResponse `json:"body,omitempty"`
+}
+
+// NewDeleteRoleUnprocessableEntity creates DeleteRoleUnprocessableEntity with default headers values
+func NewDeleteRoleUnprocessableEntity() *DeleteRoleUnprocessableEntity {
+
+	return &DeleteRoleUnprocessableEntity{}
+}
+
+// WithPayload adds the payload to the delete role unprocessable entity response
+func (o *DeleteRoleUnprocessableEntity) WithPayload(payload *models.ErrorResponse) *DeleteRoleUnprocessableEntity {
+	o.Payload = payload
+	return o
+}
+
+// SetPayload sets the payload to the delete role unprocessable entity response
+func (o *DeleteRoleUnprocessableEntity) SetPayload(payload *models.ErrorResponse) {
+	o.Payload = payload
+}
+
+// WriteResponse to the client
+func (o *DeleteRoleUnprocessableEntity) WriteResponse(rw http.ResponseWriter, producer runtime.Producer) {
+
+	rw.WriteHeader(422)
+	if o.Payload != nil {
+		payload := o.Payload
+		if err := producer.Produce(rw, payload); err != nil {
+			panic(err) // let the recovery middleware deal with this
+		}
+	}
+}
+
 // DeleteRoleInternalServerErrorCode is the HTTP code returned for type DeleteRoleInternalServerError
 const DeleteRoleInternalServerErrorCode int = 500
 

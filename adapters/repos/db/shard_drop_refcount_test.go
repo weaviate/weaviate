@@ -26,6 +26,7 @@ import (
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/additional"
@@ -69,7 +70,7 @@ func dropTestShard(t *testing.T, index *Index) (shard *Shard, release func(), dr
 	t.Cleanup(func() { index.shards.LoadAndDelete(name) })
 
 	ch := make(chan error, 1)
-	go func() { ch <- shard.drop(false) }()
+	go func() { ch <- shard.drop() }()
 
 	// the flag is drainRefsForDrop's first action
 	require.Eventually(t, shard.dropRequested.Load, 10*time.Second, time.Millisecond,
@@ -226,7 +227,7 @@ func TestObjectReadsAfterStoreTeardownReturnErrors(t *testing.T) {
 		"object vector search": func() error {
 			_, _, err := shard.ObjectVectorSearch(context.Background(),
 				[]models.Vector{[]float32{1, 2, 3, 4}}, []string{""}, 0, 10, nil, nil, nil,
-				additional.Properties{}, nil, nil)
+				additional.Properties{}, nil, nil, nil)
 			return err
 		},
 	}
@@ -268,14 +269,15 @@ func TestObjectWritesAfterStoreTeardownReturnErrors(t *testing.T) {
 			return err
 		},
 		"batch delete": func() error {
-			return shard.batchDeleteObject(context.Background(), id, time.Now())
+			_, err := shard.batchDeleteObject(context.Background(), id, time.Now())
+			return err
 		},
 		"merge": func() error {
 			_, _, err := shard.mergeObjectInStorage(context.Background(), merge, idBytes, index.getClass())
 			return err
 		},
 		"mutable merge": func() error {
-			_, err := shard.mutableMergeObjectLSM(context.Background(), merge, idBytes)
+			_, err := shard.mutableMergeObjectLSMThen(context.Background(), merge, idBytes, func(mutableMergeResult) error { return nil })
 			return err
 		},
 	}
@@ -312,15 +314,16 @@ func TestInFlightObjectReadHoldsOffBucketTeardown(t *testing.T) {
 	iterated := make(chan error, 1)
 
 	go func() {
+		bucket, release := shard.Store().AcquireBucketForRead(helpers.ObjectsBucketLSM)
+		defer release()
 		var once sync.Once
-		iterated <- index.IterateObjects(context.Background(),
-			func(*Index, ShardLike, *storobj.Object) error {
-				once.Do(func() {
-					close(reading)
-					<-resume
-				})
-				return nil
+		iterated <- bucket.IterateObjects(context.Background(), func(*storobj.Object) error {
+			once.Do(func() {
+				close(reading)
+				<-resume
 			})
+			return nil
+		})
 	}()
 
 	select {

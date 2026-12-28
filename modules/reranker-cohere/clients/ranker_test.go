@@ -25,6 +25,7 @@ import (
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/ent"
 )
 
@@ -48,6 +49,7 @@ func TestRank(t *testing.T) {
 		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("apiKey", 0, nullLogger())
 		c.urlBuilder = &fakeUrlBuilder{server.URL}
@@ -62,7 +64,7 @@ func TestRank(t *testing.T) {
 			Query: "Where do I work?",
 		}
 
-		res, err := c.Rank(context.Background(), "Where do I work?", []string{"I work at Apple"}, nil)
+		res, err := c.Rank(context.Background(), "Where do I work?", "text", []string{"I work at Apple"}, nil)
 
 		assert.Nil(t, err)
 		assert.Equal(t, expected, res)
@@ -78,11 +80,12 @@ func TestRank(t *testing.T) {
 		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("apiKey", 0, nullLogger())
 		c.urlBuilder = &fakeUrlBuilder{server.URL}
 
-		_, err := c.Rank(context.Background(), "I work at Apple", []string{"Where do I work?"}, nil)
+		_, err := c.Rank(context.Background(), "I work at Apple", "text", []string{"Where do I work?"}, nil)
 
 		require.NotNil(t, err)
 		assert.Contains(t, err.Error(), "some error from the server")
@@ -132,6 +135,7 @@ func TestRank(t *testing.T) {
 		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("apiKey", 0, nullLogger())
 		c.urlBuilder = &fakeUrlBuilder{server.URL}
@@ -144,7 +148,7 @@ func TestRank(t *testing.T) {
 			"Response 5", "Response 6", "Response 7",
 		}
 
-		resp, err := c.Rank(context.Background(), query, documents, nil)
+		resp, err := c.Rank(context.Background(), query, "text", documents, nil)
 
 		require.Nil(t, err)
 		require.NotNil(t, resp)
@@ -232,6 +236,7 @@ func TestRank_client_getCohereUrl(t *testing.T) {
 	assert.Equal(t, "baseurl/v2/rerank", url)
 
 	ctxWithBaseURL := context.WithValue(ctx, "X-Cohere-Baseurl", []string{"base-url-from-ctx"})
+	ctxWithBaseURL = context.WithValue(ctxWithBaseURL, "X-Cohere-Api-Key", []string{"callerKey"})
 	url, err = c.getCohereUrl(ctxWithBaseURL, "base-url")
 	assert.NoError(t, err)
 	assert.Equal(t, "base-url-from-ctx/v2/rerank", url)

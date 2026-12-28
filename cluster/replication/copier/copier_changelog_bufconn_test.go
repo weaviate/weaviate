@@ -72,8 +72,12 @@ type bufconnFakeRepo struct {
 	idx *bufconnFakeIndex
 }
 
-func (r *bufconnFakeRepo) GetIndexForIncomingSharding(schema.ClassName) remote.IndexIncomingRepo {
+func (r *bufconnFakeRepo) GetIndexForIncomingSharding(context.Context, schema.ClassName) remote.IndexIncomingRepo {
 	return r.idx
+}
+
+func (r *bufconnFakeRepo) IndexForIncomingRead(ctx context.Context, className schema.ClassName, _ uint64) remote.IndexIncomingRepo {
+	return r.GetIndexForIncomingSharding(ctx, className)
 }
 
 // bufconnFakeSchema satisfies the StartChangeCapture schema-version barrier;

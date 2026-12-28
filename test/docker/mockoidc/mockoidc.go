@@ -74,6 +74,9 @@ func boolPtr(b bool) *bool { return &b }
 var legacyPreseedUsers = []mockoidc.User{
 	&mockoidc.MockUser{Subject: "admin-user"},
 	&mockoidc.MockUser{Subject: "custom-user", Groups: []string{"custom-group"}},
+	// Its group is custom-group with the "group:" prefix casbin puts on group
+	// subjects. Callers pull it by subject.
+	&mockoidc.MockUser{Subject: "prefixed-group-user", Groups: []string{"group:custom-group"}},
 }
 
 // namespacePreseedUsers contains OIDC users that pass classification:

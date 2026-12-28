@@ -42,7 +42,7 @@ type Config struct {
 // config package
 func (c Config) Validate() error {
 	// Checking a user's "oidc:<name>" row also covers the "db:<name>" row
-	// applyPredefinedRoles saves for a user with an API key. The rows differ
+	// applyPredefinedRoles adds for a user with an API key. The rows differ
 	// only in that prefix, and "db:" is the shorter one.
 	user := func(name string) string { return conv.UserNameWithTypeFromId(name, authentication.AuthTypeOIDC) }
 	group := conv.PrefixGroupName
@@ -56,12 +56,13 @@ func (c Config) Validate() error {
 	)
 }
 
-// validateGrants rejects an entry whose policy.csv row would fail to load or
-// give a subject a role the config does not. A row that fails to load stops
-// every boot, since Init loads the file before applyPredefinedRoles rewrites it.
+// validateGrants rejects an entry whose row casbin's CSV file cannot store, or
+// that gives a subject a role the config does not. RAFT snapshots carry every
+// config row, and after a rollback the previous release saves them to
+// policy.csv. AddRolesForUser also refuses such an admin or viewer row.
 func validateGrants(setting string, entries []string, subject func(string) string, role string) error {
 	for _, entry := range entries {
-		// applyPredefinedRoles skips blank entries, so they never reach the file.
+		// applyPredefinedRoles skips blank entries, so they never become rows.
 		if strings.TrimSpace(entry) == "" {
 			continue
 		}
@@ -72,15 +73,39 @@ func validateGrants(setting string, entries []string, subject func(string) strin
 	return nil
 }
 
+// DropBlankEntries drops blank configured users and groups, e.g. from a trailing
+// comma, which casbin never binds.
+func (c *Config) DropBlankEntries() {
+	for _, entries := range []*[]string{&c.RootUsers, &c.AdminUsers, &c.ViewerUsers, &c.RootGroups, &c.ReadOnlyGroups, &c.MetadataGroups} {
+		*entries = slices.DeleteFunc(*entries, func(entry string) bool { return strings.TrimSpace(entry) == "" })
+	}
+}
+
+// PrefixedGroups returns the configured groups that start with "group:". Each
+// names the OIDC group with that exact name, prefix included.
+func (c Config) PrefixedGroups() []string {
+	var prefixed []string
+	for _, groups := range [][]string{c.RootGroups, c.ReadOnlyGroups, c.MetadataGroups} {
+		for _, group := range groups {
+			if strings.HasPrefix(group, conv.OIDC_GROUP_NAME_PREFIX) {
+				prefixed = append(prefixed, group)
+			}
+		}
+	}
+	return prefixed
+}
+
 // IsRootUser reports whether a principal with the given username and groups
 // would be granted the root role via the static RootUsers/RootGroups
 // bindings. username must be the same form casbin sees — i.e. the
-// namespace-qualified name on namespace-enabled clusters.
+// namespace-qualified name on namespace-enabled clusters. Blank configured
+// entries, e.g. from a trailing comma, match nobody, as applyPredefinedRoles
+// never binds them.
 func (c Config) IsRootUser(username string, groups []string) bool {
 	for _, group := range groups {
-		if slices.Contains(c.RootGroups, group) {
+		if strings.TrimSpace(group) != "" && slices.Contains(c.RootGroups, group) {
 			return true
 		}
 	}
-	return slices.Contains(c.RootUsers, username)
+	return strings.TrimSpace(username) != "" && slices.Contains(c.RootUsers, username)
 }

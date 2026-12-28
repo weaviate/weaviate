@@ -866,10 +866,23 @@ func settledShardUsage(t *testing.T, c *client.Client, className, tenantName str
 func namedVectorDimensionalities(t require.TestingT, shard *usagetypes.ShardUsage) map[string]usagetypes.Dimensionality {
 	dimensionalities := make(map[string]usagetypes.Dimensionality, len(shard.NamedVectors))
 	for name, v := range namedVectors(t, shard) {
-		require.NotEmpty(t, v.Dimensionalities, "no dimensionality reported for vector %q", name)
+		require.Len(t, v.Dimensionalities, 1, "vector %q", name)
 		dimensionalities[name] = *v.Dimensionalities[0]
 	}
 	return dimensionalities
+}
+
+// allNamedVectorDimensionalities maps every named vector of a shard usage report to
+// all the dimensionalities it reports.
+func allNamedVectorDimensionalities(t require.TestingT, shard *usagetypes.ShardUsage) map[string][]usagetypes.Dimensionality {
+	all := make(map[string][]usagetypes.Dimensionality, len(shard.NamedVectors))
+	for name, v := range namedVectors(t, shard) {
+		require.NotEmpty(t, v.Dimensionalities, "no dimensionality reported for vector %q", name)
+		for _, dimensionality := range v.Dimensionalities {
+			all[name] = append(all[name], *dimensionality)
+		}
+	}
+	return all
 }
 
 func generateRandomVector(dimensionality int) []float32 {
@@ -1788,9 +1801,8 @@ func testUsageMuvera(t *testing.T, c *client.Client, debug string) {
 	regularVec := "regular"
 
 	const (
-		numObjects  = 20
-		tokenDim    = 32
-		fixedTokens = 3
+		numObjects = 20
+		tokenDim   = 32
 
 		ksim         = 4
 		dprojections = 16
@@ -1798,10 +1810,13 @@ func testUsageMuvera(t *testing.T, c *client.Client, debug string) {
 		encodedDims  = repetitions * (1 << ksim) * dprojections
 	)
 
-	expected := map[string]usagetypes.Dimensionality{
-		muveraVec:  {Dimensions: encodedDims, Count: numObjects},
-		colbertVec: {Dimensions: fixedTokens * tokenDim, Count: numObjects},
-		regularVec: {Dimensions: tokenDim, Count: numObjects},
+	// varying token counts spread the objects over three dimensions rows
+	tokens := func(i int) int { return 2 + i%3 }
+	expected := map[string][]usagetypes.Dimensionality{
+		muveraVec: {{Dimensions: encodedDims, Count: numObjects}},
+		// one entry at the average of 7x2, 7x3 and 6x4 tokens, rounded to nearest
+		colbertVec: {{Dimensions: (59*tokenDim + numObjects/2) / numObjects, Count: numObjects}},
+		regularVec: {{Dimensions: tokenDim, Count: numObjects}},
 	}
 
 	multivectorIndexConfig := func(muvera bool) map[string]any {
@@ -1857,10 +1872,8 @@ func testUsageMuvera(t *testing.T, c *client.Client, debug string) {
 				"name": fmt.Sprintf("name %d", i),
 			},
 			Vectors: models.Vectors{
-				// varying token counts spread the raw dims over several rows, so a
-				// single-row report cannot reach the full count
-				muveraVec:  generateRandomMultiVector(2+i%3, tokenDim),
-				colbertVec: generateRandomMultiVector(fixedTokens, tokenDim),
+				muveraVec:  generateRandomMultiVector(tokens(i), tokenDim),
+				colbertVec: generateRandomMultiVector(tokens(i), tokenDim),
 				regularVec: generateRandomVector(tokenDim),
 			},
 		}
@@ -1876,16 +1889,16 @@ func testUsageMuvera(t *testing.T, c *client.Client, debug string) {
 
 	// the status pins the tenant, not the path: active covers a loaded shard and a
 	// lazy one read from disk, which lazy_unloaded tells apart
-	assertUsage := func(t require.TestingT, expectedStatus string) {
+	assertUsage := func(t require.TestingT, expectedStatus string, expectedObjects int64) {
 		colUsage, err := getDebugUsageWithPortAndCollection(debug, className)
 		require.NoError(t, err)
 		require.Len(t, colUsage.Shards, 1)
 		shard := colUsage.Shards[0]
 		require.Equal(t, strings.ToLower(expectedStatus), shard.Status)
 		if expectedStatus == models.TenantActivityStatusACTIVE {
-			require.Equal(t, int64(numObjects), shard.ObjectsCount)
+			require.Equal(t, expectedObjects, shard.ObjectsCount)
 		}
-		require.Equal(t, expected, namedVectorDimensionalities(t, shard))
+		require.Equal(t, expected, allNamedVectorDimensionalities(t, shard))
 
 		for _, v := range shard.NamedVectors {
 			if v.Name != muveraVec {
@@ -1901,22 +1914,26 @@ func testUsageMuvera(t *testing.T, c *client.Client, debug string) {
 	}
 
 	// the tenant status flips before the local shard finishes activating, so poll until converged
-	assertUsageEventually := func(expectedStatus string) {
+	assertUsageEventually := func(expectedStatus string, expectedObjects int64) {
 		assert.EventuallyWithT(t, func(ct *assert.CollectT) {
-			assertUsage(ct, expectedStatus)
+			assertUsage(ct, expectedStatus, expectedObjects)
 		}, 30*time.Second, 500*time.Millisecond)
 	}
 
-	assertUsageEventually(models.TenantActivityStatusACTIVE)
+	assertUsageEventually(models.TenantActivityStatusACTIVE, int64(numObjects))
 
 	require.NoError(t, c.Schema().TenantsUpdater().WithClassName(className).
 		WithTenants(models.Tenant{Name: tenantName, ActivityStatus: models.TenantActivityStatusCOLD}).Do(ctx))
-	assertUsageEventually(models.TenantActivityStatusINACTIVE)
-	assertUsage(t, models.TenantActivityStatusINACTIVE)
+	assertUsageEventually(models.TenantActivityStatusINACTIVE, 0)
+	assertUsage(t, models.TenantActivityStatusINACTIVE, 0)
 
 	require.NoError(t, c.Schema().TenantsUpdater().WithClassName(className).
 		WithTenants(models.Tenant{Name: tenantName, ActivityStatus: models.TenantActivityStatusHOT}).Do(ctx))
-	assertUsageEventually(models.TenantActivityStatusACTIVE)
+	// making a tenant HOT no longer loads its shard, so the object count is 0
+	// until the shard gets loaded. Flushing more often (e.g.
+	// PERSISTENCE_MEMTABLES_FLUSH_DIRTY_AFTER_SECONDS=1) would report the
+	// proper count after making the tenant HOT again.
+	assertUsageEventually(models.TenantActivityStatusACTIVE, 0)
 }
 
 func generateRandomMultiVector(tokens, dimensionality int) [][]float32 {

@@ -15,13 +15,7 @@ import (
 	"context"
 
 	"github.com/weaviate/weaviate/cluster/proto/api"
-	"github.com/weaviate/weaviate/cluster/types"
 	"github.com/weaviate/weaviate/entities/models"
-)
-
-type (
-	// LoadLegacySchema returns the legacy schema
-	LoadLegacySchema func() (map[string]types.ClassState, error)
 )
 
 // Indexer interface updates both the collection and its indices in the filesystem.
@@ -61,6 +55,10 @@ type Indexer interface {
 	// DropOrphanedClass removes the data of a class the schema already
 	// dropped. Only call it for a class the schema really held.
 	DropOrphanedClass(ctx context.Context, className string, hasFrozen bool) error
+
+	// WarnUnownedIndexDirs logs the shard-holding directories under the data
+	// root that none of classes owns. It never changes anything on disk.
+	WarnUnownedIndexDirs(ctx context.Context, classes []string)
 
 	// RestoreClassDir restores classes on the filesystem directly from the temporary class backup stored on disk.
 	RestoreClassDir(class string) error

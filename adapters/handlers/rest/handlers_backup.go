@@ -296,6 +296,9 @@ func (s *backupHandlers) restoreBackupStatus(params backups.BackupsRestoreStatus
 		case errors.As(err, &authzerrors.Forbidden{}):
 			return backups.NewBackupsRestoreStatusForbidden().
 				WithPayload(errPayloadFromSingleErr(principal, err))
+		case errors.As(err, &backup.ErrUnprocessable{}):
+			return backups.NewBackupsRestoreStatusUnprocessableEntity().
+				WithPayload(errPayloadFromSingleErr(principal, err))
 		case errors.As(err, &backup.ErrNotFound{}):
 			return backups.NewBackupsRestoreStatusNotFound().
 				WithPayload(errPayloadFromSingleErr(principal, err))

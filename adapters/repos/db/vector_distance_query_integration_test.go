@@ -104,7 +104,7 @@ func TestVectorDistanceQuery(t *testing.T) {
 		{0, 0, 1, 0},
 		{0, 0, 0, 1},
 	}
-	index := repo.GetIndex(schema.ClassName(class.Class))
+	index := repo.GetIndex(context.Background(), schema.ClassName(class.Class))
 
 	var shards []ShardLike
 	index.shards.Range(func(_ string, shard ShardLike) error {

@@ -41,6 +41,11 @@ const (
 	VALID_VERBS = "(C)|(R)|(U)|(D)|(A)"
 	// InternalPlaceHolder is a place holder to mark empty roles
 	InternalPlaceHolder = "wv_internal_empty"
+	// BackupPrincipalsMigratedRole is an empty marker role. Its placeholder
+	// row records that the leader has given custom roles the rows
+	// BackupPrincipalGrants derives. The role-name regex rejects the leading
+	// '_', so no create-role request can use the name.
+	BackupPrincipalsMigratedRole = "_backup_principals_migrated"
 )
 
 // BuiltInWildcardVerb is the wildcard verb pattern Casbin registers for each
@@ -78,6 +83,8 @@ var resourcePatterns = []string{
 	fmt.Sprintf(`^%s/verbosity/verbose/collections/[^/]+$`, authorization.NodesDomain),
 	fmt.Sprintf(`^%s/collections/.*$`, authorization.BackupsDomain),
 	fmt.Sprintf(`^%s/collections/[^/]+$`, authorization.BackupsDomain),
+	fmt.Sprintf(`^%s/%s/.*$`, authorization.BackupsDomain, backupsUsersSegment),
+	fmt.Sprintf(`^%s/%s/.*$`, authorization.BackupsDomain, backupsRolesSegment),
 	fmt.Sprintf(`^%s/collections/.*$`, authorization.SchemaDomain),
 	fmt.Sprintf(`^%s/collections/[^/]+$`, authorization.SchemaDomain),
 	fmt.Sprintf(`^%s/collections/[^/]+/shards/.*$`, authorization.SchemaDomain),
@@ -110,8 +117,10 @@ func newPolicy(policy []string) *authorization.Policy {
 	}
 }
 
+// fromCasbinResource reverses ExpandStars, so a stored row reads back as text
+// that stores the same row again. "M.*" reads back as "M*", and "M..*" as "M..*".
 func fromCasbinResource(resource string) string {
-	return strings.ReplaceAll(resource, ".*", "*")
+	return doubleDotStar(strings.ReplaceAll(resource, ".*", "*"))
 }
 
 func CasbinClusters() string {
@@ -139,7 +148,48 @@ func CasbinBackups(class string) string {
 	return fmt.Sprintf("%s/collections/%s", authorization.BackupsDomain, class)
 }
 
-// casbinSegment expands '*' to '.*' and wraps the value in a group when it could
+// The backups-domain path segments naming each backup target.
+const (
+	backupsCollectionsSegment = "collections"
+	backupsUsersSegment       = "users"
+	backupsRolesSegment       = "roles"
+)
+
+// CasbinBackupUsers returns the casbin resource for backing up and restoring
+// dynamic users. IDs are case-sensitive, so it does not uppercase.
+func CasbinBackupUsers(user string) string {
+	return casbinBackupPrincipal(backupsUsersSegment, user)
+}
+
+// CasbinBackupRoles is CasbinBackupUsers for custom roles.
+func CasbinBackupRoles(role string) string {
+	return casbinBackupPrincipal(backupsRolesSegment, role)
+}
+
+func casbinBackupPrincipal(segment, id string) string {
+	if id == "" {
+		id = "*"
+	}
+	return fmt.Sprintf("%s/%s/%s", authorization.BackupsDomain, segment, casbinSegment(id))
+}
+
+// BackupPrincipalGrants returns the rows a role gains for holding p, a policy
+// row written before backups/users and backups/roles existed. Only a backups
+// collections grant, wildcard or class-scoped, yields rows: the users and roles
+// wildcards with p's verb, exactly as policy() builds them for a backups
+// permission with user "*" and one with role "*". Any other p yields nil.
+func BackupPrincipalGrants(p authorization.Policy) []authorization.Policy {
+	if p.Domain != authorization.BackupsDomain ||
+		!strings.HasPrefix(p.Resource, authorization.BackupsDomain+"/"+backupsCollectionsSegment+"/") {
+		return nil
+	}
+	return []authorization.Policy{
+		{Resource: CasbinBackupUsers("*"), Verb: p.Verb, Domain: authorization.BackupsDomain},
+		{Resource: CasbinBackupRoles("*"), Verb: p.Verb, Domain: authorization.BackupsDomain},
+	}
+}
+
+// casbinSegment expands '*' with ExpandStars and wraps the value in a group when it could
 // break out of its casbin path segment. Casbin anchors the stored pattern, so an
 // unwrapped "users/z|.*" becomes "(^users/z)|(.*$)" — the second branch drops the
 // "users/" anchor and matches every resource, letting a read_users grant reach
@@ -148,11 +198,44 @@ func CasbinBackups(class string) string {
 // leading '<ns>:' qualifier stays outside the group, where the matcher reads it.
 func casbinSegment(name string) string {
 	prefix, body := namespaceQualifier(name)
-	body = strings.ReplaceAll(body, "*", ".*")
+	body = ExpandStars(body)
 	if !strings.ContainsAny(body, "|^$") {
 		return prefix + body
 	}
 	return prefix + "(" + body + ")"
+}
+
+// ExpandStars rewrites each '*' in a permission target to ".*". A '*' after an
+// unescaped '.' is already the regex "anything" and stays, so "M.*" matches "M".
+func ExpandStars(target string) string {
+	return rewriteStars(target, "*", ".*")
+}
+
+// doubleDotStar writes each ".*" in target as "..*", which ExpandStars keeps, so
+// ExpandStars of the result is what expanding every '*' in target gives.
+func doubleDotStar(target string) string {
+	return rewriteStars(target, ".*", "*")
+}
+
+// rewriteStars writes each '*' in target as afterDot where an unescaped '.'
+// precedes it, and as other everywhere else.
+func rewriteStars(target, afterDot, other string) string {
+	var b strings.Builder
+	dot, escaped := false, false
+	for i := 0; i < len(target); i++ {
+		c := target[i]
+		switch {
+		case c != '*':
+			b.WriteByte(c)
+		case dot:
+			b.WriteString(afterDot)
+		default:
+			b.WriteString(other)
+		}
+		dot = c == '.' && !escaped
+		escaped = c == '\\' && !escaped
+	}
+	return b.String()
 }
 
 // unwrapCasbinSegment reverses casbinSegment for read-back: it strips the
@@ -287,12 +370,15 @@ func ContainsNamespaceSeparator(resource string) bool {
 	return strings.IndexByte(resource, schema.NamespaceSeparator[0]) >= 0
 }
 
-// IsOpaqueIDResource reports whether resource addresses a users/<id> or
-// groups/<type>/<name> shape, whose id may legitimately contain ':' (e.g. an
-// OIDC username) as part of the id rather than a namespace qualifier.
+// IsOpaqueIDResource reports whether resource addresses a users/<id>,
+// groups/<type>/<name>, backups/users/<id> or backups/roles/<name> shape, whose
+// id may legitimately contain ':' (e.g. an OIDC username or a namespace-local
+// role name) as part of the id rather than a namespace qualifier.
 func IsOpaqueIDResource(resource string) bool {
 	return strings.HasPrefix(resource, authorization.UsersDomain+"/") ||
-		strings.HasPrefix(resource, authorization.GroupsDomain+"/")
+		strings.HasPrefix(resource, authorization.GroupsDomain+"/") ||
+		strings.HasPrefix(resource, authorization.BackupsDomain+"/"+backupsUsersSegment+"/") ||
+		strings.HasPrefix(resource, authorization.BackupsDomain+"/"+backupsRolesSegment+"/")
 }
 
 func extractFromExtAction(inputAction string) (string, string, error) {
@@ -327,6 +413,12 @@ func casbinPolicyDomains(domain string) string {
 }
 
 func policy(permission *models.Permission) (*authorization.Policy, error) {
+	return rewrittenPolicy(permission, func(target string) string { return target })
+}
+
+// rewrittenPolicy builds permission's policy from its targets, each passed
+// through rewrite first.
+func rewrittenPolicy(permission *models.Permission, rewrite func(string) string) (*authorization.Policy, error) {
 	if permission.Action == nil {
 		return &authorization.Policy{Resource: InternalPlaceHolder}, nil
 	}
@@ -342,7 +434,7 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		group := "*"
 		if permission.Groups != nil {
 			if permission.Groups.Group != nil {
-				group = *permission.Groups.Group
+				group = rewrite(*permission.Groups.Group)
 			}
 			if permission.Groups.GroupType != models.GroupTypeOidc {
 				return nil, fmt.Errorf("invalid groups type: %v", permission.Groups.GroupType)
@@ -354,7 +446,7 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 	case authorization.UsersDomain:
 		user := "*"
 		if permission.Users != nil && permission.Users.Users != nil {
-			user = *permission.Users.Users
+			user = rewrite(*permission.Users.Users)
 		}
 		resource = CasbinUsers(user)
 	case authorization.RolesDomain:
@@ -363,7 +455,7 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		origVerb := verb
 		verb = authorization.VerbWithScope(verb, authorization.ROLE_SCOPE_MATCH)
 		if permission.Roles != nil && permission.Roles.Role != nil {
-			role = *permission.Roles.Role
+			role = rewrite(*permission.Roles.Role)
 			if permission.Roles.Scope != nil {
 				verb = authorization.VerbWithScope(origVerb, strings.ToUpper(*permission.Roles.Scope))
 			}
@@ -375,7 +467,7 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		collection := "*"
 		tenant := "#"
 		if permission.Collections != nil && permission.Collections.Collection != nil {
-			collection = schema.UppercaseClassName(*permission.Collections.Collection)
+			collection = rewrite(schema.UppercaseClassName(*permission.Collections.Collection))
 		}
 		resource = CasbinSchema(collection, tenant)
 
@@ -384,11 +476,11 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		tenant := "*"
 		if permission.Tenants != nil {
 			if permission.Tenants.Collection != nil {
-				collection = schema.UppercaseClassName(*permission.Tenants.Collection)
+				collection = rewrite(schema.UppercaseClassName(*permission.Tenants.Collection))
 			}
 
 			if permission.Tenants.Tenant != nil {
-				tenant = *permission.Tenants.Tenant
+				tenant = rewrite(*permission.Tenants.Tenant)
 			}
 		}
 		resource = CasbinSchema(collection, tenant)
@@ -396,26 +488,37 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		collection := "*"
 		tenant := "*"
 		if permission.Data != nil && permission.Data.Collection != nil {
-			collection = schema.UppercaseClassName(*permission.Data.Collection)
+			collection = rewrite(schema.UppercaseClassName(*permission.Data.Collection))
 		}
 		if permission.Data != nil && permission.Data.Tenant != nil {
-			tenant = *permission.Data.Tenant
+			tenant = rewrite(*permission.Data.Tenant)
 		}
 		resource = CasbinData(collection, tenant)
 	case authorization.BackupsDomain:
 		collection := "*"
-		if permission.Backups != nil {
-			if permission.Backups.Collection != nil {
-				collection = schema.UppercaseClassName(*permission.Backups.Collection)
-			}
+		b := permission.Backups
+		if b == nil {
+			b = &models.PermissionBackups{}
 		}
-		resource = CasbinBackups(collection)
+		switch {
+		case (b.Collection != nil && (b.User != nil || b.Role != nil)) || (b.User != nil && b.Role != nil):
+			return nil, fmt.Errorf("invalid backups permission: at most one of collection, user and role may be set")
+		case b.User != nil:
+			resource = CasbinBackupUsers(rewrite(*b.User))
+		case b.Role != nil:
+			resource = CasbinBackupRoles(rewrite(*b.Role))
+		default:
+			if b.Collection != nil {
+				collection = rewrite(schema.UppercaseClassName(*b.Collection))
+			}
+			resource = CasbinBackups(collection)
+		}
 	case authorization.NodesDomain:
 		collection := "*"
 		verbosity := "minimal"
 		if permission.Nodes != nil {
 			if permission.Nodes.Collection != nil {
-				collection = schema.UppercaseClassName(*permission.Nodes.Collection)
+				collection = rewrite(schema.UppercaseClassName(*permission.Nodes.Collection))
 			}
 			if permission.Nodes.Verbosity != nil {
 				verbosity = *permission.Nodes.Verbosity
@@ -427,10 +530,10 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		shard := "*"
 		if permission.Replicate != nil {
 			if permission.Replicate.Collection != nil {
-				collection = schema.UppercaseClassName(*permission.Replicate.Collection)
+				collection = rewrite(schema.UppercaseClassName(*permission.Replicate.Collection))
 			}
 			if permission.Replicate.Shard != nil {
-				shard = *permission.Replicate.Shard
+				shard = rewrite(*permission.Replicate.Shard)
 			}
 		}
 		resource = CasbinReplicate(collection, shard)
@@ -439,10 +542,10 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 		alias := "*"
 		if permission.Aliases != nil {
 			if permission.Aliases.Collection != nil {
-				collection = schema.UppercaseClassName(*permission.Aliases.Collection)
+				collection = rewrite(schema.UppercaseClassName(*permission.Aliases.Collection))
 			}
 			if permission.Aliases.Alias != nil {
-				alias = schema.UppercaseClassName(*permission.Aliases.Alias)
+				alias = rewrite(schema.UppercaseClassName(*permission.Aliases.Alias))
 			}
 		}
 		resource = CasbinAliases(collection, alias)
@@ -451,7 +554,7 @@ func policy(permission *models.Permission) (*authorization.Policy, error) {
 	case authorization.NamespacesDomain:
 		name := "*"
 		if permission.Namespaces != nil && permission.Namespaces.Namespace != nil {
-			name = *permission.Namespaces.Namespace
+			name = rewrite(*permission.Namespaces.Namespace)
 		}
 		resource = CasbinNamespaces(name)
 	default:
@@ -554,9 +657,14 @@ func permission(policy []string, validatePath bool) (*models.Permission, error) 
 			Verbosity:  &verbosity,
 		}
 	case authorization.BackupsDomain:
-		collection := unwrapCasbinSegment(splits[2])
-		permission.Backups = &models.PermissionBackups{
-			Collection: &collection,
+		target := unwrapCasbinSegment(splits[2])
+		switch splits[1] {
+		case backupsUsersSegment:
+			permission.Backups = &models.PermissionBackups{User: &target}
+		case backupsRolesSegment:
+			permission.Backups = &models.PermissionBackups{Role: &target}
+		default:
+			permission.Backups = &models.PermissionBackups{Collection: &target}
 		}
 	case authorization.UsersDomain:
 		user := unwrapCasbinSegment(splits[1])
@@ -632,11 +740,11 @@ func PrefixRoleName(name string) string {
 	return fmt.Sprintf("%s%s", ROLE_NAME_PREFIX, name)
 }
 
+// PrefixGroupName returns the casbin subject of an OIDC group. It prefixes a name
+// that already starts with "group:" too, since a token can carry such a group and
+// must not receive the roles of the group without the prefix.
 func PrefixGroupName(name string) string {
-	if strings.HasPrefix(name, OIDC_GROUP_NAME_PREFIX) {
-		return name
-	}
-	return fmt.Sprintf("%s%s", OIDC_GROUP_NAME_PREFIX, name)
+	return OIDC_GROUP_NAME_PREFIX + name
 }
 
 func NameHasPrefix(name string) bool {

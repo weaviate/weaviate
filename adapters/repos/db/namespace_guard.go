@@ -58,7 +58,9 @@ var (
 type shardLoadCaller int
 
 const (
-	// callerUserRequest is a load driven by a user request. It gets the full check.
+	// callerUserRequest is a load driven by a user request, or by
+	// DB.EditOpBucketsForShards resolving a drop-vector task's buckets. It gets
+	// the full check.
 	callerUserRequest shardLoadCaller = iota
 	// callerResume is a resuming namespace reopening its own shards. It is still
 	// refused for a namespace that keeps no shards open, so a stale reopen cannot
@@ -213,7 +215,7 @@ func (db *DB) NamespaceStateForClass(className string) (api.NamespaceState, erro
 // is still refused, so a stale reopen cannot revive a suspended one.
 // DB.UnloadShard is its deliberately ungated counterpart.
 func (db *DB) ReopenShard(ctx context.Context, className, shardName string) error {
-	index := db.GetIndex(schema.ClassName(className))
+	index := db.GetIndex(ctx, schema.ClassName(className))
 	if index == nil {
 		return fmt.Errorf("index for class %q not found locally", className)
 	}

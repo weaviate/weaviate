@@ -71,6 +71,16 @@ func TestNamespaces_SuspendRefusesDestructiveSchemaOps(t *testing.T) {
 
 	requireShardsEventually(t, qualifiedMT, keptTenant, goneTenant)
 
+	// The owner is read before the suspend, because the sweep unloads the shard and
+	// a resume reloads nothing, so shardOwners would not list it afterwards.
+	var keptOwner string
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		owners, ok := shardOwners(t, c, qualifiedMT, adminKey)
+		if ok && assert.Len(c, owners[keptTenant], 1) {
+			keptOwner = owners[keptTenant][0]
+		}
+	}, 30*time.Second, 200*time.Millisecond, "tenant %q never had one owner", keptTenant)
+
 	helper.SuspendNamespace(t, ns1, adminKey)
 	// Registered after the class cleanups, so LIFO resumes before they run.
 	t.Cleanup(func() { helper.ResumeNamespace(t, ns1, adminKey) })
@@ -157,11 +167,10 @@ func TestNamespaces_SuspendRefusesDestructiveSchemaOps(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, tenantNames(tenants), goneTenant, "the delete must have applied")
 
-		// The read goes to the home node, because a forwarded read of a shard the
+		// The read goes to the shard's owner, because a forwarded read of a shard the
 		// sweep released before the resume fails. It uses NewClient, because
 		// SetupClient repoints the client every parallel test shares.
-		homeNode := helper.GetNamespace(t, ns1, adminKey).HomeNode
-		homeClient := helper.NewClient(t, uriForNode(t, homeNode))
+		ownerClient := helper.NewClient(t, uriForNode(t, keptOwner))
 		tenant := keptTenant
 		params := objects.NewObjectsClassGetParams().
 			WithClassName(qualifiedMT).WithID(objectIDs[keptTenant]).WithTenant(&tenant)
@@ -169,7 +178,7 @@ func TestNamespaces_SuspendRefusesDestructiveSchemaOps(t *testing.T) {
 		// The read is retried because ResumeNamespace polls the leader-served
 		// GET, so the node owning the shard may still be refusing reads.
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			resp, err := homeClient.Objects.ObjectsClassGet(params, helper.CreateAuth(adminKey))
+			resp, err := ownerClient.Objects.ObjectsClassGet(params, helper.CreateAuth(adminKey))
 			if !assert.NoError(c, err) {
 				return
 			}

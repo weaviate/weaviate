@@ -15,7 +15,7 @@ package types
 // sizes change meaning, or shards that stay cold keep serving the old numbers.
 // VectorConfigsFingerprint invalidates the same file on its own, for the numbers
 // that depend on the collection's vector configs rather than on this format.
-const UsageDiskVersion int = 2
+const UsageDiskVersion int = 3
 
 // UsageDisk defines format of saved pre-computed shard usage data
 type UsageDisk struct {

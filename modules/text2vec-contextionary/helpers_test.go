@@ -27,9 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/entities/search"
-	text2vecadditional "github.com/weaviate/weaviate/modules/text2vec-contextionary/additional"
-	text2vecadditionalsempath "github.com/weaviate/weaviate/modules/text2vec-contextionary/additional/sempath"
-	text2vecadditionalprojector "github.com/weaviate/weaviate/usecases/modulecomponents/additional/projector"
+	text2vecadditional "github.com/weaviate/weaviate/usecases/modulecomponents/additional"
 	text2vecneartext "github.com/weaviate/weaviate/usecases/modulecomponents/arguments/nearText"
 	"github.com/weaviate/weaviate/usecases/traverser"
 )
@@ -41,90 +39,6 @@ func (m *mockRequestsLog) Register(first string, second string) {
 
 type mockResolver struct {
 	test_helper.MockResolver
-}
-
-type fakeInterpretation struct{}
-
-func (f *fakeInterpretation) AdditionalPropertyFn(ctx context.Context,
-	in []search.Result, params interface{}, limit *int,
-	argumentModuleParams map[string]interface{}, cfg moduletools.ClassConfig,
-) ([]search.Result, error) {
-	return in, nil
-}
-
-func (f *fakeInterpretation) ExtractAdditionalFn(param []*ast.Argument, class *models.Class) interface{} {
-	return true
-}
-
-func (f *fakeInterpretation) AdditionalPropertyDefaultValue() interface{} {
-	return true
-}
-
-type fakeExtender struct {
-	returnArgs []search.Result
-}
-
-func (f *fakeExtender) AdditionalPropertyFn(ctx context.Context,
-	in []search.Result, params interface{}, limit *int,
-	argumentModuleParams map[string]interface{}, cfg moduletools.ClassConfig,
-) ([]search.Result, error) {
-	return f.returnArgs, nil
-}
-
-func (f *fakeExtender) ExtractAdditionalFn(param []*ast.Argument, class *models.Class) interface{} {
-	return true
-}
-
-func (f *fakeExtender) AdditionalPropertyDefaultValue() interface{} {
-	return true
-}
-
-type fakeProjector struct {
-	returnArgs []search.Result
-}
-
-func (f *fakeProjector) AdditionalPropertyFn(ctx context.Context,
-	in []search.Result, params interface{}, limit *int,
-	argumentModuleParams map[string]interface{}, cfg moduletools.ClassConfig,
-) ([]search.Result, error) {
-	return f.returnArgs, nil
-}
-
-func (f *fakeProjector) ExtractAdditionalFn(param []*ast.Argument, class *models.Class) interface{} {
-	if len(param) > 0 {
-		p := &text2vecadditionalprojector.Params{}
-		err := p.SetDefaultsAndValidate(100, 4)
-		if err != nil {
-			return nil
-		}
-		return p
-	}
-	return &text2vecadditionalprojector.Params{
-		Enabled: true,
-	}
-}
-
-func (f *fakeProjector) AdditionalPropertyDefaultValue() interface{} {
-	return &text2vecadditionalprojector.Params{}
-}
-
-type fakePathBuilder struct {
-	returnArgs []search.Result
-}
-
-func (f *fakePathBuilder) AdditionalPropertyFn(ctx context.Context,
-	in []search.Result, params interface{}, limit *int,
-	argumentModuleParams map[string]interface{}, cfg moduletools.ClassConfig,
-) ([]search.Result, error) {
-	return f.returnArgs, nil
-}
-
-func (f *fakePathBuilder) ExtractAdditionalFn(param []*ast.Argument, class *models.Class) interface{} {
-	return &text2vecadditionalsempath.Params{}
-}
-
-func (f *fakePathBuilder) AdditionalPropertyDefaultValue() interface{} {
-	return &text2vecadditionalsempath.Params{}
 }
 
 type mockText2vecContextionaryModule struct{}
@@ -144,7 +58,7 @@ func (m *mockText2vecContextionaryModule) Arguments() map[string]modulecapabilit
 
 // additional properties
 func (m *mockText2vecContextionaryModule) AdditionalProperties() map[string]modulecapabilities.AdditionalProperty {
-	return text2vecadditional.New(&fakeExtender{}, &fakeProjector{}, &fakePathBuilder{}, &fakeInterpretation{}).AdditionalProperties()
+	return text2vecadditional.NewText2VecProvider().AdditionalProperties()
 }
 
 type fakeModulesProvider struct{}
@@ -296,22 +210,12 @@ func createArg(name string, value string) *ast.Argument {
 		Kind:  "Kind",
 		Value: ast.NewStringValue(&val),
 	}
-	a := ast.NewArgument(&arg)
-	return a
+	return ast.NewArgument(&arg)
 }
 
-func extractAdditionalParam(name string, args []*ast.Argument) interface{} {
+func extractFeatureProjectionParam(args []*ast.Argument) interface{} {
 	txt2vec := &mockText2vecContextionaryModule{}
-	additionalProperties := txt2vec.AdditionalProperties()
-	switch name {
-	case "semanticPath", "featureProjection":
-		if ap, ok := additionalProperties[name]; ok {
-			return ap.GraphQLExtractFunction(args, nil)
-		}
-		return nil
-	default:
-		return nil
-	}
+	return txt2vec.AdditionalProperties()["featureProjection"].GraphQLExtractFunction(args, nil)
 }
 
 func getFakeModulesProvider() *fakeModulesProvider {

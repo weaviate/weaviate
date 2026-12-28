@@ -187,6 +187,11 @@ func (vo *VObject) MarshalBinaryV2() ([]byte, error) {
 }
 
 // UnmarshalBinaryV2 decodes a VObject serialized by MarshalBinaryV2.
+// maxEmptyMultiVectorTokens bounds how many empty vectors a decoded
+// multi-vector may hold. They take no bytes on the wire, so only this limits
+// the allocation; it is far above any real multi-vector's token count.
+const maxEmptyMultiVectorTokens = 1 << 16
+
 func (vo *VObject) UnmarshalBinaryV2(data []byte) error {
 	total := uint64(len(data))
 	rw := byteops.NewReadWriter(data)
@@ -299,8 +304,14 @@ func (vo *VObject) UnmarshalBinaryV2(data []byte) error {
 			dims := rw.ReadUint32()
 			// Guard against uint64 overflow before computing numVecs*dims*4.
 			// Since each float32 is 4 bytes, we need numVecs*dims <= (total-pos)/4.
-			remaining := total - rw.Position
-			if uint64(dims) > 0 && uint64(numVecs) > (remaining/byteops.Uint32Len)/uint64(dims) {
+			// Empty vectors take no bytes, so the buffer cannot bound them; a
+			// fixed cap does, or numVecs could size the allocation freely.
+			if dims == 0 {
+				if numVecs > maxEmptyMultiVectorTokens {
+					return fmt.Errorf("vobject binary v2: multi-vector %q has %d empty vectors, more than %d",
+						name, numVecs, maxEmptyMultiVectorTokens)
+				}
+			} else if uint64(numVecs) > ((total-rw.Position)/byteops.Uint32Len)/uint64(dims) {
 				return fmt.Errorf("vobject binary v2: multi-vector data for %q exceeds buffer", name)
 			}
 			if err := vobjectCheckAvailable(rw.Position, uint64(numVecs)*uint64(dims)*byteops.Uint32Len, total); err != nil {

@@ -11,21 +11,81 @@
 
 package db
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"github.com/weaviate/weaviate/cluster/distributedtask"
+)
 
 // ReindexNamespace is the DTM namespace for reindex tasks.
 const ReindexNamespace = "reindex"
 
-// ExtractReindexTaskCollection decodes the class name a reindex task is
-// bound to. Wired into DistributedTaskCollectionExtractors (see
-// configure_api.go) so DELETE_CLASS cascades into reindex task GC
-// (weaviate/0-weaviate-issues#231).
-func ExtractReindexTaskCollection(payload []byte) (string, bool) {
+type ReindexTaskHeader struct {
+	ReindexTaskPayload
+}
+
+func (h ReindexTaskHeader) Collection() string { return h.ReindexTaskPayload.Collection }
+
+func (h ReindexTaskHeader) VisiblePayload([]byte) map[string]any {
+	return visibleFields(ReindexTaskPayload{
+		MigrationType: h.MigrationType, Collection: h.ReindexTaskPayload.Collection,
+		TargetTokenization: h.TargetTokenization, OriginalTokenization: h.OriginalTokenization,
+		BucketStrategy: h.BucketStrategy,
+	}, ReindexTaskVisiblePayloadFields)
+}
+
+// visibleFields encodes only what the caller copied into payload, so a large hidden field costs nothing.
+func visibleFields(payload any, fields []string) map[string]any {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return map[string]any{}
+	}
+	var all map[string]any
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return map[string]any{}
+	}
+	for key := range all {
+		if !slices.Contains(fields, key) {
+			delete(all, key)
+		}
+	}
+	return all
+}
+
+var _ distributedtask.HeaderDecoder = ReindexDetector{}
+
+func (ReindexDetector) DecodeCollection(payload []byte) (string, error) {
+	return decodePayloadCollection(payload)
+}
+
+func decodePayloadCollection(payload []byte) (string, error) {
+	var p struct {
+		Collection string `json:"collection"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return "", err
+	}
+	return p.Collection, nil
+}
+
+// DecodeHeader unmarshals the whole payload, so a malformed field anywhere yields no header and the checks refuse.
+func (ReindexDetector) DecodeHeader(payload []byte) (distributedtask.TaskHeader, error) {
 	var p ReindexTaskPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return "", false
+		return nil, err
 	}
-	return p.Collection, p.Collection != ""
+	if p.Collection == "" || p.MigrationType == "" {
+		return nil, fmt.Errorf("reindex payload missing collection or migrationType")
+	}
+	return ReindexTaskHeader{p}, nil
+}
+
+// ReindexHeaderOf is how every reader gets a reindex task's payload, and is false when the payload did not decode.
+func ReindexHeaderOf(task *distributedtask.Task) (ReindexTaskHeader, bool) {
+	h, ok := task.Header().(ReindexTaskHeader)
+	return h, ok
 }
 
 // ReindexMigrationType identifies which migration strategy a reindex task uses.
@@ -93,11 +153,13 @@ type ReindexTaskPayload struct {
 	OriginalTokenization string `json:"originalTokenization,omitempty"`
 	BucketStrategy       string `json:"bucketStrategy,omitempty"`
 
-	// Tenants records which tenants were targeted (informational, for MT collections).
+	// Tenants scopes the cancel and terminal sweeps (MT only).
 	Tenants []string `json:"tenants,omitempty"`
+}
 
-	// UnitToNode maps unit IDs to the node name that should process them.
-	UnitToNode map[string]string `json:"unitToNode"`
-	// UnitToShard maps unit IDs to shard names.
-	UnitToShard map[string]string `json:"unitToShard"`
+// ReindexTaskVisiblePayloadFields are the payload fields GET /v1/tasks shows a
+// caller without tenant read. Any other field could name tenants, shards or
+// nodes, so it stays hidden until it is listed here.
+var ReindexTaskVisiblePayloadFields = []string{
+	"migrationType", "collection", "targetTokenization", "originalTokenization", "bucketStrategy",
 }

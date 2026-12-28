@@ -161,7 +161,7 @@ func TestHybridOffsets(t *testing.T) {
 
 	SetupPaginationTestData(t, repo, schemaGetter, logger, 1.2, 0.75)
 
-	idx := repo.GetIndex("PaginationTest")
+	idx := repo.GetIndex(context.Background(), "PaginationTest")
 	require.NotNil(t, idx)
 
 	queries := [][2]interface{}{

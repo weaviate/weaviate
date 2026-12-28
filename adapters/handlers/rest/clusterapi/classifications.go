@@ -17,6 +17,6 @@ type classifications struct {
 
 func NewClassifications(manager txManager, auth auth) *classifications {
 	return &classifications{
-		newTxHandler(manager, auth, classifyTX),
+		txHandler{manager: manager, auth: auth},
 	}
 }

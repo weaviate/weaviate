@@ -110,7 +110,7 @@ func (s *aliasesHandlers) addAlias(params schema.AliasesCreateParams,
 		case errors.As(err, &authzerrors.Forbidden{}):
 			return schema.NewAliasesCreateForbidden().
 				WithPayload(errPayloadFromSingleErr(principal, err))
-		case errors.Is(err, schemaUC.ErrValidation):
+		case errors.Is(err, schemaUC.ErrValidation), cerrors.NamespaceErrRendersUnprocessable(err):
 			return schema.NewAliasesCreateUnprocessableEntity().
 				WithPayload(errPayloadFromSingleErr(principal, err))
 		default:

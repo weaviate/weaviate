@@ -41,7 +41,6 @@ import (
 // underlying databases or storage providers
 type Manager struct {
 	validator    validator
-	repo         SchemaStore
 	logger       logrus.FieldLogger
 	Authorizer   authorization.Authorizer
 	clusterState clusterState
@@ -59,8 +58,15 @@ type Manager struct {
 var _ local.SchemaReader = (*Manager)(nil)
 
 // UpdateClassInternal updates a class without an authorization check.
-func (m *Manager) UpdateClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin) error {
-	return UpdateClassInternal(&m.Handler, ctx, className, updated, origin)
+func (m *Manager) UpdateClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin,
+	field string, more ...string,
+) error {
+	return UpdateClassInternal(&m.Handler, ctx, className, updated, origin, field, more...)
+}
+
+// ReplaceClassInternal replaces a class without an authorization check.
+func (m *Manager) ReplaceClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin) error {
+	return ReplaceClassInternal(&m.Handler, ctx, className, updated, origin)
 }
 
 type VectorConfigParser func(in interface{}, vectorIndexType string, isMultiVector bool) (schemaConfig.VectorIndexConfig, error)
@@ -98,106 +104,16 @@ type ModuleConfig interface {
 	SetSinglePropertyDefaults(class *models.Class, props ...*models.Property)
 	ValidateClass(ctx context.Context, class *models.Class) error
 	ValidateModuleConfig(ctx context.Context, class *models.Class, moduleName, targetVector string) error
+	ValidateClassLevelVectorizers(class *models.Class) error
 	GetByName(name string) modulecapabilities.Module
 	IsGenerative(string) bool
 	IsReranker(string) bool
 	IsMultiVector(string) bool
 }
 
-// State is a cached copy of the schema that can also be saved into a remote
-// storage, as specified by Repo
-type State struct {
-	ObjectSchema  *models.Schema `json:"object"`
-	ShardingState map[string]*sharding.State
-}
-
-// NewState returns a new state with room for nClasses classes
-func NewState(nClasses int) State {
-	return State{
-		ObjectSchema: &models.Schema{
-			Classes: make([]*models.Class, 0, nClasses),
-		},
-		ShardingState: make(map[string]*sharding.State, nClasses),
-	}
-}
-
-func (s State) EqualEnough(other *State) bool {
-	// Same number of classes
-	eqClassLen := len(s.ObjectSchema.Classes) == len(other.ObjectSchema.Classes)
-	if !eqClassLen {
-		return false
-	}
-
-	// Same sharding state length
-	eqSSLen := len(s.ShardingState) == len(other.ShardingState)
-	if !eqSSLen {
-		return false
-	}
-
-	for cls, ss1ss := range s.ShardingState {
-		// Same sharding state keys
-		ss2ss, ok := other.ShardingState[cls]
-		if !ok {
-			return false
-		}
-
-		// Same number of physical shards
-		eqPhysLen := len(ss1ss.Physical) == len(ss2ss.Physical)
-		if !eqPhysLen {
-			return false
-		}
-
-		for shard, ss1phys := range ss1ss.Physical {
-			// Same physical shard contents and status
-			ss2phys, ok := ss2ss.Physical[shard]
-			if !ok {
-				return false
-			}
-			eqActivStat := ss1phys.ActivityStatus() == ss2phys.ActivityStatus()
-			if !eqActivStat {
-				return false
-			}
-		}
-	}
-
-	return true
-}
-
-// SchemaStore is responsible for persisting the schema
-// by providing support for both partial and complete schema updates
-// Deprecated: instead schema now is persistent via RAFT
-// see : usecase/schema/handler.go & cluster/store/store.go
-// Load and save are left to support backward compatibility
-type SchemaStore interface {
-	// Save saves the complete schema to the persistent storage
-	Save(ctx context.Context, schema State) error
-
-	// Load loads the complete schema from the persistent storage
-	Load(context.Context) (State, error)
-}
-
-// KeyValuePair is used to serialize shards updates
-type KeyValuePair struct {
-	Key   string
-	Value []byte
-}
-
-// ClassPayload is used to serialize class updates
-type ClassPayload struct {
-	Name          string
-	Metadata      []byte
-	ShardingState []byte
-	Shards        []KeyValuePair
-	ReplaceShards bool
-	Error         error
-}
-
 type clusterState interface {
 	cluster.NodeSelector
 	cluster.MemberLister
-
-	SchemaSyncIgnored() bool
-	SkipSchemaRepair() bool
 }
 
 // NewManager creates a new manager
@@ -206,7 +122,6 @@ func NewManager(validator validator,
 	membership cluster.RaftMembership,
 	schemaReader local.SchemaReader,
 	indexer clusterSchema.Indexer,
-	repo SchemaStore,
 	logger logrus.FieldLogger, authorizer authorization.Authorizer,
 	schemaConfig *config.SchemaHandlerConfig,
 	config config.Config,
@@ -215,7 +130,7 @@ func NewManager(validator validator,
 	moduleConfig ModuleConfig, clusterState clusterState,
 	cloud modulecapabilities.OffloadCloud,
 	parser Parser,
-	collectionRetrievalStrategyFF *configRuntime.FeatureFlag[string],
+	collectionRetrievalStrategy configRuntime.CollectionRetrievalStrategy,
 	namespacesExister namespaces.Exister,
 	dropVectorEnqueuer DropVectorIndexEnqueuer,
 	qualifier namespacing.Qualifier,
@@ -229,7 +144,7 @@ func NewManager(validator validator,
 		logger, authorizer,
 		schemaConfig,
 		config, configParser, vectorizerValidator, invertedConfigValidator,
-		moduleConfig, clusterState, cloud, parser, NewClassGetter(&parser, schemaManager, schemaReader, collectionRetrievalStrategyFF, logger),
+		moduleConfig, clusterState, cloud, parser, NewClassGetter(&parser, schemaManager, schemaReader, collectionRetrievalStrategy, logger),
 		namespacesExister,
 		dropVectorEnqueuer,
 		qualifier,
@@ -239,7 +154,6 @@ func NewManager(validator validator,
 	}
 	m := &Manager{
 		validator:    validator,
-		repo:         repo,
 		logger:       logger,
 		clusterState: clusterState,
 		Handler:      handler,
@@ -332,7 +246,8 @@ func (m *Manager) activateTenantIfInactive(ctx context.Context, class string,
 	status map[string]string,
 ) (map[string]string, uint64, error) {
 	req := &api.UpdateTenantsRequest{
-		Tenants:               make([]*api.Tenant, 0, len(status)),
+		Tenants: make([]*api.Tenant, 0, len(status)),
+		// TODO(v1.42): send nil for a namespaced class when Handler.tenantClusterNodes does.
 		ClusterNodes:          m.membership.StorageCandidates(),
 		ImplicitUpdateRequest: true,
 	}
@@ -400,7 +315,8 @@ func (m *Manager) changeTenantsActivityStatus(ctx context.Context, class string,
 	}
 
 	req := &api.UpdateTenantsRequest{
-		Tenants:               make([]*api.Tenant, len(tenants)),
+		Tenants: make([]*api.Tenant, len(tenants)),
+		// TODO(v1.42): send nil for a namespaced class when Handler.tenantClusterNodes does.
 		ClusterNodes:          m.membership.StorageCandidates(),
 		ImplicitUpdateRequest: true,
 	}

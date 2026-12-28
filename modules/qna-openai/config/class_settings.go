@@ -18,6 +18,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	basesettings "github.com/weaviate/weaviate/usecases/modulecomponents/settings"
 )
 
@@ -32,7 +33,7 @@ const (
 )
 
 var (
-	DefaultOpenAIModel                    = "text-ada-001"
+	DefaultOpenAIModel                    = "gpt-3.5-turbo-instruct"
 	DefaultOpenAITemperature      float64 = 0.0
 	DefaultOpenAIMaxTokens        float64 = 16
 	DefaultOpenAIFrequencyPenalty float64 = 0.0
@@ -72,6 +73,9 @@ func (ic *classSettings) Validate(class *models.Class) error {
 	if ic.cfg == nil {
 		// we would receive a nil-config on cross-class requests, such as Explore{}
 		return errors.New("empty config")
+	}
+	if err := modulecomponents.ValidateAzureResourceName(ic.ResourceName()); err != nil {
+		return err
 	}
 
 	model := ic.getStringProperty(modelProperty, DefaultOpenAIModel)

@@ -16,9 +16,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -169,6 +170,8 @@ func TestSchedulerValidateCreateBackup(t *testing.T) {
 			{name: "no permitted class", exclude: []string{"*"}, wantErr: "forbidden", wantForbidden: true},
 			{name: "every permitted class excluded", permitted: []string{"Allowed"}, exclude: []string{"Allowed"}, wantErr: "no collections, users, or roles: available collections: [Allowed]"},
 			{name: "permitted class not backupable", permitted: []string{"Allowed"}, backupableErr: ErrAny, wantErr: ErrAny.Error()},
+			{name: "permitted class blocked by reindex", permitted: []string{"Allowed"}, backupableErr: fmt.Errorf("Allowed: %w", backup.ErrBackupBlockedByInFlightReindex), wantErr: "exclude that collection"},
+			{name: "reindex check could not run", permitted: []string{"Allowed"}, backupableErr: fmt.Errorf("Allowed: cannot check for a running runtime-reindex task: leader not found (%w)", backup.ErrBackupBlockedByInFlightReindex), wantErr: "otherwise retry later"},
 			{name: "authorizer fails", authErr: ErrAny, wantErr: ErrAny.Error()},
 			// adminlist refuses a list it does not wholly permit.
 			{name: "authorizer refuses the whole list", authErr: fmt.Errorf("adminlist: %w", authzerrors.NewForbidden(&models.Principal{}, authorization.CREATE, authorization.Backups("Allowed", "Hidden")...)), wantErr: "forbidden", wantForbidden: true},
@@ -188,6 +191,8 @@ func TestSchedulerValidateCreateBackup(t *testing.T) {
 					Backend: backendName,
 					ID:      "1234",
 					Exclude: tc.exclude,
+					// The caller may back up no user or role.
+					IncludeUsers: []string{}, IncludeRoles: []string{},
 				})
 				require.ErrorContains(t, err, tc.wantErr)
 				assert.NotContains(t, err.Error(), "Hidden")
@@ -221,6 +226,8 @@ func TestSchedulerValidateCreateBackup(t *testing.T) {
 			Backend: backendName,
 			ID:      "1234",
 			Include: []string{"Article?*"},
+			// The caller may back up no user or role.
+			IncludeUsers: []string{}, IncludeRoles: []string{},
 		})
 		require.ErrorContains(t, err, "matches no class")
 		assert.NotContains(t, err.Error(), "ArticleSecret")
@@ -356,18 +363,22 @@ func TestValidateBackupRequest(t *testing.T) {
 			wantErr:  "no collections, users, or roles",
 		},
 		{
-			name:    "disabled default backends select nothing",
-			noUsers: true,
-			noRoles: true,
-			wantErr: "no collections, users, or roles",
+			name:         "disabled default backends select nothing",
+			noUsers:      true,
+			noRoles:      true,
+			wantSkipUser: true,
+			wantSkipRole: true,
+			wantErr:      "no collections, users, or roles",
 		},
 		{
-			name:    "default users suffice with roles disabled",
-			noRoles: true,
+			name:         "default users suffice with roles disabled",
+			noRoles:      true,
+			wantSkipRole: true,
 		},
 		{
-			name:    "default roles suffice with users disabled",
-			noUsers: true,
+			name:         "default roles suffice with users disabled",
+			noUsers:      true,
+			wantSkipUser: true,
 		},
 		{
 			name:         "omitted roles include built-in roles",
@@ -392,14 +403,13 @@ func TestValidateBackupRequest(t *testing.T) {
 			wantErr:      "list all roles: role lookup failed",
 		},
 		{
-			name:    "default users avoid unnecessary role lookup",
-			roleErr: errors.New("role lookup failed"),
-		},
-		{
-			name:        "collections avoid default identity lookup",
+			// An omitted includeRoles keeps the whole store only when every role
+			// is checked, so it needs the role list even beside collections.
+			name:        "default roles fail on a role lookup failure beside collections",
 			allClasses:  []string{"Books"},
 			wantClasses: []string{"Books"},
 			roleErr:     errors.New("role lookup failed"),
+			wantErr:     "list all roles: role lookup failed",
 		},
 		{
 			name:         "missed user wildcard keeps default roles",
@@ -422,7 +432,9 @@ func TestValidateBackupRequest(t *testing.T) {
 			permitted:    []string{"Allowed"},
 			exclude:      []string{"Allowed"},
 			includeUsers: []string{"alice"},
+			includeRoles: []string{},
 			wantUsers:    []string{"alice"},
+			wantSkipRole: true,
 		},
 		{
 			name:         "wildcard omits forbidden collections but keeps users",
@@ -430,7 +442,9 @@ func TestValidateBackupRequest(t *testing.T) {
 			permitted:    []string{"Allowed", "Allowed?*"},
 			include:      []string{"Allowed?*"},
 			includeUsers: []string{"alice"},
+			includeRoles: []string{},
 			wantUsers:    []string{"alice"},
+			wantSkipRole: true,
 		},
 		{
 			name:         "selected users do not bypass total collection denial",
@@ -658,19 +672,21 @@ func TestValidateBackupRequest(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantCarried, fs.roleLister.carried)
 			assert.Equal(t, tt.wantOIDC, fs.roleLister.oidcCarried)
+			blob, err := rbac.MergeSnapshots(got.userBuiltInAssignments, got.oidcBuiltInAssignments)
+			require.NoError(t, err)
 			switch {
 			case tt.wantRows != nil:
 				var carried struct {
 					GroupingPolicy [][]string `json:"grouping_policies"`
 					Namespaces     []string   `json:"namespaces"`
 				}
-				require.NoError(t, json.Unmarshal(got.builtInRoleAssignments, &carried))
+				require.NoError(t, json.Unmarshal(blob, &carried))
 				assert.ElementsMatch(t, tt.wantRows, carried.GroupingPolicy)
 				assert.Equal(t, tt.wantNamespaces, carried.Namespaces)
 			case tt.wantCarried == nil:
-				assert.Nil(t, got.builtInRoleAssignments)
+				assert.Nil(t, blob)
 			default:
-				assert.Equal(t, assignments, got.builtInRoleAssignments)
+				assert.Equal(t, assignments, blob)
 			}
 		})
 	}
@@ -735,10 +751,13 @@ func TestFilterBackupableClasses(t *testing.T) {
 			ID: "explicit-create", Backend: "s3", Include: []string{"Book*"},
 		})
 		require.Error(t, err)
-		calls := fs.auth.(*mocks.FakeAuthorizer).Calls()
-		require.Len(t, calls, 1)
-		assert.Equal(t, authorization.CREATE, calls[0].Verb)
-		assert.Equal(t, authorization.Backups("Book*"), calls[0].Resources)
+		// The omitted users and roles selectors are checked next, each on its kind
+		// wildcard; both stores are empty, so no ID is checked.
+		assert.Equal(t, []mocks.AuthZReq{
+			{Principal: principal, Verb: authorization.CREATE, Resources: authorization.Backups("Book*"), Method: mocks.MethodAuthorize},
+			{Principal: principal, Verb: authorization.CREATE, Resources: authorization.BackupUsers(), Method: mocks.MethodAuthorize},
+			{Principal: principal, Verb: authorization.CREATE, Resources: authorization.BackupRoles(), Method: mocks.MethodAuthorize},
+		}, fs.auth.(*mocks.FakeAuthorizer).Calls())
 	})
 }
 
@@ -760,6 +779,7 @@ func TestSchedulerBackupStatus(t *testing.T) {
 
 	t.Run("ActiveState", func(t *testing.T) {
 		fs := newFakeScheduler(nil)
+		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return(path)
 		s := fs.scheduler()
 		s.backupper.lastOp.reqState = reqState{
 			Starttime: starTime,
@@ -767,9 +787,9 @@ func TestSchedulerBackupStatus(t *testing.T) {
 			Status:    backup.Transferring,
 			Path:      path,
 		}
-		// In-flight backup: meta has not yet been persisted, so the meta read
-		// that backs authorizeBackupByID returns ErrNotFound and is a no-op.
-		// OnStatus then short-circuits on lastOp.
+		// The meta of an in-flight backup is not persisted yet, so authorizeBackupByID
+		// requires the wildcard permission, which the fake authorizer grants, and
+		// OnStatus answers from lastOp.
 		fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(nil, backup.ErrNotFound{})
 		fs.backend.On("GetObject", ctx, id, BackupFile).Return(nil, backup.ErrNotFound{})
 		st, err := s.BackupStatus(ctx, nil, backendName, id, "", "")
@@ -779,6 +799,7 @@ func TestSchedulerBackupStatus(t *testing.T) {
 
 	t.Run("ActiveStatePartialMeta", func(t *testing.T) {
 		fs := newFakeScheduler(nil)
+		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return(path)
 		s := fs.scheduler()
 		s.backupper.lastOp.reqState = reqState{
 			Starttime: starTime,
@@ -849,23 +870,6 @@ func TestSchedulerBackupStatus(t *testing.T) {
 		assert.Equal(t, want, got)
 	})
 
-	t.Run("class-less metadata uses wildcard authorization", func(t *testing.T) {
-		fs := newFakeScheduler(nil)
-		bytes := marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
-			StartedAt: starTime, Status: backup.Success,
-			Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: nil}},
-		})
-		fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(bytes, nil)
-		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return(path)
-
-		got, err := fs.scheduler().BackupStatus(ctx, &models.Principal{Username: "test-user"}, backendName, id, "", "")
-		require.NoError(t, err)
-		assert.Equal(t, backup.Success, got.Status)
-		calls := fs.auth.(*mocks.FakeAuthorizer).Calls()
-		require.Len(t, calls, 1)
-		assert.Equal(t, authorization.Backups(), calls[0].Resources)
-	})
-
 	t.Run("RejectSingleNodeMetadata", func(t *testing.T) {
 		fs := newFakeScheduler(nil)
 		bytes := marshalMeta(
@@ -902,6 +906,7 @@ func TestSchedulerRestorationStatus(t *testing.T) {
 
 	t.Run("ActiveState", func(t *testing.T) {
 		fs := newFakeScheduler(nil)
+		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return(path)
 		s := fs.scheduler()
 		s.restorer.lastOp.reqState = reqState{
 			Starttime: starTime,
@@ -909,10 +914,12 @@ func TestSchedulerRestorationStatus(t *testing.T) {
 			Status:    backup.Transferring,
 			Path:      path,
 		}
-		// In-flight restore: meta has not yet been persisted, so the meta read
-		// that backs authorizeBackupByID returns ErrNotFound and is a no-op.
-		// OnStatus then short-circuits on lastOp.
+		// The meta of an in-flight restore is not persisted yet and no backup meta
+		// exists, so authorizeBackupByID requires the wildcard permission, which the
+		// fake authorizer grants, and OnStatus answers from lastOp.
 		fs.backend.On("GetObject", ctx, id, GlobalRestoreFile).Return(nil, backup.ErrNotFound{})
+		fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(nil, backup.ErrNotFound{})
+		fs.backend.On("GetObject", ctx, id, BackupFile).Return(nil, backup.ErrNotFound{})
 		st, err := s.RestorationStatus(ctx, nil, backendName, id, "", "")
 		assert.Nil(t, err)
 		assert.Equal(t, want, st)
@@ -920,6 +927,7 @@ func TestSchedulerRestorationStatus(t *testing.T) {
 
 	t.Run("ActiveStatePartialMeta", func(t *testing.T) {
 		fs := newFakeScheduler(nil)
+		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return(path)
 		s := fs.scheduler()
 		s.restorer.lastOp.reqState = reqState{
 			Starttime: starTime,
@@ -930,6 +938,8 @@ func TestSchedulerRestorationStatus(t *testing.T) {
 		// A status poll racing an in-progress meta write reads a partial file
 		// that fails to unmarshal; authz must tolerate it so the poll succeeds.
 		fs.backend.On("GetObject", ctx, id, GlobalRestoreFile).Return([]byte("{"), nil)
+		fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(nil, backup.ErrNotFound{})
+		fs.backend.On("GetObject", ctx, id, BackupFile).Return(nil, backup.ErrNotFound{})
 		st, err := s.RestorationStatus(ctx, nil, backendName, id, "", "")
 		assert.Nil(t, err)
 		assert.Equal(t, want, st)
@@ -945,6 +955,8 @@ func TestSchedulerRestorationStatus(t *testing.T) {
 	t.Run("MetadataNotFound", func(t *testing.T) {
 		fs := newFakeScheduler(nil)
 		fs.backend.On("GetObject", ctx, id, GlobalRestoreFile).Return(nil, backup.ErrNotFound{})
+		fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(nil, backup.ErrNotFound{})
+		fs.backend.On("GetObject", ctx, id, BackupFile).Return(nil, backup.ErrNotFound{})
 		_, err := fs.scheduler().RestorationStatus(ctx, nil, backendName, id, "", "")
 		assert.NotNil(t, err)
 		nerr := backup.ErrNotFound{}
@@ -958,6 +970,8 @@ func TestSchedulerRestorationStatus(t *testing.T) {
 		// default arm maps it to 500 instead of misclassifying as 404.
 		fs := newFakeScheduler(nil)
 		fs.backend.On("GetObject", ctx, id, GlobalRestoreFile).Return(nil, ErrAny)
+		fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(nil, backup.ErrNotFound{})
+		fs.backend.On("GetObject", ctx, id, BackupFile).Return(nil, backup.ErrNotFound{})
 		_, err := fs.scheduler().RestorationStatus(ctx, nil, backendName, id, "", "")
 		assert.ErrorIs(t, err, ErrAny, "underlying backend error should propagate unwrapped")
 	})
@@ -975,23 +989,397 @@ func TestSchedulerRestorationStatus(t *testing.T) {
 		assert.Nil(t, err)
 		assert.Equal(t, want, got)
 	})
+}
 
-	t.Run("class-less metadata uses wildcard authorization", func(t *testing.T) {
-		fs := newFakeScheduler(nil)
-		bytes := marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
-			StartedAt: starTime, Status: backup.Success,
-			Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: nil}},
+// A status poll whose descriptor is missing or partial must not reveal the
+// operation this node runs to a caller who may not read every backup. It must
+// not serve that operation for a bucket or path it does not run under either.
+func TestSchedulerStatusWithoutDescriptor(t *testing.T) {
+	t.Parallel()
+	const (
+		backendName = "s3"
+		runningID   = "nightly-2026-10-29"
+		runningBkt  = "ops-backups"
+		runningPath = "prod/eu1"
+	)
+	ctx := context.Background()
+	running := reqState{
+		Starttime:      time.Date(2022, 1, 1, 1, 0, 0, 0, time.UTC),
+		ID:             runningID,
+		Status:         backup.Transferring,
+		Path:           runningBkt + "/" + runningPath + "/" + runningID,
+		OverrideBucket: runningBkt,
+		OverridePath:   runningPath,
+	}
+
+	ops := []struct {
+		name   string
+		file   string
+		lastOp func(*Scheduler) *backupStat
+		status func(s *Scheduler, id, bucket, path string) (*Status, error)
+	}{
+		{
+			name:   "backup",
+			file:   GlobalBackupFile,
+			lastOp: func(s *Scheduler) *backupStat { return &s.backupper.lastOp },
+			status: func(s *Scheduler, id, bucket, path string) (*Status, error) {
+				return s.BackupStatus(ctx, &models.Principal{Username: "bob"}, backendName, id, bucket, path)
+			},
+		},
+		{
+			name:   "restore",
+			file:   GlobalRestoreFile,
+			lastOp: func(s *Scheduler) *backupStat { return &s.restorer.lastOp },
+			status: func(s *Scheduler, id, bucket, path string) (*Status, error) {
+				return s.RestorationStatus(ctx, &models.Principal{Username: "bob"}, backendName, id, bucket, path)
+			},
+		},
+	}
+
+	cases := []struct {
+		name             string
+		id, bucket, path string
+		descriptor       []byte // nil reads as not found
+		partialFirst     bool   // the first read of descriptor is partial
+		readErr          error
+		denyWildcard     bool
+		wantForbidden    bool
+		wantNotFound     bool
+		wantOtherErr     bool
+	}{
+		{
+			name: "caller without the wildcard permission is forbidden for an unknown id",
+			id:   "x", denyWildcard: true, wantForbidden: true,
+		},
+		{
+			name: "caller without the wildcard permission is forbidden for the running id at another path",
+			id:   runningID, path: "nothing-here", denyWildcard: true, wantForbidden: true,
+		},
+		{
+			name: "caller without the wildcard permission is forbidden while the descriptor is partial",
+			id:   runningID, bucket: runningBkt, path: runningPath, descriptor: []byte("{"),
+			denyWildcard: true, wantForbidden: true,
+		},
+		{
+			name: "caller without the wildcard permission is forbidden on a backend read error",
+			id:   "x", readErr: ErrAny, denyWildcard: true, wantForbidden: true,
+		},
+		{
+			name: "caller holding the descriptor's class is served from memory once a partial read heals",
+			id:   runningID, bucket: runningBkt, path: runningPath, partialFirst: true,
+			descriptor: []byte(`{"nodes":{"N1":{"classes":["C1"]}}}`), denyWildcard: true,
+		},
+		{
+			name: "a partial descriptor at another path fails without naming the running operation",
+			id:   runningID, path: "nothing-here", descriptor: []byte("{"), wantOtherErr: true,
+		},
+		{
+			name: "an unknown id is not found",
+			id:   "x", wantNotFound: true,
+		},
+		{
+			name: "the running id at another path is not found",
+			id:   runningID, bucket: runningBkt, path: "nothing-here", wantNotFound: true,
+		},
+		{
+			name: "the running id at another location that shares its home dir is not found",
+			id:   runningID, path: runningBkt + "/" + runningPath, wantNotFound: true,
+		},
+		{
+			name: "the running id in another bucket is not found",
+			id:   runningID, bucket: "other-bucket", path: runningPath, wantNotFound: true,
+		},
+		{
+			name: "the running id at its own bucket and path is served from memory",
+			id:   runningID, bucket: runningBkt, path: runningPath,
+		},
+	}
+
+	for _, op := range ops {
+		for _, tc := range cases {
+			t.Run(op.name+"/"+tc.name, func(t *testing.T) {
+				fs := newFakeScheduler(nil)
+				if tc.denyWildcard {
+					fs.auth.(*mocks.FakeAuthorizer).Deny(authorization.Backups()...)
+				}
+				if tc.partialFirst {
+					fs.backend.On("GetObject", ctx, tc.id, op.file).Return([]byte("{"), nil).Once()
+				}
+				switch {
+				case tc.readErr != nil:
+					fs.backend.On("GetObject", ctx, tc.id, op.file).Return(nil, tc.readErr)
+				case tc.descriptor == nil:
+					fs.backend.On("GetObject", ctx, tc.id, op.file).Return(nil, backup.ErrNotFound{})
+				default:
+					fs.backend.On("GetObject", ctx, tc.id, op.file).Return(tc.descriptor, nil)
+				}
+				if op.file == GlobalRestoreFile {
+					// Restore status falls back to the backup descriptor.
+					fs.backend.On("GetObject", ctx, tc.id, GlobalBackupFile).Return(nil, backup.ErrNotFound{}).Maybe()
+				}
+				fs.backend.On("GetObject", ctx, tc.id, BackupFile).Return(nil, backup.ErrNotFound{}).Maybe()
+				fs.backend.On("HomeDir", runningBkt, runningPath, runningID).Return(running.Path).Maybe()
+				fs.backend.On("HomeDir", "", runningBkt+"/"+runningPath, runningID).Return(running.Path).Maybe()
+				fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("bucket/elsewhere").Maybe()
+				s := fs.scheduler()
+				op.lastOp(s).reqState = running
+
+				st, err := op.status(s, tc.id, tc.bucket, tc.path)
+
+				switch {
+				case tc.wantForbidden:
+					require.ErrorAs(t, err, &authzerrors.Forbidden{})
+				case tc.wantNotFound:
+					require.ErrorAs(t, err, &backup.ErrNotFound{})
+				case tc.wantOtherErr:
+					require.Error(t, err)
+					require.NotErrorAs(t, err, &backup.ErrNotFound{})
+				default:
+					require.NoError(t, err)
+					require.Equal(t, &Status{Path: running.Path, StartedAt: running.Starttime, Status: running.Status}, st)
+					return
+				}
+				require.NotContains(t, err.Error(), running.Path)
+				if tc.bucket != runningBkt && tc.path != runningPath {
+					require.NotContains(t, err.Error(), runningBkt)
+					require.NotContains(t, err.Error(), runningPath)
+				}
+				if tc.id != runningID {
+					require.NotContains(t, err.Error(), runningID)
+				}
+			})
+		}
+	}
+}
+
+// Until its restore descriptor exists, a restore status is authorized against the
+// backup descriptor, as CancelRestore is, so a caller who may read every class of
+// the backup gets 404 or the running restore instead of 403.
+func TestSchedulerRestorationStatusFallsBackToBackupDescriptor(t *testing.T) {
+	t.Parallel()
+	const (
+		backendName = "s3"
+		id          = "nightly"
+	)
+	ctx := context.Background()
+	descriptor := func(classes ...string) []byte {
+		return marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
+			Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: classes}},
 		})
-		fs.backend.On("GetObject", ctx, id, GlobalRestoreFile).Return(bytes, nil)
-		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return(path)
+	}
+	running := reqState{
+		Starttime: time.Date(2022, 1, 1, 1, 0, 0, 0, time.UTC),
+		ID:        id,
+		Status:    backup.Transferring,
+		Path:      "bucket/backups/" + id,
+	}
 
-		got, err := fs.scheduler().RestorationStatus(ctx, &models.Principal{Username: "test-user"}, backendName, id, "", "")
-		require.NoError(t, err)
-		assert.Equal(t, backup.Success, got.Status)
-		calls := fs.auth.(*mocks.FakeAuthorizer).Calls()
-		require.Len(t, calls, 1)
-		assert.Equal(t, authorization.Backups(), calls[0].Resources)
+	cases := []struct {
+		name          string
+		restoreDesc   []byte // nil reads as restoreErr, or as not found without one
+		restoreErr    error
+		backupDesc    []byte // nil reads as not found
+		restoring     bool   // this node runs a restore of id
+		wantForbidden bool
+		wantNotFound  bool
+		wantErr       error
+	}{
+		{
+			name:       "a caller who may read the backup gets 404 before any restore",
+			backupDesc: descriptor("C1"), wantNotFound: true,
+		},
+		{
+			name:       "a caller who may read the backup is served the restore before its descriptor exists",
+			backupDesc: descriptor("C1"), restoring: true,
+		},
+		{
+			name:       "a caller who may not read a class of the backup is forbidden",
+			backupDesc: descriptor("C1", "C2"), wantForbidden: true,
+		},
+		{
+			name:        "the restore descriptor's classes take precedence over the backup's",
+			restoreDesc: descriptor("C2"), backupDesc: descriptor("C1"), wantForbidden: true,
+		},
+		{
+			name:       "a caller who may read the backup gets the restore descriptor's read error",
+			restoreErr: ErrAny, backupDesc: descriptor("C1"), wantErr: ErrAny,
+		},
+		{
+			name:          "a caller without the wildcard permission is forbidden when neither descriptor exists",
+			wantForbidden: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := newFakeScheduler(nil)
+			fs.auth.(*mocks.FakeAuthorizer).Deny(append(authorization.Backups(), authorization.Backups("C2")...)...)
+			switch {
+			case tc.restoreDesc != nil:
+				fs.backend.On("GetObject", ctx, id, GlobalRestoreFile).Return(tc.restoreDesc, nil).Maybe()
+			case tc.restoreErr != nil:
+				fs.backend.On("GetObject", ctx, id, GlobalRestoreFile).Return(nil, tc.restoreErr).Maybe()
+			default:
+				fs.backend.On("GetObject", ctx, id, GlobalRestoreFile).Return(nil, backup.ErrNotFound{}).Maybe()
+			}
+			if tc.backupDesc != nil {
+				fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(tc.backupDesc, nil).Maybe()
+			} else {
+				fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(nil, backup.ErrNotFound{}).Maybe()
+			}
+			fs.backend.On("GetObject", ctx, id, BackupFile).Return(nil, backup.ErrNotFound{}).Maybe()
+			fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return(running.Path).Maybe()
+			s := fs.scheduler()
+			if tc.restoring {
+				s.restorer.lastOp.reqState = running
+			}
+
+			st, err := s.RestorationStatus(ctx, &models.Principal{Username: "bob"}, backendName, id, "", "")
+
+			switch {
+			case tc.wantForbidden:
+				require.ErrorAs(t, err, &authzerrors.Forbidden{})
+			case tc.wantNotFound:
+				require.ErrorAs(t, err, &backup.ErrNotFound{})
+			case tc.wantErr != nil:
+				require.ErrorIs(t, err, tc.wantErr)
+			default:
+				require.NoError(t, err)
+				require.Equal(t, &Status{Path: running.Path, StartedAt: running.Starttime, Status: running.Status}, st)
+			}
+		})
+	}
+}
+
+// A denial by backup id must read the same whether the backup exists or not,
+// or its text tells the caller which. A backend failure the denial hides is
+// logged for operators.
+func TestSchedulerDenialByIDHidesExistence(t *testing.T) {
+	t.Parallel()
+	const (
+		backendName = "s3"
+		id          = "nightly"
+	)
+	ctx := context.Background()
+	bob := &models.Principal{Username: "bob"}
+	denyRead := backupsForbidden(bob, authorization.READ, authorization.Backups()[0]).Error() + ": "
+	denyManage := backupsForbidden(bob, authorization.DELETE, authorization.Backups()[0]).Error() + ": "
+	salaries := marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
+		Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: []string{"Articles", "Salaries"}}},
 	})
+
+	ops := []struct {
+		name string
+		call func(s *Scheduler) error
+		want string
+	}{
+		{
+			name: "BackupStatus",
+			call: func(s *Scheduler) error {
+				_, err := s.BackupStatus(ctx, bob, backendName, id, "", "")
+				return err
+			},
+			want: denyRead + `backup "nightly" was not found at this location or includes collections you may not read`,
+		},
+		{
+			name: "RestorationStatus",
+			call: func(s *Scheduler) error {
+				_, err := s.RestorationStatus(ctx, bob, backendName, id, "", "")
+				return err
+			},
+			want: denyRead + `no restore of backup "nightly" was found at this location, or it includes collections you may not read`,
+		},
+		{
+			name: "Cancel",
+			call: func(s *Scheduler) error { return s.Cancel(ctx, bob, backendName, id, "", "") },
+			want: denyManage + `backup "nightly" was not found at this location or includes collections you may not manage`,
+		},
+		{
+			name: "CancelRestore",
+			call: func(s *Scheduler) error { return s.CancelRestore(ctx, bob, backendName, id, "", "") },
+			want: denyManage + `no restore of backup "nightly" was found at this location, or it includes collections you may not manage`,
+		},
+	}
+
+	states := []struct {
+		name            string
+		backup, restore []byte // nil reads as readErr, or as not found without one
+		readErr         error
+		wantWarn        bool
+	}{
+		{name: "neither descriptor exists"},
+		{name: "the backup includes Salaries", backup: salaries},
+		{name: "the backup and its restore include Salaries", backup: salaries, restore: salaries},
+		{name: "the descriptors are mid-write", backup: []byte("{"), restore: []byte("{")},
+		{name: "the backend fails to read", readErr: ErrAny, wantWarn: true},
+	}
+	warned := func(hook *test.Hook) bool {
+		for _, e := range hook.AllEntries() {
+			if e.Level == logrus.WarnLevel && strings.Contains(e.Message, ErrAny.Error()) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, op := range ops {
+		for _, st := range states {
+			t.Run(op.name+"/"+st.name, func(t *testing.T) {
+				fs := newFakeScheduler(nil)
+				logger, hook := test.NewNullLogger()
+				fs.log = logger
+				fs.auth.(*mocks.FakeAuthorizer).Deny(append(authorization.Backups(), authorization.Backups("Salaries")...)...)
+				for file, desc := range map[string][]byte{GlobalBackupFile: st.backup, GlobalRestoreFile: st.restore, BackupFile: nil} {
+					switch {
+					case desc != nil:
+						fs.backend.On("GetObject", ctx, id, file).Return(desc, nil).Maybe()
+					case st.readErr != nil:
+						fs.backend.On("GetObject", ctx, id, file).Return(nil, st.readErr).Maybe()
+					default:
+						fs.backend.On("GetObject", ctx, id, file).Return(nil, backup.ErrNotFound{}).Maybe()
+					}
+				}
+
+				err := op.call(fs.scheduler())
+
+				require.ErrorAs(t, err, &authzerrors.Forbidden{})
+				require.EqualError(t, err, op.want)
+				require.Equal(t, st.wantWarn, warned(hook))
+			})
+		}
+	}
+
+	// Restore filters out the collections it may not restore, so it is denied only
+	// on a read failure or when nothing is left; both must read alike.
+	onlySalaries := marshalCoordinatorMeta(backup.DistributedBackupDescriptor{
+		Nodes: map[string]*backup.NodeDescriptor{"N1": {Classes: []string{"Salaries"}}},
+	})
+	for _, tc := range []struct {
+		name     string
+		desc     []byte
+		readErr  error
+		wantWarn bool
+	}{
+		{name: "the backend fails to read", readErr: ErrAny, wantWarn: true},
+		{name: "the backup includes only Salaries", desc: onlySalaries},
+	} {
+		t.Run("Restore without include/"+tc.name, func(t *testing.T) {
+			fs := newFakeScheduler(nil)
+			logger, hook := test.NewNullLogger()
+			fs.log = logger
+			fs.auth.(*mocks.FakeAuthorizer).Deny(append(authorization.Backups(), authorization.Backups("Salaries")...)...)
+			fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("dst").Maybe()
+			fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(tc.desc, tc.readErr)
+			fs.backend.On("GetObject", ctx, id, BackupFile).Return(nil, ErrAny).Maybe()
+
+			_, err := fs.scheduler().Restore(ctx, bob, &BackupRequest{ID: id, Backend: backendName}, false)
+
+			require.ErrorAs(t, err, &authzerrors.Forbidden{})
+			require.EqualError(t, err, backupsForbidden(bob, authorization.CREATE, authorization.Backups()[0]).Error()+": "+
+				`backup "nightly" was not found at this location or includes collections you may not manage`)
+			require.Equal(t, tc.wantWarn, warned(hook))
+		})
+	}
 }
 
 func TestSchedulerCreateBackup(t *testing.T) {
@@ -1136,7 +1524,7 @@ func TestSchedulerCreateBackup(t *testing.T) {
 		assert.Equal(t, "", fs.backend.glMeta.Error)
 	})
 
-	t.Run("class-less create performs no authorization call", func(t *testing.T) {
+	t.Run("class-less create authorizes the named users and every role", func(t *testing.T) {
 		fs := newFakeScheduler(newFakeNodeResolver([]string{node}))
 		fs.userLister.users = []string{"alice"}
 		fs.selector.On("ListClasses", ctx).Return([]string(nil))
@@ -1157,7 +1545,10 @@ func TestSchedulerCreateBackup(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Empty(t, resp.Classes)
-		assert.Empty(t, fs.auth.(*mocks.FakeAuthorizer).Calls())
+		assert.Equal(t, []mocks.AuthZReq{
+			{Principal: &models.Principal{Username: "test-user"}, Verb: authorization.CREATE, Resources: []string{"backups/users/alice"}, Method: mocks.MethodAuthorize},
+			{Principal: &models.Principal{Username: "test-user"}, Verb: authorization.CREATE, Resources: []string{"backups/roles/*"}, Method: mocks.MethodAuthorize},
+		}, fs.auth.(*mocks.FakeAuthorizer).Calls())
 		require.Eventually(t, func() bool { return s.backupper.lastOp.get().Status == "" },
 			10*time.Second, 10*time.Millisecond, "backup did not finish")
 		fs.client.AssertExpectations(t)
@@ -1187,7 +1578,7 @@ func (a *denyClassAuthorizer) FilterAuthorizedResources(_ context.Context, _ *mo
 
 func TestSchedulerRestoration(t *testing.T) {
 	var (
-		cls         = "MyClass-A"
+		cls         = "MyClassA"
 		nodeA       = "Node-A"
 		nodeB       = "Node-B"
 		any         = mock.Anything
@@ -1387,6 +1778,7 @@ func TestSchedulerRestoration(t *testing.T) {
 		metaWithBase.BaseBackupID = baseID
 		baseMeta := backup.DistributedBackupDescriptor{
 			ID:              baseID,
+			ServerVersion:   meta.ServerVersion,
 			Status:          backup.Success,
 			CompressionType: backup.CompressionGZIP,
 		}
@@ -1614,6 +2006,7 @@ func TestSchedulerRestoreRequestValidation(t *testing.T) {
 			{name: "uncompressed 1.0", version: "1.0", serverVersion: meta.ServerVersion, wantErr: errLegacyUncompressed},
 			{name: "uncompressed 1", version: "1", serverVersion: meta.ServerVersion, wantErr: errLegacyUncompressed},
 			{name: "flat file structure", version: meta.Version, serverVersion: "1.22", wantErr: errLegacyFlatFS},
+			{name: "unreadable server version", version: meta.Version, serverVersion: "1", wantErr: errUnreadableServerVersion},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1648,7 +2041,7 @@ func TestSchedulerRestoreRequestValidation(t *testing.T) {
 			ID:            id,
 			StartedAt:     timePt,
 			Version:       version,
-			ServerVersion: "2",
+			ServerVersion: "2.0",
 			Status:        backup.Success,
 			Nodes: map[string]*backup.NodeDescriptor{
 				nodeName: {Classes: []string{cls}},
@@ -1681,7 +2074,7 @@ func TestSchedulerRestoreRequestValidation(t *testing.T) {
 					ID:             id,
 					StartedAt:      timePt,
 					Version:        tc.version,
-					ServerVersion:  "2",
+					ServerVersion:  "2.0",
 					Status:         backup.Success,
 					DedupeReplicas: tc.dedupe,
 					Nodes: map[string]*backup.NodeDescriptor{
@@ -1725,13 +2118,54 @@ func TestSchedulerRestoreRequestValidation(t *testing.T) {
 
 	t.Run("CorruptedBackupFile", func(t *testing.T) {
 		fs := newFakeScheduler(nil)
-		bytes := marshalMeta(backup.BackupDescriptor{ID: id, Status: backup.Success})
+		bytes := marshalMeta(backup.BackupDescriptor{ID: id, Status: backup.Success, ServerVersion: "1.23"})
 		fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(bytes, nil)
 		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return(path)
 		_, err := fs.scheduler().Restore(ctx, nil, req, false)
 		assert.NotNil(t, err)
 		assert.IsType(t, backup.ErrUnprocessable{}, err)
 		assert.Contains(t, err.Error(), "corrupted")
+	})
+
+	t.Run("RejectEscapingNamesBeforeCanCommit", func(t *testing.T) {
+		const escape = "../../../../bin"
+		classBytes, err := json.Marshal(&models.Class{Class: cls})
+		require.NoError(t, err)
+		tests := []struct {
+			name    string
+			class   string
+			shard   string
+			wantMsg string
+		}{
+			{name: "class name", class: escape, shard: "S1", wantMsg: "not a valid class name"},
+			{name: "shard name", class: cls, shard: escape, wantMsg: "not a valid tenant name"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				crafted := meta
+				crafted.Nodes = map[string]*backup.NodeDescriptor{nodeName: {Classes: []string{tc.class}}}
+				ssBytes, err := json.Marshal(&sharding.State{
+					Physical: map[string]sharding.Physical{tc.shard: {Name: tc.shard, BelongsToNodes: []string{nodeName}}},
+				})
+				require.NoError(t, err)
+				nodeMeta := backup.BackupDescriptor{ID: id, Status: backup.Success, Classes: []backup.ClassDescriptor{{
+					Name: tc.class, Schema: classBytes, ShardingState: ssBytes,
+				}}}
+
+				fs := newFakeScheduler(newFakeNodeResolver([]string{nodeName}))
+				fs.backend.On("GetObject", ctx, id, GlobalBackupFile).Return(marshalCoordinatorMeta(crafted), nil)
+				fs.backend.On("GetObject", ctx, id+"/"+nodeName, BackupFile).Return(marshalMeta(nodeMeta), nil)
+				fs.backend.On("GetObject", mock.Anything, id, GlobalRestoreFile).Return(nil, backup.ErrNotFound{})
+				fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return(path)
+				fs.client.On("CanCommit", mock.Anything, mock.Anything, mock.Anything).Return(nil, ErrAny)
+				fs.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+
+				_, err = fs.scheduler().Restore(ctx, nil, &BackupRequest{Backend: backendName, ID: id}, false)
+				require.ErrorContains(t, err, tc.wantMsg)
+				assert.IsType(t, backup.ErrUnprocessable{}, err)
+				fs.client.AssertNotCalled(t, "CanCommit", mock.Anything, mock.Anything, mock.Anything)
+			})
+		}
 	})
 
 	t.Run("WrongBackupFile", func(t *testing.T) {
@@ -1978,9 +2412,10 @@ func TestValidateRestoreRequest(t *testing.T) {
 		}, false)
 		require.Error(t, err)
 		calls := fs.auth.(*mocks.FakeAuthorizer).Calls()
-		require.Len(t, calls, 1)
+		require.Len(t, calls, 2)
 		assert.Equal(t, authorization.CREATE, calls[0].Verb)
 		assert.Equal(t, authorization.Backups("Books"), calls[0].Resources)
+		assert.Equal(t, wholeStores, calls[1].Resources, "the class-less wildcard check precedes the include 422")
 	})
 }
 
@@ -2089,7 +2524,7 @@ func TestSchedulerList(t *testing.T) {
 		assert.Empty(t, (*resp)[0].Classes)
 		calls := fs.auth.(*mocks.FakeAuthorizer).Calls()
 		require.Len(t, calls, 2)
-		assert.Equal(t, authorization.Backups(), calls[0].Resources)
+		assert.Equal(t, listWildcards, calls[0].Resources)
 	})
 
 	t.Run("EmptyList", func(t *testing.T) {
@@ -2131,7 +2566,7 @@ func TestSchedulerList(t *testing.T) {
 		require.Len(t, calls, 2, "blanket backup READ covers the listing, so no collection is authorized on its own")
 		for _, call := range calls {
 			assert.Equal(t, authorization.READ, call.Verb)
-			assert.Equal(t, authorization.Backups(), call.Resources)
+			assert.Equal(t, listWildcards, call.Resources)
 		}
 		assert.Equal(t, mocks.MethodAuthorizeSilent, calls[0].Method,
 			"the probe must not log a denial for callers who hold no blanket READ")
@@ -2164,9 +2599,9 @@ func TestSchedulerList(t *testing.T) {
 
 		calls := authorizer.Calls()
 		require.Len(t, calls, 2, "the blanket probe, then one call covering the collections both backups name")
-		assert.Equal(t, authorization.Backups(), calls[0].Resources)
+		assert.Equal(t, listWildcards, calls[0].Resources)
 		assert.Equal(t, authorization.READ, calls[1].Verb)
-		assert.ElementsMatch(t, authorization.Backups(cls1, cls2), calls[1].Resources)
+		assert.ElementsMatch(t, append(authorization.Backups(cls1, cls2), wholeStores...), calls[1].Resources)
 	})
 
 	t.Run("AuthorizesEachCollectionOnceForADeniedCaller", func(t *testing.T) {
@@ -2212,13 +2647,13 @@ func TestSchedulerList(t *testing.T) {
 			},
 			{
 				// A caller denied cls2 holds no blanket READ either, so deny
-				// both. The wildcard authorizes the backup naming no collection.
+				// both. The wildcard authorizes the backup naming nothing.
 				name:    "one denied collection hides every backup naming it",
 				denied:  append(authorization.Backups(cls2), authorization.Backups()...),
 				wantIDs: []string{withOneClass},
 			},
 			{
-				name:    "denying only the wildcard hides the backup naming no collection",
+				name:    "denying only the wildcard hides the backup naming nothing",
 				denied:  authorization.Backups(),
 				wantIDs: []string{withTwoClasses, withOneClass},
 			},
@@ -2240,6 +2675,7 @@ func TestSchedulerList(t *testing.T) {
 						ID:        withoutClasses,
 						Status:    backup.Success,
 						StartedAt: timestamp.Add(-3 * time.Minute),
+						SkipUsers: true, SkipRoles: true,
 					},
 					{
 						ID:        withOneClass,
@@ -2462,10 +2898,13 @@ func TestSchedulerAuditLogOmitsUnrequestedClasses(t *testing.T) {
 		order   = "desc"
 		classes = []string{"Article", hidden}
 	)
+	// The descriptors skip users and roles so visibility here turns on
+	// collections alone; identity visibility is TestSchedulerListPrincipals.
 	backupOf := func(id string, classes ...string) *backup.DistributedBackupDescriptor {
 		return &backup.DistributedBackupDescriptor{
 			ID: id, Version: Version, ServerVersion: "1.23", Status: backup.Failed,
-			Nodes: map[string]*backup.NodeDescriptor{nodeName: {Classes: classes}},
+			Nodes:     map[string]*backup.NodeDescriptor{nodeName: {Classes: classes}},
+			SkipUsers: true, SkipRoles: true,
 		}
 	}
 
@@ -2568,7 +3007,7 @@ func TestSchedulerAuditLogOmitsUnrequestedClasses(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			logger, hook := test.NewNullLogger()
-			m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger)
+			m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger, logger)
 			require.NoError(t, err)
 			if tc.grant != "" {
 				role, action := "backup-articles", authorization.ManageBackups
@@ -2629,16 +3068,19 @@ func TestSchedulerReadBackupsAction(t *testing.T) {
 		classes = []string{"Article", "Payroll"}
 		all     = "*"
 	)
+	// The descriptors skip users and roles so the subtests turn on the action's
+	// verb alone; identity visibility is TestSchedulerListPrincipals.
 	backupOf := func(id string, classes ...string) *backup.DistributedBackupDescriptor {
 		return &backup.DistributedBackupDescriptor{
 			ID: id, Version: Version, ServerVersion: "1.23", Status: backup.Success,
-			Nodes: map[string]*backup.NodeDescriptor{nodeName: {Classes: classes}},
+			Nodes:     map[string]*backup.NodeDescriptor{nodeName: {Classes: classes}},
+			SkipUsers: true, SkipRoles: true,
 		}
 	}
 
 	setup := func(t *testing.T) (*Scheduler, *fakeBackend) {
 		logger, _ := test.NewNullLogger()
-		m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger)
+		m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true}, config.Authentication{}, false, nil, logger, logger)
 		require.NoError(t, err)
 		role, action := "backup-reader", authorization.ReadBackups
 		policies, err := conv.RolesToPolicies(&models.Role{Name: &role, Permissions: []*models.Permission{
@@ -2711,7 +3153,7 @@ type fakeScheduler struct {
 	nilListers    bool
 	rolesAndUsers rolesAndUsersRestorer
 	namespaces    namespaces.Exister
-	dedupeMode    license.Mode
+	dedupeMode    DedupeModeFunc
 	dedupePlanner DedupePlanner
 }
 
@@ -2724,7 +3166,9 @@ func (f *fakeUserLister) ListAllUsers() []string { return f.users }
 
 // fakeRoleLister is a static RoleLister for scheduler tests. carried records the
 // ids of each BuiltInAssignments call, and oidcCarried the namespaces of each
-// OIDCBuiltInAssignments call.
+// OIDCBuiltInAssignments call. snapshot and snapshotErr are what Snapshot returns.
+// When refreshed is non-nil, the second and later Snapshot calls return it in
+// place of snapshot.
 type fakeRoleLister struct {
 	roles           []string
 	err             error
@@ -2732,6 +3176,12 @@ type fakeRoleLister struct {
 	carried         [][]string
 	oidcAssignments []byte
 	oidcCarried     [][]string
+	snapshot        []byte
+	snapshotErr     error
+	refreshed       []byte
+
+	mu            sync.Mutex
+	snapshotReads int
 }
 
 func (f *fakeRoleLister) ListAllRoles() ([]string, error) { return f.roles, f.err }
@@ -2744,6 +3194,16 @@ func (f *fakeRoleLister) BuiltInAssignments(userIDs ...string) ([]byte, error) {
 func (f *fakeRoleLister) OIDCBuiltInAssignments(namespaces ...string) ([]byte, error) {
 	f.oidcCarried = append(f.oidcCarried, namespaces)
 	return f.oidcAssignments, nil
+}
+
+func (f *fakeRoleLister) Snapshot(...string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.snapshotReads++
+	if f.snapshotReads > 1 && f.refreshed != nil {
+		return f.refreshed, f.snapshotErr
+	}
+	return f.snapshot, f.snapshotErr
 }
 
 func newFakeScheduler(resolver NodeResolver) *fakeScheduler {
@@ -2773,6 +3233,169 @@ func (f *fakeScheduler) scheduler() *Scheduler {
 	c.backupper.timeoutNextRound = time.Millisecond * 200
 	c.restorer.timeoutNextRound = time.Millisecond * 200
 	return c
+}
+
+var (
+	// wholeStores is what a descriptor that skips neither subsystem and names
+	// no IDs requires: its users and roles snapshots hold the whole stores.
+	wholeStores = []string{"backups/users/*", "backups/roles/*"}
+	// listWildcards is the blanket READ a listing probes for first.
+	listWildcards = []string{"backups/collections/*", "backups/users/*", "backups/roles/*"}
+)
+
+// roleRows decodes an RBAC snapshot blob into its policy and grouping-policy rows.
+func roleRows(t *testing.T, blob []byte) (policies, grouping [][]string) {
+	t.Helper()
+	var s struct {
+		Policies [][]string `json:"roles_policies"`
+		Grouping [][]string `json:"grouping_policies"`
+	}
+	require.NoError(t, json.Unmarshal(blob, &s))
+	return s.Policies, s.Grouping
+}
+
+// TestRestoreDynamicUserAssignmentsGate checks that Restore replaces the backup's
+// dynamic-user role assignments with the target's exactly when no backup users
+// apply. The backup and target share no dynamic-user row, so the applied roles
+// show whether the replace ran. The replace also drops the carried db:dave row,
+// which shows it runs after the carried assignments are merged in.
+//
+// The target loses db:erin between the request and the dispatch. The replace
+// adds db:erin, so its absence from the applied roles shows the refresh ran at
+// dispatch. When the backup users apply, the applied roles keep db:alice and
+// db:dave. The refreshed target lacks both, so their presence shows no refresh
+// ran in that case.
+func TestRestoreDynamicUserAssignmentsGate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const (
+		backupID = "dynamic-user-gate"
+		node     = "Node-A"
+	)
+	backupRoles := []byte(`{"version":1,"roles_policies":[["role:editor","*","R","*"]],"grouping_policies":[["db:alice","role:editor"],["oidc:carol","role:editor"]]}`)
+	carried := []byte(`{"version":1,"grouping_policies":[["db:dave","role:admin"]]}`)
+	target := []byte(`{"version":1,"roles_policies":[["role:editor","*","R","*"]],"grouping_policies":[["db:bob","role:editor"],["db:erin","role:editor"]]}`)
+	refreshedTarget := []byte(`{"version":1,"roles_policies":[["role:editor","*","R","*"]],"grouping_policies":[["db:bob","role:editor"]]}`)
+	policies := [][]string{{"role:editor", "*", "R", "*"}}
+	replaced := [][]string{{"oidc:carol", "role:editor"}, {"db:bob", "role:editor"}}
+	kept := [][]string{{"db:alice", "role:editor"}, {"oidc:carol", "role:editor"}, {"db:dave", "role:admin"}}
+	userBlob := []byte(`{"Version":0,"Data":{"Users":{"alice":{"Id":"alice"}}}}`)
+
+	// Restores that pass the request-time checks succeed.
+	setup := func(t *testing.T, withUsers bool) (*fakeScheduler, *recordingRolesAndUsersRestorer) {
+		t.Helper()
+		meta := backup.DistributedBackupDescriptor{
+			ID: backupID, StartedAt: time.Now().UTC(), Version: Version,
+			ServerVersion: "1.23", Status: backup.Success, Leader: node,
+			Nodes:                  map[string]*backup.NodeDescriptor{node: {Classes: []string{"Movies"}}},
+			BuiltInRoleAssignments: carried,
+		}
+		nodeDesc := backup.BackupDescriptor{
+			ID: backupID, Status: backup.Success,
+			Classes:     []backup.ClassDescriptor{{Name: "Movies"}},
+			RbacBackups: backupRoles,
+		}
+		if withUsers {
+			nodeDesc.UserBackups = userBlob
+		}
+		nodeMeta, err := json.Marshal(nodeDesc)
+		require.NoError(t, err)
+
+		fs := newFakeScheduler(newFakeNodeResolver([]string{node}))
+		fs.roleLister.snapshot = target
+		fs.roleLister.refreshed = refreshedTarget
+		rec := &recordingRolesAndUsersRestorer{}
+		fs.rolesAndUsers = rec
+		fs.backend.On("Initialize", mock.Anything, mock.Anything).Return(nil)
+		fs.backend.On("GetObject", ctx, backupID, GlobalBackupFile).Return(marshalCoordinatorMeta(meta), nil)
+		fs.backend.On("GetObject", ctx, backupID, GlobalRestoreFile).Return(nil, backup.ErrNotFound{}).Maybe()
+		fs.backend.On("GetObject", ctx, backupID+"/"+node, BackupFile).Return(nodeMeta, nil)
+		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("bucket/" + backupID)
+		fs.backend.On("PutObject", mock.Anything, mock.Anything, GlobalRestoreFile, mock.Anything).Return(nil).Maybe()
+		fs.client.On("CanCommit", mock.Anything, mock.Anything, mock.Anything).
+			Return(&CanCommitResponse{Method: OpRestore, ID: backupID, Timeout: maxBooking(false)}, nil).Maybe()
+		fs.client.On("Commit", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		fs.client.On("Status", mock.Anything, mock.Anything, mock.Anything).
+			Return(&StatusResponse{Status: backup.Success, ID: backupID, Method: OpRestore}, nil).Maybe()
+		return fs, rec
+	}
+	restoreReq := func(usersOption string) *BackupRequest {
+		return &BackupRequest{
+			ID: backupID, Backend: "gcs", Include: []string{"Movies"},
+			UserRestoreOption: usersOption, RbacRestoreOption: models.RestoreConfigRolesOptionsAll,
+		}
+	}
+
+	tests := []struct {
+		name          string
+		usersOption   string
+		withUsers     bool
+		nilUserLister bool
+		wantGrouping  [][]string
+	}{
+		{
+			name:         "usersOptions=noRestore replaces the assignments",
+			usersOption:  models.RestoreConfigUsersOptionsNoRestore,
+			withUsers:    true,
+			wantGrouping: replaced,
+		},
+		{
+			name:          "dynamic users disabled on the target replaces the assignments",
+			usersOption:   models.RestoreConfigUsersOptionsAll,
+			withUsers:     true,
+			nilUserLister: true,
+			wantGrouping:  replaced,
+		},
+		{
+			name:         "a backup without a user snapshot replaces the assignments",
+			usersOption:  models.RestoreConfigUsersOptionsAll,
+			wantGrouping: replaced,
+		},
+		{
+			name:         "users that apply keep the backup's assignments",
+			usersOption:  models.RestoreConfigUsersOptionsAll,
+			withUsers:    true,
+			wantGrouping: kept,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs, rec := setup(t, tt.withUsers)
+			s := fs.scheduler()
+			if tt.nilUserLister {
+				s.userLister = nil
+			}
+
+			_, err := s.Restore(ctx, nil, restoreReq(tt.usersOption), false)
+			require.NoError(t, err)
+			require.Eventually(t, func() bool { return s.restorer.lastOp.get().Status == "" },
+				10*time.Second, 10*time.Millisecond, "restore did not finish")
+
+			calls := rec.recorded()
+			require.Len(t, calls, 1)
+			gotPolicies, gotGrouping := roleRows(t, calls[0].roles)
+			assert.ElementsMatch(t, policies, gotPolicies)
+			assert.ElementsMatch(t, tt.wantGrouping, gotGrouping)
+		})
+	}
+
+	t.Run("a target read error is returned unchanged", func(t *testing.T) {
+		fs, _ := setup(t, false)
+		readErr := errors.New("read failed")
+		fs.roleLister.snapshotErr = readErr
+		_, err := fs.scheduler().Restore(ctx, nil, restoreReq(models.RestoreConfigUsersOptionsAll), false)
+		assert.Equal(t, readErr, err)
+		fs.client.AssertNotCalled(t, "CanCommit", mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("an undecodable target is unprocessable", func(t *testing.T) {
+		fs, _ := setup(t, false)
+		fs.roleLister.snapshot = []byte(`not json`)
+		_, err := fs.scheduler().Restore(ctx, nil, restoreReq(models.RestoreConfigUsersOptionsAll), false)
+		require.Error(t, err)
+		assert.IsType(t, backup.ErrUnprocessable{}, err)
+		fs.client.AssertNotCalled(t, "CanCommit", mock.Anything, mock.Anything, mock.Anything)
+	})
 }
 
 func marshalCoordinatorMeta(m backup.DistributedBackupDescriptor) []byte {
@@ -2856,26 +3479,12 @@ func TestCancellingBackup(t *testing.T) {
 		assert.NoError(t, err)
 
 		calls := fakeScheduler.auth.(*mocks.FakeAuthorizer).Calls()
-		assert.Len(t, calls, 1)
+		assert.Len(t, calls, 2)
 		assert.Equal(t, authorization.DELETE, calls[0].Verb)
 		assert.Equal(t, authorization.Backups("Class1"), calls[0].Resources)
+		assert.Equal(t, authorization.DELETE, calls[1].Verb)
+		assert.Equal(t, wholeStores, calls[1].Resources)
 		fakeScheduler.backend.AssertExpectations(t)
-	})
-
-	t.Run("class-less metadata uses wildcard authorization", func(t *testing.T) {
-		fs := newFakeScheduler(nil)
-		ds := backup.DistributedBackupDescriptor{
-			ID: backupID, Status: backup.Cancelled,
-			Nodes: map[string]*backup.NodeDescriptor{"node1": {Classes: nil}},
-		}
-		fs.backend.On("GetObject", mock.Anything, backupID, GlobalBackupFile).Return(marshalCoordinatorMeta(ds), nil)
-		fs.backend.On("Initialize", mock.Anything, mock.Anything).Return(nil)
-
-		err := fs.scheduler().Cancel(ctx, &models.Principal{Username: "test-user"}, backendName, backupID, "", "")
-		require.NoError(t, err)
-		calls := fs.auth.(*mocks.FakeAuthorizer).Calls()
-		require.Len(t, calls, 1)
-		assert.Equal(t, authorization.Backups(), calls[0].Resources)
 	})
 }
 
@@ -2987,22 +3596,6 @@ func TestCancellingRestore(t *testing.T) {
 		err = fakeScheduler.scheduler().CancelRestore(ctx, nil, backendName, backupID, "", "")
 		assert.Nil(t, err) // Should return nil for already cancelled
 		fakeScheduler.backend.AssertExpectations(t)
-	})
-
-	t.Run("class-less metadata uses wildcard authorization", func(t *testing.T) {
-		fs := newFakeScheduler(nil)
-		ds := backup.DistributedBackupDescriptor{
-			ID: backupID, Status: backup.Cancelled,
-			Nodes: map[string]*backup.NodeDescriptor{"node1": {Classes: nil}},
-		}
-		fs.backend.On("GetObject", mock.Anything, backupID, GlobalRestoreFile).Return(marshalCoordinatorMeta(ds), nil)
-		fs.backend.On("Initialize", mock.Anything, mock.Anything).Return(nil)
-
-		err := fs.scheduler().CancelRestore(ctx, &models.Principal{Username: "test-user"}, backendName, backupID, "", "")
-		require.NoError(t, err)
-		calls := fs.auth.(*mocks.FakeAuthorizer).Calls()
-		require.Len(t, calls, 1)
-		assert.Equal(t, authorization.Backups(), calls[0].Resources)
 	})
 
 	t.Run("CancellingFinalizing", func(t *testing.T) {
@@ -3144,9 +3737,11 @@ func TestCancellingRestore(t *testing.T) {
 		assert.NoError(t, err)
 
 		calls := fakeScheduler.auth.(*mocks.FakeAuthorizer).Calls()
-		assert.Len(t, calls, 1)
+		assert.Len(t, calls, 2)
 		assert.Equal(t, authorization.DELETE, calls[0].Verb)
 		assert.Equal(t, authorization.Backups("Class1"), calls[0].Resources)
+		assert.Equal(t, authorization.DELETE, calls[1].Verb)
+		assert.Equal(t, wholeStores, calls[1].Resources)
 		fakeScheduler.backend.AssertExpectations(t)
 	})
 }
@@ -3241,28 +3836,31 @@ func TestResolveUsers(t *testing.T) {
 
 	t.Run("absent includeUsers yields no users", func(t *testing.T) {
 		s := &Scheduler{} // no userLister: must not be consulted at all
-		users, err := s.resolveUsers(nil)
+		users, err := s.resolveUsers(context.Background(), nil, nil)
 		require.NoError(t, err)
 		assert.Nil(t, users)
 	})
 
 	t.Run("empty includeUsers needs no user backend", func(t *testing.T) {
-		users, err := (&Scheduler{}).resolveUsers([]string{})
+		users, err := (&Scheduler{}).resolveUsers(context.Background(), nil, []string{})
 		require.NoError(t, err)
 		assert.Equal(t, []string{}, users)
 	})
 
 	t.Run("includeUsers without a user lister is rejected", func(t *testing.T) {
-		s := &Scheduler{} // userLister nil => dynamic DB users disabled
-		users, err := s.resolveUsers([]string{"ns1:*"})
+		s := &Scheduler{authorizer: mocks.NewMockAuthorizer(), schema: &fakeSchemaManger{}}
+		users, err := s.resolveUsers(context.Background(), nil, []string{"ns1:*"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "dynamic DB users are not enabled")
 		assert.Nil(t, users)
 	})
 
 	t.Run("resolves against the user lister", func(t *testing.T) {
-		s := &Scheduler{userLister: &fakeUserLister{users: []string{"ns1:alice", "ns2:bob"}}}
-		users, err := s.resolveUsers([]string{"ns1:*"})
+		s := &Scheduler{
+			userLister: &fakeUserLister{users: []string{"ns1:alice", "ns2:bob"}},
+			authorizer: mocks.NewMockAuthorizer(), schema: &fakeSchemaManger{namespacesEnabled: true},
+		}
+		users, err := s.resolveUsers(context.Background(), nil, []string{"ns1:*"})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"ns1:alice"}, users)
 	})
@@ -3370,35 +3968,38 @@ func TestResolveRoles(t *testing.T) {
 
 	t.Run("absent includeRoles yields no roles", func(t *testing.T) {
 		s := &Scheduler{} // no roleLister: must not be consulted at all
-		roles, err := s.resolveRoles(nil)
+		roles, err := s.resolveRoles(context.Background(), nil, nil)
 		require.NoError(t, err)
 		assert.Nil(t, roles)
 	})
 
 	t.Run("empty includeRoles needs no role backend", func(t *testing.T) {
-		roles, err := (&Scheduler{}).resolveRoles([]string{})
+		roles, err := (&Scheduler{}).resolveRoles(context.Background(), nil, []string{})
 		require.NoError(t, err)
 		assert.Equal(t, []string{}, roles)
 	})
 
 	t.Run("includeRoles without a role lister is rejected", func(t *testing.T) {
-		s := &Scheduler{} // roleLister nil => RBAC disabled
-		roles, err := s.resolveRoles([]string{"ns1:*"})
+		s := &Scheduler{authorizer: mocks.NewMockAuthorizer(), schema: &fakeSchemaManger{}}
+		roles, err := s.resolveRoles(context.Background(), nil, []string{"ns1:*"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "RBAC is not enabled")
 		assert.Nil(t, roles)
 	})
 
 	t.Run("resolves against the role lister", func(t *testing.T) {
-		s := &Scheduler{roleLister: &fakeRoleLister{roles: []string{"ns1:reader", "ns2:writer"}}}
-		roles, err := s.resolveRoles([]string{"ns1:*"})
+		s := &Scheduler{
+			roleLister: &fakeRoleLister{roles: []string{"ns1:reader", "ns2:writer"}},
+			authorizer: mocks.NewMockAuthorizer(), schema: &fakeSchemaManger{namespacesEnabled: true},
+		}
+		roles, err := s.resolveRoles(context.Background(), nil, []string{"ns1:*"})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"ns1:reader"}, roles)
 	})
 
 	t.Run("a lister failure fails the resolve", func(t *testing.T) {
 		s := &Scheduler{roleLister: &fakeRoleLister{err: errors.New("boom")}}
-		roles, err := s.resolveRoles([]string{"ns1:reader"})
+		roles, err := s.resolveRoles(context.Background(), nil, []string{"ns1:reader"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "boom")
 		assert.Nil(t, roles)
@@ -3753,8 +4354,8 @@ func makeUserSnapshot(t *testing.T, ids ...string) []byte {
 func makeRbacSnapshot(t *testing.T, roleNames ...string) []byte {
 	t.Helper()
 	logger, _ := test.NewNullLogger()
-	m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
-		config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, true, nil, logger)
+	m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true},
+		config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, true, nil, logger, logger)
 	require.NoError(t, err)
 	perms := make(map[string][]authorization.Policy, len(roleNames))
 	for _, r := range roleNames {
@@ -3776,8 +4377,8 @@ func makeRbacSnapshot(t *testing.T, roleNames ...string) []byte {
 func makeRbacSnapshotWithSubjects(t *testing.T, role string, dbUserIDs ...string) []byte {
 	t.Helper()
 	logger, _ := test.NewNullLogger()
-	m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
-		config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, true, nil, logger)
+	m, err := rbac.New(t.TempDir(), rbacconf.Config{Enabled: true},
+		config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}}, true, nil, logger, logger)
 	require.NoError(t, err)
 	require.NoError(t, m.CreateRolesPermissions(map[string][]authorization.Policy{
 		role: {{
@@ -4197,6 +4798,7 @@ func TestRestoreNamespaceStrippingCollisionFailsFast(t *testing.T) {
 		name     string
 		classes  []string
 		rbacBlob []byte
+		userBlob []byte
 		carried  []byte
 		wantErr  []string
 	}{
@@ -4209,6 +4811,8 @@ func TestRestoreNamespaceStrippingCollisionFailsFast(t *testing.T) {
 			name:     "a carried assignment colliding with a node-blob subject",
 			classes:  []string{"ns1:Movies"},
 			rbacBlob: []byte(`{"version":1,"namespaces":["ns2"],"roles_policies":[["role:ns2:editor","*","R","*"]],"grouping_policies":[["db:ns2:alice","role:ns2:editor"]]}`),
+			// Users apply, so the dynamic-user rows above are not replaced with the target's.
+			userBlob: makeUserSnapshot(t, "ns1:alice"),
 			carried:  []byte(`{"version":1,"grouping_policies":[["db:ns1:alice","role:admin"]]}`),
 			wantErr:  []string{"db:ns1:alice", "db:ns2:alice", `strip to the same name "db:alice"`},
 		},
@@ -4237,6 +4841,7 @@ func TestRestoreNamespaceStrippingCollisionFailsFast(t *testing.T) {
 				ID:          backupID,
 				Status:      backup.Success,
 				RbacBackups: tt.rbacBlob,
+				UserBackups: tt.userBlob,
 			}
 			for _, class := range tt.classes {
 				nodeMeta.Classes = append(nodeMeta.Classes, backup.ClassDescriptor{Name: class})
@@ -4486,6 +5091,7 @@ func TestRestoreRejectsInactiveNamespaceRefs(t *testing.T) {
 		rbacBlob   []byte
 		userBlob   []byte
 		carried    []byte
+		target     []byte // the target node's current RBAC snapshot
 		states     map[string]cmd.NamespaceState
 		options    func(req *BackupRequest)
 		wantRoles  []byte // the roles blob applied by an accepted restore
@@ -4525,26 +5131,33 @@ func TestRestoreRejectsInactiveNamespaceRefs(t *testing.T) {
 			},
 		},
 		{
-			// usersOptions=noRestore turns off the users-blob check, so the roles blob
-			// has to catch ns3 on its own. Otherwise the grouping row lands
-			// cluster-wide with no namespace to belong to.
-			name:     "a namespace named only by a role assignment is caught with users off",
+			// usersOptions=noRestore turns off the users-blob check. It also replaces
+			// the backup's dynamic-user rows with the target's before the roles-blob
+			// check. So the check skips the backup's ns3 row and sees the target's ns4 row.
+			name:     "with users off the check reads the target's role assignments",
 			rbacBlob: rbacBlobDBSubject,
 			userBlob: userBlob,
+			target:   []byte(`{"version":1,"grouping_policies":[["db:ns4:carol","role:viewer"]]}`),
 			states:   map[string]cmd.NamespaceState{"ns1": cmd.NamespaceStateActive},
 			options: func(req *BackupRequest) {
 				req.UserRestoreOption = models.RestoreConfigUsersOptionsNoRestore
 			},
-			wantErr:    []string{"roles", "ns3"},
-			wantNotErr: []string{"ns2"},
+			// The offending row is the target's, so the message must not blame the backup.
+			wantErr:    []string{"the restore would apply roles or users", "roles", "ns4"},
+			wantNotErr: []string{"ns2", "ns3", "backup"},
 		},
 		{
 			// The check runs on the merged blob, so a carried assignment alone is enough.
+			// Users apply, so the carried db:ns3 row is not replaced with the target's.
 			name:     "a namespace named only by a carried assignment is caught",
 			rbacBlob: rbacBlob,
+			userBlob: userBlob,
 			carried:  []byte(`{"version":1,"grouping_policies":[["db:ns3:bob","role:admin"]]}`),
-			states:   map[string]cmd.NamespaceState{"ns1": cmd.NamespaceStateActive},
-			wantErr:  []string{"roles", "ns3"},
+			states: map[string]cmd.NamespaceState{
+				"ns1": cmd.NamespaceStateActive,
+				"ns2": cmd.NamespaceStateActive,
+			},
+			wantErr: []string{"roles", "ns3"},
 		},
 	}
 
@@ -4569,6 +5182,7 @@ func TestRestoreRejectsInactiveNamespaceRefs(t *testing.T) {
 			fs := newFakeScheduler(newFakeNodeResolver([]string{nodeName}))
 			fs.schema.namespacesEnabled = true
 			fs.namespaces = namespaces.NewMockExisterInState(t, tt.states)
+			fs.roleLister.snapshot = tt.target
 			rec := &recordingRolesAndUsersRestorer{}
 			fs.rolesAndUsers = rec
 			fs.backend.On("Initialize", mock.Anything, mock.Anything).Return(nil)
@@ -4696,11 +5310,22 @@ func TestRestoreSelectsLeaderBlob(t *testing.T) {
 	})
 
 	// The node uploaded blobs the descriptor says were never selected, as a
-	// participant without the request-level skip flag does.
+	// participant from before the request carried skip flags does.
 	t.Run("descriptor skip discards the users blob", func(t *testing.T) {
 		calls := drive(t, "Node-A", map[string][]byte{"Node-A": blobA}, false, skip{users: true}, nil)
 		require.Len(t, calls, 1)
-		assert.Equal(t, blobA, calls[0].roles)
+		// No users apply, so the backup's dynamic-user rows are replaced with the
+		// target's. Neither blobA nor the target has any, so the rows are blobA's.
+		gotPolicies, gotGrouping := roleRows(t, calls[0].roles)
+		wantPolicies, wantGrouping := roleRows(t, blobA)
+		assert.ElementsMatch(t, wantPolicies, gotPolicies)
+		assert.ElementsMatch(t, wantGrouping, gotGrouping)
+		var gotVersion, wantVersion struct {
+			Version int `json:"version"`
+		}
+		require.NoError(t, json.Unmarshal(calls[0].roles, &gotVersion))
+		require.NoError(t, json.Unmarshal(blobA, &wantVersion))
+		assert.Equal(t, wantVersion, gotVersion)
 		assert.Empty(t, calls[0].users)
 	})
 
@@ -4736,7 +5361,7 @@ func TestRestoreSelectsLeaderBlob(t *testing.T) {
 		}`, string(calls[0].roles))
 	})
 
-	t.Run("class-less restore performs no authorization call", func(t *testing.T) {
+	t.Run("class-less restore authorizes both whole stores and every ID they touch", func(t *testing.T) {
 		const (
 			backupID = "classless-blobs"
 			node     = "Node-A"
@@ -4772,7 +5397,15 @@ func TestRestoreSelectsLeaderBlob(t *testing.T) {
 			UserRestoreOption: "all", RbacRestoreOption: "all",
 		}, false)
 		require.NoError(t, err)
-		assert.Empty(t, fs.auth.(*mocks.FakeAuthorizer).Calls())
+		pr := &models.Principal{Username: "test-user"}
+		// validateRestoreRequest checks the wildcards before reading the
+		// descriptor's details, and Restore checks them again on the applied blobs.
+		assert.Equal(t, []mocks.AuthZReq{
+			{Principal: pr, Verb: authorization.CREATE, Resources: wholeStores, Method: mocks.MethodAuthorize},
+			{Principal: pr, Verb: authorization.CREATE, Resources: wholeStores, Method: mocks.MethodAuthorize},
+			{Principal: pr, Verb: authorization.CREATE, Resources: []string{"backups/users/alice"}, Method: mocks.MethodFilterAuthorizedResources},
+			{Principal: pr, Verb: authorization.CREATE, Resources: []string{"backups/roles/a"}, Method: mocks.MethodFilterAuthorizedResources},
+		}, fs.auth.(*mocks.FakeAuthorizer).Calls())
 		require.Eventually(t, func() bool { return s.restorer.lastOp.get().Status == "" },
 			10*time.Second, 10*time.Millisecond, "restore did not finish")
 		calls := recorder.recorded()
@@ -4846,7 +5479,7 @@ func TestRestoreIgnoresNodeMappingForUnknownNode(t *testing.T) {
 }
 
 // newDedupeGateScheduler wires a one-node scheduler whose create request can run to a successful commit.
-func newDedupeGateScheduler(t *testing.T, id string, mode license.Mode, planner DedupePlanner) (*Scheduler, *fakeScheduler) {
+func newDedupeGateScheduler(t *testing.T, id string, mode DedupeModeFunc, planner DedupePlanner) (*Scheduler, *fakeScheduler) {
 	t.Helper()
 	const cls, node = "Class-A", "N1"
 	any := mock.Anything
@@ -4904,7 +5537,7 @@ func TestSchedulerBackupDedupeGate(t *testing.T) {
 			if tc.withPlanner {
 				planner = fake
 			}
-			s, fs := newDedupeGateScheduler(t, id, tc.mode, planner)
+			s, fs := newDedupeGateScheduler(t, id, fixedDedupeMode(tc.mode), planner)
 
 			resp, err := s.Backup(context.Background(), nil, &BackupRequest{ID: id, Backend: "s3", Include: []string{"Class-A"}, DedupeReplicas: tc.option})
 
@@ -4967,7 +5600,7 @@ func TestSchedulerBackupDedupeGateAfterAuthorization(t *testing.T) {
 				if tc.withPlanner {
 					planner = fake
 				}
-				s, fs := newDedupeGateScheduler(t, id, tc.mode, planner)
+				s, fs := newDedupeGateScheduler(t, id, fixedDedupeMode(tc.mode), planner)
 				principal := &models.Principal{Username: "intruder"}
 				fs.auth.(*mocks.FakeAuthorizer).SetErr(authzerrors.NewForbidden(principal, authorization.CREATE, authorization.Backups()...))
 
@@ -4988,16 +5621,83 @@ func TestSchedulerBackupDedupeGateAfterAuthorization(t *testing.T) {
 	}
 }
 
-func TestDedupeEnabled(t *testing.T) {
-	for _, tc := range []struct {
-		env  string
-		want bool
-	}{{"", false}, {"false", false}, {"true", true}, {"on", true}} {
-		t.Run(tc.env, func(t *testing.T) {
-			t.Setenv("BACKUP_DEDUPE_ENABLED", tc.env)
-			assert.Equal(t, tc.want, DedupeEnabled())
+func fixedDedupeMode(mode license.Mode) DedupeModeFunc {
+	return func() license.Mode { return mode }
+}
+
+func TestSchedulerBackupDedupeGateFollowsRuntimeMode(t *testing.T) {
+	const id = "gate-runtime"
+	var mode atomic.Int32
+	planner := &fakeDedupePlanner{plan: &DedupePlan{}}
+	s, fs := newDedupeGateScheduler(t, id, func() license.Mode { return license.Mode(mode.Load()) }, planner)
+
+	isUnprocessable := func(t *testing.T, err error) { assert.IsType(t, backup.ErrUnprocessable{}, err) }
+	isLicenseRequired := func(t *testing.T, err error) { assert.ErrorIs(t, err, license.ErrRequired) }
+	steps := []struct {
+		name      string
+		mode      license.Mode
+		wantErrIs func(t *testing.T, err error)
+	}{
+		{name: "off refuses", mode: license.FeatureOff, wantErrIs: isUnprocessable},
+		{name: "turned on proceeds", mode: license.FeatureLicensed},
+		{name: "unlicensed refuses", mode: license.FeatureUnlicensed, wantErrIs: isLicenseRequired},
+		{name: "turned off refuses again", mode: license.FeatureOff, wantErrIs: isUnprocessable},
+		{name: "turned on again proceeds", mode: license.FeatureLicensed},
+	}
+	planned := 0
+	for _, step := range steps {
+		t.Run(step.name, func(t *testing.T) {
+			mode.Store(int32(step.mode))
+
+			resp, err := s.Backup(context.Background(), nil, &BackupRequest{ID: id, Backend: "s3", Include: []string{"Class-A"}, DedupeReplicas: true})
+
+			if step.wantErrIs != nil {
+				require.Error(t, err)
+				assert.Nil(t, resp)
+				step.wantErrIs(t, err)
+				assert.Len(t, planner.recordedCalls(), planned)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			require.Eventually(t, func() bool { return s.backupper.lastOp.get().ID == "" }, 5*time.Second, 10*time.Millisecond)
+			assert.Equal(t, backup.Success, fs.backend.globalMetaStatus())
+			planned++
+			assert.Len(t, planner.recordedCalls(), planned)
 		})
 	}
+}
+
+func TestSchedulerBackupDedupeNilModeIsOff(t *testing.T) {
+	const id = "gate-nil-mode"
+	planner := &fakeDedupePlanner{plan: &DedupePlan{}}
+	s, fs := newDedupeGateScheduler(t, id, nil, planner)
+
+	resp, err := s.Backup(context.Background(), nil, &BackupRequest{ID: id, Backend: "s3", Include: []string{"Class-A"}, DedupeReplicas: true})
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.IsType(t, backup.ErrUnprocessable{}, err)
+	assert.ErrorContains(t, err, "backup_dedupe_enabled")
+	assert.Empty(t, planner.recordedCalls())
+	fs.backend.AssertNotCalled(t, "Initialize", mock.Anything, mock.Anything)
+}
+
+func TestSchedulerBackupDedupeInFlightSurvivesFlagOff(t *testing.T) {
+	const id = "gate-in-flight"
+	var mode atomic.Int32
+	mode.Store(int32(license.FeatureLicensed))
+	planner := &fakeDedupePlanner{plan: &DedupePlan{}, onPlan: func() { mode.Store(int32(license.FeatureOff)) }}
+	s, fs := newDedupeGateScheduler(t, id, func() license.Mode { return license.Mode(mode.Load()) }, planner)
+
+	resp, err := s.Backup(context.Background(), nil, &BackupRequest{ID: id, Backend: "s3", Include: []string{"Class-A"}, DedupeReplicas: true})
+
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Equal(t, license.FeatureOff, license.Mode(mode.Load()))
+	require.Eventually(t, func() bool { return s.backupper.lastOp.get().ID == "" }, 5*time.Second, 10*time.Millisecond)
+	assert.Equal(t, backup.Success, fs.backend.globalMetaStatus())
+	assert.Len(t, planner.recordedCalls(), 1)
 }
 
 // startPlanningBackup drives a dedupe create into its convergence wait and returns its result channel.
@@ -5015,7 +5715,7 @@ func startPlanningBackup(t *testing.T, id string) (*Scheduler, *fakeScheduler, *
 	fs.backend.On("PutObject", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	fs.client.On("Abort", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	planner := &fakeDedupePlanner{plan: &DedupePlan{}, blockUntilCancelled: true}
-	fs.dedupeMode = license.FeatureLicensed
+	fs.dedupeMode = fixedDedupeMode(license.FeatureLicensed)
 	fs.dedupePlanner = planner
 	s := fs.scheduler()
 
@@ -5059,7 +5759,9 @@ func TestSchedulerCancelDuringDedupePlanning(t *testing.T) {
 	}{
 		{name: "user cancel requests it", cancel: func(t *testing.T, s *Scheduler) {
 			require.NoError(t, s.Cancel(context.Background(), nil, "s3", id, "", ""))
-			require.True(t, s.backupper.lastOp.get().CancelRequested)
+			// The create can unwind and reset the op before this read.
+			op := s.backupper.lastOp.get()
+			require.True(t, op.CancelRequested || op.ID == "", "cancel was neither recorded on the op nor had the op unwound; op=%+v", op)
 		}},
 		{name: "slot status cancelled", cancel: func(t *testing.T, s *Scheduler) {
 			s.backupper.lastOp.set(backup.Cancelled)

@@ -145,7 +145,7 @@ func TestDB_PrepareDimensionsAtStartup(t *testing.T) {
 				require.NoError(t, repo.PutObject(ctx, &models.Object{Class: class.Class, ID: id},
 					make([]float32, dims), nil, nil, nil, 0))
 			}
-			indexPath := repo.GetIndex(schema.ClassName(class.Class)).path()
+			indexPath := repo.GetIndex(context.Background(), schema.ClassName(class.Class)).path()
 			require.NoError(t, repo.Shutdown(ctx))
 
 			bucketPath := filepath.Join(indexPath, shardName, "lsm", helpers.DimensionsBucketLSM)
@@ -178,7 +178,7 @@ func TestDB_PrepareDimensionsAtStartup(t *testing.T) {
 			restarted := startDimensionsTestRepo(t, dir, state, getter, tt.configure)
 			defer restarted.Shutdown(context.Background())
 
-			index := restarted.GetIndex(schema.ClassName(class.Class))
+			index := restarted.GetIndex(context.Background(), schema.ClassName(class.Class))
 			switch shard := index.shards.Load(shardName).(type) {
 			case nil:
 				require.Equal(t, models.TenantActivityStatusCOLD, tt.status)
@@ -196,9 +196,9 @@ func TestDB_PrepareDimensionsAtStartup(t *testing.T) {
 			} else {
 				require.FileExists(t, usageFile)
 			}
-			usage, err := shardusage.CalculateUnloadedDimensionsUsage(ctx, restarted.logger, index.path(), shardName, "")
+			usage, err := shardusage.CalculateUnloadedDimensionsUsage(ctx, restarted.logger, index.path(), shardName, "", shardusage.ScanOpts{})
 			require.NoError(t, err)
-			assert.Equal(t, tt.expectDims, usage.Count*usage.Dimensions)
+			assert.Equal(t, tt.expectDims, usage.TotalDimensions())
 
 			if tt.configure != nil && restarted.dimensionsReindex.enabled {
 				require.NoError(t, NewMigrator(restarted, restarted.logger, "node1").ReportVectorDimensionsReindex(ctx),

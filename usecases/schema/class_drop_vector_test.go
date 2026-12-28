@@ -177,7 +177,7 @@ func TestDropVectorIndex_UpdateClassAllowsExistingNoneOnStaleNode(t *testing.T) 
 	fakeSchemaManager.On("ReadOnlyClass", className).Return(stale)
 	fakeSchemaManager.On("ReadOnlyClassesFromLeader", []string{className}).
 		Return(map[string]versioned.Class{className: {Class: dropped}}, nil)
-	fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
+	fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
 
 	updated := &models.Class{
 		Class:       className,
@@ -321,7 +321,7 @@ func TestUpdateClass_VectorEntryRemovalEscalatesToCollectionsScope(t *testing.T)
 		fakeSchemaManager.On("ReadOnlyClassesFromLeader", []string{"C"}).
 			Return(map[string]versioned.Class{"C": {Class: live}}, nil).Maybe()
 		fakeSchemaManager.On("ReadOnlyClassesFromLeader", mock.Anything).Return(nil, nil).Maybe()
-		fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil).Maybe()
+		fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil).Maybe()
 
 		// The downstream internal update may fail or panic on unrelated nil
 		// fakes; the pin is only that NO second authorize fires first.

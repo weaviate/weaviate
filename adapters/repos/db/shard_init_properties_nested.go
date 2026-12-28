@@ -34,7 +34,7 @@ func (s *Shard) createNestedPropertyBuckets(ctx context.Context, prop *models.Pr
 	if inverted.HasNestedFilterableIndex(prop) {
 		if err := s.store.CreateOrLoadBucket(ctx,
 			helpers.BucketNestedFromPropNameLSM(prop.Name),
-			makeBucketOptions(lsmkv.StrategyRoaringSet)...,
+			makeBucketOptions(lsmkv.StrategyRoaringSet, s.filterableReadMode(prop.Name))...,
 		); err != nil {
 			return fmt.Errorf("init nested prop %q: value bucket: %w", prop.Name, err)
 		}
@@ -53,7 +53,7 @@ func (s *Shard) createNestedPropertyBuckets(ctx context.Context, prop *models.Pr
 	if inverted.HasAnyNestedInvertedIndex(prop) {
 		if err := s.store.CreateOrLoadBucket(ctx,
 			helpers.BucketNestedMetaFromPropNameLSM(prop.Name),
-			makeBucketOptions(lsmkv.StrategyRoaringSet)...,
+			makeBucketOptions(lsmkv.StrategyRoaringSet, s.filterableReadMode(prop.Name))...,
 		); err != nil {
 			return fmt.Errorf("init nested prop %q: meta bucket: %w", prop.Name, err)
 		}

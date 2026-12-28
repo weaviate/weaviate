@@ -146,7 +146,7 @@ func TestBM25FCustomStopwordPresetUpdate(t *testing.T) {
 		require.Nil(t, repo.PutObject(context.Background(), obj, vector, nil, nil, nil, 0))
 	}
 
-	idx := repo.GetIndex(className)
+	idx := repo.GetIndex(context.Background(), className)
 	require.NotNil(t, idx)
 
 	bm25 := func(query string) map[uint64]struct{} {

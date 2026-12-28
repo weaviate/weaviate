@@ -13,6 +13,8 @@ package cluster
 
 import (
 	"fmt"
+	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +22,10 @@ import (
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/entities/version"
+	"github.com/weaviate/weaviate/usecases/build"
 )
 
 func TestDiskSpaceMarshal(t *testing.T) {
@@ -235,6 +241,79 @@ func TestDelegateCleanUp(t *testing.T) {
 	handler.NotifyLeave(&memberlist.Node{Name: "N1"})
 	handler.NotifyLeave(&memberlist.Node{Name: "N2"})
 	assert.Empty(t, st.delegate.Cache)
+}
+
+func TestNodeVersionGossip(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	newEvents := func() events {
+		return events{d: &delegate{Name: "N0", log: logger}, view: &memberView{}}
+	}
+	node := func(meta string) *memberlist.Node {
+		return &memberlist.Node{Name: "N1", Addr: net.IPv4(127, 0, 0, 1), Port: 7946, Meta: []byte(meta)}
+	}
+
+	t.Run("node meta carries version", func(t *testing.T) {
+		d := delegate{metadata: NodeMetadata{RestPort: 8080, GrpcPort: 8080, Version: "1.41.0-rc.0"}}
+		assert.Equal(t, `{"rest_port":8080,"grpc_port":8080,"version":"1.41.0-rc.0"}`, string(d.NodeMeta(512)))
+	})
+
+	t.Run("empty version omits the key", func(t *testing.T) {
+		d := delegate{metadata: NodeMetadata{RestPort: 8080, GrpcPort: 8080}}
+		assert.Equal(t, `{"rest_port":8080,"grpc_port":8080}`, string(d.NodeMeta(512)))
+	})
+
+	t.Run("init gossips build version", func(t *testing.T) {
+		prev := build.Version
+		t.Cleanup(func() { build.Version = prev })
+		build.Version = "1.41.0-rc.0"
+
+		state, _ := newHostnameTestState(t, "version-init-node1", "", 8080)
+		assert.Equal(t, `{"rest_port":8080,"grpc_port":8080,"version":"1.41.0-rc.0"}`, string(state.delegate.NodeMeta(512)))
+	})
+
+	t.Run("join records version", func(t *testing.T) {
+		e := newEvents()
+		e.NotifyJoin(node(`{"rest_port":8080,"grpc_port":8080,"version":"1.39.17"}`))
+		info, ok := e.view.get("N1")
+		require.True(t, ok)
+		assert.Equal(t, version.Parse("1.39.17"), info.version)
+	})
+
+	t.Run("update replaces version", func(t *testing.T) {
+		e := newEvents()
+		e.NotifyJoin(node(`{"rest_port":8080,"grpc_port":8080,"version":"1.39.17"}`))
+		e.NotifyUpdate(node(`{"rest_port":8080,"grpc_port":8080,"version":"1.41.0"}`))
+		info, ok := e.view.get("N1")
+		require.True(t, ok)
+		assert.Equal(t, version.Parse("1.41.0"), info.version)
+	})
+
+	t.Run("pre-feature member records nil value and keeps ports", func(t *testing.T) {
+		e := newEvents()
+		e.NotifyJoin(node(`{"rest_port":8085,"grpc_port":8085}`))
+		info, ok := e.view.get("N1")
+		require.True(t, ok)
+		assert.Equal(t, version.Version{}, info.version)
+		assert.True(t, info.metaOK)
+		assert.True(t, strings.HasSuffix(info.hostAddr, ":8085"), info.hostAddr)
+	})
+
+	t.Run("undecodable metadata records no version", func(t *testing.T) {
+		e := newEvents()
+		e.NotifyJoin(node(`{"version":"1.41.0","rest_port":"x"}`))
+		info, ok := e.view.get("N1")
+		require.True(t, ok)
+		assert.Equal(t, version.Version{}, info.version)
+		assert.False(t, info.metaOK)
+	})
+
+	t.Run("leave drops version", func(t *testing.T) {
+		e := newEvents()
+		e.NotifyJoin(node(`{"rest_port":8080,"grpc_port":8080,"version":"1.39.17"}`))
+		e.NotifyLeave(node(""))
+		_, ok := e.view.get("N1")
+		assert.False(t, ok)
+	})
 }
 
 func TestDelegateLocalState(t *testing.T) {

@@ -22,7 +22,6 @@ import (
 	"github.com/sirupsen/logrus"
 
 	entcfg "github.com/weaviate/weaviate/entities/config"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -102,7 +101,6 @@ func (egw *ErrorGroupWrapper) setRecoverPanic() {
 
 // reportPanic logs a recovered panic and makes it the caller's error.
 func reportPanic(err *error, r any, logger logrus.FieldLogger, localVars, groupVars []interface{}) {
-	entsentry.Recover(r)
 	logger.WithField("panic", r).Errorf("Recovered from panic: %v, local variables %v, additional localVars %v", r, localVars, groupVars)
 	PrintStack(logger)
 

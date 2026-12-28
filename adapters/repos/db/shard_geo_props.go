@@ -95,7 +95,7 @@ func (s *Shard) newGeoIndex(propName string) (*geo.Index, error) {
 		CoordinatesForID:      s.makeCoordinatesForID(propName),
 		Store:                 s.store,
 		CoordinatesFromObject: s.makeCoordinatesFromObject(propName),
-		WaitForCachePrefill:   s.index.Config.HNSWWaitForCachePrefill,
+		WaitForCachePrefill:   s.waitForCachePrefill,
 		DisablePersistence:    false,
 		Logger:                s.index.logger,
 		ClassName:             s.index.Config.ClassName.String(),

@@ -21,7 +21,6 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/google/uuid"
@@ -33,6 +32,8 @@ import (
 // PutObjectBatch returns one error per object, in input order, refusals of the
 // whole batch included. The caller maps position i onto that object's position
 // in its own batch, so a shorter slice reports the objects it omits as written.
+// Writes under withReplicaRepair or withChangeLogReplay skip the object cap,
+// because they copy objects the cluster already accepted.
 func (s *Shard) PutObjectBatch(ctx context.Context,
 	objects []*storobj.Object,
 ) []error {
@@ -40,8 +41,10 @@ func (s *Shard) PutObjectBatch(ctx context.Context,
 		return duplicateErr(err, len(objects))
 	}
 
-	if err := s.index.usageLimits.CheckObjects(ctx, int64(len(objects)), s.index.Config.ClassName.String()); err != nil {
-		return duplicateErr(err, len(objects))
+	if !fromReplicaRepair(ctx) && !fromChangeLogReplay(ctx) {
+		if err := s.index.usageLimits.CheckObjects(ctx, int64(len(objects)), s.index.Config.ClassName.String()); err != nil {
+			return duplicateErr(err, len(objects))
+		}
 	}
 
 	return s.putBatch(ctx, objects)
@@ -353,6 +356,9 @@ func (ob *objectsBatcher) storeAdditionalStorageWithAsyncQueue(ctx context.Conte
 			return queue.Insert(ctx, vectors...)
 		})
 		if !found {
+			if ob.shard.Index().leavesMissingVectorIndexUnindexed(targetVector) {
+				continue
+			}
 			ob.setErrorAtIndex(fmt.Errorf("queue not found for target vector %s", targetVector), 0)
 		} else if err != nil {
 			ob.setErrorAtIndex(err, 0)
@@ -388,7 +394,6 @@ func (ob *objectsBatcher) storeSingleObjectInAdditionalStorage(ctx context.Conte
 	defer func() {
 		err := recover()
 		if err != nil {
-			entsentry.Recover(err)
 			ob.setErrorAtIndex(fmt.Errorf("an unexpected error occurred: %s", err), index)
 			fmt.Fprintf(os.Stderr, "panic: %s\n", err)
 			enterrors.PrintStack(ob.logger)

@@ -68,7 +68,7 @@ func TestSearchByVector_BQUnderDimensionedQueryErrors(t *testing.T) {
 	}
 
 	t.Run("matching dimension succeeds", func(t *testing.T) {
-		_, _, err := index.SearchByVector(ctx, vectors[0], 3, nil)
+		_, _, err := index.SearchByVector(ctx, vectors[0], 3, nil, nil)
 		assert.NoError(t, err)
 	})
 
@@ -76,7 +76,7 @@ func TestSearchByVector_BQUnderDimensionedQueryErrors(t *testing.T) {
 		underDim := make([]float32, dimensions-32)
 		copy(underDim, vectors[0])
 
-		res, _, err := index.SearchByVector(ctx, underDim, 3, nil)
+		res, _, err := index.SearchByVector(ctx, underDim, 3, nil, nil)
 		assert.Error(t, err, "expected a dimension-mismatch error, got a silent result: %v", res)
 		if err != nil {
 			assert.ErrorIs(t, err, distancer.ErrVectorLength)
@@ -87,7 +87,7 @@ func TestSearchByVector_BQUnderDimensionedQueryErrors(t *testing.T) {
 		overDim := make([]float32, dimensions+32)
 		copy(overDim, vectors[0])
 
-		res, _, err := index.SearchByVector(ctx, overDim, 3, nil)
+		res, _, err := index.SearchByVector(ctx, overDim, 3, nil, nil)
 		assert.Error(t, err, "expected a dimension-mismatch error, got a silent result: %v", res)
 	})
 }

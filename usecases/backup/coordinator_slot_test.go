@@ -30,6 +30,16 @@ var slotTestNodes = []string{"N1", "N2"}
 
 func panicNow(mock.Arguments) { panic("injected panic") }
 
+// refuseCanCommitAfterAck makes refuser refuse its canCommit only once acker has answered its own.
+// Only nodes that acked are aborted, and a refusal that lands first cancels the round before acker is asked.
+func refuseCanCommitAfterAck(fc *fakeCoordinator, refuser, acker string) {
+	any := mock.Anything
+	acked := make(chan struct{})
+	fc.client.On("CanCommit", any, acker, any).Run(func(mock.Arguments) { close(acked) }).
+		Return(&CanCommitResponse{Timeout: maxBooking(false), DedupeHonored: true}, nil).Once()
+	fc.client.On("CanCommit", any, refuser, any).Run(func(mock.Arguments) { <-acked }).Return(nil, ErrAny).Once()
+}
+
 // newSlotTestCoordinator wires a two-node coordinator whose mocks let any create or restore succeed; setup registers overrides first so they match first.
 func newSlotTestCoordinator(t *testing.T, planner DedupePlanner, setup func(c *coordinator, fc *fakeCoordinator)) (*coordinator, *fakeCoordinator) {
 	t.Helper()
@@ -116,7 +126,7 @@ func TestCoordinatorReleasesSlotOnSynchronousPanic(t *testing.T) {
 		{
 			name: "create: abort after a refused canCommit panics", op: OpCreate,
 			setup: func(_ *coordinator, fc *fakeCoordinator) {
-				fc.client.On("CanCommit", any, "N2", any).Return(nil, ErrAny).Once()
+				refuseCanCommitAfterAck(fc, "N2", "N1")
 				fc.client.On("Abort", any, "N1", any).Run(panicNow).Return(nil).Once()
 			},
 		},
@@ -137,7 +147,7 @@ func TestCoordinatorReleasesSlotOnSynchronousPanic(t *testing.T) {
 		{
 			name: "restore: abort after a refused canCommit panics", op: OpRestore,
 			setup: func(_ *coordinator, fc *fakeCoordinator) {
-				fc.client.On("CanCommit", any, "N2", any).Return(nil, ErrAny).Once()
+				refuseCanCommitAfterAck(fc, "N2", "N1")
 				fc.client.On("Abort", any, "N1", any).Run(panicNow).Return(nil).Once()
 			},
 		},

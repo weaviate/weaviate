@@ -17,7 +17,6 @@ import (
 
 	"github.com/go-openapi/strfmt"
 	"github.com/pkg/errors"
-	"github.com/weaviate/weaviate/entities/schema"
 	authzerrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 )
 
@@ -26,7 +25,7 @@ func Test_HeadObject(t *testing.T) {
 	var (
 		cls    = "MyClass"
 		id     = strfmt.UUID("5a1cd361-1e0d-42ae-bd52-ee09cb5f31cc")
-		m      = newFakeGetManager(schema.Schema{})
+		m      = newFakeGetManager(schemaWithClasses(cls))
 		errAny = errors.New("any")
 	)
 

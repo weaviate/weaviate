@@ -54,24 +54,42 @@ func (p *BitmapBufPoolTrackingForTests) Get(minCap int) (buf []byte, put func())
 	}
 }
 
-// getWithBitmap returns a fresh struct rather than a pooled one, so a bitmap
-// used after its release keeps reading the zeroed buffer (visible as wrong
-// values) instead of silently aliasing a reused struct.
-func (p *BitmapBufPoolTrackingForTests) getWithBitmap(minCap int) (buf []byte, bm *sroar.Bitmap, put func()) {
-	buf, put = p.Get(minCap)
-	return buf, &sroar.Bitmap{}, put
+// GetBitmapStruct returns a fresh struct rather than a pooled one, so a bitmap
+// used after its release reads the zeroed buffer instead of silently aliasing a
+// reused struct. A second put panics, as releasing a buffer twice does.
+func (p *BitmapBufPoolTrackingForTests) GetBitmapStruct() (dst *sroar.Bitmap, put func()) {
+	dst = &sroar.Bitmap{}
+	var released atomic.Bool
+	return dst, func() {
+		if !released.CompareAndSwap(false, true) {
+			panic("bitmap released twice")
+		}
+		dst.ReleaseBuf()
+	}
 }
 
-func (p *BitmapBufPoolTrackingForTests) CloneToBuf(bm *sroar.Bitmap) (cloned *sroar.Bitmap, put func()) {
-	return cloneToBuf(p, bm)
+func (p *BitmapBufPoolTrackingForTests) Clone(bm *sroar.Bitmap) (cloned *sroar.Bitmap, put func()) {
+	return clone(p, bm)
 }
 
-func (p *BitmapBufPoolTrackingForTests) CloneBytesToBuf(src []byte) (cloned *sroar.Bitmap, put func()) {
-	return cloneBytesToBuf(p, src)
+func (p *BitmapBufPoolTrackingForTests) CloneWithHeadroom(bm *sroar.Bitmap, spareRatio float64) (cloned *sroar.Bitmap, put func()) {
+	return cloneWithHeadroom(p, bm, spareRatio)
 }
 
-func (p *BitmapBufPoolTrackingForTests) AccumulatorToBuf(acc *sroar.Accumulator) (bm *sroar.Bitmap, put func()) {
-	return accumulatorToBuf(p, acc)
+func (p *BitmapBufPoolTrackingForTests) ZeroedLayout(bm *sroar.Bitmap) (zeroed *sroar.Bitmap, put func()) {
+	return zeroedLayout(p, bm)
+}
+
+func (p *BitmapBufPoolTrackingForTests) ZeroedLayoutWithHeadroom(bm *sroar.Bitmap, spareRatio float64) (zeroed *sroar.Bitmap, put func()) {
+	return zeroedLayoutWithHeadroom(p, bm, spareRatio)
+}
+
+func (p *BitmapBufPoolTrackingForTests) CloneBytes(src []byte) (cloned *sroar.Bitmap, put func()) {
+	return cloneBytes(p, src)
+}
+
+func (p *BitmapBufPoolTrackingForTests) FromAccumulatorWithHeadroom(acc *sroar.Accumulator, spareRatio float64) (bm *sroar.Bitmap, put func()) {
+	return fromAccumulatorWithHeadroom(p, acc, spareRatio)
 }
 
 // Outstanding returns the number of buffers that have been allocated but not

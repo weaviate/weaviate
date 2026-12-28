@@ -14,8 +14,10 @@ package objects
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -31,6 +33,8 @@ import (
 	"github.com/weaviate/weaviate/entities/schema/test_utils"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/versioned"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	authmocks "github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/objects/validation"
@@ -667,7 +671,9 @@ func Test_autoSchemaManager_determineType(t *testing.T) {
 			config:        tt.fields.config,
 		}
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := m.determineType(context.Background(), refTarget{}, tt.args.value, false)
+			got, err := m.determineType(context.Background(), refTarget{
+				authorizer: &authorization.DummyAuthorizer{},
+			}, tt.args.value, false)
 			if len(tt.errMsgs) == 0 {
 				require.NoError(t, err)
 				if !reflect.DeepEqual(got, tt.want) {
@@ -756,7 +762,7 @@ func Test_autoSchemaManager_autoSchema_emptyRequest(t *testing.T) {
 
 	knownClasses := map[string]versioned.Class{}
 
-	_, err := autoSchemaManager.autoSchema(context.Background(), &models.Principal{}, true, knownClasses, obj)
+	_, err := autoSchemaManager.autoSchema(context.Background(), &models.Principal{}, &authorization.DummyAuthorizer{}, true, knownClasses, obj)
 	assert.EqualError(t, fmt.Errorf(validation.ErrorMissingObject), err.Error())
 }
 
@@ -792,7 +798,7 @@ func Test_autoSchemaManager_autoSchema_create(t *testing.T) {
 
 	// when
 	schemaBefore := schemaManager.GetSchemaResponse
-	_, err := autoSchemaManager.autoSchema(context.Background(), &models.Principal{}, true, knownClasses, obj)
+	_, err := autoSchemaManager.autoSchema(context.Background(), &models.Principal{}, &authorization.DummyAuthorizer{}, true, knownClasses, obj)
 	schemaAfter := schemaManager.GetSchemaResponse
 
 	// then
@@ -888,7 +894,7 @@ func Test_autoSchemaManager_autoSchema_update(t *testing.T) {
 		class.Class: {Version: 0, Class: class},
 	}
 
-	_, err := autoSchemaManager.autoSchema(context.Background(), &models.Principal{}, true, knownClasses, obj)
+	_, err := autoSchemaManager.autoSchema(context.Background(), &models.Principal{}, &authorization.DummyAuthorizer{}, true, knownClasses, obj)
 	require.Nil(t, err)
 
 	schemaAfter := schemaManager.GetSchemaResponse
@@ -911,6 +917,164 @@ func Test_autoSchemaManager_autoSchema_update(t *testing.T) {
 	require.NotNil(t, getProperty(schemaAfter.Objects.Classes[0].Properties, "numberArray"))
 	assert.Equal(t, "numberArray", getProperty(schemaAfter.Objects.Classes[0].Properties, "numberArray").Name)
 	assert.Equal(t, "int[]", getProperty(schemaAfter.Objects.Classes[0].Properties, "numberArray").DataType[0])
+}
+
+// laggingSchemaManager holds one class on a node whose local schema lags the
+// leader. Its AddClassProperty reads the class as of the last version
+// WaitForUpdate caught up to.
+type laggingSchemaManager struct {
+	fakeSchemaManager
+	snapshots []*models.Class // the class after each write; version i+1 wrote snapshots[i]
+	applied   uint64
+}
+
+func (l *laggingSchemaManager) write(class *models.Class) uint64 {
+	l.snapshots = append(l.snapshots, class)
+	return uint64(len(l.snapshots))
+}
+
+func (l *laggingSchemaManager) AddClass(_ context.Context, _ *models.Principal,
+	class *models.Class,
+) (*models.Class, uint64, error) {
+	return class, l.write(class), nil
+}
+
+func (l *laggingSchemaManager) AddClassProperty(_ context.Context, _ *models.Principal,
+	className string, _ bool, props ...*models.Property,
+) (*models.Class, uint64, error) {
+	if l.applied == 0 {
+		return nil, 0, fmt.Errorf("class %q: not found", className)
+	}
+	local := *l.snapshots[l.applied-1]
+	local.Properties = append(slices.Clone(local.Properties), props...)
+	leader := *l.snapshots[len(l.snapshots)-1]
+	leader.Properties = append(slices.Clone(leader.Properties), props...)
+	return &local, l.write(&leader), nil
+}
+
+func (l *laggingSchemaManager) WaitForUpdate(_ context.Context, version uint64) error {
+	if version > l.applied && l.WaitForUpdateErr != nil {
+		return l.WaitForUpdateErr
+	}
+	l.applied = max(l.applied, version)
+	return nil
+}
+
+func Test_autoSchemaManager_autoSchema_laggingLocalSchema(t *testing.T) {
+	const className = "Movie"
+	errNeverApplied := errors.New("local schema never reaches the version")
+	tests := []struct {
+		name string
+		// classOnLeader creates the class with a title property before the
+		// batch. classApplied says whether this node has applied it.
+		classOnLeader, classApplied bool
+		waitErr                     error
+		objects                     []map[string]interface{}
+		wantProps                   []string
+	}{
+		{
+			name:          "class fetched from the leader, not applied here",
+			classOnLeader: true,
+			objects:       []map[string]interface{}{{"title": "Heat", "director": "Mann"}},
+			wantProps:     []string{"title", "director"},
+		},
+		{
+			name:          "property added by an earlier object in the batch",
+			classOnLeader: true,
+			classApplied:  true,
+			objects: []map[string]interface{}{
+				{"title": "Heat", "director": "Mann"},
+				{"title": "Ronin", "genre": "thriller"},
+			},
+			wantProps: []string{"title", "director", "genre"},
+		},
+		{
+			name:          "class never applied here before the wait gives up",
+			classOnLeader: true,
+			waitErr:       errNeverApplied,
+			objects:       []map[string]interface{}{{"title": "Heat", "director": "Mann"}},
+			wantProps:     []string{"title"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sm := &laggingSchemaManager{}
+			sm.WaitForUpdateErr = tt.waitErr
+			classes := map[string]versioned.Class{}
+			if tt.classOnLeader {
+				class := &models.Class{
+					Class:      className,
+					Properties: []*models.Property{{Name: "title", DataType: schema.DataTypeText.PropString()}},
+				}
+				version := sm.write(class)
+				classes[className] = versioned.Class{Class: class, Version: version}
+				if tt.classApplied {
+					sm.applied = version
+				}
+			}
+			logger, _ := test.NewNullLogger()
+			m := &AutoSchemaManager{
+				schemaManager: sm,
+				objectFinder:  &fakeObjectFinder{},
+				config: config.AutoSchema{
+					Enabled:       runtime.NewDynamicValue(true),
+					DefaultString: schema.DataTypeText.String(),
+				},
+				logger: logger,
+			}
+
+			// validateAndGetVector calls autoSchema once per object.
+			var err error
+			for _, props := range tt.objects {
+				if _, err = m.autoSchema(context.Background(), &models.Principal{}, &authorization.DummyAuthorizer{}, true, classes,
+					&models.Object{Class: className, Properties: props}); err != nil {
+					break
+				}
+			}
+			if tt.waitErr != nil {
+				require.ErrorIs(t, err, tt.waitErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			var gotProps []string
+			for _, p := range classes[className].Properties {
+				gotProps = append(gotProps, p.Name)
+			}
+			assert.ElementsMatch(t, tt.wantProps, gotProps)
+		})
+	}
+}
+
+// The batch must stay gated on the version the class was fetched at when
+// AddClassProperty reports none (0-weaviate-issues#697).
+func Test_autoSchemaManager_autoSchema_keepsFetchedVersionWhenNothingIsAdded(t *testing.T) {
+	class := &models.Class{
+		Class:      "Movie",
+		Properties: []*models.Property{{Name: "title", DataType: schema.DataTypeText.PropString()}},
+	}
+	schemaManager := &fakeSchemaManager{
+		GetSchemaResponse: schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}},
+		AutoSchemaVersion: 0,
+	}
+	logger, _ := test.NewNullLogger()
+	m := &AutoSchemaManager{
+		schemaManager: schemaManager,
+		objectFinder:  &fakeObjectFinder{},
+		config: config.AutoSchema{
+			Enabled:       runtime.NewDynamicValue(true),
+			DefaultString: schema.DataTypeText.String(),
+		},
+		logger: logger,
+	}
+	const fetchedAt uint64 = 17
+	classes := map[string]versioned.Class{class.Class: {Class: class, Version: fetchedAt}}
+
+	version, err := m.autoSchema(context.Background(), &models.Principal{}, &authorization.DummyAuthorizer{}, true, classes,
+		&models.Object{Class: class.Class, Properties: map[string]interface{}{"title": "Heat", "director": "Mann"}})
+	require.NoError(t, err)
+	assert.Equal(t, fetchedAt, version)
+	assert.Equal(t, fetchedAt, classes[class.Class].Version)
 }
 
 func Test_autoSchemaManager_getProperties(t *testing.T) {
@@ -1447,7 +1611,7 @@ func Test_autoSchemaManager_getProperties(t *testing.T) {
 			properties, _ := manager.getProperties(context.Background(), &models.Object{
 				Class:      "ClassWithObjectProps",
 				Properties: tc.valProperties,
-			}, nil, nil)
+			}, nil, &authorization.DummyAuthorizer{}, nil)
 
 			assertPropsMatch(t, tc.expectedProperties, properties)
 		})
@@ -1471,6 +1635,9 @@ func Test_autoSchemaManager_getProperties_beaconWithoutClass(t *testing.T) {
 		lookupIn         string        // the namespace the lookup has to search
 		repoClasses      []string      // what ObjectsByID finds there, in the order it lists them
 		repoErr          error
+		authorizerErr    error
+		deniedResources  []string
+		checkedClasses   []string
 		expectedDataType []string
 		expectedErr      string
 	}{
@@ -1545,6 +1712,7 @@ func Test_autoSchemaManager_getProperties_beaconWithoutClass(t *testing.T) {
 			schemaClass:      classWithProperty("other", "customer1:Movies"),
 			lookupIn:         "customer1",
 			repoClasses:      []string{"customer1:Ledger"},
+			checkedClasses:   []string{"customer1:Ledger"},
 			expectedDataType: []string{"Ledger"},
 		},
 		{
@@ -1553,7 +1721,18 @@ func Test_autoSchemaManager_getProperties_beaconWithoutClass(t *testing.T) {
 			sourceClass:      "customer1:Library",
 			lookupIn:         "customer1",
 			repoClasses:      []string{"customer1:Movies"},
+			checkedClasses:   []string{"customer1:Movies"},
 			expectedDataType: []string{"Movies"},
+		},
+		{
+			name:             "a later readable collection resolves",
+			principal:        confinedPrincipal,
+			sourceClass:      "customer1:Library",
+			lookupIn:         "customer1",
+			repoClasses:      []string{"customer1:Movies", "customer1:Shows"},
+			deniedResources:  authorization.Collections("customer1:Movies"),
+			checkedClasses:   []string{"customer1:Movies", "customer1:Shows"},
+			expectedDataType: []string{"Shows"},
 		},
 		{
 			// Asking a multi-tenant collection for the tenant would activate it
@@ -1565,14 +1744,15 @@ func Test_autoSchemaManager_getProperties_beaconWithoutClass(t *testing.T) {
 			schemaClass:      &models.Class{MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true}},
 			lookupIn:         "customer1",
 			repoClasses:      []string{"customer1:Movies"},
+			checkedClasses:   []string{"customer1:Movies"},
 			expectedDataType: []string{"Movies"},
 		},
 		{
-			name:             "unknown uuid does not resolve",
-			principal:        confinedPrincipal,
-			sourceClass:      "customer1:Library",
-			lookupIn:         "customer1",
-			expectedDataType: []string{"object[]"},
+			name:        "unknown uuid does not resolve",
+			principal:   confinedPrincipal,
+			sourceClass: "customer1:Library",
+			lookupIn:    "customer1",
+			expectedErr: "name it in the beacon",
 		},
 		{
 			// A recorded target outside the source namespace is no reference this
@@ -1597,25 +1777,37 @@ func Test_autoSchemaManager_getProperties_beaconWithoutClass(t *testing.T) {
 			expectedErr: "cannot resolve the collection of beacon",
 		},
 		{
+			name:           "authorization backend failure is returned",
+			principal:      confinedPrincipal,
+			sourceClass:    "customer1:Library",
+			lookupIn:       "customer1",
+			repoClasses:    []string{"customer1:Movies"},
+			authorizerErr:  errors.New("authorization backend failed"),
+			checkedClasses: []string{"customer1:Movies"},
+			expectedErr:    "authorization backend failed",
+		},
+		{
 			// A reference may not cross namespaces, and an operator writing
 			// into a namespaced collection is bound by that too.
-			name:             "global operator looks the id up in the source namespace",
-			principal:        globalOperator,
-			sourceClass:      "customer1:Library",
-			lookupIn:         "customer1",
-			expectedDataType: []string{"object[]"},
+			name:        "global operator looks the id up in the source namespace",
+			principal:   globalOperator,
+			sourceClass: "customer1:Library",
+			lookupIn:    "customer1",
+			expectedErr: "name it in the beacon",
 		},
 		{
 			name:             "global operator resolves an unqualified class",
 			principal:        globalOperator,
 			sourceClass:      "Library",
 			repoClasses:      []string{"Movies"},
+			checkedClasses:   []string{"Movies"},
 			expectedDataType: []string{"Movies"},
 		},
 		{
 			name:             "principal-less caller resolves an unqualified class",
 			sourceClass:      "Library",
 			repoClasses:      []string{"Movies"},
+			checkedClasses:   []string{"Movies"},
 			expectedDataType: []string{"Movies"},
 		},
 	}
@@ -1626,6 +1818,11 @@ func Test_autoSchemaManager_getProperties_beaconWithoutClass(t *testing.T) {
 			vectorRepo.On("ObjectsByID", id, mock.Anything, mock.Anything, "", tc.lookupIn).
 				Return(searchResults(tc.repoClasses), tc.repoErr).Once()
 			manager := newBeaconTestManager(vectorRepo)
+			authorizer := authmocks.NewMockAuthorizer()
+			if tc.authorizerErr != nil {
+				authorizer.SetErr(tc.authorizerErr)
+			}
+			authorizer.Deny(tc.deniedResources...)
 
 			properties, err := manager.getProperties(context.Background(), &models.Object{
 				Class:  tc.sourceClass,
@@ -1635,18 +1832,31 @@ func Test_autoSchemaManager_getProperties_beaconWithoutClass(t *testing.T) {
 						map[string]interface{}{"beacon": crossref.NewLocalhost(tc.beaconClass, id).String()},
 					},
 				},
-			}, tc.principal, tc.schemaClass)
+			}, tc.principal, authorizer, tc.schemaClass)
 
 			if tc.expectedErr != "" {
 				require.ErrorContains(t, err, tc.expectedErr)
-				assert.NotContains(t, err.Error(), assert.AnError.Error(),
-					"the repo error names the index it failed on, so it must not reach the caller")
-				return
+				if tc.authorizerErr != nil {
+					require.ErrorIs(t, err, tc.authorizerErr)
+				}
+				if tc.repoErr != nil {
+					assert.NotContains(t, err.Error(), tc.repoErr.Error(),
+						"the repo error names the index it failed on, so it must not reach the caller")
+				}
+			} else {
+				require.NoError(t, err)
+				require.Len(t, properties, 1)
+				assert.Equal(t, "watched", properties[0].Name)
+				assert.Equal(t, tc.expectedDataType, properties[0].DataType)
 			}
-			require.NoError(t, err)
-			require.Len(t, properties, 1)
-			assert.Equal(t, "watched", properties[0].Name)
-			assert.Equal(t, tc.expectedDataType, properties[0].DataType)
+
+			require.Len(t, authorizer.Calls(), len(tc.checkedClasses))
+			for i, class := range tc.checkedClasses {
+				call := authorizer.Calls()[i]
+				assert.Equal(t, authorization.READ, call.Verb)
+				assert.Equal(t, authorization.Collections(class), call.Resources)
+				assert.Equal(t, authmocks.MethodAuthorizeSilent, call.Method)
+			}
 			if tc.schemaAnswers {
 				vectorRepo.AssertNotCalled(t, "ObjectsByID",
 					mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
@@ -1669,12 +1879,12 @@ func Test_autoSchemaManager_getProperties_beaconWithoutClassMixedArray(t *testin
 		{
 			name:    "own namespace first",
 			beacons: []strfmt.UUID{ownID, otherID},
-			errMsg:  "element [1]: mismatched data type - reference expected, got 'object'",
+			errMsg:  "element [1]: cannot resolve the collection of beacon",
 		},
 		{
 			name:    "other namespace first",
 			beacons: []strfmt.UUID{otherID, ownID},
-			errMsg:  "element [1]: mismatched data type - 'object' expected, got reference",
+			errMsg:  "element [0]: cannot resolve the collection of beacon",
 		},
 	}
 	for _, tc := range cases {
@@ -1693,7 +1903,7 @@ func Test_autoSchemaManager_getProperties_beaconWithoutClassMixedArray(t *testin
 			_, err := manager.getProperties(context.Background(), &models.Object{
 				Class:      "customer1:Library",
 				Properties: map[string]interface{}{"watched": values},
-			}, &models.Principal{Username: "u", Namespace: "customer1"}, nil)
+			}, &models.Principal{Username: "u", Namespace: "customer1"}, &authorization.DummyAuthorizer{}, nil)
 			require.ErrorContains(t, err, tc.errMsg)
 		})
 	}
@@ -2087,7 +2297,7 @@ func Test_autoSchemaManager_perform_withNested(t *testing.T) {
 		class.Class: {Version: 0, Class: class},
 	}
 
-	_, err := manager.autoSchema(context.Background(), &models.Principal{}, true, knownClasses, object)
+	_, err := manager.autoSchema(context.Background(), &models.Principal{}, &authorization.DummyAuthorizer{}, true, knownClasses, object)
 	require.NoError(t, err)
 
 	schemaAfter := schemaManager.GetSchemaResponse

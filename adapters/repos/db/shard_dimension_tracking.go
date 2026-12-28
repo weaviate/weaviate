@@ -22,7 +22,6 @@ import (
 	shardusage "github.com/weaviate/weaviate/adapters/repos/db/shard_usage"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
-	"github.com/weaviate/weaviate/cluster/usage/types"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	dynamicent "github.com/weaviate/weaviate/entities/vectorindex/dynamic"
 	flatent "github.com/weaviate/weaviate/entities/vectorindex/flat"
@@ -67,47 +66,57 @@ func (c DimensionCategory) String() string {
 }
 
 // DimensionsUsage scans the dimensions bucket for a given vector, see shardusage.ScanTargetVectorDimensions
-func (s *Shard) DimensionsUsage(ctx context.Context, targetVector string, encodedDimensions int) (shardusage.DimensionsScan, error) {
+func (s *Shard) DimensionsUsage(ctx context.Context, targetVector string, opts shardusage.ScanOpts) (shardusage.DimensionsScan, error) {
 	b := s.store.Bucket(helpers.DimensionsBucketLSM)
 	if b == nil {
 		return shardusage.DimensionsScan{}, errors.Errorf("dimensionsUsage: no bucket dimensions")
 	}
-	return shardusage.ScanTargetVectorDimensions(ctx, b, targetVector, encodedDimensions)
+	return shardusage.ScanTargetVectorDimensions(ctx, b, targetVector, opts)
+}
+
+// dimensionsScanOpts reads a vector without a config as a single vector.
+func dimensionsScanOpts(cfg schemaConfig.VectorIndexConfig) shardusage.ScanOpts {
+	return shardusage.ScanOpts{MultiVector: cfg != nil && cfg.IsMultiVector()}
 }
 
 // Dimensions returns the total number of dimensions for a given vector
 func (s *Shard) Dimensions(ctx context.Context, targetVector string) (int, error) {
-	dimensionality, err := s.calcTargetVectorDimensions(ctx, targetVector)
+	scan, err := s.calcTargetVectorDimensions(ctx, targetVector, dimensionsScanOpts(s.index.vectorIndexConfig(targetVector)))
 	if err != nil {
 		return 0, err
 	}
-	return dimensionality.Count * dimensionality.Dimensions, nil
+	return scan.TotalDimensions(), nil
 }
 
 func (s *Shard) QuantizedDimensions(ctx context.Context, targetVector string, segments int) (int, error) {
-	dimensionality, err := s.calcTargetVectorDimensions(ctx, targetVector)
+	scan, err := s.calcTargetVectorDimensions(ctx, targetVector, dimensionsScanOpts(s.index.vectorIndexConfig(targetVector)))
 	if err != nil {
 		return 0, err
 	}
-	return dimensionality.Count * correctEmptySegments(segments, dimensionality.Dimensions), nil
+	return quantizedDimensions(scan.Totals(), segments), nil
 }
 
-func (s *Shard) calcTargetVectorDimensions(ctx context.Context, targetVector string,
-) (types.Dimensionality, error) {
+// quantizedDimensions is the PQ segments of every object counted together. Unset
+// segments are derived per row, as a multi-vector's rows differ in dimensionality.
+func quantizedDimensions(totals shardusage.DimensionsTotals, segments int) int {
+	if segments > 0 {
+		return totals.Count * segments
+	}
+	return totals.OptimalSegments
+}
+
+func (s *Shard) calcTargetVectorDimensions(ctx context.Context, targetVector string, opts shardusage.ScanOpts,
+) (shardusage.DimensionsScan, error) {
 	if b := s.store.Bucket(helpers.DimensionsBucketLSM); b != nil {
-		scan, err := shardusage.ScanTargetVectorDimensions(ctx, b, targetVector, 0)
-		if err != nil {
-			return types.Dimensionality{}, err
-		}
-		return scan.Raw, nil
+		return shardusage.ScanTargetVectorDimensions(ctx, b, targetVector, opts)
 	}
 	if s.index.Config.TrackVectorDimensions {
-		return types.Dimensionality{}, errors.Errorf("calcTargetVectorDimensions: no bucket dimensions")
+		return shardusage.DimensionsScan{}, errors.Errorf("calcTargetVectorDimensions: no bucket dimensions")
 	}
 	// A shard that does not track dimensions never opened the bucket, so read what
 	// an earlier tracking run left on disk — the same source an unloaded shard
 	// reads, so one shard reports the same either way.
-	return shardusage.CalculateUnloadedDimensionsUsage(ctx, s.index.logger, s.index.path(), s.name, targetVector)
+	return shardusage.CalculateUnloadedDimensionsUsage(ctx, s.index.logger, s.index.path(), s.name, targetVector, opts)
 }
 
 // DimensionMetrics represents the dimension tracking metrics for a vector.

@@ -28,10 +28,14 @@ import (
 	"github.com/weaviate/weaviate/entities/versioned"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/objects/validation"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 	"github.com/weaviate/weaviate/usecases/usagelimits"
 )
 
 var errEmptyObjects = NewErrInvalidUserInput("invalid param 'objects': cannot be empty, need at least one object for batching")
+
+// ErrEmptyClass fails one batch object that names no class.
+var ErrEmptyClass = errors.New("object has an empty class")
 
 // AddObjects Class Instances in batch to the connected DB
 func (b *BatchManager) AddObjects(ctx context.Context, principal *models.Principal,
@@ -41,6 +45,12 @@ func (b *BatchManager) AddObjects(ctx context.Context, principal *models.Princip
 
 	classesShards := make(map[string][]string)
 	for _, obj := range objects {
+		// validateAndGetVector fails a name with no class part, "" or "customer1:",
+		// for this object alone. resolveNS refuses most such names, and authorizing a
+		// "" it passes through checks every collection. Either fails the whole batch.
+		if namespacing.StripQualification(obj.Class) == "" {
+			continue
+		}
 		cls, _, err := b.resolveNS(principal, obj.Class)
 		if err != nil {
 			return nil, userInputOrForbidden(err)
@@ -100,6 +110,12 @@ func (b *BatchManager) addObjects(ctx context.Context, principal *models.Princip
 		maxSchemaVersion = max(maxSchemaVersion, vc.Version)
 	}
 
+	// Wait once here, outside the auto-schema lock, so that a node whose schema
+	// stays behind fails the batch instead of waiting again for every object.
+	if err := b.schemaManager.WaitForUpdate(ctx, maxSchemaVersion); err != nil {
+		return nil, fmt.Errorf("error waiting for local schema to catch up to version %d: %w", maxSchemaVersion, err)
+	}
+
 	batchObjects, schemaVersion := b.validateAndGetVector(ctx, principal, objects, repl, fetchedClasses)
 	maxSchemaVersion = max(maxSchemaVersion, schemaVersion)
 
@@ -110,10 +126,11 @@ func (b *BatchManager) addObjects(ctx context.Context, principal *models.Princip
 
 	maxSchemaVersion = max(maxSchemaVersion, schemaVersion)
 
-	// ensure tenants are active when AutoTenantActivation is enabled
+	// ensure tenants are active when AutoTenantActivation is enabled. A failed
+	// entry is skipped because BatchPutObjects does not write it.
 	classTenants := make(map[string][]string)
-	for _, obj := range objects {
-		if obj.Tenant == "" {
+	for i, obj := range objects {
+		if obj.Tenant == "" || batchObjects[i].Err != nil {
 			continue
 		}
 		classTenants[obj.Class] = append(classTenants[obj.Class], obj.Tenant)
@@ -180,20 +197,24 @@ func (b *BatchManager) validateAndGetVector(ctx context.Context, principal *mode
 		objectsPerClass       = make(map[string][]*models.Object)
 		originalIndexPerClass = make(map[string][]int)
 		validator             = validation.New(b.vectorRepo.Exists, b.config, repl,
-			principal, b.qualifier)
+			principal, b.authorizer, b.qualifier, b.metrics)
 	)
 
 	// validate each object and sort by class (==vectorizer)
 	var maxSchemaVersion uint64
 	for i, obj := range objects {
 		batchObjects[i].OriginalIndex = i
+		// BatchPutObjects and the REST response read Object on every entry, a
+		// failed one too.
+		batchObjects[i].Object = obj
 
-		if obj.Class == "" {
-			batchObjects[i].Err = errors.New("object has an empty class")
+		if namespacing.StripQualification(obj.Class) == "" {
+			batchObjects[i].UUID = obj.ID
+			batchObjects[i].Err = ErrEmptyClass
 			continue
 		}
 
-		schemaVersion, err := b.autoSchemaManager.autoSchema(ctx, principal, true, fetchedClasses, obj)
+		schemaVersion, err := b.autoSchemaManager.autoSchema(ctx, principal, b.authorizer, true, fetchedClasses, obj)
 		if err != nil {
 			batchObjects[i].Err = err
 		}
@@ -219,7 +240,6 @@ func (b *BatchManager) validateAndGetVector(ctx context.Context, principal *mode
 		}
 		obj.CreationTimeUnix = now
 		obj.LastUpdateTimeUnix = now
-		batchObjects[i].Object = obj
 		batchObjects[i].UUID = obj.ID
 		if batchObjects[i].Err != nil {
 			continue
@@ -246,7 +266,7 @@ func (b *BatchManager) validateAndGetVector(ctx context.Context, principal *mode
 
 	for className, objectsForClass := range objectsPerClass {
 		class := fetchedClasses[className]
-		errorsPerObj, err := b.modulesProvider.BatchUpdateVector(ctx, class.Class, objectsForClass, b.findObject, b.logger)
+		errorsPerObj, err := b.modulesProvider.BatchUpdateVector(ctx, class.Class, objectsForClass, findObjectFor(b.vectorRepo, b.qualifier, class.Class), b.logger)
 		if err != nil {
 			for i := range objectsForClass {
 				origIndex := originalIndexPerClass[className][i]

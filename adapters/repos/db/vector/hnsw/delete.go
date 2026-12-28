@@ -31,7 +31,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/compressionhelpers"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw/packedconn"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -138,6 +137,13 @@ func (h *hnsw) DeleteMulti(docIDs ...uint64) error {
 }
 
 func (h *hnsw) resetIfEmpty() (empty bool, err error) {
+	if !h.isEmpty() {
+		return false, nil
+	}
+
+	h.deleteVsInsertLock.Lock()
+	defer h.deleteVsInsertLock.Unlock()
+
 	h.resetLock.Lock()
 	defer h.resetLock.Unlock()
 	h.Lock()
@@ -205,7 +211,18 @@ func (h *hnsw) resetUnlocked() error {
 	h.tombstones = make(map[uint64]struct{})
 	h.metrics.SetTombstone(0)
 
-	return h.commitLog.Reset()
+	err := h.commitLog.Reset()
+	if err != nil {
+		return err
+	}
+
+	// replaying the reset drops the compression data logged before it, while
+	// the index stays compressed in memory
+	if h.compressed.Load() {
+		h.compressor.PersistCompression(h.commitLog)
+	}
+
+	return nil
 }
 
 func (h *hnsw) tombstonesAsDenyList() helpers.AllowList {
@@ -311,7 +328,6 @@ func (h *hnsw) cleanUpTombstonedNodes(shouldAbort cyclemanager.ShouldAbortCallba
 	defer h.compressActionLock.RUnlock()
 	defer func() {
 		if r := recover(); r != nil {
-			entsentry.Recover(r)
 			h.logger.WithField("panic", r).Errorf("class %s: tombstone cleanup panicked", h.className)
 			enterrors.PrintStack(h.logger)
 			// surface the panic as an error: a swallowed panic makes the
@@ -389,9 +405,6 @@ func (h *hnsw) cleanUpTombstonedNodes(shouldAbort cyclemanager.ShouldAbortCallba
 	// mark as active only once real cleanup work begins; empty cycles do not
 	// count as runs
 	defer monitoring.GetBackgroundProcessMetrics().Started(monitoring.ProcessTombstoneCleanup)()
-
-	h.metrics.StartCleanup(tombstoneDeletionConcurrency())
-	defer h.metrics.EndCleanup(tombstoneDeletionConcurrency())
 
 	h.metrics.SetTombstoneDeleteListSize(deleteList.Len())
 
@@ -574,14 +587,19 @@ func (h *hnsw) reassignNeighborsOf(ctx context.Context, deleteList helpers.Allow
 				}
 				h.shardedNodeLocks.RUnlock(id)
 
-				h.resetLock.RLock()
-				if h.getEntrypoint() != id {
-					if _, err := h.reassignNeighbor(ctx, id, deleteList, breakCleanUpTombstonedNodes, processedIDs); err != nil {
-						h.logger.WithError(err).WithField("action", "hnsw_tombstone_cleanup_error").
-							Errorf("class %s: shard %s: reassign neighbor", h.className, h.shardName)
+				// the error group recovers a panic, so the lock must be released
+				// by defer or it stays held until the process exits
+				func() {
+					h.resetLock.RLock()
+					defer h.resetLock.RUnlock()
+
+					if h.getEntrypoint() != id {
+						if _, err := h.reassignNeighbor(ctx, id, deleteList, breakCleanUpTombstonedNodes, processedIDs); err != nil {
+							h.logger.WithField("action", "hnsw_tombstone_cleanup_error").
+								Errorf("class %s: shard %s: reassign neighbor: %v", h.className, h.shardName, err)
+						}
 					}
-				}
-				h.resetLock.RUnlock()
+				}()
 			}
 		})
 	}
@@ -624,7 +642,7 @@ func (h *hnsw) reassignNeighbor(
 	}
 
 	neighborNode.Lock()
-	neighborLevel := int(neighborNode.level)
+	neighborLevel := neighborNode.levelNoLock()
 	if !connectionsPointTo(&neighborNode.connections, deleteList) {
 		// nothing needs to be changed, skip
 		neighborNode.Unlock()
@@ -662,7 +680,6 @@ func (h *hnsw) reassignNeighbor(
 		return false, errors.Wrap(err, "find and connect neighbors")
 	}
 
-	h.metrics.CleanedUp()
 	return true, nil
 }
 
@@ -699,13 +716,12 @@ func (h *hnsw) deleteEntrypoint(id uint64, denyList helpers.AllowList) error {
 	// write here. It also persists within the same critical section, so
 	// memory and commit log cannot record different entrypoints.
 	// errNoUsableEntrypoint maps back to a no-op: every remaining candidate
-	// is deny-listed or under maintenance, which callers treat as "nothing
-	// to do" (the tombstone stays, a later cycle retries).
+	// is deny-listed or tombstoned, which callers treat as "nothing to do"
+	// (the tombstone stays, a later cycle retries).
 	if _, err := h.repairGlobalEntrypoint(id, denyList); err != nil &&
 		!errors.Is(err, errNoUsableEntrypoint) {
 		return err
 	}
-
 	return nil
 }
 
@@ -738,8 +754,9 @@ func (h *hnsw) repairGlobalEntrypoint(oldEntrypoint uint64, denyList helpers.All
 }
 
 // bootstrapEntrypoint makes the inserting node the entrypoint if every other
-// node is nil or tombstoned; nodes under maintenance count as live.
-func (h *hnsw) bootstrapEntrypoint(id uint64, node *vertex) (bool, error) {
+// node is nil or tombstoned; nodes under maintenance count as live. A node that
+// has not joined the graph yet joins it here.
+func (h *hnsw) bootstrapEntrypoint(id uint64, node *vertex, vec []float32) (bool, error) {
 	if h.hasOtherLiveNode(id) {
 		return false, nil
 	}
@@ -757,9 +774,18 @@ func (h *hnsw) bootstrapEntrypoint(id uint64, node *vertex) (bool, error) {
 	}
 
 	node.Lock()
-	level := int(node.level)
+	level := node.levelNoLock()
 	node.Unlock()
 
+	// nodeByID would take h.RLock under h.Lock
+	h.shardedNodeLocks.RLock(id)
+	published := h.nodes[id] == node
+	h.shardedNodeLocks.RUnlock(id)
+	if !published {
+		if err := h.publishNode(id, node, vec); err != nil {
+			return false, err
+		}
+	}
 	if err := h.commitLog.SetEntryPointWithMaxLayer(id, level); err != nil {
 		return false, fmt.Errorf("persist entrypoint: %w", err)
 	}
@@ -810,8 +836,6 @@ func (h *hnsw) findNewGlobalEntrypoint(denyList helpers.AllowList,
 		return 0, 0, false
 	}
 
-	h.metrics.TombstoneFindGlobalEntrypoint()
-
 	// Find the node with the highest level that is not in the denyList. This
 	// handles cases where nodes may have higher levels than
 	// currentMaximumLayer (e.g., due to corrupt commit log replay or
@@ -823,6 +847,11 @@ func (h *hnsw) findNewGlobalEntrypoint(denyList helpers.AllowList,
 	bestCandidate := uint64(0)
 	bestLevel := -1
 	foundCandidate := false
+	// a node under maintenance is usable but may have few links yet, so it is
+	// chosen only when no other node is left
+	fallbackCandidate := uint64(0)
+	fallbackLevel := -1
+	foundFallback := false
 
 	for i := 0; i < maxNodes; i++ {
 		if h.getEntrypoint() != oldEntrypoint {
@@ -844,13 +873,21 @@ func (h *hnsw) findNewGlobalEntrypoint(denyList helpers.AllowList,
 		}
 
 		candidate.Lock()
-		candidateLevel := int(candidate.level)
+		candidateLevel := candidate.levelNoLock()
 		candidate.Unlock()
 
-		// skip tombstoned and under-maintenance nodes: they would immediately
-		// be found broken again
-		if candidateLevel > bestLevel && !candidate.isUnderMaintenance() &&
-			!h.hasTombstone(uint64(i)) {
+		if h.hasTombstone(uint64(i)) {
+			continue
+		}
+		if candidate.isUnderMaintenance() {
+			if candidateLevel > fallbackLevel {
+				fallbackCandidate = uint64(i)
+				fallbackLevel = candidateLevel
+				foundFallback = true
+			}
+			continue
+		}
+		if candidateLevel > bestLevel {
 			bestCandidate = uint64(i)
 			bestLevel = candidateLevel
 			foundCandidate = true
@@ -860,68 +897,11 @@ func (h *hnsw) findNewGlobalEntrypoint(denyList helpers.AllowList,
 	if foundCandidate {
 		return bestCandidate, bestLevel, true
 	}
+	if foundFallback {
+		return fallbackCandidate, fallbackLevel, true
+	}
 
 	return 0, 0, false
-}
-
-// returns entryPointID, level and whether a change occurred
-func (h *hnsw) findNewLocalEntrypoint(denyList helpers.AllowList, oldEntrypoint uint64) (uint64, error) {
-	if entryPointID := h.getEntrypoint(); entryPointID != oldEntrypoint {
-		// the current global entrypoint is different from our local entrypoint, so
-		// we can just use the global one, as the global one is guaranteed to be
-		// present on every level, i.e. it is always chosen from the highest
-		// currently available level
-		return entryPointID, nil
-	}
-
-	h.metrics.TombstoneFindLocalEntrypoint()
-
-	h.RLock()
-	maxNodes := len(h.nodes)
-	targetLevel := h.currentMaximumLayer
-	h.RUnlock()
-
-	for l := targetLevel; l >= 0; l-- {
-		// ideally we can find a new entrypoint at the same level of the
-		// to-be-deleted node. However, there is a chance it was the only node on
-		// that level, in that case we need to look at the next lower level for a
-		// better candidate
-		for i := 0; i < maxNodes; i++ {
-			if denyList.Contains(uint64(i)) {
-				continue
-			}
-
-			h.shardedNodeLocks.RLock(uint64(i))
-			candidate := h.nodes[i]
-			h.shardedNodeLocks.RUnlock(uint64(i))
-
-			if candidate == nil {
-				continue
-			}
-
-			candidate.Lock()
-			candidateLevel := int(candidate.level)
-			candidate.Unlock()
-
-			if candidateLevel != l {
-				// not reaching up to the current level, skip in hope of finding another candidate
-				continue
-			}
-
-			// we have a node that matches
-			return uint64(i), nil
-		}
-	}
-
-	if h.isEmpty() {
-		return 0, nil
-	}
-
-	if h.isOnlyNode(oldEntrypoint, denyList) {
-		return 0, nil
-	}
-
-	return 0, fmt.Errorf("class %s: shard %s: findNewLocalEntrypoint called on an empty hnsw graph", h.className, h.shardName)
 }
 
 func (h *hnsw) isOnlyNode(needleID uint64, denyList helpers.AllowList) bool {
@@ -973,8 +953,12 @@ func (h *hnsw) addTombstone(ids ...uint64) error {
 	}
 
 	for _, id := range ids {
-		h.metrics.AddTombstone()
-		h.tombstones[id] = struct{}{}
+		// an id deleted again, e.g. by a replayed async-indexing delete, is
+		// already counted in vector_index_tombstones
+		if _, ok := h.tombstones[id]; !ok {
+			h.metrics.AddTombstone()
+			h.tombstones[id] = struct{}{}
+		}
 		if err := h.commitLog.AddTombstone(id); err != nil {
 			return err
 		}
@@ -990,47 +974,24 @@ func (h *hnsw) removeTombstonesAndNodes(deleteList helpers.AllowList, breakClean
 			return false, nil
 		}
 		if h.getEntrypoint() == id && !h.isOnlyNode(id, deleteList) {
-			// the entrypoint could not be replaced earlier in this cycle
-			// (e.g. every candidate was under maintenance by a concurrent
-			// insert): keep the node and its tombstone so a later cycle
+			// the entrypoint could not be replaced earlier in this cycle:
+			// keep the node and its tombstone so a later cycle
 			// retries, instead of leaving a dangling entrypoint with no
 			// tombstone that no cycle would ever revisit
 			continue
 		}
-		h.metrics.RemoveTombstone()
 		h.tombstoneLock.Lock()
-		delete(h.tombstones, id)
+		// a resetUnlocked during this cycle already cleared h.tombstones and
+		// vector_index_tombstones
+		if _, ok := h.tombstones[id]; ok {
+			h.metrics.RemoveTombstone()
+			delete(h.tombstones, id)
+		}
 		h.tombstoneLock.Unlock()
 
-		h.resetLock.Lock()
-		h.shardedNodeLocks.Lock(id)
-		if uint64(len(h.nodes)) > id {
-			h.nodes[id] = nil
-		}
-		h.shardedNodeLocks.Unlock(id)
-		if h.compressed.Load() {
-			h.compressor.Delete(context.TODO(), id)
-		} else {
-			h.cache.Delete(context.TODO(), id)
-		}
-		if h.muvera.Load() {
-			idBytes := make([]byte, 8)
-			binary.BigEndian.PutUint64(idBytes, id)
-			// no early return: the node teardown below must run, and
-			// resetLock is held until after it
-			err := h.deleteFromBucket(helpers.MuveraBucketName(h.id), idBytes)
-			if err != nil {
-				h.logger.WithFields(logrus.Fields{
-					"action": "muvera_delete",
-					"id":     id,
-				}).Warnf("cannot delete vector from muvera bucket: %v", err)
-			}
-		}
-		if err := h.commitLog.DeleteNode(id); err != nil {
-			h.resetLock.Unlock()
+		if err := h.removeNode(id); err != nil {
 			return false, err
 		}
-		h.resetLock.Unlock()
 
 		if err := h.commitLog.RemoveTombstone(id); err != nil {
 			return false, err
@@ -1038,4 +999,35 @@ func (h *hnsw) removeTombstonesAndNodes(deleteList helpers.AllowList, breakClean
 	}
 
 	return true, nil
+}
+
+// removeNode releases resetLock by defer: the cleanup cycle recovers a panic,
+// so a lock still held then would stay held until the process exits
+func (h *hnsw) removeNode(id uint64) error {
+	h.resetLock.Lock()
+	defer h.resetLock.Unlock()
+
+	h.shardedNodeLocks.Lock(id)
+	if uint64(len(h.nodes)) > id {
+		h.nodes[id] = nil
+	}
+	h.shardedNodeLocks.Unlock(id)
+	if h.compressed.Load() {
+		h.compressor.Delete(context.TODO(), id)
+	} else {
+		h.cache.Delete(context.TODO(), id)
+	}
+	if h.muvera.Load() {
+		idBytes := make([]byte, 8)
+		binary.BigEndian.PutUint64(idBytes, id)
+		// no early return: the node teardown below must run
+		err := h.deleteFromBucket(helpers.MuveraBucketName(h.id), idBytes)
+		if err != nil {
+			h.logger.WithFields(logrus.Fields{
+				"action": "muvera_delete",
+				"id":     id,
+			}).Warnf("cannot delete vector from muvera bucket: %v", err)
+		}
+	}
+	return h.commitLog.DeleteNode(id)
 }

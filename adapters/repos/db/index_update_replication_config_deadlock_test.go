@@ -42,7 +42,7 @@ func newReplConfigDeadlockFixture(t *testing.T, className string) (*DB, *Index) 
 	require.NoError(t, migrator.AddClass(ctx, class))
 	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}
 
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, index)
 	return repo, index
 }

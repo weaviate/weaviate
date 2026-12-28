@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -46,28 +47,28 @@ func TestHnswIndex(t *testing.T) {
 
 	t.Run("searching within cluster 1", func(t *testing.T) {
 		position := 0
-		res, _, err := index.SearchByVector(ctx, testVectors[position], 3, nil)
+		res, _, err := index.SearchByVector(ctx, testVectors[position], 3, nil, nil)
 		require.Nil(t, err)
 		assert.ElementsMatch(t, []uint64{0, 1, 2}, res)
 	})
 
 	t.Run("searching within cluster 2", func(t *testing.T) {
 		position := 3
-		res, _, err := index.SearchByVector(ctx, testVectors[position], 3, nil)
+		res, _, err := index.SearchByVector(ctx, testVectors[position], 3, nil, nil)
 		require.Nil(t, err)
 		assert.ElementsMatch(t, []uint64{3, 4, 5}, res)
 	})
 
 	t.Run("searching within cluster 3", func(t *testing.T) {
 		position := 6
-		res, _, err := index.SearchByVector(ctx, testVectors[position], 3, nil)
+		res, _, err := index.SearchByVector(ctx, testVectors[position], 3, nil, nil)
 		require.Nil(t, err)
 		assert.ElementsMatch(t, []uint64{6, 7, 8}, res)
 	})
 
 	t.Run("searching within cluster 2 with a scope larger than the cluster", func(t *testing.T) {
 		position := 3
-		res, _, err := index.SearchByVector(ctx, testVectors[position], 50, nil)
+		res, _, err := index.SearchByVector(ctx, testVectors[position], 50, nil, nil)
 		require.Nil(t, err)
 		assert.Equal(t, []uint64{
 			3, 5, 4, // cluster 2
@@ -78,7 +79,7 @@ func TestHnswIndex(t *testing.T) {
 
 	t.Run("searching with negative value of k", func(t *testing.T) {
 		position := 0
-		_, _, err := index.SearchByVector(ctx, testVectors[position], -1, nil)
+		_, _, err := index.SearchByVector(ctx, testVectors[position], -1, nil, nil)
 		require.Error(t, err)
 	})
 }
@@ -304,7 +305,7 @@ func TestIsEmptyUnlocked_ZeroLengthNodes(t *testing.T) {
 		index.shardedNodeLocks.UnlockAll()
 		index.entryPointID = 0
 
-		res, dists, err := index.SearchByVector(context.Background(), []float32{0.1, 0.2, 0.3}, 10, nil)
+		res, dists, err := index.SearchByVector(context.Background(), []float32{0.1, 0.2, 0.3}, 10, nil, nil)
 		assert.NoError(t, err)
 		assert.Nil(t, res)
 		assert.Nil(t, dists)
@@ -528,9 +529,9 @@ func TestCalculateUnreachablePoints_NodeZero(t *testing.T) {
 	index.entryPointID = 1
 	index.currentMaximumLayer = 0
 	index.nodes = []*vertex{
-		{connections: *conns0},
-		{connections: *conns1},
-		{connections: *conns2},
+		vertexWithConnections(0, conns0),
+		vertexWithConnections(0, conns1),
+		vertexWithConnections(0, conns2),
 	}
 	index.Unlock()
 
@@ -648,6 +649,75 @@ func TestRestoreFromDisk_NodeIDBeyondDocIDCounter(t *testing.T) {
 			} else {
 				assert.Greater(t, len(index.nodes), int(garbage), "without a limit the node loads as before")
 				assert.Greater(t, st.Size(), validSize)
+			}
+		})
+	}
+}
+
+// TestCommitLogCompaction_NodeIDBeyondDocIDCounter pins that the commit
+// logger's compaction applies the same limit as the startup load: a file the
+// running process wrote was never checked by the loader, and converting one
+// that names a garbage node ID sized the node index to it
+// (weaviate/0-weaviate-issues#649).
+func TestCommitLogCompaction_NodeIDBeyondDocIDCounter(t *testing.T) {
+	const counter = 10
+	garbage := uint64(counter + 1<<24 + 1000)
+
+	multivector := ent.MultivectorConfig{Enabled: true}
+	muvera := ent.MultivectorConfig{Enabled: true, MuveraConfig: ent.MuveraConfig{Enabled: true, KSim: 4, DProjections: 16, Repetitions: 10}}
+
+	tests := []struct {
+		name        string
+		multivector ent.MultivectorConfig
+		hfresh      bool
+		wantLimited bool
+	}{
+		{name: "node IDs are document IDs", wantLimited: true},
+		{name: "muvera node IDs are document IDs", multivector: muvera, wantLimited: true},
+		{name: "multivector node IDs are not document IDs", multivector: multivector},
+		{name: "hfresh centroids live where there is no counter", hfresh: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			shardDir := t.TempDir()
+			writeDocIDCounterForTest(t, shardDir, counter)
+			cfg := createVectorHnswIndexTestConfig()
+			cfg.RootPath = shardDir
+			if tc.hfresh {
+				cfg.RootPath = filepath.Join(shardDir, helpers.HFreshDirName("main"))
+				cfg.ID = helpers.CentroidsID("main")
+			}
+			cfg.MultiVectorForIDThunk = testMultiVectorForID
+			cfg.Logger, _ = test.NewNullLogger()
+			cfg.MakeCommitLoggerThunk = func(opts ...CommitlogOption) (CommitLogger, error) {
+				return NewCommitLogger(cfg.RootPath, cfg.ID, cfg.Logger, cyclemanager.NewCallbackGroupNoop(), opts...)
+			}
+
+			uc := ent.UserConfig{MaxConnections: 30, EFConstruction: 60, EF: 36, Multivector: tc.multivector}
+			index, err := New(cfg, uc, cyclemanager.NewCallbackGroupNoop(), testinghelpers.NewDummyStore(t))
+			require.NoError(t, err)
+			defer index.Shutdown(context.Background())
+
+			// written after startup and older than the live file, like a log the
+			// running process switched away from
+			path, _ := writeRawCommitLogForTest(t, cfg, func(w *compact.WALWriter) {
+				require.NoError(t, w.WriteAddNode(garbage, 0))
+			})
+			size, err := os.Stat(path)
+			require.NoError(t, err)
+
+			_, err = index.commitLog.(*hnswCommitLogger).compactor.RunCycle(nil)
+			_, statErr := os.Stat(path)
+			if tc.wantLimited {
+				require.ErrorContains(t, err, "beyond the index's limit")
+				require.NoError(t, statErr, "the source must be kept for the next startup to truncate")
+				after, err := os.Stat(path)
+				require.NoError(t, err)
+				assert.Equal(t, size.Size(), after.Size(), "compaction must not change the source")
+			} else {
+				require.NoError(t, err)
+				assert.True(t, os.IsNotExist(statErr), "without a limit the file is converted as before")
 			}
 		})
 	}

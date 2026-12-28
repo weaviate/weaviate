@@ -58,7 +58,7 @@ func setupMetadataReaderTestManager(t *testing.T, namespacesEnabled bool, groups
 	conf := rbacconf.Config{Enabled: true, MetadataGroups: groups}
 	require.NoError(t, conf.Validate())
 	m, err := New(filepath.Join(t.TempDir(), "policy.csv"), conf,
-		config.Authentication{OIDC: config.OIDC{Enabled: true}}, namespacesEnabled, nil, logger)
+		config.Authentication{OIDC: config.OIDC{Enabled: true}}, namespacesEnabled, nil, logger, logger)
 	require.NoError(t, err)
 	return m
 }

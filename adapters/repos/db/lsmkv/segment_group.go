@@ -35,6 +35,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringsetrange"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/diskio"
+	"github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -42,11 +43,6 @@ import (
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/memwatch"
 )
-
-// baseLayerHeadroomFactor sizes the base layer's pooled buffer with 25%
-// headroom so the in-place merges of later layers usually fit without
-// reallocating off-pool.
-const baseLayerHeadroomFactor = 1.25
 
 type SegmentGroup struct {
 	segments []Segment
@@ -97,7 +93,7 @@ type SegmentGroup struct {
 	keepLevelCompaction      bool // see bucket for more details
 
 	allocChecker   memwatch.AllocChecker
-	maxSegmentSize int64
+	maxSegmentSize *configRuntime.DynamicValue[configRuntime.ByteSize]
 
 	segmentCleaner     segmentCleaner
 	cleanupInterval    time.Duration
@@ -112,14 +108,11 @@ type SegmentGroup struct {
 
 	roaringSetRangeSegmentInMemory *roaringsetrange.SegmentInMemory
 	bitmapBufPool                  roaringset.BitmapBufPool
-	// bitmapBufPool wrapped with baseLayerHeadroomFactor for roaringSetGet's
-	// base layer; built once at construction
-	bitmapBufPoolWithHeadroom    roaringset.BitmapBufPool
-	bm25config                   *schema.BM25Config
-	lazyPropertyLengths          *configRuntime.DynamicValue[bool]
-	writeSegmentInfoIntoFileName bool
-	writeMetadata                bool
-	sequentialAccess             bool // hint kernel for sequential read-ahead (export snapshots)
+	bm25config                     *schema.BM25Config
+	lazyPropertyLengths            *configRuntime.DynamicValue[bool]
+	writeSegmentInfoIntoFileName   bool
+	writeMetadata                  bool
+	sequentialAccess               bool // hint kernel for sequential read-ahead (export snapshots)
 
 	shouldSkipKey func(key []byte, ctx context.Context) (bool, error)
 	// averagePropLength caches the live-set property-length sum and count for BM25
@@ -147,7 +140,7 @@ type sgConfig struct {
 	calcCountNetAdditions        bool
 	forceCompaction              bool
 	keepLevelCompaction          bool
-	maxSegmentSize               int64
+	maxSegmentSize               *configRuntime.DynamicValue[configRuntime.ByteSize]
 	cleanupInterval              time.Duration
 	enableChecksumValidation     bool
 	keepSegmentsInMemory         bool
@@ -193,7 +186,6 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 		sequentialAccess:             cfg.sequentialAccess,
 		lazyPropertyLengths:          cfg.lazyPropertyLengths,
 		bitmapBufPool:                b.bitmapBufPool,
-		bitmapBufPoolWithHeadroom:    roaringset.NewBitmapBufPoolFactorWrapper(b.bitmapBufPool, baseLayerHeadroomFactor),
 		keepLevelCompaction:          cfg.keepLevelCompaction,
 		shouldSkipKey:                cfg.shouldSkipKey,
 		deleteMarkerCounter:          deleteMarkerCounter,
@@ -606,13 +598,15 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 	case StrategyRoaringSetRange:
 		if cfg.keepSegmentsInMemory {
 			t := time.Now()
-			sg.roaringSetRangeSegmentInMemory = roaringsetrange.NewSegmentInMemory(sg.logger)
+			sg.roaringSetRangeSegmentInMemory = roaringsetrange.NewSegmentInMemory(
+				sg.logger.WithField("bucket", filepath.Base(sg.dir)), sg.allocChecker)
 			for _, seg := range sg.segments {
 				cursor := seg.newRoaringSetRangeCursor()
 				if err := sg.roaringSetRangeSegmentInMemory.MergeSegmentByCursor(cursor); err != nil {
 					return nil, fmt.Errorf("build segment-in-memory of strategy '%s': %w", sg.strategy, err)
 				}
 			}
+			sg.roaringSetRangeSegmentInMemory.Compact()
 			logger.WithFields(logrus.Fields{
 				"took":    time.Since(t).String(),
 				"bucket":  filepath.Base(cfg.dir),
@@ -789,7 +783,8 @@ func (sg *SegmentGroup) buildRoaringSetRangeRep(ctx context.Context) (*roaringse
 	}
 
 	t := time.Now()
-	rep := roaringsetrange.NewSegmentInMemory(sg.logger)
+	rep := roaringsetrange.NewSegmentInMemory(
+		sg.logger.WithField("bucket", filepath.Base(sg.dir)), sg.allocChecker)
 	for _, seg := range segments {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, nil, err
@@ -798,6 +793,7 @@ func (sg *SegmentGroup) buildRoaringSetRangeRep(ctx context.Context) (*roaringse
 			return nil, nil, nil, fmt.Errorf("merge segment into rangeable rep: %w", err)
 		}
 	}
+	rep.Compact()
 	sg.logger.WithFields(logrus.Fields{
 		"took":     time.Since(t).String(),
 		"bucket":   filepath.Base(sg.dir),
@@ -856,7 +852,7 @@ func (sg *SegmentGroup) makeExistsOn(segments []Segment) existsOnLowerSegmentsFn
 			return false, nil
 		}
 		if err := sg.existsWithSegmentList(key, segments); err != nil {
-			if !errors.Is(err, lsmkv.Deleted) && !errors.Is(err, lsmkv.NotFound) {
+			if !lsmkv.IsDeletedOrNotFound(err) {
 				return false, fmt.Errorf("check exists on segments: %w", err)
 			}
 			return false, nil
@@ -1076,10 +1072,10 @@ func (sg *SegmentGroup) getWithSegmentList(key []byte, segments []Segment) ([]by
 		if err == nil {
 			return v, nil
 		}
-		if errors.Is(err, lsmkv.Deleted) {
+		if lsmkv.IsDeleted(err) {
 			return nil, err
 		}
-		if !errors.Is(err, lsmkv.NotFound) {
+		if !lsmkv.IsNotFound(err) {
 			return nil, fmt.Errorf("SegmentGroup::getWithSegmentList() %q: %w", segments[i].getPath(), err)
 		}
 	}
@@ -1116,10 +1112,10 @@ func (sg *SegmentGroup) existsWithSegmentListUpTo(key []byte, segIdx int, segmen
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, lsmkv.Deleted) {
+		if lsmkv.IsDeleted(err) {
 			return err
 		}
-		if !errors.Is(err, lsmkv.NotFound) {
+		if !lsmkv.IsNotFound(err) {
 			return fmt.Errorf("SegmentGroup::existsWithSegmentList() %q: %w", segments[i].getPath(), err)
 		}
 	}
@@ -1150,10 +1146,10 @@ func (sg *SegmentGroup) getBySecondaryWithSegmentList(pos int, key []byte, buffe
 		if err == nil {
 			return k, v, allocBuf, i, nil
 		}
-		if errors.Is(err, lsmkv.Deleted) {
+		if lsmkv.IsDeleted(err) {
 			return nil, nil, nil, i, err
 		}
-		if !errors.Is(err, lsmkv.NotFound) {
+		if !lsmkv.IsNotFound(err) {
 			return nil, nil, nil, i, fmt.Errorf("SegmentGroup::getBySecondaryWithSegmentList() %q: %w", segments[i].getPath(), err)
 		}
 	}
@@ -1187,7 +1183,7 @@ func (sg *SegmentGroup) getCollection(key []byte, segments []Segment) ([]value, 
 	for _, segment := range segments {
 		v, err := segment.getCollection(key)
 		if err != nil {
-			if errors.Is(err, lsmkv.NotFound) {
+			if lsmkv.IsNotFound(err) {
 				continue
 			}
 
@@ -1211,7 +1207,7 @@ func (sg *SegmentGroup) getCollectionBytes(key []byte, segments []Segment) ([][]
 	for _, segment := range segments {
 		v, err := segment.getCollectionBytes(key)
 		if err != nil {
-			if errors.Is(err, lsmkv.NotFound) {
+			if lsmkv.IsNotFound(err) {
 				continue
 			}
 
@@ -1240,7 +1236,7 @@ func (sg *SegmentGroup) getCollectionAndSegments(ctx context.Context, key []byte
 		}
 		v, err := segment.getCollection(key)
 		if err != nil {
-			if !errors.Is(err, lsmkv.NotFound) {
+			if !lsmkv.IsNotFound(err) {
 				return nil, nil, fmt.Errorf("SegmentGroup::getCollectionAndSegments() %q: %w",
 					segment.getPath(), err)
 			}
@@ -1260,13 +1256,14 @@ func (sg *SegmentGroup) getCollectionAndSegments(ctx context.Context, key []byte
 }
 
 // roaringSetGet folds all disk segments holding key into a single additions
-// bitmap: the first segment with the key becomes the base (additions cloned
-// into a pooled buffer with headroom), every later segment applies its
-// deletions and additions onto it in place. Disk reads produce additions
-// only — the base segment's own deletions are never read, as they cannot
-// mask anything older. If no segment has the key, a nil bitmap and noop
-// release are returned.
-func (sg *SegmentGroup) roaringSetGet(key []byte, segments []Segment, maxConc int) (bm *sroar.Bitmap, release func(), err error) {
+// bitmap. segment.roaringSetGet reads the first segment with the key into a
+// pooled buffer as the base, and roaringSetMergeWith applies every later
+// segment's deletions and additions onto it in place. The base segment's own
+// deletions are never read, as they cannot mask anything older. If no segment
+// has the key, a nil bitmap and noop release are returned. h must be
+// bloomhash.Sum(key), and is not read when segments is empty.
+func (sg *SegmentGroup) roaringSetGet(key []byte, h inverted.BloomHash, segments []Segment, maxConc int,
+) (bm *sroar.Bitmap, release func(), err error) {
 	ln := len(segments)
 	if ln == 0 {
 		return nil, noopRelease, nil
@@ -1279,14 +1276,14 @@ func (sg *SegmentGroup) roaringSetGet(key []byte, segments []Segment, maxConc in
 
 	i := 0
 	for ; i < ln; i++ {
-		baseBM, baseRelease, getErr := segments[i].roaringSetGet(key, sg.bitmapBufPoolWithHeadroom)
+		baseBM, baseRelease, getErr := segments[i].roaringSetGet(key, h, sg.bitmapBufPool)
 		if getErr == nil {
 			bm = baseBM
 			acquired = baseRelease
 			i++
 			break
 		}
-		if !errors.Is(getErr, lsmkv.NotFound) {
+		if !lsmkv.IsNotFound(getErr) {
 			return nil, noopRelease, getErr
 		}
 	}
@@ -1297,7 +1294,7 @@ func (sg *SegmentGroup) roaringSetGet(key []byte, segments []Segment, maxConc in
 	}()
 
 	for ; i < ln; i++ {
-		if mergeErr := segments[i].roaringSetMergeWith(key, bm, sg.bitmapBufPool, maxConc); mergeErr != nil {
+		if mergeErr := segments[i].roaringSetMergeWith(key, h, bm, sg.bitmapBufPool, maxConc); mergeErr != nil {
 			err = mergeErr
 			return nil, noopRelease, err
 		}

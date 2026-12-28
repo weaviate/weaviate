@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -44,6 +45,7 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 	esync "github.com/weaviate/weaviate/entities/sync"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
+	"github.com/weaviate/weaviate/entities/versioned"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/memwatch"
@@ -248,8 +250,8 @@ func getRandomSeed() *rand.Rand {
 // exercise the gate. Tests that exercise the gate overwrite this
 // with their own lookup.
 func installNoLiveReindexLookup(db *DB) {
-	db.SetShardReindexActivityLookup(func() ShardReindexActivityLookup {
-		return func(string, string) bool { return false }
+	db.SetShardReindexActivityLookup(func() (ShardReindexActivityLookup, error) {
+		return func(string, string) bool { return false }, nil
 	})
 }
 
@@ -273,6 +275,14 @@ func testShardMultiTenant(t testing.TB, ctx context.Context, className string, i
 		false, false, indexOpts...)
 }
 
+// emptySchemaReader is a local schema that holds no class, so a GetIndex miss
+// returns at once.
+func emptySchemaReader(t *testing.T) local.SchemaReader {
+	sr := local.NewMockSchemaReader(t)
+	sr.EXPECT().ReadOnlyVersionedClass(mock.Anything).Return(versioned.Class{}).Maybe()
+	return sr
+}
+
 func createTestDatabaseWithClass(t *testing.T, metrics *monitoring.PrometheusMetrics, classes ...*models.Class) *DB {
 	t.Helper()
 	return createTestDatabaseWithNamespaces(t, metrics, nil, classes...)
@@ -285,12 +295,24 @@ func createTestDatabaseWithNamespaces(t *testing.T, metrics *monitoring.Promethe
 	namespacesExister namespaces.Exister, classes ...*models.Class,
 ) *DB {
 	t.Helper()
+	db := openTestDatabase(t, t.TempDir(), singleShardState(), metrics, nil, namespacesExister, classes...)
+	t.Cleanup(func() {
+		require.NoError(t, db.Shutdown(context.Background()))
+	})
+	return db
+}
+
+// openTestDatabase starts a db at dir. Reopen it with the same shardState, as that
+// names the shards. configure, if set, changes the config before the db starts.
+func openTestDatabase(t *testing.T, dir string, shardState *sharding.State, metrics *monitoring.PrometheusMetrics,
+	configure func(*Config), namespacesExister namespaces.Exister, classes ...*models.Class,
+) *DB {
+	t.Helper()
 
 	require.NotNil(t, metrics, "metrics parameter cannot be nil")
 	metricsCopy := *metrics
 	metricsCopy.Registerer = monitoring.NoopRegisterer
 
-	shardState := singleShardState()
 	mockSchemaReader := local.NewMockSchemaReader(t)
 	mockSchemaReader.EXPECT().Shards(mock.Anything).Return(shardState.AllPhysicalShards(), nil).Maybe()
 	mockSchemaReader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(className string, retryIfClassNotFound bool, readFunc func(*models.Class, *sharding.State) error) error {
@@ -306,6 +328,7 @@ func createTestDatabaseWithNamespaces(t *testing.T, metrics *monitoring.Promethe
 	mockSchemaReader.EXPECT().LocalActiveShardsCount(mock.Anything).Return(1, nil).Maybe()
 	mockSchemaReader.EXPECT().ShardReplicas(mock.Anything, mock.Anything).Return([]string{"node1"}, nil).Maybe()
 	mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
+	mockSchemaReader.EXPECT().ReadOnlyVersionedClass(mock.Anything).Return(versioned.Class{}).Maybe()
 	mockReplicationFSMReader := replicationTypes.NewMockReplicationFSMReader(t)
 	mockReplicationFSMReader.EXPECT().FilterOneShardReplicasRead(mock.Anything, mock.Anything, mock.Anything).Return([]string{"node1"}).Maybe()
 	mockReplicationFSMReader.EXPECT().FilterOneShardReplicasWrite(mock.Anything, mock.Anything, mock.Anything).Return([]string{"node1"}).Maybe()
@@ -313,13 +336,18 @@ func createTestDatabaseWithNamespaces(t *testing.T, metrics *monitoring.Promethe
 	mockNodeSelector := cluster.NewMockNodeSelector(t)
 	mockNodeSelector.EXPECT().LocalName().Return("node1").Maybe()
 	mockNodeSelector.EXPECT().NodeHostname(mock.Anything).Return("node1", true).Maybe()
-	db, err := New(logrus.New(), "node1", Config{
-		RootPath:                  t.TempDir(),
+	mockNodeSelector.EXPECT().ClusterHealthScore().Return(0).Maybe()
+	config := Config{
+		RootPath:                  dir,
 		QueryMaximumResults:       10000,
 		MaxImportGoroutinesFactor: 1,
 		TrackVectorDimensions:     true,
 		EnableLazyLoadShards:      boolPtr(true),
-	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, &metricsCopy, memwatch.NewDummyMonitor(),
+	}
+	if configure != nil {
+		configure(&config)
+	}
+	db, err := New(logrus.New(), "node1", config, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, &metricsCopy, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, namespacesExister)
 	require.Nil(t, err)
 
@@ -335,10 +363,6 @@ func createTestDatabaseWithNamespaces(t *testing.T, metrics *monitoring.Promethe
 	installNoLiveReindexLookup(db)
 
 	require.Nil(t, db.WaitForStartup(t.Context()))
-	t.Cleanup(func() {
-		require.NoError(t, db.Shutdown(context.Background()))
-	})
-
 	return db
 }
 
@@ -361,7 +385,7 @@ func getSingleShardNameFromRepo(repo *DB, className string) string {
 		log.Printf("Vector dimensions tracking is disabled, returning 0")
 		return shardName
 	}
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	index.ForEachShard(func(name string, shard ShardLike) error {
 		shardName = shard.Name()
 		return nil
@@ -490,6 +514,7 @@ func setupTestShardWithSettings(t testing.TB, ctx context.Context, class *models
 		localNodeName,
 		getDeletionStrategy,
 		repClient,
+		nil,
 		monitoring.GetMetrics(),
 		logger,
 	)
@@ -536,6 +561,7 @@ func setupTestShardWithSettings(t testing.TB, ctx context.Context, class *models
 		idx.stopwordProvider.Store(stopwords.NewProvider(sd, presetDetectors))
 	}
 	idx.closingCtx, idx.closingCancel = context.WithCancel(context.Background())
+	idx.closeRequestedCtx, idx.signalCloseRequested = context.WithCancelCause(context.Background())
 	idx.initCycleCallbacksNoop()
 	for _, opt := range indexOpts {
 		opt(idx)
@@ -574,17 +600,14 @@ func openDescriptorCount(t *testing.T, filePath string) int {
 	require.NoError(t, err)
 	want := info.Sys().(*syscall.Stat_t)
 
-	entries, err := os.ReadDir("/dev/fd")
-	require.NoError(t, err)
-
 	count := 0
-	for _, entry := range entries {
-		fd, err := strconv.Atoi(entry.Name())
+	for _, name := range openDescriptorNames(t) {
+		fd, err := strconv.Atoi(name)
 		if err != nil {
 			continue
 		}
 		var got syscall.Stat_t
-		// ReadDir closed the descriptor it listed /dev/fd through, so Fstat fails on it
+		// the descriptor /dev/fd was listed through is closed by now, so Fstat fails on it
 		if err := syscall.Fstat(fd, &got); err != nil {
 			continue
 		}
@@ -593,6 +616,18 @@ func openDescriptorCount(t *testing.T, filePath string) int {
 		}
 	}
 	return count
+}
+
+// openDescriptorNames lists /dev/fd; os.ReadDir fails there on darwin.
+func openDescriptorNames(t *testing.T) []string {
+	t.Helper()
+
+	dir, err := os.Open("/dev/fd")
+	require.NoError(t, err)
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
+	require.NoError(t, err)
+	return names
 }
 
 func testObject(className string) *storobj.Object {
@@ -695,4 +730,10 @@ func shutdownIndexOnCleanup(t *testing.T, index *Index) {
 			t.Errorf("shutdown index: %v", err)
 		}
 	})
+}
+
+// slowestEntries splits a slowest_indexes or slowest_shards value into its
+// name=duration entries.
+func slowestEntries(field any) []string {
+	return strings.Split(field.(string), ",")
 }

@@ -12,6 +12,7 @@
 package cluster
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -37,11 +38,39 @@ func (st *Store) Join(id, addr string, voter bool) error {
 	}
 
 	rID, rAddr := raft.ServerID(id), raft.ServerAddress(addr)
+	if st.authGuard.Enforcing() {
+		if err := st.probeJoiner(id, addr); err != nil {
+			return err
+		}
+	}
 
 	if !voter {
 		return st.assertFuture(rn.AddNonvoter(rID, rAddr, 0, 0))
 	}
 	return st.assertFuture(rn.AddVoter(rID, rAddr, 0, 0))
+}
+
+// maxJoinerTextLen caps, in bytes, each piece of text in a refused join's log
+// line that the joiner chooses: its node id, its address, and the probe
+// error's text, which can repeat the address. probeJoiner's returned error
+// cuts the id and address the same way and keeps the probe error in full.
+const maxJoinerTextLen = 512
+
+// probeJoiner checks that the joiner id at addr holds the raft auth secret.
+func (st *Store) probeJoiner(id, addr string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), raftAuthProbeTimeout)
+	defer cancel()
+	if err := st.probeAuth(ctx, id, addr); err != nil {
+		shownID, shownAddr := id[:min(len(id), maxJoinerTextLen)], addr[:min(len(addr), maxJoinerTextLen)]
+		errText := err.Error()
+		st.log.WithFields(logrus.Fields{
+			"action":  "raft_auth_join",
+			"id":      shownID,
+			"address": shownAddr,
+		}).Warnf("refusing join: node %s at %s did not prove the raft auth secret: %s", shownID, shownAddr, errText[:min(len(errText), maxJoinerTextLen)])
+		return fmt.Errorf("node %s at %s did not prove the raft auth secret: %w", shownID, shownAddr, err)
+	}
+	return nil
 }
 
 // Remove removes this peer from the cluster
@@ -53,30 +82,40 @@ func (st *Store) Remove(id string) error {
 	if rn == nil || rn.State() != raft.Leader {
 		return types.ErrNotLeader
 	}
-	// A namespace can only place shards on its home_node, so losing that node
-	// leaves its shards with no eligible replacement. Checked here, not in
-	// Raft.Remove: a forwarded request reaches the configuration change only here.
+	// Removing a home node can strand namespace shards on it, as node removal adds
+	// replacements only on home nodes. Store.Remove refuses it, not Raft.Remove,
+	// because only here does a forwarded request reach the configuration change.
 	if pinned := st.namespacesWithHomeNode(id); len(pinned) > 0 {
+		shown := pinned[:min(len(pinned), maxNamespacesInRemoveError)]
+		names := strings.Join(shown, ", ")
+		if len(pinned) > len(shown) {
+			names += ", …"
+		}
 		st.log.WithFields(logrus.Fields{
-			"id":         id,
-			"namespaces": pinned,
-		}).Warn("refusing node removal: node is a namespace home_node")
-		return fmt.Errorf("cannot remove node %q: it is the home_node of namespace(s) %s",
-			id, strings.Join(pinned, ", "))
+			"id":              id,
+			"namespace_count": len(pinned),
+			"namespaces":      shown,
+		}).Warn("refusing node removal: node is a namespace home node")
+		return fmt.Errorf("cannot remove node %q: it is a home node of %d namespace(s) (%s); "+
+			"remove or replace it in each namespace's home_nodes first", id, len(pinned), names)
 	}
 	return st.assertFuture(rn.RemoveServer(raft.ServerID(id), 0, 0))
 }
 
-// namespacesWithHomeNode returns the names of the namespaces whose home_node is
-// node, sorted. Namespaces being deleted are left out: their shards are on their
-// way out, so blocking on one would outlive anything worth protecting.
+// maxNamespacesInRemoveError caps how many namespace names Store.Remove lists
+// when it refuses a home node. The error carries the full count.
+const maxNamespacesInRemoveError = 10
+
+// namespacesWithHomeNode returns the names of the namespaces whose home nodes
+// include node, sorted. Namespaces being deleted are left out: their shards are
+// on their way out, so blocking on one would outlive anything worth protecting.
 func (st *Store) namespacesWithHomeNode(node string) []string {
 	var pinned []string
 	for _, ns := range st.namespaceManager.List() {
 		if ns.State == api.NamespaceStateDeleting {
 			continue
 		}
-		if ns.Primary() == node {
+		if slices.Contains(ns.HomeNodes, node) {
 			pinned = append(pinned, ns.Name)
 		}
 	}

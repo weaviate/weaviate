@@ -211,7 +211,7 @@ func (o *HasPermissionNotFound) WriteResponse(rw http.ResponseWriter, producer r
 const HasPermissionUnprocessableEntityCode int = 422
 
 /*
-HasPermissionUnprocessableEntity The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.
+HasPermissionUnprocessableEntity RBAC is disabled on this cluster, or the request contains invalid values.
 
 swagger:response hasPermissionUnprocessableEntity
 */

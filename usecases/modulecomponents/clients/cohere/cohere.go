@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/moduletools"
 
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
@@ -126,6 +127,9 @@ func (c *Client) Vectorize(ctx context.Context,
 	if err != nil {
 		return nil, errors.Wrapf(err, "Cohere API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Cohere-Api-Key", url, []string{c.apiKey}, Origins...); err != nil {
+		return nil, err
+	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Accept", "application/json")
 	req.Header.Add("Content-Type", "application/json")
@@ -192,7 +196,7 @@ func (c *Client) getEmbeddingRequest(inputs []string, settings Settings) embeddi
 }
 
 func (c *Client) getCohereUrl(ctx context.Context, baseURL string) (string, error) {
-	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Cohere-Baseurl", baseURL)
+	passedBaseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Cohere-Baseurl", "", baseURL, "X-Cohere-Api-Key")
 	if err != nil {
 		return "", err
 	}
@@ -250,9 +254,9 @@ func (c *Client) getApiKey(ctx context.Context) (string, error) {
 	if c.apiKey != "" {
 		return c.apiKey, nil
 	}
-	return "", errors.New("no api key found " +
+	return "", enterrors.NewErrModulePrecondition(errors.New("no api key found " +
 		"neither in request header: X-Cohere-Api-Key " +
-		"nor in environment variable under COHERE_APIKEY")
+		"nor in environment variable under COHERE_APIKEY"))
 }
 
 func (c *Client) HasTokenLimit() bool { return false }

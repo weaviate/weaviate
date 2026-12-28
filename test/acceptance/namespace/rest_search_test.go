@@ -12,6 +12,7 @@
 package namespace
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/go-openapi/strfmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/weaviate/weaviate/client/aggregate"
 	"github.com/weaviate/weaviate/client/search"
 	"github.com/weaviate/weaviate/entities/models"
+	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/test/helper"
 )
 
@@ -126,6 +128,101 @@ func TestNamespaces_RESTSearchAndAggregate(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, res.Payload.Count)
 			assert.Equal(t, int64(len(tc.wantTitles)), *res.Payload.Count)
+		})
+	}
+}
+
+// TestNamespaces_NearObjectWithForeignID pins that near-object looks up its
+// source object in the caller's namespace only. ns1's search on an id only ns2
+// holds fails on every surface. Its own id anchors a search that matches its one
+// object and not ns2's object at the same vector.
+func TestNamespaces_NearObjectWithForeignID(t *testing.T) {
+	t.Parallel()
+	ns1, ns2, user1Key, user2Key := twoNamespaces(t)
+	const class = "NearObjectMovies"
+	for _, key := range []string{user1Key, user2Key} {
+		helper.CreateClassAuth(t, &models.Class{
+			Class:      class,
+			Properties: []*models.Property{{Name: "title", DataType: []string{"text"}}},
+			VectorConfig: map[string]models.VectorConfig{"vec": {
+				Vectorizer:      map[string]any{"none": map[string]any{}},
+				VectorIndexType: "hnsw",
+			}},
+		}, key)
+	}
+	t.Cleanup(func() {
+		helper.DeleteClassAuth(t, ns1+":"+class, adminKey)
+		helper.DeleteClassAuth(t, ns2+":"+class, adminKey)
+	})
+
+	ownID := strfmt.UUID("eeeeeeee-5555-5555-5555-000000000001")
+	foreignID := strfmt.UUID("eeeeeeee-5555-5555-5555-000000000002")
+	for _, o := range []struct {
+		id  strfmt.UUID
+		key string
+	}{{id: ownID, key: user1Key}, {id: foreignID, key: user2Key}} {
+		_, err := helper.CreateObjectWithResponseAuth(t, &models.Object{
+			ID: o.id, Class: class, Properties: map[string]any{"title": "Matrix"},
+			Vectors: models.Vectors{"vec": []float32{1, 0, 0}},
+		}, o.key)
+		require.NoError(t, err)
+	}
+
+	grpcClient, conn := newGrpcClient(t)
+	defer conn.Close()
+	objectLimit := uint32(10)
+
+	surfaces := []struct {
+		name string
+		// count runs ns1's near-object search on id and returns how many objects match.
+		count func(t *testing.T, id strfmt.UUID) (int, error)
+	}{
+		{name: "REST near-object", count: func(t *testing.T, id strfmt.UUID) (int, error) {
+			res, err := helper.Client(t).Search.SearchNearObject(
+				search.NewSearchNearObjectParams().WithCollection(class).
+					WithBody(&models.SearchNearObjectRequest{ID: &id}),
+				helper.CreateAuth(user1Key))
+			// The client's error text omits the payload, which carries the reason.
+			var badReq *search.SearchNearObjectBadRequest
+			if errors.As(err, &badReq) && len(badReq.Payload.Error) > 0 {
+				return 0, errors.New(badReq.Payload.Error[0].Message)
+			}
+			if err != nil {
+				return 0, err
+			}
+			return len(res.Payload.Results), nil
+		}},
+		{name: "gRPC search", count: func(t *testing.T, id strfmt.UUID) (int, error) {
+			req := searchReq(class, 10)
+			req.NearObject = &pb.NearObject{Id: id.String()}
+			resp, err := grpcClient.Search(authCtx(user1Key), req)
+			if err != nil {
+				return 0, err
+			}
+			return len(resp.Results), nil
+		}},
+		{name: "gRPC aggregate", count: func(t *testing.T, id strfmt.UUID) (int, error) {
+			resp, err := grpcClient.Aggregate(authCtx(user1Key), &pb.AggregateRequest{
+				Collection:   class,
+				ObjectsCount: true,
+				ObjectLimit:  &objectLimit,
+				Search:       &pb.AggregateRequest_NearObject{NearObject: &pb.NearObject{Id: id.String()}},
+			})
+			if err != nil {
+				return 0, err
+			}
+			return int(resp.GetSingleResult().GetObjectsCount()), nil
+		}},
+	}
+	for _, s := range surfaces {
+		t.Run(s.name+" on its own id", func(t *testing.T) {
+			hits, err := s.count(t, ownID)
+			require.NoError(t, err)
+			assert.Equal(t, 1, hits)
+		})
+		t.Run(s.name+" on a foreign id", func(t *testing.T) {
+			_, err := s.count(t, foreignID)
+			require.ErrorContains(t, err, "search-object with id "+foreignID.String()+" not found")
 		})
 	}
 }

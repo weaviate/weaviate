@@ -21,7 +21,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/storagestate"
+	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
 var (
@@ -29,6 +31,10 @@ var (
 	MiB = 1024 * KiB
 	GiB = 1024 * MiB
 )
+
+func dynamicSize(size int64) *configRuntime.DynamicValue[configRuntime.ByteSize] {
+	return configRuntime.NewDynamicValue(configRuntime.ByteSize(size))
+}
 
 func TestSegmentGroup_BestCompactionPair(t *testing.T) {
 	var maxSegmentSize int64 = 10000
@@ -81,7 +87,7 @@ func TestSegmentGroup_BestCompactionPair(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			sg := &SegmentGroup{
 				segments:       test.segments,
-				maxSegmentSize: maxSegmentSize,
+				maxSegmentSize: dynamicSize(maxSegmentSize),
 			}
 			pair, level := sg.findCompactionCandidates()
 			if test.expectedPair == nil {
@@ -1394,7 +1400,7 @@ func TestSegmentGroup_CompactOrCleanupIdleSkipsAbortPoller(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sg := &SegmentGroup{
 				segments:       tc.segments,
-				maxSegmentSize: tc.maxSegmentSize,
+				maxSegmentSize: dynamicSize(tc.maxSegmentSize),
 				status:         tc.status,
 				dir:            t.TempDir(),
 				logger:         nullLogger(),
@@ -1423,12 +1429,46 @@ func TestSegmenGroup_CompactionLargerThanMaxSize(t *testing.T) {
 			&segment{size: 8000, path: "segment0", level: 3},
 			&segment{size: 8000, path: "segment1", level: 3},
 		},
-		maxSegmentSize: maxSegmentSize,
+		maxSegmentSize: dynamicSize(maxSegmentSize),
 	}
 
 	ok, err := sg.compactOnce(context.Background())
 	assert.False(t, ok, "segments are too large to run")
 	assert.Nil(t, err)
+}
+
+// A limit captured when the bucket is built would ignore later runtime changes.
+func TestBucket_MaxSegmentSizeChangeAppliesToNextCandidateSearch(t *testing.T) {
+	ctx := context.Background()
+	limit := dynamicSize(10000)
+	dir := t.TempDir()
+	b, err := NewBucketCreator().NewBucket(ctx, dir, dir, nullLogger(), nil,
+		cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+		WithStrategy(StrategyReplace), WithMaxSegmentSize(limit))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, b.Shutdown(ctx)) })
+
+	loaded := b.disk.segments
+	b.disk.segments = []Segment{
+		&segment{size: 8000, path: "segment0", level: 3},
+		&segment{size: 8000, path: "segment1", level: 3},
+	}
+	t.Cleanup(func() { b.disk.segments = loaded })
+
+	steps := []struct {
+		name     string
+		limit    configRuntime.ByteSize
+		wantPair []int
+	}{
+		{name: "pair above limit", limit: 10000, wantPair: nil},
+		{name: "limit raised above pair", limit: 20000, wantPair: []int{0, 1}},
+		{name: "zero means no limit", limit: 0, wantPair: []int{0, 1}},
+	}
+	for _, step := range steps {
+		require.NoError(t, limit.SetValue(step.limit), step.name)
+		pair, _ := b.disk.findCompactionCandidates()
+		assert.Equal(t, step.wantPair, pair, step.name)
+	}
 }
 
 func TestSegmentGroup_CompactionCandidates(t *testing.T) {
@@ -1675,7 +1715,7 @@ func TestSegmentGroup_CompactionCandidates_MaxSize300_Resize08(t *testing.T) {
 	compactionResizeFactor := float32(.8)
 	sg := &SegmentGroup{
 		segments:       createSegments(),
-		maxSegmentSize: 300 * GiB,
+		maxSegmentSize: dynamicSize(300 * GiB),
 	}
 
 	t.Run("existing segments", func(t *testing.T) {
@@ -1856,7 +1896,7 @@ func TestSegmentGroup_CompactionCandidates_MaxSize400_Resize09(t *testing.T) {
 	compactionResizeFactor := float32(.9)
 	sg := &SegmentGroup{
 		segments:       createSegments(),
-		maxSegmentSize: 400 * GiB,
+		maxSegmentSize: dynamicSize(400 * GiB),
 	}
 
 	t.Run("existing segments", func(t *testing.T) {
@@ -2047,7 +2087,7 @@ func TestSegmentGroup_CompactionCandidates_MaxSize500_Resize08(t *testing.T) {
 	compactionResizeFactor := float32(.8)
 	sg := &SegmentGroup{
 		segments:       createSegments(),
-		maxSegmentSize: 500 * GiB,
+		maxSegmentSize: dynamicSize(500 * GiB),
 	}
 
 	t.Run("existing segments", func(t *testing.T) {
@@ -2263,7 +2303,7 @@ func TestSegmentGroup_CompactionCandidates_MaxSize600_Resize09(t *testing.T) {
 	compactionResizeFactor := float32(.9)
 	sg := &SegmentGroup{
 		segments:       createSegments(),
-		maxSegmentSize: 600 * GiB,
+		maxSegmentSize: dynamicSize(600 * GiB),
 	}
 
 	t.Run("existing segments", func(t *testing.T) {
@@ -2469,7 +2509,7 @@ func TestSegmentGroup_CompactionCandidates_MaxSize300To600_Resize08(t *testing.T
 	compactionResizeFactor := float32(.8)
 	sg := &SegmentGroup{
 		segments:       createSegments(),
-		maxSegmentSize: 300 * GiB,
+		maxSegmentSize: dynamicSize(300 * GiB),
 	}
 
 	t.Run("compact with 300 GiB limit", func(t *testing.T) {
@@ -2526,7 +2566,7 @@ func TestSegmentGroup_CompactionCandidates_MaxSize300To600_Resize08(t *testing.T
 			},
 		}
 
-		sg.maxSegmentSize = 600 * GiB
+		require.NoError(t, sg.maxSegmentSize.SetValue(configRuntime.ByteSize(600*GiB)))
 		runCompactionCandidatesTestCases(t, testCases, sg, compactionResizeFactor)
 	})
 }
@@ -2786,7 +2826,7 @@ func TestSegmentGroup_CompactionCandidates_MaxSize300_Resize08_Leftover(t *testi
 	compactionResizeFactor := float32(.8)
 	sg := &SegmentGroup{
 		segments:                createSegments(),
-		maxSegmentSize:          300 * GiB,
+		maxSegmentSize:          dynamicSize(300 * GiB),
 		compactLeftOverSegments: true,
 	}
 
@@ -2968,7 +3008,7 @@ func TestSegmentGroup_CompactionCandidates_MaxSize400_Resize09_Leftover(t *testi
 	compactionResizeFactor := float32(.9)
 	sg := &SegmentGroup{
 		segments:                createSegments(),
-		maxSegmentSize:          400 * GiB,
+		maxSegmentSize:          dynamicSize(400 * GiB),
 		compactLeftOverSegments: true,
 	}
 
@@ -3165,7 +3205,7 @@ func TestSegmentGroup_CompactionCandidates_MaxSize500_Resize08_Leftover(t *testi
 	compactionResizeFactor := float32(.8)
 	sg := &SegmentGroup{
 		segments:                createSegments(),
-		maxSegmentSize:          500 * GiB,
+		maxSegmentSize:          dynamicSize(500 * GiB),
 		compactLeftOverSegments: true,
 	}
 
@@ -3382,7 +3422,7 @@ func TestSegmentGroup_CompactionCandidates_MaxSize600_Resize09_Leftover(t *testi
 	compactionResizeFactor := float32(.9)
 	sg := &SegmentGroup{
 		segments:                createSegments(),
-		maxSegmentSize:          600 * GiB,
+		maxSegmentSize:          dynamicSize(600 * GiB),
 		compactLeftOverSegments: true,
 	}
 
@@ -3594,7 +3634,7 @@ func TestSegmentGroup_CompactionCandidates_MaxSize300To600_Resize08_Leftover(t *
 	compactionResizeFactor := float32(.8)
 	sg := &SegmentGroup{
 		segments:                createSegments(),
-		maxSegmentSize:          300 * GiB,
+		maxSegmentSize:          dynamicSize(300 * GiB),
 		compactLeftOverSegments: true,
 	}
 
@@ -3652,7 +3692,7 @@ func TestSegmentGroup_CompactionCandidates_MaxSize300To600_Resize08_Leftover(t *
 			},
 		}
 
-		sg.maxSegmentSize = 600 * GiB
+		require.NoError(t, sg.maxSegmentSize.SetValue(configRuntime.ByteSize(600*GiB)))
 		runCompactionCandidatesTestCases(t, testCases, sg, compactionResizeFactor)
 	})
 }

@@ -250,4 +250,29 @@ func TestExtractFilters_NamespaceStitching(t *testing.T) {
 			&models.Principal{Username: "u", Namespace: "customer1"})
 		require.Error(t, err)
 	})
+
+	t.Run("MultiTarget empty TargetCollection is refused before the target is looked up with namespaces off", func(t *testing.T) {
+		filter := &pb.Filters{
+			Operator: pb.Filters_OPERATOR_EQUAL,
+			Target: &pb.FilterTarget{
+				Target: &pb.FilterTarget_MultiTarget{
+					MultiTarget: &pb.FilterReferenceMultiTarget{
+						On: "hasAnimals",
+						Target: &pb.FilterTarget{
+							Target: &pb.FilterTarget_Property{Property: "name"},
+						},
+					},
+				},
+			},
+			TestValue: &pb.Filters_ValueText{ValueText: "lion"},
+		}
+		var looked []string
+		recordingGetter := func(name string) (*models.Class, error) {
+			looked = append(looked, name)
+			return classGetter(name)
+		}
+		_, err := ExtractFilters(filter, recordingGetter, "Zoo", "", namespacing.Disabled, &models.Principal{Username: "admin"})
+		require.Error(t, err)
+		assert.Equal(t, []string{"Zoo"}, looked)
+	})
 }

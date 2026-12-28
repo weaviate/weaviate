@@ -18,10 +18,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
-	"github.com/weaviate/weaviate/usecases/modulecomponents/apikey"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/googlecommon"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
@@ -32,8 +33,9 @@ import (
 
 func buildURL(apiEndpoint, location, projectID, model string) string {
 	if apiEndpoint == "generativelanguage.googleapis.com" {
-		return fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:batchEmbedContents", model)
+		return fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:batchEmbedContents", url.PathEscape(model))
 	}
+	projectID, model = url.PathEscape(projectID), url.PathEscape(model)
 	if usesVertexEmbedContent(model) {
 		// The configured location is ignored: these models exist only on the global location.
 		return fmt.Sprintf("https://%s/v1/projects/%s/locations/%s/publishers/google/models/%s:embedContent",
@@ -61,7 +63,7 @@ func vertexHost(location string) string {
 type google struct {
 	apiKey        string
 	useGoogleAuth bool
-	googleApiKey  *apikey.GoogleApiKey
+	googleApiKey  *googlecommon.ApiKey
 	httpClient    *http.Client
 	urlBuilderFn  func(apiEndpoint, location, projectID, model string) string
 	logger        logrus.FieldLogger
@@ -71,7 +73,7 @@ func New(apiKey string, useGoogleAuth bool, timeout time.Duration, logger logrus
 	return &google{
 		apiKey:        apiKey,
 		useGoogleAuth: useGoogleAuth,
-		googleApiKey:  apikey.NewGoogleApiKey(),
+		googleApiKey:  googlecommon.NewApiKey(),
 		httpClient:    modulecomponents.NewBaseHttpClient(timeout),
 		urlBuilderFn:  buildURL,
 		logger:        logger,
@@ -93,10 +95,16 @@ func (v *google) VectorizeQuery(ctx context.Context, input []string,
 func (v *google) vectorize(ctx context.Context,
 	texts, images, videos, audios []string, config ent.VectorizationConfig,
 ) (*ent.VectorizationResult, error) {
-	if err := modulecomponents.ValidateGoogleApiEndpoint(config.ApiEndpoint); err != nil {
+	if err := googlecommon.ValidateApiEndpoint(config.ApiEndpoint); err != nil {
 		return nil, err
 	}
-	if err := modulecomponents.ValidateGoogleLocation("location", config.Location); err != nil {
+	if err := googlecommon.ValidateLocation("location", config.Location); err != nil {
+		return nil, err
+	}
+	if err := googlecommon.ValidateProjectID(config.ProjectID); err != nil {
+		return nil, err
+	}
+	if err := googlecommon.ValidateModel(config.Model); err != nil {
 		return nil, err
 	}
 
@@ -228,6 +236,7 @@ func (v *google) sendRequest(ctx context.Context,
 		return 0, nil, errors.Wrapf(err, "Google API Key")
 	}
 	req.Header.Add("Content-Type", "application/json; charset=utf-8")
+	googlecommon.SetAPIClientHeader(req.Header)
 	if v.useGeminiApi(config) {
 		req.Header.Add("x-goog-api-key", apiKey)
 	} else {

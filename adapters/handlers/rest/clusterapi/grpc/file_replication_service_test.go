@@ -149,12 +149,16 @@ type fakeRepo struct {
 	indices map[string]*fakeIndex
 }
 
-func (r *fakeRepo) GetIndexForIncomingSharding(className schema.ClassName) remote.IndexIncomingRepo {
+func (r *fakeRepo) GetIndexForIncomingSharding(_ context.Context, className schema.ClassName) remote.IndexIncomingRepo {
 	idx, ok := r.indices[string(className)]
 	if !ok {
 		return nil
 	}
 	return idx
+}
+
+func (r *fakeRepo) IndexForIncomingRead(ctx context.Context, className schema.ClassName, _ uint64) remote.IndexIncomingRepo {
+	return r.GetIndexForIncomingSharding(ctx, className)
 }
 
 // fakeSchema stands in for local.VersionedReader. ReadOnlyClassWithVersion

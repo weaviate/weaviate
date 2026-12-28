@@ -29,16 +29,18 @@ import (
 // row needs no object behind it, since the gate refuses before any lookup.
 var gatedObjectID = strfmt.UUID("2f1c9a44-0000-4000-8000-9d1b4c7e5a10")
 
+// gateCode is in the gate's refusal message. The shard guard's says code:500.
+const gateCode = "code:422"
+
 func objectPath(class string, id strfmt.UUID) string {
 	return fmt.Sprintf("/v1/objects/%s/%s", class, id)
 }
 
 // TestNamespaces_SuspendedNamespaceRefusesObjectRequests drives the object
-// endpoints in Mode B, against the node holding the shard. Each refusal row pins
-// 422 and fails without the gate. The shard guard never answers 422 for HEAD,
-// PATCH, the object list or the reference verbs, and validate reads no shard.
-// Verbs the shard guard refuses the same way, POST among them, are left to
-// suspend_shards_test.go.
+// endpoints in Mode B, against the node holding the shard. The shard guard
+// refuses there with 422 too, so PATCH, the object list and the reference PUT and
+// DELETE also pin gateCode. Verbs whose two refusals read the same, POST among
+// them, are left to suspend_shards_test.go.
 func TestNamespaces_SuspendedNamespaceRefusesObjectRequests(t *testing.T) {
 	t.Parallel()
 	pair := newGatePair(t, modeBNode, modeBNode)
@@ -62,7 +64,8 @@ func TestNamespaces_SuspendedNamespaceRefusesObjectRequests(t *testing.T) {
 		assert.Equal(t, string(gatedObjectID), body["id"])
 	})
 
-	// A HEAD response carries no body, so this row checks the status alone.
+	// A HEAD response carries no body, so this row checks the status alone and
+	// passes on the shard guard's refusal too.
 	t.Run("HEAD is refused with 422", func(t *testing.T) {
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			status, _ := requestJSON(t, http.MethodHead, restURI, suspended, adminKey, nil)
@@ -74,7 +77,7 @@ func TestNamespaces_SuspendedNamespaceRefusesObjectRequests(t *testing.T) {
 		requireRESTRefusedAs(t, http.StatusUnprocessableEntity, func() (int, map[string]any) {
 			return requestJSON(t, http.MethodPatch, restURI, suspended, adminKey,
 				map[string]any{"class": pair.suspendedClass, "properties": map[string]any{"title": "patched"}})
-		})
+		}, gateCode)
 	})
 
 	// The first request shows the same body validating in the active namespace.
@@ -95,7 +98,7 @@ func TestNamespaces_SuspendedNamespaceRefusesObjectRequests(t *testing.T) {
 		requireRESTRefusedAs(t, http.StatusUnprocessableEntity, func() (int, map[string]any) {
 			return requestJSON(t, http.MethodGet, restURI,
 				"/v1/objects?class="+pair.suspendedClass, adminKey, nil)
-		})
+		}, gateCode)
 	})
 
 	// The three reference verbs need neither the property nor the target to
@@ -117,13 +120,13 @@ func TestNamespaces_SuspendedNamespaceRefusesObjectRequests(t *testing.T) {
 		requireRESTRefusedAs(t, http.StatusUnprocessableEntity, func() (int, map[string]any) {
 			return requestJSON(t, http.MethodPut, restURI, refPath, adminKey,
 				[]map[string]any{someBeacon})
-		})
+		}, gateCode)
 	})
 
 	t.Run("deleting a reference is refused with 422", func(t *testing.T) {
 		requireRESTRefusedAs(t, http.StatusUnprocessableEntity, func() (int, map[string]any) {
 			return requestJSON(t, http.MethodDelete, restURI, refPath, adminKey, someBeacon)
-		})
+		}, gateCode)
 	})
 
 	// Without the gate, a read on a node that does not hold the shard fails in

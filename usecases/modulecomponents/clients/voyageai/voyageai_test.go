@@ -34,6 +34,7 @@ func TestClient(t *testing.T) {
 	t.Run("when all is fine", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &Client{
 			apiKey:     "apiKey",
 			httpClient: &http.Client{},
@@ -57,6 +58,7 @@ func TestClient(t *testing.T) {
 	t.Run("when the context is expired", func(t *testing.T) {
 		server := httptest.NewServer(&fakeHandler{t: t})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &Client{
 			apiKey:     "apiKey",
 			httpClient: &http.Client{},
@@ -81,6 +83,7 @@ func TestClient(t *testing.T) {
 			serverError: errors.Errorf("nope, not gonna happen"),
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 		c := &Client{
 			apiKey:     "apiKey",
 			httpClient: &http.Client{},
@@ -184,6 +187,7 @@ func TestClient(t *testing.T) {
 		baseURL := "http://default-url.com"
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Voyageai-Baseurl", []string{"http://base-url-passed-in-header.com"})
+		ctxWithValue = context.WithValue(ctxWithValue, "X-Voyageai-Api-Key", []string{"callerKey"})
 
 		buildURL, err := c.getVoyageAIUrl(ctxWithValue, baseURL, "test-model")
 		assert.NoError(t, err)

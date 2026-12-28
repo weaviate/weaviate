@@ -918,14 +918,19 @@ func (s *Shard) waitForMinimalHashTreeInitialization(ctx context.Context) error 
 
 // mayStopAsyncReplication cancels async replication, deregisters the shard, and drains (bounded).
 // With capture it returns the tree for the caller to persist only AFTER the store is durable: a .ht is trusted verbatim, so it must never over-represent the store.
-func (s *Shard) mayStopAsyncReplication(capture bool) hashtree.AggregatedHashTree {
-	s.asyncReplicationRWMux.Lock()
-
+func (s *Shard) mayStopAsyncReplication(capture bool) (capturedHT hashtree.AggregatedHashTree) {
 	// A nil tree (async off, or a rebuild's disable→enable window) still requires
 	// the Deregister + drain below: an in-flight cycle from before the disable may
 	// be unwinding, and skipping the drain would let store teardown race it.
-	var capturedHT hashtree.AggregatedHashTree
-	if s.hashtree != nil {
+	// Deferred so a panic in the stop below still deregisters and drains, after the unlock.
+	defer func() { capturedHT = s.deregisterAndDrainAsyncReplication(capturedHT) }()
+	// Unlocked in a defer: a panic must not leave the lock held for the drop of the torn shard.
+	func() {
+		s.asyncReplicationRWMux.Lock()
+		defer s.asyncReplicationRWMux.Unlock()
+		if s.hashtree == nil {
+			return
+		}
 		s.asyncReplicationCancelFunc()
 
 		// Capture before clearing state; the caller persists outside any lock.
@@ -936,14 +941,17 @@ func (s *Shard) mayStopAsyncReplication(capture bool) hashtree.AggregatedHashTre
 		s.hashtree = nil
 		s.hashtreeFullyInitialized = false
 		s.clearAsyncCheckpointLocked()
-	}
+	}()
 
-	s.asyncReplicationRWMux.Unlock()
+	return capturedHT
+}
 
+// deregisterAndDrainAsyncReplication returns capturedHT, or nil when a worker outlives the drain.
+func (s *Shard) deregisterAndDrainAsyncReplication(capturedHT hashtree.AggregatedHashTree) hashtree.AggregatedHashTree {
 	// Deregister then drain: the bounded drain is the happens-before that no worker touches shard resources after this returns.
 	if s.index.asyncReplicationScheduler != nil {
 		if err := s.index.asyncReplicationScheduler.Deregister(s); err != nil {
-			s.index.logger.WithField("action", "async_replication").Error(err)
+			s.index.logger.WithField("action", "async_replication").Errorf("deregister from the async replication scheduler: %v", err)
 		}
 	}
 
@@ -958,6 +966,9 @@ func (s *Shard) mayStopAsyncReplication(capture bool) hashtree.AggregatedHashTre
 	case <-drained:
 	case <-drainTimer.C:
 		// A surviving worker can still write; a snapshot missing those writes must not be published.
+		if capturedHT != nil {
+			s.report.Load().Shards().HashtreeDumpSkipped()
+		}
 		capturedHT = nil
 		lateLog := s.index.logger.
 			WithField("action", "async_replication").
@@ -1375,31 +1386,36 @@ func (g *dumpPublishGate) cancel() bool {
 }
 
 // dumpHashTreeWithTimeout caps the dump; on timeout the gate guarantees the late writer can never publish.
-func (s *Shard) dumpHashTreeWithTimeout(ht hashtree.AggregatedHashTree, timeout time.Duration) {
+func (s *Shard) dumpHashTreeWithTimeout(ht hashtree.AggregatedHashTree, timeout time.Duration) (published bool) {
 	gate := &dumpPublishGate{}
 	done := make(chan struct{})
+	var dumpErr error
 	enterrors.GoWrapper(func() {
 		defer close(done)
-		if err := s.dumpGatedHashTreeOf(ht, gate); err != nil && !errors.Is(err, errHashtreeDumpCancelled) {
+		dumpErr = s.dumpGatedHashTreeOf(ht, gate)
+		if dumpErr != nil && !errors.Is(dumpErr, errHashtreeDumpCancelled) {
 			s.index.logger.
 				WithField("action", "async_replication").
 				WithField("class_name", s.class.Class).
 				WithField("shard_name", s.name).
-				Errorf("store hashtree failed: %v", err)
+				Errorf("store hashtree failed: %v", dumpErr)
 		}
 	}, s.index.logger)
 	dumpTimer := time.NewTimer(timeout)
 	defer dumpTimer.Stop()
 	select {
 	case <-done:
+		return dumpErr == nil
 	case <-dumpTimer.C:
-		if gate.cancel() {
-			s.index.logger.
-				WithField("action", "async_replication").
-				WithField("class_name", s.class.Class).
-				WithField("shard_name", s.name).
-				Warnf("hashtree dump timed out after %s; skipping — tree will be rebuilt on next startup", timeout)
+		if !gate.cancel() {
+			return true
 		}
+		s.index.logger.
+			WithField("action", "async_replication").
+			WithField("class_name", s.class.Class).
+			WithField("shard_name", s.name).
+			Warnf("hashtree dump timed out after %s; skipping — tree will be rebuilt on next startup", timeout)
+		return false
 	}
 }
 
@@ -1732,10 +1748,11 @@ func (s *Shard) runHashbeatCycle(ctx context.Context, config AsyncReplicationCon
 		return len(s.targetNodeOverrides)
 	}()
 
-	if (!s.index.AsyncReplicationEnabledForShard(s.name) && targetNodeOverridesLen == 0) || s.index.maintenanceModeEnabled() {
+	blockedByMaintenance := s.index.asyncReplicationBlockedByMaintenance()
+	if (!s.index.AsyncReplicationEnabledForShard(s.name) && targetNodeOverridesLen == 0) || blockedByMaintenance {
 		// skip hashbeat iteration when async replication is disabled and no target node overrides are set
-		// or maintenance mode is enabled for localhost
-		if s.index.maintenanceModeEnabled() {
+		// or maintenance mode is enabled for localhost without the async-replication-in-maintenance flag
+		if blockedByMaintenance {
 			if time.Since(time.Unix(s.asyncRepLastLog.Load(), 0)) >= config.loggingFrequency {
 				s.asyncRepLastLog.Store(time.Now().Unix())
 				s.index.logger.

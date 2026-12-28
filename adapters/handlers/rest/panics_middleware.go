@@ -18,20 +18,17 @@ import (
 	"syscall"
 
 	enterrors "github.com/weaviate/weaviate/entities/errors"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 )
 
-func makeCatchPanics(logger logrus.FieldLogger, metricRequestsTotal restApiRequestsTotal) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			pw := &panicResponseWriter{ResponseWriter: w}
-			defer handlePanics(logger, metricRequestsTotal, r, pw)
-			next.ServeHTTP(pw, r)
-		})
-	}
+func addCatchPanics(next http.Handler, logger logrus.FieldLogger, metricRequestsTotal restApiRequestsTotal) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pw := &panicResponseWriter{ResponseWriter: w}
+		defer handlePanics(logger, metricRequestsTotal, r, pw)
+		next.ServeHTTP(pw, r)
+	})
 }
 
 // panicResponseWriter records whether the handler wrote anything, so a
@@ -123,8 +120,6 @@ func handlePanics(logger logrus.FieldLogger, metricRequestsTotal restApiRequests
 	// This was not expected, so we want to print the stack, this will help us
 	// find the source of the issue if the user sends their logs
 	metricRequestsTotal.logServerError("", err)
-
-	entsentry.Recover(r)
 
 	enterrors.PrintStack(logger)
 	pw.writeInternalError()

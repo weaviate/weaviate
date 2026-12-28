@@ -99,8 +99,12 @@ type ttlProbeRepo struct {
 	index remote.IndexIncomingRepo
 }
 
-func (r ttlProbeRepo) GetIndexForIncomingSharding(schema.ClassName) remote.IndexIncomingRepo {
+func (r ttlProbeRepo) GetIndexForIncomingSharding(context.Context, schema.ClassName) remote.IndexIncomingRepo {
 	return r.index
+}
+
+func (r ttlProbeRepo) IndexForIncomingRead(ctx context.Context, className schema.ClassName, _ uint64) remote.IndexIncomingRepo {
+	return r.GetIndexForIncomingSharding(ctx, className)
 }
 
 type ttlProbeSchema struct {
@@ -200,7 +204,7 @@ type sweptTTLRepo struct {
 	indexFor func(schema.ClassName) remote.IndexIncomingRepo
 }
 
-func (r *sweptTTLRepo) GetIndexForIncomingSharding(class schema.ClassName) remote.IndexIncomingRepo {
+func (r *sweptTTLRepo) GetIndexForIncomingSharding(_ context.Context, class schema.ClassName) remote.IndexIncomingRepo {
 	r.lock.Lock()
 	defer r.lock.Unlock()
 	r.asked = append(r.asked, string(class))
@@ -208,6 +212,10 @@ func (r *sweptTTLRepo) GetIndexForIncomingSharding(class schema.ClassName) remot
 		return r.indexFor(class)
 	}
 	return noopTTLIndex{}
+}
+
+func (r *sweptTTLRepo) IndexForIncomingRead(ctx context.Context, className schema.ClassName, _ uint64) remote.IndexIncomingRepo {
+	return r.GetIndexForIncomingSharding(ctx, className)
 }
 
 func (r *sweptTTLRepo) sweptCollections() []string {

@@ -98,7 +98,7 @@ func (o *BackupsRestoreStatusUnauthorized) WriteResponse(rw http.ResponseWriter,
 const BackupsRestoreStatusForbiddenCode int = 403
 
 /*
-BackupsRestoreStatusForbidden Forbidden
+BackupsRestoreStatusForbidden The caller lacks read_backups on a collection in the backup. Callers without read_backups on all collections also get 403 when no backup with this ID exists at this location, so a 403 does not confirm the backup exists.
 
 swagger:response backupsRestoreStatusForbidden
 */
@@ -143,7 +143,7 @@ func (o *BackupsRestoreStatusForbidden) WriteResponse(rw http.ResponseWriter, pr
 const BackupsRestoreStatusNotFoundCode int = 404
 
 /*
-BackupsRestoreStatusNotFound Backup not found on the specified backend with the given ID.
+BackupsRestoreStatusNotFound No restore of this backup was started at this backend, bucket and path.
 
 swagger:response backupsRestoreStatusNotFound
 */
@@ -176,6 +176,51 @@ func (o *BackupsRestoreStatusNotFound) SetPayload(payload *models.ErrorResponse)
 func (o *BackupsRestoreStatusNotFound) WriteResponse(rw http.ResponseWriter, producer runtime.Producer) {
 
 	rw.WriteHeader(404)
+	if o.Payload != nil {
+		payload := o.Payload
+		if err := producer.Produce(rw, payload); err != nil {
+			panic(err) // let the recovery middleware deal with this
+		}
+	}
+}
+
+// BackupsRestoreStatusUnprocessableEntityCode is the HTTP code returned for type BackupsRestoreStatusUnprocessableEntity
+const BackupsRestoreStatusUnprocessableEntityCode int = 422
+
+/*
+BackupsRestoreStatusUnprocessableEntity Invalid request to check backup restoration status.
+
+swagger:response backupsRestoreStatusUnprocessableEntity
+*/
+type BackupsRestoreStatusUnprocessableEntity struct {
+
+	/*
+	  In: Body
+	*/
+	Payload *models.ErrorResponse `json:"body,omitempty"`
+}
+
+// NewBackupsRestoreStatusUnprocessableEntity creates BackupsRestoreStatusUnprocessableEntity with default headers values
+func NewBackupsRestoreStatusUnprocessableEntity() *BackupsRestoreStatusUnprocessableEntity {
+
+	return &BackupsRestoreStatusUnprocessableEntity{}
+}
+
+// WithPayload adds the payload to the backups restore status unprocessable entity response
+func (o *BackupsRestoreStatusUnprocessableEntity) WithPayload(payload *models.ErrorResponse) *BackupsRestoreStatusUnprocessableEntity {
+	o.Payload = payload
+	return o
+}
+
+// SetPayload sets the payload to the backups restore status unprocessable entity response
+func (o *BackupsRestoreStatusUnprocessableEntity) SetPayload(payload *models.ErrorResponse) {
+	o.Payload = payload
+}
+
+// WriteResponse to the client
+func (o *BackupsRestoreStatusUnprocessableEntity) WriteResponse(rw http.ResponseWriter, producer runtime.Producer) {
+
+	rw.WriteHeader(422)
 	if o.Payload != nil {
 		payload := o.Payload
 		if err := producer.Produce(rw, payload); err != nil {

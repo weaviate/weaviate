@@ -351,7 +351,7 @@ func assertNodeMatchesShape(t *testing.T, shapes []fixtureShape, node *roaringse
 
 // TestFlushRoaringSetStoresNoEmptyBitmap pins that an empty side costs a zero
 // length indicator and no payload. An empty sroar bitmap still owns its key-0
-// container and occupies bytes in memory, and CompactedToBuf hands a caller
+// container and occupies bytes in memory, and CompactedTo hands a caller
 // that size rather than zero, so storing one is an easy mistake to make.
 //
 // TestFlushRoaringSetRoundTrip does catch it, but only through Additions()
@@ -472,10 +472,10 @@ func TestFlushRoaringSetKeysDoNotAliasNodeBuffers(t *testing.T) {
 	require.Equal(t, m.roaringSet.Count(), cap(keys),
 		"the tree's count is what presizes keys, so a wrong one silently regrows it")
 
-	for i, node := range flat {
-		require.Equal(t, node.Key, keys[i].Key,
+	for i := range flat {
+		require.Equal(t, flat[i].Key, keys[i].Key,
 			"key %d does not hold its node's key bytes", i)
-		require.Same(t, unsafe.SliceData(node.Key), unsafe.SliceData(keys[i].Key),
+		require.Same(t, unsafe.SliceData(flat[i].Key), unsafe.SliceData(keys[i].Key),
 			"key %d points into the node's serialization, holding the segment body", i)
 	}
 }

@@ -19,8 +19,6 @@ import (
 
 type FakeClusterState struct {
 	cluster.NodeSelector
-	syncIgnored bool
-	skipRepair  bool
 }
 
 func NewFakeClusterState(hosts ...string) *FakeClusterState {
@@ -31,14 +29,6 @@ func NewFakeClusterState(hosts ...string) *FakeClusterState {
 	return &FakeClusterState{
 		NodeSelector: mocks.NewMockNodeSelector(hosts...),
 	}
-}
-
-func (f *FakeClusterState) SchemaSyncIgnored() bool {
-	return f.syncIgnored
-}
-
-func (f *FakeClusterState) SkipSchemaRepair() bool {
-	return f.skipRepair
 }
 
 func (f *FakeClusterState) Hostnames() []string {

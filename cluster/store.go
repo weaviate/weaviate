@@ -13,6 +13,7 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -26,7 +27,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/hashicorp/raft"
 	raftbolt "github.com/hashicorp/raft-boltdb/v2"
-	"github.com/jonboulle/clockwork"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/sirupsen/logrus"
@@ -38,6 +38,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/log"
 	"github.com/weaviate/weaviate/cluster/namespaces"
 	api "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/raftauth"
 	rbacRaft "github.com/weaviate/weaviate/cluster/rbac"
 	"github.com/weaviate/weaviate/cluster/replication"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
@@ -45,15 +46,17 @@ import (
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/models"
+	entreplication "github.com/weaviate/weaviate/entities/replication"
 	entsync "github.com/weaviate/weaviate/entities/sync"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
-	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
 const (
@@ -72,7 +75,17 @@ const (
 	logCacheCapacity = 512
 
 	nRetainedSnapShots = 3
+
+	// backupPrincipalMigrationInterval is how often the leader checks for the
+	// backup principal migration marker.
+	backupPrincipalMigrationInterval = 5 * time.Second
 )
+
+// ErrPreRaftSchema stops a node that would otherwise start with an empty schema and hide its collections.
+var ErrPreRaftSchema = errors.New("schema.db holds the schema of a release before v1.25 and this node has no RAFT state: " +
+	"upgrade to a release from v1.25 to v1.41 first, which migrates it, then to this release " +
+	"(from v1.21 or older, upgrade to v1.24 before that). " +
+	"If this node already ran v1.25 or later and its RAFT directory was removed on purpose, delete schema.db")
 
 type Config struct {
 	// WorkDir is the directory RAFT will use to store config & snapshot
@@ -140,6 +153,7 @@ type Config struct {
 	BootstrapExpect int
 
 	// ConsistencyWaitTimeout is the duration we will wait for a schema version to land on that node
+	// and the default bound on a follower's task-list query, including its leader lookup.
 	ConsistencyWaitTimeout time.Duration
 	// NodeSelector is the memberlist interface to RAFT
 	NodeSelector cluster.NodeSelector
@@ -153,14 +167,11 @@ type Config struct {
 	DB schema.Indexer
 	// Parser parses class field after deserialization
 	Parser schema.Parser
-	// LoadLegacySchema is responsible for loading old schema from boltDB
-	LoadLegacySchema schema.LoadLegacySchema
+	// RetirePreRaftSchema renames schema.db, which RAFT replaced. Without RAFT state it reports unmigrated instead
+	// while the file holds classes of a pre-v1.25 release, which this release no longer migrates.
+	RetirePreRaftSchema func(hasRaftState bool) (unmigrated bool, err error)
 	// IsLocalHost only required when running Weaviate from the console in localhost
 	IsLocalHost bool
-
-	// SentryEnabled configures the sentry integration to add internal middlewares to rpc client/server to set spans &
-	// capture traces
-	SentryEnabled bool
 
 	// TelemetryEnabled reports whether telemetry is enabled on this node.
 	TelemetryEnabled bool
@@ -173,21 +184,31 @@ type Config struct {
 	// WARNING: This should be run on *actual* one node cluster only.
 	ForceOneNodeRecovery bool
 
+	// RaftAuthSecret authenticates connections on both Raft ports. When it is
+	// empty, raft auth is off.
+	RaftAuthSecret string
+	// RaftAuthEnforce makes this node enforce raft auth while it is true and
+	// a secret is set. The guard reads it on every connection, so a change
+	// from the runtime overrides file applies without a restart.
+	RaftAuthEnforce *runtime.DynamicValue[bool]
+
 	// SelfRecoveryEnabled defers a wiped joiner's DB load to the join barrier so missing shards re-hydrate instead of materialising empty.
 	SelfRecoveryEnabled bool
 
 	// WipedJoinerBarrierTimeout bounds the no-progress wait; 0 ⇒ wipedJoinerNoProgressTimeout.
 	WipedJoinerBarrierTimeout time.Duration
 
-	// 	AuthzController to manage RBAC commands and apply it to casbin
-	AuthzController authorization.Controller
-	AuthNConfig     config.Authentication
-	RBAC            *rbac.Manager
+	AuthNConfig config.Authentication
+	RBAC        *rbac.Manager
 
 	DynamicUserController *apikey.DBUser
 
 	NamespacesController *usecasesNamespaces.Controller
 	NamespacesEnabled    bool
+
+	// Replication bounds the home-node lists Raft.AddNamespace and
+	// Raft.UpdateNamespace propose.
+	Replication entreplication.GlobalConfig
 
 	// ReplicaCopier copies shard replicas between nodes
 	ReplicaCopier replicationTypes.ReplicaCopier
@@ -195,19 +216,12 @@ type Config struct {
 	// ReplicationEngineMaxWorkers is the maximum number of workers for the replication engine
 	ReplicationEngineMaxWorkers int
 
-	// DistributedTasks is the configuration for the distributed task manager.
-	DistributedTasks config.DistributedTasksConfig
-
-	// DistributedTaskCollectionExtractors are registered on the
-	// distributed-task Manager at FSM construction time, BEFORE RAFT
-	// replay runs, so the DELETE_CLASS cascade fires on catchup-replay
-	// (schemaOnly) apply too. Late post-construction registration would
-	// miss tasks resurrected by replay. See [distributedtask.CollectionExtractor]
-	// and weaviate/0-weaviate-issues#231.
-	DistributedTaskCollectionExtractors map[string]distributedtask.CollectionExtractor
-	// DistributedTaskTargetVectorExtractors mirror the collection extractors for
-	// per-target cascade deletion (drop-vector marker introduction).
 	DistributedTaskTargetVectorExtractors map[string]distributedtask.TargetVectorExtractor
+	// DistributedTaskConflictDetectors and DistributedTaskSchemaMutationDetectors
+	// reach the Manager when NewFSM runs, before RAFT replay, like the
+	// extractors. See [distributedtask.ManagerParameters].
+	DistributedTaskConflictDetectors       map[string]distributedtask.ConflictDetector
+	DistributedTaskSchemaMutationDetectors map[string]distributedtask.SchemaMutationDetector
 
 	// DrainSleep is the time the node will wait for the cluster to process any ongoing
 	// operations before shutting down.
@@ -217,8 +231,13 @@ type Config struct {
 	// unlimited), enforced pre-commit on the leader.
 	MaxTenantsPerCollection *runtime.DynamicValue[int]
 
+	// MaxCollections caps collections per namespace, or in total on a
+	// non-namespaced cluster (nil/negative = unlimited), enforced pre-commit on
+	// the leader.
+	MaxCollections *runtime.DynamicValue[int]
+
 	// UsageLimitsErrorMessage (USAGE_LIMITS_ERROR_MESSAGE) is rendered into the
-	// tenant-cap rejection, matching the handler fast-path.
+	// tenant-cap and collection-cap rejections, matching the handler fast-path.
 	UsageLimitsErrorMessage *runtime.DynamicValue[string]
 
 	// Replica-movement cleanup knobs. The sweeper re-reads them every tick, so
@@ -227,6 +246,17 @@ type Config struct {
 	ReplicaMovementCleanupMaxAge           *runtime.DynamicValue[time.Duration]
 	ReplicaMovementCleanupInterval         *runtime.DynamicValue[time.Duration]
 	ReplicaMovementCleanupIncludeCancelled *runtime.DynamicValue[bool]
+
+	// The rebalance planner plans only when both flags are on. It reads them
+	// each time a pass decides whether to plan. A pass starts on a wake, or
+	// resyncInterval (wl/rebalance) after the last pass, so a change takes
+	// effect without a restart.
+	ReplicaMovementEnabled  *runtime.DynamicValue[bool]
+	ReplicaRebalanceEnabled *runtime.DynamicValue[bool]
+
+	// NewRebalancePlanner builds the rebalance planner. It is nil on a node
+	// that may not run the planner, and such a node completes no planning run.
+	NewRebalancePlanner func(RebalancePlannerDeps) (RebalancePlanner, error)
 
 	// DBLoadProgress reports local shard-loading progress (loaded,
 	// total) while the DB is being restored on startup.
@@ -264,6 +294,14 @@ type Store struct {
 	// closed by watchWipedJoiner on exit; Close waits on it so shutdown can't race a reload.
 	wipedJoinerDone chan struct{}
 
+	// backupPrincipalMigrationMu is held for a whole migrateBackupPrincipalGrants
+	// call, so the loop and a role write cannot both propose.
+	backupPrincipalMigrationMu sync.Mutex
+	// Close closes backupPrincipalMigrationStop to end the loop Open starts.
+	// The loop closes backupPrincipalMigrationDone on exit.
+	backupPrincipalMigrationStop chan struct{}
+	backupPrincipalMigrationDone chan struct{}
+
 	// raft implementation from external library
 	// raft is atomically published: Open assigns it while concurrently-served RPCs (JoinPeer/Leader) read it.
 	raft          atomic.Pointer[raft.Raft]
@@ -279,6 +317,7 @@ type Store struct {
 	// lock-free reader can peek it.
 	fsmCatchUpMu    sync.Mutex
 	fsmCaughtUpTerm atomic.Uint64
+	catchUpRunning  atomic.Bool
 
 	// raft snapshot store
 	snapshotStore *raft.FileSnapshotStore
@@ -322,21 +361,49 @@ type Store struct {
 
 	// tenantAddLocks serializes AddTenants per class on the leader so the
 	// pre-commit tenant-cap check cannot race the apply that increments the count.
-	tenantAddLocks *entsync.KeyLocker
+	tenantAddLocks *evictingKeyRWLocker
 
-	// authZController is the authz controller for the store
-	authZController authorization.Controller
+	// collectionAddLocks serializes AddClass per namespace on the leader so the
+	// pre-commit collection-cap check cannot race the apply that increments the
+	// count.
+	collectionAddLocks *entsync.KeyLocker
+
+	// homeNodesLocks orders an UPDATE_NAMESPACE on the leader against the class
+	// and tenant commands in its namespace that lockHomeNodes lists, so each
+	// pre-commit check reads the other's applied outcome.
+	homeNodesLocks *evictingKeyRWLocker
+
+	// propertyAddLocks serializes AddProperty per class on the leader so the
+	// case-variant check in [schema.SchemaManager.PreApplyFilter] sees every
+	// earlier add already applied.
+	propertyAddLocks *evictingKeyRWLocker
+
+	taskMovementLocks *evictingKeyRWLocker
 
 	metrics *storeMetrics
 
 	// clusterID is the stable UUID committed once per cluster lifetime via raft.
 	clusterID atomic.Pointer[string]
+
+	// authGuard enforces raft auth on both Raft ports. It is never nil; with
+	// no secret configured it is disabled.
+	authGuard *raftauth.Guard
+	// authProbe runs the raft auth handshake against the node whose Raft
+	// address is raftAddr, accepting only the node nodeID.
+	authProbe func(ctx context.Context, nodeID, raftAddr string) error
 }
 
 // storeMetrics exposes RAFT store related prometheus metrics
 type storeMetrics struct {
-	applyDuration prometheus.Histogram
+	applyDuration *prometheus.HistogramVec
 	applyFailures prometheus.Counter
+
+	// waitForIndex times every wait for a schema version, by outcome.
+	waitForIndex *prometheus.HistogramVec
+
+	// waitForIndexGap is how many entries short a wait was when it gave up: a couple points at
+	// something other than lag, thousands at a node still catching up.
+	waitForIndexGap prometheus.Histogram
 
 	// raftLastAppliedIndex represents current applied index of a raft cluster in local node.
 	// This includes every commands including config changes
@@ -360,12 +427,14 @@ type storeMetrics struct {
 func newStoreMetrics(nodeID string, reg prometheus.Registerer) *storeMetrics {
 	r := promauto.With(reg)
 	return &storeMetrics{
-		applyDuration: r.NewHistogram(prometheus.HistogramOpts{
+		applyDuration: r.NewHistogramVec(prometheus.HistogramOpts{
 			Name:        "weaviate_cluster_store_fsm_apply_duration_seconds",
-			Help:        "Time to apply cluster store FSM state in local node",
+			Help:        "Time to apply cluster store FSM state in local node, by command type",
 			ConstLabels: prometheus.Labels{"nodeID": nodeID},
-			Buckets:     prometheus.ExponentialBuckets(0.001, 5, 5), // 1ms, 5ms, 25ms, 125ms, 625ms
-		}),
+			// The first five bounds are the original ones, kept so history still compares.
+			// The rest reach past a second, which the old cap could not.
+			Buckets: []float64{0.001, 0.005, 0.025, 0.125, 0.625, 2.5, 10, 30, 60},
+		}, []string{"cmd_type"}),
 		applyFailures: r.NewCounter(prometheus.CounterOpts{
 			Name:        "weaviate_cluster_store_fsm_apply_failures_total",
 			Help:        "Total failure count of cluster store FSM state apply in local node",
@@ -391,41 +460,57 @@ func newStoreMetrics(nodeID string, reg prometheus.Registerer) *storeMetrics {
 			Help:        "Catch-up barriers issued by this node after winning an election",
 			ConstLabels: prometheus.Labels{"nodeID": nodeID},
 		}),
+		waitForIndex: r.NewHistogramVec(prometheus.HistogramOpts{
+			Name:        "weaviate_cluster_store_wait_for_index_duration_seconds",
+			Help:        "Time spent waiting for the local FSM to reach a schema version, by outcome",
+			ConstLabels: prometheus.Labels{"nodeID": nodeID},
+			Buckets: []float64{
+				0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25, 60,
+			},
+		}, []string{"outcome"}),
+		waitForIndexGap: r.NewHistogram(prometheus.HistogramOpts{
+			Name:        "weaviate_cluster_store_wait_for_index_gap_entries",
+			Help:        "Entries still missing when a wait for a schema version gave up",
+			ConstLabels: prometheus.Labels{"nodeID": nodeID},
+			Buckets:     []float64{1, 2, 5, 10, 25, 50, 100, 500, 1000, 5000, 10000, 100000},
+		}),
 	}
 }
 
-func NewFSM(cfg Config, authZController authorization.Controller, reg prometheus.Registerer) Store {
-	schemaManager := schema.NewSchemaManager(cfg.NodeID, cfg.DB, cfg.Parser, reg, cfg.Logger)
+func NewFSM(cfg Config, reg prometheus.Registerer) Store {
+	schemaManager := schema.NewSchemaManager(cfg.NodeID, cfg.DB, cfg.Parser, cfg.NamespacesController, reg, cfg.Logger)
 	schemaManager.SetMetadataOnly(cfg.MetadataOnlyVoters)
+	schemaManager.SetMinimumFactor(cfg.Replication.MinimumFactor)
 	replicationManager := replication.NewManager(schemaManager.NewSchemaReader(), cfg.NodeSelector, reg)
+	replicationManager.SetNamespaces(cfg.NamespacesController)
 	schemaManager.SetReplicationFSM(replicationManager.GetReplicationFSM())
+	errTemplate := func() string { return "" }
+	if t := cfg.UsageLimitsErrorMessage; t != nil {
+		errTemplate = t.Get
+	}
 	if dv := cfg.MaxTenantsPerCollection; dv != nil {
-		errTemplate := func() string { return "" }
-		if t := cfg.UsageLimitsErrorMessage; t != nil {
-			errTemplate = t.Get
-		}
 		schemaManager.SetTenantLimit(dv.Get, errTemplate)
+	}
+	// Guarded: a nil DynamicValue's Get returns 0, which would cap at zero.
+	if dv := cfg.MaxCollections; dv != nil {
+		schemaManager.SetCollectionLimit(dv.Get, errTemplate)
 	}
 
 	// Two-way wiring: mutation-guard (prevents schema↔reindex races) and
 	// cascade-delete (weaviate/0-weaviate-issues#231).
+	schemaReader := schemaManager.NewSchemaReader()
 	distributedTasksManager := distributedtask.NewManager(distributedtask.ManagerParameters{
-		Clock:            clockwork.NewRealClock(),
-		CompletedTaskTTL: cfg.DistributedTasks.CompletedTaskTTL,
-		Logger:           cfg.Logger,
+		Logger:                  cfg.Logger,
+		ConflictDetectors:       cfg.DistributedTaskConflictDetectors,
+		SchemaMutationDetectors: cfg.DistributedTaskSchemaMutationDetectors,
+		ReadOnlyClass: func(collection string) *models.Class {
+			return schemaReader.ReadOnlyVersionedClass(collection).Class
+		},
 	})
 
 	schemaManager.SetMutationGuard(distributedTasksManager)
 	schemaManager.SetDistributedTaskManager(distributedTasksManager)
 
-	// Register collection extractors BEFORE RAFT.Apply replay can fire.
-	// The DELETE_CLASS cascade lives in updateSchema (runs even on
-	// schemaOnly replay), but with no extractor registered for the
-	// reindex namespace the cascade is a no-op and the resurrected task
-	// records survive. weaviate/0-weaviate-issues#231.
-	for namespace, extractor := range cfg.DistributedTaskCollectionExtractors {
-		distributedTasksManager.RegisterCollectionExtractor(namespace, extractor)
-	}
 	for namespace, extractor := range cfg.DistributedTaskTargetVectorExtractors {
 		distributedTasksManager.RegisterTargetVectorExtractor(namespace, extractor)
 	}
@@ -454,14 +539,18 @@ func NewFSM(cfg Config, authZController authorization.Controller, reg prometheus
 			LocalAddress:       net.JoinHostPort(cfg.Host, fmt.Sprintf("%d", cfg.RaftPort)),
 		}),
 		schemaManager:           schemaManager,
-		tenantAddLocks:          entsync.NewKeyLocker(),
-		authZController:         authZController,
+		tenantAddLocks:          newEvictingKeyRWLocker(),
+		collectionAddLocks:      entsync.NewKeyLocker(),
+		homeNodesLocks:          newEvictingKeyRWLocker(),
+		propertyAddLocks:        newEvictingKeyRWLocker(),
+		taskMovementLocks:       newEvictingKeyRWLocker(),
 		authZManager:            rbacRaft.NewManager(cfg.RBAC, cfg.AuthNConfig, cfg.Logger),
 		dynUserManager:          dynusers.NewManager(cfg.DynamicUserController, cfg.NamespacesController, cfg.NamespacesEnabled, cfg.Logger),
 		namespaceManager:        namespaces.NewManager(cfg.NamespacesController, NewSchemaNamespaceLister(schemaManager.NewSchemaReader()), dynusersLister, rbacLister, monitoring.GetMetrics(), cfg.Logger),
 		replicationManager:      replicationManager,
 		distributedTasksManager: distributedTasksManager,
 		metrics:                 newStoreMetrics(cfg.NodeID, reg),
+		authGuard:               raftauth.NewGuard(cfg.RaftAuthSecret, cfg.RaftAuthEnforce, cfg.NodeID, reg, cfg.Logger),
 	}
 }
 
@@ -477,34 +566,6 @@ func (st *Store) SetDistributedTaskSchedulerNotifier(notifier distributedtask.Sc
 	st.distributedTasksManager.SetSchedulerNotifier(notifier)
 }
 
-// SetDistributedTaskConflictDetectors installs the per-namespace
-// conflict-detection hooks on the distributed task FSM Manager. Called
-// once at startup from MakeAppState. See
-// [distributedtask.ConflictDetector] for the contract.
-func (st *Store) SetDistributedTaskConflictDetectors(detectors map[string]distributedtask.ConflictDetector) {
-	st.distributedTasksManager.SetConflictDetectors(detectors)
-}
-
-// SetDistributedTaskSchemaMutationDetectors installs the per-namespace
-// detectors consulted from the schema FSM's UpdateProperty apply path
-// via the Manager's CheckPropertyUpdate method. Called once at startup
-// from MakeAppState, after the providers exist. See
-// [distributedtask.SchemaMutationDetector] for the FSM-determinism
-// contract and motivating failure mode.
-func (st *Store) SetDistributedTaskSchemaMutationDetectors(detectors map[string]distributedtask.SchemaMutationDetector) {
-	st.distributedTasksManager.SetSchemaMutationDetectors(detectors)
-}
-
-// LocalUnrecognizedDistributedTasks backs
-// [distributedtask.LocalTaskInspector] on [Raft].
-func (st *Store) LocalUnrecognizedDistributedTasks() map[string][]*distributedtask.Task {
-	return st.distributedTasksManager.LocalUnrecognizedDistributedTasks()
-}
-
-// LocalDistributedTasks reads the task map this node has applied, with no
-// leader round-trip. [Raft.LocalDistributedTasks] exposes it to the
-// index-status read; callers that decide a mutation want the leader-routed
-// [Raft.ListDistributedTasks] instead.
 func (st *Store) LocalDistributedTasks() map[string][]*distributedtask.Task {
 	return st.distributedTasksManager.LocalDistributedTasks()
 }
@@ -516,6 +577,10 @@ func (st *Store) ForceSnapshot() error {
 		return fmt.Errorf("raft not initialised")
 	}
 	return rn.Snapshot().Error()
+}
+
+func (st *Store) LocalTaskStatuses(namespace, shard string) []distributedtask.TaskStatusEntry {
+	return st.distributedTasksManager.LocalTaskStatuses(namespace, shard)
 }
 
 // lastIndex returns the last index in stable storage,
@@ -548,6 +613,15 @@ func (st *Store) Open(ctx context.Context) (err error) {
 	}
 
 	li := st.lastIndex()
+	if st.cfg.RetirePreRaftSchema != nil {
+		unmigrated, err := st.cfg.RetirePreRaftSchema(li > 0)
+		if err != nil {
+			return fmt.Errorf("check for a pre-v1.25 schema: %w", err)
+		}
+		if unmigrated {
+			return ErrPreRaftSchema
+		}
+	}
 	st.lastAppliedIndexToDB.Store(li)
 	st.startedWithoutRaftState.Store(li == 0) // before NewRaft: the Restore reload runs inside it
 	st.metrics.fsmStartupAppliedIndex.Set(float64(li))
@@ -559,6 +633,7 @@ func (st *Store) Open(ctx context.Context) (err error) {
 		"name":                 st.cfg.NodeID,
 		"metadata_only_voters": st.cfg.MetadataOnlyVoters,
 	}).Info("construct a new raft node")
+	st.schemaManager.SetShouldLogSlowApply(st.shouldLogSlowApply)
 	rn, err := raft.NewRaft(st.raftConfig(), st, st.logCache, st.logStore, st.snapshotStore, st.raftTransport)
 	if err != nil {
 		return fmt.Errorf("raft.NewRaft %v %w", st.raftTransport.LocalAddr(), err)
@@ -600,11 +675,13 @@ func (st *Store) Open(ctx context.Context) (err error) {
 
 	st.electIfSoleVoter(st.raft.Load())
 
-	// There's no hard limit on the migration, so it should take as long as necessary.
-	// However, we believe that 1 day should be more than sufficient.
-	f := func() { st.onLeaderFound(time.Hour * 24) }
-	enterrors.GoWrapper(f, st.log)
-	st.schemaManager.SetShouldLogSlowApply(st.shouldLogSlowApply)
+	enterrors.GoWrapper(st.onLeaderFound, st.log)
+	st.backupPrincipalMigrationStop = make(chan struct{})
+	st.backupPrincipalMigrationDone = make(chan struct{})
+	enterrors.GoWrapper(func() {
+		defer close(st.backupPrincipalMigrationDone)
+		st.backupPrincipalMigrationLoop(st.backupPrincipalMigrationStop)
+	}, st.log)
 	return nil
 }
 
@@ -640,7 +717,15 @@ func (st *Store) init() error {
 	}
 
 	bindAddress := net.JoinHostPort(st.cfg.BindAddr, fmt.Sprintf("%d", st.cfg.RaftPort))
-	st.raftTransport, err = st.raftResolver.NewTCPTransport(bindAddress, tcpAddr, tcpMaxPool, tcpTimeout, st.log)
+	// A node with no secret runs raft's own transport, so it runs no raft
+	// auth code on this port. That transport fails a TLS dial as an unknown
+	// RPC type and closes it, and a dialler holding the secret that does not
+	// enforce then redials in plaintext.
+	if st.authGuard.Enabled() {
+		st.raftTransport, err = raftauth.NewTransport(st.authGuard, bindAddress, tcpAddr, st.raftResolver, tcpMaxPool, tcpTimeout, st.log)
+	} else {
+		st.raftTransport, err = st.raftResolver.NewTCPTransport(bindAddress, tcpAddr, tcpMaxPool, tcpTimeout, st.log)
+	}
 	if err != nil {
 		return fmt.Errorf("raft transport address=%v tcpAddress=%v maxPool=%v timeOut=%v: %w", bindAddress, tcpAddr, tcpMaxPool, tcpTimeout, err)
 	}
@@ -656,7 +741,7 @@ func (st *Store) init() error {
 }
 
 // onLeaderFound execute specific tasks when the leader is detected
-func (st *Store) onLeaderFound(timeout time.Duration) {
+func (st *Store) onLeaderFound() {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for range t.C {
@@ -670,43 +755,6 @@ func (st *Store) onLeaderFound(timeout time.Duration) {
 			continue
 		}
 
-		// migrate from old non raft schema to the new schema
-		migrate := func() error {
-			legacySchema, err := st.cfg.LoadLegacySchema()
-			if err != nil {
-				return fmt.Errorf("load schema: %w", err)
-			}
-
-			// If the legacy schema is empty we can abort early
-			if len(legacySchema) == 0 {
-				st.log.Info("legacy schema is empty, nothing to migrate")
-				return nil
-			}
-
-			// serialize snapshot
-			b, c, err := schema.LegacySnapshot(st.cfg.NodeID, legacySchema)
-			if err != nil {
-				return fmt.Errorf("create snapshot: %w", err)
-			}
-			rn := st.raft.Load()
-			b.Index = rn.LastIndex()
-			b.Term = 1
-			if err := rn.Restore(b, c, timeout); err != nil {
-				return fmt.Errorf("raft restore: %w", err)
-			}
-			return nil
-		}
-
-		// Only leader can restore the old schema
-		if st.IsLeader() && st.schemaManager.NewSchemaReader().Len() == 0 && st.cfg.LoadLegacySchema != nil {
-			st.log.Info("starting migration from old schema")
-			if err := migrate(); err != nil {
-				st.log.WithError(err).Error("migrate from old schema")
-			} else {
-				st.log.Info("migration from the old schema has been successfully completed")
-			}
-		}
-
 		if st.IsLeader() {
 			st.maybeCommitClusterID()
 		}
@@ -718,6 +766,10 @@ func (st *Store) onLeaderFound(timeout time.Duration) {
 func (st *Store) Close(ctx context.Context) error {
 	if !st.open.Load() {
 		return nil
+	}
+
+	if st.backupPrincipalMigrationStop != nil {
+		close(st.backupPrincipalMigrationStop)
 	}
 
 	// transfer leadership: it stops accepting client requests, ensures
@@ -757,6 +809,14 @@ func (st *Store) Close(ctx context.Context) error {
 		case <-st.wipedJoinerDone:
 		case <-ctx.Done():
 			st.log.Warnf("wiped-joiner watcher still running at shutdown deadline; proceeding: %v", ctx.Err())
+		}
+	}
+	// This wait comes after raft shutdown. The shutdown makes any execute call the loop is blocked in fail with ErrRaftShutdown.
+	if st.backupPrincipalMigrationDone != nil {
+		select {
+		case <-st.backupPrincipalMigrationDone:
+		case <-ctx.Done():
+			st.log.Warnf("backup principal migration loop still running at shutdown deadline; proceeding: %v", ctx.Err())
 		}
 	}
 
@@ -873,22 +933,61 @@ func (st *Store) trackDBLoadProgress() func() {
 	return func() { close(done) }
 }
 
+// Outcomes of a wait for a schema version, as the waitForIndex label.
+const (
+	waitOutcomeImmediate = "immediate"
+	waitOutcomeCaughtUp  = "caught_up"
+	waitOutcomeDeadline  = "deadline"
+	waitOutcomeCanceled  = "canceled"
+	// waitOutcomeWithinApply counts waits refused because they ran inside the apply loop.
+	waitOutcomeWithinApply = "within_apply"
+)
+
 // WaitForAppliedIndex waits until the update with the given version is propagated to this follower node
 func (st *Store) WaitForAppliedIndex(ctx context.Context, period time.Duration, version uint64) error {
-	if idx := st.lastAppliedIndex.Load(); idx >= version {
+	start := time.Now()
+	outcome := waitOutcomeDeadline
+	defer func() {
+		st.metrics.waitForIndex.WithLabelValues(outcome).Observe(time.Since(start).Seconds())
+	}()
+
+	idx := st.lastAppliedIndex.Load()
+	if idx >= version {
+		outcome = waitOutcomeImmediate
 		return nil
+	}
+	if types.IsWithinApply(ctx) {
+		outcome = waitOutcomeWithinApply
+		st.log.WithFields(logrus.Fields{
+			"action": "wait_for_applied_index",
+			"got":    idx,
+			"want":   version,
+		}).Errorf("refused a wait for version %d inside the raft apply loop: it would block the loop until the wait times out", version)
+		return fmt.Errorf("%w: version got=%d want=%d", types.ErrWaitWithinApply, idx, version)
 	}
 	ctx, cancel := context.WithTimeout(ctx, st.cfg.ConsistencyWaitTimeout)
 	defer cancel()
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()
-	var idx uint64
 	for {
 		select {
 		case <-ctx.Done():
+			// Re-read rather than trust the last tick: the FSM can advance in the gap before the
+			// deadline, and reporting that stale value records too large a gap and fails a wait
+			// that has in fact caught up.
+			if idx = st.lastAppliedIndex.Load(); idx >= version {
+				outcome = waitOutcomeCaughtUp
+				return nil
+			}
+			if errors.Is(ctx.Err(), context.Canceled) {
+				outcome = waitOutcomeCanceled
+				return fmt.Errorf("%w: version got=%d  want=%d", ctx.Err(), idx, version)
+			}
+			st.metrics.waitForIndexGap.Observe(float64(version - idx))
 			return fmt.Errorf("%w: version got=%d  want=%d", types.ErrDeadlineExceeded, idx, version)
 		case <-ticker.C:
 			if idx = st.lastAppliedIndex.Load(); idx >= version {
+				outcome = waitOutcomeCaughtUp
 				return nil
 			} else {
 				st.log.WithFields(logrus.Fields{
@@ -1371,7 +1470,9 @@ func (st *Store) FSMHasCaughtUp() bool {
 	return st.lastAppliedIndex.Load() >= st.lastAppliedIndexToDB.Load()
 }
 
-// shouldLogSlowApply: ready and past FSM catch-up; followers log too — a recovering follower's stalled apply loop is what operators must see.
+// shouldLogSlowApply reports whether slow RAFT apply diagnostics should be emitted. Not gated on
+// leadership: a follower's apply loop is serial too, and it is the follower that rejects a read
+// for a version it has not reached.
 func (st *Store) shouldLogSlowApply() bool {
 	return st.Ready() && st.FSMHasCaughtUp()
 }
@@ -1446,7 +1547,7 @@ func (st *Store) recoverSingleNode(force bool) error {
 	recoveryConfig.DB = nil
 	// we don't use actual registry here, because we don't want to register metrics, it's already registered
 	// in actually FSM and this is FSM is temporary for recovery.
-	tempFSM := NewFSM(recoveryConfig, st.authZController, prometheus.NewPedanticRegistry())
+	tempFSM := NewFSM(recoveryConfig, prometheus.NewPedanticRegistry())
 	if err := raft.RecoverCluster(st.raftConfig(),
 		&tempFSM,
 		st.logCache,
@@ -1574,4 +1675,83 @@ func (st *Store) maybeCommitClusterID() {
 	if _, err := st.Execute(applyReq); err != nil {
 		st.log.WithFields(logrus.Fields{"cluster_id": id}).Warnf("commit cluster-id set command: %v", err)
 	}
+}
+
+// backupPrincipalMigrationLoop runs migrateBackupPrincipalGrants every
+// backupPrincipalMigrationInterval until stop closes. It keeps running after a
+// migration, because a roles restore can drop the marker.
+func (st *Store) backupPrincipalMigrationLoop(stop <-chan struct{}) {
+	t := time.NewTicker(backupPrincipalMigrationInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		if _, err := st.migrateBackupPrincipalGrants(); err != nil {
+			st.log.WithField("action", "backup_principal_migration").Warnf("migrate backup principal grants, retrying in %s: %v", backupPrincipalMigrationInterval, err)
+		}
+	}
+}
+
+// migrateBackupPrincipalGrants acts only on the leader, and only when the
+// store lacks the conv.BackupPrincipalsMigratedRole marker. It proposes one
+// roles upsert. The upsert gives each custom role the two wildcards its
+// backups collections grants derive, backups/users/* and backups/roles/*.
+// It also writes the marker. Every released binary applies an entry of this
+// shape: an upsert at RBACLatestCommandPolicyVersion without RoleCreation.
+// proposed reports whether an entry was committed.
+//
+// Execute calls it before a role upsert, permission removal or role delete
+// while the marker is absent. It commits its entry through the unexported
+// execute, which skips that check.
+//
+// cfg.RBAC is nil only for a Store built without an RBAC manager, as tests
+// build it. Production sets it whether or not RBAC is enabled
+// (configureAuthorizer), so a cluster with RBAC disabled also proposes the
+// entry.
+func (st *Store) migrateBackupPrincipalGrants() (proposed bool, err error) {
+	st.backupPrincipalMigrationMu.Lock()
+	defer st.backupPrincipalMigrationMu.Unlock()
+
+	if st.cfg.RBAC == nil || !st.IsLeader() {
+		return false, nil
+	}
+	// The marker check reads the applied state, which can lag this leader's log.
+	if err := st.waitLeaderFSMCaughtUp(); err != nil {
+		return false, err
+	}
+	migrated, err := st.cfg.RBAC.BackupPrincipalsMigrated()
+	if err != nil {
+		return false, err
+	}
+	if migrated {
+		return false, nil
+	}
+
+	roles, err := st.cfg.RBAC.BackupPrincipalMigration()
+	if err != nil {
+		return false, err
+	}
+	// admitPropose rejects the whole entry if any role's namespace is not
+	// active. Such roles are left out and stay without the wildcards.
+	for name := range roles {
+		if err := usecasesNamespaces.RequireActive(st.namespaceManager, namespacing.NamespaceFromQualified(name)); err != nil {
+			st.log.WithField("action", "backup_principal_migration").WithField("role", name).
+				Warnf("skipping role whose namespace is not active: %v", err)
+			delete(roles, name)
+		}
+	}
+
+	subCmd, err := json.Marshal(&api.CreateRolesRequest{Roles: roles, Version: api.RBACLatestCommandPolicyVersion})
+	if err != nil {
+		return false, fmt.Errorf("marshal upsert-roles subcommand: %w", err)
+	}
+	if _, err := st.execute(&api.ApplyRequest{Type: api.ApplyRequest_TYPE_UPSERT_ROLES_PERMISSIONS, SubCommand: subCmd}); err != nil {
+		return false, fmt.Errorf("commit backup principal migration: %w", err)
+	}
+	st.log.WithField("action", "backup_principal_migration").WithField("roles", len(roles)-1).
+		Info("gave custom roles holding a backups collections grant the backups users and roles wildcards")
+	return true, nil
 }

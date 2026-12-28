@@ -27,7 +27,9 @@ func TestSimHashTest(t *testing.T) {
 	}
 
 	encoder := NewMuveraEncoder(config, nil)
-	encoder.InitEncoder(64)
+	if err := encoder.InitEncoder(64); err != nil {
+		t.Fatal(err)
+	}
 
 	// Test case 1: Similar vectors should produce similar hashes
 	vec1 := make([]float32, encoder.config.Dimensions)

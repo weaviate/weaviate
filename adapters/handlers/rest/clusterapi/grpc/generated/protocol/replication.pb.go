@@ -1164,6 +1164,7 @@ type FetchObjectRequest struct {
 	Index         string                 `protobuf:"bytes,1,opt,name=index,proto3" json:"index,omitempty"`
 	Shard         string                 `protobuf:"bytes,2,opt,name=shard,proto3" json:"shard,omitempty"`
 	Uuid          string                 `protobuf:"bytes,3,opt,name=uuid,proto3" json:"uuid,omitempty"`
+	SchemaVersion uint64                 `protobuf:"varint,4,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1219,6 +1220,13 @@ func (x *FetchObjectRequest) GetUuid() string {
 	return ""
 }
 
+func (x *FetchObjectRequest) GetSchemaVersion() uint64 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
 // FetchObjectResponse carries the replica as opaque binary (Replica.MarshalBinary).
 type FetchObjectResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1270,6 +1278,7 @@ type FetchObjectsRequest struct {
 	Index         string                 `protobuf:"bytes,1,opt,name=index,proto3" json:"index,omitempty"`
 	Shard         string                 `protobuf:"bytes,2,opt,name=shard,proto3" json:"shard,omitempty"`
 	Uuids         []string               `protobuf:"bytes,3,rep,name=uuids,proto3" json:"uuids,omitempty"`
+	SchemaVersion uint64                 `protobuf:"varint,4,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1325,6 +1334,13 @@ func (x *FetchObjectsRequest) GetUuids() []string {
 	return nil
 }
 
+func (x *FetchObjectsRequest) GetSchemaVersion() uint64 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
 // FetchObjectsResponse carries replicas as opaque binary (Replicas.MarshalBinary).
 type FetchObjectsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1376,6 +1392,7 @@ type DigestObjectsRequest struct {
 	Index         string                 `protobuf:"bytes,1,opt,name=index,proto3" json:"index,omitempty"`
 	Shard         string                 `protobuf:"bytes,2,opt,name=shard,proto3" json:"shard,omitempty"`
 	Ids           []string               `protobuf:"bytes,3,rep,name=ids,proto3" json:"ids,omitempty"`
+	SchemaVersion uint64                 `protobuf:"varint,4,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1431,6 +1448,13 @@ func (x *DigestObjectsRequest) GetIds() []string {
 	return nil
 }
 
+func (x *DigestObjectsRequest) GetSchemaVersion() uint64 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
 type DigestObjectsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Digests       []*RepairResponse      `protobuf:"bytes,1,rep,name=digests,proto3" json:"digests,omitempty"`
@@ -1484,6 +1508,7 @@ type DigestObjectsInRangeRequest struct {
 	FinalUuid      string                 `protobuf:"bytes,4,opt,name=final_uuid,json=finalUuid,proto3" json:"final_uuid,omitempty"`
 	Limit          int32                  `protobuf:"varint,5,opt,name=limit,proto3" json:"limit,omitempty"`
 	AcceptEncoding uint32                 `protobuf:"varint,6,opt,name=accept_encoding,json=acceptEncoding,proto3" json:"accept_encoding,omitempty"` // response encoding the sender accepts; servers only emit 1 when asked
+	SchemaVersion  uint64                 `protobuf:"varint,7,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -1556,6 +1581,13 @@ func (x *DigestObjectsInRangeRequest) GetLimit() int32 {
 func (x *DigestObjectsInRangeRequest) GetAcceptEncoding() uint32 {
 	if x != nil {
 		return x.AcceptEncoding
+	}
+	return 0
+}
+
+func (x *DigestObjectsInRangeRequest) GetSchemaVersion() uint64 {
+	if x != nil {
+		return x.SchemaVersion
 	}
 	return 0
 }
@@ -3034,25 +3066,28 @@ const file_protocol_replication_proto_rawDesc = "" +
 	"\n" +
 	"request_id\x18\x03 \x01(\tR\trequestId\"N\n" +
 	"\rAbortResponse\x12=\n" +
-	"\bresponse\x18\x01 \x01(\v2!.clusterapi.SimpleReplicaResponseR\bresponse\"T\n" +
+	"\bresponse\x18\x01 \x01(\v2!.clusterapi.SimpleReplicaResponseR\bresponse\"{\n" +
 	"\x12FetchObjectRequest\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\tR\x05index\x12\x14\n" +
 	"\x05shard\x18\x02 \x01(\tR\x05shard\x12\x12\n" +
-	"\x04uuid\x18\x03 \x01(\tR\x04uuid\"8\n" +
+	"\x04uuid\x18\x03 \x01(\tR\x04uuid\x12%\n" +
+	"\x0eschema_version\x18\x04 \x01(\x04R\rschemaVersion\"8\n" +
 	"\x13FetchObjectResponse\x12!\n" +
-	"\freplica_data\x18\x01 \x01(\fR\vreplicaData\"W\n" +
+	"\freplica_data\x18\x01 \x01(\fR\vreplicaData\"~\n" +
 	"\x13FetchObjectsRequest\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\tR\x05index\x12\x14\n" +
 	"\x05shard\x18\x02 \x01(\tR\x05shard\x12\x14\n" +
-	"\x05uuids\x18\x03 \x03(\tR\x05uuids\";\n" +
+	"\x05uuids\x18\x03 \x03(\tR\x05uuids\x12%\n" +
+	"\x0eschema_version\x18\x04 \x01(\x04R\rschemaVersion\";\n" +
 	"\x14FetchObjectsResponse\x12#\n" +
-	"\rreplicas_data\x18\x01 \x01(\fR\freplicasData\"T\n" +
+	"\rreplicas_data\x18\x01 \x01(\fR\freplicasData\"{\n" +
 	"\x14DigestObjectsRequest\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\tR\x05index\x12\x14\n" +
 	"\x05shard\x18\x02 \x01(\tR\x05shard\x12\x10\n" +
-	"\x03ids\x18\x03 \x03(\tR\x03ids\"M\n" +
+	"\x03ids\x18\x03 \x03(\tR\x03ids\x12%\n" +
+	"\x0eschema_version\x18\x04 \x01(\x04R\rschemaVersion\"M\n" +
 	"\x15DigestObjectsResponse\x124\n" +
-	"\adigests\x18\x01 \x03(\v2\x1a.clusterapi.RepairResponseR\adigests\"\xca\x01\n" +
+	"\adigests\x18\x01 \x03(\v2\x1a.clusterapi.RepairResponseR\adigests\"\xf1\x01\n" +
 	"\x1bDigestObjectsInRangeRequest\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\tR\x05index\x12\x14\n" +
 	"\x05shard\x18\x02 \x01(\tR\x05shard\x12!\n" +
@@ -3060,7 +3095,8 @@ const file_protocol_replication_proto_rawDesc = "" +
 	"\n" +
 	"final_uuid\x18\x04 \x01(\tR\tfinalUuid\x12\x14\n" +
 	"\x05limit\x18\x05 \x01(\x05R\x05limit\x12'\n" +
-	"\x0faccept_encoding\x18\x06 \x01(\rR\x0eacceptEncoding\"\x97\x01\n" +
+	"\x0faccept_encoding\x18\x06 \x01(\rR\x0eacceptEncoding\x12%\n" +
+	"\x0eschema_version\x18\a \x01(\x04R\rschemaVersion\"\x97\x01\n" +
 	"\x1cDigestObjectsInRangeResponse\x124\n" +
 	"\adigests\x18\x01 \x03(\v2\x1a.clusterapi.RepairResponseR\adigests\x12%\n" +
 	"\x0edigests_packed\x18\x02 \x01(\fR\rdigestsPacked\x12\x1a\n" +

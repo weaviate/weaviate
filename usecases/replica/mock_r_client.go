@@ -330,9 +330,9 @@ func (_c *MockRClient_DeleteAsyncCheckpoint_Call) RunAndReturn(run func(context.
 	return _c
 }
 
-// DigestObjects provides a mock function with given fields: ctx, host, index, shard, ids, numRetries
-func (_m *MockRClient) DigestObjects(ctx context.Context, host string, index string, shard string, ids []strfmt.UUID, numRetries int) ([]types.RepairResponse, error) {
-	ret := _m.Called(ctx, host, index, shard, ids, numRetries)
+// DigestObjects provides a mock function with given fields: ctx, host, index, shard, ids, numRetries, schemaVersion
+func (_m *MockRClient) DigestObjects(ctx context.Context, host string, index string, shard string, ids []strfmt.UUID, numRetries int, schemaVersion uint64) ([]types.RepairResponse, error) {
+	ret := _m.Called(ctx, host, index, shard, ids, numRetries, schemaVersion)
 
 	if len(ret) == 0 {
 		panic("no return value specified for DigestObjects")
@@ -340,19 +340,19 @@ func (_m *MockRClient) DigestObjects(ctx context.Context, host string, index str
 
 	var r0 []types.RepairResponse
 	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, []strfmt.UUID, int) ([]types.RepairResponse, error)); ok {
-		return rf(ctx, host, index, shard, ids, numRetries)
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, []strfmt.UUID, int, uint64) ([]types.RepairResponse, error)); ok {
+		return rf(ctx, host, index, shard, ids, numRetries, schemaVersion)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, []strfmt.UUID, int) []types.RepairResponse); ok {
-		r0 = rf(ctx, host, index, shard, ids, numRetries)
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, []strfmt.UUID, int, uint64) []types.RepairResponse); ok {
+		r0 = rf(ctx, host, index, shard, ids, numRetries, schemaVersion)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]types.RepairResponse)
 		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, string, string, string, []strfmt.UUID, int) error); ok {
-		r1 = rf(ctx, host, index, shard, ids, numRetries)
+	if rf, ok := ret.Get(1).(func(context.Context, string, string, string, []strfmt.UUID, int, uint64) error); ok {
+		r1 = rf(ctx, host, index, shard, ids, numRetries, schemaVersion)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -372,13 +372,14 @@ type MockRClient_DigestObjects_Call struct {
 //   - shard string
 //   - ids []strfmt.UUID
 //   - numRetries int
-func (_e *MockRClient_Expecter) DigestObjects(ctx interface{}, host interface{}, index interface{}, shard interface{}, ids interface{}, numRetries interface{}) *MockRClient_DigestObjects_Call {
-	return &MockRClient_DigestObjects_Call{Call: _e.mock.On("DigestObjects", ctx, host, index, shard, ids, numRetries)}
+//   - schemaVersion uint64
+func (_e *MockRClient_Expecter) DigestObjects(ctx interface{}, host interface{}, index interface{}, shard interface{}, ids interface{}, numRetries interface{}, schemaVersion interface{}) *MockRClient_DigestObjects_Call {
+	return &MockRClient_DigestObjects_Call{Call: _e.mock.On("DigestObjects", ctx, host, index, shard, ids, numRetries, schemaVersion)}
 }
 
-func (_c *MockRClient_DigestObjects_Call) Run(run func(ctx context.Context, host string, index string, shard string, ids []strfmt.UUID, numRetries int)) *MockRClient_DigestObjects_Call {
+func (_c *MockRClient_DigestObjects_Call) Run(run func(ctx context.Context, host string, index string, shard string, ids []strfmt.UUID, numRetries int, schemaVersion uint64)) *MockRClient_DigestObjects_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(string), args[4].([]strfmt.UUID), args[5].(int))
+		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(string), args[4].([]strfmt.UUID), args[5].(int), args[6].(uint64))
 	})
 	return _c
 }
@@ -388,14 +389,14 @@ func (_c *MockRClient_DigestObjects_Call) Return(_a0 []types.RepairResponse, _a1
 	return _c
 }
 
-func (_c *MockRClient_DigestObjects_Call) RunAndReturn(run func(context.Context, string, string, string, []strfmt.UUID, int) ([]types.RepairResponse, error)) *MockRClient_DigestObjects_Call {
+func (_c *MockRClient_DigestObjects_Call) RunAndReturn(run func(context.Context, string, string, string, []strfmt.UUID, int, uint64) ([]types.RepairResponse, error)) *MockRClient_DigestObjects_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
-// DigestObjectsInRange provides a mock function with given fields: ctx, host, index, shard, initialUUID, finalUUID, limit
-func (_m *MockRClient) DigestObjectsInRange(ctx context.Context, host string, index string, shard string, initialUUID strfmt.UUID, finalUUID strfmt.UUID, limit int) ([]types.RepairDigest, error) {
-	ret := _m.Called(ctx, host, index, shard, initialUUID, finalUUID, limit)
+// DigestObjectsInRange provides a mock function with given fields: ctx, host, index, shard, initialUUID, finalUUID, limit, schemaVersion
+func (_m *MockRClient) DigestObjectsInRange(ctx context.Context, host string, index string, shard string, initialUUID strfmt.UUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64) ([]types.RepairDigest, error) {
+	ret := _m.Called(ctx, host, index, shard, initialUUID, finalUUID, limit, schemaVersion)
 
 	if len(ret) == 0 {
 		panic("no return value specified for DigestObjectsInRange")
@@ -403,19 +404,19 @@ func (_m *MockRClient) DigestObjectsInRange(ctx context.Context, host string, in
 
 	var r0 []types.RepairDigest
 	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, strfmt.UUID, strfmt.UUID, int) ([]types.RepairDigest, error)); ok {
-		return rf(ctx, host, index, shard, initialUUID, finalUUID, limit)
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, strfmt.UUID, strfmt.UUID, int, uint64) ([]types.RepairDigest, error)); ok {
+		return rf(ctx, host, index, shard, initialUUID, finalUUID, limit, schemaVersion)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, strfmt.UUID, strfmt.UUID, int) []types.RepairDigest); ok {
-		r0 = rf(ctx, host, index, shard, initialUUID, finalUUID, limit)
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, strfmt.UUID, strfmt.UUID, int, uint64) []types.RepairDigest); ok {
+		r0 = rf(ctx, host, index, shard, initialUUID, finalUUID, limit, schemaVersion)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]types.RepairDigest)
 		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, string, string, string, strfmt.UUID, strfmt.UUID, int) error); ok {
-		r1 = rf(ctx, host, index, shard, initialUUID, finalUUID, limit)
+	if rf, ok := ret.Get(1).(func(context.Context, string, string, string, strfmt.UUID, strfmt.UUID, int, uint64) error); ok {
+		r1 = rf(ctx, host, index, shard, initialUUID, finalUUID, limit, schemaVersion)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -436,13 +437,14 @@ type MockRClient_DigestObjectsInRange_Call struct {
 //   - initialUUID strfmt.UUID
 //   - finalUUID strfmt.UUID
 //   - limit int
-func (_e *MockRClient_Expecter) DigestObjectsInRange(ctx interface{}, host interface{}, index interface{}, shard interface{}, initialUUID interface{}, finalUUID interface{}, limit interface{}) *MockRClient_DigestObjectsInRange_Call {
-	return &MockRClient_DigestObjectsInRange_Call{Call: _e.mock.On("DigestObjectsInRange", ctx, host, index, shard, initialUUID, finalUUID, limit)}
+//   - schemaVersion uint64
+func (_e *MockRClient_Expecter) DigestObjectsInRange(ctx interface{}, host interface{}, index interface{}, shard interface{}, initialUUID interface{}, finalUUID interface{}, limit interface{}, schemaVersion interface{}) *MockRClient_DigestObjectsInRange_Call {
+	return &MockRClient_DigestObjectsInRange_Call{Call: _e.mock.On("DigestObjectsInRange", ctx, host, index, shard, initialUUID, finalUUID, limit, schemaVersion)}
 }
 
-func (_c *MockRClient_DigestObjectsInRange_Call) Run(run func(ctx context.Context, host string, index string, shard string, initialUUID strfmt.UUID, finalUUID strfmt.UUID, limit int)) *MockRClient_DigestObjectsInRange_Call {
+func (_c *MockRClient_DigestObjectsInRange_Call) Run(run func(ctx context.Context, host string, index string, shard string, initialUUID strfmt.UUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64)) *MockRClient_DigestObjectsInRange_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(string), args[4].(strfmt.UUID), args[5].(strfmt.UUID), args[6].(int))
+		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(string), args[4].(strfmt.UUID), args[5].(strfmt.UUID), args[6].(int), args[7].(uint64))
 	})
 	return _c
 }
@@ -452,14 +454,14 @@ func (_c *MockRClient_DigestObjectsInRange_Call) Return(_a0 []types.RepairDigest
 	return _c
 }
 
-func (_c *MockRClient_DigestObjectsInRange_Call) RunAndReturn(run func(context.Context, string, string, string, strfmt.UUID, strfmt.UUID, int) ([]types.RepairDigest, error)) *MockRClient_DigestObjectsInRange_Call {
+func (_c *MockRClient_DigestObjectsInRange_Call) RunAndReturn(run func(context.Context, string, string, string, strfmt.UUID, strfmt.UUID, int, uint64) ([]types.RepairDigest, error)) *MockRClient_DigestObjectsInRange_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
-// FetchObject provides a mock function with given fields: _a0, host, index, shard, id, props, _a6, numRetries
-func (_m *MockRClient) FetchObject(_a0 context.Context, host string, index string, shard string, id strfmt.UUID, props search.SelectProperties, _a6 additional.Properties, numRetries int) (Replica, error) {
-	ret := _m.Called(_a0, host, index, shard, id, props, _a6, numRetries)
+// FetchObject provides a mock function with given fields: _a0, host, index, shard, id, props, _a6, numRetries, schemaVersion
+func (_m *MockRClient) FetchObject(_a0 context.Context, host string, index string, shard string, id strfmt.UUID, props search.SelectProperties, _a6 additional.Properties, numRetries int, schemaVersion uint64) (Replica, error) {
+	ret := _m.Called(_a0, host, index, shard, id, props, _a6, numRetries, schemaVersion)
 
 	if len(ret) == 0 {
 		panic("no return value specified for FetchObject")
@@ -467,17 +469,17 @@ func (_m *MockRClient) FetchObject(_a0 context.Context, host string, index strin
 
 	var r0 Replica
 	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, strfmt.UUID, search.SelectProperties, additional.Properties, int) (Replica, error)); ok {
-		return rf(_a0, host, index, shard, id, props, _a6, numRetries)
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, strfmt.UUID, search.SelectProperties, additional.Properties, int, uint64) (Replica, error)); ok {
+		return rf(_a0, host, index, shard, id, props, _a6, numRetries, schemaVersion)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, strfmt.UUID, search.SelectProperties, additional.Properties, int) Replica); ok {
-		r0 = rf(_a0, host, index, shard, id, props, _a6, numRetries)
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, strfmt.UUID, search.SelectProperties, additional.Properties, int, uint64) Replica); ok {
+		r0 = rf(_a0, host, index, shard, id, props, _a6, numRetries, schemaVersion)
 	} else {
 		r0 = ret.Get(0).(Replica)
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, string, string, string, strfmt.UUID, search.SelectProperties, additional.Properties, int) error); ok {
-		r1 = rf(_a0, host, index, shard, id, props, _a6, numRetries)
+	if rf, ok := ret.Get(1).(func(context.Context, string, string, string, strfmt.UUID, search.SelectProperties, additional.Properties, int, uint64) error); ok {
+		r1 = rf(_a0, host, index, shard, id, props, _a6, numRetries, schemaVersion)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -499,13 +501,14 @@ type MockRClient_FetchObject_Call struct {
 //   - props search.SelectProperties
 //   - _a6 additional.Properties
 //   - numRetries int
-func (_e *MockRClient_Expecter) FetchObject(_a0 interface{}, host interface{}, index interface{}, shard interface{}, id interface{}, props interface{}, _a6 interface{}, numRetries interface{}) *MockRClient_FetchObject_Call {
-	return &MockRClient_FetchObject_Call{Call: _e.mock.On("FetchObject", _a0, host, index, shard, id, props, _a6, numRetries)}
+//   - schemaVersion uint64
+func (_e *MockRClient_Expecter) FetchObject(_a0 interface{}, host interface{}, index interface{}, shard interface{}, id interface{}, props interface{}, _a6 interface{}, numRetries interface{}, schemaVersion interface{}) *MockRClient_FetchObject_Call {
+	return &MockRClient_FetchObject_Call{Call: _e.mock.On("FetchObject", _a0, host, index, shard, id, props, _a6, numRetries, schemaVersion)}
 }
 
-func (_c *MockRClient_FetchObject_Call) Run(run func(_a0 context.Context, host string, index string, shard string, id strfmt.UUID, props search.SelectProperties, _a6 additional.Properties, numRetries int)) *MockRClient_FetchObject_Call {
+func (_c *MockRClient_FetchObject_Call) Run(run func(_a0 context.Context, host string, index string, shard string, id strfmt.UUID, props search.SelectProperties, _a6 additional.Properties, numRetries int, schemaVersion uint64)) *MockRClient_FetchObject_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(string), args[4].(strfmt.UUID), args[5].(search.SelectProperties), args[6].(additional.Properties), args[7].(int))
+		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(string), args[4].(strfmt.UUID), args[5].(search.SelectProperties), args[6].(additional.Properties), args[7].(int), args[8].(uint64))
 	})
 	return _c
 }
@@ -515,14 +518,14 @@ func (_c *MockRClient_FetchObject_Call) Return(_a0 Replica, _a1 error) *MockRCli
 	return _c
 }
 
-func (_c *MockRClient_FetchObject_Call) RunAndReturn(run func(context.Context, string, string, string, strfmt.UUID, search.SelectProperties, additional.Properties, int) (Replica, error)) *MockRClient_FetchObject_Call {
+func (_c *MockRClient_FetchObject_Call) RunAndReturn(run func(context.Context, string, string, string, strfmt.UUID, search.SelectProperties, additional.Properties, int, uint64) (Replica, error)) *MockRClient_FetchObject_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
-// FetchObjects provides a mock function with given fields: _a0, host, index, shard, ids
-func (_m *MockRClient) FetchObjects(_a0 context.Context, host string, index string, shard string, ids []strfmt.UUID) ([]Replica, error) {
-	ret := _m.Called(_a0, host, index, shard, ids)
+// FetchObjects provides a mock function with given fields: _a0, host, index, shard, ids, schemaVersion
+func (_m *MockRClient) FetchObjects(_a0 context.Context, host string, index string, shard string, ids []strfmt.UUID, schemaVersion uint64) ([]Replica, error) {
+	ret := _m.Called(_a0, host, index, shard, ids, schemaVersion)
 
 	if len(ret) == 0 {
 		panic("no return value specified for FetchObjects")
@@ -530,19 +533,19 @@ func (_m *MockRClient) FetchObjects(_a0 context.Context, host string, index stri
 
 	var r0 []Replica
 	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, []strfmt.UUID) ([]Replica, error)); ok {
-		return rf(_a0, host, index, shard, ids)
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, []strfmt.UUID, uint64) ([]Replica, error)); ok {
+		return rf(_a0, host, index, shard, ids, schemaVersion)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, []strfmt.UUID) []Replica); ok {
-		r0 = rf(_a0, host, index, shard, ids)
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, []strfmt.UUID, uint64) []Replica); ok {
+		r0 = rf(_a0, host, index, shard, ids, schemaVersion)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]Replica)
 		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, string, string, string, []strfmt.UUID) error); ok {
-		r1 = rf(_a0, host, index, shard, ids)
+	if rf, ok := ret.Get(1).(func(context.Context, string, string, string, []strfmt.UUID, uint64) error); ok {
+		r1 = rf(_a0, host, index, shard, ids, schemaVersion)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -561,13 +564,14 @@ type MockRClient_FetchObjects_Call struct {
 //   - index string
 //   - shard string
 //   - ids []strfmt.UUID
-func (_e *MockRClient_Expecter) FetchObjects(_a0 interface{}, host interface{}, index interface{}, shard interface{}, ids interface{}) *MockRClient_FetchObjects_Call {
-	return &MockRClient_FetchObjects_Call{Call: _e.mock.On("FetchObjects", _a0, host, index, shard, ids)}
+//   - schemaVersion uint64
+func (_e *MockRClient_Expecter) FetchObjects(_a0 interface{}, host interface{}, index interface{}, shard interface{}, ids interface{}, schemaVersion interface{}) *MockRClient_FetchObjects_Call {
+	return &MockRClient_FetchObjects_Call{Call: _e.mock.On("FetchObjects", _a0, host, index, shard, ids, schemaVersion)}
 }
 
-func (_c *MockRClient_FetchObjects_Call) Run(run func(_a0 context.Context, host string, index string, shard string, ids []strfmt.UUID)) *MockRClient_FetchObjects_Call {
+func (_c *MockRClient_FetchObjects_Call) Run(run func(_a0 context.Context, host string, index string, shard string, ids []strfmt.UUID, schemaVersion uint64)) *MockRClient_FetchObjects_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(string), args[4].([]strfmt.UUID))
+		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(string), args[4].([]strfmt.UUID), args[5].(uint64))
 	})
 	return _c
 }
@@ -577,7 +581,7 @@ func (_c *MockRClient_FetchObjects_Call) Return(_a0 []Replica, _a1 error) *MockR
 	return _c
 }
 
-func (_c *MockRClient_FetchObjects_Call) RunAndReturn(run func(context.Context, string, string, string, []strfmt.UUID) ([]Replica, error)) *MockRClient_FetchObjects_Call {
+func (_c *MockRClient_FetchObjects_Call) RunAndReturn(run func(context.Context, string, string, string, []strfmt.UUID, uint64) ([]Replica, error)) *MockRClient_FetchObjects_Call {
 	_c.Call.Return(run)
 	return _c
 }

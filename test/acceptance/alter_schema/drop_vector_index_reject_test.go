@@ -130,9 +130,7 @@ func testRejectNoneVectorIndexType() func(t *testing.T) {
 			}
 
 			t.Run("create class", func(t *testing.T) {
-				createParams := clschema.NewSchemaObjectsCreateParams().WithObjectClass(cls)
-				resp, err := helper.Client(t).Schema.SchemaObjectsCreate(createParams, nil)
-				helper.AssertRequestOk(t, resp, err, nil)
+				createClassHoldingDropMarker(t, cls)
 			})
 
 			t.Run("drop vector index", func(t *testing.T) {

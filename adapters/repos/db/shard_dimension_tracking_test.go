@@ -124,7 +124,7 @@ func Benchmark_Migration(b *testing.B) {
 			fmt.Printf("Added vectors, now migrating\n")
 
 			repo.config.TrackVectorDimensions = true
-			require.NoError(b, repo.GetIndex("Test").ForEachShard(func(_ string, shard ShardLike) error {
+			require.NoError(b, repo.GetIndex(context.Background(), "Test").ForEachShard(func(_ string, shard ShardLike) error {
 				if lazy, ok := shard.(*LazyLoadShard); ok {
 					loaded, _, err := lazy.loadIfCold(context.TODO())
 					if err != nil {
@@ -346,7 +346,7 @@ func Test_DimensionTracking(t *testing.T) {
 	})
 
 	t.Run("verify dimensions after initial import", func(t *testing.T) {
-		idx := repo.GetIndex("Test")
+		idx := repo.GetIndex(context.Background(), "Test")
 		idx.ForEachShard(func(name string, shard ShardLike) error {
 			dim, err := shard.Dimensions(context.Background(), "")
 			assert.NoError(t, err)
@@ -373,7 +373,7 @@ func Test_DimensionTracking(t *testing.T) {
 	})
 
 	t.Run("verify dimensions after delete", func(t *testing.T) {
-		idx := repo.GetIndex("Test")
+		idx := repo.GetIndex(context.Background(), "Test")
 		idx.ForEachShard(func(name string, shard ShardLike) error {
 			dim, err := shard.Dimensions(context.Background(), "")
 			assert.NoError(t, err)
@@ -426,7 +426,7 @@ func Test_DimensionTracking(t *testing.T) {
 	})
 
 	t.Run("verify dimensions after first set of updates", func(t *testing.T) {
-		idx := repo.GetIndex("Test")
+		idx := repo.GetIndex(context.Background(), "Test")
 		idx.ForEachShard(func(name string, shard ShardLike) error {
 			dim, err := shard.Dimensions(context.Background(), "")
 			assert.NoError(t, err)
@@ -485,7 +485,7 @@ func Test_DimensionTracking(t *testing.T) {
 	})
 
 	t.Run("verify dimensions after more updates", func(t *testing.T) {
-		idx := repo.GetIndex("Test")
+		idx := repo.GetIndex(context.Background(), "Test")
 		idx.ForEachShard(func(name string, shard ShardLike) error {
 			dim, err := shard.Dimensions(context.Background(), "")
 			assert.NoError(t, err)
@@ -606,6 +606,8 @@ func TestTotalDimensionTrackingMetrics(t *testing.T) {
 		vectorConfig      func() enthnsw.UserConfig
 		namedVectorConfig func() enthnsw.UserConfig
 		multiVectorConfig func() enthnsw.UserConfig
+		// multiVecCardFn gives object i's token count; nil keeps the fixed multiVecCard
+		multiVecCardFn func(i int) int
 
 		expectDimensions float64
 		expectSegments   float64
@@ -707,6 +709,29 @@ func TestTotalDimensionTrackingMetrics(t *testing.T) {
 			},
 			expectSegments: (dimensionsPerVector / 8) * objectCount,
 		},
+		{
+			// differing token counts spread the objects over several dimensions rows
+			name:              "multi_varying_tokens",
+			multiVectorConfig: func() enthnsw.UserConfig { return enthnsw.NewDefaultUserConfig() },
+			multiVecCardFn:    func(i int) int { return 1 + i%4 },
+
+			// 100 objects hold 25 * (1+2+3+4) = 250 token vectors
+			expectDimensions: 250 * dimensionsPerVector,
+		},
+		{
+			// MUVERA does not change the stored vectors
+			name: "multi_muvera_varying_tokens",
+			multiVectorConfig: func() enthnsw.UserConfig {
+				cfg := enthnsw.NewDefaultUserConfig()
+				cfg.Multivector.MuveraConfig = enthnsw.MuveraConfig{
+					Enabled: true, KSim: 1, Repetitions: 2, DProjections: 5,
+				}
+				return cfg
+			},
+			multiVecCardFn: func(i int) int { return 1 + i%4 },
+
+			expectDimensions: 250 * dimensionsPerVector,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var (
@@ -740,7 +765,7 @@ func TestTotalDimensionTrackingMetrics(t *testing.T) {
 
 			if tt.multiVectorConfig != nil {
 				config := tt.multiVectorConfig()
-				config.Multivector = enthnsw.MultivectorConfig{Enabled: true}
+				config.Multivector.Enabled = true
 				class.VectorConfig[multiVectorName] = models.VectorConfig{
 					VectorIndexConfig: config,
 				}
@@ -761,7 +786,15 @@ func TestTotalDimensionTrackingMetrics(t *testing.T) {
 							Class: tt.name,
 							ID:    intToUUID(i),
 						}
-						err := db.PutObject(context.Background(), obj, legacyVec, namedVecs, multiVecs, nil, 0)
+						objMultiVecs := multiVecs
+						if tt.multiVecCardFn != nil {
+							objMultiVecs = map[string][][]float32{}
+							for range tt.multiVecCardFn(i) {
+								objMultiVecs[multiVectorName] = append(objMultiVecs[multiVectorName],
+									randVector(dimensionsPerVector))
+							}
+						}
+						err := db.PutObject(context.Background(), obj, legacyVec, namedVecs, objMultiVecs, nil, 0)
 						require.Nil(t, err)
 					}
 					publishVectorMetricsFromDB(t, db)
@@ -793,7 +826,7 @@ func TestTotalDimensionTrackingMetrics(t *testing.T) {
 			assertTotalMetrics(0, 0)
 			insertData()
 			assertTotalMetrics(tt.expectDimensions, tt.expectSegments)
-			err := db.GetIndex(schema.ClassName(class.Class)).drop()
+			err := db.GetIndex(context.Background(), schema.ClassName(class.Class)).drop()
 			require.NoError(t, err)
 			require.NoError(t, db.DeleteIndex(schema.ClassName(class.Class)))
 			assertTotalMetrics(0, 0)

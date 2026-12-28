@@ -204,7 +204,7 @@ func TestDropOrphanedClassNeverTouchesALiveClassOfDifferentCase(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, collided)
 
-	require.Same(t, liveIdx, db.GetIndex(schema.ClassName(live)), "live index was unloaded")
+	require.Same(t, liveIdx, db.GetIndex(context.Background(), schema.ClassName(live)), "live index was unloaded")
 	require.Never(t, func() bool {
 		_, err := os.Stat(dir)
 		return os.IsNotExist(err)
@@ -227,8 +227,8 @@ func TestMigratorDropOrphanedClassSkipsCloudForALiveClassOfDifferentCase(t *test
 	require.NoError(t, m.DropOrphanedClass(context.Background(), orphan, true))
 }
 
-// GetIndex retries a miss for ~150ms, which every real orphan hits: one lookup
-// per orphan, or a sweep over thousands of them stalls startup.
+// Every real orphan misses the index lookup: one lookup per orphan, and none that
+// waits, or a sweep over thousands of them stalls startup.
 func TestMigratorDropOrphanedClassLooksUpTheIndexOnce(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	db := &DB{config: Config{RootPath: t.TempDir()}, logger: logger, indices: map[string]*Index{}}
@@ -260,7 +260,7 @@ func TestDropClassNeverTouchesALiveClassOfDifferentCase(t *testing.T) {
 
 	require.NoError(t, m.DropClass(context.Background(), other, true))
 
-	require.Same(t, liveIdx, db.GetIndex(schema.ClassName(live)), "live index was unloaded")
+	require.Same(t, liveIdx, db.GetIndex(context.Background(), schema.ClassName(live)), "live index was unloaded")
 	_, err := os.Stat(dir)
 	require.NoError(t, err, "live class directory was removed")
 }

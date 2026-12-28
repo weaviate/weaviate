@@ -226,6 +226,7 @@ type hnsw struct {
 	multivector       atomic.Bool
 	muvera            atomic.Bool
 	muveraEncoder     *multivector.MuveraEncoder
+	muveraInitErr     error // written once under trackMuveraOnce
 	docIDVectors      map[uint64][]uint64
 	vecIDcounter      uint64
 	maxDocID          uint64
@@ -265,10 +266,9 @@ type CommitLogger interface {
 	AddTombstone(nodeid uint64) error
 	RemoveTombstone(nodeid uint64) error
 	DeleteNode(nodeid uint64) error
-	ClearLinks(nodeid uint64) error
 	ClearLinksAtLevel(nodeid uint64, level uint16) error
 	Reset() error
-	Drop(ctx context.Context, keepFiles bool) error
+	Drop(ctx context.Context) error
 	Flush() error
 	Shutdown(ctx context.Context) error
 	RootPath() string
@@ -328,6 +328,11 @@ func New(cfg Config, uc ent.UserConfig,
 	// index_id before anything is built from cfg.Logger (cache, compressors):
 	// a centroid graph or geo index inherits its owner's id and must override it
 	cfg.Logger = common.LoggerOrDiscard(cfg.Logger).WithField("index_id", cfg.ID)
+
+	if err := ent.ValidateUpperBounds(uc, nil); err != nil {
+		cfg.Logger.WithField("action", "hnsw_load_config").
+			Warnf("config exceeds the allowed bounds; the index will load, but searches and inserts may exhaust memory: %v", err)
+	}
 
 	if cfg.AllocChecker == nil {
 		// Insert paths call CheckAlloc unconditionally; a caller that does not
@@ -829,12 +834,12 @@ func (h *hnsw) docIDVectorExists(id uint64) bool {
 // Drop stops the index exactly as Shutdown does, then removes the commit log's
 // files. Dropping before stopping would leave the maintenance cycles and the
 // tombstone cleanup running against state being torn down underneath them.
-func (h *hnsw) Drop(ctx context.Context, keepFiles bool) error {
+func (h *hnsw) Drop(ctx context.Context) error {
 	if err := h.Shutdown(ctx); err != nil {
 		return errors.Wrap(err, "hnsw drop")
 	}
 
-	if err := h.commitLog.Drop(ctx, keepFiles); err != nil {
+	if err := h.commitLog.Drop(ctx); err != nil {
 		return errors.Wrap(err, "commit log drop")
 	}
 
@@ -848,8 +853,9 @@ func (h *hnsw) Shutdown(ctx context.Context) error {
 	h.compressWg.Wait()
 
 	ec := errorcompounder.New()
-	ec.AddWrapf(h.commitLog.Shutdown(ctx), "shutdown commit log")
+	// a tombstone cleanup cycle writes to the commit log, so it stops before the log closes
 	ec.AddWrapf(h.tombstoneCleanupCallbackCtrl.Unregister(ctx), "unregister tombstone cleanup cycle")
+	ec.AddWrapf(h.commitLog.Shutdown(ctx), "shutdown commit log")
 
 	// release the vectors even if the steps above failed, otherwise a failed
 	// teardown keeps the whole cache in memory
@@ -1191,7 +1197,7 @@ func (h *hnsw) Stats() (*HnswStats, error) {
 			}
 			node.Lock()
 			defer node.Unlock()
-			l := int(node.level)
+			l := node.levelNoLock()
 			if l == 0 && node.connections.Layers() == 0 {
 				return
 			}

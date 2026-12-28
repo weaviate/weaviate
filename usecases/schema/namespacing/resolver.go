@@ -12,6 +12,7 @@
 package namespacing
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/go-openapi/strfmt"
@@ -55,15 +56,35 @@ func StripQualification(name string) string {
 	return name
 }
 
+// IsClassified reports whether principal carries exactly one of a namespace and
+// the global-operator flag. Callers apply it only on namespace-enabled clusters,
+// where every authenticated principal must satisfy it.
+func IsClassified(principal *models.Principal) bool {
+	return principal != nil && (principal.Namespace != "") != principal.IsGlobalOperator
+}
+
 // ConfinedNamespace returns the namespace a caller's RBAC reads and writes are
-// confined to, or "" when the caller is unconfined: nil, a global operator, or
-// namespace-less. An operator is unconfined even if a namespace were ever set on
-// it, so the confine decision and the read-strip decision share one predicate.
+// confined to, or "" when the caller is nil, a global operator whatever its
+// namespace, or namespace-less. On a namespace-enabled cluster, "" for a non-nil
+// caller means a global operator only because the caller already passed IsClassified.
 func ConfinedNamespace(principal *models.Principal) string {
 	if principal == nil || principal.IsGlobalOperator {
 		return ""
 	}
 	return principal.Namespace
+}
+
+// KeepOwnNamespace returns a new slice of the items in a confined principal's
+// namespace, dropping unnamespaced ones, so a listing's RBAC filter sees only
+// the caller's own entries. An unconfined principal gets items itself.
+func KeepOwnNamespace[T any](principal *models.Principal, items []T, namespaceOf func(T) string) []T {
+	ns := ConfinedNamespace(principal)
+	if ns == "" {
+		return items
+	}
+	return slices.DeleteFunc(slices.Clone(items), func(item T) bool {
+		return namespaceOf(item) != ns
+	})
 }
 
 // QualifyRefTarget normalises a cross-reference target. Refs can't cross
@@ -77,6 +98,7 @@ func ConfinedNamespace(principal *models.Principal) string {
 // Rejects with `<name> is not a valid class name`:
 //   - any prefix from a namespaced principal (resolver adds it for them)
 //   - a prefix naming a different namespace from sourceClass
+//   - an empty target, or a prefix with no class after it
 //
 // NS-disabled: pass-through. Centralises the policy shared by
 // every reference write and by QualifyPropertyDataTypes. Callers handle an
@@ -94,14 +116,17 @@ func QualifyRefTarget(principal *models.Principal, q Qualifier, sourceClass, tar
 	return q.QualifyRefTarget(sourceClass, target)
 }
 
-// QualifyUserIDForLookup returns the storage key for a user lookup —
-// raw passthrough for NS-disabled / global principals, prepended with
-// principal.Namespace for a namespaced principal.
-func QualifyUserIDForLookup(principal *models.Principal, namespacesEnabled bool, raw string) string {
+// QualifyUserIDForLookup returns raw prefixed with a namespaced principal's
+// namespace, and raw unchanged otherwise. It refuses a ':' in a namespaced
+// principal's raw ID, since no user ID inside a namespace holds one.
+func QualifyUserIDForLookup(principal *models.Principal, namespacesEnabled bool, raw string) (string, error) {
 	if !namespacesEnabled || ConfinedNamespace(principal) == "" {
-		return raw
+		return raw, nil
 	}
-	return QualifiedName(principal.Namespace, raw)
+	if err := ValidateNamespacePrefix(principal, namespacesEnabled, raw, "user"); err != nil {
+		return "", err
+	}
+	return QualifiedName(principal.Namespace, raw), nil
 }
 
 // Resolve is the read-side entry point used everywhere a user-supplied

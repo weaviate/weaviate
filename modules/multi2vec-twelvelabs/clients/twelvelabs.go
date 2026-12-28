@@ -25,6 +25,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/multi2vec-twelvelabs/ent"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
@@ -87,7 +88,8 @@ func (v *vectorizer) vectorize(ctx context.Context,
 	texts, images []string, cfg moduletools.ClassConfig,
 ) (*modulecomponents.VectorizationCLIPResult[[]float32], error) {
 	settings := ent.NewClassSettings(cfg)
-	baseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Twelvelabs-Baseurl", settings.BaseURL())
+	baseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Twelvelabs-Baseurl", "", settings.BaseURL(),
+		"X-Twelvelabs-Api-Key")
 	if err != nil {
 		return nil, err
 	}
@@ -164,6 +166,11 @@ func (v *vectorizer) doEmbed(ctx context.Context, baseURL, model string,
 	if err != nil {
 		return nil, errors.Wrap(err, "TwelveLabs API Key")
 	}
+	url := fmt.Sprintf("%s/embed", baseURL)
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Twelvelabs-Api-Key", url,
+		[]string{v.apiKey}, ent.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
@@ -177,7 +184,6 @@ func (v *vectorizer) doEmbed(ctx context.Context, baseURL, model string,
 		return nil, errors.Wrap(err, "close multipart writer")
 	}
 
-	url := fmt.Sprintf("%s/embed", baseURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
 	if err != nil {
 		return nil, errors.Wrap(err, "create POST request")
@@ -221,7 +227,7 @@ func (v *vectorizer) getApiKey(ctx context.Context) (string, error) {
 	if v.apiKey != "" {
 		return v.apiKey, nil
 	}
-	return "", errors.New("no api key found " +
+	return "", enterrors.NewErrModulePrecondition(errors.New("no api key found " +
 		"neither in request header: X-TwelveLabs-Api-Key " +
-		"nor in environment variable under TWELVELABS_APIKEY")
+		"nor in environment variable under TWELVELABS_APIKEY"))
 }
