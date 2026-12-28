@@ -13,6 +13,7 @@ package db
 
 import (
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -40,22 +41,32 @@ func TestShardVersioner_ClosesItsFile(t *testing.T) {
 
 func TestShardVersioner_SyncsAVersionItWrites(t *testing.T) {
 	tests := []struct {
-		name        string
-		existing    []byte
-		dataPresent bool
-		version     uint16
-		synced      int
+		name         string
+		existing     []byte
+		dataPresent  bool
+		failedBefore bool
+		version      uint16
+		synced       int
 	}{
 		{name: "a new shard", version: ShardCodeBaseVersion, synced: 1},
 		{name: "a shard built before the versioner", dataPresent: true, version: 1, synced: 1},
 		{name: "an empty file a crash left", existing: []byte{}, version: ShardCodeBaseVersion, synced: 1},
 		{name: "a stored version is only read", existing: binary.LittleEndian.AppendUint16(nil, ShardCodeBaseVersion), dataPresent: true, version: ShardCodeBaseVersion},
+		{name: "a retry after a failed sync", failedBefore: true, version: ShardCodeBaseVersion, synced: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			versionPath := filepath.Join(t.TempDir(), "version")
 			if tc.existing != nil {
 				require.NoError(t, os.WriteFile(versionPath, tc.existing, 0o644))
+			}
+			if tc.failedBefore {
+				require.Error(t, (&shardVersioner{}).init(versionPath, tc.dataPresent, func(*os.File) error {
+					return errors.New("sync failed")
+				}))
+				entries, err := os.ReadDir(filepath.Dir(versionPath))
+				require.NoError(t, err)
+				require.Empty(t, entries, "a version that failed to sync must not be published")
 			}
 			synced := 0
 			sv := &shardVersioner{}
