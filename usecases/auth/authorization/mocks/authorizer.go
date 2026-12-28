@@ -16,6 +16,7 @@ import (
 	"fmt"
 
 	models "github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 )
 
@@ -37,6 +38,9 @@ type AuthZReq struct {
 	// Class is the class argument AuthorizeAndRequireActiveNamespace received,
 	// empty for the other methods.
 	Class string
+	// Cover is whether AuthorizeAndRequireActiveNamespace's ctx asked for
+	// authorization.WithCover.
+	Cover bool
 }
 
 type FakeAuthorizer struct {
@@ -111,6 +115,7 @@ func (a *FakeAuthorizer) AuthorizeAndRequireActiveNamespace(ctx context.Context,
 	return a.authorize(AuthZReq{
 		Principal: principal, Verb: verb, Resources: resources,
 		Method: MethodAuthorizeAndRequireActiveNamespace, Class: class,
+		Cover: authorization.IsCover(ctx),
 	})
 }
 
