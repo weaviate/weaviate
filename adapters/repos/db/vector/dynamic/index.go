@@ -692,7 +692,7 @@ func (dynamic *dynamic) Compressed() bool {
 	return dynamic.index.Compressed()
 }
 
-// TryCompressed is Compressed without waiting: ok is false while a shutdown, drop or upgrade holds the write lock.
+// TryCompressed is Compressed without waiting: ok is false while any writer holds or waits for the lock (shutdown, drop, DropTargetVector, config update, PostStartup, upgrade).
 func (dynamic *dynamic) TryCompressed() (compressed, ok bool) {
 	if !dynamic.TryRLock() {
 		return false, false

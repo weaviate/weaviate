@@ -22,7 +22,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/dynamic"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/loadlimiter"
@@ -32,6 +34,10 @@ import (
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
+
+var _ = func(cfg dynamic.Config, uc dynamicent.UserConfig, store *lsmkv.Store) (compressedNoWaiter, error) {
+	return dynamic.New(cfg, uc, store)
+}
 
 // compressedProbe runs onCompressed whenever a status read asks the index whether it is compressed.
 type compressedProbe struct {

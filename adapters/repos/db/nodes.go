@@ -329,38 +329,39 @@ func (i *Index) getShardsNodeStatus(ctx context.Context,
 	return totalCount, shardCount, nil
 }
 
-// shardNodeStatus reports one shard off the live *Shard in the map; it never waits on a shard lock or a load and never pins.
+// shardNodeStatus reports one shard from the loaded *Shard behind its map entry; it takes no create lock, load mutex or pin.
 func (i *Index) shardNodeStatus(ctx context.Context, name string, shard ShardLike,
 	replicationFactor, replicas int64,
 ) (status *models.NodeShardStatus, objectCount int64) {
-	for attempt := 1; ; {
-		report, target := i.nodeStatusShard(name, shard)
-		if target != nil {
-			if status, ok := i.loadedShardNodeStatus(ctx, name, target, replicationFactor, replicas); ok {
+	for attempt := 1; ; attempt++ {
+		entry, live := i.nodeStatusShard(name, shard)
+		// An unload still deciding moves its shut shard on to a teardown or back to open, so the read waits for that until cancelled.
+		for live != nil {
+			if status, ok := i.loadedShardNodeStatus(ctx, name, live, replicationFactor, replicas); ok {
 				return status, status.ObjectCount
 			}
-			if shutByDecidingUnload(report, target) {
-				runtime.Gosched()
-				continue
+			if ctx.Err() != nil || !shutByDecidingUnload(entry, live) {
+				break
 			}
+			runtime.Gosched()
+			entry, live = i.nodeStatusShard(name, shard)
 		}
 		// A reload clears the saved figures once it publishes, so a shard loaded meanwhile is resolved again.
-		status, stable := i.coldShardNodeStatus(name, report, replicationFactor, replicas)
+		status, stable := i.coldShardNodeStatus(name, entry, replicationFactor, replicas)
 		if stable || attempt == shardResolveAttempts {
 			return status, status.ObjectCount
 		}
-		attempt++
 	}
 }
 
 // shutByDecidingUnload reports a shard shut by an unload still deciding, whose phase moves to Tearing next or back to None on any other exit.
-func shutByDecidingUnload(report, target ShardLike) bool {
-	inner, isShard := target.(*Shard)
-	lazy, isLazy := asLazyLoadShard(report)
+func shutByDecidingUnload(entry, live ShardLike) bool {
+	inner, isShard := live.(*Shard)
+	lazy, isLazy := asLazyLoadShard(entry)
 	return isShard && isLazy && inner.shut.Load() && lazy.unloadPhase.Load() == unloadPhaseDeciding
 }
 
-// loadedShardNodeStatus reads a loaded shard without a lock or a pin; ok is false once its teardown or drop started.
+// loadedShardNodeStatus reads a loaded shard and takes no create lock, load mutex or pin; ok is false once its teardown or drop started.
 func (i *Index) loadedShardNodeStatus(ctx context.Context, name string, shard ShardLike,
 	replicationFactor, replicas int64,
 ) (status *models.NodeShardStatus, ok bool) {
@@ -404,41 +405,41 @@ func (i *Index) loadedShardNodeStatus(ctx context.Context, name string, shard Sh
 	return status, true
 }
 
-// coldShardNodeStatus reports an unloaded shard without a shard lock or a load; stable is false once it loaded since.
+// coldShardNodeStatus reports an unloaded shard and takes no create lock, load mutex or pin; stable is false if the shard loaded during the read.
 func (i *Index) coldShardNodeStatus(name string, shard ShardLike, replicationFactor, replicas int64,
 ) (status *models.NodeShardStatus, stable bool) {
-	// An idle-unloaded shard reports the count and compression a reload would; any other cold one reports neither.
-	var objectCount int64
-	var compressed bool
-	var vectorStatus storagestate.Status
-	lazy, isLazy := asLazyLoadShard(shard)
-	if isLazy {
-		// Read before the figures: a reload that clears it after leaves the shard published, never cold.
-		idle := lazy.idleUnloaded.Load()
-		// A shard gone from the map, as a removed tenant, no longer counts toward the node.
-		if i.shards.Load(name) == shard {
-			if count, ok := lazy.idleUnloadedCount(); ok {
-				objectCount = count
-			}
-			compressed = lazy.idleUnloadedCompressed()
-		}
-		vectorStatus = coldWrapperStatus(shard, lazy, idle)
-	} else {
-		vectorStatus = shard.GetStatus()
+	status = &models.NodeShardStatus{
+		Name:              name,
+		Class:             i.Config.ClassName.String(),
+		Loaded:            false,
+		ReplicationFactor: replicationFactor,
+		NumberOfReplicas:  replicas,
 	}
-	return &models.NodeShardStatus{
-		Name:                 name,
-		Class:                i.Config.ClassName.String(),
-		ObjectCount:          objectCount,
-		VectorIndexingStatus: vectorStatus.String(),
-		Compressed:           compressed,
-		Loaded:               false,
-		ReplicationFactor:    replicationFactor,
-		NumberOfReplicas:     replicas,
-	}, !isLazy || lazy.currentShard() == nil
+	cur := i.shards.Load(name)
+	if cur == nil {
+		// A removed shard is shut or being shut, and its accessors can wait on that, so none is called.
+		status.VectorIndexingStatus = storagestate.StatusShutdown.String()
+		return status, true
+	}
+	lazy, isLazy := asLazyLoadShard(shard)
+	if !isLazy {
+		status.VectorIndexingStatus = shard.GetStatus().String()
+		return status, true
+	}
+	// Read before the figures: a reload that clears it after leaves the shard published, never cold.
+	idle := lazy.idleUnloaded.Load()
+	// An idle-unloaded shard the map still holds reports the count and compression a reload would; any other reports neither.
+	if cur == shard {
+		if count, ok := lazy.idleUnloadedCount(); ok {
+			status.ObjectCount = count
+		}
+		status.Compressed = lazy.idleUnloadedCompressed()
+	}
+	status.VectorIndexingStatus = coldWrapperStatus(shard, lazy, idle).String()
+	return status, lazy.currentShard() == nil
 }
 
-// coldWrapperStatus is a cold wrapper's status read lock-free: a shut or torn shard it still publishes reports its own.
+// coldWrapperStatus is a cold wrapper's status and takes no create lock, load mutex or pin; a shut or torn shard it still publishes reports its own.
 func coldWrapperStatus(shard ShardLike, lazy *LazyLoadShard, idle bool) storagestate.Status {
 	if lazy.unloadPhase.Load() != unloadPhaseTearing {
 		if inner := lazy.currentShard(); inner != nil {
@@ -452,8 +453,8 @@ func coldWrapperStatus(shard ShardLike, lazy *LazyLoadShard, idle bool) storages
 	return status
 }
 
-// nodeStatusShard resolves the map's *Shard to read, nil when cold, without a lock, a load, a pin or a wrapper call.
-func (i *Index) nodeStatusShard(name string, shard ShardLike) (report, target ShardLike) {
+// nodeStatusShard returns the map entry to report and the loaded *Shard behind it to read, live nil when cold; it takes no create lock, load mutex or pin.
+func (i *Index) nodeStatusShard(name string, shard ShardLike) (entry, live ShardLike) {
 	cur := i.shards.Load(name)
 	if cur == nil {
 		return shard, nil
@@ -461,10 +462,6 @@ func (i *Index) nodeStatusShard(name string, shard ShardLike) (report, target Sh
 	lazy, ok := asLazyLoadShard(cur)
 	if !ok {
 		return cur, cur
-	}
-	// Phase first: a teardown ending between the two reads leaves nil, never its shut shard.
-	if lazy.unloadPhase.Load() == unloadPhaseTearing {
-		return cur, nil
 	}
 	if inner := lazy.currentShard(); inner != nil {
 		return cur, inner
@@ -495,7 +492,6 @@ func (i *Index) readReplicationDetails() (replicationFactor int64, replicaCounts
 	return replicationFactor, replicaCounts
 }
 
-// isAnyVectorIndexCompressed counts an index whose lock a teardown or an upgrade holds as uncompressed rather than wait for it.
 func isAnyVectorIndexCompressed(shard ShardLike) bool {
 	var compressed bool
 	shard.ForEachVectorIndex(func(_ string, index VectorIndex) error {
@@ -505,8 +501,14 @@ func isAnyVectorIndexCompressed(shard ShardLike) bool {
 	return compressed
 }
 
+// compressedNoWaiter is a vector index that reports its compression without waiting on its lock.
+type compressedNoWaiter interface {
+	TryCompressed() (compressed, ok bool)
+}
+
+// vectorIndexCompressedNoWait counts an index whose lock a writer holds or waits for as uncompressed rather than wait for it.
 func vectorIndexCompressedNoWait(index VectorIndex) bool {
-	if try, ok := index.(interface{ TryCompressed() (bool, bool) }); ok {
+	if try, ok := index.(compressedNoWaiter); ok {
 		compressed, _ := try.TryCompressed()
 		return compressed
 	}
