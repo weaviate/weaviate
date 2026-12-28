@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"sort"
 
@@ -306,7 +307,6 @@ func (i *Index) getShardsNodeStatus(ctx context.Context,
 
 	// the state is read once the shard list is fixed, so a shard created while
 	// the scan runs is left out instead of reported with a guessed replica count
-	className := i.Config.ClassName.String()
 	replicationFactor, replicaCounts := i.readReplicationDetails()
 	replicaCountOf := func(name string) int64 {
 		if count, ok := replicaCounts[name]; ok {
@@ -321,24 +321,7 @@ func (i *Index) getShardsNodeStatus(ctx context.Context,
 		if ctx.Err() != nil {
 			return totalCount, shardCount, context.Cause(ctx)
 		}
-		shard := shards[name]
-
-		// Report RECOVERING without forcing a load or waiting on one.
-		if rec, ok := shard.(*RecoveringShard); ok && rec.currentShard() == nil {
-			shardStatus := &models.NodeShardStatus{
-				Name:                 name,
-				Class:                className,
-				VectorIndexingStatus: storagestate.StatusRecovering.String(),
-				Loaded:               false,
-				ReplicationFactor:    replicationFactor,
-				NumberOfReplicas:     replicaCountOf(name),
-			}
-			*status = append(*status, shardStatus)
-			shardCount++
-			continue
-		}
-
-		shardStatus, objectCount := i.shardNodeStatus(ctx, name, shard, replicationFactor, replicaCountOf(name))
+		shardStatus, objectCount := i.shardNodeStatus(ctx, name, shards[name], replicationFactor, replicaCountOf(name))
 		totalCount += objectCount
 		*status = append(*status, shardStatus)
 		shardCount++
@@ -350,11 +333,15 @@ func (i *Index) getShardsNodeStatus(ctx context.Context,
 func (i *Index) shardNodeStatus(ctx context.Context, name string, shard ShardLike,
 	replicationFactor, replicas int64,
 ) (status *models.NodeShardStatus, objectCount int64) {
-	for attempt := 1; ; attempt++ {
+	for attempt := 1; ; {
 		report, target := i.nodeStatusShard(name, shard)
 		if target != nil {
 			if status, ok := i.loadedShardNodeStatus(ctx, name, target, replicationFactor, replicas); ok {
 				return status, status.ObjectCount
+			}
+			if shutByDecidingUnload(report, target) {
+				runtime.Gosched()
+				continue
 			}
 		}
 		// A reload clears the saved figures once it publishes, so a shard loaded meanwhile is resolved again.
@@ -362,7 +349,15 @@ func (i *Index) shardNodeStatus(ctx context.Context, name string, shard ShardLik
 		if stable || attempt == shardResolveAttempts {
 			return status, status.ObjectCount
 		}
+		attempt++
 	}
+}
+
+// shutByDecidingUnload reports a shard shut by an unload still deciding, whose phase moves to Tearing next or back to None on any other exit.
+func shutByDecidingUnload(report, target ShardLike) bool {
+	inner, isShard := target.(*Shard)
+	lazy, isLazy := asLazyLoadShard(report)
+	return isShard && isLazy && inner.shut.Load() && lazy.unloadPhase.Load() == unloadPhaseDeciding
 }
 
 // loadedShardNodeStatus reads a loaded shard without a lock or a pin; ok is false once its teardown or drop started.
@@ -420,10 +415,13 @@ func (i *Index) coldShardNodeStatus(name string, shard ShardLike, replicationFac
 	if isLazy {
 		// Read before the figures: a reload that clears it after leaves the shard published, never cold.
 		idle := lazy.idleUnloaded.Load()
-		if count, ok := lazy.idleUnloadedCount(); ok {
-			objectCount = count
+		// A shard gone from the map, as a removed tenant, no longer counts toward the node.
+		if i.shards.Load(name) == shard {
+			if count, ok := lazy.idleUnloadedCount(); ok {
+				objectCount = count
+			}
+			compressed = lazy.idleUnloadedCompressed()
 		}
-		compressed = lazy.idleUnloadedCompressed()
 		vectorStatus = coldWrapperStatus(shard, lazy, idle)
 	} else {
 		vectorStatus = shard.GetStatus()
