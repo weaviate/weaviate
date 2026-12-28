@@ -803,8 +803,9 @@ func (i *Index) unloadedShardIsEmpty(shardName string) bool {
 	return err == nil && count == 0 && !objectsBucketHoldsData(i.path(), shardName)
 }
 
-// objectsBucketHoldsData reports whether the objects bucket has a segment or a
-// written WAL, or cannot be listed. Its WAL is created at the first write.
+// objectsBucketHoldsData reports whether the objects bucket has a segment, a
+// written WAL or a temp file, which can be a compaction's only copy, or cannot
+// be listed. Its WAL is created at the first write.
 func objectsBucketHoldsData(indexPath, shardName string) bool {
 	entries, err := os.ReadDir(filepath.Join(shardPathLSM(indexPath, shardName), helpers.ObjectsBucketLSM))
 	if stderrors.Is(err, fs.ErrNotExist) {
@@ -815,7 +816,7 @@ func objectsBucketHoldsData(indexPath, shardName string) bool {
 	}
 	for _, entry := range entries {
 		switch filepath.Ext(entry.Name()) {
-		case ".db":
+		case ".db", ".tmp":
 			return true
 		case ".wal":
 			if info, err := entry.Info(); err != nil || info.Size() > 0 {

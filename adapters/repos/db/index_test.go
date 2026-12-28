@@ -1340,6 +1340,7 @@ func TestIndex_UnloadedShardIsEmpty(t *testing.T) {
 		{name: "empty counter, a segment", counter: []byte{}, objects: map[string][]byte{"segment-1.db": {1}}, empty: false},
 		{name: "no counter, a written WAL", objects: map[string][]byte{"segment-1.wal": {1}}, empty: false},
 		{name: "zero counter, a segment", counter: counter(0), objects: map[string][]byte{"segment-1.db": {1}}, empty: false},
+		{name: "zero counter, a compaction's segment", counter: counter(0), objects: map[string][]byte{"segment-1_2.db.tmp": {1}}, empty: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			idx := &Index{Config: IndexConfig{RootPath: t.TempDir(), ClassName: "Empty"}}

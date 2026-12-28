@@ -1250,13 +1250,15 @@ func testSavedObjectCount(t *testing.T, walReuse int64) {
 		require.NoError(t, shard.Shutdown(ctx))
 		requireSaved(t, 7)
 	})
-	t.Run("a change by a binary that keeps it at load leaves it untrusted", func(t *testing.T) {
-		require.NoError(t, writeObjectCount(idx.path(), shard.name, 7))
-		requireSaved(t, 7)
-		segment := path.Join(shardPathLSM(idx.path(), shard.name), helpers.ObjectsBucketLSM, "segment-1.db")
-		require.NoError(t, os.WriteFile(segment, []byte{1}, 0o644))
-		requireNotSaved(t)
-	})
+	for _, file := range []string{"segment-1.db", "segment-1_2.db.tmp"} {
+		t.Run("a new "+file+" leaves it untrusted", func(t *testing.T) {
+			require.NoError(t, writeObjectCount(idx.path(), shard.name, 7))
+			requireSaved(t, 7)
+			segment := path.Join(shardPathLSM(idx.path(), shard.name), helpers.ObjectsBucketLSM, file)
+			require.NoError(t, os.WriteFile(segment, []byte{1}, 0o644))
+			requireNotSaved(t)
+		})
+	}
 }
 
 // A shard with no trusted saved count is counted by opening only its objects

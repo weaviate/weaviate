@@ -143,7 +143,7 @@ func readObjectCount(indexPath, shardName string) (count int64, ok bool, err err
 }
 
 // objectsFingerprint hashes the names and sizes of the objects bucket's
-// segments and WALs, which every write changes.
+// segments, WALs and temp files, which every write changes.
 func objectsFingerprint(indexPath, shardName string) (uint64, error) {
 	entries, err := os.ReadDir(filepath.Join(shardPathLSM(indexPath, shardName), helpers.ObjectsBucketLSM))
 	if err != nil {
@@ -151,7 +151,7 @@ func objectsFingerprint(indexPath, shardName string) (uint64, error) {
 	}
 	h := fnv.New64a()
 	for _, entry := range entries {
-		if ext := filepath.Ext(entry.Name()); entry.IsDir() || (ext != ".db" && ext != ".wal") {
+		if ext := filepath.Ext(entry.Name()); entry.IsDir() || (ext != ".db" && ext != ".wal" && ext != ".tmp") {
 			continue
 		}
 		info, err := entry.Info()
