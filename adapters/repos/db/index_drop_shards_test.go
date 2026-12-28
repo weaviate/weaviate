@@ -268,7 +268,7 @@ func TestIndexDropShardsReportsWorkerPanic(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// the integration suite exports this, which would let the panic kill the test
+			// test/run.sh turns panic recovery off, and recovery is what this test needs.
 			t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
 			idx, _ := newDropTestIndex(t)
@@ -371,7 +371,7 @@ func TestIndexDropReportsFailures(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// the integration suite exports this, which would let the panic kill the test
+			// test/run.sh turns panic recovery off, and recovery is what this test needs.
 			t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
 			idx, hook := newDropTestIndex(t)

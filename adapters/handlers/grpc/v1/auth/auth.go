@@ -13,12 +13,23 @@ package auth
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
+	"time"
 
+	openapierrors "github.com/go-openapi/errors"
+	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/composer"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 )
+
+// validationTimeout bounds one credential check. The tap handle runs the check
+// on the connection's reader goroutine while holding the transport lock, so no
+// other call on that connection makes progress until it returns.
+const validationTimeout = 2 * time.Second
 
 type Handler struct {
 	allowAnonymousAccess bool
@@ -32,34 +43,75 @@ func NewHandler(allowAnonymousAccess bool, authComposer composer.TokenFunc) *Han
 	}
 }
 
-// This should probably be run as part of a middleware. In the initial gRPC
-// implementation there is only a single endpoint, so it's fine to run this
-// straight from the endpoint. But the moment we add a second endpoint, this
-// should be called from a central place. This way we can make sure it's
-// impossible to forget to add it to a new endpoint.
-func (h *Handler) PrincipalFromContext(ctx context.Context) (*models.Principal, error) {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return h.tryAnonymous()
-	}
+type principalKey struct{}
 
-	authValue := md.Get("authorization")
-	if len(authValue) == 0 {
-		return h.tryAnonymous()
-	}
+// authenticated wraps the principal so an anonymous (nil) principal is still
+// distinguishable from "not authenticated yet".
+type authenticated struct{ principal *models.Principal }
 
-	if !strings.HasPrefix(authValue[0], "Bearer ") {
-		return h.tryAnonymous()
-	}
-
-	token := strings.TrimPrefix(authValue[0], "Bearer ")
-	return h.authComposer(token, nil)
+// ComposerFromState builds the token validator for the configured auth schemes.
+func ComposerFromState(s *state.State) composer.TokenFunc {
+	cfg := s.ServerConfig.Config
+	return composer.New(cfg.Authentication, cfg.Namespaces.Enabled, s.Logger, s.APIKey, s.OIDC)
 }
 
-func (h *Handler) tryAnonymous() (*models.Principal, error) {
+// NewHandlerFromState builds a Handler for the configured auth schemes.
+func NewHandlerFromState(s *state.State) *Handler {
+	return NewHandler(s.ServerConfig.Config.Authentication.AnonymousAccess.Enabled, ComposerFromState(s))
+}
+
+// Authenticate validates the Authorization header values and returns a context
+// that carries the principal, so PrincipalFromContext does not validate again.
+func (h *Handler) Authenticate(ctx context.Context, authorization []string) (context.Context, error) {
+	principal, err := h.principal(ctx, authorization)
+	if err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, principalKey{}, authenticated{principal: principal}), nil
+}
+
+// PrincipalFromContext returns the principal stored by Authenticate, or else
+// validates the Authorization metadata of the incoming context.
+func (h *Handler) PrincipalFromContext(ctx context.Context) (*models.Principal, error) {
+	if a, ok := ctx.Value(principalKey{}).(authenticated); ok {
+		return a.principal, nil
+	}
+
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return h.tryAnonymous(ctx)
+	}
+
+	return h.principal(ctx, md.Get("authorization"))
+}
+
+func (h *Handler) principal(ctx context.Context, authorization []string) (*models.Principal, error) {
+	if len(authorization) == 0 || !strings.HasPrefix(authorization[0], "Bearer ") {
+		return h.tryAnonymous(ctx)
+	}
+
+	return h.validate(ctx, strings.TrimPrefix(authorization[0], "Bearer "))
+}
+
+func (h *Handler) tryAnonymous(ctx context.Context) (*models.Principal, error) {
 	if h.allowAnonymousAccess {
 		return nil, nil
 	}
 
-	return h.authComposer("", nil)
+	return h.validate(ctx, "")
+}
+
+func (h *Handler) validate(ctx context.Context, token string) (*models.Principal, error) {
+	ctx, cancel := context.WithTimeout(ctx, validationTimeout)
+	defer cancel()
+	return h.authComposer(ctx, token, nil)
+}
+
+// Code returns the gRPC status code for a failed credential check.
+func Code(err error) codes.Code {
+	var apiErr openapierrors.Error
+	if errors.As(err, &apiErr) && apiErr.Code() == http.StatusServiceUnavailable {
+		return codes.Unavailable
+	}
+	return codes.Unauthenticated
 }

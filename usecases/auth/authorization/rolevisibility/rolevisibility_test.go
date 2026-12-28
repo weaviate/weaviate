@@ -28,6 +28,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
 func collPolicy(verb, collection string) authorization.Policy {
@@ -556,6 +557,14 @@ func TestAuthorizeRolePermissionsCasbin(t *testing.T) {
 		{name: "a confined caller pattern needing more after a prefix does not cover the prefix's wildcard", caller: "caller", callerNamespace: "customer1", callerRoles: []string{"customer1-a-and-two-users"}, targetRoles: []string{"customer1-a-users"}, namespacesEnabled: true, wantDenied: "rbac: authorization, forbidden action: user 'caller' has insufficient permissions to update_users [[Domain: users, User: a*]]"},
 		{name: "global caller: a bare user grant is checked in the target's namespace", namespacesEnabled: true, caller: "ops", callerRoles: []string{"bob-reader"}, targetNamespace: "customer1", targetRoles: []string{"bob-reader"}, wantDenied: "rbac: authorization, forbidden action: user 'ops' has insufficient permissions to read_users [[Domain: users, User: customer1:bob]]"},
 		{name: "a grant bound to another namespace gives the target nothing", namespacesEnabled: true, caller: "ops", callerRoles: []string{"user-updater"}, targetNamespace: "customer1", targetRoles: []string{"foreign-movies-reader"}},
+		{name: "any namespace: a global caller's user grant reaches no namespaced user of that name", namespacesEnabled: true, caller: "ops", callerRoles: []string{"bob-reader"}, targetNamespace: AnyNamespace, targetRoles: []string{"bob-reader"}, wantDenied: "rbac: authorization, forbidden action: user 'ops' has insufficient permissions to read_users [[Domain: users, User: *:bob]]"},
+		{name: "any namespace: a negated class does not cover the namespaced users of a name", namespacesEnabled: true, caller: "ops", callerRoles: []string{"not-a-users"}, targetNamespace: AnyNamespace, targetRoles: []string{"bob-updater"}, wantDenied: "rbac: authorization, forbidden action: user 'ops' has insufficient permissions to update_users [[Domain: users, User: *:bob]]"},
+		{name: "any namespace: holding only the namespaced users does not cover the global one", namespacesEnabled: true, caller: "ops", callerRoles: []string{"any-colon-any-users"}, targetNamespace: AnyNamespace, targetRoles: []string{"bob-updater"}, wantDenied: "rbac: authorization, forbidden action: user 'ops' has insufficient permissions to update_users [[Domain: users, User: bob]]"},
+		{name: "any namespace: a user grant naming its namespace is checked as stored", namespacesEnabled: true, caller: "caller", callerNamespace: "customer1", callerRoles: []string{"customer1-users"}, targetNamespace: AnyNamespace, targetRoles: []string{"customer1-a-users"}},
+		{name: "any namespace: a collection grant covers itself", namespacesEnabled: true, caller: "ops", callerRoles: []string{"movies-creator"}, targetNamespace: AnyNamespace, targetRoles: []string{"movies-creator"}},
+		{name: "any namespace: a grant bound to one namespace must be held", namespacesEnabled: true, caller: "ops", callerRoles: []string{"user-updater"}, targetNamespace: AnyNamespace, targetRoles: []string{"foreign-movies-reader"}, wantDenied: "rbac: authorization, forbidden action: user 'ops' has insufficient permissions to read_collections [[Domain: collections, Collection: customer2:Movies]]"},
+		{name: "the namespace of user *:bob is not any namespace", namespacesEnabled: true, caller: "ops", callerRoles: []string{"movies-creator"}, targetNamespace: namespacing.NamespaceFromQualified("*:bob"), targetRoles: []string{"movies-creator"}, wantDenied: "rbac: authorization, forbidden action: user 'ops' has insufficient permissions to create_collections [[Domain: collections, Collection: *:Movies]]"},
+		{name: "namespaces disabled: any namespace is ignored", caller: "ops", callerRoles: []string{"bob-reader"}, targetNamespace: AnyNamespace, targetRoles: []string{"bob-reader"}},
 		{name: "namespaces disabled: the target namespace is ignored", caller: "ops", callerRoles: []string{"bob-reader"}, targetNamespace: "customer1", targetRoles: []string{"bob-reader"}},
 	}
 	for _, tt := range tests {

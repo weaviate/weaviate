@@ -64,9 +64,9 @@ type LazyLoadShard struct {
 	// holders store it. Readers take it once through currentShard or loadedShard,
 	// so a load or shutdown mid-call does not change which shard they work on.
 	shard atomic.Pointer[Shard]
-	// unloadedCount caches the object count read off disk while the shard is
-	// cold, which a cold shard cannot change without loading first. nil means
-	// not read yet; loadIfCold clears it.
+	// unloadedCount caches a cold shard's object count: read off disk, saved by an
+	// idle unload, or the zero markUnloadedEmpty stores. nil means no count is
+	// cached. forgetColdFigures clears it, since a load or a recovered copy changes the files.
 	unloadedCount *int64
 	// coldCount mirrors unloadedCount, -1 while unknown, for readers that must not take mutex; an
 	// idle unload sets it before its teardown, see countBeforeTeardown.
@@ -579,7 +579,7 @@ func (l *LazyLoadShard) idleUnloadedDimensionality() (dims map[string]shardusage
 	return *saved, true
 }
 
-// markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty.
+// markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty or missing.
 func (l *LazyLoadShard) markUnloadedEmpty() {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()

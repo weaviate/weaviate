@@ -44,7 +44,7 @@ func (c *panickingCommitLogger) DeleteNode(id uint64) error {
 // which holds deleteVsInsertLock while it waits and thereby blocks every
 // insert into the index.
 func TestCleanupTombstones_PanicReleasesResetLock(t *testing.T) {
-	// the integration test run disables panic recovery
+	// test/run.sh turns panic recovery off, and recovery is what this test needs.
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
 	var panicOnVectorForID, panicOnDeleteNode atomic.Bool

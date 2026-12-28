@@ -28,7 +28,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	pbv0 "github.com/weaviate/weaviate/grpc/generated/protocol/v0"
 	pbv1 "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
-	"github.com/weaviate/weaviate/usecases/auth/authentication/composer"
 	authErrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -44,6 +43,7 @@ import (
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/tap"
 	"google.golang.org/protobuf/proto"
 
 	v0 "github.com/weaviate/weaviate/adapters/handlers/grpc/v0"
@@ -65,10 +65,11 @@ type Config struct {
 // CreateGRPCServer creates *grpc.Server with optional grpc.ServerOption passed first.
 func CreateGRPCServer(state *state.State, conf Config, options ...grpc.ServerOption) (*grpc.Server, batch.Drain) {
 	grpcConf := state.ServerConfig.Config.GRPC
-	o := []grpc.ServerOption{
-		grpc.MaxRecvMsgSize(grpcConf.MaxMsgSize),
-		grpc.MaxSendMsgSize(grpcConf.MaxMsgSize),
-	}
+	allowAnonymous := state.ServerConfig.Config.Authentication.AnonymousAccess.Enabled
+	authComposer := auth.ComposerFromState(state)
+	authHandler := auth.NewHandler(allowAnonymous, authComposer)
+
+	o := baseServerOptions(grpcConf.MaxMsgSize, authHandler)
 
 	// Presently these are used to inject monitoring interceptors, which need to
 	// run first (outermost). This means options cannot be used to override any
@@ -86,20 +87,9 @@ func CreateGRPCServer(state *state.State, conf Config, options ...grpc.ServerOpt
 		o = append(o, grpc.Creds(c))
 	}
 
-	allowAnonymous := state.ServerConfig.Config.Authentication.AnonymousAccess.Enabled
-	authComposer := composer.New(
-		state.ServerConfig.Config.Authentication,
-		state.ServerConfig.Config.Namespaces.Enabled,
-		state.Logger,
-		state.APIKey,
-		state.OIDC,
-	)
-
 	o = append(o, grpc.ChainUnaryInterceptor(
-		// TODO(dyma): at the moment authentication happens inside the handler,
-		// which is why this interceptor's name is at odds with its substance.
-		// We need to push auth from the handler back to the authentication layer,
-		// like it's done in the streaming RPC case.
+		// Authentication itself happens in the tap handle, see makeAuthTapHandle.
+		// This interceptor only maps the handler's errors to status codes.
 		makeAuthInterceptor(),
 		// TODO(dyma): Move all tracing / metrics collection to a StatsHandler,
 		// and unify that with monitoring.GRPCTracingInterceptor below.
@@ -112,7 +102,7 @@ func CreateGRPCServer(state *state.State, conf Config, options ...grpc.ServerOpt
 	))
 
 	o = append(o, grpc.ChainStreamInterceptor(
-		makeAuthStreamInterceptor(auth.NewHandler(allowAnonymous, authComposer)),
+		makeAuthStreamInterceptor(authHandler),
 		clientTrackingStreamInterceptor(conf.ClientTracker, conf.IntegrationTracker),
 		serverStateStreamInterceptor((*serverState)(state)),
 		makeDocsLinkStreamInterceptor(),
@@ -135,6 +125,30 @@ func CreateGRPCServer(state *state.State, conf Config, options ...grpc.ServerOpt
 // ----------------------------------------------------------------------------
 // Authentication
 // ----------------------------------------------------------------------------
+
+func baseServerOptions(maxMsgSize int, authHandler *auth.Handler) []grpc.ServerOption {
+	return []grpc.ServerOption{
+		grpc.MaxRecvMsgSize(maxMsgSize),
+		grpc.MaxSendMsgSize(maxMsgSize),
+		grpc.InTapHandle(makeAuthTapHandle(authHandler)),
+	}
+}
+
+// makeAuthTapHandle authenticates a call before grpc-go reads its message;
+// an interceptor only runs after the whole request has been decoded.
+func makeAuthTapHandle(authHandler *auth.Handler) tap.ServerInHandle {
+	return func(ctx context.Context, info *tap.Info) (context.Context, error) {
+		if config.IsGPRCHealthCheck(info.FullMethodName) {
+			return ctx, nil
+		}
+		authCtx, err := authHandler.Authenticate(ctx, info.Header.Get("authorization"))
+		if err != nil {
+			// grpc-go stores the returned ctx on the stream even when rejecting it.
+			return ctx, status.Error(auth.Code(err), err.Error())
+		}
+		return authCtx, nil
+	}
+}
 
 // withStatusCode assigns a gRPC status code to a known Weaviate error,
 // e.g. auth, usage limits, or returns original err otherwise.
@@ -206,7 +220,8 @@ func limitExceededToGRPCError(le *usagelimits.LimitExceededError) error {
 	return withDetails.Err()
 }
 
-// FIXME(dyma): pull authentication for unary RPCs from handlers to this interceptor.
+// makeAuthInterceptor maps typed handler errors to gRPC status codes. The call
+// is already authenticated by makeAuthTapHandle.
 func makeAuthInterceptor() grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler,
@@ -216,10 +231,10 @@ func makeAuthInterceptor() grpc.UnaryServerInterceptor {
 	}
 }
 
-func makeAuthStreamInterceptor(auth *auth.Handler) grpc.StreamServerInterceptor {
+func makeAuthStreamInterceptor(authHandler *auth.Handler) grpc.StreamServerInterceptor {
 	return func(srv interface{}, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		if _, err := auth.PrincipalFromContext(ss.Context()); err != nil {
-			return status.Error(codes.Unauthenticated, err.Error())
+		if _, err := authHandler.PrincipalFromContext(ss.Context()); err != nil {
+			return status.Error(auth.Code(err), err.Error())
 		}
 		err := handler(srv, ss)
 		return withStatusCode(err)

@@ -89,8 +89,7 @@ func userInputOrForbidden(err error) error {
 }
 
 // forbiddenOrUnprocessable maps a resolver or authorizer error to 403 for an
-// autherrs.Forbidden and to 422 otherwise. It cannot test the namespace sentinel
-// instead, because usecases/namespaces imports this package.
+// autherrs.Forbidden and to 422 otherwise.
 func forbiddenOrUnprocessable(err error) *Error {
 	if errors.As(err, &autherrs.Forbidden{}) {
 		return &Error{err.Error(), StatusForbidden, err}
