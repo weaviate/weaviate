@@ -223,13 +223,14 @@ func (m *Manager) checkExactClass(class string) error {
 }
 
 // referenceTargetExists is repo.Exists for reference targets. As in checkExactClass,
-// a class not stored under exactly that name holds nothing.
+// a class not stored under exactly that name holds nothing. The first letter may be
+// lowercase, as authorization uppercases it too.
 func referenceTargetExists(classes local.ClassReader, repo VectorRepo) func(context.Context, string,
 	strfmt.UUID, *additional.ReplicationProperties, string) (bool, error) {
 	return func(ctx context.Context, class string, id strfmt.UUID,
 		repl *additional.ReplicationProperties, tenant string,
 	) (bool, error) {
-		if classes.ReadOnlyClass(class) == nil {
+		if classes.ReadOnlyClass(schema.UppercaseClassName(class)) == nil {
 			return false, nil
 		}
 		return repo.Exists(ctx, class, id, repl, tenant)

@@ -836,6 +836,9 @@ func Test_Kinds_CaseVariantReferenceTarget(t *testing.T) {
 			}
 			variant := strings.ToUpper(caseVariantTarget)
 			require.NoError(t, respond(caseVariantTarget, true))
+			if tt.method != "AddObjectReference" { // its multi-tenancy check needs the stored name
+				require.NoError(t, respond(schema.LowercaseFirstLetter(caseVariantTarget), true))
+			}
 			got := respond(variant, true)
 			require.ErrorContains(t, got, "no object with id")
 			assert.Equal(t, respond(variant, false).Error(), got.Error())
