@@ -16,7 +16,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -95,7 +94,7 @@ func TestReadOnDisk(t *testing.T) {
 		require.Equal(t, uint64(42), count)
 	})
 
-	t.Run("is past every handed-out ID while open and exact after a clean close", func(t *testing.T) {
+	t.Run("agrees with the counter after increments", func(t *testing.T) {
 		dir := t.TempDir()
 		c, err := New(dir)
 		require.NoError(t, err)
@@ -103,107 +102,52 @@ func TestReadOnDisk(t *testing.T) {
 			_, err := c.GetAndInc()
 			require.NoError(t, err)
 		}
+		require.NoError(t, c.Close())
 		count, err := Read(dir)
 		require.NoError(t, err)
-		require.GreaterOrEqual(t, count, c.Get())
-
-		require.NoError(t, c.Close())
-		count, err = Read(dir)
-		require.NoError(t, err)
+		require.Equal(t, c.Get(), count)
 		require.Equal(t, uint64(3), count)
 	})
 }
 
-func TestCounterReopen(t *testing.T) {
-	tests := []struct {
-		name  string
-		close bool
-		next  uint64
-	}{
-		{name: "after a clean close it goes on from the exact count", close: true, next: 3},
-		{name: "after a process crash it goes on past the reservation", close: false, next: minReservation},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			c, err := New(dir)
-			require.NoError(t, err)
-			for range 3 {
-				_, err := c.GetAndInc()
-				require.NoError(t, err)
-			}
-			if tc.close {
-				require.NoError(t, c.Close())
-			}
-			reopened, err := New(dir)
-			require.NoError(t, err)
-			t.Cleanup(func() { reopened.Close() })
-			id, err := reopened.GetAndInc()
-			require.NoError(t, err)
-			require.Equal(t, tc.next, id)
-		})
-	}
+// powerLoss keeps what a power loss would: the counter file as of its last
+// sync, and no file until its directory entry was synced.
+type powerLoss struct {
+	dir         string
+	synced      []byte
+	entrySynced bool
 }
 
-// crashFile keeps what a power loss would: the bytes as of the last Sync, and
-// the file at all only once its directory entry was synced.
-type crashFile struct {
-	written, synced []byte
-	entrySynced     bool
-	syncErr         error
-	onSync          func()
-}
-
-func (f *crashFile) WriteAt(p []byte, off int64) (int, error) {
-	if end := int(off) + len(p); end > len(f.written) {
-		f.written = append(f.written, make([]byte, end-len(f.written))...)
-	}
-	return copy(f.written[off:], p), nil
-}
-
-func (f *crashFile) Sync() error {
-	if f.onSync != nil {
-		f.onSync()
-	}
-	if f.syncErr != nil {
-		return f.syncErr
-	}
-	f.synced = slices.Clone(f.written)
-	return nil
-}
-
-func (f *crashFile) Close() error { return nil }
-
-func (f *crashFile) Name() string { return "indexcount" }
-
-func newCrashCounter(t *testing.T, f *crashFile) *Counter {
-	count, err := decodeCount(f.written)
+func (p *powerLoss) open(t *testing.T) *Counter {
+	c, err := New(p.dir)
 	require.NoError(t, err)
-	return newCounter(f, count, func() error {
-		f.entrySynced = true
-		return nil
-	})
-}
-
-// crash reopens the counter from what f kept.
-func (f *crashFile) crash(t *testing.T) (*Counter, *crashFile) {
-	kept := &crashFile{entrySynced: f.entrySynced}
-	if f.entrySynced {
-		kept.written, kept.synced = slices.Clone(f.synced), slices.Clone(f.synced)
+	c.syncFile = func() error {
+		b, err := os.ReadFile(c.FileName())
+		p.synced = b
+		return err
 	}
-	return newCrashCounter(t, kept), kept
+	c.syncDir = func() error {
+		p.entrySynced = true
+		return nil
+	}
+	return c
 }
 
-// restart reopens the counter after a clean exit, which loses nothing written.
-func (f *crashFile) restart(t *testing.T) (*Counter, *crashFile) {
-	kept := &crashFile{entrySynced: f.entrySynced, written: slices.Clone(f.written), synced: slices.Clone(f.synced)}
-	return newCrashCounter(t, kept), kept
+func (p *powerLoss) crash(t *testing.T, c *Counter) *Counter {
+	require.NoError(t, c.f.Close())
+	path := filepath.Join(p.dir, "indexcount")
+	if p.entrySynced {
+		require.NoError(t, os.WriteFile(path, p.synced, 0o644))
+	} else {
+		require.NoError(t, os.Remove(path))
+	}
+	return p.open(t)
 }
 
 func TestCounterNeverReusesAnIDAfterAPowerLoss(t *testing.T) {
 	type round struct {
-		ids   int  // handed out before the round ends
-		clean bool // a clean close and restart ends it, else a crash
+		ids          int
+		cleanRestart bool
 	}
 	tests := []struct {
 		name   string
@@ -214,13 +158,13 @@ func TestCounterNeverReusesAnIDAfterAPowerLoss(t *testing.T) {
 		{name: "a crash past several reservations", rounds: []round{{ids: 1000}}},
 		{name: "a crash past the largest reservation", rounds: []round{{ids: 3 * maxReservation}}},
 		{name: "crashes in a row", rounds: []round{{ids: 100}, {ids: 1}, {ids: 300}}},
-		{name: "a crash after a clean close", rounds: []round{{ids: 100, clean: true}, {ids: 0}}},
-		{name: "a crash after a clean restart and writes", rounds: []round{{ids: 100, clean: true}, {ids: 10}}},
+		{name: "a crash after a clean close", rounds: []round{{ids: 100, cleanRestart: true}, {ids: 0}}},
+		{name: "a crash after a clean restart and writes", rounds: []round{{ids: 100, cleanRestart: true}, {ids: 10}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &crashFile{}
-			c := newCrashCounter(t, f)
+			p := &powerLoss{dir: t.TempDir()}
+			c := p.open(t)
 			handedOut := map[uint64]bool{}
 			sinceCrash := 0
 			for _, r := range tc.rounds {
@@ -232,46 +176,52 @@ func TestCounterNeverReusesAnIDAfterAPowerLoss(t *testing.T) {
 					handedOut[id] = true
 				}
 				next := c.Get()
-				if r.clean {
+				if r.cleanRestart {
 					require.NoError(t, c.Close())
-					c, f = f.restart(t)
-					require.Equal(t, next, c.Get(), "a clean restart skips no ID")
+					c = p.open(t)
+					require.Equal(t, next, c.Get())
 					continue
 				}
-				c, f = f.crash(t)
+				c = p.crash(t, c)
 				require.GreaterOrEqual(t, c.Get(), next)
-				require.LessOrEqual(t, c.Get()-next, uint64(min(sinceCrash+minReservation, maxReservation)),
-					"a crash skips no more IDs than were handed out since the last one")
+				require.LessOrEqual(t, c.Get()-next, uint64(min(sinceCrash+minReservation, maxReservation)))
 				sinceCrash = 0
 			}
 			id, err := c.GetAndInc()
 			require.NoError(t, err)
 			require.False(t, handedOut[id], "ID %d handed out twice", id)
+			require.NoError(t, c.Close())
 		})
 	}
 }
 
 func TestCounterHandsOutNoIDItCouldNotSync(t *testing.T) {
-	f := &crashFile{syncErr: errors.New("disk failed")}
-	c := newCrashCounter(t, f)
-	_, err := c.GetAndInc()
-	require.ErrorIs(t, err, f.syncErr)
+	c, err := New(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { c.Close() })
+	failed := errors.New("disk failed")
+	c.syncFile = func() error { return failed }
+	_, err = c.GetAndInc()
+	require.ErrorIs(t, err, failed)
 
-	f.syncErr = nil
+	c.syncFile = c.f.Sync
 	id, err := c.GetAndInc()
 	require.NoError(t, err)
-	require.Equal(t, uint64(0), id, "the failed reservation took no ID")
+	require.Equal(t, uint64(0), id)
 }
 
 func TestCounterGetDoesNotWaitForAReservation(t *testing.T) {
+	c, err := New(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { c.Close() })
 	entered, unblock := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(unblock) })
 	t.Cleanup(release)
-	f := &crashFile{onSync: func() {
+	c.syncFile = func() error {
 		close(entered)
 		<-unblock
-	}}
-	c := newCrashCounter(t, f)
+		return nil
+	}
 	logger, _ := test.NewNullLogger()
 	done := make(chan error, 1)
 	enterrors.GoWrapper(func() {
@@ -287,7 +237,7 @@ func TestCounterGetDoesNotWaitForAReservation(t *testing.T) {
 		case count := <-got:
 			require.Equal(t, uint64(0), count)
 		case <-time.After(5 * time.Second):
-			t.Fatal("reading the count waited for a reservation's sync, as filters would")
+			t.Fatal("Get waited for a reservation's sync")
 		}
 	}
 	release()

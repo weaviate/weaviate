@@ -51,9 +51,6 @@ func newShardVersioner(baseDir string, dataPresent bool) (*shardVersioner, error
 	return sv, sv.init(baseDir, dataPresent, (*os.File).Sync)
 }
 
-// init syncs a version it writes: a crash could otherwise keep the shard's
-// file empty while its synced doc ID counter reads as data present, and the
-// next load would take the shard for one built before the versioner.
 func (sv *shardVersioner) init(fileName string, dataPresent bool, sync func(*os.File) error) (rerr error) {
 	sv.path = fileName
 
