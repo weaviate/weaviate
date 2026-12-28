@@ -160,6 +160,8 @@ func TestLazyShardSelfRecoveryPromotePolicy(t *testing.T) {
 		mkdir       bool
 		wantLoaded  bool
 		wantBlocked bool
+		// deletedLive puts a plain lazy shard in the map, as when its folder went missing while the node ran.
+		deletedLive bool
 	}{
 		{name: "small restored stays cold", counted: 2, minObjects: 3, restore: true},
 		{name: "large restored loads", counted: 5, minObjects: 3, restore: true, wantLoaded: true},
@@ -169,10 +171,16 @@ func TestLazyShardSelfRecoveryPromotePolicy(t *testing.T) {
 		{name: "eager restored loads", counted: 2, minObjects: 3, eager: true, restore: true, wantLoaded: true},
 		{name: "eager empty fallback loads", counted: 2, minObjects: 3, eager: true, mkdir: true, wantLoaded: true},
 		{name: "no live dir keeps the block", counted: 2, minObjects: 3, wantBlocked: true},
+		{name: "plain shard counted as zero loads by its new count", counted: 5, minObjects: 3, deletedLive: true, restore: true, wantLoaded: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRecoveringWarmupFixture(t, tenant, tc.counted, tc.minObjects, tc.eager)
+			if tc.deletedLive {
+				f.index.shards.Store(tenant, f.index.shards.Load(tenant).(*RecoveringShard).unblock())
+				o, _, _ := newObjectCountObserver(f.index)
+				require.Zero(t, o.observedShardObjectCount(context.Background(), f.index, tenant))
+			}
 			shardDir := warmupShardPath(f.dirName, tenant)
 			switch {
 			case tc.restore:

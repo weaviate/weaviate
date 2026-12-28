@@ -1,6 +1,11 @@
 #!/bin/bash
 set -eou pipefail
 
+# GoWrapper and ErrorGroupWrapper recover panics in production. Every go test
+# process below runs with that off, so a panic in its goroutines fails the job.
+# A Weaviate container does not inherit this.
+export DISABLE_RECOVERY_ON_PANIC=true
+
 function main() {
   # This script runs all non-benchmark tests if no CMD switch is given and the respective tests otherwise.
   run_all_tests=true
@@ -295,7 +300,9 @@ function main() {
       fi
     fi
 
-    if $run_acceptance_only_authz || $run_acceptance_only_python || $run_acceptance_only_fast_group_3
+    if $run_acceptance_only_authz || $run_acceptance_only_fast_group_6 \
+      || $run_acceptance_go_client_only_fast_group_3 || $run_acceptance_go_client \
+      || $run_acceptance_tests || $run_all_tests
     then
       build_mockoidc_docker_image_for_tests
     fi

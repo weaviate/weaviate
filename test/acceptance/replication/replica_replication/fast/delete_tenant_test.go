@@ -86,7 +86,8 @@ func (suite *ReplicationTestSuite) TestReplicationDeletingTenantCleansUpOperatio
 
 	// Keep the change-capture log non-empty during the op so cancelOp's
 	// StopChangeCapture runs against an active log, not a quiet shard.
-	// Writes after DeleteTenants(tenant1) fail by design — ignored.
+	// Write errors are ignored because writes overlapping DeleteTenants(tenant1) can fail.
+	// Later writes recreate tenant1 through AutoTenantCreation.
 	logger, _ := logrustest.NewNullLogger()
 	parallelWriteWg := sync.WaitGroup{}
 	parallelWriteDone := make(chan struct{})
@@ -103,7 +104,7 @@ func (suite *ReplicationTestSuite) TestReplicationDeletingTenantCleansUpOperatio
 				return
 			case <-ticker.C:
 				_ = createObjectThreadSafe(
-					suite.compose.ContainerURI(containerId),
+					suite.compose.GetWeaviateNode(containerId).URI(),
 					paragraphClass.Class,
 					map[string]interface{}{"contents": "parallel-write"},
 					uuid.New().String(),

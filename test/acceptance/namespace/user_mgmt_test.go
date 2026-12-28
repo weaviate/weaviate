@@ -59,7 +59,7 @@ func createNamespacedViewerUser(t *testing.T, userID, ns, adminKey string) strin
 func TestNamespacedAdminLifecycle(t *testing.T) {
 	t.Parallel()
 	ns := uniqueNS()
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 
 	nsAdminKey := createNamespacedUser(t, "alice", ns, adminKey)
 
@@ -131,8 +131,8 @@ func TestNamespacedAdminLifecycle(t *testing.T) {
 func TestNamespacedUserCrossNamespaceIsolation(t *testing.T) {
 	t.Parallel()
 	ns1, ns2 := uniqueNS(), uniqueNS()
-	helper.CreateNamespace(t, ns1, adminKey)
-	helper.CreateNamespace(t, ns2, adminKey)
+	createNamespace(t, ns1)
+	createNamespace(t, ns2)
 
 	ns1AdminKey := createNamespacedUser(t, "alice", ns1, adminKey)
 	ns2AdminKey := createNamespacedUser(t, "carol", ns2, adminKey)
@@ -183,8 +183,8 @@ func TestNamespacedUserCrossNamespaceIsolation(t *testing.T) {
 func TestNamespacedAdminCrossNamespaceUserUpdates(t *testing.T) {
 	t.Parallel()
 	ns1, ns2 := uniqueNS(), uniqueNS()
-	helper.CreateNamespace(t, ns1, adminKey)
-	helper.CreateNamespace(t, ns2, adminKey)
+	createNamespace(t, ns1)
+	createNamespace(t, ns2)
 	ns1AdminKey := createNamespacedUser(t, "alice", ns1, adminKey)
 	t.Cleanup(func() { helper.DeleteUser(t, ns1+":alice", adminKey) })
 
@@ -248,7 +248,7 @@ func TestNamespacedAdminCrossNamespaceUserUpdates(t *testing.T) {
 func TestNamespacedViewerDeniedUserMutations(t *testing.T) {
 	t.Parallel()
 	ns := uniqueNS()
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 
 	helper.CreateUserWithNamespace(t, "bob", ns, adminKey)
 	t.Cleanup(func() { helper.DeleteUser(t, ns+":bob", adminKey) })
@@ -297,8 +297,8 @@ func TestNamespacedViewerDeniedUserMutations(t *testing.T) {
 func TestGlobalOperatorReach(t *testing.T) {
 	t.Parallel()
 	ns1, ns2 := uniqueNS(), uniqueNS()
-	helper.CreateNamespace(t, ns1, adminKey)
-	helper.CreateNamespace(t, ns2, adminKey)
+	createNamespace(t, ns1)
+	createNamespace(t, ns2)
 
 	helper.CreateUserWithNamespace(t, "bob", ns1, adminKey)
 	t.Cleanup(func() { helper.DeleteUser(t, ns1+":bob", adminKey) })
@@ -352,7 +352,7 @@ func TestGlobalOperatorReach(t *testing.T) {
 func TestNamespacedAdminConflictsAndCollisions(t *testing.T) {
 	t.Parallel()
 	ns := uniqueNS()
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 	nsAdminKey := createNamespacedUser(t, "alice", ns, adminKey)
 
 	// 1. Create bob, then re-create → 409 with no `:` in the message.
@@ -406,7 +406,7 @@ func TestNamespacedAdminConflictsAndCollisions(t *testing.T) {
 func TestNamespacedAdminAuthzSurface(t *testing.T) {
 	t.Parallel()
 	ns := uniqueNS()
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 	nsAdminKey := createNamespacedUser(t, "alice", ns, adminKey)
 
 	helper.CreateUserWithNamespace(t, "bob", ns, adminKey)
@@ -449,7 +449,7 @@ func TestNamespacedAdminAuthzSurface(t *testing.T) {
 func TestCreateUserAgainstDeletingNamespace(t *testing.T) {
 	t.Parallel()
 	ns := uniqueNS()
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 
 	nsAdminKey := createNamespacedUser(t, "alice", ns, adminKey)
 	helper.CreateClassAuth(t, &models.Class{
@@ -477,7 +477,7 @@ func TestCreateUserAgainstDeletingNamespace(t *testing.T) {
 func TestNamespacedAdminSelfTargetIs422(t *testing.T) {
 	t.Parallel()
 	ns := uniqueNS()
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 	nsAdminKey := createNamespacedUser(t, "alice", ns, adminKey)
 	t.Cleanup(func() { helper.DeleteUser(t, ns+":alice", adminKey) })
 

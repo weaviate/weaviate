@@ -150,10 +150,10 @@ func TestUpgrade_InterruptedQuantizedUpgradeCorruptsCompressedBucket(t *testing.
 
 func runInterruptedQuantizedUpgrade(t *testing.T, targetVector string, flatUC flatent.UserConfig, hnswUC hnswent.UserConfig) {
 	t.Helper()
-	// Pin the crash simulation to the integration environment (recovery disabled):
+	// Pin the crash simulation to the CI environment (recovery disabled):
 	// with runtime.Goexit this is a no-op, but if the interrupt is ever changed
 	// back to a panic, GoWrapper will not recover it here and this test crashes —
-	// locally, not only in the integration CI.
+	// locally, not only in CI.
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "true")
 	ctx := context.Background()
 	logger, _ := test.NewNullLogger()
@@ -233,7 +233,7 @@ func runInterruptedQuantizedUpgrade(t *testing.T, targetVector string, flatUC fl
 	// runtime.Goexit ends the upgrade goroutine without a panic — none of
 	// doUpgrade's error/cleanup paths run, leaving exactly the on-disk residue a
 	// hard crash leaves. (A panic would depend on GoWrapper's recover, which is
-	// off under DISABLE_RECOVERY_ON_PANIC in integration runs; Goexit does not.)
+	// off under DISABLE_RECOVERY_ON_PANIC in test/run.sh; Goexit does not.)
 	idx.upgradeFn = func() error {
 		return idx.upgradeUsing(func(target VectorIndex) VectorIndex {
 			return &interruptingIndex{VectorIndex: target, onAddBatch: func(call int, ids []uint64) error {

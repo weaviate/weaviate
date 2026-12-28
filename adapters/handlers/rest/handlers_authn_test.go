@@ -15,6 +15,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -26,10 +27,13 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/rest/db_users"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations/users"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/auth/authentication"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
+	"github.com/weaviate/weaviate/usecases/config"
 )
 
 // TestGetOwnInfo pins that GET /users/me strips the caller's own namespace
@@ -164,6 +168,30 @@ func TestGetOwnInfoBackupPrincipalsView(t *testing.T) {
 			perms := parsed.Payload.Roles[0].Permissions
 			require.Len(t, perms, tt.want)
 			require.Equal(t, collection, perms[0])
+		})
+	}
+}
+
+// TestGetOwnInfo_PlaceholderUser pins that a DB user named wv_internal_empty reads
+// none of the custom roles assigned to the placeholder. An OIDC user of that name is
+// another subject and reads the role assigned to it.
+func TestGetOwnInfo_PlaceholderUser(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	rbacConfig := rbacconf.Config{Enabled: true}
+	m, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacConfig, config.Authentication{}, false, nil, logger, logger)
+	require.NoError(t, err)
+	require.NoError(t, m.CreateRolesPermissions(map[string][]authorization.Policy{
+		"finance-reader": {{Resource: authorization.CollectionsMetadata("Invoices")[0], Verb: authorization.READ, Domain: authorization.SchemaDomain}},
+	}))
+	require.NoError(t, m.AddRolesForUser(conv.UserNameWithTypeFromId(conv.InternalPlaceHolder, authentication.AuthTypeOIDC), []string{"finance-reader"}))
+	h := &authNHandlers{authzController: m, rbacConfig: rbacConfig, logger: logger}
+
+	for userType, wantRoles := range map[models.UserTypeInput]int{models.UserTypeInputDb: 0, models.UserTypeInputOidc: 1} {
+		t.Run(string(userType), func(t *testing.T) {
+			res := h.getOwnInfo(users.GetOwnInfoParams{}, &models.Principal{Username: conv.InternalPlaceHolder, UserType: userType})
+			parsed, ok := res.(*users.GetOwnInfoOK)
+			require.True(t, ok, "got %T", res)
+			require.Len(t, parsed.Payload.Roles, wantRoles)
 		})
 	}
 }
