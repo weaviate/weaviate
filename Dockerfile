@@ -5,7 +5,10 @@
 
 ###############################################################################
 # Base build image
-FROM golang:1.26-alpine AS build_base
+# Compile on the build machine's own architecture, since emulating the target's is slow.
+# The default is for the classic builder, which testcontainers uses and which sets no
+# BUILDPLATFORM. Building for another architecture needs CGO_ENABLED=0.
+FROM --platform=${BUILDPLATFORM:-linux} golang:1.26-alpine AS build_base
 ENV GO111MODULE=on
 RUN apk add --no-cache bash ca-certificates git gcc g++ libc-dev
 WORKDIR /go/src/github.com/weaviate/weaviate
