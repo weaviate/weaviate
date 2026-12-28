@@ -13,6 +13,7 @@ package errors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -89,7 +90,10 @@ func (egw *ErrorGroupWrapper) setRecoverPanic() {
 		// recover() only works when called directly by the deferred func, so it
 		// can't move into reportPanic.
 		if r := recover(); r != nil {
-			reportPanic(err, r, egw.logger, localVars, egw.variables)
+			// The panic becomes the goroutine's error, so errgroup's errOnce records it
+			// and cancels with it. It therefore outranks every error a sibling returns
+			// afterwards, including the context.Canceled that cancellation produces.
+			*err = reportPanic(r, egw.logger, localVars, egw.variables)
 
 			// Recorded as well as returned: Wait carries one goroutine's error, so
 			// WaitAndCollect is the only route out for every other panic.
@@ -100,21 +104,50 @@ func (egw *ErrorGroupWrapper) setRecoverPanic() {
 	}
 }
 
-// reportPanic logs a recovered panic and makes it the caller's error.
-func reportPanic(err *error, r any, logger logrus.FieldLogger, localVars, groupVars []interface{}) {
+// reportPanic logs a recovered panic and returns it as an error.
+func reportPanic(r any, logger logrus.FieldLogger, localVars, groupVars []interface{}) error {
 	entsentry.Recover(r)
-	logger.WithField("panic", r).Errorf("Recovered from panic: %v, local variables %v, additional localVars %v", r, localVars, groupVars)
-	PrintStack(logger)
-
-	// The panic becomes the goroutine's error, so errgroup's errOnce records it
-	// and cancels with it. It therefore outranks every error a sibling returns
-	// afterwards, including the context.Canceled that cancellation produces.
-	// A nil deref panics with a runtime.Error, so wrapping keeps errors.Is working.
-	if panicked, ok := r.(error); ok {
-		*err = fmt.Errorf("panic occurred: %w", panicked)
-	} else {
-		*err = fmt.Errorf("panic occurred: %v", r)
+	fields := logrus.Fields{"panic": r}
+	// rendered up front: a value JSON can't marshal would drop the whole line
+	if len(localVars) > 0 {
+		fields["local_vars"] = varStrings(localVars...)
 	}
+	if len(groupVars) > 0 {
+		fields["group_vars"] = varStrings(groupVars...)
+	}
+	logger.WithFields(fields).Errorf("Recovered from panic: %v", r)
+	PrintStack(logger)
+	return &PanicError{Value: r, LocalVars: localVars, GroupVars: groupVars}
+}
+
+// PanicError is a recovered panic. Its message names only the panic; the vars
+// given to the recovery are shown only by a caller that opts in.
+type PanicError struct {
+	Value     any
+	LocalVars []interface{}
+	GroupVars []interface{}
+}
+
+func (e *PanicError) Error() string {
+	return fmt.Sprintf("panic occurred: %v", e.Value)
+}
+
+// Unwrap keeps a panic carrying an error matchable. A nil deref panics with a
+// runtime.Error.
+func (e *PanicError) Unwrap() error {
+	err, _ := e.Value.(error)
+	return err
+}
+
+// WithPanicLocalVars appends the local vars of a PanicError in err's chain to
+// err's message. They reach whoever reads the error, so opt in only where every
+// var below is small and safe to show.
+func WithPanicLocalVars(err error) error {
+	var panicErr *PanicError
+	if !errors.As(err, &panicErr) || len(panicErr.LocalVars) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w %v", err, panicErr.LocalVars)
 }
 
 // RunRecovered runs f on the calling goroutine, converting a panic into the
@@ -124,13 +157,13 @@ func reportPanic(err *error, r any, logger logrus.FieldLogger, localVars, groupV
 // The environment is read per call, not cached: a test that sets the variable
 // for itself needs the next call to see it, and caching the first read would
 // silently ignore the setting depending on what ran before.
-func RunRecovered(logger logrus.FieldLogger, f func() error) (err error) {
+func RunRecovered(logger logrus.FieldLogger, f func() error, localVars ...interface{}) (err error) {
 	if entcfg.Enabled(os.Getenv("DISABLE_RECOVERY_ON_PANIC")) {
 		return f()
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			reportPanic(&err, r, logger, nil, nil)
+			err = reportPanic(r, logger, localVars, nil)
 		}
 	}()
 	return f()
