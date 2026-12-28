@@ -1018,6 +1018,31 @@ func TestEnvironmentHaltForTransferTimeout(t *testing.T) {
 	}
 }
 
+func TestEnvironmentObjectCountSyncInterval(t *testing.T) {
+	for _, tt := range []struct {
+		value    string
+		expected time.Duration
+		err      bool
+	}{
+		{value: "", expected: time.Minute},
+		{value: "30s", expected: 30 * time.Second},
+		{value: "0s", err: true},
+		{value: "-1s", err: true},
+	} {
+		t.Run(tt.value, func(t *testing.T) {
+			t.Setenv("OBJECT_COUNT_SYNC_INTERVAL", tt.value)
+			conf := Config{}
+			err := FromEnv(&conf)
+			if tt.err {
+				require.ErrorContains(t, err, "OBJECT_COUNT_SYNC_INTERVAL")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, conf.ObjectCountSyncInterval.Get())
+		})
+	}
+}
+
 func TestEnvironmentShutdownLog(t *testing.T) {
 	after := func(c Config) any { return c.ShutdownLog.HeartbeatAfter }
 	interval := func(c Config) any { return c.ShutdownLog.HeartbeatInterval }

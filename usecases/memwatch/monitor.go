@@ -67,7 +67,7 @@ type Monitor struct {
 	lastClearedSecond      int64     // the last second whose reservations were cleared
 	lastMappingsRead       time.Time // start of the last successful ReadMappings
 	lastMappingsReadFailed time.Time // start of the last failed ReadMappings
-	lastMappingsAdmitted   time.Time // when CheckMappingAndReserve last admitted mappings
+	lastMappingsAdmitted   time.Time // when CheckMappingAndReserve last reserved mappings
 	mapsPath               string    // empty outside Linux
 	mappingsBuf            []byte
 }
@@ -139,11 +139,12 @@ func (m *Monitor) CheckMappingAndReserve(numberMappings int64, reservationTimeIn
 	if m.usedMappings+numberMappings+m.reservedMappings > m.maxMemoryMappings {
 		return enterrors.ErrNotEnoughMappings
 	}
+	// without a reservation the caller unmaps before a read could see them
 	if reservationTimeInS > 0 {
 		m.reservedMappings += numberMappings
 		m.reservedMappingsBuffer[reservationSlot(m.secondsSinceCreated(now)+int64(reservationTimeInS))] += numberMappings
+		m.lastMappingsAdmitted = now
 	}
-	m.lastMappingsAdmitted = now
 
 	return nil
 }

@@ -78,6 +78,13 @@ func TestReadOnDisk(t *testing.T) {
 		require.Equal(t, uint64(0), count)
 	})
 
+	t.Run("a torn counter file is an error", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "indexcount"), []byte{1, 2, 3}, 0o644))
+		_, err := Read(dir)
+		require.Error(t, err)
+	})
+
 	t.Run("returns the persisted value", func(t *testing.T) {
 		dir := t.TempDir()
 		var buf [8]byte
