@@ -300,7 +300,9 @@ function main() {
       fi
     fi
 
-    if $run_acceptance_only_authz || $run_acceptance_only_python || $run_acceptance_only_fast_group_3
+    if $run_acceptance_only_authz || $run_acceptance_only_fast_group_6 \
+      || $run_acceptance_go_client_only_fast_group_3 || $run_acceptance_go_client \
+      || $run_acceptance_tests || $run_all_tests
     then
       build_mockoidc_docker_image_for_tests
     fi
