@@ -88,8 +88,6 @@ type IndexIncomingRepo interface {
 		vobjects []*objects.VObject) ([]types.RepairResponse, error)
 	IncomingDigestObjects(ctx context.Context, shardName string,
 		ids []strfmt.UUID) (result []types.RepairResponse, err error)
-	IncomingDigestObjectsInRange(ctx context.Context, shardName string,
-		initialUUID, finalUUID strfmt.UUID, limit int) (result []types.RepairDigest, err error)
 	IncomingHashTreeLevel(ctx context.Context, shardName string,
 		level int, discriminant *hashtree.Bitset) (digests []hashtree.Digest, err error)
 	IncomingCountObjects(ctx context.Context, shardName string) (int, error)
@@ -378,17 +376,6 @@ func (rii *IndexIncoming) IndexForIncomingWrite(ctx context.Context, indexName s
 	}
 
 	return index, nil
-}
-
-func (rii *IndexIncoming) DigestObjectsInRange(ctx context.Context,
-	indexName, shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
-) ([]types.RepairDigest, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, fmt.Errorf("local index %q not found", indexName)
-	}
-
-	return index.IncomingDigestObjectsInRange(ctx, shardName, initialUUID, finalUUID, limit)
 }
 
 func (rii *IndexIncoming) HashTreeLevel(ctx context.Context,

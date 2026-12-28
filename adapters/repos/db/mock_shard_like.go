@@ -2658,67 +2658,6 @@ func (_c *MockShardLike_ObjectDigests_Call) RunAndReturn(run func(context.Contex
 	return _c
 }
 
-// ObjectDigestsInRange provides a mock function with given fields: ctx, initialUUID, finalUUID, limit
-func (_m *MockShardLike) ObjectDigestsInRange(ctx context.Context, initialUUID strfmt.UUID, finalUUID strfmt.UUID, limit int) ([]types.RepairDigest, error) {
-	ret := _m.Called(ctx, initialUUID, finalUUID, limit)
-
-	if len(ret) == 0 {
-		panic("no return value specified for ObjectDigestsInRange")
-	}
-
-	var r0 []types.RepairDigest
-	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, strfmt.UUID, strfmt.UUID, int) ([]types.RepairDigest, error)); ok {
-		return rf(ctx, initialUUID, finalUUID, limit)
-	}
-	if rf, ok := ret.Get(0).(func(context.Context, strfmt.UUID, strfmt.UUID, int) []types.RepairDigest); ok {
-		r0 = rf(ctx, initialUUID, finalUUID, limit)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]types.RepairDigest)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func(context.Context, strfmt.UUID, strfmt.UUID, int) error); ok {
-		r1 = rf(ctx, initialUUID, finalUUID, limit)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// MockShardLike_ObjectDigestsInRange_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ObjectDigestsInRange'
-type MockShardLike_ObjectDigestsInRange_Call struct {
-	*mock.Call
-}
-
-// ObjectDigestsInRange is a helper method to define mock.On call
-//   - ctx context.Context
-//   - initialUUID strfmt.UUID
-//   - finalUUID strfmt.UUID
-//   - limit int
-func (_e *MockShardLike_Expecter) ObjectDigestsInRange(ctx interface{}, initialUUID interface{}, finalUUID interface{}, limit interface{}) *MockShardLike_ObjectDigestsInRange_Call {
-	return &MockShardLike_ObjectDigestsInRange_Call{Call: _e.mock.On("ObjectDigestsInRange", ctx, initialUUID, finalUUID, limit)}
-}
-
-func (_c *MockShardLike_ObjectDigestsInRange_Call) Run(run func(ctx context.Context, initialUUID strfmt.UUID, finalUUID strfmt.UUID, limit int)) *MockShardLike_ObjectDigestsInRange_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(strfmt.UUID), args[2].(strfmt.UUID), args[3].(int))
-	})
-	return _c
-}
-
-func (_c *MockShardLike_ObjectDigestsInRange_Call) Return(objs []types.RepairDigest, err error) *MockShardLike_ObjectDigestsInRange_Call {
-	_c.Call.Return(objs, err)
-	return _c
-}
-
-func (_c *MockShardLike_ObjectDigestsInRange_Call) RunAndReturn(run func(context.Context, strfmt.UUID, strfmt.UUID, int) ([]types.RepairDigest, error)) *MockShardLike_ObjectDigestsInRange_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // ObjectList provides a mock function with given fields: ctx, limit, sort, cursor, _a4, className
 func (_m *MockShardLike) ObjectList(ctx context.Context, limit int, sort []filters.Sort, cursor *filters.Cursor, _a4 additional.Properties, className schema.ClassName) ([]*storobj.Object, error) {
 	ret := _m.Called(ctx, limit, sort, cursor, _a4, className)

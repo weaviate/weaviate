@@ -820,16 +820,6 @@ func (l *LazyLoadShard) ObjectDigests(ctx context.Context, query []multi.Identif
 	return shard.ObjectDigests(ctx, query)
 }
 
-func (l *LazyLoadShard) ObjectDigestsInRange(ctx context.Context,
-	initialUUID, finalUUID strfmt.UUID, limit int,
-) (objs []types.RepairDigest, err error) {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return shard.ObjectDigestsInRange(ctx, initialUUID, finalUUID, limit)
-}
-
 func (l *LazyLoadShard) ID() string {
 	return shardId(l.shardOpts.index.ID(), l.shardOpts.name)
 }

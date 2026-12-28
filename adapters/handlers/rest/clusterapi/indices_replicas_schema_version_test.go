@@ -40,8 +40,6 @@ type replicaReadClient interface {
 	FetchObjects(ctx context.Context, host, index, shard string, ids []strfmt.UUID, schemaVersion uint64) ([]replica.Replica, error)
 	DigestObjects(ctx context.Context, host, index, shard string, ids []strfmt.UUID,
 		numRetries int, schemaVersion uint64) ([]types.RepairResponse, error)
-	DigestObjectsInRange(ctx context.Context, host, index, shard string,
-		initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64) ([]types.RepairDigest, error)
 }
 
 func newReplicaReadTestServer(t *testing.T, replicator replicaTypes.Replicator) (replicaReadClient, string) {
@@ -74,16 +72,12 @@ func TestReplicaReadsHandOnTheSchemaVersion(t *testing.T) {
 		Return([]replica.Replica{{ID: id, Deleted: true}}, nil).Once()
 	replicator.EXPECT().DigestObjects(mock.Anything, "C1", "S1", []strfmt.UUID{id}, version).
 		Return([]types.RepairResponse{{ID: id.String()}}, nil).Once()
-	replicator.EXPECT().DigestObjectsInRange(mock.Anything, "C1", "S1", id, id, 10, version).
-		Return(nil, nil).Once()
 
 	_, err := client.FetchObject(ctx, host, "C1", "S1", id, nil, additional.Properties{}, 0, version)
 	require.NoError(t, err)
 	_, err = client.FetchObjects(ctx, host, "C1", "S1", []strfmt.UUID{id}, version)
 	require.NoError(t, err)
 	_, err = client.DigestObjects(ctx, host, "C1", "S1", []strfmt.UUID{id}, 0, version)
-	require.NoError(t, err)
-	_, err = client.DigestObjectsInRange(ctx, host, "C1", "S1", id, id, 10, version)
 	require.NoError(t, err)
 }
 
@@ -100,10 +94,6 @@ func TestReplicaReadsRefuseAMalformedSchemaVersion(t *testing.T) {
 		{name: "FetchObject", method: http.MethodGet, url: objects + "/" + id + "?schema_version=x"},
 		{name: "FetchObjects", method: http.MethodGet, url: objects + "?schema_version=x&ids=" + ids},
 		{name: "DigestObjects", method: http.MethodGet, url: objects + "/_digest?schema_version=x", body: `["` + id + `"]`},
-		{
-			name: "DigestObjectsInRange", method: http.MethodPost, url: objects + "/digestsInRange?schema_version=x",
-			body: `{"initialUUID":"` + id + `","finalUUID":"` + id + `","limit":1}`,
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

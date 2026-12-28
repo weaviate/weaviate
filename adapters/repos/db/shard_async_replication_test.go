@@ -57,7 +57,7 @@ import (
 // uuidLow and uuidHigh are deterministic UUIDs with clear binary ordering:
 // uuidLow starts with 0x00 (lower half of UUID space),
 // uuidHigh starts with 0xF0 (upper half of UUID space).
-// This guarantees DigestObjectsInRange always returns them in the same order.
+// This guarantees a digest scan always returns them in the same order.
 const (
 	uuidLow  = strfmt.UUID("00000000-0000-0000-0000-000000000001")
 	uuidHigh = strfmt.UUID("f0000000-0000-0000-0000-000000000001")
@@ -80,24 +80,13 @@ func testObjWithTime(class string, id strfmt.UUID, updateTime int64) *storobj.Ob
 	}
 }
 
-// fixedDigestsClient is a test double whose DigestObjectsInRange always
-// returns a pre-configured slice of digests. It also mirrors that "remote"
-// state through CompareDigests by returning every source digest absent from
-// `digests` as missing (UpdateTime=0) and every source digest with a strictly
-// newer source UpdateTime as stale (UpdateTime=remote's value). This lets
-// pre-existing tests retain their "remote-knowledge" semantics under the new
-// CompareDigests protocol.
+// fixedDigestsClient is a test double for a remote that holds `digests`.
+// CompareDigests returns a source digest the remote lacks with UpdateTime 0,
+// and one the source holds newer with the remote's UpdateTime.
 type fixedDigestsClient struct {
 	FakeReplicationClient
 	digests          []routerTypes.RepairDigest
 	compareDigestErr error // if non-nil, CompareDigests returns this error instead of comparing
-}
-
-func (c *fixedDigestsClient) DigestObjectsInRange(
-	_ context.Context, _, _, _ string, _, _ strfmt.UUID, _ int,
-	_ uint64,
-) ([]routerTypes.RepairDigest, error) {
-	return c.digests, nil
 }
 
 func (c *fixedDigestsClient) CompareDigests(
@@ -285,7 +274,7 @@ func (s *Shard) propagateWithinRangeForTest(t *testing.T, ctx context.Context,
 // TestObjectsToPropagateWithinRange covers the scanning and filtering logic
 // inside objectsToPropagateWithinRange. Tests use well-known UUIDs so that
 // batch ordering is deterministic. Flushing is not required for visibility:
-// ObjectDigestsInRange uses a merged bucket cursor, which includes memtables.
+// the scan uses a merged bucket cursor, which includes memtables.
 func TestObjectsToPropagateWithinRange(t *testing.T) {
 	ctx := context.Background()
 	const class = "PropagateRangeTest"
@@ -305,7 +294,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 	})
 
 	// MemtableObjectsArePropagated verifies that objects still in the memtable
-	// (not yet flushed to disk) are visible to DigestObjectsInRange because the
+	// (not yet flushed to disk) are visible to the digest scan because the
 	// bucket cursor includes both memtable and on-disk segments.
 	t.Run("MemtableObjectsArePropagated", func(t *testing.T) {
 		sl, idx := testShard(t, ctx, class, withReplicationClient(t, &fixedDigestsClient{}))
@@ -350,9 +339,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 	})
 
 	// LimitEnforcement verifies that the propagation limit caps the number of
-	// objects queued. The default FakeReplicationClient returns empty digests for
-	// DigestObjectsInRange (remote has nothing), so every local object appears
-	// missing and is queued for propagation.
+	// objects queued.
 	t.Run("LimitEnforcement", func(t *testing.T) {
 		const limit = 1
 		// fixedDigestsClient with no preconfigured digests → CompareDigests
@@ -873,12 +860,6 @@ func TestRepairEndpointsDoNotForceLoadUnloadedShard(t *testing.T) {
 		_, err := idx.CompareDigests(ctx, lazyName, []routerTypes.RepairDigest{{ID: uuid.MustParse(string(uuidLow))}})
 		require.ErrorIs(t, err, errAsyncReplicationNotActive)
 		require.False(t, lazy.isLoaded(), "CompareDigests must not force-load an unloaded shard")
-	})
-
-	t.Run("DigestObjectsInRange", func(t *testing.T) {
-		_, err := idx.DigestObjectsInRange(ctx, lazyName, uuidLow, uuidHigh, 10)
-		require.ErrorIs(t, err, errAsyncReplicationNotActive)
-		require.False(t, lazy.isLoaded(), "DigestObjectsInRange must not force-load an unloaded shard")
 	})
 }
 

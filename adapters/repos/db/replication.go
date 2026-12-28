@@ -206,14 +206,6 @@ func (db *DB) DigestObjects(ctx context.Context, className, shardName string, id
 	return index.DigestObjects(ctx, shardName, ids)
 }
 
-func (db *DB) DigestObjectsInRange(ctx context.Context, className, shardName string, initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64) (result []types.RepairDigest, err error) {
-	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
-	if pr != nil {
-		return nil, pr.FirstError()
-	}
-	return index.DigestObjectsInRange(ctx, shardName, initialUUID, finalUUID, limit)
-}
-
 func (db *DB) CompareDigests(ctx context.Context, className, shardName string, digests []types.RepairDigest) ([]types.RepairDigest, error) {
 	index, pr := db.replicatedIndex(ctx, className)
 	if pr != nil {
@@ -1173,28 +1165,6 @@ func (i *Index) IncomingDigestObjects(ctx context.Context,
 	shardName string, ids []strfmt.UUID,
 ) (result []types.RepairResponse, err error) {
 	return i.DigestObjects(ctx, shardName, ids)
-}
-
-func (i *Index) DigestObjectsInRange(ctx context.Context,
-	shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
-) (result []types.RepairDigest, err error) {
-	// Never load from async replication; empty success for unloaded would invite full propagation.
-	shard, release, err := i.getLoadedShard(shardName)
-	if err != nil {
-		return nil, fmt.Errorf("%w: shard %q", err, shardName)
-	}
-	defer release()
-	if shard == nil {
-		return nil, fmt.Errorf("%w: shard %q not loaded on this node", errAsyncReplicationNotActive, shardName)
-	}
-
-	return shard.ObjectDigestsInRange(ctx, initialUUID, finalUUID, limit)
-}
-
-func (i *Index) IncomingDigestObjectsInRange(ctx context.Context,
-	shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
-) (result []types.RepairDigest, err error) {
-	return i.DigestObjectsInRange(ctx, shardName, initialUUID, finalUUID, limit)
 }
 
 func (i *Index) CompareDigests(ctx context.Context,

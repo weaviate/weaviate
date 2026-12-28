@@ -43,7 +43,6 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/queryadmission"
-	"github.com/weaviate/weaviate/usecases/replica"
 	"github.com/weaviate/weaviate/usecases/replica/hashtree"
 	"github.com/weaviate/weaviate/usecases/usagelimits"
 )
@@ -62,14 +61,13 @@ type indices struct {
 	auth   auth
 	// maintenanceModeEnabled is an experimental feature to allow the system to be
 	// put into a maintenance mode where all indices requests just return a 418
-	maintenanceModeEnabled     func() bool
-	regexpObjects              *regexp.Regexp
-	regexpObjectsOverwrite     *regexp.Regexp
-	regexObjectsDigest         *regexp.Regexp
-	regexObjectsDigestsInRange *regexp.Regexp
-	regexObjectsHashTreeLevel  *regexp.Regexp
-	regexpObjectsSearch        *regexp.Regexp
-	regexpObjectsFind          *regexp.Regexp
+	maintenanceModeEnabled    func() bool
+	regexpObjects             *regexp.Regexp
+	regexpObjectsOverwrite    *regexp.Regexp
+	regexObjectsDigest        *regexp.Regexp
+	regexObjectsHashTreeLevel *regexp.Regexp
+	regexpObjectsSearch       *regexp.Regexp
+	regexpObjectsFind         *regexp.Regexp
 
 	regexpObjectsAggregations *regexp.Regexp
 	regexpObject              *regexp.Regexp
@@ -97,8 +95,6 @@ var (
 		`\/shards\/(` + sh + `)\/objects:overwrite`
 	urlPatternObjectsDigest = `\/indices\/(` + cl + `)` +
 		`\/shards\/(` + sh + `)\/objects:digest`
-	urlPatternObjectsDigestsInRange = `\/indices\/(` + cl + `)` +
-		`\/shards\/(` + sh + `)\/objects:digestsInRange`
 	urlPatternHashTreeLevel = `\/indices\/(` + cl + `)` +
 		`\/shards\/(` + sh + `)\/objects\/hashtree\/(` + l + `)`
 	urlPatternObjectsSearch = `\/indices\/(` + cl + `)` +
@@ -165,8 +161,6 @@ type shards interface {
 		vobjects []*objects.VObject) ([]types.RepairResponse, error)
 	DigestObjects(ctx context.Context, indexName, shardName string,
 		ids []strfmt.UUID) (result []types.RepairResponse, err error)
-	DigestObjectsInRange(ctx context.Context, indexName, shardName string,
-		initialUUID, finalUUID strfmt.UUID, limit int) (result []types.RepairDigest, err error)
 	HashTreeLevel(ctx context.Context, indexName, shardName string,
 		level int, discriminant *hashtree.Bitset) (digests []hashtree.Digest, err error)
 
@@ -189,13 +183,12 @@ type db interface {
 
 func NewIndices(shards shards, db db, auth auth, maintenanceModeEnabled func() bool, logger logrus.FieldLogger) *indices {
 	return &indices{
-		regexpObjects:              regexp.MustCompile(urlPatternObjects),
-		regexpObjectsOverwrite:     regexp.MustCompile(urlPatternObjectsOverwrite),
-		regexObjectsDigest:         regexp.MustCompile(urlPatternObjectsDigest),
-		regexObjectsDigestsInRange: regexp.MustCompile(urlPatternObjectsDigestsInRange),
-		regexObjectsHashTreeLevel:  regexp.MustCompile(urlPatternHashTreeLevel),
-		regexpObjectsSearch:        regexp.MustCompile(urlPatternObjectsSearch),
-		regexpObjectsFind:          regexp.MustCompile(urlPatternObjectsFind),
+		regexpObjects:             regexp.MustCompile(urlPatternObjects),
+		regexpObjectsOverwrite:    regexp.MustCompile(urlPatternObjectsOverwrite),
+		regexObjectsDigest:        regexp.MustCompile(urlPatternObjectsDigest),
+		regexObjectsHashTreeLevel: regexp.MustCompile(urlPatternHashTreeLevel),
+		regexpObjectsSearch:       regexp.MustCompile(urlPatternObjectsSearch),
+		regexpObjectsFind:         regexp.MustCompile(urlPatternObjectsFind),
 
 		regexpObjectsAggregations:        regexp.MustCompile(urlPatternObjectsAggregations),
 		regexpObject:                     regexp.MustCompile(urlPatternObject),
@@ -266,12 +259,6 @@ func (i *indices) indicesHandler() http.HandlerFunc {
 			}
 
 			i.getObjectsDigest().ServeHTTP(w, r)
-		case i.regexObjectsDigestsInRange.MatchString(path):
-			if r.Method != http.MethodPost {
-				http.Error(w, "405 Method not Allowed", http.StatusMethodNotAllowed)
-			}
-
-			i.getObjectsDigestsInRange().ServeHTTP(w, r)
 		case i.regexObjectsHashTreeLevel.MatchString(path):
 			if r.Method != http.MethodPost {
 				http.Error(w, "405 Method not Allowed", http.StatusMethodNotAllowed)
@@ -1095,42 +1082,6 @@ func (i *indices) getObjectsDigest() http.Handler {
 		}
 
 		w.Write(resBytes)
-	})
-}
-
-func (i *indices) getObjectsDigestsInRange() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		args := i.regexObjectsDigestsInRange.FindStringSubmatch(r.URL.Path)
-		if len(args) != 3 {
-			http.Error(w, "invalid URI", http.StatusBadRequest)
-			return
-		}
-
-		index, shard := args[1], args[2]
-
-		defer r.Body.Close()
-		reqPayload, err := shared.ReadBody(r.Body, r.ContentLength)
-		if err != nil {
-			http.Error(w, "read request body: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		var rangeReq replica.DigestObjectsInRangeReq
-		if err := json.Unmarshal(reqPayload, &rangeReq); err != nil {
-			http.Error(w, "unmarshal digest objects in token range params from json: "+err.Error(),
-				http.StatusBadRequest)
-			return
-		}
-
-		digests, err := i.shards.DigestObjectsInRange(r.Context(),
-			index, shard, rangeReq.InitialUUID, rangeReq.FinalUUID, rangeReq.Limit)
-		if err != nil {
-			http.Error(w, "digest objects in range: "+err.Error(),
-				http.StatusInternalServerError)
-			return
-		}
-
-		writeDigestsInRangeResponse(w, r, digests)
 	})
 }
 

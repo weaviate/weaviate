@@ -618,13 +618,6 @@ func (c *fakeReplicationClient) FindUUIDs(ctx context.Context, host, index, shar
 	return nil, nil
 }
 
-func (c *fakeReplicationClient) DigestObjectsInRange(ctx context.Context, host, index, shard string,
-	initialUUID, finalUUID strfmt.UUID, limit int,
-	_ uint64,
-) ([]types.RepairDigest, error) {
-	return nil, nil
-}
-
 func (c *fakeReplicationClient) HashTreeLevel(ctx context.Context, host, index, shard string, level int,
 	discriminant *hashtree.Bitset,
 ) (digests []hashtree.Digest, err error) {

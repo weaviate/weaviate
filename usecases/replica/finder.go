@@ -535,12 +535,6 @@ func (f *Finder) CollectShardDifferences(ctx context.Context,
 	return &ShardDifferenceReader{}, replicaerrors.ErrNoDiffFound
 }
 
-func (f *Finder) DigestObjectsInRange(ctx context.Context,
-	shardName string, host string, initialUUID, finalUUID strfmt.UUID, limit int,
-) (ds []types.RepairDigest, err error) {
-	return f.client.DigestObjectsInRange(ctx, host, f.class, shardName, initialUUID, finalUUID, limit)
-}
-
 // CompareDigests is a thin transport wrapper around the remote shard's
 // comparator; see RClient.CompareDigests for the contract.
 func (f *Finder) CompareDigests(ctx context.Context,
