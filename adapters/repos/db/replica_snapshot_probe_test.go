@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	esync "github.com/weaviate/weaviate/entities/sync"
@@ -203,10 +204,12 @@ func TestIncomingProbeShardDataDeactivatedTenantOnDisk(t *testing.T) {
 		name     string
 		count    uint64
 		counter  bool
+		segment  bool
 		wantData bool
 	}{
 		{name: "folder with counter above zero", count: 300, counter: true, wantData: true},
 		{name: "folder with zero counter", count: 0, counter: true},
+		{name: "zero counter next to an objects segment", count: 0, counter: true, segment: true, wantData: true},
 		{name: "folder without counter"},
 	}
 	for _, tc := range cases {
@@ -220,6 +223,11 @@ func TestIncomingProbeShardDataDeactivatedTenantOnDisk(t *testing.T) {
 				buf := make([]byte, 8)
 				binary.LittleEndian.PutUint64(buf, tc.count)
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "indexcount"), buf, 0o644))
+			}
+			if tc.segment {
+				objects := filepath.Join(shardPathLSM(idx.path(), "S"), helpers.ObjectsBucketLSM)
+				require.NoError(t, os.MkdirAll(objects, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(objects, "segment-1.db"), []byte{1}, 0o644))
 			}
 
 			hasData, hosted, err := idx.IncomingProbeShardData(context.Background(), "S")
