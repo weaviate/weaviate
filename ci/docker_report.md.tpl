@@ -30,10 +30,12 @@ services:
 
 ### Helm / Kubernetes
 
-To use this preview image with Helm/Kubernetes, set `image.tag` to `$TAG_ONLY` in your `values.yaml`. For example, like so:
+To use this preview image with Helm/Kubernetes, set `image.registry`, `image.repo` and `image.tag` in your `values.yaml`, like so:
 
 ```yaml
 image:
+  registry: $IMAGE_REGISTRY
+  repo: $IMAGE_REPO
   tag: $TAG_ONLY
 ```
 

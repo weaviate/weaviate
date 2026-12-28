@@ -258,7 +258,7 @@ if grep -q -- '--allow-escape-sequences' <<<"$GH_API_HELP"; then
 fi
 TAGS=$(gh api $ALLOW_ESC_FLAG "repos/$WEAVIATE_REPO/actions/jobs/$JOB_ID/logs" 2>&1 \
   | sed 's/\x1b\[[0-9;]*m//g' \
-  | grep -oE 'semitechnologies/weaviate:[a-zA-Z0-9._-]+' \
+  | grep -oE 'semitechnologies/weaviate(-dev)?:[a-zA-Z0-9._-]+' \
   | sort -u || true)
 
 # Prefer the preview-branch tag (e.g. preview-prepare-release-v1-36-13-<sha>) over the
@@ -268,18 +268,18 @@ TAGS=$(gh api $ALLOW_ESC_FLAG "repos/$WEAVIATE_REPO/actions/jobs/$JOB_ID/logs" 2
 # Two shapes are possible depending on how the PR built its image:
 #   - per-arch (default): two tags, suffixed `.amd64` and `.arm64`
 #   - multi-arch (opt-in): a single tag covering both arches, no suffix
-AMD64_TAG=$(echo "$TAGS" | grep '^semitechnologies/weaviate:preview-.*\.amd64$' | head -1 || true)
-ARM64_TAG=$(echo "$TAGS" | grep '^semitechnologies/weaviate:preview-.*\.arm64$' | head -1 || true)
+AMD64_TAG=$(echo "$TAGS" | grep -E '^semitechnologies/weaviate(-dev)?:preview-.*\.amd64$' | head -1 || true)
+ARM64_TAG=$(echo "$TAGS" | grep -E '^semitechnologies/weaviate(-dev)?:preview-.*\.arm64$' | head -1 || true)
 MULTIARCH_TAG=""
 
 if [[ -n "$AMD64_TAG" && -n "$ARM64_TAG" ]]; then
   log "amd64 tag: $AMD64_TAG"
   log "arm64 tag: $ARM64_TAG"
-  WEAVIATE_VERSION_INPUT="${AMD64_TAG#semitechnologies/weaviate:}"
+  WEAVIATE_VERSION_INPUT="${AMD64_TAG#*:}"
   TAGS_BLOCK="$AMD64_TAG"$'\n'"$ARM64_TAG"
 else
   MULTIARCH_TAG=$(echo "$TAGS" \
-    | grep '^semitechnologies/weaviate:preview-' \
+    | grep -E '^semitechnologies/weaviate(-dev)?:preview-' \
     | grep -vE '\.(amd64|arm64)$' | head -1 || true)
   if [[ -z "$MULTIARCH_TAG" ]]; then
     log "ERROR: Could not extract preview-* docker tags from job logs (neither per-arch nor multi-arch)"
@@ -288,7 +288,7 @@ else
     exit 1
   fi
   log "multi-arch tag: $MULTIARCH_TAG"
-  WEAVIATE_VERSION_INPUT="${MULTIARCH_TAG#semitechnologies/weaviate:}"
+  WEAVIATE_VERSION_INPUT="${MULTIARCH_TAG#*:}"
   TAGS_BLOCK="$MULTIARCH_TAG"
 fi
 

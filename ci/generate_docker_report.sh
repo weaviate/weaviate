@@ -20,6 +20,13 @@ function generate_report() {
   export FIRST_TAG=$(echo "$PREVIEW_TAG" | head -n 1)
   export TAG_ONLY="$(echo "$FIRST_TAG" | cut -d ':' -f 2)"
 
+  # Helm takes registry and repo apart. Only a Harbor image names its registry host.
+  export IMAGE_REGISTRY="docker.io"
+  export IMAGE_REPO="${FIRST_TAG%:*}"
+  case "${IMAGE_REPO%%/*}" in
+    *.*) IMAGE_REGISTRY="${IMAGE_REPO%%/*}"; IMAGE_REPO="${IMAGE_REPO#*/}";;
+  esac
+
   # Generate report using the template
   envsubst < docker_report.md.tpl >> "$GITHUB_STEP_SUMMARY"
 }

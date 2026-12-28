@@ -4,14 +4,19 @@ set -euo pipefail
 
 PUBLIC_GITHUB_REPOSITORY="weaviate/weaviate"
 
-# Release tags go to Harbor. Docker Hub takes images from the public repo only, so a
-# private copy of this repo cannot publish there.
+# Release tags go to Harbor and to the release repo on Docker Hub, branch and PR builds
+# to the dev repo. Docker Hub takes images from the public repo only, so a private copy
+# of this repo cannot publish there.
 docker_repos=()
 if [ "$GITHUB_REF_TYPE" == "tag" ]; then
   docker_repos+=("${HARBOR_URL:?must be set to push a release tag}/${HARBOR_PROJECT:?must be set to push a release tag}/weaviate")
 fi
 if [ "$GITHUB_REPOSITORY" == "$PUBLIC_GITHUB_REPOSITORY" ]; then
-  docker_repos+=("semitechnologies/weaviate")
+  if [ "$GITHUB_REF_TYPE" == "tag" ]; then
+    docker_repos+=("semitechnologies/weaviate")
+  else
+    docker_repos+=("semitechnologies/weaviate-dev")
+  fi
 fi
 if [ "${#docker_repos[@]}" -eq 0 ]; then
   echo "Outside $PUBLIC_GITHUB_REPOSITORY, only release tags push an image."
