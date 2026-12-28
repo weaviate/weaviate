@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	"io/fs"
 	"strings"
 	"sync"
 	"time"
@@ -145,8 +146,8 @@ func (o *nodeWideMetricsObserver) observeShards() {
 // index reports allShardsReady. In grouped mode nothing else writes this
 // gauge: the lsmkv writers are switched off when metrics are grouped. An
 // index whose walk stops leaves every series at its previous value instead
-// of a partial sum. A collection being deleted counts zero. A shard that
-// fails its directory check or count is left out of its namespace's total.
+// of a partial sum. A collection being deleted counts zero. A shard that left
+// the index, or whose count fails, is left out of its namespace's total.
 func (o *nodeWideMetricsObserver) observeObjectCount() {
 	// One copy serves both loops. Taking a second for the sum would let an index
 	// created in between be counted without its allShardsReady being checked.
@@ -248,34 +249,11 @@ func (o *nodeWideMetricsObserver) indexObjectCount(index *Index) (int64, error) 
 	defer done()
 
 	var total int64
-	err := index.ForEachShard(func(name string, shard ShardLike) error {
+	err := index.ForEachShard(func(name string, _ ShardLike) error {
 		if index.closeRequestedCtx.Err() != nil {
 			return context.Cause(index.closeRequestedCtx)
 		}
-
-		index.shardCreateLocks.RLock(name)
-		defer index.shardCreateLocks.RUnlock(name)
-		exists, err := index.tenantDirExists(name)
-		if err != nil {
-			o.db.logger.
-				WithField("action", "observe_node_wide_metrics").
-				WithField("shard", name).
-				WithField("class", index.Config.ClassName).
-				Warnf("error while checking if shard exists: %v", err)
-			return nil
-		}
-		if !exists {
-			// shard was deleted in the meantime or is newly created and hasn't been written to disk, skip
-			return nil
-		}
-		objectCount, err := shard.ObjectCountAsync(walkCtx)
-		if err != nil {
-			o.db.logger.WithField("action", "observe_node_wide_metrics").
-				WithField("shard", name).
-				WithField("class", index.Config.ClassName).
-				Warnf("error while getting object count for shard: %v", err)
-		}
-		total += objectCount
+		total += o.observedShardObjectCount(walkCtx, index, name)
 		return nil
 	})
 	if err != nil {
@@ -290,6 +268,49 @@ func (o *nodeWideMetricsObserver) indexObjectCount(index *Index) (int64, error) 
 		return 0, context.Cause(index.closeRequestedCtx)
 	}
 	return total, nil
+}
+
+// observedShardObjectCount returns the object count of the shard index.shards
+// holds under name, without loading it. A missing shard or a failed count gives
+// 0. The failure is logged unless a listing finds the folder missing or empty.
+func (o *nodeWideMetricsObserver) observedShardObjectCount(ctx context.Context, index *Index, name string) int64 {
+	index.shardCreateLocks.RLock(name)
+	defer index.shardCreateLocks.RUnlock(name)
+
+	// The shard can be unloaded, deleted or replaced while this waits for the
+	// lock, so the map is read only once the lock is held.
+	shard := index.shards.Load(name)
+	if shard == nil {
+		return 0
+	}
+
+	count, err := shard.ObjectCountAsync(ctx)
+	if err == nil {
+		return count
+	}
+
+	logger := o.db.logger.WithField("action", "observe_node_wide_metrics").
+		WithField("shard", name).
+		WithField("class", index.Config.ClassName)
+
+	if errors.Is(err, fs.ErrNotExist) {
+		hasData, dirErr := index.tenantDirExists(name)
+		if dirErr != nil {
+			logger.Warnf("error while getting object count for shard: %v; listing its folder failed too: %v", err, dirErr)
+			return 0
+		}
+		if !hasData {
+			// The folder is missing or empty, so there is nothing to count. Caching
+			// the zero spares later ticks the failed read and the listing.
+			if cold, ok := asLazyLoadShard(shard); ok {
+				cold.markUnloadedEmpty()
+			}
+			return 0
+		}
+	}
+
+	logger.Warnf("error while getting object count for shard: %v", err)
+	return 0
 }
 
 // Needs no allShardsReady check: an unloaded shard reports no activity without
