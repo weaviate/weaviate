@@ -25,14 +25,12 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/dynamic"
-	"github.com/weaviate/weaviate/cluster/schema/local"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	dynamicent "github.com/weaviate/weaviate/entities/vectorindex/dynamic"
 	"github.com/weaviate/weaviate/usecases/monitoring"
-	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
 var _ = func(cfg dynamic.Config, uc dynamicent.UserConfig, store *lsmkv.Store) (compressedNoWaiter, error) {
@@ -48,17 +46,6 @@ type compressedProbe struct {
 func (p compressedProbe) Compressed() bool {
 	p.onCompressed()
 	return p.VectorIndex.Compressed()
-}
-
-// readingSchemaReader runs onRead before every sharding state read, which a node status scan makes once it listed its shards.
-type readingSchemaReader struct {
-	local.SchemaReader
-	onRead func()
-}
-
-func (r readingSchemaReader) Read(class string, retry bool, read func(*models.Class, *sharding.State) error) error {
-	r.onRead()
-	return r.SchemaReader.Read(class, retry, read)
 }
 
 // loadedInner loads shard and returns the *Shard a status read works on.
@@ -214,11 +201,14 @@ func TestShardNodeStatusNeverWaits(t *testing.T) {
 			want: storagestate.StatusLazyLoading,
 			hold: func(t *testing.T, index *Index, name string, _ *LazyLoadShard) func() {
 				prev := index.schemaReader
-				index.schemaReader = readingSchemaReader{SchemaReader: prev, onRead: func() {
-					if rec, ok := index.shards.Load(name).(*RecoveringShard); ok {
-						index.shards.Store(name, rec.unblock())
-					}
-				}}
+				index.schemaReader = &retryingSchemaReader{
+					class: &models.Class{Class: index.Config.ClassName.String()}, state: singleShardState(),
+					onRead: func() {
+						if rec, ok := index.shards.Load(name).(*RecoveringShard); ok {
+							index.shards.Store(name, rec.unblock())
+						}
+					},
+				}
 				return func() { index.schemaReader = prev }
 			},
 		},
@@ -291,7 +281,7 @@ func TestShardNodeStatusReadsTheLiveShardUnpinned(t *testing.T) {
 			}
 		}
 	}
-	shutByDecidingUnload := func(publish func(lazy *LazyLoadShard)) duringRead {
+	shutWhileDeciding := func(publish func(lazy *LazyLoadShard)) duringRead {
 		return func(t *testing.T, _ *Index, _ string, lazy *LazyLoadShard, inner *Shard) func() {
 			count := lazy.coldCount.Load()
 			t.Cleanup(func() {
@@ -357,7 +347,7 @@ func TestShardNodeStatusReadsTheLiveShardUnpinned(t *testing.T) {
 		},
 		{
 			name: "shut by an unload that then publishes it idle unloaded", collectorOnly: true, wantCount: 2,
-			during: shutByDecidingUnload(func(lazy *LazyLoadShard) {
+			during: shutWhileDeciding(func(lazy *LazyLoadShard) {
 				lazy.coldCount.Store(2)
 				lazy.idleUnloaded.Store(true)
 				lazy.unloadPhase.Store(unloadPhaseTearing)
@@ -365,9 +355,9 @@ func TestShardNodeStatusReadsTheLiveShardUnpinned(t *testing.T) {
 		},
 		{
 			name: "shut by an unload that then ends without publishing it", collectorOnly: true,
-			during: shutByDecidingUnload(func(lazy *LazyLoadShard) { lazy.unloadPhase.Store(unloadPhaseNone) }),
+			during: shutWhileDeciding(func(lazy *LazyLoadShard) { lazy.unloadPhase.Store(unloadPhaseNone) }),
 		},
-		{name: "shut by an unload that never ends, read cancelled", collectorOnly: true, cancel: true, during: shutByDecidingUnload(nil)},
+		{name: "shut by an unload that never ends, read cancelled", collectorOnly: true, cancel: true, during: shutWhileDeciding(nil)},
 		{
 			name: "gone from the map with its status lock held", gone: true,
 			during: func(t *testing.T, index *Index, name string, _ *LazyLoadShard, inner *Shard) func() {

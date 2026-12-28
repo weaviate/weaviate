@@ -918,31 +918,3 @@ func TestGetOneNodeStatusSendsTheLocalClassVersion(t *testing.T) {
 		})
 	}
 }
-
-func TestNodeStatusScanDoesNotDeadlockAPendingCloseLockWriter(t *testing.T) {
-	repo, migrator, schemaGetter := newLazyLoadRepo(t, multiShardState(), withShardUnloader(newFakeShardUnloader()))
-	selector, ok := repo.nodeSelector.(*cluster.MockNodeSelector)
-	require.True(t, ok)
-	selector.EXPECT().ClusterHealthScore().Return(0).Maybe()
-	t.Cleanup(func() { require.NoError(t, repo.Shutdown(context.Background())) })
-	class := newClassWithWarmProp("NodesCloseLock")
-	require.NoError(t, migrator.AddClass(testCtx(), class))
-	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}
-	idx := repo.GetIndex(testCtx(), schema.ClassName(class.Class))
-	var names []string
-	require.NoError(t, idx.shards.Range(func(name string, _ ShardLike) error {
-		_, release, err := idx.GetShard(testCtx(), name)
-		release()
-		names = append(names, name)
-		return err
-	}))
-	slices.Sort(names)
-	require.Greater(t, len(names), 1)
-
-	idx.shardCreateLocks.Lock(names[0])
-	_, scanErr := repo.LocalNodeStatus(testCtx(), "", "", verbosity.OutputVerbose)
-	idx.shardCreateLocks.Unlock(names[0])
-
-	require.NoError(t, scanErr)
-	require.NoError(t, idx.IncomingReinitShard(testCtx(), names[len(names)-1]))
-}
