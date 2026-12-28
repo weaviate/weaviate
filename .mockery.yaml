@@ -81,9 +81,6 @@ packages:
       FileReplicationServiceClient:
       FileMetadataStream:
       FileChunkStream:
-  github.com/weaviate/weaviate/cluster/replication/copier/types:
-    interfaces:
-      RemoteIndex:
   github.com/weaviate/weaviate/cluster/router/types:
     interfaces:
       Router:

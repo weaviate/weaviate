@@ -240,33 +240,6 @@ func (s *Shard) ObjectDigests(ctx context.Context, query []multi.Identifier) ([]
 	return objects, nil
 }
 
-func (s *Shard) ObjectDigestsInRange(ctx context.Context,
-	initialUUID, finalUUID strfmt.UUID, limit int) (
-	objs []types.RepairDigest, err error,
-) {
-	initialUUID16, err := uuid.Parse(initialUUID.String())
-	if err != nil {
-		return nil, fmt.Errorf("invalid initial UUID %q: %w", initialUUID, err)
-	}
-	finalUUID16, err := uuid.Parse(finalUUID.String())
-	if err != nil {
-		return nil, fmt.Errorf("invalid final UUID %q: %w", finalUUID, err)
-	}
-
-	bucket, release, err := s.objectsBucket()
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
-	// Digest mode: only the header is read below, so skip the full value copy.
-	cursor := bucket.CursorReplaceDigestReusableRange(
-		storobj.MarshallerV1HeaderLen, initialUUID16[:], finalUUID16[:])
-	defer cursor.Close()
-
-	return collectObjectDigests(ctx, cursor, initialUUID16[:], finalUUID16[:], limit)
-}
-
 // collectObjectDigests seeks cursor to initialKey and returns up to limit
 // digests with key <= finalKey. The cursor is reused across calls by the
 // async-replication scan, so it must not be opened/closed here.

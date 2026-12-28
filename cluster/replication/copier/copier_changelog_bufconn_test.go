@@ -149,11 +149,10 @@ func newBufconnFixture(t *testing.T) *bufconnFixture {
 		log:    log,
 		pbConn: pbConn,
 	}
-	// nil for remoteIndex and dbWrapper — Start/Finalize/Stop don't touch them,
-	// and tailAndApply bypasses Copier.TailAndApply.
+	// nil for dbWrapper — Start/Finalize/Stop don't touch it, and tailAndApply
+	// bypasses Copier.TailAndApply.
 	fx.copier = copier.New(
 		clientFactory,
-		nil,
 		fakes.NewFakeClusterState("source"),
 		0,
 		"",

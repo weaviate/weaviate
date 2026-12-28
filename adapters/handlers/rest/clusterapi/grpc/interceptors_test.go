@@ -167,7 +167,6 @@ func TestMaintenanceModeUnaryInterceptorAsyncReplicationAllowlist(t *testing.T) 
 		pb.ReplicationService_CompareHashTreeRootsMulti_FullMethodName: true,
 		pb.ReplicationService_HashTreeLevel_FullMethodName:             true,
 		pb.ReplicationService_CompareDigests_FullMethodName:            true,
-		pb.ReplicationService_DigestObjectsInRange_FullMethodName:      true,
 		pb.ReplicationService_OverwriteObjects_FullMethodName:          true,
 		pb.ReplicationService_CreateAsyncCheckpoint_FullMethodName:     true,
 		pb.ReplicationService_DeleteAsyncCheckpoint_FullMethodName:     true,

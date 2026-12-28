@@ -615,7 +615,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 
 	var nodeSelector cluster.NodeSelector = appState.Cluster
 
-	replicaCopier := copier.New(remoteClientFactory, remoteIndexClient, nodeSelector,
+	replicaCopier := copier.New(remoteClientFactory, nodeSelector,
 		appState.ServerConfig.Config.ReplicationEngineFileCopyWorkers, dataPath, appState.DB, nodeName, appState.Logger)
 
 	namespacesController := appState.NamespacesController

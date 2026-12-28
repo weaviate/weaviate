@@ -1155,7 +1155,7 @@ func TestAsyncReplicationResolutionIsLocalOnly(t *testing.T) {
 			finder.PrefilterShardRoots(ctx, map[string]hashtree.Digest{shard: {}})
 		},
 		"CollectShardDifferences": func() {
-			finder.CollectShardDifferences(ctx, shard, nil, time.Second, nil)
+			finder.CollectShardDifferences(ctx, shard, nil, time.Second)
 		},
 		"BroadcastDeleteAsyncCheckpoint": func() {
 			finder.BroadcastDeleteAsyncCheckpoint(ctx, []string{shard})

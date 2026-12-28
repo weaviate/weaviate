@@ -164,7 +164,7 @@ func TestAcceptEmptyDuringHydratingOpLeavesPromotable(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(recovery, "segment.db"), []byte("recopied"), 0o644))
 	}
 
-	c := copier.New(nil, nil, nil, 1, root, nil, "self", o.logger)
+	c := copier.New(nil, nil, 1, root, nil, "self", o.logger)
 	require.NoError(t, c.PromoteRecoveryFolder("c", "S"), "accept-empty returned %v", acceptErr)
 	requireShardDirs(t, live, recovery, shardDirs{live: true})
 }

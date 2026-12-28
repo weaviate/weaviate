@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	routertypes "github.com/weaviate/weaviate/cluster/router/types"
-	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -42,22 +41,12 @@ import (
 // from returning (false, true, nil) — incorrectly counting every propagated
 // live object as "unresolved" — to the correct (false, false, nil).
 func TestResolveObjectConflict(t *testing.T) {
-	const (
-		targetNode = "node-B"
-		objID      = "00000000-0000-0000-0000-000000000001"
-	)
-
-	makeOverridesNoDeletion := func() additional.AsyncReplicationTargetNodeOverrides {
-		return additional.AsyncReplicationTargetNodeOverrides{
-			{TargetNode: targetNode, NoDeletionResolution: true},
-		}
-	}
+	const objID = "00000000-0000-0000-0000-000000000001"
 
 	tests := []struct {
 		name             string
 		r                routertypes.RepairResponse
 		deletionStrategy string
-		targetOverrides  additional.AsyncReplicationTargetNodeOverrides
 		localUpdateTime  int64
 		wantDeleted      bool
 		wantNotResolved  bool
@@ -77,15 +66,6 @@ func TestResolveObjectConflict(t *testing.T) {
 			name:             "deleted remote + NoAutomatedResolution strategy",
 			r:                routertypes.RepairResponse{ID: objID, Deleted: true},
 			deletionStrategy: models.ReplicationConfigDeletionStrategyNoAutomatedResolution,
-			wantDeleted:      false,
-			wantNotResolved:  true,
-		},
-		{
-			name:             "deleted remote + target-node override forces NoAutomatedResolution",
-			r:                routertypes.RepairResponse{ID: objID, Deleted: true, UpdateTime: 200},
-			deletionStrategy: models.ReplicationConfigDeletionStrategyDeleteOnConflict,
-			targetOverrides:  makeOverridesNoDeletion(),
-			localUpdateTime:  100,
 			wantDeleted:      false,
 			wantNotResolved:  true,
 		},
@@ -117,8 +97,6 @@ func TestResolveObjectConflict(t *testing.T) {
 				context.Background(),
 				tc.r,
 				tc.deletionStrategy,
-				targetNode,
-				tc.targetOverrides,
 				localTimes,
 			)
 			require.NoError(t, err)

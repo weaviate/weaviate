@@ -30,7 +30,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/replication"
 	entschema "github.com/weaviate/weaviate/entities/schema"
@@ -2545,17 +2544,16 @@ func TestAsyncSchedulerMassDivergenceDeferDescent(t *testing.T) {
 	}
 }
 
-// TestClassifyBatchExcludesIneligible: override / uninitialised-hashtree shards are
-// excluded from the pre-filter and default to a full descent.
+// TestClassifyBatchExcludesIneligible: a shard with an uninitialised hashtree is
+// excluded from the pre-filter and defaults to a full descent.
 func TestClassifyBatchExcludesIneligible(t *testing.T) {
 	sched := newBareScheduler(512, 1)
 	sched.ctx = context.Background()
 
-	override := &Shard{class: &models.Class{Class: "C"}}
-	override.targetNodeOverrides = additional.AsyncReplicationTargetNodeOverrides{{TargetNode: "n2"}}
-	uninit := &Shard{class: &models.Class{Class: "C"}}
+	// without an index, the pre-filter would panic and recover, and the test would pass with the check gone
+	uninit := &Shard{class: &models.Class{Class: "C"}, index: &Index{Config: IndexConfig{ClassName: "C"}}}
 
-	batch := []*asyncSchedulerEntry{{shard: override}, {shard: uninit}}
+	batch := []*asyncSchedulerEntry{{shard: uninit}}
 	scratch := newBatchScratch()
 
 	sched.classifyBatch(batch, scratch)

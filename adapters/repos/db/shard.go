@@ -114,7 +114,6 @@ type ShardLike interface {
 	DropVectorIndex(ctx context.Context, targetVector string) error
 	MultiObjectByID(ctx context.Context, query []multi.Identifier) ([]*storobj.Object, error)
 	ObjectDigests(ctx context.Context, query []multi.Identifier) ([]types.RepairResponse, error)
-	ObjectDigestsInRange(ctx context.Context, initialUUID, finalUUID strfmt.UUID, limit int) (objs []types.RepairDigest, err error)
 	CompareDigests(ctx context.Context, sourceDigests []types.RepairDigest) ([]types.RepairDigest, error)
 	ID() string // Get the shard id
 	drop() error
@@ -181,14 +180,6 @@ type ShardLike interface {
 	updateMultiVectorIndexesIgnoreDelete(ctx context.Context, multiVectors map[string][][]float32, status objectInsertStatus) error
 	hasGeoIndex() bool
 	hasGeoIndexForProp(propName string) bool
-	// addTargetNodeOverride adds a target node override to the shard.
-	addTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error
-	// removeTargetNodeOverride removes a target node override from the shard.
-	removeTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error
-	// removeAllTargetNodeOverrides removes all target node overrides from the shard
-	// and resets the async replication config.
-	removeAllTargetNodeOverrides(ctx context.Context) error
-
 	// getAsyncReplicationStats returns all current sync replication stats for this node/shard
 	getAsyncReplicationStats(ctx context.Context) []*models.AsyncReplicationStatus
 
@@ -223,9 +214,6 @@ type ShardLike interface {
 type asyncReplicationController interface {
 	enableAsyncReplication(ctx context.Context, config AsyncReplicationConfig) error
 	disableAsyncReplication(ctx context.Context) error
-	// hasActiveAsyncReplicationTargetOverrides reports whether the shard holds
-	// target-node overrides that force async replication on.
-	hasActiveAsyncReplicationTargetOverrides() bool
 	// removePersistedHashtree deletes any persisted hashtree (.ht) snapshot.
 	removePersistedHashtree() error
 	// rebuildAsyncReplicationFromScratch drops any snapshot and rebuilds from a full scan.
@@ -261,7 +249,6 @@ type Shard struct {
 
 	// async replication
 	asyncReplicationRWMux  sync.RWMutex
-	targetNodeOverrides    additional.AsyncReplicationTargetNodeOverrides
 	asyncReplicationConfig AsyncReplicationConfig
 	// hashtree is non-nil iff async replication is enabled; until hashtreeFullyInitialized it is the enable-time placeholder or an in-progress scan's tree and must not be served.
 	hashtree hashtree.AggregatedHashTree
@@ -325,8 +312,6 @@ type Shard struct {
 	// asyncRepConsecutiveSkips counts back-to-back retry-later cycles; long runs escalate to Warn.
 	asyncRepConsecutiveSkips atomic.Int64
 
-	lastComparedHosts                 []string
-	lastComparedHostsMux              sync.RWMutex
 	asyncReplicationStatsByTargetNode map[string]*hashBeatHostStats
 	// asyncReplicationStatsMux guards asyncReplicationStatsByTargetNode
 	// independently of asyncReplicationRWMux. This prevents the per-iteration

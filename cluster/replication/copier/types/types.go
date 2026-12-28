@@ -15,7 +15,6 @@ import (
 	"context"
 
 	"github.com/weaviate/weaviate/adapters/repos/db"
-	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 )
@@ -35,15 +34,4 @@ type DbWrapper interface {
 type ShardLoader interface {
 	// LoadLocalShard See adapters/repos/db.Index.LoadLocalShard
 	LoadLocalShard(ctx context.Context, name string) error
-}
-
-// RemoteIndex is a type that can interact with a remote index, this is used to avoid a circular
-// dependency between the copier and the db package.
-type RemoteIndex interface {
-	// AddAsyncReplicationTargetNode See adapters/clients.RemoteIndex.AddAsyncReplicationTargetNode
-	AddAsyncReplicationTargetNode(ctx context.Context,
-		hostName, indexName, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride, schemaVersion uint64) error
-	// RemoveAsyncReplicationTargetNode See adapters/clients.RemoteIndex.RemoveAsyncReplicationTargetNode
-	RemoveAsyncReplicationTargetNode(ctx context.Context,
-		hostName, indexName, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error
 }

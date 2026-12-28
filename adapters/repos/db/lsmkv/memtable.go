@@ -183,6 +183,8 @@ type Memtable struct {
 	// Writers do, because if we have an ongoing write, we cannot start flushing
 	// the memtable. This prevents the memtable from being flushed while writers
 	// are active, ensuring data consistency during concurrent operations.
+	// The periodic fsync counts as a writer, so a flush cannot close the commit
+	// log under it.
 	writerCount atomic.Int64
 
 	// function to decide whether a key should be skipped
@@ -835,27 +837,25 @@ func (m *Memtable) commitlogWalPath() string {
 }
 
 func (m *Memtable) getAndUpdateWritesSinceLastSync(logger logrus.FieldLogger) bool {
-	m.Lock()
-	defer m.Unlock()
+	hasWrites, err := m.flushUnsyncedWrites()
+	if err != nil {
+		logger.WithField("action", "lsm_memtable_flush").
+			WithField("path", m.path).
+			WithError(err).
+			Errorf("flush and switch failed")
 
-	hasWrites := m.writesSinceLastSync
+		return false
+	}
 	if !hasWrites {
 		// had no work this iteration, cycle manager can back off
 		return false
 	}
 
-	err := m.commitlog.flushBuffers()
-	if err != nil {
-		logger.WithField("action", "lsm_memtable_flush").
-			WithField("path", m.path).
-			WithError(err).
-			Errorf("flush and switch failed")
-
-		return false
-	}
-
 	err = m.commitlog.sync()
 	if err != nil {
+		m.Lock()
+		m.writesSinceLastSync = true
+		m.Unlock()
 		logger.WithField("action", "lsm_memtable_flush").
 			WithField("path", m.path).
 			WithError(err).
@@ -863,9 +863,25 @@ func (m *Memtable) getAndUpdateWritesSinceLastSync(logger logrus.FieldLogger) bo
 
 		return false
 	}
-	m.writesSinceLastSync = false
 	// there was work in this iteration, cycle manager should not back off and revisit soon
 	return true
+}
+
+// flushUnsyncedWrites leaves the fsync to the caller, so reads and writes do not
+// wait for the disk. It clears writesSinceLastSync before that fsync, so a write
+// that lands during it sets the flag again.
+func (m *Memtable) flushUnsyncedWrites() (hasWrites bool, err error) {
+	m.Lock()
+	defer m.Unlock()
+
+	if !m.writesSinceLastSync {
+		return false, nil
+	}
+	if err := m.commitlog.flushBuffers(); err != nil {
+		return true, err
+	}
+	m.writesSinceLastSync = false
+	return true, nil
 }
 
 func (m *Memtable) extractRoaringSetRange() *roaringsetrange.Memtable {

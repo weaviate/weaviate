@@ -27,7 +27,6 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/grpc/generated/protocol"
 	"github.com/weaviate/weaviate/cluster/replication/copier"
-	"github.com/weaviate/weaviate/cluster/replication/copier/types"
 	"github.com/weaviate/weaviate/usecases/fakes"
 )
 
@@ -42,7 +41,6 @@ func TestDownloadWorkerStreamErrorDoesNotUseClosedFD(t *testing.T) {
 	localTmpDir := t.TempDir()
 
 	mockClient := copier.NewMockFileReplicationServiceClient(t)
-	mockRemoteIndex := types.NewMockRemoteIndex(t)
 
 	opID := strfmt.UUID("22222222-2222-2222-2222-222222222222")
 	const fileName = "big"
@@ -83,7 +81,6 @@ func TestDownloadWorkerStreamErrorDoesNotUseClosedFD(t *testing.T) {
 		func(ctx context.Context, addr string) (copier.FileReplicationServiceClient, error) {
 			return mockClient, nil
 		},
-		mockRemoteIndex,
 		fakeSelector,
 		1, // single worker keeps the timing deterministic
 		localTmpDir,

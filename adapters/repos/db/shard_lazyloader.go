@@ -686,15 +686,6 @@ func (l *LazyLoadShard) disableAsyncReplication(ctx context.Context) error {
 	return shard.disableAsyncReplication(ctx)
 }
 
-func (l *LazyLoadShard) hasActiveAsyncReplicationTargetOverrides() bool {
-	shard := l.loadedShardUnlessTearing()
-	if shard == nil {
-		// An unloaded shard holds no in-memory overrides.
-		return false
-	}
-	return shard.hasActiveAsyncReplicationTargetOverrides()
-}
-
 func (l *LazyLoadShard) removePersistedHashtree() error {
 	shard := l.loadedShard()
 	if shard == nil {
@@ -710,30 +701,6 @@ func (l *LazyLoadShard) rebuildAsyncReplicationFromScratch(ctx context.Context, 
 		return nil
 	}
 	return shard.rebuildAsyncReplicationFromScratch(ctx, enabled, config)
-}
-
-func (l *LazyLoadShard) addTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return err
-	}
-	return shard.addTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-func (l *LazyLoadShard) removeTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return err
-	}
-	return shard.removeTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-func (l *LazyLoadShard) removeAllTargetNodeOverrides(ctx context.Context) error {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return err
-	}
-	return shard.removeAllTargetNodeOverrides(ctx)
 }
 
 func (l *LazyLoadShard) getAsyncReplicationStats(ctx context.Context) []*models.AsyncReplicationStatus {
@@ -818,16 +785,6 @@ func (l *LazyLoadShard) ObjectDigests(ctx context.Context, query []multi.Identif
 		return nil, err
 	}
 	return shard.ObjectDigests(ctx, query)
-}
-
-func (l *LazyLoadShard) ObjectDigestsInRange(ctx context.Context,
-	initialUUID, finalUUID strfmt.UUID, limit int,
-) (objs []types.RepairDigest, err error) {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return shard.ObjectDigestsInRange(ctx, initialUUID, finalUUID, limit)
 }
 
 func (l *LazyLoadShard) ID() string {

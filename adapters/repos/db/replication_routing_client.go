@@ -118,15 +118,6 @@ func (c *routingReplicationClient) DigestObjects(ctx context.Context, host, inde
 	return c.remote.DigestObjects(ctx, host, index, shard, ids, numRetries, schemaVersion)
 }
 
-func (c *routingReplicationClient) DigestObjectsInRange(ctx context.Context, host, index, shard string,
-	initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64,
-) ([]types.RepairDigest, error) {
-	if c.isLocal(host) {
-		return c.local.DigestObjectsInRange(ctx, index, shard, initialUUID, finalUUID, limit, schemaVersion)
-	}
-	return c.remote.DigestObjectsInRange(ctx, host, index, shard, initialUUID, finalUUID, limit, schemaVersion)
-}
-
 func (c *routingReplicationClient) CompareDigests(ctx context.Context, host, index, shard string,
 	digests []types.RepairDigest,
 ) ([]types.RepairDigest, error) {

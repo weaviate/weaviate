@@ -206,14 +206,6 @@ func (db *DB) DigestObjects(ctx context.Context, className, shardName string, id
 	return index.DigestObjects(ctx, shardName, ids)
 }
 
-func (db *DB) DigestObjectsInRange(ctx context.Context, className, shardName string, initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64) (result []types.RepairDigest, err error) {
-	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
-	if pr != nil {
-		return nil, pr.FirstError()
-	}
-	return index.DigestObjectsInRange(ctx, shardName, initialUUID, finalUUID, limit)
-}
-
 func (db *DB) CompareDigests(ctx context.Context, className, shardName string, digests []types.RepairDigest) ([]types.RepairDigest, error) {
 	index, pr := db.replicatedIndex(ctx, className)
 	if pr != nil {
@@ -692,68 +684,6 @@ func (i *Index) IncomingStopChangeCapture(ctx context.Context, shardName, opID s
 	return nil
 }
 
-// IncomingAddAsyncReplicationTargetNode adds the given target node override for async replication.
-// If the target node override already exists with a different upper time bound, the existing
-// override will use the maximum upper time bound between the two. Async replication will be
-// started if it's not already running.
-func (i *Index) IncomingAddAsyncReplicationTargetNode(
-	ctx context.Context,
-	shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-) error {
-	ctx = withBackgroundShardAccess(ctx)
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
-		return fmt.Errorf("incoming add async replication get shard %s err: %w", shardName, err)
-	}
-	defer release()
-	if shard == nil {
-		return fmt.Errorf("incoming add async replication get shard %s: shard not found", shardName)
-	}
-
-	return shard.addTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-// IncomingRemoveAsyncReplicationTargetNode removes the given target node override for async
-// replication. The removal is a no-op if the target node override does not exist
-// or if the upper time bound of the given target node override is less than the existing
-// override's upper time bound. If there are no target node overrides left, async replication
-// will be reset to it's default configuration.
-func (i *Index) IncomingRemoveAsyncReplicationTargetNode(ctx context.Context,
-	shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-) error {
-	ctx = withBackgroundShardAccess(ctx)
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
-		return fmt.Errorf("incoming remove async replication get shard %s err: %w", shardName, err)
-	}
-	defer release()
-	if shard == nil {
-		return fmt.Errorf("incoming remove async replication get shard %s: shard not found", shardName)
-	}
-
-	return shard.removeTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-// IncomingAllRemoveAsyncReplicationTargetNodes removes all target node overrides for async
-// replication. Async replication will be reset to it's default configuration.
-func (i *Index) IncomingRemoveAllAsyncReplicationTargetNodes(ctx context.Context,
-	shardName string,
-) error {
-	ctx = withBackgroundShardAccess(ctx)
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
-		return fmt.Errorf("incoming remove all async replication get shard %s err: %w", shardName, err)
-	}
-	defer release()
-	if shard == nil {
-		return fmt.Errorf("incoming remove all async replication get shard %s: shard not found", shardName)
-	}
-
-	return shard.removeAllTargetNodeOverrides(ctx)
-}
-
 func (s *Shard) filePutter(ctx context.Context,
 	filePath string,
 ) (io.WriteCloser, error) {
@@ -1173,28 +1103,6 @@ func (i *Index) IncomingDigestObjects(ctx context.Context,
 	shardName string, ids []strfmt.UUID,
 ) (result []types.RepairResponse, err error) {
 	return i.DigestObjects(ctx, shardName, ids)
-}
-
-func (i *Index) DigestObjectsInRange(ctx context.Context,
-	shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
-) (result []types.RepairDigest, err error) {
-	// Never load from async replication; empty success for unloaded would invite full propagation.
-	shard, release, err := i.getLoadedShard(shardName)
-	if err != nil {
-		return nil, fmt.Errorf("%w: shard %q", err, shardName)
-	}
-	defer release()
-	if shard == nil {
-		return nil, fmt.Errorf("%w: shard %q not loaded on this node", errAsyncReplicationNotActive, shardName)
-	}
-
-	return shard.ObjectDigestsInRange(ctx, initialUUID, finalUUID, limit)
-}
-
-func (i *Index) IncomingDigestObjectsInRange(ctx context.Context,
-	shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
-) (result []types.RepairDigest, err error) {
-	return i.DigestObjectsInRange(ctx, shardName, initialUUID, finalUUID, limit)
 }
 
 func (i *Index) CompareDigests(ctx context.Context,
