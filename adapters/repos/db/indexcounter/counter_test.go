@@ -102,6 +102,10 @@ func TestReadOnDisk(t *testing.T) {
 			_, err := c.GetAndInc()
 			require.NoError(t, err)
 		}
+		live, err := Read(dir)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, live, c.Get())
+
 		require.NoError(t, c.Close())
 		count, err := Read(dir)
 		require.NoError(t, err)
@@ -196,18 +200,30 @@ func TestCounterNeverReusesAnIDAfterAPowerLoss(t *testing.T) {
 }
 
 func TestCounterHandsOutNoIDItCouldNotSync(t *testing.T) {
-	c, err := New(t.TempDir())
-	require.NoError(t, err)
-	t.Cleanup(func() { c.Close() })
-	failed := errors.New("disk failed")
-	c.syncFile = func() error { return failed }
-	_, err = c.GetAndInc()
-	require.ErrorIs(t, err, failed)
+	tests := []struct {
+		name string
+		sync func(c *Counter) *func() error
+	}{
+		{name: "file", sync: func(c *Counter) *func() error { return &c.syncFile }},
+		{name: "directory", sync: func(c *Counter) *func() error { return &c.syncDir }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(t.TempDir())
+			require.NoError(t, err)
+			t.Cleanup(func() { c.Close() })
+			sync := tc.sync(c)
+			working, failed := *sync, errors.New("disk failed")
+			*sync = func() error { return failed }
+			_, err = c.GetAndInc()
+			require.ErrorIs(t, err, failed)
 
-	c.syncFile = c.f.Sync
-	id, err := c.GetAndInc()
-	require.NoError(t, err)
-	require.Equal(t, uint64(0), id)
+			*sync = working
+			id, err := c.GetAndInc()
+			require.NoError(t, err)
+			require.Equal(t, uint64(0), id)
+		})
+	}
 }
 
 func TestCounterGetDoesNotWaitForAReservation(t *testing.T) {
