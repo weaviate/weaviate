@@ -1274,7 +1274,14 @@ func (h *Handler) validateClassInvariants(
 	ctx context.Context, class *models.Class, originalName string, classGetterWithAuth func(string) (*models.Class, error),
 	relaxCrossRefValidation bool, restoring bool,
 ) error {
-	if _, err := schema.ValidateClassName(originalName); err != nil {
+	// Create validates the caller-supplied short name, which must not contain
+	// ":". Restore may keep a stored "<namespace>:<Class>" name when the
+	// target cluster has namespaces enabled, so it accepts the qualified form.
+	if restoring {
+		if _, err := schema.ValidateQualifiedClassName(originalName); err != nil {
+			return err
+		}
+	} else if _, err := schema.ValidateClassName(originalName); err != nil {
 		return err
 	}
 

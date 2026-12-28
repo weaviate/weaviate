@@ -2817,6 +2817,81 @@ func TestRestoreClass_KeepsReservedNameInOtherCase(t *testing.T) {
 	fakeSchemaManager.AssertCalled(t, "RestoreClass", mock.Anything, mock.Anything)
 }
 
+// TestRestoreClass_KeepsQualifiedNameWhenNamespacesPreserved pins ordinary
+// restore on a namespace-enabled cluster: stripNamespaces is false, so the
+// stored "<namespace>:<Class>" name is kept and must pass validation.
+func TestRestoreClass_KeepsQualifiedNameWhenNamespacesPreserved(t *testing.T) {
+	t.Parallel()
+	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+
+	classRaw := &models.Class{
+		Class: "ns1:Movies",
+		Properties: []*models.Property{
+			{Name: "title", DataType: []string{"text"}},
+			{Name: "directedBy", DataType: []string{"ns1:Directors"}},
+		},
+		Vectorizer: "none",
+	}
+
+	schemaBytes, err := json.Marshal(classRaw)
+	require.NoError(t, err)
+
+	shardingCfg, err := shardingConfig.ParseConfig(nil, 1)
+	require.NoError(t, err)
+	nodes := mocks.NewMockNodeSelector("node1", "node2")
+	shardingState, err := sharding.InitState(classRaw.Class, shardingCfg, nodes.LocalName(), nodes.StorageCandidates(), 1, false)
+	require.NoError(t, err)
+	shardingBytes, err := shardingState.JSON()
+	require.NoError(t, err)
+
+	fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return((*models.Class)(nil)).Maybe()
+
+	var applied *models.Class
+	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).
+		Run(func(args mock.Arguments) {
+			applied = args.Get(0).(*models.Class)
+		}).
+		Return(nil)
+
+	descriptor := backup.ClassDescriptor{Name: classRaw.Class, Schema: schemaBytes, ShardingState: shardingBytes}
+	err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false)
+	require.NoError(t, err)
+	fakeSchemaManager.AssertExpectations(t)
+
+	require.NotNil(t, applied)
+	assert.Equal(t, "ns1:Movies", applied.Class, "ordinary restore must keep the qualified class name")
+	byName := map[string][]string{}
+	for _, p := range applied.Properties {
+		byName[p.Name] = p.DataType
+	}
+	assert.Equal(t, []string{"text"}, byName["title"])
+	assert.Equal(t, []string{"ns1:Directors"}, byName["directedBy"], "cross-ref DataType must stay qualified")
+}
+
+func TestRestoreClass_RejectsInvalidQualifiedName(t *testing.T) {
+	t.Parallel()
+	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+
+	classRaw := &models.Class{Class: "ns1:", Vectorizer: "none"}
+	schemaBytes, err := json.Marshal(classRaw)
+	require.NoError(t, err)
+
+	shardingCfg, err := shardingConfig.ParseConfig(nil, 1)
+	require.NoError(t, err)
+	nodes := mocks.NewMockNodeSelector("node1")
+	shardingState, err := sharding.InitState("Movies", shardingCfg, nodes.LocalName(), nodes.StorageCandidates(), 1, false)
+	require.NoError(t, err)
+	shardingBytes, err := shardingState.JSON()
+	require.NoError(t, err)
+
+	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+
+	descriptor := backup.ClassDescriptor{Name: classRaw.Class, Schema: schemaBytes, ShardingState: shardingBytes}
+	err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false)
+	require.ErrorContains(t, err, "is not a valid class name")
+	fakeSchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+}
+
 // TestRestoreClass_StripNamespaces asserts graduation restore strips cross-ref
 // DataTypes, not just the class name. The assertion captures the class handed
 // to schemaManager.RestoreClass, so the call wiring is pinned too.
