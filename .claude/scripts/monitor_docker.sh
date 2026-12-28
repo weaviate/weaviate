@@ -27,7 +27,7 @@ while true; do
       echo "Docker image tags:"
       gh api repos/weaviate/weaviate/actions/jobs/"$JOB_ID"/logs 2>&1 \
         | sed 's/\x1b\[[0-9;]*m//g' \
-        | grep -oE 'semitechnologies/weaviate:[a-zA-Z0-9.:_-]+' \
+        | grep -oE 'semitechnologies/weaviate(-dev)?:[a-zA-Z0-9.:_-]+' \
         | sort -u \
         | while read -r tag; do echo "  $tag"; done
       exit 0

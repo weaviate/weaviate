@@ -118,7 +118,8 @@ jobs:
         uses: ./.github/actions/docker-login-oidc
         with:
           namespace: semitechnologies
-          connection-id: ${{ secrets.DOCKERHUB_OIDC_PUSH_CONNECTIONID }}
+          # Only a release tag may push to the release repo; other builds push to weaviate-dev.
+          connection-id: ${{ github.ref_type == 'tag' && secrets.DOCKERHUB_OIDC_PUSH_CONNECTIONID || secrets.DOCKERHUB_DEV_OIDC_PUSH_CONNECTIONID }}
 
       - name: Login to Harbor
         if: github.ref_type == 'tag'
@@ -178,7 +179,7 @@ jobs:
         uses: ./.github/actions/docker-login-oidc
         with:
           namespace: semitechnologies
-          connection-id: ${{ secrets.DOCKERHUB_OIDC_PUSH_CONNECTIONID }}
+          connection-id: ${{ secrets.DOCKERHUB_DEV_OIDC_PUSH_CONNECTIONID }}
 
       - name: Push container
         id: push
