@@ -386,6 +386,56 @@ func TestSegmentGroup_StopsAfterFailedSwitch(t *testing.T) {
 	}
 }
 
+// TestSegmentGroup_BackupAfterFailedSwitch pins a known bug (red): after a
+// compaction switch failed midway the .tmp holds the left segment's only copy,
+// but backup listings skip every .tmp, so a restore loses the left segment.
+func TestSegmentGroup_BackupAfterFailedSwitch(t *testing.T) {
+	ctx := context.Background()
+	dir, restoreDir := t.TempDir(), t.TempDir()
+
+	open := func(dir string) *Bucket {
+		b, err := NewBucketCreator().NewBucket(ctx, dir, dir, nullLogger(), nil,
+			cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+			WithStrategy(StrategyReplace))
+		require.NoError(t, err)
+		b.SetMemtableThreshold(1e9)
+		return b
+	}
+
+	bucket := open(dir)
+	defer bucket.Shutdown(ctx)
+	for _, prefix := range []string{"left", "right"} {
+		for i := 0; i < 10; i++ {
+			require.NoError(t, bucket.Put([]byte(fmt.Sprintf("%s-%02d", prefix, i)), []byte(prefix)))
+		}
+		require.NoError(t, bucket.FlushAndSwitch())
+	}
+
+	right := bucket.disk.segments[1].(*segment)
+	require.NoError(t, os.MkdirAll(filepath.Join(right.getPath()+right.deleteMarkerSuffix, "occupied"), 0o755))
+	_, err := bucket.disk.compactOnce(ctx)
+	require.Error(t, err)
+
+	files, err := bucket.ListFiles(ctx, "")
+	require.NoError(t, err)
+	for _, name := range files {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(restoreDir, name), data, 0o644))
+	}
+
+	restored := open(restoreDir)
+	defer restored.Shutdown(ctx)
+	for _, prefix := range []string{"left", "right"} {
+		for i := 0; i < 10; i++ {
+			key := fmt.Sprintf("%s-%02d", prefix, i)
+			v, err := restored.Get([]byte(key))
+			require.NoError(t, err)
+			require.Equal(t, prefix, string(v), key)
+		}
+	}
+}
+
 // deleteMarkers lists the files in dir that are marked for deletion.
 func deleteMarkers(t *testing.T, dir string) []string {
 	t.Helper()
