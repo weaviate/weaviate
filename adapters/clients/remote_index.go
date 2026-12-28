@@ -704,40 +704,6 @@ func (c *RemoteIndex) UpdateShardStatus(ctx context.Context, hostName, indexName
 	return c.retry(ctx, MAX_RETRIES, try)
 }
 
-func (c *RemoteIndex) PutFile(ctx context.Context, hostName, indexName,
-	shardName, fileName string, payload io.ReadSeekCloser,
-) error {
-	defer payload.Close()
-
-	try := func(ctx context.Context) (bool, error) {
-		req, err := setupRequest(ctx, http.MethodPost, hostName,
-			fmt.Sprintf("/indices/%s/shards/%s/files/%s", indexName, shardName, fileName),
-			"", payload)
-		if err != nil {
-			return false, fmt.Errorf("create http request: %w", err)
-		}
-		clusterapi.IndicesPayloads.ShardFiles.SetContentTypeHeaderReq(req)
-		res, err := c.client.Do(req)
-		if err != nil {
-			return ctx.Err() == nil, fmt.Errorf("connect: %w", err)
-		}
-		defer res.Body.Close()
-
-		if code := res.StatusCode; code != http.StatusNoContent {
-			shouldRetry := shouldRetry(code)
-			if shouldRetry {
-				_, err := payload.Seek(0, 0)
-				shouldRetry = (err == nil)
-			}
-			body, _ := io.ReadAll(res.Body)
-			return shouldRetry, fmt.Errorf("status code: %v body: (%s)", code, body)
-		}
-		return false, nil
-	}
-
-	return c.retry(ctx, MAX_RETRIES, try)
-}
-
 func (c *RemoteIndex) CreateShard(ctx context.Context,
 	hostName, indexName, shardName string,
 ) error {

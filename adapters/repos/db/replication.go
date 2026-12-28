@@ -14,11 +14,7 @@ package db
 import (
 	"context"
 	"fmt"
-	"io"
 	"maps"
-	"os"
-	"path"
-	"path/filepath"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -468,22 +464,6 @@ func (i *Index) AbortReplication(ctx context.Context, shard, requestID string) a
 	return localShard.abortReplication(ctx, requestID)
 }
 
-func (i *Index) IncomingFilePutter(ctx context.Context, shardName,
-	filePath string,
-) (io.WriteCloser, error) {
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
-		return nil, fmt.Errorf("incoming file putter get shard %s err: %w", shardName, err)
-	}
-	defer release()
-
-	if shard == nil {
-		return nil, fmt.Errorf("incoming file putter get shard %s: shard not found", shardName)
-	}
-
-	return shard.filePutter(ctx, filePath)
-}
-
 func (i *Index) IncomingCreateShard(ctx context.Context, className string, shardName string) error {
 	if err := i.initLocalShard(ctx, shardName); err != nil {
 		return fmt.Errorf("incoming create shard: %w", err)
@@ -732,25 +712,6 @@ func (i *Index) IncomingRemoveAllAsyncReplicationTargetNodes(ctx context.Context
 	}
 
 	return shard.removeAllTargetNodeOverrides(ctx)
-}
-
-func (s *Shard) filePutter(ctx context.Context,
-	filePath string,
-) (io.WriteCloser, error) {
-	// TODO: validate file prefix to rule out that we're accidentally writing
-	// into another shard
-	finalPath := filepath.Join(s.Index().Config.RootPath, filePath)
-	dir := path.Dir(finalPath)
-	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
-		return nil, fmt.Errorf("create parent folder for %s: %w", filePath, err)
-	}
-
-	f, err := os.Create(finalPath)
-	if err != nil {
-		return nil, fmt.Errorf("open file %q for writing: %w", filePath, err)
-	}
-
-	return f, nil
 }
 
 // OverwriteObjects if their state didn't change in the meantime

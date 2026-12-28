@@ -94,8 +94,6 @@ type RemoteIndexIncomingRepo interface {
 	IncomingCountObjects(ctx context.Context, shardName string) (int, error)
 
 	// Scale-Out Replication POC
-	IncomingFilePutter(ctx context.Context, shardName,
-		filePath string) (io.WriteCloser, error)
 	IncomingCreateShard(ctx context.Context, className string, shardName string) error
 	IncomingReinitShard(ctx context.Context, shardName string) error
 	IncomingCreateReplicaSnapshot(ctx context.Context, shardName, opID string) ([]string, error)
@@ -305,17 +303,6 @@ func (rii *RemoteIndexIncoming) UpdateShardStatus(ctx context.Context,
 	}
 
 	return index.IncomingUpdateShardStatus(ctx, shardName, targetStatus, schemaVersion)
-}
-
-func (rii *RemoteIndexIncoming) FilePutter(ctx context.Context,
-	indexName, shardName, filePath string,
-) (io.WriteCloser, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, errors.Errorf("local index %q not found", indexName)
-	}
-
-	return index.IncomingFilePutter(ctx, shardName, filePath)
 }
 
 func (rii *RemoteIndexIncoming) CreateShard(ctx context.Context,

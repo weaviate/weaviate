@@ -16,7 +16,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -85,7 +84,6 @@ type indices struct {
 	regexpReferences          *regexp.Regexp
 	regexpShardsQueueSize     *regexp.Regexp
 	regexpShardsStatus        *regexp.Regexp
-	regexpShardFiles          *regexp.Regexp
 	regexpShard               *regexp.Regexp
 	regexpShardReinit         *regexp.Regexp
 
@@ -124,8 +122,6 @@ var (
 		`\/shards\/(` + sh + `)\/queuesize`
 	urlPatternShardsStatus = `\/indices\/(` + cl + `)` +
 		`\/shards\/(` + sh + `)\/status`
-	urlPatternShardFiles = `\/indices\/(` + cl + `)` +
-		`\/shards\/(` + sh + `)\/files/(.*)`
 	urlPatternShard = `\/indices\/(` + cl + `)` +
 		`\/shards\/(` + sh + `)$`
 	urlPatternShardReinit = `\/indices\/(` + cl + `)` +
@@ -180,8 +176,6 @@ type shards interface {
 		level int, discriminant *hashtree.Bitset) (digests []hashtree.Digest, err error)
 
 	// Scale-out Replication POC
-	FilePutter(ctx context.Context, indexName, shardName,
-		filePath string) (io.WriteCloser, error)
 	CreateShard(ctx context.Context, indexName, shardName string) error
 	ReInitShard(ctx context.Context, indexName, shardName string) error
 	// AddAsyncReplicationTargetNode See adapters/clients.RemoteIndex.AddAsyncReplicationTargetNode
@@ -211,7 +205,6 @@ func NewIndices(shards shards, db db, auth auth, maintenanceModeEnabled func() b
 		regexpReferences:                 regexp.MustCompile(urlPatternReferences),
 		regexpShardsQueueSize:            regexp.MustCompile(urlPatternShardsQueueSize),
 		regexpShardsStatus:               regexp.MustCompile(urlPatternShardsStatus),
-		regexpShardFiles:                 regexp.MustCompile(urlPatternShardFiles),
 		regexpShard:                      regexp.MustCompile(urlPatternShard),
 		regexpShardReinit:                regexp.MustCompile(urlPatternShardReinit),
 		regexpAsyncReplicationTargetNode: regexp.MustCompile(urlPatternAsyncReplicationTargetNode),
@@ -342,14 +335,6 @@ func (i *indices) indicesHandler() http.HandlerFunc {
 			}
 			if r.Method == http.MethodPost {
 				i.postUpdateShardStatus().ServeHTTP(w, r)
-				return
-			}
-			http.Error(w, "405 Method not Allowed", http.StatusMethodNotAllowed)
-			return
-
-		case i.regexpShardFiles.MatchString(path):
-			if r.Method == http.MethodPost {
-				i.postShardFile().ServeHTTP(w, r)
 				return
 			}
 			http.Error(w, "405 Method not Allowed", http.StatusMethodNotAllowed)
@@ -1333,47 +1318,6 @@ func (i *indices) postUpdateShardStatus() http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-	})
-}
-
-func (i *indices) postShardFile() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		args := i.regexpShardFiles.FindStringSubmatch(r.URL.Path)
-		if len(args) != 4 {
-			http.Error(w, "invalid URI", http.StatusBadRequest)
-			return
-		}
-
-		index, shard, filename := args[1], args[2], args[3]
-
-		ct, ok := shared.IndicesPayloads.ShardFiles.CheckContentTypeHeaderReq(r)
-		if !ok {
-			http.Error(w, errors.Errorf("unexpected content type: %s", ct).Error(),
-				http.StatusUnsupportedMediaType)
-			return
-		}
-
-		fp, err := i.shards.FilePutter(r.Context(), index, shard, filename)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		defer fp.Close()
-		n, err := io.Copy(fp, r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		i.logger.WithFields(logrus.Fields{
-			"index":    index,
-			"shard":    shard,
-			"fileName": filename,
-			"n":        n,
-		}).Debug()
-
-		w.WriteHeader(http.StatusNoContent)
 	})
 }
 

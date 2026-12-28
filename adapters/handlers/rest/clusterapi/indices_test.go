@@ -51,7 +51,6 @@ func TestMaintenanceModeIndices(t *testing.T) {
 		{"GET", "/queuesize"},
 		{"GET", "/status"},
 		{"POST", "/status"},
-		{"POST", "/files/myfile"},
 		{"POST", ""},
 		{"PUT", ":reinit"},
 	}

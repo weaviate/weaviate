@@ -4301,65 +4301,6 @@ func (_c *MockShardLike_drop_Call) RunAndReturn(run func(bool) error) *MockShard
 	return _c
 }
 
-// filePutter provides a mock function with given fields: _a0, _a1
-func (_m *MockShardLike) filePutter(_a0 context.Context, _a1 string) (io.WriteCloser, error) {
-	ret := _m.Called(_a0, _a1)
-
-	if len(ret) == 0 {
-		panic("no return value specified for filePutter")
-	}
-
-	var r0 io.WriteCloser
-	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, string) (io.WriteCloser, error)); ok {
-		return rf(_a0, _a1)
-	}
-	if rf, ok := ret.Get(0).(func(context.Context, string) io.WriteCloser); ok {
-		r0 = rf(_a0, _a1)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(io.WriteCloser)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
-		r1 = rf(_a0, _a1)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// MockShardLike_filePutter_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'filePutter'
-type MockShardLike_filePutter_Call struct {
-	*mock.Call
-}
-
-// filePutter is a helper method to define mock.On call
-//   - _a0 context.Context
-//   - _a1 string
-func (_e *MockShardLike_Expecter) filePutter(_a0 interface{}, _a1 interface{}) *MockShardLike_filePutter_Call {
-	return &MockShardLike_filePutter_Call{Call: _e.mock.On("filePutter", _a0, _a1)}
-}
-
-func (_c *MockShardLike_filePutter_Call) Run(run func(_a0 context.Context, _a1 string)) *MockShardLike_filePutter_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(string))
-	})
-	return _c
-}
-
-func (_c *MockShardLike_filePutter_Call) Return(_a0 io.WriteCloser, _a1 error) *MockShardLike_filePutter_Call {
-	_c.Call.Return(_a0, _a1)
-	return _c
-}
-
-func (_c *MockShardLike_filePutter_Call) RunAndReturn(run func(context.Context, string) (io.WriteCloser, error)) *MockShardLike_filePutter_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // getAsyncReplicationStats provides a mock function with given fields: ctx
 func (_m *MockShardLike) getAsyncReplicationStats(ctx context.Context) []*models.AsyncReplicationStatus {
 	ret := _m.Called(ctx)
@@ -5253,7 +5194,8 @@ func (_c *MockShardLike_updateVectorIndexesIgnoreDelete_Call) RunAndReturn(run f
 func NewMockShardLike(t interface {
 	mock.TestingT
 	Cleanup(func())
-}) *MockShardLike {
+},
+) *MockShardLike {
 	mock := &MockShardLike{}
 	mock.Mock.Test(t)
 
