@@ -42,7 +42,7 @@ func NewAuth(allowAnonymousAccess bool, authComposer composer.TokenFunc, authori
 }
 
 func (a *Auth) Authorize(ctx context.Context, req mcp.CallToolRequest, verb string) (*models.Principal, error) {
-	principal, err := a.principalFromRequest(req)
+	principal, err := a.principalFromRequest(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get principal: %w", err)
 	}
@@ -82,14 +82,14 @@ func (a *Auth) observeAuthzFailure(err error) {
 	}
 }
 
-func (a *Auth) principalFromRequest(req mcp.CallToolRequest) (*models.Principal, error) {
+func (a *Auth) principalFromRequest(ctx context.Context, req mcp.CallToolRequest) (*models.Principal, error) {
 	authValue, ok := req.Header["Authorization"]
 	if !ok {
-		return a.tryAnonymous()
+		return a.tryAnonymous(ctx)
 	}
 
 	if len(authValue) == 0 {
-		return a.tryAnonymous()
+		return a.tryAnonymous(ctx)
 	}
 
 	if !strings.HasPrefix(authValue[0], "Bearer ") {
@@ -98,7 +98,7 @@ func (a *Auth) principalFromRequest(req mcp.CallToolRequest) (*models.Principal,
 	}
 
 	token := strings.TrimPrefix(authValue[0], "Bearer ")
-	principal, err := a.authComposer(token, nil)
+	principal, err := a.authComposer(ctx, token, nil)
 	if err != nil {
 		a.metrics.ObserveAuthFailure(metrics.AuthReasonInvalidToken)
 		return nil, err
@@ -106,12 +106,12 @@ func (a *Auth) principalFromRequest(req mcp.CallToolRequest) (*models.Principal,
 	return principal, nil
 }
 
-func (a *Auth) tryAnonymous() (*models.Principal, error) {
+func (a *Auth) tryAnonymous(ctx context.Context) (*models.Principal, error) {
 	if a.allowAnonymousAccess {
 		return nil, nil
 	}
 
-	principal, err := a.authComposer("", nil)
+	principal, err := a.authComposer(ctx, "", nil)
 	if err != nil {
 		a.metrics.ObserveAuthFailure(metrics.AuthReasonMissingToken)
 		return nil, err
