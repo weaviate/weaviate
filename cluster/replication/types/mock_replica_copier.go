@@ -16,8 +16,6 @@ package types
 import (
 	context "context"
 
-	additional "github.com/weaviate/weaviate/entities/additional"
-
 	mock "github.com/stretchr/testify/mock"
 
 	models "github.com/weaviate/weaviate/entities/models"
@@ -36,54 +34,6 @@ type MockReplicaCopier_Expecter struct {
 
 func (_m *MockReplicaCopier) EXPECT() *MockReplicaCopier_Expecter {
 	return &MockReplicaCopier_Expecter{mock: &_m.Mock}
-}
-
-// AddAsyncReplicationTargetNode provides a mock function with given fields: ctx, targetNodeOverride, schemaVersion
-func (_m *MockReplicaCopier) AddAsyncReplicationTargetNode(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride, schemaVersion uint64) error {
-	ret := _m.Called(ctx, targetNodeOverride, schemaVersion)
-
-	if len(ret) == 0 {
-		panic("no return value specified for AddAsyncReplicationTargetNode")
-	}
-
-	var r0 error
-	if rf, ok := ret.Get(0).(func(context.Context, additional.AsyncReplicationTargetNodeOverride, uint64) error); ok {
-		r0 = rf(ctx, targetNodeOverride, schemaVersion)
-	} else {
-		r0 = ret.Error(0)
-	}
-
-	return r0
-}
-
-// MockReplicaCopier_AddAsyncReplicationTargetNode_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'AddAsyncReplicationTargetNode'
-type MockReplicaCopier_AddAsyncReplicationTargetNode_Call struct {
-	*mock.Call
-}
-
-// AddAsyncReplicationTargetNode is a helper method to define mock.On call
-//   - ctx context.Context
-//   - targetNodeOverride additional.AsyncReplicationTargetNodeOverride
-//   - schemaVersion uint64
-func (_e *MockReplicaCopier_Expecter) AddAsyncReplicationTargetNode(ctx interface{}, targetNodeOverride interface{}, schemaVersion interface{}) *MockReplicaCopier_AddAsyncReplicationTargetNode_Call {
-	return &MockReplicaCopier_AddAsyncReplicationTargetNode_Call{Call: _e.mock.On("AddAsyncReplicationTargetNode", ctx, targetNodeOverride, schemaVersion)}
-}
-
-func (_c *MockReplicaCopier_AddAsyncReplicationTargetNode_Call) Run(run func(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride, schemaVersion uint64)) *MockReplicaCopier_AddAsyncReplicationTargetNode_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(additional.AsyncReplicationTargetNodeOverride), args[2].(uint64))
-	})
-	return _c
-}
-
-func (_c *MockReplicaCopier_AddAsyncReplicationTargetNode_Call) Return(_a0 error) *MockReplicaCopier_AddAsyncReplicationTargetNode_Call {
-	_c.Call.Return(_a0)
-	return _c
-}
-
-func (_c *MockReplicaCopier_AddAsyncReplicationTargetNode_Call) RunAndReturn(run func(context.Context, additional.AsyncReplicationTargetNodeOverride, uint64) error) *MockReplicaCopier_AddAsyncReplicationTargetNode_Call {
-	_c.Call.Return(run)
-	return _c
 }
 
 // AsyncReplicationStatus provides a mock function with given fields: ctx, srcNodeId, targetNodeId, collectionName, shardName
@@ -597,53 +547,6 @@ func (_c *MockReplicaCopier_ReleaseReplicaSnapshot_Call) RunAndReturn(run func(c
 	return _c
 }
 
-// RemoveAsyncReplicationTargetNode provides a mock function with given fields: ctx, targetNodeOverride
-func (_m *MockReplicaCopier) RemoveAsyncReplicationTargetNode(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
-	ret := _m.Called(ctx, targetNodeOverride)
-
-	if len(ret) == 0 {
-		panic("no return value specified for RemoveAsyncReplicationTargetNode")
-	}
-
-	var r0 error
-	if rf, ok := ret.Get(0).(func(context.Context, additional.AsyncReplicationTargetNodeOverride) error); ok {
-		r0 = rf(ctx, targetNodeOverride)
-	} else {
-		r0 = ret.Error(0)
-	}
-
-	return r0
-}
-
-// MockReplicaCopier_RemoveAsyncReplicationTargetNode_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RemoveAsyncReplicationTargetNode'
-type MockReplicaCopier_RemoveAsyncReplicationTargetNode_Call struct {
-	*mock.Call
-}
-
-// RemoveAsyncReplicationTargetNode is a helper method to define mock.On call
-//   - ctx context.Context
-//   - targetNodeOverride additional.AsyncReplicationTargetNodeOverride
-func (_e *MockReplicaCopier_Expecter) RemoveAsyncReplicationTargetNode(ctx interface{}, targetNodeOverride interface{}) *MockReplicaCopier_RemoveAsyncReplicationTargetNode_Call {
-	return &MockReplicaCopier_RemoveAsyncReplicationTargetNode_Call{Call: _e.mock.On("RemoveAsyncReplicationTargetNode", ctx, targetNodeOverride)}
-}
-
-func (_c *MockReplicaCopier_RemoveAsyncReplicationTargetNode_Call) Run(run func(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride)) *MockReplicaCopier_RemoveAsyncReplicationTargetNode_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(additional.AsyncReplicationTargetNodeOverride))
-	})
-	return _c
-}
-
-func (_c *MockReplicaCopier_RemoveAsyncReplicationTargetNode_Call) Return(_a0 error) *MockReplicaCopier_RemoveAsyncReplicationTargetNode_Call {
-	_c.Call.Return(_a0)
-	return _c
-}
-
-func (_c *MockReplicaCopier_RemoveAsyncReplicationTargetNode_Call) RunAndReturn(run func(context.Context, additional.AsyncReplicationTargetNodeOverride) error) *MockReplicaCopier_RemoveAsyncReplicationTargetNode_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // RevertAsyncReplicationLocally provides a mock function with given fields: ctx, collectionName, shardName
 func (_m *MockReplicaCopier) RevertAsyncReplicationLocally(ctx context.Context, collectionName string, shardName string) error {
 	ret := _m.Called(ctx, collectionName, shardName)
@@ -919,7 +822,8 @@ func (_c *MockReplicaCopier_TailAndApply_Call) RunAndReturn(run func(context.Con
 func NewMockReplicaCopier(t interface {
 	mock.TestingT
 	Cleanup(func())
-}) *MockReplicaCopier {
+},
+) *MockReplicaCopier {
 	mock := &MockReplicaCopier{}
 	mock.Mock.Test(t)
 

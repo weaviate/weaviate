@@ -366,37 +366,6 @@ func (c *grpcReplicationClient) DigestObjects(ctx context.Context, host, index, 
 	return protoToRepairResponses(resp.GetDigests()), nil
 }
 
-func (c *grpcReplicationClient) DigestObjectsInRange(ctx context.Context, host, index, shard string,
-	initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64,
-) ([]types.RepairDigest, error) {
-	client, err := c.getClient(host)
-	if err != nil {
-		return nil, err
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, QUERY_TIMEOUT_VALUE*time.Second)
-	defer cancel()
-
-	resp, err := client.DigestObjectsInRange(ctx, &protocol.DigestObjectsInRangeRequest{
-		Index:          index,
-		Shard:          shard,
-		InitialUuid:    initialUUID.String(),
-		FinalUuid:      finalUUID.String(),
-		Limit:          int32(limit),
-		AcceptEncoding: replica.RepairDigestsEncodingPacked,
-		SchemaVersion:  schemaVersion,
-	})
-	if err != nil {
-		if nrErr := asyncNotReadyGRPCError(err); nrErr != nil {
-			return nil, nrErr
-		}
-		return nil, fmt.Errorf("gRPC DigestObjectsInRange: %w", err)
-	}
-
-	// Proto-records replies come from older servers that ignore accept_encoding.
-	return decodeDigestsReply(resp, limit)
-}
-
 func (c *grpcReplicationClient) CompareDigests(ctx context.Context, host, index, shard string,
 	digests []types.RepairDigest,
 ) ([]types.RepairDigest, error) {
@@ -452,16 +421,9 @@ func decodePackedDigests(payload []byte, maxRecords int) ([]types.RepairDigest, 
 	return replica.RepairDigestsFromBinary(payload)
 }
 
-// digestsReply is the reply surface shared by the two digest RPCs.
-type digestsReply interface {
-	GetEncoding() uint32
-	GetDigestsPacked() []byte
-	GetDigests() []*protocol.RepairResponse
-}
-
-// decodeDigestsReply decodes a digest RPC reply by its declared encoding,
+// decodeDigestsReply decodes a CompareDigests reply by its declared encoding,
 // failing closed on encodings this client does not know.
-func decodeDigestsReply(resp digestsReply, maxRecords int) ([]types.RepairDigest, error) {
+func decodeDigestsReply(resp *protocol.CompareDigestsResponse, maxRecords int) ([]types.RepairDigest, error) {
 	switch resp.GetEncoding() {
 	case replica.RepairDigestsEncodingPacked:
 		return decodePackedDigests(resp.GetDigestsPacked(), maxRecords)

@@ -57,7 +57,7 @@ import (
 // uuidLow and uuidHigh are deterministic UUIDs with clear binary ordering:
 // uuidLow starts with 0x00 (lower half of UUID space),
 // uuidHigh starts with 0xF0 (upper half of UUID space).
-// This guarantees DigestObjectsInRange always returns them in the same order.
+// This guarantees a digest scan always returns them in the same order.
 const (
 	uuidLow  = strfmt.UUID("00000000-0000-0000-0000-000000000001")
 	uuidHigh = strfmt.UUID("f0000000-0000-0000-0000-000000000001")
@@ -80,24 +80,13 @@ func testObjWithTime(class string, id strfmt.UUID, updateTime int64) *storobj.Ob
 	}
 }
 
-// fixedDigestsClient is a test double whose DigestObjectsInRange always
-// returns a pre-configured slice of digests. It also mirrors that "remote"
-// state through CompareDigests by returning every source digest absent from
-// `digests` as missing (UpdateTime=0) and every source digest with a strictly
-// newer source UpdateTime as stale (UpdateTime=remote's value). This lets
-// pre-existing tests retain their "remote-knowledge" semantics under the new
-// CompareDigests protocol.
+// fixedDigestsClient is a test double for a remote that holds `digests`.
+// CompareDigests returns a source digest the remote lacks with UpdateTime 0,
+// and one the source holds newer with the remote's UpdateTime.
 type fixedDigestsClient struct {
 	FakeReplicationClient
 	digests          []routerTypes.RepairDigest
 	compareDigestErr error // if non-nil, CompareDigests returns this error instead of comparing
-}
-
-func (c *fixedDigestsClient) DigestObjectsInRange(
-	_ context.Context, _, _, _ string, _, _ strfmt.UUID, _ int,
-	_ uint64,
-) ([]routerTypes.RepairDigest, error) {
-	return c.digests, nil
 }
 
 func (c *fixedDigestsClient) CompareDigests(
@@ -269,15 +258,14 @@ func flushShard(t *testing.T, ctx context.Context, shard ShardLike) {
 }
 
 func (s *Shard) propagateWithinRangeForTest(t *testing.T, ctx context.Context,
-	cfg AsyncReplicationConfig, addr, node string, initialLeaf, finalLeaf uint64,
-	limit int, overrides additional.AsyncReplicationTargetNodeOverrides,
-	asyncCheckpointCutoff int64,
+	cfg AsyncReplicationConfig, addr string, initialLeaf, finalLeaf uint64,
+	limit int, asyncCheckpointCutoff int64,
 ) (int, []objectToPropagate, error) {
 	t.Helper()
 	cursor := s.store.Bucket(helpers.ObjectsBucketLSM).CursorReplaceReusable()
 	defer cursor.Close()
 	scratch := newPropagationScratch(cfg.diffBatchSize)
-	return s.objectsToPropagateWithinRange(ctx, cfg, cursor, scratch, addr, node, initialLeaf, finalLeaf, limit, overrides, asyncCheckpointCutoff)
+	return s.objectsToPropagateWithinRange(ctx, cfg, cursor, scratch, addr, initialLeaf, finalLeaf, limit, asyncCheckpointCutoff)
 }
 
 // ─── objectsToPropagateWithinRange ───────────────────────────────────────────
@@ -285,7 +273,7 @@ func (s *Shard) propagateWithinRangeForTest(t *testing.T, ctx context.Context,
 // TestObjectsToPropagateWithinRange covers the scanning and filtering logic
 // inside objectsToPropagateWithinRange. Tests use well-known UUIDs so that
 // batch ordering is deterministic. Flushing is not required for visibility:
-// ObjectDigestsInRange uses a merged bucket cursor, which includes memtables.
+// the scan uses a merged bucket cursor, which includes memtables.
 func TestObjectsToPropagateWithinRange(t *testing.T) {
 	ctx := context.Background()
 	const class = "PropagateRangeTest"
@@ -296,7 +284,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 		cfg := fullRangeConfig(100)
 
 		local, objs, err := s.propagateWithinRangeForTest(
-			t, ctx, cfg, "http://fake", "node2", 0, 1, 100, nil, 0,
+			t, ctx, cfg, "http://fake", 0, 1, 100, 0,
 		)
 		require.NoError(t, err)
 		assert.Equal(t, 0, local)
@@ -305,7 +293,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 	})
 
 	// MemtableObjectsArePropagated verifies that objects still in the memtable
-	// (not yet flushed to disk) are visible to DigestObjectsInRange because the
+	// (not yet flushed to disk) are visible to the digest scan because the
 	// bucket cursor includes both memtable and on-disk segments.
 	t.Run("MemtableObjectsArePropagated", func(t *testing.T) {
 		sl, idx := testShard(t, ctx, class, withReplicationClient(t, &fixedDigestsClient{}))
@@ -316,7 +304,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 		cfg := fullRangeConfig(100)
 
 		local, objs, err := s.propagateWithinRangeForTest(
-			t, ctx, cfg, "http://fake", "node2", 0, 1, 100, nil, 0,
+			t, ctx, cfg, "http://fake", 0, 1, 100, 0,
 		)
 		require.NoError(t, err)
 		assert.Equal(t, 2, local, "memtable objects must be visible to the merged bucket cursor")
@@ -341,7 +329,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 		cfg := fullRangeConfig(100)
 
 		local, objs, err := s.propagateWithinRangeForTest(
-			t, ctx, cfg, "http://fake", "node2", 0, 1, 100, nil, 0,
+			t, ctx, cfg, "http://fake", 0, 1, 100, 0,
 		)
 		require.NoError(t, err)
 		assert.Equal(t, 2, local)
@@ -350,9 +338,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 	})
 
 	// LimitEnforcement verifies that the propagation limit caps the number of
-	// objects queued. The default FakeReplicationClient returns empty digests for
-	// DigestObjectsInRange (remote has nothing), so every local object appears
-	// missing and is queued for propagation.
+	// objects queued.
 	t.Run("LimitEnforcement", func(t *testing.T) {
 		const limit = 1
 		// fixedDigestsClient with no preconfigured digests → CompareDigests
@@ -367,7 +353,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 		cfg := fullRangeConfig(100)
 
 		_, objs, err := s.propagateWithinRangeForTest(
-			t, ctx, cfg, "http://fake", "node2", 0, 1, limit, nil, 0,
+			t, ctx, cfg, "http://fake", 0, 1, limit, 0,
 		)
 		require.NoError(t, err)
 		assert.LessOrEqual(t, len(objs), limit,
@@ -396,7 +382,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 		cfg := fullRangeConfig(100)
 
 		local, objs, err := s.propagateWithinRangeForTest(
-			t, ctx, cfg, "http://fake", "node2", 0, 1, 1, nil, 0,
+			t, ctx, cfg, "http://fake", 0, 1, 1, 0,
 		)
 		require.NoError(t, err)
 		assert.Equal(t, 3, local, "all three in-sync objects must be scanned despite limit=1")
@@ -408,7 +394,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 
 	// PropagationDelayExcludesRecentObjects verifies that objects whose UpdateTime
 	// falls within [now - propagationDelay, now] are excluded from the propagation
-	// batch. This exercises the getHashBeatMaxUpdateTime filter in
+	// batch. This exercises the maxUpdateTime filter in
 	// objectsToPropagateWithinRange. Without the filter a regression (e.g.
 	// reversed comparison) would silently propagate objects before the delay
 	// elapses, breaking the propagation-delay contract.
@@ -432,7 +418,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 		}
 
 		local, objs, err := s.propagateWithinRangeForTest(
-			t, ctx, cfg, "http://fake", "node2", 0, 1, 100, nil, 0,
+			t, ctx, cfg, "http://fake", 0, 1, 100, 0,
 		)
 		require.NoError(t, err)
 		assert.Equal(t, 0, local,
@@ -464,7 +450,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 		}
 
 		local, objs, err := s.propagateWithinRangeForTest(
-			t, ctx, cfg, "http://fake", "node2", 0, 1, 100, nil, 0,
+			t, ctx, cfg, "http://fake", 0, 1, 100, 0,
 		)
 		require.NoError(t, err)
 		assert.Equal(t, 1, local,
@@ -490,7 +476,7 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 		cfg := fullRangeConfig(100)
 
 		_, objs, err := s.propagateWithinRangeForTest(
-			t, ctx, cfg, "http://fake", "node2", 0, 1, 100, nil, 0,
+			t, ctx, cfg, "http://fake", 0, 1, 100, 0,
 		)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "comparing digests with remote",
@@ -515,12 +501,12 @@ func TestObjectsToPropagateWithinRange(t *testing.T) {
 		defer cursor.Close()
 		scratch := newPropagationScratch(cfg.diffBatchSize)
 
-		local1, objs1, err := s.objectsToPropagateWithinRange(ctx, cfg, cursor, scratch, "http://fake", "node2", 0, 1, 100, nil, 0)
+		local1, objs1, err := s.objectsToPropagateWithinRange(ctx, cfg, cursor, scratch, "http://fake", 0, 1, 100, 0)
 		require.NoError(t, err)
 		require.Len(t, objs1, 2)
 		want := []strfmt.UUID{objs1[0].uuid, objs1[1].uuid}
 
-		local2, objs2, err := s.objectsToPropagateWithinRange(ctx, cfg, cursor, scratch, "http://fake", "node2", 0, 1, 100, nil, 0)
+		local2, objs2, err := s.objectsToPropagateWithinRange(ctx, cfg, cursor, scratch, "http://fake", 0, 1, 100, 0)
 		require.NoError(t, err)
 		require.Len(t, objs2, 2, "reused scratch must not leak the prior range's queued objects")
 		assert.Equal(t, local1, local2)
@@ -873,12 +859,6 @@ func TestRepairEndpointsDoNotForceLoadUnloadedShard(t *testing.T) {
 		_, err := idx.CompareDigests(ctx, lazyName, []routerTypes.RepairDigest{{ID: uuid.MustParse(string(uuidLow))}})
 		require.ErrorIs(t, err, errAsyncReplicationNotActive)
 		require.False(t, lazy.isLoaded(), "CompareDigests must not force-load an unloaded shard")
-	})
-
-	t.Run("DigestObjectsInRange", func(t *testing.T) {
-		_, err := idx.DigestObjectsInRange(ctx, lazyName, uuidLow, uuidHigh, 10)
-		require.ErrorIs(t, err, errAsyncReplicationNotActive)
-		require.False(t, lazy.isLoaded(), "DigestObjectsInRange must not force-load an unloaded shard")
 	})
 }
 
@@ -2463,20 +2443,9 @@ func TestResumeMaintenanceCyclesReappliesSkippedEnable(t *testing.T) {
 	const class = "ResumeReappliesEnableTest"
 	_, s := newAsyncTestShard(t, ctx, class)
 
-	s.index.replicationConfigLock.Lock()
-	s.index.Config.AsyncReplicationConfig = minAsyncReplicationConfig()
-	s.index.replicationConfigLock.Unlock()
-
 	require.NoError(t, s.HaltForTransfer(ctx, false))
 
-	override := additional.AsyncReplicationTargetNodeOverride{
-		CollectionID:   class,
-		ShardID:        s.name,
-		SourceNode:     "nodeA",
-		TargetNode:     "nodeB",
-		UpperTimeBound: time.Now().Add(time.Hour).UnixMilli(),
-	}
-	require.NoError(t, s.addTargetNodeOverride(ctx, override))
+	require.NoError(t, raiseFactorAndEnableAsync(ctx, s))
 
 	s.asyncReplicationRWMux.RLock()
 	installed := s.hashtree != nil
@@ -2491,6 +2460,21 @@ func TestResumeMaintenanceCyclesReappliesSkippedEnable(t *testing.T) {
 	require.True(t, installed, "the halt-skipped enable must be re-derived on resume")
 }
 
+// TestResumeMaintenanceCyclesLeavesDisabledAsyncOff: a resume must not start async replication on a shard it is off for.
+func TestResumeMaintenanceCyclesLeavesDisabledAsyncOff(t *testing.T) {
+	ctx := context.Background()
+	_, s := newAsyncTestShard(t, ctx, "ResumeLeavesDisabledOffTest")
+	setShardReplicas(t, s.index, "node1")
+	s.index.replicationConfigLock.Lock()
+	s.index.Config.ReplicationFactor = 1
+	s.index.Config.AsyncReplicationConfig = minAsyncReplicationConfig()
+	s.index.replicationConfigLock.Unlock()
+
+	require.NoError(t, s.HaltForTransfer(ctx, false))
+	require.NoError(t, s.resumeMaintenanceCycles(ctx))
+	require.False(t, asyncReplicationInstalled(s))
+}
+
 // TestResumeMaintenanceCyclesReapplyGate: the re-apply of a halt-skipped enable fires only once a resume completes.
 func TestResumeMaintenanceCyclesReapplyGate(t *testing.T) {
 	ctx := context.Background()
@@ -2502,18 +2486,8 @@ func TestResumeMaintenanceCyclesReapplyGate(t *testing.T) {
 		s := concreteShard(t, sl)
 		t.Cleanup(func() { _ = sl.Shutdown(ctx) })
 
-		s.index.replicationConfigLock.Lock()
-		s.index.Config.AsyncReplicationConfig = minAsyncReplicationConfig()
-		s.index.replicationConfigLock.Unlock()
-
 		require.NoError(t, s.HaltForTransfer(ctx, false))
-		require.NoError(t, s.addTargetNodeOverride(ctx, additional.AsyncReplicationTargetNodeOverride{
-			CollectionID:   class,
-			ShardID:        s.name,
-			SourceNode:     "nodeA",
-			TargetNode:     "nodeB",
-			UpperTimeBound: time.Now().Add(time.Hour).UnixMilli(),
-		}))
+		require.NoError(t, raiseFactorAndEnableAsync(ctx, s))
 		require.False(t, asyncReplicationInstalled(s), "the enable must be skipped while halted")
 
 		// Unregistering makes the resume's Activate fail with ErrorCallbackNotFound.
@@ -2987,10 +2961,9 @@ func TestLazyWrappersDoNotLoad(t *testing.T) {
 func TestResolveObjectConflictTimeBasedNoClobber(t *testing.T) {
 	ctx := context.Background()
 	const (
-		class      = "TimeBasedNoClobber"
-		targetNode = "node-B"
-		snapshot   = int64(100) // stale digest-time snapshot; always < remoteDel so the outer gate passes
-		remoteDel  = int64(150)
+		class     = "TimeBasedNoClobber"
+		snapshot  = int64(100) // stale digest-time snapshot; always < remoteDel so the outer gate passes
+		remoteDel = int64(150)
 	)
 	id := strfmt.UUID("00000000-0000-0000-0000-000000000abc")
 
@@ -3017,7 +2990,6 @@ func TestResolveObjectConflictTimeBasedNoClobber(t *testing.T) {
 				ctx,
 				routerTypes.RepairResponse{ID: id.String(), Deleted: true, UpdateTime: remoteDel},
 				models.ReplicationConfigDeletionStrategyTimeBasedResolution,
-				targetNode, nil,
 				map[strfmt.UUID]int64{id: snapshot},
 			)
 			require.NoError(t, err)
@@ -3085,66 +3057,10 @@ func TestDisableConcurrentReEnableConsistency(t *testing.T) {
 	}
 }
 
-// TestUpdateReplicationConfigKeepsAsyncReplicationWhileOverridesActive verifies a config-disable does not tear down async replication while the shard holds an active target-node override.
-func TestUpdateReplicationConfigKeepsAsyncReplicationWhileOverridesActive(t *testing.T) {
+// TestUpdateReplicationConfigDisables verifies that lowering the factor to 1 tears async replication down.
+func TestUpdateReplicationConfigDisables(t *testing.T) {
 	ctx := context.Background()
-	const class = "UpdateCfgKeepsOverride"
-
-	sl, _ := testShard(t, ctx, class, withAsyncSchedulerDispatchDisabled(t))
-	s := concreteShard(t, sl)
-	sched := s.index.asyncReplicationScheduler
-
-	s.index.replicationConfigLock.Lock()
-	s.index.Config.AsyncReplicationConfig = minAsyncReplicationConfig()
-	s.index.replicationConfigLock.Unlock()
-
-	override := additional.AsyncReplicationTargetNodeOverride{
-		CollectionID:   class,
-		ShardID:        s.name,
-		SourceNode:     "nodeA",
-		TargetNode:     "nodeB",
-		UpperTimeBound: time.Now().Add(time.Hour).UnixMilli(),
-	}
-	require.NoError(t, s.addTargetNodeOverride(ctx, override))
-	awaitHashtreeInitialized(t, s)
-
-	requireRegistered := func(want bool) {
-		t.Helper()
-		require.Eventually(t, func() bool {
-			sched.mu.Lock()
-			_, ok := sched.entries[s]
-			sched.mu.Unlock()
-			return ok == want
-		}, 10*time.Second, 10*time.Millisecond, "registered=%v not reached", want)
-	}
-	hashtreePresent := func() bool {
-		s.asyncReplicationRWMux.RLock()
-		defer s.asyncReplicationRWMux.RUnlock()
-		return s.hashtree != nil
-	}
-
-	requireRegistered(true)
-	require.True(t, hashtreePresent(), "hashtree must be present while override is active")
-
-	require.NoError(t, s.index.updateReplicationConfig(ctx,
-		&models.ReplicationConfig{Factor: 1}))
-
-	require.True(t, hashtreePresent(),
-		"hashtree must NOT be torn down by a config-disable while an override is active")
-	requireRegistered(true)
-	require.True(t, s.hasActiveAsyncReplicationTargetOverrides(),
-		"override must still be active after config-disable")
-
-	require.NoError(t, s.removeAllTargetNodeOverrides(ctx))
-	require.False(t, hashtreePresent(),
-		"hashtree must be torn down once the last override is gone and the class is disabled")
-	requireRegistered(false)
-}
-
-// TestUpdateReplicationConfigDisablesWhenNoActiveOverrides verifies the override guard does not break normal config-driven teardown when no override is held.
-func TestUpdateReplicationConfigDisablesWhenNoActiveOverrides(t *testing.T) {
-	ctx := context.Background()
-	const class = "UpdateCfgDisablesNoOverride"
+	const class = "UpdateCfgDisables"
 
 	sl, _ := testShard(t, ctx, class, withAsyncSchedulerDispatchDisabled(t))
 	s := concreteShard(t, sl)
@@ -3171,7 +3087,7 @@ func TestUpdateReplicationConfigDisablesWhenNoActiveOverrides(t *testing.T) {
 		_, ok := sched.entries[s]
 		sched.mu.Unlock()
 		return ht == nil && !ok
-	}, 10*time.Second, 10*time.Millisecond, "shard must be disabled and deregistered after config-disable with no override")
+	}, 10*time.Second, 10*time.Millisecond, "shard must be disabled and deregistered after config-disable")
 }
 
 // TestEnableAsyncReplicationInvalidHeightLeavesHashtreeNil: a failed tree allocation must not store a typed-nil interface that reads as "already running" forever.
@@ -3253,6 +3169,17 @@ func TestRunHashbeatCycleMaintenanceGate(t *testing.T) {
 			require.False(t, hasSkipLog(hook))
 		})
 	}
+
+	t.Run("async replication off for the shard stops the cycle", func(t *testing.T) {
+		var maintenance atomic.Bool
+		s, hook := newGatedShard(t, "HashbeatMaintenanceGateDisabled", &maintenance, nil)
+		setShardReplicas(t, s.index, "node1")
+
+		propagated, err := s.runHashbeatCycle(ctx, minAsyncReplicationConfig())
+		require.NoError(t, err)
+		require.False(t, propagated)
+		require.False(t, hasSkipLog(hook))
+	})
 
 	t.Run("flag flip between cycles applies on the next cycle", func(t *testing.T) {
 		var maintenance atomic.Bool

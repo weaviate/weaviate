@@ -82,10 +82,6 @@ func TestOnlyDataChangesAndUserReadsCountAsReplicaAccess(t *testing.T) {
 			_, err := index.CompareDigests(context.Background(), shard, []types.RepairDigest{})
 			require.NoError(t, err)
 		}},
-		{name: "digest objects in range", op: func(t *testing.T, index *Index, shard string) {
-			_, err := index.DigestObjectsInRange(context.Background(), shard, batchDeleteObjectID(0), batchDeleteObjectID(9), 10)
-			require.NoError(t, err)
-		}},
 		{name: "user read fetch objects", wantAccess: true, op: func(t *testing.T, index *Index, shard string) {
 			_, err := index.FetchObjects(context.Background(), shard, ids)
 			require.NoError(t, err)

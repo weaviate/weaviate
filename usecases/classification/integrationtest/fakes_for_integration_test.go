@@ -408,14 +408,6 @@ func (f *fakeRemoteClient) ListFiles(ctx context.Context,
 	return nil, nil
 }
 
-func (f *fakeRemoteClient) AddAsyncReplicationTargetNode(ctx context.Context, hostName, indexName, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride, schemaVersion uint64) error {
-	return nil
-}
-
-func (f *fakeRemoteClient) RemoveAsyncReplicationTargetNode(ctx context.Context, hostName, indexName, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
-	return nil
-}
-
 func (f *fakeRemoteClient) GetObject(ctx context.Context, hostName, indexName,
 	shardName string, id strfmt.UUID, props search.SelectProperties,
 	additional additional.Properties, schemaVersion uint64,
@@ -615,13 +607,6 @@ func (c *fakeReplicationClient) OverwriteObjects(ctx context.Context,
 func (c *fakeReplicationClient) FindUUIDs(ctx context.Context, host, index, shard string,
 	filters *filters.LocalFilter, limit int,
 ) ([]strfmt.UUID, error) {
-	return nil, nil
-}
-
-func (c *fakeReplicationClient) DigestObjectsInRange(ctx context.Context, host, index, shard string,
-	initialUUID, finalUUID strfmt.UUID, limit int,
-	_ uint64,
-) ([]types.RepairDigest, error) {
 	return nil, nil
 }
 

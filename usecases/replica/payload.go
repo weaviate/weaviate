@@ -11,14 +11,9 @@
 
 package replica
 
-// DigestObjectsInRangeRecordLength is the byte size of one binary record on the
-// digestsInRange endpoint: 16-byte UUID (RFC-4122 binary) + 8-byte UpdateTime
-// (int64 big-endian). RepairResponse.Err/Deleted are not on the wire.
-const DigestObjectsInRangeRecordLength = 24
-
 // CompareDigestsRecordLength is the byte size of one binary record on the
-// compareDigests endpoint: same as above plus a trailing flags byte (see
-// CompareDigestsFlagDeleted).
+// compareDigests endpoint. A record is a 16-byte RFC-4122 binary UUID, an 8-byte
+// big-endian int64 UpdateTime and a flags byte (see CompareDigestsFlagDeleted).
 const CompareDigestsRecordLength = 25
 
 // CompareDigestsFlagDeleted is the flags-byte bit (byte 24) that mirrors

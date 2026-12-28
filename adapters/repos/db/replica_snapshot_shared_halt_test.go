@@ -204,19 +204,13 @@ func (i *prepFailingIndex) PrepareForBackup(context.Context) error {
 func TestHaltForTransferRollback(t *testing.T) {
 	ctx := context.Background()
 
-	// newRollbackShard returns a shard whose vector index preparation adds a
-	// target-node override (an async-replication enable) and then fails.
-	newRollbackShard := func(t *testing.T, alsoInPrepare func(s *Shard)) (s *Shard, overrideErr *error, skipped *bool) {
+	// newRollbackShard returns a shard whose vector index preparation raises the
+	// replication factor (an async-replication enable) and then fails.
+	newRollbackShard := func(t *testing.T, alsoInPrepare func(s *Shard)) (s *Shard, enableErr *error, skipped *bool) {
 		index, shard := newSharedHaltTestShard(t)
-		// A single replica at factor 1: the override alone enables async replication.
-		index.schemaReader.(*local.MockSchemaReader).EXPECT().ShardReplicas(mock.Anything, mock.Anything).
-			Return([]string{"node1"}, nil).Maybe()
 		index.asyncReplicationScheduler = newSchedulerForUnitTest(t)
-		index.replicationConfigLock.Lock()
-		index.Config.AsyncReplicationConfig = minAsyncReplicationConfig()
-		index.replicationConfigLock.Unlock()
 
-		overrideErr, skipped = new(error), new(bool)
+		enableErr, skipped = new(error), new(bool)
 		var names []string
 		var inner VectorIndex
 		require.NoError(t, shard.ForEachVectorIndex(func(name string, vi VectorIndex) error {
@@ -225,26 +219,20 @@ func TestHaltForTransferRollback(t *testing.T) {
 		}))
 		require.Len(t, names, 1)
 		shard.setVectorIndex(names[0], &prepFailingIndex{VectorIndex: inner, onPrepare: func() {
-			*overrideErr = shard.addTargetNodeOverride(ctx, additional.AsyncReplicationTargetNodeOverride{
-				CollectionID:   index.Config.ClassName.String(),
-				ShardID:        shard.name,
-				SourceNode:     "nodeA",
-				TargetNode:     "nodeB",
-				UpperTimeBound: time.Now().Add(time.Hour).UnixMilli(),
-			})
+			*enableErr = raiseFactorAndEnableAsync(ctx, shard)
 			*skipped = !asyncReplicationInstalled(shard)
 			if alsoInPrepare != nil {
 				alsoInPrepare(shard)
 			}
 		}})
-		return shard, overrideErr, skipped
+		return shard, enableErr, skipped
 	}
 
 	t.Run("a rollback that fully resumes re-applies the skipped enable", func(t *testing.T) {
-		s, overrideErr, skipped := newRollbackShard(t, nil)
+		s, enableErr, skipped := newRollbackShard(t, nil)
 
 		require.Error(t, s.HaltForTransfer(ctx, false))
-		require.NoError(t, *overrideErr)
+		require.NoError(t, *enableErr)
 		require.True(t, *skipped, "the enable must be skipped while halted mid-preparation")
 		require.Zero(t, s.haltForTransferCount.Load())
 		require.False(t, s.resumeIncomplete.Load())
@@ -254,12 +242,12 @@ func TestHaltForTransferRollback(t *testing.T) {
 	t.Run("a rollback whose resume fails defers the re-apply to the completing retry", func(t *testing.T) {
 		// The pause step has already deactivated the callbacks. Unregistering
 		// them now makes the rollback's Activate fail with ErrorCallbackNotFound.
-		s, overrideErr, skipped := newRollbackShard(t, func(s *Shard) {
+		s, enableErr, skipped := newRollbackShard(t, func(s *Shard) {
 			require.NoError(t, s.cycleCallbacks.vectorCombinedCallbacksCtrl.Unregister(ctx))
 		})
 
 		require.Error(t, s.HaltForTransfer(ctx, false))
-		require.NoError(t, *overrideErr)
+		require.NoError(t, *enableErr)
 		require.True(t, *skipped, "the enable must be skipped while halted mid-preparation")
 		require.Zero(t, s.haltForTransferCount.Load())
 		require.True(t, s.resumeIncomplete.Load())
@@ -277,6 +265,18 @@ func asyncReplicationInstalled(s *Shard) bool {
 	s.asyncReplicationRWMux.RLock()
 	defer s.asyncReplicationRWMux.RUnlock()
 	return s.hashtree != nil
+}
+
+// raiseFactorAndEnableAsync raises the index's replication factor above 1 and
+// applies it to s, as a config update does.
+func raiseFactorAndEnableAsync(ctx context.Context, s *Shard) error {
+	s.index.replicationConfigLock.Lock()
+	s.index.Config.ReplicationFactor = 3
+	s.index.Config.AsyncReplicationConfig = minAsyncReplicationConfig()
+	s.index.replicationConfigLock.Unlock()
+	return s.index.withAsyncReplicationApply(func() error {
+		return s.enableAsyncReplication(ctx, s.index.AsyncReplicationConfig())
+	})
 }
 
 // snapshotHasObject reconstructs the snapshot's objects bucket from the wire

@@ -658,9 +658,6 @@ var noLoadReaders = []struct {
 	{"IsAsyncCheckpointHostable", func(t *testing.T, l *LazyLoadShard) {
 		require.False(t, l.IsAsyncCheckpointHostable())
 	}},
-	{"hasActiveAsyncReplicationTargetOverrides", func(t *testing.T, l *LazyLoadShard) {
-		require.False(t, l.hasActiveAsyncReplicationTargetOverrides())
-	}},
 	{"hasGeoIndexForProp", func(t *testing.T, l *LazyLoadShard) {
 		require.False(t, l.hasGeoIndexForProp("location"))
 	}},
@@ -720,7 +717,6 @@ func TestLazyLoadShard_NoLoadReadersAcrossLoadAndShutdown(t *testing.T) {
 			lazy.GetStatus()
 			lazy.HashTreeRoot()
 			lazy.AsyncCheckpointRoot(ctx)
-			lazy.hasActiveAsyncReplicationTargetOverrides()
 			lazy.hasGeoIndexForProp("location")
 			lazy.migrationRecordStore()
 			lazy.DebugGetDocIdLockStatus()
