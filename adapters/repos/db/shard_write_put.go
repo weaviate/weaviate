@@ -111,8 +111,9 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 // between restarts with the old row but without its index entries, and nothing
 // restores those.
 func (s *Shard) persistRowThenDeleteOldDocID(status objectInsertStatus) error {
-	// the vector inserts are already flushed, the geo ones are not
-	if err := s.flushGeoQueues(); err != nil {
+	// Not earlier: an insert that misses the vector cache tombstones the old doc
+	// ID itself, and that must not reach the disk long before the row does.
+	if err := s.flushIndexQueues(); err != nil {
 		return err
 	}
 	if err := s.store.WriteWALs(); err != nil {
@@ -143,15 +144,15 @@ func (s *Shard) persistRowThenDeleteOldDocID(status objectInsertStatus) error {
 	if err := s.store.WriteWALs(); err != nil {
 		return errors.Wrap(err, "flush all buffered WALs")
 	}
+	return s.flushIndexQueues()
+}
+
+func (s *Shard) flushIndexQueues() error {
 	if err := s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
 		return errors.Wrapf(queue.Flush(), "flush vector index buffered WALs of vector %q", targetVector)
 	}); err != nil {
 		return err
 	}
-	return s.flushGeoQueues()
-}
-
-func (s *Shard) flushGeoQueues() error {
 	return s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
 		return errors.Wrapf(queue.Flush(), "flush geo index buffered WALs of prop %q", propName)
 	})
@@ -926,8 +927,8 @@ func propsEqual(prevProps, nextProps map[string]interface{}) bool {
 	return true
 }
 
-// updateVectorInVectorIndex only inserts the new vector, the old doc ID is
-// deleted by persistRowThenDeleteOldDocID.
+// updateVectorInVectorIndex only inserts the new vector.
+// persistRowThenDeleteOldDocID flushes it and deletes the old doc ID.
 func updateVectorInVectorIndex[T dto.Embedding](ctx context.Context, shard *Shard, targetVector string, vector T,
 	status objectInsertStatus,
 ) error {
@@ -950,10 +951,6 @@ func updateVectorInVectorIndex[T dto.Embedding](ctx context.Context, shard *Shar
 
 	if err := queue.Insert(ctx, &common.Vector[T]{ID: status.docID, Vector: vector}); err != nil {
 		return errors.Wrapf(err, "insert doc id %d to vector index", status.docID)
-	}
-
-	if err := queue.Flush(); err != nil {
-		return errors.Wrap(err, "flush all vector index buffered WALs")
 	}
 
 	return nil

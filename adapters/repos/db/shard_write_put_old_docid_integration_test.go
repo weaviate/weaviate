@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/google/uuid"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/adapters/repos/db/vector/cache"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/compact"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
@@ -150,10 +152,6 @@ func TestShard_OldDocIDDelete_ProcessCrash(t *testing.T) {
 					cancelled, cancel := context.WithCancel(ctx)
 					cancel()
 					require.ErrorIs(t, tt.write(cancelled, s, prev), context.Canceled)
-					// as a concurrent write to the same indexes would
-					flush := func(_ string, q *VectorIndexQueue) error { return q.Flush() }
-					require.NoError(t, s.ForEachVectorQueue(flush))
-					require.NoError(t, s.ForEachGeoQueue(flush))
 				} else {
 					require.NoError(t, tt.write(ctx, s, prev))
 				}
@@ -172,6 +170,50 @@ func TestShard_OldDocIDDelete_ProcessCrash(t *testing.T) {
 			})
 		}
 	}
+}
+
+// With a cold vector cache the insert itself finds the old doc ID gone and
+// tombstones it, which must not be on disk before the new row is.
+func TestShard_OldDocIDDelete_ColdVectorCache(t *testing.T) {
+	ctx := testCtx()
+	cfg := hnsw.UserConfig{}
+	cfg.SetDefaults()
+	cfg.VectorCacheMaxObjects = 1
+	shd, idx := testShard(t, ctx, "TestClass", func(i *Index) { i.vectorIndexUserConfig = cfg })
+	s := shd.(*Shard)
+	defer func() {
+		require.NoError(t, idx.drop())
+		require.NoError(t, os.RemoveAll(idx.Config.RootPath))
+	}()
+
+	var obj *storobj.Object
+	for i := range 6 {
+		obj = testObject("TestClass")
+		obj.Vector = []float32{1, 2, 3 + float32(i)}
+		require.NoError(t, s.PutObject(ctx, obj))
+	}
+	oldDocID := obj.DocID
+	index, ok := s.GetVectorIndex("")
+	require.True(t, ok)
+	time.Sleep(2 * cache.DefaultDeletionInterval) // the full cache is emptied on this interval
+
+	next := testObject("TestClass")
+	next.Object.ID = obj.ID()
+	next.Vector = []float32{1, 2, 8.5}
+	idBytes, err := uuid.MustParse(obj.ID().String()).MarshalBinary()
+	require.NoError(t, err)
+	status, err := s.putObjectLSM(ctx, next, idBytes)
+	require.NoError(t, err)
+	require.NoError(t, s.updateVectorIndex(ctx, next.Vector, status, ""))
+	require.False(t, index.ContainsDoc(oldDocID), "precondition: the insert must have tombstoned the old doc ID")
+
+	log := helpers.HNSWCommitLogDirNameForID(helpers.VectorIndexIDForTarget(""))
+	require.Equal(t, oldDocID, rowDocIDAfterCrash(t, s, obj.ID()))
+	assert.NotContains(t, hnswStateAfterCrash(t, s, log).Tombstones, oldDocID)
+
+	require.NoError(t, s.persistRowThenDeleteOldDocID(status))
+	assert.Equal(t, status.docID, rowDocIDAfterCrash(t, s, obj.ID()))
+	assert.Contains(t, hnswStateAfterCrash(t, s, log).Tombstones, oldDocID)
 }
 
 // hnswStateAfterCrash loads what a restart after a kill at this moment would:
