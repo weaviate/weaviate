@@ -278,19 +278,29 @@ func TestAuthenticatedContextOutlivesTheCheck(t *testing.T) {
 
 func TestCode(t *testing.T) {
 	unavailable := openapierrors.New(http.StatusServiceUnavailable, "keys unavailable")
+	unauthorized := openapierrors.New(http.StatusUnauthorized, "nope")
+
+	expired, cancelExpired := context.WithTimeout(context.Background(), 0)
+	defer cancelExpired()
+
 	tests := []struct {
 		name string
+		ctx  context.Context // nil: a context without a deadline
 		err  error
 		want codes.Code
 	}{
 		{name: "503", err: unavailable, want: codes.Unavailable},
 		{name: "wrapped 503", err: fmt.Errorf("check failed: %w", unavailable), want: codes.Unavailable},
-		{name: "401", err: openapierrors.New(http.StatusUnauthorized, "nope"), want: codes.Unauthenticated},
+		{name: "401 after the deadline", ctx: expired, err: unauthorized, want: codes.Unauthenticated},
 		{name: "plain error", err: fmt.Errorf("nope"), want: codes.Unauthenticated},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, Code(tt.err))
+			ctx := tt.ctx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			require.Equal(t, tt.want, Code(ctx, tt.err))
 		})
 	}
 }
