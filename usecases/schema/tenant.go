@@ -81,13 +81,17 @@ func (h *Handler) AddTenants(ctx context.Context,
 			}
 			// Skip the dedup pass when the upper-bound sum already fits.
 			if len(existing)+len(validated) > cap {
-				existingNames := make(map[string]struct{}, len(existing))
+				// Names are counted ignoring case because the leader refuses a case variant
+				// before its cap check, and a 429 here would also fail the names it accepts.
+				counted := make(map[string]struct{}, len(existing)+len(validated))
 				for _, t := range existing {
-					existingNames[t.Name] = struct{}{}
+					counted[clusterSchema.LowerTenantName(t.Name)] = struct{}{}
 				}
 				incoming := 0
 				for _, t := range validated {
-					if _, ok := existingNames[t.Name]; !ok {
+					key := clusterSchema.LowerTenantName(t.Name)
+					if _, ok := counted[key]; !ok {
+						counted[key] = struct{}{}
 						incoming++
 					}
 				}

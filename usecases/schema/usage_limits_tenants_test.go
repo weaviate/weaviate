@@ -128,6 +128,27 @@ func TestAddTenants_WithUsageLimit_DedupesExistingNames(t *testing.T) {
 			requestedNames: []string{"T2", "T3", "T4"},
 			expectExceed:   true,
 		},
+		{
+			name:           "case variant of an existing name is left to the leader",
+			cap:            2,
+			existingNames:  []string{"Alice"},
+			requestedNames: []string{"alice", "Bob"},
+			expectExceed:   false,
+		},
+		{
+			name:           "case variants within the request count once",
+			cap:            2,
+			existingNames:  []string{"Alice"},
+			requestedNames: []string{"Bob", "BOB"},
+			expectExceed:   false,
+		},
+		{
+			name:           "case variant does not hide a new name over the cap",
+			cap:            2,
+			existingNames:  []string{"Alice"},
+			requestedNames: []string{"alice", "Bob", "Carol"},
+			expectExceed:   true,
+		},
 	}
 
 	for _, tt := range tests {

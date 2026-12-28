@@ -29,12 +29,13 @@ func TestTenantReservations(t *testing.T) {
 		request []string
 		wantMsg string
 	}{
-		{name: "variant of a reserved name", held: map[string][]string{"Books": {"Alice"}}, class: "Books", request: []string{"alice"}, wantMsg: `class "Books": conflict for tenant "alice": already in use or provided multiple times (differs only in letter case from a tenant being added by another request)`},
+		{name: "variant of a reserved name", held: map[string][]string{"Books": {"Alice"}}, class: "Books", request: []string{"alice"}, wantMsg: `class "Books": conflict for tenant "alice": already in use or provided multiple times (differs only in letter case from another tenant)`},
 		{name: "same spelling reserved", held: map[string][]string{"Books": {"Alice"}}, class: "Books", request: []string{"Alice"}},
 		{name: "existing pair re-sent", held: map[string][]string{"Books": {"Alice"}}, exists: []string{"Alice", "alice"}, class: "Books", request: []string{"alice"}},
 		{name: "re-send of an existing name against a reserved variant", held: map[string][]string{"Books": {"Alice"}}, exists: []string{"alice"}, class: "Books", request: []string{"alice"}, wantMsg: `conflict for tenant "alice"`},
 		{name: "variant of a reserved name that exists", held: map[string][]string{"Books": {"Alice"}}, exists: []string{"Alice"}, class: "Books", request: []string{"alice"}, wantMsg: `conflict for tenant "alice"`},
 		{name: "variant reserved in another class", held: map[string][]string{"Movies": {"Alice"}}, class: "Books", request: []string{"alice"}},
+		{name: "variant reserved under another spelling of the class", held: map[string][]string{"BOOKS": {"Alice"}}, class: "Books", request: []string{"alice"}, wantMsg: `conflict for tenant "alice"`},
 		{name: "one variant refuses the whole request", held: map[string][]string{"Books": {"Alice"}}, class: "Books", request: []string{"Bob", "alice"}, wantMsg: `conflict for tenant "alice"`},
 	}
 	for _, tc := range tests {

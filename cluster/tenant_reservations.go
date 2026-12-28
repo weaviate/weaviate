@@ -41,7 +41,7 @@ type heldSpelling struct {
 func (r *tenantReservations) reserve(class string, names []string, exists func(name string) bool) error {
 	keys := make([]reservedTenant, len(names))
 	for i, name := range names {
-		keys[i] = reservedTenant{class, schema.TenantNameKey(name)}
+		keys[i] = reservedTenant{classLockKey(class), schema.LowerTenantName(name)}
 	}
 
 	r.mu.Lock()
@@ -50,8 +50,7 @@ func (r *tenantReservations) reserve(class string, names []string, exists func(n
 	for i, name := range names {
 		for _, held := range r.names[keys[i]] {
 			if held.name != name && (!exists(name) || !exists(held.name)) {
-				return fmt.Errorf("%w: %w", schema.ErrBadRequest, schema.TenantCaseConflictError(class, name,
-					"differs only in letter case from a tenant being added by another request"))
+				return fmt.Errorf("%w: %w", schema.ErrBadRequest, schema.TenantCaseConflictError(class, name))
 			}
 		}
 	}
@@ -75,7 +74,7 @@ func (r *tenantReservations) release(class string, names []string) {
 	defer r.mu.Unlock()
 
 	for _, name := range names {
-		key := reservedTenant{class, schema.TenantNameKey(name)}
+		key := reservedTenant{classLockKey(class), schema.LowerTenantName(name)}
 		spellings := r.names[key]
 		j := slices.IndexFunc(spellings, func(h heldSpelling) bool { return h.name == name })
 		if j < 0 {

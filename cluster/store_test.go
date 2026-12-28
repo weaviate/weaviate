@@ -16,8 +16,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -2253,7 +2255,7 @@ func TestExecute_TenantResendsOfExistingCasePairBothAdmitted(t *testing.T) {
 	requireNoReservations(t, s)
 }
 
-// Without a tenant cap, a create holds no lock while it waits to apply, so another create is appended meanwhile.
+// Without a tenant cap, a create holds the tenant lock only shared while it waits to apply, so another create is appended meanwhile.
 func TestExecute_TenantCreatesDoNotWaitForEachOther(t *testing.T) {
 	s, m := tenantCaseStore(t)
 	release := stallFSM(t, s, m)
@@ -2268,6 +2270,103 @@ func TestExecute_TenantCreatesDoNotWaitForEachOther(t *testing.T) {
 	require.NoError(t, awaitExecute(t, first))
 	require.NoError(t, awaitExecute(t, second))
 	requireNoReservations(t, s)
+}
+
+// A class delete appended before a checked tenant add applies would let a same-name restore precede the add unchecked.
+func TestExecute_ClassDeleteWaitsForCheckedTenantAdd(t *testing.T) {
+	for _, deleted := range []string{tenantCaseClass, strings.ToUpper(tenantCaseClass)} {
+		t.Run(deleted, func(t *testing.T) {
+			s, m := tenantCaseStore(t)
+			// A metadata-only voter applies schema-only, which resolves a delete's class ignoring case.
+			s.cfg.MetadataOnlyVoters = deleted != tenantCaseClass
+			m.indexer.On("DeleteClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+			release := stallFSM(t, s, m)
+
+			appended := settledLogIndex(t, s) + 1
+			add := executeAsync(t, s, addTenantsCmd(t, tenantCaseClass, "Alice"))
+			awaitAppended(t, s, add, appended, "the tenant add")
+
+			del := executeAsync(t, s, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: deleted})
+			deadline := time.After(10 * time.Second)
+			for lockRefs(s.tenantAddLocks, classLockKey(tenantCaseClass)) < 2 {
+				require.LessOrEqual(t, s.raft.Load().LastIndex(), appended, "the class delete was appended before the tenant add applied")
+				select {
+				case err := <-del:
+					t.Fatalf("the class delete returned before the tenant add applied: %v", err)
+				case <-deadline:
+					t.Fatal("the class delete never waited on the tenant lock")
+				case <-time.After(time.Millisecond):
+				}
+			}
+			release()
+
+			require.NoError(t, awaitExecute(t, add))
+			require.NoError(t, awaitExecute(t, del))
+			require.Nil(t, s.SchemaReader().ReadOnlyClass(tenantCaseClass))
+		})
+	}
+}
+
+// A tenant check that spans a term change is retried, whether it would have accepted or refused the add.
+func TestExecute_TenantAddRetriedWhenTermChangesDuringCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		held    []string // names another request has in flight, so the check refuses a variant
+		atLimit bool     // the tenant cap refuses the add
+	}{
+		{name: "accepted add is not appended"},
+		{name: "case refusal is not final", held: []string{"alice"}},
+		{name: "cap refusal is not final", atLimit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := tenantCaseStore(t)
+			if tc.atLimit {
+				s.schemaManager.SetTenantLimit(func() int { return 0 }, nil)
+			}
+			rn := s.raft.Load()
+			checked := rn.CurrentTerm()
+			never := func(string) bool { return false }
+			require.NoError(t, s.tenantReservations.reserve(tenantCaseClass, tc.held, never))
+			t.Cleanup(func() { s.tenantReservations.release(tenantCaseClass, tc.held) })
+
+			s.tenantReservations.mu.Lock()
+			reserved := false
+			t.Cleanup(func() {
+				if !reserved {
+					s.tenantReservations.mu.Unlock()
+				}
+			})
+			add := executeAsync(t, s, addTenantsCmd(t, tenantCaseClass, "Alice"))
+			require.Eventually(t, func() bool { return lockRefs(s.tenantAddLocks, classLockKey(tenantCaseClass)) > 0 }, 5*time.Second, time.Millisecond)
+			time.Sleep(50 * time.Millisecond) // the add is now parked on the reservation lock, past reading the term
+
+			stepDown(t, s, checked+1)
+			require.Eventually(t, func() bool { return s.IsLeader() && rn.CurrentTerm() > checked+1 }, 10*time.Second, 10*time.Millisecond,
+				"the node never regained leadership")
+			reserved = true
+			s.tenantReservations.mu.Unlock()
+
+			require.ErrorIs(t, awaitExecute(t, add), clusterTypes.ErrFSMNotCaughtUp)
+			require.NoError(t, s.SchemaReader().Read(tenantCaseClass, false, func(_ *models.Class, ss *sharding.State) error {
+				require.NotContains(t, ss.Physical, "Alice", "the add checked before the term change was appended")
+				return nil
+			}))
+		})
+	}
+}
+
+// stepDown makes the store's raft follow a leader of term, which it never hears from again.
+func stepDown(t *testing.T, s *Store, term uint64) {
+	t.Helper()
+	trans, err := raft.NewTCPTransport("127.0.0.1:0", nil, 1, time.Second, io.Discard)
+	require.NoError(t, err)
+	t.Cleanup(func() { trans.Close() })
+	target := raft.ServerAddress(fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.RaftPort))
+	var resp raft.AppendEntriesResponse
+	require.NoError(t, trans.AppendEntries("Node-1", target, &raft.AppendEntriesRequest{
+		RPCHeader: raft.RPCHeader{ProtocolVersion: raft.ProtocolVersionMax, ID: []byte("old-leader"), Addr: []byte(trans.LocalAddr())},
+		Term:      term,
+	}, &resp))
 }
 
 // A case variant of a tenant that a committed but unapplied class create holds is refused.
@@ -2365,7 +2464,7 @@ func stallFSM(t *testing.T, s *Store, m *MockStore) (release func()) {
 }
 
 // awaitAppended waits until the log reaches index. It fails at once if the request behind done returns first,
-// or if any request takes a tenant lock, which no AddTenants does without a tenant cap.
+// or if a request takes a tenant lock exclusively, which no AddTenants does without a tenant cap.
 func awaitAppended(t *testing.T, s *Store, done <-chan error, index uint64, what string) {
 	t.Helper()
 	tick := time.NewTicker(time.Millisecond)
@@ -2379,8 +2478,8 @@ func awaitAppended(t *testing.T, s *Store, done <-chan error, index uint64, what
 			if s.raft.Load().LastIndex() >= index {
 				return
 			}
-			if lockEntries(s.tenantAddLocks) > 0 {
-				t.Fatalf("a tenant lock was taken while waiting for %s", what)
+			if tenantLockExclusive(s) {
+				t.Fatalf("a tenant lock was taken exclusively while waiting for %s", what)
 			}
 		case <-deadline:
 			t.Fatalf("%s was never appended", what)
@@ -2389,7 +2488,7 @@ func awaitAppended(t *testing.T, s *Store, done <-chan error, index uint64, what
 }
 
 // awaitBeforeAppend returns the result of a request that must be refused, failing as soon as the log grows past
-// appended or any request takes a tenant lock.
+// appended or a request takes a tenant lock exclusively.
 func awaitBeforeAppend(t *testing.T, s *Store, done <-chan error, appended uint64) error {
 	t.Helper()
 	tick := time.NewTicker(time.Millisecond)
@@ -2403,8 +2502,8 @@ func awaitBeforeAppend(t *testing.T, s *Store, done <-chan error, appended uint6
 			if s.raft.Load().LastIndex() > appended {
 				t.Fatal("the request was appended instead of refused")
 			}
-			if lockEntries(s.tenantAddLocks) > 0 {
-				t.Fatal("a tenant lock was taken while waiting for the refusal")
+			if tenantLockExclusive(s) {
+				t.Fatal("a tenant lock was taken exclusively while waiting for the refusal")
 			}
 		case <-deadline:
 			t.Fatal("Execute never returned")
@@ -2426,6 +2525,24 @@ func lockRefs(l *evictingKeyRWLocker, key string) int {
 		return e.refs
 	}
 	return 0
+}
+
+// tenantLockExclusive reports whether a request holds or awaits a tenant lock exclusively, other than
+// the delete of heldClass that stalls the FSM.
+func tenantLockExclusive(s *Store) bool {
+	l := s.tenantAddLocks
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for key, e := range l.entries {
+		if strings.EqualFold(key, heldClass) {
+			continue
+		}
+		if !e.TryRLock() {
+			return true
+		}
+		e.RUnlock()
+	}
+	return false
 }
 
 func lockEntries(l *evictingKeyRWLocker) int {

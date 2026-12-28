@@ -43,12 +43,22 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 		"class": req.Class,
 	}).Debug("server.execute")
 
-	// Serialize AddTenants per class so the pre-commit cap check can't race the
-	// apply that increments the count (Execute blocks until apply). Skipped when
-	// the cap is unlimited — nothing to make race-free.
-	if req.Type == api.ApplyRequest_TYPE_ADD_TENANT && st.schemaManager.TenantLimitEnforced() {
-		st.tenantAddLocks.Lock(req.Class)
-		defer st.tenantAddLocks.Unlock(req.Class)
+	// A tenant add holds tenantAddLocks until it applies, exclusively under a tenant cap so the
+	// cap check cannot race the apply that raises the count. A class delete takes it exclusively,
+	// so no add checked against the class applies after a delete and same-name restore.
+	switch key := classLockKey(req.Class); req.Type {
+	case api.ApplyRequest_TYPE_ADD_TENANT:
+		if st.schemaManager.TenantLimitEnforced() {
+			st.tenantAddLocks.Lock(key)
+			defer st.tenantAddLocks.Unlock(key)
+		} else {
+			st.tenantAddLocks.RLock(key)
+			defer st.tenantAddLocks.RUnlock(key)
+		}
+	case api.ApplyRequest_TYPE_DELETE_CLASS:
+		st.tenantAddLocks.Lock(key)
+		defer st.tenantAddLocks.Unlock(key)
+	default:
 	}
 
 	// Serialize AddClass per namespace for the same reason, keyed by the
@@ -88,6 +98,7 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 	// apply, so a caller can wait on it long enough for leadership to turn over,
 	// and a term confirmed before the wait says nothing about the term it wakes
 	// up in.
+	checkedTerm := st.raftTerm()
 	if err := st.waitLeaderFSMCaughtUp(); err != nil {
 		return 0, err
 	}
@@ -116,11 +127,11 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 	if req.Type == api.ApplyRequest_TYPE_ADD_TENANT {
 		names, err := st.reserveTenants(req)
 		if err != nil {
-			return 0, err
+			return 0, st.checkedInTerm(checkedTerm, err)
 		}
 		defer st.tenantReservations.release(req.Class, names)
 		if err := st.schemaManager.PreApplyFilterAddTenants(req.Class, names); err != nil {
-			return 0, err
+			return 0, st.checkedInTerm(checkedTerm, err)
 		}
 	} else if err := st.schemaManager.PreApplyFilter(req); err != nil {
 		return 0, err
@@ -129,6 +140,12 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 	if req.Type == api.ApplyRequest_TYPE_ADD_CLASS || req.Type == api.ApplyRequest_TYPE_RESTORE_CLASS {
 		st.classCreates.add(req.Class)
 		defer st.classCreates.done(req.Class)
+	}
+
+	if req.Type == api.ApplyRequest_TYPE_ADD_TENANT {
+		if err := st.checkedInTerm(checkedTerm, nil); err != nil {
+			return 0, err
+		}
 	}
 
 	// The change is validated, we can apply it in RAFT
@@ -175,6 +192,22 @@ func (st *Store) reserveTenants(req *api.ApplyRequest) ([]string, error) {
 		return nil, err
 	}
 	return names, nil
+}
+
+// checkedInTerm returns verdict, the outcome of a tenant check, unless the raft term moved from term during
+// it: another leader may have changed the tenants since, so the check is retried instead.
+func (st *Store) checkedInTerm(term uint64, verdict error) error {
+	if st.raftTerm() != term {
+		return fmt.Errorf("%w: the term changed while the tenant names were checked", types.ErrFSMNotCaughtUp)
+	}
+	return verdict
+}
+
+func (st *Store) raftTerm() uint64 {
+	if rn := st.raft.Load(); rn != nil {
+		return rn.CurrentTerm()
+	}
+	return 0
 }
 
 // applyCommittedIfClassMissing runs a barrier when the leader's schema lacks

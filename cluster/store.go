@@ -296,8 +296,8 @@ type Store struct {
 	// lastAppliedIndex index of latest update to the store
 	lastAppliedIndex atomic.Uint64
 
-	// tenantAddLocks serializes AddTenants per class on the leader so the
-	// pre-commit tenant-cap check cannot race the apply that increments the count.
+	// tenantAddLocks orders AddTenants per class on the leader against the cap check
+	// and against a class delete. See Store.Execute.
 	tenantAddLocks *evictingKeyRWLocker
 
 	// tenantReservations holds the names of AddTenants requests in flight on the

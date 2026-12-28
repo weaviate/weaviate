@@ -410,9 +410,11 @@ func (s *schema) addClass(cls *models.Class, ss *sharding.State, v uint64) error
 		return ErrClassExists
 	}
 
-	s.classes[cls.Class] = &metaClass{
+	meta := &metaClass{
 		Class: *cls, Sharding: *ss, ClassVersion: v, ShardVersion: v,
 	}
+	meta.indexTenantCase()
+	s.classes[cls.Class] = meta
 
 	ns := namespacing.NamespaceFromQualified(cls.Class)
 	s.collectionsCount.WithLabelValues(ns).Inc()
@@ -669,7 +671,7 @@ func (s *schema) rejectCaseVariantTenants(class string, names []string) error {
 		return nil
 	}
 
-	conflicts := tenantCaseConflicts(class, meta.Sharding.Physical, names)
+	conflicts := tenantCaseConflicts(class, meta.Sharding.Physical, meta.caseKeys, names)
 	if len(conflicts) == 0 {
 		return nil
 	}
@@ -685,25 +687,29 @@ func (s *schema) rejectCaseVariantTenants(class string, names []string) error {
 
 // tenantCaseConflicts returns, keyed by name, an error for each name not in physical
 // that differs only in letter case from a tenant in physical or from an earlier name.
-// Case-insensitive storage maps both spellings to one directory.
-func tenantCaseConflicts(class string, physical map[string]sharding.Physical, names []string) map[string]error {
+// Case-insensitive storage maps both spellings to one directory. caseKeys is metaClass.caseKeys.
+func tenantCaseConflicts(class string, physical map[string]sharding.Physical, caseKeys map[string]int, names []string) map[string]error {
 	var conflicts map[string]error
 	refuse := func(name, detail string) {
 		if conflicts == nil {
 			conflicts = make(map[string]error)
 		}
-		conflicts[name] = TenantCaseConflictError(class, name, detail)
+		conflicts[name] = tenantCaseConflictError(class, name, detail)
 	}
 
 	var newByLower map[string]string
 	for _, name := range names {
 		if _, ok := physical[name]; ok {
+			// This is a re-send, even for one spelling of an existing case-variant pair. Appended
+			// after a pending delete of that spelling, it recreates the pair, which is too rare to track.
 			continue
 		}
-		lower := TenantNameKey(name)
+		lower := LowerTenantName(name)
+		// A spelling another request holds but has not applied looks new here, so a request mixing
+		// it with its variant can have both refused until that apply lands. A retry then succeeds.
 		if other, ok := newByLower[lower]; ok {
 			if other != name {
-				refuse(name, "differs only in letter case from another tenant in the same request")
+				refuse(name, sameRequestDetail)
 			}
 			continue
 		}
@@ -712,45 +718,45 @@ func tenantCaseConflicts(class string, physical map[string]sharding.Physical, na
 		}
 		newByLower[lower] = name
 	}
-	if len(newByLower) == 0 {
-		return conflicts
-	}
-
-	var buf []byte
-	for existing := range physical {
-		buf = asciiLower(buf[:0], existing)
-		if name, ok := newByLower[string(buf)]; ok {
-			refuse(name, "differs only in letter case from an existing tenant")
+	// A lower-case tenant is its own key, so Physical holds it, and caseKeys holds the rest.
+	for lower, name := range newByLower {
+		if _, ok := physical[lower]; ok || caseKeys[lower] > 0 {
+			refuse(name, otherTenantDetail)
 		}
 	}
 	return conflicts
 }
 
-// TenantNameKey is the key two tenant names share when they differ only in ASCII letter case.
-func TenantNameKey(name string) string {
+// LowerTenantName returns name with its ASCII letters lowered, which two names differing only
+// in letter case share. A Unicode fold would match a Kelvin sign to k and refuse an invalid
+// name as a case variant.
+func LowerTenantName(name string) string {
 	for i := 0; i < len(name); i++ {
 		if c := name[i]; 'A' <= c && c <= 'Z' {
-			return string(asciiLower(make([]byte, 0, len(name)), name))
+			b := []byte(name)
+			for j := i; j < len(b); j++ {
+				if 'A' <= b[j] && b[j] <= 'Z' {
+					b[j] += 'a' - 'A'
+				}
+			}
+			return string(b)
 		}
 	}
 	return name
 }
 
-// asciiLower appends s to buf with ASCII letters lowered. A Unicode fold would
-// match a Kelvin sign to k and refuse an invalid name as a case variant.
-func asciiLower(buf []byte, s string) []byte {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if 'A' <= c && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		buf = append(buf, c)
-	}
-	return buf
+const (
+	otherTenantDetail = "differs only in letter case from another tenant"
+	sameRequestDetail = "differs only in letter case from another tenant in the same request"
+)
+
+// TenantCaseConflictError refuses tenant name of class as a case variant of another
+// tenant. It does not say whether that tenant is applied or in flight.
+func TenantCaseConflictError(class, name string) error {
+	return tenantCaseConflictError(class, name, otherTenantDetail)
 }
 
-// TenantCaseConflictError refuses tenant name of class for the reason in detail.
-func TenantCaseConflictError(class, name, detail string) error {
+func tenantCaseConflictError(class, name, detail string) error {
 	return fmt.Errorf("class %q: conflict for tenant %q: already in use or provided multiple times (%s)",
 		class, name, detail)
 }
@@ -917,6 +923,7 @@ func (s *schema) restore(classes map[string]*metaClass, parser Parser) (map[stri
 			return nil, fmt.Errorf("parsing class %q: %w", cls.Class.Class, err) // schema might be corrupted
 		}
 		cls.Sharding.SetLocalName(s.nodeID)
+		cls.indexTenantCase()
 	}
 
 	dropped := s.droppedBy(classes)

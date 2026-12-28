@@ -773,6 +773,7 @@ func (s *SchemaManager) UpdateClass(cmd *command.ApplyRequest, nodeID string, sc
 
 		if req.State != nil {
 			meta.Sharding = *req.State
+			meta.indexTenantCase()
 		}
 
 		// update sharding replication factor
