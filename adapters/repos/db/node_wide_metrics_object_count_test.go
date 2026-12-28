@@ -16,6 +16,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -38,7 +40,7 @@ const initializedShardMarker = "version"
 
 // newObjectCountTestIndex builds an index observeObjectCount can walk. It
 // creates each shard's tenant directory with a marker file, because
-// indexObjectCount skips a shard whose directory is missing or empty.
+// observedShardObjectCount skips a shard whose directory is missing or empty.
 func newObjectCountTestIndex(t *testing.T, className string, shards map[string]ShardLike) *Index {
 	t.Helper()
 
@@ -207,21 +209,6 @@ func TestObserveObjectCount(t *testing.T) {
 			},
 			want: 3,
 		},
-		{
-			name: "a shard that fails to report its count contributes zero",
-			indices: func(t *testing.T) []*Index {
-				failing := NewMockShardLike(t)
-				failing.EXPECT().ObjectCountAsync(mock.Anything).
-					Return(0, errors.New("segment metadata unreadable")).Maybe()
-				return []*Index{
-					newObjectCountTestIndex(t, "Col1", map[string]ShardLike{
-						"tenant-0": countingShard(t, 3),
-						"tenant-1": failing,
-					}),
-				}
-			},
-			want: 3,
-		},
 	}
 
 	for _, tt := range tests {
@@ -336,6 +323,7 @@ func TestObserveObjectCountWalkStoppedByCloseRequest(t *testing.T) {
 				case <-ctx.Done():
 					return 5, nil
 				case <-time.After(2 * time.Second):
+					t.Error("walk context outlived the close request")
 					return 0, errors.New("walk context outlived the close request")
 				}
 			}
@@ -358,6 +346,85 @@ func TestObserveObjectCountWalkStoppedByCloseRequest(t *testing.T) {
 			require.Equal(t, int32(1), counted.Load(),
 				"the walk must count exactly the shards ahead of the close request")
 			require.Equal(t, tt.want, testutil.ToFloat64(gauge))
+		})
+	}
+}
+
+func TestObservedShardObjectCount(t *testing.T) {
+	const name = "tenant-0"
+
+	tests := []struct {
+		name  string
+		shard func(t *testing.T) ShardLike
+		// removedDuringWait takes the shard out of the map while the call waits
+		// for the shard's create lock.
+		removedDuringWait bool
+		want              int64
+		wantWarnings      int
+	}{
+		{
+			name:              "a shard taken out of the map during the wait for its lock contributes zero",
+			shard:             func(t *testing.T) ShardLike { return countingShard(t, 5) },
+			removedDuringWait: true,
+		},
+		{
+			name: "a cold shard contributes its cached count",
+			shard: func(t *testing.T) ShardLike {
+				count := int64(7)
+				return &LazyLoadShard{shardOpts: &deferredShardOpts{name: name}, unloadedCount: &count}
+			},
+			want: 7,
+		},
+		{
+			name: "a failed count contributes zero and is logged",
+			shard: func(t *testing.T) ShardLike {
+				failing := NewMockShardLike(t)
+				failing.EXPECT().ObjectCountAsync(mock.Anything).
+					Return(0, errors.New("segment metadata unreadable"))
+				return failing
+			},
+			wantWarnings: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			shard := tt.shard(t)
+			index := newObjectCountTestIndex(t, "Col1", map[string]ShardLike{name: shard})
+			if cold, ok := shard.(*LazyLoadShard); ok {
+				cold.shardOpts.index = index
+			}
+			o, db, _ := newObjectCountObserver(index)
+			hook := test.NewLocal(db.logger.(*logrus.Logger))
+
+			var got int64
+			if tt.removedDuringWait {
+				index.shardCreateLocks.Lock(name)
+				result := make(chan int64, 1)
+				go func() { result <- o.observedShardObjectCount(context.Background(), index, name) }()
+
+				select {
+				case <-result:
+					index.shardCreateLocks.Unlock(name)
+					t.Fatal("the call returned without waiting for the shard's create lock")
+				case <-time.After(50 * time.Millisecond):
+				}
+				index.shards.LoadAndDelete(name)
+				index.shardCreateLocks.Unlock(name)
+				got = <-result
+			} else {
+				got = o.observedShardObjectCount(context.Background(), index, name)
+			}
+
+			require.Equal(t, tt.want, got)
+			warnings := 0
+			for _, entry := range hook.AllEntries() {
+				if entry.Level == logrus.WarnLevel &&
+					strings.HasPrefix(entry.Message, "error while getting object count for shard") {
+					warnings++
+				}
+			}
+			require.Equal(t, tt.wantWarnings, warnings)
 		})
 	}
 }

@@ -248,34 +248,11 @@ func (o *nodeWideMetricsObserver) indexObjectCount(index *Index) (int64, error) 
 	defer done()
 
 	var total int64
-	err := index.ForEachShard(func(name string, shard ShardLike) error {
+	err := index.ForEachShard(func(name string, _ ShardLike) error {
 		if index.closeRequestedCtx.Err() != nil {
 			return context.Cause(index.closeRequestedCtx)
 		}
-
-		index.shardCreateLocks.RLock(name)
-		defer index.shardCreateLocks.RUnlock(name)
-		exists, err := index.tenantDirExists(name)
-		if err != nil {
-			o.db.logger.
-				WithField("action", "observe_node_wide_metrics").
-				WithField("shard", name).
-				WithField("class", index.Config.ClassName).
-				Warnf("error while checking if shard exists: %v", err)
-			return nil
-		}
-		if !exists {
-			// shard was deleted in the meantime or is newly created and hasn't been written to disk, skip
-			return nil
-		}
-		objectCount, err := shard.ObjectCountAsync(walkCtx)
-		if err != nil {
-			o.db.logger.WithField("action", "observe_node_wide_metrics").
-				WithField("shard", name).
-				WithField("class", index.Config.ClassName).
-				Warnf("error while getting object count for shard: %v", err)
-		}
-		total += objectCount
+		total += o.observedShardObjectCount(walkCtx, index, name)
 		return nil
 	})
 	if err != nil {
@@ -290,6 +267,45 @@ func (o *nodeWideMetricsObserver) indexObjectCount(index *Index) (int64, error) 
 		return 0, context.Cause(index.closeRequestedCtx)
 	}
 	return total, nil
+}
+
+// observedShardObjectCount returns the object count of the shard index.shards
+// holds under name, and never loads that shard. It returns 0 for a name the map
+// no longer holds, and logs a failed count and returns 0 for it.
+func (o *nodeWideMetricsObserver) observedShardObjectCount(ctx context.Context, index *Index, name string) int64 {
+	index.shardCreateLocks.RLock(name)
+	defer index.shardCreateLocks.RUnlock(name)
+
+	// The shard can be unloaded, deleted or replaced while this waits for the
+	// lock, so the map is read only once the lock is held.
+	shard := index.shards.Load(name)
+	if shard == nil {
+		return 0
+	}
+
+	exists, err := index.tenantDirExists(name)
+	if err != nil {
+		o.db.logger.
+			WithField("action", "observe_node_wide_metrics").
+			WithField("shard", name).
+			WithField("class", index.Config.ClassName).
+			Warnf("error while checking if shard exists: %v", err)
+		return 0
+	}
+	if !exists {
+		// The shard is newly created and hasn't been written to disk, skip.
+		return 0
+	}
+
+	count, err := shard.ObjectCountAsync(ctx)
+	if err != nil {
+		o.db.logger.WithField("action", "observe_node_wide_metrics").
+			WithField("shard", name).
+			WithField("class", index.Config.ClassName).
+			Warnf("error while getting object count for shard: %v", err)
+		return 0
+	}
+	return count
 }
 
 // Needs no allShardsReady check: an unloaded shard reports no activity without
