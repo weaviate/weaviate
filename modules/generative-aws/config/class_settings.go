@@ -18,6 +18,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	basesettings "github.com/weaviate/weaviate/usecases/modulecomponents/settings"
 )
 
@@ -53,7 +54,6 @@ var (
 var (
 	DefaultAnthropicMaxTokensToSample = 300
 	DefaultAnthropicStopSequences     = []string{"\\n\\nHuman:"}
-	DefaultAnthropicTemperature       = 1.0
 	DefaultAnthropicTopK              = 250
 	DefaultAnthropicTopP              = 0.999
 )
@@ -95,6 +95,9 @@ func (ic *classSettings) Validate(class *models.Class) error {
 	if ic.cfg == nil {
 		// we would receive a nil-config on cross-class requests, such as Explore{}
 		return errors.New("empty config")
+	}
+	if err := modulecomponents.ValidateAWSRegion(ic.Region()); err != nil {
+		return err
 	}
 
 	var errorMessages []string
@@ -260,9 +263,6 @@ func (ic *classSettings) Temperature(service, model string) *float64 {
 	if isBedrock(service) {
 		if isAmazonModel(model) {
 			return ic.getFloatProperty(temperatureProperty, &DefaultTitanTemperature)
-		}
-		if isAnthropicModel(model) {
-			return ic.getFloatProperty(temperatureProperty, &DefaultAnthropicTemperature)
 		}
 		if isCohereModel(model) {
 			return ic.getFloatProperty(temperatureProperty, &DefaultCohereTemperature)

@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	command "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/modelsext"
 	"github.com/weaviate/weaviate/entities/tokenizer"
@@ -35,6 +36,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/vectorindex/dynamic"
 	"github.com/weaviate/weaviate/entities/vectorindex/flat"
+	"github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/cluster/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -202,28 +204,28 @@ func Test_AddClass(t *testing.T) {
 		assert.EqualError(t, err, fmt.Sprintf("parse class name: class name `%s` is reserved", config.DefaultRaftDir))
 	})
 
-	t.Run("with property name ending in reserved index suffix", func(t *testing.T) {
-		suffixes := []string{
-			"foo_searchable",
-			"foo_rangeable",
-			"foo_temp",
-			"foo__meta_count",
-			"foo_propertyLength",
-			"foo_nullState",
-		}
-		for _, propName := range suffixes {
-			t.Run(propName, func(t *testing.T) {
+	t.Run("with reserved property name or suffix", func(t *testing.T) {
+		for _, tt := range []struct{ propName, wantErr string }{
+			{propName: "foo_searchable", wantErr: "reserved for internal indices"},
+			{propName: "foo_rangeable", wantErr: "reserved for internal indices"},
+			{propName: "foo_temp", wantErr: "reserved for internal indices"},
+			{propName: "foo__meta_count", wantErr: "reserved for internal indices"},
+			{propName: "foo_propertyLength", wantErr: "reserved for internal indices"},
+			{propName: "foo_nullState", wantErr: "reserved for internal indices"},
+			{propName: "_ID", wantErr: "'_ID' is a reserved property name"},
+		} {
+			t.Run(tt.propName, func(t *testing.T) {
 				handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
 				class := &models.Class{
 					Class: "NewClass",
 					Properties: []*models.Property{
-						{DataType: []string{"text"}, Name: propName},
+						{DataType: []string{"text"}, Name: tt.propName},
 					},
 					Vectorizer:        "none",
 					ReplicationConfig: &models.ReplicationConfig{Factor: 1},
 				}
 				_, _, err := handler.AddClass(ctx, nil, class)
-				require.ErrorContains(t, err, "reserved for internal indices")
+				require.ErrorContains(t, err, tt.wantErr)
 				fakeSchemaManager.AssertNotCalled(t, "AddClass", mock.Anything, mock.Anything)
 			})
 		}
@@ -540,10 +542,10 @@ func Test_AddClassWithLimits(t *testing.T) {
 			t.Run(tt.name, func(t *testing.T) {
 				handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
 
-				// An unlimited cap must not ask the leader for a count it would
-				// discard, so the expectation is only set where the cap is on.
+				// An unlimited cap skips the count, so the expectation is only
+				// set where the cap is on.
 				if tt.maxAllowed != config.DefaultMaximumAllowedCollectionsCount {
-					fakeSchemaManager.On("CollectionsCountFromLeader", "").Return(tt.existingCount, nil)
+					fakeSchemaManager.On("CollectionsCount", "").Return(tt.existingCount)
 				}
 
 				// Set the max collections limit in config
@@ -571,7 +573,7 @@ func Test_AddClassWithLimits(t *testing.T) {
 					require.Nil(t, err)
 				}
 				if tt.maxAllowed == config.DefaultMaximumAllowedCollectionsCount {
-					fakeSchemaManager.AssertNotCalled(t, "CollectionsCountFromLeader", "")
+					fakeSchemaManager.AssertNotCalled(t, "CollectionsCount", "")
 				}
 				fakeSchemaManager.AssertExpectations(t)
 			})
@@ -1415,6 +1417,20 @@ func Test_UpdateClass(t *testing.T) {
 		fakeSchemaManager.AssertExpectations(t)
 	})
 
+	t.Run("class name in body differs from path", func(t *testing.T) {
+		handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+		initial := &models.Class{Class: "Original", Vectorizer: "none", ReplicationConfig: &models.ReplicationConfig{Factor: 1}}
+		fakeSchemaManager.On("ReadOnlyClass", "Original", mock.Anything).Return(initial).Once()
+		fakeSchemaManager.On("ReadOnlyClass", "Original", mock.Anything).Return(nil)
+		fakeSchemaManager.On("ReadOnlyClassesFromLeader", mock.Anything).Return(nil, nil).Maybe()
+		fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+
+		updated := &models.Class{Class: "Other", Vectorizer: "none", ReplicationConfig: &models.ReplicationConfig{Factor: 1}}
+		err := handler.UpdateClass(context.Background(), nil, "Original", updated)
+		require.EqualError(t, err, `class name is immutable: attempted change from "Original" to "Other"`)
+		fakeSchemaManager.AssertNotCalled(t, "ReplaceClass", mock.Anything, mock.Anything, mock.Anything)
+	})
+
 	t.Run("immutable vectorizer properties", func(t *testing.T) {
 		deepCopy := func(t *testing.T, vc *models.Class) *models.Class {
 			t.Helper()
@@ -1522,7 +1538,7 @@ func Test_UpdateClass(t *testing.T) {
 					},
 				}
 
-				err := validateImmutableFields(initial, updated, nil)
+				err := validateImmutableFields(initial, updated, nil, nil)
 				require.NoError(t, err, "validate immutable fields")
 
 				assert.Equal(t,
@@ -1534,6 +1550,42 @@ func Test_UpdateClass(t *testing.T) {
 					tt.trackDefaultQuantization(updated.VectorConfig["example"].VectorIndexConfig),
 					tt.trackDefaultQuantization(initial.VectorConfig["example"].VectorIndexConfig),
 					"trackDefaultQuantization")
+			})
+		}
+	})
+
+	t.Run("changing the vector index type of a named vector is rejected", func(t *testing.T) {
+		configs := map[string]any{
+			"hnsw":    hnsw.NewDefaultUserConfig(),
+			"flat":    flat.NewDefaultUserConfig(),
+			"dynamic": dynamic.NewDefaultUserConfig(),
+			"hfresh":  hfresh.NewDefaultUserConfig(),
+		}
+		for _, tt := range []struct{ from, to string }{
+			{from: "hnsw", to: "flat"},
+			{from: "hnsw", to: "dynamic"},
+			{from: "flat", to: "hnsw"},
+			{from: "flat", to: "dynamic"},
+			{from: "dynamic", to: "hnsw"},
+			{from: "dynamic", to: "flat"},
+			{from: "hfresh", to: "hnsw"},
+			{from: "hfresh", to: "flat"},
+			{from: "hfresh", to: "dynamic"},
+		} {
+			t.Run(tt.from+" to "+tt.to, func(t *testing.T) {
+				vectorConfig := func(indexType string) map[string]models.VectorConfig {
+					return map[string]models.VectorConfig{"example": {
+						VectorIndexType:   indexType,
+						VectorIndexConfig: configs[indexType],
+						Vectorizer:        map[string]any{"none": map[string]any{}},
+					}}
+				}
+				initial := &models.Class{Class: "Immutable", VectorConfig: vectorConfig(tt.from)}
+				updated := &models.Class{Class: "Immutable", VectorConfig: vectorConfig(tt.to)}
+
+				var err error
+				require.NotPanics(t, func() { err = validateImmutableFields(initial, updated, nil, nil) })
+				require.Error(t, err, "validation should fail")
 			})
 		}
 	})
@@ -2407,7 +2459,7 @@ func Test_UpdateClass(t *testing.T) {
 				store.parser = handler.parser
 
 				fakeSchemaManager.On("AddClass", test.initial, mock.Anything).Return(nil)
-				fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil)
+				fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
 				fakeSchemaManager.On("ReadOnlyClassesFromLeader", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
 				fakeSchemaManager.On("ReadOnlyClass", test.initial.Class, mock.Anything).Return(test.initial)
 				fakeSchemaManager.On("CopyShardingState", mock.Anything).Return(&sharding.State{}, nil)
@@ -2419,7 +2471,7 @@ func Test_UpdateClass(t *testing.T) {
 				assert.Nil(t, err)
 				store.AddClass(test.initial)
 
-				fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil)
+				fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
 				fakeSchemaManager.On("ReadOnlyClassesFromLeader", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
 				err = handler.UpdateClass(ctx, nil, test.initial.Class, test.update)
 				if err == nil {
@@ -2507,7 +2559,7 @@ func Test_UpdateClass_ObjectTTLConfig(t *testing.T) {
 			store.parser = handler.parser
 
 			fakeSchemaManager.On("AddClass", initial, mock.Anything).Return(nil)
-			fakeSchemaManager.On("UpdateClass", mock.Anything, mock.Anything).Return(nil)
+			fakeSchemaManager.On("ReplaceClass", mock.Anything, mock.Anything, command.ClassUpdateOriginUser).Return(nil)
 			fakeSchemaManager.On("ReadOnlyClassesFromLeader", mock.Anything).Return(map[string]versioned.Class{}, nil).Maybe()
 			fakeSchemaManager.On("ReadOnlyClass", initial.Class, mock.Anything).Return(initial)
 
@@ -2740,6 +2792,31 @@ func TestRestoreClass_KeepsBackedUpVectorConfig(t *testing.T) {
 	}
 }
 
+// A backed-up property differing from a reserved name only in case still restores.
+func TestRestoreClass_KeepsReservedNameInOtherCase(t *testing.T) {
+	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+	backedUp := &models.Class{
+		Class:      "Movies",
+		Properties: []*models.Property{{Name: "_ID", DataType: schema.DataTypeText.PropString()}},
+	}
+	schemaBytes, err := json.Marshal(backedUp)
+	require.NoError(t, err)
+	shardingCfg, err := shardingConfig.ParseConfig(nil, 1)
+	require.NoError(t, err)
+	nodes := mocks.NewMockNodeSelector("node1")
+	shardingState, err := sharding.InitState(backedUp.Class, shardingCfg, nodes.LocalName(), nodes.StorageCandidates(), 1, false)
+	require.NoError(t, err)
+	shardingBytes, err := shardingState.JSON()
+	require.NoError(t, err)
+
+	fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return((*models.Class)(nil)).Maybe()
+	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil)
+
+	descriptor := backup.ClassDescriptor{Name: backedUp.Class, Schema: schemaBytes, ShardingState: shardingBytes}
+	require.NoError(t, handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false))
+	fakeSchemaManager.AssertCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+}
+
 // TestRestoreClass_StripNamespaces asserts graduation restore strips cross-ref
 // DataTypes, not just the class name. The assertion captures the class handed
 // to schemaManager.RestoreClass, so the call wiring is pinned too.
@@ -2850,6 +2927,78 @@ func TestRestoreClass_StripNamespaces_StripsAlias(t *testing.T) {
 	assert.Equal(t, "Movies", aliasClass.Class, "restored alias must target the stripped class")
 }
 
+func TestRestoreClass_CrossNamespaceAlias(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name            string
+		stripNamespaces bool
+		wantAlias       string // "" means the restore is refused before the class commits
+	}{
+		{name: "refused before the class commits", stripNamespaces: false},
+		{name: "stripping puts both in one namespace", stripNamespaces: true, wantAlias: "Films"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+
+			classRaw := &models.Class{Class: "ns2:Secret", Vectorizer: "none"}
+			schemaBytes, err := json.Marshal(classRaw)
+			require.NoError(t, err)
+			shardingConfig, err := shardingConfig.ParseConfig(nil, 1)
+			require.NoError(t, err)
+			nodes := mocks.NewMockNodeSelector("node1", "node2")
+			shardingState, err := sharding.InitState(classRaw.Class, shardingConfig, nodes.LocalName(), nodes.StorageCandidates(), 1, false)
+			require.NoError(t, err)
+			shardingBytes, err := shardingState.JSON()
+			require.NoError(t, err)
+			aliasBytes, err := json.Marshal([]*models.Alias{{Alias: "ns1:Films", Class: "ns2:Secret"}})
+			require.NoError(t, err)
+
+			fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return((*models.Class)(nil)).Maybe()
+			fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil)
+			fakeSchemaManager.On("CreateAlias", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+
+			descriptor := backup.ClassDescriptor{
+				Name:            classRaw.Class,
+				Schema:          schemaBytes,
+				ShardingState:   shardingBytes,
+				AliasesIncluded: true,
+				Aliases:         aliasBytes,
+			}
+			err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, true, tt.stripNamespaces)
+			if tt.wantAlias == "" {
+				require.ErrorContains(t, err, "are in different namespaces")
+				fakeSchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+				fakeSchemaManager.AssertNotCalled(t, "CreateAlias", mock.Anything, mock.Anything, mock.Anything)
+				return
+			}
+			require.NoError(t, err)
+			fakeSchemaManager.AssertCalled(t, "CreateAlias", mock.Anything, tt.wantAlias, mock.Anything)
+		})
+	}
+}
+
+func TestRestoreClass_RejectsShardNameOutsideIndexDir(t *testing.T) {
+	t.Parallel()
+	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+
+	schemaBytes, err := json.Marshal(&models.Class{Class: "Class_A", Vectorizer: "none"})
+	require.NoError(t, err)
+	shardingBytes, err := json.Marshal(&sharding.State{
+		Physical: map[string]sharding.Physical{
+			"../../../../bin": {Name: "../../../../bin", BelongsToNodes: []string{"node1"}},
+		},
+	})
+	require.NoError(t, err)
+
+	descriptor := backup.ClassDescriptor{Name: "Class_A", Schema: schemaBytes, ShardingState: shardingBytes}
+	err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false)
+	require.ErrorContains(t, err, "not a valid tenant name")
+	fakeSchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+}
+
 func TestRestoreClass_WithNodeMapping(t *testing.T) {
 	classes := []*models.Class{{
 		Class:      "Class_A",
@@ -2887,12 +3036,14 @@ func Test_DeleteClass(t *testing.T) {
 	ctx := context.Background()
 
 	tests := []struct {
-		name          string
-		classToDelete string
-		expErr        bool
-		expErrMsg     string
-		existing      []*models.Class
-		expected      []*models.Class
+		name              string
+		namespacesEnabled bool
+		principal         *models.Principal
+		classToDelete     string
+		expErr            bool
+		expErrMsg         string
+		existing          []*models.Class
+		expected          []*models.Class
 	}{
 		{
 			name:          "class exists",
@@ -2929,24 +3080,35 @@ func Test_DeleteClass(t *testing.T) {
 			},
 			expErr: false,
 		},
+		{
+			name:              "operator's bare namespace prefix is refused",
+			namespacesEnabled: true,
+			principal:         globalPrincipal(),
+			classToDelete:     "customer1:",
+			expErr:            true,
+			expErrMsg:         "empty class name",
+		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			handler, fakeSchemaManager := newTestHandlerWithNamespaces(t, test.namespacesEnabled)
 
 			// NOTE: mocking schema manager's `DeleteClass` (not handler's)
 			// underlying schemaManager should still work with canonical class name.
 			canonical := schema.UppercaseClassName(test.classToDelete)
-			fakeSchemaManager.On("DeleteClass", canonical).Return(nil)
+			if !test.expErr {
+				fakeSchemaManager.On("DeleteClass", canonical).Return(nil)
+			}
 
 			// but layer above like handler's `DeleteClass` should work independent of case sensitivity.
-			err := handler.DeleteClass(ctx, nil, test.classToDelete)
+			err := handler.DeleteClass(ctx, test.principal, test.classToDelete)
 			if test.expErr {
-				require.NotNil(t, err)
+				require.Error(t, err)
 				assert.Contains(t, err.Error(), test.expErrMsg)
+				fakeSchemaManager.AssertNotCalled(t, "DeleteClass", mock.Anything)
 			} else {
-				require.Nil(t, err)
+				require.NoError(t, err)
 			}
 			fakeSchemaManager.AssertExpectations(t)
 		})
@@ -4004,4 +4166,110 @@ func TestValidatePropertyProcessing_ASCIIFoldIgnoreRequiresFold(t *testing.T) {
 		err := validatePropertyProcessing(prop, pdt, nil)
 		require.NoError(t, err)
 	})
+}
+
+func TestManagerInternalClassWrites_ProposeOrigin(t *testing.T) {
+	const origin = command.ClassUpdateOriginDropVectorFinalize
+	newClass := func() *models.Class {
+		return &models.Class{
+			Class:             "C",
+			Vectorizer:        "none",
+			ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+		}
+	}
+	tests := []struct {
+		name   string
+		method string
+		args   []any
+		write  func(m *Manager) error
+	}{
+		{
+			name:   "update",
+			method: "UpdateClass",
+			args:   []any{mock.Anything, mock.Anything, origin, []string{command.ClassFieldUsingBlockMaxWAND}},
+			write: func(m *Manager) error {
+				return m.UpdateClassInternal(context.Background(), "C", newClass(), origin, command.ClassFieldUsingBlockMaxWAND)
+			},
+		},
+		{
+			name:   "replace",
+			method: "ReplaceClass",
+			args:   []any{mock.Anything, mock.Anything, origin},
+			write: func(m *Manager) error {
+				return m.ReplaceClassInternal(context.Background(), "C", newClass(), origin)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
+			initial := newClass()
+			fakeSchemaManager.On("AddClass", initial, mock.Anything).Return(nil)
+			fakeSchemaManager.On("ReadOnlyClass", initial.Class, mock.Anything).Return(initial)
+			fakeSchemaManager.On(tt.method, tt.args...).Return(nil)
+			_, _, err := handler.AddClass(context.Background(), nil, initial)
+			require.NoError(t, err)
+
+			require.NoError(t, tt.write(&Manager{Handler: *handler}))
+			fakeSchemaManager.AssertExpectations(t)
+		})
+	}
+}
+
+func TestAddClass_ShardingConfigBounds(t *testing.T) {
+	tests := []struct {
+		name           string
+		shardingConfig map[string]interface{}
+		multiTenancy   bool
+		wantErr        string
+		wantVirtual    int
+	}{
+		{name: "defaults", wantVirtual: 128},
+		{name: "virtualPerPhysical at max", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(1024)}, wantVirtual: 1024},
+		{name: "total at max", shardingConfig: map[string]interface{}{"desiredCount": float64(512)}, wantVirtual: 1 << 16},
+		{name: "multi-tenant", multiTenancy: true},
+		{name: "virtualPerPhysical from the report", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(400_000)}, wantErr: "virtualPerPhysical must be between 1 and 1024"},
+		{name: "virtualPerPhysical over max", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(1025)}, wantErr: "virtualPerPhysical must be between 1 and 1024"},
+		{name: "virtualPerPhysical 0", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(0)}, wantErr: "virtualPerPhysical must be between 1 and 1024"},
+		{name: "virtualPerPhysical negative", shardingConfig: map[string]interface{}{"virtualPerPhysical": float64(-1)}, wantErr: "virtualPerPhysical must be between 1 and 1024"},
+		{name: "desiredCount 0", shardingConfig: map[string]interface{}{"desiredCount": float64(0)}, wantErr: "desiredCount must be between 1 and 512"},
+		{name: "desiredCount over max", shardingConfig: map[string]interface{}{"desiredCount": float64(513), "virtualPerPhysical": float64(1)}, wantErr: "desiredCount must be between 1 and 512"},
+		{name: "huge desiredCount", shardingConfig: map[string]interface{}{"desiredCount": float64(1e12)}, wantErr: "desiredCount must be between 1 and 512"},
+		{name: "total over max", shardingConfig: map[string]interface{}{"desiredCount": float64(512), "virtualPerPhysical": float64(129)}, wantErr: "must not exceed 65536"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, fakeMgr := newTestHandler(t, &fakeDB{})
+			handler.schemaConfig.MaximumAllowedCollectionsCount = runtime.NewDynamicValue(-1)
+
+			var state *sharding.State
+			fakeMgr.On("AddClass", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+				state = args.Get(1).(*sharding.State)
+			}).Return(nil).Maybe()
+
+			class := &models.Class{
+				Class:             "ShardingBounds",
+				Vectorizer:        "none",
+				ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			}
+			if tt.shardingConfig != nil {
+				class.ShardingConfig = tt.shardingConfig
+			}
+			if tt.multiTenancy {
+				class.MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
+			}
+
+			_, _, err := handler.AddClass(context.Background(), nil, class)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				fakeMgr.AssertNotCalled(t, "AddClass", mock.Anything, mock.Anything)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, state)
+			assert.Len(t, state.Virtual, tt.wantVirtual)
+		})
+	}
 }

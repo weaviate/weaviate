@@ -22,12 +22,14 @@ import (
 	"github.com/google/uuid"
 	grpc_retry "github.com/grpc-ecosystem/go-grpc-middleware/retry"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/grpc/generated/protocol"
 	clusterapi "github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/shared"
 	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/entities/backgroundaccess"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -184,7 +186,7 @@ func (c *grpcReplicationClient) DeleteObjects(ctx context.Context, host, index, 
 		return replica.SimpleResponse{}, err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, COMMIT_TIMEOUT_VALUE*time.Second)
+	ctx, cancel := context.WithTimeout(withBackgroundAccessMetadata(ctx), COMMIT_TIMEOUT_VALUE*time.Second)
 	defer cancel()
 
 	resp, err := client.DeleteObjects(ctx, &protocol.DeleteObjectsRequest{
@@ -283,7 +285,7 @@ func (c *grpcReplicationClient) Abort(ctx context.Context, host, index, shard, r
 // ── Read operations (RClient) ────────────────────────────────────────────────
 
 func (c *grpcReplicationClient) FetchObject(ctx context.Context, host, index, shard string,
-	id strfmt.UUID, _ search.SelectProperties, _ additional.Properties, numRetries int,
+	id strfmt.UUID, _ search.SelectProperties, _ additional.Properties, numRetries int, schemaVersion uint64,
 ) (replica.Replica, error) {
 	client, err := c.getClient(host)
 	if err != nil {
@@ -294,9 +296,10 @@ func (c *grpcReplicationClient) FetchObject(ctx context.Context, host, index, sh
 	defer cancel()
 
 	resp, err := client.FetchObject(ctx, &protocol.FetchObjectRequest{
-		Index: index,
-		Shard: shard,
-		Uuid:  id.String(),
+		Index:         index,
+		Shard:         shard,
+		Uuid:          id.String(),
+		SchemaVersion: schemaVersion,
 	}, grpc_retry.WithMax(uint(numRetries)))
 	if err != nil {
 		return replica.Replica{}, fmt.Errorf("gRPC FetchObject: %w", err)
@@ -310,7 +313,7 @@ func (c *grpcReplicationClient) FetchObject(ctx context.Context, host, index, sh
 }
 
 func (c *grpcReplicationClient) FetchObjects(ctx context.Context, host, index, shard string,
-	ids []strfmt.UUID,
+	ids []strfmt.UUID, schemaVersion uint64,
 ) ([]replica.Replica, error) {
 	client, err := c.getClient(host)
 	if err != nil {
@@ -323,9 +326,10 @@ func (c *grpcReplicationClient) FetchObjects(ctx context.Context, host, index, s
 	defer cancel()
 
 	resp, err := client.FetchObjects(ctx, &protocol.FetchObjectsRequest{
-		Index: index,
-		Shard: shard,
-		Uuids: clusterapi.UUIDsToStrings(ids),
+		Index:         index,
+		Shard:         shard,
+		Uuids:         clusterapi.UUIDsToStrings(ids),
+		SchemaVersion: schemaVersion,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("gRPC FetchObjects: %w", err)
@@ -339,7 +343,7 @@ func (c *grpcReplicationClient) FetchObjects(ctx context.Context, host, index, s
 }
 
 func (c *grpcReplicationClient) DigestObjects(ctx context.Context, host, index, shard string,
-	ids []strfmt.UUID, numRetries int,
+	ids []strfmt.UUID, numRetries int, schemaVersion uint64,
 ) ([]types.RepairResponse, error) {
 	client, err := c.getClient(host)
 	if err != nil {
@@ -350,9 +354,10 @@ func (c *grpcReplicationClient) DigestObjects(ctx context.Context, host, index, 
 	defer cancel()
 
 	resp, err := client.DigestObjects(ctx, &protocol.DigestObjectsRequest{
-		Index: index,
-		Shard: shard,
-		Ids:   clusterapi.UUIDsToStrings(ids),
+		Index:         index,
+		Shard:         shard,
+		Ids:           clusterapi.UUIDsToStrings(ids),
+		SchemaVersion: schemaVersion,
 	}, grpc_retry.WithMax(uint(numRetries)))
 	if err != nil {
 		return nil, fmt.Errorf("gRPC DigestObjects: %w", err)
@@ -362,7 +367,7 @@ func (c *grpcReplicationClient) DigestObjects(ctx context.Context, host, index, 
 }
 
 func (c *grpcReplicationClient) DigestObjectsInRange(ctx context.Context, host, index, shard string,
-	initialUUID, finalUUID strfmt.UUID, limit int,
+	initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64,
 ) ([]types.RepairDigest, error) {
 	client, err := c.getClient(host)
 	if err != nil {
@@ -379,6 +384,7 @@ func (c *grpcReplicationClient) DigestObjectsInRange(ctx context.Context, host, 
 		FinalUuid:      finalUUID.String(),
 		Limit:          int32(limit),
 		AcceptEncoding: replica.RepairDigestsEncodingPacked,
+		SchemaVersion:  schemaVersion,
 	})
 	if err != nil {
 		if nrErr := asyncNotReadyGRPCError(err); nrErr != nil {
@@ -630,6 +636,8 @@ func (c *grpcReplicationClient) FindUUIDs(ctx context.Context, host, index, shar
 		}
 	}
 
+	ctx = withBackgroundAccessMetadata(ctx)
+
 	// No explicit timeout — relies on caller's context deadline, matching REST behavior.
 	// Disable retries to match REST behavior, which had no retries for FindUUIDs.
 	resp, err := client.FindUUIDs(ctx, &protocol.FindUUIDsRequest{
@@ -750,6 +758,9 @@ func (c *grpcReplicationClient) CountObjects(ctx context.Context, host, index, s
 		Shard: shard,
 	})
 	if err != nil {
+		if nrErr := asyncNotReadyGRPCError(err); nrErr != nil {
+			return 0, nrErr
+		}
 		return 0, fmt.Errorf("gRPC CountObjects: %w", err)
 	}
 
@@ -887,4 +898,12 @@ func protoToRepairDigests(results []*protocol.RepairResponse) ([]types.RepairDig
 		}
 	}
 	return out, nil
+}
+
+// withBackgroundAccessMetadata copies ctx's background-access mark onto the outgoing gRPC metadata.
+func withBackgroundAccessMetadata(ctx context.Context) context.Context {
+	if v := backgroundaccess.Value(ctx); v != "" {
+		return metadata.AppendToOutgoingContext(ctx, backgroundaccess.MetadataKey, v)
+	}
+	return ctx
 }

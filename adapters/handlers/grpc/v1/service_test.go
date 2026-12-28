@@ -38,30 +38,38 @@ import (
 func TestClassGetterWithAuthzFuncMemoization(t *testing.T) {
 	principal := &models.Principal{}
 
+	multiTenant := &models.MultiTenancyConfig{Enabled: true}
 	tests := []struct {
 		name              string
 		tenant            string
-		class             string
-		expectedResources []string
+		mtConfig          *models.MultiTenancyConfig
+		expectedResources [][]string
 	}{
 		{
 			name:              "without tenant authorizes collection data",
 			tenant:            "",
-			class:             "Foo",
-			expectedResources: authorization.CollectionsData("Foo"),
+			expectedResources: [][]string{authorization.CollectionsData("Foo")},
 		},
 		{
 			name:              "with tenant authorizes shard data",
 			tenant:            "tenant1",
-			class:             "Foo",
-			expectedResources: authorization.ShardsData("Foo", "tenant1"),
+			mtConfig:          multiTenant,
+			expectedResources: [][]string{authorization.ShardsData("Foo", "tenant1")},
+		},
+		{
+			name:   "with tenant on a collection without multi-tenancy also authorizes collection data",
+			tenant: "tenant1",
+			expectedResources: [][]string{
+				authorization.ShardsData("Foo", "tenant1"),
+				authorization.CollectionsData("Foo"),
+			},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reader := local.NewMockSchemaReader(t)
-			reader.On("ReadOnlyClass", tt.class).Return(&models.Class{Class: tt.class})
+			reader.On("ReadOnlyClass", "Foo").Return(&models.Class{Class: "Foo", MultiTenancyConfig: tt.mtConfig})
 			authorizer := authMocks.NewMockAuthorizer()
 			s := &Service{
 				schemaManager: &schema.Manager{SchemaReader: reader},
@@ -71,15 +79,23 @@ func TestClassGetterWithAuthzFuncMemoization(t *testing.T) {
 			getter := s.classGetterWithAuthzFunc(context.Background(), principal, tt.tenant)
 
 			for range 2 {
-				class, err := getter(tt.class)
+				class, err := getter("Foo")
 				require.NoError(t, err)
-				require.Equal(t, tt.class, class.Class)
+				require.Equal(t, "Foo", class.Class)
 			}
 
 			// second call hits the memo, so the class is authorized exactly once
-			require.Equal(t, []authMocks.AuthZReq{
-				{Principal: principal, Verb: authorization.READ, Resources: tt.expectedResources},
-			}, authorizer.Calls())
+			expected := []authMocks.AuthZReq{{
+				Principal: principal, Verb: authorization.READ, Resources: tt.expectedResources[0],
+				Method: authMocks.MethodAuthorizeAndRequireActiveNamespace, Class: "Foo",
+			}}
+			for _, resources := range tt.expectedResources[1:] {
+				expected = append(expected, authMocks.AuthZReq{
+					Principal: principal, Verb: authorization.READ, Resources: resources,
+					Method: authMocks.MethodAuthorize,
+				})
+			}
+			require.Equal(t, expected, authorizer.Calls())
 		})
 	}
 }
@@ -125,7 +141,10 @@ func TestClassGetterWithAuthzFuncMemoizesMissingClass(t *testing.T) {
 		require.Contains(t, err.Error(), "could not find class Foo")
 	}
 	require.Equal(t, []authMocks.AuthZReq{
-		{Principal: principal, Verb: authorization.READ, Resources: authorization.CollectionsData("Foo")},
+		{
+			Principal: principal, Verb: authorization.READ, Resources: authorization.CollectionsData("Foo"),
+			Method: authMocks.MethodAuthorizeAndRequireActiveNamespace, Class: "Foo",
+		},
 	}, authorizer.Calls())
 }
 
@@ -150,8 +169,14 @@ func TestClassGetterWithAuthzFuncMemoizesPerClass(t *testing.T) {
 
 	// each distinct class is authorized once; repeats hit the memo
 	require.Equal(t, []authMocks.AuthZReq{
-		{Principal: principal, Verb: authorization.READ, Resources: authorization.CollectionsData("Foo")},
-		{Principal: principal, Verb: authorization.READ, Resources: authorization.CollectionsData("Bar")},
+		{
+			Principal: principal, Verb: authorization.READ, Resources: authorization.CollectionsData("Foo"),
+			Method: authMocks.MethodAuthorizeAndRequireActiveNamespace, Class: "Foo",
+		},
+		{
+			Principal: principal, Verb: authorization.READ, Resources: authorization.CollectionsData("Bar"),
+			Method: authMocks.MethodAuthorizeAndRequireActiveNamespace, Class: "Bar",
+		},
 	}, authorizer.Calls())
 }
 

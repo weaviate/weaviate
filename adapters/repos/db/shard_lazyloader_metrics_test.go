@@ -61,8 +61,6 @@ func newShardMetricsHarness(t *testing.T) *shardMetricsHarness {
 
 func newShardMetricsHarnessWithLazyLoading(t *testing.T, lazyLoading bool) *shardMetricsHarness {
 	t.Helper()
-	logger, _ := test.NewNullLogger()
-
 	baseMetrics := monitoring.GetMetrics()
 	metricsCopy := *baseMetrics
 	metricsCopy.Registerer = monitoring.NoopRegisterer
@@ -75,6 +73,14 @@ func newShardMetricsHarnessWithLazyLoading(t *testing.T, lazyLoading bool) *shar
 	for _, labels := range monitoring.AllShardLabels() {
 		metrics.Shards.WithLabelValues(labels...).Set(0)
 	}
+	return newRepoHarness(t, lazyLoading, metrics)
+}
+
+// newRepoHarness builds the harness around metrics. With nil metrics the repo
+// runs as it does with PROMETHEUS_MONITORING_ENABLED off.
+func newRepoHarness(t *testing.T, lazyLoading bool, metrics *monitoring.PrometheusMetrics) *shardMetricsHarness {
+	t.Helper()
+	logger, _ := test.NewNullLogger()
 
 	shardState := singleShardState()
 	schemaGetter := &fakeSchemaGetter{
@@ -111,9 +117,7 @@ func newShardMetricsHarnessWithLazyLoading(t *testing.T, lazyLoading bool) *shar
 	)
 	require.NoError(t, err)
 
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.NoError(t, repo.WaitForStartup(testCtx()))
 	t.Cleanup(func() { repo.Shutdown(context.Background()) })
 
@@ -137,7 +141,7 @@ func (h *shardMetricsHarness) addClass(t *testing.T, className string) string {
 	h.schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}
 
 	var shardName string
-	h.repo.GetIndex(schema.ClassName(className)).shards.Range(func(name string, _ ShardLike) error {
+	h.repo.GetIndex(context.Background(), schema.ClassName(className)).shards.Range(func(name string, _ ShardLike) error {
 		shardName = name
 		return nil
 	})
@@ -145,20 +149,20 @@ func (h *shardMetricsHarness) addClass(t *testing.T, className string) string {
 	return shardName
 }
 
-func (h *shardMetricsHarness) gauges() shardGauges {
+func readLegacyShardGauges(m *monitoring.PrometheusMetrics) shardGauges {
 	return shardGauges{
-		loaded:    testutil.ToFloat64(h.metrics.ShardsLoaded),
-		loading:   testutil.ToFloat64(h.metrics.ShardsLoading),
-		unloaded:  testutil.ToFloat64(h.metrics.ShardsUnloaded),
-		unloading: testutil.ToFloat64(h.metrics.ShardsUnloading),
+		loaded:    testutil.ToFloat64(m.ShardsLoaded),
+		loading:   testutil.ToFloat64(m.ShardsLoading),
+		unloaded:  testutil.ToFloat64(m.ShardsUnloaded),
+		unloading: testutil.ToFloat64(m.ShardsUnloading),
 	}
 }
 
-// gaugesFor reads the same four states out of weaviate_shards for one
+// readLabeledShardGauges reads the same four states out of weaviate_shards for one
 // registration, so a test can tell an eagerly-opened shard from a lazy one.
-func (h *shardMetricsHarness) gaugesFor(reg monitoring.ShardRegistration) shardGauges {
+func readLabeledShardGauges(m *monitoring.PrometheusMetrics, reg monitoring.ShardRegistration) shardGauges {
 	read := func(state monitoring.ShardState) float64 {
-		return testutil.ToFloat64(h.metrics.Shards.WithLabelValues(string(state), string(reg)))
+		return testutil.ToFloat64(m.Shards.WithLabelValues(string(state), string(reg)))
 	}
 	return shardGauges{
 		loaded:    read(monitoring.ShardStateLoaded),
@@ -166,6 +170,14 @@ func (h *shardMetricsHarness) gaugesFor(reg monitoring.ShardRegistration) shardG
 		unloaded:  read(monitoring.ShardStateUnloaded),
 		unloading: read(monitoring.ShardStateUnloading),
 	}
+}
+
+func (h *shardMetricsHarness) gauges() shardGauges {
+	return readLegacyShardGauges(h.metrics)
+}
+
+func (h *shardMetricsHarness) gaugesFor(reg monitoring.ShardRegistration) shardGauges {
+	return readLabeledShardGauges(h.metrics, reg)
 }
 
 // TestShardRegistrationSplitsLoadedFromUnloaded pins the question
@@ -218,7 +230,7 @@ func TestShardRegistrationSplitsLoadedFromUnloaded(t *testing.T) {
 			require.Equal(t, tt.atRest, h.gauges(),
 				"the legacy gauges must agree with the sum over registrations")
 
-			shard := h.repo.GetIndex(className).shards.Load(shardName)
+			shard := h.repo.GetIndex(context.Background(), className).shards.Load(shardName)
 			if lazyShard, ok := shard.(*LazyLoadShard); ok {
 				_, _, err := lazyShard.loadIfCold(ctx)
 				require.NoError(t, err)
@@ -262,7 +274,7 @@ func TestShardRemovalStopsCountingIt(t *testing.T) {
 		{
 			name: "UnloadLocalShard on an unloaded shard",
 			remove: func(t *testing.T, h *shardMetricsHarness, shardName string) {
-				_, err := h.repo.GetIndex(className).UnloadLocalShard(ctx, shardName)
+				_, err := h.repo.GetIndex(context.Background(), className).UnloadLocalShard(ctx, shardName)
 				require.NoError(t, err)
 			},
 		},
@@ -270,7 +282,7 @@ func TestShardRemovalStopsCountingIt(t *testing.T) {
 			name:      "UnloadLocalShard on a loaded shard",
 			loadFirst: true,
 			remove: func(t *testing.T, h *shardMetricsHarness, shardName string) {
-				_, err := h.repo.GetIndex(className).UnloadLocalShard(ctx, shardName)
+				_, err := h.repo.GetIndex(context.Background(), className).UnloadLocalShard(ctx, shardName)
 				require.NoError(t, err)
 			},
 		},
@@ -278,7 +290,7 @@ func TestShardRemovalStopsCountingIt(t *testing.T) {
 			name:      "IncomingReinitShard counts the shard it puts back once",
 			loadFirst: true,
 			remove: func(t *testing.T, h *shardMetricsHarness, shardName string) {
-				require.NoError(t, h.repo.GetIndex(className).IncomingReinitShard(ctx, shardName))
+				require.NoError(t, h.repo.GetIndex(context.Background(), className).IncomingReinitShard(ctx, shardName))
 			},
 			want: shardGauges{unloaded: 1},
 		},
@@ -292,7 +304,7 @@ func TestShardRemovalStopsCountingIt(t *testing.T) {
 				"a new lazy shard is counted as unloaded")
 
 			if tt.loadFirst {
-				shard := h.repo.GetIndex(className).shards.Load(shardName)
+				shard := h.repo.GetIndex(context.Background(), className).shards.Load(shardName)
 				_, _, err := shard.(*LazyLoadShard).loadIfCold(ctx)
 				require.NoError(t, err)
 				require.Equal(t, shardGauges{loaded: 1}, h.gauges())
@@ -311,7 +323,7 @@ func TestShardRemovalStopsCountingIt(t *testing.T) {
 		h := newShardMetricsHarness(t)
 		shardName := h.addClass(t, className)
 
-		index := h.repo.GetIndex(className)
+		index := h.repo.GetIndex(context.Background(), className)
 		_, release, err := index.GetShard(ctx, shardName)
 		require.NoError(t, err)
 		require.Equal(t, shardGauges{loaded: 1}, h.gauges())
@@ -327,7 +339,7 @@ func TestShardRemovalStopsCountingIt(t *testing.T) {
 		h := newShardMetricsHarness(t)
 		h.addClass(t, className)
 
-		_, err := h.repo.GetIndex(className).UnloadLocalShard(ctx, "no-such-shard")
+		_, err := h.repo.GetIndex(context.Background(), className).UnloadLocalShard(ctx, "no-such-shard")
 		require.NoError(t, err)
 
 		require.Equal(t, shardGauges{unloaded: 1}, h.gauges(),
@@ -373,7 +385,7 @@ func TestReactivationAfterDeferredShutdownCountsOnce(t *testing.T) {
 		{
 			name: "write request",
 			reactivate: func(t *testing.T, h *shardMetricsHarness, shardName string) {
-				_, release, err := h.repo.GetIndex(className).getOrInitShard(ctx, shardName)
+				_, release, err := h.repo.GetIndex(context.Background(), className).getOrInitShard(ctx, shardName)
 				require.NoError(t, err)
 				release()
 			},
@@ -384,7 +396,7 @@ func TestReactivationAfterDeferredShutdownCountsOnce(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newShardMetricsHarness(t)
 			shardName := h.addClass(t, className)
-			index := h.repo.GetIndex(className)
+			index := h.repo.GetIndex(context.Background(), className)
 
 			// A request holding the shard makes the shutdown give up and put
 			// the shard back in the map.
@@ -428,7 +440,7 @@ func TestDropStopsCountingTheShard(t *testing.T) {
 		{
 			name: "a loaded shard",
 			prepare: func(t *testing.T, h *shardMetricsHarness, shardName string) {
-				shard := h.repo.GetIndex(className).shards.Load(shardName)
+				shard := h.repo.GetIndex(context.Background(), className).shards.Load(shardName)
 				_, _, err := shard.(*LazyLoadShard).loadIfCold(ctx)
 				require.NoError(t, err)
 				require.Equal(t, shardGauges{loaded: 1}, h.gauges())
@@ -440,7 +452,7 @@ func TestDropStopsCountingTheShard(t *testing.T) {
 				// A request holding the shard makes the shutdown give up and
 				// put the shard back; the last release then completes it, so
 				// the drop meets a shard whose store is already closed.
-				index := h.repo.GetIndex(className)
+				index := h.repo.GetIndex(context.Background(), className)
 				_, release, err := index.GetShard(ctx, shardName)
 				require.NoError(t, err)
 				_, err = index.UnloadLocalShard(ctx, shardName)
@@ -453,7 +465,7 @@ func TestDropStopsCountingTheShard(t *testing.T) {
 		{
 			name: "a drop that fails partway",
 			prepare: func(t *testing.T, h *shardMetricsHarness, shardName string) {
-				index := h.repo.GetIndex(className)
+				index := h.repo.GetIndex(context.Background(), className)
 				shard := index.shards.Load(shardName)
 				_, _, err := shard.(*LazyLoadShard).loadIfCold(ctx)
 				require.NoError(t, err)
@@ -470,7 +482,7 @@ func TestDropStopsCountingTheShard(t *testing.T) {
 			h := newShardMetricsHarness(t)
 			shardName := h.addClass(t, className)
 			require.Equal(t, shardGauges{unloaded: 1}, h.gauges())
-			index := h.repo.GetIndex(className)
+			index := h.repo.GetIndex(context.Background(), className)
 
 			tt.prepare(t, h, shardName)
 
@@ -487,6 +499,28 @@ func TestDropStopsCountingTheShard(t *testing.T) {
 				"a dropped shard must leave every gauge")
 		})
 	}
+}
+
+// TestDropUnloadedShardWithMonitoringOff pins that dropping a shard that was
+// loaded and then shut down removes its files with
+// PROMETHEUS_MONITORING_ENABLED off and vector dimension tracking on.
+func TestDropUnloadedShardWithMonitoringOff(t *testing.T) {
+	ctx := context.Background()
+	const className = "TestDropMonitoringOff"
+	h := newRepoHarness(t, true, nil)
+	shardName := h.addClass(t, className)
+	index := h.repo.GetIndex(context.Background(), className)
+
+	// A load and a shutdown leave the shard's files on disk and the shard
+	// unloaded in the map, as a restart does.
+	lazy := index.shards.Load(shardName).(*LazyLoadShard)
+	_, _, err := lazy.loadIfCold(ctx)
+	require.NoError(t, err)
+	require.NoError(t, lazy.Shutdown(ctx))
+	require.DirExists(t, shardPath(index.path(), shardName))
+
+	require.NoError(t, index.dropShards([]string{shardName}))
+	require.NoDirExists(t, shardPath(index.path(), shardName))
 }
 
 // TestDropDuringDeferredShutdownCountsOnce pins that a shutdown starting while
@@ -516,7 +550,7 @@ func dropDuringDeferredShutdown(t *testing.T, h *shardMetricsHarness, className 
 	ctx := context.Background()
 
 	shardName := h.addClass(t, className)
-	index := h.repo.GetIndex(schema.ClassName(className))
+	index := h.repo.GetIndex(context.Background(), schema.ClassName(className))
 
 	// A request holding the shard makes the unload give up and put the shard
 	// back, leaving shutdownRequested set so the last release completes it.
@@ -625,7 +659,7 @@ func TestLazyLoadShardMetricsLifecycle(t *testing.T) {
 
 	t.Run("loading shard transitions metrics correctly", func(t *testing.T) {
 		// Get shard name
-		index := repo.GetIndex(schema.ClassName(className))
+		index := repo.GetIndex(context.Background(), schema.ClassName(className))
 		var shardName string
 		index.shards.Range(func(name string, _ ShardLike) error {
 			shardName = name
@@ -671,7 +705,7 @@ func TestLazyLoadShardMetricsLifecycle(t *testing.T) {
 
 	t.Run("loading already loaded shard is idempotent", func(t *testing.T) {
 		// Get shard
-		index := repo.GetIndex(schema.ClassName(className))
+		index := repo.GetIndex(context.Background(), schema.ClassName(className))
 		var shardName string
 		index.shards.Range(func(name string, _ ShardLike) error {
 			shardName = name
@@ -698,7 +732,7 @@ func TestLazyLoadShardMetricsLifecycle(t *testing.T) {
 
 	t.Run("shutdown loaded shard transitions metrics correctly", func(t *testing.T) {
 		// Get the loaded shard and shut it down
-		index := repo.GetIndex(schema.ClassName(className))
+		index := repo.GetIndex(context.Background(), schema.ClassName(className))
 		var shardName string
 		index.shards.Range(func(name string, _ ShardLike) error {
 			shardName = name

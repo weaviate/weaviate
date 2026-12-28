@@ -76,10 +76,9 @@ func TestAuthzAllEndpointsNoPermissionDynamically(t *testing.T) {
 		// close, POST=JSON-RPC envelope), not RBAC-gated resources. Authz runs per
 		// tool-call inside the JSON-RPC handler. RBAC is covered in mcp_test.go.
 		"/mcp",
-		// TODO: these leak status (404 for aliases, 501 for replication) before
-		// authz runs, so a caller without permission learns the resource exists.
-		// Fix by moving authz to the top of each handler, then drop these entries.
-		"/aliases/{aliasName}",
+		// TODO: these leak status (501 for replication) before authz runs, so a
+		// caller without permission learns the resource exists. Fix by moving
+		// authz to the top of each handler, then drop these entries.
 		"/replication/replicate",
 		"/replication/replicate/force-delete",
 		"/replication/replicate/list",
@@ -95,13 +94,6 @@ func TestAuthzAllEndpointsNoPermissionDynamically(t *testing.T) {
 		"/namespaces/{namespace_id}",
 		"/namespaces/{namespace_id}/suspend",
 		"/namespaces/{namespace_id}/resume",
-	}
-
-	// These leak 404 on a non-existent backup ID because the meta is read
-	// before class-aware authz runs. RBAC for them is covered in backups_test.go.
-	ignoreEndpointMethods := map[string]map[string]bool{
-		"/backups/{backend}/{id}":         {http.MethodGet: true},
-		"/backups/{backend}/{id}/restore": {http.MethodGet: true, http.MethodPost: true},
 	}
 
 	ignoreGetAll := []string{
@@ -147,8 +139,7 @@ func TestAuthzAllEndpointsNoPermissionDynamically(t *testing.T) {
 			require.NotContains(t, url, "}")
 
 			shallIgnore := slices.Contains(ignoreEndpoints, endpoint.path) ||
-				(endpoint.method == http.MethodGet && slices.Contains(ignoreGetAll, endpoint.path)) ||
-				ignoreEndpointMethods[endpoint.path][strings.ToUpper(endpoint.method)]
+				(endpoint.method == http.MethodGet && slices.Contains(ignoreGetAll, endpoint.path))
 			if shallIgnore {
 				t.Skip("Endpoint is in ignore list")
 				return
@@ -181,6 +172,10 @@ func TestAuthzAllEndpointsNoPermissionDynamically(t *testing.T) {
 			// same for near-object (a well-formed source-object id)
 			if endpoint.path == "/search/{collection}/near-object" && endpoint.method == http.MethodPost {
 				body = []byte(`{"id":"aa44bbee-ca5f-4db7-a412-5fc6a2300001"}`)
+			}
+			// same for near-vector (a well-formed query vector)
+			if endpoint.path == "/search/{collection}/near-vector" && endpoint.method == http.MethodPost {
+				body = []byte(`{"vector":[0.1,0.2]}`)
 			}
 			// aggregate's generated body fills the reserved fields, which 422
 			// before authz; an empty body (total count) reaches authz.

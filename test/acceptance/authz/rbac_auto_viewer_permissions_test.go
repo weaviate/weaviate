@@ -67,18 +67,18 @@ func TestAuthzAllEndpointsViewerDynamically(t *testing.T) {
 		"/search/{collection}/bm25",                              // search is a read; a viewer holds data READ
 		"/search/{collection}/hybrid",                            // search is a read; a viewer holds data READ
 		"/search/{collection}/near-object",                       // search is a read; a viewer holds data READ
+		"/search/{collection}/near-vector",                       // search is a read; a viewer holds data READ
 		"/aggregate/{collection}",                                // aggregate is a read; a viewer holds data READ
 	}
 
-	// TODO: these leak status (404 for aliases, 501 for replication) before
-	// authz runs, so a viewer mutating them gets 404/501 instead of 403.
-	// Fix by moving authz to the top of each handler, then drop these entries.
+	// TODO: these leak status (501 for replication) before authz runs, so a
+	// viewer mutating them gets 501 instead of 403. Fix by moving authz to the
+	// top of each handler, then drop these entries.
 	ignoreEndpoints := []string{
 		// MCP's HTTP methods are protocol operations (GET=SSE session, DELETE=session
 		// close, POST=JSON-RPC envelope), not RBAC-gated resources. Authz runs per
 		// tool-call inside the JSON-RPC handler. RBAC is covered in mcp_test.go.
 		"/mcp",
-		"/aliases/{aliasName}",
 		"/replication/replicate",
 		"/replication/replicate/force-delete",
 		"/replication/scale",
@@ -93,12 +93,6 @@ func TestAuthzAllEndpointsViewerDynamically(t *testing.T) {
 		"/namespaces/{namespace_id}",
 		"/namespaces/{namespace_id}/suspend",
 		"/namespaces/{namespace_id}/resume",
-	}
-
-	// Restore leaks 404 on a non-existent backup ID because the meta is read
-	// before class-aware authz runs. RBAC for restore is covered in backups_test.go.
-	ignoreEndpointMethods := map[string]map[string]bool{
-		"/backups/{backend}/{id}/restore": {http.MethodPost: true},
 	}
 
 	for _, endpoint := range endpoints {
@@ -125,8 +119,7 @@ func TestAuthzAllEndpointsViewerDynamically(t *testing.T) {
 			require.NotContains(t, url, "{")
 			require.NotContains(t, url, "}")
 
-			if slices.Contains(ignoreEndpoints, endpoint.path) ||
-				ignoreEndpointMethods[endpoint.path][strings.ToUpper(endpoint.method)] {
+			if slices.Contains(ignoreEndpoints, endpoint.path) {
 				t.Skip("Endpoint is in ignore list")
 				return
 			}
@@ -158,6 +151,10 @@ func TestAuthzAllEndpointsViewerDynamically(t *testing.T) {
 			// same for near-object (a well-formed source-object id)
 			if endpoint.path == "/search/{collection}/near-object" && endpoint.method == http.MethodPost {
 				body = []byte(`{"id":"aa44bbee-ca5f-4db7-a412-5fc6a2300001"}`)
+			}
+			// same for near-vector (a well-formed query vector)
+			if endpoint.path == "/search/{collection}/near-vector" && endpoint.method == http.MethodPost {
+				body = []byte(`{"vector":[0.1,0.2]}`)
 			}
 			// aggregate's generated body fills the reserved fields, which 422
 			// before authz; an empty body (total count) reaches authz.

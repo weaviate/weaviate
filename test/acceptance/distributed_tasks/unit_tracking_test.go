@@ -54,13 +54,7 @@ func TestUnitTaskLifecycle_Success(t *testing.T) {
 
 	task := findTask(t, restURI, taskID)
 	assert.Equal(t, "FINISHED", task.Status)
-	require.NotNil(t, task.Units)
-	assert.Len(t, task.Units, 3)
-
-	for _, u := range task.Units {
-		assert.Equal(t, "COMPLETED", u.Status, "unit %s should be completed", u.ID)
-		assert.Equal(t, float32(1.0), u.Progress, "unit %s should have progress 1.0", u.ID)
-	}
+	assert.Equal(t, int64(3), completedUnits(task))
 }
 
 func TestUnitTaskLifecycle_Failure(t *testing.T) {
@@ -81,18 +75,8 @@ func TestUnitTaskLifecycle_Failure(t *testing.T) {
 	task := findTask(t, restURI, taskID)
 	assert.Equal(t, "FAILED", task.Status)
 	assert.Contains(t, task.Error, "dummy failure")
-	require.NotNil(t, task.Units)
-
-	var failedUnit *models.DistributedTaskUnit
-	for _, u := range task.Units {
-		if u.ID == "su-2" {
-			failedUnit = u
-			break
-		}
-	}
-	require.NotNil(t, failedUnit)
-	assert.Equal(t, "FAILED", failedUnit.Status)
-	assert.Contains(t, failedUnit.Error, "dummy failure")
+	require.NotNil(t, task.UnitSummary)
+	assert.Equal(t, int64(1), task.UnitSummary.Counts["FAILED"])
 }
 
 func TestTask_NoUnits_Rejected(t *testing.T) {
@@ -301,7 +285,7 @@ func TestRealCollectionSuite(t *testing.T) {
 
 		task := findTask(t, restURI, taskID)
 		assert.Equal(t, "FINISHED", task.Status)
-		assert.Len(t, task.Units, 3)
+		assert.Equal(t, int64(3), completedUnits(task))
 
 		// Verify only targeted units have processing markers
 		awaitProcessingMarkers(t, ctx, compose, taskID, unitIDs, className)
@@ -332,21 +316,10 @@ func TestRealCollectionSuite(t *testing.T) {
 		})
 
 		// Fast units should complete quickly. Wait until at least one
-		// non-slow unit is COMPLETED in the task API.
-		fastUnits := unitIDs[1:]
+		// unit is COMPLETED in the task API, which the slow one cannot be yet.
 		require.Eventually(t, func() bool {
 			task := findTask(t, restURI, taskID)
-			if task == nil {
-				return false
-			}
-			for _, u := range task.Units {
-				for _, fsu := range fastUnits {
-					if u.ID == fsu && u.Status == "COMPLETED" {
-						return true
-					}
-				}
-			}
-			return false
+			return task != nil && completedUnits(task) > 0
 		}, 15*time.Second, 500*time.Millisecond, "fast units should complete before slow one")
 
 		// At this point, NO finalization markers should exist yet because the
@@ -425,7 +398,7 @@ func TestMultiTenantSuite(t *testing.T) {
 
 		task := findTask(t, restURI, taskID)
 		assert.Equal(t, "FINISHED", task.Status)
-		assert.Len(t, task.Units, 5)
+		assert.Equal(t, int64(5), completedUnits(task))
 
 		awaitProcessingMarkers(t, ctx, compose, taskID, unitIDs, className)
 
@@ -469,7 +442,7 @@ func TestMultiTenantSuite(t *testing.T) {
 
 		task := findTask(t, restURI, taskID)
 		assert.Equal(t, "FINISHED", task.Status)
-		assert.Len(t, task.Units, 15)
+		assert.Equal(t, int64(15), completedUnits(task))
 
 		awaitProcessingMarkers(t, ctx, compose, taskID, unitIDs, className)
 
@@ -517,7 +490,7 @@ func runStandardCollectionTest(t *testing.T, ctx context.Context, compose *docke
 
 	task := findTask(t, restURI, tc.taskID)
 	assert.Equal(t, "FINISHED", task.Status)
-	assert.Len(t, task.Units, tc.expectedUnits)
+	assert.Equal(t, int64(tc.expectedUnits), completedUnits(task))
 
 	awaitProcessingMarkers(t, ctx, compose, tc.taskID, unitIDs, tc.className)
 	awaitFinalizedUnits(t, ctx, compose, tc.taskID, unitIDs, tc.className)
@@ -563,7 +536,7 @@ func runStandardMTTest(t *testing.T, ctx context.Context, compose *docker.Docker
 
 	task := findTask(t, restURI, tc.taskID)
 	assert.Equal(t, "FINISHED", task.Status)
-	assert.Len(t, task.Units, tc.expectedUnits)
+	assert.Equal(t, int64(tc.expectedUnits), completedUnits(task))
 
 	awaitProcessingMarkers(t, ctx, compose, tc.taskID, unitIDs, tc.className)
 	awaitFinalizedUnits(t, ctx, compose, tc.taskID, unitIDs, tc.className)
@@ -1091,6 +1064,13 @@ func dumpAllContainerLogs(ctx context.Context, t *testing.T, compose *docker.Doc
 		}
 		t.Logf("=== Node %d logs (last 200 lines) ===\n%s", i, strings.Join(lines, "\n"))
 	}
+}
+
+func completedUnits(task *models.DistributedTask) int64 {
+	if task.UnitSummary == nil {
+		return 0
+	}
+	return task.UnitSummary.Counts["COMPLETED"]
 }
 
 // findTask retrieves a specific task by ID from the REST API.

@@ -15,7 +15,9 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,7 +32,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	resolver "github.com/weaviate/weaviate/adapters/repos/db/sharding"
 	"github.com/weaviate/weaviate/cluster/router/types"
-	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/multi"
@@ -54,7 +55,7 @@ func refCountTestIndex(t *testing.T, className string) (*Index, *Shard) {
 	shard, idx := testShardWithSettings(t, t.Context(), &models.Class{Class: className},
 		enthnsw.NewDefaultUserConfig(), false, false, func(i *Index) {
 			i.shardResolver = resolver.NewShardResolver(className, false, i.schemaReader, i.tenants)
-			i.remote = remote.NewIndex(className, i.leaderSchema, i.schemaReader,
+			i.remote = remote.NewIndex(className, i.leaderSchema, i.schemaReader, nil,
 				nodeResolver, &FakeRemoteClient{})
 		})
 
@@ -98,6 +99,47 @@ func releaseMisuse(hook *logrustest.Hook) []*logrus.Entry {
 		}
 	}
 	return out
+}
+
+// refusingAllocChecker refuses the load attempts whose numbers are in refuse,
+// where the first attempt is 1, and allows the rest. LazyLoadShard.loadIfCold
+// and the eager Index.initShard path both ask it before they build a shard. So
+// a test can fail a load without damaging anything on disk.
+type refusingAllocChecker struct {
+	mu     sync.Mutex
+	refuse map[int]bool
+	calls  int
+}
+
+func newRefusingAllocChecker(refuse []int) *refusingAllocChecker {
+	refused := make(map[int]bool, len(refuse))
+	for _, call := range refuse {
+		refused[call] = true
+	}
+	return &refusingAllocChecker{refuse: refused}
+}
+
+func (c *refusingAllocChecker) CheckAlloc(int64) error { return nil }
+
+func (c *refusingAllocChecker) CheckMappingAndReserve(int64, int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.calls++
+	if c.refuse[c.calls] {
+		return fmt.Errorf("no mappings left for load attempt %d", c.calls)
+	}
+	return nil
+}
+
+func (c *refusingAllocChecker) Refresh(bool) {}
+
+// attempts reports how many shards the sweep tried to load.
+func (c *refusingAllocChecker) attempts() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.calls
 }
 
 // forwardToRemote points the router at a peer node so the local shard lookup
@@ -219,7 +261,8 @@ func TestShardRefCountArity(t *testing.T) {
 			// group that acquired a shard still has to release it
 			name: "batchDeleteObjects partial group failure", wantErr: true,
 			setup: func(t *testing.T, idx *Index, shard *Shard) {
-				idx.backupProtectedShards.Store(blockedShard, struct{}{})
+				// The test runs the operation three times, and each run makes one init attempt.
+				idx.allocChecker = newRefusingAllocChecker([]int{1, 2, 3})
 			},
 			run: func(t *testing.T, idx *Index, shard *Shard) error {
 				objs, err := idx.batchDeleteObjects(t.Context(), map[string][]strfmt.UUID{
@@ -264,7 +307,7 @@ func TestShardRefCountArity(t *testing.T) {
 			name: "objectVectorSearch local",
 			run: func(t *testing.T, idx *Index, shard *Shard) error {
 				_, _, err := idx.objectVectorSearch(t.Context(), []models.Vector{[]float32{1, 2, 3}},
-					[]string{""}, 0, 10, nil, nil, nil, additional.Properties{}, nil, "", nil, nil)
+					[]string{""}, 0, 10, nil, nil, nil, additional.Properties{}, nil, "", nil, nil, nil)
 				return err
 			},
 		},
@@ -272,7 +315,7 @@ func TestShardRefCountArity(t *testing.T) {
 			name: "objectVectorSearch forwarded", remote: true, wantErr: true,
 			run: func(t *testing.T, idx *Index, shard *Shard) error {
 				_, _, err := idx.objectVectorSearch(t.Context(), []models.Vector{[]float32{1, 2, 3}},
-					[]string{""}, 0, 10, nil, nil, nil, additional.Properties{}, nil, "", nil, nil)
+					[]string{""}, 0, 10, nil, nil, nil, additional.Properties{}, nil, "", nil, nil, nil)
 				return err
 			},
 		},
@@ -387,7 +430,7 @@ func TestShardRefCountSchemaWaitFailure(t *testing.T) {
 			idx, shard := refCountTestIndex(t, className)
 
 			// the caller's own wait succeeds, the one inside the shard lookup does not
-			schemaReader := idx.schemaReader.(*local.MockSchemaReader)
+			schemaReader := mockReader(t, idx)
 			schemaReader.EXPECT().WaitForUpdate(mock.Anything, schemaVersion).Return(nil).Once()
 			schemaReader.EXPECT().WaitForUpdate(mock.Anything, schemaVersion).
 				Return(context.Canceled).Once()
@@ -454,7 +497,7 @@ func TestWithShardOrRemoteRunsOneArm(t *testing.T) {
 			var version uint64
 			if test.failSchemaWait {
 				version = schemaVersion
-				schemaReader := idx.schemaReader.(*local.MockSchemaReader)
+				schemaReader := mockReader(t, idx)
 				schemaReader.EXPECT().WaitForUpdate(mock.Anything, schemaVersion).
 					Return(context.Canceled).Once()
 			}
@@ -563,7 +606,7 @@ func TestShardLookupReleasesReplacedReference(t *testing.T) {
 			wantInUse := int64(1)
 			if test.blockInit {
 				idx.shards.LoadAndDelete(shard.name)
-				idx.backupProtectedShards.Store(shard.name, struct{}{})
+				idx.allocChecker = newRefusingAllocChecker([]int{1})
 				wantInUse = 0
 			}
 

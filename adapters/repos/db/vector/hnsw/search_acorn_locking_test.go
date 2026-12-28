@@ -149,7 +149,7 @@ func TestSearchConcurrentWithConnectionUpdates(t *testing.T) {
 						default:
 						}
 						_, _, err := index.SearchByVector(ctx, queries[0], 10,
-							helpers.NewAllowList(allowed...))
+							helpers.NewAllowList(allowed...), nil)
 						if err != nil {
 							errs <- err
 							return
@@ -192,14 +192,14 @@ func TestSearchUnlocksVertexWhenConnectionDecodePanics(t *testing.T) {
 					neighbor = 1
 				}
 				index.nodes[index.entryPointID].connections.ReplaceLayer(0, []uint64{neighbor})
-				index.nodes[neighbor].connections = *packedconn.NewWithData(layerClaimingMoreEntriesThanItStores())
+				index.nodes[neighbor].connections.TakeFrom(packedconn.NewWithData(layerClaimingMoreEntriesThanItStores()))
 				return neighbor
 			},
 		},
 		{
 			name: "entrypoint",
 			corrupt: func(index *hnsw) uint64 {
-				index.nodes[index.entryPointID].connections = *packedconn.NewWithData(layerClaimingMoreEntriesThanItStores())
+				index.nodes[index.entryPointID].connections.TakeFrom(packedconn.NewWithData(layerClaimingMoreEntriesThanItStores()))
 				return index.entryPointID
 			},
 		},
@@ -219,7 +219,7 @@ func TestSearchUnlocksVertexWhenConnectionDecodePanics(t *testing.T) {
 
 			require.Panics(t, func() {
 				index.SearchByVector(ctx, queries[0], 10,
-					helpers.NewAllowList(index.entryPointID))
+					helpers.NewAllowList(index.entryPointID), nil)
 			})
 
 			require.True(t, index.nodes[locked].TryLock(),
@@ -258,7 +258,7 @@ func TestSearchReleasesEntrypointLockWhenEntrypointHasNoLayers(t *testing.T) {
 	index := newSeededIndex(t, "acorn-entrypoint-without-layers", vectors, size, ent.FilterStrategyAcorn)
 
 	index.currentMaximumLayer = 0
-	index.nodes[index.entryPointID].connections = *packedconn.NewWithData(nil)
+	index.nodes[index.entryPointID].connections.TakeFrom(packedconn.NewWithData(nil))
 
 	// small enough against the filled vector cache that acorn stays enabled
 	allowed := make([]uint64, 0, 10)
@@ -272,7 +272,7 @@ func TestSearchReleasesEntrypointLockWhenEntrypointHasNoLayers(t *testing.T) {
 	}
 	done := make(chan searchResult, 1)
 	go func() {
-		ids, _, err := index.SearchByVector(ctx, queries[0], 10, helpers.NewAllowList(allowed...))
+		ids, _, err := index.SearchByVector(ctx, queries[0], 10, helpers.NewAllowList(allowed...), nil)
 		done <- searchResult{ids: ids, err: err}
 	}()
 
@@ -367,7 +367,7 @@ func TestSearchSeedLoopDoesNotHoldNodeLocksAcrossTombstoneLock(t *testing.T) {
 
 	searchDone := make(chan error, 1)
 	go func() {
-		_, _, err := index.SearchByVector(ctx, queries[0], 10, gate)
+		_, _, err := index.SearchByVector(ctx, queries[0], 10, gate, nil)
 		searchDone <- err
 	}()
 
@@ -429,11 +429,32 @@ func TestSearchSeedLoopSkipsOutOfRangeAllowListID(t *testing.T) {
 		err error
 	)
 	require.NotPanics(t, func() {
-		ids, _, err = index.SearchByVector(ctx, queries[0], 10, allowed)
+		ids, _, err = index.SearchByVector(ctx, queries[0], 10, allowed, nil)
 	}, "seed loop panicked on an allow-list id past the end of the node slice")
 	require.NoError(t, err)
 	// the out-of-range id has no vector, so only the valid seed can come back
 	for _, id := range ids {
 		require.Less(t, id, uint64(len(index.nodes)))
+	}
+}
+
+func TestDumpUnlocksVertexWhenConnectionDecodePanics(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		dump func(h *hnsw)
+	}{
+		{name: "Dump", dump: func(h *hnsw) { h.Dump() }},
+		{name: "DumpJSON", dump: func(h *hnsw) { h.DumpJSON() }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			node := newVertex(0)
+			node.connections.TakeFrom(packedconn.NewWithData(layerClaimingMoreEntriesThanItStores()))
+			var h hnsw
+			h.nodes = []*vertex{node}
+
+			require.Panics(t, func() { tt.dump(&h) })
+			require.True(t, node.TryLock(), "the dump must release the vertex lock when it panics")
+			node.Unlock()
+		})
 	}
 }

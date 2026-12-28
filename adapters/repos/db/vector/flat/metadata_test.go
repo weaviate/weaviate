@@ -415,6 +415,9 @@ func TestSnapshotMutableFiles(t *testing.T) {
 		require.NoError(t, err)
 		return index
 	}
+	dstUnder := func(dir string) func(string) string {
+		return func(relPath string) string { return filepath.Join(dir, relPath) }
+	}
 
 	t.Run("staged copy is independent of post-snapshot setDimensions write", func(t *testing.T) {
 		rootPath := t.TempDir()
@@ -426,7 +429,7 @@ func TestSnapshotMutableFiles(t *testing.T) {
 		require.NoError(t, index.Add(ctx, 1, []float32{1, 2, 3}))
 
 		staging := t.TempDir()
-		relPaths, err := index.SnapshotMutableFiles(ctx, rootPath, staging)
+		relPaths, err := index.SnapshotMutableFiles(ctx, rootPath, dstUnder(staging))
 		require.NoError(t, err)
 		require.Equal(t, []string{"meta.db"}, relPaths)
 
@@ -460,7 +463,7 @@ func TestSnapshotMutableFiles(t *testing.T) {
 		require.NoError(t, index.Add(ctx, 1, []float32{1, 2, 3, 4}))
 
 		staging := t.TempDir()
-		relPaths, err := index.SnapshotMutableFiles(ctx, rootPath, staging)
+		relPaths, err := index.SnapshotMutableFiles(ctx, rootPath, dstUnder(staging))
 		require.NoError(t, err)
 		require.Equal(t, []string{"meta.db"}, relPaths)
 
@@ -492,7 +495,7 @@ func TestSnapshotMutableFiles(t *testing.T) {
 		require.NoError(t, index.Add(ctx, 1, []float32{1, 2}))
 
 		staging := t.TempDir()
-		relPaths, err := index.SnapshotMutableFiles(ctx, rootPath, staging)
+		relPaths, err := index.SnapshotMutableFiles(ctx, rootPath, dstUnder(staging))
 		require.NoError(t, err)
 		require.Equal(t, []string{"meta_custom.db"}, relPaths)
 
@@ -514,7 +517,7 @@ func TestSnapshotMutableFiles(t *testing.T) {
 		require.Nil(t, index.metadata, "precondition: metadata handle is closed")
 
 		staging := t.TempDir()
-		relPaths, err := index.SnapshotMutableFiles(ctx, rootPath, staging)
+		relPaths, err := index.SnapshotMutableFiles(ctx, rootPath, dstUnder(staging))
 		require.NoError(t, err)
 		require.Equal(t, []string{"meta.db"}, relPaths)
 		require.Nil(t, index.metadata, "snapshot must not assign a handle to index.metadata")
@@ -533,9 +536,44 @@ func TestSnapshotMutableFiles(t *testing.T) {
 		require.NoError(t, os.Remove(filepath.Join(rootPath, "meta.db")))
 
 		staging := t.TempDir()
-		relPaths, err := index.SnapshotMutableFiles(ctx, rootPath, staging)
+		relPaths, err := index.SnapshotMutableFiles(ctx, rootPath, dstUnder(staging))
 		require.NoError(t, err)
 		require.Nil(t, relPaths)
+	})
+
+	t.Run("rejects a metadata path outside the backup base", func(t *testing.T) {
+		rootPath := t.TempDir()
+		uc := flatent.UserConfig{}
+		uc.SetDefaults()
+		index := newIndex(t, rootPath, "", uc)
+		require.NoError(t, index.Add(ctx, 1, []float32{1, 2, 3}))
+
+		tests := []struct {
+			name     string
+			basePath string
+		}{
+			{name: "base is unrelated to the index root", basePath: t.TempDir()},
+			{name: "base is below the index root", basePath: filepath.Join(rootPath, "sub")},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				// staging sits deep enough that an escaping copy still lands in sandbox
+				sandbox := t.TempDir()
+				staging := filepath.Join(sandbox, "a", "b", "c", "d", "staging")
+
+				relPaths, err := index.SnapshotMutableFiles(ctx, tt.basePath, dstUnder(staging))
+				require.ErrorContains(t, err, "outside backup base")
+				require.Nil(t, relPaths)
+
+				entries, err := os.ReadDir(sandbox)
+				require.NoError(t, err)
+				require.Empty(t, entries, "the guard must trip before anything is written")
+
+				files, err := index.ListFiles(ctx, tt.basePath)
+				require.ErrorContains(t, err, "outside backup base")
+				require.Nil(t, files)
+			})
+		}
 	})
 }
 

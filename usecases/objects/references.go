@@ -22,6 +22,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
@@ -45,12 +46,11 @@ func (m *Manager) autodetectToClass(class *models.Class, fromProperty string, be
 }
 
 func (m *Manager) getAuthorizedFromClass(ctx context.Context, principal *models.Principal, className string) (*models.Class, uint64, versioned.Classes, *Error) {
-	fetchedClass, err := m.schemaManager.GetCachedClass(ctx, principal, className)
+	if err := m.authorizer.AuthorizeAndRequireActiveNamespace(ctx, principal, authorization.READ, className, authorization.CollectionsMetadata(className)...); err != nil {
+		return nil, 0, nil, forbiddenOrUnprocessable(err)
+	}
+	fetchedClass, err := m.schemaManager.GetCachedClassNoAuth(ctx, className)
 	if err != nil {
-		if errors.As(err, &autherrs.Forbidden{}) {
-			return nil, 0, nil, &Error{err.Error(), StatusForbidden, err}
-		}
-
 		return nil, 0, nil, &Error{err.Error(), StatusBadRequest, err}
 	}
 	if _, ok := fetchedClass[className]; !ok {
@@ -59,6 +59,22 @@ func (m *Manager) getAuthorizedFromClass(ctx context.Context, principal *models.
 	}
 
 	return fetchedClass[className].Class, fetchedClass[className].Version, fetchedClass, nil
+}
+
+// refPropertyTargets returns the collections property may reference.
+func refPropertyTargets(class *models.Class, property string) ([]string, *Error) {
+	prop, err := schema.GetPropertyByName(class, schema.LowercaseFirstLetter(property))
+	if err != nil {
+		return nil, &Error{"cannot get property", StatusBadRequest, err}
+	}
+	return prop.DataType, nil
+}
+
+func referenceAuthorizationError(err error) *Error {
+	if errors.As(err, &autherrs.Forbidden{}) {
+		return &Error{err.Error(), StatusForbidden, err}
+	}
+	return &Error{"authorize reference target", StatusInternalServerError, err}
 }
 
 // validateReferenceName validates class and property names. The class

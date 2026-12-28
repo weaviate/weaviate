@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -51,6 +52,13 @@ func (s *testVectorStore) put(id uint64, v []float32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.m[id] = v
+}
+
+// remove drops a vector as deleting its object does.
+func (s *testVectorStore) remove(id uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.m, id)
 }
 
 func (s *testVectorStore) get(_ context.Context, id uint64) ([]float32, error) {
@@ -128,6 +136,18 @@ func withDistanceProvider(provider distancer.Provider) testIndexOption {
 	}
 }
 
+// setSinglePostingLimit keeps indexes created by the test in single-posting
+// mode until their posting exceeds n vectors; 0 builds the graph up front.
+func setSinglePostingLimit(t testing.TB, n uint32) {
+	t.Setenv(singlePostingMaxSizeEnv, strconv.FormatUint(singlePostingSize(n), 10))
+}
+
+// singlePostingSize is the byte budget that holds n vectors of
+// singlePostingDims dimensions.
+func singlePostingSize(n uint32) uint64 {
+	return uint64(float64(n) * postingEntryBytes(singlePostingDims))
+}
+
 // newTestIndex is the single index constructor behind every test fixture in
 // this package: it wires an HFresh index on top of a dummy LSM store and a
 // noop-bucket centroid HNSW. Pass a non-nil mvStore to wire the
@@ -142,7 +162,8 @@ func newTestIndex(t *testing.T, uc ent.UserConfig, mvStore *muveraTestStore, opt
 
 	scheduler := queue.NewScheduler(
 		queue.SchedulerOptions{
-			Logger: logger,
+			Logger:           logger,
+			ScheduleInterval: testScheduleInterval,
 		},
 	)
 	cfg.Scheduler = scheduler

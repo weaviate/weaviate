@@ -54,6 +54,10 @@ func (a *allowlistAuthorizer) Authorize(ctx context.Context, principal *models.P
 	return nil
 }
 
+func (a *allowlistAuthorizer) AuthorizeAndRequireActiveNamespace(ctx context.Context, principal *models.Principal, verb string, class string, resources ...string) error {
+	return a.Authorize(ctx, principal, verb, resources...)
+}
+
 func (a *allowlistAuthorizer) AuthorizeSilent(ctx context.Context, principal *models.Principal, verb string, resources ...string) error {
 	return a.Authorize(ctx, principal, verb, resources...)
 }
@@ -347,7 +351,7 @@ func TestGetNodeStatus_RBAC(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			authz, err := rbac.New(filepath.Join(t.TempDir(), "policy.csv"), rbacconf.Config{Enabled: true},
 				config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}},
-				tt.namespacesEnabled, nil, logger)
+				tt.namespacesEnabled, nil, logger, logger)
 			require.NoError(t, err)
 			require.NoError(t, authz.CreateRolesPermissions(policies))
 			if tt.role != "" {

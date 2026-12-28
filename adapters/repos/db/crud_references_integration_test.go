@@ -152,9 +152,7 @@ func TestNestedReferences(t *testing.T) {
 	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(testCtx()))
 	defer repo.Shutdown(context.Background())
 	migrator := NewMigrator(repo, logger, "node1")
@@ -540,7 +538,7 @@ func getDimensionsFromRepo(ctx context.Context, repo *DB, className string) int 
 		log.Printf("Vector dimensions tracking is disabled, returning 0")
 		return 0
 	}
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	sum := 0
 	index.ForEachShard(func(name string, shard ShardLike) error {
 		dim, err := shard.Dimensions(ctx, "")
@@ -558,7 +556,7 @@ func GetQuantizedDimensionsFromRepo(ctx context.Context, repo *DB, className str
 		log.Printf("Vector dimensions tracking is disabled, returning 0")
 		return 0
 	}
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	sum := 0
 	index.ForEachShard(func(name string, shard ShardLike) error {
 		qdim, err := shard.QuantizedDimensions(ctx, "", segments)
@@ -638,9 +636,7 @@ func Test_AddingReferenceOneByOne(t *testing.T) {
 	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(testCtx()))
 	defer repo.Shutdown(context.Background())
 	migrator := NewMigrator(repo, logger, "node1")

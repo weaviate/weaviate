@@ -47,14 +47,14 @@ func newEmptyMTIndex(t *testing.T) *Index {
 	rootPath := t.TempDir()
 	logger := logrus.New()
 
-	mockSchemaGetter := local.NewMockSchemaReader(t)
+	mockSchemaReader := local.NewMockSchemaReader(t)
 
 	class := &models.Class{
 		Class:               "TestClass",
 		InvertedIndexConfig: &models.InvertedIndexConfig{},
 		MultiTenancyConfig:  &models.MultiTenancyConfig{Enabled: true},
 	}
-	mockSchemaGetter.On("ReadOnlyClass", "TestClass").Return(class).Maybe()
+	mockSchemaReader.On("ReadOnlyClass", "TestClass").Return(class).Maybe()
 
 	ss := &sharding.State{
 		Physical:            map[string]sharding.Physical{},
@@ -62,14 +62,13 @@ func newEmptyMTIndex(t *testing.T) *Index {
 	}
 	ss.SetLocalName("node1")
 
-	mockSchemaReader := local.NewMockSchemaReader(t)
 	mockSchemaReader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ string, _ bool, readFunc func(*models.Class, *sharding.State) error) error {
 			return readFunc(class, ss)
 		}).Maybe()
 
 	scheduler := queue.NewScheduler(queue.SchedulerOptions{Logger: logger, Workers: 1})
-	shardResolver := resolver.NewShardResolver(class.Class, true, mockSchemaGetter, nil)
+	shardResolver := resolver.NewShardResolver(class.Class, true, mockSchemaReader, nil)
 
 	index, err := NewIndex(context.Background(), nil, IndexConfig{
 		NodeName:          "node1",

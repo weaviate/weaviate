@@ -23,6 +23,21 @@ import (
 	"github.com/weaviate/weaviate/test/helper"
 )
 
+// createClassHoldingDropMarker creates cls multi-tenant with a single COLD
+// tenant. A drop's "none" marker is transient: its cleanup task removes the
+// entry, on a class without flushed segments within a fraction of a second.
+// With no active tenant no cleanup runs, so the marker stays.
+func createClassHoldingDropMarker(t *testing.T, cls *models.Class) {
+	t.Helper()
+	cls.MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
+	createParams := clschema.NewSchemaObjectsCreateParams().WithObjectClass(cls)
+	resp, err := helper.Client(t).Schema.SchemaObjectsCreate(createParams, nil)
+	helper.AssertRequestOk(t, resp, err, nil)
+	helper.CreateTenants(t, cls.Class, []*models.Tenant{
+		{Name: "cold", ActivityStatus: models.TenantActivityStatusCOLD},
+	})
+}
+
 // testUpdateClassAfterDropVectorIndex verifies that updating a class
 // after dropping a vector index does not panic. This is a regression test for:
 // https://github.com/weaviate/weaviate/pull/10941
@@ -53,9 +68,7 @@ func testUpdateClassAfterDropVectorIndex() func(t *testing.T) {
 		}
 
 		t.Run("create class", func(t *testing.T) {
-			createParams := clschema.NewSchemaObjectsCreateParams().WithObjectClass(cls)
-			resp, err := helper.Client(t).Schema.SchemaObjectsCreate(createParams, nil)
-			helper.AssertRequestOk(t, resp, err, nil)
+			createClassHoldingDropMarker(t, cls)
 		})
 
 		t.Run("drop vector index", func(t *testing.T) {

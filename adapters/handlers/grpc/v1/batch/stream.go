@@ -29,6 +29,7 @@ import (
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 	"google.golang.org/grpc/codes"
@@ -65,7 +66,7 @@ type StreamHandler struct {
 	admitMu              sync.Mutex // taken only by tryAdmit, to check and reserve as one step
 	memInFlight          atomic.Int64
 	schemaManager        objects.ClassResolver
-	namespacesEnabled    bool
+	qualifier            namespacing.Qualifier
 	config               config.BatchStream
 }
 
@@ -80,7 +81,7 @@ func NewStreamHandler(
 	metrics *BatchStreamingMetrics,
 	logger logrus.FieldLogger,
 	schemaManager objects.ClassResolver,
-	namespacesEnabled bool,
+	qualifier namespacing.Qualifier,
 	admissionChecker admissionChecker,
 	cfg config.BatchStream,
 ) *StreamHandler {
@@ -99,7 +100,7 @@ func NewStreamHandler(
 		stoppingPerStream:    &sync.Map{},
 		admissionChecker:     admissionChecker,
 		schemaManager:        schemaManager,
-		namespacesEnabled:    namespacesEnabled,
+		qualifier:            qualifier,
 		config:               cfg,
 	}
 }
@@ -173,6 +174,9 @@ func (h *StreamHandler) Handle(stream pb.Weaviate_BatchStreamServer) (retErr err
 
 	message, err := stream.Recv()
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil // Client closed the stream without sending any messages.
+		}
 		return fmt.Errorf("initial stream message receive: %w", err)
 	}
 
@@ -180,6 +184,7 @@ func (h *StreamHandler) Handle(stream pb.Weaviate_BatchStreamServer) (retErr err
 	if startReq == nil {
 		return fmt.Errorf("first message must be a start message")
 	}
+	CountConsistencyLevel(monitoring.ConsistencyLevelWrite, startReq.ConsistencyLevel)
 
 	h.setup(streamId)
 	defer h.teardown(streamId)
@@ -592,14 +597,19 @@ func (h *StreamHandler) enqueue(ctx context.Context, stream pb.Weaviate_BatchStr
 	// (uppercased, namespace-qualified, alias-resolved) so the vectorisation
 	// lookup hits for namespaced principals and alias callers. The result
 	// map stays keyed by the raw obj.Collection because the downstream
-	// worker keys objsByCollection by obj.Collection unchanged.
+	// worker keys idxsByCollection by obj.Collection unchanged.
 	resolvedNames := []string{}
 	resolvedByRaw := map[string]string{}
 	for _, obj := range objs {
+		// BatchObjectsFromProto fails an object with no class part on its own,
+		// where a Resolve error here would reject the whole message.
+		if namespacing.StripQualification(obj.Collection) == "" {
+			continue
+		}
 		if _, ok := resolvedByRaw[obj.Collection]; ok {
 			continue
 		}
-		resolved, _, err := namespacing.Resolve(principal, h.schemaManager, h.namespacesEnabled, obj.Collection)
+		resolved, _, err := namespacing.Resolve(principal, h.schemaManager, h.qualifier, obj.Collection)
 		if err != nil {
 			h.reportRejectedBatch(stream, log, principal, objs, refs, err)
 			return err
@@ -694,7 +704,7 @@ func uuidsAndBeacons(objs []*pb.BatchObject, refs []*pb.BatchReference) (uuids, 
 		uuids = append(uuids, obj.GetUuid())
 	}
 	for _, ref := range refs {
-		beacons = append(beacons, toBeacon(ref))
+		beacons = append(beacons, ReferenceUUID(ref))
 	}
 	return uuids, beacons
 }

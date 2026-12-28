@@ -22,10 +22,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 
+	shardusage "github.com/weaviate/weaviate/adapters/repos/db/shard_usage"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/tenantactivity"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
 type nodeWideMetricsObserver struct {
@@ -49,7 +51,19 @@ type nodeWideMetricsObserver struct {
 	// goroutine touches it.
 	tenantPeaks map[string]int
 
-	// Guards usage only. The two fields above are written outside it.
+	// Per-namespace object counts from the previous grouped pass.
+	// Only the keys are read. A namespace missing from the next pass has lost
+	// its last index, so its series is deleted. Only the observeShards
+	// goroutine touches it.
+	previousObjectCounts map[string]int64
+
+	// Per-namespace dimension totals from the previous grouped pass.
+	// Only the keys are read. A namespace missing from the next pass
+	// is set to 0 instead of deleted, because billing keeps these gauges. Only
+	// the observeDimensionMetrics goroutine touches it.
+	previousDimensions map[string]DimensionMetrics
+
+	// Guards usage only. The fields above are written outside it.
 	activityLock sync.RWMutex
 	// Tenant usage as of the most recent cycle. Each cycle updates it in place
 	// instead of building a new one, so repeated observations do not allocate.
@@ -128,10 +142,12 @@ func (o *nodeWideMetricsObserver) observeShards() {
 	}
 }
 
-// Collect and publish the node-wide object_count metric, only when every index
-// reports allShardsReady. An index whose walk stops leaves the gauge at its
-// previous value instead of a partial sum. A deleted collection counts zero.
-// A shard that fails its directory check or count is left out of the total.
+// Collect and publish the object_count metric per namespace, only when every
+// index reports allShardsReady. In grouped mode nothing else writes this
+// gauge: the lsmkv writers are switched off when metrics are grouped. An
+// index whose walk stops leaves every series at its previous value instead
+// of a partial sum. A collection being deleted counts zero. A shard that
+// fails its directory check or count is left out of its namespace's total.
 func (o *nodeWideMetricsObserver) observeObjectCount() {
 	// One copy serves both loops. Taking a second for the sum would let an index
 	// created in between be counted without its allShardsReady being checked.
@@ -148,6 +164,11 @@ func (o *nodeWideMetricsObserver) observeObjectCount() {
 
 	start := time.Now()
 
+	// The empty namespace is seeded so it is published even when there are no
+	// indices. On a cluster without namespaces it is this metric's only series,
+	// and consumers must never see it disappear.
+	countByNamespace := map[string]int64{"": 0}
+
 	totalObjectCount := int64(0)
 	for _, index := range indices {
 		count, err := o.indexObjectCount(index)
@@ -157,21 +178,31 @@ func (o *nodeWideMetricsObserver) observeObjectCount() {
 			continue
 		}
 		if err != nil {
-			// Setting ObjectCount to the shards counted so far would report
-			// objects the node never lost, so the gauge keeps its previous value.
+			// Publishing the namespaces counted so far would report objects the
+			// node never lost, so every series keeps its previous value.
 			o.db.logger.WithFields(logrus.Fields{
 				"action": "skip_observe_node_wide_metrics",
 				"class":  index.Config.ClassName,
 			}).Warnf("skip node-wide metrics, object count walk stopped: %v", err)
 			return
 		}
+		countByNamespace[index.namespace] += count
 		totalObjectCount += count
 	}
 
-	o.db.promMetrics.ObjectCount.With(prometheus.Labels{
-		"class_name": "n/a",
-		"shard_name": "n/a",
-	}).Set(float64(totalObjectCount))
+	for namespace, count := range countByNamespace {
+		o.db.promMetrics.ObjectCount.With(groupedLabels(namespace)).Set(float64(count))
+	}
+
+	// A namespace whose last index is gone would otherwise keep its series at
+	// the count it last had. The empty namespace is always in the new map, so
+	// this loop never deletes it.
+	for namespace := range o.previousObjectCounts {
+		if _, ok := countByNamespace[namespace]; !ok {
+			o.db.promMetrics.ObjectCount.Delete(groupedLabels(namespace))
+		}
+	}
+	o.previousObjectCounts = countByNamespace
 
 	took := time.Since(start)
 	o.db.logger.WithFields(logrus.Fields{
@@ -179,6 +210,16 @@ func (o *nodeWideMetricsObserver) observeObjectCount() {
 		"took":         took,
 		"object_count": totalObjectCount,
 	}).Debug("observed node wide metrics")
+}
+
+// groupedLabels returns the labels of a grouped series. There is one series per
+// namespace, with no class or shard of its own.
+func groupedLabels(namespace string) prometheus.Labels {
+	return prometheus.Labels{
+		"class_name":           "n/a",
+		"shard_name":           "n/a",
+		"collection_namespace": namespace,
+	}
 }
 
 // indexObjectCount sums one index's shard object counts without holding
@@ -541,7 +582,16 @@ func (o *nodeWideMetricsObserver) publishVectorMetrics(ctx context.Context) {
 	// We're a low-priority process, copy the index map to avoid blocking others.
 	indices := o.db.copyIndices()
 
+	grouped := o.db.promMetrics.Group
+
 	var total DimensionMetrics
+	// Grouped mode publishes one series per namespace instead of the node total.
+	// The empty namespace is seeded so it is published even when there are no
+	// indices.
+	var dimsByNamespace map[string]DimensionMetrics
+	if grouped {
+		dimsByNamespace = map[string]DimensionMetrics{"": {}}
+	}
 
 	start := time.Now()
 	defer func() {
@@ -566,37 +616,146 @@ func (o *nodeWideMetricsObserver) publishVectorMetrics(ctx context.Context) {
 			if !closed {
 				className := index.Config.ClassName.String()
 
+				var indexTotal DimensionMetrics
+				var configs map[string]schemaConfig.VectorIndexConfig
 				// Avoid loading cold shards, as it may create I/O spikes.
-				index.ForEachLoadedShard(func(shardName string, sl ShardLike) error {
-					index.shardCreateLocks.RLock(shardName)
-					defer index.shardCreateLocks.RUnlock(shardName)
-
-					dim := calculateShardDimensionMetrics(ctx, sl)
-					total = total.Add(dim)
+				index.shards.Range(func(shardName string, sl ShardLike) error {
+					lazy, _ := sl.(*LazyLoadShard)
+					// Loaded first: an unload publishes idleUnloaded before the shard reads as unloaded.
+					if !shardIsLoaded(sl) && (lazy == nil || !lazy.idleUnloaded.Load()) {
+						return nil
+					}
+					if lazy != nil && configs == nil {
+						configs = index.GetVectorIndexConfigs()
+					}
+					dim, ok := shardDimensionMetrics(ctx, index, shardName, sl, lazy, configs)
+					if !ok {
+						return nil
+					}
+					indexTotal = indexTotal.Add(dim)
 
 					// Report metrics per-shard if grouping is disabled.
-					if !o.db.promMetrics.Group {
-						o.sendVectorDimensions(className, shardName, dim)
+					if !grouped {
+						o.sendVectorDimensions(className, shardName,
+							namespacing.NamespaceFromQualified(className), dim)
 					}
 					return nil
 				})
+
+				total = total.Add(indexTotal)
+				if grouped {
+					dimsByNamespace[index.namespace] = dimsByNamespace[index.namespace].Add(indexTotal)
+				}
 			}
 		}()
 	}
 
-	// Report aggregate metrics for the node if grouping is enabled.
-	if o.db.promMetrics.Group {
-		o.sendVectorDimensions("n/a", "n/a", total)
+	// Report one series per namespace when grouping is enabled. The node total
+	// is their sum, so publishing it as well would double-count.
+	if grouped {
+		for namespace, dm := range dimsByNamespace {
+			o.sendVectorDimensions("n/a", "n/a", namespace, dm)
+		}
+
+		// A namespace whose last index is gone keeps its series at 0 rather than
+		// losing it. Billing reads these two gauges, so ungrouped mode keeps
+		// them the same way. The empty namespace is always in the new map, so
+		// this loop never touches it.
+		for namespace := range o.previousDimensions {
+			if _, ok := dimsByNamespace[namespace]; !ok {
+				o.sendVectorDimensions("n/a", "n/a", namespace, DimensionMetrics{})
+			}
+		}
+		o.previousDimensions = dimsByNamespace
 	}
 }
 
+// shardDimensionMetrics is the dimension figures of the loaded or idle-unloaded
+// shard sl, and false for a shard the gauges skip. configs is the index's
+// current vector index configs, needed only when lazy is set.
+func shardDimensionMetrics(ctx context.Context, index *Index, shardName string, sl ShardLike,
+	lazy *LazyLoadShard, configs map[string]schemaConfig.VectorIndexConfig,
+) (DimensionMetrics, bool) {
+	index.shardCreateLocks.RLock(shardName)
+	defer index.shardCreateLocks.RUnlock(shardName)
+
+	if lazy != nil {
+		if dims, ok := lazy.idleUnloadedDimensionality(); ok {
+			// A deactivated tenant leaves the map; it stops counting, as a loaded one does.
+			if index.shards.Load(shardName) != sl {
+				return DimensionMetrics{}, false
+			}
+			return savedDimensionMetrics(configs, dims), true
+		}
+	}
+
+	// Skip sl unless index.shards still holds it loaded, or QuantizedDimensions
+	// would reload a released sl outside the map. Holding preventShutdown in
+	// place of shardCreateLocks would fail an unload that retries for 2s.
+	if index.shards.Loaded(shardName) == sl {
+		return calculateShardDimensionMetrics(ctx, sl), true
+	}
+	if lazy == nil || index.shards.Load(shardName) != sl {
+		return DimensionMetrics{}, false
+	}
+	return lazy.coldDimensionMetrics(ctx, configs)
+}
+
+// coldDimensionMetrics is the dimension figures of an idle-unloaded shard whose
+// saved figures are unknown. It reads them off disk once, under the load mutex
+// so the shard cannot load meanwhile, and saves them; it never loads the shard.
+func (l *LazyLoadShard) coldDimensionMetrics(ctx context.Context, configs map[string]schemaConfig.VectorIndexConfig) (DimensionMetrics, bool) {
+	release := l.blockLoading()
+	defer release()
+
+	// Loaded since the walk read it as unloaded; read live like any loaded shard.
+	if shard := l.currentShard(); shard != nil {
+		return calculateShardDimensionMetrics(ctx, shard), true
+	}
+	if !l.idleUnloaded.Load() {
+		return DimensionMetrics{}, false
+	}
+	if dims, ok := l.idleUnloadedDimensionality(); ok {
+		return savedDimensionMetrics(configs, dims), true
+	}
+
+	idx := l.shardOpts.index
+	targets := make(map[string]shardusage.ScanOpts, len(configs))
+	for targetVector, cfg := range configs {
+		targets[targetVector] = dimensionsScanOpts(cfg)
+	}
+	scans, err := shardusage.CalculateUnloadedDimensionsUsageAll(ctx, idx.logger, idx.path(), l.shardOpts.name, targets)
+	if err != nil {
+		idx.logger.WithField("action", "observe_node_wide_metrics").WithField("shard", l.shardOpts.name).
+			Warnf("read the vector dimensions of an unloaded shard; it is skipped until they can be read: %v", err)
+		return DimensionMetrics{}, false
+	}
+	dims := make(map[string]shardusage.DimensionsTotals, len(scans))
+	for targetVector, scan := range scans {
+		dims[targetVector] = scan.Totals()
+	}
+	l.savedDims.Store(&dims)
+	return savedDimensionMetrics(configs, dims), true
+}
+
+// savedDimensionMetrics applies the current configs to saved raw figures; a vector missing from either counts 0, as after a reload.
+func savedDimensionMetrics(configs map[string]schemaConfig.VectorIndexConfig, dims map[string]shardusage.DimensionsTotals) DimensionMetrics {
+	var total DimensionMetrics
+	for targetVector, cfg := range configs {
+		if d, ok := dims[targetVector]; ok {
+			total = total.Add(dimensionMetricsFrom(cfg, d))
+		}
+	}
+	return total
+}
+
 // Set vector_dimensions=DimensionMetrics.Uncompressed and vector_segments=DimensionMetrics.Compressed gauges.
-func (o *nodeWideMetricsObserver) sendVectorDimensions(className, shardName string, dm DimensionMetrics) {
-	if g, err := o.db.promMetrics.VectorDimensionsSum.GetMetricWithLabelValues(className, shardName); err == nil {
+func (o *nodeWideMetricsObserver) sendVectorDimensions(className, shardName, namespace string, dm DimensionMetrics) {
+	if g, err := o.db.promMetrics.VectorDimensionsSum.GetMetricWithLabelValues(className, shardName, namespace); err == nil {
 		g.Set(float64(dm.Uncompressed))
 	}
 
-	if g, err := o.db.promMetrics.VectorSegmentsSum.GetMetricWithLabelValues(className, shardName); err == nil {
+	if g, err := o.db.promMetrics.VectorSegmentsSum.GetMetricWithLabelValues(className, shardName, namespace); err == nil {
 		g.Set(float64(dm.Compressed))
 	}
 }
@@ -613,16 +772,33 @@ func calculateShardDimensionMetrics(ctx context.Context, sl ShardLike) Dimension
 
 // Calculate vector dimensions for a vector index in a shard.
 func calcVectorDimensionMetrics(ctx context.Context, sl ShardLike, vecName string, vecCfg schemaConfig.VectorIndexConfig) DimensionMetrics {
-	switch dimInfo := GetDimensionCategoryLegacy(vecCfg); dimInfo.category {
-	case DimensionCategoryPQ:
+	dimInfo := GetDimensionCategoryLegacy(vecCfg)
+	if dimInfo.category == DimensionCategoryPQ {
 		count, _ := sl.QuantizedDimensions(ctx, vecName, dimInfo.segments)
 		return DimensionMetrics{Uncompressed: 0, Compressed: count}
+	}
+	count, _ := sl.Dimensions(ctx, vecName)
+	return dimInfo.dimensionMetrics(count)
+}
+
+// dimensionMetricsFrom is calcVectorDimensionMetrics for a vector's raw figures,
+// multiplied out as Shard.Dimensions and Shard.QuantizedDimensions do.
+func dimensionMetricsFrom(vecCfg schemaConfig.VectorIndexConfig, d shardusage.DimensionsTotals) DimensionMetrics {
+	dimInfo := GetDimensionCategoryLegacy(vecCfg)
+	if dimInfo.category == DimensionCategoryPQ {
+		return DimensionMetrics{Uncompressed: 0, Compressed: quantizedDimensions(d, dimInfo.segments)}
+	}
+	return dimInfo.dimensionMetrics(d.Dimensions)
+}
+
+// dimensionMetrics is the gauge figures of count dimensions for every category but PQ, which counts segments.
+func (dimInfo DimensionInfo) dimensionMetrics(count int) DimensionMetrics {
+	switch dimInfo.category {
 	case DimensionCategoryBQ:
 		// BQ: 1 bit per dimension, packed into uint64 blocks (8 bytes per 64 dimensions)
 		// [1..64] dimensions -> 8 bytes, [65..128] dimensions -> 16 bytes, etc.
 		// Roundup is required because BQ packs bits into uint64 blocks - you can't have
 		// a partial uint64 block. Even 1 dimension needs a full 8-byte uint64 block.
-		count, _ := sl.Dimensions(ctx, vecName)
 		bytes := (count + 63) / 64 * 8 // Round up to next uint64 block, then multiply by 8 bytes
 		return DimensionMetrics{Uncompressed: 0, Compressed: bytes}
 	case DimensionCategoryRQ:
@@ -630,7 +806,6 @@ func calcVectorDimensionMetrics(ctx context.Context, sl ShardLike, vecName strin
 		// For bits=1: equivalent to BQ (1 bit per dimension, packed in uint64 blocks)
 		// For bits=4: 4 bits per dimension (two dimensions per byte)
 		// For bits=8: 8 bits per dimension (1 byte per dimension)
-		count, _ := sl.Dimensions(ctx, vecName)
 		bits := dimInfo.bits
 		// RQ 8 Bit : DimensionMetrics{Uncompressed: bytes, Compressed: 0}
 		// RQ 4 Bit : DimensionMetrics{Uncompressed: 0, Compressed: bytes}
@@ -648,7 +823,6 @@ func calcVectorDimensionMetrics(ctx context.Context, sl ShardLike, vecName strin
 		// bits=8: 8 bits per dimension (1 byte per dimension)
 		return DimensionMetrics{Uncompressed: count, Compressed: 0}
 	default:
-		count, _ := sl.Dimensions(ctx, vecName)
 		return DimensionMetrics{Uncompressed: count, Compressed: 0}
 	}
 }

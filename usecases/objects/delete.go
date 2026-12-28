@@ -36,10 +36,10 @@ func (m *Manager) DeleteObject(ctx context.Context,
 ) error {
 	className, _, err := m.resolveNS(principal, className)
 	if err != nil {
-		return NewErrInvalidUserInput("%v", err)
+		return userInputOrForbidden(err)
 	}
 
-	if err := m.authorizer.Authorize(ctx, principal, authorization.DELETE, authorization.Objects(className, tenant)); err != nil {
+	if err := m.authorizer.AuthorizeAndRequireActiveNamespace(ctx, principal, authorization.DELETE, className, authorization.Objects(className, tenant)); err != nil {
 		return err
 	}
 	ctx = classcache.ContextWithClassCache(ctx)
@@ -69,6 +69,13 @@ func (m *Manager) DeleteObject(ctx context.Context,
 
 	if className == "" { // deprecated
 		return m.deleteObjectFromRepo(ctx, id, time.UnixMilli(m.timeSource.Now()), maxSchemaVersion)
+	}
+
+	// GetCachedClassNoAuth matches className exactly, so a case variant stops here before
+	// vectorRepo matches it case-insensitively. Unless COLLECTION_RETRIEVAL_STRATEGY is LocalOnly,
+	// GetCachedClassNoAuth also finds a class not yet applied locally, which checkExactClass misses.
+	if fetchedClasses[className].Class == nil {
+		return NewErrInternal("could not delete object from vector repo: delete from non-existing index for %s", className)
 	}
 
 	if err = m.vectorRepo.DeleteObject(ctx, className, id, time.UnixMilli(m.timeSource.Now()), repl, tenant, maxSchemaVersion); err != nil {

@@ -18,10 +18,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
@@ -35,9 +35,9 @@ import (
 	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segmentindex"
 	"github.com/weaviate/weaviate/entities/diskio"
+	"github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/schema"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/memwatch"
 	"github.com/weaviate/weaviate/usecases/mmap"
@@ -91,8 +91,8 @@ type Segment interface {
 	quantileKeys(q int) [][]byte
 	ReadOnlyTombstones() (*sroar.Bitmap, error)
 	replaceStratParseData(in []byte) ([]byte, []byte, error)
-	roaringSetGet(key []byte, bitmapBufPool roaringset.BitmapBufPool) (*sroar.Bitmap, func(), error)
-	roaringSetMergeWith(key []byte, additions *sroar.Bitmap, bitmapBufPool roaringset.BitmapBufPool, maxConc int) error
+	roaringSetGet(key []byte, h inverted.BloomHash, bitmapBufPool roaringset.BitmapBufPool) (*sroar.Bitmap, func(), error)
+	roaringSetMergeWith(key []byte, h inverted.BloomHash, additions *sroar.Bitmap, bitmapBufPool roaringset.BitmapBufPool, maxConc int) error
 
 	// map/bmw specific
 	getInvertedNodeAndDocCount(key []byte) (segmentindex.Node, uint64, bool)
@@ -252,7 +252,6 @@ func newSegment(path string, logger logrus.FieldLogger, metrics *Metrics,
 
 	defer func() {
 		if p := recover(); p != nil {
-			entsentry.Recover(p)
 			rerr = fmt.Errorf("unexpected error loading segment %q: %v", path, p)
 		}
 		if rerr == nil {
@@ -526,6 +525,19 @@ func (s *segment) close() error {
 	return nil
 }
 
+// segmentSidecarExtensions lists the extensions of the files a segment writes beside
+// its .db, the same set sidecarPaths builds per-segment paths for.
+var segmentSidecarExtensions = []string{".bloom", CountNetAdditionsFileSuffix, MetadataFileSuffix}
+
+// isSegmentSidecarName reports whether a file name is one of those files. It reads
+// the extension alone, because what sits before it varies: a secondary bloom
+// carries its index, and writeSegmentInfoIntoFileName adds a level and a strategy.
+func isSegmentSidecarName(name string) bool {
+	return slices.ContainsFunc(segmentSidecarExtensions, func(ext string) bool {
+		return strings.HasSuffix(name, ext)
+	})
+}
+
 // sidecarPaths returns the paths of the files derived from the segment: bloom
 // filters, count net additions and metadata.
 func (s *segment) sidecarPaths() []string {
@@ -785,8 +797,8 @@ func (n *nodeReader) Release() {
 }
 
 // meteredOffsetReader reads a file sequentially from off through ReadAt, so
-// concurrent readers never share the file's own offset, and meters each
-// successful read.
+// concurrent readers never share the file's own offset, and meters the bytes
+// of each read, including those a read returns together with io.EOF.
 type meteredOffsetReader struct {
 	ra      readerAt
 	off     int64
@@ -794,14 +806,14 @@ type meteredOffsetReader struct {
 }
 
 func (r *meteredOffsetReader) Read(p []byte) (int, error) {
-	start := time.Now()
 	n, err := r.ra.ReadAt(p, r.off)
 	r.off += int64(n)
-	if err != nil {
+	if err != nil && n == 0 {
 		return n, err
 	}
-	r.observe(int64(n), time.Since(start).Nanoseconds())
-	return n, nil
+	// the observer records bytes only, so the read is not timed
+	r.observe(int64(n), 0)
+	return n, err
 }
 
 type nodeOffset struct {
@@ -900,14 +912,14 @@ func (s *segment) preadInto(b []byte, off uint64, operation string) error {
 		return fmt.Errorf("%s: nil contentFile for segment at %s", operation, s.path)
 	}
 
-	readStart := time.Now()
 	// ReadAt errors on a short read; all io.ReadFull adds is io.ErrUnexpectedEOF in place of io.EOF
 	n, err := s.contentFile.ReadAt(b, int64(off))
 	if err != nil {
 		return fmt.Errorf("%s: %w", operation, err)
 	}
 	observe := readObserver.GetOrCreate(readMetricName(operation), s.metrics)
-	observe(int64(n), time.Since(readStart).Nanoseconds())
+	// the observer records bytes only, so the read is not timed
+	observe(int64(n), 0)
 	return nil
 }
 

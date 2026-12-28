@@ -247,24 +247,32 @@ func (b *classBuilder) additionalVectorField(class *models.Class) *graphql.Field
 }
 
 func (b *classBuilder) additionalVectorsField(class *models.Class) *graphql.Field {
-	if len(class.VectorConfig) > 0 {
-		fields := graphql.Fields{}
-		for targetVector := range class.VectorConfig {
-			fields[targetVector] = &graphql.Field{
-				Name: fmt.Sprintf("%sAdditionalVectors%s", class.Class, targetVector),
-				Type: common_filters.Vector(fmt.Sprintf("%s%s", class.Class, targetVector)),
-			}
+	fields := graphql.Fields{}
+	for targetVector := range class.VectorConfig {
+		// An invalid stored name is not a valid GraphQL name either, and
+		// a single invalid name fails the schema build for every class.
+		if schema.ValidateTargetVectorName(targetVector) != nil {
+			b.logger.WithField("action", "graphql_rebuild").WithField("class", class.Class).
+				Warnf("leaving named vector %q out of _additional.vectors: not a valid GraphQL name",
+					schema.TargetVectorNameForLog(targetVector))
+			continue
 		}
-		return &graphql.Field{
-			Type: graphql.NewObject(
-				graphql.ObjectConfig{
-					Name:   fmt.Sprintf("%sAdditionalVectors", class.Class),
-					Fields: fields,
-				},
-			),
+		fields[targetVector] = &graphql.Field{
+			Name: fmt.Sprintf("%sAdditionalVectors%s", class.Class, targetVector),
+			Type: common_filters.Vector(fmt.Sprintf("%s%s", class.Class, targetVector)),
 		}
 	}
-	return nil
+	if len(fields) == 0 {
+		return nil
+	}
+	return &graphql.Field{
+		Type: graphql.NewObject(
+			graphql.ObjectConfig{
+				Name:   fmt.Sprintf("%sAdditionalVectors", class.Class),
+				Fields: fields,
+			},
+		),
+	}
 }
 
 func (b *classBuilder) additionalCreationTimeUnix() *graphql.Field {

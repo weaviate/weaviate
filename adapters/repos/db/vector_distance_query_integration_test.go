@@ -80,9 +80,7 @@ func TestVectorDistanceQuery(t *testing.T) {
 		schema:     schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}},
 		shardState: shardState,
 	}
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	migrator := NewMigrator(repo, logger, "node1")
 
 	require.Nil(t,
@@ -106,7 +104,7 @@ func TestVectorDistanceQuery(t *testing.T) {
 		{0, 0, 1, 0},
 		{0, 0, 0, 1},
 	}
-	index := repo.GetIndex(schema.ClassName(class.Class))
+	index := repo.GetIndex(context.Background(), schema.ClassName(class.Class))
 
 	var shards []ShardLike
 	index.shards.Range(func(_ string, shard ShardLike) error {

@@ -16,7 +16,6 @@ import (
 	"os"
 
 	entcfg "github.com/weaviate/weaviate/entities/config"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 
 	"github.com/sirupsen/logrus"
 )
@@ -27,7 +26,6 @@ func GoWrapper(f func(), logger logrus.FieldLogger) {
 			if !entcfg.Enabled(os.Getenv("DISABLE_RECOVERY_ON_PANIC")) {
 				if r := recover(); r != nil {
 					logger.Errorf("Recovered from panic: %v", r)
-					entsentry.Recover(r)
 					PrintStack(logger)
 				}
 			}
@@ -43,7 +41,6 @@ func GoWrapperWithErrorCh(f func(), logger logrus.FieldLogger) chan error {
 			if !entcfg.Enabled(os.Getenv("DISABLE_RECOVERY_ON_PANIC")) {
 				if r := recover(); r != nil {
 					logger.Errorf("Recovered from panic: %v", r)
-					entsentry.Recover(r)
 					PrintStack(logger)
 					errChan <- fmt.Errorf("panic occurred: %v", r)
 				}

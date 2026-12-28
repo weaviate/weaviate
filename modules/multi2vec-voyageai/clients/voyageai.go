@@ -48,7 +48,7 @@ type vectorizer struct {
 
 func New(apiKey string, timeout time.Duration, logger logrus.FieldLogger) *vectorizer {
 	return &vectorizer{
-		client: voyageai.New(apiKey, timeout, newVoyageAIUrlBuilder(), logger),
+		client: voyageai.New(apiKey, ent.DefaultBaseURL, timeout, newVoyageAIUrlBuilder(), logger),
 	}
 }
 

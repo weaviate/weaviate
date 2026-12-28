@@ -67,7 +67,7 @@ func (a *anthropic) generate(ctx context.Context, cfg moduletools.ClassConfig, p
 	params := a.getParameters(cfg, options, imageProperties)
 	debugInformation := a.getDebugInformation(debug, prompt)
 
-	anthropicURL, err := a.getAnthropicURL(ctx, params.BaseURL)
+	anthropicURL, err := a.getAnthropicURL(ctx, params.BaseURL, config.NewClassSettings(cfg).BaseURL())
 	if err != nil {
 		return nil, errors.Wrap(err, "get anthropic url")
 	}
@@ -127,6 +127,10 @@ func (a *anthropic) generate(ctx context.Context, cfg moduletools.ClassConfig, p
 	if err != nil {
 		return nil, errors.Wrap(err, "Anthropic API key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Anthropic-Api-Key", anthropicURL,
+		[]string{a.apiKey}, config.DefaultBaseURL); err != nil {
+		return nil, err
+	}
 
 	req.Header.Add("x-api-key", apiKey)
 	req.Header.Add("Content-Type", "application/json")
@@ -151,8 +155,14 @@ func (a *anthropic) generate(ctx context.Context, cfg moduletools.ClassConfig, p
 		return nil, fmt.Errorf("failed to parse generative response (status %d): %w", res.StatusCode, err)
 	}
 
-	if res.StatusCode != 200 && resBody.Type == "error" {
+	if resBody.Type == "error" {
 		return nil, fmt.Errorf("Anthropic API error: %s - %s", resBody.Error.Type, resBody.Error.Message)
+	}
+	if res.StatusCode != 200 {
+		return nil, fmt.Errorf("connection to Anthropic API failed with status: %d", res.StatusCode)
+	}
+	if len(resBody.Content) == 0 {
+		return nil, errors.New("Anthropic API returned no content")
 	}
 
 	textResponse := resBody.Content[0].Text
@@ -229,8 +239,8 @@ func GetResponseParams(result map[string]interface{}) *responseParams {
 	return nil
 }
 
-func (a *anthropic) getAnthropicURL(ctx context.Context, baseURL string) (string, error) {
-	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Anthropic-Baseurl", baseURL)
+func (a *anthropic) getAnthropicURL(ctx context.Context, baseURL, classBaseURL string) (string, error) {
+	passedBaseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Anthropic-Baseurl", baseURL, classBaseURL, "X-Anthropic-Api-Key")
 	if err != nil {
 		return "", err
 	}

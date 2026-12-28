@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
+	cohereclient "github.com/weaviate/weaviate/usecases/modulecomponents/clients/cohere"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/generative"
 
 	"github.com/pkg/errors"
@@ -73,7 +74,7 @@ func (v *cohere) Generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	params := v.getParameters(cfg, options, imageProperties)
 	debugInformation := v.getDebugInformation(debug, prompt)
 
-	cohereUrl, err := v.getCohereUrl(ctx, params.BaseURL)
+	cohereUrl, err := v.getCohereUrl(ctx, params.BaseURL, config.NewClassSettings(cfg).BaseURL())
 	if err != nil {
 		return nil, errors.Wrap(err, "join Cohere API host and path")
 	}
@@ -120,6 +121,10 @@ func (v *cohere) Generate(ctx context.Context, cfg moduletools.ClassConfig, prom
 	apiKey, err := v.getApiKey(ctx)
 	if err != nil {
 		return nil, errors.Wrapf(err, "Cohere API Key")
+	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Cohere-Api-Key", cohereUrl,
+		[]string{v.apiKey}, cohereclient.Origins...); err != nil {
+		return nil, err
 	}
 	req.Header.Add("Authorization", fmt.Sprintf("BEARER %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
@@ -218,8 +223,8 @@ func GetResponseParams(result map[string]interface{}) *responseParams {
 	return nil
 }
 
-func (v *cohere) getCohereUrl(ctx context.Context, baseURL string) (string, error) {
-	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Cohere-Baseurl", baseURL)
+func (v *cohere) getCohereUrl(ctx context.Context, baseURL, classBaseURL string) (string, error) {
+	passedBaseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Cohere-Baseurl", baseURL, classBaseURL, "X-Cohere-Api-Key")
 	if err != nil {
 		return "", err
 	}

@@ -80,9 +80,7 @@ func TestRestartJourney(t *testing.T) {
 	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, nil,
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(testCtx()))
 	migrator := NewMigrator(repo, logger, "node1")
 
@@ -198,9 +196,7 @@ func TestRestartJourney(t *testing.T) {
 		}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, nil,
 			mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 		require.Nil(t, err)
-		newRepo.SetLeaderSchema(schemaGetter)
-
-		newRepo.SetTenantActivator(schemaGetter)
+		setTestSchema(newRepo, schemaGetter)
 		require.Nil(t, newRepo.WaitForStartup(testCtx()))
 	})
 

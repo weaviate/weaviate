@@ -65,11 +65,10 @@ func IsClosed(err error) bool {
 	return errors.Is(err, bolterrors.ErrDatabaseNotOpen)
 }
 
-// Snapshot writes a consistent point-in-time copy of the DB into stagingDir,
-// preserving the DB's path relative to basePath, and returns that relative
-// path. The copy is taken inside a bolt read transaction (tx.CopyFile) so an
-// in-place write during a long upload window cannot tear the staged copy.
-func (d *DB) Snapshot(basePath, stagingDir string) (string, error) {
+// Snapshot copies the DB to dstFor(relPath) and returns relPath, its path
+// relative to basePath. The copy runs in a bolt read transaction, so it holds
+// one consistent state while writers commit to the live DB.
+func (d *DB) Snapshot(basePath string, dstFor func(relPath string) string) (string, error) {
 	relPath, err := filepath.Rel(basePath, d.path)
 	if err != nil {
 		return "", fmt.Errorf("compute relative path for %s: %w", FileName, err)
@@ -77,7 +76,7 @@ func (d *DB) Snapshot(basePath, stagingDir string) (string, error) {
 	if !filepath.IsLocal(relPath) {
 		return "", fmt.Errorf("shard metadata db %q is outside backup base %q", d.path, basePath)
 	}
-	dst := filepath.Join(stagingDir, relPath)
+	dst := dstFor(relPath)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", fmt.Errorf("create staging subdir for %s: %w", relPath, err)
 	}
@@ -189,6 +188,41 @@ func (n *Namespace) Update(fn func(b *Batch) error) error {
 	})
 	if err != nil {
 		return fmt.Errorf("update shard metadata namespace %q: %w", n.name, err)
+	}
+	return nil
+}
+
+// Update runs fn inside one write transaction spanning namespaces, all of
+// one DB, creating each on first use; batches[i] is namespaces[i]. Every
+// write lands together, or none does when fn returns an error.
+func Update(namespaces []*Namespace, fn func(batches []*Batch) error) error {
+	if len(namespaces) == 0 {
+		return errors.New("update shard metadata: no namespace")
+	}
+	db := namespaces[0].db
+	seen := make(map[string]struct{}, len(namespaces))
+	for _, n := range namespaces {
+		if n.db != db {
+			return fmt.Errorf("update shard metadata: namespace %q belongs to another shard metadata db", n.name)
+		}
+		if _, ok := seen[string(n.name)]; ok {
+			return fmt.Errorf("update shard metadata: namespace %q named twice", n.name)
+		}
+		seen[string(n.name)] = struct{}{}
+	}
+	err := db.Update(func(tx *bbolt.Tx) error {
+		batches := make([]*Batch, len(namespaces))
+		for i, n := range namespaces {
+			bucket, err := tx.CreateBucketIfNotExists(n.name)
+			if err != nil {
+				return err
+			}
+			batches[i] = &Batch{bucket: bucket}
+		}
+		return fn(batches)
+	})
+	if err != nil {
+		return fmt.Errorf("update shard metadata namespaces: %w", err)
 	}
 	return nil
 }

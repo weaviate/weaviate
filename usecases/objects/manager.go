@@ -101,6 +101,7 @@ type Manager struct {
 	autoSchemaManager *AutoSchemaManager
 	metrics           objectsMetrics
 	allocChecker      *memwatch.Monitor
+	qualifier         namespacing.Qualifier
 }
 
 type objectsMetrics interface {
@@ -128,6 +129,7 @@ type objectsMetrics interface {
 	UpdateReferenceDec()
 	DeleteReferenceInc()
 	DeleteReferenceDec()
+	MultiTargetRefWithoutClassInc()
 	AddUsageDimensions(className, queryType, operation string, dims int)
 }
 
@@ -150,6 +152,10 @@ type VectorRepo interface {
 		repl *additional.ReplicationProperties, tenant string) (bool, error)
 	ObjectByID(ctx context.Context, id strfmt.UUID, props search.SelectProperties,
 		additional additional.Properties, tenant string) (*search.Result, error)
+	// ObjectsByIDWithClassCheck reads id from each collection check allows.
+	ObjectsByIDWithClassCheck(ctx context.Context, id strfmt.UUID, props search.SelectProperties,
+		additional additional.Properties, tenant, namespace string,
+		check func(class string) (bool, error)) (search.Results, error)
 	ObjectSearch(ctx context.Context, offset, limit int, filters *filters.LocalFilter,
 		sort []filters.Sort, additional additional.Properties, tenant string) (search.Results, error)
 	AddReference(ctx context.Context, source *crossref.RefSource,
@@ -166,6 +172,8 @@ type ModulesProvider interface {
 	UsingRef2Vec(className string) bool
 	UpdateVector(ctx context.Context, object *models.Object, class *models.Class, repo modulecapabilities.FindObjectFn,
 		logger logrus.FieldLogger) error
+	UpdateRefVector(ctx context.Context, object *models.Object, class *models.Class, repo modulecapabilities.FindObjectFn,
+		logger logrus.FieldLogger) error
 	BatchUpdateVector(ctx context.Context, class *models.Class, objects []*models.Object,
 		findObjectFn modulecapabilities.FindObjectFn,
 		logger logrus.FieldLogger) (map[int]error, error)
@@ -177,7 +185,7 @@ func NewManager(schemaManager schemaManager,
 	config *config.WeaviateConfig, logger logrus.FieldLogger,
 	authorizer authorization.Authorizer, vectorRepo VectorRepo,
 	modulesProvider ModulesProvider, metrics objectsMetrics, allocChecker *memwatch.Monitor,
-	autoSchemaManager *AutoSchemaManager,
+	autoSchemaManager *AutoSchemaManager, qualifier namespacing.Qualifier,
 ) *Manager {
 	if allocChecker == nil {
 		allocChecker = memwatch.NewDummyMonitor()
@@ -194,13 +202,24 @@ func NewManager(schemaManager schemaManager,
 		autoSchemaManager: autoSchemaManager,
 		metrics:           metrics,
 		allocChecker:      allocChecker,
+		qualifier:         qualifier,
 	}
 }
 
-// resolveNS qualifies name with the principal's namespace (if enabled)
-// and resolves any alias to its underlying class.
+// resolveNS qualifies name through m.qualifier and resolves any alias to its
+// underlying class.
 func (m *Manager) resolveNS(principal *models.Principal, name string) (class, qualifiedAlias string, err error) {
-	return namespacing.Resolve(principal, m.schemaManager, m.config.Config.Namespaces.Enabled, name)
+	return namespacing.Resolve(principal, m.schemaManager, m.qualifier, name)
+}
+
+// checkExactClass returns ErrNotFound unless a collection is stored under exactly class.
+// Callers authorize only that spelling, while vectorRepo matches names case-insensitively.
+// An empty class (the deprecated classless route) passes.
+func (m *Manager) checkExactClass(class string) error {
+	if class == "" || m.schemaManager.ReadOnlyClass(class) != nil {
+		return nil
+	}
+	return NewErrNotFound("collection %q not found", class)
 }
 
 func generateUUID() (strfmt.UUID, error) {

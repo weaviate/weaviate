@@ -74,6 +74,11 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 			return errors.Wrapf(err, "update multi vector index for target vector %s", targetVector)
 		}
 	}
+	if status.docIDChanged {
+		if err := s.deleteOldDocIDFromMissingVectors(object, status.oldDocID); err != nil {
+			return err
+		}
+	}
 
 	if s.hasLegacyVectorIndex() {
 		if err := s.updateVectorIndex(ctx, object.Vector, status, ""); err != nil {
@@ -94,6 +99,34 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 	}
 
 	return nil
+}
+
+// deleteOldDocIDFromMissingVectors removes oldDocID from the named vector
+// indexes the new object carries no vector for; the indexes of vectors it does
+// carry are updated by updateVectorInVectorIndex.
+func (s *Shard) deleteOldDocIDFromMissingVectors(object *storobj.Object, oldDocID uint64) error {
+	var class *models.Class
+	return s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
+		if targetVector == "" {
+			return nil
+		}
+		if _, ok := object.Vectors[targetVector]; ok {
+			return nil
+		}
+		if _, ok := object.MultiVectors[targetVector]; ok {
+			return nil
+		}
+		if class == nil {
+			class = s.index.getClass()
+		}
+		if isDroppedVectorIndex(class, targetVector) {
+			return nil
+		}
+		if err := queue.Delete(oldDocID); err != nil {
+			return errors.Wrapf(err, "delete doc id %d from vector index for target vector %s", oldDocID, targetVector)
+		}
+		return nil
+	})
 }
 
 // as the name implies this method only performs the insertions, but completely
@@ -238,8 +271,9 @@ func fetchObject(bucket *lsmkv.Bucket, idBytes []byte) (*storobj.Object, error) 
 }
 
 // requireVectorIndexes fails a write before it stores when a vector index
-// it will insert into is missing. The legacy vector needs an index when
-// the schema has one.
+// it will insert into is missing. A named vector that can never have an
+// index is stored without one. The legacy vector needs an index when the
+// schema has one.
 func (s *Shard) requireVectorIndexes(vectors map[string][]float32, multiVectors map[string][][]float32, legacy []float32) error {
 	has := func(name string) error {
 		if _, ok := s.vectors.get(name); !ok {
@@ -247,14 +281,20 @@ func (s *Shard) requireVectorIndexes(vectors map[string][]float32, multiVectors 
 		}
 		return nil
 	}
+	hasNamed := func(name string) error {
+		if s.index.leavesMissingVectorIndexUnindexed(name) {
+			return nil
+		}
+		return has(name)
+	}
 	for name := range vectors {
-		err := has(name)
+		err := hasNamed(name)
 		if err != nil {
 			return err
 		}
 	}
 	for name := range multiVectors {
-		err := has(name)
+		err := hasNamed(name)
 		if err != nil {
 			return err
 		}
@@ -275,9 +315,16 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 	// unchanged on the retry and never indexed
 	for targetVector, vector := range obj.Vectors {
 		found, err := s.WithVectorIndex(targetVector, func(vectorIndex VectorIndex) error {
+			err := checkVectorKind(vectorIndex, targetVector, false)
+			if err != nil {
+				return err
+			}
 			return vectorIndex.ValidateBeforeInsert(vector)
 		})
 		if !found {
+			if s.index.leavesMissingVectorIndexUnindexed(targetVector) {
+				continue
+			}
 			return status, fmt.Errorf("vector index not found for %q", targetVector)
 		}
 		if err != nil {
@@ -287,9 +334,16 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 
 	for targetVector, vector := range obj.MultiVectors {
 		found, err := s.WithVectorIndex(targetVector, func(vectorIndex VectorIndex) error {
-			return vectorIndex.(VectorIndexMulti).ValidateMultiBeforeInsert(vector)
+			multiIndex, err := asMultiVectorIndex(vectorIndex, targetVector)
+			if err != nil {
+				return err
+			}
+			return multiIndex.ValidateMultiBeforeInsert(vector)
 		})
 		if !found {
+			if s.index.leavesMissingVectorIndexUnindexed(targetVector) {
+				continue
+			}
 			return status, fmt.Errorf("vector index not found for %q", targetVector)
 		}
 		if err != nil {
@@ -300,6 +354,10 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 	// the legacy vector needs an index when the schema has one
 	if len(obj.Vector) > 0 && s.index.GetVectorIndexConfig("") != nil {
 		found, err := s.WithVectorIndex("", func(index VectorIndex) error {
+			err := checkVectorKind(index, "", false)
+			if err != nil {
+				return err
+			}
 			return index.ValidateBeforeInsert(obj.Vector)
 		})
 		if !found {
@@ -317,9 +375,9 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 	defer release()
 	var prevObj *storobj.Object
 
-	// First the object bucket is checked if an object with the same uuid is alreadypresent,
-	// to determine if it is insert or an update.
-	// Afterwards the bucket is updated. To avoid races, only one goroutine can do this at once.
+	// The object row, inverted index and dimensions are all updated under the
+	// per-object lock: a concurrent writer of the same object removes the old
+	// docID from the indexes, and a write after the lock would re-add it.
 	lock := &s.docIdLock[s.uuidToIdLockPoolId(idBytes)]
 
 	// Wait outside the RLock: initHashtree arms the gate under the write lock, so parking under RLock would deadlock it.
@@ -330,10 +388,17 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 	// wrapped in function to handle lock/unlock
 	if err := func() error {
 		s.asyncReplicationRWMux.RLock()
-		defer s.asyncReplicationRWMux.RUnlock()
+		asyncReplLocked := true
+		defer func() {
+			if asyncReplLocked {
+				s.asyncReplicationRWMux.RUnlock()
+			}
+		}()
 
+		before = time.Now()
 		lock.Lock()
 		defer lock.Unlock()
+		s.metrics.DocIDLockWait("put", before)
 
 		before = time.Now()
 		prevObj, err = fetchObject(bucket, idBytes)
@@ -379,6 +444,11 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 			return errors.Wrap(err, "upsert object data")
 		}
 		s.metrics.PutObjectUpsertObject(before)
+		// Out of the universe right after the row write, so NotEqual cannot match an id the
+		// vector index still holds, and no later failure can strand it there.
+		if status.docIDChanged {
+			s.bitmapFactory.RemoveIds(status.oldDocID)
+		}
 
 		// Tee before hashtree: the bucket is the SSOT for movement catchup.
 		s.AppendChangeLogPut(idBytes, obj.LastUpdateTimeUnix(), objBinary)
@@ -387,18 +457,21 @@ func (s *Shard) putObjectLSM(ctx context.Context, obj *storobj.Object, idBytes [
 			return errors.Wrap(err, "object creation in hashtree")
 		}
 
+		// The index update needs only the object lock. Under the read lock it would
+		// hold up a pending write lock, and every write queued behind that.
+		asyncReplLocked = false
+		s.asyncReplicationRWMux.RUnlock()
+
+		before = time.Now()
+		if err := s.updateInvertedIndexLSM(obj, status, prevObj); err != nil {
+			return errors.Wrap(err, "update inverted indices")
+		}
+		s.metrics.PutObjectUpdateInverted(before)
+
 		return nil
 	}(); err != nil {
 		return objectInsertStatus{}, err
-	} else if status.skipUpsert {
-		return status, nil
 	}
-
-	before = time.Now()
-	if err := s.updateInvertedIndexLSM(obj, status, prevObj); err != nil {
-		return objectInsertStatus{}, errors.Wrap(err, "update inverted indices")
-	}
-	s.metrics.PutObjectUpdateInverted(before)
 
 	return status, nil
 }
@@ -576,14 +649,15 @@ func (s *Shard) upsertObjectDataLSM(bucket *lsmkv.Bucket, id []byte, data []byte
 func (s *Shard) updateInvertedIndexLSM(object *storobj.Object,
 	status objectInsertStatus, prevObject *storobj.Object,
 ) error {
+	// One snapshot for the whole write, loaded before analysis: the swap
+	// publishes the overlay before it disarms, so a disarmed snapshot means
+	// the analysis below already sees the overlay.
+	st := s.loadPropValueIndexState()
+
 	props, nilprops, nestedProps, err := s.AnalyzeObject(object)
 	if err != nil {
 		return errors.Wrap(err, "analyze next object")
 	}
-
-	// One snapshot for the whole write, so the double-write pass below sees
-	// the same {add,del,scope} as the inline suppression above.
-	st := s.loadPropValueIndexState()
 
 	var prevProps []inverted.Property
 	var prevNilprops []inverted.NilProperty
@@ -598,17 +672,8 @@ func (s *Shard) updateInvertedIndexLSM(object *storobj.Object,
 	// if object updated (with or without docID changed)
 	if status.docIDChanged || status.docIDPreserved {
 		if err := s.subtractPropLengths(prevProps); err != nil {
-			s.index.logger.WithField("action", "subtractPropLengths").WithError(err).Error("could not subtract prop lengths")
+			s.index.logger.WithField("action", "subtractPropLengths").Errorf("could not subtract prop lengths: %v", err)
 		}
-	}
-
-	// Removing the old docId from the factory solves an issue,
-	// where, if using a NotEquals filter on a property,
-	// there is a possible time period where that docId has been deleted from the inverted index,
-	// but is still present in HNSW or other vector indices.
-	// For any NotEquals filter, we do an Equals filter and invert it's results.
-	if status.docIDChanged {
-		s.bitmapFactory.RemoveIds(status.oldDocID)
 	}
 
 	if err := s.SetPropertyLengths(props); err != nil {
@@ -902,6 +967,9 @@ func updateVectorInVectorIndex[T dto.Embedding](ctx context.Context, shard *Shar
 ) error {
 	queue, release, ok := shard.AcquireVectorIndexQueue(targetVector)
 	if !ok {
+		if shard.index.leavesMissingVectorIndexUnindexed(targetVector) {
+			return nil
+		}
 		return fmt.Errorf("vector index not found for %s", targetVector)
 	}
 	defer release()

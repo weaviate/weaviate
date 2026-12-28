@@ -146,6 +146,13 @@ type hnsw struct {
 	multiDistancerProvider distancer.Provider
 	pools                  *pools
 
+	// distancesNonNegative is true for distance metrics that never produce
+	// negative values (geo, l2, cosine, manhattan, hamming — but not dot
+	// product, whose distance is the negated dot product). It gates the
+	// mass-duplicate shortcut in selectNeighborsHeuristic, whose soundness
+	// rests solely on distances being >= 0.
+	distancesNonNegative bool
+
 	forbidFlat bool // mostly used in testing scenarios where we want to use the index even in scenarios where we typically wouldn't
 
 	metrics       *Metrics
@@ -176,7 +183,9 @@ type hnsw struct {
 	compressed atomic.Bool
 	// compressing spans Upgrade() through compressThenCallback completion;
 	// HaltForTransfer reads it via UpgradeInProgress() to defer a replica movement.
-	compressing  atomic.Bool
+	compressing atomic.Bool
+	// compressWg tracks the compression goroutine so Shutdown can wait for it
+	compressWg   sync.WaitGroup
 	doNotRescore bool
 	// configuredFilterStrategy holds the FilterStrategy enum value from the
 	// user config (SWEEPING, ACORN or PATHSEER) as one atomic word, so a
@@ -217,6 +226,7 @@ type hnsw struct {
 	multivector       atomic.Bool
 	muvera            atomic.Bool
 	muveraEncoder     *multivector.MuveraEncoder
+	muveraInitErr     error // written once under trackMuveraOnce
 	docIDVectors      map[uint64][]uint64
 	vecIDcounter      uint64
 	maxDocID          uint64
@@ -256,10 +266,9 @@ type CommitLogger interface {
 	AddTombstone(nodeid uint64) error
 	RemoveTombstone(nodeid uint64) error
 	DeleteNode(nodeid uint64) error
-	ClearLinks(nodeid uint64) error
 	ClearLinksAtLevel(nodeid uint64, level uint16) error
 	Reset() error
-	Drop(ctx context.Context, keepFiles bool) error
+	Drop(ctx context.Context) error
 	Flush() error
 	Shutdown(ctx context.Context) error
 	RootPath() string
@@ -319,6 +328,11 @@ func New(cfg Config, uc ent.UserConfig,
 	// index_id before anything is built from cfg.Logger (cache, compressors):
 	// a centroid graph or geo index inherits its owner's id and must override it
 	cfg.Logger = common.LoggerOrDiscard(cfg.Logger).WithField("index_id", cfg.ID)
+
+	if err := ent.ValidateUpperBounds(uc, nil); err != nil {
+		cfg.Logger.WithField("action", "hnsw_load_config").
+			Warnf("config exceeds the allowed bounds; the index will load, but searches and inserts may exhaust memory: %v", err)
+	}
 
 	if cfg.AllocChecker == nil {
 		// Insert paths call CheckAlloc unconditionally; a caller that does not
@@ -433,12 +447,21 @@ func New(cfg Config, uc ent.UserConfig,
 	index.multivector.Store(uc.Multivector.Enabled)
 	index.muvera.Store(uc.Multivector.MuveraEnabled())
 
+	switch cfg.DistanceProvider.Type() {
+	case "geo", "l2-squared", "cosine-dot", "manhattan", "hamming":
+		// these metrics never produce negative distances (cosine distance
+		// is 1 - dot of normalized vectors, clamped to >= 0 by import-time
+		// normalization). Dot product does not qualify: its distance is
+		// the negated dot product, which is negative for similar vectors.
+		index.distancesNonNegative = true
+	}
+
 	if uc.BQ.Enabled {
 		var err error
 		if uc.Multivector.Enabled && !uc.Multivector.MuveraEnabled() {
 			index.compressor, err = compressionhelpers.NewBQMultiCompressor(
 				index.distancerProvider, uc.VectorCacheMaxObjects, cfg.Logger, store,
-				cfg.MakeBucketOptions, cfg.AllocChecker, index.compressedBucketName(), index.vectorForID)
+				cfg.MakeBucketOptions, cfg.AllocChecker, index.compressedBucketName(), index.multiVectorForNodeID)
 		} else {
 			index.compressor, err = compressionhelpers.NewBQCompressor(
 				index.distancerProvider, uc.VectorCacheMaxObjects, cfg.Logger, store,
@@ -811,12 +834,12 @@ func (h *hnsw) docIDVectorExists(id uint64) bool {
 // Drop stops the index exactly as Shutdown does, then removes the commit log's
 // files. Dropping before stopping would leave the maintenance cycles and the
 // tombstone cleanup running against state being torn down underneath them.
-func (h *hnsw) Drop(ctx context.Context, keepFiles bool) error {
+func (h *hnsw) Drop(ctx context.Context) error {
 	if err := h.Shutdown(ctx); err != nil {
 		return errors.Wrap(err, "hnsw drop")
 	}
 
-	if err := h.commitLog.Drop(ctx, keepFiles); err != nil {
+	if err := h.commitLog.Drop(ctx); err != nil {
 		return errors.Wrap(err, "commit log drop")
 	}
 
@@ -826,10 +849,13 @@ func (h *hnsw) Drop(ctx context.Context, keepFiles bool) error {
 func (h *hnsw) Shutdown(ctx context.Context) error {
 	h.shutdownCtxCancel()
 	h.prefillWg.Wait()
+	// before the commit log shuts down, so a finishing compression can persist
+	h.compressWg.Wait()
 
 	ec := errorcompounder.New()
-	ec.AddWrapf(h.commitLog.Shutdown(ctx), "shutdown commit log")
+	// a tombstone cleanup cycle writes to the commit log, so it stops before the log closes
 	ec.AddWrapf(h.tombstoneCleanupCallbackCtrl.Unregister(ctx), "unregister tombstone cleanup cycle")
+	ec.AddWrapf(h.commitLog.Shutdown(ctx), "shutdown commit log")
 
 	// release the vectors even if the steps above failed, otherwise a failed
 	// teardown keeps the whole cache in memory
@@ -844,6 +870,11 @@ func (h *hnsw) Shutdown(ctx context.Context) error {
 func (h *hnsw) releaseVectors() error {
 	var err error
 	h.releaseVectorsOnce.Do(func() {
+		// compression holds this lock for its whole run; without waiting for
+		// it, shutdown drops the float32 cache and leaves the compressed one
+		// that compression fills afterwards
+		h.compressActionLock.RLock()
+		defer h.compressActionLock.RUnlock()
 		if h.compressed.Load() {
 			err = errors.Wrap(h.compressor.Drop(), "drop compressed store")
 		} else {
@@ -1166,7 +1197,7 @@ func (h *hnsw) Stats() (*HnswStats, error) {
 			}
 			node.Lock()
 			defer node.Unlock()
-			l := int(node.level)
+			l := node.levelNoLock()
 			if l == 0 && node.connections.Layers() == 0 {
 				return
 			}

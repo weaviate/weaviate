@@ -553,7 +553,7 @@ func TestWritesDoNotBlockWhileHashtreeInitQueued(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = s.mutableMergeObjectLSM(ctx, objects.MergeDocument{Class: class, ID: u[0], UpdateTime: t1}, idBytes)
+				_, err = s.mutableMergeObjectLSMThen(ctx, objects.MergeDocument{Class: class, ID: u[0], UpdateTime: t1}, idBytes, func(mutableMergeResult) error { return nil })
 				return err
 			},
 			survivors: map[int]int64{0: t1},

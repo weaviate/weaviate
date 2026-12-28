@@ -81,9 +81,7 @@ func TestNodesAPI_Journey(t *testing.T) {
 	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, nil,
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(testCtx()))
 
 	defer repo.Shutdown(context.Background())
@@ -229,10 +227,8 @@ func TestLazyLoadedShards(t *testing.T) {
 	mockSchemaReader.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: []*models.Class{class}}).Maybe()
 
 	// Create mock schema getter
-	mockSchema := local.NewMockSchemaReader(t)
 	mockSchemaTen := schemaUC.NewMockTenantActivator(t)
-	mockSchema.EXPECT().ReadOnlySchema().Maybe().Return(*fakeSchema.Objects)
-	mockSchema.EXPECT().ReadOnlyClass(className).Maybe().Return(class)
+	mockSchemaReader.EXPECT().ReadOnlyClass(className).Maybe().Return(class)
 	mockSchemaReader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(className string, retryIfClassNotFound bool, readFunc func(*models.Class, *sharding.State) error) error {
 		return readFunc(class, shardState)
 	}).Maybe()

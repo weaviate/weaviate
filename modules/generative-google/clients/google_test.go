@@ -27,7 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	googleparams "github.com/weaviate/weaviate/modules/generative-google/parameters"
 	"github.com/weaviate/weaviate/usecases/config"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/apikey"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/googlecommon"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -35,7 +35,7 @@ func nullLogger() logrus.FieldLogger {
 	return l
 }
 
-func TestGenerateRejectsForeignEndpoint(t *testing.T) {
+func TestGenerateRejectsUnsafeURLSettings(t *testing.T) {
 	tests := []struct {
 		name   string
 		params googleparams.Params
@@ -52,15 +52,27 @@ func TestGenerateRejectsForeignEndpoint(t *testing.T) {
 			name:   "location carrying a host",
 			params: googleparams.Params{ApiEndpoint: "us-central1-aiplatform.googleapis.com", Location: "attacker.example.com/"},
 		},
+		{
+			name:   "projectId carrying path segments",
+			params: googleparams.Params{ApiEndpoint: "us-central1-aiplatform.googleapis.com", ProjectID: "a/../../other"},
+		},
+		{
+			name:   "Vertex AI model that is a dot segment",
+			params: googleparams.Params{ApiEndpoint: "us-central1-aiplatform.googleapis.com", ProjectID: "project", Model: ".."},
+		},
+		{
+			name:   "endpointId that is a dot segment",
+			params: googleparams.Params{ApiEndpoint: "us-central1-aiplatform.googleapis.com", ProjectID: "project", EndpointID: ".."},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &google{
 				apiKey:       "apiKey",
 				httpClient:   &http.Client{},
-				googleApiKey: apikey.NewGoogleApiKey(),
+				googleApiKey: googlecommon.NewApiKey(),
 				buildUrlFn: func(useGenerativeAI bool, apiEndpoint, projectID, modelID, region, location string) string {
-					t.Fatal("must not build a request URL for a rejected endpoint")
+					t.Fatal("must not build a request URL for rejected settings")
 					return ""
 				},
 				logger: nullLogger(),
@@ -98,7 +110,7 @@ func TestGetAnswer(t *testing.T) {
 		c := &google{
 			apiKey:       "apiKey",
 			httpClient:   &http.Client{},
-			googleApiKey: apikey.NewGoogleApiKey(),
+			googleApiKey: googlecommon.NewApiKey(),
 			buildUrlFn: func(useGenerativeAI bool, apiEndpoint, projectID, modelID, region, location string) string {
 				return server.URL
 			},
@@ -131,7 +143,7 @@ func TestGetAnswer(t *testing.T) {
 		c := &google{
 			apiKey:       "apiKey",
 			httpClient:   &http.Client{},
-			googleApiKey: apikey.NewGoogleApiKey(),
+			googleApiKey: googlecommon.NewApiKey(),
 			buildUrlFn: func(useGenerativeAI bool, apiEndpoint, projectID, modelID, region, location string) string {
 				return server.URL
 			},
@@ -233,6 +245,7 @@ type testAnswerHandler struct {
 
 func (f *testAnswerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	assert.Equal(f.t, http.MethodPost, r.Method)
+	assert.Equal(f.t, "weaviate", r.Header.Get("x-goog-api-client"))
 
 	if f.answer.Error != nil && f.answer.Error.Message != "" {
 		outBytes, err := json.Marshal(f.answer)
@@ -262,4 +275,38 @@ func (f *testAnswerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func ptString(in string) *string {
 	return &in
+}
+
+func TestBuildURLEscapesPathSegments(t *testing.T) {
+	tests := []struct {
+		name            string
+		useGenerativeAI bool
+		apiEndpoint     string
+		modelID         string
+		want            string
+	}{
+		{
+			name:            "AI Studio gemini model",
+			useGenerativeAI: true,
+			modelID:         "gemini/../x?y#z",
+			want:            "https://generativelanguage.googleapis.com/v1beta/models/gemini%2F..%2Fx%3Fy%23z:generateContent",
+		},
+		{
+			name:    "Vertex AI gemini model",
+			modelID: "gemini/../x?y#z",
+			want:    "https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/publishers/google/models/gemini%2F..%2Fx%3Fy%23z:generateContent",
+		},
+		{
+			name:        "Vertex AI predict model",
+			apiEndpoint: "us-central1-aiplatform.googleapis.com",
+			modelID:     "m/../x?y#z",
+			want:        "https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/publishers/google/models/m%2F..%2Fx%3Fy%23z:predict",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := buildURL(tt.useGenerativeAI, tt.apiEndpoint, "my-project", tt.modelID, "us-central1", "us-central1")
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }

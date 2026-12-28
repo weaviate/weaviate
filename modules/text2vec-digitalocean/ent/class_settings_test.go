@@ -14,9 +14,11 @@ package ent
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
@@ -142,4 +144,51 @@ func Test_classSettings_Overrides(t *testing.T) {
 	// DigitalOcean's /v1/embeddings does not support the "dimensions" field,
 	// so Dimensions() is hardwired to nil even when the user sets it.
 	assert.Nil(t, cs.Dimensions())
+}
+
+func Test_classSettings_ModelFromEnv(t *testing.T) {
+	class := &models.Class{
+		Class:      "Test",
+		Properties: []*models.Property{{DataType: []string{schema.DataTypeText.String()}, Name: "text"}},
+	}
+	tests := []struct {
+		name       string
+		cfg        map[string]any
+		envModel   *string
+		wantModel  string
+		wantErrMsg string
+	}{
+		{name: "env unset", cfg: map[string]any{}, wantModel: "", wantErrMsg: "model must be set"},
+		{name: "env empty", cfg: map[string]any{}, envModel: ptr(""), wantModel: "", wantErrMsg: "model must be set"},
+		{name: "env set", cfg: map[string]any{}, envModel: ptr("qwen3-embedding-0.6b"), wantModel: "qwen3-embedding-0.6b"},
+		{name: "env model not available", cfg: map[string]any{}, envModel: ptr("made-up-model"), wantModel: "made-up-model", wantErrMsg: `model "made-up-model" is not available`},
+		{name: "collection model wins over env", cfg: map[string]any{"model": "all-mini-lm-l6-v2"}, envModel: ptr("qwen3-embedding-0.6b"), wantModel: "all-mini-lm-l6-v2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DIGITALOCEAN_APIKEY", "dop_v1_test")
+			if tt.envModel != nil {
+				t.Setenv("DIGITALOCEAN_TEXT2VEC_DEFAULT_MODEL", *tt.envModel)
+			} else {
+				t.Setenv("DIGITALOCEAN_TEXT2VEC_DEFAULT_MODEL", "")
+				require.NoError(t, os.Unsetenv("DIGITALOCEAN_TEXT2VEC_DEFAULT_MODEL"))
+			}
+			prev := DefaultModelLister
+			DefaultModelLister = &fakeModelLister{models: []string{"qwen3-embedding-0.6b", "all-mini-lm-l6-v2"}}
+			t.Cleanup(func() { DefaultModelLister = prev })
+
+			cs := NewClassSettings(fakeClassConfig{classConfig: tt.cfg})
+			assert.Equal(t, tt.wantModel, cs.Model())
+			err := cs.Validate(context.Background(), class)
+			if tt.wantErrMsg == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, tt.wantErrMsg)
+			}
+		})
+	}
+}
+
+func ptr[T any](v T) *T {
+	return &v
 }

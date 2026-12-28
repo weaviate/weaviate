@@ -88,7 +88,7 @@ func (db *DB) ReplicateObject(ctx context.Context, class,
 		return *resp
 	}
 
-	index, pr := db.replicatedIndex(class)
+	index, pr := db.replicatedIndex(ctx, class)
 	if pr != nil {
 		return *pr
 	}
@@ -103,7 +103,7 @@ func (db *DB) ReplicateObjects(ctx context.Context, class,
 		return *resp
 	}
 
-	index, pr := db.replicatedIndex(class)
+	index, pr := db.replicatedIndex(ctx, class)
 	if pr != nil {
 		return *pr
 	}
@@ -119,7 +119,7 @@ func (db *DB) ReplicateUpdate(ctx context.Context, class,
 		return *resp
 	}
 
-	index, pr := db.replicatedIndex(class)
+	index, pr := db.replicatedIndex(ctx, class)
 	if pr != nil {
 		return *pr
 	}
@@ -135,7 +135,7 @@ func (db *DB) ReplicateDeletion(ctx context.Context, class,
 		return *resp
 	}
 
-	index, pr := db.replicatedIndex(class)
+	index, pr := db.replicatedIndex(ctx, class)
 	if pr != nil {
 		return *pr
 	}
@@ -150,7 +150,7 @@ func (db *DB) ReplicateDeletions(ctx context.Context, class,
 		return *resp
 	}
 
-	index, pr := db.replicatedIndex(class)
+	index, pr := db.replicatedIndex(ctx, class)
 	if pr != nil {
 		return *pr
 	}
@@ -166,7 +166,7 @@ func (db *DB) ReplicateReferences(ctx context.Context, class,
 		return *resp
 	}
 
-	index, pr := db.replicatedIndex(class)
+	index, pr := db.replicatedIndex(ctx, class)
 	if pr != nil {
 		return *pr
 	}
@@ -175,39 +175,39 @@ func (db *DB) ReplicateReferences(ctx context.Context, class,
 }
 
 func (db *DB) OverwriteObjects(ctx context.Context, className, shard string, vobjects []*objects.VObject) ([]types.RepairResponse, error) {
-	index, pr := db.replicatedIndex(className)
+	index, pr := db.replicatedIndex(ctx, className)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
 	return index.OverwriteObjects(ctx, shard, vobjects)
 }
 
-func (db *DB) FetchObject(ctx context.Context, className, shardName string, id strfmt.UUID) (replica.Replica, error) {
-	index, pr := db.replicatedIndex(className)
+func (db *DB) FetchObject(ctx context.Context, className, shardName string, id strfmt.UUID, schemaVersion uint64) (replica.Replica, error) {
+	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
 	if pr != nil {
 		return replica.Replica{}, pr.FirstError()
 	}
 	return index.FetchObject(ctx, shardName, id)
 }
 
-func (db *DB) FetchObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID) ([]replica.Replica, error) {
-	index, pr := db.replicatedIndex(className)
+func (db *DB) FetchObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID, schemaVersion uint64) ([]replica.Replica, error) {
+	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
 	return index.FetchObjects(ctx, shardName, ids)
 }
 
-func (db *DB) DigestObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID) (result []types.RepairResponse, err error) {
-	index, pr := db.replicatedIndex(className)
+func (db *DB) DigestObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID, schemaVersion uint64) (result []types.RepairResponse, err error) {
+	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
 	return index.DigestObjects(ctx, shardName, ids)
 }
 
-func (db *DB) DigestObjectsInRange(ctx context.Context, className, shardName string, initialUUID, finalUUID strfmt.UUID, limit int) (result []types.RepairDigest, err error) {
-	index, pr := db.replicatedIndex(className)
+func (db *DB) DigestObjectsInRange(ctx context.Context, className, shardName string, initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64) (result []types.RepairDigest, err error) {
+	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
@@ -215,7 +215,7 @@ func (db *DB) DigestObjectsInRange(ctx context.Context, className, shardName str
 }
 
 func (db *DB) CompareDigests(ctx context.Context, className, shardName string, digests []types.RepairDigest) ([]types.RepairDigest, error) {
-	index, pr := db.replicatedIndex(className)
+	index, pr := db.replicatedIndex(ctx, className)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
@@ -223,7 +223,7 @@ func (db *DB) CompareDigests(ctx context.Context, className, shardName string, d
 }
 
 func (db *DB) HashTreeLevel(ctx context.Context, className, shardName string, level int, discriminant *hashtree.Bitset) (digests []hashtree.Digest, err error) {
-	index, pr := db.replicatedIndex(className)
+	index, pr := db.replicatedIndex(ctx, className)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
@@ -231,7 +231,7 @@ func (db *DB) HashTreeLevel(ctx context.Context, className, shardName string, le
 }
 
 func (db *DB) CompareHashTreeRoots(ctx context.Context, className string, roots map[string]hashtree.Digest) ([]string, error) {
-	index, pr := db.replicatedIndex(className)
+	index, pr := db.replicatedIndex(ctx, className)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
@@ -239,7 +239,7 @@ func (db *DB) CompareHashTreeRoots(ctx context.Context, className string, roots 
 }
 
 func (db *DB) CountObjects(ctx context.Context, indexName string, shardName string) (int, error) {
-	index, pr := db.replicatedIndex(indexName)
+	index, pr := db.replicatedIndex(ctx, indexName)
 	if pr != nil {
 		return 0, pr.FirstError()
 	}
@@ -249,7 +249,7 @@ func (db *DB) CountObjects(ctx context.Context, indexName string, shardName stri
 func (db *DB) FindUUIDs(ctx context.Context, indexName, shardName string,
 	f *filters.LocalFilter, limit int,
 ) ([]strfmt.UUID, error) {
-	index, pr := db.replicatedIndex(indexName)
+	index, pr := db.replicatedIndex(ctx, indexName)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
@@ -257,7 +257,7 @@ func (db *DB) FindUUIDs(ctx context.Context, indexName, shardName string,
 }
 
 func (db *DB) CreateAsyncCheckpoint(ctx context.Context, className string, shardNames []string, cutoffMs int64, createdAt time.Time) error {
-	index, pr := db.replicatedIndex(className)
+	index, pr := db.replicatedIndex(ctx, className)
 	if pr != nil {
 		return pr.FirstError()
 	}
@@ -265,7 +265,7 @@ func (db *DB) CreateAsyncCheckpoint(ctx context.Context, className string, shard
 }
 
 func (db *DB) DeleteAsyncCheckpoint(ctx context.Context, className string, shardNames []string) error {
-	index, pr := db.replicatedIndex(className)
+	index, pr := db.replicatedIndex(ctx, className)
 	if pr != nil {
 		return pr.FirstError()
 	}
@@ -273,7 +273,7 @@ func (db *DB) DeleteAsyncCheckpoint(ctx context.Context, className string, shard
 }
 
 func (db *DB) GetAsyncCheckpointStatus(ctx context.Context, className string, shardNames []string) (map[string]replica.AsyncCheckpointShardStatus, error) {
-	index, pr := db.replicatedIndex(className)
+	index, pr := db.replicatedIndex(ctx, className)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
@@ -282,7 +282,7 @@ func (db *DB) GetAsyncCheckpointStatus(ctx context.Context, className string, sh
 }
 
 func (db *DB) CreateAsyncCheckpoints(ctx context.Context, className string, cutoffMs int64, shards []string) error {
-	index, pr := db.replicatedIndex(className)
+	index, pr := db.replicatedIndex(ctx, className)
 	if pr != nil {
 		return pr.FirstError()
 	}
@@ -290,7 +290,7 @@ func (db *DB) CreateAsyncCheckpoints(ctx context.Context, className string, cuto
 }
 
 func (db *DB) DeleteAsyncCheckpoints(ctx context.Context, className string, shards []string) error {
-	index, pr := db.replicatedIndex(className)
+	index, pr := db.replicatedIndex(ctx, className)
 	if pr != nil {
 		return pr.FirstError()
 	}
@@ -298,7 +298,7 @@ func (db *DB) DeleteAsyncCheckpoints(ctx context.Context, className string, shar
 }
 
 func (db *DB) GetAsyncCheckpointNodeStatuses(ctx context.Context, className string, shards []string) (map[string][]replica.AsyncCheckpointNodeStatus, error) {
-	index, pr := db.replicatedIndex(className)
+	index, pr := db.replicatedIndex(ctx, className)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
@@ -308,7 +308,7 @@ func (db *DB) GetAsyncCheckpointNodeStatuses(ctx context.Context, className stri
 func (db *DB) CommitReplication(ctx context.Context,
 	class, shard, requestID string,
 ) any {
-	index, pr := db.replicatedIndex(class)
+	index, pr := db.replicatedIndex(ctx, class)
 	if pr != nil {
 		return *pr
 	}
@@ -319,7 +319,7 @@ func (db *DB) CommitReplication(ctx context.Context,
 func (db *DB) AbortReplication(ctx context.Context,
 	class, shard, requestID string,
 ) any {
-	index, pr := db.replicatedIndex(class)
+	index, pr := db.replicatedIndex(ctx, class)
 	if pr != nil {
 		return *pr
 	}
@@ -327,19 +327,39 @@ func (db *DB) AbortReplication(ctx context.Context,
 	return index.AbortReplication(ctx, shard, requestID)
 }
 
-func (db *DB) replicatedIndex(name string) (idx *Index, resp *replica.SimpleResponse) {
+func (db *DB) replicatedIndex(ctx context.Context, name string) (idx *Index, resp *replica.SimpleResponse) {
+	return db.replicaIndex(name, func() (*Index, error) {
+		return db.indexForRead(ctx, schema.ClassName(name))
+	})
+}
+
+// replicatedIndexForRead is replicatedIndex for a read another node sent: it
+// looks the index up as indexForSchemaVersion does.
+func (db *DB) replicatedIndexForRead(ctx context.Context, name string, schemaVersion uint64) (*Index, *replica.SimpleResponse) {
+	return db.replicaIndex(name, func() (*Index, error) {
+		return db.indexForSchemaVersion(ctx, schema.ClassName(name), schemaVersion)
+	})
+}
+
+func (db *DB) replicaIndex(name string, lookup func() (*Index, error)) (*Index, *replica.SimpleResponse) {
 	if !db.StartupComplete() {
 		return nil, &replica.SimpleResponse{Errors: []replicaerrors.Error{
 			*replicaerrors.NewError(replicaerrors.StatusNotReady, name),
 		}}
 	}
 
-	if idx = db.GetIndex(schema.ClassName(name)); idx == nil {
+	idx, err := lookup()
+	if err != nil {
+		return nil, &replica.SimpleResponse{Errors: []replicaerrors.Error{{
+			Code: replicaerrors.StatusPreconditionFailed, Msg: err.Error(), Err: err,
+		}}}
+	}
+	if idx == nil {
 		return nil, &replica.SimpleResponse{Errors: []replicaerrors.Error{
 			*replicaerrors.NewError(replicaerrors.StatusClassNotFound, name),
 		}}
 	}
-	return idx, resp
+	return idx, nil
 }
 
 func (db *DB) waitForSchemaVersionForIndexWrite(ctx context.Context, schemaVersion uint64) *replica.SimpleResponse {
@@ -440,7 +460,9 @@ func (i *Index) CommitReplication(ctx context.Context, shard, requestID string) 
 	i.backupLock.RLock(shard)
 	defer i.backupLock.RUnlock(shard)
 
-	return localShard.commitReplication(ctx, requestID)
+	resp := localShard.commitReplication(ctx, requestID)
+	i.recordReplicatedDeletions(localShard, resp)
+	return resp
 }
 
 // AbortReplication drops the task a prepare left on the shard, reading the
@@ -465,6 +487,7 @@ func (i *Index) AbortReplication(ctx context.Context, shard, requestID string) a
 func (i *Index) IncomingFilePutter(ctx context.Context, shardName,
 	filePath string,
 ) (io.WriteCloser, error) {
+	ctx = withBackgroundShardAccess(ctx)
 	shard, release, err := i.GetShard(ctx, shardName)
 	if err != nil {
 		return nil, fmt.Errorf("incoming file putter get shard %s err: %w", shardName, err)
@@ -678,6 +701,7 @@ func (i *Index) IncomingAddAsyncReplicationTargetNode(
 	shardName string,
 	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
 ) error {
+	ctx = withBackgroundShardAccess(ctx)
 	shard, release, err := i.GetShard(ctx, shardName)
 	if err != nil {
 		return fmt.Errorf("incoming add async replication get shard %s err: %w", shardName, err)
@@ -699,6 +723,7 @@ func (i *Index) IncomingRemoveAsyncReplicationTargetNode(ctx context.Context,
 	shardName string,
 	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
 ) error {
+	ctx = withBackgroundShardAccess(ctx)
 	shard, release, err := i.GetShard(ctx, shardName)
 	if err != nil {
 		return fmt.Errorf("incoming remove async replication get shard %s err: %w", shardName, err)
@@ -716,6 +741,7 @@ func (i *Index) IncomingRemoveAsyncReplicationTargetNode(ctx context.Context,
 func (i *Index) IncomingRemoveAllAsyncReplicationTargetNodes(ctx context.Context,
 	shardName string,
 ) error {
+	ctx = withBackgroundShardAccess(ctx)
 	shard, release, err := i.GetShard(ctx, shardName)
 	if err != nil {
 		return fmt.Errorf("incoming remove all async replication get shard %s err: %w", shardName, err)
@@ -753,6 +779,8 @@ func (s *Shard) filePutter(ctx context.Context,
 func (idx *Index) OverwriteObjects(ctx context.Context,
 	shard string, updates []*objects.VObject,
 ) ([]types.RepairResponse, error) {
+	ctx = withReplicaRepair(ctx)
+
 	// Never load from a repair write: a cold replica is activated by real
 	// traffic, not by async replication or read repair.
 	s, release, err := idx.getLoadedShard(shard)
@@ -770,6 +798,7 @@ func (idx *Index) OverwriteObjects(ctx context.Context,
 	}
 
 	var result []types.RepairResponse
+	applied := 0
 
 	updateBatch := make([]*storobj.Object, 0, len(updates))
 
@@ -817,13 +846,13 @@ func (idx *Index) OverwriteObjects(ctx context.Context,
 		localObj, err := s.ObjectDigestErrDeleted(ctx, id)
 		if err == nil {
 			currUpdateTime = localObj.UpdateTime
-		} else if errors.Is(err, lsmkv.Deleted) {
+		} else if lsmkv.IsDeleted(err) {
 			locallyDeleted = true
 			var errDeleted lsmkv.ErrDeleted
 			if errors.As(err, &errDeleted) {
 				currUpdateTime = errDeleted.DeletionTime().UnixMilli()
 			} // otherwise an unknown deletion time
-		} else if !errors.Is(err, lsmkv.NotFound) {
+		} else if !lsmkv.IsNotFound(err) {
 			result = append(result, types.RepairResponse{
 				ID:  id.String(),
 				Err: err.Error(),
@@ -890,6 +919,8 @@ func (idx *Index) OverwriteObjects(ctx context.Context,
 					Err: fmt.Sprintf("overwrite deleted object: %v", err),
 				}
 				result = append(result, r)
+			} else {
+				applied++
 			}
 			continue
 		}
@@ -908,11 +939,13 @@ func (idx *Index) OverwriteObjects(ctx context.Context,
 
 	if len(updateBatch) > 0 {
 		errs := s.PutObjectBatch(ctx, updateBatch)
+		applied += len(updateBatch)
 		if len(errs) != 0 {
 			for i := range errs {
 				id := updateBatch[i].ID()
 				err := errs[i]
 				if err != nil {
+					applied--
 					r := types.RepairResponse{
 						ID:  id.String(),
 						Err: fmt.Sprintf("overwrite stale object: %v", err),
@@ -921,6 +954,11 @@ func (idx *Index) OverwriteObjects(ctx context.Context,
 				}
 			}
 		}
+	}
+
+	// Only a repair that changed data counts as access; comparing alone does not.
+	if applied > 0 {
+		idx.recordShardAccess(ctx, s)
 	}
 
 	return result, nil
@@ -945,13 +983,27 @@ type ChangeLogReplayEntry struct {
 type changeLogReplayCtxKey struct{}
 
 // withChangeLogReplay marks a write as change-log replay so putObjectLSM/DeleteObject
-// drop it when the local object is newer (atomic under the docIdLock).
+// drop it when the local object is newer (atomic under the docIdLock), and
+// PutObjectBatch skips the object cap.
 func withChangeLogReplay(ctx context.Context) context.Context {
 	return context.WithValue(ctx, changeLogReplayCtxKey{}, true)
 }
 
 func fromChangeLogReplay(ctx context.Context) bool {
 	v, _ := ctx.Value(changeLogReplayCtxKey{}).(bool)
+	return v
+}
+
+type replicaRepairCtxKey struct{}
+
+// withReplicaRepair marks a write as replica repair so PutObjectBatch skips the
+// object cap.
+func withReplicaRepair(ctx context.Context) context.Context {
+	return context.WithValue(ctx, replicaRepairCtxKey{}, true)
+}
+
+func fromReplicaRepair(ctx context.Context) bool {
+	v, _ := ctx.Value(replicaRepairCtxKey{}).(bool)
 	return v
 }
 
@@ -1029,7 +1081,9 @@ func (idx *Index) OverwriteObjectsFromChangeLog(
 			continue
 		}
 
-		decoded, err := storobj.FromBinaryNetwork(u.Payload)
+		// The payload is the source's disk encoding, whose class name is empty
+		// when the source runs with SkipWriteClassNameOnDisk.
+		decoded, err := storobj.FromBinaryDisk(u.Payload, idx.Config.ClassName.String())
 		if err != nil {
 			// Flush first so entries before the failure are durable on retry.
 			if flushErr := flushPending(); flushErr != nil {

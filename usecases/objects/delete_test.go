@@ -26,6 +26,7 @@ import (
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
 func Test_DeleteObjectsWithSameId(t *testing.T) {
@@ -74,6 +75,7 @@ func Test_DeleteObject(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			manager, repo, _, smanager := newDeleteDependency()
 			smanager.ClassVersion = classVersion
+			smanager.GetSchemaResponse = schemaWithClasses(cls)
 			repo.On("DeleteObject", cls, id, mock.Anything).Return(tt.repoErr).Once()
 
 			err := manager.DeleteObject(context.Background(), nil, cls, id, nil, "")
@@ -109,6 +111,7 @@ func TestDeleteObject_RbacResolveAlias(t *testing.T) {
 	// what returned from `resolveAlias`, so that we can confirm, resolveAlias
 	// always happens before rbac authorize.
 	schema.resolveAliasTo = class
+	schema.GetSchemaResponse = schemaWithClasses(class)
 
 	err := manager.DeleteObject(ctx, nil, alias, id, nil, "")
 	require.NoError(t, err)
@@ -139,6 +142,6 @@ func newDeleteDependency() (*Manager, *fakeObjectFinder, *mocks.FakeAuthorizer, 
 		vectorRepo,
 		getFakeModulesProvider(),
 		new(fakeMetrics), nil,
-		NewAutoSchemaManager(new(fakeSchemaManager), vectorRepo, new(config.WeaviateConfig), logger, prometheus.NewPedanticRegistry()))
+		NewAutoSchemaManager(new(fakeSchemaManager), vectorRepo, new(config.WeaviateConfig), logger, prometheus.NewPedanticRegistry()), namespacing.Disabled)
 	return manager, vectorRepo, authorizer, smanager
 }

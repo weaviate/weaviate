@@ -13,10 +13,10 @@ package lsmkv
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/weaviate/sroar"
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bloomhash"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	"github.com/weaviate/weaviate/entities/concurrency"
 	"github.com/weaviate/weaviate/entities/inverted"
@@ -177,7 +177,7 @@ func (b *Bucket) roaringSetGetFromConsistentView(
 	for i := 0; i < count; i++ {
 		layer, err := mts[i].roaringSetGet(key)
 		if err != nil {
-			if !errors.Is(err, lsmkv.NotFound) {
+			if !lsmkv.IsNotFound(err) {
 				return nil, noopRelease, err
 			}
 			continue
@@ -185,21 +185,33 @@ func (b *Bucket) roaringSetGetFromConsistentView(
 		layers[found] = layer
 		found++
 	}
-	return b.roaringSetGetWithLayers(view.Disk, key, mergeConc, layers[:found])
+	var h inverted.BloomHash
+	if len(view.Disk) > 0 {
+		h = bloomhash.Sum(key)
+	}
+	bm, release, err := b.roaringSetGetWithLayers(view.Disk, key, h, mergeConc, layers[:found])
+	if err == nil && bm == nil {
+		return sroar.NewBitmap(), noopRelease, nil
+	}
+	return bm, release, err
 }
 
 // roaringSetGetWithLayers folds key's disk row with the memtable layers the
-// caller already read.
+// caller already read. It returns a nil bitmap when no segment and no layer
+// holds key. h must be bloomhash.Sum(key), and is not read when segments is empty.
 //
 // layers must be oldest first, flushing before active: the merger replays each
 // layer's deletions before its additions, so a document deleted while flushing
 // and re-added in the active memtable survives only in that order.
 func (b *Bucket) roaringSetGetWithLayers(
-	segments []Segment, key []byte, mergeConc int, layers []roaringset.BitmapLayer,
+	segments []Segment, key []byte, h inverted.BloomHash, mergeConc int, layers []roaringset.BitmapLayer,
 ) (*sroar.Bitmap, func(), error) {
-	diskBM, diskRelease, err := b.disk.roaringSetGet(key, segments, mergeConc)
+	diskBM, diskRelease, err := b.disk.roaringSetGet(key, h, segments, mergeConc)
 	if err != nil {
 		return nil, noopRelease, err
+	}
+	if diskBM == nil && len(layers) == 0 {
+		return nil, noopRelease, nil
 	}
 	merger := roaringset.NewLayerMerger(diskBM, false, mergeConc)
 	for _, layer := range layers {
@@ -403,6 +415,8 @@ const BatchReaderWindowBytes = 8 << 20
 // memtable holds nothing": the disk row is then served with that memtable's
 // deletions unapplied, and a ContainsAny returns a deleted document.
 //
+// Hashes attached to keys must come from bloomhash.Sum, or Next reads held keys as absent.
+//
 // The view it was narrowed from must carry its Bucket, and this panics rather
 // than erroring if it does not.
 // No producer builds one that way, and the sibling read paths on this bucket
@@ -457,7 +471,8 @@ func (r *RoaringSetBatchReader) Len() int { return r.keys.Len() }
 
 // Next reads the batch's next row under the held view. On error it returns no
 // release; the row it does return is the caller's to mutate, as RoaringSetGet's
-// is. Calling it more than Len times is a caller error.
+// is. A nil row means the key has no row, and its release may be skipped.
+// Calling it more than Len times is a caller error.
 //
 // A call that fills a window is uninterruptible, so a cancelled caller stops
 // at the next Next rather than mid-window.
@@ -488,8 +503,17 @@ func (r *RoaringSetBatchReader) Next(mergeConc int) (*sroar.Bitmap, func(), erro
 		// stays live until the next fill.
 		w.layer[at] = roaringset.BitmapLayer{}
 	}
+	key := r.keys.At(r.pos)
+	// Without segments no bloom filter reads h, and HashAt would hash every key.
+	var h inverted.BloomHash
+	if len(r.segments) > 0 {
+		var ok bool
+		if h, ok = r.keys.HashAt(r.pos); !ok {
+			h = bloomhash.Sum(key)
+		}
+	}
 	bm, release, err := r.bucket.roaringSetGetWithLayers(
-		r.segments, r.keys.At(r.pos), mergeConc, layers[:found])
+		r.segments, key, h, mergeConc, layers[:found])
 	if err != nil {
 		// This key's slots were already emptied above; collapsing the window
 		// forces a refill on retry instead of folding the disk row alone.

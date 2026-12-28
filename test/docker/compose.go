@@ -58,8 +58,11 @@ import (
 	modqnaopenai "github.com/weaviate/weaviate/modules/qna-openai"
 	modrerankercohere "github.com/weaviate/weaviate/modules/reranker-cohere"
 	modrerankercontextualai "github.com/weaviate/weaviate/modules/reranker-contextualai"
+	modrerankerdigitalocean "github.com/weaviate/weaviate/modules/reranker-digitalocean"
 	modrerankerjinaai "github.com/weaviate/weaviate/modules/reranker-jinaai"
 	modrerankernvidia "github.com/weaviate/weaviate/modules/reranker-nvidia"
+	modrerankeropenai "github.com/weaviate/weaviate/modules/reranker-openai"
+	modrerankertypesafeai "github.com/weaviate/weaviate/modules/reranker-typesafeai"
 	modrerankervoyageai "github.com/weaviate/weaviate/modules/reranker-voyageai"
 	modtext2colbertjinaai "github.com/weaviate/weaviate/modules/text2multivec-jinaai"
 	modaws "github.com/weaviate/weaviate/modules/text2vec-aws"
@@ -109,6 +112,9 @@ const (
 	Ref2VecCentroid = "ref2vec-centroid"
 )
 
+// TestWeaviateLicenseKey is a well-formed test key; Weaviate only form-checks it.
+const TestWeaviateLicenseKey = "wv8.lic_01ARZ3NDEKTSV4RRFFQ69G5FAV.AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+
 type Compose struct {
 	netOctet                    int // second octet of this cluster's subnet, set in Start
 	enableModules               []string
@@ -131,11 +137,12 @@ type Compose struct {
 	withQnATransformers         bool
 	withWeaviateExposeGRPCPort  bool
 	withWeaviateExposeDebugPort bool
+	withWeaviateExposeRaftPorts bool
+	withWeaviateTmpfsData       bool
 	withSecondWeaviate          bool
 	withWeaviateCluster         bool
 	withWeaviateClusterSize     int
 
-	withWeaviateAuth               bool
 	withWeaviateBasicAuth          bool
 	withWeaviateBasicAuthUsername  string
 	withWeaviateBasicAuthPassword  string
@@ -145,6 +152,8 @@ type Compose struct {
 	weaviateAdminlistReadOnlyUsers []string
 	withWeaviateDbUsers            bool
 	withWeaviateNamespaces         bool
+	withLicenseKeyFile             bool
+	licenseKey                     string
 	withWeaviateRbac               bool
 	weaviateRbacRoots              []string
 	weaviateRbacRootGroups         []string
@@ -167,6 +176,7 @@ type Compose struct {
 	removeEnvs                     map[string]struct{}
 	weaviateFiles                  []testcontainers.ContainerFile
 	weaviateHostGateway            bool
+	weaviateDataVolumes            bool
 }
 
 func New() *Compose {
@@ -457,6 +467,12 @@ func (d *Compose) WithRerankerNvidia(apiKey string) *Compose {
 	return d
 }
 
+func (d *Compose) WithRerankerDigitalOcean(apiKey string) *Compose {
+	d.weaviateEnvs["DIGITALOCEAN_APIKEY"] = apiKey
+	d.enableModules = append(d.enableModules, modrerankerdigitalocean.Name)
+	return d
+}
+
 func (d *Compose) WithText2VecNvidia(apiKey string) *Compose {
 	d.weaviateEnvs["NVIDIA_APIKEY"] = apiKey
 	d.enableModules = append(d.enableModules, modnvidia.Name)
@@ -541,6 +557,19 @@ func (d *Compose) WithRerankerCohere(apiKey string) *Compose {
 	return d
 }
 
+func (d *Compose) WithRerankerTypeSafeAI(apiKey string) *Compose {
+	d.weaviateEnvs["TYPESAFEAI_APIKEY"] = apiKey
+	d.enableModules = append(d.enableModules, modrerankertypesafeai.Name)
+	return d
+}
+
+func (d *Compose) WithRerankerOpenAI(apiKey, organization string) *Compose {
+	d.weaviateEnvs["OPENAI_APIKEY"] = apiKey
+	d.weaviateEnvs["OPENAI_ORGANIZATION"] = organization
+	d.enableModules = append(d.enableModules, modrerankeropenai.Name)
+	return d
+}
+
 func (d *Compose) WithRerankerVoyageAI() *Compose {
 	d.enableModules = append(d.enableModules, modrerankervoyageai.Name)
 	return d
@@ -587,6 +616,14 @@ func (d *Compose) WithWeaviateExposeGRPCPort() *Compose {
 	return d
 }
 
+// WithWeaviateExposeRaftPorts publishes the Raft TCP port (8300) and the Raft
+// gRPC port (8301) of every Weaviate node, so a test can connect to them from
+// the host.
+func (d *Compose) WithWeaviateExposeRaftPorts() *Compose {
+	d.withWeaviateExposeRaftPorts = true
+	return d
+}
+
 func (d *Compose) WithMCP() *Compose {
 	d.WithWeaviateEnv("MCP_SERVER_ENABLED", "true")
 	d.WithWeaviateEnv("MCP_SERVER_WRITE_ACCESS_ENABLED", "true")
@@ -603,9 +640,23 @@ func (d *Compose) WithMCPConfigFile(hostPath, containerPath string) *Compose {
 	return d
 }
 
+// WithWeaviateLicense sets LICENSE_KEY so Weaviate-licensed (wl/) features start.
+func (d *Compose) WithWeaviateLicense() *Compose {
+	return d.WithWeaviateEnv("LICENSE_KEY", TestWeaviateLicenseKey)
+}
+
 func (d *Compose) WithWeaviateWithDebugPort() *Compose {
-	d.With1NodeCluster()
+	// Default to 1 node only if no size was set, else this clobbers WithWeaviateCluster(N).
+	if !d.withWeaviateCluster {
+		d.With1NodeCluster()
+	}
 	d.withWeaviateExposeDebugPort = true
+	return d
+}
+
+// WithWeaviateTmpfsData mounts /data as tmpfs (wiped on stop): rm-while-running races open-fd writes that recreate files before SIGKILL.
+func (d *Compose) WithWeaviateTmpfsData() *Compose {
+	d.withWeaviateTmpfsData = true
 	return d
 }
 
@@ -629,11 +680,6 @@ func (d *Compose) WithWeaviateBasicAuth(username, password string) *Compose {
 	d.withWeaviateBasicAuthUsername = username
 	d.withWeaviateBasicAuthPassword = password
 	return d
-}
-
-func (d *Compose) WithWeaviateAuth() *Compose {
-	d.withWeaviateAuth = true
-	return d.With1NodeCluster()
 }
 
 func (d *Compose) WithAdminListAdmins(users ...string) *Compose {
@@ -661,6 +707,15 @@ func (d *Compose) WithWeaviateEnv(name, value string) *Compose {
 // container Stop/Start, so it works with the restart-based tests.
 func (d *Compose) WithWeaviateHostGateway() *Compose {
 	d.weaviateHostGateway = true
+	return d
+}
+
+// WithWeaviateDataVolumes mounts a named volume per Weaviate node at its data
+// directory, so ReplaceNodeWithEnv can start a new container on the old data.
+// When startCluster retries a node start, the retry mounts the volume the
+// failed attempt wrote to.
+func (d *Compose) WithWeaviateDataVolumes() *Compose {
+	d.weaviateDataVolumes = true
 	return d
 }
 
@@ -720,10 +775,35 @@ func (d *Compose) WithDbUsers() *Compose {
 // disables GraphQL, which Config.Validate requires whenever namespaces are on.
 // Config.Validate also requires RBAC on namespace-enabled clusters, so callers
 // that need a bootable NS cluster must pair this with WithRBAC()/WithRbacRoots().
-// This helper does not auto-enable RBAC.
+// This helper does not auto-enable RBAC. Each node gets the key in
+// WEAVIATE_LICENSE_KEY as LICENSE_KEY unless the test sets its own, and Start
+// fails if WEAVIATE_LICENSE_KEY is unset.
 func (d *Compose) WithNamespaces() *Compose {
 	d.withWeaviateNamespaces = true
 	return d
+}
+
+// WithLicenseKeyFile gives each node the key in WEAVIATE_LICENSE_KEY through
+// LICENSE_KEY_FILE instead of LICENSE_KEY. SetLicenseKeyFileAt replaces the key a node reads
+// when it next restarts.
+func (d *Compose) WithLicenseKeyFile() *Compose {
+	d.withLicenseKeyFile = true
+	d.weaviateEnvs["LICENSE_KEY_FILE"] = licenseKeyFilePath
+	return d
+}
+
+// containerFiles returns the files startWeaviate copies into a node. The
+// license key file gets a new reader per call, because testcontainers drains
+// a reader on the first copy and a retried or second node would get no key.
+func (d *Compose) containerFiles() []testcontainers.ContainerFile {
+	if !d.withLicenseKeyFile {
+		return d.weaviateFiles
+	}
+	return append(slices.Clone(d.weaviateFiles), testcontainers.ContainerFile{
+		Reader:            strings.NewReader(d.licenseKey),
+		ContainerFilePath: licenseKeyFilePath,
+		FileMode:          0o644,
+	})
 }
 
 func (d *Compose) WithRbacRoots(usernames ...string) *Compose {
@@ -771,6 +851,15 @@ func (d *Compose) WithAutoschema() *Compose {
 }
 
 func (d *Compose) Start(ctx context.Context) (*DockerCompose, error) {
+	// Read the license key before anything starts, so a missing key leaves no
+	// network behind.
+	if d.withWeaviateNamespaces || d.withLicenseKeyFile {
+		key, err := LicenseKey()
+		if err != nil {
+			return nil, err
+		}
+		d.licenseKey = key
+	}
 	// Telemetry is off by default so nothing reaches the real endpoint. Setting
 	// TELEMETRY_URL opts in and redirects every payload to that sink. An explicit
 	// DISABLE_TELEMETRY (either value) always wins.
@@ -1031,7 +1120,7 @@ func (d *Compose) Start(ctx context.Context) (*DockerCompose, error) {
 				containers = append(containers, c)
 			}
 		}
-		return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers}, err
+		return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes}, err
 	}
 
 	if d.withSecondWeaviate {
@@ -1049,17 +1138,17 @@ func (d *Compose) Start(ctx context.Context) (*DockerCompose, error) {
 		delete(secondWeaviateSettings, "RAFT_PORT")
 		delete(secondWeaviateSettings, "RAFT_INTERNAL_PORT")
 		delete(secondWeaviateSettings, "RAFT_JOIN")
-		container, err := startWeaviate(ctx, d.enableModules, envSettings, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, "/v1/.well-known/ready", d.weaviateFiles, d.weaviateHostGateway)
+		container, err := startWeaviate(ctx, d.enableModules, envSettings, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, d.withWeaviateExposeRaftPorts, d.withWeaviateTmpfsData, "/v1/.well-known/ready", d.containerFiles(), d.weaviateHostGateway, d.weaviateDataVolumes)
 		if err != nil {
 			return nil, errors.Wrapf(err, "start %s", hostname)
 		}
 		containers = append(containers, container)
 		if err != nil {
-			return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers}, errors.Wrapf(err, "start %s", hostname)
+			return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes}, errors.Wrapf(err, "start %s", hostname)
 		}
 	}
 
-	return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers}, nil
+	return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes}, nil
 }
 
 func (d *Compose) With1NodeCluster() *Compose {
@@ -1077,7 +1166,7 @@ func (d *Compose) With3NodeCluster() *Compose {
 
 func (d *Compose) startCluster(ctx context.Context, size int, settings map[string]string) ([]*DockerContainer, error) {
 	if size == 0 || size > 3 {
-		return nil, nil
+		return nil, fmt.Errorf("weaviate cluster of %d nodes not supported, 1 to 3", size)
 	}
 	for k, v := range d.weaviateEnvs {
 		settings[k] = v
@@ -1105,15 +1194,6 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 	if d.withWeaviateBasicAuth {
 		settings["CLUSTER_BASIC_AUTH_USERNAME"] = d.withWeaviateBasicAuthUsername
 		settings["CLUSTER_BASIC_AUTH_PASSWORD"] = d.withWeaviateBasicAuthPassword
-	}
-	if d.withWeaviateAuth {
-		settings["AUTHENTICATION_OIDC_ENABLED"] = "true"
-		settings["AUTHENTICATION_OIDC_CLIENT_ID"] = "Peuc12y02UA0eAED1dqSjE5HtGUrpBsx"
-		settings["AUTHENTICATION_OIDC_ISSUER"] = "https://auth.weaviate.cloud/Peuc12y02UA0eAED1dqSjE5HtGUrpBsx"
-		settings["AUTHENTICATION_OIDC_USERNAME_CLAIM"] = "email"
-		settings["AUTHENTICATION_OIDC_GROUPS_CLAIM"] = "roles"
-		settings["AUTHORIZATION_ADMINLIST_ENABLED"] = "true"
-		settings["AUTHORIZATION_ADMINLIST_USERS"] = "oidc-test-user@weaviate.io"
 	}
 	if len(d.weaviateAdminlistAdminUsers) > 0 {
 		settings["AUTHORIZATION_ADMINLIST_ENABLED"] = "true"
@@ -1168,14 +1248,19 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 	if d.withWeaviateNamespaces {
 		settings["NAMESPACES_ENABLED"] = "true"
 		settings["DISABLE_GRAPHQL"] = "true"
-		// Namespaces pin each namespace's shards to a single home_node;
-		// the startup invariant rejects RF>1 because the home_node would
-		// silently disagree with the configured replication.
-		settings["REPLICATION_MAXIMUM_FACTOR"] = "1"
+		// A namespace create without home_nodes picks this many home nodes.
+		settings["REPLICATION_MAXIMUM_FACTOR"] = "3"
 		// Tight cleanup tick for acceptance: deletion tests poll for the
 		// 404 that arrives once the leader has finished tearing down the
 		// namespace's classes, aliases, and users.
 		settings["NAMESPACE_CLEANUP_INTERVAL"] = "1s"
+		// A test's own key wins, and Weaviate refuses to start with both
+		// LICENSE_KEY and LICENSE_KEY_FILE set.
+		_, hasKey := settings["LICENSE_KEY"]
+		_, hasKeyFile := settings["LICENSE_KEY_FILE"]
+		if !hasKey && !hasKeyFile {
+			settings["LICENSE_KEY"] = d.licenseKey
+		}
 	}
 
 	if d.withAutoschema {
@@ -1230,7 +1315,7 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 			}
 			attemptCtx, cancel := context.WithTimeout(context.Background(), perAttemptTimeout)
 			c, err := startWeaviate(attemptCtx, d.enableModules,
-				cfg, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, livenessEndpoint, d.weaviateFiles, d.weaviateHostGateway)
+				cfg, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, d.withWeaviateExposeRaftPorts, d.withWeaviateTmpfsData, livenessEndpoint, d.containerFiles(), d.weaviateHostGateway, d.weaviateDataVolumes)
 			cancel()
 			if err == nil {
 				if attempt > 0 {

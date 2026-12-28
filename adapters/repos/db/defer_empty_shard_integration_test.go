@@ -118,10 +118,8 @@ func TestDeferEmptyMultiTenantShardOnInit(t *testing.T) {
 				}).Maybe()
 			mockSchemaReader.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: []*models.Class{class}}).Maybe()
 
-			mockSchema := local.NewMockSchemaReader(t)
 			mockSchemaTen := schemaUC.NewMockTenantActivator(t)
-			mockSchema.EXPECT().ReadOnlySchema().Maybe().Return(*fakeSchema.Objects)
-			mockSchema.EXPECT().ReadOnlyClass(className).Maybe().Return(class)
+			mockSchemaReader.EXPECT().ReadOnlyClass(className).Maybe().Return(class)
 			mockSchemaTen.EXPECT().TenantsShardsStatusWithActivation(ctx, className, tenant).Maybe().
 				Return(map[string]string{tenant: models.TenantActivityStatusHOT}, uint64(0), nil)
 

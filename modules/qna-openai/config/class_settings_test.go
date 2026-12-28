@@ -42,7 +42,7 @@ func Test_classSettings_Validate(t *testing.T) {
 			cfg: fakeClassConfig{
 				classConfig: map[string]interface{}{},
 			},
-			wantModel:            "text-ada-001",
+			wantModel:            "gpt-3.5-turbo-instruct",
 			wantMaxTokens:        16,
 			wantTemperature:      0.0,
 			wantTopP:             1,
@@ -81,7 +81,7 @@ func Test_classSettings_Validate(t *testing.T) {
 					"deploymentId": "text-ada-001",
 				},
 			},
-			wantModel:            "text-ada-001",
+			wantModel:            "gpt-3.5-turbo-instruct",
 			wantResourceName:     "weaviate",
 			wantDeploymentID:     "text-ada-001",
 			wantIsAzure:          true,

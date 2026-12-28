@@ -14,9 +14,12 @@ package authz
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/go-openapi/runtime"
+	"github.com/go-openapi/runtime/middleware"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -25,6 +28,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
+	"github.com/weaviate/weaviate/usecases/namespaces"
 )
 
 // nsWriteRoles holds a namespaced caller's own local role and a global role it
@@ -286,4 +290,74 @@ func TestOperatorCannotModifyLocalRole(t *testing.T) {
 		_, ok := res.(*authz.AddPermissionsOK)
 		require.True(t, ok, "got %T", res)
 	})
+}
+
+// TestModifyPermissionsGlobalQualifiedResourceRefused pins that add and remove
+// refuse a global operator's namespace-qualified resource on a namespaces cluster.
+func TestModifyPermissionsGlobalQualifiedResourceRefused(t *testing.T) {
+	for _, op := range []string{"add", "remove"} {
+		t.Run(op, func(t *testing.T) {
+			h, _ := nsWriteHandler(t, nsWriteRoles(), "customer1")
+			h.authorizer = permissiveAuthorizer(t)
+			principal := &models.Principal{Username: "op"}
+			perms := []*models.Permission{{
+				Action:      String(authorization.ReadCollections),
+				Collections: &models.PermissionCollections{Collection: String("customer1:Movies")},
+			}}
+			var res any
+			if op == "add" {
+				res = h.addPermissions(authz.AddPermissionsParams{HTTPRequest: req, ID: "globalauditor", Body: authz.AddPermissionsBody{Permissions: perms}}, principal)
+			} else {
+				res = h.removePermissions(authz.RemovePermissionsParams{HTTPRequest: req, ID: "globalauditor", Body: authz.RemovePermissionsBody{Permissions: perms}}, principal)
+			}
+			require.Equal(t, "400", permRespKind(res), "got %T", res)
+		})
+	}
+}
+
+// TestRoleWritesNamespaceRefusal pins that a role write the RAFT leader refuses
+// because of the namespace's state answers 422, not 500.
+func TestRoleWritesNamespaceRefusal(t *testing.T) {
+	principal := &models.Principal{Username: "customer1:admin", UserType: "db", Namespace: "customer1"}
+	refusal := fmt.Errorf("apply: %w", namespaces.ErrNamespaceSuspended)
+
+	tests := []struct {
+		name   string
+		invoke func(h *authZHandlers) middleware.Responder
+		want   middleware.Responder
+	}{
+		{
+			name: "create role",
+			invoke: func(h *authZHandlers) middleware.Responder {
+				return h.createRole(authz.CreateRoleParams{HTTPRequest: req, Body: &models.Role{Name: String("auditor"), Permissions: collectionPerm()}}, principal)
+			},
+			want: &authz.CreateRoleUnprocessableEntity{},
+		},
+		{
+			name: "add permissions",
+			invoke: func(h *authZHandlers) middleware.Responder {
+				return h.addPermissions(authz.AddPermissionsParams{HTTPRequest: req, ID: "editor", Body: authz.AddPermissionsBody{Permissions: collectionPerm()}}, principal)
+			},
+			want: &authz.AddPermissionsUnprocessableEntity{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			controller := NewMockControllerAndGetUsers(t)
+			roles := map[string][]authorization.Policy{"customer1:editor": {collPolicy(authorization.CREATE, "customer1:Films")}}
+			controller.On("GetRoles").Return(roles, nil).Maybe()
+			controller.On("GetRoles", "customer1:editor").Return(roles, nil).Maybe()
+			controller.On("CreateRolesPermissions", mock.Anything).Return(refusal).Maybe()
+			controller.On("UpdateRolesPermissions", mock.Anything).Return(refusal).Maybe()
+			logger, _ := test.NewNullLogger()
+			h := &authZHandlers{authorizer: permissiveAuthorizer(t), controller: controller, logger: logger, rbacconfig: rbacconf.Config{Enabled: true}, namespacesEnabled: true}
+
+			res := tt.invoke(h)
+			require.IsType(t, tt.want, res)
+			rec := httptest.NewRecorder()
+			res.WriteResponse(rec, runtime.JSONProducer())
+			require.Contains(t, rec.Body.String(), namespaces.ErrNamespaceSuspended.Error())
+		})
+	}
 }

@@ -66,16 +66,14 @@ func TestUpdateInvertedConfigStopwords(t *testing.T) {
 	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, nil, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(context.TODO()))
 	defer repo.Shutdown(context.Background())
 
 	props, migrator := SetupClass(t, repo, schemaGetter, logger, 1.2, 0.75, "en")
 
 	className := schema.ClassName("MyClass")
-	idx := repo.GetIndex(className)
+	idx := repo.GetIndex(context.Background(), className)
 	require.NotNil(t, idx)
 
 	t.Run("object query with filter journey (not stopword)", func(t *testing.T) {
@@ -249,16 +247,14 @@ func TestUpdateInvertedConfigStopwordsPresetSwitch(t *testing.T) {
 	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, nil, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(context.TODO()))
 	defer repo.Shutdown(context.Background())
 
 	props, migrator := SetupClass(t, repo, schemaGetter, logger, 1.2, 0.75, "en")
 
 	className := schema.ClassName("MyClass")
-	idx := repo.GetIndex(className)
+	idx := repo.GetIndex(context.Background(), className)
 	require.NotNil(t, idx)
 
 	filterPresetWord := &filters.LocalFilter{
@@ -392,15 +388,13 @@ func TestUpdateInvertedConfigStopwordsPersistence(t *testing.T) {
 	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, nil, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(context.TODO()))
 
 	props, migrator := SetupClass(t, repo, schemaGetter, logger, 1.2, 0.75, "en")
 
 	className := schema.ClassName("MyClass")
-	idx := repo.GetIndex(className)
+	idx := repo.GetIndex(context.Background(), className)
 	require.NotNil(t, idx)
 
 	t.Run("update stopwords", func(t *testing.T) {
@@ -500,13 +494,11 @@ func TestUpdateInvertedConfigStopwordsPersistence(t *testing.T) {
 	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, nil, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(context.TODO()))
 	defer repo.Shutdown(context.Background())
 
-	idx = repo.GetIndex(className)
+	idx = repo.GetIndex(context.Background(), className)
 	require.NotNil(t, idx)
 
 	t.Run("After shutdown", func(t *testing.T) {

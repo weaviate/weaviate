@@ -261,7 +261,7 @@ func (o *GetRolesForUserDeprecatedGone) WriteResponse(rw http.ResponseWriter, pr
 const GetRolesForUserDeprecatedUnprocessableEntityCode int = 422
 
 /*
-GetRolesForUserDeprecatedUnprocessableEntity The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.
+GetRolesForUserDeprecatedUnprocessableEntity RBAC is disabled on this cluster, or the request contains invalid values.
 
 swagger:response getRolesForUserDeprecatedUnprocessableEntity
 */

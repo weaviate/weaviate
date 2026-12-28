@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +35,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringsetrange"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/diskio"
+	"github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -41,11 +43,6 @@ import (
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/memwatch"
 )
-
-// baseLayerHeadroomFactor sizes the base layer's pooled buffer with 25%
-// headroom so the in-place merges of later layers usually fit without
-// reallocating off-pool.
-const baseLayerHeadroomFactor = 1.25
 
 type SegmentGroup struct {
 	segments []Segment
@@ -96,7 +93,7 @@ type SegmentGroup struct {
 	keepLevelCompaction      bool // see bucket for more details
 
 	allocChecker   memwatch.AllocChecker
-	maxSegmentSize int64
+	maxSegmentSize *configRuntime.DynamicValue[configRuntime.ByteSize]
 
 	segmentCleaner     segmentCleaner
 	cleanupInterval    time.Duration
@@ -111,14 +108,11 @@ type SegmentGroup struct {
 
 	roaringSetRangeSegmentInMemory *roaringsetrange.SegmentInMemory
 	bitmapBufPool                  roaringset.BitmapBufPool
-	// bitmapBufPool wrapped with baseLayerHeadroomFactor for roaringSetGet's
-	// base layer; built once at construction
-	bitmapBufPoolWithHeadroom    roaringset.BitmapBufPool
-	bm25config                   *schema.BM25Config
-	lazyPropertyLengths          *configRuntime.DynamicValue[bool]
-	writeSegmentInfoIntoFileName bool
-	writeMetadata                bool
-	sequentialAccess             bool // hint kernel for sequential read-ahead (export snapshots)
+	bm25config                     *schema.BM25Config
+	lazyPropertyLengths            *configRuntime.DynamicValue[bool]
+	writeSegmentInfoIntoFileName   bool
+	writeMetadata                  bool
+	sequentialAccess               bool // hint kernel for sequential read-ahead (export snapshots)
 
 	shouldSkipKey func(key []byte, ctx context.Context) (bool, error)
 	// averagePropLength caches the live-set property-length sum and count for BM25
@@ -146,7 +140,7 @@ type sgConfig struct {
 	calcCountNetAdditions        bool
 	forceCompaction              bool
 	keepLevelCompaction          bool
-	maxSegmentSize               int64
+	maxSegmentSize               *configRuntime.DynamicValue[configRuntime.ByteSize]
 	cleanupInterval              time.Duration
 	enableChecksumValidation     bool
 	keepSegmentsInMemory         bool
@@ -192,7 +186,6 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 		sequentialAccess:             cfg.sequentialAccess,
 		lazyPropertyLengths:          cfg.lazyPropertyLengths,
 		bitmapBufPool:                b.bitmapBufPool,
-		bitmapBufPoolWithHeadroom:    roaringset.NewBitmapBufPoolFactorWrapper(b.bitmapBufPool, baseLayerHeadroomFactor),
 		keepLevelCompaction:          cfg.keepLevelCompaction,
 		shouldSkipKey:                cfg.shouldSkipKey,
 		deleteMarkerCounter:          deleteMarkerCounter,
@@ -364,6 +357,10 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 		delete(files, entry)
 	}
 
+	if err := removeSegmentsOfSurvivingWALs(sg.dir, files, logger); err != nil {
+		return nil, err
+	}
+
 	// segments need to be initialised in order of their timestamp to ensure that various computations are correct (CNA etc)
 	// Any init failure from here on discards sg without a shutdown — mid-loop
 	// load errors, WAL recovery, the sidecar-recovery hard-fail, cleaner init.
@@ -409,28 +406,6 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 
 		if filepath.Ext(entry) != ".db" {
 			// skip, this could be commit log, etc.
-			continue
-		}
-
-		// before we can mount this file, we need to check if a WAL exists for it.
-		// If yes, we must assume that the flush never finished, as otherwise the
-		// WAL would have been deleted. Thus we must remove it.
-		walFileName, _, _ := strings.Cut(entry, ".")
-		walFileName += ".wal"
-		_, ok := files[walFileName]
-		if ok {
-			// the segment will be recovered from the WAL
-			err := os.Remove(filepath.Join(sg.dir, entry))
-			if err != nil {
-				return nil, fmt.Errorf("delete partially written segment %s: %w", entry, err)
-			}
-
-			logger.WithField("action", "lsm_segment_init").
-				WithField("path", filepath.Join(sg.dir, entry)).
-				WithField("wal_path", walFileName).
-				Info("discarded (partially written) LSM segment, because an active WAL for " +
-					"the same segment was found. A recovery from the WAL will follow.")
-
 			continue
 		}
 
@@ -541,6 +516,14 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 		}()
 	}
 
+	// a replay stamps each inverted segment with the average standing when it is
+	// written, and that stamp picks which posting a block records as its maximum.
+	// Seeding from the mounted corpus keeps that near what a reader divides by.
+	if sg.strategy == StrategyInverted {
+		stats := sg.sumAveragePropLength()
+		sg.averagePropLength.Store(&stats)
+	}
+
 	if err := b.mayRecoverFromCommitLogs(ctx, sg, files); err != nil {
 		return nil, err
 	}
@@ -595,13 +578,6 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 		if len(sg.segments) == 0 {
 			break
 		}
-		var stats avgPropLengthStats
-		avg, count := sg.segments[len(sg.segments)-1].getInvertedData().avgPropertyLengthsAvg, sg.segments[len(sg.segments)-1].getInvertedData().avgPropertyLengthsCount
-
-		if count > 0 {
-			stats.sum += uint64(avg * float64(count))
-			stats.count += count
-		}
 		// start with last but one segment, as the last one doesn't need tombstones for now
 		for i := len(sg.segments) - 2; i >= 0; i-- {
 			// avoid crashing if segment has no tombstones
@@ -612,26 +588,25 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 			if _, err := sg.segments[i].MergeTombstones(tombstonesNext); err != nil {
 				return nil, fmt.Errorf("init segment %s: merge tombstones %w", sg.segments[i].getPath(), err)
 			}
-
-			avg, count := sg.segments[i].getInvertedData().avgPropertyLengthsAvg, sg.segments[i].getInvertedData().avgPropertyLengthsCount
-
-			if count > 0 {
-				stats.sum += uint64(avg * float64(count))
-				stats.count += count
-			}
 		}
+
+		// recomputed rather than left to what sg.add accumulated, so the segments the
+		// replay wrote and the ones already on disk are counted the same way
+		stats := sg.sumAveragePropLength()
 		sg.averagePropLength.Store(&stats)
 
 	case StrategyRoaringSetRange:
 		if cfg.keepSegmentsInMemory {
 			t := time.Now()
-			sg.roaringSetRangeSegmentInMemory = roaringsetrange.NewSegmentInMemory(sg.logger)
+			sg.roaringSetRangeSegmentInMemory = roaringsetrange.NewSegmentInMemory(
+				sg.logger.WithField("bucket", filepath.Base(sg.dir)), sg.allocChecker)
 			for _, seg := range sg.segments {
 				cursor := seg.newRoaringSetRangeCursor()
 				if err := sg.roaringSetRangeSegmentInMemory.MergeSegmentByCursor(cursor); err != nil {
 					return nil, fmt.Errorf("build segment-in-memory of strategy '%s': %w", sg.strategy, err)
 				}
 			}
+			sg.roaringSetRangeSegmentInMemory.Compact()
 			logger.WithFields(logrus.Fields{
 				"took":    time.Since(t).String(),
 				"bucket":  filepath.Base(cfg.dir),
@@ -644,6 +619,122 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 	sg.compactionCallbackCtrl = compactionCallbacks.Register(id, sg.compactOrCleanup)
 
 	return sg, nil
+}
+
+// removeSegmentsOfSurvivingWALs removes every segment a write-ahead-log has
+// already been written out to. Unlinking the WAL is a replay's single commit
+// point, so while segment-<T>.wal is there, segment-<T> and the chunks after it
+// are provisional. recoveredRun.commit renames them in ascending order, so the
+// walk stops at the first id with no segment.
+func removeSegmentsOfSurvivingWALs(dir string, files map[string]int64,
+	logger logrus.FieldLogger,
+) error {
+	walNames := make([]string, 0, len(files))
+	for entry, size := range files {
+		// mayRecoverFromCommitLogs unlinks a zero-length WAL and replays nothing, so
+		// a segment of that id was written by an earlier run and is not provisional.
+		if isSegmentWALName(entry) && size > 0 {
+			walNames = append(walNames, entry)
+		}
+	}
+	slices.Sort(walNames)
+
+	for _, walName := range walNames {
+		ids := chunkedSegmentIDs(walName, files)
+
+		// highest first, so an interruption always leaves a prefix of the run with
+		// chunk 0 in it. A suffix would read on the next start as a run that wrote
+		// no chunk 0, and the segments above it would be mounted and replayed over.
+		for i := len(ids) - 1; i >= 0; i-- {
+			if err := removeSegmentsWithID(dir, files, ids[i], walName, logger); err != nil {
+				return err
+			}
+
+			if err := diskio.Fsync(dir); err != nil {
+				return fmt.Errorf("fsync segment directory %q: %w", dir, err)
+			}
+		}
+	}
+
+	return nil
+}
+
+// chunkedSegmentIDs lists the segment ids a replay of walName may have written:
+// chunk 0 takes the WAL's own id, each chunk above it one more. It stops at the first
+// gap, since commit renames in ascending order and an interruption leaves a prefix.
+func chunkedSegmentIDs(walName string, files map[string]int64) []string {
+	// matching on the id as written covers a WAL whose name carries no number
+	baseID := segmentID(walName)
+	if found, _ := segmentExistsWithID(baseID, files); !found {
+		return nil
+	}
+	ids := []string{baseID}
+
+	// chunk names are derived from the WAL's id, so a WAL that carries none
+	// produced none; and on a name FormatInt disagrees with, the higher ids
+	// belong to live segments rather than to this run
+	walTimestamp, canDeriveChunkIDs := canonicalSegmentTimestamp(walName)
+	if !canDeriveChunkIDs {
+		return ids
+	}
+
+	// the addition wraps at the end of the id space, and the negative ids it
+	// then produces belong to nothing this replay wrote
+	for chunk := int64(1); walTimestamp+chunk > walTimestamp; chunk++ {
+		id := strconv.FormatInt(walTimestamp+chunk, 10)
+		if found, _ := segmentExistsWithID(id, files); !found {
+			break
+		}
+		ids = append(ids, id)
+	}
+
+	return ids
+}
+
+func removeSegmentsWithID(dir string, files map[string]int64, id, walName string,
+	logger logrus.FieldLogger,
+) error {
+	found, segName := segmentExistsWithID(id, files)
+	if !found {
+		return nil
+	}
+
+	// the file map is a snapshot, so a file already gone is the outcome wanted
+	if err := os.Remove(filepath.Join(dir, segName)); err != nil &&
+		!errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("delete provisional segment %q: %w",
+			filepath.Join(dir, segName), err)
+	}
+	delete(files, segName)
+
+	logger.WithField("action", "lsm_segment_init").
+		WithField("path", filepath.Join(dir, segName)).
+		WithField("wal_path", walName).
+		Info("discarded a provisional LSM segment, because an active WAL it was " +
+			"written from was found. A recovery from the WAL will follow.")
+
+	return removeSegmentDerivedFiles(dir, files, id)
+}
+
+// removeSegmentDerivedFiles drops the sidecars a discarded segment left behind,
+// matching isSegmentSidecarName so that a segment dropped here loses the same
+// files one dropped after a compaction does.
+func removeSegmentDerivedFiles(dir string, files map[string]int64, id string) error {
+	prefix := segmentFilePrefix(id)
+
+	for fileName := range files {
+		if !strings.HasPrefix(fileName, prefix) || !isSegmentSidecarName(fileName) {
+			continue
+		}
+
+		if err := os.Remove(filepath.Join(dir, fileName)); err != nil &&
+			!errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("delete derived file %q: %w", filepath.Join(dir, fileName), err)
+		}
+		delete(files, fileName)
+	}
+
+	return nil
 }
 
 func (sg *SegmentGroup) pauseCompaction(ctx context.Context) error {
@@ -692,7 +783,8 @@ func (sg *SegmentGroup) buildRoaringSetRangeRep(ctx context.Context) (*roaringse
 	}
 
 	t := time.Now()
-	rep := roaringsetrange.NewSegmentInMemory(sg.logger)
+	rep := roaringsetrange.NewSegmentInMemory(
+		sg.logger.WithField("bucket", filepath.Base(sg.dir)), sg.allocChecker)
 	for _, seg := range segments {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, nil, err
@@ -701,6 +793,7 @@ func (sg *SegmentGroup) buildRoaringSetRangeRep(ctx context.Context) (*roaringse
 			return nil, nil, nil, fmt.Errorf("merge segment into rangeable rep: %w", err)
 		}
 	}
+	rep.Compact()
 	sg.logger.WithFields(logrus.Fields{
 		"took":     time.Since(t).String(),
 		"bucket":   filepath.Base(sg.dir),
@@ -759,7 +852,7 @@ func (sg *SegmentGroup) makeExistsOn(segments []Segment) existsOnLowerSegmentsFn
 			return false, nil
 		}
 		if err := sg.existsWithSegmentList(key, segments); err != nil {
-			if !errors.Is(err, lsmkv.Deleted) && !errors.Is(err, lsmkv.NotFound) {
+			if !lsmkv.IsDeletedOrNotFound(err) {
 				return false, fmt.Errorf("check exists on segments: %w", err)
 			}
 			return false, nil
@@ -979,10 +1072,10 @@ func (sg *SegmentGroup) getWithSegmentList(key []byte, segments []Segment) ([]by
 		if err == nil {
 			return v, nil
 		}
-		if errors.Is(err, lsmkv.Deleted) {
+		if lsmkv.IsDeleted(err) {
 			return nil, err
 		}
-		if !errors.Is(err, lsmkv.NotFound) {
+		if !lsmkv.IsNotFound(err) {
 			return nil, fmt.Errorf("SegmentGroup::getWithSegmentList() %q: %w", segments[i].getPath(), err)
 		}
 	}
@@ -1019,10 +1112,10 @@ func (sg *SegmentGroup) existsWithSegmentListUpTo(key []byte, segIdx int, segmen
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, lsmkv.Deleted) {
+		if lsmkv.IsDeleted(err) {
 			return err
 		}
-		if !errors.Is(err, lsmkv.NotFound) {
+		if !lsmkv.IsNotFound(err) {
 			return fmt.Errorf("SegmentGroup::existsWithSegmentList() %q: %w", segments[i].getPath(), err)
 		}
 	}
@@ -1053,10 +1146,10 @@ func (sg *SegmentGroup) getBySecondaryWithSegmentList(pos int, key []byte, buffe
 		if err == nil {
 			return k, v, allocBuf, i, nil
 		}
-		if errors.Is(err, lsmkv.Deleted) {
+		if lsmkv.IsDeleted(err) {
 			return nil, nil, nil, i, err
 		}
-		if !errors.Is(err, lsmkv.NotFound) {
+		if !lsmkv.IsNotFound(err) {
 			return nil, nil, nil, i, fmt.Errorf("SegmentGroup::getBySecondaryWithSegmentList() %q: %w", segments[i].getPath(), err)
 		}
 	}
@@ -1090,7 +1183,7 @@ func (sg *SegmentGroup) getCollection(key []byte, segments []Segment) ([]value, 
 	for _, segment := range segments {
 		v, err := segment.getCollection(key)
 		if err != nil {
-			if errors.Is(err, lsmkv.NotFound) {
+			if lsmkv.IsNotFound(err) {
 				continue
 			}
 
@@ -1114,7 +1207,7 @@ func (sg *SegmentGroup) getCollectionBytes(key []byte, segments []Segment) ([][]
 	for _, segment := range segments {
 		v, err := segment.getCollectionBytes(key)
 		if err != nil {
-			if errors.Is(err, lsmkv.NotFound) {
+			if lsmkv.IsNotFound(err) {
 				continue
 			}
 
@@ -1143,7 +1236,7 @@ func (sg *SegmentGroup) getCollectionAndSegments(ctx context.Context, key []byte
 		}
 		v, err := segment.getCollection(key)
 		if err != nil {
-			if !errors.Is(err, lsmkv.NotFound) {
+			if !lsmkv.IsNotFound(err) {
 				return nil, nil, fmt.Errorf("SegmentGroup::getCollectionAndSegments() %q: %w",
 					segment.getPath(), err)
 			}
@@ -1163,13 +1256,14 @@ func (sg *SegmentGroup) getCollectionAndSegments(ctx context.Context, key []byte
 }
 
 // roaringSetGet folds all disk segments holding key into a single additions
-// bitmap: the first segment with the key becomes the base (additions cloned
-// into a pooled buffer with headroom), every later segment applies its
-// deletions and additions onto it in place. Disk reads produce additions
-// only — the base segment's own deletions are never read, as they cannot
-// mask anything older. If no segment has the key, a nil bitmap and noop
-// release are returned.
-func (sg *SegmentGroup) roaringSetGet(key []byte, segments []Segment, maxConc int) (bm *sroar.Bitmap, release func(), err error) {
+// bitmap. segment.roaringSetGet reads the first segment with the key into a
+// pooled buffer as the base, and roaringSetMergeWith applies every later
+// segment's deletions and additions onto it in place. The base segment's own
+// deletions are never read, as they cannot mask anything older. If no segment
+// has the key, a nil bitmap and noop release are returned. h must be
+// bloomhash.Sum(key), and is not read when segments is empty.
+func (sg *SegmentGroup) roaringSetGet(key []byte, h inverted.BloomHash, segments []Segment, maxConc int,
+) (bm *sroar.Bitmap, release func(), err error) {
 	ln := len(segments)
 	if ln == 0 {
 		return nil, noopRelease, nil
@@ -1182,14 +1276,14 @@ func (sg *SegmentGroup) roaringSetGet(key []byte, segments []Segment, maxConc in
 
 	i := 0
 	for ; i < ln; i++ {
-		baseBM, baseRelease, getErr := segments[i].roaringSetGet(key, sg.bitmapBufPoolWithHeadroom)
+		baseBM, baseRelease, getErr := segments[i].roaringSetGet(key, h, sg.bitmapBufPool)
 		if getErr == nil {
 			bm = baseBM
 			acquired = baseRelease
 			i++
 			break
 		}
-		if !errors.Is(getErr, lsmkv.NotFound) {
+		if !lsmkv.IsNotFound(getErr) {
 			return nil, noopRelease, getErr
 		}
 	}
@@ -1200,7 +1294,7 @@ func (sg *SegmentGroup) roaringSetGet(key []byte, segments []Segment, maxConc in
 	}()
 
 	for ; i < ln; i++ {
-		if mergeErr := segments[i].roaringSetMergeWith(key, bm, sg.bitmapBufPool, maxConc); mergeErr != nil {
+		if mergeErr := segments[i].roaringSetMergeWith(key, h, bm, sg.bitmapBufPool, maxConc); mergeErr != nil {
 			err = mergeErr
 			return nil, noopRelease, err
 		}
@@ -1336,11 +1430,11 @@ func fileExists(path string) (bool, error) {
 	return false, err
 }
 
-func segmentExistsWithID(segmentID string, files map[string]int64) (bool, string) {
-	// segment file format is "segment-{segmentID}.EXT" where EXT is either
+func segmentExistsWithID(id string, files map[string]int64) (bool, string) {
+	// segment file format is "segment-{id}.EXT" where EXT is either
 	// - ".db" if extra infos in filename are not used
 	// - ".{extra_infos}.db" if extra infos in filename are used
-	match := fmt.Sprintf("segment-%s.", segmentID)
+	match := segmentFilePrefix(id)
 	for fileName := range files {
 		if strings.HasPrefix(fileName, match) && strings.HasSuffix(fileName, ".db") {
 			return true, fileName
@@ -1408,6 +1502,20 @@ func (sg *SegmentGroup) Len() int {
 	defer release()
 
 	return len(segments)
+}
+
+// sumAveragePropLength totals what every mounted segment contributes to the BM25
+// average.
+func (sg *SegmentGroup) sumAveragePropLength() avgPropLengthStats {
+	var stats avgPropLengthStats
+	for _, segment := range sg.segments {
+		inv := segment.getInvertedData()
+		if inv.avgPropertyLengthsCount > 0 {
+			stats.sum += uint64(inv.avgPropertyLengthsAvg * float64(inv.avgPropertyLengthsCount))
+			stats.count += inv.avgPropertyLengthsCount
+		}
+	}
+	return stats
 }
 
 func (sg *SegmentGroup) GetAveragePropertyLength() (float64, uint64) {

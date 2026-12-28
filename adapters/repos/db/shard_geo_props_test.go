@@ -37,6 +37,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
+	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/entities/vectorindex/common"
 	dynamicent "github.com/weaviate/weaviate/entities/vectorindex/dynamic"
@@ -397,7 +398,7 @@ func TestInitGeoProp(t *testing.T) {
 			setup: func(t *testing.T, ctx context.Context, s *Shard) {
 				s.propertyIndicesLock.Lock()
 				defer s.propertyIndicesLock.Unlock()
-				require.NoError(t, s.propertyIndices.DropAll(ctx, false))
+				require.NoError(t, s.propertyIndices.DropAll(ctx))
 			},
 			wantSame: false,
 		},
@@ -730,6 +731,67 @@ func TestInitGeoPropConcurrent(t *testing.T) {
 	require.Equal(t, []uint64{1}, found)
 }
 
+// TestDeleteRemovesFromGeoIndex pins that every delete path removes the object
+// from the shard's geo indexes, not only from its vector indexes. A path that
+// skips the geo queues leaves deleted doc IDs served by geo filters until an
+// unrelated write to the same prop happens to tombstone them.
+func TestDeleteRemovesFromGeoIndex(t *testing.T) {
+	tests := []struct {
+		name   string
+		delete func(t *testing.T, ctx context.Context, s *Shard, id strfmt.UUID)
+	}{
+		{
+			name: "single-object delete",
+			delete: func(t *testing.T, ctx context.Context, s *Shard, id strfmt.UUID) {
+				require.NoError(t, s.DeleteObject(ctx, id, time.Time{}))
+			},
+		},
+		{
+			name: "batch delete",
+			delete: func(t *testing.T, ctx context.Context, s *Shard, id strfmt.UUID) {
+				for _, result := range s.DeleteObjectBatch(ctx, []strfmt.UUID{id}, time.Time{}, false) {
+					require.NoError(t, result.Err)
+				}
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := testGeoPropShard(t, ctx)
+
+			obj := &storobj.Object{
+				MarshallerVersion: 1,
+				Object: models.Object{
+					ID:         strfmt.UUID(uuid.NewString()),
+					Class:      geoPropClass,
+					Properties: map[string]interface{}{"location": munichCoordinates()},
+				},
+				Vector: []float32{1, 2, 3},
+			}
+			require.NoError(t, s.PutObject(ctx, obj))
+
+			idx, _ := geoIndexAndQueue(t, s, "location")
+			withinRange := func() []uint64 {
+				found, err := idx.WithinRange(ctx, filters.GeoRange{
+					GeoCoordinates: munichCoordinates(),
+					Distance:       10000,
+				})
+				require.NoError(t, err)
+				return found
+			}
+			require.Equal(t, []uint64{obj.DocID}, withinRange(),
+				"sanity: the object must be geo-indexed before the delete")
+
+			test.delete(t, ctx, s, obj.Object.ID)
+
+			require.Empty(t, withinRange(),
+				"the deleted object must be gone from the geo index")
+		})
+	}
+}
+
 // blockGeoQueueDir puts a regular file where propName's queue directory belongs,
 // so the queue's MkdirAll fails and initGeoProp errors.
 func blockGeoQueueDir(t *testing.T, s *Shard, propName string) {
@@ -969,4 +1031,36 @@ func TestIndex_DebugResetGeoIndexNotFound(t *testing.T) {
 			assert.Contains(t, err.Error(), "not found")
 		})
 	}
+}
+
+// Geo queues count towards the shard queue size, as they do towards INDEXING.
+func TestShardQueueSizeCountsGeoQueue(t *testing.T) {
+	ctx := context.Background()
+	s, index := testAsyncGeoPropShard(t, ctx)
+
+	vq, release, ok := s.AcquireVectorIndexQueue("")
+	require.True(t, ok)
+	t.Cleanup(release)
+	_, gq := geoIndexAndQueue(t, s, "location")
+	for _, q := range []*VectorIndexQueue{vq, gq} {
+		require.NoError(t, q.Pause(ctx))
+		t.Cleanup(q.Resume)
+	}
+
+	for i := 0; i < 3; i++ {
+		require.NoError(t, s.PutObject(ctx, &storobj.Object{
+			MarshallerVersion: 1,
+			Object: models.Object{
+				ID:         strfmt.UUID(uuid.NewString()),
+				Class:      geoPropClass,
+				Properties: map[string]interface{}{"location": munichCoordinates()},
+			},
+			Vector: []float32{1, 2, 3},
+		}))
+	}
+
+	require.Equal(t, storagestate.StatusIndexing, s.GetStatus())
+	size, err := index.IncomingGetShardQueueSize(ctx, s.Name())
+	require.NoError(t, err)
+	require.EqualValues(t, 6, size, "3 vectors and 3 geo coordinates")
 }

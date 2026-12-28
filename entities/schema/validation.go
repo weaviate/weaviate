@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/pkg/errors"
 )
 
 // Canonical suffixes appended to property names to form internal bucket or
@@ -37,6 +39,7 @@ var (
 	validateTenantNameRegex         = regexp.MustCompile(`^` + ShardNameRegexCore + `$`)
 	validatePropertyNameRegex       = regexp.MustCompile(`^` + PropertyNameRegex + `$`)
 	validateNestedPropertyNameRegex = regexp.MustCompile(`^` + NestedPropertyNameRegex + `$`)
+	validateTargetVectorNameRegex   = regexp.MustCompile(`^` + TargetVectorNameRegex + `$`)
 	validateNamespaceNameRegex      = regexp.MustCompile(`^` + NamespaceNameRegexCore + `$`)
 	reservedPropertyNames           = []string{"_additional", "_id", "id"}
 	// reservedPropertyNameSuffixes lists the suffixes a user property may not
@@ -267,6 +270,48 @@ func ValidatePropertyName(name string) (PropertyName, error) {
 	return PropertyName(name), nil
 }
 
+// ValidateTargetVectorName validates a named-vector name. The name becomes
+// part of on-disk paths (index, commit log and bucket directories) and of
+// GraphQL identifiers, so anything outside the regex must never be stored.
+func ValidateTargetVectorName(targetVector string) error {
+	if len(targetVector) > TargetVectorNameMaxLength {
+		return errors.Errorf("class.VectorConfig target vector name %q is not valid. "+
+			"Target vector name should not be longer than %d characters.",
+			targetVector, TargetVectorNameMaxLength)
+	}
+	if !validateTargetVectorNameRegex.MatchString(targetVector) {
+		return errors.Errorf("class.VectorConfig target vector name %q is not valid, "+
+			"in Weaviate target vector names are restricted to valid GraphQL names, "+
+			"which must be “/%s/”.", targetVector, TargetVectorNameRegex)
+	}
+	return nil
+}
+
+// ValidateTargetVectorVectorizer validates the vectorizer of a named vector,
+// which must be an object naming exactly one module.
+func ValidateTargetVectorVectorizer(vectorizer any) error {
+	modules, ok := vectorizer.(map[string]interface{})
+	if !ok {
+		return errors.Errorf("class.VectorConfig.Vectorizer must be an object, got %T", vectorizer)
+	}
+	if len(modules) != 1 {
+		return errors.Errorf("class.VectorConfig.Vectorizer must consist only 1 configuration, got: %v", len(modules))
+	}
+	return nil
+}
+
+// maxLoggedTargetVectorNameLen bounds a named-vector name in a log line: a
+// stored name that never passed ValidateTargetVectorName has no length limit.
+const maxLoggedTargetVectorNameLen = 64
+
+// TargetVectorNameForLog returns targetVector cut to a bounded length.
+func TargetVectorNameForLog(targetVector string) string {
+	if len(targetVector) <= maxLoggedTargetVectorNameLen {
+		return targetVector
+	}
+	return targetVector[:maxLoggedTargetVectorNameLen] + "..."
+}
+
 // ValidateNestedPropertyName validates that this string is a valid nested property name
 func ValidateNestedPropertyName(name, prefix string) error {
 	if !validateNestedPropertyNameRegex.MatchString(name) {
@@ -287,22 +332,161 @@ func ValidateReservedPropertyName(name string) error {
 	return nil
 }
 
+// ValidateReservedPropertyNameIgnoringCase rejects a reserved name in any letter
+// case, as "_ID" shares the "_id" bucket directory on a case-insensitive
+// filesystem. "id" and "_additional" are refused too, for consistency.
+func ValidateReservedPropertyNameIgnoringCase(name string) error {
+	for _, reserved := range reservedPropertyNames {
+		if strings.EqualFold(name, reserved) {
+			return fmt.Errorf("'%s' is a reserved property name", name)
+		}
+	}
+	return nil
+}
+
 // ValidateReservedPropertyNameSuffix rejects property names that would collide
 // with an internal bucket or directory name derived from another property: a
-// reserved suffix, or the shape a migration gives its own working directories
+// reserved suffix, the displaced-bucket suffix [ReplacedBucketDirSuffix], or the
+// shape a migration gives its own working directories
 // ([PropertyNameIsSidecarShaped]).
+// Matching is case-insensitive: bucket directories collide on case-insensitive
+// filesystems.
 // Only applied on creation paths — existing schemas (backup restore, startup)
 // must continue to load even if they contain legacy names matching these suffixes.
 func ValidateReservedPropertyNameSuffix(name string) error {
+	lower := strings.ToLower(name)
 	for _, suffix := range reservedPropertyNameSuffixes {
-		if strings.HasSuffix(name, suffix) {
+		if strings.HasSuffix(lower, strings.ToLower(suffix)) {
 			return fmt.Errorf("'%s' is not a valid property name: suffix '%s' is reserved for internal indices", name, suffix)
 		}
 	}
-	if PropertyNameIsSidecarShaped(name) {
+	if strings.HasSuffix(lower, ReplacedBucketDirSuffix) {
+		return fmt.Errorf("'%s' is not a valid property name: suffix '%s' is reserved for internal indices", name, ReplacedBucketDirSuffix)
+	}
+	if PropertyNameIsSidecarShaped(lower) {
 		return fmt.Errorf("'%s' is not a valid property name: it reads as a working directory a migration derives from another property's name", name)
 	}
 	return nil
+}
+
+// ReplacedBucketDirSuffix is appended to a bucket's directory name while a
+// displaced bucket waits for removal.
+const ReplacedBucketDirSuffix = "___del"
+
+// CaseVariantConflict refuses incoming property names that would be merged into
+// or shadow a property of class whose name differs only in letter case. The
+// schema merge resolves a name to the last-listed spelling in existing, so an
+// incoming name is refused when:
+//   - another incoming name differs from it only in case;
+//   - an existing name differs from it only in case and it matches none exactly;
+//   - it matches an existing name exactly but the class holds another spelling
+//     listed after it.
+//
+// Names are compared as given; callers normalize them first.
+func CaseVariantConflict(class string, existing, incoming []string) error {
+	lastOf := make(map[string]string, len(existing))
+	for _, n := range existing {
+		lastOf[strings.ToLower(n)] = n
+	}
+	seen := make(map[string]string, len(incoming))
+	for _, n := range incoming {
+		lower := strings.ToLower(n)
+		if other, ok := seen[lower]; ok && other != n {
+			return caseVariantError(class, n, fmt.Sprintf("differs only in letter case from property %q in the same request", other))
+		}
+		seen[lower] = n
+
+		last, ok := lastOf[lower]
+		switch {
+		case !ok || last == n:
+		case slices.Contains(existing, n):
+			return caseVariantError(class, n, fmt.Sprintf("class holds case variants %q and %q; only %q can be updated", n, last, last))
+		default:
+			return caseVariantError(class, n, fmt.Sprintf("differs only in letter case from existing property %q", last))
+		}
+	}
+	return nil
+}
+
+func caseVariantError(class, name, detail string) error {
+	return fmt.Errorf("class %q: conflict for property %q: already in use or provided multiple times (%s)", class, name, detail)
+}
+
+// ReservedSuffixCandidates returns the names in existing that
+// [ReservedSuffixCollision] can match for some new name: those that end in a
+// reserved suffix or contain "__" (the displaced-bucket and sidecar shapes).
+// Reduce a class's names once with it, then check each new name against the
+// result.
+func ReservedSuffixCandidates(existing []string) []string {
+	var out []string
+	for _, m := range existing {
+		lower := strings.ToLower(m)
+		if strings.Contains(lower, "__") || hasReservedSuffixFold(lower) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func hasReservedSuffixFold(s string) bool {
+	for _, suffix := range reservedPropertyNameSuffixes {
+		if len(s) >= len(suffix) && strings.EqualFold(s[len(s)-len(suffix):], suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// ReservedSuffixCollision returns the first existing property whose bucket
+// would read as a reserved-suffix, displaced-bucket ([ReplacedBucketDirSuffix])
+// or migration-sidecar bucket of a property called name. It is the reverse of
+// [ValidateReservedPropertyNameSuffix], for schemas that already hold such
+// names.
+func ReservedSuffixCollision(name string, existing []string) (string, bool) {
+	lowerName := strings.ToLower(name)
+	bases := [...]string{
+		lowerName,
+		lowerName + InternalSearchableSuffix,
+		lowerName + InternalRangeableSuffix,
+	}
+	for _, m := range existing {
+		if len(m) > len(name) && strings.EqualFold(m[:len(name)], name) {
+			tail := m[len(name):]
+			for _, suffix := range reservedPropertyNameSuffixes {
+				if strings.EqualFold(tail, suffix) {
+					return m, true
+				}
+			}
+		}
+		lower := strings.ToLower(m)
+		for _, base := range bases {
+			if IsSidecarDirOf(lower, base) {
+				return m, true
+			}
+		}
+	}
+	return "", false
+}
+
+// IsSidecarDirOf reports whether name is a per-property sidecar of
+// mainBucketName: the displaced-bucket directory or a migration's working
+// directory. "__" alone isn't enough: property names may contain "__" too, so
+// "property_a__b" is "a__b"'s own main bucket, not a sidecar of "a"; the
+// trailing role word decides instead. Both arguments are compared exactly.
+//
+// Still too weak: a property named "a__<word>_<role>" reads as a sidecar of "a"
+// on all three index types, so sweeping "a" deletes that property's live
+// bucket. weaviate/weaviate#12621
+func IsSidecarDirOf(name, mainBucketName string) bool {
+	rest, ok := strings.CutPrefix(name, mainBucketName)
+	if !ok {
+		return false
+	}
+	if rest == ReplacedBucketDirSuffix {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(rest, "__")
+	return ok && slices.Contains(SidecarRoleWords, SidecarRoleWord(suffix))
 }
 
 // SidecarRoleWords are the words every migration sidecar suffix ends in, once

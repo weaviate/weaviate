@@ -14,9 +14,11 @@ package clients
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +28,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	digitaloceanparams "github.com/weaviate/weaviate/modules/generative-digitalocean/parameters"
+	"github.com/weaviate/weaviate/usecases/build"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -64,8 +69,9 @@ func TestURL(t *testing.T) {
 			ctx := context.Background()
 			if tt.header != "" {
 				ctx = context.WithValue(ctx, "X-Digitalocean-Baseurl", []string{tt.header})
+				ctx = context.WithValue(ctx, "X-Digitalocean-Api-Key", []string{"callerKey"})
 			}
-			u, err := c.url(ctx, tt.baseURL)
+			u, err := c.url(ctx, tt.baseURL, tt.baseURL)
 			require.NoError(t, err)
 			assert.Equal(t, tt.expectedU, u)
 		})
@@ -176,7 +182,8 @@ func TestGenerate(t *testing.T) {
 			defer server.Close()
 
 			c := New("key", time.Minute, nullLogger())
-			res, err := c.GenerateSingleResult(context.Background(), properties[0], "prompt",
+			ctx := credentialtest.Context(map[string]string{"X-Digitalocean-Api-Key": "callerKey"})
+			res, err := c.GenerateSingleResult(ctx, properties[0], "prompt",
 				digitaloceanparams.Params{BaseURL: server.URL}, false, nil)
 
 			if tt.expectedErr != "" {
@@ -209,7 +216,7 @@ func TestGenerateRequest(t *testing.T) {
 			params:       digitaloceanparams.Params{},
 			expectedPath: "/v1/chat/completions",
 			expectedPayload: map[string]any{
-				"model":    "llama-4-maverick",
+				"model":    "nemotron-3.5-super-vl",
 				"messages": []any{map[string]any{"role": "user", "content": `task: [{"prop":"value"}]`}},
 			},
 		},
@@ -251,18 +258,61 @@ func TestGenerateRequest(t *testing.T) {
 				require.NoError(t, json.Unmarshal(body, &gotPayload))
 				w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
 			}))
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			params := tt.params
 			params.BaseURL = server.URL
 			c := New("key", time.Minute, nullLogger())
-			_, err := c.GenerateAllResults(context.Background(), properties, "task", params, false, nil)
+			_, err := c.GenerateAllResults(context.Background(), properties, "task", params, false,
+				credentialtest.ClassConfig{"baseURL": server.URL})
 			require.NoError(t, err)
 
 			assert.Equal(t, tt.expectedPath, gotPath)
 			assert.Equal(t, tt.expectedQuery, gotQuery)
 			assert.Equal(t, "Bearer key", gotAuth)
 			assert.Equal(t, tt.expectedPayload, gotPayload)
+		})
+	}
+}
+
+func TestGenerateUserAgent(t *testing.T) {
+	tests := []struct {
+		name         string
+		weaviateUUID string
+		expected     string
+	}{
+		{
+			name:         "uuid set",
+			weaviateUUID: "test-uuid",
+			expected:     fmt.Sprintf("vector-db/weaviate/test-uuid %s", build.Version),
+		},
+		{
+			name:     "uuid not set",
+			expected: fmt.Sprintf("vector-db/weaviate/unknown %s", build.Version),
+		},
+	}
+
+	properties := []*modulecapabilities.GenerateProperties{{Text: map[string]string{"prop": "value"}}}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("VECTOR_DB_UUID", tt.weaviateUUID)
+
+			var gotUserAgent string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotUserAgent = r.Header.Get("User-Agent")
+				w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+			}))
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+			defer server.Close()
+
+			c := New("key", time.Minute, nullLogger())
+			params := digitaloceanparams.Params{BaseURL: server.URL}
+			_, err := c.GenerateAllResults(context.Background(), properties, "task", params, false,
+				credentialtest.ClassConfig{"baseURL": server.URL})
+			require.NoError(t, err)
+			assert.Equal(t, strings.TrimSpace(tt.expected), gotUserAgent)
 		})
 	}
 }

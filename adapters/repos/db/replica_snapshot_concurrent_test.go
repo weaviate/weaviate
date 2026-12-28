@@ -40,14 +40,14 @@ import (
 // call's release deletes the other's dir mid-hardlink. With the lock,
 // callers serialize and all return a consistent file list.
 func TestIncomingCreateReplicaSnapshotConcurrent(t *testing.T) {
-	mockSchemaGetter := local.NewMockSchemaReader(t)
+	mockSchemaReader := local.NewMockSchemaReader(t)
 
 	class := &models.Class{
 		Class:               "TestClass",
 		InvertedIndexConfig: &models.InvertedIndexConfig{},
 		MultiTenancyConfig:  &models.MultiTenancyConfig{Enabled: true},
 	}
-	mockSchemaGetter.On("ReadOnlyClass", "TestClass").Return(class).Maybe()
+	mockSchemaReader.On("ReadOnlyClass", "TestClass").Return(class).Maybe()
 
 	logger := logrus.New()
 	scheduler := queue.NewScheduler(queue.SchedulerOptions{Logger: logger, Workers: 1})
@@ -63,13 +63,12 @@ func TestIncomingCreateReplicaSnapshotConcurrent(t *testing.T) {
 		PartitioningEnabled: true,
 	}
 
-	mockSchemaReader := local.NewMockSchemaReader(t)
 	mockSchemaReader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ string, _ bool, readFunc func(*models.Class, *sharding.State) error) error {
 			return readFunc(class, ss)
 		}).Maybe()
 
-	shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaGetter, nil)
+	shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaReader, nil)
 
 	index, err := NewIndex(context.Background(), nil, IndexConfig{
 		NodeName:          "node1",

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -26,10 +27,13 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modelsext"
 	"github.com/weaviate/weaviate/entities/schema"
+	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/schema/configvalidation"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
+	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/modulecomponents/arguments/nearText"
+	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
@@ -66,6 +70,7 @@ func (h *Handler) baseParams(className string, common *models.SearchCommon) (dto
 	if apiErr != nil {
 		return dto.GetParams{}, apiErr
 	}
+	monitoring.GetMetrics().IncConsistencyLevelRequest(monitoring.ConsistencyLevelRead, strings.ToUpper(common.ConsistencyLevel))
 	out.ReplicationProperties = replProps
 
 	pagination, apiErr := h.parsePagination(common)
@@ -74,7 +79,127 @@ func (h *Handler) baseParams(className string, common *models.SearchCommon) (dto
 	}
 	out.Pagination = pagination
 
+	vectorIndexParams, apiErr := h.parseVectorIndexParamsEntry(common.VectorIndexParams, "vectorIndexParams.")
+	if apiErr != nil {
+		return dto.GetParams{}, apiErr
+	}
+	if !vectorIndexParams.IsZero() {
+		out.VectorIndexParams = &vectorIndexParams
+	}
+
 	return out, nil
+}
+
+// parseVectorIndexParamsEntry validates one vectorIndexParams object, the
+// request-wide one or a targetVectorIndexParams entry named by prefix. An
+// absent field or 0 means the collection's configured value.
+func (h *Handler) parseVectorIndexParamsEntry(in *models.SearchVectorIndexParams, prefix string) (searchparams.VectorIndexParams, *APIError) {
+	var out searchparams.VectorIndexParams
+	if in == nil {
+		return out, nil
+	}
+	if in.Ef != nil {
+		out.EF = int(*in.Ef)
+	}
+	if in.SearchProbe != nil {
+		out.SearchProbe = int(*in.SearchProbe)
+	}
+	// the spec enum rejects unknown strategies at bind time; Validate covers direct callers
+	out.FilterStrategy = in.FilterStrategy
+
+	if err := out.Validate(int(config.SearchCapOrDefault(h.maxSearchEF, config.DefaultHNSWMaxSearchEF)),
+		int(config.SearchCapOrDefault(h.maxSearchProbe, config.DefaultHFreshMaxSearchProbe)), searchparams.JSONFieldNames); err != nil {
+		return searchparams.VectorIndexParams{}, newAPIError(http.StatusUnprocessableEntity, "%s%v", prefix, err)
+	}
+	return out, nil
+}
+
+// applyTargetVectorIndexParams validates targetVectorIndexParams against
+// the resolved targets and stores them in out.VectorIndexParams.PerTarget.
+func (h *Handler) applyTargetVectorIndexParams(out *dto.GetParams, common *models.SearchCommon, targetVectors []string) *APIError {
+	if len(common.TargetVectorIndexParams) == 0 {
+		return nil
+	}
+	if len(targetVectors) == 0 {
+		return newAPIError(http.StatusUnprocessableEntity,
+			"targetVectorIndexParams requires named target vectors; collection %s is searched on its legacy vector, use vectorIndexParams", out.ClassName)
+	}
+
+	isTarget := make(map[string]bool, len(targetVectors))
+	for _, target := range targetVectors {
+		isTarget[target] = true
+	}
+
+	// sorted, so several invalid keys always report the same one
+	names := make([]string, 0, len(common.TargetVectorIndexParams))
+	for name := range common.TargetVectorIndexParams {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	perTarget := make(map[string]searchparams.VectorIndexParams, len(common.TargetVectorIndexParams))
+	for _, name := range names {
+		entry := common.TargetVectorIndexParams[name]
+		if !isTarget[name] {
+			return newAPIError(http.StatusUnprocessableEntity,
+				"targetVectorIndexParams[%s]: not a target vector of this request", name)
+		}
+		params, apiErr := h.parseVectorIndexParamsEntry(entry, "targetVectorIndexParams["+name+"].")
+		if apiErr != nil {
+			return apiErr
+		}
+		if params.IsZero() {
+			continue
+		}
+		perTarget[name] = params
+	}
+	if len(perTarget) == 0 {
+		return nil
+	}
+
+	if out.VectorIndexParams == nil {
+		out.VectorIndexParams = &searchparams.VectorIndexParams{}
+	}
+	out.VectorIndexParams.PerTarget = perTarget
+	return nil
+}
+
+// resolveSearchTargets resolves the target vectors and fills what depends on
+// them: the target combination and the per-target vector search params.
+func (h *Handler) resolveSearchTargets(out *dto.GetParams, class *models.Class, common *models.SearchCommon,
+	targetVector string, targetVectorList []string, combination *models.SearchTargetCombination,
+) ([]string, *APIError) {
+	targetVectors, apiErr := resolveTargetVectors(class, targetVector, targetVectorList)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+
+	targetCombination, apiErr := parseTargetCombination(combination, targetVectors)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	out.TargetVectorCombination = targetCombination
+
+	if apiErr := h.applyTargetVectorIndexParams(out, common, targetVectors); apiErr != nil {
+		return nil, apiErr
+	}
+
+	return targetVectors, nil
+}
+
+// parseTargetCombination maps targetCombination onto the engine's positional
+// form, see dto.NewTargetCombination.
+func parseTargetCombination(combination *models.SearchTargetCombination, targetVectors []string) (*dto.TargetCombination, *APIError) {
+	var method string
+	var weights map[string]float64
+	if combination != nil {
+		method, weights = combination.Method, combination.Weights
+	}
+	targetCombination, err := dto.NewTargetCombination(method, targetVectors, weights)
+	if err != nil {
+		return nil, newAPIError(http.StatusUnprocessableEntity, "targetCombination: %v", err)
+	}
+	return targetCombination, nil
 }
 
 // fillSelectionAndFilter fills the fields every search type shares: the
@@ -103,7 +228,7 @@ func (h *Handler) fillSelectionAndFilter(out *dto.GetParams, class *models.Class
 		out.AdditionalProperties.NoProps = true
 	}
 
-	filter, apiErr := h.parseWhere(common.Where, class, className, h.namespacesEnabled, principal, getClass)
+	filter, apiErr := h.parseWhere(common.Where, class, className, h.qualifier, principal, getClass)
 	if apiErr != nil {
 		return apiErr
 	}
@@ -125,7 +250,7 @@ func (h *Handler) buildNearTextParams(class *models.Class, className string, bod
 		return dto.GetParams{}, apiErr
 	}
 
-	targetVectors, apiErr := resolveTargetVectors(class, body.TargetVector)
+	targetVectors, apiErr := h.resolveSearchTargets(&out, class, common, body.TargetVector, body.TargetVectors, body.TargetCombination)
 	if apiErr != nil {
 		return dto.GetParams{}, apiErr
 	}
@@ -151,6 +276,14 @@ func (h *Handler) buildBm25Params(class *models.Class, className string, body *m
 	getClass classGetterFunc, principal *models.Principal,
 ) (dto.GetParams, *APIError) {
 	common := &body.SearchCommon
+	if common.VectorIndexParams != nil {
+		return dto.GetParams{}, newAPIError(http.StatusUnprocessableEntity,
+			"vectorIndexParams is not applicable to bm25 search")
+	}
+	if len(common.TargetVectorIndexParams) > 0 {
+		return dto.GetParams{}, newAPIError(http.StatusUnprocessableEntity,
+			"targetVectorIndexParams is not applicable to bm25 search")
+	}
 	out, apiErr := h.baseParams(className, common)
 	if apiErr != nil {
 		return dto.GetParams{}, apiErr
@@ -279,7 +412,7 @@ func (h *Handler) buildNearObjectParams(class *models.Class, className string, b
 		return dto.GetParams{}, apiErr
 	}
 
-	targetVectors, apiErr := resolveTargetVectors(class, body.TargetVector)
+	targetVectors, apiErr := h.resolveSearchTargets(&out, class, common, body.TargetVector, body.TargetVectors, body.TargetCombination)
 	if apiErr != nil {
 		return dto.GetParams{}, apiErr
 	}
@@ -306,30 +439,204 @@ func parseNearObject(class *models.Class, body *models.SearchNearObjectRequest, 
 		return nil, newAPIError(http.StatusBadRequest, "id must not be empty")
 	}
 
-	if body.Certainty != nil && body.Distance != nil {
-		return nil, newAPIError(http.StatusBadRequest, "near_object: cannot provide both distance and certainty")
-	}
-	if body.Certainty != nil && (*body.Certainty < 0 || *body.Certainty > 1) {
-		return nil, newAPIError(http.StatusBadRequest,
-			"certainty must be between 0 and 1, got %v", *body.Certainty)
+	certainty, distance, withDistance, apiErr := parseCertaintyDistance(class, targetVectors, "near_object", body.Certainty, body.Distance)
+	if apiErr != nil {
+		return nil, apiErr
 	}
 
-	params := &searchparams.NearObject{
+	return &searchparams.NearObject{
 		ID:            body.ID.String(),
 		TargetVectors: targetVectors,
+		Certainty:     certainty,
+		Distance:      distance,
+		WithDistance:  withDistance,
+	}, nil
+}
+
+// parseCertaintyDistance validates the cutoff pair of the vector searches:
+// mutually exclusive, certainty within [0,1] and only on a cosine index.
+func parseCertaintyDistance(class *models.Class, targetVectors []string, searchKind string,
+	certainty, distance *float64,
+) (float64, float64, bool, *APIError) {
+	if certainty != nil && distance != nil {
+		return 0, 0, false, newAPIError(http.StatusBadRequest, "%s: cannot provide both distance and certainty", searchKind)
 	}
-	if body.Certainty != nil {
-		if err := configvalidation.CheckCertaintyCompatibility(class, targetVectors); err != nil {
-			return nil, &APIError{Status: http.StatusUnprocessableEntity, Err: err}
+	if certainty != nil {
+		if *certainty < 0 || *certainty > 1 {
+			return 0, 0, false, newAPIError(http.StatusBadRequest, "certainty must be between 0 and 1, got %v", *certainty)
 		}
-		params.Certainty = *body.Certainty
+		if err := configvalidation.CheckCertaintyCompatibility(class, targetVectors); err != nil {
+			return 0, 0, false, &APIError{Status: http.StatusUnprocessableEntity, Err: err}
+		}
+		return *certainty, 0, false, nil
 	}
-	if body.Distance != nil {
-		params.Distance = *body.Distance
-		params.WithDistance = true
+	if distance != nil {
+		return 0, *distance, true, nil
+	}
+	return 0, 0, false, nil
+}
+
+// buildNearVectorParams converts the near-vector request into the
+// dto.GetParams consumed by traverser.GetClass. Behavior must stay in sync
+// with the gRPC parser's near-vector handling
+// (adapters/handlers/grpc/v1/parse_search_request.go).
+func (h *Handler) buildNearVectorParams(class *models.Class, className string, body *models.SearchNearVectorRequest,
+	getClass classGetterFunc, principal *models.Principal,
+) (dto.GetParams, *APIError) {
+	common := &body.SearchCommon
+	out, apiErr := h.baseParams(className, common)
+	if apiErr != nil {
+		return dto.GetParams{}, apiErr
 	}
 
-	return params, nil
+	targetVectors, apiErr := h.resolveSearchTargets(&out, class, common, body.TargetVector, body.TargetVectors, body.TargetCombination)
+	if apiErr != nil {
+		return dto.GetParams{}, apiErr
+	}
+
+	nearVector, apiErr := parseNearVector(class, body, targetVectors)
+	if apiErr != nil {
+		return dto.GetParams{}, apiErr
+	}
+	out.NearVector = nearVector
+
+	if apiErr := h.fillCommonFields(&out, class, className, common, targetVectors, getClass, principal); apiErr != nil {
+		return dto.GetParams{}, apiErr
+	}
+
+	return out, nil
+}
+
+// parseNearVector builds the near-vector search params, mirroring the gRPC
+// parser: the caller brings the query vector, so no vectorizer module is
+// required.
+func parseNearVector(class *models.Class, body *models.SearchNearVectorRequest, targetVectors []string) (*searchparams.NearVector, *APIError) {
+	vectors, apiErr := parseNearVectorVectors(body, targetVectors)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	if apiErr := rejectMultiVectorTarget(class, targetVectors); apiErr != nil {
+		return nil, apiErr
+	}
+
+	certainty, distance, withDistance, apiErr := parseCertaintyDistance(class, targetVectors, "near_vector", body.Certainty, body.Distance)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+
+	return &searchparams.NearVector{
+		Vectors:       vectors,
+		TargetVectors: targetVectors,
+		Certainty:     certainty,
+		Distance:      distance,
+		WithDistance:  withDistance,
+	}, nil
+}
+
+const errVectorXorVectorPerTarget = "exactly one of vector and vectorPerTarget must be set"
+
+// parseNearVectorVectors returns one query vector per target, in target
+// order: vectorPerTarget is reordered, a single vector is repeated (as gRPC
+// does). Without targets (legacy vector) the single vector is used as is.
+func parseNearVectorVectors(body *models.SearchNearVectorRequest, targetVectors []string) ([]models.Vector, *APIError) {
+	if (body.Vector == nil) == (body.VectorPerTarget == nil) {
+		return nil, newAPIError(http.StatusUnprocessableEntity, errVectorXorVectorPerTarget)
+	}
+
+	if body.Vector != nil {
+		vector, apiErr := parseVector(body.Vector)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		if len(targetVectors) <= 1 {
+			return []models.Vector{vector}, nil
+		}
+		vectors := make([]models.Vector, len(targetVectors))
+		for i := range targetVectors {
+			vectors[i] = vector
+		}
+		return vectors, nil
+	}
+
+	// A non-object value never gets here: the model types the field as a map,
+	// so the body decoder rejects it with 400.
+	byTarget := body.VectorPerTarget
+	if len(byTarget) == 0 {
+		return nil, newAPIError(http.StatusBadRequest,
+			"vectorPerTarget must be a non-empty object mapping target vector names to vectors")
+	}
+	if len(targetVectors) == 0 {
+		return nil, newAPIError(http.StatusUnprocessableEntity,
+			"vectorPerTarget requires named target vectors; collection is searched on its legacy vector, use vector")
+	}
+
+	isTarget := make(map[string]bool, len(targetVectors))
+	for _, target := range targetVectors {
+		isTarget[target] = true
+	}
+	for name := range byTarget {
+		if !isTarget[name] {
+			return nil, newAPIError(http.StatusUnprocessableEntity,
+				"vectorPerTarget[%s]: not a target vector of this request", name)
+		}
+	}
+
+	vectors := make([]models.Vector, len(targetVectors))
+	for i, target := range targetVectors {
+		value, ok := byTarget[target]
+		if !ok {
+			return nil, newAPIError(http.StatusUnprocessableEntity, "vector for target %q is required", target)
+		}
+		vector, apiErr := parseVector(value)
+		if apiErr != nil {
+			apiErr.Err = fmt.Errorf("vectorPerTarget[%s]: %w", target, apiErr.Err)
+			return nil, apiErr
+		}
+		vectors[i] = vector
+	}
+	return vectors, nil
+}
+
+// rejectMultiVectorTarget rejects a flat query vector aimed at a multi-vector
+// index, as gRPC does. Only a named vector can be one.
+func rejectMultiVectorTarget(class *models.Class, targetVectors []string) *APIError {
+	for _, target := range targetVectors {
+		indexConfig, ok := class.VectorConfig[target].VectorIndexConfig.(schemaConfig.VectorIndexConfig)
+		if ok && indexConfig.IsMultiVector() {
+			return newAPIError(http.StatusUnprocessableEntity,
+				"target vector %q is a multi-vector index; multi-vector search is not yet supported", target)
+		}
+	}
+	return nil
+}
+
+const errVectorNotNumbers = "vector must be a non-empty array of numbers"
+
+// parseVector reads the query vector off the untyped `vector` field, where a
+// decoded body leaves a non-empty array of numbers. An array of arrays is the
+// multi-vector form, which the endpoint does not search yet.
+func parseVector(value any) ([]float32, *APIError) {
+	values, ok := value.([]any)
+	if !ok || len(values) == 0 {
+		return nil, newAPIError(http.StatusBadRequest, errVectorNotNumbers)
+	}
+
+	vector := make([]float32, len(values))
+	for i, entry := range values {
+		number, ok := entry.(float64)
+		if !ok {
+			if _, nested := entry.([]any); nested {
+				return nil, newAPIError(http.StatusUnprocessableEntity, "multi-vector search is not yet supported")
+			}
+			return nil, newAPIError(http.StatusBadRequest, errVectorNotNumbers)
+		}
+		vector[i] = float32(number)
+		if math.IsInf(float64(vector[i]), 0) {
+			return nil, newAPIError(http.StatusBadRequest, "vector[%d] does not fit a 32-bit float", i)
+		}
+	}
+
+	return vector, nil
 }
 
 // buildHybridParams converts the hybrid request into the dto.GetParams
@@ -344,7 +651,7 @@ func (h *Handler) buildHybridParams(class *models.Class, className string, body 
 		return dto.GetParams{}, apiErr
 	}
 
-	targetVectors, apiErr := resolveTargetVectors(class, body.TargetVector)
+	targetVectors, apiErr := h.resolveSearchTargets(&out, class, common, body.TargetVector, body.TargetVectors, body.TargetCombination)
 	if apiErr != nil {
 		return dto.GetParams{}, apiErr
 	}
@@ -386,12 +693,14 @@ func requireNonEmptyQuery(query *string) *APIError {
 	return nil
 }
 
-// parseHybrid builds the hybrid search params, mirroring the gRPC parser:
+// parseHybrid builds the hybrid search params, following the gRPC parser except where noted:
 // alpha weights the vector part, fusionType picks the fusion algorithm,
-// maxVectorDistance is the distance cutoff, queryProperties as in bm25.
+// maxVectorDistance is the distance cutoff, queryProperties as in bm25, and
+// vector is the caller's query vector (gRPC's vectors/vector_bytes/vector).
 // The vector part is skipped entirely at alpha 0, so a vectorizer module is
-// only required above 0.
+// only required above 0, and only when no vector is supplied.
 func parseHybrid(class *models.Class, body *models.SearchHybridRequest, targetVectors []string) (*searchparams.HybridSearch, *APIError) {
+	// required even with a vector, at any alpha
 	if apiErr := requireNonEmptyQuery(body.Query); apiErr != nil {
 		return nil, apiErr
 	}
@@ -407,6 +716,9 @@ func parseHybrid(class *models.Class, body *models.SearchHybridRequest, targetVe
 	// vector part is skipped entirely) — it would be silently ignored
 	if body.MaxVectorDistance != nil && alpha == 0 {
 		return nil, newAPIError(http.StatusBadRequest, "maxVectorDistance requires alpha > 0")
+	}
+	if body.Vector != nil && alpha == 0 {
+		return nil, newAPIError(http.StatusBadRequest, "vector requires alpha > 0")
 	}
 
 	fusion := common_filters.HybridFusionDefault
@@ -434,7 +746,16 @@ func parseHybrid(class *models.Class, body *models.SearchHybridRequest, targetVe
 		params.WithDistance = true
 	}
 
-	if alpha > 0 {
+	if body.Vector != nil {
+		vector, apiErr := parseVector(body.Vector)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		if apiErr := rejectMultiVectorTarget(class, targetVectors); apiErr != nil {
+			return nil, apiErr
+		}
+		params.Vector = vector
+	} else if alpha > 0 {
 		if apiErr := checkVectorizer(class, targetVectors, "hybrid with alpha > 0"); apiErr != nil {
 			return nil, apiErr
 		}
@@ -515,13 +836,30 @@ func (h *Handler) parsePagination(common *models.SearchCommon) (*filters.Paginat
 	return pagination, nil
 }
 
-// resolveTargetVectors resolves the target vector for the search: a
-// collection with exactly one named vector selects it implicitly, a
-// collection with several requires targetVector.
-func resolveTargetVectors(class *models.Class, targetVector string) ([]string, *APIError) {
+// resolveTargetVectors resolves targetVector or targetVectors (mutually
+// exclusive). Without either, a single named vector is selected implicitly,
+// several are rejected, and a legacy vector resolves to no target.
+func resolveTargetVectors(class *models.Class, targetVector string, targetVectorList []string) ([]string, *APIError) {
+	if targetVector != "" && len(targetVectorList) > 0 {
+		return nil, newAPIError(http.StatusUnprocessableEntity, "targetVector and targetVectors are mutually exclusive")
+	}
+
 	var targetVectors []string
 	if targetVector != "" {
 		targetVectors = []string{targetVector}
+	}
+	if len(targetVectorList) > 0 {
+		seen := make(map[string]bool, len(targetVectorList))
+		for _, target := range targetVectorList {
+			if target == "" {
+				return nil, newAPIError(http.StatusBadRequest, "targetVectors entries must not be empty")
+			}
+			if seen[target] {
+				return nil, newAPIError(http.StatusBadRequest, "targetVectors: %q is listed more than once", target)
+			}
+			seen[target] = true
+		}
+		targetVectors = targetVectorList
 	}
 
 	if len(targetVectors) == 0 && !modelsext.ClassHasLegacyVectorIndex(class) {
@@ -810,7 +1148,7 @@ func (h *Handler) resolveRefTarget(schemaProp *models.Property, name, className,
 		if targetCollection == "" {
 			return schemaProp.DataType[0], nil
 		}
-		qualified, _, err := namespacing.QualifyRefTarget(principal, h.namespacesEnabled, className, targetCollection)
+		qualified, _, err := namespacing.QualifyRefTarget(principal, h.qualifier, className, targetCollection)
 		if err != nil {
 			return "", &APIError{Status: http.StatusBadRequest, Err: err}
 		}
@@ -827,7 +1165,7 @@ func (h *Handler) resolveRefTarget(schemaProp *models.Property, name, className,
 			"returnReferences: %q is a multi-target reference and needs targetCollection. Available target collections %v",
 			name, schemaProp.DataType)
 	}
-	qualified, _, err := namespacing.QualifyRefTarget(principal, h.namespacesEnabled, className, targetCollection)
+	qualified, _, err := namespacing.QualifyRefTarget(principal, h.qualifier, className, targetCollection)
 	if err != nil {
 		return "", &APIError{Status: http.StatusBadRequest, Err: err}
 	}
@@ -925,13 +1263,13 @@ func refDepth(props search.SelectProperties, currDepth, limit int) int {
 }
 
 func (h *Handler) parseWhere(where *models.WhereFilter, class *models.Class, className string,
-	namespacesEnabled bool, principal *models.Principal, getClass classGetterFunc,
+	qualifier namespacing.Qualifier, principal *models.Principal, getClass classGetterFunc,
 ) (*filters.LocalFilter, *APIError) {
 	if where == nil {
 		return nil, nil
 	}
 
-	filter, err := filterext.Parse(where, className, namespacesEnabled, principal)
+	filter, err := filterext.Parse(where, className, qualifier, principal)
 	if err != nil {
 		return nil, &APIError{Status: http.StatusBadRequest, Err: err}
 	}

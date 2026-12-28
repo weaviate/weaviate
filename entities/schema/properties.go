@@ -16,7 +16,9 @@ import "github.com/weaviate/weaviate/entities/models"
 // DedupProperties removes from newProps slice properties already present in oldProps slice.
 // If property of nested type (object/object[]) is present in both slices,
 // diff is calculated to contain only those nested properties that are missing from
-// old property model
+// old property model.
+// Names differing in case past the first letter are kept apart, so that adding
+// them reaches [CaseVariantConflict] and is refused.
 func DedupProperties(oldProps, newProps []*models.Property) []*models.Property {
 	uniqueProps := make([]*models.Property, 0, len(newProps))
 

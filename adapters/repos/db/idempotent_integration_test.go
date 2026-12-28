@@ -255,9 +255,9 @@ func TestMigrator_UpdateIndex(t *testing.T) {
 		}()
 
 		t.Run("before index update", func(t *testing.T) {
-			existing := localMigrator.db.GetIndex(schema.ClassName(existingClass.Class))
+			existing := localMigrator.db.GetIndex(context.Background(), schema.ClassName(existingClass.Class))
 			assert.NotNil(t, existing)
-			missing := localMigrator.db.GetIndex(schema.ClassName(missingClass.Class))
+			missing := localMigrator.db.registeredIndex(schema.ClassName(missingClass.Class))
 			assert.Nil(t, missing)
 		})
 
@@ -271,9 +271,9 @@ func TestMigrator_UpdateIndex(t *testing.T) {
 		})
 
 		t.Run("after index update", func(t *testing.T) {
-			existing := localMigrator.db.GetIndex(schema.ClassName(existingClass.Class))
+			existing := localMigrator.db.GetIndex(context.Background(), schema.ClassName(existingClass.Class))
 			assert.NotNil(t, existing)
-			missing := localMigrator.db.GetIndex(schema.ClassName(missingClass.Class))
+			missing := localMigrator.db.GetIndex(context.Background(), schema.ClassName(missingClass.Class))
 			assert.NotNil(t, missing)
 		})
 	})
@@ -329,7 +329,7 @@ func TestMigrator_UpdateIndex(t *testing.T) {
 			// Cold shards materialize added properties by re-reading the class
 			// at load, so the schema must already carry them before the
 			// migrator runs (as production does via the schema store).
-			localMigrator.db.schemaReader.(*fakeSchemaGetter).schema = schema.Schema{
+			localMigrator.db.leaderSchema.(*fakeSchemaGetter).schema = schema.Schema{
 				Objects: &models.Schema{Classes: []*models.Class{remoteClass}},
 			}
 			// UpdateIndex should be able to run an arbitrary number
@@ -423,7 +423,7 @@ func TestMigrator_UpdateIndex(t *testing.T) {
 			// Cold shards materialize added properties by re-reading the class
 			// at load, so the schema must already carry them before the
 			// migrator runs (as production does via the schema store).
-			localMigrator.db.schemaReader.(*fakeSchemaGetter).schema = schema.Schema{
+			localMigrator.db.leaderSchema.(*fakeSchemaGetter).schema = schema.Schema{
 				Objects: &models.Schema{Classes: []*models.Class{remoteClass}},
 			}
 			// UpdateIndex should be able to run an arbitrary number
@@ -544,7 +544,7 @@ func TestMigrator_UpdateIndex(t *testing.T) {
 			require.NoError(t, migrator.db.Shutdown(context.Background()))
 		}()
 
-		idx := migrator.db.GetIndex(schema.ClassName(class1Name))
+		idx := migrator.db.GetIndex(context.Background(), schema.ClassName(class1Name))
 		require.NotNil(t, idx)
 
 		var shard *Shard
@@ -599,7 +599,7 @@ func TestMigrator_UpdateIndex(t *testing.T) {
 			require.NoError(t, migrator.db.Shutdown(context.Background()))
 		}()
 
-		idx := migrator.db.GetIndex(schema.ClassName(class1Name))
+		idx := migrator.db.GetIndex(context.Background(), schema.ClassName(class1Name))
 		require.NotNil(t, idx)
 
 		var shard *Shard
@@ -662,9 +662,7 @@ func setupTestMigrator(t *testing.T, rootDir string, shardState *sharding.State,
 		&FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, nil,
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(testCtx()))
 	return NewMigrator(repo, logger, "node1")
 }

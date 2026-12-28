@@ -107,7 +107,8 @@ func TestTargetHostAddrsForShard(t *testing.T) {
 			nodeResolver.EXPECT().NodeHostname(local).Return(tt.localAddr, tt.localResolves).Maybe()
 
 			finder := replica.NewFinder(class, mr, nodeResolver, local,
-				replica.NewMockRClient(t), metrics, logger, func() string { return "" })
+				replica.NewMockRClient(t),
+				nil, metrics, logger, func() string { return "" })
 
 			hosts, err := finder.TargetHostAddrsForShard(shard)
 			if tt.wantErr {

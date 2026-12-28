@@ -90,12 +90,10 @@ func newIndexForNamespaceTest(t *testing.T, className string, e namespaces.Exist
 		InvertedIndexConfig: &models.InvertedIndexConfig{},
 	}
 
-	sg := local.NewMockSchemaReader(t)
-	sg.On("ReadOnlyClass", className).Return(class).Maybe()
-
 	ss := &sharding.State{Physical: map[string]sharding.Physical{}}
 	ss.SetLocalName("node1")
 	reader := local.NewMockSchemaReader(t)
+	reader.EXPECT().ReadOnlyClass(className).Return(class).Maybe()
 	reader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ string, _ bool, readFunc func(*models.Class, *sharding.State) error) error {
 			return readFunc(class, ss)
@@ -112,7 +110,7 @@ func newIndexForNamespaceTest(t *testing.T, className string, e namespaces.Exist
 		NamespacesExister: e,
 	}, inverted.ConfigFromModel(class.InvertedIndexConfig),
 		hnsw.NewDefaultUserConfig(), nil, nil,
-		resolver.NewShardResolver(className, false, sg, nil),
+		resolver.NewShardResolver(className, false, reader, nil),
 		nil, nil, reader, nil, logger, nil, nil, nil, nil, nil, class, nil, scheduler,
 		memwatch.NewDummyMonitor(),
 		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false)
@@ -861,6 +859,17 @@ func TestGuardLoadPath(t *testing.T) {
 
 		err := idx.initLocalShardWithForcedLoading(ctx, &models.Class{Class: class}, "t1", true, false, callerUserRequest)
 		require.ErrorIs(t, err, ErrNamespaceUnknownLocally)
+	})
+
+	// Status reads skip loading a cold shard, but not the guard.
+	t.Run("suspended refuses a status read of a cold shard", func(t *testing.T) {
+		idx := indexForGuardTest(t, class, existerWithState(t, api.NamespaceStateSuspended))
+		idx.shards.Store("t1", &LazyLoadShard{})
+
+		_, err := idx.IncomingGetShardStatus(ctx, "t1")
+		require.ErrorIs(t, err, namespaces.ErrNamespaceSuspended)
+		_, err = idx.IncomingGetShardQueueSize(ctx, "t1")
+		require.ErrorIs(t, err, namespaces.ErrNamespaceSuspended)
 	})
 
 	// The allow side: without it, a guard that refused every in-band load would
@@ -1737,7 +1746,7 @@ func TestGuardRequestPath(t *testing.T) {
 
 // The cleanup entry points act on a shard the caller already opened, so a
 // namespace that is not active must not refuse them: that would leave a
-// change-capture log registered, or a shard halted with nothing to resume it.
+// change-capture log registered.
 func TestCleanupPathsSkipTheGuard(t *testing.T) {
 	const (
 		class     = "alpha:Product"
@@ -1759,27 +1768,6 @@ func TestCleanupPathsSkipTheGuard(t *testing.T) {
 		require.NoError(t, idx.IncomingStopChangeCapture(ctx, shardName, opID))
 	})
 
-	t.Run("the transfer inactivity timer resets without a namespace lookup", func(t *testing.T) {
-		idx := indexForGuardTest(t, class, namespaces.NewMockExister(t))
-		shard := NewMockShardLike(t)
-		shard.On("MayResetTransferInactivityTimer").Once()
-		idx.shards.Store(shardName, shard)
-		idx.recordReplicaSnapshot(opID, replicaSnapshotState{shardName: shardName})
-
-		idx.mayResetReplicaSnapshotInactivity(opID)
-	})
-
-	t.Run("the snapshot release resumes the shard without a namespace lookup", func(t *testing.T) {
-		idx := indexForGuardTest(t, class, namespaces.NewMockExister(t))
-		shard := NewMockShardLike(t)
-		shard.On("preventShutdown").Return(func() {}, nil).Once()
-		shard.On("resumeMaintenanceCycles", mock.Anything).Return(nil).Once()
-		idx.shards.Store(shardName, shard)
-		idx.recordReplicaSnapshot(opID, replicaSnapshotState{shardName: shardName})
-
-		require.NoError(t, idx.releaseReplicaSnapshot(ctx, opID, nil))
-	})
-
 	// The same shard a teardown may reach is still refused to a request.
 	t.Run("a request for the same shard is still refused", func(t *testing.T) {
 		idx := indexForGuardTest(t, class, existerWithState(t, api.NamespaceStateSuspended))
@@ -1799,11 +1787,8 @@ func TestCleanupPathsSkipTheGuard(t *testing.T) {
 		idx := indexForGuardTest(t, class, namespaces.NewMockExister(t))
 		lazy := &LazyLoadShard{}
 		idx.shards.Store(shardName, lazy)
-		idx.recordReplicaSnapshot(opID, replicaSnapshotState{shardName: shardName})
 
 		require.NoError(t, idx.IncomingStopChangeCapture(ctx, shardName, opID))
-		idx.mayResetReplicaSnapshotInactivity(opID)
-		require.NoError(t, idx.releaseReplicaSnapshot(ctx, opID, nil))
 		assert.False(t, lazy.isLoaded(), "cleanup must not load the shard")
 	})
 
@@ -2151,8 +2136,8 @@ func TestGuardBoot(t *testing.T) {
 		})
 	}
 
-	// No Read expectation is registered, so the test fails if boot walks the
-	// tenants when nothing may be open.
+	// No Read expectation is registered, so the test fails if a node without
+	// self-recovery walks the tenants when nothing may be open.
 	for _, state := range []api.NamespaceState{
 		api.NamespaceStateSuspended, api.NamespaceStateDeleting,
 	} {
@@ -2445,8 +2430,11 @@ func TestGuardReload(t *testing.T) {
 
 		// Which tenants a reload opens is decided by the check boot uses rather
 		// than the request-path one, so the multi-tenant arm walks the same table.
+		// With lazy loading on a reload only registers the tenant, so it is off
+		// here to make the reload open it.
 		t.Run(tc.name+" opens the tenants that stay open", func(t *testing.T) {
 			m, idx := migratorForReload(t, tc.className, tc.exister(t))
+			idx.Config.EnableLazyLoadShards = false
 			idx.shards.Store("t1", &LazyLoadShard{memMonitor: failingAllocChecker{}})
 
 			state := reloadState(true, map[string]sharding.Physical{"t1": hotPhysical("t1")})
@@ -2534,7 +2522,7 @@ func dbForReopen(t *testing.T, className string, e namespaces.Exister) (*DB, *In
 	idx.schemaReader = sg
 
 	logger, _ := logrustest.NewNullLogger()
-	return &DB{localNodeName: "node1", logger: logger, leaderSchema: leader.NewMockSchema(t), tenants: schemaUC.NewMockTenantActivator(t), indices: map[string]*Index{idx.ID(): idx}}, idx
+	return &DB{localNodeName: "node1", logger: logger, leaderSchema: leader.NewMockSchema(t), tenants: schemaUC.NewMockTenantActivator(t), schemaReader: emptySchemaReader(t), indices: map[string]*Index{idx.ID(): idx}}, idx
 }
 
 // ReopenShard is the entry point a resuming namespace's shards come back

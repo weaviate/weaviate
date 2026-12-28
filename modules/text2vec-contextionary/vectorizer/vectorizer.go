@@ -25,7 +25,6 @@ import (
 
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
-	txt2vecmodels "github.com/weaviate/weaviate/modules/text2vec-contextionary/additional/models"
 	objectsvectorizer "github.com/weaviate/weaviate/usecases/modulecomponents/vectorizer"
 )
 
@@ -49,7 +48,7 @@ func NewErrNoUsableWordsf(pattern string, args ...interface{}) ErrNoUsableWords 
 
 type CorpiVectorizer interface {
 	VectorForCorpi(ctx context.Context, corpi []string,
-		overrides map[string]string) ([]float32, []txt2vecmodels.InterpretationSource, error)
+		overrides map[string]string) ([]float32, error)
 }
 
 // IndexCheck returns whether a property of a class should be indexed
@@ -81,34 +80,29 @@ func (v *Vectorizer) Object(ctx context.Context, object *models.Object, cfg modu
 		overrides = object.VectorWeights.(map[string]string)
 	}
 
-	vec, sources, err := v.object(ctx, object, overrides, cfg)
+	vec, err := v.object(ctx, object, overrides, cfg)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	additional := models.AdditionalProperties{}
-	additional["interpretation"] = &txt2vecmodels.Interpretation{
-		Source: sourceFromInputElements(sources),
-	}
-
-	return vec, additional, nil
+	return vec, nil, nil
 }
 
 func (v *Vectorizer) object(ctx context.Context, object *models.Object, overrides map[string]string,
 	cfg moduletools.ClassConfig,
-) ([]float32, []txt2vecmodels.InterpretationSource, error) {
+) ([]float32, error) {
 	icheck := NewIndexChecker(cfg)
 	corpi, isEmpty := v.objectVectorizer.Texts(ctx, object, icheck)
 	if isEmpty {
 		// don't vectorize empty text
-		return nil, nil, nil
+		return nil, nil
 	}
 
-	vector, ie, err := v.client.VectorForCorpi(ctx, []string{corpi}, overrides)
+	vector, err := v.client.VectorForCorpi(ctx, []string{corpi}, overrides)
 	if err != nil {
 		switch {
 		case errors.As(err, &ErrNoUsableWords{}):
-			return nil, nil, fmt.Errorf("the object is invalid, as weaviate could not extract "+
+			return nil, fmt.Errorf("the object is invalid, as weaviate could not extract "+
 				"any contextionary-valid words from it. This is the case when you have "+
 				"set the options 'vectorizeClassName: false' and 'vectorizePropertyName: false' in this class' schema definition "+
 				"and not a single property's value "+
@@ -131,11 +125,11 @@ func (v *Vectorizer) object(ctx context.Context, object *models.Object, override
 				"\n\nTo learn more about the contextionary and how it behaves, check out: https://www.semi.technology/documentation/weaviate/current/contextionary.html"+
 				"\n\nOriginal error: %v", corpi, err)
 		default:
-			return nil, nil, fmt.Errorf("vectorizing object with corpus '%+v': %w", corpi, err)
+			return nil, fmt.Errorf("vectorizing object with corpus '%+v': %w", corpi, err)
 		}
 	}
 
-	return vector, ie, nil
+	return vector, nil
 }
 
 // Corpi takes any list of strings and builds a common vector for all of them
@@ -147,7 +141,7 @@ func (v *Vectorizer) Corpi(ctx context.Context, corpi []string,
 		corpiTmp[i] = camelCaseToLower(corpus)
 	}
 
-	vector, _, err := v.client.VectorForCorpi(ctx, corpiTmp, nil)
+	vector, err := v.client.VectorForCorpi(ctx, corpiTmp, nil)
 	if err != nil {
 		return nil, fmt.Errorf("vectorizing corpus '%+v': %w", corpiTmp, err)
 	}
@@ -171,17 +165,4 @@ func camelCaseToLower(in string) string {
 	}
 
 	return sb.String()
-}
-
-func sourceFromInputElements(in []txt2vecmodels.InterpretationSource) []*txt2vecmodels.InterpretationSource {
-	out := make([]*txt2vecmodels.InterpretationSource, len(in))
-	for i, elem := range in {
-		out[i] = &txt2vecmodels.InterpretationSource{
-			Concept:    elem.Concept,
-			Occurrence: elem.Occurrence,
-			Weight:     float64(elem.Weight),
-		}
-	}
-
-	return out
 }

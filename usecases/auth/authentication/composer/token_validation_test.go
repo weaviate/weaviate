@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"testing"
 
+	openapi "github.com/go-openapi/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,7 +33,9 @@ func Test_TokenAuthComposer(t *testing.T) {
 		apiKey            TokenFunc
 		expectErr         bool
 		expectErrMsg      string
+		expectErrCode     int32
 	}
+	const unclassifiedErrMsg = "principal must be exactly one of namespace-confined and global operator"
 
 	tests := []test{
 		{
@@ -229,8 +232,26 @@ func Test_TokenAuthComposer(t *testing.T) {
 			oidc: func(t string, s []string) (*models.Principal, error) {
 				panic("i should never be called")
 			},
-			expectErr:    true,
-			expectErrMsg: "neither namespace-confined nor a global operator",
+			expectErr:     true,
+			expectErrMsg:  unclassifiedErrMsg,
+			expectErrCode: 401,
+		},
+		{
+			name: "namespaces enabled - rejects principal with both namespace and operator flag",
+			config: config.Authentication{
+				APIKey: config.StaticAPIKey{Enabled: true},
+			},
+			namespacesEnabled: true,
+			token:             "does not matter",
+			apiKey: func(t string, s []string) (*models.Principal, error) {
+				return &models.Principal{Username: "both", Namespace: "ns1", IsGlobalOperator: true}, nil
+			},
+			oidc: func(t string, s []string) (*models.Principal, error) {
+				panic("i should never be called")
+			},
+			expectErr:     true,
+			expectErrMsg:  unclassifiedErrMsg,
+			expectErrCode: 401,
 		},
 		{
 			name: "namespaces enabled - allows global operator principal",
@@ -292,6 +313,11 @@ func Test_TokenAuthComposer(t *testing.T) {
 			if test.expectErr {
 				require.NotNil(t, err)
 				assert.Contains(t, err.Error(), test.expectErrMsg)
+				if test.expectErrCode != 0 {
+					var apiErr openapi.Error
+					require.ErrorAs(t, err, &apiErr)
+					assert.Equal(t, test.expectErrCode, apiErr.Code())
+				}
 				return
 			}
 

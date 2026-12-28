@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modelsext"
@@ -27,9 +28,11 @@ type fakeClassUpdater struct {
 	// Left unset: only the methods defined below are expected.
 	local.ClassReader
 	class       *models.Class
-	updateErr   error // returned by every UpdateClassInternal
+	updateErr   error // returned by every class write
 	updateCalls int
 	updated     *models.Class
+	origin      api.ClassUpdateOrigin
+	fields      []string // nil for a whole-class replace
 }
 
 func (f *fakeClassUpdater) ReadOnlyClass(string) *models.Class {
@@ -44,13 +47,64 @@ func (f *fakeClassUpdater) ReadOnlyClass(string) *models.Class {
 	return &cp
 }
 
-func (f *fakeClassUpdater) UpdateClassInternal(_ context.Context, _ string, updated *models.Class) error {
+func (f *fakeClassUpdater) UpdateClassInternal(_ context.Context, _ string, updated *models.Class, origin api.ClassUpdateOrigin,
+	field string, more ...string,
+) error {
+	return f.write(updated, origin, append([]string{field}, more...))
+}
+
+func (f *fakeClassUpdater) ReplaceClassInternal(_ context.Context, _ string, updated *models.Class, origin api.ClassUpdateOrigin) error {
+	return f.write(updated, origin, nil)
+}
+
+func (f *fakeClassUpdater) write(updated *models.Class, origin api.ClassUpdateOrigin, fields []string) error {
 	f.updateCalls++
+	f.origin = origin
+	f.fields = fields
 	if f.updateErr != nil {
 		return f.updateErr
 	}
 	f.updated = updated
 	return nil
+}
+
+// TestSchemaClassUpdaterOrigins pins the origin each class update here passes.
+func TestSchemaClassUpdaterOrigins(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name       string
+		class      *models.Class
+		update     func(up schemaClassUpdater) error
+		want       api.ClassUpdateOrigin
+		wantFields []string
+	}{
+		{
+			name:  "RemoveDroppedVectorConfig",
+			class: &models.Class{Class: "C", VectorConfig: map[string]models.VectorConfig{"drop": droppedCfg()}},
+			update: func(up schemaClassUpdater) error {
+				return (&schemaVectorConfigFinalizer{mgr: up}).RemoveDroppedVectorConfig(ctx, "C", []string{"drop"})
+			},
+			want: api.ClassUpdateOriginDropVectorFinalize,
+		},
+		{
+			name:  "updateToBlockMaxInvertedIndexConfig",
+			class: &models.Class{Class: "C", InvertedIndexConfig: &models.InvertedIndexConfig{UsingBlockMaxWAND: false}},
+			update: func(up schemaClassUpdater) error {
+				return updateToBlockMaxInvertedIndexConfig(ctx, up, "C")
+			},
+			want:       api.ClassUpdateOriginBlockmaxCutover,
+			wantFields: []string{api.ClassFieldUsingBlockMaxWAND},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			up := &fakeClassUpdater{class: tt.class}
+			require.NoError(t, tt.update(up))
+			require.Equal(t, 1, up.updateCalls)
+			require.Equal(t, tt.want, up.origin)
+			require.Equal(t, tt.wantFields, up.fields)
+		})
+	}
 }
 
 func droppedCfg() models.VectorConfig {
@@ -139,27 +193,6 @@ func TestRemoveDroppedVectorConfig(t *testing.T) {
 		require.Error(t, f.RemoveDroppedVectorConfig(cctx, "C", []string{"drop"}))
 		require.LessOrEqual(t, up.updateCalls, dropVectorFinalizeMaxAttempts)
 	})
-}
-
-// TestDeepCopyClass pins the finalize-safety fix: ReadOnlyClass returns a
-// shallow clone whose nested pointers are shared with the live FSM class, so the
-// finalizer must deep-copy before the update path mutates anything through them.
-func TestDeepCopyClass(t *testing.T) {
-	orig := &models.Class{
-		Class:               "C",
-		VectorConfig:        map[string]models.VectorConfig{"v1": droppedCfg()},
-		InvertedIndexConfig: &models.InvertedIndexConfig{Bm25: &models.BM25Config{K1: 1.2}},
-	}
-
-	cp, err := deepCopyClass(orig)
-	require.NoError(t, err)
-
-	cp.InvertedIndexConfig.Bm25.K1 = 9.9
-	delete(cp.VectorConfig, "v1")
-
-	require.Equal(t, float32(1.2), orig.InvertedIndexConfig.Bm25.K1,
-		"mutating the copy's nested pointer must not touch the original")
-	require.Contains(t, orig.VectorConfig, "v1")
 }
 
 // TestRemoveDroppedVectorConfig_UpdatedClassDoesNotAliasOriginal pins the

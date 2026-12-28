@@ -11,6 +11,8 @@
 
 package monitoring
 
+import "time"
+
 // ShardRegistration is the value of the closed `registration` label on
 // weaviate_shards: eager for a shard opened when it was created, lazy for one
 // registered unloaded and opened on first access.
@@ -81,6 +83,8 @@ const (
 	WarmupSkippedAlreadyLoaded WarmupOutcome = "skipped_already_loaded"
 	// WarmupSkippedEmpty: the shard has never held an object.
 	WarmupSkippedEmpty WarmupOutcome = "skipped_empty"
+	// WarmupSkippedRecovering: being restored from a peer; the promote loads it, not the sweep.
+	WarmupSkippedRecovering WarmupOutcome = "skipped_recovering"
 	// WarmupSkippedBelowThreshold: the shard holds too few objects for
 	// LAZY_LOAD_SHARD_WARMUP_MIN_OBJECTS.
 	WarmupSkippedBelowThreshold WarmupOutcome = "skipped_below_threshold"
@@ -96,6 +100,15 @@ func (pm *PrometheusMetrics) RecordWarmupOutcome(outcome WarmupOutcome) {
 	}
 
 	pm.LazyShardWarmupDecisions.WithLabelValues(string(outcome)).Inc()
+}
+
+// ObserveLazyShardReloadAfterUnload records how long a lazy shard stayed unloaded before it loaded again.
+func (pm *PrometheusMetrics) ObserveLazyShardReloadAfterUnload(d time.Duration) {
+	if pm == nil {
+		return
+	}
+
+	pm.LazyShardReloadAfterUnload.Observe(d.Seconds())
 }
 
 // Move the shard from unloaded to in progress. Only a lazy shard loads this

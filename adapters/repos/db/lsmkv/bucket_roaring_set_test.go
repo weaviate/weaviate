@@ -19,6 +19,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,11 +28,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/sroar"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bloomhash"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	"github.com/weaviate/weaviate/entities/concurrency"
 	"github.com/weaviate/weaviate/entities/concurrency/testinghelpers"
 	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
+	"github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/usecases/config"
 )
 
@@ -245,7 +248,7 @@ func TestBucket_RoaringSetGet_RespectsConcurrencyBudget(t *testing.T) {
 	require.Equal(t, values, arr1)
 	require.Equal(t, arrDefault, arr1)
 
-	// budget=1 spawns no extra workers; slack absorbs sampler/GC noise
+	// budget=1 spawns no extra workers
 	testinghelpers.AssertGoroutineCeiling(t, 24, 1, 8, 200*time.Millisecond, func() error {
 		bm, release, err := b.RoaringSetGet(budget1, key)
 		if err != nil {
@@ -307,6 +310,7 @@ func TestBatchReaderMatchesRoaringSetGet(t *testing.T) {
 	require.NoError(t, err)
 	arrWantMissing := append([]uint64(nil), wantMissing.ToArray()...)
 	releaseWantMissing()
+	require.NotNil(t, wantMissing, "absent key must resolve to an empty, non-nil bitmap")
 	require.Empty(t, arrWantMissing, "absent key must resolve to an empty, non-nil bitmap")
 
 	// one reader serves all three reads below
@@ -322,6 +326,156 @@ func TestBatchReaderMatchesRoaringSetGet(t *testing.T) {
 		string(keyB):       arrWantB,
 		string(keyMissing): nil,
 	})
+}
+
+// newBloomRoaringSetBucket opens a roaring-set bucket that flushes only when told.
+func newBloomRoaringSetBucket(t *testing.T) *Bucket {
+	t.Helper()
+	logger, _ := test.NewNullLogger()
+	b, err := NewBucketCreator().NewBucket(context.Background(), t.TempDir(), "", logger, nil,
+		cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+		WithStrategy(StrategyRoaringSet), WithUseBloomFilter(true),
+		WithBitmapBufPool(roaringset.NewBitmapBufPoolNoop()))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, b.Shutdown(context.Background())) })
+	b.SetMemtableThreshold(1e9)
+	return b
+}
+
+// TestBatchReaderProbesBloomFiltersWithAttachedHashes pins that Next probes with the attached hash.
+func TestBatchReaderProbesBloomFiltersWithAttachedHashes(t *testing.T) {
+	b := newBloomRoaringSetBucket(t)
+
+	// on disk only, so the bloom filter alone decides whether the row is read
+	require.NoError(t, b.RoaringSetAddList([]byte("present"), []uint64{1, 2}))
+	require.NoError(t, b.FlushAndSwitch())
+
+	sumOf := func(prefix string) func([]byte) inverted.BloomHash {
+		return func(key []byte) inverted.BloomHash {
+			return bloomhash.Sum(append([]byte(prefix), key...))
+		}
+	}
+	keys := sortedKeysOf(t, []string{"absent", "present"})
+
+	tests := []struct {
+		name   string
+		keys   inverted.SortedKeys
+		window int
+		want   map[string][]uint64
+	}{
+		{
+			name:   "correct hashes",
+			keys:   keys.WithHashes(sumOf("")),
+			window: BatchReaderWindowKeys,
+			want:   map[string][]uint64{"present": {1, 2}},
+		},
+		{
+			// window slot 0 of the second window is batch position 1
+			name:   "correct hashes past the first window",
+			keys:   keys.WithHashes(sumOf("")),
+			window: 1,
+			want:   map[string][]uint64{"present": {1, 2}},
+		},
+		{
+			// the filter holds "present" but not "not-present"
+			name:   "wrong hashes",
+			keys:   keys.WithHashes(sumOf("not-")),
+			window: BatchReaderWindowKeys,
+			want:   map[string][]uint64{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			view := b.GetConsistentView()
+			defer view.ReleaseView()
+			reader, err := newRoaringSetBatchReaderWithBounds(view.WithoutEmptyActiveMemtable(),
+				tt.keys, tt.window, BatchReaderWindowBytes)
+			require.NoError(t, err)
+			requireRowsAre(t, reader, tt.keys, tt.want)
+		})
+	}
+}
+
+// TestBatchReaderHashesKeysOnlyForSegments pins that attached hashes are computed
+// only when the view has a segment.
+func TestBatchReaderHashesKeysOnlyForSegments(t *testing.T) {
+	tests := []struct {
+		name         string
+		flush        bool
+		wantSumCalls int64
+	}{
+		{name: "no segments", wantSumCalls: 0},
+		{name: "segments", flush: true, wantSumCalls: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newBloomRoaringSetBucket(t)
+			require.NoError(t, b.RoaringSetAddList([]byte("present"), []uint64{1, 2}))
+			if tt.flush {
+				require.NoError(t, b.FlushAndSwitch())
+			}
+
+			var sumCalls atomic.Int64
+			keys := sortedKeysOf(t, []string{"absent", "present"}).WithHashes(
+				func(key []byte) inverted.BloomHash {
+					sumCalls.Add(1)
+					return bloomhash.Sum(key)
+				})
+
+			view := b.GetConsistentView()
+			defer view.ReleaseView()
+			reader, err := NewRoaringSetBatchReader(view.WithoutEmptyActiveMemtable(), keys)
+			require.NoError(t, err)
+
+			requireRowsAre(t, reader, keys, map[string][]uint64{"present": {1, 2}})
+			assert.Equal(t, tt.wantSumCalls, sumCalls.Load())
+		})
+	}
+}
+
+// TestBatchReaderAllocatesNothingForAbsentKeys pins that a key no segment or
+// memtable holds costs no allocation once its window is filled.
+func TestBatchReaderAllocatesNothingForAbsentKeys(t *testing.T) {
+	ctx := context.Background()
+	logger, _ := test.NewNullLogger()
+	b, err := NewBucketCreator().NewBucket(ctx, t.TempDir(), "", logger, nil,
+		cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+		WithStrategy(StrategyRoaringSet),
+		WithBitmapBufPool(roaringset.NewBitmapBufPoolNoop()))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, b.Shutdown(context.Background())) })
+	b.SetMemtableThreshold(1e9)
+
+	// both layers hold a row, so both are read, but neither holds a batch key
+	require.NoError(t, b.RoaringSetAddList([]byte("a"), []uint64{1}))
+	require.NoError(t, b.FlushAndSwitch())
+	require.NoError(t, b.RoaringSetAddList([]byte("z"), []uint64{2}))
+
+	const runs = 50
+	names := make([]string, runs+2)
+	for i := range names {
+		names[i] = fmt.Sprintf("m%03d", i)
+	}
+	keys := sortedKeysOf(t, names)
+	view := b.GetConsistentView()
+	defer view.ReleaseView()
+	r, err := newRoaringSetBatchReaderWithBounds(view.WithoutEmptyActiveMemtable(), keys, len(names), math.MaxInt)
+	require.NoError(t, err)
+	require.Equal(t, 1, r.mtCount, "the active memtable must be in the view")
+
+	// the first read fills the one window the whole batch fits in
+	_, release, err := r.Next(concurrency.SROAR_MERGE)
+	require.NoError(t, err)
+	release()
+
+	allocs := testing.AllocsPerRun(runs, func() {
+		bm, release, err := r.Next(concurrency.SROAR_MERGE)
+		if err != nil || bm != nil {
+			t.Fatalf("absent key: got row %v, err %v", bm, err)
+		}
+		release()
+	})
+	require.Zero(t, allocs)
 }
 
 // TestBatchReaderSurvivesFlushAndSwitch pins the view stability a whole-batch
@@ -448,25 +602,32 @@ func TestBucket_RoaringSet_DeletionsOnlyOldestSegment(t *testing.T) {
 	}{
 		{"mmap", nil},
 		{"pread", []BucketOption{WithPread(true)}},
+		{"lazy", []BucketOption{WithLazySegmentLoading(true)}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 			logger, _ := test.NewNullLogger()
+			dir := t.TempDir()
 
 			opts := append([]BucketOption{
 				WithStrategy(StrategyRoaringSet),
 				WithBitmapBufPool(roaringset.NewBitmapBufPoolNoop()),
 			}, tt.opts...)
-			b, err := NewBucketCreator().NewBucket(ctx, t.TempDir(), "", logger, nil,
-				cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(), opts...)
-			require.NoError(t, err)
+			open := func() *Bucket {
+				b, err := NewBucketCreator().NewBucket(ctx, dir, "", logger, nil,
+					cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(), opts...)
+				require.NoError(t, err)
+				return b
+			}
+			b := open()
 			t.Cleanup(func() { require.NoError(t, b.Shutdown(context.Background())) })
 
 			b.SetMemtableThreshold(1e9) // flush explicitly so writes span several segments
 
-			key := []byte("key")
+			// key1's one-key filter leaves bit 0 clear, so a zero hash reads as absent
+			key := []byte("key1")
 
 			// segment 1 (oldest): deletions only -> empty additions region
 			require.NoError(t, b.RoaringSetRemoveOne(key, 7))
@@ -481,6 +642,11 @@ func TestBucket_RoaringSet_DeletionsOnlyOldestSegment(t *testing.T) {
 			require.NoError(t, b.RoaringSetRemoveOne(key, 2))
 			require.NoError(t, b.FlushAndSwitch())
 
+			requireRoaringSetElements(t, ctx, b, key, []uint64{1, 3})
+
+			// lazy loading wraps only the segments a bucket loads when it opens
+			require.NoError(t, b.Shutdown(ctx))
+			b = open()
 			requireRoaringSetElements(t, ctx, b, key, []uint64{1, 3})
 		})
 	}
@@ -505,9 +671,17 @@ func TestBucket_RoaringSet_ReleasesAllPooledBuffers(t *testing.T) {
 	// segment holding the key is read through segment.roaringSetGet, which
 	// pools the buffer the returned release must free — newer segments are
 	// folded via roaringSetMergeWith, which pools nothing lasting.
+	small := []uint64{1, 3}
+	// large outgrows the base's buffer, so the fold grows it through the pool.
+	large := make([]uint64, 0, 10_000)
+	for i := uint64(1); len(large) < cap(large); i += 3 {
+		large = append(large, i)
+	}
+
 	scenarios := []struct {
 		name     string
 		seg1     func(t *testing.T, b *Bucket, key []byte)
+		newer    []uint64
 		expected []uint64
 	}{
 		{
@@ -516,6 +690,7 @@ func TestBucket_RoaringSet_ReleasesAllPooledBuffers(t *testing.T) {
 				require.NoError(t, b.RoaringSetAddList(key, []uint64{2}))
 				require.NoError(t, b.RoaringSetRemoveOne(key, 5))
 			},
+			newer:    small,
 			expected: []uint64{1, 2, 3},
 		},
 		{
@@ -523,6 +698,7 @@ func TestBucket_RoaringSet_ReleasesAllPooledBuffers(t *testing.T) {
 			seg1: func(t *testing.T, b *Bucket, key []byte) {
 				require.NoError(t, b.RoaringSetAddList(key, []uint64{2}))
 			},
+			newer:    small,
 			expected: []uint64{1, 2, 3},
 		},
 		{
@@ -530,7 +706,17 @@ func TestBucket_RoaringSet_ReleasesAllPooledBuffers(t *testing.T) {
 			seg1: func(t *testing.T, b *Bucket, key []byte) {
 				require.NoError(t, b.RoaringSetRemoveOne(key, 5))
 			},
+			newer:    small,
 			expected: []uint64{1, 3},
+		},
+		{
+			name: "newer segment grows the base past its buffer",
+			seg1: func(t *testing.T, b *Bucket, key []byte) {
+				require.NoError(t, b.RoaringSetAddList(key, []uint64{2}))
+				require.NoError(t, b.RoaringSetRemoveOne(key, 5))
+			},
+			newer:    large,
+			expected: append([]uint64{2}, large...),
 		},
 	}
 
@@ -556,7 +742,7 @@ func TestBucket_RoaringSet_ReleasesAllPooledBuffers(t *testing.T) {
 				scenario.seg1(t, b, key)
 				require.NoError(t, b.FlushAndSwitch())
 
-				require.NoError(t, b.RoaringSetAddList(key, []uint64{1, 3}))
+				require.NoError(t, b.RoaringSetAddList(key, scenario.newer))
 				require.NoError(t, b.FlushAndSwitch())
 
 				bm, release, err := b.RoaringSetGet(ctx, key)
@@ -631,7 +817,8 @@ func TestBatchReaderValidatesAndFoldsLikeThePerKeyPath(t *testing.T) {
 		{name: "flushing only", flushing: []uint64{7, 8}, want: []uint64{7, 8}},
 		{name: "active only", active: []uint64{7, 8}, want: []uint64{7, 8}},
 		{name: "flushing and active, no disk row", flushing: []uint64{7}, active: []uint64{8}, want: []uint64{7, 8}},
-		{name: "key absent from every layer", want: []uint64{}},
+		// ToArray answers nil for a nil row and an empty slice for an empty one
+		{name: "key absent from every layer", want: nil},
 		// the active memtable holds data, so it is probed rather than skipped,
 		// but not this key — the layer's NotFound branch, which every row above
 		// either skips outright or answers

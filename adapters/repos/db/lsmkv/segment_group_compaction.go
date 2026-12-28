@@ -111,6 +111,7 @@ func (sg *SegmentGroup) findCompactionCandidates() (pair []int, level uint16) {
 	var lPos, lastOrderedPos int
 	var lLvl, rLvl, lastOrderedLvl uint16
 	var lSeg, rSeg Segment
+	maxSize := int64(sg.maxSegmentSize.Get())
 
 	matchingPairFound := false
 	leftoverPairFound := false
@@ -133,7 +134,7 @@ func (sg *SegmentGroup) findCompactionCandidates() (pair []int, level uint16) {
 		}
 
 		if lLvl == rLvl {
-			if sg.compactionFitsSizeLimit(lSeg, rSeg) {
+			if compactionFitsSizeLimit(lSeg, rSeg, maxSize) {
 				// max size not exceeded
 				matchingPairFound = true
 				matchingPos = lPos
@@ -160,7 +161,7 @@ func (sg *SegmentGroup) findCompactionCandidates() (pair []int, level uint16) {
 			}
 			if sg.compactLeftOverSegments && !leftoverPairFound {
 				// leftover segments enabled, none leftover pair found yet
-				if sg.compactionFitsSizeLimit(lSeg, rSeg) && isSimilarSegmentSizes(lSeg.Size(), rSeg.Size()) {
+				if compactionFitsSizeLimit(lSeg, rSeg, maxSize) && isSimilarSegmentSizes(lSeg.Size(), rSeg.Size()) {
 					// max size not exceeded, segment sizes similar despite different levels
 					leftoverPairFound = true
 					leftoverPos = lPos
@@ -261,6 +262,31 @@ func isSimilarSegmentSizes(leftSize, rightSize int64) bool {
 	}
 	// if higher size not 2x bigger than lower
 	return lowerSize*factorDef >= higherSize
+}
+
+func segmentPathForID(dir string, id int64) string {
+	return filepath.Join(dir, fmt.Sprintf("segment-%d", id))
+}
+
+// segmentFilePrefix is what every file belonging to one segment id begins with.
+// segmentExistsWithID selects a segment by this prefix, so removeSegmentDerivedFiles
+// is correct only while it deletes by the same one.
+func segmentFilePrefix(id string) string {
+	return fmt.Sprintf("segment-%s.", id)
+}
+
+// isSegmentWALName reports whether a file is spelled the way a commit logger
+// writes a segment's write-ahead-log. A name that merely ends in .wal is
+// something else: segmentID cuts it at the first dot, naming a segment it does
+// not own.
+func isSegmentWALName(name string) bool {
+	// the comparison below formats a string and cuts the name apart, and
+	// removeSegmentsOfSurvivingWALs asks this of every file in the directory
+	if !strings.HasSuffix(name, ".wal") {
+		return false
+	}
+
+	return name == segmentFilePrefix(segmentID(name))+"wal"
 }
 
 func segmentID(path string) string {
@@ -987,12 +1013,12 @@ func (s *segmentLevelStats) report(metrics *Metrics,
 	}).Set(float64(s.unloaded))
 }
 
-func (sg *SegmentGroup) compactionFitsSizeLimit(left, right Segment) bool {
-	if sg.maxSegmentSize == 0 {
+func compactionFitsSizeLimit(left, right Segment, maxSize int64) bool {
+	if maxSize == 0 {
 		// no limit is set, always return true
 		return true
 	}
 
 	totalSize := left.Size() + right.Size()
-	return totalSize <= sg.maxSegmentSize
+	return totalSize <= maxSize
 }

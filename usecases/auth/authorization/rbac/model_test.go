@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -23,7 +24,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
-	"github.com/weaviate/weaviate/usecases/build"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
@@ -161,6 +161,18 @@ func TestKeyMatchTenant(t *testing.T) {
 			"schema/collections/Class1/shards/#",
 			false,
 		},
+		// Every tenant pattern below also matches the text "#"; none is a
+		// collection-level grant.
+		{"Tenant specific path should not match any tenant pattern", "schema/collections/Class1/shards/#", "schema/collections/Class1/shards/.+", false},
+		{"Tenant specific path should not match a single-character tenant", "schema/collections/Class1/shards/#", "schema/collections/Class1/shards/.", false},
+		{"Tenant specific path should not match an escaped #", "schema/collections/Class1/shards/#", `schema/collections/Class1/shards/\x23`, false},
+		{"Tenant specific path should not match a grouped wildcard", "schema/collections/Class1/shards/#", "schema/collections/Class1/shards/(.*)", false},
+		{"Tenant specific path should not match an alternation", "schema/collections/Class1/shards/#", "schema/collections/Class1/shards/(a|.)", false},
+		{"Tenant specific path should match root's wildcard", "schema/collections/Class1/shards/#", "*", true},
+		{"Tenant specific path should match a policy without a shards segment", "schema/collections/Class1/shards/#", "schema/collections/.*", true},
+		{"Regular shard should match a tenant pattern", "schema/collections/Class1/shards/shard-1", "schema/collections/Class1/shards/.+", true},
+		{"A user id with a shards segment is not a tenant", "users/team/shards/#", "users/team/shards/.+", true},
+		{"A group id with a shards segment is not a tenant", "groups/oidc/team/shards/#", "groups/oidc/team/shards/.*", true},
 	}
 
 	for _, tt := range tests {
@@ -270,6 +282,48 @@ func TestNamespaceAwareMatcher(t *testing.T) {
 			"aliases/collections/customer1:Movies/aliases/customer1:Films",
 			conv.CasbinAliases("Movies", "Films"),
 			"customer1",
+			true,
+		},
+		{
+			"empty ns, any-collection alias request, any-collection policy → match",
+			"aliases/collections/*/aliases/Films",
+			conv.CasbinAliases("*", "Fil*"),
+			"",
+			true,
+		},
+		{
+			"empty ns, any-collection alias request, single-collection policy → mismatch",
+			"aliases/collections/*/aliases/Films",
+			conv.CasbinAliases("Movies", "*"),
+			"",
+			false,
+		},
+		{
+			"ns=customer1, in-ns any-collection alias request, any-collection policy → match",
+			"aliases/collections/customer1:*/aliases/customer1:Films",
+			conv.CasbinAliases("*", "Fil*"),
+			"customer1",
+			true,
+		},
+		{
+			"ns=customer1, in-ns any-collection alias request, single-collection policy → mismatch",
+			"aliases/collections/customer1:*/aliases/customer1:Films",
+			conv.CasbinAliases("Movies", "*"),
+			"customer1",
+			false,
+		},
+		{
+			"ns=customer1, cross-ns any-collection alias request, any-collection policy → mismatch",
+			"aliases/collections/customer2:*/aliases/customer2:Films",
+			conv.CasbinAliases("*", "*"),
+			"customer1",
+			false,
+		},
+		{
+			"empty ns, qualified any-collection alias request, any-collection policy → match (any-ns widen)",
+			"aliases/collections/customer1:*/aliases/customer1:Films",
+			conv.CasbinAliases("*", "*"),
+			"",
 			true,
 		},
 		{
@@ -399,6 +453,90 @@ func TestNamespaceAwareMatcher(t *testing.T) {
 			"roles/.*",
 			"",
 			true,
+		},
+		{
+			"ns=customer1, cross-ns data request, bare * policy → mismatch (no rewrite, denied)",
+			authorization.Objects("customer2:Movies", "t1"),
+			"*",
+			"customer1",
+			false,
+		},
+		{
+			"ns=customer1, mcp request, bare * policy → match (namespaceFreeResource)",
+			authorization.Mcp(),
+			"*",
+			"customer1",
+			true,
+		},
+		{
+			"ns=customer1, mcp cover request, mcp policy → match",
+			authorization.Mcp() + coverSuffix,
+			"mcp",
+			"customer1",
+			true,
+		},
+		{
+			"ns=customer1, mcp cover request, bare * policy → match",
+			authorization.Mcp() + coverSuffix,
+			"*",
+			"customer1",
+			true,
+		},
+		{
+			"ns=customer1, operator-only cover request, bare * policy → mismatch",
+			authorization.Backups("Movies")[0] + coverSuffix,
+			"*",
+			"customer1",
+			false,
+		},
+		{
+			"ns=customer1, own data cover request, unqualified policy → match",
+			authorization.Objects("customer1:.*", ".*") + coverSuffix,
+			"data/collections/.*/shards/.*/objects/.*",
+			"customer1",
+			true,
+		},
+		{
+			"ns=customer1, cross-ns data cover request, unqualified policy → mismatch",
+			authorization.Objects("customer2:.*", ".*") + coverSuffix,
+			"data/collections/.*/shards/.*/objects/.*",
+			"customer1",
+			false,
+		},
+		{
+			"empty ns, qualified role cover request, roles/.* policy → match",
+			"roles/customer1:.*" + coverSuffix,
+			"roles/.*",
+			"",
+			true,
+		},
+		{
+			"empty ns, qualified backups/users cover request, same-prefix policy → match",
+			"backups/users/ns1:a.*" + coverSuffix,
+			"backups/users/ns1:.*",
+			"",
+			true,
+		},
+		{
+			"empty ns, qualified backups/users cover request, .+ policy → mismatch",
+			"backups/users/ns1:a.*" + coverSuffix,
+			"backups/users/ns1:.+",
+			"",
+			false,
+		},
+		{
+			"empty ns, qualified backups/roles cover request, same-prefix policy → match",
+			"backups/roles/ns1:a.*" + coverSuffix,
+			"backups/roles/ns1:.*",
+			"",
+			true,
+		},
+		{
+			"empty ns, qualified backups/roles cover request, .+ policy → mismatch",
+			"backups/roles/ns1:a.*" + coverSuffix,
+			"backups/roles/ns1:.+",
+			"",
+			false,
 		},
 	}
 
@@ -672,18 +810,32 @@ func TestRewritePolicy(t *testing.T) {
 	}
 }
 
-// freshPolicyDir creates a per-test rbac storage directory. Sets a
-// sentinel build.Version so re-Init against the same directory parses
-// the version file (empty build.Version corrupts it).
+// freshPolicyDir creates a per-test rbac storage directory.
 func freshPolicyDir(t *testing.T) string {
 	t.Helper()
 	tmp, err := os.MkdirTemp("", "rbac-init-*")
 	require.NoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(tmp) })
-	if build.Version == "" {
-		build.Version = "1.30.0"
-	}
 	return tmp
+}
+
+func mustNew(t *testing.T, conf rbacconf.Config, authNconf config.Authentication, namespacesEnabled bool) *Manager {
+	t.Helper()
+	logger, _ := test.NewNullLogger()
+	m, err := New(freshPolicyDir(t), conf, authNconf, namespacesEnabled, nil, logger, logger)
+	require.NoError(t, err)
+	return m
+}
+
+// restartFrom stands in for a node restart. Init restores nothing a running
+// node wrote, so the state comes back the way RAFT brings it: restarted, built
+// on a fresh dir, restores a snapshot of m.
+func restartFrom(t *testing.T, m, restarted *Manager) *Manager {
+	t.Helper()
+	blob, err := m.Snapshot()
+	require.NoError(t, err)
+	require.NoError(t, restarted.RestoreRaftSnapshot(blob))
+	return restarted
 }
 
 // rolePolicies returns the resource/verb/domain rows currently registered for
@@ -713,7 +865,7 @@ func roleHasResourceVerb(rows [][]string, resourceContains, verb string) bool {
 func TestApplyPredefinedRoles_NamespacesEnabled_AdminViewerNarrowed(t *testing.T) {
 	dir := freshPolicyDir(t)
 	conf := rbacconf.Config{Enabled: true}
-	enforcer, err := Init(conf, dir, config.Authentication{}, true)
+	enforcer, err := Init(conf, dir, config.Authentication{}, true, discardLogger())
 	require.NoError(t, err)
 	require.NotNil(t, enforcer)
 
@@ -785,20 +937,17 @@ func TestApplyPredefinedRoles_RestartSurvivesAPIAssignment_NSDisabled(t *testing
 	dir := freshPolicyDir(t)
 	conf := rbacconf.Config{Enabled: true}
 
-	enforcer, err := Init(conf, dir, config.Authentication{}, false)
+	enforcer, err := Init(conf, dir, config.Authentication{}, false, discardLogger())
 	require.NoError(t, err)
 
 	// API-assign admin to a DB user.
 	user := conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb)
 	_, err = enforcer.AddRoleForUser(user, conv.PrefixRoleName(authorization.Admin))
 	require.NoError(t, err)
-	require.NoError(t, enforcer.SavePolicy())
 
-	// Simulate a restart: re-Init against the same on-disk policy CSV.
-	enforcer2, err := Init(conf, dir, config.Authentication{}, false)
-	require.NoError(t, err)
+	restarted := restartFrom(t, &Manager{casbin: enforcer}, mustNew(t, conf, config.Authentication{}, false))
 
-	roles, err := enforcer2.GetRolesForUser(user)
+	roles, err := restarted.casbin.GetRolesForUser(user)
 	require.NoError(t, err)
 	assert.Contains(t, roles, conv.PrefixRoleName(authorization.Admin),
 		"API-assigned admin grouping must survive restart on NS-disabled")
@@ -811,7 +960,7 @@ func TestApplyPredefinedRoles_RestartSurvivesAPIAssignment_NSEnabledAdmin(t *tes
 	dir := freshPolicyDir(t)
 	conf := rbacconf.Config{Enabled: true}
 
-	enforcer, err := Init(conf, dir, config.Authentication{}, true)
+	enforcer, err := Init(conf, dir, config.Authentication{}, true, discardLogger())
 	require.NoError(t, err)
 
 	beforeRows, err := enforcer.GetFilteredNamedPolicy("p", 0, conv.PrefixRoleName(authorization.Admin))
@@ -821,18 +970,15 @@ func TestApplyPredefinedRoles_RestartSurvivesAPIAssignment_NSEnabledAdmin(t *tes
 	user := conv.UserNameWithTypeFromId("customer1:alice", authentication.AuthTypeDb)
 	_, err = enforcer.AddRoleForUser(user, conv.PrefixRoleName(authorization.Admin))
 	require.NoError(t, err)
-	require.NoError(t, enforcer.SavePolicy())
 
-	// Restart.
-	enforcer2, err := Init(conf, dir, config.Authentication{}, true)
-	require.NoError(t, err)
+	restarted := restartFrom(t, &Manager{casbin: enforcer}, mustNew(t, conf, config.Authentication{}, true))
 
-	roles, err := enforcer2.GetRolesForUser(user)
+	roles, err := restarted.casbin.GetRolesForUser(user)
 	require.NoError(t, err)
 	assert.Contains(t, roles, conv.PrefixRoleName(authorization.Admin),
 		"API-assigned admin grouping must survive restart on NS-enabled")
 
-	afterRows, err := enforcer2.GetFilteredNamedPolicy("p", 0, conv.PrefixRoleName(authorization.Admin))
+	afterRows, err := restarted.casbin.GetFilteredNamedPolicy("p", 0, conv.PrefixRoleName(authorization.Admin))
 	require.NoError(t, err)
 	assert.ElementsMatch(t, beforeRows, afterRows,
 		"admin policy rows must re-converge to the canonical narrowed shape after restart")
@@ -844,7 +990,7 @@ func TestApplyPredefinedRoles_RestartSurvivesAPIAssignment_NSEnabledViewer(t *te
 	dir := freshPolicyDir(t)
 	conf := rbacconf.Config{Enabled: true}
 
-	enforcer, err := Init(conf, dir, config.Authentication{}, true)
+	enforcer, err := Init(conf, dir, config.Authentication{}, true, discardLogger())
 	require.NoError(t, err)
 
 	beforeRows, err := enforcer.GetFilteredNamedPolicy("p", 0, conv.PrefixRoleName(authorization.Viewer))
@@ -854,17 +1000,15 @@ func TestApplyPredefinedRoles_RestartSurvivesAPIAssignment_NSEnabledViewer(t *te
 	user := conv.UserNameWithTypeFromId("customer1:bob", authentication.AuthTypeDb)
 	_, err = enforcer.AddRoleForUser(user, conv.PrefixRoleName(authorization.Viewer))
 	require.NoError(t, err)
-	require.NoError(t, enforcer.SavePolicy())
 
-	enforcer2, err := Init(conf, dir, config.Authentication{}, true)
-	require.NoError(t, err)
+	restarted := restartFrom(t, &Manager{casbin: enforcer}, mustNew(t, conf, config.Authentication{}, true))
 
-	roles, err := enforcer2.GetRolesForUser(user)
+	roles, err := restarted.casbin.GetRolesForUser(user)
 	require.NoError(t, err)
 	assert.Contains(t, roles, conv.PrefixRoleName(authorization.Viewer),
 		"API-assigned viewer grouping must survive restart on NS-enabled")
 
-	afterRows, err := enforcer2.GetFilteredNamedPolicy("p", 0, conv.PrefixRoleName(authorization.Viewer))
+	afterRows, err := restarted.casbin.GetFilteredNamedPolicy("p", 0, conv.PrefixRoleName(authorization.Viewer))
 	require.NoError(t, err)
 	assert.ElementsMatch(t, beforeRows, afterRows,
 		"viewer policy rows must re-converge to the canonical narrowed shape after restart")
@@ -885,21 +1029,19 @@ func TestApplyPredefinedRoles_RootReadOnlyGroupingsWipedOnRestart(t *testing.T) 
 			dir := freshPolicyDir(t)
 			conf := rbacconf.Config{Enabled: true}
 
-			enforcer, err := Init(conf, dir, config.Authentication{}, false)
+			enforcer, err := Init(conf, dir, config.Authentication{}, false, discardLogger())
 			require.NoError(t, err)
 
 			user := conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb)
 			_, err = enforcer.AddRoleForUser(user, conv.PrefixRoleName(tc.role))
 			require.NoError(t, err)
-			require.NoError(t, enforcer.SavePolicy())
 
 			// Restart with the same (empty) config — the user is not in
 			// RootUsers / ReadOnlyGroups, so the grouping should not be
 			// re-applied.
-			enforcer2, err := Init(conf, dir, config.Authentication{}, false)
-			require.NoError(t, err)
+			restarted := restartFrom(t, &Manager{casbin: enforcer}, mustNew(t, conf, config.Authentication{}, false))
 
-			roles, err := enforcer2.GetRolesForUser(user)
+			roles, err := restarted.casbin.GetRolesForUser(user)
 			require.NoError(t, err)
 			assert.NotContains(t, roles, conv.PrefixRoleName(tc.role),
 				"grouping for env-var-only role %q must be wiped on restart when not present in config", tc.role)
@@ -923,7 +1065,7 @@ func TestApplyPredefinedRoles_RootReadOnlyRemovedFromConfigDropAfterRestart(t *t
 		APIKey: config.StaticAPIKey{Enabled: true, Users: []string{rootUser}},
 	}
 
-	enforcer, err := Init(confBefore, dir, authNconf, false)
+	enforcer, err := Init(confBefore, dir, authNconf, false, discardLogger())
 	require.NoError(t, err)
 
 	rootSubject := conv.UserNameWithTypeFromId(rootUser, authentication.AuthTypeDb)
@@ -939,15 +1081,14 @@ func TestApplyPredefinedRoles_RootReadOnlyRemovedFromConfigDropAfterRestart(t *t
 
 	// Operator removes both env vars, restarts.
 	confAfter := rbacconf.Config{Enabled: true}
-	enforcer2, err := Init(confAfter, dir, authNconf, false)
-	require.NoError(t, err)
+	restarted := restartFrom(t, &Manager{casbin: enforcer}, mustNew(t, confAfter, authNconf, false))
 
-	roles, err = enforcer2.GetRolesForUser(rootSubject)
+	roles, err = restarted.casbin.GetRolesForUser(rootSubject)
 	require.NoError(t, err)
 	assert.NotContains(t, roles, conv.PrefixRoleName(authorization.Root),
 		"root assignment removed from config must be gone after restart")
 
-	roles, err = enforcer2.GetRolesForUser(groupSubject)
+	roles, err = restarted.casbin.GetRolesForUser(groupSubject)
 	require.NoError(t, err)
 	assert.NotContains(t, roles, conv.PrefixRoleName(authorization.ReadOnly),
 		"read-only group assignment removed from config must be gone after restart")
@@ -978,7 +1119,7 @@ func TestApplyPredefinedRoles_AdminViewerEnvVarRemovalDoesNotPropagate(t *testin
 				APIKey: config.StaticAPIKey{Enabled: true, Users: []string{user}},
 			}
 
-			enforcer, err := Init(confBefore, dir, authNconf, tc.namespacesEnabled)
+			enforcer, err := Init(confBefore, dir, authNconf, tc.namespacesEnabled, discardLogger())
 			require.NoError(t, err)
 
 			subject := conv.UserNameWithTypeFromId(user, authentication.AuthTypeDb)
@@ -989,10 +1130,9 @@ func TestApplyPredefinedRoles_AdminViewerEnvVarRemovalDoesNotPropagate(t *testin
 
 			// Operator drops the env vars and restarts.
 			confAfter := rbacconf.Config{Enabled: true}
-			enforcer2, err := Init(confAfter, dir, authNconf, tc.namespacesEnabled)
-			require.NoError(t, err)
+			restarted := restartFrom(t, &Manager{casbin: enforcer}, mustNew(t, confAfter, authNconf, tc.namespacesEnabled))
 
-			roles, err = enforcer2.GetRolesForUser(subject)
+			roles, err = restarted.casbin.GetRolesForUser(subject)
 			require.NoError(t, err)
 			assert.Contains(t, roles, conv.PrefixRoleName(authorization.Admin),
 				"admin env-var assignment must persist after restart even when removed from config (locked asymmetry)")
@@ -1019,7 +1159,7 @@ func TestApplyPredefinedRoles_RootReadOnlyGroupingsReappliedFromConfig(t *testin
 		APIKey: config.StaticAPIKey{Enabled: true, Users: []string{rootUser}},
 	}
 
-	enforcer, err := Init(conf, dir, authNconf, false)
+	enforcer, err := Init(conf, dir, authNconf, false, discardLogger())
 	require.NoError(t, err)
 
 	rootSubject := conv.UserNameWithTypeFromId(rootUser, authentication.AuthTypeDb)
@@ -1035,15 +1175,14 @@ func TestApplyPredefinedRoles_RootReadOnlyGroupingsReappliedFromConfig(t *testin
 		"env-var read-only group must have read-only role on first boot")
 
 	// Restart — the wipe runs, then the loops below re-add from config.
-	enforcer2, err := Init(conf, dir, authNconf, false)
-	require.NoError(t, err)
+	restarted := restartFrom(t, &Manager{casbin: enforcer}, mustNew(t, conf, authNconf, false))
 
-	roles, err = enforcer2.GetRolesForUser(rootSubject)
+	roles, err = restarted.casbin.GetRolesForUser(rootSubject)
 	require.NoError(t, err)
 	assert.Contains(t, roles, conv.PrefixRoleName(authorization.Root),
 		"env-var root user must still have root role after restart")
 
-	roles, err = enforcer2.GetRolesForUser(groupSubject)
+	roles, err = restarted.casbin.GetRolesForUser(groupSubject)
 	require.NoError(t, err)
 	assert.Contains(t, roles, conv.PrefixRoleName(authorization.ReadOnly),
 		"env-var read-only group must still have read-only role after restart")
@@ -1068,7 +1207,7 @@ func TestApplyPredefinedRoles_RejectsNamespacedRootUser(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := freshPolicyDir(t)
 			conf := rbacconf.Config{Enabled: true, RootUsers: tt.rootUsers}
-			_, err := Init(conf, dir, config.Authentication{}, tt.namespacesEnabled)
+			_, err := Init(conf, dir, config.Authentication{}, tt.namespacesEnabled, discardLogger())
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {
@@ -1084,7 +1223,7 @@ func TestApplyPredefinedRoles_RejectsNamespacedRootUser(t *testing.T) {
 func TestEnforce_GlobalRoleAssignedToNamespacedSubject(t *testing.T) {
 	dir := freshPolicyDir(t)
 	conf := rbacconf.Config{Enabled: true}
-	enforcer, err := Init(conf, dir, config.Authentication{}, true)
+	enforcer, err := Init(conf, dir, config.Authentication{}, true, discardLogger())
 	require.NoError(t, err)
 	require.NotNil(t, enforcer)
 
@@ -1146,5 +1285,185 @@ func TestEnforce_GlobalRoleAssignedToNamespacedSubject(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
+	}
+}
+
+func TestAdminViewerGrants(t *testing.T) {
+	conf := rbacconf.Config{Enabled: true, AdminUsers: []string{"alice", " "}, ViewerUsers: []string{"bob"}}
+	apiKey := config.StaticAPIKey{Enabled: true, Users: []string{"alice", "bob"}}
+	oidc := config.OIDC{Enabled: true}
+
+	tests := []struct {
+		name      string
+		conf      rbacconf.Config
+		authNconf config.Authentication
+		want      []RoleGrant
+	}{
+		{
+			name:      "APIKey only",
+			conf:      conf,
+			authNconf: config.Authentication{APIKey: apiKey},
+			want: []RoleGrant{
+				{Subject: "db:alice", Role: authorization.Admin},
+				{Subject: "db:bob", Role: authorization.Viewer},
+			},
+		},
+		{
+			name:      "OIDC only",
+			conf:      conf,
+			authNconf: config.Authentication{OIDC: oidc},
+			want: []RoleGrant{
+				{Subject: "oidc:alice", Role: authorization.Admin},
+				{Subject: "oidc:bob", Role: authorization.Viewer},
+			},
+		},
+		{
+			name:      "APIKey and OIDC",
+			conf:      conf,
+			authNconf: config.Authentication{APIKey: apiKey, OIDC: oidc},
+			want: []RoleGrant{
+				{Subject: "db:alice", Role: authorization.Admin},
+				{Subject: "oidc:alice", Role: authorization.Admin},
+				{Subject: "db:bob", Role: authorization.Viewer},
+				{Subject: "oidc:bob", Role: authorization.Viewer},
+			},
+		},
+		{
+			name:      "no admin or viewer users",
+			conf:      rbacconf.Config{Enabled: true, RootUsers: []string{"alice"}},
+			authNconf: config.Authentication{APIKey: apiKey, OIDC: oidc},
+		},
+		{
+			name:      "a user missing from APIKey.Users gets no db: grant",
+			conf:      conf,
+			authNconf: config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"bob"}}},
+			want:      []RoleGrant{{Subject: "db:bob", Role: authorization.Viewer}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, AdminViewerGrants(tt.conf, tt.authNconf))
+		})
+	}
+}
+
+// TestEnforce_UncompilablePolicyMatchesNothing stores a policy whose pattern does
+// not compile ahead of a valid grant, as a row already on disk can be. Enforce
+// must skip it rather than fail every check that reaches it.
+func TestEnforce_UncompilablePolicyMatchesNothing(t *testing.T) {
+	enforcer, err := Init(rbacconf.Config{Enabled: true}, freshPolicyDir(t), config.Authentication{}, false, discardLogger())
+	require.NoError(t, err)
+
+	role := conv.PrefixRoleName("poisoned")
+	for _, collection := range []string{`X|\Q`, "Movies"} {
+		_, err := enforcer.AddNamedPolicy("p", role, conv.CasbinData(collection, "*"), authorization.READ, authorization.DataDomain)
+		require.NoError(t, err)
+	}
+	alice := conv.UserNameWithTypeFromId("alice", authentication.AuthTypeDb)
+	_, err = enforcer.AddRoleForUser(alice, role)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name     string
+		resource string
+		want     bool
+	}{
+		{"grant stored after the uncompilable policy → allow", authorization.Objects("Movies", ""), true},
+		{"no grant → deny", authorization.Objects("Books", ""), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := enforcer.Enforce(alice, tt.resource, authorization.READ, "")
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestCovers(t *testing.T) {
+	tests := []struct {
+		name    string
+		policy  string
+		pattern string
+		want    bool
+	}{
+		{name: "wildcard covers a prefix", policy: "users/.*", pattern: "users/a.*", want: true},
+		{name: "prefix covers a longer prefix", policy: "users/a.*", pattern: "users/ab.*", want: true},
+		{name: "prefix covers a dotted name", policy: "users/.*@x.com", pattern: "users/john.doe@x.com", want: true},
+		{name: "bare star covers anything", policy: "*", pattern: "users/.*", want: true},
+		{name: "slash star is a wildcard", policy: "users/*", pattern: "users/a.*", want: true},
+		{name: "one-or-more does not cover a wildcard, which reaches an empty name", policy: "users/..*", pattern: "users/.*", want: false},
+		{name: "one-or-more does not cover a wildcard after a namespace", policy: "users/customer1:..*", pattern: "users/customer1:.*", want: false},
+		{name: "one-or-more does not cover a wildcard after a prefix", policy: "users/a..*", pattern: "users/a.*", want: false},
+		{name: "a held dot does not line up with the grant's wildcard", policy: "users/..*", pattern: "users/.*@x.com", want: false},
+		{name: "a plus covers no pattern", policy: "users/.+", pattern: "users/.*@x.com", want: false},
+		{name: "a two-character minimum does not cover a one-character name", policy: "users/.*..", pattern: "users/a.*", want: false},
+		{name: "fixed length does not cover a wildcard", policy: "users/a..", pattern: "users/a.*", want: false},
+		{name: "a bounded pattern does not cover a wildcard", policy: "users/a.?.?", pattern: "users/a.*", want: false},
+		{name: "a dot does not cover a wildcard", policy: "users/.*.com", pattern: "users/.*com", want: false},
+		{name: "a literal does not cover a dot", policy: "users/john_doe", pattern: "users/john.doe", want: false},
+		{name: "an escaped dot does not cover a dot", policy: `users/john\.doe`, pattern: "users/john.doe", want: false},
+		{name: "a negated class does not cover a wildcard", policy: "users/([^a].*)", pattern: "users/.*", want: false},
+		{name: "a negated class covers no dotted name, which is a pattern", policy: "users/([^a].*)", pattern: "users/bob.smith", want: false},
+		{name: "a class covers no pattern", policy: "users/[a-z].*", pattern: "users/ab.*", want: false},
+		{name: "an alternation covers what one branch covers", policy: "users/(.*@x.com|.*@y.com)", pattern: "users/john.doe@x.com", want: true},
+		{name: "a collection alternation covers a data grant on one branch", policy: "data/collections/(Movies|Books)/shards/.*/objects/.*", pattern: "data/collections/Movies/shards/t1/objects/.*", want: true},
+		{name: "two alternations cover a grant on one branch of each", policy: "data/collections/(Movies|Books)/shards/(t1|t2)/objects/.*", pattern: "data/collections/Books/shards/t2/objects/.*", want: true},
+		{name: "an alternation does not cover a branch it lacks", policy: "data/collections/(Movies|Books)/shards/.*/objects/.*", pattern: "data/collections/Songs/shards/t1/objects/.*", want: false},
+		{name: "a quantified group covers nothing", policy: "users/(a|b)*", pattern: "users/a.*", want: false},
+		{name: "a quantified group does not become its branch", policy: "users/(x.|y)*", pattern: "users/x.*", want: false},
+		{name: "an escaped pipe is no alternation", policy: `users/(a\|.*)`, pattern: "users/.*", want: false},
+		{name: "a pipe in a class is no alternation", policy: "users/([x|.*|y])", pattern: "users/.*", want: false},
+		{name: "a pipe in a quote is no alternation", policy: `users/(\Qa|.*|b\E)`, pattern: "users/.*", want: false},
+		{name: "a pipe in a placeholder is no alternation", policy: "users/(x{|.*|}y)", pattern: "users/.*", want: false},
+		{name: "a group in a class is no group", policy: "users/[^/:(a|)]+.*", pattern: "users/a.*", want: false},
+		{name: "large alternations cover a grant on one branch of each", policy: "data/collections/(A|B|C|D|E|F|G|H|I)/shards/(t1|t2|t3|t4|t5|t6|t7|t8)/objects/.*", pattern: "data/collections/A/shards/t1/objects/.*", want: true},
+		{name: "a group's unplain branch refuses the whole group", policy: "users/(Movies|[^x].*)", pattern: "users/Movies.*", want: false},
+		{name: "an unclosed group covers nothing", policy: "users/(a|.*", pattern: "users/a.*", want: false},
+		{name: "a policy that does not compile covers nothing", policy: "users/(.*|+)", pattern: "users/a.*", want: false},
+		{name: "a quantifier opening a branch covers nothing", policy: "users/.(*|a)", pattern: "users/a.*", want: false},
+		{name: "a flag group covers nothing", policy: "users/(?i)a.*", pattern: "users/a.*", want: false},
+		{name: "a nested group covers nothing", policy: "users/((a|b)|c).*", pattern: "users/a.*", want: false},
+		{name: "an alternation does not cover a grant its branches cover only together", policy: "users/(a..|a)", pattern: "users/a.*", want: false},
+		{name: "a placeholder does not cover a dot, which can stand for '/'", policy: "users/{id}", pattern: "users/a.c", want: false},
+		{name: "a word boundary covers nothing", policy: `users/a\b.*`, pattern: "users/a.*", want: false},
+		{name: "a namespace class covers a namespace", policy: "schema/collections/[^/:]+:Mov.*/shards/#", pattern: "schema/collections/customer1:Movies.*/shards/#", want: true},
+		{name: "a namespace class does not cover a wildcard", policy: "schema/collections/[^/:]+:.*/shards/#", pattern: "schema/collections/.*/shards/#", want: false},
+		{name: "a namespace class does not cover a dot", policy: "schema/collections/[^/:]+:Movies/shards/#", pattern: "schema/collections/a.:Movies/shards/#", want: false},
+		{name: "a tenant policy does not cover the collection", policy: "schema/collections/Movies/shards/.*", pattern: "schema/collections/Movies/shards/#", want: false},
+		{name: "a dot counts a multi-byte character once", policy: "users/...", pattern: "users/é.", want: false},
+		{name: "a dot covers a multi-byte character", policy: "users/..", pattern: "users/é.", want: true},
+		{name: "invalid UTF-8 covers nothing", policy: "users/\xff.", pattern: "users/\xfe.", want: false},
+		{name: "a dot does not cover a newline", policy: "users/a.", pattern: "users/a\n", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, weaviateKeyMatch(tt.pattern+coverSuffix, tt.policy))
+		})
+	}
+	// An unmarked request is a name, matched as before.
+	require.True(t, weaviateKeyMatch("data/collections/Movies/shards/eu/objects/*", "data/collections/Movies/shards/(eu|secret)/objects/.*"))
+}
+
+func TestApplyPredefinedRolesSkipsBlankEntries(t *testing.T) {
+	conf := rbacconf.Config{
+		Enabled:        true,
+		RootUsers:      []string{"alice", "", " "},
+		RootGroups:     []string{"admins", "", " "},
+		ReadOnlyGroups: []string{"readers", "", " "},
+		MetadataGroups: []string{"meta", "", " "},
+	}
+	enforcer, err := Init(conf, freshPolicyDir(t), config.Authentication{OIDC: config.OIDC{Enabled: true}}, false, discardLogger())
+	require.NoError(t, err)
+
+	for role, want := range map[string][]string{
+		authorization.Root:           {"oidc:alice", "group:admins"},
+		authorization.ReadOnly:       {"group:readers"},
+		authorization.MetadataReader: {"group:meta"},
+	} {
+		got, err := enforcer.GetUsersForRole(conv.PrefixRoleName(role))
+		require.NoError(t, err)
+		assert.ElementsMatch(t, want, got, role)
 	}
 }

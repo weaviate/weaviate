@@ -25,10 +25,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 )
 
 const (
-	baseURLKey        string = "X-ContextualAI-Baseurl"
+	baseURLKey        string = "X-Contextualai-Baseurl"
+	apiKeyKey         string = "X-Contextualai-Api-Key"
 	testAPIKey        string = "test-key"
 	contentTypeHeader string = "Content-Type"
 	applicationJSON   string = "application/json"
@@ -80,12 +82,14 @@ func TestGenerateAllResults(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := createTestServer(t, tt.statusCode, tt.timeout, tt.response)
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			timeout := getTestTimeout(tt.timeout)
 			c := New(testAPIKey, timeout, nullLogger())
 			cfg := fakeClassConfig{classConfig: map[string]any{}}
 			ctx := context.WithValue(context.Background(), baseURLKey, []string{server.URL})
+			ctx = context.WithValue(ctx, apiKeyKey, []string{testAPIKey})
 
 			res, err := c.GenerateAllResults(ctx, props, "What is my name?", nil, false, cfg)
 
@@ -151,12 +155,14 @@ func TestGenerateSingleResult(t *testing.T) {
 			Response: "Generated response",
 		})
 	}))
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 	defer server.Close()
 
 	c := New(testAPIKey, 30*time.Second, nullLogger())
 	cfg := fakeClassConfig{classConfig: map[string]any{}}
 
 	ctx := context.WithValue(context.Background(), baseURLKey, []string{server.URL})
+	ctx = context.WithValue(ctx, apiKeyKey, []string{testAPIKey})
 	res, err := c.GenerateSingleResult(ctx, prop, "test prompt", nil, false, cfg)
 
 	require.NoError(t, err)
@@ -234,11 +240,13 @@ func TestAPIErrorHandling(t *testing.T) {
 				w.WriteHeader(tt.statusCode)
 				json.NewEncoder(w).Encode(tt.responseBody)
 			}))
+			t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 			defer server.Close()
 
 			c := New(testAPIKey, 30*time.Second, nullLogger())
 			cfg := fakeClassConfig{classConfig: map[string]any{}}
 			ctx := context.WithValue(context.Background(), baseURLKey, []string{server.URL})
+			ctx = context.WithValue(ctx, apiKeyKey, []string{testAPIKey})
 
 			prop := &modulecapabilities.GenerateProperties{Text: map[string]string{"content": "test"}}
 			_, err := c.GenerateSingleResult(ctx, prop, "test prompt", nil, false, cfg)

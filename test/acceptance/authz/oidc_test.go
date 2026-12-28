@@ -26,6 +26,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/client/authz"
+	"github.com/weaviate/weaviate/client/experimental"
 	clschema "github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/test/docker"
@@ -215,6 +216,13 @@ func TestRbacWithOIDC(t *testing.T) {
 	}
 }
 
+// prefixedGroupUser is the mock OIDC subject whose token carries prefixedGroup,
+// custom-group with the "group:" prefix casbin puts on group subjects.
+const (
+	prefixedGroupUser = "prefixed-group-user"
+	prefixedGroup     = "group:custom-group"
+)
+
 func TestRbacWithOIDCGroups(t *testing.T) {
 	ctx := context.Background()
 	tests := []struct {
@@ -324,6 +332,35 @@ func TestRbacWithOIDCGroups(t *testing.T) {
 				require.ElementsMatch(t, []string{"custom-group", otherGroup}, customGroups)
 			})
 
+			// group:custom-group is a group of its own: it holds none of custom-group's
+			// roles, and its own assignments leave custom-group's alone.
+			t.Run("group named with the group prefix", func(t *testing.T) {
+				tokenPrefixed, _ := docker.GetTokensFromMockOIDCWithHelperFor(t, compose.GetMockOIDCHelper().URI(), prefixedGroupUser)
+				helper.DeleteClassWithAuthz(t, className, helper.CreateAuth(tokenAdmin))
+
+				ownInfo := helper.GetInfoForOwnUser(t, tokenPrefixed)
+				require.Equal(t, []string{prefixedGroup}, ownInfo.Groups)
+				require.Empty(t, ownInfo.Roles)
+				require.Empty(t, helper.GetRolesForGroup(t, tokenAdmin, prefixedGroup, false))
+				err := createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenPrefixed))
+				require.ErrorAs(t, err, &forbidden)
+
+				helper.AssignRoleToGroup(t, tokenAdmin, createSchemaRoleName, prefixedGroup)
+				require.NoError(t, createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenPrefixed)))
+				roles := helper.GetRolesForGroup(t, tokenAdmin, prefixedGroup, false)
+				require.Len(t, roles, 1)
+				require.Equal(t, createSchemaRoleName, *roles[0].Name)
+				require.ElementsMatch(t, []string{"custom-group", prefixedGroup}, helper.GetGroupsForRole(t, tokenAdmin, createSchemaRoleName))
+				require.Subset(t, helper.GetKnownGroups(t, tokenAdmin), []string{"custom-group", prefixedGroup})
+
+				helper.RevokeRoleFromGroup(t, tokenAdmin, createSchemaRoleName, prefixedGroup)
+				require.Empty(t, helper.GetRolesForGroup(t, tokenAdmin, prefixedGroup, false))
+				require.Len(t, helper.GetRolesForGroup(t, tokenAdmin, "custom-group", false), 1)
+				helper.DeleteClassWithAuthz(t, className, helper.CreateAuth(tokenAdmin))
+				err = createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenPrefixed))
+				require.ErrorAs(t, err, &forbidden)
+			})
+
 			// delete class to test again after revocation
 			helper.DeleteClassWithAuthz(t, className, helper.CreateAuth(tokenAdmin))
 			helper.RevokeRoleFromGroup(t, tokenAdmin, createSchemaRoleName, "custom-group")
@@ -350,7 +387,7 @@ func TestRbacWithOIDCRootGroups(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			compose, err := test.image.WithRbacRootGroups("custom-group").Start(ctx)
+			compose, err := test.image.WithDbUsers().WithRbacRootGroups("custom-group").WithRbacViewerGroups(prefixedGroup).Start(ctx)
 			require.NoError(t, err)
 			defer func() {
 				require.NoError(t, compose.Terminate(ctx))
@@ -362,22 +399,42 @@ func TestRbacWithOIDCRootGroups(t *testing.T) {
 			// description for details
 			tokenAdmin, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
 			tokenCustom, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
+			tokenPrefixed, _ := docker.GetTokensFromMockOIDCWithHelperFor(t, compose.GetMockOIDCHelper().URI(), prefixedGroupUser)
 
 			className := strings.Replace(t.Name(), "/", "", 1) + "Class"
 			helper.DeleteClassWithAuthz(t, className, helper.CreateAuth(tokenAdmin))
 
+			// group:custom-group is a viewer group, not the root group custom-group
+			err = createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenPrefixed))
+			var forbidden *clschema.SchemaObjectsCreateForbidden
+			require.ErrorAs(t, err, &forbidden)
+			requireRootOnlyExport(t, tokenPrefixed, false)
+
 			// custom user can create collection without any extra roles, because of membership in root group
 			err = createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenCustom))
 			require.NoError(t, err)
+			requireRootOnlyExport(t, tokenCustom, true)
+
+			require.Equal(t, className, helper.GetClassAuth(t, className, tokenPrefixed).Class)
+
+			// each configured group is protected from role changes under its own name
+			for _, group := range []string{"custom-group", prefixedGroup} {
+				_, err = helper.Client(t).Authz.AssignRoleToGroup(
+					authz.NewAssignRoleToGroupParams().WithID(group).WithBody(authz.AssignRoleToGroupBody{Roles: []string{authorization.Viewer}, GroupType: models.GroupTypeOidc}),
+					helper.CreateAuth(tokenAdmin),
+				)
+				var assignForbidden *authz.AssignRoleToGroupForbidden
+				require.ErrorAs(t, err, &assignForbidden, group)
+			}
 		})
 	}
 }
 
 func TestRbacWithOIDCViewerGroups(t *testing.T) {
 	ctx := context.Background()
-	image := docker.New().WithWeaviate().WithMockOIDC().WithRBAC().WithRbacRoots("admin-user")
+	image := docker.New().WithWeaviate().WithMockOIDC().WithRBAC().WithRbacRoots("admin-user").WithDbUsers()
 
-	compose, err := image.WithRbacViewerGroups("custom-group").Start(ctx)
+	compose, err := image.WithRbacViewerGroups("custom-group").WithRbacRootGroups(prefixedGroup).Start(ctx)
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, compose.Terminate(ctx))
@@ -389,15 +446,17 @@ func TestRbacWithOIDCViewerGroups(t *testing.T) {
 	// description for details
 	tokenAdmin, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
 	tokenCustom, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
+	tokenPrefixed, _ := docker.GetTokensFromMockOIDCWithHelperFor(t, compose.GetMockOIDCHelper().URI(), prefixedGroupUser)
 
 	className := strings.Replace(t.Name(), "/", "", 1) + "Class"
 	helper.DeleteClassWithAuthz(t, className, helper.CreateAuth(tokenAdmin))
 
-	// only viewer rights => custom user can NOT create collection
+	// only viewer rights => custom user can NOT create collection, as the root group is group:custom-group
 	err = createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenCustom))
 	require.Error(t, err)
 	var forbidden *clschema.SchemaObjectsCreateForbidden
 	require.True(t, errors.As(err, &forbidden))
+	requireRootOnlyExport(t, tokenCustom, false)
 
 	require.NoError(t, createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenAdmin)))
 
@@ -405,12 +464,29 @@ func TestRbacWithOIDCViewerGroups(t *testing.T) {
 	classes := helper.GetClassAuth(t, className, tokenCustom)
 	require.Equal(t, classes.Class, className)
 
+	// group:custom-group is the root group
+	requireRootOnlyExport(t, tokenPrefixed, true)
+	helper.DeleteClassWithAuthz(t, className, helper.CreateAuth(tokenPrefixed))
+
 	// cannot modify assignment
 	_, err = helper.Client(t).Authz.RevokeRoleFromGroup(
 		authz.NewRevokeRoleFromGroupParams().WithID("custom-group").WithBody(authz.RevokeRoleFromGroupBody{Roles: []string{"read-only"}}),
 		helper.CreateAuth(tokenAdmin),
 	)
 	require.Error(t, err)
+}
+
+// requireRootOnlyExport checks whether token may call the root-only user export,
+// which matches the caller's groups against the configured root groups outside casbin.
+func requireRootOnlyExport(t *testing.T, token string, root bool) {
+	t.Helper()
+	_, err := helper.Client(t).Experimental.ExportUsers(experimental.NewExportUsersParams(), helper.CreateAuth(token))
+	if root {
+		require.NoError(t, err)
+		return
+	}
+	var forbidden *experimental.ExportUsersForbidden
+	require.ErrorAs(t, err, &forbidden)
 }
 
 const AuthCode = "auth"

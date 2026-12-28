@@ -84,6 +84,8 @@ func (m *MockSchemaExecutor) DropOrphanedClass(ctx context.Context, class string
 	return nil
 }
 
+func (m *MockSchemaExecutor) WarnUnownedIndexDirs(ctx context.Context, classes []string) {}
+
 func (m *MockSchemaExecutor) DeleteClass(name string, hasFrozen bool) error {
 	args := m.Called(name)
 	return args.Error(0)

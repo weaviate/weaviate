@@ -54,6 +54,21 @@ func GetPropertyByName(c *models.Class, propName string) (*models.Property, erro
 	return nil, fmt.Errorf(ErrorNoSuchProperty, propName, c.Class)
 }
 
+// GetRefPropertyByName matches the whole name, in its exact letter case, because
+// a reference is stored under the name the client sent.
+func GetRefPropertyByName(c *models.Class, propName string) (*models.Property, error) {
+	for _, prop := range c.Properties {
+		if prop.Name != propName {
+			continue
+		}
+		if !IsRefDataType(prop.DataType) {
+			return nil, fmt.Errorf("property '%s' is not a reference property", propName)
+		}
+		return prop, nil
+	}
+	return nil, fmt.Errorf("property %s does not exist for class %s", propName, c.Class)
+}
+
 // GetPropertyDataType checks whether the given string is a valid data type
 func GetPropertyDataType(class *models.Class, propertyName string) (*DataType, error) {
 	// Get the class-property

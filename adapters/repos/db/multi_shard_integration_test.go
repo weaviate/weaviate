@@ -325,9 +325,7 @@ func makeTestMultiShardSchema(repo *DB, logger logrus.FieldLogger, mockSchemaRea
 			class := &models.Class{Class: className}
 			return readFunc(class, shardState)
 		}).Maybe()
-		repo.SetLeaderSchema(schemaGetter)
-
-		repo.SetTenantActivator(schemaGetter)
+		setTestSchema(repo, schemaGetter)
 		err := repo.WaitForStartup(testCtx())
 		require.Nil(t, err)
 		migrator := NewMigrator(repo, logger, "node1")

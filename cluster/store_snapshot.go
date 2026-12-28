@@ -117,6 +117,12 @@ func (st *Store) Snapshot() (raft.FSMSnapshot, error) {
 // state before restoring the snapshot.
 func (st *Store) Restore(rc io.ReadCloser) error {
 	f := func() error {
+		// Exclude the watcher's off-thread reload while the snapshot mutates FSM state.
+		if st.wipedJoinerCandidate.Load() {
+			st.wipedJoinerApplyMu.RLock()
+			defer st.wipedJoinerApplyMu.RUnlock()
+		}
+
 		st.log.Info("restoring schema from snapshot")
 		defer func() {
 			if err := rc.Close(); err != nil {
@@ -160,6 +166,8 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 			}
 		}
 
+		// A snapshot without an RBAC section leaves policy.csv as the base: it
+		// alone holds the roles written before that snapshot.
 		if snap.RBAC != nil {
 			if err := st.authZManager.Restore(snap.RBAC); err != nil {
 				st.log.WithError(err).Error("restoring rbac from snapshot")
@@ -199,12 +207,23 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 			st.setClusterID(snap.ClusterID)
 		}
 
+		snapIndex := lastSnapshotIndex(st.snapshotStore)
+		// Only Apply moves lastAppliedIndex otherwise, so a version wait for a
+		// restored class would block until the next log entry.
+		defer func() {
+			if snapIndex > st.lastAppliedIndex.Load() {
+				st.lastAppliedIndex.Store(snapIndex)
+			}
+		}()
+
 		if st.cfg.MetadataOnlyVoters {
 			return nil
 		}
 
-		snapIndex := lastSnapshotIndex(st.snapshotStore)
-		if st.lastAppliedIndexToDB.Load() <= snapIndex {
+		if st.wipedJoinerCandidate.Load() {
+			// Caught up via InstallSnapshot; a snapshot below the join barrier defers to the barrier path.
+			st.wipedJoinerRestoreReload(snapIndex)
+		} else if st.lastAppliedIndexToDB.Load() <= snapIndex {
 			// db shall reload after snapshot applied to schema
 			st.reloadDBFromSchema()
 		}

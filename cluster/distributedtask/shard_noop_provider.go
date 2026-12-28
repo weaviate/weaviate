@@ -27,7 +27,7 @@ import (
 
 const ShardNoopProviderNamespace = "shard-noop"
 
-// maxListAttempts bounds the GetLocalShardNames retry. Its nine waits ramp by
+// maxListAttempts bounds the OpenLocalShardNames retry. Its nine waits ramp by
 // (attempt+1) * retryBase, and each attempt also waits out DB.GetIndex's own
 // backoff, so the default covers about 24 s of a node registering its shards.
 const maxListAttempts = 10
@@ -35,9 +35,10 @@ const maxListAttempts = 10
 // ShardLister provides local shard names for a collection, allowing the
 // [ShardNoopProvider] to determine unit ownership based on real shard
 // topology without importing the db package. It returns ([]string{}, nil) for a
-// collection this node holds no shard of, and an error only when it cannot tell.
+// collection this node holds no shard of open, such as one whose tenants are all
+// COLD, and an error only when it cannot tell.
 type ShardLister interface {
-	GetLocalShardNames(collection string) ([]string, error)
+	OpenLocalShardNames(collection string) ([]string, error)
 }
 
 // ShardNoopProviderPayload is the JSON payload for tasks created with the
@@ -87,11 +88,11 @@ type ShardNoopProvider struct {
 	tasks    []TaskDescriptor
 	nodeID   string
 	logger   logrus.FieldLogger
-	dataRoot string
+	root     *os.Root
 
 	shardLister ShardLister
 
-	// retryBase scales the backoff between GetLocalShardNames attempts.
+	// retryBase scales the backoff between OpenLocalShardNames attempts.
 	retryBase time.Duration
 
 	completedTasks   map[TaskDescriptor]bool
@@ -106,16 +107,20 @@ type ShardNoopProvider struct {
 // dataRoot is the Weaviate persistence data path; marker files are written as hidden
 // dot-files inside shard directories (collection-aware mode) or under {dataRoot}/.dtm/
 // (synthetic mode).
-func NewShardNoopProvider(nodeID string, logger logrus.FieldLogger, shardLister ShardLister, dataRoot string) *ShardNoopProvider {
+func NewShardNoopProvider(nodeID string, logger logrus.FieldLogger, shardLister ShardLister, dataRoot string) (*ShardNoopProvider, error) {
+	root, err := os.OpenRoot(dataRoot)
+	if err != nil {
+		return nil, fmt.Errorf("open data root: %w", err)
+	}
 	return &ShardNoopProvider{
 		nodeID:          nodeID,
 		logger:          logger,
 		shardLister:     shardLister,
 		retryBase:       500 * time.Millisecond,
-		dataRoot:        dataRoot,
+		root:            root,
 		completedTasks:  make(map[TaskDescriptor]bool),
 		finalizedGroups: make(map[TaskDescriptor]map[string][]string),
-	}
+	}, nil
 }
 
 func (p *ShardNoopProvider) SetCompletionRecorder(recorder TaskCompletionRecorder) {
@@ -197,7 +202,7 @@ func (p *ShardNoopProvider) OnGroupCompleted(task *Task, groupID string, localGr
 				dir = filepath.Join(dir, groupID)
 			}
 		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := p.root.MkdirAll(dir, 0o755); err != nil {
 			p.logger.WithError(err).Error("shard-noop provider: failed to create marker dir")
 			continue
 		}
@@ -213,7 +218,7 @@ func (p *ShardNoopProvider) OnGroupCompleted(task *Task, groupID string, localGr
 			markerName = uID
 		}
 		path := filepath.Join(dir, markerName)
-		if err := os.WriteFile(path, []byte(fmt.Sprintf("finalized by %s", p.nodeID)), 0o644); err != nil {
+		if err := p.root.WriteFile(path, []byte(fmt.Sprintf("finalized by %s", p.nodeID)), 0o644); err != nil {
 			p.logger.WithError(err).Error("shard-noop provider: failed to write marker file")
 		}
 	}
@@ -273,7 +278,7 @@ func (p *ShardNoopProvider) OnTaskCompleted(task *Task) error {
 	} else {
 		dir = filepath.Join(p.syntheticMarkerDir(), "dtm-complete", task.ID)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := p.root.MkdirAll(dir, 0o755); err != nil {
 		p.logger.WithError(err).Error("shard-noop provider: failed to create completion marker dir")
 	} else {
 		var markerName string
@@ -283,7 +288,7 @@ func (p *ShardNoopProvider) OnTaskCompleted(task *Task) error {
 			markerName = fmt.Sprintf("done-%s", p.nodeID)
 		}
 		path := filepath.Join(dir, markerName)
-		if err := os.WriteFile(path, []byte(fmt.Sprintf("completed by %s, status=%s", p.nodeID, task.Status)), 0o644); err != nil {
+		if err := p.root.WriteFile(path, []byte(fmt.Sprintf("completed by %s, status=%s", p.nodeID, task.Status)), 0o644); err != nil {
 			p.logger.WithError(err).Error("shard-noop provider: failed to write completion marker")
 		}
 	}
@@ -299,21 +304,21 @@ func (p *ShardNoopProvider) IsTaskCompleted(desc TaskDescriptor) bool {
 	return p.completedTasks[desc]
 }
 
-// shardDir returns the filesystem path for a shard given a collection name.
-// Follows the Weaviate convention: {dataRoot}/{lowercase(collection)}/{shardName}.
+// shardDir returns the path of a shard relative to the data root.
+// Follows the Weaviate convention: {lowercase(collection)}/{shardName}.
 func (p *ShardNoopProvider) shardDir(collection, shardName string) string {
-	return filepath.Join(p.dataRoot, strings.ToLower(collection), shardName)
+	return filepath.Join(strings.ToLower(collection), shardName)
 }
 
-// indexDir returns the filesystem path for a collection's index directory.
+// indexDir returns the path of a collection's index directory relative to the data root.
 func (p *ShardNoopProvider) indexDir(collection string) string {
-	return filepath.Join(p.dataRoot, strings.ToLower(collection))
+	return strings.ToLower(collection)
 }
 
-// syntheticMarkerDir returns the base directory for marker files when no
-// collection is specified (synthetic units).
+// syntheticMarkerDir returns the base directory, relative to the data root,
+// for marker files when no collection is specified (synthetic units).
 func (p *ShardNoopProvider) syntheticMarkerDir() string {
-	return filepath.Join(p.dataRoot, ".dtm")
+	return ".dtm"
 }
 
 func (p *ShardNoopProvider) processUnits(task *Task, handle *shardNoopTaskHandle) {
@@ -386,7 +391,7 @@ func (p *ShardNoopProvider) listLocalShards(taskID string, handle *shardNoopTask
 		err        error
 	)
 	for attempt := 0; attempt < maxListAttempts; attempt++ {
-		shardNames, err = p.shardLister.GetLocalShardNames(collection)
+		shardNames, err = p.shardLister.OpenLocalShardNames(collection)
 		if err == nil && len(shardNames) > 0 {
 			return shardNames, true
 		}
@@ -529,7 +534,7 @@ func (p *ShardNoopProvider) processOneUnit(ctx context.Context, task *Task, hand
 	} else {
 		dir = filepath.Join(p.syntheticMarkerDir(), "dtm-process", task.ID)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := p.root.MkdirAll(dir, 0o755); err != nil {
 		p.logger.WithError(err).Error("shard-noop provider: failed to create processing marker dir")
 	} else {
 		var markerName string
@@ -539,7 +544,7 @@ func (p *ShardNoopProvider) processOneUnit(ctx context.Context, task *Task, hand
 			markerName = uID
 		}
 		path := filepath.Join(dir, markerName)
-		if err := os.WriteFile(path, []byte(fmt.Sprintf("processed by %s", p.nodeID)), 0o644); err != nil {
+		if err := p.root.WriteFile(path, []byte(fmt.Sprintf("processed by %s", p.nodeID)), 0o644); err != nil {
 			p.logger.WithError(err).Error("shard-noop provider: failed to write processing marker")
 		}
 	}

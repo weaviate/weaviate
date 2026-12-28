@@ -171,9 +171,7 @@ func setupStopwordPresetRepo(t *testing.T, useBlockMaxWAND bool) (*DB, *fakeSche
 	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, nil, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(context.TODO()))
 
 	props := SetupStopwordPresetClass(t, repo, schemaGetter, logger)
@@ -181,7 +179,7 @@ func setupStopwordPresetRepo(t *testing.T, useBlockMaxWAND bool) (*DB, *fakeSche
 }
 
 func runStopwordPresetTests(t *testing.T, repo *DB, props []string) {
-	idx := repo.GetIndex("StopwordPresetClass")
+	idx := repo.GetIndex(context.Background(), "StopwordPresetClass")
 	require.NotNil(t, idx)
 
 	addit := additional.Properties{}

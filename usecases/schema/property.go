@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
 	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/entities/models"
@@ -32,11 +33,11 @@ import (
 func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Principal,
 	className string, merge bool, newProps ...*models.Property,
 ) (*models.Class, uint64, error) {
-	className, err := namespacing.QualifyClass(principal, h.config.Namespaces.Enabled, className)
+	className, err := namespacing.QualifyClass(principal, h.qualifier, className)
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := namespacing.QualifyPropertyDataTypes(principal, h.config.Namespaces.Enabled, className, newProps); err != nil {
+	if err := namespacing.QualifyPropertyDataTypes(principal, h.qualifier, className, newProps); err != nil {
 		return nil, 0, err
 	}
 
@@ -64,13 +65,15 @@ func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Princi
 		return nil, 0, nil
 	}
 
-	existingLowerNames := make(map[string]bool, len(class.Properties))
-	for _, prop := range class.Properties {
-		existingLowerNames[strings.ToLower(prop.Name)] = true
+	existingList := make([]string, len(class.Properties))
+	existingExact := make(map[string]bool, len(class.Properties))
+	for i, prop := range class.Properties {
+		existingList[i] = prop.Name
+		existingExact[prop.Name] = true
 	}
 
-	// validate new props
-	for _, prop := range newProps {
+	incoming := make([]string, len(newProps))
+	for i, prop := range newProps {
 		if prop.Name == "" {
 			return nil, 0, fmt.Errorf("property must contain name")
 		}
@@ -78,13 +81,28 @@ func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Princi
 		if prop.DataType == nil {
 			return nil, 0, fmt.Errorf("property must contain dataType")
 		}
-		// Skip the suffix check when merging an already-existing property so
-		// legacy schemas created before the restriction remain upsert-able.
-		if merge && existingLowerNames[strings.ToLower(prop.Name)] {
+		incoming[i] = prop.Name
+	}
+	if err := schema.CaseVariantConflict(class.Class, existingList, incoming); err != nil {
+		return nil, 0, err
+	}
+
+	collisionCandidates := schema.ReservedSuffixCandidates(existingList)
+	for _, prop := range newProps {
+		// Skip the creation-only name checks when merging an already-existing
+		// property, so schemas holding such names stay upsert-able.
+		if merge && existingExact[prop.Name] {
 			continue
+		}
+		if err := schema.ValidateReservedPropertyNameIgnoringCase(prop.Name); err != nil {
+			return nil, 0, err
 		}
 		if err := schema.ValidateReservedPropertyNameSuffix(prop.Name); err != nil {
 			return nil, 0, err
+		}
+		if existing, ok := schema.ReservedSuffixCollision(prop.Name, collisionCandidates); ok {
+			return nil, 0, fmt.Errorf("class %q: conflict for property %q: its internal index names collide with those of existing property %q",
+				className, prop.Name, existing)
 		}
 	}
 	// Strip RAFT-internal fields unconditionally (including merge-existing
@@ -97,7 +115,9 @@ func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Princi
 
 	existingNames := make(map[string]bool, len(class.Properties))
 	if !merge {
-		existingNames = existingLowerNames
+		for _, name := range existingList {
+			existingNames[strings.ToLower(name)] = true
+		}
 	}
 
 	if err := h.validateProperty(class, existingNames, false, classGetterWithAuth, newProps...); err != nil {
@@ -108,6 +128,9 @@ func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Princi
 	// revisit when index idempotence exists and/or allowing merging properties on index.
 	props := schema.DedupProperties(class.Properties, newProps)
 	if len(props) == 0 {
+		if vclass := h.schemaReader.ReadOnlyVersionedClass(className); vclass.Class != nil {
+			return class, vclass.Version, nil
+		}
 		return class, 0, nil
 	}
 
@@ -127,14 +150,15 @@ func (h *Handler) AddClassProperty(ctx context.Context, principal *models.Princi
 func (h *Handler) DeleteClassPropertyIndex(ctx context.Context, principal *models.Principal,
 	className, propertyName, indexName string,
 ) error {
-	className, err := namespacing.QualifyClass(principal, h.config.Namespaces.Enabled, className)
+	className, err := namespacing.QualifyClass(principal, h.qualifier, className)
 	if err != nil {
 		return err
 	}
 
 	// Collections (data+metadata), matching the REST pre-authz and the other
 	// index write verbs: dropping an index rewrites data, not metadata only.
-	if err := h.Authorizer.Authorize(ctx, principal, authorization.UPDATE, authorization.Collections(className)...); err != nil {
+	// An index already off returns below without proposing, so the namespace check runs here.
+	if err := h.Authorizer.AuthorizeAndRequireActiveNamespace(ctx, principal, authorization.UPDATE, className, authorization.Collections(className)...); err != nil {
 		return err
 	}
 
@@ -250,7 +274,7 @@ func (h *Handler) DeleteClassPropertyIndex(ctx context.Context, principal *model
 func (h *Handler) DeleteClassVectorIndex(ctx context.Context, principal *models.Principal,
 	className, vectorIndexName string,
 ) error {
-	className, err := namespacing.QualifyClass(principal, h.config.Namespaces.Enabled, className)
+	className, err := namespacing.QualifyClass(principal, h.qualifier, className)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrValidation, err)
 	}
@@ -259,7 +283,8 @@ func (h *Handler) DeleteClassVectorIndex(ctx context.Context, principal *models.
 	// a vector index irreversibly rewrites every object in the collection
 	// (vectors stripped cluster-wide), not metadata only — a metadata-only
 	// principal must not be able to trigger it.
-	if err := h.Authorizer.Authorize(ctx, principal, authorization.UPDATE, authorization.Collections(className)...); err != nil {
+	// A re-issued drop returns below without a class update, so the namespace check runs here.
+	if err := h.Authorizer.AuthorizeAndRequireActiveNamespace(ctx, principal, authorization.UPDATE, className, authorization.Collections(className)...); err != nil {
 		return err
 	}
 
@@ -289,6 +314,13 @@ func (h *Handler) DeleteClassVectorIndex(ctx context.Context, principal *models.
 		return fmt.Errorf("%w: vector index %q not found in class %q", ErrNotFound, vectorIndexName, className)
 	}
 
+	// The cleanup task that finalizes a drop refuses such a name; applying the
+	// marker anyway would leave a drop that can never complete.
+	if !helpers.DropTaskAcceptsTargetVector(vectorIndexName) {
+		return fmt.Errorf("%w: vector index %q cannot be dropped because the drop cleanup does not support its name; delete the collection to remove it",
+			ErrValidation, vectorIndexName)
+	}
+
 	if modelsext.IsVectorIndexDropped(cfg) {
 		// Marker already set: handle a re-issued drop (no-op while the cleanup is in
 		// flight, re-enqueue if it failed) rather than a blanket no-op, so a
@@ -305,7 +337,7 @@ func (h *Handler) DeleteClassVectorIndex(ctx context.Context, principal *models.
 		VectorIndexType: vectorindex.VectorIndexTypeNone,
 	}
 
-	if _, err = h.schemaManager.UpdateClass(ctx, class, nil); err != nil {
+	if _, err = h.schemaManager.ReplaceClass(ctx, class, nil, command.ClassUpdateOriginUser); err != nil {
 		// The FSM's retryable refusals (e.g. the previous drop of this name is
 		// still completing) arrive wrapped in the cluster-layer bad-request
 		// sentinel; translate to the domain sentinel so the REST handler
@@ -331,7 +363,7 @@ func (h *Handler) DeleteClassVectorIndex(ctx context.Context, principal *models.
 func (h *Handler) DeleteClassProperty(ctx context.Context, principal *models.Principal,
 	class string, property string,
 ) error {
-	class, err := namespacing.QualifyClass(principal, h.config.Namespaces.Enabled, class)
+	class, err := namespacing.QualifyClass(principal, h.qualifier, class)
 	if err != nil {
 		return err
 	}

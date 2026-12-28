@@ -38,14 +38,12 @@ func TestNoopProviderFrameworkGaps(t *testing.T) {
 		ft := &fakeForceTerminator{}
 
 		manager := NewManager(ManagerParameters{
-			Clock:            clock,
-			CompletedTaskTTL: 24 * time.Hour,
-			Logger:           logger,
+			Logger: logger,
 		})
 
 		scheduler := NewScheduler(SchedulerParams{
 			CompletionRecorder: &stubRecorder{},
-			TaskLister:         manager,
+			TaskSource:         manager,
 			TaskCleaner:        &stubCleaner{},
 			ForceTerminator:    ft,
 			Providers:          map[string]Provider{"ns": &stubProvider{startTask: stubStartOK}},
@@ -120,9 +118,7 @@ func TestNoopProviderFrameworkGaps(t *testing.T) {
 		}
 
 		manager := NewManager(ManagerParameters{
-			Clock:            clock,
-			CompletedTaskTTL: 24 * time.Hour,
-			Logger:           logger,
+			Logger: logger,
 		})
 
 		// Create a FAILED task before scheduler starts (simulates restart).
@@ -145,7 +141,7 @@ func TestNoopProviderFrameworkGaps(t *testing.T) {
 		// New scheduler instance (bootstrap).
 		scheduler := NewScheduler(SchedulerParams{
 			CompletionRecorder: &stubRecorder{},
-			TaskLister:         manager,
+			TaskSource:         manager,
 			TaskCleaner:        &stubCleaner{},
 			Providers:          map[string]Provider{"ns": provider},
 			Clock:              clock,

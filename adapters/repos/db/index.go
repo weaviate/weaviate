@@ -16,6 +16,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -45,15 +46,17 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hfresh"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
+	"github.com/weaviate/weaviate/cluster/proto/api"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/router/executor"
 	routerTypes "github.com/weaviate/weaviate/cluster/router/types"
+	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/schema/leader"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/autocut"
-	"github.com/weaviate/weaviate/entities/backup"
+	"github.com/weaviate/weaviate/entities/concurrency"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
@@ -68,7 +71,6 @@ import (
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/entities/storobj"
 	esync "github.com/weaviate/weaviate/entities/sync"
@@ -194,14 +196,20 @@ func (m *shardMap) Loaded(name string) ShardLike {
 		return nil
 	}
 
-	// If it's a lazy shard, only return it if it's loaded
-	if lazyShard, ok := shard.(*LazyLoadShard); ok {
-		if !lazyShard.isLoaded() {
+	// Deferred-load wrappers (lazy or recovering): only return once loaded.
+	if l, ok := shard.(loadableShard); ok {
+		if !l.isLoaded() {
 			return nil
 		}
 	}
 
 	return shard
+}
+
+// loadableShard is implemented by *LazyLoadShard and *RecoveringShard.
+type loadableShard interface {
+	loadIfCold(ctx context.Context) (*Shard, bool, error)
+	isLoaded() bool
 }
 
 // Store sets a shard giving its name and value
@@ -273,6 +281,10 @@ type Index struct {
 	vectorIndexUserConfigLock sync.Mutex
 	vectorIndexUserConfig     schemaConfig.VectorIndexConfig
 	vectorIndexUserConfigs    map[string]schemaConfig.VectorIndexConfig
+	// unindexableTargetVectors holds the named vectors left without an index
+	// by withoutUnindexableTargetVectors. Replaced, never mutated, so writes
+	// read it without a lock.
+	unindexableTargetVectors atomic.Pointer[map[string]struct{}]
 
 	partitioningEnabled  bool
 	AsyncIndexingEnabled bool
@@ -312,17 +324,8 @@ type Index struct {
 	// Minimize holding the RW lock as it will block other operations on the same shard such as searches or writes.
 	shardCreateLocks *esync.KeyRWLocker
 
-	// backupProtectedShards tracks shard names protected during non-hardlink backup.
-	// Activation and destructive status changes are blocked until ReleaseBackup.
-	// non-hardlink backups only occur on niche filesystems so this is not a hot path
-	//
-	// Deprecated: NO-HARDLINK-BACKUP. Removed in v1.40; bugs here are not fixed.
-	backupProtectedShards sync.Map
-
-	// Release uses this to decide whether to resume the shard (halt-for-duration
-	// fallback) or skip resume (snapshot already resumed at create time).
 	replicaSnapshotsMu sync.Mutex
-	replicaSnapshots   map[string]replicaSnapshotState
+	replicaSnapshots   map[string]struct{}
 
 	// Serializes create/release per opID against target retries. Read RPCs
 	// skip it on purpose — locking them would queue downloads behind any
@@ -393,7 +396,7 @@ type Index struct {
 	// db is the owning *DB, set by the caller right after NewIndex
 	// returns. Used by [Index.refuseIfReindexInFlight] to consult the
 	// DTM-backed backup gate. Nil is treated conservatively by the gate
-	// (refuses), matching the pre-wire stance.
+	// (refuses).
 	db *DB
 }
 
@@ -466,15 +469,14 @@ func NewIndex(
 		cfg.QueryNestedRefLimit = config.DefaultQueryNestedCrossReferenceLimit
 	}
 
-	if vectorIndexUserConfigs == nil {
-		vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{}
-	}
-
 	metrics, err := NewMetrics(logger, promMetrics, cfg.ClassName.String(), "n/a")
 	if err != nil {
 		return nil, fmt.Errorf("create metrics for index %q: %w", cfg.ClassName.String(), err)
 	}
 
+	classVersion := func() uint64 {
+		return schemaReader.ReadOnlyVersionedClass(cfg.ClassName.String()).Version
+	}
 	index := &Index{
 		db:                      db,
 		Config:                  cfg,
@@ -486,11 +488,10 @@ func NewIndex(
 		classSearcher:           cs,
 		vectorIndexUserConfig:   vectorIndexUserConfig,
 		invertedIndexConfig:     invertedIndexConfig,
-		vectorIndexUserConfigs:  vectorIndexUserConfigs,
 		stopwords:               sd,
 		partitioningEnabled:     multitenancy.IsMultiTenant(class.MultiTenancyConfig),
 		AsyncIndexingEnabled:    asyncIndexingEnabled,
-		remote:                  remote.NewIndex(cfg.ClassName.String(), leaderSchema, schemaReader, nodeResolver, remoteClient),
+		remote:                  remote.NewIndex(cfg.ClassName.String(), leaderSchema, schemaReader, classVersion, nodeResolver, remoteClient),
 		metrics:                 metrics,
 		centralJobQueue:         jobQueueCh,
 		backupLock:              esync.NewKeyRWLocker(),
@@ -507,15 +508,19 @@ func NewIndex(
 		shardResolver:           shardResolver,
 		bitmapBufPool:           bitmapBufPool,
 	}
+	index.vectorIndexUserConfigs = index.withoutUnindexableTargetVectors(vectorIndexUserConfigs)
 	index.closeRequestedCtx, index.signalCloseRequested = context.WithCancelCause(context.Background())
 	index.stopwordProvider.Store(stopwords.NewProvider(sd, presetDetectors))
+	if cfg.ReplicationFSM != nil {
+		index.SetReplicationFSMReader(cfg.ReplicationFSM)
+	}
 
 	getDeletionStrategy := func() string {
 		return index.DeletionStrategy()
 	}
 
 	// TODO: Fix replica router instantiation to be at the top level
-	index.replicator, err = replica.NewReplicator(cfg.ClassName.String(), router, nodeResolver, cfg.NodeName, getDeletionStrategy, replicaClient, promMetrics, logger)
+	index.replicator, err = replica.NewReplicator(cfg.ClassName.String(), router, nodeResolver, cfg.NodeName, getDeletionStrategy, replicaClient, classVersion, promMetrics, logger)
 	if err != nil {
 		return nil, fmt.Errorf("create replicator for index %q: %w", index.ID(), err)
 	}
@@ -527,14 +532,11 @@ func NewIndex(
 		return nil, fmt.Errorf("init index %q: global replication config is required when ReplicationFactor > 1", cfg.ClassName.String())
 	}
 	index.asyncReplicationScheduler = cfg.AsyncReplicationScheduler
+	index.unloadedCheckpoints.metrics = metrics
 
 	index.closingCtx, index.closingCancel = context.WithCancel(context.Background())
 
 	index.initCycleCallbacks()
-
-	if err := index.checkSingleShardMigration(); err != nil {
-		return nil, errors.Wrap(err, "migrating sharding state from previous version")
-	}
 
 	if err := os.MkdirAll(index.path(), os.ModePerm); err != nil {
 		return nil, fmt.Errorf("init index %q: %w", index.ID(), err)
@@ -558,6 +560,10 @@ func NewIndex(
 	index.cycleCallbacks.compactionAuxCycle.Start()
 	index.cycleCallbacks.flushCycle.Start()
 
+	if index.asyncReplicationScheduler != nil {
+		index.asyncReplicationScheduler.registerUnloadedCheckpoints(&index.unloadedCheckpoints)
+	}
+
 	return index, nil
 }
 
@@ -566,7 +572,6 @@ func NewIndex(
 func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 	promMetrics *monitoring.PrometheusMetrics,
 ) error {
-	var openLocalShards []string
 	className := i.Config.ClassName.String()
 
 	state, err := i.namespaceState()
@@ -579,26 +584,21 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 		// This logs at Info because suspended and deleting close shards on purpose.
 		i.logger.WithFields(logrus.Fields{
 			"class": className, "namespace": i.namespace, "state": state,
-		}).Info("registering no shards: this namespace keeps none open")
+		}).Info("opening no shards: this namespace keeps none open")
+		if state == api.NamespaceStateSuspended {
+			if err := i.recoverMissingShardsWhileSuspended(ctx, class, promMetrics); err != nil {
+				return err
+			}
+		}
 		// Nothing loads, and leaving the flag false suppresses the node-wide
 		// object count for every index on this node.
 		i.allShardsReady.Store(true)
 		return nil
 	}
 
-	err = i.schemaReader.Read(className, true, func(_ *models.Class, shardingState *sharding.State) error {
-		if shardingState == nil {
-			return fmt.Errorf("unable to retrieve sharding state for class %s", className)
-		}
-
-		shardingState.ForEachLocalOpenPhysical(func(name string) {
-			openLocalShards = append(openLocalShards, name)
-		})
-
-		return nil
-	})
+	openLocalShards, coldLocalShards, err := i.readLocalShards(className)
 	if err != nil {
-		return fmt.Errorf("failed to read sharding state: %w", err)
+		return err
 	}
 
 	// db.indices does not receive this Index until every one of its shards has
@@ -608,13 +608,27 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 		startupShards = &startupShardCounters{}
 	}
 
+	withDirs := append(slices.Clone(openLocalShards), coldLocalShards...)
+	i.rebuildShardsBeforeLoad(ctx, class, withDirs)
+
 	eg := enterrors.NewErrorGroupWrapper(i.logger)
 	eg.SetLimit(_NUMCPU)
 
 	for _, shardName := range openLocalShards {
+		// Missing dir + SELF_RECOVERY on: hand off to the orchestrator; enrolling would create an empty dir mid-copy.
+		if i.recoverShardFromPeerIfNeeded(ctx, class, shardName, promMetrics) {
+			// Counted as lazy so scanStartupProgress doesn't report a stuck total during recovery.
+			// The sweep skips it while recovering.
+			startupShards.lazy.Add(1)
+			continue
+		}
+
 		eg.Go(func() error {
 			switch {
-			case i.Config.EnableLazyLoadShards:
+			case i.Config.lazyLoadsShards():
+				if err := i.ensureShardDir(shardName); err != nil {
+					return fmt.Errorf("init lazy shard %s of index %s: %w", shardName, i.ID(), err)
+				}
 				lazyShard := NewLazyLoadShard(ctx, promMetrics, shardName, i, class, i.centralJobQueue,
 					i.allocChecker, i.shardLoadLimiter, i.shardReindexer, true, i.bitmapBufPool)
 				i.shards.Store(shardName, lazyShard)
@@ -622,11 +636,21 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 				return nil
 			default:
 				// avoid footprint of empty shards
-				if i.partitioningEnabled && i.unloadedShardIsEmpty(shardName) {
+				if i.skipLoadingEmptyShard(shardName) {
 					i.shards.Store(shardName, NewLazyLoadShard(ctx, promMetrics, shardName, i, class,
 						i.centralJobQueue, i.allocChecker, i.shardLoadLimiter,
 						i.shardReindexer, false, i.bitmapBufPool))
 					startupShards.lazy.Add(1)
+					return nil
+				}
+				if i.Config.lazyShardUnloading() {
+					lazyShard, err := i.initLoadedLazyShard(ctx, shardName, class, promMetrics,
+						loadOpts{skipMemoryCheck: true})
+					if err != nil {
+						return err
+					}
+					i.shards.Store(shardName, lazyShard)
+					startupShards.eager.Add(1)
 					return nil
 				}
 				// default behavior is to load all shards immediately
@@ -655,7 +679,7 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 		return err
 	}
 
-	if !i.Config.EnableLazyLoadShards {
+	if !i.Config.lazyLoadsShards() {
 		i.allShardsReady.Store(true)
 		return nil
 	}
@@ -753,6 +777,7 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 				"skipped_empty":             tally[monitoring.WarmupSkippedEmpty],
 				"skipped_below_threshold":   tally[monitoring.WarmupSkippedBelowThreshold],
 				"skipped_namespace_unknown": tally[monitoring.WarmupSkippedNamespaceUnknown],
+				"skipped_recovering":        tally[monitoring.WarmupSkippedRecovering],
 			}).
 			Debug("finished loading all shards")
 	}
@@ -772,6 +797,11 @@ func (i *Index) unloadedShardIsEmpty(shardName string) bool {
 	return err == nil && count == 0
 }
 
+// skipLoadingEmptyShard keeps a never-written tenant shard unloaded, except when only async replication in maintenance can refill it.
+func (i *Index) skipLoadingEmptyShard(shardName string) bool {
+	return i.partitioningEnabled && !i.asyncReplicationRunsInMaintenance() && i.unloadedShardIsEmpty(shardName)
+}
+
 // warmupCandidate reports whether the startup sweep should load this shard, and
 // where it should not, the outcome naming why. An object count it cannot read
 // answers true, so no shard is left cold on a number nobody could take.
@@ -783,13 +813,25 @@ func (i *Index) warmupCandidate(shardName string) (bool, monitoring.WarmupOutcom
 	if shard == nil {
 		return false, monitoring.WarmupSkippedShardGone
 	}
-	lazyShard, ok := shard.(*LazyLoadShard)
-	if !ok || lazyShard.isLoaded() {
+	return i.warmupDecisionLocked(shardName, shard)
+}
+
+// warmupDecisionLocked: caller holds shardCreateLocks for shardName.
+func (i *Index) warmupDecisionLocked(shardName string, shard ShardLike) (bool, monitoring.WarmupOutcome) {
+	// Never load a recovering shard; promotion goes via the orchestrator/consumer.
+	if rec, ok := shard.(*RecoveringShard); ok && rec.IsRecovering() {
+		return false, monitoring.WarmupSkippedRecovering
+	}
+	lazyShard, ok := asLazyLoadShard(shard)
+	if !ok {
+		return false, monitoring.WarmupSkippedAlreadyLoaded
+	}
+	// A shard the unloader is tearing down was loaded already; warming it would wait on its teardown.
+	if loaded, tearing := lazyShard.loadState(); loaded || tearing {
 		return false, monitoring.WarmupSkippedAlreadyLoaded
 	}
 
-	// avoid footprint of empty shards
-	if i.partitioningEnabled && i.unloadedShardIsEmpty(shardName) {
+	if i.skipLoadingEmptyShard(shardName) {
 		return false, monitoring.WarmupSkippedEmpty
 	}
 
@@ -862,13 +904,17 @@ func (i *Index) loadLocalShardIfActive(shardName string) (monitoring.WarmupOutco
 		return monitoring.WarmupSkippedShardGone, nil
 	}
 
+	// Never Load a recovering shard here: it would create an empty dir mid-copy; promotion goes via the orchestrator.
+	if rec, ok := shard.(*RecoveringShard); ok && rec.IsRecovering() {
+		return "", nil
+	}
+
 	lazyShard, ok := shard.(*LazyLoadShard)
 	if !ok {
 		return monitoring.WarmupSkippedAlreadyLoaded, nil
 	}
 
-	// avoid footprint of empty shards
-	if i.partitioningEnabled && i.unloadedShardIsEmpty(shardName) {
+	if i.skipLoadingEmptyShard(shardName) {
 		return monitoring.WarmupSkippedEmpty, nil
 	}
 
@@ -889,11 +935,191 @@ func (i *Index) loadLocalShardIfActive(shardName string) (monitoring.WarmupOutco
 	return monitoring.WarmupLoaded, nil
 }
 
+// readLocalShards returns the class's shards on this node. open holds the ones
+// ForEachLocalOpenPhysical walks, and cold the COLD tenants.
+func (i *Index) readLocalShards(className string) (open, cold []string, err error) {
+	err = i.schemaReader.Read(className, true, func(_ *models.Class, shardingState *sharding.State) error {
+		if shardingState == nil {
+			return fmt.Errorf("unable to retrieve sharding state for class %s", className)
+		}
+
+		shardingState.ForEachLocalOpenPhysical(func(name string) {
+			open = append(open, name)
+		})
+		// a frozen tenant has no dir, it is prepared when it loads after unfreezing
+		for name, physical := range shardingState.Physical {
+			if shardingState.IsLocalPhysical(physical) &&
+				physical.ActivityStatus() == models.TenantActivityStatusCOLD {
+				cold = append(cold, name)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read sharding state: %w", err)
+	}
+	return open, cold, nil
+}
+
+// recoverMissingShardsWhileSuspended runs recoverShardFromPeerIfNeeded on each
+// open shard, so one missing its directory waits RECOVERING for the resume. One
+// it declines stays unregistered, because initialising it would create it empty.
+func (i *Index) recoverMissingShardsWhileSuspended(ctx context.Context, class *models.Class,
+	promMetrics *monitoring.PrometheusMetrics,
+) error {
+	if !i.recoversShardsAtStartup(ctx) {
+		return nil
+	}
+	open, _, err := i.readLocalShards(i.Config.ClassName.String())
+	if err != nil {
+		return err
+	}
+	for _, shardName := range open {
+		i.recoverShardFromPeerIfNeeded(ctx, class, shardName, promMetrics)
+	}
+	return nil
+}
+
+// recoverShardFromPeerIfNeeded installs a load-blocking RecoveringShard when the live dir is missing at startup; true = skip normal init.
+func (i *Index) recoverShardFromPeerIfNeeded(ctx context.Context, class *models.Class,
+	shardName string, promMetrics *monitoring.PrometheusMetrics,
+) bool {
+	if !i.shouldRecoverShardFromPeer(ctx, shardName) {
+		return false
+	}
+	collection := i.Config.ClassName.String()
+	logFields := logrus.Fields{"collection": collection, "shard": shardName}
+	orch := i.Config.SelfRecoveryOrchestrator
+
+	// Local FSM reads only — this runs per shard on the RAFT apply path, where a leader RPC would freeze the FSM.
+	fsm := i.getReplicationFSMReader()
+	nodeName := i.Config.NodeName
+
+	// Resuming SELF_RECOVERY op: block normal init and don't re-submit — the op self-resumes.
+	if fsm != nil && nodeName != "" && fsm.HasActiveSelfRecoveryTargetingShard(collection, shardName, nodeName) {
+		i.installRecoveringShard(ctx, class, shardName, promMetrics)
+		i.logger.WithFields(logFields).
+			WithField("action", "self_recovery_resumed").
+			Info("in-flight self-recovery op targets this shard at startup; blocking normal init for the resuming op")
+		return true
+	}
+
+	// A different in-flight op (e.g. scale-out COPY) owns the dir; nil reader (tests only) counts as none.
+	if fsm != nil && nodeName != "" &&
+		fsm.HasActiveTargetReplicationForShard(collection, shardName, nodeName) {
+		i.logger.WithFields(logFields).
+			Info("self-recovery: a non-self-recovery in-flight op already targets this shard; leaving it to that op")
+		return false
+	}
+
+	// Install before submit so a fast worker can't clobber the wrapper; a declined submit reverts it.
+	i.installRecoveringShard(ctx, class, shardName, promMetrics)
+	if !orch.SubmitRecovery(context.Background(), collection, shardName, enterrors.IsStartedWithoutRaftState(ctx)) {
+		i.shards.LoadAndDelete(shardName)
+		i.logger.WithFields(logFields).
+			Warn("self-recovery: submission was not queued (feature disabled, unlicensed, filesystem without hard link support, in maintenance mode or shutting down); falling back to normal shard init")
+		return false
+	}
+	i.logger.WithFields(logFields).
+		WithField("action", "self_recovery_submitted").
+		Info("local shard directory missing at startup; recovery from peer scheduled")
+	return true
+}
+
+// recoverShardOnActivation: missing folder + other replicas ⇒ RecoveringShard for a resuming op or a new activation recovery; caller holds the create lock.
+func (i *Index) recoverShardOnActivation(ctx context.Context, class *models.Class, shardName string) bool {
+	orch := i.Config.SelfRecoveryOrchestrator
+	if orch == nil || !orch.Enabled() {
+		return false
+	}
+	if _, err := os.Stat(shardPath(i.path(), shardName)); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if !i.shardHasMultipleReplicasRead(shardName, shardName) {
+		return false
+	}
+	collection := i.Config.ClassName.String()
+	logFields := logrus.Fields{"collection": collection, "shard": shardName}
+
+	// Local FSM read only — this runs on the RAFT apply path, where a leader RPC would freeze the FSM.
+	fsm := i.getReplicationFSMReader()
+	nodeName := i.Config.NodeName
+	// Resuming SELF_RECOVERY op: block normal init even when Submit would decline (e.g. unlicensed), else its promote wedges.
+	if fsm != nil && nodeName != "" && fsm.HasActiveSelfRecoveryTargetingShard(collection, shardName, nodeName) {
+		i.installRecoveringShard(ctx, class, shardName, i.metrics.baseMetrics)
+		i.logger.WithFields(logFields).
+			WithField("action", "self_recovery_resumed").
+			Info("in-flight self-recovery op targets this tenant shard at activation; blocking normal init for the resuming op")
+		return true
+	}
+
+	i.installRecoveringShard(ctx, class, shardName, i.metrics.baseMetrics)
+	if !orch.SubmitActivationRecovery(context.Background(), collection, shardName) {
+		i.shards.LoadAndDelete(shardName)
+		i.logger.WithFields(logFields).
+			Warn("self-recovery: activation submission was not queued (unlicensed, filesystem without hard link support, in maintenance mode or shutting down); materialising the shard empty")
+		return false
+	}
+	i.logger.WithFields(logFields).
+		WithField("action", "self_recovery_submitted").
+		Info("tenant activated with its local shard directory missing; recovery from peer scheduled")
+	return true
+}
+
+// installRecoveringShard stores a load-blocking RecoveringShard so normal init can't plant an empty live dir.
+func (i *Index) installRecoveringShard(ctx context.Context, class *models.Class,
+	shardName string, promMetrics *monitoring.PrometheusMetrics,
+) {
+	rec := NewRecoveringShard(ctx, promMetrics, shardName, i, class, i.centralJobQueue,
+		i.allocChecker, i.shardLoadLimiter, i.shardReindexer, i.bitmapBufPool)
+	i.shards.Store(shardName, rec)
+}
+
+// recoversShardsAtStartup reports whether ctx is the startup load and self-recovery may take a missing shard.
+func (i *Index) recoversShardsAtStartup(ctx context.Context) bool {
+	orch := i.Config.SelfRecoveryOrchestrator
+	// Enabled deliberately ignores the license so the resume branch still runs for in-flight ops.
+	return orch != nil && orch.Enabled() && enterrors.IsStartupDBLoad(ctx)
+}
+
+// shouldRecoverShardFromPeer is the eligibility preamble. The caller classifies in-flight ops and installs.
+func (i *Index) shouldRecoverShardFromPeer(ctx context.Context, shardName string) bool {
+	if !i.recoversShardsAtStartup(ctx) {
+		return false
+	}
+	dir := shardPath(i.path(), shardName)
+	if _, err := os.Stat(dir); err == nil {
+		return false // dir exists; normal init owns it
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		i.logger.WithFields(logrus.Fields{"collection": i.Config.ClassName.String(), "shard": shardName}).
+			Warnf("self-recovery: stat on shard dir failed; falling back to normal shard init: %v", err)
+		return false
+	}
+	return true
+}
+
+// ensureShardDir: a missing folder at startup then always means a wipe.
+func (i *Index) ensureShardDir(shardName string) error {
+	name := filepath.Base(shardName)
+	if name != shardName || name == "." || name == ".." {
+		return fmt.Errorf("invalid shard name %q", shardName)
+	}
+	return os.MkdirAll(filepath.Join(i.path(), name), os.ModePerm)
+}
+
 // used to init/create shard in different moments of index's lifecycle, therefore it needs to be called
 // within shardCreateLocks to prevent parallel create/init of the same shard
 func (i *Index) initShard(ctx context.Context, shardName string, class *models.Class,
 	promMetrics *monitoring.PrometheusMetrics, disableLazyLoad bool, implicitShardLoading bool,
 ) (ShardLike, error) {
+	if disableLazyLoad && i.Config.lazyShardUnloading() {
+		lazy, err := i.initLoadedLazyShard(ctx, shardName, class, promMetrics, loadOpts{noAccess: isBackgroundShardAccess(ctx)})
+		if err != nil {
+			return nil, err
+		}
+		return lazy, nil
+	}
 	if disableLazyLoad {
 		if err := i.allocChecker.CheckMappingAndReserve(3, int(lsmkv.FlushAfterDirtyDefault.Seconds())); err != nil {
 			return nil, errors.Wrap(err, "memory pressure: cannot init shard")
@@ -916,6 +1142,9 @@ func (i *Index) initShard(ctx context.Context, shardName string, class *models.C
 		return shard, nil
 	}
 
+	if err := i.ensureShardDir(shardName); err != nil {
+		return nil, fmt.Errorf("init lazy shard %s of index %s: %w", shardName, i.ID(), err)
+	}
 	shard := NewLazyLoadShard(ctx, promMetrics, shardName, i, class, i.centralJobQueue,
 		i.allocChecker, i.shardLoadLimiter, i.shardReindexer, implicitShardLoading, i.bitmapBufPool)
 	return shard, nil
@@ -925,23 +1154,15 @@ func (i *Index) maintenanceModeEnabled() bool {
 	return i.Config.MaintenanceModeEnabled != nil && i.Config.MaintenanceModeEnabled()
 }
 
-// Iterate over all objects in the index, applying the callback function to each one.  Adding or removing objects during iteration is not supported.
-func (i *Index) IterateObjects(ctx context.Context, cb func(index *Index, shard ShardLike, object *storobj.Object) error) (err error) {
-	return i.ForEachShard(func(_ string, shard ShardLike) error {
-		wrapper := func(object *storobj.Object) error {
-			return cb(i, shard, object)
-		}
-		// pinned for the whole iteration: the cursor underneath reads the
-		// bucket's segments, and an unpinned pointer can be shut down between
-		// the lookup and the scan
-		bucket, release := shard.Store().AcquireBucketForRead(helpers.ObjectsBucketLSM)
-		if bucket == nil {
-			return fmt.Errorf("objects bucket of shard %q: %w", shard.Name(), lsmkv.ErrBucketNotFound)
-		}
-		defer release()
+// asyncReplicationBlockedByMaintenance reports whether maintenance mode pauses async replication on this node.
+func (i *Index) asyncReplicationBlockedByMaintenance() bool {
+	return i.maintenanceModeEnabled() && !i.asyncReplicationRunsInMaintenance()
+}
 
-		return bucket.IterateObjects(ctx, wrapper)
-	})
+// asyncReplicationRunsInMaintenance reports whether this node is in maintenance mode with async replication still running.
+func (i *Index) asyncReplicationRunsInMaintenance() bool {
+	return i.maintenanceModeEnabled() &&
+		i.globalreplicationConfig != nil && i.globalreplicationConfig.AsyncReplicationInMaintenanceEnabled.Get()
 }
 
 // cancelOnCloseRequested derives a context cancelled on close request, so a teardown
@@ -991,6 +1212,15 @@ func (i *Index) closeRequestedCause() error {
 	return i.closeCause()
 }
 
+// beingDropped reports whether a delete of this collection has begun: the
+// delete takes its class out of the local schema before it signals the drop.
+func (i *Index) beingDropped() bool {
+	if errors.Is(i.closeRequestedCause(), errIndexDropped) {
+		return true
+	}
+	return i.schemaReader != nil && i.schemaReader.ReadOnlyClass(i.Config.ClassName.String()) == nil
+}
+
 // forEachShardStrict is [Index.ForEachShard] for callers that must not
 // mistake a walk that skipped shards for one that reached them all.
 //
@@ -1001,12 +1231,23 @@ func (i *Index) closeRequestedCause() error {
 // captured before the walk, reported as [errShardsSkipped]. A shard added
 // mid-walk is out of scope either way: Range makes no consistent-snapshot
 // guarantee.
-func (i *Index) forEachShardStrict(f func(name string, shard ShardLike) error) error {
+//
+// A non-empty scope limits the walk to those names, so a shard outside it
+// that is removed mid-walk is not reported as skipped.
+func (i *Index) forEachShardStrict(scope map[string]struct{}, f func(name string, shard ShardLike) error) error {
 	if cause := i.closeRequestedCause(); cause != nil {
 		return cause
 	}
+	inScope := func(name string) bool {
+		_, ok := scope[name]
+		return len(scope) == 0 || ok
+	}
 	unvisited := i.shardNameSet()
+	maps.DeleteFunc(unvisited, func(name string, _ struct{}) bool { return !inScope(name) })
 	err := i.shards.Range(func(name string, shard ShardLike) error {
+		if !inScope(name) {
+			return nil
+		}
 		delete(unvisited, name)
 		return f(name, shard)
 	})
@@ -1017,7 +1258,7 @@ func (i *Index) forEachShardStrict(f func(name string, shard ShardLike) error) e
 		return cause
 	}
 	if len(unvisited) > 0 {
-		return fmt.Errorf("%w: %s", errShardsSkipped, strings.Join(reportedShardNames(unvisited), ", "))
+		return fmt.Errorf("%w: %s", errShardsSkipped, strings.Join(ReportedShardNames(unvisited), ", "))
 	}
 	return nil
 }
@@ -1035,10 +1276,10 @@ func (i *Index) shardNameSet() map[string]struct{} {
 	return names
 }
 
-// reportedShardNames orders and caps names at [maxReportedErrors] for an
-// operator-facing message; the cap itself is reported as an entry so the
+// ReportedShardNames orders and caps names at [maxReportedErrors] for an
+// operator-facing message, and reports the cap itself as an entry so the
 // count of unaccounted shards isn't lost.
-func reportedShardNames(names map[string]struct{}) []string {
+func ReportedShardNames(names map[string]struct{}) []string {
 	sorted := make([]string, 0, len(names))
 	for name := range names {
 		sorted = append(sorted, name)
@@ -1068,16 +1309,39 @@ func (i *Index) ForEachShard(f func(name string, shard ShardLike) error) error {
 	return i.shards.Range(f)
 }
 
-// shardIsLoaded reports whether the shard is materialized, i.e. whether
-// touching it would force a cold shard to load.
+// shardIsLoaded: any deferred-load wrapper (lazy or recovering) counts as unloaded until materialized.
 func shardIsLoaded(shard ShardLike) bool {
-	asLazyLoadShard, ok := shard.(*LazyLoadShard)
-	return !ok || asLazyLoadShard.isLoaded()
+	l, ok := shard.(loadableShard)
+	return !ok || l.isLoaded()
+}
+
+// forEachShardSkipRecovering is ForEachShard minus shards being restored from a peer (mustLoad would panic).
+func (i *Index) forEachShardSkipRecovering(f func(name string, shard ShardLike) error) error {
+	return i.ForEachShard(func(name string, shard ShardLike) error {
+		if shard.GetStatus() == storagestate.StatusRecovering {
+			return nil
+		}
+		return f(name, shard)
+	})
 }
 
 func (i *Index) ForEachLoadedShard(f func(name string, shard ShardLike) error) error {
 	return i.shards.Range(func(name string, shard ShardLike) error {
 		if !shardIsLoaded(shard) {
+			return nil
+		}
+		return f(name, shard)
+	})
+}
+
+// withEachLoadedShard calls f on each loaded shard while holding its
+// shutdown pin. It skips a shard whose pin fails and one unloaded after the walk
+// saw it, since loading that one again would leave it where no unload finds it.
+func (i *Index) withEachLoadedShard(f func(name string, shard ShardLike) error) error {
+	return i.ForEachLoadedShard(func(name string, _ ShardLike) error {
+		shard, release, err := i.getLoadedShard(name)
+		defer release()
+		if err != nil || shard == nil {
 			return nil
 		}
 		return f(name, shard)
@@ -1109,13 +1373,6 @@ func (i *Index) ForEachLoadedShardConcurrently(f func(name string, shard ShardLi
 	})
 }
 
-// Iterate over all objects in the shard, applying the callback function to each one.  Adding or removing objects during iteration is not supported.
-func (i *Index) IterateShards(ctx context.Context, cb func(index *Index, shard ShardLike) error) (err error) {
-	return i.ForEachShard(func(key string, shard ShardLike) error {
-		return cb(i, shard)
-	})
-}
-
 // pinLoadedShard takes a shutdown refcount so bucket work scheduled onto an
 // error group outlives the shard walk. A cold lazy shard has no store to
 // refcount; its file surgery holds shardCreateLocks in shard_lazyloader.go.
@@ -1125,6 +1382,10 @@ func (i *Index) pinLoadedShard(name string, shard ShardLike) (release func(), ok
 	i.shardCreateLocks.RLock(name)
 	defer i.shardCreateLocks.RUnlock(name)
 
+	// Never Load a recovering shard: it has no store to pin until its promote.
+	if rec, isRec := shard.(*RecoveringShard); isRec && rec.IsRecovering() {
+		return func() {}, false
+	}
 	if lazy, isLazy := shard.(*LazyLoadShard); isLazy && !lazy.isLoaded() {
 		return func() {}, true
 	}
@@ -1149,9 +1410,10 @@ func (i *Index) addProperty(ctx context.Context, props ...*models.Property) erro
 
 	// Skip cold shards: they'd only be force-loaded to create empty buckets,
 	// which they build from the refreshed class at their next load anyway.
-	i.ForEachLoadedShard(func(key string, shard ShardLike) error {
-		release, ok := i.pinLoadedShard(key, shard)
-		if !ok {
+	i.ForEachLoadedShard(func(key string, _ ShardLike) error {
+		shard, release, err := i.getLoadedShard(key)
+		if err != nil || shard == nil {
+			release()
 			return nil
 		}
 		releases = append(releases, release)
@@ -1176,27 +1438,24 @@ func (i *Index) updateProperty(ctx context.Context, property *models.Property) e
 		}
 	}()
 
-	var payloadReads atomic.Int64
+	// Shards sweep concurrently under eg, so the count is atomic.
+	var counts migrationSweepCounts
 	i.ForEachShard(func(key string, shard ShardLike) error {
 		release, ok := i.pinLoadedShard(key, shard)
 		if !ok {
 			return nil
 		}
 		releases = append(releases, release)
-		shard.updatePropertyBuckets(ctx, eg, property, &payloadReads)
+		shard.updatePropertyBuckets(ctx, eg, property, &counts)
 		return nil
 	})
 
 	err := eg.Wait()
-	// Gated on work done, not property shape: every property has some index
-	// type disabled, so gating on shape alone would log a sweep on every
-	// update. This under-reports on purpose: a tracker removed by name match
-	// alone costs no payload read, so an absent line doesn't mean nothing swept.
-	if reads := payloadReads.Load(); reads > 0 {
+	if recordSetReads := counts.recordSetReads.Load(); recordSetReads > 0 {
 		i.logger.WithFields(map[string]any{
-			"property":      property.Name,
-			"index_types":   disabledIndexTypes(property),
-			"payload_reads": reads,
+			"property":         property.Name,
+			"index_types":      disabledIndexTypes(property),
+			"record_set_reads": recordSetReads,
 		}).Info("partial-reindex cleanup: migration dirs swept for disabled index types")
 	}
 	if err != nil {
@@ -1210,13 +1469,7 @@ func (i *Index) updateVectorIndexConfig(ctx context.Context,
 	updated schemaConfig.VectorIndexConfig,
 ) error {
 	// an updated is not specific to one shard, but rather all
-	err := i.ForEachLoadedShard(func(name string, shard ShardLike) error {
-		release, ok := i.pinLoadedShard(name, shard)
-		if !ok {
-			return nil
-		}
-		defer release()
-
+	err := i.withEachLoadedShard(func(name string, shard ShardLike) error {
 		// At the moment, we don't do anything in an update that could fail, but
 		// technically this should be part of some sort of a two-phase commit  or
 		// have another way to rollback if we have updates that could potentially
@@ -1240,13 +1493,8 @@ func (i *Index) updateVectorIndexConfig(ctx context.Context,
 func (i *Index) updateVectorIndexConfigs(ctx context.Context,
 	updated map[string]schemaConfig.VectorIndexConfig,
 ) error {
-	err := i.ForEachLoadedShard(func(name string, shard ShardLike) error {
-		release, ok := i.pinLoadedShard(name, shard)
-		if !ok {
-			return nil
-		}
-		defer release()
-
+	updated = i.withoutUnindexableTargetVectors(updated)
+	err := i.withEachLoadedShard(func(name string, shard ShardLike) error {
 		if err := shard.UpdateVectorIndexConfigs(ctx, updated); err != nil {
 			return fmt.Errorf("shard %q: %w", name, err)
 		}
@@ -1264,6 +1512,65 @@ func (i *Index) updateVectorIndexConfigs(ctx context.Context,
 	}
 
 	return nil
+}
+
+// withoutUnindexableTargetVectors leaves out every named vector for which no
+// index can be built on disk (see helpers.TargetVectorIndexable): the schema
+// does not guarantee the name is safe as a path. Such a vector has no index on
+// this node; objects carrying it are stored without indexing it (see
+// isUnindexableTargetVector), and the rest of the collection keeps working.
+func (i *Index) withoutUnindexableTargetVectors(
+	cfgs map[string]schemaConfig.VectorIndexConfig,
+) map[string]schemaConfig.VectorIndexConfig {
+	kept := make(map[string]schemaConfig.VectorIndexConfig, len(cfgs))
+	var unindexable []string
+	for targetVector, cfg := range cfgs {
+		if !helpers.TargetVectorIndexable(targetVector, cfg.IndexType()) {
+			i.logger.WithField("class", i.Config.ClassName).
+				Errorf("not building a vector index for named vector %q: its name cannot be used in file names inside the shard directory",
+					schema.TargetVectorNameForLog(targetVector))
+			// "" is the legacy vector's name everywhere else, so it must not
+			// mark the legacy vector as having no index.
+			if targetVector != "" {
+				unindexable = append(unindexable, targetVector)
+			}
+			continue
+		}
+		kept[targetVector] = cfg
+	}
+	i.setUnindexableTargetVectors(unindexable)
+	return kept
+}
+
+// setUnindexableTargetVectors replaces the unindexable set. Every caller passes
+// the collection's full vector config (index construction, and the schema
+// update's config sync), so the set always matches the current schema.
+func (i *Index) setUnindexableTargetVectors(targetVectors []string) {
+	set := make(map[string]struct{}, len(targetVectors))
+	for _, targetVector := range targetVectors {
+		set[targetVector] = struct{}{}
+	}
+	i.unindexableTargetVectors.Store(&set)
+}
+
+// leavesMissingVectorIndexUnindexed reports whether a put, merge or batch
+// stores a vector without indexing it when the shard has no index for it: its
+// name cannot hold an index, or it is a named vector called "" on a shard
+// without a legacy vector.
+func (i *Index) leavesMissingVectorIndexUnindexed(targetVector string) bool {
+	return targetVector == "" || i.isUnindexableTargetVector(targetVector)
+}
+
+// isUnindexableTargetVector reports whether targetVector is a named vector of
+// this collection that has no index because of its name. A write carrying it
+// stores the vector and skips indexing it.
+func (i *Index) isUnindexableTargetVector(targetVector string) bool {
+	set := i.unindexableTargetVectors.Load()
+	if set == nil {
+		return false
+	}
+	_, ok := (*set)[targetVector]
+	return ok
 }
 
 func (i *Index) dropVectorIndex(ctx context.Context, targetVector string) error {
@@ -1539,9 +1846,9 @@ type IndexConfig struct {
 	SegmentsCleanupIntervalSeconds      int
 	SeparateObjectsCompactions          bool
 	CycleManagerRoutinesFactor          int
-	IndexRangeableInMemory              bool
 	IndexRangeableInMemoryProps         []string
-	MaxSegmentSize                      int64
+	IndexFilterableMMapProps            []string
+	MaxSegmentSize                      *configRuntime.DynamicValue[configRuntime.ByteSize]
 	ReplicationFactor                   int64
 	DeletionStrategy                    string
 	AsyncReplicationConfig              AsyncReplicationConfig
@@ -1550,12 +1857,14 @@ type IndexConfig struct {
 	EnableLazyLoadShards                bool
 	LazyLoadShardWarmupMinObjects       int64 // read only when EnableLazyLoadShards is true
 	ForceFullReplicasSearch             bool
-	TransferInactivityTimeout           time.Duration
 	HaltForTransferTimeout              time.Duration
 	LSMEnableSegmentsChecksumValidation bool
 	SkipWriteClassNameOnDisk            bool
 	TrackVectorDimensions               bool
 	TrackVectorDimensionsInterval       time.Duration
+	MigrateDimensionsToRoaringSet       bool
+	DimensionsReindex                   *startupRebuild
+	PropertyLengthsRecount              *startupRebuild
 	UsageEnabled                        bool
 	ShardLoadLimiter                    *loadlimiter.LoadLimiter
 	StartupShards                       *startupShardCounters
@@ -1581,6 +1890,15 @@ type IndexConfig struct {
 	LazyPropertyLengthsEnabled  *configRuntime.DynamicValue[bool]
 	MaintenanceModeEnabled      func() bool
 
+	// Consulted at startup for shards whose dir is missing; nil-safe.
+	SelfRecoveryOrchestrator SelfRecoveryOrchestrator
+	// ShardUnloader is nil unless the idle shard collector is licensed and on.
+	ShardUnloader ShardUnloader
+	// EagerShardLoads keeps an unloading index, lazy only for its wrappers, loading as eagerly as without them.
+	EagerShardLoads bool
+	// Seeded before initAndStoreShards so the startup recovery check can read it.
+	ReplicationFSM replicationTypes.ReplicationFSMReader
+
 	AutoTenantActivation bool
 
 	DisableDimensionMetrics *configRuntime.DynamicValue[bool]
@@ -1590,15 +1908,36 @@ type IndexConfig struct {
 // lazy-loading path has one, and a negative LazyLoadShardWarmupMinObjects turns it
 // off. Which shards a non-negative value loads is warmupCandidate's call.
 func (c IndexConfig) backgroundWarmupEnabled() bool {
-	return c.EnableLazyLoadShards && c.LazyLoadShardWarmupMinObjects >= 0
+	return c.lazyLoadsShards() && c.LazyLoadShardWarmupMinObjects >= 0
+}
+
+// lazyLoadsShards reports whether shards load on first touch rather than eagerly.
+func (c IndexConfig) lazyLoadsShards() bool {
+	return c.EnableLazyLoadShards && !c.EagerShardLoads
 }
 
 // keepRangeableInMemory reports whether propName's rangeable bucket keeps its
 // segments in memory.
-func (c IndexConfig) keepRangeableInMemory(propName string) bool {
-	return c.IndexRangeableInMemory ||
-		slices.Contains(c.IndexRangeableInMemoryProps, config.AllProperties) ||
+func (c *IndexConfig) keepRangeableInMemory(propName string) bool {
+	return slices.Contains(c.IndexRangeableInMemoryProps, config.AllProperties) ||
 		slices.Contains(c.IndexRangeableInMemoryProps, propName)
+}
+
+// filterableUsesPread reports whether propName's filterable buckets read their
+// segments with pread. INDEX_FILTERABLE_MMAP takes a property off pread.
+func (c *IndexConfig) filterableUsesPread(propName string) bool {
+	return c.AvoidMMap &&
+		!slices.Contains(c.IndexFilterableMMapProps, config.AllProperties) &&
+		!slices.Contains(c.IndexFilterableMMapProps, propName)
+}
+
+// collectionProps returns the properties named for collection, or for every
+// collection under [config.AllCollections].
+func collectionProps(collectionProps map[string][]string, collection string) []string {
+	if props, ok := collectionProps[config.AllCollections]; ok {
+		return props
+	}
+	return collectionProps[collection]
 }
 
 func indexID(class schema.ClassName) string {
@@ -1687,11 +2026,9 @@ func (i *Index) replicationEnabled() bool {
 	return i.Config.ReplicationFactor > 1
 }
 
-// ensureShardLocallyReady rejects reads of a loading shard so the caller retries
-// on a replica. With replication off there is none, so the shard is used as it is
-// rather than failing a read that would otherwise only be slow.
+// ensureShardLocallyReady rejects reads of a loading/recovering shard so the caller retries on a replica; with replication off (never true while recovering) the shard is used as-is.
 func (i *Index) ensureShardLocallyReady(shard ShardLike) error {
-	if shard.GetStatus() == storagestate.StatusLoading && i.replicationEnabled() {
+	if status := shard.GetStatus(); (status == storagestate.StatusLoading || status == storagestate.StatusRecovering) && i.replicationEnabled() {
 		return enterrors.NewErrUnprocessable(
 			fmt.Errorf("local %s shard is not ready", shard.Name()))
 	}
@@ -1765,6 +2102,11 @@ func (i *Index) getShardForDirectLocalOperation(
 	operation localShardOperation,
 	schemaVersion uint64,
 ) (ShardLike, func(), error) {
+	// A recovering shard can't serve; nil shard sends the caller to a remote replica.
+	if rec, ok := i.shards.Load(shardName).(*RecoveringShard); ok && rec.IsRecovering() {
+		return nil, func() {}, nil
+	}
+
 	shard, release, err := i.GetShard(ctx, shardName)
 	if err != nil {
 		return nil, release, err
@@ -2026,6 +2368,7 @@ func (i *Index) AsyncReplicationConfig() AsyncReplicationConfig {
 // shard. Called by the copier after a shard copy completes, before the index's
 // ReplicationFactor has been updated cluster-wide.
 func (i *Index) InitAsyncReplicationOnShard(ctx context.Context, shardName string) error {
+	ctx = withBackgroundShardAccess(ctx)
 	shard, release, err := i.GetShard(ctx, shardName)
 	if err != nil {
 		return fmt.Errorf("get shard %s: %w", shardName, err)
@@ -2049,6 +2392,7 @@ func (i *Index) InitAsyncReplicationOnShard(ctx context.Context, shardName strin
 // dictated by the index's current ReplicationFactor. Called by the copier when
 // rolling back a copy operation.
 func (i *Index) RevertAsyncReplicationOnShard(ctx context.Context, shardName string) error {
+	ctx = withBackgroundShardAccess(ctx)
 	shard, release, err := i.GetShard(ctx, shardName)
 	if err != nil {
 		return fmt.Errorf("get shard %s: %w", shardName, err)
@@ -2113,7 +2457,9 @@ func (i *Index) resumeAfterAbortedOffload(ctx context.Context, shardName string)
 		return fmt.Errorf("shard %q does not implement asyncReplicationController", shardName)
 	}
 
-	// Idempotent when not halted (e.g. HaltForTransfer failed and self-resumed).
+	// Ends the offload's halt. If HaltForTransfer already rolled itself back,
+	// the count is 0 and this does nothing unless a previous resume failed,
+	// which it then retries.
 	if err := shard.resumeMaintenanceCycles(ctx); err != nil {
 		return fmt.Errorf("resume maintenance cycles on shard %q: %w", shardName, err)
 	}
@@ -2252,7 +2598,6 @@ func (i *Index) putObjectBatch(ctx context.Context, objects []*storobj.Object,
 						out[pos] = fmt.Errorf("an unexpected error occurred: %s", err)
 					}
 					fmt.Fprintf(os.Stderr, "panic: %s\n", err)
-					entsentry.Recover(err)
 					enterrors.PrintStack(i.logger)
 				}
 			}()
@@ -2662,7 +3007,7 @@ func (i *Index) objectSearch(ctx context.Context, limit int, filters *filters.Lo
 	properties []string,
 ) ([]*storobj.Object, []float32, error) {
 	cl := i.consistencyLevel(replProps, routerTypes.ConsistencyLevelOne)
-	readPlan, err := i.buildReadRoutingPlan(cl, tenant)
+	readPlan, err := i.buildReadRoutingPlan(tenant)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2792,11 +3137,18 @@ func (i *Index) objectSearchByShard(ctx context.Context, limit int, filters *fil
 	// Therefore, we should set the maximum amount of concurrency to at least 3
 	// so that single-tenant rf=3 queries are not serialized. For any higher value of
 	// _NUMCPU, e.g. 8, the extra goroutine will not be a significant overhead (16 -> 17)
-	eg.SetLimit(_NUMCPU*2 + 1)
+	workers := _NUMCPU*2 + 1
+	// A ref filter's search runs inside an admitted query and inherits its grant:
+	// split the grant between the shards searched at once.
+	if budget := concurrency.BudgetFromCtx(ctx, 0); budget > 0 {
+		workers = concurrency.NumWorkers(ctx, len(readPlan.Shards()), workers)
+		ctx = concurrency.CtxWithBudget(ctx, max(1, budget/workers))
+	}
+	eg.SetLimit(workers)
 	shardResultLock := sync.Mutex{}
 
 	remoteSearch := func(shardName string) error {
-		objs, scores, queryProfiles, nodeName, err := i.remote.SearchShard(ctx, shardName, nil, nil, 0, limit, filters, keywordRanking, sort, cursor, nil, addlProps, nil, properties)
+		objs, scores, queryProfiles, nodeName, err := i.remote.SearchShard(ctx, shardName, nil, nil, 0, limit, filters, keywordRanking, sort, cursor, nil, addlProps, nil, properties, nil, i.Config.NodeName)
 		if err != nil {
 			return fmt.Errorf(
 				"remote shard object search %s: %w", shardName, err)
@@ -2857,6 +3209,9 @@ func (i *Index) objectSearchByShard(ctx context.Context, limit int, filters *fil
 				// other replica. This is not ideal, but it works for now.
 				return remoteSearch(shardName)
 			})
+	}
+	if filters != nil && readPlan.LocalShardCount() > 1 {
+		filters.ShareContainsHashes()
 	}
 	err := executor.ExecuteForEachShard(readPlan,
 		// Local Shard Search
@@ -2947,6 +3302,7 @@ func (i *Index) singleLocalShardObjectVectorSearch(ctx context.Context, searchVe
 	targetVectors []string, dist float32, limit int, filters *filters.LocalFilter,
 	sort []filters.Sort, groupBy *searchparams.GroupBy, additional additional.Properties,
 	shard ShardLike, targetCombination *dto.TargetCombination, properties []string,
+	vectorIndexParams *searchparams.VectorIndexParams,
 ) ([]*storobj.Object, []float32, error) {
 	ctx = i.withSlowQueryDetails(ctx, additional.QueryProfile)
 	helpers.AnnotateSlowQueryLog(ctx, "is_coordinator", true)
@@ -2958,7 +3314,7 @@ func (i *Index) singleLocalShardObjectVectorSearch(ctx context.Context, searchVe
 		shardStart = time.Now()
 	}
 	res, resDists, err := shard.ObjectVectorSearch(
-		ctx, searchVectors, targetVectors, dist, limit, filters, sort, groupBy, additional, targetCombination, properties)
+		ctx, searchVectors, targetVectors, dist, limit, filters, sort, groupBy, additional, targetCombination, properties, vectorIndexParams)
 	if err != nil {
 		return nil, nil, errors.Wrapf(err, "shard %s", shard.ID())
 	}
@@ -2971,7 +3327,7 @@ func (i *Index) singleLocalShardObjectVectorSearch(ctx context.Context, searchVe
 func (i *Index) localShardSearch(ctx context.Context, searchVectors []models.Vector,
 	targetVectors []string, dist float32, limit int, localFilters *filters.LocalFilter,
 	sort []filters.Sort, groupBy *searchparams.GroupBy, additionalProps additional.Properties,
-	targetCombination *dto.TargetCombination, properties []string, tenantName string, shardName string,
+	targetCombination *dto.TargetCombination, properties []string, vectorIndexParams *searchparams.VectorIndexParams, tenantName string, shardName string,
 ) ([]*storobj.Object, []float32, error) {
 	shard, release, err := i.GetShard(ctx, shardName)
 	if err != nil {
@@ -2989,7 +3345,7 @@ func (i *Index) localShardSearch(ctx context.Context, searchVectors []models.Vec
 		shardStart = time.Now()
 	}
 	localShardResult, localShardScores, err := shard.ObjectVectorSearch(
-		localCtx, searchVectors, targetVectors, dist, limit, localFilters, sort, groupBy, additionalProps, targetCombination, properties)
+		localCtx, searchVectors, targetVectors, dist, limit, localFilters, sort, groupBy, additionalProps, targetCombination, properties, vectorIndexParams)
 	if err != nil {
 		return nil, nil, errors.Wrapf(err, "shard %s", shard.ID())
 	}
@@ -3006,13 +3362,14 @@ func (i *Index) localShardSearch(ctx context.Context, searchVectors []models.Vec
 func (i *Index) remoteShardSearch(ctx context.Context, searchVectors []models.Vector,
 	targetVectors []string, distance float32, limit int, localFilters *filters.LocalFilter,
 	sort []filters.Sort, groupBy *searchparams.GroupBy, additional additional.Properties,
-	targetCombination *dto.TargetCombination, properties []string, tenantName string, shardName string,
+	targetCombination *dto.TargetCombination, properties []string, vectorIndexParams *searchparams.VectorIndexParams, tenantName string, shardName string,
 ) ([]*storobj.Object, []float32, error) {
 	var outObjects []*storobj.Object
 	var outScores []float32
 
 	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
+	// a recovering local shard has nothing to add; its peers serve the search
+	if err != nil && !enterrors.IsShardRecovering(err) {
 		return nil, nil, err
 	}
 	defer release()
@@ -3021,7 +3378,7 @@ func (i *Index) remoteShardSearch(ctx context.Context, searchVectors []models.Ve
 		// Force a search on all the replicas for the shard
 		remoteSearchResults, err := i.remote.SearchAllReplicas(ctx,
 			i.logger, shardName, searchVectors, targetVectors, distance, limit, localFilters,
-			nil, sort, nil, groupBy, additional, i.Config.NodeName, targetCombination, properties)
+			nil, sort, nil, groupBy, additional, i.Config.NodeName, targetCombination, properties, vectorIndexParams)
 		// Only return an error if we failed to query remote shards AND we had no local shard to query
 		if err != nil && shard == nil {
 			return nil, nil, errors.Wrapf(err, "remote shard %s", shardName)
@@ -3039,7 +3396,7 @@ func (i *Index) remoteShardSearch(ctx context.Context, searchVectors []models.Ve
 		// Search only what is necessary
 		remoteResult, remoteDists, queryProfiles, nodeName, err := i.remote.SearchShard(ctx,
 			shardName, searchVectors, targetVectors, distance, limit, localFilters,
-			nil, sort, nil, groupBy, additional, targetCombination, properties)
+			nil, sort, nil, groupBy, additional, targetCombination, properties, vectorIndexParams, i.Config.NodeName)
 		if err != nil {
 			return nil, nil, errors.Wrapf(err, "remote shard %s", shardName)
 		}
@@ -3058,9 +3415,10 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 	targetVectors []string, dist float32, limit int, localFilters *filters.LocalFilter, sort []filters.Sort,
 	groupBy *searchparams.GroupBy, additionalProps additional.Properties,
 	replProps *additional.ReplicationProperties, tenant string, targetCombination *dto.TargetCombination, properties []string,
+	vectorIndexParams *searchparams.VectorIndexParams,
 ) ([]*storobj.Object, []float32, error) {
 	cl := i.consistencyLevel(replProps, routerTypes.ConsistencyLevelOne)
-	readPlan, err := i.buildReadRoutingPlan(cl, tenant)
+	readPlan, err := i.buildReadRoutingPlan(tenant)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3073,7 +3431,7 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 		}
 		if shard != nil {
 			return i.singleLocalShardObjectVectorSearch(ctx, searchVectors, targetVectors, dist, limit, localFilters,
-				sort, groupBy, additionalProps, shard, targetCombination, properties)
+				sort, groupBy, additionalProps, shard, targetCombination, properties, vectorIndexParams)
 		}
 	}
 
@@ -3104,7 +3462,7 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 
 	remoteSearch := func(shardName string) error {
 		// If we have no local shard or if we force the query to reach all replicas
-		remoteShardObject, remoteShardScores, err2 := i.remoteShardSearch(ctx, searchVectors, targetVectors, dist, limit, localFilters, sort, groupBy, additionalProps, targetCombination, properties, tenant, shardName)
+		remoteShardObject, remoteShardScores, err2 := i.remoteShardSearch(ctx, searchVectors, targetVectors, dist, limit, localFilters, sort, groupBy, additionalProps, targetCombination, properties, vectorIndexParams, tenant, shardName)
 		if err2 != nil {
 			return fmt.Errorf(
 				"remote shard object search %s: %w", shardName, err2)
@@ -3118,13 +3476,16 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 	}
 	localSearch := func(shardName string) error {
 		shard, release, err := i.GetShard(ctx, shardName)
+		defer release()
+		if enterrors.IsShardRecovering(err) {
+			return remoteSearch(shardName)
+		}
 		if err != nil {
 			return err
 		}
-		defer release()
 
 		if shard != nil {
-			localShardResult, localShardScores, err1 := i.localShardSearch(ctx, searchVectors, targetVectors, dist, limit, localFilters, sort, groupBy, additionalProps, targetCombination, properties, tenant, shardName)
+			localShardResult, localShardScores, err1 := i.localShardSearch(ctx, searchVectors, targetVectors, dist, limit, localFilters, sort, groupBy, additionalProps, targetCombination, properties, vectorIndexParams, tenant, shardName)
 			if err1 != nil {
 				return fmt.Errorf(
 					"local shard object search %s: %w", shard.ID(), err1)
@@ -3142,6 +3503,9 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 		return nil
 	}
 
+	if localFilters != nil && readPlan.LocalShardCount() > 1 {
+		localFilters.ShareContainsHashes()
+	}
 	err = executor.ExecuteForEachShard(readPlan,
 		// Local Shard Search
 		func(replica routerTypes.Replica) error {
@@ -3234,6 +3598,7 @@ func (i *Index) IncomingSearch(ctx context.Context, shardName string,
 	filters *filters.LocalFilter, keywordRanking *searchparams.KeywordRanking,
 	sort []filters.Sort, cursor *filters.Cursor, groupBy *searchparams.GroupBy,
 	additional additional.Properties, targetCombination *dto.TargetCombination, properties []string,
+	vectorIndexParams *searchparams.VectorIndexParams,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	shard, release, err := i.GetShard(ctx, shardName)
 	if err != nil {
@@ -3281,7 +3646,7 @@ func (i *Index) IncomingSearch(ctx context.Context, shardName string,
 		shardStart = time.Now()
 	}
 	res, resDists, err := shard.ObjectVectorSearch(
-		ctx, searchVectors, targetVectors, distance, limit, filters, sort, groupBy, additional, targetCombination, properties)
+		ctx, searchVectors, targetVectors, distance, limit, filters, sort, groupBy, additional, targetCombination, properties, vectorIndexParams)
 	if err != nil {
 		return nil, nil, nil, errors.Wrapf(err, "shard %s", shard.ID())
 	}
@@ -3391,13 +3756,15 @@ func (i *Index) LoadLocalShardForTenantAdd(ctx context.Context, shardName string
 	return i.loadLocalShardUnlessNamespaceClosed(ctx, shardName, false, false, callerTenantAdd, "tenant added")
 }
 
-// LoadLocalShardForTenantActivation loads a shard for the apply that records a
-// tenant turning HOT. It skips and returns nil for the same reason
-// [Index.LoadLocalShardForTenantAdd] does.
+// LoadLocalShardForTenantActivation registers a shard for the apply that records
+// a tenant turning HOT. It skips and returns nil for the same reason
+// [Index.LoadLocalShardForTenantAdd] does. Lazy loading opens it on first touch,
+// since a shard opened in the serial apply delays every entry behind it; with
+// lazy loading off it opens regardless, because nothing else would.
 func (i *Index) LoadLocalShardForTenantActivation(ctx context.Context, shardName string,
 	implicitShardLoading bool,
 ) error {
-	return i.loadLocalShardUnlessNamespaceClosed(ctx, shardName, true, implicitShardLoading,
+	return i.loadLocalShardUnlessNamespaceClosed(ctx, shardName, !i.Config.lazyLoadsShards(), implicitShardLoading,
 		callerTenantActivation, "tenant activated")
 }
 
@@ -3409,11 +3776,17 @@ func (i *Index) LoadLocalShardForTenantProcess(ctx context.Context, shardName st
 	return i.loadLocalShardUnlessNamespaceClosed(ctx, shardName, true, false, callerTenantProcess, "tenant status applied")
 }
 
-// loadLocalShardForReload opens a shard for the reload replaying committed
-// schema. A namespace refusal opens none and returns nil, since ReloadLocalDB
-// would log it as the whole class failing to reload.
-func (i *Index) loadLocalShardForReload(ctx context.Context, shardName string, mustLoad bool) error {
-	err := i.initLocalShardWithForcedLoading(ctx, i.getClass(), shardName, mustLoad, false, callerReload)
+// loadLocalShardForReload registers a shard for the reload replaying committed
+// schema. A namespace that keeps no shards open opens none and returns nil: an
+// error here would skip the tenant drops and property adds the same reload
+// owes, and nothing re-runs a reload. The skip is silent, like
+// initAndStoreShards', since a suspended namespace reaches this once per
+// tenant. The reload runs from the serial apply, so lazy loading opens the
+// shard on first touch; with lazy loading off it opens regardless, because
+// nothing else would.
+func (i *Index) loadLocalShardForReload(ctx context.Context, shardName string) error {
+	err := i.initLocalShardWithForcedLoading(ctx, i.getClass(), shardName,
+		!i.Config.lazyLoadsShards(), false, callerReload)
 	if namespaceRefusedShardLoad(err) {
 		return nil
 	}
@@ -3476,22 +3849,18 @@ func (i *Index) initLocalShardWithForcedLoading(ctx context.Context, class *mode
 			i.evictShutShard(shardName)
 		} else {
 			if mustLoad {
-				lazyShard, ok := shard.(*LazyLoadShard)
-				if ok {
-					_, _, err := lazyShard.loadIfCold(ctx)
-					return err
-				}
+				return i.loadOrPromoteShard(ctx, shard, shardName, true)
 			}
 			return nil
 		}
 	}
 
-	// NO-HARDLINK-BACKUP: removed in v1.40; bugs here are not fixed.
-	if _, protected := i.backupProtectedShards.Load(shardName); protected {
-		return fmt.Errorf("shard %q is protected for backup, activation blocked", shardName)
+	// A tenant activated without its folder (COLD at a wipe, or deactivated while queued) recovers instead of materialising empty.
+	if caller == callerTenantActivation && i.recoverShardOnActivation(ctx, class, shardName) {
+		return nil
 	}
 
-	disableLazyLoad := mustLoad || !i.Config.EnableLazyLoadShards
+	disableLazyLoad := mustLoad || !i.Config.lazyLoadsShards()
 
 	shard, err := i.initShard(ctx, shardName, class, i.metrics.baseMetrics, disableLazyLoad, implicitShardLoading)
 	if err != nil {
@@ -3503,6 +3872,80 @@ func (i *Index) initLocalShardWithForcedLoading(ctx context.Context, class *mode
 	return nil
 }
 
+// loadOrPromoteShard: without mustLoad a lazy index applies the sweep's rules.
+func (i *Index) loadOrPromoteShard(ctx context.Context, shard ShardLike, shardName string, mustLoad bool) error {
+	if rec, ok := shard.(*RecoveringShard); ok && rec.IsRecovering() {
+		// Promote only after the rename; loading earlier plants an empty live dir that erases the copy.
+		if _, err := os.Stat(shardPath(i.path(), shardName)); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("load local shard %q: %w", shardName, err)
+		}
+		shard = rec.unblock()
+		i.shards.Store(shardName, shard) // bare *LazyLoadShard asserts now see a cold shard
+	}
+	l, ok := shard.(loadableShard)
+	if !ok {
+		return nil
+	}
+	if mustLoad || !i.Config.lazyLoadsShards() {
+		_, _, err := l.loadIfCold(ctx)
+		return err
+	}
+	i.seedEmptyFallbackCount(shard, shardName)
+	outcome := monitoring.WarmupOutcome("warmup_disabled")
+	if i.Config.backgroundWarmupEnabled() {
+		var shouldWarm bool
+		if shouldWarm, outcome = i.warmupDecisionLocked(shardName, shard); shouldWarm {
+			_, _, err := l.loadIfCold(ctx)
+			return err
+		}
+	}
+	i.logger.WithFields(logrus.Fields{
+		"action":  "self_recovery_promote",
+		"class":   i.Config.ClassName.String(),
+		"shard":   shardName,
+		"outcome": string(outcome),
+	}).Info("promoted shard stays cold; it loads on first access")
+	return nil
+}
+
+// seedEmptyFallbackCount makes an empty promoted folder warm up like a plain restart of an empty shard.
+func (i *Index) seedEmptyFallbackCount(shard ShardLike, shardName string) {
+	lazyShard, ok := asLazyLoadShard(shard)
+	if !ok {
+		return
+	}
+	entries, err := os.ReadDir(shardPath(i.path(), shardName))
+	if err != nil {
+		i.logger.WithField("shard", shardName).Warnf("failed to list promoted shard folder, applying the warmup rules unseeded: %v", err)
+		return
+	}
+	if len(entries) == 0 {
+		lazyShard.markUnloadedEmpty()
+	}
+}
+
+// PromoteRecoveringLocalShard never creates a shard — a missing entry means deleted/unloaded mid-recovery.
+func (i *Index) PromoteRecoveringLocalShard(ctx context.Context, shardName string) error {
+	i.closeLock.RLock()
+	defer i.closeLock.RUnlock()
+
+	if i.closed {
+		return errAlreadyShutdown
+	}
+
+	i.shardCreateLocks.Lock(shardName)
+	defer i.shardCreateLocks.Unlock(shardName)
+
+	shard := i.shards.Load(shardName)
+	if shard == nil {
+		return fmt.Errorf("promote local shard %q: %w", shardName, enterrors.ErrShardNotRegistered)
+	}
+	return i.loadOrPromoteShard(ctx, shard, shardName, false)
+}
+
 // UnloadLocalShard closes a shard and takes it out of the shard map. A shard
 // that is already gone or already shut is success — the caller wanted it not
 // loaded, and it is not. Every returned error means the shard is still loaded:
@@ -3512,6 +3955,13 @@ func (i *Index) initLocalShardWithForcedLoading(ctx context.Context, class *mode
 // The outcome is unloaded if and only if the error is nil, and index_closing if
 // and only if the error wraps ErrIndexClosing.
 func (i *Index) UnloadLocalShard(ctx context.Context, shardName string) (ShardUnloadOutcome, error) {
+	return i.unloadLocalShard(ctx, shardName, false)
+}
+
+// unloadLocalShard with forSweep, which DB.UnloadShard passes for the suspend
+// sweep, keeps a self-recovery placeholder and a shard heldForMovement names,
+// both checked under the create lock that promotion takes.
+func (i *Index) unloadLocalShard(ctx context.Context, shardName string, forSweep bool) (ShardUnloadOutcome, error) {
 	// enterRead refuses only after beginClose, so a refusal means the index is closing.
 	if err := i.enterRead(); err != nil {
 		return ShardUnloadOutcomeIndexClosing, fmt.Errorf("%w: %w", ErrIndexClosing, err)
@@ -3520,6 +3970,16 @@ func (i *Index) UnloadLocalShard(ctx context.Context, shardName string) (ShardUn
 
 	i.shardCreateLocks.Lock(shardName)
 	defer i.shardCreateLocks.Unlock(shardName)
+
+	loaded := i.shards.Load(shardName)
+	if rec, ok := loaded.(*RecoveringShard); ok && forSweep && rec.IsRecovering() {
+		return ShardUnloadOutcomeRecovering, fmt.Errorf("shard %q: %w", shardName, enterrors.ErrShardRecovering)
+	}
+	if forSweep && loaded != nil {
+		if outcome, held := i.heldForMovement(shardName); held {
+			return outcome, nil
+		}
+	}
 
 	shardLike, ok := i.shards.LoadAndDelete(shardName)
 	if !ok {
@@ -3558,6 +4018,24 @@ func (i *Index) UnloadLocalShard(ctx context.Context, shardName string) (ShardUn
 	}
 
 	return outcome, nil
+}
+
+// heldForMovement reports whether a non-terminal replication op copies out of or
+// into this node's replica of the shard, and the outcome unloadLocalShard returns
+// for it.
+func (i *Index) heldForMovement(shardName string) (ShardUnloadOutcome, bool) {
+	fsm := i.getReplicationFSMReader()
+	if fsm == nil {
+		return "", false
+	}
+	className, node := i.Config.ClassName.String(), i.Config.NodeName
+	if fsm.HasActiveSourceReplicationForShard(className, shardName, node) {
+		return ShardUnloadOutcomeMovementSource, true
+	}
+	if fsm.HasActiveTargetReplicationForShard(className, shardName, node) {
+		return ShardUnloadOutcomeMovementTarget, true
+	}
+	return "", false
 }
 
 func (i *Index) GetShard(ctx context.Context, shardName string) (
@@ -3603,7 +4081,11 @@ func (i *Index) getLoadedShard(shardName string) (shard ShardLike, release func(
 	if i.closed {
 		return nil, func() {}, fmt.Errorf("local shard %q: %w", shardName, errAlreadyShutdown)
 	}
+	return i.getLoadedShardCloseLocked(shardName)
+}
 
+// getLoadedShardCloseLocked is getLoadedShard for a caller already holding closeLock.RLock with i.closed checked; re-taking the RLock deadlocks behind a queued writer.
+func (i *Index) getLoadedShardCloseLocked(shardName string) (shard ShardLike, release func(), err error) {
 	i.shardCreateLocks.RLock(shardName)
 	defer i.shardCreateLocks.RUnlock(shardName)
 
@@ -3638,11 +4120,36 @@ func (i *Index) withShardForWrite(ctx context.Context, shardName string, f func(
 // The returned shard may be a lazy shard instance or nil if the shard hasn't yet been initialized.
 // The returned shard cannot be closed until release is called.
 // release is never nil, including on error, so defer it immediately after the call.
+//
+// A user request for a shard an idle unload closed does not load it under its
+// own locks: it waits, bounded by ctx, on one background reload all such
+// requests share, then pins the loaded shard.
 func (i *Index) getOptInitLocalShard(ctx context.Context, shardName string, ensureInit bool, caller shardLoadCaller) (
 	shard ShardLike, release func(), err error,
 ) {
+	waited := false
+	for {
+		var reload *LazyLoadShard
+		shard, release, reload, err = i.getOptInitLocalShardOnce(ctx, shardName, ensureInit, waited, caller)
+		if reload == nil {
+			return shard, release, err
+		}
+		// Outside every index lock and the admission, so a waiter holds back no close, drop or COLD apply.
+		if err := i.awaitReload(ctx, reload, !isBackgroundShardAccess(ctx)); err != nil {
+			return nil, func() {}, recoveringAsUnprocessable(fmt.Errorf("local shard %q: %w", shardName, err))
+		}
+		waited = true
+	}
+}
+
+// getOptInitLocalShardOnce is one attempt of getOptInitLocalShard. A non-nil
+// reload, with nothing pinned, is an idle-unloaded wrapper to wait on before
+// retrying. noCreate, set once a caller waited on a reload, never creates a shard.
+func (i *Index) getOptInitLocalShardOnce(ctx context.Context, shardName string, ensureInit, noCreate bool, caller shardLoadCaller) (
+	shard ShardLike, release func(), reload *LazyLoadShard, err error,
+) {
 	if err := i.enterRead(); err != nil {
-		return nil, func() {}, fmt.Errorf("local shard %q: %w", shardName, err)
+		return nil, func() {}, nil, fmt.Errorf("local shard %q: %w", shardName, err)
 	}
 	defer i.exitRead()
 
@@ -3654,25 +4161,37 @@ func (i *Index) getOptInitLocalShard(ctx context.Context, shardName string, ensu
 	// below the map read, or gating it on a shard being lazy, quietly restores
 	// both.
 	if err := i.requireNamespaceAllowsShardLoad(caller); err != nil {
-		return nil, func() {}, err
+		return nil, func() {}, nil, err
 	}
 
 	// Lookup and pin share one read lock: a lazy shard's preventShutdown loads
 	// it, and a teardown landing between the two would rebuild it on a wrapper
 	// that already left the map — an orphan nothing can shut down, holding the
 	// directory's file locks. Same reasoning as getLoadedShard.
-	shard, release, err = i.pinResidentShard(shardName, ensureInit)
+	background := i.Config.ShardUnloader != nil && isBackgroundShardAccess(ctx)
+	shard, release, reload, err = i.pinResidentShard(shardName, ensureInit, loadedShardsOnly(ctx), background, caller == callerUserRequest)
+	if reload != nil {
+		return nil, func() {}, reload, nil
+	}
 	if err != nil || shard != nil {
-		return shard, release, err
+		if err == nil {
+			i.recordShardAccess(ctx, shard)
+		}
+		return shard, release, nil, recoveringAsUnprocessable(err)
+	}
+	// The wrapper it waited on left the map, as a COLD apply or a tenant delete does: absent must not read as
+	// remote, which on a sole replica is this node, and creating would resurrect it.
+	if noCreate {
+		return nil, func() {}, nil, shardRemovedDuringReload(shardName)
 	}
 	if !ensureInit {
-		return nil, func() {}, nil
+		return nil, func() {}, nil, nil
 	}
 
 	className := i.Config.ClassName.String()
 	class := i.schemaReader.ReadOnlyClass(className)
 	if class == nil {
-		return nil, func() {}, fmt.Errorf("init local shard %q: class %s not found in schema", shardName, className)
+		return nil, func() {}, nil, fmt.Errorf("init local shard %q: class %s not found in schema", shardName, className)
 	}
 
 	i.shardCreateLocks.Lock(shardName)
@@ -3685,60 +4204,156 @@ func (i *Index) getOptInitLocalShard(ctx context.Context, shardName string, ensu
 		shard = nil
 	}
 	if shard == nil {
-		// NO-HARDLINK-BACKUP: removed in v1.40; bugs here are not fixed.
-		if _, protected := i.backupProtectedShards.Load(shardName); protected {
-			return nil, func() {}, fmt.Errorf("shard %q is protected for backup, activation blocked", shardName)
-		}
 		shard, err = i.initShard(ctx, shardName, class, i.metrics.baseMetrics, true, false)
 		if err != nil {
-			return nil, func() {}, fmt.Errorf("init local shard %q of index %s: %w", shardName, i.ID(), err)
+			return nil, func() {}, nil, fmt.Errorf("init local shard %q of index %s: %w", shardName, i.ID(), err)
 		}
 		i.publishShard(shardName, shard)
 	}
 
 	// Still under the write lock, so a lazy shard's load inside the pin cannot race a teardown.
-	release, err = shard.preventShutdown()
+	release, err = pinShard(shard, background)
 	if err != nil {
-		return nil, func() {}, fmt.Errorf("get/init local shard %q, no shutdown: %w", shardName, err)
+		return nil, func() {}, nil, recoveringAsUnprocessable(fmt.Errorf("get/init local shard %q, no shutdown: %w", shardName, err))
 	}
+	i.recordShardAccess(ctx, shard)
 
-	return shard, release, nil
+	return shard, release, nil, nil
+}
+
+// recordShardAccess feeds the unloader's LRU from request pins only; internal
+// walks, async replication and status reads pin through other paths or carry
+// withBackgroundShardAccess, so they never make an idle shard look used.
+func (i *Index) recordShardAccess(ctx context.Context, shard ShardLike) {
+	if i.Config.ShardUnloader == nil || isBackgroundShardAccess(ctx) {
+		return
+	}
+	if lazy, ok := shard.(*LazyLoadShard); ok {
+		lazy.recordAccess()
+	}
+}
+
+// recordDeletions stamps a still pinned shard once a batch removed an object, background work included; a stamp after the release could miss an unload.
+func (i *Index) recordDeletions(shard shardWriter, objs objects.BatchSimpleObjects) {
+	if i.Config.ShardUnloader == nil {
+		return
+	}
+	lazy, ok := shard.(*LazyLoadShard)
+	if !ok {
+		return
+	}
+	for idx := range objs {
+		if objs[idx].Deleted && objs[idx].Err == nil {
+			lazy.recordAccess()
+			return
+		}
+	}
+}
+
+// recordReplicatedDeletions is recordDeletions for a committed replicated delete batch, whose background prepare stamped nothing.
+func (i *Index) recordReplicatedDeletions(shard ShardLike, resp any) {
+	if i.Config.ShardUnloader == nil {
+		return
+	}
+	deletions, ok := resp.(replica.DeleteBatchResponse)
+	if !ok || !deletions.DeletedAny {
+		return
+	}
+	if lazy, ok := shard.(*LazyLoadShard); ok {
+		lazy.recordAccess()
+	}
+}
+
+// backgroundLeavesUnloaded: background work leaves an unloaded shard unloaded while the collector runs; otherwise it loads it without counting as access.
+func (i *Index) backgroundLeavesUnloaded(ctx context.Context) bool {
+	u := i.Config.ShardUnloader
+	return u != nil && isBackgroundShardAccess(ctx) && u.Collecting()
+}
+
+func (i *Index) backgroundSkipsShard(ctx context.Context, shardName string) bool {
+	return i.backgroundLeavesUnloaded(ctx) && i.shardIsLazyUnloaded(shardName)
+}
+
+// recoveringAsUnprocessable: 422 (retriable on a replica), not a 500, when the shard is mid-recovery.
+func recoveringAsUnprocessable(err error) error {
+	if enterrors.IsShardRecovering(err) {
+		return enterrors.NewErrUnprocessable(err)
+	}
+	return err
 }
 
 // pinResidentShard looks the shard up and pins it under one read lock. A nil
 // shard with a nil error means absent or, with ensureInit, cleanly shut: the
 // caller re-checks and initializes under the write lock. Read-only callers keep
 // surfacing errAlreadyShutdown from the pin — the eventual-shutdown contract
-// pins GetShard to it.
-func (i *Index) pinResidentShard(shardName string, ensureInit bool) (shard ShardLike, release func(), err error) {
+// pins GetShard to it. With detach, an idle-unloaded wrapper comes back as
+// reload, unpinned, for the caller to wait on outside the lock.
+func (i *Index) pinResidentShard(shardName string, ensureInit, loadedOnly, background, detach bool) (
+	shard ShardLike, release func(), reload *LazyLoadShard, err error,
+) {
 	i.shardCreateLocks.RLock(shardName)
 	defer i.shardCreateLocks.RUnlock(shardName)
 
 	shard = i.shards.Load(shardName)
 	if shard == nil {
-		return nil, func() {}, nil
+		return nil, func() {}, nil, nil
+	}
+	// Under the create lock an unload cannot land between this check and the pin.
+	if l, ok := shard.(loadableShard); ok && loadedOnly && !l.isLoaded() {
+		return nil, func() {}, nil, errLoadedOnlyShardUnloaded
+	}
+	// Before the ensureInit checks, which wait on the wrapper mutex a reload holds.
+	if detach {
+		if l := detachedReload(shard); l != nil {
+			return nil, func() {}, l, nil
+		}
 	}
 	if ensureInit {
 		// A torn shard (deep teardown failure) is held in the map as the last
 		// reference to its leaked handles; surface the cause instead of a bare
 		// errAlreadyShutdown. Unavailable until restart.
 		if terr := shardTeardownError(shard); terr != nil {
-			return nil, func() {}, fmt.Errorf("shard %q: %w", shardName, terr)
+			return nil, func() {}, nil, fmt.Errorf("shard %q: %w", shardName, terr)
 		}
 		// A shard that CLEANLY completed a shutdown (the deferred ref-drain one
 		// after a failed-but-restored close) must not pin the tenant on
 		// errAlreadyShutdown forever: the caller re-creates it, same as the
 		// reactivation belt in initLocalShardWithForcedLoading.
 		if shardKnownShut(shard) {
-			return nil, func() {}, nil
+			return nil, func() {}, nil, nil
 		}
 	}
 
-	release, err = shard.preventShutdown()
+	release, err = pinShard(shard, background)
 	if err != nil {
-		return nil, func() {}, fmt.Errorf("get/init local shard %q, no shutdown: %w", shardName, err)
+		return nil, func() {}, nil, fmt.Errorf("get/init local shard %q, no shutdown: %w", shardName, err)
 	}
-	return shard, release, nil
+	return shard, release, nil, nil
+}
+
+// backgroundPinner is a lazy shard, bare or embedded in a RecoveringShard.
+type backgroundPinner interface {
+	preventShutdownWithoutAccess() (release func(), err error)
+}
+
+// pinForBackgroundScan pins shard without stamping access while the collector runs, so a reindex scan is never torn down under it; a load it waits on ends with ctx.
+func (i *Index) pinForBackgroundScan(ctx context.Context, shard ShardLike) (release func(), err error) {
+	if i.Config.ShardUnloader == nil {
+		return func() {}, nil
+	}
+	if lazy, ok := asLazyLoadShard(shard); ok {
+		_, release, err = lazy.pinLoaded(ctx, loadOpts{noAccess: true})
+		return release, err
+	}
+	return shard.preventShutdown()
+}
+
+// pinShard is preventShutdown; for background work a lazy shard's load does not count as access.
+func pinShard(shard ShardLike, background bool) (release func(), err error) {
+	if p, ok := shard.(backgroundPinner); ok && background {
+		return p.preventShutdownWithoutAccess()
+	}
+	return shard.preventShutdown()
 }
 
 func (i *Index) mergeObject(ctx context.Context, merge objects.MergeDocument,
@@ -3804,9 +4419,7 @@ func (i *Index) IncomingMergeObject(ctx context.Context, shardName string,
 func (i *Index) aggregate(ctx context.Context, replProps *additional.ReplicationProperties,
 	params aggregation.Params, modules *modules.Provider,
 ) (*aggregation.Result, error) {
-	// ValidateConsistencyLevel requires every shard to resolve to the same number,
-	// and ONE is the only level that does so whatever the shards' replica counts.
-	readPlan, err := i.buildReadRoutingPlan(routerTypes.ConsistencyLevelOne, params.Tenant)
+	readPlan, err := i.buildReadRoutingPlan(params.Tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -3815,34 +4428,91 @@ func (i *Index) aggregate(ctx context.Context, replProps *additional.Replication
 		return i.aggregateCount(ctx, readPlan)
 	}
 
-	shards := readPlan.Shards()
-	results := make([]*aggregation.Result, len(shards))
-	for j, shardName := range shards {
-		var res *aggregation.Result
-
-		err := i.withShardOrRemote(ctx, params.Tenant, shardName, localShardOperationRead, 0,
-			func(shard ShardLike) error {
-				var err error
-				res, err = shard.Aggregate(ctx, params, modules)
-				return err
-			},
-			func() error {
-				var err error
-				res, err = i.remote.Aggregate(ctx, shardName, params)
-				if err != nil || res == nil {
-					return err
-				}
-				// restore wire state here so a malformed payload error still names the shard
-				return aggregator.NewShardCombiner().RestoreSerializedAggregators(res)
-			})
-		if err != nil {
-			return nil, errors.Wrapf(err, "shard %s", shardName)
-		}
-
-		results[j] = res
+	// Every shard scans all of its data, so the shards run side by side, each on
+	// a different node where the replicas allow: the query then takes as long as
+	// its slowest shard, not all of them in turn on one node.
+	replicas := readPlan.SpreadReplicas()
+	replicasOf := make(map[string][]routerTypes.Replica, len(replicas))
+	for _, r := range readPlan.Replicas() {
+		replicasOf[r.ShardName] = append(replicasOf[r.ShardName], r)
+	}
+	results := make([]*aggregation.Result, len(replicas))
+	eg, ctx := enterrors.NewErrorGroupWithContextWrapper(i.logger, ctx)
+	// at least 3, so that a single-tenant rf=3 query is not serialized on 1 CPU
+	eg.SetLimit(_NUMCPU*2 + 1)
+	for j, replica := range replicas {
+		eg.Go(func() error {
+			res, err := i.aggregateShard(ctx, readPlan.LocalHostname, replica, replicasOf[replica.ShardName], params, modules)
+			if err != nil {
+				return errors.Wrapf(err, "shard %s", replica.ShardName)
+			}
+			results[j] = res
+			return nil
+		}, replica.ShardName)
+	}
+	if err := eg.Wait(); err != nil {
+		return nil, err
 	}
 
 	return aggregator.NewShardCombiner().Do(results)
+}
+
+// aggregateShard aggregates the shard on the picked replica and, if that fails,
+// on the shard's other read replicas in plan order, the local one first.
+func (i *Index) aggregateShard(ctx context.Context, localNode string, picked routerTypes.Replica,
+	replicas []routerTypes.Replica, params aggregation.Params, modules *modules.Provider,
+) (*aggregation.Result, error) {
+	others := slices.DeleteFunc(slices.Clone(replicas), func(r routerTypes.Replica) bool {
+		return r.NodeName == picked.NodeName
+	})
+	var err error
+	for _, replica := range append([]routerTypes.Replica{picked}, others...) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		var res *aggregation.Result
+		if res, err = i.aggregateOnReplica(ctx, localNode, replica, params, modules); err == nil {
+			return res, nil
+		}
+		err = fmt.Errorf("node %s: %w", replica.NodeName, err)
+	}
+	return nil, err
+}
+
+func (i *Index) aggregateOnReplica(ctx context.Context, localNode string, replica routerTypes.Replica,
+	params aggregation.Params, modules *modules.Provider,
+) (*aggregation.Result, error) {
+	if replica.NodeName == localNode {
+		shard, release, err := i.getShardForDirectLocalOperation(ctx, params.Tenant, replica.ShardName, localShardOperationRead, 0)
+		defer release()
+		if err != nil {
+			return nil, err
+		}
+		if shard == nil {
+			return nil, fmt.Errorf("shard %s is not loaded here", replica.ShardName)
+		}
+		return shard.Aggregate(ctx, params, modules)
+	}
+
+	if err := i.admitRemoteRead(); err != nil {
+		return nil, err
+	}
+	res, err := i.remote.Aggregate(ctx, replica.NodeName, replica.ShardName, params)
+	if err != nil || res == nil {
+		return res, err
+	}
+	// restore wire state here so a malformed payload error still names the shard
+	return res, aggregator.NewShardCombiner().RestoreSerializedAggregators(res)
+}
+
+// admitRemoteRead refuses a read sent to a peer whenever a local shard read would
+// be refused: on a closed index or in a namespace that does not allow reads.
+func (i *Index) admitRemoteRead() error {
+	if err := i.enterRead(); err != nil {
+		return err
+	}
+	defer i.exitRead()
+	return i.requireNamespaceAllowsShardLoad(callerUserRequest)
 }
 
 // aggregateCount counts every shard in readPlan against that plan's replicas,
@@ -3898,11 +4568,8 @@ func (i *Index) drop() error {
 	if err := i.beginClose(); err != nil {
 		return err
 	}
-
-	// Check if a backup is in progress. Dont delete files in this case so the backup process can complete successfully
-	// The files will be deleted after the backup is completed and in case of a crash on next startup.
-	lastBackup := i.lastBackup.Load()
-	keepFiles := lastBackup != nil
+	i.Config.DimensionsReindex.forget(i.ID())
+	i.Config.PropertyLengthsRecount.forget(i.ID())
 
 	ec := errorcompounder.NewSafe()
 	eg := enterrors.NewErrorGroupWrapper(i.logger)
@@ -3919,22 +4586,22 @@ func (i *Index) drop() error {
 			if !ok {
 				return nil // shard already does not exist
 			}
-			if err := shard.drop(keepFiles); err != nil {
+			if err := shard.drop(); err != nil {
 				ec.Add(err)
 				i.logger.WithField("action", "drop_shard").
 					WithField("shard", shard.ID()).Error(err)
 			}
 
 			return nil
-		})
+		}, shardName)
 		return nil
 	}
 
 	i.shards.Range(dropShard)
 
-	// the error group only carries a recovered worker panic, which would
-	// otherwise leave the shard un-dropped without failing the call
-	ec.Add(eg.Wait())
+	// the error group only carries recovered worker panics, which would
+	// otherwise leave the shards un-dropped without failing the call
+	waitAndAddPanicsByName(eg, ec)
 
 	// Covers the inactive tenants too: they were never in i.shards, but a cold
 	// usage scan creates a count for any shard it reads.
@@ -3954,24 +4621,14 @@ func (i *Index) drop() error {
 		}
 	}
 
-	if keepFiles {
-		// backup framework expects the DeleteMarkerAdd-prefixed rename
-		marker := filepath.Join(i.Config.RootPath, backup.DeleteMarkerAdd(i.ID()))
-		if err := os.Rename(i.path(), marker); err != nil {
-			ec.Add(fmt.Errorf("rename index for delete marker: %w", err))
-		} else if i.lastBackup.Load() == nil {
-			// drop blocks on backupLock until ReleaseBackup runs, so if that already
-			// finished it looked for the marker before this rename created it.
-			ec.Add(os.RemoveAll(marker))
-		}
-	} else {
-		// rename sync (must complete even if ctx is expired); RemoveAll async
-		deleted, err := renameForAsyncDelete(i.path(), i.logger)
-		if err != nil {
-			ec.Add(fmt.Errorf("rename index for async delete: %w", err))
-		} else if deleted != "" {
-			spawnAsyncDelete(deleted, i.logger)
-		}
+	// A backup in flight reads its staging copy, not these files. The rename
+	// must complete even after ctx expires, so it runs synchronously and only
+	// the RemoveAll runs async.
+	deleted, err := renameForAsyncDelete(i.path(), i.logger)
+	if err != nil {
+		ec.Add(fmt.Errorf("rename index for async delete: %w", err))
+	} else if deleted != "" {
+		spawnAsyncDelete(deleted, i.logger)
 	}
 	return ec.ToErrorLimited(maxReportedErrors)
 }
@@ -4004,11 +4661,17 @@ func (i *Index) withCloseRLockGuard(fn func() error) error {
 	return fn()
 }
 
+// dropShards drops the named shards. No names drops nothing.
 func (i *Index) dropShards(names []string) error {
 	if err := i.enterRead(); err != nil {
 		return err
 	}
 	defer i.exitRead()
+
+	// forget below treats zero names as the whole index.
+	if len(names) == 0 {
+		return nil
+	}
 
 	ec := errorcompounder.NewSafe()
 	eg := enterrors.NewErrorGroupWrapper(i.logger)
@@ -4040,7 +4703,7 @@ func (i *Index) dropShards(names []string) error {
 				unloadedMu.Unlock()
 			} else {
 				// If shard is loaded use the native primitive to drop it
-				if err := shard.drop(false); err != nil {
+				if err := shard.drop(); err != nil {
 					ec.Add(err)
 					i.logger.WithField("action", "drop_shard").WithField("shard", shard.ID()).Error(err)
 				}
@@ -4050,17 +4713,19 @@ func (i *Index) dropShards(names []string) error {
 			// on this shard invalidates its usage record as it finishes, which
 			// re-creates the count, and the drop is what waits that reference out.
 			shardusage.ForgetComputedUsageGeneration(i.path(), name)
-			i.unloadedCheckpoints.delete(name)
+			i.unloadedCheckpoints.clear(name)
 
 			return nil
-		})
+		}, name)
 	}
 
-	// the error group only carries a recovered worker panic, which would
-	// otherwise leave the shard un-dropped without failing the call
-	ec.Add(eg.Wait())
+	// the error group only carries recovered worker panics, which would
+	// otherwise leave the shards un-dropped without failing the call
+	waitAndAddPanicsByName(eg, ec)
 
 	i.purgeUnloadedShardRegistry(unloadedNames)
+	i.Config.DimensionsReindex.forget(i.ID(), names...)
+	i.Config.PropertyLengthsRecount.forget(i.ID(), names...)
 
 	return ec.ToErrorLimited(maxReportedErrors)
 }
@@ -4137,33 +4802,52 @@ func (i *Index) Shutdown(ctx context.Context) error {
 		return err
 	}
 
+	// requestCycleStops runs first so the cycles start no compaction or flush
+	// during the shard shutdown. waitForCycleStops runs after the shards, so a
+	// callback that ignores the abort cannot use up their ctx.
+	cycleStops := i.requestCycleStops()
+
 	ec := errorcompounder.NewSafe()
+	// Its own group rather than RangeConcurrently, whose Wait reports only the first panic.
+	eg := enterrors.NewErrorGroupWrapper(i.logger)
+	eg.SetLimit(_NUMCPU)
+	i.shards.Range(func(name string, shard ShardLike) error {
+		eg.Go(func() error {
+			i.backupLock.RLock(name)
+			defer i.backupLock.RUnlock(name)
 
-	ec.Add(i.shards.RangeConcurrently(i.logger, func(name string, shard ShardLike) error {
-		i.backupLock.RLock(name)
-		defer i.backupLock.RUnlock(name)
-
-		if err := shard.Shutdown(ctx); err != nil {
-			if !errors.Is(err, errAlreadyShutdown) {
-				ec.AddWrapf(err, "shutdown shard %q", name)
-				return nil
+			if err := shard.Shutdown(ctx); err != nil {
+				if !errors.Is(err, errAlreadyShutdown) {
+					ec.AddWrapf(err, "shutdown shard %q", name)
+					return nil
+				}
+				i.logger.WithField("shard", shard.Name()).Debug("was already shut or dropped")
 			}
-			i.logger.WithField("shard", shard.Name()).Debug("was already shut or dropped")
-		}
+			return nil
+		}, name)
 		return nil
-	}))
-
-	// the cycle managers must stop even when a shard failed to shut down
-	ec.Add(i.stopCycleManagers(ctx, "shutdown"))
+	})
+	waitAndAddPanicsByName(eg, ec)
+	ec.Add(waitForCycleStops(ctx, "shutdown", cycleStops))
 
 	return ec.ToErrorLimited(maxReportedErrors)
 }
 
 // stopCycleManagers asks every cycle to stop before waiting for any of them, so
-// one slow cycle cannot use up ctx before the others were asked. The index is
-// being closed or deleted, so the cycles are stopped even when ctx already
-// expired; ctx only bounds how long we wait. Joining keeps each failure matchable.
+// one slow cycle cannot use up ctx before the others were asked.
 func (i *Index) stopCycleManagers(ctx context.Context, usecase string) error {
+	return waitForCycleStops(ctx, usecase, i.requestCycleStops())
+}
+
+// cycleStop is a cycle's pending stop result, named for the error that reports it.
+type cycleStop struct {
+	name   string
+	result chan bool
+}
+
+// requestCycleStops asks every cycle to stop without waiting. The index is being
+// closed or deleted, so the request outlives any ctx.
+func (i *Index) requestCycleStops() []cycleStop {
 	// which data each compaction cycle covers depends on SeparateObjectsCompactions
 	compaction, compactionAux := "compaction", "auxiliary compaction"
 	if i.Config.SeparateObjectsCompactions {
@@ -4183,95 +4867,230 @@ func (i *Index) stopCycleManagers(ctx context.Context, usecase string) error {
 		{"geo props tombstone cleanup", i.cycleCallbacks.geoPropsTombstoneCleanupCycle},
 	}
 
-	stopResults := make([]chan bool, len(cycles))
+	stops := make([]cycleStop, len(cycles))
 	for j, c := range cycles {
-		stopResults[j] = c.cycle.Stop(context.Background())
+		stops[j] = cycleStop{name: c.name, result: c.cycle.Stop(context.Background())}
 	}
+	return stops
+}
 
+// waitForCycleStops reports every cycle that kept running or had not stopped when
+// ctx expired. Joining keeps each failure matchable.
+func waitForCycleStops(ctx context.Context, usecase string, stops []cycleStop) error {
 	var errs []error
-	for j, c := range cycles {
-		if err := waitForCycleStop(ctx, stopResults[j]); err != nil {
-			errs = append(errs, fmt.Errorf("%s: stop %s cycle: %w", usecase, c.name, err))
+	for _, stop := range stops {
+		if err := cyclemanager.WaitForStop(ctx, stop.result); err != nil {
+			errs = append(errs, fmt.Errorf("%s: stop %s cycle: %w", usecase, stop.name, err))
 		}
 	}
 	return stderrors.Join(errs...)
 }
 
-// waitForCycleStop waits for a stop result, preferring it over an expired ctx when
-// both are ready, so a cycle that did stop is not reported as a failure.
-func waitForCycleStop(ctx context.Context, stopResult chan bool) error {
-	var stopped bool
-	select {
-	case stopped = <-stopResult:
-	case <-ctx.Done():
-		// select picks randomly when both are ready, so the result is checked again
-		select {
-		case stopped = <-stopResult:
-		default:
-			return ctx.Err()
-		}
-	}
-	if !stopped {
-		return stderrors.New("cycle kept running")
-	}
-	return nil
-}
-
+// getShardsQueueSize reads each shard's queue size from its first answering replica, local first, and 0 when none answers or the tenant is not HOT.
 func (i *Index) getShardsQueueSize(ctx context.Context, tenant string) (map[string]int64, error) {
+	if err := i.refuseIfClosed(); err != nil {
+		return nil, err
+	}
+	if err := i.requireNamespaceAllowsShardLoad(callerUserRequest); err != nil {
+		return nil, err
+	}
+
+	thisNode := i.Config.NodeName
 	className := i.Config.ClassName.String()
 	shardNames, err := i.schemaReader.Shards(className)
 	if err != nil {
 		return nil, err
 	}
 
-	shardsQueueSize := make(map[string]int64)
+	var mu sync.Mutex
+	shardsQueueSize := make(map[string]int64, len(shardNames))
+	timedOut := remote.TimedOutPeersFrom(ctx)
+	eg, ctx := enterrors.NewErrorGroupWithContextWrapper(i.logger, ctx)
+	eg.SetLimit(min(len(shardNames), runtime.GOMAXPROCS(0)*4))
 	for _, shardName := range shardNames {
 		if tenant != "" && shardName != tenant {
 			continue
 		}
-		var size int64
-		err := i.withShardOrRemote(ctx, tenant, shardName, localShardOperationRead, 0,
-			func(shard ShardLike) error {
-				return shard.ForEachVectorQueue(func(_ string, queue *VectorIndexQueue) error {
-					size += queue.Size()
-					return nil
-				})
-			},
-			func() error {
-				var err error
-				size, err = i.remote.GetShardQueueSize(ctx, shardName)
+		eg.Go(func() error {
+			var size int64
+			if !i.inactiveTenant(shardName) {
+				replicas, err := i.schemaReader.ShardReplicas(className, shardName)
+				if errors.Is(err, clusterSchema.ErrShardNotFound) {
+					return nil // tenant deleted after listing
+				}
+				if err != nil {
+					return err
+				}
+				if size, err = i.firstQueueSize(ctx, shardName, thisNode, replicas, timedOut); err != nil && ctx.Err() == nil {
+					i.logger.WithField("shard", shardName).Warnf("queue size: no replica answered: %v", err)
+				}
+			}
+			if err := ctx.Err(); err != nil {
 				return err
-			})
-		if err != nil {
-			return nil, errors.Wrapf(err, "shard %s", shardName)
-		}
-
-		shardsQueueSize[shardName] = size
+			}
+			mu.Lock()
+			shardsQueueSize[shardName] = size
+			mu.Unlock()
+			return nil
+		}, shardName)
 	}
-
+	if err := eg.Wait(); err != nil {
+		return nil, err
+	}
 	return shardsQueueSize, nil
 }
 
+// firstQueueSize returns the first answering read replica's queue size, or every replica's error.
+func (i *Index) firstQueueSize(ctx context.Context, shardName, thisNode string, replicas []string, timedOut *remote.TimedOutPeers) (int64, error) {
+	if r := i.getReplicationFSMReader(); r != nil {
+		replicas = r.FilterOneShardReplicasRead(i.Config.ClassName.String(), shardName, replicas)
+	}
+	var errs []error
+	for _, nodeName := range localFirst(replicas, thisNode) {
+		var size int64
+		var err error
+		if nodeName == thisNode {
+			size, err = i.IncomingGetShardQueueSize(ctx, shardName)
+		} else if timedOut.Has(nodeName) {
+			err = errPeerTimedOut
+		} else {
+			size, err = i.remote.GetShardQueueSize(ctx, shardName, nodeName)
+			timedOut.Record(ctx, nodeName, err)
+		}
+		if err == nil {
+			return size, nil
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", nodeName, err))
+	}
+	return 0, stderrors.Join(errs...)
+}
+
+var errPeerTimedOut = stderrors.New("peer timed out earlier in this listing")
+
+// inactiveTenant reports whether the local schema lists shardName as a tenant that is not HOT.
+func (i *Index) inactiveTenant(shardName string) bool {
+	if !i.partitioningEnabled {
+		return false
+	}
+	var inactive bool
+	_ = i.schemaReader.Read(i.Config.ClassName.String(), true, func(_ *models.Class, state *sharding.State) error {
+		if state == nil {
+			return nil
+		}
+		if physical, ok := state.Physical[shardName]; ok {
+			inactive = physical.ActivityStatus() != models.TenantActivityStatusHOT
+		}
+		return nil
+	})
+	return inactive
+}
+
+func localFirst(nodes []string, localNode string) []string {
+	idx := slices.Index(nodes, localNode)
+	if idx <= 0 {
+		return nodes
+	}
+	return slices.Concat([]string{localNode}, nodes[:idx], nodes[idx+1:])
+}
+
 func (i *Index) IncomingGetShardQueueSize(ctx context.Context, shardName string) (int64, error) {
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
+	var size int64
+	cold, err := i.shardForStatusRead(shardName, func(shard ShardLike) error {
+		if shard == nil {
+			return fmt.Errorf("local %s shard not found", shardName)
+		}
+		if err := i.ensureShardLocallyReady(shard); err != nil {
+			return err
+		}
+		size = shardQueueSize(shard)
+		return nil
+	})
+	if err != nil || cold != "" {
 		return 0, err
+	}
+	return size, nil
+}
+
+var errShardBusy = stderrors.New("shard is busy")
+
+// busyShardErr is a 422, so the caller asks another replica.
+func busyShardErr(shardName string) error {
+	return enterrors.NewErrUnprocessable(fmt.Errorf("local %s shard: %w", shardName, errShardBusy))
+}
+
+// shardForStatusRead runs read for a status or queue-size read of the local
+// shard, without loading it or waiting on its locks. read gets the pinned shard,
+// or nil when there is none. A lazy shard that is not loaded, also while it
+// loads or an idle unload tears it down, skips read and returns its coldStatus
+// instead; an idle-unloaded one queues nothing, as TryUnload refuses while a
+// queue holds records. While the create lock is busy, a lazy shard with
+// unloading on is read live and unpinned (see readLiveStatus), as every
+// TryUnload attempt takes that lock; any other loaded shard is errShardBusy.
+func (i *Index) shardForStatusRead(shardName string, read func(shard ShardLike) error) (cold storagestate.Status, err error) {
+	if err := i.requireNamespaceAllowsShardLoad(callerUserRequest); err != nil {
+		return "", err
+	}
+	if err := i.enterRead(); err != nil {
+		return "", fmt.Errorf("local shard %q: %w", shardName, err)
+	}
+	defer i.exitRead()
+	// Every unload holds this lock for write, so a shard loaded under it stays loaded.
+	if !i.shardCreateLocks.TryRLock(shardName) {
+		// A warm-up or activation holds the lock for the whole load; the shard is read, not pinned.
+		if lazy, ok := i.shards.Load(shardName).(*LazyLoadShard); ok {
+			if lazy.unloader() != nil {
+				return lazy.readLiveStatus(shardName, read)
+			}
+			if lazy.currentShard() == nil {
+				cold, _ = lazy.coldStatus(false)
+				return cold, nil
+			}
+		}
+		return "", busyShardErr(shardName)
+	}
+	defer i.shardCreateLocks.RUnlock(shardName)
+
+	shard := i.shards.Load(shardName)
+	if lazy, ok := shard.(*LazyLoadShard); ok {
+		// Read before the shard: a reload that clears it after leaves the shard published, never cold.
+		idle := lazy.idleUnloaded.Load()
+		// TryUnload releases the create lock once the shard is shut, so its teardown reads as cold.
+		// Phase first: a teardown ending between the two reads leaves nil, never its shut shard.
+		if lazy.unloadPhase.Load() == unloadPhaseTearing {
+			cold, _ = lazy.coldStatus(idle)
+			return cold, nil
+		}
+		loaded := lazy.currentShard()
+		if loaded == nil {
+			cold, _ = lazy.coldStatus(idle)
+			return cold, nil
+		}
+		shard = loaded // a vector-index drop holds the lazy mutex for the whole drop
+	}
+	if shard == nil {
+		return "", read(nil)
+	}
+	release, err := shard.preventShutdown()
+	if err != nil {
+		return "", recoveringAsUnprocessable(fmt.Errorf("local shard %q, no shutdown: %w", shardName, err))
 	}
 	defer release()
+	return "", read(shard)
+}
 
-	if shard == nil {
-		return 0, fmt.Errorf("local %s shard not found", shardName)
-	}
-
-	if err := i.ensureShardLocallyReady(shard); err != nil {
-		return 0, err
-	}
+// shardQueueSize sums the vector and geo queues GetStatus looks at, so a shard
+// is INDEXING exactly when its queue size is above 0.
+func shardQueueSize(shard ShardLike) int64 {
 	var size int64
 	_ = shard.ForEachVectorQueue(func(_ string, queue *VectorIndexQueue) error {
 		size += queue.Size()
 		return nil
 	})
-	return size, nil
+	_ = shard.ForEachGeoQueue(func(_ string, queue *VectorIndexQueue) error {
+		size += queue.Size()
+		return nil
+	})
+	return size
 }
 
 // getShardsStorageStatus returns the status of the collection's shards on each of its
@@ -4286,6 +5105,13 @@ func (i *Index) IncomingGetShardQueueSize(ctx context.Context, shardName string)
 // where the status is returned based on the first replica to contain the shard,
 // preferably local.
 func (i *Index) getShardsStorageStatus(ctx context.Context, tenant string) (map[string]map[string]string, map[string]string, error) {
+	if err := i.refuseIfClosed(); err != nil {
+		return nil, nil, err
+	}
+	if err := i.requireNamespaceAllowsShardLoad(callerUserRequest); err != nil {
+		return nil, nil, err
+	}
+
 	thisNode := i.Config.NodeName
 	className := i.Config.ClassName.String()
 	shardNames, err := i.schemaReader.Shards(className)
@@ -4296,6 +5122,7 @@ func (i *Index) getShardsStorageStatus(ctx context.Context, tenant string) (map[
 	var mu sync.Mutex // guards shardsStatus and legacyStatus
 	shardsStatus := make(map[string]map[string]string, len(shardNames))
 	legacyStatus := make(map[string]string, len(shardNames))
+	timedOut := remote.TimedOutPeersFrom(ctx)
 
 	eg, ctx := enterrors.NewErrorGroupWithContextWrapper(i.logger, ctx)
 	eg.SetLimit(min(len(shardNames), runtime.GOMAXPROCS(0)*4))
@@ -4307,6 +5134,9 @@ func (i *Index) getShardsStorageStatus(ctx context.Context, tenant string) (map[
 
 		eg.Go(func() error {
 			replicas, err := i.schemaReader.ShardReplicas(className, shardName)
+			if errors.Is(err, clusterSchema.ErrShardNotFound) {
+				return nil // tenant deleted after listing
+			}
 			if err != nil {
 				return err
 			}
@@ -4320,37 +5150,24 @@ func (i *Index) getShardsStorageStatus(ctx context.Context, tenant string) (map[
 				perNodeStatus[nodeName] = storagestate.StatusUnavailable.String()
 				var err error
 				if nodeName == thisNode {
-					var (
-						shard   ShardLike
-						release func()
-					)
-					shard, release, err = i.getShardForDirectLocalOperation(
-						ctx,
-						shardName,
-						shardName,
-						localShardOperationRead,
-						0,
-					)
-					if err == nil && shard != nil {
-						status := shard.GetStatus().String()
+					var status string
+					if status, err = i.localShardStatus(ctx, shardName); err == nil && status != "" {
 						oneNodeStatus.Store(status)
 						perNodeStatus[nodeName] = status
 					} else {
 						oneNodeStatus.Store(storagestate.StatusUnavailable.String())
 					}
-					release()
+				} else if timedOut.Has(nodeName) {
+					oneNodeStatus.CompareAndSwap(nil, storagestate.StatusUnavailable.String())
 				} else {
 					var status string
 					if status, err = i.remote.GetShardStatus(ctx, shardName, nodeName); err == nil {
 						oneNodeStatus.CompareAndSwap(nil, status)
 						perNodeStatus[nodeName] = status
 					} else {
+						timedOut.Record(ctx, nodeName, err)
 						oneNodeStatus.CompareAndSwap(nil, storagestate.StatusUnavailable.String())
 					}
-				}
-
-				if errors.Is(err, errAlreadyShutdown) {
-					return err
 				}
 			}
 
@@ -4370,21 +5187,61 @@ func (i *Index) getShardsStorageStatus(ctx context.Context, tenant string) (map[
 	return shardsStatus, legacyStatus, nil
 }
 
-func (i *Index) IncomingGetShardStatus(ctx context.Context, shardName string) (string, error) {
-	shard, release, err := i.GetShard(ctx, shardName)
+// localShardStatus returns "" when the local shard can't serve reads. A cold
+// shard reports its status without being loaded.
+func (i *Index) localShardStatus(ctx context.Context, shardName string) (string, error) {
+	var status string
+	cold, err := i.shardForStatusRead(shardName, func(shard ShardLike) error {
+		if shard != nil {
+			status = shard.GetStatus().String()
+		}
+		return nil
+	})
+	if enterrors.IsShardRecovering(err) {
+		return storagestate.StatusRecovering.String(), nil
+	}
 	if err != nil {
 		return "", err
 	}
-	defer release()
-
-	if shard == nil {
-		return "", fmt.Errorf("local %s shard not found", shardName)
+	// A never-loaded shard keeps reporting LAZY_LOADING ahead of the eligibility check.
+	if cold == storagestate.StatusLazyLoading {
+		return cold.String(), nil
 	}
+	// Only a tenant's copy is checked for read eligibility, a single-tenant copy reports its storage status.
+	if r := i.getReplicationFSMReader(); r != nil && i.partitioningEnabled {
+		node := i.Config.NodeName
+		if !slices.Contains(r.FilterOneShardReplicasRead(i.Config.ClassName.String(), shardName, []string{node}), node) {
+			return "", nil
+		}
+	}
+	if cold != "" {
+		return cold.String(), nil
+	}
+	return status, nil
+}
 
-	if err := i.ensureShardLocallyReady(shard); err != nil {
+func (i *Index) IncomingGetShardStatus(ctx context.Context, shardName string) (string, error) {
+	var status string
+	cold, err := i.shardForStatusRead(shardName, func(shard ShardLike) error {
+		if shard == nil {
+			return fmt.Errorf("local %s shard not found", shardName)
+		}
+		if err := i.ensureShardLocallyReady(shard); err != nil {
+			return err
+		}
+		status = shard.GetStatus().String()
+		return nil
+	})
+	if enterrors.IsShardRecovering(err) {
+		return storagestate.StatusRecovering.String(), nil
+	}
+	if err != nil {
 		return "", err
 	}
-	return shard.GetStatus().String(), nil
+	if cold != "" {
+		return cold.String(), nil
+	}
+	return status, nil
 }
 
 func (i *Index) updateShardStatus(ctx context.Context, shardName, targetStatus string) error {
@@ -4406,12 +5263,6 @@ func (i *Index) updateShardStatus(ctx context.Context, shardName, targetStatus s
 	})
 }
 
-func (i *Index) IncomingUpdateShardStatus(ctx context.Context, shardName, targetStatus string, schemaVersion uint64) error {
-	return i.withShardForWrite(ctx, shardName, func(shard shardWriter) error {
-		return shard.UpdateStatus(targetStatus, statusReasonManualUpdate)
-	})
-}
-
 func (i *Index) findUUIDs(ctx context.Context,
 	filters *filters.LocalFilter, tenant string, repl *additional.ReplicationProperties,
 	perShardLimit int,
@@ -4419,20 +5270,27 @@ func (i *Index) findUUIDs(ctx context.Context,
 	before := time.Now()
 	defer i.metrics.BatchDelete(before, "filter_total")
 	cl := i.consistencyLevel(repl)
-	readPlan, err := i.buildReadRoutingPlan(cl, tenant)
+	readPlan, err := i.buildReadRoutingPlan(tenant)
 	if err != nil {
 		return nil, err
 	}
 	className := i.Config.ClassName.String()
 
+	findCtx := ctx
+	if i.backgroundLeavesUnloaded(ctx) {
+		findCtx = withLoadedShardsOnly(ctx)
+	}
 	results := make(map[string][]strfmt.UUID)
 	for _, shardName := range readPlan.Shards() {
+		if i.backgroundSkipsShard(ctx, shardName) {
+			continue
+		}
 		var err error
 
 		if i.shardHasMultipleReplicasRead(tenant, shardName) {
 			results[shardName], err = i.replicator.FindUUIDs(ctx, className, shardName, filters, cl, perShardLimit)
 		} else {
-			err = i.withShardOrRemote(ctx, tenant, shardName, localShardOperationRead, 0,
+			err = i.withShardOrRemote(findCtx, tenant, shardName, localShardOperationRead, 0,
 				func(shard ShardLike) error {
 					var err error
 					results[shardName], err = shard.FindUUIDs(ctx, filters, perShardLimit)
@@ -4445,6 +5303,9 @@ func (i *Index) findUUIDs(ctx context.Context,
 				})
 		}
 
+		if errors.Is(err, errLoadedOnlyShardUnloaded) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("find matching doc ids in shard %q: %w", shardName, err)
 		}
@@ -4471,7 +5332,16 @@ func (i *Index) consistencyLevel(
 func (i *Index) IncomingFindUUIDs(ctx context.Context, shardName string,
 	filters *filters.LocalFilter, limit int,
 ) ([]strfmt.UUID, error) {
+	if i.backgroundSkipsShard(ctx, shardName) {
+		return nil, nil
+	}
+	if i.backgroundLeavesUnloaded(ctx) {
+		ctx = withLoadedShardsOnly(ctx)
+	}
 	shard, release, err := i.GetShard(ctx, shardName)
+	if errors.Is(err, errLoadedOnlyShardUnloaded) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -4526,6 +5396,9 @@ func (i *Index) batchDeleteObjects(ctx context.Context, shardUUIDs map[string][]
 						i.backupLock.RLock(shardName)
 						defer i.backupLock.RUnlock(shardName)
 						objs = shard.DeleteObjectBatch(ctx, uuids, deletionTime, dryRun)
+						if !dryRun {
+							i.recordDeletions(shard, objs)
+						}
 						return nil
 					},
 					func() error {
@@ -4564,6 +5437,9 @@ func (i *Index) IncomingDeleteObjectBatch(ctx context.Context, shardName string,
 	var res objects.BatchSimpleObjects
 	if err := i.withShardForWrite(ctx, shardName, func(shard shardWriter) error {
 		res = shard.DeleteObjectBatch(ctx, uuids, deletionTime, dryRun)
+		if !dryRun {
+			i.recordDeletions(shard, res)
+		}
 		return nil
 	}); err != nil {
 		return objects.BatchSimpleObjects{
@@ -4625,6 +5501,17 @@ func (i *Index) GetVectorIndexConfigs() map[string]schemaConfig.VectorIndexConfi
 	}
 
 	return configs
+}
+
+// vectorIndexConfig is one entry of GetVectorIndexConfigs without the copy, nil if unknown.
+func (i *Index) vectorIndexConfig(targetVector string) schemaConfig.VectorIndexConfig {
+	i.vectorIndexUserConfigLock.Lock()
+	defer i.vectorIndexUserConfigLock.Unlock()
+
+	if targetVector == "" {
+		return i.vectorIndexUserConfig
+	}
+	return i.vectorIndexUserConfigs[targetVector]
 }
 
 // getTargetVectorIndexConfigs snapshots the named target-vector configs, without
@@ -4751,22 +5638,26 @@ func (i *Index) DebugRepairIndex(ctx context.Context, shardName, targetVector st
 	return nil
 }
 
+// tenantDirExists reports whether the tenant holds data on disk; an empty folder is a lazy registration that never loaded.
 func (i *Index) tenantDirExists(tenantName string) (bool, error) {
-	tenantPath := shardPath(i.path(), tenantName)
-	if _, err := os.Stat(tenantPath); err != nil {
-		// when inactive tenant is not populated, its directory does not exist yet
+	entries, err := os.ReadDir(shardPath(i.path(), tenantName))
+	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return false, err
 		}
 		return false, nil
 	}
-	return true, nil
+	return len(entries) > 0, nil
 }
 
-func (i *Index) buildReadRoutingPlan(cl routerTypes.ConsistencyLevel, tenantName string) (routerTypes.ReadRoutingPlan, error) {
+// buildReadRoutingPlan resolves the index's read plan at ONE, whatever level the
+// request asks for. Callers read only the plan's shards and replicas, never its
+// required answers, so a QUORUM or ALL search with most replicas unreachable still
+// runs. The plan still fails when a shard has no reachable replica.
+func (i *Index) buildReadRoutingPlan(tenantName string) (routerTypes.ReadRoutingPlan, error) {
 	planOptions := routerTypes.RoutingPlanBuildOptions{
 		Tenant:                tenantName,
-		ConsistencyLevel:      cl,
+		ConsistencyLevel:      routerTypes.ConsistencyLevelOne,
 		AllowTenantActivation: true,
 	}
 	readPlan, err := i.router.BuildReadRoutingPlan(planOptions)
@@ -4812,7 +5703,31 @@ func (i *Index) enterRead() error {
 	return nil
 }
 
+// tryEnterRead is enterRead that refuses instead of waiting when closeLock is held for writing.
+func (i *Index) tryEnterRead() bool {
+	if !i.closeLock.TryRLock() {
+		return false
+	}
+	defer i.closeLock.RUnlock()
+
+	if i.closed {
+		return false
+	}
+	i.inflight.Add(1)
+	return true
+}
+
 func (i *Index) exitRead() { i.inflight.Done() }
+
+// refuseIfClosed returns errAlreadyShutdown once closed, without enterRead, so a close never waits on peer calls.
+func (i *Index) refuseIfClosed() error {
+	i.closeLock.RLock()
+	defer i.closeLock.RUnlock()
+	if i.closed {
+		return errAlreadyShutdown
+	}
+	return nil
+}
 
 // beginClose closes the index and drains in-flight readers. It returns holding
 // no lock: teardown must not exclude readers, or a peer's RPC handler blocks
@@ -4830,6 +5745,12 @@ func (i *Index) beginClose() error {
 	defer lsmkv.GlobalBucketRegistry.RemoveByPrefixes(i.path())
 	i.closingCancel()
 	i.closeLock.Unlock()
+
+	// No put can follow: create re-checks i.closed under closeLock.
+	if i.asyncReplicationScheduler != nil {
+		i.asyncReplicationScheduler.deregisterUnloadedCheckpoints(&i.unloadedCheckpoints)
+	}
+	i.unloadedCheckpoints.clearAll()
 
 	i.inflight.Wait()
 	return nil

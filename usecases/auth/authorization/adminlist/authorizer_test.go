@@ -473,3 +473,73 @@ func Test_AdminList_DenialKeepsReadOnlyGroup(t *testing.T) {
 		})
 	}
 }
+
+// TestAdminList_AuthorizeAndRequireActiveNamespace pins that the method still
+// authorizes when it skips the namespace check.
+func TestAdminList_AuthorizeAndRequireActiveNamespace(t *testing.T) {
+	tests := []struct {
+		name        string
+		username    string
+		wantAllowed bool
+	}{
+		{name: "an admin is allowed", username: "johndoe", wantAllowed: true},
+		{name: "a non-admin is forbidden", username: "janedoe"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			authorizer := New(Config{Enabled: true, Users: []string{"johndoe"}})
+
+			err := authorizer.AuthorizeAndRequireActiveNamespace(context.Background(),
+				&models.Principal{Username: tt.username}, "R", "alpha:Movies", "things")
+
+			if tt.wantAllowed {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.True(t, errors.As(err, &authZErrors.Forbidden{}))
+		})
+	}
+}
+
+func TestAuthorizeBlankEntries(t *testing.T) {
+	cfg := Config{
+		Enabled:        true,
+		Users:          []string{"alice", "", " "},
+		ReadOnlyUsers:  []string{"bob", "", " "},
+		Groups:         []string{"admins", "", " "},
+		ReadOnlyGroups: []string{"readers", "", " "},
+	}
+
+	tests := []struct {
+		name      string
+		principal *models.Principal
+		wantRead  bool
+		wantWrite bool
+	}{
+		{name: "empty username", principal: &models.Principal{Username: ""}},
+		{name: "whitespace username", principal: &models.Principal{Username: " "}},
+		{name: "empty group", principal: &models.Principal{Username: "carol", Groups: []string{"staff", ""}}},
+		{name: "whitespace group", principal: &models.Principal{Username: "carol", Groups: []string{" "}}},
+		{name: "nil principal", principal: nil},
+		{name: "admin user", principal: &models.Principal{Username: "alice"}, wantRead: true, wantWrite: true},
+		{name: "read-only user", principal: &models.Principal{Username: "bob"}, wantRead: true},
+		{name: "admin group next to an empty one", principal: &models.Principal{Username: "carol", Groups: []string{"", "admins"}}, wantRead: true, wantWrite: true},
+		{name: "read-only group next to an empty one", principal: &models.Principal{Username: "carol", Groups: []string{"", "readers"}}, wantRead: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			authorizer := New(cfg)
+			for verb, want := range map[string]bool{"R": tt.wantRead, "C": tt.wantWrite} {
+				err := authorizer.Authorize(context.Background(), tt.principal, verb, "things")
+				if want {
+					assert.NoError(t, err, verb)
+					continue
+				}
+				assert.ErrorAs(t, err, &authZErrors.Forbidden{}, verb)
+			}
+		})
+	}
+}

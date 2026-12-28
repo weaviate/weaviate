@@ -42,7 +42,7 @@ func newLockTestMigrator(t *testing.T, reachIndex bool) *Migrator {
 	t.Helper()
 
 	idx, _ := newDropTestIndex(t)
-	idx.schemaReader = &fakeSchemaGetter{}
+	idx.leaderSchema = &fakeSchemaGetter{}
 
 	var shards []string
 	owner := []string{lockTestNode}
@@ -65,7 +65,7 @@ func newLockTestMigrator(t *testing.T, reachIndex bool) *Migrator {
 		}).Maybe()
 	reader.EXPECT().ShardReplicas(lockTestClass, mock.Anything).
 		Return([]string{lockTestNode}, nil).Maybe()
-	idx.schemaReader = reader
+	idx.schemaReader = &testSchemaReads{SchemaReader: reader, schema: &fakeSchemaGetter{}}
 
 	shardStatus := make(map[string]map[string]string, len(shards))
 	for _, shard := range shards {
@@ -82,6 +82,7 @@ func newLockTestMigrator(t *testing.T, reachIndex bool) *Migrator {
 		lockTestClass,
 		idx.leaderSchema,
 		idx.schemaReader,
+		nil,
 		nodeResolver,
 		&FakeRemoteClient{shardStatus: shardStatus},
 	)
@@ -130,7 +131,7 @@ func TestMigratorWorkRefusesClosedIndex(t *testing.T) {
 	for name, op := range migratorOpsWithoutClassLock(true) {
 		t.Run(name, func(t *testing.T) {
 			m := newLockTestMigrator(t, true)
-			idx := m.db.GetIndex(lockTestClass)
+			idx := m.db.GetIndex(context.Background(), lockTestClass)
 
 			idx.closeLock.Lock()
 			idx.closed = true
@@ -145,7 +146,7 @@ func TestMigratorWorkRefusesClosedIndex(t *testing.T) {
 // while the HOT branch reacquired it via LoadLocalShard.
 func TestUpdateTenantsSurvivesCloseLockWriterDuringHotActivation(t *testing.T) {
 	m := newLockTestMigrator(t, true)
-	idx := m.db.GetIndex(lockTestClass)
+	idx := m.db.GetIndex(context.Background(), lockTestClass)
 
 	// Already loaded, so LoadLocalShard returns right after its closeLock
 	// acquisition instead of initialising against this stub index.

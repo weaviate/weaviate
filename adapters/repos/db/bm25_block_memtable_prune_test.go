@@ -184,7 +184,7 @@ func setupSingleTextClass(t *testing.T, repo *DB, schemaGetter *fakeSchemaGetter
 	migrator := NewMigrator(repo, logger, "node1")
 	migrator.AddClass(context.Background(), class)
 
-	idx := repo.GetIndex(schema.ClassName(className))
+	idx := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, idx)
 	var shard ShardLike
 	require.NoError(t, idx.ForEachShard(func(_ string, s ShardLike) error {
@@ -226,9 +226,7 @@ func newBM25BlockTestRepo(t *testing.T, logger logrus.FieldLogger) (*DB, *fakeSc
 	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, nil, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetLeaderSchema(schemaGetter)
-
-	repo.SetTenantActivator(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(context.TODO()))
 	return repo, schemaGetter
 }

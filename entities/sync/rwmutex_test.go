@@ -333,6 +333,52 @@ func TestReadPreferringRWMutex(t *testing.T) {
 		assertRUnlocked(t, mutex)
 	})
 
+	t.Run("lock within", func(t *testing.T) {
+		for _, tc := range []struct {
+			name           string
+			maxWait        time.Duration
+			readersBlocked bool
+		}{
+			{name: "lets readers in before maxWait", maxWait: time.Hour, readersBlocked: false},
+			{name: "blocks readers after maxWait", maxWait: time.Millisecond, readersBlocked: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				mutex := NewReadPreferringRWMutex()
+				mutex.RLock()
+
+				locked := make(chan struct{})
+				go func() {
+					mutex.LockWithin(tc.maxWait)
+					close(locked)
+				}()
+
+				readerBlocked := func() bool {
+					if mutex.TryRLock() {
+						mutex.RUnlock()
+						return false
+					}
+					return true
+				}
+				if tc.readersBlocked {
+					assert.Eventually(t, readerBlocked, time.Second, time.Millisecond)
+				} else {
+					assert.Never(t, readerBlocked, 50*time.Millisecond, time.Millisecond)
+				}
+
+				mutex.RUnlock()
+				select {
+				case <-locked:
+				case <-time.After(5 * time.Second):
+					t.Fatal("LockWithin did not take the lock once the reader left")
+				}
+				assertLocked(t, mutex)
+				mutex.Unlock()
+				assertUnlocked(t, mutex)
+				assertRUnlocked(t, mutex)
+			})
+		}
+	})
+
 	t.Run("parallel acquire read lock waiting for write lock", func(t *testing.T) {
 		count := 5
 

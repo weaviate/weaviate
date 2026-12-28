@@ -21,6 +21,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/multitenancy"
 	"github.com/weaviate/weaviate/cluster/schema/leader"
 	"github.com/weaviate/weaviate/cluster/schema/local"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/objects"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
@@ -118,6 +119,7 @@ func Test_SingleTenantValidator(t *testing.T) {
 				require.Error(t, err)
 				var multiTenancyErr objects.ErrMultiTenancy
 				require.ErrorAs(t, err, &multiTenancyErr)
+				require.ErrorIs(t, err, enterrors.ErrTenantForNonMultiTenantClass)
 				require.Contains(t, err.Error(), "multi-tenancy disabled")
 			} else {
 				require.NoError(t, err)

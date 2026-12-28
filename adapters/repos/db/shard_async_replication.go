@@ -918,14 +918,19 @@ func (s *Shard) waitForMinimalHashTreeInitialization(ctx context.Context) error 
 
 // mayStopAsyncReplication cancels async replication, deregisters the shard, and drains (bounded).
 // With capture it returns the tree for the caller to persist only AFTER the store is durable: a .ht is trusted verbatim, so it must never over-represent the store.
-func (s *Shard) mayStopAsyncReplication(capture bool) hashtree.AggregatedHashTree {
-	s.asyncReplicationRWMux.Lock()
-
+func (s *Shard) mayStopAsyncReplication(capture bool) (capturedHT hashtree.AggregatedHashTree) {
 	// A nil tree (async off, or a rebuild's disable→enable window) still requires
 	// the Deregister + drain below: an in-flight cycle from before the disable may
 	// be unwinding, and skipping the drain would let store teardown race it.
-	var capturedHT hashtree.AggregatedHashTree
-	if s.hashtree != nil {
+	// Deferred so a panic in the stop below still deregisters and drains, after the unlock.
+	defer func() { capturedHT = s.deregisterAndDrainAsyncReplication(capturedHT) }()
+	// Unlocked in a defer: a panic must not leave the lock held for the drop of the torn shard.
+	func() {
+		s.asyncReplicationRWMux.Lock()
+		defer s.asyncReplicationRWMux.Unlock()
+		if s.hashtree == nil {
+			return
+		}
 		s.asyncReplicationCancelFunc()
 
 		// Capture before clearing state; the caller persists outside any lock.
@@ -936,14 +941,17 @@ func (s *Shard) mayStopAsyncReplication(capture bool) hashtree.AggregatedHashTre
 		s.hashtree = nil
 		s.hashtreeFullyInitialized = false
 		s.clearAsyncCheckpointLocked()
-	}
+	}()
 
-	s.asyncReplicationRWMux.Unlock()
+	return capturedHT
+}
 
+// deregisterAndDrainAsyncReplication returns capturedHT, or nil when a worker outlives the drain.
+func (s *Shard) deregisterAndDrainAsyncReplication(capturedHT hashtree.AggregatedHashTree) hashtree.AggregatedHashTree {
 	// Deregister then drain: the bounded drain is the happens-before that no worker touches shard resources after this returns.
 	if s.index.asyncReplicationScheduler != nil {
 		if err := s.index.asyncReplicationScheduler.Deregister(s); err != nil {
-			s.index.logger.WithField("action", "async_replication").Error(err)
+			s.index.logger.WithField("action", "async_replication").Errorf("deregister from the async replication scheduler: %v", err)
 		}
 	}
 
@@ -958,6 +966,9 @@ func (s *Shard) mayStopAsyncReplication(capture bool) hashtree.AggregatedHashTre
 	case <-drained:
 	case <-drainTimer.C:
 		// A surviving worker can still write; a snapshot missing those writes must not be published.
+		if capturedHT != nil {
+			s.report.Load().Shards().HashtreeDumpSkipped()
+		}
 		capturedHT = nil
 		lateLog := s.index.logger.
 			WithField("action", "async_replication").
@@ -1375,31 +1386,36 @@ func (g *dumpPublishGate) cancel() bool {
 }
 
 // dumpHashTreeWithTimeout caps the dump; on timeout the gate guarantees the late writer can never publish.
-func (s *Shard) dumpHashTreeWithTimeout(ht hashtree.AggregatedHashTree, timeout time.Duration) {
+func (s *Shard) dumpHashTreeWithTimeout(ht hashtree.AggregatedHashTree, timeout time.Duration) (published bool) {
 	gate := &dumpPublishGate{}
 	done := make(chan struct{})
+	var dumpErr error
 	enterrors.GoWrapper(func() {
 		defer close(done)
-		if err := s.dumpGatedHashTreeOf(ht, gate); err != nil && !errors.Is(err, errHashtreeDumpCancelled) {
+		dumpErr = s.dumpGatedHashTreeOf(ht, gate)
+		if dumpErr != nil && !errors.Is(dumpErr, errHashtreeDumpCancelled) {
 			s.index.logger.
 				WithField("action", "async_replication").
 				WithField("class_name", s.class.Class).
 				WithField("shard_name", s.name).
-				Errorf("store hashtree failed: %v", err)
+				Errorf("store hashtree failed: %v", dumpErr)
 		}
 	}, s.index.logger)
 	dumpTimer := time.NewTimer(timeout)
 	defer dumpTimer.Stop()
 	select {
 	case <-done:
+		return dumpErr == nil
 	case <-dumpTimer.C:
-		if gate.cancel() {
-			s.index.logger.
-				WithField("action", "async_replication").
-				WithField("class_name", s.class.Class).
-				WithField("shard_name", s.name).
-				Warnf("hashtree dump timed out after %s; skipping — tree will be rebuilt on next startup", timeout)
+		if !gate.cancel() {
+			return true
 		}
+		s.index.logger.
+			WithField("action", "async_replication").
+			WithField("class_name", s.class.Class).
+			WithField("shard_name", s.name).
+			Warnf("hashtree dump timed out after %s; skipping — tree will be rebuilt on next startup", timeout)
+		return false
 	}
 }
 
@@ -1589,6 +1605,8 @@ func (s *Shard) CreateAsyncCheckpoint(ctx context.Context, cutoffMs int64, creat
 		return errAsyncReplicationNotActive
 	}
 
+	// An expired checkpoint must not reject a newer backup's create as stale.
+	s.expireAsyncCheckpointLocked(time.Now())
 	if s.asyncCheckpointHashtree != nil && !createdAt.After(s.asyncCheckpointCreatedAt) {
 		s.metrics.IncAsyncCheckpointCreateFailureCount()
 		return errAsyncCheckpointStale
@@ -1628,17 +1646,23 @@ func (s *Shard) DeleteAsyncCheckpoint(ctx context.Context) error {
 	}
 	s.asyncReplicationRWMux.Lock()
 	defer s.asyncReplicationRWMux.Unlock()
-	if s.asyncCheckpointHashtree == nil {
+	if s.asyncCheckpointHashtree == nil || s.expireAsyncCheckpointLocked(time.Now()) {
 		return nil
 	}
 	s.metrics.IncAsyncCheckpointDeleteCount()
-	s.clearAsyncCheckpointLocked()
+	s.dropAsyncCheckpointLocked()
 	return nil
 }
 
-// clearAsyncCheckpointLocked requires asyncReplicationRWMux held for writing.
-// Shared by DeleteAsyncCheckpoint and the stop/disable cleanup paths.
+// clearAsyncCheckpointLocked requires asyncReplicationRWMux held for writing; the stop/disable paths use it, and an outlived checkpoint still counts as expired.
 func (s *Shard) clearAsyncCheckpointLocked() {
+	if !s.expireAsyncCheckpointLocked(time.Now()) {
+		s.dropAsyncCheckpointLocked()
+	}
+}
+
+// dropAsyncCheckpointLocked requires asyncReplicationRWMux held for writing.
+func (s *Shard) dropAsyncCheckpointLocked() {
 	if s.asyncCheckpointHashtree != nil {
 		s.metrics.ObserveAsyncCheckpointLifetime(time.Since(s.asyncCheckpointActivatedAt))
 		s.metrics.DecAsyncCheckpointActive()
@@ -1649,12 +1673,40 @@ func (s *Shard) clearAsyncCheckpointLocked() {
 	s.asyncCheckpointActivatedAt = time.Time{}
 }
 
+// expireAsyncCheckpoint clears a checkpoint nobody deleted within replica.AsyncCheckpointMaxLifetime, e.g. after its coordinator crashed mid-planning.
+func (s *Shard) expireAsyncCheckpoint(now time.Time) bool {
+	s.asyncReplicationRWMux.RLock()
+	expired := s.asyncCheckpointExpiredLocked(now)
+	s.asyncReplicationRWMux.RUnlock()
+	if !expired {
+		return false
+	}
+	s.asyncReplicationRWMux.Lock()
+	defer s.asyncReplicationRWMux.Unlock()
+	return s.expireAsyncCheckpointLocked(now)
+}
+
+// expireAsyncCheckpointLocked requires asyncReplicationRWMux held for writing.
+func (s *Shard) expireAsyncCheckpointLocked(now time.Time) bool {
+	if !s.asyncCheckpointExpiredLocked(now) {
+		return false
+	}
+	s.metrics.IncAsyncCheckpointExpiredCount()
+	s.dropAsyncCheckpointLocked()
+	return true
+}
+
+// asyncCheckpointExpiredLocked requires asyncReplicationRWMux held.
+func (s *Shard) asyncCheckpointExpiredLocked(now time.Time) bool {
+	return s.asyncCheckpointHashtree != nil && now.Sub(s.asyncCheckpointActivatedAt) > replica.AsyncCheckpointMaxLifetime
+}
+
 // AsyncCheckpointRoot does not consult ctx: folding cancellation into ok=false would
 // let callers misread a cancelled context as an inactive checkpoint.
 func (s *Shard) AsyncCheckpointRoot(ctx context.Context) (root hashtree.Digest, cutoffMs int64, createdAt time.Time, ok bool) {
 	s.asyncReplicationRWMux.RLock()
 	defer s.asyncReplicationRWMux.RUnlock()
-	if s.asyncCheckpointHashtree == nil {
+	if s.asyncCheckpointHashtree == nil || s.asyncCheckpointExpiredLocked(time.Now()) {
 		return hashtree.Digest{}, 0, time.Time{}, false
 	}
 	return s.asyncCheckpointHashtree.Root(), s.asyncCheckpointCutoff, s.asyncCheckpointCreatedAt, true
@@ -1696,10 +1748,11 @@ func (s *Shard) runHashbeatCycle(ctx context.Context, config AsyncReplicationCon
 		return len(s.targetNodeOverrides)
 	}()
 
-	if (!s.index.AsyncReplicationEnabledForShard(s.name) && targetNodeOverridesLen == 0) || s.index.maintenanceModeEnabled() {
+	blockedByMaintenance := s.index.asyncReplicationBlockedByMaintenance()
+	if (!s.index.AsyncReplicationEnabledForShard(s.name) && targetNodeOverridesLen == 0) || blockedByMaintenance {
 		// skip hashbeat iteration when async replication is disabled and no target node overrides are set
-		// or maintenance mode is enabled for localhost
-		if s.index.maintenanceModeEnabled() {
+		// or maintenance mode is enabled for localhost without the async-replication-in-maintenance flag
+		if blockedByMaintenance {
 			if time.Since(time.Unix(s.asyncRepLastLog.Load(), 0)) >= config.loggingFrequency {
 				s.asyncRepLastLog.Store(time.Now().Unix())
 				s.index.logger.

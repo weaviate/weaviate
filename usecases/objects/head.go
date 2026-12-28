@@ -28,15 +28,18 @@ func (m *Manager) HeadObject(ctx context.Context, principal *models.Principal, c
 ) (bool, *Error) {
 	className, _, err := m.resolveNS(principal, className)
 	if err != nil {
-		return false, &Error{err.Error(), StatusUnprocessableEntity, err}
+		return false, forbiddenOrUnprocessable(err)
 	}
-	if err := m.authorizer.Authorize(ctx, principal, authorization.READ, authorization.Objects(className, tenant)); err != nil {
-		return false, &Error{err.Error(), StatusForbidden, err}
+	if err := m.authorizer.AuthorizeAndRequireActiveNamespace(ctx, principal, authorization.READ, className, authorization.Objects(className, tenant)); err != nil {
+		return false, forbiddenOrUnprocessable(err)
 	}
 
 	m.metrics.HeadObjectInc()
 	defer m.metrics.HeadObjectDec()
 
+	if m.checkExactClass(className) != nil {
+		return false, nil
+	}
 	ok, err := m.vectorRepo.Exists(ctx, className, id, repl, tenant)
 	if err != nil {
 		switch {

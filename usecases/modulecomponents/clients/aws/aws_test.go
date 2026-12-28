@@ -13,6 +13,10 @@ package aws
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +24,8 @@ import (
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
 
 func TestClient(t *testing.T) {
@@ -115,4 +121,56 @@ func TestCreateAmazonTitanBody(t *testing.T) {
 func nullLogger() logrus.FieldLogger {
 	l, _ := test.NewNullLogger()
 	return l
+}
+
+func TestVectorizeRefusesInvalidRegion(t *testing.T) {
+	tests := []struct {
+		name            string
+		envCredentials  bool
+		headers         map[string]string
+		region          string
+		wantRefused     bool
+		wantRequestSent bool
+	}{
+		{
+			name:        "header credentials with an invalid region",
+			headers:     map[string]string{"X-Aws-Access-Key": "caller-access", "X-Aws-Secret-Key": "caller-secret"},
+			region:      "attacker.example/",
+			wantRefused: true,
+		},
+		{
+			name:            "env credentials with a valid region",
+			envCredentials:  true,
+			region:          "us-east-1",
+			wantRequestSent: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`[[0.1, 0.2]]`))
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+			c := New("", "", "", 5*time.Second, nullLogger())
+			if tt.envCredentials {
+				c = New("server-access", "server-secret", "", 5*time.Second, nullLogger())
+			}
+
+			_, err := c.Vectorize(credentialtest.Context(tt.headers), []string{"text"},
+				Settings{Service: Sagemaker, Region: tt.region, Endpoint: "e"})
+
+			var precondition enterrors.ErrModulePrecondition
+			assert.Equal(t, tt.wantRefused, errors.As(err, &precondition), "err: %v", err)
+			if tt.wantRequestSent {
+				require.NoError(t, err)
+				assert.Equal(t, int32(1), requests.Load())
+			} else {
+				assert.Zero(t, requests.Load(), "no request may leave Weaviate")
+			}
+		})
+	}
 }

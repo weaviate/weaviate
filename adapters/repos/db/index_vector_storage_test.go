@@ -34,7 +34,6 @@ import (
 	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/cluster/schema/leader"
 	"github.com/weaviate/weaviate/cluster/schema/local"
-	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/diskio"
 	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/models"
@@ -170,12 +169,6 @@ func TestIndex_CalculateUnloadedVectorsMetrics(t *testing.T) {
 			}
 
 			// Create fake schema
-			fakeSchema := schema.Schema{
-				Objects: &models.Schema{
-					Classes: []*models.Class{class},
-				},
-			}
-
 			// Create scheduler
 			scheduler := queue.NewScheduler(queue.SchedulerOptions{
 				Logger:  logger,
@@ -191,11 +184,9 @@ func TestIndex_CalculateUnloadedVectorsMetrics(t *testing.T) {
 			mockSchemaReader.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: []*models.Class{class}}).Maybe()
 
 			// Create mock schema getter
-			mockSchema := local.NewMockSchemaReader(t)
 			mockSchemaLeader := leader.NewMockSchema(t)
-			mockSchema.EXPECT().ReadOnlySchema().Maybe().Return(*fakeSchema.Objects)
-			mockSchema.EXPECT().ReadOnlyClass(tt.className).Maybe().Return(class)
-			mockSchema.EXPECT().ShardFromUUID("TestClass", mock.Anything).Return(tt.shardName).Maybe()
+			mockSchemaReader.EXPECT().ReadOnlyClass(tt.className).Maybe().Return(class)
+			mockSchemaReader.EXPECT().ShardFromUUID("TestClass", mock.Anything).Return(tt.shardName).Maybe()
 			// Add ShardOwner expectation for all test cases
 			mockSchemaLeader.EXPECT().ShardOwnerFromLeader(tt.className, tt.shardName).Maybe().Return("test-node", uint64(0), nil)
 
@@ -226,7 +217,7 @@ func TestIndex_CalculateUnloadedVectorsMetrics(t *testing.T) {
 				Return(types.WriteReplicaSet{
 					Replicas: []types.Replica{{NodeName: "test-node", ShardName: tt.shardName, HostAddr: "10.14.57.56"}},
 				}, nil).Maybe()
-			shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchema, nil)
+			shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaReader, nil)
 			index, err := NewIndex(ctx, nil, IndexConfig{
 				NodeName:              "test-node",
 				RootPath:              dirName,
@@ -323,13 +314,13 @@ func TestIndex_CalculateUnloadedVectorsMetrics(t *testing.T) {
 
 				// the caller looks these up by target vector name
 				require.Contains(t, dimensionalities, targetVector)
-				assert.Equal(t, tt.objectCount, dimensionalities[targetVector].Count)
-				assert.Equal(t, tt.vectorDimensions, dimensionalities[targetVector].Dimensions)
+				assert.Equal(t, tt.objectCount, dimensionalities[targetVector].TotalCount())
+				assert.Equal(t, tt.vectorDimensions, dimensionalities[targetVector].SmallestDimensions())
 				if targetVector != "" {
 					// the legacy index is iterated too and keeps its own entry
 					require.Contains(t, dimensionalities, "")
-					assert.Equal(t, 0, dimensionalities[""].Count)
-					assert.Equal(t, 0, dimensionalities[""].Dimensions)
+					assert.Equal(t, 0, dimensionalities[""].TotalCount())
+					assert.Equal(t, 0, dimensionalities[""].SmallestDimensions())
 				}
 
 				// For PQ compression, we need to account for the actual compression ratio
@@ -395,8 +386,8 @@ func TestIndex_CalculateUnloadedVectorsMetrics(t *testing.T) {
 
 				// an index with no vectors written yet still gets an entry
 				require.Contains(t, dimensionalities, "")
-				assert.Equal(t, 0, dimensionalities[""].Count)
-				assert.Equal(t, 0, dimensionalities[""].Dimensions)
+				assert.Equal(t, 0, dimensionalities[""].TotalCount())
+				assert.Equal(t, 0, dimensionalities[""].SmallestDimensions())
 
 				// Release the shard (this will flush all data to disk)
 				release()
@@ -415,7 +406,7 @@ func TestIndex_CalculateUnloadedVectorsMetrics(t *testing.T) {
 			}
 
 			// Verify all mock expectations were met
-			mockSchema.AssertExpectations(t)
+			mockSchemaReader.AssertExpectations(t)
 		})
 	}
 }
@@ -506,12 +497,6 @@ func TestIndex_CalculateUnloadedDimensionsUsage(t *testing.T) {
 			}
 
 			// Create fake schema
-			fakeSchema := schema.Schema{
-				Objects: &models.Schema{
-					Classes: []*models.Class{class},
-				},
-			}
-
 			// Create scheduler
 			scheduler := queue.NewScheduler(queue.SchedulerOptions{
 				Logger:  logger,
@@ -527,10 +512,8 @@ func TestIndex_CalculateUnloadedDimensionsUsage(t *testing.T) {
 			mockSchemaReader.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: []*models.Class{class}}).Maybe()
 
 			// Create mock schema getter
-			mockSchema := local.NewMockSchemaReader(t)
-			mockSchema.EXPECT().ReadOnlySchema().Maybe().Return(*fakeSchema.Objects)
-			mockSchema.EXPECT().ReadOnlyClass(tt.className).Maybe().Return(class)
-			mockSchema.EXPECT().ShardFromUUID("TestClass", mock.Anything).Return("test-shard").Maybe()
+			mockSchemaReader.EXPECT().ReadOnlyClass(tt.className).Maybe().Return(class)
+			mockSchemaReader.EXPECT().ShardFromUUID("TestClass", mock.Anything).Return("test-shard").Maybe()
 
 			// Create index with named vector config
 			vectorConfigs := map[string]schemaConfig.VectorIndexConfig{
@@ -543,7 +526,7 @@ func TestIndex_CalculateUnloadedDimensionsUsage(t *testing.T) {
 				Return(types.WriteReplicaSet{
 					Replicas: []types.Replica{{NodeName: "test-node", ShardName: tt.shardName, HostAddr: "10.14.57.56"}},
 				}, nil).Maybe()
-			shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchema, nil)
+			shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaReader, nil)
 			index, err := NewIndex(ctx, nil, IndexConfig{
 				NodeName:              "test-node",
 				EnableLazyLoadShards:  true,
@@ -619,11 +602,11 @@ func TestIndex_CalculateUnloadedDimensionsUsage(t *testing.T) {
 				loaded, _, err := lazyShard.loadIfCold(ctx)
 				require.NoError(t, err)
 
-				dimensionality, err := loaded.DimensionsUsage(ctx, tt.targetVector, 0)
+				dimensionality, err := loaded.DimensionsUsage(ctx, tt.targetVector, shardusage.ScanOpts{})
 				require.NoError(t, err)
 
-				assert.Equal(t, tt.expectedCount, dimensionality.Raw.Count)
-				assert.Equal(t, tt.expectedDims, dimensionality.Raw.Dimensions)
+				assert.Equal(t, tt.expectedCount, dimensionality.TotalCount())
+				assert.Equal(t, tt.expectedDims, dimensionality.SmallestDimensions())
 
 				// Release the shard (this will flush all data to disk)
 				release()
@@ -650,11 +633,11 @@ func TestIndex_CalculateUnloadedDimensionsUsage(t *testing.T) {
 				loaded, _, err := lazyShard.loadIfCold(ctx)
 				require.NoError(t, err)
 
-				dimensionality, err := loaded.DimensionsUsage(ctx, tt.targetVector, 0)
+				dimensionality, err := loaded.DimensionsUsage(ctx, tt.targetVector, shardusage.ScanOpts{})
 				require.NoError(t, err)
 
-				assert.Equal(t, tt.expectedCount, dimensionality.Raw.Count)
-				assert.Equal(t, tt.expectedDims, dimensionality.Raw.Dimensions)
+				assert.Equal(t, tt.expectedCount, dimensionality.TotalCount())
+				assert.Equal(t, tt.expectedDims, dimensionality.SmallestDimensions())
 
 				// Release the shard (this will flush all data to disk)
 				release()
@@ -672,7 +655,7 @@ func TestIndex_CalculateUnloadedDimensionsUsage(t *testing.T) {
 			}
 
 			// Verify all mock expectations were met
-			mockSchema.AssertExpectations(t)
+			mockSchemaReader.AssertExpectations(t)
 		})
 	}
 }
@@ -706,12 +689,6 @@ func TestIndex_VectorStorageSize_ActiveVsUnloaded(t *testing.T) {
 	}
 
 	// Create fake schema
-	fakeSchema := schema.Schema{
-		Objects: &models.Schema{
-			Classes: []*models.Class{class},
-		},
-	}
-
 	// Create sharding state
 	shardState := &sharding.State{
 		Physical: map[string]sharding.Physical{
@@ -745,10 +722,8 @@ func TestIndex_VectorStorageSize_ActiveVsUnloaded(t *testing.T) {
 	mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
 
 	// Create mock schema getter
-	mockSchema := local.NewMockSchemaReader(t)
 	mockSchemaTen := schemaUC.NewMockTenantActivator(t)
-	mockSchema.EXPECT().ReadOnlySchema().Maybe().Return(*fakeSchema.Objects)
-	mockSchema.EXPECT().ReadOnlyClass(className).Maybe().Return(class)
+	mockSchemaReader.EXPECT().ReadOnlyClass(className).Maybe().Return(class)
 	mockSchemaTen.EXPECT().TenantsShardsStatusWithActivation(ctx, className, tenantNamePopulated).Maybe().
 		Return(map[string]string{tenantNamePopulated: models.TenantActivityStatusHOT}, uint64(0), nil)
 
@@ -757,7 +732,7 @@ func TestIndex_VectorStorageSize_ActiveVsUnloaded(t *testing.T) {
 		Return(types.WriteReplicaSet{
 			Replicas: []types.Replica{{NodeName: "test-node", ShardName: tenantNamePopulated, HostAddr: "10.14.57.56"}},
 		}, nil).Maybe()
-	shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchema, mockSchemaTen)
+	shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaReader, mockSchemaTen)
 	// Seed a non-zero counter so the populated tenant reads as non-empty and is
 	// loaded as a raw *Shard (not deferred as an empty tenant).
 	seedShardObjectCounter(t, dirName, className, tenantNamePopulated)
@@ -841,8 +816,8 @@ func TestIndex_VectorStorageSize_ActiveVsUnloaded(t *testing.T) {
 	// Test that active calculations are correct
 	expectedSize := int64(objectCount*vectorDimensions*4) + int64(commitLogSize)
 	assert.Equal(t, expectedSize, activeVectorStorageSize, "Active vector storage size should be close to expected")
-	assert.Equal(t, objectCount, dimensionality.Count, "Active shard object count should match")
-	assert.Equal(t, vectorDimensions, dimensionality.Dimensions, "Active shard dimensions should match")
+	assert.Equal(t, objectCount, dimensionality.TotalCount(), "Active shard object count should match")
+	assert.Equal(t, vectorDimensions, dimensionality.SmallestDimensions(), "Active shard dimensions should match")
 	assert.Equal(t, objectCount, activeObjectCount, "Active object count should match")
 
 	// the dimensionalities read once per sweep reach the usage report unchanged
@@ -865,10 +840,10 @@ func TestIndex_VectorStorageSize_ActiveVsUnloaded(t *testing.T) {
 	// from the captured map, and has to be read on demand instead
 	dimensionalitySources := []struct {
 		name             string
-		dimensionalities map[string]usagetypes.Dimensionality
+		dimensionalities map[string]shardusage.DimensionsScan
 	}{
 		{name: "captured by the sweep", dimensionalities: dimensionalities},
-		{name: "read on demand", dimensionalities: map[string]usagetypes.Dimensionality{}},
+		{name: "read on demand", dimensionalities: map[string]shardusage.DimensionsScan{}},
 	}
 	for _, tt := range dimensionalitySources {
 		t.Run(tt.name, func(t *testing.T) {
@@ -958,7 +933,7 @@ func TestIndex_VectorStorageSize_ActiveVsUnloaded(t *testing.T) {
 	require.NoError(t, err)
 
 	// Verify all mock expectations were met
-	mockSchema.AssertExpectations(t)
+	mockSchemaReader.AssertExpectations(t)
 }
 
 // requireUnloadedUsage checks the from-disk calculations that serve a shard's
@@ -966,11 +941,11 @@ func TestIndex_VectorStorageSize_ActiveVsUnloaded(t *testing.T) {
 func requireUnloadedUsage(t *testing.T, ctx context.Context, index *Index, shardName, targetVector string, wantCount, wantDims int) int64 {
 	t.Helper()
 
-	scans, err := shardusage.CalculateUnloadedDimensionsUsageAll(ctx, index.logger, index.path(), shardName, map[string]int{targetVector: 0})
+	scans, err := shardusage.CalculateUnloadedDimensionsUsageAll(ctx, index.logger, index.path(), shardName, map[string]shardusage.ScanOpts{targetVector: {}})
 	require.NoError(t, err)
 	require.Contains(t, scans, targetVector)
-	assert.Equal(t, wantCount, scans[targetVector].Raw.Count)
-	assert.Equal(t, wantDims, scans[targetVector].Raw.Dimensions)
+	assert.Equal(t, wantCount, scans[targetVector].TotalCount())
+	assert.Equal(t, wantDims, scans[targetVector].SmallestDimensions())
 
 	lsmPath := shardPathLSM(index.path(), shardName)
 	directories, err := diskio.GetSubdirNames(lsmPath)

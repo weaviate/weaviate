@@ -153,17 +153,16 @@ func TestIndex_ObjectStorageSize_Comprehensive(t *testing.T) {
 			mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
 
 			// Create mock schema getter
-			mockSchema := local.NewMockSchemaReader(t)
 			mockSchemaLeader := leader.NewMockSchema(t)
-			mockSchema.EXPECT().ReadOnlySchema().Maybe().Return(*fakeSchema.Objects)
-			mockSchema.EXPECT().ReadOnlyClass(tt.className).Maybe().Return(class)
-			mockSchema.EXPECT().ShardFromUUID("TestClass", mock.Anything).Return(tt.shardName).Maybe()
+			mockSchemaReader.EXPECT().ReadOnlySchema().Maybe().Return(*fakeSchema.Objects)
+			mockSchemaReader.EXPECT().ReadOnlyClass(tt.className).Maybe().Return(class)
+			mockSchemaReader.EXPECT().ShardFromUUID("TestClass", mock.Anything).Return(tt.shardName).Maybe()
 			mockSchemaLeader.EXPECT().ShardOwnerFromLeader(tt.className, tt.shardName).Maybe().Return("test-node", uint64(0), nil)
 
 			mockRouter := types.NewMockRouter(t)
 			mockRouter.EXPECT().GetWriteReplicasLocation(tt.className, mock.Anything, tt.shardName).
 				Return(types.WriteReplicaSet{Replicas: []types.Replica{{NodeName: "test-node", ShardName: tt.shardName, HostAddr: "110.12.15.23"}}}, nil).Maybe()
-			shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchema, nil)
+			shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaReader, nil)
 			// Create index
 			index, err := NewIndex(ctx, nil, IndexConfig{
 				NodeName:              "test-node",
@@ -173,6 +172,8 @@ func TestIndex_ObjectStorageSize_Comprehensive(t *testing.T) {
 				ShardLoadLimiter:      loadlimiter.NewLoadLimiter(monitoring.NoopRegisterer, "dummy", 1),
 				TrackVectorDimensions: true,
 				EnableLazyLoadShards:  true,
+				// each flush adds a segment's overhead to the sizes asserted below
+				MemtablesFlushDirtyAfter: 60,
 			}, inverted.ConfigFromModel(class.InvertedIndexConfig),
 				enthnsw.UserConfig{
 					VectorCacheMaxObjects: 1000,
@@ -250,7 +251,7 @@ func TestIndex_ObjectStorageSize_Comprehensive(t *testing.T) {
 				assert.Equal(t, tt.expectedObjectCount, objectCount, "Empty shard should have 0 objects")
 				assert.Equal(t, tt.expectedStorageSizeMin, objectStorageSize, "Empty shard should have 0 storage size")
 			}
-			mockSchema.AssertExpectations(t)
+			mockSchemaReader.AssertExpectations(t)
 		})
 	}
 }
@@ -324,11 +325,10 @@ func TestIndex_CalculateUnloadedObjectsMetrics_ActiveVsUnloaded(t *testing.T) {
 	mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
 
 	// Create mock schema getter
-	mockSchema := local.NewMockSchemaReader(t)
 	mockSchemaTen := schemaUC.NewMockTenantActivator(t)
 	mockSchemaLeader := leader.NewMockSchema(t)
-	mockSchema.EXPECT().ReadOnlySchema().Maybe().Return(*fakeSchema.Objects)
-	mockSchema.EXPECT().ReadOnlyClass(className).Maybe().Return(class)
+	mockSchemaReader.EXPECT().ReadOnlySchema().Maybe().Return(*fakeSchema.Objects)
+	mockSchemaReader.EXPECT().ReadOnlyClass(className).Maybe().Return(class)
 	mockSchemaLeader.EXPECT().ShardOwnerFromLeader(className, tenantNamePopulated).Maybe().Return("test-node", uint64(0), nil)
 	mockSchemaTen.EXPECT().TenantsShardsStatusWithActivation(ctx, className, tenantNamePopulated).Maybe().
 		Return(map[string]string{tenantNamePopulated: models.TenantActivityStatusHOT}, uint64(0), nil)
@@ -342,7 +342,7 @@ func TestIndex_CalculateUnloadedObjectsMetrics_ActiveVsUnloaded(t *testing.T) {
 		Return(types.ReadReplicaSet{
 			Replicas: []types.Replica{{NodeName: "test-node", ShardName: tenantName, HostAddr: "110.12.15.23"}},
 		}, nil).Maybe()
-	shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchema, mockSchemaTen)
+	shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaReader, mockSchemaTen)
 	// Seed a non-zero counter so the populated tenant reads as non-empty and is
 	// loaded as a raw *Shard (not deferred as an empty tenant).
 	seedShardObjectCounter(t, dirName, className, tenantNamePopulated)
@@ -507,7 +507,7 @@ func TestIndex_CalculateUnloadedObjectsMetrics_ActiveVsUnloaded(t *testing.T) {
 	}
 
 	// Verify all mock expectations were met
-	mockSchema.AssertExpectations(t)
+	mockSchemaReader.AssertExpectations(t)
 }
 
 // Helper function to generate a string of approximately the given size

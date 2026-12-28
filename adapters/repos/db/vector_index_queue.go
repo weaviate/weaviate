@@ -14,16 +14,16 @@ package db
 import (
 	"context"
 	"encoding/binary"
-	"fmt"
+	stderrors "errors"
 	"math"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync/atomic"
 	"time"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/queue"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/entities/dto"
@@ -46,14 +46,22 @@ type VectorIndexQueue struct {
 
 	// tracks the dimensions of the vectors in the queue
 	dims atomic.Int32
-	// If positive, accumulates vectors in a batch before indexing them.
-	// Otherwise, the batch size is determined by the size of a chunk file
-	// (typically 10MB worth of vectors).
-	// Batch size is not guaranteed to match this value exactly.
-	batchSize int
 
 	vectorIndex VectorIndex
+
+	// switching keeps the scheduler from starting a batch while the queue is
+	// handed to another index, even if something else resumes the queue
+	switching atomic.Bool
 }
+
+// geoQueueChunkSize bounds how much work one geo queue batch hands to a
+// worker, like the HFresh task queues do. A batch is one chunk file, and a
+// geo record is ~23 bytes on disk, so the default 10MB chunk holds ~450k
+// points, which the scheduler compresses into a single AddBatch call that
+// can occupy a worker for minutes (and with one worker, starve every other
+// index queue on the node, weaviate/0-weaviate-issues#670). 24KB ≈ 1000
+// points per batch.
+const geoQueueChunkSize = 24 * 1024
 
 // NewGeoIndexQueue creates a VectorIndexQueue for a geo property index.
 // It uses a geo-specific ID to avoid the misleading "vectors_" prefix.
@@ -71,18 +79,20 @@ func NewGeoIndexQueue(
 		"shard":    shard.name,
 		"index_id": id,
 	})
-	return newVectorIndexQueueWithID(shard, id, logger, "geo_"+propName, index)
+	return newVectorIndexQueueWithID(shard, id, logger, "geo_"+propName, index, geoQueueChunkSize)
 }
 
-// newVectorIndexQueueWithID builds the queue draining into index. logger is
+// newVectorIndexQueueWithID builds the queue at queueID draining into index. logger is
 // the index's identified logger; metricsTargetVector labels the queue's
-// Prometheus series.
+// Prometheus series. chunkSize overrides the DiskQueue's default (10MB)
+// chunk size (0 = default) to bound how long one batch occupies a worker.
 func newVectorIndexQueueWithID(
 	shard *Shard,
-	indexID string,
+	queueID string,
 	logger logrus.FieldLogger,
 	metricsTargetVector string,
 	index VectorIndex,
+	chunkSize uint64,
 ) (*VectorIndexQueue, error) {
 	viq := VectorIndexQueue{
 		shard:        shard,
@@ -94,25 +104,22 @@ func newVectorIndexQueueWithID(
 	logger = logger.WithField("component", "vector_index_queue")
 
 	staleTimeout, _ := time.ParseDuration(os.Getenv("ASYNC_INDEXING_STALE_TIMEOUT"))
-	batchSize, _ := strconv.Atoi(os.Getenv("ASYNC_INDEXING_BATCH_SIZE"))
-	if batchSize > 0 {
-		viq.batchSize = batchSize
-	}
 
 	viq.metrics = NewVectorIndexQueueMetrics(logger, shard.promMetrics, shard.index.Config.ClassName.String(), shard.Name(), metricsTargetVector)
 
 	q, err := queue.NewDiskQueue(
 		queue.DiskQueueOptions{
-			ID:        fmt.Sprintf("vector_index_queue_%s_%s", shard.ID(), indexID),
+			ID:        queue.ShardQueueID("vector_index_queue", shard.index.Config.ClassName.String(), shard.Name(), queueID),
 			Logger:    logger,
 			Scheduler: shard.scheduler,
-			Dir:       filepath.Join(shard.path(), fmt.Sprintf("%s.queue.d", indexID)),
+			Dir:       filepath.Join(shard.path(), helpers.QueueDirName(queueID)),
 			TaskDecoder: &vectorIndexQueueDecoder{
 				q: &viq,
 			},
 			OnBatchProcessed: viq.OnBatchProcessed,
 			StaleTimeout:     staleTimeout,
 			Metrics:          viq.metrics.QueueMetrics(),
+			ChunkSize:        chunkSize,
 		},
 	)
 	if err != nil {
@@ -126,7 +133,11 @@ func newVectorIndexQueueWithID(
 			return nil, errors.Wrap(err, "failed to initialize vector index queue")
 		}
 
-		shard.scheduler.RegisterQueue(&viq)
+		err = shard.scheduler.RegisterQueue(&viq)
+		if err != nil {
+			err = stderrors.Join(err, q.Close(context.Background()))
+			return nil, errors.Wrap(err, "failed to register vector index queue")
+		}
 	}
 
 	return &viq, nil
@@ -182,43 +193,6 @@ func (iq *VectorIndexQueue) Insert(ctx context.Context, vectors ...common.Vector
 	return nil
 }
 
-// DequeueBatch dequeues a batch of tasks from the queue.
-// If the queue is configured to accumulate vectors in a batch, it will dequeue
-// tasks until the target batch size is reached.
-// Otherwise, dequeues a single chunk file worth of tasks.
-func (iq *VectorIndexQueue) DequeueBatch() (*queue.Batch, error) {
-	if iq.batchSize <= 0 {
-		return iq.DiskQueue.DequeueBatch()
-	}
-
-	var batches []*queue.Batch
-	var taskCount int
-
-	for {
-		batch, err := iq.DiskQueue.DequeueBatch()
-		if err != nil {
-			return nil, err
-		}
-
-		if batch == nil {
-			break
-		}
-
-		batches = append(batches, batch)
-
-		taskCount += len(batch.Tasks)
-		if taskCount >= iq.batchSize {
-			break
-		}
-	}
-
-	if len(batches) == 0 {
-		return nil, nil
-	}
-
-	return queue.MergeBatches(batches...), nil
-}
-
 func (iq *VectorIndexQueue) Delete(ids ...uint64) error {
 	if !iq.asyncEnabled {
 		if iq.vectorIndex.Multivector() {
@@ -269,14 +243,26 @@ func (iq *VectorIndexQueue) Flush() error {
 }
 
 func (iq *VectorIndexQueue) BeforeSchedule() (skip bool) {
+	if iq.switching.Load() {
+		return true
+	}
 	return iq.checkCompressionSettings()
 }
 
-// Flush the vector index after a batch is processed.
-func (iq *VectorIndexQueue) OnBatchProcessed() {
-	if err := iq.vectorIndex.Flush(); err != nil {
-		iq.Logger.WithError(err).Error("failed to flush vector index")
+// Flush the vector index after a batch is processed. A non-nil error keeps
+// the processed chunk on disk so the queue replays it on a later cycle.
+func (iq *VectorIndexQueue) OnBatchProcessed() error {
+	// the index keeps part of its data in the shard's buckets (e.g. multivector
+	// mappings, compressed vectors, HFresh postings), and its commit log must
+	// not reach the file before them
+	if store := iq.shard.Store(); store != nil {
+		err := store.WriteWALs()
+		if err != nil {
+			return err
+		}
 	}
+
+	return iq.vectorIndex.Flush()
 }
 
 type upgradableIndexer interface {

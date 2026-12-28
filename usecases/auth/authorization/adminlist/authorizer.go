@@ -31,6 +31,7 @@ type Authorizer struct {
 
 // New Authorizer using the AdminList method
 func New(cfg Config) *Authorizer {
+	cfg.DropBlankEntries()
 	a := &Authorizer{}
 	a.addAdminUserList(cfg.Users)
 	a.addReadOnlyUserList(cfg.ReadOnlyUsers)
@@ -68,6 +69,12 @@ func (a *Authorizer) Authorize(ctx context.Context, principal *models.Principal,
 	}
 
 	return fmt.Errorf("adminlist: %w", errors.NewForbidden(principal, verb, resources...))
+}
+
+// AuthorizeAndRequireActiveNamespace skips the namespace check, which is safe
+// only while Config.Validate refuses NAMESPACES_ENABLED without RBAC.
+func (a *Authorizer) AuthorizeAndRequireActiveNamespace(ctx context.Context, principal *models.Principal, verb string, class string, resources ...string) error {
+	return a.Authorize(ctx, principal, verb, resources...)
 }
 
 func (a *Authorizer) AuthorizeSilent(ctx context.Context, principal *models.Principal, verb string, resources ...string) error {

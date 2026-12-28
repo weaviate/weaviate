@@ -114,7 +114,7 @@ func TestService_Usage_SingleTenant(t *testing.T) {
 	// schemaReader for the actual usage call
 	putObjectAndFlush(t, repo, className, "", map[string][]float32{vectorName: {0.1, 0.2, 0.3}})
 	repo.Shutdown(ctx)
-	repo.SetSchemaReader(mockSchemaReader)
+	repo.SetSchemaReader(schemaReads{mockSchemaReader, mockSchemaGetter})
 	require.Nil(t, repo.WaitForStartup(context.Background()))
 
 	logger, _ := logrus.NewNullLogger()
@@ -228,10 +228,13 @@ func TestService_Usage_MultiTenant_HotAndCold(t *testing.T) {
 	mockSchemaReader.EXPECT().ShardReplicas(mock.Anything, mock.Anything).Return([]string{nodeName}, nil).Maybe()
 	mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
 
-	repo := createTestDb(t, mockSchema, shardingState, class, nodeName)
+	repo := createTestDb(t, mockSchema, shardingState, class, nodeName, func(repo *db.DB) {
+		repo.SetLeaderSchema(mockSchemaLeader)
+		repo.SetTenantActivator(mockSchemaTen)
+	})
 	putObjectAndFlush(t, repo, className, hotTenant, map[string][]float32{vectorName: {0.1, 0.2, 0.3}}, map[string][]float32{vectorName: {0.4, 0.5, 0.6}})
 	repo.Shutdown(ctx)
-	repo.SetSchemaReader(mockSchemaReader)
+	repo.SetSchemaReader(schemaReads{mockSchemaReader, mockSchema})
 	require.Nil(t, repo.WaitForStartup(context.Background()))
 
 	logger, _ := logrus.NewNullLogger()
@@ -628,7 +631,7 @@ func TestService_Usage_NilVectorIndexConfig(t *testing.T) {
 
 	repo := createTestDb(t, mockSchema, shardingState, class, nodeName)
 	repo.Shutdown(ctx)
-	repo.SetSchemaReader(mockSchemaReader)
+	repo.SetSchemaReader(schemaReads{mockSchemaReader, mockSchema})
 	require.Nil(t, repo.WaitForStartup(context.Background()))
 
 	mockBackupProvider := backupusecase.NewMockBackupBackendProvider(t)
@@ -738,7 +741,7 @@ func TestService_Usage_MultipleCollectionsConcurrent(t *testing.T) {
 		putObjectAndFlush(t, repo, class.Class, "", map[string][]float32{vectorName: {0.1, 0.2, 0.3}})
 	}
 	repo.Shutdown(ctx)
-	repo.SetSchemaReader(mockSchemaReader)
+	repo.SetSchemaReader(schemaReads{mockSchemaReader, mockSchemaGetter})
 	require.Nil(t, repo.WaitForStartup(context.Background()))
 
 	service := NewService(classReader, clustermocks.NewMockNodeSelector(nodeName), repo, mockBackupProvider, logger)
@@ -826,7 +829,7 @@ func TestService_Usage_MultipleCollectionsError(t *testing.T) {
 		putObjectAndFlush(t, repo, class.Class, "", map[string][]float32{vectorName: {0.1, 0.2, 0.3}})
 	}
 	repo.Shutdown(ctx)
-	repo.SetSchemaReader(mockSchemaReader)
+	repo.SetSchemaReader(schemaReads{mockSchemaReader, mockSchemaGetter})
 	require.Nil(t, repo.WaitForStartup(context.Background()))
 
 	service := NewService(classReader, clustermocks.NewMockNodeSelector(nodeName), repo, mockBackupProvider, logger)
@@ -841,7 +844,21 @@ func TestService_Usage_MultipleCollectionsError(t *testing.T) {
 	assert.Nil(t, result)
 }
 
-func createTestDb(t *testing.T, sg local.SchemaReader, shardingState *sharding.State, class *models.Class, nodeName string) *db.DB {
+// schemaReads answers class and UUID lookups from schema and the rest from the
+// embedded reader, so a test can swap one without the other.
+type schemaReads struct {
+	local.SchemaReader
+	schema local.SchemaReader
+}
+
+func (r schemaReads) ReadOnlySchema() models.Schema           { return r.schema.ReadOnlySchema() }
+func (r schemaReads) ReadOnlyClass(name string) *models.Class { return r.schema.ReadOnlyClass(name) }
+
+func (r schemaReads) ShardFromUUID(class string, id []byte) string {
+	return r.schema.ShardFromUUID(class, id)
+}
+
+func createTestDb(t *testing.T, sg local.SchemaReader, shardingState *sharding.State, class *models.Class, nodeName string, wire ...func(*db.DB)) *db.DB {
 	mockNodeSelector := cluster.NewMockNodeSelector(t)
 	mockNodeSelector.EXPECT().LocalName().Return(nodeName).Maybe()
 	mockNodeSelector.EXPECT().NodeHostname(mock.Anything).Return(nodeName, true).Maybe()
@@ -870,18 +887,22 @@ func createTestDb(t *testing.T, sg local.SchemaReader, shardingState *sharding.S
 	mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
 	logger, _ := logrus.NewNullLogger()
 	repo, err := db.New(logger, nodeName, db.Config{
-		MemtablesFlushDirtyAfter:  0,
+		// Only putObjectAndFlush flushes, so its objects share one segment.
+		MemtablesFlushDirtyAfter:  3600,
 		RootPath:                  t.TempDir(),
 		MaxImportGoroutinesFactor: 1,
 		TrackVectorDimensions:     true,
 		MaxReuseWalSize:           0,   // disable to make count easier
 		EnableLazyLoadShards:      nil, // auto-detect; for this test non-MT collections never lazy-load
 	}, &db.FakeRemoteClient{}, mockNodeSelector, &db.FakeRemoteNodeClient{}, &db.FakeReplicationClient{}, nil, memwatch.NewDummyMonitor(),
-		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
+		mockNodeSelector, schemaReads{mockSchemaReader, sg}, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
 
 	repo.SetLeaderSchema(leader.NewMockSchema(t))
 	repo.SetTenantActivator(schemaUC.NewMockTenantActivator(t))
+	for _, w := range wire {
+		w(repo)
+	}
 
 	require.Nil(t, repo.WaitForStartup(context.Background()))
 
@@ -909,7 +930,7 @@ func putObjectAndFlush(t *testing.T, repo *db.DB, className, tenant string, vect
 		}
 		require.NoError(t, repo.PutObject(context.Background(), obj, nil, vector, nil, nil, 0))
 	}
-	idx := repo.GetIndex(entschema.ClassName(className))
+	idx := repo.GetIndex(context.Background(), entschema.ClassName(className))
 	idx.ForEachLoadedShard(func(name string, shard db.ShardLike) error {
 		require.NoError(t, shard.Store().GetBucketsByName()["objects"].FlushMemtable())
 		return nil

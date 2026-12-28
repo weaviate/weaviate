@@ -30,12 +30,16 @@ const (
 	Name            = "backup-filesystem"
 	AltName1        = "filesystem"
 	backupsPathName = "BACKUP_FILESYSTEM_PATH"
+	// allowedPathsName lists directories besides BACKUP_FILESYSTEM_PATH that a
+	// request's absolute backup path may point into.
+	allowedPathsName = "BACKUP_FILESYSTEM_ALLOWED_PATHS"
 )
 
 type Module struct {
 	logger        logrus.FieldLogger
-	dataPath      string  // path to the current (operational) data
-	backupsPath   string  // complete(?) path to the directory that holds all the backups
+	dataPath      string // path to the current (operational) data
+	backupsPath   string // complete(?) path to the directory that holds all the backups
+	allowedPaths  []string
 	exportBackend *Module // export-only backend: no default bucket or path; the scheduler supplies both
 }
 
@@ -68,6 +72,11 @@ func (m *Module) Init(ctx context.Context,
 	if err := m.initBackupBackend(ctx, backupsPath); err != nil {
 		return fmt.Errorf("init backup backend: %w", err)
 	}
+	allowedPaths, err := parseAllowedPaths(os.Getenv(allowedPathsName))
+	if err != nil {
+		return fmt.Errorf("init backup backend: %w", err)
+	}
+	m.allowedPaths = allowedPaths
 
 	// Create a separate export backend with no default bucket or path.
 	// The export scheduler supplies both via EXPORT_DEFAULT_BUCKET
@@ -80,12 +89,14 @@ func (m *Module) Init(ctx context.Context,
 	return nil
 }
 
+// HomeDir returns backupID's directory under the one resolvePath picks for
+// overridePath, or under a refused overridePath, since no file is written there.
 func (m *Module) HomeDir(backupID, overrideBucket, overridePath string) string {
-	if overridePath != "" {
-		return path.Join(overridePath, backupID)
-	} else {
-		return path.Join(m.makeBackupDirPath(m.backupsPath, backupID))
+	dir, err := m.resolvePath(overridePath)
+	if err != nil {
+		dir = overridePath
 	}
+	return m.makeBackupDirPath(dir, backupID)
 }
 
 func (m *Module) AllBackups(ctx context.Context) ([]*backup.DistributedBackupDescriptor, error) {

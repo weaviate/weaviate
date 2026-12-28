@@ -19,11 +19,17 @@ import (
 	"time"
 
 	"github.com/go-openapi/strfmt"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/modulecapabilities"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/entities/search"
+	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
+	"github.com/weaviate/weaviate/usecases/config"
 )
 
 type stage int
@@ -574,6 +580,131 @@ func Test_MergeObject(t *testing.T) {
 	}
 }
 
+// Test_MergeObject_TenantReachesVectorizer is a regression test for
+// https://github.com/weaviate/weaviate/issues/13344. PATCH hands the
+// merged object to the vectorizer, which looks up the stored object to decide
+// whether a source property changed (usecases/modules/compare.go). Without the
+// tenant on that object the lookup fails on a multi-tenant class, and every
+// PATCH re-vectorizes even when nothing changed.
+func Test_MergeObject_TenantReachesVectorizer(t *testing.T) {
+	t.Parallel()
+	var (
+		uuid        = strfmt.UUID("dd59815b-142b-4c54-9b12-482434bd54ca")
+		errNoTenant = NewErrMultiTenancy(errors.New("has multi-tenancy enabled, but request was without tenant"))
+	)
+
+	tests := []struct {
+		name   string
+		class  *models.Class
+		tenant string
+		// vectors the stored object already has
+		vector  []float32
+		vectors models.Vectors
+	}{
+		{
+			name: "multi-tenant class",
+			class: &models.Class{
+				Class:              "MultiTenantZoo",
+				Vectorizer:         config.VectorizerModuleText2VecContextionary,
+				VectorIndexConfig:  hnsw.UserConfig{},
+				MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
+				Properties: []*models.Property{
+					{Name: "name", DataType: schema.DataTypeText.PropString()},
+				},
+			},
+			tenant: "tenantA",
+			vector: []float32{1, 2, 3},
+		},
+		{
+			name: "multi-tenant class with named vectors",
+			class: &models.Class{
+				Class: "MultiTenantNamedVectorZoo",
+				VectorConfig: map[string]models.VectorConfig{
+					"description": {
+						Vectorizer: map[string]interface{}{
+							config.VectorizerModuleText2VecContextionary: map[string]interface{}{},
+						},
+						VectorIndexType:   "hnsw",
+						VectorIndexConfig: hnsw.UserConfig{},
+					},
+				},
+				MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
+				Properties: []*models.Property{
+					{Name: "name", DataType: schema.DataTypeText.PropString()},
+				},
+			},
+			tenant:  "tenantA",
+			vectors: models.Vectors{"description": []float32{1, 2, 3}},
+		},
+		{
+			name: "single-tenant class",
+			class: &models.Class{
+				Class:             "SingleTenantZoo",
+				Vectorizer:        config.VectorizerModuleText2VecContextionary,
+				VectorIndexConfig: hnsw.UserConfig{},
+				Properties: []*models.Property{
+					{Name: "name", DataType: schema.DataTypeText.PropString()},
+				},
+			},
+			tenant: "",
+			vector: []float32{1, 2, 3},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newFakeGetManager(schema.Schema{Objects: &models.Schema{Classes: []*models.Class{tc.class}}})
+			m.timeSource = fakeTimeSource{}
+			cls := tc.class.Class
+
+			// The stored object lives in the tenant's shard. Like the real repo,
+			// a lookup without a tenant fails on a multi-tenant class.
+			m.repo.On("Object", cls, uuid, search.SelectProperties(nil), additional.Properties{}, tc.tenant).
+				Return(&search.Result{
+					ClassName: cls,
+					ID:        uuid,
+					Tenant:    tc.tenant,
+					Schema:    map[string]interface{}{"name": "Unchanged zoo"},
+					Vector:    tc.vector,
+					Vectors:   tc.vectors,
+				}, nil)
+			if tc.tenant != "" {
+				m.repo.On("Object", cls, uuid, search.SelectProperties(nil), additional.Properties{}, "").
+					Maybe().Return(nil, errNoTenant)
+			}
+			m.repo.On("Merge", mock.Anything).Return(nil)
+
+			var (
+				vectorized *models.Object
+				lookupErr  error
+			)
+			m.modulesProvider.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).
+				Run(func(args mock.Arguments) {
+					vectorized = args.Get(0).(*models.Object)
+					// look up the stored object the way the re-vectorize check does
+					findObject := args.Get(1).(modulecapabilities.FindObjectFn)
+					_, lookupErr = findObject(context.Background(), cls, "", vectorized.ID,
+						nil, additional.Properties{}, vectorized.Tenant)
+				}).
+				Return(nil, nil)
+
+			err := m.MergeObject(context.Background(), nil, &models.Object{
+				Class:      cls,
+				ID:         uuid,
+				Tenant:     tc.tenant,
+				Properties: map[string]interface{}{"name": "Unchanged zoo"},
+			}, nil)
+			require.Nil(t, err)
+
+			require.NotNil(t, vectorized)
+			assert.Equal(t, tc.tenant, vectorized.Tenant, "vectorizer must get the request tenant")
+			assert.NoError(t, lookupErr, "stored-object lookup failed, so the vectorizer would re-vectorize")
+			m.repo.AssertExpectations(t)
+			m.modulesProvider.AssertExpectations(t)
+		})
+	}
+}
+
 func timeMustParse(layout, value string) time.Time {
 	t, err := time.Parse(layout, value)
 	if err != nil {
@@ -893,6 +1024,78 @@ func Test_vectorEqual(t *testing.T) {
 			if result != tc.expected {
 				t.Errorf("vectorEqual() = %v, want %v", result, tc.expected)
 			}
+		})
+	}
+}
+
+// A stored object can carry a vector whose name has no index. No module
+// computes it, so a PATCH must send the stored vector along unchanged,
+// whatever its vectorizer; the shard stores it without indexing it.
+func Test_MergeObject_KeepsVectorWithoutIndex(t *testing.T) {
+	t.Parallel()
+	const (
+		cls         = "PoisonedZoo"
+		unindexable = "../../../escaped"
+	)
+	uuid := strfmt.UUID("dd59815b-142b-4c54-9b12-482434bd54cb")
+	noneVectorizer := map[string]interface{}{config.VectorizerModuleNone: map[string]interface{}{}}
+	moduleVectorizer := map[string]interface{}{"text2vec-contextionary": map[string]interface{}{}}
+
+	tests := []struct {
+		name       string
+		vectorizer map[string]interface{}
+		update     *models.Object
+		// nil keeps the stored vectors as they are
+		wantVectors models.Vectors
+	}{
+		{
+			name:        "none vectorizer, sibling vector updated",
+			vectorizer:  noneVectorizer,
+			update:      &models.Object{Class: cls, ID: uuid, Vectors: models.Vectors{"good": []float32{7, 8, 9}}},
+			wantVectors: models.Vectors{"good": []float32{7, 8, 9}, unindexable: []float32{4, 5, 6}},
+		},
+		{
+			name:        "module vectorizer, sibling vector updated",
+			vectorizer:  moduleVectorizer,
+			update:      &models.Object{Class: cls, ID: uuid, Vectors: models.Vectors{"good": []float32{7, 8, 9}}},
+			wantVectors: models.Vectors{"good": []float32{7, 8, 9}, unindexable: []float32{4, 5, 6}},
+		},
+		{
+			name:       "module vectorizer, only a property updated",
+			vectorizer: moduleVectorizer,
+			update:     &models.Object{Class: cls, ID: uuid, Properties: map[string]interface{}{"name": "zoo2"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			class := &models.Class{
+				Class: cls,
+				VectorConfig: map[string]models.VectorConfig{
+					"good":      {Vectorizer: noneVectorizer, VectorIndexType: "hnsw", VectorIndexConfig: hnsw.UserConfig{}},
+					unindexable: {Vectorizer: tt.vectorizer, VectorIndexType: "hnsw", VectorIndexConfig: hnsw.UserConfig{}},
+				},
+				Properties: []*models.Property{{Name: "name", DataType: schema.DataTypeText.PropString()}},
+			}
+			m := newFakeGetManager(schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}})
+			m.timeSource = fakeTimeSource{}
+			m.repo.On("Object", cls, uuid, search.SelectProperties(nil), additional.Properties{}, "").
+				Return(&search.Result{
+					ClassName: cls,
+					ID:        uuid,
+					Schema:    map[string]interface{}{"name": "zoo"},
+					Vectors:   models.Vectors{"good": []float32{1, 2, 3}, unindexable: []float32{4, 5, 6}},
+				}, nil)
+			var merged MergeDocument
+			m.repo.On("Merge", mock.Anything).Run(func(args mock.Arguments) {
+				merged = args.Get(0).(MergeDocument)
+			}).Return(nil)
+			// The module provider skips a target without an index.
+			m.modulesProvider.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).Maybe().Return(nil, nil)
+
+			err := m.MergeObject(context.Background(), nil, tt.update, nil)
+			require.Nil(t, err)
+			assert.Equal(t, tt.wantVectors, merged.Vectors)
 		})
 	}
 }

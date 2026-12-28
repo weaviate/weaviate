@@ -37,8 +37,12 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	authzerrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/fakes"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 	"github.com/weaviate/weaviate/usecases/sharding"
+	wlnamespaces "github.com/weaviate/weaviate/wl/namespaces"
 )
 
 // stubSchemaManager satisfies namespacing.SchemaManager. ResolveAlias returns
@@ -62,7 +66,7 @@ func schemaReaderWith(t *testing.T, classes ...*models.Class) clusterSchema.Sche
 	parser := fakes.NewMockParser()
 	parser.On("ParseClass", mock.Anything).Return(nil)
 	logger, _ := test.NewNullLogger()
-	sm := clusterSchema.NewSchemaManager("node1", nil, parser, prometheus.NewPedanticRegistry(), logger)
+	sm := clusterSchema.NewSchemaManager("node1", nil, parser, nil, prometheus.NewPedanticRegistry(), logger)
 
 	for _, cls := range classes {
 		sub, err := json.Marshal(api.AddClassRequest{
@@ -88,7 +92,7 @@ func (r *recordingTraverser) GetClass(ctx context.Context, principal *models.Pri
 	return []any{}, nil
 }
 
-func newSearcher(t *testing.T, principal *models.Principal, namespacesEnabled bool, aliases map[string]string) (*WeaviateSearcher, *recordingTraverser) {
+func newSearcher(t *testing.T, principal *models.Principal, qualifier namespacing.Qualifier, aliases map[string]string) (*WeaviateSearcher, *recordingTraverser) {
 	t.Helper()
 	composer := func(token string, _ []string) (*models.Principal, error) {
 		return principal, nil
@@ -101,7 +105,7 @@ func newSearcher(t *testing.T, principal *models.Principal, namespacesEnabled bo
 		trav,
 		schemaReaderWith(t),
 		stubSchemaManager{aliases: aliases},
-		namespacesEnabled,
+		qualifier,
 		logger,
 	), trav
 }
@@ -131,74 +135,74 @@ func TestHybrid_NamespaceResolution(t *testing.T) {
 	}
 
 	cases := []struct {
-		name              string
-		principal         *models.Principal
-		namespacesEnabled bool
-		args              QueryHybridArgs
-		wantErrSubstr     string
-		wantClassName     string
+		name          string
+		principal     *models.Principal
+		qualifier     namespacing.Qualifier
+		args          QueryHybridArgs
+		wantErrSubstr string
+		wantClassName string
 	}{
 		{
-			name:              "namespaced principal, short name resolves into traverser params",
-			principal:         &models.Principal{Namespace: "customer1"},
-			namespacesEnabled: true,
-			args:              QueryHybridArgs{CollectionName: "Movies", Query: "x"},
-			wantClassName:     "customer1:Movies",
+			name:          "namespaced principal, short name resolves into traverser params",
+			principal:     &models.Principal{Namespace: "customer1"},
+			qualifier:     wlnamespaces.NewPrefixing(),
+			args:          QueryHybridArgs{CollectionName: "Movies", Query: "x"},
+			wantClassName: "customer1:Movies",
 		},
 		{
-			name:              "namespaced principal, alias resolves to qualified target",
-			principal:         &models.Principal{Namespace: "customer1"},
-			namespacesEnabled: true,
-			args:              QueryHybridArgs{CollectionName: "Films", Query: "x"},
-			wantClassName:     "customer1:Movies",
+			name:          "namespaced principal, alias resolves to qualified target",
+			principal:     &models.Principal{Namespace: "customer1"},
+			qualifier:     wlnamespaces.NewPrefixing(),
+			args:          QueryHybridArgs{CollectionName: "Films", Query: "x"},
+			wantClassName: "customer1:Movies",
 		},
 		{
-			name:              "namespaced principal, own-namespace qualified is rejected",
-			principal:         &models.Principal{Namespace: "customer1"},
-			namespacesEnabled: true,
-			args:              QueryHybridArgs{CollectionName: "customer1:Movies", Query: "x"},
-			wantErrSubstr:     "is not a valid class name",
+			name:          "namespaced principal, own-namespace qualified is rejected",
+			principal:     &models.Principal{Namespace: "customer1"},
+			qualifier:     wlnamespaces.NewPrefixing(),
+			args:          QueryHybridArgs{CollectionName: "customer1:Movies", Query: "x"},
+			wantErrSubstr: "is not a valid class name",
 		},
 		{
-			name:              "global principal, qualified name passes through",
-			principal:         &models.Principal{},
-			namespacesEnabled: true,
-			args:              QueryHybridArgs{CollectionName: "customer1:Movies", Query: "x"},
-			wantClassName:     "customer1:Movies",
+			name:          "global principal, qualified name passes through",
+			principal:     &models.Principal{},
+			qualifier:     wlnamespaces.NewPrefixing(),
+			args:          QueryHybridArgs{CollectionName: "customer1:Movies", Query: "x"},
+			wantClassName: "customer1:Movies",
 		},
 		{
-			name:              "namespaces disabled, name flows through untouched",
-			principal:         nil,
-			namespacesEnabled: false,
-			args:              QueryHybridArgs{CollectionName: "Global", Query: "x"},
-			wantClassName:     "Global",
+			name:          "namespaces disabled, name flows through untouched",
+			principal:     nil,
+			qualifier:     namespacing.Disabled,
+			args:          QueryHybridArgs{CollectionName: "Global", Query: "x"},
+			wantClassName: "Global",
 		},
 		{
-			name:              "namespacesEnabled accepts reference-path filter (inner class qualified)",
-			principal:         &models.Principal{Namespace: "customer1"},
-			namespacesEnabled: true,
-			args:              QueryHybridArgs{CollectionName: "Movies", Query: "x", Filters: refPathFilter},
-			wantClassName:     "customer1:Movies",
+			name:          "namespacesEnabled accepts reference-path filter (inner class qualified)",
+			principal:     &models.Principal{Namespace: "customer1"},
+			qualifier:     wlnamespaces.NewPrefixing(),
+			args:          QueryHybridArgs{CollectionName: "Movies", Query: "x", Filters: refPathFilter},
+			wantClassName: "customer1:Movies",
 		},
 		{
-			name:              "namespacesEnabled accepts direct-property filter",
-			principal:         &models.Principal{Namespace: "customer1"},
-			namespacesEnabled: true,
-			args:              QueryHybridArgs{CollectionName: "Movies", Query: "x", Filters: directFilter},
-			wantClassName:     "customer1:Movies",
+			name:          "namespacesEnabled accepts direct-property filter",
+			principal:     &models.Principal{Namespace: "customer1"},
+			qualifier:     wlnamespaces.NewPrefixing(),
+			args:          QueryHybridArgs{CollectionName: "Movies", Query: "x", Filters: directFilter},
+			wantClassName: "customer1:Movies",
 		},
 		{
-			name:              "namespacesEnabled=false still accepts reference-path filter",
-			principal:         nil,
-			namespacesEnabled: false,
-			args:              QueryHybridArgs{CollectionName: "Movies", Query: "x", Filters: refPathFilter},
-			wantClassName:     "Movies",
+			name:          "namespacesEnabled=false still accepts reference-path filter",
+			principal:     nil,
+			qualifier:     namespacing.Disabled,
+			args:          QueryHybridArgs{CollectionName: "Movies", Query: "x", Filters: refPathFilter},
+			wantClassName: "Movies",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s, trav := newSearcher(t, tc.principal, tc.namespacesEnabled, aliases)
+			s, trav := newSearcher(t, tc.principal, tc.qualifier, aliases)
 			_, err := s.Hybrid(context.Background(), bearerReq(), tc.args)
 
 			if tc.wantErrSubstr != "" {
@@ -226,7 +230,7 @@ func newSearcherWithResults(t *testing.T, principal *models.Principal, results [
 	authHandler := auth.NewAuth(false, composer, &authorization.DummyAuthorizer{}, nil)
 	logger, _ := test.NewNullLogger()
 	return NewWeaviateSearcher(authHandler, &stubTraverser{results: results},
-		schemaReaderWith(t), stubSchemaManager{}, true, logger)
+		schemaReaderWith(t), stubSchemaManager{}, wlnamespaces.NewPrefixing(), logger)
 }
 
 // TestHybrid_NestedRefClassStripped pins the NS strip on nested
@@ -338,7 +342,7 @@ func TestHybrid_DefaultSelectProperties(t *testing.T) {
 		trav := &recordingTraverser{}
 		logger, _ := test.NewNullLogger()
 		return NewWeaviateSearcher(authHandler, trav, reader,
-			stubSchemaManager{}, false, logger), trav
+			stubSchemaManager{}, namespacing.Disabled, logger), trav
 	}
 
 	t.Run("no return_properties resolves all non-ref non-blob properties", func(t *testing.T) {
@@ -417,7 +421,7 @@ func TestHybrid_ResponseHasNoOwnNamespaceLeak(t *testing.T) {
 // filter schema would overflow the stack here instead of returning.
 func hybridToolInputSchema(t *testing.T) map[string]any {
 	t.Helper()
-	s, _ := newSearcher(t, &models.Principal{}, false, nil)
+	s, _ := newSearcher(t, &models.Principal{}, namespacing.Disabled, nil)
 	tools := Tools(s, nil, nil)
 	require.Len(t, tools, 1)
 	raw := tools[0].Tool.RawInputSchema
@@ -536,12 +540,131 @@ func modelOperatorEnum(t *testing.T) []string {
 	return ops
 }
 
+func newAuthzSearcher(t *testing.T, authorizer authorization.Authorizer, classes map[string]*models.Class) (*WeaviateSearcher, *recordingTraverser) {
+	t.Helper()
+	composer := func(token string, _ []string) (*models.Principal, error) { return &models.Principal{}, nil }
+	trav := &recordingTraverser{}
+	logger, _ := test.NewNullLogger()
+	seeded := make([]*models.Class, 0, len(classes))
+	for _, cls := range classes {
+		seeded = append(seeded, cls)
+	}
+	return NewWeaviateSearcher(auth.NewAuth(false, composer, authorizer, nil), trav,
+		schemaReaderWith(t, seeded...), stubSchemaManager{}, namespacing.Disabled, logger), trav
+}
+
+// orOf returns an Or filter with n copies of operand.
+func orOf(n int, operand map[string]any) map[string]any {
+	operands := make([]any, n)
+	for i := range operands {
+		operands[i] = operand
+	}
+	return map[string]any{"operator": "Or", "operands": operands}
+}
+
+// TestHybrid_FilterAuthorizationCallCount pins that each filter class is
+// authorized once per call, however many conditions read it.
+func TestHybrid_FilterAuthorizationCallCount(t *testing.T) {
+	title := map[string]any{"path": []any{"title"}, "operator": "Equal", "valueText": "x"}
+	authorName := map[string]any{"path": []any{"author", "Author", "name"}, "operator": "Equal", "valueText": "x"}
+	cases := []struct {
+		name      string
+		filters   map[string]any
+		tenant    string
+		wantCalls int // read_mcp + root + filter checks
+	}{
+		{name: "root only, no tenant", filters: orOf(50, title), wantCalls: 2},
+		{name: "root only, non-multi-tenant root with tenant", filters: orOf(50, title), tenant: "t1", wantCalls: 4},
+		{name: "reference path, no tenant", filters: orOf(50, authorName), wantCalls: 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			authorizer := mocks.NewMockAuthorizer()
+			s, _ := newAuthzSearcher(t, authorizer, nil)
+			_, err := s.Hybrid(context.Background(), bearerReq(), QueryHybridArgs{
+				CollectionName: "Movies", Query: "x", Filters: tc.filters, TenantName: tc.tenant,
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantCalls, len(authorizer.Calls()))
+		})
+	}
+}
+
+func TestHybrid_FilterReferencePathRequiresReadData(t *testing.T) {
+	authorName := map[string]any{"path": []any{"author", "Author", "name"}, "operator": "Equal", "valueText": "x"}
+	mt := &models.MultiTenancyConfig{Enabled: true}
+	cases := []struct {
+		name    string
+		filters map[string]any
+		deny    []string
+		tenant  string
+		classes map[string]*models.Class
+		allowed bool // the deny list does not cover what the call needs
+	}{
+		{name: "single hop, Author denied", filters: authorName, deny: authorization.CollectionsData("Author")},
+		{name: "single hop, nothing denied", filters: authorName},
+		{
+			name:    "two hops, Company denied",
+			filters: map[string]any{"path": []any{"author", "Author", "employer", "Company", "name"}, "operator": "Equal", "valueText": "x"},
+			deny:    authorization.CollectionsData("Company"),
+		},
+		{
+			name: "nested operand, Author denied",
+			filters: map[string]any{"operator": "Or", "operands": []any{
+				map[string]any{"path": []any{"title"}, "operator": "Equal", "valueText": "x"},
+				map[string]any{"operator": "And", "operands": []any{authorName}},
+			}},
+			deny: authorization.CollectionsData("Author"),
+		},
+		{
+			name: "tenant, non-multi-tenant Author readable for the tenant only", filters: authorName,
+			deny: authorization.CollectionsData("Author"), tenant: "t1",
+			classes: map[string]*models.Class{"Movies": {Class: "Movies", MultiTenancyConfig: mt}},
+		},
+		{
+			name: "tenant, multi-tenant Author readable for the tenant only", filters: authorName,
+			deny: authorization.CollectionsData("Author"), tenant: "t1", allowed: true,
+			classes: map[string]*models.Class{
+				"Movies": {Class: "Movies", MultiTenancyConfig: mt},
+				"Author": {Class: "Author", MultiTenancyConfig: mt},
+			},
+		},
+		{
+			name: "tenant, multi-tenant Author denied for the tenant", filters: authorName,
+			deny: authorization.ShardsData("Author", "t1"), tenant: "t1",
+			classes: map[string]*models.Class{
+				"Movies": {Class: "Movies", MultiTenancyConfig: mt},
+				"Author": {Class: "Author", MultiTenancyConfig: mt},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			authorizer := mocks.NewMockAuthorizer()
+			authorizer.Deny(tc.deny...)
+			s, trav := newAuthzSearcher(t, authorizer, tc.classes)
+
+			_, err := s.Hybrid(context.Background(), bearerReq(), QueryHybridArgs{
+				CollectionName: "Movies", Query: "x", Filters: tc.filters, TenantName: tc.tenant,
+			})
+			if len(tc.deny) > 0 && !tc.allowed {
+				var forbidden authzerrors.Forbidden
+				require.ErrorAs(t, err, &forbidden)
+				require.Empty(t, trav.gotParams.ClassName)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, trav.gotParams.Filters)
+		})
+	}
+}
+
 // TestHybrid_StructuredFilterFlowsThrough verifies a REST-shaped filter is
 // parsed by filterext.Parse and reaches the traverser as a LocalFilter, for
 // both a leaf and a nested And.
 func TestHybrid_StructuredFilterFlowsThrough(t *testing.T) {
 	t.Run("leaf filter reaches the traverser", func(t *testing.T) {
-		s, trav := newSearcher(t, &models.Principal{}, false, nil)
+		s, trav := newSearcher(t, &models.Principal{}, namespacing.Disabled, nil)
 		_, err := s.Hybrid(context.Background(), bearerReq(), QueryHybridArgs{
 			CollectionName: "Movies", Query: "x",
 			Filters: map[string]any{
@@ -556,7 +679,7 @@ func TestHybrid_StructuredFilterFlowsThrough(t *testing.T) {
 	})
 
 	t.Run("nested And filter parses into operands", func(t *testing.T) {
-		s, trav := newSearcher(t, &models.Principal{}, false, nil)
+		s, trav := newSearcher(t, &models.Principal{}, namespacing.Disabled, nil)
 		_, err := s.Hybrid(context.Background(), bearerReq(), QueryHybridArgs{
 			CollectionName: "Movies", Query: "x",
 			Filters: map[string]any{
@@ -611,7 +734,7 @@ func TestHybrid_ArgumentValidation(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s, trav := newSearcher(t, &models.Principal{}, false, nil)
+			s, trav := newSearcher(t, &models.Principal{}, namespacing.Disabled, nil)
 			_, err := s.Hybrid(context.Background(), bearerReq(), QueryHybridArgs{
 				CollectionName: "Things", Query: "x", Alpha: tc.alpha, Limit: tc.limit, TargetVectors: tc.targetVectors,
 			})

@@ -12,14 +12,21 @@
 package rest
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/go-openapi/strfmt"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/handlers/rest/db_users"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations/users"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
@@ -43,20 +50,41 @@ func TestGetOwnInfo(t *testing.T) {
 		policies[i] = *p
 	}
 
+	expiresAt := strfmt.DateTime(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+
 	tests := []struct {
 		name      string
 		principal *models.Principal
-		wantUser  string
+		// lookup is what GetUsers returns for the principal's name. A nil lookup
+		// sets no expectation, so a call to GetUsers fails the row.
+		lookup        map[string]apikey.UserView
+		lookupErr     error
+		wantUser      string
+		wantExpiresAt *strfmt.DateTime
 	}{
 		{
 			name:      "namespaced caller: own-namespace user-ref stripped",
-			principal: &models.Principal{Username: "customer1:u", UserType: "db", Namespace: "customer1"},
+			principal: &models.Principal{Username: "customer1:u", UserType: "db", Namespace: "customer1", IsDynamicDbUser: true},
+			lookup:    map[string]apikey.UserView{},
 			wantUser:  "apiuser",
 		},
 		{
-			name:      "operator: response stays raw",
+			name:      "static key operator: response stays raw, store not read even if a DB user shares its name",
 			principal: &models.Principal{Username: "admin", UserType: "db", IsGlobalOperator: true},
 			wantUser:  "customer1:apiuser",
+		},
+		{
+			name:          "namespaced db caller's expiry is read by its qualified name",
+			principal:     &models.Principal{Username: "customer1:u", UserType: "db", Namespace: "customer1", IsDynamicDbUser: true},
+			lookup:        map[string]apikey.UserView{"customer1:u": {Id: "customer1:u", ExpiresAt: time.Time(expiresAt)}},
+			wantUser:      "apiuser",
+			wantExpiresAt: &expiresAt,
+		},
+		{
+			name:      "store read fails",
+			principal: &models.Principal{Username: "customer1:u", UserType: "db", Namespace: "customer1", IsDynamicDbUser: true},
+			lookup:    map[string]apikey.UserView{},
+			lookupErr: errors.New("store unavailable"),
 		},
 	}
 
@@ -65,21 +93,77 @@ func TestGetOwnInfo(t *testing.T) {
 			controller := authorization.NewMockController(t)
 			controller.On("GetRolesForUserOrGroup", tt.principal.Username, mock.Anything, false).
 				Return(map[string][]authorization.Policy{"viewer": policies}, nil)
+			localUsers := db_users.NewMockDbUserAndRolesGetter(t)
+			if tt.lookup != nil {
+				localUsers.On("GetUsers", tt.principal.Username).Return(tt.lookup, tt.lookupErr)
+			}
 
 			logger, _ := test.NewNullLogger()
 			h := &authNHandlers{
 				authzController: controller,
 				rbacConfig:      rbacconf.Config{Enabled: true},
+				localUsers:      localUsers,
+				dbUsersEnabled:  true,
 				logger:          logger,
 			}
 
 			res := h.getOwnInfo(users.GetOwnInfoParams{}, tt.principal)
+			if tt.lookupErr != nil {
+				_, ok := res.(*users.GetOwnInfoInternalServerError)
+				require.True(t, ok, "got %T", res)
+				return
+			}
 			parsed, ok := res.(*users.GetOwnInfoOK)
 			require.True(t, ok, "got %T", res)
 			require.Len(t, parsed.Payload.Roles, 1)
 			require.Len(t, parsed.Payload.Roles[0].Permissions, 1)
 			require.NotNil(t, parsed.Payload.Roles[0].Permissions[0].Users)
 			require.Equal(t, tt.wantUser, *parsed.Payload.Roles[0].Permissions[0].Users.Users)
+			require.Equal(t, tt.wantExpiresAt, parsed.Payload.ExpiresAt)
+		})
+	}
+}
+
+func TestGetOwnInfoBackupPrincipalsView(t *testing.T) {
+	manage := authorization.ManageBackups
+	collection := &models.Permission{Action: &manage, Backups: &models.PermissionBackups{Collection: strPtr("Movies")}}
+	policyPtrs, err := conv.PermissionToPolicies(collection,
+		&models.Permission{Action: &manage, Backups: authorization.AllBackupUsers},
+		&models.Permission{Action: &manage, Backups: authorization.AllBackupRoles},
+	)
+	require.NoError(t, err)
+	policies := make([]authorization.Policy, len(policyPtrs))
+	for i, p := range policyPtrs {
+		policies[i] = *p
+	}
+	for _, tt := range []struct {
+		name   string
+		header string // empty sends no header
+		want   int
+	}{
+		{name: "no header omits users and roles grants", want: 1},
+		{name: "header false omits users and roles grants", header: "false", want: 1},
+		{name: "header true returns them", header: "true", want: 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			principal := &models.Principal{Username: "u", UserType: models.UserTypeInputDb}
+			controller := authorization.NewMockController(t)
+			controller.On("GetRolesForUserOrGroup", principal.Username, mock.Anything, false).
+				Return(map[string][]authorization.Policy{"backup-role": policies}, nil)
+			logger, _ := test.NewNullLogger()
+			h := &authNHandlers{authzController: controller, rbacConfig: rbacconf.Config{Enabled: true}, logger: logger}
+
+			req := httptest.NewRequest(http.MethodGet, "/v1/users/own-info", nil)
+			if tt.header != "" {
+				req.Header.Set(conv.AcceptBackupPrincipalsHeader, tt.header)
+			}
+			res := h.getOwnInfo(users.GetOwnInfoParams{HTTPRequest: req}, principal)
+			parsed, ok := res.(*users.GetOwnInfoOK)
+			require.True(t, ok, "got %T", res)
+			require.Len(t, parsed.Payload.Roles, 1)
+			perms := parsed.Payload.Roles[0].Permissions
+			require.Len(t, perms, tt.want)
+			require.Equal(t, collection, perms[0])
 		})
 	}
 }

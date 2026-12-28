@@ -171,7 +171,7 @@ func TestIndex_DropWithDataAndRecreateWithDataIndex(t *testing.T) {
 		ReplicationFactor:    1,
 		ShardLoadLimiter:     loadlimiter.NewLoadLimiter(monitoring.NoopRegisterer, "dummy", 1),
 	}, inverted.ConfigFromModel(class.InvertedIndexConfig),
-		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, schemaGetter, mockSchemaReader, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
+		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, schemaGetter, &testSchemaReads{SchemaReader: mockSchemaReader, schema: schemaGetter}, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
 		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false)
 	require.Nil(t, err)
 
@@ -230,7 +230,7 @@ func TestIndex_DropWithDataAndRecreateWithDataIndex(t *testing.T) {
 		ReplicationFactor:    1,
 		ShardLoadLimiter:     loadlimiter.NewLoadLimiter(monitoring.NoopRegisterer, "dummy", 1),
 	}, inverted.ConfigFromModel(class.InvertedIndexConfig),
-		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, schemaGetter, mockSchemaReader, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
+		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, schemaGetter, &testSchemaReads{SchemaReader: mockSchemaReader, schema: schemaGetter}, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
 		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false)
 	require.Nil(t, err)
 
@@ -416,7 +416,7 @@ func TestIndex_DropReadOnlyIndexWithData(t *testing.T) {
 		ReplicationFactor:    1,
 		ShardLoadLimiter:     loadlimiter.NewLoadLimiter(monitoring.NoopRegisterer, "dummy", 1),
 	}, inverted.ConfigFromModel(class.InvertedIndexConfig),
-		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, schemaGetter, mockSchemaReader, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
+		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, schemaGetter, &testSchemaReads{SchemaReader: mockSchemaReader, schema: schemaGetter}, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
 		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false)
 	require.Nil(t, err)
 
@@ -509,7 +509,7 @@ func TestIndex_DropUnloadedShard(t *testing.T) {
 		RootPath:             dirName,
 		ClassName:            schema.ClassName(class.Class),
 	}, inverted.ConfigFromModel(class.InvertedIndexConfig),
-		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, schemaGetter, mockSchemaReader, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
+		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, schemaGetter, &testSchemaReads{SchemaReader: mockSchemaReader, schema: schemaGetter}, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
 		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), true)
 	require.Nil(t, err)
 
@@ -584,7 +584,7 @@ func TestIndex_DropLoadedShard(t *testing.T) {
 		ReplicationFactor:    1,
 		ShardLoadLimiter:     loadlimiter.NewLoadLimiter(monitoring.NoopRegisterer, "dummy", 1),
 	}, inverted.ConfigFromModel(class.InvertedIndexConfig),
-		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, schemaGetter, mockSchemaReader, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
+		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, schemaGetter, &testSchemaReads{SchemaReader: mockSchemaReader, schema: schemaGetter}, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
 		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false)
 	require.Nil(t, err)
 
@@ -648,7 +648,7 @@ func emptyIdx(t *testing.T, rootDir string, class *models.Class, shardState *sha
 		ReplicationFactor:    1,
 		ShardLoadLimiter:     loadlimiter.NewLoadLimiter(monitoring.NoopRegisterer, "dummy", 1),
 	}, inverted.ConfigFromModel(invertedConfig()),
-		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, schemaGetter, mockSchemaReader, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
+		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, schemaGetter, &testSchemaReads{SchemaReader: mockSchemaReader, schema: schemaGetter}, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
 		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false)
 	require.Nil(t, err)
 	return idx
@@ -1043,7 +1043,7 @@ func TestIndex_DebugResetVectorIndexHFresh(t *testing.T) {
 			vidx, _ = getVectorIndexAndQueue(t, shard, targetVector)
 			require.Eventually(t, func() bool {
 				for _, obj := range live {
-					ids, _, err := vidx.SearchByVector(ctx, vectorOf(obj), 5, nil)
+					ids, _, err := vidx.SearchByVector(ctx, vectorOf(obj), 5, nil, nil)
 					if err != nil || !slices.Contains(ids, obj.DocID) {
 						return false
 					}
@@ -1053,7 +1053,7 @@ func TestIndex_DebugResetVectorIndexHFresh(t *testing.T) {
 			waitForVectorQueue(t, shard, targetVector)
 
 			for _, obj := range deleted {
-				ids, _, err := vidx.SearchByVector(ctx, vectorOf(obj), 5, nil)
+				ids, _, err := vidx.SearchByVector(ctx, vectorOf(obj), 5, nil, nil)
 				require.NoError(t, err)
 				assert.NotContainsf(t, ids, obj.DocID, "deleted doc %d came back", obj.DocID)
 
