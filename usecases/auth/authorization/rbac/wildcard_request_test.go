@@ -117,7 +117,13 @@ func TestWildcardsCoveredMatcher(t *testing.T) {
 	}{
 		{"root", "", "roles/*", "*", true},
 		{"a named role is no wildcard", "", "roles/A", "roles/(A|.)", true},
-		{"a segment that does not line up", "", "users/x/*", "users/.*", false},
+		{"a segment that does not line up", "", "roles/x/*", "roles/.*", false},
+		{"a group id ending in :*", "", "groups/oidc/team:*", `groups/oidc/team:\x2a`, true},
+		{"a user id ending in :*", "", "users/team:*", `users/team:\x2a`, true},
+		{"group ids under a path, every group", "", "groups/oidc/team/*", "groups/oidc/.*", true},
+		{"group ids under a path, one-letter rest", "", "groups/oidc/team/*", "groups/oidc/team..", false},
+		{"user ids under a path, every user", "", "users/team/*", "users/.*", true},
+		{"user ids under a path, one-letter rest", "", "users/team/*", "users/team..", false},
 		{"a quote spilling into the next segment", "", "schema/collections/X/shards/*", quoted, false},
 		{"global caller, every tenant", "", "schema/collections/c1:Movies/shards/*", "schema/collections/Movies/shards/.*", true},
 		{"global caller, one-letter tenants", "", "schema/collections/c1:Movies/shards/*", "schema/collections/Movies/shards/(A|.)", false},
@@ -128,8 +134,6 @@ func TestWildcardsCoveredMatcher(t *testing.T) {
 		{"global caller, one-letter collections of a namespace", "", anyOfC1, "aliases/collections/(A|.)/aliases/.*", false},
 		{"qualified grant, every collection", "", anyOfC1, "aliases/collections/c1:.*/aliases/.*", true},
 		{"qualified grant, one-letter collections", "", anyOfC1, "aliases/collections/c1:(A|.)/aliases/.*", false},
-		{"every user of a namespace", "", "users/c1:*", "users/c1:.*", true},
-		{"one-letter users of a namespace", "", "users/c1:*", "users/c1:.", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

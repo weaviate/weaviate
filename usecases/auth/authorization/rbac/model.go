@@ -532,16 +532,25 @@ func wildcardsCovered(reqObj, polObj string) bool {
 	if polObj == "*" {
 		return true
 	}
-	req, pol := strings.Split(reqObj, "/"), strings.Split(polObj, "/")
+	parts, star := -1, schema.NamespaceSeparator+"*"
+	// A user or group id is one segment: it can hold ':' and '/', and a list
+	// filter asks for "team/*" when every id starts with "team/".
+	switch {
+	case strings.HasPrefix(reqObj, namespacing.UsersPrefix):
+		parts, star = 2, "/*"
+	case strings.HasPrefix(reqObj, groupsPrefix):
+		parts, star = 3, "/*"
+	}
+	req, pol := strings.SplitN(reqObj, "/", parts), strings.SplitN(polObj, "/", parts)
 	for i, seg := range req {
-		if seg != "*" && !strings.HasSuffix(seg, schema.NamespaceSeparator+"*") {
+		if seg != "*" && !strings.HasSuffix(seg, star) {
 			continue
 		}
 		if len(req) != len(pol) || strings.Contains(polObj, `\Q`) {
 			return false
 		}
 		target := strings.TrimPrefix(pol[i], strings.TrimSuffix(seg, "*"))
-		if !matchesEveryName(target, conv.IsOpaqueIDResource(reqObj)) {
+		if !matchesEveryName(target, parts > 0) {
 			return false
 		}
 	}
