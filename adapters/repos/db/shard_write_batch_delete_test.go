@@ -448,7 +448,7 @@ func TestShardObjectSearchSummarisesBatchedLookups(t *testing.T) {
 }
 
 func TestBatchDeleteReportsAnUnprocessedObject(t *testing.T) {
-	// the integration job sets DISABLE_RECOVERY_ON_PANIC=true, under which the
+	// test/run.sh sets DISABLE_RECOVERY_ON_PANIC=true, under which the
 	// malformed id takes the test binary down instead of failing one slot
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 

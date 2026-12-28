@@ -92,6 +92,37 @@ func TestNamespaces_CollectionPinsToHomeNode(t *testing.T) {
 	}, 30*time.Second, 500*time.Millisecond, "collection shard never landed on home_node %q", homeNode)
 }
 
+// TestNamespaces_CreateWhileHomeNodeDown creates a class without desiredCount
+// while its only home node is down. Once back, the node holds the one shard. It
+// runs serially, because the package's other tests share the stopped node.
+func TestNamespaces_CreateWhileHomeNodeDown(t *testing.T) {
+	ns, userKey := newNamespaceOnNode(t, restartNodeName)
+
+	withNodeStopped(t, restartNodeName, nil, func(t *testing.T) {
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			resp, err := helper.Client(t).Nodes.NodesGet(nodes.NewNodesGetParams(), helper.CreateAuth(adminKey))
+			if !assert.NoError(c, err) {
+				return
+			}
+			for _, n := range resp.Payload.Nodes {
+				assert.NotEqual(c, restartNodeName, n.Name)
+			}
+		}, 30*time.Second, 500*time.Millisecond, "GET /v1/nodes never stopped listing %q", restartNodeName)
+
+		helper.CreateClassAuth(t, &models.Class{Class: "Movies"}, userKey)
+		t.Cleanup(func() { helper.DeleteClassAuth(t, ns+":Movies", adminKey) })
+	})
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		home, other, ok := homeNodeShards(t, c, ns+":Movies", restartNodeName, adminKey)
+		if !ok {
+			return
+		}
+		assert.Len(c, home, 1, "expected one shard on home_node %q", restartNodeName)
+		assert.Zero(c, other, "no shards expected outside home_node")
+	}, 60*time.Second, 500*time.Millisecond, "the shard never loaded on home_node %q", restartNodeName)
+}
+
 // TestNamespaces_TenantPinsToHomeNode covers tenant placement on a
 // namespaced MT class: every tenant's shard lands on the namespace's
 // home_node, and a tenant reactivated after freeze still pins there.

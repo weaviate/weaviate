@@ -322,7 +322,7 @@ func TestAuthorizeRoleScopes(t *testing.T) {
 				logger:     logger,
 			}
 
-			err := h.authorizeRoleScopes(context.Background(), tt.principal, tt.originalVerb, tt.policies, tt.roleName)
+			err := h.authorizeRoleScopes(context.Background(), tt.principal, "", tt.originalVerb, tt.policies, tt.roleName)
 
 			if tt.expectedError == "" {
 				assert.NoError(t, err)

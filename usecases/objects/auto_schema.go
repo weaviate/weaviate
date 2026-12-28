@@ -37,6 +37,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/objects/validation"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
@@ -560,6 +561,16 @@ func (m *AutoSchemaManager) asRef(ctx context.Context, target refTarget,
 	if err != nil {
 		if isAutoSchemaAuthorizationError(err) {
 			return "", false, err
+		}
+		// A namespace can leave the active state after the request was admitted.
+		// Naming the class would not help then, so the caller gets the reason.
+		// Another node's refusal arrives as text, which errors.Is cannot match.
+		for _, refusal := range []error{
+			namespaces.ErrNamespaceSuspended, namespaces.ErrNamespaceResuming, namespaces.ErrNamespaceDeleting,
+		} {
+			if errors.Is(err, refusal) || strings.Contains(err.Error(), refusal.Error()) {
+				return "", false, refusal
+			}
 		}
 		// Typing the property from a lookup that did not run stores every later
 		// beacon on it as text. The repo error names the index it failed on,

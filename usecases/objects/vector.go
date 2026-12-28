@@ -73,7 +73,7 @@ func (m *Manager) updateRefVector(ctx context.Context,
 // is mid-drop. A read still returns them until the background strip finishes,
 // but PutObject rejects any object carrying one, so a read-modify-write must
 // leave them out. The input map is not modified.
-func (m *Manager) withoutDroppedVectors(class *models.Class, vectors models.Vectors) models.Vectors {
+func withoutDroppedVectors(class *models.Class, vectors models.Vectors) models.Vectors {
 	var kept models.Vectors
 	for name, cfg := range class.VectorConfig {
 		if _, ok := vectors[name]; !ok || !modelsext.IsVectorIndexDropped(cfg) {
@@ -90,12 +90,15 @@ func (m *Manager) withoutDroppedVectors(class *models.Class, vectors models.Vect
 	return kept
 }
 
+func (m *Manager) withoutDroppedVectors(class *models.Class, vectors models.Vectors) models.Vectors {
+	return withoutDroppedVectors(class, vectors)
+}
+
 // findObjectFor returns the lookup a vectorizer module gets when it vectorizes
-// an object of sourceClass. A stored beacon carries the short class, so the
-// lookup qualifies the class with sourceClass's namespace before it reads. A
-// beacon without a class exists only outside any namespace and is looked up
-// only in the collections its property targets, the only ones writing it
-// authorizes reading.
+// an object of sourceClass. References cannot cross namespaces, so sourceClass's
+// namespace decides where a beacon's short class is read. A beacon without a
+// class is looked up only in the collections its property targets, the only ones
+// writing it authorizes reading.
 func findObjectFor(repo VectorRepo, q namespacing.Qualifier, sourceClass *models.Class) modulecapabilities.FindObjectFn {
 	return func(ctx context.Context, class, property string, id strfmt.UUID,
 		props search.SelectProperties, addl additional.Properties, tenant string,
@@ -111,7 +114,8 @@ func findObjectFor(repo VectorRepo, q namespacing.Qualifier, sourceClass *models
 		if prop, err := schema.GetPropertyByName(sourceClass, property); err == nil {
 			targets = prop.DataType
 		}
-		results, err := repo.ObjectsByIDWithClassCheck(ctx, id, props, addl, tenant, "",
+		namespace := namespacing.NamespaceFromQualified(sourceClass.Class)
+		results, err := repo.ObjectsByIDWithClassCheck(ctx, id, props, addl, tenant, namespace,
 			func(class string) (bool, error) { return slices.Contains(targets, class), nil })
 		if err != nil || len(results) == 0 {
 			return nil, err

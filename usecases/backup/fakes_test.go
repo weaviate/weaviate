@@ -108,11 +108,14 @@ func (s *fakeSourcer) BackupDescriptors(ctx context.Context, bakid string, class
 type fakeBackend struct {
 	mock.Mock
 	sync.RWMutex
-	meta     backup.BackupDescriptor
-	glMeta   backup.DistributedBackupDescriptor
-	files    map[string][]byte
-	chunks   map[string][]byte
+	meta   backup.BackupDescriptor
+	glMeta backup.DistributedBackupDescriptor
+	files  map[string][]byte
+	chunks map[string][]byte
+	// PutObject closes doneChan on the first global descriptor stored as SUCCESS or FAILED.
+	// doneOnce lets a test run several operations.
 	doneChan chan bool
+	doneOnce sync.Once
 	// serveWrittenGlobalBackupMeta opts a test into reading GlobalBackupFile back as written, like GlobalRestoreFile already is.
 	serveWrittenGlobalBackupMeta bool
 }
@@ -188,7 +191,7 @@ func (fb *fakeBackend) PutObject(ctx context.Context, backupID, key, overrideBuc
 	case GlobalBackupFile, GlobalRestoreFile:
 		json.Unmarshal(bytes, &fb.glMeta)
 		if fb.glMeta.Status == backup.Success || fb.glMeta.Status == backup.Failed {
-			close(fb.doneChan)
+			fb.doneOnce.Do(func() { close(fb.doneChan) })
 		}
 	default:
 		// do nothing

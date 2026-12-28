@@ -93,8 +93,8 @@ func TestNamespaces_AddClassProperty(t *testing.T) {
 	t.Parallel()
 	ns1 := uniqueNS()
 	ns2 := uniqueNS()
-	helper.CreateNamespace(t, ns1, adminKey)
-	helper.CreateNamespace(t, ns2, adminKey)
+	createNamespace(t, ns1)
+	createNamespace(t, ns2)
 	defer helper.DeleteNamespace(t, ns1, adminKey)
 	defer helper.DeleteNamespace(t, ns2, adminKey)
 
@@ -171,7 +171,7 @@ func TestNamespaces_DeleteClassPropertyIndex(t *testing.T) {
 	t.Parallel()
 	ns1 := uniqueNS()
 
-	helper.CreateNamespace(t, ns1, adminKey)
+	createNamespace(t, ns1)
 	defer helper.DeleteNamespace(t, ns1, adminKey)
 
 	user1Key := createNamespacedUser(t, "u1", ns1, adminKey)
@@ -258,7 +258,7 @@ func TestNamespaces_DeleteClassVectorIndex(t *testing.T) {
 	t.Parallel()
 	ns1 := uniqueNS()
 
-	helper.CreateNamespace(t, ns1, adminKey)
+	createNamespace(t, ns1)
 	defer helper.DeleteNamespace(t, ns1, adminKey)
 
 	user1Key := createNamespacedUser(t, "u1", ns1, adminKey)
@@ -490,9 +490,9 @@ func TestNamespaces_UpdateShardStatus(t *testing.T) {
 	ns1 := uniqueNS()
 	ns2 := uniqueNS()
 
-	helper.CreateNamespace(t, ns1, adminKey)
+	createNamespace(t, ns1)
 	defer helper.DeleteNamespace(t, ns1, adminKey)
-	helper.CreateNamespace(t, ns2, adminKey)
+	createNamespace(t, ns2)
 	defer helper.DeleteNamespace(t, ns2, adminKey)
 
 	user1Key := createNamespacedUser(t, "u1", ns1, adminKey)
@@ -670,7 +670,7 @@ func TestNamespaces_NodesGetClass(t *testing.T) {
 	t.Parallel()
 	ns1 := uniqueNS()
 
-	helper.CreateNamespace(t, ns1, adminKey)
+	createNamespace(t, ns1)
 	t.Cleanup(func() { helper.DeleteNamespace(t, ns1, adminKey) })
 
 	user1Key := createNamespacedUser(t, "u1", ns1, adminKey)

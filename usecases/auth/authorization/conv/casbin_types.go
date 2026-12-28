@@ -46,6 +46,9 @@ const (
 	// BackupPrincipalGrants derives. The role-name regex rejects the leading
 	// '_', so no create-role request can use the name.
 	BackupPrincipalsMigratedRole = "_backup_principals_migrated"
+	// InternalPlaceHolderUser is the subject every custom role is assigned to, so that
+	// a role without permissions still exists. It grants nothing to a user of that name.
+	InternalPlaceHolderUser = string(authentication.AuthTypeDb) + PREFIX_SEPARATOR + InternalPlaceHolder
 )
 
 // BuiltInWildcardVerb is the wildcard verb pattern Casbin registers for each

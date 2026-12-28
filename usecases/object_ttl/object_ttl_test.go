@@ -641,7 +641,7 @@ func TestLocalSweepReportsRecoveredPanics(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			// the integration job disables recovery, under which a panic takes the
+			// test/run.sh turns panic recovery off, under which a panic takes the
 			// test binary down instead of reaching the group
 			t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
@@ -678,7 +678,7 @@ func (r scriptedNodeResolver) NodeHostname(nodeName string) (string, bool) {
 // An abort reports per node, so a node whose goroutine panicked must reach the
 // caller as a node that was not aborted rather than as one that was.
 func TestCoordinatorAbortReportsRecoveredPanics(t *testing.T) {
-	// the integration job disables recovery, under which a panic takes the
+	// test/run.sh turns panic recovery off, under which a panic takes the
 	// test binary down instead of reaching the group
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
