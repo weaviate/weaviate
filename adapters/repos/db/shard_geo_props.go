@@ -215,7 +215,6 @@ func (s *Shard) updatePropertySpecificIndex(ctx context.Context, propName string
 	return s.updateGeoIndex(ctx, propName, index, obj, status)
 }
 
-// updateGeoIndex only inserts, callers delete the old doc ID themselves.
 func (s *Shard) updateGeoIndex(ctx context.Context, propName string,
 	index propertyspecific.Index, obj *storobj.Object, status objectInsertStatus,
 ) error {
@@ -226,6 +225,12 @@ func (s *Shard) updateGeoIndex(ctx context.Context, propName string,
 	// geo props were not changed
 	if status.docIDPreserved || status.skipUpsert {
 		return nil
+	}
+
+	if status.docIDChanged {
+		if err := s.deleteFromGeoIndex(propName, index, status.oldDocID); err != nil {
+			return errors.Wrap(err, "delete old doc id from geo index")
+		}
 	}
 
 	return s.addToGeoIndex(ctx, propName, index, obj, status)
@@ -281,6 +286,26 @@ func (s *Shard) addToGeoIndex(ctx context.Context, propName string,
 
 	if err := index.GeoIndex.Add(ctx, status.docID, asGeo); err != nil {
 		return errors.Wrapf(err, "insert into geo index")
+	}
+
+	return nil
+}
+
+func (s *Shard) deleteFromGeoIndex(propName string, index propertyspecific.Index,
+	docID uint64,
+) error {
+	if err := s.isReadOnly(); err != nil {
+		return err
+	}
+
+	if s.index.AsyncIndexingEnabled {
+		if geoQueue, ok := s.geoQueues[propName]; ok {
+			return geoQueue.Delete(docID)
+		}
+	}
+
+	if err := index.GeoIndex.Delete(docID); err != nil {
+		return errors.Wrapf(err, "delete from geo index")
 	}
 
 	return nil

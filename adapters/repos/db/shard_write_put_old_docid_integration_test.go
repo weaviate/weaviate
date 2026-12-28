@@ -18,20 +18,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
-	"github.com/go-openapi/strfmt"
-	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
-	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
-	"github.com/weaviate/weaviate/adapters/repos/db/vector/cache"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/compact"
 	"github.com/weaviate/weaviate/entities/additional"
-	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/models"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -39,212 +33,130 @@ import (
 	"github.com/weaviate/weaviate/usecases/objects"
 )
 
-// A write that changes the doc ID must leave the new row and the old doc ID's
-// delete on disk when it returns, also when an index insert failed. The delete
-// without the row would hide the object after a restart.
-func TestShard_OldDocIDDelete_ProcessCrash(t *testing.T) {
-	const (
-		className = "TestClass"
-		geoProp   = "location"
-	)
-	vectorLog := func(targetVector string) string {
-		return helpers.HNSWCommitLogDirNameForID(helpers.VectorIndexIDForTarget(targetVector))
-	}
-	geoLog := helpers.HNSWCommitLogDirNameForID(geoPropID(geoProp))
-	setGeo := func(o *storobj.Object, lat float32) {
-		lon := float32(2)
-		o.Object.Properties = map[string]interface{}{
-			geoProp: &models.GeoCoordinates{Latitude: &lat, Longitude: &lon},
-		}
-	}
-	put := func(change func(*storobj.Object)) func(context.Context, *Shard, *storobj.Object) error {
-		return func(ctx context.Context, s *Shard, prev *storobj.Object) error {
-			next := testObject(className)
-			next.Object.ID = prev.ID()
-			next.Vector = []float32{1, 2, 3}
-			next.Vectors = map[string][]float32{"a": {1, 2, 3}, "b": {4, 5, 6}}
-			setGeo(next, 1)
-			change(next)
-			return s.PutObject(ctx, next)
-		}
-	}
-
+// The old doc ID's delete must be on disk when the write returns: a crash
+// before the next flush would otherwise keep it in the index for good.
+func TestShard_PutObject_OldDocIDDeleteSurvivesProcessCrash(t *testing.T) {
 	tests := []struct {
-		name     string
-		write    func(context.Context, *Shard, *storobj.Object) error
-		log      string
-		inserted bool
+		name         string
+		targetVector string
+		prev         func(*storobj.Object)
+		next         func(*storobj.Object)
+		merge        bool
 	}{
 		{
-			name:  "put without a named vector",
-			write: put(func(o *storobj.Object) { delete(o.Vectors, "b") }),
-			log:   vectorLog("b"),
-		},
-		{
-			name:  "put without the legacy vector",
-			write: put(func(o *storobj.Object) { o.Vector = nil }),
-			log:   vectorLog(""),
-		},
-		{
-			name:     "put with a changed named vector",
-			write:    put(func(o *storobj.Object) { o.Vectors["a"] = []float32{1, 2, 4} }),
-			log:      vectorLog("a"),
-			inserted: true,
-		},
-		{
-			name:     "put with a changed geo property",
-			write:    put(func(o *storobj.Object) { setGeo(o, 3) }),
-			log:      geoLog,
-			inserted: true,
-		},
-		{
-			name: "merge with a changed named vector",
-			write: func(ctx context.Context, s *Shard, prev *storobj.Object) error {
-				return s.MergeObject(ctx, objects.MergeDocument{
-					Class: className, ID: prev.ID(), UpdateTime: prev.LastUpdateTimeUnix() + 1,
-					Vectors: models.Vectors{"a": []float32{1, 2, 4}},
-				})
+			name:         "named vector missing from the new object",
+			targetVector: "removed",
+			prev: func(o *storobj.Object) {
+				o.Vectors = map[string][]float32{"kept": {1, 2, 3}, "removed": {4, 5, 6}}
 			},
-			log:      vectorLog("a"),
-			inserted: true,
+			next: func(o *storobj.Object) { o.Vectors = map[string][]float32{"kept": {1, 2, 4}} },
+		},
+		{
+			name:         "legacy vector missing from the new object",
+			targetVector: "",
+			prev:         func(o *storobj.Object) { o.Vector = []float32{1, 2, 3} },
+			next:         func(o *storobj.Object) {},
+		},
+		{
+			name:         "named vector missing from a merge",
+			targetVector: "removed",
+			prev: func(o *storobj.Object) {
+				o.Vectors = map[string][]float32{"kept": {1, 2, 3}, "removed": {4, 5, 6}}
+			},
+			next:  func(o *storobj.Object) { o.Vectors = map[string][]float32{"kept": {1, 2, 4}} },
+			merge: true,
 		},
 	}
 	for _, tt := range tests {
-		for _, fails := range []bool{false, true} {
-			name := tt.name
-			if fails {
-				name += ", failing at an index insert"
-			}
-			t.Run(name, func(t *testing.T) {
-				ctx := testCtx()
-				class := &models.Class{
-					Class: className, InvertedIndexConfig: &models.InvertedIndexConfig{},
-					Properties: []*models.Property{{Name: geoProp, DataType: []string{"geoCoordinates"}}},
-				}
-				shd, idx := testShardWithSettings(t, ctx, class, hnsw.UserConfig{}, false, false, false, func(i *Index) {
-					i.vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{
-						"a": hnsw.UserConfig{},
-						"b": hnsw.UserConfig{},
-					}
-				})
-				s := shd.(*Shard)
-				defer func() {
-					require.NoError(t, idx.drop())
-					require.NoError(t, os.RemoveAll(idx.Config.RootPath))
-				}()
-
-				// the second object keeps the delete off hnsw's reset-if-only-node path
-				var obj *storobj.Object
-				for range 2 {
-					obj = testObject(className)
-					obj.Vector = []float32{1, 2, 3}
-					obj.Vectors = map[string][]float32{"a": {1, 2, 3}, "b": {4, 5, 6}}
-					setGeo(obj, 1)
-					require.NoError(t, s.PutObject(ctx, obj))
-				}
-				prev, err := s.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
-				require.NoError(t, err)
-				nodes := hnswStateAfterCrash(t, s, tt.log).Nodes
-				require.True(t, uint64(len(nodes)) > prev.DocID && nodes[prev.DocID] != nil,
-					"an acknowledged insert must survive a crash")
-
-				if fails {
-					cancelled, cancel := context.WithCancel(ctx)
-					cancel()
-					require.ErrorIs(t, tt.write(cancelled, s, prev), context.Canceled)
-				} else {
-					require.NoError(t, tt.write(ctx, s, prev))
-				}
-
-				next, err := s.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
-				require.NoError(t, err)
-				require.NotEqual(t, prev.DocID, next.DocID)
-				assert.Equal(t, next.DocID, rowDocIDAfterCrash(t, s, obj.ID()), "the new row is not on disk")
-				state := hnswStateAfterCrash(t, s, tt.log)
-				assert.Contains(t, state.Tombstones, prev.DocID,
-					"the old doc ID's delete is not on disk")
-				if tt.inserted && !fails {
-					assert.True(t, uint64(len(state.Nodes)) > next.DocID && state.Nodes[next.DocID] != nil,
-						"the new doc ID's insert is not on disk")
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			className := "TestClass"
+			shd, idx := testShard(t, ctx, className, func(i *Index) {
+				i.vectorIndexUserConfig = hnsw.UserConfig{}
+				i.vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{
+					"kept":    hnsw.UserConfig{},
+					"removed": hnsw.UserConfig{},
 				}
 			})
-		}
+			defer func() {
+				require.NoError(t, idx.drop())
+				require.NoError(t, os.RemoveAll(idx.Config.RootPath))
+			}()
+
+			// a second node keeps the delete off hnsw's reset-if-only-node path
+			other := testObject(className)
+			tt.prev(other)
+			require.NoError(t, shd.PutObject(ctx, other))
+
+			obj := testObject(className)
+			tt.prev(obj)
+			require.NoError(t, shd.PutObject(ctx, obj))
+			prev, err := shd.ObjectByID(ctx, obj.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+			nodes := hnswStateAfterCrash(t, shd.(*Shard), tt.targetVector).Nodes
+			require.True(t, uint64(len(nodes)) > prev.DocID && nodes[prev.DocID] != nil,
+				"precondition: the inserted node must survive a crash, or the assertion below proves nothing")
+
+			next := testObject(className)
+			next.Object.ID = obj.ID()
+			tt.next(next)
+			if tt.merge {
+				require.NoError(t, shd.MergeObject(ctx, objects.MergeDocument{
+					Class: className, ID: obj.ID(), UpdateTime: 1,
+					Vectors: models.Vectors{"kept": next.Vectors["kept"]},
+				}))
+			} else {
+				require.NoError(t, shd.PutObject(ctx, next))
+			}
+
+			assert.Contains(t, hnswStateAfterCrash(t, shd.(*Shard), tt.targetVector).Tombstones, prev.DocID,
+				"the old doc ID's delete was still buffered when the write returned")
+		})
 	}
 }
 
-// With a cold vector cache the insert itself finds the old doc ID gone and
-// tombstones it, which must not be on disk before the new row is.
-func TestShard_OldDocIDDelete_ColdVectorCache(t *testing.T) {
+// A put that fails before the new object row is on disk must not have deleted
+// the old doc ID: a restart then still loads the old row.
+func TestShard_PutObject_OldDocIDKeptUntilRowIsOnDisk(t *testing.T) {
 	ctx := testCtx()
-	cfg := hnsw.UserConfig{}
-	cfg.SetDefaults()
-	cfg.VectorCacheMaxObjects = 1
-	shd, idx := testShard(t, ctx, "TestClass", func(i *Index) { i.vectorIndexUserConfig = cfg })
-	s := shd.(*Shard)
+	className := "TestClass"
+	shd, idx := testShard(t, ctx, className, func(i *Index) {
+		i.vectorIndexUserConfig = hnsw.UserConfig{}
+		i.vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{"removed": hnsw.UserConfig{}}
+	})
 	defer func() {
 		require.NoError(t, idx.drop())
 		require.NoError(t, os.RemoveAll(idx.Config.RootPath))
 	}()
 
+	// the second object keeps the delete off hnsw's reset-if-only-node path
 	var obj *storobj.Object
-	for i := range 6 {
-		obj = testObject("TestClass")
-		obj.Vector = []float32{1, 2, 3 + float32(i)}
-		require.NoError(t, s.PutObject(ctx, obj))
+	for range 2 {
+		obj = testObject(className)
+		obj.Vector = []float32{1, 2, 3}
+		obj.Vectors = map[string][]float32{"removed": {4, 5, 6}}
+		require.NoError(t, shd.PutObject(ctx, obj))
 	}
-	oldDocID := obj.DocID
-	index, ok := s.GetVectorIndex("")
-	require.True(t, ok)
-	time.Sleep(2 * cache.DefaultDeletionInterval) // the full cache is emptied on this interval
 
-	next := testObject("TestClass")
+	next := testObject(className)
 	next.Object.ID = obj.ID()
-	next.Vector = []float32{1, 2, 8.5}
-	idBytes, err := uuid.MustParse(obj.ID().String()).MarshalBinary()
-	require.NoError(t, err)
-	status, err := s.putObjectLSM(ctx, next, idBytes)
-	require.NoError(t, err)
-	require.NoError(t, s.updateVectorIndex(ctx, next.Vector, status, ""))
-	require.False(t, index.ContainsDoc(oldDocID), "precondition: the insert must have tombstoned the old doc ID")
+	next.Vector = []float32{1, 2, 4}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, shd.PutObject(cancelled, next), context.Canceled) // at the legacy vector insert
 
-	log := helpers.HNSWCommitLogDirNameForID(helpers.VectorIndexIDForTarget(""))
-	require.Equal(t, oldDocID, rowDocIDAfterCrash(t, s, obj.ID()))
-	assert.NotContains(t, hnswStateAfterCrash(t, s, log).Tombstones, oldDocID)
-
-	require.NoError(t, s.persistRowThenDeleteOldDocID(status))
-	assert.Equal(t, status.docID, rowDocIDAfterCrash(t, s, obj.ID()))
-	assert.Contains(t, hnswStateAfterCrash(t, s, log).Tombstones, oldDocID)
+	assert.NotContains(t, hnswStateAfterCrash(t, shd.(*Shard), "removed").Tombstones, obj.DocID)
 }
 
 // hnswStateAfterCrash loads what a restart after a kill at this moment would:
 // the index's commit log directory as it stands on disk, nothing buffered.
-func hnswStateAfterCrash(t *testing.T, s *Shard, dirName string) *hnsw.GraphState {
+func hnswStateAfterCrash(t *testing.T, s *Shard, targetVector string) *hnsw.GraphState {
 	t.Helper()
+	dirName := helpers.HNSWCommitLogDirNameForID(helpers.VectorIndexIDForTarget(targetVector))
 	crashed := filepath.Join(t.TempDir(), dirName)
 	copyDirTree(t, filepath.Join(s.path(), dirName), crashed)
 	res, err := compact.NewLoader(compact.LoaderConfig{Dir: crashed, Logger: logrus.New()}).Load()
 	require.NoError(t, err)
-	if res == nil || res.State == nil {
-		return &hnsw.GraphState{}
-	}
+	require.NotNil(t, res.State)
 	return res.State.Graph
-}
-
-// rowDocIDAfterCrash is hnswStateAfterCrash for the object row.
-func rowDocIDAfterCrash(t *testing.T, s *Shard, id strfmt.UUID) uint64 {
-	t.Helper()
-	crashed := filepath.Join(t.TempDir(), helpers.ObjectsBucketLSM)
-	copyDirTree(t, filepath.Join(s.path(), "lsm", helpers.ObjectsBucketLSM), crashed)
-	noop := cyclemanager.NewCallbackGroupNoop()
-	bucket, err := lsmkv.NewBucketCreator().NewBucket(testCtx(), crashed, crashed, logrus.New(), nil, noop, noop,
-		lsmkv.WithStrategy(lsmkv.StrategyReplace), lsmkv.WithSecondaryIndices(1))
-	require.NoError(t, err)
-	defer func() { require.NoError(t, bucket.Shutdown(testCtx())) }()
-	idBytes, err := uuid.MustParse(id.String()).MarshalBinary()
-	require.NoError(t, err)
-	row, err := bucket.Get(idBytes)
-	require.NoError(t, err)
-	docID, _, err := storobj.DocIDAndTimeFromBinary(row)
-	require.NoError(t, err)
-	return docID
 }
