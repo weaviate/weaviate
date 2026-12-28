@@ -75,7 +75,7 @@ func ensureTenants(t *testing.T, class string, tenants []*models.Tenant) {
 
 // srClusterCfg toggles per-test cluster knobs on the shared SELF_RECOVERY base env.
 type srClusterCfg struct {
-	debugPort        bool // /debug/* endpoints (forceRaftSnapshot, smoke wiring)
+	debugPort        bool // /debug/* endpoints (forceRaftSnapshot, postDebug)
 	raftTrailingLogs bool // RAFT_TRAILING_LOGS=1 to force snapshot-based rejoin
 	asyncDisabled    bool // sync replication (tests that assert exact counts mid-recovery)
 	lazyLoading      bool // force lazy shard loading with warmupMinObjects as the sweep threshold
@@ -83,6 +83,7 @@ type srClusterCfg struct {
 	persistentData   bool // keep /data across a stop/start (tmpfs is lost on stop)
 	concurrency      int  // SELF_RECOVERY_CONCURRENCY; 0 keeps the suite default of 2
 	unlicensed       bool // omit LICENSE_KEY: the flag is on but no new recovery may start
+	flushAfter1s     bool // flush memtables after 1 s, not 60 s, because verbose object counts only see flushed segments
 }
 
 // startSelfRecoveryCluster boots a 3-node cluster, registers teardown, points the client at node-0.
@@ -112,6 +113,9 @@ func startSelfRecoveryCluster(ctx context.Context, t *testing.T, cfg srClusterCf
 	}
 	if cfg.raftTrailingLogs {
 		b = b.WithWeaviateEnv("RAFT_TRAILING_LOGS", "1")
+	}
+	if cfg.flushAfter1s {
+		b = b.WithWeaviateEnv("PERSISTENCE_MEMTABLES_FLUSH_DIRTY_AFTER_SECONDS", "1")
 	}
 	if cfg.debugPort {
 		b = b.WithWeaviateWithDebugPort()
@@ -235,15 +239,23 @@ func waitSelfRecoveryOpFired(t *testing.T, node string) {
 	}, 5*time.Minute, 1*time.Second, "no SELF_RECOVERY op observed for the wiped node")
 }
 
-// assertNoActiveRecovery: negative control for healthy-cluster schema changes.
+// assertNoActiveRecovery fails if any of the nodes has an active SELF_RECOVERY op within d.
 func assertNoActiveRecovery(t *testing.T, nodeNames []string, d time.Duration) {
 	t.Helper()
+	quiet := assert.Never(t, func() bool {
+		for _, node := range nodeNames {
+			if found, _ := hasActiveSelfRecoveryOp(t, node); found {
+				return true
+			}
+		}
+		return false
+	}, d, 1*time.Second, "unexpected active SELF_RECOVERY op on one of %v", nodeNames)
+	if quiet {
+		return
+	}
 	for _, node := range nodeNames {
-		node := node
-		assert.Never(t, func() bool {
-			found, _ := hasActiveSelfRecoveryOp(t, node)
-			return found
-		}, d, 1*time.Second, "unexpected active SELF_RECOVERY op for %s", node)
+		t.Logf("ops targeting %s:", node)
+		dumpSelfRecoveryOps(t, node)
 	}
 }
 

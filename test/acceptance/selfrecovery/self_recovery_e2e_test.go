@@ -47,6 +47,46 @@ func forceRaftSnapshot(ctx context.Context, t *testing.T, compose *docker.Docker
 	require.Less(t, resp.StatusCode, 300, "forceRaftSnapshot[%d]: status %d", idx, resp.StatusCode)
 }
 
+// readUntilRecovered reads ids through uri at consistency=ONE until node's ops registered since opsBefore are all READY.
+func readUntilRecovered(t *testing.T, uri, class string, ids []strfmt.UUID, node string, opsBefore map[string]string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Minute)
+	probes := 0
+	for ; time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		for _, id := range ids {
+			exists, err := common.ObjectExistsCL(t, uri, class, id, types.ConsistencyLevelOne)
+			require.NoError(t, err, "consistency=ONE probe failed during recovery (probe #%d, id=%s)", probes, id)
+			require.True(t, exists, "consistency=ONE probe missing object during recovery (probe #%d, id=%s)", probes, id)
+		}
+		probes++
+
+		body, err := helper.Client(t).Replication.ListReplication(
+			replication.NewListReplicationParams().WithTargetNode(&node), nil)
+		if err != nil {
+			continue
+		}
+		fired, ready := 0, 0
+		for _, op := range body.Payload {
+			if op.Type == nil || *op.Type != "SELF_RECOVERY" || op.ID == nil {
+				continue
+			}
+			if _, seen := opsBefore[op.ID.String()]; seen {
+				continue
+			}
+			fired++
+			if op.Status != nil && op.Status.State == models.ReplicationReplicateDetailsReplicaStatusStateREADY {
+				ready++
+			}
+		}
+		if fired > 0 && ready == fired {
+			t.Logf("recovery finished after %d probes", probes)
+			return
+		}
+	}
+	dumpSelfRecoveryOps(t, node)
+	t.Fatalf("the SELF_RECOVERY ops of %s did not all reach READY within the deadline; %d probes succeeded", node, probes)
+}
+
 func TestSelfRecoveryEndToEnd(t *testing.T) {
 	mainCtx := context.Background()
 	ctx, cancel := context.WithTimeout(mainCtx, 15*time.Minute)
@@ -61,6 +101,10 @@ func TestSelfRecoveryEndToEnd(t *testing.T) {
 	wipedNodeName := docker.Weaviate2
 	allNodes := []string{docker.Weaviate0, docker.Weaviate1, docker.Weaviate2}
 	paragraphClass := articles.ParagraphsClass()
+	objID := func(i int) strfmt.UUID {
+		return strfmt.UUID(fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1))
+	}
+	var opsBefore map[string]string
 
 	mustRun(t, "wait for cluster to form quorum", func(t *testing.T) {
 		waitClusterHealthy(t)
@@ -83,7 +127,7 @@ func TestSelfRecoveryEndToEnd(t *testing.T) {
 		batch := make([]*models.Object, objCount)
 		for i := 0; i < objCount; i++ {
 			batch[i] = articles.NewParagraph().
-				WithID(strfmt.UUID(fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1))).
+				WithID(objID(i)).
 				WithContents(fmt.Sprintf("paragraph#%d", i)).
 				Object()
 		}
@@ -97,11 +141,13 @@ func TestSelfRecoveryEndToEnd(t *testing.T) {
 	})
 
 	mustRun(t, "wipe node-3 data and restart", func(t *testing.T) {
+		opsBefore = mustSelfRecoveryOpTargets(t, wipedNodeName)
 		wipeAndRestart(ctx, t, compose, wipedIdx)
 	})
 
-	mustRun(t, "a SELF_RECOVERY op was registered for node-3", func(t *testing.T) {
-		waitSelfRecoveryOpFired(t, wipedNodeName)
+	mustRun(t, "reads at consistency=ONE keep working until node-3's SELF_RECOVERY op is READY", func(t *testing.T) {
+		ids := []strfmt.UUID{objID(0), objID(objCount / 4), objID(objCount / 2), objID(3 * objCount / 4), objID(objCount - 1)}
+		readUntilRecovered(t, compose.GetWeaviate().URI(), paragraphClass.Class, ids, wipedNodeName, opsBefore)
 	})
 
 	mustRun(t, "recovery completes and node-3 reports full object count", func(t *testing.T) {
@@ -111,82 +157,11 @@ func TestSelfRecoveryEndToEnd(t *testing.T) {
 	mustRun(t, "direct query to node-3 returns full data at consistency=ONE", func(t *testing.T) {
 		assert.EventuallyWithT(t, func(ct *assert.CollectT) {
 			for i := 0; i < 10; i++ {
-				id := strfmt.UUID(fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1))
+				id := objID(i)
 				exists, err := common.ObjectExistsCL(t, compose.ContainerURI(wipedIdx), paragraphClass.Class, id, types.ConsistencyLevelOne)
 				assert.NoError(ct, err)
 				assert.True(ct, exists, "object %s missing on node-3", id)
 			}
 		}, 30*time.Second, 1*time.Second, "node-3 sampled data not available at consistency=ONE")
 	})
-}
-
-func TestSelfRecoveryReadsContinueAtConsistencyONE(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
-
-	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{asyncDisabled: true, raftTrailingLogs: true, debugPort: true})
-
-	const (
-		objCount = 200
-		wipedIdx = 2
-	)
-	wipedNodeName := docker.Weaviate2
-	allNodes := []string{docker.Weaviate0, docker.Weaviate1, docker.Weaviate2}
-	paragraphClass := articles.ParagraphsClass()
-	paragraphClass.ShardingConfig = map[string]interface{}{"desiredCount": 1}
-	paragraphClass.ReplicationConfig = &models.ReplicationConfig{Factor: 3}
-	paragraphClass.Vectorizer = "none"
-
-	waitClusterHealthy(t)
-	ensureClass(t, paragraphClass)
-
-	// Ingesting before every shard is loaded races the founders' join-barrier reload.
-	waitForSelfRecoveryToSettle(t, allNodes, 3*time.Minute)
-	waitShardsLoaded(t, paragraphClass.Class, 1)
-
-	ids := make([]strfmt.UUID, objCount)
-	batch := make([]*models.Object, objCount)
-	for i := 0; i < objCount; i++ {
-		ids[i] = strfmt.UUID(fmt.Sprintf("11111111-1111-1111-1111-%012d", i+1))
-		batch[i] = articles.NewParagraph().WithID(ids[i]).WithContents(fmt.Sprintf("p#%d", i)).Object()
-	}
-	common.CreateObjects(t, compose.GetWeaviate().URI(), batch)
-
-	for i := 0; i < 3; i++ {
-		forceRaftSnapshot(ctx, t, compose, i)
-	}
-
-	wipeAndRestart(ctx, t, compose, wipedIdx)
-
-	deadline := time.Now().Add(5 * time.Minute)
-	probeCount := 0
-	for time.Now().Before(deadline) {
-		for _, id := range []strfmt.UUID{ids[0], ids[objCount/4], ids[objCount/2], ids[3*objCount/4], ids[objCount-1]} {
-			exists, err := common.ObjectExistsCL(t, compose.GetWeaviate().URI(), paragraphClass.Class, id, types.ConsistencyLevelOne)
-			require.NoError(t, err, "consistency=ONE probe failed during recovery (probe #%d, id=%s)", probeCount, id)
-			require.True(t, exists, "consistency=ONE probe missing object during recovery (probe #%d, id=%s)", probeCount, id)
-		}
-		probeCount++
-
-		body, err := helper.Client(t).Replication.ListReplication(
-			replication.NewListReplicationParams().WithTargetNode(&wipedNodeName), nil)
-		if err == nil && body != nil && body.Payload != nil {
-			doneCount := 0
-			selfRecoveryCount := 0
-			for _, op := range body.Payload {
-				if op.Type != nil && *op.Type == "SELF_RECOVERY" {
-					selfRecoveryCount++
-					if op.Status != nil && op.Status.State == "READY" {
-						doneCount++
-					}
-				}
-			}
-			if selfRecoveryCount > 0 && doneCount == selfRecoveryCount {
-				t.Logf("recovery complete after %d probes", probeCount)
-				return
-			}
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	t.Fatalf("recovery did not finish within deadline; %d probes succeeded but op never reached READY", probeCount)
 }
