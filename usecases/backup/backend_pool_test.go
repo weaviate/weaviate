@@ -798,6 +798,8 @@ func TestUploaderAllCancelsThePoolBeforeDrainingIt(t *testing.T) {
 // the named error nil. One in a shard job arrives as the pool's error, which
 // has to name the crash rather than the cancellation its siblings return.
 func TestUploaderAllDoesNotPublishSuccessOnPanic(t *testing.T) {
+	// test/run.sh turns panic recovery off, and recovery is what this test needs.
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	classes := []string{"Class-A", "Class-B"}
 	tests := []struct {
 		name string

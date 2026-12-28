@@ -1368,7 +1368,7 @@ func TestBackupDescriptorsClosesChannelWhenCancelled(t *testing.T) {
 // exists for. GoWrapper recovers a panic and lets the goroutine end, so a close
 // that is not deferred leaves the caller draining a channel with no sender.
 func TestBackupDescriptorsClosesChannelOnPanic(t *testing.T) {
-	// The integration suite exports this, which turns GoWrapper's recover off.
+	// test/run.sh turns panic recovery off, and recovery is what this test needs.
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
 	logger, hook := tlog.NewNullLogger()

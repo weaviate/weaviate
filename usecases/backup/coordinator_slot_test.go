@@ -277,6 +277,8 @@ func TestCoordinatorSlotOwnership(t *testing.T) {
 	})
 
 	t.Run("create: a panic in the commit goroutine is left to the goroutine's own release", func(t *testing.T) {
+		// test/run.sh turns panic recovery off, and recovery is what this test needs.
+		t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 		release := make(chan struct{})
 		c, fc := newSlotTestCoordinator(t, nil, func(_ *coordinator, fc *fakeCoordinator) {
 			fc.client.On("Commit", any, "N1", any).Run(func(mock.Arguments) {

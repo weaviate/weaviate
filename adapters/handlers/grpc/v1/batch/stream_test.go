@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/adapters/handlers/grpc/v1/batch"
@@ -1626,7 +1628,9 @@ func TestHandleRejectsStreamsThatStartDuringDrain(t *testing.T) {
 // A receiver panic must reach the client as an error, not as a clean close that
 // makes a dropped batch look like success.
 func TestReceiverPanicEndsStreamWithError(t *testing.T) {
-	logger := logrus.New()
+	// test/run.sh turns panic recovery off, and recovery is what this test needs.
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+	logger, hook := test.NewNullLogger()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -1682,6 +1686,17 @@ func TestReceiverPanicEndsStreamWithError(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Handle did not return after the receiver panicked")
 	}
+
+	// Handle returns before GoWrapper reads the variable, so wait for the
+	// recovery. Otherwise the panic can escape once Setenv is undone.
+	require.Eventually(t, func() bool {
+		for _, entry := range hook.AllEntries() {
+			if strings.Contains(entry.Message, "Recovered from panic") {
+				return true
+			}
+		}
+		return false
+	}, 10*time.Second, 10*time.Millisecond)
 }
 
 // Each row makes the receiver exit early while the recv goroutine holds a decoded

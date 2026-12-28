@@ -230,7 +230,7 @@ func TestStartupMetricsAbortedPrefillNotObserved(t *testing.T) {
 }
 
 func TestStartupMetricsPanickingPrefillRecordsNoDuration(t *testing.T) {
-	// CI's integration job sets DISABLE_RECOVERY_ON_PANIC, which would take the
+	// test/run.sh sets DISABLE_RECOVERY_ON_PANIC, which would take the
 	// test binary down; this test is about the production default (recover)
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
