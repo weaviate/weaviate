@@ -54,8 +54,7 @@ func TestDropVectorIndex_Cluster_Group1(t *testing.T) {
 		require.NoError(t, compose.Terminate(ctx))
 	}()
 
-	runSuiteGroup1(t, compose)
-	t.Run("replicated cold tenant", testReplicatedColdTenant(compose))
+	runParallel(t, compose, group1Cases(compose))
 }
 
 func TestDropVectorIndex_Cluster_Group2(t *testing.T) {
@@ -66,8 +65,7 @@ func TestDropVectorIndex_Cluster_Group2(t *testing.T) {
 		require.NoError(t, compose.Terminate(ctx))
 	}()
 
-	runSuiteGroup2(t, compose)
-	t.Run("replicated drop", testReplicatedDrop(compose))
+	runParallel(t, compose, group2Cases(compose))
 }
 
 func TestDropVectorIndex_AsyncIndexing_Group1(t *testing.T) {
@@ -78,8 +76,7 @@ func TestDropVectorIndex_AsyncIndexing_Group1(t *testing.T) {
 		require.NoError(t, compose.Terminate(ctx))
 	}()
 
-	runSuiteGroup1(t, compose)
-	t.Run("replicated cold tenant", testReplicatedColdTenant(compose))
+	runParallel(t, compose, group1Cases(compose))
 }
 
 func TestDropVectorIndex_AsyncIndexing_Group2(t *testing.T) {
@@ -90,9 +87,10 @@ func TestDropVectorIndex_AsyncIndexing_Group2(t *testing.T) {
 		require.NoError(t, compose.Terminate(ctx))
 	}()
 
-	runSuiteGroup2(t, compose)
-	t.Run("replicated drop", testReplicatedDrop(compose))
-	t.Run("dynamic upgrade verdict cleared", testDynamicUpgradeVerdictCleared(compose))
+	runParallel(t, compose, append(group2Cases(compose),
+		suiteCase{"dynamic upgrade verdict cleared, shard cold at the drop", testDynamicUpgradeVerdictCleared(compose, "DropVectorIndexDynamicCold", true)},
+		suiteCase{"dynamic upgrade verdict cleared, shard loaded at the drop", testDynamicUpgradeVerdictCleared(compose, "DropVectorIndexDynamicHot", false)},
+	))
 }
 
 func TestDropVectorIndex_Restart_Cluster(t *testing.T) {
@@ -136,34 +134,61 @@ func dumpLogsOnFailure(ctx context.Context, t *testing.T, compose *docker.Docker
 	compose.DumpWeaviateLogs(ctx, os.Stderr, 300)
 }
 
-func runSuiteGroup1(t *testing.T, compose *docker.DockerCompose) {
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
-
-	t.Run("lifecycle", testLifecycle())
-	t.Run("multi tenant", testMultiTenant())
-	t.Run("tenant mutation during drop", testTenantMutationDuringDrop())
-	t.Run("cold tenant deferred finalize", testColdTenantDeferredFinalize())
-	t.Run("partially cold tenants", testPartiallyColdTenants())
-	t.Run("multi vector", testMultiVector())
-	t.Run("multi vector drop leaves no files on disk", testMultiVectorLeavesNoFilesOnDisk(compose))
+type suiteCase struct {
+	name string
+	run  func(t *testing.T)
 }
 
-func runSuiteGroup2(t *testing.T, compose *docker.DockerCompose) {
+// runParallel runs the cases at the same time against one cluster, so that
+// their waits for the drop task's 30s poll overlap. A case therefore uses its
+// own collection, looks only at that collection's drop tasks, never calls
+// helper.SetupClient or helper.ResetClient, and never restarts a node.
+// dirsOwnedBy and dirsNamedAfter match directories of every collection, so no
+// other case may use a vector name that equals or starts with one passed to them.
+func runParallel(t *testing.T, compose *docker.DockerCompose, cases []suiteCase) {
 	helper.SetupClient(compose.GetWeaviate().URI())
 	defer helper.ResetClient()
 
-	t.Run("write matrix", testWriteMatrix())
-	t.Run("sustained load", testSustainedLoad(compose))
-	t.Run("concurrent drops", testConcurrentDrops())
-	t.Run("delete class mid-drop", testDeleteClassMidDrop())
-	t.Run("drop rejections", testDropRejections())
-	t.Run("zero tenant drop", testZeroTenantDrop())
-	t.Run("all tenants deleted mid-drop", testAllTenantsDeletedMidDrop())
-	t.Run("last vector drop to vectorless", testLastVectorDropToVectorless())
-	t.Run("deleted cold tenant finalizes without re-clean", testDeletedColdTenantFinalizesWithoutReclean())
-	t.Run("tenant delete recreate during drop", testTenantDeleteRecreateDuringDrop())
-	t.Run("re-drop after re-create", testRedropAfterRecreate())
-	t.Run("hfresh drop leaves no files on disk", testHFreshLeavesNoFilesOnDisk(compose))
-	t.Run("flat drop leaves no files on disk", testFlatLeavesNoFilesOnDisk(compose))
+	// The enclosing t.Run returns only once every parallel case has finished, so
+	// the client reset and the caller's cluster teardown cannot run before that.
+	t.Run("parallel", func(t *testing.T) {
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tc.run(t)
+			})
+		}
+	})
+}
+
+func group1Cases(compose *docker.DockerCompose) []suiteCase {
+	return []suiteCase{
+		{"lifecycle", testLifecycle()},
+		{"multi tenant", testMultiTenant()},
+		{"tenant mutation during drop", testTenantMutationDuringDrop()},
+		{"cold tenant deferred finalize", testColdTenantDeferredFinalize()},
+		{"partially cold tenants", testPartiallyColdTenants()},
+		{"multi vector", testMultiVector()},
+		{"multi vector drop leaves no files on disk", testMultiVectorLeavesNoFilesOnDisk(compose)},
+		{"replicated cold tenant", testReplicatedColdTenant(compose)},
+	}
+}
+
+func group2Cases(compose *docker.DockerCompose) []suiteCase {
+	return []suiteCase{
+		{"write matrix", testWriteMatrix()},
+		{"sustained load", testSustainedLoad(compose)},
+		{"concurrent drops", testConcurrentDrops()},
+		{"delete class mid-drop", testDeleteClassMidDrop()},
+		{"drop rejections", testDropRejections()},
+		{"zero tenant drop", testZeroTenantDrop()},
+		{"all tenants deleted mid-drop", testAllTenantsDeletedMidDrop()},
+		{"last vector drop to vectorless", testLastVectorDropToVectorless()},
+		{"deleted cold tenant finalizes without re-clean", testDeletedColdTenantFinalizesWithoutReclean()},
+		{"tenant delete recreate during drop", testTenantDeleteRecreateDuringDrop()},
+		{"re-drop after re-create", testRedropAfterRecreate()},
+		{"hfresh drop leaves no files on disk", testHFreshLeavesNoFilesOnDisk(compose)},
+		{"flat drop leaves no files on disk", testFlatLeavesNoFilesOnDisk(compose)},
+		{"replicated drop", testReplicatedDrop(compose)},
+	}
 }

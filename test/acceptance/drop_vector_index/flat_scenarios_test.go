@@ -118,7 +118,7 @@ func testFlatLeavesNoFilesOnDisk(compose *docker.DockerCompose) func(*testing.T)
 			setTenantStatusEventually(t, className, coldTenant, models.TenantActivityStatusHOT)
 
 			eventuallyTargetVectorRemoved(t, className, dropped)
-			waitForNoActiveDropTask(t)
+			waitForNoActiveDropTask(t, className)
 		})
 
 		t.Run("no state of the dropped index survives", func(t *testing.T) {

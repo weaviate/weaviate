@@ -70,12 +70,9 @@ function main() {
   run_acceptance_reindex_mt=false
   run_acceptance_reindex_backup=false
   run_acceptance_drop_vector_index=false
-  run_acceptance_drop_vector_index_cluster_group1=false
-  run_acceptance_drop_vector_index_cluster_group2=false
-  run_acceptance_drop_vector_index_restart_cluster=false
-  run_acceptance_drop_vector_index_rolling_restart=false
-  run_acceptance_drop_vector_index_async_indexing_group1=false
-  run_acceptance_drop_vector_index_async_indexing_group2=false
+  run_acceptance_drop_vector_index_cluster=false
+  run_acceptance_drop_vector_index_async_indexing=false
+  run_acceptance_drop_vector_index_restarts=false
   run_acceptance_backups=false
   run_acceptance_backup_dedupe=false
   run_acceptance_backup_dedupe_cross_version=false
@@ -150,12 +147,9 @@ function main() {
           --acceptance-reindex-mt|-armt) run_all_tests=false; run_acceptance_reindex_mt=true;;
           --acceptance-reindex-backup|-arb) run_all_tests=false; run_acceptance_reindex_backup=true;;
           --acceptance-drop-vector-index|-advi) run_all_tests=false; run_acceptance_drop_vector_index=true;;
-          --acceptance-drop-vector-index-cluster-group1|-advic1) run_all_tests=false; run_acceptance_drop_vector_index_cluster_group1=true;;
-          --acceptance-drop-vector-index-cluster-group2|-advic2) run_all_tests=false; run_acceptance_drop_vector_index_cluster_group2=true;;
-          --acceptance-drop-vector-index-restart-cluster|-advirc) run_all_tests=false; run_acceptance_drop_vector_index_restart_cluster=true;;
-          --acceptance-drop-vector-index-rolling-restart|-advirr) run_all_tests=false; run_acceptance_drop_vector_index_rolling_restart=true;;
-          --acceptance-drop-vector-index-async-indexing-group1|-advia1) run_all_tests=false; run_acceptance_drop_vector_index_async_indexing_group1=true;;
-          --acceptance-drop-vector-index-async-indexing-group2|-advia2) run_all_tests=false; run_acceptance_drop_vector_index_async_indexing_group2=true;;
+          --acceptance-drop-vector-index-cluster|-advic) run_all_tests=false; run_acceptance_drop_vector_index_cluster=true;;
+          --acceptance-drop-vector-index-async-indexing|-advia) run_all_tests=false; run_acceptance_drop_vector_index_async_indexing=true;;
+          --acceptance-drop-vector-index-restarts|-advir) run_all_tests=false; run_acceptance_drop_vector_index_restarts=true;;
           --acceptance-backups|-ab) run_all_tests=false; run_acceptance_backups=true;;
           --acceptance-backup-dedupe|-abd) run_all_tests=false; run_acceptance_backup_dedupe=true;;
           --acceptance-backup-dedupe-cross-version|-abdcv) run_all_tests=false; run_acceptance_backup_dedupe_cross_version=true;;
@@ -510,34 +504,19 @@ function main() {
     run_acceptance_drop_vector_index
   fi
 
-  if $run_acceptance_drop_vector_index_cluster_group1; then
-    echo "running drop-vector-index cluster group 1 acceptance tests"
-    run_acceptance_drop_vector_index_cluster_group1
+  if $run_acceptance_drop_vector_index_cluster; then
+    echo "running drop-vector-index cluster acceptance tests"
+    run_acceptance_drop_vector_index_cluster
   fi
 
-  if $run_acceptance_drop_vector_index_cluster_group2; then
-    echo "running drop-vector-index cluster group 2 acceptance tests"
-    run_acceptance_drop_vector_index_cluster_group2
+  if $run_acceptance_drop_vector_index_async_indexing; then
+    echo "running drop-vector-index async-indexing acceptance tests"
+    run_acceptance_drop_vector_index_async_indexing
   fi
 
-  if $run_acceptance_drop_vector_index_restart_cluster; then
-    echo "running drop-vector-index restart cluster acceptance tests"
-    run_acceptance_drop_vector_index_restart_cluster
-  fi
-
-  if $run_acceptance_drop_vector_index_rolling_restart; then
-    echo "running drop-vector-index rolling-restart acceptance tests"
-    run_acceptance_drop_vector_index_rolling_restart
-  fi
-
-  if $run_acceptance_drop_vector_index_async_indexing_group1; then
-    echo "running drop-vector-index async-indexing group 1 acceptance tests"
-    run_acceptance_drop_vector_index_async_indexing_group1
-  fi
-
-  if $run_acceptance_drop_vector_index_async_indexing_group2; then
-    echo "running drop-vector-index async-indexing group 2 acceptance tests"
-    run_acceptance_drop_vector_index_async_indexing_group2
+  if $run_acceptance_drop_vector_index_restarts; then
+    echo "running drop-vector-index restarts acceptance tests"
+    run_acceptance_drop_vector_index_restarts
   fi
 
   if $run_acceptance_backups; then
@@ -823,7 +802,8 @@ function run_acceptance_licensed() {
 # Optional env vars (read by this function):
 #   AOF_GROUP_RUN  - if non-empty, passed as `-run "$AOF_GROUP_RUN"` to go test
 #   AOF_GROUP_SKIP - if non-empty, passed as `-skip "$AOF_GROUP_SKIP"` to go test
-# Use these to shard a heavy test package across multiple CI jobs.
+#   AOF_GROUP_PARALLEL - if non-empty, passed as `-parallel "$AOF_GROUP_PARALLEL"` to go test
+# Use AOF_GROUP_RUN and AOF_GROUP_SKIP to shard a heavy test package across multiple CI jobs.
 #
 # Stress tests automatically get different flags (no timeout, no race detector).
 # Returns 1 if any test fails, 0 if all succeed.
@@ -850,6 +830,10 @@ function run_aof_group() {
   fi
   if [[ -n "${AOF_GROUP_SKIP:-}" ]]; then
     extra_flags+=(-skip "$AOF_GROUP_SKIP")
+  fi
+  if [[ -n "${AOF_GROUP_PARALLEL:-}" ]]; then
+    echo "  -parallel: $AOF_GROUP_PARALLEL"
+    extra_flags+=(-parallel "$AOF_GROUP_PARALLEL")
   fi
 
   local testFailed=0
@@ -1281,53 +1265,37 @@ function run_acceptance_self_recovery_intact() {
 }
 
 
+# DROP_VECTOR_INDEX_PARALLEL is the number of cases in the largest
+# drop-vector-index group. The cases mostly wait, and go test would otherwise
+# run only one per CPU at a time.
+DROP_VECTOR_INDEX_PARALLEL=16
+
 function run_acceptance_drop_vector_index() {
   build_weaviate_test_image
   echo_green "acceptance — drop-vector-index"
-  run_aof_group "drop-vector-index" \
+  AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" run_aof_group "drop-vector-index" \
     test/acceptance/drop_vector_index
 }
 
-function run_acceptance_drop_vector_index_cluster_group1() {
+function run_acceptance_drop_vector_index_cluster() {
   build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-cluster-group1"
-  AOF_GROUP_RUN='^TestDropVectorIndex_Cluster_Group1$' \
-    run_aof_group "drop-vector-index-cluster-group1" test/acceptance/drop_vector_index
+  echo_green "acceptance — drop-vector-index-cluster"
+  AOF_GROUP_RUN='^TestDropVectorIndex_Cluster_Group[12]$' AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" \
+    run_aof_group "drop-vector-index-cluster" test/acceptance/drop_vector_index
 }
 
-function run_acceptance_drop_vector_index_cluster_group2() {
+function run_acceptance_drop_vector_index_async_indexing() {
   build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-cluster-group2"
-  AOF_GROUP_RUN='^TestDropVectorIndex_Cluster_Group2$' \
-    run_aof_group "drop-vector-index-cluster-group2" test/acceptance/drop_vector_index
+  echo_green "acceptance — drop-vector-index-async-indexing"
+  AOF_GROUP_RUN='^TestDropVectorIndex_AsyncIndexing_Group[12]$' AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" \
+    run_aof_group "drop-vector-index-async-indexing" test/acceptance/drop_vector_index
 }
 
-function run_acceptance_drop_vector_index_restart_cluster() {
+function run_acceptance_drop_vector_index_restarts() {
   build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-restart-cluster"
-  AOF_GROUP_RUN='^TestDropVectorIndex_Restart_Cluster$' \
-    run_aof_group "drop-vector-index-restart-cluster" test/acceptance/drop_vector_index
-}
-
-function run_acceptance_drop_vector_index_async_indexing_group1() {
-  build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-async-indexing-group1"
-  AOF_GROUP_RUN='^TestDropVectorIndex_AsyncIndexing_Group1$' \
-    run_aof_group "drop-vector-index-async-indexing-group1" test/acceptance/drop_vector_index
-}
-
-function run_acceptance_drop_vector_index_async_indexing_group2() {
-  build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-async-indexing-group2"
-  AOF_GROUP_RUN='^TestDropVectorIndex_AsyncIndexing_Group2$' \
-    run_aof_group "drop-vector-index-async-indexing-group2" test/acceptance/drop_vector_index
-}
-
-function run_acceptance_drop_vector_index_rolling_restart() {
-  build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-rolling-restart"
-  AOF_GROUP_RUN='^TestDropVectorIndex_RollingRestart_Cluster$' \
-    run_aof_group "drop-vector-index-rolling-restart" test/acceptance/drop_vector_index
+  echo_green "acceptance — drop-vector-index-restarts"
+  AOF_GROUP_RUN='^TestDropVectorIndex_(Restart|RollingRestart)_Cluster$' \
+    run_aof_group "drop-vector-index-restarts" test/acceptance/drop_vector_index
 }
 
 function run_acceptance_backups() {
