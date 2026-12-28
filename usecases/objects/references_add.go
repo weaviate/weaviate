@@ -96,7 +96,7 @@ func (m *Manager) AddObjectReference(ctx context.Context, principal *models.Prin
 		}
 	}
 
-	validator := validation.New(m.vectorRepo.Exists, m.config, repl,
+	validator := validation.New(referenceTargetExists(m.schemaManager, m.vectorRepo), m.config, repl,
 		principal, m.authorizer, m.qualifier, m.metrics)
 	targetRef, err := input.validate(validator, class)
 	if err != nil {

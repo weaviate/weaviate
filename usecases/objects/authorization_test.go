@@ -768,6 +768,81 @@ func Test_Kinds_CaseVariantWriteProbe(t *testing.T) {
 	}
 }
 
+// A reference to a case variant must not reveal whether its id is stored under another spelling.
+func Test_Kinds_CaseVariantReferenceTarget(t *testing.T) {
+	ctx := context.Background()
+	const srcID = strfmt.UUID("c2f1e0a4-6d0b-4a53-9a35-0d6a1c1f7b11")
+	refTo := func(class string) models.MultipleRef {
+		return models.MultipleRef{{Beacon: strfmt.URI(crossref.NewLocalhost(class, caseVariantRefID).String())}}
+	}
+	object := func(class string) *models.Object {
+		return &models.Object{Class: storedClass, ID: srcID, Properties: map[string]interface{}{
+			"friend": []interface{}{map[string]interface{}{"beacon": refTo(class)[0].Beacon.String()}},
+		}}
+	}
+	tests := []struct {
+		method string
+		call   func(m *Manager, b *BatchManager, target string) error
+		exists bool // whether the source object is stored
+	}{
+		{method: "AddObject", call: func(m *Manager, _ *BatchManager, target string) error {
+			_, err := m.AddObject(ctx, nil, object(target), nil)
+			return err
+		}},
+		{method: "UpdateObject", exists: true, call: func(m *Manager, _ *BatchManager, target string) error {
+			_, err := m.UpdateObject(ctx, nil, storedClass, srcID, object(target), nil)
+			return err
+		}},
+		{method: "MergeObject", exists: true, call: func(m *Manager, _ *BatchManager, target string) error {
+			return errOf(m.MergeObject(ctx, nil, object(target), nil))
+		}},
+		{method: "AddObjectReference", exists: true, call: func(m *Manager, _ *BatchManager, target string) error {
+			input := &AddReferenceInput{Class: storedClass, ID: srcID, Property: "friend", Ref: *refTo(target)[0]}
+			return errOf(m.AddObjectReference(ctx, nil, input, nil, ""))
+		}},
+		{method: "UpdateObjectReferences", exists: true, call: func(m *Manager, _ *BatchManager, target string) error {
+			input := &PutReferenceInput{Class: storedClass, ID: srcID, Property: "friend", Refs: refTo(target)}
+			return errOf(m.UpdateObjectReferences(ctx, nil, input, nil, ""))
+		}},
+		{method: "BatchManager.AddObjects", call: func(_ *Manager, b *BatchManager, target string) error {
+			res, err := b.AddObjects(ctx, nil, []*models.Object{object(target)}, nil, nil)
+			if err != nil {
+				return err
+			}
+			return res[0].Err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			respond := func(target string, stored bool) error {
+				m, repo := newCaseVariantManager(t)
+				b := NewBatchManager(repo, m.modulesProvider, m.schemaManager, m.config, m.logger, m.authorizer,
+					nil, m.autoSchemaManager, namespacing.Disabled)
+				modules := m.modulesProvider.(*fakeModulesProvider)
+				modules.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).Return(nil, nil).Maybe()
+				modules.On("BatchUpdateVector").Return(nil, nil).Maybe()
+				modules.On("UsingRef2Vec", mock.Anything).Return(false).Maybe()
+				// Storage folds the case of the collection name.
+				folded := mock.MatchedBy(func(class string) bool { return strings.EqualFold(class, caseVariantTarget) })
+				repo.On("Exists", folded, caseVariantRefID).Return(stored, nil).Maybe()
+				repo.On("Exists", storedClass, srcID).Return(tt.exists, nil).Maybe()
+				repo.On("Object", storedClass, srcID, mock.Anything, mock.Anything, "").
+					Return(&search.Result{ClassName: storedClass, ID: srcID, Schema: map[string]interface{}{}}, nil).Maybe()
+				repo.On("PutObject", mock.Anything, mock.Anything).Return(nil).Maybe()
+				repo.On("Merge", mock.Anything).Return(nil).Maybe()
+				repo.On("AddReference", mock.Anything, mock.Anything).Return(nil).Maybe()
+				repo.On("BatchPutObjects", mock.Anything).Return(nil).Maybe()
+				return tt.call(m, b, target)
+			}
+			variant := strings.ToUpper(caseVariantTarget)
+			require.NoError(t, respond(caseVariantTarget, true))
+			got := respond(variant, true)
+			require.ErrorContains(t, got, "no object with id")
+			assert.Equal(t, respond(variant, false).Error(), got.Error())
+		})
+	}
+}
+
 const (
 	storedClass = "Secret"
 	caseVariant = "SECRET"

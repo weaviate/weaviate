@@ -403,7 +403,9 @@ func Test_ReferenceUpdate(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.Name, func(t *testing.T) {
-			m := newFakeGetManager(zooAnimalSchemaForTest())
+			sch := zooAnimalSchemaForTest()
+			sch.Objects.Classes = append(sch.Objects.Classes, &models.Class{Class: "Animals"})
+			m := newFakeGetManager(sch)
 			m.authorizer.SetErr(tc.ErrAuth)
 			m.schemaManager.(*fakeSchemaManager).GetschemaErr = tc.ErrSchema
 			srcObj := &search.Result{

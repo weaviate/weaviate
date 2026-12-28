@@ -72,7 +72,7 @@ func TestValidationReference(t *testing.T) {
 	require.Equal(t, ref.TargetID.String(), UuidLower)
 }
 
-func TestValidateExistence(t *testing.T) {
+func TestValidateExistenceInRetriesWithoutTenant(t *testing.T) {
 	tenantErr := fmt.Errorf("class To %w", enterrors.ErrTenantForNonMultiTenantClass)
 	tenantNotFoundErr := fmt.Errorf("validate tenant: %w", enterrors.ErrTenantNotFound)
 	replicasErr := fmt.Errorf("check existence: %w",
@@ -114,7 +114,8 @@ func TestValidateExistence(t *testing.T) {
 			wantTenants: []string{"tenantA", ""},
 			wantAuth:    1,
 			check: func(t *testing.T, err error) {
-				require.Equal(t, tenantErr, err)
+				require.ErrorIs(t, err, tenantErr)
+				require.NotErrorIs(t, err, retryErr)
 			},
 		},
 	}
@@ -133,9 +134,9 @@ func TestValidateExistence(t *testing.T) {
 				authorizer.Deny(authorization.ShardsData("To", "")...)
 			}
 			validator := New(stub, &config.WeaviateConfig{}, nil, nil, authorizer, namespacing.Disabled, nil)
-			ref := &crossref.Ref{Class: "To", TargetID: strfmt.UUID(UuidLower)}
+			ref := &crossref.Ref{TargetID: strfmt.UUID(UuidLower)}
 
-			err := validator.ValidateExistence(context.Background(), ref, "ref", "tenantA")
+			err := validator.ValidateExistenceIn(context.Background(), ref, []string{"To"}, "ref", "tenantA")
 			tt.check(t, err)
 			require.Equal(t, tt.wantTenants, tenants)
 			require.Len(t, authorizer.Calls(), tt.wantAuth)

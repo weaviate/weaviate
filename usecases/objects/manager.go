@@ -222,6 +222,20 @@ func (m *Manager) checkExactClass(class string) error {
 	return NewErrNotFound("collection %q not found", class)
 }
 
+// referenceTargetExists is repo.Exists for reference targets. As in checkExactClass,
+// a class not stored under exactly that name holds nothing.
+func referenceTargetExists(classes local.ClassReader, repo VectorRepo) func(context.Context, string,
+	strfmt.UUID, *additional.ReplicationProperties, string) (bool, error) {
+	return func(ctx context.Context, class string, id strfmt.UUID,
+		repl *additional.ReplicationProperties, tenant string,
+	) (bool, error) {
+		if classes.ReadOnlyClass(class) == nil {
+			return false, nil
+		}
+		return repo.Exists(ctx, class, id, repl, tenant)
+	}
+}
+
 func generateUUID() (strfmt.UUID, error) {
 	id, err := uuid.NewRandom()
 	if err != nil {

@@ -195,17 +195,6 @@ func (v *Validator) ValidateSingleRef(cref *models.SingleRef) (*crossref.Ref, er
 	return ref, nil
 }
 
-func (v *Validator) ValidateExistence(ctx context.Context, ref *crossref.Ref, errorVal string, tenant string) error {
-	ok, err := v.targetExists(ctx, ref, tenant)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf(ErrorNotFoundInDatabase, errorVal, ref.TargetID)
-	}
-	return nil
-}
-
 // authorizeTargets checks READ on the given target classes in one Authorize
 // call, skipping pairs this Validator already authorized. Only successes are
 // remembered, so a denied or failed check is repeated.
