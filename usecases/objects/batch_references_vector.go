@@ -65,7 +65,11 @@ func (b *BatchManager) updateRefVectors(ctx context.Context, refs BatchReference
 	eg.SetLimit(runtime.GOMAXPROCS(0))
 	for src, indices := range groups {
 		eg.Go(func() error {
-			if err := b.updateRefVector(ctx, src, fetchedClasses[src.class].Class, repl, schemaVersion); err != nil {
+			// eg.Go would recover a panic too, but could not report it on src's references.
+			err := eg.RunRecovered(func() error {
+				return b.updateRefVector(ctx, src, fetchedClasses[src.class].Class, repl, schemaVersion)
+			}, src.class, src.id)
+			if err != nil {
 				for _, i := range indices {
 					refs[i].Err = fmt.Errorf("update ref vector: %w", err)
 				}
@@ -105,7 +109,9 @@ func (b *BatchManager) updateRefVector(ctx context.Context, src refVectorSource,
 	if refVectorRemoved(prevVector, prevVectors, obj) {
 		return b.putRefVector(ctx, src, obj, class, repl, schemaVersion)
 	}
-	merge := MergeDocument{Class: src.class, ID: src.id, UpdateTime: b.timeSource.Now()}
+	// Now() can equal the time read, and repair skips a copy whose time matches.
+	updateTime := max(b.timeSource.Now(), obj.LastUpdateTimeUnix+1)
+	merge := MergeDocument{Class: src.class, ID: src.id, UpdateTime: updateTime}
 	vectorChanged := !common.VectorsEqual(prevVector, obj.Vector)
 	vectorsChanged := !namedVectorsEqual(prevVectors, obj.Vectors)
 	if !vectorChanged && !vectorsChanged {
@@ -132,6 +138,8 @@ func (b *BatchManager) putRefVector(ctx context.Context, src refVectorSource, ob
 	}
 
 	obj.Tenant = src.tenant
+	// Manager.updateRefVector says why this is not Now().
+	obj.LastUpdateTimeUnix++
 	obj.Vectors = withoutDroppedVectors(class, obj.Vectors)
 	vectors, multiVectors, err := dto.GetVectors(obj.Vectors)
 	if err != nil {
