@@ -516,115 +516,80 @@ func makeNamespaceAwareMatcherFunc(namespacesEnabled bool) func(args ...any) (an
 		reqObj := args[0].(string)
 		polObj := args[1].(string)
 		ns := args[2].(string)
-		var matched bool
 		// NS-disabled empty-ns path: a ':' here is an OIDC username char, not a namespace prefix, so match plainly.
 		if !namespacesEnabled && ns == "" {
-			matched = weaviateKeyMatch(reqObj, polObj)
-		} else {
-			matched = namespaceAwareMatcher(reqObj, polObj, ns)
+			return weaviateKeyMatch(reqObj, polObj) && wildcardsCovered(reqObj, polObj), nil
 		}
-		return matched && wildcardsCovered(reqObj, polObj), nil
+		return namespaceAwareMatcher(reqObj, polObj, ns) && wildcardsCovered(reqObj, polObj), nil
 	}
 }
 
-// wildcardsCovered reports whether polObj, a stored policy, names every value
-// of each "*" segment in reqObj. Request builders write a literal "*" for
-// "every name", which KeyMatch5 matches as text, so a pattern such as "(A|.)"
-// that merely matches the character '*' would pass. Stored targets carry no
-// '/', so a policy's segments line up with the request's, unless a "\Q" quotes
-// past its own target.
+// wildcardsCovered reports whether the stored policy polObj names every value of
+// each "*" or "<ns>:*" segment in reqObj. KeyMatch5 reads that '*' as text, so
+// "(A|.)" would match it too. Stored targets hold no '/', so segments line up,
+// unless a "\Q" quotes past its own target.
 func wildcardsCovered(reqObj, polObj string) bool {
 	if polObj == "*" {
 		return true
 	}
-	aligned := strings.Count(reqObj, "/") == strings.Count(polObj, "/") && !strings.Contains(polObj, `\Q`)
-	for req, pol := reqObj, polObj; ; {
-		reqSeg, reqRest, more := strings.Cut(req, "/")
-		polSeg, polRest, _ := strings.Cut(pol, "/")
-		if reqSeg == "*" && (!aligned || !universalSegment(polSeg)) {
+	req, pol := strings.Split(reqObj, "/"), strings.Split(polObj, "/")
+	for i, seg := range req {
+		if seg != "*" && !strings.HasSuffix(seg, schema.NamespaceSeparator+"*") {
+			continue
+		}
+		if len(req) != len(pol) || strings.Contains(polObj, `\Q`) {
 			return false
 		}
-		if !more {
-			return true
+		target := strings.TrimPrefix(pol[i], strings.TrimSuffix(seg, "*"))
+		if !matchesEveryName(target, conv.IsOpaqueIDResource(reqObj)) {
+			return false
 		}
-		req, pol = reqRest, polRest
 	}
+	return true
 }
 
-// keyMatch5Brace is the "{...}" token KeyMatch5 rewrites to "[^/]+".
-var keyMatch5Brace = regexp.MustCompile(`\{[^/]+\}`)
+var (
+	// keyMatch5Brace is the "{...}" token KeyMatch5 rewrites to "[^/]+".
+	keyMatch5Brace = regexp.MustCompile(`\{[^/]+\}`)
+	// conv stores a typed ".*" as "..*" and "**" as ".*.*".
+	everyString = parsePatterns(".*", ".+", "..*", ".*.*")
+	// These miss '/' or a space, which only user and group ids can hold.
+	everyPlainName = parsePatterns("[^/]+", `\S+`)
+)
 
-// universalSegment reports whether a policy segment, as KeyMatch5 compiles it,
-// matches every name.
-func universalSegment(seg string) bool {
-	if strings.HasPrefix(seg, "*") {
-		seg = "." + seg // KeyMatch5 rewrites "/*" to "/.*"
+func parsePatterns(patterns ...string) []*syntax.Regexp {
+	res := make([]*syntax.Regexp, len(patterns))
+	for i, p := range patterns {
+		re, err := syntax.Parse(p, syntax.Perl)
+		if err != nil {
+			panic(err)
+		}
+		res[i] = re
 	}
-	if seg == ".*" {
+	return res
+}
+
+// matchesEveryName reports whether a policy target is one of the known
+// match-everything patterns, alone or as a branch of an alternation. Any other
+// target is refused, even one that happens to match every name.
+func matchesEveryName(target string, opaqueID bool) bool {
+	if target == "*" || target == ".*" {
 		return true
 	}
-	re, err := syntax.Parse(keyMatch5Brace.ReplaceAllString(seg, "[^/]+"), syntax.Perl)
-	return err == nil && everyString{}.matches(re.Simplify(), true)
-}
-
-// everyString memoizes matches per node, so nested optionals such as
-// "((AB)?B)?B" are walked once per node instead of twice per level.
-type everyString map[everyStringKey]bool
-
-type everyStringKey struct {
-	re       *syntax.Regexp
-	nonEmpty bool
-}
-
-// matches reports whether re matches every string of non-newline characters,
-// or every non-empty one when nonEmpty. It recognises ".*"-like shapes only, so
-// it may say false for a pattern that does match everything.
-func (memo everyString) matches(re *syntax.Regexp, nonEmpty bool) bool {
-	key := everyStringKey{re, nonEmpty}
-	if v, ok := memo[key]; ok {
-		return v
+	re, err := syntax.Parse(keyMatch5Brace.ReplaceAllString(target, "[^/]+"), syntax.Perl)
+	if err != nil {
+		return false
 	}
-	var v bool
-	switch re.Op {
-	case syntax.OpCapture:
-		v = memo.matches(re.Sub[0], nonEmpty)
-	case syntax.OpAlternate:
-		v = slices.ContainsFunc(re.Sub, func(sub *syntax.Regexp) bool { return memo.matches(sub, nonEmpty) })
-	case syntax.OpStar:
-		v = matchesEveryChar(re.Sub[0]) || memo.matches(re.Sub[0], true)
-	case syntax.OpPlus:
-		v = (nonEmpty && matchesEveryChar(re.Sub[0])) || memo.matches(re.Sub[0], nonEmpty)
-	case syntax.OpQuest:
-		v = memo.matches(re.Sub[0], true)
-	case syntax.OpConcat:
-		// Every part must match any string, except that one part may match
-		// any single character or any non-empty string when nonEmpty.
-		v = len(re.Sub) > 0
-		spare := nonEmpty
-		for _, sub := range re.Sub {
-			if memo.matches(sub, false) {
-				continue
-			}
-			if spare && (matchesEveryChar(sub) || memo.matches(sub, true)) {
-				spare = false
-				continue
-			}
-			v = false
-			break
-		}
-	default:
-		v = false
-	}
-	memo[key] = v
-	return v
-}
-
-// matchesEveryChar reports whether re matches every single non-newline character.
-func matchesEveryChar(re *syntax.Regexp) bool {
 	for re.Op == syntax.OpCapture {
 		re = re.Sub[0]
 	}
-	return re.Op == syntax.OpAnyChar || re.Op == syntax.OpAnyCharNotNL
+	branches := []*syntax.Regexp{re}
+	if re.Op == syntax.OpAlternate {
+		branches = re.Sub
+	}
+	return slices.ContainsFunc(branches, func(b *syntax.Regexp) bool {
+		return slices.ContainsFunc(everyString, b.Equal) || !opaqueID && slices.ContainsFunc(everyPlainName, b.Equal)
+	})
 }
 
 func getVersion(path string) (string, error) {
