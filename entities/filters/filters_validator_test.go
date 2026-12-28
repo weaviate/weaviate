@@ -321,7 +321,7 @@ func TestClauseWrapper(t *testing.T) {
 	}
 }
 
-// Pins that no new property can take a name IsInternalProperty routes to an internal index.
+// Pins that no new property can take a name IsInternalProperty routes to, though restore still accepts them.
 func TestInternalPropertyNamesAreReserved(t *testing.T) {
 	for _, name := range InternalPropertyNames {
 		t.Run(name, func(t *testing.T) {

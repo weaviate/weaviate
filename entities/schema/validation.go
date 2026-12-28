@@ -33,6 +33,12 @@ const (
 	InternalMetaCountSuffix      = "__meta_count"
 )
 
+// These name the internal timestamp indexes and are re-exported from entities/filters.
+const (
+	InternalPropCreationTimeUnix   = "_creationTimeUnix"
+	InternalPropLastUpdateTimeUnix = "_lastUpdateTimeUnix"
+)
+
 var (
 	validateClassNameRegex          = regexp.MustCompile(`^` + ClassNameRegexCore + `$`)
 	validateQualifiedClassNameRegex = regexp.MustCompile(`^` + IndexNameRegexCore + `$`)
@@ -46,7 +52,7 @@ var (
 	propertyNamesReservedEverywhere = []string{"_additional", "_id", "id"}
 	// Only ValidateReservedPropertyNameIgnoringCase refuses these, for new properties,
 	// because existing schemas may hold them and must keep loading.
-	propertyNamesReservedOnCreate = []string{"_creationTimeUnix", "_lastUpdateTimeUnix"}
+	propertyNamesReservedOnCreate = []string{InternalPropCreationTimeUnix, InternalPropLastUpdateTimeUnix}
 	// reservedPropertyNameSuffixes lists the suffixes a user property may not
 	// end in — each would collide with a bucket derived from another property.
 	reservedPropertyNameSuffixes = []string{
