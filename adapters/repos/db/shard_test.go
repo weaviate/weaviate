@@ -24,7 +24,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -1358,6 +1357,19 @@ func testBackfillObjectCount(t *testing.T, walReuse int64) {
 					defer tc.lazy.mutex.Unlock()
 					requireNotBackfilled(t)
 				})
+				t.Run("a load queued on the shard is announced", func(t *testing.T) {
+					loaded := make(chan error, 1)
+					tc.lazy.mutex.Lock()
+					tc.lazy.loadBlocked, tc.lazy.loadBlockedErr = true, errors.New("blocked") // so it fails instead of loading
+					enterrors.GoWrapper(func() {
+						_, _, err := tc.lazy.loadIfCold(ctx)
+						loaded <- err
+					}, idx.logger)
+					assert.Eventually(t, func() bool { return tc.lazy.loadWaiters.Load() == 1 }, 5*time.Second, time.Millisecond)
+					tc.lazy.mutex.Unlock()
+					require.Error(t, <-loaded)
+					tc.lazy.loadBlocked, tc.lazy.loadBlockedErr = false, nil
+				})
 				t.Run("a load waits for the shard", func(t *testing.T) {
 					tc.lazy.loadWaiters.Add(1)
 					defer tc.lazy.loadWaiters.Add(-1)
@@ -1431,6 +1443,33 @@ func testBackfillObjectCount(t *testing.T, walReuse int64) {
 		require.True(t, ok, "an empty shard needs no mappings")
 		require.Zero(t, count)
 		requireNotBackfilled(t)
+	})
+
+	t.Run("counts without a readable counter or a version file", func(t *testing.T) {
+		dir := shardPath(idx.path(), name)
+		for _, counter := range [][]byte{make([]byte, 8), {1, 2, 3}} {
+			require.NoError(t, os.WriteFile(path.Join(dir, "indexcount"), counter, 0o644))
+			require.NoError(t, os.Remove(path.Join(dir, "version")))
+			count, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute))
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, int64(7), count)
+			versioner, err := newShardVersioner(path.Join(dir, "version"), false)
+			require.NoError(t, err)
+			require.Equal(t, uint16(1), versioner.Version(), "a shard with data and no version file is a legacy one")
+		}
+	})
+
+	t.Run("a backfill keeps no mappings reserved once it returns", func(t *testing.T) {
+		t.Setenv("MAX_MEMORY_MAPPINGS", "5")
+		monitor := idx.db.memMonitor
+		idx.db.memMonitor = memwatch.NewMonitor(func() int64 { return 0 }, func(int64) int64 { return 100 }, 1.0)
+		defer func() { idx.db.memMonitor = monitor }()
+		for range 2 {
+			_, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute))
+			require.NoError(t, err)
+			require.True(t, ok)
+		}
 	})
 }
 
@@ -1948,45 +1987,6 @@ func TestObjectCounter_SurvivesAPanickingPass(t *testing.T) {
 func localObjectCounts(db *DB, class string) (LocalObjectCounts, bool) {
 	counts, ok := (*db.objectCounter.counts.Load())[class]
 	return counts, ok
-}
-
-// Back-to-back backfills must not use up the memory mappings budget loads need.
-func TestIndex_BackfillObjectCountReservesNoMappings(t *testing.T) {
-	t.Setenv("MAX_MEMORY_MAPPINGS", "1000000")
-	ctx := context.Background()
-	const className = "BackfillMappings"
-	shd, idx := testShard(t, ctx, className)
-	for _, err := range shd.PutObjectBatch(ctx, createRandomObjects(rand.New(rand.NewSource(1)), className, 3, 4)) {
-		require.NoError(t, err)
-	}
-	require.NoError(t, shd.Shutdown(ctx))
-	idx.shards.LoadAndDelete(shd.Name()) // a COLD tenant
-	require.NoError(t, os.Remove(path.Join(shardPath(idx.path(), shd.Name()), objectCountFile)))
-
-	monitor := memwatch.NewMonitor(memwatch.LiveHeapReader, debug.SetMemoryLimit, 1)
-	prev := idx.db.memMonitor
-	idx.db.memMonitor = monitor
-	t.Cleanup(func() { idx.db.memMonitor = prev })
-	// the most mappings a load could still take, found without reserving any
-	headroom := func() int64 {
-		lo, hi := int64(0), int64(1_000_000)
-		for lo < hi {
-			mid := (lo + hi + 1) / 2
-			if monitor.CheckMappingAndReserve(mid, 0) == nil {
-				lo = mid
-			} else {
-				hi = mid - 1
-			}
-		}
-		return lo
-	}
-
-	before := headroom()
-	count, ok, err := idx.backfillObjectCount(ctx, shd.Name(), time.Now().Add(time.Minute))
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.Equal(t, int64(3), count)
-	require.Equal(t, before, headroom())
 }
 
 // countsOf is every shard's count in b.

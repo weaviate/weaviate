@@ -694,6 +694,9 @@ var (
 	answerUnreachable probeAnswer = func() (*protocol.ProbeShardDataResponse, error) {
 		return nil, status.Error(codes.Unavailable, "connection refused")
 	}
+	answerCountFailed probeAnswer = func() (*protocol.ProbeShardDataResponse, error) {
+		return nil, status.Error(codes.Internal, "incoming probe shard data object count S: corrupt segment index")
+	}
 )
 
 func TestRunOne_EmptyFallbackBucketByPeerAnswers(t *testing.T) {
@@ -719,6 +722,7 @@ func TestRunOne_EmptyFallbackBucketByPeerAnswers(t *testing.T) {
 		{name: "answer without hosted field", answers: map[string]probeAnswer{"peer1": answerLegacyEmpty}, wantAction: actionEmptyFallback, wantBucket: bucketCritical},
 		{name: "hosted with data", answers: map[string]probeAnswer{"peer1": answerHostedData, "peer2": answerHostedEmpty}, wantAction: actionRegisterOp},
 		{name: "hosted empty and unreachable", answers: map[string]probeAnswer{"peer1": answerHostedEmpty, "peer2": answerUnreachable}, wantAction: actionRetry},
+		{name: "hosted empty and count failed", answers: map[string]probeAnswer{"peer1": answerHostedEmpty, "peer2": answerCountFailed}, wantAction: actionRetry},
 	}
 	for _, tc := range cases {
 		for _, wiped := range []bool{false, true} {
