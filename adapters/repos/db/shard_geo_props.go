@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 
 	"github.com/pkg/errors"
@@ -193,14 +194,15 @@ func (s *Shard) updatePropertySpecificIndices(ctx context.Context, object *storo
 	s.propertyIndicesLock.RLock()
 	defer s.propertyIndicesLock.RUnlock()
 
+	var errs error
 	for propName, propIndex := range s.propertyIndices {
 		if err := s.updatePropertySpecificIndex(ctx, propName, propIndex,
 			object, status); err != nil {
-			return errors.Wrapf(err, "property %q", propName)
+			errs = stderrors.Join(errs, errors.Wrapf(err, "property %q", propName))
 		}
 	}
 
-	return nil
+	return errs
 }
 
 func (s *Shard) updatePropertySpecificIndex(ctx context.Context, propName string,

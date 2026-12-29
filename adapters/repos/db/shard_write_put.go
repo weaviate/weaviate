@@ -95,26 +95,27 @@ func (s *Shard) updateIndexes(ctx context.Context, object *storobj.Object,
 	return insertErr
 }
 
-func (s *Shard) insertIntoIndexes(ctx context.Context, object *storobj.Object, status objectInsertStatus) error {
+// insertIntoIndexes tries every index even if one fails: a retry skips them all.
+func (s *Shard) insertIntoIndexes(ctx context.Context, object *storobj.Object, status objectInsertStatus) (errs error) {
 	for targetVector, vector := range object.Vectors {
 		if err := updateVectorInVectorIndex(ctx, s, targetVector, vector, status); err != nil {
-			return errors.Wrapf(err, "update vector index for target vector %s", targetVector)
+			errs = stderrors.Join(errs, errors.Wrapf(err, "update vector index for target vector %s", targetVector))
 		}
 	}
 	for targetVector, multiVector := range object.MultiVectors {
 		if err := updateVectorInVectorIndex(ctx, s, targetVector, multiVector, status); err != nil {
-			return errors.Wrapf(err, "update multi vector index for target vector %s", targetVector)
+			errs = stderrors.Join(errs, errors.Wrapf(err, "update multi vector index for target vector %s", targetVector))
 		}
 	}
 	if s.hasLegacyVectorIndex() {
 		if err := updateVectorInVectorIndex(ctx, s, "", object.Vector, status); err != nil {
-			return errors.Wrap(err, "update vector index")
+			errs = stderrors.Join(errs, errors.Wrap(err, "update vector index"))
 		}
 	}
 	if err := s.updatePropertySpecificIndices(ctx, object, status); err != nil {
-		return errors.Wrap(err, "update property-specific indices")
+		errs = stderrors.Join(errs, errors.Wrap(err, "update property-specific indices"))
 	}
-	return nil
+	return errs
 }
 
 // persistRowThenDeleteOldDocID writes the object row to disk before it deletes
@@ -129,16 +130,14 @@ func (s *Shard) persistRowThenDeleteOldDocID(status objectInsertStatus, class *m
 		return nil
 	}
 
-	if err := s.forEachIndexQueue(class, func(name string, queue *VectorIndexQueue) error {
+	deleteErr := s.forEachIndexQueue(class, func(name string, queue *VectorIndexQueue) error {
 		return errors.Wrapf(queue.Delete(status.oldDocID), "delete doc id %d from index %q", status.oldDocID, name)
-	}); err != nil {
-		return err
-	}
+	})
 	// some vector indexes keep their deletes in the store's buckets
 	if err := s.store.WriteWALs(); err != nil {
-		return errors.Wrap(err, "flush all buffered WALs")
+		return stderrors.Join(deleteErr, errors.Wrap(err, "flush all buffered WALs"))
 	}
-	return s.flushIndexQueues(class)
+	return stderrors.Join(deleteErr, s.flushIndexQueues(class))
 }
 
 func (s *Shard) flushIndexQueues(class *models.Class) error {
@@ -148,19 +147,20 @@ func (s *Shard) flushIndexQueues(class *models.Class) error {
 }
 
 // forEachIndexQueue calls f on the queue of every vector and geo index, except
-// dropped vectors. A concurrent drop waits for f, so f must not keep the queue.
-func (s *Shard) forEachIndexQueue(class *models.Class, f func(name string, queue *VectorIndexQueue) error) error {
-	if err := s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
-		if isDroppedVectorIndex(class, targetVector) {
-			return nil
+// dropped vectors. An error does not stop it, one broken index must not hold up
+// the others. A concurrent drop waits for f, so f must not keep the queue.
+func (s *Shard) forEachIndexQueue(class *models.Class, f func(name string, queue *VectorIndexQueue) error) (errs error) {
+	_ = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
+		if !isDroppedVectorIndex(class, targetVector) {
+			errs = stderrors.Join(errs, f(targetVector, queue))
 		}
-		return f(targetVector, queue)
-	}); err != nil {
-		return err
-	}
-	return s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
-		return f(geoPropID(propName), queue)
+		return nil
 	})
+	_ = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
+		errs = stderrors.Join(errs, f(geoPropID(propName), queue))
+		return nil
+	})
+	return errs
 }
 
 // as the name implies this method only performs the insertions, but completely

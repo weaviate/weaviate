@@ -15,8 +15,12 @@ package db
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +33,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/propertyspecific"
+	"github.com/weaviate/weaviate/adapters/repos/db/queue"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/cache"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/compact"
 	"github.com/weaviate/weaviate/entities/additional"
@@ -103,7 +108,7 @@ func TestShard_OldDocIDDelete_ProcessCrash(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				ctx := testCtx()
-				s := oldDocIDTestShard(t)
+				s := oldDocIDTestShard(t, false)
 
 				// the second object keeps the delete off hnsw's reset-if-only-node path
 				var obj *storobj.Object
@@ -187,7 +192,7 @@ func TestShard_OldDocIDDelete_ColdVectorCache(t *testing.T) {
 // Until the new row is on disk, no index may have the old doc ID's delete there.
 func TestShard_OldDocIDDelete_NotBeforeRow(t *testing.T) {
 	ctx := testCtx()
-	s := oldDocIDTestShard(t)
+	s := oldDocIDTestShard(t, false)
 	var prev *storobj.Object
 	for range 2 {
 		prev = oldDocIDTestObject()
@@ -225,63 +230,239 @@ func TestShard_OldDocIDDelete_NotBeforeRow(t *testing.T) {
 // A vector dropped between the old doc ID's delete and the flush must not fail
 // the write, its row is already stored.
 func TestShard_OldDocIDDelete_ConcurrentVectorDrop(t *testing.T) {
-	ctx := testCtx()
-	s := oldDocIDTestShard(t)
-	var prev *storobj.Object
-	for range 2 {
-		prev = oldDocIDTestObject()
-		require.NoError(t, s.PutObject(ctx, prev))
+	for _, async := range []bool{false, true} {
+		t.Run(fmt.Sprintf("async=%v", async), func(t *testing.T) {
+			ctx := testCtx()
+			s := oldDocIDTestShard(t, async)
+			if async {
+				require.NoError(t, s.forEachIndexQueue(nil, func(_ string, queue *VectorIndexQueue) error {
+					return queue.Pause(ctx)
+				}))
+			}
+			var prev *storobj.Object
+			for range 2 {
+				prev = oldDocIDTestObject()
+				require.NoError(t, s.PutObject(ctx, prev))
+			}
+			dropped, ok := s.GetVectorIndexQueue("b")
+			require.True(t, ok)
+
+			next := oldDocIDTestObject()
+			next.Object.ID = prev.ID()
+			next.Vectors = map[string][]float32{"a": {1, 2, 4}}
+			idBytes, err := uuid.MustParse(prev.ID().String()).MarshalBinary()
+			require.NoError(t, err)
+			status, err := s.putObjectLSM(ctx, next, idBytes)
+			require.NoError(t, err)
+			class := s.index.getClass()
+			require.NoError(t, s.insertIntoIndexes(ctx, next, status))
+			require.NoError(t, s.flushIndexQueues(class))
+
+			// holds the write at the geo index, after the deletes from the vector indexes
+			s.propertyIndicesLock.Lock()
+			done := make(chan error, 1)
+			enterrors.GoWrapper(func() { done <- s.persistRowThenDeleteOldDocID(status, class) }, s.index.logger)
+			deleted := assert.Eventually(t, func() bool {
+				if async {
+					return dropped.Size() == 3 // two inserts and the delete
+				}
+				return !dropped.vectorIndex.ContainsDoc(prev.DocID)
+			}, 10*time.Second, time.Millisecond)
+			rowDocID := rowDocIDAfterCrash(t, s, prev.ID())
+			dropErr := s.DropVectorIndex(ctx, "b")
+			s.propertyIndicesLock.Unlock()
+
+			require.True(t, deleted)
+			assert.Equal(t, status.docID, rowDocID, "the old doc ID was deleted before the new row was on disk")
+			require.NoError(t, dropErr)
+			require.NoError(t, <-done)
+			if async {
+				assert.Contains(t, queuedOpsAfterCrash(t, s, "a"), queuedOp{vectorIndexQueueDeleteOp, prev.DocID})
+			} else {
+				assert.Contains(t, hnswStateAfterCrash(t, s, vectorLogDir("a")).Tombstones, prev.DocID)
+			}
+		})
 	}
-	dropped, ok := s.GetVectorIndex("b")
-	require.True(t, ok)
-
-	next := oldDocIDTestObject()
-	next.Object.ID = prev.ID()
-	next.Vectors = map[string][]float32{"a": {1, 2, 4}}
-	idBytes, err := uuid.MustParse(prev.ID().String()).MarshalBinary()
-	require.NoError(t, err)
-	status, err := s.putObjectLSM(ctx, next, idBytes)
-	require.NoError(t, err)
-	class := s.index.getClass()
-	require.NoError(t, s.insertIntoIndexes(ctx, next, status))
-	require.NoError(t, s.flushIndexQueues(class))
-
-	// holds the write at the geo index, after the deletes from the vector indexes
-	s.propertyIndicesLock.Lock()
-	done := make(chan error, 1)
-	enterrors.GoWrapper(func() { done <- s.persistRowThenDeleteOldDocID(status, class) }, s.index.logger)
-	deleted := assert.Eventually(t, func() bool { return !dropped.ContainsDoc(prev.DocID) },
-		10*time.Second, time.Millisecond)
-	rowDocID := rowDocIDAfterCrash(t, s, prev.ID())
-	dropErr := s.DropVectorIndex(ctx, "b")
-	s.propertyIndicesLock.Unlock()
-
-	require.True(t, deleted)
-	assert.Equal(t, status.docID, rowDocID, "the old doc ID was deleted before the new row was on disk")
-	require.NoError(t, dropErr)
-	require.NoError(t, <-done)
-	assert.Contains(t, hnswStateAfterCrash(t, s, vectorLogDir("a")).Tombstones, prev.DocID)
 }
 
-// The inserts that worked must be on disk even if a later one failed: the row
-// is, and a retry skips the indexes.
-func TestShard_PutObject_PartlyFailedInsertsAreFlushed(t *testing.T) {
-	ctx := testCtx()
-	s := oldDocIDTestShard(t)
-	require.NoError(t, s.PutObject(ctx, oldDocIDTestObject()))
+// brokenIndex fails one kind of operation.
+type brokenIndex struct {
+	VectorIndex
+	op string
+}
 
-	geoIndex := s.propertyIndices[oldDocIDGeoProp]
-	s.propertyIndices[oldDocIDGeoProp] = propertyspecific.Index{Type: schema.DataTypeText}
-	defer func() { s.propertyIndices[oldDocIDGeoProp] = geoIndex }()
+var errBrokenIndex = errors.New("broken index")
 
-	obj := oldDocIDTestObject()
-	require.ErrorContains(t, s.PutObject(ctx, obj), "unsupported per-property index type")
-
-	require.Equal(t, obj.DocID, rowDocIDAfterCrash(t, s, obj.ID()))
-	for _, targetVector := range []string{"a", "b", ""} {
-		nodes := hnswStateAfterCrash(t, s, vectorLogDir(targetVector)).Nodes
-		assert.True(t, uint64(len(nodes)) > obj.DocID && nodes[obj.DocID] != nil, "vector %q", targetVector)
+func (i *brokenIndex) AddBatch(ctx context.Context, ids []uint64, vectors [][]float32) error {
+	if i.op == "insert" {
+		return errBrokenIndex
 	}
+	return i.VectorIndex.AddBatch(ctx, ids, vectors)
+}
+
+func (i *brokenIndex) Delete(ids ...uint64) error {
+	if i.op == "delete" {
+		return errBrokenIndex
+	}
+	return i.VectorIndex.Delete(ids...)
+}
+
+func (i *brokenIndex) Flush() error {
+	if i.op == "flush" {
+		return errBrokenIndex
+	}
+	return i.VectorIndex.Flush()
+}
+
+// The row is stored and a retry skips the indexes, so an index that fails must
+// not keep the write from reaching the others, on disk.
+func TestShard_PutObject_BrokenIndexDoesNotAffectOthers(t *testing.T) {
+	for _, op := range []string{"insert", "delete", "flush"} {
+		for _, replace := range []bool{false, true} {
+			if op == "delete" && !replace {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s, replace=%v", op, replace), func(t *testing.T) {
+				ctx := testCtx()
+				s := oldDocIDTestShard(t, false)
+				var prev *storobj.Object
+				for range 2 {
+					prev = oldDocIDTestObject()
+					require.NoError(t, s.PutObject(ctx, prev))
+				}
+
+				// "a" comes before the legacy vector and the geo property
+				queue, ok := s.GetVectorIndexQueue("a")
+				require.True(t, ok)
+				index := queue.vectorIndex
+				queue.ResetWith(&brokenIndex{VectorIndex: index, op: op})
+				defer queue.ResetWith(index)
+
+				obj := oldDocIDTestObject()
+				if replace {
+					obj.Object.ID = prev.ID()
+					obj.Vectors["a"] = []float32{1, 2, 4}
+				}
+				require.ErrorIs(t, s.PutObject(ctx, obj), errBrokenIndex)
+
+				require.Equal(t, obj.DocID, rowDocIDAfterCrash(t, s, obj.ID()))
+				for _, log := range []string{vectorLogDir("b"), vectorLogDir(""), geoLogDir} {
+					state := hnswStateAfterCrash(t, s, log)
+					assert.True(t, uint64(len(state.Nodes)) > obj.DocID && state.Nodes[obj.DocID] != nil,
+						"%s: the new doc ID's insert is not on disk", log)
+					if replace {
+						assert.Contains(t, state.Tombstones, prev.DocID, "%s: the old doc ID's delete is not on disk", log)
+					}
+				}
+			})
+		}
+	}
+}
+
+// With async indexing the write must leave its operations in the queues on
+// disk, in an order that removes the old doc ID and keeps the new one.
+func TestShard_OldDocIDDelete_AsyncIndexing(t *testing.T) {
+	put := func(ctx context.Context, s *Shard, prev *storobj.Object) error {
+		next := oldDocIDTestObject()
+		next.Object.ID = prev.ID()
+		next.Vectors = map[string][]float32{"a": {1, 2, 4}}
+		return s.PutObject(ctx, next)
+	}
+	tests := []struct {
+		name     string
+		write    func(context.Context, *Shard, *storobj.Object) error
+		inserted []string
+		fails    bool
+	}{
+		{name: "put", write: put, inserted: []string{"a", "", geoPropID(oldDocIDGeoProp)}},
+		{name: "put, failing at the geo insert", write: put, inserted: []string{"a", ""}, fails: true},
+		{
+			name: "merge",
+			write: func(ctx context.Context, s *Shard, prev *storobj.Object) error {
+				return s.MergeObject(ctx, objects.MergeDocument{
+					Class: oldDocIDTestClass, ID: prev.ID(), UpdateTime: prev.LastUpdateTimeUnix() + 1,
+					Vectors: models.Vectors{"a": []float32{1, 2, 4}},
+				})
+			},
+			inserted: []string{"a", "", geoPropID(oldDocIDGeoProp)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testCtx()
+			s := oldDocIDTestShard(t, true)
+			queues := map[string]*VectorIndexQueue{}
+			require.NoError(t, s.forEachIndexQueue(nil, func(name string, queue *VectorIndexQueue) error {
+				queues[name] = queue
+				return queue.Pause(ctx)
+			}))
+			require.Len(t, queues, 4)
+			var prev *storobj.Object
+			for range 2 {
+				prev = oldDocIDTestObject()
+				require.NoError(t, s.PutObject(ctx, prev))
+			}
+
+			if tt.fails {
+				geoIndex := s.propertyIndices[oldDocIDGeoProp]
+				s.propertyIndices[oldDocIDGeoProp] = propertyspecific.Index{Type: schema.DataTypeText}
+				defer func() { s.propertyIndices[oldDocIDGeoProp] = geoIndex }()
+				require.ErrorContains(t, tt.write(ctx, s, prev), "unsupported per-property index type")
+			} else {
+				require.NoError(t, tt.write(ctx, s, prev))
+			}
+
+			next, err := s.ObjectByID(ctx, prev.ID(), nil, additional.Properties{})
+			require.NoError(t, err)
+			require.Equal(t, next.DocID, rowDocIDAfterCrash(t, s, prev.ID()))
+			for name, queue := range queues {
+				want := []queuedOp{{vectorIndexQueueDeleteOp, prev.DocID}}
+				if slices.Contains(tt.inserted, name) {
+					want = []queuedOp{{vectorIndexQueueInsertOp, next.DocID}, want[0]}
+				}
+				// the first two are the inserts of the setup
+				assert.Equal(t, want, queuedOpsAfterCrash(t, s, name)[2:], "index %q", name)
+				queue.Resume()
+			}
+			for name, queue := range queues {
+				assert.Eventually(t, func() bool {
+					return queue.Size() == 0 && !queue.vectorIndex.ContainsDoc(prev.DocID) &&
+						queue.vectorIndex.ContainsDoc(next.DocID) == slices.Contains(tt.inserted, name)
+				}, 20*time.Second, 10*time.Millisecond, "index %q after draining", name)
+			}
+		})
+	}
+}
+
+type queuedOp struct {
+	op    uint8
+	docID uint64
+}
+
+// queuedOpsAfterCrash is hnswStateAfterCrash for the async queue of an index.
+func queuedOpsAfterCrash(t *testing.T, s *Shard, name string) []queuedOp {
+	t.Helper()
+	id := name
+	if !strings.HasPrefix(name, "geo.") {
+		id = helpers.VectorIndexIDForTarget(name)
+	}
+	crashed := filepath.Join(t.TempDir(), "queue")
+	copyDirTree(t, filepath.Join(s.path(), id+".queue.d"), crashed)
+	q, err := queue.NewDiskQueue(queue.DiskQueueOptions{
+		ID: "crashed", Dir: crashed, Scheduler: s.scheduler, StaleTimeout: time.Nanosecond,
+		TaskDecoder: &vectorIndexQueueDecoder{q: &VectorIndexQueue{}}, Logger: s.index.logger,
+	})
+	require.NoError(t, err)
+	require.NoError(t, q.Init())
+	defer func() { require.NoError(t, q.Close(testCtx())) }()
+	batch, err := q.DequeueBatch()
+	require.NoError(t, err)
+	require.NotNil(t, batch, "no operations on disk")
+	ops := make([]queuedOp, len(batch.Tasks))
+	for i, task := range batch.Tasks {
+		ops[i] = queuedOp{task.Op(), task.Key()}
+	}
+	return ops
 }
 
 const (
@@ -296,13 +477,13 @@ func vectorLogDir(targetVector string) string {
 }
 
 // oldDocIDTestShard has the legacy vector, the named vectors a and b, and a geo property.
-func oldDocIDTestShard(t *testing.T) *Shard {
+func oldDocIDTestShard(t *testing.T, async bool) *Shard {
 	t.Helper()
 	class := &models.Class{
 		Class: oldDocIDTestClass, InvertedIndexConfig: &models.InvertedIndexConfig{},
 		Properties: []*models.Property{{Name: oldDocIDGeoProp, DataType: []string{"geoCoordinates"}}},
 	}
-	shd, idx := testShardWithSettings(t, testCtx(), class, hnsw.UserConfig{}, false, false, false, func(i *Index) {
+	shd, idx := testShardWithSettings(t, testCtx(), class, hnsw.UserConfig{}, false, async, async, func(i *Index) {
 		i.vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{
 			"a": hnsw.UserConfig{},
 			"b": hnsw.UserConfig{},
