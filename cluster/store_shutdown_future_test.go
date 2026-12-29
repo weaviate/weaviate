@@ -278,8 +278,8 @@ func TestStoreClose_WaitFutureAnswersAnAppliedEntry(t *testing.T) {
 			m.indexer.On("Close", mock.Anything).Return(nil)
 			srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
 			require.NoError(t, srv.Open(ctx, m.indexer))
-			require.NoError(t, srv.Close(ctx))
 			srv.store.lastAppliedIndex.Store(applied)
+			require.NoError(t, srv.Close(ctx))
 
 			f := newIndexedFuture(t, tc.index)
 			result := make(chan error, 1)
@@ -322,6 +322,57 @@ func TestStoreClose_ReopenedStoreAcceptsWrites(t *testing.T) {
 	awaitRaftState(srv.store.raft.Load(), raft.Leader)
 	_, err := srv.AddClass(ctx, &models.Class{Class: "AfterReopen"}, oneShardState())
 	require.NoError(t, err)
+}
+
+func TestStoreClose_WaitFutureIgnoresAnEntryAppliedAfterReopen(t *testing.T) {
+	ctx := context.Background()
+	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) { c.Replication.MaximumFactor = 1 })
+	m.indexer.On("Open", mock.Anything).Return(nil)
+	m.indexer.On("Close", mock.Anything).Return(nil)
+	m.indexer.On("TriggerSchemaUpdateCallbacks").Return().Maybe()
+	m.indexer.On("AddClass", mock.Anything).Return(nil)
+	m.parser.On("ParseClass", mock.Anything).Return(nil)
+	m.replicationFSM.EXPECT().HasActiveReplicationForCollection(mock.Anything).Return(false).Maybe()
+	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
+	require.NoError(t, srv.Open(ctx, m.indexer))
+	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
+	rn := srv.store.raft.Load()
+	awaitRaftState(rn, raft.Leader)
+	require.NoError(t, srv.Close(ctx))
+
+	f := &reopenedFuture{index: rn.LastIndex() + 1, indexRead: make(chan struct{}), proceed: make(chan struct{})}
+	result := make(chan error, 1)
+	go func() { result <- srv.store.waitFuture(f) }()
+	<-f.indexRead
+
+	require.NoError(t, srv.Open(ctx, m.indexer))
+	t.Cleanup(func() { require.NoError(t, srv.Close(ctx)) })
+	awaitRaftState(srv.store.raft.Load(), raft.Leader)
+	for i := 0; srv.store.lastAppliedIndex.Load() < f.index; i++ {
+		_, err := srv.AddClass(ctx, &models.Class{Class: fmt.Sprintf("AfterReopen%d", i)}, oneShardState())
+		require.NoError(t, err)
+	}
+	close(f.proceed)
+	require.ErrorIs(t, <-result, raft.ErrRaftShutdown)
+}
+
+// reopenedFuture is an entry its raft instance dropped; Index and Error both wait for proceed.
+type reopenedFuture struct {
+	index     uint64
+	indexRead chan struct{}
+	readOnce  sync.Once
+	proceed   chan struct{}
+}
+
+func (f *reopenedFuture) Index() uint64 {
+	f.readOnce.Do(func() { close(f.indexRead) })
+	<-f.proceed
+	return f.index
+}
+
+func (f *reopenedFuture) Error() error {
+	<-f.proceed
+	return errors.New("answered by a later raft instance")
 }
 
 // indexedFuture is answered only through answer; Index closes indexRead on its first call.
