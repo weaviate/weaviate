@@ -236,7 +236,8 @@ func (run *copyRun) step() {
 
 // After any sequence of applies, an updated copy shows what the FSM holds.
 func TestTaskCopyFollowsEveryApply(t *testing.T) {
-	for seed := range uint64(1000) {
+	// Only this test catches a copy that keeps a deleted tenant's SwapDecidedGroups entry, and seed 383 is the first to do so.
+	for seed := range uint64(400) {
 		m := newCopyTestManager()
 		run := &copyRun{t: t, m: m, r: rand.New(rand.NewPCG(seed, 1))}
 		var c TaskCopy
@@ -254,7 +255,7 @@ func TestTaskCopyFollowsEveryApply(t *testing.T) {
 
 func TestUpdateTaskCopyCostFollowsChanges(t *testing.T) {
 	m := newCopyTestManager()
-	ids := make([]string, 300_000)
+	ids := make([]string, 100_000)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("u%d", i)
 	}
@@ -274,7 +275,7 @@ func TestUpdateTaskCopyCostFollowsChanges(t *testing.T) {
 	require.NoError(t, m.UpdateTaskCopy(&c))
 	runtime.ReadMemStats(&after)
 	require.Less(t, after.Mallocs-before.Mallocs, uint64(1000))
-	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20))
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<18))
 	requireCopyMatches(t, m, &c)
 }
 

@@ -24,7 +24,6 @@ import (
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
-	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey/keys"
 )
 
 // startDynUserRaft starts a single-node Raft whose FSM writes users to a real
@@ -40,9 +39,7 @@ func startDynUserRaft(t *testing.T, userID string) (*Raft, context.Context, *api
 	m.store = &s
 	srv, ctx, cleanup := startSingleNodeRaft(t, m)
 
-	_, hash, identifier, err := keys.CreateApiKeyAndHash()
-	require.NoError(t, err)
-	require.NoError(t, srv.CreateUser(ctx, userID, hash, identifier, "", "", time.Now(), time.Time{}))
+	require.NoError(t, srv.CreateUser(ctx, userID, "hash", "identifier", "", "", time.Now(), time.Time{}))
 	return srv, ctx, dynUser, cleanup
 }
 
