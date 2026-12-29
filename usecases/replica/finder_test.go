@@ -1210,6 +1210,7 @@ func TestFinderCountObjects(t *testing.T) {
 		errNodes []string
 		nodeErr  error         // what errNodes answer; nil for errAny
 		timeout  time.Duration // caller deadline; zero for none
+		wantTook time.Duration // zero if not checked
 		want     int
 		wantErr  string // substring the call must fail with; empty if it must succeed
 	}{
@@ -1262,46 +1263,68 @@ func TestFinderCountObjects(t *testing.T) {
 			timeout:  time.Second,
 			wantErr:  "corrupt segment index",
 		},
+		{
+			name:     "ALL stops retrying a failing replica once a majority agrees",
+			cl:       types.ConsistencyLevelAll,
+			errNodes: []string{"B"},
+			counts:   map[string]int{"A": 92, "C": 92},
+			want:     92,
+			wantTook: time.Second,
+		},
+		{
+			name:     "ALL keeps retrying a failing replica while the others disagree",
+			cl:       types.ConsistencyLevelAll,
+			errNodes: []string{"B"},
+			counts:   map[string]int{"A": 92, "C": 13},
+			want:     92,
+			wantTook: time.Minute,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			f := newFakeFactory(t, cls, shard, nodes, false)
-			finder := f.newFinder("A")
-			for node, count := range tt.counts {
-				f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(count, nil)
-			}
-			// Maybe: which replicas the retry queue reaches before the deadline
-			// is timing-dependent; the counts above carry the fan-out assertions.
-			for _, node := range tt.errNodes {
-				f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(0, cmp.Or(tt.nodeErr, errAny)).Maybe()
-			}
+			synctest.Test(t, func(t *testing.T) {
+				f := newFakeFactory(t, cls, shard, nodes, false)
+				finder := f.newFinder("A")
+				for node, count := range tt.counts {
+					f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(count, nil)
+				}
+				// Maybe: which replicas the retry queue reaches before the deadline
+				// is timing-dependent; the counts above carry the fan-out assertions.
+				for _, node := range tt.errNodes {
+					f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(0, cmp.Or(tt.nodeErr, errAny)).Maybe()
+				}
 
-			collectionPlan, err := f.newRouter("A").BuildReadRoutingPlan(types.RoutingPlanBuildOptions{
-				ConsistencyLevel: tt.cl,
+				collectionPlan, err := f.newRouter("A").BuildReadRoutingPlan(types.RoutingPlanBuildOptions{
+					ConsistencyLevel: tt.cl,
+				})
+				require.NoError(t, err)
+
+				shardPlans := collectionPlan.ShardPlans(tt.cl)
+				require.Len(t, shardPlans, 1)
+				plan := shardPlans[0]
+
+				ctx := context.Background()
+				if tt.timeout > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tt.timeout)
+					defer cancel()
+				}
+
+				start := time.Now()
+				got, err := finder.CountObjects(ctx, plan)
+				if tt.wantTook > 0 {
+					assert.Equal(t, tt.wantTook, time.Since(start))
+				}
+				if tt.nodeErr != nil {
+					require.NoError(t, ctx.Err(), "retried until the caller's deadline")
+				}
+
+				if tt.wantErr != "" {
+					require.ErrorContains(t, err, tt.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, got)
 			})
-			require.NoError(t, err)
-
-			shardPlans := collectionPlan.ShardPlans(tt.cl)
-			require.Len(t, shardPlans, 1)
-			plan := shardPlans[0]
-
-			ctx := context.Background()
-			if tt.timeout > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, tt.timeout)
-				defer cancel()
-			}
-
-			got, err := finder.CountObjects(ctx, plan)
-			if tt.nodeErr != nil {
-				require.NoError(t, ctx.Err(), "retried until the caller's deadline")
-			}
-
-			if tt.wantErr != "" {
-				require.ErrorContains(t, err, tt.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
 		})
 	}
 }

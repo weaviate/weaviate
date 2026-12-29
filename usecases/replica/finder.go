@@ -649,6 +649,10 @@ func (f *Finder) LocalNodeName() string {
 	return f.nodeName
 }
 
+// countStragglerWait is how long CountObjects waits for the other replicas once
+// a majority agrees. Not zero: that would cut off healthy replicas mid-request.
+const countStragglerWait = time.Second
+
 // CountObjects returns a shard's object count, reconciled over the replicas in
 // plan that its consistency level reaches. At ONE that is one replica's answer
 // verbatim. plan must come from the router, which validates the tenant.
@@ -656,6 +660,9 @@ func (f *Finder) CountObjects(ctx context.Context, plan types.ReadRoutingPlan) (
 	shard := plan.Shard
 	c := NewReadCoordinator[int](f.router, f.metrics, f.class, shard, f.getDeletionStrategy(), f.log)
 	c.skipReachabilityCheck = true
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	// NOTE(dyma): Why do we need to pass both the context and the timeout?
 	results, _ := c.pull(ctx, plan, func(ctx context.Context, host string, _ bool) (int, error) {
@@ -681,6 +688,17 @@ func (f *Finder) CountObjects(ctx context.Context, plan types.ReadRoutingPlan) (
 			continue
 		}
 		counts = append(counts, r.Value)
+
+		agreeing := 0
+		for _, count := range counts {
+			if count == r.Value {
+				agreeing++
+			}
+		}
+		if agreeing > plan.IntConsistencyLevel/2 {
+			// no later answer can change the reconciled count
+			time.AfterFunc(countStragglerWait, cancel)
+		}
 	}
 
 	if len(counts) == 0 {
