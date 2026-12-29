@@ -100,7 +100,7 @@ func TestNamespaces_CollectionPinsToHomeNode(t *testing.T) {
 // while its only home node is down. Once back, the node holds the one shard. It
 // runs serially, because the package's other tests share the stopped node.
 func TestNamespaces_CreateWhileHomeNodeDown(t *testing.T) {
-	ns, userKey := newNamespaceOnNode(t, restartNodeName)
+	ns, userKey := newNamespaceOnNodes(t, restartNodeName)
 
 	withNodeStopped(t, restartNodeName, nil, func(t *testing.T) {
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
