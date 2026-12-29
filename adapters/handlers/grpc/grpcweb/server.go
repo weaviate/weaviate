@@ -72,7 +72,7 @@ func withAuth(authHandler *auth.Handler, next http.Handler) http.Handler {
 		}
 		ctx, err := authHandler.Authenticate(r.Context(), r.Header.Values("Authorization"))
 		if err != nil {
-			writeError(w, r, auth.Code(err), err)
+			writeError(w, r, auth.Code(ctx, err), err)
 			return
 		}
 		// A deadline that ended during the credential check fails the call
