@@ -26,6 +26,7 @@ import (
 
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/schema"
+	"github.com/weaviate/weaviate/cluster/types"
 	"github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/cluster/mocks"
@@ -45,6 +46,8 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 		entry func(l *raft.Log) bool
 		// answered is the error the wait returns when raft answers its entry before shutting down.
 		answered error
+		// wraps is an error the wait's ErrRaftShutdown arrives wrapped in, unretried.
+		wraps error
 	}{
 		{
 			name:  "apply",
@@ -62,6 +65,7 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 				return err
 			},
 			answered: schema.ErrClassNotFound,
+			wraps:    types.ErrFSMNotCaughtUp,
 		},
 		{
 			name:  "barrier for a tenant of a missing class",
@@ -76,6 +80,7 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 				return err
 			},
 			answered: schema.ErrClassNotFound,
+			wraps:    types.ErrFSMNotCaughtUp,
 		},
 		{
 			name:  "leader catch-up barrier",
@@ -178,6 +183,9 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 			}
 			if err := <-tailErr; err != nil && (tc.answered == nil || !errors.Is(err, tc.answered)) {
 				require.ErrorIs(t, err, raft.ErrRaftShutdown)
+				if tc.wraps != nil {
+					require.ErrorIs(t, err, tc.wraps)
+				}
 			}
 		})
 	}
