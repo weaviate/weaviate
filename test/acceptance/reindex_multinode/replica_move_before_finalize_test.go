@@ -28,14 +28,7 @@ import (
 
 // A replica move before the swap's finalize must adopt the moved record,
 // or the target serves an empty index.
-func TestMultiNode_ReplicaMoveBeforeFinalizeKeepsMigratedIndex(t *testing.T) {
-	ctx := context.Background()
-	compose, cleanup := start3NodeReindexCluster(ctx, t,
-		"USE_INVERTED_SEARCHABLE", "false",
-		"REPLICA_MOVEMENT_ENABLED", "true")
-	defer cleanup()
-	defer dumpContainerLogs(ctx, t, compose)
-
+func testReplicaMoveBeforeFinalizeKeepsMigratedIndex(ctx context.Context, t *testing.T, compose *docker.DockerCompose) {
 	className := "MoveBeforeFinalize"
 	restURI := restURIOf(compose, 1)
 	createCollection(t, compose, restURI, className, 1, 1, textProps("text"))
@@ -88,6 +81,6 @@ func TestMultiNode_ReplicaMoveBeforeFinalizeKeepsMigratedIndex(t *testing.T) {
 	}
 
 	// The renamed record is on disk, so the target's next load must agree.
-	require.NoError(t, compose.RestartAt(ctx, targetIdx-1, nil))
+	require.NoError(t, compose.RestartNode(ctx, targetIdx-1, nil))
 	requireFieldTokenized(t, restURIOf(compose, targetIdx))
 }
