@@ -307,9 +307,8 @@ type Store struct {
 	raft          atomic.Pointer[raft.Raft]
 	raftResolver  types.RaftResolver
 	raftTransport *raft.NetworkTransport
-	// raftShutDown is closed once Close's raft Shutdown has returned; raft answers no pending future after that.
-	raftShutDown     chan struct{}
-	raftShutDownOnce sync.Once
+	// raftShutDown is the current raft instance's signal; nil before the first Open.
+	raftShutDown atomic.Pointer[raftShutdownSignal]
 
 	// applyTimeout timeout limit the amount of time raft waits for a command to be applied
 	applyTimeout time.Duration
@@ -531,7 +530,6 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 	return Store{
 		cfg:          cfg,
 		log:          cfg.Logger,
-		raftShutDown: make(chan struct{}),
 		candidates:   make(map[string]string, cfg.BootstrapExpect),
 		applyTimeout: time.Second * 20,
 		raftResolver: resolver.NewRaft(resolver.RaftConfig{
@@ -642,6 +640,7 @@ func (st *Store) Open(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("raft.NewRaft %v %w", st.raftTransport.LocalAddr(), err)
 	}
+	st.raftShutDown.Store(newRaftShutdownSignal())
 	st.raft.Store(rn)
 
 	// Only if node recovery is enabled will we check if we are either forcing it or automating the detection of a one
@@ -801,12 +800,11 @@ func (st *Store) Close(ctx context.Context) error {
 
 	// shutdown raft after transport is closed to ensure clean termination
 	st.log.Info("shutting down raft ...")
+	shutDown := st.raftShutDown.Load()
 	if err := st.raft.Load().Shutdown().Error(); err != nil {
 		st.log.WithError(err).Warn("raft shutdown failed")
 	}
-	if st.raftShutDown != nil {
-		st.raftShutDownOnce.Do(func() { close(st.raftShutDown) })
-	}
+	shutDown.close()
 
 	st.open.Store(false)
 
@@ -1326,7 +1324,7 @@ func (st *Store) assertFuture(fut raft.IndexFuture) error {
 	}
 }
 
-// waitFuture returns fut's error, or raft.ErrRaftShutdown once Close has shut raft down. raft's
+// waitFuture returns fut's error, or raft.ErrRaftShutdown once its raft instance has shut down. raft's
 // FSM loop exits without answering entries still queued for it, and their futures never watch
 // shutdown, so the goroutine waiting on such a future stays blocked until the process exits.
 //
@@ -1334,18 +1332,19 @@ func (st *Store) assertFuture(fut raft.IndexFuture) error {
 // returned. An entry the FSM did not reach, or a barrier or configuration entry after the last
 // applied command, gets ErrRaftShutdown even if raft answered it.
 func (st *Store) waitFuture(fut raft.Future) error {
+	shutDown := st.raftShutDown.Load().done()
 	done := make(chan error, 1)
 	enterrors.GoWrapper(func() { done <- fut.Error() }, st.log)
 	select {
 	case err := <-done:
 		return err
-	case <-st.raftShutDown:
+	case <-shutDown:
 		select {
 		case err := <-done:
 			return err
 		default:
 		}
-		// Index is safe to read: raftShutDown closes only after raft's workers have exited.
+		// Index is safe to read: the signal closes only after raft's workers have exited.
 		if f, ok := fut.(raft.IndexFuture); ok {
 			if idx := f.Index(); idx != 0 && idx <= st.lastAppliedIndex.Load() {
 				return <-done
@@ -1355,13 +1354,37 @@ func (st *Store) waitFuture(fut raft.Future) error {
 	}
 }
 
-// raftHasShutDown reports whether Close has shut raft down.
+// raftHasShutDown reports whether the current raft instance has shut down.
 func (st *Store) raftHasShutDown() bool {
 	select {
-	case <-st.raftShutDown:
+	case <-st.raftShutDown.Load().done():
 		return true
 	default:
 		return false
+	}
+}
+
+// raftShutdownSignal closes once its raft instance's Shutdown has returned; raft answers no pending future after that.
+type raftShutdownSignal struct {
+	ch   chan struct{}
+	once sync.Once
+}
+
+func newRaftShutdownSignal() *raftShutdownSignal {
+	return &raftShutdownSignal{ch: make(chan struct{})}
+}
+
+// done is nil, never ready, for a nil signal.
+func (s *raftShutdownSignal) done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.ch
+}
+
+func (s *raftShutdownSignal) close() {
+	if s != nil {
+		s.once.Do(func() { close(s.ch) })
 	}
 }
 
@@ -1583,10 +1606,12 @@ func (st *Store) recoverSingleNode(force bool) error {
 		"new_single_cluster_node":     newNode,
 	}).Info("perform cluster recovery")
 
+	shutDown := st.raftShutDown.Load()
 	fut := st.raft.Load().Shutdown()
 	if err := fut.Error(); err != nil {
 		return err
 	}
+	shutDown.close()
 
 	recoveryConfig := st.cfg
 	// Force the recovery to be metadata only and un-assign the associated DB to ensure no DB operations are made during
@@ -1610,6 +1635,7 @@ func (st *Store) recoverSingleNode(force bool) error {
 	if err != nil {
 		return fmt.Errorf("raft.NewRaft %v %w", st.raftTransport.LocalAddr(), err)
 	}
+	st.raftShutDown.Store(newRaftShutdownSignal())
 	st.raft.Store(rn)
 
 	if exNode.ID == newNode.ID {
