@@ -141,9 +141,18 @@ func (r *CombinedReader) Read(ctx context.Context, value uint64, operator filter
 			// full budget rather than the inner share: remaining readers are
 			// draining while this merge runs, so a mild overshoot is acceptable
 			t := time.Now()
-			layer.Additions.AndNotConc(response.layer.Deletions, outerBudget)
-			layer.Additions.OrConc(response.layer.Additions, outerBudget)
+			mergeErr := errors.RunRecovered(r.logger, func() error {
+				layer.Additions.AndNotConc(response.layer.Deletions, outerBudget)
+				layer.Additions.OrConc(response.layer.Additions, outerBudget)
+				return nil
+			})
 			mergingSum += time.Since(t)
+			if mergeErr != nil {
+				// no early return, as the caller frees what the readers use once Read returns
+				ec.Add(mergeErr)
+				// TODO aliszka:sroar_panic_wait drop once sroar waits for its workers on a panic
+				release, response.release = noopRelease, noopRelease // a panicking merge leaves both to the GC
+			}
 		}
 		response.release()
 	}

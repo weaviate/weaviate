@@ -13,8 +13,10 @@ package roaringsetrange
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,6 +31,7 @@ import (
 	"github.com/weaviate/weaviate/entities/concurrency"
 	"github.com/weaviate/weaviate/entities/concurrency/testinghelpers"
 	entcfg "github.com/weaviate/weaviate/entities/config"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/filters"
 )
 
@@ -392,6 +395,91 @@ func TestCombinedReaderInnerReaders(t *testing.T) {
 			})
 		}
 	})
+
+	// Returning while a reader still runs lets the caller release segments that reader is using.
+	t.Run("panicking merge fails the read only after every reader has finished", func(t *testing.T) {
+		testCases := []struct {
+			name                 string
+			additions, deletions *sroar.Bitmap
+		}{
+			{name: "corrupt deletions", additions: roaringset.NewBitmap(3, 4), deletions: corruptBitmap(1, 2)},
+			{name: "corrupt additions", additions: corruptBitmap(3, 4), deletions: roaringset.NewBitmap(2)},
+		}
+
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+
+				innerReader1 := newFakeInnerReader(roaringset.NewBitmap(1, 2), nil, nil)
+				innerReader2 := newFakeInnerReader(tc.additions, tc.deletions, nil)
+				innerReader3 := newFakeInnerReader(roaringset.NewBitmap(5, 6), nil, nil)
+				unblock := make(chan struct{})
+				unblockOnce := sync.OnceFunc(func() { close(unblock) })
+				t.Cleanup(unblockOnce)
+				reader := NewCombinedReader([]InnerReader{
+					innerReader1, innerReader2, &blockingInnerReader{innerReader3, unblock},
+				}, func() {}, 4, logger)
+
+				type result struct {
+					bm       *sroar.Bitmap
+					release  func()
+					err      error
+					panicked any
+				}
+				done := make(chan result, 1)
+				go func() {
+					var res result
+					defer func() {
+						res.panicked = recover()
+						done <- res
+					}()
+					res.bm, res.release, res.err = reader.Read(context.Background(), 0, filters.OperatorGreaterThanEqual)
+				}()
+
+				select {
+				case res := <-done:
+					require.FailNowf(t, "Read ended while an inner reader was still running",
+						"err: %v, panic: %v", res.err, res.panicked)
+				case <-time.After(100 * time.Millisecond):
+				}
+				unblockOnce()
+
+				select {
+				case res := <-done:
+					require.Nil(t, res.panicked)
+					var panicErr *enterrors.PanicError
+					require.ErrorAs(t, res.err, &panicErr)
+					assert.Nil(t, res.bm)
+					require.NotNil(t, res.release)
+					res.release()
+					assert.Equal(t, 1, innerReader1.InUseCounter(), "sroar workers may still use the merge target")
+					assert.Equal(t, 1, innerReader2.InUseCounter(), "sroar workers may still use the merged layer")
+					assert.Equal(t, 0, innerReader3.InUseCounter(), "a result received after the panic is released once")
+				case <-time.After(5 * time.Second):
+					require.FailNow(t, "Read blocked after a panicking merge")
+				}
+			})
+		}
+	})
+}
+
+// corruptBitmap returns a bitmap that loads but panics when a merge follows its first container's offset.
+func corruptBitmap(values ...uint64) *sroar.Bitmap {
+	buf := roaringset.NewBitmap(values...).ToBufferWithCopy()
+	binary.LittleEndian.PutUint64(buf[24:], 1<<40)
+	return sroar.FromBuffer(buf)
+}
+
+// blockingInnerReader finishes its Read only once unblock is closed.
+type blockingInnerReader struct {
+	*fakeInnerReader
+	unblock <-chan struct{}
+}
+
+func (r *blockingInnerReader) Read(ctx context.Context, value uint64, operator filters.Operator,
+) (roaringset.BitmapLayer, func(), error) {
+	<-r.unblock
+	return r.fakeInnerReader.Read(ctx, value, operator)
 }
 
 type panickingInnerReader struct{}
