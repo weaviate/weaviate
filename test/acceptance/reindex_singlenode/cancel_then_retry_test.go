@@ -12,12 +12,9 @@
 package reindex_singlenode
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -51,7 +48,9 @@ import (
 //     hits.
 //
 // Three sub-tests, one per index type, each on its own collection so they
-// can run independently inside the shared container.
+// can run independently inside the shared container. This command runs only them:
+//
+//	go test -count 1 -run '^TestSingleNode_ReindexSuite$/^CancelThenRetry$' ./test/acceptance/reindex_singlenode/
 func testCancelThenRetry(t *testing.T, restURI string) {
 	t.Run("searchable", func(t *testing.T) {
 		testCancelThenRetrySearchable(t, restURI)
@@ -276,48 +275,4 @@ func canonicalIndexType(indexType string) string {
 // t.Run("CancelThenRetry", testCancelThenRetry).
 func TestSuppress_CancelThenRetry(t *testing.T) {
 	assert.NotNil(t, testCancelThenRetry)
-}
-
-// TestCancelThenRetry is a standalone runnable entry point for the CANCEL-
-// then-retry test. The suite-driven path (TestSingleNode_ReindexSuite +
-// t.Run("CancelThenRetry", ...)) is the one CI exercises end-to-end alongside
-// every other sub-test on a shared container, but it costs ~7 minutes per
-// run because every preceding sub-test must finish first.
-//
-// This standalone test boots its own container with only this scenario, so
-// `go test -run 'CancelThenRetry' ./test/acceptance/reindex_singlenode/`
-// produces fast feedback during development and pinpoint bisects.
-func TestCancelThenRetry(t *testing.T) {
-	ctx := context.Background()
-
-	compose, err := reindexhelpers.StartSingleNode(ctx)
-	require.NoError(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	restURI := compose.GetWeaviate().URI()
-	container := compose.GetWeaviate().Container()
-
-	defer func() {
-		if t.Failed() {
-			reader, err := container.Logs(ctx)
-			if err != nil {
-				t.Logf("failed to get container logs: %v", err)
-				return
-			}
-			defer reader.Close()
-			logs, _ := io.ReadAll(reader)
-			lines := strings.Split(string(logs), "\n")
-			if len(lines) > 400 {
-				lines = lines[len(lines)-400:]
-			}
-			t.Logf("=== Container logs (last 400 lines) ===\n%s", strings.Join(lines, "\n"))
-		}
-	}()
-
-	testCancelThenRetry(t, restURI)
 }
