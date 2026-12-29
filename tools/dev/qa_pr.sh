@@ -184,7 +184,7 @@ JOB_ID=""
 for run_id in $(echo "$TESTS_RUNS" | jq -r '.[].databaseId'); do
   log "  Checking Tests run $run_id for docker report job..."
   JOB_INFO=$(gh run view "$run_id" --repo "$WEAVIATE_REPO" --json jobs \
-    --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>&1 || true)
+    --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>/dev/null || true)
 
   if [[ -z "$JOB_INFO" || "$JOB_INFO" == "null" ]]; then
     # Run is too fresh — no docker report job queued yet. Treat as in-progress.
@@ -218,11 +218,19 @@ log "Tests run ID: $DOCKER_RUN_ID"
 
 if [[ -z "$JOB_ID" ]]; then
   log "Waiting for docker report job to complete..."
+  # Lookups that return nothing also cover failed gh calls (stderr is dropped
+  # so it cannot corrupt the JSON). A fresh run legitimately has no docker
+  # report job for a while, but 5 minutes of nothing means the lookup itself
+  # is broken (auth, repo, network) — fail instead of waiting forever. Any
+  # successful lookup resets the budget; a job seen in progress waits unbounded.
+  EMPTY_LOOKUPS=0
+  MAX_EMPTY_LOOKUPS=30 # x 10s sleep = 5 minutes
   while true; do
     JOB_INFO=$(gh run view "$DOCKER_RUN_ID" --repo "$WEAVIATE_REPO" --json jobs \
-      --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>&1 || true)
+      --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>/dev/null || true)
 
     if [[ -n "$JOB_INFO" && "$JOB_INFO" != "null" ]]; then
+      EMPTY_LOOKUPS=0
       JOB_STATUS=$(echo "$JOB_INFO" | jq -r '.status // "unknown"')
       JOB_CONCLUSION=$(echo "$JOB_INFO" | jq -r '.conclusion // "unknown"')
       log "  [$(date '+%H:%M:%S')] status=$JOB_STATUS conclusion=$JOB_CONCLUSION"
@@ -238,9 +246,15 @@ if [[ -z "$JOB_ID" ]]; then
         fi
       fi
     else
-      log "  [$(date '+%H:%M:%S')] docker report job not yet started"
+      EMPTY_LOOKUPS=$((EMPTY_LOOKUPS + 1))
+      if (( EMPTY_LOOKUPS >= MAX_EMPTY_LOOKUPS )); then
+        log "ERROR: no docker report job visible in Tests run $DOCKER_RUN_ID after $((MAX_EMPTY_LOOKUPS * 10 / 60)) minutes"
+        log "       Check 'gh run view $DOCKER_RUN_ID --repo $WEAVIATE_REPO' by hand — the lookup may be failing (auth, network)."
+        exit 1
+      fi
+      log "  [$(date '+%H:%M:%S')] docker report job not yet started ($EMPTY_LOOKUPS/$MAX_EMPTY_LOOKUPS)"
     fi
-    sleep 30
+    sleep 10
   done
 fi
 
@@ -256,7 +270,7 @@ GH_API_HELP=$(gh api --help 2>&1 || true)
 if grep -q -- '--allow-escape-sequences' <<<"$GH_API_HELP"; then
   ALLOW_ESC_FLAG="--allow-escape-sequences"
 fi
-TAGS=$(gh api $ALLOW_ESC_FLAG "repos/$WEAVIATE_REPO/actions/jobs/$JOB_ID/logs" 2>&1 \
+TAGS=$(gh api $ALLOW_ESC_FLAG "repos/$WEAVIATE_REPO/actions/jobs/$JOB_ID/logs" 2>/dev/null \
   | sed 's/\x1b\[[0-9;]*m//g' \
   | grep -oE 'semitechnologies/weaviate:[a-zA-Z0-9._-]+' \
   | sort -u || true)
