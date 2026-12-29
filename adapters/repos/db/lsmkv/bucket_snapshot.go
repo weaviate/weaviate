@@ -179,9 +179,9 @@ func (b *Bucket) CreateSnapshot(ctx context.Context, snapshotsRoot, name string)
 // srcDir — for loaded buckets this means pausing both cycles first; for
 // unloaded buckets this is inherently safe because no cycles are running.
 //
-// When fromDisk is false, .wal files are skipped. This is appropriate when
+// When includeWAL is false, .wal files are skipped. This is appropriate when
 // snapshotting a loaded bucket that has just been flushed (the WAL belongs to
-// the new empty memtable). When fromDisk is true, .wal files are copied.
+// the new empty memtable). When includeWAL is true, .wal files are copied.
 // This is necessary when snapshotting an unloaded bucket from disk, where the
 // WAL may contain data that was not flushed to a segment (e.g. small tenants
 // whose memtable was persisted as a WAL on shutdown). For the same reason an
@@ -201,7 +201,7 @@ func (b *Bucket) CreateSnapshot(ctx context.Context, snapshotsRoot, name string)
 //
 // On error, dstDir may contain a partial set of files. The caller is
 // responsible for removing dstDir on failure.
-func snapshotBucketFiles(srcDir, dstDir string, fromDisk bool) error {
+func snapshotBucketFiles(srcDir, dstDir string, includeWAL bool) error {
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return fmt.Errorf("create snapshot dir: %w", err)
 	}
@@ -225,10 +225,10 @@ func snapshotBucketFiles(srcDir, dstDir string, fromDisk bool) error {
 		}
 
 		ext := filepath.Ext(entry.Name())
-		if ext == DeleteMarkerSuffix || (ext == ".tmp" && (!fromDisk || !held[entry.Name()])) {
+		if ext == DeleteMarkerSuffix || (ext == ".tmp" && (!includeWAL || !held[entry.Name()])) {
 			continue
 		}
-		if ext == ".wal" && !fromDisk {
+		if ext == ".wal" && !includeWAL {
 			continue
 		}
 
