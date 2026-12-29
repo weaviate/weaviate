@@ -1407,6 +1407,21 @@ func testBackfillObjectCount(t *testing.T, walReuse int64) {
 		require.Zero(t, count)
 		requireNotBackfilled(t)
 	})
+
+	t.Run("counts without a readable counter or a version file", func(t *testing.T) {
+		dir := shardPath(idx.path(), name)
+		for _, counter := range [][]byte{make([]byte, 8), {1, 2, 3}} {
+			require.NoError(t, os.WriteFile(path.Join(dir, "indexcount"), counter, 0o644))
+			require.NoError(t, os.Remove(path.Join(dir, "version")))
+			count, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute))
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, int64(7), count)
+			versioner, err := newShardVersioner(path.Join(dir, "version"), false)
+			require.NoError(t, err)
+			require.Equal(t, uint16(1), versioner.Version(), "a shard with data and no version file is a legacy one")
+		}
+	})
 }
 
 // A backfill that finds a lazy shard loaded never shows it to readers as
