@@ -116,42 +116,7 @@ func (s *Shard) merge(ctx context.Context, idBytes []byte, doc objects.MergeDocu
 		return nil
 	}
 
-	for targetVector, vector := range obj.Vectors {
-		if isDroppedVectorIndex(class, targetVector) {
-			continue
-		}
-		if err = s.updateVectorIndex(ctx, vector, status, targetVector); err != nil {
-			return errors.Wrapf(err, "update vector index for target vector %s", targetVector)
-		}
-	}
-	for targetVector, vector := range obj.MultiVectors {
-		if isDroppedVectorIndex(class, targetVector) {
-			continue
-		}
-		if err = s.updateMultiVectorIndex(ctx, vector, status, targetVector); err != nil {
-			return errors.Wrapf(err, "update multi vector index for target vector %s", targetVector)
-		}
-	}
-
-	if s.hasLegacyVectorIndex() {
-		if err = s.updateVectorIndex(ctx, obj.Vector, status, ""); err != nil {
-			return errors.Wrap(err, "update vector index")
-		}
-	}
-
-	if err := s.updatePropertySpecificIndices(ctx, obj, status); err != nil {
-		return errors.Wrap(err, "update property-specific indices")
-	}
-
-	if err := s.store.WriteWALs(); err != nil {
-		return errors.Wrap(err, "flush all buffered WALs")
-	}
-
-	if status.docIDChanged {
-		return s.deleteOldDocIDFromMissingVectors(obj, status.oldDocID)
-	}
-
-	return nil
+	return s.updateIndexes(ctx, obj, status, class)
 }
 
 func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDocument,

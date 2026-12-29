@@ -421,7 +421,7 @@ func (ob *objectsBatcher) storeSingleObjectInAdditionalStorage(ctx context.Conte
 		// expensive locks.
 		//
 		// Since this behavior is exclusive to batching, we can no longer call
-		// shard.updateVectorIndex which would also handle the delete as required
+		// shard.updateIndexes which would also handle the delete as required
 		// for a non-batch update. Instead a new method has been introduced that
 		// ignores deletes.
 		if len(object.Vectors) > 0 {
