@@ -1,0 +1,232 @@
+//                           _       _
+// __      _____  __ ___   ___  __ _| |_ ___
+// \ \ /\ / / _ \/ _` \ \ / / |/ _` | __/ _ \
+//  \ V  V /  __/ (_| |\ V /| | (_| | ||  __/
+//   \_/\_/ \___|\__,_| \_/ |_|\__,_|\__\___|
+//
+//  Copyright © 2016 - 2026 Weaviate B.V. All rights reserved.
+//
+//  CONTACT: hello@weaviate.io
+//
+
+package cluster
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"sync"
+	"testing"
+
+	"github.com/hashicorp/raft"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
+
+	cmd "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/schema"
+	"github.com/weaviate/weaviate/cluster/utils"
+	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/cluster/mocks"
+	"github.com/weaviate/weaviate/usecases/sharding"
+)
+
+// queuedBehindBlockedApply entries queue for the FSM as separate batches; raft's runFSM answers
+// them all before taking its shutdown case with probability 2^-queuedBehindBlockedApply.
+const queuedBehindBlockedApply = 64
+
+func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
+	tests := []struct {
+		name string
+		seed func(t *testing.T, ctx context.Context, srv *Raft)
+		wait func(ctx context.Context, srv *Raft) error
+		// entry matches the log entry wait proposes.
+		entry func(l *raft.Log) bool
+		// answered is the error the wait returns when raft answers its entry before shutting down.
+		answered error
+	}{
+		{
+			name:  "apply",
+			entry: applyEntryFor("Tail"),
+			wait: func(ctx context.Context, srv *Raft) error {
+				_, err := srv.AddClass(ctx, &models.Class{Class: "Tail"}, oneShardState())
+				return err
+			},
+		},
+		{
+			name:  "barrier for a property of a missing class",
+			entry: entryOfType(raft.LogBarrier),
+			wait: func(ctx context.Context, srv *Raft) error {
+				_, err := srv.AddProperty(ctx, "Missing", &models.Property{Name: "p"})
+				return err
+			},
+			answered: schema.ErrClassNotFound,
+		},
+		{
+			name:  "barrier for a tenant of a missing class",
+			entry: entryOfType(raft.LogBarrier),
+			seed: func(t *testing.T, ctx context.Context, srv *Raft) {
+				_, version, err := srv.AddNamespace(ctx, cmd.Namespace{Name: "tenants"})
+				require.NoError(t, err)
+				require.NoError(t, srv.WaitForUpdate(ctx, version))
+			},
+			wait: func(ctx context.Context, srv *Raft) error {
+				_, err := srv.AddTenants(ctx, "tenants:Missing", &cmd.AddTenantsRequest{Tenants: []*cmd.Tenant{{Name: "t"}}})
+				return err
+			},
+			answered: schema.ErrClassNotFound,
+		},
+		{
+			name:  "leader catch-up barrier",
+			entry: entryOfType(raft.LogBarrier),
+			wait: func(_ context.Context, srv *Raft) error {
+				srv.store.fsmCaughtUpTerm.Store(0)
+				return srv.store.waitLeaderFSMCaughtUp()
+			},
+		},
+		{
+			name:  "export users barrier",
+			entry: entryOfType(raft.LogBarrier),
+			wait: func(ctx context.Context, srv *Raft) error {
+				_, err := srv.Query(ctx, &cmd.QueryRequest{Type: cmd.QueryRequest_TYPE_EXPORT_USERS, SubCommand: []byte("{}")})
+				return err
+			},
+		},
+		{
+			name:  "join a non-voter",
+			entry: entryOfType(raft.LogConfiguration),
+			wait: func(_ context.Context, srv *Raft) error {
+				return srv.store.Join("ghost", "127.0.0.1:1", false)
+			},
+		},
+		{
+			name:  "remove a server",
+			entry: entryOfType(raft.LogConfiguration),
+			wait: func(_ context.Context, srv *Raft) error {
+				return srv.store.Remove("ghost")
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) { c.Replication.MaximumFactor = 1 })
+			entered, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			releaseFSM := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(releaseFSM)
+			m.indexer.On("Open", mock.Anything).Return(nil)
+			m.indexer.On("Close", mock.Anything).Return(nil)
+			m.indexer.On("TriggerSchemaUpdateCallbacks").Return()
+			m.indexer.On("AddClass", mock.MatchedBy(func(r cmd.AddClassRequest) bool { return r.Class.Class == "Blocker" })).
+				Run(func(mock.Arguments) { close(entered); <-release }).Return(nil).Once()
+			m.indexer.On("AddClass", mock.Anything).Return(nil)
+			m.parser.On("ParseClass", mock.Anything).Return(nil)
+			m.replicationFSM.EXPECT().HasActiveReplicationForCollection(mock.Anything).Return(false).Maybe()
+
+			srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
+			require.NoError(t, srv.Open(ctx, m.indexer))
+			rn := srv.store.raft.Load()
+			require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
+			awaitRaftState(rn, raft.Leader)
+			if tc.seed != nil {
+				tc.seed(t, ctx, srv)
+			}
+
+			results := make(chan error, queuedBehindBlockedApply+1)
+			tailErr := make(chan error, 1)
+			propose := func(out chan<- error, entry func(*raft.Log) bool, wait func() error) {
+				next := rn.LastIndex() + 1
+				go func() { out <- wait() }()
+				for {
+					for ; next <= rn.CommitIndex(); next++ {
+						var l raft.Log
+						require.NoError(t, srv.store.logCache.GetLog(next, &l))
+						if entry(&l) {
+							return
+						}
+					}
+					runtime.Gosched()
+				}
+			}
+			addClass := func(name string) func() error {
+				return func() error {
+					_, err := srv.AddClass(ctx, &models.Class{Class: name}, oneShardState())
+					return err
+				}
+			}
+			propose(results, applyEntryFor("Blocker"), addClass("Blocker"))
+			<-entered
+			for i := range queuedBehindBlockedApply {
+				class := fmt.Sprintf("Queued%d", i)
+				propose(results, applyEntryFor(class), addClass(class))
+			}
+			propose(tailErr, tc.entry, func() error { return tc.wait(ctx, srv) })
+
+			closed := make(chan error, 1)
+			go func() { closed <- srv.Close(ctx) }()
+			awaitRaftState(rn, raft.Shutdown)
+			releaseFSM()
+			require.NoError(t, <-closed)
+
+			for range queuedBehindBlockedApply + 1 {
+				if err := <-results; err != nil {
+					require.ErrorIs(t, err, raft.ErrRaftShutdown)
+				}
+			}
+			if err := <-tailErr; err != nil && (tc.answered == nil || !errors.Is(err, tc.answered)) {
+				require.ErrorIs(t, err, raft.ErrRaftShutdown)
+			}
+		})
+	}
+}
+
+func TestStoreClose_StopsRaftWaits(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(ctx context.Context, srv *Raft) error
+	}{
+		{
+			name: "execute stops retrying",
+			call: func(ctx context.Context, srv *Raft) error {
+				_, err := srv.AddClass(ctx, &models.Class{Class: "AfterClose"}, oneShardState())
+				return err
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort())
+			m.indexer.On("Open", mock.Anything).Return(nil)
+			m.indexer.On("Close", mock.Anything).Return(nil)
+			srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
+			require.NoError(t, srv.Open(ctx, m.indexer))
+			require.NoError(t, srv.Close(ctx))
+			require.ErrorIs(t, tc.call(ctx, srv), raft.ErrRaftShutdown)
+		})
+	}
+}
+
+func oneShardState() *sharding.State {
+	return &sharding.State{Physical: map[string]sharding.Physical{"S0": {Name: "S0", BelongsToNodes: []string{"Node-1"}}}}
+}
+
+// applyEntryFor matches the apply entry for class; the leader proposes others, e.g. its cluster id.
+func applyEntryFor(class string) func(*raft.Log) bool {
+	return func(l *raft.Log) bool {
+		var req cmd.ApplyRequest
+		return l.Type == raft.LogCommand && proto.Unmarshal(l.Data, &req) == nil && req.Class == class
+	}
+}
+
+func entryOfType(typ raft.LogType) func(*raft.Log) bool {
+	return func(l *raft.Log) bool { return l.Type == typ }
+}
+
+func awaitRaftState(rn *raft.Raft, want raft.RaftState) {
+	for rn.State() != want {
+		runtime.Gosched()
+	}
+}
