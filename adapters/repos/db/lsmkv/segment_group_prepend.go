@@ -23,8 +23,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/weaviate/weaviate/entities/lsmkv"
 )
 
 // ErrPrependWouldDesyncInMemoryRep is returned by PrependSegmentsFromBucket when
@@ -189,11 +187,7 @@ func refuseInterruptedCompaction(dir string) error {
 	if err != nil {
 		return fmt.Errorf("read dir %s: %w", dir, err)
 	}
-	names := make([]string, len(entries))
-	for i, e := range entries {
-		names[i] = e.Name()
-	}
-	for name := range lsmkv.InterruptedCompactions(names) {
+	for name := range InterruptedCompactions(entries) {
 		return fmt.Errorf("%s holds the only copy of a segment in the interrupted compaction %q, which only a load of that bucket resolves", dir, name)
 	}
 	return nil

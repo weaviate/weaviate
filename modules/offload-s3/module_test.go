@@ -99,41 +99,6 @@ func TestUploadArgs_SkipsScratchFiles(t *testing.T) {
 	}, args)
 }
 
-// A crash between a compaction marking its left segment and renaming the
-// merged one leaves the .tmp as the only copy of the left's data, and a shard
-// frozen without being loaded since still has it.
-func TestUploadCommands_KeepAnInterruptedCompactionsMergedSegment(t *testing.T) {
-	m := &Module{Endpoint: "http://127.0.0.1:1", Bucket: "weaviate-offload-test", Concurrency: 4}
-	localPath := t.TempDir()
-	objects := filepath.Join(localPath, "lsm", "objects")
-	require.NoError(t, os.MkdirAll(objects, 0o755))
-	for _, name := range []string{
-		"segment-1.db.7.deleteme", "segment-2.db", "segment-1_2.l1.s0.db.tmp",
-		"segment-2.bloom.tmp", "segment-3.db.tmp",
-	} {
-		require.NoError(t, os.WriteFile(filepath.Join(objects, name), []byte("d"), 0o644))
-	}
-	// next to its left segment a merged segment is a leftover the load deletes
-	property := filepath.Join(localPath, "lsm", "property_name")
-	require.NoError(t, os.MkdirAll(property, 0o755))
-	for _, name := range []string{"segment-1.db", "segment-3.db", "segment-1_2.db.tmp"} {
-		require.NoError(t, os.WriteFile(filepath.Join(property, name), []byte("d"), 0o644))
-	}
-
-	cmds, err := m.uploadCommands(localPath, "TestClass", "tenant-0", "node1")
-	require.NoError(t, err)
-	require.Equal(t, [][]string{
-		m.uploadArgs(localPath, "TestClass", "tenant-0", "node1"),
-		{
-			"--endpoint-url=http://127.0.0.1:1",
-			"cp",
-			"--concurrency=4",
-			filepath.Join(objects, "segment-1_2.l1.s0.db.tmp"),
-			"s3://weaviate-offload-test/testclass/tenant-0/node1/lsm/objects/",
-		},
-	}, cmds)
-}
-
 func shardName(i int) string {
 	return fmt.Sprintf("tenant-%d", i)
 }

@@ -66,7 +66,6 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
-	"github.com/weaviate/weaviate/entities/lsmkv"
 )
 
 const (
@@ -179,16 +178,17 @@ func (b *Bucket) CreateSnapshot(ctx context.Context, snapshotsRoot, name string)
 // srcDir — for loaded buckets this means pausing both cycles first; for
 // unloaded buckets this is inherently safe because no cycles are running.
 //
-// When fromDisk is false, .wal files are skipped. This is appropriate when
+// When includeWAL is false, .wal files are skipped. This is appropriate when
 // snapshotting a loaded bucket that has just been flushed (the WAL belongs to
-// the new empty memtable). When fromDisk is true, .wal files are copied.
+// the new empty memtable). When includeWAL is true, .wal files are copied.
 // This is necessary when snapshotting an unloaded bucket from disk, where the
 // WAL may contain data that was not flushed to a segment (e.g. small tenants
 // whose memtable was persisted as a WAL on shutdown). An interrupted
 // compaction holding a segment's only copy is always hard-linked: the
 // snapshot's load adopts it, as the bucket's own next load would.
 //
-// Other temporary (.tmp) files are always skipped, and so is the edit-ops sidecar
+// Other temporary (.tmp) files and files marked for deletion, which a load only
+// deletes, are always skipped, and so is the edit-ops sidecar
 // (segment_edit_ops.db.bolt): it is a live, mutating bolt file — hard-linking
 // it shares the inode with every later mutation, and even a copy could pair a
 // stale pending set with these segments. With recovery now trusting the
@@ -200,7 +200,7 @@ func (b *Bucket) CreateSnapshot(ctx context.Context, snapshotsRoot, name string)
 //
 // On error, dstDir may contain a partial set of files. The caller is
 // responsible for removing dstDir on failure.
-func snapshotBucketFiles(srcDir, dstDir string, fromDisk bool) error {
+func snapshotBucketFiles(srcDir, dstDir string, includeWAL bool) error {
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return fmt.Errorf("create snapshot dir: %w", err)
 	}
@@ -210,11 +210,7 @@ func snapshotBucketFiles(srcDir, dstDir string, fromDisk bool) error {
 		return fmt.Errorf("read bucket dir: %w", err)
 	}
 
-	names := make([]string, len(entries))
-	for i, entry := range entries {
-		names[i] = entry.Name()
-	}
-	held := lsmkv.InterruptedCompactions(names)
+	held := InterruptedCompactions(entries)
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -224,10 +220,10 @@ func snapshotBucketFiles(srcDir, dstDir string, fromDisk bool) error {
 		}
 
 		ext := filepath.Ext(entry.Name())
-		if ext == ".tmp" && !held[entry.Name()] {
+		if ext == DeleteMarkerSuffix || (ext == ".tmp" && !held[entry.Name()]) {
 			continue
 		}
-		if ext == ".wal" && !fromDisk {
+		if ext == ".wal" && !includeWAL {
 			continue
 		}
 

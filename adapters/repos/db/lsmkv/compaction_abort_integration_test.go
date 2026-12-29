@@ -410,6 +410,7 @@ func TestSegmentGroup_CopyAfterFailedSwitch(t *testing.T) {
 			require.NoError(t, err)
 			restoreDir := t.TempDir()
 			for _, name := range files {
+				require.NotEqual(t, DeleteMarkerSuffix, filepath.Ext(name))
 				data, err := os.ReadFile(filepath.Join(b.GetDir(), name))
 				require.NoError(t, err)
 				require.NoError(t, os.WriteFile(filepath.Join(restoreDir, name), data, 0o644))
