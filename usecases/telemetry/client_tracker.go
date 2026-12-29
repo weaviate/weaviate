@@ -76,7 +76,6 @@ type mapTracker[K comparable] struct {
 	trackChan   chan trackEvent[K]               // Buffered, for non-blocking sends
 	getChan     chan chan map[K]map[string]int64 // Request/response for Get()
 	resetChan   chan chan map[K]map[string]int64 // Request/response for GetAndReset()
-	restoreChan chan map[K]map[string]int64      // Counts to merge back, see restore()
 	stopChan    chan struct{}                    // Signal to stop goroutine
 	stopOnce    sync.Once                        // Ensures stop() is safe to call multiple times
 	initCap     int                              // Initial map capacity hint
@@ -92,7 +91,6 @@ func newMapTracker[K comparable](logger logrus.FieldLogger, initCap, maxKeys, ma
 		trackChan:   make(chan trackEvent[K], 1024),
 		getChan:     make(chan chan map[K]map[string]int64),
 		resetChan:   make(chan chan map[K]map[string]int64),
-		restoreChan: make(chan map[K]map[string]int64),
 		stopChan:    make(chan struct{}),
 		initCap:     initCap,
 		maxKeys:     maxKeys,
@@ -120,13 +118,6 @@ func (t *mapTracker[K]) run() {
 			respChan <- t.deepCopy(counts)
 			counts = make(map[K]map[string]int64, t.initCap)
 
-		case restored := <-t.restoreChan:
-			for key, versions := range restored {
-				for version, n := range versions {
-					t.add(counts, key, version, n)
-				}
-			}
-
 		case <-t.stopChan:
 			return
 		}
@@ -142,26 +133,22 @@ func (t *mapTracker[K]) processQueued(counts map[K]map[string]int64) {
 }
 
 func (t *mapTracker[K]) processEvent(counts map[K]map[string]int64, ev trackEvent[K]) {
-	version := ev.version
-	if version == "" {
-		version = "unknown"
-	}
-	t.add(counts, ev.key, version, 1)
-}
-
-func (t *mapTracker[K]) add(counts map[K]map[string]int64, key K, version string, n int64) {
-	versions, ok := counts[key]
+	versions, ok := counts[ev.key]
 	if !ok {
 		if t.maxKeys > 0 && len(counts) >= t.maxKeys {
 			return
 		}
 		versions = make(map[string]int64)
-		counts[key] = versions
+		counts[ev.key] = versions
+	}
+	version := ev.version
+	if version == "" {
+		version = "unknown"
 	}
 	if _, vok := versions[version]; !vok && t.maxVersions > 0 && len(versions) >= t.maxVersions {
 		return
 	}
-	versions[version] += n
+	versions[version]++
 }
 
 func (t *mapTracker[K]) deepCopy(counts map[K]map[string]int64) map[K]map[string]int64 {
@@ -212,18 +199,6 @@ func (t *mapTracker[K]) getAndReset() map[K]map[string]int64 {
 		return result
 	case <-t.stopChan:
 		return nil
-	}
-}
-
-// restore merges counts taken by getAndReset back in. The key and version
-// limits still apply.
-func (t *mapTracker[K]) restore(counts map[K]map[string]int64) {
-	if len(counts) == 0 {
-		return
-	}
-	select {
-	case t.restoreChan <- counts:
-	case <-t.stopChan:
 	}
 }
 
