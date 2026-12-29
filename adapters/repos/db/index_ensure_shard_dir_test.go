@@ -12,6 +12,7 @@
 package db
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -62,13 +63,33 @@ func TestEnsureShardDir(t *testing.T) {
 	}
 }
 
-// The write loads the shard without calling ensureShardDir.
-func TestReplicatedWriteRefusesShardNameOutsideIndex(t *testing.T) {
-	const className = "ShardNameOutsideIndex"
-	f := newAddPropertyLazyFixture(t, className, singleShardState())
+func TestRefusesShardNameOutsideIndex(t *testing.T) {
+	const className, shardName = "ShardNameOutsideIndex", "../planted/shard1"
 
-	resp := f.migrator.db.ReplicateDeletions(testCtx(), className, "../planted/shard1", "req1", nil, time.Now(), false, 0)
+	for name, call := range map[string]func(context.Context, *DB, *Index) error{
+		"replicated write": func(ctx context.Context, db *DB, _ *Index) error {
+			resp := db.ReplicateDeletions(ctx, className, shardName, "req1", nil, time.Now(), false, 0)
+			return resp.FirstError()
+		},
+		"probe": func(ctx context.Context, _ *DB, idx *Index) error {
+			_, _, err := idx.IncomingProbeShardData(ctx, shardName)
+			return err
+		},
+		"async checkpoint": func(ctx context.Context, db *DB, _ *Index) error {
+			now := time.Now()
+			return db.CreateAsyncCheckpoint(ctx, className, []string{shardName}, now.Add(time.Hour).UnixMilli(), now)
+		},
+		"export": func(ctx context.Context, db *DB, _ *Index) error {
+			_, err := db.SnapshotShards(ctx, className, []string{shardName}, "export1")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newAddPropertyLazyFixture(t, className, singleShardState())
 
-	require.ErrorContains(t, resp.FirstError(), "invalid shard name")
-	require.NoDirExists(t, filepath.Join(f.index.Config.RootPath, "planted"))
+			require.ErrorContains(t, call(testCtx(), f.migrator.db, f.index), "invalid shard name")
+
+			require.NoDirExists(t, filepath.Join(f.index.Config.RootPath, "planted"))
+		})
+	}
 }
