@@ -121,6 +121,52 @@ func TestSegmentGroup_PrependSegments(t *testing.T) {
 		require.Empty(t, tgtBucket.disk.segments, "nothing of the source was prepended")
 	})
 
+	t.Run("a target whose compaction switch failed midway is refused until a reload", func(t *testing.T) {
+		ctx := context.Background()
+		key := []byte("key")
+		open := func(dir string) *Bucket {
+			return createTestBucketWithOptions(t, ctx, dir, WithStrategy(StrategyRoaringSet),
+				WithBitmapBufPool(roaringset.NewBitmapBufPoolNoop()), WithKeepTombstones(true),
+				WithWriteSegmentInfoIntoFileName(true))
+		}
+		tgtDir := t.TempDir()
+		tgtBucket := open(tgtDir)
+		require.NoError(t, tgtBucket.RoaringSetAddList(key, []uint64{2}))
+		require.NoError(t, tgtBucket.FlushAndSwitch())
+		require.NoError(t, tgtBucket.RoaringSetRemoveOne(key, 1))
+		require.NoError(t, tgtBucket.FlushAndSwitch())
+
+		srcDir := t.TempDir()
+		srcBucket := open(srcDir)
+		require.NoError(t, srcBucket.RoaringSetAddList(key, []uint64{1, 3}))
+		require.NoError(t, srcBucket.FlushAndSwitch())
+		require.NoError(t, srcBucket.Shutdown(ctx))
+
+		// both segments get marked, the merged one cannot take its name
+		right := tgtBucket.disk.segments[1]
+		blocker := filepath.Join(tgtDir, "segment-"+segmentID(right.getPath())+segmentExtraInfo(1, right.getStrategy())+".db")
+		require.NoError(t, os.MkdirAll(filepath.Join(blocker, "occupied"), 0o755))
+		_, err := tgtBucket.disk.compactOnce(ctx)
+		require.Error(t, err)
+
+		require.ErrorContains(t, tgtBucket.PrependSegmentsFromBucket(ctx, srcDir), "interrupted compaction")
+		require.Len(t, tgtBucket.disk.segments, 2, "nothing was prepended")
+
+		require.NoError(t, tgtBucket.Shutdown(ctx))
+		require.NoError(t, os.RemoveAll(blocker))
+		tgtBucket = open(tgtDir)
+		require.NoError(t, tgtBucket.PrependSegmentsFromBucket(ctx, srcDir))
+		require.NoError(t, tgtBucket.Shutdown(ctx))
+
+		tgtBucket = open(tgtDir)
+		defer tgtBucket.Shutdown(ctx)
+		assertRoaringSetContains(t, tgtBucket, key, []uint64{2, 3})
+		bm, release, err := tgtBucket.RoaringSetGet(ctx, key)
+		require.NoError(t, err)
+		defer release()
+		require.False(t, bm.Contains(1), "the target's delete is newer than the prepended add")
+	})
+
 	t.Run("a merged segment next to its left segment in the source is not refused", func(t *testing.T) {
 		ctx := context.Background()
 		srcDir := t.TempDir()

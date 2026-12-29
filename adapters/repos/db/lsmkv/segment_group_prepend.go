@@ -105,6 +105,12 @@ func (sg *SegmentGroup) PrependSegmentsFromBucket(ctx context.Context, srcDir st
 		_ = sg.resumeCompaction(ctx)
 	}()
 
+	// the shift below only sees .db files, so the merged segment would end up
+	// older than the prepended ones on the next load
+	if err := refuseInterruptedCompaction(sg.dir); err != nil {
+		return fmt.Errorf("prepend segments: %w", err)
+	}
+
 	// Step 3: Compute timestamp shift and copy files with crash-safe staging.
 	tgtDBFiles, err := discoverDBFiles(sg.dir)
 	if err != nil {
