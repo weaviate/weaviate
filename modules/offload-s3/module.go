@@ -378,7 +378,8 @@ func (m *Module) uploadCommands(localPath, className, shardName, nodeName string
 // .tmp scratch a shard keeps when it is frozen without ever being loaded.
 // lsmkv.Bucket.listFiles and listInactiveLSMFiles already skip those; this
 // path builds an argv instead of walking the tree, so it needs its own rule.
-// uploadCommands adds the one .tmp a load needs.
+// uploadCommands adds the one .tmp a load needs. .deleteme files stay out, a
+// load only deletes them.
 // .wal stays in, the shard needs it to recover on the next reactivation.
 // hashtree_uuid/ stays out like it does for backups: a downloaded .ht would be
 // trusted verbatim on load and mask a partial download from replication.
@@ -388,6 +389,7 @@ func (m *Module) uploadArgs(localPath, className, shardName, nodeName string) []
 		"cp",
 		fmt.Sprintf("--concurrency=%s", fmt.Sprintf("%d", m.Concurrency)),
 		"--exclude=*.tmp",
+		"--exclude=*.deleteme",
 		"--exclude=hashtree_uuid/*",
 		fmt.Sprintf("%s/*", localPath),
 		fmt.Sprintf("s3://%s/%s/%s/%s/", m.Bucket, strings.ToLower(className), shardName, nodeName),
