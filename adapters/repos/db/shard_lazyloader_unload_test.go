@@ -27,6 +27,8 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
@@ -458,5 +460,22 @@ func TestTryShutdownIdleChecksInUseBeforeIdle(t *testing.T) {
 		require.False(t, unloaded)
 		require.Equal(t, !pinned, ran, "the idle check runs only once the in-use check passed")
 		require.False(t, s.shut.Load())
+	}
+}
+
+// The count saved for a shard the disk cannot count exactly must not be unknown,
+// which usage limits read as none, nor lowered by bare tombstones.
+func TestCountBeforeTeardownOverUnreadableSegment(t *testing.T) {
+	const class = "UnloadCountOverUnreadable"
+	f := newAddPropertyLazyFixture(t, class, singleShardState())
+	for name, shard := range f.coldShards(t) {
+		live := liveObjectsOverUnreadableSegment(t, f, name, shard, class)
+		objects := shard.Store().Bucket(helpers.ObjectsBucketLSM)
+		for range live {
+			key, err := uuid.New().MarshalBinary()
+			require.NoError(t, err)
+			require.NoError(t, objects.Delete(key, lsmkv.WithSecondaryKey(0, make([]byte, 8))))
+		}
+		require.EqualValues(t, len(live), shard.countBeforeTeardown(testCtx(), shard.liveShard()))
 	}
 }

@@ -587,6 +587,19 @@ func (s *Shard) ObjectCount(ctx context.Context) (int, error) {
 	return b.Count(ctx)
 }
 
+// objectCountUpperBound stands in for an exact count that failed; -1 if unknown.
+func objectCountUpperBound(store *lsmkv.Store) int64 {
+	b := store.Bucket(helpers.ObjectsBucketLSM)
+	if b == nil {
+		return -1
+	}
+	count, err := b.CountUpperBound()
+	if err != nil {
+		return -1
+	}
+	return int64(count)
+}
+
 // ObjectCountAsync returns the eventually consistent "async" count which is
 // much cheaper to obtain
 func (s *Shard) ObjectCountAsync(_ context.Context) (int64, error) {

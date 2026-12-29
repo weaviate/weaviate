@@ -1852,19 +1852,38 @@ func (b *Bucket) CountApproximate() (int, error) {
 	return count, nil
 }
 
+// CountUpperBound is at least the live count, read without a key lookup. Unlike
+// CountApproximate, no tombstone lowers it: WAL replay can leave one for a key
+// no segment holds.
+func (b *Bucket) CountUpperBound() (int, error) {
+	if err := CheckExpectedStrategy(b.strategy, StrategyReplace); err != nil {
+		return 0, fmt.Errorf("Bucket::CountUpperBound(): %w", err)
+	}
+
+	view := b.GetConsistentView()
+	defer view.ReleaseView()
+
+	count := b.disk.countWithSegmentList(view.Disk) + len(view.Active.countStats().upsertKeys)
+	if view.Flushing != nil {
+		count += len(view.Flushing.countStats().upsertKeys)
+	}
+	return count, nil
+}
+
 func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previousMemtable *countStats,
 	segments []Segment,
 ) (int, error) {
 	netCount := 0
 
-	// TODO: this uses regular get, given that this may be called quite commonly,
-	// we might consider building a pure Exists(), which skips reading the value
-	// and only checks for tombstones, etc.
 	for i, key := range stats.upsertKeys {
 		if i%contextCheckInterval == 0 && ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		if !b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments) {
+		exists, err := b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments)
+		if err != nil {
+			return 0, err
+		}
+		if !exists {
 			netCount++
 		}
 	}
@@ -1873,7 +1892,11 @@ func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previo
 		if i%contextCheckInterval == 0 && ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		if b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments) {
+		exists, err := b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments)
+		if err != nil {
+			return 0, err
+		}
+		if exists {
 			netCount--
 		}
 	}
@@ -1881,24 +1904,20 @@ func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previo
 	return netCount, nil
 }
 
-func (b *Bucket) existsOnDiskAndPreviousMemtable(previous *countStats, key []byte, segments []Segment) bool {
-	// exists in the previous memtable
+func (b *Bucket) existsOnDiskAndPreviousMemtable(previous *countStats, key []byte, segments []Segment) (bool, error) {
 	if previous.hasUpsert(key) {
-		return true
+		return true, nil
 	}
-	// deleted in the previous memtable
 	if previous.hasTombstone(key) {
-		return false
+		return false, nil
 	}
-	// check on disk
-	if _, err := b.disk.getWithSegmentList(key, segments); err != nil {
+	if err := b.disk.existsWithSegmentList(key, segments); err != nil {
 		if lsmkv.IsDeletedOrNotFound(err) {
-			return false
+			return false, nil
 		}
-		// assumes it does not exist in case of error
-		return false
+		return false, fmt.Errorf("Bucket::Count(): %w", err)
 	}
-	return true
+	return true, nil
 }
 
 func (b *Bucket) Shutdown(ctx context.Context) (err error) {

@@ -247,7 +247,7 @@ func TestBucket_MemtableCountWithFlushing(t *testing.T) {
 	b := Bucket{
 		// by using an empty segment group for the disk portion, we can test the
 		// memtable portion in isolation
-		disk:   &SegmentGroup{},
+		disk:   &SegmentGroup{strategy: StrategyReplace},
 		logger: nullLogger(),
 	}
 
@@ -752,6 +752,9 @@ func TestCountApproximate(t *testing.T) {
 		count, err := b.Count(ctx)
 		require.NoError(t, err)
 		require.Equal(t, want, count)
+		bound, err := b.CountUpperBound()
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, bound, want)
 	}
 
 	putKeys := func(t *testing.T, b *Bucket, n int) {
