@@ -61,6 +61,22 @@ func homeNodeShards(t *testing.T, c *assert.CollectT, qualifiedClass, homeNode, 
 	return homeShards, otherNodeShardCount, true
 }
 
+// requireOneShardOnlyOn waits until qualifiedClass has one shard on node and
+// none on any other node.
+func requireOneShardOnlyOn(t *testing.T, qualifiedClass, node string) {
+	t.Helper()
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		shards, other, ok := homeNodeShards(t, c, qualifiedClass, node, adminKey)
+		if !ok {
+			return
+		}
+		if assert.Len(c, shards, 1, "expected one shard on %q", node) {
+			assert.Equal(c, qualifiedClass, shards[0].Class)
+		}
+		assert.Zero(c, other, "expected no shards outside %q", node)
+	}, 60*time.Second, 500*time.Millisecond, "%q never had one shard on %q and none elsewhere", qualifiedClass, node)
+}
+
 // TestNamespaces_CollectionPinsToHomeNode places a namespaced collection
 // and asserts its shard lands only on the namespace's home_node.
 func TestNamespaces_CollectionPinsToHomeNode(t *testing.T) {
@@ -77,26 +93,14 @@ func TestNamespaces_CollectionPinsToHomeNode(t *testing.T) {
 	helper.CreateClassAuth(t, &models.Class{Class: "Movies"}, userKey)
 	t.Cleanup(func() { helper.DeleteClassAuth(t, ns+":Movies", adminKey) })
 
-	// CreateClassAuth returns once the leader has applied; the admin's
-	// follower may not yet reflect the new shard in /nodes. Poll briefly.
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		home, other, ok := homeNodeShards(t, c, ns+":Movies", homeNode, adminKey)
-		if !ok {
-			return
-		}
-		if !assert.Len(c, home, 1, "expected exactly one shard on home_node %q", homeNode) {
-			return
-		}
-		assert.Equal(c, ns+":Movies", home[0].Class)
-		assert.Zero(c, other, "no shards expected outside home_node")
-	}, 30*time.Second, 500*time.Millisecond, "collection shard never landed on home_node %q", homeNode)
+	requireOneShardOnlyOn(t, ns+":Movies", homeNode)
 }
 
 // TestNamespaces_CreateWhileHomeNodeDown creates a class without desiredCount
 // while its only home node is down. Once back, the node holds the one shard. It
 // runs serially, because the package's other tests share the stopped node.
 func TestNamespaces_CreateWhileHomeNodeDown(t *testing.T) {
-	ns, userKey := newNamespaceOnNode(t, restartNodeName)
+	ns, userKey := newNamespaceOnNodes(t, restartNodeName)
 
 	withNodeStopped(t, restartNodeName, nil, func(t *testing.T) {
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
@@ -113,14 +117,7 @@ func TestNamespaces_CreateWhileHomeNodeDown(t *testing.T) {
 		t.Cleanup(func() { helper.DeleteClassAuth(t, ns+":Movies", adminKey) })
 	})
 
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		home, other, ok := homeNodeShards(t, c, ns+":Movies", restartNodeName, adminKey)
-		if !ok {
-			return
-		}
-		assert.Len(c, home, 1, "expected one shard on home_node %q", restartNodeName)
-		assert.Zero(c, other, "no shards expected outside home_node")
-	}, 60*time.Second, 500*time.Millisecond, "the shard never loaded on home_node %q", restartNodeName)
+	requireOneShardOnlyOn(t, ns+":Movies", restartNodeName)
 }
 
 // TestNamespaces_TenantPinsToHomeNode covers tenant placement on a
