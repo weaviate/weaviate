@@ -42,7 +42,7 @@ import (
 // them all before taking its shutdown case with probability 2^-queuedBehindBlockedApply.
 const queuedBehindBlockedApply = 64
 
-func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
+func TestServiceClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 	tests := []struct {
 		name string
 		seed func(t *testing.T, ctx context.Context, srv *Raft)
@@ -117,46 +117,63 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			srv, _, entered, releaseFSM := openBlockedLeader(t)
+			srv, m, entered, releaseFSM := openBlockedLeader(t)
 			rn := srv.store.raft.Load()
 			if tc.seed != nil {
 				tc.seed(t, ctx, srv)
 			}
+			rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
+			svc := &Service{
+				Raft:               srv,
+				rpcServer:          rpc.NewServer(m.store, srv, rpcAddr, 1<<20, nil, m.store.authGuard, m.logger),
+				rpcClient:          rpc.NewClient(nil, 1<<20, m.store.authGuard, m.logger),
+				logger:             m.logger,
+				closeBootstrapper:  make(chan struct{}, 1),
+				closeWaitForDB:     make(chan struct{}, 1),
+				closeOnFSMCaughtUp: make(chan struct{}, 1),
+			}
+			require.NoError(t, svc.rpcServer.Open())
+			conn, err := grpc.NewClient(rpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, conn.Close()) })
 
 			waitCtx, cancelWaits := context.WithCancel(ctx)
 			t.Cleanup(cancelWaits)
-			results := make(chan error, queuedBehindBlockedApply+1)
+			forwarded := make(chan error, queuedBehindBlockedApply+1)
 			tailErr := make(chan error, 1)
 			propose := func(out chan<- error, entry func(*raft.Log) bool, wait func() error) {
 				from := rn.LastIndex() + 1
 				go func() { out <- wait() }()
 				awaitDispatched(t, srv, from, entry)
 			}
-			addClass := func(name string) func() error {
-				return func() error {
-					_, err := srv.AddClass(waitCtx, &models.Class{Class: name}, oneShardState())
+			forward := func(class string) {
+				sub, err := json.Marshal(&cmd.AddClassRequest{Class: &models.Class{Class: class}, State: oneShardState()})
+				require.NoError(t, err)
+				req := &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_ADD_CLASS, Class: class, SubCommand: sub}
+				propose(forwarded, applyEntryFor(class), func() error {
+					_, err := cmd.NewClusterServiceClient(conn).Apply(ctx, req)
 					return err
-				}
+				})
 			}
-			propose(results, applyEntryFor("Blocker"), addClass("Blocker"))
+			forward("Blocker")
 			<-entered
 			for i := range queuedBehindBlockedApply {
-				class := fmt.Sprintf("Queued%d", i)
-				propose(results, applyEntryFor(class), addClass(class))
+				forward(fmt.Sprintf("Queued%d", i))
 			}
 			propose(tailErr, tc.entry, func() error { return tc.wait(waitCtx, srv) })
 			cancelWaits()
 
 			closed := make(chan error, 1)
-			go func() { closed <- srv.Close(ctx) }()
+			go func() { closed <- svc.Close(ctx) }()
 			awaitRaftState(rn, raft.Shutdown)
 			require.False(t, srv.store.raftHasShutDown())
 			releaseFSM()
 			require.NoError(t, <-closed)
 
 			for range queuedBehindBlockedApply + 1 {
-				if err := <-results; err != nil {
-					requireRaftShutdown(t, err)
+				if err := <-forwarded; err != nil {
+					require.Equal(t, rpc.NotLeaderRPCCode, status.Code(err), "%v", err)
+					require.ErrorContains(t, err, types.ErrLeaderNotFound.Error())
 				}
 			}
 			if err := <-tailErr; err != nil && (tc.answered == nil || !errors.Is(err, tc.answered)) {
@@ -221,60 +238,6 @@ func TestStoreClose_WaitFutureIgnoresAnEntryAppliedAfterReopen(t *testing.T) {
 			})
 			require.ErrorIs(t, err, raft.ErrRaftShutdown)
 		})
-	}
-}
-
-func TestServiceClose_ReturnsWithForwardedWritesQueuedForTheFSM(t *testing.T) {
-	ctx := context.Background()
-	srv, m, entered, releaseFSM := openBlockedLeader(t)
-	rn := srv.store.raft.Load()
-
-	rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
-	rpcServer := rpc.NewServer(m.store, srv, rpcAddr, 1<<20, nil, m.store.authGuard, m.logger)
-	require.NoError(t, rpcServer.Open())
-	svc := &Service{
-		Raft:               srv,
-		rpcServer:          rpcServer,
-		rpcClient:          rpc.NewClient(nil, 1<<20, m.store.authGuard, m.logger),
-		logger:             m.logger,
-		closeBootstrapper:  make(chan struct{}, 1),
-		closeWaitForDB:     make(chan struct{}, 1),
-		closeOnFSMCaughtUp: make(chan struct{}, 1),
-	}
-
-	conn, err := grpc.NewClient(rpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, conn.Close()) })
-	follower := cmd.NewClusterServiceClient(conn)
-	results := make(chan error, queuedBehindBlockedApply+1)
-	forward := func(class string) {
-		sub, err := json.Marshal(&cmd.AddClassRequest{Class: &models.Class{Class: class}, State: oneShardState()})
-		require.NoError(t, err)
-		from := rn.LastIndex() + 1
-		go func() {
-			_, err := follower.Apply(ctx, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_ADD_CLASS, Class: class, SubCommand: sub})
-			results <- err
-		}()
-		awaitDispatched(t, srv, from, applyEntryFor(class))
-	}
-	forward("Blocker")
-	<-entered
-	for i := range queuedBehindBlockedApply {
-		forward(fmt.Sprintf("Queued%d", i))
-	}
-
-	closed := make(chan error, 1)
-	go func() { closed <- svc.Close(ctx) }()
-	awaitRaftState(rn, raft.Shutdown)
-	require.False(t, srv.store.raftHasShutDown())
-	releaseFSM()
-	require.NoError(t, <-closed)
-
-	for range queuedBehindBlockedApply + 1 {
-		if err := <-results; err != nil {
-			require.Equal(t, rpc.NotLeaderRPCCode, status.Code(err), "%v", err)
-			require.ErrorContains(t, err, types.ErrLeaderNotFound.Error())
-		}
 	}
 }
 
