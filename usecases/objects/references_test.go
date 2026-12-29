@@ -654,6 +654,7 @@ func Test_ReferenceAdd_Ref2Vec(t *testing.T) {
 		ID:        strfmt.UUID("e1a60252-c38c-496d-8e54-306e1cedc5c4"),
 		ClassName: "Article",
 		Schema:    map[string]interface{}{},
+		Updated:   1,
 	}
 
 	ref1 := &search.Result{
@@ -673,6 +674,8 @@ func Test_ReferenceAdd_Ref2Vec(t *testing.T) {
 	m.repo.On("PutObject", mock.Anything, ref1.Vector).Return(nil)
 	err := m.Manager.AddObjectReference(ctx, nil, &req, nil, tenant)
 	assert.Nil(t, err)
+	require.Len(t, m.repo.CapturedPuts, 1)
+	assert.Equal(t, int64(2), m.repo.CapturedPuts[0].object.LastUpdateTimeUnix, "one past the time read")
 }
 
 func Test_ReferenceAdd_Ref2Vec_DroppedNamedVector(t *testing.T) {
