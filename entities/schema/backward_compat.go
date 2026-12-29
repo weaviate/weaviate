@@ -139,6 +139,7 @@ func GetNestedPropertyDataType[P PropertyInterface](p P, propertyName string) (*
 }
 
 // GetValueDataTypeFromString checks whether the given string is a valid data type
+// TODO(dyma): this doesn't need to return a pointer
 func GetValueDataTypeFromString(dt string) (*DataType, error) {
 	var returnDataType DataType
 
