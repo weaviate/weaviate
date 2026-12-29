@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"regexp"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/weaviate/weaviate/entities/models"
@@ -573,6 +574,44 @@ func blobVal(val interface{}) (string, error) {
 	}
 
 	return typed, nil
+}
+
+func blobVal2(v any) (string, error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("not a string")
+	}
+
+	var size int // Count characters.
+	var tail int // Count trailing ==.
+	for _, r := range s {
+		switch {
+		default:
+			return "", fmt.Errorf("invalid character %q", r)
+		case unicode.IsSpace(r):
+			// Ignore whitespace.
+			continue
+		case 'a' <= r && r <= 'z',
+			'A' <= r && r <= 'Z',
+			'0' <= r && r <= '9',
+			r == '+', r == '/':
+			if tail > 0 {
+				return "", fmt.Errorf("data after padding")
+			}
+		case r == '=':
+			if tail == 2 {
+				return "", fmt.Errorf("too much padding")
+			}
+			tail++
+		}
+		size++
+	}
+
+	if size == 0 || size%4 != 0 {
+		return "", fmt.Errorf("must be a multiple of 4")
+	}
+
+	return s, nil
 }
 
 // parseAndValidateSingleRef authorizes and probes the reference target. A
