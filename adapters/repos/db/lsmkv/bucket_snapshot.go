@@ -178,14 +178,16 @@ func (b *Bucket) CreateSnapshot(ctx context.Context, snapshotsRoot, name string)
 // srcDir — for loaded buckets this means pausing both cycles first; for
 // unloaded buckets this is inherently safe because no cycles are running.
 //
-// When includeWAL is false, .wal files are skipped. This is appropriate when
+// When fromDisk is false, .wal files are skipped. This is appropriate when
 // snapshotting a loaded bucket that has just been flushed (the WAL belongs to
-// the new empty memtable). When includeWAL is true, .wal files are copied.
+// the new empty memtable). When fromDisk is true, .wal files are copied.
 // This is necessary when snapshotting an unloaded bucket from disk, where the
 // WAL may contain data that was not flushed to a segment (e.g. small tenants
-// whose memtable was persisted as a WAL on shutdown).
+// whose memtable was persisted as a WAL on shutdown). For the same reason an
+// unloaded bucket's interrupted compaction is hard-linked: the snapshot's load
+// adopts it, as the bucket's own next load would.
 //
-// Temporary (.tmp) files are always skipped, and so is the edit-ops sidecar
+// Other temporary (.tmp) files are always skipped, and so is the edit-ops sidecar
 // (segment_edit_ops.db.bolt): it is a live, mutating bolt file — hard-linking
 // it shares the inode with every later mutation, and even a copy could pair a
 // stale pending set with these segments. With recovery now trusting the
@@ -197,7 +199,7 @@ func (b *Bucket) CreateSnapshot(ctx context.Context, snapshotsRoot, name string)
 //
 // On error, dstDir may contain a partial set of files. The caller is
 // responsible for removing dstDir on failure.
-func snapshotBucketFiles(srcDir, dstDir string, includeWAL bool) error {
+func snapshotBucketFiles(srcDir, dstDir string, fromDisk bool) error {
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return fmt.Errorf("create snapshot dir: %w", err)
 	}
@@ -216,10 +218,10 @@ func snapshotBucketFiles(srcDir, dstDir string, includeWAL bool) error {
 		}
 
 		ext := filepath.Ext(entry.Name())
-		if ext == ".tmp" {
+		if ext == ".tmp" && (!fromDisk || !IsInterruptedCompaction(entry.Name())) {
 			continue
 		}
-		if ext == ".wal" && !includeWAL {
+		if ext == ".wal" && !fromDisk {
 			continue
 		}
 

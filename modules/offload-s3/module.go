@@ -319,8 +319,41 @@ func (m *Module) Upload(ctx context.Context, className, shardName, nodeName stri
 		m.metrics.OpsDuration.WithLabelValues("upload", status).Observe(time.Since(start).Seconds())
 	}()
 
-	err = m.newApp().RunContext(ctx, m.uploadArgs(localPath, className, shardName, nodeName))
-	return err
+	var cmds [][]string
+	if cmds, err = m.uploadCommands(localPath, className, shardName, nodeName); err != nil {
+		return err
+	}
+	for _, cmd := range cmds {
+		if err = m.newApp().RunContext(ctx, cmd); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// uploadCommands are the s5cmd invocations that upload the shard at
+// localPath: all of it but scratch, then each merged segment a crash left
+// mid-compaction (lsmkv.IsInterruptedCompaction), which the next load adopts.
+func (m *Module) uploadCommands(localPath, className, shardName, nodeName string) ([][]string, error) {
+	cmds := [][]string{m.uploadArgs(localPath, className, shardName, nodeName)}
+	merged, err := filepath.Glob(filepath.Join(localPath, "lsm", "*", "segment-*_*.db.tmp"))
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range merged {
+		dir, err := filepath.Rel(localPath, filepath.Dir(file))
+		if err != nil {
+			return nil, err
+		}
+		cmds = append(cmds, []string{
+			fmt.Sprintf("--endpoint-url=%s", m.Endpoint),
+			"cp",
+			fmt.Sprintf("--concurrency=%d", m.Concurrency),
+			file,
+			fmt.Sprintf("s3://%s/%s/%s/%s/%s/", m.Bucket, strings.ToLower(className), shardName, nodeName, filepath.ToSlash(dir)),
+		})
+	}
+	return cmds, nil
 }
 
 // uploadArgs builds the s5cmd invocation for a shard upload. s5cmd expands
@@ -328,6 +361,7 @@ func (m *Module) Upload(ctx context.Context, className, shardName, nodeName stri
 // .tmp scratch a shard keeps when it is frozen without ever being loaded.
 // lsmkv.Bucket.listFiles and listInactiveLSMFiles already skip those; this
 // path builds an argv instead of walking the tree, so it needs its own rule.
+// uploadCommands adds the one .tmp a load needs.
 // .wal stays in, the shard needs it to recover on the next reactivation.
 // hashtree_uuid/ stays out like it does for backups: a downloaded .ht would be
 // trusted verbatim on load and mask a partial download from replication.

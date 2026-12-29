@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/backup"
@@ -110,6 +111,27 @@ func TestListInactiveLSMFiles(t *testing.T) {
 			},
 			expected: []string{
 				"mybucket/segment.db",
+			},
+		},
+		{
+			// a crash between a compaction marking its left segment and renaming
+			// the merged one leaves the .tmp as the only copy of the left's data;
+			// the next load deletes the .deleteme and adopts the .tmp
+			name: "an interrupted compaction's merged segment is kept",
+			setup: func(t *testing.T, lsmDir string) {
+				bucketDir := filepath.Join(lsmDir, "objects")
+				require.NoError(t, os.MkdirAll(bucketDir, 0o755))
+				for _, name := range []string{
+					"segment-1.db.7.deleteme", "segment-2.db", "segment-1_2.db.tmp",
+					"segment-3.l1.s0.db.tmp", "segment-1_2.l1.s0.metadata.tmp", "segment-2.bloom.tmp",
+				} {
+					require.NoError(t, os.WriteFile(filepath.Join(bucketDir, name), []byte("d"), 0o644))
+				}
+			},
+			expected: []string{
+				"objects/segment-1.db.7.deleteme",
+				"objects/segment-1_2.db.tmp",
+				"objects/segment-2.db",
 			},
 		},
 		{
@@ -588,6 +610,92 @@ func TestBackupInactiveShardCopyVsHardlink(t *testing.T) {
 	stagedWAL, err := os.ReadFile(walDst)
 	require.NoError(t, err)
 	assert.Equal(t, walContent, stagedWAL, "staged WAL copy should not reflect post-backup source modifications")
+}
+
+// A crash between a compaction marking its left segment for deletion and
+// renaming the merged one leaves the merged .tmp as the only copy of the
+// left's objects. A copy of an inactive shard made from the listed files must
+// keep them, as the shard itself does on its next load.
+func TestBackupInactiveShardKeepsAnInterruptedCompaction(t *testing.T) {
+	ctx := context.Background()
+	logger, _ := tlog.NewNullLogger()
+	openBucket := func(dir string) *lsmkv.Bucket {
+		b, err := lsmkv.NewBucketCreator().NewBucket(ctx, dir, "", logger, nil,
+			cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+			lsmkv.WithStrategy(lsmkv.StrategyReplace))
+		require.NoError(t, err)
+		return b
+	}
+	put := func(b *lsmkv.Bucket, prefix string) {
+		for i := range 10 {
+			require.NoError(t, b.Put([]byte(fmt.Sprintf("%s-%d", prefix, i)), []byte(prefix)))
+		}
+	}
+	segments := func(dir string) []string {
+		names, err := filepath.Glob(filepath.Join(dir, "segment-*.db"))
+		require.NoError(t, err)
+		sort.Strings(names)
+		return names
+	}
+
+	rootDir := t.TempDir()
+	lsmDir := filepath.Join(rootDir, "lsm")
+	bucketDir := filepath.Join(lsmDir, "objects")
+	b := openBucket(bucketDir)
+	for _, prefix := range []string{"left", "right"} {
+		put(b, prefix)
+		require.NoError(t, b.FlushAndSwitch())
+	}
+	require.NoError(t, b.Shutdown(ctx))
+	both := segments(bucketDir)
+	require.Len(t, both, 2)
+	left, right := segmentIDOf(both[0]), segmentIDOf(both[1])
+
+	// the merged segment, written as a compaction would before its switch
+	mergedDir := t.TempDir()
+	merged := openBucket(mergedDir)
+	put(merged, "left")
+	put(merged, "right")
+	require.NoError(t, merged.FlushAndSwitch())
+	require.NoError(t, merged.Shutdown(ctx))
+	mergedSegment := segments(mergedDir)
+	require.Len(t, mergedSegment, 1)
+	content, err := os.ReadFile(mergedSegment[0])
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(bucketDir, "segment-"+left+"_"+right+".db.tmp"), content, 0o644))
+
+	// the crash: the left segment and its sidecars are marked, the rest is not
+	leftFiles, err := filepath.Glob(filepath.Join(bucketDir, "segment-"+left+".*"))
+	require.NoError(t, err)
+	for _, file := range leftFiles {
+		require.NoError(t, os.Rename(file, file+".1"+lsmkv.DeleteMarkerSuffix))
+	}
+
+	files, err := listInactiveLSMFiles(lsmDir, rootDir)
+	require.NoError(t, err)
+	restoreDir := t.TempDir()
+	for _, file := range files {
+		content, err := os.ReadFile(filepath.Join(rootDir, file))
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(restoreDir, file)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(restoreDir, file), content, 0o644))
+	}
+
+	restored := openBucket(filepath.Join(restoreDir, "lsm", "objects"))
+	defer restored.Shutdown(ctx)
+	for _, prefix := range []string{"left", "right"} {
+		for i := range 10 {
+			value, err := restored.Get([]byte(fmt.Sprintf("%s-%d", prefix, i)))
+			require.NoError(t, err)
+			require.Equal(t, []byte(prefix), value, "%s-%d", prefix, i)
+		}
+	}
+}
+
+// segmentIDOf is the id in the name of the segment at path.
+func segmentIDOf(path string) string {
+	id, _, _ := strings.Cut(strings.TrimPrefix(filepath.Base(path), "segment-"), ".")
+	return id
 }
 
 func TestBackupInactiveShardWithNoLocalData(t *testing.T) {
