@@ -188,7 +188,8 @@ func (b *Bucket) CreateSnapshot(ctx context.Context, snapshotsRoot, name string)
 // unloaded bucket's interrupted compaction is hard-linked: the snapshot's load
 // adopts it, as the bucket's own next load would.
 //
-// Other temporary (.tmp) files are always skipped, and so is the edit-ops sidecar
+// Other temporary (.tmp) files and files marked for deletion, which a load only
+// deletes, are always skipped, and so is the edit-ops sidecar
 // (segment_edit_ops.db.bolt): it is a live, mutating bolt file — hard-linking
 // it shares the inode with every later mutation, and even a copy could pair a
 // stale pending set with these segments. With recovery now trusting the
@@ -224,7 +225,7 @@ func snapshotBucketFiles(srcDir, dstDir string, fromDisk bool) error {
 		}
 
 		ext := filepath.Ext(entry.Name())
-		if ext == ".tmp" && (!fromDisk || !held[entry.Name()]) {
+		if ext == DeleteMarkerSuffix || (ext == ".tmp" && (!fromDisk || !held[entry.Name()])) {
 			continue
 		}
 		if ext == ".wal" && !fromDisk {

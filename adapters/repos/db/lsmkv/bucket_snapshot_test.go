@@ -524,6 +524,9 @@ func TestSnapshotFromDisk_KeepsAnInterruptedCompaction(t *testing.T) {
 
 	snapshotDir, err := SnapshotBucketFromDisk(bucketDir, t.TempDir(), "interrupted-compaction")
 	require.NoError(t, err)
+	marked, err := filepath.Glob(filepath.Join(snapshotDir, "*"+DeleteMarkerSuffix))
+	require.NoError(t, err)
+	require.Empty(t, marked)
 	snapshot, err := NewSnapshotBucket(ctx, snapshotDir, testLogger(), WithStrategy(StrategyReplace))
 	require.NoError(t, err)
 	defer snapshot.Shutdown(ctx)

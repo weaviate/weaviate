@@ -129,7 +129,6 @@ func TestListInactiveLSMFiles(t *testing.T) {
 				}
 			},
 			expected: []string{
-				"objects/segment-1.db.7.deleteme",
 				"objects/segment-1_2.db.tmp",
 				"objects/segment-2.db",
 			},
@@ -543,6 +542,9 @@ func TestBackupInactiveShardCopyVsHardlink(t *testing.T) {
 	bucketDir := filepath.Join(shardDir, "lsm", "objects")
 	require.NoError(t, os.MkdirAll(bucketDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(bucketDir, "segment-0001.db"), []byte("seg-data"), 0o644))
+	// Merged segment of an interrupted compaction (immutable), its left segment marked.
+	require.NoError(t, os.WriteFile(filepath.Join(bucketDir, "segment-0002_0003.db.tmp"), []byte("merged"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(bucketDir, "segment-0002.db.7.deleteme"), []byte("left"), 0o644))
 	walContent := []byte("original-wal-data")
 	require.NoError(t, os.WriteFile(filepath.Join(bucketDir, "segment-123.wal"), walContent, 0o644))
 
@@ -614,6 +616,9 @@ func TestBackupInactiveShardCopyVsHardlink(t *testing.T) {
 	// Immutable files: same inodes (hard-linked).
 	segSrc := filepath.Join(bucketDir, "segment-0001.db")
 	assert.Equal(t, getIno(segSrc), getIno(staged(segSrc)), "segment should be hard-linked, not copied")
+
+	mergedSrc := filepath.Join(bucketDir, "segment-0002_0003.db.tmp")
+	assert.Equal(t, getIno(mergedSrc), getIno(staged(mergedSrc)), "merged segment should be hard-linked, not copied")
 
 	condensedSrc := filepath.Join(clDir, "1709203400.condensed")
 	assert.Equal(t, getIno(condensedSrc), getIno(staged(condensedSrc)), "condensed commitlog should be hard-linked, not copied")
