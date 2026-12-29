@@ -37,7 +37,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/noop"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/testinghelpers"
-	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/storobj"
 	ent "github.com/weaviate/weaviate/entities/vectorindex/dynamic"
@@ -479,51 +478,34 @@ func newUpgradeRetryTestDynamic(t *testing.T, vectorsSize int) *dynamic {
 	return dyn
 }
 
-// Regression test (weaviate/0-weaviate-issues#296): a failed or panicked
-// upgrade attempt (GoWrapper recovers the panic) must still fire the callback
-// and re-arm status so a later Upgrade call can retry.
+// Regression test (weaviate/0-weaviate-issues#296): a failed upgrade attempt must
+// still fire the callback and re-arm status so a later Upgrade call can retry.
+// TestUpgrade_RetryAfterPanickedCopy covers an attempt that panics.
 func TestDynamicUpgradeRetriesAfterFailedAttempt(t *testing.T) {
-	cases := []struct {
-		name string
-		hook func() error
-	}{
-		{"error", func() error { return errors.New("injected upgrade failure") }},
-		{"panic", func() error { panic("injected upgrade panic") }},
+	dyn := newUpgradeRetryTestDynamic(t, 10)
+	realUpgrade := dyn.upgradeFn
+	dyn.upgradeFn = func() error { return errors.New("injected upgrade failure") }
+
+	firstCallback := make(chan struct{})
+	require.NoError(t, dyn.Upgrade(func() { close(firstCallback) }))
+	select {
+	case <-firstCallback:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first upgrade callback was not invoked")
 	}
+	require.False(t, dyn.IsUpgraded(), "a failed attempt must not report as upgraded")
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.name == "panic" && entcfg.Enabled(os.Getenv("DISABLE_RECOVERY_ON_PANIC")) {
-				// without GoWrapper's recover the panic kills the process by
-				// design; retry-after-panic only exists in recovery mode.
-				t.Skip("panic recovery disabled")
-			}
-			dyn := newUpgradeRetryTestDynamic(t, 10)
-			realUpgrade := dyn.upgradeFn
-			dyn.upgradeFn = tc.hook
+	// restore the real rebuild so the retry can actually complete.
+	dyn.upgradeFn = realUpgrade
 
-			firstCallback := make(chan struct{})
-			require.NoError(t, dyn.Upgrade(func() { close(firstCallback) }))
-			select {
-			case <-firstCallback:
-			case <-time.After(5 * time.Second):
-				t.Fatal("first upgrade callback was not invoked")
-			}
-			require.False(t, dyn.IsUpgraded(), "a failed attempt must not report as upgraded")
-
-			// restore the real rebuild so the retry can actually complete.
-			dyn.upgradeFn = realUpgrade
-
-			secondCallback := make(chan struct{})
-			require.NoError(t, dyn.Upgrade(func() { close(secondCallback) }))
-			select {
-			case <-secondCallback:
-			case <-time.After(5 * time.Second):
-				t.Fatal("second upgrade callback was not invoked -- status stuck, retry never ran")
-			}
-			require.True(t, dyn.IsUpgraded(), "the retried upgrade must actually complete")
-		})
+	secondCallback := make(chan struct{})
+	require.NoError(t, dyn.Upgrade(func() { close(secondCallback) }))
+	select {
+	case <-secondCallback:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second upgrade callback was not invoked -- status stuck, retry never ran")
 	}
+	require.True(t, dyn.IsUpgraded(), "the retried upgrade must actually complete")
 }
 
 // Regression test: a mid-upgrade Upgrade call must invoke its own callback

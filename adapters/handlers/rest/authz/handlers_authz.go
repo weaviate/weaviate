@@ -175,7 +175,10 @@ func SetupHandlers(api *operations.WeaviateAPI, controller ControllerAndGetUsers
 	api.AuthzGetGroupsForRoleHandler = requireRBAC(rconfig.Enabled, authz.GetGroupsForRoleHandlerFunc(h.getGroupsForRole))
 }
 
-func (h *authZHandlers) authorizeRoleScopes(ctx context.Context, principal *models.Principal, originalVerb string, policies []authorization.Policy, roleName string) error {
+// authorizeRoleScopes checks that the caller may manage roleName and, with MATCH
+// scope, that it holds every policy for a subject in targetNamespace. Callers
+// pass "" where nobody who already holds the role gains a permission.
+func (h *authZHandlers) authorizeRoleScopes(ctx context.Context, principal *models.Principal, targetNamespace, originalVerb string, policies []authorization.Policy, roleName string) error {
 	// The error will be accumulated with each check. We first verify if the user has the necessary permissions.
 	// If not, we check for matching permissions and authorize each permission being added or removed from the role.
 	// NOTE: logic is inverted for error checks if err == nil
@@ -194,9 +197,8 @@ func (h *authZHandlers) authorizeRoleScopes(ctx context.Context, principal *mode
 
 	// Check if user can manage roles with matching permissions
 	if err = h.authorizer.Authorize(ctx, principal, authorization.VerbWithScope(originalVerb, authorization.ROLE_SCOPE_MATCH), authorization.Roles(roleName)...); err == nil {
-		// Verify user has all permissions they're trying to grant. The policies
-		// are in stored form already, so nothing is projected.
-		return rolevisibility.AuthorizePolicies(ctx, h.authorizer, principal, "", policies)
+		// Verify user has all permissions they're trying to grant.
+		return rolevisibility.AuthorizeRolePermissions(ctx, h.authorizer, h.namespacesEnabled, principal, targetNamespace, map[string][]authorization.Policy{roleName: policies})
 	}
 
 	return fmt.Errorf("can only create roles with less or equal permissions as the current user: %w", err)
@@ -265,7 +267,7 @@ func (h *authZHandlers) roleExists(name string) (bool, error) {
 // NS-disabled gates on the role-name matcher; NS-enabled gates on content scope.
 func (h *authZHandlers) authorizeRoleRead(ctx context.Context, principal *models.Principal, roleName string, policies []authorization.Policy) error {
 	if !h.namespacesEnabled {
-		return h.authorizeRoleScopes(ctx, principal, authorization.READ, nil, roleName)
+		return h.authorizeRoleScopes(ctx, principal, "", authorization.READ, nil, roleName)
 	}
 	if !rolevisibility.RolePoliciesVisibleToPrincipal(ctx, h.authorizer, h.namespacesEnabled, principal, policies) {
 		return fmt.Errorf("insufficient permissions to view role %q", namespacing.StripOwnNamespace(principal, roleName))
@@ -318,7 +320,7 @@ func (h *authZHandlers) resolveRoleForRead(ctx context.Context, principal *model
 		if err := validateRoleID(rawID); err != nil {
 			return "", nil, roleReadBadRequest, err
 		}
-		if err := h.authorizeRoleScopes(ctx, principal, authorization.READ, nil, rawID); err != nil {
+		if err := h.authorizeRoleScopes(ctx, principal, "", authorization.READ, nil, rawID); err != nil {
 			return "", nil, roleReadForbidden, err
 		}
 		return rawID, nil, roleReadOK, nil
@@ -508,7 +510,7 @@ func (h *authZHandlers) createRole(params authz.CreateRoleParams, principal *mod
 		return authz.NewCreateRoleForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("cannot create a role granting cluster-wide role management")))
 	}
 
-	if err := h.authorizeRoleScopes(ctx, principal, authorization.CREATE, rolePolicies, roleName); err != nil {
+	if err := h.authorizeRoleScopes(ctx, principal, "", authorization.CREATE, rolePolicies, roleName); err != nil {
 		return authz.NewCreateRoleForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -524,6 +526,9 @@ func (h *authZHandlers) createRole(params authz.CreateRoleParams, principal *mod
 	}
 
 	if err = h.controller.CreateRolesPermissions(map[string][]authorization.Policy{roleName: rolePolicies}); err != nil {
+		if cerrors.NamespaceErrRendersUnprocessable(err) {
+			return authz.NewCreateRoleUnprocessableEntity().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
+		}
 		return authz.NewCreateRoleInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -599,7 +604,8 @@ func (h *authZHandlers) addPermissions(params authz.AddPermissionsParams, princi
 		return authz.NewAddPermissionsForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
-	if err := h.authorizeRoleScopes(ctx, principal, authorization.UPDATE, rolePolicies, roleName); err != nil {
+	// A global role's holders can be in any namespace.
+	if err := h.authorizeRoleScopes(ctx, principal, rolevisibility.AnyNamespace, authorization.UPDATE, rolePolicies, roleName); err != nil {
 		return authz.NewAddPermissionsForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -613,6 +619,9 @@ func (h *authZHandlers) addPermissions(params authz.AddPermissionsParams, princi
 	}
 
 	if err := h.controller.UpdateRolesPermissions(map[string][]authorization.Policy{roleName: rolePolicies}); err != nil {
+		if cerrors.NamespaceErrRendersUnprocessable(err) {
+			return authz.NewAddPermissionsUnprocessableEntity().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
+		}
 		return authz.NewAddPermissionsInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -679,7 +688,7 @@ func (h *authZHandlers) removePermissions(params authz.RemovePermissionsParams, 
 		return authz.NewRemovePermissionsForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
-	if err := h.authorizeRoleScopes(ctx, principal, authorization.UPDATE, policies, roleName); err != nil {
+	if err := h.authorizeRoleScopes(ctx, principal, "", authorization.UPDATE, policies, roleName); err != nil {
 		return authz.NewRemovePermissionsForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -703,7 +712,7 @@ func (h *authZHandlers) removePermissions(params authz.RemovePermissionsParams, 
 			return !slices.Contains(role[roleName], p)
 		})
 		if len(storedExtras) > 0 {
-			if err := h.authorizeRoleScopes(ctx, principal, authorization.UPDATE, storedExtras, roleName); err != nil {
+			if err := h.authorizeRoleScopes(ctx, principal, "", authorization.UPDATE, storedExtras, roleName); err != nil {
 				return authz.NewRemovePermissionsForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 			}
 		}
@@ -946,7 +955,7 @@ func (h *authZHandlers) deleteRole(params authz.DeleteRoleParams, principal *mod
 		return authz.NewDeleteRoleInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("GetRoles: %w", err)))
 	}
 
-	if err := h.authorizeRoleScopes(ctx, principal, authorization.DELETE, roles[roleName], roleName); err != nil {
+	if err := h.authorizeRoleScopes(ctx, principal, "", authorization.DELETE, roles[roleName], roleName); err != nil {
 		return authz.NewDeleteRoleForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -991,6 +1000,10 @@ func (h *authZHandlers) assignRoleToUser(params authz.AssignRoleToUserParams, pr
 	}
 
 	if err := h.validateUserTypeForNamespaces(params.Body.UserType); err != nil {
+		return authz.NewAssignRoleToUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
+	}
+
+	if err := validateNotPlaceholderUser(internalID, params.Body.UserType); err != nil {
 		return authz.NewAssignRoleToUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -1048,7 +1061,11 @@ func (h *authZHandlers) assignRoleToUser(params authz.AssignRoleToUserParams, pr
 
 	for _, userType := range userTypes {
 		if err := h.controller.AddRolesForUser(conv.UserNameWithTypeFromId(internalID, userType), roleNames); err != nil {
-			return authz.NewAssignRoleToUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("AddRolesForUser: %w", err)))
+			payload := cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("AddRolesForUser: %w", err))
+			if cerrors.NamespaceErrRendersUnprocessable(err) {
+				return authz.NewAssignRoleToUserUnprocessableEntity().WithPayload(payload)
+			}
+			return authz.NewAssignRoleToUserInternalServerError().WithPayload(payload)
 		}
 	}
 
@@ -1120,10 +1137,8 @@ func (h *authZHandlers) assignRoleToGroup(params authz.AssignRoleToGroupParams, 
 		return authz.NewAssignRoleToGroupNotFound()
 	}
 
-	// A group has no namespace of its own, so its roles are checked as stored.
-	// A namespaced member holds a bare users/ grant in its own namespace, which
-	// this check does not cover.
-	if err := h.authorizeAssignRolePermissions(ctx, principal, "", existedRoles); err != nil {
+	// A group's members can be in any namespace.
+	if err := h.authorizeAssignRolePermissions(ctx, principal, rolevisibility.AnyNamespace, existedRoles); err != nil {
 		return authz.NewAssignRoleToGroupForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -1167,7 +1182,7 @@ func (h *authZHandlers) getRolesForUserDeprecated(params authz.GetRolesForUserDe
 		return authz.NewGetRolesForUserDeprecatedNotFound()
 	}
 
-	existingRolesDB, err := h.controller.GetRolesForUserOrGroup(params.ID, authentication.AuthTypeDb, false)
+	existingRolesDB, err := rolevisibility.RolesToShow(h.controller, params.ID, authentication.AuthTypeDb)
 	if err != nil {
 		return authz.NewGetRolesForUserDeprecatedInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("GetUsersOrGroupsWithRoles: %w", err)))
 	}
@@ -1187,7 +1202,7 @@ func (h *authZHandlers) getRolesForUserDeprecated(params authz.GetRolesForUserDe
 			}
 
 			if !ownUser {
-				if err := h.authorizeRoleScopes(ctx, principal, authorization.READ, nil, roleName); err != nil {
+				if err := h.authorizeRoleScopes(ctx, principal, "", authorization.READ, nil, roleName); err != nil {
 					authErr = err
 					continue
 				}
@@ -1298,7 +1313,7 @@ func (h *authZHandlers) getRolesForUser(params authz.GetRolesForUserParams, prin
 		return authz.NewGetRolesForUserNotFound()
 	}
 
-	existingRoles, err := h.controller.GetRolesForUserOrGroup(internalID, userType, false)
+	existingRoles, err := rolevisibility.RolesToShow(h.controller, internalID, userType)
 	if err != nil {
 		return authz.NewGetRolesForUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("GetUsersOrGroupsWithRoles: %w", err)))
 	}
@@ -1471,7 +1486,7 @@ func (h *authZHandlers) getUsersForRoleDeprecated(params authz.GetUsersForRoleDe
 		return authz.NewGetUsersForRoleForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
-	if err := h.authorizeRoleScopes(ctx, principal, authorization.READ, nil, params.ID); err != nil {
+	if err := h.authorizeRoleScopes(ctx, principal, "", authorization.READ, nil, params.ID); err != nil {
 		return authz.NewGetUsersForRoleForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -1536,6 +1551,10 @@ func (h *authZHandlers) revokeRoleFromUser(params authz.RevokeRoleFromUserParams
 	}
 
 	if err := h.validateUserTypeForNamespaces(params.Body.UserType); err != nil {
+		return authz.NewRevokeRoleFromUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
+	}
+
+	if err := validateNotPlaceholderUser(internalID, params.Body.UserType); err != nil {
 		return authz.NewRevokeRoleFromUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -1866,6 +1885,16 @@ func (h *authZHandlers) validateNotConfiguredGrant(internalID string, userType a
 func validateRoleID(id string) error {
 	if strings.HasPrefix(id, conv.ROLE_NAME_PREFIX) {
 		return fmt.Errorf("'%s' is %w", id, namespacing.ErrInvalidRoleName)
+	}
+	return nil
+}
+
+// validateNotPlaceholderUser rejects the DB user id every custom role is assigned to.
+// Revoking a role without permissions from it would delete the role. An empty
+// userType is rejected too, because it also selects the DB user.
+func validateNotPlaceholderUser(id string, userType models.UserTypeInput) error {
+	if id == conv.InternalPlaceHolder && userType != models.UserTypeInputOidc {
+		return fmt.Errorf("user id '%s' is reserved", id)
 	}
 	return nil
 }

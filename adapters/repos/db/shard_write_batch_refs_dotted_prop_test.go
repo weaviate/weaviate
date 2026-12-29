@@ -20,27 +20,33 @@ import (
 
 	"github.com/go-openapi/strfmt"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
+	"github.com/weaviate/weaviate/entities/storobj"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/objects"
 )
 
-func TestShardBatchReferencesDottedSourceProperty(t *testing.T) {
+func TestShardBatchReferencesSourceProperty(t *testing.T) {
 	tests := []struct {
 		name      string
 		refIndex  *bool
+		unsetText bool
 		fromProp  string
-		wantError bool
+		wantErr   string
 	}{
-		{name: "indexed ref, dotted source property", fromProp: "ref.x", wantError: true},
-		{name: "unindexed ref, dotted source property", refIndex: boolPtr(false), fromProp: "ref.x", wantError: true},
-		{name: "control: unindexed ref, exact source property", refIndex: boolPtr(false), fromProp: "ref"},
+		{name: "unindexed ref, dotted source property", refIndex: boolPtr(false), fromProp: "ref.x", wantErr: "property ref.x does not exist for class"},
+		{name: "ref in another letter case", fromProp: "Ref", wantErr: "property Ref does not exist for class"},
+		{name: "unknown property", fromProp: "missing", wantErr: "property missing does not exist for class"},
+		{name: "text property holding a value", fromProp: "text", wantErr: "property 'text' is not a reference property"},
+		{name: "text property without a value", unsetText: true, fromProp: "text", wantErr: "property 'text' is not a reference property"},
 	}
 
 	for _, tt := range tests {
@@ -64,29 +70,44 @@ func TestShardBatchReferencesDottedSourceProperty(t *testing.T) {
 			t.Cleanup(func() { _ = shardLike.Shutdown(ctx) })
 			s := concreteShard(t, shardLike)
 
-			id := strfmt.UUID(uuid.NewString())
-			require.NoError(t, docIDRacePut(ctx, s, rand.New(rand.NewSource(1)), id, ""))
-
-			to := strfmt.UUID(uuid.NewString())
-			errs := s.AddReferencesBatch(ctx, objects.BatchReferences{{
-				From: &crossref.RefSource{
-					Local: true, PeerName: "localhost",
-					Class: schema.ClassName(docIDRaceClass), Property: schema.PropertyName(tt.fromProp), TargetID: id,
-				},
-				To:         &crossref.Ref{Local: true, PeerName: "localhost", Class: docIDRaceClass, TargetID: to},
-				UpdateTime: time.Now().UnixMilli(),
-			}})
-			require.Len(t, errs, 1)
-
-			props := batchRefsEmptyListStored(t, s, id).Properties().(map[string]interface{})
-			if tt.wantError {
-				require.ErrorContains(t, errs[0], "property '"+tt.fromProp+"' not found in schema")
-				return
+			id, validID := strfmt.UUID(uuid.NewString()), strfmt.UUID(uuid.NewString())
+			for _, seedID := range []strfmt.UUID{id, validID} {
+				props := docIDRaceProps(rand.New(rand.NewSource(1)))
+				if tt.unsetText {
+					delete(props, "text")
+				}
+				require.NoError(t, s.PutObject(ctx, &storobj.Object{
+					MarshallerVersion: 1,
+					Object:            models.Object{ID: seedID, Class: docIDRaceClass, Properties: props},
+					Vector:            docIDRaceFixedVector(seedID),
+				}))
 			}
-			require.NoError(t, errs[0])
+			textBucket := helpers.BucketFromPropNameLSM("text")
+			textTermsBefore := docIDRaceFilterableTerms(t, s, textBucket)
+
+			refFrom := func(from strfmt.UUID, prop string) objects.BatchReference {
+				return objects.BatchReference{
+					From: &crossref.RefSource{
+						Local: true, PeerName: "localhost",
+						Class: schema.ClassName(docIDRaceClass), Property: schema.PropertyName(prop), TargetID: from,
+					},
+					To: &crossref.Ref{
+						Local: true, PeerName: "localhost", Class: docIDRaceClass,
+						TargetID: strfmt.UUID(uuid.NewString()),
+					},
+					UpdateTime: time.Now().UnixMilli(),
+				}
+			}
+
+			errs := s.AddReferencesBatch(ctx, objects.BatchReferences{refFrom(id, tt.fromProp), refFrom(validID, "ref")})
+			require.Len(t, errs, 2)
+			require.NoError(t, errs[1], "the valid reference after it")
+			props := batchRefsEmptyListStored(t, s, validID).Properties().(map[string]interface{})
 			refs, ok := props["ref"].(models.MultipleRef)
 			require.True(t, ok, "got %T", props["ref"])
 			require.Len(t, refs, 1)
+			assert.ErrorContains(t, errs[0], tt.wantErr)
+			assert.Equal(t, textTermsBefore, docIDRaceFilterableTerms(t, s, textBucket), "text postings")
 		})
 	}
 }

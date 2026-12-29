@@ -159,9 +159,9 @@ func (f flushingVectorIndex) Flush() error {
 	return f.VectorIndex.Flush()
 }
 
-func onTeardownFlush(t *testing.T, l *LazyLoadShard, onFlush func()) {
+func onTeardownFlush(t *testing.T, s *Shard, onFlush func()) {
 	t.Helper()
-	replaceLegacyVectorIndex(t, l.currentShard(), func(v VectorIndex) VectorIndex {
+	replaceLegacyVectorIndex(t, s, func(v VectorIndex) VectorIndex {
 		return flushingVectorIndex{VectorIndex: v, onFlush: onFlush}
 	})
 }

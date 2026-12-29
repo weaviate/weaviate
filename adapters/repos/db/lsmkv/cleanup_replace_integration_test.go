@@ -895,7 +895,8 @@ func TestSegmentCleaner_FailedPreinitializeDiscardsNewSegment(t *testing.T) {
 	// same id, so the sidecars it precomputes carry that id too
 	candidateID := segmentID(bucket.disk.segments[0].getPath())
 	blocker := filepath.Join(dir, "segment-"+candidateID+".bloom.tmp")
-	require.NoError(t, os.Mkdir(blocker, 0o755))
+	// non-empty, because the sidecar write removes an empty directory
+	require.NoError(t, os.MkdirAll(filepath.Join(blocker, "keep"), 0o755))
 
 	cleaned, err := bucket.disk.segmentCleaner.cleanupOnce(func() bool { return false })
 	require.Error(t, err, "the planted directory must make the sidecar write fail")

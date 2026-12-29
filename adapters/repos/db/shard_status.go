@@ -167,9 +167,7 @@ func (s *Shard) updateStatusUnlocked(in, reason string) error {
 		return s.heldReadOnlyErr(errors.New("no recovery retry has re-armed its mirror or stamped it Unmirrored"))
 	}
 	oldStatus := s.status.Status
-	s.status.Status = targetStatus
-	s.status.Reason = reason
-	s.manualReadOnly.Store(targetStatus == storagestate.StatusReadOnly && reason == statusReasonManualUpdate)
+	s.setStatusFieldsUnlocked(targetStatus, reason)
 
 	logger := s.index.logger.WithFields(logrus.Fields{
 		"action": "update_shard_status",
@@ -195,6 +193,13 @@ func (s *Shard) updateStatusUnlocked(in, reason string) error {
 	}
 	logger.Log(lvl, "shard status changed")
 	return nil
+}
+
+// setStatusFieldsUnlocked sets the in-memory status only. Callers hold statusLock.
+func (s *Shard) setStatusFieldsUnlocked(status storagestate.Status, reason string) {
+	s.status.Status = status
+	s.status.Reason = reason
+	s.manualReadOnly.Store(status == storagestate.StatusReadOnly && reason == statusReasonManualUpdate)
 }
 
 // retryHeldMigrations starts the arm and refuses at once: a status change can run inside a RAFT apply,

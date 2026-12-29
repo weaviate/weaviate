@@ -13,6 +13,7 @@ package db
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"runtime"
@@ -63,9 +64,9 @@ type LazyLoadShard struct {
 	// holders store it. Readers take it once through currentShard or loadedShard,
 	// so a load or shutdown mid-call does not change which shard they work on.
 	shard atomic.Pointer[Shard]
-	// unloadedCount caches the object count read off disk while the shard is
-	// cold, which a cold shard cannot change without loading first. nil means
-	// not read yet; loadIfCold clears it.
+	// unloadedCount caches a cold shard's object count: read off disk, saved by an
+	// idle unload, or the zero markUnloadedEmpty stores. nil means no count is
+	// cached. forgetColdFigures clears it, since a load or a recovered copy changes the files.
 	unloadedCount *int64
 	// coldCount mirrors unloadedCount, -1 while unknown, for readers that must not take mutex; an
 	// idle unload sets it before its teardown, see countBeforeTeardown.
@@ -578,7 +579,7 @@ func (l *LazyLoadShard) idleUnloadedDimensionality() (dims map[string]shardusage
 	return *saved, true
 }
 
-// markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty.
+// markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty or missing.
 func (l *LazyLoadShard) markUnloadedEmpty() {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
@@ -685,15 +686,6 @@ func (l *LazyLoadShard) disableAsyncReplication(ctx context.Context) error {
 	return shard.disableAsyncReplication(ctx)
 }
 
-func (l *LazyLoadShard) hasActiveAsyncReplicationTargetOverrides() bool {
-	shard := l.loadedShardUnlessTearing()
-	if shard == nil {
-		// An unloaded shard holds no in-memory overrides.
-		return false
-	}
-	return shard.hasActiveAsyncReplicationTargetOverrides()
-}
-
 func (l *LazyLoadShard) removePersistedHashtree() error {
 	shard := l.loadedShard()
 	if shard == nil {
@@ -709,30 +701,6 @@ func (l *LazyLoadShard) rebuildAsyncReplicationFromScratch(ctx context.Context, 
 		return nil
 	}
 	return shard.rebuildAsyncReplicationFromScratch(ctx, enabled, config)
-}
-
-func (l *LazyLoadShard) addTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return err
-	}
-	return shard.addTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-func (l *LazyLoadShard) removeTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return err
-	}
-	return shard.removeTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-func (l *LazyLoadShard) removeAllTargetNodeOverrides(ctx context.Context) error {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return err
-	}
-	return shard.removeAllTargetNodeOverrides(ctx)
 }
 
 func (l *LazyLoadShard) getAsyncReplicationStats(ctx context.Context) []*models.AsyncReplicationStatus {
@@ -819,21 +787,11 @@ func (l *LazyLoadShard) ObjectDigests(ctx context.Context, query []multi.Identif
 	return shard.ObjectDigests(ctx, query)
 }
 
-func (l *LazyLoadShard) ObjectDigestsInRange(ctx context.Context,
-	initialUUID, finalUUID strfmt.UUID, limit int,
-) (objs []types.RepairDigest, err error) {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return shard.ObjectDigestsInRange(ctx, initialUUID, finalUUID, limit)
-}
-
 func (l *LazyLoadShard) ID() string {
 	return shardId(l.shardOpts.index.ID(), l.shardOpts.name)
 }
 
-func (l *LazyLoadShard) drop() error {
+func (l *LazyLoadShard) drop() (err error) {
 	// if not loaded, execute simplified drop without loading shard:
 	// - perform required actions
 	// - remove entire shard directory
@@ -851,33 +809,35 @@ func (l *LazyLoadShard) drop() error {
 		className := idx.Config.ClassName.String()
 		shardName := l.shardOpts.name
 
+		// Deferred so a failed or panicking metrics cleanup still moves the dir off its live path.
+		defer func() {
+			// The registry tracks open buckets in memory, not files, so purge the
+			// shard's residual entries before deleting the files
+			lsmkv.GlobalBucketRegistry.RemoveByPrefixes(shardPathLSM(idx.path(), shardName))
+
+			// rename sync (must complete even if ctx is expired); RemoveAll async.
+			// Mirrors Shard.drop so the unloaded path doesn't reintroduce the
+			// blocking RemoveAll the loaded path was changed to avoid.
+			deleted, rerr := renameForAsyncDelete(shardPath(idx.path(), shardName), idx.logger)
+			if rerr != nil {
+				err = stderrors.Join(err, fmt.Errorf("rename shard for async delete: %w", rerr))
+				return
+			}
+			if deleted != "" {
+				spawnAsyncDelete(deleted, idx.logger)
+			}
+		}()
+
 		// cleanup metrics
-		metrics, err := NewMetrics(idx.logger, l.shardOpts.promMetrics, className, shardName)
-		if err != nil {
-			return fmt.Errorf("shard metrics: %w", err)
+		metrics, merr := NewMetrics(idx.logger, l.shardOpts.promMetrics, className, shardName)
+		if merr != nil {
+			return fmt.Errorf("shard metrics: %w", merr)
 		}
 
 		metrics.DeleteShardLabels(className, shardName)
 
 		// cleanup dimensions: not deleted in s.metrics.DeleteShardLabels
 		clearDimensionMetrics(idx.Config, l.shardOpts.promMetrics, className, shardName)
-
-		// The registry tracks open buckets in memory, not files, so purge the
-		// shard's residual entries before deleting the files
-		lsmkv.GlobalBucketRegistry.RemoveByPrefixes(shardPathLSM(idx.path(), shardName))
-
-		// rename sync (must complete even if ctx is expired); RemoveAll async.
-		// Mirrors Shard.drop so the unloaded path doesn't reintroduce the
-		// blocking RemoveAll the loaded path was changed to avoid.
-		path := shardPath(idx.path(), shardName)
-		deleted, err := renameForAsyncDelete(path, idx.logger)
-		if err != nil {
-			return fmt.Errorf("rename shard for async delete: %w", err)
-		}
-		if deleted != "" {
-			spawnAsyncDelete(deleted, idx.logger)
-		}
-
 		return nil
 	}
 
@@ -1145,17 +1105,19 @@ func (l *LazyLoadShard) Shutdown(ctx context.Context) error {
 	if shard == nil {
 		return nil
 	}
-
-	if err := shard.Shutdown(ctx); err != nil {
+	// Deferred so a shard marked shut stops counting as loaded even when its teardown panics.
+	defer func() {
 		if shard.shut.Load() {
 			l.markUnloaded()
 		}
+	}()
+
+	if err := shard.Shutdown(ctx); err != nil {
 		return err
 	}
 
 	// Mark as unloaded so drop() knows the correct state
 	l.shard.Store(nil)
-	l.markUnloaded()
 	return nil
 }
 

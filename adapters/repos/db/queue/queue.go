@@ -101,6 +101,12 @@ func ShardQueueID(kind, className, shardName, vectorIndexID string) string {
 	return kind + "/" + className + "/" + shardName + "/" + vectorIndexID
 }
 
+// isShardQueueID reports whether id is a ShardQueueID of className's shardName.
+func isShardQueueID(id, className, shardName string) bool {
+	parts := strings.SplitN(id, "/", 4)
+	return len(parts) == 4 && parts[1] == className && parts[2] == shardName
+}
+
 type BeforeScheduleHook interface {
 	BeforeSchedule() bool
 }

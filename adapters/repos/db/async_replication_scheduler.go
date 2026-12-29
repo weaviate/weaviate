@@ -1567,14 +1567,6 @@ func (sched *AsyncReplicationScheduler) adjustWorkers(n int) {
 	}
 }
 
-// hasTargetNodeOverrides reports active target-node overrides (tenant movement /
-// manual push); such shards skip the pre-filter and take the full per-shard path.
-func (sched *AsyncReplicationScheduler) hasTargetNodeOverrides(s *Shard) bool {
-	s.asyncReplicationRWMux.RLock()
-	defer s.asyncReplicationRWMux.RUnlock()
-	return len(s.targetNodeOverrides) > 0
-}
-
 // effectiveConfig snapshots a shard's async replication config with runtime global
 // overrides applied, to derive the pre-filter RPC timeout for a batch.
 func (sched *AsyncReplicationScheduler) effectiveConfig(s *Shard) AsyncReplicationConfig {
@@ -1704,9 +1696,6 @@ func (sched *AsyncReplicationScheduler) classifyBatch(batch []*asyncSchedulerEnt
 	total := 0
 	for _, entry := range batch {
 		s := entry.shard
-		if sched.hasTargetNodeOverrides(s) {
-			continue
-		}
 		root, ok := s.HashTreeRoot()
 		if !ok {
 			continue
@@ -2130,9 +2119,9 @@ func (sched *AsyncReplicationScheduler) tryRebuildHashtree(s *Shard) (retry bool
 	// Re-derive the decision and config from the index under the held apply lock.
 	// A fan-out (kill-switch, RF change) may have turned async replication off
 	// since the height mismatch was detected — the rebuild must never resurrect
-	// it (mirrors runHashbeatCycle's per-cycle gate, including target overrides).
+	// it (mirrors runHashbeatCycle's per-cycle gate).
 	enabled, baseCfg := s.index.asyncReplicationStateForShard(s.name)
-	if !enabled && !s.hasActiveAsyncReplicationTargetOverrides() {
+	if !enabled {
 		return false, 0, false, false
 	}
 

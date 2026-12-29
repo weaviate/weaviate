@@ -88,8 +88,6 @@ type IndexIncomingRepo interface {
 		vobjects []*objects.VObject) ([]types.RepairResponse, error)
 	IncomingDigestObjects(ctx context.Context, shardName string,
 		ids []strfmt.UUID) (result []types.RepairResponse, err error)
-	IncomingDigestObjectsInRange(ctx context.Context, shardName string,
-		initialUUID, finalUUID strfmt.UUID, limit int) (result []types.RepairDigest, err error)
 	IncomingHashTreeLevel(ctx context.Context, shardName string,
 		level int, discriminant *hashtree.Bitset) (digests []hashtree.Digest, err error)
 	IncomingCountObjects(ctx context.Context, shardName string) (int, error)
@@ -104,10 +102,6 @@ type IndexIncomingRepo interface {
 	IncomingReleaseReplicaSnapshot(ctx context.Context, opID string) error
 	IncomingGetReplicaSnapshotFileMetadata(ctx context.Context, opID, relativeFilePath string) (file.FileMetadata, error)
 	IncomingGetReplicaSnapshotFile(ctx context.Context, opID, relativeFilePath string) (io.ReadCloser, error)
-	// IncomingAddAsyncReplicationTargetNode See adapters/clients.RemoteIndex.AddAsyncReplicationTargetNode
-	IncomingAddAsyncReplicationTargetNode(ctx context.Context, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error
-	// IncomingRemoveAsyncReplicationTargetNode See adapters/clients.RemoteIndex.RemoveAsyncReplicationTargetNode
-	IncomingRemoveAsyncReplicationTargetNode(ctx context.Context, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error
 
 	// IncomingStartChangeCapture activates a new change-capture log on the shard.
 	IncomingStartChangeCapture(ctx context.Context, shardName, opID string) error
@@ -380,17 +374,6 @@ func (rii *IndexIncoming) IndexForIncomingWrite(ctx context.Context, indexName s
 	return index, nil
 }
 
-func (rii *IndexIncoming) DigestObjectsInRange(ctx context.Context,
-	indexName, shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
-) ([]types.RepairDigest, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, fmt.Errorf("local index %q not found", indexName)
-	}
-
-	return index.IncomingDigestObjectsInRange(ctx, shardName, initialUUID, finalUUID, limit)
-}
-
 func (rii *IndexIncoming) HashTreeLevel(ctx context.Context,
 	indexName, shardName string, level int, discriminant *hashtree.Bitset,
 ) (digests []hashtree.Digest, err error) {
@@ -409,31 +392,4 @@ func (rii *IndexIncoming) CountObjects(ctx context.Context, indexName, shardName
 	}
 
 	return index.IncomingCountObjects(ctx, shardName)
-}
-
-func (rii *IndexIncoming) AddAsyncReplicationTargetNode(
-	ctx context.Context,
-	indexName, shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-	schemaVersion uint64,
-) error {
-	index, err := rii.IndexForIncomingWrite(ctx, indexName, schemaVersion)
-	if err != nil {
-		return fmt.Errorf("local index %q not found: %w", indexName, err)
-	}
-
-	return index.IncomingAddAsyncReplicationTargetNode(ctx, shardName, targetNodeOverride)
-}
-
-func (rii *IndexIncoming) RemoveAsyncReplicationTargetNode(
-	ctx context.Context,
-	indexName, shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-) error {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return fmt.Errorf("local index %q not found", indexName)
-	}
-
-	return index.IncomingRemoveAsyncReplicationTargetNode(ctx, shardName, targetNodeOverride)
 }

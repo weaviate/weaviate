@@ -12,21 +12,27 @@
 package rest
 
 import (
+	"context"
+
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/runtime/security"
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authentication"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/composer"
 )
 
 func configureAuthentication(api *operations.WeaviateAPI, appState *state.State) {
-	api.OidcAuth = composer.New(
+	validate := composer.New(
 		appState.ServerConfig.Config.Authentication,
 		appState.ServerConfig.Config.Namespaces.Enabled, appState.Logger,
 		appState.APIKey, appState.OIDC,
 	)
+	api.OidcAuth = func(token string, scopes []string) (*models.Principal, error) {
+		return validate(context.Background(), token, scopes)
+	}
 	api.BearerAuthenticator = bearerAuthenticator
 }
 

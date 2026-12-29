@@ -66,7 +66,7 @@ func (c *versionRecordingClient) MultiGetObjects(_ context.Context, _, _, _ stri
 
 func (c *versionRecordingClient) SearchShard(_ context.Context, _, _, _ string, _ []models.Vector, _ []string,
 	_ float32, _ int, _ *filters.LocalFilter, _ *searchparams.KeywordRanking, _ []filters.Sort, _ *filters.Cursor,
-	_ *searchparams.GroupBy, _ additional.Properties, _ *dto.TargetCombination, _ []string, _ *searchparams.VectorIndexParams, v uint64,
+	_ *searchparams.GroupBy, _ additional.Properties, _ *dto.TargetCombination, _ []string, _ *searchparams.VectorIndexParams, v uint64, _ bool,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	c.record(v)
 	return nil, nil, nil, nil
@@ -113,7 +113,7 @@ func TestRemoteIndexReadsSendTheLocalClassVersion(t *testing.T) {
 			require.NoError(t, err)
 			_, err = ri.MultiGetObjects(ctx, "S", nil)
 			require.NoError(t, err)
-			_, _, _, _, err = ri.SearchShard(ctx, "S", nil, nil, 0, 1, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil)
+			_, _, _, _, err = ri.SearchShard(ctx, "S", nil, nil, 0, 1, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil, "N1")
 			require.NoError(t, err)
 			_, err = ri.SearchAllReplicas(ctx, logger, "S", nil, nil, 0, 1, nil, nil, nil, nil, nil, additional.Properties{}, "N1", nil, nil, nil)
 			require.NoError(t, err)

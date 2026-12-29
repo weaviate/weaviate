@@ -33,7 +33,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/cluster/router/types"
-	"github.com/weaviate/weaviate/entities/additional"
 	entcfg "github.com/weaviate/weaviate/entities/config"
 	"github.com/weaviate/weaviate/entities/diskio"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
@@ -918,14 +917,19 @@ func (s *Shard) waitForMinimalHashTreeInitialization(ctx context.Context) error 
 
 // mayStopAsyncReplication cancels async replication, deregisters the shard, and drains (bounded).
 // With capture it returns the tree for the caller to persist only AFTER the store is durable: a .ht is trusted verbatim, so it must never over-represent the store.
-func (s *Shard) mayStopAsyncReplication(capture bool) hashtree.AggregatedHashTree {
-	s.asyncReplicationRWMux.Lock()
-
+func (s *Shard) mayStopAsyncReplication(capture bool) (capturedHT hashtree.AggregatedHashTree) {
 	// A nil tree (async off, or a rebuild's disable→enable window) still requires
 	// the Deregister + drain below: an in-flight cycle from before the disable may
 	// be unwinding, and skipping the drain would let store teardown race it.
-	var capturedHT hashtree.AggregatedHashTree
-	if s.hashtree != nil {
+	// Deferred so a panic in the stop below still deregisters and drains, after the unlock.
+	defer func() { capturedHT = s.deregisterAndDrainAsyncReplication(capturedHT) }()
+	// Unlocked in a defer: a panic must not leave the lock held for the drop of the torn shard.
+	func() {
+		s.asyncReplicationRWMux.Lock()
+		defer s.asyncReplicationRWMux.Unlock()
+		if s.hashtree == nil {
+			return
+		}
 		s.asyncReplicationCancelFunc()
 
 		// Capture before clearing state; the caller persists outside any lock.
@@ -936,14 +940,17 @@ func (s *Shard) mayStopAsyncReplication(capture bool) hashtree.AggregatedHashTre
 		s.hashtree = nil
 		s.hashtreeFullyInitialized = false
 		s.clearAsyncCheckpointLocked()
-	}
+	}()
 
-	s.asyncReplicationRWMux.Unlock()
+	return capturedHT
+}
 
+// deregisterAndDrainAsyncReplication returns capturedHT, or nil when a worker outlives the drain.
+func (s *Shard) deregisterAndDrainAsyncReplication(capturedHT hashtree.AggregatedHashTree) hashtree.AggregatedHashTree {
 	// Deregister then drain: the bounded drain is the happens-before that no worker touches shard resources after this returns.
 	if s.index.asyncReplicationScheduler != nil {
 		if err := s.index.asyncReplicationScheduler.Deregister(s); err != nil {
-			s.index.logger.WithField("action", "async_replication").Error(err)
+			s.index.logger.WithField("action", "async_replication").Errorf("deregister from the async replication scheduler: %v", err)
 		}
 	}
 
@@ -1056,7 +1063,7 @@ func (s *Shard) enableAsyncReplication(ctx context.Context, config AsyncReplicat
 // nils the hashtree, and deregisters the shard from the scheduler.
 //
 // It deliberately does NOT persist the hashtree. This is the runtime path
-// (kill-switch / rebuild / target-node-override): the shard stays live and
+// (kill-switch / factor or replica change / rebuild): the shard stays live and
 // keeps serving writes, so any snapshot would go stale on the next write and
 // the next enableAsyncReplication would load it as the "cached" hashtree and
 // miss the disabled-window divergence — re-enable must always rebuild from a
@@ -1156,106 +1163,6 @@ func (s *Shard) rebuildAsyncReplicationFromScratch(ctx context.Context, enabled 
 		s.asyncReplicationStatsMux.Unlock()
 	}
 	return err
-}
-
-func (s *Shard) addTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
-	func() {
-		s.asyncReplicationRWMux.Lock()
-		// unlock before calling enableAsyncReplication/disableAsyncReplication because they will lock again
-		defer s.asyncReplicationRWMux.Unlock()
-
-		for i, existing := range s.targetNodeOverrides {
-			if existing.Equal(&targetNodeOverride) {
-				// if the collection/shard/source/target already exists, use the max
-				// upper time bound between the existing/new override
-				maxUpperTimeBound := existing.UpperTimeBound
-				if targetNodeOverride.UpperTimeBound > maxUpperTimeBound {
-					maxUpperTimeBound = targetNodeOverride.UpperTimeBound
-					s.targetNodeOverrides[i].UpperTimeBound = maxUpperTimeBound
-				}
-				return
-			}
-		}
-
-		if s.targetNodeOverrides == nil {
-			s.targetNodeOverrides = make(additional.AsyncReplicationTargetNodeOverrides, 0, 1)
-		}
-		s.targetNodeOverrides = append(s.targetNodeOverrides, targetNodeOverride)
-	}()
-	// An override forces async on; apply-lock serialized (see withAsyncReplicationApply).
-	return s.index.withAsyncReplicationApply(func() error {
-		return s.enableAsyncReplication(ctx, s.index.AsyncReplicationConfig())
-	})
-}
-
-func (s *Shard) removeTargetNodeOverride(ctx context.Context, targetNodeOverrideToRemove additional.AsyncReplicationTargetNodeOverride) error {
-	targetNodeOverrideLen := 0
-	var removedNodes []string
-	func() {
-		s.asyncReplicationRWMux.Lock()
-		// unlock before calling enableAsyncReplication/disableAsyncReplication because they will lock again
-		defer s.asyncReplicationRWMux.Unlock()
-
-		newTargetNodeOverrides := make(additional.AsyncReplicationTargetNodeOverrides, 0, len(s.targetNodeOverrides))
-		for _, existing := range s.targetNodeOverrides {
-			// only remove the existing override if the collection/shard/source/target match and the
-			// existing upper time bound is <= to the override being removed (eg if the override to remove
-			// is "before" the existing override, don't remove it)
-			if existing.Equal(&targetNodeOverrideToRemove) && existing.UpperTimeBound <= targetNodeOverrideToRemove.UpperTimeBound {
-				removedNodes = append(removedNodes, existing.TargetNode)
-				continue
-			}
-			newTargetNodeOverrides = append(newTargetNodeOverrides, existing)
-		}
-		s.targetNodeOverrides = newTargetNodeOverrides
-
-		targetNodeOverrideLen = len(s.targetNodeOverrides)
-	}()
-	// Delete stats outside asyncReplicationRWMux to avoid nesting
-	// asyncReplicationStatsMux inside a write lock.
-	if len(removedNodes) > 0 {
-		s.asyncReplicationStatsMux.Lock()
-		for _, node := range removedNodes {
-			delete(s.asyncReplicationStatsByTargetNode, node)
-		}
-		s.asyncReplicationStatsMux.Unlock()
-	}
-	// if there are no overrides left, return the async replication config to what it
-	// was before overrides were added
-	if targetNodeOverrideLen == 0 {
-		// Restore the configured state; apply-lock serialized (see withAsyncReplicationApply).
-		return s.index.withAsyncReplicationApply(func() error {
-			enabled, config := s.index.asyncReplicationStateForShard(s.name)
-			if enabled {
-				return s.enableAsyncReplication(ctx, config)
-			}
-			return s.disableAsyncReplication(ctx)
-		})
-	}
-	return nil
-}
-
-func (s *Shard) hasActiveAsyncReplicationTargetOverrides() bool {
-	s.asyncReplicationRWMux.RLock()
-	defer s.asyncReplicationRWMux.RUnlock()
-	return len(s.targetNodeOverrides) > 0
-}
-
-func (s *Shard) removeAllTargetNodeOverrides(ctx context.Context) error {
-	func() {
-		s.asyncReplicationRWMux.Lock()
-		// unlock before calling enableAsyncReplication/disableAsyncReplication because they will lock again
-		defer s.asyncReplicationRWMux.Unlock()
-		s.targetNodeOverrides = make(additional.AsyncReplicationTargetNodeOverrides, 0)
-	}()
-	// Restore the configured state; apply-lock serialized (see withAsyncReplicationApply).
-	return s.index.withAsyncReplicationApply(func() error {
-		enabled, config := s.index.asyncReplicationStateForShard(s.name)
-		if enabled {
-			return s.enableAsyncReplication(ctx, config)
-		}
-		return s.disableAsyncReplication(ctx)
-	})
 }
 
 // recordRootPrefilterNoDiff stores the same empty-target stat as an ErrNoDiffFound descent: equal roots proved no differences.
@@ -1734,16 +1641,10 @@ func (s *Shard) runHashbeatCycle(ctx context.Context, config AsyncReplicationCon
 		return false, ctx.Err()
 	}
 
-	targetNodeOverridesLen := func() int {
-		s.asyncReplicationRWMux.RLock()
-		defer s.asyncReplicationRWMux.RUnlock()
-		return len(s.targetNodeOverrides)
-	}()
-
 	blockedByMaintenance := s.index.asyncReplicationBlockedByMaintenance()
-	if (!s.index.AsyncReplicationEnabledForShard(s.name) && targetNodeOverridesLen == 0) || blockedByMaintenance {
-		// skip hashbeat iteration when async replication is disabled and no target node overrides are set
-		// or maintenance mode is enabled for localhost without the async-replication-in-maintenance flag
+	if !s.index.AsyncReplicationEnabledForShard(s.name) || blockedByMaintenance {
+		// skip hashbeat iteration when async replication is disabled or maintenance mode is
+		// enabled for localhost without the async-replication-in-maintenance flag
 		if blockedByMaintenance {
 			if time.Since(time.Unix(s.asyncRepLastLog.Load(), 0)) >= config.loggingFrequency {
 				s.asyncRepLastLog.Store(time.Now().Unix())
@@ -1767,17 +1668,7 @@ func (s *Shard) runHashbeatCycle(ctx context.Context, config AsyncReplicationCon
 		return false, nil
 	}
 
-	stats, err := s.hashBeat(ctx, config)
-
-	if stats != nil {
-		nodes := make([]string, 0, len(stats))
-		for _, stat := range stats {
-			if stat != nil && stat.targetNodeName != "" {
-				nodes = append(nodes, stat.targetNodeName)
-			}
-		}
-		s.setLastComparedNodes(nodes)
-	}
+	stat, err := s.hashBeat(ctx, config)
 
 	// update the shard stats for the target node
 	func() {
@@ -1787,12 +1678,8 @@ func (s *Shard) runHashbeatCycle(ctx context.Context, config AsyncReplicationCon
 		if s.asyncReplicationStatsByTargetNode == nil {
 			s.asyncReplicationStatsByTargetNode = make(map[string]*hashBeatHostStats)
 		}
-		if (err == nil || errors.Is(err, replicaerrors.ErrNoDiffFound)) && stats != nil {
-			for _, stat := range stats {
-				if stat != nil {
-					s.asyncReplicationStatsByTargetNode[stat.targetNodeName] = stat
-				}
-			}
+		if (err == nil || errors.Is(err, replicaerrors.ErrNoDiffFound)) && stat != nil {
+			s.asyncReplicationStatsByTargetNode[stat.targetNodeName] = stat
 		}
 	}()
 
@@ -1803,7 +1690,7 @@ func (s *Shard) runHashbeatCycle(ctx context.Context, config AsyncReplicationCon
 
 		if errors.Is(err, replicaerrors.ErrNoDiffFound) {
 			s.asyncRepConsecutiveSkips.Store(0)
-			// debugLoggingEnabled gates the WithFields allocations and the lock+clone in getLastComparedHosts, not just the emit.
+			// debugLoggingEnabled gates the WithFields allocations, not just the emit.
 			if s.index.debugLoggingEnabled() &&
 				time.Since(time.Unix(s.asyncRepLastLog.Load(), 0)) >= config.loggingFrequency {
 				s.asyncRepLastLog.Store(time.Now().Unix())
@@ -1811,7 +1698,6 @@ func (s *Shard) runHashbeatCycle(ctx context.Context, config AsyncReplicationCon
 					"action":     "async_replication",
 					"class_name": s.class.Class,
 					"shard_name": s.name,
-					"hosts":      s.getLastComparedHosts(),
 				}).Debug("hashbeat iteration successfully completed: no differences were found")
 			}
 			return false, replicaerrors.ErrNoDiffFound
@@ -1835,51 +1721,30 @@ func (s *Shard) runHashbeatCycle(ctx context.Context, config AsyncReplicationCon
 	}
 
 	s.asyncRepConsecutiveSkips.Store(0)
-	for _, stat := range stats {
-		// Use localObjectsPropagationCount (objects actually sent to target via
-		// Overwrite) rather than objectsDiffCount. This keeps the fast-poll
-		// cadence consistent with the Case A skip condition in HadWork.
-		if stat.localObjectsPropagationCount > 0 {
-			propagated = true
-		}
-	}
+	// Use localObjectsPropagationCount (objects actually sent to target via
+	// Overwrite) rather than objectsDiffCount. This keeps the fast-poll
+	// cadence consistent with the Case A skip condition in HadWork.
+	propagated = stat.localObjectsPropagationCount > 0
 
 	if s.index.debugLoggingEnabled() &&
 		time.Since(time.Unix(s.asyncRepLastLog.Load(), 0)) >= config.loggingFrequency {
 		s.asyncRepLastLog.Store(time.Now().Unix())
 
-		for _, stat := range stats {
-			s.index.logger.WithFields(logrus.Fields{
-				"action":                          "async_replication",
-				"class_name":                      s.class.Class,
-				"shard_name":                      s.name,
-				"target_node_name":                stat.targetNodeName,
-				"hashtree_diff_took":              stat.hashtreeDiffTook,
-				"object_digests_diff_took":        stat.objectDigestsDiffTook,
-				"local_object_digests_count":      stat.localObjectDigestsCount,
-				"objects_diff_count":              stat.objectsDiffCount,
-				"local_objects_propagation_count": stat.localObjectsPropagationCount,
-				"local_objects_propagation_took":  stat.localObjectsPropagationTook,
-			}).Debug("hashbeat iteration successfully completed")
-		}
+		s.index.logger.WithFields(logrus.Fields{
+			"action":                          "async_replication",
+			"class_name":                      s.class.Class,
+			"shard_name":                      s.name,
+			"target_node_name":                stat.targetNodeName,
+			"hashtree_diff_took":              stat.hashtreeDiffTook,
+			"object_digests_diff_took":        stat.objectDigestsDiffTook,
+			"local_object_digests_count":      stat.localObjectDigestsCount,
+			"objects_diff_count":              stat.objectsDiffCount,
+			"local_objects_propagation_count": stat.localObjectsPropagationCount,
+			"local_objects_propagation_took":  stat.localObjectsPropagationTook,
+		}).Debug("hashbeat iteration successfully completed")
 	}
 
 	return propagated, nil
-}
-
-func (s *Shard) setLastComparedNodes(hosts []string) {
-	s.lastComparedHostsMux.Lock()
-	defer s.lastComparedHostsMux.Unlock()
-
-	s.lastComparedHosts = hosts
-}
-
-func (s *Shard) getLastComparedHosts() []string {
-	s.lastComparedHostsMux.RLock()
-	defer s.lastComparedHostsMux.RUnlock()
-
-	// Return a copy so the caller cannot mutate the live backing array.
-	return slices.Clone(s.lastComparedHosts)
 }
 
 type hashBeatHostStats struct {
@@ -1894,18 +1759,18 @@ type hashBeatHostStats struct {
 	objectsNotResolved           int
 }
 
-// hashBeat runs one diff-and-repair cycle against all replication targets for
-// this shard. It calls CollectShardDifferences to find hashtree divergences,
-// then objectsToPropagateWithinRange to identify the specific objects, and
-// finally propagateObjects to push them to the target.
+// hashBeat runs one diff-and-repair cycle for this shard. It calls
+// CollectShardDifferences to find a target whose hashtree diverges, then
+// objectsToPropagateWithinRange to identify the specific objects, and
+// finally propagateObjects to push them to that target.
 //
-// Returns (stats, err):
-//   - stats: per-target timing and count metrics (nil on early failure)
-//   - err:   first error encountered; ErrNoDiffFound when all targets agree
+// Returns (stat, err):
+//   - stat: timing and count metrics, nil on any error but ErrNoDiffFound
+//   - err:  ErrNoDiffFound when every ready target agrees
 func (s *Shard) hashBeat(
 	ctx context.Context,
 	config AsyncReplicationConfig,
-) (stats []*hashBeatHostStats, err error) {
+) (stat *hashBeatHostStats, err error) {
 	start := time.Now()
 
 	s.metrics.IncAsyncReplicationIterationCount()
@@ -1928,7 +1793,6 @@ func (s *Shard) hashBeat(
 	var ht hashtree.AggregatedHashTree
 	var cpht hashtree.AggregatedHashTree
 	var activeCutoff int64
-	var targetNodeOverridesSnapshot additional.AsyncReplicationTargetNodeOverrides
 
 	s.asyncReplicationRWMux.RLock()
 	// Authoritative readiness check: runEntry's snapshot is released before this call, so a rebuild landing in between would otherwise hand hashbeat a partially scanned placeholder.
@@ -1940,10 +1804,6 @@ func (s *Shard) hashBeat(
 	cpht = s.asyncCheckpointHashtree
 	if cpht != nil {
 		activeCutoff = s.asyncCheckpointCutoff
-	}
-	// create a snapshot of targetNodeOverrides to use throughout hashbeat
-	if s.targetNodeOverrides != nil {
-		targetNodeOverridesSnapshot = slices.Clone(s.targetNodeOverrides)
 	}
 	s.asyncReplicationRWMux.RUnlock()
 
@@ -1957,27 +1817,17 @@ func (s *Shard) hashBeat(
 
 	hashtreeDiffStart := time.Now()
 
-	shardDiffReader, err := s.index.replicator.CollectShardDifferences(ctx, s.name, activeHT, config.diffPerNodeTimeout, targetNodeOverridesSnapshot)
+	shardDiffReader, err := s.index.replicator.CollectShardDifferences(ctx, s.name, activeHT, config.diffPerNodeTimeout)
 	if cpht != nil && errors.Is(err, replicaerrors.ErrNoDiffFound) {
 		activeCutoff = 0
-		shardDiffReader, err = s.index.replicator.CollectShardDifferences(ctx, s.name, ht, config.diffPerNodeTimeout, targetNodeOverridesSnapshot)
+		shardDiffReader, err = s.index.replicator.CollectShardDifferences(ctx, s.name, ht, config.diffPerNodeTimeout)
 	}
 	if err != nil {
-		if errors.Is(err, replicaerrors.ErrNoDiffFound) && len(targetNodeOverridesSnapshot) > 0 {
-			stats := make([]*hashBeatHostStats, 0, len(targetNodeOverridesSnapshot))
-			for _, o := range targetNodeOverridesSnapshot {
-				stats = append(stats, &hashBeatHostStats{
-					targetNodeName:        o.TargetNode,
-					hashtreeDiffStartTime: hashtreeDiffStart,
-				})
-			}
-			return stats, err
-		}
 		if errors.Is(err, replicaerrors.ErrNoDiffFound) {
-			return []*hashBeatHostStats{{
+			return &hashBeatHostStats{
 				hashtreeDiffStartTime: hashtreeDiffStart,
 				hashtreeDiffTook:      time.Since(hashtreeDiffStart),
-			}}, err
+			}, err
 		}
 		return nil, fmt.Errorf("collecting hashtree differences: %w", err)
 	}
@@ -1996,8 +1846,6 @@ func (s *Shard) hashBeat(
 		config,
 		shardDiffReader.RangeReader,
 		shardDiffReader.TargetNodeAddress,
-		shardDiffReader.TargetNodeName,
-		targetNodeOverridesSnapshot,
 		activeCutoff,
 	)
 	if err != nil {
@@ -2023,9 +1871,7 @@ func (s *Shard) hashBeat(
 		conflictDeletionCount := 0
 		for _, r := range resp {
 			deleted, notResolved, err := s.resolveObjectConflict(
-				propagationCtx, r, s.index.DeletionStrategy(),
-				shardDiffReader.TargetNodeName, targetNodeOverridesSnapshot,
-				localUpdateTimeByUUID,
+				propagationCtx, r, s.index.DeletionStrategy(), localUpdateTimeByUUID,
 			)
 			if err != nil {
 				return nil, err
@@ -2043,18 +1889,16 @@ func (s *Shard) hashBeat(
 		}
 	}
 
-	return []*hashBeatHostStats{
-		{
-			targetNodeName:               shardDiffReader.TargetNodeName,
-			hashtreeDiffStartTime:        hashtreeDiffStart,
-			hashtreeDiffTook:             hashtreeDiffTook,
-			objectDigestsDiffTook:        objectDigestsDiffTook,
-			localObjectDigestsCount:      localObjectDigestsCount,
-			objectsDiffCount:             objectsDiffCount,
-			localObjectsPropagationCount: len(localObjectsToPropagate),
-			localObjectsPropagationTook:  time.Since(objectsPropagationStart),
-			objectsNotResolved:           objectsNotResolved,
-		},
+	return &hashBeatHostStats{
+		targetNodeName:               shardDiffReader.TargetNodeName,
+		hashtreeDiffStartTime:        hashtreeDiffStart,
+		hashtreeDiffTook:             hashtreeDiffTook,
+		objectDigestsDiffTook:        objectDigestsDiffTook,
+		localObjectDigestsCount:      localObjectDigestsCount,
+		objectsDiffCount:             objectsDiffCount,
+		localObjectsPropagationCount: len(localObjectsToPropagate),
+		localObjectsPropagationTook:  time.Since(objectsPropagationStart),
+		objectsNotResolved:           objectsNotResolved,
 	}, nil
 }
 
@@ -2068,16 +1912,13 @@ func (s *Shard) resolveObjectConflict(
 	ctx context.Context,
 	r types.RepairResponse,
 	deletionStrategy string,
-	targetNodeName string,
-	targetOverrides additional.AsyncReplicationTargetNodeOverrides,
 	localUpdateTimes map[strfmt.UUID]int64,
 ) (deleted bool, notResolved bool, err error) {
 	if !r.Deleted {
 		// Remote object is live (not deleted) — overwrite succeeded, no conflict.
 		return false, false, nil
 	}
-	if deletionStrategy == models.ReplicationConfigDeletionStrategyNoAutomatedResolution ||
-		targetOverrides.NoDeletionResolution(targetNodeName) {
+	if deletionStrategy == models.ReplicationConfigDeletionStrategyNoAutomatedResolution {
 		// Deletion conflict detected but auto-resolution is disabled.
 		return false, true, nil
 	}
@@ -2148,8 +1989,7 @@ func (s *Shard) collectObjectsToPropagate(
 	ctx context.Context,
 	config AsyncReplicationConfig,
 	rangeReader hashtree.AggregatedHashTreeRangeReader,
-	targetNodeAddress, targetNodeName string,
-	targetNodeOverrides additional.AsyncReplicationTargetNodeOverrides,
+	targetNodeAddress string,
 	asyncCheckpointCutoff int64,
 ) (
 	localObjectsToPropagate []strfmt.UUID,
@@ -2190,11 +2030,9 @@ func (s *Shard) collectObjectsToPropagate(
 			cursor,
 			scratch,
 			targetNodeAddress,
-			targetNodeName,
 			initialLeaf,
 			finalLeaf,
 			config.propagationLimit-len(localObjectsToPropagate),
-			targetNodeOverrides,
 			asyncCheckpointCutoff,
 		)
 		if rangeErr != nil {
@@ -2230,8 +2068,7 @@ func (s *Shard) collectObjectsToPropagate(
 // resolveObjectConflict path.
 func (s *Shard) objectsToPropagateWithinRange(ctx context.Context, config AsyncReplicationConfig,
 	cursor *lsmkv.CursorReplace, scratch *propagationScratch,
-	targetNodeAddress, targetNodeName string, initialLeaf, finalLeaf uint64, limit int,
-	targetNodeOverrides additional.AsyncReplicationTargetNodeOverrides,
+	targetNodeAddress string, initialLeaf, finalLeaf uint64, limit int,
 	asyncCheckpointCutoff int64,
 ) (localObjectsCount int, objectsToPropagate []objectToPropagate, err error) {
 	// Returned buffer must start empty; caller copies it out before the next range reuses it.
@@ -2245,7 +2082,7 @@ func (s *Shard) objectsToPropagateWithinRange(ctx context.Context, config AsyncR
 
 	// Computed once so every batch uses the same cut-off; a per-batch recompute
 	// would let objects near the boundary flip eligibility mid-scan.
-	maxUpdateTime := s.getHashBeatMaxUpdateTime(config, targetNodeName, targetNodeOverrides)
+	maxUpdateTime := time.Now().Add(-config.propagationDelay).UnixMilli()
 
 	// Checkpoint-driven cycles cap propagation at the cutoff; fallback (cutoff == 0) is a no-op.
 	if asyncCheckpointCutoff > 0 && asyncCheckpointCutoff < maxUpdateTime {
@@ -2352,25 +2189,6 @@ func (s *Shard) objectsToPropagateWithinRange(ctx context.Context, config AsyncR
 	// the local shard may receive recent objects when remote shard propagates them
 
 	return localObjectsCount, objectsToPropagate, nil
-}
-
-// getHashBeatMaxUpdateTime returns the cutoff update time for propagation.
-// Objects with UpdateTime > returned value are too recent to propagate and are
-// skipped. An explicit UpperTimeBound override (set per source/target pair)
-// takes precedence over the propagationDelay-based default.
-func (s *Shard) getHashBeatMaxUpdateTime(config AsyncReplicationConfig, targetNodeName string, targetNodeOverrides additional.AsyncReplicationTargetNodeOverrides) int64 {
-	localNodeName := s.index.replicator.LocalNodeName()
-	for _, override := range targetNodeOverrides {
-		if override.Equal(&additional.AsyncReplicationTargetNodeOverride{
-			SourceNode:   localNodeName,
-			TargetNode:   targetNodeName,
-			CollectionID: s.class.Class,
-			ShardID:      s.name,
-		}) {
-			return override.UpperTimeBound
-		}
-	}
-	return time.Now().Add(-config.propagationDelay).UnixMilli()
 }
 
 // buildPropagationBatch wraps each local object's raw on-disk bytes as a VObject

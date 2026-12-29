@@ -41,7 +41,7 @@ type foreignAnswer struct {
 func TestNamespaces_ForeignPrefixedClassIsRejected(t *testing.T) {
 	t.Parallel()
 	ns1, ns2 := uniqueNS(), uniqueNS()
-	helper.CreateNamespace(t, ns1, adminKey)
+	createNamespace(t, ns1)
 	t.Cleanup(func() { helper.DeleteNamespace(t, ns1, adminKey) })
 	user1Key := createNamespacedUser(t, "u1", ns1, adminKey)
 	t.Cleanup(func() { helper.DeleteUser(t, ns1+":u1", adminKey) })
@@ -146,7 +146,7 @@ func TestNamespaces_ForeignPrefixedClassIsRejected(t *testing.T) {
 	}{
 		{name: "the foreign namespace does not exist", setup: func(t *testing.T) {}},
 		{name: "the foreign namespace has no such collection", setup: func(t *testing.T) {
-			helper.CreateNamespace(t, ns2, adminKey)
+			createNamespace(t, ns2)
 			t.Cleanup(func() { helper.DeleteNamespace(t, ns2, adminKey) })
 		}},
 		// The control read proves the object is there, so a row that resolved the

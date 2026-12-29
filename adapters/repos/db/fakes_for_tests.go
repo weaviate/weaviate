@@ -365,7 +365,7 @@ func (f *FakeRemoteClient) SearchShard(ctx context.Context, hostName, indexName,
 	filters *filters.LocalFilter, _ *searchparams.KeywordRanking, sort []filters.Sort,
 	cursor *filters.Cursor, groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination,
 	properties []string,
-	_ *searchparams.VectorIndexParams, schemaVersion uint64,
+	_ *searchparams.VectorIndexParams, schemaVersion uint64, _ bool,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	return nil, nil, nil, nil
 }
@@ -420,14 +420,6 @@ func (f *FakeRemoteClient) GetShardStatus(ctx context.Context,
 func (f *FakeRemoteClient) PutFile(ctx context.Context, hostName, indexName, shardName,
 	fileName string, payload io.ReadSeekCloser,
 ) error {
-	return nil
-}
-
-func (f *FakeRemoteClient) AddAsyncReplicationTargetNode(ctx context.Context, hostName, indexName, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride, schemaVersion uint64) error {
-	return nil
-}
-
-func (f *FakeRemoteClient) RemoveAsyncReplicationTargetNode(ctx context.Context, hostName, indexName, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
 	return nil
 }
 
@@ -562,12 +554,6 @@ func (*FakeReplicationClient) OverwriteObjects(ctx context.Context,
 func (*FakeReplicationClient) FindUUIDs(ctx context.Context,
 	hostName, indexName, shardName string, filters *filters.LocalFilter, limit int,
 ) (result []strfmt.UUID, err error) {
-	return nil, nil
-}
-
-func (c *FakeReplicationClient) DigestObjectsInRange(ctx context.Context, host, index, shard string,
-	initialUUID, finalUUID strfmt.UUID, limit int, _ uint64,
-) ([]types.RepairDigest, error) {
 	return nil, nil
 }
 

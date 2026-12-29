@@ -82,7 +82,7 @@ func (p *recoveringSearchPeers) SearchShard(ctx context.Context, host, _, shard 
 	vector []models.Vector, targetVector []string, distance float32, limit int,
 	filters *filters.LocalFilter, keywordRanking *searchparams.KeywordRanking, sort []filters.Sort,
 	cursor *filters.Cursor, groupBy *searchparams.GroupBy, adds additional.Properties,
-	targetCombination *dto.TargetCombination, properties []string, vectorIndexParams *searchparams.VectorIndexParams, _ uint64,
+	targetCombination *dto.TargetCombination, properties []string, vectorIndexParams *searchparams.VectorIndexParams, _ uint64, _ bool,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	if idx, ok := p.servedBy[host]; ok {
 		return idx.IncomingSearch(ctx, shard, vector, targetVector, distance, limit, filters,

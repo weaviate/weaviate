@@ -104,6 +104,11 @@ import (
 // NumCPU anyway, so we're not any worse off.
 var _NUMCPU = runtime.GOMAXPROCS(0)
 
+// shardSearchWorkers is the most shard searches one query runs at once. It is at
+// least 3 even when _NUMCPU is 1, so single-tenant rf=3 queries, the common cloud
+// setup, are not serialized.
+var shardSearchWorkers = _NUMCPU*2 + 1
+
 // maxReportedErrors bounds how many failures a shard-wide or index-wide operation
 // reports, so a node with many tenants cannot produce a multi-megabyte message.
 const maxReportedErrors = 10
@@ -1728,11 +1733,6 @@ func (i *Index) applyAsyncReplicationToLoadedShardsLocked(ctx context.Context) e
 				return fmt.Errorf("updating async replication on shard %q: %w", name, err)
 			}
 		} else {
-			// An active target-node override (e.g. in-progress movement) forces async
-			// replication on; don't tear it down (removeTargetNodeOverride handles it).
-			if ctrl.hasActiveAsyncReplicationTargetOverrides() {
-				return nil
-			}
 			if err := ctrl.disableAsyncReplication(ctx); err != nil {
 				return fmt.Errorf("updating async replication on shard %q: %w", name, err)
 			}
@@ -2437,9 +2437,6 @@ func (i *Index) ReconcileAsyncReplicationForShard(ctx context.Context, shardName
 		if enabled {
 			return ctrl.enableAsyncReplication(ctx, config)
 		}
-		if ctrl.hasActiveAsyncReplicationTargetOverrides() {
-			return nil
-		}
 		return ctrl.disableAsyncReplication(ctx)
 	})
 }
@@ -3131,12 +3128,7 @@ func (i *Index) objectSearchByShard(ctx context.Context, limit int, filters *fil
 	resultObjects, resultScores := objectSearchPreallocate(limit, readPlan.Shards())
 
 	eg := enterrors.NewErrorGroupWrapper(i.logger, "filters:", filters)
-	// When running in fractional CPU environments, _NUMCPU will be 1
-	// Most cloud deployments of Weaviate are in HA clusters with rf=3
-	// Therefore, we should set the maximum amount of concurrency to at least 3
-	// so that single-tenant rf=3 queries are not serialized. For any higher value of
-	// _NUMCPU, e.g. 8, the extra goroutine will not be a significant overhead (16 -> 17)
-	workers := _NUMCPU*2 + 1
+	workers := shardSearchWorkers
 	// A ref filter's search runs inside an admitted query and inherits its grant:
 	// split the grant between the shards searched at once.
 	if budget := concurrency.BudgetFromCtx(ctx, 0); budget > 0 {
@@ -3147,7 +3139,7 @@ func (i *Index) objectSearchByShard(ctx context.Context, limit int, filters *fil
 	shardResultLock := sync.Mutex{}
 
 	remoteSearch := func(shardName string) error {
-		objs, scores, queryProfiles, nodeName, err := i.remote.SearchShard(ctx, shardName, nil, nil, 0, limit, filters, keywordRanking, sort, cursor, nil, addlProps, nil, properties, nil)
+		objs, scores, queryProfiles, nodeName, err := i.remote.SearchShard(ctx, shardName, nil, nil, 0, limit, filters, keywordRanking, sort, cursor, nil, addlProps, nil, properties, nil, i.Config.NodeName)
 		if err != nil {
 			return fmt.Errorf(
 				"remote shard object search %s: %w", shardName, err)
@@ -3212,6 +3204,7 @@ func (i *Index) objectSearchByShard(ctx context.Context, limit int, filters *fil
 	if filters != nil && readPlan.LocalShardCount() > 1 {
 		filters.ShareContainsHashes()
 	}
+	ctx = queryadmission.WithShardGroup(ctx, executor.CountLocalShards(readPlan), workers)
 	err := executor.ExecuteForEachShard(readPlan,
 		// Local Shard Search
 		func(replica routerTypes.Replica) error {
@@ -3395,7 +3388,7 @@ func (i *Index) remoteShardSearch(ctx context.Context, searchVectors []models.Ve
 		// Search only what is necessary
 		remoteResult, remoteDists, queryProfiles, nodeName, err := i.remote.SearchShard(ctx,
 			shardName, searchVectors, targetVectors, distance, limit, localFilters,
-			nil, sort, nil, groupBy, additional, targetCombination, properties, vectorIndexParams)
+			nil, sort, nil, groupBy, additional, targetCombination, properties, vectorIndexParams, i.Config.NodeName)
 		if err != nil {
 			return nil, nil, errors.Wrapf(err, "remote shard %s", shardName)
 		}
@@ -3444,12 +3437,7 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 	}
 
 	eg := enterrors.NewErrorGroupWrapper(i.logger, "tenant:", tenant)
-	// When running in fractional CPU environments, _NUMCPU will be 1
-	// Most cloud deployments of Weaviate are in HA clusters with rf=3
-	// Therefore, we should set the maximum amount of concurrency to at least 3
-	// so that single-tenant rf=3 queries are not serialized. For any higher value of
-	// _NUMCPU, e.g. 8, the extra goroutine will not be a significant overhead (16 -> 17)
-	eg.SetLimit(_NUMCPU*2 + 1)
+	eg.SetLimit(shardSearchWorkers)
 	m := &sync.Mutex{}
 
 	out := make([]*storobj.Object, 0, shardCap)
@@ -3505,6 +3493,7 @@ func (i *Index) objectVectorSearch(ctx context.Context, searchVectors []models.V
 	if localFilters != nil && readPlan.LocalShardCount() > 1 {
 		localFilters.ShareContainsHashes()
 	}
+	ctx = queryadmission.WithShardGroup(ctx, executor.CountLocalShards(readPlan), shardSearchWorkers)
 	err = executor.ExecuteForEachShard(readPlan,
 		// Local Shard Search
 		func(replica routerTypes.Replica) error {
@@ -3916,6 +3905,8 @@ func (i *Index) seedEmptyFallbackCount(shard ShardLike, shardName string) {
 	if !ok {
 		return
 	}
+	// A plain lazy shard never went through unblock, so its cached count predates the promoted folder.
+	lazyShard.clearLoadBlock()
 	entries, err := os.ReadDir(shardPath(i.path(), shardName))
 	if err != nil {
 		i.logger.WithField("shard", shardName).Warnf("failed to list promoted shard folder, applying the warmup rules unseeded: %v", err)
@@ -4592,15 +4583,15 @@ func (i *Index) drop() error {
 			}
 
 			return nil
-		})
+		}, shardName)
 		return nil
 	}
 
 	i.shards.Range(dropShard)
 
-	// the error group only carries a recovered worker panic, which would
-	// otherwise leave the shard un-dropped without failing the call
-	ec.Add(eg.Wait())
+	// the error group only carries recovered worker panics, which would
+	// otherwise leave the shards un-dropped without failing the call
+	waitAndAddPanicsByName(eg, ec)
 
 	// Covers the inactive tenants too: they were never in i.shards, but a cold
 	// usage scan creates a count for any shard it reads.
@@ -4715,12 +4706,12 @@ func (i *Index) dropShards(names []string) error {
 			i.unloadedCheckpoints.clear(name)
 
 			return nil
-		})
+		}, name)
 	}
 
-	// the error group only carries a recovered worker panic, which would
-	// otherwise leave the shard un-dropped without failing the call
-	ec.Add(eg.Wait())
+	// the error group only carries recovered worker panics, which would
+	// otherwise leave the shards un-dropped without failing the call
+	waitAndAddPanicsByName(eg, ec)
 
 	i.purgeUnloadedShardRegistry(unloadedNames)
 	i.Config.DimensionsReindex.forget(i.ID(), names...)
@@ -4807,19 +4798,26 @@ func (i *Index) Shutdown(ctx context.Context) error {
 	cycleStops := i.requestCycleStops()
 
 	ec := errorcompounder.NewSafe()
-	ec.Add(i.shards.RangeConcurrently(i.logger, func(name string, shard ShardLike) error {
-		i.backupLock.RLock(name)
-		defer i.backupLock.RUnlock(name)
+	// Its own group rather than RangeConcurrently, whose Wait reports only the first panic.
+	eg := enterrors.NewErrorGroupWrapper(i.logger)
+	eg.SetLimit(_NUMCPU)
+	i.shards.Range(func(name string, shard ShardLike) error {
+		eg.Go(func() error {
+			i.backupLock.RLock(name)
+			defer i.backupLock.RUnlock(name)
 
-		if err := shard.Shutdown(ctx); err != nil {
-			if !errors.Is(err, errAlreadyShutdown) {
-				ec.AddWrapf(err, "shutdown shard %q", name)
-				return nil
+			if err := shard.Shutdown(ctx); err != nil {
+				if !errors.Is(err, errAlreadyShutdown) {
+					ec.AddWrapf(err, "shutdown shard %q", name)
+					return nil
+				}
+				i.logger.WithField("shard", shard.Name()).Debug("was already shut or dropped")
 			}
-			i.logger.WithField("shard", shard.Name()).Debug("was already shut or dropped")
-		}
+			return nil
+		}, name)
 		return nil
-	}))
+	})
+	waitAndAddPanicsByName(eg, ec)
 	ec.Add(waitForCycleStops(ctx, "shutdown", cycleStops))
 
 	return ec.ToErrorLimited(maxReportedErrors)

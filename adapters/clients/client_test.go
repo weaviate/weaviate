@@ -14,6 +14,7 @@ package clients
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -120,4 +121,23 @@ func TestRetry_ContextCancellation(t *testing.T) {
 	err := r.retry(ctx, 10, work)
 	require.Error(t, err)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestHTTPErrorRetryable(t *testing.T) {
+	tests := []struct {
+		code      int
+		retryable bool
+	}{
+		{http.StatusInternalServerError, true},
+		{http.StatusTooManyRequests, true},
+		{http.StatusServiceUnavailable, true},
+		{http.StatusUnprocessableEntity, false},
+		{http.StatusNotFound, false},
+		{http.StatusBadRequest, false},
+	}
+	for _, tc := range tests {
+		t.Run(http.StatusText(tc.code), func(t *testing.T) {
+			require.Equal(t, tc.retryable, (&HTTPError{Code: tc.code}).Retryable())
+		})
+	}
 }

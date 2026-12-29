@@ -33,7 +33,7 @@ func unloadParkedInTeardown(t *testing.T, l *LazyLoadShard) (release func(), unl
 	entered, unblock := make(chan struct{}), make(chan struct{})
 	release = sync.OnceFunc(func() { close(unblock) })
 	t.Cleanup(release)
-	onTeardownFlush(t, l, func() {
+	onTeardownFlush(t, l.currentShard(), func() {
 		close(entered)
 		<-unblock
 	})
@@ -98,7 +98,6 @@ func coldReadsDuringATeardown(t *testing.T, f *unloadFixture) {
 	require.NoError(t, f.index.applyAsyncReplicationToLoadedShards(testCtx()))
 	require.NoError(t, f.lazy.enableAsyncReplication(testCtx(), f.index.AsyncReplicationConfig()))
 	require.NoError(t, f.lazy.disableAsyncReplication(testCtx()))
-	require.False(t, f.lazy.hasActiveAsyncReplicationTargetOverrides())
 
 	warm, outcome := f.index.warmupCandidate(f.name)
 	require.False(t, warm)

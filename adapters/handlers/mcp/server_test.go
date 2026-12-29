@@ -43,7 +43,7 @@ import (
 func newTestServer(t *testing.T, writeEnabled bool) (*MCPServer, *prometheus.Registry) {
 	t.Helper()
 	logger, _ := test.NewNullLogger()
-	composer := func(string, []string) (*models.Principal, error) { return &models.Principal{}, nil }
+	composer := func(context.Context, string, []string) (*models.Principal, error) { return &models.Principal{}, nil }
 	authHandler := auth.NewAuth(false, composer, &authorization.DummyAuthorizer{}, nil)
 	writeAccessEnabled := func() bool { return writeEnabled }
 	reg := prometheus.NewRegistry()

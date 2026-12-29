@@ -78,16 +78,6 @@ func (r *DeleteBatchResponse) FirstError() error {
 	return nil
 }
 
-type DigestObjectsInRangeReq struct {
-	InitialUUID strfmt.UUID `json:"initialUUID,omitempty"`
-	FinalUUID   strfmt.UUID `json:"finalUUID,omitempty"`
-	Limit       int         `json:"limit,omitempty"`
-}
-
-type DigestObjectsInRangeResp struct {
-	Digests []types.RepairResponse `json:"digests,omitempty"`
-}
-
 // CompareHashTreeRootsReq / Resp are the REST payloads for the batched root pre-filter; roots use raw [high,low] pairs since Digest's pointer-receiver JSON breaks for map values.
 type CompareHashTreeRootsReq struct {
 	Roots map[string][2]uint64 `json:"roots"`
@@ -166,9 +156,6 @@ type RClient interface {
 	FindUUIDs(ctx context.Context, host, index, shard string,
 		filters *filters.LocalFilter, limit int) ([]strfmt.UUID, error)
 
-	DigestObjectsInRange(ctx context.Context, host, index, shard string,
-		initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64) ([]types.RepairDigest, error)
-
 	// CompareDigests sends the source's local digests to the target and returns
 	// only the subset needing source-side action: objects missing on the target
 	// (UpdateTime==0 — also how target-side tombstones surface; the source then
@@ -243,13 +230,6 @@ func (fc FinderClient) DigestReads(ctx context.Context,
 		err = fmt.Errorf("malformed digest read response: length expected %d got %d", n, len(rs))
 	}
 	return rs, err
-}
-
-func (fc FinderClient) DigestObjectsInRange(ctx context.Context,
-	host, index, shard string,
-	initialUUID, finalUUID strfmt.UUID, limit int,
-) ([]types.RepairDigest, error) {
-	return fc.cl.DigestObjectsInRange(ctx, host, index, shard, initialUUID, finalUUID, limit, fc.schemaVersion())
 }
 
 func (fc FinderClient) CompareDigests(ctx context.Context,

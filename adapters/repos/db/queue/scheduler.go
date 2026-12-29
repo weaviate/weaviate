@@ -160,6 +160,28 @@ func (s *Scheduler) UnregisterQueue(ctx context.Context, id string) {
 	s.updateQueueCountMetric()
 }
 
+// UnregisterShardQueues unregisters every queue of className's shardName still on the scheduler and returns their IDs.
+func (s *Scheduler) UnregisterShardQueues(ctx context.Context, className, shardName string) []string {
+	if s.ctx == nil {
+		// scheduler not started
+		return nil
+	}
+
+	var ids []string
+	s.queues.Lock()
+	for id := range s.queues.m {
+		if isShardQueueID(id, className, shardName) {
+			ids = append(ids, id)
+		}
+	}
+	s.queues.Unlock()
+
+	for _, id := range ids {
+		s.UnregisterQueue(ctx, id)
+	}
+	return ids
+}
+
 func (s *Scheduler) Start() {
 	if s.ctx != nil {
 		// scheduler already started

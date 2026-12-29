@@ -54,7 +54,7 @@ var (
 type lazyCommitLogger struct {
 	path         string
 	strategy     string
-	commitLogger *commitLogger
+	commitLogger memtableCommitLogger
 	mux          sync.Mutex
 }
 
@@ -164,15 +164,18 @@ func (cl *lazyCommitLogger) delete() error {
 	return cl.commitLogger.delete()
 }
 
+// sync releases mux before the fsync, because every write takes mux in
+// mayInitCommitLogger.
 func (cl *lazyCommitLogger) sync() error {
 	cl.mux.Lock()
-	defer cl.mux.Unlock()
+	commitLogger := cl.commitLogger
+	cl.mux.Unlock()
 
-	if cl.commitLogger == nil {
+	if commitLogger == nil {
 		return nil
 	}
 
-	return cl.commitLogger.sync()
+	return commitLogger.sync()
 }
 
 type commitLogger struct {

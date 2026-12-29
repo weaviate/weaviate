@@ -386,24 +386,3 @@ func TestLazyLoadShard_PanicWhileSavingTheFiguresKeepsTheShardServing(t *testing
 		}
 	}
 }
-
-func TestLazyLoadShard_PanicAfterTheShutMarkAnswersLikeAShutShard(t *testing.T) {
-	f := newUnloadFixture(t)
-	f.put(t)
-	onTeardownFlush(t, f.lazy, func() { panic("injected teardown panic") })
-	func() {
-		defer func() { require.NotNil(t, recover()) }()
-		f.lazy.TryUnload(testCtx(), UnloadRequest{})
-	}()
-
-	loads := countLoads(f)
-	_, release, err := f.index.GetShard(context.Background(), f.name)
-	release()
-	require.ErrorIs(t, err, errAlreadyShutdown)
-	_, release, err = f.index.getOrInitShard(context.Background(), f.name)
-	release()
-	require.Error(t, err)
-	require.Zero(t, loads.Load())
-	require.Nil(t, currentReload(f.lazy))
-	require.Zero(t, f.unloader.registry.Loaded())
-}

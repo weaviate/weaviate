@@ -76,7 +76,7 @@ func (p *policy[S]) process(it item[S]) {
 	defer func() {
 		if r := recover(); r != nil {
 			it.shard.ClearUnloadPending()
-			p.logger.WithField("action", "idle_shard_collector_unload").Errorf("unload panicked, the shard stays loaded: %v", r)
+			p.logger.WithField("action", "idle_shard_collector_unload").Errorf("unload panicked; the shard stays loaded, or unavailable until a restart or a drop if its teardown had started: %v", r)
 			enterrors.PrintStack(p.logger)
 		}
 	}()

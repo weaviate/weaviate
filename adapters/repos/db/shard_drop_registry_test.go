@@ -102,7 +102,7 @@ func TestShardDrop_UnregistersEveryQueueWhenOneDropFails(t *testing.T) {
 
 	// the vector index queue cannot remove its directory from a read-only shard directory
 	require.NoError(t, os.Chmod(shard.path(), 0o555))
-	t.Cleanup(func() { require.NoError(t, os.Chmod(shard.path(), 0o755)) })
+	t.Cleanup(func() { restoreDirMode(t, shard.path()) })
 
 	require.Error(t, shard.drop())
 	require.Zero(t, idx.scheduler.QueueCount())

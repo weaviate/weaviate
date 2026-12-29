@@ -33,7 +33,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
 	"github.com/weaviate/weaviate/cluster/schema/local"
-	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/models"
@@ -1368,7 +1367,7 @@ func TestBackupDescriptorsClosesChannelWhenCancelled(t *testing.T) {
 // exists for. GoWrapper recovers a panic and lets the goroutine end, so a close
 // that is not deferred leaves the caller draining a channel with no sender.
 func TestBackupDescriptorsClosesChannelOnPanic(t *testing.T) {
-	// The integration suite exports this, which turns GoWrapper's recover off.
+	// test/run.sh turns panic recovery off, and recovery is what this test needs.
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
 	logger, hook := tlog.NewNullLogger()
@@ -1652,20 +1651,14 @@ func (i *snapshotHookIndex) SnapshotMutableFiles(ctx context.Context, basePath s
 }
 
 // newResumeFailingBackupShard returns a shard whose backup snapshot fails to
-// resume. While halted, the snapshot adds a target-node override, an
+// resume. While halted, the snapshot raises the replication factor, an
 // async-replication enable that the halt skips. It then unregisters the vector
 // maintenance callbacks, so the resume fails with ErrorCallbackNotFound.
 func newResumeFailingBackupShard(t *testing.T) (*Index, *Shard) {
 	t.Helper()
 	ctx := context.Background()
 	index, shard := newSharedHaltTestShard(t)
-	// A single replica at factor 1: the override alone enables async replication.
-	index.schemaReader.(*local.MockSchemaReader).EXPECT().ShardReplicas(mock.Anything, mock.Anything).
-		Return([]string{"node1"}, nil).Maybe()
 	index.asyncReplicationScheduler = newSchedulerForUnitTest(t)
-	index.replicationConfigLock.Lock()
-	index.Config.AsyncReplicationConfig = minAsyncReplicationConfig()
-	index.replicationConfigLock.Unlock()
 
 	var names []string
 	var inner VectorIndex
@@ -1675,13 +1668,7 @@ func newResumeFailingBackupShard(t *testing.T) (*Index, *Shard) {
 	}))
 	require.Len(t, names, 1)
 	shard.setVectorIndex(names[0], &snapshotHookIndex{VectorIndex: inner, onSnapshot: func() {
-		require.NoError(t, shard.addTargetNodeOverride(ctx, additional.AsyncReplicationTargetNodeOverride{
-			CollectionID:   index.Config.ClassName.String(),
-			ShardID:        shard.name,
-			SourceNode:     "nodeA",
-			TargetNode:     "nodeB",
-			UpperTimeBound: time.Now().Add(time.Hour).UnixMilli(),
-		}))
+		require.NoError(t, raiseFactorAndEnableAsync(ctx, shard))
 		require.False(t, asyncReplicationInstalled(shard), "the enable must be skipped while halted")
 		require.NoError(t, shard.cycleCallbacks.vectorCombinedCallbacksCtrl.Unregister(ctx))
 	}})

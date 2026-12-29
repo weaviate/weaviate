@@ -359,6 +359,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
         uses: ./.github/actions/setup-go
+        with:
+          # PRs restore the branch's cache; saving their own would evict it
+          save-cache: ${{ github.event_name == 'push' && github.ref_type == 'branch' && matrix.name == 'non-adapters' }}
       - name: Unit test
         run: ./test/run.sh ${{ matrix.test }}
       - name: Archive code coverage results
@@ -383,6 +386,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
         uses: ./.github/actions/setup-go
+        with:
+          # PRs restore the branch's cache; saving their own would evict it
+          save-cache: ${{ github.event_name == 'push' && github.ref_type == 'branch' && matrix.name == 'without vector' }}
       - name: Cache vector datasets
         if: matrix.name == 'with vectors'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
@@ -1068,7 +1074,7 @@ jobs:
           name: coverage-report-integration--integration-slow-package-only
           path: coverage-integration-slow-package-only.txt
       - name: Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           fail_ci_if_error: false
           files: ./coverage-integration-without-vector-package.txt, ./coverage-integration-vector-package-only.txt, ./coverage-integration-slow-package-only.txt, ./coverage-unit-adapters/coverage-unit.txt, ./coverage-unit-non-adapters/coverage-unit.txt

@@ -25,7 +25,6 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/grpc/generated/protocol"
 	"github.com/weaviate/weaviate/cluster/replication/copier"
-	"github.com/weaviate/weaviate/cluster/replication/copier/types"
 	"github.com/weaviate/weaviate/usecases/fakes"
 	"github.com/weaviate/weaviate/usecases/integrity"
 )
@@ -58,7 +57,6 @@ func TestCopyReplicaFiles(t *testing.T) {
 	_ = write(localTmpDir, "collection/shard/old", []byte("OLD"))
 
 	mockClient := copier.NewMockFileReplicationServiceClient(t)
-	mockRemoteIndex := types.NewMockRemoteIndex(t)
 
 	opID := strfmt.UUID("11111111-1111-1111-1111-111111111111")
 	fileNames := []string{"fileA", "nested/fileB"}
@@ -116,7 +114,6 @@ func TestCopyReplicaFiles(t *testing.T) {
 		func(ctx context.Context, addr string) (copier.FileReplicationServiceClient, error) {
 			return mockClient, nil
 		},
-		mockRemoteIndex,
 		fakeSelector,
 		2,
 		localTmpDir,

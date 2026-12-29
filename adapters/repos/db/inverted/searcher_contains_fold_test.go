@@ -1328,7 +1328,7 @@ func TestDocBitmapContainsBatch_PanicReleasesEverythingHeld(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// The integration job sets DISABLE_RECOVERY_ON_PANIC=true, which would
+			// test/run.sh sets DISABLE_RECOVERY_ON_PANIC=true, which would
 			// let the injected panic kill the binary instead of becoming an error.
 			t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 

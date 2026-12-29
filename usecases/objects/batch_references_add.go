@@ -128,6 +128,17 @@ func (b *BatchManager) AddReferences(ctx context.Context, principal *models.Prin
 func (b *BatchManager) addReferences(ctx context.Context, principal *models.Principal,
 	refs BatchReferences, repl *additional.ReplicationProperties, fetchedClasses map[string]versioned.Class,
 ) (BatchReferences, error) {
+	// Refuse here, before autodetectToClass takes a text property's data type for
+	// a collection, and before a replica on an older version can store the row.
+	for i, ref := range refs {
+		if ref.Err != nil {
+			continue
+		}
+		if class := fetchedClasses[ref.From.Class.String()].Class; class != nil {
+			_, refs[i].Err = schema.GetRefPropertyByName(class, ref.From.Property.String())
+		}
+	}
+
 	if err := b.autodetectToClass(refs, fetchedClasses); err != nil {
 		return nil, err
 	}
@@ -238,11 +249,12 @@ func (b *BatchManager) addReferences(ctx context.Context, principal *models.Prin
 		schemaVersion = max(schemaVersion, classVersion)
 	}
 
-	if res, err := b.vectorRepo.AddBatchReferences(ctx, refs, repl, schemaVersion); err != nil {
+	res, err := b.vectorRepo.AddBatchReferences(ctx, refs, repl, schemaVersion)
+	if err != nil {
 		return nil, NewErrInternal("could not add batch request to connector: %w", err)
-	} else {
-		return res, nil
 	}
+	b.updateRefVectors(ctx, res, repl, fetchedClasses, schemaVersion)
+	return res, nil
 }
 
 func validateReferenceForm(refs []*models.BatchReference) error {

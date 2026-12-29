@@ -488,70 +488,6 @@ func (_c *MockReplicator_DigestObjects_Call) RunAndReturn(run func(context.Conte
 	return _c
 }
 
-// DigestObjectsInRange provides a mock function with given fields: ctx, className, shardName, initialUUID, finalUUID, limit, schemaVersion
-func (_m *MockReplicator) DigestObjectsInRange(ctx context.Context, className string, shardName string, initialUUID strfmt.UUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64) ([]routertypes.RepairDigest, error) {
-	ret := _m.Called(ctx, className, shardName, initialUUID, finalUUID, limit, schemaVersion)
-
-	if len(ret) == 0 {
-		panic("no return value specified for DigestObjectsInRange")
-	}
-
-	var r0 []routertypes.RepairDigest
-	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, string, string, strfmt.UUID, strfmt.UUID, int, uint64) ([]routertypes.RepairDigest, error)); ok {
-		return rf(ctx, className, shardName, initialUUID, finalUUID, limit, schemaVersion)
-	}
-	if rf, ok := ret.Get(0).(func(context.Context, string, string, strfmt.UUID, strfmt.UUID, int, uint64) []routertypes.RepairDigest); ok {
-		r0 = rf(ctx, className, shardName, initialUUID, finalUUID, limit, schemaVersion)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]routertypes.RepairDigest)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func(context.Context, string, string, strfmt.UUID, strfmt.UUID, int, uint64) error); ok {
-		r1 = rf(ctx, className, shardName, initialUUID, finalUUID, limit, schemaVersion)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// MockReplicator_DigestObjectsInRange_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DigestObjectsInRange'
-type MockReplicator_DigestObjectsInRange_Call struct {
-	*mock.Call
-}
-
-// DigestObjectsInRange is a helper method to define mock.On call
-//   - ctx context.Context
-//   - className string
-//   - shardName string
-//   - initialUUID strfmt.UUID
-//   - finalUUID strfmt.UUID
-//   - limit int
-//   - schemaVersion uint64
-func (_e *MockReplicator_Expecter) DigestObjectsInRange(ctx interface{}, className interface{}, shardName interface{}, initialUUID interface{}, finalUUID interface{}, limit interface{}, schemaVersion interface{}) *MockReplicator_DigestObjectsInRange_Call {
-	return &MockReplicator_DigestObjectsInRange_Call{Call: _e.mock.On("DigestObjectsInRange", ctx, className, shardName, initialUUID, finalUUID, limit, schemaVersion)}
-}
-
-func (_c *MockReplicator_DigestObjectsInRange_Call) Run(run func(ctx context.Context, className string, shardName string, initialUUID strfmt.UUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64)) *MockReplicator_DigestObjectsInRange_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(strfmt.UUID), args[4].(strfmt.UUID), args[5].(int), args[6].(uint64))
-	})
-	return _c
-}
-
-func (_c *MockReplicator_DigestObjectsInRange_Call) Return(result []routertypes.RepairDigest, err error) *MockReplicator_DigestObjectsInRange_Call {
-	_c.Call.Return(result, err)
-	return _c
-}
-
-func (_c *MockReplicator_DigestObjectsInRange_Call) RunAndReturn(run func(context.Context, string, string, strfmt.UUID, strfmt.UUID, int, uint64) ([]routertypes.RepairDigest, error)) *MockReplicator_DigestObjectsInRange_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // FetchObject provides a mock function with given fields: ctx, className, shardName, id, schemaVersion
 func (_m *MockReplicator) FetchObject(ctx context.Context, className string, shardName string, id strfmt.UUID, schemaVersion uint64) (replica.Replica, error) {
 	ret := _m.Called(ctx, className, shardName, id, schemaVersion)
@@ -1233,7 +1169,8 @@ func (_c *MockReplicator_ReplicateUpdate_Call) RunAndReturn(run func(context.Con
 func NewMockReplicator(t interface {
 	mock.TestingT
 	Cleanup(func())
-}) *MockReplicator {
+},
+) *MockReplicator {
 	mock := &MockReplicator{}
 	mock.Mock.Test(t)
 
