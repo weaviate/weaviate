@@ -33,7 +33,9 @@ ARG EXTRA_BUILD_ARGS=""
 ARG CGO_ENABLED=1
 ENV CGO_ENABLED=$CGO_ENABLED
 COPY . .
-RUN GOOS=linux GOARCH=${TARGETARCH} \
+# The cache mount lets a rebuild on the same machine compile only changed packages.
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    GOOS=linux GOARCH=${TARGETARCH} \
     go build $EXTRA_BUILD_ARGS -trimpath \
       -ldflags="-s -w -extldflags '-static' \
         -X github.com/weaviate/weaviate/usecases/build.Branch=${GIT_BRANCH} \

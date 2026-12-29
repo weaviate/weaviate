@@ -16,8 +16,8 @@ TEST_WEAVIATE_IMAGE=weaviate/test-server docker compose -f docker-compose-test.y
 TEST_WEAVIATE_IMAGE=weaviate/test-server go test -count 1 -race -timeout 20m ./test/acceptance/reindex_multinode/...
 ```
 
-Add `--build-arg EXTRA_BUILD_ARGS="-race"` to the build to match CI, which runs the server with the
-race detector.
+Add `--build-arg EXTRA_BUILD_ARGS="-race -gcflags=all=-dwarf=false"` to the build to match CI, which runs
+the server with the race detector. `-dwarf=false` only shortens the build.
 
 Rebuild the image after every code change. Nothing checks that the image matches the working tree, so
 a stale image runs the tests against old code.

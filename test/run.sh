@@ -946,6 +946,7 @@ function run_acceptance_only_fast_group() {
 # build_weaviate_test_image builds the weaviate/test-server Docker image with
 # race detector enabled. Sets TEST_WEAVIATE_IMAGE so testcontainers reuse it
 # instead of building from source on every test function.
+# -dwarf=false compiles faster, and the Dockerfile strips debug info anyway.
 function build_weaviate_test_image() {
   if [[ -n "${TEST_WEAVIATE_IMAGE:-}" ]]; then
     return  # already built or provided externally
@@ -956,7 +957,7 @@ function build_weaviate_test_image() {
   docker compose -f docker-compose-test.yml build \
     --build-arg GIT_REVISION="$GIT_REVISION" \
     --build-arg GIT_BRANCH="$GIT_BRANCH" \
-    --build-arg EXTRA_BUILD_ARGS="-race" \
+    --build-arg EXTRA_BUILD_ARGS="-race -gcflags=all=-dwarf=false" \
     weaviate
   export TEST_WEAVIATE_IMAGE=weaviate/test-server
 }

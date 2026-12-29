@@ -690,8 +690,8 @@ jobs:
         run: ./test/run.sh ${{ matrix.test }}
   Build-Test-Image:
     name: build test image
-    # Every job that runs weaviate/test-server waits for this one, so it gets 16 cores to compile faster.
-    runs-on: ubicloud-standard-16-ubuntu-2404
+    # Every job that runs weaviate/test-server waits for this one, so it gets 16 premium cores to compile faster.
+    runs-on: ubicloud-premium-16-ubuntu-2404
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     timeout-minutes: 30
     permissions:
