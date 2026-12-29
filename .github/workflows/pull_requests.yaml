@@ -382,6 +382,10 @@ jobs:
             test: "--integration-without-vector-package"
           - name: "integrationslowtest"
             test: "--integration-slow-package-only"
+          - name: "db package 1"
+            test: "--integration-db-package-1"
+          - name: "db package 2"
+            test: "--integration-db-package-2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -1120,11 +1124,21 @@ jobs:
         with:
           name: coverage-report-integration--integration-slow-package-only
           path: coverage-integration-slow-package-only.txt
+      - name: Download coverage integration db package 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-report-integration--integration-db-package-1
+          path: coverage-integration-db-package-1.txt
+      - name: Download coverage integration db package 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-report-integration--integration-db-package-2
+          path: coverage-integration-db-package-2.txt
       - name: Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           fail_ci_if_error: false
-          files: ./coverage-integration-without-vector-package.txt, ./coverage-integration-vector-package-only.txt, ./coverage-integration-slow-package-only.txt, ./coverage-unit-adapters/coverage-unit.txt, ./coverage-unit-non-adapters/coverage-unit.txt
+          files: ./coverage-integration-without-vector-package.txt, ./coverage-integration-vector-package-only.txt, ./coverage-integration-slow-package-only.txt, ./coverage-integration-db-package-1.txt, ./coverage-integration-db-package-2.txt, ./coverage-unit-adapters/coverage-unit.txt, ./coverage-unit-non-adapters/coverage-unit.txt
           verbose: true
   Compile-and-upload-binaries:
     name: compile and upload binaries

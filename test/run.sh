@@ -44,6 +44,7 @@ function main() {
   run_integration_tests_only_vector_package=false
   run_integration_tests_without_vector_package=false
   run_integration_tests_only_slow_package=false
+  integration_db_shard=""
   run_benchmark=false
   run_module_only_backup_tests=false
   run_module_only_offload_tests=false
@@ -92,6 +93,8 @@ function main() {
           --integration-vector-package-only|-ivpo) run_all_tests=false; run_integration_tests=true; run_integration_tests_only_vector_package=true;;
           --integration-without-vector-package|-iwvp) run_all_tests=false; run_integration_tests=true; run_integration_tests_without_vector_package=true;;
           --integration-slow-package-only|-ispo) run_all_tests=false; run_integration_tests=true; run_integration_tests_only_slow_package=true;;
+          --integration-db-package-1|-idp1) run_all_tests=false; run_integration_tests=true; integration_db_shard="1/2";;
+          --integration-db-package-2|-idp2) run_all_tests=false; run_integration_tests=true; integration_db_shard="2/2";;
           --acceptance-only|--e2e-only|-a) run_all_tests=false; run_acceptance_tests=true ;;
           --acceptance-only-fast|-aof) run_all_tests=false; run_acceptance_only_fast_group_1=true; run_acceptance_only_fast_group_2=true; run_acceptance_only_fast_group_3=true; run_acceptance_only_fast_group_4=true; run_acceptance_only_fast_group_5=true; run_acceptance_only_fast_group_6=true;;
           --acceptance-only-fast-group-1|-aof-g1) run_all_tests=false; run_acceptance_only_fast_group_1=true;;
@@ -169,6 +172,8 @@ function main() {
               "--integration-vector-package-only | -ivpo"\
               "--integration-without-vector-package | -iwvp"\
               "--integration-slow-package-only | -ispo"\
+              "--integration-db-package-1 | -idp1"\
+              "--integration-db-package-2 | -idp2"\
               "--acceptance-only | -a"\
               "--acceptance-only-fast | -aof"\
               "--acceptance-only-fast-group-1 | -aof-g1"\
@@ -360,6 +365,23 @@ function main() {
     ./test/acceptance_with_python/run.sh namespaces
     ns_exit=$?
     set -e
+
+    # Stop first, so the logs also hold a panic during shutdown.
+    docker compose -f docker-compose-namespaces-test.yml stop || ns_exit=1
+
+    # Docker restarts a node that panics, so pytest can pass and --tail can miss the trace.
+    for node in weaviate-ns-1 weaviate-ns-2 weaviate-ns-3; do
+      if ! node_log=$(docker compose -f docker-compose-namespaces-test.yml logs --no-color --no-log-prefix "$node"); then
+        echo "python-namespaces: cannot read log of $node" >&2
+        ns_exit=1
+      elif grep -E -A 200 '^(panic|fatal error): ' <<<"$node_log"; then
+        echo "python-namespaces: $node panicked" >&2
+        ns_exit=1
+      fi
+    done
+    if [ $ns_exit -ne 0 ]; then
+      docker compose -f docker-compose-namespaces-test.yml logs --tail=200 || true
+    fi
 
     docker compose -f docker-compose-namespaces-test.yml down --remove-orphans || true
 
@@ -615,6 +637,8 @@ function run_integration_tests() {
     ./test/integration/run.sh --include-slow --without-vector-pkg
   elif $run_integration_tests_only_slow_package; then
     ./test/integration/run.sh --include-slow --only-slow-pkg
+  elif [[ -n $integration_db_shard ]]; then
+    ./test/integration/run.sh --include-slow --only-db-pkg="$integration_db_shard"
   else
     ./test/integration/run.sh --include-slow
   fi
@@ -624,7 +648,8 @@ function run_acceptance_lsmkv() {
     echo "This test runs without the race detector because it asserts performance"
     cd 'test/acceptance_lsmkv'
     for pkg in $(go list ./...); do
-      if ! go test -timeout=15m -count 1 "$pkg"; then
+      # -v prints a passing test's logs, which hold the measured latencies
+      if ! go test -v -timeout=15m -count 1 "$pkg"; then
         echo "Test for $pkg failed" >&2
         return 1
       fi

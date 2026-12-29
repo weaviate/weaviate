@@ -12,6 +12,7 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -91,6 +92,8 @@ func startWeaviate(ctx context.Context,
 		"RAFT_DRAIN_SLEEP":                  "1ms", // almost as no sleep, no 0 because will fail validation
 		"RAFT_TIMEOUTS_MULTIPLIER":          "1",   // force raft timeouts to 1 to not affect tests which does do heavy restarts
 		"DEBUG_ENDPOINTS_ENABLED":           "true",
+		// Without this, GoWrapper recovers a server panic and only logs it, so a test can pass despite it.
+		"DISABLE_RECOVERY_ON_PANIC": "true",
 	}
 	// Forward replication gRPC flag from host env if set (for CI matrix testing)
 	if v := os.Getenv("REPLICATION_GRPC_ENABLED"); v != "" {
@@ -219,6 +222,9 @@ func startWeaviate(ctx context.Context,
 				}
 				err = fmt.Errorf("%w\n--- %s container logs (last 50 lines) ---\n%s",
 					err, containerName, strings.Join(lines, "\n"))
+				if trace, traceErr := findPanicTrace(bytes.NewReader(logs)); traceErr == nil && trace != "" {
+					err = fmt.Errorf("%w:\n%s\n%w", errNodePanicked, trace, err)
+				}
 			}
 		}
 		if terminateErr := testcontainers.TerminateContainer(c); terminateErr != nil {

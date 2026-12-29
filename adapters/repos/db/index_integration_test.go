@@ -233,6 +233,8 @@ func TestIndex_DropWithDataAndRecreateWithDataIndex(t *testing.T) {
 		hnsw.NewDefaultUserConfig(), nil, router, shardResolver, schemaGetter, mockSchemaReader, nil, logger, nil, nil, nil, &replication.GlobalConfig{}, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
 		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false, nil)
 	require.Nil(t, err)
+	// a background flush must not race the TempDir cleanup
+	t.Cleanup(func() { require.NoError(t, index.Shutdown(context.Background())) })
 
 	err = index.addProperty(context.TODO(), &models.Property{
 		Name:         "name",

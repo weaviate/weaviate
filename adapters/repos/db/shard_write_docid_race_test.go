@@ -482,7 +482,15 @@ func docIDRaceAssertSame(t *testing.T, live, indexed []uint64, where string) {
 		where, len(live), len(indexed), len(stale))
 }
 
-func TestShardWriteDocIDRace(t *testing.T) {
+func TestShardWriteDocIDRace_MapSearchable(t *testing.T) {
+	testShardWriteDocIDRace(t, false)
+}
+
+func TestShardWriteDocIDRace_BlockMaxSearchable(t *testing.T) {
+	testShardWriteDocIDRace(t, true)
+}
+
+func testShardWriteDocIDRace(t *testing.T, blockmax bool) {
 	tests := []struct {
 		name   string
 		target string
@@ -516,129 +524,123 @@ func TestShardWriteDocIDRace(t *testing.T) {
 		{name: "object batch racing put, named vector", target: docIDRaceNamed, writeFor: docIDRaceBatchPutOrPut, uuids: 20, rounds: 30},
 	}
 
-	for _, blockmax := range []bool{false, true} {
-		strategy := "map searchable"
-		if blockmax {
-			strategy = "blockmax searchable"
-		}
-		for _, tt := range tests {
-			t.Run(strategy+"/"+tt.name, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-				t.Cleanup(cancel)
-				s := newDocIDRaceShard(t, ctx, blockmax)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			t.Cleanup(cancel)
+			s := newDocIDRaceShard(t, ctx, blockmax)
 
-				ids := make([]strfmt.UUID, tt.uuids)
-				for i := range ids {
-					ids[i] = strfmt.UUID(uuid.NewString())
+			ids := make([]strfmt.UUID, tt.uuids)
+			for i := range ids {
+				ids[i] = strfmt.UUID(uuid.NewString())
+			}
+			write := tt.write
+			if tt.writeFor != nil {
+				write = tt.writeFor(ids)
+			}
+			if tt.seed != nil {
+				r := rand.New(rand.NewSource(1))
+				for _, id := range ids {
+					require.NoError(t, tt.seed(ctx, s, r, id, tt.target))
 				}
-				write := tt.write
-				if tt.writeFor != nil {
-					write = tt.writeFor(ids)
-				}
-				if tt.seed != nil {
-					r := rand.New(rand.NewSource(1))
-					for _, id := range ids {
-						require.NoError(t, tt.seed(ctx, s, r, id, tt.target))
-					}
-				}
-				seededDocIDs := map[string]uint64{}
-				for _, o := range docIDRaceLiveObjects(t, s) {
-					seededDocIDs[o.id] = o.docID
-				}
+			}
+			seededDocIDs := map[string]uint64{}
+			for _, o := range docIDRaceLiveObjects(t, s) {
+				seededDocIDs[o.id] = o.docID
+			}
 
-				logger, _ := test.NewNullLogger()
-				eg := enterrors.NewErrorGroupWrapper(logger)
-				for w := 0; w < docIDRaceWorkers; w++ {
-					r := rand.New(rand.NewSource(int64(w) + 100))
-					eg.Go(func() error {
-						for round := 0; round < tt.rounds; round++ {
-							for _, i := range r.Perm(len(ids)) {
-								if err := write(ctx, s, r, ids[i], tt.target); err != nil {
-									return err
-								}
+			logger, _ := test.NewNullLogger()
+			eg := enterrors.NewErrorGroupWrapper(logger)
+			for w := 0; w < docIDRaceWorkers; w++ {
+				r := rand.New(rand.NewSource(int64(w) + 100))
+				eg.Go(func() error {
+					for round := 0; round < tt.rounds; round++ {
+						for _, i := range r.Perm(len(ids)) {
+							if err := write(ctx, s, r, ids[i], tt.target); err != nil {
+								return err
 							}
 						}
-						return nil
-					})
-				}
-				require.NoError(t, eg.Wait())
-
-				live := docIDRaceLiveDocIDs(t, s)
-				require.NotEmpty(t, live)
-				liveObjects := docIDRaceLiveObjects(t, s)
-
-				if tt.keepsDocID {
-					require.Len(t, liveObjects, len(seededDocIDs))
-					for _, o := range liveObjects {
-						assert.Equal(t, seededDocIDs[o.id], o.docID, "object %s must keep its docID", o.id)
 					}
-				}
+					return nil
+				})
+			}
+			require.NoError(t, eg.Wait())
 
-				dims, err := s.Dimensions(ctx, tt.target)
-				require.NoError(t, err)
-				assert.Equal(t, len(live)*docIDRaceVecDim, dims, "tracked dimensions vs live objects x vector dim")
+			live := docIDRaceLiveDocIDs(t, s)
+			require.NotEmpty(t, live)
+			liveObjects := docIDRaceLiveObjects(t, s)
 
-				docIDRaceAssertSame(t, live, docIDRaceBucketDocIDs(t, s, helpers.DimensionsBucketLSM), "dimensions bucket")
-				for _, prop := range []string{"text", "num"} {
-					docIDRaceAssertSame(t, live, docIDRaceBucketDocIDs(t, s, helpers.BucketFromPropNameLSM(prop)),
-						fmt.Sprintf("%q filterable bucket", prop))
-				}
-
-				wantText, wantNum := docIDRaceExpectedTerms(t, liveObjects)
-				docIDRaceAssertTerms(t, wantText,
-					docIDRaceFilterableTerms(t, s, helpers.BucketFromPropNameLSM("text")), "text filterable terms")
-				docIDRaceAssertTerms(t, wantNum,
-					docIDRaceFilterableTerms(t, s, helpers.BucketFromPropNameLSM("num")), "num filterable terms")
-				rangeable := s.store.Bucket(helpers.BucketRangeableFromPropNameLSM("num"))
-				require.NotNil(t, rangeable, "num rangeable bucket")
-				wantRange := map[string][]uint64{}
+			if tt.keepsDocID {
+				require.Len(t, liveObjects, len(seededDocIDs))
 				for _, o := range liveObjects {
-					k := strconv.FormatInt(o.num, 10)
-					wantRange[k] = append(wantRange[k], o.docID)
+					assert.Equal(t, seededDocIDs[o.id], o.docID, "object %s must keep its docID", o.id)
 				}
-				for _, ids := range wantRange {
-					slices.Sort(ids)
-				}
-				docIDRaceAssertTerms(t, wantRange, rangeableDocIDs(t, rangeable, docIDRaceVocab), "num rangeable values")
+			}
 
-				searchable := docIDRaceSearchableTerms(t, s, helpers.BucketSearchableFromPropNameLSM("text"))
-				var searchableIDs []uint64
-				for _, ids := range searchable {
-					searchableIDs = append(searchableIDs, ids...)
-				}
-				slices.Sort(searchableIDs)
-				docIDRaceAssertSame(t, live, slices.Compact(searchableIDs), "text searchable bucket")
-				docIDRaceAssertTerms(t, wantText, searchable, "text searchable terms")
+			dims, err := s.Dimensions(ctx, tt.target)
+			require.NoError(t, err)
+			assert.Equal(t, len(live)*docIDRaceVecDim, dims, "tracked dimensions vs live objects x vector dim")
 
-				meta := docIDRaceExpectedMeta(t, liveObjects)
-				type metaCheck struct {
-					bucket string
-					want   map[string][]uint64
-				}
-				checks := []metaCheck{
-					{helpers.BucketFromPropNameMetaCountLSM("ref"), meta.refCount},
-					{helpers.BucketFromPropNameNullLSM("text"), meta.nullText},
-					{helpers.BucketFromPropNameNullLSM("num"), meta.nullNum},
-					{helpers.BucketFromPropNameLengthLSM("text"), meta.lengthText},
-					{helpers.BucketFromPropNameNullLSM("ref"), meta.nullRef},
-					{helpers.BucketFromPropNameLengthLSM("ref"), meta.lengthRef},
-				}
-				for _, c := range checks {
-					require.NotNil(t, s.store.Bucket(c.bucket), "bucket %s must exist", c.bucket)
-					docIDRaceAssertSame(t, live, docIDRaceBucketDocIDs(t, s, c.bucket), c.bucket)
-					docIDRaceAssertTerms(t, c.want, docIDRaceFilterableTerms(t, s, c.bucket), c.bucket)
-				}
+			docIDRaceAssertSame(t, live, docIDRaceBucketDocIDs(t, s, helpers.DimensionsBucketLSM), "dimensions bucket")
+			for _, prop := range []string{"text", "num"} {
+				docIDRaceAssertSame(t, live, docIDRaceBucketDocIDs(t, s, helpers.BucketFromPropNameLSM(prop)),
+					fmt.Sprintf("%q filterable bucket", prop))
+			}
 
-				require.NotNil(t, s.store.Bucket(helpers.BucketFromPropNameLSM("ref")), "ref value bucket")
-				var stale []uint64
-				for _, id := range docIDRaceBucketDocIDs(t, s, helpers.BucketFromPropNameLSM("ref")) {
-					if _, ok := slices.BinarySearch(live, id); !ok {
-						stale = append(stale, id)
-					}
+			wantText, wantNum := docIDRaceExpectedTerms(t, liveObjects)
+			docIDRaceAssertTerms(t, wantText,
+				docIDRaceFilterableTerms(t, s, helpers.BucketFromPropNameLSM("text")), "text filterable terms")
+			docIDRaceAssertTerms(t, wantNum,
+				docIDRaceFilterableTerms(t, s, helpers.BucketFromPropNameLSM("num")), "num filterable terms")
+			rangeable := s.store.Bucket(helpers.BucketRangeableFromPropNameLSM("num"))
+			require.NotNil(t, rangeable, "num rangeable bucket")
+			wantRange := map[string][]uint64{}
+			for _, o := range liveObjects {
+				k := strconv.FormatInt(o.num, 10)
+				wantRange[k] = append(wantRange[k], o.docID)
+			}
+			for _, ids := range wantRange {
+				slices.Sort(ids)
+			}
+			docIDRaceAssertTerms(t, wantRange, rangeableDocIDs(t, rangeable, docIDRaceVocab), "num rangeable values")
+
+			searchable := docIDRaceSearchableTerms(t, s, helpers.BucketSearchableFromPropNameLSM("text"))
+			var searchableIDs []uint64
+			for _, ids := range searchable {
+				searchableIDs = append(searchableIDs, ids...)
+			}
+			slices.Sort(searchableIDs)
+			docIDRaceAssertSame(t, live, slices.Compact(searchableIDs), "text searchable bucket")
+			docIDRaceAssertTerms(t, wantText, searchable, "text searchable terms")
+
+			meta := docIDRaceExpectedMeta(t, liveObjects)
+			type metaCheck struct {
+				bucket string
+				want   map[string][]uint64
+			}
+			checks := []metaCheck{
+				{helpers.BucketFromPropNameMetaCountLSM("ref"), meta.refCount},
+				{helpers.BucketFromPropNameNullLSM("text"), meta.nullText},
+				{helpers.BucketFromPropNameNullLSM("num"), meta.nullNum},
+				{helpers.BucketFromPropNameLengthLSM("text"), meta.lengthText},
+				{helpers.BucketFromPropNameNullLSM("ref"), meta.nullRef},
+				{helpers.BucketFromPropNameLengthLSM("ref"), meta.lengthRef},
+			}
+			for _, c := range checks {
+				require.NotNil(t, s.store.Bucket(c.bucket), "bucket %s must exist", c.bucket)
+				docIDRaceAssertSame(t, live, docIDRaceBucketDocIDs(t, s, c.bucket), c.bucket)
+				docIDRaceAssertTerms(t, c.want, docIDRaceFilterableTerms(t, s, c.bucket), c.bucket)
+			}
+
+			require.NotNil(t, s.store.Bucket(helpers.BucketFromPropNameLSM("ref")), "ref value bucket")
+			var stale []uint64
+			for _, id := range docIDRaceBucketDocIDs(t, s, helpers.BucketFromPropNameLSM("ref")) {
+				if _, ok := slices.BinarySearch(live, id); !ok {
+					stale = append(stale, id)
 				}
-				assert.Empty(t, stale, "ref value bucket: docIDs owned by no live object (live=%d stale=%d)", len(live), len(stale))
-			})
-		}
+			}
+			assert.Empty(t, stale, "ref value bucket: docIDs owned by no live object (live=%d stale=%d)", len(live), len(stale))
+		})
 	}
 }
 
