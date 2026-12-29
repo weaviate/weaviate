@@ -612,7 +612,7 @@ function run_unit_tests() {
     adapters)     packages=$(echo "$packages" | grep -E "/adapters/|$adapters_extra");;
     non-adapters) packages=$(echo "$packages" | grep -vE "/adapters/|$adapters_extra");;
   esac
-  go test -race -coverprofile=coverage-unit.txt -covermode=atomic -count 1 $packages | grep -v '\[no test files\]'
+  go test -race -count 1 $packages | grep -v '\[no test files\]'
 
   # Release binaries are built with -trimpath. The gse tokenizer used to find its
   # dictionaries through runtime.Caller, which only works untrimmed, so run its tests
