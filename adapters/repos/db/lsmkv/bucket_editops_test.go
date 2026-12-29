@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -165,6 +166,40 @@ func TestBucket_RegisterEditOp_CompletesInterruptedSnapshot(t *testing.T) {
 	pending, err := bucket.EditOpPending("op1")
 	require.NoError(t, err)
 	require.Len(t, pending, 2, "resume with a descriptor but no snapshot must still snapshot the segments")
+}
+
+// A failed segment switch stops cleanup, so pending segments never drain: a
+// waiter must get an error instead of the same pending set until a reload.
+func TestBucket_EditOpPending_FailsAfterFailedSwitch(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	bucket := reopenableEditOpsBucket(t, ctx, dir)
+	for _, key := range []string{"k1", "k2"} {
+		require.NoError(t, bucket.Put([]byte(key), []byte("v")))
+		require.NoError(t, bucket.FlushAndSwitch())
+	}
+	right := bucket.disk.segments[1].(*segment)
+	blocker := right.getPath() + right.deleteMarkerSuffix
+	require.NoError(t, os.MkdirAll(filepath.Join(blocker, "occupied"), 0o755))
+	_, err := bucket.disk.compactOnce(ctx)
+	require.Error(t, err)
+
+	pending, err := bucket.EditOpPending("op1")
+	require.NoError(t, err, "nothing to wait for")
+	require.Empty(t, pending)
+
+	require.NoError(t, bucket.RegisterEditOp("op1",
+		OpDescriptor{Type: OpTypeRemoveTargetVectors, Targets: []string{"foo"}, CreatedAt: 1}))
+	_, err = bucket.EditOpPending("op1")
+	require.ErrorContains(t, err, "until the bucket is reloaded")
+
+	require.NoError(t, bucket.Shutdown(ctx))
+	require.NoError(t, os.RemoveAll(blocker))
+	bucket = reopenableEditOpsBucket(t, ctx, dir)
+	defer bucket.Shutdown(ctx)
+	pending, err = bucket.EditOpPending("op1")
+	require.NoError(t, err)
+	require.Equal(t, segIDsOf(bucket), pending, "the merged segment is still to be rewritten")
 }
 
 // reopenableEditOpsBucket opens (or reopens) a replace bucket on dir with the

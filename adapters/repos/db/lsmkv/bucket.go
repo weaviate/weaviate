@@ -548,12 +548,22 @@ func (b *Bucket) RegisterEditOp(opID string, desc OpDescriptor) error {
 }
 
 // EditOpPending returns the segment IDs still awaiting rewrite for opID. An empty
-// result means the operation has been fully applied on this bucket.
+// result means the operation has been fully applied on this bucket. It fails
+// when cleanup stopped (see stopMaintenance) with segments left, because a
+// caller waiting for them would wait until the bucket is reloaded.
 func (b *Bucket) EditOpPending(opID string) ([]string, error) {
 	if !b.HasEditOps() {
 		return nil, fmt.Errorf("edit ops not enabled for this bucket")
 	}
-	return b.disk.editOps.Pending(opID)
+	pending, err := b.disk.editOps.Pending(opID)
+	if err != nil {
+		return nil, err
+	}
+	if len(pending) > 0 && b.disk.maintenanceStopped.Load() {
+		return nil, fmt.Errorf("%d segment(s) cannot be rewritten: compaction and cleanup stopped "+
+			"after a failed segment switch until the bucket is reloaded", len(pending))
+	}
+	return pending, nil
 }
 
 // DeleteEditOpIfDrained removes opID and its bookkeeping from the sidecar
