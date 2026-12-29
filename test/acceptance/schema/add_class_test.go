@@ -12,7 +12,6 @@
 package test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -24,7 +23,6 @@ import (
 	clschema "github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/usecases/config"
 )
@@ -469,23 +467,8 @@ func TestUpdateDistanceSettings(t *testing.T) {
 //		assert.NotContains(t, GetThingClassNames(t), randomThingClassName)
 //	}
 func TestMaximumAllowedCollectionsCount(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
 	t.Run("with limit of 1", func(t *testing.T) {
-		// Start a single node with collection limit of 1
-		compose, err := docker.New().With3NodeCluster().
-			WithWeaviateEnv("MAXIMUM_ALLOWED_COLLECTIONS_COUNT", "1").
-			Start(ctx)
-		require.Nil(t, err)
-		defer func() {
-			if err := compose.Terminate(ctx); err != nil {
-				t.Fatalf("failed to terminate test containers: %v", err)
-			}
-		}()
-
-		helper.SetupClient(compose.GetWeaviate().URI())
-		defer helper.ResetClient()
+		overrideConfig(t, configuredCluster.Use(t), "maximum_allowed_collections_count: 1")
 
 		className := "TestCollection1"
 		c1 := &models.Class{
@@ -518,21 +501,18 @@ func TestMaximumAllowedCollectionsCount(t *testing.T) {
 	})
 
 	t.Run("with default limit (unlimited collections)", func(t *testing.T) {
-		// Start a single node with unlimited collections
-		compose, err := docker.New().With3NodeCluster().
-			Start(ctx)
-		require.Nil(t, err)
-		defer func() {
-			if err := compose.Terminate(ctx); err != nil {
-				t.Fatalf("failed to terminate test containers: %v", err)
-			}
-		}()
-
-		helper.SetupClient(compose.GetWeaviate().URI())
+		// Not on defaultCluster: a node replays every collection create when a
+		// later test restarts it.
+		helper.SetupClient(helper.SharedServerURI)
 		defer helper.ResetClient()
 
 		// Create multiple classes (more than default limit)
 		classNames := []string{}
+		defer func() {
+			for _, className := range classNames {
+				helper.DeleteClass(t, className)
+			}
+		}()
 		for i := 0; i < 102; i++ {
 			className := fmt.Sprintf("TestCollection_%d", i)
 			classNames = append(classNames, className)
@@ -553,24 +533,12 @@ func TestMaximumAllowedCollectionsCount(t *testing.T) {
 		}
 	})
 
-	t.Run("with limit (100)", func(t *testing.T) {
-		// Start a single node with default limit
-		compose, err := docker.New().With3NodeCluster().
-			WithWeaviateEnv("MAXIMUM_ALLOWED_COLLECTIONS_COUNT", "100").
-			Start(ctx)
-		require.Nil(t, err)
-		defer func() {
-			if err := compose.Terminate(ctx); err != nil {
-				t.Fatalf("failed to terminate test containers: %v", err)
-			}
-		}()
-
-		helper.SetupClient(compose.GetWeaviate().URI())
-		defer helper.ResetClient()
+	t.Run("with limit of 3", func(t *testing.T) {
+		configuredCluster.Use(t)
 
 		// Create classes up to the limit
 		classNames := []string{}
-		for i := 0; i < 100; i++ {
+		for i := 0; i < 3; i++ {
 			className := fmt.Sprintf("TestCollection_%d", i)
 			classNames = append(classNames, className)
 
@@ -599,7 +567,7 @@ func TestMaximumAllowedCollectionsCount(t *testing.T) {
 			require.NotNil(t, parsed.Payload)
 			assert.Equal(t, "USAGE_LIMIT_EXCEEDED", parsed.Payload.ErrorCode)
 			assert.Equal(t, "collections", parsed.Payload.Limit)
-			assert.Equal(t, int64(100), parsed.Payload.Value)
+			assert.Equal(t, int64(3), parsed.Payload.Value)
 		})
 
 		// Delete one class and verify we can create a new one
@@ -607,9 +575,12 @@ func TestMaximumAllowedCollectionsCount(t *testing.T) {
 		delResp, err := helper.Client(t).Schema.SchemaObjectsDelete(deleteParams, nil)
 		helper.AssertRequestOk(t, delResp, err, nil)
 
-		// Should now be able to create a new class
+		// Should now be able to create a new class, once node 1 has applied the
+		// delete: the limit counts the classes in its own schema.
 		params = clschema.NewSchemaObjectsCreateParams().WithObjectClass(c)
-		resp, err = helper.Client(t).Schema.SchemaObjectsCreate(params, nil)
-		helper.AssertRequestOk(t, resp, err, nil)
+		require.EventuallyWithT(t, func(ct *assert.CollectT) {
+			_, err := helper.Client(t).Schema.SchemaObjectsCreate(params, nil)
+			assert.NoError(ct, err)
+		}, 10*time.Second, 50*time.Millisecond)
 	})
 }

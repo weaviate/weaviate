@@ -35,12 +35,9 @@ import (
 // the limit into the runtime-overrides YAML file, and the change takes
 // effect without restart.
 //
-// Pattern mirrors TestDefaultShardingCountRuntimeOverride on main
-// (test/acceptance/schema/default_sharding_count_test.go in the
-// equivalent main worktree): pre-mount an empty YAML file at
-// startup, then exec a shell command into the container to overwrite
-// it, then poll until the override fires. Polling cadence is the
-// configured RUNTIME_OVERRIDES_LOAD_INTERVAL (1s for tests).
+// The test mounts an empty YAML file at startup, overwrites it with a shell
+// command in the container, then polls until the override fires. Polling
+// cadence is the configured RUNTIME_OVERRIDES_LOAD_INTERVAL (1s for tests).
 func TestRuntimeOverride_ObjectLimit(t *testing.T) {
 	const overridePath = "/etc/weaviate/runtime-overrides.yaml"
 
