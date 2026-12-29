@@ -18,74 +18,41 @@ import (
 	"testing"
 
 	"github.com/hashicorp/raft"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
-	"github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/usecases/cluster/mocks"
 )
 
-type selfRemoveNode struct {
-	id   string
-	addr string
-	srv  *Raft
-}
-
-func (n selfRemoveNode) raft() *raft.Raft { return n.srv.store.raft.Load() }
-
-func newSelfRemoveNode(t *testing.T, ctx context.Context, id string) selfRemoveNode {
-	t.Helper()
-	m := NewMockStore(t, id, utils.MustGetFreeTCPPort(), func(c *Config) { c.Replication.MaximumFactor = 1 })
-	m.indexer.On("Open", mock.Anything).Return(nil)
-	m.indexer.On("Close", mock.Anything).Return(nil)
-	m.indexer.On("TriggerSchemaUpdateCallbacks").Return().Maybe()
-	m.indexer.On("AddClass", mock.Anything).Return(nil).Maybe()
-	m.parser.On("ParseClass", mock.Anything).Return(nil).Maybe()
-	m.replicationFSM.EXPECT().HasActiveReplicationForCollection(mock.Anything).Return(false).Maybe()
-	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
-	require.NoError(t, srv.Open(ctx, m.indexer))
-	t.Cleanup(func() { require.NoError(t, srv.Close(ctx)) })
-	return selfRemoveNode{id: id, addr: fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort), srv: srv}
-}
-
-func awaitRaftStateNot(rn *raft.Raft, left raft.RaftState) raft.RaftState {
-	for {
-		if s := rn.State(); s != left {
-			return s
-		}
-		runtime.Gosched()
-	}
-}
-
-func awaitLeaderAmong(nodes ...selfRemoveNode) selfRemoveNode {
-	for {
-		for _, n := range nodes {
-			if n.raft().State() == raft.Leader {
-				return n
-			}
-		}
-		runtime.Gosched()
-	}
-}
-
 func TestStoreRemove_LeaderRemovingItselfStaysUpAsFollower(t *testing.T) {
-	ctx := context.Background()
-	n1 := newSelfRemoveNode(t, ctx, "node-1")
-	n2 := newSelfRemoveNode(t, ctx, "node-2")
-	n3 := newSelfRemoveNode(t, ctx, "node-3")
-	require.NoError(t, n1.srv.store.Notify(n1.id, n1.addr))
-	awaitRaftState(n1.raft(), raft.Leader)
-	require.NoError(t, n1.srv.store.Join(n2.id, n2.addr, true))
-	require.NoError(t, n1.srv.store.Join(n3.id, n3.addr, true))
+	nodes := make([]*Raft, 3)
+	for i := range nodes {
+		nodes[i], _ = openRaft(t, fmt.Sprintf("node-%d", i+1))
+	}
+	addr := func(n *Raft) string { return fmt.Sprintf("%s:%d", n.store.cfg.Host, n.store.cfg.RaftPort) }
+	n1 := nodes[0].store
+	require.NoError(t, n1.Notify(n1.cfg.NodeID, addr(nodes[0])))
+	awaitRaftState(n1.raft.Load(), raft.Leader)
+	for _, n := range nodes[1:] {
+		require.NoError(t, n1.Join(n.store.cfg.NodeID, addr(n), true))
+	}
 
 	removed := make(chan error, 1)
-	go func() { removed <- n1.srv.store.Remove(n1.id) }()
-	require.Equal(t, raft.Follower, awaitRaftStateNot(n1.raft(), raft.Leader))
+	go func() { removed <- n1.Remove(n1.cfg.NodeID) }()
+	for n1.IsLeader() {
+		runtime.Gosched()
+	}
+	require.Equal(t, raft.Follower, n1.raft.Load().State())
 	require.NoError(t, <-removed)
 
-	leader := awaitLeaderAmong(n2, n3)
-	_, err := leader.srv.AddClass(ctx, &models.Class{Class: "AfterSelfRemoval"}, oneShardState())
+	var leader *Raft
+	for ; leader == nil; runtime.Gosched() {
+		for _, n := range nodes[1:] {
+			if n.store.IsLeader() {
+				leader = n
+			}
+		}
+	}
+	_, err := leader.AddClass(context.Background(), &models.Class{Class: "AfterSelfRemoval"}, oneShardState())
 	require.NoError(t, err)
-	require.Equal(t, raft.Follower, n1.raft().State())
+	require.Equal(t, raft.Follower, n1.raft.Load().State())
 }

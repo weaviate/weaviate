@@ -117,25 +117,8 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) { c.Replication.MaximumFactor = 1 })
-			entered, release := make(chan struct{}), make(chan struct{})
-			var releaseOnce sync.Once
-			releaseFSM := func() { releaseOnce.Do(func() { close(release) }) }
-			t.Cleanup(releaseFSM)
-			m.indexer.On("Open", mock.Anything).Return(nil)
-			m.indexer.On("Close", mock.Anything).Return(nil)
-			m.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-			m.indexer.On("AddClass", mock.MatchedBy(func(r cmd.AddClassRequest) bool { return r.Class.Class == "Blocker" })).
-				Run(func(mock.Arguments) { close(entered); <-release }).Return(nil).Once()
-			m.indexer.On("AddClass", mock.Anything).Return(nil)
-			m.parser.On("ParseClass", mock.Anything).Return(nil)
-			m.replicationFSM.EXPECT().HasActiveReplicationForCollection(mock.Anything).Return(false).Maybe()
-
-			srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
-			require.NoError(t, srv.Open(ctx, m.indexer))
+			srv, _, entered, releaseFSM := openBlockedLeader(t)
 			rn := srv.store.raft.Load()
-			require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
-			awaitRaftState(rn, raft.Leader)
 			if tc.seed != nil {
 				tc.seed(t, ctx, srv)
 			}
@@ -183,320 +166,68 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 	}
 }
 
-func TestStoreClose_StopsRaftWaits(t *testing.T) {
-	errAnswered := errors.New("answered")
-	tests := []struct {
-		name        string
-		open, close bool
-		call        func(ctx context.Context, t *testing.T, srv *Raft) error
-		want        error
-	}{
-		{
-			name: "answered future on an open store",
-			open: true,
-			call: func(_ context.Context, _ *testing.T, srv *Raft) error {
-				return srv.store.waitFuture(answeredFuture{err: errAnswered})
-			},
-			want: errAnswered,
-		},
-		{
-			name: "unanswered future on a closed store",
-			open: true, close: true,
-			call: func(_ context.Context, t *testing.T, srv *Raft) error {
-				return srv.store.waitFuture(newUnansweredFuture(t))
-			},
-			want: raft.ErrRaftShutdown,
-		},
-		{
-			name: "execute stops retrying",
-			open: true, close: true,
-			call: func(ctx context.Context, _ *testing.T, srv *Raft) error {
-				_, err := srv.AddClass(ctx, &models.Class{Class: "AfterClose"}, oneShardState())
-				return err
-			},
-			want: raft.ErrRaftShutdown,
-		},
-		{
-			name: "answered future on a never opened store",
-			call: func(_ context.Context, _ *testing.T, srv *Raft) error {
-				if srv.store.raftHasShutDown() {
-					return raft.ErrRaftShutdown
-				}
-				return srv.store.waitFuture(answeredFuture{err: errAnswered})
-			},
-			want: errAnswered,
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort())
-			m.indexer.On("Open", mock.Anything).Return(nil)
-			m.indexer.On("Close", mock.Anything).Return(nil)
-			srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
-			if tc.open {
-				require.NoError(t, srv.Open(ctx, m.indexer))
-				t.Cleanup(func() { require.NoError(t, srv.Close(ctx)) })
-			}
-			if tc.close {
-				require.NoError(t, srv.Close(ctx))
-			}
-			require.ErrorIs(t, tc.call(ctx, t, srv), tc.want)
-		})
-	}
-}
-
-func TestStoreClose_WaitFutureAnswersAnAppliedEntry(t *testing.T) {
+func TestStoreClose_WaitFutureAnswersOnlyAnAppliedEntry(t *testing.T) {
 	const applied = 5
 	errAnswered := errors.New("answered")
+	require.False(t, new(Store).raftHasShutDown())
 	tests := []struct {
-		name    string
-		index   uint64
-		answers bool
-		answer  error
-		want    error
+		name  string
+		index uint64
+		want  error
 	}{
-		{name: "applied entry answered without error", index: applied, answers: true},
-		{name: "earlier applied entry answered with an error", index: applied - 1, answers: true, answer: errAnswered, want: errAnswered},
+		{name: "applied entry", index: applied, want: errAnswered},
+		{name: "earlier applied entry", index: applied - 1, want: errAnswered},
 		{name: "entry never dispatched", index: 0, want: raft.ErrRaftShutdown},
 		{name: "entry dispatched but not applied", index: applied + 1, want: raft.ErrRaftShutdown},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort())
-			m.indexer.On("Open", mock.Anything).Return(nil)
-			m.indexer.On("Close", mock.Anything).Return(nil)
-			srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
-			require.NoError(t, srv.Open(ctx, m.indexer))
+			srv, _ := openRaft(t, "Node-1")
 			srv.store.lastAppliedIndex.Store(applied)
 			require.NoError(t, srv.Close(ctx))
-
-			f := newIndexedFuture(t, tc.index)
-			result := make(chan error, 1)
-			go func() { result <- srv.store.waitFuture(f) }()
-			var err error
-			select {
-			case <-f.indexRead:
-				if tc.answers {
-					f.answer <- tc.answer
-				}
-				err = <-result
-			case err = <-result:
-			}
-			if tc.want == nil {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorIs(t, err, tc.want)
+			_, err := srv.AddClass(ctx, &models.Class{Class: "AfterClose"}, oneShardState())
+			require.ErrorIs(t, err, raft.ErrRaftShutdown)
+			require.ErrorIs(t, waitGated(srv, tc.index, errAnswered, func() {}), tc.want)
 		})
 	}
 }
 
-func TestStoreClose_ReopenedStoreAcceptsWrites(t *testing.T) {
-	ctx := context.Background()
-	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) { c.Replication.MaximumFactor = 1 })
-	m.indexer.On("Open", mock.Anything).Return(nil)
-	m.indexer.On("Close", mock.Anything).Return(nil)
-	m.indexer.On("TriggerSchemaUpdateCallbacks").Return().Maybe()
-	m.indexer.On("AddClass", mock.Anything).Return(nil)
-	m.parser.On("ParseClass", mock.Anything).Return(nil)
-	m.replicationFSM.EXPECT().HasActiveReplicationForCollection(mock.Anything).Return(false).Maybe()
-	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
-	require.NoError(t, srv.Open(ctx, m.indexer))
-	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
-	awaitRaftState(srv.store.raft.Load(), raft.Leader)
-	require.NoError(t, srv.Close(ctx))
-
-	require.NoError(t, srv.Open(ctx, m.indexer))
-	t.Cleanup(func() { require.NoError(t, srv.Close(ctx)) })
-	awaitRaftState(srv.store.raft.Load(), raft.Leader)
-	_, err := srv.AddClass(ctx, &models.Class{Class: "AfterReopen"}, oneShardState())
-	require.NoError(t, err)
-}
-
 func TestStoreClose_WaitFutureIgnoresAnEntryAppliedAfterReopen(t *testing.T) {
-	ctx := context.Background()
-	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) { c.Replication.MaximumFactor = 1 })
-	m.indexer.On("Open", mock.Anything).Return(nil)
-	m.indexer.On("Close", mock.Anything).Return(nil)
-	m.indexer.On("TriggerSchemaUpdateCallbacks").Return().Maybe()
-	m.indexer.On("AddClass", mock.Anything).Return(nil)
-	m.parser.On("ParseClass", mock.Anything).Return(nil)
-	m.replicationFSM.EXPECT().HasActiveReplicationForCollection(mock.Anything).Return(false).Maybe()
-	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
-	require.NoError(t, srv.Open(ctx, m.indexer))
-	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
-	rn := srv.store.raft.Load()
-	awaitRaftState(rn, raft.Leader)
-	require.NoError(t, srv.Close(ctx))
-
-	f := &reopenedFuture{index: rn.LastIndex() + 1, indexRead: make(chan struct{}), proceed: make(chan struct{})}
-	result := make(chan error, 1)
-	go func() { result <- srv.store.waitFuture(f) }()
-	<-f.indexRead
-
-	require.NoError(t, srv.Open(ctx, m.indexer))
-	t.Cleanup(func() { require.NoError(t, srv.Close(ctx)) })
-	awaitRaftState(srv.store.raft.Load(), raft.Leader)
-	for i := 0; srv.store.lastAppliedIndex.Load() < f.index; i++ {
-		_, err := srv.AddClass(ctx, &models.Class{Class: fmt.Sprintf("AfterReopen%d", i)}, oneShardState())
-		require.NoError(t, err)
+	tests := []struct {
+		name   string
+		reopen func(*Config)
+	}{
+		{name: "reopen", reopen: func(*Config) {}},
+		{name: "one-node recovery", reopen: func(c *Config) { c.EnableOneNodeRecovery, c.ForceOneNodeRecovery = true, true }},
 	}
-	close(f.proceed)
-	require.ErrorIs(t, <-result, raft.ErrRaftShutdown)
-}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			srv, m := openRaft(t, "Node-1")
+			require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
+			awaitRaftState(srv.store.raft.Load(), raft.Leader)
+			require.NoError(t, srv.Close(ctx))
+			index := srv.store.raft.Load().LastIndex() + 1
+			tc.reopen(&srv.store.cfg)
 
-// reopenedFuture is an entry its raft instance dropped; Index and Error both wait for proceed.
-type reopenedFuture struct {
-	index     uint64
-	indexRead chan struct{}
-	readOnce  sync.Once
-	proceed   chan struct{}
-}
-
-func (f *reopenedFuture) Index() uint64 {
-	f.readOnce.Do(func() { close(f.indexRead) })
-	<-f.proceed
-	return f.index
-}
-
-func (f *reopenedFuture) Error() error {
-	<-f.proceed
-	return errors.New("answered by a later raft instance")
-}
-
-// indexedFuture is answered only through answer; Index closes indexRead on its first call.
-type indexedFuture struct {
-	index     uint64
-	indexRead chan struct{}
-	readOnce  sync.Once
-	answer    chan error
-}
-
-func newIndexedFuture(t *testing.T, index uint64) *indexedFuture {
-	f := &indexedFuture{index: index, indexRead: make(chan struct{}), answer: make(chan error, 1)}
-	t.Cleanup(func() { close(f.answer) })
-	return f
-}
-
-func (f *indexedFuture) Index() uint64 {
-	f.readOnce.Do(func() { close(f.indexRead) })
-	return f.index
-}
-
-func (f *indexedFuture) Error() error { return <-f.answer }
-
-type answeredFuture struct{ err error }
-
-func (f answeredFuture) Error() error { return f.err }
-
-type unansweredFuture struct{ done chan struct{} }
-
-func newUnansweredFuture(t *testing.T) unansweredFuture {
-	f := unansweredFuture{done: make(chan struct{})}
-	t.Cleanup(func() { close(f.done) })
-	return f
-}
-
-func (f unansweredFuture) Error() error {
-	<-f.done
-	return nil
-}
-
-func oneShardState() *sharding.State {
-	return &sharding.State{Physical: map[string]sharding.Physical{"S0": {Name: "S0", BelongsToNodes: []string{"Node-1"}}}}
-}
-
-// applyEntryFor matches the apply entry for class; the leader proposes others, e.g. its cluster id.
-func applyEntryFor(class string) func(*raft.Log) bool {
-	return func(l *raft.Log) bool {
-		var req cmd.ApplyRequest
-		return l.Type == raft.LogCommand && proto.Unmarshal(l.Data, &req) == nil && req.Class == class
+			err := waitGated(srv, index, errors.New("answered by a later raft instance"), func() {
+				require.NoError(t, srv.Open(ctx, m.indexer))
+				awaitRaftState(srv.store.raft.Load(), raft.Leader)
+				for i := 0; i == 0 || srv.store.lastAppliedIndex.Load() < index; i++ {
+					_, err := srv.AddClass(ctx, &models.Class{Class: fmt.Sprintf("AfterReopen%d", i)}, oneShardState())
+					require.NoError(t, err)
+				}
+			})
+			require.ErrorIs(t, err, raft.ErrRaftShutdown)
+		})
 	}
-}
-
-func entryOfType(typ raft.LogType) func(*raft.Log) bool {
-	return func(l *raft.Log) bool { return l.Type == typ }
-}
-
-// requireRaftShutdown also pins it unretried: the waits' ctx is cancelled, so a retry would return context.Canceled.
-func requireRaftShutdown(t *testing.T, err error) {
-	t.Helper()
-	require.ErrorIs(t, err, raft.ErrRaftShutdown)
-	require.NotErrorIs(t, err, types.ErrFSMNotCaughtUp)
-	require.True(t, types.IsNoLeader(err), "IsNoLeader(%v)", err)
-}
-
-// awaitDispatched returns once raft has handed the FSM an entry at or after from that matches entry.
-func awaitDispatched(t *testing.T, srv *Raft, from uint64, entry func(*raft.Log) bool) {
-	t.Helper()
-	rn := srv.store.raft.Load()
-	for next := from; ; {
-		for ; next <= rn.AppliedIndex(); next++ {
-			var l raft.Log
-			require.NoError(t, srv.store.logCache.GetLog(next, &l))
-			if entry(&l) {
-				return
-			}
-		}
-		runtime.Gosched()
-	}
-}
-
-func awaitRaftState(rn *raft.Raft, want raft.RaftState) {
-	for rn.State() != want {
-		runtime.Gosched()
-	}
-}
-
-func TestStoreOpen_OneNodeRecoveryAcceptsWrites(t *testing.T) {
-	ctx := context.Background()
-	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) { c.Replication.MaximumFactor = 1 })
-	m.indexer.On("Open", mock.Anything).Return(nil)
-	m.indexer.On("Close", mock.Anything).Return(nil)
-	m.indexer.On("TriggerSchemaUpdateCallbacks").Return().Maybe()
-	m.indexer.On("AddClass", mock.Anything).Return(nil)
-	m.parser.On("ParseClass", mock.Anything).Return(nil)
-	m.replicationFSM.EXPECT().HasActiveReplicationForCollection(mock.Anything).Return(false).Maybe()
-	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
-	require.NoError(t, srv.Open(ctx, m.indexer))
-	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
-	awaitRaftState(srv.store.raft.Load(), raft.Leader)
-	_, err := srv.AddClass(ctx, &models.Class{Class: "BeforeRecovery"}, oneShardState())
-	require.NoError(t, err)
-	require.NoError(t, srv.Close(ctx))
-
-	srv.store.cfg.EnableOneNodeRecovery = true
-	srv.store.cfg.ForceOneNodeRecovery = true
-	require.NoError(t, srv.Open(ctx, m.indexer))
-	t.Cleanup(func() { require.NoError(t, srv.Close(ctx)) })
-	awaitRaftState(srv.store.raft.Load(), raft.Leader)
-	_, err = srv.AddClass(ctx, &models.Class{Class: "AfterRecovery"}, oneShardState())
-	require.NoError(t, err)
 }
 
 func TestServiceClose_ReturnsWithForwardedWritesQueuedForTheFSM(t *testing.T) {
 	ctx := context.Background()
-	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) { c.Replication.MaximumFactor = 1 })
-	entered, release := make(chan struct{}), make(chan struct{})
-	var releaseOnce sync.Once
-	releaseFSM := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseFSM)
-	m.indexer.On("Open", mock.Anything).Return(nil)
-	m.indexer.On("Close", mock.Anything).Return(nil)
-	m.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-	m.indexer.On("AddClass", mock.MatchedBy(func(r cmd.AddClassRequest) bool { return r.Class.Class == "Blocker" })).
-		Run(func(mock.Arguments) { close(entered); <-release }).Return(nil).Once()
-	m.indexer.On("AddClass", mock.Anything).Return(nil)
-	m.parser.On("ParseClass", mock.Anything).Return(nil)
-	m.replicationFSM.EXPECT().HasActiveReplicationForCollection(mock.Anything).Return(false).Maybe()
-
-	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
-	require.NoError(t, srv.Open(ctx, m.indexer))
+	srv, m, entered, releaseFSM := openBlockedLeader(t)
 	rn := srv.store.raft.Load()
-	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
-	awaitRaftState(rn, raft.Leader)
 
 	rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
 	rpcServer := rpc.NewServer(m.store, srv, rpcAddr, 1<<20, nil, m.store.authGuard, m.logger)
@@ -544,5 +275,113 @@ func TestServiceClose_ReturnsWithForwardedWritesQueuedForTheFSM(t *testing.T) {
 			require.Equal(t, rpc.NotLeaderRPCCode, status.Code(err), "%v", err)
 			require.ErrorContains(t, err, types.ErrLeaderNotFound.Error())
 		}
+	}
+}
+
+// openRaft opens a voter, closed on cleanup; setup registers mocks that must match before the defaults.
+func openRaft(t *testing.T, id string, setup ...func(MockStore)) (*Raft, MockStore) {
+	t.Helper()
+	m := NewMockStore(t, id, utils.MustGetFreeTCPPort(), func(c *Config) { c.Replication.MaximumFactor = 1 })
+	for _, s := range setup {
+		s(m)
+	}
+	m.indexer.On("Open", mock.Anything).Return(nil)
+	m.indexer.On("Close", mock.Anything).Return(nil)
+	m.indexer.On("TriggerSchemaUpdateCallbacks").Return()
+	m.indexer.On("AddClass", mock.Anything).Return(nil)
+	m.parser.On("ParseClass", mock.Anything).Return(nil)
+	m.replicationFSM.EXPECT().HasActiveReplicationForCollection(mock.Anything).Return(false).Maybe()
+	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
+	require.NoError(t, srv.Open(context.Background(), m.indexer))
+	t.Cleanup(func() { require.NoError(t, srv.Close(context.Background())) })
+	return srv, m
+}
+
+// openBlockedLeader opens a leader whose FSM blocks in the apply of class Blocker, once entered closes, until releaseFSM.
+func openBlockedLeader(t *testing.T) (srv *Raft, m MockStore, entered chan struct{}, releaseFSM func()) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	srv, m = openRaft(t, "Node-1", func(m MockStore) {
+		m.indexer.On("AddClass", mock.MatchedBy(func(r cmd.AddClassRequest) bool { return r.Class.Class == "Blocker" })).
+			Run(func(mock.Arguments) { close(entered); <-release }).Return(nil).Once()
+	})
+	var releaseOnce sync.Once
+	releaseFSM = func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseFSM)
+	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
+	awaitRaftState(srv.store.raft.Load(), raft.Leader)
+	return srv, m, entered, releaseFSM
+}
+
+// waitGated runs waitFuture on an entry at index answering answer; its Index and Error block until between returns.
+func waitGated(srv *Raft, index uint64, answer error, between func()) error {
+	f := &gatedFuture{index: index, answer: answer, indexRead: make(chan struct{}), proceed: make(chan struct{})}
+	result := make(chan error, 1)
+	go func() { result <- srv.store.waitFuture(f) }()
+	<-f.indexRead
+	between()
+	close(f.proceed)
+	return <-result
+}
+
+type gatedFuture struct {
+	index              uint64
+	answer             error
+	indexRead, proceed chan struct{}
+}
+
+func (f *gatedFuture) Index() uint64 {
+	close(f.indexRead)
+	<-f.proceed
+	return f.index
+}
+
+func (f *gatedFuture) Error() error {
+	<-f.proceed
+	return f.answer
+}
+
+func oneShardState() *sharding.State {
+	return &sharding.State{Physical: map[string]sharding.Physical{"S0": {Name: "S0", BelongsToNodes: []string{"Node-1"}}}}
+}
+
+// applyEntryFor matches the apply entry for class; the leader proposes others, e.g. its cluster id.
+func applyEntryFor(class string) func(*raft.Log) bool {
+	return func(l *raft.Log) bool {
+		var req cmd.ApplyRequest
+		return l.Type == raft.LogCommand && proto.Unmarshal(l.Data, &req) == nil && req.Class == class
+	}
+}
+
+func entryOfType(typ raft.LogType) func(*raft.Log) bool {
+	return func(l *raft.Log) bool { return l.Type == typ }
+}
+
+// requireRaftShutdown also pins it unretried: the waits' ctx is cancelled, so a retry would return context.Canceled.
+func requireRaftShutdown(t *testing.T, err error) {
+	t.Helper()
+	require.ErrorIs(t, err, raft.ErrRaftShutdown)
+	require.NotErrorIs(t, err, types.ErrFSMNotCaughtUp)
+	require.True(t, types.IsNoLeader(err), "IsNoLeader(%v)", err)
+}
+
+// awaitDispatched returns once raft has handed the FSM an entry at or after from that matches entry.
+func awaitDispatched(t *testing.T, srv *Raft, from uint64, entry func(*raft.Log) bool) {
+	t.Helper()
+	rn := srv.store.raft.Load()
+	for next := from; ; {
+		for ; next <= rn.AppliedIndex(); next++ {
+			var l raft.Log
+			require.NoError(t, srv.store.logCache.GetLog(next, &l))
+			if entry(&l) {
+				return
+			}
+		}
+		runtime.Gosched()
+	}
+}
+
+func awaitRaftState(rn *raft.Raft, want raft.RaftState) {
+	for rn.State() != want {
+		runtime.Gosched()
 	}
 }
