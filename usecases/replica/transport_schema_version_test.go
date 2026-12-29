@@ -47,8 +47,6 @@ func TestFinderClientReadsCarryTheClassVersion(t *testing.T) {
 				Return([]replica.Replica{{ID: id}}, nil).Once()
 			rc.EXPECT().DigestObjects(mock.Anything, "A", "C1", "S1", []strfmt.UUID{id}, 0, tc.want).
 				Return([]types.RepairResponse{{ID: id.String()}}, nil).Once()
-			rc.EXPECT().DigestObjectsInRange(mock.Anything, "A", "C1", "S1", id, id, 10, tc.want).
-				Return(nil, nil).Once()
 			fc := replica.NewFinderClient(rc, tc.classVersion, logger)
 
 			_, err := fc.FullRead(ctx, "A", "C1", "S1", id, nil, additional.Properties{}, 0)
@@ -56,8 +54,6 @@ func TestFinderClientReadsCarryTheClassVersion(t *testing.T) {
 			_, err = fc.FullReads(ctx, "A", "C1", "S1", []strfmt.UUID{id})
 			require.NoError(t, err)
 			_, err = fc.DigestReads(ctx, "A", "C1", "S1", []strfmt.UUID{id}, 0)
-			require.NoError(t, err)
-			_, err = fc.DigestObjectsInRange(ctx, "A", "C1", "S1", id, id, 10)
 			require.NoError(t, err)
 		})
 	}

@@ -2123,8 +2123,14 @@ func (b *Bucket) flushAndSwitchIfThresholdsMet(shouldAbort cyclemanager.ShouldAb
 	}
 
 	if b.shouldReuseWAL() {
-		defer b.flushLock.RUnlock()
-		return b.getAndUpdateWritesSinceLastSync()
+		// The fsync counts as a writer, so a concurrent flush closes the commit log
+		// only after it. Holding flushLock instead would let a waiting FlushAndSwitch
+		// block every read and write until the disk is done.
+		active := b.active
+		active.incWriterCount()
+		defer active.decWriterCount()
+		b.flushLock.RUnlock()
+		return active.getAndUpdateWritesSinceLastSync(b.logger)
 	}
 
 	b.flushLock.RUnlock()
@@ -2147,10 +2153,6 @@ func (b *Bucket) flushAndSwitchIfThresholdsMet(shouldAbort cyclemanager.ShouldAb
 		return true
 	}
 	return false
-}
-
-func (b *Bucket) getAndUpdateWritesSinceLastSync() bool {
-	return b.active.getAndUpdateWritesSinceLastSync(b.logger)
 }
 
 // UpdateStatus is used by the parent shard to communicate to the bucket

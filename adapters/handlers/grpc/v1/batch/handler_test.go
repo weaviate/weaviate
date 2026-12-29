@@ -66,7 +66,7 @@ func TestHandler_BatchObjects(t *testing.T) {
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				logger, _ := test.NewNullLogger()
-				authenticator := auth.NewHandler(false, func(string, []string) (*models.Principal, error) {
+				authenticator := auth.NewHandler(false, func(context.Context, string, []string) (*models.Principal, error) {
 					return tc.principal, nil
 				})
 				h := NewHandler(nil, nil, logger, authenticator, nil, wlnamespaces.NewPrefixing())
@@ -83,7 +83,7 @@ func TestHandler_BatchObjects(t *testing.T) {
 
 	t.Run("failed authentication leaves the slot empty", func(t *testing.T) {
 		logger, _ := test.NewNullLogger()
-		authenticator := auth.NewHandler(false, func(string, []string) (*models.Principal, error) {
+		authenticator := auth.NewHandler(false, func(context.Context, string, []string) (*models.Principal, error) {
 			return nil, errors.New("invalid token")
 		})
 		h := NewHandler(nil, nil, logger, authenticator, nil, wlnamespaces.NewPrefixing())
@@ -97,7 +97,7 @@ func TestHandler_BatchObjects(t *testing.T) {
 
 	t.Run("every object with an empty collection fails alone", func(t *testing.T) {
 		logger, _ := test.NewNullLogger()
-		authenticator := auth.NewHandler(false, func(string, []string) (*models.Principal, error) {
+		authenticator := auth.NewHandler(false, func(context.Context, string, []string) (*models.Principal, error) {
 			return &models.Principal{Username: "ns_a:alice", Namespace: "ns_a"}, nil
 		})
 		// The nil authorizer, batch manager and schema manager panic if the handler reaches them.

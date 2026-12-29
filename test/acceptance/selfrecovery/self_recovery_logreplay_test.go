@@ -13,11 +13,11 @@ package selfrecovery
 
 import (
 	"context"
-	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -25,7 +25,6 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
-	"github.com/weaviate/weaviate/test/helper/sample-schema/articles"
 )
 
 func hasSelfRecoveryOp(t *testing.T, targetNode string) (bool, error) {
@@ -84,125 +83,93 @@ func TestSelfRecoveryViaLogReplay(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
-	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{asyncDisabled: true})
+	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{asyncDisabled: true, debugPort: true})
 
 	const (
-		objCount = 500
-		wipedIdx = 2
-	)
-	wipedNodeName := docker.Weaviate2
-	allNodes := []string{docker.Weaviate0, docker.Weaviate1, docker.Weaviate2}
-	paragraphClass := articles.ParagraphsClass()
-
-	mustRun(t, "wait for cluster to form quorum", func(t *testing.T) {
-		waitClusterHealthy(t)
-	})
-
-	mustRun(t, "create RF=3 single-shard collection and ingest", func(t *testing.T) {
-		paragraphClass.ShardingConfig = map[string]interface{}{"desiredCount": 1}
-		paragraphClass.ReplicationConfig = &models.ReplicationConfig{Factor: 3}
-		paragraphClass.Vectorizer = "none"
-		ensureClass(t, paragraphClass)
-		waitShardsLoaded(t, paragraphClass.Class, 1)
-
-		batch := make([]*models.Object, objCount)
-		for i := 0; i < objCount; i++ {
-			batch[i] = articles.NewParagraph().
-				WithID(strfmt.UUID(fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1))).
-				WithContents(fmt.Sprintf("paragraph#%d", i)).
-				Object()
-		}
-		submitBatch(t, batch, "")
-	})
-
-	mustRun(t, "creating a collection on a healthy cluster does not recover", func(t *testing.T) {
-		waitForSelfRecoveryToSettle(t, allNodes, 3*time.Minute)
-
-		fresh := articles.ArticlesClass()
-		fresh.ShardingConfig = map[string]interface{}{"desiredCount": 1}
-		fresh.ReplicationConfig = &models.ReplicationConfig{Factor: 3}
-		fresh.Vectorizer = "none"
-		ensureClass(t, fresh)
-
-		assertNoActiveRecovery(t, allNodes, 10*time.Second)
-	})
-
-	mustRun(t, "wipe node-3 data and restart (rejoins via log replay)", func(t *testing.T) {
-		wipeAndRestart(ctx, t, compose, wipedIdx)
-	})
-
-	mustRun(t, "a SELF_RECOVERY op fires for the wiped node", func(t *testing.T) {
-		waitSelfRecoveryOpFired(t, wipedNodeName)
-	})
-
-	mustRun(t, "recovery completes and the wiped node reports full object count", func(t *testing.T) {
-		assertNodeRecovered(t, paragraphClass.Class, wipedNodeName, 1, int64(objCount))
-	})
-}
-
-func TestSelfRecoveryViaLogReplayMultiTenant(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
-
-	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{asyncDisabled: true})
-
-	const (
-		wipedIdx      = 2
+		paraClass     = "ReplayPara"
+		mtClass       = "ReplayTenanted"
+		objCount      = 500
 		objsPerTenant = 50
+		wipedIdx      = 2
 	)
 	wipedNodeName := docker.Weaviate2
 	allNodes := []string{docker.Weaviate0, docker.Weaviate1, docker.Weaviate2}
 	tenants := []string{"tenantA", "tenantB", "tenantC"}
-	mtClass := articles.ParagraphsClass()
+	var (
+		paraShard string
+		opsBefore map[string]string
+	)
 
 	mustRun(t, "wait for cluster to form quorum", func(t *testing.T) {
 		waitClusterHealthy(t)
 	})
 
-	mustRun(t, "create RF=3 multi-tenant collection with HOT tenants", func(t *testing.T) {
-		mtClass.MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
-		mtClass.ReplicationConfig = &models.ReplicationConfig{Factor: 3}
-		mtClass.Vectorizer = "none"
-		ensureClass(t, mtClass)
-
+	mustRun(t, "create RF=3 single-shard and multi-tenant collections", func(t *testing.T) {
+		ensureClass(t, srParagraphClass(paraClass))
+		ensureClass(t, srTenantedClass(mtClass))
 		ts := make([]*models.Tenant, len(tenants))
 		for i, name := range tenants {
-			ts[i] = &models.Tenant{Name: name, ActivityStatus: "HOT"}
+			ts[i] = &models.Tenant{Name: name, ActivityStatus: models.TenantActivityStatusHOT}
 		}
-		ensureTenants(t, mtClass.Class, ts)
-	})
+		ensureTenants(t, mtClass, ts)
 
-	mustRun(t, "wait for tenant shards to be placed on all nodes", func(t *testing.T) {
-		waitShardsLoaded(t, mtClass.Class, len(tenants))
-	})
-
-	mustRun(t, "ingest objects per tenant", func(t *testing.T) {
-		for _, tenant := range tenants {
-			batch := make([]*models.Object, objsPerTenant)
-			for i := 0; i < objsPerTenant; i++ {
-				batch[i] = articles.NewParagraph().
-					WithContents(fmt.Sprintf("%s#%d", tenant, i)).
-					WithTenant(tenant).
-					Object()
-			}
-			submitBatch(t, batch, "")
-		}
-	})
-
-	mustRun(t, "creating tenants on a healthy cluster does not recover", func(t *testing.T) {
+		// Ingesting before every shard is loaded races the founders' join-barrier reload.
 		waitForSelfRecoveryToSettle(t, allNodes, 3*time.Minute)
+		waitShardsLoaded(t, paraClass, 1)
+		waitShardsLoaded(t, mtClass, len(tenants))
+
+		statuses, err := shardStatusesOnNode(t, paraClass, wipedNodeName)
+		require.NoError(t, err)
+		require.Len(t, statuses, 1)
+		for shard := range statuses {
+			paraShard = shard
+		}
+	})
+
+	mustRun(t, "ingest", func(t *testing.T) {
+		submitBatch(t, srParagraphObjects(paraClass, "00000000-0000-0000-0000", objCount, ""), "")
+		for _, tenant := range tenants {
+			submitBatch(t, srParagraphObjects(mtClass, "11111111-1111-1111-1111", objsPerTenant, tenant), "")
+		}
+	})
+
+	t.Run("debug endpoints refuse an unknown class and a live shard", func(t *testing.T) {
+		debugURI := compose.GetWeaviate().DebugURI()
+		require.NotEmpty(t, debugURI)
+
+		status, body := postDebug(ctx, t, debugURI, "/debug/self-recovery/accept-empty?collection=NoSuchClass&shard=NoSuchShard")
+		require.Equal(t, http.StatusNotFound, status, "accept-empty on an unknown class: body %q", body)
+
+		status, body = postDebug(ctx, t, debugURI, "/debug/self-recovery/restart?collection="+paraClass+"&shard="+paraShard)
+		require.Equal(t, http.StatusConflict, status, "restart on a live shard: body %q", body)
+		require.Contains(t, strings.ToLower(body), "recovering")
+	})
+
+	mustRun(t, "a new collection on a healthy cluster registers no recovery op", func(t *testing.T) {
+		waitForSelfRecoveryToSettle(t, allNodes, 3*time.Minute)
+		ensureClass(t, srParagraphClass("ReplayFresh"))
 		assertNoActiveRecovery(t, allNodes, 10*time.Second)
 	})
 
 	mustRun(t, "wipe node-3 data and restart (rejoins via log replay)", func(t *testing.T) {
+		opsBefore = mustSelfRecoveryOpTargets(t, wipedNodeName)
 		wipeAndRestart(ctx, t, compose, wipedIdx)
 	})
 
-	mustRun(t, "SELF_RECOVERY ops fire for the wiped node's tenant shards", func(t *testing.T) {
-		waitSelfRecoveryOpFired(t, wipedNodeName)
+	mustRun(t, "a SELF_RECOVERY op fires for each of the wiped node's shards with data", func(t *testing.T) {
+		want := []string{paraClass + "/" + paraShard}
+		for _, tenant := range tenants {
+			want = append(want, mtClass+"/"+tenant)
+		}
+		require.EventuallyWithT(t, func(ct *assert.CollectT) {
+			fired, err := newSelfRecoveryTargets(t, wipedNodeName, opsBefore)
+			require.NoError(ct, err)
+			require.Subset(ct, fired, want)
+		}, 5*time.Minute, 1*time.Second, "not every shard of %s got a SELF_RECOVERY op", wipedNodeName)
 	})
 
-	mustRun(t, "recovery completes and the wiped node reports all tenant shards", func(t *testing.T) {
-		assertNodeRecovered(t, mtClass.Class, wipedNodeName, len(tenants), int64(objsPerTenant))
+	mustRun(t, "recovery completes and the wiped node reports full object counts", func(t *testing.T) {
+		assertNodeRecovered(t, paraClass, wipedNodeName, 1, objCount)
+		assertNodeRecovered(t, mtClass, wipedNodeName, len(tenants), objsPerTenant)
 	})
 }

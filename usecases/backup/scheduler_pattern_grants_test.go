@@ -133,6 +133,8 @@ func TestSchedulerPatternGrants(t *testing.T) {
 		fs.selector.On("Shards", ctx, cls).Return([]string{node}, nil)
 		fs.backend.On("GetObject", ctx, backupID, GlobalBackupFile).Return(nil, backup.ErrNotFound{})
 		fs.backend.On("GetObject", ctx, backupID, BackupFile).Return(nil, backup.ErrNotFound{})
+		fs.backend.On("GetObject", ctx, backupID+"/"+node, BackupFile).
+			Return(marshalMeta(backup.BackupDescriptor{Status: backup.Success}), nil)
 		fs.backend.On("HomeDir", mock.Anything, mock.Anything, mock.Anything).Return("dst/path")
 		fs.backend.On("Initialize", ctx, mock.Anything).Return(nil)
 		fs.backend.On("PutObject", mock.Anything, backupID, GlobalBackupFile, mock.Anything).Return(nil)
@@ -149,6 +151,7 @@ func TestSchedulerPatternGrants(t *testing.T) {
 		if err == nil {
 			require.Eventually(t, func() bool { return s.backupper.lastOp.get().Status == "" },
 				10*time.Second, 10*time.Millisecond, "backup did not finish")
+			assert.Equal(t, backup.Success, fs.backend.globalMetaStatus())
 		}
 		fs.backend.RLock()
 		defer fs.backend.RUnlock()

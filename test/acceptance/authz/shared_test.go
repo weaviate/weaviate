@@ -13,6 +13,8 @@ package authz
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"sync"
@@ -70,20 +72,27 @@ var (
 
 func TestMain(m *testing.M) {
 	code := m.Run()
-	terminateShared(&sharedMu, &sharedAuthz)
-	terminateShared(&sharedClusterMu, &sharedCluster)
+	err := errors.Join(
+		terminateShared(&sharedMu, &sharedAuthz),
+		terminateShared(&sharedClusterMu, &sharedCluster),
+	)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to terminate shared compose: %v\n", err)
+		code = 1
+	}
 	os.Exit(code)
 }
 
-func terminateShared(mu *sync.Mutex, compose **docker.DockerCompose) {
+func terminateShared(mu *sync.Mutex, compose **docker.DockerCompose) error {
 	mu.Lock()
 	c := *compose
 	mu.Unlock()
-	if c != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		_ = c.Terminate(ctx)
-		cancel()
+	if c == nil {
+		return nil
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return c.Terminate(ctx)
 }
 
 // getSharedCompose lazily starts the single-node RBAC container with the

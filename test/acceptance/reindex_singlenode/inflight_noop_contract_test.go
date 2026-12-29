@@ -15,9 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -42,24 +40,8 @@ func TestSingleNode_InFlightConvergentUpsertMustNotReportNoOp(t *testing.T) {
 
 	helper.SetupClient(compose.GetWeaviate().URI())
 	restURI := compose.GetWeaviate().URI()
-	container := compose.GetWeaviate().Container()
 
-	defer func() {
-		if t.Failed() {
-			reader, err := container.Logs(ctx)
-			if err != nil {
-				t.Logf("failed to get container logs: %v", err)
-				return
-			}
-			defer reader.Close()
-			logs, _ := io.ReadAll(reader)
-			lines := strings.Split(string(logs), "\n")
-			if len(lines) > 200 {
-				lines = lines[len(lines)-200:]
-			}
-			t.Logf("=== Container logs (last 200 lines) ===\n%s", strings.Join(lines, "\n"))
-		}
-	}()
+	defer dumpLogsOnFailure(ctx, t, compose.GetWeaviate().Container(), 200)
 
 	const className = "InFlightNoOpContractTest"
 	falseVal := false

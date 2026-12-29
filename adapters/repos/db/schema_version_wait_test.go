@@ -756,14 +756,6 @@ var replicaReads = []struct {
 			return err
 		},
 	},
-	{
-		name: "DigestObjectsInRange",
-		read: func(ctx context.Context, db *DB, shard string, version uint64) error {
-			_, err := db.DigestObjectsInRange(ctx, applyingClass, shard,
-				"00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff", 10, version)
-			return err
-		},
-	},
 }
 
 // TestReplicaReadsWaitForTheSendersClassVersion sends each replica read, with

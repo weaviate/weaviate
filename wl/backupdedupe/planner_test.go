@@ -887,6 +887,8 @@ func TestPlanDesignatedShards(t *testing.T) {
 	})
 
 	t.Run("panic during create falls back and still deletes every class", func(t *testing.T) {
+		// test/run.sh turns panic recovery off, and recovery is what this test needs.
+		t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 		f := newFakeCheckpointer()
 		f.shardReplicas["A1"] = map[string][]string{"s1": {"n1", "n2"}}
 		f.shardReplicas["B1"] = map[string][]string{"t1": {"n1", "n2"}}
@@ -904,6 +906,8 @@ func TestPlanDesignatedShards(t *testing.T) {
 	})
 
 	t.Run("panic during status falls back and still deletes every class", func(t *testing.T) {
+		// test/run.sh turns panic recovery off, and recovery is what this test needs.
+		t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 		f := newFakeCheckpointer()
 		f.shardReplicas["A1"] = map[string][]string{"s1": {"n1", "n2"}}
 		f.shardReplicas["B1"] = map[string][]string{"t1": {"n1", "n2"}}
@@ -920,6 +924,8 @@ func TestPlanDesignatedShards(t *testing.T) {
 	})
 
 	t.Run("panic during one delete still deletes every other class", func(t *testing.T) {
+		// test/run.sh turns panic recovery off, and recovery is what this test needs.
+		t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 		f, classes := newWideFakeCheckpointer(40, 0)
 		f.deletePanic[classes[0]] = true
 		c := newTestPlanner(f)

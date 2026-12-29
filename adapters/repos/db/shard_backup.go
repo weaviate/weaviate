@@ -386,10 +386,7 @@ func (s *Shard) reapplyAsyncReplicationAfterResume(ctx context.Context) {
 		}
 		enabled, config := s.index.asyncReplicationStateForShard(s.name)
 		if !enabled {
-			if !s.hasActiveAsyncReplicationTargetOverrides() {
-				return nil
-			}
-			config = s.index.AsyncReplicationConfig()
+			return nil
 		}
 		return s.enableAsyncReplication(ctx, config)
 	}); err != nil {

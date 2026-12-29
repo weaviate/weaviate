@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"os"
 	"reflect"
 	"runtime"
 	"slices"
@@ -1133,8 +1132,6 @@ func TestSendVectorDimensions(t *testing.T) {
 }
 
 // newObjectCountIndex builds an index whose shards report fixed object counts.
-// The observer checks a shard's directory before reading it, so each shard gets
-// a real one under the index path.
 func newObjectCountIndex(t *testing.T, rootPath, className string, shardCounts map[string]int64) *Index {
 	t.Helper()
 
@@ -1152,7 +1149,6 @@ func newObjectCountIndex(t *testing.T, rootPath, className string, shardCounts m
 	index.allShardsReady.Store(true)
 
 	for name, count := range shardCounts {
-		require.NoError(t, os.MkdirAll(shardPathLSM(index.path(), name), os.ModePerm))
 		shard := NewMockShardLike(t)
 		shard.EXPECT().ObjectCountAsync(mock.Anything).Return(count, nil).Maybe()
 		index.shards.Store(name, shard)

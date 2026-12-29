@@ -116,112 +116,6 @@ func (c *replicationClient) DigestObjects(ctx context.Context,
 	return resp, err
 }
 
-func (c *replicationClient) DigestObjectsInRange(ctx context.Context,
-	host, index, shard string, initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64,
-) ([]types.RepairDigest, error) {
-	body, err := json.Marshal(replica.DigestObjectsInRangeReq{
-		InitialUUID: initialUUID,
-		FinalUUID:   finalUUID,
-		Limit:       limit,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("marshal digest objects in range input: %w", err)
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, c.timeoutUnit*20)
-	defer cancel()
-
-	req, err := newHttpReplicaRequest(
-		ctx, http.MethodPost, host, index, shard,
-		"", "digestsInRange", bytes.NewReader(body), schemaVersion)
-	if err != nil {
-		return nil, fmt.Errorf("create http request: %w", err)
-	}
-
-	req.Header.Set("X-Accept-Response-Encoding", "binary")
-
-	// No per-RPC retry: the async replication scheduler retries the full cycle
-	// on the next tick. Adding retries here would extend the per-shard context
-	// deadline without reducing overall repair latency.
-	res, err := c.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("connect: %w", err)
-	}
-	defer res.Body.Close()
-
-	if res.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(res.Body)
-		if err := asyncNotReadyError(res.StatusCode, b); err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("status code: %v, error: %s", res.StatusCode, b)
-	}
-
-	if res.Header.Get("X-Response-Encoding") == "binary" {
-		return readDigestsInRangeBinaryStream(res.Body, res.ContentLength, limit)
-	}
-
-	// Legacy JSON fallback for older nodes; string IDs are parsed at this edge only.
-	var resp replica.DigestObjectsInRangeResp
-	if err := json.NewDecoder(res.Body).Decode(&resp); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return repairResponsesToDigests(resp.Digests)
-}
-
-// repairResponsesToDigests converts the string-ID JSON wire form into the
-// internal byte-ID digests (legacy-peer fallback paths only).
-func repairResponsesToDigests(responses []types.RepairResponse) ([]types.RepairDigest, error) {
-	digests := make([]types.RepairDigest, len(responses))
-	for i, r := range responses {
-		id, err := uuid.Parse(r.ID)
-		if err != nil {
-			return nil, fmt.Errorf("parse digest uuid %q: %w", r.ID, err)
-		}
-		digests[i] = types.RepairDigest{ID: id, UpdateTime: r.UpdateTime, Deleted: r.Deleted}
-	}
-	return digests, nil
-}
-
-// readDigestsInRangeBinaryStream decodes a fixed-size binary stream produced
-// by writeDigestsInRangeResponse. Each record is
-// replica.DigestObjectsInRangeRecordLength bytes: 16-byte UUID (RFC-4122
-// binary form) + 8-byte UpdateTime (int64 big-endian).
-func readDigestsInRangeBinaryStream(r io.Reader, contentLength int64, maxRecords int) ([]types.RepairDigest, error) {
-	var results []types.RepairDigest
-	if contentLength > 0 {
-		// Content-Length is peer-controlled; never pre-size beyond the request's own bound
-		recordCount := contentLength / int64(replica.DigestObjectsInRangeRecordLength)
-		if recordCount > int64(maxRecords) {
-			recordCount = int64(maxRecords)
-		}
-		// a caller-supplied negative bound must not reach make
-		if recordCount < 0 {
-			recordCount = 0
-		}
-		results = make([]types.RepairDigest, 0, int(recordCount))
-	}
-	var buf [replica.DigestObjectsInRangeRecordLength]byte
-	for {
-		_, err := io.ReadFull(r, buf[:])
-		if stderrors.Is(err, io.EOF) {
-			return results, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read digest in range record: %w", err)
-		}
-		id, err := uuid.FromBytes(buf[:16])
-		if err != nil {
-			return nil, fmt.Errorf("parse uuid from binary record: %w", err)
-		}
-		updateTime := int64(binary.BigEndian.Uint64(buf[16:]))
-		results = append(results, types.RepairDigest{
-			ID:         id,
-			UpdateTime: updateTime,
-		})
-	}
-}
-
 // CompareDigests sends the source's local digests to the target node using a
 // compact binary protocol (CompareDigestsRecordLength bytes per record) and
 // returns the subset that requires source-side action.
@@ -634,7 +528,7 @@ func (c *replicationClient) OverwriteObjects(ctx context.Context,
 		req.Header.Set("X-Request-Encoding", "binary")
 	}
 
-	// No per-RPC retry: the async replication scheduler retries the full cycle on the next tick (matches CompareDigests/DigestObjectsInRange and the gRPC client).
+	// No per-RPC retry: the async replication scheduler retries the full cycle on the next tick (matches CompareDigests and the gRPC client).
 	res, err := c.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)

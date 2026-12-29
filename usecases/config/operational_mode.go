@@ -16,6 +16,7 @@ import (
 	"net/http"
 
 	"github.com/weaviate/weaviate/entities/models"
+	"google.golang.org/grpc/health/grpc_health_v1"
 )
 
 var (
@@ -63,4 +64,10 @@ func IsHTTPRead(method string) bool {
 
 func IsHTTPWrite(method string) bool {
 	return !IsHTTPRead(method)
+}
+
+func IsGPRCHealthCheck(method string) bool {
+	return method == grpc_health_v1.Health_Check_FullMethodName ||
+		method == grpc_health_v1.Health_Watch_FullMethodName ||
+		method == grpc_health_v1.Health_List_FullMethodName
 }

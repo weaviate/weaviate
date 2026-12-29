@@ -222,7 +222,6 @@ var asyncReplicationMethods = map[string]struct{}{
 	pb.ReplicationService_CompareHashTreeRootsMulti_FullMethodName: {},
 	pb.ReplicationService_HashTreeLevel_FullMethodName:             {},
 	pb.ReplicationService_CompareDigests_FullMethodName:            {},
-	pb.ReplicationService_DigestObjectsInRange_FullMethodName:      {},
 	pb.ReplicationService_OverwriteObjects_FullMethodName:          {},
 	pb.ReplicationService_CreateAsyncCheckpoint_FullMethodName:     {},
 	pb.ReplicationService_DeleteAsyncCheckpoint_FullMethodName:     {},

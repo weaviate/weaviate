@@ -47,7 +47,7 @@ func startCluster(t *testing.T, ctx context.Context, env map[string]string) (*do
 func terminator(t *testing.T, compose *docker.DockerCompose) func() {
 	return func() {
 		if err := compose.Terminate(context.Background()); err != nil {
-			t.Logf("failed to terminate testcontainer: %v", err)
+			t.Errorf("failed to terminate testcontainer: %v", err)
 		}
 	}
 }

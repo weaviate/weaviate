@@ -28,7 +28,6 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/grpc/generated/protocol"
 	"github.com/weaviate/weaviate/cluster/replication/copier"
-	"github.com/weaviate/weaviate/cluster/replication/copier/types"
 	"github.com/weaviate/weaviate/usecases/fakes"
 )
 
@@ -124,7 +123,6 @@ func TestDownloadWorkerFileName(t *testing.T) {
 				func(ctx context.Context, addr string) (copier.FileReplicationServiceClient, error) {
 					return mockClient, nil
 				},
-				types.NewMockRemoteIndex(t),
 				fakes.NewFakeClusterState("node1"),
 				1,
 				dataRoot,
@@ -219,7 +217,6 @@ func TestDownloadWorkerAcceptedFileName(t *testing.T) {
 				func(ctx context.Context, addr string) (copier.FileReplicationServiceClient, error) {
 					return mockClient, nil
 				},
-				types.NewMockRemoteIndex(t),
 				fakes.NewFakeClusterState("node1"),
 				1,
 				dataRoot,

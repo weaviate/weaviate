@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/cluster/proto/api"
-	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/backup"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/filters"
@@ -121,15 +120,6 @@ func TestInternalWorkAndBackgroundLoadsDoNotCountAsAccess(t *testing.T) {
 		f.index.getSchema = &schemaReadHook{SchemaGetter: prev, onRead: func() { f.index.shards.Store(f.name, f.lazy) }}
 		t.Cleanup(func() { f.index.getSchema = prev })
 	}
-	override := func(f *unloadFixture) additional.AsyncReplicationTargetNodeOverride {
-		return additional.AsyncReplicationTargetNodeOverride{
-			CollectionID:   f.index.Config.ClassName.String(),
-			ShardID:        f.name,
-			SourceNode:     f.index.Config.NodeName,
-			TargetNode:     "other-node",
-			UpperTimeBound: time.Now().Add(time.Hour).UnixMilli(),
-		}
-	}
 	tests := []struct {
 		name                       string
 		loaded, collecting         bool
@@ -180,20 +170,6 @@ func TestInternalWorkAndBackgroundLoadsDoNotCountAsAccess(t *testing.T) {
 		}},
 		{name: "movement reverts async replication", collecting: true, load: func(t *testing.T, f *unloadFixture) {
 			require.NoError(t, f.index.RevertAsyncReplicationOnShard(testCtx(), f.name))
-		}},
-		{name: "movement adds a target node override", collecting: true, load: func(t *testing.T, f *unloadFixture) {
-			require.NoError(t, f.index.IncomingAddAsyncReplicationTargetNode(testCtx(), f.name, override(f)))
-		}},
-		{name: "movement removes a target node override", collecting: true, load: func(t *testing.T, f *unloadFixture) {
-			require.NoError(t, f.index.IncomingRemoveAsyncReplicationTargetNode(testCtx(), f.name, override(f)))
-		}},
-		{name: "movement removes every target node override", collecting: true, load: func(t *testing.T, f *unloadFixture) {
-			require.NoError(t, f.index.IncomingRemoveAllAsyncReplicationTargetNodes(testCtx(), f.name))
-		}},
-		{name: "copy puts a file", collecting: true, load: func(t *testing.T, f *unloadFixture) {
-			w, err := f.index.IncomingFilePutter(testCtx(), f.name, "copied.tmp")
-			require.NoError(t, err)
-			require.NoError(t, w.Close())
 		}},
 		{name: "write pin initializing an absent shard", wantStamped: true, load: func(t *testing.T, f *unloadFixture) {
 			evict(t, f)

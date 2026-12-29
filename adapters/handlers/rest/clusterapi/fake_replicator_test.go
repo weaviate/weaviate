@@ -102,10 +102,6 @@ func (f *fakeReplicator) DigestObjects(ctx context.Context, class, shardName str
 	return []types.RepairResponse{}, nil
 }
 
-func (f *fakeReplicator) DigestObjectsInRange(ctx context.Context, class, shardName string, initialUUID, finalUUID strfmt.UUID, limit int, _ uint64) (result []types.RepairDigest, err error) {
-	return []types.RepairDigest{}, nil
-}
-
 func (f *fakeReplicator) HashTreeLevel(ctx context.Context, index, shard string, level int, discriminant *hashtree.Bitset) (digests []hashtree.Digest, err error) {
 	return []hashtree.Digest{}, nil
 }

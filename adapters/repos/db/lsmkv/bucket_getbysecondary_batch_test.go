@@ -831,9 +831,8 @@ func TestBucketGetBySecondaryBatchSkipsNilValues(t *testing.T) {
 func TestBucketGetBySecondaryBatchTurnsPanicIntoError(t *testing.T) {
 	// Turning a panic into an error is what is under test, and
 	// DISABLE_RECOVERY_ON_PANIC disables the recover in both the error group and
-	// RunRecovered. test/integration/run.sh exports it as true over
-	// ./adapters/repos/..., and this file carries no build tag, so without the
-	// Setenv the panic takes the package binary down instead of being asserted on.
+	// RunRecovered. test/run.sh exports it as true, so without the Setenv the
+	// panic takes the package binary down instead of being asserted on.
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
 	const numKeys = 2000
