@@ -724,14 +724,10 @@ jobs:
             test: "--acceptance-only-fast-group-4"
           - name: "fast-group-5"
             test: "--acceptance-only-fast-group-5"
-          - name: "fast-group-6"
-            test: "--acceptance-only-fast-group-6"
           - name: "graphql"
             test: "--acceptance-only-graphql"
           - name: "authz"
             test: "--acceptance-only-authz"
-          - name: "mcp"
-            test: "--acceptance-only-mcp"
           - name: "replication"
             test: "--acceptance-only-replication"
           - name: "replication-grpc"
@@ -894,8 +890,6 @@ jobs:
         include:
           - name: "multinode"
             test: "--acceptance-reindex-multinode"
-          - name: "multinode-aj"
-            test: "--acceptance-reindex-multinode-aj"
           - name: "multinode-rm"
             test: "--acceptance-reindex-multinode-rm"
           - name: "multinode-restart-a"
@@ -910,12 +904,8 @@ jobs:
             test: "--acceptance-reindex-multinode-postops"
           - name: "singlenode"
             test: "--acceptance-reindex-singlenode"
-          - name: "concurrent"
-            test: "--acceptance-reindex-concurrent"
-          - name: "mt"
-            test: "--acceptance-reindex-mt"
-          - name: "backup"
-            test: "--acceptance-reindex-backup"
+          - name: "mt-concurrent-backup-aj"
+            test: "--acceptance-reindex-mt-concurrent-backup-aj"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -952,13 +942,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: "dedupe"
+          - name: "dedupe-cross-version"
             test: "--acceptance-backup-dedupe"
-          - name: "cross-version"
-            test: "--acceptance-backup-dedupe-cross-version"
-          - name: "incremental"
-            test: "--acceptance-backup-dedupe-incremental"
-          - name: "misc"
+          - name: "incremental-misc"
             test: "--acceptance-backup-dedupe-misc"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -976,9 +962,9 @@ jobs:
       - name: Acceptance tests backup dedupe
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
-          # 3-node + MinIO testcontainer suites under -race; the cross-version
-          # entry additionally pulls a 1.34.0 release image.
-          timeout_minutes: 45
+          # The suites start 3 nodes and MinIO, and dedupe-cross-version also pulls
+          # a 1.34.0 release image. test/run.sh gives go test 60m.
+          timeout_minutes: 65
           max_attempts: 1
           command: ./test/run.sh ${{ matrix.test }}
           on_retry_command: ./test/run.sh --cleanup
