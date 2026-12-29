@@ -446,6 +446,16 @@ func (d *DockerCompose) StartNode(ctx context.Context, n int) error {
 	return d.StartAt(ctx, idx)
 }
 
+// RestartNode is RestartAt for the weaviate node named weaviate-<n> (0-based
+// name suffix, unlike GetWeaviateNode which is 1-based).
+func (d *DockerCompose) RestartNode(ctx context.Context, n int, timeout *time.Duration) error {
+	idx, err := d.weaviateNodeIndex(n)
+	if err != nil {
+		return err
+	}
+	return d.RestartAt(ctx, idx, timeout)
+}
+
 // ReplaceNodeWithEnv replaces the weaviate node named weaviate-<n> (0-based
 // name suffix, unlike GetWeaviateNode which is 1-based) with a new container,
 // like a Kubernetes rolling update. As at cluster start, the image comes from

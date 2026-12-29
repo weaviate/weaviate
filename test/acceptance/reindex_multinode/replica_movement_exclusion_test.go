@@ -28,14 +28,7 @@ import (
 	"github.com/weaviate/weaviate/test/helper"
 )
 
-func TestMultiNode_ReindexAndReplicaMovementExcludeEachOther(t *testing.T) {
-	ctx := context.Background()
-	compose, cleanup := start3NodeReindexCluster(ctx, t,
-		"USE_INVERTED_SEARCHABLE", "false",
-		"REPLICA_MOVEMENT_ENABLED", "true")
-	defer cleanup()
-	defer dumpContainerLogs(ctx, t, compose)
-
+func testReindexAndReplicaMovementExcludeEachOther(ctx context.Context, t *testing.T, compose *docker.DockerCompose) {
 	// 10,000 objects keep the reindex running past awaitReindexMidFlight and the two refused requests.
 	const totalObjects = 10_000
 	className, copyType := "ExclusiveOps", "COPY"
