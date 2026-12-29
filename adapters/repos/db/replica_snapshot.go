@@ -44,6 +44,9 @@ type replicaSnapshotState struct {
 
 // IncomingProbeShardData reports whether this node holds shard data; hosted means a usable copy answered. ErrShardRecovering means "not usable now".
 func (i *Index) IncomingProbeShardData(ctx context.Context, shardName string) (hasData, hosted bool, err error) {
+	if err := checkShardName(shardName); err != nil {
+		return false, false, fmt.Errorf("incoming probe shard data: %w", err)
+	}
 	if s := i.shards.Load(shardName); s != nil {
 		if rec, ok := s.(*RecoveringShard); ok && rec.IsRecovering() {
 			return false, false, fmt.Errorf("incoming probe shard data for shard %s: %w", shardName, enterrors.ErrShardRecovering)
