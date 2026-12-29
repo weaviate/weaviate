@@ -73,6 +73,23 @@ func TestStoreExecute_AddPropertyCaseVariantsSerialize(t *testing.T) {
 	require.Equal(t, 1, admitted)
 }
 
+// A property add appended for a missing class would apply after a create of the class appended meanwhile, unchecked.
+func TestStoreExecute_AddPropertyOnMissingClassIsNeverAppended(t *testing.T) {
+	srv, _ := newBarrierTestStore(t)
+	st := srv.store
+	_, err := st.Execute(addClassCmd(t, "Other"))
+	require.NoError(t, err)
+
+	sub, err := json.Marshal(&command.AddPropertyRequest{
+		Properties: []*models.Property{{Name: "title", DataType: []string{"text"}}},
+	})
+	require.NoError(t, err)
+	before := st.raft.Load().LastIndex()
+	_, err = st.Execute(&command.ApplyRequest{Type: command.ApplyRequest_TYPE_ADD_PROPERTY, Class: "Missing", SubCommand: sub})
+	require.ErrorIs(t, err, schema.ErrClassNotFound)
+	require.Equal(t, before, st.raft.Load().LastIndex(), "the add was appended")
+}
+
 // An ADD_CLASS committed but not yet applied on the leader must still be visible
 // to the case-variant check of the add that follows it.
 func TestStoreExecute_AddPropertyCaseVariantJudgedAgainstQueuedAddClass(t *testing.T) {

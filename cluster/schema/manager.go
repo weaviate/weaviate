@@ -459,9 +459,9 @@ func (s *SchemaManager) rejectCaseVariantProperties(class string, props []*model
 		}
 		return nil
 	}); err != nil {
-		// A class missing here is left to the apply. Store.Execute's barrier covers a
-		// create of it this leader has started, not one appended after this check.
-		return nil
+		// A class create appended between this check and this add would apply
+		// before it, and could hold a case variant of these names.
+		return fmt.Errorf("%w: %s", ErrClassNotFound, class)
 	}
 
 	incoming := make([]string, 0, len(props))
