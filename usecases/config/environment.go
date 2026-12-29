@@ -1175,6 +1175,8 @@ func FromEnv(config *Config) error {
 	config.DisableObjectIDEndpointsWithoutClass = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_OBJECT_ID_ENDPOINTS_WITHOUT_CLASS")))
 	config.DisableObjectsListWithoutClass = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_OBJECTS_LIST_WITHOUT_CLASS")))
 	config.DisableMultiTargetReferencesWithoutClass = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_MULTI_TARGET_REFERENCES_WITHOUT_CLASS")))
+	config.DisableRoleLookupsWithoutUserType = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_ROLE_LOOKUPS_WITHOUT_USER_TYPE")))
+	config.DisableRoleAssignmentsWithoutUserType = configRuntime.NewDynamicValue(entcfg.Enabled(os.Getenv("DISABLE_ROLE_ASSIGNMENTS_WITHOUT_USER_TYPE")))
 	licenseState, err := resolveLicenseState()
 	if err != nil {
 		return err

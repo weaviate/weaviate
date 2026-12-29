@@ -85,6 +85,8 @@ type WeaviateRuntimeConfig struct {
 	DisableObjectIDEndpointsWithoutClass      *runtime.DynamicValue[bool]             `json:"disable_object_id_endpoints_without_class" yaml:"disable_object_id_endpoints_without_class"`
 	DisableObjectsListWithoutClass            *runtime.DynamicValue[bool]             `json:"disable_objects_list_without_class" yaml:"disable_objects_list_without_class"`
 	DisableMultiTargetReferencesWithoutClass  *runtime.DynamicValue[bool]             `json:"disable_multi_target_references_without_class" yaml:"disable_multi_target_references_without_class"`
+	DisableRoleLookupsWithoutUserType         *runtime.DynamicValue[bool]             `json:"disable_role_lookups_without_user_type" yaml:"disable_role_lookups_without_user_type"`
+	DisableRoleAssignmentsWithoutUserType     *runtime.DynamicValue[bool]             `json:"disable_role_assignments_without_user_type" yaml:"disable_role_assignments_without_user_type"`
 
 	NamespaceCleanupInterval *runtime.DynamicValue[time.Duration] `json:"namespace_cleanup_interval" yaml:"namespace_cleanup_interval"`
 
@@ -512,6 +514,8 @@ func BuildRegisteredRuntimeConfig(cfg *Config) *WeaviateRuntimeConfig {
 	registered.DisableObjectIDEndpointsWithoutClass = cfg.DisableObjectIDEndpointsWithoutClass
 	registered.DisableObjectsListWithoutClass = cfg.DisableObjectsListWithoutClass
 	registered.DisableMultiTargetReferencesWithoutClass = cfg.DisableMultiTargetReferencesWithoutClass
+	registered.DisableRoleLookupsWithoutUserType = cfg.DisableRoleLookupsWithoutUserType
+	registered.DisableRoleAssignmentsWithoutUserType = cfg.DisableRoleAssignmentsWithoutUserType
 
 	if cfg.Authentication.OIDC.Enabled {
 		registered.OIDCIssuer = cfg.Authentication.OIDC.Issuer

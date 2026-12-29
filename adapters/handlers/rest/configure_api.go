@@ -1391,6 +1391,8 @@ func configureAPI(api *operations.WeaviateAPI) http.Handler {
 		appState.ServerConfig.Config.Authentication.OIDC,
 		appState.ServerConfig.Config.Authorization.Rbac,
 		appState.ServerConfig.Config.Namespaces.Enabled,
+		appState.ServerConfig.Config.DisableRoleLookupsWithoutUserType,
+		appState.ServerConfig.Config.DisableRoleAssignmentsWithoutUserType,
 		appState.Metrics,
 		appState.Authorizer,
 		appState.Logger)

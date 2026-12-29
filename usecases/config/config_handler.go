@@ -366,6 +366,14 @@ type Config struct {
 	// with namespaces on. Deleting such a reference still works.
 	DisableMultiTargetReferencesWithoutClass *runtime.DynamicValue[bool] `json:"disable_multi_target_references_without_class" yaml:"disable_multi_target_references_without_class"`
 
+	// DisableRoleLookupsWithoutUserType makes GET /authz/users/{id}/roles and
+	// GET /authz/roles/{id}/users answer 410 Gone, as they do with namespaces on.
+	DisableRoleLookupsWithoutUserType *runtime.DynamicValue[bool] `json:"disable_role_lookups_without_user_type" yaml:"disable_role_lookups_without_user_type"`
+
+	// DisableRoleAssignmentsWithoutUserType makes assigning roles to a user and
+	// revoking them answer 400 without a userType, as with namespaces on.
+	DisableRoleAssignmentsWithoutUserType *runtime.DynamicValue[bool] `json:"disable_role_assignments_without_user_type" yaml:"disable_role_assignments_without_user_type"`
+
 	// Configuration options for the batch streaming logic, e.g. soft memory backpressure.
 	BatchStream BatchStream `json:"batch_stream" yaml:"batch_stream"`
 

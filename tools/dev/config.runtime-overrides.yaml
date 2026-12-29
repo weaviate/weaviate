@@ -17,6 +17,12 @@ inverted_sorter_disabled: false
 # Refuse a beacon without a class on a reference property with several target classes
 # (defaults to the DISABLE_MULTI_TARGET_REFERENCES_WITHOUT_CLASS env var).
 # disable_multi_target_references_without_class: false
+# Answer 410 Gone on GET /authz/users/{id}/roles and GET /authz/roles/{id}/users
+# (defaults to the DISABLE_ROLE_LOOKUPS_WITHOUT_USER_TYPE env var).
+# disable_role_lookups_without_user_type: false
+# Refuse to assign or revoke a user's roles without a userType
+# (defaults to the DISABLE_ROLE_ASSIGNMENTS_WITHOUT_USER_TYPE env var).
+# disable_role_assignments_without_user_type: false
 # for usage module if enabled make sure that usage-gcs or usage-s3 module is enabled
 # usage_scrape_interval: 1s
 

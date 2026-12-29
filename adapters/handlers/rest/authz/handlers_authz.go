@@ -25,6 +25,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
 
 	"github.com/go-openapi/runtime/middleware"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 
 	cerrors "github.com/weaviate/weaviate/adapters/handlers/rest/errors"
@@ -37,6 +38,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rolevisibility"
 	"github.com/weaviate/weaviate/usecases/config"
+	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
@@ -59,6 +61,11 @@ type authZHandlers struct {
 	oidcConfigs       config.OIDC
 	rbacconfig        rbacconf.Config
 	namespacesEnabled bool
+
+	disableRoleLookupsWithoutUserType     *configRuntime.DynamicValue[bool]
+	disableRoleAssignmentsWithoutUserType *configRuntime.DynamicValue[bool]
+	// metricRoleAssignmentsWithoutUserType is nil when monitoring is disabled.
+	metricRoleAssignmentsWithoutUserType prometheus.Counter
 }
 
 type ControllerAndGetUsers interface {
@@ -67,8 +74,14 @@ type ControllerAndGetUsers interface {
 }
 
 func SetupHandlers(api *operations.WeaviateAPI, controller ControllerAndGetUsers, schemaReader schemaUC.SchemaGetter,
-	apiKeysConfigs config.StaticAPIKey, oidcConfigs config.OIDC, rconfig rbacconf.Config, namespacesEnabled bool, metrics *monitoring.PrometheusMetrics, authorizer authorization.Authorizer, logger logrus.FieldLogger,
+	apiKeysConfigs config.StaticAPIKey, oidcConfigs config.OIDC, rconfig rbacconf.Config, namespacesEnabled bool,
+	disableRoleLookupsWithoutUserType, disableRoleAssignmentsWithoutUserType *configRuntime.DynamicValue[bool],
+	metrics *monitoring.PrometheusMetrics, authorizer authorization.Authorizer, logger logrus.FieldLogger,
 ) {
+	roleAssignmentsWithoutUserType, err := newRoleAssignmentsWithoutUserTypeCounter(metrics)
+	if err != nil {
+		logger.Errorf("register role_assignments_without_user_type_requests_total metric: %v", err)
+	}
 	h := &authZHandlers{
 		controller:        controller,
 		authorizer:        authorizer,
@@ -79,6 +92,10 @@ func SetupHandlers(api *operations.WeaviateAPI, controller ControllerAndGetUsers
 		namespacesEnabled: namespacesEnabled,
 		logger:            logger,
 		metrics:           metrics,
+
+		disableRoleLookupsWithoutUserType:     disableRoleLookupsWithoutUserType,
+		disableRoleAssignmentsWithoutUserType: disableRoleAssignmentsWithoutUserType,
+		metricRoleAssignmentsWithoutUserType:  roleAssignmentsWithoutUserType,
 	}
 
 	// rbac role handlers
@@ -832,7 +849,7 @@ func (h *authZHandlers) assignRoleToUser(params authz.AssignRoleToUserParams, pr
 		return authz.NewAssignRoleToUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
-	if err := h.validateUserTypeForNamespaces(params.Body.UserType); err != nil {
+	if err := h.checkUserTypeSet(params.Body.UserType); err != nil {
 		return authz.NewAssignRoleToUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -996,9 +1013,9 @@ func (h *authZHandlers) assignRoleToGroup(params authz.AssignRoleToGroupParams, 
 func (h *authZHandlers) getRolesForUserDeprecated(params authz.GetRolesForUserDeprecatedParams, principal *models.Principal) middleware.Responder {
 	ctx := params.HTTPRequest.Context()
 
-	if h.namespacesEnabled {
+	if h.roleLookupsWithoutUserTypeDisabled() {
 		return authz.NewGetRolesForUserDeprecatedGone().WithPayload(cerrors.ErrPayloadFromSingleErr(principal,
-			errors.New("endpoint is not supported in the current cluster configuration")))
+			errors.New("getting a user's roles without a userType is not supported; use /authz/users/{id}/roles/{userType}")))
 	}
 
 	ownUser := params.ID == principal.Username
@@ -1308,9 +1325,9 @@ func (h *authZHandlers) getGroupsForRole(params authz.GetGroupsForRoleParams, pr
 func (h *authZHandlers) getUsersForRoleDeprecated(params authz.GetUsersForRoleDeprecatedParams, principal *models.Principal) middleware.Responder {
 	ctx := params.HTTPRequest.Context()
 
-	if h.namespacesEnabled {
+	if h.roleLookupsWithoutUserTypeDisabled() {
 		return authz.NewGetUsersForRoleDeprecatedGone().WithPayload(cerrors.ErrPayloadFromSingleErr(principal,
-			errors.New("endpoint is not supported in the current cluster configuration")))
+			errors.New("getting a role's users without their userType is not supported; use /authz/roles/{id}/user-assignments")))
 	}
 
 	if err := validateRoleID(params.ID); err != nil {
@@ -1385,7 +1402,7 @@ func (h *authZHandlers) revokeRoleFromUser(params authz.RevokeRoleFromUserParams
 		return authz.NewRevokeRoleFromUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
-	if err := h.validateUserTypeForNamespaces(params.Body.UserType); err != nil {
+	if err := h.checkUserTypeSet(params.Body.UserType); err != nil {
 		return authz.NewRevokeRoleFromUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
@@ -1724,18 +1741,41 @@ func (h *authZHandlers) validateUserIDForNamespaces(userID string) error {
 	return nil
 }
 
-// validateUserTypeForNamespaces requires an explicit userType on
-// namespace-enabled clusters: the empty-userType fan-out over {db,oidc} could
-// resolve an ambiguous short id to the wrong subject or merge identities.
-// No-op when namespaces are disabled.
-func (h *authZHandlers) validateUserTypeForNamespaces(userType models.UserTypeInput) error {
-	if !h.namespacesEnabled {
+// roleLookupsWithoutUserTypeDisabled reports whether the *Deprecated handlers
+// answer 410 Gone instead of serving the request.
+func (h *authZHandlers) roleLookupsWithoutUserTypeDisabled() bool {
+	return h.namespacesEnabled || h.disableRoleLookupsWithoutUserType.Get()
+}
+
+// checkUserTypeSet counts a request without a userType and refuses it while
+// namespaces are enabled or disableRoleAssignmentsWithoutUserType is set. Such a
+// request changes the db and the oidc user of that name, who can be two people.
+func (h *authZHandlers) checkUserTypeSet(userType models.UserTypeInput) error {
+	if userType != "" {
 		return nil
 	}
-	if userType == "" {
-		return fmt.Errorf("userType is required")
+	if h.metricRoleAssignmentsWithoutUserType != nil {
+		h.metricRoleAssignmentsWithoutUserType.Inc()
+	}
+	if h.namespacesEnabled || h.disableRoleAssignmentsWithoutUserType.Get() {
+		return errors.New("userType is required")
 	}
 	return nil
+}
+
+func newRoleAssignmentsWithoutUserTypeCounter(metrics *monitoring.PrometheusMetrics) (prometheus.Counter, error) {
+	if metrics == nil || metrics.Registerer == nil {
+		return nil, nil
+	}
+	counter, _, err := monitoring.EnsureRegisteredMetric(metrics.Registerer, prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "role_assignments_without_user_type_requests_total",
+		Help: "Number of requests to assign or revoke a user's roles without a userType, which change both the db and the oidc user. " +
+			"Leaving out the userType is deprecated. Requests refused for the missing userType count too.",
+	}))
+	if err != nil {
+		return nil, err
+	}
+	return counter, nil
 }
 
 // resolveAssignableRoles maps caller-supplied role names to their stored form
