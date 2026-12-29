@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	openapierrors "github.com/go-openapi/errors"
 	"github.com/golang-jwt/jwt/v4"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
@@ -35,6 +36,7 @@ import (
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/tap"
 
 	"github.com/weaviate/weaviate/adapters/handlers/grpc/v1/auth"
 	"github.com/weaviate/weaviate/entities/models"
@@ -172,6 +174,46 @@ func TestPreAuthSkipsHealthChecks(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, grpc_health_v1.HealthCheckResponse_SERVING, res.Status)
 }
+
+// The test calls the tap handle and the stream interceptor directly because a
+// gRPC client enforces its deadline itself, which hides the code the server
+// answers with.
+func TestAuthReportsEndedDeadline(t *testing.T) {
+	authHandler := auth.NewHandler(false, func(ctx context.Context, _ string, _ []string) (*models.Principal, error) {
+		<-ctx.Done()
+		return nil, openapierrors.New(http.StatusServiceUnavailable, "timed out waiting for keys")
+	})
+	md := metadata.Pairs("authorization", "Bearer token")
+
+	tests := []struct {
+		name  string
+		check func(ctx context.Context) error
+	}{
+		{name: "tap handle", check: func(ctx context.Context) error {
+			_, err := makeAuthTapHandle(authHandler)(ctx, &tap.Info{FullMethodName: pb.Weaviate_BatchObjects_FullMethodName, Header: md})
+			return err
+		}},
+		{name: "stream interceptor", check: func(ctx context.Context) error {
+			ss := ctxStream{ctx: metadata.NewIncomingContext(ctx, md)}
+			return makeAuthStreamInterceptor(authHandler)(nil, ss, &grpc.StreamServerInfo{}, func(any, grpc.ServerStream) error { return nil })
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			err := tt.check(ctx)
+			require.Equal(t, codes.DeadlineExceeded, status.Code(err), "%v", err)
+		})
+	}
+}
+
+type ctxStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s ctxStream) Context() context.Context { return s.ctx }
 
 type slowAuthSvc struct {
 	pb.UnimplementedWeaviateServer

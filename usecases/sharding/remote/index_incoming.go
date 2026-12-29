@@ -25,7 +25,6 @@ import (
 	"github.com/pkg/errors"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/cluster/replication/changelog"
-	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -37,7 +36,6 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/file"
 	"github.com/weaviate/weaviate/usecases/objects"
-	"github.com/weaviate/weaviate/usecases/replica/hashtree"
 )
 
 type IncomingRepo interface {
@@ -80,21 +78,9 @@ type IndexIncomingRepo interface {
 	IncomingGetShardQueueSize(ctx context.Context, shardName string) (int64, error)
 	IncomingGetShardStatus(ctx context.Context, shardName string) (string, error)
 	IncomingUpdateShardStatus(ctx context.Context, shardName, targetStatus string, schemaVersion uint64) error
-	IncomingOverwriteObjects(ctx context.Context, shard string,
-		vobjects []*objects.VObject) ([]types.RepairResponse, error)
-	IncomingDigestObjects(ctx context.Context, shardName string,
-		ids []strfmt.UUID) (result []types.RepairResponse, err error)
-	IncomingDigestObjectsInRange(ctx context.Context, shardName string,
-		initialUUID, finalUUID strfmt.UUID, limit int) (result []types.RepairDigest, err error)
-	IncomingHashTreeLevel(ctx context.Context, shardName string,
-		level int, discriminant *hashtree.Bitset) (digests []hashtree.Digest, err error)
 	IncomingCountObjects(ctx context.Context, shardName string) (int, error)
 
-	// Scale-Out Replication POC
-	IncomingFilePutter(ctx context.Context, shardName,
-		filePath string) (io.WriteCloser, error)
-	IncomingCreateShard(ctx context.Context, className string, shardName string) error
-	IncomingReinitShard(ctx context.Context, shardName string) error
+	// Replica movement and shard recovery
 	IncomingCreateReplicaSnapshot(ctx context.Context, shardName, opID string) ([]string, error)
 	IncomingProbeShardData(ctx context.Context, shardName string) (hasData, hosted bool, err error)
 	IncomingReleaseReplicaSnapshot(ctx context.Context, opID string) error
@@ -304,61 +290,6 @@ func (rii *IndexIncoming) UpdateShardStatus(ctx context.Context,
 	return index.IncomingUpdateShardStatus(ctx, shardName, targetStatus, schemaVersion)
 }
 
-func (rii *IndexIncoming) FilePutter(ctx context.Context,
-	indexName, shardName, filePath string,
-) (io.WriteCloser, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, errors.Errorf("local index %q not found", indexName)
-	}
-
-	return index.IncomingFilePutter(ctx, shardName, filePath)
-}
-
-func (rii *IndexIncoming) CreateShard(ctx context.Context,
-	indexName, shardName string,
-) error {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return errors.Errorf("local index %q not found", indexName)
-	}
-
-	return index.IncomingCreateShard(ctx, indexName, shardName)
-}
-
-func (rii *IndexIncoming) ReInitShard(ctx context.Context,
-	indexName, shardName string,
-) error {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return errors.Errorf("local index %q not found", indexName)
-	}
-
-	return index.IncomingReinitShard(ctx, shardName)
-}
-
-func (rii *IndexIncoming) OverwriteObjects(ctx context.Context,
-	indexName, shardName string, vobjects []*objects.VObject,
-) ([]types.RepairResponse, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, fmt.Errorf("local index %q not found", indexName)
-	}
-
-	return index.IncomingOverwriteObjects(ctx, shardName, vobjects)
-}
-
-func (rii *IndexIncoming) DigestObjects(ctx context.Context,
-	indexName, shardName string, ids []strfmt.UUID,
-) ([]types.RepairResponse, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, enterrors.NewErrUnprocessable(fmt.Errorf("local index %q not found", indexName))
-	}
-
-	return index.IncomingDigestObjects(ctx, shardName, ids)
-}
-
 func (rii *IndexIncoming) IndexForIncomingWrite(ctx context.Context, indexName string,
 	schemaVersion uint64,
 ) (IndexIncomingRepo, error) {
@@ -372,28 +303,6 @@ func (rii *IndexIncoming) IndexForIncomingWrite(ctx context.Context, indexName s
 	}
 
 	return index, nil
-}
-
-func (rii *IndexIncoming) DigestObjectsInRange(ctx context.Context,
-	indexName, shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
-) ([]types.RepairDigest, error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, fmt.Errorf("local index %q not found", indexName)
-	}
-
-	return index.IncomingDigestObjectsInRange(ctx, shardName, initialUUID, finalUUID, limit)
-}
-
-func (rii *IndexIncoming) HashTreeLevel(ctx context.Context,
-	indexName, shardName string, level int, discriminant *hashtree.Bitset,
-) (digests []hashtree.Digest, err error) {
-	index := rii.repo.GetIndexForIncomingSharding(ctx, schema.ClassName(indexName))
-	if index == nil {
-		return nil, fmt.Errorf("local index %q not found", indexName)
-	}
-
-	return index.IncomingHashTreeLevel(ctx, shardName, level, discriminant)
 }
 
 func (rii *IndexIncoming) CountObjects(ctx context.Context, indexName, shardName string) (int, error) {
