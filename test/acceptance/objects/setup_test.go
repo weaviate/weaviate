@@ -135,7 +135,7 @@ func TestObjects_AsyncIndexing_LoadShard(t *testing.T) {
 			Vector:     []float32{0.0, 0.1},
 		}
 	}
-	helper.CreateObjectsInBatches(t, objects)
+	helper.CreateObjectsBatch(t, objects)
 	// The dynamic index must hold the vectors on disk before the shard is
 	// unloaded, so its segments are read back when the tenant is reactivated.
 	waitForTenantShard(t, className, tenantName, func(c *assert.CollectT, shard *models.NodeShardStatus) {

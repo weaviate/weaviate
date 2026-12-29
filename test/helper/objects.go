@@ -357,15 +357,11 @@ func CreateObjectsBatchWithResponse(t *testing.T, objects []*models.Object) []*m
 	return resp.Payload
 }
 
+// CreateObjectsBatch creates any number of objects. It sends 1000 per request,
+// so that a large import does not run into the client's timeout.
 func CreateObjectsBatch(t *testing.T, objects []*models.Object) {
 	t.Helper()
-	CreateObjectsBatchWithResponse(t, objects)
-}
-
-// CreateObjectsInBatches creates any number of objects. It sends 1000 per
-// request, so that a large import does not run into the client's timeout.
-func CreateObjectsInBatches(t *testing.T, objects []*models.Object) {
-	t.Helper()
+	require.NotEmpty(t, objects, "no objects to create")
 	for chunk := range slices.Chunk(objects, 1000) {
 		for _, res := range CreateObjectsBatchWithResponse(t, chunk) {
 			if res.Result.Errors != nil {

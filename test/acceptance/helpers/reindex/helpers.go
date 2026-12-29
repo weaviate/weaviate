@@ -592,7 +592,7 @@ func ImportObjects(t *testing.T, class string, objects []map[string]interface{})
 	for i, props := range objects {
 		batch[i] = &models.Object{Class: class, Properties: props}
 	}
-	helper.CreateObjectsInBatches(t, batch)
+	helper.CreateObjectsBatch(t, batch)
 }
 
 // WithEnv is the closure-style fixture for the "create class, import N

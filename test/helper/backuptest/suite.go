@@ -927,7 +927,7 @@ func (s *BackupTestSuite) createBooks(t *testing.T, count int) {
 		require.NoError(t, gofakeit.Struct(&b))
 		objects[i] = b.toObject(s.config.ClassName)
 	}
-	helper.CreateObjectsInBatches(t, objects)
+	helper.CreateObjectsBatch(t, objects)
 }
 
 func (s *BackupTestSuite) RunIncrementalTestAndRestore(t *testing.T) {
