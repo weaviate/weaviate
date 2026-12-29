@@ -52,23 +52,7 @@ func TestSingleNode_ReindexSuite(t *testing.T) {
 	restURI := compose.GetWeaviate().URI()
 	container := compose.GetWeaviate().Container()
 
-	// Dump container logs on failure.
-	defer func() {
-		if t.Failed() {
-			reader, err := container.Logs(ctx)
-			if err != nil {
-				t.Logf("failed to get container logs: %v", err)
-				return
-			}
-			defer reader.Close()
-			logs, _ := io.ReadAll(reader)
-			lines := strings.Split(string(logs), "\n")
-			if len(lines) > 200 {
-				lines = lines[len(lines)-200:]
-			}
-			t.Logf("=== Container logs (last 200 lines) ===\n%s", strings.Join(lines, "\n"))
-		}
-	}()
+	defer dumpLogsOnFailure(ctx, t, container, 200)
 
 	// Collect shard names for post-restart filesystem checks.
 	type shardInfo struct {
@@ -244,6 +228,10 @@ func TestSingleNode_ReindexSuite(t *testing.T) {
 
 	// --- Shared restart: verify all deferred finalizations ---
 	t.Run("PostRestartFinalize", func(t *testing.T) {
+		// The matrix below pushes this restart out of the suite's own dump. The
+		// restart logs about 2,000 lines, so 200 would miss the startup.
+		defer dumpLogsOnFailure(ctx, t, container, 3000)
+
 		t.Log("restarting weaviate container for deferred finalize verification")
 		require.NoError(t, compose.StopAt(ctx, 0, nil))
 		require.NoError(t, compose.StartAt(ctx, 0))
@@ -326,6 +314,28 @@ func TestSingleNode_ReindexSuite(t *testing.T) {
 // `reindexhelpers.XYZ`. The helpers below are package-local because they
 // reach into single-node–specific surfaces (LSM directory listing on a
 // known shard, single-node GraphQL paths).
+
+// dumpLogsOnFailure prints the last tail lines of the server log if t has failed.
+func dumpLogsOnFailure(ctx context.Context, t *testing.T, container testcontainers.Container, tail int) {
+	if !t.Failed() {
+		return
+	}
+	// DumpWeaviateLogs would widen the dump back to the first data race report, up
+	// to 6,000 lines, and this suite's server often writes one early.
+	reader, err := container.Logs(ctx)
+	if err != nil {
+		t.Logf("failed to get container logs: %v", err)
+		return
+	}
+	defer reader.Close()
+	logs, err := io.ReadAll(reader)
+	if err != nil {
+		t.Logf("failed to read all container logs: %v", err)
+	}
+	lines := strings.Split(string(logs), "\n")
+	lines = lines[max(0, len(lines)-tail):]
+	t.Logf("=== Container logs (last %d lines) ===\n%s", len(lines), strings.Join(lines, "\n"))
+}
 
 func getFirstShardName(t *testing.T, restURI, collection string) string {
 	t.Helper()
