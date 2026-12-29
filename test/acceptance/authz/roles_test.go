@@ -23,34 +23,18 @@ import (
 
 	"github.com/weaviate/weaviate/client/authz"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
 
 func TestUserWithSimilarBuiltInRoleName(t *testing.T) {
-	customUser := "custom-admin-user"
-	customKey := "custom-key"
-	customAuth := helper.CreateAuth(customKey)
+	customAuth := helper.CreateAuth(sharedPlainPrincipals["custom-admin-user"])
 	testingRole := "testingOwnRole"
 	adminKey := "admin-key"
-	adminUser := "admin-user"
 	adminAuth := helper.CreateAuth(adminKey)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	compose, err := docker.New().WithWeaviate().WithApiKey().WithUserApiKey(adminUser, adminKey).WithUserApiKey(customUser, customKey).
-		WithRBAC().WithRbacRoots(adminUser).Start(ctx)
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %v", err)
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
+	_, down := composeUpShared(t)
+	defer down()
 
 	helper.Client(t).Authz.DeleteRole(
 		authz.NewDeleteRoleParams().WithID(testingRole),
@@ -58,7 +42,7 @@ func TestUserWithSimilarBuiltInRoleName(t *testing.T) {
 	)
 
 	t.Run("Create role with custom user - fail", func(t *testing.T) {
-		_, err = helper.Client(t).Authz.CreateRole(
+		_, err := helper.Client(t).Authz.CreateRole(
 			authz.NewCreateRoleParams().WithBody(&models.Role{
 				Name: &testingRole,
 				Permissions: []*models.Permission{
@@ -1049,23 +1033,10 @@ func TestAuthzRoleFilteredTenantPermissions(t *testing.T) {
 }
 
 func TestRaceConcurrentRoleCreation(t *testing.T) {
-	ctx := context.Background()
-
 	adminKey := "admin-key"
-	adminUser := "admin-user"
 
-	compose, err := docker.New().WithWeaviate().
-		WithApiKey().WithUserApiKey(adminUser, adminKey).
-		WithRBAC().WithRbacRoots(adminUser).
-		Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
+	_, down := composeUpShared(t)
+	defer down()
 
 	for i := 0; i < 10; i++ {
 		var err1, err2 error

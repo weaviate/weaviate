@@ -12,7 +12,6 @@
 package authz
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -20,7 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/test/helper/exporttest"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
@@ -29,33 +27,13 @@ import (
 const s3Bucket = "bucket"
 
 func TestExportRBAC(t *testing.T) {
-	adminUser := "admin-user"
 	adminKey := "admin-key"
 
 	customUser := "custom-user"
 	customKey := "custom-key"
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	compose, err := docker.
-		New().
-		WithWeaviate().
-		WithApiKey().WithUserApiKey(adminUser, adminKey).WithUserApiKey(customUser, customKey).
-		WithRBAC().WithRbacRoots(adminUser).WithDbUsers().
-		WithBackendS3(s3Bucket, "eu-west-1").
-		WithWeaviateEnv("EXPORT_ENABLED", "true").
-		WithWeaviateEnv("EXPORT_DEFAULT_BUCKET", s3Bucket).
-		Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %v", err)
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
+	_, down := composeUpShared(t)
+	defer down()
 
 	backend := "s3"
 	className := "ExportRBACTest"

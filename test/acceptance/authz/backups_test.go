@@ -12,7 +12,6 @@
 package authz
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -22,43 +21,23 @@ import (
 	"github.com/weaviate/weaviate/client/backups"
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/test/helper/sample-schema/articles"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
 
 func TestAuthZBackupsManageJourney(t *testing.T) {
-	adminUser := "admin-user"
 	adminKey := "admin-key"
 
-	viewerUser := "viewer-user"
 	viewerKey := "viewer-key"
 
 	customUser := "custom-user"
 	customKey := "custom-key"
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	compose, err := docker.
-		New().
-		WithWeaviate().
-		WithApiKey().WithUserApiKey(adminUser, adminKey).WithUserApiKey(customUser, customKey).WithUserApiKey(viewerUser, viewerKey).
-		WithRBAC().WithRbacRoots(adminUser).WithRbacViewers(viewerUser).
-		WithBackendFilesystem().
-		Start(ctx)
-	require.Nil(t, err)
-
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %v", err)
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
+	// The backup lists below are exact, so no other test may write to this
+	// container's filesystem backend.
+	_, down := composeUpShared(t)
+	defer down()
 
 	backend := "filesystem"
 	backupID := "backup-1"
@@ -428,7 +407,7 @@ func TestAuthZBackupsManageJourney(t *testing.T) {
 	helper.CreateClassAuth(t, clsA, adminKey)
 	helper.CreateObjectsBatchAuth(t, []*models.Object{objA.Object()}, adminKey)
 
-	_, err = helper.CreateBackupWithBaseAndAuthz(t, helper.DefaultBackupConfig(), clsA.Class, backend, baseBackupID, "", helper.CreateAuth(adminKey))
+	_, err := helper.CreateBackupWithBaseAndAuthz(t, helper.DefaultBackupConfig(), clsA.Class, backend, baseBackupID, "", helper.CreateAuth(adminKey))
 	require.NoError(t, err)
 	helper.ExpectBackupEventuallyCreated(t, baseBackupID, backend, helper.CreateAuth(adminKey))
 
