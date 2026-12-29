@@ -153,6 +153,7 @@ func TestGRPCReplicationClient_CountObjects_ErrorClassification(t *testing.T) {
 
 			require.Error(t, err)
 			assert.ErrorContains(t, err, status.Convert(tt.err).Message(), "the call must reach the server")
+			assert.EqualValues(t, 1, fake.countObjectsCalls.Load(), "the coordinator retries, not the transport")
 			assert.Equal(t, tt.maintenance, errors.Is(err, replica.ErrReplicaMaintenance))
 		})
 	}

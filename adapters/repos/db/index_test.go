@@ -1343,6 +1343,7 @@ func TestIndex_UnloadedShardIsEmpty(t *testing.T) {
 		{name: "no counter, a written WAL", objects: map[string][]byte{"segment-1.wal": {1}}, empty: false},
 		{name: "zero counter, a segment", counter: counter(0), objects: map[string][]byte{"segment-1.db": {1}}, empty: false},
 		{name: "zero counter, a compaction's segment", counter: counter(0), objects: map[string][]byte{"segment-1_2.db.tmp": {1}}, empty: false},
+		{name: "zero counter, sidecar temp files", counter: counter(0), objects: map[string][]byte{"segment-1.cna.tmp": {1}, "segment-1.bloom.tmp": {1}, "segment-1.secondary.0.bloom.tmp": {1}}, empty: true},
 		{name: "zero counter, objects that cannot be listed", counter: counter(0), unlisted: true, empty: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

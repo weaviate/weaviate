@@ -17,11 +17,15 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	lsmtesting "github.com/weaviate/weaviate/adapters/repos/db/lsmkv/testinghelpers"
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	esync "github.com/weaviate/weaviate/entities/sync"
@@ -108,6 +112,69 @@ func TestIncomingProbeShardDataLoadedShard(t *testing.T) {
 				require.True(t, hosted)
 			}
 		})
+	}
+}
+
+// liveObjectsOverUnreadableSegment leaves shard with live objects in the memtable
+// only, over their own flushed tombstones in a segment the exact count cannot
+// read. It returns the keys of the live objects.
+func liveObjectsOverUnreadableSegment(t *testing.T, f *addPropertyLazyFixture, name string, shard *LazyLoadShard, class string) [][]byte {
+	t.Helper()
+	ctx := testCtx()
+	_, _, err := shard.loadIfCold(ctx)
+	require.NoError(t, err)
+	deleted := map[string][]byte{}
+	for range 10 {
+		obj := coldTestObject(class)
+		require.NoError(t, shard.PutObject(ctx, obj))
+		key, err := uuid.MustParse(obj.ID().String()).MarshalBinary()
+		require.NoError(t, err)
+		value, err := shard.Store().Bucket(helpers.ObjectsBucketLSM).Get(key)
+		require.NoError(t, err)
+		deleted[string(key)] = value
+		require.NoError(t, shard.DeleteObject(ctx, obj.ID(), time.Now()))
+	}
+	require.NoError(t, shard.Store().FlushMemtables(ctx))
+	require.NoError(t, shard.Shutdown(ctx))
+	segments, err := filepath.Glob(filepath.Join(shardPathLSM(f.index.path(), name), helpers.ObjectsBucketLSM, "*.db"))
+	require.NoError(t, err)
+	require.Len(t, segments, 1)
+	lsmtesting.CorruptSegmentRootChildPointers(t, segments[0])
+
+	_, _, err = shard.loadIfCold(ctx)
+	require.NoError(t, err)
+	objects := shard.Store().Bucket(helpers.ObjectsBucketLSM)
+	var live [][]byte
+	for key, value := range deleted {
+		live = append(live, []byte(key))
+		require.NoError(t, objects.Put([]byte(key), value, lsmkv.WithSecondaryKey(0, make([]byte, 8))))
+	}
+	_, err = shard.ObjectCount(ctx)
+	require.Error(t, err, "the exact count meets the unreadable segment")
+	disk, err := shard.ObjectCountAsync(ctx)
+	require.NoError(t, err)
+	require.Zero(t, disk, "the disk holds only the tombstones")
+	return live
+}
+
+// When the exact count fails, a live memtable key still proves data. Without one
+// the probe fails: "empty" would let self-recovery create an empty replica.
+func TestIncomingProbeShardDataOverUnreadableSegment(t *testing.T) {
+	const class = "ProbeOverUnreadable"
+	f := newAddPropertyLazyFixture(t, class, singleShardState())
+	for name, shard := range f.coldShards(t) {
+		live := liveObjectsOverUnreadableSegment(t, f, name, shard, class)
+		hasData, hosted, err := f.index.IncomingProbeShardData(testCtx(), name)
+		require.NoError(t, err)
+		require.True(t, hasData)
+		require.True(t, hosted)
+
+		objects := shard.Store().Bucket(helpers.ObjectsBucketLSM)
+		for _, key := range live {
+			require.NoError(t, objects.Delete(key, lsmkv.WithSecondaryKey(0, make([]byte, 8))))
+		}
+		_, _, err = f.index.IncomingProbeShardData(testCtx(), name)
+		require.Error(t, err)
 	}
 }
 

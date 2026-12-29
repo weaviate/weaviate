@@ -24,7 +24,6 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
-	"github.com/weaviate/weaviate/adapters/repos/db/indexcounter"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	shardusage "github.com/weaviate/weaviate/adapters/repos/db/shard_usage"
 	"github.com/weaviate/weaviate/entities/additional"
@@ -119,12 +118,10 @@ func (i *Index) openUnloadedShard(ctx context.Context, class *models.Class, name
 		status:        ShardStatus{Status: storagestate.StatusReady},
 		bitmapBufPool: i.bitmapBufPool,
 	}
-	// the options of a MapCollection bucket depend on the shard version
-	count, err := indexcounter.Read(s.path())
-	if err != nil {
-		return nil, nil, fmt.Errorf("read index counter: %w", err)
-	}
-	if s.versioner, err = newShardVersioner(path.Join(s.path(), "version"), count > 0); err != nil {
+	// The options of a MapCollection bucket depend on the shard version. Callers
+	// skip a shard without data, so a missing version file is a legacy shard's:
+	// the counter can read 0 next to objects after a power loss.
+	if s.versioner, err = newShardVersioner(path.Join(s.path(), "version"), true); err != nil {
 		return nil, nil, fmt.Errorf("init shard versioner: %w", err)
 	}
 
