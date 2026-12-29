@@ -79,6 +79,18 @@ func TestRevokeRoleFromUserSuccess(t *testing.T) {
 			configuredViewers: []string{"testUser"},
 			principal:         &models.Principal{Username: "user1"},
 		},
+		{
+			name: "revoke from an oidc user while OIDC is off",
+			params: authz.RevokeRoleFromUserParams{
+				ID:          "oidc-user",
+				HTTPRequest: req,
+				Body: authz.RevokeRoleFromUserBody{
+					Roles:    []string{"testRole"},
+					UserType: models.UserTypeInputOidc,
+				},
+			},
+			principal: &models.Principal{Username: "user1"},
+		},
 	}
 
 	for _, tt := range tests {

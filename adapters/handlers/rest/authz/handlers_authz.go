@@ -1442,12 +1442,17 @@ func (h *authZHandlers) revokeRoleFromUser(params authz.RevokeRoleFromUserParams
 		return authz.NewRevokeRoleFromUserNotFound().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("one or more of the request roles doesn't exist")))
 	}
 
-	userTypes, err := h.getUserTypesAndValidateExistence(internalID, authentication.AuthType(params.Body.UserType))
-	if err != nil {
-		return authz.NewRevokeRoleFromUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("user exists: %w", err)))
-	}
-	if userTypes == nil {
-		return authz.NewRevokeRoleFromUserNotFound().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("username to revoke role from doesn't exist")))
+	// An oidc user can hold roles while OIDC is off, for example from an assignment
+	// without a userType, so revoking them must not require OIDC to be enabled.
+	userTypes := []authentication.AuthType{authentication.AuthTypeOIDC}
+	if params.Body.UserType != models.UserTypeInputOidc {
+		userTypes, err = h.getUserTypesAndValidateExistence(internalID, authentication.AuthType(params.Body.UserType))
+		if err != nil {
+			return authz.NewRevokeRoleFromUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("user exists: %w", err)))
+		}
+		if userTypes == nil {
+			return authz.NewRevokeRoleFromUserNotFound().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("username to revoke role from doesn't exist")))
+		}
 	}
 	for _, userType := range userTypes {
 		if err := h.controller.RevokeRolesForUser(conv.UserNameWithTypeFromId(internalID, userType), roleNames...); err != nil {
