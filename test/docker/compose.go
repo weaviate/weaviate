@@ -138,7 +138,6 @@ type Compose struct {
 	withWeaviateExposeGRPCPort  bool
 	withWeaviateExposeDebugPort bool
 	withWeaviateTmpfsData       bool
-	withSecondWeaviate          bool
 	withWeaviateCluster         bool
 	withWeaviateClusterSize     int
 
@@ -1114,31 +1113,6 @@ func (d *Compose) Start(ctx context.Context) (*DockerCompose, error) {
 		return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes}, err
 	}
 
-	if d.withSecondWeaviate {
-		image := os.Getenv(envTestWeaviateImage)
-		hostname := SecondWeaviate
-		secondWeaviateSettings := envSettings
-		// Ensure second weaviate doesn't get cluster settings from the first cluster if any.
-		delete(secondWeaviateSettings, "CLUSTER_HOSTNAME")
-		delete(secondWeaviateSettings, "CLUSTER_GOSSIP_BIND_PORT")
-		delete(secondWeaviateSettings, "CLUSTER_DATA_BIND_PORT")
-		delete(secondWeaviateSettings, "CLUSTER_JOIN")
-		for k, v := range d.weaviateEnvs {
-			envSettings[k] = v
-		}
-		delete(secondWeaviateSettings, "RAFT_PORT")
-		delete(secondWeaviateSettings, "RAFT_INTERNAL_PORT")
-		delete(secondWeaviateSettings, "RAFT_JOIN")
-		container, err := startWeaviate(ctx, d.enableModules, envSettings, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, d.withWeaviateTmpfsData, "/v1/.well-known/ready", d.containerFiles(), d.weaviateHostGateway, d.weaviateDataVolumes)
-		if err != nil {
-			return nil, errors.Wrapf(err, "start %s", hostname)
-		}
-		containers = append(containers, container)
-		if err != nil {
-			return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes}, errors.Wrapf(err, "start %s", hostname)
-		}
-	}
-
 	return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes}, nil
 }
 
@@ -1175,7 +1149,12 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 	}
 
 	cs := make([]*DockerContainer, size)
-	image := os.Getenv(envTestWeaviateImage)
+	// The image is built before any node starts, so perAttemptTimeout does not
+	// cover the build.
+	image, err := resolveWeaviateImage(ctx)
+	if err != nil {
+		return nil, err
+	}
 	networkName := settings["network"]
 	// Start already resolves DISABLE_TELEMETRY; default it only if unset.
 	if _, ok := settings["DISABLE_TELEMETRY"]; !ok {

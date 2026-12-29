@@ -1,6 +1,6 @@
 services:
   weaviate-mcp:
-    image: weaviate/test-mcp-server
+    image: ${TEST_WEAVIATE_IMAGE:-weaviate/test-server}
     build:
       context: .
       dockerfile: Dockerfile

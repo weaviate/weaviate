@@ -51,6 +51,7 @@ function main() {
   run_module_except_backup_tests=false
   run_module_except_offload_tests=false
   run_cleanup=false
+  build_test_image=false
   run_acceptance_go_client_named_vectors_single_node=false
   run_acceptance_go_client_named_vectors_cluster=false
   run_acceptance_lsmkv=false
@@ -158,6 +159,7 @@ function main() {
           --acceptance-backup-crafted-archive|-abca) run_all_tests=false; run_acceptance_backup_crafted_archive=true;;
           --benchmark-only|-b) run_all_tests=false; run_benchmark=true;;
           --cleanup) run_all_tests=false; run_cleanup=true;;
+          --build-test-image|-bti) run_all_tests=false; build_test_image=true;;
           --help|-h) printf '%s\n' \
               "Options:"\
               "--unit-only | -u"\
@@ -220,6 +222,7 @@ function main() {
               "--acceptance-backup-dedupe-misc | -abdm"\
               "--acceptance-self-recovery | -asr"\
               "--acceptance-backup-crafted-archive | -abca"\
+              "--build-test-image | -bti"\
               "--only-acceptance-{packageName}"
               "--only-module-{moduleName}"
               "--benchmark-only | -b" \
@@ -329,16 +332,10 @@ function main() {
     # docker-compose-namespaces-test.yml runs its own 3-node cluster, apart from
     # docker-compose-test.yml, because NAMESPACES_ENABLED forces DISABLE_GRAPHQL=true,
     # which the rest of the python suite is not built to assume.
-    echo_green "acceptance — python-namespaces: building weaviate/test-server image..."
-    GIT_REVISION=$(git rev-parse --short HEAD)
-    GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
     docker compose -f docker-compose-namespaces-test.yml down --remove-orphans >/dev/null 2>&1 || true
-    docker compose -f docker-compose-namespaces-test.yml build \
-      --build-arg GIT_REVISION="$GIT_REVISION" \
-      --build-arg GIT_BRANCH="$GIT_BRANCH" \
-      --build-arg EXTRA_BUILD_ARGS="-race"
+    build_weaviate_test_image
     echo_green "acceptance — python-namespaces: starting 3-node cluster..."
-    docker compose -f docker-compose-namespaces-test.yml up -d
+    docker compose -f docker-compose-namespaces-test.yml up --no-build -d
 
     # Poll each node's /v1/.well-known/ready. RAFT bootstrap waits on all
     # three nodes, so give each a generous window.
@@ -415,6 +412,11 @@ function main() {
   if $run_cleanup; then
     echo_green "Cleaning up all running docker containers..."
     docker rm -f $(docker ps -a -q)
+  fi
+
+  if $build_test_image; then
+    unset TEST_WEAVIATE_IMAGE  # if set, the build is skipped
+    build_weaviate_test_image
   fi
 
   if $run_acceptance_lsmkv || $run_acceptance_tests || $run_all_tests; then
@@ -961,8 +963,9 @@ function run_acceptance_only_fast_group() {
 }
 
 # build_weaviate_test_image builds the weaviate/test-server Docker image with
-# race detector enabled. Sets TEST_WEAVIATE_IMAGE so testcontainers reuse it
-# instead of building from source on every test function.
+# race detector enabled. It sets TEST_WEAVIATE_IMAGE so testcontainers reuse it
+# instead of building an image per package.
+# -dwarf=false compiles faster, and the Dockerfile strips debug info anyway.
 function build_weaviate_test_image() {
   if [[ -n "${TEST_WEAVIATE_IMAGE:-}" ]]; then
     return  # already built or provided externally
@@ -973,7 +976,7 @@ function build_weaviate_test_image() {
   docker compose -f docker-compose-test.yml build \
     --build-arg GIT_REVISION="$GIT_REVISION" \
     --build-arg GIT_BRANCH="$GIT_BRANCH" \
-    --build-arg EXTRA_BUILD_ARGS="-race" \
+    --build-arg EXTRA_BUILD_ARGS="-race -gcflags=all=-dwarf=false" \
     weaviate
   export TEST_WEAVIATE_IMAGE=weaviate/test-server
 }
@@ -1458,7 +1461,7 @@ function run_acceptance_only_authz() {
 }
 
 function run_acceptance_only_mcp() {
-  export TEST_WEAVIATE_IMAGE=weaviate/test-server
+  build_weaviate_test_image
   for pkg in $(go list ./.../ | grep 'test/acceptance/mcp'); do
     if ! go test -timeout=15m -count 1 -race "$pkg"; then
       echo "Test for $pkg failed" >&2
@@ -1498,9 +1501,8 @@ function run_acceptance_replication_tests() {
 }
 
 function run_acceptance_async_replication_tests() {
-  # Build once up front and reuse via TEST_WEAVIATE_IMAGE; otherwise each package
-  # below rebuilds the image through testcontainers and the second package can
-  # exceed the container-start deadline in CI.
+  # Build once up front. Some packages below run only weaviate/test-server, and
+  # the others would build their own image without the race detector.
   # CI runs the two groups as separate jobs: group 1 is the packages listed
   # here, group 2 is everything else, so a new package runs in group 2.
   local base='test/acceptance/replication/async_replication'
@@ -1522,8 +1524,9 @@ function run_acceptance_async_replication_tests() {
 }
 
 function run_acceptance_objects() {
+  build_weaviate_test_image
   for pkg in $(go list ./.../ | grep 'test/acceptance/objects'); do
-    if ! go test -count 1 -race -v "$pkg"; then
+    if ! go test -timeout=20m -count 1 -race -v "$pkg"; then
       echo "Test for $pkg failed" >&2
       return 1
     fi
@@ -1531,10 +1534,11 @@ function run_acceptance_objects() {
 }
 
 function run_acceptance_only_tests() {
+  build_weaviate_test_image
   package=${only_acceptance_value//--only-acceptance-/}
   echo_green "Running acceptance tests for $package..."
   for pkg in $(go list ./.../ | grep 'test/acceptance/'${package}); do
-    if ! go test -v -count 1 -race "$pkg"; then
+    if ! go test -timeout=20m -v -count 1 -race "$pkg"; then
       echo "Test for $pkg failed" >&2
       return 1
     fi

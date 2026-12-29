@@ -34,6 +34,12 @@ var/weaviate/
 .idea
 .vscode/
 
+# Local tool state
+.claude/
+.codegraph/
+.venv/
+.mypy_cache/
+
 # Local files
 _local
 

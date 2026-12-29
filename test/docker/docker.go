@@ -21,7 +21,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -450,8 +449,7 @@ func (d *DockerCompose) StartNode(ctx context.Context, n int) error {
 // ReplaceNodeWithEnv replaces the weaviate node named weaviate-<n> (0-based
 // name suffix, unlike GetWeaviateNode which is 1-based) with a new container,
 // like a Kubernetes rolling update. As at cluster start, the image comes from
-// TEST_WEAVIATE_IMAGE. If that variable is unset, the image is rebuilt from
-// the Dockerfile. The new container gets the old env with set applied on
+// resolveWeaviateImage. The new container gets the old env with set applied on
 // top. It keeps the old hostname, IP, and data volume, so the node keeps its
 // data and Raft identity. The cluster must be built with
 // WithWeaviateDataVolumes. Files and the host gateway are not carried over.
@@ -464,6 +462,10 @@ func (d *DockerCompose) ReplaceNodeWithEnv(ctx context.Context, n int, set map[s
 		return err
 	}
 	old := d.containers[idx]
+	image, err := resolveWeaviateImage(ctx)
+	if err != nil {
+		return fmt.Errorf("ReplaceNodeWithEnv[%s]: %w", old.name, err)
+	}
 	if err := d.StopAt(ctx, idx, nil); err != nil {
 		return fmt.Errorf("ReplaceNodeWithEnv[%s]: stop: %w", old.name, err)
 	}
@@ -483,7 +485,7 @@ func (d *DockerCompose) ReplaceNodeWithEnv(ctx context.Context, n int, set map[s
 	_, hasDebug := old.endpoints[DEBUG]
 	// Modules are not passed: the cloned env already carries ENABLE_MODULES.
 	c, err := startWeaviate(ctx, nil /* enableModules */, env,
-		d.network.Name, d.netOctet, os.Getenv(envTestWeaviateImage), old.name, hasGRPC, hasDebug,
+		d.network.Name, d.netOctet, image, old.name, hasGRPC, hasDebug,
 		false /* tmpfsData */, "/v1/.well-known/ready" /* wellKnownEndpoint */, nil /* files */, false /* hostGateway */, true /* dataVolume */)
 	if err != nil {
 		return fmt.Errorf("ReplaceNodeWithEnv[%s]: %w", old.name, err)
@@ -569,10 +571,6 @@ func (d *DockerCompose) GetAzurite() *DockerContainer {
 
 func (d *DockerCompose) GetWeaviate() *DockerContainer {
 	return d.getContainerByName(Weaviate0)
-}
-
-func (d *DockerCompose) GetSecondWeaviate() *DockerContainer {
-	return d.getContainerByName(SecondWeaviate)
 }
 
 func (d *DockerCompose) GetWeaviateNode2() *DockerContainer {

@@ -682,9 +682,49 @@ jobs:
           META_APIKEY: ${{ secrets.META_APIKEY }}
           TYPESAFEAI_APIKEY: ${{ secrets.TYPESAFEAI_APIKEY }}
         run: ./test/run.sh ${{ matrix.test }}
+  Build-Test-Image:
+    name: build test image
+    # Every job that runs weaviate/test-server waits for this one, so it gets 16 premium cores to compile faster.
+    runs-on: ubicloud-premium-16-ubuntu-2404
+    if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Login to Docker Hub
+        if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        uses: ./.github/actions/docker-login-oidc
+        with:
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
+      - name: Build image
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
+        with:
+          timeout_minutes: 10
+          max_attempts: 2
+          command: ./test/run.sh --build-test-image
+      - name: Save image to a file
+        shell: bash  # sets pipefail, so a failed docker save fails the step
+        run: docker save weaviate/test-server | zstd -T0 > /tmp/weaviate-test-image.tar.zst
+      # The load-test-image action reads the cache first, then the artifact.
+      - name: Cache image
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: /tmp/weaviate-test-image.tar.zst
+          key: weaviate-test-image-${{ github.run_id }}
+      - name: Upload image artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: weaviate-test-image
+          path: /tmp/weaviate-test-image.tar.zst
+          compression-level: 0  # already compressed
+          retention-days: 30  # GitHub allows re-runs for 30 days
   Acceptance-Tests:
     name: acceptance (${{ matrix.name }})
     runs-on: ubicloud-standard-4
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -750,6 +790,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests
         env:
           REPLICATION_GRPC_ENABLED: ${{ matrix.grpc_replication || '' }}
@@ -757,6 +799,7 @@ jobs:
   Acceptance-Tests-4-cores:
     name: acceptance large (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -793,6 +836,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Determine retry max_attempts value
         env:
           MATRIX_TEST: ${{ matrix.name }}
@@ -823,6 +868,7 @@ jobs:
   Acceptance-With-License-Tests:
     name: acceptance with license (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     # Forks and Dependabot cannot read WEAVIATE_LICENSE_KEY.
     if: ${{ (github.event_name != 'push' || github.ref_type != 'branch') && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
     permissions:
@@ -846,6 +892,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests with license
         timeout-minutes: 45
         env:
@@ -854,6 +902,7 @@ jobs:
   Acceptance-Reindex-Tests:
     name: reindex (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -897,6 +946,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests reindex
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
@@ -911,6 +962,7 @@ jobs:
   Acceptance-Backup-Dedupe-Tests:
     name: backup-dedupe (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -938,6 +990,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests backup dedupe
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
@@ -950,6 +1004,7 @@ jobs:
   Acceptance-DropVectorIndex-Tests:
     name: drop-vector-index (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -975,6 +1030,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests drop-vector-index
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
