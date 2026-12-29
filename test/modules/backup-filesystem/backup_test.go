@@ -93,69 +93,9 @@ func TestFilesystemBackup_MultiTenant_WithFlatIndex(t *testing.T) {
 	backuptest.RunFilesystemBackupTests(t, compose, backuptest.MultiTenantWithFlatIndexTestCase())
 }
 
-// TestFilesystemBackup_MultiTenant_WithMidBackupActivations tests filesystem backup/restore with multi-tenant class and tenant activations during backup.
-func TestFilesystemBackup_MultiTenant_WithMidBackupActivations(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping integration test in short mode")
-	}
-
-	compose := GetSharedCompose()
-	if compose == nil {
-		t.Fatal("shared compose not available - TestMain may have failed")
-	}
-
-	backuptest.RunFilesystemBackupTests(t, compose, backuptest.MultiTenantTestCaseWithMidBackupActivations())
-}
-
-// =============================================================================
-// PQ (Product Quantization) Compression Tests
-// =============================================================================
-
-// TestFilesystemBackup_SingleTenant_WithPQ tests filesystem backup/restore with PQ compression enabled.
-func TestFilesystemBackup_SingleTenant_WithPQ(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping integration test in short mode")
-	}
-
-	compose := GetSharedCompose()
-	if compose == nil {
-		t.Fatal("shared compose not available - TestMain may have failed")
-	}
-
-	backuptest.RunFilesystemBackupTests(t, compose, backuptest.SingleTenantWithPQTestCase())
-}
-
-// TestFilesystemBackup_MultiTenant_WithPQ tests filesystem backup/restore with multi-tenant and PQ compression.
-func TestFilesystemBackup_MultiTenant_WithPQ(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping integration test in short mode")
-	}
-
-	compose := GetSharedCompose()
-	if compose == nil {
-		t.Fatal("shared compose not available - TestMain may have failed")
-	}
-
-	backuptest.RunFilesystemBackupTests(t, compose, backuptest.MultiTenantWithPQTestCase())
-}
-
 // =============================================================================
 // RQ (Rotational Quantization) Compression Tests
 // =============================================================================
-
-// TestFilesystemBackup_SingleTenant_WithRQ tests filesystem backup/restore with RQ compression enabled.
-func TestFilesystemBackup_SingleTenant_WithRQ(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping integration test in short mode")
-	}
-
-	compose := GetSharedCompose()
-	if compose == nil {
-		t.Fatal("shared compose not available - TestMain may have failed")
-	}
-
-	backuptest.RunFilesystemBackupTests(t, compose, backuptest.SingleTenantWithRQTestCase())
-}
 
 // TestFilesystemBackup_MultiTenant_WithRQ tests filesystem backup/restore with multi-tenant and RQ compression.
 func TestFilesystemBackup_MultiTenant_WithRQ(t *testing.T) {

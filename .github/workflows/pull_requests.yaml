@@ -409,22 +409,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: "backup-azure"
-            test: "--only-module-backup-azure"
-          - name: "backup-filesystem"
-            test: "--only-module-backup-filesystem"
-          - name: "backup-gcs"
-            test: "--only-module-backup-gcs"
-          - name: "backup-s3"
-            test: "--only-module-backup-s3"
-          - name: "export-filesystem"
-            test: "--only-module-export-filesystem"
-          - name: "export-s3"
-            test: "--only-module-export-s3"
+          - name: "backup-export-model2vec"
+            test: "--acceptance-modules-backup-export-model2vec"
+            timeout_minutes: 30
           - name: "offload-s3"
             test: "--only-module-offload-s3"
-          - name: "text2vec-model2vec"
-            test: "--only-module-text2vec-model2vec"
+            timeout_minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -436,19 +426,10 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
-      - name: Determine timeout for test
-        env:
-          MATRIX_TEST: ${{ matrix.name }}
-        run: |
-          if [[ "$MATRIX_TEST" == "offload-s3" ]]; then
-            echo "test_timeout_minutes=45" >> $GITHUB_ENV
-          else
-            echo "test_timeout_minutes=15" >> $GITHUB_ENV
-          fi
       - name: Acceptance tests (modules)
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
-          timeout_minutes: ${{ env.test_timeout_minutes }}
+          timeout_minutes: ${{ matrix.timeout_minutes }}
           max_attempts: 2
           command: ./test/run.sh ${{ matrix.test }}
           on_retry_command: ./test/run.sh --cleanup
@@ -682,9 +663,49 @@ jobs:
           META_APIKEY: ${{ secrets.META_APIKEY }}
           TYPESAFEAI_APIKEY: ${{ secrets.TYPESAFEAI_APIKEY }}
         run: ./test/run.sh ${{ matrix.test }}
+  Build-Test-Image:
+    name: build test image
+    # Every job that runs weaviate/test-server waits for this one, so it gets 16 premium cores to compile faster.
+    runs-on: ubicloud-premium-16-ubuntu-2404
+    if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Login to Docker Hub
+        if: ${{ !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
+        uses: ./.github/actions/docker-login-oidc
+        with:
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
+      - name: Build image
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
+        with:
+          timeout_minutes: 10
+          max_attempts: 2
+          command: ./test/run.sh --build-test-image
+      - name: Save image to a file
+        shell: bash  # sets pipefail, so a failed docker save fails the step
+        run: docker save weaviate/test-server | zstd -T0 > /tmp/weaviate-test-image.tar.zst
+      # The load-test-image action reads the cache first, then the artifact.
+      - name: Cache image
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: /tmp/weaviate-test-image.tar.zst
+          key: weaviate-test-image-${{ github.run_id }}
+      - name: Upload image artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: weaviate-test-image
+          path: /tmp/weaviate-test-image.tar.zst
+          compression-level: 0  # already compressed
+          retention-days: 30  # GitHub allows re-runs for 30 days
   Acceptance-Tests:
     name: acceptance (${{ matrix.name }})
     runs-on: ubicloud-standard-4
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -703,14 +724,10 @@ jobs:
             test: "--acceptance-only-fast-group-4"
           - name: "fast-group-5"
             test: "--acceptance-only-fast-group-5"
-          - name: "fast-group-6"
-            test: "--acceptance-only-fast-group-6"
           - name: "graphql"
             test: "--acceptance-only-graphql"
           - name: "authz"
             test: "--acceptance-only-authz"
-          - name: "mcp"
-            test: "--acceptance-only-mcp"
           - name: "replication"
             test: "--acceptance-only-replication"
           - name: "replication-grpc"
@@ -750,6 +767,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests
         env:
           REPLICATION_GRPC_ENABLED: ${{ matrix.grpc_replication || '' }}
@@ -757,6 +776,7 @@ jobs:
   Acceptance-Tests-4-cores:
     name: acceptance large (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -793,6 +813,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Determine retry max_attempts value
         env:
           MATRIX_TEST: ${{ matrix.name }}
@@ -823,6 +845,7 @@ jobs:
   Acceptance-With-License-Tests:
     name: acceptance with license (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     # Forks and Dependabot cannot read WEAVIATE_LICENSE_KEY.
     if: ${{ (github.event_name != 'push' || github.ref_type != 'branch') && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
     permissions:
@@ -846,6 +869,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests with license
         timeout-minutes: 45
         env:
@@ -854,6 +879,7 @@ jobs:
   Acceptance-Reindex-Tests:
     name: reindex (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -864,8 +890,6 @@ jobs:
         include:
           - name: "multinode"
             test: "--acceptance-reindex-multinode"
-          - name: "multinode-aj"
-            test: "--acceptance-reindex-multinode-aj"
           - name: "multinode-rm"
             test: "--acceptance-reindex-multinode-rm"
           - name: "multinode-restart-a"
@@ -880,12 +904,8 @@ jobs:
             test: "--acceptance-reindex-multinode-postops"
           - name: "singlenode"
             test: "--acceptance-reindex-singlenode"
-          - name: "concurrent"
-            test: "--acceptance-reindex-concurrent"
-          - name: "mt"
-            test: "--acceptance-reindex-mt"
-          - name: "backup"
-            test: "--acceptance-reindex-backup"
+          - name: "mt-concurrent-backup-aj"
+            test: "--acceptance-reindex-mt-concurrent-backup-aj"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -897,6 +917,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests reindex
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
@@ -911,6 +933,7 @@ jobs:
   Acceptance-Backup-Dedupe-Tests:
     name: backup-dedupe (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -919,13 +942,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: "dedupe"
+          - name: "dedupe-cross-version"
             test: "--acceptance-backup-dedupe"
-          - name: "cross-version"
-            test: "--acceptance-backup-dedupe-cross-version"
-          - name: "incremental"
-            test: "--acceptance-backup-dedupe-incremental"
-          - name: "misc"
+          - name: "incremental-misc"
             test: "--acceptance-backup-dedupe-misc"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -938,18 +957,21 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests backup dedupe
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
-          # 3-node + MinIO testcontainer suites under -race; the cross-version
-          # entry additionally pulls a 1.34.0 release image.
-          timeout_minutes: 45
+          # The suites start 3 nodes and MinIO, and dedupe-cross-version also pulls
+          # a 1.34.0 release image. test/run.sh gives go test 60m.
+          timeout_minutes: 65
           max_attempts: 1
           command: ./test/run.sh ${{ matrix.test }}
           on_retry_command: ./test/run.sh --cleanup
   Acceptance-DropVectorIndex-Tests:
     name: drop-vector-index (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -975,6 +997,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests drop-vector-index
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:

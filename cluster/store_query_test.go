@@ -26,7 +26,6 @@ import (
 	"github.com/weaviate/weaviate/cluster/types"
 	"github.com/weaviate/weaviate/entities/dbuser"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
-	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey/keys"
 	"github.com/weaviate/weaviate/usecases/cluster/mocks"
 	"github.com/weaviate/weaviate/usecases/fakes"
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
@@ -42,10 +41,8 @@ func newDynUserQueryStore(t *testing.T) (*Store, string, string) {
 	dynUser, err := apikey.NewDBUser(t.TempDir(), false, logger, nsController)
 	require.NoError(t, err)
 
-	const userID = "seeded-user"
-	_, hash, identifier, err := keys.CreateApiKeyAndHash()
-	require.NoError(t, err)
-	require.NoError(t, dynUser.CreateUser(userID, hash, identifier, "", "", time.Now(), time.Time{}))
+	const userID, identifier = "seeded-user", "seeded-identifier"
+	require.NoError(t, dynUser.CreateUser(userID, "hash", identifier, "", "", time.Now(), time.Time{}))
 
 	cfg := Config{
 		WorkDir:                t.TempDir(),
