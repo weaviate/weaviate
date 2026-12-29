@@ -78,12 +78,16 @@ func setupSharedCluster(ctx context.Context) (*docker.DockerCompose, error) {
 	// unchanged-file detection via size+mtime, and on monotonic pre-compression size
 	// growth) are not perturbed by background segment rewrites.
 	//
+	// BACKUP_MIN_CHUNK_SIZE is the size from which an incremental backup reuses an
+	// unchanged file. At the 1MB default it would copy the smaller ones again.
+	//
 	// ASYNC_INDEXING is required by the dynamic index, which only upgrades to hnsw
 	// off the async queue. ASYNC_INDEXING_STALE_TIMEOUT keeps a partially filled
 	// queue chunk from sitting unindexed for the default interval.
 	compose, err := docker.New().
 		WithBackendFilesystem().
 		WithText2VecModel2Vec().
+		WithWeaviateEnv("BACKUP_MIN_CHUNK_SIZE", "1024").
 		WithWeaviateEnv("PERSISTENCE_LSM_MAX_SEGMENT_SIZE", "1024").
 		WithWeaviateEnv("ASYNC_INDEXING", "true").
 		WithWeaviateEnv("ASYNC_INDEXING_STALE_TIMEOUT", "1s").
