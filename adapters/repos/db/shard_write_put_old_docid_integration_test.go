@@ -359,6 +359,71 @@ func TestShard_PutObject_BrokenIndexDoesNotAffectOthers(t *testing.T) {
 	}
 }
 
+// The row is gone and a retry finds nothing to delete, so an index that fails
+// must not keep the delete from reaching the others, on disk.
+func TestShard_DeleteObject_BrokenIndexDoesNotAffectOthers(t *testing.T) {
+	for _, op := range []string{"delete", "flush"} {
+		t.Run(op, func(t *testing.T) {
+			ctx := testCtx()
+			s := oldDocIDTestShard(t, false)
+			var obj *storobj.Object
+			for range 2 {
+				obj = oldDocIDTestObject()
+				require.NoError(t, s.PutObject(ctx, obj))
+			}
+			queue, ok := s.GetVectorIndexQueue("a")
+			require.True(t, ok)
+			index := queue.vectorIndex
+			queue.ResetWith(&brokenIndex{VectorIndex: index, op: op})
+			defer queue.ResetWith(index)
+
+			require.ErrorIs(t, s.DeleteObject(ctx, obj.ID(), time.Now()), errBrokenIndex)
+
+			for _, log := range []string{vectorLogDir("b"), vectorLogDir(""), geoLogDir} {
+				assert.Contains(t, hnswStateAfterCrash(t, s, log).Tombstones, obj.DocID, log)
+			}
+		})
+	}
+}
+
+// closingIndex closes the store while the old doc ID is being deleted, so that
+// the WAL write after the deletes fails.
+type closingIndex struct {
+	VectorIndex
+	store *lsmkv.Store
+}
+
+func (i *closingIndex) Delete(ids ...uint64) error {
+	return errors.Join(i.VectorIndex.Delete(ids...), i.store.Shutdown(testCtx()))
+}
+
+// The row is on disk, so the deletes must get there even if the store's buckets
+// can't be written: a retry no longer knows the old doc ID.
+func TestShard_OldDocIDDelete_FailingWAL(t *testing.T) {
+	ctx := testCtx()
+	s := oldDocIDTestShard(t, false)
+	var prev *storobj.Object
+	for range 2 {
+		prev = oldDocIDTestObject()
+		require.NoError(t, s.PutObject(ctx, prev))
+	}
+	queue, ok := s.GetVectorIndexQueue("a")
+	require.True(t, ok)
+	index := queue.vectorIndex
+	queue.ResetWith(&closingIndex{VectorIndex: index, store: s.store})
+	defer queue.ResetWith(index)
+
+	next := oldDocIDTestObject()
+	next.Object.ID = prev.ID()
+	next.Vectors["a"] = []float32{1, 2, 4}
+	require.ErrorIs(t, s.PutObject(ctx, next), lsmkv.ErrAlreadyClosed)
+
+	require.Equal(t, next.DocID, rowDocIDAfterCrash(t, s, prev.ID()))
+	for _, log := range []string{vectorLogDir("a"), vectorLogDir("b"), vectorLogDir(""), geoLogDir} {
+		assert.Contains(t, hnswStateAfterCrash(t, s, log).Tombstones, prev.DocID, log)
+	}
+}
+
 // With async indexing the write must leave its operations in the queues on
 // disk, in an order that removes the old doc ID and keeps the new one.
 func TestShard_OldDocIDDelete_AsyncIndexing(t *testing.T) {

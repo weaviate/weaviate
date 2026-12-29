@@ -129,15 +129,18 @@ func (s *Shard) persistRowThenDeleteOldDocID(status objectInsertStatus, class *m
 	if !status.docIDChanged {
 		return nil
 	}
+	return s.deleteDocIDFromIndexes(status.oldDocID, class)
+}
 
+// deleteDocIDFromIndexes deletes docID from the vector and geo indexes and
+// flushes them. It attempts every step: a retry no longer knows the doc ID.
+func (s *Shard) deleteDocIDFromIndexes(docID uint64, class *models.Class) error {
 	deleteErr := s.forEachIndexQueue(class, func(name string, queue *VectorIndexQueue) error {
-		return errors.Wrapf(queue.Delete(status.oldDocID), "delete doc id %d from index %q", status.oldDocID, name)
+		return errors.Wrapf(queue.Delete(docID), "delete doc id %d from index %q", docID, name)
 	})
 	// some vector indexes keep their deletes in the store's buckets
-	if err := s.store.WriteWALs(); err != nil {
-		return stderrors.Join(deleteErr, errors.Wrap(err, "flush all buffered WALs"))
-	}
-	return stderrors.Join(deleteErr, s.flushIndexQueues(class))
+	walErr := errors.Wrap(s.store.WriteWALs(), "flush all buffered WALs")
+	return stderrors.Join(deleteErr, walErr, s.flushIndexQueues(class))
 }
 
 func (s *Shard) flushIndexQueues(class *models.Class) error {

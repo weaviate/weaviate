@@ -16,6 +16,7 @@ package db
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -510,6 +511,38 @@ func TestInitGeoPropQueueFailureIsRetryable(t *testing.T) {
 	idx, queue := geoIndexAndQueue(t, s, "location")
 	require.NotNil(t, idx)
 	require.NotNil(t, queue, "the retry must produce the queue the first attempt failed on")
+}
+
+// A write only flushes, and deletes old doc IDs from, geo indexes that have a
+// queue, so an index must never be visible without one.
+func TestInitGeoPropPublishesIndexWithQueue(t *testing.T) {
+	ctx := context.Background()
+	s := testGeoPropShard(t, ctx)
+
+	done := make(chan error, 1)
+	enterrors.GoWrapper(func() {
+		var err error
+		for i := 0; i < 20 && err == nil; i++ {
+			err = s.initGeoProp(geoProp(fmt.Sprintf("office%d", i)))
+		}
+		done <- err
+	}, s.index.logger)
+
+	for {
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+			return
+		default:
+		}
+		s.propertyIndicesLock.RLock()
+		indexes, queues := len(s.propertyIndices), len(s.geoQueues)
+		s.propertyIndicesLock.RUnlock()
+		if indexes != queues {
+			require.NoError(t, <-done)
+			t.Fatalf("%d geo indexes but %d queues", indexes, queues)
+		}
+	}
 }
 
 // TestInitGeoPropConcurrent pins that racing callers build one index between
