@@ -191,6 +191,7 @@ func TestUnfilteredCount_FromLengthIndex(t *testing.T) {
 		aggs                []aggregation.Aggregator
 		indexPropertyLength bool
 		skipIndexOf         map[int]bool
+		failCount           bool
 		wantIndex           bool
 	}{
 		{name: "text[]", dt: schema.DataTypeTextArray, aggs: countOnly, indexPropertyLength: true, wantIndex: true},
@@ -216,11 +217,15 @@ func TestUnfilteredCount_FromLengthIndex(t *testing.T) {
 			name: "objects missing from the index", dt: schema.DataTypeTextArray, aggs: countOnly,
 			indexPropertyLength: true, skipIndexOf: map[int]bool{3: true, 7: true},
 		},
+		{name: "count fails", dt: schema.DataTypeTextArray, aggs: countOnly, indexPropertyLength: true, failCount: true},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newLengthTestStore(t, ctx, tc.skipIndexOf)
+			if tc.failCount {
+				failObjectCount(t, ctx, store)
+			}
 			prop := aggregation.ParamProperty{Name: schema.PropertyName(lengthTestProps[tc.dt]), Aggregators: tc.aggs}
 			aggregate := func(indexPropertyLength bool) (aggregation.Property, float64) {
 				before := openedReplaceCursors(t)
@@ -256,11 +261,9 @@ func TestUnfilteredCount_FromLengthIndex(t *testing.T) {
 	}
 }
 
-// The count only checks the length index, so a count a lower segment cannot
-// answer falls back to reading the objects instead of failing the aggregation.
-func TestUnfilteredCount_FromLengthIndexWhenCountFails(t *testing.T) {
-	ctx := context.Background()
-	store := newLengthTestStore(t, ctx, nil)
+// failObjectCount makes the exact count of the objects fail; they stay readable by cursor.
+func failObjectCount(t *testing.T, ctx context.Context, store *lsmkv.Store) {
+	t.Helper()
 	objects := store.Bucket(helpers.ObjectsBucketLSM)
 	key := []byte(uuid.NewSHA1(uuid.Nil, []byte("0")).String())
 	value, err := objects.Get(key)
@@ -282,26 +285,6 @@ func TestUnfilteredCount_FromLengthIndexWhenCountFails(t *testing.T) {
 	require.NoError(t, objects.Put(key, value, lsmkv.WithSecondaryKey(0, make([]byte, 8))))
 	_, err = objects.Count(ctx)
 	require.Error(t, err, "the count must meet the corrupt segment")
-
-	prop := aggregation.ParamProperty{
-		Name:        schema.PropertyName(lengthTestProps[schema.DataTypeTextArray]),
-		Aggregators: []aggregation.Aggregator{aggregation.CountAggregator, aggregation.TypeAggregator},
-	}
-	logger, _ := test.NewNullLogger()
-	ua := unfilteredAggregator{Aggregator: &Aggregator{
-		store:     store,
-		logger:    logger,
-		getSchema: lengthTestSchema(t, true),
-		params: aggregation.Params{
-			ClassName:  lengthTestClass,
-			Properties: []aggregation.ParamProperty{prop},
-		},
-	}}
-	before := openedReplaceCursors(t)
-	got, err := ua.properties(ctx)
-	require.NoError(t, err)
-	require.Positive(t, openedReplaceCursors(t)-before, "the objects must be read")
-	require.Equal(t, lengthTestCount(schema.DataTypeTextArray), lengthTestCountOf(t, got[prop.Name.String()]))
 }
 
 func lengthTestCount(dt schema.DataType) int {

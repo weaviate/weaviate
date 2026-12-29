@@ -69,10 +69,9 @@ func (i *Index) IncomingProbeShardData(ctx context.Context, shardName string) (h
 	if err == nil {
 		return count > 0, true, nil
 	}
-	// The disk count misses the memtable, so only objects on disk answer for a failed exact count.
-	if diskCount, diskErr := shard.ObjectCountAsync(ctx); diskErr == nil && diskCount > 0 {
+	if objectCountUpperBound(shard.Store()) > 0 {
 		i.logger.WithField("shard", shardName).
-			Warnf("incoming probe shard data: exact object count failed, the disk holds objects: %v", err)
+			Warnf("incoming probe shard data: exact object count failed, answering that the shard holds data: %v", err)
 		return true, true, nil
 	}
 	return false, false, fmt.Errorf("incoming probe shard data object count %s: %w", shardName, err)

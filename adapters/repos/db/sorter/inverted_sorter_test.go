@@ -711,7 +711,7 @@ func TestLSMSorterSortInvertedFallsBackWhenIndexIsGone(t *testing.T) {
 // segment cannot answer an exact count.
 func TestLSMSorterSortsAllWhenCountFails(t *testing.T) {
 	ctx := context.Background()
-	_, store := newCandidateTestSorter(t)
+	s, store := newCandidateTestSorter(t)
 	rows := sortRows(20, groupedRow(3))
 	for _, r := range rows {
 		putSortRow(t, store, r)
@@ -727,12 +727,11 @@ func TestLSMSorterSortsAllWhenCountFails(t *testing.T) {
 	require.NoError(t, store.CreateOrLoadBucket(ctx, helpers.ObjectsBucketLSM, lsmkv.WithStrategy(lsmkv.StrategyReplace),
 		lsmkv.WithSecondaryIndices(1), lsmkv.WithCalcCountNetAdditions(true)))
 	putSortRow(t, store, rows[0])
-	_, err = store.Bucket(helpers.ObjectsBucketLSM).Count(ctx)
+	s.bucket = store.Bucket(helpers.ObjectsBucketLSM)
+	_, err = s.bucket.Count(ctx)
 	require.Error(t, err, "the count must meet the corrupt segment")
 
-	s, err := NewLSMSorter(store, func(string) *models.Class { return dummyClass() }, "DummyClass", nil)
-	require.NoError(t, err)
-	sorted, err := s.(*lsmSorter).sortAllByObjects(ctx, 5, sort1("number", "asc"))
+	sorted, err := s.sortAllByObjects(ctx, 5, sort1("number", "asc"))
 	require.NoError(t, err)
 	require.Len(t, sorted, 5)
 }

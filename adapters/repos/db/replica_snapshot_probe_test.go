@@ -14,7 +14,6 @@ package db
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -116,51 +115,10 @@ func TestIncomingProbeShardDataLoadedShard(t *testing.T) {
 	}
 }
 
-// The probe only asks whether the shard holds data, so objects on disk answer
-// for an exact count the disk cannot give. No objects on disk prove nothing,
-// as the disk count misses the memtable: the probe fails rather than answer
-// empty, which would let self-recovery create an empty replica.
-func TestIncomingProbeShardDataCountError(t *testing.T) {
-	cases := []struct {
-		name      string
-		diskCount int64
-		diskErr   error
-		wantData  bool
-		wantErr   string
-	}{
-		{name: "disk holds objects", diskCount: 3, wantData: true},
-		{name: "disk holds none", wantErr: "segment cannot answer"},
-		{name: "disk count below zero", diskCount: -1, wantErr: "segment cannot answer"},
-		{name: "disk count fails too", diskErr: errors.New("disk count failed"), wantErr: "segment cannot answer"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			idx := newTestIndexForRecovery(t, &fakeSelfRecoveryOrch{})
-			idx.closingCtx = context.Background()
-			idx.shardCreateLocks = esync.NewKeyRWLocker()
-			shard := NewMockShardLike(t)
-			shard.EXPECT().preventShutdown().Return(func() {}, nil)
-			shard.EXPECT().ObjectCount(mock.Anything).Return(0, errors.New("segment cannot answer"))
-			shard.EXPECT().ObjectCountAsync(mock.Anything).Return(tc.diskCount, tc.diskErr)
-			idx.shards.Store("S", shard)
-
-			hasData, hosted, err := idx.IncomingProbeShardData(context.Background(), "S")
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-			} else {
-				require.NoError(t, err)
-			}
-			require.Equal(t, tc.wantData, hasData)
-			require.Equal(t, tc.wantErr == "", hosted)
-		})
-	}
-}
-
-// liveObjectsOverUnreadableSegment leaves shard loaded with objects re-inserted
-// over their own flushed tombstones, in the memtable only, above a segment the
-// exact count cannot read: of several keys, all but the segment's root key make
-// a lookup descend its damaged tree. It returns how many objects are live.
-func liveObjectsOverUnreadableSegment(t *testing.T, f *addPropertyLazyFixture, name string, shard *LazyLoadShard, class string) int {
+// liveObjectsOverUnreadableSegment leaves shard with live objects in the memtable
+// only, over their own flushed tombstones in a segment the exact count cannot
+// read. It returns the keys of the live objects.
+func liveObjectsOverUnreadableSegment(t *testing.T, f *addPropertyLazyFixture, name string, shard *LazyLoadShard, class string) [][]byte {
 	t.Helper()
 	ctx := testCtx()
 	_, _, err := shard.loadIfCold(ctx)
@@ -186,7 +144,9 @@ func liveObjectsOverUnreadableSegment(t *testing.T, f *addPropertyLazyFixture, n
 	_, _, err = shard.loadIfCold(ctx)
 	require.NoError(t, err)
 	objects := shard.Store().Bucket(helpers.ObjectsBucketLSM)
+	var live [][]byte
 	for key, value := range deleted {
+		live = append(live, []byte(key))
 		require.NoError(t, objects.Put([]byte(key), value, lsmkv.WithSecondaryKey(0, make([]byte, 8))))
 	}
 	_, err = shard.ObjectCount(ctx)
@@ -194,21 +154,27 @@ func liveObjectsOverUnreadableSegment(t *testing.T, f *addPropertyLazyFixture, n
 	disk, err := shard.ObjectCountAsync(ctx)
 	require.NoError(t, err)
 	require.Zero(t, disk, "the disk holds only the tombstones")
-	return len(deleted)
+	return live
 }
 
-// With objects in the memtable only, the disk count reads 0 while the shard
-// holds data, so an exact count that fails must not make the probe answer empty.
-func TestIncomingProbeShardDataLiveObjectOverUnreadableSegment(t *testing.T) {
-	const class = "ProbeLiveOverUnreadable"
+// When the exact count fails, a live memtable key still proves data. Without one
+// the probe fails: "empty" would let self-recovery create an empty replica.
+func TestIncomingProbeShardDataOverUnreadableSegment(t *testing.T) {
+	const class = "ProbeOverUnreadable"
 	f := newAddPropertyLazyFixture(t, class, singleShardState())
 	for name, shard := range f.coldShards(t) {
-		liveObjectsOverUnreadableSegment(t, f, name, shard, class)
-
+		live := liveObjectsOverUnreadableSegment(t, f, name, shard, class)
 		hasData, hosted, err := f.index.IncomingProbeShardData(testCtx(), name)
+		require.NoError(t, err)
+		require.True(t, hasData)
+		require.True(t, hosted)
+
+		objects := shard.Store().Bucket(helpers.ObjectsBucketLSM)
+		for _, key := range live {
+			require.NoError(t, objects.Delete(key, lsmkv.WithSecondaryKey(0, make([]byte, 8))))
+		}
+		_, _, err = f.index.IncomingProbeShardData(testCtx(), name)
 		require.Error(t, err)
-		require.False(t, hasData)
-		require.False(t, hosted)
 	}
 }
 

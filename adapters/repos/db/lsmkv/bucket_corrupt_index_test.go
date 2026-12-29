@@ -311,62 +311,33 @@ func TestBucketCountOverCorruptLowerSegmentErrors(t *testing.T) {
 	ctx := context.Background()
 	logger, _ := test.NewNullLogger()
 
-	writes := []struct {
-		name  string
-		write func(t *testing.T, b *Bucket, key []byte)
-	}{
-		{
-			name: "puts over it",
-			write: func(t *testing.T, b *Bucket, key []byte) {
-				require.NoError(t, b.Put(key, []byte("v2")))
-			},
-		},
-		{
-			name: "deletes over it",
-			write: func(t *testing.T, b *Bucket, key []byte) {
-				require.NoError(t, b.Delete(key))
-			},
-		},
+	writes := map[string]func(b *Bucket, key []byte) error{
+		"puts":    func(b *Bucket, key []byte) error { return b.Put(key, []byte("v2")) },
+		"deletes": func(b *Bucket, key []byte) error { return b.Delete(key) },
 	}
-	// parked is how many of the 16 writes sit in a memtable that is flushing
-	memtables := []struct {
-		name   string
-		parked int
-	}{
-		{name: "active", parked: 0},
-		{name: "flushing", parked: 16},
-		{name: "active over flushing", parked: 8},
-	}
-
 	for _, lazy := range []bool{false, true} {
-		for _, w := range writes {
-			for _, m := range memtables {
-				t.Run(fmt.Sprintf("lazy=%t/%s/%s", lazy, w.name, m.name), func(t *testing.T) {
-					open := func(dir string) *Bucket {
+		for name, write := range writes {
+			// flushing is how many of the 16 writes sit in the flushing memtable
+			for _, flushing := range []int{0, 8, 16} {
+				t.Run(fmt.Sprintf("lazy=%t/%s/flushing=%d", lazy, name, flushing), func(t *testing.T) {
+					dir := t.TempDir()
+					open := func() *Bucket {
 						return openCorruptTestBucket(t, ctx, dir, logger, WithStrategy(StrategyReplace),
 							WithCalcCountNetAdditions(true), WithLazySegmentLoading(lazy))
 					}
-					dir := t.TempDir()
-					keys := make([][]byte, 16)
-					b := open(dir)
-					for i := range keys {
-						keys[i] = []byte(fmt.Sprintf("key-%03d", i))
-						require.NoError(t, b.Put(keys[i], []byte("v1")))
+					b := open()
+					for i := range 16 {
+						require.NoError(t, b.Put(fmt.Appendf(nil, "key-%03d", i), []byte("v1")))
 					}
 					require.NoError(t, b.FlushAndSwitch())
 					require.NoError(t, b.Shutdown(ctx))
-
 					corruptRootChildPointers(t, dir)
 
-					b = open(dir)
-					t.Cleanup(func() {
-						shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-						defer cancel()
-						require.NoError(t, b.Shutdown(shutdownCtx))
-					})
-					for i, key := range keys {
-						w.write(t, b, key)
-						if i+1 == m.parked {
+					b = open()
+					t.Cleanup(func() { require.NoError(t, b.Shutdown(ctx)) })
+					for i := range 16 {
+						require.NoError(t, write(b, fmt.Appendf(nil, "key-%03d", i)))
+						if i+1 == flushing {
 							parkFlush(t, b)
 						}
 					}
