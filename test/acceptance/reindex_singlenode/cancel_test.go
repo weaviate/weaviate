@@ -57,15 +57,14 @@ func testCancelReindex(t *testing.T, restURI string) {
 	// Bulk-create enough objects that enable-filterable on `score` takes
 	// at least a few hundred ms — gives us a window to cancel reliably.
 	const n = 3000
-	for i := 0; i < n; i++ {
-		require.NoError(t, helper.CreateObject(t, &models.Object{
-			Class: className,
-			Properties: map[string]interface{}{
-				"name":  fmt.Sprintf("name_%d", i),
-				"score": i,
-			},
-		}))
+	objects := make([]map[string]interface{}, n)
+	for i := range objects {
+		objects[i] = map[string]interface{}{
+			"name":  fmt.Sprintf("name_%d", i),
+			"score": i,
+		}
 	}
+	reindexhelpers.ImportObjects(t, className, objects)
 
 	t.Run("CancelWhenNoTaskInFlight", func(t *testing.T) {
 		// score has no in-flight reindex task; cancel is idempotent and

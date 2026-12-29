@@ -115,7 +115,7 @@ func TestMultiNode_CrossReplicaPrepBarrier(t *testing.T) {
 	for i := 0; i < 600; i++ {
 		docs = append(docs, testDocuments[i%len(testDocuments)])
 	}
-	importObjects(t, restURI, className, docs)
+	batchImport(t, restURI, className, docs, len(docs))
 
 	// Baseline: BM25 query for a known-distinct word should return
 	// the same hits on every node (the import used

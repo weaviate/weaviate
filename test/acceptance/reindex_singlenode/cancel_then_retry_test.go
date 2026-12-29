@@ -85,12 +85,11 @@ func testCancelThenRetrySearchable(t *testing.T, restURI string) {
 	// Bulk-create the corpus. Each object has the same searchable token
 	// ("retryfox") plus a unique salt so we can later count post-migration
 	// hits.
-	for i := 0; i < cancelObjectCount; i++ {
-		require.NoError(t, helper.CreateObject(t, &models.Object{
-			Class:      class,
-			Properties: map[string]interface{}{"body": fmt.Sprintf("retryfox doc_%d", i)},
-		}))
+	objects := make([]map[string]interface{}, cancelObjectCount)
+	for i := range objects {
+		objects[i] = map[string]interface{}{"body": fmt.Sprintf("retryfox doc_%d", i)}
 	}
+	reindexhelpers.ImportObjects(t, class, objects)
 
 	requestBody := `{"tokenization":"word"}`
 
@@ -123,12 +122,11 @@ func testCancelThenRetryFilterable(t *testing.T, restURI string) {
 
 	// Every object shares the same name token so we can assert exact match
 	// count post-migration.
-	for i := 0; i < cancelObjectCount; i++ {
-		require.NoError(t, helper.CreateObject(t, &models.Object{
-			Class:      class,
-			Properties: map[string]interface{}{"name": "shared_name"},
-		}))
+	objects := make([]map[string]interface{}, cancelObjectCount)
+	for i := range objects {
+		objects[i] = map[string]interface{}{"name": "shared_name"}
 	}
+	reindexhelpers.ImportObjects(t, class, objects)
 
 	requestBody := `{}`
 
@@ -159,16 +157,15 @@ func testCancelThenRetryRangeable(t *testing.T, restURI string) {
 
 	// Half the corpus has score=10, half has score=100. Range LessThan(50)
 	// must match exactly half post-migration.
-	for i := 0; i < cancelObjectCount; i++ {
+	objects := make([]map[string]interface{}, cancelObjectCount)
+	for i := range objects {
 		score := 10
 		if i%2 == 0 {
 			score = 100
 		}
-		require.NoError(t, helper.CreateObject(t, &models.Object{
-			Class:      class,
-			Properties: map[string]interface{}{"score": score},
-		}))
+		objects[i] = map[string]interface{}{"score": score}
 	}
+	reindexhelpers.ImportObjects(t, class, objects)
 
 	requestBody := `{}`
 

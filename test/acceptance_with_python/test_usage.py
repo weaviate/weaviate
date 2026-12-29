@@ -235,6 +235,7 @@ def test_usage_mt(
     collection.tenants.create(["tenant" + str(i) for i in range(num_tenants)])
     for i in range(num_tenants):
         obj_count = tenant_objects_count(i)
+        objects = []
         for j in range(obj_count):
             if vector_config is not None:
                 vector = {}
@@ -248,9 +249,9 @@ def test_usage_mt(
                     vector = [j * 0.01] * vector_length
                 else:
                     vector = None
-            collection.with_tenant("tenant" + str(i)).data.insert(
-                {"name": fake.text()}, vector=vector
-            )
+            objects.append(wvc.data.DataObject(properties={"name": fake.text()}, vector=vector))
+        result = collection.with_tenant("tenant" + str(i)).data.insert_many(objects)
+        assert not result.has_errors, result.errors
 
     # test usage for HOT tenants
     tenants = ["tenant" + str(i) for i in range(num_tenants)]
