@@ -1,8 +1,10 @@
 # Acceptance test images
 
-Testcontainer-based tests (`test/docker`) take the Weaviate image from `TEST_WEAVIATE_IMAGE`. When it
-is unset, they build the image from the repository's `Dockerfile` for every container they start. A
-package with many test functions (e.g. `reindex_multinode`) therefore rebuilds the image many times,
+Testcontainer-based tests (`test/docker`), and the servers that `test/run.sh` starts with docker compose,
+run the Weaviate image named in `TEST_WEAVIATE_IMAGE`. When it is unset, `test/run.sh` builds the image
+once. Tests started with plain `go test`, or with `test/run.sh --only-acceptance-<package>` or
+`--acceptance-only-objects`, build it from the repository's `Dockerfile` for every container they start.
+A package with many test functions (e.g. `reindex_multinode`) therefore rebuilds the image many times,
 wasting disk and time, and can exceed startup timeouts.
 
 ## Running tests locally
@@ -10,7 +12,7 @@ wasting disk and time, and can exceed startup timeouts.
 Build the image once, then point the tests at it:
 
 ```bash
-docker compose -f docker-compose-test.yml build weaviate
+TEST_WEAVIATE_IMAGE=weaviate/test-server docker compose -f docker-compose-test.yml build weaviate
 TEST_WEAVIATE_IMAGE=weaviate/test-server go test -count 1 -race -timeout 20m ./test/acceptance/reindex_multinode/...
 ```
 
@@ -36,3 +38,16 @@ function run_acceptance_my_new_tests() {
   run_aof_group "my-tests" test/acceptance/my_tests
 }
 ```
+
+In CI, the `Build-Test-Image` job of `.github/workflows/pull_requests.yaml` builds that image once per
+run. A job that runs the function must wait for it and load the image, which sets `TEST_WEAVIATE_IMAGE`:
+
+```yaml
+    needs: Build-Test-Image
+    steps:
+      # after checkout
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
+```
+
+Without these lines the job still passes, but spends two to three minutes building its own image.

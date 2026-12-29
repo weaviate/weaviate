@@ -50,6 +50,7 @@ function main() {
   run_module_except_backup_tests=false
   run_module_except_offload_tests=false
   run_cleanup=false
+  build_test_image=false
   run_acceptance_go_client_named_vectors_single_node=false
   run_acceptance_go_client_named_vectors_cluster=false
   run_acceptance_lsmkv=false
@@ -157,6 +158,7 @@ function main() {
           --acceptance-backup-crafted-archive|-abca) run_all_tests=false; run_acceptance_backup_crafted_archive=true;;
           --benchmark-only|-b) run_all_tests=false; run_benchmark=true;;
           --cleanup) run_all_tests=false; run_cleanup=true;;
+          --build-test-image|-bti) run_all_tests=false; build_test_image=true;;
           --help|-h) printf '%s\n' \
               "Options:"\
               "--unit-only | -u"\
@@ -218,6 +220,7 @@ function main() {
               "--acceptance-backup-dedupe-misc | -abdm"\
               "--acceptance-self-recovery | -asr"\
               "--acceptance-backup-crafted-archive | -abca"\
+              "--build-test-image | -bti"\
               "--only-acceptance-{packageName}"
               "--only-module-{moduleName}"
               "--benchmark-only | -b" \
@@ -327,16 +330,10 @@ function main() {
     # docker-compose-namespaces-test.yml runs its own 3-node cluster, apart from
     # docker-compose-test.yml, because NAMESPACES_ENABLED forces DISABLE_GRAPHQL=true,
     # which the rest of the python suite is not built to assume.
-    echo_green "acceptance — python-namespaces: building weaviate/test-server image..."
-    GIT_REVISION=$(git rev-parse --short HEAD)
-    GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
     docker compose -f docker-compose-namespaces-test.yml down --remove-orphans >/dev/null 2>&1 || true
-    docker compose -f docker-compose-namespaces-test.yml build \
-      --build-arg GIT_REVISION="$GIT_REVISION" \
-      --build-arg GIT_BRANCH="$GIT_BRANCH" \
-      --build-arg EXTRA_BUILD_ARGS="-race"
+    build_weaviate_test_image
     echo_green "acceptance — python-namespaces: starting 3-node cluster..."
-    docker compose -f docker-compose-namespaces-test.yml up -d
+    docker compose -f docker-compose-namespaces-test.yml up --no-build -d
 
     # Poll each node's /v1/.well-known/ready. RAFT bootstrap waits on all
     # three nodes, so give each a generous window.
@@ -396,6 +393,11 @@ function main() {
   if $run_cleanup; then
     echo_green "Cleaning up all running docker containers..."
     docker rm -f $(docker ps -a -q)
+  fi
+
+  if $build_test_image; then
+    unset TEST_WEAVIATE_IMAGE  # if set, the build is skipped
+    build_weaviate_test_image
   fi
 
   if $run_acceptance_lsmkv || $run_acceptance_tests || $run_all_tests; then
@@ -1470,7 +1472,7 @@ function run_acceptance_only_authz() {
 }
 
 function run_acceptance_only_mcp() {
-  export TEST_WEAVIATE_IMAGE=weaviate/test-server
+  build_weaviate_test_image
   for pkg in $(go list ./.../ | grep 'test/acceptance/mcp'); do
     if ! go test -timeout=15m -count 1 -race "$pkg"; then
       echo "Test for $pkg failed" >&2
