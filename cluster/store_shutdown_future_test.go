@@ -437,3 +437,29 @@ func awaitRaftState(rn *raft.Raft, want raft.RaftState) {
 		runtime.Gosched()
 	}
 }
+
+func TestStoreOpen_OneNodeRecoveryAcceptsWrites(t *testing.T) {
+	ctx := context.Background()
+	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) { c.Replication.MaximumFactor = 1 })
+	m.indexer.On("Open", mock.Anything).Return(nil)
+	m.indexer.On("Close", mock.Anything).Return(nil)
+	m.indexer.On("TriggerSchemaUpdateCallbacks").Return().Maybe()
+	m.indexer.On("AddClass", mock.Anything).Return(nil)
+	m.parser.On("ParseClass", mock.Anything).Return(nil)
+	m.replicationFSM.EXPECT().HasActiveReplicationForCollection(mock.Anything).Return(false).Maybe()
+	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
+	require.NoError(t, srv.Open(ctx, m.indexer))
+	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
+	awaitRaftState(srv.store.raft.Load(), raft.Leader)
+	_, err := srv.AddClass(ctx, &models.Class{Class: "BeforeRecovery"}, oneShardState())
+	require.NoError(t, err)
+	require.NoError(t, srv.Close(ctx))
+
+	srv.store.cfg.EnableOneNodeRecovery = true
+	srv.store.cfg.ForceOneNodeRecovery = true
+	require.NoError(t, srv.Open(ctx, m.indexer))
+	t.Cleanup(func() { require.NoError(t, srv.Close(ctx)) })
+	awaitRaftState(srv.store.raft.Load(), raft.Leader)
+	_, err = srv.AddClass(ctx, &models.Class{Class: "AfterRecovery"}, oneShardState())
+	require.NoError(t, err)
+}
