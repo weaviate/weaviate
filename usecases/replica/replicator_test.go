@@ -552,7 +552,8 @@ func TestReplicatorDeleteObjects(t *testing.T) {
 			resp1 := replica.SimpleResponse{}
 			var wg sync.WaitGroup
 			client.On("DeleteObjects", mock.Anything, nodes[0], cls, shard, anyVal, docIDs, anyVal, false, uint64(123)).Return(resp1, nil)
-			client.On("DeleteObjects", mock.Anything, nodes[1], cls, shard, anyVal, docIDs, anyVal, false, uint64(123)).Return(resp1, errAny)
+			wg.Add(1)
+			client.On("DeleteObjects", mock.Anything, nodes[1], cls, shard, anyVal, docIDs, anyVal, false, uint64(123)).Return(resp1, errAny).RunFn = func(mock.Arguments) { wg.Done() }
 			wg.Add(1)
 			client.On("Commit", ctx, nodes[0], cls, shard, anyVal, anyVal).Return(nil).RunFn = func(args mock.Arguments) {
 				defer wg.Done()
