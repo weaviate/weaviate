@@ -715,10 +715,11 @@ func (c *grpcReplicationClient) CountObjects(ctx context.Context, host, index, s
 	ctx, cancel := context.WithTimeout(ctx, QUERY_TIMEOUT_VALUE*time.Second)
 	defer cancel()
 
+	// No transport retries, matching REST: the read coordinator does the retrying.
 	resp, err := client.CountObjects(ctx, &protocol.CountObjectsRequest{
 		Index: index,
 		Shard: shard,
-	})
+	}, grpc_retry.Disable())
 	if err != nil {
 		if nrErr := asyncNotReadyGRPCError(err); nrErr != nil {
 			return 0, nrErr

@@ -793,6 +793,9 @@ func TestCountApproximate(t *testing.T) {
 		count, err := b.Count(ctx)
 		require.NoError(t, err)
 		require.Equal(t, want, count)
+		bound, err := b.CountUpperBound()
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, bound, want)
 	}
 
 	putKeys := func(t *testing.T, b *Bucket, n int) {

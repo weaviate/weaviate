@@ -87,7 +87,8 @@ type fakeGRPCReplicationServer struct {
 	// readSchemaVersion holds the schema_version of the last FetchObject, FetchObjects and DigestObjects.
 	readSchemaVersion atomic.Uint64
 
-	countObjectsErr error
+	countObjectsErr   error
+	countObjectsCalls atomic.Int32
 
 	compareRootsMultiErr     error
 	compareRootsMultiHandler func(*pb.CompareHashTreeRootsMultiRequest) (*pb.CompareHashTreeRootsMultiResponse, error)
@@ -291,6 +292,7 @@ func (f *fakeGRPCReplicationServer) DigestObjects(_ context.Context, req *pb.Dig
 }
 
 func (f *fakeGRPCReplicationServer) CountObjects(context.Context, *pb.CountObjectsRequest) (*pb.CountObjectsResponse, error) {
+	f.countObjectsCalls.Add(1)
 	if f.countObjectsErr != nil {
 		return nil, f.countObjectsErr
 	}

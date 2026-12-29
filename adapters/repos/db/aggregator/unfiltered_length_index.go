@@ -59,7 +59,12 @@ func (ua unfilteredAggregator) countFromLengthIndex(ctx context.Context,
 	}
 	total, err := objects.Count(ctx)
 	if err != nil {
-		return 0, false, fmt.Errorf("count objects: %w", err)
+		if ctx.Err() != nil {
+			return 0, false, fmt.Errorf("count objects: %w", err)
+		}
+		ua.logger.WithField("property", prop.Name).
+			Warnf("cannot count objects to check the length index, reading the objects instead: %v", err)
+		return 0, false, nil
 	}
 	if indexed != total {
 		ua.logger.WithField("property", prop.Name).
