@@ -11,8 +11,8 @@
 
 // Package reindex_singlenode consolidates all single-node reindex acceptance
 // tests into a single shared container. Each subtest uses a different collection
-// name for isolation. One container restart at the end verifies all deferred
-// finalizations together.
+// name for isolation. PostRestartFinalize restarts the container and verifies the
+// deferred finalizations of the subtests before it.
 package reindex_singlenode
 
 import (
@@ -35,8 +35,8 @@ import (
 
 // TestSingleNode_ReindexSuite runs all single-node reindex tests on a shared
 // container. Each subtest creates its own collection and runs its reindex
-// operation. After all subtests complete, the container is restarted once to
-// verify deferred finalization for all migrations.
+// operation. PostRestartFinalize then restarts the container once more to verify
+// deferred finalization for all migrations.
 func TestSingleNode_ReindexSuite(t *testing.T) {
 	ctx := context.Background()
 
@@ -220,18 +220,6 @@ func TestSingleNode_ReindexSuite(t *testing.T) {
 		testDeleteThenReEnableShortCircuit(t, restURI)
 	})
 
-	// --- Subtest 14: property-state × migration-type matrix ---
-	// Programmatic enumeration of (data type × pre-state × PUT body shape).
-	// Each cell asserts either (a) clean 202+FINISHED+queryable-bucket or
-	// (b) 4xx with an actionable error. Cells classified as expectUnclear4xx
-	// pin known dispatcher/validator bugs (e.g. filterable.tokenization
-	// silently dropped, searchable.tokenization on filterable-only property
-	// emits "searchable bucket not found"). They are intentionally RED. See
-	// property_state_migration_matrix_test.go for the bug catalog.
-	t.Run("PropertyStateMigrationMatrix", func(t *testing.T) {
-		testPropertyStateMigrationMatrix(t, restURI)
-	})
-
 	// --- Subtest 15b: change-tok × DELETE journey class ---
 	// Pins seven adjacent journeys around the new change-tokenization-filterable
 	// migration (commit c98a3477ea) and how it interacts with the classic
@@ -310,6 +298,22 @@ func TestSingleNode_ReindexSuite(t *testing.T) {
 				assertBucketExists(t, dirs, "property_description_searchable")
 			}
 		}
+	})
+
+	// --- Subtest 14: property-state × migration-type matrix ---
+	// Programmatic enumeration of (data type × pre-state × PUT body shape).
+	// Each cell asserts either (a) clean 202+FINISHED+queryable-bucket or
+	// (b) 4xx with an actionable error. Cells classified as expectUnclear4xx
+	// pin known dispatcher/validator bugs (e.g. filterable.tokenization
+	// silently dropped, searchable.tokenization on filterable-only property
+	// emits "searchable bucket not found"). They are intentionally RED. See
+	// property_state_migration_matrix_test.go for the bug catalog.
+	//
+	// It runs after the last restart. A starting node drops every deleted
+	// collection again, and the matrix deletes enough of them to slow each
+	// restart by a minute.
+	t.Run("PropertyStateMigrationMatrix", func(t *testing.T) {
+		testPropertyStateMigrationMatrix(t, compose.GetWeaviate().URI())
 	})
 }
 
