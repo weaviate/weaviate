@@ -184,9 +184,9 @@ func (b *Bucket) CreateSnapshot(ctx context.Context, snapshotsRoot, name string)
 // the new empty memtable). When fromDisk is true, .wal files are copied.
 // This is necessary when snapshotting an unloaded bucket from disk, where the
 // WAL may contain data that was not flushed to a segment (e.g. small tenants
-// whose memtable was persisted as a WAL on shutdown). For the same reason an
-// unloaded bucket's interrupted compaction is hard-linked: the snapshot's load
-// adopts it, as the bucket's own next load would.
+// whose memtable was persisted as a WAL on shutdown). An interrupted
+// compaction holding a segment's only copy is always hard-linked: the
+// snapshot's load adopts it, as the bucket's own next load would.
 //
 // Other temporary (.tmp) files are always skipped, and so is the edit-ops sidecar
 // (segment_edit_ops.db.bolt): it is a live, mutating bolt file — hard-linking
@@ -224,7 +224,7 @@ func snapshotBucketFiles(srcDir, dstDir string, fromDisk bool) error {
 		}
 
 		ext := filepath.Ext(entry.Name())
-		if ext == ".tmp" && (!fromDisk || !held[entry.Name()]) {
+		if ext == ".tmp" && !held[entry.Name()] {
 			continue
 		}
 		if ext == ".wal" && !fromDisk {

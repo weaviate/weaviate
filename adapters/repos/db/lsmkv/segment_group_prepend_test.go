@@ -101,6 +101,48 @@ func TestSegmentGroup_PrependSegments(t *testing.T) {
 		assert.NotEmpty(t, srcFiles, "source dir should still have its files")
 	})
 
+	t.Run("a source whose compaction switch failed midway is refused", func(t *testing.T) {
+		ctx := context.Background()
+		srcDir := t.TempDir()
+		srcBucket := createTestBucketRoaringSet(t, ctx, srcDir)
+		require.NoError(t, srcBucket.RoaringSetAddList([]byte("key-left"), []uint64{1}))
+		require.NoError(t, srcBucket.FlushAndSwitch())
+		require.NoError(t, srcBucket.RoaringSetAddList([]byte("key-right"), []uint64{2}))
+		require.NoError(t, srcBucket.FlushAndSwitch())
+		right := srcBucket.disk.segments[1].(*segment)
+		require.NoError(t, os.MkdirAll(filepath.Join(right.getPath()+right.deleteMarkerSuffix, "occupied"), 0o755))
+		_, err := srcBucket.disk.compactOnce(ctx)
+		require.Error(t, err)
+		require.NoError(t, srcBucket.Shutdown(ctx))
+
+		tgtBucket := createTestBucketRoaringSet(t, ctx, t.TempDir())
+		defer tgtBucket.Shutdown(ctx)
+		require.ErrorContains(t, tgtBucket.PrependSegmentsFromBucket(ctx, srcDir), "interrupted compaction")
+		require.Empty(t, tgtBucket.disk.segments, "nothing of the source was prepended")
+	})
+
+	t.Run("a merged segment next to its left segment in the source is not refused", func(t *testing.T) {
+		ctx := context.Background()
+		srcDir := t.TempDir()
+		srcBucket := createTestBucketRoaringSet(t, ctx, srcDir)
+		require.NoError(t, srcBucket.RoaringSetAddList([]byte("key-left"), []uint64{1}))
+		require.NoError(t, srcBucket.FlushAndSwitch())
+		require.NoError(t, srcBucket.RoaringSetAddList([]byte("key-right"), []uint64{2}))
+		require.NoError(t, srcBucket.FlushAndSwitch())
+		require.NoError(t, srcBucket.Shutdown(ctx))
+		dbFiles, err := discoverDBFiles(srcDir)
+		require.NoError(t, err)
+		require.Len(t, dbFiles, 2)
+		leftover := "segment-" + segmentID(dbFiles[0]) + "_" + segmentID(dbFiles[1]) + ".db.tmp"
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, leftover), []byte("aborted"), 0o644))
+
+		tgtBucket := createTestBucketRoaringSet(t, ctx, t.TempDir())
+		defer tgtBucket.Shutdown(ctx)
+		require.NoError(t, tgtBucket.PrependSegmentsFromBucket(ctx, srcDir))
+		assertRoaringSetContains(t, tgtBucket, []byte("key-left"), []uint64{1})
+		assertRoaringSetContains(t, tgtBucket, []byte("key-right"), []uint64{2})
+	})
+
 	t.Run("read ordering correctness (newer target wins)", func(t *testing.T) {
 		ctx := context.Background()
 

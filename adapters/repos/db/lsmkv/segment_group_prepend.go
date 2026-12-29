@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/weaviate/weaviate/entities/lsmkv"
 )
 
 // ErrPrependWouldDesyncInMemoryRep is returned by PrependSegmentsFromBucket when
@@ -83,6 +85,9 @@ func (sg *SegmentGroup) PrependSegmentsFromBucket(ctx context.Context, srcDir st
 	srcDBFiles, err := discoverDBFiles(srcDir)
 	if err != nil {
 		return fmt.Errorf("prepend segments: discover source segments: %w", err)
+	}
+	if err := refuseInterruptedCompaction(srcDir); err != nil {
+		return fmt.Errorf("prepend segments: %w", err)
 	}
 	if len(srcDBFiles) == 0 {
 		return nil // no-op
@@ -175,6 +180,23 @@ func discoverDBFiles(dir string) ([]string, error) {
 	}
 	slices.Sort(dbFiles)
 	return dbFiles, nil
+}
+
+// refuseInterruptedCompaction fails if dir holds a compaction's merged segment
+// that only a load can resolve: its .db files alone miss the left segment.
+func refuseInterruptedCompaction(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("read dir %s: %w", dir, err)
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
+	}
+	for name := range lsmkv.InterruptedCompactions(names) {
+		return fmt.Errorf("%s holds the only copy of a segment in the interrupted compaction %q, which only a load of that bucket resolves", dir, name)
+	}
+	return nil
 }
 
 // copySegmentFiles copies all segment files (the .db and its auxiliary files

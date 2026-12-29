@@ -386,52 +386,89 @@ func TestSegmentGroup_StopsAfterFailedSwitch(t *testing.T) {
 	}
 }
 
-// TestSegmentGroup_BackupAfterFailedSwitch pins a known bug (red): after a
-// compaction switch failed midway the .tmp holds the left segment's only copy,
-// but backup listings skip every .tmp, so a restore loses the left segment.
-func TestSegmentGroup_BackupAfterFailedSwitch(t *testing.T) {
+// TestSegmentGroup_CopyAfterFailedSwitch: after a switch failed midway the
+// .tmp holds the left segment's only copy until a reload, so every copy of the
+// live bucket must keep it for the restore's load to adopt.
+func TestSegmentGroup_CopyAfterFailedSwitch(t *testing.T) {
 	ctx := context.Background()
-	dir, restoreDir := t.TempDir(), t.TempDir()
-
 	open := func(dir string) *Bucket {
 		b, err := NewBucketCreator().NewBucket(ctx, dir, dir, nullLogger(), nil,
 			cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
-			WithStrategy(StrategyReplace))
+			WithStrategy(StrategyReplace), WithWriteSegmentInfoIntoFileName(true))
 		require.NoError(t, err)
 		b.SetMemtableThreshold(1e9)
 		return b
 	}
-
-	bucket := open(dir)
-	defer bucket.Shutdown(ctx)
-	for _, prefix := range []string{"left", "right"} {
-		for i := 0; i < 10; i++ {
-			require.NoError(t, bucket.Put([]byte(fmt.Sprintf("%s-%02d", prefix, i)), []byte(prefix)))
-		}
-		require.NoError(t, bucket.FlushAndSwitch())
-	}
-
-	right := bucket.disk.segments[1].(*segment)
-	require.NoError(t, os.MkdirAll(filepath.Join(right.getPath()+right.deleteMarkerSuffix, "occupied"), 0o755))
-	_, err := bucket.disk.compactOnce(ctx)
-	require.Error(t, err)
-
-	files, err := bucket.ListFiles(ctx, "")
-	require.NoError(t, err)
-	for _, name := range files {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(filepath.Join(restoreDir, name), data, 0o644))
-	}
-
-	restored := open(restoreDir)
-	defer restored.Shutdown(ctx)
-	for _, prefix := range []string{"left", "right"} {
-		for i := 0; i < 10; i++ {
-			key := fmt.Sprintf("%s-%02d", prefix, i)
-			v, err := restored.Get([]byte(key))
+	copiers := []struct {
+		name string
+		copy func(t *testing.T, b *Bucket) (restored *Bucket)
+	}{
+		{name: "backup file list", copy: func(t *testing.T, b *Bucket) *Bucket {
+			require.NoError(t, b.pauseCompaction(ctx))
+			defer b.resumeCompaction(ctx)
+			files, err := b.ListFiles(ctx, "")
 			require.NoError(t, err)
-			require.Equal(t, prefix, string(v), key)
+			restoreDir := t.TempDir()
+			for _, name := range files {
+				data, err := os.ReadFile(filepath.Join(b.GetDir(), name))
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(restoreDir, name), data, 0o644))
+			}
+			return open(restoreDir)
+		}},
+		{name: "snapshot", copy: func(t *testing.T, b *Bucket) *Bucket {
+			dir, err := b.CreateSnapshot(ctx, t.TempDir(), "snapshot")
+			require.NoError(t, err)
+			snapshot, err := NewSnapshotBucket(ctx, dir, nullLogger(), WithStrategy(StrategyReplace), WithWriteSegmentInfoIntoFileName(true))
+			require.NoError(t, err)
+			return snapshot
+		}},
+	}
+	// each plants a non-empty directory where the switch renames a file to
+	blockers := []struct {
+		name    string
+		blocker func(sg *SegmentGroup) string
+	}{
+		{name: "right segment mark fails", blocker: func(sg *SegmentGroup) string {
+			right := sg.segments[1].(*segment)
+			return right.getPath() + right.deleteMarkerSuffix
+		}},
+		{name: "new segment rename fails", blocker: func(sg *SegmentGroup) string {
+			left, right := sg.segments[0], sg.segments[1]
+			return filepath.Join(sg.dir, "segment-"+segmentID(right.getPath())+segmentExtraInfo(1, left.getStrategy())+".db")
+		}},
+	}
+	requireAllKeys := func(t *testing.T, b *Bucket) {
+		t.Helper()
+		for _, prefix := range []string{"left", "right"} {
+			for i := 0; i < 10; i++ {
+				key := fmt.Sprintf("%s-%02d", prefix, i)
+				v, err := b.Get([]byte(key))
+				require.NoError(t, err)
+				require.Equal(t, prefix, string(v), key)
+			}
+		}
+	}
+	for _, bl := range blockers {
+		for _, c := range copiers {
+			t.Run(bl.name+", "+c.name, func(t *testing.T) {
+				bucket := open(t.TempDir())
+				defer bucket.Shutdown(ctx)
+				for _, prefix := range []string{"left", "right"} {
+					for i := 0; i < 10; i++ {
+						require.NoError(t, bucket.Put([]byte(fmt.Sprintf("%s-%02d", prefix, i)), []byte(prefix)))
+					}
+					require.NoError(t, bucket.FlushAndSwitch())
+				}
+				require.NoError(t, os.MkdirAll(filepath.Join(bl.blocker(bucket.disk), "occupied"), 0o755))
+				_, err := bucket.disk.compactOnce(ctx)
+				require.Error(t, err)
+
+				restored := c.copy(t, bucket)
+				defer restored.Shutdown(ctx)
+				requireAllKeys(t, restored)
+				requireAllKeys(t, bucket)
+			})
 		}
 	}
 }

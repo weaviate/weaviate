@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 
 	"github.com/pkg/errors"
+
+	"github.com/weaviate/weaviate/entities/lsmkv"
 )
 
 // FlushMemtable flushes any active memtable and returns only once the memtable
@@ -49,6 +51,12 @@ func (b *Bucket) listFiles(bucketRoot, basePath string) ([]string, error) {
 		return nil, errors.Errorf("failed to list files for bucket: %s", err)
 	}
 
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
+	}
+	held := lsmkv.InterruptedCompactions(names)
+
 	var files []string
 	for _, entry := range entries {
 		// Skip directories as they are used as scratch spaces (e.g. for compaction or flushing).
@@ -61,8 +69,8 @@ func (b *Bucket) listFiles(bucketRoot, basePath string) ([]string, error) {
 
 		// ignore .wal files because they are not immutable,
 		// ignore .tmp files because they are temporary files created during compaction or flushing
-		// and are not part of the stable state of the bucket
-		if ext == ".wal" || ext == ".tmp" {
+		// and are not part of the stable state of the bucket, except an interrupted compaction
+		if ext == ".wal" || (ext == ".tmp" && !held[entry.Name()]) {
 			continue
 		}
 
