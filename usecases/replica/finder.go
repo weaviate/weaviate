@@ -674,15 +674,17 @@ func (f *Finder) CountObjects(ctx context.Context, plan types.ReadRoutingPlan) (
 	// errors (e.g. shard not yet loaded on a follower) are excluded
 	// from reconciliation so they don't poison the count with 0.
 	var counts []int
+	lastErr := errors.New("no replica was asked")
 	for r := range results {
 		if r.Err != nil {
+			lastErr = r.Err
 			continue
 		}
 		counts = append(counts, r.Value)
 	}
 
 	if len(counts) == 0 {
-		return 0, fmt.Errorf("no nodes reported object count for shard %q", shard)
+		return 0, fmt.Errorf("no nodes reported object count for shard %q: %w", shard, lastErr)
 	}
 
 	return reconcile(counts), nil
