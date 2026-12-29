@@ -13,6 +13,7 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
@@ -22,9 +23,13 @@ import (
 	"github.com/hashicorp/raft"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/rpc"
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
 	"github.com/weaviate/weaviate/cluster/utils"
@@ -140,18 +145,9 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 			results := make(chan error, queuedBehindBlockedApply+1)
 			tailErr := make(chan error, 1)
 			propose := func(out chan<- error, entry func(*raft.Log) bool, wait func() error) {
-				next := rn.LastIndex() + 1
+				from := rn.LastIndex() + 1
 				go func() { out <- wait() }()
-				for {
-					for ; next <= rn.AppliedIndex(); next++ {
-						var l raft.Log
-						require.NoError(t, srv.store.logCache.GetLog(next, &l))
-						if entry(&l) {
-							return
-						}
-					}
-					runtime.Gosched()
-				}
+				awaitDispatched(t, srv, from, entry)
 			}
 			addClass := func(name string) func() error {
 				return func() error {
@@ -432,6 +428,22 @@ func requireRaftShutdown(t *testing.T, err error) {
 	require.True(t, types.IsNoLeader(err), "IsNoLeader(%v)", err)
 }
 
+// awaitDispatched returns once raft has handed the FSM an entry at or after from that matches entry.
+func awaitDispatched(t *testing.T, srv *Raft, from uint64, entry func(*raft.Log) bool) {
+	t.Helper()
+	rn := srv.store.raft.Load()
+	for next := from; ; {
+		for ; next <= rn.AppliedIndex(); next++ {
+			var l raft.Log
+			require.NoError(t, srv.store.logCache.GetLog(next, &l))
+			if entry(&l) {
+				return
+			}
+		}
+		runtime.Gosched()
+	}
+}
+
 func awaitRaftState(rn *raft.Raft, want raft.RaftState) {
 	for rn.State() != want {
 		runtime.Gosched()
@@ -462,4 +474,75 @@ func TestStoreOpen_OneNodeRecoveryAcceptsWrites(t *testing.T) {
 	awaitRaftState(srv.store.raft.Load(), raft.Leader)
 	_, err = srv.AddClass(ctx, &models.Class{Class: "AfterRecovery"}, oneShardState())
 	require.NoError(t, err)
+}
+
+func TestServiceClose_ReturnsWithForwardedWritesQueuedForTheFSM(t *testing.T) {
+	ctx := context.Background()
+	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) { c.Replication.MaximumFactor = 1 })
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFSM := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseFSM)
+	m.indexer.On("Open", mock.Anything).Return(nil)
+	m.indexer.On("Close", mock.Anything).Return(nil)
+	m.indexer.On("TriggerSchemaUpdateCallbacks").Return()
+	m.indexer.On("AddClass", mock.MatchedBy(func(r cmd.AddClassRequest) bool { return r.Class.Class == "Blocker" })).
+		Run(func(mock.Arguments) { close(entered); <-release }).Return(nil).Once()
+	m.indexer.On("AddClass", mock.Anything).Return(nil)
+	m.parser.On("ParseClass", mock.Anything).Return(nil)
+	m.replicationFSM.EXPECT().HasActiveReplicationForCollection(mock.Anything).Return(false).Maybe()
+
+	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
+	require.NoError(t, srv.Open(ctx, m.indexer))
+	rn := srv.store.raft.Load()
+	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
+	awaitRaftState(rn, raft.Leader)
+
+	rpcAddr := fmt.Sprintf("127.0.0.1:%d", utils.MustGetFreeTCPPort())
+	rpcServer := rpc.NewServer(m.store, srv, rpcAddr, 1<<20, nil, m.store.authGuard, m.logger)
+	require.NoError(t, rpcServer.Open())
+	svc := &Service{
+		Raft:               srv,
+		rpcServer:          rpcServer,
+		rpcClient:          rpc.NewClient(nil, 1<<20, m.store.authGuard, m.logger),
+		logger:             m.logger,
+		closeBootstrapper:  make(chan struct{}, 1),
+		closeWaitForDB:     make(chan struct{}, 1),
+		closeOnFSMCaughtUp: make(chan struct{}, 1),
+	}
+
+	conn, err := grpc.NewClient(rpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	follower := cmd.NewClusterServiceClient(conn)
+	results := make(chan error, queuedBehindBlockedApply+1)
+	forward := func(class string) {
+		sub, err := json.Marshal(&cmd.AddClassRequest{Class: &models.Class{Class: class}, State: oneShardState()})
+		require.NoError(t, err)
+		from := rn.LastIndex() + 1
+		go func() {
+			_, err := follower.Apply(ctx, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_ADD_CLASS, Class: class, SubCommand: sub})
+			results <- err
+		}()
+		awaitDispatched(t, srv, from, applyEntryFor(class))
+	}
+	forward("Blocker")
+	<-entered
+	for i := range queuedBehindBlockedApply {
+		forward(fmt.Sprintf("Queued%d", i))
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- svc.Close(ctx) }()
+	awaitRaftState(rn, raft.Shutdown)
+	require.False(t, srv.store.raftHasShutDown())
+	releaseFSM()
+	require.NoError(t, <-closed)
+
+	for range queuedBehindBlockedApply + 1 {
+		if err := <-results; err != nil {
+			require.Equal(t, rpc.NotLeaderRPCCode, status.Code(err), "%v", err)
+			require.ErrorContains(t, err, types.ErrLeaderNotFound.Error())
+		}
+	}
 }
