@@ -930,6 +930,13 @@ func TestCountApproximate(t *testing.T) {
 		require.Equal(t, want, count)
 	}
 
+	requireUpperBound := func(t *testing.T, b *Bucket, exact int) {
+		t.Helper()
+		bound, err := b.CountUpperBound()
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, bound, exact)
+	}
+
 	requireExact := func(t *testing.T, b *Bucket, want int) {
 		t.Helper()
 		count, err := b.Count(ctx)
@@ -950,6 +957,7 @@ func TestCountApproximate(t *testing.T) {
 		require.NoError(t, b.Delete([]byte("key-00")))
 		requireApprox(t, b, 2)
 		requireExact(t, b, 2)
+		requireUpperBound(t, b, 2)
 	})
 
 	t.Run("over-counts an unflushed update of a flushed key until the next flush", func(t *testing.T) {
@@ -969,6 +977,7 @@ func TestCountApproximate(t *testing.T) {
 		b := newBucket(t)
 		require.NoError(t, b.Delete([]byte("never-existed")))
 		requireApprox(t, b, 0)
+		requireUpperBound(t, b, 0)
 	})
 
 	t.Run("includes the flushing memtable while a flush is in flight", func(t *testing.T) {
@@ -1016,6 +1025,7 @@ func TestCountApproximate(t *testing.T) {
 		// documented delete-of-unseen-key under-count, corrected at flush
 		requireApprox(t, b, 1)
 		requireExact(t, b, 2)
+		requireUpperBound(t, b, 2)
 		require.NoError(t, b.FlushMemtable())
 		requireApprox(t, b, 2)
 	})

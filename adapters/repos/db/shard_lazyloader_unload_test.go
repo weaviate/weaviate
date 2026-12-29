@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,8 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
@@ -462,13 +465,24 @@ func TestTryShutdownIdleChecksInUseBeforeIdle(t *testing.T) {
 }
 
 // An idle-unloaded shard whose exact count the disk cannot answer must not
-// count as unknown, which reads as none and lets usage limits pass the quota:
-// it counts the approximate figure, which never reads fewer than it holds.
+// count as unknown, which reads as none and lets usage limits pass the quota,
+// nor as fewer objects than it holds.
 func TestCountBeforeTeardownOverUnreadableSegment(t *testing.T) {
-	const class = "UnloadCountOverUnreadable"
-	f := newAddPropertyLazyFixture(t, class, singleShardState())
-	for name, shard := range f.coldShards(t) {
-		live := liveObjectsOverUnreadableSegment(t, f, name, shard, class)
-		require.GreaterOrEqual(t, shard.countBeforeTeardown(testCtx(), shard.liveShard()), int64(live))
+	for _, bareTombstones := range []int{0, 10} {
+		t.Run(fmt.Sprintf("%d bare tombstones", bareTombstones), func(t *testing.T) {
+			class := fmt.Sprintf("UnloadCountOverUnreadable%d", bareTombstones)
+			f := newAddPropertyLazyFixture(t, class, singleShardState())
+			for name, shard := range f.coldShards(t) {
+				live := liveObjectsOverUnreadableSegment(t, f, name, shard, class)
+				// what WAL replay leaves of a put and its delete
+				objects := shard.Store().Bucket(helpers.ObjectsBucketLSM)
+				for range bareTombstones {
+					key, err := uuid.New().MarshalBinary()
+					require.NoError(t, err)
+					require.NoError(t, objects.Delete(key, lsmkv.WithSecondaryKey(0, make([]byte, 8))))
+				}
+				require.GreaterOrEqual(t, shard.countBeforeTeardown(testCtx(), shard.liveShard()), int64(live))
+			}
+		})
 	}
 }
