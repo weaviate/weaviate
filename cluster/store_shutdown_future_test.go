@@ -298,6 +298,28 @@ func TestStoreClose_WaitFutureAnswersAnAppliedEntry(t *testing.T) {
 	}
 }
 
+func TestStoreClose_ReopenedStoreAcceptsWrites(t *testing.T) {
+	ctx := context.Background()
+	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort(), func(c *Config) { c.Replication.MaximumFactor = 1 })
+	m.indexer.On("Open", mock.Anything).Return(nil)
+	m.indexer.On("Close", mock.Anything).Return(nil)
+	m.indexer.On("TriggerSchemaUpdateCallbacks").Return().Maybe()
+	m.indexer.On("AddClass", mock.Anything).Return(nil)
+	m.parser.On("ParseClass", mock.Anything).Return(nil)
+	m.replicationFSM.EXPECT().HasActiveReplicationForCollection(mock.Anything).Return(false).Maybe()
+	srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
+	require.NoError(t, srv.Open(ctx, m.indexer))
+	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
+	awaitRaftState(srv.store.raft.Load(), raft.Leader)
+	require.NoError(t, srv.Close(ctx))
+
+	require.NoError(t, srv.Open(ctx, m.indexer))
+	t.Cleanup(func() { require.NoError(t, srv.Close(ctx)) })
+	awaitRaftState(srv.store.raft.Load(), raft.Leader)
+	_, err := srv.AddClass(ctx, &models.Class{Class: "AfterReopen"}, oneShardState())
+	require.NoError(t, err)
+}
+
 // indexedFuture is answered only through answer; Index closes indexRead on its first call.
 type indexedFuture struct {
 	index     uint64
