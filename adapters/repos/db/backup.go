@@ -28,11 +28,11 @@ import (
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 
-	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/diskio"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	flatent "github.com/weaviate/weaviate/entities/vectorindex/flat"
@@ -937,11 +937,16 @@ func listInactiveLSMFiles(lsmDir, rootPath string) ([]string, error) {
 			return nil, err
 		}
 
+		names := make([]string, len(bucketEntries))
+		for i, be := range bucketEntries {
+			names[i] = be.Name()
+		}
+		held := lsmkv.InterruptedCompactions(names)
 		for _, be := range bucketEntries {
 			if be.IsDir() {
 				continue
 			}
-			if filepath.Ext(be.Name()) == tmpExt && !lsmkv.IsInterruptedCompaction(be.Name()) {
+			if filepath.Ext(be.Name()) == tmpExt && !held[be.Name()] {
 				continue
 			}
 			files = append(files, filepath.Join(basePath, be.Name()))
