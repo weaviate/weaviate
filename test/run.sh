@@ -611,10 +611,11 @@ function run_unit_tests() {
 
   # Release binaries are built with -trimpath. The gse tokenizer used to find its
   # dictionaries through runtime.Caller, which only works untrimmed, so run its tests
-  # the way the shipped binary is built. TestGseEmbeddedMatchesFileLoader runs only
-  # here, because its file is not built with -race.
+  # the way the shipped binary is built. TestGseEmbeddedMatchesFileLoader and the
+  # rbac NamespaceIsolation tests run only here, because their files are not built
+  # with -race.
   if [[ "$unit_shard" != adapters ]]; then
-    go test -trimpath -count 1 -run Gse ./entities/tokenizer/
+    go test -trimpath -count 1 -run 'Gse|NamespaceIsolation' ./entities/tokenizer/ ./usecases/auth/authorization/rbac/
   fi
 }
 
