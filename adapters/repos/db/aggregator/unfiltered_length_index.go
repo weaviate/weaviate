@@ -39,7 +39,7 @@ func (ua unfilteredAggregator) countFromLengthIndex(ctx context.Context,
 	if !ua.countsArrayLength(dt) || !ua.onlyCountRequested(prop.Aggregators) {
 		return 0, false, nil
 	}
-	class := ua.getSchema.ReadOnlyClass(ua.params.ClassName.String())
+	class := ua.classReader.ReadOnlyClass(ua.params.ClassName.String())
 	if class == nil || class.InvertedIndexConfig == nil || !class.InvertedIndexConfig.IndexPropertyLength {
 		return 0, false, nil
 	}

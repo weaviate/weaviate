@@ -22,6 +22,9 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/cluster/schema/leader"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 )
 
 var errAny = errors.New("anyErr")
@@ -66,7 +69,7 @@ func TestQueryReplica(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		rindex := Index{"C", &test.schema, nil, nil, &test.resolver}
+		rindex := Index{class: "C", leader: &test.schema, local: &test.schema, nodeResolver: &test.resolver}
 		got, lastNode, err := rindex.queryReplicas(test.ctx, "S", doIf(test.targetNode), "")
 		if !test.success {
 			if got != nil {
@@ -120,7 +123,7 @@ func TestQueryReplicasRetriesInRounds(t *testing.T) {
 	}
 	for _, tc := range tests {
 		run := func(t *testing.T) {
-			rindex := Index{"C", &tc.schema, nil, nil, &tc.resolver}
+			rindex := Index{class: "C", leader: &tc.schema, local: &tc.schema, nodeResolver: &tc.resolver}
 			for range 50 {
 				ctx, cancel := context.WithCancel(context.Background())
 				var calls []string
@@ -255,7 +258,7 @@ func TestQueryReplicasSucceedsWhenOneReplicaWould(t *testing.T) {
 				recovers = recovers || kinds[k].recovers
 			}
 			resolver, schema := newFakeResolver(0, len(combo)), newFakeSchema(0, len(combo))
-			rindex := Index{"C", &schema, nil, nil, &resolver}
+			rindex := Index{class: "C", leader: &schema, local: &schema, nodeResolver: &resolver}
 			for range 20 { // the order is random
 				asked := map[string]int{}
 				start := time.Now()
@@ -295,7 +298,7 @@ func TestQueryReplicasSpreadsItsAsks(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			const searches = 6000
-			rindex := Index{"C", &tc.schema, nil, nil, &tc.resolver}
+			rindex := Index{class: "C", leader: &tc.schema, local: &tc.schema, nodeResolver: &tc.resolver}
 			seen := map[string]int{}
 			for range searches {
 				order := ""
@@ -327,7 +330,7 @@ func newFakeSchema(fromNode, toNode int) fakeSchema {
 	for i := fromNode; i < toNode; i++ {
 		nodes = append(nodes, fmt.Sprintf("N%d", i))
 	}
-	return fakeSchema{nodes}
+	return fakeSchema{nodes: nodes}
 }
 
 type fakeNodeResolver struct {
@@ -349,12 +352,18 @@ func (f *fakeNodeResolver) NodeHostname(name string) (string, bool) {
 	return host, ok
 }
 
+// leaderShardReader lets fakeSchema embed both readers, whose embedded fields
+// would otherwise have the same name.
+type leaderShardReader = leader.ShardReader
+
 type fakeSchema struct {
+	leaderShardReader
+	local.ShardReader
 	nodes []string
 }
 
-func (f *fakeSchema) ShardOwner(class, shard string) (string, error) {
-	return "", nil
+func (f *fakeSchema) ShardOwnerFromLeader(class, shard string) (string, uint64, error) {
+	return "", 0, nil
 }
 
 func (f *fakeSchema) ShardReplicas(class, shard string) ([]string, error) {
@@ -391,7 +400,7 @@ func TestTimedOutPeers(t *testing.T) {
 // without touching state shared with the others (run with -race).
 func TestQueryAllReplicasConcurrentErrors(t *testing.T) {
 	resolver, schema := newFakeResolver(0, 8), newFakeSchema(0, 8)
-	rindex := Index{"C", &schema, nil, nil, &resolver}
+	rindex := Index{class: "C", leader: &schema, local: &schema, nodeResolver: &resolver}
 	do := func(node, host string) (ReplicasSearchResult, error) {
 		if node == "N1" || node == "N3" || node == "N5" || node == "N7" {
 			return ReplicasSearchResult{}, errAny
@@ -414,7 +423,7 @@ func TestQueryAllReplicasConcurrentErrors(t *testing.T) {
 // no other replica the search must fail instead of returning nothing.
 func TestQueryAllReplicasFailsWhenOnlyTheLocalReplicaExists(t *testing.T) {
 	resolver, schema := newFakeResolver(0, 1), newFakeSchema(0, 1)
-	rindex := Index{"C", &schema, nil, nil, &resolver}
+	rindex := Index{class: "C", leader: &schema, local: &schema, nodeResolver: &resolver}
 	got, err := rindex.queryAllReplicas(context.Background(), logrus.New(), "S",
 		func(node, _ string) (ReplicasSearchResult, error) {
 			return ReplicasSearchResult{Node: node}, nil
@@ -425,7 +434,7 @@ func TestQueryAllReplicasFailsWhenOnlyTheLocalReplicaExists(t *testing.T) {
 
 func TestQueryAllReplicasFailsWhenNoReplicaResolves(t *testing.T) {
 	resolver, schema := newFakeResolver(0, 1), newFakeSchema(0, 3)
-	rindex := Index{"C", &schema, nil, nil, &resolver}
+	rindex := Index{class: "C", leader: &schema, local: &schema, nodeResolver: &resolver}
 	got, err := rindex.queryAllReplicas(context.Background(), logrus.New(), "S",
 		func(node, _ string) (ReplicasSearchResult, error) {
 			return ReplicasSearchResult{Node: node}, nil

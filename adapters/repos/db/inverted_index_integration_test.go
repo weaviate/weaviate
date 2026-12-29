@@ -110,7 +110,7 @@ func TestIndexByTimestampsNullStatePropLength_AddClass(t *testing.T) {
 	}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetSchemaGetter(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(testCtx()))
 	defer repo.Shutdown(context.Background())
 
@@ -250,7 +250,7 @@ func TestIndexNullState_GetClass(t *testing.T) {
 		}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, nil,
 			mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 		require.Nil(t, err)
-		repo.SetSchemaGetter(schemaGetter)
+		setTestSchema(repo, schemaGetter)
 		require.Nil(t, repo.WaitForStartup(testCtx()))
 	})
 
@@ -536,7 +536,7 @@ func TestIndexPropLength_GetClass(t *testing.T) {
 		}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, nil,
 			mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 		require.Nil(t, err)
-		repo.SetSchemaGetter(schemaGetter)
+		setTestSchema(repo, schemaGetter)
 		require.Nil(t, repo.WaitForStartup(testCtx()))
 	})
 
@@ -909,7 +909,7 @@ func TestIndexByTimestamps_GetClass(t *testing.T) {
 		}, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, nil,
 			mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 		require.Nil(t, err)
-		repo.SetSchemaGetter(schemaGetter)
+		setTestSchema(repo, schemaGetter)
 		require.Nil(t, repo.WaitForStartup(testCtx()))
 	})
 

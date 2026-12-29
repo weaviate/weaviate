@@ -26,6 +26,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	entinverted "github.com/weaviate/weaviate/entities/inverted"
@@ -33,7 +34,6 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/monitoring"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 const (
@@ -162,7 +162,7 @@ func arrayLen(t *testing.T, v interface{}) int {
 	}
 }
 
-func lengthTestSchema(t *testing.T, indexPropertyLength bool) schemaUC.SchemaGetter {
+func lengthTestSchema(t *testing.T, indexPropertyLength bool) local.ClassReader {
 	class := &models.Class{
 		Class:               lengthTestClass,
 		InvertedIndexConfig: &models.InvertedIndexConfig{IndexPropertyLength: indexPropertyLength},
@@ -170,7 +170,7 @@ func lengthTestSchema(t *testing.T, indexPropertyLength bool) schemaUC.SchemaGet
 	for dt, prop := range lengthTestProps {
 		class.Properties = append(class.Properties, &models.Property{Name: prop, DataType: dt.PropString()})
 	}
-	getter := schemaUC.NewMockSchemaGetter(t)
+	getter := local.NewMockSchemaReader(t)
 	getter.EXPECT().ReadOnlyClass(lengthTestClass).Return(class).Maybe()
 	return getter
 }
@@ -224,9 +224,9 @@ func TestUnfilteredCount_FromLengthIndex(t *testing.T) {
 				before := openedReplaceCursors(t)
 				logger, _ := test.NewNullLogger()
 				ua := unfilteredAggregator{Aggregator: &Aggregator{
-					store:     store,
-					logger:    logger,
-					getSchema: lengthTestSchema(t, indexPropertyLength),
+					store:       store,
+					logger:      logger,
+					classReader: lengthTestSchema(t, indexPropertyLength),
 					params: aggregation.Params{
 						ClassName:  lengthTestClass,
 						Properties: []aggregation.ParamProperty{prop},

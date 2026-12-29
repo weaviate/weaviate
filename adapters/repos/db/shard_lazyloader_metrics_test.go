@@ -117,7 +117,7 @@ func newRepoHarness(t *testing.T, lazyLoading bool, metrics *monitoring.Promethe
 	)
 	require.NoError(t, err)
 
-	repo.SetSchemaGetter(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.NoError(t, repo.WaitForStartup(testCtx()))
 	t.Cleanup(func() { repo.Shutdown(context.Background()) })
 

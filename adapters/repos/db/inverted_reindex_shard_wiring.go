@@ -121,7 +121,7 @@ func (s *Shard) migrationUnit() string { return migrationUnitOf(s.index, s.name)
 
 // Empty where the node name is not wired: such a shard must not set records aside.
 func migrationUnitOf(index *Index, shardName string) string {
-	if index == nil || index.getSchema == nil {
+	if index == nil || index.schemaReader == nil {
 		return ""
 	}
 	return MigrationUnitID(shardName, index.Config.NodeName)

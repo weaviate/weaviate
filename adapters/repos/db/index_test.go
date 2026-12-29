@@ -386,7 +386,7 @@ func TestIndex_aggregateCount_UnreachableReplicas(t *testing.T) {
 			fsmReader.EXPECT().FilterOneShardReplicasRead(className, shardName, replicas).Return(replicas)
 
 			indexRouter := router.NewBuilder(className, false, clusterMocks.NewMockNodeSelector(reachable...),
-				schemaUC.NewMockSchemaGetter(t), schemaReader, fsmReader).Build()
+				schemaUC.NewMockTenantActivator(t), schemaReader, fsmReader).Build()
 
 			index := Index{
 				router: indexRouter,
@@ -431,7 +431,6 @@ func TestIndex_aggregateCount_UnreachableReplicas(t *testing.T) {
 // through the real router while some of its replicas are missing from the node
 // selector. Callers add the expectations their path needs on the mocks.
 type unreachableShardFixture struct {
-	schemaGetter *schemaUC.MockSchemaGetter
 	schemaReader *local.MockSchemaReader
 	fsmReader    *replicationTypes.MockReplicationFSMReader
 	router       types.Router
@@ -440,7 +439,6 @@ type unreachableShardFixture struct {
 func newUnreachableShardFixture(t *testing.T, className, shardName string,
 	replicas []string, nodeSelector cluster.NodeSelector,
 ) *unreachableShardFixture {
-	schemaGetter := schemaUC.NewMockSchemaGetter(t)
 	schemaReader := local.NewMockSchemaReader(t)
 	schemaReader.EXPECT().Read(className, mock.Anything, mock.Anything).RunAndReturn(
 		func(className string, _ bool, readFunc func(*models.Class, *sharding.State) error) error {
@@ -453,10 +451,9 @@ func newUnreachableShardFixture(t *testing.T, className, shardName string,
 	fsmReader.EXPECT().FilterOneShardReplicasRead(className, shardName, replicas).Return(replicas)
 
 	return &unreachableShardFixture{
-		schemaGetter: schemaGetter,
 		schemaReader: schemaReader,
 		fsmReader:    fsmReader,
-		router:       router.NewBuilder(className, false, nodeSelector, schemaGetter, schemaReader, fsmReader).Build(),
+		router:       router.NewBuilder(className, false, nodeSelector, schemaUC.NewMockTenantActivator(t), schemaReader, fsmReader).Build(),
 	}
 }
 
@@ -482,7 +479,7 @@ func TestIndex_objectSearch_UnreachableReplicas(t *testing.T) {
 
 			index := Index{
 				router: f.router,
-				remote: remote.NewIndex(className, fakeShardReplicas(replicas), nil, nodeSelector,
+				remote: remote.NewIndex(className, shardReplicasOn(replicas...), shardReplicasOn(replicas...), nil, nodeSelector,
 					&searchRemoteClient{objects: []*storobj.Object{
 						storobj.FromObject(&models.Object{Class: className, ID: objectID}, nil, nil, nil),
 					}}),
@@ -561,11 +558,11 @@ func TestIndex_objectByID(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Arrange
 			f := newUnreachableShardFixture(t, className, shardName, tt.replicas, clusterMocks.NewMockNodeSelector("node1"))
-			f.schemaGetter.EXPECT().ShardFromUUID(className, mock.Anything).Return(shardName)
+			f.schemaReader.EXPECT().ShardFromUUID(className, mock.Anything).Return(shardName)
 
 			index := Index{
 				router:        f.router,
-				shardResolver: resolver.NewShardResolver(className, false, f.schemaGetter),
+				shardResolver: resolver.NewShardResolver(className, false, f.schemaReader, nil),
 				replicator: &replica.Replicator{
 					Finder: replica.NewFinder(className, f.router, cluster.NewMockNodeResolver(t), "node1",
 						&objectReplicaClient{obj: storobj.FromObject(&models.Object{Class: className, ID: objectID}, nil, nil, nil)},
@@ -603,16 +600,6 @@ func (c *objectReplicaClient) FetchObject(ctx context.Context, hostName, indexNa
 	_ uint64,
 ) (replica.Replica, error) {
 	return replica.Replica{ID: c.obj.ID(), Object: c.obj, LastUpdateTimeUnixMilli: c.obj.LastUpdateTimeUnix()}, nil
-}
-
-type fakeShardReplicas []string
-
-func (f fakeShardReplicas) ShardOwner(class, shard string) (string, error) {
-	return f[0], nil
-}
-
-func (f fakeShardReplicas) ShardReplicas(class, shard string) ([]string, error) {
-	return f, nil
 }
 
 // searchRemoteClient answers every remote shard search with objects.
@@ -802,7 +789,8 @@ func TestIndex_getShardsStorageStatus(t *testing.T) {
 
 	index := Index{
 		Config:           IndexConfig{NodeName: targetNode, ClassName: schema.ClassName("Songs")},
-		getSchema:        &fakeSchemaGetter{nodeName: targetNode},
+		leaderSchema:     &fakeSchemaGetter{nodeName: targetNode},
+		tenants:          &fakeSchemaGetter{nodeName: targetNode},
 		schemaReader:     schemaReader,
 		shardCreateLocks: esync.NewKeyRWLocker(),
 		router:           router,
@@ -812,7 +800,8 @@ func TestIndex_getShardsStorageStatus(t *testing.T) {
 
 	index.remote = remote.NewIndex(
 		"Songs",
-		index.getSchema,
+		index.leaderSchema,
+		index.schemaReader,
 		nil,
 		nodeResolver,
 		&FakeRemoteClient{shardStatus: shardStatus},
@@ -1219,8 +1208,9 @@ func TestIndex_SearchFanOutSharesContainsHashes(t *testing.T) {
 	nodeResolver.EXPECT().NodeHostname(mock.Anything).Return("remote-host", true).Maybe()
 	_, idx := testShardWithSettings(t, t.Context(), &models.Class{Class: className},
 		enthnsw.NewDefaultUserConfig(), false, false, func(i *Index) {
-			i.shardResolver = resolver.NewShardResolver(className, false, i.getSchema)
-			i.remote = remote.NewIndex(className, i.getSchema, nil, nodeResolver, &FakeRemoteClient{})
+			i.shardResolver = resolver.NewShardResolver(className, false, i.schemaReader, i.tenants)
+			// no replicas, so a remote search fails
+			i.remote = remote.NewIndex(className, i.leaderSchema, shardReplicasOn(), nil, nodeResolver, &FakeRemoteClient{})
 		})
 	// The helper's router answers with a fixed plan, so this test installs its own.
 	router := types.NewMockRouter(t)

@@ -47,7 +47,6 @@ import (
 	flatent "github.com/weaviate/weaviate/entities/vectorindex/flat"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/monitoring"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
@@ -334,14 +333,14 @@ func putSharedHaltObject(t *testing.T, index *Index, id strfmt.UUID, docID uint6
 func newSharedHaltTestShard(t *testing.T) (*Index, *Shard) {
 	t.Helper()
 
-	mockSchemaGetter := schemaUC.NewMockSchemaGetter(t)
+	mockSchemaReader := local.NewMockSchemaReader(t)
 
 	class := &models.Class{
 		Class:               "TestClass",
 		InvertedIndexConfig: &models.InvertedIndexConfig{},
 		MultiTenancyConfig:  &models.MultiTenancyConfig{Enabled: true},
 	}
-	mockSchemaGetter.On("ReadOnlyClass", "TestClass").Return(class).Maybe()
+	mockSchemaReader.On("ReadOnlyClass", "TestClass").Return(class).Maybe()
 
 	logger := logrus.New()
 	scheduler := queue.NewScheduler(queue.SchedulerOptions{Logger: logger, Workers: 1})
@@ -357,13 +356,12 @@ func newSharedHaltTestShard(t *testing.T) (*Index, *Shard) {
 		PartitioningEnabled: true,
 	}
 
-	mockSchemaReader := local.NewMockSchemaReader(t)
 	mockSchemaReader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ string, _ bool, readFunc func(*models.Class, *sharding.State) error) error {
 			return readFunc(class, ss)
 		}).Maybe()
 
-	shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaGetter)
+	shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaReader, nil)
 
 	index, err := NewIndex(context.Background(), nil, IndexConfig{
 		NodeName:          "node1",
@@ -372,9 +370,9 @@ func newSharedHaltTestShard(t *testing.T) (*Index, *Shard) {
 		ReplicationFactor: 1,
 		ShardLoadLimiter:  loadlimiter.NewLoadLimiter(monitoring.NoopRegisterer, "dummy", 1),
 	}, inverted.ConfigFromModel(class.InvertedIndexConfig),
-		hnsw.NewDefaultUserConfig(), nil, nil, shardResolver, mockSchemaGetter, mockSchemaReader,
+		hnsw.NewDefaultUserConfig(), nil, nil, shardResolver, nil, nil, mockSchemaReader,
 		nil, logger, nil, nil, nil, nil, nil, class, nil, scheduler, nil,
-		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false, nil)
+		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false)
 	require.NoError(t, err)
 	shutdownIndexOnCleanup(t, index)
 	index.db = stubDBWithNoLiveReindex()

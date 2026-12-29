@@ -161,7 +161,7 @@ func openIsolationDB(t *testing.T, root string, p *isolationSchema, logs *logrus
 	}, &FakeRemoteClient{}, ns, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, memwatch.NewDummyMonitor(),
 		ns, sr, fsm, nil)
 	require.NoError(t, err)
-	db.SetSchemaGetter(p)
+	setTestSchema(db, p)
 	require.NoError(t, db.WaitForStartup(context.Background()))
 	return db, NewMigrator(db, logger, "node1")
 }

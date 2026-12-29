@@ -224,7 +224,6 @@ type vectorRepo interface {
 	ObjectsByIDWithClassCheck(ctx context.Context, id strfmt.UUID, props search.SelectProperties,
 		additional additional.Properties, tenant, namespace string,
 		check func(class string) (bool, error)) (search.Results, error)
-	SetSchemaGetter(schema.SchemaGetter)
 	WaitForStartup(ctx context.Context) error
 	Shutdown(ctx context.Context) error
 }
@@ -813,8 +812,8 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	repo.SetNodeSelector(appState.ClusterService.NodeSelector())
 	repo.SetSchemaReader(appState.ClusterService.SchemaReader())
 	repo.SetReplicationFSM(appState.ClusterService.ReplicationFsm())
-	repo.SetSchemaGetter(appState.SchemaManager)
-	repo.SetTenantsActivityManager(appState.SchemaManager)
+	repo.SetLeaderSchema(appState.ClusterService.Raft)
+	repo.SetTenantActivator(appState.SchemaManager)
 	repo.SetRaftMembership(appState.ClusterService.Raft)
 	repo.SetNodeReady(appState.ClusterService.Ready)
 
@@ -842,7 +841,6 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	appState.InternalServer = clusterapi.NewServer(appState)
 	enterrors.GoWrapper(func() { appState.InternalServer.Serve() }, appState.Logger)
 
-	vectorRepo.SetSchemaGetter(schemaManager)
 	explorer.SetSchemaGetter(schemaManager)
 	appState.Modules.SetSchemaGetter(schemaManager)
 

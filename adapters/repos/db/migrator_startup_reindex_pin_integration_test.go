@@ -73,7 +73,7 @@ func newStartupReindexFixture(t *testing.T, lazy bool, opts ...func(*Config)) *s
 	repo, migrator, fake, _ := newLazyLoadRepoWithConfig(t, singleShardState(), lazy, -1, opts...)
 	t.Cleanup(func() { require.NoError(t, repo.Shutdown(context.Background())) })
 	getter := &scanHookSchemaGetter{fakeSchemaGetter: fake}
-	repo.SetSchemaGetter(getter)
+	setTestSchema(repo, getter)
 
 	const className = "StartupReindexPin"
 	class := newClassWithWarmProp(className)

@@ -266,7 +266,7 @@ func openRepoAt(t *testing.T, dirName string, shardState *sharding.State, classe
 	repo, err := New(logger, "node1", cfg, &FakeRemoteClient{}, mockNodeSelector, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	repo.SetSchemaGetter(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.Nil(t, repo.WaitForStartup(testCtx()))
 	return NewMigrator(repo, logger, "node1"), repo, schemaGetter
 }

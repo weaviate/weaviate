@@ -42,7 +42,7 @@ func newLockTestMigrator(t *testing.T, reachIndex bool) *Migrator {
 	t.Helper()
 
 	idx, _ := newDropTestIndex(t)
-	idx.getSchema = &fakeSchemaGetter{}
+	idx.leaderSchema = &fakeSchemaGetter{}
 
 	var shards []string
 	owner := []string{lockTestNode}
@@ -65,7 +65,7 @@ func newLockTestMigrator(t *testing.T, reachIndex bool) *Migrator {
 		}).Maybe()
 	reader.EXPECT().ShardReplicas(lockTestClass, mock.Anything).
 		Return([]string{lockTestNode}, nil).Maybe()
-	idx.schemaReader = reader
+	idx.schemaReader = &testSchemaReads{SchemaReader: reader, schema: &fakeSchemaGetter{}}
 
 	shardStatus := make(map[string]map[string]string, len(shards))
 	for _, shard := range shards {
@@ -80,7 +80,8 @@ func newLockTestMigrator(t *testing.T, reachIndex bool) *Migrator {
 		RunAndReturn(func(s string) (string, bool) { return s, true }).Maybe()
 	idx.remote = remote.NewIndex(
 		lockTestClass,
-		idx.getSchema,
+		idx.leaderSchema,
+		idx.schemaReader,
 		nil,
 		nodeResolver,
 		&FakeRemoteClient{shardStatus: shardStatus},

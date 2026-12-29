@@ -54,8 +54,12 @@ type Manager struct {
 	local.SchemaReader
 }
 
-// Manager serves the local schema reads itself; its own methods must not shadow them.
-var _ local.SchemaReader = (*Manager)(nil)
+// Manager serves the local schema reads itself; its own methods must
+// not shadow them.
+var (
+	_ local.SchemaReader = (*Manager)(nil)
+	_ TenantActivator    = (*Manager)(nil)
+)
 
 // UpdateClassInternal updates a class without an authorization check.
 func (m *Manager) UpdateClassInternal(ctx context.Context, className string, updated *models.Class, origin api.ClassUpdateOrigin,
@@ -73,26 +77,21 @@ type VectorConfigParser func(in interface{}, vectorIndexType string, isMultiVect
 
 type InvertedConfigValidator func(in *models.InvertedIndexConfig) error
 
-type SchemaGetter interface {
-	ReadOnlySchema() models.Schema
-	ReadOnlyClass(string) *models.Class
-	ResolveAlias(string) string
-	GetAliasesForClass(class string) []*models.Alias
-
-	ShardOwner(class, shard string) (string, error)
-	TenantsShardsStatus(ctx context.Context, class string, tenants ...string) (map[string]string, error)
-	// OptimisticTenantStatus tries to query the local state first
-	// allowImplicitActivation may only be set by callers acting for an external user request;
-	// because it lets the lookup activate a COLD tenant under auto tenant activation and leader lookup.
-	OptimisticTenantStatus(ctx context.Context, class string, tenants string, allowImplicitActivation bool) (map[string]string, error)
-	ShardFromUUID(class string, uuid []byte) string
-	ShardReplicas(class, shard string) ([]string, error)
-}
-
-type TenantsActivityManager interface {
-	ActivateTenants(ctx context.Context, class string, tenants ...string) error
+// TenantActivator reads tenant status on behalf of requests and changes tenant
+// activity. Unlike leader.TenantReader it may activate tenants: with auto tenant
+// activation enabled on the class, a tenant that is not HOT is made HOT, which is a
+// RAFT write.
+type TenantActivator interface {
+	// OptimisticTenantStatus reads the local state first and only asks the leader when
+	// the local answer does not show the tenant HOT. allowImplicitActivation may only be
+	// set by callers acting for an external user request, because it lets the lookup
+	// activate a COLD tenant under auto tenant activation.
+	OptimisticTenantStatus(ctx context.Context, class string, tenant string, allowImplicitActivation bool) (map[string]string, error)
+	// TenantsShardsStatusWithActivation asks the leader for the tenants' status, activating
+	// any that are not HOT under auto tenant activation. It returns the schema version
+	// of that activation; writers must pass it to WaitForUpdate before proceeding.
+	TenantsShardsStatusWithActivation(ctx context.Context, class string, tenants ...string) (map[string]string, uint64, error)
 	DeactivateTenants(ctx context.Context, class string, tenants ...string) error
-	TenantsStatus(class string, tenants ...string) (map[string]string, error)
 }
 
 type VectorizerValidator interface {
@@ -162,11 +161,6 @@ func NewManager(validator validator,
 	}
 
 	return m, nil
-}
-
-func (m *Manager) TenantsShardsStatus(ctx context.Context, class string, tenants ...string) (map[string]string, error) {
-	status, _, err := m.TenantsShardsStatusWithActivation(ctx, class, tenants...)
-	return status, err
 }
 
 // TenantsShardsStatusWithActivation asks the RAFT leader for the tenants' status and, when the class
@@ -239,7 +233,8 @@ func (m *Manager) OptimisticTenantStatus(ctx context.Context, class string, tena
 		return map[string]string{tenant: status}, nil
 	}
 
-	return m.TenantsShardsStatus(ctx, class, tenant)
+	statuses, _, err := m.TenantsShardsStatusWithActivation(ctx, class, tenant)
+	return statuses, err
 }
 
 func (m *Manager) activateTenantIfInactive(ctx context.Context, class string,
@@ -290,11 +285,6 @@ func (m *Manager) AllowImplicitTenantActivation(class string) bool {
 	return allow
 }
 
-func (m *Manager) TenantsStatus(class string, tenants ...string) (map[string]string, error) {
-	tenantsMap, _, err := m.schemaManager.TenantsShardsFromLeader(class, tenants...)
-	return tenantsMap, err
-}
-
 func (m *Manager) ActivateTenants(ctx context.Context, class string, tenants ...string) error {
 	return m.changeTenantsActivityStatus(ctx, class, tenants, models.TenantActivityStatusHOT)
 }
@@ -335,12 +325,4 @@ func (m *Manager) changeTenantsActivityStatus(ctx context.Context, class string,
 func (m *Manager) EnsureTenantActiveForWrite(ctx context.Context, class string, tenants ...string) (uint64, error) {
 	_, schemaVersion, err := m.TenantsShardsStatusWithActivation(ctx, class, tenants...)
 	return schemaVersion, err
-}
-
-func (m *Manager) ShardOwner(class, shard string) (string, error) {
-	owner, _, err := m.schemaManager.ShardOwnerFromLeader(class, shard)
-	if err != nil {
-		return "", err
-	}
-	return owner, nil
 }

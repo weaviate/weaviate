@@ -115,7 +115,7 @@ func newRepoWithStoredClassesAt(t *testing.T, rootPath string, shardState *shard
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil,
 	)
 	require.NoError(t, err)
-	repo.SetSchemaGetter(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.NoError(t, repo.WaitForStartup(ctx))
 
 	return repo

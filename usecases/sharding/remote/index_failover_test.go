@@ -26,15 +26,24 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/clients"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/shared"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/usecases/queryadmission"
 	"github.com/weaviate/weaviate/usecases/sharding/remote"
 )
 
-type replicas []string
+// localReplicas places every shard on the given nodes.
+type localReplicas struct {
+	local.ShardReader
+	nodes []string
+}
 
-func (r replicas) ShardOwner(_, _ string) (string, error)      { return r[0], nil }
-func (r replicas) ShardReplicas(_, _ string) ([]string, error) { return r, nil }
+func (r localReplicas) ShardReplicas(_, _ string) ([]string, error) { return r.nodes, nil }
+
+// newIndexOn has no leader reader: a search must not need the leader.
+func newIndexOn(nodes []string, resolver hosts, client remote.IndexClient) *remote.Index {
+	return remote.NewIndex("C", nil, localReplicas{nodes: nodes}, nil, resolver, client)
+}
 
 type hosts map[string]string
 
@@ -162,7 +171,7 @@ func TestSearchShardReturnsTheMostTellingError(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ri := remote.NewIndex("C", replicas{"A", "B"}, func() uint64 { return 0 },
+			ri := newIndexOn([]string{"A", "B"},
 				hosts{"A": tc.local(t), "B": tc.peer(t)}, clients.NewRemoteIndex(&http.Client{}))
 
 			node, err := searchShard(ri, "A")
@@ -198,7 +207,7 @@ func TestSearchShardMovesOnFromAFailingReplica(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			failing, healthy := tc.host(t), hostOf(serveSearchResults(t, 0, 0))
 			tr := &countingTransport{asked: map[string]int{}}
-			ri := remote.NewIndex("C", replicas{"A", "B"}, func() uint64 { return 0 },
+			ri := newIndexOn([]string{"A", "B"},
 				hosts{"A": failing, "B": healthy}, clients.NewRemoteIndex(&http.Client{Transport: tr}))
 
 			// the first replica tried is random: search until the failing one went first
@@ -217,7 +226,7 @@ func TestSearchShardMovesOnFromAFailingReplica(t *testing.T) {
 func TestSearchShardRetriesItsOnlyReplica(t *testing.T) {
 	starting := hostOf(serveSearchResults(t, 2, http.StatusInternalServerError))
 	tr := &countingTransport{asked: map[string]int{}}
-	ri := remote.NewIndex("C", replicas{"A"}, func() uint64 { return 0 },
+	ri := newIndexOn([]string{"A"},
 		hosts{"A": starting}, clients.NewRemoteIndex(&http.Client{Transport: tr}))
 
 	node, err := searchShard(ri, "")
@@ -232,7 +241,7 @@ func TestSearchShardAsksTheLocalReplicaLast(t *testing.T) {
 	recovering := hostOf(serveStatus(t, http.StatusInternalServerError, "shard is recovering"))
 	peer := hostOf(serveSearchResults(t, 1, http.StatusTooManyRequests))
 	tr := &countingTransport{asked: map[string]int{}}
-	ri := remote.NewIndex("C", replicas{"A", "B"}, func() uint64 { return 0 },
+	ri := newIndexOn([]string{"A", "B"},
 		hosts{"A": recovering, "B": peer}, clients.NewRemoteIndex(&http.Client{Transport: tr}))
 
 	// the first replica tried is random: search often enough to see both orders
@@ -274,13 +283,13 @@ func TestSearchShardRetriesAReplicaThatCanRecover(t *testing.T) {
 			stuck := tc.stuck(t)
 			for i, stuckLast := 0, 0; stuckLast < 3; i++ {
 				require.Less(t, i, 300, "the stuck replica was never asked last")
-				names, addrs := replicas{}, hosts{"Z": stuck}
+				names, addrs := []string{}, hosts{"Z": stuck}
 				for k := range tc.recovering {
 					name := string(rune('A' + k))
 					names, addrs[name] = append(names, name), tc.recovers(t)
 				}
 				tr := &countingTransport{asked: map[string]int{}}
-				ri := remote.NewIndex("C", append(names, "Z"), func() uint64 { return 0 },
+				ri := newIndexOn(append(names, "Z"),
 					addrs, clients.NewRemoteIndex(&http.Client{Transport: tr}))
 
 				node, err := searchShard(ri, "")
@@ -310,7 +319,7 @@ func TestSearchAllReplicasRetriesABriefShed(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			names, addrs := replicas{}, hosts{}
+			names, addrs := []string{}, hosts{}
 			if tc.local {
 				names, addrs["X"] = append(names, "X"), "127.0.0.1:1"
 			}
@@ -322,7 +331,7 @@ func TestSearchAllReplicasRetriesABriefShed(t *testing.T) {
 				name := string(rune('A' + k))
 				names, addrs[name] = append(names, name), hostOf(serveSearchResults(t, failures, code))
 			}
-			ri := remote.NewIndex("C", names, func() uint64 { return 0 },
+			ri := newIndexOn(names,
 				addrs, clients.NewRemoteIndex(&http.Client{}))
 
 			res, err := ri.SearchAllReplicas(context.Background(), logrus.New(), "S", nil, nil, 0, 1,
@@ -343,7 +352,7 @@ func TestSearchShardRetriesAnEarlierReplicaBesideAStuckOne(t *testing.T) {
 				require.Less(t, i, 300, "the shedding replica was never asked first")
 				shed := hostOf(serveSearchResults(t, 1, http.StatusTooManyRequests))
 				tr := &countingTransport{asked: map[string]int{}}
-				ri := remote.NewIndex("C", replicas{"A", "Z"}, func() uint64 { return 0 },
+				ri := newIndexOn([]string{"A", "Z"},
 					hosts{"A": shed, "Z": stuck}, clients.NewRemoteIndex(&http.Client{Transport: tr}))
 
 				node, err := searchShard(ri, "")

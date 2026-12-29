@@ -36,7 +36,6 @@ import (
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/monitoring"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
@@ -48,14 +47,14 @@ func newEmptyMTIndex(t *testing.T) *Index {
 	rootPath := t.TempDir()
 	logger := logrus.New()
 
-	mockSchemaGetter := schemaUC.NewMockSchemaGetter(t)
+	mockSchemaReader := local.NewMockSchemaReader(t)
 
 	class := &models.Class{
 		Class:               "TestClass",
 		InvertedIndexConfig: &models.InvertedIndexConfig{},
 		MultiTenancyConfig:  &models.MultiTenancyConfig{Enabled: true},
 	}
-	mockSchemaGetter.On("ReadOnlyClass", "TestClass").Return(class).Maybe()
+	mockSchemaReader.On("ReadOnlyClass", "TestClass").Return(class).Maybe()
 
 	ss := &sharding.State{
 		Physical:            map[string]sharding.Physical{},
@@ -63,14 +62,13 @@ func newEmptyMTIndex(t *testing.T) *Index {
 	}
 	ss.SetLocalName("node1")
 
-	mockSchemaReader := local.NewMockSchemaReader(t)
 	mockSchemaReader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).
 		RunAndReturn(func(_ string, _ bool, readFunc func(*models.Class, *sharding.State) error) error {
 			return readFunc(class, ss)
 		}).Maybe()
 
 	scheduler := queue.NewScheduler(queue.SchedulerOptions{Logger: logger, Workers: 1})
-	shardResolver := resolver.NewShardResolver(class.Class, true, mockSchemaGetter)
+	shardResolver := resolver.NewShardResolver(class.Class, true, mockSchemaReader, nil)
 
 	index, err := NewIndex(context.Background(), nil, IndexConfig{
 		NodeName:          "node1",
@@ -79,8 +77,8 @@ func newEmptyMTIndex(t *testing.T) *Index {
 		ReplicationFactor: 1,
 		ShardLoadLimiter:  loadlimiter.NewLoadLimiter(monitoring.NoopRegisterer, "dummy", 1),
 	}, inverted.ConfigFromModel(class.InvertedIndexConfig),
-		hnsw.NewDefaultUserConfig(), nil, nil, shardResolver, mockSchemaGetter, mockSchemaReader, nil, logger, nil, nil, nil, nil, nil, class, nil, scheduler, nil,
-		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false, nil)
+		hnsw.NewDefaultUserConfig(), nil, nil, shardResolver, nil, nil, mockSchemaReader, nil, logger, nil, nil, nil, nil, nil, class, nil, scheduler, nil,
+		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = index.Shutdown(context.Background()) })
 	return index

@@ -136,7 +136,7 @@ func TestRecoverShardFromPeerIfNeeded(t *testing.T) {
 	t.Run("resuming self-recovery → wrapper installed, NOT submitted, no empty dir", func(t *testing.T) {
 		orch := &fakeSelfRecoveryOrch{enabled: true}
 		idx := newTestIndexForRecovery(t, orch)
-		idx.getSchema = &fakeSchemaGetter{}
+		idx.schemaReader = &fakeSchemaGetter{}
 		fsm := replicationTypes.NewMockReplicationFSMReader(t)
 		fsm.EXPECT().HasActiveSelfRecoveryTargetingShard("C", "S", "node1").Return(true)
 		idx.SetReplicationFSMReader(fsm)
@@ -150,7 +150,7 @@ func TestRecoverShardFromPeerIfNeeded(t *testing.T) {
 	t.Run("non-self-recovery in-flight op → false, no install, no submit", func(t *testing.T) {
 		orch := &fakeSelfRecoveryOrch{enabled: true}
 		idx := newTestIndexForRecovery(t, orch)
-		idx.getSchema = &fakeSchemaGetter{}
+		idx.schemaReader = &fakeSchemaGetter{}
 		fsm := replicationTypes.NewMockReplicationFSMReader(t)
 		fsm.EXPECT().HasActiveSelfRecoveryTargetingShard("C", "S", "node1").Return(false)
 		fsm.EXPECT().HasActiveTargetReplicationForShard("C", "S", "node1").Return(true)
@@ -163,7 +163,7 @@ func TestRecoverShardFromPeerIfNeeded(t *testing.T) {
 	t.Run("in-flight op elsewhere → recovery proceeds", func(t *testing.T) {
 		orch := &fakeSelfRecoveryOrch{enabled: true, submitOK: true}
 		idx := newTestIndexForRecovery(t, orch)
-		idx.getSchema = &fakeSchemaGetter{}
+		idx.schemaReader = &fakeSchemaGetter{}
 		fsm := replicationTypes.NewMockReplicationFSMReader(t)
 		fsm.EXPECT().HasActiveSelfRecoveryTargetingShard("C", "S", "node1").Return(false)
 		fsm.EXPECT().HasActiveTargetReplicationForShard("C", "S", "node1").Return(false)
@@ -342,7 +342,7 @@ func TestLoadLocalShardLeavesRecoveringShardUntouched(t *testing.T) {
 	idx := newTestIndexForRecovery(t, orch)
 	idx.closingCtx = context.Background()
 	idx.shardCreateLocks = esync.NewKeyRWLocker()
-	idx.getSchema = &fakeSchemaGetter{}
+	idx.schemaReader = &fakeSchemaGetter{}
 
 	require.True(t, idx.recoverShardFromPeerIfNeeded(schemaReloadCtx(), class, "S", promMetrics))
 	rec, ok := idx.shards.Load("S").(*RecoveringShard)
@@ -443,7 +443,7 @@ func TestPromoteRecoveringLocalShardKeepsBlockWithoutLiveDir(t *testing.T) {
 	idx := newTestIndexForRecovery(t, orch)
 	idx.closingCtx = context.Background()
 	idx.shardCreateLocks = esync.NewKeyRWLocker()
-	idx.getSchema = &fakeSchemaGetter{}
+	idx.schemaReader = &fakeSchemaGetter{}
 
 	require.True(t, idx.recoverShardFromPeerIfNeeded(schemaReloadCtx(), class, "S", promMetrics))
 	rec, ok := idx.shards.Load("S").(*RecoveringShard)
@@ -492,7 +492,7 @@ func newRecoveringIndexWith(t *testing.T, configure func(*Index)) *Index {
 	idx := newTestIndexForRecovery(t, &fakeSelfRecoveryOrch{enabled: true, submitOK: true})
 	idx.closingCtx = context.Background()
 	idx.shardCreateLocks = esync.NewKeyRWLocker()
-	idx.getSchema = &fakeSchemaGetter{}
+	idx.schemaReader = &fakeSchemaGetter{}
 	configure(idx)
 	require.True(t, idx.recoverShardFromPeerIfNeeded(schemaReloadCtx(), &models.Class{Class: "C"}, "S", monitoring.GetMetrics()))
 	return idx
@@ -567,7 +567,7 @@ func TestLazyRegistrationCreatesShardDir(t *testing.T) {
 	idx.Config.EnableLazyLoadShards = true
 	idx.closingCtx = context.Background()
 	idx.shardCreateLocks = esync.NewKeyRWLocker()
-	idx.getSchema = &fakeSchemaGetter{}
+	idx.schemaReader = &fakeSchemaGetter{}
 	class := &models.Class{Class: "C"}
 
 	shard, err := idx.initShard(context.Background(), "T", class, monitoring.GetMetrics(), false, false)
@@ -583,7 +583,7 @@ func TestLazyRegistrationCreatesShardDir(t *testing.T) {
 
 func TestListInactiveShardFilesTreatsEmptyFolderAsNoLocalData(t *testing.T) {
 	idx := newTestIndexForRecovery(t, &fakeSelfRecoveryOrch{})
-	idx.getSchema = &fakeSchemaGetter{}
+	idx.schemaReader = &fakeSchemaGetter{}
 	shardDir := shardPath(idx.path(), "S")
 	require.NoError(t, os.MkdirAll(shardDir, os.ModePerm))
 
@@ -738,7 +738,7 @@ func TestRecoverShardOnActivation(t *testing.T) {
 			idx := newTestIndexForRecovery(t, orch)
 			idx.Config.ReplicationFactor = 2
 			idx.metrics = &Metrics{baseMetrics: monitoring.GetMetrics()}
-			idx.getSchema = &fakeSchemaGetter{}
+			idx.schemaReader = &fakeSchemaGetter{}
 			if tc.withFSM {
 				fsm := replicationTypes.NewMockReplicationFSMReader(t)
 				fsm.EXPECT().HasActiveSelfRecoveryTargetingShard("C", "S", "node1").Return(tc.activeOp)

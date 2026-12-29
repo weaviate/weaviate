@@ -28,13 +28,13 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/monitoring"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 const (
@@ -102,10 +102,10 @@ func TestUnfilteredProperties_ReadObjectsOnceForAllProperties(t *testing.T) {
 		before := openedReplaceCursors(t)
 		logger, _ := test.NewNullLogger()
 		ua := unfilteredAggregator{Aggregator: &Aggregator{
-			store:     store,
-			logger:    logger,
-			getSchema: propsTestSchema(t),
-			params:    aggregation.Params{ClassName: propsTestClass, Properties: props},
+			store:       store,
+			logger:      logger,
+			classReader: propsTestSchema(t),
+			params:      aggregation.Params{ClassName: propsTestClass, Properties: props},
 		}}
 		got, err := ua.properties(ctx)
 		require.NoError(t, err)
@@ -174,7 +174,7 @@ func TestUnfilteredProperties_ReadObjectsOnceForAllProperties(t *testing.T) {
 	require.Equal(t, wantDates, got[propsTestDates])
 }
 
-func propsTestSchema(t *testing.T) schemaUC.SchemaGetter {
+func propsTestSchema(t *testing.T) local.ClassReader {
 	class := &models.Class{
 		Class: propsTestClass,
 		Properties: []*models.Property{
@@ -187,7 +187,7 @@ func propsTestSchema(t *testing.T) schemaUC.SchemaGetter {
 			{Name: propsTestRef, DataType: []string{propsTestClass}},
 		},
 	}
-	getter := schemaUC.NewMockSchemaGetter(t)
+	getter := local.NewMockSchemaReader(t)
 	getter.EXPECT().ReadOnlyClass(propsTestClass).Return(class).Maybe()
 	return getter
 }

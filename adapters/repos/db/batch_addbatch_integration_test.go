@@ -95,7 +95,7 @@ func setupTestRepo(t *testing.T, className string, properties []*models.Property
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.NoError(t, err)
 
-	repo.SetSchemaGetter(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.NoError(t, repo.WaitForStartup(testCtx()))
 
 	t.Cleanup(func() {

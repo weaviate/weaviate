@@ -134,7 +134,7 @@ func newStatusGaugeHarness(t *testing.T, opts statusGaugeOpts) *statusGaugeHarne
 	)
 	require.NoError(t, err)
 
-	repo.SetSchemaGetter(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	installNoLiveReindexLookup(repo)
 	require.NoError(t, repo.WaitForStartup(testCtx()))
 	t.Cleanup(func() { require.NoError(t, repo.Shutdown(context.Background())) })

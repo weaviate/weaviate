@@ -29,12 +29,12 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/storobj"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 const (
@@ -167,14 +167,14 @@ func (f *scanFixture) aggregate(ctx context.Context, prop aggregation.ParamPrope
 			{Name: scanBulkProp, DataType: schema.DataTypeText.PropString()},
 		},
 	}
-	getter := schemaUC.NewMockSchemaGetter(f.tb)
+	getter := local.NewMockSchemaReader(f.tb)
 	getter.EXPECT().ReadOnlyClass(fixtureClassName).Return(class).Maybe()
 
 	logger, _ := test.NewNullLogger()
 	ua := unfilteredAggregator{Aggregator: &Aggregator{
-		store:     f.store,
-		logger:    logger,
-		getSchema: getter,
+		store:       f.store,
+		logger:      logger,
+		classReader: getter,
 		params: aggregation.Params{
 			ClassName:  fixtureClassName,
 			Properties: []aggregation.ParamProperty{prop},

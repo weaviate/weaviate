@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
@@ -33,7 +34,6 @@ import (
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
 	"github.com/weaviate/weaviate/entities/storobj"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 // Repeats because Go map order varies per walk.
@@ -173,7 +173,7 @@ func TestExistsWithoutClass(t *testing.T) {
 					idx.signalCloseRequested(c.closeCause)
 				}
 				if c.schemaGone {
-					idx.getSchema = withoutClass{idx.getSchema}
+					idx.schemaReader = withoutClass{idx.schemaReader}
 				}
 				db.indices[indexID(schema.ClassName(c.class))] = idx
 			}
@@ -486,7 +486,7 @@ func TestMultiGet(t *testing.T) {
 				idx.signalCloseRequested(tc.closeCause)
 			}
 			if tc.schemaGone {
-				idx.getSchema = withoutClass{idx.getSchema}
+				idx.schemaReader = withoutClass{idx.schemaReader}
 			}
 			db.indices[indexID("Target")] = idx
 			ctx, cancel := context.WithCancel(t.Context())
@@ -509,6 +509,6 @@ func TestMultiGet(t *testing.T) {
 }
 
 // withoutClass is the local schema after a delete took the class out, before the drop.
-type withoutClass struct{ schemaUC.SchemaGetter }
+type withoutClass struct{ local.SchemaReader }
 
 func (withoutClass) ReadOnlyClass(string) *models.Class { return nil }

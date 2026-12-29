@@ -185,7 +185,7 @@ func requireCycleCallbacksInactive(t *testing.T, s *Shard) {
 
 func requireReopensWithObject(t *testing.T, idx *Index, id strfmt.UUID) {
 	t.Helper()
-	sg, ok := idx.getSchema.(*fakeSchemaGetter)
+	sg, ok := idx.leaderSchema.(*fakeSchemaGetter)
 	require.True(t, ok)
 	state := sg.CopyShardingState(idx.Config.ClassName.String())
 	f := newAddPropertyLazyFixture(t, idx.Config.ClassName.String(), state, func(c *Config) { c.RootPath = idx.Config.RootPath })

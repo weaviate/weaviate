@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
+	"github.com/weaviate/weaviate/cluster/schema/leader"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/replication"
@@ -30,7 +31,6 @@ import (
 	esync "github.com/weaviate/weaviate/entities/sync"
 	"github.com/weaviate/weaviate/entities/versioned"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
@@ -126,7 +126,7 @@ func newTestIndexForSnapshot(t *testing.T, className string) *Index {
 			RootPath:  t.TempDir(),
 			ClassName: schema.ClassName(className),
 		},
-		getSchema: &fakeSchemaGetter{
+		schemaReader: &fakeSchemaGetter{
 			schema: schema.Schema{
 				Objects: &models.Schema{
 					Classes: []*models.Class{{Class: className}},
@@ -447,15 +447,15 @@ func TestSnapshotShardsForExport_CancelUnblocksLockedShard(t *testing.T) {
 }
 
 type exportTenantsStatus struct {
-	schemaUC.TenantsActivityManager
+	leader.SchemaReader
 }
 
-func (exportTenantsStatus) TenantsStatus(_ string, tenants ...string) (map[string]string, error) {
+func (exportTenantsStatus) TenantsShardsFromLeader(_ string, tenants ...string) (map[string]string, uint64, error) {
 	res := make(map[string]string, len(tenants))
 	for _, t := range tenants {
 		res[t] = models.TenantActivityStatusACTIVE
 	}
-	return res, nil
+	return res, 0, nil
 }
 
 func TestSnapshotShardsForExport_ReportsTenancy(t *testing.T) {
@@ -469,13 +469,13 @@ func TestSnapshotShardsForExport_ReportsTenancy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			idx := newTestIndexForSnapshot(t, "TestClass")
-			idx.getSchema = &fakeSchemaGetter{schema: schema.Schema{Objects: &models.Schema{
+			idx.schemaReader = &fakeSchemaGetter{schema: schema.Schema{Objects: &models.Schema{
 				Classes: []*models.Class{{
 					Class:              "TestClass",
 					MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: tt.mt},
 				}},
 			}}}
-			idx.tenantsManager = exportTenantsStatus{}
+			idx.leaderSchema = exportTenantsStatus{}
 
 			res, err := idx.snapshotShardsForExport(context.Background(), []string{"shard-0"}, "export-id")
 			require.NoError(t, err)

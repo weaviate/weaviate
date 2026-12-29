@@ -32,7 +32,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	resolver "github.com/weaviate/weaviate/adapters/repos/db/sharding"
 	"github.com/weaviate/weaviate/cluster/router/types"
-	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/multi"
@@ -55,8 +54,8 @@ func refCountTestIndex(t *testing.T, className string) (*Index, *Shard) {
 
 	shard, idx := testShardWithSettings(t, t.Context(), &models.Class{Class: className},
 		enthnsw.NewDefaultUserConfig(), false, false, func(i *Index) {
-			i.shardResolver = resolver.NewShardResolver(className, false, i.getSchema)
-			i.remote = remote.NewIndex(className, i.getSchema, nil,
+			i.shardResolver = resolver.NewShardResolver(className, false, i.schemaReader, i.tenants)
+			i.remote = remote.NewIndex(className, i.leaderSchema, i.schemaReader, nil,
 				nodeResolver, &FakeRemoteClient{})
 		})
 
@@ -431,7 +430,7 @@ func TestShardRefCountSchemaWaitFailure(t *testing.T) {
 			idx, shard := refCountTestIndex(t, className)
 
 			// the caller's own wait succeeds, the one inside the shard lookup does not
-			schemaReader := idx.schemaReader.(*local.MockSchemaReader)
+			schemaReader := mockReader(t, idx)
 			schemaReader.EXPECT().WaitForUpdate(mock.Anything, schemaVersion).Return(nil).Once()
 			schemaReader.EXPECT().WaitForUpdate(mock.Anything, schemaVersion).
 				Return(context.Canceled).Once()
@@ -498,7 +497,7 @@ func TestWithShardOrRemoteRunsOneArm(t *testing.T) {
 			var version uint64
 			if test.failSchemaWait {
 				version = schemaVersion
-				schemaReader := idx.schemaReader.(*local.MockSchemaReader)
+				schemaReader := mockReader(t, idx)
 				schemaReader.EXPECT().WaitForUpdate(mock.Anything, schemaVersion).
 					Return(context.Canceled).Once()
 			}

@@ -24,6 +24,7 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/router/types"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/namespaces"
@@ -55,7 +56,7 @@ func TestIndexAggregate_RunsShardsConcurrently(t *testing.T) {
 	nodeResolver := cluster.NewMockNodeResolver(t)
 	nodeResolver.EXPECT().NodeHostname("node2").Return("127.0.0.2", true).Maybe()
 	client := newBarrierAggregateClient(len(shards))
-	idx.remote = remote.NewIndex(className, remoteShardsOnNode2{}, nil, nodeResolver, client)
+	idx.remote = remote.NewIndex(className, shardReplicasOn("node2"), shardReplicasOn("node2"), nil, nodeResolver, client)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -88,7 +89,7 @@ func TestIndexAggregate_SpreadsShardsOverReplicas(t *testing.T) {
 	nodeResolver.EXPECT().NodeHostname("node2").Return("127.0.0.2", true).Maybe()
 	nodeResolver.EXPECT().NodeHostname("node3").Return("127.0.0.3", true).Maybe()
 	client := newRecordingAggregateClient()
-	idx.remote = remote.NewIndex(className, remoteShardsOnNode2{}, nil, nodeResolver, client)
+	idx.remote = remote.NewIndex(className, shardReplicasOn("node2"), shardReplicasOn("node2"), nil, nodeResolver, client)
 
 	res, err := idx.aggregate(t.Context(), nil, aggregation.Params{ClassName: className}, nil)
 	require.NoError(t, err)
@@ -152,7 +153,7 @@ func aggregateTestIndex(t *testing.T, client *recordingAggregateClient, replicas
 		nodeResolver.EXPECT().NodeHostname(node).Return(node+"-host", true).Maybe()
 	}
 	// the cluster state lists node4, which the read plan leaves out
-	idx.remote = remote.NewIndex(className, shardReplicasOn{"node4"}, nil, nodeResolver, client)
+	idx.remote = remote.NewIndex(className, shardReplicasOn("node4"), shardReplicasOn("node4"), nil, nodeResolver, client)
 	return idx
 }
 
@@ -265,11 +266,24 @@ func TestIndexAggregate_RefusesRemoteReadsLikeLocalOnes(t *testing.T) {
 	}
 }
 
-type shardReplicasOn []string
+// fakeShardPlacement serves a shard's replicas, the first of which owns it.
+type fakeShardPlacement struct {
+	leaderSchemaReader
+	local.ShardReader
+	replicas func(shard string) []string
+}
 
-func (s shardReplicasOn) ShardOwner(_, _ string) (string, error) { return s[0], nil }
+func (p fakeShardPlacement) ShardOwnerFromLeader(_, shard string) (string, uint64, error) {
+	return p.replicas(shard)[0], 0, nil
+}
 
-func (s shardReplicasOn) ShardReplicas(_, _ string) ([]string, error) { return s, nil }
+func (p fakeShardPlacement) ShardReplicas(_, shard string) ([]string, error) {
+	return p.replicas(shard), nil
+}
+
+func shardReplicasOn(nodes ...string) fakeShardPlacement {
+	return fakeShardPlacement{replicas: func(string) []string { return nodes }}
+}
 
 // barrierAggregateClient answers an aggregation once want of them are waiting.
 type barrierAggregateClient struct {
@@ -295,12 +309,4 @@ func (c *barrierAggregateClient) Aggregate(ctx context.Context, _, _, _ string,
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-}
-
-type remoteShardsOnNode2 struct{}
-
-func (remoteShardsOnNode2) ShardOwner(_, _ string) (string, error) { return "node2", nil }
-
-func (remoteShardsOnNode2) ShardReplicas(_, _ string) ([]string, error) {
-	return []string{"node2"}, nil
 }

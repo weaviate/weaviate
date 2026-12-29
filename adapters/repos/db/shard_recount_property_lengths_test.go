@@ -26,11 +26,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/monitoring"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
@@ -237,7 +237,7 @@ func TestRecountPropertyLengthsOnLoad_CancelledFailsLoad(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(testCtx())
 	defer cancel()
-	idx.getSchema = &recountHookSchemaGetter{SchemaGetter: schemaGetter, onReadOnlyClass: func() {
+	idx.schemaReader = &recountHookSchemaGetter{SchemaReader: schemaGetter, onReadOnlyClass: func() {
 		if _, err := os.Stat(recountPath); err == nil {
 			cancel()
 		}
@@ -319,7 +319,7 @@ func TestRecountPropertyLengthsOnLoad_BeforeAsyncReplication(t *testing.T) {
 	require.NoError(t, os.WriteFile(stale, nil, 0o644))
 
 	var counted, sweptWhileCounting int
-	idx.getSchema = &recountHookSchemaGetter{SchemaGetter: schemaGetter, onReadOnlyClass: func() {
+	idx.schemaReader = &recountHookSchemaGetter{SchemaReader: schemaGetter, onReadOnlyClass: func() {
 		if _, err := os.Stat(recountPath); err != nil {
 			return
 		}
@@ -338,13 +338,13 @@ func TestRecountPropertyLengthsOnLoad_BeforeAsyncReplication(t *testing.T) {
 }
 
 type recountHookSchemaGetter struct {
-	schemaUC.SchemaGetter
+	local.SchemaReader
 	onReadOnlyClass func()
 }
 
 func (g *recountHookSchemaGetter) ReadOnlyClass(name string) *models.Class {
 	g.onReadOnlyClass()
-	return g.SchemaGetter.ReadOnlyClass(name)
+	return g.SchemaReader.ReadOnlyClass(name)
 }
 
 func putRecountTestObjects(t *testing.T, repo *DB) {
@@ -438,5 +438,5 @@ func openRecountTestDB(t *testing.T, dir string, shardState *sharding.State, rec
 		config.EnableLazyLoadShards = boolPtr(lazy)
 		config.RecountPropertiesAtStartup = recount
 	}, nil, recountTestSchema().Objects.Classes...)
-	return repo, repo.schemaGetter.(*fakeSchemaGetter)
+	return repo, repo.leaderSchema.(*fakeSchemaGetter)
 }

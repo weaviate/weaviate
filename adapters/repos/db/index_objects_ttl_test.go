@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	routerTypes "github.com/weaviate/weaviate/cluster/router/types"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/filters"
@@ -40,15 +41,24 @@ import (
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/replica"
 	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
+	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
-// fakeTTLTenantsManager implements the ttlTenantsManager interface for testing.
+// fakeTTLTenantsManager serves the tenant reads and writes the TTL loop makes.
 type fakeTTLTenantsManager struct {
+	local.SchemaReader
+	leaderSchemaReader
+	schemaUC.TenantActivator
 	statusMap map[string]string // tenant name → activity status
 	statusErr error             // if non-nil, returned by TenantsStatus
 
 	deactivateCalled []deactivateCall // records each DeactivateTenants call
 	deactivateErr    error            // if non-nil, returned by DeactivateTenants
+}
+
+func (f *fakeTTLTenantsManager) TenantsShardsFromLeader(class string, tenants ...string) (map[string]string, uint64, error) {
+	res, err := f.TenantsStatus(class, tenants...)
+	return res, 0, err
 }
 
 type deactivateCall struct {
@@ -97,7 +107,8 @@ func newTestLoop(t *testing.T, mgr *fakeTTLTenantsManager, autoActivation bool,
 		class:                 "MyClass",
 		tenant:                "tenant_0",
 		autoActivationEnabled: autoActivation,
-		mgr:                   mgr,
+		tenantStatus:          mgr,
+		tenants:               mgr,
 		findUUIDs:             findFn,
 		processBatch:          batchFn,
 	}
@@ -1197,7 +1208,7 @@ func TestIndex_incomingDeleteObjectsExpired(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Arrange
 			f := newUnreachableShardFixture(t, className, shardName, tt.replicas, clusterMocks.NewMockNodeSelector("node1"))
-			f.schemaGetter.EXPECT().ReadOnlyClass(className).Return(&models.Class{Class: className})
+			f.schemaReader.EXPECT().ReadOnlyClass(className).Return(&models.Class{Class: className})
 			f.schemaReader.EXPECT().Shards(className).Return([]string{shardName}, nil)
 			f.fsmReader.EXPECT().FilterOneShardReplicasWrite(className, shardName, tt.replicas).Return(tt.replicas)
 
@@ -1217,12 +1228,12 @@ func TestIndex_incomingDeleteObjectsExpired(t *testing.T) {
 			require.NoError(t, err, "create replicator")
 
 			index := Index{
-				router:     f.router,
-				replicator: replicator,
-				getSchema:  f.schemaGetter,
-				Config:     IndexConfig{ClassName: schema.ClassName(className), ReplicationFactor: int64(len(tt.replicas))},
-				metrics:    metrics,
-				logger:     logger,
+				router:       f.router,
+				replicator:   replicator,
+				schemaReader: f.schemaReader,
+				Config:       IndexConfig{ClassName: schema.ClassName(className), ReplicationFactor: int64(len(tt.replicas))},
+				metrics:      metrics,
+				logger:       logger,
 			}
 
 			// Act

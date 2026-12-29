@@ -71,7 +71,7 @@ func TestUpdateIndexTenants(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mockSchemaGetter := schemaUC.NewMockSchemaGetter(t)
+			mockSchemaReader := local.NewMockSchemaReader(t)
 
 			class := &models.Class{
 				Class:               "TestClass",
@@ -81,7 +81,7 @@ func TestUpdateIndexTenants(t *testing.T) {
 				},
 			}
 			// every shard load reads the class
-			mockSchemaGetter.On("ReadOnlyClass", "TestClass").Return(class)
+			mockSchemaReader.On("ReadOnlyClass", "TestClass").Return(class)
 			logger := logrus.New()
 			scheduler := queue.NewScheduler(queue.SchedulerOptions{
 				Logger:  logger,
@@ -100,11 +100,10 @@ func TestUpdateIndexTenants(t *testing.T) {
 				PartitioningEnabled: true,
 			}
 
-			mockSchemaReader := local.NewMockSchemaReader(t)
 			mockSchemaReader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(className string, retryIfClassNotFound bool, readFunc func(*models.Class, *sharding.State) error) error {
 				return readFunc(class, originalSS)
 			}).Maybe()
-			shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaGetter)
+			shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaReader, nil)
 			index, err := NewIndex(context.Background(), nil, IndexConfig{
 				NodeName:          "node1",
 				ClassName:         schema.ClassName("TestClass"),
@@ -112,8 +111,8 @@ func TestUpdateIndexTenants(t *testing.T) {
 				ReplicationFactor: 1,
 				ShardLoadLimiter:  loadlimiter.NewLoadLimiter(monitoring.NoopRegisterer, "dummy", 1),
 			}, inverted.ConfigFromModel(class.InvertedIndexConfig),
-				hnsw.NewDefaultUserConfig(), nil, nil, shardResolver, mockSchemaGetter, mockSchemaReader, nil, logger, nil, nil, nil, nil, nil, class, nil, scheduler, nil,
-				NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false, nil)
+				hnsw.NewDefaultUserConfig(), nil, nil, shardResolver, nil, nil, mockSchemaReader, nil, logger, nil, nil, nil, nil, nil, class, nil, scheduler, nil,
+				NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false)
 			require.NoError(t, err)
 			shutdownIndexOnCleanup(t, index)
 
@@ -127,7 +126,7 @@ func TestUpdateIndexTenants(t *testing.T) {
 			migrator := &Migrator{
 				db: &DB{
 					localNodeName: "node1",
-					schemaGetter:  mockSchemaGetter,
+					schemaReader:  mockSchemaReader,
 				},
 				nodeId: "node1",
 			}
@@ -147,7 +146,7 @@ func TestUpdateIndexTenants(t *testing.T) {
 			err = migrator.updateIndexTenants(context.Background(), index, incomingSS)
 			require.NoError(t, err)
 
-			mockSchemaGetter.AssertExpectations(t)
+			mockSchemaReader.AssertExpectations(t)
 
 			// Verify the shard status
 			require.Equal(t, tt.expectedStatus, shard.GetStatus())
@@ -369,17 +368,17 @@ func TestUpdateIndexTenantsCompletesDespiteFailures(t *testing.T) {
 			}
 
 			idx, _ := newDropTestIndex(t)
-			sg := schemaUC.NewMockSchemaGetter(t)
+			sg := local.NewMockSchemaReader(t)
 			sg.EXPECT().ReadOnlyClass(mock.Anything).
 				Return(&models.Class{Class: idx.Config.ClassName.String()}).Maybe()
-			idx.getSchema = sg
+			idx.schemaReader = sg
 			if tt.refuseLoad {
 				metrics, err := NewMetrics(idx.logger, nil, idx.Config.ClassName.String(), "")
 				require.NoError(t, err)
 				idx.metrics = metrics
 				idx.allocChecker = failingAllocChecker{}
 			}
-			m := &Migrator{db: &DB{localNodeName: "node1", schemaGetter: sg}, logger: idx.logger}
+			m := &Migrator{db: &DB{localNodeName: "node1", schemaReader: sg}, logger: idx.logger}
 
 			residentDirs := make(map[string]string, len(tt.resident))
 			for _, name := range tt.resident {
@@ -536,7 +535,7 @@ func TestUpdateIndexShards(t *testing.T) {
 			ctx := context.Background()
 			logger := logrus.New()
 
-			mockSchemaGetter := schemaUC.NewMockSchemaGetter(t)
+			mockSchemaReader := local.NewMockSchemaReader(t)
 
 			// Create a test class
 			class := &models.Class{
@@ -546,7 +545,7 @@ func TestUpdateIndexShards(t *testing.T) {
 					Enabled: true,
 				},
 			}
-			mockSchemaGetter.On("ReadOnlyClass", "TestClass").Return(class).Maybe()
+			mockSchemaReader.On("ReadOnlyClass", "TestClass").Return(class).Maybe()
 
 			// Create initial sharding state
 			initialPhysical := make(map[string]sharding.Physical)
@@ -564,7 +563,6 @@ func TestUpdateIndexShards(t *testing.T) {
 				Logger:  logger,
 				Workers: 1,
 			})
-			mockSchemaReader := local.NewMockSchemaReader(t)
 			mockSchemaReader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(className string, retryIfClassNotFound bool, readFunc func(*models.Class, *sharding.State) error) error {
 				return readFunc(class, initialState)
 			}).Maybe()
@@ -583,7 +581,7 @@ func TestUpdateIndexShards(t *testing.T) {
 				seedShardObjectCounter(t, rootPath, "TestClass", shardName)
 			}
 
-			shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaGetter)
+			shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaReader, nil)
 			// Create index with proper configuration
 			index, err := NewIndex(ctx, nil, IndexConfig{
 				NodeName:             "node1",
@@ -593,8 +591,8 @@ func TestUpdateIndexShards(t *testing.T) {
 				ShardLoadLimiter:     loadlimiter.NewLoadLimiter(monitoring.NoopRegisterer, "dummy", 1),
 				EnableLazyLoadShards: tt.lazyLoading, // Enable lazy loading when lazyLoading is true
 			}, inverted.ConfigFromModel(class.InvertedIndexConfig),
-				hnsw.NewDefaultUserConfig(), nil, nil, shardResolver, mockSchemaGetter, mockSchemaReader, nil, logger, nil, nil, nil, nil, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
-				NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false, nil)
+				hnsw.NewDefaultUserConfig(), nil, nil, shardResolver, nil, nil, mockSchemaReader, nil, logger, nil, nil, nil, nil, nil, class, nil, scheduler, memwatch.NewDummyMonitor(),
+				NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false)
 			require.NoError(t, err)
 			shutdownIndexOnCleanup(t, index)
 
@@ -607,7 +605,7 @@ func TestUpdateIndexShards(t *testing.T) {
 			migrator := &Migrator{
 				db: &DB{
 					localNodeName: "node1",
-					schemaGetter:  mockSchemaGetter,
+					schemaReader:  mockSchemaReader,
 				},
 				nodeId: "node1",
 			}
@@ -671,7 +669,7 @@ func TestUpdateIndexShards(t *testing.T) {
 				require.Nil(t, shard, "shard %s was refused", refusedShard)
 			}
 
-			mockSchemaGetter.AssertExpectations(t)
+			mockSchemaReader.AssertExpectations(t)
 		})
 	}
 }
@@ -818,10 +816,10 @@ func TestUpdateIndexShardsCompletesDespiteFailures(t *testing.T) {
 			}
 
 			idx, _ := newDropTestIndex(t)
-			sg := schemaUC.NewMockSchemaGetter(t)
+			sg := local.NewMockSchemaReader(t)
 			sg.EXPECT().ReadOnlyClass(mock.Anything).
 				Return(&models.Class{Class: idx.Config.ClassName.String()}).Maybe()
-			idx.getSchema = sg
+			idx.schemaReader = sg
 			m := &Migrator{logger: idx.logger}
 
 			storeShard := func(name string, shutdownErr error) {
@@ -917,13 +915,13 @@ func TestUpdateIndexAddsPropertiesDespiteShardFailure(t *testing.T) {
 				Properties: []*models.Property{{Name: "location", DataType: []string{"geoCoordinates"}}},
 			}
 
-			sg := schemaUC.NewMockSchemaGetter(t)
+			sg := local.NewMockSchemaReader(t)
 			sg.EXPECT().ReadOnlyClass(mock.Anything).Return(class).Maybe()
-			idx.getSchema = sg
+			idx.schemaReader = sg
 			m := &Migrator{
 				db: &DB{
 					localNodeName: "node1",
-					schemaGetter:  sg,
+					schemaReader:  sg,
 					indices:       map[string]*Index{indexID(idx.Config.ClassName): idx},
 				},
 				logger: idx.logger,
@@ -1029,7 +1027,7 @@ func TestShardsStatusNonExistingIndexWrapsNotFound(t *testing.T) {
 }
 
 func TestListAndGetFilesWithIntegrityChecking(t *testing.T) {
-	mockSchemaGetter := schemaUC.NewMockSchemaGetter(t)
+	mockSchemaReader := local.NewMockSchemaReader(t)
 
 	class := &models.Class{
 		Class:               "TestClass",
@@ -1038,7 +1036,7 @@ func TestListAndGetFilesWithIntegrityChecking(t *testing.T) {
 			Enabled: true,
 		},
 	}
-	mockSchemaGetter.On("ReadOnlyClass", "TestClass").Return(class).Maybe()
+	mockSchemaReader.On("ReadOnlyClass", "TestClass").Return(class).Maybe()
 
 	logger := logrus.New()
 	scheduler := queue.NewScheduler(queue.SchedulerOptions{
@@ -1058,11 +1056,10 @@ func TestListAndGetFilesWithIntegrityChecking(t *testing.T) {
 		PartitioningEnabled: true,
 	}
 
-	mockSchemaReader := local.NewMockSchemaReader(t)
 	mockSchemaReader.EXPECT().Read(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(className string, retryIfClassNotFound bool, readFunc func(*models.Class, *sharding.State) error) error {
 		return readFunc(class, originalSS)
 	}).Maybe()
-	shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaGetter)
+	shardResolver := resolver.NewShardResolver(class.Class, class.MultiTenancyConfig.Enabled, mockSchemaReader, nil)
 	index, err := NewIndex(context.Background(), nil, IndexConfig{
 		NodeName:          "node1",
 		ClassName:         schema.ClassName("TestClass"),
@@ -1070,8 +1067,8 @@ func TestListAndGetFilesWithIntegrityChecking(t *testing.T) {
 		ReplicationFactor: 1,
 		ShardLoadLimiter:  loadlimiter.NewLoadLimiter(monitoring.NoopRegisterer, "dummy", 1),
 	}, inverted.ConfigFromModel(class.InvertedIndexConfig),
-		hnsw.NewDefaultUserConfig(), nil, nil, shardResolver, mockSchemaGetter, mockSchemaReader, nil, logger, nil, nil, nil, nil, nil, class, nil, scheduler, nil,
-		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false, nil)
+		hnsw.NewDefaultUserConfig(), nil, nil, shardResolver, nil, nil, mockSchemaReader, nil, logger, nil, nil, nil, nil, nil, class, nil, scheduler, nil,
+		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false)
 	require.NoError(t, err)
 	shutdownIndexOnCleanup(t, index)
 	// HaltForTransfer's backup-gate would refuse the test's

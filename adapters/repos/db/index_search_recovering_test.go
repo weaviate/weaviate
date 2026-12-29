@@ -27,6 +27,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/cluster/router/types"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/dto"
@@ -42,7 +43,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/replica"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 	"github.com/weaviate/weaviate/usecases/sharding/remote"
 )
 
@@ -208,9 +208,9 @@ func recoveringSearchIndex(t *testing.T, recovering string) *Index {
 	t.Helper()
 	logger, _ := test.NewNullLogger()
 
-	var local ShardLike
+	var localShard ShardLike
 	if recovering == recoveringSearchLocal {
-		local = recoveringShardStub()
+		localShard = recoveringShardStub()
 	} else {
 		healthy := NewMockShardLike(t)
 		healthy.EXPECT().preventShutdown().Return(func() {}, nil).Maybe()
@@ -236,16 +236,16 @@ func recoveringSearchIndex(t *testing.T, recovering string) *Index {
 				}
 				return out, nil
 			}).Maybe()
-		local = healthy
+		localShard = healthy
 	}
 
-	idx := newTestIndex(t, logger, recoveringSearchClass, nil, map[string]ShardLike{recoveringSearchShard: local})
+	idx := newTestIndex(t, logger, recoveringSearchClass, nil, map[string]ShardLike{recoveringSearchShard: localShard})
 	idx.shardCreateLocks = esync.NewKeyRWLocker()
 	idx.Config.ReplicationFactor = int64(len(recoveringSearchNodes))
 	idx.Config.ClassName = schema.ClassName(recoveringSearchClass)
 
 	idx.Config.NodeName = recoveringSearchLocal
-	idx.getSchema = schemaUC.NewMockSchemaGetter(t)
+	idx.schemaReader = local.NewMockSchemaReader(t)
 
 	router := recoveringSearchRouter(t)
 	idx.router = router
@@ -262,7 +262,7 @@ func recoveringSearchIndex(t *testing.T, recovering string) *Index {
 		peer.Config.ReplicationFactor = idx.Config.ReplicationFactor
 		servedBy[recoveringSearchHost(recovering)] = peer
 	}
-	idx.remote = remote.NewIndex(recoveringSearchClass, shardReplicasOn(recoveringSearchNodes), nil, nodeResolver,
+	idx.remote = remote.NewIndex(recoveringSearchClass, shardReplicasOn(recoveringSearchNodes...), shardReplicasOn(recoveringSearchNodes...), nil, nodeResolver,
 		&recoveringSearchPeers{servedBy: servedBy})
 
 	rep, err := replica.NewReplicator(recoveringSearchClass, router, nodeResolver, recoveringSearchLocal,

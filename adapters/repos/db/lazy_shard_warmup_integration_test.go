@@ -126,11 +126,10 @@ func newHotTenantsIndexWithCtx(ctx context.Context, t *testing.T, dirName string
 		}).Maybe()
 	mockSchemaReader.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: []*models.Class{class}}).Maybe()
 
-	mockSchema := schemaUC.NewMockSchemaGetter(t)
-	mockSchema.EXPECT().ReadOnlySchema().Maybe().Return(*fakeSchema.Objects)
-	mockSchema.EXPECT().ReadOnlyClass(warmupClassName).Maybe().Return(class)
-	mockSchema.EXPECT().TenantsShardsStatus(mock.Anything, warmupClassName, mock.Anything).Maybe().
-		Return(tenantStatus, nil)
+	mockSchemaTen := schemaUC.NewMockTenantActivator(t)
+	mockSchemaReader.EXPECT().ReadOnlyClass(warmupClassName).Maybe().Return(class)
+	mockSchemaTen.EXPECT().TenantsShardsStatusWithActivation(mock.Anything, warmupClassName, mock.Anything).Maybe().
+		Return(tenantStatus, uint64(0), nil)
 
 	mockRouter := types.NewMockRouter(t)
 	mockRouter.EXPECT().GetWriteReplicasLocation(warmupClassName, mock.Anything, mock.Anything).
@@ -147,7 +146,7 @@ func newHotTenantsIndexWithCtx(ctx context.Context, t *testing.T, dirName string
 		}).Maybe()
 
 	schemaGetter := &fakeSchemaGetter{schema: fakeSchema, shardState: shardState}
-	shardResolver := resolver.NewShardResolver(warmupClassName, true, schemaGetter)
+	shardResolver := resolver.NewShardResolver(warmupClassName, true, schemaGetter, schemaGetter)
 
 	cfg.NodeName = warmupNodeName
 	cfg.RootPath = dirName
@@ -157,10 +156,10 @@ func newHotTenantsIndexWithCtx(ctx context.Context, t *testing.T, dirName string
 
 	index, err := NewIndex(ctx, nil, cfg, inverted.ConfigFromModel(class.InvertedIndexConfig),
 		enthnsw.UserConfig{VectorCacheMaxObjects: 1000}, nil, mockRouter, shardResolver,
-		mockSchema, mockSchemaReader, nil, logger, nil, nil, nil, globalCfg,
+		nil, mockSchemaTen, mockSchemaReader, nil, logger, nil, nil, nil, globalCfg,
 		monitoring.GetMetrics(),
 		class, nil, scheduler, allocChecker,
-		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false, nil)
+		NewShardReindexerV3Noop(), roaringset.NewBitmapBufPoolNoop(), false)
 	require.NoError(t, err)
 
 	return index, hook

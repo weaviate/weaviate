@@ -39,7 +39,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	routerTypes "github.com/weaviate/weaviate/cluster/router/types"
-	localschema "github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	entreplication "github.com/weaviate/weaviate/entities/replication"
@@ -704,8 +703,7 @@ func asyncSchedulerOption(t *testing.T, ctx context.Context) func(*Index) {
 
 func setShardReplicas(t *testing.T, idx *Index, nodes ...string) {
 	t.Helper()
-	m, ok := idx.schemaReader.(*localschema.MockSchemaReader)
-	require.True(t, ok, "schemaReader is not a *MockSchemaReader")
+	m := mockReader(t, idx)
 	for _, c := range m.ExpectedCalls {
 		if c.Method == "ShardReplicas" {
 			c.ReturnArguments = mock.Arguments{nodes, error(nil)}

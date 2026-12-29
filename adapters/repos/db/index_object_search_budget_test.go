@@ -66,7 +66,7 @@ func TestIndexObjectSearchByShard_SplitsTheBudget(t *testing.T) {
 			nodeResolver := cluster.NewMockNodeResolver(t)
 			nodeResolver.EXPECT().NodeHostname(mock.Anything).Return("127.0.0.2", true).Maybe()
 			client := &concurrentSearchClient{wait: tc.wantWorkers, all: make(chan struct{})}
-			idx.remote = remote.NewIndex(className, remoteShardsOnNode2{}, nil, nodeResolver, client)
+			idx.remote = remote.NewIndex(className, shardReplicasOn("node2"), shardReplicasOn("node2"), nil, nodeResolver, client)
 
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()

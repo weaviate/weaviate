@@ -351,9 +351,9 @@ func TestListInactiveShardFiles(t *testing.T) {
 			// Build a minimal Index to call listInactiveShardFiles.
 			// fakeSchemaGetter is defined in fakes_for_tests.go with NodeName() returning "node1".
 			idx := &Index{
-				Config:    IndexConfig{NodeName: "node1", RootPath: rootDir, ClassName: "MyClass"},
-				getSchema: &fakeSchemaGetter{},
-				db:        stubDBWithNoLiveReindex(),
+				Config:       IndexConfig{NodeName: "node1", RootPath: rootDir, ClassName: "MyClass"},
+				schemaReader: &fakeSchemaGetter{},
+				db:           stubDBWithNoLiveReindex(),
 			}
 
 			var sd backup.ShardDescriptor
@@ -528,9 +528,9 @@ func TestBackupInactiveShardCopyVsHardlink(t *testing.T) {
 	require.NoError(t, os.MkdirAll(stagingRoot, 0o755))
 
 	idx := &Index{
-		Config:    IndexConfig{NodeName: "node1", RootPath: rootDir, ClassName: "MyClass"},
-		getSchema: &fakeSchemaGetter{},
-		db:        stubDBWithNoLiveReindex(),
+		Config:       IndexConfig{NodeName: "node1", RootPath: rootDir, ClassName: "MyClass"},
+		schemaReader: &fakeSchemaGetter{},
+		db:           stubDBWithNoLiveReindex(),
 	}
 
 	shardStaging := backup.NewShardStaging(stagingRoot, shardName, 255)
@@ -607,9 +607,9 @@ func TestBackupInactiveShardWithNoLocalData(t *testing.T) {
 			stagingRoot := filepath.Join(rootDir, "staging")
 			require.NoError(t, os.MkdirAll(stagingRoot, 0o755))
 			idx := &Index{
-				Config:    IndexConfig{NodeName: "node1", RootPath: rootDir, ClassName: "MyClass"},
-				getSchema: &fakeSchemaGetter{},
-				db:        stubDBWithNoLiveReindex(),
+				Config:       IndexConfig{NodeName: "node1", RootPath: rootDir, ClassName: "MyClass"},
+				schemaReader: &fakeSchemaGetter{},
+				db:           stubDBWithNoLiveReindex(),
 			}
 			if tt.makeShardDir {
 				require.NoError(t, os.MkdirAll(shardPath(idx.path(), shardName), 0o755))
@@ -669,15 +669,12 @@ func newDescriptorTestIndex(t *testing.T, rootDir, className string, shardState 
 		}).Maybe()
 
 	return &Index{
-		Config: IndexConfig{NodeName: "node1", RootPath: rootDir, ClassName: schema.ClassName(className)},
-		getSchema: &fakeSchemaGetter{
-			schema: schema.Schema{
-				Objects: &models.Schema{
-					Classes: []*models.Class{class},
-				},
-			},
-		},
-		schemaReader:     mockReader,
+		Config:       IndexConfig{NodeName: "node1", RootPath: rootDir, ClassName: schema.ClassName(className)},
+		leaderSchema: &fakeSchemaGetter{},
+		tenants:      &fakeSchemaGetter{},
+		schemaReader: &testSchemaReads{SchemaReader: mockReader, schema: &fakeSchemaGetter{
+			schema: schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}},
+		}},
 		logger:           logger,
 		backupLock:       esync.NewKeyRWLocker(),
 		shardCreateLocks: esync.NewKeyRWLocker(),

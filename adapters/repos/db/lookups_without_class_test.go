@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
@@ -31,7 +32,6 @@ import (
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/namespaces"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 // TestLookupsWithoutClass pins that a lookup naming no collection searches
@@ -183,13 +183,13 @@ func TestObjectSearchWithoutClassDuringADelete(t *testing.T) {
 		},
 		{
 			name:   "a collection whose class left the schema is left out",
-			second: func(_ *testing.T, idx *Index) { idx.getSchema = withoutClass{idx.getSchema} },
+			second: func(_ *testing.T, idx *Index) { idx.schemaReader = withoutClass{idx.schemaReader} },
 			want:   []string{"First"},
 		},
 		{
 			// the sort was validated against the node's schema, not the collection's
 			name:           "a collection whose class left the node's schema too is left out",
-			second:         func(_ *testing.T, idx *Index) { idx.getSchema = withoutClass{idx.getSchema} },
+			second:         func(_ *testing.T, idx *Index) { idx.schemaReader = withoutClass{idx.schemaReader} },
 			leftNodeSchema: true,
 			want:           []string{"First"},
 		},
@@ -211,7 +211,7 @@ func TestObjectSearchWithoutClassDuringADelete(t *testing.T) {
 					tc.second(t, db.indices[indexID("Second")])
 				}
 				if tc.leftNodeSchema {
-					db.schemaGetter = withoutClassNamed{SchemaGetter: db.schemaGetter, name: "Second"}
+					db.schemaReader = withoutClassNamed{SchemaReader: db.schemaReader, name: "Second"}
 				}
 
 				results, err := db.ObjectSearch(t.Context(), 0, 10, nil, sort, additional.Properties{}, "")
@@ -232,7 +232,7 @@ func TestObjectSearchWithoutClassDuringADelete(t *testing.T) {
 
 // withoutClassNamed is a schema that no longer holds the class name.
 type withoutClassNamed struct {
-	schemaUC.SchemaGetter
+	local.SchemaReader
 	name string
 }
 
@@ -240,7 +240,7 @@ func (s withoutClassNamed) ReadOnlyClass(name string) *models.Class {
 	if name == s.name {
 		return nil
 	}
-	return s.SchemaGetter.ReadOnlyClass(name)
+	return s.SchemaReader.ReadOnlyClass(name)
 }
 
 type unreadableShard struct{ ShardLike }

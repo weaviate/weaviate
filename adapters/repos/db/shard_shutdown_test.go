@@ -250,7 +250,7 @@ func initIndexAndPopulateWithLogger(t *testing.T, dirName string, logger *logrus
 	)
 	require.NoError(t, err)
 
-	repo.SetSchemaGetter(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	err = repo.WaitForStartup(testCtx())
 	require.NoError(t, err)
 

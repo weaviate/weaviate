@@ -142,7 +142,9 @@ func newWriteBackFixture(t *testing.T) *writeBackFixture {
 		class := &models.Class{Class: className}
 		return readFunc(class, shardState)
 	}).Maybe()
-	mockSchemaReader.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: nil}).Maybe()
+	mockSchemaReader.EXPECT().ReadOnlySchema().RunAndReturn(sg.ReadOnlySchema).Maybe()
+	mockSchemaReader.EXPECT().ReadOnlyClass(mock.Anything).RunAndReturn(sg.ReadOnlyClass).Maybe()
+	mockSchemaReader.EXPECT().ShardFromUUID(mock.Anything, mock.Anything).RunAndReturn(sg.ShardFromUUID).Maybe()
 	mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
 	mockSchemaReader.EXPECT().ShardReplicas(mock.Anything, mock.Anything).Return([]string{"node1"}, nil).Maybe()
 	mockSchemaReader.EXPECT().LocalShards(mock.Anything).Return([]string{"shard1"}, nil).Maybe()
@@ -163,7 +165,8 @@ func newWriteBackFixture(t *testing.T) *writeBackFixture {
 	}, &fakeRemoteClient{}, mockNodeSelector, &fakeRemoteNodeClient{}, &fakeReplicationClient{}, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.Nil(t, err)
-	vrepo.SetSchemaGetter(sg)
+	vrepo.SetLeaderSchema(sg)
+	vrepo.SetTenantActivator(sg)
 	require.Nil(t, vrepo.WaitForStartup(context.Background()))
 	t.Cleanup(func() { vrepo.Shutdown(context.Background()) })
 

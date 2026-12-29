@@ -21,12 +21,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/backup"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 type unloadAtFirstLookup struct {
@@ -77,7 +77,7 @@ func TestBackgroundFindUUIDsNeverReloadAShardUnloadedBeforeItsPin(t *testing.T) 
 }
 
 type schemaReadHook struct {
-	schemaUC.SchemaGetter
+	local.SchemaReader
 	fired  atomic.Bool
 	onRead func()
 }
@@ -86,7 +86,7 @@ func (h *schemaReadHook) ReadOnlyClass(name string) *models.Class {
 	if h.fired.CompareAndSwap(false, true) {
 		h.onRead()
 	}
-	return h.SchemaGetter.ReadOnlyClass(name)
+	return h.SchemaReader.ReadOnlyClass(name)
 }
 
 func backupShard(t *testing.T, f *unloadFixture) {
@@ -116,9 +116,9 @@ func TestInternalWorkAndBackgroundLoadsDoNotCountAsAccess(t *testing.T) {
 	}
 	republishBeforeInit := func(t *testing.T, f *unloadFixture) {
 		evict(t, f)
-		prev := f.index.getSchema
-		f.index.getSchema = &schemaReadHook{SchemaGetter: prev, onRead: func() { f.index.shards.Store(f.name, f.lazy) }}
-		t.Cleanup(func() { f.index.getSchema = prev })
+		prev := f.index.schemaReader
+		f.index.schemaReader = &schemaReadHook{SchemaReader: prev, onRead: func() { f.index.shards.Store(f.name, f.lazy) }}
+		t.Cleanup(func() { f.index.schemaReader = prev })
 	}
 	tests := []struct {
 		name                       string

@@ -31,6 +31,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
 	entlsmkv "github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
@@ -42,7 +43,6 @@ import (
 	"github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/objects"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 const dropVecClassName = "DropVectorWriteRejectClass"
@@ -857,7 +857,7 @@ func TestMergeObject_FailsOnAMissingIndexOfACarriedOverVector(t *testing.T) {
 
 // classGetter serves the collection's class through read.
 type classGetter struct {
-	schemaUC.SchemaGetter
+	local.SchemaReader
 	read func() *models.Class
 }
 
@@ -893,7 +893,7 @@ func TestDropVectorIndex_DuringALazyLoad(t *testing.T) {
 			current.Store(class)
 			var reads atomic.Int32
 			dropErr := make(chan error, 1)
-			idx.getSchema = &classGetter{SchemaGetter: idx.getSchema, read: func() *models.Class {
+			idx.schemaReader = &classGetter{SchemaReader: idx.schemaReader, read: func() *models.Class {
 				read := current.Load()
 				if reads.Add(1) == landsOn {
 					// as a RAFT apply does: the schema, then the store
@@ -976,8 +976,8 @@ func TestDropVectorIndex_LoadWithAClassOlderThanTheDrop(t *testing.T) {
 				delete(idx.vectorIndexUserConfigs, "foo")
 				idx.vectorIndexUserConfigLock.Unlock()
 			}
-			getSchema := idx.getSchema
-			idx.getSchema = &classGetter{SchemaGetter: getSchema, read: func() *models.Class {
+			getSchema := idx.schemaReader
+			idx.schemaReader = &classGetter{SchemaReader: getSchema, read: func() *models.Class {
 				return withDropMarker(class, "foo")
 			}}
 
@@ -989,7 +989,7 @@ func TestDropVectorIndex_LoadWithAClassOlderThanTheDrop(t *testing.T) {
 			assert.False(t, found)
 			require.NoError(t, idx.dropVectorIndex(ctx, "foo"), "the drop finds nothing left to do")
 
-			idx.getSchema = &classGetter{SchemaGetter: getSchema, read: func() *models.Class { return class }}
+			idx.schemaReader = &classGetter{SchemaReader: getSchema, read: func() *models.Class { return class }}
 			require.NoError(t, idx.updateVectorIndexConfigs(ctx, map[string]schemaConfig.VectorIndexConfig{"foo": hnsw.NewDefaultUserConfig()}))
 			found, err = shard.WithVectorIndex("foo", func(index VectorIndex) error {
 				assert.False(t, index.ContainsDoc(0), "the new index does not open the old one's files")

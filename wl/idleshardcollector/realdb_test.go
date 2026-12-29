@@ -26,6 +26,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
+	"github.com/weaviate/weaviate/cluster/schema/leader"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -35,12 +36,15 @@ import (
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/memwatch"
 	"github.com/weaviate/weaviate/usecases/monitoring"
+	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
 const realDBNode = "node1"
 
 type realDBSchema struct {
+	*local.MockSchemaReader
+	schemaUC.TenantActivator
 	class *models.Class
 	state *sharding.State
 }
@@ -56,17 +60,6 @@ func (s *realDBSchema) ReadOnlyClass(name string) *models.Class {
 	return nil
 }
 
-func (s *realDBSchema) ResolveAlias(string) string { return "" }
-
-func (s *realDBSchema) GetAliasesForClass(string) []*models.Alias { return nil }
-
-func (s *realDBSchema) ShardOwner(_, shard string) (string, error) {
-	if _, ok := s.state.Physical[shard]; !ok {
-		return "", fmt.Errorf("shard %q not found", shard)
-	}
-	return realDBNode, nil
-}
-
 func (s *realDBSchema) TenantsShardsStatus(_ context.Context, _ string, tenants ...string) (map[string]string, error) {
 	out := map[string]string{}
 	for _, tenant := range tenants {
@@ -77,12 +70,6 @@ func (s *realDBSchema) TenantsShardsStatus(_ context.Context, _ string, tenants 
 
 func (s *realDBSchema) OptimisticTenantStatus(ctx context.Context, class, tenant string, _ bool) (map[string]string, error) {
 	return s.TenantsShardsStatus(ctx, class, tenant)
-}
-
-func (s *realDBSchema) ShardFromUUID(string, []byte) string { return "" }
-
-func (s *realDBSchema) ShardReplicas(string, string) ([]string, error) {
-	return []string{realDBNode}, nil
 }
 
 type realDB struct {
@@ -121,7 +108,6 @@ func newRealDB(t *testing.T, unloader db.ShardUnloader, tenants int) *realDB {
 		}
 	}
 	state.SetLocalName(realDBNode)
-	sg := &realDBSchema{class: class, state: state}
 
 	nodes := cluster.NewMockNodeSelector(t)
 	nodes.EXPECT().LocalName().Return(realDBNode).Maybe()
@@ -134,9 +120,9 @@ func newRealDB(t *testing.T, unloader db.ShardUnloader, tenants int) *realDB {
 		func(_ string, _ bool, read func(*models.Class, *sharding.State) error) error {
 			return read(class, state)
 		}).Maybe()
-	reader.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: []*models.Class{class}}).Maybe()
 	reader.EXPECT().LocalActiveShardsCount(mock.Anything).Return(tenants, nil).Maybe()
 	reader.EXPECT().ShardReplicas(mock.Anything, mock.Anything).Return([]string{realDBNode}, nil).Maybe()
+	sg := &realDBSchema{MockSchemaReader: reader, class: class, state: state}
 
 	metrics := *monitoring.GetMetrics()
 	metrics.Registerer = monitoring.NoopRegisterer
@@ -150,9 +136,10 @@ func newRealDB(t *testing.T, unloader db.ShardUnloader, tenants int) *realDB {
 		MemtablesFlushDirtyAfter:      int(time.Hour.Seconds()),
 		ShardUnloader:                 unloader,
 	}, &db.FakeRemoteClient{}, nodes, &db.FakeRemoteNodeClient{}, &db.FakeReplicationClient{}, &metrics,
-		memwatch.NewDummyMonitor(), nodes, reader, fsm, nil)
+		memwatch.NewDummyMonitor(), nodes, sg, fsm, nil)
 	require.NoError(t, err)
-	repo.SetSchemaGetter(sg)
+	repo.SetLeaderSchema(leader.NewMockSchema(t))
+	repo.SetTenantActivator(sg)
 	require.NoError(t, repo.WaitForStartup(context.Background()))
 	t.Cleanup(func() { require.NoError(t, repo.Shutdown(context.Background())) })
 	index := repo.GetIndex(context.Background(), schema.ClassName(class.Class))

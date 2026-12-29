@@ -33,6 +33,7 @@ import (
 	rCluster "github.com/weaviate/weaviate/cluster"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
+	"github.com/weaviate/weaviate/cluster/schema/leader"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/models"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
@@ -263,10 +264,8 @@ func TestHandlersScopeStaleSweepToRequestTenants(t *testing.T) {
 			schemaReader.EXPECT().LocalShards(mock.Anything).Return([]string{requested, other}, nil).Maybe()
 			schemaReader.EXPECT().LocalActiveShardsCount(mock.Anything).Return(2, nil).Maybe()
 			schemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
-			schemaReader.EXPECT().ReadOnlySchema().Return(models.Schema{}).Maybe()
-			schemaGetter := schemaUC.NewMockSchemaGetter(t)
-			schemaGetter.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: []*models.Class{class}}).Maybe()
-			schemaGetter.EXPECT().ReadOnlyClass(collection).Return(class).Maybe()
+			schemaReader.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: []*models.Class{class}}).Maybe()
+			schemaReader.EXPECT().ReadOnlyClass(collection).Return(class).Maybe()
 
 			logger := logrus.New()
 			logger.SetOutput(io.Discard)
@@ -275,7 +274,8 @@ func TestHandlersScopeStaleSweepToRequestTenants(t *testing.T) {
 				&db.FakeRemoteClient{}, nodeSelector, &db.FakeRemoteNodeClient{}, &db.FakeReplicationClient{},
 				nil, memwatch.NewDummyMonitor(), nodeSelector, schemaReader, fsmReader, nil)
 			require.NoError(t, err)
-			repo.SetSchemaGetter(schemaGetter)
+			repo.SetLeaderSchema(leader.NewMockSchema(t))
+			repo.SetTenantActivator(schemaUC.NewMockTenantActivator(t))
 			require.NoError(t, repo.WaitForStartup(context.Background()))
 			t.Cleanup(func() { require.NoError(t, repo.Shutdown(context.Background())) })
 			migrator := db.NewMigrator(repo, logger, node)

@@ -151,7 +151,7 @@ func TestRebuildShardsBeforeLoad(t *testing.T) {
 			// The recount analyzes each object it is fed, and the reindex holds the
 			// dimensions bucket of the shard from before its walk until after it.
 			var analyzed, walkedApart int
-			idx.getSchema = &recountHookSchemaGetter{SchemaGetter: schemaGetter, onReadOnlyClass: func() {
+			idx.schemaReader = &recountHookSchemaGetter{SchemaReader: schemaGetter, onReadOnlyClass: func() {
 				if _, err := os.Stat(recountFileOf(trackerPath)); err != nil || !tt.reindex {
 					return
 				}

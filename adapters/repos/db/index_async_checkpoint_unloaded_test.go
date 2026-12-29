@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
-	localschema "github.com/weaviate/weaviate/cluster/schema/local"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/usecases/replica"
 	"github.com/weaviate/weaviate/usecases/replica/hashtree"
@@ -42,8 +41,7 @@ func newUnloadedCheckpointFixture(t *testing.T, className string, replicated boo
 	t.Helper()
 	f := newAddPropertyLazyFixture(t, className, singleShardState())
 	if replicated {
-		m, ok := f.index.schemaReader.(*localschema.MockSchemaReader)
-		require.True(t, ok)
+		m := mockReader(t, f.index)
 		for _, c := range m.ExpectedCalls {
 			if c.Method == "ShardReplicas" {
 				c.ReturnArguments = mock.Arguments{[]string{"node1", "node2"}, error(nil)}

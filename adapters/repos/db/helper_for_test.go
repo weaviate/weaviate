@@ -37,6 +37,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/router/types"
+	"github.com/weaviate/weaviate/cluster/schema/leader"
 	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/models"
@@ -52,6 +53,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/replica"
+	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
@@ -327,6 +329,8 @@ func openTestDatabase(t *testing.T, dir string, shardState *sharding.State, metr
 	mockSchemaReader.EXPECT().LocalShards(mock.Anything).Return([]string{"shard1"}, nil).Maybe()
 	mockSchemaReader.EXPECT().LocalActiveShardsCount(mock.Anything).Return(1, nil).Maybe()
 	mockSchemaReader.EXPECT().ShardReplicas(mock.Anything, mock.Anything).Return([]string{"node1"}, nil).Maybe()
+	mockSchemaReader.EXPECT().ShardFromUUID(mock.Anything, mock.Anything).RunAndReturn(
+		func(_ string, uuid []byte) string { return shardState.Shard("", string(uuid)) }).Maybe()
 	mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
 	mockSchemaReader.EXPECT().ReadOnlyVersionedClass(mock.Anything).Return(versioned.Class{}).Maybe()
 	mockReplicationFSMReader := replicationTypes.NewMockReplicationFSMReader(t)
@@ -351,7 +355,7 @@ func openTestDatabase(t *testing.T, dir string, shardState *sharding.State, metr
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, namespacesExister)
 	require.Nil(t, err)
 
-	db.SetSchemaGetter(&fakeSchemaGetter{
+	setTestSchema(db, &fakeSchemaGetter{
 		schema:     schema.Schema{Objects: &models.Schema{Classes: classes}},
 		shardState: shardState,
 	})
@@ -393,6 +397,51 @@ func getSingleShardNameFromRepo(repo *DB, className string) string {
 	return shardName
 }
 
+// testSchemaReads answers class, alias and UUID lookups from the schema a test holds,
+// and everything else from the mock the DB was built with.
+type testSchemaReads struct {
+	local.SchemaReader
+	schema local.SchemaReader
+}
+
+func (r *testSchemaReads) ReadOnlySchema() models.Schema { return r.schema.ReadOnlySchema() }
+func (r *testSchemaReads) ReadOnlyClass(name string) *models.Class {
+	return r.schema.ReadOnlyClass(name)
+}
+func (r *testSchemaReads) ResolveAlias(alias string) string { return r.schema.ResolveAlias(alias) }
+func (r *testSchemaReads) GetAliasesForClass(c string) []*models.Alias {
+	return r.schema.GetAliasesForClass(c)
+}
+
+func (r *testSchemaReads) ShardFromUUID(class string, id []byte) string {
+	return r.schema.ShardFromUUID(class, id)
+}
+
+// mockReader returns the mock behind the index's schema reader.
+func mockReader(t testing.TB, i *Index) *local.MockSchemaReader {
+	t.Helper()
+	r := i.schemaReader
+	if reads, ok := r.(*testSchemaReads); ok {
+		r = reads.SchemaReader
+	}
+	m, ok := r.(*local.MockSchemaReader)
+	require.True(t, ok, "schema reader is %T", r)
+	return m
+}
+
+type testSchema interface {
+	local.SchemaReader
+	leader.SchemaReader
+	schemaUC.TenantActivator
+}
+
+// setTestSchema wires the schema a test holds into every schema port of db.
+func setTestSchema(db *DB, s testSchema) {
+	db.SetLeaderSchema(s)
+	db.SetTenantActivator(s)
+	db.SetSchemaReader(&testSchemaReads{SchemaReader: db.schemaReader, schema: s})
+}
+
 func setupTestShardWithSettings(t testing.TB, ctx context.Context, class *models.Class,
 	vic schemaConfig.VectorIndexConfig, withStopwords, multiTenant, withAsyncIndexingEnabled bool, indexOpts ...func(*Index),
 ) (ShardLike, *Index) {
@@ -423,6 +472,8 @@ func setupTestShardWithSettings(t testing.TB, ctx context.Context, class *models
 	mockSchemaReader.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: nil}).Maybe()
 	mockSchemaReader.EXPECT().Shards(mock.Anything).Return(shardState.AllPhysicalShards(), nil).Maybe()
 	mockSchemaReader.EXPECT().ShardReplicas(mock.Anything, mock.Anything).Return([]string{"node1"}, nil).Maybe()
+	mockSchemaReader.EXPECT().ShardFromUUID(mock.Anything, mock.Anything).RunAndReturn(
+		func(_ string, uuid []byte) string { return shardState.Shard("", string(uuid)) }).Maybe()
 	mockReplicationFSMReader := replicationTypes.NewMockReplicationFSMReader(t)
 	mockReplicationFSMReader.EXPECT().FilterOneShardReplicasRead(mock.Anything, mock.Anything, mock.Anything).Return([]string{"node1"}).Maybe()
 	mockReplicationFSMReader.EXPECT().FilterOneShardReplicasWrite(mock.Anything, mock.Anything, mock.Anything).Return([]string{"node1"}).Maybe()
@@ -536,8 +587,9 @@ func setupTestShardWithSettings(t testing.TB, ctx context.Context, class *models
 		vectorIndexUserConfig:  vic,
 		vectorIndexUserConfigs: map[string]schemaConfig.VectorIndexConfig{},
 		logger:                 logger,
-		getSchema:              schemaGetter,
-		schemaReader:           mockSchemaReader,
+		leaderSchema:           schemaGetter,
+		tenants:                schemaGetter,
+		schemaReader:           &testSchemaReads{SchemaReader: mockSchemaReader, schema: schemaGetter},
 		centralJobQueue:        repo.jobQueueCh,
 		stopwords:              sd,
 		allocChecker:           memwatch.NewDummyMonitor(),

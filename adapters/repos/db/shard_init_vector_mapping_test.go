@@ -1450,7 +1450,7 @@ func TestShardWithGeneratedVectorIndexIDs(t *testing.T) {
 	var seeded map[string]manifestRecord
 	shardLike, idx := testShardWithSettings(t, ctx, class, legacy, false, true, func(i *Index) {
 		i.vectorIndexUserConfigs = named
-		shardName := i.getSchema.(*fakeSchemaGetter).shardState.AllPhysicalShards()[0]
+		shardName := i.leaderSchema.(*fakeSchemaGetter).shardState.AllPhysicalShards()[0]
 		seeded = seedGeneratedVectorIndexRecords(t, shardPath(i.path(), shardName), all)
 	})
 	shard := underlyingShard(t, shardLike)

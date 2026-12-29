@@ -444,7 +444,7 @@ func setupBenchmarkDB(t testing.TB) (*DB, *fakeSchemaGetter) {
 	}, &FakeRemoteClient{}, &FakeNodeResolver{}, &FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, memwatch.NewDummyMonitor(),
 		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 	require.NoError(t, err)
-	repo.SetSchemaGetter(schemaGetter)
+	setTestSchema(repo, schemaGetter)
 	require.NoError(t, repo.WaitForStartup(testCtx()))
 	t.Cleanup(func() {
 		repo.Shutdown(context.Background())

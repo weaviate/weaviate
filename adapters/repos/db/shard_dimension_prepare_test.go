@@ -76,7 +76,7 @@ func startDimensionsTestRepo(t *testing.T, dir string, state *sharding.State, ge
 	repo, err := New(logger, "node1", config, &FakeRemoteClient{}, nodes, &FakeRemoteNodeClient{},
 		&FakeReplicationClient{}, nil, nil, nodes, schemaReader, fsm, nil)
 	require.NoError(t, err)
-	repo.SetSchemaGetter(getter)
+	setTestSchema(repo, getter)
 	require.NoError(t, repo.WaitForStartup(testCtx()))
 	return repo
 }

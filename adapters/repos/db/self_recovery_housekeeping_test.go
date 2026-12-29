@@ -143,7 +143,7 @@ func TestUnlicensedSelfRecoveryShardInit(t *testing.T) {
 			idx := newTestIndexForRecovery(t, UnlicensedSelfRecovery{Logger: logger})
 			idx.Config.ReplicationFactor = 2
 			idx.metrics = &Metrics{baseMetrics: monitoring.GetMetrics()}
-			idx.getSchema = &fakeSchemaGetter{}
+			idx.schemaReader = &fakeSchemaGetter{}
 			fsm := replicationTypes.NewMockReplicationFSMReader(t)
 			fsm.EXPECT().HasActiveSelfRecoveryTargetingShard("C", "S", "node1").Return(tc.activeOp)
 			if !tc.activation && !tc.activeOp {

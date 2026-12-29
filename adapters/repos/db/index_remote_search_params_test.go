@@ -60,7 +60,7 @@ func TestRemoteShardSearchForwardsVectorIndexParams(t *testing.T) {
 		className = "RemoteSearchParams"
 		shardName = "S1"
 	)
-	nodes := shardReplicasOn{"node1", "node2", "node3"}
+	nodes := []string{"node1", "node2", "node3"}
 	params := &searchparams.VectorIndexParams{
 		EF:        64,
 		PerTarget: map[string]searchparams.VectorIndexParams{"title": {EF: 128}},
@@ -95,7 +95,7 @@ func TestRemoteShardSearchForwardsVectorIndexParams(t *testing.T) {
 				nodeResolver.EXPECT().NodeHostname(n).Return(n+"-host", true).Maybe()
 			}
 			client := &capturingSearchClient{params: map[string]*searchparams.VectorIndexParams{}}
-			idx.remote = remote.NewIndex(className, nodes, nil, nodeResolver, client)
+			idx.remote = remote.NewIndex(className, shardReplicasOn(nodes...), shardReplicasOn(nodes...), nil, nodeResolver, client)
 
 			_, _, err := idx.remoteShardSearch(context.Background(),
 				[]models.Vector{[]float32{1, 2}, []float32{3, 4}}, []string{"title", "body"}, 0, 10,

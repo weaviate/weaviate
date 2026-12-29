@@ -320,7 +320,7 @@ func (db *DB) Query(ctx context.Context, q *objects.QueryInput) (search.Results,
 		return nil, nil
 	}
 	if len(q.Sort) > 0 {
-		if err := filters.ValidateSort(db.schemaGetter.ReadOnlyClass, schema.ClassName(q.Class), q.Sort); err != nil {
+		if err := filters.ValidateSort(db.schemaReader.ReadOnlyClass, schema.ClassName(q.Class), q.Sort); err != nil {
 			return nil, &objects.Error{Msg: "sorting", Code: objects.StatusBadRequest, Err: err}
 		}
 	}
@@ -492,7 +492,7 @@ func (db *DB) listedCollections() []listedCollection {
 	indices := db.copyIndices()
 	collections := make([]listedCollection, 0, len(indices))
 	for _, index := range indices {
-		if class := index.getSchema.ReadOnlyClass(string(index.Config.ClassName)); class != nil {
+		if class := index.schemaReader.ReadOnlyClass(string(index.Config.ClassName)); class != nil {
 			collections = append(collections, listedCollection{index: index, class: class})
 		}
 	}

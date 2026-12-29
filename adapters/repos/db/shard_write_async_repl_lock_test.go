@@ -28,17 +28,17 @@ import (
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 // gatedClassGetter parks the first schema read made from inside a function
 // whose name contains parkIn, once armed.
 type gatedClassGetter struct {
-	schemaUC.SchemaGetter
+	local.SchemaReader
 	armed    atomic.Bool
 	parkIn   string
 	parked   chan struct{}
@@ -51,7 +51,7 @@ func (g *gatedClassGetter) ReadOnlyClass(name string) *models.Class {
 		close(g.parked)
 		<-g.release
 	}
-	return g.SchemaGetter.ReadOnlyClass(name)
+	return g.SchemaReader.ReadOnlyClass(name)
 }
 
 func (g *gatedClassGetter) calledFrom(fn string) bool {
@@ -115,8 +115,8 @@ func TestShardWriteIndexUpdateRunsWithoutAsyncReplicationLock(t *testing.T) {
 					i.vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{
 						docIDRaceNamed: enthnsw.UserConfig{Skip: true},
 					}
-					gate.SchemaGetter = i.getSchema
-					i.getSchema = gate
+					gate.SchemaReader = i.schemaReader
+					i.schemaReader = gate
 				})
 			s := concreteShard(t, shardLike)
 			t.Cleanup(func() {

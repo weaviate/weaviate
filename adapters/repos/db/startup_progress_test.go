@@ -39,7 +39,7 @@ func newStartupProgressDB(t *testing.T) (db *DB, restoreSchema, loadShards func(
 
 	db = testDB(t, t.TempDir(), classes, map[string]*sharding.State{"Alpha": state})
 
-	sg := db.schemaGetter.(*fakeMigrationSchemaGetter)
+	sg := db.leaderSchema.(*fakeMigrationSchemaGetter)
 	restored := sg.sch
 	// Handler.getSchema always returns a non-nil Objects, so an empty FSM
 	// presents as a class list of length zero.

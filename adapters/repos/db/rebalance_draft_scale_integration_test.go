@@ -109,7 +109,7 @@ func TestRebalanceDraft_Scale(t *testing.T) {
 			memwatch.NewDummyMonitor(), mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, nil)
 		require.NoError(t, err)
 		schemaGetter := &fakeSchemaGetter{schema: schema.Schema{Objects: &models.Schema{}}}
-		repo.SetSchemaGetter(schemaGetter)
+		setTestSchema(repo, schemaGetter)
 		require.NoError(t, repo.WaitForStartup(ctx))
 		defer func() { require.NoError(t, repo.Shutdown(context.Background())) }()
 

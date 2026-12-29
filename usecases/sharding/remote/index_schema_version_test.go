@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/dto"
@@ -84,10 +85,13 @@ func (c *versionRecordingClient) FindUUIDs(_ context.Context, _, _, _ string, _ 
 	return nil, nil
 }
 
-type onNode0 struct{}
+type onNode0 struct {
+	leaderShardReader
+	local.ShardReader
+}
 
-func (onNode0) ShardOwner(string, string) (string, error)      { return "N0", nil }
-func (onNode0) ShardReplicas(string, string) ([]string, error) { return []string{"N0"}, nil }
+func (onNode0) ShardOwnerFromLeader(string, string) (string, uint64, error) { return "N0", 0, nil }
+func (onNode0) ShardReplicas(string, string) ([]string, error)              { return []string{"N0"}, nil }
 
 // TestRemoteIndexReadsSendTheLocalClassVersion checks every shard read sends
 // the class version this node holds, so the receiving node can wait for it.
@@ -105,7 +109,7 @@ func TestRemoteIndexReadsSendTheLocalClassVersion(t *testing.T) {
 			ctx := t.Context()
 			logger, _ := test.NewNullLogger()
 			client := &versionRecordingClient{}
-			ri := NewIndex("C", onNode0{}, tt.versions, &fakeNodeResolver{map[string]string{"N0": "H0"}}, client)
+			ri := NewIndex("C", onNode0{}, onNode0{}, tt.versions, &fakeNodeResolver{map[string]string{"N0": "H0"}}, client)
 
 			_, err := ri.GetObject(ctx, "S", "", nil, additional.Properties{})
 			require.NoError(t, err)

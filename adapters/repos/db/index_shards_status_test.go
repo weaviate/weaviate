@@ -100,14 +100,8 @@ func (c *shardStatusRemoteClient) askedFor() []string {
 }
 
 // physicalShards reports each shard's first replica as its owner.
-type physicalShards map[string]sharding.Physical
-
-func (p physicalShards) ShardOwner(_, shard string) (string, error) {
-	return p[shard].BelongsToNodes[0], nil
-}
-
-func (p physicalShards) ShardReplicas(_, shard string) ([]string, error) {
-	return p[shard].BelongsToNodes, nil
+func physicalShards(physical map[string]sharding.Physical) fakeShardPlacement {
+	return fakeShardPlacement{replicas: func(shard string) []string { return physical[shard].BelongsToNodes }}
 }
 
 type localShardKind int
@@ -153,10 +147,10 @@ func newShardStatusIndex(t *testing.T, mt bool, physical map[string]sharding.Phy
 	fsmReader := replicationTypes.NewMockReplicationFSMReader(t)
 	fsmReader.EXPECT().FilterOneShardReplicasRead(className, mock.Anything, mock.Anything).RunAndReturn(
 		func(_, _ string, replicas []string) []string { return replicas }).Maybe()
-	schemaGetter := schemaUC.NewMockSchemaGetter(t)
+	tenants := schemaUC.NewMockTenantActivator(t)
 
 	nodeSelector := clusterMocks.NewMockNodeSelector(append([]string{shardStatusLocalNode}, reachable...)...)
-	indexRouter := router.NewBuilder(className, mt, nodeSelector, schemaGetter, schemaReader, fsmReader).Build()
+	indexRouter := router.NewBuilder(className, mt, nodeSelector, tenants, schemaReader, fsmReader).Build()
 
 	logger, hook := test.NewNullLogger()
 	replicaMetrics, err := replica.NewMetrics(monitoring.GetMetrics())
@@ -172,8 +166,8 @@ func newShardStatusIndex(t *testing.T, mt bool, physical map[string]sharding.Phy
 		partitioningEnabled: mt,
 		router:              indexRouter,
 		schemaReader:        schemaReader,
-		getSchema:           schemaGetter,
-		remote:              remote.NewIndex(className, physicalShards(physical), nil, nodeSelector, client),
+		tenants:             tenants,
+		remote:              remote.NewIndex(className, physicalShards(physical), physicalShards(physical), nil, nodeSelector, client),
 		replicator: &replica.Replicator{
 			Finder: replica.NewFinder(className, indexRouter, cluster.NewMockNodeResolver(t), shardStatusLocalNode,
 				nil,

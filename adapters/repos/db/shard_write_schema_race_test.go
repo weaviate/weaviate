@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/cluster/schema/local"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -35,7 +36,6 @@ import (
 	"github.com/weaviate/weaviate/entities/storobj"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/objects"
-	schemaUC "github.com/weaviate/weaviate/usecases/schema"
 )
 
 const schemaRaceClass = "SchemaRace"
@@ -50,7 +50,7 @@ func schemaRaceTextProp(name string) *models.Property {
 // liveClassGetter serves a class that can be swapped atomically, as the
 // schema manager does, so a swap does not race with in-flight readers.
 type liveClassGetter struct {
-	schemaUC.SchemaGetter
+	local.SchemaReader
 	class atomic.Pointer[models.Class]
 }
 
@@ -76,8 +76,8 @@ func newSchemaRaceShardWithProps(t *testing.T, ctx context.Context, props ...*mo
 		func(i *Index) {
 			i.Config.TrackVectorDimensions = true
 			i.vectorIndexUserConfigs = map[string]schemaConfig.VectorIndexConfig{}
-			live.SchemaGetter = i.getSchema
-			i.getSchema = live
+			live.SchemaReader = i.schemaReader
+			i.schemaReader = live
 		})
 	t.Cleanup(func() { _ = shardLike.Shutdown(context.Background()) })
 	return concreteShard(t, shardLike), live
