@@ -289,15 +289,14 @@ func newStressIndex(t *testing.T, compressed bool, vectors [][]float32, gone *sy
 
 // requireAllReachable checks a search for each live id's vector returns it.
 //
-// The neighbor heuristic guarantees no node an in-link: an outlier gets few
-// backlinks at insert, its neighbors prune them as their layers fill, and the
-// hubs it linked to are deleted, so it can end with no live node pointing at
-// it and no search can reach it. The fixed-seed stress set has such a node
-// (343). That is a known recall weakness of the heuristic, not a torn graph,
-// so a bounded number of nodes without any live in-link is tolerated. The
-// search explores the whole layer 0 component here (ef exceeds the live
-// count), so a node that is unreachable although a reachable live node links
-// to it at layer 0 is a bug.
+// The neighbor heuristic alone guarantees no node an in-link: an outlier gets
+// few backlinks at insert, its neighbors prune them as their layers fill, and
+// the hubs it linked to are deleted. ensureInLinks gives such a node a link
+// from a reachable node, so every live node must be found (the fixed-seed
+// stress set lost node 343 before, weaviate/weaviate#14418). The search
+// explores the whole layer 0 component here (ef exceeds the live count), so a
+// node that is unreachable although a reachable live node links to it at
+// layer 0 points at a torn graph rather than a missing in-link.
 func requireAllReachable(t *testing.T, index *hnsw, vectors [][]float32, live []uint64) {
 	t.Helper()
 	ctx := context.Background()
@@ -323,10 +322,8 @@ func requireAllReachable(t *testing.T, index *hnsw, vectors [][]float32, live []
 			require.False(t, linksToAtLayerZero(index, from, id),
 				"node %d is unreachable although reachable node %d links to it", id, from)
 		}
-		t.Logf("node %d has no in-link from any live node, pruned by the heuristic", id)
 	}
-	require.LessOrEqual(t, len(unreachable), max(1, len(live)/100),
-		"too many nodes without an in-link: %v", unreachable)
+	require.Empty(t, unreachable, "live nodes without an in-link from a reachable node")
 }
 
 func linksToAtLayerZero(index *hnsw, from, id uint64) bool {

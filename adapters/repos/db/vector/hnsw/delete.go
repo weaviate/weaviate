@@ -423,6 +423,10 @@ func (h *hnsw) cleanUpTombstonedNodes(shouldAbort cyclemanager.ShouldAbortCallba
 	h.metrics.StartTombstoneCycle()
 
 	executed = true
+	candidates := newInLinkCandidates()
+	h.cleanupInLinkCandidates.Store(candidates)
+	defer h.cleanupInLinkCandidates.Store(nil)
+
 	if ok, err := h.reassignNeighborsOf(h.shutdownCtx, deleteList, breakCleanUpTombstonedNodes); err != nil {
 		return executed, err
 	} else if !ok {
@@ -431,6 +435,14 @@ func (h *hnsw) cleanUpTombstonedNodes(shouldAbort cyclemanager.ShouldAbortCallba
 	h.reassignNeighbor(h.shutdownCtx, h.getEntrypoint(), deleteList, breakCleanUpTombstonedNodes, nil)
 
 	if ok, err := h.replaceDeletedEntrypoint(deleteList, breakCleanUpTombstonedNodes); err != nil {
+		return executed, err
+	} else if !ok {
+		return executed, nil
+	}
+
+	// rewiring only rewrites the links of the visited nodes: a node the
+	// deleted nodes linked to may hold no other in-link once they are gone
+	if ok, err := h.repairInLinksBeforeRemoval(deleteList, candidates, breakCleanUpTombstonedNodes); err != nil {
 		return executed, err
 	} else if !ok {
 		return executed, nil

@@ -538,6 +538,12 @@ func (h *hnsw) addOne(ctx context.Context, id uint64, vector []float32, node *ve
 		return errors.Wrap(err, "find and connect neighbors")
 	}
 
+	// connecting may have pruned this node or others from full neighbor
+	// lists, leaving them with no in-link
+	if _, err := h.ensureInLinks(nfc.dropped, nil, nil); err != nil {
+		return errors.Wrap(err, "ensure in-links after insert")
+	}
+
 	h.insertMetrics.findAndConnectTotal(before)
 	before = time.Now()
 

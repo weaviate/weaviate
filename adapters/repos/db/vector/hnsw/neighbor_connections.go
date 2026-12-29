@@ -33,7 +33,11 @@ func (h *hnsw) reconnectNeighboursOf(ctx context.Context, nodeID uint64, node *v
 	nfc := newNeighborFinderConnector(h, nodeID, node, entryPointID, nodeVec, distancer, targetLevel,
 		currentMaxLevel, denyList, true, processedIDs)
 
-	return nfc.Do(ctx)
+	err := nfc.Do(ctx)
+	if candidates := h.cleanupInLinkCandidates.Load(); candidates != nil {
+		candidates.add(nfc.dropped...)
+	}
+	return err
 }
 
 type neighborFinderConnector struct {
@@ -55,6 +59,9 @@ type neighborFinderConnector struct {
 	connectionsBuf        []uint64 // reusable buffer to avoid allocations in CopyLayer
 	pendingBuf            []uint64 // reusable buffer for accumulating pending IDs
 	snapshotBuf           []uint64 // the node's links when the current level started (rewiring only)
+	// nodes that lost a layer 0 link from a list this connector rewrote, see
+	// ensureInLinks
+	dropped []uint64
 }
 
 func newNeighborFinderConnector(graph *hnsw, nodeID uint64, node *vertex, entryPointID uint64,
@@ -359,6 +366,15 @@ func (n *neighborFinderConnector) writeLayer(level int, neighbors []uint64) erro
 		}
 	}
 
+	if level == 0 {
+		n.connectionsBuf = n.node.connections.CopyLayer(n.connectionsBuf[:0], 0)
+		for _, id := range n.connectionsBuf {
+			if id != n.nodeID && !containsID(links, id) {
+				n.dropped = append(n.dropped, id)
+			}
+		}
+	}
+
 	n.node.connections.ReplaceLayer(uint8(level), links)
 	if err := n.graph.commitLog.ReplaceLinksAtLevel(n.nodeID, level, links); err != nil {
 		return errors.Wrapf(err, "ReplaceLinksAtLevel node %d at level %d", n.nodeID, level)
@@ -459,6 +475,17 @@ func (n *neighborFinderConnector) connectNeighborAtLevel(neighborID uint64,
 			}
 		}
 		neighbor.appendConnectionsAtLevelNoLock(level, ids, maximumConnections)
+
+		if level == 0 {
+			if !containsID(ids, n.nodeID) {
+				n.dropped = append(n.dropped, n.nodeID)
+			}
+			for _, id := range currentConnections {
+				if !containsID(ids, id) {
+					n.dropped = append(n.dropped, id)
+				}
+			}
+		}
 	}
 
 	return nil
