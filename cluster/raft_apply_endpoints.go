@@ -339,6 +339,10 @@ func (s *Raft) Execute(ctx context.Context, req *cmd.ApplyRequest) (uint64, erro
 		// We are the leader, let's apply
 		if s.store.IsLeader() {
 			schemaVersion, err = s.store.Execute(req)
+			// Checked first: a barrier wraps it in ErrFSMNotCaughtUp, which is otherwise retried.
+			if errors.Is(err, raft.ErrRaftShutdown) {
+				return backoff.Permanent(err)
+			}
 			// We might fail due to leader not found as we are losing or transferring leadership, retry
 			if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
 				return err
