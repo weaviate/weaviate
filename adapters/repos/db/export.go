@@ -202,6 +202,9 @@ func (i *Index) snapshotShardsForExport(ctx context.Context, shardNames []string
 	// Pre-allocate one result per shard
 	results := make([]export.ShardSnapshotResult, len(shardNames))
 	for idx, name := range shardNames {
+		if err := checkShardName(name); err != nil {
+			return nil, fmt.Errorf("export class %s: %w", i.Config.ClassName, err)
+		}
 		results[idx].ShardName = name
 	}
 
