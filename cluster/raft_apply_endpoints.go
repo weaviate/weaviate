@@ -331,6 +331,11 @@ func (s *Raft) Execute(ctx context.Context, req *cmd.ApplyRequest) (uint64, erro
 			return backoff.Permanent(err)
 		}
 
+		// No leader is coming back on this node once raft has shut down.
+		if s.store.raftHasShutDown() {
+			return backoff.Permanent(raft.ErrRaftShutdown)
+		}
+
 		// We are the leader, let's apply
 		if s.store.IsLeader() {
 			schemaVersion, err = s.store.Execute(req)

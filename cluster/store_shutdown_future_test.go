@@ -167,6 +167,7 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 			closed := make(chan error, 1)
 			go func() { closed <- srv.Close(ctx) }()
 			awaitRaftState(rn, raft.Shutdown)
+			require.False(t, srv.store.raftHasShutDown())
 			releaseFSM()
 			require.NoError(t, <-closed)
 
@@ -183,16 +184,47 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 }
 
 func TestStoreClose_StopsRaftWaits(t *testing.T) {
+	errAnswered := errors.New("answered")
 	tests := []struct {
-		name string
-		call func(ctx context.Context, srv *Raft) error
+		name        string
+		open, close bool
+		call        func(ctx context.Context, t *testing.T, srv *Raft) error
+		want        error
 	}{
 		{
+			name: "answered future on an open store",
+			open: true,
+			call: func(_ context.Context, _ *testing.T, srv *Raft) error {
+				return srv.store.waitFuture(answeredFuture{err: errAnswered})
+			},
+			want: errAnswered,
+		},
+		{
+			name: "unanswered future on a closed store",
+			open: true, close: true,
+			call: func(_ context.Context, t *testing.T, srv *Raft) error {
+				return srv.store.waitFuture(newUnansweredFuture(t))
+			},
+			want: raft.ErrRaftShutdown,
+		},
+		{
 			name: "execute stops retrying",
-			call: func(ctx context.Context, srv *Raft) error {
+			open: true, close: true,
+			call: func(ctx context.Context, _ *testing.T, srv *Raft) error {
 				_, err := srv.AddClass(ctx, &models.Class{Class: "AfterClose"}, oneShardState())
 				return err
 			},
+			want: raft.ErrRaftShutdown,
+		},
+		{
+			name: "second close",
+			open: true, close: true,
+			call: func(ctx context.Context, _ *testing.T, srv *Raft) error { return srv.Close(ctx) },
+		},
+		{
+			name:  "close before open",
+			close: true,
+			call:  func(ctx context.Context, _ *testing.T, srv *Raft) error { return srv.Close(ctx) },
 		},
 	}
 	for _, tc := range tests {
@@ -202,11 +234,38 @@ func TestStoreClose_StopsRaftWaits(t *testing.T) {
 			m.indexer.On("Open", mock.Anything).Return(nil)
 			m.indexer.On("Close", mock.Anything).Return(nil)
 			srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
-			require.NoError(t, srv.Open(ctx, m.indexer))
-			require.NoError(t, srv.Close(ctx))
-			require.ErrorIs(t, tc.call(ctx, srv), raft.ErrRaftShutdown)
+			if tc.open {
+				require.NoError(t, srv.Open(ctx, m.indexer))
+				t.Cleanup(func() { require.NoError(t, srv.Close(ctx)) })
+			}
+			if tc.close {
+				require.NoError(t, srv.Close(ctx))
+			}
+			err := tc.call(ctx, t, srv)
+			if tc.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
 		})
 	}
+}
+
+type answeredFuture struct{ err error }
+
+func (f answeredFuture) Error() error { return f.err }
+
+type unansweredFuture struct{ done chan struct{} }
+
+func newUnansweredFuture(t *testing.T) unansweredFuture {
+	f := unansweredFuture{done: make(chan struct{})}
+	t.Cleanup(func() { close(f.done) })
+	return f
+}
+
+func (f unansweredFuture) Error() error {
+	<-f.done
+	return nil
 }
 
 func oneShardState() *sharding.State {

@@ -142,7 +142,7 @@ func (st *Store) execute(req *api.ApplyRequest) (uint64, error) {
 	if errors.Is(err, schema.ErrClassNotFound) {
 		// A follower can forward req for a class it has applied and this leader has
 		// only committed. Barrier waits for that apply, and WriteTenantNodes looks again.
-		if err := st.raft.Load().Barrier(st.applyTimeout).Error(); err != nil {
+		if err := st.waitFuture(st.raft.Load().Barrier(st.applyTimeout)); err != nil {
 			return 0, fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
 		}
 		err = st.schemaManager.WriteTenantNodes(req, st.storageCandidates)
@@ -164,7 +164,7 @@ func (st *Store) execute(req *api.ApplyRequest) (uint64, error) {
 	fut := st.raft.Load().Apply(cmdBytes, st.applyTimeout)
 
 	// Always call Error first otherwise the response can't  be read from the future
-	if err := fut.Error(); err != nil {
+	if err := st.waitFuture(fut); err != nil {
 		return 0, err
 	}
 
@@ -237,7 +237,7 @@ func (st *Store) applyCommittedIfClassMissing(class string) error {
 		return nil
 	}
 
-	if err := rn.Barrier(st.applyTimeout).Error(); err != nil {
+	if err := st.waitFuture(rn.Barrier(st.applyTimeout)); err != nil {
 		st.log.Warnf("leader barrier for missing class %q failed: %v", class, err)
 		return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
 	}

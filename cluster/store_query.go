@@ -145,7 +145,7 @@ func (st *Store) Query(req *cmd.QueryRequest) (*cmd.QueryResponse, error) {
 				return &cmd.QueryResponse{}, fmt.Errorf("could not export dynamic users: %w", err)
 			}
 			if len(sub.UserIds) == 0 {
-				if err := rn.Barrier(st.cfg.ConsistencyWaitTimeout).Error(); err != nil {
+				if err := st.waitFuture(rn.Barrier(st.cfg.ConsistencyWaitTimeout)); err != nil {
 					return &cmd.QueryResponse{}, fmt.Errorf("verify leader before export: %w", err)
 				}
 			}

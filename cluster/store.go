@@ -307,6 +307,9 @@ type Store struct {
 	raft          atomic.Pointer[raft.Raft]
 	raftResolver  types.RaftResolver
 	raftTransport *raft.NetworkTransport
+	// raftShutDown is closed once Close's raft Shutdown has returned; raft answers no pending future after that.
+	raftShutDown     chan struct{}
+	raftShutDownOnce sync.Once
 
 	// applyTimeout timeout limit the amount of time raft waits for a command to be applied
 	applyTimeout time.Duration
@@ -528,6 +531,7 @@ func NewFSM(cfg Config, reg prometheus.Registerer) Store {
 	return Store{
 		cfg:          cfg,
 		log:          cfg.Logger,
+		raftShutDown: make(chan struct{}),
 		candidates:   make(map[string]string, cfg.BootstrapExpect),
 		applyTimeout: time.Second * 20,
 		raftResolver: resolver.NewRaft(resolver.RaftConfig{
@@ -799,6 +803,9 @@ func (st *Store) Close(ctx context.Context) error {
 	st.log.Info("shutting down raft ...")
 	if err := st.raft.Load().Shutdown().Error(); err != nil {
 		st.log.WithError(err).Warn("raft shutdown failed")
+	}
+	if st.raftShutDown != nil {
+		st.raftShutDownOnce.Do(func() { close(st.raftShutDown) })
 	}
 
 	st.open.Store(false)
@@ -1312,10 +1319,39 @@ func (st *Store) LeaderWithID() (raft.ServerAddress, raft.ServerID) {
 }
 
 func (st *Store) assertFuture(fut raft.IndexFuture) error {
-	if err := fut.Error(); err != nil && errors.Is(err, raft.ErrNotLeader) {
+	if err := st.waitFuture(fut); err != nil && errors.Is(err, raft.ErrNotLeader) {
 		return types.ErrNotLeader
 	} else {
 		return err
+	}
+}
+
+// waitFuture returns fut's error, or raft.ErrRaftShutdown once Close has shut raft down. raft's
+// FSM loop exits without answering entries still queued for it, and their futures never watch
+// shutdown, so the goroutine waiting on such a future stays blocked until the process exits.
+func (st *Store) waitFuture(fut raft.Future) error {
+	done := make(chan error, 1)
+	enterrors.GoWrapper(func() { done <- fut.Error() }, st.log)
+	select {
+	case err := <-done:
+		return err
+	case <-st.raftShutDown:
+		select {
+		case err := <-done:
+			return err
+		default:
+			return raft.ErrRaftShutdown
+		}
+	}
+}
+
+// raftHasShutDown reports whether Close has shut raft down.
+func (st *Store) raftHasShutDown() bool {
+	select {
+	case <-st.raftShutDown:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -1451,7 +1487,7 @@ func (st *Store) waitLeaderFSMCaughtUp() error {
 	}
 
 	st.metrics.leaderFSMBarriers.Inc()
-	if err := rn.Barrier(st.applyTimeout).Error(); err != nil {
+	if err := st.waitFuture(rn.Barrier(st.applyTimeout)); err != nil {
 		st.log.Warnf("leader FSM catch-up barrier failed on term %d: %v", term, err)
 		return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
 	}
