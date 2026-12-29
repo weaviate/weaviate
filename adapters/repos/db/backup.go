@@ -33,7 +33,6 @@ import (
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/diskio"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
-	entlsmkv "github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	flatent "github.com/weaviate/weaviate/entities/vectorindex/flat"
@@ -940,11 +939,7 @@ func listInactiveLSMFiles(lsmDir, rootPath string) ([]string, error) {
 			return nil, err
 		}
 
-		names := make([]string, len(bucketEntries))
-		for i, be := range bucketEntries {
-			names[i] = be.Name()
-		}
-		held := entlsmkv.InterruptedCompactions(names)
+		held := lsmkv.InterruptedCompactions(bucketEntries)
 		for _, be := range bucketEntries {
 			if be.IsDir() {
 				continue
