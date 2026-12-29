@@ -28,7 +28,9 @@ import (
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
+	"github.com/weaviate/weaviate/adapters/repos/db/vectormanifest"
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/diskio"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -788,6 +790,12 @@ func (i *Index) listInactiveShardFiles(shardName string, sd *backup.ShardDescrip
 		return nil, fmt.Errorf("version rel path: %w", err)
 	}
 
+	// the next load deletes the indexes a rebuild task names and no record does
+	unused, err := vectormanifest.UnloadedUnrecordedIndexFiles(shardDir)
+	if err != nil {
+		return nil, fmt.Errorf("list the files of unused vector indexes: %w", err)
+	}
+
 	var files []string
 
 	// List LSM store files. Unlike the ACTIVE path (Bucket.listFiles), we include
@@ -848,7 +856,32 @@ func (i *Index) listInactiveShardFiles(shardName string, sd *backup.ShardDescrip
 		}
 	}
 
-	return files, nil
+	return withoutIndexFiles(files, rootPath, shardDir, lsmPath, unused)
+}
+
+// withoutIndexFiles removes from files, relative to rootPath, those under the
+// buckets and shard entries of unused, the artifacts of the shard at shardDir
+// whose LSM store is at lsmPath.
+func withoutIndexFiles(files []string, rootPath, shardDir, lsmPath string, unused helpers.VectorIndexArtifacts) ([]string, error) {
+	var skipped []string
+	for _, bucket := range unused.LSMBuckets {
+		skipped = append(skipped, filepath.Join(lsmPath, bucket))
+	}
+	for _, entry := range unused.ShardDirs {
+		skipped = append(skipped, filepath.Join(shardDir, entry))
+	}
+	for i, path := range skipped {
+		rel, err := filepath.Rel(rootPath, path)
+		if err != nil {
+			return nil, fmt.Errorf("unused vector index file %s: %w", path, err)
+		}
+		skipped[i] = rel
+	}
+	return slices.DeleteFunc(files, func(file string) bool {
+		return slices.ContainsFunc(skipped, func(path string) bool {
+			return file == path || strings.HasPrefix(file, path+string(filepath.Separator))
+		})
+	}), nil
 }
 
 // appendFilesBelow appends every file below dir except .tmp files, as paths

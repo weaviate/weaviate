@@ -22,9 +22,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/dynamic"
 	entlsmkv "github.com/weaviate/weaviate/entities/lsmkv"
+	enthfresh "github.com/weaviate/weaviate/entities/vectorindex/hfresh"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 )
 
@@ -366,4 +368,88 @@ func TestDropUnloaded_RefusesAQueueAnyRecordNames(t *testing.T) {
 
 	require.ErrorContains(t, DropUnloaded(dir, "foo", nil), `both record queue "vectors_foo"`)
 	assert.DirExists(t, queueDir)
+}
+
+// A shard that is not loaded leaves out the same files as a loaded one: those
+// of the indexes its task names and no record names.
+func TestUnloadedUnrecordedIndexFiles(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, m *Manifest)
+		want    []string
+	}{
+		{
+			name:    "no rebuild",
+			prepare: func(*testing.T, *Manifest) {},
+		},
+		{
+			name: "during the build",
+			prepare: func(t *testing.T, m *Manifest) {
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+			},
+			want: []string{"vectors_a-b"},
+		},
+		{
+			name: "after the switch",
+			prepare: func(t *testing.T, m *Manifest) {
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+				rec := recordFor("title", enthfresh.NewDefaultUserConfig(), stateReady)
+				rec.PhysicalID = "a-b"
+				rec.QueueID = "vectors_title"
+				require.NoError(t, m.records.Put("title", rec))
+			},
+			want: []string{"vectors_title"},
+		},
+		{
+			name: "a task without a record",
+			prepare: func(t *testing.T, m *Manifest) {
+				require.NoError(t, m.tasks.Put("title", rebuildOf("vectors_title", "a-b")))
+				require.NoError(t, m.records.Delete("title"))
+			},
+			want: []string{"vectors_title", "vectors_a-b"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			m, db := openUnloaded(t, dir, "title", "body")
+			tt.prepare(t, m)
+			require.NoError(t, db.Close())
+
+			var want helpers.VectorIndexArtifacts
+			for _, id := range tt.want {
+				a := helpers.VectorIndexArtifactNamesForID(id)
+				want.LSMBuckets = append(want.LSMBuckets, a.LSMBuckets...)
+				want.ShardDirs = append(want.ShardDirs, a.ShardDirs...)
+			}
+			got, err := UnloadedUnrecordedIndexFiles(dir)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, want.LSMBuckets, got.LSMBuckets)
+			assert.ElementsMatch(t, want.ShardDirs, got.ShardDirs)
+		})
+	}
+}
+
+// Tasks in a shard without records are refused, as a drop refuses them.
+func TestUnloadedUnrecordedIndexFiles_RefusesTasksWithoutAMapping(t *testing.T) {
+	dir := t.TempDir()
+	db, err := shardmeta.Open(dir, entlsmkv.BoltFlockTimeout)
+	require.NoError(t, err)
+	putUncheckedTask(t, db, "title", rebuildOf("vectors_title", "a-b"))
+	require.NoError(t, db.Close())
+
+	_, err = UnloadedUnrecordedIndexFiles(dir)
+	require.ErrorIs(t, err, errTasksWithoutMapping)
+}
+
+// A task naming another vector's index is refused, not read as unused: the
+// copy would otherwise leave out files that vector uses.
+func TestUnloadedUnrecordedIndexFiles_RefusesATaskNamingAnotherVector(t *testing.T) {
+	dir := t.TempDir()
+	_, db := openUnloaded(t, dir, "title", "body")
+	putUncheckedTask(t, db, "title", rebuildOf("vectors_title", "vectors_body"))
+	require.NoError(t, db.Close())
+
+	_, err := UnloadedUnrecordedIndexFiles(dir)
+	require.ErrorContains(t, err, `an index of vector "body"`)
 }

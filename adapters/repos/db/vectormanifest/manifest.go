@@ -114,6 +114,16 @@ func (c contents) otherStorageIDs(name string) []string {
 	return ids
 }
 
+// keptStorageIDs lists the storage IDs whose files the end of name's rebuild
+// keeps: every other vector's, and the one name's record names.
+func (c contents) keptStorageIDs(name string) []string {
+	ids := c.otherStorageIDs(name)
+	if rec, ok := c.records[name]; ok {
+		ids = append(ids, rec.storageID())
+	}
+	return ids
+}
+
 // indexArtifacts is what the index at id owns alone.
 func (c contents) indexArtifacts(id string) helpers.VectorIndexArtifacts {
 	var others []string
@@ -373,10 +383,7 @@ func (m *Manifest) resolveRebuilds(ctx context.Context, schema map[string]schema
 // resolveRebuild deletes the retired indexes of name's rebuild, then its task,
 // so a failed cleanup is retried at the next load.
 func (m *Manifest) resolveRebuild(ctx context.Context, name string, retired []taskIndex, c contents) error {
-	others := c.otherStorageIDs(name)
-	if rec, ok := c.records[name]; ok {
-		others = append(others, rec.storageID())
-	}
+	others := c.keptStorageIDs(name)
 	for _, index := range retired {
 		id := index.storageID()
 		err := m.removeArtifacts(ctx, helpers.VectorIndexArtifactsForID(id, others))

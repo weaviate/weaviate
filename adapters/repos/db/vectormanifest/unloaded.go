@@ -111,6 +111,23 @@ func UnloadedStorageIDs(shardDir string, names []string) (ids map[string]string,
 	return ids, false, err
 }
 
+// UnloadedUnrecordedIndexFiles is UnrecordedIndexFiles for the shard at
+// shardDir, which is not loaded.
+func UnloadedUnrecordedIndexFiles(shardDir string) (helpers.VectorIndexArtifacts, error) {
+	records, initialized, err := readUnloaded(shardDir, nil)
+	if err != nil {
+		return helpers.VectorIndexArtifacts{}, err
+	}
+	tasks, err := readUnloadedTasks(shardDir)
+	if err != nil {
+		return helpers.VectorIndexArtifacts{}, err
+	}
+	if !initialized && len(tasks) > 0 {
+		return helpers.VectorIndexArtifacts{}, errTasksWithoutMapping
+	}
+	return contents{records: records, tasks: tasks}.unrecordedArtifacts()
+}
+
 // readUnloaded reads the records of a shard that is not loaded, refusing what
 // a load refuses. With keep, it reads only those under a key keep accepts.
 // initialized is false for a shard that has none, such as one restored from a
