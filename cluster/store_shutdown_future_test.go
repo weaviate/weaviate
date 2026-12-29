@@ -145,7 +145,7 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 				next := rn.LastIndex() + 1
 				go func() { out <- wait() }()
 				for {
-					for ; next <= rn.CommitIndex(); next++ {
+					for ; next <= rn.AppliedIndex(); next++ {
 						var l raft.Log
 						require.NoError(t, srv.store.logCache.GetLog(next, &l))
 						if entry(&l) {
