@@ -522,10 +522,11 @@ func TestTelemetry_StopWhileInitHangs(t *testing.T) {
 
 func TestTelemetry_HangingUpdateDoesNotBlockStop(t *testing.T) {
 	// A tick ready alongside a waiting Stop must not start another held update;
-	// a loop that picks it fails a round half the time.
+	// a loop that picks it fails a round half the time. Not parallel: a round's
+	// server.Close closes http.DefaultTransport's idle connections, which another
+	// round's push may be reusing.
 	for i := range 10 {
 		t.Run(fmt.Sprintf("round %d", i), func(t *testing.T) {
-			t.Parallel()
 			tel := newHangingConsumerTelemeter(t, PayloadType.Update,
 				withPushTimeout(testPushTimeout), withPushInterval(10*time.Millisecond))
 			require.NoError(t, tel.Start(context.Background()))
