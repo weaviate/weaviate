@@ -802,9 +802,9 @@ func (st *Store) Close(ctx context.Context) error {
 	st.log.Info("shutting down raft ...")
 	shutDown := st.raftShutDown.Load()
 	if err := st.raft.Load().Shutdown().Error(); err != nil {
-		st.log.WithError(err).Warn("raft shutdown failed")
+		st.log.Warnf("raft shutdown failed: %v", err)
 	}
-	shutDown.close()
+	shutDown.close(st.lastAppliedIndex.Load())
 
 	st.open.Store(false)
 
@@ -1324,21 +1324,20 @@ func (st *Store) assertFuture(fut raft.IndexFuture) error {
 	}
 }
 
-// waitFuture returns fut's error, or raft.ErrRaftShutdown once its raft instance has shut down. raft's
-// FSM loop exits without answering entries still queued for it, and their futures never watch
-// shutdown, so the goroutine waiting on such a future stays blocked until the process exits.
+// waitFuture returns fut's error, or raft.ErrRaftShutdown once the current raft instance has shut down:
+// raft's FSM loop exits without answering entries still queued for it, and their futures never watch
+// shutdown, so the goroutine relaying such a future's answer stays blocked.
 //
-// After shutdown, an entry at or below the applied index was answered, so its own answer is
-// returned. An entry the FSM did not reach, or a barrier or configuration entry after the last
-// applied command, gets ErrRaftShutdown even if raft answered it.
+// After shutdown, an entry at or below the index that instance applied returns its own answer. A later
+// entry, such as a barrier or configuration entry after the last applied command, gets ErrRaftShutdown.
 func (st *Store) waitFuture(fut raft.Future) error {
-	shutDown := st.raftShutDown.Load().done()
+	sig := st.raftShutDown.Load()
 	done := make(chan error, 1)
 	enterrors.GoWrapper(func() { done <- fut.Error() }, st.log)
 	select {
 	case err := <-done:
 		return err
-	case <-shutDown:
+	case <-sig.done():
 		select {
 		case err := <-done:
 			return err
@@ -1346,7 +1345,7 @@ func (st *Store) waitFuture(fut raft.Future) error {
 		}
 		// Index is safe to read: the signal closes only after raft's workers have exited.
 		if f, ok := fut.(raft.IndexFuture); ok {
-			if idx := f.Index(); idx != 0 && idx <= st.lastAppliedIndex.Load() {
+			if idx := f.Index(); idx != 0 && idx <= sig.applied {
 				return <-done
 			}
 		}
@@ -1366,8 +1365,10 @@ func (st *Store) raftHasShutDown() bool {
 
 // raftShutdownSignal closes once its raft instance's Shutdown has returned; raft answers no pending future after that.
 type raftShutdownSignal struct {
-	ch   chan struct{}
-	once sync.Once
+	ch chan struct{}
+	// applied is the store's applied index once Shutdown returned, final for this instance; read after ch closes.
+	applied uint64
+	once    sync.Once
 }
 
 func newRaftShutdownSignal() *raftShutdownSignal {
@@ -1382,9 +1383,12 @@ func (s *raftShutdownSignal) done() <-chan struct{} {
 	return s.ch
 }
 
-func (s *raftShutdownSignal) close() {
+func (s *raftShutdownSignal) close(applied uint64) {
 	if s != nil {
-		s.once.Do(func() { close(s.ch) })
+		s.once.Do(func() {
+			s.applied = applied
+			close(s.ch)
+		})
 	}
 }
 
@@ -1619,7 +1623,7 @@ func (st *Store) recoverSingleNode(force bool) error {
 	if err := fut.Error(); err != nil {
 		return err
 	}
-	shutDown.close()
+	shutDown.close(st.lastAppliedIndex.Load())
 
 	recoveryConfig := st.cfg
 	// Force the recovery to be metadata only and un-assign the associated DB to ensure no DB operations are made during
