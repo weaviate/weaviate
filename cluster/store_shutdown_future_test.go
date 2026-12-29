@@ -251,6 +251,74 @@ func TestStoreClose_StopsRaftWaits(t *testing.T) {
 	}
 }
 
+func TestStoreClose_WaitFutureAnswersAnAppliedEntry(t *testing.T) {
+	const applied = 5
+	errAnswered := errors.New("answered")
+	tests := []struct {
+		name    string
+		index   uint64
+		answers bool
+		answer  error
+		want    error
+	}{
+		{name: "applied entry answered without error", index: applied, answers: true},
+		{name: "earlier applied entry answered with an error", index: applied - 1, answers: true, answer: errAnswered, want: errAnswered},
+		{name: "entry never dispatched", index: 0, want: raft.ErrRaftShutdown},
+		{name: "entry dispatched but not applied", index: applied + 1, want: raft.ErrRaftShutdown},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort())
+			m.indexer.On("Open", mock.Anything).Return(nil)
+			m.indexer.On("Close", mock.Anything).Return(nil)
+			srv := NewRaft(mocks.NewMockNodeSelector(), m.store, nil)
+			require.NoError(t, srv.Open(ctx, m.indexer))
+			require.NoError(t, srv.Close(ctx))
+			srv.store.lastAppliedIndex.Store(applied)
+
+			f := newIndexedFuture(t, tc.index)
+			result := make(chan error, 1)
+			go func() { result <- srv.store.waitFuture(f) }()
+			var err error
+			select {
+			case <-f.indexRead:
+				if tc.answers {
+					f.answer <- tc.answer
+				}
+				err = <-result
+			case err = <-result:
+			}
+			if tc.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
+		})
+	}
+}
+
+// indexedFuture is answered only through answer; Index closes indexRead on its first call.
+type indexedFuture struct {
+	index     uint64
+	indexRead chan struct{}
+	readOnce  sync.Once
+	answer    chan error
+}
+
+func newIndexedFuture(t *testing.T, index uint64) *indexedFuture {
+	f := &indexedFuture{index: index, indexRead: make(chan struct{}), answer: make(chan error, 1)}
+	t.Cleanup(func() { close(f.answer) })
+	return f
+}
+
+func (f *indexedFuture) Index() uint64 {
+	f.readOnce.Do(func() { close(f.indexRead) })
+	return f.index
+}
+
+func (f *indexedFuture) Error() error { return <-f.answer }
+
 type answeredFuture struct{ err error }
 
 func (f answeredFuture) Error() error { return f.err }
