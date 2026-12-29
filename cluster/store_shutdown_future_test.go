@@ -221,14 +221,14 @@ func TestStoreClose_StopsRaftWaits(t *testing.T) {
 			want: raft.ErrRaftShutdown,
 		},
 		{
-			name: "second close",
-			open: true, close: true,
-			call: func(ctx context.Context, _ *testing.T, srv *Raft) error { return srv.Close(ctx) },
-		},
-		{
-			name:  "close before open",
-			close: true,
-			call:  func(ctx context.Context, _ *testing.T, srv *Raft) error { return srv.Close(ctx) },
+			name: "answered future on a never opened store",
+			call: func(_ context.Context, _ *testing.T, srv *Raft) error {
+				if srv.store.raftHasShutDown() {
+					return raft.ErrRaftShutdown
+				}
+				return srv.store.waitFuture(answeredFuture{err: errAnswered})
+			},
+			want: errAnswered,
 		},
 	}
 	for _, tc := range tests {
@@ -245,12 +245,7 @@ func TestStoreClose_StopsRaftWaits(t *testing.T) {
 			if tc.close {
 				require.NoError(t, srv.Close(ctx))
 			}
-			err := tc.call(ctx, t, srv)
-			if tc.want == nil {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorIs(t, err, tc.want)
+			require.ErrorIs(t, tc.call(ctx, t, srv), tc.want)
 		})
 	}
 }

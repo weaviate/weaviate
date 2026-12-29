@@ -1353,7 +1353,6 @@ func (st *Store) waitFuture(fut raft.Future) error {
 	}
 }
 
-// raftHasShutDown reports whether the current raft instance has shut down.
 func (st *Store) raftHasShutDown() bool {
 	select {
 	case <-st.raftShutDown.Load().done():
@@ -1368,7 +1367,6 @@ type raftShutdownSignal struct {
 	ch chan struct{}
 	// applied is the store's applied index once Shutdown returned, final for this instance; read after ch closes.
 	applied uint64
-	once    sync.Once
 }
 
 func newRaftShutdownSignal() *raftShutdownSignal {
@@ -1383,13 +1381,10 @@ func (s *raftShutdownSignal) done() <-chan struct{} {
 	return s.ch
 }
 
+// close runs once per instance, after its Shutdown: in Close, which returns early once closed, or in recoverSingleNode.
 func (s *raftShutdownSignal) close(applied uint64) {
-	if s != nil {
-		s.once.Do(func() {
-			s.applied = applied
-			close(s.ch)
-		})
-	}
+	s.applied = applied
+	close(s.ch)
 }
 
 func (st *Store) raftConfig() *raft.Config {
@@ -1429,7 +1424,7 @@ func (st *Store) raftConfig() *raft.Config {
 	cfg.LocalID = raft.ServerID(st.cfg.NodeID)
 	cfg.LogLevel = st.cfg.Logger.GetLevel().String()
 	cfg.NoLegacyTelemetry = true
-	// A self-removed leader steps down like a removed follower; raft's own Shutdown there skips Close and strands futures.
+	// With the default, a self-removed leader calls raft Shutdown itself, Store.Close never runs, and queued futures are never answered.
 	cfg.ShutdownOnRemove = false
 
 	logger := log.NewHCLogrusLogger("raft", st.log)
