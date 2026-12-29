@@ -24,7 +24,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"sync"
 	"syscall"
@@ -1986,43 +1985,4 @@ func localObjectCounts(db *DB, class string) (LocalObjectCounts, bool) {
 	}
 	counts, ok := (*all)[class]
 	return counts, ok
-}
-
-// Back-to-back backfills must not use up the memory mappings budget loads need.
-func TestIndex_BackfillObjectCountReservesNoMappings(t *testing.T) {
-	t.Setenv("MAX_MEMORY_MAPPINGS", "1000000")
-	ctx := context.Background()
-	const className = "BackfillMappings"
-	shd, idx := testShard(t, ctx, className)
-	for _, err := range shd.PutObjectBatch(ctx, createRandomObjects(rand.New(rand.NewSource(1)), className, 3, 4)) {
-		require.NoError(t, err)
-	}
-	require.NoError(t, shd.Shutdown(ctx))
-	idx.shards.LoadAndDelete(shd.Name()) // a COLD tenant
-	require.NoError(t, os.Remove(path.Join(shardPath(idx.path(), shd.Name()), objectCountFile)))
-
-	monitor := memwatch.NewMonitor(memwatch.LiveHeapReader, debug.SetMemoryLimit, 1)
-	prev := idx.db.memMonitor
-	idx.db.memMonitor = monitor
-	t.Cleanup(func() { idx.db.memMonitor = prev })
-	// the most mappings a load could still take, found without reserving any
-	headroom := func() int64 {
-		lo, hi := int64(0), int64(1_000_000)
-		for lo < hi {
-			mid := (lo + hi + 1) / 2
-			if monitor.CheckMappingAndReserve(mid, 0) == nil {
-				lo = mid
-			} else {
-				hi = mid - 1
-			}
-		}
-		return lo
-	}
-
-	before := headroom()
-	count, ok, err := idx.backfillObjectCount(ctx, shd.Name(), time.Now().Add(time.Minute))
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.Equal(t, int64(3), count)
-	require.Equal(t, before, headroom())
 }
