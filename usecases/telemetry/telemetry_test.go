@@ -532,40 +532,51 @@ func TestTelemetry_StopAbortsHangingPush(t *testing.T) {
 	})
 }
 
-func TestTelemetry_FailedPushKeepsUsage(t *testing.T) {
-	var status atomic.Int32
-	status.Store(http.StatusServiceUnavailable)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(int(status.Load()))
-	}))
-	defer server.Close()
-	tel, sg, sm := newTestTelemeter(t, withConsumerURL(server.URL), withClientTracker(), withIntegrationTracker())
-	defer tel.clientTracker.Stop()
-	defer tel.integrationTracker.Stop()
-	sg.On("LocalNodeStatus", mock.Anything, "", "", verbosity.OutputVerbose).
-		Return(&models.NodeStatus{Stats: &models.NodeStats{}})
-	sm.EXPECT().ReadOnlySchema().Return(models.Schema{})
+func TestTelemetry_UsageAfterFailedPush(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   int64 // the second push's count, after one request before each push
+	}{
+		{status: http.StatusServiceUnavailable, want: 2},
+		{status: http.StatusBadRequest, want: 1},
+		{status: http.StatusRequestEntityTooLarge, want: 1},
+		{status: http.StatusNoContent, want: 1},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			var status atomic.Int32
+			status.Store(int32(tc.status))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(int(status.Load()))
+			}))
+			defer server.Close()
+			tel, sg, sm := newTestTelemeter(t, withConsumerURL(server.URL), withClientTracker(), withIntegrationTracker())
+			defer tel.clientTracker.Stop()
+			defer tel.integrationTracker.Stop()
+			sg.On("LocalNodeStatus", mock.Anything, "", "", verbosity.OutputVerbose).
+				Return(&models.NodeStatus{Stats: &models.NodeStats{}})
+			sm.EXPECT().ReadOnlySchema().Return(models.Schema{})
+			track := func() {
+				trackClientRequest(t, tel, "python", "")
+				trackIntegrationRequest(t, tel, "langchain", "2.0.0")
+			}
 
-	track := func() {
-		trackClientRequest(t, tel, "python", "")
-		trackIntegrationRequest(t, tel, "langchain", "2.0.0")
+			track()
+			_, err := tel.push(context.Background(), PayloadType.Update)
+			require.ErrorContains(t, err, fmt.Sprintf("status code: %d", tc.status))
+
+			track()
+			status.Store(http.StatusOK)
+			payload, err := tel.push(context.Background(), PayloadType.Update)
+			require.NoError(t, err)
+			assert.Equal(t, map[ClientType]map[string]int64{ClientTypePython: {"1.0.0": tc.want}}, payload.ClientUsage)
+			assert.Equal(t, map[string]map[string]int64{"langchain": {"2.0.0": tc.want}}, payload.ClientIntegrationUsage)
+
+			payload, err = tel.push(context.Background(), PayloadType.Update)
+			require.NoError(t, err)
+			assert.Nil(t, payload.ClientUsage, "a delivered count is not reported twice")
+			assert.Nil(t, payload.ClientIntegrationUsage)
+		})
 	}
-
-	track()
-	_, err := tel.push(context.Background(), PayloadType.Update)
-	require.ErrorContains(t, err, "status code: 503")
-
-	track()
-	status.Store(http.StatusOK)
-	payload, err := tel.push(context.Background(), PayloadType.Update)
-	require.NoError(t, err)
-	assert.Equal(t, map[ClientType]map[string]int64{ClientTypePython: {"1.0.0": 2}}, payload.ClientUsage)
-	assert.Equal(t, map[string]map[string]int64{"langchain": {"2.0.0": 2}}, payload.ClientIntegrationUsage)
-
-	payload, err = tel.push(context.Background(), PayloadType.Update)
-	require.NoError(t, err)
-	assert.Nil(t, payload.ClientUsage, "a delivered count is not reported twice")
-	assert.Nil(t, payload.ClientIntegrationUsage)
 }
 
 func TestTelemetry_DisabledStartsNoTrackers(t *testing.T) {

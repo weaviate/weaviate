@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,6 +47,9 @@ const (
 	// block the update loop.
 	defaultPushTimeout = 10 * time.Second
 )
+
+// errRefused marks a push that the consumer answered with neither 200 nor a 5xx.
+var errRefused = errors.New("request refused")
 
 type nodesStatusGetter interface {
 	LocalNodeStatus(ctx context.Context, className, shardName, output string) (*models.NodeStatus, error)
@@ -236,13 +240,17 @@ func (tel *Telemeter) Stop(ctx context.Context) error {
 
 // push builds a payload and sends it to the consumer url. If sending fails, the
 // next payload reports the usage counts of this one again, so a consumer that
-// read a push but did not answer in time gets them twice.
+// read a push but did not answer in time gets them twice. The counts of a
+// refused payload are dropped, as they could get every later one refused too.
 func (tel *Telemeter) push(ctx context.Context, payloadType string) (*Payload, error) {
 	payload, err := tel.buildPayload(ctx, payloadType)
 	if err != nil {
 		return nil, fmt.Errorf("build payload: %w", err)
 	}
 	if err := tel.send(ctx, payload); err != nil {
+		if errors.Is(err, errRefused) {
+			return nil, err
+		}
 		if tel.clientTracker != nil {
 			tel.clientTracker.inner.restore(payload.ClientUsage)
 		}
@@ -279,6 +287,9 @@ func (tel *Telemeter) send(ctx context.Context, payload *Payload) error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode < http.StatusInternalServerError {
+			return fmt.Errorf("%w, status code: %d, body: %s", errRefused, resp.StatusCode, string(body))
+		}
 		return fmt.Errorf("request unsuccessful, status code: %d, body: %s", resp.StatusCode, string(body))
 	}
 	return nil
