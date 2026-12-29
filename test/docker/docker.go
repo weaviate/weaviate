@@ -261,10 +261,13 @@ func (d *DockerCompose) StopAt(ctx context.Context, nodeIndex int, timeout *time
 				return fmt.Errorf("StopAt[%s]: timed out after 30s waiting for node to be detected as down (polled via %s, ctx err: %w)",
 					stoppedHostname, survivorURI, pollCtx.Err())
 			}
-			if !isNodeHealthy(pollCtx, survivorURI, stoppedHostname) {
-				if pollCtx.Err() != nil {
-					continue // cut off by the timeout, not detected as down
-				}
+			// /v1/nodes can hang while the survivor still dials the stopped node, so
+			// a request cut off by its timeout is retried.
+			reqCtx, cancelReq := context.WithTimeout(pollCtx, time.Second)
+			healthy := isNodeHealthy(reqCtx, survivorURI, stoppedHostname)
+			cutOff := reqCtx.Err() != nil
+			cancelReq()
+			if !healthy && !cutOff {
 				break
 			}
 			time.Sleep(200 * time.Millisecond)

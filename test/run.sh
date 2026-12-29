@@ -80,8 +80,6 @@ function main() {
   run_acceptance_backup_dedupe_incremental=false
   run_acceptance_backup_dedupe_misc=false
   run_acceptance_self_recovery=false
-  run_acceptance_self_recovery_lazy=false
-  run_acceptance_self_recovery_intact=false
   run_acceptance_backup_crafted_archive=false
 
   while [[ "$#" -gt 0 ]]; do
@@ -159,8 +157,6 @@ function main() {
           --acceptance-backup-dedupe-incremental|-abdi) run_all_tests=false; run_acceptance_backup_dedupe_incremental=true;;
           --acceptance-backup-dedupe-misc|-abdm) run_all_tests=false; run_acceptance_backup_dedupe_misc=true;;
           --acceptance-self-recovery|-asr) run_all_tests=false; run_acceptance_self_recovery=true;;
-          --acceptance-self-recovery-lazy|-asrl) run_all_tests=false; run_acceptance_self_recovery_lazy=true;;
-          --acceptance-self-recovery-intact|-asri) run_all_tests=false; run_acceptance_self_recovery_intact=true;;
           --acceptance-backup-crafted-archive|-abca) run_all_tests=false; run_acceptance_backup_crafted_archive=true;;
           --benchmark-only|-b) run_all_tests=false; run_benchmark=true;;
           --cleanup) run_all_tests=false; run_cleanup=true;;
@@ -226,8 +222,6 @@ function main() {
               "--acceptance-backup-dedupe-incremental | -abdi"\
               "--acceptance-backup-dedupe-misc | -abdm"\
               "--acceptance-self-recovery | -asr"\
-              "--acceptance-self-recovery-lazy | -asrl"\
-              "--acceptance-self-recovery-intact | -asri"\
               "--acceptance-backup-crafted-archive | -abca"\
               "--only-acceptance-{packageName}"
               "--only-module-{moduleName}"
@@ -569,16 +563,6 @@ function main() {
   if $run_acceptance_self_recovery || $run_acceptance_tests || $run_all_tests; then
     echo "running self-recovery acceptance tests"
     run_acceptance_self_recovery
-  fi
-
-  if $run_acceptance_self_recovery_lazy || $run_acceptance_tests || $run_all_tests; then
-    echo "running self-recovery lazy-loading acceptance tests"
-    run_acceptance_self_recovery_lazy
-  fi
-
-  if $run_acceptance_self_recovery_intact || $run_acceptance_tests || $run_all_tests; then
-    echo "running self-recovery intact-node acceptance tests"
-    run_acceptance_self_recovery_intact
   fi
 
   if $run_acceptance_backup_crafted_archive; then
@@ -1273,20 +1257,8 @@ function run_acceptance_reindex_backup() {
 }
 function run_acceptance_self_recovery() {
   build_weaviate_test_image
-  AOF_GROUP_SKIP='^TestSelfRecoveryLazy|^TestSelfRecoveryIntact' \
+  AOF_GROUP_TIMEOUT=40m \
     run_aof_group "self-recovery" test/acceptance/selfrecovery
-}
-
-function run_acceptance_self_recovery_lazy() {
-  build_weaviate_test_image
-  AOF_GROUP_RUN='^TestSelfRecoveryLazy' AOF_GROUP_TIMEOUT=40m \
-    run_aof_group "self-recovery-lazy" test/acceptance/selfrecovery
-}
-
-function run_acceptance_self_recovery_intact() {
-  build_weaviate_test_image
-  AOF_GROUP_RUN='^TestSelfRecoveryIntact' AOF_GROUP_TIMEOUT=30m \
-    run_aof_group "self-recovery-intact" test/acceptance/selfrecovery
 }
 
 
