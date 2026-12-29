@@ -76,8 +76,8 @@ func (db *DB) BatchPutObjects(ctx context.Context, objs objects.BatchObjects,
 		defer db.indexLock.RUnlock()
 
 		for class, queue := range objectByClass {
-			index, ok := db.indices[indexID(schema.ClassName(class))]
-			if !ok {
+			index := db.storedIndexLocked(schema.ClassName(class))
+			if index == nil {
 				msg := fmt.Sprintf("could not find index for class %v. It might have been deleted in the meantime", class)
 				db.logger.Warn(msg)
 				for _, origIdx := range queue.originalIndex {
@@ -148,8 +148,8 @@ func (db *DB) AddBatchReferences(ctx context.Context, references objects.BatchRe
 		defer db.indexLock.RUnlock()
 
 		for class, queue := range refByClass {
-			index, ok := db.indices[indexID(class)]
-			if !ok {
+			index := db.storedIndexLocked(class)
+			if index == nil {
 				for _, item := range queue {
 					references[item.OriginalIndex].Err = fmt.Errorf("could not find index for class %v. It might have been deleted in the meantime", class)
 				}

@@ -1371,8 +1371,8 @@ func TestBackupDescriptorsClosesChannelOnPanic(t *testing.T) {
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
 	logger, hook := tlog.NewNullLogger()
-	// A zero-value Index panics inside descriptor on its nil logger.
-	db := &DB{localNodeName: "node1", logger: logger, indices: map[string]*Index{indexID("Class-A"): {}}}
+	// An otherwise zero-value Index panics inside descriptor on its nil logger.
+	db := &DB{localNodeName: "node1", logger: logger, indices: map[string]*Index{indexID("Class-A"): {Config: IndexConfig{ClassName: "Class-A"}}}}
 
 	ch := db.BackupDescriptors(context.Background(), "backup-1", []string{"Class-A"}, nil, nil)
 

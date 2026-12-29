@@ -341,7 +341,7 @@ func TestDBIsAsyncReplicationEnabled(t *testing.T) {
 
 	t.Run("RF>1 not globally disabled: exportable", func(t *testing.T) {
 		db := newDB(&Index{
-			Config: IndexConfig{NodeName: "node1", ReplicationFactor: 3},
+			Config: IndexConfig{ClassName: className, NodeName: "node1", ReplicationFactor: 3},
 			globalreplicationConfig: &replication.GlobalConfig{
 				AsyncReplicationDisabled: configRuntime.NewDynamicValue(false),
 			},
@@ -351,7 +351,7 @@ func TestDBIsAsyncReplicationEnabled(t *testing.T) {
 
 	t.Run("RF>1 with async replication globally disabled: not exportable", func(t *testing.T) {
 		db := newDB(&Index{
-			Config: IndexConfig{NodeName: "node1", ReplicationFactor: 3},
+			Config: IndexConfig{ClassName: className, NodeName: "node1", ReplicationFactor: 3},
 			globalreplicationConfig: &replication.GlobalConfig{
 				AsyncReplicationDisabled: configRuntime.NewDynamicValue(true),
 			},

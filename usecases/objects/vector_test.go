@@ -35,16 +35,7 @@ func Test_findObjectFor(t *testing.T) {
 		lookupClass       string
 		// readClass is the class repo.Object reads. Empty means a read by id.
 		readClass string
-		// missing means the lookup finds nothing and reads nothing.
-		missing bool
 	}{
-		{
-			name:              "beacon's class differs from the stored one by case",
-			namespacesEnabled: true,
-			sourceClass:       "customer1:Zoo",
-			lookupClass:       "ANIMAL",
-			missing:           true,
-		},
 		{
 			name:              "beacon's short class reads in the source's namespace",
 			namespacesEnabled: true,
@@ -64,9 +55,7 @@ func Test_findObjectFor(t *testing.T) {
 			}}
 			repo := &fakeObjectFinder{}
 			stored := &search.Result{ID: id, ClassName: "Animal"}
-			if tc.missing {
-				stored = nil
-			} else if tc.readClass == "" {
+			if tc.readClass == "" {
 				repo.On("ObjectsByID", id, search.SelectProperties(nil), additional.Properties{}, tenant, "").
 					Return(search.Results{*stored}, nil).Once()
 			} else {
@@ -74,7 +63,7 @@ func Test_findObjectFor(t *testing.T) {
 					Return(stored, nil).Once()
 			}
 
-			lookup := findObjectFor(repo, storing("customer1:Animal"), qualifierFor(tc.namespacesEnabled), source)
+			lookup := findObjectFor(repo, qualifierFor(tc.namespacesEnabled), source)
 			res, err := lookup(context.Background(), tc.lookupClass, "hasAnimal", id, nil, additional.Properties{}, tenant)
 
 			require.NoError(t, err)

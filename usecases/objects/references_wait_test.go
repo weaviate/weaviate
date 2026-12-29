@@ -74,7 +74,7 @@ func TestReferenceWritesWaitBeforeReading(t *testing.T) {
 func newReadTestManager(onRead func(*fakeSchemaManager) func(mock.Arguments)) fakeGetManager {
 	m := newFakeGetManager(schema.Schema{Objects: &models.Schema{Classes: []*models.Class{{
 		Class: "MyClass", Properties: []*models.Property{{Name: "ref", DataType: []string{"Other"}}},
-	}, {Class: "Other"}}}})
+	}}}})
 	run := func(mock.Arguments) {}
 	if onRead != nil {
 		run = onRead(m.schemaManager.(*fakeSchemaManager))

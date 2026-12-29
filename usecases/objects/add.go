@@ -146,7 +146,7 @@ func (m *Manager) addObjectToConnectorAndSchema(ctx context.Context, principal *
 		object.Properties = map[string]interface{}{}
 	}
 
-	err = m.modulesProvider.UpdateVector(ctx, object, class, findObjectFor(m.vectorRepo, m.schemaManager, m.qualifier, class), m.logger)
+	err = m.modulesProvider.UpdateVector(ctx, object, class, findObjectFor(m.vectorRepo, m.qualifier, class), m.logger)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +226,7 @@ func (m *Manager) validateObjectAndNormalizeNames(ctx context.Context,
 	}
 	class := fetchedClasses[incoming.Class].Class
 
-	return validation.New(referenceTargetExists(m.schemaManager, m.vectorRepo), m.config, repl,
+	return validation.New(m.vectorRepo.Exists, m.config, repl,
 		principal, m.authorizer, m.qualifier, m.metrics).
 		Object(ctx, class, incoming, existing)
 }

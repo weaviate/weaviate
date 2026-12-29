@@ -403,9 +403,7 @@ func Test_ReferenceUpdate(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.Name, func(t *testing.T) {
-			sch := zooAnimalSchemaForTest()
-			sch.Objects.Classes = append(sch.Objects.Classes, &models.Class{Class: "Animals"})
-			m := newFakeGetManager(sch)
+			m := newFakeGetManager(zooAnimalSchemaForTest())
 			m.authorizer.SetErr(tc.ErrAuth)
 			m.schemaManager.(*fakeSchemaManager).GetschemaErr = tc.ErrSchema
 			srcObj := &search.Result{
@@ -1065,7 +1063,7 @@ func TestFindObjectForLooksUpClasslessBeaconsInPropertyTargets(t *testing.T) {
 			}
 			repo.On("ObjectsByID", id, mock.Anything, mock.Anything, "", "").Return(results, nil).Once()
 
-			res, err := findObjectFor(repo, storing(), qualifierFor(false), source)(context.Background(), "", tt.property, id,
+			res, err := findObjectFor(repo, qualifierFor(false), source)(context.Background(), "", tt.property, id,
 				search.SelectProperties{}, additional.Properties{}, "")
 			require.NoError(t, err)
 			if tt.expected == "" {
@@ -1102,7 +1100,7 @@ func TestFindObjectForReadsExplicitClassInSourceNamespace(t *testing.T) {
 				repo.On("Object", tt.wantClass, id, mock.Anything, mock.Anything, "").Return(want, nil).Once()
 			}
 
-			res, err := findObjectFor(repo, storing(tt.wantClass), wlnamespaces.NewPrefixing(), &models.Class{Class: tt.source})(context.Background(), tt.beaconClass, "hasRef", id,
+			res, err := findObjectFor(repo, wlnamespaces.NewPrefixing(), &models.Class{Class: tt.source})(context.Background(), tt.beaconClass, "hasRef", id,
 				search.SelectProperties{}, additional.Properties{}, "")
 			if tt.wantClass == "" {
 				require.ErrorContains(t, err, "is not a valid class name")
@@ -1140,7 +1138,7 @@ func TestFindObjectForLooksUpClasslessBeaconsInSourceNamespace(t *testing.T) {
 			}
 			repo.On("ObjectsByID", id, mock.Anything, mock.Anything, "", "customer1").Return(results, nil).Once()
 
-			res, err := findObjectFor(repo, storing(), wlnamespaces.NewPrefixing(), source)(context.Background(), "", "hasRef", id,
+			res, err := findObjectFor(repo, wlnamespaces.NewPrefixing(), source)(context.Background(), "", "hasRef", id,
 				search.SelectProperties{}, additional.Properties{}, "")
 			require.NoError(t, err)
 			if tt.expected == "" {

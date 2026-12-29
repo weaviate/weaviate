@@ -196,7 +196,7 @@ func (b *BatchManager) validateAndGetVector(ctx context.Context, principal *mode
 
 		objectsPerClass       = make(map[string][]*models.Object)
 		originalIndexPerClass = make(map[string][]int)
-		validator             = validation.New(referenceTargetExists(b.schemaManager, b.vectorRepo), b.config, repl,
+		validator             = validation.New(b.vectorRepo.Exists, b.config, repl,
 			principal, b.authorizer, b.qualifier, b.metrics)
 	)
 
@@ -266,7 +266,7 @@ func (b *BatchManager) validateAndGetVector(ctx context.Context, principal *mode
 
 	for className, objectsForClass := range objectsPerClass {
 		class := fetchedClasses[className]
-		errorsPerObj, err := b.modulesProvider.BatchUpdateVector(ctx, class.Class, objectsForClass, findObjectFor(b.vectorRepo, b.schemaManager, b.qualifier, class.Class), b.logger)
+		errorsPerObj, err := b.modulesProvider.BatchUpdateVector(ctx, class.Class, objectsForClass, findObjectFor(b.vectorRepo, b.qualifier, class.Class), b.logger)
 		if err != nil {
 			for i := range objectsForClass {
 				origIndex := originalIndexPerClass[className][i]

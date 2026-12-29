@@ -643,7 +643,8 @@ func (m *Migrator) GetShardsStorageStatus(ctx context.Context, className, tenant
 }
 
 func (m *Migrator) UpdateShardStatus(ctx context.Context, className, shardName, targetStatus string, schemaVersion uint64) error {
-	idx := m.db.registeredIndex(schema.ClassName(className))
+	// The schema part of this apply does not check the class name.
+	idx := m.db.storedIndex(schema.ClassName(className))
 	if idx == nil {
 		// index not yet local (RAFT schema not applied on this node) or class does not exist
 		return fmt.Errorf("cannot update shard status to a non-existing index for %s: %w", className, schemaUC.ErrNotFound)

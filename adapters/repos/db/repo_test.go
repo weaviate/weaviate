@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-openapi/strfmt"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
@@ -29,17 +30,25 @@ import (
 	"github.com/weaviate/weaviate/cluster/replication"
 	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/schema/local"
+	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/entities/errorcompounder"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/schema/crossref"
+	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
+	"github.com/weaviate/weaviate/entities/verbosity"
 	"github.com/weaviate/weaviate/entities/versioned"
+	"github.com/weaviate/weaviate/usecases/monitoring"
+	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 	"github.com/weaviate/weaviate/usecases/sharding"
+	"golang.org/x/sync/semaphore"
 )
 
 func TestGetIndex(t *testing.T) {
 	const class = "Article"
-	registered := &Index{}
+	registered := &Index{Config: IndexConfig{ClassName: class}}
 
 	tests := []struct {
 		name string
@@ -103,6 +112,97 @@ func TestGetIndex(t *testing.T) {
 			require.Same(t, tt.want, db.GetIndex(context.Background(), class))
 		})
 	}
+}
+
+// TestCaseVariantCollectionIsNotFound checks a request for Target, e.g. one authorized
+// before Target was deleted and recreated as TARGET, does not reach TARGET.
+func TestCaseVariantCollectionIsNotFound(t *testing.T) {
+	const id = strfmt.UUID("5b1b1f0c-6d0a-4a55-9d53-0a3f4d5d0001")
+	ctx := t.Context()
+	db := createTestDatabaseWithClass(t, monitoring.GetMetrics(), &models.Class{
+		Class:               "TARGET",
+		VectorIndexConfig:   enthnsw.NewDefaultUserConfig(),
+		InvertedIndexConfig: invertedConfig(),
+	})
+	require.NoError(t, db.PutObject(ctx, &models.Object{Class: "TARGET", ID: id}, []float32{1, 2}, nil, nil, nil, 0))
+
+	// Each returns whether class was found.
+	lookups := map[string]func(class string) bool{
+		"Exists": func(class string) bool {
+			ok, err := db.Exists(ctx, class, id, nil, "")
+			require.NoError(t, err)
+			return ok
+		},
+		"Object": func(class string) bool {
+			obj, err := db.Object(ctx, class, id, nil, additional.Properties{}, nil, "")
+			require.NoError(t, err)
+			return obj != nil
+		},
+		"Query": func(class string) bool {
+			res, _ := db.Query(ctx, &objects.QueryInput{Class: class, Limit: 1})
+			return len(res) > 0
+		},
+		"LocalNodeStatus": func(class string) bool {
+			status, err := db.LocalNodeStatus(ctx, class, "", verbosity.OutputVerbose)
+			require.NoError(t, err)
+			return len(status.Shards) > 0
+		},
+		"UsageForIndex": func(class string) bool {
+			usage, err := db.UsageForIndex(ctx, schema.ClassName(class), semaphore.NewWeighted(1), false, nil)
+			require.NoError(t, err)
+			return usage != nil
+		},
+		"SnapshotShards": func(class string) bool {
+			_, err := db.SnapshotShards(ctx, class, nil, "export")
+			return err == nil
+		},
+		"read from another node": func(class string) bool {
+			return db.IndexForIncomingRead(ctx, schema.ClassName(class), 0) != nil
+		},
+		"replica read from another node": func(class string) bool {
+			_, resp := db.replicatedIndexForRead(ctx, class, 0)
+			return resp == nil
+		},
+		"AddBatchReferences": func(class string) bool {
+			refs, err := db.AddBatchReferences(ctx, objects.BatchReferences{{
+				From: crossref.NewSource(schema.ClassName(class), "ref", id),
+				To:   crossref.NewLocalhost("TARGET", id),
+			}}, nil, 0)
+			require.NoError(t, err)
+			return refs[0].Err == nil || !strings.Contains(refs[0].Err.Error(), "could not find index")
+		},
+		"UpdateShardStatus": func(class string) bool {
+			shard := getSingleShardNameFromRepo(db, "TARGET")
+			err := NewMigrator(db, db.logger, "node1").UpdateShardStatus(ctx, class, shard, "READY", 0)
+			return err == nil
+		},
+		"DeleteExpiredObjects": func(class string) bool {
+			// A found collection reports that it lacks the property.
+			eg, ec := enterrors.NewErrorGroupWrapper(db.logger), errorcompounder.NewSafe()
+			db.DeleteExpiredObjects(ctx, eg, ec, class, "missing", time.Now(), time.Now(), func(int32) {}, 0)
+			require.NoError(t, eg.Wait())
+			return ec.ToError() != nil
+		},
+		"BatchPutObjects": func(class string) bool {
+			objs, err := db.BatchPutObjects(ctx, objects.BatchObjects{{
+				UUID: id, Object: &models.Object{Class: class, ID: id},
+			}}, nil, 0)
+			require.NoError(t, err)
+			return objs[0].Err == nil || !strings.Contains(objs[0].Err.Error(), "could not find index")
+		},
+	}
+	for name, found := range lookups {
+		t.Run(name, func(t *testing.T) {
+			require.True(t, found("TARGET"))
+			require.True(t, found("tARGET"), "the first letter may be lowercase")
+			require.False(t, found("Target"))
+		})
+	}
+
+	t.Run("DeleteObject", func(t *testing.T) {
+		require.Error(t, db.DeleteObject(ctx, "Target", id, time.Now(), nil, "", 0))
+		require.NoError(t, db.DeleteObject(ctx, "TARGET", id, time.Now(), nil, "", 0))
+	})
 }
 
 // The wait runs on the caller's ctx, so a request that goes away stops it.
@@ -174,7 +274,7 @@ func TestIndexForIncoming(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			index := &Index{}
+			index := &Index{Config: IndexConfig{ClassName: class}}
 			schemaReader := local.NewMockSchemaReader(t)
 			db := &DB{indices: map[string]*Index{}, schemaReader: schemaReader}
 			if tt.registered {

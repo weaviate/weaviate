@@ -95,7 +95,7 @@ func (b *BatchManager) updateRefVector(ctx context.Context, src refVectorSource,
 	prevVectors := maps.Clone(obj.Vectors)
 
 	if err := b.modulesProvider.UpdateRefVector(
-		ctx, obj, class, findObjectFor(b.vectorRepo, b.schemaManager, b.qualifier, class), b.logger); err != nil {
+		ctx, obj, class, findObjectFor(b.vectorRepo, b.qualifier, class), b.logger); err != nil {
 		return fmt.Errorf("calculate ref vector for '%s/%s': %w", src.class, src.id, err)
 	}
 

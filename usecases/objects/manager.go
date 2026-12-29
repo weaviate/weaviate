@@ -222,26 +222,6 @@ func (m *Manager) checkExactClass(class string) error {
 	return NewErrNotFound("collection %q not found", class)
 }
 
-// storesTargetClass is checkExactClass for a reference target. The first letter may be
-// lowercase, as authorization uppercases it too.
-func storesTargetClass(classes local.ClassReader, class string) bool {
-	// ReadOnlyClass would retry a missing name for 150ms, once per reference in a batch.
-	return classes.ReadOnlyVersionedClass(schema.UppercaseClassName(class)).Class != nil
-}
-
-// referenceTargetExists is repo.Exists for reference targets.
-func referenceTargetExists(classes local.ClassReader, repo VectorRepo) func(context.Context, string,
-	strfmt.UUID, *additional.ReplicationProperties, string) (bool, error) {
-	return func(ctx context.Context, class string, id strfmt.UUID,
-		repl *additional.ReplicationProperties, tenant string,
-	) (bool, error) {
-		if !storesTargetClass(classes, class) {
-			return false, nil
-		}
-		return repo.Exists(ctx, class, id, repl, tenant)
-	}
-}
-
 func generateUUID() (strfmt.UUID, error) {
 	id, err := uuid.NewRandom()
 	if err != nil {
