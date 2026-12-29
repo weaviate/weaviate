@@ -106,8 +106,9 @@ func TestAsyncDeletion_CrashRecovery(t *testing.T) {
 	assert.Greater(t, deletemeCount, 0,
 		"expected .deleteme files to accumulate while a consistent view is held")
 
-	// Simulate a crash: stop the container abruptly (no graceful shutdown).
-	require.NoError(t, compose.StopAt(ctx, 0, nil))
+	// A zero timeout kills the node like a crash would, without waiting for a graceful shutdown.
+	zero := time.Duration(0)
+	require.NoError(t, compose.StopAt(ctx, 0, &zero))
 
 	// Restart: StartAt blocks until /v1/.well-known/ready responds 200.
 	require.NoError(t, compose.StartAt(ctx, 0))
