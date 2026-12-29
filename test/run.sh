@@ -50,6 +50,7 @@ function main() {
   run_module_only_offload_tests=false
   run_module_except_backup_tests=false
   run_module_except_offload_tests=false
+  run_acceptance_modules_backup_export_model2vec=false
   run_cleanup=false
   build_test_image=false
   run_acceptance_go_client_named_vectors_single_node=false
@@ -130,6 +131,7 @@ function main() {
           --acceptance-module-tests-only-offload|--modules-offload-only|-moo) run_all_tests=false; run_module_tests=true; run_module_only_offload_tests=true;;
           --acceptance-module-tests-except-backup|--modules-except-backup|-meb) run_all_tests=false; run_module_tests=true; run_module_except_backup_tests=true; echo $run_module_except_backup_tests ;;
           --acceptance-module-tests-except-offload|--modules-except-offload|-meo) run_all_tests=false; run_module_tests=true; run_module_except_offload_tests=true; echo $run_module_except_offload_tests ;;
+          --acceptance-modules-backup-export-model2vec|-ambem) run_all_tests=false; run_acceptance_modules_backup_export_model2vec=true;;
           --acceptance-lsmkv|--lsmkv) run_all_tests=false; run_acceptance_lsmkv=true;;
           --acceptance-compaction-recovery|-acr) run_all_tests=false; run_acceptance_compaction_recovery=true;;
           --acceptance-compaction|-ac) run_all_tests=false; run_acceptance_compaction=true;;
@@ -199,6 +201,7 @@ function main() {
               "--acceptance-module-tests-only | --modules-only | -m"\
               "--acceptance-module-tests-only-backup | --modules-backup-only | -mob"\
               "--acceptance-module-tests-except-backup | --modules-except-backup | -meb"\
+              "--acceptance-modules-backup-export-model2vec | -ambem"\
               "--acceptance-lsmkv | --lsmkv"\
               "--acceptance-compaction-recovery | -acr"\
               "--acceptance-compaction | -ac"\
@@ -408,6 +411,10 @@ function main() {
     echo_green "Weaviate image successfully built, run module tests..."
     run_module_tests "$@"
     echo_green "Module acceptance tests successful"
+  fi
+  if $run_acceptance_modules_backup_export_model2vec; then
+    echo "running backup, export and model2vec module acceptance tests"
+    run_acceptance_modules_backup_export_model2vec
   fi
   if $run_cleanup; then
     echo_green "Cleaning up all running docker containers..."
@@ -1543,6 +1550,23 @@ function run_acceptance_only_tests() {
       return 1
     fi
   done
+}
+
+# run_acceptance_modules_backup_export_model2vec runs the module packages that CI
+# tests on every PR, except offload-s3, which has its own job.
+function run_acceptance_modules_backup_export_model2vec() {
+  build_docker_image_for_tests
+  echo_green "acceptance — modules-backup-export-model2vec"
+  # With 15m, one package can hang and the others still finish within the 30m
+  # that the workflow step allows.
+  AOF_GROUP_TIMEOUT=15m run_aof_group "modules-backup-export-model2vec" \
+    test/modules/backup-azure \
+    test/modules/backup-filesystem \
+    test/modules/backup-gcs \
+    test/modules/backup-s3 \
+    test/modules/export-filesystem \
+    test/modules/export-s3 \
+    test/modules/text2vec-model2vec
 }
 
 function run_module_only_backup_tests() {
