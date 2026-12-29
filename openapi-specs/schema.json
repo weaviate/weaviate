@@ -6730,7 +6730,7 @@
     "/authz/users/{id}/assign": {
       "post": {
         "summary": "Assign a role to a user",
-        "description": "Assign one or more roles to a user. Users can have multiple roles.",
+        "description": "Assign one or more roles to a user. Users can have multiple roles. <br/><br/>**Note**: Calling this endpoint without `userType` is deprecated and will be removed in a future version. Without `userType`, it assigns the roles to both the `db` and the `oidc` user with this name. Some cluster configurations do not support a request without `userType`.",
         "operationId": "assignRoleToUser",
         "x-serviceIds": [
           "weaviate.authz.assign.role.user"
@@ -6804,7 +6804,7 @@
     "/authz/users/{id}/revoke": {
       "post": {
         "summary": "Revoke a role from a user",
-        "description": "Remove one or more roles from a user.",
+        "description": "Remove one or more roles from a user. <br/><br/>**Note**: Calling this endpoint without `userType` is deprecated and will be removed in a future version. Without `userType`, it revokes the roles from both the `db` and the `oidc` user with this name. Some cluster configurations do not support a request without `userType`.",
         "operationId": "revokeRoleFromUser",
         "x-serviceIds": [
           "weaviate.authz.revoke.role.user"

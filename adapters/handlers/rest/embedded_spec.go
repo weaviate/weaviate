@@ -1414,7 +1414,7 @@ func init() {
     },
     "/authz/users/{id}/assign": {
       "post": {
-        "description": "Assign one or more roles to a user. Users can have multiple roles.",
+        "description": "Assign one or more roles to a user. Users can have multiple roles. \u003cbr/\u003e\u003cbr/\u003e**Note**: Calling this endpoint without ` + "`" + `userType` + "`" + ` is deprecated and will be removed in a future version. Without ` + "`" + `userType` + "`" + `, it assigns the roles to both the ` + "`" + `db` + "`" + ` and the ` + "`" + `oidc` + "`" + ` user with this name. Some cluster configurations do not support a request without ` + "`" + `userType` + "`" + `.",
         "tags": [
           "authz"
         ],
@@ -1488,7 +1488,7 @@ func init() {
     },
     "/authz/users/{id}/revoke": {
       "post": {
-        "description": "Remove one or more roles from a user.",
+        "description": "Remove one or more roles from a user. \u003cbr/\u003e\u003cbr/\u003e**Note**: Calling this endpoint without ` + "`" + `userType` + "`" + ` is deprecated and will be removed in a future version. Without ` + "`" + `userType` + "`" + `, it revokes the roles from both the ` + "`" + `db` + "`" + ` and the ` + "`" + `oidc` + "`" + ` user with this name. Some cluster configurations do not support a request without ` + "`" + `userType` + "`" + `.",
         "tags": [
           "authz"
         ],
@@ -14135,7 +14135,7 @@ func init() {
     },
     "/authz/users/{id}/assign": {
       "post": {
-        "description": "Assign one or more roles to a user. Users can have multiple roles.",
+        "description": "Assign one or more roles to a user. Users can have multiple roles. \u003cbr/\u003e\u003cbr/\u003e**Note**: Calling this endpoint without ` + "`" + `userType` + "`" + ` is deprecated and will be removed in a future version. Without ` + "`" + `userType` + "`" + `, it assigns the roles to both the ` + "`" + `db` + "`" + ` and the ` + "`" + `oidc` + "`" + ` user with this name. Some cluster configurations do not support a request without ` + "`" + `userType` + "`" + `.",
         "tags": [
           "authz"
         ],
@@ -14209,7 +14209,7 @@ func init() {
     },
     "/authz/users/{id}/revoke": {
       "post": {
-        "description": "Remove one or more roles from a user.",
+        "description": "Remove one or more roles from a user. \u003cbr/\u003e\u003cbr/\u003e**Note**: Calling this endpoint without ` + "`" + `userType` + "`" + ` is deprecated and will be removed in a future version. Without ` + "`" + `userType` + "`" + `, it revokes the roles from both the ` + "`" + `db` + "`" + ` and the ` + "`" + `oidc` + "`" + ` user with this name. Some cluster configurations do not support a request without ` + "`" + `userType` + "`" + `.",
         "tags": [
           "authz"
         ],
