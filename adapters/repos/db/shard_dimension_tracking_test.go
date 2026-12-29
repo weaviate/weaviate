@@ -734,6 +734,8 @@ func TestTotalDimensionTrackingMetrics(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			var (
 				class = &models.Class{
 					Class:               tt.name,

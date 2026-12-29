@@ -12,6 +12,8 @@ includeslow=false
 onlyvectorpkg=false
 withoutvectorpkg=false
 onlyslowpkg=false
+onlydbpkg=false
+dbshard=""
 
 for arg in "$@"; do
   if [[ $arg == --include-slow ]]; then
@@ -30,6 +32,11 @@ for arg in "$@"; do
     onlyslowpkg=true
     shift
   fi
+  if [[ $arg == --only-db-pkg=* ]]; then
+    onlydbpkg=true
+    dbshard=${arg#*=}
+    shift
+  fi
 done
 
 tags=integrationTest
@@ -42,16 +49,23 @@ fi
 
 pkgs="./adapters/repos/... ./usecases/classification/..."
 if [[ $withoutvectorpkg == true ]]; then
-  echo_yellow "Running integration tests without adapters/repos/db/vector and adapters/repos/db/integrationslowtest packages"
+  echo_yellow "Running integration tests without the adapters/repos/db, adapters/repos/db/vector and adapters/repos/db/integrationslowtest packages"
   # a plain assignment so that set -e stops the script when the listing fails
   adapters_pkgs=$(go list ./adapters/repos/...)
-  pkgs="$(grep -v -e "adapters/repos/db/vector" -e "adapters/repos/db/integrationslowtest" <<<"$adapters_pkgs") ./usecases/classification/..."
+  pkgs="$(grep -v -e "adapters/repos/db/vector" -e "adapters/repos/db/integrationslowtest" -e "adapters/repos/db$" <<<"$adapters_pkgs") ./usecases/classification/..."
 elif [[ $onlyvectorpkg == true ]]; then
   echo_yellow "Running only adapters/repos/db/vector package integration tests"
   pkgs="./adapters/repos/db/vector/..."
 elif [[ $onlyslowpkg == true ]]; then
   echo_yellow "Running only adapters/repos/db/integrationslowtest package integration tests"
   pkgs="./adapters/repos/db/integrationslowtest"
+elif [[ $onlydbpkg == true ]]; then
+  if [[ ! $dbshard =~ ^([1-9])/([1-9])$ ]] || (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
+    echo "invalid shard '$dbshard', want e.g. --only-db-pkg=1/2" >&2
+    exit 1
+  fi
+  echo_yellow "Running only adapters/repos/db package integration tests, shard $dbshard"
+  pkgs="./adapters/repos/db"
 fi
 
 
@@ -72,8 +86,12 @@ if [[ -z $integration_files ]]; then
 else
   echo_yellow "Run the regular integration tests with race detector ON"
   race_pkgs=$(sed 's|/[^/]*$||' <<<"$integration_files" | sort -u)
-  race_tests=$(xargs grep -hoE '^func (Test|Fuzz|Example)\w*' <<<"$integration_files" | sed 's/^func //' | sort -u | paste -sd'|' -)
-  go test $race_pkgs -count 1 -timeout 3000s -coverpkg=./adapters/repos/... -coverprofile=coverage-integration.txt -race -tags=$tags -run "^($race_tests)\$" "$@"
+  race_tests=$(xargs grep -hoE '^func (Test|Fuzz|Example)\w*' <<<"$integration_files" | sed 's/^func //' | LC_ALL=C sort -u)
+  if [[ -n $dbshard ]]; then
+    race_tests=$(awk -v i="${dbshard%/*}" -v n="${dbshard#*/}" 'NR % n == i % n' <<<"$race_tests")
+  fi
+  race_tests=$(paste -sd'|' - <<<"$race_tests")
+  go test $race_pkgs -count 1 -timeout 3000s -race -tags=$tags -run "^($race_tests)\$" "$@"
 fi
 
 norace_files=$(test_files -tags=$tags)
@@ -82,9 +100,9 @@ if [[ -z $norace_pkgs ]]; then
   echo_yellow "No package has !race integration tests"
 else
   echo_yellow "Run the !race integration tests with race detector OFF"
-  go test $norace_pkgs -count 1 -coverpkg=./adapters/repos/... -tags=$tags "$@" -run Test_NoRace
+  go test $norace_pkgs -count 1 -tags=$tags "$@" -run Test_NoRace
 fi
-if [[ $onlyvectorpkg == false ]] && [[ $onlyslowpkg == false ]]; then
+if [[ $onlyvectorpkg == false ]] && [[ $onlyslowpkg == false ]] && [[ $onlydbpkg == false ]]; then
   # only the tagged tests: the package's unit tests already run in the unit job
   echo_yellow "Run the apikey integration tests with race detector ON"
   apikey_tests=$(grep -lE '^//go:build .*integrationTest' ./usecases/auth/authentication/apikey/*_test.go | xargs grep -hoE '^func Test\w+' | sed 's/^func //' | paste -sd'|' -)

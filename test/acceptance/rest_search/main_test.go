@@ -56,6 +56,7 @@ func TestMain(m *testing.M) {
 	if restSearchCompose != nil {
 		if err := restSearchCompose.Terminate(context.Background()); err != nil {
 			fmt.Fprintf(os.Stderr, "failed to terminate rest search server: %v\n", err)
+			code = 1
 		}
 	}
 	os.Exit(code)

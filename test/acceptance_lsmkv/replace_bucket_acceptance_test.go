@@ -9,19 +9,26 @@
 //  CONTACT: hello@weaviate.io
 //
 
+//go:build !windows
+
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/priorityqueue"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
@@ -33,12 +40,14 @@ func TestLSMKV_ReplaceBucket(t *testing.T) {
 	trackWorstQueries := 10
 	workers := 4
 
-	dir := t.TempDir()
 	ctx := context.Background()
 	c := lsmkv.NewBucketCreator()
 
 	logger := logrus.New()
 	logger.SetLevel(logrus.DebugLevel)
+
+	dir := replaceBucketDir(t)
+	logger.Infof("bucket directory: %s", dir)
 
 	if n := runtime.GOMAXPROCS(0); n < workers {
 		workers = n
@@ -82,6 +91,7 @@ func TestLSMKV_ReplaceBucket(t *testing.T) {
 
 	totalIngested := 0
 	totalSpotChecks := 0
+	var worstPutMs, worstGetMs float32
 
 	for _, r := range results {
 		totalIngested += r.ingested
@@ -89,6 +99,7 @@ func TestLSMKV_ReplaceBucket(t *testing.T) {
 
 		for r.worstPutQueries.Len() > 0 {
 			tookMs := r.worstPutQueries.Pop().Dist * 1000
+			worstPutMs = max(worstPutMs, tookMs)
 			if tookMs > float32(putThreshold.Milliseconds()) {
 				putOutsideThreshold = append(putOutsideThreshold, tookMs)
 			}
@@ -96,11 +107,15 @@ func TestLSMKV_ReplaceBucket(t *testing.T) {
 
 		for r.worstGetQueries.Len() > 0 {
 			tookMs := r.worstGetQueries.Pop().Dist * 1000
+			worstGetMs = max(worstGetMs, tookMs)
 			if tookMs > float32(getThreshold.Milliseconds()) {
 				getOutsideThreshold = append(getOutsideThreshold, tookMs)
 			}
 		}
 	}
+
+	logger.Infof("worst put %.2fms (threshold %s), worst get %.2fms (threshold %s)",
+		worstPutMs, putThreshold, worstGetMs, getThreshold)
 
 	if len(putOutsideThreshold) > 0 {
 		t.Errorf("%d put queries outside threshold (%s): %v", len(putOutsideThreshold), putThreshold, putOutsideThreshold)
@@ -129,6 +144,31 @@ func TestLSMKV_ReplaceBucket(t *testing.T) {
 	}
 }
 
+// replaceBucketDir returns a directory on the Linux RAM disk, so a slow CI disk
+// cannot fail the test. A new disk wait under a lock, such as an fsync, does not
+// fail it either. It uses the real disk where /dev/shm is missing, as on macOS,
+// or too small for the bucket, as in a Docker container with the default 64 MiB.
+func replaceBucketDir(t *testing.T) string {
+	const ramDisk = "/dev/shm"
+	// a 60s run writes about 600 MB
+	const minAvailable = 2 << 30
+
+	var stat syscall.Statfs_t
+	err := syscall.Statfs(ramDisk, &stat)
+	if errors.Is(err, fs.ErrNotExist) {
+		return t.TempDir()
+	}
+	require.NoError(t, err)
+	if uint64(stat.Bavail)*uint64(stat.Bsize) < minAvailable {
+		return t.TempDir()
+	}
+
+	dir, err := os.MkdirTemp(ramDisk, "lsmkv-replace-bucket-")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+	return dir
+}
+
 type result struct {
 	workerID        int
 	worstPutQueries *priorityqueue.Queue[float32]
@@ -148,16 +188,35 @@ func worker(ctx context.Context, t *testing.T, wg *sync.WaitGroup, workerID int,
 
 	i := 0
 	totalAsserted := 0
+
+	// A defer stores the result because the caller calls Len() on both queues,
+	// which panics on the zero value a worker that returns early would leave behind.
+	defer func() {
+		results[workerID] = result{
+			workerID:        workerID,
+			worstPutQueries: worstPutQueries,
+			worstGetQueries: worstGetQueries,
+			ingested:        i,
+			getSpotChecks:   totalAsserted,
+		}
+
+		logger.WithField("imported", i).WithField("get_spot_checks", totalAsserted).Infof("completed worker")
+	}()
+
 	for {
 		if ctx.Err() != nil {
 			break
 		}
 		before := time.Now()
-		bucket.Put([]byte(fmt.Sprintf("worker-%d-key-%d", workerID, i)), []byte(fmt.Sprintf("value-%d", i)))
+		err := bucket.Put([]byte(fmt.Sprintf("worker-%d-key-%d", workerID, i)), []byte(fmt.Sprintf("value-%d", i)))
 		took := time.Since(before)
+		if err != nil {
+			t.Errorf("failed to put key-%d: %s", i, err)
+			return
+		}
 		trackWorstQuery(worstPutQueries, i, took, trackWorstQueries)
 		if took > putThreshold {
-			logger.Warnf("put took too long: %s", time.Since(before))
+			logger.Warnf("put took too long: %s", took)
 		}
 
 		// perform spot checks every 10000 iterations
@@ -173,7 +232,7 @@ func worker(ctx context.Context, t *testing.T, wg *sync.WaitGroup, workerID int,
 				}
 				took := time.Since(before)
 				if took > getThreshold {
-					logger.Warnf("get took too long: %s", time.Since(before))
+					logger.Warnf("get took too long: %s", took)
 				}
 
 				if string(val) != fmt.Sprintf("value-%d", j) {
@@ -193,16 +252,6 @@ func worker(ctx context.Context, t *testing.T, wg *sync.WaitGroup, workerID int,
 
 		i++
 	}
-
-	results[workerID] = result{
-		workerID:        workerID,
-		worstPutQueries: worstPutQueries,
-		worstGetQueries: worstGetQueries,
-		ingested:        i,
-		getSpotChecks:   totalAsserted,
-	}
-
-	logger.WithField("imported", i).WithField("get_spot_checks", totalAsserted).Infof("completed worker")
 }
 
 func trackWorstQuery(heap *priorityqueue.Queue[float32], i int, took time.Duration, trackWorstQueries int) {

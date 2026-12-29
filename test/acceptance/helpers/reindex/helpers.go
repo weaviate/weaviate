@@ -585,16 +585,14 @@ func SetupClassWithConfig(t *testing.T, c *models.Class) {
 }
 
 // ImportObjects creates one object per entry in `objects` against the
-// given class. Each entry is the Properties map. For large object counts
-// callers should use helper.CreateObjectsBatch directly.
+// given class. Each entry is the Properties map.
 func ImportObjects(t *testing.T, class string, objects []map[string]interface{}) {
 	t.Helper()
+	batch := make([]*models.Object, len(objects))
 	for i, props := range objects {
-		require.NoError(t, helper.CreateObject(t, &models.Object{
-			Class:      class,
-			Properties: props,
-		}), "create object %d", i)
+		batch[i] = &models.Object{Class: class, Properties: props}
 	}
+	helper.CreateObjectsBatch(t, batch)
 }
 
 // WithEnv is the closure-style fixture for the "create class, import N

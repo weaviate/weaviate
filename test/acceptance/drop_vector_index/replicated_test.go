@@ -31,12 +31,6 @@ import (
 // checked directly for stripped objects.
 func testReplicatedDrop(compose *docker.DockerCompose) func(t *testing.T) {
 	return func(t *testing.T) {
-		// Own client setup: this test runs outside runSuite (cluster-only), so
-		// runSuite's deferred ResetClient has already pointed the helper back at
-		// the default localhost - which may be some unrelated local Weaviate.
-		helper.SetupClient(compose.GetWeaviate().URI())
-		defer helper.ResetClient()
-
 		const (
 			className = "DropVectorIndexReplicated"
 			dropped   = "vec"
@@ -88,10 +82,10 @@ func testReplicatedDrop(compose *docker.DockerCompose) func(t *testing.T) {
 		})
 
 		t.Run("every node's replicas are stripped", func(t *testing.T) {
-			defer helper.SetupClient(compose.GetWeaviate().URI())
 			for n := 1; n <= 3; n++ {
-				helper.SetupClient(compose.GetWeaviateNode(n).URI())
-				objs := listAllObjectsWithVectors(t, className)
+				node := helper.NewClient(t, compose.GetWeaviateNode(n).URI())
+				objs, err := listObjectsWithVectorsFrom(node, className, "", 100)
+				require.NoError(t, err, "node %d", n)
 				require.Len(t, objs, count, "node %d", n)
 				for _, obj := range objs {
 					require.NotContains(t, obj.Vectors, dropped, "node %d", n)
@@ -109,9 +103,6 @@ func testReplicatedDrop(compose *docker.DockerCompose) func(t *testing.T) {
 // marker fall. Every node's replicas are verified stripped directly.
 func testReplicatedColdTenant(compose *docker.DockerCompose) func(t *testing.T) {
 	return func(t *testing.T) {
-		helper.SetupClient(compose.GetWeaviate().URI())
-		defer helper.ResetClient()
-
 		const (
 			className  = "DropVectorIndexReplicatedCold"
 			dropped    = "vec"
@@ -168,7 +159,7 @@ func testReplicatedColdTenant(compose *docker.DockerCompose) func(t *testing.T) 
 		t.Run("drop cleans the hot tenant on all replicas; the marker defers", func(t *testing.T) {
 			dropTargetVector(t, className, dropped)
 			requireTenantStripped(t, className, hotTenant, dropped, perTenant)
-			waitForNoActiveDropTask(t)
+			waitForNoActiveDropTask(t, className)
 			cls, err := helper.GetClassWithoutAssert(t, className, "")
 			require.NoError(t, err)
 			require.Contains(t, cls.VectorConfig, dropped,
@@ -181,11 +172,11 @@ func testReplicatedColdTenant(compose *docker.DockerCompose) func(t *testing.T) 
 		})
 
 		t.Run("every node's replicas of both tenants are stripped", func(t *testing.T) {
-			defer helper.SetupClient(compose.GetWeaviate().URI())
 			for n := 1; n <= 3; n++ {
-				helper.SetupClient(compose.GetWeaviateNode(n).URI())
+				node := helper.NewClient(t, compose.GetWeaviateNode(n).URI())
 				for _, tenant := range []string{hotTenant, coldTenant} {
-					objs := listTenantObjectsWithVectors(t, className, tenant)
+					objs, err := listObjectsWithVectorsFrom(node, className, tenant, 100)
+					require.NoError(t, err, "node %d tenant %s", n, tenant)
 					require.Len(t, objs, perTenant, "node %d tenant %s", n, tenant)
 					for _, obj := range objs {
 						require.NotContains(t, obj.Vectors, dropped, "node %d tenant %s", n, tenant)

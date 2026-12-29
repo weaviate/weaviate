@@ -11,8 +11,8 @@
 
 // Package reindex_singlenode consolidates all single-node reindex acceptance
 // tests into a single shared container. Each subtest uses a different collection
-// name for isolation. One container restart at the end verifies all deferred
-// finalizations together.
+// name for isolation. PostRestartFinalize restarts the container and verifies the
+// deferred finalizations of the subtests before it.
 package reindex_singlenode
 
 import (
@@ -35,8 +35,8 @@ import (
 
 // TestSingleNode_ReindexSuite runs all single-node reindex tests on a shared
 // container. Each subtest creates its own collection and runs its reindex
-// operation. After all subtests complete, the container is restarted once to
-// verify deferred finalization for all migrations.
+// operation. PostRestartFinalize then restarts the container once more to verify
+// deferred finalization for all migrations.
 func TestSingleNode_ReindexSuite(t *testing.T) {
 	ctx := context.Background()
 
@@ -52,23 +52,7 @@ func TestSingleNode_ReindexSuite(t *testing.T) {
 	restURI := compose.GetWeaviate().URI()
 	container := compose.GetWeaviate().Container()
 
-	// Dump container logs on failure.
-	defer func() {
-		if t.Failed() {
-			reader, err := container.Logs(ctx)
-			if err != nil {
-				t.Logf("failed to get container logs: %v", err)
-				return
-			}
-			defer reader.Close()
-			logs, _ := io.ReadAll(reader)
-			lines := strings.Split(string(logs), "\n")
-			if len(lines) > 200 {
-				lines = lines[len(lines)-200:]
-			}
-			t.Logf("=== Container logs (last 200 lines) ===\n%s", strings.Join(lines, "\n"))
-		}
-	}()
+	defer dumpLogsOnFailure(ctx, t, container, 200)
 
 	// Collect shard names for post-restart filesystem checks.
 	type shardInfo struct {
@@ -220,18 +204,6 @@ func TestSingleNode_ReindexSuite(t *testing.T) {
 		testDeleteThenReEnableShortCircuit(t, restURI)
 	})
 
-	// --- Subtest 14: property-state × migration-type matrix ---
-	// Programmatic enumeration of (data type × pre-state × PUT body shape).
-	// Each cell asserts either (a) clean 202+FINISHED+queryable-bucket or
-	// (b) 4xx with an actionable error. Cells classified as expectUnclear4xx
-	// pin known dispatcher/validator bugs (e.g. filterable.tokenization
-	// silently dropped, searchable.tokenization on filterable-only property
-	// emits "searchable bucket not found"). They are intentionally RED. See
-	// property_state_migration_matrix_test.go for the bug catalog.
-	t.Run("PropertyStateMigrationMatrix", func(t *testing.T) {
-		testPropertyStateMigrationMatrix(t, restURI)
-	})
-
 	// --- Subtest 15b: change-tok × DELETE journey class ---
 	// Pins seven adjacent journeys around the new change-tokenization-filterable
 	// migration (commit c98a3477ea) and how it interacts with the classic
@@ -256,6 +228,10 @@ func TestSingleNode_ReindexSuite(t *testing.T) {
 
 	// --- Shared restart: verify all deferred finalizations ---
 	t.Run("PostRestartFinalize", func(t *testing.T) {
+		// The matrix below pushes this restart out of the suite's own dump. The
+		// restart logs about 2,000 lines, so 200 would miss the startup.
+		defer dumpLogsOnFailure(ctx, t, container, 3000)
+
 		t.Log("restarting weaviate container for deferred finalize verification")
 		require.NoError(t, compose.StopAt(ctx, 0, nil))
 		require.NoError(t, compose.StartAt(ctx, 0))
@@ -311,6 +287,22 @@ func TestSingleNode_ReindexSuite(t *testing.T) {
 			}
 		}
 	})
+
+	// --- Subtest 14: property-state × migration-type matrix ---
+	// Programmatic enumeration of (data type × pre-state × PUT body shape).
+	// Each cell asserts either (a) clean 202+FINISHED+queryable-bucket or
+	// (b) 4xx with an actionable error. Cells classified as expectUnclear4xx
+	// pin known dispatcher/validator bugs (e.g. filterable.tokenization
+	// silently dropped, searchable.tokenization on filterable-only property
+	// emits "searchable bucket not found"). They are intentionally RED. See
+	// property_state_migration_matrix_test.go for the bug catalog.
+	//
+	// It runs after the last restart. A starting node drops every deleted
+	// collection again, and the matrix deletes enough of them to slow each
+	// restart by a minute.
+	t.Run("PropertyStateMigrationMatrix", func(t *testing.T) {
+		testPropertyStateMigrationMatrix(t, compose.GetWeaviate().URI())
+	})
 }
 
 // =============================================================================
@@ -322,6 +314,28 @@ func TestSingleNode_ReindexSuite(t *testing.T) {
 // `reindexhelpers.XYZ`. The helpers below are package-local because they
 // reach into single-node–specific surfaces (LSM directory listing on a
 // known shard, single-node GraphQL paths).
+
+// dumpLogsOnFailure prints the last tail lines of the server log if t has failed.
+func dumpLogsOnFailure(ctx context.Context, t *testing.T, container testcontainers.Container, tail int) {
+	if !t.Failed() {
+		return
+	}
+	// DumpWeaviateLogs would widen the dump back to the first data race report, up
+	// to 6,000 lines, and this suite's server often writes one early.
+	reader, err := container.Logs(ctx)
+	if err != nil {
+		t.Logf("failed to get container logs: %v", err)
+		return
+	}
+	defer reader.Close()
+	logs, err := io.ReadAll(reader)
+	if err != nil {
+		t.Logf("failed to read all container logs: %v", err)
+	}
+	lines := strings.Split(string(logs), "\n")
+	lines = lines[max(0, len(lines)-tail):]
+	t.Logf("=== Container logs (last %d lines) ===\n%s", len(lines), strings.Join(lines, "\n"))
+}
 
 func getFirstShardName(t *testing.T, restURI, collection string) string {
 	t.Helper()

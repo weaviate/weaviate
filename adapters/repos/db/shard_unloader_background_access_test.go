@@ -171,11 +171,6 @@ func TestInternalWorkAndBackgroundLoadsDoNotCountAsAccess(t *testing.T) {
 		{name: "movement reverts async replication", collecting: true, load: func(t *testing.T, f *unloadFixture) {
 			require.NoError(t, f.index.RevertAsyncReplicationOnShard(testCtx(), f.name))
 		}},
-		{name: "copy puts a file", collecting: true, load: func(t *testing.T, f *unloadFixture) {
-			w, err := f.index.IncomingFilePutter(testCtx(), f.name, "copied.tmp")
-			require.NoError(t, err)
-			require.NoError(t, w.Close())
-		}},
 		{name: "write pin initializing an absent shard", wantStamped: true, load: func(t *testing.T, f *unloadFixture) {
 			evict(t, f)
 			writePin(t, f, testCtx())

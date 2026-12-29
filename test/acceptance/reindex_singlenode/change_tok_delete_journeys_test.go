@@ -305,12 +305,11 @@ func testChangeTokBothInFlightDeleteOneIndex(t *testing.T, restURI string) {
 	})
 	defer helper.DeleteClass(t, class)
 
-	for i := 0; i < 5000; i++ {
-		require.NoError(t, helper.CreateObject(t, &models.Object{
-			Class:      class,
-			Properties: map[string]interface{}{"name": fmt.Sprintf("doc_%d shared", i)},
-		}))
+	objects := make([]map[string]interface{}, 5000)
+	for i := range objects {
+		objects[i] = map[string]interface{}{"name": fmt.Sprintf("doc_%d shared", i)}
 	}
+	reindexhelpers.ImportObjects(t, class, objects)
 
 	// Step 1: submit change-tok-both.
 	taskID := reindexhelpers.SubmitIndexUpsert(t, restURI, class, "name", "searchable",
@@ -479,12 +478,11 @@ func testChangeTokBothCancelThenRetry(t *testing.T, restURI string) {
 	})
 	defer helper.DeleteClass(t, class)
 
-	for i := 0; i < 5000; i++ {
-		require.NoError(t, helper.CreateObject(t, &models.Object{
-			Class:      class,
-			Properties: map[string]interface{}{"name": fmt.Sprintf("doc_%d shared", i)},
-		}))
+	objects := make([]map[string]interface{}, 5000)
+	for i := range objects {
+		objects[i] = map[string]interface{}{"name": fmt.Sprintf("doc_%d shared", i)}
 	}
+	reindexhelpers.ImportObjects(t, class, objects)
 
 	// Step 1: submit change-tok-both, then cancel mid-flight via POST
 	// .../index/searchable/cancel. The change-tok-both task is registered as

@@ -15,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math/rand"
 	"slices"
 	"sync"
@@ -114,9 +113,6 @@ type IndexClient interface {
 		uuids []strfmt.UUID, deletionTime time.Time, dryRun bool, schemaVersion uint64) objects.BatchSimpleObjects
 	GetShardQueueSize(ctx context.Context, hostName, indexName, shardName string) (int64, error)
 	GetShardStatus(ctx context.Context, hostName, indexName, shardName string) (string, error)
-
-	PutFile(ctx context.Context, hostName, indexName, shardName, fileName string,
-		payload io.ReadSeekCloser) error
 }
 
 func (ri *Index) PutObject(ctx context.Context, shardName string,

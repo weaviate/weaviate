@@ -74,11 +74,6 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 			return errors.Wrapf(err, "update multi vector index for target vector %s", targetVector)
 		}
 	}
-	if status.docIDChanged {
-		if err := s.deleteOldDocIDFromMissingVectors(object, status.oldDocID); err != nil {
-			return err
-		}
-	}
 
 	if s.hasLegacyVectorIndex() {
 		if err := s.updateVectorIndex(ctx, object.Vector, status, ""); err != nil {
@@ -94,6 +89,12 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 		return errors.Wrap(err, "flush all buffered WALs")
 	}
 
+	if status.docIDChanged {
+		if err := s.deleteOldDocIDFromMissingVectors(object, status.oldDocID); err != nil {
+			return err
+		}
+	}
+
 	if err := s.GetPropertyLengthTracker().Flush(); err != nil {
 		return errors.Wrap(err, "flush prop length tracker to disk")
 	}
@@ -101,19 +102,16 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 	return nil
 }
 
-// deleteOldDocIDFromMissingVectors removes oldDocID from the named vector
-// indexes the new object carries no vector for; the indexes of vectors it does
-// carry are updated by updateVectorInVectorIndex.
+// deleteOldDocIDFromMissingVectors removes oldDocID from the vector indexes the
+// new object carries no vector for; the indexes of vectors it does carry are
+// updated by updateVectorInVectorIndex. The object row must be on disk before:
+// a crash in between would restart with the old row and its doc ID deleted.
 func (s *Shard) deleteOldDocIDFromMissingVectors(object *storobj.Object, oldDocID uint64) error {
 	var class *models.Class
-	return s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
-		if targetVector == "" {
-			return nil
-		}
-		if _, ok := object.Vectors[targetVector]; ok {
-			return nil
-		}
-		if _, ok := object.MultiVectors[targetVector]; ok {
+	var changed []*VectorIndexQueue
+	err := s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
+		if targetVector == "" && len(object.Vector) > 0 ||
+			len(object.Vectors[targetVector]) > 0 || len(object.MultiVectors[targetVector]) > 0 {
 			return nil
 		}
 		if class == nil {
@@ -125,8 +123,23 @@ func (s *Shard) deleteOldDocIDFromMissingVectors(object *storobj.Object, oldDocI
 		if err := queue.Delete(oldDocID); err != nil {
 			return errors.Wrapf(err, "delete doc id %d from vector index for target vector %s", oldDocID, targetVector)
 		}
+		changed = append(changed, queue)
 		return nil
 	})
+	if err != nil || len(changed) == 0 {
+		return err
+	}
+
+	// some vector indexes keep their deletes in the store's buckets
+	if err := s.store.WriteWALs(); err != nil {
+		return errors.Wrap(err, "flush all buffered WALs")
+	}
+	for _, queue := range changed {
+		if err := queue.Flush(); err != nil {
+			return errors.Wrap(err, "flush all vector index buffered WALs")
+		}
+	}
+	return nil
 }
 
 // as the name implies this method only performs the insertions, but completely
@@ -974,11 +987,8 @@ func updateVectorInVectorIndex[T dto.Embedding](ctx context.Context, shard *Shar
 	}
 	defer release()
 
-	// even if no vector is provided in an update, we still need
-	// to delete the previous vector from the index, if it
-	// exists. otherwise, the associated doc id is left dangling,
-	// resulting in failed attempts to merge an object on restarts.
-	if status.docIDChanged {
+	// without a new vector, deleteOldDocIDFromMissingVectors does this
+	if status.docIDChanged && len(vector) > 0 {
 		if err := queue.Delete(status.oldDocID); err != nil {
 			return errors.Wrapf(err, "delete doc id %d from vector index", status.oldDocID)
 		}

@@ -194,16 +194,24 @@ func TestGrpcWebAuthenticatesBeforeReadingBody(t *testing.T) {
 
 func TestWithAuthMapsCredentialCheckFailures(t *testing.T) {
 	tests := []struct {
-		name       string
-		err        error
-		wantStatus int
-		wantCode   string
+		name            string
+		clientTimeoutMs string // when set, the credential check waits until it ends
+		err             error
+		wantStatus      int
+		wantCode        string
 	}{
 		{
 			name:       "provider keys unavailable",
 			err:        openapierrors.New(http.StatusServiceUnavailable, "timed out waiting for keys"),
 			wantStatus: http.StatusServiceUnavailable,
 			wantCode:   "unavailable",
+		},
+		{
+			name:            "client timeout ends while waiting for provider keys",
+			clientTimeoutMs: "50",
+			err:             openapierrors.New(http.StatusServiceUnavailable, "timed out waiting for keys"),
+			wantStatus:      http.StatusGatewayTimeout,
+			wantCode:        "deadline_exceeded",
 		},
 		{
 			name:       "unauthorized",
@@ -214,13 +222,16 @@ func TestWithAuthMapsCredentialCheckFailures(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			authHandler := auth.NewHandler(false, func(context.Context, string, []string) (*models.Principal, error) {
+			authHandler := auth.NewHandler(false, func(ctx context.Context, _ string, _ []string) (*models.Principal, error) {
+				if tt.clientTimeoutMs != "" {
+					<-ctx.Done()
+				}
 				return nil, tt.err
 			})
 			next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Error("next must not run when authentication fails")
 			})
-			srv := httptest.NewServer(withAuth(authHandler, next))
+			srv := httptest.NewServer(withClientTimeout(withAuth(authHandler, next)))
 			t.Cleanup(srv.Close)
 
 			req, err := http.NewRequest(http.MethodPost, srv.URL+"/weaviate.v1.Weaviate/TenantsGet", strings.NewReader("{}"))
@@ -228,6 +239,9 @@ func TestWithAuthMapsCredentialCheckFailures(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Connect-Protocol-Version", "1")
 			req.Header.Set("Authorization", "Bearer token")
+			if tt.clientTimeoutMs != "" {
+				req.Header.Set("Connect-Timeout-Ms", tt.clientTimeoutMs)
+			}
 			res, err := srv.Client().Do(req)
 			require.NoError(t, err)
 			defer res.Body.Close()
