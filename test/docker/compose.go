@@ -1115,7 +1115,10 @@ func (d *Compose) Start(ctx context.Context) (*DockerCompose, error) {
 	}
 
 	if d.withSecondWeaviate {
-		image := os.Getenv(envTestWeaviateImage)
+		image, err := resolveWeaviateImage(ctx)
+		if err != nil {
+			return nil, err
+		}
 		hostname := SecondWeaviate
 		secondWeaviateSettings := envSettings
 		// Ensure second weaviate doesn't get cluster settings from the first cluster if any.
@@ -1175,7 +1178,12 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 	}
 
 	cs := make([]*DockerContainer, size)
-	image := os.Getenv(envTestWeaviateImage)
+	// The image is built before any node starts, so perAttemptTimeout does not
+	// cover the build.
+	image, err := resolveWeaviateImage(ctx)
+	if err != nil {
+		return nil, err
+	}
 	networkName := settings["network"]
 	// Start already resolves DISABLE_TELEMETRY; default it only if unset.
 	if _, ok := settings["DISABLE_TELEMETRY"]; !ok {

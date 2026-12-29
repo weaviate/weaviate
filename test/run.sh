@@ -969,8 +969,8 @@ function run_acceptance_only_fast_group() {
 }
 
 # build_weaviate_test_image builds the weaviate/test-server Docker image with
-# race detector enabled. Sets TEST_WEAVIATE_IMAGE so testcontainers reuse it
-# instead of building from source on every test function.
+# race detector enabled. It sets TEST_WEAVIATE_IMAGE so testcontainers reuse it
+# instead of building an image per package.
 # -dwarf=false compiles faster, and the Dockerfile strips debug info anyway.
 function build_weaviate_test_image() {
   if [[ -n "${TEST_WEAVIATE_IMAGE:-}" ]]; then
@@ -1538,9 +1538,8 @@ function run_acceptance_replication_tests() {
 }
 
 function run_acceptance_async_replication_tests() {
-  # Build once up front and reuse via TEST_WEAVIATE_IMAGE; otherwise each package
-  # below rebuilds the image through testcontainers and the second package can
-  # exceed the container-start deadline in CI.
+  # Build once up front. Some packages below run only weaviate/test-server, and
+  # the others would build their own image without the race detector.
   # CI runs the two groups as separate jobs: group 1 is the packages listed
   # here, group 2 is everything else, so a new package runs in group 2.
   local base='test/acceptance/replication/async_replication'
@@ -1562,8 +1561,9 @@ function run_acceptance_async_replication_tests() {
 }
 
 function run_acceptance_objects() {
+  build_weaviate_test_image
   for pkg in $(go list ./.../ | grep 'test/acceptance/objects'); do
-    if ! go test -count 1 -race -v "$pkg"; then
+    if ! go test -timeout=20m -count 1 -race -v "$pkg"; then
       echo "Test for $pkg failed" >&2
       return 1
     fi
@@ -1571,10 +1571,11 @@ function run_acceptance_objects() {
 }
 
 function run_acceptance_only_tests() {
+  build_weaviate_test_image
   package=${only_acceptance_value//--only-acceptance-/}
   echo_green "Running acceptance tests for $package..."
   for pkg in $(go list ./.../ | grep 'test/acceptance/'${package}); do
-    if ! go test -v -count 1 -race "$pkg"; then
+    if ! go test -timeout=20m -v -count 1 -race "$pkg"; then
       echo "Test for $pkg failed" >&2
       return 1
     fi

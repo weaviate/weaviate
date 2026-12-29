@@ -2,14 +2,14 @@
 
 Testcontainer-based tests (`test/docker`), and the servers that `test/run.sh` starts with docker compose,
 run the Weaviate image named in `TEST_WEAVIATE_IMAGE`. When it is unset, `test/run.sh` builds the image
-once. Tests started with plain `go test`, or with `test/run.sh --only-acceptance-<package>` or
-`--acceptance-only-objects`, build it from the repository's `Dockerfile` for every container they start.
-A package with many test functions (e.g. `reindex_multinode`) therefore rebuilds the image many times,
-wasting disk and time, and can exceed startup timeouts.
+once. Tests started with plain `go test` build it from the repository's `Dockerfile` once per package,
+without the race detector. The build counts towards the test's own timeout. Testcontainers deletes the
+image after the run.
 
 ## Running tests locally
 
-Build the image once, then point the tests at it:
+To run the server with the race detector, or to run the tests that need `weaviate/test-server` (see below),
+build the image first, then point the tests at it:
 
 ```bash
 TEST_WEAVIATE_IMAGE=weaviate/test-server docker compose -f docker-compose-test.yml build weaviate
