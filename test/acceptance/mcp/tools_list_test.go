@@ -111,7 +111,7 @@ func startMCPWithConfig(t *testing.T, configFileName string) (mcpURL string, cle
 	mcpURL = "http://" + compose.GetWeaviate().McpURI()
 	cleanup = func() {
 		if err := compose.Terminate(ctx); err != nil {
-			t.Logf("failed to terminate test containers: %v", err)
+			t.Errorf("failed to terminate test containers: %v", err)
 		}
 	}
 	return mcpURL, cleanup

@@ -1315,6 +1315,9 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 				}
 				return c, nil
 			}
+			if errors.Is(err, errNodePanicked) {
+				return nil, fmt.Errorf("startCluster[%s]: %w", hostname, err)
+			}
 			lastErr = err
 			if attempt < maxRetries {
 				fmt.Printf("startCluster[%s]: liveness failed (attempt %d/%d, timeout=%s): %v — retrying\n",

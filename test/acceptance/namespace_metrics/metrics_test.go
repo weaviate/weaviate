@@ -540,7 +540,7 @@ func startGroupedCompose(t *testing.T) *docker.DockerCompose {
 	t.Cleanup(func() {
 		helper.SetupClient(sharedCompose.GetWeaviate().URI())
 		if err := compose.Terminate(context.Background()); err != nil {
-			t.Logf("failed to terminate grouped compose: %v", err)
+			t.Errorf("failed to terminate grouped compose: %v", err)
 		}
 	})
 	return compose

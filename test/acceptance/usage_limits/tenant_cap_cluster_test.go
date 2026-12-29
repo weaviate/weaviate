@@ -53,7 +53,7 @@ func TestTenantCap_HardUnderClusterConcurrency(t *testing.T) {
 	require.NoError(t, err, "failed to start 3-node Weaviate cluster")
 	defer func() {
 		if err := compose.Terminate(context.Background()); err != nil {
-			t.Logf("failed to terminate cluster: %v", err)
+			t.Errorf("failed to terminate cluster: %v", err)
 		}
 	}()
 	defer helper.ResetClient()

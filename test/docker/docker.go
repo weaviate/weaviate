@@ -12,6 +12,7 @@
 package docker
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	stderrors "errors"
@@ -107,19 +108,75 @@ func dumpWindowStart(lines []string, tail, ceiling int) int {
 }
 
 // terminateStopTimeout bounds the graceful stop before a container is killed
-// and removed. Nothing survives Terminate, so a slow graceful shutdown only
-// adds time.
+// and removed. Terminate keeps only a panic trace from the log, so it does not
+// wait for a slow graceful shutdown.
 const terminateStopTimeout = time.Second
 
-// Terminate removes all containers concurrently, then the network.
+// panicTraceLines caps the trace in the error, since a restarted node logs its
+// next run right after the trace.
+const panicTraceLines = 100
+
+var errNodePanicked = errors.New("weaviate node panicked")
+
+// findPanicTrace returns the first runtime panic or fatal error in logs, or ""
+// if there is none. The Go runtime starts that line with the marker, while a
+// recovered panic is logged with the marker inside a log entry.
+func findPanicTrace(logs io.Reader) (string, error) {
+	var trace []string
+	r := bufio.NewReader(logs)
+	for len(trace) < panicTraceLines {
+		line, err := r.ReadString('\n')
+		if len(trace) > 0 || strings.HasPrefix(line, "panic: ") || strings.HasPrefix(line, "fatal error: ") {
+			trace = append(trace, line)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return strings.Join(trace, ""), nil
+}
+
+// checkNoPanic returns errNodePanicked with the trace if the container's log
+// holds a panic. Docker keeps the log across stop and start, so one call covers
+// every run of the container.
+func (d *DockerContainer) checkNoPanic(ctx context.Context) error {
+	logs, err := d.container.Logs(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot read log of %s: %w", d.name, err)
+	}
+	defer logs.Close()
+	trace, err := findPanicTrace(logs)
+	if err != nil {
+		return fmt.Errorf("cannot read log of %s: %w", d.name, err)
+	}
+	if trace != "" {
+		return fmt.Errorf("%s: %w:\n%s", d.name, errNodePanicked, trace)
+	}
+	return nil
+}
+
+// Terminate removes all containers concurrently, then the network. It returns
+// an error with the trace if a weaviate node panicked, even if the node was
+// started again.
 func (d *DockerCompose) Terminate(ctx context.Context) error {
 	errs := make([]error, len(d.containers)+1)
+	panics := make([]error, len(d.containers))
 	eg := enterrors.NewErrorGroupWrapper(logrus.New())
 	for i, c := range d.containers {
 		eg.Go(func() error {
-			if err := testcontainers.TerminateContainer(c.container,
-				testcontainers.StopContext(ctx), testcontainers.StopTimeout(terminateStopTimeout),
-			); err != nil {
+			var stopErr error
+			if strings.HasPrefix(c.name, "weaviate") {
+				// Stop first, so the log also holds a panic during shutdown.
+				timeout := terminateStopTimeout
+				stopErr = c.container.Stop(ctx, &timeout)
+				panics[i] = c.checkNoPanic(ctx)
+			}
+			terminateErr := testcontainers.TerminateContainer(c.container,
+				testcontainers.StopContext(ctx), testcontainers.StopTimeout(terminateStopTimeout))
+			if err := stderrors.Join(stopErr, terminateErr); err != nil {
 				errs[i] = errors.Wrapf(err, "cannot terminate: %v", c.name)
 			}
 			return nil
@@ -131,7 +188,7 @@ func (d *DockerCompose) Terminate(ctx context.Context) error {
 			errs[len(d.containers)] = errors.Wrapf(err, "cannot remove network")
 		}
 	}
-	return stderrors.Join(errs...)
+	return stderrors.Join(append(panics, errs...)...)
 }
 
 func (d *DockerCompose) Stop(ctx context.Context, container string, timeout *time.Duration) error {
@@ -406,6 +463,10 @@ func (d *DockerCompose) ReplaceNodeWithEnv(ctx context.Context, n int, set map[s
 	old := d.containers[idx]
 	if err := d.StopAt(ctx, idx, nil); err != nil {
 		return fmt.Errorf("ReplaceNodeWithEnv[%s]: stop: %w", old.name, err)
+	}
+	// Removing the old container deletes its log, so Terminate cannot check it.
+	if err := old.checkNoPanic(ctx); err != nil {
+		return fmt.Errorf("ReplaceNodeWithEnv[%s]: %w", old.name, err)
 	}
 	// Remove the old container first: the new one reuses its hostname alias
 	// and static IP. Removing a container keeps its named volumes.
