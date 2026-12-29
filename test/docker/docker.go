@@ -573,10 +573,6 @@ func (d *DockerCompose) GetWeaviate() *DockerContainer {
 	return d.getContainerByName(Weaviate0)
 }
 
-func (d *DockerCompose) GetSecondWeaviate() *DockerContainer {
-	return d.getContainerByName(SecondWeaviate)
-}
-
 func (d *DockerCompose) GetWeaviateNode2() *DockerContainer {
 	return d.getContainerByName(Weaviate1)
 }

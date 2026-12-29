@@ -28,10 +28,9 @@ import (
 )
 
 const (
-	Weaviate0      = "weaviate-0"
-	Weaviate1      = "weaviate-1"
-	Weaviate2      = "weaviate-2"
-	SecondWeaviate = "second-weaviate"
+	Weaviate0 = "weaviate-0"
+	Weaviate1 = "weaviate-1"
+	Weaviate2 = "weaviate-2"
 )
 
 func startWeaviate(ctx context.Context,
