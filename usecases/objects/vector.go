@@ -52,6 +52,9 @@ func (m *Manager) updateRefVector(ctx context.Context,
 			return fmt.Errorf("error waiting for local schema to catch up to version %d: %w", schemaVersion, err)
 		}
 
+		// One past the time read lets repair replace a copy that missed this write.
+		// Now() can equal the time read, or beat a concurrent write obj lacks.
+		obj.LastUpdateTimeUnix++
 		obj.Vectors = m.withoutDroppedVectors(class, obj.Vectors)
 		vectors, multiVectors, err := dto.GetVectors(obj.Vectors)
 		if err != nil {
