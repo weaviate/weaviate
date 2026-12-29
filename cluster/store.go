@@ -1392,6 +1392,8 @@ func (st *Store) raftConfig() *raft.Config {
 	cfg.LocalID = raft.ServerID(st.cfg.NodeID)
 	cfg.LogLevel = st.cfg.Logger.GetLevel().String()
 	cfg.NoLegacyTelemetry = true
+	// A self-removed leader steps down like a removed follower; raft's own Shutdown there skips Close and strands futures.
+	cfg.ShutdownOnRemove = false
 
 	logger := log.NewHCLogrusLogger("raft", st.log)
 	cfg.Logger = logger
