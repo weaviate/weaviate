@@ -91,7 +91,7 @@ else
     race_tests=$(awk -v i="${dbshard%/*}" -v n="${dbshard#*/}" 'NR % n == i % n' <<<"$race_tests")
   fi
   race_tests=$(paste -sd'|' - <<<"$race_tests")
-  go test $race_pkgs -count 1 -timeout 3000s -coverpkg=./adapters/repos/... -coverprofile=coverage-integration.txt -race -tags=$tags -run "^($race_tests)\$" "$@"
+  go test $race_pkgs -count 1 -timeout 3000s -race -tags=$tags -run "^($race_tests)\$" "$@"
 fi
 
 norace_files=$(test_files -tags=$tags)
@@ -100,7 +100,7 @@ if [[ -z $norace_pkgs ]]; then
   echo_yellow "No package has !race integration tests"
 else
   echo_yellow "Run the !race integration tests with race detector OFF"
-  go test $norace_pkgs -count 1 -coverpkg=./adapters/repos/... -tags=$tags "$@" -run Test_NoRace
+  go test $norace_pkgs -count 1 -tags=$tags "$@" -run Test_NoRace
 fi
 if [[ $onlyvectorpkg == false ]] && [[ $onlyslowpkg == false ]] && [[ $onlydbpkg == false ]]; then
   # only the tagged tests: the package's unit tests already run in the unit job

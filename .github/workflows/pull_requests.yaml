@@ -364,11 +364,6 @@ jobs:
           save-cache: ${{ github.event_name == 'push' && github.ref_type == 'branch' && matrix.name == 'non-adapters' }}
       - name: Unit test
         run: ./test/run.sh ${{ matrix.test }}
-      - name: Archive code coverage results
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: coverage-report-unit-${{ matrix.name }}
-          path: coverage-unit.txt
   Integration-Tests:
     name: integration tests (${{ matrix.name }})
     runs-on: ubicloud-standard-4
@@ -403,11 +398,6 @@ jobs:
             huggingface-cache-${{ runner.os }}-
       - name: Integration test
         run: ./test/run.sh ${{ matrix.test }}
-      - name: Archive code coverage results
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: coverage-report-integration${{ matrix.test }}
-          path: coverage-integration.txt
   Modules-Acceptance-Tests:
     name: modules (${{ matrix.name }})
     runs-on: ubicloud-standard-4
@@ -1035,54 +1025,6 @@ jobs:
           max_attempts: ${{ env.retry_max_attempts }}
           command: ./test/run.sh ${{ matrix.test }}
           on_retry_command: ./test/run.sh --cleanup
-  Codecov:
-    needs: [Unit-Tests, Integration-Tests]
-    name: codecov
-    runs-on: ubuntu-latest
-    if: ${{ (github.ref_type == 'branch') && (github.ref_name != 'main') }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Download coverage artifacts integration
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: coverage-report-unit-adapters
-          path: coverage-unit-adapters
-      - name: Download coverage unit non-adapters
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: coverage-report-unit-non-adapters
-          path: coverage-unit-non-adapters
-      - name: Download coverage integration without vector package
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: coverage-report-integration--integration-without-vector-package
-          path: coverage-integration-without-vector-package.txt
-      - name: Download coverage integration vector package only
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: coverage-report-integration--integration-vector-package-only
-          path: coverage-integration-vector-package-only.txt
-      - name: Download coverage integration slow package only
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: coverage-report-integration--integration-slow-package-only
-          path: coverage-integration-slow-package-only.txt
-      - name: Download coverage integration db package 1
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: coverage-report-integration--integration-db-package-1
-          path: coverage-integration-db-package-1.txt
-      - name: Download coverage integration db package 2
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: coverage-report-integration--integration-db-package-2
-          path: coverage-integration-db-package-2.txt
-      - name: Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          fail_ci_if_error: false
-          files: ./coverage-integration-without-vector-package.txt, ./coverage-integration-vector-package-only.txt, ./coverage-integration-slow-package-only.txt, ./coverage-integration-db-package-1.txt, ./coverage-integration-db-package-2.txt, ./coverage-unit-adapters/coverage-unit.txt, ./coverage-unit-non-adapters/coverage-unit.txt
-          verbose: true
   Compile-and-upload-binaries:
     name: compile and upload binaries
     runs-on: ubicloud-standard-4-ubuntu-2404
