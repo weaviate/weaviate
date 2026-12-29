@@ -16,6 +16,7 @@ package aggregator
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	lsmtesting "github.com/weaviate/weaviate/adapters/repos/db/lsmkv/testinghelpers"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	entinverted "github.com/weaviate/weaviate/entities/inverted"
@@ -189,6 +191,7 @@ func TestUnfilteredCount_FromLengthIndex(t *testing.T) {
 		aggs                []aggregation.Aggregator
 		indexPropertyLength bool
 		skipIndexOf         map[int]bool
+		failCount           bool
 		wantIndex           bool
 	}{
 		{name: "text[]", dt: schema.DataTypeTextArray, aggs: countOnly, indexPropertyLength: true, wantIndex: true},
@@ -214,11 +217,15 @@ func TestUnfilteredCount_FromLengthIndex(t *testing.T) {
 			name: "objects missing from the index", dt: schema.DataTypeTextArray, aggs: countOnly,
 			indexPropertyLength: true, skipIndexOf: map[int]bool{3: true, 7: true},
 		},
+		{name: "count fails", dt: schema.DataTypeTextArray, aggs: countOnly, indexPropertyLength: true, failCount: true},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newLengthTestStore(t, ctx, tc.skipIndexOf)
+			if tc.failCount {
+				failObjectCount(t, ctx, store)
+			}
 			prop := aggregation.ParamProperty{Name: schema.PropertyName(lengthTestProps[tc.dt]), Aggregators: tc.aggs}
 			aggregate := func(indexPropertyLength bool) (aggregation.Property, float64) {
 				before := openedReplaceCursors(t)
@@ -252,6 +259,32 @@ func TestUnfilteredCount_FromLengthIndex(t *testing.T) {
 			}
 		})
 	}
+}
+
+// failObjectCount makes the exact count of the objects fail; they stay readable by cursor.
+func failObjectCount(t *testing.T, ctx context.Context, store *lsmkv.Store) {
+	t.Helper()
+	objects := store.Bucket(helpers.ObjectsBucketLSM)
+	key := []byte(uuid.NewSHA1(uuid.Nil, []byte("0")).String())
+	value, err := objects.Get(key)
+	require.NoError(t, err)
+	require.NoError(t, objects.FlushAndSwitch())
+	dir := objects.GetDir()
+	require.NoError(t, store.ShutdownBucket(ctx, helpers.ObjectsBucketLSM))
+	segments, err := filepath.Glob(filepath.Join(dir, "*.db"))
+	require.NoError(t, err)
+	require.Len(t, segments, 1)
+	lsmtesting.CorruptSegmentRootChildPointers(t, segments[0])
+	require.NoError(t, store.CreateOrLoadBucket(ctx, helpers.ObjectsBucketLSM,
+		lsmkv.WithStrategy(lsmkv.StrategyReplace),
+		lsmkv.WithSecondaryIndices(1),
+		lsmkv.WithCalcCountNetAdditions(true),
+		lsmkv.WithClassName(lengthTestClass),
+	))
+	objects = store.Bucket(helpers.ObjectsBucketLSM)
+	require.NoError(t, objects.Put(key, value, lsmkv.WithSecondaryKey(0, make([]byte, 8))))
+	_, err = objects.Count(ctx)
+	require.Error(t, err, "the count must meet the corrupt segment")
 }
 
 func lengthTestCount(dt schema.DataType) int {

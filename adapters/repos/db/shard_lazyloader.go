@@ -259,7 +259,12 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 	if s := l.liveShard(); s != nil {
 		return s, false, nil
 	}
-	l.mutex.Lock()
+	if !l.mutex.TryLock() {
+		// announced, so no TryUnload or count backfill takes the mutex ahead of it
+		l.loadWaiters.Add(1)
+		l.mutex.Lock()
+		l.loadWaiters.Add(-1)
+	}
 	defer l.mutex.Unlock()
 
 	if shard := l.currentShard(); shard != nil {

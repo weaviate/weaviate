@@ -12,7 +12,9 @@
 package replica_test
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"testing/synctest"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -1196,6 +1199,8 @@ func TestFinderCountObjects(t *testing.T) {
 		cls   = "C1"
 		shard = "SH1"
 		nodes = []string{"A", "B", "C"}
+		// text only, as a peer's error arrives
+		corrupt = errors.New("gRPC CountObjects: Bucket::Count(): " + lsmkv.ErrCorruptIndex.Error())
 	)
 
 	for _, tt := range []struct {
@@ -1203,6 +1208,7 @@ func TestFinderCountObjects(t *testing.T) {
 		cl       types.ConsistencyLevel
 		counts   map[string]int
 		errNodes []string
+		nodeErr  error         // what errNodes answer; nil for errAny
 		timeout  time.Duration // caller deadline; zero for none
 		want     int
 		wantErr  string // substring the call must fail with; empty if it must succeed
@@ -1239,6 +1245,23 @@ func TestFinderCountObjects(t *testing.T) {
 			timeout:  100 * time.Millisecond,
 			wantErr:  "no nodes reported object count",
 		},
+		{
+			name:     "ALL drops a replica over a corrupt segment without retrying it",
+			cl:       types.ConsistencyLevelAll,
+			errNodes: []string{"B"},
+			nodeErr:  corrupt,
+			counts:   map[string]int{"A": 92, "C": 92},
+			want:     92,
+			timeout:  time.Second,
+		},
+		{
+			name:     "every replica over a corrupt segment names the cause",
+			cl:       types.ConsistencyLevelAll,
+			errNodes: nodes,
+			nodeErr:  corrupt,
+			timeout:  time.Second,
+			wantErr:  "corrupt segment index",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeFactory(t, cls, shard, nodes, false)
@@ -1249,7 +1272,7 @@ func TestFinderCountObjects(t *testing.T) {
 			// Maybe: which replicas the retry queue reaches before the deadline
 			// is timing-dependent; the counts above carry the fan-out assertions.
 			for _, node := range tt.errNodes {
-				f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(0, errAny).Maybe()
+				f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(0, cmp.Or(tt.nodeErr, errAny)).Maybe()
 			}
 
 			collectionPlan, err := f.newRouter("A").BuildReadRoutingPlan(types.RoutingPlanBuildOptions{
@@ -1269,6 +1292,9 @@ func TestFinderCountObjects(t *testing.T) {
 			}
 
 			got, err := finder.CountObjects(ctx, plan)
+			if tt.nodeErr != nil {
+				require.NoError(t, ctx.Err(), "retried until the caller's deadline")
+			}
 
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
