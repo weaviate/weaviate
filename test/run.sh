@@ -65,8 +65,7 @@ function main() {
   run_acceptance_reindex_multinode_scale=false
   run_acceptance_reindex_multinode_changetok=false
   run_acceptance_reindex_multinode_postops=false
-  run_acceptance_reindex_singlenode_a=false
-  run_acceptance_reindex_singlenode_b=false
+  run_acceptance_reindex_singlenode=false
   run_acceptance_reindex_concurrent=false
   run_acceptance_reindex_mt=false
   run_acceptance_reindex_backup=false
@@ -142,8 +141,7 @@ function main() {
           --acceptance-reindex-multinode-scale|-arms) run_all_tests=false; run_acceptance_reindex_multinode_scale=true;;
           --acceptance-reindex-multinode-changetok|-armct) run_all_tests=false; run_acceptance_reindex_multinode_changetok=true;;
           --acceptance-reindex-multinode-postops|-armpo) run_all_tests=false; run_acceptance_reindex_multinode_postops=true;;
-          --acceptance-reindex-singlenode-a|-arsa) run_all_tests=false; run_acceptance_reindex_singlenode_a=true;;
-          --acceptance-reindex-singlenode-b|-arsb) run_all_tests=false; run_acceptance_reindex_singlenode_b=true;;
+          --acceptance-reindex-singlenode|-ars) run_all_tests=false; run_acceptance_reindex_singlenode=true;;
           --acceptance-reindex-concurrent|-arc) run_all_tests=false; run_acceptance_reindex_concurrent=true;;
           --acceptance-reindex-mt|-armt) run_all_tests=false; run_acceptance_reindex_mt=true;;
           --acceptance-reindex-backup|-arb) run_all_tests=false; run_acceptance_reindex_backup=true;;
@@ -211,8 +209,7 @@ function main() {
               "--acceptance-reindex-multinode-scale | -arms"\
               "--acceptance-reindex-multinode-changetok | -armct"\
               "--acceptance-reindex-multinode-postops | -armpo"\
-              "--acceptance-reindex-singlenode-a | -arsa"\
-              "--acceptance-reindex-singlenode-b | -arsb"\
+              "--acceptance-reindex-singlenode | -ars"\
               "--acceptance-reindex-concurrent | -arc"\
               "--acceptance-reindex-mt | -armt"\
               "--acceptance-reindex-backup | -arb"\
@@ -490,14 +487,9 @@ function main() {
     run_acceptance_reindex_multinode_postops
   fi
 
-  if $run_acceptance_reindex_singlenode_a; then
-    echo "running reindex singlenode acceptance tests — sub-shard A (everything except PropertyStateMigrationMatrix)"
-    run_acceptance_reindex_singlenode_a
-  fi
-
-  if $run_acceptance_reindex_singlenode_b; then
-    echo "running reindex singlenode acceptance tests — sub-shard B (PropertyStateMigrationMatrix + PostRestartFinalize)"
-    run_acceptance_reindex_singlenode_b
+  if $run_acceptance_reindex_singlenode; then
+    echo "running reindex singlenode acceptance tests"
+    run_acceptance_reindex_singlenode
   fi
 
   if $run_acceptance_reindex_concurrent; then
@@ -833,6 +825,8 @@ function run_aof_group() {
     echo "  -timeout: $group_timeout"
   fi
 
+  # The ${extra_flags[@]+...} below is for the bash 3.2 that macOS ships, which
+  # reports an empty array as unbound under set -u.
   local -a extra_flags=()
   if [[ -n "${AOF_GROUP_RUN:-}" ]]; then
     extra_flags+=(-run "$AOF_GROUP_RUN")
@@ -852,12 +846,12 @@ function run_aof_group() {
 
       # Stress tests need different test configuration (no timeout, no race detector)
       if [[ "$pkg" == "test/acceptance/stress_tests" ]]; then
-        if ! go test -count 1 "${extra_flags[@]}" "$pkg"; then
+        if ! go test -count 1 ${extra_flags[@]+"${extra_flags[@]}"} "$pkg"; then
           echo "Test for $pkg failed" >&2
           testFailed=1
         fi
       else
-        if ! go test -count 1 -timeout="$group_timeout" -race "${extra_flags[@]}" "$pkg"; then
+        if ! go test -count 1 -timeout="$group_timeout" -race ${extra_flags[@]+"${extra_flags[@]}"} "$pkg"; then
           echo "Test for $pkg failed" >&2
           testFailed=1
         fi
@@ -1173,44 +1167,13 @@ function run_acceptance_reindex_multinode_rm() {
     run_aof_group "reindex-multinode-rm" test/acceptance/reindex_multinode
 }
 
-function run_acceptance_reindex_singlenode_a() {
+function run_acceptance_reindex_singlenode() {
   build_weaviate_test_image
-  echo_green "acceptance — reindex-singlenode-a (everything except PropertyStateMigrationMatrix)"
-  # Profiled locally on M4 (race detector on): TestSingleNode_ReindexSuite
-  # totals 265s, dominated by /PropertyStateMigrationMatrix at 128s
-  # (~half the suite). Isolating PSMM to -singlenode-b gives this
-  # sub-shard ~137s of suite work + the 5 standalone Test* funcs
-  # (TestCancelThenRetry, TestRestartDuringSwap,
-  # TestSingleNode_FinishedStatusRaceWithSchemaFlag,
-  # TestTornResume_StandaloneSmoke,
-  # TestRebuiltIndexSurvivesShardLoadsWhileTheIndexIsOff), totalling
-  # ~3 min local → ~7-8 min CI.
-  #
-  # The -skip filter operates at the level of the subtest path: only
-  # TestSingleNode_ReindexSuite/PropertyStateMigrationMatrix is skipped;
-  # PostRestartFinalize still runs at the end of the suite here and
-  # asserts against shardInfos populated by every non-PSMM subtest.
-  AOF_GROUP_SKIP='^TestSingleNode_ReindexSuite$/^PropertyStateMigrationMatrix$' \
-    run_aof_group "reindex-singlenode-a" test/acceptance/reindex_singlenode
-}
-
-function run_acceptance_reindex_singlenode_b() {
-  build_weaviate_test_image
-  echo_green "acceptance — reindex-singlenode-b (PropertyStateMigrationMatrix only)"
-  # The PSMM subtest alone takes 128s locally (~5 min CI). PostRestartFinalize
-  # is deliberately NOT included here: that subtest hard-codes 6 post-restart
-  # asserters (testBlockmaxPostRestart, testChangeTokenizationPostRestart, …)
-  # which assume the corresponding migration subtest already ran on the same
-  # container and populated its collection. In shard-b only PSMM has run, so
-  # those collections don't exist on this fresh cluster — the first
-  # post-restart asserter (change_tokenization_test.go:178 / RetokenizeTest)
-  # gets a graphql 422 and the whole subtest fails. PostRestartFinalize is
-  # therefore covered exclusively by shard-a, where all 19 other subtests
-  # run first and populate the expected collections. PSMM is itself
-  # finalize-aware (the FINALIZING-window matrix it asserts is in-flight,
-  # not post-restart) so no coverage is lost for PSMM specifically.
-  AOF_GROUP_RUN='^TestSingleNode_ReindexSuite$/^PropertyStateMigrationMatrix$' \
-    run_aof_group "reindex-singlenode-b" test/acceptance/reindex_singlenode
+  echo_green "acceptance — reindex-singlenode"
+  # The tests take 5 to 8 minutes in CI, and the whole job 9 to 12.
+  # PostRestartFinalize checks what the suite's first six subtests create. A
+  # filter that skips one of those makes it fail or check less.
+  run_aof_group "reindex-singlenode" test/acceptance/reindex_singlenode
 }
 
 function run_acceptance_reindex_concurrent() {
