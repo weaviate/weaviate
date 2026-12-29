@@ -1344,6 +1344,19 @@ func testBackfillObjectCount(t *testing.T, walReuse int64) {
 					defer tc.lazy.mutex.Unlock()
 					requireNotBackfilled(t)
 				})
+				t.Run("a load queued on the shard is announced", func(t *testing.T) {
+					loaded := make(chan error, 1)
+					tc.lazy.mutex.Lock()
+					tc.lazy.loadBlocked, tc.lazy.loadBlockedErr = true, errors.New("blocked") // so it fails instead of loading
+					enterrors.GoWrapper(func() {
+						_, _, err := tc.lazy.loadIfCold(ctx)
+						loaded <- err
+					}, idx.logger)
+					assert.Eventually(t, func() bool { return tc.lazy.loadWaiters.Load() == 1 }, 5*time.Second, time.Millisecond)
+					tc.lazy.mutex.Unlock()
+					require.Error(t, <-loaded)
+					tc.lazy.loadBlocked, tc.lazy.loadBlockedErr = false, nil
+				})
 				t.Run("a load waits for the shard", func(t *testing.T) {
 					tc.lazy.loadWaiters.Add(1)
 					defer tc.lazy.loadWaiters.Add(-1)
