@@ -733,6 +733,11 @@ func (st *Store) Apply(l *raft.Log) any {
 			ret.Error = st.schemaManager.RestoreClass(&cmd, st.cfg.NodeID, schemaOnly, schemaCallback)
 		}
 
+	case api.ApplyRequest_TYPE_RESTORE_ATTEMPT_DONE:
+		f = func() {
+			ret.Error = st.schemaManager.RestoreAttemptDone(&cmd)
+		}
+
 	case api.ApplyRequest_TYPE_UPDATE_CLASS:
 		f = func() {
 			ret.Error = st.schemaManager.UpdateClass(&cmd, st.cfg.NodeID, schemaOnly, schemaCallback)

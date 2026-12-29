@@ -191,7 +191,7 @@ func (e *isolationEnv) open(reload bool) {
 	e.p.hidden = reload
 	e.db, e.mig = openIsolationDB(e.t, e.root, e.p, e.logs)
 	e.p.hidden = false
-	e.ex = schemaUC.NewExecutor(e.mig, nil, logrus.New(), nil)
+	e.ex = schemaUC.NewExecutor(e.mig, nil, logrus.New(), nil, nil)
 	if reload {
 		require.NoError(e.t, e.ex.ReloadLocalDB(context.Background(), e.p.updateRequests()))
 	}

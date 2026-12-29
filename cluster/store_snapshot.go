@@ -99,6 +99,11 @@ func (st *Store) Snapshot() (raft.FSMSnapshot, error) {
 		return nil, fmt.Errorf("replication snapshot: %w", err)
 	}
 
+	restoreAttemptsSnapshot, err := st.schemaManager.EndedRestoreAttemptsSnapshot()
+	if err != nil {
+		return nil, fmt.Errorf("restore attempts snapshot: %w", err)
+	}
+
 	return &fsmSnapshot{snap: fsm.Snapshot{
 		NodeID:           st.cfg.NodeID,
 		Schema:           schemaSnapshot,
@@ -108,6 +113,7 @@ func (st *Store) Snapshot() (raft.FSMSnapshot, error) {
 		Namespaces:       namespacesSnapshot,
 		DistributedTasks: tasksSnapshot,
 		ReplicationOps:   replicationSnapshot,
+		RestoreAttempts:  restoreAttemptsSnapshot,
 		ClusterID:        st.ClusterID(),
 	}}, nil
 }
@@ -159,6 +165,10 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 		}
 
 		st.log.Info("successfully restored schema from snapshot")
+
+		if err := st.schemaManager.RestoreEndedRestoreAttempts(snap.RestoreAttempts); err != nil {
+			return fmt.Errorf("restore ended restore attempts from snapshot: %w", err)
+		}
 
 		if snap.Aliases != nil {
 			if err := st.schemaManager.RestoreAliases(snap.Aliases); err != nil {
@@ -219,6 +229,9 @@ func (st *Store) Restore(rc io.ReadCloser) error {
 		if st.cfg.MetadataOnlyVoters {
 			return nil
 		}
+
+		// The install skipped the DONE entries it covers, and an OS crash can undo a release.
+		st.schemaManager.ReleaseEndedRestoreAttempts()
 
 		if st.wipedJoinerCandidate.Load() {
 			// Caught up via InstallSnapshot; a snapshot below the join barrier defers to the barrier path.

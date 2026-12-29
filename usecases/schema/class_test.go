@@ -2714,8 +2714,8 @@ func TestRestoreClass_WithCircularRefs(t *testing.T) {
 		require.Nil(t, err)
 
 		descriptor := backup.ClassDescriptor{Name: classRaw.Class, Schema: schemaBytes, ShardingState: shardingBytes}
-		fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil)
-		err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false)
+		fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false, "")
 		assert.Nil(t, err, "class passes validation")
 		fakeSchemaManager.AssertExpectations(t)
 	}
@@ -2769,7 +2769,7 @@ func TestRestoreClass_KeepsBackedUpVectorConfig(t *testing.T) {
 			fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return((*models.Class)(nil)).Maybe()
 
 			var applied *models.Class
-			fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).
+			fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything, mock.Anything).
 				Run(func(args mock.Arguments) {
 					applied = args.Get(0).(*models.Class)
 				}).
@@ -2778,7 +2778,7 @@ func TestRestoreClass_KeepsBackedUpVectorConfig(t *testing.T) {
 			descriptor := backup.ClassDescriptor{
 				Name: tt.backedUp.Class, Schema: schemaBytes, ShardingState: shardingBytes,
 			}
-			require.NoError(t, handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false))
+			require.NoError(t, handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false, ""))
 
 			require.NotNil(t, applied)
 			assert.Equal(t, tt.wantVectorizer, applied.Vectorizer)
@@ -2810,11 +2810,11 @@ func TestRestoreClass_KeepsReservedNameInOtherCase(t *testing.T) {
 	require.NoError(t, err)
 
 	fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return((*models.Class)(nil)).Maybe()
-	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil)
+	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	descriptor := backup.ClassDescriptor{Name: backedUp.Class, Schema: schemaBytes, ShardingState: shardingBytes}
-	require.NoError(t, handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false))
-	fakeSchemaManager.AssertCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+	require.NoError(t, handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false, ""))
+	fakeSchemaManager.AssertCalled(t, "RestoreClass", mock.Anything, mock.Anything, mock.Anything)
 }
 
 // TestRestoreClass_StripNamespaces asserts graduation restore strips cross-ref
@@ -2849,7 +2849,7 @@ func TestRestoreClass_StripNamespaces(t *testing.T) {
 
 	var applied *models.Class
 	var appliedState *sharding.State
-	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).
+	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything, mock.Anything).
 		Run(func(args mock.Arguments) {
 			applied = args.Get(0).(*models.Class)
 			appliedState = args.Get(1).(*sharding.State)
@@ -2857,7 +2857,7 @@ func TestRestoreClass_StripNamespaces(t *testing.T) {
 		Return(nil)
 
 	descriptor := backup.ClassDescriptor{Name: classRaw.Class, Schema: schemaBytes, ShardingState: shardingBytes}
-	err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, true)
+	err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, true, "")
 	require.NoError(t, err)
 	fakeSchemaManager.AssertExpectations(t)
 
@@ -2899,7 +2899,7 @@ func TestRestoreClass_StripNamespaces_StripsAlias(t *testing.T) {
 	require.Nil(t, err)
 
 	fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return((*models.Class)(nil)).Maybe()
-	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil)
+	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	// ResolveAlias returns "" (fake default), so restore takes the create path.
 	var createdAlias string
@@ -2918,7 +2918,7 @@ func TestRestoreClass_StripNamespaces_StripsAlias(t *testing.T) {
 		AliasesIncluded: true,
 		Aliases:         aliasBytes,
 	}
-	err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, true)
+	err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, true, "")
 	require.NoError(t, err)
 	fakeSchemaManager.AssertExpectations(t)
 
@@ -2956,7 +2956,7 @@ func TestRestoreClass_CrossNamespaceAlias(t *testing.T) {
 			require.NoError(t, err)
 
 			fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return((*models.Class)(nil)).Maybe()
-			fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil)
+			fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 			fakeSchemaManager.On("CreateAlias", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 			descriptor := backup.ClassDescriptor{
@@ -2966,10 +2966,10 @@ func TestRestoreClass_CrossNamespaceAlias(t *testing.T) {
 				AliasesIncluded: true,
 				Aliases:         aliasBytes,
 			}
-			err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, true, tt.stripNamespaces)
+			err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, true, tt.stripNamespaces, "")
 			if tt.wantAlias == "" {
 				require.ErrorContains(t, err, "are in different namespaces")
-				fakeSchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+				fakeSchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything, mock.Anything)
 				fakeSchemaManager.AssertNotCalled(t, "CreateAlias", mock.Anything, mock.Anything, mock.Anything)
 				return
 			}
@@ -2982,7 +2982,7 @@ func TestRestoreClass_CrossNamespaceAlias(t *testing.T) {
 func TestRestoreClass_RejectsShardNameOutsideIndexDir(t *testing.T) {
 	t.Parallel()
 	handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
-	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+	fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 
 	schemaBytes, err := json.Marshal(&models.Class{Class: "Class_A", Vectorizer: "none"})
 	require.NoError(t, err)
@@ -2994,9 +2994,9 @@ func TestRestoreClass_RejectsShardNameOutsideIndexDir(t *testing.T) {
 	require.NoError(t, err)
 
 	descriptor := backup.ClassDescriptor{Name: "Class_A", Schema: schemaBytes, ShardingState: shardingBytes}
-	err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false)
+	err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{}, false, false, "")
 	require.ErrorContains(t, err, "not a valid tenant name")
-	fakeSchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+	fakeSchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything, mock.Anything)
 }
 
 func TestRestoreClass_WithNodeMapping(t *testing.T) {
@@ -3025,8 +3025,9 @@ func TestRestoreClass_WithNodeMapping(t *testing.T) {
 		expectedShardingState := shardingState
 		expectedShardingState.ApplyNodeMapping(map[string]string{"node1": "new-node1"})
 		expectedShardingState.SetLocalName("")
-		fakeSchemaManager.On("RestoreClass", mock.Anything, shardingState).Return(nil)
-		err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{"node1": "new-node1"}, false, false)
+		const attemptID = "0b5f3d4e-8c1a-4d5e-9f00-1a2b3c4d5e6f"
+		fakeSchemaManager.On("RestoreClass", mock.Anything, shardingState, attemptID).Return(nil)
+		err = handler.RestoreClass(context.Background(), &descriptor, map[string]string{"node1": "new-node1"}, false, false, attemptID)
 		assert.NoError(t, err)
 	}
 }

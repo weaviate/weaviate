@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
@@ -28,10 +30,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 
 	"github.com/weaviate/weaviate/entities/backup"
+	"github.com/weaviate/weaviate/entities/diskio"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -59,7 +63,66 @@ const (
 	TempDirectory     = ".backup.tmp"
 	// stagingMarkerFile names the attempt that owns a class staging dir; the path itself is class-scoped and shared across attempts.
 	stagingMarkerFile = ".attempt"
+	// attemptsDir holds per-attempt staging; its leading dot cannot collide with a class name.
+	attemptsDir = ".attempts"
+	// attemptFile records the backup and coordinator that own an attempt dir.
+	attemptFile = "attempt.json"
 )
+
+// releasedAttemptMark separates an attempt id from the suffix of its released dir, which awaits removal.
+const releasedAttemptMark = ".done-"
+
+// releasedAttemptDir is a unique name an attempt dir is renamed to before its removal.
+func releasedAttemptDir(dir string) string {
+	return fmt.Sprintf("%s%s%016x", dir, releasedAttemptMark, rand.Uint64())
+}
+
+// attemptStagingDir is the staging root of one restore attempt; attemptID must be a valid attempt id.
+func attemptStagingDir(dataPath, attemptID string) string {
+	return filepath.Join(dataPath, TempDirectory, attemptsDir, attemptID)
+}
+
+// validAttemptID reports whether id is a canonical uuid, which keeps it a single safe path element.
+func validAttemptID(id string) bool {
+	u, err := uuid.Parse(id)
+	return err == nil && u.String() == id
+}
+
+// attemptRecord is the content of attemptFile.
+type attemptRecord struct {
+	BackupID    string `json:"backupId"`
+	Coordinator string `json:"coordinator"`
+}
+
+// writeAttemptRecord creates dir and atomically writes its attemptFile.
+func writeAttemptRecord(dir string, rec attemptRecord) error {
+	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
+		return fmt.Errorf("create attempt dir %s: %w", dir, err)
+	}
+	// Without its entry an OS crash loses the dir, or keeps staging the janitor reaps as debris.
+	for _, p := range []string{filepath.Dir(dir), filepath.Dir(filepath.Dir(dir))} {
+		if err := diskio.Fsync(p); err != nil {
+			return fmt.Errorf("sync %s: %w", p, err)
+		}
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return fmt.Errorf("marshal attempt record: %w", err)
+	}
+	dst := filepath.Join(dir, attemptFile)
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	// A torn record after an OS crash would keep the attempt dir forever.
+	if err := diskio.Fsync(tmp); err != nil {
+		return fmt.Errorf("sync %s: %w", tmp, err)
+	}
+	if err := diskio.RenameAndSync(tmp, dst); err != nil {
+		return fmt.Errorf("rename %s: %w", tmp, err)
+	}
+	return nil
+}
 
 // numCPU sizes worker pools. GOMAXPROCS (not NumCPU) may reflect the cgroup CPU
 // limit, and is read at the call site so a GOMAXPROCS change during startup
@@ -885,6 +948,7 @@ type fileWriter struct {
 	GoPoolSize     int
 	stagedRecorder func(string) // notified before a class staging dir is (re)created
 	attemptID      string       // stamped into the staging marker so cleanup never removes a sibling attempt's dir
+	attemptStaging bool         // tempDir is the attempt's own dir, which accepts no staging marker
 	logger         logrus.FieldLogger
 }
 
@@ -915,6 +979,13 @@ func (fw *fileWriter) withStagedRecorder(f func(string)) *fileWriter {
 
 func (fw *fileWriter) withAttemptID(id string) *fileWriter {
 	fw.attemptID = id
+	return fw
+}
+
+// withAttemptStagingDir stages under dir, which only this attempt owns.
+func (fw *fileWriter) withAttemptStagingDir(dir string) *fileWriter {
+	fw.tempDir = dir
+	fw.attemptStaging = true
 	return fw
 }
 
@@ -966,15 +1037,16 @@ func (fw *fileWriter) prepare(classTempDir string) error {
 
 // fetch downloads desc's chunks from store, whose {backupID}/{node} prefix keys the pass; colliding per-source chunk ids must never share a pass.
 func (fw *fileWriter) fetch(ctx context.Context, classTempDir string, desc *backup.ClassDescriptor, store nodeStore, overrideBucket, overridePath string, compressionType backup.CompressionType) (err error) {
+	caller := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	eg, ctx := enterrors.NewErrorGroupWithContextWrapper(fw.logger, ctx)
 	eg.SetLimit(fw.GoPoolSize)
 	for k := range desc.Chunks {
-		// Check for cancellation before processing each chunk
-		if err := ctx.Err(); err != nil {
-			return err
+		// Stop launching on cancellation, but still join the extractors already writing into classTempDir.
+		if ctx.Err() != nil {
+			break
 		}
 		chunk := chunkKey(desc.Name, k)
 		eg.Go(func() error {
@@ -991,6 +1063,9 @@ func (fw *fileWriter) fetch(ctx context.Context, classTempDir string, desc *back
 		for backupId, incrementalBackupInfos := range shard.IncrementalBackupInfo.FilesPerBackup { // can be multiple incremental backups
 			for _, incrementalBackupInfo := range incrementalBackupInfos { // files per base backup
 				for _, chunkId := range incrementalBackupInfo.ChunkKeys { // chunks for file
+					if ctx.Err() != nil {
+						break
+					}
 					eg.Go(func() error {
 						return fw.readAndUnzipChunk(classTempDir, compressionType, chunkId,
 							func(w io.WriteCloser) error {
@@ -1002,7 +1077,11 @@ func (fw *fileWriter) fetch(ctx context.Context, classTempDir string, desc *back
 			}
 		}
 	}
-	return eg.Wait()
+	err = eg.Wait()
+	if cerr := caller.Err(); cerr != nil {
+		return cerr
+	}
+	return err
 }
 
 // finalize applies the namespace-strip rename, once per class after every fetch pass.
@@ -1016,7 +1095,7 @@ func (fw *fileWriter) finalize(classTempDir, descName, materializedName string) 
 			}
 		}
 	}
-	if err := validateStagedClassDir(classTempDir, strings.ToLower(materializedName)); err != nil {
+	if err := validateStagedClassDir(classTempDir, strings.ToLower(materializedName), !fw.attemptStaging); err != nil {
 		return fmt.Errorf("validate staged files: %w", err)
 	}
 	return nil
@@ -1030,15 +1109,15 @@ func isStagingMarker(e os.DirEntry) bool {
 	return e.Name() == stagingMarkerFile && e.Type().IsRegular()
 }
 
-// validateStagedClassDir removes classTempDir if it holds anything besides the indexDir directory and the staging marker.
-func validateStagedClassDir(classTempDir, indexDir string) error {
+// validateStagedClassDir removes classTempDir if it holds anything besides the indexDir directory and, when allowMarker, the staging marker.
+func validateStagedClassDir(classTempDir, indexDir string, allowMarker bool) error {
 	entries, err := os.ReadDir(classTempDir)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", classTempDir, err)
 	}
 	var foreign []string
 	for _, e := range entries {
-		if !isStagedIndexDir(e, indexDir) && !isStagingMarker(e) {
+		if !isStagedIndexDir(e, indexDir) && (!allowMarker || !isStagingMarker(e)) {
 			foreign = append(foreign, e.Name())
 		}
 	}
@@ -1143,9 +1222,20 @@ func routinePoolSize(percentage int) int {
 
 // RestoreClassDir returns a func that restores classes on the filesystem directly from the temporary class backup stored on disk.
 // This function is invoked by the Raft store when a restoration request is sent by the backup coordinator.
-func RestoreClassDir(dataPath string) func(class string) error {
-	return func(class string) (err error) {
+func RestoreClassDir(dataPath string) func(class, attemptID string) error {
+	return func(class, attemptID string) (err error) {
 		classTempDir := filepath.Join(dataPath, TempDirectory, class)
+		if attemptID != "" {
+			if !validAttemptID(attemptID) {
+				return fmt.Errorf("invalid restore attempt id %q", attemptID)
+			}
+			// Fallback for a node upgraded mid-attempt: legacy staging names its attempt in the marker from v1.40 on.
+			if dir := filepath.Join(attemptStagingDir(dataPath, attemptID), class); pathExists(dir) {
+				classTempDir = dir
+			} else if !stagingMarkerMatches(classTempDir, attemptID) {
+				return nil
+			}
+		}
 		// nothing to restore
 		if _, err := os.Stat(classTempDir); err != nil {
 			return nil
@@ -1182,4 +1272,54 @@ func RestoreClassDir(dataPath string) func(class string) error {
 		}
 		return errors.Join(errs...)
 	}
+}
+
+func pathExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+// ReleaseRestoreAttempt returns a func that renames an attempt's staging away inside the RAFT apply; the janitor deletes it.
+func ReleaseRestoreAttempt(dataPath string) func(attemptID string) error {
+	return func(attemptID string) error {
+		if !validAttemptID(attemptID) {
+			return nil
+		}
+		var errs []error
+		dir := attemptStagingDir(dataPath, attemptID)
+		if err := diskio.RenameAndSync(dir, releasedAttemptDir(dir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("release restore attempt staging %s: %w", dir, err))
+		}
+		if err := releaseLegacyStaging(dataPath, attemptID); err != nil {
+			errs = append(errs, err)
+		}
+		return errors.Join(errs...)
+	}
+}
+
+// releaseLegacyStaging moves the class staging an older binary marked as attemptID's into the attempts dir, where the janitor reaps it.
+func releaseLegacyStaging(dataPath, attemptID string) error {
+	root := filepath.Join(dataPath, TempDirectory)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", root, err)
+	}
+	var errs []error
+	for _, e := range entries {
+		dir := filepath.Join(root, e.Name())
+		if !e.IsDir() || e.Name() == attemptsDir || !stagingMarkerMatches(dir, attemptID) {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Join(root, attemptsDir), os.ModePerm); err != nil {
+			errs = append(errs, fmt.Errorf("create %s: %w", attemptsDir, err))
+			break
+		}
+		if err := diskio.RenameAndSync(dir, releasedAttemptDir(attemptStagingDir(dataPath, attemptID))); err != nil {
+			errs = append(errs, fmt.Errorf("release legacy restore staging %s: %w", dir, err))
+		}
+	}
+	return errors.Join(errs...)
 }

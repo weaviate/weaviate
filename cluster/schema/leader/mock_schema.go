@@ -836,9 +836,9 @@ func (_c *MockSchema_ReplaceClass_Call) RunAndReturn(run func(context.Context, *
 	return _c
 }
 
-// RestoreClass provides a mock function with given fields: ctx, cls, ss
-func (_m *MockSchema) RestoreClass(ctx context.Context, cls *models.Class, ss *sharding.State) (uint64, error) {
-	ret := _m.Called(ctx, cls, ss)
+// RestoreClass provides a mock function with given fields: ctx, cls, ss, attemptID
+func (_m *MockSchema) RestoreClass(ctx context.Context, cls *models.Class, ss *sharding.State, attemptID string) (uint64, error) {
+	ret := _m.Called(ctx, cls, ss, attemptID)
 
 	if len(ret) == 0 {
 		panic("no return value specified for RestoreClass")
@@ -846,17 +846,17 @@ func (_m *MockSchema) RestoreClass(ctx context.Context, cls *models.Class, ss *s
 
 	var r0 uint64
 	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, *models.Class, *sharding.State) (uint64, error)); ok {
-		return rf(ctx, cls, ss)
+	if rf, ok := ret.Get(0).(func(context.Context, *models.Class, *sharding.State, string) (uint64, error)); ok {
+		return rf(ctx, cls, ss, attemptID)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, *models.Class, *sharding.State) uint64); ok {
-		r0 = rf(ctx, cls, ss)
+	if rf, ok := ret.Get(0).(func(context.Context, *models.Class, *sharding.State, string) uint64); ok {
+		r0 = rf(ctx, cls, ss, attemptID)
 	} else {
 		r0 = ret.Get(0).(uint64)
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, *models.Class, *sharding.State) error); ok {
-		r1 = rf(ctx, cls, ss)
+	if rf, ok := ret.Get(1).(func(context.Context, *models.Class, *sharding.State, string) error); ok {
+		r1 = rf(ctx, cls, ss, attemptID)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -873,13 +873,14 @@ type MockSchema_RestoreClass_Call struct {
 //   - ctx context.Context
 //   - cls *models.Class
 //   - ss *sharding.State
-func (_e *MockSchema_Expecter) RestoreClass(ctx interface{}, cls interface{}, ss interface{}) *MockSchema_RestoreClass_Call {
-	return &MockSchema_RestoreClass_Call{Call: _e.mock.On("RestoreClass", ctx, cls, ss)}
+//   - attemptID string
+func (_e *MockSchema_Expecter) RestoreClass(ctx interface{}, cls interface{}, ss interface{}, attemptID interface{}) *MockSchema_RestoreClass_Call {
+	return &MockSchema_RestoreClass_Call{Call: _e.mock.On("RestoreClass", ctx, cls, ss, attemptID)}
 }
 
-func (_c *MockSchema_RestoreClass_Call) Run(run func(ctx context.Context, cls *models.Class, ss *sharding.State)) *MockSchema_RestoreClass_Call {
+func (_c *MockSchema_RestoreClass_Call) Run(run func(ctx context.Context, cls *models.Class, ss *sharding.State, attemptID string)) *MockSchema_RestoreClass_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(*models.Class), args[2].(*sharding.State))
+		run(args[0].(context.Context), args[1].(*models.Class), args[2].(*sharding.State), args[3].(string))
 	})
 	return _c
 }
@@ -889,7 +890,7 @@ func (_c *MockSchema_RestoreClass_Call) Return(_a0 uint64, _a1 error) *MockSchem
 	return _c
 }
 
-func (_c *MockSchema_RestoreClass_Call) RunAndReturn(run func(context.Context, *models.Class, *sharding.State) (uint64, error)) *MockSchema_RestoreClass_Call {
+func (_c *MockSchema_RestoreClass_Call) RunAndReturn(run func(context.Context, *models.Class, *sharding.State, string) (uint64, error)) *MockSchema_RestoreClass_Call {
 	_c.Call.Return(run)
 	return _c
 }

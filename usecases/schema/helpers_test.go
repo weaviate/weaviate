@@ -99,7 +99,11 @@ func (f *fakeDB) AddClass(cmd command.AddClassRequest) error {
 	return nil
 }
 
-func (f *fakeDB) RestoreClassDir(class string) error {
+func (f *fakeDB) RestoreClassDir(class, attemptID string) error {
+	return nil
+}
+
+func (f *fakeDB) ReleaseRestoreAttempt(attemptID string) error {
 	return nil
 }
 

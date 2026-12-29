@@ -60,7 +60,7 @@ func TestSchemaSnapshotPersistAndRestore(t *testing.T) {
 	target.store.init()
 	target.parser.On("ParseClass", mock.Anything).Return(nil)
 	target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-	target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+	target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 	target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 	target.indexer.On("AddClass", mock.Anything).Return(nil)
 
@@ -114,7 +114,7 @@ func TestSnapshotCapturesStateAtSnapshotTime(t *testing.T) {
 	target.store.init()
 	target.parser.On("ParseClass", mock.Anything).Return(nil)
 	target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-	target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+	target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 	target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 	target.indexer.On("AddClass", mock.Anything).Return(nil)
 	require.NoError(t, target.store.Restore(io.NopCloser(bytes.NewReader(sink.Buffer.Bytes()))))
@@ -169,7 +169,7 @@ func TestSnapshotRestore_DistributedTaskStateRoundTrip(t *testing.T) {
 	target.store.init()
 	target.parser.On("ParseClass", mock.Anything).Return(nil)
 	target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-	target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+	target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 	target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 	target.indexer.On("AddClass", mock.Anything).Return(nil)
 	// Pre-existing task the snapshot producer never had: must NOT survive.
@@ -699,7 +699,7 @@ func TestReplicationFactorMigration(t *testing.T) {
 
 		target.parser.On("ParseClass", mock.Anything).Return(nil)
 		target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-		target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+		target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 		target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 		target.indexer.On("AddClass", mock.Anything).Return(nil)
 
@@ -783,7 +783,7 @@ func TestReplicationFactorMigration(t *testing.T) {
 
 		target.parser.On("ParseClass", mock.Anything).Return(nil)
 		target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-		target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+		target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 		target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 		target.indexer.On("AddClass", mock.Anything).Return(nil)
 
@@ -866,7 +866,7 @@ func TestReplicationFactorMigration(t *testing.T) {
 
 		target.parser.On("ParseClass", mock.Anything).Return(nil)
 		target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-		target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+		target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 		target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 		target.indexer.On("AddClass", mock.Anything).Return(nil)
 
@@ -950,7 +950,7 @@ func TestReplicationFactorMigration(t *testing.T) {
 
 		target.parser.On("ParseClass", mock.Anything).Return(nil)
 		target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-		target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+		target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 		target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 		target.indexer.On("AddClass", mock.Anything).Return(nil)
 
@@ -1033,7 +1033,7 @@ func TestReplicationFactorMigration(t *testing.T) {
 
 		target.parser.On("ParseClass", mock.Anything).Return(nil)
 		target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-		target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+		target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 		target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 		target.indexer.On("AddClass", mock.Anything).Return(nil)
 
@@ -1117,7 +1117,7 @@ func TestReplicationFactorMigration(t *testing.T) {
 
 		target.parser.On("ParseClass", mock.Anything).Return(nil)
 		target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-		target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+		target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 		target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 		target.indexer.On("AddClass", mock.Anything).Return(nil)
 
@@ -1194,7 +1194,7 @@ func TestReplicationFactorMigration(t *testing.T) {
 
 		target.parser.On("ParseClass", mock.Anything).Return(nil)
 		target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-		target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+		target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 		target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 		target.indexer.On("AddClass", mock.Anything).Return(nil)
 
@@ -1279,7 +1279,7 @@ func TestReplicationFactorMigration(t *testing.T) {
 
 		target.parser.On("ParseClass", mock.Anything).Return(nil)
 		target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-		target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+		target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 		target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 		target.indexer.On("AddClass", mock.Anything).Return(nil)
 
@@ -1364,7 +1364,7 @@ func TestReplicationFactorMigration(t *testing.T) {
 
 		target.parser.On("ParseClass", mock.Anything).Return(nil)
 		target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-		target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+		target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 		target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 		target.indexer.On("AddClass", mock.Anything).Return(nil)
 
@@ -1422,7 +1422,7 @@ func TestRestoreMarksTheSnapshotIndexApplied(t *testing.T) {
 			target.store.init()
 			target.parser.On("ParseClass", mock.Anything).Return(nil)
 			target.indexer.On("TriggerSchemaUpdateCallbacks").Return()
-			target.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+			target.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 			target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil)
 			target.indexer.On("AddClass", mock.Anything).Return(nil)
 
@@ -1441,6 +1441,82 @@ func TestRestoreMarksTheSnapshotIndexApplied(t *testing.T) {
 
 			require.Equal(t, tt.wantApplied, target.store.lastAppliedIndex.Load())
 			require.NoError(t, target.store.WaitForAppliedIndex(t.Context(), time.Millisecond, snapIndex))
+		})
+	}
+}
+
+func TestSnapshotRestore_EndedRestoreAttempts(t *testing.T) {
+	const otherAttemptID = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+	tests := []struct {
+		name         string
+		sourceEnded  []string
+		targetEnded  []string
+		metadataOnly bool
+		wantReleased []string
+		wantAdopt    bool
+	}{
+		{name: "an ended attempt survives the install and is released", sourceEnded: []string{restoreAttemptID}, wantReleased: []string{restoreAttemptID}},
+		{name: "a metadata-only voter keeps it without releasing", sourceEnded: []string{restoreAttemptID}, metadataOnly: true},
+		{name: "a snapshot without ended attempts clears the target's", targetEnded: []string{restoreAttemptID}, wantAdopt: true},
+		{name: "a snapshot replaces the target's", sourceEnded: []string{otherAttemptID}, targetEnded: []string{restoreAttemptID}, wantReleased: []string{otherAttemptID}, wantAdopt: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			apply := func(ms MockStore, index uint64, data []byte) {
+				t.Helper()
+				resp, ok := ms.store.Apply(&raft.Log{Index: index, Data: data}).(Response)
+				require.True(t, ok)
+				require.NoError(t, resp.Error)
+			}
+			done := func(id string) []byte {
+				return cmdAsBytes("", cmd.ApplyRequest_TYPE_RESTORE_ATTEMPT_DONE, cmd.RestoreAttemptDoneRequest{AttemptID: id}, nil)
+			}
+			source := NewMockStore(t, "attempts-source", utils.MustGetFreeTCPPort())
+			source.indexer.On("ReleaseRestoreAttempt", mock.Anything).Return(nil)
+			for i, id := range tt.sourceEnded {
+				apply(source, uint64(i+1), done(id))
+			}
+			snapshot, err := source.store.Snapshot()
+			require.NoError(t, err)
+			sink := &mocks.SnapshotSink{Buffer: bytes.NewBuffer(nil)}
+			require.NoError(t, snapshot.Persist(sink))
+
+			target := NewMockStore(t, "attempts-target", utils.MustGetFreeTCPPort(), func(c *Config) {
+				c.MetadataOnlyVoters = tt.metadataOnly
+			})
+			target.store.init()
+			target.parser.On("ParseClass", mock.Anything).Return(nil)
+			target.indexer.On("TriggerSchemaUpdateCallbacks").Return().Maybe()
+			target.indexer.On("UpdateShardStatus", mock.Anything).Return(nil).Maybe()
+			target.indexer.On("AddClass", mock.Anything).Return(nil).Maybe()
+			target.indexer.On("RestoreClassDir", "C1", restoreAttemptID).Return(nil).Maybe()
+			var released []string
+			target.indexer.On("ReleaseRestoreAttempt", mock.Anything).Return(nil).
+				Run(func(args mock.Arguments) { released = append(released, args.String(0)) })
+			for i, id := range tt.targetEnded {
+				apply(target, uint64(i+1), done(id))
+			}
+			released = nil
+
+			require.NoError(t, target.store.Restore(io.NopCloser(bytes.NewReader(sink.Buffer.Bytes()))))
+
+			assert.Equal(t, tt.wantReleased, released)
+			got, err := target.store.schemaManager.EndedRestoreAttemptsSnapshot()
+			require.NoError(t, err)
+			var gotIDs []string
+			if got != nil {
+				require.NoError(t, json.Unmarshal(got, &gotIDs))
+			}
+			assert.Equal(t, tt.sourceEnded, gotIDs)
+
+			ss := &sharding.State{Physical: map[string]sharding.Physical{"S1": {Name: "S1", BelongsToNodes: []string{"attempts-target"}}}}
+			apply(target, 100, cmdAsBytes("C1", cmd.ApplyRequest_TYPE_RESTORE_CLASS,
+				cmd.AddClassRequest{Class: &models.Class{Class: "C1"}, State: ss, RestoreAttemptID: restoreAttemptID}, nil))
+			if tt.wantAdopt {
+				target.indexer.AssertNumberOfCalls(t, "RestoreClassDir", 1)
+			} else {
+				target.indexer.AssertNotCalled(t, "RestoreClassDir", "C1", restoreAttemptID)
+			}
 		})
 	}
 }

@@ -43,6 +43,8 @@ import (
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
+const restoreAttemptID = "0b5f3d4e-8c1a-4d5e-9f00-1a2b3c4d5e6f"
+
 func TestRaftEndpoints(t *testing.T) {
 	ctx := context.Background()
 	m := NewMockStore(t, "Node-1", utils.MustGetFreeTCPPort())
@@ -50,7 +52,8 @@ func TestRaftEndpoints(t *testing.T) {
 	m.indexer.On("Open", Anything).Return(nil)
 	m.indexer.On("Close", Anything).Return(nil)
 	m.indexer.On("AddClass", Anything).Return(nil)
-	m.indexer.On("RestoreClassDir", Anything).Return(nil)
+	m.indexer.On("RestoreClassDir", "C", restoreAttemptID).Return(nil).Once()
+	m.indexer.On("ReleaseRestoreAttempt", restoreAttemptID).Return(nil).Once()
 	m.indexer.On("UpdateClass", Anything).Return(nil)
 	m.indexer.On("DeleteClass", Anything).Return(nil)
 	m.indexer.On("AddProperty", Anything, Anything).Return(nil)
@@ -224,13 +227,16 @@ func TestRaftEndpoints(t *testing.T) {
 	assert.Equal(t, schema.ClassInfo{}, schemaReader.ClassInfo("C"))
 
 	// RestoreClass
-	_, err = srv.RestoreClass(ctx, nil, nil)
+	_, err = srv.RestoreClass(ctx, nil, nil, "")
 	assert.ErrorIs(t, err, schema.ErrBadRequest)
-	version, err = srv.RestoreClass(ctx, cls, ss)
+	version, err = srv.RestoreClass(ctx, cls, ss, restoreAttemptID)
 	assert.Nil(t, err)
 	info.ClassVersion = version
 	info.ShardVersion = version
 	assert.Equal(t, info, schemaReader.ClassInfo("C"))
+	assert.ErrorIs(t, srv.RestoreAttemptDone(ctx, ""), schema.ErrBadRequest)
+	assert.NoError(t, srv.RestoreAttemptDone(ctx, restoreAttemptID))
+	m.indexer.AssertCalled(t, "ReleaseRestoreAttempt", restoreAttemptID)
 
 	// AddProperty
 	_, err = srv.AddProperty(ctx, "C", nil)

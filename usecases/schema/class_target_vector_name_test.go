@@ -255,7 +255,7 @@ func TestAddAndRestoreClass_TargetVectorName(t *testing.T) {
 		})
 		t.Run("restore/"+tc.name, func(t *testing.T) {
 			handler, fakeSchemaManager := newTestHandler(t, &fakeDB{})
-			fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything).Return(nil).Maybe()
+			fakeSchemaManager.On("RestoreClass", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 			fakeSchemaManager.On("ReadOnlyClass", mock.Anything).Return(nil).Maybe()
 
 			schemaBytes, err := json.Marshal(&models.Class{
@@ -265,13 +265,13 @@ func TestAddAndRestoreClass_TargetVectorName(t *testing.T) {
 			require.NoError(t, err)
 
 			err = handler.RestoreClass(context.Background(),
-				&backup.ClassDescriptor{Name: "Book", Schema: schemaBytes}, map[string]string{}, false, false)
+				&backup.ClassDescriptor{Name: "Book", Schema: schemaBytes}, map[string]string{}, false, false, "")
 			if tc.valid {
 				require.NoError(t, err)
 				return
 			}
 			require.ErrorContains(t, err, "target vector name")
-			fakeSchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything)
+			fakeSchemaManager.AssertNotCalled(t, "RestoreClass", mock.Anything, mock.Anything, mock.Anything)
 		})
 	}
 }

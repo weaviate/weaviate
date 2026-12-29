@@ -60,8 +60,10 @@ type Indexer interface {
 	// root that none of classes owns. It never changes anything on disk.
 	WarnUnownedIndexDirs(ctx context.Context, classes []string)
 
-	// RestoreClassDir restores classes on the filesystem directly from the temporary class backup stored on disk.
-	RestoreClassDir(class string) error
+	// RestoreClassDir moves the class's staged restore data into place; a non-empty attemptID adopts only that attempt's staging.
+	RestoreClassDir(class, attemptID string) error
+	// ReleaseRestoreAttempt removes a restore attempt's staging; later RestoreClassDir calls for it adopt nothing.
+	ReleaseRestoreAttempt(attemptID string) error
 	Open(context.Context) error
 	Close(context.Context) error
 }

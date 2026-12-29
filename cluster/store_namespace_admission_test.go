@@ -152,6 +152,7 @@ var ungatedApplyTypes = map[api.ApplyRequest_Type]struct{}{
 	api.ApplyRequest_TYPE_DISTRIBUTED_TASK_RECORD_PREPARATION_COMPLETE_ACK:           {},
 	api.ApplyRequest_TYPE_DISTRIBUTED_TASK_FORCE_TERMINATE:                           {},
 	api.ApplyRequest_TYPE_CLUSTER_ID_SET:                                             {},
+	api.ApplyRequest_TYPE_RESTORE_ATTEMPT_DONE:                                       {},
 }
 
 // Commands refused by namespaces.AdmitNamespaceUpdate at propose time, in
@@ -660,7 +661,7 @@ func shardMaterializingCommands() []gatedCommand {
 		ms.indexer.On("TriggerSchemaUpdateCallbacks").Return()
 		// Only the restore reaches this one, which tolerates the error it
 		// returns but not the panic an unexpected call would raise.
-		ms.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+		ms.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 	}
 	classLanded := func(ms *MockStore, target string) bool {
 		return ms.store.SchemaReader().ClassEqual(target) == target

@@ -33,8 +33,13 @@ func (m *MockSchemaExecutor) AddClass(req cmd.AddClassRequest) error {
 	return args.Error(0)
 }
 
-func (m *MockSchemaExecutor) RestoreClassDir(class string) error {
-	args := m.Called(class)
+func (m *MockSchemaExecutor) RestoreClassDir(class, attemptID string) error {
+	args := m.Called(class, attemptID)
+	return args.Error(0)
+}
+
+func (m *MockSchemaExecutor) ReleaseRestoreAttempt(attemptID string) error {
+	args := m.Called(attemptID)
 	return args.Error(0)
 }
 

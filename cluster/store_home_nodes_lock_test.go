@@ -126,7 +126,7 @@ func TestStoreExecute_HomeNodesUpdateOrdersAgainstClassAndTenantCommands(t *test
 			m.indexer.On("Close", mock.Anything).Return(nil)
 			m.indexer.On("TriggerSchemaUpdateCallbacks").Return()
 			m.indexer.On("UpdateClass", mock.Anything).Return(nil)
-			m.indexer.On("RestoreClassDir", mock.Anything).Return(nil)
+			m.indexer.On("RestoreClassDir", mock.Anything, mock.Anything).Return(nil)
 			m.indexer.On("AddClass", mock.MatchedBy(func(r command.AddClassRequest) bool {
 				return r.Class.Class == "Blocker"
 			})).Run(func(mock.Arguments) {

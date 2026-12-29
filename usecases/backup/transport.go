@@ -115,6 +115,12 @@ type Request struct {
 
 	// AttemptID distinguishes coordinator attempts sharing a backup ID; older nodes ignore it.
 	AttemptID string `json:"attemptId,omitempty"`
+
+	// AttemptStaging asks a restore participant to stage under the attempt's own dir; older nodes ignore it.
+	AttemptStaging bool `json:"attemptStaging,omitempty"`
+
+	// Coordinator names the node coordinating the restore, recorded with the attempt's staging.
+	Coordinator string `json:"coordinator,omitempty"`
 }
 
 // CanCommitErrorKind is a coarse, JSON-stable classification of a remote
@@ -180,6 +186,8 @@ type StatusResponse struct {
 	ID     string
 	Status backup.Status
 	Err    string
+	// AttemptOver answers OpRestoreAttempt: the coordinator no longer runs the attempt.
+	AttemptOver bool `json:"attemptOver,omitempty"`
 }
 
 type (

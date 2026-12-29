@@ -40,3 +40,17 @@ func TestCanCommitDoesNotEnforceCallerContext(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, *resp)
 }
+
+func TestStatusAndAbortHonourCallerContext(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	c, host := NewClusterBackups(server.Client()), server.Listener.Addr().String()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := c.Status(ctx, host, &backup.StatusRequest{Method: backup.OpRestoreAttempt})
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, c.Abort(ctx, host, &backup.AbortRequest{Method: backup.OpRestore}), context.Canceled)
+}

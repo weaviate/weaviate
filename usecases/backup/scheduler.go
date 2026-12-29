@@ -102,9 +102,11 @@ func NewScheduler(
 	roleLister RoleLister,
 	backends BackupBackendProvider,
 	nodeResolver NodeResolver,
+	localNode string,
 	schema schemaManger,
 	staticAPIKeyUsers []string,
 	rolesAndUsers rolesAndUsersRestorer,
+	attemptEnder restoreAttemptEnder,
 	namespaces usecasesNamespaces.Exister,
 	logger logrus.FieldLogger,
 ) *Scheduler {
@@ -125,13 +127,13 @@ func NewScheduler(
 			sourcer,
 			client,
 			schema,
-			logger, nodeResolver, backends, nil, dedupePlanner,
+			logger, nodeResolver, backends, nil, dedupePlanner, nil, localNode,
 		),
 		restorer: newCoordinator(
 			sourcer,
 			client,
 			schema,
-			logger, nodeResolver, backends, rolesAndUsers, nil,
+			logger, nodeResolver, backends, rolesAndUsers, nil, attemptEnder, localNode,
 		),
 	}
 	return m
@@ -1065,6 +1067,11 @@ func (s *Scheduler) cancelCoordinatorOp(method Op, id, attemptID string) bool {
 	return false
 }
 
+// restoreAttemptOver reports whether the restore attempt is no longer running here; coordinators never resume, so after a restart every attempt is over.
+func (s *Scheduler) restoreAttemptOver(attemptID string) bool {
+	return validAttemptID(attemptID) && s.restorer.lastOp.get().AttemptID != attemptID
+}
+
 func (s *Scheduler) CancelRestore(ctx context.Context, principal *models.Principal, backend, backupID, overrideBucket, overridePath string,
 ) (err error) {
 	defer func(begin time.Time) {
@@ -1149,6 +1156,19 @@ func (s *Scheduler) CancelRestore(ctx context.Context, principal *models.Princip
 	})
 	if err != nil {
 		return err
+	}
+	// Participants staged by the descriptor's placement, which the current schema may not share.
+	if meta != nil {
+		for name := range meta.Nodes {
+			mapped := meta.ToMappedNodeName(name)
+			host, ok := s.restorer.nodeResolver.NodeHostname(mapped)
+			if !ok {
+				s.logger.WithField("action", "cancel_restore").WithField("backup_id", backupID).
+					Warnf("cannot abort restore participant %q: hostname not resolvable", mapped)
+				continue
+			}
+			nodes[mapped] = host
+		}
 	}
 	s.restorer.abortAll(ctx,
 		&AbortRequest{Method: OpRestore, ID: backupID, Backend: backend, Bucket: overrideBucket, Path: overridePath}, nodes)

@@ -45,6 +45,9 @@ type restorer struct {
 	// On app crash or restart this data will be lost
 	// This should be regarded as workaround and should be fixed asap
 	restoreStatusMap sync.Map
+
+	// attemptsMu makes booking the slot and writing the attempt record one step.
+	attemptsMu sync.Mutex
 }
 
 func newRestorer(node string, logger logrus.FieldLogger,
@@ -64,7 +67,17 @@ func newRestorer(node string, logger logrus.FieldLogger,
 type stagedDirs struct {
 	mu        sync.Mutex
 	attemptID string
-	dirs      []string
+	// attemptDir is the attempt's own staging root; empty for the legacy class-keyed layout.
+	attemptDir string
+	dirs       []string
+}
+
+// writer points fw at this attempt's staging layout; only legacy dirs are recorded, an attempt dir is removed whole.
+func (s *stagedDirs) writer(fw *fileWriter) *fileWriter {
+	if s.attemptDir != "" {
+		return fw.withAttemptStagingDir(s.attemptDir)
+	}
+	return fw.withStagedRecorder(s.record).withAttemptID(s.attemptID)
 }
 
 func (s *stagedDirs) record(dir string) {
@@ -77,6 +90,28 @@ func (s *stagedDirs) list() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.dirs)
+}
+
+// bookSlot reserves the restore slot. With AttemptStaging it also writes the attempt record
+// under attemptsMu, so the record exists only for an attempt that holds the slot, before any staging.
+func (r *restorer) bookSlot(req *Request, destPath string, store nodeStore) (string, error) {
+	if req.AttemptStaging && !validAttemptID(req.AttemptID) {
+		return "", fmt.Errorf("invalid restore attempt id %q: want a uuid", req.AttemptID)
+	}
+	r.attemptsMu.Lock()
+	defer r.attemptsMu.Unlock()
+	if prevID := r.lastOp.renew(req.ID, req.AttemptID, destPath, req.Bucket, req.Path); prevID != "" {
+		return "", fmt.Errorf("restore %s already in progress", prevID)
+	}
+	if !req.AttemptStaging {
+		return "", nil
+	}
+	dir := attemptStagingDir(store.SourceDataPath(), req.AttemptID)
+	if err := writeAttemptRecord(dir, attemptRecord{BackupID: req.ID, Coordinator: req.Coordinator}); err != nil {
+		r.lastOp.reset()
+		return "", err
+	}
+	return dir, nil
 }
 
 func (r *restorer) restore(
@@ -106,20 +141,20 @@ func (r *restorer) startRestore(req *Request, store nodeStore, work func(ctx con
 		return ret, err
 	}
 
-	// make sure there is no active restore
-	if prevID := r.lastOp.renew(req.ID, req.AttemptID, destPath, req.Bucket, req.Path); prevID != "" {
-		err := fmt.Errorf("restore %s already in progress", prevID)
+	attemptDir, err := r.bookSlot(req, destPath, store)
+	if err != nil {
 		return ret, err
 	}
 	r.waitingForCoordinatorToCommit.Store(true) // is set to false by wait()
 
-	staged := &stagedDirs{attemptID: req.AttemptID}
+	staged := &stagedDirs{attemptID: req.AttemptID, attemptDir: attemptDir}
 	f := func() {
 		var err error
 		status := Status{
 			Path:      destPath,
 			StartedAt: time.Now().UTC(),
 			Status:    backup.Transferring,
+			attemptID: req.AttemptID,
 		}
 		backgroundDone := monitoring.GetBackgroundProcessMetrics().Started(monitoring.ProcessRestore)
 		defer func() {
@@ -135,6 +170,12 @@ func (r *restorer) startRestore(req *Request, store nodeStore, work func(ctx con
 				} else {
 					status.Status = backup.Failed
 					monitoring.GetBackgroundProcessMetrics().Failed(monitoring.ProcessRestore)
+				}
+				// A failed attempt gets no RESTORE_CLASS, and an older leader refuses RESTORE_ATTEMPT_DONE.
+				if staged.attemptDir != "" {
+					if rerr := os.RemoveAll(staged.attemptDir); rerr != nil {
+						r.logger.WithField("backup_id", req.ID).Warnf("remove restore attempt staging %s: %v", staged.attemptDir, rerr)
+					}
 				}
 				// A later RAFT-applied RestoreClassDir would adopt leftovers; remove only dirs still marked as this attempt's.
 				for _, dir := range staged.list() {
@@ -239,10 +280,7 @@ func (r *restorer) restoreOne(ctx context.Context,
 		defer timer.ObserveDuration()
 	}
 
-	fw := newFileWriter(r.sourcer, store, r.logger).
-		WithPoolPercentage(cpuPercentage).
-		withStagedRecorder(staged.record).
-		withAttemptID(staged.attemptID)
+	fw := staged.writer(newFileWriter(r.sourcer, store, r.logger).WithPoolPercentage(cpuPercentage))
 
 	// Local staging dir uses the post-strip name so the RAFT-applied
 	// RestoreClassDir (sees the stripped class.Class) finds the files.
@@ -265,8 +303,9 @@ func (r *restorer) restoreOne(ctx context.Context,
 	return nil
 }
 
-func (r *restorer) status(backend, ID string) (Status, error) {
-	if st := r.lastOp.get(); st.ID == ID {
+// status reports ID's restore; a non-empty attemptID never matches another attempt's status.
+func (r *restorer) status(backend, ID, attemptID string) (Status, error) {
+	if st := r.lastOp.get(); st.ID == ID && !attemptsDiffer(attemptID, st.AttemptID) {
 		return Status{
 			Path:      st.Path,
 			StartedAt: st.Starttime,
@@ -279,7 +318,16 @@ func (r *restorer) status(backend, ID string) (Status, error) {
 		err := fmt.Errorf("status not found: %s", ref)
 		return Status{}, backup.NewErrNotFound(err)
 	}
-	return istatus.(Status), nil
+	st := istatus.(Status)
+	if attemptsDiffer(attemptID, st.attemptID) {
+		err := fmt.Errorf("status not found: %s attempt %s", ref, attemptID)
+		return Status{}, backup.NewErrNotFound(err)
+	}
+	return st, nil
+}
+
+func attemptsDiffer(a, b string) bool {
+	return a != "" && b != "" && a != b
 }
 
 func (r *restorer) validate(ctx context.Context, store *nodeStore, req *Request) (*backup.BackupDescriptor, []string, error) {
