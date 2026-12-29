@@ -31,6 +31,12 @@ func TestKeyGeneration(t *testing.T) {
 	match, err := argon2id.ComparePasswordAndHash(randomKey, hash)
 	require.NoError(t, err)
 	require.True(t, match)
+
+	secondApiKey, _, _, err := CreateApiKeyAndHash()
+	require.NoError(t, err)
+	secondRandomKey, _, err := DecodeApiKey(secondApiKey)
+	require.NoError(t, err)
+	require.NotEqual(t, randomKey, secondRandomKey)
 }
 
 func TestInvalidKeys(t *testing.T) {
