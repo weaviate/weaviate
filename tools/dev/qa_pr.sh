@@ -183,8 +183,25 @@ JOB_ID=""
 
 for run_id in $(echo "$TESTS_RUNS" | jq -r '.[].databaseId'); do
   log "  Checking Tests run $run_id for docker report job..."
-  JOB_INFO=$(gh run view "$run_id" --repo "$WEAVIATE_REPO" --json jobs \
-    --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>/dev/null || true)
+  # A failed lookup must not read as "run exists, no report job yet": waiting
+  # on a run that was deleted after listing would never end, and skipping to
+  # an older run on one transient error could pick a stale image. Retry the
+  # lookup, then skip only a run that stays unreadable.
+  JOB_INFO=""
+  lookup_ok=""
+  for attempt in 1 2 3; do
+    if JOB_INFO=$(gh run view "$run_id" --repo "$WEAVIATE_REPO" --json jobs \
+      --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>/dev/null); then
+      lookup_ok=1
+      break
+    fi
+    log "  Lookup of Tests run $run_id failed (attempt $attempt/3)"
+    sleep 5
+  done
+  if [[ -z "$lookup_ok" ]]; then
+    log "  WARNING: Tests run $run_id cannot be read (deleted?); trying older run"
+    continue
+  fi
 
   if [[ -z "$JOB_INFO" || "$JOB_INFO" == "null" ]]; then
     # Run is too fresh — no docker report job queued yet. Treat as in-progress.
@@ -224,7 +241,9 @@ if [[ -z "$JOB_ID" ]]; then
   # is broken (auth, repo, network) — fail instead of waiting forever. Any
   # successful lookup resets the budget; a job seen in progress waits unbounded.
   EMPTY_LOOKUPS=0
-  MAX_EMPTY_LOOKUPS=30 # x 10s sleep = 5 minutes
+  # The first lookup is immediate, so budgeting N lookups spans (N-1) sleeps:
+  # 31 lookups cover a full 5 minutes of 10s sleeps.
+  MAX_EMPTY_LOOKUPS=31
   while true; do
     JOB_INFO=$(gh run view "$DOCKER_RUN_ID" --repo "$WEAVIATE_REPO" --json jobs \
       --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>/dev/null || true)
@@ -248,7 +267,7 @@ if [[ -z "$JOB_ID" ]]; then
     else
       EMPTY_LOOKUPS=$((EMPTY_LOOKUPS + 1))
       if (( EMPTY_LOOKUPS >= MAX_EMPTY_LOOKUPS )); then
-        log "ERROR: no docker report job visible in Tests run $DOCKER_RUN_ID after $((MAX_EMPTY_LOOKUPS * 10 / 60)) minutes"
+        log "ERROR: no docker report job visible in Tests run $DOCKER_RUN_ID after $(((MAX_EMPTY_LOOKUPS - 1) * 10 / 60)) minutes"
         log "       Check 'gh run view $DOCKER_RUN_ID --repo $WEAVIATE_REPO' by hand — the lookup may be failing (auth, network)."
         exit 1
       fi
@@ -270,8 +289,14 @@ GH_API_HELP=$(gh api --help 2>&1 || true)
 if grep -q -- '--allow-escape-sequences' <<<"$GH_API_HELP"; then
   ALLOW_ESC_FLAG="--allow-escape-sequences"
 fi
-TAGS=$(gh api $ALLOW_ESC_FLAG "repos/$WEAVIATE_REPO/actions/jobs/$JOB_ID/logs" 2>/dev/null \
-  | sed 's/\x1b\[[0-9;]*m//g' \
+# Download and extraction are separate steps: a failed download (expired logs,
+# auth, network) must fail loudly with gh's error on stderr, not read as
+# "logs fetched but no tags in them".
+if ! JOB_LOGS=$(gh api $ALLOW_ESC_FLAG "repos/$WEAVIATE_REPO/actions/jobs/$JOB_ID/logs"); then
+  log "ERROR: could not download the logs of docker report job $JOB_ID (expired?)"
+  exit 1
+fi
+TAGS=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$JOB_LOGS" \
   | grep -oE 'semitechnologies/weaviate:[a-zA-Z0-9._-]+' \
   | sort -u || true)
 
@@ -340,44 +365,59 @@ ISSUE_NUMBER=$(echo "$ISSUE_URL" | grep -oE '[0-9]+$')
 log "Created issue: $ISSUE_URL (#$ISSUE_NUMBER)"
 
 # ===== Step 3: Add issue to project board #28 and set status to In Progress =====
+# Best effort: the issue is already filed, so dying here would strand it with
+# no suites behind it, and a rerun would file a duplicate. Every failure mode
+# warns and falls through to step 4; the board entry can be added by hand.
 log ""
 log "Step 3: Adding issue to project board #28 and setting status to 'In Progress'"
 
-ISSUE_NODE_ID=$(gh api "repos/$QA_REPO/issues/$ISSUE_NUMBER" --jq '.node_id')
+# The last line prints BOARD_URL; without a board entry the issue itself is
+# the best link we have.
+BOARD_URL="$ISSUE_URL"
 
-ITEM_RESPONSE=$(gh api graphql -f query="
+add_issue_to_board() {
+  local issue_node_id item_response item_id item_db_id
+
+  issue_node_id=$(gh api "repos/$QA_REPO/issues/$ISSUE_NUMBER" --jq '.node_id') || return 1
+
+  item_response=$(gh api graphql -f query="
 mutation {
-  addProjectV2ItemById(input: {projectId: \"$PROJECT_NODE_ID\", contentId: \"$ISSUE_NODE_ID\"}) {
+  addProjectV2ItemById(input: {projectId: \"$PROJECT_NODE_ID\", contentId: \"$issue_node_id\"}) {
     item { id databaseId }
   }
-}")
+}") || return 1
 
-ITEM_ID=$(echo "$ITEM_RESPONSE" | jq -r '.data.addProjectV2ItemById.item.id')
-ITEM_DB_ID=$(echo "$ITEM_RESPONSE" | jq -r '.data.addProjectV2ItemById.item.databaseId')
+  item_id=$(echo "$item_response" | jq -r '.data.addProjectV2ItemById.item.id') || return 1
+  item_db_id=$(echo "$item_response" | jq -r '.data.addProjectV2ItemById.item.databaseId') || return 1
 
-if [[ -z "${ITEM_ID:-}" || "$ITEM_ID" == "null" ]]; then
-  log "ERROR: Failed to add issue to project board (missing 'project' scope?)"
-  log "  Run: gh auth refresh -h github.com -s project"
-  exit 1
-fi
+  if [[ -z "${item_id:-}" || "$item_id" == "null" ]]; then
+    log "  Board rejected the issue (missing 'project' scope? Run: gh auth refresh -h github.com -s project)"
+    return 1
+  fi
 
-# Build the deep-link URL to the issue inside the project board view.
-# The `issue` query param is "<owner>|<repo>|<number>" URL-encoded ('|' -> '%7C').
-QA_OWNER="${QA_REPO%%/*}"
-QA_REPO_NAME="${QA_REPO##*/}"
-BOARD_URL="https://github.com/orgs/${PROJECT_ORG}/projects/${PROJECT_NUMBER}?pane=issue&itemId=${ITEM_DB_ID}&issue=${QA_OWNER}%7C${QA_REPO_NAME}%7C${ISSUE_NUMBER}"
+  # Build the deep-link URL to the issue inside the project board view.
+  # The `issue` query param is "<owner>|<repo>|<number>" URL-encoded ('|' -> '%7C').
+  local qa_owner="${QA_REPO%%/*}"
+  local qa_repo_name="${QA_REPO##*/}"
+  BOARD_URL="https://github.com/orgs/${PROJECT_ORG}/projects/${PROJECT_NUMBER}?pane=issue&itemId=${item_db_id}&issue=${qa_owner}%7C${qa_repo_name}%7C${ISSUE_NUMBER}"
 
-gh api graphql -f query="
+  gh api graphql -f query="
 mutation {
   updateProjectV2ItemFieldValue(input: {
     projectId: \"$PROJECT_NODE_ID\",
-    itemId: \"$ITEM_ID\",
+    itemId: \"$item_id\",
     fieldId: \"$PROJECT_STATUS_FIELD_ID\",
     value: { singleSelectOptionId: \"$PROJECT_IN_PROGRESS_OPTION_ID\" }
   }) { projectV2Item { id } }
-}" >/dev/null
+}" >/dev/null || return 1
 
-log "Added to project board (item ID: $ITEM_ID), status set to 'In Progress'"
+  log "Added to project board (item ID: $item_id), status set to 'In Progress'"
+}
+
+if ! add_issue_to_board; then
+  log "WARNING: could not put issue #$ISSUE_NUMBER on project board #28 or set its status."
+  log "         Starting the suites anyway; fix the board entry by hand: $ISSUE_URL"
+fi
 
 # ===== Step 4: Trigger tests matrix workflow =====
 log ""
