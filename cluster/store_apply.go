@@ -29,7 +29,6 @@ import (
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/schema"
-	"github.com/weaviate/weaviate/cluster/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
@@ -143,7 +142,7 @@ func (st *Store) execute(req *api.ApplyRequest) (uint64, error) {
 		// A follower can forward req for a class it has applied and this leader has
 		// only committed. Barrier waits for that apply, and WriteTenantNodes looks again.
 		if err := st.waitFuture(st.raft.Load().Barrier(st.applyTimeout)); err != nil {
-			return 0, fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
+			return 0, barrierErr(err)
 		}
 		err = st.schemaManager.WriteTenantNodes(req, st.storageCandidates)
 	}
@@ -239,7 +238,7 @@ func (st *Store) applyCommittedIfClassMissing(class string) error {
 
 	if err := st.waitFuture(rn.Barrier(st.applyTimeout)); err != nil {
 		st.log.Warnf("leader barrier for missing class %q failed: %v", class, err)
-		return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
+		return barrierErr(err)
 	}
 	return nil
 }

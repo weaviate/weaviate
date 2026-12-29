@@ -1524,12 +1524,20 @@ func (st *Store) waitLeaderFSMCaughtUp() error {
 	st.metrics.leaderFSMBarriers.Inc()
 	if err := st.waitFuture(rn.Barrier(st.applyTimeout)); err != nil {
 		st.log.Warnf("leader FSM catch-up barrier failed on term %d: %v", term, err)
-		return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
+		return barrierErr(err)
 	}
 
 	// Terms only climb, so a stamp staled by a new term costs one extra barrier.
 	st.fsmCaughtUpTerm.Store(term)
 	return nil
+}
+
+// barrierErr marks a failed leader barrier as transient, except raft shutdown: no leader comes back on this node.
+func barrierErr(err error) error {
+	if errors.Is(err, raft.ErrRaftShutdown) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
 }
 
 // fsmCaughtUpForTerm reports whether a barrier has confirmed term.
