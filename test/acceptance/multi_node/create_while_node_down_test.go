@@ -19,23 +19,12 @@ import (
 	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/test/helper/sample-schema/articles"
 )
 
 func TestCreateClassWhileOneNodeIsDown(t *testing.T) {
-	ctx := context.Background()
-
-	compose, err := docker.New().
-		With3NodeCluster().
-		Start(ctx)
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
+	compose := cluster.Use(t)
 
 	t.Run("class with MT Enabled", func(t *testing.T) {
 		testClass := articles.ParagraphsClass()
@@ -93,17 +82,7 @@ func TestCreateClassWhileOneNodeIsDown(t *testing.T) {
 }
 
 func TestAddTenantWhileOneNodeIsDown(t *testing.T) {
-	ctx := context.Background()
-
-	compose, err := docker.New().
-		With3NodeCluster().
-		Start(ctx)
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
+	compose := cluster.Use(t)
 
 	testClass := articles.ParagraphsClass()
 	testClass.MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
@@ -138,17 +117,7 @@ func TestAddTenantWhileOneNodeIsDown(t *testing.T) {
 }
 
 func TestAddObjectsWhileOneNodeIsDown(t *testing.T) {
-	ctx := context.Background()
-
-	compose, err := docker.New().
-		With3NodeCluster().
-		Start(ctx)
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
+	compose := cluster.Use(t)
 
 	testClass := articles.ParagraphsClass()
 	testClass.MultiTenancyConfig = &models.MultiTenancyConfig{Enabled: true}
