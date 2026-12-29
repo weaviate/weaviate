@@ -1435,6 +1435,18 @@ func testBackfillObjectCount(t *testing.T, walReuse int64) {
 			require.Equal(t, uint16(1), versioner.Version(), "a shard with data and no version file is a legacy one")
 		}
 	})
+
+	t.Run("a backfill keeps no mappings reserved once it returns", func(t *testing.T) {
+		t.Setenv("MAX_MEMORY_MAPPINGS", "5")
+		monitor := idx.db.memMonitor
+		idx.db.memMonitor = memwatch.NewMonitor(func() int64 { return 0 }, func(int64) int64 { return 100 }, 1.0)
+		defer func() { idx.db.memMonitor = monitor }()
+		for range 2 {
+			_, ok, err := idx.backfillObjectCount(ctx, name, time.Now().Add(time.Minute))
+			require.NoError(t, err)
+			require.True(t, ok)
+		}
+	})
 }
 
 // A backfill that finds a lazy shard loaded never shows it to readers as

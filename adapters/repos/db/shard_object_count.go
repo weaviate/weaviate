@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
-	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/usecases/namespaces"
 )
 
@@ -238,8 +237,10 @@ func (i *Index) backfillObjectCount(ctx context.Context, name string, waitUntil 
 	if i.unloadedShardIsEmpty(name) {
 		return 0, true, nil
 	}
+	// only a check: the backfill unmaps before it returns, and a reservation
+	// for each of many in a row would refuse loads
 	if m := i.db.memMonitor; m != nil {
-		if err := m.CheckMappingAndReserve(3, int(lsmkv.FlushAfterDirtyDefault.Seconds())); err != nil {
+		if err := m.CheckMappingAndReserve(3, 0); err != nil {
 			return 0, false, nil
 		}
 	}
