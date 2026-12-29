@@ -72,7 +72,8 @@ func TestRPCListener(t *testing.T) {
 		server, enforce := newSwitchGuard(t, false, s1)
 		conn := newGRPCClient(t, startGRPC(t, server), nil)
 		require.NoError(t, check(conn))
-		require.Equal(t, connectivity.Ready, conn.GetState())
+		// grpc publishes the ready picker before the READY state
+		require.Eventually(t, func() bool { return conn.GetState() == connectivity.Ready }, 5*time.Second, time.Millisecond)
 
 		require.NoError(t, enforce.SetValue(true))
 		server.ApplyEnforcementSetting()

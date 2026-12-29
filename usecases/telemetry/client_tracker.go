@@ -40,8 +40,10 @@ const knownClientTypeCount = 7
 
 // maxIntegrationKeys caps the number of distinct integration names tracked per period.
 // maxIntegrationVersions caps the number of distinct versions per integration name.
-// Both limits bound memory growth from user-controlled header values.
+// maxClientVersions caps the number of distinct versions per client SDK.
+// The limits bound memory growth from user-controlled header values.
 const (
+	maxClientVersions      = 256
 	maxIntegrationKeys     = 256
 	maxIntegrationVersions = 64
 )
@@ -100,38 +102,33 @@ func newMapTracker[K comparable](logger logrus.FieldLogger, initCap, maxKeys, ma
 
 // run is the background goroutine that aggregates all tracking events.
 // It owns the counts map exclusively, eliminating the need for locks.
-// Uses a priority select pattern to drain all tracking events before
-// handling Get/GetAndReset requests, ensuring consistent results.
 func (t *mapTracker[K]) run() {
 	counts := make(map[K]map[string]int64, t.initCap)
 	for {
-		// Priority: drain all pending tracking events first.
-		// This ensures Get/GetAndReset return accurate counts.
-		select {
-		case ev := <-t.trackChan:
-			t.processEvent(counts, ev)
-			continue
-		case <-t.stopChan:
-			return
-		default:
-			// No pending track events, proceed to handle other operations.
-		}
-
-		// Handle Get, GetAndReset, or more Track events.
 		select {
 		case ev := <-t.trackChan:
 			t.processEvent(counts, ev)
 
 		case respChan := <-t.getChan:
+			t.processQueued(counts)
 			respChan <- t.deepCopy(counts)
 
 		case respChan := <-t.resetChan:
+			t.processQueued(counts)
 			respChan <- t.deepCopy(counts)
 			counts = make(map[K]map[string]int64, t.initCap)
 
 		case <-t.stopChan:
 			return
 		}
+	}
+}
+
+// processQueued counts the events queued before a read, as select may pick the
+// read first. It cannot block: run is the only receiver.
+func (t *mapTracker[K]) processQueued(counts map[K]map[string]int64) {
+	for range len(t.trackChan) {
+		t.processEvent(counts, <-t.trackChan)
 	}
 }
 
@@ -219,7 +216,7 @@ type ClientTracker struct {
 
 // NewClientTracker creates a new client tracker and starts its background goroutine.
 func NewClientTracker(logger logrus.FieldLogger) *ClientTracker {
-	return &ClientTracker{inner: newMapTracker[ClientType](logger, knownClientTypeCount, 0, 0)}
+	return &ClientTracker{inner: newMapTracker[ClientType](logger, knownClientTypeCount, 0, maxClientVersions)}
 }
 
 // Track records a client request. This is non-blocking and safe to call
