@@ -559,10 +559,6 @@ github.com/weaviate/tiktoken-go v0.0.4 h1:lYB50SJfNxxj4I/KzOxSHdmjZhmwvN6q9UM+FI
 github.com/weaviate/tiktoken-go v0.0.4/go.mod h1:EXC0rn0NmOiVjeb7SgcBR9bElHpzmogbhI3oIrPz+tc=
 github.com/weaviate/weaviate-go-client/v5 v5.7.4-0.20260915114333-a2d4b0937103 h1:XoD4nnsd4hdmD9dK22TwlBAB1bbukLcOjqLbauYitis=
 github.com/weaviate/weaviate-go-client/v5 v5.7.4-0.20260915114333-a2d4b0937103/go.mod h1:J+BrkgAQ0WTNmX8W8VzqoKI3bakaMpguC1r/DHTrSnw=
-github.com/weaviate/weaviate-go-client/v6 v6.0.1-0.20261106163925-cb72b08ef2cb h1:CcFF/uYL+z1K8v8U59OS+640qjGRc175b/RiuQf8c8k=
-github.com/weaviate/weaviate-go-client/v6 v6.0.1-0.20261106163925-cb72b08ef2cb/go.mod h1:4rxrQyaIweTSWYytPScbgr2FJpv+Tgqoc/FBAWylay0=
-github.com/weaviate/weaviate-go-client/v6 v6.0.1-0.20261116134936-3269269cf24f h1:rklgY02nErAyd3gfiNyMKK/kKZB4DNSkMnhtojPjaD0=
-github.com/weaviate/weaviate-go-client/v6 v6.0.1-0.20261116134936-3269269cf24f/go.mod h1:4rxrQyaIweTSWYytPScbgr2FJpv+Tgqoc/FBAWylay0=
 github.com/weaviate/weaviate-go-client/v6 v6.0.2-0.20261119140733-fe16470f93fa h1:zuDLCnJfPSvH1a+n2uC4OOlRz01EDqA59XjTKUFY0qA=
 github.com/weaviate/weaviate-go-client/v6 v6.0.2-0.20261119140733-fe16470f93fa/go.mod h1:aPQ+gEPihqsXIXye3sDAd53ACpFHV8Ex3zZXfHkqMVw=
 github.com/willf/bitset v1.1.11 h1:N7Z7E9UvjW+sGsEl7k/SJrvY2reP1A07MrGuCjIOjRE=
