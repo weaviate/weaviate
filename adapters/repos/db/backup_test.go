@@ -135,6 +135,19 @@ func TestListInactiveLSMFiles(t *testing.T) {
 			},
 		},
 		{
+			// a compaction that never switched left its merged segment next to
+			// the left one; the right one was merged away since
+			name: "a merged segment next to its left segment is skipped",
+			setup: func(t *testing.T, lsmDir string) {
+				bucketDir := filepath.Join(lsmDir, "objects")
+				require.NoError(t, os.MkdirAll(bucketDir, 0o755))
+				for _, name := range []string{"segment-1.db", "segment-3.db", "segment-1_2.db.tmp"} {
+					require.NoError(t, os.WriteFile(filepath.Join(bucketDir, name), []byte("d"), 0o644))
+				}
+			},
+			expected: []string{"objects/segment-1.db", "objects/segment-3.db"},
+		},
+		{
 			name: "scratch directories inside buckets are skipped",
 			setup: func(t *testing.T, lsmDir string) {
 				bucketDir := filepath.Join(lsmDir, "objects")

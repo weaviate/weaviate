@@ -298,15 +298,6 @@ func segmentID(path string) string {
 	return strings.TrimPrefix(filename, "segment-")
 }
 
-// IsInterruptedCompaction reports whether name is a compaction's merged
-// segment that a crash may have left between marking the segments it merged
-// for deletion and renaming it. Until a load adopts it, it can be the only
-// copy of the left segment, so a copy of an unloaded bucket must keep it.
-func IsInterruptedCompaction(name string) bool {
-	ok, _ := filepath.Match("segment-*_*.db.tmp", name)
-	return ok
-}
-
 func segmentExtraInfo(level uint16, strategy segmentindex.Strategy) string {
 	return fmt.Sprintf(".l%d.s%d", level, strategy)
 }

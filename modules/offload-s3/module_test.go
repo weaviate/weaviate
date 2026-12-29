@@ -113,6 +113,12 @@ func TestUploadCommands_KeepAnInterruptedCompactionsMergedSegment(t *testing.T) 
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(objects, name), []byte("d"), 0o644))
 	}
+	// next to its left segment a merged segment is a leftover the load deletes
+	property := filepath.Join(localPath, "lsm", "property_name")
+	require.NoError(t, os.MkdirAll(property, 0o755))
+	for _, name := range []string{"segment-1.db", "segment-3.db", "segment-1_2.db.tmp"} {
+		require.NoError(t, os.WriteFile(filepath.Join(property, name), []byte("d"), 0o644))
+	}
 
 	cmds, err := m.uploadCommands(localPath, "TestClass", "tenant-0", "node1")
 	require.NoError(t, err)

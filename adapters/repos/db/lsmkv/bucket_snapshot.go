@@ -66,6 +66,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
+	"github.com/weaviate/weaviate/entities/lsmkv"
 )
 
 const (
@@ -209,6 +210,11 @@ func snapshotBucketFiles(srcDir, dstDir string, fromDisk bool) error {
 		return fmt.Errorf("read bucket dir: %w", err)
 	}
 
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
+	}
+	held := lsmkv.InterruptedCompactions(names)
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -218,7 +224,7 @@ func snapshotBucketFiles(srcDir, dstDir string, fromDisk bool) error {
 		}
 
 		ext := filepath.Ext(entry.Name())
-		if ext == ".tmp" && (!fromDisk || !IsInterruptedCompaction(entry.Name())) {
+		if ext == ".tmp" && (!fromDisk || !held[entry.Name()]) {
 			continue
 		}
 		if ext == ".wal" && !fromDisk {
