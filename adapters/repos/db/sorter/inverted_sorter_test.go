@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -34,6 +35,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
+	lsmtesting "github.com/weaviate/weaviate/adapters/repos/db/lsmkv/testinghelpers"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/filters"
@@ -703,6 +705,35 @@ func TestLSMSorterSortInvertedFallsBackWhenIndexIsGone(t *testing.T) {
 			assert.Equal(t, sortByObjects(t, s, 10, tc.sort, tc.ids), actual)
 		})
 	}
+}
+
+// The count only sizes the result buffer, so a sort must not fail when a lower
+// segment cannot answer an exact count.
+func TestLSMSorterSortsAllWhenCountFails(t *testing.T) {
+	ctx := context.Background()
+	s, store := newCandidateTestSorter(t)
+	rows := sortRows(20, groupedRow(3))
+	for _, r := range rows {
+		putSortRow(t, store, r)
+	}
+	objects := store.Bucket(helpers.ObjectsBucketLSM)
+	require.NoError(t, objects.FlushAndSwitch())
+	dir := objects.GetDir()
+	require.NoError(t, store.ShutdownBucket(ctx, helpers.ObjectsBucketLSM))
+	segments, err := filepath.Glob(filepath.Join(dir, "*.db"))
+	require.NoError(t, err)
+	require.Len(t, segments, 1)
+	lsmtesting.CorruptSegmentRootChildPointers(t, segments[0])
+	require.NoError(t, store.CreateOrLoadBucket(ctx, helpers.ObjectsBucketLSM, lsmkv.WithStrategy(lsmkv.StrategyReplace),
+		lsmkv.WithSecondaryIndices(1), lsmkv.WithCalcCountNetAdditions(true)))
+	putSortRow(t, store, rows[0])
+	s.bucket = store.Bucket(helpers.ObjectsBucketLSM)
+	_, err = s.bucket.Count(ctx)
+	require.Error(t, err, "the count must meet the corrupt segment")
+
+	sorted, err := s.sortAllByObjects(ctx, 5, sort1("number", "asc"))
+	require.NoError(t, err)
+	require.Len(t, sorted, 5)
 }
 
 // Sampling and the walk share one cursor, so a filtered sort copies the memtable
