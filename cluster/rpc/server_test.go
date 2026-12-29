@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/raft"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
@@ -626,6 +627,16 @@ func TestToRPCError(t *testing.T) {
 		{
 			name:     "ErrLeaderNotFound maps to NotLeaderRPCCode",
 			err:      types.ErrLeaderNotFound,
+			expected: NotLeaderRPCCode,
+		},
+		{
+			name:     "ErrRaftShutdown maps to NotLeaderRPCCode",
+			err:      raft.ErrRaftShutdown,
+			expected: NotLeaderRPCCode,
+		},
+		{
+			name:     "ErrRaftShutdown in ErrFSMNotCaughtUp maps to NotLeaderRPCCode",
+			err:      fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, raft.ErrRaftShutdown),
 			expected: NotLeaderRPCCode,
 		},
 		{

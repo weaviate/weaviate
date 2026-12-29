@@ -182,6 +182,12 @@ func TestFromRPCError_SentinelRoundTrip(t *testing.T) {
 		{name: "SchemaErrClassVersionConflict", send: schema.ErrClassVersionConflict},
 		{name: "ErrNotLeader", send: types.ErrNotLeader},
 		{name: "ErrLeaderNotFound", send: types.ErrLeaderNotFound},
+		{name: "ErrRaftShutdown", send: raft.ErrRaftShutdown, want: types.ErrLeaderNotFound},
+		{
+			name: "ErrRaftShutdownInFSMNotCaughtUp",
+			send: fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, raft.ErrRaftShutdown),
+			want: types.ErrLeaderNotFound,
+		},
 		{name: "ErrUserIdentifierExists", send: apikey.ErrUserIdentifierExists},
 		{name: "ErrUserExists", send: apikey.ErrUserExists},
 		{name: "ErrUnknownCommand", send: types.ErrUnknownCommand},

@@ -46,8 +46,6 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 		entry func(l *raft.Log) bool
 		// answered is the error the wait returns when raft answers its entry before shutting down.
 		answered error
-		// wraps is an error the wait's ErrRaftShutdown arrives wrapped in, unretried.
-		wraps error
 	}{
 		{
 			name:  "apply",
@@ -65,7 +63,6 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 				return err
 			},
 			answered: schema.ErrClassNotFound,
-			wraps:    types.ErrFSMNotCaughtUp,
 		},
 		{
 			name:  "barrier for a tenant of a missing class",
@@ -80,7 +77,6 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 				return err
 			},
 			answered: schema.ErrClassNotFound,
-			wraps:    types.ErrFSMNotCaughtUp,
 		},
 		{
 			name:  "leader catch-up barrier",
@@ -139,6 +135,8 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 				tc.seed(t, ctx, srv)
 			}
 
+			waitCtx, cancelWaits := context.WithCancel(ctx)
+			t.Cleanup(cancelWaits)
 			results := make(chan error, queuedBehindBlockedApply+1)
 			tailErr := make(chan error, 1)
 			propose := func(out chan<- error, entry func(*raft.Log) bool, wait func() error) {
@@ -157,7 +155,7 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 			}
 			addClass := func(name string) func() error {
 				return func() error {
-					_, err := srv.AddClass(ctx, &models.Class{Class: name}, oneShardState())
+					_, err := srv.AddClass(waitCtx, &models.Class{Class: name}, oneShardState())
 					return err
 				}
 			}
@@ -167,7 +165,8 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 				class := fmt.Sprintf("Queued%d", i)
 				propose(results, applyEntryFor(class), addClass(class))
 			}
-			propose(tailErr, tc.entry, func() error { return tc.wait(ctx, srv) })
+			propose(tailErr, tc.entry, func() error { return tc.wait(waitCtx, srv) })
+			cancelWaits()
 
 			closed := make(chan error, 1)
 			go func() { closed <- srv.Close(ctx) }()
@@ -178,14 +177,11 @@ func TestStoreClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 
 			for range queuedBehindBlockedApply + 1 {
 				if err := <-results; err != nil {
-					require.ErrorIs(t, err, raft.ErrRaftShutdown)
+					requireRaftShutdown(t, err)
 				}
 			}
 			if err := <-tailErr; err != nil && (tc.answered == nil || !errors.Is(err, tc.answered)) {
-				require.ErrorIs(t, err, raft.ErrRaftShutdown)
-				if tc.wraps != nil {
-					require.ErrorIs(t, err, tc.wraps)
-				}
+				requireRaftShutdown(t, err)
 			}
 		})
 	}
@@ -380,6 +376,14 @@ func applyEntryFor(class string) func(*raft.Log) bool {
 
 func entryOfType(typ raft.LogType) func(*raft.Log) bool {
 	return func(l *raft.Log) bool { return l.Type == typ }
+}
+
+// requireRaftShutdown also pins it unretried: the waits' ctx is cancelled, so a retry would return context.Canceled.
+func requireRaftShutdown(t *testing.T, err error) {
+	t.Helper()
+	require.ErrorIs(t, err, raft.ErrRaftShutdown)
+	require.NotErrorIs(t, err, types.ErrFSMNotCaughtUp)
+	require.True(t, types.IsNoLeader(err), "IsNoLeader(%v)", err)
 }
 
 func awaitRaftState(rn *raft.Raft, want raft.RaftState) {
