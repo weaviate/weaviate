@@ -44,10 +44,9 @@ const queuedBehindBlockedApply = 64
 
 func TestServiceClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 	tests := []struct {
-		name string
-		seed func(t *testing.T, ctx context.Context, srv *Raft)
-		wait func(ctx context.Context, srv *Raft) error
-		// entry matches the log entry wait proposes.
+		name  string
+		seed  func(t *testing.T, ctx context.Context, srv *Raft)
+		wait  func(ctx context.Context, srv *Raft) error
 		entry func(l *raft.Log) bool
 		// answered is the error the wait returns when raft answers its entry before shutting down.
 		answered error
@@ -117,8 +116,16 @@ func TestServiceClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			srv, m, entered, releaseFSM := openBlockedLeader(t)
+			entered, release := make(chan struct{}), make(chan struct{})
+			srv, m := openRaft(t, "Node-1", func(m MockStore) {
+				m.indexer.On("AddClass", mock.MatchedBy(func(r cmd.AddClassRequest) bool { return r.Class.Class == "Blocker" })).
+					Run(func(mock.Arguments) { close(entered); <-release }).Return(nil).Once()
+			})
+			releaseFSM := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseFSM)
 			rn := srv.store.raft.Load()
+			require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
+			awaitRaftState(rn, raft.Leader)
 			if tc.seed != nil {
 				tc.seed(t, ctx, srv)
 			}
@@ -177,7 +184,9 @@ func TestServiceClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 				}
 			}
 			if err := <-tailErr; err != nil && (tc.answered == nil || !errors.Is(err, tc.answered)) {
-				requireRaftShutdown(t, err)
+				require.ErrorIs(t, err, raft.ErrRaftShutdown)
+				require.NotErrorIs(t, err, types.ErrFSMNotCaughtUp)
+				require.True(t, types.IsNoLeader(err), "IsNoLeader(%v)", err)
 			}
 		})
 	}
@@ -241,6 +250,23 @@ func TestStoreClose_WaitFutureIgnoresAnEntryAppliedAfterReopen(t *testing.T) {
 	}
 }
 
+func TestStoreRemove_LeaderRemovingItselfStaysUpAsFollower(t *testing.T) {
+	srv, m1 := openRaft(t, "node-1")
+	_, m2 := openRaft(t, "node-2")
+	n1 := srv.store
+	require.NoError(t, n1.Notify(m1.cfg.NodeID, fmt.Sprintf("%s:%d", m1.cfg.Host, m1.cfg.RaftPort)))
+	awaitRaftState(n1.raft.Load(), raft.Leader)
+	require.NoError(t, n1.Join(m2.cfg.NodeID, fmt.Sprintf("%s:%d", m2.cfg.Host, m2.cfg.RaftPort), true))
+
+	removed := make(chan error, 1)
+	go func() { removed <- n1.Remove(m1.cfg.NodeID) }()
+	for n1.IsLeader() {
+		runtime.Gosched()
+	}
+	require.Equal(t, raft.Follower, n1.raft.Load().State())
+	require.NoError(t, <-removed)
+}
+
 // openRaft opens a voter, closed on cleanup; setup registers mocks that must match before the defaults.
 func openRaft(t *testing.T, id string, setup ...func(MockStore)) (*Raft, MockStore) {
 	t.Helper()
@@ -258,21 +284,6 @@ func openRaft(t *testing.T, id string, setup ...func(MockStore)) (*Raft, MockSto
 	require.NoError(t, srv.Open(context.Background(), m.indexer))
 	t.Cleanup(func() { require.NoError(t, srv.Close(context.Background())) })
 	return srv, m
-}
-
-// openBlockedLeader opens a leader whose FSM blocks in the apply of class Blocker, once entered closes, until releaseFSM.
-func openBlockedLeader(t *testing.T) (srv *Raft, m MockStore, entered chan struct{}, releaseFSM func()) {
-	entered, release := make(chan struct{}), make(chan struct{})
-	srv, m = openRaft(t, "Node-1", func(m MockStore) {
-		m.indexer.On("AddClass", mock.MatchedBy(func(r cmd.AddClassRequest) bool { return r.Class.Class == "Blocker" })).
-			Run(func(mock.Arguments) { close(entered); <-release }).Return(nil).Once()
-	})
-	var releaseOnce sync.Once
-	releaseFSM = func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseFSM)
-	require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
-	awaitRaftState(srv.store.raft.Load(), raft.Leader)
-	return srv, m, entered, releaseFSM
 }
 
 // waitGated runs waitFuture on an entry at index answering answer; its Index and Error block until between returns.
@@ -317,14 +328,6 @@ func applyEntryFor(class string) func(*raft.Log) bool {
 
 func entryOfType(typ raft.LogType) func(*raft.Log) bool {
 	return func(l *raft.Log) bool { return l.Type == typ }
-}
-
-// requireRaftShutdown also pins it unretried: the waits' ctx is cancelled, so a retry would return context.Canceled.
-func requireRaftShutdown(t *testing.T, err error) {
-	t.Helper()
-	require.ErrorIs(t, err, raft.ErrRaftShutdown)
-	require.NotErrorIs(t, err, types.ErrFSMNotCaughtUp)
-	require.True(t, types.IsNoLeader(err), "IsNoLeader(%v)", err)
 }
 
 // awaitDispatched returns once raft has handed the FSM an entry at or after from that matches entry.

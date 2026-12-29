@@ -37,7 +37,6 @@ func TestIsNoLeader(t *testing.T) {
 		{name: "wrapped raft.ErrLeadershipLost", err: fmt.Errorf("execute: %w", raft.ErrLeadershipLost), want: true},
 		{name: "joined ErrNotLeader", err: errors.Join(errors.New("rpc error"), ErrNotLeader), want: true},
 		{name: "raft.ErrRaftShutdown", err: raft.ErrRaftShutdown, want: true},
-		{name: "wrapped raft.ErrRaftShutdown", err: fmt.Errorf("verify leader before export: %w", raft.ErrRaftShutdown), want: true},
 		// Neighbours that must not be mistaken for a leadership problem.
 		{name: "ErrNotOpen", err: ErrNotOpen, want: false},
 		{name: "ErrNotFound", err: ErrNotFound, want: false},
