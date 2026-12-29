@@ -31,6 +31,7 @@ import (
 	"github.com/weaviate/s5cmd/v2/log/stat"
 	"github.com/weaviate/s5cmd/v2/parallel"
 	entcfg "github.com/weaviate/weaviate/entities/config"
+	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -333,15 +334,31 @@ func (m *Module) Upload(ctx context.Context, className, shardName, nodeName stri
 
 // uploadCommands are the s5cmd invocations that upload the shard at
 // localPath: all of it but scratch, then each merged segment a crash left
-// mid-compaction (lsmkv.IsInterruptedCompaction), which the next load adopts.
+// mid-compaction (lsmkv.InterruptedCompactions), which the next load adopts.
 func (m *Module) uploadCommands(localPath, className, shardName, nodeName string) ([][]string, error) {
 	cmds := [][]string{m.uploadArgs(localPath, className, shardName, nodeName)}
 	merged, err := filepath.Glob(filepath.Join(localPath, "lsm", "*", "segment-*_*.db.tmp"))
 	if err != nil {
 		return nil, err
 	}
+	held := map[string]map[string]bool{}
 	for _, file := range merged {
-		dir, err := filepath.Rel(localPath, filepath.Dir(file))
+		bucketDir := filepath.Dir(file)
+		if _, ok := held[bucketDir]; !ok {
+			entries, err := os.ReadDir(bucketDir)
+			if err != nil {
+				return nil, err
+			}
+			names := make([]string, len(entries))
+			for i, e := range entries {
+				names[i] = e.Name()
+			}
+			held[bucketDir] = lsmkv.InterruptedCompactions(names)
+		}
+		if !held[bucketDir][filepath.Base(file)] {
+			continue
+		}
+		dir, err := filepath.Rel(localPath, bucketDir)
 		if err != nil {
 			return nil, err
 		}
