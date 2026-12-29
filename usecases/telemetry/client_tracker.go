@@ -40,8 +40,10 @@ const knownClientTypeCount = 7
 
 // maxIntegrationKeys caps the number of distinct integration names tracked per period.
 // maxIntegrationVersions caps the number of distinct versions per integration name.
-// Both limits bound memory growth from user-controlled header values.
+// maxClientVersions caps the number of distinct versions per client SDK.
+// The limits bound memory growth from user-controlled header values.
 const (
+	maxClientVersions      = 256
 	maxIntegrationKeys     = 256
 	maxIntegrationVersions = 64
 )
@@ -74,6 +76,7 @@ type mapTracker[K comparable] struct {
 	trackChan   chan trackEvent[K]               // Buffered, for non-blocking sends
 	getChan     chan chan map[K]map[string]int64 // Request/response for Get()
 	resetChan   chan chan map[K]map[string]int64 // Request/response for GetAndReset()
+	restoreChan chan map[K]map[string]int64      // Counts to merge back, see restore()
 	stopChan    chan struct{}                    // Signal to stop goroutine
 	stopOnce    sync.Once                        // Ensures stop() is safe to call multiple times
 	initCap     int                              // Initial map capacity hint
@@ -89,6 +92,7 @@ func newMapTracker[K comparable](logger logrus.FieldLogger, initCap, maxKeys, ma
 		trackChan:   make(chan trackEvent[K], 1024),
 		getChan:     make(chan chan map[K]map[string]int64),
 		resetChan:   make(chan chan map[K]map[string]int64),
+		restoreChan: make(chan map[K]map[string]int64),
 		stopChan:    make(chan struct{}),
 		initCap:     initCap,
 		maxKeys:     maxKeys,
@@ -100,34 +104,28 @@ func newMapTracker[K comparable](logger logrus.FieldLogger, initCap, maxKeys, ma
 
 // run is the background goroutine that aggregates all tracking events.
 // It owns the counts map exclusively, eliminating the need for locks.
-// Uses a priority select pattern to drain all tracking events before
-// handling Get/GetAndReset requests, ensuring consistent results.
 func (t *mapTracker[K]) run() {
 	counts := make(map[K]map[string]int64, t.initCap)
 	for {
-		// Priority: drain all pending tracking events first.
-		// This ensures Get/GetAndReset return accurate counts.
-		select {
-		case ev := <-t.trackChan:
-			t.processEvent(counts, ev)
-			continue
-		case <-t.stopChan:
-			return
-		default:
-			// No pending track events, proceed to handle other operations.
-		}
-
-		// Handle Get, GetAndReset, or more Track events.
 		select {
 		case ev := <-t.trackChan:
 			t.processEvent(counts, ev)
 
 		case respChan := <-t.getChan:
+			t.processQueued(counts)
 			respChan <- t.deepCopy(counts)
 
 		case respChan := <-t.resetChan:
+			t.processQueued(counts)
 			respChan <- t.deepCopy(counts)
 			counts = make(map[K]map[string]int64, t.initCap)
+
+		case restored := <-t.restoreChan:
+			for key, versions := range restored {
+				for version, n := range versions {
+					t.add(counts, key, version, n)
+				}
+			}
 
 		case <-t.stopChan:
 			return
@@ -135,23 +133,35 @@ func (t *mapTracker[K]) run() {
 	}
 }
 
+// processQueued counts the events queued before a read, as select may pick the
+// read first. It cannot block: run is the only receiver.
+func (t *mapTracker[K]) processQueued(counts map[K]map[string]int64) {
+	for range len(t.trackChan) {
+		t.processEvent(counts, <-t.trackChan)
+	}
+}
+
 func (t *mapTracker[K]) processEvent(counts map[K]map[string]int64, ev trackEvent[K]) {
-	versions, ok := counts[ev.key]
+	version := ev.version
+	if version == "" {
+		version = "unknown"
+	}
+	t.add(counts, ev.key, version, 1)
+}
+
+func (t *mapTracker[K]) add(counts map[K]map[string]int64, key K, version string, n int64) {
+	versions, ok := counts[key]
 	if !ok {
 		if t.maxKeys > 0 && len(counts) >= t.maxKeys {
 			return
 		}
 		versions = make(map[string]int64)
-		counts[ev.key] = versions
-	}
-	version := ev.version
-	if version == "" {
-		version = "unknown"
+		counts[key] = versions
 	}
 	if _, vok := versions[version]; !vok && t.maxVersions > 0 && len(versions) >= t.maxVersions {
 		return
 	}
-	versions[version]++
+	versions[version] += n
 }
 
 func (t *mapTracker[K]) deepCopy(counts map[K]map[string]int64) map[K]map[string]int64 {
@@ -205,6 +215,18 @@ func (t *mapTracker[K]) getAndReset() map[K]map[string]int64 {
 	}
 }
 
+// restore merges counts taken by getAndReset back in. The key and version
+// limits still apply.
+func (t *mapTracker[K]) restore(counts map[K]map[string]int64) {
+	if len(counts) == 0 {
+		return
+	}
+	select {
+	case t.restoreChan <- counts:
+	case <-t.stopChan:
+	}
+}
+
 func (t *mapTracker[K]) stop() {
 	t.stopOnce.Do(func() {
 		close(t.stopChan)
@@ -219,7 +241,7 @@ type ClientTracker struct {
 
 // NewClientTracker creates a new client tracker and starts its background goroutine.
 func NewClientTracker(logger logrus.FieldLogger) *ClientTracker {
-	return &ClientTracker{inner: newMapTracker[ClientType](logger, knownClientTypeCount, 0, 0)}
+	return &ClientTracker{inner: newMapTracker[ClientType](logger, knownClientTypeCount, 0, maxClientVersions)}
 }
 
 // Track records a client request. This is non-blocking and safe to call

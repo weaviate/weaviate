@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -378,7 +379,7 @@ func TestTelemetry_WithConsumer(t *testing.T) {
 	}
 	tel, sg, sm := newTestTelemeter(t, opts...)
 
-	sg.On("LocalNodeStatus", context.Background(), "", "", verbosity.OutputVerbose).Return(
+	sg.On("LocalNodeStatus", mock.Anything, "", "", verbosity.OutputVerbose).Return(
 		&models.NodeStatus{
 			Stats: &models.NodeStats{
 				ObjectCount: 100,
@@ -504,48 +505,101 @@ func TestTelemetry_StopBoundedByCallerCtx(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
-func TestTelemetry_StopWhileInitHangs(t *testing.T) {
-	// The push timeout outlasts Stop, so Stop reads failedToStart while Start
-	// is still pushing and -race sees Start write it afterwards.
-	tel := newHangingConsumerTelemeter(t, PayloadType.Init, withPushTimeout(500*time.Millisecond))
-	started := callAsync(func() error { return tel.Start(context.Background()) })
-	tel.waitForHeldPush(t)
+func TestTelemetry_StopAbortsHangingPush(t *testing.T) {
+	// The push timeout outlasts the test, so only Stop can end the held push.
+	t.Run("init", func(t *testing.T) {
+		tel := newHangingConsumerTelemeter(t, PayloadType.Init, withPushTimeout(time.Hour))
+		started := callAsync(func() error { return tel.Start(context.Background()) })
+		tel.waitForHeldPush(t)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := receiveWithin(t, callAsync(func() error { return tel.Stop(ctx) }))
-	require.ErrorIs(t, err, context.Canceled)
+		require.NoError(t, receiveWithin(t, callAsync(func() error { return tel.Stop(context.Background()) })))
+		require.ErrorIs(t, receiveWithin(t, started), context.Canceled)
+		assert.True(t, tel.failedToStart.Load())
+		assert.Nil(t, tel.consumer.terminated.Load())
+	})
 
-	require.ErrorIs(t, receiveWithin(t, started), context.DeadlineExceeded)
-	assert.True(t, tel.failedToStart.Load())
+	t.Run("update", func(t *testing.T) {
+		tel := newHangingConsumerTelemeter(t, PayloadType.Update,
+			withPushTimeout(time.Hour), withPushInterval(10*time.Millisecond), withClientTracker())
+		trackClientRequest(t, tel.Telemeter, "python", "")
+		require.NoError(t, tel.Start(context.Background()))
+		tel.waitForHeldPush(t)
+
+		require.NoError(t, receiveWithin(t, callAsync(func() error { return tel.Stop(context.Background()) })))
+		terminated := tel.consumer.terminated.Load()
+		require.NotNil(t, terminated)
+		assert.Equal(t, map[ClientType]map[string]int64{ClientTypePython: {"1.0.0": 1}}, terminated.ClientUsage)
+	})
 }
 
-func TestTelemetry_HangingUpdateDoesNotBlockStop(t *testing.T) {
-	// A tick ready alongside a waiting Stop must not start another held update;
-	// a loop that picks it fails a round half the time. Not parallel: a round's
-	// server.Close closes http.DefaultTransport's idle connections, which another
-	// round's push may be reusing.
-	for i := range 10 {
-		t.Run(fmt.Sprintf("round %d", i), func(t *testing.T) {
-			tel := newHangingConsumerTelemeter(t, PayloadType.Update,
-				withPushTimeout(testPushTimeout), withPushInterval(10*time.Millisecond))
-			require.NoError(t, tel.Start(context.Background()))
-			tel.waitForHeldPush(t)
+func TestTelemetry_FailedPushKeepsUsage(t *testing.T) {
+	var status atomic.Int32
+	status.Store(http.StatusServiceUnavailable)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(int(status.Load()))
+	}))
+	defer server.Close()
+	tel, sg, sm := newTestTelemeter(t, withConsumerURL(server.URL), withClientTracker(), withIntegrationTracker())
+	defer tel.clientTracker.Stop()
+	defer tel.integrationTracker.Stop()
+	sg.On("LocalNodeStatus", mock.Anything, "", "", verbosity.OutputVerbose).
+		Return(&models.NodeStatus{Stats: &models.NodeStats{}})
+	sm.EXPECT().ReadOnlySchema().Return(models.Schema{})
 
-			ctx, cancel := context.WithTimeout(context.Background(), testPushTimeout*3/2)
-			defer cancel()
-			err := receiveWithin(t, callAsync(func() error { return tel.Stop(ctx) }))
-			require.NoError(t, err)
-		})
+	track := func() {
+		trackClientRequest(t, tel, "python", "")
+		trackIntegrationRequest(t, tel, "langchain", "2.0.0")
 	}
+
+	track()
+	_, err := tel.push(context.Background(), PayloadType.Update)
+	require.ErrorContains(t, err, "status code: 503")
+
+	track()
+	status.Store(http.StatusOK)
+	payload, err := tel.push(context.Background(), PayloadType.Update)
+	require.NoError(t, err)
+	assert.Equal(t, map[ClientType]map[string]int64{ClientTypePython: {"1.0.0": 2}}, payload.ClientUsage)
+	assert.Equal(t, map[string]map[string]int64{"langchain": {"2.0.0": 2}}, payload.ClientIntegrationUsage)
+
+	payload, err = tel.push(context.Background(), PayloadType.Update)
+	require.NoError(t, err)
+	assert.Nil(t, payload.ClientUsage, "a delivered count is not reported twice")
+	assert.Nil(t, payload.ClientIntegrationUsage)
+}
+
+func TestTelemetry_DisabledStartsNoTrackers(t *testing.T) {
+	tel, _, _ := newTestTelemeter(t)
+	assert.Nil(t, tel.GetClientTracker())
+	assert.Nil(t, tel.GetIntegrationTracker())
+}
+
+func TestClientTracker_LimitsVersions(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	tracker := NewClientTracker(logger)
+	defer tracker.Stop()
+	for i := range maxClientVersions + 10 {
+		tracker.TrackHeader(fmt.Sprintf("weaviate-client-python/%d", i))
+	}
+	assert.Len(t, tracker.GetAndReset()[ClientTypePython], maxClientVersions)
+}
+
+func TestMapTracker_RestoreHonorsLimits(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	tracker := newMapTracker[string](logger, 0, 2, 1)
+	defer tracker.stop()
+	tracker.restore(map[string]map[string]int64{"a": {"1": 1}, "b": {"1": 1}})
+	tracker.restore(map[string]map[string]int64{"a": {"1": 5, "2": 5}, "c": {"1": 5}})
+	assert.Equal(t, map[string]map[string]int64{"a": {"1": 6}, "b": {"1": 1}}, tracker.get())
 }
 
 // hangingConsumer answers every push except those of type hold, which it
 // keeps open until the client gives up or the test ends.
 type hangingConsumer struct {
-	hold    string
-	held    chan struct{}
-	release chan struct{}
+	hold       string
+	held       chan struct{}
+	release    chan struct{}
+	terminated atomic.Pointer[Payload]
 }
 
 func (h *hangingConsumer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -553,6 +607,9 @@ func (h *hangingConsumer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
+	}
+	if payload.Type == PayloadType.Terminate {
+		h.terminated.Store(&payload)
 	}
 	if payload.Type != h.hold {
 		w.WriteHeader(http.StatusOK)
