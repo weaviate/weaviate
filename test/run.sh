@@ -1,6 +1,11 @@
 #!/bin/bash
 set -eou pipefail
 
+# GoWrapper and ErrorGroupWrapper recover panics in production. Every go test
+# process below runs with that off, so a panic in its goroutines fails the job.
+# A Weaviate container does not inherit this.
+export DISABLE_RECOVERY_ON_PANIC=true
+
 function main() {
   # This script runs all non-benchmark tests if no CMD switch is given and the respective tests otherwise.
   run_all_tests=true
@@ -39,6 +44,7 @@ function main() {
   run_integration_tests_only_vector_package=false
   run_integration_tests_without_vector_package=false
   run_integration_tests_only_slow_package=false
+  integration_db_shard=""
   run_benchmark=false
   run_module_only_backup_tests=false
   run_module_only_offload_tests=false
@@ -59,26 +65,20 @@ function main() {
   run_acceptance_reindex_multinode_scale=false
   run_acceptance_reindex_multinode_changetok=false
   run_acceptance_reindex_multinode_postops=false
-  run_acceptance_reindex_singlenode_a=false
-  run_acceptance_reindex_singlenode_b=false
+  run_acceptance_reindex_singlenode=false
   run_acceptance_reindex_concurrent=false
   run_acceptance_reindex_mt=false
   run_acceptance_reindex_backup=false
   run_acceptance_drop_vector_index=false
-  run_acceptance_drop_vector_index_cluster_group1=false
-  run_acceptance_drop_vector_index_cluster_group2=false
-  run_acceptance_drop_vector_index_restart_cluster=false
-  run_acceptance_drop_vector_index_rolling_restart=false
-  run_acceptance_drop_vector_index_async_indexing_group1=false
-  run_acceptance_drop_vector_index_async_indexing_group2=false
+  run_acceptance_drop_vector_index_cluster=false
+  run_acceptance_drop_vector_index_async_indexing=false
+  run_acceptance_drop_vector_index_restarts=false
   run_acceptance_backups=false
   run_acceptance_backup_dedupe=false
   run_acceptance_backup_dedupe_cross_version=false
   run_acceptance_backup_dedupe_incremental=false
   run_acceptance_backup_dedupe_misc=false
   run_acceptance_self_recovery=false
-  run_acceptance_self_recovery_lazy=false
-  run_acceptance_self_recovery_intact=false
   run_acceptance_backup_crafted_archive=false
 
   while [[ "$#" -gt 0 ]]; do
@@ -91,6 +91,8 @@ function main() {
           --integration-vector-package-only|-ivpo) run_all_tests=false; run_integration_tests=true; run_integration_tests_only_vector_package=true;;
           --integration-without-vector-package|-iwvp) run_all_tests=false; run_integration_tests=true; run_integration_tests_without_vector_package=true;;
           --integration-slow-package-only|-ispo) run_all_tests=false; run_integration_tests=true; run_integration_tests_only_slow_package=true;;
+          --integration-db-package-1|-idp1) run_all_tests=false; run_integration_tests=true; integration_db_shard="1/2";;
+          --integration-db-package-2|-idp2) run_all_tests=false; run_integration_tests=true; integration_db_shard="2/2";;
           --acceptance-only|--e2e-only|-a) run_all_tests=false; run_acceptance_tests=true ;;
           --acceptance-only-fast|-aof) run_all_tests=false; run_acceptance_only_fast_group_1=true; run_acceptance_only_fast_group_2=true; run_acceptance_only_fast_group_3=true; run_acceptance_only_fast_group_4=true; run_acceptance_only_fast_group_5=true; run_acceptance_only_fast_group_6=true;;
           --acceptance-only-fast-group-1|-aof-g1) run_all_tests=false; run_acceptance_only_fast_group_1=true;;
@@ -139,26 +141,20 @@ function main() {
           --acceptance-reindex-multinode-scale|-arms) run_all_tests=false; run_acceptance_reindex_multinode_scale=true;;
           --acceptance-reindex-multinode-changetok|-armct) run_all_tests=false; run_acceptance_reindex_multinode_changetok=true;;
           --acceptance-reindex-multinode-postops|-armpo) run_all_tests=false; run_acceptance_reindex_multinode_postops=true;;
-          --acceptance-reindex-singlenode-a|-arsa) run_all_tests=false; run_acceptance_reindex_singlenode_a=true;;
-          --acceptance-reindex-singlenode-b|-arsb) run_all_tests=false; run_acceptance_reindex_singlenode_b=true;;
+          --acceptance-reindex-singlenode|-ars) run_all_tests=false; run_acceptance_reindex_singlenode=true;;
           --acceptance-reindex-concurrent|-arc) run_all_tests=false; run_acceptance_reindex_concurrent=true;;
           --acceptance-reindex-mt|-armt) run_all_tests=false; run_acceptance_reindex_mt=true;;
           --acceptance-reindex-backup|-arb) run_all_tests=false; run_acceptance_reindex_backup=true;;
           --acceptance-drop-vector-index|-advi) run_all_tests=false; run_acceptance_drop_vector_index=true;;
-          --acceptance-drop-vector-index-cluster-group1|-advic1) run_all_tests=false; run_acceptance_drop_vector_index_cluster_group1=true;;
-          --acceptance-drop-vector-index-cluster-group2|-advic2) run_all_tests=false; run_acceptance_drop_vector_index_cluster_group2=true;;
-          --acceptance-drop-vector-index-restart-cluster|-advirc) run_all_tests=false; run_acceptance_drop_vector_index_restart_cluster=true;;
-          --acceptance-drop-vector-index-rolling-restart|-advirr) run_all_tests=false; run_acceptance_drop_vector_index_rolling_restart=true;;
-          --acceptance-drop-vector-index-async-indexing-group1|-advia1) run_all_tests=false; run_acceptance_drop_vector_index_async_indexing_group1=true;;
-          --acceptance-drop-vector-index-async-indexing-group2|-advia2) run_all_tests=false; run_acceptance_drop_vector_index_async_indexing_group2=true;;
+          --acceptance-drop-vector-index-cluster|-advic) run_all_tests=false; run_acceptance_drop_vector_index_cluster=true;;
+          --acceptance-drop-vector-index-async-indexing|-advia) run_all_tests=false; run_acceptance_drop_vector_index_async_indexing=true;;
+          --acceptance-drop-vector-index-restarts|-advir) run_all_tests=false; run_acceptance_drop_vector_index_restarts=true;;
           --acceptance-backups|-ab) run_all_tests=false; run_acceptance_backups=true;;
           --acceptance-backup-dedupe|-abd) run_all_tests=false; run_acceptance_backup_dedupe=true;;
           --acceptance-backup-dedupe-cross-version|-abdcv) run_all_tests=false; run_acceptance_backup_dedupe_cross_version=true;;
           --acceptance-backup-dedupe-incremental|-abdi) run_all_tests=false; run_acceptance_backup_dedupe_incremental=true;;
           --acceptance-backup-dedupe-misc|-abdm) run_all_tests=false; run_acceptance_backup_dedupe_misc=true;;
           --acceptance-self-recovery|-asr) run_all_tests=false; run_acceptance_self_recovery=true;;
-          --acceptance-self-recovery-lazy|-asrl) run_all_tests=false; run_acceptance_self_recovery_lazy=true;;
-          --acceptance-self-recovery-intact|-asri) run_all_tests=false; run_acceptance_self_recovery_intact=true;;
           --acceptance-backup-crafted-archive|-abca) run_all_tests=false; run_acceptance_backup_crafted_archive=true;;
           --benchmark-only|-b) run_all_tests=false; run_benchmark=true;;
           --cleanup) run_all_tests=false; run_cleanup=true;;
@@ -172,6 +168,8 @@ function main() {
               "--integration-vector-package-only | -ivpo"\
               "--integration-without-vector-package | -iwvp"\
               "--integration-slow-package-only | -ispo"\
+              "--integration-db-package-1 | -idp1"\
+              "--integration-db-package-2 | -idp2"\
               "--acceptance-only | -a"\
               "--acceptance-only-fast | -aof"\
               "--acceptance-only-fast-group-1 | -aof-g1"\
@@ -211,8 +209,7 @@ function main() {
               "--acceptance-reindex-multinode-scale | -arms"\
               "--acceptance-reindex-multinode-changetok | -armct"\
               "--acceptance-reindex-multinode-postops | -armpo"\
-              "--acceptance-reindex-singlenode-a | -arsa"\
-              "--acceptance-reindex-singlenode-b | -arsb"\
+              "--acceptance-reindex-singlenode | -ars"\
               "--acceptance-reindex-concurrent | -arc"\
               "--acceptance-reindex-mt | -armt"\
               "--acceptance-reindex-backup | -arb"\
@@ -222,8 +219,6 @@ function main() {
               "--acceptance-backup-dedupe-incremental | -abdi"\
               "--acceptance-backup-dedupe-misc | -abdm"\
               "--acceptance-self-recovery | -asr"\
-              "--acceptance-self-recovery-lazy | -asrl"\
-              "--acceptance-self-recovery-intact | -asri"\
               "--acceptance-backup-crafted-archive | -abca"\
               "--only-acceptance-{packageName}"
               "--only-module-{moduleName}"
@@ -295,7 +290,9 @@ function main() {
       fi
     fi
 
-    if $run_acceptance_only_authz || $run_acceptance_only_python || $run_acceptance_only_fast_group_3
+    if $run_acceptance_only_authz || $run_acceptance_only_fast_group_6 \
+      || $run_acceptance_go_client_only_fast_group_3 || $run_acceptance_go_client \
+      || $run_acceptance_tests || $run_all_tests
     then
       build_mockoidc_docker_image_for_tests
     fi
@@ -368,6 +365,23 @@ function main() {
     ./test/acceptance_with_python/run.sh namespaces
     ns_exit=$?
     set -e
+
+    # Stop first, so the logs also hold a panic during shutdown.
+    docker compose -f docker-compose-namespaces-test.yml stop || ns_exit=1
+
+    # Docker restarts a node that panics, so pytest can pass and --tail can miss the trace.
+    for node in weaviate-ns-1 weaviate-ns-2 weaviate-ns-3; do
+      if ! node_log=$(docker compose -f docker-compose-namespaces-test.yml logs --no-color --no-log-prefix "$node"); then
+        echo "python-namespaces: cannot read log of $node" >&2
+        ns_exit=1
+      elif grep -E -A 200 '^(panic|fatal error): ' <<<"$node_log"; then
+        echo "python-namespaces: $node panicked" >&2
+        ns_exit=1
+      fi
+    done
+    if [ $ns_exit -ne 0 ]; then
+      docker compose -f docker-compose-namespaces-test.yml logs --tail=200 || true
+    fi
 
     docker compose -f docker-compose-namespaces-test.yml down --remove-orphans || true
 
@@ -473,14 +487,9 @@ function main() {
     run_acceptance_reindex_multinode_postops
   fi
 
-  if $run_acceptance_reindex_singlenode_a; then
-    echo "running reindex singlenode acceptance tests — sub-shard A (everything except PropertyStateMigrationMatrix)"
-    run_acceptance_reindex_singlenode_a
-  fi
-
-  if $run_acceptance_reindex_singlenode_b; then
-    echo "running reindex singlenode acceptance tests — sub-shard B (PropertyStateMigrationMatrix + PostRestartFinalize)"
-    run_acceptance_reindex_singlenode_b
+  if $run_acceptance_reindex_singlenode; then
+    echo "running reindex singlenode acceptance tests"
+    run_acceptance_reindex_singlenode
   fi
 
   if $run_acceptance_reindex_concurrent; then
@@ -503,34 +512,19 @@ function main() {
     run_acceptance_drop_vector_index
   fi
 
-  if $run_acceptance_drop_vector_index_cluster_group1; then
-    echo "running drop-vector-index cluster group 1 acceptance tests"
-    run_acceptance_drop_vector_index_cluster_group1
+  if $run_acceptance_drop_vector_index_cluster; then
+    echo "running drop-vector-index cluster acceptance tests"
+    run_acceptance_drop_vector_index_cluster
   fi
 
-  if $run_acceptance_drop_vector_index_cluster_group2; then
-    echo "running drop-vector-index cluster group 2 acceptance tests"
-    run_acceptance_drop_vector_index_cluster_group2
+  if $run_acceptance_drop_vector_index_async_indexing; then
+    echo "running drop-vector-index async-indexing acceptance tests"
+    run_acceptance_drop_vector_index_async_indexing
   fi
 
-  if $run_acceptance_drop_vector_index_restart_cluster; then
-    echo "running drop-vector-index restart cluster acceptance tests"
-    run_acceptance_drop_vector_index_restart_cluster
-  fi
-
-  if $run_acceptance_drop_vector_index_rolling_restart; then
-    echo "running drop-vector-index rolling-restart acceptance tests"
-    run_acceptance_drop_vector_index_rolling_restart
-  fi
-
-  if $run_acceptance_drop_vector_index_async_indexing_group1; then
-    echo "running drop-vector-index async-indexing group 1 acceptance tests"
-    run_acceptance_drop_vector_index_async_indexing_group1
-  fi
-
-  if $run_acceptance_drop_vector_index_async_indexing_group2; then
-    echo "running drop-vector-index async-indexing group 2 acceptance tests"
-    run_acceptance_drop_vector_index_async_indexing_group2
+  if $run_acceptance_drop_vector_index_restarts; then
+    echo "running drop-vector-index restarts acceptance tests"
+    run_acceptance_drop_vector_index_restarts
   fi
 
   if $run_acceptance_backups; then
@@ -561,16 +555,6 @@ function main() {
   if $run_acceptance_self_recovery || $run_acceptance_tests || $run_all_tests; then
     echo "running self-recovery acceptance tests"
     run_acceptance_self_recovery
-  fi
-
-  if $run_acceptance_self_recovery_lazy || $run_acceptance_tests || $run_all_tests; then
-    echo "running self-recovery lazy-loading acceptance tests"
-    run_acceptance_self_recovery_lazy
-  fi
-
-  if $run_acceptance_self_recovery_intact || $run_acceptance_tests || $run_all_tests; then
-    echo "running self-recovery intact-node acceptance tests"
-    run_acceptance_self_recovery_intact
   fi
 
   if $run_acceptance_backup_crafted_archive; then
@@ -621,7 +605,7 @@ function run_unit_tests() {
     adapters)     packages=$(echo "$packages" | grep -E "/adapters/|$adapters_extra");;
     non-adapters) packages=$(echo "$packages" | grep -vE "/adapters/|$adapters_extra");;
   esac
-  go test -race -coverprofile=coverage-unit.txt -covermode=atomic -count 1 $packages | grep -v '\[no test files\]'
+  go test -race -count 1 $packages | grep -v '\[no test files\]'
 
   # Release binaries are built with -trimpath. The gse tokenizer used to find its
   # dictionaries through runtime.Caller, which only works untrimmed, so run its tests
@@ -643,6 +627,8 @@ function run_integration_tests() {
     ./test/integration/run.sh --include-slow --without-vector-pkg
   elif $run_integration_tests_only_slow_package; then
     ./test/integration/run.sh --include-slow --only-slow-pkg
+  elif [[ -n $integration_db_shard ]]; then
+    ./test/integration/run.sh --include-slow --only-db-pkg="$integration_db_shard"
   else
     ./test/integration/run.sh --include-slow
   fi
@@ -652,7 +638,8 @@ function run_acceptance_lsmkv() {
     echo "This test runs without the race detector because it asserts performance"
     cd 'test/acceptance_lsmkv'
     for pkg in $(go list ./...); do
-      if ! go test -timeout=15m -count 1 "$pkg"; then
+      # -v prints a passing test's logs, which hold the measured latencies
+      if ! go test -v -timeout=15m -count 1 "$pkg"; then
         echo "Test for $pkg failed" >&2
         return 1
       fi
@@ -816,7 +803,8 @@ function run_acceptance_licensed() {
 # Optional env vars (read by this function):
 #   AOF_GROUP_RUN  - if non-empty, passed as `-run "$AOF_GROUP_RUN"` to go test
 #   AOF_GROUP_SKIP - if non-empty, passed as `-skip "$AOF_GROUP_SKIP"` to go test
-# Use these to shard a heavy test package across multiple CI jobs.
+#   AOF_GROUP_PARALLEL - if non-empty, passed as `-parallel "$AOF_GROUP_PARALLEL"` to go test
+# Use AOF_GROUP_RUN and AOF_GROUP_SKIP to shard a heavy test package across multiple CI jobs.
 #
 # Stress tests automatically get different flags (no timeout, no race detector).
 # Returns 1 if any test fails, 0 if all succeed.
@@ -837,12 +825,18 @@ function run_aof_group() {
     echo "  -timeout: $group_timeout"
   fi
 
+  # The ${extra_flags[@]+...} below is for the bash 3.2 that macOS ships, which
+  # reports an empty array as unbound under set -u.
   local -a extra_flags=()
   if [[ -n "${AOF_GROUP_RUN:-}" ]]; then
     extra_flags+=(-run "$AOF_GROUP_RUN")
   fi
   if [[ -n "${AOF_GROUP_SKIP:-}" ]]; then
     extra_flags+=(-skip "$AOF_GROUP_SKIP")
+  fi
+  if [[ -n "${AOF_GROUP_PARALLEL:-}" ]]; then
+    echo "  -parallel: $AOF_GROUP_PARALLEL"
+    extra_flags+=(-parallel "$AOF_GROUP_PARALLEL")
   fi
 
   local testFailed=0
@@ -852,12 +846,12 @@ function run_aof_group() {
 
       # Stress tests need different test configuration (no timeout, no race detector)
       if [[ "$pkg" == "test/acceptance/stress_tests" ]]; then
-        if ! go test -count 1 "${extra_flags[@]}" "$pkg"; then
+        if ! go test -count 1 ${extra_flags[@]+"${extra_flags[@]}"} "$pkg"; then
           echo "Test for $pkg failed" >&2
           testFailed=1
         fi
       else
-        if ! go test -count 1 -timeout="$group_timeout" -race "${extra_flags[@]}" "$pkg"; then
+        if ! go test -count 1 -timeout="$group_timeout" -race ${extra_flags[@]+"${extra_flags[@]}"} "$pkg"; then
           echo "Test for $pkg failed" >&2
           testFailed=1
         fi
@@ -1173,44 +1167,13 @@ function run_acceptance_reindex_multinode_rm() {
     run_aof_group "reindex-multinode-rm" test/acceptance/reindex_multinode
 }
 
-function run_acceptance_reindex_singlenode_a() {
+function run_acceptance_reindex_singlenode() {
   build_weaviate_test_image
-  echo_green "acceptance — reindex-singlenode-a (everything except PropertyStateMigrationMatrix)"
-  # Profiled locally on M4 (race detector on): TestSingleNode_ReindexSuite
-  # totals 265s, dominated by /PropertyStateMigrationMatrix at 128s
-  # (~half the suite). Isolating PSMM to -singlenode-b gives this
-  # sub-shard ~137s of suite work + the 5 standalone Test* funcs
-  # (TestCancelThenRetry, TestRestartDuringSwap,
-  # TestSingleNode_FinishedStatusRaceWithSchemaFlag,
-  # TestTornResume_StandaloneSmoke,
-  # TestRebuiltIndexSurvivesShardLoadsWhileTheIndexIsOff), totalling
-  # ~3 min local → ~7-8 min CI.
-  #
-  # The -skip filter operates at the level of the subtest path: only
-  # TestSingleNode_ReindexSuite/PropertyStateMigrationMatrix is skipped;
-  # PostRestartFinalize still runs at the end of the suite here and
-  # asserts against shardInfos populated by every non-PSMM subtest.
-  AOF_GROUP_SKIP='^TestSingleNode_ReindexSuite$/^PropertyStateMigrationMatrix$' \
-    run_aof_group "reindex-singlenode-a" test/acceptance/reindex_singlenode
-}
-
-function run_acceptance_reindex_singlenode_b() {
-  build_weaviate_test_image
-  echo_green "acceptance — reindex-singlenode-b (PropertyStateMigrationMatrix only)"
-  # The PSMM subtest alone takes 128s locally (~5 min CI). PostRestartFinalize
-  # is deliberately NOT included here: that subtest hard-codes 6 post-restart
-  # asserters (testBlockmaxPostRestart, testChangeTokenizationPostRestart, …)
-  # which assume the corresponding migration subtest already ran on the same
-  # container and populated its collection. In shard-b only PSMM has run, so
-  # those collections don't exist on this fresh cluster — the first
-  # post-restart asserter (change_tokenization_test.go:178 / RetokenizeTest)
-  # gets a graphql 422 and the whole subtest fails. PostRestartFinalize is
-  # therefore covered exclusively by shard-a, where all 19 other subtests
-  # run first and populate the expected collections. PSMM is itself
-  # finalize-aware (the FINALIZING-window matrix it asserts is in-flight,
-  # not post-restart) so no coverage is lost for PSMM specifically.
-  AOF_GROUP_RUN='^TestSingleNode_ReindexSuite$/^PropertyStateMigrationMatrix$' \
-    run_aof_group "reindex-singlenode-b" test/acceptance/reindex_singlenode
+  echo_green "acceptance — reindex-singlenode"
+  # The tests take 5 to 8 minutes in CI, and the whole job 9 to 12.
+  # PostRestartFinalize checks what the suite's first six subtests create. A
+  # filter that skips one of those makes it fail or check less.
+  run_aof_group "reindex-singlenode" test/acceptance/reindex_singlenode
 }
 
 function run_acceptance_reindex_concurrent() {
@@ -1257,70 +1220,42 @@ function run_acceptance_reindex_backup() {
 }
 function run_acceptance_self_recovery() {
   build_weaviate_test_image
-  AOF_GROUP_SKIP='^TestSelfRecoveryLazy|^TestSelfRecoveryIntact' \
+  AOF_GROUP_TIMEOUT=40m \
     run_aof_group "self-recovery" test/acceptance/selfrecovery
 }
 
-function run_acceptance_self_recovery_lazy() {
-  build_weaviate_test_image
-  AOF_GROUP_RUN='^TestSelfRecoveryLazy' AOF_GROUP_TIMEOUT=40m \
-    run_aof_group "self-recovery-lazy" test/acceptance/selfrecovery
-}
 
-function run_acceptance_self_recovery_intact() {
-  build_weaviate_test_image
-  AOF_GROUP_RUN='^TestSelfRecoveryIntact' AOF_GROUP_TIMEOUT=30m \
-    run_aof_group "self-recovery-intact" test/acceptance/selfrecovery
-}
-
+# DROP_VECTOR_INDEX_PARALLEL is the number of cases in the largest
+# drop-vector-index group. The cases mostly wait, and go test would otherwise
+# run only one per CPU at a time.
+DROP_VECTOR_INDEX_PARALLEL=16
 
 function run_acceptance_drop_vector_index() {
   build_weaviate_test_image
   echo_green "acceptance — drop-vector-index"
-  run_aof_group "drop-vector-index" \
+  AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" run_aof_group "drop-vector-index" \
     test/acceptance/drop_vector_index
 }
 
-function run_acceptance_drop_vector_index_cluster_group1() {
+function run_acceptance_drop_vector_index_cluster() {
   build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-cluster-group1"
-  AOF_GROUP_RUN='^TestDropVectorIndex_Cluster_Group1$' \
-    run_aof_group "drop-vector-index-cluster-group1" test/acceptance/drop_vector_index
+  echo_green "acceptance — drop-vector-index-cluster"
+  AOF_GROUP_RUN='^TestDropVectorIndex_Cluster_Group[12]$' AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" \
+    run_aof_group "drop-vector-index-cluster" test/acceptance/drop_vector_index
 }
 
-function run_acceptance_drop_vector_index_cluster_group2() {
+function run_acceptance_drop_vector_index_async_indexing() {
   build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-cluster-group2"
-  AOF_GROUP_RUN='^TestDropVectorIndex_Cluster_Group2$' \
-    run_aof_group "drop-vector-index-cluster-group2" test/acceptance/drop_vector_index
+  echo_green "acceptance — drop-vector-index-async-indexing"
+  AOF_GROUP_RUN='^TestDropVectorIndex_AsyncIndexing_Group[12]$' AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" \
+    run_aof_group "drop-vector-index-async-indexing" test/acceptance/drop_vector_index
 }
 
-function run_acceptance_drop_vector_index_restart_cluster() {
+function run_acceptance_drop_vector_index_restarts() {
   build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-restart-cluster"
-  AOF_GROUP_RUN='^TestDropVectorIndex_Restart_Cluster$' \
-    run_aof_group "drop-vector-index-restart-cluster" test/acceptance/drop_vector_index
-}
-
-function run_acceptance_drop_vector_index_async_indexing_group1() {
-  build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-async-indexing-group1"
-  AOF_GROUP_RUN='^TestDropVectorIndex_AsyncIndexing_Group1$' \
-    run_aof_group "drop-vector-index-async-indexing-group1" test/acceptance/drop_vector_index
-}
-
-function run_acceptance_drop_vector_index_async_indexing_group2() {
-  build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-async-indexing-group2"
-  AOF_GROUP_RUN='^TestDropVectorIndex_AsyncIndexing_Group2$' \
-    run_aof_group "drop-vector-index-async-indexing-group2" test/acceptance/drop_vector_index
-}
-
-function run_acceptance_drop_vector_index_rolling_restart() {
-  build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-rolling-restart"
-  AOF_GROUP_RUN='^TestDropVectorIndex_RollingRestart_Cluster$' \
-    run_aof_group "drop-vector-index-rolling-restart" test/acceptance/drop_vector_index
+  echo_green "acceptance — drop-vector-index-restarts"
+  AOF_GROUP_RUN='^TestDropVectorIndex_(Restart|RollingRestart)_Cluster$' \
+    run_aof_group "drop-vector-index-restarts" test/acceptance/drop_vector_index
 }
 
 function run_acceptance_backups() {

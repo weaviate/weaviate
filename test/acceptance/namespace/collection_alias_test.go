@@ -66,8 +66,8 @@ func TestNamespaces_CollectionAndAlias(t *testing.T) {
 	ns2 := uniqueNS()
 	upperNS := func(ns string) string { return strings.ToUpper(ns[:1]) + ns[1:] }
 
-	helper.CreateNamespace(t, ns1, adminKey)
-	helper.CreateNamespace(t, ns2, adminKey)
+	createNamespace(t, ns1)
+	createNamespace(t, ns2)
 	defer helper.DeleteNamespace(t, ns1, adminKey)
 	defer helper.DeleteNamespace(t, ns2, adminKey)
 

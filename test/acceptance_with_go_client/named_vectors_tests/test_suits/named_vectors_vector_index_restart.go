@@ -267,6 +267,15 @@ func testCompresseVectorTypesRestart(compose *docker.DockerCompose) func(t *test
 			err = client.Schema().ClassUpdater().WithClass(class).Do(ctx)
 			require.NoError(t, err)
 			time.Sleep(1 * time.Second)
+
+			// PQ creates the same vectors_compressed folder, so only the stored config shows that SQ is on.
+			updated, err := client.Schema().ClassGetter().WithClassName(className).Do(ctx)
+			require.NoError(t, err)
+			indexConfig, ok := updated.VectorConfig["hnsw_sq"].VectorIndexConfig.(map[string]any)
+			require.True(t, ok)
+			sqConfig, ok := indexConfig["sq"].(map[string]any)
+			require.True(t, ok)
+			require.Equal(t, true, sqConfig["enabled"])
 		})
 
 		t.Run("query all target vectors after quantization enabled", func(t *testing.T) {

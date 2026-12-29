@@ -82,14 +82,13 @@ type fakeGRPCReplicationServer struct {
 	compareDigestsResp    *pb.CompareDigestsResponse
 	compareDigestsHandler func(*pb.CompareDigestsRequest) (*pb.CompareDigestsResponse, error)
 	compareDigestsCalls   atomic.Int32
-	digestsInRangeResp    *pb.DigestObjectsInRangeResponse
 	lastCompareDigestsReq atomic.Pointer[pb.CompareDigestsRequest]
-	lastDigestsInRangeReq atomic.Pointer[pb.DigestObjectsInRangeRequest]
 
 	// readSchemaVersion holds the schema_version of the last FetchObject, FetchObjects and DigestObjects.
 	readSchemaVersion atomic.Uint64
 
-	countObjectsErr error
+	countObjectsErr   error
+	countObjectsCalls atomic.Int32
 
 	compareRootsMultiErr     error
 	compareRootsMultiHandler func(*pb.CompareHashTreeRootsMultiRequest) (*pb.CompareHashTreeRootsMultiResponse, error)
@@ -167,14 +166,6 @@ func (f *fakeGRPCReplicationServer) CompareHashTreeRootsMulti(_ context.Context,
 		return nil, f.compareRootsMultiErr
 	}
 	return &pb.CompareHashTreeRootsMultiResponse{}, nil
-}
-
-func (f *fakeGRPCReplicationServer) DigestObjectsInRange(_ context.Context, req *pb.DigestObjectsInRangeRequest) (*pb.DigestObjectsInRangeResponse, error) {
-	f.lastDigestsInRangeReq.Store(req)
-	if f.digestsInRangeResp != nil {
-		return f.digestsInRangeResp, nil
-	}
-	return &pb.DigestObjectsInRangeResponse{}, nil
 }
 
 func (f *fakeGRPCReplicationServer) PutObject(_ context.Context, req *pb.PutObjectRequest) (*pb.PutObjectResponse, error) {
@@ -301,6 +292,7 @@ func (f *fakeGRPCReplicationServer) DigestObjects(_ context.Context, req *pb.Dig
 }
 
 func (f *fakeGRPCReplicationServer) CountObjects(context.Context, *pb.CountObjectsRequest) (*pb.CountObjectsResponse, error) {
+	f.countObjectsCalls.Add(1)
 	if f.countObjectsErr != nil {
 		return nil, f.countObjectsErr
 	}
@@ -1332,71 +1324,6 @@ func TestGRPCReplicationCompareDigestsEncoding(t *testing.T) {
 	})
 }
 
-func TestGRPCReplicationDigestObjectsInRangeEncoding(t *testing.T) {
-	initial := strfmt.UUID("00000000-0000-0000-0000-000000000001")
-	final := strfmt.UUID("00000000-0000-0000-0000-0000000000ff")
-	digests := []types.RepairDigest{
-		{ID: uuid.MustParse("00000000-0000-0000-0000-000000000005"), UpdateTime: 5, Deleted: true},
-	}
-
-	t.Run("PackedRoundTrip", func(t *testing.T) {
-		fake := newFakeGRPCReplicationServer(t)
-		fake.digestsInRangeResp = &pb.DigestObjectsInRangeResponse{
-			DigestsPacked: replica.RepairDigestsToBinary(digests),
-			Encoding:      replica.RepairDigestsEncodingPacked,
-		}
-		client, cleanup := setupGRPCTestServer(t, fake)
-		defer cleanup()
-
-		resp, err := client.DigestObjectsInRange(context.Background(), "passthrough:bufnet", "C1", "S1", initial, final, 10, 0)
-		require.NoError(t, err)
-		require.Equal(t, digests, resp)
-
-		req := fake.lastDigestsInRangeReq.Load()
-		require.NotNil(t, req)
-		assert.Equal(t, replica.RepairDigestsEncodingPacked, req.GetAcceptEncoding())
-	})
-
-	t.Run("LegacyDigestsDecoded", func(t *testing.T) {
-		fake := newFakeGRPCReplicationServer(t)
-		fake.digestsInRangeResp = &pb.DigestObjectsInRangeResponse{
-			Digests: []*pb.RepairResponse{{Id: digests[0].ID.String(), UpdateTime: 5, Deleted: true}},
-		}
-		client, cleanup := setupGRPCTestServer(t, fake)
-		defer cleanup()
-
-		resp, err := client.DigestObjectsInRange(context.Background(), "passthrough:bufnet", "C1", "S1", initial, final, 10, 0)
-		require.NoError(t, err)
-		require.Equal(t, digests, resp)
-	})
-
-	t.Run("OversizedPackedRejected", func(t *testing.T) {
-		fake := newFakeGRPCReplicationServer(t)
-		fake.digestsInRangeResp = &pb.DigestObjectsInRangeResponse{
-			DigestsPacked: make([]byte, 2*replica.CompareDigestsRecordLength),
-			Encoding:      replica.RepairDigestsEncodingPacked,
-		}
-		client, cleanup := setupGRPCTestServer(t, fake)
-		defer cleanup()
-
-		_, err := client.DigestObjectsInRange(context.Background(), "passthrough:bufnet", "C1", "S1", initial, final, 1, 0)
-		require.ErrorContains(t, err, "exceeds")
-	})
-
-	t.Run("UnknownEncodingRejected", func(t *testing.T) {
-		fake := newFakeGRPCReplicationServer(t)
-		fake.digestsInRangeResp = &pb.DigestObjectsInRangeResponse{
-			DigestsPacked: replica.RepairDigestsToBinary(digests),
-			Encoding:      replica.RepairDigestsEncodingPacked + 1,
-		}
-		client, cleanup := setupGRPCTestServer(t, fake)
-		defer cleanup()
-
-		_, err := client.DigestObjectsInRange(context.Background(), "passthrough:bufnet", "C1", "S1", initial, final, 10, 0)
-		require.ErrorContains(t, err, "unsupported digests encoding")
-	})
-}
-
 // TestGRPCReplicaReadsCarryTheSchemaVersion checks each replica read puts the
 // coordinator's class version on the wire, as writes do.
 func TestGRPCReplicaReadsCarryTheSchemaVersion(t *testing.T) {
@@ -1426,11 +1353,6 @@ func TestGRPCReplicaReadsCarryTheSchemaVersion(t *testing.T) {
 			name: "DigestObjects",
 			read: func(v uint64) { _, _ = client.DigestObjects(ctx, host, "C1", "S1", []strfmt.UUID{UUID1}, 0, v) },
 			sent: fake.readSchemaVersion.Load,
-		},
-		{
-			name: "DigestObjectsInRange",
-			read: func(v uint64) { _, _ = client.DigestObjectsInRange(ctx, host, "C1", "S1", UUID1, UUID2, 10, v) },
-			sent: func() uint64 { return fake.lastDigestsInRangeReq.Load().GetSchemaVersion() },
 		},
 	}
 	for _, tc := range cases {

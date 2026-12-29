@@ -1449,6 +1449,31 @@ func segmentExistsWithID(id string, files map[string]int64) (bool, string) {
 	return false, ""
 }
 
+// InterruptedCompactions returns the merged .tmp segments among a bucket
+// directory's entries that hold the only copy of their left segment, because a
+// switch stopped midway. The next load adopts them, so a copy of the bucket must
+// keep them. Next to its left segment a merged .tmp is a leftover to skip.
+func InterruptedCompactions(entries []os.DirEntry) map[string]bool {
+	files := make(map[string]int64, len(entries))
+	for _, entry := range entries {
+		files[entry.Name()] = 0
+	}
+	held := map[string]bool{}
+	for name := range files {
+		if !strings.HasPrefix(name, "segment-") || !strings.HasSuffix(name, ".db.tmp") {
+			continue
+		}
+		ids := strings.Split(segmentID(name), "_")
+		if len(ids) != 2 {
+			continue
+		}
+		if leftFound, _ := segmentExistsWithID(ids[0], files); !leftFound {
+			held[name] = true
+		}
+	}
+	return held
+}
+
 func (sg *SegmentGroup) compactOrCleanup(shouldAbort cyclemanager.ShouldAbortCallback) bool {
 	sg.monitorSegments()
 

@@ -14,11 +14,7 @@ package db
 import (
 	"context"
 	"fmt"
-	"io"
 	"maps"
-	"os"
-	"path"
-	"path/filepath"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -204,14 +200,6 @@ func (db *DB) DigestObjects(ctx context.Context, className, shardName string, id
 		return nil, pr.FirstError()
 	}
 	return index.DigestObjects(ctx, shardName, ids)
-}
-
-func (db *DB) DigestObjectsInRange(ctx context.Context, className, shardName string, initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64) (result []types.RepairDigest, err error) {
-	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
-	if pr != nil {
-		return nil, pr.FirstError()
-	}
-	return index.DigestObjectsInRange(ctx, shardName, initialUUID, finalUUID, limit)
 }
 
 func (db *DB) CompareDigests(ctx context.Context, className, shardName string, digests []types.RepairDigest) ([]types.RepairDigest, error) {
@@ -484,59 +472,6 @@ func (i *Index) AbortReplication(ctx context.Context, shard, requestID string) a
 	return localShard.abortReplication(ctx, requestID)
 }
 
-func (i *Index) IncomingFilePutter(ctx context.Context, shardName,
-	filePath string,
-) (io.WriteCloser, error) {
-	ctx = withBackgroundShardAccess(ctx)
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
-		return nil, fmt.Errorf("incoming file putter get shard %s err: %w", shardName, err)
-	}
-	defer release()
-
-	if shard == nil {
-		return nil, fmt.Errorf("incoming file putter get shard %s: shard not found", shardName)
-	}
-
-	return shard.filePutter(ctx, filePath)
-}
-
-func (i *Index) IncomingCreateShard(ctx context.Context, className string, shardName string) error {
-	if err := i.initLocalShard(ctx, shardName); err != nil {
-		return fmt.Errorf("incoming create shard: %w", err)
-	}
-	return nil
-}
-
-func (i *Index) IncomingReinitShard(ctx context.Context, shardName string) error {
-	err := func() error {
-		i.closeLock.Lock()
-		defer i.closeLock.Unlock()
-
-		if i.closed {
-			return errAlreadyShutdown
-		}
-
-		i.shardCreateLocks.Lock(shardName)
-		defer i.shardCreateLocks.Unlock(shardName)
-
-		shard, ok := i.shards.LoadAndDelete(shardName)
-		if ok {
-			if _, err := shutdownOrRestoreShard(ctx, i, shardName, shard); err != nil &&
-				!errors.Is(err, errAlreadyShutdown) {
-				return err
-			}
-		}
-
-		return nil
-	}()
-	if err != nil {
-		return err
-	}
-
-	return i.initLocalShard(ctx, shardName)
-}
-
 func (i *Index) IncomingStartChangeCapture(ctx context.Context, shardName, opID string) error {
 	const action = "incoming start change capture"
 	loaded, err := i.withShardForChangeLog(ctx, shardName, true, func(shard shardChangeLogger) error {
@@ -690,87 +625,6 @@ func (i *Index) IncomingStopChangeCapture(ctx context.Context, shardName, opID s
 		}).Debug("no loaded shard to stop change capture on")
 	}
 	return nil
-}
-
-// IncomingAddAsyncReplicationTargetNode adds the given target node override for async replication.
-// If the target node override already exists with a different upper time bound, the existing
-// override will use the maximum upper time bound between the two. Async replication will be
-// started if it's not already running.
-func (i *Index) IncomingAddAsyncReplicationTargetNode(
-	ctx context.Context,
-	shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-) error {
-	ctx = withBackgroundShardAccess(ctx)
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
-		return fmt.Errorf("incoming add async replication get shard %s err: %w", shardName, err)
-	}
-	defer release()
-	if shard == nil {
-		return fmt.Errorf("incoming add async replication get shard %s: shard not found", shardName)
-	}
-
-	return shard.addTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-// IncomingRemoveAsyncReplicationTargetNode removes the given target node override for async
-// replication. The removal is a no-op if the target node override does not exist
-// or if the upper time bound of the given target node override is less than the existing
-// override's upper time bound. If there are no target node overrides left, async replication
-// will be reset to it's default configuration.
-func (i *Index) IncomingRemoveAsyncReplicationTargetNode(ctx context.Context,
-	shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-) error {
-	ctx = withBackgroundShardAccess(ctx)
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
-		return fmt.Errorf("incoming remove async replication get shard %s err: %w", shardName, err)
-	}
-	defer release()
-	if shard == nil {
-		return fmt.Errorf("incoming remove async replication get shard %s: shard not found", shardName)
-	}
-
-	return shard.removeTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-// IncomingAllRemoveAsyncReplicationTargetNodes removes all target node overrides for async
-// replication. Async replication will be reset to it's default configuration.
-func (i *Index) IncomingRemoveAllAsyncReplicationTargetNodes(ctx context.Context,
-	shardName string,
-) error {
-	ctx = withBackgroundShardAccess(ctx)
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
-		return fmt.Errorf("incoming remove all async replication get shard %s err: %w", shardName, err)
-	}
-	defer release()
-	if shard == nil {
-		return fmt.Errorf("incoming remove all async replication get shard %s: shard not found", shardName)
-	}
-
-	return shard.removeAllTargetNodeOverrides(ctx)
-}
-
-func (s *Shard) filePutter(ctx context.Context,
-	filePath string,
-) (io.WriteCloser, error) {
-	// TODO: validate file prefix to rule out that we're accidentally writing
-	// into another shard
-	finalPath := filepath.Join(s.Index().Config.RootPath, filePath)
-	dir := path.Dir(finalPath)
-	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
-		return nil, fmt.Errorf("create parent folder for %s: %w", filePath, err)
-	}
-
-	f, err := os.Create(finalPath)
-	if err != nil {
-		return nil, fmt.Errorf("open file %q for writing: %w", filePath, err)
-	}
-
-	return f, nil
 }
 
 // OverwriteObjects if their state didn't change in the meantime
@@ -962,12 +816,6 @@ func (idx *Index) OverwriteObjects(ctx context.Context,
 	}
 
 	return result, nil
-}
-
-func (i *Index) IncomingOverwriteObjects(ctx context.Context,
-	shardName string, vobjects []*objects.VObject,
-) ([]types.RepairResponse, error) {
-	return i.OverwriteObjects(ctx, shardName, vobjects)
 }
 
 // ChangeLogReplayEntry is the decoded form of a single changelog frame for
@@ -1169,34 +1017,6 @@ func (i *Index) DigestObjects(ctx context.Context,
 	return objs, nil
 }
 
-func (i *Index) IncomingDigestObjects(ctx context.Context,
-	shardName string, ids []strfmt.UUID,
-) (result []types.RepairResponse, err error) {
-	return i.DigestObjects(ctx, shardName, ids)
-}
-
-func (i *Index) DigestObjectsInRange(ctx context.Context,
-	shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
-) (result []types.RepairDigest, err error) {
-	// Never load from async replication; empty success for unloaded would invite full propagation.
-	shard, release, err := i.getLoadedShard(shardName)
-	if err != nil {
-		return nil, fmt.Errorf("%w: shard %q", err, shardName)
-	}
-	defer release()
-	if shard == nil {
-		return nil, fmt.Errorf("%w: shard %q not loaded on this node", errAsyncReplicationNotActive, shardName)
-	}
-
-	return shard.ObjectDigestsInRange(ctx, initialUUID, finalUUID, limit)
-}
-
-func (i *Index) IncomingDigestObjectsInRange(ctx context.Context,
-	shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
-) (result []types.RepairDigest, err error) {
-	return i.DigestObjectsInRange(ctx, shardName, initialUUID, finalUUID, limit)
-}
-
 func (i *Index) CompareDigests(ctx context.Context,
 	shardName string, sourceDigests []types.RepairDigest,
 ) ([]types.RepairDigest, error) {
@@ -1227,12 +1047,6 @@ func (i *Index) HashTreeLevel(ctx context.Context,
 	}
 
 	return shard.HashTreeLevel(ctx, level, discriminant)
-}
-
-func (i *Index) IncomingHashTreeLevel(ctx context.Context,
-	shardName string, level int, discriminant *hashtree.Bitset,
-) (digests []hashtree.Digest, err error) {
-	return i.HashTreeLevel(ctx, shardName, level, discriminant)
 }
 
 // CompareHashTreeRoots: differing, not-ready, or erroring shards diverge (source descends); unloaded ones are omitted without loading.

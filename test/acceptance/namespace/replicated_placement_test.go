@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/client/namespaces"
+	"github.com/weaviate/weaviate/client/objects"
 	"github.com/weaviate/weaviate/client/replication"
 	"github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/cluster/router/types"
@@ -66,16 +67,53 @@ func TestNamespaces_ReplicatedPlacement(t *testing.T) {
 	}, userKey)
 	t.Cleanup(func() { helper.DeleteClassAuth(t, ns+":Movies", adminKey) })
 
-	t.Run("an RF=3 class has one shard on every home node", func(t *testing.T) {
+	t.Run("an RF=3 class has a shard per home node, each on every home node", func(t *testing.T) {
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			owners, ok := shardOwners(t, c, ns+":Movies", adminKey)
-			if !ok || !assert.Len(c, owners, 1, "expected one shard, got %v", owners) {
+			if !ok || !assert.Len(c, owners, len(homeNodes), "expected a shard per home node, got %v", owners) {
 				return
 			}
 			for _, nodes := range owners {
 				assert.ElementsMatch(c, homeNodes, nodes)
 			}
-		}, 30*time.Second, 500*time.Millisecond, "the RF=3 shard never sat on all three home nodes")
+		}, 30*time.Second, 500*time.Millisecond, "the RF=3 class never had a shard per home node on all three")
+	})
+
+	t.Run("an RF=1 class with desiredCount 3 puts one shard on each home node", func(t *testing.T) {
+		helper.CreateClassAuth(t, &models.Class{
+			Class:             "Shows",
+			Properties:        []*models.Property{{Name: "title", DataType: []string{"text"}}},
+			ReplicationConfig: &models.ReplicationConfig{Factor: 1},
+			ShardingConfig:    map[string]any{"desiredCount": 3},
+		}, userKey)
+		t.Cleanup(func() { helper.DeleteClassAuth(t, ns+":Shows", adminKey) })
+
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			owners, ok := shardOwners(t, c, ns+":Shows", adminKey)
+			if !ok || !assert.Len(c, owners, 3, "expected three shards, got %v", owners) {
+				return
+			}
+			var placed []string
+			for _, nodes := range owners {
+				placed = append(placed, nodes...)
+			}
+			assert.ElementsMatch(c, homeNodes, placed)
+		}, 30*time.Second, 500*time.Millisecond, "the three shards never sat one on each home node")
+
+		written := seedObjects(t, "Shows", userKey, 30)
+		c := helper.NewClient(t, uriForNode(t, homeNodes[1]))
+		helper.WaitForClassVia(t, c, "Shows", userKey)
+		class, limit := "Shows", int64(100)
+		resp, err := c.Objects.ObjectsList(
+			objects.NewObjectsListParams().WithClass(&class).WithLimit(&limit),
+			helper.CreateAuth(userKey),
+		)
+		require.NoError(t, err)
+		listed := make([]strfmt.UUID, 0, len(resp.Payload.Objects))
+		for _, obj := range resp.Payload.Objects {
+			listed = append(listed, obj.ID)
+		}
+		assert.ElementsMatch(t, written, listed)
 	})
 
 	t.Run("an object written at ALL reads back at ONE from each node", func(t *testing.T) {
@@ -85,7 +123,7 @@ func TestNamespaces_ReplicatedPlacement(t *testing.T) {
 		for _, node := range homeNodes {
 			c := helper.NewClient(t, uriForNode(t, node))
 			helper.WaitForClassVia(t, c, "Movies", userKey)
-			_, err := helper.GetObjectVia(t, c, "Movies", id, types.ConsistencyLevelOne, userKey)
+			_, err := helper.GetObjectVia(t, c, "Movies", "", id, types.ConsistencyLevelOne, userKey)
 			require.NoError(t, err, "object missing on %s", node)
 		}
 	})
@@ -160,6 +198,94 @@ func TestNamespaces_ReplicatedPlacement(t *testing.T) {
 				assert.NotEqual(t, source, added, tenant)
 			}
 			assert.Empty(t, actions.RemoveNodes, tenant)
+		}
+	})
+}
+
+// classShard is one shard of a class, with the tenant it holds where the
+// class has tenants.
+type classShard struct{ class, tenant, shard string }
+
+// newRF2Shards creates in ns an RF=2 class and an RF=2 class with one HOT
+// tenant, each with a title property, and returns their two shards. Its cleanup
+// asserts nothing, so a test may delete the classes with their namespace.
+func newRF2Shards(t *testing.T, ns, userKey string) []classShard {
+	t.Helper()
+
+	const singleClass, multiClass, tenant = "Docs", "Books", "warm"
+	for _, class := range []*models.Class{searchableClass(singleClass), mtClass(multiClass)} {
+		class.ReplicationConfig = &models.ReplicationConfig{Factor: 2}
+		helper.CreateClassAuth(t, class, userKey)
+		t.Cleanup(func() { helper.DeleteClassWithoutAssert(t, ns+":"+class.Class, adminKey) })
+	}
+	helper.CreateTenantsAuth(t, multiClass, []*models.Tenant{{Name: tenant}}, userKey)
+	return []classShard{
+		{class: singleClass, shard: requireShardCountEventually(t, ns+":"+singleClass, 1)[0]},
+		{class: multiClass, tenant: tenant, shard: tenant},
+	}
+}
+
+// writeAtAllEventually writes an object to tg at ALL, retrying while a replica
+// cannot acknowledge, and returns its id. The server picks the id, because the
+// existence check of a supplied one fails on a replica that a suspend closed.
+func writeAtAllEventually(t *testing.T, tg classShard, key string) strfmt.UUID {
+	t.Helper()
+
+	all := string(types.ConsistencyLevelAll)
+	params := objects.NewObjectsCreateParams().WithConsistencyLevel(&all).
+		WithBody(&models.Object{Class: tg.class, Tenant: tg.tenant})
+	var id strfmt.UUID
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		resp, err := helper.Client(t).Objects.ObjectsCreate(params, helper.CreateAuth(key))
+		if assert.NoError(c, err) {
+			id = resp.Payload.ID
+		}
+	}, movementTimeout, 500*time.Millisecond, "a write at ALL to %s %q never succeeded", tg.class, tg.shard)
+	return id
+}
+
+// requireReplicaServes waits until node lists the shard of tg and answers a read
+// of id at ONE. A read at ONE fails over to another replica only on an error, so
+// a node that lists the shard but lacks id answers 404.
+func requireReplicaServes(t *testing.T, ns, node string, tg classShard, id strfmt.UUID, key string) {
+	t.Helper()
+
+	client := helper.NewClient(t, uriForNode(t, node))
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		shard, _, err := shardOnNode(t, ns+":"+tg.class, tg.shard, node)
+		if !assert.NoError(c, err) || !assert.NotNil(c, shard, "%q lists no shard %q", node, tg.shard) {
+			return
+		}
+		_, err = helper.GetObjectVia(t, client, tg.class, tg.tenant, id, types.ConsistencyLevelOne, key)
+		assert.NoError(c, err)
+	}, movementTimeout, 500*time.Millisecond, "%q never served %s %q", node, tg.class, tg.shard)
+}
+
+// TestNamespaces_StoppedHomeNodeKeepsPlacement creates an RF=2 class and tenant
+// while one of its two home nodes is stopped. That node stays in the RAFT
+// configuration, so placement keeps it, and it serves both replicas once
+// restarted. Not parallel, because it stops a node.
+func TestNamespaces_StoppedHomeNodeKeepsPlacement(t *testing.T) {
+	homeNodes := []string{restartNodeName, docker.Weaviate0}
+	ns, userKey := newNamespaceOnNodes(t, homeNodes...)
+
+	var targets []classShard
+	withNodeStopped(t, restartNodeName, nil, func(t *testing.T) {
+		targets = newRF2Shards(t, ns, userKey)
+
+		t.Run("the stopped node keeps its place among the replicas", func(t *testing.T) {
+			for _, tg := range targets {
+				replicas, err := shardReplicas(t, ns+":"+tg.class, tg.shard)
+				require.NoError(t, err)
+				assert.ElementsMatch(t, homeNodes, replicas, "%s %q", tg.class, tg.shard)
+			}
+		})
+	})
+
+	t.Run("the restarted node serves both replicas", func(t *testing.T) {
+		for _, tg := range targets {
+			id := writeAtAllEventually(t, tg, userKey)
+			requireReplicaServes(t, ns, restartNodeName, tg, id, userKey)
 		}
 	})
 }

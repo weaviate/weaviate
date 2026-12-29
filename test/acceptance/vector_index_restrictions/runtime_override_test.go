@@ -51,7 +51,7 @@ func TestRuntimeOverride_AllowedVectorIndexTypes(t *testing.T) {
 	require.NoError(t, err, "failed to start container")
 	defer func() {
 		if err := compose.Terminate(context.Background()); err != nil {
-			t.Logf("failed to terminate testcontainer: %v", err)
+			t.Errorf("failed to terminate testcontainer: %v", err)
 		}
 	}()
 

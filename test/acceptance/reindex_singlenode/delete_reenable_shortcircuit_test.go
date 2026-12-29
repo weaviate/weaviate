@@ -60,17 +60,17 @@ func testDeleteThenReEnableShortCircuit(t *testing.T, restURI string) {
 
 	// 500 objects, every other one contains "fox". Need enough volume so
 	// each reindex iteration takes measurable time on a small dev box.
-	for i := 0; i < docCount; i++ {
+	objects := make([]map[string]interface{}, docCount)
+	for i := range objects {
 		var text string
 		if i%2 == 0 {
 			text = fmt.Sprintf("quick brown fox jumps over the lazy dog %d", i)
 		} else {
 			text = fmt.Sprintf("lorem ipsum dolor sit amet %d", i)
 		}
-		require.NoError(t, helper.CreateObject(t, &models.Object{
-			Class: class, Properties: map[string]interface{}{"body": text},
-		}), "object %d", i)
+		objects[i] = map[string]interface{}{"body": text}
 	}
+	reindexhelpers.ImportObjects(t, class, objects)
 
 	// Measure each cycle: enable→wait FINISHED→record duration→DELETE.
 	type cycleResult struct {

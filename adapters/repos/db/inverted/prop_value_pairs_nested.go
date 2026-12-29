@@ -394,12 +394,10 @@ func (pv *propValuePair) restrictByNestedIdx(ctx context.Context, s *Searcher, p
 	if len(pv.nested.arrayIndices) == 0 {
 		return positions, nil
 	}
-	// Release the current accumulator on any non-success exit (error or panic).
-	// The closure reads positions at call time, so it always releases the latest
-	// accumulator even after mergeBitmapsAndOrWithDenyList swaps it.
+	// Release the accumulator on an error; a panicking merge leaves it nil.
 	succeeded := false
 	defer func() {
-		if !succeeded {
+		if !succeeded && positions != nil {
 			positions.release()
 		}
 	}()
@@ -415,8 +413,11 @@ func (pv *propValuePair) restrictByNestedIdx(ctx context.Context, s *Searcher, p
 		if err != nil {
 			return nil, fmt.Errorf("nested [N] filter: read idx key for %q[%d]: %w", ai.RelPath, ai.Index, err)
 		}
-		dbmIdx := &docBitmap{docIDs: positionsIdx, release: release}
-		positions = mergeBitmapsAndOrWithDenyList(positions, dbmIdx, filters.OperatorAnd, mergeConc)
+		acc := positions
+		// TODO aliszka:sroar_panic_wait drop once sroar waits for its workers on a panic
+		positions = nil // a panicking merge leaves both operands to the GC
+		positions = mergeBitmapsAndOrWithDenyList(acc, &docBitmap{docIDs: positionsIdx, release: release},
+			filters.OperatorAnd, mergeConc)
 	}
 	succeeded = true
 	return positions, nil
@@ -511,7 +512,7 @@ func (pv *propValuePair) resolveMultiGroupDocIDLevelAnd(ctx context.Context, s *
 	}
 	succeeded := false
 	defer func() {
-		if !succeeded {
+		if !succeeded && dbm != nil {
 			dbm.release()
 		}
 	}()
@@ -521,7 +522,10 @@ func (pv *propValuePair) resolveMultiGroupDocIDLevelAnd(ctx context.Context, s *
 		if err != nil {
 			return nil, err
 		}
-		dbm = mergeBitmapsAndOrWithDenyList(dbm, groupDbm, filters.OperatorAnd, mergeConc)
+		acc := dbm
+		// TODO aliszka:sroar_panic_wait drop once sroar waits for its workers on a panic
+		dbm = nil // a panicking merge leaves both operands to the GC
+		dbm = mergeBitmapsAndOrWithDenyList(acc, groupDbm, filters.OperatorAnd, mergeConc)
 	}
 	succeeded = true
 	return dbm, nil

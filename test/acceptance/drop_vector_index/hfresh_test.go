@@ -117,7 +117,7 @@ func testHFreshLeavesNoFilesOnDisk(compose *docker.DockerCompose) func(*testing.
 		t.Run("drop the hfresh index and wait for completion", func(t *testing.T) {
 			dropTargetVector(t, className, dropped)
 			eventuallyTargetVectorRemoved(t, className, dropped)
-			waitForNoActiveDropTask(t)
+			waitForNoActiveDropTask(t, className)
 		})
 
 		t.Run("no directory of the dropped index survives", func(t *testing.T) {

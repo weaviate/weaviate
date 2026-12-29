@@ -694,9 +694,17 @@ func TestUploaderAllStopsDescriptorProducerOnFailure(t *testing.T) {
 	sourcePath := t.TempDir()
 	p := newUploadProbe(sourcePath, genClassDescriptions(t, sourcePath, names...)...)
 
+	// The upload fails only once the gated class is in flight. Failing earlier would
+	// stop the producer before it reaches that class.
+	inFlight := make(chan struct{})
 	p.onWrite = func(_ context.Context, class, _ string) error {
 		if class != failing {
 			return nil
+		}
+		select {
+		case <-inFlight:
+		case <-time.After(probeTimeout):
+			t.Error("the producer never reached the gated class")
 		}
 		return errors.New(backendFullMsg)
 	}
@@ -706,6 +714,7 @@ func TestUploaderAllStopsDescriptorProducerOnFailure(t *testing.T) {
 		if class != gated {
 			return
 		}
+		close(inFlight)
 		select {
 		case <-ctx.Done():
 		case <-time.After(probeTimeout):
@@ -798,6 +807,8 @@ func TestUploaderAllCancelsThePoolBeforeDrainingIt(t *testing.T) {
 // the named error nil. One in a shard job arrives as the pool's error, which
 // has to name the crash rather than the cancellation its siblings return.
 func TestUploaderAllDoesNotPublishSuccessOnPanic(t *testing.T) {
+	// test/run.sh turns panic recovery off, and recovery is what this test needs.
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 	classes := []string{"Class-A", "Class-B"}
 	tests := []struct {
 		name string

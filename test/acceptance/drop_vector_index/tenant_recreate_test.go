@@ -98,7 +98,7 @@ func testTenantDeleteRecreateDuringDrop() func(t *testing.T) {
 			dropTargetVector(t, className, dropped)
 			requireTenantStripped(t, className, tenant, dropped, perTenant)
 			// Coverage is recorded only by a COMPLETED round.
-			waitForNoActiveDropTask(t)
+			waitForNoActiveDropTask(t, className)
 		})
 
 		t.Run("delete the cleaned tenant and reuse its name", func(t *testing.T) {

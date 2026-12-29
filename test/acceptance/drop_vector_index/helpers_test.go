@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apiclient "github.com/weaviate/weaviate/client"
 	"github.com/weaviate/weaviate/client/distributed_tasks"
 	"github.com/weaviate/weaviate/client/nodes"
 	clobjects "github.com/weaviate/weaviate/client/objects"
@@ -107,12 +108,20 @@ func listObjectsWithVectors(t *testing.T, className, tenant string, limit int64)
 // listObjectsWithVectorsErr is the outer-t-free variant for EventuallyWithT
 // conditions (see getClassErr).
 func listObjectsWithVectorsErr(className, tenant string, limit int64) ([]*models.Object, error) {
+	return listObjectsWithVectorsFrom(helper.Client(nil), className, tenant, limit)
+}
+
+// listObjectsWithVectorsFrom lists through the given client, so a test can read
+// from one specific node.
+func listObjectsWithVectorsFrom(
+	client *apiclient.Weaviate, className, tenant string, limit int64,
+) ([]*models.Object, error) {
 	include := "vector"
 	params := clobjects.NewObjectsListParams().WithClass(&className).WithLimit(&limit).WithInclude(&include)
 	if tenant != "" {
 		params.WithTenant(&tenant)
 	}
-	resp, err := helper.Client(nil).Objects.ObjectsList(params, nil)
+	resp, err := client.Objects.ObjectsList(params, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -213,64 +222,62 @@ func listTenantObjectsWithVectors(t *testing.T, className, tenant string) []*mod
 	return listObjectsWithVectors(t, className, tenant, 100)
 }
 
-// waitForNoActiveDropTask waits until no drop-vector cleanup task is active.
+// dropTask is the part of a recorded drop-vector cleanup task the tests read.
+type dropTask struct {
+	status string
+	// verifyOnly marks a round that strips nothing.
+	verifyOnly bool
+}
+
+// dropTasksErr returns every recorded drop-vector cleanup task of className
+// keyed by ID, active or terminal. Records outlive their round (they are the
+// resume and coverage-inheritance anchors), so a round that started and
+// finished between two calls still shows up here.
+func dropTasksErr(className string) (map[string]dropTask, error) {
+	resp, err := helper.Client(nil).DistributedTasks.DistributedTasksGet(
+		distributed_tasks.NewDistributedTasksGetParams(), nil)
+	if err != nil {
+		return nil, err
+	}
+	tasks := map[string]dropTask{}
+	for _, task := range resp.Payload["drop-vector-index"] {
+		payload, _ := task.Payload.(map[string]any)
+		collection, ok := payload["collection"].(string)
+		if !ok {
+			return nil, fmt.Errorf("drop task %s names no collection in its payload: %v", task.ID, task.Payload)
+		}
+		if collection != className {
+			continue
+		}
+		verifyOnly, _ := payload["verifyOnly"].(bool)
+		tasks[task.ID] = dropTask{status: task.Status, verifyOnly: verifyOnly}
+	}
+	return tasks, nil
+}
+
+// waitForNoActiveDropTask waits until className has no active drop-vector
+// cleanup task.
 // A tenant's coverage is recorded only when its cleaning ROUND completes:
 // deactivating it while the round still runs — possible even after its
 // objects already read as stripped, since unit completion lags by up to a
 // poll tick — aborts the round and loses the coverage until the tenant's
 // next activation. Tests that re-cool a tenant and expect its coverage to
 // survive must pass this barrier first.
-func waitForNoActiveDropTask(t *testing.T) {
+func waitForNoActiveDropTask(t *testing.T, className string) {
 	t.Helper()
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
-		resp, err := helper.Client(nil).DistributedTasks.DistributedTasksGet(
-			distributed_tasks.NewDistributedTasksGetParams(), nil)
+		tasks, err := dropTasksErr(className)
 		if !assert.NoError(collect, err) {
 			return
 		}
-		for _, task := range resp.Payload["drop-vector-index"] {
-			switch task.Status {
+		for id, task := range tasks {
+			switch task.status {
 			case "FINISHED", "FAILED", "CANCELLED":
 			default:
-				assert.Failf(collect, "drop task still active", "task %s status %s", task.ID, task.Status)
+				assert.Failf(collect, "drop task still active", "task %s status %s", id, task.status)
 			}
 		}
 	}, time.Minute, 500*time.Millisecond)
-}
-
-// dropTaskIDsErr returns every recorded drop-vector cleanup task keyed by ID,
-// active or terminal. Records outlive their round (they are the resume and
-// coverage-inheritance anchors), so a round that started and finished between
-// two calls still shows up here.
-func dropTaskIDsErr() (map[string]string, error) {
-	resp, err := helper.Client(nil).DistributedTasks.DistributedTasksGet(
-		distributed_tasks.NewDistributedTasksGetParams(), nil)
-	if err != nil {
-		return nil, err
-	}
-	tasks := resp.Payload["drop-vector-index"]
-	ids := make(map[string]string, len(tasks))
-	for _, task := range tasks {
-		ids[task.ID] = task.Status
-	}
-	return ids, nil
-}
-
-// dropTaskVerifyOnlyErr maps every drop-vector task ID to whether the round is
-// verify-only, i.e. strips nothing.
-func dropTaskVerifyOnlyErr() (map[string]bool, error) {
-	resp, err := helper.Client(nil).DistributedTasks.DistributedTasksGet(
-		distributed_tasks.NewDistributedTasksGetParams(), nil)
-	if err != nil {
-		return nil, err
-	}
-	tasks := resp.Payload["drop-vector-index"]
-	verifyOnly := make(map[string]bool, len(tasks))
-	for _, task := range tasks {
-		payload, _ := task.Payload.(map[string]any)
-		verifyOnly[task.ID], _ = payload["verifyOnly"].(bool)
-	}
-	return verifyOnly, nil
 }
 
 // setTenantStatusEventually retries a tenant status change through transient

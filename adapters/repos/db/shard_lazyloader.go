@@ -64,9 +64,9 @@ type LazyLoadShard struct {
 	// holders store it. Readers take it once through currentShard or loadedShard,
 	// so a load or shutdown mid-call does not change which shard they work on.
 	shard atomic.Pointer[Shard]
-	// unloadedCount caches the object count read off disk while the shard is
-	// cold, which a cold shard cannot change without loading first. nil means
-	// not read yet; loadIfCold clears it.
+	// unloadedCount caches a cold shard's object count: read off disk, saved by an
+	// idle unload, or the zero markUnloadedEmpty stores. nil means no count is
+	// cached. forgetColdFigures clears it, since a load or a recovered copy changes the files.
 	unloadedCount *int64
 	// coldCount mirrors unloadedCount, -1 while unknown, for readers that must not take mutex; an
 	// idle unload sets it before its teardown, see countBeforeTeardown.
@@ -579,7 +579,7 @@ func (l *LazyLoadShard) idleUnloadedDimensionality() (dims map[string]shardusage
 	return *saved, true
 }
 
-// markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty.
+// markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty or missing.
 func (l *LazyLoadShard) markUnloadedEmpty() {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
@@ -686,15 +686,6 @@ func (l *LazyLoadShard) disableAsyncReplication(ctx context.Context) error {
 	return shard.disableAsyncReplication(ctx)
 }
 
-func (l *LazyLoadShard) hasActiveAsyncReplicationTargetOverrides() bool {
-	shard := l.loadedShardUnlessTearing()
-	if shard == nil {
-		// An unloaded shard holds no in-memory overrides.
-		return false
-	}
-	return shard.hasActiveAsyncReplicationTargetOverrides()
-}
-
 func (l *LazyLoadShard) removePersistedHashtree() error {
 	shard := l.loadedShard()
 	if shard == nil {
@@ -710,30 +701,6 @@ func (l *LazyLoadShard) rebuildAsyncReplicationFromScratch(ctx context.Context, 
 		return nil
 	}
 	return shard.rebuildAsyncReplicationFromScratch(ctx, enabled, config)
-}
-
-func (l *LazyLoadShard) addTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return err
-	}
-	return shard.addTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-func (l *LazyLoadShard) removeTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return err
-	}
-	return shard.removeTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-func (l *LazyLoadShard) removeAllTargetNodeOverrides(ctx context.Context) error {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return err
-	}
-	return shard.removeAllTargetNodeOverrides(ctx)
 }
 
 func (l *LazyLoadShard) getAsyncReplicationStats(ctx context.Context) []*models.AsyncReplicationStatus {
@@ -818,16 +785,6 @@ func (l *LazyLoadShard) ObjectDigests(ctx context.Context, query []multi.Identif
 		return nil, err
 	}
 	return shard.ObjectDigests(ctx, query)
-}
-
-func (l *LazyLoadShard) ObjectDigestsInRange(ctx context.Context,
-	initialUUID, finalUUID strfmt.UUID, limit int,
-) (objs []types.RepairDigest, err error) {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return shard.ObjectDigestsInRange(ctx, initialUUID, finalUUID, limit)
 }
 
 func (l *LazyLoadShard) ID() string {
@@ -1302,14 +1259,6 @@ func (l *LazyLoadShard) commitReplication(ctx context.Context, shardID string) i
 
 func (l *LazyLoadShard) abortReplication(ctx context.Context, shardID string) replica.SimpleResponse {
 	return l.mustLoad(context.Background()).abortReplication(ctx, shardID)
-}
-
-func (l *LazyLoadShard) filePutter(ctx context.Context, shardID string) (io.WriteCloser, error) {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return shard.filePutter(ctx, shardID)
 }
 
 func (l *LazyLoadShard) addToPropertySetBucket(bucket *lsmkv.Bucket, docID uint64, key []byte) error {

@@ -195,24 +195,6 @@ func (s *ReplicationService) DigestObjects(ctx context.Context, req *pb.DigestOb
 	return &pb.DigestObjectsResponse{Digests: repairResponsesToProto(results)}, nil
 }
 
-func (s *ReplicationService) DigestObjectsInRange(ctx context.Context, req *pb.DigestObjectsInRangeRequest) (*pb.DigestObjectsInRangeResponse, error) {
-	results, err := s.server.DigestObjectsInRange(ctx, req.GetIndex(), req.GetShard(),
-		strfmt.UUID(req.GetInitialUuid()), strfmt.UUID(req.GetFinalUuid()), int(req.GetLimit()), req.GetSchemaVersion())
-	if err != nil {
-		return nil, replicationErrorToGRPC(err)
-	}
-
-	if req.GetAcceptEncoding() == replica.RepairDigestsEncodingPacked {
-		return &pb.DigestObjectsInRangeResponse{
-			DigestsPacked: replica.RepairDigestsToBinary(results),
-			Encoding:      replica.RepairDigestsEncodingPacked,
-		}, nil
-	}
-
-	// Proto records: older callers never set accept_encoding.
-	return &pb.DigestObjectsInRangeResponse{Digests: repairDigestsToProto(results)}, nil
-}
-
 func (s *ReplicationService) CompareDigests(ctx context.Context, req *pb.CompareDigestsRequest) (*pb.CompareDigestsResponse, error) {
 	var digests []types.RepairDigest
 	var err error

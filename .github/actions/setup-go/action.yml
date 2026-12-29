@@ -9,9 +9,16 @@ inputs:
     required: false
     default: '1.27'
   cache:
-    description: Whether to enable setup-go's built-in module cache
+    description: Whether to restore the Go module and build cache
     required: false
     default: 'true'
+  save-cache:
+    description: >
+      Whether to also save the cache when its key is missing. The first job to
+      save wins the key for every job, so set this only for a job that builds
+      the server packages with -race.
+    required: false
+    default: 'false'
   download-modules:
     description: Whether to pre-download modules (with retry) after setup
     required: false
@@ -20,9 +27,35 @@ runs:
   using: composite
   steps:
     - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
+      id: go
       with:
         go-version: ${{ inputs.go-version }}
-        cache: ${{ inputs.cache }}
+        cache: false # setup-go cannot restore without also saving
+    - name: Determine Go cache key
+      if: ${{ inputs.cache == 'true' }}
+      id: cache
+      shell: bash
+      env:
+        GO_VERSION: ${{ steps.go.outputs.go-version }}
+      run: echo "prefix=go-race-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-${GO_VERSION}-" >> "$GITHUB_OUTPUT"
+    # No restore-keys here: a saved cache would carry over every older module.
+    - name: Restore Go cache, save it if missing
+      if: ${{ inputs.cache == 'true' && inputs.save-cache == 'true' }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: ${{ steps.cache.outputs.prefix }}${{ hashFiles('go.mod') }}
+    - name: Restore Go cache
+      if: ${{ inputs.cache == 'true' && inputs.save-cache != 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: ${{ steps.cache.outputs.prefix }}${{ hashFiles('go.mod') }}
+        restore-keys: ${{ steps.cache.outputs.prefix }}
     - name: Pre-download Go modules (with retry)
       if: ${{ inputs.download-modules == 'true' }}
       uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4

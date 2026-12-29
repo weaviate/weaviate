@@ -40,8 +40,6 @@ type Replicator interface {
 	FetchObject(ctx context.Context, className, shardName string, id strfmt.UUID, schemaVersion uint64) (replica.Replica, error)
 	FetchObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID, schemaVersion uint64) ([]replica.Replica, error)
 	DigestObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID, schemaVersion uint64) (result []types.RepairResponse, err error)
-	DigestObjectsInRange(ctx context.Context, className, shardName string,
-		initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64) (result []types.RepairDigest, err error)
 	// CompareDigests accepts a batch of source digests and returns only those that require repair
 	// (missing, stale, or tombstoned on this node). Eliminates the two-round-trip pattern.
 	CompareDigests(ctx context.Context, className, shardName string, digests []types.RepairDigest) ([]types.RepairDigest, error)

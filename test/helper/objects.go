@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -294,12 +295,16 @@ func CreateObjectVia(t *testing.T, c *client.Weaviate, object *models.Object, cl
 	return err
 }
 
-// GetObjectVia reads an object through c at consistency level cl. At ONE, the
-// node c talks to answers from its own replica when it holds one.
-func GetObjectVia(t *testing.T, c *client.Weaviate, class string, id strfmt.UUID, cl types.ConsistencyLevel, key string) (*models.Object, error) {
+// GetObjectVia reads an object of tenant through c at consistency level cl,
+// where tenant is empty for a class without tenants. At ONE, the node c talks
+// to answers from its own replica when it holds one.
+func GetObjectVia(t *testing.T, c *client.Weaviate, class, tenant string, id strfmt.UUID, cl types.ConsistencyLevel, key string) (*models.Object, error) {
 	t.Helper()
 	cls := string(cl)
 	params := objects.NewObjectsClassGetParams().WithClassName(class).WithID(id).WithConsistencyLevel(&cls)
+	if tenant != "" {
+		params.WithTenant(&tenant)
+	}
 	resp, err := c.Objects.ObjectsClassGet(params, CreateAuth(key))
 	if err != nil {
 		return nil, err
@@ -356,9 +361,18 @@ func CreateObjectsBatchWithResponse(t *testing.T, objects []*models.Object) []*m
 	return resp.Payload
 }
 
+// CreateObjectsBatch creates any number of objects. It sends 1000 per request,
+// so that a large import does not run into the client's timeout.
 func CreateObjectsBatch(t *testing.T, objects []*models.Object) {
 	t.Helper()
-	CreateObjectsBatchWithResponse(t, objects)
+	require.NotEmpty(t, objects, "no objects to create")
+	for chunk := range slices.Chunk(objects, 1000) {
+		for _, res := range CreateObjectsBatchWithResponse(t, chunk) {
+			if res.Result.Errors != nil {
+				t.FailNow()
+			}
+		}
+	}
 }
 
 func CreateObjectsBatchAuth(t *testing.T, objects []*models.Object, key string) {

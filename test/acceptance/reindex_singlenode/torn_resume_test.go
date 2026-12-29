@@ -33,6 +33,11 @@ import (
 	"github.com/weaviate/weaviate/test/helper"
 )
 
+// testTornResumeReindexedNotTidied restarts the node with the record of a crashed
+// migration on disk, then checks that submitting the same migration again builds
+// the index. This command runs only this test:
+//
+//	go test -count 1 -run '^TestSingleNode_ReindexSuite$/^TornResumeReindexedNotTidied$' ./test/acceptance/reindex_singlenode/
 func testTornResumeReindexedNotTidied(t *testing.T, compose *docker.DockerCompose) {
 	t.Run("enable_rangeable_nonSemantic", func(t *testing.T) {
 		testTornResumeEnableRangeable(t, compose)
@@ -294,50 +299,6 @@ func findShardPathInContainer(t *testing.T, container testcontainers.Container, 
 	}
 	t.Fatalf("could not locate shard dir for class %s under %s", class, classDir)
 	return ""
-}
-
-// TestTornResume_StandaloneSmoke is a self-contained, single-scenario
-// entry point so the test can be run in isolation with quick feedback:
-//
-//	go test -count 1 -v -timeout 10m \
-//	  -run TestTornResume_StandaloneSmoke \
-//	  ./test/acceptance/reindex_singlenode/
-//
-// The suite-driven version is wired into TestSingleNode_ReindexSuite so
-// it runs alongside every other sub-test on the shared container in CI.
-func TestTornResume_StandaloneSmoke(t *testing.T) {
-	ctx := context.Background()
-
-	compose, err := reindexhelpers.StartSingleNode(ctx)
-	require.NoError(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	container := compose.GetWeaviate().Container()
-
-	defer func() {
-		if t.Failed() {
-			reader, err := container.Logs(ctx)
-			if err != nil {
-				t.Logf("failed to get container logs: %v", err)
-				return
-			}
-			defer reader.Close()
-			logs, _ := io.ReadAll(reader)
-			lines := strings.Split(string(logs), "\n")
-			if len(lines) > 400 {
-				lines = lines[len(lines)-400:]
-			}
-			t.Logf("=== Container logs (last 400 lines) ===\n%s",
-				strings.Join(lines, "\n"))
-		}
-	}()
-
-	testTornResumeReindexedNotTidied(t, compose)
 }
 
 // TestSuppress ensures this file compiles in isolation. The suite-driven

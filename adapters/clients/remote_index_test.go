@@ -25,11 +25,9 @@ package clients
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -45,70 +43,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/queryadmission"
 	"github.com/weaviate/weaviate/usecases/replica"
 )
-
-func TestRemoteIndexReInitShardIn(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	path := "/indices/C1/shards/S1:reinit"
-	fs := newFakeRemoteIndexServer(t, http.MethodPut, path)
-	ts := fs.server(t)
-	defer ts.Close()
-	client := newRemoteIndex(ts.Client())
-	t.Run("ConnectionError", func(t *testing.T) {
-		err := client.ReInitShard(ctx, "", "C1", "S1")
-		assert.NotNil(t, err)
-		assert.Contains(t, err.Error(), "connect")
-	})
-	n := 0
-	fs.doAfter = func(w http.ResponseWriter, r *http.Request) {
-		switch n {
-		case 0:
-			w.WriteHeader(http.StatusInternalServerError)
-		case 1:
-			w.WriteHeader(http.StatusTooManyRequests)
-		default:
-			w.WriteHeader(http.StatusNoContent)
-		}
-		n++
-	}
-	t.Run("Success", func(t *testing.T) {
-		err := client.ReInitShard(ctx, fs.host, "C1", "S1")
-		assert.Nil(t, err)
-	})
-}
-
-func TestRemoteIndexCreateShard(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	path := "/indices/C1/shards/S1"
-	fs := newFakeRemoteIndexServer(t, http.MethodPost, path)
-	ts := fs.server(t)
-	defer ts.Close()
-	client := newRemoteIndex(ts.Client())
-	t.Run("ConnectionError", func(t *testing.T) {
-		err := client.CreateShard(ctx, "", "C1", "S1")
-		assert.NotNil(t, err)
-		assert.Contains(t, err.Error(), "connect")
-	})
-	n := 0
-	fs.doAfter = func(w http.ResponseWriter, r *http.Request) {
-		switch n {
-		case 0:
-			w.WriteHeader(http.StatusInternalServerError)
-		case 1:
-			w.WriteHeader(http.StatusTooManyRequests)
-		default:
-			w.WriteHeader(http.StatusCreated)
-		}
-		n++
-	}
-	t.Run("Success", func(t *testing.T) {
-		err := client.CreateShard(ctx, fs.host, "C1", "S1")
-		assert.Nil(t, err)
-	})
-}
 
 func TestRemoteIndexShardStatus(t *testing.T) {
 	t.Parallel()
@@ -241,48 +175,6 @@ func TestRemoteIndexShardStatusReadsAreBounded(t *testing.T) {
 	}
 }
 
-func TestRemoteIndexPutFile(t *testing.T) {
-	t.Parallel()
-	var (
-		ctx  = context.Background()
-		path = "/indices/C1/shards/S1/files/file1"
-		fs   = newFakeRemoteIndexServer(t, http.MethodPost, path)
-	)
-	ts := fs.server(t)
-	defer ts.Close()
-	client := newRemoteIndex(ts.Client())
-
-	rsc := struct {
-		*strings.Reader
-		io.Closer
-	}{
-		strings.NewReader("hello, world"),
-		io.NopCloser(nil),
-	}
-	t.Run("ConnectionError", func(t *testing.T) {
-		err := client.PutFile(ctx, "", "C1", "S1", "file1", rsc)
-		assert.NotNil(t, err)
-		assert.Contains(t, err.Error(), "connect")
-	})
-	n := 0
-	fs.doAfter = func(w http.ResponseWriter, r *http.Request) {
-		switch n {
-		case 0:
-			w.WriteHeader(http.StatusInternalServerError)
-		case 1:
-			w.WriteHeader(http.StatusTooManyRequests)
-		default:
-			w.WriteHeader(http.StatusNoContent)
-		}
-		n++
-	}
-
-	t.Run("Success", func(t *testing.T) {
-		err := client.PutFile(ctx, fs.host, "C1", "S1", "file1", rsc)
-		assert.Nil(t, err)
-	})
-}
-
 // A failed check must not report the object as present, or a caller reading
 // the bool first answers "already exists" for an object that was never stored.
 func TestRemoteIndexExistsFailedCheck(t *testing.T) {
@@ -385,86 +277,6 @@ func (f *fakeRemoteIndexServer) server(t *testing.T) *httptest.Server {
 	serv := httptest.NewServer(http.HandlerFunc(handler))
 	f.host = serv.URL[7:]
 	return serv
-}
-
-func TestRemoteIndexAddAsyncReplicationTargetNode(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	indexName := "C1"
-	shardName := "S1"
-	endpoint := AsyncReplicationTargetNodeEndpoint(indexName, shardName)
-
-	fs := newFakeRemoteIndexServer(t, http.MethodPost, endpoint)
-	ts := fs.server(t)
-	defer ts.Close()
-
-	client := newRemoteIndex(ts.Client())
-	override := additional.AsyncReplicationTargetNodeOverride{}
-
-	t.Run("ConnectionError", func(t *testing.T) {
-		err := client.AddAsyncReplicationTargetNode(ctx, "", indexName, shardName, override, 0)
-		assert.NotNil(t, err)
-		assert.Contains(t, err.Error(), "connect")
-	})
-
-	n := 0
-	fs.doAfter = func(w http.ResponseWriter, r *http.Request) {
-		switch n {
-		case 0:
-			w.WriteHeader(http.StatusInternalServerError)
-		case 1:
-			w.WriteHeader(http.StatusTooManyRequests)
-		default:
-			w.WriteHeader(http.StatusOK)
-		}
-		n++
-	}
-
-	t.Run("Success", func(t *testing.T) {
-		err := client.AddAsyncReplicationTargetNode(ctx, fs.host, indexName, shardName, override, 0)
-		assert.Nil(t, err)
-	})
-}
-
-func TestRemoteIndexRemoveAsyncReplicationTargetNode(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	indexName := "C1"
-	shardName := "S1"
-	endpoint := AsyncReplicationTargetNodeEndpoint(indexName, shardName)
-
-	fs := newFakeRemoteIndexServer(t, http.MethodDelete, endpoint)
-	ts := fs.server(t)
-	defer ts.Close()
-
-	client := newRemoteIndex(ts.Client())
-	override := additional.AsyncReplicationTargetNodeOverride{}
-
-	t.Run("ConnectionError", func(t *testing.T) {
-		err := client.RemoveAsyncReplicationTargetNode(ctx, "", indexName, shardName, override)
-		assert.NotNil(t, err)
-		assert.Contains(t, err.Error(), "connect")
-	})
-
-	n := 0
-	fs.doAfter = func(w http.ResponseWriter, r *http.Request) {
-		switch n {
-		case 0:
-			w.WriteHeader(http.StatusInternalServerError)
-		case 1:
-			w.WriteHeader(http.StatusTooManyRequests)
-		default:
-			w.WriteHeader(http.StatusNoContent)
-		}
-		n++
-	}
-
-	t.Run("Success", func(t *testing.T) {
-		err := client.RemoveAsyncReplicationTargetNode(ctx, fs.host, indexName, shardName, override)
-		assert.Nil(t, err)
-	})
 }
 
 // TestRemoteIndexSearchShardShedRehydratesOverloaded pins M2: retry

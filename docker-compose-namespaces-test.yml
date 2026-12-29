@@ -46,6 +46,7 @@ x-weaviate-env: &weaviate-env
   RAFT_JOIN: "weaviate-ns-1,weaviate-ns-2,weaviate-ns-3"
   RAFT_BOOTSTRAP_EXPECT: "3"
   DISABLE_TELEMETRY: "true"
+  DISABLE_RECOVERY_ON_PANIC: "true"
   AUTOSCHEMA_ENABLED: "false"
 
 services:

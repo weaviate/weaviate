@@ -175,7 +175,7 @@ func TestNamespaces_RBACSurfaces(t *testing.T) {
 		var forbidden *clns.CreateNamespaceForbidden
 		require.True(t, errors.As(err, &forbidden), "expected CreateNamespaceForbidden, got %T: %v", err, err)
 
-		helper.CreateNamespace(t, newNS, adminKey)
+		createNamespace(t, newNS)
 		t.Cleanup(func() { helper.DeleteNamespace(t, newNS, adminKey) })
 	})
 
@@ -183,7 +183,7 @@ func TestNamespaces_RBACSurfaces(t *testing.T) {
 		// Throwaway target so a regression letting the call through cannot
 		// remove a live namespace mid-test; authz runs before existence checks.
 		throwaway := uniqueNS()
-		helper.CreateNamespace(t, throwaway, adminKey)
+		createNamespace(t, throwaway)
 
 		_, err := helper.Client(t).Namespaces.DeleteNamespace(
 			clns.NewDeleteNamespaceParams().WithNamespaceID(throwaway),
@@ -407,7 +407,7 @@ func TestNamespaces_CustomRoleCannotReachOperatorDomains(t *testing.T) {
 		var forbidden *clns.CreateNamespaceForbidden
 		require.True(t, errors.As(err, &forbidden), "expected CreateNamespaceForbidden, got %T: %v", err, err)
 
-		helper.CreateNamespace(t, newNS, adminKey)
+		createNamespace(t, newNS)
 		t.Cleanup(func() { helper.DeleteNamespace(t, newNS, adminKey) })
 	})
 

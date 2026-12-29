@@ -60,7 +60,7 @@ func testDeletedColdTenantFinalizesWithoutReclean() func(t *testing.T) {
 		helper.Client(t).Schema.SchemaObjectsDelete(deleteParams, nil)
 		defer helper.Client(t).Schema.SchemaObjectsDelete(deleteParams, nil)
 
-		var before map[string]string
+		var before map[string]dropTask
 
 		t.Run("create class, tenants, and objects", func(t *testing.T) {
 			createMTDropClass(t, className, dropped, sibling, tenants...)
@@ -95,14 +95,14 @@ func testDeletedColdTenantFinalizesWithoutReclean() func(t *testing.T) {
 			}
 			// Coverage is recorded when the ROUND completes, which lags the
 			// objects reading as stripped by up to a poll tick.
-			waitForNoActiveDropTask(t)
+			waitForNoActiveDropTask(t, className)
 
 			got := helper.GetClass(t, className)
 			require.Equal(t, "none", got.VectorConfig[dropped].VectorIndexType,
 				"the marker must still stand while the cold tenant is uncleaned")
 
 			var err error
-			before, err = dropTaskIDsErr()
+			before, err = dropTasksErr(className)
 			require.NoError(t, err)
 			require.NotEmpty(t, before, "round one must leave a record for the next round to inherit from")
 		})
@@ -124,11 +124,11 @@ func testDeletedColdTenantFinalizesWithoutReclean() func(t *testing.T) {
 
 			eventuallyTargetVectorRemoved(t, className, dropped)
 
-			after, err := dropTaskVerifyOnlyErr()
+			after, err := dropTasksErr(className)
 			require.NoError(t, err)
 			var stripping []string
-			for id, verifyOnly := range after {
-				if _, known := before[id]; !known && !verifyOnly {
+			for id, task := range after {
+				if _, known := before[id]; !known && !task.verifyOnly {
 					stripping = append(stripping, id)
 				}
 			}

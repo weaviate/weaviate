@@ -156,15 +156,6 @@ func (s *switchReplicationClient) DigestObjects(ctx context.Context, host, index
 	return s.restClient.DigestObjects(ctx, host, index, shard, ids, numRetries, schemaVersion)
 }
 
-func (s *switchReplicationClient) DigestObjectsInRange(ctx context.Context, host, index, shard string,
-	initialUUID, finalUUID strfmt.UUID, limit int, schemaVersion uint64,
-) ([]types.RepairDigest, error) {
-	if s.useGRPC() {
-		return s.grpcClient.DigestObjectsInRange(ctx, host, index, shard, initialUUID, finalUUID, limit, schemaVersion)
-	}
-	return s.restClient.DigestObjectsInRange(ctx, host, index, shard, initialUUID, finalUUID, limit, schemaVersion)
-}
-
 func (s *switchReplicationClient) OverwriteObjects(ctx context.Context, host, index, shard string,
 	vobjects []*objects.VObject,
 ) ([]types.RepairResponse, error) {

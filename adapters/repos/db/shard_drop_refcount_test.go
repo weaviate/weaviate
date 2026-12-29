@@ -168,11 +168,6 @@ func TestObjectReadsAfterStoreTeardownReturnErrors(t *testing.T) {
 			_, err := shard.ObjectDigestErrDeleted(context.Background(), id)
 			return err
 		},
-		"object digests in range": func() error {
-			end := strfmt.UUID(uuid.Max.String())
-			_, err := shard.ObjectDigestsInRange(context.Background(), id, end, 10)
-			return err
-		},
 		"vector by doc id": func() error {
 			_, err := shard.vectorByIndexID(context.Background(), 0, "")
 			return err

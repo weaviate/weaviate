@@ -302,8 +302,6 @@ func (p *gatedApplyProbe) disableAsyncReplication(context.Context) error {
 	return nil
 }
 
-func (p *gatedApplyProbe) hasActiveAsyncReplicationTargetOverrides() bool { return false }
-
 // TestStaleFanOutCannotClobberNewerConfig: a fan-out parked mid-apply must finish before a newer config's fan-out, so the newest decision is always the last applied.
 func TestStaleFanOutCannotClobberNewerConfig(t *testing.T) {
 	ctx := context.Background()
@@ -458,8 +456,6 @@ func (p *applyLockScopeProbe) disableAsyncReplication(context.Context) error {
 	p.record("disable")
 	return nil
 }
-
-func (p *applyLockScopeProbe) hasActiveAsyncReplicationTargetOverrides() bool { return false }
 
 func (p *applyLockScopeProbe) preventShutdown() (func(), error) { return func() {}, nil }
 

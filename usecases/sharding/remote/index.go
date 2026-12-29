@@ -15,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math/rand"
 	"slices"
 	"sync"
@@ -114,14 +113,6 @@ type IndexClient interface {
 		uuids []strfmt.UUID, deletionTime time.Time, dryRun bool, schemaVersion uint64) objects.BatchSimpleObjects
 	GetShardQueueSize(ctx context.Context, hostName, indexName, shardName string) (int64, error)
 	GetShardStatus(ctx context.Context, hostName, indexName, shardName string) (string, error)
-
-	PutFile(ctx context.Context, hostName, indexName, shardName, fileName string,
-		payload io.ReadSeekCloser) error
-
-	// AddAsyncReplicationTargetNode adds the async replication target node for a shard.
-	AddAsyncReplicationTargetNode(ctx context.Context, hostName, indexName, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride, schemaVersion uint64) error
-	// RemoveAsyncReplicationTargetNode removes the async replication target node for a shard.
-	RemoveAsyncReplicationTargetNode(ctx context.Context, hostName, indexName, shardName string, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error
 }
 
 func (ri *Index) PutObject(ctx context.Context, shardName string,

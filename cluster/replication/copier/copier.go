@@ -32,7 +32,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db"
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/replication/copier/types"
-	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/diskio"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
@@ -53,9 +52,6 @@ type Copier struct {
 	clientFactory FileReplicationServiceClientFactory
 	// nodeSelector converts node IDs to hostnames
 	nodeSelector cluster.NodeSelector
-	// remoteIndex allows you to "call" methods on other nodes, in this case, we'll be "calling"
-	// methods on the source node to perform the copy
-	remoteIndex types.RemoteIndex
 	// concurrentWorkers is the number of concurrent workers to use for copying files
 	concurrentWorkers int
 	// rootDataPath is the local path to the root data directory for the shard, we'll copy files
@@ -71,12 +67,11 @@ type Copier struct {
 }
 
 // New creates a new shard replica Copier.
-func New(clientFactory FileReplicationServiceClientFactory, remoteIndex types.RemoteIndex, nodeSelector cluster.NodeSelector,
+func New(clientFactory FileReplicationServiceClientFactory, nodeSelector cluster.NodeSelector,
 	concurrentWorkers int, rootPath string, dbWrapper types.DbWrapper, nodeName string, logger logrus.FieldLogger,
 ) *Copier {
 	return &Copier{
 		clientFactory:     clientFactory,
-		remoteIndex:       remoteIndex,
 		nodeSelector:      nodeSelector,
 		concurrentWorkers: concurrentWorkers,
 		rootDataPath:      rootPath,
@@ -599,42 +594,6 @@ func sortPathsByDepthDescending(paths []string) {
 
 func depth(path string) int {
 	return strings.Count(filepath.Clean(path), string(filepath.Separator))
-}
-
-// AddAsyncReplicationTargetNode adds a target node override for a shard.
-func (c *Copier) AddAsyncReplicationTargetNode(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride, schemaVersion uint64) error {
-	if targetNodeOverride.SourceNode == c.nodeName {
-		index := c.dbWrapper.GetIndex(ctx, schema.ClassName(targetNodeOverride.CollectionID))
-		if index == nil {
-			return nil
-		}
-		return index.IncomingAddAsyncReplicationTargetNode(ctx, targetNodeOverride.ShardID, targetNodeOverride)
-	}
-
-	srcNodeHostname, ok := c.nodeSelector.NodeHostname(targetNodeOverride.SourceNode)
-	if !ok {
-		return fmt.Errorf("source node address not found in cluster membership for node %s", targetNodeOverride.SourceNode)
-	}
-
-	return c.remoteIndex.AddAsyncReplicationTargetNode(ctx, srcNodeHostname, targetNodeOverride.CollectionID, targetNodeOverride.ShardID, targetNodeOverride, schemaVersion)
-}
-
-// RemoveAsyncReplicationTargetNode removes a target node override for a shard.
-func (c *Copier) RemoveAsyncReplicationTargetNode(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
-	if targetNodeOverride.SourceNode == c.nodeName {
-		index := c.dbWrapper.GetIndex(ctx, schema.ClassName(targetNodeOverride.CollectionID))
-		if index == nil {
-			return nil
-		}
-		return index.IncomingRemoveAsyncReplicationTargetNode(ctx, targetNodeOverride.ShardID, targetNodeOverride)
-	}
-
-	srcNodeHostname, ok := c.nodeSelector.NodeHostname(targetNodeOverride.SourceNode)
-	if !ok {
-		return fmt.Errorf("source node address not found in cluster membership for node %s", targetNodeOverride.SourceNode)
-	}
-
-	return c.remoteIndex.RemoveAsyncReplicationTargetNode(ctx, srcNodeHostname, targetNodeOverride.CollectionID, targetNodeOverride.ShardID, targetNodeOverride)
 }
 
 func (c *Copier) InitAsyncReplicationLocally(ctx context.Context, collectionName, shardName string) error {
