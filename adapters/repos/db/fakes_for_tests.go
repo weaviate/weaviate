@@ -16,7 +16,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -415,12 +414,6 @@ func (f *FakeRemoteClient) GetShardStatus(ctx context.Context,
 		return "", errors.New(NodeUnresponsive)
 	}
 	return status, nil
-}
-
-func (f *FakeRemoteClient) PutFile(ctx context.Context, hostName, indexName, shardName,
-	fileName string, payload io.ReadSeekCloser,
-) error {
-	return nil
 }
 
 type FakeNodeResolver struct{}

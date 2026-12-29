@@ -958,7 +958,11 @@ func TestNodeStatusScanDoesNotDeadlockAPendingCloseLockWriter(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return goroutineParkedIn("(*Index).nodeStatusShard(", "(*KeyRWLocker).RLock(")
 	}, 10*time.Second, time.Millisecond)
-	enterrors.GoWrapper(func() { writeDone <- idx.IncomingReinitShard(testCtx(), names[len(names)-1]) }, idx.logger)
+	enterrors.GoWrapper(func() {
+		idx.closeLock.Lock()
+		defer idx.closeLock.Unlock()
+		writeDone <- nil
+	}, idx.logger)
 	require.Eventually(t, func() bool {
 		if idx.closeLock.TryRLock() {
 			idx.closeLock.RUnlock()

@@ -193,7 +193,7 @@ func testMultiVectorLeavesNoFilesOnDisk(compose *docker.DockerCompose) func(*tes
 			t.Run("drop "+v.name, func(t *testing.T) {
 				dropTargetVector(t, className, v.name)
 				eventuallyTargetVectorRemoved(t, className, v.name)
-				waitForNoActiveDropTask(t)
+				waitForNoActiveDropTask(t, className)
 
 				all := vectorDirsOnEveryNode(ctx, t, compose)
 

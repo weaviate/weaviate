@@ -24,6 +24,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authentication/composer"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 // validationTimeout bounds one credential check. The tap handle runs the check
@@ -107,11 +108,16 @@ func (h *Handler) validate(ctx context.Context, token string) (*models.Principal
 	return h.authComposer(ctx, token, nil)
 }
 
-// Code returns the gRPC status code for a failed credential check.
-func Code(err error) codes.Code {
+// Code returns the gRPC status code for a credential check that failed with
+// err. When a 503 comes after ctx, the request's context, has ended, Code
+// reports how ctx ended instead of Unavailable, which clients retry.
+func Code(ctx context.Context, err error) codes.Code {
 	var apiErr openapierrors.Error
-	if errors.As(err, &apiErr) && apiErr.Code() == http.StatusServiceUnavailable {
-		return codes.Unavailable
+	if !errors.As(err, &apiErr) || apiErr.Code() != http.StatusServiceUnavailable {
+		return codes.Unauthenticated
 	}
-	return codes.Unauthenticated
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return status.FromContextError(ctxErr).Code()
+	}
+	return codes.Unavailable
 }

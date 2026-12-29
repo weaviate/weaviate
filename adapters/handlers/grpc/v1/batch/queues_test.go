@@ -14,6 +14,7 @@ package batch
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -62,37 +63,39 @@ func Test_statsUpdateBatchSize(t *testing.T) {
 }
 
 func TestReportingQueueSendBlocksUntilDelivery(t *testing.T) {
-	streamId := "test-stream-blocks-until-delivery"
-	q := NewReportingQueues()
-	q.Make(streamId)
+	synctest.Test(t, func(t *testing.T) {
+		streamId := "test-stream-blocks-until-delivery"
+		q := NewReportingQueues()
+		q.Make(streamId)
 
-	successes := []*pb.BatchStreamReply_Results_Success{
-		{Detail: &pb.BatchStreamReply_Results_Success_Uuid{Uuid: "uuid-1"}},
-	}
+		successes := []*pb.BatchStreamReply_Results_Success{
+			{Detail: &pb.BatchStreamReply_Results_Success_Uuid{Uuid: "uuid-1"}},
+		}
 
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- q.send(t.Context(), streamId, successes, nil, &workerStats{processingTime: time.Second})
-	}()
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- q.send(t.Context(), streamId, successes, nil, &workerStats{processingTime: time.Second})
+		}()
 
-	select {
-	case err := <-errCh:
-		t.Fatalf("send returned prematurely: %v", err)
-	case <-time.After(2 * time.Second):
-	}
+		select {
+		case err := <-errCh:
+			t.Fatalf("send returned prematurely: %v", err)
+		case <-time.After(2 * time.Second):
+		}
 
-	rq, ok := q.Get(streamId)
-	require.True(t, ok)
-	report := <-rq
-	require.Len(t, report.Successes, 1)
-	require.Equal(t, "uuid-1", report.Successes[0].GetUuid())
+		rq, ok := q.Get(streamId)
+		require.True(t, ok)
+		report := <-rq
+		require.Len(t, report.Successes, 1)
+		require.Equal(t, "uuid-1", report.Successes[0].GetUuid())
 
-	select {
-	case err := <-errCh:
-		require.NoError(t, err)
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("send did not return after queue drained")
-	}
+		select {
+		case err := <-errCh:
+			require.NoError(t, err)
+		case <-time.After(100 * time.Millisecond):
+			t.Fatal("send did not return after queue drained")
+		}
+	})
 }
 
 func TestReportingQueueCloseUnblocksBlockedSend(t *testing.T) {

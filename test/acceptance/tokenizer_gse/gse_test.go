@@ -42,7 +42,7 @@ func TestGseTokenizersInDockerImage(t *testing.T) {
 	require.NoError(t, err, "start Weaviate with gse tokenizers enabled")
 	t.Cleanup(func() {
 		if err := compose.Terminate(context.Background()); err != nil {
-			t.Logf("terminate: %v", err)
+			t.Errorf("terminate: %v", err)
 		}
 	})
 	helper.SetupClient(compose.GetWeaviate().URI())
