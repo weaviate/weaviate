@@ -119,8 +119,8 @@ func (h *Handler) AddTenants(ctx context.Context,
 	}
 
 	version, err := h.schemaManager.AddTenants(ctx, class, &request)
-	// addTenantsRefusingAlone fails only the objects naming a refused tenant when this
-	// error matches ErrInvalidUserInput. Any other error fails the whole request.
+	// A leader refusal answers as invalid user input. It still unwraps to any
+	// RefusedTenantsError, which tells auto-tenant creation which names to skip.
 	if errors.Is(err, clusterSchema.ErrBadRequest) {
 		return 0, userInputError{err: err}
 	}

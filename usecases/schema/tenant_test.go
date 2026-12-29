@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -183,6 +184,33 @@ func TestAddTenants(t *testing.T) {
 				assert.ErrorIs(t, err, clusterSchema.ErrBadRequest)
 				assert.Equal(t, codes.InvalidArgument, status.Code(err))
 			}
+		})
+	}
+}
+
+// A denied tenant fails the add before the leader sees it, so a case conflict elsewhere in the request cannot replace the denial.
+func TestAddTenants_DenialPrecedesCaseRefusal(t *testing.T) {
+	class := &models.Class{
+		Class: "MTenabled", MultiTenancyConfig: &models.MultiTenancyConfig{Enabled: true},
+		ReplicationConfig: &models.ReplicationConfig{Factor: 1}, Vectorizer: "none",
+	}
+	for _, names := range [][]string{{"Allowed", "Denied"}, {"Allowed", "alice", "Denied"}} {
+		t.Run(strings.Join(names, ","), func(t *testing.T) {
+			authorizer := &readableTenantsAuthorizer{class: class.Class, allow: []string{"Allowed", "alice"}}
+			handler, fakeSchemaManager := newTestHandlerWithCustomAuthorizer(t, &fakeDB{}, authorizer)
+			fakeSchemaManager.On("AddTenants", mock.Anything, mock.Anything).Maybe().Return(clusterSchema.RefuseTenants(
+				names, map[string]error{"alice": clusterSchema.TenantCaseConflictError(class.Class, "alice")}))
+
+			tenants := make([]*models.Tenant, len(names))
+			for i, name := range names {
+				tenants[i] = &models.Tenant{Name: name}
+			}
+			_, err := handler.AddTenants(context.Background(), nil, class.Class, tenants)
+
+			require.ErrorIs(t, err, assert.AnError)
+			var refused *schema.RefusedTenantsError
+			require.False(t, errors.As(err, &refused), "the denial is returned, not the leader's refusal")
+			fakeSchemaManager.AssertNotCalled(t, "AddTenants", mock.Anything, mock.Anything)
 		})
 	}
 }

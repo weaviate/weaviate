@@ -110,7 +110,7 @@ func (m *Manager) addObjectToConnectorAndSchema(ctx context.Context, principal *
 	maxSchemaVersion = max(maxSchemaVersion, autoSchemaVersion)
 
 	// Ensure tenants are created if auto-tenant is enabled.
-	autoTenantSchemaVersion, _, refused, err := m.autoSchemaManager.autoTenants(ctx, principal, []*models.Object{object}, fetchedClasses)
+	autoTenantSchemaVersion, _, refused, err := m.autoSchemaManager.autoTenants(ctx, principal, []*models.Object{object}, fetchedClasses, nil)
 	if err != nil {
 		return nil, err
 	}

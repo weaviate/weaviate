@@ -12,7 +12,6 @@
 package cluster
 
 import (
-	"fmt"
 	"slices"
 	"sync"
 
@@ -35,7 +34,7 @@ type heldSpelling struct {
 	holders int
 }
 
-// reserve records names for class, or refuses one another request holds in a different spelling. The first
+// reserve records names for class, or refuses every name another request holds in a different spelling. The first
 // holder wins because its outcome is unknown here, and admitting a second spelling could commit both. When
 // exists finds both spellings, the pair predates the check and stays usable. Pass the same names to release.
 func (r *tenantReservations) reserve(class string, names []string, exists func(name string) bool) error {
@@ -47,12 +46,20 @@ func (r *tenantReservations) reserve(class string, names []string, exists func(n
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	var conflicts map[string]error
 	for i, name := range names {
 		for _, held := range r.names[keys[i]] {
 			if held.name != name && (!exists(name) || !exists(held.name)) {
-				return fmt.Errorf("%w: %w", schema.ErrBadRequest, schema.TenantCaseConflictError(class, name))
+				if conflicts == nil {
+					conflicts = make(map[string]error)
+				}
+				conflicts[name] = schema.TenantCaseConflictError(class, name)
+				break
 			}
 		}
+	}
+	if len(conflicts) > 0 {
+		return schema.RefuseTenants(names, conflicts)
 	}
 
 	if r.names == nil {

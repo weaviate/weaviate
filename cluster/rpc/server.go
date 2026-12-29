@@ -33,6 +33,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	entSchema "github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 	"github.com/weaviate/weaviate/usecases/namespaces"
@@ -275,6 +276,10 @@ func toRPCError(err error) error {
 		ec = codes.NotFound
 	default:
 		ec = codes.Internal
+	}
+	var refused *entSchema.RefusedTenantsError
+	if ec == codes.InvalidArgument && errors.As(err, &refused) && len(refused.Refused) > 0 {
+		return refusedTenantsStatus(refused, err)
 	}
 	return status.Error(ec, err.Error())
 }

@@ -675,14 +675,46 @@ func (s *schema) rejectCaseVariantTenants(class string, names []string) error {
 	if len(conflicts) == 0 {
 		return nil
 	}
-	refused := make([]error, 0, len(conflicts))
+	return RefuseTenants(names, conflicts)
+}
+
+// maxRefusedTenants bounds the names one refusal lists, which keeps the gRPC status a
+// forwarded refusal travels in well under gRPC's default 16 MiB limit.
+const maxRefusedTenants = 10_000
+
+// RefuseTenants refuses, in the order of names, every name conflicts holds an error for,
+// once each, listing at most maxRefusedTenants. It deletes the refused names from conflicts.
+func RefuseTenants(names []string, conflicts map[string]error) *entSchema.RefusedTenantsError {
+	refused := make([]entSchema.RefusedTenant, 0, min(len(conflicts), maxRefusedTenants))
+	omitted := 0
 	for _, name := range names {
-		if err, ok := conflicts[name]; ok {
-			refused = append(refused, err)
-			delete(conflicts, name)
+		err, ok := conflicts[name]
+		if !ok {
+			continue
 		}
+		delete(conflicts, name)
+		if len(refused) == maxRefusedTenants {
+			omitted++
+			continue
+		}
+		refused = append(refused, entSchema.RefusedTenant{Name: name, Reason: err.Error()})
 	}
-	return fmt.Errorf("%w: %w", ErrBadRequest, errors.Join(refused...))
+	return NewRefusedTenantsError(refused, omitted)
+}
+
+// NewRefusedTenantsError refuses, as a bad request, the tenants in refused and omitted more.
+func NewRefusedTenantsError(refused []entSchema.RefusedTenant, omitted int) *entSchema.RefusedTenantsError {
+	errs := make([]error, len(refused), len(refused)+1)
+	for i, r := range refused {
+		errs[i] = errors.New(r.Reason)
+	}
+	if omitted > 0 {
+		errs = append(errs, fmt.Errorf("and %d more tenants", omitted))
+	}
+	return &entSchema.RefusedTenantsError{
+		Refused: refused, Omitted: omitted,
+		Err: fmt.Errorf("%w: %w", ErrBadRequest, errors.Join(errs...)),
+	}
 }
 
 // tenantCaseConflicts returns, keyed by name, an error for each name not in physical

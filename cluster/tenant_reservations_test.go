@@ -18,16 +18,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/cluster/schema"
+	entSchema "github.com/weaviate/weaviate/entities/schema"
 )
 
 func TestTenantReservations(t *testing.T) {
 	tests := []struct {
-		name    string
-		held    map[string][]string // class -> names reserved by earlier requests
-		exists  []string            // names the schema holds exactly
-		class   string
-		request []string
-		wantMsg string
+		name        string
+		held        map[string][]string // class -> names reserved by earlier requests
+		exists      []string            // names the schema holds exactly
+		class       string
+		request     []string
+		wantMsg     string
+		wantRefused []string // nil skips the check
 	}{
 		{name: "variant of a reserved name", held: map[string][]string{"Books": {"Alice"}}, class: "Books", request: []string{"alice"}, wantMsg: `class "Books": conflict for tenant "alice": already in use or provided multiple times (differs only in letter case from another tenant)`},
 		{name: "same spelling reserved", held: map[string][]string{"Books": {"Alice"}}, class: "Books", request: []string{"Alice"}},
@@ -37,6 +39,10 @@ func TestTenantReservations(t *testing.T) {
 		{name: "variant reserved in another class", held: map[string][]string{"Movies": {"Alice"}}, class: "Books", request: []string{"alice"}},
 		{name: "variant reserved under another spelling of the class", held: map[string][]string{"BOOKS": {"Alice"}}, class: "Books", request: []string{"alice"}, wantMsg: `conflict for tenant "alice"`},
 		{name: "one variant refuses the whole request", held: map[string][]string{"Books": {"Alice"}}, class: "Books", request: []string{"Bob", "alice"}, wantMsg: `conflict for tenant "alice"`},
+		{
+			name: "every reserved variant is named", held: map[string][]string{"Books": {"alice", "Carol"}}, class: "Books",
+			request: []string{"Alice", "Bob", "carol"}, wantMsg: `conflict for tenant "carol"`, wantRefused: []string{"Alice", "carol"},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -53,6 +59,15 @@ func TestTenantReservations(t *testing.T) {
 			} else {
 				require.ErrorIs(t, err, schema.ErrBadRequest)
 				require.ErrorContains(t, err, tc.wantMsg)
+				if tc.wantRefused != nil {
+					var refused *entSchema.RefusedTenantsError
+					require.ErrorAs(t, err, &refused)
+					var names []string
+					for _, r := range refused.Refused {
+						names = append(names, r.Name)
+					}
+					require.Equal(t, tc.wantRefused, names)
+				}
 			}
 
 			for class, names := range tc.held {

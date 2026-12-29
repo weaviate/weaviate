@@ -30,6 +30,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/models"
+	entSchema "github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/fakes"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
@@ -1647,13 +1648,14 @@ func TestSchemaManager_PreApplyFilterDeleteTenants(t *testing.T) {
 
 func TestSchemaManager_PreApplyFilterTenantNameCase(t *testing.T) {
 	tests := []struct {
-		name      string
-		existing  []string
-		request   []string
-		tenantCap int // 0 installs no cap
-		notMT     bool
-		wantErr   error
-		wantMsg   string
+		name        string
+		existing    []string
+		request     []string
+		tenantCap   int // 0 installs no cap
+		notMT       bool
+		wantErr     error
+		wantMsg     string
+		wantRefused []string // nil skips the check
 	}{
 		{name: "variant of existing", existing: []string{"Alice"}, request: []string{"alice"}, wantErr: ErrBadRequest, wantMsg: `class "C": conflict for tenant "alice": already in use or provided multiple times (differs only in letter case from another tenant)`},
 		{name: "variants in one request", request: []string{"Bob", "bob"}, wantErr: ErrBadRequest, wantMsg: `conflict for tenant "bob": already in use or provided multiple times (differs only in letter case from another tenant in the same request)`},
@@ -1666,10 +1668,11 @@ func TestSchemaManager_PreApplyFilterTenantNameCase(t *testing.T) {
 		{name: "variant with cap installed", existing: []string{"Alice"}, request: []string{"alice"}, tenantCap: 5, wantErr: ErrBadRequest, wantMsg: "differs only in letter case"},
 		{name: "variant with Z and underscore", existing: []string{"Team_Z"}, request: []string{"team_z"}, wantErr: ErrBadRequest, wantMsg: `conflict for tenant "team_z"`},
 		{
-			name: "every conflict named in request order", existing: []string{"Alice"}, request: []string{"Carol", "alice", "Bob", "bob"},
+			name: "every conflict named in request order", existing: []string{"alice"}, request: []string{"Carol", "Alice", "Bob", "bob"},
 			wantErr: ErrBadRequest,
 			wantMsg: "(differs only in letter case from another tenant)\n" +
 				`class "C": conflict for tenant "bob"`,
+			wantRefused: []string{"Alice", "bob"},
 		},
 		{name: "class without multi-tenancy is left to the apply", request: []string{"a", "A"}, notMT: true},
 	}
@@ -1689,6 +1692,15 @@ func TestSchemaManager_PreApplyFilterTenantNameCase(t *testing.T) {
 			}
 			require.ErrorIs(t, err, tc.wantErr)
 			require.ErrorContains(t, err, tc.wantMsg)
+			if tc.wantRefused != nil {
+				var refused *entSchema.RefusedTenantsError
+				require.ErrorAs(t, err, &refused)
+				var names []string
+				for _, r := range refused.Refused {
+					names = append(names, r.Name)
+				}
+				require.Equal(t, tc.wantRefused, names)
+			}
 		})
 	}
 }
