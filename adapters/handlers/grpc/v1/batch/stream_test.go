@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fortytw2/leaktest"
@@ -643,37 +644,40 @@ func TestOutOfMemoryReply(t *testing.T) {
 	collection := "TestClass"
 
 	t.Run("carries the rejected message's uuids and beacons and wait_time 300", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
 
-		objs := []*pb.BatchObject{
-			{Collection: collection, Uuid: uuid.New().String()},
-			{Collection: collection, Uuid: uuid.New().String()},
-		}
-		refs := []*pb.BatchReference{
-			{
-				FromCollection: collection,
-				FromUuid:       uuid.New().String(),
-				ToCollection:   new("TargetCollection"),
-				ToUuid:         uuid.New().String(),
-				Name:           "ref",
-			},
-		}
+			objs := []*pb.BatchObject{
+				{Collection: collection, Uuid: uuid.New().String()},
+				{Collection: collection, Uuid: uuid.New().String()},
+			}
+			refs := []*pb.BatchReference{
+				{
+					FromCollection: collection,
+					FromUuid:       uuid.New().String(),
+					ToCollection:   new("TargetCollection"),
+					ToUuid:         uuid.New().String(),
+					Name:           "ref",
+				},
+			}
 
-		checker, _ := newAdmissionChecker(t, 0, admitNone)
-		mockBatcher, mockSchemaManager, mockAuthenticator := newStreamMocks(t, collection, 1)
-		mockStream, sent := newDataStream(t, ctx, newBatchStreamObjsAndRefsRequest(objs, refs))
+			checker, _ := newAdmissionChecker(t, 0, admitNone)
+			mockBatcher, mockSchemaManager, mockAuthenticator := newStreamMocks(t, collection, 1)
+			mockStream, sent := newDataStream(t, ctx, newBatchStreamObjsAndRefsRequest(objs, refs))
 
-		handler, _ := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, namespacing.Disabled,
-			batch.WithAdmissionChecker(checker), batch.WithStreamConfig(config.NewBatchStream(nil, nil, nil, new(1), nil)))
-		require.NoError(t, handler.Handle(mockStream))
+			handler, drain := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, namespacing.Disabled,
+				batch.WithAdmissionChecker(checker), batch.WithStreamConfig(config.NewBatchStream(nil, nil, nil, new(1), nil)))
+			defer drain()
+			require.NoError(t, handler.Handle(mockStream))
 
-		oom := sent.indexOf(isOutOfMemory)
-		require.NotEqual(t, -1, oom, "a rejected message must produce an OutOfMemory message")
-		got := sent.all()[oom].GetOutOfMemory()
-		require.Equal(t, []string{objs[0].GetUuid(), objs[1].GetUuid()}, got.GetUuids())
-		require.Equal(t, []string{batch.ReferenceUUID(refs[0])}, got.GetBeacons())
-		require.EqualValues(t, batch.OOM_WAIT_TIME, got.GetWaitTime())
+			oom := sent.indexOf(isOutOfMemory)
+			require.NotEqual(t, -1, oom, "a rejected message must produce an OutOfMemory message")
+			got := sent.all()[oom].GetOutOfMemory()
+			require.Equal(t, []string{objs[0].GetUuid(), objs[1].GetUuid()}, got.GetUuids())
+			require.Equal(t, []string{batch.ReferenceUUID(refs[0])}, got.GetBeacons())
+			require.EqualValues(t, batch.OOM_WAIT_TIME, got.GetWaitTime())
+		})
 	})
 }
 
@@ -711,76 +715,82 @@ func Test_receiver_holdForMemory(t *testing.T) {
 	})
 
 	t.Run("never passes with a one second hold: every Results, then OutOfMemory, then nothing", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
 
-		// The first message is admitted and its worker withholds the report until
-		// the second message has been held, so a sender that skipped the drain
-		// would send OutOfMemory first.
-		var heldAt atomic.Int64
-		held := make(chan struct{})
-		markHeld := sync.OnceFunc(func() {
-			heldAt.Store(time.Now().UnixNano())
-			close(held)
+			// The first message is admitted and its worker withholds the report until
+			// the second message has been held, so a sender that skipped the drain
+			// would send OutOfMemory first.
+			var heldAt atomic.Int64
+			held := make(chan struct{})
+			markHeld := sync.OnceFunc(func() {
+				heldAt.Store(time.Now().UnixNano())
+				close(held)
+			})
+			checker, checks := newAdmissionChecker(t, 0, func(call int, _ int64) bool {
+				if call == 1 {
+					return true
+				}
+				markHeld()
+				return false
+			})
+
+			mockBatcher := mocks.NewMockBatcher(t)
+			mockBatcher.EXPECT().BatchObjects(mock.Anything, mock.Anything).
+				RunAndReturn(func(context.Context, *pb.BatchObjectsRequest) (*pb.BatchObjectsReply, error) {
+					<-held
+					return &pb.BatchObjectsReply{Took: 1}, nil
+				}).Maybe()
+			mockSchemaManager := objects.NewMockClassResolver(t)
+			mockSchemaManager.EXPECT().ResolveAlias(mock.Anything).Return("").Maybe()
+			mockSchemaManager.EXPECT().GetCachedClassNoAuth(mock.Anything, collection).
+				Return(map[string]versioned.Class{collection: {Class: &models.Class{Class: collection}}}, nil).Maybe()
+			mockAuthenticator := mocks.NewMockauthenticator(t)
+			mockAuthenticator.EXPECT().PrincipalFromContext(mock.Anything).Return(&models.Principal{}, nil).Once()
+
+			mockStream, sent := newDataStream(t, ctx, objsRequest(collection, 1, 0), objsRequest(collection, 1, 0))
+
+			handler, drain := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, namespacing.Disabled,
+				batch.WithAdmissionChecker(checker), batch.WithStreamConfig(config.NewBatchStream(nil, nil, nil, new(1), nil)))
+			defer drain()
+			require.NoError(t, handler.Handle(mockStream))
+
+			require.GreaterOrEqual(t, len(checks.recordedSizes()), 3, "the held message must be re-checked at least thrice")
+
+			msgs := sent.all()
+			results, oom := sent.indexOf(isResults), sent.indexOf(isOutOfMemory)
+			require.NotEqual(t, -1, results, "the admitted message must be reported")
+			require.NotEqual(t, -1, oom, "the held message must end the stream with OutOfMemory")
+			require.Less(t, results, oom, "results for an acked object come first")
+			require.Equal(t, len(msgs)-1, oom, "nothing is sent after OutOfMemory")
+			require.Equal(t, 1, countMatching(msgs, isAcks), "only the admitted message is acked")
+			require.GreaterOrEqual(t, sent.sentAt(oom).Sub(time.Unix(0, heldAt.Load())), time.Second,
+				"the receiver must hold for the configured second before it gives up")
 		})
-		checker, checks := newAdmissionChecker(t, 0, func(call int, _ int64) bool {
-			if call == 1 {
-				return true
-			}
-			markHeld()
-			return false
-		})
-
-		mockBatcher := mocks.NewMockBatcher(t)
-		mockBatcher.EXPECT().BatchObjects(mock.Anything, mock.Anything).
-			RunAndReturn(func(context.Context, *pb.BatchObjectsRequest) (*pb.BatchObjectsReply, error) {
-				<-held
-				return &pb.BatchObjectsReply{Took: 1}, nil
-			}).Maybe()
-		mockSchemaManager := objects.NewMockClassResolver(t)
-		mockSchemaManager.EXPECT().ResolveAlias(mock.Anything).Return("").Maybe()
-		mockSchemaManager.EXPECT().GetCachedClassNoAuth(mock.Anything, collection).
-			Return(map[string]versioned.Class{collection: {Class: &models.Class{Class: collection}}}, nil).Maybe()
-		mockAuthenticator := mocks.NewMockauthenticator(t)
-		mockAuthenticator.EXPECT().PrincipalFromContext(mock.Anything).Return(&models.Principal{}, nil).Once()
-
-		mockStream, sent := newDataStream(t, ctx, objsRequest(collection, 1, 0), objsRequest(collection, 1, 0))
-
-		handler, _ := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, namespacing.Disabled,
-			batch.WithAdmissionChecker(checker), batch.WithStreamConfig(config.NewBatchStream(nil, nil, nil, new(1), nil)))
-		require.NoError(t, handler.Handle(mockStream))
-
-		require.GreaterOrEqual(t, len(checks.recordedSizes()), 3, "the held message must be re-checked at least thrice")
-
-		msgs := sent.all()
-		results, oom := sent.indexOf(isResults), sent.indexOf(isOutOfMemory)
-		require.NotEqual(t, -1, results, "the admitted message must be reported")
-		require.NotEqual(t, -1, oom, "the held message must end the stream with OutOfMemory")
-		require.Less(t, results, oom, "results for an acked object come first")
-		require.Equal(t, len(msgs)-1, oom, "nothing is sent after OutOfMemory")
-		require.Equal(t, 1, countMatching(msgs, isAcks), "only the admitted message is acked")
-		require.GreaterOrEqual(t, sent.sentAt(oom).Sub(time.Unix(0, heldAt.Load())), time.Second,
-			"the receiver must hold for the configured second before it gives up")
 	})
 
 	t.Run("nothing is reserved while holding", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
 
-		checker, checks := newAdmissionChecker(t, 0, admitNone)
-		mockBatcher, mockSchemaManager, mockAuthenticator := newStreamMocks(t, collection, 1)
-		mockStream, _ := newDataStream(t, ctx, objsRequest(collection, 2, 1024))
+			checker, checks := newAdmissionChecker(t, 0, admitNone)
+			mockBatcher, mockSchemaManager, mockAuthenticator := newStreamMocks(t, collection, 1)
+			mockStream, _ := newDataStream(t, ctx, objsRequest(collection, 2, 1024))
 
-		handler, _ := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, namespacing.Disabled,
-			batch.WithAdmissionChecker(checker), batch.WithStreamConfig(config.NewBatchStream(nil, nil, nil, new(1), nil)))
-		require.NoError(t, handler.Handle(mockStream))
+			handler, drain := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, namespacing.Disabled,
+				batch.WithAdmissionChecker(checker), batch.WithStreamConfig(config.NewBatchStream(nil, nil, nil, new(1), nil)))
+			defer drain()
+			require.NoError(t, handler.Handle(mockStream))
 
-		sizes := checks.recordedSizes()
-		require.GreaterOrEqual(t, len(sizes), 2, "the held message must be re-checked at least once")
-		require.NotZero(t, sizes[0], "a message carrying vectors must not estimate to zero")
-		for _, size := range sizes {
-			require.Equal(t, sizes[0], size, "a held message must not be counted as in-flight between retries")
-		}
+			sizes := checks.recordedSizes()
+			require.GreaterOrEqual(t, len(sizes), 2, "the held message must be re-checked at least once")
+			require.NotZero(t, sizes[0], "a message carrying vectors must not estimate to zero")
+			for _, size := range sizes {
+				require.Equal(t, sizes[0], size, "a held message must not be counted as in-flight between retries")
+			}
+		})
 	})
 
 	t.Run("a zero hold fails the stream on the first refused check", func(t *testing.T) {
@@ -800,33 +810,36 @@ func Test_receiver_holdForMemory(t *testing.T) {
 	})
 
 	t.Run("a message admitted after a hold is delayed once, not once per retry", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
 
-		// at the gate, so every admitted message costs the full 400ms
-		cfg := config.NewBatchStream(new(0.9), new(0.5), new(400*time.Millisecond), new(5), nil)
-		var admittedAt atomic.Int64
-		checker, _ := newAdmissionChecker(t, 0.9, func(call int, _ int64) bool {
-			if call < 4 {
-				return false
-			}
-			admittedAt.CompareAndSwap(0, time.Now().UnixNano())
-			return true
+			// at the gate, so every admitted message costs the full 400ms
+			cfg := config.NewBatchStream(new(0.9), new(0.5), new(400*time.Millisecond), new(5), nil)
+			var admittedAt atomic.Int64
+			checker, _ := newAdmissionChecker(t, 0.9, func(call int, _ int64) bool {
+				if call < 4 {
+					return false
+				}
+				admittedAt.CompareAndSwap(0, time.Now().UnixNano())
+				return true
+			})
+
+			mockBatcher, mockSchemaManager, mockAuthenticator := newStreamMocks(t, collection, 1)
+			mockStream, sent := newDataStream(t, ctx, objsRequest(collection, 1, 0))
+
+			handler, drain := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, namespacing.Disabled,
+				batch.WithAdmissionChecker(checker), batch.WithStreamConfig(cfg))
+			defer drain()
+			require.NoError(t, handler.Handle(mockStream))
+
+			acks := sent.indexOf(isAcks)
+			require.NotEqual(t, -1, acks, "a message admitted on the fourth check is still acked")
+			delayed := sent.sentAt(acks).Sub(time.Unix(0, admittedAt.Load()))
+			maxDelay := cfg.MaxAckDelay()
+			require.GreaterOrEqual(t, delayed, maxDelay, "the ack delay applies after a hold too")
+			require.Less(t, delayed, 3*maxDelay, "the delay is paid once for the message, not once per retry")
 		})
-
-		mockBatcher, mockSchemaManager, mockAuthenticator := newStreamMocks(t, collection, 1)
-		mockStream, sent := newDataStream(t, ctx, objsRequest(collection, 1, 0))
-
-		handler, _ := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, namespacing.Disabled,
-			batch.WithAdmissionChecker(checker), batch.WithStreamConfig(cfg))
-		require.NoError(t, handler.Handle(mockStream))
-
-		acks := sent.indexOf(isAcks)
-		require.NotEqual(t, -1, acks, "a message admitted on the fourth check is still acked")
-		delayed := sent.sentAt(acks).Sub(time.Unix(0, admittedAt.Load()))
-		maxDelay := cfg.MaxAckDelay()
-		require.GreaterOrEqual(t, delayed, maxDelay, "the ack delay applies after a hold too")
-		require.Less(t, delayed, 3*maxDelay, "the delay is paid once for the message, not once per retry")
 	})
 
 	t.Run("shutdown mid-hold exits at once and drain completes", func(t *testing.T) {
@@ -899,44 +912,59 @@ func Test_receiver_holdForMemory(t *testing.T) {
 	})
 
 	t.Run("a held stream does not block another stream's Ack", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
+		// unserved runs on the real clock because it is made outside the bubble. The
+		// fake clock stops while a stream is blocked on a mutex.
+		unserved := time.After(10 * time.Second)
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
 
-		// The two streams are told apart by message size, because their receivers
-		// check concurrently and a call count cannot separate them. Only the held
-		// stream's object carries a vector, so it stays the larger message however
-		// the receiver estimates size.
-		const vectorBytes = 8192
-		checker, _ := newAdmissionChecker(t, 0, func(_ int, size int64) bool { return size < vectorBytes })
+			// The two streams are told apart by message size, because their receivers
+			// check concurrently and a call count cannot separate them. Only the held
+			// stream's object carries a vector, so it stays the larger message however
+			// the receiver estimates size.
+			const vectorBytes = 8192
+			held := make(chan struct{})
+			markHeld := sync.OnceFunc(func() { close(held) })
+			checker, _ := newAdmissionChecker(t, 0, func(_ int, size int64) bool {
+				if size < vectorBytes {
+					return true
+				}
+				markHeld()
+				return false
+			})
 
-		mockBatcher, mockSchemaManager, mockAuthenticator := newStreamMocks(t, collection, 2)
-		heldStream, heldSent := newDataStream(t, ctx, objsRequest(collection, 1, vectorBytes))
-		freeStream, freeSent := newDataStream(t, ctx, objsRequest(collection, 1, 0))
+			mockBatcher, mockSchemaManager, mockAuthenticator := newStreamMocks(t, collection, 2)
+			heldStream, heldSent := newDataStream(t, ctx, objsRequest(collection, 1, vectorBytes))
+			freeStream, freeSent := newDataStream(t, ctx, objsRequest(collection, 1, 0))
 
-		handler, _ := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 2, logger, namespacing.Disabled,
-			batch.WithAdmissionChecker(checker), batch.WithStreamConfig(config.NewBatchStream(nil, nil, nil, new(3), nil)))
+			handler, drain := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 2, logger, namespacing.Disabled,
+				batch.WithAdmissionChecker(checker), batch.WithStreamConfig(config.NewBatchStream(nil, nil, nil, new(3), nil)))
+			defer drain()
 
-		heldDone := make(chan error, 1)
-		go func() { heldDone <- handler.Handle(heldStream) }()
-		freeDone := make(chan error, 1)
-		go func() { freeDone <- handler.Handle(freeStream) }()
+			heldDone := make(chan error, 1)
+			go func() { heldDone <- handler.Handle(heldStream) }()
+			<-held
+			freeDone := make(chan error, 1)
+			go func() { freeDone <- handler.Handle(freeStream) }()
 
-		select {
-		case err := <-freeDone:
-			require.NoError(t, err)
-		case <-time.After(2 * time.Second):
-			t.Fatal("a stream went unserved while another stream held for memory")
-		}
-		require.NotEqual(t, -1, freeSent.indexOf(isAcks), "the admitted stream is acked")
-		require.Equal(t, -1, heldSent.indexOf(isAcks), "the held stream is still waiting for memory")
+			select {
+			case err := <-freeDone:
+				require.NoError(t, err)
+			case <-unserved:
+				t.Fatal("a stream went unserved while another stream held for memory")
+			}
+			require.NotEqual(t, -1, freeSent.indexOf(isAcks), "the admitted stream is acked")
+			require.Equal(t, -1, heldSent.indexOf(isAcks), "the held stream is still waiting for memory")
 
-		select {
-		case err := <-heldDone:
-			require.NoError(t, err)
-		case <-time.After(20 * time.Second):
-			t.Fatal("the held stream never gave up")
-		}
-		require.NotEqual(t, -1, heldSent.indexOf(isOutOfMemory))
+			select {
+			case err := <-heldDone:
+				require.NoError(t, err)
+			case <-time.After(20 * time.Second):
+				t.Fatal("the held stream never gave up")
+			}
+			require.NotEqual(t, -1, heldSent.indexOf(isOutOfMemory))
+		})
 	})
 }
 
@@ -1087,24 +1115,27 @@ func Test_receiver_ackForDelay(t *testing.T) {
 	})
 
 	t.Run("Results for an admitted message may arrive before its Ack", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
 
-		// at the gate, so the ack waits the full second while the worker reports
-		cfg := config.NewBatchStream(new(0.9), new(0.5), new(time.Second), nil, nil)
-		checker, _ := newAdmissionChecker(t, 0.9, admitAll)
+			// at the gate, so the ack waits the full second while the worker reports
+			cfg := config.NewBatchStream(new(0.9), new(0.5), new(time.Second), nil, nil)
+			checker, _ := newAdmissionChecker(t, 0.9, admitAll)
 
-		mockBatcher, mockSchemaManager, mockAuthenticator := newStreamMocks(t, collection, 1)
-		mockStream, sent := newDataStream(t, ctx, objsRequest(collection, 1, 0))
+			mockBatcher, mockSchemaManager, mockAuthenticator := newStreamMocks(t, collection, 1)
+			mockStream, sent := newDataStream(t, ctx, objsRequest(collection, 1, 0))
 
-		handler, _ := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, namespacing.Disabled,
-			batch.WithAdmissionChecker(checker), batch.WithStreamConfig(cfg))
-		require.NoError(t, handler.Handle(mockStream))
+			handler, drain := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, namespacing.Disabled,
+				batch.WithAdmissionChecker(checker), batch.WithStreamConfig(cfg))
+			defer drain()
+			require.NoError(t, handler.Handle(mockStream))
 
-		results, acks := sent.indexOf(isResults), sent.indexOf(isAcks)
-		require.NotEqual(t, -1, results)
-		require.NotEqual(t, -1, acks)
-		require.Less(t, results, acks, "a caller must tolerate results for objects it has not been acked for yet")
+			results, acks := sent.indexOf(isResults), sent.indexOf(isAcks)
+			require.NotEqual(t, -1, results)
+			require.NotEqual(t, -1, acks)
+			require.Less(t, results, acks, "a caller must tolerate results for objects it has not been acked for yet")
+		})
 	})
 
 	t.Run("a delayed Ack carries every uuid and beacon", func(t *testing.T) {
@@ -1758,73 +1789,75 @@ func TestStreamHandlerRecvGoroutineDoesNotLeakOnEarlyExit(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
 
-			mockBatcher := mocks.NewMockBatcher(t)
-			mockBatcher.EXPECT().BatchObjects(mock.Anything, mock.Anything).
-				Return(&pb.BatchObjectsReply{}, nil).Maybe()
+				mockBatcher := mocks.NewMockBatcher(t)
+				mockBatcher.EXPECT().BatchObjects(mock.Anything, mock.Anything).
+					Return(&pb.BatchObjectsReply{}, nil).Maybe()
 
-			mockSchemaManager := objects.NewMockClassResolver(t)
-			mockSchemaManager.EXPECT().ResolveAlias(mock.Anything).Return("").Maybe()
-			mockSchemaManager.EXPECT().GetCachedClassNoAuth(mock.Anything, mock.Anything).
-				RunAndReturn(func(_ context.Context, names ...string) (map[string]versioned.Class, error) {
-					if tc.getClassErr != nil {
-						return nil, tc.getClassErr
+				mockSchemaManager := objects.NewMockClassResolver(t)
+				mockSchemaManager.EXPECT().ResolveAlias(mock.Anything).Return("").Maybe()
+				mockSchemaManager.EXPECT().GetCachedClassNoAuth(mock.Anything, mock.Anything).
+					RunAndReturn(func(_ context.Context, names ...string) (map[string]versioned.Class, error) {
+						if tc.getClassErr != nil {
+							return nil, tc.getClassErr
+						}
+						classes := make(map[string]versioned.Class, len(names))
+						for _, name := range names {
+							classes[name] = versioned.Class{Class: &models.Class{Class: name}}
+						}
+						return classes, nil
+					}).Maybe()
+
+				checker, _ := newAdmissionChecker(t, 0, func(int, int64) bool { return tc.checkAllocErr == nil })
+
+				mockAuthenticator := mocks.NewMockauthenticator(t)
+				mockAuthenticator.EXPECT().PrincipalFromContext(ctx).Return(tc.principal, nil).Once()
+
+				mockStream := newMockStream(t)
+				mockStream.EXPECT().Context().Return(ctx).Maybe()
+
+				dataRequest := func() *pb.BatchStreamRequest {
+					return newBatchStreamObjsRequest([]*pb.BatchObject{
+						{Collection: tc.collection, Uuid: uuid.New().String()},
+					})
+				}
+
+				recvCount := 0
+				mockStream.EXPECT().Recv().RunAndReturn(func() (*pb.BatchStreamRequest, error) {
+					recvCount++
+					switch recvCount {
+					case 1:
+						return newBatchStreamStartRequest(), nil
+					case 2:
+						if tc.invalidRequest {
+							// neither Data nor Stop
+							return &pb.BatchStreamRequest{}, nil
+						}
+						return dataRequest(), nil
+					default:
+						return dataRequest(), nil
 					}
-					classes := make(map[string]versioned.Class, len(names))
-					for _, name := range names {
-						classes[name] = versioned.Class{Class: &models.Class{Class: name}}
-					}
-					return classes, nil
 				}).Maybe()
 
-			checker, _ := newAdmissionChecker(t, 0, func(int, int64) bool { return tc.checkAllocErr == nil })
+				mockStream.EXPECT().Send(mock.MatchedBy(func(msg *pb.BatchStreamReply) bool {
+					return msg.GetAcks() != nil
+				})).Return(tc.acksSendErr).Maybe()
+				mockStream.EXPECT().Send(mock.Anything).Return(nil).Maybe()
 
-			mockAuthenticator := mocks.NewMockauthenticator(t)
-			mockAuthenticator.EXPECT().PrincipalFromContext(ctx).Return(tc.principal, nil).Once()
+				// the "out of memory" row never admits, so the hold is set to one
+				// second to keep the case from waiting out the 30s default
+				handler, drain := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, tc.qualifier,
+					batch.WithAdmissionChecker(checker), batch.WithStreamConfig(config.NewBatchStream(nil, nil, nil, new(1), nil)))
+				// Defers run last-in first-out: drain retires the workers first, then the
+				// leak check runs with only the stream's own goroutines left to account for.
+				defer leaktest.Check(t)()
+				defer drain()
 
-			mockStream := newMockStream(t)
-			mockStream.EXPECT().Context().Return(ctx).Maybe()
-
-			dataRequest := func() *pb.BatchStreamRequest {
-				return newBatchStreamObjsRequest([]*pb.BatchObject{
-					{Collection: tc.collection, Uuid: uuid.New().String()},
-				})
-			}
-
-			recvCount := 0
-			mockStream.EXPECT().Recv().RunAndReturn(func() (*pb.BatchStreamRequest, error) {
-				recvCount++
-				switch recvCount {
-				case 1:
-					return newBatchStreamStartRequest(), nil
-				case 2:
-					if tc.invalidRequest {
-						// neither Data nor Stop
-						return &pb.BatchStreamRequest{}, nil
-					}
-					return dataRequest(), nil
-				default:
-					return dataRequest(), nil
-				}
-			}).Maybe()
-
-			mockStream.EXPECT().Send(mock.MatchedBy(func(msg *pb.BatchStreamReply) bool {
-				return msg.GetAcks() != nil
-			})).Return(tc.acksSendErr).Maybe()
-			mockStream.EXPECT().Send(mock.Anything).Return(nil).Maybe()
-
-			// the "out of memory" row never admits, so the hold is set to one
-			// second to keep the case from waiting out the 30s default
-			handler, drain := batch.Start(mockAuthenticator, nil, mockBatcher, mockSchemaManager, nil, 1, logger, tc.qualifier,
-				batch.WithAdmissionChecker(checker), batch.WithStreamConfig(config.NewBatchStream(nil, nil, nil, new(1), nil)))
-			// Defers run last-in first-out: drain retires the workers first, then the
-			// leak check runs with only the stream's own goroutines left to account for.
-			defer leaktest.Check(t)()
-			defer drain()
-
-			_ = handler.Handle(mockStream)
+				_ = handler.Handle(mockStream)
+			})
 		})
 	}
 }

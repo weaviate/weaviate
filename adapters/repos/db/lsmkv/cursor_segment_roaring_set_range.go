@@ -30,7 +30,7 @@ func (s *segment) newRoaringSetRangeReader() roaringsetrange.InnerReader {
 	}
 
 	return roaringsetrange.NewSegmentReader(
-		roaringsetrange.NewGaplessSegmentCursor(segmentCursor))
+		roaringsetrange.NewGaplessSegmentCursor(segmentCursor), s.logger, s.path)
 }
 
 func (s *segment) newRoaringSetRangeCursor() roaringsetrange.SegmentCursor {

@@ -56,7 +56,7 @@ func startContainer(t *testing.T, ctx context.Context, env map[string]string) (*
 	require.NoError(t, err, "failed to start Weaviate testcontainer")
 	return compose, func() {
 		if err := compose.Terminate(context.Background()); err != nil {
-			t.Logf("failed to terminate testcontainer: %v", err)
+			t.Errorf("failed to terminate testcontainer: %v", err)
 		}
 	}
 }

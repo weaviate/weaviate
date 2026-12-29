@@ -44,6 +44,9 @@ func TestReplicationReplicateWithLazyShardLoading(t *testing.T) {
 		WithWeaviateEnv("DISABLE_LAZY_LOAD_SHARDS", "false").
 		Start(ctx)
 	require.NoError(t, err, "failed to start docker compose cluster: %+v", err)
+	defer func() {
+		require.NoError(t, compose.Terminate(mainCtx))
+	}()
 	if cancel != nil {
 		cancel()
 	}

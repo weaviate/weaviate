@@ -48,7 +48,7 @@ func TestSelfRecoveryUnlicensedDoesNotRecover(t *testing.T) {
 	defer cancel()
 
 	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{
-		unlicensed: true, asyncDisabled: true, debugPort: true, persistentData: true,
+		unlicensed: true, asyncDisabled: true, debugPort: true, persistentData: true, flushAfter1s: true,
 	})
 
 	const (
@@ -106,7 +106,7 @@ func TestSelfRecoveryUnlicensedDoesNotRecover(t *testing.T) {
 	})
 
 	mustRun(t, "no recovery registered and the removed shards stay empty", func(t *testing.T) {
-		assertNoActiveRecovery(t, []string{victim}, 45*time.Second)
+		assertNoActiveRecovery(t, []string{victim}, 10*time.Second)
 		require.Empty(t, mustNewSelfRecoveryTargets(t, victim, opsBefore))
 		waitNoShardRecovering(t, class, victim)
 		assertShardLoadedState(t, class, victim, map[string]bool{removed[0]: true, removed[1]: true, kept: true})

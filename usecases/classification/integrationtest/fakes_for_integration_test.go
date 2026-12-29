@@ -376,12 +376,6 @@ func (f *fakeRemoteClient) PutObject(ctx context.Context, hostName, indexName,
 	return nil
 }
 
-func (f *fakeRemoteClient) PutFile(ctx context.Context, hostName, indexName,
-	shardName, fileName string, payload io.ReadSeekCloser,
-) error {
-	return nil
-}
-
 func (f *fakeRemoteClient) GetFileMetadata(ctx context.Context, hostName, indexName, shardName, fileName string) (file.FileMetadata, error) {
 	return file.FileMetadata{}, nil
 }

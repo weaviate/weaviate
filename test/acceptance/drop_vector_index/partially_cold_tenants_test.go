@@ -99,7 +99,7 @@ func testPartiallyColdTenants() func(t *testing.T) {
 			// this tenant's coverage until its next activation — a different
 			// journey; this one pins "re-cooling a COVERED tenant does not
 			// block finalize".
-			waitForNoActiveDropTask(t)
+			waitForNoActiveDropTask(t, className)
 			setTenantStatusEventually(t, className, tenants[2], models.TenantActivityStatusCOLD)
 		})
 

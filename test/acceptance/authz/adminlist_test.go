@@ -48,7 +48,9 @@ func TestAdminlistWithRBACEndpoints(t *testing.T) {
 
 	helper.SetupClient(compose.GetWeaviate().URI())
 	defer helper.ResetClient()
-	defer compose.Terminate(ctx)
+	defer func() {
+		require.NoError(t, compose.Terminate(ctx))
+	}()
 
 	// Admin-list authorization does not enable RBAC. Role management
 	// requests must fail even for admin-list administrators.

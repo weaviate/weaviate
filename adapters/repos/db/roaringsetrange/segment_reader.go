@@ -15,7 +15,9 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync/atomic"
 
+	"github.com/sirupsen/logrus"
 	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	"github.com/weaviate/weaviate/entities/concurrency"
@@ -25,14 +27,30 @@ import (
 
 type SegmentReader struct {
 	cursor SegmentCursor
+	logger logrus.FieldLogger
+	// names the segment file in a recovered panic; built once so reads don't allocate it
+	panicVars []interface{}
 }
 
 // TODO aliszka:roaringrange add buf pool?
-func NewSegmentReader(cursor *GaplessSegmentCursor) *SegmentReader {
-	return &SegmentReader{cursor: cursor}
+func NewSegmentReader(cursor *GaplessSegmentCursor, logger logrus.FieldLogger, path string) *SegmentReader {
+	return &SegmentReader{cursor: cursor, logger: logger, panicVars: []interface{}{"path:", path}}
 }
 
+// Read recovers its own panic, so the panic names the segment's path and a
+// corrupt file can be found.
 func (r *SegmentReader) Read(ctx context.Context, value uint64, operator filters.Operator,
+) (roaringset.BitmapLayer, func(), error) {
+	var layer roaringset.BitmapLayer
+	release := noopRelease
+	err := errors.RunRecovered(r.logger, func() (readErr error) {
+		layer, release, readErr = r.read(ctx, value, operator)
+		return readErr
+	}, r.panicVars...)
+	return layer, release, err
+}
+
+func (r *SegmentReader) read(ctx context.Context, value uint64, operator filters.Operator,
 ) (roaringset.BitmapLayer, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return roaringset.BitmapLayer{}, noopRelease, err
@@ -272,23 +290,22 @@ func (r *SegmentReader) mergeGreaterThanEqual(ctx context.Context, value uint64,
 	result *sroar.Bitmap, conc int,
 ) (*sroar.Bitmap, error) {
 	merged := false
-	for entry := range r.layers(ctx) {
-		bitSet := value&(1<<(entry.bit-1)) != 0
+	err := r.mergeLayers(ctx, func(bit uint8, layer roaringset.BitmapLayer) {
+		bitSet := value&(1<<(bit-1)) != 0
 		switch {
 		case bitSet && !merged:
 			// every layer is a subset of layer 0, so ORing it into the empty
 			// result equals ANDing layer 0 with it
-			result.OrConc(entry.layer.Additions, conc)
+			result.OrConc(layer.Additions, conc)
 			merged = true
 		case bitSet:
-			result.AndConc(entry.layer.Additions, conc)
+			result.AndConc(layer.Additions, conc)
 		case merged:
-			result.OrConc(entry.layer.Additions, conc)
+			result.OrConc(layer.Additions, conc)
 		}
-	}
-
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return result, nil
@@ -299,34 +316,54 @@ func (r *SegmentReader) mergeGreaterThanEqual(ctx context.Context, value uint64,
 func (r *SegmentReader) mergeEqual(ctx context.Context, value uint64,
 	result *sroar.Bitmap, conc int,
 ) (*sroar.Bitmap, error) {
-	for entry := range r.layers(ctx) {
-		if value&(1<<(entry.bit-1)) != 0 {
-			result.AndConc(entry.layer.Additions, conc)
+	err := r.mergeLayers(ctx, func(bit uint8, layer roaringset.BitmapLayer) {
+		if value&(1<<(bit-1)) != 0 {
+			result.AndConc(layer.Additions, conc)
 		} else {
-			result.AndNotConc(entry.layer.Additions, conc)
+			result.AndNotConc(layer.Additions, conc)
 		}
-	}
-
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return result, nil
 }
 
-// layers sends the cursor's bit layers after layer 0 until the cursor or ctx ends.
-func (r *SegmentReader) layers(ctx context.Context) <-chan cursorEntry {
+// mergeLayers calls merge with each cursor layer after layer 0, reading the next
+// layer while merge runs. A cursor panic fails the read instead of cutting it short,
+// and a cancelled ctx fails it even if every layer was merged.
+func (r *SegmentReader) mergeLayers(ctx context.Context, merge func(bit uint8, layer roaringset.BitmapLayer)) error {
+	var stopped atomic.Bool
 	entriesCh := make(chan cursorEntry)
-	errors.GoWrapper(func() {
+	errCh := errors.GoWrapperWithErrorCh(func() {
 		defer close(entriesCh)
-		for bit, layer, ok := r.cursor.Next(); ok; bit, layer, ok = r.cursor.Next() {
-			if ctx.Err() != nil {
-				break
+		for {
+			// checked before Next: a pread cursor reads into a buffer a panicked merge's sroar workers may still read
+			if ctx.Err() != nil || stopped.Load() {
+				return
+			}
+			bit, layer, ok := r.cursor.Next()
+			if !ok {
+				return
 			}
 			entriesCh <- cursorEntry{bit: bit, layer: layer}
 		}
-	}, nil)
-	return entriesCh
+	}, r.logger, r.panicVars...)
+	// a merge panic must not release the segment while the producer still reads it
+	defer func() {
+		stopped.Store(true)
+		for range entriesCh {
+		}
+	}()
+
+	for entry := range entriesCh {
+		merge(entry.bit, entry.layer)
+	}
+	if err := <-errCh; err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 type cursorEntry struct {
