@@ -225,10 +225,7 @@ func testReindexScopeAssertion(t *testing.T, restURI string) {
 			helper.CreateClass(t, class)
 			defer helper.DeleteClass(t, tc.className)
 
-			for i, props := range tc.objects {
-				obj := &models.Object{Class: tc.className, Properties: props}
-				require.NoError(t, helper.CreateObject(t, obj), "failed to create object %d", i)
-			}
+			reindexhelpers.ImportObjects(t, tc.className, tc.objects)
 
 			// Build the set of (property, indexType) pairs that should stay
 			// `ready` for the entire migration window.

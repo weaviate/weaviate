@@ -126,11 +126,16 @@ func TestObjects_AsyncIndexing_LoadShard(t *testing.T) {
 	tenantName := "tenant0"
 	helper.CreateTenants(t, className, []*models.Tenant{{Name: tenantName, ActivityStatus: "ACTIVE"}})
 
-	for i := 0; i < 1000; i++ {
-		helper.AssertCreateObjectTenantVector(t, className, map[string]interface{}{
-			"description": fmt.Sprintf("Test string %d", i),
-		}, tenantName, []float32{0.0, 0.1})
+	objects := make([]*models.Object, 1000)
+	for i := range objects {
+		objects[i] = &models.Object{
+			Class:      className,
+			Tenant:     tenantName,
+			Properties: map[string]interface{}{"description": fmt.Sprintf("Test string %d", i)},
+			Vector:     []float32{0.0, 0.1},
+		}
 	}
+	helper.CreateObjectsInBatches(t, objects)
 	// The dynamic index must hold the vectors on disk before the shard is
 	// unloaded, so its segments are read back when the tenant is reactivated.
 	waitForTenantShard(t, className, tenantName, func(c *assert.CollectT, shard *models.NodeShardStatus) {
