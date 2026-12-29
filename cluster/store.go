@@ -1329,6 +1329,10 @@ func (st *Store) assertFuture(fut raft.IndexFuture) error {
 // waitFuture returns fut's error, or raft.ErrRaftShutdown once Close has shut raft down. raft's
 // FSM loop exits without answering entries still queued for it, and their futures never watch
 // shutdown, so the goroutine waiting on such a future stays blocked until the process exits.
+//
+// After shutdown, an entry at or below the applied index was answered, so its own answer is
+// returned. An entry the FSM did not reach, or a barrier or configuration entry after the last
+// applied command, gets ErrRaftShutdown even if raft answered it.
 func (st *Store) waitFuture(fut raft.Future) error {
 	done := make(chan error, 1)
 	enterrors.GoWrapper(func() { done <- fut.Error() }, st.log)
@@ -1340,8 +1344,14 @@ func (st *Store) waitFuture(fut raft.Future) error {
 		case err := <-done:
 			return err
 		default:
-			return raft.ErrRaftShutdown
 		}
+		// Index is safe to read: raftShutDown closes only after raft's workers have exited.
+		if f, ok := fut.(raft.IndexFuture); ok {
+			if idx := f.Index(); idx != 0 && idx <= st.lastAppliedIndex.Load() {
+				return <-done
+			}
+		}
+		return raft.ErrRaftShutdown
 	}
 }
 
