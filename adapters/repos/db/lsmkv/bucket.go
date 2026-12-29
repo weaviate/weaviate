@@ -1852,11 +1852,9 @@ func (b *Bucket) CountApproximate() (int, error) {
 	return count, nil
 }
 
-// CountUpperBound is at least the bucket's live count, read without a key
-// lookup: the segments' counts plus every key a memtable holds live, as if none
-// existed below and no tombstone removed one. CountApproximate can read less: a
-// tombstone of a key its memtable never held live, as WAL replay leaves of a
-// put and its delete, lowers it.
+// CountUpperBound is at least the live count, read without a key lookup. Unlike
+// CountApproximate, no tombstone lowers it: WAL replay can leave one for a key
+// no segment holds.
 func (b *Bucket) CountUpperBound() (int, error) {
 	if err := CheckExpectedStrategy(b.strategy, StrategyReplace); err != nil {
 		return 0, fmt.Errorf("Bucket::CountUpperBound(): %w", err)
@@ -1906,8 +1904,6 @@ func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previo
 	return netCount, nil
 }
 
-// existsOnDiskAndPreviousMemtable errors when the disk cannot answer: an exact
-// count must not guess.
 func (b *Bucket) existsOnDiskAndPreviousMemtable(previous *countStats, key []byte, segments []Segment) (bool, error) {
 	if previous.hasUpsert(key) {
 		return true, nil

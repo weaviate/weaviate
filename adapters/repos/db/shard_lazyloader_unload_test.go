@@ -14,7 +14,6 @@ package db
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math/rand"
 	"sync"
 	"sync/atomic"
@@ -464,25 +463,19 @@ func TestTryShutdownIdleChecksInUseBeforeIdle(t *testing.T) {
 	}
 }
 
-// An idle-unloaded shard whose exact count the disk cannot answer must not
-// count as unknown, which reads as none and lets usage limits pass the quota,
-// nor as fewer objects than it holds.
+// The count saved for a shard the disk cannot count exactly must not be unknown,
+// which usage limits read as none, nor lowered by bare tombstones.
 func TestCountBeforeTeardownOverUnreadableSegment(t *testing.T) {
-	for _, bareTombstones := range []int{0, 10} {
-		t.Run(fmt.Sprintf("%d bare tombstones", bareTombstones), func(t *testing.T) {
-			class := fmt.Sprintf("UnloadCountOverUnreadable%d", bareTombstones)
-			f := newAddPropertyLazyFixture(t, class, singleShardState())
-			for name, shard := range f.coldShards(t) {
-				live := liveObjectsOverUnreadableSegment(t, f, name, shard, class)
-				// what WAL replay leaves of a put and its delete
-				objects := shard.Store().Bucket(helpers.ObjectsBucketLSM)
-				for range bareTombstones {
-					key, err := uuid.New().MarshalBinary()
-					require.NoError(t, err)
-					require.NoError(t, objects.Delete(key, lsmkv.WithSecondaryKey(0, make([]byte, 8))))
-				}
-				require.GreaterOrEqual(t, shard.countBeforeTeardown(testCtx(), shard.liveShard()), int64(live))
-			}
-		})
+	const class = "UnloadCountOverUnreadable"
+	f := newAddPropertyLazyFixture(t, class, singleShardState())
+	for name, shard := range f.coldShards(t) {
+		live := liveObjectsOverUnreadableSegment(t, f, name, shard, class)
+		objects := shard.Store().Bucket(helpers.ObjectsBucketLSM)
+		for range live {
+			key, err := uuid.New().MarshalBinary()
+			require.NoError(t, err)
+			require.NoError(t, objects.Delete(key, lsmkv.WithSecondaryKey(0, make([]byte, 8))))
+		}
+		require.EqualValues(t, len(live), shard.countBeforeTeardown(testCtx(), shard.liveShard()))
 	}
 }
