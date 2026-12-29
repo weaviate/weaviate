@@ -46,6 +46,7 @@ func TestRaftConfig(t *testing.T) {
 				assert.Equal(t, raft.ServerID("node1"), cfg.LocalID)
 				assert.Equal(t, "info", cfg.LogLevel)
 				assert.True(t, cfg.NoLegacyTelemetry)
+				assert.False(t, cfg.ShutdownOnRemove)
 				assert.NotNil(t, cfg.Logger)
 				// Default timeouts should be used since none were specified
 				assert.Equal(t, raft.DefaultConfig().HeartbeatTimeout, cfg.HeartbeatTimeout)
