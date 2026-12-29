@@ -3681,14 +3681,6 @@ func (i *Index) getClass() *models.Class {
 	return i.getSchema.ReadOnlyClass(className)
 }
 
-// Intended to run on "receiver" nodes, where local shard
-// is expected to exist and be active
-// Method first tries to get shard from Index::shards map,
-// or inits shard and adds it to the map if shard was not found
-func (i *Index) initLocalShard(ctx context.Context, shardName string) error {
-	return i.initLocalShardWithForcedLoading(ctx, i.getClass(), shardName, false, false, callerUserRequest)
-}
-
 // LoadLocalShardForMovement loads a shard on behalf of a replica movement.
 // Suspending or resuming the namespace mid-movement must not fail that load, so
 // it is exempt from the request-path namespace check. The exemption covers this
