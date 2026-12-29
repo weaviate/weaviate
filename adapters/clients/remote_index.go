@@ -331,8 +331,12 @@ func (c *RemoteIndex) MergeObject(ctx context.Context, hostName, indexName,
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusNoContent {
 		body, _ := io.ReadAll(res.Body)
-		return errors.Errorf("unexpected status code %d (%s)", res.StatusCode,
-			body)
+		err := errors.Errorf("unexpected status code %d (%s)", res.StatusCode, body)
+		if res.StatusCode == http.StatusNotFound {
+			// the object was deleted on the remote shard before the merge
+			return objects.NewErrDirtyWriteOfDeletedObject(err)
+		}
+		return err
 	}
 
 	return nil

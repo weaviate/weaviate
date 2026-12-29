@@ -201,7 +201,8 @@ func (s *Shard) mergeObjectInStorage(ctx context.Context, merge objects.MergeDoc
 		}
 
 		if prevObj == nil {
-			return errObjectNotFound
+			// a concurrent delete removed the object after the caller read it
+			return objects.NewErrDirtyWriteOfDeletedObject(errObjectNotFound)
 		}
 
 		obj, _, err = s.mergeObjectData(prevObj, merge)

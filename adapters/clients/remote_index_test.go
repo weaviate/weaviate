@@ -24,6 +24,7 @@ package clients
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -40,6 +41,7 @@ import (
 	"github.com/stretchr/testify/require"
 	clusterapi "github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/shared"
 	"github.com/weaviate/weaviate/entities/aggregation"
+	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/queryadmission"
 	"github.com/weaviate/weaviate/usecases/replica"
 )
@@ -495,4 +497,42 @@ func TestRemoteIndexReadsCarryTheSchemaVersion(t *testing.T) {
 		objects + "/_aggregations":              "7",
 		objects + "/_find":                      "7",
 	}, got)
+}
+
+// A merge the remote shard rejects because a concurrent delete removed the
+// object must reach the coordinator as a dirty write, which it maps to 404
+// (weaviate/weaviate#14418). Other failures stay plain errors.
+func TestRemoteIndexMergeObjectOfDeletedObject(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	id := strfmt.UUID("73f2eb5f-5abf-447a-81ca-74b1dd168247")
+	tests := []struct {
+		name      string
+		status    int
+		wantErr   bool
+		wantDirty bool
+	}{
+		{name: "merged", status: http.StatusNoContent},
+		{name: "deleted meanwhile", status: http.StatusNotFound, wantErr: true, wantDirty: true},
+		{name: "server error", status: http.StatusInternalServerError, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := newFakeRemoteIndexServer(t, http.MethodPatch, "/indices/C1/shards/S1/objects/"+id.String())
+			fs.doAfter = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tt.status) }
+			ts := fs.server(t)
+			defer ts.Close()
+
+			err := newRemoteIndex(ts.Client()).MergeObject(ctx, fs.host, "C1", "S1",
+				objects.MergeDocument{Class: "C1", ID: id}, 0)
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			require.Equal(t, tt.wantDirty, stderrors.As(err, &objects.ErrDirtyWriteOfDeletedObject{}), "error: %v", err)
+		})
+	}
 }
