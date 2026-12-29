@@ -9,6 +9,9 @@
 //  CONTACT: hello@weaviate.io
 //
 
+// Package backuptest holds the backup and restore tests that the backup module
+// tests share, and generates the data they use. Each module's tests pick the
+// cases to run against their storage backend.
 package backuptest
 
 import (
