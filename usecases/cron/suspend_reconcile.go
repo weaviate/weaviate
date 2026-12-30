@@ -62,11 +62,7 @@ func newCronsSuspendReconcile(serverShutdownCtx context.Context,
 		name:           suspendReconcileJobName,
 		runtimeHookKey: "SuspendReconcile",
 
-		// A metadata-only voter holds no shards to close.
-		shouldRegister: func() bool {
-			cfg := configGetter()
-			return cfg.Namespaces.Enabled && !cfg.Raft.MetadataOnlyVoters
-		},
+		shouldRegister: func() bool { return configGetter().Namespaces.Enabled },
 		configuredValue: func() time.Duration {
 			return suspendReconcileInterval(configGetter(), jobLogger)
 		},
@@ -90,9 +86,8 @@ func newCronsSuspendReconcile(serverShutdownCtx context.Context,
 }
 
 // Init builds the sweep with newSweep, registers it and keeps it in step with
-// the configured interval. It registers nothing when namespaces are disabled,
-// when this node is a metadata-only voter, or when newSweep is nil, as it is
-// without a namespaces license.
+// the configured interval. It registers nothing when namespaces are disabled or
+// when newSweep is nil, as it is without a namespaces license.
 func (c *cronsSuspendReconcile) Init(cr *gocron.Cron, tickGate func() bool, newSweep NewSuspendSweep) error {
 	if newSweep != nil && c.enabled() {
 		sweep := newSweep(c.sweepLogger)
@@ -100,13 +95,9 @@ func (c *cronsSuspendReconcile) Init(cr *gocron.Cron, tickGate func() bool, newS
 		_, err := c.start(cr, tickGate, sweep.Run)
 		return err
 	}
-	cfg := c.configGetter()
 	reason := "namespaces unlicensed"
-	switch {
-	case !cfg.Namespaces.Enabled:
+	if !c.configGetter().Namespaces.Enabled {
 		reason = "namespaces disabled"
-	case cfg.Raft.MetadataOnlyVoters:
-		reason = "this node is a metadata-only voter"
 	}
 	c.jobLogger.Info("cron job skipped, " + reason)
 	return nil

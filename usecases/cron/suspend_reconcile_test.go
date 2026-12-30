@@ -95,12 +95,11 @@ func TestCronsSuspendReconcile_Init(t *testing.T) {
 			wantSkip: "namespaces disabled",
 		},
 		{
-			name: "a metadata-only voter registers nothing",
+			name: "the metadata-only voters setting, which data nodes have too, does not stop it",
 			cfg: config.Config{
 				Namespaces: enabled,
 				Raft:       config.Raft{MetadataOnlyVoters: true},
 			},
-			wantSkip: "this node is a metadata-only voter",
 		},
 		{
 			name:       "namespaces on without a sweep registers nothing",

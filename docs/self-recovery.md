@@ -231,8 +231,8 @@ once its commit index is applied; a joiner whose leader supplied no barrier
 deadline; and a joiner making no apply progress toward its barrier falls back
 to an eager load after the no-progress timeout. A follower never loads off its
 own commit view — mid-stream it lags the leader's, which is why the barrier
-comes from the join response. A node with intact data, a feature-off node, and
-a metadata-only voter keep the legacy eager-ready behaviour. The whole
+comes from the join response. A node with intact data and a feature-off node
+keep the legacy eager-ready behaviour. The whole
 mechanism is gated on `SELF_RECOVERY_ENABLED`; off ⇒ startup is unchanged.
 
 Runtime collection/tenant creation is **not** part of the load pass: a
