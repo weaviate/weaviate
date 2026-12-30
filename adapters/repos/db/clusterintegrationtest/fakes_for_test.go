@@ -415,7 +415,7 @@ type fakeBackupBackend struct {
 	sync.Mutex
 	backupsPath string
 	backupID    string
-	counter     int
+	stored      bool // the coordinator wrote the global descriptor
 	isLocal     bool
 	startedAt   time.Time
 }
@@ -446,9 +446,7 @@ func (f *fakeBackupBackend) GetObject(ctx context.Context, backupID, key, overri
 	f.Lock()
 	defer f.Unlock()
 
-	f.counter++
-
-	if f.counter <= 2 {
+	if !f.stored {
 		return nil, backup.ErrNotFound{}
 	}
 
@@ -508,6 +506,9 @@ func (f *fakeBackupBackend) PutFile(ctx context.Context, backupID, key, srcPath,
 func (f *fakeBackupBackend) PutObject(ctx context.Context, backupID, key, bucket, bucketPath string, byes []byte) error {
 	f.Lock()
 	defer f.Unlock()
+	if key == ubak.GlobalBackupFile {
+		f.stored = true
+	}
 	return nil
 }
 
@@ -564,7 +565,7 @@ func (f *fakeBackupBackend) successLocalMeta() backup.BackupDescriptor {
 }
 
 func (f *fakeBackupBackend) reset() {
-	f.counter = 0
+	f.stored = false
 }
 
 type fakeAuthorizer struct{}

@@ -96,12 +96,22 @@ func (b *backupper) publishFailure(err error) {
 	b.lastOp.setFailed(err.Error())
 }
 
+// checkIDUnused refuses an id that already has a backup at the requested location.
+// The coordinator writes the global descriptor only once every node has answered,
+// so finding one means the id belongs to another backup.
+func (b *backupper) checkIDUnused(ctx context.Context, store nodeStore, req *Request) error {
+	// The GCS client retries a failing read until its context ends.
+	ctx, cancel := context.WithTimeout(ctx, _TimeoutCanCommit)
+	defer cancel()
+	return checkIfBackupExists(ctx, coordStore{objectStore{backend: store.backend, backupId: req.ID, bucket: req.Bucket, path: req.Path}})
+}
+
 // backup checks if the node is ready to back up (can commit phase)
 //
 // Moreover it starts a goroutine in the background which waits for the
 // next instruction from the coordinator (second phase).
 // It will start the backup as soon as it receives an ack, or abort otherwise
-func (b *backupper) backup(store nodeStore, req *Request) (CanCommitResponse, error) {
+func (b *backupper) backup(ctx context.Context, store nodeStore, req *Request) (CanCommitResponse, error) {
 	id := req.ID
 	expiration := min(req.Duration, maxBooking(false))
 	ret := CanCommitResponse{
@@ -113,6 +123,12 @@ func (b *backupper) backup(store nodeStore, req *Request) (CanCommitResponse, er
 	// make sure there is no active backup
 	if prevID := b.lastOp.renew(id, req.AttemptID, store.HomeDir(req.Bucket, req.Path), req.Bucket, req.Path); prevID != "" {
 		return ret, fmt.Errorf("backup %s already in progress", prevID)
+	}
+	// Another backup with this id may have finished since OnCanCommit checked. None
+	// can finish on this node while the slot is booked.
+	if err := b.checkIDUnused(ctx, store, req); err != nil {
+		b.lastOp.reset()
+		return ret, err
 	}
 
 	b.waitingForCoordinatorToCommit.Store(true) // is set to false by wait()
