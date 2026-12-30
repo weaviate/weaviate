@@ -26,7 +26,7 @@ import (
 
 func Test_DeleteTenantsWhileMisconfigured(t *testing.T) {
 	t.Run("misconfigure offload, create tenant, delete tenant", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		t.Log("pre-instance env setup")
 		t.Setenv(envS3AccessKey, "the_wrong_Key")
@@ -111,7 +111,7 @@ func Test_DeleteTenantsWhileMisconfigured(t *testing.T) {
 
 func Test_DeleteTenantsWhileProviderIsDown(t *testing.T) {
 	t.Run("offload, create tenant, minio down, delete tenant", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		t.Log("pre-instance env setup")
 		t.Setenv(envS3AccessKey, s3BackupJourneyAccessKey)

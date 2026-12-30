@@ -24,7 +24,6 @@ import (
 
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
-	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey/keys"
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
 )
 
@@ -71,8 +70,6 @@ func TestNewManager_NilNamespacesPanics(t *testing.T) {
 // RAFT append, so the apply must not re-adjudicate it: a refusal here would have
 // a binary without the check create the user a binary with it rejects.
 func TestManager_CreateUser(t *testing.T) {
-	_, hash, identifier, err := keys.CreateApiKeyAndHash()
-	require.NoError(t, err)
 	createdAt := time.Now().UTC()
 	stored := createdAt.Add(2 * time.Hour)
 
@@ -134,8 +131,8 @@ func TestManager_CreateUser(t *testing.T) {
 
 			apply := &cmd.ApplyRequest{SubCommand: mustMarshalJSON(t, cmd.CreateUsersRequest{
 				UserId:         "u1",
-				SecureHash:     hash,
-				UserIdentifier: identifier,
+				SecureHash:     "hash",
+				UserIdentifier: "identifier",
 				Namespace:      tc.namespace,
 				CreatedAt:      createdAt,
 			})}
@@ -212,9 +209,6 @@ func TestManager_UpdateUser(t *testing.T) {
 // Namespace must be rejected even though the handler should never produce
 // such a request.
 func TestManager_CreateUser_NamespacesEnabledRejectsEmpty(t *testing.T) {
-	_, hash, identifier, err := keys.CreateApiKeyAndHash()
-	require.NoError(t, err)
-
 	ns := newNamespacesMock(t)
 	logger, _ := test.NewNullLogger()
 	dynUser, err := apikey.NewDBUser(t.TempDir(), false, logger, ns)
@@ -223,8 +217,8 @@ func TestManager_CreateUser_NamespacesEnabledRejectsEmpty(t *testing.T) {
 
 	apply := &cmd.ApplyRequest{SubCommand: mustMarshalJSON(t, cmd.CreateUsersRequest{
 		UserId:         "u1",
-		SecureHash:     hash,
-		UserIdentifier: identifier,
+		SecureHash:     "hash",
+		UserIdentifier: "identifier",
 		Namespace:      "",
 		CreatedAt:      time.Now(),
 	})}
@@ -270,19 +264,16 @@ func TestManager_MalformedJSON(t *testing.T) {
 func TestManager_CheckUserIdentifierExists(t *testing.T) {
 	m, _, _ := newTestManager(t, newNamespacesMock(t))
 
-	_, hash, identifier, err := keys.CreateApiKeyAndHash()
-	require.NoError(t, err)
-
 	apply := &cmd.ApplyRequest{SubCommand: mustMarshalJSON(t, cmd.CreateUsersRequest{
 		UserId:         "u1",
-		SecureHash:     hash,
-		UserIdentifier: identifier,
+		SecureHash:     "hash",
+		UserIdentifier: "identifier",
 		CreatedAt:      time.Now(),
 	})}
 	require.NoError(t, m.CreateUser(apply))
 
 	query := &cmd.QueryRequest{SubCommand: mustMarshalJSON(t, cmd.QueryUserIdentifierExistsRequest{
-		UserIdentifier: identifier,
+		UserIdentifier: "identifier",
 	})}
 	payload, err := m.CheckUserIdentifierExists(query)
 	require.NoError(t, err)
@@ -304,12 +295,10 @@ func TestManager_CheckUserIdentifierExists(t *testing.T) {
 func TestManager_DeleteUsersInNamespace(t *testing.T) {
 	seed := func(t *testing.T, m *Manager, id, namespace string) {
 		t.Helper()
-		_, hash, identifier, err := keys.CreateApiKeyAndHash()
-		require.NoError(t, err)
 		apply := &cmd.ApplyRequest{SubCommand: mustMarshalJSON(t, cmd.CreateUsersRequest{
 			UserId:         id,
-			SecureHash:     hash,
-			UserIdentifier: identifier,
+			SecureHash:     "hash",
+			UserIdentifier: "identifier-" + id,
 			Namespace:      namespace,
 			CreatedAt:      time.Now(),
 		})}

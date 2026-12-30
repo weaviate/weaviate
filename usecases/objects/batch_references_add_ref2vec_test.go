@@ -69,6 +69,9 @@ func r2vRef(class string, src, tgt strfmt.UUID, tenant string) *models.BatchRefe
 }
 
 func TestBatchAddReferences_Ref2Vec(t *testing.T) {
+	// The panic row kills the test binary where the environment disables recovery.
+	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
+
 	stored := []float32{1, 2, 3}
 	computed := []float32{3, 5, 7}
 	errBoom := errors.New("boom")
@@ -82,6 +85,7 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 		parentRead
 		parentMissing
 		vectorCompute
+		vectorComputePanic
 		mergeWrite
 		putWrite
 	)
@@ -92,6 +96,8 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 		refs        []*models.BatchReference
 		storedVec   []float32
 		storedVecs  models.Vectors
+		// storedTime is the update time of the object read, 1 if unset.
+		storedTime int64
 		// recompute replaces the default computation, which sets the legacy vector to computed.
 		recompute func(*models.Object)
 		// fail is injected for source A only; source B always succeeds.
@@ -118,6 +124,12 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 			},
 			storedVec: stored,
 			repl:      &additional.ReplicationProperties{ConsistencyLevel: "ALL"},
+			wantReads: map[strfmt.UUID]int{r2vSrcA: 1}, wantMerges: map[strfmt.UUID]int{r2vSrcA: 1},
+		},
+		{
+			name:      "object read was updated in the current millisecond",
+			refs:      []*models.BatchReference{r2vRef("Article", r2vSrcA, r2vTgt1, "")},
+			storedVec: stored, storedTime: fakeTimeSource{}.Now(),
 			wantReads: map[strfmt.UUID]int{r2vSrcA: 1}, wantMerges: map[strfmt.UUID]int{r2vSrcA: 1},
 		},
 		{
@@ -182,6 +194,17 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 				r2vRef("Article", r2vSrcB, r2vTgt1, ""),
 			},
 			storedVec: stored, fail: vectorCompute,
+			wantReads:  map[strfmt.UUID]int{r2vSrcA: 1, r2vSrcB: 1},
+			wantMerges: map[strfmt.UUID]int{r2vSrcB: 1},
+			wantErrIdx: []int{0, 1},
+		},
+		{
+			name: "vector computation panics",
+			refs: []*models.BatchReference{
+				r2vRef("Article", r2vSrcA, r2vTgt1, ""), r2vRef("Article", r2vSrcA, r2vTgt2, ""),
+				r2vRef("Article", r2vSrcB, r2vTgt1, ""),
+			},
+			storedVec: stored, fail: vectorComputePanic,
 			wantReads:  map[strfmt.UUID]int{r2vSrcA: 1, r2vSrcB: 1},
 			wantMerges: map[strfmt.UUID]int{r2vSrcB: 1},
 			wantErrIdx: []int{0, 1},
@@ -258,6 +281,11 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			_, b, repo, mp, _ := newNSManagers(t, r2vSchema(tc.multiTenant), false)
+			b.timeSource = fakeTimeSource{}
+			storedTime := tc.storedTime
+			if storedTime == 0 {
+				storedTime = 1
+			}
 			mp.On("UsingRef2Vec", "Article").Return(true)
 			mp.On("UsingRef2Vec", mock.Anything).Return(false)
 
@@ -272,19 +300,23 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 				repo.On("Object", readArgs(r2vSrcA)...).Return(nil, errBoom)
 			case parentMissing:
 				repo.On("Object", readArgs(r2vSrcA)...).Return(nil, nil)
-			case none, vectorCompute, mergeWrite, putWrite:
+			case none, vectorCompute, vectorComputePanic, mergeWrite, putWrite:
 			}
 			for _, src := range []strfmt.UUID{r2vSrcA, r2vSrcB} {
 				repo.On("Object", readArgs(src)...).Return(
 					&search.Result{
 						ID: src, ClassName: "Article", Vector: slices.Clone(tc.storedVec),
-						Vectors: maps.Clone(tc.storedVecs),
+						Vectors: maps.Clone(tc.storedVecs), Updated: storedTime,
 					}, nil)
 			}
 
 			isA := mock.MatchedBy(func(o *models.Object) bool { return o.ID == r2vSrcA })
 			if tc.fail == vectorCompute {
 				mp.On("UpdateVector", isA, mock.AnythingOfType(FindObjectFn)).Return(nil, errBoom)
+			}
+			if tc.fail == vectorComputePanic {
+				mp.On("UpdateVector", isA, mock.AnythingOfType(FindObjectFn)).
+					Return(func(*models.Object) { panic("boom") }, nil)
 			}
 			if tc.recompute != nil {
 				mp.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).Return(tc.recompute, nil)
@@ -328,7 +360,11 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 			for _, m := range repo.CapturedMerges {
 				merges[m.doc.ID]++
 				assert.Equal(t, "Article", m.doc.Class)
-				assert.NotZero(t, m.doc.UpdateTime)
+				if tc.storedTime == 0 {
+					assert.Equal(t, fakeTimeSource{}.Now(), m.doc.UpdateTime)
+				} else {
+					assert.Equal(t, tc.storedTime+1, m.doc.UpdateTime, "one past the time read")
+				}
 				if tc.recompute == nil {
 					assert.Equal(t, computed, m.doc.Vector)
 				} else {
@@ -345,6 +381,7 @@ func TestBatchAddReferences_Ref2Vec(t *testing.T) {
 				puts[p.object.ID]++
 				assert.Equal(t, "Article", p.object.Class)
 				assert.Equal(t, tc.wantTenant, p.object.Tenant)
+				assert.Equal(t, storedTime+1, p.object.LastUpdateTimeUnix, "one past the time read")
 				assert.Empty(t, p.vector)
 				assert.Empty(t, p.object.Vector)
 				assert.Equal(t, tc.repl, p.repl)

@@ -9,6 +9,11 @@
 //  CONTACT: hello@weaviate.io
 //
 
+// The race detector makes these tests about ten times slower and has nothing to
+// check, because each runs in one goroutine. test/run.sh runs them without it and
+// selects them by name, so a test added here needs NamespaceIsolation in its name.
+//go:build !race
+
 package rbac
 
 import (
