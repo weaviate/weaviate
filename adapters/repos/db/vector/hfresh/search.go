@@ -411,6 +411,15 @@ func (h *HFresh) SearchByMultiVector(ctx context.Context, vectors [][]float32, k
 		return nil, nil, ErrMuveraNotEnabled
 	}
 
+	if allow != nil && allow.Len() == 0 {
+		dims := 0
+		// Do not read the encoder while the first insert is initializing it.
+		if atomic.LoadUint32(&h.dims) != 0 {
+			dims = h.muveraEncoder.Dimensions()
+		}
+		return nil, nil, common.ValidateMultiVectorQueryDimensions(vectors, dims)
+	}
+
 	// The muvera encoder is initialized by the first AddMulti (or restored
 	// from persisted metadata at startup). Until then its projection
 	// matrices are nil and EncodeQuery would panic. dims is

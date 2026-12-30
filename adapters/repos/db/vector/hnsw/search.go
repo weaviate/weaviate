@@ -152,6 +152,16 @@ func (h *hnsw) SearchByMultiVector(ctx context.Context, vectors [][]float32, k i
 		return nil, nil, errors.New("multivector search is not enabled")
 	}
 
+	if allowList != nil && allowList.Len() == 0 {
+		dims := int(h.dims.Load())
+		// AddBatch publishes the encoded dimensions only after the MUVERA
+		// encoder is initialized. Queries contain tokens, not encoded vectors.
+		if dims != 0 && h.muvera.Load() {
+			dims = h.muveraEncoder.Dimensions()
+		}
+		return nil, nil, common.ValidateMultiVectorQueryDimensions(vectors, dims)
+	}
+
 	if h.muvera.Load() {
 		if len(vectors) == 0 {
 			return nil, nil, fmt.Errorf("multi vector array is empty")

@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/distancer"
@@ -262,4 +263,28 @@ func TestValidateMultiBeforeInsertEmptyMultiVector(t *testing.T) {
 			require.NoError(t, index.ValidateMultiBeforeInsert(multiVectors[0]))
 		})
 	}
+}
+
+func TestMuveraEmptyFilterUsesTokenDimensions(t *testing.T) {
+	index := newMuveraTestIndex(t, validMuveraTestConfig())
+	importMuveraTestVectors(t, index)
+
+	// PQ segments divide the 60-dimensional encoding, not 3D query tokens.
+	// Set the configuration directly to isolate query validation from training.
+	index.compressActionLock.Lock()
+	index.pqConfig.Enabled = true
+	index.pqConfig.Segments = 5
+	index.compressActionLock.Unlock()
+	require.Equal(t, 0, int(index.dims.Load())%5)
+	require.ErrorContains(t, index.ValidateMultiBeforeInsert(multiVectors[0]), "pq segments")
+
+	allow := helpers.NewAllowList()
+	defer allow.Close()
+	ids, dists, err := index.SearchByMultiVector(t.Context(), multiVectors[0], 1, allow, nil)
+	require.NoError(t, err)
+	require.Empty(t, ids)
+	require.Empty(t, dists)
+
+	_, _, err = index.SearchByMultiVector(t.Context(), [][]float32{{1, 2}}, 1, allow, nil)
+	require.ErrorIs(t, err, common.ErrWrongDimensions)
 }
