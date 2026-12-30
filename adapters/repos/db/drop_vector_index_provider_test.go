@@ -157,6 +157,7 @@ type fakeShards struct {
 	removeErr  map[string]error // per-shard EnsureDroppedVectorFilesRemoved error
 	dimsRemove []removedCall    // RemoveDroppedVectorDimensions calls
 	dimsErr    map[string]error // per-shard RemoveDroppedVectorDimensions error
+	loads      []string         // shards passed to EditOpBucketsForShards, which loads them
 }
 
 func (f *fakeShards) resolve(shardNames []string) (map[string]editOpBucket, error) {
@@ -181,7 +182,16 @@ func (f *fakeShards) resolve(shardNames []string) (map[string]editOpBucket, erro
 }
 
 func (f *fakeShards) EditOpBucketsForShards(ctx context.Context, collection string, shardNames []string) (map[string]editOpBucket, error) {
+	f.mu.Lock()
+	f.loads = append(f.loads, shardNames...)
+	f.mu.Unlock()
 	return f.resolve(shardNames)
+}
+
+func (f *fakeShards) loadedShards() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.loads...)
 }
 
 func (f *fakeShards) EditOpBucketsForLoadedShards(collection string, shardNames []string) (map[string]editOpBucket, error) {
@@ -273,6 +283,7 @@ type fakeShardingReader struct {
 	readClassErrs  int // QueryReadOnlyClasses fails this many times, then succeeds
 	readClassCalls int
 	listTasksErr   error
+	revivedAfter   int // when > 0, reads after this many return the target live again
 }
 
 func (f *fakeShardingReader) QueryShardingState(class string) (*sharding.State, uint64, error) {
@@ -305,6 +316,9 @@ func (f *fakeShardingReader) QueryReadOnlyClasses(classes ...string) (map[string
 	cfg := f.vectorCfg
 	if cfg == nil {
 		cfg = map[string]models.VectorConfig{"v1": droppedCfg()} // default: target still dropped
+	}
+	if f.revivedAfter > 0 && f.readClassCalls > f.revivedAfter {
+		cfg = map[string]models.VectorConfig{"v1": {VectorIndexType: "hnsw"}}
 	}
 	out := map[string]versioned.Class{}
 	for _, name := range classes {
@@ -390,6 +404,136 @@ func TestStartTask_SkipsAlreadyCompletedUnit(t *testing.T) {
 
 	require.NotContains(t, bucket.registered, "op1", "completed unit must not be re-registered")
 	require.Empty(t, rec.completed)
+}
+
+// TestStartTask_LoadsOnlyShardsItArms pins that a round loads the shards of
+// its pending units only, loads none when verify-only or refused before the
+// load, and arms none when refused after it.
+func TestStartTask_LoadsOnlyShardsItArms(t *testing.T) {
+	tests := []struct {
+		name       string
+		units      map[string]distributedtask.UnitStatus // nil: u1 and u2 pending
+		verifyOnly bool
+		sharding   *fakeShardingReader
+		wantLoads  []string
+		wantFailed bool
+		wantNoRead bool // no unit to run, so not even the leader is read
+	}{
+		{
+			name:      "pending units load their shards",
+			units:     map[string]distributedtask.UnitStatus{"u1": distributedtask.UnitStatusPending, "u2": distributedtask.UnitStatusInProgress},
+			wantLoads: []string{"shard1", "shard2"},
+		},
+		{
+			name:      "completed units do not load their shards",
+			units:     map[string]distributedtask.UnitStatus{"u1": distributedtask.UnitStatusCompleted, "u2": distributedtask.UnitStatusPending},
+			wantLoads: []string{"shard2"},
+		},
+		{
+			name:       "all units completed loads nothing",
+			units:      map[string]distributedtask.UnitStatus{"u1": distributedtask.UnitStatusCompleted, "u2": distributedtask.UnitStatusCompleted},
+			wantNoRead: true,
+		},
+		{
+			name:       "verify-only round loads nothing",
+			verifyOnly: true,
+		},
+		{
+			name: "target live again loads nothing",
+			sharding: &fakeShardingReader{
+				shards:    []string{"shard1", "shard2"},
+				vectorCfg: map[string]models.VectorConfig{"v1": {VectorIndexType: "hnsw"}},
+			},
+			wantFailed: true,
+		},
+		{
+			name:       "unverifiable marker loads nothing",
+			sharding:   &fakeShardingReader{shards: []string{"shard1", "shard2"}, err: errors.New("leader unreachable")},
+			wantFailed: true,
+		},
+		{
+			name:       "target live again after the load arms nothing",
+			sharding:   &fakeShardingReader{shards: []string{"shard1", "shard2"}, revivedAfter: 1},
+			wantLoads:  []string{"shard1", "shard2"},
+			wantFailed: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bucket := &fakeEditOpBucket{}
+			shards := &fakeShards{bucket: bucket}
+			rec := newFakeRecorder()
+			p := newTestDropProvider(shards, &fakeFinalizer{}, rec)
+			reader := &fakeShardingReader{shards: []string{"shard1", "shard2"}}
+			if tt.sharding != nil {
+				reader = tt.sharding
+			}
+			p.sharding = reader
+
+			payload := &DropVectorIndexTaskPayload{
+				Collection:  "Collection",
+				Targets:     []string{"v1"},
+				OpID:        "op1",
+				DropEpochID: "op1",
+				UnitToNode:  map[string]string{"u1": "node1", "u2": "node1"},
+				UnitToShard: map[string]string{"u1": "shard1", "u2": "shard2"},
+				VerifyOnly:  tt.verifyOnly,
+			}
+			enc, err := payload.encode()
+			require.NoError(t, err)
+			statuses := tt.units
+			if statuses == nil {
+				statuses = map[string]distributedtask.UnitStatus{"u1": distributedtask.UnitStatusPending, "u2": distributedtask.UnitStatusPending}
+			}
+			units := map[string]*distributedtask.Unit{}
+			for id, status := range statuses {
+				units[id] = &distributedtask.Unit{ID: id, Status: status}
+			}
+			task := &distributedtask.Task{
+				Namespace:      DropVectorIndexNamespace,
+				TaskDescriptor: distributedtask.TaskDescriptor{ID: "t1", Version: 1},
+				Payload:        enc,
+				Status:         distributedtask.TaskStatusStarted,
+				Units:          units,
+			}
+
+			h, err := p.StartTask(task)
+			require.NoError(t, err)
+			waitDone(t, h)
+
+			require.ElementsMatch(t, tt.wantLoads, shards.loadedShards())
+			if tt.wantFailed {
+				require.Empty(t, bucket.registered, "a refused round must not arm")
+				require.Len(t, rec.failed, 2)
+			} else {
+				require.Empty(t, rec.failed)
+			}
+			if tt.wantNoRead {
+				require.Zero(t, reader.readClassCalls)
+			}
+		})
+	}
+}
+
+// TestStartTask_ShutdownDuringVerify_LeavesUnitUnfailed pins that a shutdown
+// while targetsStillDroppedWithRetry retries fails no unit and loads no shard,
+// so the task resumes after restart.
+func TestStartTask_ShutdownDuringVerify_LeavesUnitUnfailed(t *testing.T) {
+	shards := &fakeShards{bucket: &fakeEditOpBucket{}}
+	rec := newFakeRecorder()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // graceful shutdown before the leader read is retried
+	p := newTestDropProviderCtx(shards, &fakeFinalizer{}, rec, ctx)
+	p.sharding = &fakeShardingReader{shards: []string{"shard1"}, err: errors.New("leader unreachable")}
+
+	h, err := p.StartTask(dropTask(distributedtask.TaskStatusStarted, map[string]*distributedtask.Unit{
+		"u1": {ID: "u1", Status: distributedtask.UnitStatusPending},
+	}))
+	require.NoError(t, err)
+	waitDone(t, h)
+
+	require.Empty(t, rec.failed, "shutdown must not fail the unit")
+	require.Empty(t, shards.loadedShards())
 }
 
 // TestStartTask_ShutdownMidDrain_LeavesUnitUnfailed pins the data-safety guard: a
