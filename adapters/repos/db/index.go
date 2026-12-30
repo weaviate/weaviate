@@ -1117,10 +1117,7 @@ func checkShardName(shardName string) error {
 // directory it is joined to. The leader refuses such a name in a new command, but
 // a snapshot or an entry an older leader appended can still hold one.
 func checkDirName(kind, name string) error {
-	if !diskio.IsPathElement(name) {
-		return fmt.Errorf("invalid %s name %q: not a single path element", kind, name)
-	}
-	return nil
+	return diskio.CheckPathElement(kind+" name", name)
 }
 
 func checkPropertyNames(props ...*models.Property) error {

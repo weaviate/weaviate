@@ -75,6 +75,21 @@ func (p *DropVectorIndexDetector) CheckConflict(_ distributedtask.TaskHeader, ne
 	return nil
 }
 
+// CheckTaskPayloadAtPropose implements distributedtask.TaskPayloadProposeGate.
+// EnsureDroppedVectorFilesRemoved deletes files under each shard name in UnitToShard.
+func (p *DropVectorIndexDetector) CheckTaskPayloadAtPropose(payload []byte) error {
+	newP, err := decodeDropVectorIndexPayload(payload)
+	if err != nil {
+		return err
+	}
+	for _, shard := range newP.UnitToShard {
+		if err := checkDirName("shard", shard); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CheckPropertyUpdate implements distributedtask.SchemaMutationDetector. A
 // drop-vector task touches named vectors, not inverted properties, so a property
 // update never conflicts with it.

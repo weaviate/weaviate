@@ -67,6 +67,24 @@ type ShardNoopProviderPayload struct {
 	MaxConcurrency    int               `json:"maxConcurrency,omitempty"`
 }
 
+// checkShardNoopPayload refuses a payload whose collection or shard names are not single path
+// elements. An empty collection is a task on synthetic units.
+func checkShardNoopPayload(data []byte) error {
+	var payload ShardNoopProviderPayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return fmt.Errorf("unmarshal shard-noop payload: %w", err)
+	}
+	if err := checkOptionalPathElement("collection name", payload.Collection); err != nil {
+		return err
+	}
+	for _, shard := range payload.UnitToShard {
+		if err := diskio.CheckPathElement("shard name", shard); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ShardNoopProvider is a test-only [UnitAwareProvider] used by acceptance tests to exercise
 // the unit lifecycle end-to-end. It is registered in configure_api.go behind the
 // SHARD_NOOP_PROVIDER_ENABLED env var and exposed via a debug HTTP endpoint
@@ -292,9 +310,9 @@ func indexDir(collection string) string {
 	return strings.ToLower(collection)
 }
 
-// writeMarker writes content to the file elems name under the data root. A task
-// sent to the RAFT port skips the debug handler's checks, so writeMarker refuses
-// an ID or name that would lead to another file.
+// writeMarker writes content to the file elems name under the data root. It refuses
+// a name that would lead to another file, because a task from a snapshot, an older leader
+// or the RAFT replication port may not have passed CheckTaskNamesAtPropose.
 func (p *ShardNoopProvider) writeMarker(content string, elems ...string) error {
 	for _, elem := range elems {
 		if !diskio.IsPathElement(elem) {

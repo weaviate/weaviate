@@ -13,13 +13,12 @@ package rest
 
 import (
 	"encoding/json"
-	"maps"
+	"errors"
 	"net/http"
-	"slices"
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
-	"github.com/weaviate/weaviate/entities/diskio"
+	clusterSchema "github.com/weaviate/weaviate/cluster/schema"
 )
 
 func setupShardNoopDebugHandler(appState *state.State, provider *distributedtask.ShardNoopProvider) {
@@ -91,11 +90,6 @@ func setupShardNoopDebugHandler(appState *state.State, provider *distributedtask
 			return
 		}
 
-		if field := invalidShardNoopPathField(req.ID, req.Collection, req.Units, req.UnitGroups, req.UnitToShard); field != "" {
-			http.Error(w, `{"error":"invalid `+field+` field"}`, http.StatusBadRequest)
-			return
-		}
-
 		payload := distributedtask.ShardNoopProviderPayload{
 			FailUnitID:        req.FailUnit,
 			Collection:        req.Collection,
@@ -134,7 +128,7 @@ func setupShardNoopDebugHandler(appState *state.State, provider *distributedtask
 		}
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusInternalServerError)
+			w.WriteHeader(taskAddErrorStatus(err))
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return
 		}
@@ -145,24 +139,11 @@ func setupShardNoopDebugHandler(appState *state.State, provider *distributedtask
 	}))
 }
 
-// invalidShardNoopPathField returns the first field whose values the provider
-// joins into marker paths but which are not a single path element, or "".
-func invalidShardNoopPathField(id, collection string, units []string, unitGroups, unitToShard map[string]string) string {
-	for _, f := range []struct {
-		name   string
-		values []string
-	}{
-		{"id", []string{id}},
-		{"collection", []string{collection}},
-		{"units", units},
-		{"unitGroups", slices.Collect(maps.Values(unitGroups))},
-		{"unitToShard", slices.Collect(maps.Values(unitToShard))},
-	} {
-		for _, v := range f.values {
-			if v != "" && !diskio.IsPathElement(v) {
-				return f.name
-			}
-		}
+// taskAddErrorStatus returns 400 for an error wrapping ErrBadRequest, which the leader
+// returns for an invalid name. Any other refusal, such as a running task ID, gets 500.
+func taskAddErrorStatus(err error) int {
+	if errors.Is(err, clusterSchema.ErrBadRequest) {
+		return http.StatusBadRequest
 	}
-	return ""
+	return http.StatusInternalServerError
 }

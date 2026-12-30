@@ -83,7 +83,7 @@
 // wait for all shards before swapping, since queries produce the same results
 // regardless of which format a shard is currently serving from.
 //
-// Unit IDs are opaque strings. The Provider defines them at task creation time
+// A unit ID is any single path element. The Provider defines it at task creation time
 // and stores any shard→unit mapping in the task payload:
 //
 //	payload := ReindexPayload{
@@ -173,7 +173,11 @@
 //  2. Implement [Provider] (or [UnitAwareProvider] if you need group-level callbacks).
 //  3. Register the provider in configure_api.go's MakeAppState, keyed by your namespace.
 //  4. Create tasks via the Raft endpoint [cluster.Raft.AddDistributedTask], passing
-//     unit IDs (at least one unit is always required).
+//     unit IDs (at least one unit is always required). The leader refuses a task, unit,
+//     group or shard name that is not a single path element. It checks a name in the
+//     payload only if the type's [ConflictDetector] implements [TaskPayloadProposeGate].
+//     The provider also checks each name before using it in a path, because a snapshot
+//     or an older leader can supply a task the leader's check never saw.
 //
 // See [ShardNoopProvider] for a complete working example used by acceptance tests.
 //

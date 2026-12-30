@@ -172,7 +172,7 @@ func (st *Store) applyCommittedIfClassMissing(class string) error {
 // apply whose schema half has committed. An Apply-side check would not close
 // that window either: the DB half runs after the schema half commits, so a flip
 // landing in between produces the same state.
-// admitPropose also refuses a replicate while a task is active on its collection, and a task while a movement is. It also refuses a task whose units no longer match the current replicas of the shards they name. collection is "" unless the command is a replicate or a task whose namespace has a header decoder that reads a collection from its payload.
+// admitPropose also refuses a replicate while a task is active on its collection, and a task while a movement is. It also refuses a task whose units no longer match the current replicas of the shards they name, and one with an ID or name that is not a single path element. collection is "" unless the command is a replicate or a task whose namespace has a header decoder that reads a collection from its payload.
 func (st *Store) admitPropose(req *api.ApplyRequest, collection string, task *api.AddDistributedTaskRequest) error {
 	if err := st.admitDestructive(req); err != nil {
 		return err
@@ -181,6 +181,9 @@ func (st *Store) admitPropose(req *api.ApplyRequest, collection string, task *ap
 		return err
 	}
 	if err := st.admitShardStatus(req); err != nil {
+		return err
+	}
+	if err := st.admitTaskNames(task); err != nil {
 		return err
 	}
 	if err := st.admitTaskOrMovement(req.Type, collection); err != nil {
@@ -192,6 +195,18 @@ func (st *Store) admitPropose(req *api.ApplyRequest, collection string, task *ap
 // classLockKey gives every spelling of a class one key, since the schema matches class names with strings.EqualFold.
 func classLockKey(class string) string {
 	return strings.ToLower(strings.ToUpper(class))
+}
+
+// admitTaskNames refuses a task whose IDs or names a node could not safely join into a file path.
+// Whoever reaches the internal RPC port can send a task no handler has checked.
+func (st *Store) admitTaskNames(task *api.AddDistributedTaskRequest) error {
+	if task == nil {
+		return nil
+	}
+	if err := st.distributedTasksManager.CheckTaskNamesAtPropose(task); err != nil {
+		return fmt.Errorf("%w: task %q in namespace %q: %w", schema.ErrBadRequest, task.Id, task.Namespace, err)
+	}
+	return nil
 }
 
 // admitTaskReplicas refuses a task naming a shard that is not HOT, or one whose units no longer match the current replicas of the shards they name. A replica with no unit is never reindexed.

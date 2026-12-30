@@ -162,6 +162,14 @@ func IsPathElement(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
 }
 
+// CheckPathElement returns an error naming kind and name where [IsPathElement] is false.
+func CheckPathElement(kind, name string) error {
+	if !IsPathElement(name) {
+		return fmt.Errorf("invalid %s %q: not a single path element", kind, name)
+	}
+	return nil
+}
+
 // SanitizeFilePathJoin joins a root path and a relative file path, ensuring that the resulting path is within the root
 // path. It assumes that the relativeFilePath is attacker controlled.
 func SanitizeFilePathJoin(rootPath string, relativeFilePath string) (string, error) {

@@ -318,6 +318,13 @@ type CrossNamespaceConflictDetector interface {
 	CheckCrossNamespaceConflict(newPayload []byte, allTasks map[string]map[string]*Task) error
 }
 
+// TaskPayloadProposeGate is an optional interface a [ConflictDetector] also
+// implements to refuse a new task's payload on the leader, before the entry is
+// appended. It may be stricter than CheckConflict, since no node sees the refused task.
+type TaskPayloadProposeGate interface {
+	CheckTaskPayloadAtPropose(payload []byte) error
+}
+
 // TerminalCleanupProvider is an optional [Provider] interface. When
 // implemented, a FAILED/CANCELLED OnTaskCompleted error clears the
 // fired mark so the next tick retries. Bootstrap skips the pre-mark

@@ -25,6 +25,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/entities/diskio"
 	"github.com/weaviate/weaviate/entities/models"
 )
 
@@ -522,6 +523,48 @@ func (m *Manager) CollectionOfTask(namespace string, payload []byte) string {
 		return ""
 	}
 	return collection
+}
+
+// CheckTaskNamesAtPropose refuses a new task holding an ID or name that is not a single
+// path element. Only the leader may call it, before the append. AddTask runs on every node,
+// so the same check there would refuse a task that a node of an older version stores.
+func (m *Manager) CheckTaskNamesAtPropose(task *api.AddDistributedTaskRequest) error {
+	if err := diskio.CheckPathElement("task ID", task.Id); err != nil {
+		return err
+	}
+	for _, id := range task.UnitIds {
+		if err := diskio.CheckPathElement("unit ID", id); err != nil {
+			return err
+		}
+	}
+	for _, spec := range task.UnitSpecs {
+		// A null spec reads as an empty ID here, and would panic in AddTask.
+		if err := diskio.CheckPathElement("unit ID", spec.GetId()); err != nil {
+			return err
+		}
+		if err := checkOptionalPathElement("group ID", spec.GroupId); err != nil {
+			return err
+		}
+		if err := checkOptionalPathElement("shard name", spec.Shard); err != nil {
+			return err
+		}
+	}
+
+	// shard-noop has no registered detector, since AddTask would consult it on every node.
+	if task.Namespace == ShardNoopProviderNamespace {
+		return checkShardNoopPayload(task.Payload)
+	}
+	if gate, ok := m.conflictDetectors[task.Namespace].(TaskPayloadProposeGate); ok {
+		return gate.CheckTaskPayloadAtPropose(task.Payload)
+	}
+	return nil
+}
+
+func checkOptionalPathElement(kind, name string) error {
+	if name == "" {
+		return nil
+	}
+	return diskio.CheckPathElement(kind, name)
 }
 
 func (m *Manager) HasActiveTaskForCollection(collection string) bool {

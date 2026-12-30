@@ -87,20 +87,9 @@ func TestTask_NoUnits_Rejected(t *testing.T) {
 	defer cleanup()
 
 	// Tasks must have at least one unit; zero-unit (legacy) tasks are rejected.
-	body, err := json.Marshal(addTaskRequest{ID: "no-units"})
-	require.NoError(t, err)
-
-	resp, err := http.Post(
-		fmt.Sprintf("http://%s/debug/distributed-tasks/add", debugURI),
-		"application/json",
-		bytes.NewReader(body),
-	)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-
-	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
-	respBody, _ := io.ReadAll(resp.Body)
-	assert.Contains(t, string(respBody), "must have at least one unit")
+	status, body := postTaskJSON(t, debugURI, addTaskRequest{ID: "no-units"})
+	assert.Equal(t, http.StatusInternalServerError, status)
+	assert.Contains(t, body, "must have at least one unit")
 }
 
 // ---------------------------------------------------------------------------
@@ -224,6 +213,20 @@ func TestRealCollectionSuite(t *testing.T) {
 			runStandardCollectionTest(t, ctx, compose, tc)
 		})
 	}
+
+	// The two nodes that are not the leader get the refusal over gRPC.
+	t.Run("InvalidShardName_Refused", func(t *testing.T) {
+		for _, node := range []*docker.DockerContainer{
+			compose.GetWeaviate(), compose.GetWeaviateNode2(), compose.GetWeaviateNode3(),
+		} {
+			status, body := postTaskJSON(t, node.DebugURI(), addTaskRequest{
+				ID: "suite-invalid-shard", Units: []string{"u1"}, Collection: "DTMSuiteInvalid",
+				UnitToShard: map[string]string{"u1": "../raft"},
+			})
+			assert.Equal(t, http.StatusBadRequest, status, "%s: %s", node.Name(), body)
+			assert.Contains(t, body, "../raft")
+		}
+	})
 
 	restURI := compose.GetWeaviate().URI()
 
@@ -568,8 +571,16 @@ type addTaskRequest struct {
 	MaxConcurrency    int               `json:"maxConcurrency,omitempty"`
 }
 
-// addTaskJSON sends a JSON body to the debug add endpoint.
+// addTaskJSON submits a task and requires that it is accepted.
 func addTaskJSON(t *testing.T, debugURI string, req addTaskRequest) {
+	t.Helper()
+
+	status, body := postTaskJSON(t, debugURI, req)
+	require.Equal(t, http.StatusAccepted, status, "addTask failed: %s", body)
+}
+
+// postTaskJSON sends a JSON body to the debug add endpoint.
+func postTaskJSON(t *testing.T, debugURI string, req addTaskRequest) (status int, respBody string) {
 	t.Helper()
 
 	body, err := json.Marshal(req)
@@ -583,8 +594,9 @@ func addTaskJSON(t *testing.T, debugURI string, req addTaskRequest) {
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	respBody, _ := io.ReadAll(resp.Body)
-	require.Equal(t, http.StatusAccepted, resp.StatusCode, "addTask failed: %s", string(respBody))
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(b)
 }
 
 // getShardPlacement returns (shardName, nodeName) pairs for a collection.
