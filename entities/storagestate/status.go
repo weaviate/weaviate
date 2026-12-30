@@ -27,8 +27,23 @@ const (
 	StatusRecovering  Status = "RECOVERING"
 )
 
+// readOnlyError carries the reason a store is read-only while still matching
+// ErrStatusReadOnly through errors.Is, so callers can tell an expected state
+// from a real failure without matching on the message.
+type readOnlyError struct {
+	reason string
+}
+
+func (e *readOnlyError) Error() string {
+	return fmt.Sprintf("store is read-only due to: %v", e.reason)
+}
+
+func (e *readOnlyError) Unwrap() error {
+	return ErrStatusReadOnly
+}
+
 var ErrStatusReadOnlyWithReason = func(reason string) error {
-	return fmt.Errorf("store is read-only due to: %v", reason)
+	return &readOnlyError{reason: reason}
 }
 
 var (
