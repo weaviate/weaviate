@@ -183,18 +183,19 @@ func (h *hnsw) ensureInLink(id uint64, dead helpers.AllowList, scratch *inLinkSc
 	if h.hasLiveBackLink(id, outs, math.MaxUint64, dead, &scratch.links) {
 		return nil
 	}
-	if h.isOnlyLiveNode(id, outs, dead) {
-		return nil
-	}
 
+	// the entrypoint needs an in-link too: a search starts layer 0 from the
+	// node it found on layer 1, which need not be the entrypoint
 	hosts, err := h.reachableHosts(id)
 	if err != nil {
 		return err
 	}
+	triedHost := false
 	for _, host := range hosts {
-		if host == id {
+		if host == id || h.liveNode(host, dead) == nil {
 			continue
 		}
+		triedHost = true
 		linked, err := h.linkFromHost(host, id, dead)
 		if err != nil {
 			return err
@@ -202,6 +203,11 @@ func (h *hnsw) ensureInLink(id uint64, dead helpers.AllowList, scratch *inLinkSc
 		if linked {
 			return nil
 		}
+	}
+	if !triedHost {
+		// the search reached no other live node, as in a graph that holds
+		// only this one
+		return nil
 	}
 
 	h.logger.WithFields(logrus.Fields{
@@ -212,20 +218,6 @@ func (h *hnsw) ensureInLink(id uint64, dead helpers.AllowList, scratch *inLinkSc
 	}).Warnf("class %s: shard %s: node %d has no in-link and no node near it has room for one",
 		h.className, h.shardName, id)
 	return nil
-}
-
-// isOnlyLiveNode reports whether id has no live neighbor and is the
-// entrypoint, as in a graph that holds a single live node
-func (h *hnsw) isOnlyLiveNode(id uint64, outs []uint64, dead helpers.AllowList) bool {
-	if h.getEntrypoint() != id {
-		return false
-	}
-	for _, out := range outs {
-		if out != id && h.liveNode(out, dead) != nil {
-			return false
-		}
-	}
-	return true
 }
 
 // reachableHosts searches layer 0 for the vector of id the way an insert does

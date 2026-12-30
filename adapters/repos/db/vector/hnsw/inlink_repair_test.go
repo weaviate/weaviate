@@ -246,3 +246,55 @@ func TestInLinkRepair_UpdatesAcrossCleanupCycles(t *testing.T) {
 		}
 	}
 }
+
+// The entrypoint needs a layer 0 in-link too, as a search starts layer 0 from
+// the node it found on layer 1. An entrypoint whose only neighbor is
+// tombstoned looked like the single node of a graph, and lost its last
+// in-link to a prune without a repair (seed 11 of the test on
+// weaviate/weaviate#13698).
+func TestInLinkRepair_EntrypointWithTombstonedNeighbor(t *testing.T) {
+	const (
+		entrypoint, tombstoned, a, b, c = 0, 1, 2, 3, 4
+		maxConnections                  = 2 // layer 0 holds 4 links
+	)
+	f := newBootstrapFixtureWith(t, false, maxConnections, 0)
+	at := func(x, y float32) []float32 {
+		v := make([]float32, 16)
+		v[0], v[1] = x, y
+		return v
+	}
+	f.vectors[entrypoint] = at(0, 0)
+	f.vectors[tombstoned] = at(1, 0)
+	f.vectors[a] = at(2, 0)
+	f.vectors[b] = at(2, 1)
+	f.vectors[c] = at(3, 0)
+
+	links := map[uint64][]uint64{
+		entrypoint: {tombstoned},
+		tombstoned: {entrypoint, a},
+		a:          {b, c},
+		b:          {a, c},
+		c:          {a, b},
+	}
+	for id := uint64(entrypoint); id <= c; id++ {
+		f.leaveGhost(t, id)
+	}
+	for id, l := range links {
+		f.index.nodeByID(id).setConnectionsAtLevel(0, l)
+		require.NoError(t, f.index.commitLog.ReplaceLinksAtLevel(id, 0, l))
+	}
+	f.index.Lock()
+	f.index.entryPointID = entrypoint
+	f.index.currentMaximumLayer = 0
+	f.index.Unlock()
+	require.NoError(t, f.index.commitLog.SetEntryPointWithMaxLayer(entrypoint, 0))
+	require.NoError(t, f.index.Delete(tombstoned))
+
+	ok, err := f.index.ensureInLinks([]uint64{entrypoint}, nil, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	requireLiveInLink(t, f.index, entrypoint)
+
+	f.restart(t)
+	requireLiveInLink(t, f.index, entrypoint)
+}
