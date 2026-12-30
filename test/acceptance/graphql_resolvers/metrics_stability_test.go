@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,12 +46,26 @@ func metricsCount(t *testing.T) {
 	const classesPerRound = 10
 	defer cleanupMetricsClasses(t, 0, 2*classesPerRound)
 	createImportQueryMetricsClasses(t, 0, classesPerRound)
-	backupID := startBackup(t, 0, classesPerRound)
-	helper.ExpectBackupEventuallyCreated(t, backupID, "filesystem", nil, helper.WithPollInterval(time.Second), helper.WithDeadline(helper.MaxDeadline))
+	backupMetricsClasses(t, 0, classesPerRound)
 	linesBefore := scrapeMetricsLines(t)
+
 	createImportQueryMetricsClasses(t, classesPerRound, 2*classesPerRound)
-	backupID = startBackup(t, 0, 2*classesPerRound)
-	helper.ExpectBackupEventuallyCreated(t, backupID, "filesystem", nil, helper.WithPollInterval(time.Second), helper.WithDeadline(helper.MaxDeadline))
+	backupMetricsClasses(t, 0, 2*classesPerRound)
+
+	// The compaction duration has no series before the first compaction, which takes
+	// two segments in a bucket. The second round is flushed by now. A backup flushes
+	// this batch sooner than the flush timer, so fewer classes miss a compaction check.
+	for i := classesPerRound; i < 2*classesPerRound; i++ {
+		importMetricsBatch(t, i, 0)
+	}
+	backupMetricsClasses(t, classesPerRound, 2*classesPerRound)
+	// A shard that compacted before the first scrape adds no new label value after
+	// it, so only later compactions count.
+	compactionsBefore := objectsBucketCompactions(t, linesBefore)
+	require.EventuallyWithT(t, func(collectT *assert.CollectT) {
+		compactions := objectsBucketCompactions(collectT, scrapeMetricsLines(collectT))
+		assert.GreaterOrEqual(collectT, compactions-compactionsBefore, classesPerRound)
+	}, 90*time.Second, 500*time.Millisecond, "one bucket per added class must compact after the first scrape")
 	linesAfter := scrapeMetricsLines(t)
 
 	added := addedSeries(linesBefore, linesAfter)
@@ -205,27 +220,43 @@ func importMetricsClass(t *testing.T, classIndex int) {
 	})
 
 	// with batches
-	const (
-		batchSize  = 100
-		numBatches = 50
-	)
-
-	for i := 0; i < numBatches; i++ {
-		batch := make([]*models.Object, batchSize)
-		for j := 0; j < batchSize; j++ {
-			batch[j] = &models.Object{
-				Class: metricsClassName(classIndex),
-				Properties: map[string]interface{}{
-					"some_text": fmt.Sprintf("this is object %d of batch %d", j, i),
-				},
-				Vector: randomVector(4),
-			}
-		}
-
-		createObjectsBatch(t, batch)
+	const numBatches = 5
+	for i := range numBatches {
+		importMetricsBatch(t, classIndex, i)
 	}
 
 	waitForIndexing(t, metricsClassName(classIndex))
+}
+
+func importMetricsBatch(t *testing.T, classIndex, batchIndex int) {
+	const batchSize = 100
+	batch := make([]*models.Object, batchSize)
+	for i := range batch {
+		batch[i] = &models.Object{
+			Class: metricsClassName(classIndex),
+			Properties: map[string]interface{}{
+				"some_text": fmt.Sprintf("this is object %d of batch %d", i, batchIndex),
+			},
+			Vector: randomVector(4),
+		}
+	}
+	createObjectsBatch(t, batch)
+}
+
+// objectsBucketCompactions counts the compactions of all objects buckets, the
+// only bucket of these classes with the replace strategy.
+func objectsBucketCompactions(t require.TestingT, metricsLines []string) int {
+	total := 0
+	for _, line := range metricsLines {
+		if !strings.HasPrefix(line, "weaviate_lsm_bucket_compaction_duration_seconds_count{") ||
+			!strings.Contains(line, `strategy="replace"`) {
+			continue
+		}
+		count, err := strconv.Atoi(line[strings.LastIndexByte(line, ' ')+1:])
+		require.NoError(t, err)
+		total += count
+	}
+	return total
 }
 
 func cleanupMetricsClasses(t *testing.T, start, end int) {
@@ -242,7 +273,7 @@ func randomVector(dims int) []float32 {
 	return out
 }
 
-func scrapeMetricsLines(t *testing.T) []string {
+func scrapeMetricsLines(t require.TestingT) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
@@ -287,7 +318,7 @@ func metricsClassName(classIndex int) string {
 	return fmt.Sprintf("%s_%d", metricClassPrefix, classIndex)
 }
 
-func startBackup(t *testing.T, start, end int) string {
+func backupMetricsClasses(t *testing.T, start, end int) {
 	var includeClasses []string
 	for i := start; i < end; i++ {
 		includeClasses = append(includeClasses, metricsClassName(i))
@@ -305,7 +336,7 @@ func startBackup(t *testing.T, start, end int) string {
 		nil)
 	require.Nil(t, err)
 
-	return backupID
+	helper.ExpectBackupEventuallyCreated(t, backupID, "filesystem", nil, helper.WithPollInterval(time.Second), helper.WithDeadline(helper.MaxDeadline))
 }
 
 func TestLabelsScalingWithClasses(t *testing.T) {
