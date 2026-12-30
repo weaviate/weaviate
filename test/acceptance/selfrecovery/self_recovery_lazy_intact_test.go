@@ -30,7 +30,7 @@ func TestSelfRecoveryLazyIntactNodeMissingShardDirs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
-	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{asyncDisabled: true, lazyLoading: true, warmupMinObjects: 20, persistentData: true})
+	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{asyncDisabled: true, lazyLoading: true, warmupMinObjects: 20, persistentData: true, flushAfter1s: true})
 
 	const (
 		mtClass     = "LazyIntactTenanted"
@@ -84,6 +84,10 @@ func TestSelfRecoveryLazyIntactNodeMissingShardDirs(t *testing.T) {
 		waitShardsLoaded(t, paraClass, 1)
 		paraShard = largestShard(waitShardObjectCounts(t, paraClass, docker.Weaviate0, paraCount))
 		require.NotEmpty(t, paraShard)
+		// A flush on node-3 during the removal below could make rm fail.
+		assertShardObjectCount(t, paraClass, victim, paraShard, paraCount)
+		assertShardObjectCount(t, mtClass, victim, bigTenant, bigCount)
+		assertShardObjectCount(t, mtClass, victim, smallTenant, smallCount)
 		opsBefore = mustSelfRecoveryOpTargets(t, victim)
 	})
 

@@ -116,7 +116,9 @@ func startSelfRecoveryCluster(ctx context.Context, t *testing.T, cfg srClusterCf
 		b = b.WithWeaviateEnv("RAFT_TRAILING_LOGS", "1")
 	}
 	if cfg.flushAfter1s {
-		b = b.WithWeaviateEnv("PERSISTENCE_MEMTABLES_FLUSH_DIRTY_AFTER_SECONDS", "1")
+		// At the default reuse size of 4096 bytes, a memtable with a smaller log is never flushed, so its objects are never counted.
+		b = b.WithWeaviateEnv("PERSISTENCE_MEMTABLES_FLUSH_DIRTY_AFTER_SECONDS", "1").
+			WithWeaviateEnv("PERSISTENCE_MAX_REUSE_WAL_SIZE", "0")
 	}
 	if cfg.debugPort {
 		b = b.WithWeaviateWithDebugPort()

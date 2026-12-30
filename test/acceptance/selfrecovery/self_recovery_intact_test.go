@@ -56,7 +56,7 @@ func TestSelfRecoveryIntactNodeMissingShardDirs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
 
-	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{asyncDisabled: true, persistentData: true})
+	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{asyncDisabled: true, persistentData: true, flushAfter1s: true})
 
 	const (
 		multiClass  = "IntactMulti"
@@ -196,7 +196,7 @@ func TestSelfRecoveryIntactNodeSnapshotRestart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
-	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{asyncDisabled: true, raftTrailingLogs: true, debugPort: true, persistentData: true})
+	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{asyncDisabled: true, raftTrailingLogs: true, debugPort: true, persistentData: true, flushAfter1s: true})
 
 	const (
 		class     = "IntactSnapshot"
