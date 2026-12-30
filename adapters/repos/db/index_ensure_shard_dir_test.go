@@ -93,3 +93,40 @@ func TestRefusesShardNameOutsideIndex(t *testing.T) {
 		})
 	}
 }
+
+func TestRefusesOpIDOutsideIndex(t *testing.T) {
+	const className = "OpIDOutsideIndex"
+	// Both lead to <root>/planted, from the folder each request puts its files in.
+	const changeLogOpID, stagingOpID = "../../../planted/op", "x/../planted/op"
+
+	for name, call := range map[string]func(ctx context.Context, idx *Index, shardName string) error{
+		"start change capture": func(ctx context.Context, idx *Index, shardName string) error {
+			return idx.IncomingStartChangeCapture(ctx, shardName, changeLogOpID)
+		},
+		"create replica snapshot": func(ctx context.Context, idx *Index, shardName string) error {
+			_, err := idx.IncomingCreateReplicaSnapshot(ctx, shardName, stagingOpID)
+			return err
+		},
+		"release replica snapshot": func(ctx context.Context, idx *Index, _ string) error {
+			return idx.IncomingReleaseReplicaSnapshot(ctx, stagingOpID)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := singleShardState()
+			f := newAddPropertyLazyFixture(t, className, state)
+			root := f.index.Config.RootPath
+
+			// Creating and releasing a snapshot both delete this folder first.
+			stagingDir := replicaStagingDir(root, stagingOpID, className)
+			require.Equal(t, filepath.Join(root, "planted"), filepath.Dir(stagingDir))
+			require.NoError(t, os.MkdirAll(stagingDir, 0o755))
+			kept := filepath.Join(stagingDir, "kept")
+			require.NoError(t, os.WriteFile(kept, nil, 0o644))
+
+			require.ErrorContains(t, call(testCtx(), f.index, state.AllPhysicalShards()[0]), "invalid op ID")
+
+			require.FileExists(t, kept)
+			require.NoFileExists(t, filepath.Join(root, "planted", "op"+changelogFileExtension))
+		})
+	}
+}
