@@ -84,7 +84,7 @@ func (a *anthropic) generate(ctx context.Context, cfg moduletools.ClassConfig, p
 				Type: "image",
 				Source: contentSource{
 					Type:      "base64",
-					MediaType: "image/jpeg",
+					MediaType: generative.ClaudeImageMediaType(params.Images[i]),
 					Data:      params.Images[i],
 				},
 			})

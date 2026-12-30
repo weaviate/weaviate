@@ -12,8 +12,10 @@
 package generative
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -64,6 +66,41 @@ func ParseImageProperties(inputBase64Images []*string, inputImagePropertyNames [
 	}
 	images = append(images, inputBase64Images...)
 	return images
+}
+
+// ClaudeImageMediaType reports the media type for a base64 image in Claude Messages.
+// It returns image/jpeg if the image prefix is missing, unreadable, or unsupported.
+func ClaudeImageMediaType(base64Image *string) string {
+	const jpeg = "image/jpeg"
+	if base64Image == nil {
+		return jpeg
+	}
+
+	// WebP needs 14 bytes for detection. Round up to 15 bytes to decode
+	// whole base64 groups.
+	var encodedPrefix [20]byte
+	encodedLen := 0
+	for i := 0; i < len(*base64Image) && encodedLen < len(encodedPrefix); i++ {
+		b := (*base64Image)[i]
+		if b == '\r' || b == '\n' {
+			continue
+		}
+		encodedPrefix[encodedLen] = b
+		encodedLen++
+	}
+
+	var decodedPrefix [15]byte
+	n, err := base64.StdEncoding.Decode(decodedPrefix[:], encodedPrefix[:encodedLen])
+	if err != nil {
+		return jpeg
+	}
+
+	switch mediaType := http.DetectContentType(decodedPrefix[:n]); mediaType {
+	case "image/png", "image/gif", "image/webp":
+		return mediaType
+	default:
+		return jpeg
+	}
 }
 
 func MakeTaskPrompt(textProperties []map[string]string, task string) (string, error) {

@@ -13,7 +13,9 @@ package clients
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,8 +28,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/schema"
+	anthropicparams "github.com/weaviate/weaviate/modules/generative-anthropic/parameters"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -134,6 +138,49 @@ func TestGenerate(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "http://default-url.com/v1/messages", buildURL)
 	})
+}
+
+func TestGenerateSingleResultImageMediaTypes(t *testing.T) {
+	png := "iVBO\r\nRw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
+	gif := base64.StdEncoding.EncodeToString([]byte("GIF89a"))
+	webp := base64.StdEncoding.EncodeToString([]byte("RIFF\x1a\x00\x00\x00WEBPVP8L"))
+	jpeg := base64.StdEncoding.EncodeToString([]byte{0xff, 0xd8, 0xff, 0xe0})
+	bmp := base64.StdEncoding.EncodeToString([]byte("BM"))
+	malformed := "%%%%"
+
+	transport := credentialtest.NewTransport(t, generateResponse{Content: []content{{Text: "ok"}}})
+	client := New("apiKey", 0, nullLogger())
+	client.httpClient = &http.Client{Transport: transport}
+	options := anthropicparams.Params{Images: []*string{&png, &gif, &webp, &jpeg, &bmp, &malformed, nil}}
+	_, err := client.GenerateSingleResult(t.Context(), nil, "Describe the images", options, false, nil)
+	require.NoError(t, err)
+
+	requests := transport.Requests()
+	require.Len(t, requests, 1)
+	var body struct {
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	require.NoError(t, json.NewDecoder(requests[0].Body).Decode(&body))
+	require.Len(t, body.Messages, 1)
+	assert.JSONEq(t, fmt.Sprintf(`[
+		{"type":"text","text":"Image 1:"},
+		{"type":"image","source":{"type":"base64","media_type":"image/png","data":%q}},
+		{"type":"text","text":"Image 2:"},
+		{"type":"image","source":{"type":"base64","media_type":"image/gif","data":%q}},
+		{"type":"text","text":"Image 3:"},
+		{"type":"image","source":{"type":"base64","media_type":"image/webp","data":%q}},
+		{"type":"text","text":"Image 4:"},
+		{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":%q}},
+		{"type":"text","text":"Image 5:"},
+		{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":%q}},
+		{"type":"text","text":"Image 6:"},
+		{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":%q}},
+		{"type":"text","text":"Image 7:"},
+		{"type":"image","source":{"type":"base64","media_type":"image/jpeg"}},
+		{"type":"text","text":"Describe the images"}
+	]`, png, gif, webp, jpeg, bmp, malformed), string(body.Messages[0].Content))
 }
 
 type testAnthropicHandler struct {
