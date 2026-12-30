@@ -143,7 +143,8 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 			input.Refs[i].Beacon = strfmt.URI(crossref.NewLocalhost(shortTarget, parsedTargetRefs[i].TargetID).String())
 		}
 
-		targetClasses, targetTenant, err := refTargetScope(class, input.Property, parsedTargetRefs[i].Class, tenant)
+		targetClasses, targetTenant, err := refTargetScope(class, input.Property, parsedTargetRefs[i].Class, tenant,
+			m.schemaManager.ReadOnlyClass)
 		if err != nil {
 			return &Error{"bad inputs", StatusBadRequest, err}
 		}

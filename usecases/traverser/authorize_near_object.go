@@ -57,7 +57,7 @@ func (t *Traverser) authorizeNearObjectBeacon(ctx context.Context,
 	}
 
 	return t.authorizer.Authorize(ctx, principal, authorization.READ,
-		authorization.Objects(target, tenant))
+		authorization.Objects(target, schema.EffectiveTenant(t.schemaGetter.ReadOnlyClass(target), tenant)))
 }
 
 // beaconReadClass returns the class whose lowercased name equals the lowercased
