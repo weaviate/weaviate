@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,28 +40,9 @@ const (
 
 func Test_Upload_DownloadS3Journey(t *testing.T) {
 	t.Run("happy path with RF 2 upload to s3 provider", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		t.Log("pre-instance env setup")
-		t.Setenv(envS3AccessKey, s3BackupJourneyAccessKey)
-		t.Setenv(envS3SecretKey, s3BackupJourneySecretKey)
+		useCluster(t)
 
-		compose, err := docker.New().
-			WithOffloadS3("offloading", "us-west-1").
-			WithText2VecModel2Vec().
-			With3NodeCluster().
-			Start(ctx)
-		require.Nil(t, err)
-
-		defer func() {
-			if err := compose.Terminate(ctx); err != nil {
-				t.Fatalf("failed to terminate test containers: %s", err.Error())
-			}
-		}()
-
-		helper.SetupClient(compose.GetWeaviate().URI())
-
-		className := "MultiTenantClass"
+		className := "UploadDownloadJourney"
 		testClass := models.Class{
 			Class:             className,
 			ReplicationConfig: &models.ReplicationConfig{Factor: 2},
@@ -166,7 +148,7 @@ func Test_Upload_DownloadS3Journey(t *testing.T) {
 
 		t.Run("verify tenant does not exists", func(t *testing.T) {
 			for i := range tenantObjects {
-				_, err = helper.TenantObject(t, tenantObjects[i].Class, tenantObjects[i].ID, tenantNames[i])
+				_, err := helper.TenantObject(t, tenantObjects[i].Class, tenantObjects[i].ID, tenantNames[i])
 				require.NotNil(t, err)
 			}
 		})
@@ -253,7 +235,7 @@ func Test_Upload_DownloadS3Journey(t *testing.T) {
 
 		t.Run("verify tenant does not exists", func(t *testing.T) {
 			for i := range tenantObjects {
-				_, err = helper.TenantObject(t, tenantObjects[i].Class, tenantObjects[i].ID, tenantNames[i])
+				_, err := helper.TenantObject(t, tenantObjects[i].Class, tenantObjects[i].ID, tenantNames[i])
 				require.NotNil(t, err)
 			}
 		})
@@ -261,28 +243,9 @@ func Test_Upload_DownloadS3Journey(t *testing.T) {
 }
 
 func Test_AutoTenantActivation(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	t.Log("pre-instance env setup")
-	t.Setenv(envS3AccessKey, s3BackupJourneyAccessKey)
-	t.Setenv(envS3SecretKey, s3BackupJourneySecretKey)
+	useCluster(t)
 
-	compose, err := docker.New().
-		WithOffloadS3("offloading", "us-west-1").
-		WithText2VecModel2Vec().
-		With3NodeCluster().
-		Start(ctx)
-	require.Nil(t, err)
-
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-
-	className := "MultiTenantClass"
+	className := "AutoTenantActivation"
 	testClass := models.Class{
 		Class:             className,
 		ReplicationConfig: &models.ReplicationConfig{Factor: 2},
@@ -467,28 +430,9 @@ func Test_AutoTenantActivation(t *testing.T) {
 }
 
 func Test_ConcurrentFreezeUnfreeze(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	t.Log("pre-instance env setup")
-	t.Setenv(envS3AccessKey, s3BackupJourneyAccessKey)
-	t.Setenv(envS3SecretKey, s3BackupJourneySecretKey)
+	useCluster(t)
 
-	compose, err := docker.New().
-		WithOffloadS3("offloading", "us-west-1").
-		WithText2VecModel2Vec().
-		With3NodeCluster().
-		Start(ctx)
-	require.Nil(t, err)
-
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-
-	className := "MultiTenantClass"
+	className := "ConcurrentFreezeUnfreeze"
 	testClass := models.Class{
 		Class:             className,
 		ReplicationConfig: &models.ReplicationConfig{Factor: 2},
@@ -572,9 +516,11 @@ func Test_ConcurrentFreezeUnfreeze(t *testing.T) {
 			})
 		}
 
-		for idx := 0; idx < 5; idx++ {
-			go helper.UpdateTenants(t, className, tenants)
+		var wg sync.WaitGroup
+		for range 5 {
+			wg.Go(func() { helper.UpdateTenants(t, className, tenants) })
 		}
+		wg.Wait()
 	})
 
 	t.Run("verify tenant status", func(t *testing.T) {
@@ -594,7 +540,7 @@ func Test_ConcurrentFreezeUnfreeze(t *testing.T) {
 
 	t.Run("verify tenant does not exists", func(t *testing.T) {
 		for i := range tenantObjects {
-			_, err = helper.TenantObject(t, tenantObjects[i].Class, tenantObjects[i].ID, tenantNames[i])
+			_, err := helper.TenantObject(t, tenantObjects[i].Class, tenantObjects[i].ID, tenantNames[i])
 			require.NotNil(t, err)
 		}
 	})
@@ -608,9 +554,11 @@ func Test_ConcurrentFreezeUnfreeze(t *testing.T) {
 			})
 		}
 
-		for idx := 0; idx < 5; idx++ {
-			go helper.UpdateTenants(t, className, tenants)
+		var wg sync.WaitGroup
+		for range 5 {
+			wg.Go(func() { helper.UpdateTenants(t, className, tenants) })
 		}
+		wg.Wait()
 	})
 
 	t.Run("verify tenant status HOT", func(t *testing.T) {

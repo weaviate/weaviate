@@ -68,15 +68,7 @@ func TestText2VecGoogle_SwitchAIStudioToVertex_ThreeNodes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	compose, err := docker.New().
-		WithWeaviateCluster(3).
-		WithText2VecGoogle("not-used-vectors-are-supplied").
-		Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, compose.Terminate(ctx))
-	}()
-	defer helper.ResetClient()
+	compose := defaultCluster.Use(t)
 
 	for _, tc := range endpointCases() {
 		t.Run(tc.name, func(t *testing.T) {

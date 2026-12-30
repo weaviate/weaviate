@@ -109,6 +109,10 @@ func (i *Index) probeShardDataOnDisk(shardName string) (hasData, onDisk bool, er
 }
 
 func (i *Index) IncomingCreateReplicaSnapshot(ctx context.Context, shardName, opID string) ([]string, error) {
+	if err := checkOpID(opID); err != nil {
+		return nil, fmt.Errorf("incoming create replica snapshot: %w", err)
+	}
+
 	// Target retries can land twice server-side for the same opID; without
 	// this lock they race on the staging dir.
 	i.replicaSnapshotOpLocks.Lock(opID)
@@ -152,6 +156,10 @@ func (i *Index) IncomingCreateReplicaSnapshot(ctx context.Context, shardName, op
 }
 
 func (i *Index) IncomingReleaseReplicaSnapshot(ctx context.Context, opID string) error {
+	if err := checkOpID(opID); err != nil {
+		return fmt.Errorf("incoming release replica snapshot: %w", err)
+	}
+
 	// Without the lock, Release can RemoveAll the staging dir mid-hardlink
 	// of a concurrent Create for the same opID.
 	i.replicaSnapshotOpLocks.Lock(opID)

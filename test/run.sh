@@ -14,8 +14,6 @@ function main() {
   run_acceptance_only_fast_group_2=false
   run_acceptance_only_fast_group_3=false
   run_acceptance_only_fast_group_4=false
-  run_acceptance_only_fast_group_5=false
-  run_acceptance_distributed_tasks=false
   run_acceptance_licensed=false
   run_acceptance_only_authz=false
   run_acceptance_only_mcp=false
@@ -31,6 +29,8 @@ function main() {
   run_acceptance_replica_replication_slow_tests=false
   run_acceptance_async_replication_tests=false
   run_acceptance_async_replication_group=""
+  run_acceptance_replication_replica_slow=false
+  run_acceptance_replica_fast_async_replication_group_2=false
   run_acceptance_objects=false
   only_acceptance=false
   run_module_tests=false
@@ -52,32 +52,25 @@ function main() {
   run_acceptance_modules_backup_export_model2vec=false
   run_cleanup=false
   build_test_image=false
-  run_acceptance_go_client_named_vectors_single_node=false
-  run_acceptance_go_client_named_vectors_cluster=false
+  run_acceptance_go_client_named_vectors=false
   run_acceptance_lsmkv=false
-  run_acceptance_compaction_recovery=false
+  run_acceptance_compaction_recovery_distributed_tasks=false
   run_acceptance_compaction=false
   run_acceptance_recovery=false
   run_acceptance_reindex_multinode=false
   run_acceptance_reindex_multinode_aj=false
-  run_acceptance_reindex_multinode_rm=false
-  run_acceptance_reindex_multinode_restart_a=false
-  run_acceptance_reindex_multinode_restart_b=false
-  run_acceptance_reindex_multinode_scale=false
-  run_acceptance_reindex_multinode_changetok=false
-  run_acceptance_reindex_multinode_postops=false
+  run_acceptance_reindex_multinode_restart=false
+  run_acceptance_reindex_multinode_finalizing_changetok_postops=false
   run_acceptance_reindex_singlenode=false
   run_acceptance_reindex_concurrent=false
   run_acceptance_reindex_mt=false
   run_acceptance_reindex_backup=false
   run_acceptance_reindex_mt_concurrent_backup_aj=false
   run_acceptance_drop_vector_index=false
-  run_acceptance_drop_vector_index_cluster=false
-  run_acceptance_drop_vector_index_async_indexing=false
+  run_acceptance_drop_vector_index_cluster_async_indexing=false
   run_acceptance_drop_vector_index_restarts=false
   run_acceptance_backups=false
   run_acceptance_backup_dedupe=false
-  run_acceptance_backup_dedupe_misc=false
   run_acceptance_self_recovery=false
   run_acceptance_backup_crafted_archive=false
 
@@ -94,13 +87,11 @@ function main() {
           --integration-db-package-1|-idp1) run_all_tests=false; run_integration_tests=true; integration_db_shard="1/2";;
           --integration-db-package-2|-idp2) run_all_tests=false; run_integration_tests=true; integration_db_shard="2/2";;
           --acceptance-only|--e2e-only|-a) run_all_tests=false; run_acceptance_tests=true ;;
-          --acceptance-only-fast|-aof) run_all_tests=false; run_acceptance_only_fast_group_1=true; run_acceptance_only_fast_group_2=true; run_acceptance_only_fast_group_3=true; run_acceptance_only_fast_group_4=true; run_acceptance_only_fast_group_5=true;;
+          --acceptance-only-fast|-aof) run_all_tests=false; run_acceptance_only_fast_group_1=true; run_acceptance_only_fast_group_2=true; run_acceptance_only_fast_group_3=true; run_acceptance_only_fast_group_4=true;;
           --acceptance-only-fast-group-1|-aof-g1) run_all_tests=false; run_acceptance_only_fast_group_1=true;;
           --acceptance-only-fast-group-2|-aof-g2) run_all_tests=false; run_acceptance_only_fast_group_2=true;;
           --acceptance-only-fast-group-3|-aof-g3) run_all_tests=false; run_acceptance_only_fast_group_3=true;;
           --acceptance-only-fast-group-4|-aof-g4) run_all_tests=false; run_acceptance_only_fast_group_4=true;;
-          --acceptance-only-fast-group-5|-aof-g5) run_all_tests=false; run_acceptance_only_fast_group_5=true;;
-          --acceptance-distributed-tasks) run_all_tests=false; run_acceptance_distributed_tasks=true;;
           --acceptance-licensed|-al) run_all_tests=false; run_acceptance_licensed=true;;
           --acceptance-only-python|-aop) run_all_tests=false; run_acceptance_only_python=true;;
           --acceptance-only-python-namespaces|-aopns) run_all_tests=false; run_acceptance_only_python_namespaces=true;;
@@ -109,8 +100,7 @@ function main() {
           --acceptance-go-client-only-fast-group-1|-agof-g1) run_all_tests=false; run_acceptance_go_client=false; run_acceptance_go_client_only_fast_group_1=true;;
           --acceptance-go-client-only-fast-group-2|-agof-g2) run_all_tests=false; run_acceptance_go_client=false; run_acceptance_go_client_only_fast_group_2=true;;
           --acceptance-go-client-only-fast-group-3|-agof-g3) run_all_tests=false; run_acceptance_go_client=false; run_acceptance_go_client_only_fast_group_3=true;;
-          --acceptance-go-client-named-vectors-single-node|-agnvsn) run_all_tests=false; run_acceptance_go_client=false; run_acceptance_go_client_named_vectors_single_node=true;;
-          --acceptance-go-client-named-vectors-cluster|-agnvc) run_all_tests=false; run_acceptance_go_client=false; run_acceptance_go_client_named_vectors_cluster=true;;
+          --acceptance-go-client-named-vectors|-agnv) run_all_tests=false; run_acceptance_go_client=false; run_acceptance_go_client_named_vectors=true;;
           --acceptance-only-graphql|-aog) run_all_tests=false; run_acceptance_graphql_tests=true ;;
           --acceptance-only-authz|-aoa) run_all_tests=false; run_acceptance_only_authz=true;;
           --acceptance-only-mcp|-aom) run_all_tests=false; run_acceptance_only_mcp=true;;
@@ -120,6 +110,8 @@ function main() {
           --acceptance-only-async-replication|-aoar) run_all_tests=false; run_acceptance_async_replication_tests=true ;;
           --acceptance-only-async-replication-group-1|-aoar-g1) run_all_tests=false; run_acceptance_async_replication_tests=true; run_acceptance_async_replication_group=1 ;;
           --acceptance-only-async-replication-group-2|-aoar-g2) run_all_tests=false; run_acceptance_async_replication_tests=true; run_acceptance_async_replication_group=2 ;;
+          --acceptance-only-replication-replica-slow|-aorrsl) run_all_tests=false; run_acceptance_replication_replica_slow=true ;;
+          --acceptance-only-replica-fast-async-replication-group-2|-aorfa) run_all_tests=false; run_acceptance_replica_fast_async_replication_group_2=true ;;
           --acceptance-only-objects|-aoob) run_all_tests=false; run_acceptance_objects=true ;;
           --only-acceptance-*|-oa)run_all_tests=false; only_acceptance=true;only_acceptance_value=$1;;
           --only-module-*|-om)run_all_tests=false; only_module=true;only_module_value=$1;;
@@ -130,29 +122,23 @@ function main() {
           --acceptance-module-tests-except-offload|--modules-except-offload|-meo) run_all_tests=false; run_module_tests=true; run_module_except_offload_tests=true; echo $run_module_except_offload_tests ;;
           --acceptance-modules-backup-export-model2vec|-ambem) run_all_tests=false; run_acceptance_modules_backup_export_model2vec=true;;
           --acceptance-lsmkv|--lsmkv) run_all_tests=false; run_acceptance_lsmkv=true;;
-          --acceptance-compaction-recovery|-acr) run_all_tests=false; run_acceptance_compaction_recovery=true;;
+          --acceptance-compaction-recovery-distributed-tasks|-acrdt) run_all_tests=false; run_acceptance_compaction_recovery_distributed_tasks=true;;
           --acceptance-compaction|-ac) run_all_tests=false; run_acceptance_compaction=true;;
           --acceptance-recovery|-ar) run_all_tests=false; run_acceptance_recovery=true;;
           --acceptance-reindex-multinode|-arm) run_all_tests=false; run_acceptance_reindex_multinode=true;;
           --acceptance-reindex-multinode-aj|-armaj) run_all_tests=false; run_acceptance_reindex_multinode_aj=true;;
-          --acceptance-reindex-multinode-rm|-armrm) run_all_tests=false; run_acceptance_reindex_multinode_rm=true;;
-          --acceptance-reindex-multinode-restart-a|-armra) run_all_tests=false; run_acceptance_reindex_multinode_restart_a=true;;
-          --acceptance-reindex-multinode-restart-b|-armrb) run_all_tests=false; run_acceptance_reindex_multinode_restart_b=true;;
-          --acceptance-reindex-multinode-scale|-arms) run_all_tests=false; run_acceptance_reindex_multinode_scale=true;;
-          --acceptance-reindex-multinode-changetok|-armct) run_all_tests=false; run_acceptance_reindex_multinode_changetok=true;;
-          --acceptance-reindex-multinode-postops|-armpo) run_all_tests=false; run_acceptance_reindex_multinode_postops=true;;
+          --acceptance-reindex-multinode-restart|-armr) run_all_tests=false; run_acceptance_reindex_multinode_restart=true;;
+          --acceptance-reindex-multinode-finalizing-changetok-postops|-armfcp) run_all_tests=false; run_acceptance_reindex_multinode_finalizing_changetok_postops=true;;
           --acceptance-reindex-singlenode|-ars) run_all_tests=false; run_acceptance_reindex_singlenode=true;;
           --acceptance-reindex-concurrent|-arc) run_all_tests=false; run_acceptance_reindex_concurrent=true;;
           --acceptance-reindex-mt|-armt) run_all_tests=false; run_acceptance_reindex_mt=true;;
           --acceptance-reindex-backup|-arb) run_all_tests=false; run_acceptance_reindex_backup=true;;
           --acceptance-reindex-mt-concurrent-backup-aj|-armcba) run_all_tests=false; run_acceptance_reindex_mt_concurrent_backup_aj=true;;
           --acceptance-drop-vector-index|-advi) run_all_tests=false; run_acceptance_drop_vector_index=true;;
-          --acceptance-drop-vector-index-cluster|-advic) run_all_tests=false; run_acceptance_drop_vector_index_cluster=true;;
-          --acceptance-drop-vector-index-async-indexing|-advia) run_all_tests=false; run_acceptance_drop_vector_index_async_indexing=true;;
+          --acceptance-drop-vector-index-cluster-async-indexing|-advica) run_all_tests=false; run_acceptance_drop_vector_index_cluster_async_indexing=true;;
           --acceptance-drop-vector-index-restarts|-advir) run_all_tests=false; run_acceptance_drop_vector_index_restarts=true;;
           --acceptance-backups|-ab) run_all_tests=false; run_acceptance_backups=true;;
           --acceptance-backup-dedupe|-abd) run_all_tests=false; run_acceptance_backup_dedupe=true;;
-          --acceptance-backup-dedupe-misc|-abdm) run_all_tests=false; run_acceptance_backup_dedupe_misc=true;;
           --acceptance-self-recovery|-asr) run_all_tests=false; run_acceptance_self_recovery=true;;
           --acceptance-backup-crafted-archive|-abca) run_all_tests=false; run_acceptance_backup_crafted_archive=true;;
           --benchmark-only|-b) run_all_tests=false; run_benchmark=true;;
@@ -176,7 +162,6 @@ function main() {
               "--acceptance-only-fast-group-2 | -aof-g2"\
               "--acceptance-only-fast-group-3 | -aof-g3"\
               "--acceptance-only-fast-group-4 | -aof-g4"\
-              "--acceptance-only-fast-group-5 | -aof-g5"\
               "--acceptance-only-python | -aop"\
               "--acceptance-only-python-namespaces | -aopns"\
               "--acceptance-licensed | -al"\
@@ -184,8 +169,7 @@ function main() {
               "--acceptance-go-client-only-fast | -agof"\
               "--acceptance-go-client-only-fast-group-1 | -agof-g1"\
               "--acceptance-go-client-only-fast-group-2 | -agof-g2"\
-              "--acceptance-go-client-named-vectors-single-node | -agnvsn"\
-              "--acceptance-go-client-named-vectors-cluster | -agnvc"\
+              "--acceptance-go-client-named-vectors | -agnv"\
               "--acceptance-only-graphql | -aog"\
               "--acceptance-only-replication| -aor"\
               "--acceptance-only-replica-replication-fast | -aorrf"\
@@ -193,22 +177,20 @@ function main() {
               "--acceptance-only-async-replication | -aoar"\
               "--acceptance-only-async-replication-group-1 | -aoar-g1"\
               "--acceptance-only-async-replication-group-2 | -aoar-g2"\
+              "--acceptance-only-replication-replica-slow | -aorrsl"\
+              "--acceptance-only-replica-fast-async-replication-group-2 | -aorfa"\
               "--acceptance-module-tests-only | --modules-only | -m"\
               "--acceptance-module-tests-only-backup | --modules-backup-only | -mob"\
               "--acceptance-module-tests-except-backup | --modules-except-backup | -meb"\
               "--acceptance-modules-backup-export-model2vec | -ambem"\
               "--acceptance-lsmkv | --lsmkv"\
-              "--acceptance-compaction-recovery | -acr"\
+              "--acceptance-compaction-recovery-distributed-tasks | -acrdt"\
               "--acceptance-compaction | -ac"\
               "--acceptance-recovery | -ar"\
               "--acceptance-reindex-multinode | -arm"\
               "--acceptance-reindex-multinode-aj | -armaj"\
-              "--acceptance-reindex-multinode-rm | -armrm"\
-              "--acceptance-reindex-multinode-restart-a | -armra"\
-              "--acceptance-reindex-multinode-restart-b | -armrb"\
-              "--acceptance-reindex-multinode-scale | -arms"\
-              "--acceptance-reindex-multinode-changetok | -armct"\
-              "--acceptance-reindex-multinode-postops | -armpo"\
+              "--acceptance-reindex-multinode-restart | -armr"\
+              "--acceptance-reindex-multinode-finalizing-changetok-postops | -armfcp"\
               "--acceptance-reindex-singlenode | -ars"\
               "--acceptance-reindex-concurrent | -arc"\
               "--acceptance-reindex-mt | -armt"\
@@ -216,7 +198,6 @@ function main() {
               "--acceptance-reindex-mt-concurrent-backup-aj | -armcba"\
               "--acceptance-backups | -ab"\
               "--acceptance-backup-dedupe | -abd"\
-              "--acceptance-backup-dedupe-misc | -abdm"\
               "--acceptance-self-recovery | -asr"\
               "--acceptance-backup-crafted-archive | -abca"\
               "--build-test-image | -bti"\
@@ -257,16 +238,16 @@ function main() {
     echo_green "Integration tests successful"
   fi
 
-  if $run_acceptance_tests  || $run_acceptance_only_fast_group_1 || $run_acceptance_only_fast_group_2 || $run_acceptance_only_fast_group_3 || $run_acceptance_only_fast_group_4 || $run_acceptance_only_fast_group_5 || $run_acceptance_only_authz || $run_acceptance_only_mcp || $run_acceptance_go_client || $run_acceptance_graphql_tests || $run_acceptance_replication_tests || $run_acceptance_replica_replication_fast_tests || $run_acceptance_replica_replication_slow_tests || $run_acceptance_async_replication_tests || $run_acceptance_only_python || $run_all_tests || $run_benchmark || $run_acceptance_go_client_only_fast_group_1 || $run_acceptance_go_client_only_fast_group_2 || $run_acceptance_go_client_only_fast_group_3 || $run_acceptance_go_client_named_vectors_single_node || $run_acceptance_go_client_named_vectors_cluster || $only_acceptance || $run_acceptance_objects
+  if $run_acceptance_tests  || $run_acceptance_only_fast_group_1 || $run_acceptance_only_fast_group_2 || $run_acceptance_only_fast_group_3 || $run_acceptance_only_fast_group_4 || $run_acceptance_only_authz || $run_acceptance_only_mcp || $run_acceptance_go_client || $run_acceptance_graphql_tests || $run_acceptance_replication_tests || $run_acceptance_replica_replication_fast_tests || $run_acceptance_replica_replication_slow_tests || $run_acceptance_async_replication_tests || $run_acceptance_only_python || $run_all_tests || $run_benchmark || $run_acceptance_go_client_only_fast_group_1 || $run_acceptance_go_client_only_fast_group_2 || $run_acceptance_go_client_only_fast_group_3 || $run_acceptance_go_client_named_vectors || $only_acceptance || $run_acceptance_objects
   then
     # Every suite gets the shared docker-compose server on localhost:8080
     # except these, which start their own testcontainers clusters. Assumes one
     # suite flag per run, as CI does.
     local needs_shared_server=true
-    if $run_acceptance_only_fast_group_4 || $run_acceptance_only_authz \
+    if $run_acceptance_only_authz \
       || $run_acceptance_replication_tests || $run_acceptance_replica_replication_fast_tests \
       || $run_acceptance_replica_replication_slow_tests || $run_acceptance_async_replication_tests \
-      || $run_acceptance_go_client_named_vectors_single_node || $run_acceptance_go_client_named_vectors_cluster
+      || $run_acceptance_go_client_named_vectors
     then
       needs_shared_server=false
     fi
@@ -310,7 +291,7 @@ function main() {
       ./test/benchmark/run_performance_tracker.sh
     fi
 
-    if $run_acceptance_tests || $run_acceptance_only_fast_group_1 || $run_acceptance_only_fast_group_2 || $run_acceptance_only_fast_group_3 || $run_acceptance_only_fast_group_4 || $run_acceptance_only_fast_group_5 || $run_acceptance_only_authz || $run_acceptance_only_mcp || $run_acceptance_go_client || $run_acceptance_graphql_tests || $run_acceptance_replication_tests || $run_acceptance_replica_replication_fast_tests || $run_acceptance_replica_replication_slow_tests || $run_acceptance_async_replication_tests || $run_acceptance_go_client_only_fast_group_1 || $run_acceptance_go_client_only_fast_group_2 || $run_acceptance_go_client_only_fast_group_3 || $run_acceptance_go_client_named_vectors_single_node || $run_acceptance_go_client_named_vectors_cluster || $run_all_tests || $only_acceptance || $run_acceptance_objects
+    if $run_acceptance_tests || $run_acceptance_only_fast_group_1 || $run_acceptance_only_fast_group_2 || $run_acceptance_only_fast_group_3 || $run_acceptance_only_fast_group_4 || $run_acceptance_only_authz || $run_acceptance_only_mcp || $run_acceptance_go_client || $run_acceptance_graphql_tests || $run_acceptance_replication_tests || $run_acceptance_replica_replication_fast_tests || $run_acceptance_replica_replication_slow_tests || $run_acceptance_async_replication_tests || $run_acceptance_go_client_only_fast_group_1 || $run_acceptance_go_client_only_fast_group_2 || $run_acceptance_go_client_only_fast_group_3 || $run_acceptance_go_client_named_vectors || $run_all_tests || $only_acceptance || $run_acceptance_objects
     then
       echo_green "Run acceptance tests..."
       run_acceptance_tests "$@"
@@ -426,24 +407,29 @@ function main() {
     run_acceptance_lsmkv "$@"
   fi
 
-  if $run_acceptance_compaction_recovery || $run_acceptance_compaction || $run_acceptance_tests || $run_all_tests; then
+  if $run_acceptance_compaction || $run_acceptance_tests || $run_all_tests; then
     echo "running compaction acceptance tests"
     run_acceptance_compaction
   fi
 
-  if $run_acceptance_compaction_recovery || $run_acceptance_recovery || $run_acceptance_tests || $run_all_tests; then
+  if $run_acceptance_recovery || $run_acceptance_tests || $run_all_tests; then
     echo "running recovery acceptance tests"
     run_acceptance_recovery
   fi
 
-  # Dispatch the dedicated --acceptance-distributed-tasks shard at the top
-  # level. Nesting inside run_acceptance_tests() silently dropped the
-  # shard because that function is gated by the big-IF a few hundred
-  # lines below, which does not include $run_acceptance_distributed_tasks.
-  if $run_acceptance_distributed_tasks; then
-    echo "running acceptance distributed_tasks"
-    build_weaviate_test_image
-    run_aof_group "distributed-tasks" test/acceptance/distributed_tasks
+  if $run_acceptance_replication_replica_slow; then
+    echo "running acceptance replication and replica replication slow"
+    run_acceptance_replication_replica_slow
+  fi
+
+  if $run_acceptance_replica_fast_async_replication_group_2; then
+    echo "running acceptance replica replication fast and async replication group 2"
+    run_acceptance_replica_fast_async_replication_group_2
+  fi
+
+  if $run_acceptance_compaction_recovery_distributed_tasks; then
+    echo "running compaction, recovery and distributed_tasks acceptance tests"
+    run_acceptance_compaction_recovery_distributed_tasks
   fi
 
   if $run_acceptance_licensed || $run_acceptance_tests || $run_all_tests; then
@@ -452,7 +438,7 @@ function main() {
   fi
 
   if $run_acceptance_reindex_multinode; then
-    echo "running reindex multinode acceptance tests (catch-all: everything not in -aj/-rm/-restart/-scale/-changetok/-postops sub-shards)"
+    echo "running reindex multinode acceptance tests (all but the -aj, -restart and -finalizing-changetok-postops tests)"
     run_acceptance_reindex_multinode
   fi
 
@@ -461,34 +447,14 @@ function main() {
     run_acceptance_reindex_multinode_aj
   fi
 
-  if $run_acceptance_reindex_multinode_rm; then
-    echo "running reindex multinode RestartMatrix acceptance tests"
-    run_acceptance_reindex_multinode_rm
+  if $run_acceptance_reindex_multinode_restart; then
+    echo "running reindex multinode restart acceptance tests"
+    run_acceptance_reindex_multinode_restart
   fi
 
-  if $run_acceptance_reindex_multinode_restart_a; then
-    echo "running reindex multinode restart-themed acceptance tests (mid-reindex restarts + post-complete)"
-    run_acceptance_reindex_multinode_restart_a
-  fi
-
-  if $run_acceptance_reindex_multinode_restart_b; then
-    echo "running reindex multinode restart-themed acceptance tests (finalizing-window restarts + post-restart migration)"
-    run_acceptance_reindex_multinode_restart_b
-  fi
-
-  if $run_acceptance_reindex_multinode_scale; then
-    echo "running reindex multinode scale/orchestration acceptance tests"
-    run_acceptance_reindex_multinode_scale
-  fi
-
-  if $run_acceptance_reindex_multinode_changetok; then
-    echo "running reindex multinode change-tokenization acceptance tests"
-    run_acceptance_reindex_multinode_changetok
-  fi
-
-  if $run_acceptance_reindex_multinode_postops; then
-    echo "running reindex multinode post-migration backup/replication acceptance tests"
-    run_acceptance_reindex_multinode_postops
+  if $run_acceptance_reindex_multinode_finalizing_changetok_postops; then
+    echo "running reindex multinode finalizing-window, change-tokenization and post-migration acceptance tests"
+    run_acceptance_reindex_multinode_finalizing_changetok_postops
   fi
 
   if $run_acceptance_reindex_singlenode; then
@@ -521,14 +487,9 @@ function main() {
     run_acceptance_drop_vector_index
   fi
 
-  if $run_acceptance_drop_vector_index_cluster; then
-    echo "running drop-vector-index cluster acceptance tests"
-    run_acceptance_drop_vector_index_cluster
-  fi
-
-  if $run_acceptance_drop_vector_index_async_indexing; then
-    echo "running drop-vector-index async-indexing acceptance tests"
-    run_acceptance_drop_vector_index_async_indexing
+  if $run_acceptance_drop_vector_index_cluster_async_indexing; then
+    echo "running drop-vector-index cluster and async-indexing acceptance tests"
+    run_acceptance_drop_vector_index_cluster_async_indexing
   fi
 
   if $run_acceptance_drop_vector_index_restarts; then
@@ -544,11 +505,6 @@ function main() {
   if $run_acceptance_backup_dedupe; then
     echo "running backup dedupe acceptance tests"
     run_acceptance_backup_dedupe
-  fi
-
-  if $run_acceptance_backup_dedupe_misc; then
-    echo "running backup dedupe misc acceptance tests"
-    run_acceptance_backup_dedupe_misc
   fi
 
   if $run_acceptance_self_recovery || $run_acceptance_tests || $run_all_tests; then
@@ -653,7 +609,6 @@ function run_acceptance_tests() {
      $run_acceptance_only_fast_group_2 || \
      $run_acceptance_only_fast_group_3 || \
      $run_acceptance_only_fast_group_4 || \
-     $run_acceptance_only_fast_group_5 || \
      $run_acceptance_tests || \
      $run_all_tests; then
     echo "running acceptance fast only"
@@ -670,16 +625,9 @@ function run_acceptance_tests() {
     if $run_acceptance_only_fast_group_4 || $run_acceptance_tests || $run_all_tests; then
       run_acceptance_only_fast_group 4
     fi
-    if $run_acceptance_only_fast_group_5 || $run_acceptance_tests || $run_all_tests; then
-      run_acceptance_only_fast_group 5
-    fi
   fi
-  # Catch-all for --acceptance-only / --all-tests. The dedicated
-  # --acceptance-distributed-tasks shard is dispatched at the top level
-  # (search for "distributed_tasks" above); $run_acceptance_distributed_tasks
-  # is intentionally absent from this predicate.
   if $run_acceptance_tests || $run_all_tests; then
-    echo "running acceptance distributed_tasks (via catch-all)"
+    echo "running acceptance distributed_tasks"
     build_weaviate_test_image
     run_aof_group "distributed-tasks" test/acceptance/distributed_tasks
   fi
@@ -692,7 +640,8 @@ function run_acceptance_tests() {
   echo "running acceptance mcp"
     run_acceptance_only_mcp "$@"
   fi
-  if $run_acceptance_graphql_tests || $run_acceptance_tests || $run_all_tests; then
+  # Fast group 3 also runs graphql_resolvers, so full runs skip it here.
+  if $run_acceptance_graphql_tests; then
   echo "running acceptance graphql"
     run_acceptance_graphql_tests "$@"
   fi
@@ -728,13 +677,9 @@ function run_acceptance_tests() {
   echo "running acceptance go client only fast group 3"
     run_acceptance_go_client_only_fast_group 3
   fi
-  if $run_acceptance_go_client_named_vectors_single_node || $run_acceptance_go_client || $run_acceptance_tests || $run_all_tests; then
-  echo "running acceptance go client named vectors for single node"
-    run_acceptance_go_client_named_vectors_single_node "$@"
-  fi
-  if $run_acceptance_go_client_named_vectors_cluster || $run_acceptance_go_client || $run_acceptance_tests || $run_all_tests; then
-  echo "running acceptance go client named vectors for cluster"
-    run_acceptance_go_client_named_vectors_cluster "$@"
+  if $run_acceptance_go_client_named_vectors || $run_acceptance_go_client || $run_acceptance_tests || $run_all_tests; then
+  echo "running acceptance go client named vectors"
+    run_acceptance_go_client_named_vectors "$@"
   fi
   if $run_acceptance_objects || $run_acceptance_tests || $run_all_tests; then
   echo "running acceptance objects"
@@ -743,14 +688,13 @@ function run_acceptance_tests() {
 }
 
 # get_fast_acceptance_packages returns a list of fast acceptance test packages.
-# It excludes slow test categories (replication, graphql, authz, mcp, etc.) but includes stress tests.
+# It excludes slow test categories (replication, authz, mcp, etc.) but includes stress tests.
 # The returned paths are normalized to "test/acceptance/..." format.
 function get_fast_acceptance_packages() {
   # fast acceptance tests minus slow acceptance tests
   go list ./... \
     | grep 'test/acceptance' \
     | grep -v 'test/acceptance/replication' \
-    | grep -v 'test/acceptance/graphql_resolvers' \
     | grep -v 'test/acceptance_lsmkv' \
     | grep -v 'test/acceptance/authz' \
     | grep -v 'test/acceptance/mcp' \
@@ -861,37 +805,34 @@ function run_aof_group() {
   return 0
 }
 
-# get_aof_group returns the package list for the specified group number (1-4).
+# get_aof_group returns the package list for the specified group number (1-3).
 function get_aof_group() {
   case "$1" in
     1) echo "test/acceptance/multi_node test/acceptance/actions test/acceptance/authn test/acceptance/aliases test/acceptance/maintenance_mode test/acceptance/vector_distances test/acceptance/backups test/acceptance/backup_crafted_archive test/acceptance/mcp" ;;
     2) echo "test/acceptance/schema test/acceptance/cluster_api_auth test/acceptance/raft_auth test/acceptance/batch_request_endpoints" ;;
-    3) echo "test/acceptance/grpc" ;;
-    4) echo "test/acceptance/alter_schema test/acceptance/vector_index_restrictions" ;;
+    3) echo "test/acceptance/graphql_resolvers test/acceptance/grpc test/acceptance/alter_schema test/acceptance/vector_index_restrictions" ;;
     *) echo "" ;;
   esac
 }
 
-# get_other_packages returns fast acceptance packages not included in groups 1-4.
-# These packages form group 5 and include any newly added tests automatically.
+# get_other_packages returns fast acceptance packages not included in groups 1-3.
+# These packages form group 4 and include any newly added tests automatically.
 # Returns normalized package paths, one per line.
 function get_other_packages() {
   local -a AOF_GROUP1=()
   local -a AOF_GROUP2=()
   local -a AOF_GROUP3=()
-  local -a AOF_GROUP4=()
 
   read -ra AOF_GROUP1 <<< "$(get_aof_group 1)"
   read -ra AOF_GROUP2 <<< "$(get_aof_group 2)"
   read -ra AOF_GROUP3 <<< "$(get_aof_group 3)"
-  read -ra AOF_GROUP4 <<< "$(get_aof_group 4)"
 
-  # All fast acceptance test packages, excluding those in groups 1-4
+  # All fast acceptance test packages, excluding those in groups 1-3
   local -a other_fast_packages=()
   while IFS= read -r pkg; do
     [[ -n $pkg ]] && other_fast_packages+=("$pkg")
   done < <(
-    get_fast_acceptance_packages | grep -F -x -v -f <(printf '%s\n' "${AOF_GROUP1[@]}" "${AOF_GROUP2[@]}" "${AOF_GROUP3[@]}" "${AOF_GROUP4[@]}")
+    get_fast_acceptance_packages | grep -F -x -v -f <(printf '%s\n' "${AOF_GROUP1[@]}" "${AOF_GROUP2[@]}" "${AOF_GROUP3[@]}")
   )
 
   printf '%s\n' "${other_fast_packages[@]}"
@@ -899,9 +840,9 @@ function get_other_packages() {
 
 # run_acceptance_only_fast_group runs a specific group of fast acceptance tests.
 # Parameters:
-#   $1: GROUP - group number to run (1-5)
-# Groups 1-4 contain explicitly assigned packages for load balancing.
-# Group 5 automatically contains all other fast acceptance packages.
+#   $1: GROUP - group number to run (1-4)
+# Groups 1-3 contain explicitly assigned packages for load balancing.
+# Group 4 automatically contains all other fast acceptance packages.
 function run_acceptance_only_fast_group() {
   build_weaviate_test_image
   local GROUP="$1"
@@ -909,43 +850,37 @@ function run_acceptance_only_fast_group() {
   local -a AOF_GROUP1=()
   local -a AOF_GROUP2=()
   local -a AOF_GROUP3=()
-  local -a AOF_GROUP4=()
 
   read -ra AOF_GROUP1 <<< "$(get_aof_group 1)"
   read -ra AOF_GROUP2 <<< "$(get_aof_group 2)"
   read -ra AOF_GROUP3 <<< "$(get_aof_group 3)"
-  read -ra AOF_GROUP4 <<< "$(get_aof_group 4)"
 
   case "$GROUP" in
     1)
-      echo_green "acceptance-only-fast — group 1/5"
+      echo_green "acceptance-only-fast — group 1/4"
       run_aof_group "1" "${AOF_GROUP1[@]}"
       ;;
     2)
-      echo_green "acceptance-only-fast — group 2/5"
+      echo_green "acceptance-only-fast — group 2/4"
       run_aof_group "2" "${AOF_GROUP2[@]}"
       ;;
     3)
-      echo_green "acceptance-only-fast — group 3/5"
+      echo_green "acceptance-only-fast — group 3/4"
       run_aof_group "3" "${AOF_GROUP3[@]}"
       ;;
     4)
-      echo_green "acceptance-only-fast — group 4/5"
-      run_aof_group "4" "${AOF_GROUP4[@]}"
-      ;;
-    5)
-      echo_green "acceptance-only-fast — group 5/5 (others from fast set)"
+      echo_green "acceptance-only-fast — group 4/4 (others from fast set)"
 
       local -a other_fast_packages=()
       while IFS= read -r pkg; do
         [[ -n $pkg ]] && other_fast_packages+=("$pkg")
       done < <(get_other_packages)
 
-      [[ ${#other_fast_packages[@]} -eq 0 ]] && { echo "Nothing to run for group 5."; return 0; }
+      [[ ${#other_fast_packages[@]} -eq 0 ]] && { echo "Nothing to run for group 4."; return 0; }
 
-      run_aof_group "5" "${other_fast_packages[@]}"
+      run_aof_group "4" "${other_fast_packages[@]}"
       ;;
-    *) echo_red "Invalid group: $GROUP (must be 1..5)"; return 1 ;;
+    *) echo_red "Invalid group: $GROUP (must be 1..4)"; return 1 ;;
   esac
 }
 
@@ -968,11 +903,12 @@ function build_weaviate_test_image() {
   export TEST_WEAVIATE_IMAGE=weaviate/test-server
 }
 
-function run_acceptance_compaction_recovery() {
+function run_acceptance_compaction_recovery_distributed_tasks() {
   build_weaviate_test_image
-  run_aof_group "compaction-recovery" \
+  run_aof_group "compaction-recovery-distributed-tasks" \
     test/acceptance/compaction \
-    test/acceptance/recovery
+    test/acceptance/recovery \
+    test/acceptance/distributed_tasks
 }
 
 function run_acceptance_compaction() {
@@ -985,151 +921,34 @@ function run_acceptance_recovery() {
   run_aof_group "recovery" test/acceptance/recovery
 }
 
+# Each filter below selects the reindex_multinode tests of one CI job. The
+# reindex-multinode job runs every test that no filter matches, so a new test
+# runs there.
+REINDEX_MULTINODE_AJ='TestMultiNode_ChangeTokenization_AJ_'
+REINDEX_MULTINODE_RESTART='TestMultiNode_(RestartMatrix|GracefulRestartDuringReindex|GracefulLeaderRestartDuringReindex|CrashDuringReindex|MajorityCrashDuringReindex|RollingRestartAfterComplete|RollingRestartMidMigration|RollingRestartBetweenMigrations|PostRestartReapplyMigrations)'
+REINDEX_MULTINODE_FINALIZING_CHANGETOK_POSTOPS='TestMultiNode_(RollingRestartDuringFinalizing|UngracefulStopDuringFinalizing|PostRestartMigration|RepeatedParallelMigrationJourney|PostMigrationOps|ChangeTokenization_(RestartThenRoundTrip|MTRoundTrip|ConcurrentDifferentProps|RoundTrip)|BackToBackChangeTokenization)|TestLiveQueriesDuringChangeTokenization|TestPartialResultsDuringChangeTokenization'
+
+# The three jobs below allow go test 40m, less than the 45m of their workflow
+# step, so a hung test still prints its goroutines.
 function run_acceptance_reindex_multinode() {
   build_weaviate_test_image
-  echo_green "acceptance — reindex-multinode (catch-all: everything not in -aj/-rm/-restart/-scale/-changetok/-postops sub-shards)"
-  # The reindex_multinode package is partitioned across 6 CI shards to
-  # keep each shard's wall-clock under ~10 min for fast PR feedback.
-  # This "catch-all" shard runs only tests NOT claimed by a
-  # more-specific sub-shard, so newly added tests get automatic CI
-  # coverage here until the test author or a periodic cleanup sorts
-  # them into the right sub-shard.
-  #
-  # Current sub-shards (see test/run.sh: run_acceptance_reindex_multinode_aj,
-  # _rm, _restart, _scale, _changetok):
-  #   -aj         : TestMultiNode_ChangeTokenization_AJ_*  (adjacent journeys)
-  #   -rm         : TestMultiNode_RestartMatrix             (parametrised restart)
-  #   -restart    : TestMultiNode_*Restart* / *Crash* (excl. AJ + Matrix);
-  #                 -restart-b also carries _RepeatedParallelMigrationJourney_*
-  #                 (rebalanced off -scale for wall-clock, 2026-07)
-  #   -scale      : TestMultiNode_HappyPath, _QueryConsistencyDuringReindex,
-  #                 _ConcurrentDifferentMigrations*,
-  #                 _EnableRangeable_* (NoPartialCountsInFlight +
-  #                 ConcurrentUpdatesNoLossNoPanic) +
-  #                 _PostRestartReapplyMigrations_* (moved back off
-  #                 -changetok for wall-clock, 2026-07)
-  #   -changetok  : TestMultiNode_ChangeTokenization_* (non-AJ) +
-  #                 TestMultiNode_BackToBackChangeTokenization_* +
-  #                 TestLiveQueriesDuringChangeTokenization +
-  #                 TestPartialResultsDuringChangeTokenization
-  #   -postops    : TestMultiNode_PostMigrationOps
-  #
-  # IMPORTANT: when adding a new sub-shard, also add its top-level test
-  # prefixes to the SKIP regex below to prevent the catch-all from
-  # double-running the same tests.
-  AOF_GROUP_SKIP='TestMultiNode_ChangeTokenization_AJ_|TestMultiNode_RestartMatrix|TestMultiNode_(Rolling|Graceful|Crash|MajorityCrash|UngracefulStop|PostRestartMigration)|TestMultiNode_(HappyPath|QueryConsistencyDuringReindex|ConcurrentDifferentMigrations|EnableRangeable_|RepeatedParallelMigrationJourney|PostRestartReapplyMigrations)|TestMultiNode_ChangeTokenization_|TestMultiNode_BackToBackChangeTokenization|TestLiveQueriesDuringChangeTokenization|TestPartialResultsDuringChangeTokenization|TestMultiNode_PostMigrationOps' \
+  echo_green "acceptance — reindex-multinode"
+  AOF_GROUP_SKIP="$REINDEX_MULTINODE_AJ|$REINDEX_MULTINODE_RESTART|$REINDEX_MULTINODE_FINALIZING_CHANGETOK_POSTOPS" AOF_GROUP_TIMEOUT=40m \
     run_aof_group "reindex-multinode" test/acceptance/reindex_multinode
 }
 
-function run_acceptance_reindex_multinode_restart_a() {
+function run_acceptance_reindex_multinode_restart() {
   build_weaviate_test_image
-  echo_green "acceptance — reindex-multinode-restart-a (mid-reindex restarts + post-complete rolling)"
-  # 7 tests:
-  #   TestMultiNode_GracefulRestartDuringReindex
-  #   TestMultiNode_GracefulLeaderRestartDuringReindex
-  #   TestMultiNode_CrashDuringReindex
-  #   TestMultiNode_MajorityCrashDuringReindex
-  #   TestMultiNode_RollingRestartAfterComplete
-  #   TestMultiNode_RollingRestartMidMigration
-  #   TestMultiNode_RollingRestartBetweenMigrations
-  #
-  # The "restart-during-active-reindex" + "post-complete rolling"
-  # bucket. Each test owns its own cluster lifecycle (restart timing
-  # IS the journey), so these cannot be folded onto a shared cluster
-  # the way the AJ suite can. The split below balances the wall-clock
-  # against -restart-b instead.
-  #
-  # Regex caveat: alternation is by exact name. Earlier the filter
-  # had `GracefulRestartDuringReindex` which did NOT match
-  # `GracefulLeaderRestartDuringReindex` — a false-green CI ran for
-  # multiple commits before this gap was caught. Same family caught
-  # `RollingRestartMidMigration` + `RollingRestartBetweenMigrations`
-  # un-claimed by any sub-shard; both are PASSING on main and now
-  # land in this filter.
-  AOF_GROUP_RUN='TestMultiNode_(GracefulRestartDuringReindex|GracefulLeaderRestartDuringReindex|CrashDuringReindex|MajorityCrashDuringReindex|RollingRestartAfterComplete|RollingRestartMidMigration|RollingRestartBetweenMigrations)' \
-    run_aof_group "reindex-multinode-restart-a" test/acceptance/reindex_multinode
+  echo_green "acceptance — reindex-multinode-restart"
+  AOF_GROUP_RUN="$REINDEX_MULTINODE_RESTART" AOF_GROUP_TIMEOUT=40m \
+    run_aof_group "reindex-multinode-restart" test/acceptance/reindex_multinode
 }
 
-function run_acceptance_reindex_multinode_restart_b() {
+function run_acceptance_reindex_multinode_finalizing_changetok_postops() {
   build_weaviate_test_image
-  echo_green "acceptance — reindex-multinode-restart-b (finalizing-window restarts + post-restart migration)"
-  # 4 tests:
-  #   TestMultiNode_RollingRestartDuringFinalizing_PerReplicaConsistency
-  #   TestMultiNode_UngracefulStopDuringFinalizing_PerReplicaConsistency
-  #   TestMultiNode_PostRestartMigration_NoStallPlateau
-  #   TestMultiNode_RepeatedParallelMigrationJourney_PerReplicaConsistency
-  #
-  # The first three are the "narrow timing window" bucket — every one is
-  # about a specific moment in the migration state machine (FINALIZING
-  # window races) or about the post-restart migration replay path. Same
-  # rationale as -restart-a: per-test cluster lifecycle is structural,
-  # not optional.
-  #
-  # RepeatedParallelMigrationJourney was rebalanced here off -scale
-  # (2026-07, measured ~94s CI) to relieve that shard's over-budget
-  # wall-clock. It is a repeated-parallel-migration orchestration test
-  # parked in this shard for wall-clock balance; it fits the "cluster
-  # lifecycle per test" theme even if it is not itself a restart test.
-  # Measured CI package total: 217.6s (3 tests) -> ~312s (4 tests);
-  # job wall-clock 7m51s -> ~9m25s.
-  AOF_GROUP_RUN='TestMultiNode_(RollingRestartDuringFinalizing|UngracefulStopDuringFinalizing|PostRestartMigration|RepeatedParallelMigrationJourney)' \
-    run_aof_group "reindex-multinode-restart-b" test/acceptance/reindex_multinode
-}
-
-function run_acceptance_reindex_multinode_scale() {
-  build_weaviate_test_image
-  echo_green "acceptance — reindex-multinode-scale"
-  # Scale / orchestration tests. 6 tests:
-  #   TestMultiNode_HappyPath
-  #   TestMultiNode_QueryConsistencyDuringReindex
-  #   TestMultiNode_ConcurrentDifferentMigrations_ExactCountsPostSettle
-  #   TestMultiNode_EnableRangeable_NoPartialCountsInFlight
-  #   TestMultiNode_EnableRangeable_ConcurrentUpdatesNoLossNoPanic
-  #   TestMultiNode_PostRestartReapplyMigrations_ExactCountsAcrossReplicas
-  #
-  # 2026-07 rebalance history: this shard hit 11m27s once the RF3
-  # concurrent-update rangeable test was wired in, so the two heaviest
-  # orchestration tests (RepeatedParallelMigrationJourney -> -restart-b,
-  # PostRestartReapplyMigrations -> -changetok) were moved off and it
-  # landed at a measured 8m19s.
-  #
-  # Follow-up (2026-07): PostRestartReapplyMigrations (~62s CI) is moved
-  # back HERE off -changetok. -changetok had overshot to a measured
-  # 10m27s (its 8m15s->9m17s projection ran ~70s optimistic: a ~62s test
-  # cost it ~132s of wall-clock because it pushed that shard into a
-  # superlinear regime). scale has headroom at 8m19s and stays linear, so
-  # the add costs ~62s: projected ~9m21s (~39s margin). Watch this shard
-  # on the next CI run -- it now carries the thinnest scale margin.
-  AOF_GROUP_RUN='TestMultiNode_(HappyPath|QueryConsistencyDuringReindex|ConcurrentDifferentMigrations|EnableRangeable_|PostRestartReapplyMigrations)' \
-    run_aof_group "reindex-multinode-scale" test/acceptance/reindex_multinode
-}
-
-function run_acceptance_reindex_multinode_changetok() {
-  build_weaviate_test_image
-  echo_green "acceptance — reindex-multinode-changetok"
-  # Change-tokenization tests (non-AJ; AJ has its own -aj shard) plus the
-  # FINALIZING-window probe tests.
-  #
-  # 2026-07: PostRestartReapplyMigrations_ExactCountsAcrossReplicas was
-  # briefly parked here off -scale, but it pushed this shard to a measured
-  # 10m27s (the 8m15s->9m17s projection ran ~70s optimistic; the ~62s test
-  # actually cost ~132s of wall-clock, i.e. 62s + ~70s of superlinear
-  # slowdown from crossing this shard's stress threshold). It has been
-  # moved back to -scale, which has headroom. Removing it drops this shard
-  # by ~62s + that ~70s of relief, back to its ~8m15s pre-add baseline
-  # (~1m45s margin under the ~10m budget).
-  AOF_GROUP_RUN='TestMultiNode_ChangeTokenization_(RestartThenRoundTrip|MTRoundTrip|ConcurrentDifferentProps|RoundTrip)|TestMultiNode_BackToBackChangeTokenization|TestLiveQueriesDuringChangeTokenization|TestPartialResultsDuringChangeTokenization' \
-    run_aof_group "reindex-multinode-changetok" test/acceptance/reindex_multinode
-}
-
-function run_acceptance_reindex_multinode_postops() {
-  build_weaviate_test_image
-  echo_green "acceptance — reindex-multinode-postops"
-  # Backup/restore and replica MOVE/COPY right after a reindex finishes, with
-  # and without a restart in between. Its own shard: nine cases with two to
-  # three node restarts each would push any existing shard over budget.
-  AOF_GROUP_RUN='TestMultiNode_PostMigrationOps' \
-    run_aof_group "reindex-multinode-postops" test/acceptance/reindex_multinode
+  echo_green "acceptance — reindex-multinode-finalizing-changetok-postops"
+  AOF_GROUP_RUN="$REINDEX_MULTINODE_FINALIZING_CHANGETOK_POSTOPS" AOF_GROUP_TIMEOUT=40m \
+    run_aof_group "reindex-multinode-finalizing-changetok-postops" test/acceptance/reindex_multinode
 }
 
 function run_acceptance_reindex_multinode_aj() {
@@ -1138,22 +957,8 @@ function run_acceptance_reindex_multinode_aj() {
   # AdjacentJourneys was split into multiple TestMultiNode_ChangeTokenization_AJ_*
   # top-level tests (see test/acceptance/reindex_multinode/round_trip_adjacent_test.go).
   # Each one spins up its own 3-node clusters per subtest.
-  AOF_GROUP_RUN='TestMultiNode_ChangeTokenization_AJ_' \
+  AOF_GROUP_RUN="$REINDEX_MULTINODE_AJ" \
     run_aof_group "reindex-multinode-aj" test/acceptance/reindex_multinode
-}
-
-function run_acceptance_reindex_multinode_rm() {
-  build_weaviate_test_image
-  echo_green "acceptance — reindex-multinode-rm"
-  # TestMultiNode_RestartMatrix runs 7 sub-scenarios (R0..R5) each
-  # involving a full 3-node cluster restart cycle. The total at ~5.5 min
-  # is the longest single test in this package; combined with the
-  # ~15-16 min of the rest of the package it pushes total runtime over
-  # the 20-min go-test deadline. Running in its own shard parallelizes
-  # the wall-clock against the other reindex-multinode shards. See
-  # 0-weaviate-issues#214 post-fix run on PR #10694.
-  AOF_GROUP_RUN='TestMultiNode_RestartMatrix' \
-    run_aof_group "reindex-multinode-rm" test/acceptance/reindex_multinode
 }
 
 function run_acceptance_reindex_singlenode() {
@@ -1208,18 +1013,22 @@ function run_acceptance_reindex_backup() {
     test/acceptance/reindex_backup
 }
 
-# run_acceptance_reindex_mt_concurrent_backup_aj runs four short reindex suites
-# in one CI job. A failing suite does not stop the ones after it.
-function run_acceptance_reindex_mt_concurrent_backup_aj() {
-  # Built here because set -e is off inside the calls below, so a failed build
-  # there would not stop the tests.
+# run_suites runs each named suite function. A failing suite does not stop the
+# ones after it.
+function run_suites() {
+  # The image is built here because bash ignores set -e inside the calls below,
+  # so a failed build there would not stop the tests.
   build_weaviate_test_image
-  local failed=0
-  run_acceptance_reindex_mt || failed=1
-  run_acceptance_reindex_concurrent || failed=1
-  run_acceptance_reindex_backup || failed=1
-  run_acceptance_reindex_multinode_aj || failed=1
+  local suite failed=0
+  for suite in "$@"; do
+    "$suite" || failed=1
+  done
   return $failed
+}
+
+function run_acceptance_reindex_mt_concurrent_backup_aj() {
+  run_suites run_acceptance_reindex_mt run_acceptance_reindex_concurrent \
+    run_acceptance_reindex_backup run_acceptance_reindex_multinode_aj
 }
 
 function run_acceptance_self_recovery() {
@@ -1241,24 +1050,21 @@ function run_acceptance_drop_vector_index() {
     test/acceptance/drop_vector_index
 }
 
-function run_acceptance_drop_vector_index_cluster() {
-  build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-cluster"
-  AOF_GROUP_RUN='^TestDropVectorIndex_Cluster_Group[12]$' AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" \
-    run_aof_group "drop-vector-index-cluster" test/acceptance/drop_vector_index
-}
+# DROP_VECTOR_INDEX_RESTARTS selects the drop_vector_index tests of the restarts
+# job. The cluster-async-indexing job runs all others, so a new test runs there.
+DROP_VECTOR_INDEX_RESTARTS='^TestDropVectorIndex_(Restart|RollingRestart)_Cluster$'
 
-function run_acceptance_drop_vector_index_async_indexing() {
+function run_acceptance_drop_vector_index_cluster_async_indexing() {
   build_weaviate_test_image
-  echo_green "acceptance — drop-vector-index-async-indexing"
-  AOF_GROUP_RUN='^TestDropVectorIndex_AsyncIndexing_Group[12]$' AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" \
-    run_aof_group "drop-vector-index-async-indexing" test/acceptance/drop_vector_index
+  echo_green "acceptance — drop-vector-index-cluster-async-indexing"
+  AOF_GROUP_SKIP="$DROP_VECTOR_INDEX_RESTARTS" AOF_GROUP_PARALLEL="$DROP_VECTOR_INDEX_PARALLEL" AOF_GROUP_TIMEOUT=40m \
+    run_aof_group "drop-vector-index-cluster-async-indexing" test/acceptance/drop_vector_index
 }
 
 function run_acceptance_drop_vector_index_restarts() {
   build_weaviate_test_image
   echo_green "acceptance — drop-vector-index-restarts"
-  AOF_GROUP_RUN='^TestDropVectorIndex_(Restart|RollingRestart)_Cluster$' \
+  AOF_GROUP_RUN="$DROP_VECTOR_INDEX_RESTARTS" \
     run_aof_group "drop-vector-index-restarts" test/acceptance/drop_vector_index
 }
 
@@ -1272,19 +1078,10 @@ function run_acceptance_backups() {
 
 function run_acceptance_backup_dedupe() {
   build_weaviate_test_image
-  echo_green "acceptance — backup-dedupe (including cross-version)"
+  echo_green "acceptance — backup-dedupe"
   # Worst-case waits in TestBackupDedupeReplicas alone sum to ~30m. The workflow step allots 65m.
-  AOF_GROUP_RUN='^(TestBackupDedupeReplicas|TestBackupCrossVersionRestore|TestBackupDedupeRestoreWithoutLicense)$' AOF_GROUP_TIMEOUT=60m \
+  AOF_GROUP_TIMEOUT=60m \
     run_aof_group "backup-dedupe" test/acceptance/backup_dedupe_replicas
-}
-
-# run_acceptance_backup_dedupe_misc is the catch-all shard and also runs TestBackupDedupeIncremental.
-# SKIP must list exactly the tests that run_acceptance_backup_dedupe runs.
-function run_acceptance_backup_dedupe_misc() {
-  build_weaviate_test_image
-  echo_green "acceptance — backup-dedupe-misc (including incremental)"
-  AOF_GROUP_SKIP='^(TestBackupDedupeReplicas|TestBackupCrossVersionRestore|TestBackupDedupeRestoreWithoutLicense)$' AOF_GROUP_TIMEOUT=60m \
-    run_aof_group "backup-dedupe-misc" test/acceptance/backup_dedupe_replicas
 }
 
 function run_acceptance_backup_crafted_archive() {
@@ -1402,30 +1199,19 @@ function run_acceptance_go_client_only_fast_group() {
   esac
 }
 
-function run_acceptance_go_client_named_vectors_single_node() {
+function run_acceptance_go_client_named_vectors() {
   build_weaviate_test_image
     # tests with go client are in a separate package with its own dependencies to isolate them
     cd 'test/acceptance_with_go_client'
-    for pkg in $(go list ./... | grep 'acceptance_tests_with_client/named_vectors_tests/singlenode'); do
+    local testFailed=0
+    for pkg in $(go list ./... | grep 'acceptance_tests_with_client/named_vectors_tests'); do
       if ! go test -timeout=15m -count 1 -race "$pkg"; then
         echo "Test for $pkg failed" >&2
-        return 1
+        testFailed=1
       fi
     done
     cd -
-}
-
-function run_acceptance_go_client_named_vectors_cluster() {
-  build_weaviate_test_image
-    # tests with go client are in a separate package with its own dependencies to isolate them
-    cd 'test/acceptance_with_go_client'
-    for pkg in $(go list ./... | grep 'acceptance_tests_with_client/named_vectors_tests/cluster'); do
-      if ! go test -timeout=15m -count 1 -race "$pkg"; then
-        echo "Test for $pkg failed" >&2
-        return 1
-      fi
-    done
-    cd -
+    return $testFailed
 }
 
 function run_acceptance_graphql_tests() {
@@ -1491,24 +1277,37 @@ function run_acceptance_replication_tests() {
 function run_acceptance_async_replication_tests() {
   # Build once up front. Some packages below run only weaviate/test-server, and
   # the others would build their own image without the race detector.
-  # CI runs the two groups as separate jobs: group 1 is the packages listed
-  # here, group 2 is everything else, so a new package runs in group 2.
+  # CI runs the two groups in separate jobs. Group 1 is the packages listed
+  # here. Group 2 is everything else, so a new package runs in group 2.
   local base='test/acceptance/replication/async_replication'
-  local group_1="$base/(repair|offload_abort_async)(/|$)"
+  local group_1="$base/(repair|offload_abort_async|hashtree_rebuild|raw_propagation)(/|$)"
   local all_pkgs
-  all_pkgs=$(go list ./.../ | grep "$base/")
+  # set -e has no effect when a caller runs this function left of ||, and an
+  # empty list would then pass without a test.
+  all_pkgs=$(go list ./.../ | grep "$base/") || return 1
   local pkgs="$all_pkgs"
   case "$run_acceptance_async_replication_group" in
     1) pkgs=$(echo "$all_pkgs" | grep -E "$group_1" || true) ;;
     2) pkgs=$(echo "$all_pkgs" | grep -vE "$group_1" || true) ;;
   esac
   build_weaviate_test_image
+  local testFailed=0
   for pkg in $pkgs; do
     if ! go test -timeout=20m -count 1 -race "$pkg"; then
       echo "Test for $pkg failed" >&2
-      return 1
+      testFailed=1
     fi
   done
+  return $testFailed
+}
+
+function run_acceptance_replication_replica_slow() {
+  run_suites run_acceptance_replication_tests run_acceptance_replica_replication_slow_tests
+}
+
+function run_acceptance_replica_fast_async_replication_group_2() {
+  run_acceptance_async_replication_group=2
+  run_suites run_acceptance_replica_replication_fast_tests run_acceptance_async_replication_tests
 }
 
 function run_acceptance_objects() {

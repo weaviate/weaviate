@@ -1111,6 +1111,15 @@ func checkShardName(shardName string) error {
 	return nil
 }
 
+// checkOpID refuses an op ID that could lead out of the directory its file or
+// folder belongs in. A request from another node can carry any ID.
+func checkOpID(opID string) error {
+	if err := schema.ValidateTenantName(opID); err != nil {
+		return fmt.Errorf("invalid op ID %q: %w", opID, err)
+	}
+	return nil
+}
+
 // ensureShardDir: a missing folder at startup then always means a wipe.
 func (i *Index) ensureShardDir(shardName string) error {
 	if err := checkShardName(shardName); err != nil {

@@ -27,19 +27,17 @@ import (
 )
 
 // TestCrashRecovery_SingleNodeRestart verifies that a task completes after one
-// non-leader node crashes and restarts. The crashed node's IN_PROGRESS units
+// node crashes and restarts. The crashed node's IN_PROGRESS units
 // are re-launched by the Scheduler on restart.
 func TestCrashRecovery_SingleNodeRestart(t *testing.T) {
-	ctx, compose, restURI, cleanup := startCrashRecoveryTest(t)
-	defer cleanup()
+	ctx, compose, restURI := startCrashRecoveryTest(t)
 
 	taskID, className, unitIDs := setupCrashRecoveryTask(t, compose, "CrashSingleNode", "crash-single-node", 2000)
 
 	// Wait until at least one unit is in progress before crashing.
 	awaitAnyUnitInProgress(t, restURI, taskID)
 
-	// Kill node 2 (index 1, non-leader).
-	// Note: StopAt sleeps 3s for memberlist failure detection.
+	// Kill node 2 (index 1).
 	require.NoError(t, compose.StopAt(ctx, 1, nil))
 
 	// Restart node 2 — its units are re-launched by the scheduler on startup.
@@ -53,16 +51,14 @@ func TestCrashRecovery_SingleNodeRestart(t *testing.T) {
 // majority of nodes (2 of 3) crash and restart while one node stays up.
 // Both crashed nodes re-launch their own units on restart.
 func TestCrashRecovery_MajorityRestart(t *testing.T) {
-	ctx, compose, restURI, cleanup := startCrashRecoveryTest(t)
-	defer cleanup()
+	ctx, compose, restURI := startCrashRecoveryTest(t)
 
 	taskID, className, unitIDs := setupCrashRecoveryTask(t, compose, "CrashMajority", "crash-majority", 2000)
 
 	// Wait until at least one unit is in progress.
 	awaitAnyUnitInProgress(t, restURI, taskID)
 
-	// Kill nodes 1 and 2 (indices 1 and 2), leaving node 0 (leader) alive.
-	// Note: StopAt already sleeps 3s for memberlist failure detection.
+	// Kill nodes 1 and 2 (indices 1 and 2), leaving node 0 alive.
 	require.NoError(t, compose.StopAt(ctx, 1, nil))
 	require.NoError(t, compose.StopAt(ctx, 2, nil))
 
@@ -80,8 +76,7 @@ func TestCrashRecovery_MajorityRestart(t *testing.T) {
 // rolling restarts where nodes are cycled one after another, with overlapping
 // down-times.
 func TestCrashRecovery_RollingRestart(t *testing.T) {
-	ctx, compose, restURI, cleanup := startCrashRecoveryTest(t)
-	defer cleanup()
+	ctx, compose, restURI := startCrashRecoveryTest(t)
 
 	taskID, className, unitIDs := setupCrashRecoveryTask(t, compose, "CrashRolling", "crash-rolling", 3000)
 
@@ -107,13 +102,11 @@ func TestCrashRecovery_RollingRestart(t *testing.T) {
 // a node crashes before reporting any progress. The node's units remain
 // PENDING and are re-claimed on restart.
 func TestCrashRecovery_CrashBeforeAnyProgress(t *testing.T) {
-	ctx, compose, restURI, cleanup := startCrashRecoveryTest(t)
-	defer cleanup()
+	ctx, compose, restURI := startCrashRecoveryTest(t)
 
 	taskID, className, unitIDs := setupCrashRecoveryTask(t, compose, "CrashBeforeProgress", "crash-before-progress", 5000)
 
 	// Immediately kill node 2 before it reports any progress.
-	// Note: StopAt sleeps 3s for memberlist failure detection.
 	require.NoError(t, compose.StopAt(ctx, 1, nil))
 
 	// Restart node 2.
@@ -126,24 +119,16 @@ func TestCrashRecovery_CrashBeforeAnyProgress(t *testing.T) {
 // Crash recovery helpers
 // ---------------------------------------------------------------------------
 
-// startCrashRecoveryTest creates a 3-node DTM cluster with a 7-minute context
-// and returns everything a crash-recovery test needs. The 7-minute budget
-// accounts for cluster startup (~30s), task setup (~30s), crash simulation
-// (3-6s per StopAt due to memberlist sleep), Raft quorum recovery (~30-60s
-// for nodes to rejoin and become ready), and task completion verification
-// (~120s). The returned cleanup tears down the cluster and cancels the context.
-func startCrashRecoveryTest(t *testing.T) (context.Context, *docker.DockerCompose, string, func()) {
+// startCrashRecoveryTest returns the shared cluster and a context for one crash
+// and recovery. The 7 minutes cover the node restarts and the quorum recovery
+// (~30-60s) on top of the 2 minutes a task gets to finish.
+func startCrashRecoveryTest(t *testing.T) (context.Context, *docker.DockerCompose, string) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Minute)
-	compose, clusterCleanup := start3NodeDTMCluster(ctx, t)
-	restURI := compose.GetWeaviate().URI()
-
-	cleanup := func() {
-		clusterCleanup()
-		cancel()
-	}
-	return ctx, compose, restURI, cleanup
+	t.Cleanup(cancel)
+	compose := cluster.Get(t)
+	return ctx, compose, compose.GetWeaviate().URI()
 }
 
 // verifyCrashRecoveryResult waits for the task to reach FINISHED status, then

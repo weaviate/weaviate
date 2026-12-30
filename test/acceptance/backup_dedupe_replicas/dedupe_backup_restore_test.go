@@ -54,6 +54,8 @@ const (
 	backendS3  = "s3"
 	// Chunk data must dominate descriptor metadata or the size comparison is meaningless.
 	numObjects = 2000
+	// requireReadOnEveryNode runs this many reads at once.
+	parallelReads = 16
 )
 
 var nodeNames = []string{docker.Weaviate0, docker.Weaviate1, docker.Weaviate2}
@@ -250,17 +252,30 @@ func requireOnEveryNode(t *testing.T, host, className string, ids []strfmt.UUID)
 func requireReadOnEveryNode(t *testing.T, ids []strfmt.UUID, read func(node string, id strfmt.UUID) (*models.Object, error)) {
 	t.Helper()
 	settleBy := time.Now().Add(2 * time.Minute)
+	eg, ctx := enterrors.NewErrorGroupWithContextWrapper(logrus.New(), context.Background())
+	eg.SetLimit(parallelReads)
 	for _, node := range nodeNames {
 		for _, id := range ids {
-			obj, err := read(node, id)
-			for err != nil && !isObjectNotFound(err) && time.Now().Before(settleBy) {
-				time.Sleep(time.Second)
-				obj, err = read(node, id)
-			}
-			require.NoError(t, err, "object %s missing on %s", id, node)
-			require.NotNil(t, obj)
+			eg.Go(func() error {
+				if ctx.Err() != nil {
+					return ctx.Err() // another read already failed
+				}
+				obj, err := read(node, id)
+				for err != nil && !isObjectNotFound(err) && ctx.Err() == nil && time.Now().Before(settleBy) {
+					time.Sleep(time.Second)
+					obj, err = read(node, id)
+				}
+				if err != nil {
+					return fmt.Errorf("object %s missing on %s: %w", id, node, err)
+				}
+				if obj == nil {
+					return fmt.Errorf("read of object %s on %s returned no object", id, node)
+				}
+				return nil
+			})
 		}
 	}
+	require.NoError(t, eg.Wait())
 }
 
 func isObjectNotFound(err error) bool {
