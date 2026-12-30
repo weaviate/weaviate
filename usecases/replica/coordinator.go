@@ -62,7 +62,7 @@ type (
 		Class   string
 		Shard   string
 		TxID    string // transaction ID
-		// wait twice this duration for the first Pull backoff for each host
+		// average wait before the first Pull backoff retry of each host
 		pullBackOffPreInitialInterval time.Duration
 		pullBackOffMaxElapsedTime     time.Duration // stop retrying after this long
 		deletionStrategy              string
@@ -86,7 +86,7 @@ func NewWriteCoordinator[T, R any](client Client,
 		Class:                         className,
 		Shard:                         shard,
 		TxID:                          requestID,
-		pullBackOffPreInitialInterval: defaultBackOffInitialInterval / 2,
+		pullBackOffPreInitialInterval: defaultBackOffInitialInterval,
 		pullBackOffMaxElapsedTime:     defaultBackOffMaxElapsedTime,
 	}
 }
@@ -103,7 +103,7 @@ func NewReadCoordinator[T any](router types.Router,
 		Shard:                         shard,
 		log:                           log,
 		metrics:                       metrics,
-		pullBackOffPreInitialInterval: defaultBackOffInitialInterval / 2,
+		pullBackOffPreInitialInterval: defaultBackOffInitialInterval,
 		pullBackOffMaxElapsedTime:     defaultBackOffMaxElapsedTime,
 		deletionStrategy:              deletionStrategy,
 	}
