@@ -16,10 +16,10 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/cluster/distributedtask"
+	"github.com/weaviate/weaviate/entities/diskio"
 )
 
 func setupShardNoopDebugHandler(appState *state.State, provider *distributedtask.ShardNoopProvider) {
@@ -159,7 +159,7 @@ func invalidShardNoopPathField(id, collection string, units []string, unitGroups
 		{"unitToShard", slices.Collect(maps.Values(unitToShard))},
 	} {
 		for _, v := range f.values {
-			if v == "." || v == ".." || strings.ContainsAny(v, `/\`) {
+			if v != "" && !diskio.IsPathElement(v) {
 				return f.name
 			}
 		}

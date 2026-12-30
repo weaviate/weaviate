@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus"
+
+	"github.com/weaviate/weaviate/entities/diskio"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
@@ -186,39 +188,19 @@ func (p *ShardNoopProvider) OnGroupCompleted(task *Task, groupID string, localGr
 		_ = json.Unmarshal(task.Payload, &payload)
 	}
 	for _, uID := range localGroupUnitIDs {
-		var dir string
-		if payload.Collection != "" {
-			shardName := uID
-			if payload.UnitToShard != nil {
-				if sn, ok := payload.UnitToShard[uID]; ok {
-					shardName = sn
-				}
-			}
-			dir = p.shardDir(payload.Collection, shardName)
-		} else {
-			dir = filepath.Join(p.syntheticMarkerDir(), "dtm-finalize", task.ID)
-			if groupID != "" {
-				dir = filepath.Join(dir, groupID)
-			}
+		var marker []string
+		switch {
+		case payload.Collection != "" && groupID != "":
+			marker = append(shardDir(payload, uID), fmt.Sprintf(".dtm-finalize--%s--%s--%s", task.ID, groupID, uID))
+		case payload.Collection != "":
+			marker = append(shardDir(payload, uID), fmt.Sprintf(".dtm-finalize--%s--%s", task.ID, uID))
+		case groupID != "":
+			marker = []string{syntheticMarkerDir, "dtm-finalize", task.ID, groupID, uID}
+		default:
+			marker = []string{syntheticMarkerDir, "dtm-finalize", task.ID, uID}
 		}
-		if err := p.root.MkdirAll(dir, 0o755); err != nil {
-			p.logger.WithError(err).Error("shard-noop provider: failed to create marker dir")
-			continue
-		}
-		var markerName string
-		if payload.Collection != "" {
-			if groupID != "" {
-				markerName = fmt.Sprintf(".dtm-finalize--%s--%s--%s", task.ID, groupID, uID)
-			} else {
-				markerName = fmt.Sprintf(".dtm-finalize--%s--%s", task.ID, uID)
-			}
-		} else {
-			// Synthetic mode: use unit ID as the file name (old layout under dataRoot/.dtm/).
-			markerName = uID
-		}
-		path := filepath.Join(dir, markerName)
-		if err := p.root.WriteFile(path, []byte(fmt.Sprintf("finalized by %s", p.nodeID)), 0o644); err != nil {
-			p.logger.WithError(err).Error("shard-noop provider: failed to write marker file")
+		if err := p.writeMarker(fmt.Sprintf("finalized by %s", p.nodeID), marker...); err != nil {
+			p.logger.Errorf("shard-noop provider: failed to write finalize marker: %v", err)
 		}
 	}
 
@@ -271,25 +253,12 @@ func (p *ShardNoopProvider) OnTaskCompleted(task *Task) error {
 	if len(task.Payload) > 0 {
 		_ = json.Unmarshal(task.Payload, &payload)
 	}
-	var dir string
+	marker := []string{syntheticMarkerDir, "dtm-complete", task.ID, fmt.Sprintf("done-%s", p.nodeID)}
 	if payload.Collection != "" {
-		dir = p.indexDir(payload.Collection)
-	} else {
-		dir = filepath.Join(p.syntheticMarkerDir(), "dtm-complete", task.ID)
+		marker = []string{indexDir(payload.Collection), fmt.Sprintf(".dtm-complete--%s--%s", task.ID, p.nodeID)}
 	}
-	if err := p.root.MkdirAll(dir, 0o755); err != nil {
-		p.logger.WithError(err).Error("shard-noop provider: failed to create completion marker dir")
-	} else {
-		var markerName string
-		if payload.Collection != "" {
-			markerName = fmt.Sprintf(".dtm-complete--%s--%s", task.ID, p.nodeID)
-		} else {
-			markerName = fmt.Sprintf("done-%s", p.nodeID)
-		}
-		path := filepath.Join(dir, markerName)
-		if err := p.root.WriteFile(path, []byte(fmt.Sprintf("completed by %s, status=%s", p.nodeID, task.Status)), 0o644); err != nil {
-			p.logger.WithError(err).Error("shard-noop provider: failed to write completion marker")
-		}
+	if err := p.writeMarker(fmt.Sprintf("completed by %s, status=%s", p.nodeID, task.Status), marker...); err != nil {
+		p.logger.Errorf("shard-noop provider: failed to write completion marker: %v", err)
 	}
 
 	p.logger.WithField("taskID", task.ID).WithField("status", task.Status).
@@ -303,21 +272,40 @@ func (p *ShardNoopProvider) IsTaskCompleted(desc TaskDescriptor) bool {
 	return p.completedTasks[desc]
 }
 
-// shardDir returns the path of a shard relative to the data root.
+// syntheticMarkerDir is the base directory, relative to the data root, for
+// marker files when no collection is specified (synthetic units).
+const syntheticMarkerDir = ".dtm"
+
+// shardDir returns the path elements, relative to the data root, of the shard
+// that uID names, or that payload.UnitToShard maps it to.
 // Follows the Weaviate convention: {lowercase(collection)}/{shardName}.
-func (p *ShardNoopProvider) shardDir(collection, shardName string) string {
-	return filepath.Join(strings.ToLower(collection), shardName)
+func shardDir(payload ShardNoopProviderPayload, uID string) []string {
+	shardName := uID
+	if sn, ok := payload.UnitToShard[uID]; ok {
+		shardName = sn
+	}
+	return []string{indexDir(payload.Collection), shardName}
 }
 
 // indexDir returns the path of a collection's index directory relative to the data root.
-func (p *ShardNoopProvider) indexDir(collection string) string {
+func indexDir(collection string) string {
 	return strings.ToLower(collection)
 }
 
-// syntheticMarkerDir returns the base directory, relative to the data root,
-// for marker files when no collection is specified (synthetic units).
-func (p *ShardNoopProvider) syntheticMarkerDir() string {
-	return ".dtm"
+// writeMarker writes content to the file elems name under the data root. A task
+// sent to the RAFT port skips the debug handler's checks, so writeMarker refuses
+// an ID or name that would lead to another file.
+func (p *ShardNoopProvider) writeMarker(content string, elems ...string) error {
+	for _, elem := range elems {
+		if !diskio.IsPathElement(elem) {
+			return fmt.Errorf("invalid marker path %q: %q is not a single path element", elems, elem)
+		}
+	}
+	path := filepath.Join(elems...)
+	if err := p.root.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create marker dir: %w", err)
+	}
+	return p.root.WriteFile(path, []byte(content), 0o644)
 }
 
 func (p *ShardNoopProvider) processUnits(task *Task, handle *shardNoopTaskHandle) {
@@ -521,31 +509,12 @@ func (p *ShardNoopProvider) processOneUnit(ctx context.Context, task *Task, hand
 
 	// Write processing marker into the shard directory (collection-aware) or
 	// {dataRoot}/.dtm/dtm-process/{taskID}/ (synthetic).
-	var dir string
+	marker := []string{syntheticMarkerDir, "dtm-process", task.ID, uID}
 	if payload.Collection != "" {
-		shardName := uID
-		if payload.UnitToShard != nil {
-			if sn, ok := payload.UnitToShard[uID]; ok {
-				shardName = sn
-			}
-		}
-		dir = p.shardDir(payload.Collection, shardName)
-	} else {
-		dir = filepath.Join(p.syntheticMarkerDir(), "dtm-process", task.ID)
+		marker = append(shardDir(payload, uID), fmt.Sprintf(".dtm-process--%s--%s", task.ID, uID))
 	}
-	if err := p.root.MkdirAll(dir, 0o755); err != nil {
-		p.logger.WithError(err).Error("shard-noop provider: failed to create processing marker dir")
-	} else {
-		var markerName string
-		if payload.Collection != "" {
-			markerName = fmt.Sprintf(".dtm-process--%s--%s", task.ID, uID)
-		} else {
-			markerName = uID
-		}
-		path := filepath.Join(dir, markerName)
-		if err := p.root.WriteFile(path, []byte(fmt.Sprintf("processed by %s", p.nodeID)), 0o644); err != nil {
-			p.logger.WithError(err).Error("shard-noop provider: failed to write processing marker")
-		}
+	if err := p.writeMarker(fmt.Sprintf("processed by %s", p.nodeID), marker...); err != nil {
+		p.logger.Errorf("shard-noop provider: failed to write processing marker: %v", err)
 	}
 }
 
