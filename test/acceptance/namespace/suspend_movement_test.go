@@ -430,11 +430,14 @@ func TestNamespaces_SuspendKeepsIntegratingMove(t *testing.T) {
 
 		t.Run("the source and target stay listed while the op waits in INTEGRATING", func(t *testing.T) {
 			for node, anchor := range live {
-				requireShardListedThrough(t, qualified, shardName, node, sweepWindow, anchor)
+				t.Run(node, func(t *testing.T) {
+					t.Parallel()
+					requireShardListedThrough(t, qualified, shardName, node, sweepWindow, anchor)
+				})
 			}
-			require.Equal(t, api.INTEGRATING, waitMovementState(t, opID, api.INTEGRATING),
-				"the op left INTEGRATING while the listings ran")
 		})
+		require.Equal(t, api.INTEGRATING, waitMovementState(t, opID, api.INTEGRATING),
+			"the op left INTEGRATING while the listings ran")
 	})
 
 	t.Run("the op reaches READY with only the target holding the shard", func(t *testing.T) {
@@ -497,8 +500,12 @@ func TestNamespaces_SuspendReleasesEndedMovement(t *testing.T) {
 		t.Cleanup(func() { helper.ResumeNamespace(t, ns, adminKey) })
 
 		t.Run("both sources stay listed", func(t *testing.T) {
-			requireShardListedThrough(t, forcedQualified, forcedShard, sourceNode, sweepWindow, live)
-			requireShardListedThrough(t, cancelledQualified, cancelledShard, sourceNode, sweepWindow, live)
+			for class, shardName := range map[string]string{forcedClass: forcedShard, cancelledClass: cancelledShard} {
+				t.Run(class, func(t *testing.T) {
+					t.Parallel()
+					requireShardListedThrough(t, ns+":"+class, shardName, sourceNode, sweepWindow, live)
+				})
+			}
 		})
 
 		t.Run("a force-deleted op releases its source and no other", func(t *testing.T) {
@@ -509,8 +516,10 @@ func TestNamespaces_SuspendReleasesEndedMovement(t *testing.T) {
 			)
 			require.NoError(t, err)
 
-			requireShardReleasedOnNode(t, forcedQualified, forcedShard, sourceNode, live)
-			requireShardListedThrough(t, cancelledQualified, cancelledShard, sourceNode, sweepWindow, live)
+			// requireShardReleasedOnNode restarts its window on a poll that does not
+			// list live, so it passes only while the cancelled op's shard stays listed.
+			requireShardReleasedOnNode(t, forcedQualified, forcedShard, sourceNode,
+				presentShard{cancelledQualified, cancelledShard})
 		})
 
 		_, err := helper.Client(t).Replication.CancelReplication(

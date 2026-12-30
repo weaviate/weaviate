@@ -110,7 +110,7 @@ func TestNamespaceLicense_LicensedThenUnlicensed(t *testing.T) {
 	// The unlicensed node must keep running object TTL. expiringID expires after
 	// the licensed node has stopped, so if the count later drops from 2 to 1, the
 	// unlicensed node deleted it.
-	expiry := time.Now().Add(90 * time.Second)
+	expiry := time.Now().Add(40 * time.Second)
 	createExpiring(t, userKey, expiringID, expiry)
 	requireObjectCount(t, ns+":Expiring", 2, 30*time.Second)
 

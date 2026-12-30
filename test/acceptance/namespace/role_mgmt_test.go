@@ -838,7 +838,7 @@ func TestNamespaceLocalRoles(t *testing.T) {
 // inherited global role unqualified, end-to-end through real casbin matching.
 func TestNamespaceHasPermissionGlobalFallbackRole(t *testing.T) {
 	t.Parallel()
-	ns1, _, u1Key, _ := twoNamespaces(t)
+	ns1, u1Key := oneNamespace(t)
 
 	// A global role with a concrete unqualified permission, inherited by the ns1 user.
 	gRole := uniqueRole()
@@ -866,7 +866,7 @@ func TestNamespaceHasPermissionGlobalFallbackRole(t *testing.T) {
 // as submitted against the role's qualified stored rows.
 func TestNamespaceHasPermissionOperatorOnLocalRole(t *testing.T) {
 	t.Parallel()
-	ns1, _, u1Key, _ := twoNamespaces(t)
+	ns1, u1Key := oneNamespace(t)
 
 	// A namespace-local role whose collection permission stores ns1:Movies.
 	helper.CreateRole(t, u1Key, readCollectionsRole("opcheck", "Movies"))
@@ -936,7 +936,7 @@ func TestNamespaceDeleteCascadesRBAC(t *testing.T) {
 // stays delegatable to the namespaced admin (regression guard).
 func TestNamespaceOperatorReservedRoles(t *testing.T) {
 	t.Parallel()
-	ns1, _, u1Key, _ := twoNamespaces(t)
+	ns1, u1Key := oneNamespace(t)
 
 	// Each operator-reserved prefix is guarded identically: a namespaced admin can
 	// neither create, see, nor be assigned a role carrying it.
@@ -1095,7 +1095,7 @@ func TestNamespaceCrossNamespaceLocalRoleWrites(t *testing.T) {
 // local role's stored qualified row.
 func TestNamespaceHasPermissionLocalRolePositive(t *testing.T) {
 	t.Parallel()
-	ns1, _, u1Key, _ := twoNamespaces(t)
+	ns1, u1Key := oneNamespace(t)
 
 	helper.CreateRole(t, u1Key, readCollectionsRole("checker", "Docs"))
 	t.Cleanup(func() { helper.DeleteRole(t, adminKey, ns1+":checker") })
@@ -1122,7 +1122,7 @@ func TestNamespaceHasPermissionLocalRolePositive(t *testing.T) {
 // edit its permissions or assign it — those stay namespace-owned.
 func TestNamespaceOperatorLocalRoleDeleteVsEdit(t *testing.T) {
 	t.Parallel()
-	ns1, _, u1Key, _ := twoNamespaces(t)
+	ns1, u1Key := oneNamespace(t)
 
 	t.Run("operator may delete a namespace-local role", func(t *testing.T) {
 		helper.CreateRole(t, u1Key, readCollectionsRole("deletable", "*"))
@@ -1277,7 +1277,7 @@ func TestNamespaceRoleReadEndpoints(t *testing.T) {
 // never 403 — a 403 would confirm the role exists.
 func TestNamespaceReservedRoleHiddenAcrossEndpoints(t *testing.T) {
 	t.Parallel()
-	_, _, u1Key, _ := twoNamespaces(t)
+	_, u1Key := oneNamespace(t)
 
 	// A global operator-reserved role whose permission the namespaced admin
 	// holds, so only the reserved prefix — not the content gate — keeps it hidden.
@@ -1347,7 +1347,7 @@ func TestNamespaceReservedRoleHiddenAcrossEndpoints(t *testing.T) {
 // (includeFullRoles=true) turns the whole call into a 403.
 func TestNamespaceRolesForUserFullReadForbidden(t *testing.T) {
 	t.Parallel()
-	ns1, _, u1Key, _ := twoNamespaces(t)
+	ns1, u1Key := oneNamespace(t)
 
 	// A global role granting a permission the narrowed admin lacks (manage_backups
 	// is operator-only), plus one it can see (viewer).
@@ -1521,7 +1521,7 @@ func TestNamespaceAssignGlobalRoleBoundToForeignNamespace(t *testing.T) {
 // revoke path is a conscious change, not a silent one.
 func TestNamespaceRevokeBeyondCallerRights(t *testing.T) {
 	t.Parallel()
-	ns1, _, u1Key, _ := twoNamespaces(t)
+	ns1, u1Key := oneNamespace(t)
 
 	// A global role only root can author (manage_backups), assigned to the ns1
 	// user by root.

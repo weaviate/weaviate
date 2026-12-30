@@ -167,7 +167,7 @@ func requireTenantEventually(t *testing.T, qualifiedClass, tenant, status string
 // schema and neither can leave a tenant listed with no shard behind it.
 func TestNamespaces_SuspendRefusesTenantShardMaterialization(t *testing.T) {
 	t.Parallel()
-	ns1, _, user1Key, _ := twoNamespaces(t)
+	ns1, user1Key := oneNamespace(t)
 
 	const class = "SuspendShards"
 	setupMTClassInNs1(t, ns1, class, user1Key)
@@ -345,6 +345,20 @@ func TestNamespaces_SuspendedNamespaceLoadsNoShardsAfterRestart(t *testing.T) {
 		require.NoError(t, sharedCompose.EnsureRunning(ctx, restartNodeIndex))
 	})
 
+	// Parallel subtests of a serial test run while the package's parallel tests
+	// still wait, so the two checks share one window with no other test beside them.
+	requireDroppedShardsAbsent := func(t *testing.T) {
+		t.Helper()
+		t.Run("both shards stay absent", func(t *testing.T) {
+			for class, shardName := range map[string]string{dropSTClass: dropSTShards[0], dropMTClass: tenant} {
+				t.Run(class, func(t *testing.T) {
+					t.Parallel()
+					requireShardAbsent(t, dropNS+":"+class, shardName, presentShard{keepQualified, keepShards[0]})
+				})
+			}
+		})
+	}
+
 	// The kill meets shards the sweep released or is still flushing, as a kill
 	// during a tenant deactivation can. adapters/repos/db's
 	// TestSuspendedNamespace_UnflushedWriteSurvivesACrash crashes before the sweep.
@@ -354,12 +368,10 @@ func TestNamespaces_SuspendedNamespaceLoadsNoShardsAfterRestart(t *testing.T) {
 		require.NoError(t, sharedCompose.StartNode(ctx, restartNodeIndex))
 
 		// The active namespace's shard coming back says the node is answering
-		// again, and requireShardAbsent keeps checking it below.
+		// again, and requireDroppedShardsAbsent keeps checking it below.
 		requireShardsEventually(t, keepQualified, keepShards...)
 
-		live := presentShard{keepQualified, keepShards[0]}
-		requireShardAbsent(t, dropSTQualified, dropSTShards[0], live)
-		requireShardAbsent(t, dropMTQualified, tenant, live)
+		requireDroppedShardsAbsent(t)
 	})
 
 	// These writes name a collection the boot skipped, and the gate refuses them
@@ -449,9 +461,7 @@ func TestNamespaces_SuspendedNamespaceLoadsNoShardsAfterRestart(t *testing.T) {
 	t.Run("resuming alone reopens no shards", func(t *testing.T) {
 		helper.ResumeNamespace(t, dropNS, adminKey)
 
-		live := presentShard{keepQualified, keepShards[0]}
-		requireShardAbsent(t, dropSTQualified, dropSTShards[0], live)
-		requireShardAbsent(t, dropMTQualified, tenant, live)
+		requireDroppedShardsAbsent(t)
 	})
 
 	t.Run("a write reopens the shard with its data intact", func(t *testing.T) {

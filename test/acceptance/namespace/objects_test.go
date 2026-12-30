@@ -25,24 +25,24 @@ import (
 	"github.com/weaviate/weaviate/test/helper"
 )
 
-// twoNamespaces brings up two unique namespaces plus a single namespaced
-// DB user per namespace and returns the namespace names and their API keys.
-// Cleanup is registered.
-func twoNamespaces(t *testing.T) (ns1, ns2, user1Key, user2Key string) {
+// oneNamespace brings up a unique namespace with the DB user "u1" and returns
+// the namespace name and the user's API key. Cleanup is registered, with opts
+// passed on to newNamespace.
+func oneNamespace(t *testing.T, opts ...helper.DeleteNamespaceOption) (ns, userKey string) {
 	t.Helper()
-	ns1, ns2 = uniqueNS(), uniqueNS()
-	createNamespace(t, ns1)
-	createNamespace(t, ns2)
-	t.Cleanup(func() {
-		helper.DeleteNamespace(t, ns1, adminKey)
-		helper.DeleteNamespace(t, ns2, adminKey)
-	})
-	user1Key = createNamespacedUser(t, "u1", ns1, adminKey)
+	ns = newNamespace(t, opts...)
+	userKey = createNamespacedUser(t, "u1", ns, adminKey)
+	t.Cleanup(func() { helper.DeleteUser(t, ns+":u1", adminKey) })
+	return ns, userKey
+}
+
+// twoNamespaces is oneNamespace plus a second namespace, whose user is "u2".
+func twoNamespaces(t *testing.T, opts ...helper.DeleteNamespaceOption) (ns1, ns2, user1Key, user2Key string) {
+	t.Helper()
+	ns1, user1Key = oneNamespace(t, opts...)
+	ns2 = newNamespace(t, opts...)
 	user2Key = createNamespacedUser(t, "u2", ns2, adminKey)
-	t.Cleanup(func() {
-		helper.DeleteUser(t, ns1+":u1", adminKey)
-		helper.DeleteUser(t, ns2+":u2", adminKey)
-	})
+	t.Cleanup(func() { helper.DeleteUser(t, ns2+":u2", adminKey) })
 	return ns1, ns2, user1Key, user2Key
 }
 

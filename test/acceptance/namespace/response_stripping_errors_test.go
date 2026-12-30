@@ -34,7 +34,7 @@ import (
 // namespace prefix, while global admins still see qualified names.
 func TestNamespaces_ResponseStripping_Errors_REST(t *testing.T) {
 	t.Parallel()
-	ns1, _, user1Key, _ := twoNamespaces(t)
+	ns1, user1Key := oneNamespace(t)
 	const class = "ErrStripREST"
 	setupClassInNs1(t, ns1, class, user1Key)
 
@@ -143,7 +143,7 @@ func TestNamespaces_ResponseStripping_Errors_REST(t *testing.T) {
 // preserved, not collapsed to Unknown.
 func TestNamespaces_ResponseStripping_Errors_GRPC(t *testing.T) {
 	t.Parallel()
-	ns1, _, user1Key, _ := twoNamespaces(t)
+	ns1, user1Key := oneNamespace(t)
 	grpcClient, conn := newGrpcClient(t)
 	defer conn.Close()
 
@@ -241,7 +241,7 @@ func TestNamespaces_ResponseStripping_Errors_GRPC(t *testing.T) {
 // tool-handler returned errors and per-item upsert error fields.
 func TestNamespaces_ResponseStripping_Errors_MCP(t *testing.T) {
 	t.Parallel()
-	ns1, _, user1Key, _ := twoNamespaces(t)
+	ns1, user1Key := oneNamespace(t)
 	const class = "ErrStripMCP"
 	setupClassInNs1(t, ns1, class, user1Key)
 

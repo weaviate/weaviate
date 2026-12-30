@@ -70,7 +70,7 @@ func waitBackupCreated(t *testing.T, className, backupID string) *backups.Backup
 // denials — narrowing, not a missing grant or a disabled endpoint.
 func TestNamespaces_RBACSurfaces(t *testing.T) {
 	t.Parallel()
-	ns1, _, user1Key, _ := twoNamespaces(t)
+	ns1, user1Key := oneNamespace(t)
 
 	const class = "Surfaces"
 	qualified := ns1 + ":" + class

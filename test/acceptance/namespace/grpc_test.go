@@ -976,7 +976,7 @@ func TestNamespaces_GRPC_RemoteShardAggregate(t *testing.T) {
 // agree on the qualified name.
 func TestNamespaces_GRPC_BatchAutoSchema(t *testing.T) {
 	t.Parallel()
-	ns1, _, user1Key, _ := twoNamespaces(t)
+	ns1, user1Key := oneNamespace(t)
 
 	grpcClient, conn := newGrpcClient(t)
 	defer conn.Close()

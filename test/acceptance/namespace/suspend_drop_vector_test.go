@@ -131,7 +131,7 @@ func requireLoggedEventually(t *testing.T, msg, collection string) {
 // namespace and none for its copy in a suspended one. The test is serial so no
 // parallel test's drop-vector task nudges a round before the suspend.
 func TestNamespaces_SuspendStopsDropVectorCleanup(t *testing.T) {
-	suspendedNS, activeNS, suspendedKey, activeKey := twoNamespaces(t)
+	suspendedNS, activeNS, suspendedKey, activeKey := twoNamespaces(t, helper.WithWaitForCleanup())
 	const collection, nudger, dropped = "Docs", "Nudger", "vec1"
 	suspended, twin := suspendedNS+":"+collection, activeNS+":"+collection
 

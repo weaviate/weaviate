@@ -58,8 +58,7 @@ func createNamespacedViewerUser(t *testing.T, userID, ns, adminKey string) strin
 // on a user in its own namespace, with responses stripped to the short form.
 func TestNamespacedAdminLifecycle(t *testing.T) {
 	t.Parallel()
-	ns := uniqueNS()
-	createNamespace(t, ns)
+	ns := newNamespace(t)
 
 	nsAdminKey := createNamespacedUser(t, "alice", ns, adminKey)
 
@@ -130,9 +129,7 @@ func TestNamespacedAdminLifecycle(t *testing.T) {
 // every response (success or 404) is free of the namespace separator.
 func TestNamespacedUserCrossNamespaceIsolation(t *testing.T) {
 	t.Parallel()
-	ns1, ns2 := uniqueNS(), uniqueNS()
-	createNamespace(t, ns1)
-	createNamespace(t, ns2)
+	ns1, ns2 := newNamespace(t), newNamespace(t)
 
 	ns1AdminKey := createNamespacedUser(t, "alice", ns1, adminKey)
 	ns2AdminKey := createNamespacedUser(t, "carol", ns2, adminKey)
@@ -182,9 +179,7 @@ func TestNamespacedUserCrossNamespaceIsolation(t *testing.T) {
 // the foreign users keep their state and key.
 func TestNamespacedAdminCrossNamespaceUserUpdates(t *testing.T) {
 	t.Parallel()
-	ns1, ns2 := uniqueNS(), uniqueNS()
-	createNamespace(t, ns1)
-	createNamespace(t, ns2)
+	ns1, ns2 := newNamespace(t), newNamespace(t)
 	ns1AdminKey := createNamespacedUser(t, "alice", ns1, adminKey)
 	t.Cleanup(func() { helper.DeleteUser(t, ns1+":alice", adminKey) })
 
@@ -247,8 +242,7 @@ func TestNamespacedAdminCrossNamespaceUserUpdates(t *testing.T) {
 // users, cannot mutate.
 func TestNamespacedViewerDeniedUserMutations(t *testing.T) {
 	t.Parallel()
-	ns := uniqueNS()
-	createNamespace(t, ns)
+	ns := newNamespace(t)
 
 	helper.CreateUserWithNamespace(t, "bob", ns, adminKey)
 	t.Cleanup(func() { helper.DeleteUser(t, ns+":bob", adminKey) })
@@ -296,9 +290,7 @@ func TestNamespacedViewerDeniedUserMutations(t *testing.T) {
 // deprecated role-read endpoint is gated off on NS clusters — 410.
 func TestGlobalOperatorReach(t *testing.T) {
 	t.Parallel()
-	ns1, ns2 := uniqueNS(), uniqueNS()
-	createNamespace(t, ns1)
-	createNamespace(t, ns2)
+	ns1, ns2 := newNamespace(t), newNamespace(t)
 
 	helper.CreateUserWithNamespace(t, "bob", ns1, adminKey)
 	t.Cleanup(func() { helper.DeleteUser(t, ns1+":bob", adminKey) })
@@ -351,8 +343,7 @@ func TestGlobalOperatorReach(t *testing.T) {
 // resolver qualifies the storage key before the isRootUser check.
 func TestNamespacedAdminConflictsAndCollisions(t *testing.T) {
 	t.Parallel()
-	ns := uniqueNS()
-	createNamespace(t, ns)
+	ns := newNamespace(t)
 	nsAdminKey := createNamespacedUser(t, "alice", ns, adminKey)
 
 	// 1. Create bob, then re-create → 409 with no `:` in the message.
@@ -405,8 +396,7 @@ func TestNamespacedAdminConflictsAndCollisions(t *testing.T) {
 // matcher confines to the caller's own namespace.
 func TestNamespacedAdminAuthzSurface(t *testing.T) {
 	t.Parallel()
-	ns := uniqueNS()
-	createNamespace(t, ns)
+	ns := newNamespace(t)
 	nsAdminKey := createNamespacedUser(t, "alice", ns, adminKey)
 
 	helper.CreateUserWithNamespace(t, "bob", ns, adminKey)
@@ -476,8 +466,7 @@ func TestCreateUserAgainstDeletingNamespace(t *testing.T) {
 // message must not leak the ':' separator.
 func TestNamespacedAdminSelfTargetIs422(t *testing.T) {
 	t.Parallel()
-	ns := uniqueNS()
-	createNamespace(t, ns)
+	ns := newNamespace(t)
 	nsAdminKey := createNamespacedUser(t, "alice", ns, adminKey)
 	t.Cleanup(func() { helper.DeleteUser(t, ns+":alice", adminKey) })
 
