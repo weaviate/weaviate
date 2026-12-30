@@ -558,6 +558,14 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 			wantErrSubstr:     `INDEX_FILTERABLE_MMAP (persistence.indexFilterableMMapProps) names "Movies"`,
 		},
 		{
+			name:              "namespaces enabled with an unqualified collection for a key/doc column — names both sources",
+			namespacesEnabled: true,
+			disableGraphQL:    true,
+			rbacEnabled:       true,
+			persistence:       Persistence{IndexFilterableKeyDocColumn: map[string][]string{"Movies": {"title"}}},
+			wantErrSubstr:     `INDEX_FILTERABLE_KEY_DOC_COLUMN (persistence.indexFilterableKeyDocColumn) names "Movies"`,
+		},
+		{
 			name:              "namespaces enabled with a qualified collection — no namespace error",
 			namespacesEnabled: true,
 			disableGraphQL:    true,
@@ -565,6 +573,7 @@ func TestConfigValidation_Namespaces(t *testing.T) {
 			persistence: Persistence{
 				IndexRangeableInMemoryProps: map[string][]string{"acme:Movies": {"price"}},
 				IndexFilterableMMapProps:    map[string][]string{"acme:Movies": {"title"}},
+				IndexFilterableKeyDocColumn: map[string][]string{"acme:Movies": {"title"}},
 			},
 			wantErrSubstr: "",
 		},
@@ -830,6 +839,10 @@ func TestPersistenceValidateIndexCollectionProps(t *testing.T) {
 		{
 			name: "persistence.indexFilterableMMapProps",
 			set:  func(p *Persistence, m map[string][]string) { p.IndexFilterableMMapProps = m },
+		},
+		{
+			name: "persistence.indexFilterableKeyDocColumn",
+			set:  func(p *Persistence, m map[string][]string) { p.IndexFilterableKeyDocColumn = m },
 		},
 	}
 

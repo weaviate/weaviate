@@ -71,7 +71,7 @@ func (u changeTokenizationUnit) process(t *testing.T, ctx context.Context) *fake
 		Namespace: ReindexNamespace, TaskDescriptor: u.desc,
 		Status: distributedtask.TaskStatusStarted, Payload: raw,
 		Units: map[string]*distributedtask.Unit{u.unitID: {ID: u.unitID, Shard: u.shard.Name(), NodeID: "node1"}},
-	}, u.payload, u.idx, u.unitID, rec)
+	}, u.payload, u.idx, u.unitID, rec, &keyDocColumnDrops{})
 	return rec
 }
 

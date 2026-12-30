@@ -74,7 +74,7 @@ func TestReindexRelaunchFromStaleCopySkipsCompletedUnit(t *testing.T) {
 				},
 			}
 			p := NewReindexProvider(idx.db, nil, nil, logger, "node1", func() int { return 1 }, ctx)
-			require.False(t, p.processOneUnit(ctx, stale, payload, idx, unit, leader))
+			require.False(t, p.processOneUnit(ctx, stale, payload, idx, unit, leader, &keyDocColumnDrops{}))
 			require.Zero(t, countLines(hook, "unit completed", unit), "the completed unit's shard work ran again")
 			require.Empty(t, p.cachedReindexTasks(desc, unit))
 		})

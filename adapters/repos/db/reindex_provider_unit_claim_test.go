@@ -211,7 +211,7 @@ func TestASealedUnitNeverStartsItsIteration(t *testing.T) {
 				Namespace: ReindexNamespace, TaskDescriptor: desc,
 				Status: distributedtask.TaskStatusStarted,
 				Units:  map[string]*distributedtask.Unit{"u1": {ID: "u1", Shard: hot.Name(), NodeID: "node1"}},
-			}, &payload, idx, "u1", rec), "a sealed unit is retried")
+			}, &payload, idx, "u1", rec, &keyDocColumnDrops{}), "a sealed unit is retried")
 
 			require.Empty(t, rec.progress, "a sealed unit reports no progress: it never started")
 			require.Empty(t, rec.completed)
@@ -259,7 +259,7 @@ func TestUnitsHeldByATeardownReportAtASampledRate(t *testing.T) {
 		require.True(t, sealed)
 	}
 	for _, id := range unitIDs {
-		require.True(t, p.processOneUnit(ctx, task, payload, idx, id, nil))
+		require.True(t, p.processOneUnit(ctx, task, payload, idx, id, nil, &keyDocColumnDrops{}))
 	}
 
 	held := 0
@@ -367,7 +367,7 @@ func TestAUnitDoesNotRunWhileAMigrationRecordIsUnreadable(t *testing.T) {
 				Namespace: ReindexNamespace, Status: distributedtask.TaskStatusStarted,
 				TaskDescriptor: distributedtask.TaskDescriptor{ID: "test-rebuild-searchable", Version: 1},
 				Units:          map[string]*distributedtask.Unit{unit: {ID: unit, Shard: name, NodeID: "node1"}},
-			}, payload, idx, unit, rec)
+			}, payload, idx, unit, rec, &keyDocColumnDrops{})
 			require.NoError(t, frozen.Shutdown(ctx))
 
 			if tc.unreadable {

@@ -159,7 +159,7 @@ func TestShardFilterableMMapCoversEveryFilterableBucket(t *testing.T) {
 			// ShardInvertedReindexer swaps in buckets built with the temp bucket's options
 			// schema properties only: nested buckets are never rebuilt, internal ones are emptied
 			reindexed := map[string]struct{}{"title": {}, "author": {}, "other": {}}
-			reindexer := NewShardInvertedReindexer(shard, shard.index.logger)
+			reindexer := NewShardInvertedReindexer(shard, shard.index.logger, &keyDocColumnDrops{})
 			reindexer.AddTask(&ShardInvertedReindexTask_SpecifiedIndex{
 				classNamesWithPropertyNames: map[string]map[string]struct{}{
 					shard.class.Class: reindexed,

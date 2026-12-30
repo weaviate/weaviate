@@ -1831,6 +1831,7 @@ type IndexConfig struct {
 	CycleManagerRoutinesFactor          int
 	IndexRangeableInMemoryProps         []string
 	IndexFilterableMMapProps            []string
+	KeyDocColumnProps                   []string
 	MaxSegmentSize                      *configRuntime.DynamicValue[configRuntime.ByteSize]
 	ReplicationFactor                   int64
 	DeletionStrategy                    string

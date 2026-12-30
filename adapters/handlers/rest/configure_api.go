@@ -489,6 +489,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 		CycleManagerRoutinesFactor:          appState.ServerConfig.Config.Persistence.LSMCycleManagerRoutinesFactor,
 		IndexRangeableInMemoryProps:         appState.ServerConfig.Config.Persistence.IndexRangeableInMemoryProps,
 		IndexFilterableMMapProps:            appState.ServerConfig.Config.Persistence.IndexFilterableMMapProps,
+		IndexFilterableKeyDocColumn:         appState.ServerConfig.Config.Persistence.IndexFilterableKeyDocColumn,
 		RootPath:                            appState.ServerConfig.Config.Persistence.DataPath,
 		QueryLimit:                          appState.ServerConfig.Config.QueryDefaults.Limit,
 		QueryMaximumResults:                 appState.ServerConfig.Config.QueryMaximumResults,
