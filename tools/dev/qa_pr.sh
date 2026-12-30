@@ -235,21 +235,28 @@ log "Tests run ID: $DOCKER_RUN_ID"
 
 if [[ -z "$JOB_ID" ]]; then
   log "Waiting for docker report job to complete..."
-  # Lookups that return nothing also cover failed gh calls (stderr is dropped
-  # so it cannot corrupt the JSON). A fresh run legitimately has no docker
-  # report job for a while, but 5 minutes of nothing means the lookup itself
-  # is broken (auth, repo, network) — fail instead of waiting forever. Any
-  # successful lookup resets the budget; a job seen in progress waits unbounded.
-  EMPTY_LOOKUPS=0
+  # GitHub only creates the docker report job once the last image build ends,
+  # which can take over half an hour on multi-arch branches — so an empty
+  # answer from a successful lookup means "still building" and waits
+  # unbounded. Only failed gh calls (auth, network, a deleted run) are
+  # budgeted: a minute of consecutive failures ends the script instead of
+  # retrying forever. Any successful lookup resets the budget.
+  FAILED_LOOKUPS=0
   # The first lookup is immediate, so budgeting N lookups spans (N-1) sleeps:
-  # 31 lookups cover a full 5 minutes of 10s sleeps.
-  MAX_EMPTY_LOOKUPS=31
+  # 7 lookups cover a full minute of 10s sleeps.
+  MAX_FAILED_LOOKUPS=7
   while true; do
-    JOB_INFO=$(gh run view "$DOCKER_RUN_ID" --repo "$WEAVIATE_REPO" --json jobs \
-      --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>/dev/null || true)
-
-    if [[ -n "$JOB_INFO" && "$JOB_INFO" != "null" ]]; then
-      EMPTY_LOOKUPS=0
+    if ! JOB_INFO=$(gh run view "$DOCKER_RUN_ID" --repo "$WEAVIATE_REPO" --json jobs \
+      --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>/dev/null); then
+      FAILED_LOOKUPS=$((FAILED_LOOKUPS + 1))
+      if (( FAILED_LOOKUPS >= MAX_FAILED_LOOKUPS )); then
+        log "ERROR: looking up Tests run $DOCKER_RUN_ID failed for $(((MAX_FAILED_LOOKUPS - 1) * 10)) seconds straight"
+        log "       Check 'gh run view $DOCKER_RUN_ID --repo $WEAVIATE_REPO' by hand — auth, network, or a deleted run."
+        exit 1
+      fi
+      log "  [$(date '+%H:%M:%S')] lookup failed ($FAILED_LOOKUPS/$MAX_FAILED_LOOKUPS); retrying"
+    elif [[ -n "$JOB_INFO" && "$JOB_INFO" != "null" ]]; then
+      FAILED_LOOKUPS=0
       JOB_STATUS=$(echo "$JOB_INFO" | jq -r '.status // "unknown"')
       JOB_CONCLUSION=$(echo "$JOB_INFO" | jq -r '.conclusion // "unknown"')
       log "  [$(date '+%H:%M:%S')] status=$JOB_STATUS conclusion=$JOB_CONCLUSION"
@@ -265,13 +272,8 @@ if [[ -z "$JOB_ID" ]]; then
         fi
       fi
     else
-      EMPTY_LOOKUPS=$((EMPTY_LOOKUPS + 1))
-      if (( EMPTY_LOOKUPS >= MAX_EMPTY_LOOKUPS )); then
-        log "ERROR: no docker report job visible in Tests run $DOCKER_RUN_ID after $(((MAX_EMPTY_LOOKUPS - 1) * 10 / 60)) minutes"
-        log "       Check 'gh run view $DOCKER_RUN_ID --repo $WEAVIATE_REPO' by hand — the lookup may be failing (auth, network)."
-        exit 1
-      fi
-      log "  [$(date '+%H:%M:%S')] docker report job not yet started ($EMPTY_LOOKUPS/$MAX_EMPTY_LOOKUPS)"
+      FAILED_LOOKUPS=0
+      log "  [$(date '+%H:%M:%S')] docker report job not yet started"
     fi
     sleep 10
   done
