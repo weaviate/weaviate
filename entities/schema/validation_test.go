@@ -308,7 +308,7 @@ func TestReservedSuffixCollision_DoesNotAllocatePerPair(t *testing.T) {
 	}
 
 	check := func(list []string) float64 {
-		return testing.AllocsPerRun(5, func() {
+		return testing.AllocsPerRun(100, func() {
 			for _, n := range newNames {
 				if _, ok := ReservedSuffixCollision(n, list); ok {
 					t.Fatal("unexpected collision")
@@ -319,7 +319,7 @@ func TestReservedSuffixCollision_DoesNotAllocatePerPair(t *testing.T) {
 	candidates := ReservedSuffixCandidates(existing)
 	assert.Empty(t, candidates)
 	assert.Zero(t, check(candidates), "per-name check over the reduced list")
-	assert.LessOrEqual(t, testing.AllocsPerRun(5, func() { _ = ReservedSuffixCandidates(existing) }),
+	assert.LessOrEqual(t, testing.AllocsPerRun(100, func() { _ = ReservedSuffixCandidates(existing) }),
 		float64(len(existing)), "reducing is linear in the existing names")
 }
 
