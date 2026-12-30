@@ -1018,7 +1018,8 @@ func (h *authZHandlers) getRolesForUserDeprecated(params authz.GetRolesForUserDe
 			errors.New("getting a user's roles without a userType is not supported; use /authz/users/{id}/roles/{userType}")))
 	}
 
-	ownUser := params.ID == principal.Username
+	ownUser := authentication.IsOwnUser(principal, params.ID, authentication.AuthTypeDb) ||
+		authentication.IsOwnUser(principal, params.ID, authentication.AuthTypeOIDC)
 
 	if !ownUser {
 		if err := h.authorizer.Authorize(ctx, principal, authorization.READ, authorization.Users(params.ID)...); err != nil {
@@ -1034,26 +1035,30 @@ func (h *authZHandlers) getRolesForUserDeprecated(params authz.GetRolesForUserDe
 		return authz.NewGetRolesForUserDeprecatedNotFound()
 	}
 
-	existingRolesDB, err := rolevisibility.RolesToShow(h.controller, params.ID, authentication.AuthTypeDb)
-	if err != nil {
-		return authz.NewGetRolesForUserDeprecatedInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("GetUsersOrGroupsWithRoles: %w", err)))
-	}
-	existingRolesOIDC, err := h.controller.GetRolesForUserOrGroup(params.ID, authentication.AuthTypeOIDC, false)
-	if err != nil {
-		return authz.NewGetRolesForUserDeprecatedInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("GetUsersOrGroupsWithRoles: %w", err)))
-	}
-
 	var response []*models.Role
 	foundRoles := map[string]struct{}{}
 	var authErr error
-	for _, existing := range []map[string][]authorization.Policy{existingRolesDB, existingRolesOIDC} {
+	for _, userType := range []authentication.AuthType{authentication.AuthTypeDb, authentication.AuthTypeOIDC} {
+		ownType := authentication.IsOwnUser(principal, params.ID, userType)
+		// An own-user caller skipped the users check above, but still needs it for
+		// the user of the other type that has the same name.
+		if ownUser && !ownType {
+			if err := h.authorizer.AuthorizeSilent(ctx, principal, authorization.READ, authorization.Users(params.ID)...); err != nil {
+				continue
+			}
+		}
+
+		existing, err := rolevisibility.RolesToShow(h.controller, params.ID, userType)
+		if err != nil {
+			return authz.NewGetRolesForUserDeprecatedInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("GetUsersOrGroupsWithRoles: %w", err)))
+		}
 		for roleName, policies := range existing {
 			perms, err := conv.PoliciesToPermission(h.logger, policies...)
 			if err != nil {
 				return authz.NewGetRolesForUserDeprecatedInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("PoliciesToPermission: %w", err)))
 			}
 
-			if !ownUser {
+			if !ownType {
 				if err := h.authorizeRoleScopes(ctx, principal, authorization.READ, nil, roleName); err != nil {
 					authErr = err
 					continue
@@ -1074,7 +1079,7 @@ func (h *authZHandlers) getRolesForUserDeprecated(params authz.GetRolesForUserDe
 		}
 	}
 
-	if (len(existingRolesDB) != 0 || len(existingRolesOIDC) != 0) && len(response) == 0 {
+	if !ownUser && authErr != nil && len(response) == 0 {
 		return authz.NewGetRolesForUserDeprecatedForbidden().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, authErr))
 	}
 
@@ -1142,7 +1147,7 @@ func (h *authZHandlers) getRolesForUser(params authz.GetRolesForUserParams, prin
 		return authz.NewGetRolesForUserBadRequest().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
-	ownUser := internalID == principal.Username && params.UserType == string(principal.UserType)
+	ownUser := authentication.IsOwnUser(principal, internalID, authentication.AuthType(params.UserType))
 
 	if !ownUser {
 		if err := h.authorizer.Authorize(ctx, principal, authorization.READ, authorization.Users(internalID)...); err != nil {
@@ -1222,8 +1227,7 @@ func (h *authZHandlers) getUsersForRole(params authz.GetUsersForRoleParams, prin
 
 		filteredUsers := make([]string, 0, len(users))
 		for _, userName := range users {
-			if userName == principal.Username {
-				// own username
+			if authentication.IsOwnUser(principal, userName, userType) {
 				filteredUsers = append(filteredUsers, userName)
 				continue
 			}
@@ -1355,16 +1359,16 @@ func (h *authZHandlers) getUsersForRoleDeprecated(params authz.GetUsersForRoleDe
 			if _, ok := foundUsers[userName]; ok {
 				continue
 			}
-			foundUsers[userName] = struct{}{}
 
-			if userName == principal.Username {
-				// own username
-				filteredUsers = append(filteredUsers, userName)
-				continue
+			if !authentication.IsOwnUser(principal, userName, userType) {
+				if err := h.authorizer.AuthorizeSilent(ctx, principal, authorization.READ, authorization.Users(userName)...); err != nil {
+					continue
+				}
 			}
-			if err := h.authorizer.AuthorizeSilent(ctx, principal, authorization.READ, authorization.Users(userName)...); err == nil {
-				filteredUsers = append(filteredUsers, userName)
-			}
+			// A denied name is not marked as found, because the caller's own name
+			// can be denied as the DB user and still be listed as the OIDC user.
+			foundUsers[userName] = struct{}{}
+			filteredUsers = append(filteredUsers, userName)
 		}
 
 	}
