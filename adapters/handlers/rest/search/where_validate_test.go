@@ -18,6 +18,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/weaviate/weaviate/usecases/namespaces"
 )
 
 // TestWhereValidation: a bad path, operator or value is a client error naming
@@ -126,6 +128,19 @@ func TestWhereValidation(t *testing.T) {
 			assert.Contains(t, apiErr.Error(), tt.want)
 		})
 	}
+}
+
+// TestWhereRefTargetInSuspendedNamespaceIs422: a suspend that lands after the
+// collection's own check refuses the filter's reference target, and the filter
+// is not at fault.
+func TestWhereRefTargetInSuspendedNamespaceIs422(t *testing.T) {
+	deps := newTestHandler(t)
+	deps.authorizer.SetErrAfter(1, namespaces.ErrNamespaceSuspended)
+
+	_, apiErr := doNearText(t, deps, nil, "Movie",
+		`{"query":["x"],"where":{"path":["hasAuthor","Author","name"],"operator":"Equal","valueText":"x"}}`)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusUnprocessableEntity, apiErr.Status, apiErr.Error())
 }
 
 // TestWhereUnknownRefClassOnEveryEndpoint: a bad reference path is 400 on

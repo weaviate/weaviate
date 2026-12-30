@@ -63,7 +63,7 @@ func TestNamespaces_SuspendedNamespaceRefusesSearch(t *testing.T) {
 		})
 
 		t.Run("REST search is refused", func(t *testing.T) {
-			requireRESTRefused(t, func() (int, map[string]any) {
+			requireRESTRefusedAs(t, http.StatusUnprocessableEntity, func() (int, map[string]any) {
 				return restSearch(t, restURI, pair.suspendedClass, adminKey)
 			})
 		})
@@ -116,7 +116,7 @@ func TestNamespaces_SuspendedNamespaceRefusesAggregate(t *testing.T) {
 	})
 
 	t.Run("REST aggregate is refused", func(t *testing.T) {
-		requireRESTRefused(t, func() (int, map[string]any) {
+		requireRESTRefusedAs(t, http.StatusUnprocessableEntity, func() (int, map[string]any) {
 			return restAggregateCount(t, restURI, pair.suspendedClass, adminKey)
 		})
 	})
