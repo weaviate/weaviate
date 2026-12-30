@@ -42,6 +42,27 @@ func TestNormalize(t *testing.T) {
 	})
 }
 
+func TestNormalizeExtremeMagnitudes(t *testing.T) {
+	for _, x := range []float32{
+		1.84e19 / math.Sqrt2, // length just below sqrt(MaxFloat32)
+		1.85e19 / math.Sqrt2, // length just above sqrt(MaxFloat32)
+		math.MaxFloat32,
+		1e-22, // positive subnormal squared norm
+		math.SmallestNonzeroFloat32,
+	} {
+		v := []float32{x, -x}
+		want := []float32{1 / math.Sqrt2, -1 / math.Sqrt2}
+
+		assert.InDeltaSlice(t, want, Normalize(v), 1e-6, "Normalize, x=%g", x)
+		buf := []float32{1, 2}
+		assert.InDeltaSlice(t, want, NormalizeInto(buf, v), 1e-6, "NormalizeInto, x=%g", x)
+		assert.Equal(t, []float32{x, -x}, v)
+
+		NormalizeInPlace(v)
+		assert.InDeltaSlice(t, want, v, 1e-6, "NormalizeInPlace, x=%g", x)
+	}
+}
+
 func TestNormalizeInPlace(t *testing.T) {
 	t.Run("produces same result as Normalize", func(t *testing.T) {
 		v1 := []float32{3, 4, 5, 6, 7, 8}

@@ -11,7 +11,11 @@
 
 package distancer
 
-import "github.com/pkg/errors"
+import (
+	"math"
+
+	"github.com/pkg/errors"
+)
 
 var l2SquaredImpl func(a, b []float32) float32 = func(a, b []float32) float32 {
 	var sum float32
@@ -29,12 +33,7 @@ type L2Squared struct {
 }
 
 func (l L2Squared) Distance(b []float32) (float32, error) {
-	if len(l.a) != len(b) {
-		return 0, errors.Wrapf(ErrVectorLength, "%d vs %d",
-			len(l.a), len(b))
-	}
-
-	return l2SquaredImpl(l.a, b), nil
+	return L2SquaredProvider{}.SingleDist(l.a, b)
 }
 
 type L2SquaredProvider struct{}
@@ -49,7 +48,7 @@ func (l L2SquaredProvider) SingleDist(a, b []float32) (float32, error) {
 			len(a), len(b))
 	}
 
-	return l2SquaredImpl(a, b), nil
+	return l.Wrap(l2SquaredImpl(a, b)), nil
 }
 
 func (l L2SquaredProvider) Type() string {
@@ -72,5 +71,10 @@ func (l L2SquaredProvider) Step(a, b []float32) float32 {
 }
 
 func (l L2SquaredProvider) Wrap(x float32) float32 {
+	// Finite inputs can still overflow when squared or summed. Distances
+	// above the float32 range tie at its maximum instead of returning +Inf.
+	if x > math.MaxFloat32 {
+		return math.MaxFloat32
+	}
 	return x
 }
