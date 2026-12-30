@@ -64,19 +64,20 @@ func TestNamespaces_SuspendDuringOffloadAbort(t *testing.T) {
 	ns1, _, user1Key, _ := twoNamespaces(t)
 
 	const (
-		class  = "SuspendOffload"
-		tenant = "offloaded"
+		class        = "SuspendOffload"
+		tenant       = "offloaded"
+		frozenTenant = "frozen"
 	)
 	setupMTClassInNs1(t, ns1, class, user1Key)
 	qualified := ns1 + ":" + class
 
 	require.NoError(t, addTenantsAuth(t, qualified, []*models.Tenant{
 		{Name: tenant, ActivityStatus: models.TenantActivityStatusHOT},
+		{Name: frozenTenant, ActivityStatus: models.TenantActivityStatusHOT},
 	}, adminKey))
-	requireShardsEventually(t, qualified, tenant)
+	requireShardsEventually(t, qualified, tenant, frozenTenant)
 
-	// Uploading an empty shard directory is a no-op that reports success, so the
-	// tenant needs an object for the freeze to reach MinIO at all.
+	// A new shard already has files to upload. The object adds data to them.
 	_, err := helper.CreateObjectWithResponseAuth(t, &models.Object{
 		Class:      class,
 		Tenant:     tenant,
@@ -84,14 +85,22 @@ func TestNamespaces_SuspendDuringOffloadAbort(t *testing.T) {
 	}, user1Key)
 	require.NoError(t, err)
 
+	// The first freeze request a node serves also lists the offload bucket, which
+	// waits out OFFLOAD_TIMEOUT when MinIO is paused. The node lists it only once, so
+	// this freeze leaves the upload below as the only wait.
+	require.NoError(t, updateTenantsAuth(t, qualified, []*models.Tenant{
+		{Name: frozenTenant, ActivityStatus: models.TenantActivityStatusFROZEN},
+	}, adminKey))
+	waitForTenantStatus(t, qualified, frozenTenant, models.TenantActivityStatusFROZEN, adminKey)
+
 	// Paused rather than stopped: MinIO is shared with backup-s3 and export, and a
 	// stop would delete it for the rest of the package.
 	require.NoError(t, sharedCompose.PauseMinIO(ctx))
 	t.Cleanup(func() { require.NoError(t, sharedCompose.UnpauseMinIO(ctx)) })
 
 	// The freeze goes in while the namespace is still active, since a suspended one
-	// refuses the status change outright. Its call blocks for as long as the doomed
-	// upload runs, so it cannot be what issues the suspend.
+	// refuses the status change outright. Its call can block for as long as the
+	// doomed upload runs, so it cannot be what issues the suspend.
 	freezeReturned := make(chan error, 1)
 	go func() {
 		freezeReturned <- updateTenantsAuth(t, qualified, []*models.Tenant{
@@ -116,9 +125,9 @@ func TestNamespaces_SuspendDuringOffloadAbort(t *testing.T) {
 	// the schema half commits either way. The apply error is where they differ.
 	requireNoApplyFailure(t, "TYPE_TENANT_PROCESS", qualified)
 
-	// Waiting on the freeze call says its apply finished rather than still holding
-	// the apply loop. How the upload this test broke surfaces to the caller is the
-	// freeze's own contract, so the value is not asserted here.
+	// Receiving here only makes the test wait for the freeze goroutine to finish.
+	// Whether the broken upload surfaces to the caller depends on the tenant's home
+	// node and is the freeze's own contract, so the value is not asserted here.
 	<-freezeReturned
 
 	// A tenant the report put back to HOT has to be usable again once the namespace
