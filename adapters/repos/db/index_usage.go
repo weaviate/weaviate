@@ -204,6 +204,11 @@ func (i *Index) usageForCollection(ctx context.Context, shardReadSem *semaphore.
 // *ShardUsage with a nil error means the shard should be skipped (transitional states like
 // FREEZING/OFFLOADING). Safe to call concurrently for distinct shards.
 func (i *Index) usageForShard(ctx context.Context, shardName string, exactObjectCount bool, activeVectorConfigs map[string]models.VectorConfig, vectorConfigsFingerprint string) (*types.ShardUsage, error) {
+	// initShard never opens such a shard, and saving its usage could write outside the index.
+	if checkShardName(shardName) != nil {
+		return nil, nil
+	}
+
 	i.shardCreateLocks.RLock(shardName)
 	defer i.shardCreateLocks.RUnlock(shardName)
 

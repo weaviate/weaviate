@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -552,6 +553,7 @@ func (m *Migrator) updateIndexShards(ctx context.Context, idx *Index,
 func (m *Migrator) updateIndexAddMissingProperties(ctx context.Context, idx *Index,
 	incomingClass *models.Class,
 ) error {
+	ec := errorcompounder.New()
 	for _, prop := range incomingClass.Properties {
 		// Returning an error in idx.ForEachShard stops the range.
 		// So if one shard is missing the property bucket, we know
@@ -566,12 +568,10 @@ func (m *Migrator) updateIndexAddMissingProperties(ctx context.Context, idx *Ind
 			return nil
 		})
 		if errors.Is(err, errMissingProp) {
-			if err := idx.addProperty(ctx, prop); err != nil {
-				return fmt.Errorf("add missing prop %s during update index: %w", prop.Name, err)
-			}
+			ec.AddWrapf(idx.addProperty(ctx, prop), "add missing prop %s during update index", prop.Name)
 		}
 	}
-	return nil
+	return ec.ToError()
 }
 
 // shardHasProperty reports whether prop's value index exists on this shard. Geo
@@ -705,7 +705,20 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 	frozen := make([]string, 0, len(updates))
 	unfreezing := make([]string, 0, len(updates))
 
+	ec := errorcompounder.NewSafe()
 	for _, tenant := range updates {
+		name := tenant.Name
+		if tenant.Status == types.TenantActivityStatusUNFREEZING {
+			// unfreeze explains the form "<tenant>#<node>"
+			if sep := strings.LastIndex(name, "#"); sep >= 0 {
+				name = name[:sep]
+			}
+		}
+		if err := checkDirName("shard", name); err != nil {
+			ec.Add(err)
+			continue
+		}
+
 		switch tenant.Status {
 		case models.TenantActivityStatusHOT:
 			hot = append(hot, tenant.Name)
@@ -721,7 +734,6 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 		}
 	}
 
-	ec := errorcompounder.NewSafe()
 	if len(hot) > 0 {
 		m.logger.WithField("action", "tenants_to_hot").Debug(hot)
 
@@ -1100,6 +1112,9 @@ func (db *DB) allShardsReady() bool {
 // notRebuilt counts the local shards of the class that have no rebuild outcome and are
 // not known to be empty.
 func (db *DB) notRebuilt(className string, rebuild *startupRebuild) (notLoaded, inactive, frozen int, err error) {
+	if checkDirName("class", className) != nil {
+		return 0, 0, 0, nil
+	}
 	db.indexLock.RLock()
 	index := db.indices[indexID(schema.ClassName(className))]
 	db.indexLock.RUnlock()
@@ -1110,7 +1125,8 @@ func (db *DB) notRebuilt(className string, rebuild *startupRebuild) (notLoaded, 
 			return fmt.Errorf("no sharding state for class %s", className)
 		}
 		for name, physical := range state.Physical {
-			if !state.IsLocalShard(name) {
+			// a shard readLocalShards leaves closed is never rebuilt
+			if !state.IsLocalShard(name) || checkShardName(name) != nil {
 				continue
 			}
 			switch physical.ActivityStatus() {

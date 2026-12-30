@@ -307,11 +307,19 @@ func (db *DB) scanStartupProgress(classNames []string) (loaded, total int64) {
 // own activity status agree should be open. A class whose shards none of the
 // loading paths will open must not be counted, or progress never completes.
 func (db *DB) localShardsToLoad(className string) int64 {
-	count, err := db.DesiredOpenLocalShardCount(className)
+	if checkDirName("class", className) != nil {
+		return 0
+	}
+	var count int64
+	err := db.forEachDesiredOpenLocalShard(className, func(name string) {
+		if checkShardName(name) == nil {
+			count++
+		}
+	})
 	if err != nil {
 		return 0
 	}
-	return int64(count)
+	return count
 }
 
 // IndexGetter interface defines the methods that the service uses from db.IndexGetter
@@ -747,6 +755,9 @@ func (db *DB) DropOrphanedClass(className schema.ClassName) (collided bool, err 
 		return collided, err
 	}
 
+	if err := checkDirName("class", className.String()); err != nil {
+		return false, err
+	}
 	// The caller knows the class was ours; only the directory knows the path is.
 	path := filepath.Join(db.config.RootPath, indexID(className))
 	if !hasShardStore(path) {

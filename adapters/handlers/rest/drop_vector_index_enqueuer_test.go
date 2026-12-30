@@ -408,9 +408,11 @@ func TestActiveShardOwnership_FiltersByTenantStatus(t *testing.T) {
 			"active": {Status: models.TenantActivityStatusACTIVE, BelongsToNodes: []string{"n2"}},
 			"cold":   {Status: models.TenantActivityStatusCOLD, BelongsToNodes: []string{"n1"}},
 			"frozen": {Status: "FROZEN", BelongsToNodes: []string{"n2"}},
+			"../x":   {Status: models.TenantActivityStatusHOT, BelongsToNodes: []string{"n1"}},
+			"x.y":    {Status: models.TenantActivityStatusHOT, BelongsToNodes: []string{"n1"}},
 		})
 		require.Equal(t, map[string][]string{"n1": {"hot"}, "n2": {"active"}}, activeShardOwnership(state),
-			"COLD/FROZEN tenants must be excluded")
+			"COLD/FROZEN tenants and a tenant no node opens must be excluded")
 	})
 
 	t.Run("non-multi-tenant returns all shards regardless of status", func(t *testing.T) {

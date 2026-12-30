@@ -102,7 +102,12 @@ func (db *DB) Backupable(ctx context.Context, classes []string) error {
 		var firstName string
 		var firstErr error
 		for _, shardName := range shards {
-			if err := idx.refuseIfReindexInFlight(shardName, gate); err != nil {
+			// A restore refuses a class that holds such a name.
+			err := checkShardName(shardName)
+			if err == nil {
+				err = idx.refuseIfReindexInFlight(shardName, gate)
+			}
+			if err != nil {
 				blocked[shardName] = struct{}{}
 				// Keep the smallest name so "first" matches the sorted list below.
 				if firstErr == nil || shardName < firstName {

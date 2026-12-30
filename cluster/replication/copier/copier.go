@@ -103,6 +103,11 @@ func (c *Copier) localShardName(srcShard, override string) string {
 // CopyReplicaFilesToLocalShard copies into localShardOverride when set; SELF_RECOVERY stages "<shard>.recovering/" so a crash can't leave a half-written live dir.
 func (c *Copier) CopyReplicaFilesToLocalShard(ctx context.Context, opID strfmt.UUID, srcNodeId, collectionName, shardName, localShardOverride string, schemaVersion uint64) error {
 	localShard := c.localShardName(shardName, localShardOverride)
+	// prepareLocalFolder deletes files under these names, and a stored one may
+	// never have been validated.
+	if err := checkPathElements(collectionName, localShard); err != nil {
+		return fmt.Errorf("copy shard %q of collection %q: %w", shardName, collectionName, err)
+	}
 	sourceNodeAddress := c.nodeSelector.NodeAddress(srcNodeId)
 
 	sourceNodeGRPCPort, err := c.nodeSelector.NodeGRPCPort(srcNodeId)
@@ -221,6 +226,15 @@ func (c *Copier) CopyReplicaFilesToLocalShard(ctx context.Context, opID strfmt.U
 			"the migration records copied from %s stay set aside: %s", srcNodeId, refusal)
 	}
 
+	return nil
+}
+
+func checkPathElements(names ...string) error {
+	for _, name := range names {
+		if !diskio.IsPathElement(name) {
+			return fmt.Errorf("%q is not a single path element", name)
+		}
+	}
 	return nil
 }
 
@@ -483,6 +497,9 @@ func (c *Copier) DropLocalShard(ctx context.Context, collectionName, shardName s
 
 // PromoteRecoveryFolder renames "<shard>.recovering/" to "<shard>/"; both existing fails rather than discard the copy.
 func (c *Copier) PromoteRecoveryFolder(collectionName, shardName string) error {
+	if err := checkPathElements(collectionName, shardName); err != nil {
+		return fmt.Errorf("promote recovery folder: %w", err)
+	}
 	recoveryPath := c.shardPath(collectionName, api.RecoveryFolderName(shardName))
 	livePath := c.shardPath(collectionName, shardName)
 

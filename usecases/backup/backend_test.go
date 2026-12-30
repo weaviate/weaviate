@@ -1345,6 +1345,29 @@ func TestRestoreClassDir_OnlyAdoptsIndexDir(t *testing.T) {
 	}
 }
 
+// A restore command an older leader appended is replayed on each start until a
+// snapshot covers it.
+func TestRestoreClassDir_InvalidClassName(t *testing.T) {
+	parent := t.TempDir()
+	data := filepath.Join(parent, "data")
+	files := []string{
+		filepath.Join(parent, "victim", "f"),
+		filepath.Join(data, "victim", "f"),
+		filepath.Join(data, TempDirectory, "Movies", "movies", "f"),
+	}
+	for _, f := range files {
+		require.NoError(t, os.MkdirAll(filepath.Dir(f), 0o755))
+		require.NoError(t, os.WriteFile(f, []byte("x"), 0o644))
+	}
+
+	// "." names the staging directory itself, which a restore would delete whole.
+	require.ErrorContains(t, RestoreClassDir(data)("."), "invalid class name")
+
+	for _, f := range files {
+		require.FileExists(t, f)
+	}
+}
+
 // incrementalTestEnv provides shared infrastructure for incremental backup round-trip tests.
 // It holds an in-memory chunk store (mock backend) and helpers for running production
 // processShard (backup) and writeTempFiles (restore) code paths.

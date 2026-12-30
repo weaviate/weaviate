@@ -138,6 +138,20 @@ func TestDB_scanStartupProgress(t *testing.T) {
 			wantTotal:  1,
 		},
 		{
+			name:    "a shard with an invalid name is never opened, so it does not count",
+			classes: []*models.Class{{Class: "Alpha"}},
+			states: map[string]*sharding.State{
+				"Alpha": stateWith(
+					sharding.Physical{Name: "s1", BelongsToNodes: []string{localNode}},
+					sharding.Physical{Name: "../s2", BelongsToNodes: []string{localNode}},
+					sharding.Physical{Name: "s1.recovering", BelongsToNodes: []string{localNode}},
+				),
+			},
+			storeShards: func(db *DB) { db.startupShards.eager.Add(1) },
+			wantLoaded:  1,
+			wantTotal:   1,
+		},
+		{
 			// The counters are monotonic but total is recomputed from the live
 			// schema, so a class dropped mid-load leaves lazy above what the
 			// schema still accounts for.

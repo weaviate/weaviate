@@ -56,6 +56,7 @@ import (
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/concurrency"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
+	"github.com/weaviate/weaviate/entities/diskio"
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -458,6 +459,14 @@ func NewIndex(
 	asyncIndexingEnabled bool,
 	tenantsManager schemaUC.TenantsActivityManager,
 ) (*Index, error) {
+	if err := checkDirName("class", cfg.ClassName.String()); err != nil {
+		return nil, fmt.Errorf("create new index: %w", err)
+	}
+	if err := checkPropertyNames(class.Properties...); err != nil {
+		logger.WithField("action", "create_index").WithField("class", class.Class).
+			Errorf("building no index for a property: %v", err)
+	}
+
 	err := tokenizer.AddCustomDict(class.Class, invertedIndexConfig.TokenizerUserDict)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to create new index")
@@ -633,6 +642,7 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 			withDirs = append(withDirs, shard.name)
 		}
 	}
+	withDirs = i.withoutInvalidShardNames(withDirs)
 	i.rebuildShardsBeforeLoad(ctx, class, withDirs)
 
 	hotShardNames := make([]string, 0, len(localShards))
@@ -641,7 +651,7 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 	eg.SetLimit(_NUMCPU)
 
 	for _, shard := range localShards {
-		if shard.activityStatus != models.TenantActivityStatusHOT {
+		if shard.activityStatus != models.TenantActivityStatusHOT || checkShardName(shard.name) != nil {
 			continue
 		}
 		shardName := shard.name
@@ -948,6 +958,28 @@ func (i *Index) loadLocalShardIfActive(shardName string) (monitoring.WarmupOutco
 	return monitoring.WarmupLoaded, nil
 }
 
+// withoutInvalidShardNames leaves out the shards initShard would refuse, so that
+// one of them does not stop the class's other shards from opening.
+func (i *Index) withoutInvalidShardNames(names []string) []string {
+	var refused int
+	var example error
+	kept := slices.DeleteFunc(names, func(name string) bool {
+		err := checkShardName(name)
+		if err != nil {
+			refused++
+			example = err
+		}
+		return err != nil
+	})
+	if refused > 0 {
+		i.logger.WithField("action", "open_shards").WithField("class", i.Config.ClassName.String()).
+			Errorf("leaving %d shard(s) closed, for example: %v. Delete such a tenant to clear this. "+
+				"A collection without tenants has to be deleted, and until then its searches, "+
+				"batch deletes and object TTL fail", refused, example)
+	}
+	return kept
+}
+
 // recoverShardFromPeerIfNeeded installs a load-blocking RecoveringShard when the live dir is missing at startup; true = skip normal init.
 func (i *Index) recoverShardFromPeerIfNeeded(ctx context.Context, class *models.Class,
 	shardName string, promMetrics *monitoring.PrometheusMetrics,
@@ -1071,12 +1103,46 @@ func (i *Index) shouldRecoverShardFromPeer(ctx context.Context, shardName string
 }
 
 // checkShardName refuses a name no shard can have. A request from another node
-// can carry any name, and the name becomes a directory inside the index.
+// can carry any name, and the name becomes a directory inside the index. It also
+// refuses "<shard>.recovering", which checkDirName accepts. No shard it refuses is
+// opened, but deleting one needs only checkDirName, so a stored one can be removed.
 func checkShardName(shardName string) error {
 	if err := schema.ValidateTenantName(shardName); err != nil {
 		return fmt.Errorf("invalid shard name %q: %w", shardName, err)
 	}
 	return nil
+}
+
+// checkDirName refuses a class, shard or property name that would lead out of the
+// directory it is joined to. The leader refuses such a name in a new command, but
+// a snapshot or an entry an older leader appended can still hold one.
+func checkDirName(kind, name string) error {
+	if !diskio.IsPathElement(name) {
+		return fmt.Errorf("invalid %s name %q: not a single path element", kind, name)
+	}
+	return nil
+}
+
+func checkPropertyNames(props ...*models.Property) error {
+	for _, prop := range props {
+		if err := checkDirName("property", prop.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// withoutInvalidPropertyNames returns class without the properties whose name
+// checkDirName refuses. No index is built for such a property, so objects that
+// carry it are stored without indexing it.
+func withoutInvalidPropertyNames(class *models.Class) *models.Class {
+	invalid := func(prop *models.Property) bool { return !diskio.IsPathElement(prop.Name) }
+	if class == nil || !slices.ContainsFunc(class.Properties, invalid) {
+		return class
+	}
+	valid := *class
+	valid.Properties = slices.DeleteFunc(slices.Clone(class.Properties), invalid)
+	return &valid
 }
 
 // ensureShardDir: a missing folder at startup then always means a wipe.
@@ -1374,6 +1440,16 @@ func (i *Index) pinLoadedShard(name string, shard ShardLike) (release func(), ok
 }
 
 func (i *Index) addProperty(ctx context.Context, props ...*models.Property) error {
+	ec := errorcompounder.New()
+	valid := make([]*models.Property, 0, len(props))
+	for _, prop := range props {
+		if err := checkPropertyNames(prop); err != nil {
+			ec.AddWrapf(err, "extend index %s", i.ID())
+			continue
+		}
+		valid = append(valid, prop)
+	}
+
 	eg := enterrors.NewErrorGroupWrapper(i.logger)
 	eg.SetLimit(_NUMCPU)
 
@@ -1393,17 +1469,21 @@ func (i *Index) addProperty(ctx context.Context, props ...*models.Property) erro
 			return nil
 		}
 		releases = append(releases, release)
-		shard.initPropertyBuckets(ctx, eg, false, props...)
+		shard.initPropertyBuckets(ctx, eg, false, valid...)
 		return nil
 	})
 
 	if err := eg.Wait(); err != nil {
-		return errors.Wrapf(err, "extend idx '%s' with properties '%v'", i.ID(), props)
+		ec.AddWrapf(err, "extend idx '%s' with properties '%v'", i.ID(), valid)
 	}
-	return nil
+	return ec.ToError()
 }
 
 func (i *Index) updateProperty(ctx context.Context, property *models.Property) error {
+	if err := checkPropertyNames(property); err != nil {
+		return fmt.Errorf("update index %s: %w", i.ID(), err)
+	}
+
 	eg := enterrors.NewErrorGroupWrapper(i.logger)
 	eg.SetLimit(_NUMCPU)
 
@@ -2983,7 +3063,7 @@ func (i *Index) objectSearch(ctx context.Context, limit int, filters *filters.Lo
 			return nil, nil, fmt.Errorf("class %s not found in schema", i.Config.ClassName)
 		}
 
-		propHash := cl.Properties
+		propHash := withoutInvalidPropertyNames(cl).Properties
 		// Get keys of hash
 		for _, v := range propHash {
 			if inverted.PropertyHasSearchableIndex(i.getSchema.ReadOnlyClass(i.Config.ClassName.String()), v.Name) {
@@ -4471,7 +4551,10 @@ func (i *Index) dropShards(names []string) error {
 	)
 
 	for _, name := range names {
-		name := name
+		if err := checkDirName("shard", name); err != nil {
+			ec.Add(err)
+			continue
+		}
 		eg.Go(func() error {
 			i.backupLock.RLock(name)
 			defer i.backupLock.RUnlock(name)

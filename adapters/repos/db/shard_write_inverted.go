@@ -90,7 +90,7 @@ func (s *Shard) analyzeObjectCommon(object *storobj.Object, c *models.Class) (ma
 }
 
 func (s *Shard) AnalyzeObject(object *storobj.Object) ([]inverted.Property, []inverted.NilProperty, []inverted.NestedProperty, error) {
-	c := s.index.getSchema.ReadOnlyClass(object.Class().String())
+	c := withoutInvalidPropertyNames(s.index.getSchema.ReadOnlyClass(object.Class().String()))
 	if c == nil {
 		return nil, nil, nil, fmt.Errorf("could not find class %s in schema", object.Class().String())
 	}

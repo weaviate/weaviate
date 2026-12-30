@@ -413,6 +413,9 @@ func droppedTargetsIn(class *models.Class, targets []string) []string {
 func activeShardOwnership(state *sharding.State) map[string][]string {
 	result := make(map[string][]string)
 	for shardName, shard := range state.Physical {
+		if entschema.ValidateTenantName(shardName) != nil {
+			continue // no node opens it, so its unit would fail every round
+		}
 		if state.PartitioningEnabled {
 			switch entschema.ActivityStatus(shard.Status) {
 			case models.TenantActivityStatusHOT, models.TenantActivityStatusACTIVE:
