@@ -204,6 +204,44 @@ func TestShardFindUUIDs(t *testing.T) {
 	}
 }
 
+// TestShardFindUUIDsRefusesIncompleteFilter pins that a filter missing a part the
+// searcher reads fails the call instead of panicking, which would end the process.
+func TestShardFindUUIDsRefusesIncompleteFilter(t *testing.T) {
+	ctx := context.Background()
+	class := textNameClass("FindUUIDsIncompleteFilterTest")
+	shard, _ := testShardWithSettings(t, ctx, class, hnsw.UserConfig{Distance: common.DefaultDistanceMetric}, false, false)
+	putNamedObject(t, ctx, shard, class, "match")
+
+	complete := *nameEquals(class, "match").Root
+	noPath := filters.Clause{Operator: filters.OperatorEqual, Value: complete.Value}
+	noValue := filters.Clause{Operator: filters.OperatorEqual, On: complete.On}
+
+	cases := []struct {
+		name    string
+		filter  *filters.LocalFilter
+		wantErr string
+	}{
+		{name: "no filter", wantErr: "filter has no root clause"},
+		{name: "no root clause", filter: &filters.LocalFilter{}, wantErr: "filter has no root clause"},
+		{name: "clause without a path", filter: &filters.LocalFilter{Root: &noPath}, wantErr: `"Equal" is missing its path, value or operands`},
+		{name: "clause without a value", filter: &filters.LocalFilter{Root: &noValue}, wantErr: `"Equal" is missing its path, value or operands`},
+		{
+			name: "one operand without a path",
+			filter: &filters.LocalFilter{Root: &filters.Clause{
+				Operator: filters.OperatorOr, Operands: []filters.Clause{complete, noPath},
+			}},
+			wantErr: `"Equal" is missing its path, value or operands`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			uuids, err := shard.FindUUIDs(ctx, tc.filter, 0)
+			require.ErrorContains(t, err, tc.wantErr)
+			require.Nil(t, uuids)
+		})
+	}
+}
+
 // requireSkipWarn asserts the one summary line the unreadable-id branch writes,
 // or its absence when nothing was skipped.
 func requireSkipWarn(t *testing.T, hook *test.Hook, wantSkipped int) {
