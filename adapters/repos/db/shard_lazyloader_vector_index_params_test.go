@@ -49,7 +49,9 @@ func TestLazyLoadShard_ObjectVectorSearchForwardsVectorIndexParams(t *testing.T)
 	m := NewMockVectorIndex(t)
 	m.On("Type").Return(common.IndexType(common.IndexTypeHNSW)).Maybe()
 	m.On("Multivector").Return(false).Maybe()
-	m.On("SearchByVector", mock.Anything, mock.Anything, 10, mock.Anything, mock.Anything).
+	// the shard asks for one hit past the limit, to see whether the limit
+	// falls inside a tie group, so the limit is not pinned here
+	m.On("SearchByVector", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return([]uint64{}, []float32{}, nil).Once()
 	m.On("Shutdown", mock.Anything).Return(nil).Maybe()
 	require.True(t, shard.vectors.Replace("a", m))
