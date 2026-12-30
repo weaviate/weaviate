@@ -44,6 +44,9 @@ func (m *Manager) GetObject(ctx context.Context, principal *models.Principal,
 	m.metrics.GetObjectInc()
 	defer m.metrics.GetObjectDec()
 
+	if err := m.checkExactClass(class); err != nil {
+		return nil, err
+	}
 	res, err := m.getObjectFromRepo(ctx, class, id, additional, replProps, tenant)
 	if err != nil {
 		return nil, err

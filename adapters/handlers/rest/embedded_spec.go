@@ -549,7 +549,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -625,6 +625,12 @@ func init() {
           "404": {
             "description": "Role or group not found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -695,6 +701,12 @@ func init() {
           },
           "404": {
             "description": "Role or group not found."
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
@@ -768,7 +780,7 @@ func init() {
             "description": "The specified group was not found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -811,6 +823,12 @@ func init() {
           },
           "403": {
             "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -869,7 +887,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -928,6 +946,12 @@ func init() {
           "404": {
             "description": "No role found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -970,6 +994,12 @@ func init() {
           },
           "403": {
             "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1047,7 +1077,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1121,6 +1151,12 @@ func init() {
           "404": {
             "description": "The specified role was not found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -1185,7 +1221,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1262,7 +1298,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1336,6 +1372,12 @@ func init() {
           "404": {
             "description": "No role found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -1396,6 +1438,12 @@ func init() {
           },
           "410": {
             "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1474,6 +1522,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -1548,6 +1602,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -1610,7 +1670,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -1688,7 +1748,7 @@ func init() {
             "description": "No roles found for specified user."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -2020,6 +2080,12 @@ func init() {
           },
           "404": {
             "description": "No restore of this backup was started at this backend, bucket and path.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "Invalid request to check backup restoration status.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -3176,7 +3242,7 @@ func init() {
         }
       },
       "put": {
-        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation). Existing live shards are not moved.",
+        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation, replication scale plan). Existing live shards are not moved.",
         "tags": [
           "namespaces"
         ],
@@ -3863,6 +3929,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -4014,6 +4086,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -4078,6 +4156,12 @@ func init() {
           },
           "404": {
             "description": "Object does not exist."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "Invalid data provided. Please check the values in your request (e.g., invalid UUID format).",
@@ -5682,7 +5766,7 @@ func init() {
     },
     "/replication/scale": {
       "get": {
-        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed.",
+        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed. For a collection in a namespace, a higher factor adds replicas only on the namespace's ` + "`" + `home_nodes` + "`" + ` that are live storage nodes, the one with the most free disk first. A lower factor removes replicas on other nodes before replicas on those ` + "`" + `home_nodes` + "`" + `. A factor above the number of ` + "`" + `home_nodes` + "`" + ` is a 400 when it would add replicas to a shard.",
         "produces": [
           "application/json"
         ],
@@ -6910,7 +6994,7 @@ func init() {
         ],
         "responses": {
           "200": {
-            "description": "Successfully retrieved tenants.",
+            "description": "Successfully retrieved tenants. A collection the caller cannot read yields an empty list, whether or not it exists.",
             "schema": {
               "type": "array",
               "items": {
@@ -8657,7 +8741,7 @@ func init() {
           "x-nullable": false
         },
         "dedupeReplicas": {
-          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true (else 422) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
+          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true or runtime config backup_dedupe_enabled (else 422; re-read per request) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
           "type": "boolean",
           "default": false,
           "x-nullable": false
@@ -8691,14 +8775,14 @@ func init() {
           }
         },
         "includeRoles": {
-          "description": "List of RBAC roles to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole RBAC state is captured, including built-in roles and assignments. An empty list or wildcards matching nothing omit the RBAC snapshot; restoring it leaves existing roles untouched. Otherwise, only matching roles are captured. An exact role name that does not exist is rejected. Explicit selectors cannot select built-in roles: exact names are rejected and wildcards exclude them. Selected roles, including built-in roles selected by omission, permit a backup with zero collections. No per-role permission check is applied.",
+          "description": "List of RBAC roles to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole RBAC state is captured, including built-in roles and assignments; this requires permission on all roles (` + "`" + `backups/roles/*` + "`" + `), and the request is refused with 403 otherwise. An empty list or wildcards matching nothing omit the RBAC snapshot, though the backed-up users' built-in role assignments are still carried: restoring such a backup with rolesOptions ` + "`" + `all` + "`" + ` applies those assignments as the whole RBAC state, deleting every existing custom role. When no assignments were carried, the restore leaves existing roles untouched. Send an empty list to back up collections without roles. Otherwise, the matching custom roles are captured. An exact role name that does not exist is rejected. Explicit selectors cannot select built-in roles: exact names are rejected and wildcards exclude them. Selected roles, including built-in roles selected by omission, permit a backup with zero collections. Each named role requires permission on ` + "`" + `backups/roles/\u003cname\u003e` + "`" + `. A wildcard selector expands over every existing custom role and requires one permission that covers everything it could match, whether or not a match exists, or the request is refused with 403: with namespaces enabled, permission on ` + "`" + `ns1:*` + "`" + ` covers ` + "`" + `ns1:*` + "`" + ` and ` + "`" + `ns1:e*` + "`" + `, but permission on ` + "`" + `ns1:editor` + "`" + ` does not cover ` + "`" + `ns1:ed*` + "`" + `. A permission written as a regex, e.g. ` + "`" + `.+` + "`" + `, covers no wildcard selector and no omitted list; use ` + "`" + `*` + "`" + `.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "includeUsers": {
-          "description": "List of dynamic DB users to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole dynamic-user store is captured. An empty list or wildcards matching nothing omit the user snapshot; restoring it leaves existing users untouched. Otherwise, only matching users are captured. An exact user name that does not exist is rejected. Selected users, including those selected by omission, permit a backup with zero collections. No per-user permission check is applied.",
+          "description": "List of dynamic DB users to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole dynamic-user store is captured; this requires permission on all users (` + "`" + `backups/users/*` + "`" + `), and the request is refused with 403 otherwise. An empty list or wildcards matching nothing omit the user snapshot; restoring it leaves existing users untouched. Send an empty list to back up collections without users. Otherwise, the matching users are captured. An exact user name that does not exist is rejected. Selected users, including those selected by omission, permit a backup with zero collections. Each named user requires permission on ` + "`" + `backups/users/\u003cid\u003e` + "`" + `. A wildcard selector expands over every existing user and requires one permission that covers everything it could match, whether or not a match exists, or the request is refused with 403: with namespaces enabled, permission on ` + "`" + `ns1:*` + "`" + ` covers ` + "`" + `ns1:*` + "`" + ` and ` + "`" + `ns1:a*` + "`" + `, but permission on ` + "`" + `ns1:alice` + "`" + ` does not cover ` + "`" + `ns1:al*` + "`" + `. A permission written as a regex, e.g. ` + "`" + `.+` + "`" + `, covers no wildcard selector and no omitted list; use ` + "`" + `*` + "`" + `.",
           "type": "array",
           "items": {
             "type": "string"
@@ -9600,13 +9684,8 @@ func init() {
           "description": "The status of the task.",
           "type": "string"
         },
-        "units": {
-          "description": "Units of the task. Only present for tasks that use unit tracking.",
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/DistributedTaskUnit"
-          },
-          "x-omitempty": true
+        "unitSummary": {
+          "$ref": "#/definitions/DistributedTaskUnitSummary"
         },
         "version": {
           "description": "The version of the task.",
@@ -9614,43 +9693,16 @@ func init() {
         }
       }
     },
-    "DistributedTaskUnit": {
-      "description": "A unit of a distributed task.",
+    "DistributedTaskUnitSummary": {
+      "description": "The task's unit totals.",
       "type": "object",
       "properties": {
-        "error": {
-          "description": "The error message if the unit failed.",
-          "type": "string",
-          "x-omitempty": true
-        },
-        "finishedAt": {
-          "description": "The time when the unit reached a terminal status. Absent while the unit is still running.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
-        },
-        "id": {
-          "description": "The ID of the unit.",
-          "type": "string"
-        },
-        "nodeId": {
-          "description": "The node that owns this unit.",
-          "type": "string"
-        },
-        "progress": {
-          "description": "The progress of the unit (0.0 to 1.0).",
-          "type": "number",
-          "format": "float"
-        },
-        "status": {
-          "description": "The status of the unit.",
-          "type": "string"
-        },
-        "updatedAt": {
-          "description": "The time when the unit was last updated, including its transition to a terminal status. Absent for a unit that has not started yet.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
+        "counts": {
+          "description": "The number of units per unit status.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
         }
       }
     },
@@ -10218,7 +10270,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. A collection or tenant with replication factor N below the list length is placed on the first N entries that are storage nodes.",
+          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. When a single-tenant collection is created, its shards spread over the entries that are storage nodes, starting at the one with the most free disk. Each shard goes on as many of those entries as the collection's replication factor. An unfrozen tenant goes on that many too, the ones with the most free disk. The tenants one request adds spread over every entry that is a storage node, starting at the one with the most free disk.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -10251,7 +10303,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
+          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. The ` + "`" + `home_nodes` + "`" + ` field of ` + "`" + `Namespace` + "`" + ` describes how shards are placed on these nodes. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -10278,7 +10330,7 @@ func init() {
           "x-nullable": true
         },
         "home_nodes": {
-          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
+          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. The ` + "`" + `home_nodes` + "`" + ` field of ` + "`" + `Namespace` + "`" + ` describes how shards are placed on these nodes. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -10717,13 +10769,23 @@ func init() {
           }
         },
         "backups": {
-          "description": "Resources applicable for backup actions.",
+          "description": "Resources applicable for backup actions. At most one of ` + "`" + `collection` + "`" + `, ` + "`" + `user` + "`" + ` and ` + "`" + `role` + "`" + ` may be set; with none set, the permission applies to all collections.",
           "type": "object",
           "properties": {
             "collection": {
-              "description": "A string that specifies which collections this permission applies to. Can be an exact collection name or a regex pattern. The default value ` + "`" + `*` + "`" + ` applies the permission to all collections.",
+              "description": "A string that specifies which collections this permission applies to. Can be an exact collection name or a regex pattern. The default value ` + "`" + `*` + "`" + ` applies the permission to all collections. Cannot be combined with ` + "`" + `user` + "`" + ` or ` + "`" + `role` + "`" + `.",
               "type": "string",
               "default": "*"
+            },
+            "role": {
+              "description": "A string that specifies which custom roles this permission allows to be backed up. Can be an exact role name or a regex pattern; ` + "`" + `*` + "`" + ` applies the permission to all roles. Restoring replaces the whole RBAC store, so a restore that applies roles, with its status and cancellation, requires ` + "`" + `*` + "`" + `. The status, cancellation and listing of a backup require the roles it names; one capturing the whole RBAC state requires ` + "`" + `*` + "`" + `. Cannot be combined with ` + "`" + `collection` + "`" + ` or ` + "`" + `user` + "`" + `.",
+              "type": "string",
+              "x-nullable": true
+            },
+            "user": {
+              "description": "A string that specifies which dynamic users this permission allows to be backed up. Can be an exact user ID or a regex pattern; ` + "`" + `*` + "`" + ` applies the permission to all users. Restoring replaces the whole user store, so a restore that applies users, with its status and cancellation, requires ` + "`" + `*` + "`" + `. The status, cancellation and listing of a backup require the users it names; one capturing the whole store requires ` + "`" + `*` + "`" + `. Cannot be combined with ` + "`" + `collection` + "`" + ` or ` + "`" + `role` + "`" + `.",
+              "type": "string",
+              "x-nullable": true
             }
           }
         },
@@ -11304,6 +11366,11 @@ func init() {
       "description": "The cluster's rebalance plan: the request it was created from, its current state, the per-node drafting status while it is planning, and the node measurements and baseline balance taken by its planning run.",
       "type": "object",
       "properties": {
+        "approveBeforeUnixMs": {
+          "description": "The UNIX timestamp in ms when the approval window of a ` + "`" + `PROPOSED` + "`" + ` plan ends, set by the applied planning run.",
+          "type": "integer",
+          "format": "int64"
+        },
         "baseline": {
           "description": "The measured load of each listed node before any move.",
           "type": "array",
@@ -11366,6 +11433,36 @@ func init() {
             }
           }
         },
+        "estimatedBytes": {
+          "description": "The sum of the estimated bytes of every move in the plan.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "goal": {
+          "description": "The expected load of each listed node after every move of the plan, taken from the applied planning run.",
+          "type": "array",
+          "items": {
+            "description": "One node's expected load.",
+            "type": "object",
+            "properties": {
+              "diskUtilisation": {
+                "description": "The node's used disk bytes divided by its disk usage warning threshold in bytes.",
+                "type": "number",
+                "x-omitempty": false
+              },
+              "node": {
+                "description": "The name of the node.",
+                "type": "string",
+                "x-omitempty": false
+              },
+              "replicaCount": {
+                "description": "The number of shard replicas the node hosts, not counting replicas of FROZEN tenants.",
+                "type": "integer",
+                "x-omitempty": false
+              }
+            }
+          }
+        },
         "id": {
           "description": "The unique identifier (ID) of the rebalance plan.",
           "type": "string"
@@ -11374,6 +11471,52 @@ func init() {
           "description": "The UNIX timestamp in ms when the applied planning run started measuring the nodes. Zero until a planning run completes.",
           "type": "integer",
           "format": "int64"
+        },
+        "moveCount": {
+          "description": "The number of moves in the plan.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "moves": {
+          "description": "The replica moves of the plan. The list is empty unless the plan is ` + "`" + `PROPOSED` + "`" + ` or ` + "`" + `EXPIRED` + "`" + `.",
+          "type": "array",
+          "items": {
+            "description": "One replica move.",
+            "type": "object",
+            "properties": {
+              "collection": {
+                "description": "The name of the collection the shard belongs to.",
+                "type": "string",
+                "x-omitempty": false
+              },
+              "estimatedBytes": {
+                "description": "The estimated number of bytes the move copies.",
+                "type": "integer",
+                "format": "int64",
+                "x-omitempty": false
+              },
+              "id": {
+                "description": "The unique identifier (ID) of the move within the plan.",
+                "type": "string",
+                "x-omitempty": false
+              },
+              "shard": {
+                "description": "The name of the shard whose replica moves.",
+                "type": "string",
+                "x-omitempty": false
+              },
+              "sourceNode": {
+                "description": "The name of the node the replica moves away from.",
+                "type": "string",
+                "x-omitempty": false
+              },
+              "targetNode": {
+                "description": "The name of the node the replica moves to.",
+                "type": "string",
+                "x-omitempty": false
+              }
+            }
+          }
         },
         "nodes": {
           "description": "The resource measurement of each listed node, taken by the applied planning run.",
@@ -11423,6 +11566,10 @@ func init() {
             }
           }
         },
+        "planHash": {
+          "description": "The hash of the plan, set by the applied planning run.",
+          "type": "string"
+        },
         "reason": {
           "description": "A human-readable explanation of the planning outcome, e.g. why planning failed.",
           "type": "string"
@@ -11435,11 +11582,12 @@ func init() {
           }
         },
         "state": {
-          "description": "The current state of the rebalance plan. A plan starts in ` + "`" + `PLANNING` + "`" + `. A planning run ends it ` + "`" + `NOT_NEEDED` + "`" + `, ` + "`" + `PROPOSED` + "`" + `, ` + "`" + `NO_ACCEPTABLE_PLAN` + "`" + ` or ` + "`" + `PLANNING_FAILED` + "`" + `, and a stop ends it ` + "`" + `STOPPED` + "`" + `.",
+          "description": "The current state of the rebalance plan. A plan starts in ` + "`" + `PLANNING` + "`" + `. A planning run ends it ` + "`" + `NOT_NEEDED` + "`" + `, ` + "`" + `PROPOSED` + "`" + `, ` + "`" + `NO_ACCEPTABLE_PLAN` + "`" + ` or ` + "`" + `PLANNING_FAILED` + "`" + `, and a stop ends it ` + "`" + `STOPPED` + "`" + `. A ` + "`" + `PROPOSED` + "`" + ` plan is reported as ` + "`" + `EXPIRED` + "`" + ` once the time reaches ` + "`" + `approveBeforeUnixMs` + "`" + `, when its approval window has passed. ` + "`" + `EXPIRED` + "`" + ` is never stored.",
           "type": "string",
           "enum": [
             "PLANNING",
             "PROPOSED",
+            "EXPIRED",
             "NOT_NEEDED",
             "NO_ACCEPTABLE_PLAN",
             "PLANNING_FAILED",
@@ -11847,7 +11995,7 @@ func init() {
           "type": "string"
         },
         "rolesOptions": {
-          "description": "How roles should be restored",
+          "description": "How roles should be restored. ` + "`" + `all` + "`" + ` replaces the whole RBAC store with the backup's RBAC snapshot and requires the ` + "`" + `backups/roles/*` + "`" + ` permission; ` + "`" + `noRestore` + "`" + ` leaves existing roles untouched.",
           "type": "string",
           "default": "noRestore",
           "enum": [
@@ -11856,7 +12004,7 @@ func init() {
           ]
         },
         "usersOptions": {
-          "description": "How users should be restored",
+          "description": "How users should be restored. ` + "`" + `all` + "`" + ` replaces the whole dynamic-user store with the backup's user snapshot and requires the ` + "`" + `backups/users/*` + "`" + ` permission; ` + "`" + `noRestore` + "`" + ` leaves existing users untouched.",
           "type": "string",
           "default": "noRestore",
           "enum": [
@@ -12082,9 +12230,21 @@ func init() {
           "type": "string",
           "x-nullable": true
         },
+        "targetVectorIndexParams": {
+          "description": "Per-target overrides of vectorIndexParams keyed by target vector name, e.g. {\"title\": {\"ef\": 256}}. Unset fields fall back to vectorIndexParams, then to the collection config.",
+          "type": "object",
+          "additionalProperties": {
+            "x-nullable": true,
+            "$ref": "#/definitions/SearchVectorIndexParams"
+          }
+        },
         "tenant": {
           "description": "The tenant to search in a multi-tenant collection.",
           "type": "string"
+        },
+        "vectorIndexParams": {
+          "description": "Per-request vector search tuning. Applies to vector-based searches (near-vector, near-object, near-text, hybrid); rejected on bm25 search.",
+          "$ref": "#/definitions/SearchVectorIndexParams"
         },
         "where": {
           "description": "A conditional filter to limit the objects that are searched.",
@@ -12135,9 +12295,20 @@ func init() {
                 "type": "string"
               }
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search. Required when the collection has more than one named vector.",
+              "description": "The named vector to search. Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "vector": {
               "description": "The query vector for the vector part of the search, used instead of vectorizing ` + "`" + `query` + "`" + `. A non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector. Requires ` + "`" + `alpha` + "`" + ` \u003e 0."
@@ -12175,9 +12346,20 @@ func init() {
               "type": "string",
               "format": "uuid"
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search (the source object's vector for this name anchors the search). Required when the collection has more than one named vector.",
+              "description": "The named vector to search (the source object's vector for this name anchors the search). Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
@@ -12214,25 +12396,33 @@ func init() {
                 "type": "string"
               }
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search. Required when the collection has more than one named vector.",
+              "description": "The named vector to search. Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
       ]
     },
     "SearchNearVectorRequest": {
-      "description": "Request body for the near-vector search endpoint. The caller supplies the query vector and the closest objects are returned. No query is vectorized — collections without a vectorizer module are fully searchable. Extends the shared search fields (` + "`" + `SearchCommon` + "`" + `) with the near-vector-specific ` + "`" + `vector` + "`" + `, ` + "`" + `certainty` + "`" + `, ` + "`" + `distance` + "`" + ` and ` + "`" + `targetVector` + "`" + `.",
+      "description": "Request body for the near-vector search endpoint. The caller supplies the query vector and the closest objects are returned. No query is vectorized — collections without a vectorizer module are fully searchable. Extends the shared search fields (` + "`" + `SearchCommon` + "`" + `) with the near-vector-specific ` + "`" + `vector` + "`" + `, ` + "`" + `vectorPerTarget` + "`" + `, ` + "`" + `certainty` + "`" + `, ` + "`" + `distance` + "`" + `, ` + "`" + `targetVector` + "`" + `, ` + "`" + `targetVectors` + "`" + ` and ` + "`" + `targetCombination` + "`" + `.",
       "allOf": [
         {
           "$ref": "#/definitions/SearchCommon"
         },
         {
           "type": "object",
-          "required": [
-            "vector"
-          ],
           "properties": {
             "certainty": {
               "description": "Minimum normalized certainty of a match. Only for cosine-distance vector indexes. Mutually exclusive with ` + "`" + `distance` + "`" + `.",
@@ -12246,12 +12436,30 @@ func init() {
               "format": "float64",
               "x-nullable": true
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search (the query vector is compared against the vectors stored under this name, and must match their dimensionality). Required when the collection has more than one named vector.",
+              "description": "The named vector to search (the query vector is compared against the vectors stored under this name, and must match their dimensionality). Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
             },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "vector": {
-              "description": "The query vector, as a non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector."
+              "description": "The query vector, as a non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector. Exactly one of ` + "`" + `vector` + "`" + ` and ` + "`" + `vectorPerTarget` + "`" + ` must be set."
+            },
+            "vectorPerTarget": {
+              "description": "One query vector per target vector, keyed by target vector name, e.g. ` + "`" + `{\"title\": [0.1, 0.2], \"body\": [0.3, 0.4, 0.5]}` + "`" + `. The keys must be exactly the request's target vectors. Each value has the form of ` + "`" + `vector` + "`" + `. Exactly one of ` + "`" + `vector` + "`" + ` and ` + "`" + `vectorPerTarget` + "`" + ` must be set.",
+              "type": "object",
+              "additionalProperties": {
+                "description": "A query vector for the named target, in the form of ` + "`" + `vector` + "`" + `: a non-empty array of numbers (or, for a multi-vector target, an array of such arrays)."
+              }
             }
           }
         }
@@ -12472,6 +12680,58 @@ func init() {
         },
         "lastUpdateTime": {
           "description": "The referenced object's last-update time, as epoch milliseconds.",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
+        }
+      }
+    },
+    "SearchTargetCombination": {
+      "description": "How the per-target results of a multi-target vector search are combined into one ranking.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "description": "The combination method: ` + "`" + `sum` + "`" + `, ` + "`" + `average` + "`" + ` or ` + "`" + `minimum` + "`" + ` of the per-target distances, ` + "`" + `manualWeights` + "`" + ` (weighted sum of the distances) or ` + "`" + `relativeScore` + "`" + ` (weighted sum of the normalized distances). Omitted with several target vectors defaults to ` + "`" + `minimum` + "`" + `.",
+          "type": "string",
+          "enum": [
+            "sum",
+            "average",
+            "minimum",
+            "manualWeights",
+            "relativeScore"
+          ]
+        },
+        "weights": {
+          "description": "The weight of each target vector, keyed by target vector name, e.g. ` + "`" + `{\"title\": 0.7, \"body\": 0.3}` + "`" + `. Required, with one entry per target vector, for ` + "`" + `manualWeights` + "`" + ` and ` + "`" + `relativeScore` + "`" + `; not allowed for the other methods.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "float64"
+          }
+        }
+      }
+    },
+    "SearchVectorIndexParams": {
+      "description": "Per-request tuning of the vector index search.",
+      "type": "object",
+      "properties": {
+        "ef": {
+          "description": "HNSW ef for this request, at least the request's limit. Omitted or 0 uses the collection's vectorIndexConfig; in a hybrid search the vector leg fetches at least QUERY_HYBRID_MAXIMUM_RESULTS candidates. Ignored by other index types. At most HNSW_MAX_SEARCH_EF.",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
+        },
+        "filterStrategy": {
+          "description": "HNSW filter strategy for this request: sweeping, acorn or pathseer. Omitted uses the collection's vectorIndexConfig. Only affects filtered searches.",
+          "type": "string",
+          "enum": [
+            "sweeping",
+            "acorn",
+            "pathseer"
+          ]
+        },
+        "searchProbe": {
+          "description": "HFresh searchProbe for this request, at least the request's limit. Omitted or 0 uses the collection's vectorIndexConfig; in a hybrid search the vector leg fetches at least QUERY_HYBRID_MAXIMUM_RESULTS candidates. Ignored by other index types. At most HFRESH_MAX_SEARCH_PROBE.",
           "type": "integer",
           "format": "int64",
           "x-nullable": true
@@ -13211,7 +13471,7 @@ func init() {
     },
     "CommonIncludeParameterQuery": {
       "type": "string",
-      "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+      "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
       "name": "include",
       "in": "query"
     },
@@ -13857,7 +14117,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -13933,6 +14193,12 @@ func init() {
           "404": {
             "description": "Role or group not found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -14003,6 +14269,12 @@ func init() {
           },
           "404": {
             "description": "Role or group not found."
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
@@ -14076,7 +14348,7 @@ func init() {
             "description": "The specified group was not found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14119,6 +14391,12 @@ func init() {
           },
           "403": {
             "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14177,7 +14455,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14236,6 +14514,12 @@ func init() {
           "404": {
             "description": "No role found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -14278,6 +14562,12 @@ func init() {
           },
           "403": {
             "description": "Forbidden",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14355,7 +14645,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14416,6 +14706,12 @@ func init() {
           },
           "404": {
             "description": "The specified role was not found."
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
@@ -14481,7 +14777,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14558,7 +14854,7 @@ func init() {
             "description": "No role found."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14620,6 +14916,12 @@ func init() {
           "404": {
             "description": "No role found."
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -14680,6 +14982,12 @@ func init() {
           },
           "410": {
             "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "RBAC is disabled on this cluster.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14758,6 +15066,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -14832,6 +15146,12 @@ func init() {
               "$ref": "#/definitions/ErrorResponse"
             }
           },
+          "422": {
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "500": {
             "description": "An error has occurred while trying to fulfill the request. Most likely the ErrorResponse will contain more information about the error.",
             "schema": {
@@ -14894,7 +15214,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -14972,7 +15292,7 @@ func init() {
             "description": "No roles found for specified user."
           },
           "422": {
-            "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
+            "description": "RBAC is disabled on this cluster, or the request contains invalid values.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -15304,6 +15624,12 @@ func init() {
           },
           "404": {
             "description": "No restore of this backup was started at this backend, bucket and path.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
+          "422": {
+            "description": "Invalid request to check backup restoration status.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -16472,7 +16798,7 @@ func init() {
         }
       },
       "put": {
-        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation). Existing live shards are not moved.",
+        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation, replication scale plan). Existing live shards are not moved.",
         "tags": [
           "namespaces"
         ],
@@ -16932,7 +17258,7 @@ func init() {
           },
           {
             "type": "string",
-            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
             "name": "include",
             "in": "query"
           },
@@ -17161,7 +17487,7 @@ func init() {
           },
           {
             "type": "string",
-            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
             "name": "include",
             "in": "query"
           },
@@ -17208,6 +17534,12 @@ func init() {
           },
           "404": {
             "description": "Object not found."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
@@ -17369,6 +17701,12 @@ func init() {
           "404": {
             "description": "Object not found."
           },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
+          },
           "422": {
             "description": "The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.",
             "schema": {
@@ -17439,6 +17777,12 @@ func init() {
           },
           "404": {
             "description": "Object does not exist."
+          },
+          "410": {
+            "description": "Endpoint not available in the current cluster configuration.",
+            "schema": {
+              "$ref": "#/definitions/ErrorResponse"
+            }
           },
           "422": {
             "description": "Invalid data provided. Please check the values in your request (e.g., invalid UUID format).",
@@ -17861,7 +18205,7 @@ func init() {
           },
           {
             "type": "string",
-            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+            "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
             "name": "include",
             "in": "query"
           }
@@ -19088,7 +19432,7 @@ func init() {
     },
     "/replication/scale": {
       "get": {
-        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed.",
+        "description": "Computes and returns a replication scale plan for a given collection and desired replication factor. The plan includes, for each shard, a list of nodes to be added and a list of nodes to be removed. For a collection in a namespace, a higher factor adds replicas only on the namespace's ` + "`" + `home_nodes` + "`" + ` that are live storage nodes, the one with the most free disk first. A lower factor removes replicas on other nodes before replicas on those ` + "`" + `home_nodes` + "`" + `. A factor above the number of ` + "`" + `home_nodes` + "`" + ` is a 400 when it would add replicas to a shard.",
         "produces": [
           "application/json"
         ],
@@ -20316,7 +20660,7 @@ func init() {
         ],
         "responses": {
           "200": {
-            "description": "Successfully retrieved tenants.",
+            "description": "Successfully retrieved tenants. A collection the caller cannot read yields an empty list, whether or not it exists.",
             "schema": {
               "type": "array",
               "items": {
@@ -22063,7 +22407,7 @@ func init() {
           "x-nullable": false
         },
         "dedupeReplicas": {
-          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true (else 422) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
+          "description": "If true, shards of replicated collections proven in sync by async-replication checkpoints are archived by one replica instead of all, and restore copies them back to every replica; other shards are archived by every replica. Requires async replication, BACKUP_DEDUPE_ENABLED=true or runtime config backup_dedupe_enabled (else 422; re-read per request) and a Weaviate license key (else 403) on every node. Such backups restore only on versions that support this option; restoring needs no license.",
           "type": "boolean",
           "default": false,
           "x-nullable": false
@@ -22097,14 +22441,14 @@ func init() {
           }
         },
         "includeRoles": {
-          "description": "List of RBAC roles to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole RBAC state is captured, including built-in roles and assignments. An empty list or wildcards matching nothing omit the RBAC snapshot; restoring it leaves existing roles untouched. Otherwise, only matching roles are captured. An exact role name that does not exist is rejected. Explicit selectors cannot select built-in roles: exact names are rejected and wildcards exclude them. Selected roles, including built-in roles selected by omission, permit a backup with zero collections. No per-role permission check is applied.",
+          "description": "List of RBAC roles to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole RBAC state is captured, including built-in roles and assignments; this requires permission on all roles (` + "`" + `backups/roles/*` + "`" + `), and the request is refused with 403 otherwise. An empty list or wildcards matching nothing omit the RBAC snapshot, though the backed-up users' built-in role assignments are still carried: restoring such a backup with rolesOptions ` + "`" + `all` + "`" + ` applies those assignments as the whole RBAC state, deleting every existing custom role. When no assignments were carried, the restore leaves existing roles untouched. Send an empty list to back up collections without roles. Otherwise, the matching custom roles are captured. An exact role name that does not exist is rejected. Explicit selectors cannot select built-in roles: exact names are rejected and wildcards exclude them. Selected roles, including built-in roles selected by omission, permit a backup with zero collections. Each named role requires permission on ` + "`" + `backups/roles/\u003cname\u003e` + "`" + `. A wildcard selector expands over every existing custom role and requires one permission that covers everything it could match, whether or not a match exists, or the request is refused with 403: with namespaces enabled, permission on ` + "`" + `ns1:*` + "`" + ` covers ` + "`" + `ns1:*` + "`" + ` and ` + "`" + `ns1:e*` + "`" + `, but permission on ` + "`" + `ns1:editor` + "`" + ` does not cover ` + "`" + `ns1:ed*` + "`" + `. A permission written as a regex, e.g. ` + "`" + `.+` + "`" + `, covers no wildcard selector and no omitted list; use ` + "`" + `*` + "`" + `.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "includeUsers": {
-          "description": "List of dynamic DB users to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole dynamic-user store is captured. An empty list or wildcards matching nothing omit the user snapshot; restoring it leaves existing users untouched. Otherwise, only matching users are captured. An exact user name that does not exist is rejected. Selected users, including those selected by omission, permit a backup with zero collections. No per-user permission check is applied.",
+          "description": "List of dynamic DB users to include in the backup. Permits ` + "`" + `*` + "`" + ` and ` + "`" + `?` + "`" + ` wildcards, e.g. ` + "`" + `*` + "`" + ` or ` + "`" + `prefix*` + "`" + `. When omitted or null, the whole dynamic-user store is captured; this requires permission on all users (` + "`" + `backups/users/*` + "`" + `), and the request is refused with 403 otherwise. An empty list or wildcards matching nothing omit the user snapshot; restoring it leaves existing users untouched. Send an empty list to back up collections without users. Otherwise, the matching users are captured. An exact user name that does not exist is rejected. Selected users, including those selected by omission, permit a backup with zero collections. Each named user requires permission on ` + "`" + `backups/users/\u003cid\u003e` + "`" + `. A wildcard selector expands over every existing user and requires one permission that covers everything it could match, whether or not a match exists, or the request is refused with 403: with namespaces enabled, permission on ` + "`" + `ns1:*` + "`" + ` covers ` + "`" + `ns1:*` + "`" + ` and ` + "`" + `ns1:a*` + "`" + `, but permission on ` + "`" + `ns1:alice` + "`" + ` does not cover ` + "`" + `ns1:al*` + "`" + `. A permission written as a regex, e.g. ` + "`" + `.+` + "`" + `, covers no wildcard selector and no omitted list; use ` + "`" + `*` + "`" + `.",
           "type": "array",
           "items": {
             "type": "string"
@@ -23117,13 +23461,8 @@ func init() {
           "description": "The status of the task.",
           "type": "string"
         },
-        "units": {
-          "description": "Units of the task. Only present for tasks that use unit tracking.",
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/DistributedTaskUnit"
-          },
-          "x-omitempty": true
+        "unitSummary": {
+          "$ref": "#/definitions/DistributedTaskUnitSummary"
         },
         "version": {
           "description": "The version of the task.",
@@ -23131,43 +23470,16 @@ func init() {
         }
       }
     },
-    "DistributedTaskUnit": {
-      "description": "A unit of a distributed task.",
+    "DistributedTaskUnitSummary": {
+      "description": "The task's unit totals.",
       "type": "object",
       "properties": {
-        "error": {
-          "description": "The error message if the unit failed.",
-          "type": "string",
-          "x-omitempty": true
-        },
-        "finishedAt": {
-          "description": "The time when the unit reached a terminal status. Absent while the unit is still running.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
-        },
-        "id": {
-          "description": "The ID of the unit.",
-          "type": "string"
-        },
-        "nodeId": {
-          "description": "The node that owns this unit.",
-          "type": "string"
-        },
-        "progress": {
-          "description": "The progress of the unit (0.0 to 1.0).",
-          "type": "number",
-          "format": "float"
-        },
-        "status": {
-          "description": "The status of the unit.",
-          "type": "string"
-        },
-        "updatedAt": {
-          "description": "The time when the unit was last updated, including its transition to a terminal status. Absent for a unit that has not started yet.",
-          "type": "string",
-          "format": "date-time",
-          "x-nullable": true
+        "counts": {
+          "description": "The number of units per unit status.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
         }
       }
     },
@@ -23771,7 +24083,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. A collection or tenant with replication factor N below the list length is placed on the first N entries that are storage nodes.",
+          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. When a single-tenant collection is created, its shards spread over the entries that are storage nodes, starting at the one with the most free disk. Each shard goes on as many of those entries as the collection's replication factor. An unfrozen tenant goes on that many too, the ones with the most free disk. The tenants one request adds spread over every entry that is a storage node, starting at the one with the most free disk.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -23804,7 +24116,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
+          "description": "Optional cluster nodes to place this namespace's shards on. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them. When this and ` + "`" + `home_node` + "`" + ` are both omitted or empty, the cluster picks ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` nodes, or every storage node when there are fewer. It refuses that create when ` + "`" + `REPLICATION_MAXIMUM_FACTOR` + "`" + ` is unset or 0 or below, or when there are fewer storage nodes than ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + `. The ` + "`" + `home_nodes` + "`" + ` field of ` + "`" + `Namespace` + "`" + ` describes how shards are placed on these nodes. Until every node runs this release, send only home_node: older nodes ignore home_nodes on create and pick a home node themselves.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -23831,7 +24143,7 @@ func init() {
           "x-nullable": true
         },
         "home_nodes": {
-          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. List order decides placement. A collection or tenant with replication factor N goes on the first N entries that are storage nodes, so the first of those receives every factor-1 placement. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
+          "description": "Cluster nodes to place this namespace's shards on. The list replaces the namespace's home nodes for placements made after the update, and existing shards stay on their nodes. Entries must be distinct current storage candidates, at least ` + "`" + `REPLICATION_MINIMUM_FACTOR` + "`" + ` of them, and at least the largest replication factor among the namespace's collections. Unlike on create, an empty list does not auto-pick, so a body with neither this nor ` + "`" + `home_node` + "`" + ` is a 422. The ` + "`" + `home_nodes` + "`" + ` field of ` + "`" + `Namespace` + "`" + ` describes how shards are placed on these nodes. Until every node runs this release, send only home_node: older nodes refuse an update without it.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -24287,13 +24599,23 @@ func init() {
           }
         },
         "backups": {
-          "description": "Resources applicable for backup actions.",
+          "description": "Resources applicable for backup actions. At most one of ` + "`" + `collection` + "`" + `, ` + "`" + `user` + "`" + ` and ` + "`" + `role` + "`" + ` may be set; with none set, the permission applies to all collections.",
           "type": "object",
           "properties": {
             "collection": {
-              "description": "A string that specifies which collections this permission applies to. Can be an exact collection name or a regex pattern. The default value ` + "`" + `*` + "`" + ` applies the permission to all collections.",
+              "description": "A string that specifies which collections this permission applies to. Can be an exact collection name or a regex pattern. The default value ` + "`" + `*` + "`" + ` applies the permission to all collections. Cannot be combined with ` + "`" + `user` + "`" + ` or ` + "`" + `role` + "`" + `.",
               "type": "string",
               "default": "*"
+            },
+            "role": {
+              "description": "A string that specifies which custom roles this permission allows to be backed up. Can be an exact role name or a regex pattern; ` + "`" + `*` + "`" + ` applies the permission to all roles. Restoring replaces the whole RBAC store, so a restore that applies roles, with its status and cancellation, requires ` + "`" + `*` + "`" + `. The status, cancellation and listing of a backup require the roles it names; one capturing the whole RBAC state requires ` + "`" + `*` + "`" + `. Cannot be combined with ` + "`" + `collection` + "`" + ` or ` + "`" + `user` + "`" + `.",
+              "type": "string",
+              "x-nullable": true
+            },
+            "user": {
+              "description": "A string that specifies which dynamic users this permission allows to be backed up. Can be an exact user ID or a regex pattern; ` + "`" + `*` + "`" + ` applies the permission to all users. Restoring replaces the whole user store, so a restore that applies users, with its status and cancellation, requires ` + "`" + `*` + "`" + `. The status, cancellation and listing of a backup require the users it names; one capturing the whole store requires ` + "`" + `*` + "`" + `. Cannot be combined with ` + "`" + `collection` + "`" + ` or ` + "`" + `role` + "`" + `.",
+              "type": "string",
+              "x-nullable": true
             }
           }
         },
@@ -24457,13 +24779,23 @@ func init() {
       }
     },
     "PermissionBackups": {
-      "description": "Resources applicable for backup actions.",
+      "description": "Resources applicable for backup actions. At most one of ` + "`" + `collection` + "`" + `, ` + "`" + `user` + "`" + ` and ` + "`" + `role` + "`" + ` may be set; with none set, the permission applies to all collections.",
       "type": "object",
       "properties": {
         "collection": {
-          "description": "A string that specifies which collections this permission applies to. Can be an exact collection name or a regex pattern. The default value ` + "`" + `*` + "`" + ` applies the permission to all collections.",
+          "description": "A string that specifies which collections this permission applies to. Can be an exact collection name or a regex pattern. The default value ` + "`" + `*` + "`" + ` applies the permission to all collections. Cannot be combined with ` + "`" + `user` + "`" + ` or ` + "`" + `role` + "`" + `.",
           "type": "string",
           "default": "*"
+        },
+        "role": {
+          "description": "A string that specifies which custom roles this permission allows to be backed up. Can be an exact role name or a regex pattern; ` + "`" + `*` + "`" + ` applies the permission to all roles. Restoring replaces the whole RBAC store, so a restore that applies roles, with its status and cancellation, requires ` + "`" + `*` + "`" + `. The status, cancellation and listing of a backup require the roles it names; one capturing the whole RBAC state requires ` + "`" + `*` + "`" + `. Cannot be combined with ` + "`" + `collection` + "`" + ` or ` + "`" + `user` + "`" + `.",
+          "type": "string",
+          "x-nullable": true
+        },
+        "user": {
+          "description": "A string that specifies which dynamic users this permission allows to be backed up. Can be an exact user ID or a regex pattern; ` + "`" + `*` + "`" + ` applies the permission to all users. Restoring replaces the whole user store, so a restore that applies users, with its status and cancellation, requires ` + "`" + `*` + "`" + `. The status, cancellation and listing of a backup require the users it names; one capturing the whole store requires ` + "`" + `*` + "`" + `. Cannot be combined with ` + "`" + `collection` + "`" + ` or ` + "`" + `role` + "`" + `.",
+          "type": "string",
+          "x-nullable": true
         }
       }
     },
@@ -25042,6 +25374,11 @@ func init() {
       "description": "The cluster's rebalance plan: the request it was created from, its current state, the per-node drafting status while it is planning, and the node measurements and baseline balance taken by its planning run.",
       "type": "object",
       "properties": {
+        "approveBeforeUnixMs": {
+          "description": "The UNIX timestamp in ms when the approval window of a ` + "`" + `PROPOSED` + "`" + ` plan ends, set by the applied planning run.",
+          "type": "integer",
+          "format": "int64"
+        },
         "baseline": {
           "description": "The measured load of each listed node before any move.",
           "type": "array",
@@ -25068,6 +25405,18 @@ func init() {
             "$ref": "#/definitions/ReplicationRebalancePlanDraftingItems0"
           }
         },
+        "estimatedBytes": {
+          "description": "The sum of the estimated bytes of every move in the plan.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "goal": {
+          "description": "The expected load of each listed node after every move of the plan, taken from the applied planning run.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReplicationRebalancePlanGoalItems0"
+          }
+        },
         "id": {
           "description": "The unique identifier (ID) of the rebalance plan.",
           "type": "string"
@@ -25077,12 +25426,28 @@ func init() {
           "type": "integer",
           "format": "int64"
         },
+        "moveCount": {
+          "description": "The number of moves in the plan.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "moves": {
+          "description": "The replica moves of the plan. The list is empty unless the plan is ` + "`" + `PROPOSED` + "`" + ` or ` + "`" + `EXPIRED` + "`" + `.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReplicationRebalancePlanMovesItems0"
+          }
+        },
         "nodes": {
           "description": "The resource measurement of each listed node, taken by the applied planning run.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/ReplicationRebalancePlanNodesItems0"
           }
+        },
+        "planHash": {
+          "description": "The hash of the plan, set by the applied planning run.",
+          "type": "string"
         },
         "reason": {
           "description": "A human-readable explanation of the planning outcome, e.g. why planning failed.",
@@ -25096,11 +25461,12 @@ func init() {
           }
         },
         "state": {
-          "description": "The current state of the rebalance plan. A plan starts in ` + "`" + `PLANNING` + "`" + `. A planning run ends it ` + "`" + `NOT_NEEDED` + "`" + `, ` + "`" + `PROPOSED` + "`" + `, ` + "`" + `NO_ACCEPTABLE_PLAN` + "`" + ` or ` + "`" + `PLANNING_FAILED` + "`" + `, and a stop ends it ` + "`" + `STOPPED` + "`" + `.",
+          "description": "The current state of the rebalance plan. A plan starts in ` + "`" + `PLANNING` + "`" + `. A planning run ends it ` + "`" + `NOT_NEEDED` + "`" + `, ` + "`" + `PROPOSED` + "`" + `, ` + "`" + `NO_ACCEPTABLE_PLAN` + "`" + ` or ` + "`" + `PLANNING_FAILED` + "`" + `, and a stop ends it ` + "`" + `STOPPED` + "`" + `. A ` + "`" + `PROPOSED` + "`" + ` plan is reported as ` + "`" + `EXPIRED` + "`" + ` once the time reaches ` + "`" + `approveBeforeUnixMs` + "`" + `, when its approval window has passed. ` + "`" + `EXPIRED` + "`" + ` is never stored.",
           "type": "string",
           "enum": [
             "PLANNING",
             "PROPOSED",
+            "EXPIRED",
             "NOT_NEEDED",
             "NO_ACCEPTABLE_PLAN",
             "PLANNING_FAILED",
@@ -25158,6 +25524,64 @@ func init() {
             "DRAFTING",
             "FAILED"
           ],
+          "x-omitempty": false
+        }
+      }
+    },
+    "ReplicationRebalancePlanGoalItems0": {
+      "description": "One node's expected load.",
+      "type": "object",
+      "properties": {
+        "diskUtilisation": {
+          "description": "The node's used disk bytes divided by its disk usage warning threshold in bytes.",
+          "type": "number",
+          "x-omitempty": false
+        },
+        "node": {
+          "description": "The name of the node.",
+          "type": "string",
+          "x-omitempty": false
+        },
+        "replicaCount": {
+          "description": "The number of shard replicas the node hosts, not counting replicas of FROZEN tenants.",
+          "type": "integer",
+          "x-omitempty": false
+        }
+      }
+    },
+    "ReplicationRebalancePlanMovesItems0": {
+      "description": "One replica move.",
+      "type": "object",
+      "properties": {
+        "collection": {
+          "description": "The name of the collection the shard belongs to.",
+          "type": "string",
+          "x-omitempty": false
+        },
+        "estimatedBytes": {
+          "description": "The estimated number of bytes the move copies.",
+          "type": "integer",
+          "format": "int64",
+          "x-omitempty": false
+        },
+        "id": {
+          "description": "The unique identifier (ID) of the move within the plan.",
+          "type": "string",
+          "x-omitempty": false
+        },
+        "shard": {
+          "description": "The name of the shard whose replica moves.",
+          "type": "string",
+          "x-omitempty": false
+        },
+        "sourceNode": {
+          "description": "The name of the node the replica moves away from.",
+          "type": "string",
+          "x-omitempty": false
+        },
+        "targetNode": {
+          "description": "The name of the node the replica moves to.",
+          "type": "string",
           "x-omitempty": false
         }
       }
@@ -25597,7 +26021,7 @@ func init() {
           "type": "string"
         },
         "rolesOptions": {
-          "description": "How roles should be restored",
+          "description": "How roles should be restored. ` + "`" + `all` + "`" + ` replaces the whole RBAC store with the backup's RBAC snapshot and requires the ` + "`" + `backups/roles/*` + "`" + ` permission; ` + "`" + `noRestore` + "`" + ` leaves existing roles untouched.",
           "type": "string",
           "default": "noRestore",
           "enum": [
@@ -25606,7 +26030,7 @@ func init() {
           ]
         },
         "usersOptions": {
-          "description": "How users should be restored",
+          "description": "How users should be restored. ` + "`" + `all` + "`" + ` replaces the whole dynamic-user store with the backup's user snapshot and requires the ` + "`" + `backups/users/*` + "`" + ` permission; ` + "`" + `noRestore` + "`" + ` leaves existing users untouched.",
           "type": "string",
           "default": "noRestore",
           "enum": [
@@ -25835,9 +26259,21 @@ func init() {
           "type": "string",
           "x-nullable": true
         },
+        "targetVectorIndexParams": {
+          "description": "Per-target overrides of vectorIndexParams keyed by target vector name, e.g. {\"title\": {\"ef\": 256}}. Unset fields fall back to vectorIndexParams, then to the collection config.",
+          "type": "object",
+          "additionalProperties": {
+            "x-nullable": true,
+            "$ref": "#/definitions/SearchVectorIndexParams"
+          }
+        },
         "tenant": {
           "description": "The tenant to search in a multi-tenant collection.",
           "type": "string"
+        },
+        "vectorIndexParams": {
+          "description": "Per-request vector search tuning. Applies to vector-based searches (near-vector, near-object, near-text, hybrid); rejected on bm25 search.",
+          "$ref": "#/definitions/SearchVectorIndexParams"
         },
         "where": {
           "description": "A conditional filter to limit the objects that are searched.",
@@ -25888,9 +26324,20 @@ func init() {
                 "type": "string"
               }
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search. Required when the collection has more than one named vector.",
+              "description": "The named vector to search. Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             },
             "vector": {
               "description": "The query vector for the vector part of the search, used instead of vectorizing ` + "`" + `query` + "`" + `. A non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector. Requires ` + "`" + `alpha` + "`" + ` \u003e 0."
@@ -25928,9 +26375,20 @@ func init() {
               "type": "string",
               "format": "uuid"
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search (the source object's vector for this name anchors the search). Required when the collection has more than one named vector.",
+              "description": "The named vector to search (the source object's vector for this name anchors the search). Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
@@ -25967,25 +26425,33 @@ func init() {
                 "type": "string"
               }
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search. Required when the collection has more than one named vector.",
+              "description": "The named vector to search. Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
+            },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
       ]
     },
     "SearchNearVectorRequest": {
-      "description": "Request body for the near-vector search endpoint. The caller supplies the query vector and the closest objects are returned. No query is vectorized — collections without a vectorizer module are fully searchable. Extends the shared search fields (` + "`" + `SearchCommon` + "`" + `) with the near-vector-specific ` + "`" + `vector` + "`" + `, ` + "`" + `certainty` + "`" + `, ` + "`" + `distance` + "`" + ` and ` + "`" + `targetVector` + "`" + `.",
+      "description": "Request body for the near-vector search endpoint. The caller supplies the query vector and the closest objects are returned. No query is vectorized — collections without a vectorizer module are fully searchable. Extends the shared search fields (` + "`" + `SearchCommon` + "`" + `) with the near-vector-specific ` + "`" + `vector` + "`" + `, ` + "`" + `vectorPerTarget` + "`" + `, ` + "`" + `certainty` + "`" + `, ` + "`" + `distance` + "`" + `, ` + "`" + `targetVector` + "`" + `, ` + "`" + `targetVectors` + "`" + ` and ` + "`" + `targetCombination` + "`" + `.",
       "allOf": [
         {
           "$ref": "#/definitions/SearchCommon"
         },
         {
           "type": "object",
-          "required": [
-            "vector"
-          ],
           "properties": {
             "certainty": {
               "description": "Minimum normalized certainty of a match. Only for cosine-distance vector indexes. Mutually exclusive with ` + "`" + `distance` + "`" + `.",
@@ -25999,12 +26465,30 @@ func init() {
               "format": "float64",
               "x-nullable": true
             },
+            "targetCombination": {
+              "description": "How the per-target results of a multi-target search are combined. Only meaningful with several ` + "`" + `targetVectors` + "`" + `; omitted defaults to ` + "`" + `minimum` + "`" + `.",
+              "$ref": "#/definitions/SearchTargetCombination"
+            },
             "targetVector": {
-              "description": "The named vector to search (the query vector is compared against the vectors stored under this name, and must match their dimensionality). Required when the collection has more than one named vector.",
+              "description": "The named vector to search (the query vector is compared against the vectors stored under this name, and must match their dimensionality). Required when the collection has more than one named vector, unless ` + "`" + `targetVectors` + "`" + ` is set.",
               "type": "string"
             },
+            "targetVectors": {
+              "description": "The named vectors to search, for a multi-target search. Mutually exclusive with ` + "`" + `targetVector` + "`" + `. The per-target results are merged as ` + "`" + `targetCombination` + "`" + ` specifies.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "vector": {
-              "description": "The query vector, as a non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector."
+              "description": "The query vector, as a non-empty array of numbers that fit a 32-bit float, e.g. ` + "`" + `[0.12, -0.3, 0.98]` + "`" + `. It must have the dimensionality of the vector space it is searched against, that is of the collection's (target) vector. Exactly one of ` + "`" + `vector` + "`" + ` and ` + "`" + `vectorPerTarget` + "`" + ` must be set."
+            },
+            "vectorPerTarget": {
+              "description": "One query vector per target vector, keyed by target vector name, e.g. ` + "`" + `{\"title\": [0.1, 0.2], \"body\": [0.3, 0.4, 0.5]}` + "`" + `. The keys must be exactly the request's target vectors. Each value has the form of ` + "`" + `vector` + "`" + `. Exactly one of ` + "`" + `vector` + "`" + ` and ` + "`" + `vectorPerTarget` + "`" + ` must be set.",
+              "type": "object",
+              "additionalProperties": {
+                "description": "A query vector for the named target, in the form of ` + "`" + `vector` + "`" + `: a non-empty array of numbers (or, for a multi-vector target, an array of such arrays)."
+              }
             }
           }
         }
@@ -26225,6 +26709,58 @@ func init() {
         },
         "lastUpdateTime": {
           "description": "The referenced object's last-update time, as epoch milliseconds.",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
+        }
+      }
+    },
+    "SearchTargetCombination": {
+      "description": "How the per-target results of a multi-target vector search are combined into one ranking.",
+      "type": "object",
+      "properties": {
+        "method": {
+          "description": "The combination method: ` + "`" + `sum` + "`" + `, ` + "`" + `average` + "`" + ` or ` + "`" + `minimum` + "`" + ` of the per-target distances, ` + "`" + `manualWeights` + "`" + ` (weighted sum of the distances) or ` + "`" + `relativeScore` + "`" + ` (weighted sum of the normalized distances). Omitted with several target vectors defaults to ` + "`" + `minimum` + "`" + `.",
+          "type": "string",
+          "enum": [
+            "sum",
+            "average",
+            "minimum",
+            "manualWeights",
+            "relativeScore"
+          ]
+        },
+        "weights": {
+          "description": "The weight of each target vector, keyed by target vector name, e.g. ` + "`" + `{\"title\": 0.7, \"body\": 0.3}` + "`" + `. Required, with one entry per target vector, for ` + "`" + `manualWeights` + "`" + ` and ` + "`" + `relativeScore` + "`" + `; not allowed for the other methods.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "format": "float64"
+          }
+        }
+      }
+    },
+    "SearchVectorIndexParams": {
+      "description": "Per-request tuning of the vector index search.",
+      "type": "object",
+      "properties": {
+        "ef": {
+          "description": "HNSW ef for this request, at least the request's limit. Omitted or 0 uses the collection's vectorIndexConfig; in a hybrid search the vector leg fetches at least QUERY_HYBRID_MAXIMUM_RESULTS candidates. Ignored by other index types. At most HNSW_MAX_SEARCH_EF.",
+          "type": "integer",
+          "format": "int64",
+          "x-nullable": true
+        },
+        "filterStrategy": {
+          "description": "HNSW filter strategy for this request: sweeping, acorn or pathseer. Omitted uses the collection's vectorIndexConfig. Only affects filtered searches.",
+          "type": "string",
+          "enum": [
+            "sweeping",
+            "acorn",
+            "pathseer"
+          ]
+        },
+        "searchProbe": {
+          "description": "HFresh searchProbe for this request, at least the request's limit. Omitted or 0 uses the collection's vectorIndexConfig; in a hybrid search the vector leg fetches at least QUERY_HYBRID_MAXIMUM_RESULTS candidates. Ignored by other index types. At most HFRESH_MAX_SEARCH_PROBE.",
           "type": "integer",
           "format": "int64",
           "x-nullable": true
@@ -26976,7 +27512,7 @@ func init() {
     },
     "CommonIncludeParameterQuery": {
       "type": "string",
-      "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + `, ` + "`" + `vector` + "`" + ` and ` + "`" + `interpretation` + "`" + `.",
+      "description": "Include additional information, such as classification information. Allowed values include: ` + "`" + `classification` + "`" + ` and ` + "`" + `vector` + "`" + `.",
       "name": "include",
       "in": "query"
     },

@@ -51,9 +51,9 @@ func TestRemoveTargetVectorDimensions_RowIsNeverExpanded(t *testing.T) {
 
 	require.NoError(t, RemoveTargetVectorDimensions(ctx, b, "vec"))
 
-	scan, err := ScanTargetVectorDimensions(ctx, b, "vec", 0)
+	scan, err := ScanTargetVectorDimensions(ctx, b, "vec", ScanOpts{})
 	require.NoError(t, err)
-	require.Zero(t, scan.Raw.Count, "precondition: the clear has to remove the row")
+	require.Zero(t, scan.TotalCount(), "precondition: the clear has to remove the row")
 
 	// The profile publishes what the last completed collection saw.
 	runtime.GC()

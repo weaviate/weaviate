@@ -405,7 +405,10 @@ func (h *dynUserHandler) resolveUserKeyForCreate(principal *models.Principal, ra
 		return "", "", err
 	}
 
-	if principal == nil || principal.IsGlobalOperator {
+	confined := namespacing.ConfinedNamespace(principal)
+	// "" is a global operator: it has no namespace of its own, so the id names
+	// the target one (an unclassified principal lands here too and RBAC denies it).
+	if confined == "" {
 		ns = namespacing.NamespaceFromQualified(raw)
 		if ns == "" {
 			return "", "", errors.New(`a namespace-qualified user name "<namespace>:<user>" is required`)
@@ -421,7 +424,7 @@ func (h *dynUserHandler) resolveUserKeyForCreate(principal *models.Principal, ra
 	if err := validateUserName(raw); err != nil {
 		return "", "", err
 	}
-	return apikey.MakeUserKey(raw, principal.Namespace), principal.Namespace, nil
+	return apikey.MakeUserKey(raw, confined), confined, nil
 }
 
 func (h *dynUserHandler) createUser(params users.CreateUserParams, principal *models.Principal) middleware.Responder {
@@ -649,7 +652,8 @@ func (h *dynUserHandler) deleteUser(params users.DeleteUserParams, principal *mo
 	if err != nil {
 		return users.NewDeleteUserInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
-	if len(roles) > 0 {
+	// Revoking the placeholder's roles would delete every role without permissions.
+	if len(roles) > 0 && internalKey != conv.InternalPlaceHolder {
 		roleNames := make([]string, 0, len(roles))
 		for name := range roles {
 			roleNames = append(roleNames, name)
@@ -1051,12 +1055,7 @@ func (h *dynUserHandler) principalIsRootUser(principal *models.Principal) bool {
 }
 
 func (h *dynUserHandler) isRootUser(name string) bool {
-	for i := range h.rbacConfig.RootUsers {
-		if h.rbacConfig.RootUsers[i] == name {
-			return true
-		}
-	}
-	return false
+	return h.rbacConfig.IsRootUser(name, nil)
 }
 
 func (h *dynUserHandler) isAdminlistUser(name string) bool {
@@ -1116,6 +1115,11 @@ func validateUserName(name string) error {
 	}
 	if !validateUserNameRegex.MatchString(name) {
 		return fmt.Errorf("'%s' is not a valid user name", name)
+	}
+	// checkPermissions denies a DB user of this name everything, because the
+	// placeholder assigned to every custom role has the same subject.
+	if name == conv.InternalPlaceHolder {
+		return fmt.Errorf("'%s' is reserved and cannot be used as a user name", name)
 	}
 	return nil
 }

@@ -867,7 +867,8 @@ func createTestDb(t *testing.T, sg schemaUC.SchemaGetter, shardingState *shardin
 	mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
 	logger, _ := logrus.NewNullLogger()
 	repo, err := db.New(logger, nodeName, db.Config{
-		MemtablesFlushDirtyAfter:  0,
+		// Only putObjectAndFlush flushes, so its objects share one segment.
+		MemtablesFlushDirtyAfter:  3600,
 		RootPath:                  t.TempDir(),
 		MaxImportGoroutinesFactor: 1,
 		TrackVectorDimensions:     true,
@@ -905,7 +906,7 @@ func putObjectAndFlush(t *testing.T, repo *db.DB, className, tenant string, vect
 		}
 		require.NoError(t, repo.PutObject(context.Background(), obj, nil, vector, nil, nil, 0))
 	}
-	idx := repo.GetIndex(entschema.ClassName(className))
+	idx := repo.GetIndex(context.Background(), entschema.ClassName(className))
 	idx.ForEachLoadedShard(func(name string, shard db.ShardLike) error {
 		require.NoError(t, shard.Store().GetBucketsByName()["objects"].FlushMemtable())
 		return nil

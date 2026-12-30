@@ -33,11 +33,11 @@ func TestReplicaCandidates(t *testing.T) {
 	require.NoError(t, m.cfg.NamespacesController.Create(
 		cmd.Namespace{Name: "tenant-a", HomeNodes: []string{"node-3"}}, 1))
 	require.NoError(t, m.cfg.NamespacesController.Create(
-		cmd.Namespace{Name: "home-gone", HomeNodes: []string{"node-9"}}, 2))
+		cmd.Namespace{Name: "pair", HomeNodes: []string{"node-3", "node-1"}}, 2))
 	require.NoError(t, m.cfg.NamespacesController.Create(
-		cmd.Namespace{Name: "pair", HomeNodes: []string{"node-1", "node-3"}}, 3))
+		cmd.Namespace{Name: "half-gone", HomeNodes: []string{"node-1", "node-9"}}, 3))
 	require.NoError(t, m.cfg.NamespacesController.Create(
-		cmd.Namespace{Name: "half-gone", HomeNodes: []string{"node-1", "node-9"}}, 4))
+		cmd.Namespace{Name: "all-gone", HomeNodes: []string{"node-9"}}, 4))
 
 	r := NewRaft(mocks.NewMockNodeSelector("node-1", "node-2", "node-3"), m.store, nil)
 
@@ -63,21 +63,19 @@ func TestReplicaCandidates(t *testing.T) {
 			wantErr:   `namespace "ghost" not found`,
 		},
 		{
-			name:      "home node outside the cluster leaves no candidate",
-			className: "home-gone:Foo",
-			wantErr: `home node(s) node-9 of namespace "home-gone" are not storage candidates; ` +
-				`an administrator must replace them in the namespace's home_nodes`,
-		},
-		{
-			name:      "namespaced class may use every home node",
+			name:      "namespaced class may use every home node in storage-candidate order",
 			className: "pair:Foo",
 			want:      []string{"node-1", "node-3"},
 		},
 		{
-			name:      "one home node outside the cluster leaves no candidate",
+			name:      "a home node outside the cluster is skipped",
 			className: "half-gone:Foo",
-			wantErr: `home node(s) node-9 of namespace "half-gone" are not storage candidates; ` +
-				`an administrator must replace them in the namespace's home_nodes`,
+			want:      []string{"node-1"},
+		},
+		{
+			name:      "a namespace with no home node in the cluster names the missing ones",
+			className: "all-gone:Foo",
+			wantErr:   `home node(s) node-9 of namespace "all-gone" are not storage candidates`,
 		},
 	}
 
@@ -191,11 +189,11 @@ func TestRebalanceReplicasAfterNodeRemoval(t *testing.T) {
 	m.replicationFSM.EXPECT().DeleteReplicationsByCollection(mock.Anything).Return(nil).Maybe()
 
 	require.NoError(t, m.cfg.NamespacesController.Create(
-		cmd.Namespace{Name: "tenant-a", HomeNodes: []string{"node-4"}}, 1))
+		cmd.Namespace{Name: "tenant-a", HomeNodes: []string{"node-1"}}, 1))
 	require.NoError(t, m.cfg.NamespacesController.Create(
 		cmd.Namespace{Name: "tenant-b", HomeNodes: []string{"node-1"}}, 2))
 	require.NoError(t, m.cfg.NamespacesController.Create(
-		cmd.Namespace{Name: "home-gone", HomeNodes: []string{"node-9"}}, 3))
+		cmd.Namespace{Name: "home-gone", HomeNodes: []string{"node-1"}}, 3))
 
 	r := NewRaft(mocks.NewMockNodeSelector("node-1", "node-2", "node-3", "node-4"), m.store, nil)
 	require.NoError(t, r.Open(ctx, m.indexer))
@@ -208,6 +206,8 @@ func TestRebalanceReplicasAfterNodeRemoval(t *testing.T) {
 		className   string
 		factor      int64
 		shards      map[string][]string
+		namespace   string   // the class's namespace, whose home nodes become homeNodes after the create
+		homeNodes   []string // the leader refuses a create outside the home nodes, so they change after it
 		removedNode string
 		want        map[string][]string
 	}{
@@ -221,6 +221,8 @@ func TestRebalanceReplicasAfterNodeRemoval(t *testing.T) {
 				"S1": {"node-1"}, "S2": {"node-1"}, "S3": {"node-1"},
 				"S4": {"node-1"}, "S5": {"node-1"}, "S6": {"node-1"},
 			},
+			namespace:   "tenant-a",
+			homeNodes:   []string{"node-4"},
 			removedNode: "node-1",
 			want: map[string][]string{
 				"S1": {"node-4"}, "S2": {"node-4"}, "S3": {"node-4"},
@@ -240,6 +242,8 @@ func TestRebalanceReplicasAfterNodeRemoval(t *testing.T) {
 			className:   "home-gone:Orphan",
 			factor:      1,
 			shards:      map[string][]string{"S1": {"node-1"}},
+			namespace:   "home-gone",
+			homeNodes:   []string{"node-9"},
 			removedNode: "node-1",
 			want:        map[string][]string{"S1": {"node-1"}},
 		},
@@ -281,6 +285,9 @@ func TestRebalanceReplicasAfterNodeRemoval(t *testing.T) {
 				_, err := r.DeleteClass(ctx, tt.className)
 				require.NoError(t, err)
 			}()
+			if tt.homeNodes != nil {
+				require.NoError(t, m.cfg.NamespacesController.Update(cmd.Namespace{Name: tt.namespace, HomeNodes: tt.homeNodes}))
+			}
 
 			require.NoError(t, r.rebalanceReplicasAfterNodeRemoval(ctx, tt.removedNode))
 

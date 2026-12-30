@@ -193,7 +193,7 @@ func (o *RemovePermissionsNotFound) WriteResponse(rw http.ResponseWriter, produc
 const RemovePermissionsUnprocessableEntityCode int = 422
 
 /*
-RemovePermissionsUnprocessableEntity The request syntax is correct, but the server couldn't process it due to semantic issues. Please check the values in your request.
+RemovePermissionsUnprocessableEntity RBAC is disabled on this cluster, or the request contains invalid values.
 
 swagger:response removePermissionsUnprocessableEntity
 */

@@ -55,7 +55,7 @@ func testGenerativeOpenAI(rest, grpc string) func(t *testing.T) {
 		}{
 			{
 				name:               "absent module config",
-				generativeModel:    "gpt-4o-mini",
+				generativeModel:    "gpt-6.1-terra",
 				absentModuleConfig: true,
 			},
 			{
@@ -64,20 +64,20 @@ func testGenerativeOpenAI(rest, grpc string) func(t *testing.T) {
 				withImages:      true,
 			},
 			{
-				name:            "gpt-5",
-				generativeModel: "gpt-5",
+				name:            "gpt-6.2-sol",
+				generativeModel: "gpt-6.2-sol",
 				withImages:      true,
 			},
 			{
-				name:            "gpt-5-mini",
-				generativeModel: "gpt-5-mini",
+				name:            "gpt-6.1-terra",
+				generativeModel: "gpt-6.1-terra",
 				withImages:      true,
 			},
 			{
-				name:            "gpt-5-nano with reasoningEffort and verbosity",
-				generativeModel: "gpt-5-nano",
+				name:            "gpt-6-luna with reasoningEffort and verbosity",
+				generativeModel: "gpt-6-luna",
 				withModuleConfig: map[string]any{
-					"reasoningEffort": "minimal",
+					"reasoningEffort": "low",
 					"verbosity":       "low",
 				},
 			},
@@ -140,20 +140,22 @@ func testGenerativeOpenAI(rest, grpc string) func(t *testing.T) {
 						Model:       grpchelper.ToPtr(tt.generativeModel),
 						MaxTokens:   grpchelper.ToPtr(int64(2000)),
 						Temperature: grpchelper.ToPtr(1.0),
-						N:           grpchelper.ToPtr(int64(8)),
 					}
-					if !strings.HasPrefix(tt.generativeModel, "gpt-5") {
-						// gpt-5 models don't support topP, presencePenalty and frequencyPenalty parameters
+					if tt.generativeModel != "gpt-6.2-sol" {
+						// gpt-6.2-sol rejects n
+						params.N = grpchelper.ToPtr(int64(8))
+					}
+					if !strings.HasPrefix(tt.generativeModel, "gpt-6") {
+						// reasoning models reject topP, presencePenalty and frequencyPenalty
 						params.TopP = grpchelper.ToPtr(0.9)
 						params.PresencePenalty = grpchelper.ToPtr(0.9)
 						params.FrequencyPenalty = grpchelper.ToPtr(0.9)
 					} else {
-						if tt.generativeModel == "gpt-5" {
+						params.ReasoningEffort = pb.GenerativeOpenAI_REASONING_EFFORT_LOW.Enum()
+						if tt.generativeModel == "gpt-6.2-sol" {
 							params.Verbosity = pb.GenerativeOpenAI_VERBOSITY_LOW.Enum()
-							params.ReasoningEffort = pb.GenerativeOpenAI_REASONING_EFFORT_MINIMAL.Enum()
 						} else {
 							params.Verbosity = pb.GenerativeOpenAI_VERBOSITY_MEDIUM.Enum()
-							params.ReasoningEffort = pb.GenerativeOpenAI_REASONING_EFFORT_LOW.Enum()
 						}
 					}
 					if strings.HasPrefix(tt.generativeModel, "gpt-4o") {

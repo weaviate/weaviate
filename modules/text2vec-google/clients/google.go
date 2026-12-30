@@ -24,7 +24,7 @@ import (
 
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
-	"github.com/weaviate/weaviate/usecases/modulecomponents/apikey"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/googlecommon"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 
 	"github.com/pkg/errors"
@@ -89,7 +89,7 @@ type settings struct {
 
 type google struct {
 	apiKey        string
-	googleApiKey  *apikey.GoogleApiKey
+	googleApiKey  *googlecommon.ApiKey
 	useGoogleAuth bool
 	rpm           int
 	httpClient    *http.Client
@@ -102,7 +102,7 @@ func New(apiKey string, useGoogleAuth bool, rpm int, timeout time.Duration, logg
 		apiKey:        apiKey,
 		useGoogleAuth: useGoogleAuth,
 		rpm:           rpm,
-		googleApiKey:  apikey.NewGoogleApiKey(),
+		googleApiKey:  googlecommon.NewApiKey(),
 		httpClient:    modulecomponents.NewBaseHttpClient(timeout),
 		urlBuilderFn:  buildURL,
 		logger:        logger,
@@ -163,16 +163,16 @@ func (v *google) GetApiKeyHash(ctx context.Context, config moduletools.ClassConf
 func (v *google) vectorize(ctx context.Context, input []string, taskType taskType,
 	titlePropertyValue string, config settings,
 ) (*modulecomponents.VectorizationResult[[]float32], error) {
-	if err := modulecomponents.ValidateGoogleApiEndpoint(config.ApiEndpoint); err != nil {
+	if err := googlecommon.ValidateApiEndpoint(config.ApiEndpoint); err != nil {
 		return nil, err
 	}
-	if err := modulecomponents.ValidateGoogleLocation("location", config.Location); err != nil {
+	if err := googlecommon.ValidateLocation("location", config.Location); err != nil {
 		return nil, err
 	}
-	if err := modulecomponents.ValidateGoogleProjectID(config.ProjectID); err != nil {
+	if err := googlecommon.ValidateProjectID(config.ProjectID); err != nil {
 		return nil, err
 	}
-	if err := modulecomponents.ValidateGoogleModel(config.Model); err != nil {
+	if err := googlecommon.ValidateModel(config.Model); err != nil {
 		return nil, err
 	}
 
@@ -199,6 +199,7 @@ func (v *google) vectorize(ctx context.Context, input []string, taskType taskTyp
 		return nil, errors.Wrapf(err, "Google API Key")
 	}
 	req.Header.Add("Content-Type", "application/json")
+	googlecommon.SetAPIClientHeader(req.Header)
 	if useGenerativeAIEndpoint {
 		req.Header.Add("x-goog-api-key", apiKey)
 	} else {

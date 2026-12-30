@@ -24,6 +24,7 @@ import (
 	"github.com/weaviate/weaviate/client/authz"
 	"github.com/weaviate/weaviate/client/backups"
 	"github.com/weaviate/weaviate/client/cluster"
+	"github.com/weaviate/weaviate/client/distributed_tasks"
 	"github.com/weaviate/weaviate/client/export"
 	clns "github.com/weaviate/weaviate/client/namespaces"
 	"github.com/weaviate/weaviate/client/nodes"
@@ -174,7 +175,7 @@ func TestNamespaces_RBACSurfaces(t *testing.T) {
 		var forbidden *clns.CreateNamespaceForbidden
 		require.True(t, errors.As(err, &forbidden), "expected CreateNamespaceForbidden, got %T: %v", err, err)
 
-		helper.CreateNamespace(t, newNS, adminKey)
+		createNamespace(t, newNS)
 		t.Cleanup(func() { helper.DeleteNamespace(t, newNS, adminKey) })
 	})
 
@@ -182,7 +183,7 @@ func TestNamespaces_RBACSurfaces(t *testing.T) {
 		// Throwaway target so a regression letting the call through cannot
 		// remove a live namespace mid-test; authz runs before existence checks.
 		throwaway := uniqueNS()
-		helper.CreateNamespace(t, throwaway, adminKey)
+		createNamespace(t, throwaway)
 
 		_, err := helper.Client(t).Namespaces.DeleteNamespace(
 			clns.NewDeleteNamespaceParams().WithNamespaceID(throwaway),
@@ -381,6 +382,21 @@ func TestNamespaces_CustomRoleCannotReachOperatorDomains(t *testing.T) {
 		assert.NotEmpty(t, resp.Payload.Statistics)
 	})
 
+	t.Run("tasks list: namespaced role denied despite read_cluster, root allowed", func(t *testing.T) {
+		// GET /v1/tasks answers 403 only from ListTasks' read_cluster check. The
+		// delegated role grants read_cluster, so this 403 is namespaceAwareMatcher
+		// denying a namespaced caller.
+		_, err := helper.Client(t).DistributedTasks.DistributedTasksGet(
+			distributed_tasks.NewDistributedTasksGetParams(), helper.CreateAuth(u1Key))
+		require.Error(t, err)
+		var forbidden *distributed_tasks.DistributedTasksGetForbidden
+		require.True(t, errors.As(err, &forbidden), "expected DistributedTasksGetForbidden, got %T: %v", err, err)
+
+		_, err = helper.Client(t).DistributedTasks.DistributedTasksGet(
+			distributed_tasks.NewDistributedTasksGetParams(), helper.CreateAuth(adminKey))
+		require.NoError(t, err)
+	})
+
 	t.Run("create namespace: namespaced role denied despite manage_namespaces, root allowed", func(t *testing.T) {
 		// manage_namespaces was granted on all namespaces, yet the operator-only
 		// deny fires for the namespaced caller.
@@ -391,7 +407,7 @@ func TestNamespaces_CustomRoleCannotReachOperatorDomains(t *testing.T) {
 		var forbidden *clns.CreateNamespaceForbidden
 		require.True(t, errors.As(err, &forbidden), "expected CreateNamespaceForbidden, got %T: %v", err, err)
 
-		helper.CreateNamespace(t, newNS, adminKey)
+		createNamespace(t, newNS)
 		t.Cleanup(func() { helper.DeleteNamespace(t, newNS, adminKey) })
 	})
 

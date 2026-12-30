@@ -184,6 +184,51 @@ func (o *BackupsRestoreStatusNotFound) WriteResponse(rw http.ResponseWriter, pro
 	}
 }
 
+// BackupsRestoreStatusUnprocessableEntityCode is the HTTP code returned for type BackupsRestoreStatusUnprocessableEntity
+const BackupsRestoreStatusUnprocessableEntityCode int = 422
+
+/*
+BackupsRestoreStatusUnprocessableEntity Invalid request to check backup restoration status.
+
+swagger:response backupsRestoreStatusUnprocessableEntity
+*/
+type BackupsRestoreStatusUnprocessableEntity struct {
+
+	/*
+	  In: Body
+	*/
+	Payload *models.ErrorResponse `json:"body,omitempty"`
+}
+
+// NewBackupsRestoreStatusUnprocessableEntity creates BackupsRestoreStatusUnprocessableEntity with default headers values
+func NewBackupsRestoreStatusUnprocessableEntity() *BackupsRestoreStatusUnprocessableEntity {
+
+	return &BackupsRestoreStatusUnprocessableEntity{}
+}
+
+// WithPayload adds the payload to the backups restore status unprocessable entity response
+func (o *BackupsRestoreStatusUnprocessableEntity) WithPayload(payload *models.ErrorResponse) *BackupsRestoreStatusUnprocessableEntity {
+	o.Payload = payload
+	return o
+}
+
+// SetPayload sets the payload to the backups restore status unprocessable entity response
+func (o *BackupsRestoreStatusUnprocessableEntity) SetPayload(payload *models.ErrorResponse) {
+	o.Payload = payload
+}
+
+// WriteResponse to the client
+func (o *BackupsRestoreStatusUnprocessableEntity) WriteResponse(rw http.ResponseWriter, producer runtime.Producer) {
+
+	rw.WriteHeader(422)
+	if o.Payload != nil {
+		payload := o.Payload
+		if err := producer.Produce(rw, payload); err != nil {
+			panic(err) // let the recovery middleware deal with this
+		}
+	}
+}
+
 // BackupsRestoreStatusInternalServerErrorCode is the HTTP code returned for type BackupsRestoreStatusInternalServerError
 const BackupsRestoreStatusInternalServerErrorCode int = 500
 

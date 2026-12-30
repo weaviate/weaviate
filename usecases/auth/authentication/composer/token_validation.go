@@ -12,6 +12,7 @@
 package composer
 
 import (
+	"context"
 	"errors"
 
 	openapi "github.com/go-openapi/errors"
@@ -19,24 +20,27 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
-type TokenFunc func(token string, scopes []string) (*models.Principal, error)
+// TokenFunc validates a token. ctx bounds how long validation may wait on a
+// remote party such as the OIDC provider's key endpoint.
+type TokenFunc func(ctx context.Context, token string, scopes []string) (*models.Principal, error)
 
 // New provides an OpenAPI compatible token validation
 // function that validates the token either as OIDC or as an StaticAPIKey token
 // depending on which is configured. If both are configured, the scheme is
 // figured out at runtime.
 //
-// On namespace-enabled clusters every authenticated principal must be either
-// namespace-confined or a global operator; the returned function rejects any
-// principal that is neither (see assertClassified).
+// On namespace-enabled clusters the returned function rejects any authenticated
+// principal that is not exactly one of namespace-confined and global operator
+// (see assertClassified).
 func New(config config.Authentication, namespacesEnabled bool, logger logrus.FieldLogger,
-	apikey authValidator, oidc authValidator,
+	apikey apiKeyValidator, oidc oidcValidator,
 ) TokenFunc {
 	inner := selectScheme(config, apikey, oidc)
-	return func(token string, scopes []string) (*models.Principal, error) {
-		principal, err := inner(token, scopes)
+	return func(ctx context.Context, token string, scopes []string) (*models.Principal, error) {
+		principal, err := inner(ctx, token, scopes)
 		if err != nil {
 			return nil, err
 		}
@@ -48,14 +52,16 @@ func New(config config.Authentication, namespacesEnabled bool, logger logrus.Fie
 }
 
 func selectScheme(config config.Authentication,
-	apikey authValidator, oidc authValidator,
+	apikey apiKeyValidator, oidc oidcValidator,
 ) TokenFunc {
 	if config.AnyApiKeyAvailable() && config.OIDC.Enabled {
 		return pickAuthSchemeDynamically(apikey, oidc)
 	}
 
 	if config.AnyApiKeyAvailable() {
-		return apikey.ValidateAndExtract
+		return func(_ context.Context, token string, scopes []string) (*models.Principal, error) {
+			return apikey.ValidateAndExtract(token, scopes)
+		}
 	}
 
 	if config.OIDC.Enabled {
@@ -63,34 +69,36 @@ func selectScheme(config config.Authentication,
 	}
 
 	// FIXME(dyma): this is misleading, because the error is returned even if
-	// n Authorization header is provided.
-	return func(token string, scopes []string) (*models.Principal, error) {
+	// no Authorization header is provided.
+	return func(_ context.Context, token string, scopes []string) (*models.Principal, error) {
 		return nil, openapi.New(401, "no authentication scheme is configured (API Key or OIDC), "+
 			"but an 'Authorization' header was provided. Please configure an auth scheme "+
 			"or remove the header for anonymous access")
 	}
 }
 
-// assertClassified rejects an authenticated principal that carries no namespace
-// and no global-operator flag on a namespace-enabled cluster. Such a principal
-// would otherwise be treated as a least-privilege caller with cluster-wide
-// reach; fail immediately instead.
+// assertClassified rejects an authenticated principal that fails
+// namespacing.IsClassified on a namespace-enabled cluster, because
+// ConfinedNamespace reads such a principal as unconfined.
 func assertClassified(principal *models.Principal, namespacesEnabled bool, logger logrus.FieldLogger) error {
 	if !namespacesEnabled || principal == nil {
 		return nil
 	}
-	if principal.Namespace == "" && !principal.IsGlobalOperator {
-		logger.WithField("user", principal.Username).
-			Warn("rejecting authenticated principal with neither a namespace nor global-operator classification on namespace-enabled cluster")
-		return openapi.New(401, "unauthorized: principal is neither namespace-confined nor a global operator")
+	if !namespacing.IsClassified(principal) {
+		logger.WithFields(logrus.Fields{
+			"user":            principal.Username,
+			"namespace":       principal.Namespace,
+			"global_operator": principal.IsGlobalOperator,
+		}).Warn("rejecting authenticated principal on namespace-enabled cluster: it must carry exactly one of a namespace and the global-operator flag")
+		return openapi.New(401, "unauthorized: principal must be exactly one of namespace-confined and global operator")
 	}
 	return nil
 }
 
 func pickAuthSchemeDynamically(
-	apiKey authValidator, oidc authValidator,
+	apiKey apiKeyValidator, oidc oidcValidator,
 ) TokenFunc {
-	return func(token string, scopes []string) (*models.Principal, error) {
+	return func(ctx context.Context, token string, scopes []string) (*models.Principal, error) {
 		_, err := jwt.Parse(token, func(t *jwt.Token) (interface{}, error) {
 			return nil, nil
 		})
@@ -99,10 +107,14 @@ func pickAuthSchemeDynamically(
 			return apiKey.ValidateAndExtract(token, scopes)
 		}
 
-		return oidc.ValidateAndExtract(token, scopes)
+		return oidc.ValidateAndExtract(ctx, token, scopes)
 	}
 }
 
-type authValidator interface {
+type apiKeyValidator interface {
 	ValidateAndExtract(token string, scopes []string) (*models.Principal, error)
+}
+
+type oidcValidator interface {
+	ValidateAndExtract(ctx context.Context, token string, scopes []string) (*models.Principal, error)
 }

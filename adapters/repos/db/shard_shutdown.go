@@ -23,6 +23,7 @@ import (
 
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/errorcompounder"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
@@ -40,6 +41,9 @@ func shardKnownShut(s ShardLike) bool {
 	case *Shard:
 		return sh.shut.Load() && sh.teardownError() == nil
 	case *LazyLoadShard:
+		if sh.liveShard() != nil {
+			return false
+		}
 		sh.mutex.Lock()
 		defer sh.mutex.Unlock()
 		loaded := sh.currentShard()
@@ -72,6 +76,7 @@ func shardRegistration(s ShardLike) monitoring.ShardRegistration {
 func (i *Index) evictShutShard(shardName string) {
 	if shard, ok := i.shards.LoadAndDelete(shardName); ok {
 		i.metrics.baseMetrics.DeleteUnloadedShard(shardRegistration(shard))
+		deregisterEvictedWrapper(shard)
 	}
 }
 
@@ -97,6 +102,9 @@ func shardTeardownError(s ShardLike) error {
 	case *Shard:
 		return sh.teardownError()
 	case *LazyLoadShard:
+		if sh.liveShard() != nil {
+			return nil
+		}
 		sh.mutex.Lock()
 		defer sh.mutex.Unlock()
 		loaded := sh.currentShard()
@@ -132,6 +140,7 @@ func shardStillAlive(s ShardLike) bool {
 }
 
 func (s *Shard) Shutdown(ctx context.Context) (err error) {
+	s.report.Store(shutdownreport.From(ctx))
 	s.shutdownRequested.Store(true)
 	var lastAttemptErr error
 	err = backoff.Retry(func() error {
@@ -152,6 +161,9 @@ func (s *Shard) Shutdown(ctx context.Context) (err error) {
 	// error — a cancelled wait on a still-in-use shard is still the in-use
 	// case (refs pending, releases complete the shutdown), not an abort.
 	stillInUse := errors.Is(err, errShardStillInUse) || errors.Is(lastAttemptErr, errShardStillInUse)
+	if stillInUse {
+		s.report.Load().Shards().StillInUse()
+	}
 	if err != nil && !errors.Is(err, errAlreadyShutdown) && !stillInUse {
 		// Aborted shutdown: clear the request flag, or the shard callers
 		// restore (restoreShardIfStillAlive) stays gated by preventShutdown
@@ -214,7 +226,7 @@ var _ = map[ShardUnloadOutcome]struct{}{
 }
 
 // shutdownOrRestoreShard closes a shard removed from the shard map. A live shard
-// whose close fails is put back, so no later load opens its directory twice.
+// whose close fails or panics is put back, so no later load opens its directory twice.
 // Callers hold the shard's create lock and treat errAlreadyShutdown as success.
 //
 // A shard that stays out of the map stops being counted. Shutdown alone only
@@ -227,7 +239,15 @@ var _ = map[ShardUnloadOutcome]struct{}{
 func shutdownOrRestoreShard(ctx context.Context, idx *Index, name string, shard ShardLike) (ShardUnloadOutcome, error) {
 	shards, logger := &idx.shards, idx.logger
 
+	shutdownReturned := false
+	defer func() {
+		// A panicking Shutdown must not leave a live or torn shard out of the map.
+		if !shutdownReturned {
+			restoreShardIfStillAlive(shards, name, shard)
+		}
+	}()
 	err := shard.Shutdown(ctx)
+	shutdownReturned = true
 	if err == nil || errors.Is(err, errAlreadyShutdown) {
 		idx.metrics.baseMetrics.DeleteUnloadedShard(shardRegistration(shard))
 		return ShardUnloadOutcomeUnloaded, err
@@ -258,7 +278,19 @@ func shutdownOrRestoreShard(ctx context.Context, idx *Index, name string, shard 
 	// already-shut case, not a failure (a cold-tenant batch would otherwise
 	// fail whole on one racy tenant).
 	idx.metrics.baseMetrics.DeleteUnloadedShard(shardRegistration(shard))
+	deregisterEvictedWrapper(shard)
 	return ShardUnloadOutcomeUnloaded, errAlreadyShutdown
+}
+
+// deregisterEvictedWrapper drops a wrapper leaving the shard map from the
+// unloader's registry: a deferred shutdown closes the shard without its
+// wrapper, which then still counts as loaded.
+func deregisterEvictedWrapper(shard ShardLike) {
+	if lazy, ok := asLazyLoadShard(shard); ok && lazy.unloader() != nil {
+		lazy.mutex.Lock()
+		lazy.markUnloaded()
+		lazy.mutex.Unlock()
+	}
 }
 
 // restoreShardIfStillAlive puts a shard whose Shutdown failed back into the
@@ -330,33 +362,88 @@ func (s *Shard) performShutdown(ctx context.Context) (err error) {
 			Debugf("shard %q is still in use", s.name)
 		return fmt.Errorf("shard %q: %w", s.name, errShardStillInUse)
 	}
+	return s.teardownLocked(ctx, nil)
+}
+
+// tryShutdownIdle is the unloader's performShutdown: it only try-locks, refuses
+// a shard that is shut, pinned or asked to shut down or drop, and never sets
+// shutdownRequested, so a concurrent pin is never answered errShutdownInProgress.
+// stillIdle runs once no pin is left or can start, so it sees every stamp made under one.
+// capture runs next, before shut is set, so a panic in it leaves the shard serving.
+// marked runs once shut is set, before the teardown; the caller releases
+// shardCreateLocks there.
+func (s *Shard) tryShutdownIdle(ctx context.Context, stillIdle func() bool, capture, marked func()) (bool, error) {
+	if !s.shutdownLock.TryLock() {
+		return false, nil
+	}
+	defer s.shutdownLock.Unlock()
+	if s.shut.Load() {
+		return false, nil
+	}
+	if s.inUseCounter.Load() != 0 || s.shutdownRequested.Load() || s.dropRequested.Load() {
+		return false, nil
+	}
+	if !stillIdle() {
+		return false, nil
+	}
+	if capture != nil {
+		capture()
+	}
+	if err := s.teardownLocked(ctx, marked); err != nil {
+		if s.teardownErr == nil {
+			s.teardownErr = err
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// teardownLocked marks the shard shut and tears it down. Callers hold
+// shutdownLock for writing and have checked it is not shut and not in use.
+func (s *Shard) teardownLocked(ctx context.Context, marked func()) (err error) {
 	s.shut.Store(true)
+	// Cleared on the last line, so a panic leaves the shard torn instead of cleanly shut with its files still open.
+	s.teardownErr = errTeardownPanicked
+	// Counted as unloading from here and as unloaded on every exit, a panic included; a partly initialized shard is not counted.
+	if s.metricsRegistered.Load() {
+		s.metrics.baseMetrics.StartUnloadingShard(s.registration)
+		defer s.metrics.baseMetrics.FinishUnloadingShard(s.registration)
+	}
+	defer s.markShardTornAfterPanic()
 	defer s.releaseCountedStatus()
+	// A panic before the async replication stop must still take the shard off the async replication scheduler.
+	asyncReplicationStopped := false
+	defer func() {
+		if !asyncReplicationStopped {
+			s.mayStopAsyncReplication(false)
+		}
+	}()
+	report := s.report.Load()
+	report.Shards().TeardownStarted(s.index.ID(), s.name)
 	s.shutdownRequested.Store(false)
+	if marked != nil {
+		marked()
+	}
 	s.shutCtxCancel(fmt.Errorf("shutdown %q", s.ID()))
 
 	// The teardown below cannot be abandoned: every step of it consumes ctx.
 	// Stopping after s.shut is set leaves buckets unflushed and registry entries
 	// uncleared on a shard that already reads as shut. Only the cancellation is
-	// dropped, so the caller's deadline still bounds it.
+	// dropped, so the caller's deadline still bounds it. refCountSub's ctx
+	// carries no report, so the shard's is attached for its buckets to record into.
+	detached := shutdownreport.With(context.WithoutCancel(ctx), report)
 	if deadline, ok := ctx.Deadline(); ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(context.WithoutCancel(ctx), deadline)
+		ctx, cancel = context.WithDeadline(detached, deadline)
 		defer cancel()
 	} else {
-		ctx = context.WithoutCancel(ctx)
-	}
-
-	// Track shard unloading: loaded -> unloading
-	// Only update metrics if the shard was properly registered (prevents double-counting
-	// during partial initialization cleanup)
-	if s.metricsRegistered.Load() {
-		s.metrics.baseMetrics.StartUnloadingShard(s.registration)
+		ctx = detached
 	}
 
 	start := time.Now()
 	defer func() {
 		s.index.metrics.ObserveUpdateShardStatus(storagestate.StatusShutdown.String(), time.Since(start))
+		report.Shards().TornDown(s.index.ID(), s.name, time.Since(start))
 	}()
 
 	ec := errorcompounder.New()
@@ -374,6 +461,7 @@ func (s *Shard) performShutdown(ctx context.Context) (err error) {
 	).Unregister(ctx)
 	ec.Add(err)
 
+	asyncReplicationStopped = true
 	capturedHT := s.mayStopAsyncReplication(true)
 
 	_ = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
@@ -400,9 +488,7 @@ func (s *Shard) performShutdown(ctx context.Context) (err error) {
 		return nil
 	})
 
-	s.propertyIndicesLock.RLock()
-	err = s.propertyIndices.ShutdownGeoIndices(ctx)
-	s.propertyIndicesLock.RUnlock()
+	err = s.shutdownGeoIndices(ctx)
 	ec.AddWrapf(err, "shutdown geo property indices")
 
 	_ = s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
@@ -441,8 +527,11 @@ func (s *Shard) performShutdown(ctx context.Context) (err error) {
 
 	// Publish only after the store flushed: a crash-surviving snapshot must never over-represent the store.
 	if capturedHT != nil && storeDurable {
-		s.dumpHashTreeWithTimeout(capturedHT, hashtreeDumpTimeout)
+		if !s.dumpHashTreeWithTimeout(capturedHT, hashtreeDumpTimeout) {
+			report.Shards().HashtreeDumpSkipped()
+		}
 	} else if capturedHT != nil {
+		report.Shards().HashtreeDumpSkipped()
 		s.index.logger.
 			WithField("action", "async_replication").
 			WithField("class_name", s.class.Class).
@@ -455,12 +544,24 @@ func (s *Shard) performShutdown(ctx context.Context) (err error) {
 		ec.AddWrapf(err, "stop shard metadata db")
 	}
 
-	// Track shard unloaded: unloading -> unloaded
-	if s.metricsRegistered.Load() {
-		s.metrics.baseMetrics.FinishUnloadingShard(s.registration)
-	}
-
+	s.teardownErr = nil
 	return ec.ToError()
+}
+
+// markShardTornAfterPanic sets a shard whose teardown panicked to SHUTDOWN and logs its name, which the recovered panic lacks.
+func (s *Shard) markShardTornAfterPanic() {
+	if s.teardownErr == nil {
+		return
+	}
+	// Not UpdateStatus: its bucket write needs open buckets, and its held-mirror gate would refuse SHUTDOWN.
+	s.statusLock.Lock()
+	s.setStatusFieldsUnlocked(storagestate.StatusShutdown, statusReasonShutdown)
+	s.statusLock.Unlock()
+	s.index.logger.WithFields(logrus.Fields{
+		"action": "shard_shutdown",
+		"class":  s.class.Class,
+		"shard":  s.ID(),
+	}).Error("teardown panicked; the torn shard stays unavailable until a restart or a drop")
 }
 
 // drainRefsForDrop blocks new pins and waits for the in-flight ones to finish,
@@ -540,15 +641,25 @@ func (s *Shard) refCountSub() {
 	// a shutdown requested while the shard was in use runs once the last
 	// reference drops
 	if s.inUseCounter.Add(-1) == 0 && s.shutdownRequested.Load() {
-		if err := s.performShutdown(context.TODO()); err != nil {
-			// No caller to receive this: the deferred completion runs on
-			// whichever request releases the last ref. teardownErr keeps deep
-			// failures sticky for later Shutdown/reactivation attempts, but
-			// the failure must be visible when it happens, not only then.
-			s.index.logger.WithField("action", "shard_shutdown").
-				WithField("shard", s.ID()).
-				Errorf("deferred shutdown on last reference release failed: %v", err)
+		s.runDeferredShutdown()
+	}
+}
+
+func (s *Shard) runDeferredShutdown() {
+	// Deferred so the lazy wrapper deregisters the shard even when the teardown panics; the callback is set only while it is registered.
+	defer func() {
+		if s.shut.Load() && s.deferredShutdownDone != nil {
+			s.deferredShutdownDone()
 		}
+	}()
+	if err := s.performShutdown(context.TODO()); err != nil {
+		// No caller to receive this: the deferred completion runs on
+		// whichever request releases the last ref. teardownErr keeps deep
+		// failures sticky for later Shutdown/reactivation attempts, but
+		// the failure must be visible when it happens, not only then.
+		s.index.logger.WithField("action", "shard_shutdown").
+			WithField("shard", s.ID()).
+			Errorf("deferred shutdown on last reference release failed: %v", err)
 	}
 }
 

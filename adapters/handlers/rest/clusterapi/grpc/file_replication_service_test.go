@@ -157,6 +157,10 @@ func (r *fakeRepo) GetIndexForIncomingSharding(_ context.Context, className sche
 	return idx
 }
 
+func (r *fakeRepo) IndexForIncomingRead(ctx context.Context, className schema.ClassName, _ uint64) remote.IndexIncomingRepo {
+	return r.GetIndexForIncomingSharding(ctx, className)
+}
+
 // fakeSchema stands in for local.VersionedReader. ReadOnlyClassWithVersion
 // records every requested version and errors when asked for a version higher
 // than `applied`, simulating a source node that has not yet applied that schema
@@ -637,6 +641,11 @@ func TestProbeShardData_PropagatesHosted(t *testing.T) {
 		{name: "not hosted", wantCode: codes.OK},
 		{name: "recovering", err: fmt.Errorf("probe: %w", enterrors.ErrShardRecovering), wantCode: codes.Unavailable},
 		{name: "absent", err: errors.New("incoming probe shard data get shard is nil: S"), wantCode: codes.NotFound},
+		{
+			name:     "a count that failed is not absence",
+			err:      errors.New(`incoming probe shard data object count S: bucket "objects" not found`),
+			wantCode: codes.Internal,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

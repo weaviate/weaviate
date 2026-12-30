@@ -37,6 +37,9 @@ func (m *Manager) HeadObject(ctx context.Context, principal *models.Principal, c
 	m.metrics.HeadObjectInc()
 	defer m.metrics.HeadObjectDec()
 
+	if m.checkExactClass(className) != nil {
+		return false, nil
+	}
 	ok, err := m.vectorRepo.Exists(ctx, className, id, repl, tenant)
 	if err != nil {
 		switch {

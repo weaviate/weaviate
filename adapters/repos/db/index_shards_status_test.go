@@ -173,9 +173,10 @@ func newShardStatusIndex(t *testing.T, mt bool, physical map[string]sharding.Phy
 		router:              indexRouter,
 		schemaReader:        schemaReader,
 		getSchema:           schemaGetter,
-		remote:              remote.NewIndex(className, physicalShards(physical), nodeSelector, client),
+		remote:              remote.NewIndex(className, physicalShards(physical), nil, nodeSelector, client),
 		replicator: &replica.Replicator{
 			Finder: replica.NewFinder(className, indexRouter, cluster.NewMockNodeResolver(t), shardStatusLocalNode,
+				nil,
 				nil, replicaMetrics, logger, func() string { return "Delete" }),
 		},
 		shardCreateLocks: esync.NewKeyRWLocker(),

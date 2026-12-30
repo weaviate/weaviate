@@ -59,6 +59,10 @@ func init() {
 		ServerPort = "8080"
 	}
 
+	if ServerHost == "" {
+		ServerHost = "localhost"
+	}
+
 	RootAuth = nil
 }
 

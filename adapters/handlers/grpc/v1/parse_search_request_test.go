@@ -2191,7 +2191,7 @@ func TestGRPCSearchRequest(t *testing.T) {
 				GroupBy: &pb.GroupBy{Path: []string{"ref"}, NumberOfGroups: 2, ObjectsPerGroup: 3},
 				NearVector: &pb.NearVector{
 					Vectors: []*pb.Vectors{
-						{VectorBytes: byteops.Fp32SliceOfSlicesToBytes([][]float32{{1, 2, 3}, {11, 22, 33}, {111, 222, 333}}), Index: 0, Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32},
+						{VectorBytes: byteops.Fp32SliceOfSlicesToBytes([][]float32{{1, 2, 3}, {11, 22, 33}, {111, 222, 333}}), Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32},
 					},
 				},
 				Properties: &pb.PropertiesRequest{},
@@ -2470,6 +2470,66 @@ func TestGRPCSearchRequest(t *testing.T) {
 			error: false,
 		},
 		{
+			name: "hybrid vector_bytes not a multiple of 4",
+			req: &pb.SearchRequest{
+				Collection:   multiVecClass,
+				HybridSearch: &pb.Hybrid{Alpha: 0.5, Query: "q", VectorBytes: make([]byte, 5), TargetVectors: []string{"first"}},
+			},
+			error: true,
+		},
+		{
+			name: "near vector vector_bytes not a multiple of 4",
+			req: &pb.SearchRequest{
+				Collection: multiVecClass,
+				NearVector: &pb.NearVector{VectorBytes: make([]byte, 5), Targets: &pb.Targets{TargetVectors: []string{"first"}}},
+			},
+			error: true,
+		},
+		{
+			name: "near vector vector_for_targets vector_bytes not a multiple of 4",
+			req: &pb.SearchRequest{
+				Collection: multiVecClass,
+				NearVector: &pb.NearVector{
+					Targets:          &pb.Targets{TargetVectors: []string{"first"}},
+					VectorForTargets: []*pb.VectorForTarget{{Name: "first", VectorBytes: make([]byte, 5)}},
+				},
+			},
+			error: true,
+		},
+		{
+			name: "near vector vector_per_target not a multiple of 4",
+			req: &pb.SearchRequest{
+				Collection: multiVecClass,
+				NearVector: &pb.NearVector{
+					Targets:         &pb.Targets{TargetVectors: []string{"first"}},
+					VectorPerTarget: map[string][]byte{"first": make([]byte, 5)},
+				},
+			},
+			error: true,
+		},
+		{
+			name: "near vector single typed vector not a multiple of 4",
+			req: &pb.SearchRequest{
+				Collection: multiVecClass,
+				NearVector: &pb.NearVector{
+					Targets: &pb.Targets{TargetVectors: []string{"first"}},
+					Vectors: []*pb.Vectors{{VectorBytes: make([]byte, 5), Type: pb.Vectors_VECTOR_TYPE_SINGLE_FP32}},
+				},
+			},
+			error: true,
+		},
+		{
+			name: "near vector multi vector of 1 byte",
+			req: &pb.SearchRequest{
+				Collection: multiVecClass,
+				NearVector: &pb.NearVector{
+					Targets: &pb.Targets{TargetVectors: []string{"first"}},
+					Vectors: []*pb.Vectors{{VectorBytes: []byte{0x01}, Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32}},
+				},
+			},
+			error: true,
+		},
+		{
 			name: "Near vector with vector and targets per vector",
 			req: &pb.SearchRequest{
 				Collection: multiVecClass,
@@ -2704,7 +2764,7 @@ func TestGRPCSearchRequest(t *testing.T) {
 					Targets: &pb.Targets{TargetVectors: []string{"colbert_fp32", "colbert_fp32_2"}},
 					VectorForTargets: []*pb.VectorForTarget{
 						{Name: "colbert_fp32", Vectors: []*pb.Vectors{
-							{VectorBytes: byteVectorMulti([][]float32{{1, 2, 3}, {1, 2, 3}}), Index: 0, Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32, Name: "colbert_fp32"},
+							{VectorBytes: byteVectorMulti([][]float32{{1, 2, 3}, {1, 2, 3}}), Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32, Name: "colbert_fp32"},
 						}},
 						{Name: "colbert_fp32_2", Vectors: []*pb.Vectors{
 							{VectorBytes: byteVectorMulti([][]float32{{11, 22, 33}, {11, 22, 33}}), Type: pb.Vectors_VECTOR_TYPE_MULTI_FP32},

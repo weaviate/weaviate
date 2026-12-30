@@ -20,7 +20,6 @@ import (
 
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/search"
 	authzerrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 )
@@ -29,8 +28,9 @@ func TestQuery(t *testing.T) {
 	t.Parallel()
 	var (
 		cls    = "MyClass"
-		m      = newFakeGetManager(schema.Schema{})
+		m      = newFakeGetManager(schemaWithClasses(cls))
 		errAny = errors.New("any")
+		sort   = "name"
 	)
 	params := QueryParams{
 		Class: cls,
@@ -138,11 +138,16 @@ func TestQuery(t *testing.T) {
 			wantCode:       StatusBadRequest,
 			wantQueryInput: inputs,
 		},
+		// A missing collection keeps the answers DB.Query gives it, without reaching storage.
+		{name: "missing, zero limit", class: "Missing", param: QueryParams{Class: "Missing", Limit: ptInt64(0)}, wantResponse: []*models.Object{}},
+		{name: "missing, sort", class: "Missing", param: QueryParams{Class: "Missing", Sort: &sort}, wantCode: StatusBadRequest},
+		{name: "missing, zero limit with sort", class: "Missing", param: QueryParams{Class: "Missing", Limit: ptInt64(0), Sort: &sort}, wantResponse: []*models.Object{}},
+		{name: "missing, offset with zero limit", class: "Missing", param: QueryParams{Class: "Missing", Offset: ptInt64(5), Limit: ptInt64(0)}, wantCode: StatusNotFound},
 	}
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			m.authorizer.SetErr(tc.authErr)
-			if tc.authErr == nil {
+			if tc.authErr == nil && tc.class == cls {
 				m.repo.On("Query", &tc.wantQueryInput).Return(tc.mockedDBResponse, tc.mockedErr).Once()
 			}
 			if tc.wantUsageTracking {

@@ -405,51 +405,26 @@ func TestCompareDigestsEncoding(t *testing.T) {
 	}
 }
 
-func TestDigestObjectsInRangeEncoding(t *testing.T) {
-	const index, shard = "MyClass", "myshard"
-	initial, final := strfmt.UUID("00000000-0000-0000-0000-000000000001"), strfmt.UUID("00000000-0000-0000-0000-0000000000ff")
-	results := []routerTypes.RepairDigest{
-		{ID: uuid.MustParse("00000000-0000-0000-0000-000000000005"), UpdateTime: 5},
-	}
+// TestReplicaReadsHandOnTheSchemaVersion checks that each replica read hands
+// the sender's class version from the request to the replicator.
+func TestReplicaReadsHandOnTheSchemaVersion(t *testing.T) {
+	const version = uint64(7)
+	id := strfmt.UUID("8d4f2c1a-3b5e-4f6a-9c7d-1e2f3a4b5c6d")
+	mockReplicator := replicaTypes.NewMockReplicator(t)
+	svc := &ReplicationService{server: mockReplicator}
+	ctx := t.Context()
 
-	tests := []struct {
-		name           string
-		acceptEncoding uint32
-		wantEncoding   uint32
-		wantPacked     []byte
-		wantProtoIDs   []string
-	}{
-		{
-			name:           "packed reply when asked",
-			acceptEncoding: replica.RepairDigestsEncodingPacked,
-			wantEncoding:   replica.RepairDigestsEncodingPacked,
-			wantPacked:     replica.RepairDigestsToBinary(results),
-		},
-		{
-			name:         "proto reply when accept_encoding unset",
-			wantEncoding: replica.RepairDigestsEncodingProto,
-			wantProtoIDs: []string{results[0].ID.String()},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mockReplicator := replicaTypes.NewMockReplicator(t)
-			svc := &ReplicationService{server: mockReplicator}
-			mockReplicator.EXPECT().DigestObjectsInRange(mock.Anything, index, shard, initial, final, 10).
-				Return(results, nil)
-			resp, err := svc.DigestObjectsInRange(context.Background(), &pb.DigestObjectsInRangeRequest{
-				Index: index, Shard: shard,
-				InitialUuid: initial.String(), FinalUuid: final.String(), Limit: 10,
-				AcceptEncoding: tt.acceptEncoding,
-			})
-			require.NoError(t, err)
-			assert.Equal(t, tt.wantEncoding, resp.GetEncoding())
-			assert.Equal(t, tt.wantPacked, resp.GetDigestsPacked())
-			var gotIDs []string
-			for _, d := range resp.GetDigests() {
-				gotIDs = append(gotIDs, d.GetId())
-			}
-			assert.Equal(t, tt.wantProtoIDs, gotIDs)
-		})
-	}
+	mockReplicator.EXPECT().FetchObject(mock.Anything, "C1", "S1", id, version).
+		Return(replica.Replica{ID: id, Deleted: true}, nil).Once()
+	mockReplicator.EXPECT().FetchObjects(mock.Anything, "C1", "S1", []strfmt.UUID{id}, version).
+		Return(nil, nil).Once()
+	mockReplicator.EXPECT().DigestObjects(mock.Anything, "C1", "S1", []strfmt.UUID{id}, version).
+		Return(nil, nil).Once()
+
+	_, err := svc.FetchObject(ctx, &pb.FetchObjectRequest{Index: "C1", Shard: "S1", Uuid: id.String(), SchemaVersion: version})
+	require.NoError(t, err)
+	_, err = svc.FetchObjects(ctx, &pb.FetchObjectsRequest{Index: "C1", Shard: "S1", Uuids: []string{id.String()}, SchemaVersion: version})
+	require.NoError(t, err)
+	_, err = svc.DigestObjects(ctx, &pb.DigestObjectsRequest{Index: "C1", Shard: "S1", Ids: []string{id.String()}, SchemaVersion: version})
+	require.NoError(t, err)
 }

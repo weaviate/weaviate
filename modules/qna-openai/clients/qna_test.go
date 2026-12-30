@@ -17,7 +17,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
+
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/sirupsen/logrus"
@@ -49,6 +52,7 @@ func TestGetAnswer(t *testing.T) {
 		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrlFn = func(baseURL, resourceName, deploymentID string, isAzure bool) (string, error) {
@@ -77,6 +81,7 @@ func TestGetAnswer(t *testing.T) {
 			},
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrlFn = func(baseURL, resourceName, deploymentID string, isAzure bool) (string, error) {
@@ -100,6 +105,7 @@ func TestGetAnswer(t *testing.T) {
 			headerRequestID: "some-request-id",
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrlFn = func(baseURL, resourceName, deploymentID string, isAzure bool) (string, error) {
@@ -117,6 +123,7 @@ func TestGetAnswer(t *testing.T) {
 
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Openai-Baseurl", []string{"http://base-url-passed-in-header.com"})
+		ctxWithValue = context.WithValue(ctxWithValue, "X-Openai-Api-Key", []string{"callerKey"})
 
 		buildURL, err := c.buildOpenAIUrl(ctxWithValue, "http://default-url.com", "", "", false)
 		require.NoError(t, err)
@@ -144,6 +151,7 @@ func TestGetAnswer(t *testing.T) {
 func TestAnswerTransportError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	server.Close()
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("openAIApiKey", "", "", 0, nullLogger())
 	c.buildUrlFn = func(baseURL, resourceName, deploymentID string, isAzure bool) (string, error) {
@@ -167,6 +175,7 @@ func TestAnswerResponseStatusCountedOnce(t *testing.T) {
 		answer: answersResponse{Choices: []choice{{Text: "John"}}},
 	})
 	defer server.Close()
+	t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 	c := New("openAIApiKey", "", "", 0, nullLogger())
 	c.buildUrlFn = func(baseURL, resourceName, deploymentID string, isAzure bool) (string, error) {
@@ -274,4 +283,32 @@ func TestOpenAIApiErrorDecode(t *testing.T) {
 
 func ptString(in string) *string {
 	return &in
+}
+
+func TestBuildUrlAzureResourceName(t *testing.T) {
+	tests := []struct {
+		name         string
+		resourceName string
+		wantErr      bool
+	}{
+		{name: "resource name", resourceName: "corp"},
+		{name: "digits and hyphens", resourceName: "my-resource-01"},
+		{name: "fragment", resourceName: "attacker.example#", wantErr: true},
+		{name: "path", resourceName: "attacker.example/", wantErr: true},
+		{name: "query", resourceName: "attacker.example?", wantErr: true},
+		{name: "address with a port and a path", resourceName: "10.0.0.5:8443/x#", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			endpoint, err := buildUrl("https://api.openai.com", tt.resourceName, "d", true)
+			if tt.wantErr {
+				assert.ErrorContains(t, err, "is not a valid Azure resource name")
+				return
+			}
+			require.NoError(t, err)
+			u, err := url.Parse(endpoint)
+			require.NoError(t, err)
+			assert.Equal(t, tt.resourceName+".openai.azure.com", u.Host)
+		})
+	}
 }

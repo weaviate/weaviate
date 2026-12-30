@@ -25,11 +25,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/weaviate/weaviate/entities/backgroundaccess"
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/models"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/pkg/errors"
+
 	clusterapi "github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/shared"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/entities/additional"
@@ -45,14 +47,6 @@ import (
 	"github.com/weaviate/weaviate/usecases/usagelimits"
 )
 
-const (
-	asyncReplicationTargetNodeEndpointPattern = "/indices/%s/shards/%s/async-replication-target-node"
-)
-
-func AsyncReplicationTargetNodeEndpoint(indexName, shardName string) string {
-	return fmt.Sprintf(asyncReplicationTargetNodeEndpointPattern, indexName, shardName)
-}
-
 type RemoteIndex struct {
 	retryClient
 }
@@ -62,6 +56,13 @@ func NewRemoteIndex(httpClient *http.Client) *RemoteIndex {
 		client:  httpClient,
 		retryer: newRetryer(),
 	}}
+}
+
+// schemaVersionQuery carries the coordinator's class version, so a receiving
+// node that has not applied the class yet waits for it instead of reporting the
+// index missing.
+func schemaVersionQuery(schemaVersion uint64) string {
+	return url.Values{replica.SchemaVersionKey: []string{strconv.FormatUint(schemaVersion, 10)}}.Encode()
 }
 
 func (c *RemoteIndex) PutObject(ctx context.Context, host, index,
@@ -189,7 +190,7 @@ func (c *RemoteIndex) BatchAddReferences(ctx context.Context, hostName, indexNam
 
 func (c *RemoteIndex) GetObject(ctx context.Context, hostName, indexName,
 	shardName string, id strfmt.UUID, selectProps search.SelectProperties,
-	additional additional.Properties,
+	additional additional.Properties, schemaVersion uint64,
 ) (*storobj.Object, error) {
 	selectPropsBytes, err := json.Marshal(selectProps)
 	if err != nil {
@@ -207,8 +208,9 @@ func (c *RemoteIndex) GetObject(ctx context.Context, hostName, indexName,
 	req, err := setupRequest(ctx, http.MethodGet, hostName,
 		fmt.Sprintf("/indices/%s/shards/%s/objects/%s", indexName, shardName, id),
 		url.Values{
-			"additional":       []string{additionalEncoded},
-			"selectProperties": []string{selectPropsEncoded},
+			"additional":             []string{additionalEncoded},
+			"selectProperties":       []string{selectPropsEncoded},
+			replica.SchemaVersionKey: []string{strconv.FormatUint(schemaVersion, 10)},
 		}.Encode(),
 		nil)
 	if err != nil {
@@ -252,11 +254,14 @@ func (c *RemoteIndex) GetObject(ctx context.Context, hostName, indexName,
 }
 
 func (c *RemoteIndex) Exists(ctx context.Context, hostName, indexName,
-	shardName string, id strfmt.UUID,
+	shardName string, id strfmt.UUID, schemaVersion uint64,
 ) (bool, error) {
 	req, err := setupRequest(ctx, http.MethodGet, hostName,
 		fmt.Sprintf("/indices/%s/shards/%s/objects/%s", indexName, shardName, id),
-		url.Values{"check_exists": []string{"true"}}.Encode(),
+		url.Values{
+			"check_exists":           []string{"true"},
+			replica.SchemaVersionKey: []string{strconv.FormatUint(schemaVersion, 10)},
+		}.Encode(),
 		nil)
 	if err != nil {
 		return false, fmt.Errorf("create http request: %w", err)
@@ -336,7 +341,7 @@ func (c *RemoteIndex) MergeObject(ctx context.Context, hostName, indexName,
 }
 
 func (c *RemoteIndex) MultiGetObjects(ctx context.Context, hostName, indexName,
-	shardName string, ids []strfmt.UUID,
+	shardName string, ids []strfmt.UUID, schemaVersion uint64,
 ) ([]*storobj.Object, error) {
 	idsBytes, err := json.Marshal(ids)
 	if err != nil {
@@ -345,7 +350,10 @@ func (c *RemoteIndex) MultiGetObjects(ctx context.Context, hostName, indexName,
 	idsEncoded := base64.StdEncoding.EncodeToString(idsBytes)
 	req, err := setupRequest(ctx, http.MethodGet, hostName,
 		fmt.Sprintf("/indices/%s/shards/%s/objects", indexName, shardName),
-		url.Values{"ids": []string{idsEncoded}}.Encode(),
+		url.Values{
+			"ids":                    []string{idsEncoded},
+			replica.SchemaVersionKey: []string{strconv.FormatUint(schemaVersion, 10)},
+		}.Encode(),
 		nil)
 	if err != nil {
 		return nil, errors.Wrap(err, "open http request")
@@ -400,24 +408,31 @@ func (c *RemoteIndex) SearchShard(ctx context.Context, host, index, shard string
 	additional additional.Properties,
 	targetCombination *dto.TargetCombination,
 	properties []string,
+	vectorIndexParams *searchparams.VectorIndexParams,
+	schemaVersion uint64,
+	retry bool,
 ) ([]*storobj.Object, []float32, []helpers.ShardQueryProfile, error) {
 	// new request
 	body, err := clusterapi.IndicesPayloads.SearchParams.
-		Marshal(vector, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, additional, targetCombination, properties, searchparams.HNSWSearchEFValue(ctx))
+		Marshal(vector, targetVector, distance, limit, filters, keywordRanking, sort, cursor, groupBy, additional, targetCombination, properties, searchparams.HNSWSearchEFValue(ctx), vectorIndexParams)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("marshal request payload: %w", err)
 	}
 	req, err := setupRequest(ctx, http.MethodPost, host,
 		fmt.Sprintf("/indices/%s/shards/%s/objects/_search", index, shard),
-		"", bytes.NewReader(body))
+		schemaVersionQuery(schemaVersion), bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("create http request: %w", err)
 	}
 	clusterapi.IndicesPayloads.SearchParams.SetContentTypeHeaderReq(req)
 
 	// send request
+	numRetries := 0
+	if retry {
+		numRetries = MAX_RETRIES
+	}
 	resp := &searchShardResp{}
-	err = c.doWithCustomMarshaller(c.timeoutUnit*QUERY_TIMEOUT_VALUE, req, body, resp.decode, successCode, MAX_RETRIES)
+	err = c.doWithCustomMarshaller(c.timeoutUnit*QUERY_TIMEOUT_VALUE, req, body, resp.decode, successCode, numRetries)
 	if err != nil {
 		err = rehydrateSearchShardStatus(err)
 	}
@@ -466,7 +481,7 @@ func (r *aggregateResp) decode(data []byte) (err error) {
 }
 
 func (c *RemoteIndex) Aggregate(ctx context.Context, hostName, index,
-	shard string, params aggregation.Params,
+	shard string, params aggregation.Params, schemaVersion uint64,
 ) (*aggregation.Result, error) {
 	// create new request
 	body, err := clusterapi.IndicesPayloads.AggregationParams.Marshal(params)
@@ -475,7 +490,7 @@ func (c *RemoteIndex) Aggregate(ctx context.Context, hostName, index,
 	}
 	req, err := setupRequest(ctx, http.MethodPost, hostName,
 		fmt.Sprintf("/indices/%s/shards/%s/objects/_aggregations", index, shard),
-		"", bytes.NewReader(body))
+		schemaVersionQuery(schemaVersion), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create http request: %w", err)
 	}
@@ -497,7 +512,7 @@ func (c *RemoteIndex) Aggregate(ctx context.Context, hostName, index,
 }
 
 func (c *RemoteIndex) FindUUIDs(ctx context.Context, hostName, indexName,
-	shardName string, filters *filters.LocalFilter, limit int,
+	shardName string, filters *filters.LocalFilter, limit int, schemaVersion uint64,
 ) ([]strfmt.UUID, error) {
 	paramsBytes, err := clusterapi.IndicesPayloads.FindUUIDsParams.Marshal(filters, limit)
 	if err != nil {
@@ -505,12 +520,13 @@ func (c *RemoteIndex) FindUUIDs(ctx context.Context, hostName, indexName,
 	}
 	req, err := setupRequest(ctx, http.MethodPost, hostName,
 		fmt.Sprintf("/indices/%s/shards/%s/objects/_find", indexName, shardName),
-		"", bytes.NewReader(paramsBytes))
+		schemaVersionQuery(schemaVersion), bytes.NewReader(paramsBytes))
 	if err != nil {
 		return nil, errors.Wrap(err, "open http request")
 	}
 
 	clusterapi.IndicesPayloads.FindUUIDsParams.SetContentTypeHeaderReq(req)
+	backgroundaccess.SetHeader(req)
 	res, err := c.client.Do(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "send http request")
@@ -559,6 +575,7 @@ func (c *RemoteIndex) DeleteObjectBatch(ctx context.Context, hostName, indexName
 	}
 
 	clusterapi.IndicesPayloads.BatchDeleteParams.SetContentTypeHeaderReq(req)
+	backgroundaccess.SetHeader(req)
 
 	res, err := c.client.Do(req)
 	if err != nil {
@@ -681,167 +698,6 @@ func (c *RemoteIndex) GetShardStatus(ctx context.Context,
 		return false, nil
 	}
 	return status, c.retry(ctx, 0, try)
-}
-
-func (c *RemoteIndex) PutFile(ctx context.Context, hostName, indexName,
-	shardName, fileName string, payload io.ReadSeekCloser,
-) error {
-	defer payload.Close()
-
-	try := func(ctx context.Context) (bool, error) {
-		req, err := setupRequest(ctx, http.MethodPost, hostName,
-			fmt.Sprintf("/indices/%s/shards/%s/files/%s", indexName, shardName, fileName),
-			"", payload)
-		if err != nil {
-			return false, fmt.Errorf("create http request: %w", err)
-		}
-		clusterapi.IndicesPayloads.ShardFiles.SetContentTypeHeaderReq(req)
-		res, err := c.client.Do(req)
-		if err != nil {
-			return ctx.Err() == nil, fmt.Errorf("connect: %w", err)
-		}
-		defer res.Body.Close()
-
-		if code := res.StatusCode; code != http.StatusNoContent {
-			shouldRetry := shouldRetry(code)
-			if shouldRetry {
-				_, err := payload.Seek(0, 0)
-				shouldRetry = (err == nil)
-			}
-			body, _ := io.ReadAll(res.Body)
-			return shouldRetry, fmt.Errorf("status code: %v body: (%s)", code, body)
-		}
-		return false, nil
-	}
-
-	return c.retry(ctx, MAX_RETRIES, try)
-}
-
-func (c *RemoteIndex) CreateShard(ctx context.Context,
-	hostName, indexName, shardName string,
-) error {
-	req, err := setupRequest(ctx, http.MethodPost, hostName,
-		fmt.Sprintf("/indices/%s/shards/%s", indexName, shardName),
-		"", nil)
-	if err != nil {
-		return fmt.Errorf("create http request: %w", err)
-	}
-	try := func(ctx context.Context) (bool, error) {
-		res, err := c.client.Do(req)
-		if err != nil {
-			return ctx.Err() == nil, fmt.Errorf("connect: %w", err)
-		}
-		defer res.Body.Close()
-
-		if code := res.StatusCode; code != http.StatusCreated {
-			body, _ := io.ReadAll(res.Body)
-			return shouldRetry(code), fmt.Errorf("status code: %v body: (%s)", code, body)
-		}
-		return false, nil
-	}
-
-	return c.retry(ctx, MAX_RETRIES, try)
-}
-
-func (c *RemoteIndex) ReInitShard(ctx context.Context,
-	hostName, indexName, shardName string,
-) error {
-	req, err := setupRequest(ctx, http.MethodPut, hostName,
-		fmt.Sprintf("/indices/%s/shards/%s:reinit", indexName, shardName),
-		"", nil)
-	if err != nil {
-		return fmt.Errorf("create http request: %w", err)
-	}
-	try := func(ctx context.Context) (bool, error) {
-		res, err := c.client.Do(req)
-		if err != nil {
-			return ctx.Err() == nil, fmt.Errorf("connect: %w", err)
-		}
-		defer res.Body.Close()
-
-		if code := res.StatusCode; code != http.StatusNoContent {
-			body, _ := io.ReadAll(res.Body)
-			return shouldRetry(code), fmt.Errorf("status code: %v body: (%s)", code, body)
-
-		}
-		return false, nil
-	}
-
-	return c.retry(ctx, MAX_RETRIES, try)
-}
-
-// AddAsyncReplicationTargetNode configures and starts async replication for the given
-// host with the specified override.
-func (c *RemoteIndex) AddAsyncReplicationTargetNode(
-	ctx context.Context,
-	hostName, indexName, shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-	schemaVersion uint64,
-) error {
-	body, err := clusterapi.IndicesPayloads.AsyncReplicationTargetNode.Marshal(targetNodeOverride)
-	if err != nil {
-		return fmt.Errorf("marshal target node override: %w", err)
-	}
-	value := []string{strconv.FormatUint(schemaVersion, 10)}
-	req, err := setupRequest(ctx, http.MethodPost, hostName,
-		AsyncReplicationTargetNodeEndpoint(indexName, shardName),
-		url.Values{replica.SchemaVersionKey: value}.Encode(),
-		bytes.NewReader(body),
-	)
-	if err != nil {
-		return fmt.Errorf("create http request: %w", err)
-	}
-	clusterapi.IndicesPayloads.AsyncReplicationTargetNode.SetContentTypeHeaderReq(req)
-
-	try := func(ctx context.Context) (bool, error) {
-		res, err := c.client.Do(req)
-		if err != nil {
-			return ctx.Err() == nil, fmt.Errorf("connect: %w", err)
-		}
-		defer res.Body.Close()
-
-		if code := res.StatusCode; code != http.StatusOK {
-			body, _ := io.ReadAll(res.Body)
-			return shouldRetry(code), fmt.Errorf("status code: %v body: (%s)", code, body)
-		}
-		return false, nil
-	}
-	return c.retry(ctx, MAX_RETRIES, try)
-}
-
-// RemoveAsyncReplicationTargetNode removes the given target node override for async replication.
-func (c *RemoteIndex) RemoveAsyncReplicationTargetNode(
-	ctx context.Context,
-	hostName, indexName, shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-) error {
-	body, err := clusterapi.IndicesPayloads.AsyncReplicationTargetNode.Marshal(targetNodeOverride)
-	if err != nil {
-		return fmt.Errorf("marshal target node override: %w", err)
-	}
-
-	req, err := setupRequest(ctx, http.MethodDelete, hostName,
-		AsyncReplicationTargetNodeEndpoint(indexName, shardName),
-		"", bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("create http request: %w", err)
-	}
-	clusterapi.IndicesPayloads.AsyncReplicationTargetNode.SetContentTypeHeaderReq(req)
-
-	try := func(ctx context.Context) (bool, error) {
-		res, err := c.client.Do(req)
-		if err != nil {
-			return ctx.Err() == nil, fmt.Errorf("connect: %w", err)
-		}
-		defer res.Body.Close()
-
-		if code := res.StatusCode; code != http.StatusNoContent {
-			body, _ := io.ReadAll(res.Body)
-			return shouldRetry(code), fmt.Errorf("status code: %v body: (%s)", code, body)
-		}
-		return false, nil
-	}
-	return c.retry(ctx, MAX_RETRIES, try)
 }
 
 // setupRequest is a simple helper to create a new http request with the given method, host, path,

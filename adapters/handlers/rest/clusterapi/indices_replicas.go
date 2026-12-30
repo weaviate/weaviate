@@ -13,7 +13,6 @@ package clusterapi
 
 import (
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,7 +29,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/shared"
-	"github.com/weaviate/weaviate/cluster/router/types"
+	"github.com/weaviate/weaviate/entities/backgroundaccess"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/usecases/objects"
 	"github.com/weaviate/weaviate/usecases/replica"
@@ -82,8 +81,6 @@ var (
 		`\/shards\/(` + sh + `)\/objects/_count`)
 	regxObjectsDigest = regexp.MustCompile(`\/indices\/(` + cl + `)` +
 		`\/shards\/(` + sh + `)\/objects/_digest`)
-	regexObjectsDigestsInRange = regexp.MustCompile(`\/indices\/(` + cl + `)` +
-		`\/shards\/(` + sh + `)\/objects/digestsInRange`)
 	regxHashTreeLevel = regexp.MustCompile(`\/indices\/(` + cl + `)` +
 		`\/shards\/(` + sh + `)\/objects\/hashtree\/level\/(` + l + `)`)
 	regexCompareDigests = regexp.MustCompile(`\/indices\/(` + cl + `)` +
@@ -108,7 +105,6 @@ var asyncReplicationRoutes = []struct {
 	{methods: []string{http.MethodPost}, prefix: "/replicas", re: regexCompareHashTreeRoots},
 	{methods: []string{http.MethodPost}, prefix: "/replicas", re: regxHashTreeLevel},
 	{methods: []string{http.MethodPost}, prefix: "/replicas", re: regexCompareDigests},
-	{methods: []string{http.MethodPost}, prefix: "/replicas", re: regexObjectsDigestsInRange},
 	{methods: []string{http.MethodPut}, prefix: "/replicas", re: regxOverwriteObjects},
 	{methods: []string{http.MethodGet, http.MethodPost, http.MethodDelete}, prefix: "", re: regxAsyncCheckpoint},
 }
@@ -191,14 +187,6 @@ func (i *replicatedIndices) handleRequest(w http.ResponseWriter, r *http.Request
 	case regxObjectsDigest.MatchString(path):
 		if r.Method == http.MethodGet {
 			i.getObjectsDigest().ServeHTTP(w, r)
-			return
-		}
-
-		http.Error(w, "405 Method not Allowed", http.StatusMethodNotAllowed)
-		return
-	case regexObjectsDigestsInRange.MatchString(path):
-		if r.Method == http.MethodPost {
-			i.getObjectsDigestsInRange().ServeHTTP(w, r)
 			return
 		}
 
@@ -475,7 +463,13 @@ func (i *replicatedIndices) getObjectsDigest() http.Handler {
 			return
 		}
 
-		results, err := i.replicator.DigestObjects(r.Context(), index, shard, ids)
+		schemaVersion, err := extractSchemaVersionFromUrlQuery(r.URL.Query())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		results, err := i.replicator.DigestObjects(r.Context(), index, shard, ids, schemaVersion)
 		if err != nil && errors.As(err, &enterrors.ErrUnprocessable{}) {
 			http.Error(w, "digest objects: "+err.Error(), http.StatusUnprocessableEntity)
 			return
@@ -493,41 +487,6 @@ func (i *replicatedIndices) getObjectsDigest() http.Handler {
 		}
 
 		w.Write(resBytes)
-	})
-}
-
-func (i *replicatedIndices) getObjectsDigestsInRange() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		args := regexObjectsDigestsInRange.FindStringSubmatch(r.URL.Path)
-		if len(args) != 3 {
-			http.Error(w, "invalid URI", http.StatusBadRequest)
-			return
-		}
-
-		index, shard := args[1], args[2]
-
-		defer r.Body.Close()
-		reqPayload, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "read request body: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		var rangeReq replica.DigestObjectsInRangeReq
-		if err := json.Unmarshal(reqPayload, &rangeReq); err != nil {
-			http.Error(w, "unmarshal digest objects in token range params from json: "+err.Error(),
-				http.StatusBadRequest)
-			return
-		}
-
-		digests, err := i.replicator.DigestObjectsInRange(r.Context(), index, shard, rangeReq.InitialUUID, rangeReq.FinalUUID, rangeReq.Limit)
-		if err != nil {
-			http.Error(w, "digest objects in range: "+err.Error(),
-				asyncCheckpointHTTPStatus(err))
-			return
-		}
-
-		writeDigestsInRangeResponse(w, r, digests)
 	})
 }
 
@@ -663,43 +622,6 @@ func (i *replicatedIndices) postCompareHashTreeRoots() http.Handler {
 		}
 		w.Write(resBytes) //nolint:errcheck
 	})
-}
-
-// writeDigestsInRangeResponse writes the digests as a fixed-size binary stream
-// when the client signals support via X-Accept-Response-Encoding: binary,
-// falling back to JSON for older nodes. Each binary record is
-// replica.DigestObjectsInRangeRecordLength bytes: 16 bytes UUID (RFC-4122
-// binary form) followed by 8 bytes UpdateTime (int64 big-endian). The Err and
-// Deleted fields are intentionally omitted — ObjectDigestsInRange never
-// populates them.
-func writeDigestsInRangeResponse(w http.ResponseWriter, r *http.Request, results []types.RepairDigest) {
-	if r.Header.Get("X-Accept-Response-Encoding") != "binary" {
-		// Legacy JSON shape keeps string IDs; conversion happens only on this fallback.
-		responses := make([]types.RepairResponse, len(results))
-		for i, d := range results {
-			responses[i] = types.RepairResponse{ID: d.ID.String(), UpdateTime: d.UpdateTime, Deleted: d.Deleted}
-		}
-		resBytes, err := json.Marshal(replica.DigestObjectsInRangeResp{Digests: responses})
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Write(resBytes) //nolint:errcheck
-		return
-	}
-
-	body := make([]byte, 0, len(results)*replica.DigestObjectsInRangeRecordLength)
-	var buf [replica.DigestObjectsInRangeRecordLength]byte
-	for _, d := range results {
-		copy(buf[:16], d.ID[:])
-		binary.BigEndian.PutUint64(buf[16:], uint64(d.UpdateTime))
-		body = append(body, buf[:]...)
-	}
-
-	w.Header().Set("X-Response-Encoding", "binary")
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	w.Write(body) //nolint:errcheck
 }
 
 // writeHashTreeLevelResponse writes digests as binary when the client signals
@@ -984,7 +906,8 @@ func (i *replicatedIndices) deleteObjects() http.Handler {
 			return
 		}
 
-		resp := i.replicator.ReplicateDeletions(r.Context(), index, shard, requestID, uuids, deletionTimeUnix, dryRun, schemaVersion)
+		ctx := backgroundaccess.FromHeader(r.Context(), r.Header)
+		resp := i.replicator.ReplicateDeletions(ctx, index, shard, requestID, uuids, deletionTimeUnix, dryRun, schemaVersion)
 		if shared.LocalIndexNotReady(resp) {
 			http.Error(w, resp.FirstError().Error(), http.StatusServiceUnavailable)
 			return
@@ -1074,7 +997,13 @@ func (i *replicatedIndices) getObject() http.Handler {
 
 		defer r.Body.Close()
 
-		resp, err := i.replicator.FetchObject(r.Context(), index, shard, strfmt.UUID(id))
+		schemaVersion, err := extractSchemaVersionFromUrlQuery(r.URL.Query())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		resp, err := i.replicator.FetchObject(r.Context(), index, shard, strfmt.UUID(id), schemaVersion)
 		if err != nil && errors.As(err, &enterrors.ErrUnprocessable{}) {
 			http.Error(w, "fetch objects: "+err.Error(), http.StatusUnprocessableEntity)
 			return
@@ -1130,7 +1059,13 @@ func (i *replicatedIndices) getObjectsMulti() http.Handler {
 			return
 		}
 
-		resp, err := i.replicator.FetchObjects(r.Context(), index, shard, ids)
+		schemaVersion, err := extractSchemaVersionFromUrlQuery(r.URL.Query())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		resp, err := i.replicator.FetchObjects(r.Context(), index, shard, ids, schemaVersion)
 		if err != nil && errors.As(err, &enterrors.ErrUnprocessable{}) {
 			http.Error(w, "fetch objects: "+err.Error(), http.StatusUnprocessableEntity)
 			return

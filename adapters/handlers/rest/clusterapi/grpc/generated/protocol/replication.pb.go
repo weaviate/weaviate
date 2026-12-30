@@ -7,11 +7,12 @@
 package protocol
 
 import (
-	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
-	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
+
+	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
+	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 )
 
 const (
@@ -1164,6 +1165,7 @@ type FetchObjectRequest struct {
 	Index         string                 `protobuf:"bytes,1,opt,name=index,proto3" json:"index,omitempty"`
 	Shard         string                 `protobuf:"bytes,2,opt,name=shard,proto3" json:"shard,omitempty"`
 	Uuid          string                 `protobuf:"bytes,3,opt,name=uuid,proto3" json:"uuid,omitempty"`
+	SchemaVersion uint64                 `protobuf:"varint,4,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1219,6 +1221,13 @@ func (x *FetchObjectRequest) GetUuid() string {
 	return ""
 }
 
+func (x *FetchObjectRequest) GetSchemaVersion() uint64 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
 // FetchObjectResponse carries the replica as opaque binary (Replica.MarshalBinary).
 type FetchObjectResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1270,6 +1279,7 @@ type FetchObjectsRequest struct {
 	Index         string                 `protobuf:"bytes,1,opt,name=index,proto3" json:"index,omitempty"`
 	Shard         string                 `protobuf:"bytes,2,opt,name=shard,proto3" json:"shard,omitempty"`
 	Uuids         []string               `protobuf:"bytes,3,rep,name=uuids,proto3" json:"uuids,omitempty"`
+	SchemaVersion uint64                 `protobuf:"varint,4,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1325,6 +1335,13 @@ func (x *FetchObjectsRequest) GetUuids() []string {
 	return nil
 }
 
+func (x *FetchObjectsRequest) GetSchemaVersion() uint64 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
 // FetchObjectsResponse carries replicas as opaque binary (Replicas.MarshalBinary).
 type FetchObjectsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1376,6 +1393,7 @@ type DigestObjectsRequest struct {
 	Index         string                 `protobuf:"bytes,1,opt,name=index,proto3" json:"index,omitempty"`
 	Shard         string                 `protobuf:"bytes,2,opt,name=shard,proto3" json:"shard,omitempty"`
 	Ids           []string               `protobuf:"bytes,3,rep,name=ids,proto3" json:"ids,omitempty"`
+	SchemaVersion uint64                 `protobuf:"varint,4,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1431,6 +1449,13 @@ func (x *DigestObjectsRequest) GetIds() []string {
 	return nil
 }
 
+func (x *DigestObjectsRequest) GetSchemaVersion() uint64 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
 type DigestObjectsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Digests       []*RepairResponse      `protobuf:"bytes,1,rep,name=digests,proto3" json:"digests,omitempty"`
@@ -1475,151 +1500,6 @@ func (x *DigestObjectsResponse) GetDigests() []*RepairResponse {
 	return nil
 }
 
-// DigestObjectsInRange fetches digests for objects in a UUID range.
-type DigestObjectsInRangeRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Index          string                 `protobuf:"bytes,1,opt,name=index,proto3" json:"index,omitempty"`
-	Shard          string                 `protobuf:"bytes,2,opt,name=shard,proto3" json:"shard,omitempty"`
-	InitialUuid    string                 `protobuf:"bytes,3,opt,name=initial_uuid,json=initialUuid,proto3" json:"initial_uuid,omitempty"`
-	FinalUuid      string                 `protobuf:"bytes,4,opt,name=final_uuid,json=finalUuid,proto3" json:"final_uuid,omitempty"`
-	Limit          int32                  `protobuf:"varint,5,opt,name=limit,proto3" json:"limit,omitempty"`
-	AcceptEncoding uint32                 `protobuf:"varint,6,opt,name=accept_encoding,json=acceptEncoding,proto3" json:"accept_encoding,omitempty"` // response encoding the sender accepts; servers only emit 1 when asked
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *DigestObjectsInRangeRequest) Reset() {
-	*x = DigestObjectsInRangeRequest{}
-	mi := &file_protocol_replication_proto_msgTypes[25]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DigestObjectsInRangeRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DigestObjectsInRangeRequest) ProtoMessage() {}
-
-func (x *DigestObjectsInRangeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[25]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DigestObjectsInRangeRequest.ProtoReflect.Descriptor instead.
-func (*DigestObjectsInRangeRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{25}
-}
-
-func (x *DigestObjectsInRangeRequest) GetIndex() string {
-	if x != nil {
-		return x.Index
-	}
-	return ""
-}
-
-func (x *DigestObjectsInRangeRequest) GetShard() string {
-	if x != nil {
-		return x.Shard
-	}
-	return ""
-}
-
-func (x *DigestObjectsInRangeRequest) GetInitialUuid() string {
-	if x != nil {
-		return x.InitialUuid
-	}
-	return ""
-}
-
-func (x *DigestObjectsInRangeRequest) GetFinalUuid() string {
-	if x != nil {
-		return x.FinalUuid
-	}
-	return ""
-}
-
-func (x *DigestObjectsInRangeRequest) GetLimit() int32 {
-	if x != nil {
-		return x.Limit
-	}
-	return 0
-}
-
-func (x *DigestObjectsInRangeRequest) GetAcceptEncoding() uint32 {
-	if x != nil {
-		return x.AcceptEncoding
-	}
-	return 0
-}
-
-type DigestObjectsInRangeResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Digests       []*RepairResponse      `protobuf:"bytes,1,rep,name=digests,proto3" json:"digests,omitempty"`
-	DigestsPacked []byte                 `protobuf:"bytes,2,opt,name=digests_packed,json=digestsPacked,proto3" json:"digests_packed,omitempty"` // replica.RepairDigestsToBinary output
-	Encoding      uint32                 `protobuf:"varint,3,opt,name=encoding,proto3" json:"encoding,omitempty"`                               // 0 (older responders) = digests; 1 = digests_packed
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *DigestObjectsInRangeResponse) Reset() {
-	*x = DigestObjectsInRangeResponse{}
-	mi := &file_protocol_replication_proto_msgTypes[26]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DigestObjectsInRangeResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DigestObjectsInRangeResponse) ProtoMessage() {}
-
-func (x *DigestObjectsInRangeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[26]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DigestObjectsInRangeResponse.ProtoReflect.Descriptor instead.
-func (*DigestObjectsInRangeResponse) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{26}
-}
-
-func (x *DigestObjectsInRangeResponse) GetDigests() []*RepairResponse {
-	if x != nil {
-		return x.Digests
-	}
-	return nil
-}
-
-func (x *DigestObjectsInRangeResponse) GetDigestsPacked() []byte {
-	if x != nil {
-		return x.DigestsPacked
-	}
-	return nil
-}
-
-func (x *DigestObjectsInRangeResponse) GetEncoding() uint32 {
-	if x != nil {
-		return x.Encoding
-	}
-	return 0
-}
-
 // CompareDigests sends source digests to the target and returns those that need repair.
 type CompareDigestsRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
@@ -1635,7 +1515,7 @@ type CompareDigestsRequest struct {
 
 func (x *CompareDigestsRequest) Reset() {
 	*x = CompareDigestsRequest{}
-	mi := &file_protocol_replication_proto_msgTypes[27]
+	mi := &file_protocol_replication_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1647,7 +1527,7 @@ func (x *CompareDigestsRequest) String() string {
 func (*CompareDigestsRequest) ProtoMessage() {}
 
 func (x *CompareDigestsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[27]
+	mi := &file_protocol_replication_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1660,7 +1540,7 @@ func (x *CompareDigestsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompareDigestsRequest.ProtoReflect.Descriptor instead.
 func (*CompareDigestsRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{27}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *CompareDigestsRequest) GetIndex() string {
@@ -1716,7 +1596,7 @@ type CompareDigestsResponse struct {
 
 func (x *CompareDigestsResponse) Reset() {
 	*x = CompareDigestsResponse{}
-	mi := &file_protocol_replication_proto_msgTypes[28]
+	mi := &file_protocol_replication_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1728,7 +1608,7 @@ func (x *CompareDigestsResponse) String() string {
 func (*CompareDigestsResponse) ProtoMessage() {}
 
 func (x *CompareDigestsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[28]
+	mi := &file_protocol_replication_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1741,7 +1621,7 @@ func (x *CompareDigestsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompareDigestsResponse.ProtoReflect.Descriptor instead.
 func (*CompareDigestsResponse) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{28}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *CompareDigestsResponse) GetDigests() []*RepairResponse {
@@ -1782,7 +1662,7 @@ type OverwriteObjectsRequest struct {
 
 func (x *OverwriteObjectsRequest) Reset() {
 	*x = OverwriteObjectsRequest{}
-	mi := &file_protocol_replication_proto_msgTypes[29]
+	mi := &file_protocol_replication_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1794,7 +1674,7 @@ func (x *OverwriteObjectsRequest) String() string {
 func (*OverwriteObjectsRequest) ProtoMessage() {}
 
 func (x *OverwriteObjectsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[29]
+	mi := &file_protocol_replication_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1807,7 +1687,7 @@ func (x *OverwriteObjectsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverwriteObjectsRequest.ProtoReflect.Descriptor instead.
 func (*OverwriteObjectsRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{29}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *OverwriteObjectsRequest) GetIndex() string {
@@ -1847,7 +1727,7 @@ type OverwriteObjectsResponse struct {
 
 func (x *OverwriteObjectsResponse) Reset() {
 	*x = OverwriteObjectsResponse{}
-	mi := &file_protocol_replication_proto_msgTypes[30]
+	mi := &file_protocol_replication_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1859,7 +1739,7 @@ func (x *OverwriteObjectsResponse) String() string {
 func (*OverwriteObjectsResponse) ProtoMessage() {}
 
 func (x *OverwriteObjectsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[30]
+	mi := &file_protocol_replication_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1872,7 +1752,7 @@ func (x *OverwriteObjectsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverwriteObjectsResponse.ProtoReflect.Descriptor instead.
 func (*OverwriteObjectsResponse) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{30}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *OverwriteObjectsResponse) GetResults() []*RepairResponse {
@@ -1895,7 +1775,7 @@ type FindUUIDsRequest struct {
 
 func (x *FindUUIDsRequest) Reset() {
 	*x = FindUUIDsRequest{}
-	mi := &file_protocol_replication_proto_msgTypes[31]
+	mi := &file_protocol_replication_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1907,7 +1787,7 @@ func (x *FindUUIDsRequest) String() string {
 func (*FindUUIDsRequest) ProtoMessage() {}
 
 func (x *FindUUIDsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[31]
+	mi := &file_protocol_replication_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1920,7 +1800,7 @@ func (x *FindUUIDsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FindUUIDsRequest.ProtoReflect.Descriptor instead.
 func (*FindUUIDsRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{31}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *FindUUIDsRequest) GetIndex() string {
@@ -1960,7 +1840,7 @@ type FindUUIDsResponse struct {
 
 func (x *FindUUIDsResponse) Reset() {
 	*x = FindUUIDsResponse{}
-	mi := &file_protocol_replication_proto_msgTypes[32]
+	mi := &file_protocol_replication_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1972,7 +1852,7 @@ func (x *FindUUIDsResponse) String() string {
 func (*FindUUIDsResponse) ProtoMessage() {}
 
 func (x *FindUUIDsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[32]
+	mi := &file_protocol_replication_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1985,7 +1865,7 @@ func (x *FindUUIDsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FindUUIDsResponse.ProtoReflect.Descriptor instead.
 func (*FindUUIDsResponse) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{32}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *FindUUIDsResponse) GetUuids() []string {
@@ -2012,7 +1892,7 @@ type HashTreeLevelRequest struct {
 
 func (x *HashTreeLevelRequest) Reset() {
 	*x = HashTreeLevelRequest{}
-	mi := &file_protocol_replication_proto_msgTypes[33]
+	mi := &file_protocol_replication_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2024,7 +1904,7 @@ func (x *HashTreeLevelRequest) String() string {
 func (*HashTreeLevelRequest) ProtoMessage() {}
 
 func (x *HashTreeLevelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[33]
+	mi := &file_protocol_replication_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2037,7 +1917,7 @@ func (x *HashTreeLevelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HashTreeLevelRequest.ProtoReflect.Descriptor instead.
 func (*HashTreeLevelRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{33}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *HashTreeLevelRequest) GetIndex() string {
@@ -2088,7 +1968,7 @@ type HashTreeLevelResponse struct {
 
 func (x *HashTreeLevelResponse) Reset() {
 	*x = HashTreeLevelResponse{}
-	mi := &file_protocol_replication_proto_msgTypes[34]
+	mi := &file_protocol_replication_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2100,7 +1980,7 @@ func (x *HashTreeLevelResponse) String() string {
 func (*HashTreeLevelResponse) ProtoMessage() {}
 
 func (x *HashTreeLevelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[34]
+	mi := &file_protocol_replication_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2113,7 +1993,7 @@ func (x *HashTreeLevelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HashTreeLevelResponse.ProtoReflect.Descriptor instead.
 func (*HashTreeLevelResponse) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{34}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *HashTreeLevelResponse) GetDigestsData() []byte {
@@ -2144,7 +2024,7 @@ type ShardRootDigest struct {
 
 func (x *ShardRootDigest) Reset() {
 	*x = ShardRootDigest{}
-	mi := &file_protocol_replication_proto_msgTypes[35]
+	mi := &file_protocol_replication_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2156,7 +2036,7 @@ func (x *ShardRootDigest) String() string {
 func (*ShardRootDigest) ProtoMessage() {}
 
 func (x *ShardRootDigest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[35]
+	mi := &file_protocol_replication_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2169,7 +2049,7 @@ func (x *ShardRootDigest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShardRootDigest.ProtoReflect.Descriptor instead.
 func (*ShardRootDigest) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{35}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ShardRootDigest) GetShard() string {
@@ -2203,7 +2083,7 @@ type CompareHashTreeRootsRequest struct {
 
 func (x *CompareHashTreeRootsRequest) Reset() {
 	*x = CompareHashTreeRootsRequest{}
-	mi := &file_protocol_replication_proto_msgTypes[36]
+	mi := &file_protocol_replication_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2215,7 +2095,7 @@ func (x *CompareHashTreeRootsRequest) String() string {
 func (*CompareHashTreeRootsRequest) ProtoMessage() {}
 
 func (x *CompareHashTreeRootsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[36]
+	mi := &file_protocol_replication_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2228,7 +2108,7 @@ func (x *CompareHashTreeRootsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompareHashTreeRootsRequest.ProtoReflect.Descriptor instead.
 func (*CompareHashTreeRootsRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{36}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *CompareHashTreeRootsRequest) GetIndex() string {
@@ -2254,7 +2134,7 @@ type CompareHashTreeRootsResponse struct {
 
 func (x *CompareHashTreeRootsResponse) Reset() {
 	*x = CompareHashTreeRootsResponse{}
-	mi := &file_protocol_replication_proto_msgTypes[37]
+	mi := &file_protocol_replication_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2266,7 +2146,7 @@ func (x *CompareHashTreeRootsResponse) String() string {
 func (*CompareHashTreeRootsResponse) ProtoMessage() {}
 
 func (x *CompareHashTreeRootsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[37]
+	mi := &file_protocol_replication_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2279,7 +2159,7 @@ func (x *CompareHashTreeRootsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompareHashTreeRootsResponse.ProtoReflect.Descriptor instead.
 func (*CompareHashTreeRootsResponse) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{37}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *CompareHashTreeRootsResponse) GetDivergingShards() []string {
@@ -2301,7 +2181,7 @@ type ClassShardRootDigests struct {
 
 func (x *ClassShardRootDigests) Reset() {
 	*x = ClassShardRootDigests{}
-	mi := &file_protocol_replication_proto_msgTypes[38]
+	mi := &file_protocol_replication_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2313,7 +2193,7 @@ func (x *ClassShardRootDigests) String() string {
 func (*ClassShardRootDigests) ProtoMessage() {}
 
 func (x *ClassShardRootDigests) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[38]
+	mi := &file_protocol_replication_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2326,7 +2206,7 @@ func (x *ClassShardRootDigests) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClassShardRootDigests.ProtoReflect.Descriptor instead.
 func (*ClassShardRootDigests) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{38}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ClassShardRootDigests) GetIndex() string {
@@ -2352,7 +2232,7 @@ type CompareHashTreeRootsMultiRequest struct {
 
 func (x *CompareHashTreeRootsMultiRequest) Reset() {
 	*x = CompareHashTreeRootsMultiRequest{}
-	mi := &file_protocol_replication_proto_msgTypes[39]
+	mi := &file_protocol_replication_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2364,7 +2244,7 @@ func (x *CompareHashTreeRootsMultiRequest) String() string {
 func (*CompareHashTreeRootsMultiRequest) ProtoMessage() {}
 
 func (x *CompareHashTreeRootsMultiRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[39]
+	mi := &file_protocol_replication_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2377,7 +2257,7 @@ func (x *CompareHashTreeRootsMultiRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompareHashTreeRootsMultiRequest.ProtoReflect.Descriptor instead.
 func (*CompareHashTreeRootsMultiRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{39}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *CompareHashTreeRootsMultiRequest) GetClasses() []*ClassShardRootDigests {
@@ -2399,7 +2279,7 @@ type ClassDivergingShards struct {
 
 func (x *ClassDivergingShards) Reset() {
 	*x = ClassDivergingShards{}
-	mi := &file_protocol_replication_proto_msgTypes[40]
+	mi := &file_protocol_replication_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2411,7 +2291,7 @@ func (x *ClassDivergingShards) String() string {
 func (*ClassDivergingShards) ProtoMessage() {}
 
 func (x *ClassDivergingShards) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[40]
+	mi := &file_protocol_replication_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2424,7 +2304,7 @@ func (x *ClassDivergingShards) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClassDivergingShards.ProtoReflect.Descriptor instead.
 func (*ClassDivergingShards) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{40}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ClassDivergingShards) GetIndex() string {
@@ -2457,7 +2337,7 @@ type CompareHashTreeRootsMultiResponse struct {
 
 func (x *CompareHashTreeRootsMultiResponse) Reset() {
 	*x = CompareHashTreeRootsMultiResponse{}
-	mi := &file_protocol_replication_proto_msgTypes[41]
+	mi := &file_protocol_replication_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2469,7 +2349,7 @@ func (x *CompareHashTreeRootsMultiResponse) String() string {
 func (*CompareHashTreeRootsMultiResponse) ProtoMessage() {}
 
 func (x *CompareHashTreeRootsMultiResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[41]
+	mi := &file_protocol_replication_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2482,7 +2362,7 @@ func (x *CompareHashTreeRootsMultiResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use CompareHashTreeRootsMultiResponse.ProtoReflect.Descriptor instead.
 func (*CompareHashTreeRootsMultiResponse) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{41}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *CompareHashTreeRootsMultiResponse) GetClasses() []*ClassDivergingShards {
@@ -2503,7 +2383,7 @@ type CountObjectsRequest struct {
 
 func (x *CountObjectsRequest) Reset() {
 	*x = CountObjectsRequest{}
-	mi := &file_protocol_replication_proto_msgTypes[42]
+	mi := &file_protocol_replication_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2515,7 +2395,7 @@ func (x *CountObjectsRequest) String() string {
 func (*CountObjectsRequest) ProtoMessage() {}
 
 func (x *CountObjectsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[42]
+	mi := &file_protocol_replication_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2528,7 +2408,7 @@ func (x *CountObjectsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CountObjectsRequest.ProtoReflect.Descriptor instead.
 func (*CountObjectsRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{42}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *CountObjectsRequest) GetIndex() string {
@@ -2555,7 +2435,7 @@ type CountObjectsResponse struct {
 
 func (x *CountObjectsResponse) Reset() {
 	*x = CountObjectsResponse{}
-	mi := &file_protocol_replication_proto_msgTypes[43]
+	mi := &file_protocol_replication_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2567,7 +2447,7 @@ func (x *CountObjectsResponse) String() string {
 func (*CountObjectsResponse) ProtoMessage() {}
 
 func (x *CountObjectsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[43]
+	mi := &file_protocol_replication_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2580,7 +2460,7 @@ func (x *CountObjectsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CountObjectsResponse.ProtoReflect.Descriptor instead.
 func (*CountObjectsResponse) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{43}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *CountObjectsResponse) GetCount() int32 {
@@ -2604,7 +2484,7 @@ type CreateAsyncCheckpointRequest struct {
 
 func (x *CreateAsyncCheckpointRequest) Reset() {
 	*x = CreateAsyncCheckpointRequest{}
-	mi := &file_protocol_replication_proto_msgTypes[44]
+	mi := &file_protocol_replication_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2616,7 +2496,7 @@ func (x *CreateAsyncCheckpointRequest) String() string {
 func (*CreateAsyncCheckpointRequest) ProtoMessage() {}
 
 func (x *CreateAsyncCheckpointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[44]
+	mi := &file_protocol_replication_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2629,7 +2509,7 @@ func (x *CreateAsyncCheckpointRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAsyncCheckpointRequest.ProtoReflect.Descriptor instead.
 func (*CreateAsyncCheckpointRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{44}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *CreateAsyncCheckpointRequest) GetIndex() string {
@@ -2668,7 +2548,7 @@ type CreateAsyncCheckpointResponse struct {
 
 func (x *CreateAsyncCheckpointResponse) Reset() {
 	*x = CreateAsyncCheckpointResponse{}
-	mi := &file_protocol_replication_proto_msgTypes[45]
+	mi := &file_protocol_replication_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2680,7 +2560,7 @@ func (x *CreateAsyncCheckpointResponse) String() string {
 func (*CreateAsyncCheckpointResponse) ProtoMessage() {}
 
 func (x *CreateAsyncCheckpointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[45]
+	mi := &file_protocol_replication_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2693,7 +2573,7 @@ func (x *CreateAsyncCheckpointResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAsyncCheckpointResponse.ProtoReflect.Descriptor instead.
 func (*CreateAsyncCheckpointResponse) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{45}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{43}
 }
 
 type DeleteAsyncCheckpointRequest struct {
@@ -2706,7 +2586,7 @@ type DeleteAsyncCheckpointRequest struct {
 
 func (x *DeleteAsyncCheckpointRequest) Reset() {
 	*x = DeleteAsyncCheckpointRequest{}
-	mi := &file_protocol_replication_proto_msgTypes[46]
+	mi := &file_protocol_replication_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2718,7 +2598,7 @@ func (x *DeleteAsyncCheckpointRequest) String() string {
 func (*DeleteAsyncCheckpointRequest) ProtoMessage() {}
 
 func (x *DeleteAsyncCheckpointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[46]
+	mi := &file_protocol_replication_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2731,7 +2611,7 @@ func (x *DeleteAsyncCheckpointRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAsyncCheckpointRequest.ProtoReflect.Descriptor instead.
 func (*DeleteAsyncCheckpointRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{46}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *DeleteAsyncCheckpointRequest) GetIndex() string {
@@ -2756,7 +2636,7 @@ type DeleteAsyncCheckpointResponse struct {
 
 func (x *DeleteAsyncCheckpointResponse) Reset() {
 	*x = DeleteAsyncCheckpointResponse{}
-	mi := &file_protocol_replication_proto_msgTypes[47]
+	mi := &file_protocol_replication_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2768,7 +2648,7 @@ func (x *DeleteAsyncCheckpointResponse) String() string {
 func (*DeleteAsyncCheckpointResponse) ProtoMessage() {}
 
 func (x *DeleteAsyncCheckpointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[47]
+	mi := &file_protocol_replication_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2781,7 +2661,7 @@ func (x *DeleteAsyncCheckpointResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAsyncCheckpointResponse.ProtoReflect.Descriptor instead.
 func (*DeleteAsyncCheckpointResponse) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{47}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{45}
 }
 
 // GetAsyncCheckpointStatusResponse omits shards not loaded on this node, so
@@ -2796,7 +2676,7 @@ type GetAsyncCheckpointStatusRequest struct {
 
 func (x *GetAsyncCheckpointStatusRequest) Reset() {
 	*x = GetAsyncCheckpointStatusRequest{}
-	mi := &file_protocol_replication_proto_msgTypes[48]
+	mi := &file_protocol_replication_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2808,7 +2688,7 @@ func (x *GetAsyncCheckpointStatusRequest) String() string {
 func (*GetAsyncCheckpointStatusRequest) ProtoMessage() {}
 
 func (x *GetAsyncCheckpointStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[48]
+	mi := &file_protocol_replication_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2821,7 +2701,7 @@ func (x *GetAsyncCheckpointStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAsyncCheckpointStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetAsyncCheckpointStatusRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{48}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *GetAsyncCheckpointStatusRequest) GetIndex() string {
@@ -2850,7 +2730,7 @@ type AsyncCheckpointShardStatus struct {
 
 func (x *AsyncCheckpointShardStatus) Reset() {
 	*x = AsyncCheckpointShardStatus{}
-	mi := &file_protocol_replication_proto_msgTypes[49]
+	mi := &file_protocol_replication_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2862,7 +2742,7 @@ func (x *AsyncCheckpointShardStatus) String() string {
 func (*AsyncCheckpointShardStatus) ProtoMessage() {}
 
 func (x *AsyncCheckpointShardStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[49]
+	mi := &file_protocol_replication_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2875,7 +2755,7 @@ func (x *AsyncCheckpointShardStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AsyncCheckpointShardStatus.ProtoReflect.Descriptor instead.
 func (*AsyncCheckpointShardStatus) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{49}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *AsyncCheckpointShardStatus) GetRoot() []byte {
@@ -2908,7 +2788,7 @@ type GetAsyncCheckpointStatusResponse struct {
 
 func (x *GetAsyncCheckpointStatusResponse) Reset() {
 	*x = GetAsyncCheckpointStatusResponse{}
-	mi := &file_protocol_replication_proto_msgTypes[50]
+	mi := &file_protocol_replication_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2920,7 +2800,7 @@ func (x *GetAsyncCheckpointStatusResponse) String() string {
 func (*GetAsyncCheckpointStatusResponse) ProtoMessage() {}
 
 func (x *GetAsyncCheckpointStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_replication_proto_msgTypes[50]
+	mi := &file_protocol_replication_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2933,7 +2813,7 @@ func (x *GetAsyncCheckpointStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAsyncCheckpointStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetAsyncCheckpointStatusResponse) Descriptor() ([]byte, []int) {
-	return file_protocol_replication_proto_rawDescGZIP(), []int{50}
+	return file_protocol_replication_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *GetAsyncCheckpointStatusResponse) GetStatuses() map[string]*AsyncCheckpointShardStatus {
@@ -3034,37 +2914,28 @@ const file_protocol_replication_proto_rawDesc = "" +
 	"\n" +
 	"request_id\x18\x03 \x01(\tR\trequestId\"N\n" +
 	"\rAbortResponse\x12=\n" +
-	"\bresponse\x18\x01 \x01(\v2!.clusterapi.SimpleReplicaResponseR\bresponse\"T\n" +
+	"\bresponse\x18\x01 \x01(\v2!.clusterapi.SimpleReplicaResponseR\bresponse\"{\n" +
 	"\x12FetchObjectRequest\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\tR\x05index\x12\x14\n" +
 	"\x05shard\x18\x02 \x01(\tR\x05shard\x12\x12\n" +
-	"\x04uuid\x18\x03 \x01(\tR\x04uuid\"8\n" +
+	"\x04uuid\x18\x03 \x01(\tR\x04uuid\x12%\n" +
+	"\x0eschema_version\x18\x04 \x01(\x04R\rschemaVersion\"8\n" +
 	"\x13FetchObjectResponse\x12!\n" +
-	"\freplica_data\x18\x01 \x01(\fR\vreplicaData\"W\n" +
+	"\freplica_data\x18\x01 \x01(\fR\vreplicaData\"~\n" +
 	"\x13FetchObjectsRequest\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\tR\x05index\x12\x14\n" +
 	"\x05shard\x18\x02 \x01(\tR\x05shard\x12\x14\n" +
-	"\x05uuids\x18\x03 \x03(\tR\x05uuids\";\n" +
+	"\x05uuids\x18\x03 \x03(\tR\x05uuids\x12%\n" +
+	"\x0eschema_version\x18\x04 \x01(\x04R\rschemaVersion\";\n" +
 	"\x14FetchObjectsResponse\x12#\n" +
-	"\rreplicas_data\x18\x01 \x01(\fR\freplicasData\"T\n" +
+	"\rreplicas_data\x18\x01 \x01(\fR\freplicasData\"{\n" +
 	"\x14DigestObjectsRequest\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\tR\x05index\x12\x14\n" +
 	"\x05shard\x18\x02 \x01(\tR\x05shard\x12\x10\n" +
-	"\x03ids\x18\x03 \x03(\tR\x03ids\"M\n" +
+	"\x03ids\x18\x03 \x03(\tR\x03ids\x12%\n" +
+	"\x0eschema_version\x18\x04 \x01(\x04R\rschemaVersion\"M\n" +
 	"\x15DigestObjectsResponse\x124\n" +
-	"\adigests\x18\x01 \x03(\v2\x1a.clusterapi.RepairResponseR\adigests\"\xca\x01\n" +
-	"\x1bDigestObjectsInRangeRequest\x12\x14\n" +
-	"\x05index\x18\x01 \x01(\tR\x05index\x12\x14\n" +
-	"\x05shard\x18\x02 \x01(\tR\x05shard\x12!\n" +
-	"\finitial_uuid\x18\x03 \x01(\tR\vinitialUuid\x12\x1d\n" +
-	"\n" +
-	"final_uuid\x18\x04 \x01(\tR\tfinalUuid\x12\x14\n" +
-	"\x05limit\x18\x05 \x01(\x05R\x05limit\x12'\n" +
-	"\x0faccept_encoding\x18\x06 \x01(\rR\x0eacceptEncoding\"\x97\x01\n" +
-	"\x1cDigestObjectsInRangeResponse\x124\n" +
-	"\adigests\x18\x01 \x03(\v2\x1a.clusterapi.RepairResponseR\adigests\x12%\n" +
-	"\x0edigests_packed\x18\x02 \x01(\fR\rdigestsPacked\x12\x1a\n" +
-	"\bencoding\x18\x03 \x01(\rR\bencoding\"\xe5\x01\n" +
+	"\adigests\x18\x01 \x03(\v2\x1a.clusterapi.RepairResponseR\adigests\"\xe5\x01\n" +
 	"\x15CompareDigestsRequest\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\tR\x05index\x12\x14\n" +
 	"\x05shard\x18\x02 \x01(\tR\x05shard\x124\n" +
@@ -3146,7 +3017,7 @@ const file_protocol_replication_proto_rawDesc = "" +
 	"\bstatuses\x18\x01 \x03(\v2:.clusterapi.GetAsyncCheckpointStatusResponse.StatusesEntryR\bstatuses\x1ac\n" +
 	"\rStatusesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12<\n" +
-	"\x05value\x18\x02 \x01(\v2&.clusterapi.AsyncCheckpointShardStatusR\x05value:\x028\x012\xc0\x0f\n" +
+	"\x05value\x18\x02 \x01(\v2&.clusterapi.AsyncCheckpointShardStatusR\x05value:\x028\x012\xd5\x0e\n" +
 	"\x12ReplicationService\x12H\n" +
 	"\tPutObject\x12\x1c.clusterapi.PutObjectRequest\x1a\x1d.clusterapi.PutObjectResponse\x12K\n" +
 	"\n" +
@@ -3159,8 +3030,7 @@ const file_protocol_replication_proto_rawDesc = "" +
 	"\x05Abort\x12\x18.clusterapi.AbortRequest\x1a\x19.clusterapi.AbortResponse\x12N\n" +
 	"\vFetchObject\x12\x1e.clusterapi.FetchObjectRequest\x1a\x1f.clusterapi.FetchObjectResponse\x12Q\n" +
 	"\fFetchObjects\x12\x1f.clusterapi.FetchObjectsRequest\x1a .clusterapi.FetchObjectsResponse\x12T\n" +
-	"\rDigestObjects\x12 .clusterapi.DigestObjectsRequest\x1a!.clusterapi.DigestObjectsResponse\x12i\n" +
-	"\x14DigestObjectsInRange\x12'.clusterapi.DigestObjectsInRangeRequest\x1a(.clusterapi.DigestObjectsInRangeResponse\x12W\n" +
+	"\rDigestObjects\x12 .clusterapi.DigestObjectsRequest\x1a!.clusterapi.DigestObjectsResponse\x12W\n" +
 	"\x0eCompareDigests\x12!.clusterapi.CompareDigestsRequest\x1a\".clusterapi.CompareDigestsResponse\x12]\n" +
 	"\x10OverwriteObjects\x12#.clusterapi.OverwriteObjectsRequest\x1a$.clusterapi.OverwriteObjectsResponse\x12H\n" +
 	"\tFindUUIDs\x12\x1c.clusterapi.FindUUIDsRequest\x1a\x1d.clusterapi.FindUUIDsResponse\x12T\n" +
@@ -3188,61 +3058,62 @@ func file_protocol_replication_proto_rawDescGZIP() []byte {
 	return file_protocol_replication_proto_rawDescData
 }
 
-var file_protocol_replication_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
-var file_protocol_replication_proto_goTypes = []any{
-	(*ReplicaError)(nil),                      // 0: clusterapi.ReplicaError
-	(*SimpleReplicaResponse)(nil),             // 1: clusterapi.SimpleReplicaResponse
-	(*RepairResponse)(nil),                    // 2: clusterapi.RepairResponse
-	(*PutObjectRequest)(nil),                  // 3: clusterapi.PutObjectRequest
-	(*PutObjectResponse)(nil),                 // 4: clusterapi.PutObjectResponse
-	(*PutObjectsRequest)(nil),                 // 5: clusterapi.PutObjectsRequest
-	(*PutObjectsResponse)(nil),                // 6: clusterapi.PutObjectsResponse
-	(*MergeObjectRequest)(nil),                // 7: clusterapi.MergeObjectRequest
-	(*MergeObjectResponse)(nil),               // 8: clusterapi.MergeObjectResponse
-	(*DeleteObjectRequest)(nil),               // 9: clusterapi.DeleteObjectRequest
-	(*DeleteObjectResponse)(nil),              // 10: clusterapi.DeleteObjectResponse
-	(*DeleteObjectsRequest)(nil),              // 11: clusterapi.DeleteObjectsRequest
-	(*DeleteObjectsResponse)(nil),             // 12: clusterapi.DeleteObjectsResponse
-	(*AddReferencesRequest)(nil),              // 13: clusterapi.AddReferencesRequest
-	(*AddReferencesResponse)(nil),             // 14: clusterapi.AddReferencesResponse
-	(*CommitRequest)(nil),                     // 15: clusterapi.CommitRequest
-	(*CommitResponse)(nil),                    // 16: clusterapi.CommitResponse
-	(*AbortRequest)(nil),                      // 17: clusterapi.AbortRequest
-	(*AbortResponse)(nil),                     // 18: clusterapi.AbortResponse
-	(*FetchObjectRequest)(nil),                // 19: clusterapi.FetchObjectRequest
-	(*FetchObjectResponse)(nil),               // 20: clusterapi.FetchObjectResponse
-	(*FetchObjectsRequest)(nil),               // 21: clusterapi.FetchObjectsRequest
-	(*FetchObjectsResponse)(nil),              // 22: clusterapi.FetchObjectsResponse
-	(*DigestObjectsRequest)(nil),              // 23: clusterapi.DigestObjectsRequest
-	(*DigestObjectsResponse)(nil),             // 24: clusterapi.DigestObjectsResponse
-	(*DigestObjectsInRangeRequest)(nil),       // 25: clusterapi.DigestObjectsInRangeRequest
-	(*DigestObjectsInRangeResponse)(nil),      // 26: clusterapi.DigestObjectsInRangeResponse
-	(*CompareDigestsRequest)(nil),             // 27: clusterapi.CompareDigestsRequest
-	(*CompareDigestsResponse)(nil),            // 28: clusterapi.CompareDigestsResponse
-	(*OverwriteObjectsRequest)(nil),           // 29: clusterapi.OverwriteObjectsRequest
-	(*OverwriteObjectsResponse)(nil),          // 30: clusterapi.OverwriteObjectsResponse
-	(*FindUUIDsRequest)(nil),                  // 31: clusterapi.FindUUIDsRequest
-	(*FindUUIDsResponse)(nil),                 // 32: clusterapi.FindUUIDsResponse
-	(*HashTreeLevelRequest)(nil),              // 33: clusterapi.HashTreeLevelRequest
-	(*HashTreeLevelResponse)(nil),             // 34: clusterapi.HashTreeLevelResponse
-	(*ShardRootDigest)(nil),                   // 35: clusterapi.ShardRootDigest
-	(*CompareHashTreeRootsRequest)(nil),       // 36: clusterapi.CompareHashTreeRootsRequest
-	(*CompareHashTreeRootsResponse)(nil),      // 37: clusterapi.CompareHashTreeRootsResponse
-	(*ClassShardRootDigests)(nil),             // 38: clusterapi.ClassShardRootDigests
-	(*CompareHashTreeRootsMultiRequest)(nil),  // 39: clusterapi.CompareHashTreeRootsMultiRequest
-	(*ClassDivergingShards)(nil),              // 40: clusterapi.ClassDivergingShards
-	(*CompareHashTreeRootsMultiResponse)(nil), // 41: clusterapi.CompareHashTreeRootsMultiResponse
-	(*CountObjectsRequest)(nil),               // 42: clusterapi.CountObjectsRequest
-	(*CountObjectsResponse)(nil),              // 43: clusterapi.CountObjectsResponse
-	(*CreateAsyncCheckpointRequest)(nil),      // 44: clusterapi.CreateAsyncCheckpointRequest
-	(*CreateAsyncCheckpointResponse)(nil),     // 45: clusterapi.CreateAsyncCheckpointResponse
-	(*DeleteAsyncCheckpointRequest)(nil),      // 46: clusterapi.DeleteAsyncCheckpointRequest
-	(*DeleteAsyncCheckpointResponse)(nil),     // 47: clusterapi.DeleteAsyncCheckpointResponse
-	(*GetAsyncCheckpointStatusRequest)(nil),   // 48: clusterapi.GetAsyncCheckpointStatusRequest
-	(*AsyncCheckpointShardStatus)(nil),        // 49: clusterapi.AsyncCheckpointShardStatus
-	(*GetAsyncCheckpointStatusResponse)(nil),  // 50: clusterapi.GetAsyncCheckpointStatusResponse
-	nil,                                       // 51: clusterapi.GetAsyncCheckpointStatusResponse.StatusesEntry
-}
+var (
+	file_protocol_replication_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
+	file_protocol_replication_proto_goTypes  = []any{
+		(*ReplicaError)(nil),                      // 0: clusterapi.ReplicaError
+		(*SimpleReplicaResponse)(nil),             // 1: clusterapi.SimpleReplicaResponse
+		(*RepairResponse)(nil),                    // 2: clusterapi.RepairResponse
+		(*PutObjectRequest)(nil),                  // 3: clusterapi.PutObjectRequest
+		(*PutObjectResponse)(nil),                 // 4: clusterapi.PutObjectResponse
+		(*PutObjectsRequest)(nil),                 // 5: clusterapi.PutObjectsRequest
+		(*PutObjectsResponse)(nil),                // 6: clusterapi.PutObjectsResponse
+		(*MergeObjectRequest)(nil),                // 7: clusterapi.MergeObjectRequest
+		(*MergeObjectResponse)(nil),               // 8: clusterapi.MergeObjectResponse
+		(*DeleteObjectRequest)(nil),               // 9: clusterapi.DeleteObjectRequest
+		(*DeleteObjectResponse)(nil),              // 10: clusterapi.DeleteObjectResponse
+		(*DeleteObjectsRequest)(nil),              // 11: clusterapi.DeleteObjectsRequest
+		(*DeleteObjectsResponse)(nil),             // 12: clusterapi.DeleteObjectsResponse
+		(*AddReferencesRequest)(nil),              // 13: clusterapi.AddReferencesRequest
+		(*AddReferencesResponse)(nil),             // 14: clusterapi.AddReferencesResponse
+		(*CommitRequest)(nil),                     // 15: clusterapi.CommitRequest
+		(*CommitResponse)(nil),                    // 16: clusterapi.CommitResponse
+		(*AbortRequest)(nil),                      // 17: clusterapi.AbortRequest
+		(*AbortResponse)(nil),                     // 18: clusterapi.AbortResponse
+		(*FetchObjectRequest)(nil),                // 19: clusterapi.FetchObjectRequest
+		(*FetchObjectResponse)(nil),               // 20: clusterapi.FetchObjectResponse
+		(*FetchObjectsRequest)(nil),               // 21: clusterapi.FetchObjectsRequest
+		(*FetchObjectsResponse)(nil),              // 22: clusterapi.FetchObjectsResponse
+		(*DigestObjectsRequest)(nil),              // 23: clusterapi.DigestObjectsRequest
+		(*DigestObjectsResponse)(nil),             // 24: clusterapi.DigestObjectsResponse
+		(*CompareDigestsRequest)(nil),             // 25: clusterapi.CompareDigestsRequest
+		(*CompareDigestsResponse)(nil),            // 26: clusterapi.CompareDigestsResponse
+		(*OverwriteObjectsRequest)(nil),           // 27: clusterapi.OverwriteObjectsRequest
+		(*OverwriteObjectsResponse)(nil),          // 28: clusterapi.OverwriteObjectsResponse
+		(*FindUUIDsRequest)(nil),                  // 29: clusterapi.FindUUIDsRequest
+		(*FindUUIDsResponse)(nil),                 // 30: clusterapi.FindUUIDsResponse
+		(*HashTreeLevelRequest)(nil),              // 31: clusterapi.HashTreeLevelRequest
+		(*HashTreeLevelResponse)(nil),             // 32: clusterapi.HashTreeLevelResponse
+		(*ShardRootDigest)(nil),                   // 33: clusterapi.ShardRootDigest
+		(*CompareHashTreeRootsRequest)(nil),       // 34: clusterapi.CompareHashTreeRootsRequest
+		(*CompareHashTreeRootsResponse)(nil),      // 35: clusterapi.CompareHashTreeRootsResponse
+		(*ClassShardRootDigests)(nil),             // 36: clusterapi.ClassShardRootDigests
+		(*CompareHashTreeRootsMultiRequest)(nil),  // 37: clusterapi.CompareHashTreeRootsMultiRequest
+		(*ClassDivergingShards)(nil),              // 38: clusterapi.ClassDivergingShards
+		(*CompareHashTreeRootsMultiResponse)(nil), // 39: clusterapi.CompareHashTreeRootsMultiResponse
+		(*CountObjectsRequest)(nil),               // 40: clusterapi.CountObjectsRequest
+		(*CountObjectsResponse)(nil),              // 41: clusterapi.CountObjectsResponse
+		(*CreateAsyncCheckpointRequest)(nil),      // 42: clusterapi.CreateAsyncCheckpointRequest
+		(*CreateAsyncCheckpointResponse)(nil),     // 43: clusterapi.CreateAsyncCheckpointResponse
+		(*DeleteAsyncCheckpointRequest)(nil),      // 44: clusterapi.DeleteAsyncCheckpointRequest
+		(*DeleteAsyncCheckpointResponse)(nil),     // 45: clusterapi.DeleteAsyncCheckpointResponse
+		(*GetAsyncCheckpointStatusRequest)(nil),   // 46: clusterapi.GetAsyncCheckpointStatusRequest
+		(*AsyncCheckpointShardStatus)(nil),        // 47: clusterapi.AsyncCheckpointShardStatus
+		(*GetAsyncCheckpointStatusResponse)(nil),  // 48: clusterapi.GetAsyncCheckpointStatusResponse
+		nil,                                       // 49: clusterapi.GetAsyncCheckpointStatusResponse.StatusesEntry
+	}
+)
+
 var file_protocol_replication_proto_depIdxs = []int32{
 	0,  // 0: clusterapi.SimpleReplicaResponse.errors:type_name -> clusterapi.ReplicaError
 	1,  // 1: clusterapi.PutObjectResponse.response:type_name -> clusterapi.SimpleReplicaResponse
@@ -3253,65 +3124,62 @@ var file_protocol_replication_proto_depIdxs = []int32{
 	1,  // 6: clusterapi.AddReferencesResponse.response:type_name -> clusterapi.SimpleReplicaResponse
 	1,  // 7: clusterapi.AbortResponse.response:type_name -> clusterapi.SimpleReplicaResponse
 	2,  // 8: clusterapi.DigestObjectsResponse.digests:type_name -> clusterapi.RepairResponse
-	2,  // 9: clusterapi.DigestObjectsInRangeResponse.digests:type_name -> clusterapi.RepairResponse
-	2,  // 10: clusterapi.CompareDigestsRequest.digests:type_name -> clusterapi.RepairResponse
-	2,  // 11: clusterapi.CompareDigestsResponse.digests:type_name -> clusterapi.RepairResponse
-	2,  // 12: clusterapi.OverwriteObjectsResponse.results:type_name -> clusterapi.RepairResponse
-	35, // 13: clusterapi.CompareHashTreeRootsRequest.shard_root_digests:type_name -> clusterapi.ShardRootDigest
-	35, // 14: clusterapi.ClassShardRootDigests.shard_root_digests:type_name -> clusterapi.ShardRootDigest
-	38, // 15: clusterapi.CompareHashTreeRootsMultiRequest.classes:type_name -> clusterapi.ClassShardRootDigests
-	40, // 16: clusterapi.CompareHashTreeRootsMultiResponse.classes:type_name -> clusterapi.ClassDivergingShards
-	51, // 17: clusterapi.GetAsyncCheckpointStatusResponse.statuses:type_name -> clusterapi.GetAsyncCheckpointStatusResponse.StatusesEntry
-	49, // 18: clusterapi.GetAsyncCheckpointStatusResponse.StatusesEntry.value:type_name -> clusterapi.AsyncCheckpointShardStatus
-	3,  // 19: clusterapi.ReplicationService.PutObject:input_type -> clusterapi.PutObjectRequest
-	5,  // 20: clusterapi.ReplicationService.PutObjects:input_type -> clusterapi.PutObjectsRequest
-	7,  // 21: clusterapi.ReplicationService.MergeObject:input_type -> clusterapi.MergeObjectRequest
-	9,  // 22: clusterapi.ReplicationService.DeleteObject:input_type -> clusterapi.DeleteObjectRequest
-	11, // 23: clusterapi.ReplicationService.DeleteObjects:input_type -> clusterapi.DeleteObjectsRequest
-	13, // 24: clusterapi.ReplicationService.AddReferences:input_type -> clusterapi.AddReferencesRequest
-	15, // 25: clusterapi.ReplicationService.Commit:input_type -> clusterapi.CommitRequest
-	17, // 26: clusterapi.ReplicationService.Abort:input_type -> clusterapi.AbortRequest
-	19, // 27: clusterapi.ReplicationService.FetchObject:input_type -> clusterapi.FetchObjectRequest
-	21, // 28: clusterapi.ReplicationService.FetchObjects:input_type -> clusterapi.FetchObjectsRequest
-	23, // 29: clusterapi.ReplicationService.DigestObjects:input_type -> clusterapi.DigestObjectsRequest
-	25, // 30: clusterapi.ReplicationService.DigestObjectsInRange:input_type -> clusterapi.DigestObjectsInRangeRequest
-	27, // 31: clusterapi.ReplicationService.CompareDigests:input_type -> clusterapi.CompareDigestsRequest
-	29, // 32: clusterapi.ReplicationService.OverwriteObjects:input_type -> clusterapi.OverwriteObjectsRequest
-	31, // 33: clusterapi.ReplicationService.FindUUIDs:input_type -> clusterapi.FindUUIDsRequest
-	33, // 34: clusterapi.ReplicationService.HashTreeLevel:input_type -> clusterapi.HashTreeLevelRequest
-	36, // 35: clusterapi.ReplicationService.CompareHashTreeRoots:input_type -> clusterapi.CompareHashTreeRootsRequest
-	39, // 36: clusterapi.ReplicationService.CompareHashTreeRootsMulti:input_type -> clusterapi.CompareHashTreeRootsMultiRequest
-	42, // 37: clusterapi.ReplicationService.CountObjects:input_type -> clusterapi.CountObjectsRequest
-	44, // 38: clusterapi.ReplicationService.CreateAsyncCheckpoint:input_type -> clusterapi.CreateAsyncCheckpointRequest
-	46, // 39: clusterapi.ReplicationService.DeleteAsyncCheckpoint:input_type -> clusterapi.DeleteAsyncCheckpointRequest
-	48, // 40: clusterapi.ReplicationService.GetAsyncCheckpointStatus:input_type -> clusterapi.GetAsyncCheckpointStatusRequest
-	4,  // 41: clusterapi.ReplicationService.PutObject:output_type -> clusterapi.PutObjectResponse
-	6,  // 42: clusterapi.ReplicationService.PutObjects:output_type -> clusterapi.PutObjectsResponse
-	8,  // 43: clusterapi.ReplicationService.MergeObject:output_type -> clusterapi.MergeObjectResponse
-	10, // 44: clusterapi.ReplicationService.DeleteObject:output_type -> clusterapi.DeleteObjectResponse
-	12, // 45: clusterapi.ReplicationService.DeleteObjects:output_type -> clusterapi.DeleteObjectsResponse
-	14, // 46: clusterapi.ReplicationService.AddReferences:output_type -> clusterapi.AddReferencesResponse
-	16, // 47: clusterapi.ReplicationService.Commit:output_type -> clusterapi.CommitResponse
-	18, // 48: clusterapi.ReplicationService.Abort:output_type -> clusterapi.AbortResponse
-	20, // 49: clusterapi.ReplicationService.FetchObject:output_type -> clusterapi.FetchObjectResponse
-	22, // 50: clusterapi.ReplicationService.FetchObjects:output_type -> clusterapi.FetchObjectsResponse
-	24, // 51: clusterapi.ReplicationService.DigestObjects:output_type -> clusterapi.DigestObjectsResponse
-	26, // 52: clusterapi.ReplicationService.DigestObjectsInRange:output_type -> clusterapi.DigestObjectsInRangeResponse
-	28, // 53: clusterapi.ReplicationService.CompareDigests:output_type -> clusterapi.CompareDigestsResponse
-	30, // 54: clusterapi.ReplicationService.OverwriteObjects:output_type -> clusterapi.OverwriteObjectsResponse
-	32, // 55: clusterapi.ReplicationService.FindUUIDs:output_type -> clusterapi.FindUUIDsResponse
-	34, // 56: clusterapi.ReplicationService.HashTreeLevel:output_type -> clusterapi.HashTreeLevelResponse
-	37, // 57: clusterapi.ReplicationService.CompareHashTreeRoots:output_type -> clusterapi.CompareHashTreeRootsResponse
-	41, // 58: clusterapi.ReplicationService.CompareHashTreeRootsMulti:output_type -> clusterapi.CompareHashTreeRootsMultiResponse
-	43, // 59: clusterapi.ReplicationService.CountObjects:output_type -> clusterapi.CountObjectsResponse
-	45, // 60: clusterapi.ReplicationService.CreateAsyncCheckpoint:output_type -> clusterapi.CreateAsyncCheckpointResponse
-	47, // 61: clusterapi.ReplicationService.DeleteAsyncCheckpoint:output_type -> clusterapi.DeleteAsyncCheckpointResponse
-	50, // 62: clusterapi.ReplicationService.GetAsyncCheckpointStatus:output_type -> clusterapi.GetAsyncCheckpointStatusResponse
-	41, // [41:63] is the sub-list for method output_type
-	19, // [19:41] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	2,  // 9: clusterapi.CompareDigestsRequest.digests:type_name -> clusterapi.RepairResponse
+	2,  // 10: clusterapi.CompareDigestsResponse.digests:type_name -> clusterapi.RepairResponse
+	2,  // 11: clusterapi.OverwriteObjectsResponse.results:type_name -> clusterapi.RepairResponse
+	33, // 12: clusterapi.CompareHashTreeRootsRequest.shard_root_digests:type_name -> clusterapi.ShardRootDigest
+	33, // 13: clusterapi.ClassShardRootDigests.shard_root_digests:type_name -> clusterapi.ShardRootDigest
+	36, // 14: clusterapi.CompareHashTreeRootsMultiRequest.classes:type_name -> clusterapi.ClassShardRootDigests
+	38, // 15: clusterapi.CompareHashTreeRootsMultiResponse.classes:type_name -> clusterapi.ClassDivergingShards
+	49, // 16: clusterapi.GetAsyncCheckpointStatusResponse.statuses:type_name -> clusterapi.GetAsyncCheckpointStatusResponse.StatusesEntry
+	47, // 17: clusterapi.GetAsyncCheckpointStatusResponse.StatusesEntry.value:type_name -> clusterapi.AsyncCheckpointShardStatus
+	3,  // 18: clusterapi.ReplicationService.PutObject:input_type -> clusterapi.PutObjectRequest
+	5,  // 19: clusterapi.ReplicationService.PutObjects:input_type -> clusterapi.PutObjectsRequest
+	7,  // 20: clusterapi.ReplicationService.MergeObject:input_type -> clusterapi.MergeObjectRequest
+	9,  // 21: clusterapi.ReplicationService.DeleteObject:input_type -> clusterapi.DeleteObjectRequest
+	11, // 22: clusterapi.ReplicationService.DeleteObjects:input_type -> clusterapi.DeleteObjectsRequest
+	13, // 23: clusterapi.ReplicationService.AddReferences:input_type -> clusterapi.AddReferencesRequest
+	15, // 24: clusterapi.ReplicationService.Commit:input_type -> clusterapi.CommitRequest
+	17, // 25: clusterapi.ReplicationService.Abort:input_type -> clusterapi.AbortRequest
+	19, // 26: clusterapi.ReplicationService.FetchObject:input_type -> clusterapi.FetchObjectRequest
+	21, // 27: clusterapi.ReplicationService.FetchObjects:input_type -> clusterapi.FetchObjectsRequest
+	23, // 28: clusterapi.ReplicationService.DigestObjects:input_type -> clusterapi.DigestObjectsRequest
+	25, // 29: clusterapi.ReplicationService.CompareDigests:input_type -> clusterapi.CompareDigestsRequest
+	27, // 30: clusterapi.ReplicationService.OverwriteObjects:input_type -> clusterapi.OverwriteObjectsRequest
+	29, // 31: clusterapi.ReplicationService.FindUUIDs:input_type -> clusterapi.FindUUIDsRequest
+	31, // 32: clusterapi.ReplicationService.HashTreeLevel:input_type -> clusterapi.HashTreeLevelRequest
+	34, // 33: clusterapi.ReplicationService.CompareHashTreeRoots:input_type -> clusterapi.CompareHashTreeRootsRequest
+	37, // 34: clusterapi.ReplicationService.CompareHashTreeRootsMulti:input_type -> clusterapi.CompareHashTreeRootsMultiRequest
+	40, // 35: clusterapi.ReplicationService.CountObjects:input_type -> clusterapi.CountObjectsRequest
+	42, // 36: clusterapi.ReplicationService.CreateAsyncCheckpoint:input_type -> clusterapi.CreateAsyncCheckpointRequest
+	44, // 37: clusterapi.ReplicationService.DeleteAsyncCheckpoint:input_type -> clusterapi.DeleteAsyncCheckpointRequest
+	46, // 38: clusterapi.ReplicationService.GetAsyncCheckpointStatus:input_type -> clusterapi.GetAsyncCheckpointStatusRequest
+	4,  // 39: clusterapi.ReplicationService.PutObject:output_type -> clusterapi.PutObjectResponse
+	6,  // 40: clusterapi.ReplicationService.PutObjects:output_type -> clusterapi.PutObjectsResponse
+	8,  // 41: clusterapi.ReplicationService.MergeObject:output_type -> clusterapi.MergeObjectResponse
+	10, // 42: clusterapi.ReplicationService.DeleteObject:output_type -> clusterapi.DeleteObjectResponse
+	12, // 43: clusterapi.ReplicationService.DeleteObjects:output_type -> clusterapi.DeleteObjectsResponse
+	14, // 44: clusterapi.ReplicationService.AddReferences:output_type -> clusterapi.AddReferencesResponse
+	16, // 45: clusterapi.ReplicationService.Commit:output_type -> clusterapi.CommitResponse
+	18, // 46: clusterapi.ReplicationService.Abort:output_type -> clusterapi.AbortResponse
+	20, // 47: clusterapi.ReplicationService.FetchObject:output_type -> clusterapi.FetchObjectResponse
+	22, // 48: clusterapi.ReplicationService.FetchObjects:output_type -> clusterapi.FetchObjectsResponse
+	24, // 49: clusterapi.ReplicationService.DigestObjects:output_type -> clusterapi.DigestObjectsResponse
+	26, // 50: clusterapi.ReplicationService.CompareDigests:output_type -> clusterapi.CompareDigestsResponse
+	28, // 51: clusterapi.ReplicationService.OverwriteObjects:output_type -> clusterapi.OverwriteObjectsResponse
+	30, // 52: clusterapi.ReplicationService.FindUUIDs:output_type -> clusterapi.FindUUIDsResponse
+	32, // 53: clusterapi.ReplicationService.HashTreeLevel:output_type -> clusterapi.HashTreeLevelResponse
+	35, // 54: clusterapi.ReplicationService.CompareHashTreeRoots:output_type -> clusterapi.CompareHashTreeRootsResponse
+	39, // 55: clusterapi.ReplicationService.CompareHashTreeRootsMulti:output_type -> clusterapi.CompareHashTreeRootsMultiResponse
+	41, // 56: clusterapi.ReplicationService.CountObjects:output_type -> clusterapi.CountObjectsResponse
+	43, // 57: clusterapi.ReplicationService.CreateAsyncCheckpoint:output_type -> clusterapi.CreateAsyncCheckpointResponse
+	45, // 58: clusterapi.ReplicationService.DeleteAsyncCheckpoint:output_type -> clusterapi.DeleteAsyncCheckpointResponse
+	48, // 59: clusterapi.ReplicationService.GetAsyncCheckpointStatus:output_type -> clusterapi.GetAsyncCheckpointStatusResponse
+	39, // [39:60] is the sub-list for method output_type
+	18, // [18:39] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_protocol_replication_proto_init() }
@@ -3325,7 +3193,7 @@ func file_protocol_replication_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_protocol_replication_proto_rawDesc), len(file_protocol_replication_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   52,
+			NumMessages:   50,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

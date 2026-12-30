@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +35,8 @@ func TestAuthZNearObjectBeacon(t *testing.T) {
 	adminKey := "admin-key"
 	customUser := "custom-user"
 	customKey := "custom-key"
+	patternUser := "pattern-user"
+	patternKey := "pattern-key"
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -41,6 +44,7 @@ func TestAuthZNearObjectBeacon(t *testing.T) {
 	compose, err := docker.New().
 		WithWeaviate().
 		WithApiKey().WithUserApiKey(adminUser, adminKey).WithUserApiKey(customUser, customKey).
+		WithUserApiKey(patternUser, patternKey).
 		WithRBAC().WithRbacRoots(adminUser).
 		Start(ctx)
 	require.Nil(t, err)
@@ -143,6 +147,74 @@ func TestAuthZNearObjectBeacon(t *testing.T) {
 		resp := assertGQL(t, query, customKey)
 		results := resp.Data["Get"].(map[string]interface{})[booksClass].([]interface{})
 		require.Len(t, results, 1)
+	})
+
+	t.Run("a beacon class in other casing is authorized against the canonical collection", func(t *testing.T) {
+		// the pattern matches the all-caps spelling but not the collection itself
+		role := &models.Role{
+			Name: String("near-object-uppercase-pattern"),
+			Permissions: []*models.Permission{
+				{
+					Action:      String(authorization.ReadCollections),
+					Collections: &models.PermissionCollections{Collection: String("*")},
+				},
+				{
+					Action: String(authorization.ReadData),
+					Data:   &models.PermissionData{Collection: String(booksClass)},
+				},
+				{
+					Action: String(authorization.ReadData),
+					Data:   &models.PermissionData{Collection: String("AUTHZNEAROBJECTPAP*")},
+				},
+			},
+		}
+		helper.CreateRole(t, adminKey, role)
+		helper.AssignRoleToUser(t, adminKey, *role.Name, patternUser)
+
+		_, err := helper.GetObjectAuth(t, papersClass, paperID, patternKey, "vector")
+		require.NotNil(t, err)
+		var forbidden *objects.ObjectsClassGetForbidden
+		require.True(t, errors.As(err, &forbidden))
+
+		upperBeacon := fmt.Sprintf("weaviate://localhost/%s/%s", strings.ToUpper(papersClass), paperID)
+		query := fmt.Sprintf(`{ Get { %s(nearObject: {beacon: %q}) { label _additional { distance } } } }`,
+			booksClass, upperBeacon)
+		resp, err := queryGQL(t, query, patternKey)
+		require.NoError(t, err)
+		require.NotEmpty(t, resp.Payload.Errors)
+		assert.Contains(t, resp.Payload.Errors[0].Message, "forbidden")
+		require.Nil(t, resp.Payload.Data["Get"].(map[string]interface{})[booksClass])
+	})
+
+	t.Run("an alias named like another collection does not unlock that collection", func(t *testing.T) {
+		role := &models.Role{
+			Name: String("near-object-books-aliases"),
+			Permissions: []*models.Permission{
+				helper.NewAliasesPermission().WithAction(authorization.CreateAliases).
+					WithCollection(booksClass).WithAlias("*").Permission(),
+			},
+		}
+		helper.CreateRole(t, adminKey, role)
+		helper.AssignRoleToUser(t, adminKey, *role.Name, customUser)
+
+		// the alias case-folds to the papers collection but points at books
+		shadowAlias := strings.ToUpper(papersClass)
+		_, err := helper.CreateAliasAuthWithReturn(t,
+			&models.Alias{Alias: shadowAlias, Class: booksClass}, customKey)
+		require.NoError(t, err)
+		defer func() {
+			_, err := helper.DeleteAliasAuthWithReturn(t, shadowAlias, adminKey)
+			require.NoError(t, err)
+		}()
+
+		beacon := fmt.Sprintf("weaviate://localhost/%s/%s", shadowAlias, paperID)
+		query := fmt.Sprintf(`{ Get { %s(nearObject: {beacon: %q}) { label _additional { distance } } } }`,
+			booksClass, beacon)
+		resp, err := queryGQL(t, query, customKey)
+		require.NoError(t, err)
+		require.NotEmpty(t, resp.Payload.Errors)
+		assert.Contains(t, resp.Payload.Errors[0].Message, "forbidden")
+		require.Nil(t, resp.Payload.Data["Get"].(map[string]interface{})[booksClass])
 	})
 
 	t.Run("a caller with data access to both collections keeps cross-collection beacons", func(t *testing.T) {

@@ -20,7 +20,6 @@ import (
 	"strings"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
-	"github.com/weaviate/weaviate/entities/schema"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/vectorindex"
 )
@@ -29,8 +28,8 @@ import (
 // below is read by later versions; changing one is a format change. New
 // information goes into fields of the existing records, never into a new
 // key or a new state: a reader from before the field ignores it.
-// A named vector is keyed by its name. The two other keys start with a dot,
-// which a vector name cannot, so they can never collide with one.
+// A named vector is keyed by its name, escaped so that it can never collide
+// with the two other keys (see recordKey).
 const (
 	namespace        = "vector_index_mapping"
 	formatVersionKey = ".format_version"
@@ -47,10 +46,7 @@ const (
 	stateDropping = "dropping"
 )
 
-var (
-	defaultIDPattern   = regexp.MustCompile(`^` + helpers.VectorsBucketLSM + `_` + schema.TargetVectorNameRegex + `$`)
-	generatedIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]*-[A-Za-z0-9_-]*$`)
-)
+var generatedIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]*-[A-Za-z0-9_-]*$`)
 
 // maxFileName is what file systems allow.
 const maxFileName = 255
@@ -134,8 +130,12 @@ func storageIDFor(physicalID string) string {
 // "main" and "vectors_<name>", and generated IDs, which contain a "-" so they
 // can never equal one of those: a vector name has no "-". The schema's
 // collision check reads names only and relies on it.
-func validateID(id string) error {
-	if id == helpers.VectorIndexIDForTarget("") || defaultIDPattern.MatchString(id) {
+//
+// <name> is any name an index of indexType can be built for, not only one that
+// passes the schema regex: a stored name can fail it and still be indexed (see
+// helpers.TargetVectorIndexable).
+func validateID(id, indexType string) error {
+	if id == helpers.VectorIndexIDForTarget("") || isDefaultID(id, indexType) {
 		return nil
 	}
 	if generatedIDPattern.MatchString(id) {
@@ -148,6 +148,27 @@ func validateID(id string) error {
 	}
 	return fmt.Errorf("%q is neither %q, \"vectors_<vector name>\", nor an ID with a \"-\" made of letters, digits, \"_\" and \"-\"",
 		id, helpers.VectorIndexIDForTarget(""))
+}
+
+func isDefaultID(id, indexType string) bool {
+	name, ok := strings.CutPrefix(id, helpers.VectorsBucketLSM+"_")
+	return ok && helpers.TargetVectorIndexable(name, indexType)
+}
+
+// validateQueueID is validateID for a queue, which keeps its ID when a rebuild
+// changes the index type: the ID only has to be one some type could use.
+func validateQueueID(id string) error {
+	var err error
+	for _, indexType := range []string{
+		vectorindex.VectorIndexTypeHNSW, vectorindex.VectorIndexTypeFLAT,
+		vectorindex.VectorIndexTypeDYNAMIC, vectorindex.VectorIndexTypeHFresh,
+	} {
+		err = validateID(id, indexType)
+		if err == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 // queueIDOrDefault is the queue ID a record names, or the index's storage ID
@@ -174,13 +195,13 @@ func (r record) validate() error {
 	if r.PhysicalID == "" {
 		return errors.New("empty physical id")
 	}
-	err := validateID(r.PhysicalID)
+	err := validateID(r.PhysicalID, r.IndexType)
 	if err != nil {
 		return fmt.Errorf("physical id: %w", err)
 	}
 	// empty in a record from before the field existed
 	if r.QueueID != "" {
-		err := validateID(r.QueueID)
+		err := validateQueueID(r.QueueID)
 		if err != nil {
 			return fmt.Errorf("queue id: %w", err)
 		}
@@ -201,20 +222,28 @@ func (r record) validate() error {
 	return nil
 }
 
-// recordKey is the on-disk key of a logical vector name.
+// recordKey is the on-disk key of a logical vector name. Keys with one leading
+// "." are reserved for metadata, so a name starting with "." gets one more:
+// ".hidden" is stored under "..hidden". No metadata key may start with "..".
 func recordKey(name string) string {
 	if name == "" {
 		return legacyKey
+	}
+	if strings.HasPrefix(name, ".") {
+		return "." + name
 	}
 	return name
 }
 
 // vectorName is the inverse of recordKey. ok is
-// false for a key that names no vector: an empty one, or a dotted one that
-// is not the legacy key.
+// false for a key that names no vector: an empty one, or a metadata key
+// other than the legacy one.
 func vectorName(key string) (name string, ok bool) {
 	if key == legacyKey {
 		return "", true
+	}
+	if escaped, found := strings.CutPrefix(key, ".."); found {
+		return "." + escaped, true
 	}
 	if key == "" || strings.HasPrefix(key, ".") {
 		return "", false

@@ -117,11 +117,12 @@ func NewFinder(className string,
 	nodeResolver cluster.NodeResolver,
 	nodeName string,
 	client RClient,
+	classVersion func() uint64,
 	metrics *Metrics,
 	l logrus.FieldLogger,
 	getDeletionStrategy func() string,
 ) *Finder {
-	cl := FinderClient{cl: client, log: l}
+	cl := NewFinderClient(client, classVersion, l)
 	return &Finder{
 		router:       router,
 		nodeResolver: nodeResolver,
@@ -373,7 +374,6 @@ func (f *Finder) localReadRoutingPlan(shardName string) (types.ReadRoutingPlan, 
 // and have some (but not all) of its fields set.
 func (f *Finder) CollectShardDifferences(ctx context.Context,
 	shardName string, ht hashtree.AggregatedHashTree, diffTimeoutPerNode time.Duration,
-	targetNodeOverrides []additional.AsyncReplicationTargetNodeOverride,
 ) (diffReader *ShardDifferenceReader, err error) {
 	routingPlan, err := f.localReadRoutingPlan(shardName)
 	if err != nil {
@@ -454,21 +454,8 @@ func (f *Finder) CollectShardDifferences(ctx context.Context,
 
 	ec := errorcompounder.New()
 
-	// If the caller provided a list of target node overrides, filter the replicas to only include
-	// the relevant overrides so that we only "push" updates to the specified nodes.
 	localNodeName := f.LocalNodeName()
-	var targetNodesToUse []string
-	if len(targetNodeOverrides) > 0 {
-		targetNodesToUse = make([]string, 0, len(targetNodeOverrides))
-		for _, override := range targetNodeOverrides {
-			if override.SourceNode == localNodeName && override.CollectionID == f.class && override.ShardID == shardName {
-				targetNodesToUse = append(targetNodesToUse, override.TargetNode)
-			}
-		}
-	} else {
-		targetNodesToUse = routingPlan.NodeNames()
-	}
-
+	targetNodesToUse := routingPlan.NodeNames()
 	replicaNodeNames := make([]string, 0, len(targetNodesToUse))
 	replicasHostAddrs := make([]string, 0, len(targetNodesToUse))
 	for _, replica := range targetNodesToUse {
@@ -532,12 +519,6 @@ func (f *Finder) CollectShardDifferences(ctx context.Context,
 	}
 
 	return &ShardDifferenceReader{}, replicaerrors.ErrNoDiffFound
-}
-
-func (f *Finder) DigestObjectsInRange(ctx context.Context,
-	shardName string, host string, initialUUID, finalUUID strfmt.UUID, limit int,
-) (ds []types.RepairDigest, err error) {
-	return f.client.DigestObjectsInRange(ctx, host, f.class, shardName, initialUUID, finalUUID, limit)
 }
 
 // CompareDigests is a thin transport wrapper around the remote shard's
@@ -693,15 +674,17 @@ func (f *Finder) CountObjects(ctx context.Context, plan types.ReadRoutingPlan) (
 	// errors (e.g. shard not yet loaded on a follower) are excluded
 	// from reconciliation so they don't poison the count with 0.
 	var counts []int
+	lastErr := errors.New("no replica was asked")
 	for r := range results {
 		if r.Err != nil {
+			lastErr = r.Err
 			continue
 		}
 		counts = append(counts, r.Value)
 	}
 
 	if len(counts) == 0 {
-		return 0, fmt.Errorf("no nodes reported object count for shard %q", shard)
+		return 0, fmt.Errorf("no nodes reported object count for shard %q: %w", shard, lastErr)
 	}
 
 	return reconcile(counts), nil

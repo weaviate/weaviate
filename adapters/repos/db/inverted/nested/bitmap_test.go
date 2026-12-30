@@ -12,6 +12,7 @@
 package nested
 
 import (
+	"encoding/binary"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -213,7 +214,7 @@ func TestConstants(t *testing.T) {
 func TestBitmapOps_NewEmpty(t *testing.T) {
 	ops := newTrackingOps(t)
 
-	result, release := ops.NewEmpty(1024)
+	result, release := ops.NewEmpty()
 	defer release()
 
 	requireBitmapValid(t, result)
@@ -606,6 +607,77 @@ func TestBitmapOps_OrAll(t *testing.T) {
 		requireBitmapValid(t, result)
 		assert.Equal(t, []uint64{Encode(1, 2, 100), Encode(1, 3, 100)}, result.ToArray())
 	})
+}
+
+// TestBitmapOps_OrAllHeadroom pins that the buffer OrAll ORs into has spare key
+// slots, so values at new keys do not move its containers.
+func TestBitmapOps_OrAllHeadroom(t *testing.T) {
+	keysNodeSize := func(bm *sroar.Bitmap) uint64 { return binary.LittleEndian.Uint64(bm.ToBuffer()) }
+	a, b, newKeys := sroar.NewBitmap(), sroar.NewBitmap(), sroar.NewBitmap()
+	a.SetMany([]uint64{Encode(1, 1, 5), Encode(1, 2, 5), Encode(2, 1, 5)})
+	b.SetMany([]uint64{Encode(1, 1, 6), Encode(1, 2, 7)}) // a's keys only, so the fold widens nothing
+	for leaf := uint16(1); leaf <= 100; leaf++ {
+		newKeys.Set(Encode(3, leaf, 5))
+	}
+
+	const bufSize = 1 << 16
+	ops := NewBitmapOps(roaringset.NewBitmapBufPoolRanged(nil, 1<<30, nil, []int{bufSize}))
+	result, release := ops.OrAll([]*sroar.Bitmap{a, b}, 1)
+	defer release()
+	want := sroar.Or(a, b)
+	require.Equal(t, want.ToArray(), result.ToArray())
+
+	keysBefore := keysNodeSize(result)
+	result.Or(newKeys)
+	require.Equal(t, keysBefore, keysNodeSize(result), "keys node moved")
+	require.Equal(t, bufSize, result.CapInBytes(), "buffer grew")
+	require.Equal(t, want.Or(newKeys).ToArray(), result.ToArray())
+
+	exact, releaseExact := NewBitmapOps(roaringset.NewBitmapBufPoolNoop()).OrAll([]*sroar.Bitmap{a, b}, 1)
+	defer releaseExact()
+	require.Equal(t, exact.LenInBytes(), exact.CapInBytes(), "headroom must not ask for a larger buffer")
+}
+
+// TestBitmapOps_SpareBecomesTailRoom pins that each build without headroom lives
+// in the pool's buffer and lays out the same however much larger that buffer is.
+func TestBitmapOps_SpareBecomesTailRoom(t *testing.T) {
+	a, b := sroar.NewBitmap(), sroar.NewBitmap()
+	for doc := uint64(1); doc < 200_000; doc += 40_000 {
+		a.SetMany([]uint64{Encode(1, 1, doc), Encode(1, 2, doc), Encode(2, 1, doc)})
+		b.SetMany([]uint64{Encode(1, 1, doc), Encode(1, 3, doc), Encode(2, 2, doc)})
+	}
+
+	builds := []struct {
+		name string
+		get  func(*BitmapOps) (*sroar.Bitmap, func())
+	}{
+		{"NewEmpty", func(o *BitmapOps) (*sroar.Bitmap, func()) { return o.NewEmpty() }},
+		{"AndAll", func(o *BitmapOps) (*sroar.Bitmap, func()) { return o.AndAll([]*sroar.Bitmap{a, b}, 1) }},
+		{"AndNot", func(o *BitmapOps) (*sroar.Bitmap, func()) { return o.AndNot(a, b, 1) }},
+		{"OrAll of one input", func(o *BitmapOps) (*sroar.Bitmap, func()) { return o.OrAll([]*sroar.Bitmap{a}, 1) }},
+		{"MaskLeaf", func(o *BitmapOps) (*sroar.Bitmap, func()) { return o.MaskLeaf(a) }},
+		{"MaskRootLeaf", func(o *BitmapOps) (*sroar.Bitmap, func()) { return o.MaskRootLeaf(a) }},
+		{"AndAllMaskLeaf", func(o *BitmapOps) (*sroar.Bitmap, func()) {
+			return o.AndAllMaskLeaf([]*sroar.Bitmap{a, b}, 1)
+		}},
+		{"MaskLeafAnd", func(o *BitmapOps) (*sroar.Bitmap, func()) { return o.MaskLeafAnd(a, b) }},
+		{"CrossLeafCopresenceAll", func(o *BitmapOps) (*sroar.Bitmap, func()) {
+			return o.CrossLeafCopresenceAll([]*sroar.Bitmap{a, b})
+		}},
+	}
+	for _, build := range builds {
+		t.Run(build.name, func(t *testing.T) {
+			exact, releaseExact := build.get(NewBitmapOps(roaringset.NewBitmapBufPoolNoop()))
+			defer releaseExact()
+
+			const bufSize = 1 << 16
+			roomy, releaseRoomy := build.get(NewBitmapOps(roaringset.NewBitmapBufPoolRanged(nil, 1<<30, nil, []int{bufSize})))
+			defer releaseRoomy()
+			require.Equal(t, bufSize, roomy.CapInBytes())
+			require.Equal(t, exact.LenInBytes(), roomy.LenInBytes())
+			require.Equal(t, exact.ToArray(), roomy.ToArray())
+		})
+	}
 }
 
 func TestBitmapOps_CrossLeafCopresenceAll(t *testing.T) {

@@ -28,7 +28,7 @@ import (
 func TestGeneratedIDsNeverCollideWithNames(t *testing.T) {
 	generated := []string{"3f2a9c1e-0b7d-4c1a-9e2f-5d6c7b8a9f00", "a-b", "-", "x_-_y"}
 	for _, id := range generated {
-		require.NoError(t, validateID(id), id)
+		require.NoError(t, validateID(id, "hfresh"), id)
 		for _, n := range ownerOf(record{PhysicalID: id, QueueID: id}).names() {
 			assert.Contains(t, n, "-", "generated ID %q owns %q", id, n)
 		}
@@ -43,8 +43,8 @@ func TestGeneratedIDsNeverCollideWithNames(t *testing.T) {
 	}
 
 	// without a "-" an ID outside the naming rule would be one a vector name can reach
-	for _, id := range []string{"title", "vectors_", "abc_def", "vectors_9x"} {
-		assert.Error(t, validateID(id), id)
+	for _, id := range []string{"title", "vectors_", "abc_def", "vectors_a/b"} {
+		assert.Error(t, validateID(id, "hfresh"), id)
 	}
 }
 
@@ -144,15 +144,15 @@ func ownersAt(ids map[string]string) map[string]owner {
 func TestGeneratedIDsFitInAFileName(t *testing.T) {
 	prefix := strings.Repeat("x", 100) + "-"
 	longest := ""
-	for id := prefix; validateID(id) == nil; id += "x" {
+	for id := prefix; validateID(id, "hfresh") == nil; id += "x" {
 		longest = id
 		require.Less(t, len(id), 1000, "no limit")
 	}
 	require.NotEmpty(t, longest)
-	require.ErrorContains(t, validateID(longest+"x"), "too long")
-	// the same files, so the same limit
-	require.NoError(t, validateID("vectors_"+longest))
-	require.ErrorContains(t, validateID("vectors_"+longest+"x"), "too long")
+	require.ErrorContains(t, validateID(longest+"x", "hfresh"), "too long")
+	// the same files, so the same limit for the type that creates them all
+	require.NoError(t, validateID("vectors_"+longest, "hfresh"))
+	require.ErrorContains(t, validateID("vectors_"+longest+"x", "hfresh"), "too long")
 
 	names := func(id string) []string {
 		storageID := storageIDFor(id)
@@ -167,7 +167,7 @@ func TestGeneratedIDsFitInAFileName(t *testing.T) {
 	assert.True(t, atLimit, "the limit is not lower than it has to be")
 
 	// the schema caps these, and records of that length exist
-	require.NoError(t, validateID("vectors_"+strings.Repeat("n", schema.TargetVectorNameMaxLength)))
+	require.NoError(t, validateID("vectors_"+strings.Repeat("n", schema.TargetVectorNameMaxLength), "hnsw"))
 }
 
 // A name is refused when an existing vector, or an earlier one of the same

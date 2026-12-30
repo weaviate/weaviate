@@ -31,6 +31,7 @@ type Authorizer struct {
 
 // New Authorizer using the AdminList method
 func New(cfg Config) *Authorizer {
+	cfg.DropBlankEntries()
 	a := &Authorizer{}
 	a.addAdminUserList(cfg.Users)
 	a.addReadOnlyUserList(cfg.ReadOnlyUsers)

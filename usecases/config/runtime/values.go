@@ -17,14 +17,13 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
 // DynamicType represents different types that is supported in runtime configs
 type DynamicType interface {
-	~int | ~float64 | ~bool | time.Duration | ~string | []string
+	~int | ~int64 | ~float64 | ~bool | ~string | []string
 }
 
 // DynamicValue represents any runtime config value. It's zero value is

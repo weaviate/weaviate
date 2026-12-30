@@ -9,6 +9,9 @@
 //  CONTACT: hello@weaviate.io
 //
 
+// Package backuptest holds the backup and restore tests that the backup module
+// tests share, and generates the data they use. Each module's tests pick the
+// cases to run against their storage backend.
 package backuptest
 
 import (
@@ -919,6 +922,17 @@ func (b *book) toObject(class string) *models.Object {
 	}
 }
 
+func (s *BackupTestSuite) createBooks(t *testing.T, count int) {
+	t.Helper()
+	objects := make([]*models.Object, count)
+	for i := range objects {
+		var b book
+		require.NoError(t, gofakeit.Struct(&b))
+		objects[i] = b.toObject(s.config.ClassName)
+	}
+	helper.CreateObjectsBatch(t, objects)
+}
+
 func (s *BackupTestSuite) RunIncrementalTestAndRestore(t *testing.T) {
 	t.Run("incremental backup and restore errors", s.RunIncrementalTestAndRestoreErrors)
 	t.Run("successful incremental backup and restore", s.RunIncrementalTestAndRestoreSuccess)
@@ -949,30 +963,18 @@ func (s *BackupTestSuite) RunIncrementalTestAndRestoreSuccess(t *testing.T) {
 
 	// add lots of data
 	numObjects := 10000
-	for i := 0; i < numObjects; i++ {
-		var b book
-		require.NoError(t, gofakeit.Struct(&b))
-		require.NoError(t, helper.CreateObject(t, b.toObject(s.config.ClassName)))
-	}
+	s.createBooks(t, numObjects)
 	checkCount(t, endpoints, s.config.ClassName, numObjects)
 	s.CreateBackup(t, backupIDBase, "")
 
 	// add more data after backup completed and do incremental backup
 	numObjects2 := 250
-	for i := 0; i < numObjects2; i++ {
-		var b book
-		require.NoError(t, gofakeit.Struct(&b))
-		require.NoError(t, helper.CreateObject(t, b.toObject(s.config.ClassName)))
-	}
+	s.createBooks(t, numObjects2)
 	s.CreateBackup(t, backupIDIncremental1, backupIDBase)
 	checkCount(t, endpoints, s.config.ClassName, numObjects+numObjects2)
 
 	// add more data after backup completed and do a second incremental backup
-	for i := 0; i < numObjects2; i++ {
-		var b book
-		require.NoError(t, gofakeit.Struct(&b))
-		require.NoError(t, helper.CreateObject(t, b.toObject(s.config.ClassName)))
-	}
+	s.createBooks(t, numObjects2)
 
 	s.CreateBackup(t, backupIDIncremental2, backupIDIncremental1)
 	checkCount(t, endpoints, s.config.ClassName, numObjects+2*numObjects2)

@@ -21,11 +21,23 @@ import (
 	"strings"
 
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/usecases/auth/authentication"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	authzerrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
+
+// RolesToShow returns a user's roles, and none for a DB user named wv_internal_empty.
+// GetRolesForUserOrGroup still returns that user's roles, because rotateKey checks the
+// caller against them. Nodes not yet upgraded grant its key every custom role.
+func RolesToShow(controller authorization.Controller, userName string, userType authentication.AuthType) (map[string][]authorization.Policy, error) {
+	if conv.UserNameWithTypeFromId(userName, userType) == conv.InternalPlaceHolderUser {
+		return map[string][]authorization.Policy{}, nil
+	}
+	return controller.GetRolesForUserOrGroup(userName, userType, false)
+}
 
 // CallerConfined reports whether the principal is a namespace-confined caller —
 // its RBAC reads and writes scope to its own namespace. False for global callers
@@ -81,11 +93,18 @@ func RolePoliciesVisibleToPrincipal(ctx context.Context, authorizer authorizatio
 	return true
 }
 
+// AnyNamespace is the targetNamespace of a grant whose holders can be in any
+// namespace, such as a group's members. NamespaceFromQualified never returns
+// it, whatever the user ID, because a namespace ends before the first ':'.
+const AnyNamespace = "*" + schema.NamespaceSeparator
+
 // AuthorizeRolePermissions returns an error unless the caller holds every
 // permission the roles grant a subject in targetNamespace, projected into it.
 // A permission bound to another namespace grants that subject nothing.
+// With AnyNamespace, each is checked as stored, and a bare users/<id> as users/*:<id> too.
 func AuthorizeRolePermissions(ctx context.Context, authorizer authorization.Authorizer, namespacesEnabled bool, principal *models.Principal, targetNamespace string, roles map[string][]authorization.Policy) error {
-	if !namespacesEnabled {
+	anyNamespace := namespacesEnabled && targetNamespace == AnyNamespace
+	if !namespacesEnabled || anyNamespace {
 		targetNamespace = ""
 	}
 	var errs error
@@ -104,6 +123,15 @@ func AuthorizeRolePermissions(ctx context.Context, authorizer authorization.Auth
 				continue
 			}
 			errs = errors.Join(errs, authorizeResource(ctx, authorizer, principal, policy.Verb, resource))
+
+			// users/bob gives a holder in customer1 access to customer1:bob, which a
+			// global caller holding users/bob cannot reach. Grants on collections,
+			// aliases and roles reach every namespace for a global caller.
+			user, isUser := strings.CutPrefix(resource, namespacing.UsersPrefix)
+			if anyNamespace && isUser && !strings.Contains(user, schema.NamespaceSeparator) {
+				inAnyNamespace := namespacing.UsersPrefix + namespacing.QualifiedName(".*", user)
+				errs = errors.Join(errs, authorizeResource(ctx, authorizer, principal, policy.Verb, inAnyNamespace))
+			}
 		}
 	}
 	return errs
@@ -130,19 +158,11 @@ func AuthorizePolicies(ctx context.Context, authorizer authorization.Authorizer,
 	return errs
 }
 
-// authorizeResource returns an error unless the caller holds verb on resource.
-// A segment with regex syntax beyond '.' and '*' must pass as stored and as ".*".
-// A wildcard passes both, and so can a pattern that excludes names, such as "[^a]*".
+// authorizeResource returns an error unless one permission the caller holds
+// matches every name that resource matches. A segment with regex syntax beyond
+// '.' and '*' is checked as ".*", which matches more.
 func authorizeResource(ctx context.Context, authorizer authorization.Authorizer, principal *models.Principal, verb, resource string) error {
-	wildcard := regexSegmentsToWildcard(resource)
-	// A caller pattern such as ".." matches the text ".*" without holding
-	// every name, so the stored text must pass as well.
-	if wildcard != resource {
-		if err := authorizePolicy(ctx, authorizer, principal, verb, resource); err != nil {
-			return err
-		}
-	}
-	return authorizePolicy(ctx, authorizer, principal, verb, wildcard)
+	return authorizePolicy(authorization.WithCover(ctx), authorizer, principal, verb, regexSegmentsToWildcard(resource))
 }
 
 // regexSyntax lists the regex characters a stored pattern can carry besides
@@ -150,22 +170,31 @@ func authorizeResource(ctx context.Context, authorizer authorization.Authorizer,
 const regexSyntax = `\+?()[]{}|^$`
 
 // regexSegmentsToWildcard replaces each segment using regexSyntax with ".*",
-// keeping its "<ns>:" qualifier. casbin treats the request as literal text, so
-// "(eu|admin)" would pass for a caller holding "*eu*" and reach admin.
+// keeping its "<ns>:" qualifier, so the result matches every name that
+// resource does and holds only what the coverage check reads. It relies on an
+// alternation staying inside its segment, which conv's grouping ensures for
+// every row written or read back.
 func regexSegmentsToWildcard(resource string) string {
 	if !strings.ContainsAny(resource, regexSyntax) {
 		return resource
 	}
 	segments := strings.Split(resource, "/")
+	flagged := false // an earlier segment set an inline flag such as "(?i)"
 	for i, segment := range segments {
-		if !strings.ContainsAny(segment, regexSyntax) {
+		if !flagged && !strings.ContainsAny(segment, regexSyntax) {
 			continue
 		}
 		ns := namespacing.NamespaceFromQualified(segment)
-		if strings.ContainsAny(ns, regexSyntax) {
+		if flagged || strings.ContainsAny(ns, regexSyntax) {
+			ns = ""
+		}
+		// "a:?b" also matches "ab", which "a:.*" does not, so nothing of it is kept.
+		if ns != "" && strings.HasPrefix(segment[len(ns)+1:], "?") {
 			ns = ""
 		}
 		segments[i] = namespacing.QualifiedName(ns, ".*")
+		// The flag applies to every later segment too.
+		flagged = flagged || strings.Contains(segment, "(?")
 	}
 	return strings.Join(segments, "/")
 }

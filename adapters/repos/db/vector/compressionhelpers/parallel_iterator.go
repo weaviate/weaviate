@@ -42,11 +42,46 @@ type parallelIterator[T byte | uint64] struct {
 	reportProgressInterval time.Duration
 	// how often to check for context cancellation
 	checkContextEveryN int
+
+	// the length in bytes that every compressed vector in the bucket is
+	// expected to have, zero if not known. See WithExpectedCompressedLength.
+	expectedCompressedLen int
+	// counts the compressed vectors skipped for not having that length
+	unexpectedLen atomic.Int64
+}
+
+// maxUnexpectedLenLogs limits how many compressed vectors of unexpected
+// length a single iteration logs individually. A bucket that was written with
+// another quantizer can hold millions of them.
+const maxUnexpectedLenLogs = 10
+
+type parallelIteratorConfig struct {
+	expectedCompressedLen int
+}
+
+// ParallelIteratorOption configures an optional behavior of the iterator
+// that NewParallelIterator creates.
+type ParallelIteratorOption func(*parallelIteratorConfig)
+
+// WithExpectedCompressedLength tells the iterator the length in bytes of the
+// compressed vectors the bucket is supposed to hold. A compressed vector of
+// any other length was not written by the quantizer that is about to read it.
+// The iterator leaves it out of the results and logs an error with its id, the
+// iteration itself carries on. A length of zero or less disables the check.
+func WithExpectedCompressedLength(length int) ParallelIteratorOption {
+	return func(cfg *parallelIteratorConfig) {
+		cfg.expectedCompressedLen = length
+	}
 }
 
 func NewParallelIterator[T byte | uint64](bucket *lsmkv.Bucket, parallel int, loadId func([]byte) uint64, fromCompressedBytes func(compressed []byte, buf *[]T) []T,
-	logger logrus.FieldLogger,
+	logger logrus.FieldLogger, opts ...ParallelIteratorOption,
 ) *parallelIterator[T] {
+	var cfg parallelIteratorConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
 	return &parallelIterator[T]{
 		bucket:                 bucket,
 		parallel:               parallel,
@@ -56,12 +91,14 @@ func NewParallelIterator[T byte | uint64](bucket *lsmkv.Bucket, parallel int, lo
 		trackInterval:          1000,
 		reportProgressInterval: 5 * time.Second,
 		checkContextEveryN:     1000,
+		expectedCompressedLen:  cfg.expectedCompressedLen,
 	}
 }
 
 func (cpi *parallelIterator[T]) IterateAll(ctx context.Context) (out chan []VecAndID[T], aborted chan bool) {
 	out = make(chan []VecAndID[T])
 	aborted = make(chan bool, 1)
+	cpi.unexpectedLen.Store(0)
 
 	if ctx.Err() != nil {
 		aborted <- true
@@ -146,6 +183,9 @@ func (cpi *parallelIterator[T]) IterateAll(ctx context.Context) (out chan []VecA
 				}).Debug("skipping compressed vector with unexpected key endianness")
 				continue
 			}
+			if cpi.hasUnexpectedLength(k, v) {
+				continue
+			}
 
 			localResults = append(localResults, extract(k, v, &localBuf))
 			cpi.trackIndividual(len(localResults))
@@ -197,6 +237,9 @@ func (cpi *parallelIterator[T]) IterateAll(ctx context.Context) (out chan []VecA
 					}).Debug("skipping compressed vector with unexpected key endianness")
 					continue
 				}
+				if cpi.hasUnexpectedLength(k, v) {
+					continue
+				}
 
 				localResults = append(localResults, extract(k, v, &localBuf))
 				cpi.trackIndividual(len(localResults))
@@ -245,6 +288,9 @@ func (cpi *parallelIterator[T]) IterateAll(ctx context.Context) (out chan []VecA
 				}).Debug("skipping compressed vector with unexpected key endianness")
 				continue
 			}
+			if cpi.hasUnexpectedLength(k, v) {
+				continue
+			}
 
 			localResults = append(localResults, extract(k, v, &localBuf))
 			cpi.trackIndividual(len(localResults))
@@ -257,6 +303,7 @@ func (cpi *parallelIterator[T]) IterateAll(ctx context.Context) (out chan []VecA
 	enterrors.GoWrapper(func() {
 		wg.Wait()
 		stopTracking()
+		cpi.reportUnexpectedLengths()
 		aborted <- abort.Load()
 		close(aborted)
 		close(out)
@@ -302,11 +349,15 @@ func (cpi *parallelIterator[T]) iterateAllNoConcurrency(ctx context.Context) (ou
 				}).Debug("skipping compressed vector with unexpected length")
 				continue
 			}
+			if cpi.hasUnexpectedLength(k, v) {
+				continue
+			}
 			id := cpi.loadId(k)
 			vec := cpi.fromCompressedBytes(v, &localBuf)
 			localResults = append(localResults, VecAndID[T]{Id: id, Vec: vec})
 			cpi.trackIndividual(len(localResults))
 		}
+		cpi.reportUnexpectedLengths()
 
 		out <- localResults
 		aborted <- abort
@@ -371,6 +422,45 @@ func (cpi *parallelIterator[T]) trackIndividual(loaded int) {
 	}
 }
 
+// hasUnexpectedLength reports whether the compressed vector v stored under
+// key k must be left out because it does not have the length the caller
+// announced with WithExpectedCompressedLength. Such a vector is logged, but
+// it does not stop the iteration: whoever needs it can still read it from the
+// bucket, where it remains untouched.
+func (cpi *parallelIterator[T]) hasUnexpectedLength(k, v []byte) bool {
+	if cpi.expectedCompressedLen <= 0 || len(v) == cpi.expectedCompressedLen {
+		return false
+	}
+
+	if cpi.unexpectedLen.Add(1) <= maxUnexpectedLenLogs {
+		id := cpi.loadId(k)
+		cpi.logger.WithFields(logrus.Fields{
+			"action":       "hnsw_compressed_vector_cache_prefill",
+			"id":           id,
+			"len":          len(v),
+			"expected_len": cpi.expectedCompressedLen,
+		}).Errorf("skipping compressed vector of id %d: its length of %d bytes does not match the %d bytes of the quantizer's codes",
+			id, len(v), cpi.expectedCompressedLen)
+	}
+	return true
+}
+
+// reportUnexpectedLengths logs how many compressed vectors the iteration
+// skipped in total, as only the first few are logged individually.
+func (cpi *parallelIterator[T]) reportUnexpectedLengths() {
+	skipped := cpi.unexpectedLen.Load()
+	if skipped == 0 {
+		return
+	}
+
+	cpi.logger.WithFields(logrus.Fields{
+		"action":       "hnsw_compressed_vector_cache_prefill",
+		"skipped":      skipped,
+		"expected_len": cpi.expectedCompressedLen,
+	}).Errorf("skipped %d compressed vectors whose length does not match the %d bytes of the quantizer's codes",
+		skipped, cpi.expectedCompressedLen)
+}
+
 type VecAndID[T uint64 | byte] struct {
 	Id  uint64
 	Vec []T
@@ -390,31 +480,44 @@ func (cpi *parallelIterator[T]) cleanUpTempAllocs(localResults []VecAndID[T], lo
 	// localBuf and reassigns everything to the new buffer
 
 	// localBuf is written to from the back => there is unused space at the front
-	fittingLocalBuf := make([]T, usedSpaceInBuffer)
-	lengthOneVec := len(localResults[0].Vec)
-	entriesToRecopy := usedSpaceInBuffer / lengthOneVec
+	// and the used space holds the most recent entries in reverse order: the
+	// last entry of localResults sits at the front of the used space.
+	used := (*localBuf)[len(*localBuf):cap(*localBuf)]
+
+	// Find the entries that live in this buffer by walking localResults from
+	// the back and the used space from the front. Every entry is measured by
+	// its own length: the entries are not guaranteed to be equally long, and
+	// cutting the buffer by a single length would hand every entry behind a
+	// differently sized one the bytes of its neighbours.
+	firstToRecopy := len(localResults)
+	offset := 0
+	for offset < len(used) && firstToRecopy > 0 {
+		vec := localResults[firstToRecopy-1].Vec
+		if len(vec) > len(used)-offset || (len(vec) > 0 && &vec[0] != &used[offset]) {
+			break
+		}
+		offset += len(vec)
+		firstToRecopy--
+	}
+	if offset != len(used) {
+		// The entries do not line up with the buffer. That is unexpected, but
+		// keeping the oversized buffer only costs memory, whereas re-pointing
+		// an entry at the wrong bytes would silently corrupt it.
+		return localResults
+	}
 
 	// copy used data over to new buf
-	unusedLength := len(*localBuf)
-	*localBuf = (*localBuf)[:cap(*localBuf)]
-	copy(fittingLocalBuf, (*localBuf)[unusedLength:])
+	fittingLocalBuf := make([]T, len(used))
+	copy(fittingLocalBuf, used)
 
-	// make sure we don't go out of bounds.
-	if entriesToRecopy > cap(localResults) {
-		cp := make([]VecAndID[T], entriesToRecopy)
-		copy(cp, localResults)
-		localResults = cp
-	}
-	if len(localResults) < entriesToRecopy {
-		localResults = localResults[:entriesToRecopy]
-	}
-
-	// order is important. To get the correct mapping we need to iterated:
+	// order is important. To get the correct mapping we need to iterate:
 	// - localResults from the back
 	// - fittingLocalBuf from the front
-	for i := 0; i < entriesToRecopy; i++ {
-		localResults[len(localResults)-i-1].Vec = fittingLocalBuf[:lengthOneVec]
-		fittingLocalBuf = fittingLocalBuf[lengthOneVec:]
+	// Only entries that already exist are re-pointed, localResults never grows.
+	for i := len(localResults) - 1; i >= firstToRecopy; i-- {
+		length := len(localResults[i].Vec)
+		localResults[i].Vec = fittingLocalBuf[:length]
+		fittingLocalBuf = fittingLocalBuf[length:]
 	}
 
 	// explicitly tell GC that the old buffer can go away

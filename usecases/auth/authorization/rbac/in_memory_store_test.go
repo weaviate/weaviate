@@ -89,13 +89,13 @@ func TestInitWithoutLegacyFiles(t *testing.T) {
 
 	t.Run("Init on an empty dir creates nothing under it", func(t *testing.T) {
 		dir := t.TempDir()
-		_, err := New(dir, rbacconf.Config{Enabled: true}, authNconf, false, nil, discardLogger())
+		_, err := New(dir, rbacconf.Config{Enabled: true}, authNconf, false, nil, discardLogger(), discardLogger())
 		require.NoError(t, err)
 		assert.Empty(t, dirContents(t, dir))
 	})
 
 	t.Run("a config root user is authorized on the first call", func(t *testing.T) {
-		m, err := New(t.TempDir(), rbacconf.Config{Enabled: true, RootUsers: []string{"root-user"}}, authNconf, false, nil, discardLogger())
+		m, err := New(t.TempDir(), rbacconf.Config{Enabled: true, RootUsers: []string{"root-user"}}, authNconf, false, nil, discardLogger(), discardLogger())
 		require.NoError(t, err)
 		root := &models.Principal{Username: "root-user", UserType: models.UserTypeInputDb}
 		require.NoError(t, m.Authorize(context.Background(), root, authorization.CREATE, authorization.CollectionsMetadata("Movies")...))
@@ -107,7 +107,7 @@ func TestNewWithRBACDisabled(t *testing.T) {
 
 	t.Run("the store applies, snapshots and restores without writing files", func(t *testing.T) {
 		dir := t.TempDir()
-		m, err := New(dir, rbacconf.Config{}, authNconf, false, nil, discardLogger())
+		m, err := New(dir, rbacconf.Config{}, authNconf, false, nil, discardLogger(), discardLogger())
 		require.NoError(t, err)
 
 		require.NoError(t, m.CreateRolesPermissions(map[string][]authorization.Policy{"reader": {moviesRead}}))
@@ -133,7 +133,7 @@ func TestNewWithRBACDisabled(t *testing.T) {
 			ReadOnlyGroups: []string{"auditors"},
 			MetadataGroups: []string{"catalog"},
 		}
-		m, err := New(t.TempDir(), conf, authNconf, true, nil, discardLogger())
+		m, err := New(t.TempDir(), conf, authNconf, true, nil, discardLogger(), discardLogger())
 		require.NoError(t, err)
 
 		groupings, err := m.casbin.GetGroupingPolicy()
@@ -156,6 +156,22 @@ func TestSeedFromLegacyPolicyFile(t *testing.T) {
 	const rows129 = "p, role:custom, users/*, U, users\n" +
 		"g, user:alice, role:custom\n"
 	authNconf := config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"alice"}}}
+
+	backupGrants, err := conv.PermissionToPolicies(
+		backupsPerm(&models.PermissionBackups{Collection: authorization.String("Books")}),
+		backupsPerm(authorization.AllBackupUsers),
+		backupsPerm(authorization.AllBackupRoles))
+	require.NoError(t, err)
+	books, usersGrant, rolesGrant := *backupGrants[0], *backupGrants[1], *backupGrants[2]
+	csvRow := func(p authorization.Policy) string {
+		return "p, role:operator, " + p.Resource + ", " + p.Verb + ", " + p.Domain + "\n"
+	}
+	requireOperatorRows := func(want ...authorization.Policy) func(t *testing.T, m *Manager) {
+		return func(t *testing.T, m *Manager) {
+			t.Helper()
+			assert.ElementsMatch(t, want, rowsOf(t, m, "operator"))
+		}
+	}
 
 	requireSeeded := func(t *testing.T, m *Manager) {
 		t.Helper()
@@ -224,6 +240,33 @@ func TestSeedFromLegacyPolicyFile(t *testing.T) {
 			check:     requireUpgraded,
 		},
 		{
+			name:      "a backups collections grant loads without the users and roles wildcards",
+			policyCSV: csvRow(books),
+			version:   "1.39.6",
+			check:     requireOperatorRows(books),
+		},
+		{
+			name:      "a pre-1.30 file upgrades its rows and keeps its backups grant alone",
+			policyCSV: rows129 + csvRow(books),
+			version:   "1.29.4",
+			check: func(t *testing.T, m *Manager) {
+				requireUpgraded(t, m)
+				requireOperatorRows(books)(t, m)
+			},
+		},
+		{
+			name:      "a file already holding the wildcards loads without duplicates",
+			policyCSV: csvRow(books) + csvRow(usersGrant) + csvRow(rolesGrant),
+			version:   "1.39.6",
+			check:     requireOperatorRows(books, usersGrant, rolesGrant),
+		},
+		{
+			name:      "a role without backups grants gains nothing",
+			policyCSV: csvRow(moviesRead),
+			version:   "1.39.6",
+			check:     requireOperatorRows(moviesRead),
+		},
+		{
 			name:      "an unloadable file fails Init",
 			policyCSV: "g, db:alice\n",
 			version:   "1.30.0",
@@ -252,7 +295,7 @@ func TestSeedFromLegacyPolicyFile(t *testing.T) {
 			}
 			before := dirContents(t, dir)
 
-			m, err := New(dir, rbacconf.Config{Enabled: true}, authNconf, false, nil, discardLogger())
+			m, err := New(dir, rbacconf.Config{Enabled: true}, authNconf, false, nil, discardLogger(), discardLogger())
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 			} else {
@@ -302,7 +345,7 @@ func TestNew(t *testing.T) {
 			before := dirContents(t, dir)
 			logger, hook := test.NewNullLogger()
 
-			m, err := New(dir, rbacconf.Config{}, authNconf, false, nil, logger)
+			m, err := New(dir, rbacconf.Config{}, authNconf, false, nil, logger, logger)
 			require.NoError(t, err)
 
 			groupings, err := m.casbin.GetGroupingPolicy()
@@ -330,7 +373,7 @@ func TestNew(t *testing.T) {
 			dir := t.TempDir()
 			plantLegacyFiles(t, dir, tt.policyCSV, tt.version)
 
-			_, err := New(dir, rbacconf.Config{Enabled: true}, authNconf, false, nil, discardLogger())
+			_, err := New(dir, rbacconf.Config{Enabled: true}, authNconf, false, nil, discardLogger(), discardLogger())
 			require.Error(t, err)
 		})
 	}
@@ -343,7 +386,7 @@ func TestRestoreRaftSnapshotLegacyFiles(t *testing.T) {
 
 	// rbacSnapshot holds a role "writer" and no assignment for alice, so a
 	// restore of it replaces the seeded state.
-	source, err := New(t.TempDir(), rbacconf.Config{Enabled: true}, authNconf, false, nil, discardLogger())
+	source, err := New(t.TempDir(), rbacconf.Config{Enabled: true}, authNconf, false, nil, discardLogger(), discardLogger())
 	require.NoError(t, err)
 	require.NoError(t, source.CreateRolesPermissions(map[string][]authorization.Policy{"writer": {moviesRead}}))
 	rbacSnapshot, err := source.Snapshot()
@@ -403,7 +446,7 @@ func TestRestoreRaftSnapshotLegacyFiles(t *testing.T) {
 			dir := t.TempDir()
 			plantLegacyFiles(t, dir, seededRows, "1.30.0")
 			before := dirContents(t, dir)
-			m, err := New(dir, rbacconf.Config{Enabled: true}, authNconf, false, nil, discardLogger())
+			m, err := New(dir, rbacconf.Config{Enabled: true}, authNconf, false, nil, discardLogger(), discardLogger())
 			require.NoError(t, err)
 			requireSeeded(t, m)
 

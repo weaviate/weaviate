@@ -248,7 +248,7 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 
 	// if no properties to compare, we can skip the comparison. Return vectors of old object if present
 	if len(propsToCompare) == 0 {
-		oldObject, err := findObjectFn(ctx, class.Class, object.ID, nil, additional.Properties{}, object.Tenant)
+		oldObject, err := findObjectFn(ctx, class.Class, "", object.ID, nil, additional.Properties{}, object.Tenant)
 		if err != nil || oldObject == nil {
 			return true, nil
 		}
@@ -259,7 +259,7 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 	for _, prop := range propsToCompare {
 		returnProps = append(returnProps, search.SelectProperty{Name: prop.Name, IsPrimitive: true, IsObject: false})
 	}
-	oldObject, err := findObjectFn(ctx, class.Class, object.ID, returnProps, additional.Properties{}, object.Tenant)
+	oldObject, err := findObjectFn(ctx, class.Class, "", object.ID, returnProps, additional.Properties{}, object.Tenant)
 	if err != nil || oldObject == nil {
 		return true, nil
 	}

@@ -106,7 +106,7 @@ func (m *Migrator) AddClass(ctx context.Context, class *models.Class) error {
 	m.classLocks.Lock(indexID)
 	defer m.classLocks.Unlock(indexID)
 
-	idx := m.db.GetIndex(schema.ClassName(class.Class))
+	idx := m.db.registeredIndex(schema.ClassName(class.Class))
 	if idx != nil {
 		return fmt.Errorf("index for class %v already found locally", idx.ID())
 	}
@@ -172,8 +172,8 @@ func (m *Migrator) AddClass(ctx context.Context, class *models.Class) error {
 			SegmentsCleanupIntervalSeconds: m.db.config.SegmentsCleanupIntervalSeconds,
 			SeparateObjectsCompactions:     m.db.config.SeparateObjectsCompactions,
 			CycleManagerRoutinesFactor:     m.db.config.CycleManagerRoutinesFactor,
-			IndexRangeableInMemory:         m.db.config.IndexRangeableInMemory,
-			IndexRangeableInMemoryProps:    m.db.config.IndexRangeableInMemoryProps[class.Class],
+			IndexRangeableInMemoryProps:    collectionProps(m.db.config.IndexRangeableInMemoryProps, class.Class),
+			IndexFilterableMMapProps:       collectionProps(m.db.config.IndexFilterableMMapProps, class.Class),
 			ObjectsTTLBatchSize:            m.db.config.ObjectsTTLBatchSize,
 			ObjectsTTLPauseEveryNoBatches:  m.db.config.ObjectsTTLPauseEveryNoBatches,
 			ObjectsTTLPauseDuration:        m.db.config.ObjectsTTLPauseDuration,
@@ -201,7 +201,9 @@ func (m *Migrator) AddClass(ctx context.Context, class *models.Class) error {
 					m.db.config.LazyLoadShardSizeThresholdGB,
 				)
 				return lazyLoadShardEnabled
-			}(),
+			}() || m.db.config.wrapsShardsForUnloading(),
+			// A call, so it reads lazyLoadShardEnabled after the closure above sets it.
+			EagerShardLoads:                     func() bool { return m.db.config.wrapsShardsForUnloading() && !lazyLoadShardEnabled }(),
 			LazyLoadShardWarmupMinObjects:       m.db.config.LazyLoadShardWarmupMinObjects,
 			ForceFullReplicasSearch:             m.db.config.ForceFullReplicasSearch,
 			HaltForTransferTimeout:              m.db.config.HaltForTransferTimeout,
@@ -236,6 +238,7 @@ func (m *Migrator) AddClass(ctx context.Context, class *models.Class) error {
 			MaintenanceModeEnabled:       m.db.config.MaintenanceModeEnabled,
 			AutoTenantActivation:         schema.AutoTenantActivationEnabled(class),
 			SelfRecoveryOrchestrator:     m.db.selfRecoveryOrchestrator,
+			ShardUnloader:                m.db.config.ShardUnloader,
 			ReplicationFSM:               m.db.replicationFSM,
 		},
 		// no backward-compatibility check required, since newly added classes will
@@ -329,6 +332,10 @@ func (m *Migrator) DropOrphanedClass(ctx context.Context, className string, hasF
 	return nil
 }
 
+func (m *Migrator) WarnUnownedIndexDirs(_ context.Context, classes []string) {
+	m.db.warnUnownedIndexDirs(classes)
+}
+
 func (m *Migrator) UpdateClass(ctx context.Context, className string, newClassName *string) error {
 	if newClassName != nil {
 		return errors.New("weaviate does not support renaming of classes")
@@ -341,7 +348,7 @@ func (m *Migrator) UpdateClass(ctx context.Context, className string, newClassNa
 // replication caller keeps a suspend or resume landing mid-movement from failing
 // the apply on the node gaining the replica.
 func (m *Migrator) LoadShardForMovement(ctx context.Context, class, shard string) error {
-	idx := m.db.GetIndex(schema.ClassName(class))
+	idx := m.db.registeredIndex(schema.ClassName(class))
 	if idx == nil {
 		return fmt.Errorf("could not find collection %s", class)
 	}
@@ -351,7 +358,7 @@ func (m *Migrator) LoadShardForMovement(ctx context.Context, class, shard string
 // LoadShardForNewReplica loads a shard for the apply that adds a replica to it
 // with no replica movement under way.
 func (m *Migrator) LoadShardForNewReplica(ctx context.Context, class, shard string) error {
-	idx := m.db.GetIndex(schema.ClassName(class))
+	idx := m.db.registeredIndex(schema.ClassName(class))
 	if idx == nil {
 		return fmt.Errorf("could not find collection %s", class)
 	}
@@ -359,7 +366,7 @@ func (m *Migrator) LoadShardForNewReplica(ctx context.Context, class, shard stri
 }
 
 func (m *Migrator) DropShard(ctx context.Context, class, shard string) error {
-	idx := m.db.GetIndex(schema.ClassName(class))
+	idx := m.db.registeredIndex(schema.ClassName(class))
 	if idx == nil {
 		return fmt.Errorf("could not find collection %s", class)
 	}
@@ -367,7 +374,7 @@ func (m *Migrator) DropShard(ctx context.Context, class, shard string) error {
 }
 
 func (m *Migrator) ReconcileAsyncReplicationForShard(ctx context.Context, class, shard string) error {
-	idx := m.db.GetIndex(schema.ClassName(class))
+	idx := m.db.registeredIndex(schema.ClassName(class))
 	if idx == nil {
 		return fmt.Errorf("could not find collection %s", class)
 	}
@@ -375,7 +382,7 @@ func (m *Migrator) ReconcileAsyncReplicationForShard(ctx context.Context, class,
 }
 
 func (m *Migrator) ShutdownShard(ctx context.Context, class, shard string) error {
-	idx := m.db.GetIndex(schema.ClassName(class))
+	idx := m.db.registeredIndex(schema.ClassName(class))
 	if idx == nil {
 		return fmt.Errorf("could not find collection %s", class)
 	}
@@ -405,7 +412,7 @@ func (m *Migrator) ShutdownShard(ctx context.Context, class, shard string) error
 func (m *Migrator) UpdateIndex(ctx context.Context, incomingClass *models.Class,
 	incomingSS *sharding.State,
 ) error {
-	idx := m.db.GetIndex(schema.ClassName(incomingClass.Class))
+	idx := m.db.registeredIndex(schema.ClassName(incomingClass.Class))
 
 	{ // add index if missing
 		if idx == nil {
@@ -587,7 +594,7 @@ func (m *Migrator) AddProperty(ctx context.Context, className string, prop ...*m
 	m.classLocks.Lock(indexID)
 	defer m.classLocks.Unlock(indexID)
 
-	idx := m.db.GetIndex(schema.ClassName(className))
+	idx := m.db.registeredIndex(schema.ClassName(className))
 	if idx == nil {
 		return errors.Errorf("cannot add property to a non-existing index for %s", className)
 	}
@@ -601,7 +608,7 @@ func (m *Migrator) UpdateProperty(ctx context.Context, className string, propert
 	m.classLocks.Lock(indexID)
 	defer m.classLocks.Unlock(indexID)
 
-	idx := m.db.GetIndex(schema.ClassName(className))
+	idx := m.db.registeredIndex(schema.ClassName(className))
 	if idx == nil {
 		return errors.Errorf("cannot update property for a non-existing index for %s", className)
 	}
@@ -636,7 +643,7 @@ func (m *Migrator) GetShardsStorageStatus(ctx context.Context, className, tenant
 }
 
 func (m *Migrator) UpdateShardStatus(ctx context.Context, className, shardName, targetStatus string, schemaVersion uint64) error {
-	idx := m.db.GetIndex(schema.ClassName(className))
+	idx := m.db.registeredIndex(schema.ClassName(className))
 	if idx == nil {
 		// index not yet local (RAFT schema not applied on this node) or class does not exist
 		return fmt.Errorf("cannot update shard status to a non-existing index for %s: %w", className, schemaUC.ErrNotFound)
@@ -647,7 +654,7 @@ func (m *Migrator) UpdateShardStatus(ctx context.Context, className, shardName, 
 
 // NewTenants creates new partitions
 func (m *Migrator) NewTenants(ctx context.Context, class *models.Class, creates []*schemaUC.CreateTenantPayload) error {
-	idx := m.db.GetIndex(schema.ClassName(class.Class))
+	idx := m.db.registeredIndex(schema.ClassName(class.Class))
 	if idx == nil {
 		return fmt.Errorf("cannot find index for %q", class.Class)
 	}
@@ -685,7 +692,7 @@ func (m *Migrator) UpdateTenantsForProcess(ctx context.Context, class *models.Cl
 func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updates []*schemaUC.UpdateTenantPayload,
 	loadShard func(ctx context.Context, idx *Index, name string) error,
 ) error {
-	idx := m.db.GetIndex(schema.ClassName(class.Class))
+	idx := m.db.registeredIndex(schema.ClassName(class.Class))
 	if idx == nil {
 		return fmt.Errorf("cannot find index for %q", class.Class)
 	}
@@ -745,9 +752,9 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 						Errorf("loading shard %q failed: %v", name, err)
 				}
 				return nil
-			})
+			}, name)
 		}
-		eg.Wait()
+		waitAndAddPanicsByName(eg, ec)
 	}
 
 	if len(cold) > 0 {
@@ -781,10 +788,10 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 				}
 
 				return nil
-			})
+			}, name)
 		}
 
-		eg.Wait()
+		waitAndAddPanicsByName(eg, ec)
 	}
 
 	if len(frozen) > 0 {
@@ -805,6 +812,18 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 	return ec.ToError()
 }
 
+// waitAndAddPanicsByName adds every recovered panic under the name its call was given, and Wait's error unless it is one of them.
+func waitAndAddPanicsByName(eg *enterrors.ErrorGroupWrapper, ec errorcompounder.ErrorCompounder) {
+	var collected []error
+	err := eg.WaitAndCollect(func(err error, groups ...string) {
+		collected = append(collected, err)
+		ec.AddGroups(err, groups...)
+	})
+	if err != nil && !slices.Contains(collected, err) {
+		ec.Add(err)
+	}
+}
+
 func tenantNames(tenants []*schemaUC.UpdateTenantPayload) []string {
 	names := make([]string, len(tenants))
 	for i, tenant := range tenants {
@@ -815,7 +834,7 @@ func tenantNames(tenants []*schemaUC.UpdateTenantPayload) []string {
 
 // DeleteTenants deletes tenant from the database and data from the disk, no matter the current status of the tenant
 func (m *Migrator) DeleteTenants(ctx context.Context, class string, tenants []*models.Tenant) error {
-	idx := m.db.GetIndex(schema.ClassName(class))
+	idx := m.db.registeredIndex(schema.ClassName(class))
 	if idx == nil {
 		return nil
 	}
@@ -853,7 +872,7 @@ func (m *Migrator) UpdateVectorIndexConfig(ctx context.Context,
 	m.classLocks.Lock(indexID)
 	defer m.classLocks.Unlock(indexID)
 
-	idx := m.db.GetIndex(schema.ClassName(className))
+	idx := m.db.registeredIndex(schema.ClassName(className))
 	if idx == nil {
 		return errors.Errorf("cannot update vector index config of non-existing index for %s", className)
 	}
@@ -869,7 +888,7 @@ func (m *Migrator) UpdateVectorIndexConfigs(ctx context.Context,
 	m.classLocks.Lock(indexID)
 	defer m.classLocks.Unlock(indexID)
 
-	idx := m.db.GetIndex(schema.ClassName(className))
+	idx := m.db.registeredIndex(schema.ClassName(className))
 	if idx == nil {
 		return errors.Errorf("cannot update vector config of non-existing index for %s", className)
 	}
@@ -878,7 +897,7 @@ func (m *Migrator) UpdateVectorIndexConfigs(ctx context.Context,
 }
 
 func (m *Migrator) GetVectorIndexNames(className string) []string {
-	idx := m.db.GetIndex(schema.ClassName(className))
+	idx := m.db.registeredIndex(schema.ClassName(className))
 	if idx == nil {
 		return nil
 	}
@@ -897,7 +916,7 @@ func (m *Migrator) DropVectorIndex(ctx context.Context, className string, target
 	m.classLocks.Lock(indexID)
 	defer m.classLocks.Unlock(indexID)
 
-	idx := m.db.GetIndex(schema.ClassName(className))
+	idx := m.db.registeredIndex(schema.ClassName(className))
 	if idx == nil {
 		return errors.Errorf("cannot drop vector index of non-existing index for %s", className)
 	}
@@ -968,7 +987,7 @@ func (m *Migrator) UpdateInvertedIndexConfig(ctx context.Context, className stri
 	m.classLocks.Lock(indexID)
 	defer m.classLocks.Unlock(indexID)
 
-	idx := m.db.GetIndex(schema.ClassName(className))
+	idx := m.db.registeredIndex(schema.ClassName(className))
 	if idx == nil {
 		return errors.Errorf("cannot update inverted index config of non-existing index for %s", className)
 	}
@@ -988,7 +1007,7 @@ func (m *Migrator) UpdateReplicationConfig(ctx context.Context, className string
 	m.classLocks.Lock(indexID)
 	defer m.classLocks.Unlock(indexID)
 
-	idx := m.db.GetIndex(schema.ClassName(className))
+	idx := m.db.registeredIndex(schema.ClassName(className))
 	if idx == nil {
 		return errors.Errorf("cannot update replication factor of non-existing index for %s", className)
 	}
@@ -1199,10 +1218,21 @@ func (m *Migrator) doInvertedReindex(ctx context.Context, taskNamesWithArgs map[
 	eg := enterrors.NewErrorGroupWrapper(m.logger)
 	eg.SetLimit(_NUMCPU)
 	for _, index := range m.db.indices {
+		indexTasks := reindexTasksFor(tasks, index.Config.ClassName.String())
+		if len(indexTasks) == 0 {
+			continue
+		}
 		index.forEachShardSkipRecovering(func(name string, shard ShardLike) error {
 			eg.Go(func() error {
+				// Pinned for the whole scan: a teardown waits for the pin instead of holding the wrapper's mutex the scan needs.
+				release, err := pinShard(shard, true)
+				if err != nil {
+					m.logInvertedReindexShard(shard).Errorf("failed pinning shard for reindexing: %v", err)
+					return errors.Wrapf(err, "failed reindexing shard '%s'", shard.ID())
+				}
+				defer release()
 				reindexer := NewShardInvertedReindexer(shard, m.logger)
-				for taskName, task := range tasks {
+				for taskName, task := range indexTasks {
 					reindexer.AddTask(task)
 					m.logInvertedReindexShard(shard).
 						WithField("task", taskName).
@@ -1258,6 +1288,14 @@ func (m *Migrator) doInvertedIndexMissingTextFilterable(ctx context.Context, tas
 				errgrpShards.Go(func() error {
 					m.logMissingFilterableShard(shard).
 						Info("starting filterable indexing on shard, this may take a while")
+
+					release, err := pinShard(shard, true)
+					if err != nil {
+						m.logMissingFilterableShard(shard).Errorf("failed pinning shard for filterable indexing: %v", err)
+						return errors.Wrapf(err, "failed filterable indexing for shard '%s' of index '%s'",
+							shard.ID(), index.ID())
+					}
+					defer release()
 
 					reindexer := NewShardInvertedReindexer(shard, m.logger)
 					reindexer.AddTask(task)

@@ -32,6 +32,7 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/models"
+	schemaEnt "github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	autherrs "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/objects"
@@ -69,6 +70,10 @@ type HandlerConfig struct {
 	Qualifier      namespacing.Qualifier
 	DefaultLimit   int64
 	MaximumResults int64
+	// MaxSearchEF is HNSW_MAX_SEARCH_EF.
+	MaxSearchEF int64
+	// MaxSearchProbe is HFRESH_MAX_SEARCH_PROBE.
+	MaxSearchProbe int64
 	// CrossRefDepthLimit is QUERY_CROSS_REFERENCE_DEPTH_LIMIT; the handler
 	// rejects deeper returnReferences nesting than the traverser would.
 	CrossRefDepthLimit int
@@ -84,6 +89,8 @@ type Handler struct {
 	qualifier          namespacing.Qualifier
 	defaultLimit       int64
 	maximumResults     int64
+	maxSearchEF        int64
+	maxSearchProbe     int64
 	crossRefDepthLimit int
 	logger             logrus.FieldLogger
 }
@@ -96,6 +103,8 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		qualifier:          cfg.Qualifier,
 		defaultLimit:       cfg.DefaultLimit,
 		maximumResults:     cfg.MaximumResults,
+		maxSearchEF:        cfg.MaxSearchEF,
+		maxSearchProbe:     cfg.MaxSearchProbe,
 		crossRefDepthLimit: cfg.CrossRefDepthLimit,
 		logger:             cfg.Logger,
 	}
@@ -355,6 +364,15 @@ func (h *Handler) classGetterWithAuthz(ctx context.Context, principal *models.Pr
 				return nil, err
 			}
 			class = h.schemaReader.ReadOnlyClass(name)
+			// Storage ignores the tenant of a collection without multi-tenancy
+			// and reads all of it, e.g. as a reference target. The tenant check
+			// above still runs first, so a role without read_data on the tenant
+			// cannot learn whether the collection exists.
+			if tenant != "" && class != nil && !schemaEnt.MultiTenancyEnabled(class) {
+				if err := h.authorizer.Authorize(ctx, principal, authorization.READ, authorization.CollectionsData(name)...); err != nil {
+					return nil, err
+				}
+			}
 			authorizedCollections[classTenantName] = class
 		}
 		if class == nil {

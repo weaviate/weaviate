@@ -69,8 +69,9 @@ func (b *Bucket) listFiles(bucketRoot, basePath string) ([]string, error) {
 		// The edit-ops sidecar is live-writable bolt state — streaming it mid-write
 		// yields a torn copy — and it is derived: after a restore, reconciliation
 		// re-enqueues the cleanup task from the schema marker and the op re-registers
-		// with a fresh snapshot.
-		if entry.Name() == segmentEditOpsFileName {
+		// with a fresh snapshot. The cleanup db is live bolt state too, and is
+		// recreated on open.
+		if entry.Name() == segmentEditOpsFileName || entry.Name() == cleanupDbFileName {
 			continue
 		}
 

@@ -255,7 +255,7 @@ func TestDeleteJourney(t *testing.T) {
 		err = repo.DeleteObject(context.Background(), "UpdateTestClass", id, time.Now(), nil, "", 0)
 		require.Nil(t, err)
 
-		index := repo.GetIndex("UpdateTestClass")
+		index := repo.GetIndex(context.Background(), "UpdateTestClass")
 		require.NotNil(t, index)
 
 		err = repo.DeleteIndex("UpdateTestClass")

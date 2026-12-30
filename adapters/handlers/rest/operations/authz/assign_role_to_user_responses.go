@@ -209,6 +209,51 @@ func (o *AssignRoleToUserNotFound) WriteResponse(rw http.ResponseWriter, produce
 	}
 }
 
+// AssignRoleToUserUnprocessableEntityCode is the HTTP code returned for type AssignRoleToUserUnprocessableEntity
+const AssignRoleToUserUnprocessableEntityCode int = 422
+
+/*
+AssignRoleToUserUnprocessableEntity RBAC is disabled on this cluster, or the request contains invalid values.
+
+swagger:response assignRoleToUserUnprocessableEntity
+*/
+type AssignRoleToUserUnprocessableEntity struct {
+
+	/*
+	  In: Body
+	*/
+	Payload *models.ErrorResponse `json:"body,omitempty"`
+}
+
+// NewAssignRoleToUserUnprocessableEntity creates AssignRoleToUserUnprocessableEntity with default headers values
+func NewAssignRoleToUserUnprocessableEntity() *AssignRoleToUserUnprocessableEntity {
+
+	return &AssignRoleToUserUnprocessableEntity{}
+}
+
+// WithPayload adds the payload to the assign role to user unprocessable entity response
+func (o *AssignRoleToUserUnprocessableEntity) WithPayload(payload *models.ErrorResponse) *AssignRoleToUserUnprocessableEntity {
+	o.Payload = payload
+	return o
+}
+
+// SetPayload sets the payload to the assign role to user unprocessable entity response
+func (o *AssignRoleToUserUnprocessableEntity) SetPayload(payload *models.ErrorResponse) {
+	o.Payload = payload
+}
+
+// WriteResponse to the client
+func (o *AssignRoleToUserUnprocessableEntity) WriteResponse(rw http.ResponseWriter, producer runtime.Producer) {
+
+	rw.WriteHeader(422)
+	if o.Payload != nil {
+		payload := o.Payload
+		if err := producer.Produce(rw, payload); err != nil {
+			panic(err) // let the recovery middleware deal with this
+		}
+	}
+}
+
 // AssignRoleToUserInternalServerErrorCode is the HTTP code returned for type AssignRoleToUserInternalServerError
 const AssignRoleToUserInternalServerErrorCode int = 500
 

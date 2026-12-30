@@ -71,6 +71,15 @@ func TestGetRolesSuccess(t *testing.T) {
 			},
 			wantRoles: []string{"testRole"},
 		},
+		{
+			name:            "empty username, the blank root user entry does not show the root role",
+			principal:       &models.Principal{},
+			authorizedRoles: []string{"testRole", "root"},
+			expectedRoles: map[string][]authorization.Policy{
+				"testRole": {}, "root": {},
+			},
+			wantRoles: []string{"testRole"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -85,7 +94,7 @@ func TestGetRolesSuccess(t *testing.T) {
 				authorizer: authorizer,
 				controller: controller,
 				logger:     logger,
-				rbacconfig: rbacconf.Config{Enabled: true, RootUsers: []string{"root"}},
+				rbacconfig: rbacconf.Config{Enabled: true, RootUsers: []string{"root", ""}},
 			}
 			res := h.getRoles(authz.GetRolesParams{HTTPRequest: req}, tt.principal)
 			parsed, ok := res.(*authz.GetRolesOK)

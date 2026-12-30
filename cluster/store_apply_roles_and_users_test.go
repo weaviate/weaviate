@@ -68,7 +68,7 @@ func newRolesAndUsersStores(t *testing.T, ns usecasesNamespaces.Exister) *rolesA
 	// The lister makes snapshots carry ns1 in their Namespaces list, as a real
 	// source with namespaces on would. Nothing else reads it.
 	authZ, err := rbac.New(t.TempDir(),
-		rbacconf.Config{Enabled: true}, config.Authentication{}, true, staticLister{"ns1"}, logger)
+		rbacconf.Config{Enabled: true}, config.Authentication{}, true, staticLister{"ns1"}, logger, logger)
 	require.NoError(t, err)
 	// enabled is false so the one-minute storeToFile ticker cannot mask a
 	// missing persistence call.

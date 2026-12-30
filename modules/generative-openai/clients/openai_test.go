@@ -17,9 +17,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
@@ -28,6 +31,7 @@ import (
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/modules/generative-openai/config"
 	openaiparams "github.com/weaviate/weaviate/modules/generative-openai/parameters"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 )
 
 func nullLogger() logrus.FieldLogger {
@@ -84,6 +88,7 @@ func TestGetAnswer(t *testing.T) {
 		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {
@@ -100,6 +105,24 @@ func TestGetAnswer(t *testing.T) {
 		assert.Equal(t, expected, *res)
 	})
 
+	t.Run("when the server answers with a chat message", func(t *testing.T) {
+		server := httptest.NewServer(&testAnswerHandler{t: t, answer: generateResponse{
+			Choices: []choice{{Message: &responseMessage{Role: "assistant", Content: "John"}}},
+		}})
+		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+
+		c := New("openAIApiKey", "", "", 0, nullLogger())
+		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {
+			return fakeBuildUrl(server.URL, isAzure, isLegacy, resourceName, deploymentID, baseURL, apiVersion)
+		}
+
+		res, err := c.GenerateAllResults(context.Background(), props, "What is my name?", nil, false, nil)
+
+		require.NoError(t, err)
+		assert.Equal(t, "John", *res.Result)
+	})
+
 	t.Run("when the server has a an error", func(t *testing.T) {
 		server := httptest.NewServer(&testAnswerHandler{
 			t: t,
@@ -110,6 +133,7 @@ func TestGetAnswer(t *testing.T) {
 			},
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {
@@ -133,6 +157,7 @@ func TestGetAnswer(t *testing.T) {
 			headerRequestID: "some-request-id",
 		})
 		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
 
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {
@@ -145,20 +170,37 @@ func TestGetAnswer(t *testing.T) {
 		assert.Error(t, err, "connection to OpenAI failed with status: 500 request-id: some-request-id error: some error from the server")
 	})
 
+	t.Run("when the server answers with no choices", func(t *testing.T) {
+		server := httptest.NewServer(&testAnswerHandler{t: t, headerRequestID: "some-request-id"})
+		defer server.Close()
+		t.Setenv(modulecomponents.AllowedBaseURLsEnv, server.URL)
+
+		c := New("openAIApiKey", "", "", 0, nullLogger())
+		c.buildUrl = func(isLegacy, isAzure bool, resourceName, deploymentID, baseURL, apiVersion string) (string, error) {
+			return fakeBuildUrl(server.URL, isAzure, isLegacy, resourceName, deploymentID, baseURL, apiVersion)
+		}
+
+		_, err := c.GenerateAllResults(context.Background(), props, "What is my name?", nil, false, nil)
+
+		require.EqualError(t, err, `OpenAI API returned no choices (request-id: "some-request-id")`)
+	})
+
 	t.Run("when X-OpenAI-BaseURL header is passed", func(t *testing.T) {
 		params := openaiparams.Params{
 			BaseURL: "http://default-url.com",
 		}
+		settings := config.NewClassSettings(credentialtest.ClassConfig{"baseURL": params.BaseURL})
 		c := New("openAIApiKey", "", "", 0, nullLogger())
 
 		ctxWithValue := context.WithValue(context.Background(),
 			"X-Openai-Baseurl", []string{"http://base-url-passed-in-header.com"})
+		ctxWithValue = context.WithValue(ctxWithValue, "X-Openai-Api-Key", []string{"callerKey"})
 
-		buildURL, err := c.buildOpenAIUrl(ctxWithValue, params)
+		buildURL, _, err := c.buildOpenAIUrl(ctxWithValue, params, settings)
 		require.NoError(t, err)
 		assert.Equal(t, "http://base-url-passed-in-header.com/v1/chat/completions", buildURL)
 
-		buildURL, err = c.buildOpenAIUrl(context.TODO(), params)
+		buildURL, _, err = c.buildOpenAIUrl(context.TODO(), params, settings)
 		require.NoError(t, err)
 		assert.Equal(t, "http://default-url.com/v1/chat/completions", buildURL)
 	})
@@ -170,6 +212,9 @@ func TestGetAnswer(t *testing.T) {
 			DeploymentID: "classDeploymentId",
 			ApiVersion:   "2024-02-01",
 		}
+		settings := config.NewClassSettings(credentialtest.ClassConfig{
+			"resourceName": params.ResourceName, "deploymentId": params.DeploymentID,
+		})
 		c := New("", "", "", 0, nullLogger())
 
 		ctxWithValue := context.WithValue(context.Background(),
@@ -177,7 +222,7 @@ func TestGetAnswer(t *testing.T) {
 		ctxWithValue = context.WithValue(ctxWithValue,
 			"X-Azure-Resource-Name", []string{"headerResourceName"})
 
-		buildURL, err := c.buildOpenAIUrl(ctxWithValue, params)
+		buildURL, _, err := c.buildOpenAIUrl(ctxWithValue, params, settings)
 		require.NoError(t, err)
 		assert.Equal(t, "https://headerResourceName.openai.azure.com/openai/deployments/headerDeploymentId/chat/completions?api-version=2024-02-01", buildURL)
 	})
@@ -194,13 +239,13 @@ func (f *testAnswerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	assert.Equal(f.t, "/v1/chat/completions", r.URL.String())
 	assert.Equal(f.t, http.MethodPost, r.Method)
 
+	if f.headerRequestID != "" {
+		w.Header().Add("x-request-id", f.headerRequestID)
+	}
 	if f.answer.Error != nil && f.answer.Error.Message != "" {
 		outBytes, err := json.Marshal(f.answer)
 		require.Nil(f.t, err)
 
-		if f.headerRequestID != "" {
-			w.Header().Add("x-request-id", f.headerRequestID)
-		}
 		w.WriteHeader(http.StatusInternalServerError)
 		w.Write(outBytes)
 		return
@@ -274,4 +319,40 @@ func TestOpenAIApiErrorDecode(t *testing.T) {
 
 func ptString(in string) *string {
 	return &in
+}
+
+func TestBuildUrlFnAzureResourceName(t *testing.T) {
+	tests := []struct {
+		name         string
+		resourceName string
+		wantErr      bool
+	}{
+		{name: "resource name", resourceName: "corp"},
+		{name: "digits and hyphens", resourceName: "my-resource-01"},
+		{name: "fragment", resourceName: "attacker.example#", wantErr: true},
+		{name: "path", resourceName: "attacker.example/", wantErr: true},
+		{name: "query", resourceName: "attacker.example?", wantErr: true},
+		{name: "address with a port and a path", resourceName: "10.0.0.5:8443/x#", wantErr: true},
+	}
+	for _, tt := range tests {
+		// The Azure host comes from the resource name for both base URLs.
+		for _, baseURL := range []string{"", config.DefaultOpenAIBaseURL} {
+			t.Run(tt.name+" baseURL="+baseURL, func(t *testing.T) {
+				endpoint, err := buildUrlFn(false, true, tt.resourceName, "d", baseURL, config.DefaultApiVersion)
+				if tt.wantErr {
+					assert.ErrorContains(t, err, "is not a valid Azure resource name")
+					return
+				}
+				require.NoError(t, err)
+				u, err := url.Parse(endpoint)
+				require.NoError(t, err)
+				assert.Equal(t, tt.resourceName+".openai.azure.com", u.Host)
+			})
+		}
+	}
+	t.Run("custom baseURL leaves the resource name out of the host", func(t *testing.T) {
+		endpoint, err := buildUrlFn(false, true, "attacker.example/", "d", "https://gw.example", config.DefaultApiVersion)
+		require.NoError(t, err)
+		assert.Equal(t, "https://gw.example/openai/deployments/d/chat/completions?api-version="+config.DefaultApiVersion, endpoint)
+	})
 }

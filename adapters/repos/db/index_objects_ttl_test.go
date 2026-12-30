@@ -719,7 +719,7 @@ func TestDeleteFromShardsContainsAPanicToItsShard(t *testing.T) {
 
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			// the integration job disables recovery, under which a panic here kills the binary
+			// test/run.sh turns panic recovery off, and recovery is what this test needs.
 			t.Setenv("DISABLE_RECOVERY_ON_PANIC", "false")
 
 			logger, _ := logrustest.NewNullLogger()
@@ -1212,7 +1212,8 @@ func TestIndex_incomingDeleteObjectsExpired(t *testing.T) {
 			client := newTTLReplicaClient(expired)
 			replicator, err := replica.NewReplicator(className, f.router, cluster.NewMockNodeResolver(t), "node1",
 				func() string { return models.ReplicationConfigDeletionStrategyNoAutomatedResolution },
-				client, monitoring.GetMetrics(), logger)
+				client,
+				nil, monitoring.GetMetrics(), logger)
 			require.NoError(t, err, "create replicator")
 
 			index := Index{

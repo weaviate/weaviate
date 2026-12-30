@@ -109,7 +109,7 @@ func TestNestedFilteringPreviewGateOff(t *testing.T) {
 		// The bucket-creation skip in shard_init_properties.go avoids the
 		// goroutine entirely; createNestedPropertyBuckets is never reached,
 		// so the buckets are not in the store.
-		idx := db.GetIndex(schema.ClassName(className))
+		idx := db.GetIndex(context.Background(), schema.ClassName(className))
 		require.NotNil(t, idx, "index for the test class should exist")
 		var shard ShardLike
 		require.NoError(t, idx.ForEachShard(func(_ string, s ShardLike) error {

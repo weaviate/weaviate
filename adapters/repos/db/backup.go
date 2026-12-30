@@ -28,6 +28,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/adapters/repos/db/shardmeta"
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/diskio"
@@ -98,7 +99,7 @@ func (db *DB) Backupable(ctx context.Context, classes []string) error {
 	var errs []error
 	for _, c := range classes {
 		className := schema.ClassName(c)
-		idx := db.GetIndex(className)
+		idx := db.GetIndex(ctx, className)
 		if idx == nil || idx.Config.ClassName != className {
 			// No node/class prefix here: the message already names the
 			// class, and the integration test casing-permutation case
@@ -155,7 +156,7 @@ func (db *DB) BackupDescriptors(ctx context.Context, bakid string, classes []str
 			}
 			desc := backup.ClassDescriptor{Name: c, BackupID: bakid}
 			func() {
-				idx := db.GetIndex(schema.ClassName(c))
+				idx := db.GetIndex(ctx, schema.ClassName(c))
 				if idx == nil {
 					desc.Error = fmt.Errorf("class %v doesn't exist any more", c)
 					return
@@ -208,7 +209,7 @@ func (db *DB) ReleaseBackup(ctx context.Context, bakID, class string) (err error
 		l.Debug("finish")
 	}()
 
-	idx := db.GetIndex(schema.ClassName(class))
+	idx := db.GetIndex(ctx, schema.ClassName(class))
 	if idx != nil {
 		return idx.ReleaseBackup(ctx, bakID)
 	}
@@ -536,7 +537,8 @@ func (i *Index) backupInactiveShardWithHardlinks(name string, sd *backup.ShardDe
 	for _, relPath := range files {
 		src := filepath.Join(i.Config.RootPath, relPath)
 		dst := backup.StagedFilePath(shardStaging, relPath)
-		if backup.IsImmutableFile(relPath) {
+		// a listed .tmp is a merged segment, which is only ever renamed
+		if backup.IsImmutableFile(relPath) || filepath.Ext(relPath) == tmpExt {
 			hardlinks = append(hardlinks, file.HardlinkPair{Src: src, Dst: dst})
 			continue
 		}
@@ -882,7 +884,9 @@ func appendFilesBelow(files []string, dir, rootPath string) ([]string, error) {
 // listInactiveLSMFiles walks the LSM directory of an INACTIVE shard, collecting all
 // stable files. Unlike the ACTIVE path, .wal files are included because an INACTIVE
 // shard's Bucket.Shutdown may have used flushWAL rather than flush, leaving
-// data only in the WAL.
+// data only in the WAL, and so is the merged segment of a compaction a crash
+// interrupted, which the next load adopts. Files marked for deletion are left
+// out, a load only deletes them.
 func listInactiveLSMFiles(lsmDir, rootPath string) ([]string, error) {
 	entries, err := os.ReadDir(lsmDir)
 	if err != nil {
@@ -935,11 +939,13 @@ func listInactiveLSMFiles(lsmDir, rootPath string) ([]string, error) {
 			return nil, err
 		}
 
+		held := lsmkv.InterruptedCompactions(bucketEntries)
 		for _, be := range bucketEntries {
 			if be.IsDir() {
 				continue
 			}
-			if filepath.Ext(be.Name()) == tmpExt {
+			ext := filepath.Ext(be.Name())
+			if ext == lsmkv.DeleteMarkerSuffix || (ext == tmpExt && !held[be.Name()]) {
 				continue
 			}
 			files = append(files, filepath.Join(basePath, be.Name()))

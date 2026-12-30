@@ -1982,7 +1982,8 @@ func TestGetRolesForUserOrGroupDuringRestore(t *testing.T) {
 
 // TestWholeTableReadsDuringRemoval pins that a read of every p or g row does not
 // share memory with a concurrent RemovePermissions or RevokeRolesForUser, which
-// casbin applies in place. Only a -race run can fail it.
+// casbin applies in place. Both restoreLock and the copies in copyPolicies and
+// copyGroupingPolicies prevent that, so only a -race run with both gone can fail it.
 func TestWholeTableReadsDuringRemoval(t *testing.T) {
 	tests := []struct {
 		name string
@@ -2200,6 +2201,18 @@ func TestPrettyPermissionsResources_NamespaceStripping(t *testing.T) {
 			perm:       &models.Permission{Backups: &models.PermissionBackups{Collection: strPtr("customer1:Movies")}},
 			wantNS:     "[Domain: backups,Collection: Movies]",
 			wantGlobal: "[Domain: backups,Collection: customer1:Movies]",
+		},
+		{
+			domain:     "BackupsUser",
+			perm:       &models.Permission{Backups: &models.PermissionBackups{User: strPtr("customer1:bob")}},
+			wantNS:     "[Domain: backups, User: bob]",
+			wantGlobal: "[Domain: backups, User: customer1:bob]",
+		},
+		{
+			domain:     "BackupsRole",
+			perm:       &models.Permission{Backups: &models.PermissionBackups{Role: strPtr("customer1:editor")}},
+			wantNS:     "[Domain: backups, Role: editor]",
+			wantGlobal: "[Domain: backups, Role: customer1:editor]",
 		},
 		{
 			domain: "Nodes",
@@ -2602,12 +2615,10 @@ func TestSnapshotAndRestoreUpgrade(t *testing.T) {
 	}
 }
 
-// TestCheckPermissions_OperatorWithNamespaceTreatedAsGlobal pins that the
-// enforce path derives confinement via namespacing.ConfinedNamespace: a global
-// operator is unconfined even if a namespace is set on its principal, so it
-// keeps access to operator-only domains. A namespace-bound (non-operator)
-// principal with the same role is still denied those domains.
-func TestCheckPermissions_OperatorWithNamespaceTreatedAsGlobal(t *testing.T) {
+// TestCheckPermissions_OnNamespacedCluster pins that, of the callers holding
+// Root directly or through a group, checkPermissions allows cluster/* only to a
+// global operator.
+func TestCheckPermissions_OnNamespacedCluster(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	m, err := setupNSEnabledTestManager(t, logger)
 	require.NoError(t, err)
@@ -2617,6 +2628,9 @@ func TestCheckPermissions_OperatorWithNamespaceTreatedAsGlobal(t *testing.T) {
 		conv.UserNameWithTypeFromId(subject, authentication.AuthTypeDb),
 		conv.PrefixRoleName(authorization.Root),
 	)
+	require.NoError(t, err)
+	const group = "ops"
+	_, err = m.casbin.AddRoleForUser(conv.PrefixGroupName(group), conv.PrefixRoleName(authorization.Root))
 	require.NoError(t, err)
 
 	// cluster/* is an operator-only domain: denied to confined callers.
@@ -2633,13 +2647,13 @@ func TestCheckPermissions_OperatorWithNamespaceTreatedAsGlobal(t *testing.T) {
 			want:      true,
 		},
 		{
-			name:      "operator with stray namespace stays unconfined",
-			principal: &models.Principal{Username: subject, UserType: models.UserTypeInputDb, IsGlobalOperator: true, Namespace: "customer1"},
-			want:      true,
-		},
-		{
 			name:      "namespaced non-operator stays confined",
 			principal: &models.Principal{Username: subject, UserType: models.UserTypeInputDb, Namespace: "customer1"},
+			want:      false,
+		},
+		{
+			name:      "unclassified principal holding Root through a group",
+			principal: &models.Principal{Username: "group-member", UserType: models.UserTypeInputDb, Groups: []string{group}},
 			want:      false,
 		},
 	}

@@ -27,6 +27,8 @@ import (
 	"github.com/weaviate/weaviate/adapters/handlers/mcp/search"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/composer"
+	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/objects"
 )
 
@@ -81,6 +83,7 @@ func NewMCPServer(state *state.State, objectsManager *objects.Manager, reg prome
 	}
 	s.registerTools()
 	s.registerToolFilter()
+	s.registerOperationalModeCheck(state.ServerConfig.Config.OperationalMode)
 	return s
 }
 
@@ -135,6 +138,30 @@ func (s *MCPServer) registerToolFilter() {
 			}
 		}
 		return filtered
+	})(s.server)
+}
+
+// registerOperationalModeCheck refuses tool calls the operational mode forbids.
+// The REST gate lets every MCP request through, as it cannot tell tools apart.
+func (s *MCPServer) registerOperationalModeCheck(operationalMode *runtime.DynamicValue[string]) {
+	server.WithToolHandlerMiddleware(func(next server.ToolHandlerFunc) server.ToolHandlerFunc {
+		return func(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+			var err error
+			write := s.writeToolNames[req.Params.Name]
+			switch mode := operationalMode.Get(); {
+			case write && mode == config.READ_ONLY:
+				err = config.ErrReadOnlyModeEnabled
+			case write && mode == config.SCALE_OUT:
+				err = config.ErrScaleOutModeEnabled
+			case !write && mode == config.WRITE_ONLY:
+				err = config.ErrWriteOnlyModeEnabled
+			}
+			if err != nil {
+				s.metrics.ObserveRejected(req.Params.Name)
+				return mcplib.NewToolResultError(err.Error()), nil
+			}
+			return next(ctx, req)
+		}
 	})(s.server)
 }
 

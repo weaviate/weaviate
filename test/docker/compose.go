@@ -58,6 +58,7 @@ import (
 	modqnaopenai "github.com/weaviate/weaviate/modules/qna-openai"
 	modrerankercohere "github.com/weaviate/weaviate/modules/reranker-cohere"
 	modrerankercontextualai "github.com/weaviate/weaviate/modules/reranker-contextualai"
+	modrerankerdigitalocean "github.com/weaviate/weaviate/modules/reranker-digitalocean"
 	modrerankerjinaai "github.com/weaviate/weaviate/modules/reranker-jinaai"
 	modrerankernvidia "github.com/weaviate/weaviate/modules/reranker-nvidia"
 	modrerankeropenai "github.com/weaviate/weaviate/modules/reranker-openai"
@@ -136,6 +137,7 @@ type Compose struct {
 	withQnATransformers         bool
 	withWeaviateExposeGRPCPort  bool
 	withWeaviateExposeDebugPort bool
+	withWeaviateExposeRaftPorts bool
 	withWeaviateTmpfsData       bool
 	withSecondWeaviate          bool
 	withWeaviateCluster         bool
@@ -174,6 +176,7 @@ type Compose struct {
 	removeEnvs                     map[string]struct{}
 	weaviateFiles                  []testcontainers.ContainerFile
 	weaviateHostGateway            bool
+	weaviateDataVolumes            bool
 }
 
 func New() *Compose {
@@ -464,6 +467,12 @@ func (d *Compose) WithRerankerNvidia(apiKey string) *Compose {
 	return d
 }
 
+func (d *Compose) WithRerankerDigitalOcean(apiKey string) *Compose {
+	d.weaviateEnvs["DIGITALOCEAN_APIKEY"] = apiKey
+	d.enableModules = append(d.enableModules, modrerankerdigitalocean.Name)
+	return d
+}
+
 func (d *Compose) WithText2VecNvidia(apiKey string) *Compose {
 	d.weaviateEnvs["NVIDIA_APIKEY"] = apiKey
 	d.enableModules = append(d.enableModules, modnvidia.Name)
@@ -607,6 +616,14 @@ func (d *Compose) WithWeaviateExposeGRPCPort() *Compose {
 	return d
 }
 
+// WithWeaviateExposeRaftPorts publishes the Raft TCP port (8300) and the Raft
+// gRPC port (8301) of every Weaviate node, so a test can connect to them from
+// the host.
+func (d *Compose) WithWeaviateExposeRaftPorts() *Compose {
+	d.withWeaviateExposeRaftPorts = true
+	return d
+}
+
 func (d *Compose) WithMCP() *Compose {
 	d.WithWeaviateEnv("MCP_SERVER_ENABLED", "true")
 	d.WithWeaviateEnv("MCP_SERVER_WRITE_ACCESS_ENABLED", "true")
@@ -690,6 +707,15 @@ func (d *Compose) WithWeaviateEnv(name, value string) *Compose {
 // container Stop/Start, so it works with the restart-based tests.
 func (d *Compose) WithWeaviateHostGateway() *Compose {
 	d.weaviateHostGateway = true
+	return d
+}
+
+// WithWeaviateDataVolumes mounts a named volume per Weaviate node at its data
+// directory, so ReplaceNodeWithEnv can start a new container on the old data.
+// When startCluster retries a node start, the retry mounts the volume the
+// failed attempt wrote to.
+func (d *Compose) WithWeaviateDataVolumes() *Compose {
+	d.weaviateDataVolumes = true
 	return d
 }
 
@@ -1094,7 +1120,7 @@ func (d *Compose) Start(ctx context.Context) (*DockerCompose, error) {
 				containers = append(containers, c)
 			}
 		}
-		return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers}, err
+		return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes}, err
 	}
 
 	if d.withSecondWeaviate {
@@ -1112,17 +1138,17 @@ func (d *Compose) Start(ctx context.Context) (*DockerCompose, error) {
 		delete(secondWeaviateSettings, "RAFT_PORT")
 		delete(secondWeaviateSettings, "RAFT_INTERNAL_PORT")
 		delete(secondWeaviateSettings, "RAFT_JOIN")
-		container, err := startWeaviate(ctx, d.enableModules, envSettings, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, d.withWeaviateTmpfsData, "/v1/.well-known/ready", d.containerFiles(), d.weaviateHostGateway)
+		container, err := startWeaviate(ctx, d.enableModules, envSettings, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, d.withWeaviateExposeRaftPorts, d.withWeaviateTmpfsData, "/v1/.well-known/ready", d.containerFiles(), d.weaviateHostGateway, d.weaviateDataVolumes)
 		if err != nil {
 			return nil, errors.Wrapf(err, "start %s", hostname)
 		}
 		containers = append(containers, container)
 		if err != nil {
-			return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers}, errors.Wrapf(err, "start %s", hostname)
+			return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes}, errors.Wrapf(err, "start %s", hostname)
 		}
 	}
 
-	return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers}, nil
+	return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes}, nil
 }
 
 func (d *Compose) With1NodeCluster() *Compose {
@@ -1222,9 +1248,8 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 	if d.withWeaviateNamespaces {
 		settings["NAMESPACES_ENABLED"] = "true"
 		settings["DISABLE_GRAPHQL"] = "true"
-		// enforceNamespaceStartupInvariants refuses to start a namespaced
-		// cluster with any other value.
-		settings["REPLICATION_MAXIMUM_FACTOR"] = "1"
+		// A namespace create without home_nodes picks this many home nodes.
+		settings["REPLICATION_MAXIMUM_FACTOR"] = "3"
 		// Tight cleanup tick for acceptance: deletion tests poll for the
 		// 404 that arrives once the leader has finished tearing down the
 		// namespace's classes, aliases, and users.
@@ -1290,7 +1315,7 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 			}
 			attemptCtx, cancel := context.WithTimeout(context.Background(), perAttemptTimeout)
 			c, err := startWeaviate(attemptCtx, d.enableModules,
-				cfg, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, d.withWeaviateTmpfsData, livenessEndpoint, d.containerFiles(), d.weaviateHostGateway)
+				cfg, networkName, d.netOctet, image, hostname, d.withWeaviateExposeGRPCPort, d.withWeaviateExposeDebugPort, d.withWeaviateExposeRaftPorts, d.withWeaviateTmpfsData, livenessEndpoint, d.containerFiles(), d.weaviateHostGateway, d.weaviateDataVolumes)
 			cancel()
 			if err == nil {
 				if attempt > 0 {
@@ -1298,6 +1323,9 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 						hostname, attempt+1, maxRetries+1)
 				}
 				return c, nil
+			}
+			if errors.Is(err, errNodePanicked) {
+				return nil, fmt.Errorf("startCluster[%s]: %w", hostname, err)
 			}
 			lastErr = err
 			if attempt < maxRetries {

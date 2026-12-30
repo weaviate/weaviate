@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -40,7 +41,7 @@ import (
 	"github.com/weaviate/weaviate/entities/versioned"
 )
 
-const FindObjectFn = "func(context.Context, string, strfmt.UUID, " +
+const FindObjectFn = "func(context.Context, string, string, strfmt.UUID, " +
 	"search.SelectProperties, additional.Properties, string) (*search.Result, error)"
 
 type fakeSchemaManager struct {
@@ -63,6 +64,7 @@ type fakeSchemaManager struct {
 	AddClassPropertyErr     error
 	WaitForUpdateErr        error
 	// observed
+	waitMu                 sync.Mutex
 	WaitedSchemaVersion    uint64
 	MaxWaitedSchemaVersion uint64
 	WaitedVersions         []uint64
@@ -101,15 +103,27 @@ func (f *fakeSchemaManager) GetClass(ctx context.Context, principal *models.Prin
 	name string,
 ) (*models.Class, error) {
 	f.GetClassCalls = append(f.GetClassCalls, name)
+	return f.findClass(name), f.GetschemaErr
+}
+
+func schemaWithClasses(names ...string) schema.Schema {
+	classes := make([]*models.Class, len(names))
+	for i, name := range names {
+		classes[i] = &models.Class{Class: name}
+	}
+	return schema.Schema{Objects: &models.Schema{Classes: classes}}
+}
+
+func (f *fakeSchemaManager) findClass(name string) *models.Class {
 	if f.GetSchemaResponse.Objects == nil {
-		return nil, f.GetschemaErr
+		return nil
 	}
 	for _, class := range f.GetSchemaResponse.Objects.Classes {
 		if class.Class == name {
-			return class, f.GetschemaErr
+			return class
 		}
 	}
-	return nil, f.GetschemaErr
+	return nil
 }
 
 func (f *fakeSchemaManager) GetConsistentClass(ctx context.Context, principal *models.Principal,
@@ -146,12 +160,9 @@ func (f *fakeSchemaManager) GetCachedClassNoAuth(ctx context.Context, names ...s
 	return f.GetCachedClass(ctx, nil, names...)
 }
 
+// ReadOnlyClass ignores GetschemaErr, as the local schema read it stands in for cannot fail.
 func (f *fakeSchemaManager) ReadOnlyClass(name string) *models.Class {
-	c, err := f.GetClass(context.TODO(), nil, name)
-	if err != nil {
-		return nil
-	}
-	return c
+	return f.findClass(name)
 }
 
 func (f *fakeSchemaManager) AddClass(ctx context.Context, principal *models.Principal,
@@ -233,11 +244,13 @@ func (f *fakeSchemaManager) AddTenants(ctx context.Context,
 }
 
 func (f *fakeSchemaManager) WaitForUpdate(ctx context.Context, schemaVersion uint64) error {
+	f.waitMu.Lock()
 	f.WaitedSchemaVersion = schemaVersion
 	if schemaVersion > f.MaxWaitedSchemaVersion {
 		f.MaxWaitedSchemaVersion = schemaVersion
 	}
 	f.WaitedVersions = append(f.WaitedVersions, schemaVersion)
+	f.waitMu.Unlock()
 	// The real WaitForUpdate returns nil for version 0 without consulting RAFT,
 	// so the fake must not fail there either.
 	if schemaVersion > 0 {
@@ -265,6 +278,24 @@ func (f *fakeSchemaManager) EnsureTenantActiveForWrite(ctx context.Context, clas
 type fakeObjectFinder struct {
 	mock.Mock
 	CapturedSchemaVersion uint64
+	CapturedPuts          []capturedPut
+
+	mergesMu       sync.Mutex
+	CapturedMerges []capturedMerge
+}
+
+type capturedMerge struct {
+	doc    MergeDocument
+	repl   *additional.ReplicationProperties
+	tenant string
+}
+
+type capturedPut struct {
+	object       *models.Object
+	vector       []float32
+	vectors      map[string][]float32
+	multiVectors map[string][][]float32
+	repl         *additional.ReplicationProperties
 }
 
 func (f *fakeObjectFinder) Exists(ctx context.Context, class string, id strfmt.UUID, repl *additional.ReplicationProperties, tenant string) (bool, error) {
@@ -305,6 +336,27 @@ func (f *fakeObjectFinder) ObjectsByID(ctx context.Context, id strfmt.UUID,
 	return nil, args.Error(1)
 }
 
+func (f *fakeObjectFinder) ObjectsByIDWithClassCheck(ctx context.Context, id strfmt.UUID,
+	props search.SelectProperties, additional additional.Properties,
+	tenant, namespace string, check func(class string) (bool, error),
+) (search.Results, error) {
+	results, err := f.ObjectsByID(ctx, id, props, additional, tenant, namespace)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(search.Results, 0, len(results))
+	for _, result := range results {
+		ok, err := check(result.ClassName)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			allowed = append(allowed, result)
+		}
+	}
+	return allowed, nil
+}
+
 func (f *fakeObjectFinder) ObjectSearch(ctx context.Context, offset, limit int, filters *filters.LocalFilter,
 	sort []filters.Sort, additional additional.Properties, tenant string,
 ) (search.Results, error) {
@@ -322,7 +374,10 @@ func (f *fakeObjectFinder) Query(ctx context.Context, q *QueryInput) (search.Res
 func (f *fakeObjectFinder) PutObject(ctx context.Context, concept *models.Object, vector []float32,
 	vectors map[string][]float32, multiVectors map[string][][]float32, repl *additional.ReplicationProperties, schemaVersion uint64,
 ) error {
+	f.mergesMu.Lock()
 	f.CapturedSchemaVersion = schemaVersion
+	f.CapturedPuts = append(f.CapturedPuts, capturedPut{object: concept, vector: vector, vectors: vectors, multiVectors: multiVectors, repl: repl})
+	f.mergesMu.Unlock()
 	args := f.Called(concept, vector)
 	return args.Error(0)
 }
@@ -351,6 +406,9 @@ func (f *fakeObjectFinder) BatchDeleteObjects(ctx context.Context, params BatchD
 }
 
 func (f *fakeObjectFinder) Merge(ctx context.Context, merge MergeDocument, repl *additional.ReplicationProperties, tenant string, schemaVersion uint64) error {
+	f.mergesMu.Lock()
+	f.CapturedMerges = append(f.CapturedMerges, capturedMerge{doc: merge, repl: repl, tenant: tenant})
+	f.mergesMu.Unlock()
 	args := f.Called(merge)
 	return args.Error(0)
 }
@@ -457,7 +515,18 @@ func (p *fakeModulesProvider) ListObjectsAdditionalExtend(ctx context.Context,
 	return p.additionalExtend(ctx, in, moduleParams, "ObjectList")
 }
 
+// UsingRef2Vec reports false unless a test registered an expectation.
 func (p *fakeModulesProvider) UsingRef2Vec(moduleName string) bool {
+	registered := false
+	for _, call := range p.ExpectedCalls {
+		if call.Method == "UsingRef2Vec" {
+			registered = true
+			break
+		}
+	}
+	if !registered {
+		return false
+	}
 	args := p.Called(moduleName)
 	return args.Bool(0)
 }
@@ -473,9 +542,18 @@ func (p *fakeModulesProvider) UpdateVector(ctx context.Context, object *models.O
 	case []float32:
 		object.Vector = vec
 		return args.Error(1)
+	case func(*models.Object):
+		vec(object)
+		return args.Error(1)
 	default:
 		return args.Error(1)
 	}
+}
+
+func (p *fakeModulesProvider) UpdateRefVector(ctx context.Context, object *models.Object, class *models.Class,
+	findObjFn modulecapabilities.FindObjectFn, logger logrus.FieldLogger,
+) error {
+	return p.UpdateVector(ctx, object, class, findObjFn, logger)
 }
 
 func (p *fakeModulesProvider) BatchUpdateVector(ctx context.Context, class *models.Class, objects []*models.Object,

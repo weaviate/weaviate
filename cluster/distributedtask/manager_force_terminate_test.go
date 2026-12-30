@@ -82,7 +82,7 @@ func TestForceTerminateTask(t *testing.T) {
 		task := m.findTaskWithLock(ns, taskID)
 		task.NeedsPreparationBarrier = true
 		for _, u := range task.Units {
-			u.Status = UnitStatusCompleted
+			task.updateUnit(u, func() { u.Status = UnitStatusCompleted })
 		}
 		task.Status = TaskStatusPreparing
 		m.mu.Unlock()
@@ -101,8 +101,10 @@ func TestForceTerminateTask(t *testing.T) {
 		m.mu.Lock()
 		task := m.findTaskWithLock(ns, taskID)
 		for _, u := range task.Units {
-			u.Status = UnitStatusCompleted
-			u.NodeID = nodeID
+			task.updateUnit(u, func() {
+				u.Status = UnitStatusCompleted
+				u.NodeID = nodeID
+			})
 		}
 		task.Status = TaskStatusSwapping
 		m.mu.Unlock()
@@ -121,8 +123,10 @@ func TestForceTerminateTask(t *testing.T) {
 		m.mu.Lock()
 		task := m.findTaskWithLock(ns, taskID)
 		for _, u := range task.Units {
-			u.Status = UnitStatusCompleted
-			u.NodeID = nodeID
+			task.updateUnit(u, func() {
+				u.Status = UnitStatusCompleted
+				u.NodeID = nodeID
+			})
 		}
 		task.Status = TaskStatusSwapping
 		task.PostCompletionAcks = map[string]PostCompletionAck{

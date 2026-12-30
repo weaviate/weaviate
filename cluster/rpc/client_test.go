@@ -12,11 +12,19 @@
 package rpc
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/raft"
 	"github.com/sirupsen/logrus"
@@ -25,7 +33,9 @@ import (
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
+	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 	"github.com/weaviate/weaviate/usecases/fakes"
 	"github.com/weaviate/weaviate/usecases/namespaces"
 	schemaUC "github.com/weaviate/weaviate/usecases/schema"
@@ -44,7 +54,7 @@ func TestClient(t *testing.T) {
 
 	t.Run("Verify error on invalid raft address", func(t *testing.T) {
 		addr := fmt.Sprintf("localhost:%v", 8013)
-		c := NewClient(fakes.NewFakeRPCAddressResolver(addr, ErrAny), 1024*1024*1024, false, logrus.StandardLogger())
+		c := NewClient(fakes.NewFakeRPCAddressResolver(addr, ErrAny), 1024*1024*1024, nil, logrus.StandardLogger())
 		_, err := c.Join(ctx, addr, &cmd.JoinPeerRequest{Id: "Node1", Address: addr, Voter: false})
 		require.ErrorIs(t, err, ErrAny)
 		require.ErrorContains(t, err, "resolve")
@@ -69,7 +79,7 @@ func TestClient(t *testing.T) {
 	t.Run("Verify error on invalid address dial", func(t *testing.T) {
 		// invalid control character in URL
 		badAddr := string(byte(0))
-		c := NewClient(fakes.NewFakeRPCAddressResolver(badAddr, nil), 1024*1024*1024, false, logrus.StandardLogger())
+		c := NewClient(fakes.NewFakeRPCAddressResolver(badAddr, nil), 1024*1024*1024, nil, logrus.StandardLogger())
 
 		_, err := c.Join(ctx, badAddr, &cmd.JoinPeerRequest{Id: "Node1", Address: "abc", Voter: false})
 		require.ErrorContains(t, err, "dial")
@@ -175,6 +185,18 @@ func TestFromRPCError_SentinelRoundTrip(t *testing.T) {
 		{name: "ErrUserIdentifierExists", send: apikey.ErrUserIdentifierExists},
 		{name: "ErrUserExists", send: apikey.ErrUserExists},
 		{name: "ErrUnknownCommand", send: types.ErrUnknownCommand},
+		// The tenants list hides these two from callers who cannot read the
+		// collection, and recognizes them only by these sentinels.
+		{
+			name: "QueryTenantsClassNotFound",
+			send: fmt.Errorf("could not get tenants: %w", schema.ErrClassNotFound),
+			want: schemaUC.ErrNotFound,
+		},
+		{
+			name: "QueryTenantsMTDisabled",
+			send: fmt.Errorf("could not get tenants: %w", fmt.Errorf("%w for class %q", schema.ErrMTDisabled, "Movies")),
+			want: schema.ErrMTDisabled,
+		},
 		// The leader wraps this error's text, so fromRPCError must find the sentinel inside it or the follower answers 500.
 		{
 			name: "ErrMovementBlockedByTask",
@@ -382,4 +404,95 @@ func TestDeterministicRejections_NotRetryable(t *testing.T) {
 		})
 	}
 	require.NotContains(t, serviceConfig, "FAILED_PRECONDITION")
+}
+
+// proxyChildEnv marks the child process of TestRaftAuthClientProxy. Go reads
+// the proxy environment once per process, so the client under test runs in a
+// child that starts with HTTPS_PROXY set.
+const proxyChildEnv = "WEAVIATE_TEST_RPC_PROXY_CHILD"
+
+func TestRaftAuthClientProxy(t *testing.T) {
+	// Go never proxies a loopback or localhost target, so the client dials
+	// hosts that only the proxy can reach.
+	const notifyAddr, leaderAddr = "notify.invalid:8301", "leader.invalid:8301"
+	if os.Getenv(proxyChildEnv) != "" {
+		guard := newRaftAuthGuard("", "joiner", configRuntime.NewDynamicValue(false))
+		client := NewClient(mapResolver{notifyAddr: notifyAddr, leaderAddr: leaderAddr}, raftGrpcMessageMaxSize, guard, logrus.New())
+		defer client.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		// Notify and Apply each build their own grpc client.
+		_, err := client.Notify(ctx, notifyAddr, &cmd.NotifyPeerRequest{Id: "joiner", Address: notifyAddr})
+		require.NoError(t, err)
+		_, err = client.Apply(ctx, leaderAddr, &cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_DELETE_CLASS, Class: "C"})
+		require.NoError(t, err)
+		return
+	}
+
+	t.Run("a client whose guard holds no secret dials through HTTPS_PROXY", func(t *testing.T) {
+		serverAddr, _ := startRaftAuthServer(t, newRaftAuthGuard("", "leader", configRuntime.NewDynamicValue(false)))
+		proxyAddr, targets := startConnectProxy(t, serverAddr)
+
+		child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRaftAuthClientProxy$", "-test.v")
+		child.Env = append(os.Environ(), proxyChildEnv+"=1", "HTTPS_PROXY=http://"+proxyAddr, "NO_PROXY=", "no_proxy=")
+		out, err := child.CombinedOutput()
+		require.NoError(t, err, "child:\n%s", out)
+		require.Equal(t, map[string]bool{notifyAddr: true, leaderAddr: true}, targets())
+	})
+}
+
+// startConnectProxy starts an HTTP CONNECT proxy that tunnels every request to
+// upstream, whatever its target. It returns the proxy's address and a function
+// that returns the targets requested so far.
+func startConnectProxy(t *testing.T, upstream string) (string, func() map[string]bool) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { lis.Close() })
+	logger := logrus.New()
+
+	var (
+		mu      sync.Mutex
+		targets = map[string]bool{}
+	)
+	tunnel := func(conn net.Conn) {
+		defer conn.Close()
+		// A client sends nothing after CONNECT until it reads the reply. So
+		// the bufio.Reader holds no tunnel bytes when this function drops it.
+		req, err := http.ReadRequest(bufio.NewReader(conn))
+		if err != nil || req.Method != http.MethodConnect {
+			return
+		}
+		mu.Lock()
+		targets[req.Host] = true
+		mu.Unlock()
+		up, err := net.Dial("tcp", upstream)
+		if err != nil {
+			return
+		}
+		defer up.Close()
+		if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\n\r\n"); err != nil {
+			return
+		}
+		enterrors.GoWrapper(func() {
+			_, _ = io.Copy(up, conn)
+			up.Close()
+		}, logger)
+		_, _ = io.Copy(conn, up)
+	}
+	enterrors.GoWrapper(func() {
+		for {
+			conn, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			enterrors.GoWrapper(func() { tunnel(conn) }, logger)
+		}
+	}, logger)
+
+	return lis.Addr().String(), func() map[string]bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return maps.Clone(targets)
+	}
 }

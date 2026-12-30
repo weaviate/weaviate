@@ -84,9 +84,9 @@ func readRecords(forEach func(fn func(key, value []byte) error) error,
 	err = forEach(func(key, value []byte) error {
 		k := string(key)
 		if k == formatVersionKey {
-			if string(value) != formatVersion {
-				return fmt.Errorf("unsupported format version %q, this binary reads %q",
-					value, formatVersion)
+			err := checkFormatVersion(value, formatVersion)
+			if err != nil {
+				return err
 			}
 			initialized = true
 			return nil
@@ -196,6 +196,14 @@ func (m *recordStore) Put(name string, rec record) error {
 	})
 	if err != nil {
 		return fmt.Errorf("put vector index mapping record %q: %w", name, err)
+	}
+	return nil
+}
+
+// checkFormatVersion fails for a section written in a format other than want.
+func checkFormatVersion(v []byte, want string) error {
+	if string(v) != want {
+		return fmt.Errorf("unsupported format version %q, this binary reads %q", v, want)
 	}
 	return nil
 }

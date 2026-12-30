@@ -212,6 +212,51 @@ func (o *GetGroupsForRoleNotFound) WriteResponse(rw http.ResponseWriter, produce
 	rw.WriteHeader(404)
 }
 
+// GetGroupsForRoleUnprocessableEntityCode is the HTTP code returned for type GetGroupsForRoleUnprocessableEntity
+const GetGroupsForRoleUnprocessableEntityCode int = 422
+
+/*
+GetGroupsForRoleUnprocessableEntity RBAC is disabled on this cluster.
+
+swagger:response getGroupsForRoleUnprocessableEntity
+*/
+type GetGroupsForRoleUnprocessableEntity struct {
+
+	/*
+	  In: Body
+	*/
+	Payload *models.ErrorResponse `json:"body,omitempty"`
+}
+
+// NewGetGroupsForRoleUnprocessableEntity creates GetGroupsForRoleUnprocessableEntity with default headers values
+func NewGetGroupsForRoleUnprocessableEntity() *GetGroupsForRoleUnprocessableEntity {
+
+	return &GetGroupsForRoleUnprocessableEntity{}
+}
+
+// WithPayload adds the payload to the get groups for role unprocessable entity response
+func (o *GetGroupsForRoleUnprocessableEntity) WithPayload(payload *models.ErrorResponse) *GetGroupsForRoleUnprocessableEntity {
+	o.Payload = payload
+	return o
+}
+
+// SetPayload sets the payload to the get groups for role unprocessable entity response
+func (o *GetGroupsForRoleUnprocessableEntity) SetPayload(payload *models.ErrorResponse) {
+	o.Payload = payload
+}
+
+// WriteResponse to the client
+func (o *GetGroupsForRoleUnprocessableEntity) WriteResponse(rw http.ResponseWriter, producer runtime.Producer) {
+
+	rw.WriteHeader(422)
+	if o.Payload != nil {
+		payload := o.Payload
+		if err := producer.Produce(rw, payload); err != nil {
+			panic(err) // let the recovery middleware deal with this
+		}
+	}
+}
+
 // GetGroupsForRoleInternalServerErrorCode is the HTTP code returned for type GetGroupsForRoleInternalServerError
 const GetGroupsForRoleInternalServerErrorCode int = 500
 

@@ -47,7 +47,11 @@ type UpdateClassRequest struct {
 	// Origin is in the RAFT log, so keep its type. Reading it on apply is a
 	// compatibility change, and no check may exempt ClassUpdateOriginUnspecified.
 	Origin ClassUpdateOrigin `json:"Origin"`
+	// FieldsToUpdate names the ClassField* paths the apply takes from Class. Without any, the apply replaces the whole class.
+	FieldsToUpdate []string `json:",omitempty"`
 }
+
+const ClassFieldUsingBlockMaxWAND = "invertedIndexConfig.usingBlockMaxWAND"
 
 type AddPropertyRequest struct {
 	Properties []*models.Property

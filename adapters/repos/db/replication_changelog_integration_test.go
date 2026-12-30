@@ -127,7 +127,7 @@ func setupReplayShardWith(t *testing.T, className string, exister namespaces.Exi
 		Objects: &models.Schema{Classes: []*models.Class{class}},
 	}
 
-	idx = repo.GetIndex(schema.ClassName(class.Class))
+	idx = repo.GetIndex(context.Background(), schema.ClassName(class.Class))
 	shard, err = idx.shardResolver.ResolveShardByObjectID(context.Background(), strfmt.UUID("981c09f9-67f3-4e6e-a988-c53eaefbd58e"), "")
 	require.Nil(t, err)
 	return repo, idx, shard, class

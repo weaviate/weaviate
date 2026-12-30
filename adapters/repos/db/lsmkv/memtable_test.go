@@ -659,3 +659,114 @@ func TestMemtable_PutDeletePut(t *testing.T) {
 		require.Equal(t, value, val)
 	})
 }
+
+// commitLogWithSyncHooks fails the buffer flush with flushErr and runs onSync
+// before the fsync of the commit log it wraps.
+type commitLogWithSyncHooks struct {
+	memtableCommitLogger
+	flushErr error
+	onSync   func() error
+}
+
+func (c *commitLogWithSyncHooks) flushBuffers() error {
+	if c.flushErr != nil {
+		return c.flushErr
+	}
+	return c.memtableCommitLogger.flushBuffers()
+}
+
+func (c *commitLogWithSyncHooks) sync() error {
+	if c.onSync != nil {
+		if err := c.onSync(); err != nil {
+			return err
+		}
+	}
+	return c.memtableCommitLogger.sync()
+}
+
+// TestMemtable_SyncsCommitLogOutsideLock pins that the periodic fsync holds neither
+// the memtable lock nor the commit logger's mutex, and that no write is left without
+// a later fsync.
+func TestMemtable_SyncsCommitLogOutsideLock(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+
+	tests := []struct {
+		name     string
+		flushErr error
+		onSync   func(m *Memtable, lazy *lazyCommitLogger) error
+		// results of the call the hooks apply to and of the one after it
+		wantFirst, wantSecond bool
+	}{
+		{
+			name: "write lands during the fsync",
+			onSync: func(m *Memtable, lazy *lazyCommitLogger) error {
+				if !m.TryLock() {
+					return errors.New("memtable is locked during the fsync")
+				}
+				m.Unlock()
+				if !lazy.mux.TryLock() {
+					return errors.New("commit logger is locked during the fsync")
+				}
+				lazy.mux.Unlock()
+				return m.put([]byte("key2"), []byte("value2"))
+			},
+			wantFirst:  true,
+			wantSecond: true,
+		},
+		{
+			name:       "fsync fails",
+			onSync:     func(*Memtable, *lazyCommitLogger) error { return errors.New("fsync failed") },
+			wantSecond: true,
+		},
+		{
+			name:       "buffer flush fails",
+			flushErr:   errors.New("no space left on device"),
+			wantSecond: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			memPath := path.Join(t.TempDir(), "memtable")
+			lazy, err := newLazyCommitLogger(memPath, StrategyReplace)
+			require.NoError(t, err)
+			m, err := newMemtable(lazy, nil, logger, nil, memtableConfig{
+				path:     memPath,
+				strategy: StrategyReplace,
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, m.commitlog.close()) })
+
+			require.NoError(t, m.put([]byte("key1"), []byte("value1")))
+
+			cl := &commitLogWithSyncHooks{memtableCommitLogger: lazy.commitLogger, flushErr: tt.flushErr}
+			lazy.commitLogger = cl
+			if tt.onSync != nil {
+				cl.onSync = func() error { return tt.onSync(m, lazy) }
+			}
+			require.Equal(t, tt.wantFirst, m.getAndUpdateWritesSinceLastSync(logger))
+
+			cl.flushErr, cl.onSync = nil, nil
+			require.Equal(t, tt.wantSecond, m.getAndUpdateWritesSinceLastSync(logger))
+			require.False(t, m.getAndUpdateWritesSinceLastSync(logger),
+				"every write has been synced")
+		})
+	}
+}
+
+// A write whose commit log file cannot be opened still marks the memtable
+// unsynced, so the next periodic fsync finds no log to sync.
+func TestMemtable_SyncWithoutCommitLogFile(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	memPath := path.Join(t.TempDir(), "missing-dir", "memtable")
+	cl, err := newLazyCommitLogger(memPath, StrategySetCollection)
+	require.NoError(t, err)
+	m, err := newMemtable(cl, nil, logger, nil, memtableConfig{
+		path:     memPath,
+		strategy: StrategySetCollection,
+	})
+	require.NoError(t, err)
+
+	require.Error(t, m.append([]byte("key1"), []value{{value: []byte("value1")}}))
+	require.True(t, m.getAndUpdateWritesSinceLastSync(logger))
+}

@@ -345,6 +345,87 @@ func TestNamespace_Update(t *testing.T) {
 	assert.Nil(t, v)
 }
 
+func TestUpdate_SeveralNamespaces(t *testing.T) {
+	// seeded opens a DB whose two namespaces hold title as 1 and 2
+	seeded := func(t *testing.T) (db *DB, mapping, tasks *Namespace) {
+		t.Helper()
+		db = openTestDB(t, t.TempDir())
+		mapping, tasks = db.Namespace("mapping"), db.Namespace("tasks")
+		require.NoError(t, mapping.Put([]byte("title"), []byte{1}))
+		require.NoError(t, tasks.Put([]byte("title"), []byte{2}))
+		return db, mapping, tasks
+	}
+
+	t.Run("writes to every namespace land together, each in its own", func(t *testing.T) {
+		_, mapping, tasks := seeded(t)
+		err := Update([]*Namespace{mapping, tasks}, func(batches []*Batch) error {
+			if err := batches[0].Put([]byte("body"), []byte{3}); err != nil {
+				return err
+			}
+			if err := batches[1].Put([]byte("only-tasks"), []byte{4}); err != nil {
+				return err
+			}
+			return batches[1].Delete([]byte("title"))
+		})
+		require.NoError(t, err)
+		for _, tt := range []struct {
+			ns   *Namespace
+			key  string
+			want []byte
+		}{
+			{ns: mapping, key: "body", want: []byte{3}},
+			{ns: mapping, key: "title", want: []byte{1}},
+			{ns: mapping, key: "only-tasks"},
+			{ns: tasks, key: "only-tasks", want: []byte{4}},
+			{ns: tasks, key: "title"},
+			{ns: tasks, key: "body"},
+		} {
+			v, err := tt.ns.Get([]byte(tt.key))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, v, tt.key)
+		}
+	})
+
+	t.Run("an error rolls back every namespace", func(t *testing.T) {
+		_, mapping, tasks := seeded(t)
+		boom := errors.New("boom")
+		err := Update([]*Namespace{mapping, tasks}, func(batches []*Batch) error {
+			if err := batches[0].Delete([]byte("title")); err != nil {
+				return err
+			}
+			if err := batches[1].Put([]byte("title"), []byte{5}); err != nil {
+				return err
+			}
+			return boom
+		})
+		require.ErrorIs(t, err, boom)
+		v, err := mapping.Get([]byte("title"))
+		require.NoError(t, err)
+		assert.Equal(t, []byte{1}, v)
+		v, err = tasks.Get([]byte("title"))
+		require.NoError(t, err)
+		assert.Equal(t, []byte{2}, v)
+	})
+
+	t.Run("refuses namespaces of another DB", func(t *testing.T) {
+		_, mapping, _ := seeded(t)
+		other := openTestDB(t, t.TempDir())
+		err := Update([]*Namespace{mapping, other.Namespace("tasks")}, func([]*Batch) error { return nil })
+		require.ErrorContains(t, err, "another shard metadata db")
+	})
+
+	t.Run("refuses a namespace named twice", func(t *testing.T) {
+		db, mapping, _ := seeded(t)
+		err := Update([]*Namespace{mapping, db.Namespace("mapping")}, func([]*Batch) error { return nil })
+		require.ErrorContains(t, err, "twice")
+	})
+
+	t.Run("refuses no namespace", func(t *testing.T) {
+		err := Update(nil, func([]*Batch) error { return nil })
+		require.Error(t, err)
+	})
+}
+
 // TestNamespace_Update_CopiesValues pins that a batch does not keep the
 // caller's buffer: bolt retains a Put value until the transaction commits,
 // and the callback keeps running in between.

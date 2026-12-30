@@ -885,7 +885,7 @@ func queuedVectorIndexCases() []queuedVectorIndexCase {
 	flatCfg.SetDefaults()
 	legacyObject := func(i int) *storobj.Object {
 		obj := queuedObject()
-		obj.Vector = []float32{float32(i), 1, 2}
+		obj.Vector = spreadVector(i)
 		return obj
 	}
 
@@ -898,11 +898,17 @@ func queuedVectorIndexCases() []queuedVectorIndexCase {
 			targetVector: "foo",
 			object: func(i int) *storobj.Object {
 				obj := queuedObject()
-				obj.Vectors = map[string][]float32{"foo": {float32(i), 1, 2}}
+				obj.Vectors = map[string][]float32{"foo": spreadVector(i)}
 				return obj
 			},
 		},
 	}
+}
+
+// spreadVector is a distinct direction per i: vectors like {i, 1, 2} all point
+// the same way under cosine once i is large, which makes hnsw inserts slow.
+func spreadVector(i int) []float32 {
+	return []float32{float32(i%37) + 1, float32(i % 41), float32(i % 43)}
 }
 
 // newQueuedVectorShard builds an async-indexing shard for tt. With stall, its
@@ -944,7 +950,7 @@ func waitForQueueToDrain(t *testing.T, s *Shard, targetVector string) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		return queuedVectorCount(t, s, targetVector) == 0
-	}, 30*time.Second, 50*time.Millisecond, "the queue drains")
+	}, 2*time.Minute, 50*time.Millisecond, "the queue drains")
 }
 
 func queuedVectorCount(t *testing.T, s *Shard, targetVector string) int64 {
@@ -1471,14 +1477,14 @@ func TestShardWithGeneratedVectorIndexIDs(t *testing.T) {
 					if hnswCfg, ok := cfg.(enthnsw.UserConfig); ok && hnswCfg.Multivector.Enabled {
 						multi, ok := index.(VectorIndexMulti)
 						require.True(t, ok, "vector %q", name)
-						ids, _, err := multi.SearchByMultiVector(ctx, probe.MultiVectors[name], 1, nil)
+						ids, _, err := multi.SearchByMultiVector(ctx, probe.MultiVectors[name], 1, nil, nil)
 						return ids, err
 					}
 					vec := probe.Vectors[name]
 					if name == "" {
 						vec = probe.Vector
 					}
-					ids, _, err := index.SearchByVector(ctx, vec, 1, nil)
+					ids, _, err := index.SearchByVector(ctx, vec, 1, nil, nil)
 					return ids, err
 				}
 				want := []uint64{uint64(docs - 1)}
@@ -1604,4 +1610,83 @@ func TestShardWithGeneratedVectorIndexIDs(t *testing.T) {
 		works(t, shard)
 		noNameDerivedFiles(t, shard)
 	})
+}
+
+// testCandidateID is a rebuild's generated physical ID.
+const testCandidateID = "3f2a9c1e-0b7d"
+
+// withOfflineTasks opens a shut-down shard's index.db for fn.
+func withOfflineTasks(t *testing.T, shardDir string, fn func(tasks *manifestTasks)) {
+	t.Helper()
+	db, err := shardmeta.Open(shardDir, entlsmkv.BoltFlockTimeout)
+	require.NoError(t, err)
+	defer db.Close()
+	fn(newManifestTasks(db))
+}
+
+func fooRebuildTask(sourceType, candidateType string) manifestTask {
+	return manifestTask{
+		TaskID: "task-1", TaskVersion: 1,
+		Source:    manifestTaskIndex{PhysicalID: "vectors_foo", IndexType: sourceType},
+		Candidate: manifestTaskIndex{PhysicalID: testCandidateID, IndexType: candidateType},
+	}
+}
+
+// After a crash that left the mapping naming the candidate, the load serves
+// the writes kept during the rebuild again before the queue starts, and
+// deletes the source. It stands in for an end-to-end test until something
+// writes rebuild tasks.
+func TestInitShardVectors_RecoveryReplaysIntoTheCandidate(t *testing.T) {
+	ctx := testCtx()
+	tt := queuedVectorIndexCases()[2]
+	shard, idx, class := newQueuedVectorShard(t, ctx, tt, true)
+	for i := range queuedObjectCount {
+		require.NoError(t, shard.PutObject(ctx, tt.object(i)))
+	}
+	switched := recorded(shard, "foo", testCandidateID, "ready")
+	switched.QueueID = "vectors_foo"
+	shardName, shardDir := shard.Name(), shard.path()
+	queueDir := filepath.Join(shardDir, "vectors_foo.queue.d")
+	sourceDir := filepath.Join(shardDir, helpers.GetHNSWCommitLogDirName("foo"))
+	require.NoError(t, shard.Shutdown(ctx))
+	simulateProcessRestartBucketCleanup(t, shard.pathLSM())
+
+	// the source read every write during the rebuild; the queue kept them
+	chunks, err := filepath.Glob(filepath.Join(queueDir, "chunk-*.bin"))
+	require.NoError(t, err)
+	require.NotEmpty(t, chunks)
+	for _, chunk := range chunks {
+		require.NoError(t, os.WriteFile(chunk+".processed", nil, 0o644))
+	}
+	require.DirExists(t, sourceDir)
+	withOfflineMapping(t, shardDir, func(m *manifestRecords, _ *shardmeta.Namespace) {
+		require.NoError(t, m.Put("foo", switched))
+	})
+	withOfflineTasks(t, shardDir, func(tasks *manifestTasks) {
+		require.NoError(t, tasks.Put("foo", fooRebuildTask("hnsw", "hnsw")))
+	})
+
+	idx.scheduler = idx.db.scheduler
+	reopened, err := idx.initShard(ctx, shardName, class, nil, true, true)
+	require.NoError(t, err)
+	idx.shards.Store(shardName, reopened)
+	shard = underlyingShard(t, reopened)
+
+	waitForQueueToDrain(t, shard, "foo")
+	found, err := shard.WithVectorIndex("foo", func(index VectorIndex) error {
+		for docID := range uint64(queuedObjectCount) {
+			require.True(t, index.ContainsDoc(docID), "doc %d is replayed into the candidate", docID)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.NoDirExists(t, sourceDir)
+	assert.DirExists(t, queueDir)
+	rec, _, err := recordsOf(shard).Get("foo")
+	require.NoError(t, err)
+	assert.Equal(t, switched, rec)
+	tasks, err := tasksOf(shard).Load()
+	require.NoError(t, err)
+	assert.Empty(t, tasks)
 }

@@ -108,10 +108,11 @@ func IsContextualModel(model string) bool {
 }
 
 type Client struct {
-	apiKey     string
-	httpClient *http.Client
-	urlBuilder UrlBuilder
-	logger     logrus.FieldLogger
+	apiKey         string
+	defaultBaseURL string
+	httpClient     *http.Client
+	urlBuilder     UrlBuilder
+	logger         logrus.FieldLogger
 }
 
 type InputType string
@@ -134,12 +135,13 @@ type VoyageRLModel struct {
 	RequestLimit int
 }
 
-func New(apiKey string, timeout time.Duration, urlBuilder UrlBuilder, logger logrus.FieldLogger) *Client {
+func New(apiKey, defaultBaseURL string, timeout time.Duration, urlBuilder UrlBuilder, logger logrus.FieldLogger) *Client {
 	return &Client{
-		apiKey:     apiKey,
-		httpClient: modulecomponents.NewBaseHttpClient(timeout),
-		urlBuilder: urlBuilder,
-		logger:     logger,
+		apiKey:         apiKey,
+		defaultBaseURL: defaultBaseURL,
+		httpClient:     modulecomponents.NewBaseHttpClient(timeout),
+		urlBuilder:     urlBuilder,
+		logger:         logger,
 	}
 }
 
@@ -295,6 +297,9 @@ func (c *Client) vectorize(ctx context.Context, baseURL, model string, request i
 	if err != nil {
 		return nil, errors.Wrap(err, "VoyageAI API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, "X-Voyageai-Api-Key", url, []string{c.apiKey}, c.defaultBaseURL); err != nil {
+		return nil, err
+	}
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", apiKey))
 	req.Header.Add("Content-Type", "application/json")
 
@@ -373,7 +378,7 @@ func (c *Client) getVectorizationResult(input []string, resBody *embeddingsRespo
 }
 
 func (c *Client) getVoyageAIUrl(ctx context.Context, baseURL, model string) (string, error) {
-	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Voyageai-Baseurl", baseURL)
+	passedBaseURL, err := modulecomponents.RequestBaseURL(ctx, "X-Voyageai-Baseurl", "", baseURL, "X-Voyageai-Api-Key")
 	if err != nil {
 		return "", err
 	}

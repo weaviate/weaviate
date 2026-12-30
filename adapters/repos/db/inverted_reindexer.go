@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -35,6 +36,23 @@ type ShardInvertedReindexTask interface {
 	// (like OnPrePauseStore, OnPostPauseStore, OnPreResumeStore, etc)
 	OnPostResumeStore(ctx context.Context, shard ShardLike) error
 	ObjectsIterator(shard ShardLike) objectsIterator
+}
+
+// classScopedReindexTask is a task that reindexes no shard of a class it does not name.
+type classScopedReindexTask interface {
+	appliesToClass(className string) bool
+}
+
+// reindexTasksFor is the tasks that may reindex a shard of className, known before the shard is pinned, which loads it.
+func reindexTasksFor(tasks map[string]ShardInvertedReindexTask, className string) map[string]ShardInvertedReindexTask {
+	applicable := make(map[string]ShardInvertedReindexTask, len(tasks))
+	for name, task := range tasks {
+		if scoped, ok := task.(classScopedReindexTask); ok && !scoped.appliesToClass(className) {
+			continue
+		}
+		applicable[name] = task
+	}
+	return applicable
 }
 
 type objectsIterator func(ctx context.Context, fn func(object *storobj.Object) error) error
@@ -125,8 +143,16 @@ func (r *ShardInvertedReindexer) doTask(ctx context.Context, task ShardInvertedR
 		// TODO verify if property indeed need reindex before creating buckets
 		// (is filterable / is searchable / null or prop length index enabled)
 		bucketsToReindex[i] = r.bucketName(reindexProperty.PropertyName, reindexProperty.IndexType)
+		options := reindexProperty.BucketOptions
+		switch reindexProperty.IndexType {
+		case IndexTypePropValue, IndexTypePropLength, IndexTypePropNull, IndexTypePropMetaCount:
+			// ReplaceBuckets keeps the temp bucket's options on the swapped-in bucket.
+			options = append(slices.Clone(options), lsmkv.WithPread(
+				r.shard.Index().Config.filterableUsesPread(reindexProperty.PropertyName)))
+		default:
+		}
 		if err := r.createTempBucket(ctx, bucketsToReindex[i], reindexProperty.DesiredStrategy,
-			reindexProperty.BucketOptions...); err != nil {
+			options...); err != nil {
 			r.logError(err, "failed creating temporary bucket")
 			return err
 		}

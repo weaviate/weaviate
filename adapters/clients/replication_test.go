@@ -15,7 +15,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,7 +28,6 @@ import (
 	"time"
 
 	"github.com/go-openapi/strfmt"
-	"github.com/google/uuid"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -466,7 +464,7 @@ func TestReplicationFetchObject(t *testing.T) {
 
 	c := newReplicationClient(t, server.Client())
 	resp, err := c.FetchObject(context.Background(), server.URL[7:],
-		"C1", "S1", expected.ID, nil, additional.Properties{}, 9)
+		"C1", "S1", expected.ID, nil, additional.Properties{}, 9, 0)
 	require.Nil(t, err)
 	assert.Equal(t, expected.ID, resp.ID)
 	assert.Equal(t, expected.Deleted, resp.Deleted)
@@ -514,7 +512,7 @@ func TestReplicationFetchObjects(t *testing.T) {
 	}))
 
 	c := newReplicationClient(t, server.Client())
-	resp, err := c.FetchObjects(context.Background(), server.URL[7:], "C1", "S1", []strfmt.UUID{expected[0].ID})
+	resp, err := c.FetchObjects(context.Background(), server.URL[7:], "C1", "S1", []strfmt.UUID{expected[0].ID}, 0)
 	require.Nil(t, err)
 	require.Len(t, resp, 2)
 	assert.Equal(t, expected[0].ID, resp[0].ID)
@@ -552,7 +550,7 @@ func TestReplicationDigestObjects(t *testing.T) {
 	resp, err := c.DigestObjects(context.Background(), server.URL[7:], "C1", "S1", []strfmt.UUID{
 		strfmt.UUID(expected[0].ID),
 		strfmt.UUID(expected[1].ID),
-	}, 9)
+	}, 9, 0)
 	require.Nil(t, err)
 	require.Len(t, resp, 2)
 	assert.Equal(t, expected[0].ID, resp[0].ID)
@@ -727,117 +725,6 @@ func TestReplicationHashTreeLevel(t *testing.T) {
 	})
 }
 
-func TestReplicationDigestObjectsInRange(t *testing.T) {
-	t.Parallel()
-
-	now := time.Now()
-	expected := []types.RepairResponse{
-		{ID: UUID1.String(), UpdateTime: now.UnixMilli()},
-		{ID: UUID2.String(), UpdateTime: now.Add(time.Hour).UnixMilli()},
-	}
-
-	// buildBinaryPayload encodes expected records using the same layout as
-	// writeDigestsInRangeResponse: 16-byte UUID + 8-byte UpdateTime big-endian.
-	buildBinaryPayload := func(records []types.RepairResponse) []byte {
-		buf := make([]byte, len(records)*replica.DigestObjectsInRangeRecordLength)
-		for i, r := range records {
-			id, err := uuid.Parse(r.ID)
-			require.NoError(t, err)
-			idBytes, err := id.MarshalBinary()
-			require.NoError(t, err)
-			copy(buf[i*replica.DigestObjectsInRangeRecordLength:], idBytes)
-			binary.BigEndian.PutUint64(buf[i*replica.DigestObjectsInRangeRecordLength+16:], uint64(r.UpdateTime))
-		}
-		return buf
-	}
-
-	t.Run("BinaryResponse", func(t *testing.T) {
-		payload := buildBinaryPayload(expected) // build in test goroutine; buildBinaryPayload uses require.*
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "binary", r.Header.Get("X-Accept-Response-Encoding"))
-			w.Header().Set("X-Response-Encoding", "binary")
-			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Write(payload) //nolint:errcheck
-		}))
-		defer server.Close()
-
-		c := newReplicationClient(t, server.Client())
-		got, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10)
-		require.NoError(t, err)
-		require.Len(t, got, 2)
-		assert.Equal(t, uuid.MustParse(expected[0].ID), got[0].ID)
-		assert.Equal(t, expected[0].UpdateTime, got[0].UpdateTime)
-		assert.Equal(t, uuid.MustParse(expected[1].ID), got[1].ID)
-		assert.Equal(t, expected[1].UpdateTime, got[1].UpdateTime)
-	})
-
-	t.Run("JSONFallback", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// No X-Response-Encoding header → legacy JSON path.
-			b, _ := json.Marshal(replica.DigestObjectsInRangeResp{Digests: expected})
-			w.Write(b) //nolint:errcheck
-		}))
-		defer server.Close()
-
-		c := newReplicationClient(t, server.Client())
-		got, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10)
-		require.NoError(t, err)
-		require.Len(t, got, 2)
-		assert.Equal(t, uuid.MustParse(expected[0].ID), got[0].ID)
-		assert.Equal(t, expected[0].UpdateTime, got[0].UpdateTime)
-		assert.Equal(t, uuid.MustParse(expected[1].ID), got[1].ID)
-		assert.Equal(t, expected[1].UpdateTime, got[1].UpdateTime)
-	})
-
-	t.Run("EmptyBinaryResponse", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-Response-Encoding", "binary")
-			w.Header().Set("Content-Type", "application/octet-stream")
-			// empty body — zero records
-		}))
-		defer server.Close()
-
-		c := newReplicationClient(t, server.Client())
-		got, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10)
-		require.NoError(t, err)
-		assert.Empty(t, got)
-	})
-
-	t.Run("ConnectionError", func(t *testing.T) {
-		c := newReplicationClient(t, &http.Client{})
-		_, err := c.DigestObjectsInRange(context.Background(), "127.0.0.1:0", "C1", "S1", UUID1, UUID2, 10)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "connect")
-	})
-
-	t.Run("ServerError", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "internal error", http.StatusInternalServerError)
-		}))
-		defer server.Close()
-
-		c := newReplicationClient(t, server.Client())
-		_, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "status code")
-	})
-
-	t.Run("TruncatedBinaryRecord", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-Response-Encoding", "binary")
-			// 10 bytes — not a multiple of DigestObjectsInRangeRecordLength (24)
-			w.Write([]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a}) //nolint:errcheck
-		}))
-		defer server.Close()
-
-		c := newReplicationClient(t, server.Client())
-		c.timeoutUnit = time.Second
-		_, err := c.DigestObjectsInRange(context.Background(), server.URL[7:], "C1", "S1", UUID1, UUID2, 10)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "read digest in range record")
-	})
-}
-
 func TestBinaryStreamReadersClampNonPositiveMaxRecords(t *testing.T) {
 	t.Parallel()
 
@@ -846,13 +733,6 @@ func TestBinaryStreamReadersClampNonPositiveMaxRecords(t *testing.T) {
 		recordLen int
 		read      func(r io.Reader, contentLength int64, maxRecords int) (int, error)
 	}{
-		{
-			"digests in range", replica.DigestObjectsInRangeRecordLength,
-			func(r io.Reader, contentLength int64, maxRecords int) (int, error) {
-				results, err := readDigestsInRangeBinaryStream(r, contentLength, maxRecords)
-				return len(results), err
-			},
-		},
 		{
 			"compare digests", replica.CompareDigestsRecordLength,
 			func(r io.Reader, contentLength int64, maxRecords int) (int, error) {
@@ -1259,4 +1139,32 @@ func TestAsyncNotReadyErrorStatusMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestReplicaReadsCarryTheSchemaVersion checks each replica read puts the
+// coordinator's class version on the wire, as writes do.
+func TestReplicaReadsCarryTheSchemaVersion(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	got := map[string]url.Values{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got[r.URL.Path] = r.URL.Query()
+		mu.Unlock()
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	c, host, ctx := newReplicationClient(t, server.Client()), server.URL[7:], t.Context()
+
+	_, _ = c.FetchObject(ctx, host, "C1", "S1", UUID1, nil, additional.Properties{}, 0, 7)
+	_, _ = c.FetchObjects(ctx, host, "C1", "S1", []strfmt.UUID{UUID1}, 7)
+	_, _ = c.DigestObjects(ctx, host, "C1", "S1", []strfmt.UUID{UUID1}, 0, 7)
+
+	mu.Lock()
+	defer mu.Unlock()
+	objects := "/replicas/indices/C1/shards/S1/objects"
+	for _, path := range []string{objects + "/" + UUID1.String(), objects, objects + "/_digest"} {
+		assert.Equal(t, "7", got[path].Get(replica.SchemaVersionKey), path)
+	}
+	assert.NotEmpty(t, got[objects].Get("ids"), "a full read keeps its ids next to the version")
 }

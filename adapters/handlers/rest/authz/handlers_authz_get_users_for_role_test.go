@@ -19,12 +19,14 @@ import (
 
 	"github.com/stretchr/testify/mock"
 
+	"github.com/go-openapi/runtime/middleware"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations/authz"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
 )
 
 func TestGetUsersForRoleSuccess(t *testing.T) {
@@ -122,6 +124,69 @@ func TestGetUsersForRoleForbidden(t *testing.T) {
 			if tt.expectedError != "" {
 				assert.Contains(t, parsed.Payload.Error[0].Message, tt.expectedError)
 			}
+		})
+	}
+}
+
+func TestRoleAssignmentsOfRootWithBlankRootUser(t *testing.T) {
+	tests := []struct {
+		name          string
+		call          func(h *authZHandlers, principal *models.Principal) middleware.Responder
+		wantOK        middleware.Responder
+		wantForbidden middleware.Responder
+	}{
+		{
+			name: "users for role",
+			call: func(h *authZHandlers, principal *models.Principal) middleware.Responder {
+				return h.getUsersForRole(authz.GetUsersForRoleParams{ID: authorization.Root, HTTPRequest: req}, principal)
+			},
+			wantOK:        &authz.GetUsersForRoleOK{},
+			wantForbidden: &authz.GetUsersForRoleForbidden{},
+		},
+		{
+			name: "users for role, deprecated",
+			call: func(h *authZHandlers, principal *models.Principal) middleware.Responder {
+				return h.getUsersForRoleDeprecated(authz.GetUsersForRoleDeprecatedParams{ID: authorization.Root, HTTPRequest: req}, principal)
+			},
+			wantOK:        &authz.GetUsersForRoleDeprecatedOK{},
+			wantForbidden: &authz.GetUsersForRoleForbidden{},
+		},
+		{
+			name: "groups for role",
+			call: func(h *authZHandlers, principal *models.Principal) middleware.Responder {
+				return h.getGroupsForRole(authz.GetGroupsForRoleParams{ID: authorization.Root, HTTPRequest: req}, principal)
+			},
+			wantOK:        &authz.GetGroupsForRoleOK{},
+			wantForbidden: &authz.GetGroupsForRoleForbidden{},
+		},
+	}
+
+	for _, tt := range tests {
+		newHandler := func(t *testing.T) (*authZHandlers, *authorization.MockAuthorizer, *MockControllerAndGetUsers) {
+			logger, _ := test.NewNullLogger()
+			authorizer := authorization.NewMockAuthorizer(t)
+			controller := NewMockControllerAndGetUsers(t)
+			return &authZHandlers{
+				authorizer: authorizer,
+				controller: controller,
+				logger:     logger,
+				rbacconfig: rbacconf.Config{Enabled: true, RootUsers: []string{"alice", ""}},
+			}, authorizer, controller
+		}
+
+		t.Run(tt.name+"/empty username", func(t *testing.T) {
+			// The root check comes first, so the mocks expect no call.
+			h, _, _ := newHandler(t)
+			assert.IsType(t, tt.wantForbidden, tt.call(h, &models.Principal{}))
+		})
+
+		t.Run(tt.name+"/root user", func(t *testing.T) {
+			h, authorizer, controller := newHandler(t)
+			alice := &models.Principal{Username: "alice"}
+			authorizer.On("Authorize", mock.Anything, alice, mock.Anything, authorization.Roles(authorization.Root)[0]).Return(nil)
+			controller.On("GetUsersOrGroupForRole", authorization.Root, mock.Anything, mock.Anything).Return(nil, nil)
+			controller.On("GetUsers").Return(nil, nil).Maybe()
+			assert.IsType(t, tt.wantOK, tt.call(h, alice))
 		})
 	}
 }

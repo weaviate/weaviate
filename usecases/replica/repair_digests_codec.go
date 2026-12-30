@@ -20,7 +20,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/router/types"
 )
 
-// Digest payload encodings declared on the gRPC digest RPCs; zero keeps older
+// Digest payload encodings declared on the gRPC CompareDigests RPC; zero keeps older
 // peers on the repeated-proto path.
 const (
 	RepairDigestsEncodingProto  uint32 = 0

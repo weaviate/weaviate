@@ -76,6 +76,10 @@ func (r *bufconnFakeRepo) GetIndexForIncomingSharding(context.Context, schema.Cl
 	return r.idx
 }
 
+func (r *bufconnFakeRepo) IndexForIncomingRead(ctx context.Context, className schema.ClassName, _ uint64) remote.IndexIncomingRepo {
+	return r.GetIndexForIncomingSharding(ctx, className)
+}
+
 // bufconnFakeSchema satisfies the StartChangeCapture schema-version barrier;
 // these tests pass schemaVersion 0, so the barrier is always a no-op.
 type bufconnFakeSchema struct {
@@ -145,11 +149,10 @@ func newBufconnFixture(t *testing.T) *bufconnFixture {
 		log:    log,
 		pbConn: pbConn,
 	}
-	// nil for remoteIndex and dbWrapper — Start/Finalize/Stop don't touch them,
-	// and tailAndApply bypasses Copier.TailAndApply.
+	// nil for dbWrapper — Start/Finalize/Stop don't touch it, and tailAndApply
+	// bypasses Copier.TailAndApply.
 	fx.copier = copier.New(
 		clientFactory,
-		nil,
 		fakes.NewFakeClusterState("source"),
 		0,
 		"",

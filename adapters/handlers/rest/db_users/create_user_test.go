@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/weaviate/weaviate/usecases/auth/authorization/adminlist"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
 
 	"github.com/weaviate/weaviate/usecases/config"
@@ -57,6 +58,7 @@ func TestCreateUnprocessableEntity(t *testing.T) {
 		{name: "invalid characters", userId: "#a"},
 		{name: "past expiry", userId: "user", body: users.CreateUserBody{ExpiresAt: &pastAt}},
 		{name: "expiry on import", userId: "user", body: users.CreateUserBody{Import: &tp, ExpiresAt: &futureAt}},
+		{name: "reserved placeholder name", userId: conv.InternalPlaceHolder},
 	}
 
 	for _, tt := range tests {
@@ -194,6 +196,8 @@ func TestCreateWithKey(t *testing.T) {
 		// With RBAC and adminlist off, DummyAuthorizer lets an anonymous request's nil principal through.
 		{name: "nil principal, rbac and adminlist off", principal: nil, wantCreated: true},
 		{name: "rbac non-root user", principal: &models.Principal{Username: "other"}, rbacConf: rbacWithRoot},
+		{name: "rbac root user", principal: &models.Principal{Username: "root"}, rbacConf: rbacWithRoot, wantCreated: true},
+		{name: "empty username with a blank root user entry", principal: &models.Principal{}, rbacConf: rbacconf.Config{Enabled: true, RootUsers: []string{"root", ""}}},
 	}
 
 	for _, tt := range tests {
@@ -344,7 +348,7 @@ func TestCreateUser_Namespaces(t *testing.T) {
 		known             []string                      // namespaces the Exister reports as existing + active
 		inState           map[string]api.NamespaceState // namespaces that exist in a non-active state
 		userID            string                        // raw id as the client sends it
-		principalNS       string                        // principal.Namespace ("" = global)
+		principalNS       string                        // principal.Namespace ("" without isGlobalOperator = unclassified)
 		isGlobalOperator  bool
 		importUser        bool
 		authzKey          string // resolved users/ key the authorizer is asked for; "" if resolution 422s before authz
@@ -393,6 +397,13 @@ func TestCreateUser_Namespaces(t *testing.T) {
 			userID:            "bob",
 			isGlobalOperator:  true,
 			wantStatus:        &users.CreateUserUnprocessableEntity{},
+		},
+		{
+			name:              "namespace-less non-operator principal bare name rejected",
+			namespacesEnabled: true,
+			userID:            "bob",
+			wantStatus:        &users.CreateUserUnprocessableEntity{},
+			wantMsgContains:   "namespace-qualified user name",
 		},
 		{
 			name:              "malformed empty namespace rejected",

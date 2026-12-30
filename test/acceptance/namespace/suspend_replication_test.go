@@ -183,7 +183,7 @@ func TestNamespaces_SuspendAcceptsEmptyReplicaAdd(t *testing.T) {
 		class      = "EmptyReplicaShard"
 	)
 
-	ns, userKey := newNamespaceOnNode(t, homeNode)
+	ns, userKey := newNamespaceOnNodes(t, homeNode)
 
 	// Read before the suspend: a suspended namespace reports no shards.
 	qualified, shardName := newSingleShardClass(t, ns, class, userKey)
@@ -229,7 +229,7 @@ func TestNamespaces_SuspendRefusesReplicaMovement(t *testing.T) {
 		title      = "written before the movement"
 	)
 
-	ns, userKey := newNamespaceOnNode(t, sourceNode)
+	ns, userKey := newNamespaceOnNodes(t, sourceNode)
 	qualified, shardName := newSingleShardClass(t, ns, class, userKey)
 
 	// One object, so the movement has something to copy and the replica it lands

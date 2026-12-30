@@ -37,7 +37,6 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/vectormanifest"
 	"github.com/weaviate/weaviate/cluster/replication/changelog"
 	"github.com/weaviate/weaviate/cluster/router/types"
-	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/backup"
@@ -51,6 +50,7 @@ import (
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/searchparams"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/file"
@@ -70,6 +70,7 @@ var (
 	errDropInProgress     = errors.New("shard drop in progress")
 	errShardStillInUse    = errors.New("shard still in use")
 	errTeardownFailed     = errors.New("previous shutdown attempt failed mid-teardown")
+	errTeardownPanicked   = errors.New("teardown panicked")
 )
 
 // shardWriter is the object-mutation and status surface of a shard. Callbacks
@@ -107,13 +108,12 @@ type ShardLike interface {
 	ObjectDigestErrDeleted(ctx context.Context, id strfmt.UUID) (types.RepairResponse, error)
 	Exists(ctx context.Context, id strfmt.UUID) (bool, error)
 	ObjectSearch(ctx context.Context, limit int, filters *filters.LocalFilter, keywordRanking *searchparams.KeywordRanking, sort []filters.Sort, cursor *filters.Cursor, additional additional.Properties, properties []string) ([]*storobj.Object, []float32, error)
-	ObjectVectorSearch(ctx context.Context, searchVectors []models.Vector, targetVectors []string, targetDist float32, limit int, filters *filters.LocalFilter, sort []filters.Sort, groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination, properties []string) ([]*storobj.Object, []float32, error)
+	ObjectVectorSearch(ctx context.Context, searchVectors []models.Vector, targetVectors []string, targetDist float32, limit int, filters *filters.LocalFilter, sort []filters.Sort, groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination, properties []string, vectorIndexParams *searchparams.VectorIndexParams) ([]*storobj.Object, []float32, error)
 	UpdateVectorIndexConfig(ctx context.Context, updated schemaConfig.VectorIndexConfig) error
 	UpdateVectorIndexConfigs(ctx context.Context, updated map[string]schemaConfig.VectorIndexConfig) error
 	DropVectorIndex(ctx context.Context, targetVector string) error
 	MultiObjectByID(ctx context.Context, query []multi.Identifier) ([]*storobj.Object, error)
 	ObjectDigests(ctx context.Context, query []multi.Identifier) ([]types.RepairResponse, error)
-	ObjectDigestsInRange(ctx context.Context, initialUUID, finalUUID strfmt.UUID, limit int) (objs []types.RepairDigest, err error)
 	CompareDigests(ctx context.Context, sourceDigests []types.RepairDigest) ([]types.RepairDigest, error)
 	ID() string // Get the shard id
 	drop() error
@@ -160,7 +160,6 @@ type ShardLike interface {
 
 	commitReplication(context.Context, string) interface{}
 	abortReplication(context.Context, string) replica.SimpleResponse
-	filePutter(context.Context, string) (io.WriteCloser, error)
 
 	// Dimensions returns the total number of dimensions for a given vector
 	Dimensions(ctx context.Context, targetVector string) (int, error)
@@ -171,23 +170,15 @@ type ShardLike interface {
 
 	setFallbackToSearchable(fallback bool)
 	addJobToQueue(job job)
-	batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) error
+	// batchDeleteObject reports whether it wrote a tombstone; an absent object writes none.
+	batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) (bool, error)
 	putObjectLSM(ctx context.Context, object *storobj.Object, idBytes []byte) (objectInsertStatus, error)
-	mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument, idBytes []byte) (mutableMergeResult, error)
 	updatePropertySpecificIndices(ctx context.Context, object *storobj.Object, status objectInsertStatus) error
 	updateVectorIndexIgnoreDelete(ctx context.Context, vector []float32, status objectInsertStatus) error
 	updateVectorIndexesIgnoreDelete(ctx context.Context, vectors map[string][]float32, status objectInsertStatus) error
 	updateMultiVectorIndexesIgnoreDelete(ctx context.Context, multiVectors map[string][][]float32, status objectInsertStatus) error
 	hasGeoIndex() bool
 	hasGeoIndexForProp(propName string) bool
-	// addTargetNodeOverride adds a target node override to the shard.
-	addTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error
-	// removeTargetNodeOverride removes a target node override from the shard.
-	removeTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error
-	// removeAllTargetNodeOverrides removes all target node overrides from the shard
-	// and resets the async replication config.
-	removeAllTargetNodeOverrides(ctx context.Context) error
-
 	// getAsyncReplicationStats returns all current sync replication stats for this node/shard
 	getAsyncReplicationStats(ctx context.Context) []*models.AsyncReplicationStatus
 
@@ -222,9 +213,6 @@ type ShardLike interface {
 type asyncReplicationController interface {
 	enableAsyncReplication(ctx context.Context, config AsyncReplicationConfig) error
 	disableAsyncReplication(ctx context.Context) error
-	// hasActiveAsyncReplicationTargetOverrides reports whether the shard holds
-	// target-node overrides that force async replication on.
-	hasActiveAsyncReplicationTargetOverrides() bool
 	// removePersistedHashtree deletes any persisted hashtree (.ht) snapshot.
 	removePersistedHashtree() error
 	// rebuildAsyncReplicationFromScratch drops any snapshot and rebuilds from a full scan.
@@ -260,7 +248,6 @@ type Shard struct {
 
 	// async replication
 	asyncReplicationRWMux  sync.RWMutex
-	targetNodeOverrides    additional.AsyncReplicationTargetNodeOverrides
 	asyncReplicationConfig AsyncReplicationConfig
 	// hashtree is non-nil iff async replication is enabled; until hashtreeFullyInitialized it is the enable-time placeholder or an in-progress scan's tree and must not be served.
 	hashtree hashtree.AggregatedHashTree
@@ -324,8 +311,6 @@ type Shard struct {
 	// asyncRepConsecutiveSkips counts back-to-back retry-later cycles; long runs escalate to Warn.
 	asyncRepConsecutiveSkips atomic.Int64
 
-	lastComparedHosts                 []string
-	lastComparedHostsMux              sync.RWMutex
 	asyncReplicationStatsByTargetNode map[string]*hashBeatHostStats
 	// asyncReplicationStatsMux guards asyncReplicationStatsByTargetNode
 	// independently of asyncReplicationRWMux. This prevents the per-iteration
@@ -346,7 +331,9 @@ type Shard struct {
 	// countedStatus is the weaviate_index_shards_total bucket this shard is in, ""
 	// if uncounted. Separate from status.Status so a failed update cannot make
 	// release decrement a bucket never entered. Guarded by statusLock.
-	countedStatus       string
+	countedStatus string
+	// manualReadOnly mirrors a user-set READONLY in status, so an unload reads it without statusLock.
+	manualReadOnly      atomic.Bool
 	statusLock          sync.RWMutex
 	propertyIndicesLock sync.RWMutex
 	// geoInitLock serializes initGeoProp so a prop never has two indexes under
@@ -392,12 +379,6 @@ type Shard struct {
 	cycleCallbacks *shardCycleCallbacks
 	bitmapFactory  *roaringset.BitmapFactory
 	bitmapBufPool  roaringset.BitmapBufPool
-	// docIDPruneWatermark is the doc id counter read at shard init. Every id below it
-	// is written or dead forever, so a scan that finds no object row for it may drop it
-	// from the doc id universe. An id at or above it may belong to an insert that has
-	// allocated the id and not yet written the row; dropping that one would hide a live
-	// object from every deny-list filter until the next shard init.
-	docIDPruneWatermark uint64
 	// unreadableRowSampler rate-limits FindUUIDs' warning about rows with no readable id.
 	// Such a row is never pruned or deleted, so every later call would warn about it again.
 	unreadableRowSampler *logrusext.Sampler
@@ -413,8 +394,8 @@ type Shard struct {
 
 	// indicates whether shard is shut down or dropped (or ongoing)
 	shut atomic.Bool
-	// teardownErr records a teardown failure that happened AFTER shut was
-	// marked (guarded by shutdownLock); performShutdown's idempotent branch
+	// teardownErr records a teardown failure or panic that happened AFTER shut
+	// was marked (guarded by shutdownLock); performShutdown's idempotent branch
 	// re-surfaces it instead of swallowing it into a silent nil.
 	teardownErr error
 	// indicates whether shard in being used at the moment (e.g. write request)
@@ -447,10 +428,20 @@ type Shard struct {
 
 	// shutdownRequested marks shard as requested for shutdown
 	shutdownRequested atomic.Bool
+	// report is the one the last Shutdown call carried in its ctx.
+	// performShutdown records into it, also when refCountSub runs it.
+	report atomic.Pointer[shutdownreport.Report]
 	// dropRequested marks shard as requested for drop.
 	dropRequested atomic.Bool
+	// deferredShutdownDone, set by an unloading wrapper before it publishes the
+	// shard, runs once a shutdown deferred to the last release has shut it.
+	deferredShutdownDone func()
 
 	lazySegmentLoadingEnabled bool
+
+	// waitForCachePrefill is whether this build waits for the vector cache prefill; a wrapper's reload never does.
+	// Without the wait hnsw prefills serially by id: the parallel scan overwrites cached vectors and races live writes.
+	waitForCachePrefill bool
 
 	// metricsRegistered tracks whether this shard was registered with shard lifecycle metrics
 	// (e.g., NewLoadedShard or FinishLoadingShard was called). This prevents double-counting
@@ -494,19 +485,18 @@ func vectorIndexID(targetVector string) string {
 	return helpers.VectorIndexIDForTarget(targetVector)
 }
 
-// uuidToIdLockPoolId computes a lock pool id for a given uuid. The lock pool
-// is used to synchronize access to the same uuid. The pool size is fixed and
-// defined by IdLockPoolSize.
-// The function uses the XOR of the two halves of the UUID to ensure a good
-// distribution of UUIDs to lock pool ids. This helps to minimize lock
-// contention when multiple goroutines are accessing different UUIDs.
-// The result is then taken modulo the pool size to ensure it fits within the
-// bounds of the lock pool array.
+// uuidToIdLockPoolId maps a uuid to its slot in the docIdLock pool. The bits
+// are mixed before the modulo: structured uuids (sequential, v7) vary mostly
+// in bits a plain modulo drops, which would put them all on a few locks.
 func (s *Shard) uuidToIdLockPoolId(uuidBytes []byte) uint {
-	lo := binary.LittleEndian.Uint64(uuidBytes[:8])
-	hi := binary.LittleEndian.Uint64(uuidBytes[8:16])
-
-	return uint((lo ^ hi) % IdLockPoolSize)
+	x := binary.LittleEndian.Uint64(uuidBytes[:8]) ^ binary.LittleEndian.Uint64(uuidBytes[8:16])
+	// murmur3 fmix64 finalizer
+	x ^= x >> 33
+	x *= 0xff51afd7ed558ccd
+	x ^= x >> 33
+	x *= 0xc4ceb9fe1a85ec53
+	x ^= x >> 33
+	return uint(x % IdLockPoolSize)
 }
 
 // noopCallback is passed to VectorIndex.UpdateUserConfig, which invokes the
@@ -597,6 +587,19 @@ func (s *Shard) ObjectCount(ctx context.Context) (int, error) {
 	return b.Count(ctx)
 }
 
+// objectCountUpperBound stands in for an exact count that failed; -1 if unknown.
+func objectCountUpperBound(store *lsmkv.Store) int64 {
+	b := store.Bucket(helpers.ObjectsBucketLSM)
+	if b == nil {
+		return -1
+	}
+	count, err := b.CountUpperBound()
+	if err != nil {
+		return -1
+	}
+	return int64(count)
+}
+
 // ObjectCountAsync returns the eventually consistent "async" count which is
 // much cheaper to obtain
 func (s *Shard) ObjectCountAsync(_ context.Context) (int64, error) {
@@ -619,33 +622,30 @@ func (s *Shard) ObjectStorageSize(ctx context.Context) (int64, error) {
 }
 
 // VectorStorageUsage calculates the total storage size of all vector indexes in the shard. It also
-// returns every target vector's dimensionality, so callers need not re-read the dimensions bucket.
-func (s *Shard) VectorStorageUsage(ctx context.Context, lsmPath string, directories []string) (int64, int64, map[string]usagetypes.Dimensionality, error) {
+// returns every target vector's dimensions scan, so callers need not re-read the dimensions bucket.
+func (s *Shard) VectorStorageUsage(ctx context.Context, lsmPath string, directories []string) (int64, int64, map[string]shardusage.DimensionsScan, error) {
 	vectorMetrics, err := shardusage.CalculateUnloadedVectorsMetrics(lsmPath, directories)
 	if err != nil {
 		return 0, 0, nil, err
 	}
 
 	uncompressedSize := int64(0)
-	dimensionalities := map[string]usagetypes.Dimensionality{}
+	scans := map[string]shardusage.DimensionsScan{}
+	configs := s.index.GetVectorIndexConfigs()
 	if err := s.ForEachVectorIndex(func(targetVector string, index VectorIndex) error {
-		// Get dimensions and object count from the dimensions bucket for this specific target vector
-		dimensionality, err := s.calcTargetVectorDimensions(ctx, targetVector)
+		// Get dimensions and object counts from the dimensions bucket for this specific target vector
+		scan, err := s.calcTargetVectorDimensions(ctx, targetVector, dimensionsScanOpts(configs[targetVector]))
 		if err != nil {
 			return err
 		}
-		dimensionalities[targetVector] = dimensionality
-		if dimensionality.Count == 0 || dimensionality.Dimensions == 0 {
-			return nil
-		}
-
-		uncompressedSize += int64(dimensionality.Count) * int64(dimensionality.Dimensions) * 4
+		scans[targetVector] = scan
+		uncompressedSize += int64(scan.TotalDimensions()) * 4
 		return nil
 	}); err != nil {
 		return 0, 0, nil, err
 	}
 
-	return vectorMetrics.StorageBytes, uncompressedSize, dimensionalities, nil
+	return vectorMetrics.StorageBytes, uncompressedSize, scans, nil
 }
 
 func (s *Shard) isFallbackToSearchable() bool {

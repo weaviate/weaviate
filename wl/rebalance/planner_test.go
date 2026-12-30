@@ -13,6 +13,8 @@ package rebalance_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-openapi/strfmt"
+	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -43,6 +47,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/fakes"
 	"github.com/weaviate/weaviate/usecases/sharding"
 	"github.com/weaviate/weaviate/wl/rebalance"
+	"github.com/weaviate/weaviate/wl/rebalance/rebalanceplanner"
 )
 
 const (
@@ -53,6 +58,12 @@ const (
 	plannerTerm   uint64 = 9
 	// draftVersion is the version of every draft task the tests serve.
 	draftVersion uint64 = 7
+	// resyncInterval is how long the planner waits for a wake, then runs a pass.
+	resyncInterval = 10 * time.Second
+
+	noAcceptablePlanReason = "disk utilisation is unbalanced, and no direct move from a source to a target that fits the target's capacity narrows its spread"
+	inFlightBalancedReason = "in-flight replication operations will balance the cluster"
+	baselineBalancedReason = "no source's disk utilisation exceeds any target's by more than the balance tolerance of 0.10"
 )
 
 // plannerStart is the fake clock's time when a run starts.
@@ -96,6 +107,12 @@ type plannerHarness struct {
 	gate chan struct{}
 	// afterReady, when set before a run, runs after each ReadyToPlan evaluation.
 	afterReady func()
+	// onTasksRead, when set before a run, runs at each RebalanceDraftTasks
+	// call, before the call reads the tasks set by setDraftTasks.
+	onTasksRead func()
+	// params are the planner's dependencies. A test that restarts the planner
+	// builds the new one from them.
+	params rebalance.RebalancePlannerParams
 }
 
 // newPlannerHarness returns a leader with both flags on and a PLANNING plan
@@ -166,7 +183,7 @@ func newPlannerHarness(t *testing.T, measure measureFunc, schemaReader *rebalanc
 	}
 	planner, err := rebalance.NewRebalancePlanner(params)
 	require.NoError(t, err)
-	h.planner = planner
+	h.planner, h.params = planner, params
 	return h
 }
 
@@ -193,6 +210,9 @@ func (h *plannerHarness) setDraftTasks(tasks ...replication.DraftTask) {
 }
 
 func (h *plannerHarness) draftTasks() []replication.DraftTask {
+	if h.onTasksRead != nil {
+		h.onTasksRead()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.tasks)
@@ -304,15 +324,229 @@ func fixedMeasure(rows map[string]types.RebalanceNodeMeasurement) measureFunc {
 	}
 }
 
-// measuredRows is rows as the planner records them: node-1 then node-2, Node set.
+// measuredRows returns rows as the planner records them when the plan lists
+// nodes in name order. Each row has Node set and its draft (Shards) removed.
 func measuredRows(rows map[string]types.RebalanceNodeMeasurement) []types.RebalanceNodeMeasurement {
-	out := make([]types.RebalanceNodeMeasurement, 0, 2)
-	for _, node := range []string{"node-1", "node-2"} {
+	out := make([]types.RebalanceNodeMeasurement, 0, len(rows))
+	for _, node := range slices.Sorted(maps.Keys(rows)) {
 		m := rows[node]
-		m.Node = node
+		m.Node, m.Shards = node, nil
 		out = append(out, m)
 	}
 	return out
+}
+
+// diskUsable is the usable bytes of every node diskRows returns.
+const diskUsable = 800_000_000.0
+
+// diskRows returns rows for node-1, node-2 and so on. The nth value of used is
+// the bytes used on node-n. Every node has a 1GB disk with an 80% warning, the
+// same memory limit and one replication worker. So a target keeps free only
+// the size of the largest replica moved onto it.
+func diskRows(used ...int64) map[string]types.RebalanceNodeMeasurement {
+	rows := make(map[string]types.RebalanceNodeMeasurement, len(used))
+	for i, u := range used {
+		rows[fmt.Sprintf("node-%d", i+1)] = types.RebalanceNodeMeasurement{
+			DiskTotalBytes: 1_000_000_000, DiskAvailableBytes: 1_000_000_000 - u,
+			DiskWarningPercentage: 80, MemoryLimitBytes: 8_000_000_000, ReplicationWorkers: 1,
+		}
+	}
+	return rows
+}
+
+// drafted adds shards to node's draft in rows and returns rows.
+func drafted(rows map[string]types.RebalanceNodeMeasurement, node string, shards ...types.RebalanceShardSize) map[string]types.RebalanceNodeMeasurement {
+	m := rows[node]
+	m.Shards = append(m.Shards, shards...)
+	rows[node] = m
+	return rows
+}
+
+// shardSizes returns draft sizes for class's shards in layout group group.
+// Shard g<group>-shard<i> has bytes[i].
+func shardSizes(class string, group int, bytes ...int64) []types.RebalanceShardSize {
+	out := make([]types.RebalanceShardSize, len(bytes))
+	for i, b := range bytes {
+		out[i] = types.RebalanceShardSize{Collection: class, Shard: fmt.Sprintf("g%d-shard%d", group, i), Bytes: b}
+	}
+	return out
+}
+
+// spreadGroup is the layout group of the ten Articles shards spreadRows drafts.
+var spreadGroup = shardGroup{count: 10, nodes: []string{"node-1"}}
+
+// spreadRows has 700MB used on node-1 and 400MB on node-2, so disk utilisation
+// is unbalanced. node-1 drafts the spreadGroup shards at 16MB to 25MB.
+func spreadRows() map[string]types.RebalanceNodeMeasurement {
+	return drafted(diskRows(700_000_000, 400_000_000), "node-1", shardSizes("Articles", 0,
+		16_000_000, 17_000_000, 18_000_000, 19_000_000, 20_000_000,
+		21_000_000, 22_000_000, 23_000_000, 24_000_000, 25_000_000)...)
+}
+
+// transfer carries bytes and one replica from one node to another. An empty
+// from or to leaves that side unchanged.
+type transfer struct {
+	from, to string
+	bytes    int64
+}
+
+func transfersOf(moves []replication.PlanMove) []transfer {
+	out := make([]transfer, len(moves))
+	for i, m := range moves {
+		out[i] = transfer{from: m.SourceNode, to: m.TargetNode, bytes: m.EstimatedBytes}
+	}
+	return out
+}
+
+// goalAfter returns one row per baseline node. Each row holds the node's disk
+// utilisation (from rows) and replica count (from baseline) after every
+// transfer.
+func goalAfter(rows map[string]types.RebalanceNodeMeasurement, baseline []types.RebalanceNodeBalance, transfers ...transfer) []types.RebalanceNodeBalance {
+	used := make(map[string]int64, len(baseline))
+	counts := make(map[string]int, len(baseline))
+	for _, b := range baseline {
+		used[b.Node] = rows[b.Node].DiskTotalBytes - rows[b.Node].DiskAvailableBytes
+		counts[b.Node] = b.ReplicaCount
+	}
+	for _, tr := range transfers {
+		if tr.to != "" {
+			used[tr.to] += tr.bytes
+			counts[tr.to]++
+		}
+		if tr.from != "" {
+			used[tr.from] -= tr.bytes
+			counts[tr.from]--
+		}
+	}
+	out := make([]types.RebalanceNodeBalance, len(baseline))
+	for i, b := range baseline {
+		r := rows[b.Node]
+		usable := float64(r.DiskTotalBytes) * float64(r.DiskWarningPercentage) / 100
+		out[i] = types.RebalanceNodeBalance{Node: b.Node, DiskUtilisation: float64(used[b.Node]) / usable, ReplicaCount: counts[b.Node]}
+	}
+	return out
+}
+
+// withoutIDs returns moves with their IDs cleared. Move IDs are random, so
+// moves of two runs compare without them.
+func withoutIDs(moves []replication.PlanMove) []replication.PlanMove {
+	moves = slices.Clone(moves)
+	for i := range moves {
+		moves[i].ID = ""
+	}
+	return moves
+}
+
+// advance takes op id through states, in order, as the replication engine
+// reports them.
+func (h *plannerHarness) advance(id uint64, states ...api.ShardReplicationState) {
+	h.t.Helper()
+	for _, state := range states {
+		require.NoError(h.t, h.fsm.UpdateReplicationOpStatus(&api.ReplicationUpdateOpStateRequest{Id: id, State: state}))
+	}
+}
+
+// cancel moves op id to CANCELLED by applying the cancel command and then the
+// replication engine's cancellation-complete command.
+func (h *plannerHarness) cancel(id uint64) {
+	h.t.Helper()
+	opUUID, err := h.fsm.GetReplicationOpUUIDFromId(id)
+	require.NoError(h.t, err)
+	require.NoError(h.t, h.fsm.CancelReplication(&api.ReplicationCancelRequest{Uuid: opUUID}))
+	require.NoError(h.t, h.fsm.CancellationComplete(&api.ReplicationCancellationCompleteRequest{Id: id}))
+}
+
+// requireSameAsNoOpRun runs the planner on rows and states with no replication
+// op. It asserts that req has the same moves (ignoring IDs) and the same goal
+// as that run.
+func requireSameAsNoOpRun(t *testing.T, req replication.CompletePlanningRequest, rows map[string]types.RebalanceNodeMeasurement, states *schemaFixture) {
+	t.Helper()
+	noOp := newPlannerHarness(t, fixedMeasure(rows), states.mock(t))
+	noOp.expectProposals()
+	noOp.planner.RunOnce(context.Background())
+	want := noOp.proposal()
+	require.Equal(t, replication.PlanStateProposed, want.Outcome, want.Reason)
+	require.Equal(t, withoutIDs(want.Moves), withoutIDs(req.Moves))
+	requireBaseline(t, want.Goal, req.Goal)
+}
+
+// replicate registers an in-flight op that transfers Articles shard from one
+// node to another.
+func (h *plannerHarness) replicate(id uint64, transferType api.ShardReplicationTransferType, shard, from, to string) {
+	h.t.Helper()
+	require.NoError(h.t, h.fsm.Replicate(id, &api.ReplicationReplicateShardRequest{
+		Uuid:             strfmt.UUID(uuid.NewString()),
+		SourceNode:       from,
+		SourceCollection: "Articles",
+		SourceShard:      shard,
+		TargetNode:       to,
+		TransferType:     string(transferType),
+	}))
+}
+
+// replacePlan replaces the harness's plan with a PLANNING plan of the same ID
+// listing sources, targets and collections, and serves a reported draft task
+// for its nodes.
+func (h *plannerHarness) replacePlan(sources, targets, collections []string) {
+	h.t.Helper()
+	require.NoError(h.t, h.fsm.StopPlan(&replication.StopPlanRequest{PlanID: plannerPlanID}))
+	require.NoError(h.t, h.fsm.DeletePlan(&replication.DeletePlanRequest{PlanID: plannerPlanID}))
+	require.NoError(h.t, h.fsm.CreatePlan(&replication.CreatePlanRequest{
+		PlanID:          plannerPlanID,
+		SourceNodes:     sources,
+		TargetNodes:     targets,
+		Collections:     collections,
+		CreatedAtUnixMs: plannerStart.UnixMilli(),
+	}))
+	task := reportedDraftTask(plannerPlanID)
+	for _, node := range slices.Concat(sources, targets) {
+		task.Units[node] = replication.DraftUnitCompleted
+	}
+	h.setDraftTasks(task)
+}
+
+// proposal returns the run's only request.
+func (h *plannerHarness) proposal() replication.CompletePlanningRequest {
+	reqs, _ := h.recorded()
+	require.Len(h.t, reqs, 1)
+	return reqs[0]
+}
+
+func requireProposal(t *testing.T, plan replication.Plan, req replication.CompletePlanningRequest) {
+	t.Helper()
+	require.NotEmpty(t, req.Moves)
+	require.Equal(t, len(req.Moves), req.MoveCount)
+	ids := make(map[string]struct{}, len(req.Moves))
+	for _, m := range req.Moves {
+		require.NotEmpty(t, m.ID)
+		ids[m.ID] = struct{}{}
+	}
+	require.Len(t, ids, len(req.Moves), "move IDs are unique")
+	require.Len(t, req.Goal, len(req.Nodes))
+	require.Equal(t, plannerStart.Add(time.Hour).UnixMilli(), req.ApproveBeforeUnixMs)
+
+	hashed, err := json.Marshal(struct {
+		SourceNodes []string               `json:"sourceNodes"`
+		TargetNodes []string               `json:"targetNodes"`
+		Collections []string               `json:"collections"`
+		Namespaces  []string               `json:"namespaces"`
+		Moves       []replication.PlanMove `json:"moves"`
+	}{plan.SourceNodes, plan.TargetNodes, plan.Collections, plan.Namespaces, req.Moves})
+	require.NoError(t, err)
+	sum := sha256.Sum256(hashed)
+	require.Regexp(t, `^sha256:[0-9a-f]{64}$`, req.PlanHash)
+	require.Equal(t, "sha256:"+hex.EncodeToString(sum[:]), req.PlanHash)
+}
+
+// requireNoMoves asserts that a request or plan that is not PROPOSED holds no
+// moves, goal, move count, hash or approval deadline.
+func requireNoMoves(t *testing.T, moves []replication.PlanMove, goal []types.RebalanceNodeBalance, count int, hash string, approveBefore int64) {
+	t.Helper()
+	require.Empty(t, moves)
+	require.Empty(t, goal)
+	require.Zero(t, count)
+	require.Empty(t, hash)
+	require.Zero(t, approveBefore)
 }
 
 type shardGroup struct {
@@ -324,14 +558,16 @@ type shardGroup struct {
 // schemaFixture holds the sharding states a schema mock serves. A collection
 // in readErrs is listed, and reading it returns its error.
 type schemaFixture struct {
-	states   map[string]sharding.State
-	readErrs map[string]error
+	states        map[string]sharding.State
+	readErrs      map[string]error
+	optionalReads bool
 }
 
 // mock returns a schema mock that serves f and expects ReadSchema and a Read
 // of every listed collection. ReadSchema lists collections in sorted order.
 // Read is expected only with retryIfClassNotFound=false, because a real reader
 // retries a missing class with backoff before failing.
+// With optionalReads set, the mock serves each Read but does not require it.
 func (f *schemaFixture) mock(t *testing.T) *rebalance.MockrebalanceSchemaReader {
 	m := rebalance.NewMockrebalanceSchemaReader(t)
 	classes := append(slices.Collect(maps.Keys(f.states)), slices.Collect(maps.Keys(f.readErrs))...)
@@ -343,15 +579,28 @@ func (f *schemaFixture) mock(t *testing.T) *rebalance.MockrebalanceSchemaReader 
 		return nil
 	})
 	for class, state := range f.states {
-		m.EXPECT().Read(class, false, mock.Anything).
+		read := m.EXPECT().Read(class, false, mock.Anything).
 			RunAndReturn(func(_ string, _ bool, reader func(*models.Class, *sharding.State) error) error {
 				return reader(&models.Class{Class: class}, &state)
 			})
+		if f.optionalReads {
+			read.Maybe()
+		}
 	}
 	for class, err := range f.readErrs {
-		m.EXPECT().Read(class, false, mock.Anything).Return(err)
+		read := m.EXPECT().Read(class, false, mock.Anything).Return(err)
+		if f.optionalReads {
+			read.Maybe()
+		}
 	}
 	return m
+}
+
+// unread marks f's sharding reads as optional, for a run that may end before
+// reading them.
+func (f *schemaFixture) unread() *schemaFixture {
+	f.optionalReads = true
+	return f
 }
 
 // failing adds a listed collection whose read returns err.
@@ -363,9 +612,14 @@ func (f *schemaFixture) failing(class string, err error) *schemaFixture {
 	return f
 }
 
-// layout returns one collection holding count shards per group, each shard
-// with a replica on every node of its group.
+// layout returns the collection Articles holding count shards per group, each
+// shard with a replica on every node of its group.
 func layout(groups ...shardGroup) *schemaFixture {
+	return (&schemaFixture{}).withClass("Articles", groups...)
+}
+
+// withClass adds the collection class, laid out as layout lays out Articles.
+func (f *schemaFixture) withClass(class string, groups ...shardGroup) *schemaFixture {
 	physical := map[string]sharding.Physical{}
 	for g, group := range groups {
 		for i := range group.count {
@@ -373,14 +627,16 @@ func layout(groups ...shardGroup) *schemaFixture {
 			physical[name] = sharding.Physical{Name: name, BelongsToNodes: group.nodes, Status: group.status}
 		}
 	}
-	return &schemaFixture{states: map[string]sharding.State{"Articles": {Physical: physical}}}
+	if f.states == nil {
+		f.states = map[string]sharding.State{}
+	}
+	f.states[class] = sharding.State{Physical: physical}
+	return f
 }
 
-// balancedLayout puts 100 replicas on node-1 and 104 on node-2: count ratios
-// 0.98 and 1.02 (stddev 0.0196, balanced), while the raw counts' stddev is 2.
-// Counting the FROZEN shards would give node-1 130 (stddev 0.11), skipping the
-// COLD ones would give node-2 100, and counting the unlisted node-9 in the
-// mean would unbalance every ratio.
+// balancedLayout puts 100 replicas on node-1 and 104 on node-2. The replica
+// counts in the wanted baseline catch a miscount. Counting the FROZEN shards
+// would give node-1 130. Skipping the COLD ones would give node-2 100.
 func balancedLayout() *schemaFixture {
 	return layout(
 		shardGroup{count: 100, nodes: []string{"node-1", "node-2"}},
@@ -425,16 +681,20 @@ func requireRunAt(t *testing.T, h *plannerHarness, result string, measuredAt tim
 	return req
 }
 
-// requireCounted asserts the planner counted and timed exactly one run, under
-// result.
-func requireCounted(t *testing.T, h *plannerHarness, result string) {
+// requireCounted asserts the planner counted and timed exactly one run under
+// each result, and no other run. Callers pass distinct results.
+func requireCounted(t *testing.T, h *plannerHarness, results ...string) {
 	t.Helper()
-	require.NoError(t, testutil.GatherAndCompare(h.registry, strings.NewReader(fmt.Sprintf(`
+	var expected strings.Builder
+	fmt.Fprintf(&expected, `
 # HELP %[1]s Total number of rebalance planning runs, by outcome or by why the outcome did not land
 # TYPE %[1]s counter
-%[1]s{result=%[2]q} 1
-`, planningRunsMetric, result)), planningRunsMetric))
-	require.Equal(t, uint64(1), histogramCount(t, h.registry, planningDurationMetric))
+`, planningRunsMetric)
+	for _, result := range results {
+		fmt.Fprintf(&expected, "%s{result=%q} 1\n", planningRunsMetric, result)
+	}
+	require.NoError(t, testutil.GatherAndCompare(h.registry, strings.NewReader(expected.String()), planningRunsMetric))
+	require.Equal(t, uint64(len(results)), histogramCount(t, h.registry, planningDurationMetric))
 }
 
 func warnings(h *plannerHarness) []*logrus.Entry {
@@ -460,7 +720,7 @@ func histogramCount(t *testing.T, g prometheus.Gatherer, name string) uint64 {
 	return 0
 }
 
-func requireBaseline(t *testing.T, want, got []replication.PlanNodeBalance) {
+func requireBaseline(t *testing.T, want, got []types.RebalanceNodeBalance) {
 	t.Helper()
 	require.Len(t, got, len(want))
 	for i := range want {
@@ -486,6 +746,33 @@ func TestRebalancePlanner_Verdicts(t *testing.T) {
 		}
 		return rows
 	}
+	// The "finished op is not projected" rows share these fixtures, one row
+	// per end state. Each row ends a MOVE of node-1's 90MB g1 shard. Projecting
+	// the op would shift 90MB to node-2 and make g1 ineligible, so the run must
+	// match a run with no op.
+	finishedRows := func() map[string]types.RebalanceNodeMeasurement {
+		return drafted(spreadRows(), "node-1", shardSizes("Articles", 1, 90_000_000)...)
+	}
+	finishedLayout := func() *schemaFixture {
+		return layout(spreadGroup, shardGroup{count: 1, nodes: []string{"node-1"}})
+	}
+	finishedSetup := func(finish func(h *plannerHarness)) func(t *testing.T, h *plannerHarness) {
+		return func(t *testing.T, h *plannerHarness) {
+			h.replicate(1, api.MOVE, "g1-shard0", "node-1", "node-2")
+			finish(h)
+		}
+	}
+	finishedBaseline := []types.RebalanceNodeBalance{
+		{Node: "node-1", DiskUtilisation: 700_000_000 / diskUsable, ReplicaCount: 11},
+		{Node: "node-2", DiskUtilisation: 400_000_000 / diskUsable},
+	}
+	finishedCheck := func(t *testing.T, h *plannerHarness) {
+		requireSameAsNoOpRun(t, h.proposal(), finishedRows(), finishedLayout())
+	}
+
+	t.Run("baseline reason states the tolerance", func(t *testing.T) {
+		require.Contains(t, baselineBalancedReason, fmt.Sprintf("%.2f", rebalanceplanner.BalanceTolerance))
+	})
 
 	cases := []struct {
 		name   string
@@ -494,16 +781,23 @@ func TestRebalancePlanner_Verdicts(t *testing.T) {
 		// noSchemaRead marks a run that ends before counting replicas; its
 		// schema mock fails the test on any call.
 		noSchemaRead bool
+		// listsSchemaOnce, when set, requires exactly one ReadSchema call.
+		listsSchemaOnce bool
 		// measure, when set, replaces fixedMeasure(rows).
 		measure    func(h *plannerHarness) measureFunc
 		nilMeasure bool
 		setup      func(t *testing.T, h *plannerHarness)
 
-		wantOutcome  replication.PlanState
-		wantResult   string
-		wantReason   string
-		wantNodes    []types.RebalanceNodeMeasurement
-		wantBaseline []replication.PlanNodeBalance
+		wantOutcome replication.PlanState
+		wantResult  string
+		wantReason  string
+		// wantReasonParts, when set, lists substrings the reason must
+		// contain, and wantReason is not checked.
+		wantReasonParts []string
+		// wantReasonAbsent lists substrings the reason must not contain.
+		wantReasonAbsent []string
+		wantNodes        []types.RebalanceNodeMeasurement
+		wantBaseline     []types.RebalanceNodeBalance
 		// wantMeasuredAt, when set, is the expected measurement time instead
 		// of plannerStart.
 		wantMeasuredAt time.Time
@@ -512,56 +806,304 @@ func TestRebalancePlanner_Verdicts(t *testing.T) {
 		{
 			name:        "balanced",
 			wantOutcome: replication.PlanStateNotNeeded,
-			wantBaseline: []replication.PlanNodeBalance{
+			wantReason:  baselineBalancedReason,
+			wantBaseline: []types.RebalanceNodeBalance{
 				{Node: "node-1", DiskUtilisation: node1Utilisation, ReplicaCount: 100},
 				{Node: "node-2", DiskUtilisation: node2Utilisation, ReplicaCount: 104},
 			},
 			check: func(t *testing.T, h *plannerHarness) { require.Empty(t, warnings(h)) },
 		},
 		{
-			name: "imbalanced count ratios",
-			// Count ratios 1.33 and 0.67; disk utilisation as in balanced.
+			name: "skewed replica counts with level disk need no plan",
+			// Replica counts 80 and 40; disk utilisation as in balanced.
 			states: layout(
 				shardGroup{count: 40, nodes: []string{"node-1", "node-2"}},
 				shardGroup{count: 40, nodes: []string{"node-1"}},
 			),
-			wantOutcome: replication.PlanStateProposed,
-			wantBaseline: []replication.PlanNodeBalance{
+			wantOutcome: replication.PlanStateNotNeeded,
+			wantReason:  baselineBalancedReason,
+			wantBaseline: []types.RebalanceNodeBalance{
 				{Node: "node-1", DiskUtilisation: node1Utilisation, ReplicaCount: 80},
 				{Node: "node-2", DiskUtilisation: node2Utilisation, ReplicaCount: 40},
 			},
+		},
+		{
+			name: "source emptier than its target needs no plan",
+			// node-1 at 0.75 is emptier than node-2 at 0.95.
+			rows: drafted(withNode2(func(m *types.RebalanceNodeMeasurement) { m.DiskAvailableBytes = 250_000_000 }),
+				"node-1", shardSizes("Articles", 0, 1_000_000, 1_000_000)...),
+			states:      layout(shardGroup{count: 2, nodes: []string{"node-1"}}),
+			wantOutcome: replication.PlanStateNotNeeded,
+			wantReason:  baselineBalancedReason,
+			wantBaseline: []types.RebalanceNodeBalance{
+				{Node: "node-1", DiskUtilisation: node1Utilisation, ReplicaCount: 2},
+				{Node: "node-2", DiskUtilisation: 790_000_000.0 / 832_000_000.0},
+			},
+		},
+		{
+			name: "no move narrows the spread",
+			// Utilisation 0.875 and 0.625. Moving either node-1 replica needs
+			// 500MB + 2 × its size on node-2. That is more than node-2's 800MB
+			// usable.
+			rows:        drafted(diskRows(700_000_000, 500_000_000), "node-1", shardSizes("Articles", 0, 160_000_000, 200_000_000)...),
+			states:      layout(shardGroup{count: 2, nodes: []string{"node-1"}}),
+			wantOutcome: replication.PlanStateNoAcceptablePlan,
+			wantReason:  noAcceptablePlanReason,
+			wantBaseline: []types.RebalanceNodeBalance{
+				{Node: "node-1", DiskUtilisation: 700_000_000 / diskUsable, ReplicaCount: 2},
+				{Node: "node-2", DiskUtilisation: 500_000_000 / diskUsable},
+			},
+		},
+		{
+			name:        "unbalanced cluster gets a plan",
+			rows:        spreadRows(),
+			states:      layout(spreadGroup),
+			wantOutcome: replication.PlanStateProposed,
+			wantBaseline: []types.RebalanceNodeBalance{
+				{Node: "node-1", DiskUtilisation: 700_000_000 / diskUsable, ReplicaCount: 10},
+				{Node: "node-2", DiskUtilisation: 400_000_000 / diskUsable},
+			},
 			check: func(t *testing.T, h *plannerHarness) {
-				create := func(id string) error {
+				req := h.proposal()
+				// Searching the same layout directly gives the expected moves,
+				// sized from node-1's draft. The plan must keep their order.
+				in := rebalanceplanner.Input{
+					Nodes: []rebalanceplanner.Node{
+						{Name: "node-1", Role: rebalanceplanner.Source, UsedBytes: 700_000_000, UsableBytes: diskUsable, Workers: 1},
+						{Name: "node-2", Role: rebalanceplanner.Target, UsedBytes: 400_000_000, UsableBytes: diskUsable, Workers: 1},
+					},
+				}
+				for _, s := range spreadRows()["node-1"].Shards {
+					in.Replicas = append(in.Replicas, rebalanceplanner.Replica{
+						Collection: s.Collection, Shard: s.Shard, Node: "node-1", Bytes: s.Bytes, Eligible: true,
+					})
+				}
+				res, err := rebalanceplanner.Search(context.Background(), in, nil)
+				require.NoError(t, err)
+				require.Equal(t, rebalanceplanner.MovesFound, res.Verdict)
+				want := make([]replication.PlanMove, len(res.Moves))
+				for i, m := range res.Moves {
+					want[i] = replication.PlanMove{
+						Collection: m.Collection, Shard: m.Shard, SourceNode: m.SourceNode, TargetNode: m.TargetNode, EstimatedBytes: m.Bytes,
+					}
+				}
+				require.Greater(t, len(want), 1, "a single move has no order to check")
+				require.Equal(t, want, withoutIDs(req.Moves))
+				require.True(t, rebalanceplanner.Balanced(req.Goal, []string{"node-1"}))
+
+				create := func(id string, at int64) error {
 					return h.fsm.CreatePlan(&replication.CreatePlanRequest{
 						PlanID:          id,
 						SourceNodes:     []string{"node-1"},
 						TargetNodes:     []string{"node-2"},
-						CreatedAtUnixMs: plannerStart.Add(365 * 24 * time.Hour).UnixMilli(),
+						CreatedAtUnixMs: at,
 					})
 				}
-				require.ErrorIs(t, create("plan-2"), replication.ErrPlanExists, "a PROPOSED plan with no moves never expires")
-				require.NoError(t, h.fsm.DeletePlan(&replication.DeletePlanRequest{PlanID: plannerPlanID}))
-				_, ok := h.fsm.GetPlan()
-				require.False(t, ok)
-				require.NoError(t, create("plan-3"))
+				require.ErrorIs(t, create("plan-2", req.ApproveBeforeUnixMs-1), replication.ErrPlanExists)
+				require.NoError(t, create("plan-3", req.ApproveBeforeUnixMs))
+				got, ok := h.fsm.GetPlan()
+				require.True(t, ok)
+				require.Equal(t, "plan-3", got.ID)
 			},
 		},
 		{
-			name: "imbalanced disk utilisation",
-			rows: withNode2(func(m *types.RebalanceNodeMeasurement) { m.DiskAvailableBytes = 100_000_000 }),
-			// Utilisation 0.75 and 1.13; count ratios as in balanced.
+			name: "in-flight MOVE projected",
+			// node-1's 90MB g1 shard is moving to node-2. The projection,
+			// 610MB and 490MB, is still unbalanced.
+			rows:        drafted(spreadRows(), "node-1", shardSizes("Articles", 1, 90_000_000)...),
+			states:      layout(spreadGroup, shardGroup{count: 1, nodes: []string{"node-1"}}),
+			setup:       func(t *testing.T, h *plannerHarness) { h.replicate(1, api.MOVE, "g1-shard0", "node-1", "node-2") },
 			wantOutcome: replication.PlanStateProposed,
-			wantBaseline: []replication.PlanNodeBalance{
-				{Node: "node-1", DiskUtilisation: node1Utilisation, ReplicaCount: 100},
-				{Node: "node-2", DiskUtilisation: 940_000_000.0 / 832_000_000.0, ReplicaCount: 104},
+			wantBaseline: []types.RebalanceNodeBalance{
+				{Node: "node-1", DiskUtilisation: 700_000_000 / diskUsable, ReplicaCount: 11},
+				{Node: "node-2", DiskUtilisation: 400_000_000 / diskUsable},
+			},
+			check: func(t *testing.T, h *plannerHarness) {
+				req := h.proposal()
+				rows := diskRows(700_000_000, 400_000_000)
+				inFlight := transfer{from: "node-1", to: "node-2", bytes: 90_000_000}
+				requireBaseline(t, goalAfter(rows, req.Baseline, append([]transfer{inFlight}, transfersOf(req.Moves)...)...), req.Goal)
+				for _, m := range req.Moves {
+					require.NotEqual(t, "g1-shard0", m.Shard)
+				}
+			},
+		},
+		{
+			name: "in-flight COPY projected",
+			// node-1's 100MB g1 shard is being copied to node-3, and stays on
+			// node-1. Without the in-flight op, moving it to node-2 would be
+			// the search's first pick.
+			rows: drafted(drafted(diskRows(700_000_000, 400_000_000, 400_000_000), "node-1", spreadRows()["node-1"].Shards...),
+				"node-1", shardSizes("Articles", 1, 100_000_000)...),
+			states: layout(spreadGroup, shardGroup{count: 1, nodes: []string{"node-1"}}),
+			setup: func(t *testing.T, h *plannerHarness) {
+				h.replacePlan([]string{"node-1"}, []string{"node-2", "node-3"}, nil)
+				h.replicate(1, api.COPY, "g1-shard0", "node-1", "node-3")
+			},
+			wantOutcome: replication.PlanStateProposed,
+			wantBaseline: []types.RebalanceNodeBalance{
+				{Node: "node-1", DiskUtilisation: 700_000_000 / diskUsable, ReplicaCount: 11},
+				{Node: "node-2", DiskUtilisation: 400_000_000 / diskUsable},
+				{Node: "node-3", DiskUtilisation: 400_000_000 / diskUsable},
+			},
+			check: func(t *testing.T, h *plannerHarness) {
+				req := h.proposal()
+				rows := diskRows(700_000_000, 400_000_000, 400_000_000)
+				inFlight := transfer{to: "node-3", bytes: 100_000_000}
+				requireBaseline(t, goalAfter(rows, req.Baseline, append([]transfer{inFlight}, transfersOf(req.Moves)...)...), req.Goal)
+				for _, m := range req.Moves {
+					require.NotEqual(t, "g1-shard0", m.Shard)
+				}
+			},
+		},
+		{
+			name: "in-flight ops balance the cluster",
+			// Measured 700MB and 400MB; the 150MB MOVE levels both at 550MB.
+			rows:        drafted(diskRows(700_000_000, 400_000_000), "node-1", shardSizes("Articles", 0, 150_000_000)...),
+			states:      layout(shardGroup{count: 1, nodes: []string{"node-1"}}),
+			setup:       func(t *testing.T, h *plannerHarness) { h.replicate(1, api.MOVE, "g0-shard0", "node-1", "node-2") },
+			wantOutcome: replication.PlanStateNotNeeded,
+			wantReason:  inFlightBalancedReason,
+			wantBaseline: []types.RebalanceNodeBalance{
+				{Node: "node-1", DiskUtilisation: 700_000_000 / diskUsable, ReplicaCount: 1},
+				{Node: "node-2", DiskUtilisation: 400_000_000 / diskUsable},
+			},
+		},
+		{
+			name: "in-flight MOVE onto a target that already holds the replica",
+			// The schema already lists node-2 for the moving 90MB g1 shard, so
+			// node-2's measured disk holds it. Adding 90MB on node-2 as well
+			// would change its goal utilisation.
+			rows:        drafted(spreadRows(), "node-1", shardSizes("Articles", 1, 90_000_000)...),
+			states:      layout(spreadGroup, shardGroup{count: 1, nodes: []string{"node-1", "node-2"}}),
+			setup:       func(t *testing.T, h *plannerHarness) { h.replicate(1, api.MOVE, "g1-shard0", "node-1", "node-2") },
+			wantOutcome: replication.PlanStateProposed,
+			wantBaseline: []types.RebalanceNodeBalance{
+				{Node: "node-1", DiskUtilisation: 700_000_000 / diskUsable, ReplicaCount: 11},
+				{Node: "node-2", DiskUtilisation: 400_000_000 / diskUsable, ReplicaCount: 1},
+			},
+			check: func(t *testing.T, h *plannerHarness) {
+				req := h.proposal()
+				inFlight := transfer{from: "node-1", bytes: 90_000_000}
+				requireBaseline(t, goalAfter(diskRows(700_000_000, 400_000_000), req.Baseline,
+					append([]transfer{inFlight}, transfersOf(req.Moves)...)...), req.Goal)
+			},
+		},
+		{
+			name: "in-flight MOVE whose source no longer holds the replica",
+			// The schema lists the moving g1 shard on node-2 only, so both
+			// measured disks already reflect the MOVE. node-1's draft still
+			// sizes the shard at 90MB, which the op must not apply to either node.
+			rows:        drafted(spreadRows(), "node-1", shardSizes("Articles", 1, 90_000_000)...),
+			states:      layout(spreadGroup, shardGroup{count: 1, nodes: []string{"node-2"}}),
+			setup:       func(t *testing.T, h *plannerHarness) { h.replicate(1, api.MOVE, "g1-shard0", "node-1", "node-2") },
+			wantOutcome: replication.PlanStateProposed,
+			wantBaseline: []types.RebalanceNodeBalance{
+				{Node: "node-1", DiskUtilisation: 700_000_000 / diskUsable, ReplicaCount: 10},
+				{Node: "node-2", DiskUtilisation: 400_000_000 / diskUsable, ReplicaCount: 1},
+			},
+			check: func(t *testing.T, h *plannerHarness) {
+				req := h.proposal()
+				requireBaseline(t, goalAfter(diskRows(700_000_000, 400_000_000), req.Baseline, transfersOf(req.Moves)...), req.Goal)
+			},
+		},
+		{
+			name:         "finished op is not projected/READY",
+			rows:         finishedRows(),
+			states:       finishedLayout(),
+			setup:        finishedSetup(func(h *plannerHarness) { h.advance(1, api.HYDRATING, api.FINALIZING, api.READY) }),
+			wantOutcome:  replication.PlanStateProposed,
+			wantBaseline: finishedBaseline,
+			check:        finishedCheck,
+		},
+		{
+			name:         "finished op is not projected/CANCELLED",
+			rows:         finishedRows(),
+			states:       finishedLayout(),
+			setup:        finishedSetup(func(h *plannerHarness) { h.advance(1, api.HYDRATING); h.cancel(1) }),
+			wantOutcome:  replication.PlanStateProposed,
+			wantBaseline: finishedBaseline,
+			check:        finishedCheck,
+		},
+		{
+			name: "in-flight MOVE onto a source",
+			// node-2's 150MB g1 shard is moving to node-1, the plan's source:
+			// 850MB and 250MB once projected. If the arriving replica were
+			// eligible, moving it back would be the search's first pick.
+			rows:        drafted(spreadRows(), "node-2", shardSizes("Articles", 1, 150_000_000)...),
+			states:      layout(spreadGroup, shardGroup{count: 1, nodes: []string{"node-2"}}),
+			setup:       func(t *testing.T, h *plannerHarness) { h.replicate(1, api.MOVE, "g1-shard0", "node-2", "node-1") },
+			wantOutcome: replication.PlanStateProposed,
+			wantBaseline: []types.RebalanceNodeBalance{
+				{Node: "node-1", DiskUtilisation: 700_000_000 / diskUsable, ReplicaCount: 10},
+				{Node: "node-2", DiskUtilisation: 400_000_000 / diskUsable, ReplicaCount: 1},
+			},
+			check: func(t *testing.T, h *plannerHarness) {
+				req := h.proposal()
+				for _, m := range req.Moves {
+					require.NotEqual(t, "g1-shard0", m.Shard)
+				}
+				inFlight := transfer{from: "node-2", to: "node-1", bytes: 150_000_000}
+				requireBaseline(t, goalAfter(diskRows(700_000_000, 400_000_000), req.Baseline,
+					append([]transfer{inFlight}, transfersOf(req.Moves)...)...), req.Goal)
+			},
+		},
+		{
+			name: "in-flight MOVE larger than its source's used bytes",
+			// node-1 drafted its g0 shard at 300MB but measures 100MB used. The
+			// MOVE goes to node-9, which the plan does not list, so node-1
+			// ends at 0, level with node-2.
+			rows:        drafted(diskRows(100_000_000, 0), "node-1", shardSizes("Articles", 0, 300_000_000)...),
+			states:      layout(shardGroup{count: 1, nodes: []string{"node-1"}}),
+			setup:       func(t *testing.T, h *plannerHarness) { h.replicate(1, api.MOVE, "g0-shard0", "node-1", "node-9") },
+			wantOutcome: replication.PlanStateNotNeeded,
+			wantReason:  inFlightBalancedReason,
+			wantBaseline: []types.RebalanceNodeBalance{
+				{Node: "node-1", DiskUtilisation: 100_000_000 / diskUsable, ReplicaCount: 1},
+				{Node: "node-2"},
+			},
+		},
+		{
+			name: "node without replication workers",
+			rows: func() map[string]types.RebalanceNodeMeasurement {
+				rows := spreadRows()
+				m := rows["node-2"]
+				m.ReplicationWorkers = 0
+				rows["node-2"] = m
+				return rows
+			}(),
+			states:          layout(spreadGroup),
+			wantOutcome:     replication.PlanStatePlanningFailed,
+			wantReasonParts: []string{"could not search for moves", "node-2", "workers"},
+			wantBaseline: []types.RebalanceNodeBalance{
+				{Node: "node-1", DiskUtilisation: 700_000_000 / diskUsable, ReplicaCount: 10},
+				{Node: "node-2", DiskUtilisation: 400_000_000 / diskUsable},
 			},
 		},
 		{
 			name: "no replicas on any listed node",
-			// node-9 is not listed, so the mean replica count is 0.
+			// node-9 is not listed, so both listed nodes count 0 replicas.
 			states:      layout(shardGroup{count: 4, nodes: []string{"node-9"}}),
 			wantOutcome: replication.PlanStateNotNeeded,
-			wantBaseline: []replication.PlanNodeBalance{
+			wantReason:  baselineBalancedReason,
+			wantBaseline: []types.RebalanceNodeBalance{
+				{Node: "node-1", DiskUtilisation: node1Utilisation},
+				{Node: "node-2", DiskUtilisation: node2Utilisation},
+			},
+		},
+		{
+			// The plan's collections list is empty and non-nil, as JSON
+			// "collections": [] decodes. The run lists the schema once and
+			// reaches the balance check.
+			name:   "empty collections list names nothing",
+			states: layout(shardGroup{count: 4, nodes: []string{"node-9"}}),
+			setup: func(t *testing.T, h *plannerHarness) {
+				h.replacePlan([]string{"node-1"}, []string{"node-2"}, []string{})
+			},
+			listsSchemaOnce: true,
+			wantOutcome:     replication.PlanStateNotNeeded,
+			wantReason:      baselineBalancedReason,
+			wantBaseline: []types.RebalanceNodeBalance{
 				{Node: "node-1", DiskUtilisation: node1Utilisation},
 				{Node: "node-2", DiskUtilisation: node2Utilisation},
 			},
@@ -576,10 +1118,53 @@ func TestRebalancePlanner_Verdicts(t *testing.T) {
 			name:        "class deleted during the pass",
 			states:      balancedLayout().failing("Deleted", missingClassErr(t)),
 			wantOutcome: replication.PlanStateNotNeeded,
-			wantBaseline: []replication.PlanNodeBalance{
+			wantReason:  baselineBalancedReason,
+			wantBaseline: []types.RebalanceNodeBalance{
 				{Node: "node-1", DiskUtilisation: node1Utilisation, ReplicaCount: 100},
 				{Node: "node-2", DiskUtilisation: node2Utilisation, ReplicaCount: 104},
 			},
+		},
+		{
+			name:   "plan names a missing collection",
+			rows:   spreadRows(),
+			states: layout(spreadGroup).unread(),
+			setup: func(t *testing.T, h *plannerHarness) {
+				h.replacePlan([]string{"node-1"}, []string{"node-2"}, []string{"Ghost"})
+			},
+			wantOutcome:     replication.PlanStatePlanningFailed,
+			wantReasonParts: []string{"Ghost"},
+		},
+		{
+			// The cluster is balanced. If the check ran after the balance
+			// check, the run would end NOT_NEEDED.
+			name:   "plan names a missing collection on a balanced cluster",
+			states: balancedLayout().unread(),
+			setup: func(t *testing.T, h *plannerHarness) {
+				h.replacePlan([]string{"node-1"}, []string{"node-2"}, []string{"Ghost"})
+			},
+			wantOutcome:     replication.PlanStatePlanningFailed,
+			wantReasonParts: []string{"Ghost"},
+		},
+		{
+			name:   "plan names an existing and a missing collection",
+			rows:   spreadRows(),
+			states: layout(spreadGroup).unread(),
+			setup: func(t *testing.T, h *plannerHarness) {
+				h.replacePlan([]string{"node-1"}, []string{"node-2"}, []string{"Articles", "Ghost"})
+			},
+			wantOutcome:      replication.PlanStatePlanningFailed,
+			wantReasonParts:  []string{"Ghost"},
+			wantReasonAbsent: []string{"Articles"},
+		},
+		{
+			name:   "plan names two missing collections",
+			rows:   spreadRows(),
+			states: layout(spreadGroup).unread(),
+			setup: func(t *testing.T, h *plannerHarness) {
+				h.replacePlan([]string{"node-1"}, []string{"node-2"}, []string{"Phantom", "Ghost"})
+			},
+			wantOutcome:     replication.PlanStatePlanningFailed,
+			wantReasonParts: []string{"Ghost, Phantom"},
 		},
 		{
 			name: "unreachable node",
@@ -693,7 +1278,8 @@ func TestRebalancePlanner_Verdicts(t *testing.T) {
 			},
 			wantOutcome: replication.PlanStateNotNeeded,
 			wantResult:  "STOPPED",
-			wantBaseline: []replication.PlanNodeBalance{
+			wantReason:  baselineBalancedReason,
+			wantBaseline: []types.RebalanceNodeBalance{
 				{Node: "node-1", DiskUtilisation: node1Utilisation, ReplicaCount: 100},
 				{Node: "node-2", DiskUtilisation: node2Utilisation, ReplicaCount: 104},
 			},
@@ -730,10 +1316,6 @@ func TestRebalancePlanner_Verdicts(t *testing.T) {
 			if wantResult == "" {
 				wantResult = string(tc.wantOutcome)
 			}
-			var wantApproveBefore int64
-			if tc.wantOutcome == replication.PlanStateProposed {
-				wantApproveBefore = math.MaxInt64
-			}
 			wantMeasuredAt := tc.wantMeasuredAt
 			if wantMeasuredAt.IsZero() {
 				wantMeasuredAt = plannerStart
@@ -760,13 +1342,31 @@ func TestRebalancePlanner_Verdicts(t *testing.T) {
 
 			h.planner.RunOnce(context.Background())
 
+			if tc.listsSchemaOnce {
+				states.AssertNumberOfCalls(t, "ReadSchema", 1)
+			}
 			req := requireRunAt(t, h, wantResult, wantMeasuredAt)
 			require.Equal(t, tc.wantOutcome, req.Outcome)
-			require.Equal(t, tc.wantReason, req.Reason)
+			if tc.wantReasonParts != nil {
+				for _, part := range tc.wantReasonParts {
+					require.Contains(t, req.Reason, part)
+				}
+			} else {
+				require.Equal(t, tc.wantReason, req.Reason)
+			}
+			for _, part := range tc.wantReasonAbsent {
+				require.NotContains(t, req.Reason, part)
+			}
 			require.Equal(t, wantNodes, req.Nodes)
 			requireBaseline(t, tc.wantBaseline, req.Baseline)
-			require.Zero(t, req.MoveCount)
-			require.Equal(t, wantApproveBefore, req.ApproveBeforeUnixMs)
+			proposed := tc.wantOutcome == replication.PlanStateProposed
+			if proposed {
+				plan, ok := h.fsm.GetPlan()
+				require.True(t, ok)
+				requireProposal(t, plan, req)
+			} else {
+				requireNoMoves(t, req.Moves, req.Goal, req.MoveCount, req.PlanHash, req.ApproveBeforeUnixMs)
+			}
 
 			if wantResult == string(tc.wantOutcome) {
 				got, ok := h.fsm.GetPlan()
@@ -776,14 +1376,87 @@ func TestRebalancePlanner_Verdicts(t *testing.T) {
 				require.Equal(t, plannerTerm, got.RunTerm)
 				require.Equal(t, wantMeasuredAt.UnixMilli(), got.MeasuredAtUnixMs)
 				require.Equal(t, wantNodes, got.Nodes)
-				require.Equal(t, tc.wantReason, got.Reason)
+				require.Equal(t, req.Reason, got.Reason)
 				requireBaseline(t, tc.wantBaseline, got.Baseline)
-				require.Zero(t, got.MoveCount)
-				require.Equal(t, wantApproveBefore, got.ApproveBeforeUnixMs)
+				if proposed {
+					require.Equal(t, req.Moves, got.Moves)
+					require.Equal(t, req.Goal, got.Goal)
+					require.Equal(t, req.MoveCount, got.MoveCount)
+					require.Equal(t, req.PlanHash, got.PlanHash)
+					require.Equal(t, req.ApproveBeforeUnixMs, got.ApproveBeforeUnixMs)
+				} else {
+					requireNoMoves(t, got.Moves, got.Goal, got.MoveCount, got.PlanHash, got.ApproveBeforeUnixMs)
+				}
 			}
 			if tc.check != nil {
 				tc.check(t, h)
 			}
+		})
+	}
+}
+
+func TestRebalancePlanner_Eligibility(t *testing.T) {
+	// Each layout adds one protected replica, 150MB on node-1, to spreadRows.
+	// Moving it alone levels both nodes at 550MB, so the search takes it first
+	// unless a rule makes it ineligible.
+	const protectedBytes = 150_000_000
+	onNode1 := []string{"node-1"}
+	cases := []struct {
+		name        string
+		states      *schemaFixture
+		collections []string
+		protected   types.RebalanceShardSize
+		// draftNode is the node whose draft holds the protected shard.
+		draftNode string
+		wantMoved bool
+	}{
+		{
+			name:      "shard neither HOT nor COLD does not move",
+			states:    layout(spreadGroup, shardGroup{count: 1, status: models.TenantActivityStatusFREEZING, nodes: onNode1}),
+			protected: types.RebalanceShardSize{Collection: "Articles", Shard: "g1-shard0"},
+			draftNode: "node-1",
+		},
+		{
+			name:      "COLD shard moves",
+			states:    layout(spreadGroup, shardGroup{count: 1, status: models.TenantActivityStatusCOLD, nodes: onNode1}),
+			protected: types.RebalanceShardSize{Collection: "Articles", Shard: "g1-shard0"},
+			draftNode: "node-1",
+			wantMoved: true,
+		},
+		{
+			name:        "collection outside plan collections does not move",
+			states:      layout(spreadGroup).withClass("Books", shardGroup{count: 1, nodes: onNode1}),
+			collections: []string{"Articles"},
+			protected:   types.RebalanceShardSize{Collection: "Books", Shard: "g0-shard0"},
+			draftNode:   "node-1",
+		},
+		{
+			// Only node-1 holds the shard, but node-2 drafted it. Another
+			// node's draft does not give node-1's replica a size.
+			name:      "replica without a drafted size does not move",
+			states:    layout(spreadGroup, shardGroup{count: 1, nodes: onNode1}),
+			protected: types.RebalanceShardSize{Collection: "Articles", Shard: "g1-shard0"},
+			draftNode: "node-2",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			protected := tc.protected
+			protected.Bytes = protectedBytes
+			h := newPlannerHarness(t, fixedMeasure(drafted(spreadRows(), tc.draftNode, protected)), tc.states.mock(t))
+			h.expectProposals()
+			if tc.collections != nil {
+				h.replacePlan([]string{"node-1"}, []string{"node-2"}, tc.collections)
+			}
+
+			h.planner.RunOnce(context.Background())
+
+			req := requireRun(t, h, string(replication.PlanStateProposed))
+			require.Equal(t, replication.PlanStateProposed, req.Outcome, req.Reason)
+			moved := slices.ContainsFunc(req.Moves, func(m replication.PlanMove) bool {
+				return m.Collection == protected.Collection && m.Shard == protected.Shard
+			})
+			require.Equal(t, tc.wantMoved, moved, "moves: %+v", req.Moves)
 		})
 	}
 }
@@ -1019,6 +1692,123 @@ func TestRebalancePlanner_Cancelled(t *testing.T) {
 	})
 }
 
+// onSecondReady runs do after the second ReadyToPlan call. The first call is
+// RunOnce's gate. When the first collection round reads every node, collection
+// makes no call, so the second call is the search's check before step 1.
+func onSecondReady(h *plannerHarness, do func()) {
+	evaluations := 0
+	h.afterReady = func() {
+		evaluations++
+		if evaluations == 2 {
+			do()
+		}
+	}
+}
+
+func TestRebalancePlanner_SearchEnds(t *testing.T) {
+	stopPlan := func(t *testing.T, h *plannerHarness) {
+		require.NoError(t, h.fsm.StopPlan(&replication.StopPlanRequest{PlanID: plannerPlanID}))
+	}
+	for _, tc := range []struct {
+		name string
+		// change runs inside the search's check before step 1, after that
+		// check has read the plan. Only the check before step 2 sees it.
+		change     func(t *testing.T, h *plannerHarness)
+		wantResult string
+		wantPlan   string
+		wantState  replication.PlanState
+	}{
+		{
+			name:       "plan stopped mid-search",
+			change:     stopPlan,
+			wantResult: "STOPPED",
+			wantPlan:   plannerPlanID,
+			wantState:  replication.PlanStateStopped,
+		},
+		{
+			name: "plan replaced mid-search",
+			change: func(t *testing.T, h *plannerHarness) {
+				stopPlan(t, h)
+				require.NoError(t, h.fsm.DeletePlan(&replication.DeletePlanRequest{PlanID: plannerPlanID}))
+				require.NoError(t, h.fsm.CreatePlan(&replication.CreatePlanRequest{
+					PlanID:          "plan-2",
+					SourceNodes:     []string{"node-1"},
+					TargetNodes:     []string{"node-2"},
+					CreatedAtUnixMs: plannerStart.UnixMilli(),
+				}))
+			},
+			wantResult: "STOPPED",
+			wantPlan:   "plan-2",
+			wantState:  replication.PlanStatePlanning,
+		},
+		{
+			// The ReadyToPlan call that clears leader has already read it, so
+			// the check before step 1 passes. The check before step 2 fails.
+			name:       "leadership lost mid-search",
+			change:     func(t *testing.T, h *plannerHarness) { h.leader.Store(false) },
+			wantResult: "STALE",
+			wantPlan:   plannerPlanID,
+			wantState:  replication.PlanStatePlanning,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// This layout ends PROPOSED with more than one move. If the search
+			// misses the change, it proposes, and the proposer mock fails the
+			// test because it expects no call.
+			h := newPlannerHarness(t, fixedMeasure(spreadRows()), layout(spreadGroup).mock(t))
+			onSecondReady(h, func() { tc.change(t, h) })
+
+			h.planner.RunOnce(context.Background())
+
+			reqs, _ := h.recorded()
+			require.Empty(t, reqs)
+			requireCounted(t, h, tc.wantResult)
+			got, ok := h.fsm.GetPlan()
+			require.True(t, ok)
+			require.Equal(t, tc.wantPlan, got.ID)
+			require.Equal(t, tc.wantState, got.State)
+			require.Zero(t, got.MoveCount)
+		})
+	}
+}
+
+// histogramBucket returns the cumulative count of the bucket with upper bound
+// le in histogram name. It fails the test when there is no such bucket.
+func histogramBucket(t *testing.T, g prometheus.Gatherer, name string, le float64) uint64 {
+	t.Helper()
+	families, err := g.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() == name {
+			require.Len(t, family.GetMetric(), 1)
+			for _, b := range family.GetMetric()[0].GetHistogram().GetBucket() {
+				if b.GetUpperBound() == le {
+					return b.GetCumulativeCount()
+				}
+			}
+		}
+	}
+	require.Failf(t, "no histogram bucket", "%s has no bucket with upper bound %v", name, le)
+	return 0
+}
+
+func TestRebalancePlanner_DurationHistogram(t *testing.T) {
+	t.Run("a run of minutes lands in a finite bucket", func(t *testing.T) {
+		h := newPlannerHarness(t, fixedMeasure(spreadRows()), layout(spreadGroup).mock(t))
+		h.expectProposals()
+		// 139s is the measured search time for 48,000 replicas.
+		onSecondReady(h, func() { h.clock.Advance(139 * time.Second) })
+
+		h.planner.RunOnce(context.Background())
+
+		require.Equal(t, uint64(0), histogramBucket(t, h.registry, planningDurationMetric, 60))
+		require.Equal(t, uint64(0), histogramBucket(t, h.registry, planningDurationMetric, 120))
+		require.Equal(t, uint64(1), histogramBucket(t, h.registry, planningDurationMetric, 300))
+		require.Equal(t, uint64(1), histogramBucket(t, h.registry, planningDurationMetric, 600))
+		require.Equal(t, uint64(1), histogramBucket(t, h.registry, planningDurationMetric, 1800))
+	})
+}
+
 func TestRebalancePlanner_Wake(t *testing.T) {
 	t.Run("Wake does not block on a full channel when Run is not receiving", func(t *testing.T) {
 		h := newPlannerHarness(t, fixedMeasure(equalNodes()), rebalance.NewMockrebalanceSchemaReader(t))
@@ -1151,6 +1941,309 @@ func TestRebalancePlanner_NoRun(t *testing.T) {
 	}
 }
 
+// resyncLoop is a running Run that no wake reaches, so only the fake clock
+// starts its passes.
+type resyncLoop struct {
+	t *testing.T
+	h *plannerHarness
+}
+
+// startResync starts h's Run and waits until Run blocks on its first timer.
+// When the test ends, it cancels Run and asserts that Run returned.
+func startResync(t *testing.T, h *plannerHarness) *resyncLoop {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	var runErr error
+	runDone := make(chan struct{})
+	logger, _ := logrustest.NewNullLogger()
+	enterrors.GoWrapper(func() {
+		defer close(runDone)
+		runErr = h.planner.Run(ctx)
+	}, logger)
+	t.Cleanup(func() {
+		cancel()
+		<-runDone
+		require.ErrorIs(t, runErr, context.Canceled)
+	})
+	l := &resyncLoop{t: t, h: h}
+	l.await(1)
+	return l
+}
+
+// await blocks until the fake clock has at least the given number of waiters.
+// It returns mid-pass if a pass reaches that number before Run blocks again.
+func (l *resyncLoop) await(waiters int) {
+	l.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	require.NoError(l.t, l.h.clock.BlockUntilContext(ctx, waiters), "the planner loop did not block on its timer")
+}
+
+// pass fires Run's timer by advancing the fake clock, then waits until the pass
+// has ended. waiters is the clock's waiter count once Run blocks again: Run's
+// next timer, plus every measurement timer still pending. Advance sends on the
+// timer's channel, so the pass sees every harness field set before the call.
+func (l *resyncLoop) pass(waiters int) {
+	l.t.Helper()
+	l.h.clock.Advance(resyncInterval)
+	l.await(waiters)
+}
+
+func TestRebalancePlanner_Resync(t *testing.T) {
+	const (
+		completed  = replication.DraftUnitCompleted
+		inProgress = replication.DraftUnitInProgress
+		pending    = replication.DraftUnitPending
+	)
+	// With a nil Measure, each run that reaches collection ends PLANNING_FAILED
+	// and starts no clock timer. So Run's timer is the clock's only waiter.
+
+	t.Run("a node that becomes leader reruns the PLANNING plan with no wake", func(t *testing.T) {
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		h.expectProposals()
+		h.leader.Store(false)
+		l := startResync(t, h)
+
+		l.pass(1)
+		h.drafting.AssertNotCalled(t, "RebalanceDraftTasks")
+		reqs, _ := h.recorded()
+		require.Empty(t, reqs)
+
+		h.term.Store(plannerTerm + 1)
+		h.logTerm = plannerTerm + 1
+		h.leader.Store(true)
+		l.pass(1)
+
+		reqs, errs := h.recorded()
+		require.Len(t, reqs, 1)
+		require.NoError(t, errs[0])
+		require.Equal(t, plannerTerm+1, reqs[0].RunTerm)
+		got, ok := h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, replication.PlanStatePlanningFailed, got.State)
+		require.Equal(t, plannerTerm+1, got.RunTerm)
+	})
+
+	t.Run("a planner restarted over a PLANNING plan restored from a snapshot plans it with no wake", func(t *testing.T) {
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		h.expectProposals()
+		snap, err := h.fsm.Snapshot()
+		require.NoError(t, err)
+		// The restored FSM and the new planner register their metrics again, so
+		// they need a fresh registry.
+		h.registry = prometheus.NewPedanticRegistry()
+		h.fsm = replication.NewShardReplicationFSM(h.registry)
+		require.NoError(t, h.fsm.Restore(snap))
+		h.params.FSM, h.params.Registerer = h.fsm, h.registry
+		h.planner, err = rebalance.NewRebalancePlanner(h.params)
+		require.NoError(t, err)
+		l := startResync(t, h)
+
+		l.pass(1)
+
+		req := requireRunAt(t, h, string(replication.PlanStatePlanningFailed), plannerStart.Add(resyncInterval))
+		got, ok := h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, replication.PlanStatePlanningFailed, got.State)
+		require.Equal(t, req.RunID, got.RunID)
+	})
+
+	t.Run("a failed completion proposal is rerun", func(t *testing.T) {
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		h.expectProposals()
+		h.proposeErr = context.DeadlineExceeded
+		before, _ := h.fsm.GetPlan()
+		l := startResync(t, h)
+
+		l.pass(1)
+		_, errs := h.recorded()
+		require.Len(t, errs, 1)
+		require.ErrorIs(t, errs[0], context.DeadlineExceeded)
+		got, ok := h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, before, got, "the plan stays PLANNING with no outcome")
+
+		h.proposeErr = nil
+		l.pass(1)
+
+		reqs, errs := h.recorded()
+		require.Len(t, reqs, 2)
+		require.NoError(t, errs[1])
+		require.NotEqual(t, reqs[0].RunID, reqs[1].RunID)
+		got, ok = h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, replication.PlanStatePlanningFailed, got.State)
+		require.Equal(t, reqs[1].RunID, got.RunID)
+		requireCounted(t, h, "ERROR", string(replication.PlanStatePlanningFailed))
+	})
+
+	t.Run("a STALE halt is rerun", func(t *testing.T) {
+		// node-2's first measurement fails at once. That early return leaves the
+		// round's 30s attempt timer pending on the clock.
+		var calls nodeCalls
+		h := newPlannerHarness(t, func(_ context.Context, node string) (types.RebalanceNodeMeasurement, error) {
+			if node == "node-2" && calls.next(node) == 1 {
+				return types.RebalanceNodeMeasurement{}, errors.New("connection refused")
+			}
+			return equalNodes()[node], nil
+		}, balancedLayout().mock(t))
+		h.expectProposals()
+		l := startResync(t, h)
+
+		// The pass waits on the attempt timer and the 1s backoff. Leadership is
+		// lost during the backoff, so the next leadership check halts the pass.
+		// Run then waits on its next timer, and the attempt timer stays pending.
+		h.clock.Advance(resyncInterval)
+		l.await(2)
+		h.leader.Store(false)
+		h.clock.Advance(time.Second)
+		l.await(2)
+		reqs, _ := h.recorded()
+		require.Empty(t, reqs)
+		requireCounted(t, h, "STALE")
+		got, ok := h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, replication.PlanStatePlanning, got.State)
+
+		// The second pass's round leaves its own attempt timer pending.
+		h.leader.Store(true)
+		l.pass(3)
+
+		require.Equal(t, replication.PlanStateNotNeeded, h.proposal().Outcome)
+		got, ok = h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, replication.PlanStateNotNeeded, got.State)
+		requireCounted(t, h, "STALE", string(replication.PlanStateNotNeeded))
+	})
+
+	t.Run("a failed draft-task add is rerun", func(t *testing.T) {
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		h.setDraftTasks()
+		h.drafting.EXPECT().AddRebalanceDraftTask(mock.Anything, plannerPlanID, []string{"node-1", "node-2"}).
+			Return(errors.New("no leader found")).Once()
+		h.drafting.EXPECT().AddRebalanceDraftTask(mock.Anything, plannerPlanID, []string{"node-1", "node-2"}).
+			RunAndReturn(func(context.Context, string, []string) error {
+				h.setDraftTasks(draftTask(plannerPlanID, false, "", pending, pending))
+				return nil
+			}).Once()
+		l := startResync(t, h)
+
+		l.pass(1)
+		h.drafting.AssertNumberOfCalls(t, "AddRebalanceDraftTask", 1)
+
+		l.pass(1)
+
+		h.drafting.AssertNumberOfCalls(t, "AddRebalanceDraftTask", 2)
+		require.Equal(t, []replication.DraftTask{draftTask(plannerPlanID, false, "", pending, pending)}, h.draftTasks())
+	})
+
+	t.Run("a failed sweep terminate is rerun", func(t *testing.T) {
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		require.NoError(t, h.fsm.StopPlan(&replication.StopPlanRequest{PlanID: plannerPlanID}))
+		require.NoError(t, h.fsm.CreatePlan(&replication.CreatePlanRequest{
+			PlanID:          "plan-2",
+			SourceNodes:     []string{"node-1"},
+			TargetNodes:     []string{"node-2"},
+			CreatedAtUnixMs: plannerStart.UnixMilli(),
+		}))
+		h.setDraftTasks(draftTask(plannerPlanID, false, "", completed, inProgress))
+		h.drafting.EXPECT().TerminateRebalanceDraftTask(mock.Anything, plannerPlanID, draftVersion).
+			Return(errors.New("no leader found")).Once()
+		h.drafting.EXPECT().TerminateRebalanceDraftTask(mock.Anything, plannerPlanID, draftVersion).
+			RunAndReturn(func(context.Context, string, uint64) error {
+				h.setDraftTasks(draftTask(plannerPlanID, true, "", completed, inProgress))
+				return nil
+			}).Once()
+		h.drafting.EXPECT().AddRebalanceDraftTask(mock.Anything, "plan-2", []string{"node-1", "node-2"}).Return(nil).Once()
+		l := startResync(t, h)
+
+		l.pass(1)
+		h.drafting.AssertNumberOfCalls(t, "TerminateRebalanceDraftTask", 1)
+		h.drafting.AssertNotCalled(t, "AddRebalanceDraftTask", mock.Anything, mock.Anything, mock.Anything)
+
+		l.pass(1)
+
+		h.drafting.AssertNumberOfCalls(t, "TerminateRebalanceDraftTask", 2)
+		h.drafting.AssertNumberOfCalls(t, "AddRebalanceDraftTask", 1)
+	})
+
+	t.Run("with a flag off, a resync pass starts no drafting", func(t *testing.T) {
+		// The plan has no task, so with both flags on the pass would add one.
+		// The drafting mock expects no add.
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		h.rebalanceOn.Store(false)
+		h.setDraftTasks()
+		before, _ := h.fsm.GetPlan()
+		l := startResync(t, h)
+
+		l.pass(1)
+
+		// The pass read the tasks once, for the sweep, and stopped at the flag
+		// gate.
+		h.drafting.AssertNumberOfCalls(t, "RebalanceDraftTasks", 1)
+		got, ok := h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, before, got)
+	})
+}
+
+func TestRebalancePlanner_SweepReadOrder(t *testing.T) {
+	const pending = replication.DraftUnitPending
+	createPlan2 := func(t *testing.T, h *plannerHarness) {
+		require.NoError(t, h.fsm.CreatePlan(&replication.CreatePlanRequest{
+			PlanID:          "plan-2",
+			SourceNodes:     []string{"node-1"},
+			TargetNodes:     []string{"node-2"},
+			CreatedAtUnixMs: plannerStart.UnixMilli(),
+		}))
+	}
+
+	t.Run("a draft task of a plan created between the reads is not terminated", func(t *testing.T) {
+		// Before the first task read returns, the hook stops plan-1 and creates
+		// plan-2 with a running task. A RunOnce that read the plan before the
+		// tasks would hold plan-1 as the PLANNING plan, and its sweep would end
+		// plan-2's task. The drafting mock expects no terminate.
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		h.onTasksRead = sync.OnceFunc(func() {
+			require.NoError(t, h.fsm.StopPlan(&replication.StopPlanRequest{PlanID: plannerPlanID}))
+			createPlan2(t, h)
+			h.setDraftTasks(reportedDraftTask(plannerPlanID), draftTask("plan-2", false, "", pending, pending))
+		})
+
+		h.planner.RunOnce(context.Background())
+
+		h.drafting.AssertNumberOfCalls(t, "RebalanceDraftTasks", 2)
+		h.drafting.AssertNotCalled(t, "TerminateRebalanceDraftTask", mock.Anything, mock.Anything, mock.Anything)
+		got, ok := h.fsm.GetPlan()
+		require.True(t, ok)
+		require.Equal(t, "plan-2", got.ID)
+		require.Equal(t, replication.PlanStatePlanning, got.State)
+	})
+
+	t.Run("a draft task added between the reads is not added again", func(t *testing.T) {
+		// The first task read finds no task and creates plan-2. Later reads
+		// find plan-2's running task. A draft decision made from the first
+		// read would add a second task. The drafting mock expects no add.
+		h := newPlannerHarness(t, nil, rebalance.NewMockrebalanceSchemaReader(t))
+		require.NoError(t, h.fsm.StopPlan(&replication.StopPlanRequest{PlanID: plannerPlanID}))
+		h.setDraftTasks()
+		reads := 0
+		h.onTasksRead = func() {
+			reads++
+			if reads == 1 {
+				createPlan2(t, h)
+				return
+			}
+			h.setDraftTasks(draftTask("plan-2", false, "", pending, pending))
+		}
+
+		h.planner.RunOnce(context.Background())
+
+		h.drafting.AssertNumberOfCalls(t, "RebalanceDraftTasks", 2)
+		h.drafting.AssertNotCalled(t, "AddRebalanceDraftTask", mock.Anything, mock.Anything, mock.Anything)
+	})
+}
+
 func TestRebalancePlanner_Drafting(t *testing.T) {
 	const (
 		completed  = replication.DraftUnitCompleted
@@ -1185,7 +2278,7 @@ func TestRebalancePlanner_Drafting(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, replication.PlanStatePlanning, got.State)
 	}
-	balancedBaseline := []replication.PlanNodeBalance{
+	balancedBaseline := []types.RebalanceNodeBalance{
 		{Node: "node-1", DiskUtilisation: node1Utilisation, ReplicaCount: 100},
 		{Node: "node-2", DiskUtilisation: node2Utilisation, ReplicaCount: 104},
 	}

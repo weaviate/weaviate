@@ -258,6 +258,9 @@ func (c *Client) vectorize(ctx context.Context, texts, images []string, settings
 	if err != nil {
 		return nil, nil, errors.Wrapf(err, "AWS Secret Key")
 	}
+	if err := modulecomponents.ValidateAWSRegion(settings.Region); err != nil {
+		return nil, nil, enterrors.NewErrModulePrecondition(err)
+	}
 	awsSessionToken, err := c.getAwsSessionToken(ctx)
 	if err != nil {
 		return nil, nil, err

@@ -48,7 +48,7 @@ type ObjectsGetParams struct {
 	  In: path
 	*/
 	ID strfmt.UUID
-	/*Include additional information, such as classification information. Allowed values include: `classification`, `vector` and `interpretation`.
+	/*Include additional information, such as classification information. Allowed values include: `classification` and `vector`.
 	  In: query
 	*/
 	Include *string

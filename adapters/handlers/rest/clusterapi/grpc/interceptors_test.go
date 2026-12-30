@@ -21,9 +21,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/grpc/generated/protocol"
+	grpcconn "github.com/weaviate/weaviate/grpc/conn"
+	"github.com/weaviate/weaviate/usecases/cluster"
+	"github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
 func TestMaintenanceModeUnaryInterceptor(t *testing.T) {
@@ -71,6 +75,59 @@ func TestMaintenanceModeStreamInterceptor(t *testing.T) {
 	})
 }
 
+func TestBasicAuthStreamInterceptor(t *testing.T) {
+	const user, pass = "cluster-user", "cluster-pass"
+	sendOnly := runtime.NewDynamicValue(true)
+	basicAuth := cluster.BasicAuth{Username: user, Password: pass, SendOnly: sendOnly}
+	interceptor := basicAuthStreamInterceptor(basicAuth.VerifyEnabled,
+		[]string{"/clusterapi.FileReplicationService", "/clusterapi.ReplicationService"}, user, pass)
+
+	call := func(ctx context.Context, method string) (bool, error) {
+		called := false
+		err := interceptor(nil, &noopStreamServer[pb.ChangeLogStreamEntry]{ctx: ctx},
+			&grpc.StreamServerInfo{FullMethod: method},
+			func(srv interface{}, stream grpc.ServerStream) error {
+				called = true
+				return nil
+			})
+		return called, err
+	}
+
+	t.Run("send only on accepts a stream without credentials", func(t *testing.T) {
+		require.NoError(t, sendOnly.SetValue(true))
+		called, err := call(context.Background(), pb.FileReplicationService_GetChangeLog_FullMethodName)
+		require.NoError(t, err)
+		assert.True(t, called)
+	})
+
+	t.Run("send only switched off rejects a stream without credentials", func(t *testing.T) {
+		require.NoError(t, sendOnly.SetValue(true))
+		_, err := call(context.Background(), pb.FileReplicationService_GetChangeLog_FullMethodName)
+		require.NoError(t, err)
+
+		require.NoError(t, sendOnly.SetValue(false))
+		called, err := call(context.Background(), pb.FileReplicationService_GetChangeLog_FullMethodName)
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+		assert.False(t, called)
+	})
+
+	t.Run("valid credentials pass while verifying", func(t *testing.T) {
+		require.NoError(t, sendOnly.SetValue(false))
+		ctx := metadata.NewIncomingContext(context.Background(),
+			metadata.Pairs("authorization", grpcconn.BasicAuthHeader(user, pass)))
+		called, err := call(ctx, pb.FileReplicationService_GetChangeLog_FullMethodName)
+		require.NoError(t, err)
+		assert.True(t, called)
+	})
+
+	t.Run("method outside the service prefixes skips verification", func(t *testing.T) {
+		require.NoError(t, sendOnly.SetValue(false))
+		called, err := call(context.Background(), "/weaviate.v1.Weaviate/BatchStream")
+		require.NoError(t, err)
+		assert.True(t, called)
+	})
+}
+
 func TestNodeReadyUnaryInterceptor(t *testing.T) {
 	handler := func(ctx context.Context, req any) (any, error) {
 		return "ok", nil
@@ -110,7 +167,6 @@ func TestMaintenanceModeUnaryInterceptorAsyncReplicationAllowlist(t *testing.T) 
 		pb.ReplicationService_CompareHashTreeRootsMulti_FullMethodName: true,
 		pb.ReplicationService_HashTreeLevel_FullMethodName:             true,
 		pb.ReplicationService_CompareDigests_FullMethodName:            true,
-		pb.ReplicationService_DigestObjectsInRange_FullMethodName:      true,
 		pb.ReplicationService_OverwriteObjects_FullMethodName:          true,
 		pb.ReplicationService_CreateAsyncCheckpoint_FullMethodName:     true,
 		pb.ReplicationService_DeleteAsyncCheckpoint_FullMethodName:     true,

@@ -42,7 +42,7 @@ func newReplConfigDeadlockFixture(t *testing.T, className string) (*DB, *Index) 
 	require.NoError(t, migrator.AddClass(ctx, class))
 	schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}
 
-	index := repo.GetIndex(schema.ClassName(className))
+	index := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, index)
 	return repo, index
 }
@@ -302,8 +302,6 @@ func (p *gatedApplyProbe) disableAsyncReplication(context.Context) error {
 	return nil
 }
 
-func (p *gatedApplyProbe) hasActiveAsyncReplicationTargetOverrides() bool { return false }
-
 // TestStaleFanOutCannotClobberNewerConfig: a fan-out parked mid-apply must finish before a newer config's fan-out, so the newest decision is always the last applied.
 func TestStaleFanOutCannotClobberNewerConfig(t *testing.T) {
 	ctx := context.Background()
@@ -458,8 +456,6 @@ func (p *applyLockScopeProbe) disableAsyncReplication(context.Context) error {
 	p.record("disable")
 	return nil
 }
-
-func (p *applyLockScopeProbe) hasActiveAsyncReplicationTargetOverrides() bool { return false }
 
 func (p *applyLockScopeProbe) preventShutdown() (func(), error) { return func() {}, nil }
 

@@ -152,7 +152,7 @@ func (h *statusGaugeHarness) addClass(t *testing.T, class *models.Class) *Index 
 	require.NoError(t, h.migrator.AddClass(context.Background(), class))
 	h.schemaGetter.schema = schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class}}}
 
-	idx := h.repo.GetIndex(schema.ClassName(class.Class))
+	idx := h.repo.GetIndex(context.Background(), schema.ClassName(class.Class))
 	require.NotNil(t, idx)
 	require.NotNil(t, idx.metrics.shardsCount)
 	h.shardsCount = idx.metrics.shardsCount
@@ -242,7 +242,7 @@ func TestShardStatusGaugeReleasedWhenShardLeavesNode(t *testing.T) {
 				// Read-only shard dir makes drop return early while still counted READY.
 				dir := e.shard.(*Shard).path()
 				require.NoError(t, os.Chmod(dir, 0o555))
-				t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+				t.Cleanup(func() { restoreDirMode(t, dir) })
 			},
 			act: func(t *testing.T, e env) {
 				shard, ok := e.idx.shards.LoadAndDelete(e.shardName)

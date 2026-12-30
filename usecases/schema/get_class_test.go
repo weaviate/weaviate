@@ -140,13 +140,7 @@ func TestClassGetterFromSchema(t *testing.T) {
 				&handler.parser,
 				fakeSchema,
 				fakeSchema,
-				configRuntime.NewFeatureFlag(
-					"fake-key",
-					string(testCase.strategy),
-					nil,
-					"",
-					log,
-				),
+				testCase.strategy,
 				log,
 			)
 			require.NotNil(t, classGetter)

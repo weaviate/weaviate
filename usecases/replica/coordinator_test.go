@@ -14,6 +14,7 @@ package replica_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -21,10 +22,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-openapi/strfmt"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/clients"
@@ -332,7 +336,7 @@ func Test_coordinatorPull(t *testing.T) {
 
 	op := func(client replica.Client) func(ctx context.Context, host string, fullRead bool) (types.RepairResponse, error) {
 		return func(ctx context.Context, host string, fullRead bool) (types.RepairResponse, error) {
-			xs, err := client.DigestObjects(ctx, host, class, shard, []strfmt.UUID{fakeObj.Object.ID}, 0)
+			xs, err := client.DigestObjects(ctx, host, class, shard, []strfmt.UUID{fakeObj.Object.ID}, 0, 0)
 			var x types.RepairResponse
 			if len(xs) == 1 {
 				x = xs[0]
@@ -367,146 +371,143 @@ func Test_coordinatorPull(t *testing.T) {
 		}
 	}
 
-	newServer := func(handler func(w http.ResponseWriter, r *http.Request)) *httptest.Server {
-		return httptest.NewServer(http.HandlerFunc(handler))
-	}
-
 	teapotFailure := failure(http.StatusTeapot, "what a weird error")
 	internalServerFailure := failure(http.StatusInternalServerError, "internal server error")
 
 	for _, tt := range []struct {
 		name      string
 		cl        types.ConsistencyLevel
-		node1     *httptest.Server
-		node2     *httptest.Server
-		node3     *httptest.Server
+		node1     http.HandlerFunc
+		node2     http.HandlerFunc
+		node3     http.HandlerFunc
 		shouldErr bool
 	}{
 		{
 			"SUCCESS:CL.ALL;eventually successful errors",
 			types.ConsistencyLevelAll,
-			newServer(eventualSuccess(0)),
-			newServer(eventualSuccess(1)),
-			newServer(eventualSuccess(2)),
+			eventualSuccess(0),
+			eventualSuccess(1),
+			eventualSuccess(2),
 			false,
 		},
 		{
 			"SUCCESS:CL.QUORUM;retriable failure on first node",
 			types.ConsistencyLevelQuorum,
-			newServer(internalServerFailure),
-			newServer(success),
-			newServer(success),
+			internalServerFailure,
+			success,
+			success,
 			false,
 		},
 		{
 			"SUCCESS:CL.ONE;retriable failures on first and second nodes",
 			types.ConsistencyLevelOne,
-			newServer(internalServerFailure),
-			newServer(internalServerFailure),
-			newServer(success),
+			internalServerFailure,
+			internalServerFailure,
+			success,
 			false,
 		},
 		{
 			"SUCCESS:CL.ONE;non-retriable error on first node",
 			types.ConsistencyLevelOne,
-			newServer(teapotFailure),
-			newServer(success),
-			newServer(success),
+			teapotFailure,
+			success,
+			success,
 			false,
 		},
 		// TODO(tommy/mooga): This test immediately below currently succeeds after ~6-7 seconds. Is this expected or is it a bug?
 		{
 			"SUCCESS:CL.ONE;first is eventually successful, others fail",
 			types.ConsistencyLevelOne,
-			newServer(eventualSuccess(3)),
-			newServer(internalServerFailure),
-			newServer(internalServerFailure),
+			eventualSuccess(3),
+			internalServerFailure,
+			internalServerFailure,
 			false,
 		},
 		// {
 		// 	"FAILURE:CL.ALL;one non-retriable error",
 		// 	types.ConsistencyLevelAll,
-		// 	newServer(success),
-		// 	newServer(success),
-		// 	newServer(teapotFailure),
+		// 	success,
+		// 	success,
+		// 	teapotFailure,
 		// 	true,
 		// },
 		// {
 		// 	"FAILURE:CL.QUORUM;two non-retriable errors",
 		// 	types.ConsistencyLevelQuorum,
-		// 	newServer(success),
-		// 	newServer(teapotFailure),
-		// 	newServer(teapotFailure),
+		// 	success,
+		// 	teapotFailure,
+		// 	teapotFailure,
 		// 	true,
 		// },
 		// {
 		// 	"FAILURE:CL.ONE;all non-retriable errors",
 		// 	types.ConsistencyLevelOne,
-		// 	newServer(teapotFailure),
-		// 	newServer(teapotFailure),
-		// 	newServer(teapotFailure),
+		// 	teapotFailure,
+		// 	teapotFailure,
+		// 	teapotFailure,
 		// 	true,
 		// },
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			cl := tt.cl
-			defer func() {
-				tt.node1.Close()
-				tt.node2.Close()
-				tt.node3.Close()
-			}()
+			synctest.Test(t, func(t *testing.T) {
+				cl := tt.cl
+				handlers := map[string]http.HandlerFunc{"node1": tt.node1, "node2": tt.node2, "node3": tt.node3}
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					handlers[r.Host](w, r)
+				}))
 
-			replicas := []types.Replica{
-				{NodeName: "node1", ShardName: shard, HostAddr: tt.node1.URL[7:]},
-				{NodeName: "node2", ShardName: shard, HostAddr: tt.node2.URL[7:]},
-				{NodeName: "node3", ShardName: shard, HostAddr: tt.node3.URL[7:]},
-			}
+				replicas := []types.Replica{
+					{NodeName: "node1", ShardName: shard, HostAddr: "node1"},
+					{NodeName: "node2", ShardName: shard, HostAddr: "node2"},
+					{NodeName: "node3", ShardName: shard, HostAddr: "node3"},
+				}
 
-			client, err := clients.NewReplicationClient(&http.Client{})
-			require.NoError(t, err)
-			coordinator := replica.NewReadCoordinator[types.RepairResponse](
-				setupRouter(cl, replicas),
-				metrics,
-				class,
-				shard,
-				requestId,
-				logger,
-			)
-
-			ch, _, err := coordinator.Pull(context.Background(), cl, op(client), "", 100*time.Second)
-			resps := []replica.Result[types.RepairResponse]{}
-			level := cl.ToInt(len(replicas))
-			for {
-				res, ok := <-ch
-				if !ok {
-					break
-				}
-				resps = append(resps, res)
-				level--
-				if level == 0 {
-					break
-				}
-			}
-			var firstError error
-			ids := []string{}
-			for _, resp := range resps {
-				if firstError == nil {
-					firstError = resp.Err
-				}
-				if resp.Err == nil {
-					ids = append(ids, resp.Value.ID)
-				}
-			}
-			if tt.shouldErr {
+				client, err := clients.NewReplicationClient(server.Client())
 				require.NoError(t, err)
-				require.Error(t, firstError)
-				return
-			}
-			require.NoError(t, err)
-			require.Len(t, ids, cl.ToInt(len(replicas)))
-			for i, id := range ids {
-				require.Equal(t, fakeObj.Object.ID.String(), id, i)
-			}
+				coordinator := replica.NewReadCoordinator[types.RepairResponse](
+					setupRouter(cl, replicas),
+					metrics,
+					class,
+					shard,
+					requestId,
+					logger,
+				)
+
+				ch, _, err := coordinator.Pull(context.Background(), cl, op(client), "", 100*time.Second)
+				resps := []replica.Result[types.RepairResponse]{}
+				level := cl.ToInt(len(replicas))
+				for {
+					res, ok := <-ch
+					if !ok {
+						break
+					}
+					resps = append(resps, res)
+					level--
+					if level == 0 {
+						break
+					}
+				}
+				var firstError error
+				ids := []string{}
+				for _, resp := range resps {
+					if firstError == nil {
+						firstError = resp.Err
+					}
+					if resp.Err == nil {
+						ids = append(ids, resp.Value.ID)
+					}
+				}
+				if tt.shouldErr {
+					require.NoError(t, err)
+					require.Error(t, firstError)
+					return
+				}
+				require.NoError(t, err)
+				require.Len(t, ids, cl.ToInt(len(replicas)))
+				for i, id := range ids {
+					require.Equal(t, fakeObj.Object.ID.String(), id, i)
+				}
+			})
 		})
 	}
 }
@@ -515,66 +516,68 @@ func Test_coordinatorPull(t *testing.T) {
 // no readiness marker, so it must not count against the level -- during a rolling restart a quorum
 // lags for a moment and the ladder is there to outlast it.
 func TestPullOutlastsReplicasThatAreMerelyBehindTheSchema(t *testing.T) {
-	const (
-		cls   = "C1"
-		shard = "S1"
-	)
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			cls   = "C1"
+			shard = "S1"
+		)
 
-	hosts := []types.Replica{
-		{NodeName: "A", ShardName: shard, HostAddr: "a:7001"},
-		{NodeName: "B", ShardName: shard, HostAddr: "b:7001"},
-		{NodeName: "C", ShardName: shard, HostAddr: "c:7001"},
-	}
-
-	logger, _ := test.NewNullLogger()
-	metrics, err := replica.NewMetrics(nil)
-	require.NoError(t, err)
-
-	options := types.RoutingPlanBuildOptions{Shard: shard, ConsistencyLevel: types.ConsistencyLevelQuorum, AllowTenantActivation: true}
-	router := types.NewMockRouter(t)
-	router.EXPECT().BuildRoutingPlanOptions(shard, shard, types.ConsistencyLevelQuorum, "").Return(options).Once()
-	router.EXPECT().BuildReadRoutingPlan(options).Return(types.ReadRoutingPlan{
-		Shard:               shard,
-		ReplicaSet:          types.ReadReplicaSet{Replicas: hosts},
-		ConsistencyLevel:    types.ConsistencyLevelQuorum,
-		IntConsistencyLevel: 2,
-	}, nil).Once()
-
-	c := replica.NewReadCoordinator[int](router, metrics, cls, shard, "", logger)
-
-	// This is what a node that has not caught up answers. It contains no not-ready message,
-	// and each host sends it four times before it serves.
-	lagging := &clients.HTTPError{
-		Code: http.StatusUnprocessableEntity,
-		Body: []byte("local " + shard + " shard not found"),
-	}
-	const refusalsPerHost = 4
-	var mu sync.Mutex
-	asked := map[string]int{}
-	op := func(ctx context.Context, host string, _ bool) (int, error) {
-		mu.Lock()
-		asked[host]++
-		behind := asked[host] <= refusalsPerHost
-		mu.Unlock()
-		if behind {
-			return 0, lagging
+		hosts := []types.Replica{
+			{NodeName: "A", ShardName: shard, HostAddr: "a:7001"},
+			{NodeName: "B", ShardName: shard, HostAddr: "b:7001"},
+			{NodeName: "C", ShardName: shard, HostAddr: "c:7001"},
 		}
-		return 1, nil
-	}
 
-	replyCh, level, err := c.Pull(context.Background(), types.ConsistencyLevelQuorum, op, "", time.Minute)
-	require.NoError(t, err)
-	require.Equal(t, 2, level)
+		logger, _ := test.NewNullLogger()
+		metrics, err := replica.NewMetrics(nil)
+		require.NoError(t, err)
 
-	var successes int
-	for res := range replyCh {
-		if res.Err == nil {
-			successes++
+		options := types.RoutingPlanBuildOptions{Shard: shard, ConsistencyLevel: types.ConsistencyLevelQuorum, AllowTenantActivation: true}
+		router := types.NewMockRouter(t)
+		router.EXPECT().BuildRoutingPlanOptions(shard, shard, types.ConsistencyLevelQuorum, "").Return(options).Once()
+		router.EXPECT().BuildReadRoutingPlan(options).Return(types.ReadRoutingPlan{
+			Shard:               shard,
+			ReplicaSet:          types.ReadReplicaSet{Replicas: hosts},
+			ConsistencyLevel:    types.ConsistencyLevelQuorum,
+			IntConsistencyLevel: 2,
+		}, nil).Once()
+
+		c := replica.NewReadCoordinator[int](router, metrics, cls, shard, "", logger)
+
+		// This is what a node that has not caught up answers. It contains no not-ready message,
+		// and each host sends it four times before it serves.
+		lagging := &clients.HTTPError{
+			Code: http.StatusUnprocessableEntity,
+			Body: []byte("local " + shard + " shard not found"),
 		}
-	}
+		const refusalsPerHost = 4
+		var mu sync.Mutex
+		asked := map[string]int{}
+		op := func(ctx context.Context, host string, _ bool) (int, error) {
+			mu.Lock()
+			asked[host]++
+			behind := asked[host] <= refusalsPerHost
+			mu.Unlock()
+			if behind {
+				return 0, lagging
+			}
+			return 1, nil
+		}
 
-	require.Equal(t, level, successes,
-		"a quorum that was behind for several retries must still be reached, not abandoned")
+		replyCh, level, err := c.Pull(context.Background(), types.ConsistencyLevelQuorum, op, "", time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, 2, level)
+
+		var successes int
+		for res := range replyCh {
+			if res.Err == nil {
+				successes++
+			}
+		}
+
+		require.Equal(t, level, successes,
+			"a quorum that was behind for several retries must still be reached, not abandoned")
+	})
 }
 
 // TestPullFailsOverOffARefusingReplica pins that Pull still reaches the one replica that serves
@@ -635,4 +638,158 @@ func TestPullFailsOverOffARefusingReplica(t *testing.T) {
 		"the replica that can serve must be reached, so a caller needing one answer gets it")
 	require.Less(t, elapsed, 10*time.Second,
 		"a refusing replica must not be retried into the caller's timeout (took %s)", elapsed)
+}
+
+const (
+	metricReadsSucceedAll  = "weaviate_replication_coordinator_reads_succeed_all"
+	metricReadsSucceedSome = "weaviate_replication_coordinator_reads_succeed_some"
+	metricReadsFailed      = "weaviate_replication_coordinator_reads_failed"
+	metricReadDuration     = "weaviate_replication_coordinator_reads_duration_seconds"
+)
+
+func TestPullCountsEverySuccessfulReply(t *testing.T) {
+	const (
+		cls   = "C1"
+		shard = "S1"
+	)
+	a := types.Replica{NodeName: "A", ShardName: shard, HostAddr: "a:7001"}
+	b := types.Replica{NodeName: "B", ShardName: shard, HostAddr: "b:7001"}
+	c := types.Replica{NodeName: "C", ShardName: shard, HostAddr: "c:7001"}
+
+	transient := errors.New("connection reset by peer")
+	notReady := fmt.Errorf("status code: 503, error: 503 %s", replica.NodeNotReadyMsg)
+	ok := func(int) error { return nil }
+	always := func(err error) func(int) error { return func(int) error { return err } }
+	failsOnce := func(attempt int) error {
+		if attempt == 1 {
+			return transient
+		}
+		return nil
+	}
+
+	tests := []struct {
+		name     string
+		cl       types.ConsistencyLevel
+		replicas []types.Replica
+		// answer returns the error a host gives on its nth attempt, counted from 1.
+		answer      map[string]func(attempt int) error
+		wantCounter string
+	}{
+		{
+			name:        "one: backup answers after the first host fails",
+			cl:          types.ConsistencyLevelOne,
+			replicas:    []types.Replica{a, b, c},
+			answer:      map[string]func(int) error{a.HostAddr: always(transient), b.HostAddr: ok, c.HostAddr: ok},
+			wantCounter: metricReadsSucceedAll,
+		},
+		{
+			name:        "one: the only host answers on retry",
+			cl:          types.ConsistencyLevelOne,
+			replicas:    []types.Replica{a},
+			answer:      map[string]func(int) error{a.HostAddr: failsOnce},
+			wantCounter: metricReadsSucceedAll,
+		},
+		{
+			name:        "one: backup answers after the first host cannot serve",
+			cl:          types.ConsistencyLevelOne,
+			replicas:    []types.Replica{a, b, c},
+			answer:      map[string]func(int) error{a.HostAddr: always(notReady), b.HostAddr: ok, c.HostAddr: ok},
+			wantCounter: metricReadsSucceedAll,
+		},
+		{
+			name:        "quorum: one first try, one from the retry queue",
+			cl:          types.ConsistencyLevelQuorum,
+			replicas:    []types.Replica{a, b, c},
+			answer:      map[string]func(int) error{a.HostAddr: ok, b.HostAddr: always(transient), c.HostAddr: ok},
+			wantCounter: metricReadsSucceedAll,
+		},
+		{
+			name:        "all: both workers answer on retry",
+			cl:          types.ConsistencyLevelAll,
+			replicas:    []types.Replica{a, b},
+			answer:      map[string]func(int) error{a.HostAddr: failsOnce, b.HostAddr: failsOnce},
+			wantCounter: metricReadsSucceedAll,
+		},
+		{
+			name:        "quorum: only one replica can serve",
+			cl:          types.ConsistencyLevelQuorum,
+			replicas:    []types.Replica{a, b, c},
+			answer:      map[string]func(int) error{a.HostAddr: always(notReady), b.HostAddr: ok, c.HostAddr: always(notReady)},
+			wantCounter: metricReadsSucceedSome,
+		},
+		{
+			name:        "one: no replica can serve",
+			cl:          types.ConsistencyLevelOne,
+			replicas:    []types.Replica{a, b, c},
+			answer:      map[string]func(int) error{a.HostAddr: always(notReady), b.HostAddr: always(notReady), c.HostAddr: always(notReady)},
+			wantCounter: metricReadsFailed,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			reg := prometheus.NewPedanticRegistry()
+			metrics, err := replica.NewMetrics(&monitoring.PrometheusMetrics{Registerer: reg})
+			require.NoError(t, err)
+
+			options := types.RoutingPlanBuildOptions{Shard: shard, ConsistencyLevel: tc.cl, AllowTenantActivation: true}
+			router := types.NewMockRouter(t)
+			router.EXPECT().BuildRoutingPlanOptions(shard, shard, tc.cl, "").Return(options).Once()
+			router.EXPECT().BuildReadRoutingPlan(options).Return(types.ReadRoutingPlan{
+				Shard:               shard,
+				ReplicaSet:          types.ReadReplicaSet{Replicas: tc.replicas},
+				ConsistencyLevel:    tc.cl,
+				IntConsistencyLevel: tc.cl.ToInt(len(tc.replicas)),
+			}, nil).Once()
+
+			var mu sync.Mutex
+			attempts := map[string]int{}
+			op := func(_ context.Context, host string, _ bool) (int, error) {
+				mu.Lock()
+				attempts[host]++
+				n := attempts[host]
+				mu.Unlock()
+				if err := tc.answer[host](n); err != nil {
+					return 0, err
+				}
+				return 1, nil
+			}
+
+			coord := replica.NewReadCoordinator[int](router, metrics, cls, shard, "", logger)
+			replyCh, _, err := coord.Pull(context.Background(), tc.cl, op, "", time.Minute)
+			require.NoError(t, err)
+			for range replyCh {
+			}
+
+			// Not a package-level helper: newer branches declare gatheredMetric.
+			gathered := func(t require.TestingT, name string) (counter float64, samples uint64) {
+				families, err := reg.Gather()
+				require.NoError(t, err)
+				for _, fam := range families {
+					if fam.GetName() == name {
+						require.Len(t, fam.GetMetric(), 1)
+						m := fam.GetMetric()[0]
+						return m.GetCounter().GetValue(), m.GetHistogram().GetSampleCount()
+					}
+				}
+				return 0, 0
+			}
+
+			// The counters are bumped after replyCh closes, just before the duration.
+			require.EventuallyWithT(t, func(ct *assert.CollectT) {
+				_, samples := gathered(ct, metricReadDuration)
+				assert.Equal(ct, uint64(1), samples)
+			}, 5*time.Second, 10*time.Millisecond)
+
+			for _, name := range []string{metricReadsSucceedAll, metricReadsSucceedSome, metricReadsFailed} {
+				want := 0.0
+				if name == tc.wantCounter {
+					want = 1
+				}
+				got, _ := gathered(t, name)
+				require.Equal(t, want, got, name)
+			}
+		})
+	}
 }

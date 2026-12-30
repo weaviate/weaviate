@@ -14,6 +14,8 @@ package lsmkv
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/sroar"
+	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/bloomhash"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringsetrange"
 	"github.com/weaviate/weaviate/entities/concurrency"
@@ -330,7 +333,7 @@ func TestSegmentGroup_RoaringSet_ConsistentViewAcrossSegmentAddition(t *testing.
 	// control before segment changes
 	segments, release := sg.getConsistentViewOfSegments()
 	defer release()
-	v, _, err := sg.roaringSetGet([]byte("key1"), segments, concurrency.SROAR_MERGE)
+	v, _, err := sg.roaringSetGet([]byte("key1"), bloomhash.Sum([]byte("key1")), segments, concurrency.SROAR_MERGE)
 	require.NoError(t, err)
 	expected := []uint64{1}
 	require.Equal(t, expected, v.ToArray(), "k==v on initial state")
@@ -342,7 +345,7 @@ func TestSegmentGroup_RoaringSet_ConsistentViewAcrossSegmentAddition(t *testing.
 	sg.addInitializedSegment(newFakeRoaringSetSegment(segment2Data))
 
 	// prove that our consistent view still shows the old value
-	v, _, err = sg.roaringSetGet([]byte("key1"), segments, concurrency.SROAR_MERGE)
+	v, _, err = sg.roaringSetGet([]byte("key1"), bloomhash.Sum([]byte("key1")), segments, concurrency.SROAR_MERGE)
 	require.NoError(t, err)
 	expected = []uint64{1}
 	require.Equal(t, expected, v.ToArray(), "k==v after segment addition on old view")
@@ -350,7 +353,7 @@ func TestSegmentGroup_RoaringSet_ConsistentViewAcrossSegmentAddition(t *testing.
 	// prove that new readers will see the most recent view
 	segments, release = sg.getConsistentViewOfSegments()
 	defer release()
-	v, _, err = sg.roaringSetGet([]byte("key1"), segments, concurrency.SROAR_MERGE)
+	v, _, err = sg.roaringSetGet([]byte("key1"), bloomhash.Sum([]byte("key1")), segments, concurrency.SROAR_MERGE)
 	require.NoError(t, err)
 	expected = []uint64{1, 2}
 	require.Equal(t, expected, v.ToArray(), "k==v on new view after segment addition")
@@ -378,12 +381,12 @@ func TestSegmentGroup_RoaringSet_ConsistentViewAcrossSegmentSwitch(t *testing.T)
 
 	// On the original view, key1 should be {1} (from segA), key2 should be {2} (from segB)
 	validateView := func(t *testing.T, segments []Segment) {
-		v, _, err := sg.roaringSetGet([]byte("key1"), segments, concurrency.SROAR_MERGE)
+		v, _, err := sg.roaringSetGet([]byte("key1"), bloomhash.Sum([]byte("key1")), segments, concurrency.SROAR_MERGE)
 		require.NoError(t, err)
 		expected := []uint64{1}
 		require.Equal(t, expected, v.ToArray(), "key1 on initial state")
 
-		v, _, err = sg.roaringSetGet([]byte("key2"), segments, concurrency.SROAR_MERGE)
+		v, _, err = sg.roaringSetGet([]byte("key2"), bloomhash.Sum([]byte("key2")), segments, concurrency.SROAR_MERGE)
 		require.NoError(t, err)
 		expected = []uint64{2}
 		require.Equal(t, expected, v.ToArray(), "key2 on initial state")
@@ -433,7 +436,7 @@ func TestSegmentGroup_RoaringSet_ReleasesFirstLayerOnMergeError(t *testing.T) {
 		sg := &SegmentGroup{}
 		segments := []Segment{seg0, seg1}
 
-		out, release, err := sg.roaringSetGet([]byte("key1"), segments, concurrency.SROAR_MERGE)
+		out, release, err := sg.roaringSetGet([]byte("key1"), bloomhash.Sum([]byte("key1")), segments, concurrency.SROAR_MERGE)
 		require.ErrorIs(t, err, mergeErr)
 		require.Nil(t, out)
 		require.NotNil(t, release)
@@ -457,7 +460,7 @@ func TestSegmentGroup_RoaringSet_ReleasesFirstLayerOnMergeError(t *testing.T) {
 		sg := &SegmentGroup{}
 		segments := []Segment{seg0, seg1}
 
-		out, release, err := sg.roaringSetGet([]byte("key1"), segments, concurrency.SROAR_MERGE)
+		out, release, err := sg.roaringSetGet([]byte("key1"), bloomhash.Sum([]byte("key1")), segments, concurrency.SROAR_MERGE)
 		require.NoError(t, err)
 		require.NotNil(t, out)
 
@@ -1025,4 +1028,64 @@ func TestSegmentGroup_ExistsWithSegmentList(t *testing.T) {
 		err = sg.existsWithSegmentList([]byte("key3"), segments)
 		assert.ErrorIs(t, err, lsmkv.NotFound)
 	})
+}
+
+func TestInterruptedCompactions(t *testing.T) {
+	tests := []struct {
+		name  string
+		names []string
+		want  map[string]bool
+	}{
+		{
+			name:  "left segment marked, right present",
+			names: []string{"segment-1.db.7.deleteme", "segment-2.db", "segment-1_2.db.tmp"},
+			want:  map[string]bool{"segment-1_2.db.tmp": true},
+		},
+		{
+			name:  "both marked",
+			names: []string{"segment-1.db.7.deleteme", "segment-2.db.8.deleteme", "segment-1_2.l1.s0.db.tmp"},
+			want:  map[string]bool{"segment-1_2.l1.s0.db.tmp": true},
+		},
+		{
+			name:  "left segment's sidecars only",
+			names: []string{"segment-1.bloom", "segment-1_2.db.tmp"},
+			want:  map[string]bool{"segment-1_2.db.tmp": true},
+		},
+		{
+			name:  "another segment's id starts with the left one's",
+			names: []string{"segment-10.db", "segment-1_2.db.tmp"},
+			want:  map[string]bool{"segment-1_2.db.tmp": true},
+		},
+		{
+			name:  "left segment present",
+			names: []string{"segment-1.db", "segment-2.db", "segment-1_2.db.tmp"},
+			want:  map[string]bool{},
+		},
+		{
+			name:  "left segment present with level and strategy",
+			names: []string{"segment-1.l0.s0.db", "segment-1_2.l1.s0.db.tmp"},
+			want:  map[string]bool{},
+		},
+		{
+			name:  "left segment present, right merged away",
+			names: []string{"segment-1.db", "segment-3.db", "segment-1_2.db.tmp"},
+			want:  map[string]bool{},
+		},
+		{
+			name:  "not a merged segment",
+			names: []string{"segment-3.db.tmp", "segment-2.bloom.tmp", "segment-1_2.l1.s0.metadata.tmp", "segment-1_2_3.db.tmp"},
+			want:  map[string]bool{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, name := range tt.names {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
+			}
+			entries, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, InterruptedCompactions(entries))
+		})
+	}
 }

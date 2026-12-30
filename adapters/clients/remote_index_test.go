@@ -25,11 +25,10 @@ package clients
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,71 +41,8 @@ import (
 	clusterapi "github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi/shared"
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/usecases/queryadmission"
+	"github.com/weaviate/weaviate/usecases/replica"
 )
-
-func TestRemoteIndexReInitShardIn(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	path := "/indices/C1/shards/S1:reinit"
-	fs := newFakeRemoteIndexServer(t, http.MethodPut, path)
-	ts := fs.server(t)
-	defer ts.Close()
-	client := newRemoteIndex(ts.Client())
-	t.Run("ConnectionError", func(t *testing.T) {
-		err := client.ReInitShard(ctx, "", "C1", "S1")
-		assert.NotNil(t, err)
-		assert.Contains(t, err.Error(), "connect")
-	})
-	n := 0
-	fs.doAfter = func(w http.ResponseWriter, r *http.Request) {
-		switch n {
-		case 0:
-			w.WriteHeader(http.StatusInternalServerError)
-		case 1:
-			w.WriteHeader(http.StatusTooManyRequests)
-		default:
-			w.WriteHeader(http.StatusNoContent)
-		}
-		n++
-	}
-	t.Run("Success", func(t *testing.T) {
-		err := client.ReInitShard(ctx, fs.host, "C1", "S1")
-		assert.Nil(t, err)
-	})
-}
-
-func TestRemoteIndexCreateShard(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	path := "/indices/C1/shards/S1"
-	fs := newFakeRemoteIndexServer(t, http.MethodPost, path)
-	ts := fs.server(t)
-	defer ts.Close()
-	client := newRemoteIndex(ts.Client())
-	t.Run("ConnectionError", func(t *testing.T) {
-		err := client.CreateShard(ctx, "", "C1", "S1")
-		assert.NotNil(t, err)
-		assert.Contains(t, err.Error(), "connect")
-	})
-	n := 0
-	fs.doAfter = func(w http.ResponseWriter, r *http.Request) {
-		switch n {
-		case 0:
-			w.WriteHeader(http.StatusInternalServerError)
-		case 1:
-			w.WriteHeader(http.StatusTooManyRequests)
-		default:
-			w.WriteHeader(http.StatusCreated)
-		}
-		n++
-	}
-	t.Run("Success", func(t *testing.T) {
-		err := client.CreateShard(ctx, fs.host, "C1", "S1")
-		assert.Nil(t, err)
-	})
-}
 
 func TestRemoteIndexShardStatus(t *testing.T) {
 	t.Parallel()
@@ -239,48 +175,6 @@ func TestRemoteIndexShardStatusReadsAreBounded(t *testing.T) {
 	}
 }
 
-func TestRemoteIndexPutFile(t *testing.T) {
-	t.Parallel()
-	var (
-		ctx  = context.Background()
-		path = "/indices/C1/shards/S1/files/file1"
-		fs   = newFakeRemoteIndexServer(t, http.MethodPost, path)
-	)
-	ts := fs.server(t)
-	defer ts.Close()
-	client := newRemoteIndex(ts.Client())
-
-	rsc := struct {
-		*strings.Reader
-		io.Closer
-	}{
-		strings.NewReader("hello, world"),
-		io.NopCloser(nil),
-	}
-	t.Run("ConnectionError", func(t *testing.T) {
-		err := client.PutFile(ctx, "", "C1", "S1", "file1", rsc)
-		assert.NotNil(t, err)
-		assert.Contains(t, err.Error(), "connect")
-	})
-	n := 0
-	fs.doAfter = func(w http.ResponseWriter, r *http.Request) {
-		switch n {
-		case 0:
-			w.WriteHeader(http.StatusInternalServerError)
-		case 1:
-			w.WriteHeader(http.StatusTooManyRequests)
-		default:
-			w.WriteHeader(http.StatusNoContent)
-		}
-		n++
-	}
-
-	t.Run("Success", func(t *testing.T) {
-		err := client.PutFile(ctx, fs.host, "C1", "S1", "file1", rsc)
-		assert.Nil(t, err)
-	})
-}
-
 // A failed check must not report the object as present, or a caller reading
 // the bool first answers "already exists" for an object that was never stored.
 func TestRemoteIndexExistsFailedCheck(t *testing.T) {
@@ -308,7 +202,7 @@ func TestRemoteIndexExistsFailedCheck(t *testing.T) {
 	client := newRemoteIndex(ts.Client())
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			exists, err := client.Exists(context.Background(), tt.host, "C1", "S1", id)
+			exists, err := client.Exists(context.Background(), tt.host, "C1", "S1", id, 0)
 			require.Error(t, err)
 			assert.False(t, exists)
 		})
@@ -385,86 +279,6 @@ func (f *fakeRemoteIndexServer) server(t *testing.T) *httptest.Server {
 	return serv
 }
 
-func TestRemoteIndexAddAsyncReplicationTargetNode(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	indexName := "C1"
-	shardName := "S1"
-	endpoint := AsyncReplicationTargetNodeEndpoint(indexName, shardName)
-
-	fs := newFakeRemoteIndexServer(t, http.MethodPost, endpoint)
-	ts := fs.server(t)
-	defer ts.Close()
-
-	client := newRemoteIndex(ts.Client())
-	override := additional.AsyncReplicationTargetNodeOverride{}
-
-	t.Run("ConnectionError", func(t *testing.T) {
-		err := client.AddAsyncReplicationTargetNode(ctx, "", indexName, shardName, override, 0)
-		assert.NotNil(t, err)
-		assert.Contains(t, err.Error(), "connect")
-	})
-
-	n := 0
-	fs.doAfter = func(w http.ResponseWriter, r *http.Request) {
-		switch n {
-		case 0:
-			w.WriteHeader(http.StatusInternalServerError)
-		case 1:
-			w.WriteHeader(http.StatusTooManyRequests)
-		default:
-			w.WriteHeader(http.StatusOK)
-		}
-		n++
-	}
-
-	t.Run("Success", func(t *testing.T) {
-		err := client.AddAsyncReplicationTargetNode(ctx, fs.host, indexName, shardName, override, 0)
-		assert.Nil(t, err)
-	})
-}
-
-func TestRemoteIndexRemoveAsyncReplicationTargetNode(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	indexName := "C1"
-	shardName := "S1"
-	endpoint := AsyncReplicationTargetNodeEndpoint(indexName, shardName)
-
-	fs := newFakeRemoteIndexServer(t, http.MethodDelete, endpoint)
-	ts := fs.server(t)
-	defer ts.Close()
-
-	client := newRemoteIndex(ts.Client())
-	override := additional.AsyncReplicationTargetNodeOverride{}
-
-	t.Run("ConnectionError", func(t *testing.T) {
-		err := client.RemoveAsyncReplicationTargetNode(ctx, "", indexName, shardName, override)
-		assert.NotNil(t, err)
-		assert.Contains(t, err.Error(), "connect")
-	})
-
-	n := 0
-	fs.doAfter = func(w http.ResponseWriter, r *http.Request) {
-		switch n {
-		case 0:
-			w.WriteHeader(http.StatusInternalServerError)
-		case 1:
-			w.WriteHeader(http.StatusTooManyRequests)
-		default:
-			w.WriteHeader(http.StatusNoContent)
-		}
-		n++
-	}
-
-	t.Run("Success", func(t *testing.T) {
-		err := client.RemoveAsyncReplicationTargetNode(ctx, fs.host, indexName, shardName, override)
-		assert.Nil(t, err)
-	})
-}
-
 // TestRemoteIndexSearchShardShedRehydratesOverloaded pins M2: retry
 // exhaustion on a 429-shedding remote node must rehydrate
 // queryadmission.ErrOverloaded, not collapse to a generic 500.
@@ -484,7 +298,7 @@ func TestRemoteIndexSearchShardShedRehydratesOverloaded(t *testing.T) {
 	}
 
 	_, _, _, err := client.SearchShard(ctx, fs.host, "C1", "S1",
-		nil, nil, 0, 10, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil)
+		nil, nil, 0, 10, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil, 0, true)
 	require.Error(t, err)
 	require.ErrorIs(t, err, queryadmission.ErrOverloaded,
 		"a cross-node admission shed (429) surviving retry exhaustion must carry ErrOverloaded, got: %v", err)
@@ -510,7 +324,7 @@ func TestRemoteIndexSearchShardNon429NotOverloaded(t *testing.T) {
 	}
 
 	_, _, _, err := client.SearchShard(ctx, fs.host, "C1", "S1",
-		nil, nil, 0, 10, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil)
+		nil, nil, 0, 10, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil, 0, true)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, queryadmission.ErrOverloaded)
 }
@@ -533,7 +347,7 @@ func TestRemoteIndexAggregateShedRehydratesOverloaded(t *testing.T) {
 		_, _ = w.Write([]byte("node overloaded, request shed"))
 	}
 
-	_, err := client.Aggregate(ctx, fs.host, "C1", "S1", aggregation.Params{})
+	_, err := client.Aggregate(ctx, fs.host, "C1", "S1", aggregation.Params{}, 0)
 	require.Error(t, err)
 	require.ErrorIs(t, err, queryadmission.ErrOverloaded,
 		"a cross-node aggregation shed (429) surviving retry exhaustion must carry ErrOverloaded, got: %v", err)
@@ -555,7 +369,7 @@ func TestRemoteIndexAggregateNon429NotOverloaded(t *testing.T) {
 		_, _ = w.Write([]byte("boom"))
 	}
 
-	_, err := client.Aggregate(ctx, fs.host, "C1", "S1", aggregation.Params{})
+	_, err := client.Aggregate(ctx, fs.host, "C1", "S1", aggregation.Params{}, 0)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, queryadmission.ErrOverloaded)
 }
@@ -582,7 +396,7 @@ func TestRemoteIndexAggregateRetriesOnce(t *testing.T) {
 				w.WriteHeader(code)
 			}
 
-			_, err := client.Aggregate(t.Context(), fs.host, "C1", "S1", aggregation.Params{})
+			_, err := client.Aggregate(t.Context(), fs.host, "C1", "S1", aggregation.Params{}, 0)
 			require.Error(t, err)
 			require.Equal(t, int64(2), attempts.Load())
 		})
@@ -634,7 +448,7 @@ func TestRemoteIndexAggregateBoundedByCallerDeadline(t *testing.T) {
 				defer cancel()
 			}
 
-			res, err := client.Aggregate(ctx, fs.host, "C1", "S1", aggregation.Params{})
+			res, err := client.Aggregate(ctx, fs.host, "C1", "S1", aggregation.Params{}, 0)
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
 				return
@@ -644,4 +458,41 @@ func TestRemoteIndexAggregateBoundedByCallerDeadline(t *testing.T) {
 			require.Equal(t, 7, res.Groups[0].Count)
 		})
 	}
+}
+
+// TestRemoteIndexReadsCarryTheSchemaVersion checks each shard read puts the
+// coordinator's class version on the wire, as writes do.
+func TestRemoteIndexReadsCarryTheSchemaVersion(t *testing.T) {
+	var mu sync.Mutex
+	got := map[string]string{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		read := r.URL.Path
+		if r.URL.Query().Get("check_exists") == "true" {
+			read += "?exists"
+		}
+		got[read] = r.URL.Query().Get(replica.SchemaVersionKey)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+	host, client, ctx := ts.URL[7:], newRemoteIndex(ts.Client()), t.Context()
+	const id = strfmt.UUID("c5e2ea4f-7d4c-4b6e-8a1e-2a9b1f0d3c11")
+
+	_, _ = client.GetObject(ctx, host, "C1", "S1", id, nil, additional.Properties{}, 7)
+	_, _ = client.Exists(ctx, host, "C1", "S1", id, 7)
+	_, _ = client.MultiGetObjects(ctx, host, "C1", "S1", []strfmt.UUID{id}, 7)
+	_, _, _, _ = client.SearchShard(ctx, host, "C1", "S1", nil, nil, 0, 1, nil, nil, nil, nil, nil, additional.Properties{}, nil, nil, nil, 7, true)
+	_, _ = client.Aggregate(ctx, host, "C1", "S1", aggregation.Params{}, 7)
+	_, _ = client.FindUUIDs(ctx, host, "C1", "S1", nil, 1, 7)
+
+	objects := "/indices/C1/shards/S1/objects"
+	require.Equal(t, map[string]string{
+		objects + "/" + id.String():             "7",
+		objects + "/" + id.String() + "?exists": "7",
+		objects:                                 "7",
+		objects + "/_search":                    "7",
+		objects + "/_aggregations":              "7",
+		objects + "/_find":                      "7",
+	}, got)
 }

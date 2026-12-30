@@ -110,7 +110,7 @@ func TestDelete_WithoutCleaningUpTombstones(t *testing.T) {
 			allowList.Insert(uint64(i))
 		}
 
-		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, allowList)
+		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, allowList, nil)
 		require.Nil(t, err)
 		require.True(t, len(res) > 0)
 		control = res
@@ -128,7 +128,7 @@ func TestDelete_WithoutCleaningUpTombstones(t *testing.T) {
 	})
 
 	t.Run("start a search that should only contain the remaining elements", func(t *testing.T) {
-		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil)
+		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil, nil)
 		require.Nil(t, err)
 		require.True(t, len(res) > 0)
 
@@ -202,7 +202,7 @@ func TestDelete_WithCleaningUpTombstonesOnce(t *testing.T) {
 			allowList.Insert(uint64(i))
 		}
 
-		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, allowList)
+		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, allowList, nil)
 		require.Nil(t, err)
 		require.True(t, len(res) > 0)
 		require.Len(t, res, 20)
@@ -248,7 +248,7 @@ func TestDelete_WithCleaningUpTombstonesOnce(t *testing.T) {
 	})
 
 	t.Run("start a search that should only contain the remaining elements", func(t *testing.T) {
-		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil)
+		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil, nil)
 		require.Nil(t, err)
 		require.True(t, len(res) > 0)
 
@@ -524,7 +524,7 @@ func TestDelete_WithCleaningUpTombstonesInBetween(t *testing.T) {
 			allowList.Insert(uint64(i))
 		}
 
-		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, allowList)
+		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, allowList, nil)
 		require.Nil(t, err)
 		require.True(t, len(res) > 0)
 
@@ -553,7 +553,7 @@ func TestDelete_WithCleaningUpTombstonesInBetween(t *testing.T) {
 	})
 
 	t.Run("start a search that should only contain the remaining elements", func(t *testing.T) {
-		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil)
+		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil, nil)
 		require.Nil(t, err)
 		require.True(t, len(res) > 0)
 
@@ -590,7 +590,7 @@ func TestDelete_WithCleaningUpTombstonesInBetween(t *testing.T) {
 			require.Nil(t, err)
 		}
 
-		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil)
+		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil, nil)
 		require.Nil(t, err)
 		assert.ElementsMatch(t, []uint64{0, 1, 2, 3, 4}, res)
 	})
@@ -646,7 +646,7 @@ func createIndexImportAllVectorsAndDeleteEven(t *testing.T, vectors [][]float32,
 		require.Nil(t, err)
 	}
 
-	res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, len(vectors), nil)
+	res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, len(vectors), nil, nil)
 	require.Nil(t, err)
 	require.True(t, len(res) > 0)
 
@@ -714,7 +714,7 @@ func TestDelete_WithCleaningUpTombstonesStopped(t *testing.T) {
 	})
 
 	t.Run("search remaining elements after cleanup", func(t *testing.T) {
-		res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, len(vectors), nil)
+		res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, len(vectors), nil, nil)
 		require.Nil(t, err)
 		require.True(t, len(res) > 0)
 
@@ -738,7 +738,7 @@ func TestDelete_WithCleaningUpTombstonesStopped(t *testing.T) {
 		})
 
 		t.Run("search remaining elements after partial cleanup", func(t *testing.T) {
-			res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, len(vectors), nil)
+			res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, len(vectors), nil, nil)
 			require.Nil(t, err)
 			require.Subset(t, controlRemainingResult, res)
 			require.Subset(t, res, controlRemainingResultAfterCleanup)
@@ -749,7 +749,7 @@ func TestDelete_WithCleaningUpTombstonesStopped(t *testing.T) {
 		})
 
 		t.Run("search remaining elements after complete cleanup", func(t *testing.T) {
-			res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, len(vectors), nil)
+			res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, len(vectors), nil, nil)
 			require.Nil(t, err)
 			require.Subset(t, controlRemainingResult, res)
 			require.Subset(t, res, controlRemainingResultAfterCleanup)
@@ -790,7 +790,7 @@ func TestDelete_WithCleaningUpTombstonesStoppedShouldNotRemoveTombstoneMarks(t *
 	time.Sleep(1000 * time.Millisecond)
 
 	t.Run("even ids are not coming back and tombstones are not removed completely", func(t *testing.T) {
-		ids, _, _ := index.SearchByVector(ctx, vectors[0], len(vectors), nil)
+		ids, _, _ := index.SearchByVector(ctx, vectors[0], len(vectors), nil, nil)
 		for _, id := range ids {
 			assert.Equal(t, 1, int(id%2))
 		}
@@ -884,7 +884,7 @@ func TestDelete_InCompressedIndex_WithCleaningUpTombstonesOnce(t *testing.T) {
 			allowList.Insert(uint64(i))
 		}
 
-		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, allowList)
+		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, allowList, nil)
 		require.Nil(t, err)
 		require.True(t, len(res) > 0)
 		require.Len(t, res, 20)
@@ -932,7 +932,7 @@ func TestDelete_InCompressedIndex_WithCleaningUpTombstonesOnce(t *testing.T) {
 	})
 
 	t.Run("start a search that should only contain the remaining elements", func(t *testing.T) {
-		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil)
+		res, _, err := vectorIndex.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil, nil)
 		require.Nil(t, err)
 		require.True(t, len(res) > 0)
 
@@ -1307,61 +1307,41 @@ func TestDelete_EntrypointIssues(t *testing.T) {
 	conns, _ := packedconn.NewWithElements([][]uint64{
 		{1, 2, 3, 4, 5, 6, 7, 8},
 	})
-	index.nodes[0] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[0] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{0, 2, 3, 4, 5, 6, 7, 8},
 	})
-	index.nodes[1] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[1] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{1, 0, 3, 4, 5, 6, 7, 8},
 	})
-	index.nodes[2] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[2] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{2, 1, 0, 4, 5, 6, 7, 8},
 	})
-	index.nodes[3] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[3] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{3, 2, 1, 0, 5, 6, 7, 8},
 	})
-	index.nodes[4] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[4] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{3, 4, 2, 1, 0, 6, 7, 8},
 	})
-	index.nodes[5] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[5] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{4, 3, 1, 3, 5, 0, 7, 8},
 		{7},
 	})
-	index.nodes[6] = &vertex{
-		connections: *conns,
-		level:       1,
-	}
+	index.nodes[6] = vertexWithConnections(1, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{6, 4, 3, 5, 2, 1, 0, 8},
 		{6},
 	})
-	index.nodes[7] = &vertex{
-		connections: *conns,
-		level:       1,
-	}
+	index.nodes[7] = vertexWithConnections(1, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		{7, 6, 4, 3, 5, 2, 1, 0},
 	})
-	index.nodes[8] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[8] = vertexWithConnections(0, conns)
 
 	dumpIndex(index, "before delete")
 
@@ -1386,7 +1366,7 @@ func TestDelete_EntrypointIssues(t *testing.T) {
 
 	t.Run("verify that the results are correct", func(t *testing.T) {
 		position := 3
-		res, _, err := index.SearchByVector(ctx, testVectors[position], 50, nil)
+		res, _, err := index.SearchByVector(ctx, testVectors[position], 50, nil, nil)
 		require.Nil(t, err)
 		assert.Equal(t, expectedResults, res)
 	})
@@ -1458,23 +1438,17 @@ func TestDelete_MoreEntrypointIssues(t *testing.T) {
 	conns, _ := packedconn.NewWithElements([][]uint64{
 		{1},
 	})
-	index.nodes[0] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[0] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		0: {0, 2},
 		1: {2},
 	})
-	index.nodes[1] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[1] = vertexWithConnections(0, conns)
 	conns, _ = packedconn.NewWithElements([][]uint64{
 		0: {1},
 		1: {1},
 	})
-	index.nodes[2] = &vertex{
-		connections: *conns,
-	}
+	index.nodes[2] = vertexWithConnections(0, conns)
 
 	dumpIndex(index, "before adding another element")
 	t.Run("adding a third element", func(t *testing.T) {
@@ -1488,7 +1462,7 @@ func TestDelete_MoreEntrypointIssues(t *testing.T) {
 
 	t.Run("verify that the results are correct", func(t *testing.T) {
 		position := 3
-		res, _, err := index.SearchByVector(ctx, testVectors[position], 50, nil)
+		res, _, err := index.SearchByVector(ctx, testVectors[position], 50, nil, nil)
 		require.Nil(t, err)
 		assert.Equal(t, expectedResults, res)
 	})
@@ -1533,7 +1507,7 @@ func TestDelete_TombstonedEntrypoint(t *testing.T) {
 	require.Nil(t, index.Delete(0))
 	require.Nil(t, index.Add(ctx, 1, objVec))
 
-	res, _, err := index.SearchByVector(ctx, searchVec, 100, nil)
+	res, _, err := index.SearchByVector(ctx, searchVec, 100, nil, nil)
 	require.Nil(t, err)
 	assert.Equal(t, []uint64{1}, res, "should contain the only result")
 
@@ -1568,7 +1542,7 @@ func TestDelete_Flakyness_gh_1369(t *testing.T) {
 			allowList.Insert(uint64(i))
 		}
 
-		res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, allowList)
+		res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, allowList, nil)
 		require.Nil(t, err)
 		require.True(t, len(res) > 0)
 
@@ -1583,7 +1557,7 @@ func TestDelete_Flakyness_gh_1369(t *testing.T) {
 	})
 
 	t.Run("verify against control BEFORE Tombstone Cleanup", func(t *testing.T) {
-		res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil)
+		res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil, nil)
 		require.Nil(t, err)
 		require.True(t, len(res) > 0)
 		assert.Equal(t, control, res)
@@ -1594,7 +1568,7 @@ func TestDelete_Flakyness_gh_1369(t *testing.T) {
 	})
 
 	t.Run("verify against control AFTER Tombstone Cleanup", func(t *testing.T) {
-		res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil)
+		res, _, err := index.SearchByVector(ctx, []float32{0.1, 0.1, 0.1}, 20, nil, nil)
 		require.Nil(t, err)
 		require.True(t, len(res) > 0)
 		assert.Equal(t, control, res)
@@ -2270,10 +2244,7 @@ func TestDelete_EntrypointWithLowerLevelThanOtherNodes(t *testing.T) {
 	conns0, _ := packedconn.NewWithElements([][]uint64{
 		{1}, // connections at level 0
 	})
-	index.nodes[0] = &vertex{
-		level:       0,
-		connections: *conns0,
-	}
+	index.nodes[0] = vertexWithConnections(0, conns0)
 
 	// Node 1: has level 3 (higher than entrypoint's level 0)
 	// This node has connections at levels 0, 1, 2, 3
@@ -2283,17 +2254,14 @@ func TestDelete_EntrypointWithLowerLevelThanOtherNodes(t *testing.T) {
 		{},  // level 2
 		{},  // level 3
 	})
-	index.nodes[1] = &vertex{
-		level:       3, // Higher than entrypoint
-		connections: *conns1,
-	}
+	index.nodes[1] = vertexWithConnections(3, conns1) // level higher than the entrypoint
 	index.Unlock()
 
 	// Verify the setup is correct
 	require.Equal(t, uint64(0), index.entryPointID)
 	require.Equal(t, 0, index.currentMaximumLayer)
-	require.Equal(t, 0, int(index.nodes[0].level))
-	require.Equal(t, 3, int(index.nodes[1].level))
+	require.Equal(t, 0, index.nodes[0].levelNoLock())
+	require.Equal(t, 3, index.nodes[1].levelNoLock())
 	require.Equal(t, uint8(1), index.nodes[0].connections.Layers())
 	require.Equal(t, uint8(4), index.nodes[1].connections.Layers())
 
@@ -2355,9 +2323,9 @@ func newTombstonedNilEntrypointIndex(t *testing.T, withLiveNodes bool) *hnsw {
 	// entrypoint was persisted, the matching RemoveTombstone was not
 	if withLiveNodes {
 		conns1, _ := packedconn.NewWithElements([][]uint64{{2}})
-		index.nodes[1] = &vertex{level: 0, connections: *conns1}
+		index.nodes[1] = vertexWithConnections(0, conns1)
 		conns2, _ := packedconn.NewWithElements([][]uint64{{1}})
-		index.nodes[2] = &vertex{level: 0, connections: *conns2}
+		index.nodes[2] = vertexWithConnections(0, conns2)
 	}
 	index.Unlock()
 

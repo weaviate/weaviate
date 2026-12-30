@@ -207,14 +207,27 @@ func (h *HFresh) setMaxPostingSize(dims uint32) error {
 		return errors.New("min posting size must be less than max posting size")
 	}
 
+	// logs the limit splitLimit applies, so a tiny size does not read as off
+	singlePostingMode := h.singlePostingMaxSize > 0
+	var singlePostingMax uint32
+	if singlePostingMode {
+		singlePostingMax = max(h.bootstrapThreshold, h.maxPostingSize)
+		if h.bootstrapThreshold < h.maxPostingSize {
+			h.logger.WithField("id", h.id).Warnf("%s=%d bytes holds fewer vectors than a normal posting, the single posting splits at %d vectors",
+				singlePostingMaxSizeEnv, h.singlePostingMaxSize, h.maxPostingSize)
+		}
+	}
+
 	h.logger.WithFields(
 		logrus.Fields{
-			"action":           "hfresh_configure",
-			"id":               h.id,
-			"minPostingSize":   h.minPostingSize,
-			"maxPostingSize":   h.maxPostingSize,
-			"maxPostingSizeKB": h.maxPostingSizeKB,
-			"singlePostingMax": h.bootstrapThreshold,
+			"action":               "hfresh_configure",
+			"id":                   h.id,
+			"minPostingSize":       h.minPostingSize,
+			"maxPostingSize":       h.maxPostingSize,
+			"maxPostingSizeKB":     h.maxPostingSizeKB,
+			"singlePostingMode":    singlePostingMode,
+			"singlePostingMaxSize": h.singlePostingMaxSize,
+			"singlePostingMax":     singlePostingMax,
 		},
 	).Warn("hfresh posting sizes configured")
 	return nil

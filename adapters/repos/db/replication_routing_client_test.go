@@ -61,6 +61,7 @@ type recordingRemote struct {
 
 func (r *recordingRemote) FetchObject(_ context.Context, host, _, _ string,
 	_ strfmt.UUID, _ search.SelectProperties, _ additional.Properties, _ int,
+	_ uint64,
 ) (replica.Replica, error) {
 	r.calledHost = host
 	return replica.Replica{ID: "from-remote"}, nil
@@ -136,7 +137,7 @@ func TestLocalReplicationClient_localHostNotCachedWhenUnresolved(t *testing.T) {
 func TestLocalReplicationClient_remoteDelegation(t *testing.T) {
 	t.Run("FetchObject", func(t *testing.T) {
 		c, remote := newRemoteOnlyClient(localHostAddr)
-		rep, err := c.FetchObject(context.Background(), remoteHostAddr, "C", "S", "id", nil, additional.Properties{}, 0)
+		rep, err := c.FetchObject(context.Background(), remoteHostAddr, "C", "S", "id", nil, additional.Properties{}, 0, 0)
 		require.NoError(t, err)
 		assert.Equal(t, strfmt.UUID("from-remote"), rep.ID)
 		assert.Equal(t, remoteHostAddr, remote.calledHost)

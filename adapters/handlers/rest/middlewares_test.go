@@ -27,6 +27,10 @@ import (
 
 	restCtx "github.com/weaviate/weaviate/adapters/handlers/rest/context"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations"
+	"github.com/weaviate/weaviate/adapters/handlers/rest/state"
+	"github.com/weaviate/weaviate/usecases/auth/authentication/anonymous"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
+	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
 
@@ -135,12 +139,16 @@ func instrumented(next http.Handler) http.Handler {
 
 func TestMakeAddMonitoring(t *testing.T) {
 	const body = `{"objects":[]}`
+	routes := routableContext(t)
+	monitored := func(metrics *monitoring.PrometheusMetrics, next http.Handler) http.Handler {
+		return addRouteInfoToContext(routes, addMonitoring(next, metrics))
+	}
 
 	t.Run("content length is observed with the handler's namespace", func(t *testing.T) {
 		metrics := newBatchMetrics(false)
 		r := httptest.NewRequest(http.MethodPost, "/v1/batch/objects", strings.NewReader(body))
 
-		makeAddMonitoring(metrics)(drainingHandler(t, "ns_a")).ServeHTTP(httptest.NewRecorder(), r)
+		monitored(metrics, drainingHandler(t, "ns_a")).ServeHTTP(httptest.NewRecorder(), r)
 
 		count, sum := batchSizeSamples(t, metrics, "ns_a")
 		assert.Equal(t, uint64(1), count)
@@ -155,7 +163,7 @@ func TestMakeAddMonitoring(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "/v1/batch/objects", strings.NewReader(body))
 		r.ContentLength = -1
 
-		instrumented(makeAddMonitoring(metrics)(drainingHandler(t, "ns_a"))).
+		instrumented(monitored(metrics, drainingHandler(t, "ns_a"))).
 			ServeHTTP(httptest.NewRecorder(), r)
 
 		count, sum := batchSizeSamples(t, metrics, "ns_a")
@@ -168,7 +176,7 @@ func TestMakeAddMonitoring(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "/v1/batch/objects", strings.NewReader(body))
 		r.ContentLength = -1
 
-		makeAddMonitoring(metrics)(drainingHandler(t, "ns_a")).ServeHTTP(httptest.NewRecorder(), r)
+		monitored(metrics, drainingHandler(t, "ns_a")).ServeHTTP(httptest.NewRecorder(), r)
 
 		count, _ := batchSizeSamples(t, metrics, "ns_a")
 		assert.Zero(t, count, "skipping beats recording -1")
@@ -178,7 +186,7 @@ func TestMakeAddMonitoring(t *testing.T) {
 		metrics := newBatchMetrics(false)
 		r := httptest.NewRequest(http.MethodPost, "/v1/batch/objects", strings.NewReader(body))
 
-		makeAddMonitoring(metrics)(drainingHandler(t, "")).ServeHTTP(httptest.NewRecorder(), r)
+		monitored(metrics, drainingHandler(t, "")).ServeHTTP(httptest.NewRecorder(), r)
 
 		count, _ := batchSizeSamples(t, metrics, "")
 		assert.Equal(t, uint64(1), count)
@@ -188,7 +196,7 @@ func TestMakeAddMonitoring(t *testing.T) {
 		metrics := newBatchMetrics(true)
 		r := httptest.NewRequest(http.MethodPost, "/v1/batch/objects", strings.NewReader(body))
 
-		makeAddMonitoring(metrics)(drainingHandler(t, "ns_a")).ServeHTTP(httptest.NewRecorder(), r)
+		monitored(metrics, drainingHandler(t, "ns_a")).ServeHTTP(httptest.NewRecorder(), r)
 
 		count, _ := batchSizeSamples(t, metrics, "ns_a")
 		assert.Equal(t, uint64(1), count, "grouping collapses classes, never principals")
@@ -202,21 +210,81 @@ func TestMakeAddMonitoring(t *testing.T) {
 			method string
 			path   string
 		}{
+			// GET matches no route, so the DELETE row is the one that tests
+			// the method check
 			{name: "GET on the batch route", method: http.MethodGet, path: "/v1/batch/objects"},
+			{name: "DELETE on the batch route", method: http.MethodDelete, path: "/v1/batch/objects"},
 			{name: "POST on another route", method: http.MethodPost, path: "/v1/objects"},
 			{name: "POST on batch references", method: http.MethodPost, path: "/v1/batch/references"},
+			{name: "unmatched batch-prefixed path", method: http.MethodPost, path: "/v1/batch/objectsX"},
+			{name: "unmatched path below the batch route", method: http.MethodPost, path: "/v1/batch/objects/x"},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				metrics := newBatchMetrics(false)
 				r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(body))
 
-				makeAddMonitoring(metrics)(drainingHandler(t, "ns_a")).ServeHTTP(httptest.NewRecorder(), r)
+				monitored(metrics, drainingHandler(t, "ns_a")).ServeHTTP(httptest.NewRecorder(), r)
 
 				count, _ := batchSizeSamples(t, metrics, "ns_a")
 				assert.Zero(t, count)
 				count, _ = batchSizeSamples(t, metrics, "")
 				assert.Zero(t, count)
+			})
+		}
+	})
+
+	t.Run("batch spellings are counted exactly once", func(t *testing.T) {
+		tests := []struct{ method, target string }{
+			{http.MethodPost, "/v1/batch/objects"},
+			{http.MethodPost, "//v1/batch/objects"},
+			{http.MethodPost, "/./v1/batch/objects"},
+			// the router upper-cases the method before matching
+			{"post", "/v1/batch/objects"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.method+" "+tc.target, func(t *testing.T) {
+				metrics := newBatchMetrics(false)
+				r := httptest.NewRequest(tc.method, tc.target, strings.NewReader(body))
+
+				monitored(metrics, drainingHandler(t, "ns_a")).ServeHTTP(httptest.NewRecorder(), r)
+
+				count, _ := batchSizeSamples(t, metrics, "ns_a")
+				assert.Equal(t, uint64(1), count)
+			})
+		}
+	})
+}
+
+func TestMakeSetupMiddlewares(t *testing.T) {
+	routes := routableContext(t)
+	appState := &state.State{AnonymousAccess: anonymous.New(config.Config{})}
+
+	t.Run("anonymous bypass follows the matched route", func(t *testing.T) {
+		tests := []struct {
+			target   string
+			wantNext bool
+		}{
+			{"/v1", true},
+			{"//v1", true},
+			{"/v1?x=y", true},
+			{"/v1/.well-known/openid-configuration", true},
+			{"//v1/.well-known/openid-configuration", true},
+			{"/v1/objects", false},
+		}
+		for _, tc := range tests {
+			t.Run(tc.target, func(t *testing.T) {
+				_, routed, ok := routes.RouteInfo(httptest.NewRequest(http.MethodGet, tc.target, nil))
+				require.True(t, ok, "route must match")
+				next := &nextRecorder{}
+				rec := httptest.NewRecorder()
+
+				makeSetupMiddlewares(appState)(next).ServeHTTP(rec, routed)
+
+				assert.Equal(t, tc.wantNext, next.called)
+				if !tc.wantNext {
+					assert.Equal(t, http.StatusUnauthorized, rec.Code)
+				}
 			})
 		}
 	})
@@ -298,4 +366,101 @@ func consistencyLevelRequestsTotal(t *testing.T) float64 {
 		total += m.GetCounter().GetValue()
 	}
 	return total
+}
+
+// A browser does not send a request whose preflight refuses one of its headers.
+func TestCORSAllowsAcceptBackupPrincipalsHeader(t *testing.T) {
+	appState := &state.State{ServerConfig: &config.WeaviateConfig{Config: config.Config{
+		CORS: config.CORS{
+			AllowOrigins: config.DefaultCORSAllowOrigin,
+			AllowMethods: config.DefaultCORSAllowMethods,
+			AllowHeaders: config.DefaultCORSAllowHeaders,
+		},
+	}}}
+	req := httptest.NewRequest(http.MethodOptions, "/v1/authz/roles", nil)
+	req.Header.Set("Origin", "http://localhost:3000")
+	req.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	req.Header.Set("Access-Control-Request-Headers", conv.AcceptBackupPrincipalsHeader)
+	rec := httptest.NewRecorder()
+
+	addCORS(&nextRecorder{}, appState).ServeHTTP(rec, req)
+
+	require.NotEmpty(t, rec.Header().Get("Access-Control-Allow-Origin"))
+}
+
+func TestRejectSimplePOST(t *testing.T) {
+	h := addRejectSimplePOST(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	)
+
+	t.Run("OPTIONS for POST", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodOptions, "http://example.com", nil)
+		req.Header.Set("Origin", "http://foo.bar")
+		req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+		accept := resp.Header().Values("Accept-Post")
+		require.Contains(t, accept, "application/json", "Accept-Post response header")
+		require.Contains(t, accept, "application/yaml", "Accept-Post response header")
+	})
+
+	t.Run("simple POST", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req.Header.Set("Origin", "http://foo.bar")
+		req.Header.Set("Content-Type", "text/plain")
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusUnsupportedMediaType, resp.Code, "status code")
+		accept := resp.Header().Values("Accept-Post")
+		require.Contains(t, accept, "application/json", "Accept-Post response header")
+		require.Contains(t, accept, "application/yaml", "Accept-Post response header")
+	})
+
+	t.Run("POST not browser", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+	})
+
+	t.Run("POST with JSON body", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", strings.NewReader(`{}`))
+		req.Header.Set("Origin", "http://foo.bar")
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+	})
+
+	t.Run("POST with YAML body", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", strings.NewReader(`{}`))
+		req.Header.Set("Origin", "http://foo.bar")
+		req.Header.Set("Content-Type", "application/yaml")
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+	})
+
+	t.Run("GET request", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+		req.Header.Set("Origin", "http://foo.bar")
+		resp := httptest.NewRecorder()
+
+		h.ServeHTTP(resp, req)
+
+		require.Equal(t, http.StatusOK, resp.Code, "status code")
+	})
 }

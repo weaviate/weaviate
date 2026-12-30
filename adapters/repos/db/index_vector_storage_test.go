@@ -33,7 +33,6 @@ import (
 	resolver "github.com/weaviate/weaviate/adapters/repos/db/sharding"
 	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/cluster/schema/local"
-	usagetypes "github.com/weaviate/weaviate/cluster/usage/types"
 	"github.com/weaviate/weaviate/entities/diskio"
 	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/models"
@@ -321,13 +320,13 @@ func TestIndex_CalculateUnloadedVectorsMetrics(t *testing.T) {
 
 				// the caller looks these up by target vector name
 				require.Contains(t, dimensionalities, targetVector)
-				assert.Equal(t, tt.objectCount, dimensionalities[targetVector].Count)
-				assert.Equal(t, tt.vectorDimensions, dimensionalities[targetVector].Dimensions)
+				assert.Equal(t, tt.objectCount, dimensionalities[targetVector].TotalCount())
+				assert.Equal(t, tt.vectorDimensions, dimensionalities[targetVector].SmallestDimensions())
 				if targetVector != "" {
 					// the legacy index is iterated too and keeps its own entry
 					require.Contains(t, dimensionalities, "")
-					assert.Equal(t, 0, dimensionalities[""].Count)
-					assert.Equal(t, 0, dimensionalities[""].Dimensions)
+					assert.Equal(t, 0, dimensionalities[""].TotalCount())
+					assert.Equal(t, 0, dimensionalities[""].SmallestDimensions())
 				}
 
 				// For PQ compression, we need to account for the actual compression ratio
@@ -393,8 +392,8 @@ func TestIndex_CalculateUnloadedVectorsMetrics(t *testing.T) {
 
 				// an index with no vectors written yet still gets an entry
 				require.Contains(t, dimensionalities, "")
-				assert.Equal(t, 0, dimensionalities[""].Count)
-				assert.Equal(t, 0, dimensionalities[""].Dimensions)
+				assert.Equal(t, 0, dimensionalities[""].TotalCount())
+				assert.Equal(t, 0, dimensionalities[""].SmallestDimensions())
 
 				// Release the shard (this will flush all data to disk)
 				release()
@@ -617,11 +616,11 @@ func TestIndex_CalculateUnloadedDimensionsUsage(t *testing.T) {
 				loaded, _, err := lazyShard.loadIfCold(ctx)
 				require.NoError(t, err)
 
-				dimensionality, err := loaded.DimensionsUsage(ctx, tt.targetVector, 0)
+				dimensionality, err := loaded.DimensionsUsage(ctx, tt.targetVector, shardusage.ScanOpts{})
 				require.NoError(t, err)
 
-				assert.Equal(t, tt.expectedCount, dimensionality.Raw.Count)
-				assert.Equal(t, tt.expectedDims, dimensionality.Raw.Dimensions)
+				assert.Equal(t, tt.expectedCount, dimensionality.TotalCount())
+				assert.Equal(t, tt.expectedDims, dimensionality.SmallestDimensions())
 
 				// Release the shard (this will flush all data to disk)
 				release()
@@ -648,11 +647,11 @@ func TestIndex_CalculateUnloadedDimensionsUsage(t *testing.T) {
 				loaded, _, err := lazyShard.loadIfCold(ctx)
 				require.NoError(t, err)
 
-				dimensionality, err := loaded.DimensionsUsage(ctx, tt.targetVector, 0)
+				dimensionality, err := loaded.DimensionsUsage(ctx, tt.targetVector, shardusage.ScanOpts{})
 				require.NoError(t, err)
 
-				assert.Equal(t, tt.expectedCount, dimensionality.Raw.Count)
-				assert.Equal(t, tt.expectedDims, dimensionality.Raw.Dimensions)
+				assert.Equal(t, tt.expectedCount, dimensionality.TotalCount())
+				assert.Equal(t, tt.expectedDims, dimensionality.SmallestDimensions())
 
 				// Release the shard (this will flush all data to disk)
 				release()
@@ -838,8 +837,8 @@ func TestIndex_VectorStorageSize_ActiveVsUnloaded(t *testing.T) {
 	// Test that active calculations are correct
 	expectedSize := int64(objectCount*vectorDimensions*4) + int64(commitLogSize)
 	assert.Equal(t, expectedSize, activeVectorStorageSize, "Active vector storage size should be close to expected")
-	assert.Equal(t, objectCount, dimensionality.Count, "Active shard object count should match")
-	assert.Equal(t, vectorDimensions, dimensionality.Dimensions, "Active shard dimensions should match")
+	assert.Equal(t, objectCount, dimensionality.TotalCount(), "Active shard object count should match")
+	assert.Equal(t, vectorDimensions, dimensionality.SmallestDimensions(), "Active shard dimensions should match")
 	assert.Equal(t, objectCount, activeObjectCount, "Active object count should match")
 
 	// the dimensionalities read once per sweep reach the usage report unchanged
@@ -862,10 +861,10 @@ func TestIndex_VectorStorageSize_ActiveVsUnloaded(t *testing.T) {
 	// from the captured map, and has to be read on demand instead
 	dimensionalitySources := []struct {
 		name             string
-		dimensionalities map[string]usagetypes.Dimensionality
+		dimensionalities map[string]shardusage.DimensionsScan
 	}{
 		{name: "captured by the sweep", dimensionalities: dimensionalities},
-		{name: "read on demand", dimensionalities: map[string]usagetypes.Dimensionality{}},
+		{name: "read on demand", dimensionalities: map[string]shardusage.DimensionsScan{}},
 	}
 	for _, tt := range dimensionalitySources {
 		t.Run(tt.name, func(t *testing.T) {
@@ -963,11 +962,11 @@ func TestIndex_VectorStorageSize_ActiveVsUnloaded(t *testing.T) {
 func requireUnloadedUsage(t *testing.T, ctx context.Context, index *Index, shardName, targetVector string, wantCount, wantDims int) int64 {
 	t.Helper()
 
-	scans, err := shardusage.CalculateUnloadedDimensionsUsageAll(ctx, index.logger, index.path(), shardName, map[string]int{targetVector: 0})
+	scans, err := shardusage.CalculateUnloadedDimensionsUsageAll(ctx, index.logger, index.path(), shardName, map[string]shardusage.ScanOpts{targetVector: {}})
 	require.NoError(t, err)
 	require.Contains(t, scans, targetVector)
-	assert.Equal(t, wantCount, scans[targetVector].Raw.Count)
-	assert.Equal(t, wantDims, scans[targetVector].Raw.Dimensions)
+	assert.Equal(t, wantCount, scans[targetVector].TotalCount())
+	assert.Equal(t, wantDims, scans[targetVector].SmallestDimensions())
 
 	lsmPath := shardPathLSM(index.path(), shardName)
 	directories, err := diskio.GetSubdirNames(lsmPath)

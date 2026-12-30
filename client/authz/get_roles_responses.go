@@ -58,6 +58,12 @@ func (o *GetRolesReader) ReadResponse(response runtime.ClientResponse, consumer 
 			return nil, err
 		}
 		return nil, result
+	case 422:
+		result := NewGetRolesUnprocessableEntity()
+		if err := result.readResponse(response, consumer, o.formats); err != nil {
+			return nil, err
+		}
+		return nil, result
 	case 500:
 		result := NewGetRolesInternalServerError()
 		if err := result.readResponse(response, consumer, o.formats); err != nil {
@@ -316,6 +322,74 @@ func (o *GetRolesForbidden) GetPayload() *models.ErrorResponse {
 }
 
 func (o *GetRolesForbidden) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	o.Payload = new(models.ErrorResponse)
+
+	// response payload
+	if err := consumer.Consume(response.Body(), o.Payload); err != nil && err != io.EOF {
+		return err
+	}
+
+	return nil
+}
+
+// NewGetRolesUnprocessableEntity creates a GetRolesUnprocessableEntity with default headers values
+func NewGetRolesUnprocessableEntity() *GetRolesUnprocessableEntity {
+	return &GetRolesUnprocessableEntity{}
+}
+
+/*
+GetRolesUnprocessableEntity describes a response with status code 422, with default header values.
+
+RBAC is disabled on this cluster.
+*/
+type GetRolesUnprocessableEntity struct {
+	Payload *models.ErrorResponse
+}
+
+// IsSuccess returns true when this get roles unprocessable entity response has a 2xx status code
+func (o *GetRolesUnprocessableEntity) IsSuccess() bool {
+	return false
+}
+
+// IsRedirect returns true when this get roles unprocessable entity response has a 3xx status code
+func (o *GetRolesUnprocessableEntity) IsRedirect() bool {
+	return false
+}
+
+// IsClientError returns true when this get roles unprocessable entity response has a 4xx status code
+func (o *GetRolesUnprocessableEntity) IsClientError() bool {
+	return true
+}
+
+// IsServerError returns true when this get roles unprocessable entity response has a 5xx status code
+func (o *GetRolesUnprocessableEntity) IsServerError() bool {
+	return false
+}
+
+// IsCode returns true when this get roles unprocessable entity response a status code equal to that given
+func (o *GetRolesUnprocessableEntity) IsCode(code int) bool {
+	return code == 422
+}
+
+// Code gets the status code for the get roles unprocessable entity response
+func (o *GetRolesUnprocessableEntity) Code() int {
+	return 422
+}
+
+func (o *GetRolesUnprocessableEntity) Error() string {
+	return fmt.Sprintf("[GET /authz/roles][%d] getRolesUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *GetRolesUnprocessableEntity) String() string {
+	return fmt.Sprintf("[GET /authz/roles][%d] getRolesUnprocessableEntity  %+v", 422, o.Payload)
+}
+
+func (o *GetRolesUnprocessableEntity) GetPayload() *models.ErrorResponse {
+	return o.Payload
+}
+
+func (o *GetRolesUnprocessableEntity) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
 
 	o.Payload = new(models.ErrorResponse)
 

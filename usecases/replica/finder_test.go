@@ -12,9 +12,12 @@
 package replica_test
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -25,6 +28,7 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -34,6 +38,9 @@ import (
 	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
 	"github.com/weaviate/weaviate/usecases/replica/hashtree"
 )
+
+// readTimeout is how long a Finder read keeps asking replicas that fail.
+const readTimeout = 20 * time.Second
 
 func genInputs(node, shard string, updateTime int64, ids []strfmt.UUID) ([]*storobj.Object, []types.RepairResponse) {
 	xs := make([]*storobj.Object, len(ids))
@@ -169,7 +176,7 @@ func TestFinderNodeObject(t *testing.T) {
 			finder := f.newFinder("A")
 			// Test that NodeObject works for each node
 			for _, n := range nodes {
-				f.RClient.EXPECT().FetchObject(anyVal, n, cls, shard, id, proj, adds, 9).Return(r, nil)
+				f.RClient.EXPECT().FetchObject(anyVal, n, cls, shard, id, proj, adds, 9, mock.Anything).Return(r, nil)
 				got, err := finder.NodeObject(ctx, n, shard, id, proj, adds)
 				assert.Nil(t, err)
 				assert.Equal(t, r.Object, got)
@@ -201,32 +208,36 @@ func TestFinderGetOneWithConsistencyLevelALL(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("AllButOne_%v", tc.variant), func(t *testing.T) {
-			var (
-				f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
-				finder    = f.newFinder("A")
-				digestIDs = []strfmt.UUID{id}
-				item      = replica.Replica{ID: id, Object: object(id, 3)}
-				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
-			)
-			// With ConsistencyLevelAll (level=3), all 3 workers try their initial nodes first:
-			// - Worker 0: FetchObject on nodes[0] (succeeds)
-			// - Worker 1: DigestObjects on nodes[1] (fails)
-			// - Worker 2: DigestObjects on nodes[2] (succeeds)
-			// After initial attempts, Worker 1 puts nodes[1] on the retry queue and retries it.
-			// Since nodes[1] keeps failing, Worker 1 will retry it multiple times with backoff.
-			// We get 2 successes but need 3, so the operation fails.
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0).Return(item, nil)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, errAny)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0).Return(digestR, nil)
-			// Worker 1 retries nodes[1] from the retry queue (may retry multiple times with backoff)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, errAny).Maybe()
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
+					finder    = f.newFinder("A")
+					digestIDs = []strfmt.UUID{id}
+					item      = replica.Replica{ID: id, Object: object(id, 3)}
+					digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
+				)
+				// With ConsistencyLevelAll (level=3), all 3 workers try their initial nodes first:
+				// - Worker 0: FetchObject on nodes[0] (succeeds)
+				// - Worker 1: DigestObjects on nodes[1] (fails)
+				// - Worker 2: DigestObjects on nodes[2] (succeeds)
+				// After initial attempts, Worker 1 puts nodes[1] on the retry queue and retries it.
+				// Since nodes[1] keeps failing, Worker 1 will retry it multiple times with backoff.
+				// We get 2 successes but need 3, so the operation fails.
+				f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0, mock.Anything).Return(item, nil)
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, errAny)
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
+				// Worker 1 retries nodes[1] from the retry queue (may retry multiple times with backoff)
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, errAny).Maybe()
 
-			got, err := finder.GetOne(ctx, types.ConsistencyLevelAll, shard, id, proj, adds)
+				start := time.Now()
+				got, err := finder.GetOne(ctx, types.ConsistencyLevelAll, shard, id, proj, adds)
+				assert.Equal(t, readTimeout, time.Since(start))
 
-			assert.ErrorIs(t, err, replicaerrors.ErrRead)
-			f.assertLogErrorContains(t, errAny.Error())
+				assert.ErrorIs(t, err, replicaerrors.ErrRead)
+				f.assertLogErrorContains(t, errAny.Error())
 
-			assert.Equal(t, nilObject, got)
+				assert.Equal(t, nilObject, got)
+			})
 		})
 
 		t.Run(fmt.Sprintf("Success_%v", tc.variant), func(t *testing.T) {
@@ -237,9 +248,9 @@ func TestFinderGetOneWithConsistencyLevelALL(t *testing.T) {
 				item      = replica.Replica{ID: id, Object: object(id, 3)}
 				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
 			)
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0).Return(item, nil)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, nil)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0).Return(digestR, nil)
+			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0, mock.Anything).Return(item, nil)
+			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
+			f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
 
 			got, err := finder.GetOne(ctx, types.ConsistencyLevelAll, shard, id, proj, adds)
 			assert.Nil(t, err)
@@ -253,9 +264,9 @@ func TestFinderGetOneWithConsistencyLevelALL(t *testing.T) {
 				digestIDs = []strfmt.UUID{id}
 				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 0}}
 			)
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0).Return(emptyItem, nil)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, nil)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0).Return(digestR, nil)
+			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0, mock.Anything).Return(emptyItem, nil)
+			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
+			f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
 
 			got, err := finder.GetOne(ctx, types.ConsistencyLevelAll, shard, id, proj, adds)
 			assert.Nil(t, err)
@@ -263,29 +274,34 @@ func TestFinderGetOneWithConsistencyLevelALL(t *testing.T) {
 		})
 
 		t.Run(fmt.Sprintf("ContextCancelledFastEnough_%v", tc.variant), func(t *testing.T) {
-			var (
-				f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
-				finder    = f.newFinderWithTimings("A", time.Millisecond*128, time.Second*10)
-				digestIDs = []strfmt.UUID{id}
-				item      = replica.Replica{ID: id, Object: object(id, 3)}
-				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
-				ticker    = time.NewTicker(time.Millisecond * 100)
-			)
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
+					finder    = f.newFinderWithTimings("A", time.Millisecond*128, time.Second*10)
+					digestIDs = []strfmt.UUID{id}
+					item      = replica.Replica{ID: id, Object: object(id, 3)}
+					digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
+					ticker    = time.NewTicker(time.Millisecond * 100)
+				)
 
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0).WaitUntil(ticker.C).Return(item, errAny)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).WaitUntil(ticker.C).Return(digestR, errAny)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0).WaitUntil(ticker.C).Return(digestR, errAny)
+				f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0, mock.Anything).WaitUntil(ticker.C).Return(item, errAny)
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).WaitUntil(ticker.C).Return(digestR, errAny)
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).WaitUntil(ticker.C).Return(digestR, errAny)
 
-			ctxTimeout, cancel := context.WithTimeout(ctx, time.Millisecond*500)
-			defer cancel()
-			before := time.Now()
-			got, err := finder.GetOne(ctxTimeout, types.ConsistencyLevelAll, shard, id, proj, adds)
-			if s := time.Since(before); s > time.Second {
-				assert.Failf(t, "GetOne took too long to return after context was cancelled", "took: %v", s)
-			}
-			assert.ErrorIs(t, err, replicaerrors.ErrRead)
-			assert.Equal(t, nilObject, got)
-			f.assertLogErrorContains(t, errAny.Error())
+				ctxTimeout, cancel := context.WithTimeout(ctx, time.Millisecond*500)
+				defer cancel()
+				before := time.Now()
+				got, err := finder.GetOne(ctxTimeout, types.ConsistencyLevelAll, shard, id, proj, adds)
+				if s := time.Since(before); s > time.Second {
+					assert.Failf(t, "GetOne took too long to return after context was cancelled", "took: %v", s)
+				}
+				assert.ErrorIs(t, err, replicaerrors.ErrRead)
+				assert.Equal(t, nilObject, got)
+				f.assertLogErrorContains(t, errAny.Error())
+
+				// Workers still waiting on the ticker finish during this sleep, before the bubble ends.
+				time.Sleep(time.Second)
+			})
 		})
 	}
 
@@ -334,26 +350,23 @@ func TestFinderGetOneWithConsistencyLevelQuorum(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("AllButOne_%v", tc.variant), func(t *testing.T) {
-			var (
-				f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
-				finder    = f.newFinder("A")
-				digestIDs = []strfmt.UUID{id}
-				item      = replica.Replica{ID: id, Object: object(id, 3)}
-				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
-			)
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0).Return(item, nil)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, errAny).Maybe()
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0).Return(digestR, errAny).Maybe()
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
+					finder    = f.newFinder("A")
+					digestIDs = []strfmt.UUID{id}
+					item      = replica.Replica{ID: id, Object: object(id, 3)}
+					digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
+				)
+				f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0, mock.Anything).Return(item, nil)
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, errAny).Maybe()
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, errAny).Maybe()
 
-			// Use a short deadline so the retry worker exits quickly instead of
-			// waiting the full 20s hardcoded in finder.GetOne. workerCtx inherits
-			// the deadline from ctx, so it also expires in ~500ms.
-			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-			defer cancel()
-			got, err := finder.GetOne(ctx, types.ConsistencyLevelQuorum, shard, id, proj, adds)
-			assert.ErrorIs(t, err, replicaerrors.ErrRead)
-			f.assertLogErrorContains(t, errAny.Error())
-			assert.Equal(t, nilObject, got)
+				got, err := finder.GetOne(ctx, types.ConsistencyLevelQuorum, shard, id, proj, adds)
+				assert.ErrorIs(t, err, replicaerrors.ErrRead)
+				f.assertLogErrorContains(t, errAny.Error())
+				assert.Equal(t, nilObject, got)
+			})
 		})
 
 		t.Run(fmt.Sprintf("Success_%v", tc.variant), func(t *testing.T) {
@@ -364,9 +377,9 @@ func TestFinderGetOneWithConsistencyLevelQuorum(t *testing.T) {
 				item      = replica.Replica{ID: id, Object: object(id, 3)}
 				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
 			)
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0).Return(item, nil)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, errAny)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0).Return(digestR, nil)
+			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0, mock.Anything).Return(item, nil)
+			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, errAny)
+			f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
 
 			got, err := finder.GetOne(ctx, types.ConsistencyLevelQuorum, shard, id, proj, adds)
 			assert.Nil(t, err)
@@ -385,8 +398,8 @@ func TestFinderGetOneWithConsistencyLevelQuorum(t *testing.T) {
 			// - Worker 0: FetchObject on nodes[0] (fullRead=true)
 			// - Worker 1: DigestObjects on nodes[1] (fullRead=false)
 			// nodes[2] is in retry queue but won't be called if quorum is reached
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0).Return(emptyItem, nil)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, nil)
+			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0, mock.Anything).Return(emptyItem, nil)
+			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
 
 			got, err := finder.GetOne(ctx, types.ConsistencyLevelQuorum, shard, id, proj, adds)
 			assert.Nil(t, err)
@@ -407,8 +420,8 @@ func TestFinderGetOneWithConsistencyLevelQuorum(t *testing.T) {
 			// - Worker 1: DigestObjects on nodes[1] (fullRead=false) - succeeds
 			// This test name suggests DigestObjects on nodes[0] and nodes[2] fail, but
 			// with Quorum, we only need 2 successes, and Worker 1 does DigestObjects on nodes[1]
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0).Return(item, nil)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, nil)
+			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0, mock.Anything).Return(item, nil)
+			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
 
 			got, err := finder.GetOne(ctx, types.ConsistencyLevelQuorum, shard, id, proj, adds)
 			assert.Nil(t, err)
@@ -417,58 +430,56 @@ func TestFinderGetOneWithConsistencyLevelQuorum(t *testing.T) {
 
 		// fails because only Node0 succeeds
 		t.Run(fmt.Sprintf("Fetch12Digest12Fail_%v", tc.variant), func(t *testing.T) {
-			var (
-				f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
-				finder    = f.newFinder("A")
-				digestIDs = []strfmt.UUID{id}
-				item      = replica.Replica{ID: id, Object: object(id, 3)}
-				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
-			)
-			// With ConsistencyLevelQuorum (level=2), only 2 workers run:
-			// - Worker 0: FetchObject on nodes[0] (fullRead=true) - succeeds
-			// - Worker 1: DigestObjects on nodes[1] (fullRead=false) - fails
-			// Worker 1 will retry from retry queue (nodes[2] is in retry queue), but it will also fail
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0).Return(item, nil)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, errAny).Maybe()
-			// Worker 1 retries from retry queue (nodes[2])
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0).Return(digestR, errAny).Maybe()
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
+					finder    = f.newFinder("A")
+					digestIDs = []strfmt.UUID{id}
+					item      = replica.Replica{ID: id, Object: object(id, 3)}
+					digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
+				)
+				// With ConsistencyLevelQuorum (level=2), only 2 workers run:
+				// - Worker 0: FetchObject on nodes[0] (fullRead=true) - succeeds
+				// - Worker 1: DigestObjects on nodes[1] (fullRead=false) - fails
+				// Worker 1 will retry from retry queue (nodes[2] is in retry queue), but it will also fail
+				f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0, mock.Anything).Return(item, nil)
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, errAny).Maybe()
+				// Worker 1 retries from retry queue (nodes[2])
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, errAny).Maybe()
 
-			// Short deadline so the retry worker exits quickly (same reasoning as AllButOne).
-			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-			defer cancel()
-			got, err := finder.GetOne(ctx, types.ConsistencyLevelQuorum, shard, id, proj, adds)
+				got, err := finder.GetOne(ctx, types.ConsistencyLevelQuorum, shard, id, proj, adds)
 
-			assert.ErrorIs(t, err, replicaerrors.ErrRead)
-			f.assertLogErrorContains(t, errAny.Error())
-			assert.Equal(t, nilObject, got)
+				assert.ErrorIs(t, err, replicaerrors.ErrRead)
+				f.assertLogErrorContains(t, errAny.Error())
+				assert.Equal(t, nilObject, got)
+			})
 		})
 
 		// fails because only Node1 succeeds
 		t.Run(fmt.Sprintf("Fetch02Digest02Fail_%v", tc.variant), func(t *testing.T) {
-			var (
-				f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
-				finder    = f.newFinder("A")
-				digestIDs = []strfmt.UUID{id}
-				item      = replica.Replica{ID: id, Object: object(id, 3)}
-				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
-			)
-			// With ConsistencyLevelQuorum (level=2), only 2 workers run:
-			// - Worker 0: FetchObject on nodes[0] (fullRead=true) - fails
-			// - Worker 1: DigestObjects on nodes[1] (fullRead=false) - succeeds
-			// Worker 0 will retry from retry queue (nodes[2] is in retry queue), but it will also fail
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0).Return(item, errAny).Maybe()
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, nil)
-			// Worker 0 retries from retry queue (nodes[2])
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[2], cls, shard, id, proj, adds, 0).Return(item, errAny).Maybe()
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
+					finder    = f.newFinder("A")
+					digestIDs = []strfmt.UUID{id}
+					item      = replica.Replica{ID: id, Object: object(id, 3)}
+					digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
+				)
+				// With ConsistencyLevelQuorum (level=2), only 2 workers run:
+				// - Worker 0: FetchObject on nodes[0] (fullRead=true) - fails
+				// - Worker 1: DigestObjects on nodes[1] (fullRead=false) - succeeds
+				// Worker 0 will retry from retry queue (nodes[2] is in retry queue), but it will also fail
+				f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0, mock.Anything).Return(item, errAny).Maybe()
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
+				// Worker 0 retries from retry queue (nodes[2])
+				f.RClient.EXPECT().FetchObject(anyVal, nodes[2], cls, shard, id, proj, adds, 0, mock.Anything).Return(item, errAny).Maybe()
 
-			// Short deadline so the retry worker exits quickly (same reasoning as AllButOne).
-			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-			defer cancel()
-			got, err := finder.GetOne(ctx, types.ConsistencyLevelQuorum, shard, id, proj, adds)
+				got, err := finder.GetOne(ctx, types.ConsistencyLevelQuorum, shard, id, proj, adds)
 
-			assert.ErrorIs(t, err, replicaerrors.ErrRead)
-			f.assertLogErrorContains(t, errAny.Error())
-			assert.Equal(t, nilObject, got)
+				assert.ErrorIs(t, err, replicaerrors.ErrRead)
+				f.assertLogErrorContains(t, errAny.Error())
+				assert.Equal(t, nilObject, got)
+			})
 		})
 	}
 
@@ -540,18 +551,20 @@ func TestFinderGetOneWithConsistencyLevelOne(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("None_%v", tc.variant), func(t *testing.T) {
-			var (
-				f      = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
-				finder = f.newFinder("A")
-			)
-			for _, n := range nodes {
-				f.RClient.EXPECT().FetchObject(anyVal, n, cls, shard, id, proj, adds, 0).Return(emptyItem, errAny)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					f      = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
+					finder = f.newFinder("A")
+				)
+				for _, n := range nodes {
+					f.RClient.EXPECT().FetchObject(anyVal, n, cls, shard, id, proj, adds, 0, mock.Anything).Return(emptyItem, errAny)
+				}
 
-			got, err := finder.GetOne(ctx, types.ConsistencyLevelOne, shard, id, proj, adds)
-			assert.ErrorIs(t, err, replicaerrors.ErrRead)
-			f.assertLogErrorContains(t, errAny.Error())
-			assert.Equal(t, nilObject, got)
+				got, err := finder.GetOne(ctx, types.ConsistencyLevelOne, shard, id, proj, adds)
+				assert.ErrorIs(t, err, replicaerrors.ErrRead)
+				f.assertLogErrorContains(t, errAny.Error())
+				assert.Equal(t, nilObject, got)
+			})
 		})
 
 		t.Run(fmt.Sprintf("Success_%v", tc.variant), func(t *testing.T) {
@@ -560,7 +573,7 @@ func TestFinderGetOneWithConsistencyLevelOne(t *testing.T) {
 				finder = f.newFinder(nodes[2])
 				item   = replica.Replica{ID: id, Object: object(id, 3)}
 			)
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[2], cls, shard, id, proj, adds, 0).Return(item, nil)
+			f.RClient.EXPECT().FetchObject(anyVal, nodes[2], cls, shard, id, proj, adds, 0, mock.Anything).Return(item, nil)
 			got, err := finder.GetOne(ctx, types.ConsistencyLevelOne, shard, id, proj, adds)
 			assert.Nil(t, err)
 			assert.Equal(t, item.Object, got)
@@ -571,7 +584,7 @@ func TestFinderGetOneWithConsistencyLevelOne(t *testing.T) {
 				f      = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
 				finder = f.newFinder("A")
 			)
-			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0).Return(emptyItem, nil)
+			f.RClient.EXPECT().FetchObject(anyVal, nodes[0], cls, shard, id, proj, adds, 0, mock.Anything).Return(emptyItem, nil)
 
 			got, err := finder.GetOne(ctx, types.ConsistencyLevelOne, shard, id, proj, adds)
 			assert.Nil(t, err)
@@ -600,20 +613,24 @@ func TestFinderExistsWithConsistencyLevelALL(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("None_%v", tc.variant), func(t *testing.T) {
-			var (
-				f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
-				finder    = f.newFinder("A")
-				digestIDs = []strfmt.UUID{id}
-				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
-			)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[0], cls, shard, digestIDs, 0).Return(digestR, nil)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).Return(nilReply, errAny)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0).Return(digestR, nil)
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
+					finder    = f.newFinder("A")
+					digestIDs = []strfmt.UUID{id}
+					digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
+				)
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[0], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(nilReply, errAny)
+				f.RClient.EXPECT().DigestObjects(anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
 
-			got, err := finder.Exists(ctx, types.ConsistencyLevelAll, shard, id)
-			assert.ErrorIs(t, err, replicaerrors.ErrRead)
-			f.assertLogErrorContains(t, errAny.Error())
-			assert.Equal(t, false, got)
+				start := time.Now()
+				got, err := finder.Exists(ctx, types.ConsistencyLevelAll, shard, id)
+				assert.Equal(t, readTimeout, time.Since(start))
+				assert.ErrorIs(t, err, replicaerrors.ErrRead)
+				f.assertLogErrorContains(t, errAny.Error())
+				assert.Equal(t, false, got)
+			})
 		})
 
 		t.Run(fmt.Sprintf("Success_%v", tc.variant), func(t *testing.T) {
@@ -623,9 +640,9 @@ func TestFinderExistsWithConsistencyLevelALL(t *testing.T) {
 				digestIDs = []strfmt.UUID{id}
 				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
 			)
-			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shard, digestIDs, 0).Return(digestR, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, digestIDs, 0).Return(digestR, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
 
 			got, err := finder.Exists(ctx, types.ConsistencyLevelAll, shard, id)
 			assert.Nil(t, err)
@@ -639,9 +656,9 @@ func TestFinderExistsWithConsistencyLevelALL(t *testing.T) {
 				digestIDs = []strfmt.UUID{id}
 				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 0, Deleted: true}}
 			)
-			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shard, digestIDs, 0).Return(digestR, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, digestIDs, 0).Return(digestR, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
 
 			got, err := finder.Exists(ctx, types.ConsistencyLevelAll, shard, id)
 			assert.Nil(t, err)
@@ -670,20 +687,22 @@ func TestFinderExistsWithConsistencyLevelQuorum(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("AllButOne_%v", tc.variant), func(t *testing.T) {
-			var (
-				f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
-				finder    = f.newFinder("A")
-				digestIDs = []strfmt.UUID{id}
-				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
-			)
-			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shard, digestIDs, 0).Return(digestR, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, digestIDs, 0).Return(nilReply, errAny)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, digestIDs, 0).Return(digestR, errAny)
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					f         = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
+					finder    = f.newFinder("A")
+					digestIDs = []strfmt.UUID{id}
+					digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
+				)
+				f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
+				f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(nilReply, errAny)
+				f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, errAny)
 
-			got, err := finder.Exists(ctx, types.ConsistencyLevelQuorum, shard, id)
-			assert.ErrorIs(t, err, replicaerrors.ErrRead)
-			f.assertLogErrorContains(t, errAny.Error())
-			assert.Equal(t, false, got)
+				got, err := finder.Exists(ctx, types.ConsistencyLevelQuorum, shard, id)
+				assert.ErrorIs(t, err, replicaerrors.ErrRead)
+				f.assertLogErrorContains(t, errAny.Error())
+				assert.Equal(t, false, got)
+			})
 		})
 
 		t.Run(fmt.Sprintf("Success_%v", tc.variant), func(t *testing.T) {
@@ -693,11 +712,11 @@ func TestFinderExistsWithConsistencyLevelQuorum(t *testing.T) {
 				digestIDs = []strfmt.UUID{id}
 				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
 			)
-			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shard, digestIDs, 0).Return(digestR, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
 			// Note: With ConsistencyLevelQuorum (level=2), only 2 workers run.
 			// If both nodes[0] and nodes[1] succeed, quorum is reached and nodes[2] is not called.
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, digestIDs, 0).Return(digestR, errAny).Maybe()
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, errAny).Maybe()
 
 			got, err := finder.Exists(ctx, types.ConsistencyLevelQuorum, shard, id)
 			assert.Nil(t, err)
@@ -711,11 +730,11 @@ func TestFinderExistsWithConsistencyLevelQuorum(t *testing.T) {
 				digestIDs = []strfmt.UUID{id}
 				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 0, Deleted: true}}
 			)
-			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shard, digestIDs, 0).Return(digestR, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
 			// Note: With ConsistencyLevelQuorum (level=2), only 2 workers run.
 			// If both nodes[0] and nodes[1] succeed, quorum is reached and nodes[2] is not called.
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, digestIDs, 0).Return(digestR, errAny).Maybe()
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, errAny).Maybe()
 
 			got, err := finder.Exists(ctx, types.ConsistencyLevelQuorum, shard, id)
 			assert.Nil(t, err)
@@ -749,8 +768,8 @@ func TestFinderExistsWithConsistencyLevelOne(t *testing.T) {
 				digestIDs = []strfmt.UUID{id}
 				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 3}}
 			)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[0], cls, shard, digestIDs, 0).Return(digestR, errAny)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0).Return(digestR, nil)
+			f.RClient.EXPECT().DigestObjects(anyVal, nodes[0], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, errAny)
+			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
 
 			got, err := finder.Exists(ctx, types.ConsistencyLevelOne, shard, id)
 			assert.Nil(t, err)
@@ -764,7 +783,7 @@ func TestFinderExistsWithConsistencyLevelOne(t *testing.T) {
 				digestIDs = []strfmt.UUID{id}
 				digestR   = []types.RepairResponse{{ID: id.String(), UpdateTime: 0, Deleted: true}}
 			)
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[0], cls, shard, digestIDs, 0).Return(digestR, nil)
+			f.RClient.EXPECT().DigestObjects(anyVal, nodes[0], cls, shard, digestIDs, 0, mock.Anything).Return(digestR, nil)
 
 			got, err := finder.Exists(ctx, types.ConsistencyLevelOne, shard, id)
 			assert.Nil(t, err)
@@ -792,20 +811,24 @@ func TestFinderCheckConsistencyALL(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("ExceptOne_%v", tc.variant), func(t *testing.T) {
-			var (
-				shard       = shards[0]
-				f           = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
-				finder      = f.newFinder("A")
-				xs, digestR = genInputs("A", shard, 1, ids)
-			)
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, ids, 0).Return(digestR, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, ids, 0).Return(digestR, errAny)
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					shard       = shards[0]
+					f           = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
+					finder      = f.newFinder("A")
+					xs, digestR = genInputs("A", shard, 1, ids)
+				)
+				f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, ids, 0, mock.Anything).Return(digestR, nil)
+				f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, ids, 0, mock.Anything).Return(digestR, errAny)
 
-			err := finder.CheckConsistency(ctx, types.ConsistencyLevelAll, xs)
-			want := setObjectsConsistency(xs, false)
-			assert.ErrorIs(t, err, replicaerrors.ErrRead)
-			assert.ElementsMatch(t, want, xs)
-			f.assertLogErrorContains(t, replicaerrors.ErrRead.Error())
+				start := time.Now()
+				err := finder.CheckConsistency(ctx, types.ConsistencyLevelAll, xs)
+				assert.Equal(t, readTimeout, time.Since(start))
+				want := setObjectsConsistency(xs, false)
+				assert.ErrorIs(t, err, replicaerrors.ErrRead)
+				assert.ElementsMatch(t, want, xs)
+				f.assertLogErrorContains(t, replicaerrors.ErrRead.Error())
+			})
 		})
 
 		t.Run(fmt.Sprintf("OneShard_%v", tc.variant), func(t *testing.T) {
@@ -815,8 +838,8 @@ func TestFinderCheckConsistencyALL(t *testing.T) {
 				finder      = f.newFinder("A")
 				xs, digestR = genInputs("A", shard, 2, ids)
 			)
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, ids, 0).Return(digestR, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, ids, 0).Return(digestR, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, ids, 0, mock.Anything).Return(digestR, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, ids, 0, mock.Anything).Return(digestR, nil)
 
 			want := setObjectsConsistency(xs, true)
 			err := finder.CheckConsistency(ctx, types.ConsistencyLevelAll, xs)
@@ -839,13 +862,13 @@ func TestFinderCheckConsistencyALL(t *testing.T) {
 				xs = append(xs, xs2[i])
 			}
 			// first shard
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shards[0], idSet1, 0).Return(digestR1, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[0], idSet1, 0).Return(digestR1, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shards[0], idSet1, 0, mock.Anything).Return(digestR1, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[0], idSet1, 0, mock.Anything).Return(digestR1, nil)
 
 			// second shard
 			f.AddShard(shards[1], nodes)
-			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shards[1], idSet2, 0).Return(digestR2, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[1], idSet2, 0).Return(digestR2, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shards[1], idSet2, 0, mock.Anything).Return(digestR2, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[1], idSet2, 0, mock.Anything).Return(digestR2, nil)
 
 			want := setObjectsConsistency(xs, true)
 			err := finder.CheckConsistency(ctx, types.ConsistencyLevelAll, xs)
@@ -871,18 +894,18 @@ func TestFinderCheckConsistencyALL(t *testing.T) {
 				xs = append(xs, xs3[i])
 			}
 			// first shard
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shards[0], ids1, 0).Return(digestR1, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[0], ids1, 0).Return(digestR1, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shards[0], ids1, 0, mock.Anything).Return(digestR1, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[0], ids1, 0, mock.Anything).Return(digestR1, nil)
 
 			// second shard
 			f.AddShard(shards[1], nodes)
-			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shards[1], ids2, 0).Return(digestR2, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[1], ids2, 0).Return(digestR2, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shards[1], ids2, 0, mock.Anything).Return(digestR2, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[1], ids2, 0, mock.Anything).Return(digestR2, nil)
 
 			// third shard
 			f.AddShard(shards[2], nodes)
-			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shards[2], ids3, 0).Return(digestR3, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shards[2], ids3, 0).Return(digestR3, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shards[2], ids3, 0, mock.Anything).Return(digestR3, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shards[2], ids3, 0, mock.Anything).Return(digestR3, nil)
 
 			want := setObjectsConsistency(xs, true)
 			err := finder.CheckConsistency(ctx, types.ConsistencyLevelAll, xs)
@@ -908,18 +931,18 @@ func TestFinderCheckConsistencyALL(t *testing.T) {
 				xs = append(xs, xs3[i])
 			}
 			// first shard
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shards[0], ids1, 0).Return(digestR1, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[0], ids1, 0).Return(digestR1, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shards[0], ids1, 0, mock.Anything).Return(digestR1, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[0], ids1, 0, mock.Anything).Return(digestR1, nil)
 
 			// second shard
 			f.AddShard(shards[1], nodes)
-			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shards[1], ids2, 0).Return(digestR2, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[1], ids2, 0).Return(digestR2, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[0], cls, shards[1], ids2, 0, mock.Anything).Return(digestR2, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[1], ids2, 0, mock.Anything).Return(digestR2, nil)
 
 			// third shard
 			f.AddShard(shards[2], nodes)
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shards[2], ids3, 0).Return(digestR3, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[2], ids3, 0).Return(digestR3, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shards[2], ids3, 0, mock.Anything).Return(digestR3, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shards[2], ids3, 0, mock.Anything).Return(digestR3, nil)
 
 			want := setObjectsConsistency(xs, true)
 			err := finder.CheckConsistency(ctx, types.ConsistencyLevelAll, xs)
@@ -978,28 +1001,30 @@ func TestFinderCheckConsistencyQuorum(t *testing.T) {
 		})
 
 		t.Run(fmt.Sprintf("None_%v", tc.variant), func(t *testing.T) {
-			var (
-				f      = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
-				finder = f.newFinder("A")
-				xs     = []*storobj.Object{
-					objectEx(ids[0], 1, shard, "A"),
-					objectEx(ids[1], 2, shard, "A"),
-					objectEx(ids[2], 3, shard, "A"),
-				}
-				digestR = []types.RepairResponse{
-					{ID: ids[0].String(), UpdateTime: 1},
-					{ID: ids[1].String(), UpdateTime: 2},
-					{ID: ids[2].String(), UpdateTime: 3},
-				}
-			)
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, ids, 0).Return(digestR, errAny)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, ids, 0).Return(digestR, errAny)
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					f      = newFakeFactory(t, "C1", shard, nodes, tc.isMultiTenant)
+					finder = f.newFinder("A")
+					xs     = []*storobj.Object{
+						objectEx(ids[0], 1, shard, "A"),
+						objectEx(ids[1], 2, shard, "A"),
+						objectEx(ids[2], 3, shard, "A"),
+					}
+					digestR = []types.RepairResponse{
+						{ID: ids[0].String(), UpdateTime: 1},
+						{ID: ids[1].String(), UpdateTime: 2},
+						{ID: ids[2].String(), UpdateTime: 3},
+					}
+				)
+				f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, ids, 0, mock.Anything).Return(digestR, errAny)
+				f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, ids, 0, mock.Anything).Return(digestR, errAny)
 
-			err := finder.CheckConsistency(ctx, types.ConsistencyLevelAll, xs)
-			want := setObjectsConsistency(xs, false)
-			assert.ErrorIs(t, err, replicaerrors.ErrRead)
-			assert.ElementsMatch(t, want, xs)
-			f.assertLogErrorContains(t, replicaerrors.ErrRead.Error())
+				err := finder.CheckConsistency(ctx, types.ConsistencyLevelAll, xs)
+				want := setObjectsConsistency(xs, false)
+				assert.ErrorIs(t, err, replicaerrors.ErrRead)
+				assert.ElementsMatch(t, want, xs)
+				f.assertLogErrorContains(t, replicaerrors.ErrRead.Error())
+			})
 		})
 
 		t.Run(fmt.Sprintf("Success_%v", tc.variant), func(t *testing.T) {
@@ -1022,7 +1047,7 @@ func TestFinderCheckConsistencyQuorum(t *testing.T) {
 			// - Worker 0: fullRead on nodes[0] (objects belong to "A" which is nodes[0]) - succeeds immediately
 			// - Worker 1: DigestObjects on nodes[1] - succeeds
 			// With 2 successes, quorum is reached, so nodes[2] is never called
-			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, ids, 0).Return(digestR, nil)
+			f.RClient.EXPECT().DigestObjects(anyVal, nodes[1], cls, shard, ids, 0, mock.Anything).Return(digestR, nil)
 
 			err := finder.CheckConsistency(ctx, types.ConsistencyLevelQuorum, xs)
 			assert.Nil(t, err)
@@ -1067,13 +1092,13 @@ func TestFinderCheckConsistencyRepairPreservesOriginalObject(t *testing.T) {
 			)
 
 			// B and C both have the newer version in their digests
-			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, ids, 0).Return(digestNewer, nil)
-			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, ids, 0).Return(digestNewer, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[1], cls, shard, ids, 0, mock.Anything).Return(digestNewer, nil)
+			f.RClient.On("DigestObjects", anyVal, nodes[2], cls, shard, ids, 0, mock.Anything).Return(digestNewer, nil)
 
 			// repair fetches the full newer object from whichever replica is selected
 			// (routing order may differ between single-tenant and multi-tenant)
-			f.RClient.On("FetchObjects", anyVal, nodes[1], cls, shard, ids).Return([]replica.Replica{newerRepl}, nil).Maybe()
-			f.RClient.On("FetchObjects", anyVal, nodes[2], cls, shard, ids).Return([]replica.Replica{newerRepl}, nil).Maybe()
+			f.RClient.On("FetchObjects", anyVal, nodes[1], cls, shard, ids, mock.Anything).Return([]replica.Replica{newerRepl}, nil).Maybe()
+			f.RClient.On("FetchObjects", anyVal, nodes[2], cls, shard, ids, mock.Anything).Return([]replica.Replica{newerRepl}, nil).Maybe()
 
 			// repair writes the newer object back to the stale local node (A)
 			f.RClient.On("OverwriteObjects", anyVal, nodes[0], cls, shard, anyVal).Return(overwriteR, nil).Maybe()
@@ -1147,14 +1172,15 @@ func TestAsyncReplicationResolutionIsLocalOnly(t *testing.T) {
 		Return(types.ReadRoutingPlan{}, nil)
 
 	finder := replica.NewFinder(class, mr, clusterMocks.NewMockNodeSelector(local), local,
-		replica.NewMockRClient(t), metrics, logger, func() string { return "" })
+		replica.NewMockRClient(t),
+		nil, metrics, logger, func() string { return "" })
 
 	sites := map[string]func(){
 		"PrefilterShardRoots": func() {
 			finder.PrefilterShardRoots(ctx, map[string]hashtree.Digest{shard: {}})
 		},
 		"CollectShardDifferences": func() {
-			finder.CollectShardDifferences(ctx, shard, nil, time.Second, nil)
+			finder.CollectShardDifferences(ctx, shard, nil, time.Second)
 		},
 		"BroadcastDeleteAsyncCheckpoint": func() {
 			finder.BroadcastDeleteAsyncCheckpoint(ctx, []string{shard})
@@ -1173,6 +1199,8 @@ func TestFinderCountObjects(t *testing.T) {
 		cls   = "C1"
 		shard = "SH1"
 		nodes = []string{"A", "B", "C"}
+		// text only, as a peer's error arrives
+		corrupt = errors.New("gRPC CountObjects: Bucket::Count(): " + lsmkv.ErrCorruptIndex.Error())
 	)
 
 	for _, tt := range []struct {
@@ -1180,6 +1208,7 @@ func TestFinderCountObjects(t *testing.T) {
 		cl       types.ConsistencyLevel
 		counts   map[string]int
 		errNodes []string
+		nodeErr  error         // what errNodes answer; nil for errAny
 		timeout  time.Duration // caller deadline; zero for none
 		want     int
 		wantErr  string // substring the call must fail with; empty if it must succeed
@@ -1216,6 +1245,23 @@ func TestFinderCountObjects(t *testing.T) {
 			timeout:  100 * time.Millisecond,
 			wantErr:  "no nodes reported object count",
 		},
+		{
+			name:     "ALL drops a replica over a corrupt segment without retrying it",
+			cl:       types.ConsistencyLevelAll,
+			errNodes: []string{"B"},
+			nodeErr:  corrupt,
+			counts:   map[string]int{"A": 92, "C": 92},
+			want:     92,
+			timeout:  time.Second,
+		},
+		{
+			name:     "every replica over a corrupt segment names the cause",
+			cl:       types.ConsistencyLevelAll,
+			errNodes: nodes,
+			nodeErr:  corrupt,
+			timeout:  time.Second,
+			wantErr:  "corrupt segment index",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeFactory(t, cls, shard, nodes, false)
@@ -1226,7 +1272,7 @@ func TestFinderCountObjects(t *testing.T) {
 			// Maybe: which replicas the retry queue reaches before the deadline
 			// is timing-dependent; the counts above carry the fan-out assertions.
 			for _, node := range tt.errNodes {
-				f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(0, errAny).Maybe()
+				f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(0, cmp.Or(tt.nodeErr, errAny)).Maybe()
 			}
 
 			collectionPlan, err := f.newRouter("A").BuildReadRoutingPlan(types.RoutingPlanBuildOptions{
@@ -1246,6 +1292,9 @@ func TestFinderCountObjects(t *testing.T) {
 			}
 
 			got, err := finder.CountObjects(ctx, plan)
+			if tt.nodeErr != nil {
+				require.NoError(t, ctx.Err(), "retried until the caller's deadline")
+			}
 
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)

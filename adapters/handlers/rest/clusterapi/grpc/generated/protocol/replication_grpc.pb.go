@@ -8,6 +8,7 @@ package protocol
 
 import (
 	context "context"
+
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
@@ -30,7 +31,6 @@ const (
 	ReplicationService_FetchObject_FullMethodName               = "/clusterapi.ReplicationService/FetchObject"
 	ReplicationService_FetchObjects_FullMethodName              = "/clusterapi.ReplicationService/FetchObjects"
 	ReplicationService_DigestObjects_FullMethodName             = "/clusterapi.ReplicationService/DigestObjects"
-	ReplicationService_DigestObjectsInRange_FullMethodName      = "/clusterapi.ReplicationService/DigestObjectsInRange"
 	ReplicationService_CompareDigests_FullMethodName            = "/clusterapi.ReplicationService/CompareDigests"
 	ReplicationService_OverwriteObjects_FullMethodName          = "/clusterapi.ReplicationService/OverwriteObjects"
 	ReplicationService_FindUUIDs_FullMethodName                 = "/clusterapi.ReplicationService/FindUUIDs"
@@ -63,7 +63,6 @@ type ReplicationServiceClient interface {
 	FetchObject(ctx context.Context, in *FetchObjectRequest, opts ...grpc.CallOption) (*FetchObjectResponse, error)
 	FetchObjects(ctx context.Context, in *FetchObjectsRequest, opts ...grpc.CallOption) (*FetchObjectsResponse, error)
 	DigestObjects(ctx context.Context, in *DigestObjectsRequest, opts ...grpc.CallOption) (*DigestObjectsResponse, error)
-	DigestObjectsInRange(ctx context.Context, in *DigestObjectsInRangeRequest, opts ...grpc.CallOption) (*DigestObjectsInRangeResponse, error)
 	CompareDigests(ctx context.Context, in *CompareDigestsRequest, opts ...grpc.CallOption) (*CompareDigestsResponse, error)
 	OverwriteObjects(ctx context.Context, in *OverwriteObjectsRequest, opts ...grpc.CallOption) (*OverwriteObjectsResponse, error)
 	FindUUIDs(ctx context.Context, in *FindUUIDsRequest, opts ...grpc.CallOption) (*FindUUIDsResponse, error)
@@ -195,16 +194,6 @@ func (c *replicationServiceClient) DigestObjects(ctx context.Context, in *Digest
 	return out, nil
 }
 
-func (c *replicationServiceClient) DigestObjectsInRange(ctx context.Context, in *DigestObjectsInRangeRequest, opts ...grpc.CallOption) (*DigestObjectsInRangeResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(DigestObjectsInRangeResponse)
-	err := c.cc.Invoke(ctx, ReplicationService_DigestObjectsInRange_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *replicationServiceClient) CompareDigests(ctx context.Context, in *CompareDigestsRequest, opts ...grpc.CallOption) (*CompareDigestsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CompareDigestsResponse)
@@ -325,7 +314,6 @@ type ReplicationServiceServer interface {
 	FetchObject(context.Context, *FetchObjectRequest) (*FetchObjectResponse, error)
 	FetchObjects(context.Context, *FetchObjectsRequest) (*FetchObjectsResponse, error)
 	DigestObjects(context.Context, *DigestObjectsRequest) (*DigestObjectsResponse, error)
-	DigestObjectsInRange(context.Context, *DigestObjectsInRangeRequest) (*DigestObjectsInRangeResponse, error)
 	CompareDigests(context.Context, *CompareDigestsRequest) (*CompareDigestsResponse, error)
 	OverwriteObjects(context.Context, *OverwriteObjectsRequest) (*OverwriteObjectsResponse, error)
 	FindUUIDs(context.Context, *FindUUIDsRequest) (*FindUUIDsResponse, error)
@@ -349,66 +337,83 @@ type UnimplementedReplicationServiceServer struct{}
 func (UnimplementedReplicationServiceServer) PutObject(context.Context, *PutObjectRequest) (*PutObjectResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method PutObject not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) PutObjects(context.Context, *PutObjectsRequest) (*PutObjectsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method PutObjects not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) MergeObject(context.Context, *MergeObjectRequest) (*MergeObjectResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method MergeObject not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) DeleteObject(context.Context, *DeleteObjectRequest) (*DeleteObjectResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteObject not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) DeleteObjects(context.Context, *DeleteObjectsRequest) (*DeleteObjectsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteObjects not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) AddReferences(context.Context, *AddReferencesRequest) (*AddReferencesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method AddReferences not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) Commit(context.Context, *CommitRequest) (*CommitResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Commit not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) Abort(context.Context, *AbortRequest) (*AbortResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Abort not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) FetchObject(context.Context, *FetchObjectRequest) (*FetchObjectResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method FetchObject not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) FetchObjects(context.Context, *FetchObjectsRequest) (*FetchObjectsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method FetchObjects not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) DigestObjects(context.Context, *DigestObjectsRequest) (*DigestObjectsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DigestObjects not implemented")
 }
-func (UnimplementedReplicationServiceServer) DigestObjectsInRange(context.Context, *DigestObjectsInRangeRequest) (*DigestObjectsInRangeResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method DigestObjectsInRange not implemented")
-}
+
 func (UnimplementedReplicationServiceServer) CompareDigests(context.Context, *CompareDigestsRequest) (*CompareDigestsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CompareDigests not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) OverwriteObjects(context.Context, *OverwriteObjectsRequest) (*OverwriteObjectsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method OverwriteObjects not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) FindUUIDs(context.Context, *FindUUIDsRequest) (*FindUUIDsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method FindUUIDs not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) HashTreeLevel(context.Context, *HashTreeLevelRequest) (*HashTreeLevelResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method HashTreeLevel not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) CompareHashTreeRoots(context.Context, *CompareHashTreeRootsRequest) (*CompareHashTreeRootsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CompareHashTreeRoots not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) CompareHashTreeRootsMulti(context.Context, *CompareHashTreeRootsMultiRequest) (*CompareHashTreeRootsMultiResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CompareHashTreeRootsMulti not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) CountObjects(context.Context, *CountObjectsRequest) (*CountObjectsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CountObjects not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) CreateAsyncCheckpoint(context.Context, *CreateAsyncCheckpointRequest) (*CreateAsyncCheckpointResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateAsyncCheckpoint not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) DeleteAsyncCheckpoint(context.Context, *DeleteAsyncCheckpointRequest) (*DeleteAsyncCheckpointResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteAsyncCheckpoint not implemented")
 }
+
 func (UnimplementedReplicationServiceServer) GetAsyncCheckpointStatus(context.Context, *GetAsyncCheckpointStatusRequest) (*GetAsyncCheckpointStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetAsyncCheckpointStatus not implemented")
 }
@@ -626,24 +631,6 @@ func _ReplicationService_DigestObjects_Handler(srv interface{}, ctx context.Cont
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ReplicationServiceServer).DigestObjects(ctx, req.(*DigestObjectsRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _ReplicationService_DigestObjectsInRange_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(DigestObjectsInRangeRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ReplicationServiceServer).DigestObjectsInRange(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ReplicationService_DigestObjectsInRange_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ReplicationServiceServer).DigestObjectsInRange(ctx, req.(*DigestObjectsInRangeRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -878,10 +865,6 @@ var ReplicationService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DigestObjects",
 			Handler:    _ReplicationService_DigestObjects_Handler,
-		},
-		{
-			MethodName: "DigestObjectsInRange",
-			Handler:    _ReplicationService_DigestObjectsInRange_Handler,
 		},
 		{
 			MethodName: "CompareDigests",

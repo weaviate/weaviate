@@ -58,6 +58,12 @@ func (o *ObjectsClassHeadReader) ReadResponse(response runtime.ClientResponse, c
 			return nil, err
 		}
 		return nil, result
+	case 410:
+		result := NewObjectsClassHeadGone()
+		if err := result.readResponse(response, consumer, o.formats); err != nil {
+			return nil, err
+		}
+		return nil, result
 	case 422:
 		result := NewObjectsClassHeadUnprocessableEntity()
 		if err := result.readResponse(response, consumer, o.formats); err != nil {
@@ -307,6 +313,74 @@ func (o *ObjectsClassHeadNotFound) String() string {
 }
 
 func (o *ObjectsClassHeadNotFound) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	return nil
+}
+
+// NewObjectsClassHeadGone creates a ObjectsClassHeadGone with default headers values
+func NewObjectsClassHeadGone() *ObjectsClassHeadGone {
+	return &ObjectsClassHeadGone{}
+}
+
+/*
+ObjectsClassHeadGone describes a response with status code 410, with default header values.
+
+Endpoint not available in the current cluster configuration.
+*/
+type ObjectsClassHeadGone struct {
+	Payload *models.ErrorResponse
+}
+
+// IsSuccess returns true when this objects class head gone response has a 2xx status code
+func (o *ObjectsClassHeadGone) IsSuccess() bool {
+	return false
+}
+
+// IsRedirect returns true when this objects class head gone response has a 3xx status code
+func (o *ObjectsClassHeadGone) IsRedirect() bool {
+	return false
+}
+
+// IsClientError returns true when this objects class head gone response has a 4xx status code
+func (o *ObjectsClassHeadGone) IsClientError() bool {
+	return true
+}
+
+// IsServerError returns true when this objects class head gone response has a 5xx status code
+func (o *ObjectsClassHeadGone) IsServerError() bool {
+	return false
+}
+
+// IsCode returns true when this objects class head gone response a status code equal to that given
+func (o *ObjectsClassHeadGone) IsCode(code int) bool {
+	return code == 410
+}
+
+// Code gets the status code for the objects class head gone response
+func (o *ObjectsClassHeadGone) Code() int {
+	return 410
+}
+
+func (o *ObjectsClassHeadGone) Error() string {
+	return fmt.Sprintf("[HEAD /objects/{className}/{id}][%d] objectsClassHeadGone  %+v", 410, o.Payload)
+}
+
+func (o *ObjectsClassHeadGone) String() string {
+	return fmt.Sprintf("[HEAD /objects/{className}/{id}][%d] objectsClassHeadGone  %+v", 410, o.Payload)
+}
+
+func (o *ObjectsClassHeadGone) GetPayload() *models.ErrorResponse {
+	return o.Payload
+}
+
+func (o *ObjectsClassHeadGone) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	o.Payload = new(models.ErrorResponse)
+
+	// response payload
+	if err := consumer.Consume(response.Body(), o.Payload); err != nil && err != io.EOF {
+		return err
+	}
 
 	return nil
 }

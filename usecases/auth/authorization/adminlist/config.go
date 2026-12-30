@@ -11,7 +11,10 @@
 
 package adminlist
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Config makes every subject on the list an admin, whereas everyone else
 // has no rights whatsoever
@@ -21,6 +24,25 @@ type Config struct {
 	ReadOnlyUsers  []string `json:"read_only_users" yaml:"read_only_users"`
 	Groups         []string `json:"groups" yaml:"groups"`
 	ReadOnlyGroups []string `json:"read_only_groups" yaml:"read_only_groups"`
+}
+
+// DropBlankEntries drops blank entries, e.g. from a trailing comma, from all four
+// lists, so an empty username or group claim matches none of them.
+func (c *Config) DropBlankEntries() {
+	for _, entries := range []*[]string{&c.Users, &c.ReadOnlyUsers, &c.Groups, &c.ReadOnlyGroups} {
+		*entries = nonBlank(*entries)
+	}
+}
+
+// nonBlank returns a new slice, because New shares the lists with its caller.
+func nonBlank(entries []string) []string {
+	var kept []string
+	for _, entry := range entries {
+		if strings.TrimSpace(entry) != "" {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
 }
 
 // Validate admin list config for viability, can be called from the central

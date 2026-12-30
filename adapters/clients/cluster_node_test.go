@@ -23,6 +23,8 @@ import (
 
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/verbosity"
+	"github.com/weaviate/weaviate/usecases/replica"
 )
 
 func TestRemoteNode_GetRebalanceDraft(t *testing.T) {
@@ -92,4 +94,20 @@ func TestRemoteNode_GetRebalanceDraft(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// TestRemoteNodeStatusCarriesTheSchemaVersion checks a node status request
+// puts the asking node's class version on the wire.
+func TestRemoteNodeStatusCarriesTheSchemaVersion(t *testing.T) {
+	var got string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query().Get(replica.SchemaVersionKey)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer ts.Close()
+
+	_, err := NewRemoteNode(ts.Client()).GetNodeStatus(t.Context(), ts.URL[7:], "C1", "", verbosity.OutputVerbose, 7)
+
+	require.NoError(t, err)
+	require.Equal(t, "7", got)
 }

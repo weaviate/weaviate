@@ -1,0 +1,59 @@
+name: Docker Hub login through OIDC (with retry)
+description: >-
+  Log in to Docker Hub through an organization OIDC connection instead of a
+  stored token, retrying through transient flakes. The calling job needs the
+  `id-token: write` permission.
+inputs:
+  namespace:
+    description: Docker Hub organization namespace that owns the OIDC connection
+    required: true
+  connection-id:
+    description: Docker Hub OIDC connection ID
+    required: true
+  expire-in:
+    description: >-
+      Docker Hub token lifetime in seconds, 300 to 21600. It must outlast the
+      job's last registry call: once it expires, pushes and pulls fail instead
+      of falling back to anonymous access.
+    required: false
+    default: "3600"
+runs:
+  using: composite
+  # login-action retries the token exchange only on HTTP 429, so retry the
+  # whole login here.
+  steps:
+    - name: Log in (attempt 1)
+      id: attempt-1
+      continue-on-error: true
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      env:
+        DOCKERHUB_OIDC_CONNECTIONID: ${{ inputs.connection-id }}
+        DOCKERHUB_OIDC_EXPIREIN: ${{ inputs.expire-in }}
+      with:
+        username: ${{ inputs.namespace }}
+    - name: Wait before retrying
+      if: steps.attempt-1.outcome == 'failure'
+      shell: bash
+      run: sleep 30
+    - name: Log in (attempt 2)
+      id: attempt-2
+      if: steps.attempt-1.outcome == 'failure'
+      continue-on-error: true
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      env:
+        DOCKERHUB_OIDC_CONNECTIONID: ${{ inputs.connection-id }}
+        DOCKERHUB_OIDC_EXPIREIN: ${{ inputs.expire-in }}
+      with:
+        username: ${{ inputs.namespace }}
+    - name: Wait before retrying
+      if: steps.attempt-2.outcome == 'failure'
+      shell: bash
+      run: sleep 30
+    - name: Log in (attempt 3)
+      if: steps.attempt-2.outcome == 'failure'
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      env:
+        DOCKERHUB_OIDC_CONNECTIONID: ${{ inputs.connection-id }}
+        DOCKERHUB_OIDC_EXPIREIN: ${{ inputs.expire-in }}
+      with:
+        username: ${{ inputs.namespace }}

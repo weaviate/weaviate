@@ -12,8 +12,10 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/google/uuid"
@@ -95,6 +97,13 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 		return results[0], dists[0], nil
 	}
 
+	// Every combination but minimum reads one weight per target vector search. The
+	// check precedes the empty-results return so an empty shard refuses a mismatch too.
+	if targetCombination != nil && targetCombination.Type != dto.Minimum && len(targetCombination.Weights) != len(results) {
+		return nil, nil, fmt.Errorf("number of weights (%d) does not match number of target vector searches (%d)",
+			len(targetCombination.Weights), len(results))
+	}
+
 	allNil := true
 	for i := range results {
 		if len(results[i]) > 0 {
@@ -167,6 +176,15 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 		}
 
 		joined := hybrid.FusionRelativeScore(weights, fusionInput, targetVectors, false)
+		// FusionRelativeScore breaks near-equal scores by the last target's raw
+		// distance and the hashed uuid, which mean nothing across targets. Sort
+		// strictly by (score, doc id) so ties are ordered like the other methods.
+		slices.SortFunc(joined, func(a, b *search.Result) int {
+			if c := cmp.Compare(a.Score, b.Score); c != 0 {
+				return c
+			}
+			return cmp.Compare(*a.DocID, *b.DocID)
+		})
 		joinedResults := make([]uint64, len(joined))
 		joinedDists := make([]float32, len(joined))
 		for i := range joined {
@@ -207,9 +225,6 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 				tmp.distance = min(tmp.distance, dists[i][j])
 			} else {
 				delete(localIDs, uid)
-				if len(targetCombination.Weights) != len(results) {
-					return nil, nil, fmt.Errorf("number of weights in join does not match number of results")
-				}
 				if !ok {
 					tmp = idAndDistance{docId: results[i][j], distance: 0}
 				}
@@ -233,25 +248,22 @@ func CombineMultiTargetResults(ctx context.Context, shard DistanceForVector, log
 		limit = len(combinedResults)
 	}
 
-	queue := priorityqueue.NewMin[float32](limit)
-	uuidCounter := make([]uint64, len(combinedResults))
-	count := uint64(0)
+	// the map is drained in random order; the queue breaks distance ties by id
+	// so tied objects always come out in the same order
+	queue := priorityqueue.NewMinWithIdAscending[float32](len(combinedResults))
 	for id, res := range combinedResults {
 		if targetDist > 0 && res.distance > targetDist { // targetDist == 0 means no target distance is set
 			continue
 		}
-		uuidCounter[count] = id
-		queue.Insert(count, res.distance)
-		count++
-
+		queue.Insert(id, res.distance)
 	}
 	returnResults := make([]uint64, 0, queue.Len())
 	returnDists := make([]float32, 0, queue.Len())
 	lim := queue.Len()
 	for i := 0; i < lim; i++ {
 		item := queue.Pop()
-		returnResults = append(returnResults, combinedResults[uuidCounter[item.ID]].docId)
-		returnDists = append(returnDists, combinedResults[uuidCounter[item.ID]].distance)
+		returnResults = append(returnResults, item.ID)
+		returnDists = append(returnDists, item.Dist)
 	}
 
 	if limit > len(returnResults) {

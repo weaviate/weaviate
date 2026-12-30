@@ -20,26 +20,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/entities/additional"
+	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/search"
 )
-
-// tenantFinder records the tenant ObjectByID receives, which fakeObjectFinder drops.
-type tenantFinder struct {
-	*fakeObjectFinder
-	tenant string
-}
-
-func (f *tenantFinder) ObjectByID(ctx context.Context, id strfmt.UUID, props search.SelectProperties,
-	addl additional.Properties, tenant string,
-) (*search.Result, error) {
-	f.tenant = tenant
-	return f.fakeObjectFinder.ObjectByID(ctx, id, props, addl, tenant)
-}
 
 func Test_findObjectFor(t *testing.T) {
 	const tenant = "tenantA"
 	id := strfmt.UUID("5b6a08ba-1d46-43aa-89cc-8b070790c6f2")
-	stored := &search.Result{ID: id}
 
 	tests := []struct {
 		name              string
@@ -57,29 +44,30 @@ func Test_findObjectFor(t *testing.T) {
 			readClass:         "customer1:Animal",
 		},
 		{
-			name:        "classless beacon reads by id",
+			name:        "classless beacon reads by id outside any namespace",
 			sourceClass: "Zoo",
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := &tenantFinder{fakeObjectFinder: &fakeObjectFinder{}}
+			source := &models.Class{Class: tc.sourceClass, Properties: []*models.Property{
+				{Name: "hasAnimal", DataType: []string{"Animal"}},
+			}}
+			repo := &fakeObjectFinder{}
+			stored := &search.Result{ID: id, ClassName: "Animal"}
 			if tc.readClass == "" {
-				repo.On("ObjectByID", id, search.SelectProperties(nil), additional.Properties{}).
-					Return(stored, nil).Once()
+				repo.On("ObjectsByID", id, search.SelectProperties(nil), additional.Properties{}, tenant, "").
+					Return(search.Results{*stored}, nil).Once()
 			} else {
 				repo.On("Object", tc.readClass, id, search.SelectProperties(nil), additional.Properties{}, tenant).
 					Return(stored, nil).Once()
 			}
 
-			lookup := findObjectFor(repo, qualifierFor(tc.namespacesEnabled), tc.sourceClass)
-			res, err := lookup(context.Background(), tc.lookupClass, id, nil, additional.Properties{}, tenant)
+			lookup := findObjectFor(repo, qualifierFor(tc.namespacesEnabled), source)
+			res, err := lookup(context.Background(), tc.lookupClass, "hasAnimal", id, nil, additional.Properties{}, tenant)
 
 			require.NoError(t, err)
-			assert.Same(t, stored, res)
-			if tc.readClass == "" {
-				assert.Equal(t, tenant, repo.tenant)
-			}
+			assert.Equal(t, stored, res)
 			repo.AssertExpectations(t)
 		})
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/weaviate/weaviate/entities/aggregation"
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/searchparams"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
@@ -32,11 +33,30 @@ import (
 // aliasSchemaGetter lets tests exercise beacons that name a collection alias.
 type aliasSchemaGetter struct {
 	*fakeSchemaGetter
-	aliases map[string]string
+	aliases     map[string]string
+	schemaReads int
 }
 
 func (a *aliasSchemaGetter) ResolveAlias(alias string) string {
 	return a.aliases[alias]
+}
+
+func (a *aliasSchemaGetter) ReadOnlySchema() models.Schema {
+	a.schemaReads++
+	return a.fakeSchemaGetter.ReadOnlySchema()
+}
+
+func newAliasSchemaGetter(classNames []string, aliases map[string]string) *aliasSchemaGetter {
+	classes := make([]*models.Class, 0, len(classNames))
+	for _, name := range classNames {
+		classes = append(classes, &models.Class{Class: name})
+	}
+	return &aliasSchemaGetter{
+		fakeSchemaGetter: &fakeSchemaGetter{
+			schema: schema.Schema{Objects: &models.Schema{Classes: classes}},
+		},
+		aliases: aliases,
+	}
 }
 
 const anchorID = strfmt.UUID("45000000-0000-0000-0000-000000000001")
@@ -50,10 +70,14 @@ func TestAuthorizeNearObjectBeacon(t *testing.T) {
 		className  string
 		tenant     string
 		aliases    map[string]string
+		// classes are the collections the schema holds
+		classes []string
 		// expectResources is what the authorizer must be asked for;
 		// empty means the check must not call the authorizer at all
 		expectResources []string
 		expectParseErr  bool
+		// skipsSchemaRead means the check must not copy the schema
+		skipsSchemaRead bool
 	}{
 		{
 			name:      "nil nearObject",
@@ -70,14 +94,17 @@ func TestAuthorizeNearObjectBeacon(t *testing.T) {
 			className:  "Books",
 		},
 		{
-			name:       "same-collection beacon is covered by the query authorization",
-			nearObject: &searchparams.NearObject{Beacon: "weaviate://localhost/Books/" + anchorID.String()},
-			className:  "Books",
+			name:            "same-collection beacon is covered by the query authorization",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/Books/" + anchorID.String()},
+			className:       "Books",
+			skipsSchemaRead: true,
 		},
 		{
-			name:       "same-collection beacon in different casing resolves to the same index",
-			nearObject: &searchparams.NearObject{Beacon: "weaviate://localhost/bOoKs/" + anchorID.String()},
-			className:  "Books",
+			name:            "same-collection beacon in different casing resolves to the same index",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/bOoKs/" + anchorID.String()},
+			className:       "Books",
+			classes:         []string{"Books"},
+			skipsSchemaRead: true,
 		},
 		{
 			name:            "cross-collection beacon requires read on the target object",
@@ -124,6 +151,43 @@ func TestAuthorizeNearObjectBeacon(t *testing.T) {
 			expectResources: []string{authorization.Objects("Papers", "")},
 		},
 		{
+			name:            "cross-collection beacon with a lowercase first letter finds the class without copying the schema",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/papers/" + anchorID.String()},
+			className:       "Books",
+			classes:         []string{"Books", "Papers"},
+			expectResources: []string{authorization.Objects("Papers", "")},
+			skipsSchemaRead: true,
+		},
+		{
+			name:            "cross-collection beacon in other casing resolves through the schema scan",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/PAPERS/" + anchorID.String()},
+			className:       "Books",
+			classes:         []string{"Books", "Papers"},
+			expectResources: []string{authorization.Objects("Papers", "")},
+		},
+		{
+			name:            "beacon class lowercasing to a class name via U+0130 is authorized against that class",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/Invoİce/" + anchorID.String()},
+			className:       "Books",
+			classes:         []string{"Books", "Invoice"},
+			expectResources: []string{authorization.Objects("Invoice", "")},
+		},
+		{
+			name:            "alias shadowing another class by case, from Explore",
+			nearObject:      &searchparams.NearObject{Beacon: "weaviate://localhost/CUSTOMER/" + anchorID.String()},
+			className:       "",
+			classes:         []string{"Order", "Customer"},
+			aliases:         map[string]string{"CUSTOMER": "Order"},
+			expectResources: []string{authorization.Objects("Customer", "")},
+		},
+		{
+			name:       "beacon naming the searched class while an alias shadows it by case",
+			nearObject: &searchparams.NearObject{Beacon: "weaviate://localhost/ORDER/" + anchorID.String()},
+			className:  "Order",
+			classes:    []string{"Order", "Customer"},
+			aliases:    map[string]string{"ORDER": "Customer"},
+		},
+		{
 			name:           "malformed beacon errors",
 			nearObject:     &searchparams.NearObject{Beacon: "not-a-beacon"},
 			className:      "Books",
@@ -135,10 +199,7 @@ func TestAuthorizeNearObjectBeacon(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			authorizer := mocks.NewMockAuthorizer()
 			logger, _ := test.NewNullLogger()
-			schemaGetter := &aliasSchemaGetter{
-				fakeSchemaGetter: &fakeSchemaGetter{},
-				aliases:          tc.aliases,
-			}
+			schemaGetter := newAliasSchemaGetter(tc.classes, tc.aliases)
 			traverser := NewTraverser(&config.WeaviateConfig{}, logger, authorizer,
 				&fakeVectorRepo{}, &fakeExplorer{}, schemaGetter, nil, nil, -1)
 
@@ -152,6 +213,9 @@ func TestAuthorizeNearObjectBeacon(t *testing.T) {
 			}
 
 			require.NoError(t, err)
+			if tc.skipsSchemaRead {
+				assert.Zero(t, schemaGetter.schemaReads)
+			}
 			if len(tc.expectResources) == 0 {
 				assert.Empty(t, authorizer.Calls())
 				return

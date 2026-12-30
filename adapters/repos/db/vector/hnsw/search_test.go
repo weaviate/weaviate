@@ -82,21 +82,15 @@ func TestNilCheckOnPartiallyCleanedNode(t *testing.T) {
 			{0, 1, 2},
 		})
 		vectorIndex.nodes = []*vertex{
-			{
-				// must be on a non-zero layer for this bug to occur
-				level:       1,
-				connections: *conns1,
-			},
+			// must be on a non-zero layer for this bug to occur
+			vertexWithConnections(1, conns1),
 			nil, // corrupt node
-			{
-				level:       0,
-				connections: *conns2,
-			},
+			vertexWithConnections(0, conns2),
 		}
 	})
 
 	t.Run("run a search that would typically find the new ep", func(t *testing.T) {
-		res, _, err := vectorIndex.SearchByVector(ctx, []float32{1.7, 1.7}, 20, nil)
+		res, _, err := vectorIndex.SearchByVector(ctx, []float32{1.7, 1.7}, 20, nil, nil)
 		require.Nil(t, err)
 		assert.Equal(t, []uint64{2, 0}, res, "right results are found")
 	})
@@ -227,21 +221,40 @@ func TestAcornPercentage(t *testing.T) {
 	t.Run("check acorn params on different filter percentags", func(t *testing.T) {
 		vectorIndex.configuredFilterStrategy.Store(int32(SWEEPING))
 		allowList := helpers.NewAllowList(1, 2, 3)
-		useAcorn := vectorIndex.acornEnabled(allowList)
+		useAcorn := vectorIndex.acornEnabled(allowList, FilterStrategy(vectorIndex.configuredFilterStrategy.Load()))
 		assert.False(t, useAcorn)
 
 		vectorIndex.configuredFilterStrategy.Store(int32(ACORN))
 
-		useAcorn = vectorIndex.acornEnabled(allowList)
+		useAcorn = vectorIndex.acornEnabled(allowList, FilterStrategy(vectorIndex.configuredFilterStrategy.Load()))
 		assert.True(t, useAcorn)
 
 		vectorIndex.configuredFilterStrategy.Store(int32(ACORN))
 
 		largerAllowList := helpers.NewAllowList(1, 2, 3, 4, 5)
-		useAcorn = vectorIndex.acornEnabled(largerAllowList)
+		useAcorn = vectorIndex.acornEnabled(largerAllowList, FilterStrategy(vectorIndex.configuredFilterStrategy.Load()))
 		// should be false as allow list percentage is 50%
 		assert.False(t, useAcorn)
 	})
+}
+
+// distinctlyDistantVecs draws random vectors until no two are equally far from
+// the query: the order of equally distant results is undefined, and random
+// float32 vectors do tie.
+func distinctlyDistantVecs(t *testing.T, size, dimensions int, distFn func(a, b []float32) float32) ([][]float32, [][]float32) {
+	t.Helper()
+	for range 100 {
+		vectors, queries := testinghelpers.RandomVecs(size, 1, dimensions)
+		distances := make(map[float32]struct{}, size)
+		for _, v := range vectors {
+			distances[distFn(queries[0], v)] = struct{}{}
+		}
+		if len(distances) == size {
+			return vectors, queries
+		}
+	}
+	t.Fatalf("100 draws of %d vectors each held two equally far from the query", size)
+	return nil, nil
 }
 
 func TestRescore(t *testing.T) {
@@ -297,7 +310,6 @@ func TestRescore(t *testing.T) {
 		for _, test := range tests {
 			name := fmt.Sprintf("%s, context cancelled: %v", test.name, contextCancelled)
 			t.Run(name, func(t *testing.T) {
-				vectors, queries := testinghelpers.RandomVecs(test.objects, 1, 128)
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 
@@ -306,6 +318,7 @@ func TestRescore(t *testing.T) {
 					dist, _ := d.SingleDist(a, b)
 					return dist
 				}
+				vectors, queries := distinctlyDistantVecs(t, test.objects, 128, distFn)
 				ids, _ := testinghelpers.BruteForce(logger, vectors, queries[0], test.k, distFn)
 
 				res := priorityqueue.NewMax[any](test.k)
@@ -539,12 +552,12 @@ func TestRescoreBoundsCandidates(t *testing.T) {
 	logger := logrus.New()
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			vectors, queries := testinghelpers.RandomVecs(test.candidates, 1, 32)
 			d := distancer.NewL2SquaredProvider()
 			distFn := func(a, b []float32) float32 {
 				dist, _ := d.SingleDist(a, b)
 				return dist
 			}
+			vectors, queries := distinctlyDistantVecs(t, test.candidates, 32, distFn)
 
 			// the compressed distance of candidate i is i, so the best
 			// candidates by compressed distance are the lowest ids
@@ -557,7 +570,7 @@ func TestRescoreBoundsCandidates(t *testing.T) {
 			if test.keepAll {
 				expectedReads = test.candidates
 			}
-			expectedIDs, _ := testinghelpers.BruteForce(logger, vectors[:expectedReads], queries[0],
+			_, expectedDists := testinghelpers.BruteForce(logger, vectors[:expectedReads], queries[0],
 				min(test.k, expectedReads), distFn)
 
 			var reads atomic.Int64
@@ -581,12 +594,19 @@ func TestRescoreBoundsCandidates(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, int64(expectedReads), reads.Load(), "uncompressed vector reads")
 
-			resultIDs := make([]uint64, res.Len())
+			// distances are compared, not ids: two random vectors can be at
+			// the same distance, and their order is then not defined
+			resultDists := make([]float32, res.Len())
+			seen := make(map[uint64]struct{}, res.Len())
 			for res.Len() > 0 {
 				item := res.Pop()
-				resultIDs[res.Len()] = item.ID
+				resultDists[res.Len()] = item.Dist
+				require.Less(t, item.ID, uint64(expectedReads), "result is one of the rescored candidates")
+				assert.Equal(t, distFn(queries[0], vectors[item.ID]), item.Dist, "distance of id %d", item.ID)
+				seen[item.ID] = struct{}{}
 			}
-			assert.Equal(t, expectedIDs, resultIDs)
+			assert.Len(t, seen, len(resultDists), "results are distinct")
+			assert.Equal(t, expectedDists, resultDists)
 		})
 	}
 }

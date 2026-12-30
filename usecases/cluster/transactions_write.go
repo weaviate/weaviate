@@ -467,7 +467,9 @@ func (c *TxManager) IncomingBeginTransaction(ctx context.Context,
 
 	var ttl time.Duration
 	if tx.Deadline.UnixMilli() != 0 {
-		ttl = time.Until(tx.Deadline)
+		if ttl = time.Until(tx.Deadline); ttl == 0 {
+			ttl = -1 // 0 means no expiry
+		}
 	}
 	c.resetTxExpiry(ttl, tx.ID)
 

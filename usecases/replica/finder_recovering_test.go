@@ -175,15 +175,15 @@ func TestFinderFailsOverOffARecoveringReplica(t *testing.T) {
 									}
 									return count, nil
 								}).Maybe()
-							f.RClient.EXPECT().FetchObject(mock.Anything, mock.Anything, cls, shard, id, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
-								func(_ context.Context, host, _, _ string, _ strfmt.UUID, _ search.SelectProperties, _ additional.Properties, _ int) (replica.Replica, error) {
+							f.RClient.EXPECT().FetchObject(mock.Anything, mock.Anything, cls, shard, id, mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+								func(_ context.Context, host, _, _ string, _ strfmt.UUID, _ search.SelectProperties, _ additional.Properties, _ int, _ uint64) (replica.Replica, error) {
 									if host == recovering {
 										return replica.Replica{}, recoveringReplicaErr(t, rpcFetch, transport, shard)
 									}
 									return repl(id, updateTime, false), nil
 								}).Maybe()
-							f.RClient.EXPECT().DigestObjects(mock.Anything, mock.Anything, cls, shard, []strfmt.UUID{id}, mock.Anything).RunAndReturn(
-								func(_ context.Context, host, _, _ string, _ []strfmt.UUID, _ int) ([]types.RepairResponse, error) {
+							f.RClient.EXPECT().DigestObjects(mock.Anything, mock.Anything, cls, shard, []strfmt.UUID{id}, mock.Anything, mock.Anything).RunAndReturn(
+								func(_ context.Context, host, _, _ string, _ []strfmt.UUID, _ int, _ uint64) ([]types.RepairResponse, error) {
 									if host == recovering {
 										return nil, recoveringReplicaErr(t, rpcDigest, transport, shard)
 									}

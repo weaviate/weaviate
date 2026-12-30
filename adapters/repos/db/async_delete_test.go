@@ -12,6 +12,8 @@
 package db
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,4 +152,16 @@ func TestScanAndAsyncDeletePending_RecoversIndexAndShardLevel(t *testing.T) {
 
 	_, err := os.Stat(filepath.Join(liveClass, "shard1"))
 	require.NoError(t, err, "live shard must not be removed by recovery scan")
+}
+
+// restoreDirMode makes dir writable again at its path or where a failed drop renamed it for async delete.
+func restoreDirMode(t *testing.T, dir string) {
+	t.Helper()
+	renamed, err := filepath.Glob(dir + ".*" + asyncDeleteSuffix)
+	require.NoError(t, err)
+	for _, d := range append(renamed, dir) {
+		if err := os.Chmod(d, 0o755); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			require.NoError(t, err)
+		}
+	}
 }

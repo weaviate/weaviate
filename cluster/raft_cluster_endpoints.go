@@ -22,6 +22,7 @@ import (
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
@@ -36,17 +37,21 @@ func (s *Raft) LeaderWithID() (string, string) {
 // StorageCandidates return the nodes in the raft configuration or memberlist storage nodes
 // based on the current configuration of the cluster if it does have  MetadataVoterOnly nodes.
 func (s *Raft) StorageCandidates() []string {
-	rn := s.store.raft.Load()
+	return s.store.storageCandidatesFrom(s.nodeSelector)
+}
+
+func (st *Store) storageCandidatesFrom(selector cluster.NodeSelector) []string {
+	rn := st.raft.Load()
 	if rn == nil {
 		// get candidates from memberlist
-		return s.nodeSelector.StorageCandidates()
+		return selector.StorageCandidates()
 	}
 
 	var (
 		existedRaftCandidates []string
 		raftStorageCandidates []string
-		memStorageCandidates  = s.nodeSelector.StorageCandidates()
-		nonStorageCandidates  = s.nodeSelector.NonStorageNodes()
+		memStorageCandidates  = selector.StorageCandidates()
+		nonStorageCandidates  = selector.NonStorageNodes()
 	)
 
 	for _, server := range rn.GetConfiguration().Configuration().Servers {
@@ -68,7 +73,13 @@ func (s *Raft) StorageCandidates() []string {
 		return memStorageCandidates
 	}
 
-	return s.nodeSelector.SortCandidates(raftStorageCandidates)
+	return selector.SortCandidates(raftStorageCandidates)
+}
+
+// storageCandidates reads the storage candidates through the store's own
+// NodeSelector, which production also hands NewRaft.
+func (st *Store) storageCandidates() []string {
+	return st.storageCandidatesFrom(st.cfg.NodeSelector)
 }
 
 func (s *Raft) Join(ctx context.Context, id, addr string, voter bool) error {
@@ -257,9 +268,9 @@ func (s *Raft) addReplacementReplicas(ctx context.Context, className, shardName 
 	return nil
 }
 
-// replicaCandidates returns the nodes eligible to hold a replica of className.
-// For a namespace-qualified class those are its namespace's home nodes, and it
-// returns an error while any of them is not a storage candidate.
+// replicaCandidates returns the storage candidates that may hold a replica of
+// className, most free disk first. For a namespaced class it keeps only the
+// home nodes, and errors where none is left or the namespace is unknown.
 func (s *Raft) replicaCandidates(className string) ([]string, error) {
 	storageCandidates := s.StorageCandidates()
 
@@ -272,12 +283,13 @@ func (s *Raft) replicaCandidates(className string) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("namespace %q not found", namespace)
 	}
-	if missing := ns.MissingHomeNodes(storageCandidates); len(missing) > 0 {
+	placed := ns.PlacementNodes(storageCandidates)
+	if len(placed) == 0 {
 		return nil, fmt.Errorf("home node(s) %s of namespace %q are not storage candidates; "+
 			"an administrator must replace them in the namespace's home_nodes",
-			strings.Join(missing, ", "), namespace)
+			strings.Join(ns.MissingHomeNodes(storageCandidates), ", "), namespace)
 	}
-	return ns.HomeNodes, nil
+	return placed, nil
 }
 
 func (s *Raft) Stats() map[string]any {

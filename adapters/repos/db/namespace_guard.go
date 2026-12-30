@@ -215,7 +215,7 @@ func (db *DB) NamespaceStateForClass(className string) (api.NamespaceState, erro
 // is still refused, so a stale reopen cannot revive a suspended one.
 // DB.UnloadShard is its deliberately ungated counterpart.
 func (db *DB) ReopenShard(ctx context.Context, className, shardName string) error {
-	index := db.GetIndex(schema.ClassName(className))
+	index := db.GetIndex(ctx, schema.ClassName(className))
 	if index == nil {
 		return fmt.Errorf("index for class %q not found locally", className)
 	}

@@ -90,7 +90,7 @@ func TestCollectShardDifferencesConverged(t *testing.T) {
 		HashTreeLevel(mock.Anything, mock.Anything, class, shard, mock.Anything, mock.Anything).
 		RunAndReturn(serveHashTreeLevel(ht))
 
-	dr, err := finder.CollectShardDifferences(ctx, shard, ht, time.Second, nil)
+	dr, err := finder.CollectShardDifferences(ctx, shard, ht, time.Second)
 	require.ErrorIs(t, err, replicaerrors.ErrNoDiffFound)
 	require.NotNil(t, dr)
 
@@ -98,7 +98,7 @@ func TestCollectShardDifferencesConverged(t *testing.T) {
 	var m1, m2 runtime.MemStats
 	runtime.ReadMemStats(&m1)
 	for i := 0; i < iterations; i++ {
-		_, err := finder.CollectShardDifferences(ctx, shard, ht, time.Second, nil)
+		_, err := finder.CollectShardDifferences(ctx, shard, ht, time.Second)
 		require.ErrorIs(t, err, replicaerrors.ErrNoDiffFound)
 	}
 	runtime.ReadMemStats(&m2)
@@ -125,7 +125,7 @@ func TestCollectShardDifferencesDivergent(t *testing.T) {
 		HashTreeLevel(mock.Anything, mock.Anything, class, shard, mock.Anything, mock.Anything).
 		RunAndReturn(serveHashTreeLevel(peer))
 
-	dr, err := finder.CollectShardDifferences(ctx, shard, local, time.Second, nil)
+	dr, err := finder.CollectShardDifferences(ctx, shard, local, time.Second)
 	require.NoError(t, err)
 	require.NotNil(t, dr.RangeReader)
 	assert.Contains(t, []string{"B", "C"}, dr.TargetNodeName)
@@ -171,7 +171,7 @@ func TestCollectShardDifferencesDivergentTargetWins(t *testing.T) {
 				HashTreeLevel(mock.Anything, "C", class, shard, mock.Anything, mock.Anything).
 				RunAndReturn(serveHashTreeLevel(peer))
 
-			dr, err := finder.CollectShardDifferences(ctx, shard, local, time.Second, nil)
+			dr, err := finder.CollectShardDifferences(ctx, shard, local, time.Second)
 			require.NoError(t, err)
 			assert.Equal(t, "C", dr.TargetNodeName)
 			require.NotNil(t, dr.RangeReader)
@@ -198,7 +198,7 @@ func TestCollectShardDifferencesAllTargetsNotReady(t *testing.T) {
 		HashTreeLevel(mock.Anything, mock.Anything, class, shard, mock.Anything, mock.Anything).
 		Return(nil, replica.ErrAsyncReplicationNotActive)
 
-	dr, err := finder.CollectShardDifferences(ctx, shard, local, time.Second, nil)
+	dr, err := finder.CollectShardDifferences(ctx, shard, local, time.Second)
 	require.ErrorIs(t, err, replica.ErrAsyncReplicationNotActive,
 		"all targets not ready must surface the retry-later sentinel")
 	require.NotErrorIs(t, err, replicaerrors.ErrNoDiffFound,
@@ -226,7 +226,7 @@ func TestCollectShardDifferencesNotReadyPlusConverged(t *testing.T) {
 		HashTreeLevel(mock.Anything, "C", class, shard, mock.Anything, mock.Anything).
 		RunAndReturn(serveHashTreeLevel(local))
 
-	_, err := finder.CollectShardDifferences(ctx, shard, local, time.Second, nil)
+	_, err := finder.CollectShardDifferences(ctx, shard, local, time.Second)
 	require.ErrorIs(t, err, replicaerrors.ErrNoDiffFound,
 		"one converged target is a verified cycle even when another is not ready")
 }
@@ -252,7 +252,7 @@ func TestCollectShardDifferencesNotReadyPlusFailure(t *testing.T) {
 		HashTreeLevel(mock.Anything, "C", class, shard, mock.Anything, mock.Anything).
 		Return(nil, errors.New("connection refused"))
 
-	_, err = finder.CollectShardDifferences(ctx, shard, local, time.Second, nil)
+	_, err = finder.CollectShardDifferences(ctx, shard, local, time.Second)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, replica.ErrAsyncReplicationNotActive,
 		"a hard failure must not be classified as retry-later")
@@ -282,7 +282,7 @@ func TestCollectShardDifferencesRejectsMalformedLevelResponse(t *testing.T) {
 				HashTreeLevel(mock.Anything, mock.Anything, "C1", "SH1", mock.Anything, mock.Anything).
 				Return(tc.response, nil)
 
-			_, err = finder.CollectShardDifferences(ctx, "SH1", ht, time.Second, nil)
+			_, err = finder.CollectShardDifferences(ctx, "SH1", ht, time.Second)
 			require.Error(t, err)
 			require.NotErrorIs(t, err, replicaerrors.ErrNoDiffFound)
 			require.ErrorContains(t, err, "digests")

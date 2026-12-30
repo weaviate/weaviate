@@ -20,6 +20,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
+	"github.com/weaviate/weaviate/usecases/modulecomponents"
 	basesettings "github.com/weaviate/weaviate/usecases/modulecomponents/settings"
 )
 
@@ -94,6 +95,11 @@ func (ic *classSettings) Validate(ctx context.Context, class *models.Class) erro
 		// where users can supply their own key via X-Digitalocean-Api-Key.
 		return nil
 	}
+	if !modulecomponents.ServerKeyMayReach(ic.BaseURL(), DefaultBaseURL) {
+		// The server key may not go to this host, so the model is checked
+		// when a request with the caller's own key reaches it.
+		return nil
+	}
 
 	if model := ic.Model(); model != "" {
 		available, err := lister.ListModels(ctx, ic.BaseURL(), apiKey, ic.WeaviateUUID())
@@ -123,8 +129,14 @@ func (ic *classSettings) BaseURL() string {
 	return ic.propertyValuesHelper.GetPropertyAsString(ic.cfg, baseURLProperty, DefaultBaseURL)
 }
 
+// Model returns the collection's model, else DIGITALOCEAN_GENERATIVE_DEFAULT_MODEL
+// when set, else DefaultModel.
 func (ic *classSettings) Model() string {
-	return ic.propertyValuesHelper.GetPropertyAsString(ic.cfg, modelProperty, DefaultModel)
+	defaultModel := DefaultModel
+	if model := os.Getenv("DIGITALOCEAN_GENERATIVE_DEFAULT_MODEL"); model != "" {
+		defaultModel = model
+	}
+	return ic.propertyValuesHelper.GetPropertyAsString(ic.cfg, modelProperty, defaultModel)
 }
 
 func (ic *classSettings) Temperature() *float64 {

@@ -19,7 +19,6 @@ service ReplicationService {
   rpc FetchObject (FetchObjectRequest) returns (FetchObjectResponse);
   rpc FetchObjects (FetchObjectsRequest) returns (FetchObjectsResponse);
   rpc DigestObjects (DigestObjectsRequest) returns (DigestObjectsResponse);
-  rpc DigestObjectsInRange (DigestObjectsInRangeRequest) returns (DigestObjectsInRangeResponse);
   rpc CompareDigests (CompareDigestsRequest) returns (CompareDigestsResponse);
   rpc OverwriteObjects (OverwriteObjectsRequest) returns (OverwriteObjectsResponse);
   rpc FindUUIDs (FindUUIDsRequest) returns (FindUUIDsResponse);
@@ -170,6 +169,7 @@ message FetchObjectRequest {
   string index = 1;
   string shard = 2;
   string uuid = 3;
+  uint64 schema_version = 4;
 }
 
 // FetchObjectResponse carries the replica as opaque binary (Replica.MarshalBinary).
@@ -182,6 +182,7 @@ message FetchObjectsRequest {
   string index = 1;
   string shard = 2;
   repeated string uuids = 3;
+  uint64 schema_version = 4;
 }
 
 // FetchObjectsResponse carries replicas as opaque binary (Replicas.MarshalBinary).
@@ -194,26 +195,11 @@ message DigestObjectsRequest {
   string index = 1;
   string shard = 2;
   repeated string ids = 3;
+  uint64 schema_version = 4;
 }
 
 message DigestObjectsResponse {
   repeated RepairResponse digests = 1;
-}
-
-// DigestObjectsInRange fetches digests for objects in a UUID range.
-message DigestObjectsInRangeRequest {
-  string index = 1;
-  string shard = 2;
-  string initial_uuid = 3;
-  string final_uuid = 4;
-  int32 limit = 5;
-  uint32 accept_encoding = 6; // response encoding the sender accepts; servers only emit 1 when asked
-}
-
-message DigestObjectsInRangeResponse {
-  repeated RepairResponse digests = 1;
-  bytes digests_packed = 2; // replica.RepairDigestsToBinary output
-  uint32 encoding = 3; // 0 (older responders) = digests; 1 = digests_packed
 }
 
 // CompareDigests sends source digests to the target and returns those that need repair.

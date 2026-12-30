@@ -23,7 +23,6 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
 
@@ -115,18 +114,24 @@ func intervalFromEnv(logger logrus.FieldLogger, name string, def time.Duration) 
 	return d
 }
 
-func (s *Scheduler) RegisterQueue(q Queue) {
+// RegisterQueue refuses an ID already registered. Replacing that queue would
+// leave its tasks unscheduled without any error.
+func (s *Scheduler) RegisterQueue(q Queue) error {
 	if s.ctx == nil {
 		// scheduler not started
-		return
+		return nil
 	}
 
 	s.queues.Lock()
 	defer s.queues.Unlock()
 
+	if _, ok := s.queues.m[q.ID()]; ok {
+		return errors.Errorf("another queue is registered with ID %q", q.ID())
+	}
 	s.queues.m[q.ID()] = newQueueState(s.ctx, q)
 
 	s.updateQueueCountMetric()
+	return nil
 }
 
 func (s *Scheduler) UnregisterQueue(ctx context.Context, id string) {
@@ -153,6 +158,28 @@ func (s *Scheduler) UnregisterQueue(ctx context.Context, id string) {
 	s.queues.Unlock()
 
 	s.updateQueueCountMetric()
+}
+
+// UnregisterShardQueues unregisters every queue of className's shardName still on the scheduler and returns their IDs.
+func (s *Scheduler) UnregisterShardQueues(ctx context.Context, className, shardName string) []string {
+	if s.ctx == nil {
+		// scheduler not started
+		return nil
+	}
+
+	var ids []string
+	s.queues.Lock()
+	for id := range s.queues.m {
+		if isShardQueueID(id, className, shardName) {
+			ids = append(ids, id)
+		}
+	}
+	s.queues.Unlock()
+
+	for _, id := range ids {
+		s.UnregisterQueue(ctx, id)
+	}
+	return ids
 }
 
 func (s *Scheduler) Start() {
@@ -519,7 +546,6 @@ func (s *Scheduler) dispatchQueue(q *queueState) (taskCount int64, err error) {
 	// restarted. Contain it so the scheduler moves on to the other queues.
 	defer func() {
 		if r := recover(); r != nil {
-			entsentry.Recover(r)
 			enterrors.PrintStack(s.Logger.WithField("queue_id", q.q.ID()))
 			err = errors.Errorf("recovered from panic while dispatching queue: %v", r)
 		}

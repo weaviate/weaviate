@@ -27,6 +27,7 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/usecases/config"
+	"github.com/weaviate/weaviate/usecases/modulecomponents/credentialtest"
 	"github.com/weaviate/weaviate/usecases/modules"
 )
 
@@ -62,6 +63,7 @@ func TestInitGivesTheClientTheHTTPTimeout(t *testing.T) {
 	// Cleanups run last in, first out: release the handlers, wait for the
 	// call, then close the server.
 	t.Cleanup(provider.Close)
+	credentialtest.AllowBaseURL(t, provider.URL)
 	t.Cleanup(call.Wait)
 	t.Cleanup(func() { close(release) })
 

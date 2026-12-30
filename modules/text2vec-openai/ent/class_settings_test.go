@@ -56,14 +56,13 @@ func Test_classSettings_Validate(t *testing.T) {
 			},
 		},
 		{
-			name: "text-embedding-3-small, wrong dimensions",
+			name: "text-embedding-3-small, arbitrary dimensions",
 			cfg: &fakeClassConfig{
 				classConfig: map[string]interface{}{
 					"model":      "text-embedding-3-small",
 					"dimensions": 1,
 				},
 			},
-			wantErr: errors.New("wrong dimensions setting for text-embedding-3-small model, available dimensions are: [512 1536]"),
 		},
 		{
 			name: "text-embedding-3-large",
@@ -74,7 +73,7 @@ func Test_classSettings_Validate(t *testing.T) {
 			},
 		},
 		{
-			name: "text-embedding-3-large, 512 dimensions",
+			name: "text-embedding-3-large, 1024 dimensions",
 			cfg: &fakeClassConfig{
 				classConfig: map[string]interface{}{
 					"model":      "text-embedding-3-large",
@@ -83,14 +82,13 @@ func Test_classSettings_Validate(t *testing.T) {
 			},
 		},
 		{
-			name: "text-embedding-3-large, wrong dimensions",
+			name: "text-embedding-3-large, arbitrary dimensions",
 			cfg: &fakeClassConfig{
 				classConfig: map[string]interface{}{
 					"model":      "text-embedding-3-large",
 					"dimensions": 512,
 				},
 			},
-			wantErr: errors.New("wrong dimensions setting for text-embedding-3-large model, available dimensions are: [256 1024 3072]"),
 		},
 		{
 			name: "text-embedding-ada-002",
@@ -636,6 +634,45 @@ func TestClassSettings_Endpoint(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ic := NewClassSettings(tt.cfg)
 			assert.Equal(t, tt.expectedEndpoint, ic.Endpoint())
+		})
+	}
+}
+
+func Test_classSettings_ValidateAzureDeploymentID(t *testing.T) {
+	class := &models.Class{
+		Class:      "test",
+		Properties: []*models.Property{{DataType: []string{schema.DataTypeText.String()}, Name: "test"}},
+	}
+	tests := []struct {
+		name         string
+		deploymentID string
+		baseURL      string
+		wantErr      bool
+	}{
+		{name: "model name", deploymentID: "gpt-4.1-mini"},
+		{name: "model name with a custom baseURL", deploymentID: "gpt-4.1-mini", baseURL: "https://gw.example.com/team-a"},
+		{name: "gateway model name with a slash and a colon", deploymentID: "azure/llama3:8b", baseURL: "https://gw.example.com/team-a"},
+		{name: "parent directories with a custom baseURL", deploymentID: "../team-b/x", baseURL: "https://gw.example.com/team-a", wantErr: true},
+		{name: "parent directories", deploymentID: "../team-b/x", wantErr: true},
+		{name: "percent-encoded parent directory", deploymentID: "%2e%2e", wantErr: true},
+		{name: "parent directory", deploymentID: "..", wantErr: true},
+		{name: "query", deploymentID: "d?x", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := map[string]interface{}{"resourceName": "corp", "deploymentId": tt.deploymentID}
+			if tt.baseURL != "" {
+				cfg["baseURL"] = tt.baseURL
+			}
+			cs := NewClassSettings(&fakeClassConfig{classConfig: cfg})
+
+			err := cs.Validate(class)
+			if tt.wantErr {
+				assert.EqualError(t, err, fmt.Sprintf(
+					`deploymentId %q is not valid: each "/"-separated part must be non-empty, not "." or "..", and use only letters, digits and "-", ".", "_", "~", ":", "@"`, tt.deploymentID))
+				return
+			}
+			assert.NoError(t, err)
 		})
 	}
 }

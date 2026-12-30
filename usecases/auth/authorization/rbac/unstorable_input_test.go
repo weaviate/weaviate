@@ -37,7 +37,7 @@ func newManagerAt(t *testing.T, dir string) (*Manager, error) {
 	logger, _ := test.NewNullLogger()
 	return New(dir, rbacconf.Config{Enabled: true},
 		config.Authentication{OIDC: config.OIDC{Enabled: true}, APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"test-user"}}},
-		false, nil, logger)
+		false, nil, logger, logger)
 }
 
 var (

@@ -53,7 +53,7 @@ func rawSchemaDump(t *testing.T, key string) (int, string) {
 func TestNamespaces_SuspendResumeRoundTrip(t *testing.T) {
 	t.Parallel()
 	ns := uniqueNS()
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 	t.Cleanup(func() { helper.DeleteNamespace(t, ns, adminKey) })
 
 	require.Equal(t, string(models.NamespaceStateActive), helper.GetNamespace(t, ns, adminKey).State)
@@ -81,7 +81,7 @@ func TestNamespaces_SuspendResumeRoundTrip(t *testing.T) {
 // Not parallel: the per-node check retargets the shared client.
 func TestNamespaces_SuspendRejectsTheNamespacesKeys(t *testing.T) {
 	ns := uniqueNS()
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 	t.Cleanup(func() { helper.DeleteNamespace(t, ns, adminKey) })
 
 	// The user must exist before the suspend: CreateUser routes through the
@@ -247,7 +247,7 @@ func TestNamespaces_StateChangeDeletingNamespace(t *testing.T) {
 func deletingNamespace(t *testing.T) string {
 	t.Helper()
 	ns := uniqueNS()
-	helper.CreateNamespace(t, ns, adminKey)
+	createNamespace(t, ns)
 
 	// Classes are created by a namespaced user, never the global admin.
 	userKey := createNamespacedUser(t, "classowner", ns, adminKey)

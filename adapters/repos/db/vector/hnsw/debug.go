@@ -40,11 +40,10 @@ func (h *hnsw) Dump(labels ...string) {
 			continue
 		}
 
-		fmt.Printf("  Node %d (level %d)\n", i, int(node.level))
-		iter := node.connections.Iterator()
-		for iter.Next() {
-			level, conns := iter.Current()
-			fmt.Printf("    Level %d: Connections: %v\n", level, conns)
+		level, layers := node.levelAndLayers()
+		fmt.Printf("  Node %d (level %d)\n", i, level)
+		for layer, conns := range layers {
+			fmt.Printf("    Level %d: Connections: %v\n", layer, conns)
 		}
 	}
 
@@ -65,12 +64,8 @@ func (h *hnsw) DumpJSON(labels ...string) {
 			continue
 		}
 
-		dumpNode := JSONDumpNode{
-			ID:          uint64(i),
-			Level:       int(node.level),
-			Connections: node.connections.GetAllLayers(),
-		}
-		dump.Nodes = append(dump.Nodes, dumpNode)
+		level, layers := node.levelAndLayers()
+		dump.Nodes = append(dump.Nodes, JSONDumpNode{ID: uint64(i), Level: level, Connections: layers})
 	}
 
 	out, err := json.Marshal(dump)
@@ -141,10 +136,7 @@ func NewFromJSONDump(dumpBytes []byte, vecForID common.VectorForID[float32]) (*h
 		if err != nil {
 			return nil, err
 		}
-		index.nodes[n.ID] = &vertex{
-			level:       uint16(n.Level),
-			connections: *connections,
-		}
+		index.nodes[n.ID] = vertexWithConnections(n.Level, connections)
 	}
 
 	return index, nil
@@ -181,10 +173,7 @@ func NewFromJSONDumpMap(dumpBytes []byte, vecForID common.VectorForID[float32]) 
 		if err != nil {
 			return nil, err
 		}
-		index.nodes[n.ID] = &vertex{
-			level:       uint16(n.Level),
-			connections: *connections,
-		}
+		index.nodes[n.ID] = vertexWithConnections(n.Level, connections)
 		for level, conns := range n.Connections {
 			index.nodes[n.ID].connections.ReplaceLayer(uint8(level), conns)
 		}

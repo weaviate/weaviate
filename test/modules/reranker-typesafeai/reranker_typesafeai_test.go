@@ -307,6 +307,67 @@ func testRerankerTypeSafeAIAgainstAFakeProvider(fake *fakeProvider, restURI, grp
 			assert.Equal(t, "/v1/systemone", requests[0].path)
 			assert.Equal(t, "Bearer "+headerKey, requests[0].authorization)
 		})
+
+		// unlisted shares the host of the listed fake and differs only in its port:
+		// the server key may reach a listed origin, not every port of its host.
+		unlisted := newFakeProvider(t)
+		refusal := fmt.Sprintf("custom base URL %q needs the X-Typesafeai-Api-Key header, or list it in MODULES_ALLOWED_BASE_URLS",
+			unlisted.baseURL())
+		serverKeyTests := []struct {
+			name         string
+			classBaseURL string
+			headers      []string
+			wantErr      string
+			wantKey      string // the key the unlisted fake receives
+		}{
+			{
+				name:         "the server key is not sent to an unlisted class base URL",
+				classBaseURL: unlisted.baseURL(),
+				wantErr:      refusal,
+			},
+			{
+				name:         "the server key is not sent to a header base URL",
+				classBaseURL: fake.baseURL(),
+				headers:      []string{"X-Typesafeai-Baseurl", unlisted.baseURL()},
+				wantErr:      "X-Typesafeai-Baseurl needs X-Typesafeai-Api-Key: the server's key is sent only to the configured URL",
+			},
+			{
+				name:         "a request key equal to the server key is not sent to an unlisted base URL",
+				classBaseURL: unlisted.baseURL(),
+				headers:      []string{"X-Typesafeai-Api-Key", fakeAPIKey},
+				wantErr:      refusal,
+			},
+			{
+				name:         "a request key of its own is sent to an unlisted base URL",
+				classBaseURL: unlisted.baseURL(),
+				headers:      []string{"X-Typesafeai-Api-Key", "request-key"},
+				wantKey:      "request-key",
+			},
+		}
+		for _, tt := range serverKeyTests {
+			t.Run(tt.name, func(t *testing.T) {
+				fake.reset(map[string]float64{changeEmail: 0.2, noRefund: 0.9, chargedTwice: 0.5}, nil)
+				unlisted.reset(map[string]float64{changeEmail: 0.2, noRefund: 0.9, chargedTwice: 0.5}, nil)
+				createTickets(t, map[string]any{"baseURL": tt.classBaseURL}, tickets())
+				ctx := metadata.AppendToOutgoingContext(context.Background(), tt.headers...)
+
+				reply, err := grpcClient.Search(ctx, rerankRequest("text", new(churn)))
+
+				assert.Empty(t, fake.received())
+				if tt.wantErr != "" {
+					require.ErrorContains(t, err, tt.wantErr)
+					assert.Empty(t, unlisted.received())
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, []string{noRefundID, chargedTwiceID, changeEmailID}, resultIDs(reply.Results))
+				requests := unlisted.received()
+				require.Len(t, requests, 1)
+				for _, r := range requests {
+					assert.Equal(t, "Bearer "+tt.wantKey, r.authorization)
+				}
+			})
+		}
 	}
 }
 

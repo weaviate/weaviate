@@ -16,17 +16,23 @@ import (
 	"fmt"
 	"time"
 
+	dockercontainer "github.com/moby/moby/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-const MinIO = "test-minio"
+const (
+	MinIO = "test-minio"
+	// MinIOImage runs as a non-root user that cannot write to /data, so
+	// callers run it as root.
+	MinIOImage = "alpine/minio:RELEASE.2025-10-15T17-29-55Z"
+)
 
 func startMinIO(ctx context.Context, networkName string, netOctet int, buckets map[string]string) (*DockerContainer, error) {
 	port := "9000/tcp"
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "cgr.dev/chainguard/minio",
+			Image:        MinIOImage,
 			ExposedPorts: []string{"9000/tcp"},
 			Name:         minioContainerName(netOctet),
 			Hostname:     MinIO,
@@ -41,6 +47,9 @@ func startMinIO(ctx context.Context, networkName string, netOctet int, buckets m
 				"MINIO_ROOT_PASSWORD": "aws_secret_key",
 			},
 			Cmd: []string{"server", "/data"},
+			ConfigModifier: func(c *dockercontainer.Config) {
+				c.User = "root"
+			},
 			WaitingFor: wait.ForAll(
 				wait.ForListeningPort(port),
 				wait.ForHTTP("/minio/health/ready").WithPort(port),
@@ -54,13 +63,17 @@ func startMinIO(ctx context.Context, networkName string, netOctet int, buckets m
 	}
 
 	if len(buckets) > 0 {
-		for bName, region := range buckets {
+		for bName := range buckets {
 			if bName == "" {
 				continue
 			}
-			_, _, err = container.Exec(ctx, []string{"mc", "mb", "--region", region, fmt.Sprintf("data/%s", bName)})
+			// The image has no mc; MinIO serves each directory under /data as a bucket.
+			code, _, err := container.Exec(ctx, []string{"mkdir", "-p", fmt.Sprintf("/data/%s", bName)})
 			if err != nil {
 				return nil, fmt.Errorf("failed to create bucket %s: %s", bName, err.Error())
+			}
+			if code != 0 {
+				return nil, fmt.Errorf("failed to create bucket %s: mkdir exited with code %d", bName, code)
 			}
 		}
 	}

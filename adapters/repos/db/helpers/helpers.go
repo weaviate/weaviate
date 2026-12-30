@@ -17,6 +17,7 @@ import (
 
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/vectorindex"
 	flatent "github.com/weaviate/weaviate/entities/vectorindex/flat"
 )
 
@@ -159,6 +160,20 @@ func FlatMetadataFileName(targetVector string) string {
 	return flatent.MetadataFileName(targetVector)
 }
 
+// ownsFlatMetadataFile reports whether targetVector's flat metadata file is
+// its own. FlatMetadataFileName gives "." and ".." the legacy vector's file.
+func ownsFlatMetadataFile(targetVector string) bool {
+	return targetVector == "" || FlatMetadataFileName(targetVector) != FlatMetadataFileName("")
+}
+
+// ownedFlatMetadataFile is targetVector's flat metadata file name, if it owns one.
+func ownedFlatMetadataFile(targetVector string) []string {
+	if !ownsFlatMetadataFile(targetVector) {
+		return nil
+	}
+	return []string{FlatMetadataFileName(targetVector)}
+}
+
 // VectorIndexArtifacts is everything a named vector's index owns on disk:
 // LSMBuckets are directories under <shard>/lsm; ShardDirs are entries under
 // <shard> — directories, plus the flat metadata file. Both go via os.RemoveAll.
@@ -177,7 +192,7 @@ func (a VectorIndexArtifacts) All() []string {
 // can compute what OTHER vectors own without recursing through the filter.
 func vectorIndexArtifactNames(targetVector string) VectorIndexArtifacts {
 	indexID := GetVectorsBucketName(targetVector)
-	return VectorIndexArtifacts{
+	artifacts := VectorIndexArtifacts{
 		LSMBuckets: []string{
 			indexID,                               // raw vectors
 			GetCompressedBucketName(targetVector), // BQ/PQ/SQ/RQ
@@ -203,11 +218,12 @@ func vectorIndexArtifactNames(targetVector string) VectorIndexArtifacts {
 			// chunks into a re-created index of the same name, so this is wrong
 			// vectors and dimension errors, not just disk cost.
 			QueueDirName(indexID),
-			// flat.Drop removes this on the live path only; the files-only
-			// paths leave it, same gap as the queue directory above.
-			FlatMetadataFileName(targetVector),
 		},
 	}
+	// flat.Drop removes this on the live path only; the files-only paths
+	// leave it, same gap as the queue directory above.
+	artifacts.ShardDirs = append(artifacts.ShardDirs, ownedFlatMetadataFile(targetVector)...)
+	return artifacts
 }
 
 // VectorIndexArtifactNamesForID is vectorIndexArtifactNames keyed by physical
@@ -216,7 +232,7 @@ func vectorIndexArtifactNames(targetVector string) VectorIndexArtifacts {
 // otherwise agree; for the legacy vector only this one names what the indexes
 // write (the name-based list keys off "vectors").
 func VectorIndexArtifactNamesForID(physicalID string) VectorIndexArtifacts {
-	return VectorIndexArtifacts{
+	artifacts := VectorIndexArtifacts{
 		LSMBuckets: []string{
 			VectorsBucketNameForID(physicalID),
 			CompressedBucketNameForID(physicalID),
@@ -230,17 +246,20 @@ func VectorIndexArtifactNamesForID(physicalID string) VectorIndexArtifacts {
 			HNSWCommitLogDirNameForID(physicalID),
 			physicalID + ".hnsw.snapshot.d",
 			HFreshDirName(physicalID),
-			FlatMetadataFileNameForID(physicalID),
 		},
 	}
+	artifacts.ShardDirs = append(artifacts.ShardDirs, ownedFlatMetadataFile(PhysicalIDSuffix(physicalID))...)
+	return artifacts
 }
 
 // VectorIndexArtifactsForID is VectorIndexArtifactsFor keyed by physical ID:
 // what dropping the index at physicalID has to remove, minus any LSM bucket
-// an index at one of otherIDs owns. The mapping's record is the source of
+// an index at one of otherIDs owns and any name too long to exist. The mapping's record is the source of
 // these IDs; the name-based twin serves callers without a record.
 func VectorIndexArtifactsForID(physicalID string, otherIDs []string) VectorIndexArtifacts {
 	artifacts := VectorIndexArtifactNamesForID(physicalID)
+	artifacts.LSMBuckets = withoutOverlongNames(artifacts.LSMBuckets)
+	artifacts.ShardDirs = withoutOverlongNames(artifacts.ShardDirs)
 	protected := map[string]struct{}{}
 	for _, other := range otherIDs {
 		if other == physicalID {
@@ -280,8 +299,20 @@ func VectorIndexArtifactsForID(physicalID string, otherIDs []string) VectorIndex
 // target's artifacts byte-identical to a bucket a live sibling owns. Any
 // artifact a sibling claims is therefore dropped from the list: leaking beats
 // deleting data that is still in use.
+//
+// A targetVector that is not a single path component owns nothing: its
+// artifact paths can resolve outside the shard (e.g. "../../x"), and no index
+// is ever built for such a name, so anything at those paths belongs to
+// someone else. "" owns nothing either: its names are the legacy vector's.
+// An artifact name longer than a file name can be is left out, because no
+// such file can exist and removing it fails.
 func VectorIndexArtifactsFor(targetVector string, otherTargetVectors []string) VectorIndexArtifacts {
+	if !isPathComponent(targetVector) {
+		return VectorIndexArtifacts{}
+	}
 	artifacts := vectorIndexArtifactNames(targetVector)
+	artifacts.LSMBuckets = withoutOverlongNames(artifacts.LSMBuckets)
+	artifacts.ShardDirs = withoutOverlongNames(artifacts.ShardDirs)
 
 	// Skipping the target itself is what keeps its OWN artifacts in the list,
 	// for a caller that passes the whole schema rather than filtering first.
@@ -298,13 +329,14 @@ func VectorIndexArtifactsFor(targetVector string, otherTargetVectors []string) V
 		return artifacts
 	}
 
-	// Only LSM buckets can collide. Every ShardDirs entry ends in a dotted
-	// suffix (".hnsw.commitlog.d", ".hfresh.d", ".queue.d") and
-	// TargetVectorNameRegex forbids dots in vector names, so no sibling's
-	// artifact can ever equal one — filtering them would be unreachable code.
-	// A future shard directory WITHOUT a dotted suffix would break that and
-	// needs the guard extended.
-	var keptBuckets []string
+	// Only LSM buckets can collide, even for names with dots. Every ShardDirs
+	// entry but the flat metadata file is "vectors_<target>" plus one of
+	// ".hnsw.commitlog.d", ".hnsw.snapshot.d", ".hfresh.d" and ".queue.d"; none
+	// of those suffixes ends with another, so two equal entries have the same
+	// suffix and the same target. The flat metadata file starts with "meta_",
+	// which no other entry does. A new shard directory must keep both
+	// properties or the guard needs extending.
+	keptBuckets := artifacts.LSMBuckets[:0:0]
 	for _, name := range artifacts.LSMBuckets {
 		if _, clash := protected[name]; clash {
 			continue
@@ -313,6 +345,122 @@ func VectorIndexArtifactsFor(targetVector string, otherTargetVectors []string) V
 	}
 	artifacts.LSMBuckets = keptBuckets
 	return artifacts
+}
+
+// maxFileNameLen is the longest file or directory name the filesystems
+// Weaviate runs on accept. The bound is in bytes, as on Linux; a target
+// vector name is measured in bytes too.
+const maxFileNameLen = 255
+
+// isPathComponent reports whether every artifact name built from targetVector
+// stays inside its parent directory. Each one wraps the target vector in a
+// fixed prefix and suffix, so the target vector only has to be a single path
+// component. "" is excluded because it names the legacy vector's artifacts.
+func isPathComponent(targetVector string) bool {
+	return targetVector != "" && !strings.ContainsAny(targetVector, "/\x00")
+}
+
+func withoutOverlongNames(names []string) []string {
+	kept := names[:0:0]
+	for _, name := range names {
+		if len(name) <= maxFileNameLen {
+			kept = append(kept, name)
+		}
+	}
+	return kept
+}
+
+// TargetVectorIndexable reports whether an index of indexType can be built
+// for the named vector targetVector: every file and directory the index
+// creates from the name stays inside the shard and is short enough to exist.
+// It does not allocate.
+//
+// It is deliberately looser than schema.ValidateTargetVectorName. A schema can
+// hold names that fail the schema regex but are safe on disk (e.g. "my-vec"),
+// and their indexes keep loading.
+func TargetVectorIndexable(targetVector, indexType string) bool {
+	if !isPathComponent(targetVector) || len(targetVector) > MaxTargetVectorNameLen(indexType) {
+		return false
+	}
+	switch indexType {
+	case vectorindex.VectorIndexTypeFLAT, vectorindex.VectorIndexTypeDYNAMIC:
+		// the only path components whose flat metadata file is the legacy
+		// vector's, see ownsFlatMetadataFile
+		return targetVector != "." && targetVector != ".."
+	default:
+		return true
+	}
+}
+
+// MaxTargetVectorNameLen is the longest target vector name, in bytes, whose
+// index files of indexType fit a file name. An unknown type is treated as
+// hnsw, the default.
+func MaxTargetVectorNameLen(indexType string) int {
+	switch indexType {
+	case vectorindex.VectorIndexTypeFLAT:
+		return maxNameLenFlat
+	case vectorindex.VectorIndexTypeDYNAMIC:
+		return maxNameLenDynamic
+	case vectorindex.VectorIndexTypeHFresh:
+		return maxNameLenHFresh
+	default:
+		return maxNameLenHNSW
+	}
+}
+
+var (
+	maxNameLenHNSW    = maxFileNameLen - longestNameOverhead(vectorindex.VectorIndexTypeHNSW)
+	maxNameLenFlat    = maxFileNameLen - longestNameOverhead(vectorindex.VectorIndexTypeFLAT)
+	maxNameLenDynamic = maxFileNameLen - longestNameOverhead(vectorindex.VectorIndexTypeDYNAMIC)
+	maxNameLenHFresh  = maxFileNameLen - longestNameOverhead(vectorindex.VectorIndexTypeHFresh)
+)
+
+// longestNameOverhead is how many bytes the longest file name an index of
+// indexType derives from a target vector adds to the target vector's length.
+// Every such name contains the target vector exactly once.
+func longestNameOverhead(indexType string) int {
+	const probe = "x"
+	overhead := 0
+	for _, name := range indexFileNames(probe, indexType) {
+		overhead = max(overhead, len(name)-len(probe))
+	}
+	return overhead
+}
+
+// indexFileNames lists the file and directory names an index of indexType
+// derives from targetVector, including those nested in its own directory.
+// An unknown type is treated as hnsw, the default.
+func indexFileNames(targetVector, indexType string) []string {
+	indexID := GetVectorsBucketName(targetVector)
+	names := []string{indexID, GetCompressedBucketName(targetVector), indexID + ".queue.d"}
+	hnswNames := []string{
+		GetHNSWCommitLogDirName(targetVector), GetHNSWSnapshotDirName(targetVector),
+		MuveraBucketName(indexID), MVMappingsBucketName(indexID),
+	}
+	switch indexType {
+	case vectorindex.VectorIndexTypeFLAT:
+		return append(names, FlatMetadataFileName(targetVector))
+	case vectorindex.VectorIndexTypeDYNAMIC:
+		return append(append(names, FlatMetadataFileName(targetVector)), hnswNames...)
+	case vectorindex.VectorIndexTypeHFresh:
+		centroidsID := CentroidsID(indexID)
+		return append(names,
+			HFreshDirName(indexID), HFreshPostingsBucketName(indexID), HFreshSharedBucketName(indexID),
+			CompressedBucketNameForID(centroidsID), HNSWCommitLogDirNameForID(centroidsID),
+			centroidsID+".hnsw.snapshot.d",
+		)
+	default:
+		return append(names, hnswNames...)
+	}
+}
+
+// DropTaskAcceptsTargetVector reports whether the drop-vector cleanup task
+// accepts targetVector. It matches the target check in the task payload
+// decoder, which runs at RAFT apply time; a drop must be refused before its
+// marker is applied when the task that finalizes it would be refused.
+func DropTaskAcceptsTargetVector(targetVector string) bool {
+	return targetVector != "" && !strings.ContainsAny(targetVector, `/\`) &&
+		!strings.Contains(targetVector, "..")
 }
 
 func GetHNSWCommitLogDirName(targetVector string) string {

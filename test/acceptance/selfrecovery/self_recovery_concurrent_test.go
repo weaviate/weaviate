@@ -37,7 +37,7 @@ func TestSelfRecoveryViaLogReplayConcurrentChanges(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
-	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{})
+	compose := startSelfRecoveryCluster(ctx, t, srClusterCfg{flushAfter1s: true})
 
 	const (
 		initialCount    = 500

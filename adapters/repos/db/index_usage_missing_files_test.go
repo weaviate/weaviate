@@ -165,7 +165,9 @@ type usageIndexParams struct {
 	namedVectors map[string]models.VectorConfig
 	// vectorDimensions, when positive, stores a vector of that many dimensions
 	// for every object under every configured named vector.
-	vectorDimensions  int
+	vectorDimensions int
+	// multiVectorTokens, when set, is object i's token count under every multi-vector.
+	multiVectorTokens func(i int) int
 	dimensionTracking dimensionTracking
 	// generatedIDs builds every vector index and queue under a generated ID, as
 	// a rebuild names them, instead of the naming rule's.
@@ -321,17 +323,30 @@ func setupPopulatedLazyIndex(ctx context.Context, t *testing.T, params usageInde
 			},
 		}
 		var vectors map[string][]float32
+		var multiVectors map[string][][]float32
 		if params.vectorDimensions > 0 {
 			vector := make([]float32, params.vectorDimensions)
 			for dim := range vector {
 				vector[dim] = float32(i*params.vectorDimensions + dim)
 			}
 			vectors = make(map[string][]float32, len(namedVectorConfigs))
-			for targetVector := range namedVectorConfigs {
-				vectors[targetVector] = vector
+			multiVectors = make(map[string][][]float32, len(namedVectorConfigs))
+			for targetVector, cfg := range namedVectorConfigs {
+				if params.multiVectorTokens == nil || !cfg.IsMultiVector() {
+					vectors[targetVector] = vector
+					continue
+				}
+				tokens := make([][]float32, params.multiVectorTokens(i))
+				for token := range tokens {
+					tokens[token] = make([]float32, params.vectorDimensions)
+					for dim := range tokens[token] {
+						tokens[token][dim] = float32(i+token+dim+1) / 1000
+					}
+				}
+				multiVectors[targetVector] = tokens
 			}
 		}
-		require.NoError(t, index.putObject(ctx, storobj.FromObject(obj, nil, vectors, nil), nil, tenantName, 0))
+		require.NoError(t, index.putObject(ctx, storobj.FromObject(obj, nil, vectors, multiVectors), nil, tenantName, 0))
 	}
 
 	shard, release, err := index.GetShard(ctx, tenantName)

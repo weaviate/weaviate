@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"runtime"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/entities/dto"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/modelsext"
@@ -74,17 +75,51 @@ func (p *Provider) UsingRef2Vec(className string) bool {
 		return false
 	}
 
-	cfg := class.ModuleConfig
-	if cfg == nil {
-		return false
+	if cfg, ok := class.ModuleConfig.(map[string]any); ok {
+		for modName := range cfg {
+			if p.implementsReferenceVectorizer(p.GetByName(modName)) {
+				return true
+			}
+		}
 	}
 
-	for modName := range cfg.(map[string]any) {
-		if p.implementsReferenceVectorizer(p.GetByName(modName)) {
+	for _, vectorConfig := range class.VectorConfig {
+		if p.isRef2VecNamedVector(vectorConfig) {
 			return true
 		}
 	}
 
+	return false
+}
+
+// UpdateRefVector is UpdateVector for an object whose references changed.
+// Named reference vectors are recomputed from scratch, so one left without
+// references is removed instead of keeping its previous value.
+func (p *Provider) UpdateRefVector(ctx context.Context, object *models.Object, class *models.Class,
+	findObjectFn modulecapabilities.FindObjectFn,
+	logger logrus.FieldLogger,
+) error {
+	for name, vectorConfig := range class.VectorConfig {
+		if p.isRef2VecNamedVector(vectorConfig) {
+			delete(object.Vectors, name)
+		}
+	}
+	return p.UpdateVector(ctx, object, class, findObjectFn, logger)
+}
+
+func (p *Provider) isRef2VecNamedVector(vectorConfig models.VectorConfig) bool {
+	if modelsext.IsVectorIndexDropped(vectorConfig) {
+		return false
+	}
+	vectorizer, ok := vectorConfig.Vectorizer.(map[string]any)
+	if !ok {
+		return false
+	}
+	for modName := range vectorizer {
+		if p.implementsReferenceVectorizer(p.GetByName(modName)) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -530,6 +565,12 @@ func (p *Provider) getModuleConfigs(class *models.Class) (map[string]map[string]
 			// index is gone and the write path rejects any object carrying the
 			// vector — computing it would fail every write to the collection
 			// until the drop finalizes, and waste the module inference call.
+			continue
+		}
+		if !helpers.TargetVectorIndexable(name, vectorConfig.VectorIndexType) {
+			// No index can be built for this name, and the write path rejects
+			// any object carrying the vector: computing it would fail every
+			// write to the collection.
 			continue
 		}
 		modConfig, ok := vectorConfig.Vectorizer.(map[string]any)

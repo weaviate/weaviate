@@ -14,11 +14,7 @@ package db
 import (
 	"context"
 	"fmt"
-	"io"
 	"maps"
-	"os"
-	"path"
-	"path/filepath"
 	"time"
 
 	"github.com/go-openapi/strfmt"
@@ -182,36 +178,28 @@ func (db *DB) OverwriteObjects(ctx context.Context, className, shard string, vob
 	return index.OverwriteObjects(ctx, shard, vobjects)
 }
 
-func (db *DB) FetchObject(ctx context.Context, className, shardName string, id strfmt.UUID) (replica.Replica, error) {
-	index, pr := db.replicatedIndex(ctx, className)
+func (db *DB) FetchObject(ctx context.Context, className, shardName string, id strfmt.UUID, schemaVersion uint64) (replica.Replica, error) {
+	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
 	if pr != nil {
 		return replica.Replica{}, pr.FirstError()
 	}
 	return index.FetchObject(ctx, shardName, id)
 }
 
-func (db *DB) FetchObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID) ([]replica.Replica, error) {
-	index, pr := db.replicatedIndex(ctx, className)
+func (db *DB) FetchObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID, schemaVersion uint64) ([]replica.Replica, error) {
+	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
 	return index.FetchObjects(ctx, shardName, ids)
 }
 
-func (db *DB) DigestObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID) (result []types.RepairResponse, err error) {
-	index, pr := db.replicatedIndex(ctx, className)
+func (db *DB) DigestObjects(ctx context.Context, className, shardName string, ids []strfmt.UUID, schemaVersion uint64) (result []types.RepairResponse, err error) {
+	index, pr := db.replicatedIndexForRead(ctx, className, schemaVersion)
 	if pr != nil {
 		return nil, pr.FirstError()
 	}
 	return index.DigestObjects(ctx, shardName, ids)
-}
-
-func (db *DB) DigestObjectsInRange(ctx context.Context, className, shardName string, initialUUID, finalUUID strfmt.UUID, limit int) (result []types.RepairDigest, err error) {
-	index, pr := db.replicatedIndex(ctx, className)
-	if pr != nil {
-		return nil, pr.FirstError()
-	}
-	return index.DigestObjectsInRange(ctx, shardName, initialUUID, finalUUID, limit)
 }
 
 func (db *DB) CompareDigests(ctx context.Context, className, shardName string, digests []types.RepairDigest) ([]types.RepairDigest, error) {
@@ -328,13 +316,27 @@ func (db *DB) AbortReplication(ctx context.Context,
 }
 
 func (db *DB) replicatedIndex(ctx context.Context, name string) (idx *Index, resp *replica.SimpleResponse) {
+	return db.replicaIndex(name, func() (*Index, error) {
+		return db.indexForRead(ctx, schema.ClassName(name))
+	})
+}
+
+// replicatedIndexForRead is replicatedIndex for a read another node sent: it
+// looks the index up as indexForSchemaVersion does.
+func (db *DB) replicatedIndexForRead(ctx context.Context, name string, schemaVersion uint64) (*Index, *replica.SimpleResponse) {
+	return db.replicaIndex(name, func() (*Index, error) {
+		return db.indexForSchemaVersion(ctx, schema.ClassName(name), schemaVersion)
+	})
+}
+
+func (db *DB) replicaIndex(name string, lookup func() (*Index, error)) (*Index, *replica.SimpleResponse) {
 	if !db.StartupComplete() {
 		return nil, &replica.SimpleResponse{Errors: []replicaerrors.Error{
 			*replicaerrors.NewError(replicaerrors.StatusNotReady, name),
 		}}
 	}
 
-	idx, err := db.indexForRead(ctx, schema.ClassName(name))
+	idx, err := lookup()
 	if err != nil {
 		return nil, &replica.SimpleResponse{Errors: []replicaerrors.Error{{
 			Code: replicaerrors.StatusPreconditionFailed, Msg: err.Error(), Err: err,
@@ -345,7 +347,7 @@ func (db *DB) replicatedIndex(ctx context.Context, name string) (idx *Index, res
 			*replicaerrors.NewError(replicaerrors.StatusClassNotFound, name),
 		}}
 	}
-	return idx, resp
+	return idx, nil
 }
 
 func (db *DB) waitForSchemaVersionForIndexWrite(ctx context.Context, schemaVersion uint64) *replica.SimpleResponse {
@@ -446,7 +448,9 @@ func (i *Index) CommitReplication(ctx context.Context, shard, requestID string) 
 	i.backupLock.RLock(shard)
 	defer i.backupLock.RUnlock(shard)
 
-	return localShard.commitReplication(ctx, requestID)
+	resp := localShard.commitReplication(ctx, requestID)
+	i.recordReplicatedDeletions(localShard, resp)
+	return resp
 }
 
 // AbortReplication drops the task a prepare left on the shard, reading the
@@ -466,58 +470,6 @@ func (i *Index) AbortReplication(ctx context.Context, shard, requestID string) a
 	}
 
 	return localShard.abortReplication(ctx, requestID)
-}
-
-func (i *Index) IncomingFilePutter(ctx context.Context, shardName,
-	filePath string,
-) (io.WriteCloser, error) {
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
-		return nil, fmt.Errorf("incoming file putter get shard %s err: %w", shardName, err)
-	}
-	defer release()
-
-	if shard == nil {
-		return nil, fmt.Errorf("incoming file putter get shard %s: shard not found", shardName)
-	}
-
-	return shard.filePutter(ctx, filePath)
-}
-
-func (i *Index) IncomingCreateShard(ctx context.Context, className string, shardName string) error {
-	if err := i.initLocalShard(ctx, shardName); err != nil {
-		return fmt.Errorf("incoming create shard: %w", err)
-	}
-	return nil
-}
-
-func (i *Index) IncomingReinitShard(ctx context.Context, shardName string) error {
-	err := func() error {
-		i.closeLock.Lock()
-		defer i.closeLock.Unlock()
-
-		if i.closed {
-			return errAlreadyShutdown
-		}
-
-		i.shardCreateLocks.Lock(shardName)
-		defer i.shardCreateLocks.Unlock(shardName)
-
-		shard, ok := i.shards.LoadAndDelete(shardName)
-		if ok {
-			if _, err := shutdownOrRestoreShard(ctx, i, shardName, shard); err != nil &&
-				!errors.Is(err, errAlreadyShutdown) {
-				return err
-			}
-		}
-
-		return nil
-	}()
-	if err != nil {
-		return err
-	}
-
-	return i.initLocalShard(ctx, shardName)
 }
 
 func (i *Index) IncomingStartChangeCapture(ctx context.Context, shardName, opID string) error {
@@ -675,84 +627,6 @@ func (i *Index) IncomingStopChangeCapture(ctx context.Context, shardName, opID s
 	return nil
 }
 
-// IncomingAddAsyncReplicationTargetNode adds the given target node override for async replication.
-// If the target node override already exists with a different upper time bound, the existing
-// override will use the maximum upper time bound between the two. Async replication will be
-// started if it's not already running.
-func (i *Index) IncomingAddAsyncReplicationTargetNode(
-	ctx context.Context,
-	shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-) error {
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
-		return fmt.Errorf("incoming add async replication get shard %s err: %w", shardName, err)
-	}
-	defer release()
-	if shard == nil {
-		return fmt.Errorf("incoming add async replication get shard %s: shard not found", shardName)
-	}
-
-	return shard.addTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-// IncomingRemoveAsyncReplicationTargetNode removes the given target node override for async
-// replication. The removal is a no-op if the target node override does not exist
-// or if the upper time bound of the given target node override is less than the existing
-// override's upper time bound. If there are no target node overrides left, async replication
-// will be reset to it's default configuration.
-func (i *Index) IncomingRemoveAsyncReplicationTargetNode(ctx context.Context,
-	shardName string,
-	targetNodeOverride additional.AsyncReplicationTargetNodeOverride,
-) error {
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
-		return fmt.Errorf("incoming remove async replication get shard %s err: %w", shardName, err)
-	}
-	defer release()
-	if shard == nil {
-		return fmt.Errorf("incoming remove async replication get shard %s: shard not found", shardName)
-	}
-
-	return shard.removeTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-// IncomingAllRemoveAsyncReplicationTargetNodes removes all target node overrides for async
-// replication. Async replication will be reset to it's default configuration.
-func (i *Index) IncomingRemoveAllAsyncReplicationTargetNodes(ctx context.Context,
-	shardName string,
-) error {
-	shard, release, err := i.GetShard(ctx, shardName)
-	if err != nil {
-		return fmt.Errorf("incoming remove all async replication get shard %s err: %w", shardName, err)
-	}
-	defer release()
-	if shard == nil {
-		return fmt.Errorf("incoming remove all async replication get shard %s: shard not found", shardName)
-	}
-
-	return shard.removeAllTargetNodeOverrides(ctx)
-}
-
-func (s *Shard) filePutter(ctx context.Context,
-	filePath string,
-) (io.WriteCloser, error) {
-	// TODO: validate file prefix to rule out that we're accidentally writing
-	// into another shard
-	finalPath := filepath.Join(s.Index().Config.RootPath, filePath)
-	dir := path.Dir(finalPath)
-	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
-		return nil, fmt.Errorf("create parent folder for %s: %w", filePath, err)
-	}
-
-	f, err := os.Create(finalPath)
-	if err != nil {
-		return nil, fmt.Errorf("open file %q for writing: %w", filePath, err)
-	}
-
-	return f, nil
-}
-
 // OverwriteObjects if their state didn't change in the meantime
 // It returns nil if all object have been successfully overwritten
 // and otherwise a list of failed operations.
@@ -778,6 +652,7 @@ func (idx *Index) OverwriteObjects(ctx context.Context,
 	}
 
 	var result []types.RepairResponse
+	applied := 0
 
 	updateBatch := make([]*storobj.Object, 0, len(updates))
 
@@ -898,6 +773,8 @@ func (idx *Index) OverwriteObjects(ctx context.Context,
 					Err: fmt.Sprintf("overwrite deleted object: %v", err),
 				}
 				result = append(result, r)
+			} else {
+				applied++
 			}
 			continue
 		}
@@ -916,11 +793,13 @@ func (idx *Index) OverwriteObjects(ctx context.Context,
 
 	if len(updateBatch) > 0 {
 		errs := s.PutObjectBatch(ctx, updateBatch)
+		applied += len(updateBatch)
 		if len(errs) != 0 {
 			for i := range errs {
 				id := updateBatch[i].ID()
 				err := errs[i]
 				if err != nil {
+					applied--
 					r := types.RepairResponse{
 						ID:  id.String(),
 						Err: fmt.Sprintf("overwrite stale object: %v", err),
@@ -931,13 +810,12 @@ func (idx *Index) OverwriteObjects(ctx context.Context,
 		}
 	}
 
-	return result, nil
-}
+	// Only a repair that changed data counts as access; comparing alone does not.
+	if applied > 0 {
+		idx.recordShardAccess(ctx, s)
+	}
 
-func (i *Index) IncomingOverwriteObjects(ctx context.Context,
-	shardName string, vobjects []*objects.VObject,
-) ([]types.RepairResponse, error) {
-	return i.OverwriteObjects(ctx, shardName, vobjects)
+	return result, nil
 }
 
 // ChangeLogReplayEntry is the decoded form of a single changelog frame for
@@ -1139,34 +1017,6 @@ func (i *Index) DigestObjects(ctx context.Context,
 	return objs, nil
 }
 
-func (i *Index) IncomingDigestObjects(ctx context.Context,
-	shardName string, ids []strfmt.UUID,
-) (result []types.RepairResponse, err error) {
-	return i.DigestObjects(ctx, shardName, ids)
-}
-
-func (i *Index) DigestObjectsInRange(ctx context.Context,
-	shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
-) (result []types.RepairDigest, err error) {
-	// Never load from async replication; empty success for unloaded would invite full propagation.
-	shard, release, err := i.getLoadedShard(shardName)
-	if err != nil {
-		return nil, fmt.Errorf("%w: shard %q", err, shardName)
-	}
-	defer release()
-	if shard == nil {
-		return nil, fmt.Errorf("%w: shard %q not loaded on this node", errAsyncReplicationNotActive, shardName)
-	}
-
-	return shard.ObjectDigestsInRange(ctx, initialUUID, finalUUID, limit)
-}
-
-func (i *Index) IncomingDigestObjectsInRange(ctx context.Context,
-	shardName string, initialUUID, finalUUID strfmt.UUID, limit int,
-) (result []types.RepairDigest, err error) {
-	return i.DigestObjectsInRange(ctx, shardName, initialUUID, finalUUID, limit)
-}
-
 func (i *Index) CompareDigests(ctx context.Context,
 	shardName string, sourceDigests []types.RepairDigest,
 ) ([]types.RepairDigest, error) {
@@ -1197,12 +1047,6 @@ func (i *Index) HashTreeLevel(ctx context.Context,
 	}
 
 	return shard.HashTreeLevel(ctx, level, discriminant)
-}
-
-func (i *Index) IncomingHashTreeLevel(ctx context.Context,
-	shardName string, level int, discriminant *hashtree.Bitset,
-) (digests []hashtree.Digest, err error) {
-	return i.HashTreeLevel(ctx, shardName, level, discriminant)
 }
 
 // CompareHashTreeRoots: differing, not-ready, or erroring shards diverge (source descends); unloaded ones are omitted without loading.

@@ -12,13 +12,16 @@
 package docker
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -39,6 +42,8 @@ type DockerCompose struct {
 	network    *testcontainers.DockerNetwork
 	netOctet   int // second octet of this cluster's subnet (10.<netOctet>.0.0/16)
 	containers []*DockerContainer
+	// weaviate nodes mount a data volume, see WithWeaviateDataVolumes
+	dataVolumes bool
 }
 
 func (d *DockerCompose) Containers() []*DockerContainer {
@@ -59,7 +64,7 @@ func (d *DockerCompose) DumpWeaviateLogs(ctx context.Context, w io.Writer, tail 
 		}
 
 		header := fmt.Sprintf("--- %s", c.name)
-		if ep, ok := c.endpoints[HTTP]; ok {
+		if ep, ok := c.getEndpoints()[HTTP]; ok {
 			header += fmt.Sprintf(" (http %s)", ep.uri)
 		}
 		if state, err := c.container.State(ctx); err != nil {
@@ -103,19 +108,75 @@ func dumpWindowStart(lines []string, tail, ceiling int) int {
 }
 
 // terminateStopTimeout bounds the graceful stop before a container is killed
-// and removed. Nothing survives Terminate, so a slow graceful shutdown only
-// adds time.
+// and removed. Terminate keeps only a panic trace from the log, so it does not
+// wait for a slow graceful shutdown.
 const terminateStopTimeout = time.Second
 
-// Terminate removes all containers concurrently, then the network.
+// panicTraceLines caps the trace in the error, since a restarted node logs its
+// next run right after the trace.
+const panicTraceLines = 100
+
+var errNodePanicked = errors.New("weaviate node panicked")
+
+// findPanicTrace returns the first runtime panic or fatal error in logs, or ""
+// if there is none. The Go runtime starts that line with the marker, while a
+// recovered panic is logged with the marker inside a log entry.
+func findPanicTrace(logs io.Reader) (string, error) {
+	var trace []string
+	r := bufio.NewReader(logs)
+	for len(trace) < panicTraceLines {
+		line, err := r.ReadString('\n')
+		if len(trace) > 0 || strings.HasPrefix(line, "panic: ") || strings.HasPrefix(line, "fatal error: ") {
+			trace = append(trace, line)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return strings.Join(trace, ""), nil
+}
+
+// checkNoPanic returns errNodePanicked with the trace if the container's log
+// holds a panic. Docker keeps the log across stop and start, so one call covers
+// every run of the container.
+func (d *DockerContainer) checkNoPanic(ctx context.Context) error {
+	logs, err := d.container.Logs(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot read log of %s: %w", d.name, err)
+	}
+	defer logs.Close()
+	trace, err := findPanicTrace(logs)
+	if err != nil {
+		return fmt.Errorf("cannot read log of %s: %w", d.name, err)
+	}
+	if trace != "" {
+		return fmt.Errorf("%s: %w:\n%s", d.name, errNodePanicked, trace)
+	}
+	return nil
+}
+
+// Terminate removes all containers concurrently, then the network. It returns
+// an error with the trace if a weaviate node panicked, even if the node was
+// started again.
 func (d *DockerCompose) Terminate(ctx context.Context) error {
 	errs := make([]error, len(d.containers)+1)
+	panics := make([]error, len(d.containers))
 	eg := enterrors.NewErrorGroupWrapper(logrus.New())
 	for i, c := range d.containers {
 		eg.Go(func() error {
-			if err := testcontainers.TerminateContainer(c.container,
-				testcontainers.StopContext(ctx), testcontainers.StopTimeout(terminateStopTimeout),
-			); err != nil {
+			var stopErr error
+			if strings.HasPrefix(c.name, "weaviate") {
+				// Stop first, so the log also holds a panic during shutdown.
+				timeout := terminateStopTimeout
+				stopErr = c.container.Stop(ctx, &timeout)
+				panics[i] = c.checkNoPanic(ctx)
+			}
+			terminateErr := testcontainers.TerminateContainer(c.container,
+				testcontainers.StopContext(ctx), testcontainers.StopTimeout(terminateStopTimeout))
+			if err := stderrors.Join(stopErr, terminateErr); err != nil {
 				errs[i] = errors.Wrapf(err, "cannot terminate: %v", c.name)
 			}
 			return nil
@@ -127,7 +188,7 @@ func (d *DockerCompose) Terminate(ctx context.Context) error {
 			errs[len(d.containers)] = errors.Wrapf(err, "cannot remove network")
 		}
 	}
-	return stderrors.Join(errs...)
+	return stderrors.Join(append(panics, errs...)...)
 }
 
 func (d *DockerCompose) Stop(ctx context.Context, container string, timeout *time.Duration) error {
@@ -182,28 +243,30 @@ func (d *DockerCompose) StopAt(ctx context.Context, nodeIndex int, timeout *time
 	// longer reported as HEALTHY. This replaces a hardcoded 3s sleep and adapts
 	// to the actual memberlist failure detection speed.
 	stoppedHostname := stoppedNode.name
-	var survivorURI string
+	var survivorURIs []string
 	for i, c := range d.containers {
 		// Sidecars such as MinIO have an HTTP endpoint too, but no /v1/nodes.
 		if i != nodeIndex && strings.HasPrefix(c.name, "weaviate") {
-			if uri, ok := c.endpoints[HTTP]; ok {
-				survivorURI = uri.uri
-				break
+			if uri, ok := c.getEndpoints()[HTTP]; ok {
+				survivorURIs = append(survivorURIs, uri.uri)
 			}
 		}
 	}
-	if survivorURI != "" {
+	if len(survivorURIs) > 0 {
 		pollCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		for {
 			if pollCtx.Err() != nil {
-				return fmt.Errorf("StopAt[%s]: timed out after 30s waiting for node to be detected as down (polled via %s, ctx err: %w)",
-					stoppedHostname, survivorURI, pollCtx.Err())
+				return fmt.Errorf("StopAt[%s]: timed out after 30s waiting for node to be detected as down (polled via %v, ctx err: %w)",
+					stoppedHostname, survivorURIs, pollCtx.Err())
 			}
-			if !isNodeHealthy(pollCtx, survivorURI, stoppedHostname) {
-				if pollCtx.Err() != nil {
-					continue // cut off by the timeout, not detected as down
-				}
+			// /v1/nodes can hang while the survivors still dial the stopped node, so
+			// a request cut off by its timeout is retried.
+			reqCtx, cancelReq := context.WithTimeout(pollCtx, time.Second)
+			healthy := isNodeHealthy(reqCtx, survivorURIs, stoppedHostname)
+			cutOff := reqCtx.Err() != nil
+			cancelReq()
+			if !healthy && !cutOff {
 				break
 			}
 			time.Sleep(200 * time.Millisecond)
@@ -213,23 +276,48 @@ func (d *DockerCompose) StopAt(ctx context.Context, nodeIndex int, timeout *time
 	return nil
 }
 
-// isNodeHealthy checks whether a node is reported as HEALTHY via /v1/nodes on
-// a surviving node. Returns false if the node is missing, unhealthy, or the
-// request fails.
-func isNodeHealthy(ctx context.Context, survivorURI, nodeName string) bool {
+// isNodeHealthy asks every survivor at once, each under ctx's full deadline, and
+// reports whether the first to answer lists nodeName as HEALTHY on /v1/nodes.
+// It returns false if no survivor answers.
+func isNodeHealthy(ctx context.Context, survivorURIs []string, nodeName string) bool {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type status struct{ healthy, answered bool }
+	statuses := make(chan status, len(survivorURIs))
+	for _, uri := range survivorURIs {
+		enterrors.GoWrapper(func() {
+			healthy, answered := nodeStatus(ctx, uri, nodeName)
+			statuses <- status{healthy, answered}
+		}, logrus.New())
+	}
+	for range survivorURIs {
+		if s := <-statuses; s.answered {
+			return s.healthy
+		}
+	}
+	return false
+}
+
+// nodeStatus reports whether survivorURI lists nodeName as HEALTHY on
+// /v1/nodes. answered is false if the survivor gave no valid answer.
+func nodeStatus(ctx context.Context, survivorURI, nodeName string) (healthy, answered bool) {
 	u := url.URL{Scheme: "http", Host: survivorURI, Path: "/v1/nodes"}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return false
+		return false, false
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, false
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return false
+		return false, false
 	}
 	var result struct {
 		Nodes []struct {
@@ -238,14 +326,14 @@ func isNodeHealthy(ctx context.Context, survivorURI, nodeName string) bool {
 		} `json:"nodes"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
-		return false
+		return false, false
 	}
 	for _, n := range result.Nodes {
 		if n.Name == nodeName {
-			return n.Status == "HEALTHY"
+			return n.Status == "HEALTHY", true
 		}
 	}
-	return false // node not in list = not healthy
+	return false, true // node not in list = not healthy
 }
 
 func (d *DockerCompose) StartAt(ctx context.Context, nodeIndex int) error {
@@ -259,7 +347,7 @@ func (d *DockerCompose) StartAt(ctx context.Context, nodeIndex int) error {
 	}
 
 	endPoints := map[EndpointName]endpoint{}
-	for name, e := range c.endpoints {
+	for name, e := range c.getEndpoints() {
 		newURI, err := c.container.PortEndpoint(context.Background(), e.port, "")
 		if err != nil {
 			return fmt.Errorf("failed to get new uri for container %q: %w", c.name, err)
@@ -268,7 +356,7 @@ func (d *DockerCompose) StartAt(ctx context.Context, nodeIndex int) error {
 	}
 	// Published before the readiness wait: a wait that times out must not leave
 	// callers holding the ports the container had before it was stopped.
-	c.endpoints = endPoints
+	c.setEndpoints(endPoints)
 
 	if e, ok := endPoints[HTTP]; ok {
 		waitStrategy := wait.ForHTTP("/v1/.well-known/ready").WithPort(e.port).
@@ -313,7 +401,7 @@ func (d *DockerCompose) RestartAt(ctx context.Context, nodeIndex int, timeout *t
 	}
 
 	endPoints := map[EndpointName]endpoint{}
-	for name, e := range c.endpoints {
+	for name, e := range c.getEndpoints() {
 		newURI, err := c.container.PortEndpoint(ctx, e.port, "")
 		if err != nil {
 			return fmt.Errorf("RestartAt[%s]: failed to resolve port %s: %w",
@@ -323,7 +411,7 @@ func (d *DockerCompose) RestartAt(ctx context.Context, nodeIndex int, timeout *t
 	}
 	// Published before the readiness wait: a wait that times out must not leave
 	// callers holding the ports the container had before it was restarted.
-	c.endpoints = endPoints
+	c.setEndpoints(endPoints)
 
 	if e, ok := endPoints[HTTP]; ok {
 		waitStrategy := wait.ForHTTP("/v1/.well-known/ready").WithPort(e.port).
@@ -381,6 +469,52 @@ func (d *DockerCompose) StartNode(ctx context.Context, n int) error {
 		return err
 	}
 	return d.StartAt(ctx, idx)
+}
+
+// ReplaceNodeWithEnv replaces the weaviate node named weaviate-<n> (0-based
+// name suffix, unlike GetWeaviateNode which is 1-based) with a new container,
+// like a Kubernetes rolling update. As at cluster start, the image comes from
+// TEST_WEAVIATE_IMAGE. If that variable is unset, the image is rebuilt from
+// the Dockerfile. The new container gets the old env with set applied on
+// top. It keeps the old hostname, IP, and data volume, so the node keeps its
+// data and Raft identity. The cluster must be built with
+// WithWeaviateDataVolumes. Files and the host gateway are not carried over.
+func (d *DockerCompose) ReplaceNodeWithEnv(ctx context.Context, n int, set map[string]string) error {
+	if !d.dataVolumes {
+		return errors.New("ReplaceNodeWithEnv: cluster not built with WithWeaviateDataVolumes")
+	}
+	idx, err := d.weaviateNodeIndex(n)
+	if err != nil {
+		return err
+	}
+	old := d.containers[idx]
+	if err := d.StopAt(ctx, idx, nil); err != nil {
+		return fmt.Errorf("ReplaceNodeWithEnv[%s]: stop: %w", old.name, err)
+	}
+	// Removing the old container deletes its log, so Terminate cannot check it.
+	if err := old.checkNoPanic(ctx); err != nil {
+		return fmt.Errorf("ReplaceNodeWithEnv[%s]: %w", old.name, err)
+	}
+	// Remove the old container first: the new one reuses its hostname alias
+	// and static IP. Removing a container keeps its named volumes.
+	if err := testcontainers.TerminateContainer(old.container, testcontainers.StopContext(ctx)); err != nil {
+		return fmt.Errorf("ReplaceNodeWithEnv[%s]: remove old container: %w", old.name, err)
+	}
+
+	env := maps.Clone(old.envSettings)
+	maps.Copy(env, set)
+	_, hasGRPC := old.getEndpoints()[GRPC]
+	_, hasDebug := old.getEndpoints()[DEBUG]
+	_, hasRaft := old.getEndpoints()[RAFT]
+	// Modules are not passed: the cloned env already carries ENABLE_MODULES.
+	c, err := startWeaviate(ctx, nil /* enableModules */, env,
+		d.network.Name, d.netOctet, os.Getenv(envTestWeaviateImage), old.name, hasGRPC, hasDebug, hasRaft,
+		false /* tmpfsData */, "/v1/.well-known/ready" /* wellKnownEndpoint */, nil /* files */, false /* hostGateway */, true /* dataVolume */)
+	if err != nil {
+		return fmt.Errorf("ReplaceNodeWithEnv[%s]: %w", old.name, err)
+	}
+	d.containers[idx] = c
+	return nil
 }
 
 // EnsureRunning starts the weaviate node named weaviate-<n> (0-based name

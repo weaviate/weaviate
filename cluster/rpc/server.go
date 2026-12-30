@@ -16,11 +16,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 
-	grpc_middleware "github.com/grpc-ecosystem/go-grpc-middleware"
-	grpc_sentry "github.com/johnbellone/grpc-middleware-sentry"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -29,9 +28,11 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/distributedtask"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/raftauth"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/schema"
 	"github.com/weaviate/weaviate/cluster/types"
+	entcfg "github.com/weaviate/weaviate/entities/config"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -68,10 +69,12 @@ type Server struct {
 	listenAddress      string
 	grpcMessageMaxSize int
 	log                *logrus.Logger
-	sentryEnabled      bool
 
 	grpcServer *grpc.Server
 	metrics    *monitoring.GRPCServerMetrics
+	// authGuard applies the raft auth acceptor rule to the server's
+	// connections when it holds a secret. A nil guard is disabled.
+	authGuard *raftauth.Guard
 }
 
 // NewServer returns the Server implementing the RPC interface for RAFT peers management and execute/query commands.
@@ -82,8 +85,8 @@ func NewServer(
 	raftFSM raftFSM,
 	listenAddress string,
 	grpcMessageMaxSize int,
-	sentryEnabled bool,
 	metrics *monitoring.GRPCServerMetrics,
+	authGuard *raftauth.Guard,
 	log *logrus.Logger,
 ) *Server {
 	return &Server{
@@ -92,9 +95,15 @@ func NewServer(
 		listenAddress:      listenAddress,
 		log:                log,
 		grpcMessageMaxSize: grpcMessageMaxSize,
-		sentryEnabled:      sentryEnabled,
 		metrics:            metrics,
+		authGuard:          authGuard,
 	}
+}
+
+// raftAuthEnabled reports whether guard holds a raft auth secret. A nil guard
+// is disabled.
+func raftAuthEnabled(guard *raftauth.Guard) bool {
+	return guard != nil && guard.Enabled()
 }
 
 // JoinPeer will notify the RAFT cluster that a new peer is joining the cluster.
@@ -170,11 +179,12 @@ func (s *Server) Open() error {
 
 	var options []grpc.ServerOption
 	options = append(options, grpc.MaxRecvMsgSize(s.grpcMessageMaxSize))
-	if s.sentryEnabled {
-		options = append(options,
-			grpc.UnaryInterceptor(grpc_middleware.ChainUnaryServer(
-				grpc_sentry.UnaryServerInterceptor(),
-			)))
+	if raftAuthEnabled(s.authGuard) {
+		// The guarded listener runs the raft auth acceptor rule before grpc
+		// sees a connection. grpc then closes a connection whose HTTP/2 setup
+		// has not finished within the handshake timeout.
+		listener = raftauth.NewRPCListener(s.authGuard, listener)
+		options = append(options, grpc.ConnectionTimeout(raftauth.HandshakeTimeout))
 	}
 
 	if s.metrics != nil {
@@ -183,6 +193,11 @@ func (s *Server) Open() error {
 
 	// Add OpenTelemetry tracing interceptors
 	options = monitoring.AddTracingToGRPCOptions(options, s.log)
+
+	// Appended last so it is the innermost interceptor and metrics see the error.
+	if !entcfg.Enabled(os.Getenv("DISABLE_RECOVERY_ON_PANIC")) {
+		options = append(options, grpc.ChainUnaryInterceptor(recoverUnary(s.log)))
+	}
 
 	s.grpcServer = grpc.NewServer(options...)
 	cmd.RegisterClusterServiceServer(s.grpcServer, s)
@@ -193,6 +208,20 @@ func (s *Server) Open() error {
 		}
 	}, s.log)
 	return nil
+}
+
+// recoverUnary turns a handler panic into codes.Internal instead of crashing the node.
+func recoverUnary(log logrus.FieldLogger) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				log.WithField("method", info.FullMethod).Errorf("recovered from panic in raft rpc handler: %v", r)
+				enterrors.PrintStack(log)
+				err = status.Errorf(codes.Internal, "panic in %s: %v", info.FullMethod, r)
+			}
+		}()
+		return handler(ctx, req)
+	}
 }
 
 // Close closes the server and free any used ressources.

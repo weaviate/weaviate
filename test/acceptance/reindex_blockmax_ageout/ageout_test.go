@@ -326,7 +326,9 @@ func TestBlockmaxStoppedChangeAlgorithmResubmitAfterRestart(t *testing.T) {
 	ctx := context.Background()
 	compose, err := reindexhelpers.SingleNodeCompose().Start(ctx)
 	require.NoError(t, err)
-	defer func() { _ = compose.Terminate(ctx) }()
+	defer func() {
+		require.NoError(t, compose.Terminate(ctx))
+	}()
 	defer func() {
 		if t.Failed() {
 			dumpLogs(ctx, t, compose.GetWeaviate().Container())

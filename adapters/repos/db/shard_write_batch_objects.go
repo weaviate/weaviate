@@ -21,7 +21,6 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/common"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/google/uuid"
@@ -357,6 +356,9 @@ func (ob *objectsBatcher) storeAdditionalStorageWithAsyncQueue(ctx context.Conte
 			return queue.Insert(ctx, vectors...)
 		})
 		if !found {
+			if ob.shard.Index().leavesMissingVectorIndexUnindexed(targetVector) {
+				continue
+			}
 			ob.setErrorAtIndex(fmt.Errorf("queue not found for target vector %s", targetVector), 0)
 		} else if err != nil {
 			ob.setErrorAtIndex(err, 0)
@@ -392,7 +394,6 @@ func (ob *objectsBatcher) storeSingleObjectInAdditionalStorage(ctx context.Conte
 	defer func() {
 		err := recover()
 		if err != nil {
-			entsentry.Recover(err)
 			ob.setErrorAtIndex(fmt.Errorf("an unexpected error occurred: %s", err), index)
 			fmt.Fprintf(os.Stderr, "panic: %s\n", err)
 			enterrors.PrintStack(ob.logger)

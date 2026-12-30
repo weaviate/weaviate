@@ -221,7 +221,7 @@ func (f *bootstrapFixture) deleteFromObjectStore(id uint64) {
 
 // leaveGhost adds a node without links, like an insert that failed after joining
 func (f *bootstrapFixture) leaveGhost(t *testing.T, id uint64) {
-	node := &vertex{level: 0}
+	node := newVertex(0)
 	node.connections.GrowLayersTo(0)
 	require.NoError(t, f.index.publishNode(id, node, f.vectors[id]))
 	require.NotNil(t, f.index.nodeByID(id))
@@ -243,7 +243,7 @@ func (f *bootstrapFixture) requireReachable(t *testing.T, ids ...uint64) {
 	t.Helper()
 	for _, id := range ids {
 		ctx, cancel := context.WithTimeout(f.ctx, 30*time.Second)
-		found, _, err := f.index.SearchByVector(ctx, f.vectors[id], len(f.vectors), nil)
+		found, _, err := f.index.SearchByVector(ctx, f.vectors[id], len(f.vectors), nil, nil)
 		cancel()
 		require.NoError(t, err)
 		require.ElementsMatch(t, ids, found, "search from %d", id)
@@ -507,7 +507,7 @@ func TestEntrypoint_BootstrapLastLiveNode(t *testing.T) {
 				require.Equal(t, ep, f.index.getEntrypoint())
 				f.index.nodeByID(ep).unmarkAsMaintenance()
 				f.index.nodeByID(others[1]).unmarkAsMaintenance()
-				found, _, err := f.index.SearchByVector(f.ctx, f.vectors[3], 4, nil)
+				found, _, err := f.index.SearchByVector(f.ctx, f.vectors[3], 4, nil, nil)
 				require.NoError(t, err)
 				require.Contains(t, found, uint64(3))
 				require.Contains(t, found, ep)
@@ -518,7 +518,7 @@ func TestEntrypoint_BootstrapLastLiveNode(t *testing.T) {
 				// a delete made the inserting node the entrypoint: it is used as
 				// the last resort rather than waited for
 				f := newBootstrapFixture(t, variant.compressed)
-				node := &vertex{level: 0}
+				node := newVertex(0)
 				node.connections.GrowLayersTo(0)
 				require.NoError(t, f.index.publishNode(4, node, f.vectors[4]))
 				node.markAsMaintenance()

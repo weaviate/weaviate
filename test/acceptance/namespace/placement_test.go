@@ -23,12 +23,11 @@ import (
 	"github.com/weaviate/weaviate/test/helper"
 )
 
-// homeNodeShards splits the shards reported by GET /v1/nodes/<class> into
-// those on homeNode and a count of shards seen on any other node. Asserts
-// through c so an EventuallyWithT caller retries: /nodes fans out to every
-// node and 404s until all followers have applied the AddClass. ok is false
-// when the call has not yet succeeded.
-func homeNodeShards(t *testing.T, c *assert.CollectT, qualifiedClass, homeNode, key string) (homeShards []*models.NodeShardStatus, otherNodeShardCount int, ok bool) {
+// verboseNodes returns the nodes GET /v1/nodes/<class> reports, with their
+// shards, and ok false until the call succeeds. It asserts through c, so an
+// EventuallyWithT caller retries the 404 that /nodes returns until every
+// follower has applied the AddClass.
+func verboseNodes(t *testing.T, c *assert.CollectT, qualifiedClass, key string) (nodeList []*models.NodeStatus, ok bool) {
 	t.Helper()
 	verbose := "verbose"
 	resp, err := helper.Client(t).Nodes.NodesGetClass(
@@ -36,12 +35,23 @@ func homeNodeShards(t *testing.T, c *assert.CollectT, qualifiedClass, homeNode, 
 		helper.CreateAuth(key),
 	)
 	if !assert.NoError(c, err) {
-		return nil, 0, false
+		return nil, false
 	}
 	if !assert.NotNil(c, resp.Payload) {
+		return nil, false
+	}
+	return resp.Payload.Nodes, true
+}
+
+// homeNodeShards splits the shards verboseNodes reports into those on
+// homeNode and a count of shards seen on any other node.
+func homeNodeShards(t *testing.T, c *assert.CollectT, qualifiedClass, homeNode, key string) (homeShards []*models.NodeShardStatus, otherNodeShardCount int, ok bool) {
+	t.Helper()
+	nodeList, ok := verboseNodes(t, c, qualifiedClass, key)
+	if !ok {
 		return nil, 0, false
 	}
-	for _, n := range resp.Payload.Nodes {
+	for _, n := range nodeList {
 		if n.Name == homeNode {
 			homeShards = n.Shards
 			continue
@@ -49,6 +59,22 @@ func homeNodeShards(t *testing.T, c *assert.CollectT, qualifiedClass, homeNode, 
 		otherNodeShardCount += len(n.Shards)
 	}
 	return homeShards, otherNodeShardCount, true
+}
+
+// requireOneShardOnlyOn waits until qualifiedClass has one shard on node and
+// none on any other node.
+func requireOneShardOnlyOn(t *testing.T, qualifiedClass, node string) {
+	t.Helper()
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		shards, other, ok := homeNodeShards(t, c, qualifiedClass, node, adminKey)
+		if !ok {
+			return
+		}
+		if assert.Len(c, shards, 1, "expected one shard on %q", node) {
+			assert.Equal(c, qualifiedClass, shards[0].Class)
+		}
+		assert.Zero(c, other, "expected no shards outside %q", node)
+	}, 60*time.Second, 500*time.Millisecond, "%q never had one shard on %q and none elsewhere", qualifiedClass, node)
 }
 
 // TestNamespaces_CollectionPinsToHomeNode places a namespaced collection
@@ -67,19 +93,31 @@ func TestNamespaces_CollectionPinsToHomeNode(t *testing.T) {
 	helper.CreateClassAuth(t, &models.Class{Class: "Movies"}, userKey)
 	t.Cleanup(func() { helper.DeleteClassAuth(t, ns+":Movies", adminKey) })
 
-	// CreateClassAuth returns once the leader has applied; the admin's
-	// follower may not yet reflect the new shard in /nodes. Poll briefly.
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		home, other, ok := homeNodeShards(t, c, ns+":Movies", homeNode, adminKey)
-		if !ok {
-			return
-		}
-		if !assert.Len(c, home, 1, "expected exactly one shard on home_node %q", homeNode) {
-			return
-		}
-		assert.Equal(c, ns+":Movies", home[0].Class)
-		assert.Zero(c, other, "no shards expected outside home_node")
-	}, 30*time.Second, 500*time.Millisecond, "collection shard never landed on home_node %q", homeNode)
+	requireOneShardOnlyOn(t, ns+":Movies", homeNode)
+}
+
+// TestNamespaces_CreateWhileHomeNodeDown creates a class without desiredCount
+// while its only home node is down. Once back, the node holds the one shard. It
+// runs serially, because the package's other tests share the stopped node.
+func TestNamespaces_CreateWhileHomeNodeDown(t *testing.T) {
+	ns, userKey := newNamespaceOnNodes(t, restartNodeName)
+
+	withNodeStopped(t, restartNodeName, nil, func(t *testing.T) {
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			resp, err := helper.Client(t).Nodes.NodesGet(nodes.NewNodesGetParams(), helper.CreateAuth(adminKey))
+			if !assert.NoError(c, err) {
+				return
+			}
+			for _, n := range resp.Payload.Nodes {
+				assert.NotEqual(c, restartNodeName, n.Name)
+			}
+		}, 30*time.Second, 500*time.Millisecond, "GET /v1/nodes never stopped listing %q", restartNodeName)
+
+		helper.CreateClassAuth(t, &models.Class{Class: "Movies"}, userKey)
+		t.Cleanup(func() { helper.DeleteClassAuth(t, ns+":Movies", adminKey) })
+	})
+
+	requireOneShardOnlyOn(t, ns+":Movies", restartNodeName)
 }
 
 // TestNamespaces_TenantPinsToHomeNode covers tenant placement on a

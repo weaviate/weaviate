@@ -196,7 +196,6 @@ func TestCommitLoggerWritesAfterShutdownFail(t *testing.T) {
 		{name: "ReplaceLinksAtLevel", write: func(cl *hnswCommitLogger) error { return cl.ReplaceLinksAtLevel(1, 0, []uint64{2}) }},
 		{name: "AddTombstone", write: func(cl *hnswCommitLogger) error { return cl.AddTombstone(1) }},
 		{name: "RemoveTombstone", write: func(cl *hnswCommitLogger) error { return cl.RemoveTombstone(1) }},
-		{name: "ClearLinks", write: func(cl *hnswCommitLogger) error { return cl.ClearLinks(1) }},
 		{name: "ClearLinksAtLevel", write: func(cl *hnswCommitLogger) error { return cl.ClearLinksAtLevel(1, 0) }},
 		{name: "DeleteNode", write: func(cl *hnswCommitLogger) error { return cl.DeleteNode(1) }},
 		{name: "Reset", write: func(cl *hnswCommitLogger) error { return cl.Reset() }},

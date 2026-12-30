@@ -29,36 +29,38 @@ import (
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 )
 
-// TestCleanupReplace_InPlaceSwitch_CrashRecovery checks that (1) dropping the
-// superseded segment does not delete the live .db that now holds the cleaned
-// data, and (2) a crash after the switch but before the drop recovers cleanly.
+// TestCleanupReplace_InPlaceSwitch_CrashRecovery checks that dropping the
+// superseded segment keeps the live .db and that a crash before the drop
+// recovers. Rows vary WithWriteSegmentInfoIntoFileName between write and clean.
 func TestCleanupReplace_InPlaceSwitch_CrashRecovery(t *testing.T) {
 	ctx := testCtx()
 
 	tests := []struct {
-		name                string
-		writeInfoInFileName bool
+		name            string
+		writtenWithInfo bool
+		cleanedWithInfo bool
 	}{
-		{name: "segment info not in filename", writeInfoInFileName: false},
-		{name: "segment info in filename", writeInfoInFileName: true},
+		{name: "segment info not in filename"},
+		{name: "segment info in filename", writtenWithInfo: true, cleanedWithInfo: true},
+		{name: "plain segment cleaned with segment info in filename", cleanedWithInfo: true},
+		{name: "segment with info in filename cleaned without it", writtenWithInfo: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			opts := []BucketOption{
-				WithStrategy(StrategyReplace),
-				WithSegmentsCleanupInterval(time.Second),
-				WithCalcCountNetAdditions(true),
-			}
-			if tt.writeInfoInFileName {
-				opts = append(opts, WithWriteSegmentInfoIntoFileName(true))
+			opts := func(withInfo bool) []BucketOption {
+				return []BucketOption{
+					WithStrategy(StrategyReplace),
+					WithSegmentsCleanupInterval(time.Second),
+					WithCalcCountNetAdditions(true),
+					WithWriteSegmentInfoIntoFileName(withInfo),
+				}
 			}
 
 			bucket, err := NewBucketCreator().NewBucket(ctx, dir, dir, nullLogger(), nil,
-				cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(), opts...)
+				cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(), opts(tt.writtenWithInfo)...)
 			require.NoError(t, err)
-			defer bucket.Shutdown(context.Background())
 			bucket.SetMemtableThreshold(1e9)
 
 			// bottom segment: three keys, two of which get superseded above.
@@ -71,6 +73,14 @@ func TestCleanupReplace_InPlaceSwitch_CrashRecovery(t *testing.T) {
 			require.NoError(t, bucket.Put([]byte("keyUpdated"), []byte("v2")))
 			require.NoError(t, bucket.Delete([]byte("keyGone")))
 			require.NoError(t, bucket.FlushAndSwitch())
+
+			if tt.cleanedWithInfo != tt.writtenWithInfo {
+				require.NoError(t, bucket.Shutdown(context.Background()))
+				bucket, err = NewBucketCreator().NewBucket(ctx, dir, dir, nullLogger(), nil,
+					cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(), opts(tt.cleanedWithInfo)...)
+				require.NoError(t, err)
+			}
+			defer bucket.Shutdown(context.Background())
 
 			// cleaning the bottom segment removes keyUpdated (superseded) and
 			// keyGone (superseded by the tombstone above), keeping keyKeep.
@@ -95,17 +105,22 @@ func TestCleanupReplace_InPlaceSwitch_CrashRecovery(t *testing.T) {
 				v, err = b.Get([]byte("keyGone"))
 				require.NoError(t, err)
 				assert.Nil(t, v)
+
+				count, err := b.Count(ctx)
+				require.NoError(t, err)
+				assert.Equal(t, 2, count)
 			}
 
 			t.Run("drop of superseded segment keeps the live db", func(t *testing.T) {
 				_, err := bucket.disk.dropSegmentsAwaiting()
 				require.NoError(t, err)
 				assertState(t, bucket)
+				assert.Len(t, filesWithExt(t, dir, ".db"), 2, "the superseded .db must not stay beside the cleaned one")
 			})
 
 			t.Run("crash-before-drop recovers to the cleaned state", func(t *testing.T) {
 				rec, err := NewBucketCreator().NewBucket(ctx, recoveryDir, recoveryDir, nullLogger(), nil,
-					cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(), opts...)
+					cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(), opts(tt.cleanedWithInfo)...)
 				require.NoError(t, err)
 				defer rec.Shutdown(context.Background())
 				assertState(t, rec)
@@ -182,20 +197,9 @@ func TestCleanupReplace_InPlaceSwitch_MidSwitchCrashRecovery(t *testing.T) {
 			// (ids are fixed-width unix-nano, so the smallest name is oldest).
 			oldestSegmentDB := func(t *testing.T, dir string) string {
 				t.Helper()
-				entries, err := os.ReadDir(dir)
-				require.NoError(t, err)
-
-				oldest := ""
-				for _, e := range entries {
-					name := e.Name()
-					if strings.HasPrefix(name, "segment-") && strings.HasSuffix(name, ".db") {
-						if oldest == "" || name < oldest {
-							oldest = name
-						}
-					}
-				}
-				require.NotEmpty(t, oldest, "no on-disk .db segment found")
-				return oldest
+				names := filesWithExt(t, dir, ".db")
+				require.NotEmpty(t, names, "no on-disk .db segment found")
+				return names[0]
 			}
 
 			// markSegmentSidecarsDeleted renames the sidecars (bloom/CNA/metadata) of

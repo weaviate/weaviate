@@ -48,6 +48,7 @@ import (
 	"github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/shutdownreport"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/entities/storobj"
 	"github.com/weaviate/weaviate/usecases/memwatch"
@@ -220,7 +221,7 @@ type Bucket struct {
 
 	// optional segment size limit. If set, a compaction will skip segments that
 	// sum to more than the specified value.
-	maxSegmentSize int64
+	maxSegmentSize *configRuntime.DynamicValue[configRuntime.ByteSize]
 
 	// optional segments cleanup interval. If set, segments will be cleaned of
 	// redundant obsolete data, that was deleted or updated in newer segments
@@ -484,6 +485,12 @@ func (b *Bucket) GetDir() string {
 
 func (b *Bucket) GetRootDir() string {
 	return b.rootDir
+}
+
+// UsesPread reports whether the bucket was built with WithPread(true). Segments up to
+// MinMMapSize are read into memory either way.
+func (b *Bucket) UsesPread() bool {
+	return !b.mmapContents
 }
 
 // HasEditOps reports whether this bucket has an edit-ops sidecar (the objects
@@ -785,6 +792,12 @@ func (nv NarrowedConsistentView) memtablesOldestFirst() ([2]memtable, int) {
 		return [2]memtable{nv.view.Flushing, nil}, 1
 	}
 	return [2]memtable{}, 0
+}
+
+// MemtableCount is how many memtables this view holds.
+func (nv NarrowedConsistentView) MemtableCount() int {
+	_, count := nv.memtablesOldestFirst()
+	return count
 }
 
 // GetConsistentView returns a consistent view of the bucket that can be used
@@ -1839,19 +1852,38 @@ func (b *Bucket) CountApproximate() (int, error) {
 	return count, nil
 }
 
+// CountUpperBound is at least the live count, read without a key lookup. Unlike
+// CountApproximate, no tombstone lowers it: WAL replay can leave one for a key
+// no segment holds.
+func (b *Bucket) CountUpperBound() (int, error) {
+	if err := CheckExpectedStrategy(b.strategy, StrategyReplace); err != nil {
+		return 0, fmt.Errorf("Bucket::CountUpperBound(): %w", err)
+	}
+
+	view := b.GetConsistentView()
+	defer view.ReleaseView()
+
+	count := b.disk.countWithSegmentList(view.Disk) + len(view.Active.countStats().upsertKeys)
+	if view.Flushing != nil {
+		count += len(view.Flushing.countStats().upsertKeys)
+	}
+	return count, nil
+}
+
 func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previousMemtable *countStats,
 	segments []Segment,
 ) (int, error) {
 	netCount := 0
 
-	// TODO: this uses regular get, given that this may be called quite commonly,
-	// we might consider building a pure Exists(), which skips reading the value
-	// and only checks for tombstones, etc.
 	for i, key := range stats.upsertKeys {
 		if i%contextCheckInterval == 0 && ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		if !b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments) {
+		exists, err := b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments)
+		if err != nil {
+			return 0, err
+		}
+		if !exists {
 			netCount++
 		}
 	}
@@ -1860,7 +1892,11 @@ func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previo
 		if i%contextCheckInterval == 0 && ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		if b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments) {
+		exists, err := b.existsOnDiskAndPreviousMemtable(previousMemtable, key, segments)
+		if err != nil {
+			return 0, err
+		}
+		if exists {
 			netCount--
 		}
 	}
@@ -1868,24 +1904,20 @@ func (b *Bucket) memtableNetCount(ctx context.Context, stats *countStats, previo
 	return netCount, nil
 }
 
-func (b *Bucket) existsOnDiskAndPreviousMemtable(previous *countStats, key []byte, segments []Segment) bool {
-	// exists in the previous memtable
+func (b *Bucket) existsOnDiskAndPreviousMemtable(previous *countStats, key []byte, segments []Segment) (bool, error) {
 	if previous.hasUpsert(key) {
-		return true
+		return true, nil
 	}
-	// deleted in the previous memtable
 	if previous.hasTombstone(key) {
-		return false
+		return false, nil
 	}
-	// check on disk
-	if _, err := b.disk.getWithSegmentList(key, segments); err != nil {
+	if err := b.disk.existsWithSegmentList(key, segments); err != nil {
 		if lsmkv.IsDeletedOrNotFound(err) {
-			return false
+			return false, nil
 		}
-		// assumes it does not exist in case of error
-		return false
+		return false, fmt.Errorf("Bucket::Count(): %w", err)
 	}
-	return true
+	return true, nil
 }
 
 func (b *Bucket) Shutdown(ctx context.Context) (err error) {
@@ -1948,6 +1980,9 @@ func (b *Bucket) Shutdown(ctx context.Context) (err error) {
 		b.metrics.ObserveBucketShutdownDurationByStrategy(b.strategy, time.Since(start))
 	}()
 
+	walReused := false
+	defer func() { shutdownreport.From(ctx).Buckets().Done(bucketOutcome(ctx, err, walReused)) }()
+
 	if err := b.disk.shutdown(ctx); err != nil {
 		return err
 	}
@@ -1993,6 +2028,7 @@ func (b *Bucket) Shutdown(ctx context.Context) (err error) {
 			b.flushLock.Unlock()
 			return err
 		}
+		walReused = true
 	} else {
 		if _, err := b.active.flush(); err != nil {
 			b.flushLock.Unlock()
@@ -2040,6 +2076,21 @@ func (b *Bucket) lockFlushAndSwitch(ctx context.Context) error {
 	return nil
 }
 
+// bucketOutcome counts an error as ctx-expired only when it wraps the expired
+// ctx's error, so a disk error returned after the deadline still counts as failed.
+func bucketOutcome(ctx context.Context, err error, walReused bool) shutdownreport.BucketOutcome {
+	switch {
+	case err == nil && walReused:
+		return shutdownreport.BucketWALReused
+	case err == nil:
+		return shutdownreport.BucketFlushed
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		return shutdownreport.BucketCtxExpired
+	default:
+		return shutdownreport.BucketFailed
+	}
+}
+
 func (b *Bucket) shouldReuseWAL() bool {
 	return uint64(b.active.commitlogSize()) <= uint64(b.minWalThreshold)
 }
@@ -2072,8 +2123,14 @@ func (b *Bucket) flushAndSwitchIfThresholdsMet(shouldAbort cyclemanager.ShouldAb
 	}
 
 	if b.shouldReuseWAL() {
-		defer b.flushLock.RUnlock()
-		return b.getAndUpdateWritesSinceLastSync()
+		// The fsync counts as a writer, so a concurrent flush closes the commit log
+		// only after it. Holding flushLock instead would let a waiting FlushAndSwitch
+		// block every read and write until the disk is done.
+		active := b.active
+		active.incWriterCount()
+		defer active.decWriterCount()
+		b.flushLock.RUnlock()
+		return active.getAndUpdateWritesSinceLastSync(b.logger)
 	}
 
 	b.flushLock.RUnlock()
@@ -2096,10 +2153,6 @@ func (b *Bucket) flushAndSwitchIfThresholdsMet(shouldAbort cyclemanager.ShouldAb
 		return true
 	}
 	return false
-}
-
-func (b *Bucket) getAndUpdateWritesSinceLastSync() bool {
-	return b.active.getAndUpdateWritesSinceLastSync(b.logger)
 }
 
 // UpdateStatus is used by the parent shard to communicate to the bucket

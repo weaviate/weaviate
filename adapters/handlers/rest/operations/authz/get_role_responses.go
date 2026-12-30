@@ -209,6 +209,51 @@ func (o *GetRoleNotFound) WriteResponse(rw http.ResponseWriter, producer runtime
 	rw.WriteHeader(404)
 }
 
+// GetRoleUnprocessableEntityCode is the HTTP code returned for type GetRoleUnprocessableEntity
+const GetRoleUnprocessableEntityCode int = 422
+
+/*
+GetRoleUnprocessableEntity RBAC is disabled on this cluster.
+
+swagger:response getRoleUnprocessableEntity
+*/
+type GetRoleUnprocessableEntity struct {
+
+	/*
+	  In: Body
+	*/
+	Payload *models.ErrorResponse `json:"body,omitempty"`
+}
+
+// NewGetRoleUnprocessableEntity creates GetRoleUnprocessableEntity with default headers values
+func NewGetRoleUnprocessableEntity() *GetRoleUnprocessableEntity {
+
+	return &GetRoleUnprocessableEntity{}
+}
+
+// WithPayload adds the payload to the get role unprocessable entity response
+func (o *GetRoleUnprocessableEntity) WithPayload(payload *models.ErrorResponse) *GetRoleUnprocessableEntity {
+	o.Payload = payload
+	return o
+}
+
+// SetPayload sets the payload to the get role unprocessable entity response
+func (o *GetRoleUnprocessableEntity) SetPayload(payload *models.ErrorResponse) {
+	o.Payload = payload
+}
+
+// WriteResponse to the client
+func (o *GetRoleUnprocessableEntity) WriteResponse(rw http.ResponseWriter, producer runtime.Producer) {
+
+	rw.WriteHeader(422)
+	if o.Payload != nil {
+		payload := o.Payload
+		if err := producer.Produce(rw, payload); err != nil {
+			panic(err) // let the recovery middleware deal with this
+		}
+	}
+}
+
 // GetRoleInternalServerErrorCode is the HTTP code returned for type GetRoleInternalServerError
 const GetRoleInternalServerErrorCode int = 500
 

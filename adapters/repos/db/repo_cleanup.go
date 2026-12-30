@@ -19,6 +19,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/weaviate/weaviate/entities/backup"
+	"github.com/weaviate/weaviate/entities/schema"
 )
 
 // cleanupRootPathOnStartup removes staging/marker dirs left behind by a
@@ -72,4 +73,47 @@ func cleanupRootPathOnStartup(rootPath string, logger logrus.FieldLogger) error 
 	}
 
 	return nil
+}
+
+// warnUnownedIndexDirs logs every root directory that holds shard data but is
+// not the index directory of any of classes. Nothing is modified.
+func (db *DB) warnUnownedIndexDirs(classes []string) {
+	root := db.config.RootPath
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			db.logger.WithField("action", "startup").
+				Warnf("could not scan %q for unowned index directories: %v", root, err)
+		}
+		return
+	}
+
+	owned := make(map[string]struct{}, len(classes))
+	for _, c := range classes {
+		owned[indexID(schema.ClassName(c))] = struct{}{}
+	}
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") ||
+			strings.HasPrefix(name, backup.DeleteMarker) ||
+			strings.HasPrefix(name, backup.BackupStagingPrefix) ||
+			strings.HasPrefix(name, replicaStagingPrefix) ||
+			strings.HasSuffix(name, asyncDeleteSuffix) {
+			continue
+		}
+		if _, ok := owned[name]; ok {
+			continue
+		}
+		path := filepath.Join(root, name)
+		if !hasShardStore(path) {
+			continue
+		}
+		db.logger.WithFields(logrus.Fields{
+			"action":    "startup",
+			"directory": name,
+			"path":      path,
+		}).Warnf("directory %q holds shard data that no collection in the schema owns and will not be served; "+
+			"a collection created later whose lowercased name is %q would open it", name, name)
+	}
 }

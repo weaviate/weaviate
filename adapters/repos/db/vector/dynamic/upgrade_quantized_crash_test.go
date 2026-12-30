@@ -150,10 +150,10 @@ func TestUpgrade_InterruptedQuantizedUpgradeCorruptsCompressedBucket(t *testing.
 
 func runInterruptedQuantizedUpgrade(t *testing.T, targetVector string, flatUC flatent.UserConfig, hnswUC hnswent.UserConfig) {
 	t.Helper()
-	// Pin the crash simulation to the integration environment (recovery disabled):
+	// Pin the crash simulation to the CI environment (recovery disabled):
 	// with runtime.Goexit this is a no-op, but if the interrupt is ever changed
 	// back to a panic, GoWrapper will not recover it here and this test crashes —
-	// locally, not only in the integration CI.
+	// locally, not only in CI.
 	t.Setenv("DISABLE_RECOVERY_ON_PANIC", "true")
 	ctx := context.Background()
 	logger, _ := test.NewNullLogger()
@@ -223,7 +223,7 @@ func runInterruptedQuantizedUpgrade(t *testing.T, targetVector string, flatUC fl
 	// just silenced the length error or returned garbage).
 	baseline := make([][]uint64, queriesSize)
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoError(t, err)
 		baseline[i] = ids
 	}
@@ -233,7 +233,7 @@ func runInterruptedQuantizedUpgrade(t *testing.T, targetVector string, flatUC fl
 	// runtime.Goexit ends the upgrade goroutine without a panic — none of
 	// doUpgrade's error/cleanup paths run, leaving exactly the on-disk residue a
 	// hard crash leaves. (A panic would depend on GoWrapper's recover, which is
-	// off under DISABLE_RECOVERY_ON_PANIC in integration runs; Goexit does not.)
+	// off under DISABLE_RECOVERY_ON_PANIC in test/run.sh; Goexit does not.)
 	idx.upgradeFn = func() error {
 		return idx.upgradeUsing(func(target VectorIndex) VectorIndex {
 			return &interruptingIndex{VectorIndex: target, onAddBatch: func(call int, ids []uint64) error {
@@ -282,7 +282,7 @@ func runInterruptedQuantizedUpgrade(t *testing.T, targetVector string, flatUC fl
 	// "vector lengths don't match". With the fix, results must match the
 	// pre-upgrade baseline exactly.
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoErrorf(t, err,
 			"search after an interrupted quantized upgrade must not fail on a corrupt compressed bucket (query %d)", i)
 		assert.ElementsMatchf(t, baseline[i], ids,
@@ -369,7 +369,7 @@ func TestUpgrade_InterruptedUpgradeRepairIsDurableAcrossCrash(t *testing.T) {
 
 	baseline := make([][]uint64, queriesSize)
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoError(t, err)
 		baseline[i] = ids
 	}
@@ -390,7 +390,7 @@ func TestUpgrade_InterruptedUpgradeRepairIsDurableAcrossCrash(t *testing.T) {
 	idx.PostStartup(ctx)
 	require.False(t, idx.IsUpgraded())
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, baseline[i], ids)
 	}
@@ -423,7 +423,7 @@ func TestUpgrade_InterruptedUpgradeRepairIsDurableAcrossCrash(t *testing.T) {
 	// snapshot has the cleared marker over the still-corrupt bucket and this
 	// search fails with "vector lengths don't match".
 	for i := range queries {
-		ids, _, err := idx2.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx2.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoErrorf(t, err, "post-crash search must succeed (query %d): repair was not durable", i)
 		assert.ElementsMatch(t, baseline[i], ids)
 	}
@@ -543,7 +543,7 @@ func TestUpgrade_OrdinaryUpgradeFailureRecoversInline(t *testing.T) {
 
 	baseline := make([][]uint64, queriesSize)
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoError(t, err)
 		baseline[i] = ids
 	}
@@ -572,7 +572,7 @@ func TestUpgrade_OrdinaryUpgradeFailureRecoversInline(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, present, "inline recovery must clear the in-progress marker on an ordinary abort")
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoErrorf(t, err, "the live flat index must serve correctly right after an aborted upgrade (query %d)", i)
 		assert.ElementsMatch(t, baseline[i], ids)
 	}
@@ -767,7 +767,7 @@ func TestUpgrade_OrphanedCompressedCodeReconciledOnRecovery(t *testing.T) {
 	// deleted id is gone.
 	require.False(t, idx.ContainsDoc(victim), "the deleted id must not survive as an orphan")
 	for i := range queries {
-		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil)
+		ids, _, err := idx.SearchByVector(ctx, queries[i], k, nil, nil)
 		require.NoErrorf(t, err, "scan must not trip on an orphaned compressed code (query %d)", i)
 		for _, id := range ids {
 			assert.NotEqualf(t, victim, id, "deleted id %d resurrected in query %d results", victim, i)

@@ -504,7 +504,7 @@ func benchmarkFilterClass(className string, vis vectorIndexSetup) *models.Class 
 
 func flushAllProperties(t testing.TB, repo *DB, className string) {
 	t.Helper()
-	idx := repo.GetIndex(schema.ClassName(className))
+	idx := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, idx)
 
 	err := idx.ForEachShard(func(_ string, shard ShardLike) error {
@@ -515,7 +515,7 @@ func flushAllProperties(t testing.TB, repo *DB, className string) {
 
 func pauseAllQueues(t testing.TB, repo *DB, className string) {
 	t.Helper()
-	idx := repo.GetIndex(schema.ClassName(className))
+	idx := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, idx)
 
 	err := idx.ForEachShard(func(_ string, shard ShardLike) error {
@@ -529,7 +529,7 @@ func pauseAllQueues(t testing.TB, repo *DB, className string) {
 
 func resumeAllQueues(t testing.TB, repo *DB, className string) {
 	t.Helper()
-	idx := repo.GetIndex(schema.ClassName(className))
+	idx := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, idx)
 
 	err := idx.ForEachShard(func(_ string, shard ShardLike) error {
@@ -545,7 +545,7 @@ func resumeAllQueues(t testing.TB, repo *DB, className string) {
 // every enqueued vector has been fully processed by the scheduler.
 func waitForIndexing(t testing.TB, repo *DB, className string) {
 	t.Helper()
-	idx := repo.GetIndex(schema.ClassName(className))
+	idx := repo.GetIndex(context.Background(), schema.ClassName(className))
 	require.NotNil(t, idx)
 
 	err := idx.ForEachShard(func(_ string, shard ShardLike) error {
@@ -656,7 +656,7 @@ func TestFiltersBenchmark(t *testing.T) {
 					insertBenchmarkData(t, repo, className, corpusCount, vectorDim)
 					waitForIndexing(t, repo, className)
 
-					idx := repo.GetIndex(schema.ClassName(className))
+					idx := repo.GetIndex(context.Background(), schema.ClassName(className))
 					require.NotNil(t, idx)
 
 					props := make([]string, len(class.Properties))
@@ -818,7 +818,7 @@ func TestFiltersDelete(t *testing.T) {
 					uuids := insertBenchmarkData(t, repo, className, corpusCount, vectorDim)
 					waitForIndexing(t, repo, className)
 
-					idx := repo.GetIndex(schema.ClassName(className))
+					idx := repo.GetIndex(context.Background(), schema.ClassName(className))
 					require.NotNil(t, idx)
 
 					mergeDoc := objects.MergeDocument{

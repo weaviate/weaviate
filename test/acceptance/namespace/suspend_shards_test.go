@@ -99,9 +99,8 @@ func requireShardsEventually(t *testing.T, qualifiedClass string, want ...string
 }
 
 // presentShard names a shard that must stay listed while an absence is
-// asserted. A namespace's home node pins every one of its shards, so any shard
-// of any class on that node answers for the node that would have hosted the
-// absent one.
+// asserted. It is on the node that would host the absent one, so its listing
+// shows that node answered.
 type presentShard struct {
 	qualifiedClass string
 	name           string

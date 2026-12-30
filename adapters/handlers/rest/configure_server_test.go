@@ -12,11 +12,14 @@
 package rest
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -169,4 +172,38 @@ func TestConfigureAuthorizerRefusesNamespacesWithoutController(t *testing.T) {
 	}
 
 	require.ErrorContains(t, configureAuthorizer(appState), "requires a namespace controller")
+}
+
+// TestConfigureAuthorizerLogLevelDropsAllowsNotDenials pins that the server
+// log's level drops an allow, while the RBAC manager still writes a denial to
+// the server log's output, in its format.
+func TestConfigureAuthorizerLogLevelDropsAllowsNotDenials(t *testing.T) {
+	var out bytes.Buffer
+	logger := logrus.New()
+	logger.SetOutput(&out)
+	logger.SetFormatter(&WeaviateJSONFormatter{JSONFormatter: &logrus.JSONFormatter{}, gitHash: "abc123"})
+	logger.SetLevel(logrus.PanicLevel)
+	appState := &state.State{
+		Logger: logger,
+		ServerConfig: &config.WeaviateConfig{Config: config.Config{
+			Persistence:    config.Persistence{DataPath: t.TempDir()},
+			Authentication: config.Authentication{APIKey: config.StaticAPIKey{Enabled: true, Users: []string{"root"}}},
+			Authorization:  config.Authorization{Rbac: rbacconf.Config{Enabled: true, RootUsers: []string{"root"}}},
+		}},
+	}
+	require.NoError(t, configureAuthorizer(appState))
+
+	root := &models.Principal{Username: "root", UserType: models.UserTypeInputDb}
+	require.NoError(t, appState.Authorizer.Authorize(context.Background(), root,
+		authorization.READ, authorization.CollectionsData("Movies")...))
+	require.Empty(t, out.String(), "the server log's level must drop the allow")
+
+	principal := &models.Principal{Username: "alice", UserType: models.UserTypeInputDb}
+	require.Error(t, appState.Authorizer.Authorize(context.Background(), principal,
+		authorization.READ, authorization.CollectionsData("Movies")...))
+
+	var entry map[string]any
+	require.NoError(t, json.Unmarshal(out.Bytes(), &entry))
+	assert.Equal(t, "authorization denied", entry["msg"])
+	assert.Equal(t, "abc123", entry["build_git_commit"])
 }

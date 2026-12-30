@@ -179,6 +179,7 @@ func init_gse_ch() error {
 // boundTokenizerMetrics caches one tokenization label's prometheus handles:
 // WithLabelValues does a registry lookup per call, too costly per value.
 type boundTokenizerMetrics struct {
+	requests         prometheus.Counter
 	duration         prometheus.Observer
 	tokenCount       prometheus.Counter
 	tokensPerRequest prometheus.Observer
@@ -186,6 +187,7 @@ type boundTokenizerMetrics struct {
 
 // record writes one tokenization's worth of metrics: n tokens produced over dur.
 func (m *boundTokenizerMetrics) record(dur time.Duration, n int) {
+	m.requests.Inc()
 	m.duration.Observe(dur.Seconds())
 	m.tokenCount.Add(float64(n))
 	m.tokensPerRequest.Observe(float64(n))
@@ -201,6 +203,7 @@ func metricsFor(label string) *boundTokenizerMetrics {
 	// harmless, both wrap the identical prometheus children
 	mon := monitoring.GetMetrics()
 	m, _ := boundMetricsByLabel.LoadOrStore(label, &boundTokenizerMetrics{
+		requests:         mon.TokenizerRequests.WithLabelValues(label),
 		duration:         mon.TokenizerDuration.WithLabelValues(label),
 		tokenCount:       mon.TokenCount.WithLabelValues(label),
 		tokensPerRequest: mon.TokenCountPerRequest.WithLabelValues(label),

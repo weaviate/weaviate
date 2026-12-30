@@ -129,14 +129,11 @@ func (fps *FileReplicationService) ProbeShardData(ctx context.Context, req *pb.P
 	return &pb.ProbeShardDataResponse{HasData: hasData, Hosted: hosted}, nil
 }
 
-// isShardAbsent matches IncomingProbeShardData's shard-not-present phrasings for the NotFound mapping.
+// isShardAbsent matches IncomingProbeShardData's shard-not-present phrasing for the NotFound mapping.
+// Only that one: NotFound reads as "no data here", so any other error naming something not found,
+// such as a count that failed, must not map to it.
 func isShardAbsent(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "shard is nil") ||
-		strings.Contains(msg, "not found")
+	return err != nil && strings.Contains(err.Error(), "shard is nil")
 }
 
 func (fps *FileReplicationService) ReleaseReplicaSnapshot(ctx context.Context, req *pb.ReleaseReplicaSnapshotRequest) (*pb.ReleaseReplicaSnapshotResponse, error) {

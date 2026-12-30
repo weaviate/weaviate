@@ -15,17 +15,22 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"reflect"
 	"regexp"
 	"testing"
 	"time"
 
 	"github.com/go-jose/go-jose/v4/json"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/config/parser"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
 )
@@ -293,6 +298,46 @@ func TestBackupMaxIndividualFilesRuntimeOverride(t *testing.T) {
 		conf.Backup.MaxIndividualFiles.Reset()
 		assert.Equal(t, 40, conf.Backup.MaxIndividualFiles.Get())
 	})
+}
+
+// An invalid lsm_max_segment_size leaves the last valid limit in place, and removing the key restores the value FromEnv set.
+func TestLSMMaxSegmentSizeRuntimeOverride(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	t.Setenv("PERSISTENCE_LSM_MAX_SEGMENT_SIZE", "5GiB")
+	conf := Config{}
+	require.NoError(t, FromEnv(&conf))
+	require.Error(t, conf.Persistence.LSMMaxSegmentSize.SetValue(-1), "the validator also guards values set at runtime")
+
+	reg := BuildRegisteredRuntimeConfig(&conf)
+	require.Same(t, conf.Persistence.LSMMaxSegmentSize, reg.LSMMaxSegmentSize)
+	parse := NewRuntimeConfigParser(log)
+
+	steps := []struct {
+		name           string
+		yaml           string
+		wantSkipped    bool
+		wantSize       runtime.ByteSize
+		wantAutoschema bool
+	}{
+		{"set", "lsm_max_segment_size: 10GiB\nautoschema_enabled: true", false, 10 << 30, true},
+		{"unknown unit", "lsm_max_segment_size: 10XB\nautoschema_enabled: false", true, 10 << 30, false},
+		{"negative", "lsm_max_segment_size: -1\nautoschema_enabled: true", true, 10 << 30, true},
+		{"zero means unlimited", "lsm_max_segment_size: 0\nautoschema_enabled: true", false, 0, true},
+		{"key removed restores the env value", "autoschema_enabled: true", false, 5 << 30, true},
+	}
+	for _, step := range steps {
+		skipped := map[string]struct{}{}
+		parsed, err := parse([]byte(step.yaml), skipped)
+		require.NoError(t, err, step.name)
+		require.NoError(t, UpdateRuntimeConfig(log, reg, parsed, skipped, nil), step.name)
+
+		_, gotSkipped := skipped["lsm_max_segment_size"]
+		assert.Equal(t, step.wantSkipped, gotSkipped, step.name)
+		assert.Equal(t, step.wantSize, conf.Persistence.LSMMaxSegmentSize.Get(), step.name)
+		assert.Equal(t, step.wantAutoschema, conf.AutoSchema.Enabled.Get(), step.name)
+	}
 }
 
 func TestRuntimeConfigQueryAdmissionControlDisabled(t *testing.T) {
@@ -972,6 +1017,36 @@ maximum_allowed_collections_count: 13`)
 			"the accepted field still reports its change")
 		assert.True(t, autoSchema.Get(), "one refused field must not hold back the rest of the push")
 	})
+
+	t.Run("ByteSize values are set and reset", func(t *testing.T) {
+		type sizes struct {
+			Size *runtime.DynamicValue[runtime.ByteSize] `yaml:"size"`
+		}
+		source := sizes{Size: runtime.NewDynamicValue(runtime.ByteSize(1 << 30))}
+
+		calls := 0
+		hooks := map[string]func() error{
+			"Size": func() error { calls++; return nil },
+		}
+
+		steps := []struct {
+			name      string
+			yaml      string
+			wantSize  runtime.ByteSize
+			wantCalls int
+		}{
+			{"set", "size: 10GiB", 10 << 30, 1},
+			{"unchanged", "size: 10GiB", 10 << 30, 1},
+			{"key removed", "", 1 << 30, 2},
+		}
+		for _, step := range steps {
+			var parsed sizes
+			require.NoError(t, yaml.Unmarshal([]byte(step.yaml), &parsed), step.name)
+			updateRuntimeConfig(log, reflect.ValueOf(source), reflect.ValueOf(parsed), nil, hooks)
+			assert.Equal(t, step.wantSize, source.Size.Get(), step.name)
+			assert.Equal(t, step.wantCalls, calls, step.name)
+		}
+	})
 }
 
 // TestExportDefaultPathRuntimeOverride verifies that runtime config overrides
@@ -1157,6 +1232,8 @@ func TestBuildRegisteredRuntimeConfig(t *testing.T) {
 	cfg.Replication.ReplicaMovementCleanupInterval = runtime.NewDynamicValue(time.Minute)
 	cfg.Replication.ReplicaMovementCleanupIncludeCancelled = runtime.NewDynamicValue(true)
 	cfg.Namespaces.SuspendReconcileInterval = runtime.NewDynamicValue(time.Minute)
+	cfg.Cluster.AuthConfig.BasicAuth.SendOnly = runtime.NewDynamicValue(true)
+	cfg.Raft.AuthEnforce = runtime.NewDynamicValue(true)
 
 	registered := BuildRegisteredRuntimeConfig(cfg)
 
@@ -1167,6 +1244,8 @@ func TestBuildRegisteredRuntimeConfig(t *testing.T) {
 	require.Same(t, cfg.Replication.ReplicaMovementCleanupInterval, registered.ReplicaMovementCleanupInterval)
 	require.Same(t, cfg.Replication.ReplicaMovementCleanupIncludeCancelled, registered.ReplicaMovementCleanupIncludeCancelled)
 	require.Same(t, cfg.Namespaces.SuspendReconcileInterval, registered.SuspendReconcileInterval)
+	require.Same(t, cfg.Cluster.AuthConfig.BasicAuth.SendOnly, registered.ClusterBasicAuthSendOnly)
+	require.Same(t, cfg.Raft.AuthEnforce, registered.RaftAuthEnforce)
 }
 
 func TestBackupDedupeConvergenceTimeoutRuntimeOverride(t *testing.T) {
@@ -1195,6 +1274,56 @@ func TestBackupDedupeConvergenceTimeoutRuntimeOverride(t *testing.T) {
 
 		conf.Backup.DedupeConvergenceTimeout.Reset()
 		assert.Equal(t, 20*time.Second, conf.Backup.DedupeConvergenceTimeout.Get())
+	})
+}
+
+func TestBackupDedupeEnabledRuntimeOverride(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	tests := []struct {
+		name     string
+		env      string
+		override string
+		expected bool
+	}{
+		{name: "override turns an off env on", env: "false", override: "backup_dedupe_enabled: true", expected: true},
+		{name: "override turns an on env off", env: "true", override: "backup_dedupe_enabled: false", expected: false},
+		{name: "absent key keeps an on env", env: "true", override: "autoschema_enabled: true", expected: true},
+		{name: "absent key keeps an off env", env: "false", override: "autoschema_enabled: true", expected: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BACKUP_DEDUPE_ENABLED", tc.env)
+			conf := Config{}
+			require.NoError(t, FromEnv(&conf))
+
+			registered := BuildRegisteredRuntimeConfig(&conf)
+			require.Same(t, conf.Backup.DedupeEnabled, registered.BackupDedupeEnabled)
+
+			parsed, err := ParseRuntimeConfig([]byte(tc.override))
+			require.NoError(t, err)
+			require.NoError(t, UpdateRuntimeConfig(log, registered, parsed, nil, nil))
+			assert.Equal(t, tc.expected, conf.Backup.DedupeEnabled.Get())
+		})
+	}
+
+	t.Run("removing the key falls back to the env value", func(t *testing.T) {
+		t.Setenv("BACKUP_DEDUPE_ENABLED", "false")
+		conf := Config{}
+		require.NoError(t, FromEnv(&conf))
+		registered := BuildRegisteredRuntimeConfig(&conf)
+
+		on, err := ParseRuntimeConfig([]byte("backup_dedupe_enabled: true"))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(log, registered, on, nil, nil))
+		require.True(t, conf.Backup.DedupeEnabled.Get())
+
+		without, err := ParseRuntimeConfig([]byte("autoschema_enabled: true"))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(log, registered, without, nil, nil))
+		assert.False(t, conf.Backup.DedupeEnabled.Get())
 	})
 }
 
@@ -1260,4 +1389,78 @@ func TestBuildRegisteredRuntimeConfig_RegistersAsyncReplicationInMaintenanceEnab
 	registered := BuildRegisteredRuntimeConfig(cfg)
 
 	require.Same(t, cfg.Replication.AsyncReplicationInMaintenanceEnabled, registered.AsyncReplicationInMaintenanceEnabled)
+}
+
+func TestClusterBasicAuthSendOnlyRuntimeOverride(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	cfg := &Config{}
+	cfg.Cluster.AuthConfig.BasicAuth = cluster.BasicAuth{
+		Username: "user",
+		Password: "pass",
+		SendOnly: runtime.NewDynamicValue(false),
+	}
+	registered := BuildRegisteredRuntimeConfig(cfg)
+	basicAuth := cfg.Cluster.AuthConfig.BasicAuth
+
+	steps := []struct {
+		yaml       string
+		wantVerify bool
+	}{
+		{yaml: "cluster_basic_auth_send_only: true\n", wantVerify: false},
+		{yaml: "cluster_basic_auth_send_only: false\n", wantVerify: true},
+		{yaml: "cluster_basic_auth_send_only: true\n", wantVerify: false},
+		{yaml: "", wantVerify: true}, // an absent key resets to the default
+	}
+	for i, step := range steps {
+		parsed, err := ParseRuntimeConfig([]byte(step.yaml))
+		require.NoError(t, err)
+		require.NoError(t, UpdateRuntimeConfig(log, registered, parsed, nil, nil))
+		assert.Equal(t, step.wantVerify, basicAuth.VerifyEnabled(), "step %d", i)
+	}
+}
+
+func TestRaftAuthEnforceRuntimeOverride(t *testing.T) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	// newSetting parses the raft auth environment with both variables unset.
+	// It returns the resulting setting and the registered config that holds it.
+	newSetting := func(t *testing.T) (*runtime.DynamicValue[bool], *WeaviateRuntimeConfig) {
+		t.Setenv("RAFT_AUTH_SECRET", "")
+		t.Setenv("RAFT_AUTH_ENFORCE", "")
+		cfg := &Config{}
+		require.NoError(t, parseRaftAuthConfig(&cfg.Raft))
+		return cfg.Raft.AuthEnforce, BuildRegisteredRuntimeConfig(cfg)
+	}
+
+	t.Run("a file that sets the key makes the setting true as soon as NewConfigManager returns", func(t *testing.T) {
+		setting, registered := newSetting(t)
+		path := filepath.Join(t.TempDir(), "overrides.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("raft_auth_enforce: true\n"), 0o600))
+
+		_, err := runtime.NewConfigManager(path, NewRuntimeConfigParser(log), UpdateRuntimeConfig, registered, time.Hour, log, prometheus.NewPedanticRegistry())
+		require.NoError(t, err)
+		assert.True(t, setting.Get())
+	})
+
+	t.Run("the file sets and clears the setting, and an absent key restores the default", func(t *testing.T) {
+		setting, registered := newSetting(t)
+		for i, step := range []struct {
+			yaml string
+			want bool
+		}{
+			{yaml: "", want: false}, // the environment default
+			{yaml: "raft_auth_enforce: true\n", want: true},
+			{yaml: "raft_auth_enforce: false\n", want: false},
+			{yaml: "raft_auth_enforce: true\n", want: true},
+			{yaml: "", want: false}, // an absent key restores the default
+		} {
+			parsed, err := ParseRuntimeConfig([]byte(step.yaml))
+			require.NoError(t, err)
+			require.NoError(t, UpdateRuntimeConfig(log, registered, parsed, nil, nil))
+			assert.Equal(t, step.want, setting.Get(), "step %d", i)
+		}
+	})
 }

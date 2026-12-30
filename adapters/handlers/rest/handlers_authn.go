@@ -25,6 +25,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 	authzConv "github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/rolevisibility"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
 
@@ -44,7 +45,7 @@ func setupAuthnHandlers(api *operations.WeaviateAPI, controller authorization.Co
 	api.UsersGetOwnInfoHandler = users.GetOwnInfoHandlerFunc(h.getOwnInfo)
 }
 
-func (h *authNHandlers) getOwnInfo(_ users.GetOwnInfoParams, principal *models.Principal) middleware.Responder {
+func (h *authNHandlers) getOwnInfo(params users.GetOwnInfoParams, principal *models.Principal) middleware.Responder {
 	if principal == nil {
 		return users.NewGetOwnInfoUnauthorized()
 	}
@@ -52,7 +53,7 @@ func (h *authNHandlers) getOwnInfo(_ users.GetOwnInfoParams, principal *models.P
 	var roles []*models.Role
 	rolenames := map[string]struct{}{}
 	if h.rbacConfig.Enabled {
-		existingRoles, err := h.authzController.GetRolesForUserOrGroup(principal.Username, authentication.AuthType(principal.UserType), false)
+		existingRoles, err := rolevisibility.RolesToShow(h.authzController, principal.Username, authentication.AuthType(principal.UserType))
 		if err != nil {
 			return users.NewGetOwnInfoInternalServerError()
 		}
@@ -65,8 +66,9 @@ func (h *authNHandlers) getOwnInfo(_ users.GetOwnInfoParams, principal *models.P
 				existingRoles[roleName] = policies
 			}
 		}
+		capable := authzConv.AcceptsBackupPrincipals(params.HTTPRequest)
 		for roleName, policies := range existingRoles {
-			perms, err := authzConv.PoliciesToPermission(h.logger, policies...)
+			perms, err := authzConv.PoliciesToPermission(h.logger, capable, policies...)
 			if err != nil {
 				return users.NewGetOwnInfoInternalServerError().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 			}

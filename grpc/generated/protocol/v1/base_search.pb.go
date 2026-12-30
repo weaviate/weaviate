@@ -1619,6 +1619,7 @@ type Selection_MMR struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Limit         *uint32                `protobuf:"varint,1,opt,name=limit,proto3,oneof" json:"limit,omitempty"`
 	Balance       *float32               `protobuf:"fixed32,2,opt,name=balance,proto3,oneof" json:"balance,omitempty"`
+	MinDistance   *float32               `protobuf:"fixed32,3,opt,name=min_distance,json=minDistance,proto3,oneof" json:"min_distance,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1663,6 +1664,13 @@ func (x *Selection_MMR) GetLimit() uint32 {
 func (x *Selection_MMR) GetBalance() float32 {
 	if x != nil && x.Balance != nil {
 		return *x.Balance
+	}
+	return 0
+}
+
+func (x *Selection_MMR) GetMinDistance() float32 {
+	if x != nil && x.MinDistance != nil {
+		return *x.MinDistance
 	}
 	return 0
 }
@@ -1742,15 +1750,17 @@ const file_v1_base_search_proto_rawDesc = "" +
 	"\x0fVectorForTarget\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12%\n" +
 	"\fvector_bytes\x18\x02 \x01(\fB\x02\x18\x01R\vvectorBytes\x12.\n" +
-	"\avectors\x18\x03 \x03(\v2\x14.weaviate.v1.VectorsR\avectors\"\x9f\x01\n" +
+	"\avectors\x18\x03 \x03(\v2\x14.weaviate.v1.VectorsR\avectors\"\xd9\x01\n" +
 	"\tSelection\x12.\n" +
-	"\x03mmr\x18\x01 \x01(\v2\x1a.weaviate.v1.Selection.MMRH\x00R\x03mmr\x1aU\n" +
+	"\x03mmr\x18\x01 \x01(\v2\x1a.weaviate.v1.Selection.MMRH\x00R\x03mmr\x1a\x8e\x01\n" +
 	"\x03MMR\x12\x19\n" +
 	"\x05limit\x18\x01 \x01(\rH\x00R\x05limit\x88\x01\x01\x12\x1d\n" +
-	"\abalance\x18\x02 \x01(\x02H\x01R\abalance\x88\x01\x01B\b\n" +
+	"\abalance\x18\x02 \x01(\x02H\x01R\abalance\x88\x01\x01\x12&\n" +
+	"\fmin_distance\x18\x03 \x01(\x02H\x02R\vminDistance\x88\x01\x01B\b\n" +
 	"\x06_limitB\n" +
 	"\n" +
-	"\b_balanceB\v\n" +
+	"\b_balanceB\x0f\n" +
+	"\r_min_distanceB\v\n" +
 	"\tselection\"\x99\x02\n" +
 	"\x15SearchOperatorOptions\x12G\n" +
 	"\boperator\x18\x01 \x01(\x0e2+.weaviate.v1.SearchOperatorOptions.OperatorR\boperator\x12:\n" +

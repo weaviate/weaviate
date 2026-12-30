@@ -24,8 +24,6 @@ tools/
 **/.DS_Store
 **/testdata/
 **/test_data/
-coverage-integration.txt
-coverage-unit.txt
 
 # wikipedia dataset when downloaded according to docs
 weaviate-wikipedia-*

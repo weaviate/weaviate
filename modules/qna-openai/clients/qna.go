@@ -26,6 +26,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/moduletools"
 	"github.com/weaviate/weaviate/modules/qna-openai/config"
 	"github.com/weaviate/weaviate/modules/qna-openai/ent"
@@ -36,6 +37,12 @@ import (
 func buildUrl(baseURL, resourceName, deploymentID string, isAzure bool) (string, error) {
 	///X update with base url
 	if isAzure {
+		if err := modulecomponents.ValidateAzureResourceName(resourceName); err != nil {
+			return "", enterrors.NewErrModulePrecondition(err)
+		}
+		if err := modulecomponents.ValidateAzureDeploymentID(deploymentID); err != nil {
+			return "", enterrors.NewErrModulePrecondition(err)
+		}
 		host := "https://" + resourceName + ".openai.azure.com"
 		path := "openai/deployments/" + deploymentID + "/completions"
 		queryParam := "api-version=2022-12-01"
@@ -109,6 +116,11 @@ func (v *qna) Answer(ctx context.Context, text, question string, cfg moduletools
 	if err != nil {
 		return nil, errors.Wrapf(err, "OpenAI API Key")
 	}
+	if err := modulecomponents.RequireServerKeyHost(apiKey, v.apiKeyHeader(settings.IsAzure()), oaiUrl,
+		[]string{v.openAIApiKey, v.azureApiKey},
+		modulecomponents.OpenAIServerKeyHosts(settings.IsAzure(), settings.ResourceName(), config.DefaultOpenAIBaseURL)...); err != nil {
+		return nil, err
+	}
 	req.Header.Add(v.getApiKeyHeaderAndValue(apiKey, settings.IsAzure()))
 	if openAIOrganization := v.getOpenAIOrganization(ctx); openAIOrganization != "" {
 		req.Header.Add("OpenAI-Organization", openAIOrganization)
@@ -161,12 +173,10 @@ func (v *qna) Answer(ctx context.Context, text, question string, cfg moduletools
 	}, nil
 }
 
+// buildOpenAIUrl takes the class settings and applies the request headers.
+// An Azure URL does not use the base URL, so X-Openai-Baseurl is checked only
+// for OpenAI.
 func (v *qna) buildOpenAIUrl(ctx context.Context, baseURL, resourceName, deploymentID string, isAzure bool) (string, error) {
-	passedBaseURL, err := modulecomponents.ValidatedBaseURLFromHeader(ctx, "X-Openai-Baseurl", baseURL)
-	if err != nil {
-		return "", err
-	}
-
 	if headerDeploymentID := modulecomponents.GetValueFromContext(ctx, "X-Azure-Deployment-Id"); headerDeploymentID != "" {
 		deploymentID = headerDeploymentID
 	}
@@ -175,7 +185,14 @@ func (v *qna) buildOpenAIUrl(ctx context.Context, baseURL, resourceName, deploym
 		resourceName = headerResourceName
 	}
 
-	return v.buildUrlFn(passedBaseURL, resourceName, deploymentID, isAzure)
+	if !isAzure {
+		var err error
+		if baseURL, err = modulecomponents.RequestBaseURL(ctx, "X-Openai-Baseurl", "", baseURL, v.apiKeyHeader(false)); err != nil {
+			return "", err
+		}
+	}
+
+	return v.buildUrlFn(baseURL, resourceName, deploymentID, isAzure)
 }
 
 func (v *qna) getError(statusCode int, requestID string, resBodyError *openAIApiError, isAzure bool) error {
@@ -211,20 +228,19 @@ Q: %v
 A:`, strings.ReplaceAll(text, "\n", " "), question)
 }
 
-func (v *qna) getApiKey(ctx context.Context, isAzure bool) (string, error) {
-	var apiKey, envVarValue, envVar string
-
+func (v *qna) apiKeyHeader(isAzure bool) string {
 	if isAzure {
-		apiKey = "X-Azure-Api-Key"
-		envVar = "AZURE_APIKEY"
-		envVarValue = v.azureApiKey
-	} else {
-		apiKey = "X-Openai-Api-Key"
-		envVar = "OPENAI_APIKEY"
-		envVarValue = v.openAIApiKey
+		return "X-Azure-Api-Key"
 	}
+	return "X-Openai-Api-Key"
+}
 
-	return v.getApiKeyFromContext(ctx, apiKey, envVarValue, envVar)
+func (v *qna) getApiKey(ctx context.Context, isAzure bool) (string, error) {
+	envVar, envVarValue := "OPENAI_APIKEY", v.openAIApiKey
+	if isAzure {
+		envVar, envVarValue = "AZURE_APIKEY", v.azureApiKey
+	}
+	return v.getApiKeyFromContext(ctx, v.apiKeyHeader(isAzure), envVarValue, envVar)
 }
 
 func (v *qna) getApiKeyFromContext(ctx context.Context, apiKey, envVarValue, envVar string) (string, error) {

@@ -114,9 +114,7 @@ func TestAuthzListTasksFiltersByCollection(t *testing.T) {
 	require.Len(t, visible, 1)
 	require.NotContains(t, visible[0].Payload, "tenants", "tenant names need tenant read")
 	require.NotContains(t, visible[0].Payload, "unitToShard", "shard names need tenant read")
-	for _, unit := range visible[0].Units {
-		require.Empty(t, unit.ID, "unit IDs embed the shard name")
-	}
+	require.NotNil(t, visible[0].UnitSummary, "unit totals need no tenant read")
 
 	helper.AddPermissions(t, sharedRootKey, collectionOnly,
 		helper.NewTenantsPermission().WithAction(authorization.ReadTenants).WithCollection(readable).Permission())

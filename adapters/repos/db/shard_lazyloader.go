@@ -13,8 +13,10 @@ package db
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -62,10 +64,15 @@ type LazyLoadShard struct {
 	// holders store it. Readers take it once through currentShard or loadedShard,
 	// so a load or shutdown mid-call does not change which shard they work on.
 	shard atomic.Pointer[Shard]
-	// unloadedCount caches the object count read off disk while the shard is
-	// cold, which a cold shard cannot change without loading first. nil means
-	// not read yet; loadIfCold clears it.
-	unloadedCount    *int64
+	// unloadedCount caches a cold shard's object count: read off disk, saved by an
+	// idle unload, or the zero markUnloadedEmpty stores. nil means no count is
+	// cached. forgetColdFigures clears it, since a load or a recovered copy changes the files.
+	unloadedCount *int64
+	// coldCount mirrors unloadedCount, -1 while unknown, for readers that must not take mutex; an
+	// idle unload sets it before its teardown, see countBeforeTeardown.
+	coldCount atomic.Int64
+	// savedDims is each target vector's raw dimensions totals at the last idle unload, nil while unknown; reset like coldCount.
+	savedDims        atomic.Pointer[map[string]shardusage.DimensionsTotals]
 	mutex            sync.Mutex
 	memMonitor       memwatch.AllocChecker
 	shardLoadLimiter *loadlimiter.LoadLimiter
@@ -73,6 +80,42 @@ type LazyLoadShard struct {
 	// loadBlocked makes Load fail with loadBlockedErr; RecoveringShard uses it to prevent an empty shard pre-rename.
 	loadBlocked    bool
 	loadBlockedErr error
+
+	// Unloading state, touched only when the index has a ShardUnloader.
+	lastAccess    atomic.Uint32 // access clock tick at the last pin
+	unloadedAt    atomic.Int64  // unix nanos of the last TryUnload, 0 once loaded again
+	unloadPending atomic.Bool   // a policy handoff claimed this wrapper
+	regSlot       int           // 1-based slot in LoadedShardRegistry, 0 when absent; guarded by its mu
+	regShard      *Shard        // the shard regSlot was registered for; guarded by the registry's mu
+	// unloadPhase says what a TryUnload holding mutex is doing; isLoaded reads it instead of waiting on a teardown.
+	unloadPhase atomic.Int32
+	// loadWaiters counts isLoaded calls about to wait on mutex; TryUnload refuses while any does.
+	loadWaiters atomic.Int32
+	// idleUnloaded is set from a TryUnload's teardown until a load publishes the shard again; see coldStatus.
+	idleUnloaded atomic.Bool
+	// savedManualReadOnly is the last TryUnload's user-set READONLY, which the next load restores.
+	savedManualReadOnly atomic.Bool
+	// savedActivityRead and savedActivityWrite are the last TryUnload's activity counters, reported while unloaded and seeded into the reload.
+	savedActivityRead  atomic.Int32
+	savedActivityWrite atomic.Int32
+	// savedCompression is, per target vector, whether the last TryUnload left data a load restores compressed; see idleUnloadedCompressed.
+	savedCompression atomic.Pointer[map[string]bool]
+	// loadedOnce is set once a load published the shard; every later load is a reload and skips the prefill wait.
+	loadedOnce atomic.Bool
+	// reloadMu guards reload only; it is held for no other lock or wait.
+	reloadMu sync.Mutex
+	// reload is the background reload of an idle-unloaded shard that requests wait on, nil when none runs.
+	reload *reloadFlight
+}
+
+// reloadFlight is one background reload; err is set before done closes.
+type reloadFlight struct {
+	done chan struct{}
+	err  error
+	// joined counts the requests that waited on it; guarded by reloadMu.
+	joined int
+	// access is whether a request not marked as background work joined; guarded by reloadMu.
+	access bool
 }
 
 func NewLazyLoadShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
@@ -85,7 +128,7 @@ func NewLazyLoadShard(ctx context.Context, promMetrics *monitoring.PrometheusMet
 		memMonitor = memwatch.NewDummyMonitor()
 	}
 	promMetrics.NewUnloadedshard()
-	return &LazyLoadShard{
+	l := &LazyLoadShard{
 		shardOpts: &deferredShardOpts{
 			promMetrics:    promMetrics,
 			name:           shardName,
@@ -100,6 +143,8 @@ func NewLazyLoadShard(ctx context.Context, promMetrics *monitoring.PrometheusMet
 		shardLoadLimiter: shardLoadLimiter,
 		lazyLoadSegments: lazyLoadSegments,
 	}
+	l.coldCount.Store(-1)
+	return l
 }
 
 type deferredShardOpts struct {
@@ -136,21 +181,88 @@ func (l *LazyLoadShard) currentShard() *Shard {
 	return l.shard.Load()
 }
 
+// liveShard returns the loaded shard without l.mutex, or nil when it is cold,
+// shut or a TryUnload is deciding on it; those callers take the mutex path.
+func (l *LazyLoadShard) liveShard() *Shard {
+	if s := l.currentShard(); s != nil && !s.shut.Load() && l.unloadPhase.Load() == unloadPhaseNone {
+		return s
+	}
+	return nil
+}
+
 // loadedShard waits for any load in flight, then returns the shard, or nil when
 // it is cold. It never starts a load. The wait keeps enableAsyncReplication from
 // skipping a shard whose load read the config too early. Callers must not hold
 // l.mutex.
 func (l *LazyLoadShard) loadedShard() *Shard {
+	if s := l.liveShard(); s != nil {
+		return s
+	}
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 
 	return l.currentShard()
 }
 
+// loadedShardUnlessTearing is loadedShard that reads a shard whose TryUnload
+// teardown is running as cold instead of waiting on it.
+func (l *LazyLoadShard) loadedShardUnlessTearing() *Shard {
+	if !l.lockUnlessTearing() {
+		return nil
+	}
+	defer l.mutex.Unlock()
+	return l.currentShard()
+}
+
+// lockUnlessTearing takes l.mutex, or reports false without waiting while a
+// TryUnload holds it for a teardown, so the caller answers as for a cold shard.
+func (l *LazyLoadShard) lockUnlessTearing() bool {
+	if l.unloader() == nil {
+		l.mutex.Lock()
+		return true
+	}
+	for {
+		switch l.unloadPhase.Load() {
+		case unloadPhaseTearing:
+			return false
+		case unloadPhaseDeciding:
+			runtime.Gosched()
+			continue
+		default:
+		}
+		if l.mutex.TryLock() {
+			return true
+		}
+		// As in loadState: announce the wait so no TryUnload starts behind it, then re-check.
+		l.loadWaiters.Add(1)
+		if l.unloadPhase.Load() != unloadPhaseNone {
+			l.loadWaiters.Add(-1)
+			continue
+		}
+		l.mutex.Lock()
+		l.loadWaiters.Add(-1)
+		return true
+	}
+}
+
 // loadIfCold builds the shard unless it is loaded already, and returns it and
 // whether this call built it. The startup sweep counts only the loads it
 // performed, and a request can take the shard first.
 func (l *LazyLoadShard) loadIfCold(ctx context.Context) (*Shard, bool, error) {
+	return l.load(ctx, loadOpts{})
+}
+
+type loadOpts struct {
+	// skipMemoryCheck skips the memwatch mapping reservation, as an eager startup load does.
+	skipMemoryCheck bool
+	// noAccess keeps the load from stamping lastAccess, for background work.
+	noAccess bool
+}
+
+func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, error) {
+	if s := l.liveShard(); s != nil {
+		return s, false, nil
+	}
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 
@@ -162,8 +274,10 @@ func (l *LazyLoadShard) loadIfCold(ctx context.Context) (*Shard, bool, error) {
 		return nil, false, l.loadBlockedErr
 	}
 
-	if err := l.memMonitor.CheckMappingAndReserve(3, int(lsmkv.FlushAfterDirtyDefault.Seconds())); err != nil {
-		return nil, false, errors.Wrap(err, "memory pressure: cannot load shard")
+	if !opts.skipMemoryCheck {
+		if err := l.memMonitor.CheckMappingAndReserve(3, int(lsmkv.FlushAfterDirtyDefault.Seconds())); err != nil {
+			return nil, false, errors.Wrap(err, "memory pressure: cannot load shard")
+		}
 	}
 
 	if err := l.shardLoadLimiter.Acquire(ctx); err != nil {
@@ -181,11 +295,18 @@ func (l *LazyLoadShard) loadIfCold(ctx context.Context) (*Shard, bool, error) {
 	}
 
 	// NewShard writes the segment sidecars a cold count reads and recovers the
-	// write-ahead log into segments, so the cached cold count is stale from here
-	// on — including when the load fails partway and leaves the shard cold.
-	l.unloadedCount = nil
+	// write-ahead log into segments, so a count read off disk is stale from here
+	// on — including when the load fails partway and leaves the shard cold. An
+	// idle unload's figures stay exact until the shard is published: nothing writes before.
+	if !l.idleUnloaded.Load() {
+		l.forgetColdFigures()
+	}
 
-	shard, err := NewShard(ctx, l.shardOpts.promMetrics, l.shardOpts.name, l.shardOpts.index,
+	buildCtx := ctx
+	if l.loadedOnce.Load() {
+		buildCtx = withoutCachePrefillWait(ctx)
+	}
+	shard, err := NewShard(buildCtx, l.shardOpts.promMetrics, l.shardOpts.name, l.shardOpts.index,
 		class, l.shardOpts.jobQueueCh, l.shardOpts.scheduler,
 		l.shardOpts.shardReindexer, l.lazyLoadSegments,
 		l.shardOpts.bitmapBufPool, monitoring.ShardRegistrationLazy)
@@ -196,12 +317,52 @@ func (l *LazyLoadShard) loadIfCold(ctx context.Context) (*Shard, bool, error) {
 		return nil, false, errors.New(msg)
 	}
 
+	if l.idleUnloaded.Load() {
+		// Tenant activity compares counters between cycles, so a reload continues them instead of restarting at 1.
+		shard.activityTrackerRead.Store(l.savedActivityRead.Load())
+		shard.activityTrackerWrite.Store(l.savedActivityWrite.Load())
+	}
+
+	if l.idleUnloaded.Load() && l.savedManualReadOnly.Load() {
+		// Before publishing, so the write that triggered the reload is refused.
+		if err := shard.SetStatusReadonly(statusReasonManualUpdate); err != nil {
+			l.shardOpts.promMetrics.FailLoadingShard()
+			if shutErr := shard.Shutdown(ctx); shutErr != nil {
+				l.shardOpts.index.logger.WithField("action", "shard_load").WithField("shard", l.shardOpts.name).
+					Errorf("shut down shard after failing to restore READONLY: %v", shutErr)
+			}
+			return nil, false, fmt.Errorf("restore READONLY on shard %s: %w", l.shardOpts.name, err)
+		}
+	}
+
 	l.shardOpts.promMetrics.FinishLoadingShard()
 	shard.metricsRegistered.Store(true)
+	u := l.unloader()
+	if u != nil {
+		shard.deferredShutdownDone = func() { l.deregisterShard(shard) }
+	}
 
 	l.shard.Store(shard)
+	l.loadedOnce.Store(true)
+	if u != nil {
+		l.markLoaded(u, shard, !opts.noAccess)
+	}
+	// Only once published: a lock-free reader that finds the figures gone then finds the shard loaded.
+	l.forgetColdFigures()
 
 	return shard, true, nil
+}
+
+type skipCachePrefillWaitKey struct{}
+
+// withoutCachePrefillWait marks a NewShard ctx as a wrapper's reload, which never waits for the cache prefill.
+func withoutCachePrefillWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipCachePrefillWaitKey{}, true)
+}
+
+func cachePrefillWaitSkipped(ctx context.Context) bool {
+	skip, _ := ctx.Value(skipCachePrefillWaitKey{}).(bool)
+	return skip
 }
 
 func (l *LazyLoadShard) blockLoad(blockErr error) {
@@ -216,7 +377,15 @@ func (l *LazyLoadShard) clearLoadBlock() {
 	defer l.mutex.Unlock()
 	l.loadBlocked = false
 	l.loadBlockedErr = nil
-	l.unloadedCount = nil // stale once the copy is renamed in
+	l.forgetColdFigures() // stale once the copy is renamed in
+}
+
+// forgetColdFigures drops every figure kept for the shard while it is cold; callers hold l.mutex.
+func (l *LazyLoadShard) forgetColdFigures() {
+	l.unloadedCount = nil
+	l.coldCount.Store(-1)
+	l.savedDims.Store(nil)
+	l.savedCompression.Store(nil)
 }
 
 func (l *LazyLoadShard) isLoadBlocked() bool {
@@ -242,23 +411,61 @@ func (l *LazyLoadShard) NotifyReady() {
 }
 
 func (l *LazyLoadShard) GetStatus() storagestate.Status {
-	l.mutex.Lock()
+	// Teardown sets shut before SHUTDOWN, so a status read past a re-checked shut predates it.
+	if s := l.liveShard(); s != nil {
+		if status := s.GetStatus(); !s.shut.Load() {
+			return status
+		}
+	}
+	if !l.lockUnlessTearing() {
+		status, _ := l.coldStatus(false)
+		return status
+	}
 	defer l.mutex.Unlock()
 
 	if shard := l.currentShard(); shard != nil {
 		return shard.GetStatus()
 	}
-	return storagestate.StatusLazyLoading
+	status, _ := l.coldStatus(false)
+	return status
 }
 
 func (l *LazyLoadShard) GetStatusReason() string {
-	l.mutex.Lock()
+	if s := l.liveShard(); s != nil {
+		if reason := s.GetStatusReason(); !s.shut.Load() {
+			return reason
+		}
+	}
+	if !l.lockUnlessTearing() {
+		_, reason := l.coldStatus(false)
+		return reason
+	}
 	defer l.mutex.Unlock()
 
 	if shard := l.currentShard(); shard != nil {
 		return shard.GetStatusReason()
 	}
-	return storagestate.StatusLazyLoading.String()
+	_, reason := l.coldStatus(false)
+	return reason
+}
+
+// coldStatus is the status and reason of a shard that is not loaded. A shard an
+// idle unload closed reports what a reload would give it back: the saved manual
+// READONLY, else the resource-pressure READONLY a load inherits, else READY.
+// Any other cold shard was never loaded since startup and reports LAZY_LOADING.
+// idleBefore is idleUnloaded as read before the caller saw the shard cold, so a
+// reload that publishes and clears the flag in between does not read as never loaded.
+func (l *LazyLoadShard) coldStatus(idleBefore bool) (storagestate.Status, string) {
+	switch {
+	case !idleBefore && !l.idleUnloaded.Load():
+		return storagestate.StatusLazyLoading, storagestate.StatusLazyLoading.String()
+	case l.savedManualReadOnly.Load():
+		return storagestate.StatusReadOnly, statusReasonManualUpdate
+	case l.shardOpts.index.db.resourcePressureReadOnly():
+		return storagestate.StatusReadOnly, statusReasonResourcePressure
+	default:
+		return storagestate.StatusReady, statusReasonNotifyReady
+	}
 }
 
 func (l *LazyLoadShard) UpdateStatus(status, reason string) error {
@@ -300,6 +507,9 @@ func (l *LazyLoadShard) ObjectCount(ctx context.Context) (int, error) {
 }
 
 func (l *LazyLoadShard) ObjectCountAsync(ctx context.Context) (int64, error) {
+	if s := l.liveShard(); s != nil {
+		return s.ObjectCountAsync(ctx)
+	}
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 
@@ -323,11 +533,53 @@ func (l *LazyLoadShard) ObjectCountAsync(ctx context.Context) (int64, error) {
 
 	count := objectUsage.Count
 	l.unloadedCount = &count
+	l.coldCount.Store(count)
 
 	return count, nil
 }
 
-// markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty.
+// idleUnloadedCount is the object count of a shard an idle unload closed, read
+// lock-free from the cold count the unload captured. ok is false for any other
+// shard and while the count is unknown.
+func (l *LazyLoadShard) idleUnloadedCount() (count int64, ok bool) {
+	if !l.idleUnloaded.Load() {
+		return 0, false
+	}
+	count = l.coldCount.Load()
+	return count, count >= 0
+}
+
+// idleUnloadedCompressed is whether a reload of a shard an idle unload closed
+// would hold a compressed vector index: one whose current config compresses at
+// load, or whose data the unload left compressed, of a target vector still configured.
+func (l *LazyLoadShard) idleUnloadedCompressed() bool {
+	if !l.idleUnloaded.Load() {
+		return false
+	}
+	saved := l.savedCompression.Load()
+	for targetVector, cfg := range l.shardOpts.index.GetVectorIndexConfigs() {
+		if compressesAtLoad(cfg) || (saved != nil && (*saved)[targetVector]) {
+			return true
+		}
+	}
+	return false
+}
+
+// idleUnloadedDimensionality is each target vector's raw dimensions totals of a
+// shard an idle unload closed, read lock-free; ok is false for any other shard
+// and while the figures are unknown.
+func (l *LazyLoadShard) idleUnloadedDimensionality() (dims map[string]shardusage.DimensionsTotals, ok bool) {
+	if !l.idleUnloaded.Load() {
+		return nil, false
+	}
+	saved := l.savedDims.Load()
+	if saved == nil {
+		return nil, false
+	}
+	return *saved, true
+}
+
+// markUnloadedEmpty caches a zero object count for a cold shard whose folder is known to be empty or missing.
 func (l *LazyLoadShard) markUnloadedEmpty() {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
@@ -337,6 +589,7 @@ func (l *LazyLoadShard) markUnloadedEmpty() {
 	}
 	var zero int64
 	l.unloadedCount = &zero
+	l.coldCount.Store(0)
 }
 
 func (l *LazyLoadShard) GetPropertyLengthTracker() *inverted.JsonShardMetaData {
@@ -391,12 +644,12 @@ func (l *LazyLoadShard) ObjectSearch(ctx context.Context, limit int, filters *fi
 	return shard.ObjectSearch(ctx, limit, filters, keywordRanking, sort, cursor, additional, properties)
 }
 
-func (l *LazyLoadShard) ObjectVectorSearch(ctx context.Context, searchVectors []models.Vector, targetVectors []string, targetDist float32, limit int, filters *filters.LocalFilter, sort []filters.Sort, groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination, properties []string) ([]*storobj.Object, []float32, error) {
+func (l *LazyLoadShard) ObjectVectorSearch(ctx context.Context, searchVectors []models.Vector, targetVectors []string, targetDist float32, limit int, filters *filters.LocalFilter, sort []filters.Sort, groupBy *searchparams.GroupBy, additional additional.Properties, targetCombination *dto.TargetCombination, properties []string, vectorIndexParams *searchparams.VectorIndexParams) ([]*storobj.Object, []float32, error) {
 	shard, _, err := l.loadIfCold(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	return shard.ObjectVectorSearch(ctx, searchVectors, targetVectors, targetDist, limit, filters, sort, groupBy, additional, targetCombination, properties)
+	return shard.ObjectVectorSearch(ctx, searchVectors, targetVectors, targetDist, limit, filters, sort, groupBy, additional, targetCombination, properties, vectorIndexParams)
 }
 
 func (l *LazyLoadShard) UpdateVectorIndexConfig(ctx context.Context, updated schemaConfig.VectorIndexConfig) error {
@@ -416,9 +669,9 @@ func (l *LazyLoadShard) UpdateVectorIndexConfigs(ctx context.Context, updated ma
 }
 
 func (l *LazyLoadShard) enableAsyncReplication(ctx context.Context, config AsyncReplicationConfig) error {
-	// A cold shard stays cold, since NewShard applies the config when it loads.
-	// loadedShard takes l.mutex, so callers must not hold replicationConfigLock.
-	shard := l.loadedShard()
+	// A cold or tearing shard stays cold, since NewShard applies the config when it loads.
+	// loadedShardUnlessTearing takes l.mutex, so callers must not hold replicationConfigLock.
+	shard := l.loadedShardUnlessTearing()
 	if shard == nil {
 		return nil
 	}
@@ -426,20 +679,11 @@ func (l *LazyLoadShard) enableAsyncReplication(ctx context.Context, config Async
 }
 
 func (l *LazyLoadShard) disableAsyncReplication(ctx context.Context) error {
-	shard := l.loadedShard()
+	shard := l.loadedShardUnlessTearing()
 	if shard == nil {
 		return nil
 	}
 	return shard.disableAsyncReplication(ctx)
-}
-
-func (l *LazyLoadShard) hasActiveAsyncReplicationTargetOverrides() bool {
-	shard := l.loadedShard()
-	if shard == nil {
-		// An unloaded shard holds no in-memory overrides.
-		return false
-	}
-	return shard.hasActiveAsyncReplicationTargetOverrides()
 }
 
 func (l *LazyLoadShard) removePersistedHashtree() error {
@@ -457,30 +701,6 @@ func (l *LazyLoadShard) rebuildAsyncReplicationFromScratch(ctx context.Context, 
 		return nil
 	}
 	return shard.rebuildAsyncReplicationFromScratch(ctx, enabled, config)
-}
-
-func (l *LazyLoadShard) addTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return err
-	}
-	return shard.addTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-func (l *LazyLoadShard) removeTargetNodeOverride(ctx context.Context, targetNodeOverride additional.AsyncReplicationTargetNodeOverride) error {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return err
-	}
-	return shard.removeTargetNodeOverride(ctx, targetNodeOverride)
-}
-
-func (l *LazyLoadShard) removeAllTargetNodeOverrides(ctx context.Context) error {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return err
-	}
-	return shard.removeAllTargetNodeOverrides(ctx)
 }
 
 func (l *LazyLoadShard) getAsyncReplicationStats(ctx context.Context) []*models.AsyncReplicationStatus {
@@ -567,21 +787,11 @@ func (l *LazyLoadShard) ObjectDigests(ctx context.Context, query []multi.Identif
 	return shard.ObjectDigests(ctx, query)
 }
 
-func (l *LazyLoadShard) ObjectDigestsInRange(ctx context.Context,
-	initialUUID, finalUUID strfmt.UUID, limit int,
-) (objs []types.RepairDigest, err error) {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return shard.ObjectDigestsInRange(ctx, initialUUID, finalUUID, limit)
-}
-
 func (l *LazyLoadShard) ID() string {
 	return shardId(l.shardOpts.index.ID(), l.shardOpts.name)
 }
 
-func (l *LazyLoadShard) drop() error {
+func (l *LazyLoadShard) drop() (err error) {
 	// if not loaded, execute simplified drop without loading shard:
 	// - perform required actions
 	// - remove entire shard directory
@@ -599,36 +809,39 @@ func (l *LazyLoadShard) drop() error {
 		className := idx.Config.ClassName.String()
 		shardName := l.shardOpts.name
 
+		// Deferred so a failed or panicking metrics cleanup still moves the dir off its live path.
+		defer func() {
+			// The registry tracks open buckets in memory, not files, so purge the
+			// shard's residual entries before deleting the files
+			lsmkv.GlobalBucketRegistry.RemoveByPrefixes(shardPathLSM(idx.path(), shardName))
+
+			// rename sync (must complete even if ctx is expired); RemoveAll async.
+			// Mirrors Shard.drop so the unloaded path doesn't reintroduce the
+			// blocking RemoveAll the loaded path was changed to avoid.
+			deleted, rerr := renameForAsyncDelete(shardPath(idx.path(), shardName), idx.logger)
+			if rerr != nil {
+				err = stderrors.Join(err, fmt.Errorf("rename shard for async delete: %w", rerr))
+				return
+			}
+			if deleted != "" {
+				spawnAsyncDelete(deleted, idx.logger)
+			}
+		}()
+
 		// cleanup metrics
-		metrics, err := NewMetrics(idx.logger, l.shardOpts.promMetrics, className, shardName)
-		if err != nil {
-			return fmt.Errorf("shard metrics: %w", err)
+		metrics, merr := NewMetrics(idx.logger, l.shardOpts.promMetrics, className, shardName)
+		if merr != nil {
+			return fmt.Errorf("shard metrics: %w", merr)
 		}
 
 		metrics.DeleteShardLabels(className, shardName)
 
 		// cleanup dimensions: not deleted in s.metrics.DeleteShardLabels
 		clearDimensionMetrics(idx.Config, l.shardOpts.promMetrics, className, shardName)
-
-		// The registry tracks open buckets in memory, not files, so purge the
-		// shard's residual entries before deleting the files
-		lsmkv.GlobalBucketRegistry.RemoveByPrefixes(shardPathLSM(idx.path(), shardName))
-
-		// rename sync (must complete even if ctx is expired); RemoveAll async.
-		// Mirrors Shard.drop so the unloaded path doesn't reintroduce the
-		// blocking RemoveAll the loaded path was changed to avoid.
-		path := shardPath(idx.path(), shardName)
-		deleted, err := renameForAsyncDelete(path, idx.logger)
-		if err != nil {
-			return fmt.Errorf("rename shard for async delete: %w", err)
-		}
-		if deleted != "" {
-			spawnAsyncDelete(deleted, idx.logger)
-		}
-
 		return nil
 	}
 
+	l.markUnloaded()
 	return shard.drop()
 }
 
@@ -808,11 +1021,12 @@ func (l *LazyLoadShard) Dimensions(ctx context.Context, targetVector string) (in
 
 	// For unloaded shards, get dimensions from unloaded shard/tenant calculation
 	idx := l.shardOpts.index
-	dimensionality, err := shardusage.CalculateUnloadedDimensionsUsage(ctx, idx.logger, idx.path(), l.shardOpts.name, targetVector)
+	opts := dimensionsScanOpts(idx.vectorIndexConfig(targetVector))
+	scan, err := shardusage.CalculateUnloadedDimensionsUsage(ctx, idx.logger, idx.path(), l.shardOpts.name, targetVector, opts)
 	if err != nil {
 		return 0, err
 	}
-	return dimensionality.Count * dimensionality.Dimensions, nil
+	return scan.TotalDimensions(), nil
 }
 
 func (l *LazyLoadShard) QuantizedDimensions(ctx context.Context, targetVector string, segments int) (int, error) {
@@ -891,6 +1105,12 @@ func (l *LazyLoadShard) Shutdown(ctx context.Context) error {
 	if shard == nil {
 		return nil
 	}
+	// Deferred so a shard marked shut stops counting as loaded even when its teardown panics.
+	defer func() {
+		if shard.shut.Load() {
+			l.markUnloaded()
+		}
+	}()
 
 	if err := shard.Shutdown(ctx); err != nil {
 		return err
@@ -902,11 +1122,28 @@ func (l *LazyLoadShard) Shutdown(ctx context.Context) error {
 }
 
 func (l *LazyLoadShard) preventShutdown() (release func(), err error) {
-	shard, _, err := l.loadIfCold(context.Background())
+	return l.pin(loadOpts{})
+}
+
+// preventShutdownWithoutAccess is preventShutdown for background work: a load it performs does not count as access.
+func (l *LazyLoadShard) preventShutdownWithoutAccess() (release func(), err error) {
+	return l.pin(loadOpts{noAccess: true})
+}
+
+// pin loads with context.Background(), so a cancelled caller cannot abort a load others wait on.
+func (l *LazyLoadShard) pin(opts loadOpts) (release func(), err error) {
+	_, release, err = l.pinLoaded(context.Background(), opts)
+	return release, err
+}
+
+// pinLoaded is pin that also returns the shard it pinned, loading it under ctx.
+func (l *LazyLoadShard) pinLoaded(ctx context.Context, opts loadOpts) (*Shard, func(), error) {
+	shard, _, err := l.load(ctx, opts)
 	if err != nil {
-		return func() {}, fmt.Errorf("LazyLoadShard::preventShutdown: %w", err)
+		return nil, func() {}, fmt.Errorf("LazyLoadShard::preventShutdown: %w", err)
 	}
-	return shard.preventShutdown()
+	release, err := shard.preventShutdown()
+	return shard, release, err
 }
 
 // HashTreeLevel maps unloaded to ErrAsyncReplicationNotActive; an empty level would read as convergence.
@@ -1024,14 +1261,6 @@ func (l *LazyLoadShard) abortReplication(ctx context.Context, shardID string) re
 	return l.mustLoad(context.Background()).abortReplication(ctx, shardID)
 }
 
-func (l *LazyLoadShard) filePutter(ctx context.Context, shardID string) (io.WriteCloser, error) {
-	shard, _, err := l.loadIfCold(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return shard.filePutter(ctx, shardID)
-}
-
 func (l *LazyLoadShard) addToPropertySetBucket(bucket *lsmkv.Bucket, docID uint64, key []byte) error {
 	return l.mustLoad(context.Background()).addToPropertySetBucket(bucket, docID, key)
 }
@@ -1048,20 +1277,16 @@ func (l *LazyLoadShard) addJobToQueue(job job) {
 	l.mustLoad(context.Background()).addJobToQueue(job)
 }
 
-func (l *LazyLoadShard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) error {
+func (l *LazyLoadShard) batchDeleteObject(ctx context.Context, id strfmt.UUID, deletionTime time.Time) (bool, error) {
 	shard, _, err := l.loadIfCold(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	return shard.batchDeleteObject(ctx, id, deletionTime)
 }
 
 func (l *LazyLoadShard) putObjectLSM(ctx context.Context, object *storobj.Object, idBytes []byte) (objectInsertStatus, error) {
 	return l.mustLoad(context.Background()).putObjectLSM(ctx, object, idBytes)
-}
-
-func (l *LazyLoadShard) mutableMergeObjectLSM(ctx context.Context, merge objects.MergeDocument, idBytes []byte) (mutableMergeResult, error) {
-	return l.mustLoad(context.Background()).mutableMergeObjectLSM(ctx, merge, idBytes)
 }
 
 func (l *LazyLoadShard) updatePropertySpecificIndices(ctx context.Context, object *storobj.Object, status objectInsertStatus) error {
@@ -1088,24 +1313,99 @@ func (l *LazyLoadShard) hasGeoIndex() bool {
 // through ForEachLoadedShard, and the addProperty that false triggers skips cold
 // shards too.
 func (l *LazyLoadShard) hasGeoIndexForProp(propName string) bool {
-	shard := l.loadedShard()
+	if !l.lockUnlessTearing() {
+		// Its reload builds the index from the class, so answer from there instead of waiting.
+		return l.classHasGeoProp(propName)
+	}
+	shard := l.currentShard()
+	l.mutex.Unlock()
 	if shard == nil {
 		return false
 	}
 	return shard.hasGeoIndexForProp(propName)
 }
 
+func (l *LazyLoadShard) classHasGeoProp(propName string) bool {
+	class := l.shardOpts.index.getClass()
+	if class == nil {
+		class = l.shardOpts.class
+	}
+	for _, prop := range class.Properties {
+		if prop.Name == propName {
+			dt, _ := schema.AsPrimitive(prop.DataType)
+			return dt == schema.DataTypeGeoCoordinates
+		}
+	}
+	return false
+}
+
 func (l *LazyLoadShard) Metrics() *Metrics {
 	return l.mustLoad(context.Background()).Metrics()
 }
 
+// isLoaded waits for a load in flight, as loadedShard does. With an unloader
+// it never waits on an unload: a shard whose teardown has started reads as
+// unloaded, and its reload rebuilds it from the current class.
 func (l *LazyLoadShard) isLoaded() bool {
-	return l.loadedShard() != nil
+	loaded, _ := l.loadState()
+	return loaded
+}
+
+// loadState is isLoaded that also reports a running TryUnload teardown, which reads as not loaded.
+func (l *LazyLoadShard) loadState() (loaded, tearing bool) {
+	if l.unloader() == nil {
+		return l.loadedShard() != nil, false
+	}
+	for {
+		switch l.unloadPhase.Load() {
+		case unloadPhaseTearing:
+			return false, true
+		case unloadPhaseDeciding:
+			// TryUnload holds the mutex only for try-locks, atomics and counting the shard here.
+			runtime.Gosched()
+			continue
+		default:
+		}
+		// A published shard means no load is in flight; the mutex is only needed to wait for one.
+		if l.currentShard() != nil {
+			return true, false
+		}
+		if l.mutex.TryLock() {
+			loaded := l.currentShard() != nil
+			l.mutex.Unlock()
+			return loaded, false
+		}
+		// Announce the wait, then re-check: a TryUnload that read no waiter has
+		// already published its phase, and any later one refuses.
+		l.loadWaiters.Add(1)
+		if l.unloadPhase.Load() != unloadPhaseNone {
+			l.loadWaiters.Add(-1)
+			continue
+		}
+		loaded := l.loadedShard() != nil
+		l.loadWaiters.Add(-1)
+		return loaded, false
+	}
+}
+
+// isLoadedAfterTeardown is isLoaded for a caller about to read the shard's
+// files, which must not overlap a teardown; the wait is bounded by one teardown.
+func (l *LazyLoadShard) isLoadedAfterTeardown() bool {
+	for {
+		loaded, tearing := l.loadState()
+		if !tearing {
+			return loaded
+		}
+		l.loadedShard()
+	}
 }
 
 func (l *LazyLoadShard) Activity() (int32, int32) {
 	shard := l.currentShard()
 	if shard == nil {
+		if l.idleUnloaded.Load() {
+			return l.savedActivityRead.Load(), l.savedActivityWrite.Load()
+		}
 		// don't force-load the shard, just report the same number every time, so
 		// the caller can figure out there was no activity
 		return 0, 0

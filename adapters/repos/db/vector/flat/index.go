@@ -36,10 +36,10 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	entlsmkv "github.com/weaviate/weaviate/entities/lsmkv"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
+	"github.com/weaviate/weaviate/entities/searchparams"
 	vectorindexcommon "github.com/weaviate/weaviate/entities/vectorindex/common"
 	flatent "github.com/weaviate/weaviate/entities/vectorindex/flat"
 	"github.com/weaviate/weaviate/usecases/byteops"
-	"github.com/weaviate/weaviate/usecases/floatcomp"
 	"github.com/weaviate/weaviate/usecases/monitoring"
 )
 
@@ -510,7 +510,9 @@ func (index *flat) searchTimeRescore(k int) int {
 	return index.rescore.Load().Candidates(k)
 }
 
-func (index *flat) SearchByVector(ctx context.Context, vector []float32, k int, allow helpers.AllowList) ([]uint64, []float32, error) {
+func (index *flat) SearchByVector(ctx context.Context, vector []float32, k int, allow helpers.AllowList, params *searchparams.VectorIndexParams) ([]uint64, []float32, error) {
+	// flat has no search-time knob: params is accepted for interface
+	// consistency and ignored.
 	// route on the runtime compression state, not the configured type: with RQ
 	// the quantizer only exists after the first Add ran initializeDimensionsAndRQ,
 	// and until then the uncompressed bucket is the only complete source
@@ -812,66 +814,12 @@ func (index *flat) normalized(vector []float32) []float32 {
 
 func (index *flat) SearchByVectorDistance(ctx context.Context, vector []float32,
 	targetDistance float32, maxLimit int64, allow helpers.AllowList,
+	params *searchparams.VectorIndexParams,
 ) ([]uint64, []float32, error) {
-	var (
-		searchParams = newSearchByDistParams(maxLimit)
-
-		resultIDs  []uint64
-		resultDist []float32
-	)
-
-	recursiveSearch := func() (bool, error) {
-		totalLimit := searchParams.TotalLimit()
-		ids, dist, err := index.SearchByVector(ctx, vector, totalLimit, allow)
-		if err != nil {
-			return false, errors.Wrap(err, "vector search")
-		}
-
-		// if there is less results than given limit search can be stopped
-		shouldContinue := !(len(ids) < totalLimit)
-
-		// ensures the indexes aren't out of range
-		offsetCap := searchParams.OffsetCapacity(ids)
-		totalLimitCap := searchParams.TotalLimitCapacity(ids)
-
-		if offsetCap == totalLimitCap {
-			return false, nil
-		}
-
-		ids, dist = ids[offsetCap:totalLimitCap], dist[offsetCap:totalLimitCap]
-		for i := range ids {
-			if aboveThresh := dist[i] <= targetDistance; aboveThresh ||
-				floatcomp.InDelta(float64(dist[i]), float64(targetDistance), 1e-6) {
-				resultIDs = append(resultIDs, ids[i])
-				resultDist = append(resultDist, dist[i])
-			} else {
-				// as soon as we encounter a certainty which
-				// is below threshold, we can stop searching
-				shouldContinue = false
-				break
-			}
-		}
-
-		return shouldContinue, nil
+	search := func(ctx context.Context, query []float32, k int, allow helpers.AllowList) ([]uint64, []float32, error) {
+		return index.SearchByVector(ctx, query, k, allow, params)
 	}
-
-	var shouldContinue bool
-	var err error
-	for shouldContinue, err = recursiveSearch(); shouldContinue && err == nil; {
-		searchParams.Iterate()
-		if searchParams.MaxLimitReached() {
-			index.logger.
-				WithField("action", "unlimited_vector_search").
-				Warnf("maximum search limit of %d results has been reached",
-					searchParams.MaximumSearchLimit())
-			break
-		}
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return resultIDs, resultDist, nil
+	return common.SearchByDistance(ctx, vector, targetDistance, maxLimit, allow, search, index.logger)
 }
 
 func (index *flat) UpdateUserConfig(updated schemaConfig.VectorIndexConfig, callback func()) error {
@@ -954,7 +902,14 @@ func (index *flat) ListFiles(ctx context.Context, basePath string) ([]string, er
 
 func (index *flat) metadataRelPath(basePath string) (string, error) {
 	fullPath := filepath.Join(index.rootPath, index.getMetadataFile())
-	return filepath.Rel(basePath, fullPath)
+	relPath, err := filepath.Rel(basePath, fullPath)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsLocal(relPath) {
+		return "", fmt.Errorf("flat metadata %q is outside backup base %q", fullPath, basePath)
+	}
+	return relPath, nil
 }
 
 func (index *flat) GetKeys(id uint64) (uint64, uint64, error) {
@@ -1282,13 +1237,6 @@ func (index *flat) Iterate(fn func(docID uint64) bool) {
 			break
 		}
 	}
-}
-
-func newSearchByDistParams(maxLimit int64) *common.SearchByDistParams {
-	initialOffset := 0
-	initialLimit := common.DefaultSearchByDistInitialLimit
-
-	return common.NewSearchByDistParams(initialOffset, initialLimit, initialOffset+initialLimit, maxLimit)
 }
 
 type immutableParameter struct {

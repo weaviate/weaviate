@@ -23,14 +23,17 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/client/authz"
 	gql "github.com/weaviate/weaviate/client/graphql"
 	"github.com/weaviate/weaviate/grpc/generated/protocol/v1"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/conv"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/weaviate/weaviate/client/objects"
 
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema"
 
 	"github.com/go-openapi/runtime"
 	clschema "github.com/weaviate/weaviate/client/schema"
@@ -48,6 +51,55 @@ const (
 
 const NumBuildInRoles = 5
 
+const beaconStart = "weaviate://localhost/"
+
+// withBackupPrincipalsHeader sets conv.AcceptBackupPrincipalsHeader to value on
+// the outgoing request.
+func withBackupPrincipalsHeader(value string) authz.ClientOption {
+	return func(op *runtime.ClientOperation) {
+		params := op.Params
+		op.Params = runtime.ClientRequestWriterFunc(func(r runtime.ClientRequest, reg strfmt.Registry) error {
+			if err := params.WriteToRequest(r, reg); err != nil {
+				return err
+			}
+			return r.SetHeaderParam(conv.AcceptBackupPrincipalsHeader, value)
+		})
+	}
+}
+
+// createRoleCapable is helper.CreateRole for a client that reads and writes
+// users and roles backup grants.
+func createRoleCapable(t *testing.T, key string, role *models.Role) {
+	t.Helper()
+	resp, err := helper.Client(t).Authz.CreateRole(
+		authz.NewCreateRoleParams().WithBody(role),
+		helper.CreateAuth(key), withBackupPrincipalsHeader("true"))
+	helper.AssertRequestOk(t, resp, err, nil)
+	require.Nil(t, err)
+}
+
+// addPermissionsCapable is helper.AddPermissions for a capable client.
+func addPermissionsCapable(t *testing.T, key, role string, permissions ...*models.Permission) {
+	t.Helper()
+	resp, err := helper.Client(t).Authz.AddPermissions(
+		authz.NewAddPermissionsParams().WithID(role).WithBody(authz.AddPermissionsBody{Permissions: permissions}),
+		helper.CreateAuth(key), withBackupPrincipalsHeader("true"))
+	helper.AssertRequestOk(t, resp, err, nil)
+	require.Nil(t, err)
+}
+
+// getRoleCapable is helper.GetRoleByName for a capable client.
+func getRoleCapable(t *testing.T, key, role string) *models.Role {
+	t.Helper()
+	resp, err := helper.Client(t).Authz.GetRole(
+		authz.NewGetRoleParams().WithID(role),
+		helper.CreateAuth(key), withBackupPrincipalsHeader("true"))
+	helper.AssertRequestOk(t, resp, err, nil)
+	require.Nil(t, err)
+	require.NotNil(t, resp.Payload)
+	return resp.Payload
+}
+
 func deleteObjectClass(t *testing.T, class string, auth runtime.ClientAuthInfoWriter) {
 	delParams := clschema.NewSchemaObjectsDeleteParams().WithClassName(class)
 	delRes, err := helper.Client(t).Schema.SchemaObjectsDelete(delParams, auth)
@@ -58,6 +110,35 @@ func createClass(t *testing.T, class *models.Class, auth runtime.ClientAuthInfoW
 	params := clschema.NewSchemaObjectsCreateParams().WithObjectClass(class)
 	_, err := helper.Client(t).Schema.SchemaObjectsCreate(params, auth)
 	return err
+}
+
+// createEmployerClasses adds one Article, by an Author employed at the Company
+// "Acme". The collections are dropped by the next resetAuthzState.
+func createEmployerClasses(t *testing.T, key string) {
+	t.Helper()
+	const (
+		companyID = strfmt.UUID("00000000-0000-0000-0000-00000000000c")
+		authorID  = strfmt.UUID("00000000-0000-0000-0000-00000000000a")
+	)
+	indexTimestamps := &models.InvertedIndexConfig{IndexTimestamps: true}
+	text := schema.DataTypeText.PropString()
+	for _, class := range []*models.Class{
+		{Class: "Company", Properties: []*models.Property{{Name: "name", DataType: text}}},
+		{Class: "Author", InvertedIndexConfig: indexTimestamps, Properties: []*models.Property{{Name: "employer", DataType: []string{"Company"}}}},
+		{Class: "Article", Properties: []*models.Property{{Name: "author", DataType: []string{"Author"}}}},
+	} {
+		helper.CreateClassAuth(t, class, key)
+	}
+	refTo := func(class string, id strfmt.UUID) models.MultipleRef {
+		return models.MultipleRef{{Beacon: strfmt.URI(beaconStart + class + "/" + id.String())}}
+	}
+	for _, object := range []*models.Object{
+		{Class: "Company", ID: companyID, Properties: map[string]any{"name": "Acme"}},
+		{Class: "Author", ID: authorID, Properties: map[string]any{"employer": refTo("Company", companyID)}},
+		{Class: "Article", Properties: map[string]any{"author": refTo("Author", authorID)}},
+	} {
+		require.NoError(t, helper.CreateObjectAuth(t, object, key))
+	}
 }
 
 // requireDeniedOnce asserts that a 403 message reports action as the only

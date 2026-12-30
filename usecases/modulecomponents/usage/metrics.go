@@ -21,8 +21,7 @@ import (
 
 type Metrics struct {
 	// Operation metrics
-	OperationTotal   *prometheus.CounterVec
-	OperationLatency *prometheus.HistogramVec
+	OperationTotal *prometheus.CounterVec
 
 	// Resource metrics
 	ResourceCount    *prometheus.GaugeVec
@@ -38,14 +37,6 @@ func NewMetrics(reg prometheus.Registerer, moduleName string) *Metrics {
 				Help: "Total number of " + moduleName + " operations",
 			},
 			[]string{"operation", "status"}, // operation: collect/upload, status: success/error/skipped
-		),
-		OperationLatency: prometheus.NewHistogramVec(
-			prometheus.HistogramOpts{
-				Name:    moduleName + "_operation_latency_seconds",
-				Help:    "Latency of usage operations in seconds",
-				Buckets: prometheus.DefBuckets,
-			},
-			[]string{"operation"}, // collect/upload
 		),
 		ResourceCount: promauto.With(reg).NewGaugeVec(
 			prometheus.GaugeOpts{

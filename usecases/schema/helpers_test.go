@@ -141,6 +141,8 @@ func (f *fakeDB) DropOrphanedClass(ctx context.Context, class string, hasFrozen 
 	return nil
 }
 
+func (f *fakeDB) WarnUnownedIndexDirs(ctx context.Context, classes []string) {}
+
 func (f *fakeDB) DeleteClass(class string, hasFrozen bool) error {
 	return nil
 }
@@ -248,6 +250,10 @@ func (f *fakeModuleConfig) ValidateModuleConfig(ctx context.Context, class *mode
 	return nil
 }
 
+func (f *fakeModuleConfig) ValidateClassLevelVectorizers(class *models.Class) error {
+	return nil
+}
+
 func (f *fakeModuleConfig) GetByName(name string) modulecapabilities.Module {
 	return nil
 }
@@ -319,6 +325,8 @@ func (f *fakeMigrator) GetShardsQueueSize(ctx context.Context, className, tenant
 func (f *fakeMigrator) DropOrphanedClass(ctx context.Context, className string, hasFrozen bool) error {
 	return nil
 }
+
+func (f *fakeMigrator) WarnUnownedIndexDirs(ctx context.Context, classes []string) {}
 
 func (f *fakeMigrator) AddClass(ctx context.Context, cls *models.Class) error {
 	args := f.Called(ctx, cls)

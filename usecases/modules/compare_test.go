@@ -28,7 +28,7 @@ import (
 
 var objsToReturn = make(map[string]interface{})
 
-func findObject(ctx context.Context, class string, id strfmt.UUID,
+func findObject(ctx context.Context, class, _ string, id strfmt.UUID,
 	props search.SelectProperties, adds additional.Properties, tenant string,
 ) (*search.Result, error) {
 	obj, ok := objsToReturn[id.String()]
@@ -195,7 +195,7 @@ func TestCompareRevectorizeDisabled(t *testing.T) {
 	uidfmt := strfmt.UUID(uid.String())
 	objNew := &models.Object{Class: class.Class, Properties: props, ID: uidfmt}
 	disabled := true
-	findObjectMock := func(ctx context.Context, class string, id strfmt.UUID,
+	findObjectMock := func(ctx context.Context, class, _ string, id strfmt.UUID,
 		props search.SelectProperties, adds additional.Properties, tenant string,
 	) (*search.Result, error) {
 		panic("why did you call me?")
@@ -457,7 +457,7 @@ func TestCompareRevectorize_MultiTenantLookupUsesObjectTenant(t *testing.T) {
 	storedVector := []float32{1, 2, 3}
 
 	// Like the real repo, the stored object is only found in its tenant's shard.
-	findInTenant := func(ctx context.Context, class string, id strfmt.UUID,
+	findInTenant := func(ctx context.Context, class, _ string, id strfmt.UUID,
 		props search.SelectProperties, adds additional.Properties, tenant string,
 	) (*search.Result, error) {
 		if tenant != "tenantA" {

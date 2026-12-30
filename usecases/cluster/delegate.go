@@ -126,8 +126,9 @@ type delegate struct {
 }
 
 type NodeMetadata struct {
-	RestPort int `json:"rest_port"`
-	GrpcPort int `json:"grpc_port"`
+	RestPort int    `json:"rest_port"`
+	GrpcPort int    `json:"grpc_port"`
+	Version  string `json:"version,omitempty"`
 }
 
 func (d *delegate) setOwnSpace(x DiskUsage) {

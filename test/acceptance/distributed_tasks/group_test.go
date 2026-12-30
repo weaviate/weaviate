@@ -61,12 +61,7 @@ func TestGroupFinalizationSuite(t *testing.T) {
 
 		task := findTask(t, restURI, taskID)
 		assert.Equal(t, "FINISHED", task.Status)
-		require.NotNil(t, task.Units)
-		assert.Len(t, task.Units, 6)
-
-		for _, u := range task.Units {
-			assert.Equal(t, "COMPLETED", u.Status, "unit %s should be completed", u.ID)
-		}
+		assert.Equal(t, int64(6), completedUnits(task))
 
 		awaitGroupFinalizedUnits(t, ctx, compose, taskID, "group-A", []string{"g1-su1", "g1-su2", "g1-su3"})
 		awaitGroupFinalizedUnits(t, ctx, compose, taskID, "group-B", []string{"g2-su1", "g2-su2", "g2-su3"})
@@ -124,12 +119,7 @@ func TestGroupFinalizationSuite(t *testing.T) {
 
 		task := findTask(t, restURI, taskID)
 		assert.Equal(t, "FINISHED", task.Status)
-		require.NotNil(t, task.Units)
-		assert.Len(t, task.Units, numGroups*unitsPerGroup)
-
-		for _, u := range task.Units {
-			assert.Equal(t, "COMPLETED", u.Status, "unit %s should be completed", u.ID)
-		}
+		assert.Equal(t, int64(numGroups*unitsPerGroup), completedUnits(task))
 
 		spotCheckGroupFinalization(t, ctx, compose, taskID, unitsPerGroup, 0, 9, 19)
 		awaitTaskCompletedOnAnyNode(t, compose, taskID)
@@ -151,8 +141,7 @@ func TestGroupFinalizationSuite(t *testing.T) {
 
 		task := findTask(t, restURI, taskID)
 		assert.Equal(t, "FINISHED", task.Status)
-		require.NotNil(t, task.Units)
-		assert.Len(t, task.Units, 3)
+		assert.Equal(t, int64(3), completedUnits(task))
 
 		awaitFinalizedUnits(t, ctx, compose, taskID, units)
 		awaitTaskCompletedOnAnyNode(t, compose, taskID)

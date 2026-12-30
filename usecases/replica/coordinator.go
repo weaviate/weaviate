@@ -25,7 +25,9 @@ import (
 
 	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/cluster/utils"
+	"github.com/weaviate/weaviate/entities/backgroundaccess"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
+	"github.com/weaviate/weaviate/entities/lsmkv"
 	replicaerrors "github.com/weaviate/weaviate/usecases/replica/errors"
 	"github.com/weaviate/weaviate/usecases/usagelimits"
 )
@@ -303,7 +305,7 @@ func (c *coordinator[T, R]) Push(ctx context.Context,
 	level := writeRoutingPlan.IntConsistencyLevel
 
 	//nolint:govet // we expressely don't want to cancel that context as the timeout will take care of it
-	ctxWithTimeout, _ := context.WithTimeout(context.Background(), 20*time.Second)
+	ctxWithTimeout, _ := context.WithTimeout(backgroundaccess.Detached(ctx), 20*time.Second)
 	c.log.WithFields(writeRoutingPlan.LogFields()).WithFields(logrus.Fields{
 		"action":     "coordinator_push",
 		"duration":   20 * time.Second,
@@ -347,6 +349,7 @@ func (c *coordinator[T, R]) Push(ctx context.Context,
 // a replica behind the schema answers the same unprocessable as a class that does not exist, and
 // catches up in less than a retry takes. Maintenance is only ever the wire text of a 418.
 // A shard recovering from a peer is dropped too: its copy outlasts the whole retry ladder.
+// So is a corrupt segment index: a retry reads the same bytes.
 func replicaCannotServe(err error) bool {
 	if err == nil {
 		return false
@@ -357,11 +360,13 @@ func replicaCannotServe(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, NodeNotReadyMsg) || strings.Contains(msg, LocalIndexNotReadyMsg) ||
-		strings.Contains(msg, shardRecoveringMsg)
+		strings.Contains(msg, shardRecoveringMsg) || strings.Contains(msg, corruptIndexMsg)
 }
 
 // shardRecoveringMsg is ErrShardRecovering's text, all a remote replica's refusal carries of it.
 var shardRecoveringMsg = strings.ToLower(enterrors.ErrShardRecovering.Error())
+
+var corruptIndexMsg = strings.ToLower(lsmkv.ErrCorruptIndex.Error())
 
 // Pull data from replica depending on consistency level, trying to reach level successful calls
 // to op, while cycling through replicas for the coordinator's shard.
@@ -498,6 +503,7 @@ func (c *coordinator[T, any]) pull(ctx context.Context,
 
 					resp, err = op(workerCtx, hr.host, isFullReadWorker)
 					if err == nil {
+						successful.Add(1)
 						hostSettled()
 						replyCh <- Result[T]{resp, err}
 						return

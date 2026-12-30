@@ -43,7 +43,7 @@ const (
 	DefaultTelemetryPushInterval = 24 * time.Hour
 
 	// defaultPushTimeout bounds each push, so an unresponsive consumer cannot
-	// block the update loop or Stop.
+	// block the update loop.
 	defaultPushTimeout = 10 * time.Second
 )
 
@@ -58,7 +58,9 @@ type Telemeter struct {
 	schemaReader       local.ClassReader
 	nodes              cluster.NodeLister
 	logger             logrus.FieldLogger
-	shutdown           chan struct{}
+	stopCtx            context.Context // cancelled by Stop, aborts an init or update push
+	cancelStopCtx      context.CancelFunc
+	stopped            chan struct{} // closed once Start failed or its update loop ended
 	failedToStart      atomic.Bool
 	consumer           string
 	pushInterval       time.Duration
@@ -104,6 +106,7 @@ func New(nodesStatusGetter nodesStatusGetter, schemaReader local.ClassReader, no
 		pushInterval = DefaultTelemetryPushInterval
 	}
 
+	stopCtx, cancelStopCtx := context.WithCancel(context.Background())
 	tel := &Telemeter{
 		// machineID is a fresh UUID per process, distinct from nodeID.
 		machineID:            strfmt.UUID(uuid.NewString()),
@@ -111,11 +114,12 @@ func New(nodesStatusGetter nodesStatusGetter, schemaReader local.ClassReader, no
 		schemaReader:         schemaReader,
 		nodes:                nodes,
 		logger:               logger,
-		shutdown:             make(chan struct{}),
+		stopCtx:              stopCtx,
+		cancelStopCtx:        cancelStopCtx,
+		stopped:              make(chan struct{}),
 		consumer:             consumerURL,
 		pushInterval:         pushInterval,
 		pushTimeout:          defaultPushTimeout,
-		clientTracker:        NewClientTracker(logger),
 		cloudInfoHelper:      newCloudInfoHelper(logger, cfg.Enabled),
 		nodeID:               cfg.NodeID,
 		asyncIndexingEnabled: cfg.AsyncIndexingEnabled,
@@ -144,27 +148,28 @@ func (tel *Telemeter) GetIntegrationTracker() *IntegrationTracker {
 
 // Start begins telemetry for the node
 func (tel *Telemeter) Start(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	context.AfterFunc(tel.stopCtx, cancel)
+
 	payload, err := tel.push(ctx, PayloadType.Init)
 	if err != nil {
 		tel.failedToStart.Store(true)
+		close(tel.stopped)
 		return fmt.Errorf("push: %w", err)
 	}
 	f := func() {
+		defer close(tel.stopped)
 		t := time.NewTicker(tel.pushInterval)
 		defer t.Stop()
 		for {
 			select {
-			case <-tel.shutdown:
+			case <-ctx.Done():
 				return
 			case <-t.C:
-				// After a push longer than the interval a tick is always ready,
-				// and select could keep choosing it over a waiting Stop.
-				select {
-				case <-tel.shutdown:
-					return
-				default:
-				}
 				payload, err := tel.push(ctx, PayloadType.Update)
+				if ctx.Err() != nil {
+					return
+				}
 				if err != nil {
 					tel.logger.
 						WithField("action", "telemetry_push").
@@ -189,7 +194,8 @@ func (tel *Telemeter) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop shuts down the telemeter
+// Stop aborts an init or update push in flight, so an unresponsive consumer
+// cannot use up ctx, and then pushes the terminate payload.
 func (tel *Telemeter) Stop(ctx context.Context) error {
 	// Always stop the tracker goroutines, even if telemetry failed to start.
 	// This prevents goroutine leaks.
@@ -202,14 +208,15 @@ func (tel *Telemeter) Stop(ctx context.Context) error {
 		}
 	}()
 
-	if tel.failedToStart.Load() {
-		return nil
-	}
+	tel.cancelStopCtx()
 
 	select {
 	case <-ctx.Done():
 		return fmt.Errorf("shutdown telemetry: %w", ctx.Err())
-	case tel.shutdown <- struct{}{}:
+	case <-tel.stopped:
+		if tel.failedToStart.Load() {
+			return nil
+		}
 		payload, err := tel.push(ctx, PayloadType.Terminate)
 		if err != nil {
 			tel.logger.

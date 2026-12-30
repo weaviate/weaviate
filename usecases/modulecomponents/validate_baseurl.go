@@ -15,12 +15,14 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	entcfg "github.com/weaviate/weaviate/entities/config"
+	enterrors "github.com/weaviate/weaviate/entities/errors"
 )
 
 // Hostnames and suffixes that are always rejected, independent of DNS.
@@ -36,34 +38,129 @@ func BaseURLValidationEnabled() bool {
 	return entcfg.Enabled(os.Getenv("MODULES_VALIDATE_BASE_URL"))
 }
 
-// ValidatedBaseURLFromHeader returns the baseURL carried in the given request
-// header if present and valid, otherwise fallback. Validation is a no-op unless
-// MODULES_VALIDATE_BASE_URL is enabled. It folds the recurring
-// fetch-check-validate-assign block in module URL builders into one call.
-func ValidatedBaseURLFromHeader(ctx context.Context, headerKey, fallback string) (string, error) {
-	headerBaseURL := GetValueFromContext(ctx, headerKey)
-	if headerBaseURL == "" {
-		return fallback, nil
+// RequestBaseURL returns the base URL a module request goes to: the value of
+// baseURLHeader if the request sets it, else requested (the query option
+// baseURL, or endpoint for Databricks), else configured (the class setting or
+// module default). A base URL other than configured is used only if the
+// request carries its own key in apiKeyHeader, so the server's key is only
+// ever sent to the configured base URL. The path counts too: a path on the
+// configured host can reach another endpoint, or another tenant of a gateway.
+// A value that differs from configured only in the case of the scheme or
+// host, or in a trailing slash, returns configured.
+func RequestBaseURL(ctx context.Context, baseURLHeader, requested, configured, apiKeyHeader string) (string, error) {
+	source, baseURL := "a baseURL or endpoint set in the query", requested
+	if headerBaseURL := GetValueFromContext(ctx, baseURLHeader); headerBaseURL != "" {
+		source, baseURL = baseURLHeader, headerBaseURL
 	}
-	if err := ValidateBaseURL(headerBaseURL); err != nil {
+	if baseURL == "" || baseURL == configured || sameBaseURL(baseURL, configured) {
+		return configured, nil
+	}
+	if err := RequireRequestAPIKey(ctx, source, apiKeyHeader); err != nil {
 		return "", err
 	}
-	return headerBaseURL, nil
+	if err := ValidateBaseURL(baseURL); err != nil {
+		return "", err
+	}
+	return baseURL, nil
 }
 
-// isDisallowedIP reports whether an IP points at the local host or an internal
-// network. Used both by ValidateBaseURL and by the dial guard, where it sees
-// the actually-resolved IP and so also defeats DNS rebinding (TOCTOU).
-func isDisallowedIP(ip net.IP) bool {
-	return ip.IsLoopback() ||
-		ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() ||
-		ip.IsUnspecified()
+// RequireRequestAPIKey returns an ErrModulePrecondition unless the request
+// carries a key in apiKeyHeader. source names the request value that changed
+// the URL.
+func RequireRequestAPIKey(ctx context.Context, source, apiKeyHeader string) error {
+	if GetValueFromContext(ctx, apiKeyHeader) != "" {
+		return nil
+	}
+	return enterrors.NewErrModulePrecondition(fmt.Errorf(
+		"%s needs %s: the server's key is sent only to the configured URL", source, apiKeyHeader))
 }
 
-// ValidateBaseURL validates a module baseURL (class config or X-*-Baseurl
-// header) against SSRF abuse: https-only, non-empty host, and not pointing at
+// sameBaseURL reports whether a and b differ only in the case of the scheme
+// and host, or in a trailing slash. A value that does not parse never matches.
+func sameBaseURL(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil || ua.Host == "" {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
+		strings.EqualFold(ua.Host, ub.Host) &&
+		ua.User.String() == ub.User.String() &&
+		strings.TrimSuffix(ua.EscapedPath(), "/") == strings.TrimSuffix(ub.EscapedPath(), "/") &&
+		ua.RawQuery == ub.RawQuery &&
+		ua.EscapedFragment() == ub.EscapedFragment()
+}
+
+// disallowedPrefixes holds the special-purpose ranges internalRange refuses
+// that no net.IP predicate covers.
+var disallowedPrefixes = []struct {
+	prefix netip.Prefix
+	name   string
+}{
+	{netip.MustParsePrefix("0.0.0.0/8"), "this-network block"},
+	{netip.MustParsePrefix("100.64.0.0/10"), "CGNAT shared address space"},
+	{netip.MustParsePrefix("192.0.0.0/24"), "IETF protocol assignment block"},
+	{netip.MustParsePrefix("198.18.0.0/15"), "benchmarking block"},
+	{netip.MustParsePrefix("240.0.0.0/4"), "reserved block"},
+	// The gateway's prefix length decides where the IPv4 address sits, and the
+	// address does not carry it, so the target cannot be checked.
+	{netip.MustParsePrefix("64:ff9b:1::/48"), "local-use NAT64 block"},
+}
+
+// nat64Prefix is the well-known NAT64 prefix. RFC 6052 fixes its length at /96,
+// so a gateway translates its addresses to the IPv4 address in the last 4 bytes.
+var nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+
+// internalRange names the refused range ip is in, such as "a private address",
+// or returns "" when ip is allowed. The name carries no address, so it can
+// describe a DNS answer without revealing it.
+func internalRange(ip net.IP) string {
+	switch {
+	case ip.IsLoopback():
+		return "a loopback address"
+	case ip.IsPrivate():
+		return "a private address"
+	case ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast():
+		return "a link-local address"
+	case ip.IsMulticast():
+		return "a multicast address"
+	case ip.IsUnspecified():
+		return "the unspecified address"
+	}
+	// Fails only for a malformed IP of neither 4 nor 16 bytes.
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return "a malformed IP address"
+	}
+	// net.ParseIP returns IPv4 as 16 bytes, which no IPv4 prefix contains.
+	addr = addr.Unmap()
+	if nat64Prefix.Contains(addr) {
+		b := addr.As16()
+		if r := internalRange(net.IP(b[12:])); r != "" {
+			return "a NAT64 address of " + r
+		}
+		return ""
+	}
+	for _, r := range disallowedPrefixes {
+		if r.prefix.Contains(addr) {
+			return fmt.Sprintf("an address in %s, the %s", r.prefix, r.name)
+		}
+	}
+	return ""
+}
+
+// checkIPAllowed is internalRange as an error naming ip. The dial guard also
+// calls it on the resolved IP, which defeats DNS rebinding.
+func checkIPAllowed(ip net.IP) error {
+	if r := internalRange(ip); r != "" {
+		return fmt.Errorf("%s is %s", ip, r)
+	}
+	return nil
+}
+
+// ValidateBaseURL validates a URL a module sends requests to (class config, or
+// a request URL that RequestBaseURL accepted) against SSRF abuse: https-only,
+// non-empty host, and not pointing at
 // an internal address (by IP literal, by blocked hostname/suffix, or by DNS
 // resolution). It is a no-op unless MODULES_VALIDATE_BASE_URL is enabled; an
 // empty baseURL means "use the module default" and is allowed.
@@ -83,10 +180,14 @@ func ValidateBaseURL(baseURL string) error {
 	if host == "" {
 		return fmt.Errorf("baseURL must have a non-empty host")
 	}
+	// Refuses a zoned literal here, before LookupHost echoes it back as an answer.
+	if strings.Contains(host, "%") {
+		return fmt.Errorf("baseURL host %q must not carry an IPv6 zone", host)
+	}
 
 	if ip := net.ParseIP(host); ip != nil {
-		if isDisallowedIP(ip) {
-			return fmt.Errorf("baseURL cannot target internal addresses")
+		if err := checkIPAllowed(ip); err != nil {
+			return fmt.Errorf("baseURL cannot target internal addresses: %w", err)
 		}
 		return nil
 	}
@@ -112,8 +213,13 @@ func ValidateBaseURL(baseURL string) error {
 		return fmt.Errorf("baseURL host could not be resolved: %w", err)
 	}
 	for _, addr := range addrs {
-		if ip := net.ParseIP(addr); ip != nil && isDisallowedIP(ip) {
-			return fmt.Errorf("baseURL cannot target internal addresses")
+		// The answer stays out: a query caller must not learn internal addresses.
+		ip := net.ParseIP(addr)
+		if ip == nil {
+			return fmt.Errorf("baseURL cannot target internal addresses: %s resolves to a non-IP answer", host)
+		}
+		if ipRange := internalRange(ip); ipRange != "" {
+			return fmt.Errorf("baseURL cannot target internal addresses: %s resolves to %s", host, ipRange)
 		}
 	}
 

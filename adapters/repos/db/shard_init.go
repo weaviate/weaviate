@@ -30,7 +30,6 @@ import (
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	entlsmkv "github.com/weaviate/weaviate/entities/lsmkv"
 	"github.com/weaviate/weaviate/entities/models"
-	entsentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/usecases/logrusext"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -92,6 +91,7 @@ func NewShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
 		bitmapBufPool:                   bitmapBufPool,
 		lazySegmentLoadingEnabled:       lazyLoadSegments,
 		registration:                    registration,
+		waitForCachePrefill:             index.Config.HNSWWaitForCachePrefill && !cachePrefillWaitSkipped(ctx),
 	}
 
 	s.registerCountedStatus(storagestate.StatusLoading)
@@ -108,10 +108,6 @@ func NewShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
 		}
 
 		if err != nil {
-			// Initializing a shard should normally not fail. If it does, this could
-			// mean that this setup requires further attention, e.g. to manually fix
-			// a data corruption. This makes it a prime use case for sentry:
-			entsentry.CaptureException(err)
 			// spawn a new context as we cannot guarantee that the init context is
 			// still valid, but we want to make sure that we have enough time to clean
 			// up the partial init

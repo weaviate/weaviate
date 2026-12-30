@@ -75,16 +75,17 @@ func NewServer(
 		grpc.WriteBufferSize(WRITE_BUFFER_SIZE),
 	)
 
-	// Both FileReplicationService and ReplicationService are internal cluster services
-	// that require basic auth when enabled.
+	// FileReplicationService and ReplicationService are internal cluster services.
+	// They check basic auth when credentials are set and the runtime send-only
+	// setting is off. The setting is read on every call.
 	servicePrefixes := []string{"/clusterapi.FileReplicationService", "/clusterapi.ReplicationService"}
 	basicAuth := config.State.ServerConfig.Config.Cluster.AuthConfig.BasicAuth
 	if basicAuth.Enabled() {
 		o = append(o, grpc.ChainUnaryInterceptor(
-			basicAuthUnaryInterceptor(servicePrefixes, basicAuth.Username, basicAuth.Password),
+			basicAuthUnaryInterceptor(basicAuth.VerifyEnabled, servicePrefixes, basicAuth.Username, basicAuth.Password),
 		))
 		o = append(o, grpc.ChainStreamInterceptor(
-			basicAuthStreamInterceptor(servicePrefixes, basicAuth.Username, basicAuth.Password),
+			basicAuthStreamInterceptor(basicAuth.VerifyEnabled, servicePrefixes, basicAuth.Username, basicAuth.Password),
 		))
 	}
 	o = append(o, grpc.ChainUnaryInterceptor(makeMaintenanceModeUnaryInterceptor(
@@ -136,11 +137,11 @@ func (s *Server) Close(ctx context.Context) error {
 	}
 }
 
-func basicAuthUnaryInterceptor(servicePrefixes []string, expectedUsername, expectedPassword string) grpc.UnaryServerInterceptor {
+func basicAuthUnaryInterceptor(verify func() bool, servicePrefixes []string, expectedUsername, expectedPassword string) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler,
 	) (any, error) {
-		if !matchesAnyPrefix(info.FullMethod, servicePrefixes) {
+		if !matchesAnyPrefix(info.FullMethod, servicePrefixes) || !verify() {
 			return handler(ctx, req)
 		}
 
@@ -153,14 +154,14 @@ func basicAuthUnaryInterceptor(servicePrefixes []string, expectedUsername, expec
 	}
 }
 
-func basicAuthStreamInterceptor(servicePrefixes []string, expectedUsername, expectedPassword string) grpc.StreamServerInterceptor {
+func basicAuthStreamInterceptor(verify func() bool, servicePrefixes []string, expectedUsername, expectedPassword string) grpc.StreamServerInterceptor {
 	return func(
 		srv interface{},
 		ss grpc.ServerStream,
 		info *grpc.StreamServerInfo,
 		handler grpc.StreamHandler,
 	) error {
-		if !matchesAnyPrefix(info.FullMethod, servicePrefixes) {
+		if !matchesAnyPrefix(info.FullMethod, servicePrefixes) || !verify() {
 			return handler(srv, ss)
 		}
 
@@ -221,7 +222,6 @@ var asyncReplicationMethods = map[string]struct{}{
 	pb.ReplicationService_CompareHashTreeRootsMulti_FullMethodName: {},
 	pb.ReplicationService_HashTreeLevel_FullMethodName:             {},
 	pb.ReplicationService_CompareDigests_FullMethodName:            {},
-	pb.ReplicationService_DigestObjectsInRange_FullMethodName:      {},
 	pb.ReplicationService_OverwriteObjects_FullMethodName:          {},
 	pb.ReplicationService_CreateAsyncCheckpoint_FullMethodName:     {},
 	pb.ReplicationService_DeleteAsyncCheckpoint_FullMethodName:     {},
