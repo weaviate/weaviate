@@ -46,31 +46,33 @@ func testGenerativeAnthropic(rest, grpc string) func(t *testing.T) {
 			},
 		}
 		tests := []struct {
-			name               string
-			generativeModel    string
-			absentModuleConfig bool
-			withImages         bool
+			name                string
+			generativeModel     string
+			absentModuleConfig  bool
+			withImages          bool
+			withReasoningPrompt bool
 		}{
 			{
-				name:            "claude-haiku-4-5",
-				generativeModel: "claude-haiku-4-5",
+				name:            "claude-haiku-5-5",
+				generativeModel: "claude-haiku-5-5",
 			},
 			{
-				name:            "claude-sonnet-4-5",
-				generativeModel: "claude-sonnet-4-5",
+				name:            "claude-sonnet-5-5",
+				generativeModel: "claude-sonnet-5-5",
 			},
 			{
-				name:            "claude-opus-4-1-20250805",
-				generativeModel: "claude-opus-4-1-20250805",
+				name:                "claude-opus-5-5",
+				generativeModel:     "claude-opus-5-5",
+				withReasoningPrompt: true,
 			},
 			{
 				name:               "absent module config",
-				generativeModel:    "claude-haiku-4-5",
+				generativeModel:    "claude-haiku-5-5",
 				absentModuleConfig: true,
 			},
 			{
-				name:            "claude-sonnet-4-5",
-				generativeModel: "claude-sonnet-4-5",
+				name:            "claude-sonnet-5-5",
+				generativeModel: "claude-sonnet-5-5",
 				withImages:      true,
 			},
 		}
@@ -113,9 +115,9 @@ func testGenerativeAnthropic(rest, grpc string) func(t *testing.T) {
 					planets.CreateTweetTest(t, class.Class)
 				})
 				t.Run("create a tweet with params", func(t *testing.T) {
-					params := fmt.Sprintf("anthropic:{topP:0.9 topK:90 model:%q}", tt.generativeModel)
+					params := fmt.Sprintf("anthropic:{model:%q}", tt.generativeModel)
 					if tt.absentModuleConfig {
-						params = fmt.Sprintf("anthropic:{topP:0.9 topK:90 model:%q baseURL:\"%s\"}", tt.generativeModel, "https://api.anthropic.com")
+						params = fmt.Sprintf("anthropic:{model:%q baseURL:\"%s\"}", tt.generativeModel, "https://api.anthropic.com")
 					}
 					planets.CreateTweetTestWithParams(t, class.Class, params)
 				})
@@ -127,8 +129,6 @@ func testGenerativeAnthropic(rest, grpc string) func(t *testing.T) {
 					params := &pb.GenerativeAnthropic{
 						MaxTokens:     grpchelper.ToPtr(int64(90)),
 						Model:         grpchelper.ToPtr(tt.generativeModel),
-						Temperature:   grpchelper.ToPtr(0.9),
-						TopK:          grpchelper.ToPtr(int64(90)),
 						StopSequences: &pb.TextArray{Values: []string{"stop"}},
 					}
 					if tt.absentModuleConfig {
@@ -143,6 +143,14 @@ func testGenerativeAnthropic(rest, grpc string) func(t *testing.T) {
 						Kind:           &pb.GenerativeProvider_Anthropic{Anthropic: params()},
 					})
 				})
+				if tt.withReasoningPrompt {
+					t.Run("reasoning prompt returns visible text using grpc", func(t *testing.T) {
+						const prompt = "What is the smallest positive integer divisible by every integer from 1 to 12? Reply with just the number."
+						planets.CreatePromptTestWithParamsGRPC(t, class.Class, prompt, prompt, &pb.GenerativeProvider{
+							Kind: &pb.GenerativeProvider_Anthropic{Anthropic: params()},
+						})
+					})
+				}
 				if tt.withImages {
 					t.Run("image prompt", func(t *testing.T) {
 						t.Run("graphql", func(t *testing.T) {
