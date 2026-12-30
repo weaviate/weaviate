@@ -1318,22 +1318,23 @@ func (st *Store) LeaderWithID() (raft.ServerAddress, raft.ServerID) {
 	return rn.LeaderWithID()
 }
 
-func (st *Store) assertFuture(fut raft.IndexFuture) error {
-	if err := st.waitFuture(fut); err != nil && errors.Is(err, raft.ErrNotLeader) {
+func (st *Store) assertFuture(sig *raftShutdownSignal, fut raft.IndexFuture) error {
+	if err := st.waitFuture(sig, fut); err != nil && errors.Is(err, raft.ErrNotLeader) {
 		return types.ErrNotLeader
 	} else {
 		return err
 	}
 }
 
-// waitFuture returns fut's error, or raft.ErrRaftShutdown once the current raft instance has shut down:
+// waitFuture returns fut's error, or raft.ErrRaftShutdown once sig's raft instance has shut down:
 // raft's FSM loop exits without answering entries still queued for it, and their futures never watch
 // shutdown, so the goroutine relaying such a future's answer stays blocked.
 //
 // After shutdown, an entry at or below the index that instance applied returns its own answer. A later
 // entry, such as a barrier or configuration entry after the last applied command, gets ErrRaftShutdown.
-func (st *Store) waitFuture(fut raft.Future) error {
-	sig := st.raftShutDown.Load()
+//
+// sig and fut's raft must come from one raftInstance call made before fut: a signal loaded later can belong to a newer instance.
+func (st *Store) waitFuture(sig *raftShutdownSignal, fut raft.Future) error {
 	done := make(chan error, 1)
 	enterrors.GoWrapper(func() { done <- fut.Error() }, st.log)
 	select {
@@ -1353,6 +1354,13 @@ func (st *Store) waitFuture(fut raft.Future) error {
 		}
 		return raft.ErrRaftShutdown
 	}
+}
+
+// raftInstance returns a raft and its shutdown signal, or a newer signal with a raft already shut down.
+// Open stores the signal before the raft, so loading the raft first never pairs it with an older signal.
+func (st *Store) raftInstance() (*raftShutdownSignal, *raft.Raft) {
+	rn := st.raft.Load()
+	return st.raftShutDown.Load(), rn
 }
 
 func (st *Store) raftHasShutDown() bool {
@@ -1518,7 +1526,7 @@ func (st *Store) reloadDBFromSchema() {
 // entry, the state machine may hold none of them. raft.Barrier waits out that
 // difference; VerifyLeader appends nothing, so it waits for nothing.
 func (st *Store) waitLeaderFSMCaughtUp() error {
-	rn := st.raft.Load()
+	sig, rn := st.raftInstance()
 	if rn == nil {
 		return nil
 	}
@@ -1532,7 +1540,7 @@ func (st *Store) waitLeaderFSMCaughtUp() error {
 	}
 
 	st.metrics.leaderFSMBarriers.Inc()
-	if err := st.waitFuture(rn.Barrier(st.applyTimeout)); err != nil {
+	if err := st.waitFuture(sig, rn.Barrier(st.applyTimeout)); err != nil {
 		st.log.Warnf("leader FSM catch-up barrier failed on term %d: %v", term, err)
 		return barrierErr(err)
 	}

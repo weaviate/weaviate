@@ -141,7 +141,8 @@ func (st *Store) execute(req *api.ApplyRequest) (uint64, error) {
 	if errors.Is(err, schema.ErrClassNotFound) {
 		// A follower can forward req for a class it has applied and this leader has
 		// only committed. Barrier waits for that apply, and WriteTenantNodes looks again.
-		if err := st.waitFuture(st.raft.Load().Barrier(st.applyTimeout)); err != nil {
+		sig, rn := st.raftInstance()
+		if err := st.waitFuture(sig, rn.Barrier(st.applyTimeout)); err != nil {
 			return 0, barrierErr(err)
 		}
 		err = st.schemaManager.WriteTenantNodes(req, st.storageCandidates)
@@ -160,10 +161,11 @@ func (st *Store) execute(req *api.ApplyRequest) (uint64, error) {
 	}
 
 	// The change is validated, we can apply it in RAFT
-	fut := st.raft.Load().Apply(cmdBytes, st.applyTimeout)
+	sig, rn := st.raftInstance()
+	fut := rn.Apply(cmdBytes, st.applyTimeout)
 
 	// Always call Error first otherwise the response can't  be read from the future
-	if err := st.waitFuture(fut); err != nil {
+	if err := st.waitFuture(sig, fut); err != nil {
 		return 0, err
 	}
 
@@ -231,12 +233,12 @@ func refuseUnknownFields(req *api.ApplyRequest) error {
 // hold class. A follower can apply a committed ADD_CLASS before the leader's FSM
 // does, and the case-variant check cannot judge a class it cannot read.
 func (st *Store) applyCommittedIfClassMissing(class string) error {
-	rn := st.raft.Load()
+	sig, rn := st.raftInstance()
 	if rn == nil || st.SchemaReader().ReadOnlyClass(class) != nil {
 		return nil
 	}
 
-	if err := st.waitFuture(rn.Barrier(st.applyTimeout)); err != nil {
+	if err := st.waitFuture(sig, rn.Barrier(st.applyTimeout)); err != nil {
 		st.log.Warnf("leader barrier for missing class %q failed: %v", class, err)
 		return barrierErr(err)
 	}

@@ -220,7 +220,7 @@ func TestStoreClose_WaitFutureAnswersOnlyAnAppliedEntry(t *testing.T) {
 			require.NoError(t, srv.Close(ctx))
 			_, err := srv.AddClass(ctx, &models.Class{Class: "AfterClose"}, oneShardState())
 			require.ErrorIs(t, err, raft.ErrRaftShutdown)
-			require.ErrorIs(t, waitGated(srv, tc.index, errAnswered, func() {}), tc.want)
+			require.ErrorIs(t, waitGated(srv, srv.store.raftShutDown.Load(), tc.index, errAnswered, func() {}), tc.want)
 		})
 	}
 }
@@ -241,6 +241,7 @@ func TestStoreClose_WaitFutureIgnoresAnEntryAppliedAfterReopen(t *testing.T) {
 			srv, m := openRaft(t, "Node-1")
 			require.NoError(t, srv.store.Notify(m.cfg.NodeID, fmt.Sprintf("%s:%d", m.cfg.Host, m.cfg.RaftPort)))
 			awaitRaftState(srv.store.raft.Load(), raft.Leader)
+			sig, _ := srv.store.raftInstance()
 			require.NoError(t, srv.Close(ctx))
 			index := srv.store.raft.Load().LastIndex() + 1
 			tc.reopen(&srv.store.cfg)
@@ -257,7 +258,7 @@ func TestStoreClose_WaitFutureIgnoresAnEntryAppliedAfterReopen(t *testing.T) {
 				reopen = func() {}
 			}
 
-			err := waitGated(srv, index, errors.New("answered by a later raft instance"), reopen)
+			err := waitGated(srv, sig, index, errors.New("answered by a later raft instance"), reopen)
 			require.ErrorIs(t, err, raft.ErrRaftShutdown)
 		})
 	}
@@ -300,10 +301,10 @@ func openRaft(t *testing.T, id string, setup ...func(MockStore)) (*Raft, MockSto
 }
 
 // waitGated runs waitFuture on an entry at index answering answer; its Index and Error block until between returns.
-func waitGated(srv *Raft, index uint64, answer error, between func()) error {
+func waitGated(srv *Raft, sig *raftShutdownSignal, index uint64, answer error, between func()) error {
 	f := &gatedFuture{index: index, answer: answer, indexRead: make(chan struct{}), proceed: make(chan struct{})}
 	result := make(chan error, 1)
-	go func() { result <- srv.store.waitFuture(f) }()
+	go func() { result <- srv.store.waitFuture(sig, f) }()
 	<-f.indexRead
 	between()
 	close(f.proceed)
