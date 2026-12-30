@@ -192,37 +192,34 @@ func (a *Analyzer) analyzeIDProp(id strfmt.UUID) (*Property, error) {
 }
 
 func (a *Analyzer) analyzeTimestampProps(input map[string]any) ([]Property, error) {
-	createTime, createTimeOK := input[filters.InternalPropCreationTimeUnix]
-	updateTime, updateTimeOK := input[filters.InternalPropLastUpdateTimeUnix]
-
 	var props []Property
-	if createTimeOK {
-		b, err := json.Marshal(createTime)
-		if err != nil {
-			return nil, fmt.Errorf("analyze create timestamp prop: %w", err)
+	for _, name := range []string{filters.InternalPropCreationTimeUnix, filters.InternalPropLastUpdateTimeUnix} {
+		value, ok := input[name]
+		if !ok {
+			continue
 		}
-		props = append(props, Property{
-			Name:               filters.InternalPropCreationTimeUnix,
-			Items:              []Countable{{Data: b}},
-			HasFilterableIndex: HasFilterableIndexTimestampProp,
-			HasSearchableIndex: HasSearchableIndexTimestampProp,
-		})
-	}
-
-	if updateTimeOK {
-		b, err := json.Marshal(updateTime)
+		prop, err := NewTimestampProp(name, value)
 		if err != nil {
-			return nil, fmt.Errorf("analyze update timestamp prop: %w", err)
+			return nil, err
 		}
-		props = append(props, Property{
-			Name:               filters.InternalPropLastUpdateTimeUnix,
-			Items:              []Countable{{Data: b}},
-			HasFilterableIndex: HasFilterableIndexTimestampProp,
-			HasSearchableIndex: HasSearchableIndexTimestampProp,
-		})
+		props = append(props, prop)
 	}
 
 	return props, nil
+}
+
+// NewTimestampProp builds the posting for _creationTimeUnix or _lastUpdateTimeUnix.
+func NewTimestampProp(name string, value any) (Property, error) {
+	b, err := json.Marshal(value)
+	if err != nil {
+		return Property{}, fmt.Errorf("analyze timestamp prop %q: %w", name, err)
+	}
+	return Property{
+		Name:               name,
+		Items:              []Countable{{Data: b}},
+		HasFilterableIndex: HasFilterableIndexTimestampProp,
+		HasSearchableIndex: HasSearchableIndexTimestampProp,
+	}, nil
 }
 
 func (a *Analyzer) extendPropertiesWithArrayType(properties *[]Property,
