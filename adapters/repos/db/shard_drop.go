@@ -173,6 +173,7 @@ func (s *Shard) drop() (err error) {
 	// unregister all callbacks at once, in parallel
 	unregisterAttempted = true
 	if err = s.combinedCycleCallbacksCtrl().Unregister(ctx); err != nil {
+		s.claimDirUntilCyclesEnd()
 		return err
 	}
 
@@ -267,6 +268,7 @@ func (s *Shard) unregisterCallbacksAfterFailedDrop() {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := s.combinedCycleCallbacksCtrl().Unregister(ctx); err != nil {
+		s.claimDirUntilCyclesEnd()
 		s.index.logger.WithFields(logrus.Fields{
 			"action": "drop_shard",
 			"class":  s.class.Class,

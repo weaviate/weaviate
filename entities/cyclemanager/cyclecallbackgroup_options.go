@@ -33,3 +33,10 @@ func WithIntervals(intervals CycleIntervals) RegisterOption {
 		m.setIntervals(intervals)
 	}
 }
+
+// FenceOnFailedUnregister makes an unregister that times out on the running callback permanent: abort stays raised and the callback is removed once that run ends.
+func FenceOnFailedUnregister() RegisterOption {
+	return func(m *cycleCallbackMeta) {
+		m.fenceOnFailedUnregister = true
+	}
+}
