@@ -360,6 +360,8 @@ type Store struct {
 	lastAppliedIndexToDB atomic.Uint64
 	// lastAppliedIndex index of latest update to the store
 	lastAppliedIndex atomic.Uint64
+	// fsmDoneIndex is the highest index whose FSM callback returned; raft answers an entry's future only after that.
+	fsmDoneIndex atomic.Uint64
 
 	// tenantAddLocks serializes AddTenants per class on the leader so the
 	// pre-commit tenant-cap check cannot race the apply that increments the count.
@@ -804,7 +806,7 @@ func (st *Store) Close(ctx context.Context) error {
 	if err := st.raft.Load().Shutdown().Error(); err != nil {
 		st.log.Warnf("raft shutdown failed: %v", err)
 	}
-	shutDown.close(st.lastAppliedIndex.Load())
+	shutDown.close(st.fsmDoneIndex.Load())
 
 	st.open.Store(false)
 
@@ -1365,8 +1367,17 @@ func (st *Store) raftHasShutDown() bool {
 // raftShutdownSignal closes once its raft instance's Shutdown has returned; raft answers no pending future after that.
 type raftShutdownSignal struct {
 	ch chan struct{}
-	// applied is the store's applied index once Shutdown returned, final for this instance; read after ch closes.
+	// applied is fsmDoneIndex once Shutdown returned; read after ch closes. Frozen so a later instance's applies never cover this one's futures.
 	applied uint64
+}
+
+// recordFSMDone raises fsmDoneIndex to index; a store-wide max is safe, as a later instance's futures sit above all earlier applies.
+func (st *Store) recordFSMDone(index uint64) {
+	for cur := st.fsmDoneIndex.Load(); index > cur; cur = st.fsmDoneIndex.Load() {
+		if st.fsmDoneIndex.CompareAndSwap(cur, index) {
+			return
+		}
+	}
 }
 
 func newRaftShutdownSignal() *raftShutdownSignal {
@@ -1618,7 +1629,7 @@ func (st *Store) recoverSingleNode(force bool) error {
 	if err := fut.Error(); err != nil {
 		return err
 	}
-	shutDown.close(st.lastAppliedIndex.Load())
+	shutDown.close(st.fsmDoneIndex.Load())
 
 	recoveryConfig := st.cfg
 	// Force the recovery to be metadata only and un-assign the associated DB to ensure no DB operations are made during

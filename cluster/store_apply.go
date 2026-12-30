@@ -581,6 +581,7 @@ func (st *Store) admitDestructive(req *api.ApplyRequest) error {
 // to also handle `LogConfiguration` type of Raft command.
 func (st *Store) StoreConfiguration(index uint64, _ raft.Configuration) {
 	st.metrics.raftLastAppliedIndex.Set(float64(index))
+	st.recordFSMDone(index)
 }
 
 // Apply is called once a log entry is committed by a majority of the cluster.
@@ -670,6 +671,7 @@ func (st *Store) Apply(l *raft.Log) any {
 		// however we do not update the metrics so the metric will be the source of truth
 		// about AppliedIndex
 		st.lastAppliedIndex.Store(l.Index)
+		st.recordFSMDone(l.Index)
 
 		if ret.Error != nil {
 			st.metrics.applyFailures.Inc()
