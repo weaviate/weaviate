@@ -66,8 +66,18 @@ func GenerateBM25SearchOperatorFields(prefixName string) *graphql.InputObjectFie
 	}
 }
 
+// ValidateMinimumOrTokensMatch rejects a minimumOrTokensMatch value that would
+// silently disable token matching instead of narrowing the result set. Zero
+// means the field was not set and stays valid; anything below zero is refused.
+func ValidateMinimumOrTokensMatch(minimum int) error {
+	if minimum < 0 {
+		return fmt.Errorf("minimumOrTokensMatch must not be negative, got %d", minimum)
+	}
+	return nil
+}
+
 // ExtractBM25
-func ExtractBM25(source map[string]interface{}, explainScore bool) searchparams.KeywordRanking {
+func ExtractBM25(source map[string]interface{}, explainScore bool) (searchparams.KeywordRanking, error) {
 	var args searchparams.KeywordRanking
 
 	p, ok := source["properties"]
@@ -93,8 +103,11 @@ func ExtractBM25(source map[string]interface{}, explainScore bool) searchparams.
 		args.SearchOperator = operator["operator"].(string)
 		if operator["minimumOrTokensMatch"] != nil {
 			args.MinimumOrTokensMatch = int(operator["minimumOrTokensMatch"].(int))
+			if err := ValidateMinimumOrTokensMatch(args.MinimumOrTokensMatch); err != nil {
+				return args, err
+			}
 		}
 	}
 
-	return args
+	return args, nil
 }
