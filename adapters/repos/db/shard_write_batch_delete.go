@@ -22,6 +22,7 @@ import (
 
 	"github.com/go-openapi/strfmt"
 	"github.com/pkg/errors"
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/inverted"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/concurrency"
@@ -199,6 +200,24 @@ func (s *Shard) FindUUIDs(ctx context.Context, filters *filters.LocalFilter, lim
 	logger.Debug("Shard::FindUUIDs started")
 
 	start := time.Now()
+
+	// InitSlowQueryDetails collects the searcher's resolver annotations, so a slow
+	// FindUUIDs reports which Contains path it took. It runs only when LogIfSlow
+	// logs, since the map holds every annotation until this call returns.
+	if s.index.Config.QuerySlowLogEnabled.Get() {
+		ctx = helpers.InitSlowQueryDetails(ctx)
+	}
+	defer func() {
+		s.slowQueryReporter.LogIfSlow(ctx, start, map[string]any{
+			"collection": s.index.Config.ClassName,
+			"shard":      s.ID(),
+			"tenant":     s.tenant(),
+			"query":      "FindUUIDs",
+			"filters":    filters.LogSummary(),
+			"limit":      limit,
+			"version":    s.versioner.Version(),
+		})
+	}()
 
 	bucket, release, err := s.objectsBucket()
 	if err != nil {

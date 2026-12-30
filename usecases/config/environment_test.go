@@ -3476,3 +3476,34 @@ func TestDefaultShardingCountRuntimeValidation(t *testing.T) {
 	apply("default_sharding_count: 512\n")
 	assert.Equal(t, 512, conf.DefaultShardingCount.Get())
 }
+
+// TestFromEnv_QueryBatchedContainsEnabled pins that the variable wins when set
+// and that an unset one keeps the config file's value, defaulting to on.
+func TestFromEnv_QueryBatchedContainsEnabled(t *testing.T) {
+	seededOff := false
+	tests := []struct {
+		name string
+		env  string
+		// seed is the value the config file set before FromEnv runs, or nil for none.
+		seed *bool
+		want bool
+	}{
+		{name: "unset or empty keeps it on", env: "", want: true},
+		{name: "true", env: "true", want: true},
+		{name: "false turns it off", env: "false", want: false},
+		{name: "a config-file false survives an unset variable", env: "", seed: &seededOff, want: false},
+		{name: "the variable wins over a config-file value", env: "true", seed: &seededOff, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("QUERY_BATCHED_CONTAINS_ENABLED", tt.env)
+
+			conf := Config{}
+			if tt.seed != nil {
+				conf.QueryBatchedContainsEnabled = configRuntime.NewDynamicValue(*tt.seed)
+			}
+			require.NoError(t, FromEnv(&conf))
+			require.Equal(t, tt.want, conf.QueryBatchedContainsEnabled.Get())
+		})
+	}
+}

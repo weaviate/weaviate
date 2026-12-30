@@ -37,7 +37,6 @@ import (
 	entinverted "github.com/weaviate/weaviate/entities/inverted"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/usecases/config"
-	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
 // Go-level A/B instrument for ContainsAny/ContainsAll fan-out cost.
@@ -193,8 +192,7 @@ func newContainsFixture(tb testing.TB, numDocs int) *containsFixture {
 	searcher := NewSearcher(logger, store, createSchema().GetClass, nil, nil,
 		stopwords.NewProvider(fakeStopwordDetector{}, nil), 2, func() bool { return false },
 		func(string) bool { return false }, "",
-		config.DefaultQueryNestedCrossReferenceLimit, bitmapFactory).
-		WithBatchedContainsEnabled(configRuntime.NewDynamicValue(true))
+		config.DefaultQueryNestedCrossReferenceLimit, bitmapFactory)
 
 	return &containsFixture{searcher: searcher, store: store, numDocs: numDocs}
 }
@@ -347,6 +345,35 @@ func (f *containsFixture) resolveDocIDs(t *testing.T, ctx context.Context, filte
 	return sorted
 }
 
+// resolveDocIDsBatched resolves filter and fails unless a fold ran. Without the
+// check a differential row passes however the classifier answered.
+func (f *containsFixture) resolveDocIDsBatched(t *testing.T, ctx context.Context, filter *filters.LocalFilter) []uint64 {
+	t.Helper()
+	ctx = helpers.InitSlowQueryDetails(ctx)
+	got := f.resolveDocIDs(t, ctx, filter)
+	require.Empty(t, extractContainsDesugaredReason(t, ctx),
+		"the row must compare the batched path, not the desugared path with itself")
+	require.True(t, containsFoldRan(t, ctx),
+		"no fold was recorded, so the row compared the desugared path with itself")
+	return got
+}
+
+// containsFoldRan reports whether a batched fold wrote fold_workers into ctx,
+// which only the batched path does.
+func containsFoldRan(t *testing.T, ctx context.Context) bool {
+	t.Helper()
+	summary, ok := helpers.ExtractSlowQueryDetails(ctx)[docBitmapSlowLogKey].(helpers.SlowestEntries)
+	if !ok {
+		return false
+	}
+	for _, entry := range summary.Slowest {
+		if _, ok := entry["fold_workers"]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // equalCompoundFilter builds the compound the desugared path would produce
 // for the same values: OperatorEqual leaves under Or (ContainsAny) / And
 // (ContainsAll) / Not-of-Or (ContainsNone). The batch gate only intercepts
@@ -420,7 +447,7 @@ func TestDocIDs_BatchedMatchesDesugared(t *testing.T) {
 			for _, tc := range cases {
 				t.Run(fmt.Sprintf("%s/%s/workers=%d", op.Name(), tc.name, workers), func(t *testing.T) {
 					forceContainsWorkers(t, workers)
-					batched := f.resolveDocIDs(t, ctx, containsFilter(op, tc.values))
+					batched := f.resolveDocIDsBatched(t, ctx, containsFilter(op, tc.values))
 					desugared := f.resolveDocIDs(t, ctx, equalCompoundFilter(op, tc.values))
 					require.Equal(t, desugared, batched,
 						"batched Contains must resolve the same doc IDs as the desugared Equal compound")
