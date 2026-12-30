@@ -75,6 +75,26 @@ func checkVectorKind(index VectorIndex, targetVector string, multi bool) error {
 		targetVector, index.Type())
 }
 
+// validateQueryVectors checks the shape of a query vector against the index
+// before a search runs. The index compares vector lengths only while it
+// compares candidates, so a filter that matches no objects skips that check
+// entirely and the query silently returns an empty result instead of an error.
+func validateQueryVectors(index VectorIndex, targetVector string, query any) error {
+	switch v := query.(type) {
+	case []float32:
+		if err := index.ValidateBeforeInsert(v); err != nil {
+			return fmt.Errorf("vector search for target vector %q: %w", targetVector, err)
+		}
+	case [][]float32:
+		for _, vector := range v {
+			if err := index.ValidateBeforeInsert(vector); err != nil {
+				return fmt.Errorf("multi vector search for target vector %q: %w", targetVector, err)
+			}
+		}
+	}
+	return nil
+}
+
 // asMultiVectorIndex is checkVectorKind for a multi-vector operation, also
 // guarding the type assertion for indexes that never implement the interface.
 func asMultiVectorIndex(index VectorIndex, targetVector string) (VectorIndexMulti, error) {
