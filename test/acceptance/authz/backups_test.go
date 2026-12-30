@@ -12,7 +12,6 @@
 package authz
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -22,43 +21,23 @@ import (
 	"github.com/weaviate/weaviate/client/backups"
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/test/helper/sample-schema/articles"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
 
 func TestAuthZBackupsManageJourney(t *testing.T) {
-	adminUser := "admin-user"
 	adminKey := "admin-key"
 
-	viewerUser := "viewer-user"
 	viewerKey := "viewer-key"
 
 	customUser := "custom-user"
 	customKey := "custom-key"
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	compose, err := docker.
-		New().
-		WithWeaviate().
-		WithApiKey().WithUserApiKey(adminUser, adminKey).WithUserApiKey(customUser, customKey).WithUserApiKey(viewerUser, viewerKey).
-		WithRBAC().WithRbacRoots(adminUser).WithRbacViewers(viewerUser).
-		WithBackendFilesystem().
-		Start(ctx)
-	require.Nil(t, err)
-
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %v", err)
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
+	// The backup lists below are exact, so no other test may write to this
+	// container's filesystem backend.
+	_, down := composeUpShared(t)
+	defer down()
 
 	backend := "filesystem"
 	backupID := "backup-1"
@@ -142,10 +121,9 @@ func TestAuthZBackupsManageJourney(t *testing.T) {
 		require.Error(t, err)
 		var parsed *backups.BackupsCreateForbidden
 		require.True(t, errors.As(err, &parsed), "want 403, got %v", err)
-		// Dynamic users are off in this cluster, so the users check is skipped
-		// and the roles check refuses.
-		require.Contains(t, parsed.Payload.Error[0].Message, "backups/roles/*")
-		require.Contains(t, parsed.Payload.Error[0].Message, "'includeRoles': []")
+		// The users check runs before the roles check, so it is the one that refuses.
+		require.Contains(t, parsed.Payload.Error[0].Message, "backups/users/*")
+		require.Contains(t, parsed.Payload.Error[0].Message, "'includeUsers': []")
 	})
 
 	t.Run("successfully create a backup with sufficient permissions", func(t *testing.T) {
@@ -456,7 +434,7 @@ func TestAuthZBackupsManageJourney(t *testing.T) {
 	helper.CreateClassAuth(t, clsA, adminKey)
 	helper.CreateObjectsBatchAuth(t, []*models.Object{objA.Object()}, adminKey)
 
-	_, err = helper.CreateBackupWithBaseAndAuthz(t, helper.DefaultBackupConfig(), clsA.Class, backend, baseBackupID, "", helper.CreateAuth(adminKey))
+	_, err := helper.CreateBackupWithBaseAndAuthz(t, helper.DefaultBackupConfig(), clsA.Class, backend, baseBackupID, "", helper.CreateAuth(adminKey))
 	require.NoError(t, err)
 	helper.ExpectBackupEventuallyCreated(t, baseBackupID, backend, helper.CreateAuth(adminKey))
 

@@ -35,6 +35,8 @@ func TestWhereFilter_SingleNode_Numerical(t *testing.T) {
 	t.Run("with rangeable on disk", func(t *testing.T) {
 		compose, err := docker.New().
 			WithWeaviateWithGRPC().
+			WithWeaviateEnv("PERSISTENCE_MEMTABLES_FLUSH_DIRTY_AFTER_SECONDS", "1").
+			WithWeaviateEnv("PERSISTENCE_MAX_REUSE_WAL_SIZE", "0").
 			Start(ctx)
 		require.NoError(t, err)
 		defer func() {
@@ -42,12 +44,14 @@ func TestWhereFilter_SingleNode_Numerical(t *testing.T) {
 		}()
 
 		c := newClusterClient(t, compose.GetWeaviate())
-		t.Run("numerical filters", testNumericalFilters(c))
+		t.Run("numerical filters", testNumericalFilters(c, compose))
 	})
 
 	t.Run("with rangeable in memory", func(t *testing.T) {
 		compose, err := docker.New().
 			WithWeaviateWithGRPC().
+			WithWeaviateEnv("PERSISTENCE_MEMTABLES_FLUSH_DIRTY_AFTER_SECONDS", "1").
+			WithWeaviateEnv("PERSISTENCE_MAX_REUSE_WAL_SIZE", "0").
 			WithWeaviateEnv("INDEX_RANGEABLE_IN_MEMORY", "true").
 			Start(ctx)
 		require.NoError(t, err)
@@ -56,7 +60,7 @@ func TestWhereFilter_SingleNode_Numerical(t *testing.T) {
 		}()
 
 		c := newClusterClient(t, compose.GetWeaviate())
-		t.Run("numerical filters", testNumericalFilters(c))
+		t.Run("numerical filters", testNumericalFilters(c, compose))
 	})
 }
 
@@ -66,6 +70,8 @@ func TestWhereFilter_Cluster(t *testing.T) {
 		WithWeaviateCluster(3).
 		WithWeaviateExposeGRPCPort().
 		WithText2VecModel2Vec().
+		WithWeaviateEnv("PERSISTENCE_MEMTABLES_FLUSH_DIRTY_AFTER_SECONDS", "1").
+		WithWeaviateEnv("PERSISTENCE_MAX_REUSE_WAL_SIZE", "0").
 		Start(ctx)
 	require.NoError(t, err)
 	defer func() {
@@ -76,7 +82,7 @@ func TestWhereFilter_Cluster(t *testing.T) {
 	t.Run("Contains", testContains(c))
 	t.Run("Contains text", testContainsText(c))
 	t.Run("Contains movies", testContainsMovies(c))
-	t.Run("Numerical filters", testNumericalFilters(c))
+	t.Run("Numerical filters", testNumericalFilters(c, compose))
 }
 
 func newClusterClient(t *testing.T, dc *docker.DockerContainer) *weaviate.Client {

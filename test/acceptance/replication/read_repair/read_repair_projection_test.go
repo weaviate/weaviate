@@ -67,21 +67,7 @@ func (suite *ReplicationTestSuite) TestReadRepairPreservesProjectedAwayContent()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
-	compose, err := docker.New().
-		With3NodeCluster().
-		// Vectors are explicit; the vectorizer only keeps container indices
-		// aligned with the rest of the package (slot 0).
-		WithText2VecModel2Vec().
-		// Keeps the lagging replica's divergence from healing via async replication.
-		// Only on|enabled|1|true engage it; "disabled" would silently do nothing.
-		WithWeaviateEnv("ASYNC_REPLICATION_DISABLED", "true").
-		Start(ctx)
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
+	compose := suite.compose
 
 	// Funcs, not vars: restarting a container remaps its published port. Only
 	// the lagging node is stopped; the reader coordinates every request, so its

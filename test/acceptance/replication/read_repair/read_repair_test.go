@@ -13,10 +13,10 @@ package replication
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
+	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -27,173 +27,206 @@ import (
 	"github.com/weaviate/weaviate/test/helper/sample-schema/articles"
 )
 
+// conflictOutcome says where an object exists after an ALL read found it on some
+// replicas and deleted on others.
+type conflictOutcome struct {
+	atAll        bool // what the ALL read itself answers
+	onNodes1And2 bool
+	onNode3      bool
+}
+
+// TestReadRepair stops node 3 once, and changes a separate object for every way
+// a replica can fall behind. Each deletion strategy has its own collection.
 func (suite *ReplicationTestSuite) TestReadRepair() {
 	t := suite.T()
-	mainCtx := context.Background()
-
-	ctx, cancel := context.WithTimeout(mainCtx, 10*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-
 	compose := suite.compose
 
-	helper.SetupClient(compose.ContainerURI(1))
-	paragraphClass := articles.ParagraphsClass()
-	articleClass := articles.ArticlesClass()
+	const (
+		original = "original paragraph"
+		created  = "a new paragraph"
+		replaced = "this paragraph was replaced"
+	)
+	var (
+		probeID            = paragraphIDs[0] // never changes, so probing it repairs nothing
+		createdQuorumID    = paragraphIDs[1]
+		createdAllID       = paragraphIDs[2]
+		updatedID          = paragraphIDs[3]
+		deletedID          = paragraphIDs[4]
+		deletedRecreatedID = paragraphIDs[5]
+		deletedReplacedID  = paragraphIDs[6]
+	)
 
-	t.Run("CreateSchema", func(t *testing.T) {
-		paragraphClass.ReplicationConfig = &models.ReplicationConfig{
-			Factor:           3,
-			DeletionStrategy: models.ReplicationConfigDeletionStrategyNoAutomatedResolution,
-		}
-		paragraphClass.Vectorizer = "text2vec-model2vec"
-		helper.CreateClass(t, paragraphClass)
-		articleClass.ReplicationConfig = &models.ReplicationConfig{
-			Factor:           3,
-			DeletionStrategy: models.ReplicationConfigDeletionStrategyNoAutomatedResolution,
-		}
-		helper.CreateClass(t, articleClass)
-	})
-
-	time.Sleep(time.Second) // remove once eventual consistency has been addressed
-
-	t.Run("InsertParagraphs/Node-1", func(t *testing.T) {
-		batch := make([]*models.Object, len(paragraphIDs))
-		for i, id := range paragraphIDs {
-			batch[i] = articles.NewParagraph().
-				WithID(id).
-				WithContents(fmt.Sprintf("paragraph#%d", i)).
-				Object()
-		}
-		common.CreateObjects(t, compose.ContainerURI(1), batch)
-	})
-
-	t.Run("InsertArticles/Node-3", func(t *testing.T) {
-		batch := make([]*models.Object, len(articleIDs))
-		for i, id := range articleIDs {
-			batch[i] = articles.NewArticle().
-				WithID(id).
-				WithTitle(fmt.Sprintf("Article#%d", i)).
-				Object()
-		}
-		common.CreateObjects(t, compose.ContainerURI(3), batch)
-	})
-
-	t.Run("StopNode-3", func(t *testing.T) {
-		common.StopNodeAt(ctx, t, compose, 3)
-	})
-
-	repairObj := models.Object{
-		ID:    "e5390693-5a22-44b8-997d-2a213aaf5884",
-		Class: "Paragraph",
-		Properties: map[string]interface{}{
-			"contents": "a new paragraph",
+	tests := []struct {
+		strategy string
+		// node 3 still holds the object, nodes 1 and 2 hold a newer deletion
+		deleted conflictOutcome
+		// node 3 holds a deletion, nodes 1 and 2 hold a newer object
+		deletedRecreated conflictOutcome
+	}{
+		{
+			strategy:         models.ReplicationConfigDeletionStrategyNoAutomatedResolution,
+			deleted:          conflictOutcome{atAll: false, onNodes1And2: false, onNode3: true},
+			deletedRecreated: conflictOutcome{atAll: false, onNodes1And2: true, onNode3: false},
+		},
+		{
+			strategy:         models.ReplicationConfigDeletionStrategyDeleteOnConflict,
+			deleted:          conflictOutcome{atAll: false, onNodes1And2: false, onNode3: false},
+			deletedRecreated: conflictOutcome{atAll: false, onNodes1And2: false, onNode3: false},
+		},
+		{
+			strategy:         models.ReplicationConfigDeletionStrategyTimeBasedResolution,
+			deleted:          conflictOutcome{atAll: false, onNodes1And2: false, onNode3: false},
+			deletedRecreated: conflictOutcome{atAll: true, onNodes1And2: true, onNode3: true},
 		},
 	}
-	t.Run("AddObjectToNode-1", func(t *testing.T) {
-		common.CreateObjectCL(t, compose.ContainerURI(1), &repairObj, types.ConsistencyLevelOne)
+
+	className := func(strategy string) string { return "Paragraph" + strategy }
+	paragraph := func(class string, id strfmt.UUID, contents string) *models.Object {
+		obj := articles.NewParagraph().WithID(id).WithContents(contents).Object()
+		obj.Class = class
+		return obj
+	}
+
+	t.Cleanup(func() {
+		helper.SetupClient(compose.ContainerURI(1))
+		for _, tt := range tests {
+			helper.DeleteClassWithoutAssert(t, className(tt.strategy), "")
+		}
 	})
 
-	t.Run("RestartNode-3", func(t *testing.T) {
-		common.StartNodeAt(ctx, t, compose, 3)
-		common.WaitForNodeReadyForClass(t, compose.ContainerURI(3), "Paragraph", paragraphIDs[0])
-	})
+	t.Run("InsertOnAllNodes", func(t *testing.T) {
+		helper.SetupClient(compose.ContainerURI(1))
+		for _, tt := range tests {
+			paragraphClass := articles.ParagraphsClass()
+			paragraphClass.Class = className(tt.strategy)
+			paragraphClass.Vectorizer = "text2vec-model2vec"
+			paragraphClass.ReplicationConfig = &models.ReplicationConfig{
+				Factor:           3,
+				DeletionStrategy: tt.strategy,
+			}
+			helper.CreateClass(t, paragraphClass)
 
-	t.Run("TriggerRepairQuorumOnNode-3", func(t *testing.T) {
-		require.EventuallyWithT(t, func(collect *assert.CollectT) {
-			// re-trigger read repair on every attempt; node 3 may still be loading right after restart
-			resp, err := common.GetObjectCL(t, compose.ContainerURI(3),
-				repairObj.Class, repairObj.ID, types.ConsistencyLevelQuorum)
-			require.Nil(collect, err)
-			require.Equal(collect, repairObj.ID, resp.ID)
-			require.Equal(collect, repairObj.Class, resp.Class)
-			require.EqualValues(collect, repairObj.Properties, resp.Properties)
-			require.EqualValues(collect, repairObj.Vector, resp.Vector)
-		}, 30*time.Second, 500*time.Millisecond)
+			var batch []*models.Object
+			for _, id := range []strfmt.UUID{probeID, updatedID, deletedID, deletedRecreatedID, deletedReplacedID} {
+				batch = append(batch, paragraph(paragraphClass.Class, id, original))
+			}
+			common.CreateObjectsCL(t, compose.ContainerURI(1), batch, types.ConsistencyLevelAll)
+			helper.DeleteObjectCL(t, paragraphClass.Class, deletedRecreatedID, types.ConsistencyLevelAll)
+		}
 	})
 
 	t.Run("StopNode-3", func(t *testing.T) {
 		common.StopNodeAt(ctx, t, compose, 3)
 	})
 
-	replaceObj := repairObj
-	replaceObj.Properties = map[string]interface{}{
-		"contents": "this paragraph was replaced",
-	}
-
-	t.Run("ReplaceObjectOneOnNode2", func(t *testing.T) {
-		common.UpdateObjectCL(t, compose.ContainerURI(2), &replaceObj, types.ConsistencyLevelOne)
+	t.Run("ChangeObjectsOnNodes-1-2", func(t *testing.T) {
+		node1, node2, one := compose.ContainerURI(1), compose.ContainerURI(2), types.ConsistencyLevelOne
+		for _, tt := range tests {
+			class := className(tt.strategy)
+			require.NoError(t, common.CreateObjectCL(t, node1, paragraph(class, createdQuorumID, created), one))
+			require.NoError(t, common.CreateObjectCL(t, node1, paragraph(class, createdAllID, created), one))
+			require.NoError(t, common.UpdateObjectCL(t, node2, paragraph(class, updatedID, replaced), one))
+			require.NoError(t, common.CreateObjectCL(t, node2, paragraph(class, deletedRecreatedID, created), one))
+			helper.SetupClient(node1)
+			helper.DeleteObjectCL(t, class, deletedID, one)
+			helper.DeleteObjectCL(t, class, deletedReplacedID, one)
+		}
 	})
 
 	t.Run("RestartNode-3", func(t *testing.T) {
 		common.StartNodeAt(ctx, t, compose, 3)
-		common.WaitForNodeReadyForClass(t, compose.ContainerURI(3), "Paragraph", paragraphIDs[0])
+		for _, tt := range tests {
+			common.WaitForNodeReadyForClass(t, compose.ContainerURI(3), className(tt.strategy), probeID)
+		}
 	})
 
-	t.Run("TriggerRepairAllOnNode1", func(t *testing.T) {
-		require.EventuallyWithT(t, func(collect *assert.CollectT) {
-			// re-trigger read repair on every attempt; node 3 may still be loading right after restart
-			exists, err := common.ObjectExistsCL(t, compose.ContainerURI(1),
-				replaceObj.Class, replaceObj.ID, types.ConsistencyLevelAll)
-			require.Nil(collect, err)
-			require.True(collect, exists)
-		}, 30*time.Second, 500*time.Millisecond)
-	})
+	for _, tt := range tests {
+		t.Run(tt.strategy, func(t *testing.T) {
+			class := className(tt.strategy)
+			node1, node2, node3 := compose.ContainerURI(1), compose.ContainerURI(2), compose.ContainerURI(3)
 
-	t.Run("UpdatedObjectRepairedOnNode-3", func(t *testing.T) {
-		require.EventuallyWithT(t, func(collect *assert.CollectT) {
-			exists, err := common.ObjectExistsCL(t, compose.ContainerURI(3),
-				replaceObj.Class, replaceObj.ID, types.ConsistencyLevelOne)
-			require.Nil(collect, err)
-			require.True(collect, exists)
+			// A shard still loading on node 3 answers from another replica or not
+			// at all, so every check polls and triggers the repair again.
+			eventually := func(t *testing.T, check func(ct *assert.CollectT)) {
+				t.Helper()
+				require.EventuallyWithT(t, check, 30*time.Second, 500*time.Millisecond)
+			}
+			requireExists := func(ct *assert.CollectT, uri string, id strfmt.UUID, cl types.ConsistencyLevel, want bool) {
+				exists, err := common.ObjectExistsCL(t, uri, class, id, cl)
+				require.NoError(ct, err)
+				require.Equal(ct, want, exists, "object %s at %s on %s", id, cl, uri)
+			}
+			requireContents := func(ct *assert.CollectT, uri string, id strfmt.UUID, cl types.ConsistencyLevel, want string) {
+				obj, err := common.GetObjectCL(t, uri, class, id, cl)
+				require.NoError(ct, err)
+				require.Equal(ct, id, obj.ID)
+				require.Equal(ct, class, obj.Class)
+				require.Equal(ct, map[string]any{"contents": want}, obj.Properties)
+			}
 
-			resp, err := common.GetObjectCL(t, compose.ContainerURI(3),
-				repairObj.Class, repairObj.ID, types.ConsistencyLevelOne)
-			require.Nil(collect, err)
-			require.Equal(collect, replaceObj.ID, resp.ID)
-			require.Equal(collect, replaceObj.Class, resp.Class)
-			require.EqualValues(collect, replaceObj.Properties, resp.Properties)
-			require.EqualValues(collect, replaceObj.Vector, resp.Vector)
-		}, 30*time.Second, 500*time.Millisecond)
-	})
+			t.Run("Node-3IsBehind", func(t *testing.T) {
+				eventually(t, func(ct *assert.CollectT) {
+					requireExists(ct, node3, createdQuorumID, types.ConsistencyLevelOne, false)
+					requireExists(ct, node3, createdAllID, types.ConsistencyLevelOne, false)
+					requireContents(ct, node3, updatedID, types.ConsistencyLevelOne, original)
+					requireExists(ct, node3, deletedID, types.ConsistencyLevelOne, true)
+					requireExists(ct, node3, deletedRecreatedID, types.ConsistencyLevelOne, false)
+					requireExists(ct, node3, deletedReplacedID, types.ConsistencyLevelOne, true)
+				})
+			})
 
-	t.Run("stop node2", func(t *testing.T) {
-		common.StopNodeAt(ctx, t, compose, 2)
-	})
+			// At ONE, node 3 replaces the object it still holds, although nodes 1 and 2
+			// hold a newer deletion.
+			t.Run("DeletedObjectReplacedThroughNode-3", func(t *testing.T) {
+				require.NoError(t, common.UpdateObjectCL(t, node3, paragraph(class, deletedReplacedID, replaced), types.ConsistencyLevelOne))
+				eventually(t, func(ct *assert.CollectT) {
+					for _, uri := range []string{node1, node2, node3} {
+						requireContents(ct, uri, deletedReplacedID, types.ConsistencyLevelOne, replaced)
+					}
+				})
+			})
 
-	t.Run("delete article with consistency level ONE and node2 down", func(t *testing.T) {
-		helper.SetupClient(compose.GetWeaviate().URI())
-		helper.DeleteObjectCL(t, replaceObj.Class, replaceObj.ID, types.ConsistencyLevelOne)
-	})
+			t.Run("CreatedObjectReadAtQuorumFromNode-3", func(t *testing.T) {
+				eventually(t, func(ct *assert.CollectT) {
+					requireContents(ct, node3, createdQuorumID, types.ConsistencyLevelQuorum, created)
+					requireContents(ct, node3, createdQuorumID, types.ConsistencyLevelOne, created)
+				})
+			})
 
-	t.Run("restart node2", func(t *testing.T) {
-		common.StartNodeAt(ctx, t, compose, 2)
-		common.WaitForNodeReadyForClass(t, compose.GetWeaviateNode2().URI(), "Paragraph", paragraphIDs[0])
-	})
+			t.Run("CreatedObjectReadAtAllFromNode-1", func(t *testing.T) {
+				eventually(t, func(ct *assert.CollectT) {
+					requireContents(ct, node1, createdAllID, types.ConsistencyLevelAll, created)
+					requireContents(ct, node3, createdAllID, types.ConsistencyLevelOne, created)
+				})
+			})
 
-	t.Run("deleted article should be present in node2", func(t *testing.T) {
-		require.EventuallyWithT(t, func(collect *assert.CollectT) {
-			exists, err := common.ObjectExistsCL(t, compose.GetWeaviateNode2().URI(),
-				replaceObj.Class, replaceObj.ID, types.ConsistencyLevelOne)
-			require.Nil(collect, err)
-			require.True(collect, exists)
-		}, 30*time.Second, 500*time.Millisecond)
-	})
+			t.Run("UpdatedObject", func(t *testing.T) {
+				eventually(t, func(ct *assert.CollectT) {
+					requireExists(ct, node2, updatedID, types.ConsistencyLevelAll, true)
+					requireContents(ct, node3, updatedID, types.ConsistencyLevelOne, replaced)
+				})
+			})
 
-	t.Run("run exists to trigger read repair with deleted object resolution", func(t *testing.T) {
-		require.EventuallyWithT(t, func(collect *assert.CollectT) {
-			exists, err := common.ObjectExistsCL(t, compose.GetWeaviateNode2().URI(),
-				replaceObj.Class, replaceObj.ID, types.ConsistencyLevelAll)
-			require.Nil(collect, err)
-			require.False(collect, exists)
-		}, 30*time.Second, 500*time.Millisecond)
-	})
-
-	t.Run("deleted article should still be present in node2 (object deletion is not resolved)", func(t *testing.T) {
-		require.EventuallyWithT(t, func(collect *assert.CollectT) {
-			exists, err := common.ObjectExistsCL(t, compose.GetWeaviateNode2().URI(),
-				replaceObj.Class, replaceObj.ID, types.ConsistencyLevelOne)
-			require.Nil(collect, err)
-			require.True(collect, exists)
-		}, 30*time.Second, 500*time.Millisecond)
-	})
+			for _, conflict := range []struct {
+				name   string
+				id     strfmt.UUID
+				reader string
+				want   conflictOutcome
+			}{
+				{name: "DeletedObject", id: deletedID, reader: node3, want: tt.deleted},
+				{name: "DeletedAndRecreatedObject", id: deletedRecreatedID, reader: node2, want: tt.deletedRecreated},
+			} {
+				t.Run(conflict.name, func(t *testing.T) {
+					eventually(t, func(ct *assert.CollectT) {
+						requireExists(ct, conflict.reader, conflict.id, types.ConsistencyLevelAll, conflict.want.atAll)
+						requireExists(ct, node1, conflict.id, types.ConsistencyLevelOne, conflict.want.onNodes1And2)
+						requireExists(ct, node2, conflict.id, types.ConsistencyLevelOne, conflict.want.onNodes1And2)
+						requireExists(ct, node3, conflict.id, types.ConsistencyLevelOne, conflict.want.onNode3)
+					})
+				})
+			}
+		})
+	}
 }

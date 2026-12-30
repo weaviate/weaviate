@@ -128,19 +128,7 @@ func TestObjectTTLMultiNodeTicker(t *testing.T) {
 }
 
 func TestObjectTTLMultiNode(t *testing.T) {
-	ctx := context.Background()
-	compose, err := docker.New().
-		With3NodeCluster().
-		WithWeaviateEnv("OBJECTS_TTL_DELETE_SCHEDULE", "@every 12h").
-		Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
+	compose := cluster.Use(t)
 	// send TTL delete requests to a different node, to test cluster-wide propagation
 	secondNode := compose.GetWeaviateNode2().DebugURI()
 

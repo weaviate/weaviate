@@ -13,16 +13,15 @@ package authz
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
 	"slices"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
 
 	"github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/client/users"
@@ -60,74 +59,72 @@ var sharedPlainPrincipals = map[string]string{
 	"write-user":       "write-key",
 	"tenant-read-user": "tenant-read-key",
 	"mcp-only-user":    "mcp-only-key",
+	// the name contains a built-in role's name, which must not grant that role
+	"custom-admin-user": "custom-admin-key",
 }
 
 var (
-	sharedMu    sync.Mutex
-	sharedAuthz *docker.DockerCompose
+	// sharedAuthz is the single-node RBAC container of every default-config test,
+	// with a filesystem backend for backup and S3 for export.
+	sharedAuthz = docker.NewSharedCompose(func() *docker.Compose {
+		return withSharedPrincipals(docker.New().
+			WithMCP().
+			WithWeaviateEnv("AUTOSCHEMA_ENABLED", "false").
+			WithWeaviateEnv("RUNTIME_REINDEX_ENABLED", "true").
+			WithWeaviateEnv("RUNTIME_OVERRIDES_ENABLED", "true").
+			WithWeaviateEnv("RUNTIME_OVERRIDES_PATH", runtimeOverridePath).
+			WithWeaviateEnv("RUNTIME_OVERRIDES_LOAD_INTERVAL", "1s").
+			WithWeaviateFiles(testcontainers.ContainerFile{
+				Reader:            strings.NewReader(""),
+				ContainerFilePath: runtimeOverridePath,
+				FileMode:          0o644,
+			}).
+			WithWeaviateWithGRPC().
+			WithBackendFilesystem().
+			WithBackendS3(s3Bucket, s3BackupJourneyRegion).
+			WithWeaviateEnv("EXPORT_ENABLED", "true").
+			WithWeaviateEnv("EXPORT_DEFAULT_BUCKET", s3Bucket).
+			WithWeaviateLicense()).
+			WithUserApiKey(sharedViewerUser, sharedViewerKey).
+			WithUserApiKey(sharedImportUser, sharedImportKey).
+			WithRbacViewers(sharedViewerUser)
+	})
 
-	sharedClusterMu sync.Mutex
-	sharedCluster   *docker.DockerCompose
+	// sharedAutoschema serves the tests that need auto-schema or a vectorizer.
+	sharedAutoschema = docker.NewSharedCompose(func() *docker.Compose {
+		return withSharedPrincipals(docker.New().
+			WithWeaviate().
+			WithAutoschema().
+			WithText2VecModel2Vec().
+			WithWeaviateEnv("API_BASED_MODULES_DISABLED", "true"))
+	})
+
+	// sharedCluster is the 3-node RBAC cluster of every multi-node test, with S3
+	// for backup and REPLICA_MOVEMENT_ENABLED for replication.
+	sharedCluster = docker.NewSharedCompose(func() *docker.Compose {
+		return withSharedPrincipals(docker.New().
+			WithWeaviateEnv("AUTOSCHEMA_ENABLED", "false").
+			WithWeaviateEnv("REPLICA_MOVEMENT_ENABLED", "true").
+			WithWeaviateCluster(3).
+			WithBackendS3(s3Bucket, s3BackupJourneyRegion).
+			WithWeaviateLicense())
+	})
 )
 
 func TestMain(m *testing.M) {
-	code := m.Run()
-	err := errors.Join(
-		terminateShared(&sharedMu, &sharedAuthz),
-		terminateShared(&sharedClusterMu, &sharedCluster),
-	)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to terminate shared compose: %v\n", err)
-		code = 1
-	}
-	os.Exit(code)
+	os.Exit(docker.RunWithShared(m, sharedAuthz, sharedAutoschema, sharedCluster))
 }
 
-func terminateShared(mu *sync.Mutex, compose **docker.DockerCompose) error {
-	mu.Lock()
-	c := *compose
-	mu.Unlock()
-	if c == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	return c.Terminate(ctx)
-}
-
-// getSharedCompose lazily starts the single-node RBAC container with the
-// superset of static principals and reuses it for every default-config test.
-func getSharedCompose(t *testing.T) *docker.DockerCompose {
-	t.Helper()
-	sharedMu.Lock()
-	defer sharedMu.Unlock()
-	if sharedAuthz != nil {
-		return sharedAuthz
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	builder := docker.New().
-		WithMCP().
-		WithWeaviateEnv("AUTOSCHEMA_ENABLED", "false").
-		WithWeaviateEnv("RUNTIME_REINDEX_ENABLED", "true").
-		WithWeaviateWithGRPC().WithRBAC().WithApiKey().WithDbUsers().
-		WithBackendFilesystem().
-		WithWeaviateLicense().
+// withSharedPrincipals enables RBAC with the principals resetAuthzState expects.
+func withSharedPrincipals(builder *docker.Compose) *docker.Compose {
+	builder = builder.WithRBAC().WithApiKey().WithDbUsers().
 		WithUserApiKey(sharedRootUser, sharedRootKey).
 		WithUserApiKey(sharedRoot2User, sharedRoot2Key).
-		WithUserApiKey(sharedViewerUser, sharedViewerKey).
-		WithUserApiKey(sharedImportUser, sharedImportKey).
-		WithRbacRoots(sharedRootUser, sharedRoot2User).
-		WithRbacViewers(sharedViewerUser)
+		WithRbacRoots(sharedRootUser, sharedRoot2User)
 	for u, k := range sharedPlainPrincipals {
 		builder = builder.WithUserApiKey(u, k)
 	}
-
-	compose, err := builder.Start(ctx)
-	require.NoError(t, err)
-	sharedAuthz = compose
-	return sharedAuthz
+	return builder
 }
 
 // composeUpShared points the test client at the shared default-config
@@ -135,56 +132,30 @@ func getSharedCompose(t *testing.T) *docker.DockerCompose {
 // any. The teardown resets state instead of terminating, so the container
 // survives for the next test.
 func composeUpShared(t *testing.T) (*docker.DockerCompose, func()) {
-	compose := getSharedCompose(t)
+	compose := sharedAuthz.Get(t)
 	helper.SetupClient(compose.GetWeaviate().URI())
 	helper.SetupGRPCClient(t, compose.GetWeaviate().GrpcURI())
 	resetAuthzState(t) // clean any residue a prior test's teardown missed
 	return compose, func() { resetAuthzState(t) }
 }
 
-// getSharedCluster lazily starts the single 3-node RBAC cluster reused by every
-// multi-node test. It bakes the same principals as the single-node shared
-// container plus the infra those tests need: an S3/MinIO backend for backup and
-// REPLICA_MOVEMENT_ENABLED for replication. State is reset between tests.
-func getSharedCluster(t *testing.T) *docker.DockerCompose {
-	t.Helper()
-	sharedClusterMu.Lock()
-	defer sharedClusterMu.Unlock()
-	if sharedCluster != nil {
-		return sharedCluster
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-
-	builder := docker.New().
-		WithWeaviateEnv("AUTOSCHEMA_ENABLED", "false").
-		WithWeaviateEnv("REPLICA_MOVEMENT_ENABLED", "true").
-		WithWeaviateCluster(3).
-		WithApiKey().WithRBAC().WithDbUsers().
-		WithBackendS3("bucket", s3BackupJourneyRegion).
-		WithWeaviateLicense().
-		WithUserApiKey(sharedRootUser, sharedRootKey).
-		WithUserApiKey(sharedRoot2User, sharedRoot2Key).
-		WithRbacRoots(sharedRootUser, sharedRoot2User)
-	for u, k := range sharedPlainPrincipals {
-		builder = builder.WithUserApiKey(u, k)
-	}
-
-	compose, err := builder.Start(ctx)
-	require.NoError(t, err)
-	sharedCluster = compose
-	return sharedCluster
+// composeUpSharedAutoschema is composeUpShared for the container with
+// auto-schema and a vectorizer.
+func composeUpSharedAutoschema(t *testing.T) func() {
+	helper.SetupClient(sharedAutoschema.Get(t).GetWeaviate().URI())
+	resetAuthzState(t)
+	return func() { resetAuthzState(t) }
 }
 
 // composeUpSharedCluster points the test client at node 1 of the shared cluster
 // and returns a reset-based teardown so the cluster survives for the next test.
 func composeUpSharedCluster(t *testing.T) (*docker.DockerCompose, func()) {
-	compose := getSharedCluster(t)
+	compose := sharedCluster.Get(t)
 	resetClusterState(t, compose)
 	return compose, func() { resetClusterState(t, compose) }
 }
 
-// resetClusterState restarts any node a prior test left stopped, re-points the
+// resetClusterState restarts any node the test left stopped, re-points the
 // client at node 1, and clears RBAC/schema residue.
 func resetClusterState(t *testing.T, compose *docker.DockerCompose) {
 	t.Helper()
