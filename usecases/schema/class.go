@@ -40,6 +40,7 @@ import (
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/classcache"
 	entcfg "github.com/weaviate/weaviate/entities/config"
+	"github.com/weaviate/weaviate/entities/diskio"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/entities/replication"
@@ -477,9 +478,13 @@ func (h *Handler) RestoreClass(ctx context.Context, d *backup.ClassDescriptor, m
 // here: deleting via an alias name must be a no-op on the underlying
 // class, otherwise an alias becomes a backdoor to drop its target.
 func (h *Handler) DeleteClass(ctx context.Context, principal *models.Principal, class string) error {
-	class, err := namespacing.QualifyClass(principal, h.qualifier, class)
-	if err != nil {
-		return err
+	// A name that is not a path element was stored without validation, so it has to be
+	// deleted exactly as it is stored.
+	if namespacing.ConfinedNamespace(principal) != "" || diskio.IsPathElement(class) {
+		var err error
+		if class, err = namespacing.QualifyClass(principal, h.qualifier, class); err != nil {
+			return err
+		}
 	}
 
 	if err := h.Authorizer.Authorize(ctx, principal, authorization.DELETE, authorization.CollectionsMetadata(class)...); err != nil {

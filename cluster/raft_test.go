@@ -118,10 +118,6 @@ func TestRaftEndpoints(t *testing.T) {
 	assert.Error(t, err)
 	assert.Equal(t, "class name C already exists", err.Error())
 
-	// Add similar class
-	_, err = srv.AddClass(ctx, &models.Class{Class: "c"}, ss)
-	assert.ErrorIs(t, err, schema.ErrClassExists)
-
 	// QueryReadOnlyClass
 	readOnlyVClass, err := srv.QueryReadOnlyClasses(cls.Class)
 	assert.NoError(t, err)
@@ -138,6 +134,12 @@ func TestRaftEndpoints(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, getSchema)
 	assert.Equal(t, models.Schema{Classes: []*models.Class{readOnlyVClass[cls.Class].Class}}, getSchema)
+
+	// Add similar class
+	_, err = srv.AddClass(ctx, &models.Class{Class: "Similar"}, ss)
+	assert.Nil(t, err)
+	_, err = srv.AddClass(ctx, &models.Class{Class: "SIMILAR"}, ss)
+	assert.ErrorIs(t, err, schema.ErrClassExists)
 
 	// QueryTenants all
 	getTenantsAll, _, err := srv.QueryTenants(cls.Class, []string{})
@@ -251,7 +253,7 @@ func TestRaftEndpoints(t *testing.T) {
 	assert.ErrorIs(t, err, schema.ErrBadRequest)
 	version, err = srv.AddTenants(ctx, "C", &command.AddTenantsRequest{
 		ClusterNodes: []string{"Node-1"},
-		Tenants:      []*command.Tenant{nil, {Name: "T2", Status: "S1"}, nil},
+		Tenants:      []*command.Tenant{{Name: "T2", Status: "S1"}},
 	})
 	assert.Nil(t, err)
 	info.ShardVersion = version

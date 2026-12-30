@@ -377,6 +377,10 @@ func (s *SchemaManager) RestoreLegacy(data []byte, parser Parser) error {
 }
 
 func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
+	if err := s.refuseInvalidNames(req); err != nil {
+		return err
+	}
+
 	// Discard restoring a class if it, or a similar name, already exists.
 	// ClassEqual mirrors the ADD_CLASS branch below: index directories are
 	// lowercased on disk, so a variable case restore would land its data in
@@ -863,8 +867,8 @@ func sortedShardNames(state *sharding.State) []string {
 // admitDroppedVectorConfigRemoval refuses, before the append, a class update
 // that removes a dropped VectorConfig entry the propose-time gate does not
 // allow. The apply-time gate in UpdateClass stays the deterministic one; this
-// one may be stricter because a refusal here reaches no node. An update this
-// cannot read is let through for the apply to reject.
+// one may be stricter because a refusal here reaches no node. An update naming an
+// unknown class or field is let through for the apply to reject.
 func (s *SchemaManager) admitDroppedVectorConfigRemoval(cmd *command.ApplyRequest) error {
 	if s.mutationGuard == nil {
 		return nil

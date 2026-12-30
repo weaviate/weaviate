@@ -12,6 +12,7 @@
 package schema
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -46,7 +47,9 @@ func TestPreApplyFilter_CollectionCap(t *testing.T) {
 	}
 
 	preApply := func(sm *SchemaManager, typ api.ApplyRequest_Type, class string) error {
-		return sm.PreApplyFilter(&api.ApplyRequest{Type: typ, Class: class})
+		sub, err := json.Marshal(api.AddClassRequest{Class: &models.Class{Class: class}})
+		require.NoError(t, err)
+		return sm.PreApplyFilter(&api.ApplyRequest{Type: typ, Class: class, SubCommand: sub})
 	}
 	addClass := func(sm *SchemaManager, class string) error {
 		return preApply(sm, api.ApplyRequest_TYPE_ADD_CLASS, class)

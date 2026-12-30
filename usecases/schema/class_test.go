@@ -3064,6 +3064,32 @@ func Test_DeleteClass(t *testing.T) {
 	}
 }
 
+// An older leader could store such a name without validation.
+func TestDeleteClass_StoredInvalidName(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		namespaces bool
+		principal  *models.Principal
+		class      string
+		wantSent   string
+	}{
+		{name: "lowercase first letter", class: "x/../raft", wantSent: "x/../raft"},
+		{name: "colon without namespaces", class: "a:../x", wantSent: "a:../x"},
+		{
+			name: "a confined caller stays in its namespace", namespaces: true,
+			principal: &models.Principal{Username: "u", Namespace: "ns1"}, class: "x/../raft", wantSent: "ns1:X/../raft",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, schemaManager := newTestHandlerWithNamespaces(t, tc.namespaces)
+			schemaManager.On("DeleteClass", tc.wantSent).Return(nil)
+
+			require.NoError(t, handler.DeleteClass(context.Background(), tc.principal, tc.class))
+			schemaManager.AssertExpectations(t)
+		})
+	}
+}
+
 func Test_GetConsistentClass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
