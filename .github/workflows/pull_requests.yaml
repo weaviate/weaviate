@@ -722,31 +722,22 @@ jobs:
             test: "--acceptance-only-fast-group-3"
           - name: "fast-group-4"
             test: "--acceptance-only-fast-group-4"
-          - name: "fast-group-5"
-            test: "--acceptance-only-fast-group-5"
-          - name: "graphql"
-            test: "--acceptance-only-graphql"
           - name: "authz"
             test: "--acceptance-only-authz"
-          - name: "replication"
-            test: "--acceptance-only-replication"
-          - name: "replication-grpc"
-            test: "--acceptance-only-replication"
+          - name: "replication-replica-slow"
+            test: "--acceptance-only-replication-replica-slow"
+          - name: "replication-replica-slow-grpc"
+            test: "--acceptance-only-replication-replica-slow"
             grpc_replication: "true"
           - name: "async-replication-group-1"
             test: "--acceptance-only-async-replication-group-1"
           - name: "async-replication-group-1-grpc"
             test: "--acceptance-only-async-replication-group-1"
             grpc_replication: "true"
-          - name: "async-replication-group-2"
-            test: "--acceptance-only-async-replication-group-2"
-          - name: "async-replication-group-2-grpc"
-            test: "--acceptance-only-async-replication-group-2"
-            grpc_replication: "true"
-          - name: "replica-fast"
-            test: "--acceptance-only-replica-replication-fast"
-          - name: "replica-fast-grpc"
-            test: "--acceptance-only-replica-replication-fast"
+          - name: "replica-fast-async-replication-group-2"
+            test: "--acceptance-only-replica-fast-async-replication-group-2"
+          - name: "replica-fast-async-replication-group-2-grpc"
+            test: "--acceptance-only-replica-fast-async-replication-group-2"
             grpc_replication: "true"
           - name: "go-client-group-1"
             test: "--acceptance-go-client-only-fast-group-1"
@@ -785,21 +776,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: "replica-slow"
-            test: "--acceptance-only-replica-replication-slow"
-          - name: "replica-slow-grpc"
-            test: "--acceptance-only-replica-replication-slow"
-            grpc_replication: "true"
-          - name: "vector-single"
-            test: "--acceptance-go-client-named-vectors-single-node"
-          - name: "vector-cluster"
-            test: "--acceptance-go-client-named-vectors-cluster"
-          - name: "distributed-tasks"
-            test: "--acceptance-distributed-tasks"
-          - name: "compaction"
-            test: "--acceptance-compaction"
-          - name: "recovery"
-            test: "--acceptance-recovery"
+          - name: "named-vectors"
+            test: "--acceptance-go-client-named-vectors"
+          - name: "compaction-recovery-distributed-tasks"
+            test: "--acceptance-compaction-recovery-distributed-tasks"
           - name: "self-recovery"
             test: "--acceptance-self-recovery"
     steps:
@@ -824,21 +804,10 @@ jobs:
           else
             echo "retry_max_attempts=1" >> $GITHUB_ENV
           fi
-      - name: Determine timeout for test
-        env:
-          MATRIX_TEST: ${{ matrix.name }}
-        run: |
-          if [[ "$MATRIX_TEST" == "replica-slow" || "$MATRIX_TEST" == "replica-slow-grpc" || "$MATRIX_TEST" == "recovery" || "$MATRIX_TEST" == "self-recovery" || "$MATRIX_TEST" == "distributed-tasks" || "$MATRIX_TEST" == "compaction" ]]; then
-            echo "test_timeout_minutes=45" >> $GITHUB_ENV
-          else
-            echo "test_timeout_minutes=15" >> $GITHUB_ENV
-          fi
       - name: Acceptance tests Large
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
-        env:
-          REPLICATION_GRPC_ENABLED: ${{ matrix.grpc_replication || '' }}
         with:
-          timeout_minutes: ${{ env.test_timeout_minutes }}
+          timeout_minutes: 45
           max_attempts: ${{ env.retry_max_attempts }}
           command: ./test/run.sh ${{ matrix.test }}
           on_retry_command: ./test/run.sh --cleanup
@@ -890,18 +859,10 @@ jobs:
         include:
           - name: "multinode"
             test: "--acceptance-reindex-multinode"
-          - name: "multinode-rm"
-            test: "--acceptance-reindex-multinode-rm"
-          - name: "multinode-restart-a"
-            test: "--acceptance-reindex-multinode-restart-a"
-          - name: "multinode-restart-b"
-            test: "--acceptance-reindex-multinode-restart-b"
-          - name: "multinode-scale"
-            test: "--acceptance-reindex-multinode-scale"
-          - name: "multinode-changetok"
-            test: "--acceptance-reindex-multinode-changetok"
-          - name: "multinode-postops"
-            test: "--acceptance-reindex-multinode-postops"
+          - name: "multinode-restart"
+            test: "--acceptance-reindex-multinode-restart"
+          - name: "multinode-finalizing-changetok-postops"
+            test: "--acceptance-reindex-multinode-finalizing-changetok-postops"
           - name: "singlenode"
             test: "--acceptance-reindex-singlenode"
           - name: "mt-concurrent-backup-aj"
@@ -931,21 +892,13 @@ jobs:
           command: ./test/run.sh ${{ matrix.test }}
           on_retry_command: ./test/run.sh --cleanup
   Acceptance-Backup-Dedupe-Tests:
-    name: backup-dedupe (${{ matrix.name }})
+    name: backup-dedupe
     runs-on: ubicloud-standard-4-ubuntu-2404
     needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
       id-token: write  # Docker Hub OIDC login
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: "dedupe-cross-version"
-            test: "--acceptance-backup-dedupe"
-          - name: "incremental-misc"
-            test: "--acceptance-backup-dedupe-misc"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
@@ -962,11 +915,11 @@ jobs:
       - name: Acceptance tests backup dedupe
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
-          # The suites start 3 nodes and MinIO, and dedupe-cross-version also pulls
+          # The suites start 3 nodes and MinIO, and the cross-version test also pulls
           # a 1.34.0 release image. test/run.sh gives go test 60m.
           timeout_minutes: 65
           max_attempts: 1
-          command: ./test/run.sh ${{ matrix.test }}
+          command: ./test/run.sh --acceptance-backup-dedupe
           on_retry_command: ./test/run.sh --cleanup
   Acceptance-DropVectorIndex-Tests:
     name: drop-vector-index (${{ matrix.name }})
@@ -980,10 +933,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: "cluster"
-            test: "--acceptance-drop-vector-index-cluster"
-          - name: "async-indexing"
-            test: "--acceptance-drop-vector-index-async-indexing"
+          - name: "cluster-async-indexing"
+            test: "--acceptance-drop-vector-index-cluster-async-indexing"
           - name: "restarts"
             test: "--acceptance-drop-vector-index-restarts"
     steps:
@@ -1002,7 +953,7 @@ jobs:
       - name: Acceptance tests drop-vector-index
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
-          timeout_minutes: 30
+          timeout_minutes: 45
           max_attempts: 1
           command: ./test/run.sh ${{ matrix.test }}
           on_retry_command: ./test/run.sh --cleanup
