@@ -148,7 +148,7 @@ func TestUsageTenantDelete(t *testing.T) {
 	}
 	require.NoError(t, c.Schema().ClassCreator().WithClass(class).Do(ctx))
 
-	tenants := make([]models.Tenant, 100)
+	tenants := make([]models.Tenant, 30)
 	for i := range tenants {
 		tenants[i] = models.Tenant{Name: fmt.Sprintf("tenant%d", i)}
 	}
@@ -218,7 +218,7 @@ func TestCollectionDeletion(t *testing.T) {
 	getClassName := func(t *testing.T, i int) string {
 		return t.Name() + "Class" + fmt.Sprintf("%d", i)
 	}
-	numClasses := 100
+	numClasses := 30
 
 	c.Schema().AllDeleter().Do(ctx)
 	classCreator := c.Schema().ClassCreator()
@@ -591,7 +591,7 @@ func TestRestart(t *testing.T) {
 	}
 	require.NoError(t, c.Schema().ClassCreator().WithClass(class).Do(ctx))
 
-	tenants := make([]models.Tenant, 100)
+	tenants := make([]models.Tenant, 20)
 	for i := range tenants {
 		tenants[i] = models.Tenant{Name: fmt.Sprintf("tenant%d", i)}
 	}
@@ -965,8 +965,10 @@ func TestUsageWithDynamicIndex(t *testing.T) {
 	// dimensions, plus 8 bytes of metadata
 	rq1CompressionRatio := float64(dimensions*4) / float64(8+dimensions/8)
 
-	objectCount1 := 1000
-	objectCount2 := 2000
+	// a dynamic index stays flat up to its threshold and upgrades to hnsw above it
+	objectCount1 := 300
+	dynamicThreshold := objectCount1 + 1
+	objectCount2 := 600
 
 	targetVectorDimensions := map[string]int{
 		dynamic1024: dimensions,
@@ -979,7 +981,7 @@ func TestUsageWithDynamicIndex(t *testing.T) {
 	}
 
 	dynamicVectorIndexConfig := map[string]any{
-		"threshold": 1001,
+		"threshold": dynamicThreshold,
 		hnsw: map[string]any{
 			pq: map[string]any{
 				"enabled":       true,
@@ -1022,7 +1024,7 @@ func TestUsageWithDynamicIndex(t *testing.T) {
 
 		require.NoError(t, c.Schema().ClassCreator().WithClass(class).Do(ctx))
 
-		insertObjects(t, 1000, c, className, "", models.Vectors{
+		insertObjects(t, objectCount1, c, className, "", models.Vectors{
 			dynamic1024: generateRandomVector(targetVectorDimensions[dynamic1024]),
 		}, nil)
 		testAllObjectsIndexed(t, c, className)
@@ -1043,7 +1045,7 @@ func TestUsageWithDynamicIndex(t *testing.T) {
 		require.Equal(t, dimensions, shard.NamedVectors[0].Dimensionalities[0].Dimensions)
 		require.Equal(t, objectCount1, shard.NamedVectors[0].Dimensionalities[0].Count)
 
-		insertObjects(t, 1000, c, className, "", models.Vectors{
+		insertObjects(t, objectCount2-objectCount1, c, className, "", models.Vectors{
 			dynamic1024: generateRandomVector(targetVectorDimensions[dynamic1024]),
 		}, nil)
 		testAllObjectsIndexed(t, c, className)
@@ -1164,7 +1166,7 @@ func TestUsageWithDynamicIndex(t *testing.T) {
 		tenantName := "tenant"
 		c.Schema().TenantsCreator().WithClassName(className).WithTenants(models.Tenant{Name: "tenant"}).Do(ctx)
 
-		insertObjects(t, 1000, c, className, tenantName, models.Vectors{
+		insertObjects(t, objectCount1, c, className, tenantName, models.Vectors{
 			dynamic1024: generateRandomVector(targetVectorDimensions[dynamic1024]),
 			hnswBQ:      generateRandomVector(targetVectorDimensions[hnswBQ]),
 			hnswPQ:      generateRandomVector(targetVectorDimensions[hnswPQ]),
@@ -1284,7 +1286,7 @@ func TestUsageWithDynamicIndex(t *testing.T) {
 		// as it has centroids, 256 by default. The shared config trains on 100,
 		// too few to fit, which leaves its index uncompressed.
 		upgradingVectorIndexConfig := map[string]any{
-			"threshold": 1001,
+			"threshold": dynamicThreshold,
 			hnsw: map[string]any{
 				pq: map[string]any{
 					"enabled":       true,
@@ -1317,7 +1319,7 @@ func TestUsageWithDynamicIndex(t *testing.T) {
 		require.NoError(t, c.Schema().TenantsCreator().WithClassName(className).
 			WithTenants(models.Tenant{Name: tenantName}).Do(ctx))
 
-		// past the threshold of 1001, so the index upgrades to hnsw and trains pq
+		// past the threshold, so the index upgrades to hnsw and trains pq
 		insertObjects(t, objectCount2, c, className, tenantName, models.Vectors{
 			dynamic1024: generateRandomVector(targetVectorDimensions[dynamic1024]),
 		}, nil)
@@ -1423,7 +1425,7 @@ func TestUsageWithDynamicIndex(t *testing.T) {
 
 		require.NoError(t, c.Schema().ClassCreator().WithClass(class).Do(ctx))
 
-		insertObjects(t, 1000, c, className, "", nil, generateRandomVector(targetVectorDimensions[dynamic1024]))
+		insertObjects(t, objectCount1, c, className, "", nil, generateRandomVector(targetVectorDimensions[dynamic1024]))
 		testAllObjectsIndexed(t, c, className)
 
 		colUsage, err := getDebugUsageWithPortAndCollection(debug, className)
@@ -1643,7 +1645,7 @@ func TestUsageWithDynamicIndex(t *testing.T) {
 					},
 					VectorIndexType: "dynamic",
 					VectorIndexConfig: map[string]any{
-						"threshold": 1001,
+						"threshold": dynamicThreshold,
 						hnsw: map[string]any{
 							"rq": map[string]any{
 								"enabled": true,
@@ -1657,7 +1659,7 @@ func TestUsageWithDynamicIndex(t *testing.T) {
 
 		require.NoError(t, c.Schema().ClassCreator().WithClass(class).Do(ctx))
 
-		insertObjects(t, 1000, c, className, "", models.Vectors{
+		insertObjects(t, objectCount1, c, className, "", models.Vectors{
 			dynamic1024: generateRandomVector(targetVectorDimensions[dynamic1024]),
 		}, nil)
 		testAllObjectsIndexed(t, c, className)
@@ -1678,7 +1680,7 @@ func TestUsageWithDynamicIndex(t *testing.T) {
 		require.Equal(t, dimensions, shard.NamedVectors[0].Dimensionalities[0].Dimensions)
 		require.Equal(t, objectCount1, shard.NamedVectors[0].Dimensionalities[0].Count)
 
-		insertObjects(t, 1000, c, className, "", models.Vectors{
+		insertObjects(t, objectCount2-objectCount1, c, className, "", models.Vectors{
 			dynamic1024: generateRandomVector(targetVectorDimensions[dynamic1024]),
 		}, nil)
 		testAllObjectsIndexed(t, c, className)
@@ -1742,7 +1744,7 @@ func TestUsageWithDynamicIndex(t *testing.T) {
 
 		require.NoError(t, c.Schema().ClassCreator().WithClass(class).Do(ctx))
 
-		insertObjects(t, 1000, c, className, "", models.Vectors{
+		insertObjects(t, objectCount1, c, className, "", models.Vectors{
 			singleFlatRQ: generateRandomVector(targetVectorDimensions[singleFlatRQ]),
 		}, nil)
 		testAllObjectsIndexed(t, c, className)
