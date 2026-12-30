@@ -438,7 +438,10 @@ func (r *resolver) resolveGet(p graphql.ResolveParams, className string) (interf
 		if len(sort) > 0 {
 			return nil, fmt.Errorf("bm25 search is not compatible with sort")
 		}
-		p := common_filters.ExtractBM25(bm25.(map[string]interface{}), addlProps.ExplainScore)
+		p, err := common_filters.ExtractBM25(bm25.(map[string]interface{}), addlProps.ExplainScore)
+		if err != nil {
+			return nil, fmt.Errorf("failed to extract bm25 params: %w", err)
+		}
 		keywordRankingParams = &p
 	}
 

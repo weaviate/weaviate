@@ -313,6 +313,9 @@ func (p *AggregateParser) Aggregate(req *pb.AggregateRequest) (*aggregation.Para
 			if hs.Bm25SearchOperator != nil {
 				if hs.Bm25SearchOperator.MinimumOrTokensMatch != nil {
 					params.Hybrid.MinimumOrTokensMatch = int(*hs.Bm25SearchOperator.MinimumOrTokensMatch)
+					if err := common_filters.ValidateMinimumOrTokensMatch(params.Hybrid.MinimumOrTokensMatch); err != nil {
+						return nil, err
+					}
 				}
 				params.Hybrid.SearchOperator = hs.Bm25SearchOperator.Operator.String()
 			}

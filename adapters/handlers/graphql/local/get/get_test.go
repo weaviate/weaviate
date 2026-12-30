@@ -2221,6 +2221,20 @@ func TestBM25WithSort(t *testing.T) {
 	resolver.AssertFailToResolve(t, query, "bm25 search is not compatible with sort")
 }
 
+func TestBM25RejectsNegativeMinimumOrTokensMatch(t *testing.T) {
+	t.Parallel()
+	resolver := newMockResolverWithNoModules()
+	query := `{Get{SomeAction(bm25:{query:"apple",properties:["name"],searchOperator:{operator:Or,minimumOrTokensMatch:-1}}){intField}}}`
+	resolver.AssertFailToResolve(t, query, "failed to extract bm25 params: minimumOrTokensMatch must be greater than or equal to 0")
+}
+
+func TestHybridRejectsNegativeMinimumOrTokensMatch(t *testing.T) {
+	t.Parallel()
+	resolver := newMockResolverWithNoModules()
+	query := `{Get{SomeAction(hybrid:{query:"apple",bm25SearchOperator:{operator:Or,minimumOrTokensMatch:-1}}){intField}}}`
+	resolver.AssertFailToResolve(t, query, "failed to extract hybrid params: minimumOrTokensMatch must be greater than or equal to 0")
+}
+
 func TestHybridWithSort(t *testing.T) {
 	t.Parallel()
 	resolver := newMockResolverWithNoModules()

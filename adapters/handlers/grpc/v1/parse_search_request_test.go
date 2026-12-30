@@ -3105,6 +3105,32 @@ func TestGRPCSearchRequestBoostPropertyTypeValidation(t *testing.T) {
 	}
 }
 
+func TestGRPCSearchRejectsNegativeMinimumOrTokensMatch(t *testing.T) {
+	minimum := int32(-1)
+	parser := NewParser(false, getClass, nil, namespacing.Disabled)
+	cfg := &config.Config{QueryDefaults: config.QueryDefaults{Limit: 10}}
+
+	t.Run("bm25", func(t *testing.T) {
+		_, err := parser.Search(&pb.SearchRequest{
+			Collection: classname,
+			Bm25Search: &pb.BM25{SearchOperator: &pb.SearchOperatorOptions{
+				Operator: pb.SearchOperatorOptions_OPERATOR_OR, MinimumOrTokensMatch: &minimum,
+			}},
+		}, cfg)
+		require.EqualError(t, err, "minimumOrTokensMatch must be greater than or equal to 0")
+	})
+
+	t.Run("hybrid", func(t *testing.T) {
+		_, err := parser.Search(&pb.SearchRequest{
+			Collection: classname,
+			HybridSearch: &pb.Hybrid{Bm25SearchOperator: &pb.SearchOperatorOptions{
+				Operator: pb.SearchOperatorOptions_OPERATOR_OR, MinimumOrTokensMatch: &minimum,
+			}},
+		}, cfg)
+		require.EqualError(t, err, "minimumOrTokensMatch must be greater than or equal to 0")
+	})
+}
+
 func TestGRPCSearchRequestRerank(t *testing.T) {
 	class := &models.Class{
 		Class: "RerankClass",
