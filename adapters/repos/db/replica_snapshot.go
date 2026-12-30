@@ -39,6 +39,9 @@ func replicaStagingDir(rootPath, opID string, className schema.ClassName) string
 // IncomingProbeShardData reports whether this node holds shard data, with hosted true when a usable copy answered. ErrShardRecovering means "not usable now".
 // It reads no namespace state, because it only counts the objects of a shard this node already holds and loads none.
 func (i *Index) IncomingProbeShardData(ctx context.Context, shardName string) (hasData, hosted bool, err error) {
+	if err := checkShardName(shardName); err != nil {
+		return false, false, fmt.Errorf("incoming probe shard data: %w", err)
+	}
 	s := i.shards.Load(shardName)
 	if rec, ok := s.(*RecoveringShard); ok && rec.IsRecovering() {
 		return false, false, fmt.Errorf("incoming probe shard data for shard %s: %w", shardName, enterrors.ErrShardRecovering)

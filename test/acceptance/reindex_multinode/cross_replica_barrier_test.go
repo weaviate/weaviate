@@ -60,7 +60,6 @@ package reindex_multinode
 // and friends. This file covers the end-to-end production path.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -71,18 +70,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/models"
 	reindexhelpers "github.com/weaviate/weaviate/test/acceptance/helpers/reindex"
 	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 )
 
-func TestMultiNode_CrossReplicaPrepBarrier(t *testing.T) {
-	ctx := context.Background()
-	compose, cleanup := start3NodeReindexCluster(ctx, t)
-	defer cleanup()
-	defer dumpContainerLogs(ctx, t, compose)
-
+func testCrossReplicaPrepBarrier(ctx context.Context, t *testing.T, compose *docker.DockerCompose) {
 	className := "CrossReplicaBarrier"
 	restURI := compose.GetWeaviateNode(1).URI()
 
@@ -376,48 +371,56 @@ func collectTaskStatusTransitions(t *testing.T, restURI, taskID string, timeout 
 	}
 }
 
-// Large enough to outlast the small tenant's swap.
+// Large enough to outlast the small tenants' swap.
 const perTenantLargeObjects = 60_000
 
-// perTenantSwapFixture builds a small and a large tenant of two-word phrases.
+var perTenantSmall = []string{"small1", "small2"}
+
+// perTenantSwapFixture builds two small tenants and the tenant "large". Title and body hold the same two-word phrase.
 func perTenantSwapFixture(t *testing.T, compose *docker.DockerCompose, className string) {
 	t.Helper()
 	restURI := compose.GetWeaviate().URI()
-	createMTCollection(t, restURI, className, 3, textProps("text"))
-	createTenants(t, restURI, className, []string{"small", "large"})
-	importObjectsTenant(t, restURI, className, "small", []string{"needle phrase", "other words"})
+	createMTCollection(t, restURI, className, 3, textProps("title", "body"))
+	createTenants(t, restURI, className, append([]string{"large"}, perTenantSmall...))
 
-	const batchSize = 1000
-	for start := 0; start < perTenantLargeObjects; start += batchSize {
-		objects := make([]map[string]any, 0, batchSize)
-		for i := start; i < start+batchSize; i++ {
-			objects = append(objects, map[string]any{
-				"class": className, "tenant": "large",
-				"properties": map[string]any{"text": fmt.Sprintf("bulk %d", i)},
+	helper.SetupClient(restURI)
+	importTexts := func(tenant string, texts []string) {
+		objects := make([]*models.Object, 0, len(texts))
+		for _, text := range texts {
+			objects = append(objects, &models.Object{
+				Class: className, Tenant: tenant,
+				Properties: map[string]any{"title": text, "body": text},
 			})
 		}
-		body, err := json.Marshal(map[string]any{"objects": objects})
-		require.NoError(t, err)
-		resp, err := http.Post(fmt.Sprintf("http://%s/v1/batch/objects?consistency_level=ALL", restURI),
-			"application/json", bytes.NewReader(body))
-		require.NoError(t, err)
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		require.Equal(t, http.StatusOK, resp.StatusCode, "batch import: %s", string(respBody))
+		helper.CreateObjectsBatchCL(t, objects, types.ConsistencyLevelAll)
+	}
+
+	for _, tenant := range perTenantSmall {
+		importTexts(tenant, []string{"needle phrase", "other words"})
+	}
+	const batchSize = 1000
+	for start := 0; start < perTenantLargeObjects; start += batchSize {
+		texts := make([]string, batchSize)
+		for i := range texts {
+			texts[i] = fmt.Sprintf("bulk %d", start+i)
+		}
+		importTexts("large", texts)
 	}
 }
 
-// smallTenantMigratedOnEveryNode reports whether every node matches the small tenant's whole phrase but not a single word.
-func smallTenantMigratedOnEveryNode(t *testing.T, compose *docker.DockerCompose, className string) bool {
+// smallTenantsMigratedOnEveryNode reports whether every node matches each small tenant's whole phrase but not a single word.
+func smallTenantsMigratedOnEveryNode(t *testing.T, compose *docker.DockerCompose, className, property string) bool {
 	for i := 1; i <= 3; i++ {
 		uri := compose.GetWeaviateNode(i).URI()
-		whole, err := runBM25QueryOnNodeTenant(t, uri, className, "small", "needle phrase")
-		if err != nil || len(whole) != 1 {
-			return false
-		}
-		word, err := runBM25QueryOnNodeTenant(t, uri, className, "small", "needle")
-		if err != nil || len(word) != 0 {
-			return false
+		for _, tenant := range perTenantSmall {
+			whole, err := runBM25QueryOnNodeTenant(t, uri, className, tenant, property, "needle phrase")
+			if err != nil || len(whole) != 1 {
+				return false
+			}
+			word, err := runBM25QueryOnNodeTenant(t, uri, className, tenant, property, "needle")
+			if err != nil || len(word) != 0 {
+				return false
+			}
 		}
 	}
 	return true
@@ -438,84 +441,85 @@ func reindexTaskStatus(restURI, taskID string) string {
 	return ""
 }
 
-// Pins that a tenant swaps once its own replicas are ready, while the large one still reindexes.
-func TestMultiNode_PerTenantSwap_SmallTenantServesBeforeLargeFinishes(t *testing.T) {
-	ctx := context.Background()
-	compose, cleanup := start3NodeReindexCluster(ctx, t)
-	defer cleanup()
-	defer dumpContainerLogs(ctx, t, compose)
-
-	const className = "PerTenantSwap"
-	perTenantSwapFixture(t, compose, className)
-	restURI := compose.GetWeaviate().URI()
-
-	taskID := reindexhelpers.SubmitIndexUpsert(t, restURI, className, "text", "searchable", `{"tokenization":"field"}`)
-	require.Eventually(t, func() bool {
-		return smallTenantMigratedOnEveryNode(t, compose, className)
-	}, 2*time.Minute, 200*time.Millisecond, "the small tenant must swap on every replica")
-	require.Equal(t, "STARTED", reindexTaskStatus(restURI, taskID),
-		"the small tenant must swap while the large one is still reindexing")
-
-	cycleNodeFast(ctx, t, compose, 1)
-	require.Eventually(t, func() bool {
-		return smallTenantMigratedOnEveryNode(t, compose, className)
-	}, time.Minute, 500*time.Millisecond, "a restarted replica must keep serving the small tenant's migrated index")
-
-	reindexhelpers.AwaitReindexFinished(t, restURI, taskID, reindexhelpers.WithTimeout(10*time.Minute))
-	for i := 1; i <= 3; i++ {
-		reindexhelpers.AwaitTokenizationVisible(t, compose.GetWeaviateNode(i).URI(), className, "text", "field")
-	}
-	require.True(t, smallTenantMigratedOnEveryNode(t, compose, className))
-}
-
-// Pins that a cancel keeps the small tenant's swap and a resubmit finishes the rest without needing it HOT.
-func TestMultiNode_PerTenantSwap_CancelLeavesPartialThenResubmitFinishes(t *testing.T) {
-	for _, parked := range []string{models.TenantActivityStatusFROZEN, models.TenantActivityStatusCOLD} {
-		t.Run(parked, func(t *testing.T) { cancelThenResubmitWhileFinishedTenantIs(t, parked) })
-	}
-}
-
-func cancelThenResubmitWhileFinishedTenantIs(t *testing.T, parked string) {
+// TestMultiNode_PerTenantSwap imports once for both steps, so each step reindexes its own property.
+func TestMultiNode_PerTenantSwap(t *testing.T) {
 	ctx := context.Background()
 	compose, cleanup := startReindexCluster(ctx, t, reindexClusterBuilder(t).WithOffloadS3("offloading", "us-east-1"))
 	defer cleanup()
 	defer dumpContainerLogs(ctx, t, compose)
 
-	const className = "PerTenantPartial"
+	const className = "PerTenantSwap"
 	perTenantSwapFixture(t, compose, className)
+
+	t.Run("SmallTenantsServeBeforeLargeFinishes", func(t *testing.T) {
+		testSmallTenantsServeBeforeLargeFinishes(ctx, t, compose, className, "title")
+	})
+	t.Run("CancelLeavesPartialThenResubmitFinishes", func(t *testing.T) {
+		testCancelLeavesPartialThenResubmitFinishes(t, compose, className, "body")
+	})
+}
+
+// Pins that a tenant swaps once its own replicas are ready, while the large one still reindexes.
+func testSmallTenantsServeBeforeLargeFinishes(ctx context.Context, t *testing.T,
+	compose *docker.DockerCompose, className, property string,
+) {
 	restURI := compose.GetWeaviate().URI()
 
-	reindexhelpers.SubmitIndexUpsert(t, restURI, className, "text", "searchable", `{"tokenization":"field"}`)
+	taskID := reindexhelpers.SubmitIndexUpsert(t, restURI, className, property, "searchable", `{"tokenization":"field"}`)
 	require.Eventually(t, func() bool {
-		return smallTenantMigratedOnEveryNode(t, compose, className)
-	}, 2*time.Minute, 200*time.Millisecond, "the small tenant must swap on every replica")
+		return smallTenantsMigratedOnEveryNode(t, compose, className, property)
+	}, 2*time.Minute, 200*time.Millisecond, "the small tenants must swap on every replica")
+	require.Equal(t, "STARTED", reindexTaskStatus(restURI, taskID),
+		"the small tenants must swap while the large one is still reindexing")
 
-	cancelled := reindexhelpers.CancelIndex(t, restURI, className, "text", "searchable")
+	cycleNodeFast(ctx, t, compose, 1)
+	require.Eventually(t, func() bool {
+		return smallTenantsMigratedOnEveryNode(t, compose, className, property)
+	}, time.Minute, 500*time.Millisecond, "a restarted replica must keep serving the small tenants' migrated index")
+
+	reindexhelpers.AwaitReindexFinished(t, restURI, taskID, reindexhelpers.WithTimeout(10*time.Minute))
+	for i := 1; i <= 3; i++ {
+		reindexhelpers.AwaitTokenizationVisible(t, compose.GetWeaviateNode(i).URI(), className, property, "field")
+	}
+	require.True(t, smallTenantsMigratedOnEveryNode(t, compose, className, property))
+}
+
+// Pins that a cancel keeps the small tenants' swap and a resubmit finishes the rest without needing them HOT.
+func testCancelLeavesPartialThenResubmitFinishes(t *testing.T, compose *docker.DockerCompose, className, property string) {
+	restURI := compose.GetWeaviate().URI()
+
+	reindexhelpers.SubmitIndexUpsert(t, restURI, className, property, "searchable", `{"tokenization":"field"}`)
+	require.Eventually(t, func() bool {
+		return smallTenantsMigratedOnEveryNode(t, compose, className, property)
+	}, 2*time.Minute, 200*time.Millisecond, "the small tenants must swap on every replica")
+
+	cancelled := reindexhelpers.CancelIndex(t, restURI, className, property, "searchable")
 	require.Equal(t, "CANCELLED", cancelled.Status, "a cancel is never refused while the reindex runs")
 
 	require.Eventually(t, func() bool {
 		for _, prop := range reindexhelpers.GetIndexes(t, restURI, className).Properties {
 			for _, idx := range prop.Indexes {
-				if prop.Name == "text" && idx.Type == "searchable" {
-					return idx.Status == "partial" && idx.MigratedTenants == 1 && idx.TotalTenants == 2
+				if prop.Name == property && idx.Type == "searchable" {
+					return idx.Status == "partial" && idx.MigratedTenants == 2 && idx.TotalTenants == 3
 				}
 			}
 		}
 		return false
-	}, time.Minute, 500*time.Millisecond, "the indexes endpoint must read partial, 1 of 2 tenants")
-	require.True(t, smallTenantMigratedOnEveryNode(t, compose, className),
-		"the decided tenant keeps its swap after the cancel")
+	}, time.Minute, 500*time.Millisecond, "the indexes endpoint must read partial, 2 of 3 tenants")
+	require.True(t, smallTenantsMigratedOnEveryNode(t, compose, className, property),
+		"the decided tenants keep their swap after the cancel")
 
 	helper.SetupClient(restURI)
-	helper.SetTenantsStatus(t, className, []string{"small"}, parked)
-	retry := reindexhelpers.SubmitIndexUpsert(t, restURI, className, "text", "searchable", `{"tokenization":"field"}`)
+	helper.SetTenantsStatus(t, className, perTenantSmall[:1], models.TenantActivityStatusFROZEN)
+	helper.SetTenantsStatus(t, className, perTenantSmall[1:], models.TenantActivityStatusCOLD)
+	retry := reindexhelpers.SubmitIndexUpsert(t, restURI, className, property, "searchable", `{"tokenization":"field"}`)
 	reindexhelpers.AwaitReindexFinished(t, restURI, retry, reindexhelpers.WithTimeout(10*time.Minute))
-	helper.SetTenantsStatus(t, className, []string{"small"}, models.TenantActivityStatusHOT)
+	helper.SetTenantsStatus(t, className, perTenantSmall, models.TenantActivityStatusHOT)
 	for i := 1; i <= 3; i++ {
-		reindexhelpers.AwaitTokenizationVisible(t, compose.GetWeaviateNode(i).URI(), className, "text", "field")
-		ids, err := runBM25QueryOnNodeTenant(t, compose.GetWeaviateNode(i).URI(), className, "large", "bulk 42")
+		reindexhelpers.AwaitTokenizationVisible(t, compose.GetWeaviateNode(i).URI(), className, property, "field")
+		ids, err := runBM25QueryOnNodeTenant(t, compose.GetWeaviateNode(i).URI(), className, "large", property, "bulk 42")
 		require.NoError(t, err)
 		require.Len(t, ids, 1, "node %d: the large tenant must answer with field tokenization", i)
 	}
-	require.True(t, smallTenantMigratedOnEveryNode(t, compose, className))
+	require.True(t, smallTenantsMigratedOnEveryNode(t, compose, className, property))
 }

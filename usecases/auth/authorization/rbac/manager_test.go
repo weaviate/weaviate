@@ -18,7 +18,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1894,8 +1893,9 @@ func TestRestoreEmptyData(t *testing.T) {
 }
 
 // TestGetRolesForUserOrGroupDuringRestore pins that a role lookup keeps making
-// progress while Restore runs. A second read acquisition inside the lookup parks
-// both goroutines once Restore is queued for the write lock.
+// progress while Restore runs and never misses the user's role. A second read
+// acquisition inside the lookup parks both goroutines once Restore is queued for
+// the write lock.
 func TestGetRolesForUserOrGroupDuringRestore(t *testing.T) {
 	logger, _ := test.NewNullLogger()
 	m, err := setupTestManager(t, logger)
@@ -1914,70 +1914,52 @@ func TestGetRolesForUserOrGroupDuringRestore(t *testing.T) {
 	blob, err := m.Snapshot()
 	require.NoError(t, err)
 
-	stop := make(chan struct{})
-	defer close(stop)
-	errs := make(chan error, 2)
-	var lookups, restores atomic.Int64
+	// With a second read acquisition in the lookup, each of 40 runs deadlocked within 42 restores.
+	const restores = 500
+	restored := make(chan struct{})
+	done := make(chan error, 2)
 
 	// listUsers makes one lookup per listed user
 	go func() {
 		for {
+			roles, err := m.GetRolesForUserOrGroup("restore-user", authentication.AuthTypeDb, false)
+			if err == nil && len(roles) != 1 {
+				err = fmt.Errorf("lookup during a restore returned %d roles, want 1", len(roles))
+			}
+			if err != nil {
+				done <- err
+				return
+			}
 			select {
-			case <-stop:
+			case <-restored:
+				done <- nil
 				return
 			default:
 			}
-			if _, err := m.GetRolesForUserOrGroup("restore-user", authentication.AuthTypeDb, false); err != nil {
-				errs <- err
-				return
-			}
-			lookups.Add(1)
 		}
 	}()
 
 	// applyRestoreRolesAndUsers reaches Restore on the FSM apply goroutine
 	go func() {
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
+		defer close(restored)
+		for range restores {
 			if err := m.Restore(blob, false); err != nil {
-				errs <- err
+				done <- err
 				return
 			}
-			restores.Add(1)
 		}
+		done <- nil
 	}()
 
-	const (
-		runFor       = 5 * time.Second
-		poll         = 200 * time.Millisecond
-		stallsToFail = 10
-	)
-	deadline := time.Now().Add(runFor)
-	var last int64
-	stalls := 0
-	for time.Now().Before(deadline) {
-		time.Sleep(poll)
-		done := lookups.Load() + restores.Load()
-		if done == last {
-			stalls++
-		} else {
-			stalls = 0
+	deadline := time.After(30 * time.Second)
+	for range 2 {
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-deadline:
+			t.Fatal("lookup and restore blocked each other")
 		}
-		require.Less(t, stalls, stallsToFail, "lookup and restore both stopped making progress")
-		last = done
 	}
-
-	select {
-	case err := <-errs:
-		require.NoError(t, err)
-	default:
-	}
-	require.Positive(t, lookups.Load())
-	require.Positive(t, restores.Load())
 }
 
 // TestWholeTableReadsDuringRemoval pins that a read of every p or g row does not

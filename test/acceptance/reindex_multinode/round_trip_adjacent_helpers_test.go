@@ -178,17 +178,17 @@ func runBM25QueryOnNodeProperty(
 
 // runBM25QueryOnNodeTenant runs BM25 against a tenant on a specific node.
 func runBM25QueryOnNodeTenant(
-	t *testing.T, restURI, className, tenant, query string,
+	t *testing.T, restURI, className, tenant, property, query string,
 ) ([]string, error) {
 	t.Helper()
 
 	gqlQuery := fmt.Sprintf(`{
 		Get {
-			%s(tenant: %q, bm25: {query: %q, properties: ["text"]}) {
+			%s(tenant: %q, bm25: {query: %q, properties: [%q]}) {
 				_additional { id }
 			}
 		}
-	}`, className, tenant, query)
+	}`, className, tenant, query, property)
 
 	return executeGraphQL(restURI, className, gqlQuery)
 }
@@ -286,7 +286,7 @@ func perNodeBM25CountsTenant(
 	counts := make([]int, 3)
 	for i := 0; i < 3; i++ {
 		uri := compose.GetWeaviateNode(i + 1).URI()
-		ids, err := runBM25QueryOnNodeTenant(t, uri, className, tenant, query)
+		ids, err := runBM25QueryOnNodeTenant(t, uri, className, tenant, "text", query)
 		require.NoErrorf(t, err, "BM25 tenant=%s query %q on node %d", tenant, query, i+1)
 		counts[i] = len(ids)
 	}

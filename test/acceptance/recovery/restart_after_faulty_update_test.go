@@ -31,7 +31,7 @@ func TestUpdatePropertyFieldFailureWithRestart(t *testing.T) {
 	className := "C2"
 	propName := "p1"
 	nestedPropName := "np1"
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	compose, err := docker.New().

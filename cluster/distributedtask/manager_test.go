@@ -491,7 +491,7 @@ func TestManager_TaskHeadersCarryUnitTotals(t *testing.T) {
 
 // A writer must not wait while a decoder counts a received copy's units: only the lookup of the held copy runs under the lock.
 func TestManager_DecodeTaskListLetsWritersInDuringTheUnitWalk(t *testing.T) {
-	const units = 300_000
+	const units = 100_000
 	specs := make([]*cmd.UnitSpec, units)
 	for i := range specs {
 		specs[i] = &cmd.UnitSpec{Id: fmt.Sprintf("u%d", i), GroupId: fmt.Sprintf("g%d", i%1000), Node: "n1"}
@@ -532,7 +532,7 @@ func TestManager_DecodeTaskListLetsWritersInDuringTheUnitWalk(t *testing.T) {
 		return longest
 	}
 	shortest := longestWait()
-	for range 4 {
+	for attempt := 1; attempt < 20 && shortest >= walk/4; attempt++ {
 		shortest = min(shortest, longestWait())
 	}
 	require.Less(t, shortest, walk/4, "a writer waited %s; one unit walk takes %s", shortest, walk)

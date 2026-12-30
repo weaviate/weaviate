@@ -27,6 +27,9 @@ import (
 // createAsyncCheckpoint applies a fan-out create; createdAt is the initiator's tie-breaker.
 // An unloaded shard answers from its persisted hashtree without loading; otherwise nil when not hosted, 412 when unloaded.
 func (i *Index) createAsyncCheckpoint(ctx context.Context, shardName string, cutoffMs int64, createdAt time.Time) error {
+	if err := checkShardName(shardName); err != nil {
+		return fmt.Errorf("create async checkpoint: %w", err)
+	}
 	// Never load a shard from async replication.
 	shard, release, err := i.getLoadedShard(shardName)
 	if err != nil {
