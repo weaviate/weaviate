@@ -38,6 +38,7 @@ if [ "$installed_golangci_lint_version" != "$golangci_lint_version" ]; then
 fi
 
 # Always install goimports to ensure that all parties use the same version
+# Keep this version in sync with .pre-commit-config.yaml.
 go install golang.org/x/tools/cmd/goimports@v0.1.12
 
 # Explicitly get yamplc package

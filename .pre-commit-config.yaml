@@ -1,12 +1,15 @@
 repos:
   - repo: local
     hooks:
-      - id: gofumpt
-        name: gofumpt
-        entry: gofumpt -w
-        language: system
+      - id: goimports # the swagger CI job runs it before golangci-lint fmt
+        name: goimports
+        entry: goimports -w
+        language: golang
+        # Keep in sync with tools/gen-code-from-swagger.sh.
+        additional_dependencies: [ golang.org/x/tools/cmd/goimports@v0.1.12 ]
         types: [ go ]
-        exclude: ^adapters/repos/db/lsmkv/bloomhash/murmur\.go$ # verbatim copy of bits-and-blooms/bloom
+        exclude: pb\.go$
+        require_serial: true
       - id: error groups
         name: error groups
         entry: ./tools/linter_error_groups.sh
@@ -26,6 +29,8 @@ repos:
     # Keep in sync with .github/actions/golangci-lint/action.yml and tools/gen-code-from-swagger.sh.
     rev: v2.14.0
     hooks:
+      - id: golangci-lint-fmt
+        pass_filenames: true # by default it formats the whole repo, untracked files included
       - id: golangci-lint
         args: [--new-from-rev=HEAD]
   - repo: https://github.com/psf/black
