@@ -113,9 +113,10 @@ func TestAuthzRolesWithPermissions(t *testing.T) {
 		require.NotNil(t, role)
 		require.Equal(t, name, *role.Name)
 		require.Len(t, role.Permissions, 2)
+		// permissions come back sorted by resource, not in the order they were sent
 		require.Equal(t, authorization.ReadRoles, *role.Permissions[0].Action)
-		require.Equal(t, "foo", *role.Permissions[0].Roles.Role)
+		require.Equal(t, "bar", *role.Permissions[0].Roles.Role)
 		require.Equal(t, authorization.ReadRoles, *role.Permissions[1].Action)
-		require.Equal(t, "bar", *role.Permissions[1].Roles.Role)
+		require.Equal(t, "foo", *role.Permissions[1].Roles.Role)
 	})
 }
