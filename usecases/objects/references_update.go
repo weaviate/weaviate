@@ -183,12 +183,19 @@ func (m *Manager) UpdateObjectReferences(ctx context.Context, principal *models.
 			Err:  err,
 		}
 	}
+	vector := res.Vector
+	if m.modulesProvider.UsingRef2Vec(input.Class) {
+		if err := m.modulesProvider.UpdateRefVector(ctx, obj, class, findObjectFor(m.vectorRepo, class), m.logger); err != nil {
+			return &Error{"update ref vector", StatusInternalServerError, err}
+		}
+		vector = obj.Vector
+	}
 	obj.Vectors = m.withoutDroppedVectors(class, obj.Vectors)
 	vectors, multiVectors, err := dto.GetVectors(obj.Vectors)
 	if err != nil {
 		return &Error{"repo.putobject", StatusInternalServerError, fmt.Errorf("cannot get vectors: %w", err)}
 	}
-	err = m.vectorRepo.PutObject(ctx, obj, res.Vector, vectors, multiVectors, repl, schemaVersion)
+	err = m.vectorRepo.PutObject(ctx, obj, vector, vectors, multiVectors, repl, schemaVersion)
 	if err != nil {
 		return &Error{"repo.putobject", StatusInternalServerError, err}
 	}

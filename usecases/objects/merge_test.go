@@ -705,6 +705,173 @@ func Test_MergeObject_TenantReachesVectorizer(t *testing.T) {
 	}
 }
 
+func Test_MergeObject_ReferencesReachVectorizer(t *testing.T) {
+	t.Parallel()
+	var (
+		uuid     = strfmt.UUID("dd59815b-142b-4c54-9b12-482434bd54ca")
+		beaconA  = "weaviate://localhost/Paragraph/494a2fe5-3e4c-4e9a-a47e-afcd9814f5ea"
+		beaconB  = "weaviate://localhost/Paragraph/7a1e2fa0-fb3a-4a7a-9b6f-1d2a4a1e5c11"
+		prevVec  = []float32{1, 1, 1}
+		computed = []float32{2, 4, 6}
+	)
+	refsOf := func(beacons ...string) models.MultipleRef {
+		out := make(models.MultipleRef, len(beacons))
+		for i, b := range beacons {
+			out[i] = &models.SingleRef{Beacon: strfmt.URI(b)}
+		}
+		return out
+	}
+	patchRefs := func(beacons ...string) []interface{} {
+		out := make([]interface{}, len(beacons))
+		for i, b := range beacons {
+			out[i] = map[string]interface{}{"beacon": b}
+		}
+		return out
+	}
+
+	tests := []struct {
+		name         string
+		prevRefs     models.MultipleRef
+		noDuplicates bool
+		patch        map[string]interface{}
+		// beacons of the reference property handed to the vectorizer, in order
+		wantVectorized []string
+		wantMergeRefs  int
+	}{
+		{
+			name:           "patch appends to the previous references",
+			prevRefs:       refsOf(beaconA),
+			patch:          map[string]interface{}{"hasParagraphs": patchRefs(beaconB)},
+			wantVectorized: []string{beaconA, beaconB},
+			wantMergeRefs:  1,
+		},
+		{
+			name:           "previous object without the property",
+			patch:          map[string]interface{}{"hasParagraphs": patchRefs(beaconB)},
+			wantVectorized: []string{beaconB},
+			wantMergeRefs:  1,
+		},
+		{
+			name:           "duplicates are kept by default",
+			prevRefs:       refsOf(beaconA),
+			patch:          map[string]interface{}{"hasParagraphs": patchRefs(beaconA)},
+			wantVectorized: []string{beaconA, beaconA},
+			wantMergeRefs:  1,
+		},
+		{
+			name:           "duplicates are dropped when the property disallows them",
+			prevRefs:       refsOf(beaconA),
+			noDuplicates:   true,
+			patch:          map[string]interface{}{"hasParagraphs": patchRefs(beaconA)},
+			wantVectorized: []string{beaconA},
+			wantMergeRefs:  1,
+		},
+		{
+			name:           "several references in one patch",
+			prevRefs:       refsOf(beaconA),
+			patch:          map[string]interface{}{"hasParagraphs": patchRefs(beaconB, beaconA)},
+			wantVectorized: []string{beaconA, beaconB, beaconA},
+			wantMergeRefs:  2,
+		},
+		{
+			name:           "patch without references leaves the previous list",
+			prevRefs:       refsOf(beaconA),
+			patch:          map[string]interface{}{"title": "new title"},
+			wantVectorized: []string{beaconA},
+			wantMergeRefs:  0,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			class := &models.Class{
+				Class:             "Article",
+				Vectorizer:        "ref2vec-centroid",
+				VectorIndexConfig: hnsw.UserConfig{},
+				Properties: []*models.Property{
+					{Name: "title", DataType: schema.DataTypeText.PropString()},
+					{
+						Name: "hasParagraphs", DataType: []string{"Paragraph"},
+						DisableDuplicatedReferences: &tc.noDuplicates,
+					},
+				},
+			}
+			paragraph := &models.Class{Class: "Paragraph", VectorIndexConfig: hnsw.UserConfig{}}
+			m := newFakeGetManager(schema.Schema{Objects: &models.Schema{Classes: []*models.Class{class, paragraph}}})
+			m.timeSource = fakeTimeSource{}
+
+			prevProps := map[string]interface{}{"title": "old title"}
+			if tc.prevRefs != nil {
+				prevProps["hasParagraphs"] = tc.prevRefs
+			}
+			prevLen := len(tc.prevRefs)
+			m.repo.On("Object", "Article", uuid, search.SelectProperties(nil), additional.Properties{}, "").
+				Return(&search.Result{ClassName: "Article", ID: uuid, Schema: prevProps, Vector: prevVec}, nil).Once()
+			m.repo.On("Exists", mock.Anything, mock.Anything).Maybe().Return(true, nil)
+
+			var vectorized *models.Object
+			m.modulesProvider.On("UpdateVector", mock.Anything, mock.AnythingOfType(FindObjectFn)).
+				Run(func(args mock.Arguments) { vectorized = args.Get(0).(*models.Object) }).
+				Return(computed, nil).Once()
+
+			var merged MergeDocument
+			m.repo.On("Merge", mock.Anything).
+				Run(func(args mock.Arguments) { merged = args.Get(0).(MergeDocument) }).
+				Return(nil).Once()
+
+			err := m.MergeObject(context.Background(), nil, &models.Object{
+				Class: "Article", ID: uuid, Properties: tc.patch,
+			}, nil)
+			require.Nil(t, err)
+
+			require.NotNil(t, vectorized)
+			handed, _ := vectorized.Properties.(map[string]interface{})["hasParagraphs"].(models.MultipleRef)
+			var gotBeacons []string
+			for _, r := range handed {
+				gotBeacons = append(gotBeacons, r.Beacon.String())
+			}
+			assert.Equal(t, tc.wantVectorized, gotBeacons)
+
+			assert.Equal(t, computed, merged.Vector, "references and their vector go in one write")
+			assert.Len(t, merged.References, tc.wantMergeRefs)
+			assert.NotContains(t, merged.PrimitiveSchema, "hasParagraphs")
+			assert.Len(t, tc.prevRefs, prevLen, "stored references must not be modified")
+
+			m.repo.AssertNumberOfCalls(t, "Object", 1)
+			m.repo.AssertNumberOfCalls(t, "Merge", 1)
+			m.repo.AssertNotCalled(t, "PutObject", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+func TestDedupReferences(t *testing.T) {
+	t.Parallel()
+	ref := func(class, beacon string) *models.SingleRef {
+		return &models.SingleRef{Class: strfmt.URI(class), Beacon: strfmt.URI(beacon)}
+	}
+	a, b := ref("Paragraph", "weaviate://localhost/Paragraph/a"), ref("Paragraph", "weaviate://localhost/Paragraph/b")
+
+	tests := []struct {
+		name string
+		in   models.MultipleRef
+		want models.MultipleRef
+	}{
+		{name: "nil", in: nil, want: nil},
+		{name: "no duplicates", in: models.MultipleRef{a, b}, want: models.MultipleRef{a, b}},
+		{name: "first occurrence wins", in: models.MultipleRef{a, b, a, b, a}, want: models.MultipleRef{a, b}},
+		{
+			name: "same beacon, different class",
+			in:   models.MultipleRef{a, ref("Other", "weaviate://localhost/Paragraph/a")},
+			want: models.MultipleRef{a, ref("Other", "weaviate://localhost/Paragraph/a")},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, DedupReferences(tc.in))
+		})
+	}
+}
+
 func timeMustParse(layout, value string) time.Time {
 	t, err := time.Parse(layout, value)
 	if err != nil {
