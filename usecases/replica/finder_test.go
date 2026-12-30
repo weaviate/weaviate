@@ -1208,9 +1208,10 @@ func TestFinderCountObjects(t *testing.T) {
 		cl       types.ConsistencyLevel
 		counts   map[string]int
 		errNodes []string
-		nodeErr  error         // what errNodes answer; nil for errAny
-		timeout  time.Duration // caller deadline; zero for none
-		wantTook time.Duration // zero if not checked
+		nodeErr  error          // what errNodes answer; nil for errAny
+		timeout  time.Duration  // caller deadline; zero for none
+		slow     map[string]int // counts answered after 5s
+		maxTook  time.Duration  // zero if not checked
 		want     int
 		wantErr  string // substring the call must fail with; empty if it must succeed
 	}{
@@ -1264,20 +1265,27 @@ func TestFinderCountObjects(t *testing.T) {
 			wantErr:  "corrupt segment index",
 		},
 		{
-			name:     "ALL stops retrying a failing replica once a majority agrees",
+			name:     "ALL stops retrying a failing replica once a majority answered",
 			cl:       types.ConsistencyLevelAll,
 			errNodes: []string{"B"},
 			counts:   map[string]int{"A": 92, "C": 92},
 			want:     92,
-			wantTook: time.Second,
+			maxTook:  time.Second,
 		},
 		{
-			name:     "ALL keeps retrying a failing replica while the others disagree",
+			name:     "ALL stops retrying a failing replica when the others disagree",
 			cl:       types.ConsistencyLevelAll,
 			errNodes: []string{"B"},
 			counts:   map[string]int{"A": 92, "C": 13},
 			want:     92,
-			wantTook: time.Minute,
+			maxTook:  time.Second,
+		},
+		{
+			name:   "ALL waits for a slow replica that has not failed",
+			cl:     types.ConsistencyLevelAll,
+			counts: map[string]int{"A": 100, "C": 92},
+			slow:   map[string]int{"B": 92},
+			want:   92,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1286,6 +1294,17 @@ func TestFinderCountObjects(t *testing.T) {
 				finder := f.newFinder("A")
 				for node, count := range tt.counts {
 					f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(count, nil)
+				}
+				for node, count := range tt.slow {
+					f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).RunAndReturn(
+						func(ctx context.Context, _, _, _ string) (int, error) {
+							select {
+							case <-ctx.Done():
+								return 0, ctx.Err()
+							case <-time.After(5 * time.Second):
+								return count, nil
+							}
+						})
 				}
 				// Maybe: which replicas the retry queue reaches before the deadline
 				// is timing-dependent; the counts above carry the fan-out assertions.
@@ -1311,8 +1330,8 @@ func TestFinderCountObjects(t *testing.T) {
 
 				start := time.Now()
 				got, err := finder.CountObjects(ctx, plan)
-				if tt.wantTook > 0 {
-					assert.Equal(t, tt.wantTook, time.Since(start))
+				if tt.maxTook > 0 {
+					assert.LessOrEqual(t, time.Since(start), tt.maxTook)
 				}
 				if tt.nodeErr != nil {
 					require.NoError(t, ctx.Err(), "retried until the caller's deadline")

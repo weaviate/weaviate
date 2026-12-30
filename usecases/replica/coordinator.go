@@ -355,7 +355,7 @@ func replicaCannotServe(err error) bool {
 		return false
 	}
 	if errors.Is(err, ErrReplicaBooting) || errors.Is(err, ErrReplicaMaintenance) ||
-		enterrors.IsShardRecovering(err) {
+		errors.Is(err, errNotNeeded) || enterrors.IsShardRecovering(err) {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
@@ -365,6 +365,9 @@ func replicaCannotServe(err error) bool {
 
 // shardRecoveringMsg is ErrShardRecovering's text, all a remote replica's refusal carries of it.
 var shardRecoveringMsg = strings.ToLower(enterrors.ErrShardRecovering.Error())
+
+// errNotNeeded marks the failure of a replica the read can do without, so it is not retried.
+var errNotNeeded = errors.New("enough other replicas answered")
 
 var corruptIndexMsg = strings.ToLower(lsmkv.ErrCorruptIndex.Error())
 
