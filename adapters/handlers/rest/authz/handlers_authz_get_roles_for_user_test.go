@@ -545,28 +545,3 @@ func TestGetRolesForUser_PlaceholderUserReadsNoRoles(t *testing.T) {
 		assert.Empty(t, parsed.Payload)
 	})
 }
-
-// TestGetRolesForUserDeprecated_DisabledOnNamespacesEnabled — the deprecated
-// path is gated off at the top of the handler on namespace-enabled clusters;
-// callers get a 410 before any authz / lookup runs. Pre-NS-disabled clusters
-// keep the existing behavior (covered by other tests in this file).
-func TestGetRolesForUserDeprecated_DisabledOnNamespacesEnabled(t *testing.T) {
-	principal := &models.Principal{
-		Username:  "customer1:alice",
-		Namespace: "customer1",
-		UserType:  models.UserTypeInputDb,
-	}
-	// No authorizer / controller calls — the gate fires first; an unexpected
-	// invocation here would fail the test.
-	h := &authZHandlers{
-		authorizer:        authorization.NewMockAuthorizer(t),
-		controller:        NewMockControllerAndGetUsers(t),
-		namespacesEnabled: true,
-	}
-	res := h.getRolesForUserDeprecated(authz.GetRolesForUserDeprecatedParams{
-		ID:          "bob",
-		HTTPRequest: req,
-	}, principal)
-	_, ok := res.(*authz.GetRolesForUserDeprecatedGone)
-	assert.True(t, ok, "expected 410 Gone, got %T", res)
-}

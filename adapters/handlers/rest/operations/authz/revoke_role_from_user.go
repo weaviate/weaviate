@@ -51,7 +51,7 @@ func NewRevokeRoleFromUser(ctx *middleware.Context, handler RevokeRoleFromUserHa
 
 # Revoke a role from a user
 
-Remove one or more roles from a user.
+Remove one or more roles from a user. <br/><br/>**Note**: Calling this endpoint without `userType` is deprecated and will be removed in a future version. Without `userType`, it revokes the roles from both the `db` and the `oidc` user with this name. Some cluster configurations do not support a request without `userType`.
 */
 type RevokeRoleFromUser struct {
 	Context *middleware.Context

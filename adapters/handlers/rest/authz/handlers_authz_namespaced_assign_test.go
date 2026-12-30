@@ -231,30 +231,6 @@ func TestAssignRoleToUserGlobalCallerTargetNamespace(t *testing.T) {
 	}
 }
 
-func TestAssignRoleToUserNamespacedUserTypeRequired(t *testing.T) {
-	h, _ := nsAssignHandler(t, "customer1")
-	principal := &models.Principal{Username: "customer1:admin", UserType: "db", Namespace: "customer1"}
-	res := h.assignRoleToUser(authz.AssignRoleToUserParams{
-		HTTPRequest: req,
-		ID:          "bob",
-		Body:        authz.AssignRoleToUserBody{Roles: []string{"editor"}},
-	}, principal)
-	_, ok := res.(*authz.AssignRoleToUserBadRequest)
-	require.True(t, ok, "got %T", res)
-}
-
-func TestRevokeRoleFromUserNamespacedUserTypeRequired(t *testing.T) {
-	h, _ := nsAssignHandler(t, "customer1")
-	principal := &models.Principal{Username: "customer1:admin", UserType: "db", Namespace: "customer1"}
-	res := h.revokeRoleFromUser(authz.RevokeRoleFromUserParams{
-		HTTPRequest: req,
-		ID:          "bob",
-		Body:        authz.RevokeRoleFromUserBody{Roles: []string{"editor"}},
-	}, principal)
-	_, ok := res.(*authz.RevokeRoleFromUserBadRequest)
-	require.True(t, ok, "got %T", res)
-}
-
 // TestUserHandlers_NamespacedCallerQualifiedID requires a 400 from every user
 // handler whose user ID, sent by a namespaced caller, holds a ':'. The mocks
 // hold no expectations, so an authorize or controller call fails the case.

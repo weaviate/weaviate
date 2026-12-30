@@ -165,7 +165,7 @@ func (a *Client) AssignRoleToGroup(params *AssignRoleToGroupParams, authInfo run
 /*
 AssignRoleToUser assigns a role to a user
 
-Assign one or more roles to a user. Users can have multiple roles.
+Assign one or more roles to a user. Users can have multiple roles. <br/><br/>**Note**: Calling this endpoint without `userType` is deprecated and will be removed in a future version. Without `userType`, it assigns the roles to both the `db` and the `oidc` user with this name. Some cluster configurations do not support a request without `userType`.
 */
 func (a *Client) AssignRoleToUser(params *AssignRoleToUserParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*AssignRoleToUserOK, error) {
 	// TODO: Validate the params before sending
@@ -780,7 +780,7 @@ func (a *Client) RevokeRoleFromGroup(params *RevokeRoleFromGroupParams, authInfo
 /*
 RevokeRoleFromUser revokes a role from a user
 
-Remove one or more roles from a user.
+Remove one or more roles from a user. <br/><br/>**Note**: Calling this endpoint without `userType` is deprecated and will be removed in a future version. Without `userType`, it revokes the roles from both the `db` and the `oidc` user with this name. Some cluster configurations do not support a request without `userType`.
 */
 func (a *Client) RevokeRoleFromUser(params *RevokeRoleFromUserParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*RevokeRoleFromUserOK, error) {
 	// TODO: Validate the params before sending

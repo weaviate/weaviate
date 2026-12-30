@@ -13,6 +13,7 @@ package authz
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -23,13 +24,16 @@ import (
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/weaviate/weaviate/adapters/handlers/mcp/create"
+	"github.com/weaviate/weaviate/client/authz"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
 
 const (
@@ -112,10 +116,10 @@ type toggleStep struct {
 	verify   func(t *testing.T, mcpURL, key string)
 }
 
-// TestMCPRuntimeConfigToggle verifies that the MCP server's Enabled and
-// WriteAccessEnabled flags can be toggled at runtime via the runtime overrides
-// YAML, without restarting the cluster.
-func TestMCPRuntimeConfigToggle(t *testing.T) {
+// TestRuntimeConfigToggle changes the MCP flags and the flags that refuse role
+// requests without a userType through the runtime overrides YAML, and verifies
+// that each takes effect without a restart.
+func TestRuntimeConfigToggle(t *testing.T) {
 	mainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
@@ -168,6 +172,24 @@ func TestMCPRuntimeConfigToggle(t *testing.T) {
 				status, _, _ := helper.RawMCPRequest(ctx, t, method, mcpURL, key, body, "")
 				return status == wantStatus
 			}, pollTimeout, pollInterval, msg)
+		}
+	}
+
+	expectWithoutUserType := func(lookupsGone, assignmentsRefused bool) func(*testing.T, string, string) {
+		return func(t *testing.T, _, key string) {
+			t.Helper()
+			auth := helper.CreateAuth(key)
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				_, err := helper.Client(t).Authz.GetRolesForUserDeprecated(
+					authz.NewGetRolesForUserDeprecatedParams().WithID(adminUser), auth)
+				var gone *authz.GetRolesForUserDeprecatedGone
+				assert.Equal(c, lookupsGone, errors.As(err, &gone), "lookup answered %v", err)
+
+				_, err = helper.Client(t).Authz.AssignRoleToUser(authz.NewAssignRoleToUserParams().WithID(adminUser).
+					WithBody(authz.AssignRoleToUserBody{Roles: []string{authorization.Viewer}}), auth)
+				var refused *authz.AssignRoleToUserBadRequest
+				assert.Equal(c, assignmentsRefused, errors.As(err, &refused), "assign answered %v", err)
+			}, pollTimeout, pollInterval)
 		}
 	}
 
@@ -226,6 +248,16 @@ func TestMCPRuntimeConfigToggle(t *testing.T) {
 				expectMCPStatus(http.MethodPost, http.StatusOK, "MCP endpoint should serve 200 when re-enabled")(t, mcpURL, key)
 				expectMCPStatus(http.MethodGet, http.StatusMethodNotAllowed, "GET is not in the spec, so it stays 405 while enabled")(t, mcpURL, key)
 			},
+		},
+		{
+			name:     "disable role lookups without a userType, assignments stay on",
+			override: "disable_role_lookups_without_user_type: true\n",
+			verify:   expectWithoutUserType(true, false),
+		},
+		{
+			name:     "disable role assignments without a userType, lookups stay on",
+			override: "disable_role_assignments_without_user_type: true\n",
+			verify:   expectWithoutUserType(false, true),
 		},
 	}
 
