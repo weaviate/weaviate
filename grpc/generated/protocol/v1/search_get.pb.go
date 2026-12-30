@@ -206,6 +206,9 @@ type SearchRequest struct {
 	Generative   *GenerativeSearch  `protobuf:"bytes,60,opt,name=generative,proto3,oneof" json:"generative,omitempty"`
 	Rerank       *Rerank            `protobuf:"bytes,61,opt,name=rerank,proto3,oneof" json:"rerank,omitempty"`
 	Boost        *Boost             `protobuf:"bytes,62,opt,name=boost,proto3,oneof" json:"boost,omitempty"`
+	// HNSW-only parameters for the vector search in this request (near_vector,
+	// near_object, hybrid, near_text and the other near_* searches).
+	Hnsw *HNSWSearch `protobuf:"bytes,70,opt,name=hnsw,proto3,oneof" json:"hnsw,omitempty"`
 	// per-request vector index params, requires a near* or hybrid search
 	VectorIndexParams *VectorIndexParams `protobuf:"bytes,63,opt,name=vector_index_params,json=vectorIndexParams,proto3,oneof" json:"vector_index_params,omitempty"`
 	// per-target overrides of vector_index_params
@@ -431,6 +434,12 @@ func (x *SearchRequest) GetBoost() *Boost {
 	return nil
 }
 
+func (x *SearchRequest) GetHnsw() *HNSWSearch {
+	if x != nil {
+		return x.Hnsw
+  }
+  return nil
+}
 func (x *SearchRequest) GetVectorIndexParams() *VectorIndexParams {
 	if x != nil {
 		return x.VectorIndexParams

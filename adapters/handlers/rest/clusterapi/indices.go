@@ -641,7 +641,8 @@ func (i *indices) postSearchObjects() http.Handler {
 			return
 		}
 
-		vector, targetVector, certainty, limit, filters, keywordRanking, sort, cursor, groupBy, additional, targetCombination, props, vectorIndexParams, err := shared.IndicesPayloads.SearchParams.
+		vector, targetVector, certainty, limit, filters, keywordRanking, sort, cursor, groupBy, additional, targetCombination, props, hnswEf,vectorIndexParams,  err := shared.IndicesPayloads.SearchParams.
+	
 			Unmarshal(reqPayload)
 		if err != nil {
 			http.Error(w, "unmarshal search params from json: "+err.Error(),
@@ -655,12 +656,20 @@ func (i *indices) postSearchObjects() http.Handler {
 			"ef":     vectorIndexParams.EFOrZero(),
 		}).Debug("searching ...")
 
+		override := &searchparams.HNSW{EF: hnswEf}
+		if err := override.Validate(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		ctx := searchparams.WithHNSWSearch(r.Context(), override)
+	
+		
 		schemaVersion, err := extractSchemaVersionFromUrlQuery(r.URL.Query())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		results, dists, queryProfiles, err := i.shards.Search(r.Context(), index, shard,
+		results, dists, queryProfiles, err := i.shards.Search(ctx, index, shard,
 			vector, targetVector, certainty, limit, filters, keywordRanking, sort, cursor, groupBy, additional, targetCombination, props, vectorIndexParams, schemaVersion)
 		if err != nil && errors.As(err, &enterrors.ErrUnprocessable{}) {
 			http.Error(w, err.Error(), http.StatusUnprocessableEntity)

@@ -137,6 +137,7 @@ func (a *Aggregator) GetPropertyLengthTracker() *inverted.JsonShardMetaData {
 }
 
 func (a *Aggregator) Do(ctx context.Context) (*aggregation.Result, error) {
+	ctx = searchparams.WithHNSWSearch(ctx, a.params.HNSW)
 	if a.params.GroupBy != nil {
 		return newGroupedAggregator(a).Do(ctx)
 	}

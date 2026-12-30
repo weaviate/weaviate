@@ -771,6 +771,9 @@ func (s *Shard) ObjectVectorSearch(ctx context.Context, searchVectors []models.V
 			}
 			defer release()
 
+			if _, hasEF := searchparams.HNSWSearchEF(ctx); hasEF && !common.HonorsSearchEF(vidx.Type()) {
+				return enterrors.NewErrUnprocessable(common.UnsupportedSearchEF(targetVector, vidx.Type()))
+			}
 			targetParams := vectorIndexParams.ForTarget(targetVector)
 
 			if limit < 0 {
