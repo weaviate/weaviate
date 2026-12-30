@@ -33,9 +33,10 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
 
+// TestRbacWithOIDC runs with and without a certificate. The certificate only
+// changes how Weaviate reaches the issuer, so each user setup runs with one of
+// the two.
 func TestRbacWithOIDC(t *testing.T) {
-	customKey := "custom-key"
-	customUser := "custom-user"
 	tests := []struct {
 		name          string
 		image         *docker.Compose
@@ -43,49 +44,23 @@ func TestRbacWithOIDC(t *testing.T) {
 		onlyOIDC      bool
 	}{
 		{
-			name: "RBAC with OIDC",
+			name: "RBAC with OIDC with certificate",
 			image: docker.New().
-				WithWeaviate().WithMockOIDC().WithRBAC().WithRbacRoots("admin-user"),
-			nameCollision: false,
-			onlyOIDC:      true,
+				WithWeaviate().WithMockOIDCWithCertificate().WithRBAC().WithRbacRoots("admin-user"),
+			onlyOIDC: true,
 		},
 		{
 			name: "RBAC with OIDC and API key",
 			image: docker.New().
 				WithWeaviate().WithMockOIDC().WithRBAC().WithRbacRoots("admin-user").
 				WithApiKey().WithUserApiKey("other", "random-key"),
-			nameCollision: false,
-		},
-		{
-			name: "RBAC with OIDC and API key overlapping user names",
-			image: docker.New().
-				WithWeaviate().WithMockOIDC().
-				WithRBAC().WithRbacRoots("admin-user").
-				WithApiKey().WithUserApiKey("other", "random-key").
-				WithApiKey().WithUserApiKey("custom-user", customKey),
-			nameCollision: true,
-		},
-		{
-			name: "RBAC with OIDC with certificate",
-			image: docker.New().
-				WithWeaviate().WithMockOIDCWithCertificate().WithRBAC().WithRbacRoots("admin-user"),
-			nameCollision: false,
-			onlyOIDC:      true,
-		},
-		{
-			name: "RBAC with OIDC with certificate and API key",
-			image: docker.New().
-				WithWeaviate().WithMockOIDCWithCertificate().WithRBAC().WithRbacRoots("admin-user").
-				WithApiKey().WithUserApiKey("other", "random-key"),
-			nameCollision: false,
 		},
 		{
 			name: "RBAC with OIDC with certificate and API key overlapping user names",
 			image: docker.New().
 				WithWeaviate().WithMockOIDCWithCertificate().
 				WithRBAC().WithRbacRoots("admin-user").
-				WithApiKey().WithUserApiKey("other", "random-key").
-				WithApiKey().WithUserApiKey("custom-user", customKey),
+				WithApiKey().WithUserApiKey("other", "random-key").WithUserApiKey("custom-user", "custom-key"),
 			nameCollision: true,
 		},
 	}
@@ -107,270 +82,237 @@ func TestRbacWithOIDC(t *testing.T) {
 			tokenAdmin, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
 			tokenCustom, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
 
-			// prepare roles to assign later
-			all := "*"
-			readSchemaAction := authorization.ReadCollections
-			createSchemaAction := authorization.CreateCollections
-			createSchemaRoleName := "createSchema"
-			createSchemaRole := &models.Role{
-				Name: &createSchemaRoleName,
-				Permissions: []*models.Permission{
-					{Action: &readSchemaAction, Collections: &models.PermissionCollections{Collection: &all}},
-					{Action: &createSchemaAction, Collections: &models.PermissionCollections{Collection: &all}},
-				},
-			}
-			helper.DeleteRole(t, tokenAdmin, createSchemaRoleName)
-			helper.CreateRole(t, tokenAdmin, createSchemaRole)
-			defer helper.DeleteRole(t, tokenAdmin, createSchemaRoleName)
-
-			// custom-user does not have any roles/permissions
-			err = createClass(t, &models.Class{Class: "testingOidc"}, helper.CreateAuth(tokenCustom))
-			require.Error(t, err)
-			var forbidden *clschema.SchemaObjectsCreateForbidden
-			require.True(t, errors.As(err, &forbidden))
-
-			// assigning to OIDC user
-			helper.AssignRoleToUserOIDC(t, tokenAdmin, createSchemaRoleName, customUser)
-			err = createClass(t, &models.Class{Class: "testingOidc"}, helper.CreateAuth(tokenCustom))
-			require.NoError(t, err)
-
-			// only OIDC user has role assigned
-			rolesOIDC := helper.GetRolesForUserOIDC(t, customUser, tokenAdmin)
-			require.Len(t, rolesOIDC, 1)
-
-			if test.onlyOIDC || !test.nameCollision {
-				// validation check for existence will fail
-				_, err := helper.Client(t).Authz.GetRolesForUser(authz.NewGetRolesForUserParams().WithID(customUser).WithUserType(string(models.UserTypeInputDb)), helper.CreateAuth(tokenAdmin))
-				require.Error(t, err)
-				var notFound *authz.GetRolesForUserNotFound
-				require.True(t, errors.As(err, &notFound))
-			} else {
-				rolesDB := helper.GetRolesForUser(t, customUser, tokenAdmin, true)
-				require.Len(t, rolesDB, 0)
-			}
-
-			usersOidc := helper.GetUserForRolesBoth(t, createSchemaRoleName, tokenAdmin)
-			require.Len(t, usersOidc, 1)
-			if test.onlyOIDC || !test.nameCollision {
-				_, err := helper.Client(t).Authz.GetRolesForUser(authz.NewGetRolesForUserParams().WithID(customUser).WithUserType(string(models.UserTypeInputDb)), helper.CreateAuth(tokenAdmin))
-				require.Error(t, err)
-				var notFound *authz.GetRolesForUserNotFound
-				require.True(t, errors.As(err, &notFound))
-			} else {
-				usersDB := helper.GetUserForRoles(t, createSchemaRoleName, tokenAdmin)
-				require.Len(t, usersDB, 0)
-			}
-
-			// assign role to non-existing user => no error (if OIDC is enabled)
-			helper.AssignRoleToUserOIDC(t, tokenAdmin, createSchemaRoleName, "i-dont-exist")
-
-			// only oidc root user, as api-keys are either not enabled or do not have a root user
-			users := helper.GetUserForRolesBoth(t, "root", tokenAdmin)
-			for _, user := range users {
-				require.Equal(t, *user.UserType, models.UserTypeOutputOidc)
-			}
-
-			if test.nameCollision {
-				// api key user does NOT have the rights, even though it has the same name
-				err = createClass(t, &models.Class{Class: "testingApiKey"}, helper.CreateAuth(customKey))
-				require.Error(t, err)
-				var forbidden *clschema.SchemaObjectsCreateForbidden
-				require.True(t, errors.As(err, &forbidden))
-
-				helper.AssignRoleToUser(t, tokenAdmin, createSchemaRoleName, "custom-user")
-				err = createClass(t, &models.Class{Class: "testingApiKey"}, helper.CreateAuth(customKey))
-				require.NoError(t, err)
-			}
-
+			t.Run("users", func(t *testing.T) {
+				testOIDCUsers(t, tokenAdmin, tokenCustom, test.nameCollision, test.onlyOIDC)
+			})
 			if test.onlyOIDC {
-				// cannot assign/revoke to/from db users
-				resp, err := helper.Client(t).Authz.AssignRoleToUser(
-					authz.NewAssignRoleToUserParams().WithID("random-user").WithBody(authz.AssignRoleToUserBody{Roles: []string{createSchemaRoleName}, UserType: models.UserTypeInputDb}),
-					helper.CreateAuth(tokenAdmin),
-				)
-				require.Nil(t, resp)
-				require.Error(t, err)
-
-				resp2, err := helper.Client(t).Authz.RevokeRoleFromUser(
-					authz.NewRevokeRoleFromUserParams().WithID("random-user").WithBody(authz.RevokeRoleFromUserBody{Roles: []string{createSchemaRoleName}, UserType: models.UserTypeInputDb}),
-					helper.CreateAuth(tokenAdmin),
-				)
-				require.Nil(t, resp2)
-				require.Error(t, err)
-
-				// no validation for deprecated path when OIDC is enabled:
-				_, err = helper.Client(t).Authz.AssignRoleToUser(
-					authz.NewAssignRoleToUserParams().WithID("random-user").WithBody(authz.AssignRoleToUserBody{Roles: []string{createSchemaRoleName}}),
-					helper.CreateAuth(tokenAdmin),
-				)
-				require.NoError(t, err)
-
-				_, err = helper.Client(t).Authz.RevokeRoleFromUser(
-					authz.NewRevokeRoleFromUserParams().WithID("random-user").WithBody(authz.RevokeRoleFromUserBody{Roles: []string{createSchemaRoleName}}),
-					helper.CreateAuth(tokenAdmin),
-				)
-				require.NoError(t, err)
+				t.Run("groups", func(t *testing.T) { testOIDCGroups(t, tokenAdmin, tokenCustom) })
+			}
+			if test.nameCollision {
+				t.Run("deprecated endpoints", func(t *testing.T) { testDeprecatedEndpoints(t, tokenAdmin) })
 			}
 		})
 	}
 }
 
-func TestRbacWithOIDCGroups(t *testing.T) {
-	ctx := context.Background()
-	tests := []struct {
-		name  string
-		image *docker.Compose
-	}{
-		{
-			name:  "without certificate",
-			image: docker.New().WithWeaviate().WithMockOIDC().WithRBAC().WithRbacRoots("admin-user"),
-		},
-		{
-			name:  "with certificate",
-			image: docker.New().WithWeaviate().WithMockOIDCWithCertificate().WithRBAC().WithRbacRoots("admin-user"),
+func testOIDCUsers(t *testing.T, tokenAdmin, tokenCustom string, nameCollision, onlyOIDC bool) {
+	customUser := "custom-user"
+
+	// prepare roles to assign later
+	all := "*"
+	readSchemaAction := authorization.ReadCollections
+	createSchemaAction := authorization.CreateCollections
+	createSchemaRoleName := "createSchema"
+	createSchemaRole := &models.Role{
+		Name: &createSchemaRoleName,
+		Permissions: []*models.Permission{
+			{Action: &readSchemaAction, Collections: &models.PermissionCollections{Collection: &all}},
+			{Action: &createSchemaAction, Collections: &models.PermissionCollections{Collection: &all}},
 		},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			compose, err := test.image.Start(ctx)
-			require.NoError(t, err)
-			defer func() {
-				require.NoError(t, compose.Terminate(ctx))
-			}()
-			helper.SetupClient(compose.GetWeaviate().URI())
-			defer helper.ResetClient()
+	helper.DeleteRole(t, tokenAdmin, createSchemaRoleName)
+	helper.CreateRole(t, tokenAdmin, createSchemaRole)
+	defer helper.DeleteRole(t, tokenAdmin, createSchemaRoleName)
 
-			// the oidc mock server returns first the token for the admin user and then for the custom-user. See its
-			// description for details
-			tokenAdmin, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
-			tokenCustom, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
+	// custom-user does not have any roles/permissions
+	err := createClass(t, &models.Class{Class: "testingOidc"}, helper.CreateAuth(tokenCustom))
+	require.Error(t, err)
+	var forbidden *clschema.SchemaObjectsCreateForbidden
+	require.True(t, errors.As(err, &forbidden))
 
-			// prepare roles to assign later
-			className := strings.Replace(t.Name(), "/", "", 1) + "Class"
-			readSchemaAction := authorization.ReadCollections
-			createSchemaAction := authorization.CreateCollections
-			createSchemaRoleName := "createSchema"
-			createSchemaRole := &models.Role{
-				Name: &createSchemaRoleName,
-				Permissions: []*models.Permission{
-					{Action: &readSchemaAction, Collections: &models.PermissionCollections{Collection: &className}},
-					{Action: &createSchemaAction, Collections: &models.PermissionCollections{Collection: &className}},
-				},
-			}
-			helper.DeleteRole(t, tokenAdmin, createSchemaRoleName)
-			helper.CreateRole(t, tokenAdmin, createSchemaRole)
-			defer helper.DeleteRole(t, tokenAdmin, createSchemaRoleName)
-			helper.DeleteClassWithAuthz(t, className, helper.CreateAuth(tokenAdmin))
+	// assigning to OIDC user
+	helper.AssignRoleToUserOIDC(t, tokenAdmin, createSchemaRoleName, customUser)
+	err = createClass(t, &models.Class{Class: "testingOidc"}, helper.CreateAuth(tokenCustom))
+	require.NoError(t, err)
 
-			roles := helper.GetRolesForGroup(t, tokenAdmin, "custom-group", false)
-			require.Len(t, roles, 0)
+	// only OIDC user has role assigned
+	rolesOIDC := helper.GetRolesForUserOIDC(t, customUser, tokenAdmin)
+	require.Len(t, rolesOIDC, 1)
 
-			// custom-user does not have any roles/permissions
-			err = createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenCustom))
-			require.Error(t, err)
-			var forbidden *clschema.SchemaObjectsCreateForbidden
-			require.True(t, errors.As(err, &forbidden))
-
-			ownInfo := helper.GetInfoForOwnUser(t, tokenCustom)
-			require.Contains(t, ownInfo.Groups, "custom-group")
-			require.Len(t, ownInfo.Roles, 0)
-
-			// assigning role to group and now user has permission
-			helper.AssignRoleToGroup(t, tokenAdmin, createSchemaRoleName, "custom-group")
-			err = createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenCustom))
-			require.NoError(t, err)
-
-			ownInfo = helper.GetInfoForOwnUser(t, tokenCustom)
-			require.Contains(t, ownInfo.Groups, "custom-group")
-			require.Len(t, ownInfo.Roles, 1)
-			require.Equal(t, *ownInfo.Roles[0].Name, createSchemaRoleName)
-
-			rolesWithRoles := helper.GetRolesForGroup(t, tokenAdmin, "custom-group", true)
-			require.Len(t, rolesWithRoles, 1)
-			require.Equal(t, *rolesWithRoles[0].Name, createSchemaRoleName)
-			require.Len(t, rolesWithRoles[0].Permissions, 2)
-
-			// getGroupsForRole filters through the groups domain and exposes the
-			// caller's own groups. Root bypasses authorization, so exercise the
-			// non-root filter path with the OIDC custom user.
-			t.Run("getGroupsForRole visibility", func(t *testing.T) {
-				otherGroup := "other-oidc-group"
-				helper.AssignRoleToGroup(t, tokenAdmin, createSchemaRoleName, otherGroup)
-				defer helper.RevokeRoleFromGroup(t, tokenAdmin, createSchemaRoleName, otherGroup)
-
-				// root sees every group assigned to the role
-				adminGroups := helper.GetGroupsForRole(t, tokenAdmin, createSchemaRoleName)
-				require.ElementsMatch(t, []string{"custom-group", otherGroup}, adminGroups)
-
-				// roles + groups read, but nothing on the users domain
-				viewerRoleName := "groupAndRoleViewer"
-				allResources := "*"
-				viewerRole := &models.Role{
-					Name: &viewerRoleName,
-					Permissions: []*models.Permission{
-						{Action: &authorization.ReadRoles, Roles: &models.PermissionRoles{Role: &allResources}},
-						{Action: &authorization.ReadGroups, Groups: &models.PermissionGroups{Group: &allResources, GroupType: models.GroupTypeOidc}},
-					},
-				}
-				helper.DeleteRole(t, tokenAdmin, viewerRoleName)
-				helper.CreateRole(t, tokenAdmin, viewerRole)
-				defer helper.DeleteRole(t, tokenAdmin, viewerRoleName)
-				helper.AssignRoleToGroup(t, tokenAdmin, viewerRoleName, "custom-group")
-				defer helper.RevokeRoleFromGroup(t, tokenAdmin, viewerRoleName, "custom-group")
-
-				// custom-group via the own-group bypass, other-oidc-group via the
-				// groups-domain filter; neither would appear under the users domain
-				customGroups := helper.GetGroupsForRole(t, tokenCustom, createSchemaRoleName)
-				require.ElementsMatch(t, []string{"custom-group", otherGroup}, customGroups)
-			})
-
-			// delete class to test again after revocation
-			helper.DeleteClassWithAuthz(t, className, helper.CreateAuth(tokenAdmin))
-			helper.RevokeRoleFromGroup(t, tokenAdmin, createSchemaRoleName, "custom-group")
-			err = createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenCustom))
-			require.Error(t, err)
-		})
+	if !nameCollision {
+		// validation check for existence will fail
+		_, err := helper.Client(t).Authz.GetRolesForUser(authz.NewGetRolesForUserParams().WithID(customUser).WithUserType(string(models.UserTypeInputDb)), helper.CreateAuth(tokenAdmin))
+		require.Error(t, err)
+		var notFound *authz.GetRolesForUserNotFound
+		require.True(t, errors.As(err, &notFound))
+	} else {
+		rolesDB := helper.GetRolesForUser(t, customUser, tokenAdmin, true)
+		require.Len(t, rolesDB, 0)
 	}
+
+	usersOidc := helper.GetUserForRolesBoth(t, createSchemaRoleName, tokenAdmin)
+	require.Len(t, usersOidc, 1)
+	if !nameCollision {
+		_, err := helper.Client(t).Authz.GetRolesForUser(authz.NewGetRolesForUserParams().WithID(customUser).WithUserType(string(models.UserTypeInputDb)), helper.CreateAuth(tokenAdmin))
+		require.Error(t, err)
+		var notFound *authz.GetRolesForUserNotFound
+		require.True(t, errors.As(err, &notFound))
+	} else {
+		usersDB := helper.GetUserForRoles(t, createSchemaRoleName, tokenAdmin)
+		require.Len(t, usersDB, 0)
+	}
+
+	// assign role to non-existing user => no error (if OIDC is enabled)
+	helper.AssignRoleToUserOIDC(t, tokenAdmin, createSchemaRoleName, "i-dont-exist")
+
+	// only oidc root user, as api-keys are either not enabled or do not have a root user
+	users := helper.GetUserForRolesBoth(t, "root", tokenAdmin)
+	for _, user := range users {
+		require.Equal(t, *user.UserType, models.UserTypeOutputOidc)
+	}
+
+	if nameCollision {
+		// api key user does NOT have the rights, even though it has the same name
+		err = createClass(t, &models.Class{Class: "testingApiKey"}, helper.CreateAuth("custom-key"))
+		require.Error(t, err)
+		var forbidden *clschema.SchemaObjectsCreateForbidden
+		require.True(t, errors.As(err, &forbidden))
+
+		helper.AssignRoleToUser(t, tokenAdmin, createSchemaRoleName, "custom-user")
+		err = createClass(t, &models.Class{Class: "testingApiKey"}, helper.CreateAuth("custom-key"))
+		require.NoError(t, err)
+	}
+
+	if onlyOIDC {
+		// cannot assign/revoke to/from db users
+		resp, err := helper.Client(t).Authz.AssignRoleToUser(
+			authz.NewAssignRoleToUserParams().WithID("random-user").WithBody(authz.AssignRoleToUserBody{Roles: []string{createSchemaRoleName}, UserType: models.UserTypeInputDb}),
+			helper.CreateAuth(tokenAdmin),
+		)
+		require.Nil(t, resp)
+		require.Error(t, err)
+
+		resp2, err := helper.Client(t).Authz.RevokeRoleFromUser(
+			authz.NewRevokeRoleFromUserParams().WithID("random-user").WithBody(authz.RevokeRoleFromUserBody{Roles: []string{createSchemaRoleName}, UserType: models.UserTypeInputDb}),
+			helper.CreateAuth(tokenAdmin),
+		)
+		require.Nil(t, resp2)
+		require.Error(t, err)
+
+		// no validation for deprecated path when OIDC is enabled:
+		_, err = helper.Client(t).Authz.AssignRoleToUser(
+			authz.NewAssignRoleToUserParams().WithID("random-user").WithBody(authz.AssignRoleToUserBody{Roles: []string{createSchemaRoleName}}),
+			helper.CreateAuth(tokenAdmin),
+		)
+		require.NoError(t, err)
+
+		_, err = helper.Client(t).Authz.RevokeRoleFromUser(
+			authz.NewRevokeRoleFromUserParams().WithID("random-user").WithBody(authz.RevokeRoleFromUserBody{Roles: []string{createSchemaRoleName}}),
+			helper.CreateAuth(tokenAdmin),
+		)
+		require.NoError(t, err)
+	}
+}
+
+func testOIDCGroups(t *testing.T, tokenAdmin, tokenCustom string) {
+	// prepare roles to assign later
+	className := "OidcGroupsClass"
+	readSchemaAction := authorization.ReadCollections
+	createSchemaAction := authorization.CreateCollections
+	createSchemaRoleName := "createSchema"
+	createSchemaRole := &models.Role{
+		Name: &createSchemaRoleName,
+		Permissions: []*models.Permission{
+			{Action: &readSchemaAction, Collections: &models.PermissionCollections{Collection: &className}},
+			{Action: &createSchemaAction, Collections: &models.PermissionCollections{Collection: &className}},
+		},
+	}
+	helper.DeleteRole(t, tokenAdmin, createSchemaRoleName)
+	helper.CreateRole(t, tokenAdmin, createSchemaRole)
+	defer helper.DeleteRole(t, tokenAdmin, createSchemaRoleName)
+	helper.DeleteClassWithAuthz(t, className, helper.CreateAuth(tokenAdmin))
+
+	roles := helper.GetRolesForGroup(t, tokenAdmin, "custom-group", false)
+	require.Len(t, roles, 0)
+
+	// custom-user does not have any roles/permissions
+	err := createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenCustom))
+	require.Error(t, err)
+	var forbidden *clschema.SchemaObjectsCreateForbidden
+	require.True(t, errors.As(err, &forbidden))
+
+	ownInfo := helper.GetInfoForOwnUser(t, tokenCustom)
+	require.Contains(t, ownInfo.Groups, "custom-group")
+	require.Len(t, ownInfo.Roles, 0)
+
+	// assigning role to group and now user has permission
+	helper.AssignRoleToGroup(t, tokenAdmin, createSchemaRoleName, "custom-group")
+	err = createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenCustom))
+	require.NoError(t, err)
+
+	ownInfo = helper.GetInfoForOwnUser(t, tokenCustom)
+	require.Contains(t, ownInfo.Groups, "custom-group")
+	require.Len(t, ownInfo.Roles, 1)
+	require.Equal(t, *ownInfo.Roles[0].Name, createSchemaRoleName)
+
+	rolesWithRoles := helper.GetRolesForGroup(t, tokenAdmin, "custom-group", true)
+	require.Len(t, rolesWithRoles, 1)
+	require.Equal(t, *rolesWithRoles[0].Name, createSchemaRoleName)
+	require.Len(t, rolesWithRoles[0].Permissions, 2)
+
+	// getGroupsForRole filters through the groups domain and exposes the
+	// caller's own groups. Root bypasses authorization, so exercise the
+	// non-root filter path with the OIDC custom user.
+	t.Run("getGroupsForRole visibility", func(t *testing.T) {
+		otherGroup := "other-oidc-group"
+		helper.AssignRoleToGroup(t, tokenAdmin, createSchemaRoleName, otherGroup)
+		defer helper.RevokeRoleFromGroup(t, tokenAdmin, createSchemaRoleName, otherGroup)
+
+		// root sees every group assigned to the role
+		adminGroups := helper.GetGroupsForRole(t, tokenAdmin, createSchemaRoleName)
+		require.ElementsMatch(t, []string{"custom-group", otherGroup}, adminGroups)
+
+		// roles + groups read, but nothing on the users domain
+		viewerRoleName := "groupAndRoleViewer"
+		allResources := "*"
+		viewerRole := &models.Role{
+			Name: &viewerRoleName,
+			Permissions: []*models.Permission{
+				{Action: &authorization.ReadRoles, Roles: &models.PermissionRoles{Role: &allResources}},
+				{Action: &authorization.ReadGroups, Groups: &models.PermissionGroups{Group: &allResources, GroupType: models.GroupTypeOidc}},
+			},
+		}
+		helper.DeleteRole(t, tokenAdmin, viewerRoleName)
+		helper.CreateRole(t, tokenAdmin, viewerRole)
+		defer helper.DeleteRole(t, tokenAdmin, viewerRoleName)
+		helper.AssignRoleToGroup(t, tokenAdmin, viewerRoleName, "custom-group")
+		defer helper.RevokeRoleFromGroup(t, tokenAdmin, viewerRoleName, "custom-group")
+
+		// custom-group via the own-group bypass, other-oidc-group via the
+		// groups-domain filter; neither would appear under the users domain
+		customGroups := helper.GetGroupsForRole(t, tokenCustom, createSchemaRoleName)
+		require.ElementsMatch(t, []string{"custom-group", otherGroup}, customGroups)
+	})
+
+	// delete class to test again after revocation
+	helper.DeleteClassWithAuthz(t, className, helper.CreateAuth(tokenAdmin))
+	helper.RevokeRoleFromGroup(t, tokenAdmin, createSchemaRoleName, "custom-group")
+	err = createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenCustom))
+	require.Error(t, err)
 }
 
 func TestRbacWithOIDCRootGroups(t *testing.T) {
 	ctx := context.Background()
-	tests := []struct {
-		name  string
-		image *docker.Compose
-	}{
-		{
-			name:  "without certificate",
-			image: docker.New().WithWeaviate().WithMockOIDC().WithRBAC().WithRbacRoots("admin-user"),
-		},
-		{
-			name:  "with certificate",
-			image: docker.New().WithWeaviate().WithMockOIDCWithCertificate().WithRBAC().WithRbacRoots("admin-user"),
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			compose, err := test.image.WithRbacRootGroups("custom-group").Start(ctx)
-			require.NoError(t, err)
-			defer func() {
-				require.NoError(t, compose.Terminate(ctx))
-			}()
-			helper.SetupClient(compose.GetWeaviate().URI())
-			defer helper.ResetClient()
+	compose, err := docker.New().WithWeaviate().WithMockOIDC().WithRBAC().WithRbacRoots("admin-user").
+		WithRbacRootGroups("custom-group").Start(ctx)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, compose.Terminate(ctx))
+	}()
+	helper.SetupClient(compose.GetWeaviate().URI())
+	defer helper.ResetClient()
 
-			// the oidc mock server returns first the token for the admin user and then for the custom-user. See its
-			// description for details
-			tokenAdmin, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
-			tokenCustom, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
+	// the oidc mock server returns first the token for the admin user and then for the custom-user. See its
+	// description for details
+	tokenAdmin, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
+	tokenCustom, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
 
-			className := strings.Replace(t.Name(), "/", "", 1) + "Class"
-			helper.DeleteClassWithAuthz(t, className, helper.CreateAuth(tokenAdmin))
+	className := strings.Replace(t.Name(), "/", "", 1) + "Class"
+	helper.DeleteClassWithAuthz(t, className, helper.CreateAuth(tokenAdmin))
 
-			// custom user can create collection without any extra roles, because of membership in root group
-			err = createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenCustom))
-			require.NoError(t, err)
-		})
-	}
+	// custom user can create collection without any extra roles, because of membership in root group
+	err = createClass(t, &models.Class{Class: className}, helper.CreateAuth(tokenCustom))
+	require.NoError(t, err)
 }
 
 func TestRbacWithOIDCViewerGroups(t *testing.T) {
@@ -449,66 +391,39 @@ func TestRbacWithOIDCManual(t *testing.T) {
 
 func TestOidcRootAndDynamicUsers(t *testing.T) {
 	ctx := context.Background()
-	tests := []struct {
-		name  string
-		image *docker.Compose
-	}{
-		{
-			name:  "without certificate",
-			image: docker.New().WithWeaviate().WithMockOIDC().WithDbUsers(),
-		},
-		{
-			name:  "with certificate",
-			image: docker.New().WithWeaviate().WithMockOIDCWithCertificate().WithDbUsers(),
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			compose, err := test.image.Start(ctx)
-			require.NoError(t, err)
-			defer func() {
-				require.NoError(t, compose.Terminate(ctx))
-			}()
+	compose, err := docker.New().WithWeaviate().WithMockOIDC().WithDbUsers().Start(ctx)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, compose.Terminate(ctx))
+	}()
 
-			helper.SetupClient(compose.GetWeaviate().URI())
-			defer helper.ResetClient()
+	helper.SetupClient(compose.GetWeaviate().URI())
+	defer helper.ResetClient()
 
-			// the oidc mock server returns first the token for the admin user and then for the custom-user. See its
-			// description for details
-			tokenAdmin, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
+	// the oidc mock server returns first the token for the admin user and then for the custom-user. See its
+	// description for details
+	tokenAdmin, _ := docker.GetTokensFromMockOIDCWithHelper(t, compose.GetMockOIDCHelper().URI())
 
-			helper.DeleteUser(t, "dynamic1", tokenAdmin)
-			apiKey := helper.CreateUser(t, "dynamic1", tokenAdmin)
+	helper.DeleteUser(t, "dynamic1", tokenAdmin)
+	apiKey := helper.CreateUser(t, "dynamic1", tokenAdmin)
 
-			info := helper.GetInfoForOwnUser(t, apiKey)
-			require.Equal(t, *info.Username, "dynamic1")
-		})
-	}
+	info := helper.GetInfoForOwnUser(t, apiKey)
+	require.Equal(t, *info.Username, "dynamic1")
 }
 
+// TestOidcWrongCertificate covers only the failing start: the tests above start
+// Weaviate with the right certificate.
 func TestOidcWrongCertificate(t *testing.T) {
 	ctx := context.Background()
-	t.Run("wrong certificates", func(t *testing.T) {
-		// MockOIDC server has been created with it's own certifcates but we pass here some other certifcate, this situation should
-		// lead to Weaviate not being able to connect OIDC server thus not being able to start
-		wrongCertificate, _, err := docker.GenerateCertificateAndKey(docker.MockOIDC)
-		require.NoError(t, err)
-		compose, err := docker.New().
-			WithWeaviate().WithDbUsers().
-			WithMockOIDCWithCertificate().
-			// pass some other certificate which is not used by MockOIDC
-			WithWeaviateEnv("AUTHENTICATION_OIDC_CERTIFICATE", wrongCertificate).
-			Start(ctx)
-		// Weaviate should not start in this configuration
-		require.Error(t, err)
-		require.NoError(t, compose.Terminate(ctx))
-	})
-	t.Run("proper certificates", func(t *testing.T) {
-		compose, err := docker.New().
-			WithWeaviate().WithDbUsers().
-			WithMockOIDCWithCertificate().
-			Start(ctx)
-		require.NoError(t, err)
-		require.NoError(t, compose.Terminate(ctx))
-	})
+	wrongCertificate, _, err := docker.GenerateCertificateAndKey(docker.MockOIDC)
+	require.NoError(t, err)
+	compose, err := docker.New().
+		WithWeaviate().WithDbUsers().
+		WithMockOIDCWithCertificate().
+		// pass some other certificate which is not used by MockOIDC
+		WithWeaviateEnv("AUTHENTICATION_OIDC_CERTIFICATE", wrongCertificate).
+		Start(ctx)
+	// Weaviate cannot verify the issuer, so it should not start
+	require.Error(t, err)
+	require.NoError(t, compose.Terminate(ctx))
 }

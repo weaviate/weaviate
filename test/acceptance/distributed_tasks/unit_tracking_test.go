@@ -35,56 +35,11 @@ import (
 const shardNoopNamespace = "shard-noop"
 
 // ---------------------------------------------------------------------------
-// Single-node tests (synthetic units)
+// Synthetic unit tests (lifecycle)
 // ---------------------------------------------------------------------------
 
-func TestUnitTaskLifecycle_Success(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	restURI, debugURI, cleanup := startDTMCluster(ctx, t)
-	defer cleanup()
-
-	taskID := "unit-success-test"
-	addTaskJSON(t, debugURI, addTaskRequest{
-		ID:    taskID,
-		Units: []string{"su-1", "su-2", "su-3"},
-	})
-	awaitTaskStatus(t, restURI, taskID, "FINISHED")
-
-	task := findTask(t, restURI, taskID)
-	assert.Equal(t, "FINISHED", task.Status)
-	assert.Equal(t, int64(3), completedUnits(task))
-}
-
-func TestUnitTaskLifecycle_Failure(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	restURI, debugURI, cleanup := startDTMCluster(ctx, t)
-	defer cleanup()
-
-	taskID := "unit-failure-test"
-	addTaskJSON(t, debugURI, addTaskRequest{
-		ID:       taskID,
-		Units:    []string{"su-1", "su-2", "su-3"},
-		FailUnit: "su-2",
-	})
-	awaitTaskStatus(t, restURI, taskID, "FAILED")
-
-	task := findTask(t, restURI, taskID)
-	assert.Equal(t, "FAILED", task.Status)
-	assert.Contains(t, task.Error, "dummy failure")
-	require.NotNil(t, task.UnitSummary)
-	assert.Equal(t, int64(1), task.UnitSummary.Counts["FAILED"])
-}
-
 func TestTask_NoUnits_Rejected(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	_, debugURI, cleanup := startDTMCluster(ctx, t)
-	defer cleanup()
+	debugURI := cluster.Get(t).GetWeaviate().DebugURI()
 
 	// Tasks must have at least one unit; zero-unit (legacy) tasks are rejected.
 	body, err := json.Marshal(addTaskRequest{ID: "no-units"})
@@ -104,15 +59,14 @@ func TestTask_NoUnits_Rejected(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 3-node synthetic unit tests (finalization)
+// Synthetic unit tests (finalization)
 // ---------------------------------------------------------------------------
 
 func TestUnitTask_PerShardFinalize(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	compose, cleanup := start3NodeDTMCluster(ctx, t)
-	defer cleanup()
+	compose := cluster.Get(t)
 
 	tests := []struct {
 		name           string
@@ -164,55 +118,17 @@ func TestUnitTask_PerShardFinalize(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Standalone real-collection tests (fast feedback)
-// ---------------------------------------------------------------------------
-
-func TestRealCollection_RF1(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	compose, cleanup := start3NodeDTMCluster(ctx, t)
-	defer cleanup()
-
-	runStandardCollectionTest(t, ctx, compose, collectionTestCase{
-		name:          "RF1_Shards3",
-		className:     "DTMTestRF1",
-		shardCount:    3,
-		rf:            1,
-		expectedUnits: 3,
-		taskID:        "real-collection-rf1",
-	})
-}
-
-func TestMultiTenant_RF1(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	compose, cleanup := start3NodeDTMCluster(ctx, t)
-	defer cleanup()
-
-	runStandardMTTest(t, ctx, compose, mtTestCase{
-		name:          "RF1_10Tenants",
-		className:     "DTMTestMTRF1",
-		rf:            1,
-		tenantCount:   10,
-		expectedUnits: 10,
-		taskID:        "mt-rf1-10",
-	})
-}
-
-// ---------------------------------------------------------------------------
-// Real-collection edge case suite (shared cluster)
+// Real-collection edge case suite
 // ---------------------------------------------------------------------------
 
 func TestRealCollectionSuite(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	compose, cleanup := start3NodeDTMCluster(ctx, t)
-	defer cleanup()
+	compose := cluster.Get(t)
 
 	standardCases := []collectionTestCase{
+		{name: "RF1_Shards3", className: "DTMTestRF1", shardCount: 3, rf: 1, expectedUnits: 3, taskID: "real-collection-rf1"},
 		{name: "RF2_Shards3", className: "DTMSuiteRF2S3", shardCount: 3, rf: 2, expectedUnits: 6, taskID: "suite-rf2-shards3"},
 		{name: "RF3_Shards1", className: "DTMSuiteRF3S1", shardCount: 1, rf: 3, expectedUnits: 3, taskID: "suite-rf3-shards1"},
 		{name: "RF3_Shards3", className: "DTMSuiteRF3S3", shardCount: 3, rf: 3, expectedUnits: 9, taskID: "suite-rf3-shards3"},
@@ -251,6 +167,8 @@ func TestRealCollectionSuite(t *testing.T) {
 		task := findTask(t, restURI, taskID)
 		assert.Equal(t, "FAILED", task.Status)
 		assert.Contains(t, task.Error, "dummy failure")
+		require.NotNil(t, task.UnitSummary)
+		assert.Equal(t, int64(1), task.UnitSummary.Counts["FAILED"])
 
 		awaitTaskCompletedOnAnyNode(t, compose, taskID)
 
@@ -348,17 +266,17 @@ func TestRealCollectionSuite(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Multi-tenant edge case suite (shared cluster)
+// Multi-tenant edge case suite
 // ---------------------------------------------------------------------------
 
 func TestMultiTenantSuite(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	compose, cleanup := start3NodeDTMCluster(ctx, t)
-	defer cleanup()
+	compose := cluster.Get(t)
 
 	standardCases := []mtTestCase{
+		{name: "RF1_10Tenants", className: "DTMTestMTRF1", rf: 1, tenantCount: 10, expectedUnits: 10, taskID: "mt-rf1-10"},
 		{name: "RF1_100Tenants", className: "DTMMTRF1T100", rf: 1, tenantCount: 100, expectedUnits: 100, taskID: "mt-rf1-100"},
 		{name: "RF3_10Tenants", className: "DTMMTRF3T10", rf: 3, tenantCount: 10, expectedUnits: 30, taskID: "mt-rf3-10"},
 		{name: "RF3_100Tenants", className: "DTMMTRF3T100", rf: 3, tenantCount: 100, expectedUnits: 300, taskID: "mt-rf3-100"},
@@ -941,45 +859,6 @@ func awaitTaskCompletedOnAnyNode(t *testing.T, compose *docker.DockerCompose, ta
 	}, 15*time.Second, 500*time.Millisecond, "OnTaskCompleted should fire on at least one node")
 }
 
-// startDTMCluster spins up a single-node Weaviate with DTM and the shard-noop provider enabled.
-func startDTMCluster(ctx context.Context, t *testing.T) (restURI, debugURI string, cleanup func()) {
-	t.Helper()
-
-	compose, err := docker.New().
-		WithWeaviateWithDebugPort().
-		WithWeaviateEnv("DISTRIBUTED_TASKS_SCHEDULER_TICK_INTERVAL_SECONDS", "1").
-		WithWeaviateEnv("DISTRIBUTED_TASKS_COMPLETED_TASK_TTL_HOURS", "1").
-		WithWeaviateEnv("SHARD_NOOP_PROVIDER_ENABLED", "true").
-		Start(ctx)
-	require.NoError(t, err)
-
-	return compose.GetWeaviate().URI(),
-		compose.GetWeaviate().DebugURI(),
-		func() { require.NoError(t, compose.Terminate(ctx)) }
-}
-
-// start3NodeDTMCluster spins up a 3-node Weaviate cluster with DTM and the shard-noop provider.
-func start3NodeDTMCluster(ctx context.Context, t *testing.T) (*docker.DockerCompose, func()) {
-	t.Helper()
-
-	compose, err := docker.New().
-		With3NodeCluster().
-		WithWeaviateEnv("DISTRIBUTED_TASKS_SCHEDULER_TICK_INTERVAL_SECONDS", "1").
-		WithWeaviateEnv("DISTRIBUTED_TASKS_COMPLETED_TASK_TTL_HOURS", "1").
-		WithWeaviateEnv("SHARD_NOOP_PROVIDER_ENABLED", "true").
-		WithWeaviateEnv("DISABLE_LAZY_LOAD_SHARDS", "true").
-		WithWeaviateEnv("MEMBERLIST_FAST_FAILURE_DETECTION", "false").
-		Start(ctx)
-	if err != nil {
-		if compose != nil {
-			dumpAllContainerLogs(ctx, t, compose)
-		}
-		require.NoError(t, err)
-	}
-
-	return compose, func() { require.NoError(t, compose.Terminate(ctx)) }
-}
-
 // awaitTaskStatus polls GET /v1/tasks until the given task reaches the expected status.
 func awaitTaskStatus(t *testing.T, restURI, taskID, expectedStatus string) {
 	t.Helper()
@@ -1036,33 +915,6 @@ func dumpTaskAndLogs(t *testing.T, ctx context.Context, compose *docker.DockerCo
 				t.Logf("node%d: %s", i, line)
 			}
 		}
-	}
-}
-
-// dumpAllContainerLogs unconditionally prints the last 200 lines of container
-// logs for all available nodes. Use this on startup failures where t.Failed()
-// hasn't been set yet.
-func dumpAllContainerLogs(ctx context.Context, t *testing.T, compose *docker.DockerCompose) {
-	t.Helper()
-
-	for i := 1; i <= 3; i++ {
-		node := compose.GetWeaviateNode(i)
-		if node == nil {
-			t.Logf("=== Node %d: container not available ===", i)
-			continue
-		}
-		reader, err := node.Container().Logs(ctx)
-		if err != nil {
-			t.Logf("=== Node %d: failed to get logs: %v ===", i, err)
-			continue
-		}
-		buf, _ := io.ReadAll(reader)
-		reader.Close()
-		lines := strings.Split(string(buf), "\n")
-		if len(lines) > 200 {
-			lines = lines[len(lines)-200:]
-		}
-		t.Logf("=== Node %d logs (last 200 lines) ===\n%s", i, strings.Join(lines, "\n"))
 	}
 }
 

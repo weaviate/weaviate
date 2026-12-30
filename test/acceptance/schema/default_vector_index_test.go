@@ -12,12 +12,10 @@
 package test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/test/helper/sample-schema/articles"
 )
@@ -99,33 +97,19 @@ func TestDefaultVectorIndexEmpty(t *testing.T) {
 }
 
 func TestDefaultVectorIndexHfresh(t *testing.T) {
-	mainCtx := context.Background()
+	overrideConfig(t, configuredCluster.Use(t), "default_vector_index: hfresh")
 
-	compose, err := docker.New().
-		WithWeaviate().
-		WithWeaviateEnv("DEFAULT_VECTOR_INDEX", "hfresh").
-		Start(mainCtx)
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(mainCtx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-
-	t.Run("env set to hfresh defaults to hfresh", func(t *testing.T) {
+	t.Run("default set to hfresh defaults to hfresh", func(t *testing.T) {
 		cls := articles.ParagraphsClass()
 		cls.ReplicationConfig = &models.ReplicationConfig{Factor: 1}
 
-		helper.DeleteClass(t, cls.Class)
 		helper.CreateClass(t, cls)
 
 		got := helper.GetClass(t, cls.Class)
 		require.Equal(t, "hfresh", got.VectorIndexType)
 	})
 
-	t.Run("env set to hfresh defaults to hfresh for named vectors", func(t *testing.T) {
+	t.Run("default set to hfresh defaults to hfresh for named vectors", func(t *testing.T) {
 		cls := &models.Class{
 			Class: "NamedVectorHfresh",
 			VectorConfig: map[string]models.VectorConfig{
@@ -138,7 +122,6 @@ func TestDefaultVectorIndexHfresh(t *testing.T) {
 			ReplicationConfig: &models.ReplicationConfig{Factor: 1},
 		}
 
-		helper.DeleteClass(t, cls.Class)
 		helper.CreateClass(t, cls)
 
 		got := helper.GetClass(t, cls.Class)

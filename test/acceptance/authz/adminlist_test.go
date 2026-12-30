@@ -25,32 +25,35 @@ import (
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
 
-func TestAdminlistWithRBACEndpoints(t *testing.T) {
-	adminKey := "admin-key"
-	adminUser := "admin-user"
-	customKey := "custom-key"
-	customUser := "custom-user"
-	readonlyKey := "readonly-key"
-	readonlyUser := "readonly-user"
-
-	adminAuth := helper.CreateAuth(adminKey)
-
+func TestAdminList(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	compose, err := docker.
 		New().
-		WithWeaviate().
-		WithApiKey().WithUserApiKey(adminUser, adminKey).WithUserApiKey(customUser, customKey).WithUserApiKey(readonlyUser, readonlyKey).
-		WithAdminListAdmins(adminUser).WithAdminListUsers(readonlyUser).
+		WithWeaviateWithGRPC().
+		WithApiKey().WithUserApiKey("admin-user", "admin-key").WithUserApiKey("custom-user", "custom-key").WithUserApiKey("readonly-user", "readonly-key").
+		WithAdminListAdmins("admin-user").WithAdminListUsers("readonly-user").
 		Start(ctx)
 	require.NoError(t, err)
 
 	helper.SetupClient(compose.GetWeaviate().URI())
+	helper.SetupGRPCClient(t, compose.GetWeaviate().GrpcURI())
 	defer helper.ResetClient()
 	defer func() {
 		require.NoError(t, compose.Terminate(ctx))
 	}()
+
+	t.Run("RBAC endpoints", testAdminListRBACEndpoints)
+	t.Run("auto tenant activation", testAdminListAutoTenantActivation)
+}
+
+func testAdminListRBACEndpoints(t *testing.T) {
+	adminKey := "admin-key"
+	customKey := "custom-key"
+	readonlyKey := "readonly-key"
+
+	adminAuth := helper.CreateAuth(adminKey)
 
 	// as admin you can all the endpoints, but nothing happens
 	testRoleName := "testing"
@@ -74,7 +77,7 @@ func TestAdminlistWithRBACEndpoints(t *testing.T) {
 	require.Len(t, roles, 0)
 
 	// as read only user you can cannot do anything
-	_, err = helper.Client(t).Authz.GetRoles(authz.NewGetRolesParams(), helper.CreateAuth(readonlyKey))
+	_, err := helper.Client(t).Authz.GetRoles(authz.NewGetRolesParams(), helper.CreateAuth(readonlyKey))
 	require.NoError(t, err)
 
 	_, err = helper.Client(t).Authz.CreateRole(authz.NewCreateRoleParams().WithBody(testRole), helper.CreateAuth(readonlyKey))
