@@ -167,7 +167,7 @@ func requireTenantEventually(t *testing.T, qualifiedClass, tenant, status string
 // schema and neither can leave a tenant listed with no shard behind it.
 func TestNamespaces_SuspendRefusesTenantShardMaterialization(t *testing.T) {
 	t.Parallel()
-	ns1, _, user1Key, _ := twoNamespaces(t)
+	ns1, user1Key := oneNamespace(t)
 
 	const class = "SuspendShards"
 	setupMTClassInNs1(t, ns1, class, user1Key)

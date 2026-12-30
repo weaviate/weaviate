@@ -29,7 +29,7 @@ import (
 // qualified name.
 func TestNamespaces_IndexesGet(t *testing.T) {
 	t.Parallel()
-	ns1, _, user1Key, _ := twoNamespaces(t)
+	ns1, user1Key := oneNamespace(t)
 	const class = "IdxStatus"
 	setupClassInNs1(t, ns1, class, user1Key)
 
@@ -113,7 +113,7 @@ func findIndexProp(t *testing.T, resp *models.IndexStatusResponse, name string) 
 // valid body submits a real reindex (202). Each subtest uses its own class.
 func TestNamespaces_IndexesUpdate(t *testing.T) {
 	t.Parallel()
-	ns1, _, user1Key, _ := twoNamespaces(t)
+	ns1, user1Key := oneNamespace(t)
 
 	put := func(className, key string, body *models.IndexUpsertRequest) (*schema.SchemaObjectsIndexUpsertAccepted, error) {
 		_, accepted, err := helper.Client(t).Schema.SchemaObjectsIndexUpsert(

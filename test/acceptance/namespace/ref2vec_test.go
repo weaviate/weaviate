@@ -218,11 +218,7 @@ func (e *ref2vecEnv) assertVector(t *testing.T, id strfmt.UUID, want []float32) 
 
 func newRef2VecEnv(t *testing.T, multiTenant bool) *ref2vecEnv {
 	t.Helper()
-	ns := uniqueNS()
-	createNamespace(t, ns)
-	t.Cleanup(func() { helper.DeleteNamespace(t, ns, adminKey) })
-	key := createNamespacedUser(t, "u1", ns, adminKey)
-	t.Cleanup(func() { helper.DeleteUser(t, ns+":u1", adminKey) })
+	ns, key := oneNamespace(t)
 
 	e := &ref2vecEnv{
 		key:      key,

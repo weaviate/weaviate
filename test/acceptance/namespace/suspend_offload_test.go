@@ -61,7 +61,7 @@ func requireNoApplyFailure(t *testing.T, applyType, qualifiedClass string) {
 // may run while it is down.
 func TestNamespaces_SuspendDuringOffloadAbort(t *testing.T) {
 	ctx := context.Background()
-	ns1, _, user1Key, _ := twoNamespaces(t)
+	ns1, user1Key := oneNamespace(t, helper.WithWaitForCleanup())
 
 	const (
 		class        = "SuspendOffload"

@@ -149,11 +149,17 @@ type deleteNamespaceOptions struct {
 	skipWait bool
 }
 
-// WithoutWaitForCleanup makes DeleteNamespace return as soon as the 202
-// is received instead of polling Get until 404. Use it when the test
-// wants to observe the deleting state itself.
+// WithoutWaitForCleanup makes DeleteNamespace return on the 202 instead of
+// polling Get until 404. Use it when the test observes the deleting state
+// itself, or when nothing after the delete needs the namespace to be gone.
 func WithoutWaitForCleanup() DeleteNamespaceOption {
 	return func(o *deleteNamespaceOptions) { o.skipWait = true }
+}
+
+// WithWaitForCleanup makes DeleteNamespace poll Get until 404, as it does by
+// default. Use it to override an earlier WithoutWaitForCleanup.
+func WithWaitForCleanup() DeleteNamespaceOption {
+	return func(o *deleteNamespaceOptions) { o.skipWait = false }
 }
 
 // DeleteNamespace marks a namespace for deletion. The delete returns

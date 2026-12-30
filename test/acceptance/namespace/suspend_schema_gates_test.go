@@ -29,7 +29,7 @@ import (
 // global operator, because the namespace's own key is refused while suspended.
 func TestNamespaces_SuspendRefusesSchemaUpdates(t *testing.T) {
 	t.Parallel()
-	ns1, _, user1Key, _ := twoNamespaces(t)
+	ns1, user1Key := oneNamespace(t)
 
 	const (
 		indexesClassName = "SuspendIndexes"

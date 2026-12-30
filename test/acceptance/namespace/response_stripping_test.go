@@ -487,7 +487,7 @@ func TestNamespaces_ResponseStripping_REST(t *testing.T) {
 // requires RBAC and is covered in the authz acceptance suite.
 func TestNamespaces_ResponseStripping_OwnInfoUsername(t *testing.T) {
 	t.Parallel()
-	_, _, user1Key, _ := twoNamespaces(t)
+	_, user1Key := oneNamespace(t)
 
 	t.Run("namespaced DB user sees short username", func(t *testing.T) {
 		resp, err := helper.Client(t).Users.GetOwnInfo(

@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/client/namespaces"
 	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 )
@@ -50,6 +52,43 @@ func createNamespace(t *testing.T, name string) {
 	nodes := []string{docker.Weaviate0, docker.Weaviate1, docker.Weaviate2}
 	homeNode := nodes[homeNodeCounter.Add(1)%int64(len(nodes))]
 	helper.CreateNamespaceWithHomeNode(t, name, homeNode, adminKey)
+}
+
+// newNamespace creates a uniquely named namespace and deletes it when the test
+// ends, without waiting until it is gone. A serial test passes
+// helper.WithWaitForCleanup(), so that the delete does not run into the next test.
+func newNamespace(t *testing.T, opts ...helper.DeleteNamespaceOption) string {
+	t.Helper()
+	ns := uniqueNS()
+	createNamespace(t, ns)
+	opts = append([]helper.DeleteNamespaceOption{helper.WithoutWaitForCleanup()}, opts...)
+	t.Cleanup(func() { helper.DeleteNamespace(t, ns, adminKey, opts...) })
+	return ns
+}
+
+// waitForNoNamespaces returns an error if the cluster still has a namespace after
+// timeout. One left active was never deleted by its test, and one left deleting
+// is a delete the server did not finish.
+func waitForNoNamespaces(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		resp, err := helper.Client(nil).Namespaces.ListNamespaces(
+			namespaces.NewListNamespacesParams(), helper.CreateAuth(adminKey))
+		if err == nil && len(resp.Payload) == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return fmt.Errorf("list namespaces: %w", err)
+			}
+			left := make([]string, len(resp.Payload))
+			for i, ns := range resp.Payload {
+				left[i] = fmt.Sprintf("%s (%s)", ns.Name, ns.State)
+			}
+			return fmt.Errorf("still present after %s: %s", timeout, strings.Join(left, ", "))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // roleCounter backs uniqueRole.
@@ -153,6 +192,11 @@ func TestMain(m *testing.M) {
 	helper.SetupClient(compose.GetWeaviate().URI())
 
 	code := m.Run()
+
+	if err := waitForNoNamespaces(30 * time.Second); err != nil {
+		fmt.Fprintf(os.Stderr, "namespaces left behind by the tests: %v\n", err)
+		code = 1
+	}
 
 	if err := sharedCompose.Terminate(ctx); err != nil {
 		panic(errors.Wrap(err, "failed to terminate shared compose"))
