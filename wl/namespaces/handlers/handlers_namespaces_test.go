@@ -26,6 +26,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	nsops "github.com/weaviate/weaviate/adapters/handlers/rest/operations/namespaces"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
@@ -70,7 +72,7 @@ func (m *mockRaft) ChangeNamespaceStateIfUnchanged(ctx context.Context, name str
 	return uint64(args.Int(0)), args.Error(1)
 }
 
-func (m *mockRaft) GetNamespaces(names ...string) ([]cmd.Namespace, error) {
+func (m *mockRaft) GetNamespaces(_ context.Context, names ...string) ([]cmd.Namespace, error) {
 	// Convert variadic to []interface{} for Called.
 	args := make([]interface{}, len(names))
 	for i, n := range names {
@@ -893,14 +895,16 @@ func TestListNamespaces_NoPermissionsReturnsEmpty(t *testing.T) {
 func TestListNamespaces_ErrorMapping(t *testing.T) {
 	principal := &models.Principal{}
 	cases := []struct {
-		name      string
-		setupRaft func(r *mockRaft, a *authorization.MockAuthorizer)
+		name        string
+		setupRaft   func(r *mockRaft, a *authorization.MockAuthorizer)
+		wantMessage string
 	}{
 		{
 			name: "GetNamespaces returns error",
 			setupRaft: func(r *mockRaft, _ *authorization.MockAuthorizer) {
-				r.On("GetNamespaces").Return(nil, errors.New("boom"))
+				r.On("GetNamespaces").Return(nil, errors.New("dial tcp 10.0.0.7:8301: connect: connection refused"))
 			},
+			wantMessage: "listing namespaces: could not read them from the cluster leader",
 		},
 		{
 			name: "FilterAuthorizedResources returns error",
@@ -911,6 +915,7 @@ func TestListNamespaces_ErrorMapping(t *testing.T) {
 					authorization.Namespaces("customer1")[0],
 				).Return(nil, errors.New("filter boom"))
 			},
+			wantMessage: "filtering authorized namespaces: filter boom",
 		},
 	}
 	for _, tc := range cases {
@@ -919,8 +924,10 @@ func TestListNamespaces_ErrorMapping(t *testing.T) {
 			tc.setupRaft(raft, authz)
 
 			res := h.listNamespaces(nsops.ListNamespacesParams{HTTPRequest: req}, principal)
-			_, ok := res.(*nsops.ListNamespacesInternalServerError)
-			assert.True(t, ok, "expected 500, got %T", res)
+			parsed, ok := res.(*nsops.ListNamespacesInternalServerError)
+			require.True(t, ok, "expected 500, got %T", res)
+			require.Len(t, parsed.Payload.Error, 1)
+			assert.Equal(t, tc.wantMessage, parsed.Payload.Error[0].Message)
 		})
 	}
 }
@@ -942,6 +949,8 @@ func TestStatusForChangeStateErr(t *testing.T) {
 		{name: "forwarded leader-not-found", err: types.ErrLeaderNotFound, want: http.StatusServiceUnavailable},
 		{name: "leader-local not-leader", err: raft.ErrNotLeader, want: http.StatusServiceUnavailable},
 		{name: "leader-local leadership-lost", err: raft.ErrLeadershipLost, want: http.StatusServiceUnavailable},
+		{name: "leader lookup timed out", err: context.DeadlineExceeded, want: http.StatusServiceUnavailable},
+		{name: "known leader did not answer", err: status.Error(codes.DeadlineExceeded, "context deadline exceeded"), want: http.StatusServiceUnavailable},
 		{name: "unclassified", err: errors.New("disk on fire"), want: http.StatusInternalServerError},
 	}
 	for _, tc := range cases {

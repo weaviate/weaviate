@@ -162,7 +162,9 @@ func (st *Store) Execute(req *api.ApplyRequest) (uint64, error) {
 // create, restore or update, and WriteTenantNodes for a tenant add. Those commands
 // share it, and an UPDATE_NAMESPACE takes it exclusively. A tenant update skips it, so
 // no activation waits behind a home-node update. WriteTenantNodes can then give an
-// unfreeze the HomeNodes a pending UPDATE_NAMESPACE replaces.
+// unfreeze the HomeNodes a pending UPDATE_NAMESPACE replaces. A replica movement or
+// empty replica add skips it too, so it can target a node that a pending
+// UPDATE_NAMESPACE drops.
 func (st *Store) lockHomeNodes(req *api.ApplyRequest) (func(), error) {
 	switch req.Type {
 	case api.ApplyRequest_TYPE_UPDATE_NAMESPACE:

@@ -497,7 +497,7 @@ func NewApplyReplicationScalePlanUnprocessableEntity() *ApplyReplicationScalePla
 /*
 ApplyReplicationScalePlanUnprocessableEntity describes a response with status code 422, with default header values.
 
-The plan copies a replica that cannot be copied: the collection has no such shard, the source node does not hold it, or the target node already holds it. The plan also gets this response when it copies a replica and the collection's namespace is suspended or being deleted. None of the plan's replica removals or empty additions was applied.
+The plan copies a replica that cannot be copied: the collection has no such shard, the source node does not hold it, or the target node already holds it. The plan also gets this response when it copies a replica and the collection's namespace is suspended or being deleted. It also gets it when it adds a replica of a namespaced collection on a node outside the namespace's `home_nodes`. None of the plan's replica removals or empty additions was applied.
 */
 type ApplyReplicationScalePlanUnprocessableEntity struct {
 	Payload *models.ErrorResponse

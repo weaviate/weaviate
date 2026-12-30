@@ -37,7 +37,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/cluster/mocks"
 )
 
-func TestListDistributedTasksUnreachableLeader(t *testing.T) {
+func TestCallsToUnreachableLeaderReturn(t *testing.T) {
 	list := func(ctx context.Context, srv *Raft) error {
 		_, err := srv.ListDistributedTasks(ctx)
 		return err
@@ -60,6 +60,21 @@ func TestListDistributedTasksUnreachableLeader(t *testing.T) {
 		}},
 		{name: "caller without deadline cancels first", call: list, consistencyWait: time.Hour, callerCancel: 100 * time.Millisecond, wantCode: codes.Canceled},
 		{name: "task write, caller cancels first", call: write, consistencyWait: time.Hour, callerCancel: 100 * time.Millisecond, wantCode: codes.Canceled},
+		{name: "namespace list, caller without deadline", consistencyWait: bounded, wantCode: codes.DeadlineExceeded, call: func(ctx context.Context, srv *Raft) error {
+			_, err := srv.GetNamespaces(ctx)
+			return err
+		}},
+		{name: "scale plan target check, caller cancels first", consistencyWait: time.Hour, callerCancel: 100 * time.Millisecond, wantCode: codes.Canceled, call: func(ctx context.Context, srv *Raft) error {
+			return srv.checkScalePlanTargets(ctx, cmd.ReplicationScalePlan{Collection: "alpha:Books"})
+		}},
+		{name: "node removal's replacement, caller cancels first", consistencyWait: time.Hour, callerCancel: 100 * time.Millisecond, wantCode: codes.Canceled, call: func(ctx context.Context, srv *Raft) error {
+			_, err := srv.addReplacementReplicas(ctx, &cmd.Namespace{}, "alpha:Books", "s1", []string{"node-2"}, "node-2", 1)
+			return err
+		}},
+		{name: "namespace state change, caller cancels first", consistencyWait: time.Hour, callerCancel: 100 * time.Millisecond, wantCode: codes.Canceled, call: func(ctx context.Context, srv *Raft) error {
+			_, err := srv.ChangeNamespaceStateIfUnchanged(ctx, "alpha", cmd.NamespaceStateSuspended)
+			return err
+		}},
 		{name: "unit completion", consistencyWait: bounded, wantCode: codes.DeadlineExceeded, call: func(ctx context.Context, srv *Raft) error {
 			return srv.RecordDistributedTaskUnitCompletion(ctx, "ns", "t", 1, "node-1", "u")
 		}},

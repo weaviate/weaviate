@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/getsentry/sentry-go"
@@ -28,6 +29,8 @@ import (
 
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/schema"
+	"github.com/weaviate/weaviate/cluster/types"
+	"github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/models"
 	entSentry "github.com/weaviate/weaviate/entities/sentry"
 	"github.com/weaviate/weaviate/entities/versioned"
@@ -339,13 +342,52 @@ func (s *Raft) ClassVersionsFromLeader(classes ...string) (map[string]uint64, er
 }
 
 // Query receives a QueryRequest and ensure it is executed on the leader and returns the related QueryResponse
-// If any error happens it returns it
+// If any error happens it returns it.
+// A namespace read must not run inside an FSM apply, because its wait would stall the catch-up it waits for.
 func (s *Raft) Query(ctx context.Context, req *cmd.QueryRequest) (*cmd.QueryResponse, error) {
-	queryType := req.Type.String()
 	t := prometheus.NewTimer(
-		monitoring.GetMetrics().SchemaReadsLeader.WithLabelValues(queryType))
+		monitoring.GetMetrics().SchemaReadsLeader.WithLabelValues(req.Type.String()))
 	defer t.ObserveDuration()
 
+	if req.Type == cmd.QueryRequest_TYPE_GET_NAMESPACES {
+		return s.queryUntilCaughtUp(ctx, req)
+	}
+	return s.queryOnce(ctx, req)
+}
+
+// queryUntilCaughtUp retries while a new leader refuses the query because it has not applied its inherited log. The leader
+// holds forwarded queries here too, because the RPC client gives up on refusals before the deadline.
+func (s *Raft) queryUntilCaughtUp(ctx context.Context, req *cmd.QueryRequest) (*cmd.QueryResponse, error) {
+	// The leader RPC waits for a connection that may never come up. Most callers pass no deadline.
+	ctx, cancel := utils.BoundIfNoDeadline(ctx, s.store.cfg.ConsistencyWaitTimeout)
+	defer cancel()
+
+	var resp *cmd.QueryResponse
+	var refusal error
+	err := backoff.Retry(func() error {
+		var err error
+		resp, err = s.queryOnce(ctx, req)
+		if errors.Is(err, types.ErrFSMNotCaughtUp) {
+			refusal = err
+			return err
+		}
+		refusal = nil
+		return backoff.Permanent(err)
+	}, backoff.WithContext(backoff.NewExponentialBackOff(
+		backoff.WithInitialInterval(25*time.Millisecond),
+		backoff.WithMaxInterval(400*time.Millisecond),
+		backoff.WithMaxElapsedTime(0),
+	), ctx))
+	if refusal != nil {
+		// Not wrapped, so that the RPC client of a node that forwarded the query does not retry it.
+		err = fmt.Errorf("%w: %s", err, refusal.Error())
+		s.log.WithField("query_type", req.Type.String()).Warnf("query: gave up on a leader that is still catching up: %s", err)
+	}
+	return resp, err
+}
+
+func (s *Raft) queryOnce(ctx context.Context, req *cmd.QueryRequest) (*cmd.QueryResponse, error) {
+	queryType := req.Type.String()
 	if s.store.IsLeader() {
 		return s.store.Query(req)
 	}

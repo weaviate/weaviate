@@ -18,6 +18,8 @@ import (
 	"net/http"
 
 	"github.com/go-openapi/runtime/middleware"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	cerrors "github.com/weaviate/weaviate/adapters/handlers/rest/errors"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/operations"
@@ -37,7 +39,7 @@ type NamespaceRaftGetter interface {
 	UpdateNamespace(ctx context.Context, ns cmd.Namespace) (uint64, error)
 	ChangeNamespaceState(ctx context.Context, name string, target cmd.NamespaceState) (uint64, error)
 	ChangeNamespaceStateIfUnchanged(ctx context.Context, name string, target cmd.NamespaceState) (uint64, error)
-	GetNamespaces(names ...string) ([]cmd.Namespace, error)
+	GetNamespaces(ctx context.Context, names ...string) ([]cmd.Namespace, error)
 	cluster.StorageCandidateLister
 }
 
@@ -181,7 +183,7 @@ func (h *namespaceHandler) updateNamespace(params nsops.UpdateNamespaceParams, p
 	// response stays correct if Update later returns into other states.
 	// Empty on read failure / concurrent delete.
 	updated := cmd.Namespace{Name: name, HomeNodes: homeNodes}
-	if got, err := h.raft.GetNamespaces(name); err == nil && len(got) == 1 {
+	if got, err := h.raft.GetNamespaces(ctx, name); err == nil && len(got) == 1 {
 		updated.State = got[0].State
 	}
 	return nsops.NewUpdateNamespaceOK().WithPayload(namespaceModel(updated))
@@ -237,7 +239,7 @@ func (h *namespaceHandler) getNamespace(params nsops.GetNamespaceParams, princip
 		return nsops.NewGetNamespaceUnprocessableEntity().WithPayload(cerrors.ErrPayloadFromSingleErr(principal, err))
 	}
 
-	got, err := h.raft.GetNamespaces(name)
+	got, err := h.raft.GetNamespaces(ctx, name)
 	if err != nil {
 		return nsops.NewGetNamespaceInternalServerError().WithPayload(
 			cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("getting namespace: %w", err)))
@@ -358,7 +360,11 @@ func statusForChangeStateErr(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, usecasesNamespaces.ErrInvalidStateTransition):
 		return http.StatusUnprocessableEntity
-	case types.IsNoLeader(err):
+	// GetNamespaces is bounded. It returns the context's error while no leader is
+	// known, and a gRPC status when the known leader does not answer.
+	case types.IsNoLeader(err),
+		errors.Is(err, context.DeadlineExceeded),
+		status.Code(err) == codes.DeadlineExceeded:
 		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
@@ -371,10 +377,12 @@ func statusForChangeStateErr(err error) int {
 func (h *namespaceHandler) listNamespaces(params nsops.ListNamespacesParams, principal *models.Principal) middleware.Responder {
 	ctx := params.HTTPRequest.Context()
 
-	all, err := h.raft.GetNamespaces()
+	all, err := h.raft.GetNamespaces(ctx)
 	if err != nil {
+		// The caller's permissions are not checked yet, and err can hold the leader's
+		// address. Raft.Query logs why the read failed.
 		return nsops.NewListNamespacesInternalServerError().WithPayload(
-			cerrors.ErrPayloadFromSingleErr(principal, fmt.Errorf("listing namespaces: %w", err)))
+			cerrors.ErrPayloadFromSingleErr(principal, errors.New("listing namespaces: could not read them from the cluster leader")))
 	}
 	if len(all) == 0 {
 		return nsops.NewListNamespacesOK().WithPayload([]*models.Namespace{})

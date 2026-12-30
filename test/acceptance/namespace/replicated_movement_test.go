@@ -368,3 +368,29 @@ func TestNamespaces_ScalePlanRaisesFactorOnHomeNodes(t *testing.T) {
 	requireShardServedBy(t, added, class, "", userKey, objects, servedAfterReadyWithin)
 	requireReplicaHoldsEventually(t, qualified, shardName, added, len(objects))
 }
+
+// TestNamespaces_RefusesReplicaOutsideHomeNodes sends a manual COPY of an RF=2
+// shard on the home nodes weaviate-0 and weaviate-1 to weaviate-2, and gets a 422.
+func TestNamespaces_RefusesReplicaOutsideHomeNodes(t *testing.T) {
+	t.Parallel()
+
+	const (
+		class   = "Pinned"
+		outside = docker.Weaviate2
+	)
+	homeNodes := []string{docker.Weaviate0, docker.Weaviate1}
+	ns, userKey := newNamespaceOnNodes(t, homeNodes...)
+
+	qualified := ns + ":" + class
+	pinned := searchableClass(class)
+	pinned.ReplicationConfig = &models.ReplicationConfig{Factor: 2}
+	helper.CreateClassAuth(t, pinned, userKey)
+	t.Cleanup(func() { helper.DeleteClassAuth(t, qualified, adminKey) })
+	shardName := requireShardCountEventually(t, qualified, 1)[0]
+	requireReplicasEventually(t, qualified, shardName, homeNodes...)
+
+	_, err := registerMovement(t, qualified, shardName, homeNodes[0], outside, api.COPY.String())
+	var unprocessable *replication.ReplicateUnprocessableEntity
+	require.ErrorAs(t, err, &unprocessable)
+	assert.Contains(t, unprocessable.Payload.Error[0].Message, `node "`+outside+`" is not a home node of the namespace`)
+}

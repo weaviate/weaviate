@@ -534,6 +534,80 @@ func requireNoReplicationOps(t *testing.T, r *Raft, collection string) {
 	require.Empty(t, ops)
 }
 
+// applyRecordingClient records the type of every command sent to the leader.
+type applyRecordingClient struct {
+	queryForwardingClient
+	applied []command.ApplyRequest_Type
+}
+
+func (c *applyRecordingClient) Apply(_ context.Context, _ string, req *command.ApplyRequest) (*command.ApplyResponse, error) {
+	c.applied = append(c.applied, req.Type)
+	return &command.ApplyResponse{}, nil
+}
+
+// TestScalePlanReadsHomeNodesFromLeader sends a plan to a follower that still
+// lists n3 as a home node of acme.
+func TestScalePlanReadsHomeNodesFromLeader(t *testing.T) {
+	addEmptyOnN3 := map[string]command.ShardReplicationScaleActions{
+		"s1": {AddNodes: map[string]string{"n3": ""}, RemoveNodes: map[string]struct{}{"n2": {}}},
+	}
+	tests := []struct {
+		name            string
+		leaderHomeNodes []string // the leader has no acme when nil
+		actions         map[string]command.ShardReplicationScaleActions
+		wantErr         error
+	}{
+		{
+			name:            "a node the leader has dropped is refused before the removal",
+			leaderHomeNodes: []string{"n1", "n2"},
+			actions:         addEmptyOnN3,
+			wantErr:         replicationTypes.ErrInvalidRequest,
+		},
+		{
+			name:    "a namespace the leader has deleted is gone",
+			actions: addEmptyOnN3,
+			wantErr: usecasesNamespaces.ErrNamespaceGone,
+		},
+		{
+			name: "a plan that adds no replica is not checked",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			leader := NewMockStore(t, "leader", 0)
+			if tt.leaderHomeNodes != nil {
+				require.NoError(t, leader.cfg.NamespacesController.Create(
+					command.Namespace{Name: "acme", HomeNodes: tt.leaderHomeNodes}, 1))
+			}
+
+			follower := NewMockStore(t, "node-1", 0)
+			follower.parser.On("ParseClass", mock.Anything).Return(nil)
+			follower.indexer.On("AddClass", mock.Anything).Return(nil)
+			follower.indexer.On("TriggerSchemaUpdateCallbacks").Return()
+			require.NoError(t, follower.cfg.NamespacesController.Create(
+				command.Namespace{Name: "acme", HomeNodes: []string{"n1", "n2", "n3"}}, 1))
+			resp := follower.store.Apply(&raft.Log{Index: 2, Type: raft.LogCommand, Data: cmdAsBytes("acme:Books",
+				command.ApplyRequest_TYPE_ADD_CLASS, command.AddClassRequest{
+					Class: &models.Class{Class: "acme:Books"},
+					State: &sharding.State{ReplicationFactor: 1, PartitioningEnabled: true, Physical: map[string]sharding.Physical{
+						"s1": {Name: "s1", BelongsToNodes: []string{"n1", "n2"}},
+					}},
+				}, nil)}).(Response)
+			require.NoError(t, resp.Error)
+			heartbeatFromLeader(t, follower.store)
+
+			cl := &applyRecordingClient{queryForwardingClient: queryForwardingClient{query: toLeader(leader.store)}}
+			r := NewRaft(mocks.NewMockNodeSelector(), follower.store, cl)
+			_, err := r.ApplyReplicationScalePlan(context.Background(), command.ReplicationScalePlan{
+				Collection:                   "acme:Books",
+				ShardReplicationScaleActions: tt.actions,
+			})
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Empty(t, cl.applied)
+		})
+	}
+}
+
 func TestApplyReplicationScalePlan(t *testing.T) {
 	ctx := context.Background()
 
@@ -721,7 +795,7 @@ func TestApplyReplicationScalePlan(t *testing.T) {
 	t.Run("While its namespace is suspended a copy is refused before any step, and applies once it is active", func(t *testing.T) {
 		const nsClass = "alpha:Books"
 		namespaces := m.cfg.NamespacesController
-		require.NoError(t, namespaces.Create(command.Namespace{Name: "alpha", HomeNodes: []string{sourceNode, removeNode}}, nsCreateIndex))
+		require.NoError(t, namespaces.Create(command.Namespace{Name: "alpha", HomeNodes: []string{sourceNode, destNode, removeNode}}, nsCreateIndex))
 		_, err := r.AddClass(ctx, &models.Class{Class: nsClass}, &sharding.State{
 			PartitioningEnabled: true,
 			Physical: map[string]sharding.Physical{
@@ -786,6 +860,46 @@ func TestApplyReplicationScalePlan(t *testing.T) {
 		after, err := readShardingState(r.SchemaReader(), nsClass)
 		require.NoError(t, err)
 		require.ElementsMatch(t, []string{sourceNode, removeNode}, after.Physical[shard].BelongsToNodes)
+	})
+
+	t.Run("A copy or plan adding a replica outside the home nodes is an invalid request and applies no step", func(t *testing.T) {
+		const (
+			nsClass = "gamma:Books"
+			refusal = `node "Node-2" is not a home node of the namespace`
+		)
+		require.NoError(t, m.cfg.NamespacesController.Create(
+			command.Namespace{Name: "gamma", HomeNodes: []string{sourceNode, removeNode}}, nsCreateIndex))
+		_, err := r.AddClass(ctx, &models.Class{Class: nsClass}, &sharding.State{
+			PartitioningEnabled: true,
+			Physical: map[string]sharding.Physical{
+				shard: {Name: shard, BelongsToNodes: []string{sourceNode, removeNode}},
+			},
+		})
+		require.NoError(t, err)
+
+		err = r.ReplicationReplicateReplica(ctx, "0b6f7c1e-52d4-4a39-8e1b-7d3c9a5f2e60",
+			sourceNode, nsClass, shard, destNode, command.COPY.String())
+		require.ErrorIs(t, err, replicationTypes.ErrInvalidRequest)
+		require.ErrorContains(t, err, refusal)
+
+		// The plan's removal runs ahead of its empty addition, so only a check
+		// before both leaves removeNode in place.
+		_, err = r.ApplyReplicationScalePlan(ctx, command.ReplicationScalePlan{
+			Collection: nsClass,
+			ShardReplicationScaleActions: map[string]command.ShardReplicationScaleActions{
+				shard: {
+					AddNodes:    map[string]string{destNode: ""},
+					RemoveNodes: map[string]struct{}{removeNode: {}},
+				},
+			},
+		})
+		require.ErrorIs(t, err, replicationTypes.ErrInvalidRequest)
+		require.ErrorContains(t, err, refusal)
+
+		after, err := readShardingState(r.SchemaReader(), nsClass)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{sourceNode, removeNode}, after.Physical[shard].BelongsToNodes)
+		requireNoReplicationOps(t, r, nsClass)
 	})
 
 	t.Run("A refused copy applies no removal and no empty addition", func(t *testing.T) {

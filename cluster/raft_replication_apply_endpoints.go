@@ -24,6 +24,7 @@ import (
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/cluster/replication"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
+	"github.com/weaviate/weaviate/cluster/schema"
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/schema/namespacing"
 )
@@ -45,11 +46,12 @@ func (s *Raft) ApplyReplicationScalePlan(ctx context.Context, scalePlan api.Repl
 	}
 
 	// validate scale plan
-	copiesReplica := false
+	addsReplica, copiesReplica := false, false
 	for shardName, shardActions := range scalePlan.ShardReplicationScaleActions {
 		sourceNodeUsage := make(map[string]int)
 
 		for newNode, sourceNode := range shardActions.AddNodes {
+			addsReplica = true
 			if newNode == sourceNode {
 				return nil, fmt.Errorf("node %q in shard %q cannot be added as replica from itself", newNode, shardName)
 			}
@@ -85,6 +87,12 @@ func (s *Raft) ApplyReplicationScalePlan(ctx context.Context, scalePlan api.Repl
 		}
 	}
 
+	if addsReplica {
+		if err := s.checkScalePlanTargets(ctx, scalePlan); err != nil {
+			return nil, err
+		}
+	}
+
 	defer func() {
 		if err != nil {
 			for _, opsUUID := range opsUUIDs {
@@ -108,6 +116,31 @@ func (s *Raft) ApplyReplicationScalePlan(ctx context.Context, scalePlan api.Repl
 		return opsUUIDs, err
 	}
 	return opsUUIDs, nil
+}
+
+// checkScalePlanTargets refuses a plan that adds a replica of a namespaced
+// collection on a node that is not a home node, before any step is applied. It
+// reads the leader's HomeNodes, because this node can lag a home-node update.
+func (s *Raft) checkScalePlanTargets(ctx context.Context, scalePlan api.ReplicationScalePlan) error {
+	name := namespacing.NamespaceFromQualified(scalePlan.Collection)
+	if name == "" {
+		return nil
+	}
+	ns, err := s.leaderNamespace(ctx, scalePlan.Collection)
+	if err != nil {
+		return err
+	}
+	if ns.Name == "" {
+		return fmt.Errorf("%w: %q", usecasesNamespaces.ErrNamespaceGone, name)
+	}
+	for shardName, shardActions := range scalePlan.ShardReplicationScaleActions {
+		for newNode := range shardActions.AddNodes {
+			if err := ns.CheckReplicaNode(newNode); err != nil {
+				return fmt.Errorf("%w: shard %q: %w", replicationTypes.ErrInvalidRequest, shardName, err)
+			}
+		}
+	}
+	return nil
 }
 
 // registerScalePlanCopies registers an op for every addition with a source
@@ -211,10 +244,11 @@ func (s *Raft) ReplicationReplicateReplica(ctx context.Context, uuid strfmt.UUID
 		Type:       api.ApplyRequest_TYPE_REPLICATION_REPLICATE,
 		SubCommand: subCommand,
 	}
-	if _, err := s.Execute(ctx, command); err != nil {
-		return err
+	_, err = s.Execute(ctx, command)
+	if errors.Is(err, schema.ErrBadRequest) {
+		return fmt.Errorf("%w: %w", replicationTypes.ErrInvalidRequest, err)
 	}
-	return nil
+	return err
 }
 
 func (s *Raft) ReplicationUpdateReplicaOpStatus(ctx context.Context, id uint64, state api.ShardReplicationState) error {

@@ -3176,7 +3176,7 @@ func init() {
         }
       },
       "put": {
-        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation, replication scale plan). Existing live shards are not moved.",
+        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation, replication scale plan, replica copy or move). Existing live shards are not moved.",
         "tags": [
           "namespaces"
         ],
@@ -5830,7 +5830,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The plan copies a replica that cannot be copied: the collection has no such shard, the source node does not hold it, or the target node already holds it. The plan also gets this response when it copies a replica and the collection's namespace is suspended or being deleted. None of the plan's replica removals or empty additions was applied.",
+            "description": "The plan copies a replica that cannot be copied: the collection has no such shard, the source node does not hold it, or the target node already holds it. The plan also gets this response when it copies a replica and the collection's namespace is suspended or being deleted. It also gets it when it adds a replica of a namespaced collection on a node outside the namespace's ` + "`" + `home_nodes` + "`" + `. None of the plan's replica removals or empty additions was applied.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -10204,7 +10204,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. When a single-tenant collection is created, its shards spread over the entries that are storage nodes, starting at the one with the most free disk. Each shard goes on as many of those entries as the collection's replication factor. An unfrozen tenant goes on that many too, the ones with the most free disk. The tenants one request adds spread over every entry that is a storage node, starting at the one with the most free disk.",
+          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. A replica copy, move or scale-plan addition in the namespace must target a node on the list. A copy or move accepted before an update still finishes on its target, even when the update drops that node. When a single-tenant collection is created, its shards spread over the entries that are storage nodes, starting at the one with the most free disk. Each shard goes on as many of those entries as the collection's replication factor. An unfrozen tenant goes on that many too, the ones with the most free disk. The tenants one request adds spread over every entry that is a storage node, starting at the one with the most free disk.",
           "type": "array",
           "maxItems": 64,
           "items": {
@@ -16458,7 +16458,7 @@ func init() {
         }
       },
       "put": {
-        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation, replication scale plan). Existing live shards are not moved.",
+        "description": "Update a namespace's ` + "`" + `home_nodes` + "`" + `. The new list replaces the namespace's list and applies to future placement decisions only (new collection create, new tenant create, offloaded-tenant reactivation, replication scale plan, replica copy or move). Existing live shards are not moved.",
         "tags": [
           "namespaces"
         ],
@@ -19222,7 +19222,7 @@ func init() {
             }
           },
           "422": {
-            "description": "The plan copies a replica that cannot be copied: the collection has no such shard, the source node does not hold it, or the target node already holds it. The plan also gets this response when it copies a replica and the collection's namespace is suspended or being deleted. None of the plan's replica removals or empty additions was applied.",
+            "description": "The plan copies a replica that cannot be copied: the collection has no such shard, the source node does not hold it, or the target node already holds it. The plan also gets this response when it copies a replica and the collection's namespace is suspended or being deleted. It also gets it when it adds a replica of a namespaced collection on a node outside the namespace's ` + "`" + `home_nodes` + "`" + `. None of the plan's replica removals or empty additions was applied.",
             "schema": {
               "$ref": "#/definitions/ErrorResponse"
             }
@@ -23743,7 +23743,7 @@ func init() {
           "x-deprecated": true
         },
         "home_nodes": {
-          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. When a single-tenant collection is created, its shards spread over the entries that are storage nodes, starting at the one with the most free disk. Each shard goes on as many of those entries as the collection's replication factor. An unfrozen tenant goes on that many too, the ones with the most free disk. The tenants one request adds spread over every entry that is a storage node, starting at the one with the most free disk.",
+          "description": "The cluster nodes where this namespace's shards are placed. The list is set at create time and can be updated later. An update applies to future placement decisions only, and existing live shards are not moved. A replica copy, move or scale-plan addition in the namespace must target a node on the list. A copy or move accepted before an update still finishes on its target, even when the update drops that node. When a single-tenant collection is created, its shards spread over the entries that are storage nodes, starting at the one with the most free disk. Each shard goes on as many of those entries as the collection's replication factor. An unfrozen tenant goes on that many too, the ones with the most free disk. The tenants one request adds spread over every entry that is a storage node, starting at the one with the most free disk.",
           "type": "array",
           "maxItems": 64,
           "items": {
