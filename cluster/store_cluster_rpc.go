@@ -32,7 +32,7 @@ func (st *Store) Join(id, addr string, voter bool) error {
 	if !st.open.Load() {
 		return types.ErrNotOpen
 	}
-	rn := st.raft.Load()
+	sig, rn := st.raftInstance()
 	if rn == nil || rn.State() != raft.Leader {
 		return types.ErrNotLeader
 	}
@@ -45,9 +45,9 @@ func (st *Store) Join(id, addr string, voter bool) error {
 	}
 
 	if !voter {
-		return st.assertFuture(rn.AddNonvoter(rID, rAddr, 0, 0))
+		return st.assertFuture(sig, rn.AddNonvoter(rID, rAddr, 0, 0))
 	}
-	return st.assertFuture(rn.AddVoter(rID, rAddr, 0, 0))
+	return st.assertFuture(sig, rn.AddVoter(rID, rAddr, 0, 0))
 }
 
 // maxJoinerTextLen caps, in bytes, each piece of text in a refused join's log
@@ -78,7 +78,7 @@ func (st *Store) Remove(id string) error {
 	if !st.open.Load() {
 		return types.ErrNotOpen
 	}
-	rn := st.raft.Load()
+	sig, rn := st.raftInstance()
 	if rn == nil || rn.State() != raft.Leader {
 		return types.ErrNotLeader
 	}
@@ -99,7 +99,7 @@ func (st *Store) Remove(id string) error {
 		return fmt.Errorf("cannot remove node %q: it is a home node of %d namespace(s) (%s); "+
 			"remove or replace it in each namespace's home_nodes first", id, len(pinned), names)
 	}
-	return st.assertFuture(rn.RemoveServer(raft.ServerID(id), 0, 0))
+	return st.assertFuture(sig, rn.RemoveServer(raft.ServerID(id), 0, 0))
 }
 
 // maxNamespacesInRemoveError caps how many namespace names Store.Remove lists

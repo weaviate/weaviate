@@ -29,7 +29,6 @@ import (
 	"github.com/weaviate/weaviate/cluster/proto/api"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
 	"github.com/weaviate/weaviate/cluster/schema"
-	"github.com/weaviate/weaviate/cluster/types"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	usecasesNamespaces "github.com/weaviate/weaviate/usecases/namespaces"
@@ -142,8 +141,9 @@ func (st *Store) execute(req *api.ApplyRequest) (uint64, error) {
 	if errors.Is(err, schema.ErrClassNotFound) {
 		// A follower can forward req for a class it has applied and this leader has
 		// only committed. Barrier waits for that apply, and WriteTenantNodes looks again.
-		if err := st.raft.Load().Barrier(st.applyTimeout).Error(); err != nil {
-			return 0, fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
+		sig, rn := st.raftInstance()
+		if err := st.waitFuture(sig, rn.Barrier(st.applyTimeout)); err != nil {
+			return 0, barrierErr(err)
 		}
 		err = st.schemaManager.WriteTenantNodes(req, st.storageCandidates)
 	}
@@ -161,10 +161,11 @@ func (st *Store) execute(req *api.ApplyRequest) (uint64, error) {
 	}
 
 	// The change is validated, we can apply it in RAFT
-	fut := st.raft.Load().Apply(cmdBytes, st.applyTimeout)
+	sig, rn := st.raftInstance()
+	fut := rn.Apply(cmdBytes, st.applyTimeout)
 
 	// Always call Error first otherwise the response can't  be read from the future
-	if err := fut.Error(); err != nil {
+	if err := st.waitFuture(sig, fut); err != nil {
 		return 0, err
 	}
 
@@ -232,14 +233,14 @@ func refuseUnknownFields(req *api.ApplyRequest) error {
 // hold class. A follower can apply a committed ADD_CLASS before the leader's FSM
 // does, and the case-variant check cannot judge a class it cannot read.
 func (st *Store) applyCommittedIfClassMissing(class string) error {
-	rn := st.raft.Load()
+	sig, rn := st.raftInstance()
 	if rn == nil || st.SchemaReader().ReadOnlyClass(class) != nil {
 		return nil
 	}
 
-	if err := rn.Barrier(st.applyTimeout).Error(); err != nil {
+	if err := st.waitFuture(sig, rn.Barrier(st.applyTimeout)); err != nil {
 		st.log.Warnf("leader barrier for missing class %q failed: %v", class, err)
-		return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
+		return barrierErr(err)
 	}
 	return nil
 }
@@ -582,6 +583,7 @@ func (st *Store) admitDestructive(req *api.ApplyRequest) error {
 // to also handle `LogConfiguration` type of Raft command.
 func (st *Store) StoreConfiguration(index uint64, _ raft.Configuration) {
 	st.metrics.raftLastAppliedIndex.Set(float64(index))
+	st.recordFSMDone(index)
 }
 
 // Apply is called once a log entry is committed by a majority of the cluster.
@@ -671,6 +673,7 @@ func (st *Store) Apply(l *raft.Log) any {
 		// however we do not update the metrics so the metric will be the source of truth
 		// about AppliedIndex
 		st.lastAppliedIndex.Store(l.Index)
+		st.recordFSMDone(l.Index)
 
 		if ret.Error != nil {
 			st.metrics.applyFailures.Inc()

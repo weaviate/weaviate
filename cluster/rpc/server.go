@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hashicorp/raft"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -265,6 +266,9 @@ func toRPCError(err error) error {
 			return d.Err()
 		}
 		return st.Err()
+	case errors.Is(err, raft.ErrRaftShutdown):
+		// Named as ErrLeaderNotFound, which every follower version re-chains; raft shutdown alone has no wire mapping.
+		return status.Error(NotLeaderRPCCode, fmt.Sprintf("%s: %s", types.ErrLeaderNotFound, err))
 	case types.IsNoLeader(err):
 		// Also covers hashicorp's raw sentinels: raft.ErrLeadershipLost from a
 		// leader-local apply would otherwise reach the follower as

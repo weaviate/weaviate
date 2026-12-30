@@ -307,6 +307,8 @@ type Store struct {
 	raft          atomic.Pointer[raft.Raft]
 	raftResolver  types.RaftResolver
 	raftTransport *raft.NetworkTransport
+	// raftShutDown is the current raft instance's signal; nil before the first Open.
+	raftShutDown atomic.Pointer[raftShutdownSignal]
 
 	// applyTimeout timeout limit the amount of time raft waits for a command to be applied
 	applyTimeout time.Duration
@@ -358,6 +360,8 @@ type Store struct {
 	lastAppliedIndexToDB atomic.Uint64
 	// lastAppliedIndex index of latest update to the store
 	lastAppliedIndex atomic.Uint64
+	// fsmDoneIndex is the highest index whose FSM callback returned; raft answers an entry's future only after that.
+	fsmDoneIndex atomic.Uint64
 
 	// tenantAddLocks serializes AddTenants per class on the leader so the
 	// pre-commit tenant-cap check cannot race the apply that increments the count.
@@ -638,6 +642,7 @@ func (st *Store) Open(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("raft.NewRaft %v %w", st.raftTransport.LocalAddr(), err)
 	}
+	st.raftShutDown.Store(newRaftShutdownSignal())
 	st.raft.Store(rn)
 
 	// Only if node recovery is enabled will we check if we are either forcing it or automating the detection of a one
@@ -797,9 +802,11 @@ func (st *Store) Close(ctx context.Context) error {
 
 	// shutdown raft after transport is closed to ensure clean termination
 	st.log.Info("shutting down raft ...")
+	shutDown := st.raftShutDown.Load()
 	if err := st.raft.Load().Shutdown().Error(); err != nil {
-		st.log.WithError(err).Warn("raft shutdown failed")
+		st.log.Warnf("raft shutdown failed: %v", err)
 	}
+	shutDown.close(st.fsmDoneIndex.Load())
 
 	st.open.Store(false)
 
@@ -1311,12 +1318,92 @@ func (st *Store) LeaderWithID() (raft.ServerAddress, raft.ServerID) {
 	return rn.LeaderWithID()
 }
 
-func (st *Store) assertFuture(fut raft.IndexFuture) error {
-	if err := fut.Error(); err != nil && errors.Is(err, raft.ErrNotLeader) {
+func (st *Store) assertFuture(sig *raftShutdownSignal, fut raft.IndexFuture) error {
+	if err := st.waitFuture(sig, fut); err != nil && errors.Is(err, raft.ErrNotLeader) {
 		return types.ErrNotLeader
 	} else {
 		return err
 	}
+}
+
+// waitFuture returns fut's error, or raft.ErrRaftShutdown once sig's raft instance has shut down:
+// raft's FSM loop exits without answering entries still queued for it, and their futures never watch
+// shutdown, so the goroutine relaying such a future's answer stays blocked.
+//
+// After shutdown, an entry at or below the index that instance applied returns its own answer. A later
+// entry, such as a barrier or configuration entry after the last applied command, gets ErrRaftShutdown.
+//
+// sig and fut's raft must come from one raftInstance call made before fut: a signal loaded later can belong to a newer instance.
+func (st *Store) waitFuture(sig *raftShutdownSignal, fut raft.Future) error {
+	done := make(chan error, 1)
+	enterrors.GoWrapper(func() { done <- fut.Error() }, st.log)
+	select {
+	case err := <-done:
+		return err
+	case <-sig.done():
+		select {
+		case err := <-done:
+			return err
+		default:
+		}
+		// Index is safe to read: the signal closes only after raft's workers have exited.
+		if f, ok := fut.(raft.IndexFuture); ok {
+			if idx := f.Index(); idx != 0 && idx <= sig.applied {
+				return <-done
+			}
+		}
+		return raft.ErrRaftShutdown
+	}
+}
+
+// raftInstance returns a raft and its shutdown signal, or a newer signal with a raft already shut down.
+// Open stores the signal before the raft, so loading the raft first never pairs it with an older signal.
+func (st *Store) raftInstance() (*raftShutdownSignal, *raft.Raft) {
+	rn := st.raft.Load()
+	return st.raftShutDown.Load(), rn
+}
+
+func (st *Store) raftHasShutDown() bool {
+	select {
+	case <-st.raftShutDown.Load().done():
+		return true
+	default:
+		return false
+	}
+}
+
+// raftShutdownSignal closes once its raft instance's Shutdown has returned; raft answers no pending future after that.
+type raftShutdownSignal struct {
+	ch chan struct{}
+	// applied is fsmDoneIndex once Shutdown returned; read after ch closes. Frozen so a later instance's applies never cover this one's futures.
+	applied uint64
+}
+
+// recordFSMDone raises fsmDoneIndex to index; a store-wide max is safe, as a later instance's futures sit above all earlier applies.
+func (st *Store) recordFSMDone(index uint64) {
+	for cur := st.fsmDoneIndex.Load(); index > cur; cur = st.fsmDoneIndex.Load() {
+		if st.fsmDoneIndex.CompareAndSwap(cur, index) {
+			return
+		}
+	}
+}
+
+func newRaftShutdownSignal() *raftShutdownSignal {
+	return &raftShutdownSignal{ch: make(chan struct{})}
+}
+
+// done is nil, never ready, for a nil signal.
+func (s *raftShutdownSignal) done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.ch
+}
+
+// close runs once per instance, after its Shutdown: in Close, which returns early once closed, or in recoverSingleNode.
+func (s *raftShutdownSignal) close(applied uint64) {
+	s.applied = applied
+	close(s.ch)
 }
 
 func (st *Store) raftConfig() *raft.Config {
@@ -1356,6 +1443,8 @@ func (st *Store) raftConfig() *raft.Config {
 	cfg.LocalID = raft.ServerID(st.cfg.NodeID)
 	cfg.LogLevel = st.cfg.Logger.GetLevel().String()
 	cfg.NoLegacyTelemetry = true
+	// With the default, a self-removed leader calls raft Shutdown itself, Store.Close never runs, and queued futures are never answered.
+	cfg.ShutdownOnRemove = false
 
 	logger := log.NewHCLogrusLogger("raft", st.log)
 	cfg.Logger = logger
@@ -1437,7 +1526,7 @@ func (st *Store) reloadDBFromSchema() {
 // entry, the state machine may hold none of them. raft.Barrier waits out that
 // difference; VerifyLeader appends nothing, so it waits for nothing.
 func (st *Store) waitLeaderFSMCaughtUp() error {
-	rn := st.raft.Load()
+	sig, rn := st.raftInstance()
 	if rn == nil {
 		return nil
 	}
@@ -1451,14 +1540,22 @@ func (st *Store) waitLeaderFSMCaughtUp() error {
 	}
 
 	st.metrics.leaderFSMBarriers.Inc()
-	if err := rn.Barrier(st.applyTimeout).Error(); err != nil {
+	if err := st.waitFuture(sig, rn.Barrier(st.applyTimeout)); err != nil {
 		st.log.Warnf("leader FSM catch-up barrier failed on term %d: %v", term, err)
-		return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
+		return barrierErr(err)
 	}
 
 	// Terms only climb, so a stamp staled by a new term costs one extra barrier.
 	st.fsmCaughtUpTerm.Store(term)
 	return nil
+}
+
+// barrierErr marks a failed leader barrier as transient, except raft shutdown: no leader comes back on this node.
+func barrierErr(err error) error {
+	if errors.Is(err, raft.ErrRaftShutdown) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", types.ErrFSMNotCaughtUp, err)
 }
 
 // fsmCaughtUpForTerm reports whether a barrier has confirmed term.
@@ -1535,10 +1632,12 @@ func (st *Store) recoverSingleNode(force bool) error {
 		"new_single_cluster_node":     newNode,
 	}).Info("perform cluster recovery")
 
+	shutDown := st.raftShutDown.Load()
 	fut := st.raft.Load().Shutdown()
 	if err := fut.Error(); err != nil {
 		return err
 	}
+	shutDown.close(st.fsmDoneIndex.Load())
 
 	recoveryConfig := st.cfg
 	// Force the recovery to be metadata only and un-assign the associated DB to ensure no DB operations are made during
@@ -1562,6 +1661,7 @@ func (st *Store) recoverSingleNode(force bool) error {
 	if err != nil {
 		return fmt.Errorf("raft.NewRaft %v %w", st.raftTransport.LocalAddr(), err)
 	}
+	st.raftShutDown.Store(newRaftShutdownSignal())
 	st.raft.Store(rn)
 
 	if exNode.ID == newNode.ID {
