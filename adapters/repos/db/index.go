@@ -1111,6 +1111,15 @@ func checkShardName(shardName string) error {
 	return nil
 }
 
+// checkOpID refuses an op ID that could lead out of the directory its file or
+// folder belongs in. A request from another node can carry any ID.
+func checkOpID(opID string) error {
+	if err := schema.ValidateTenantName(opID); err != nil {
+		return fmt.Errorf("invalid op ID %q: %w", opID, err)
+	}
+	return nil
+}
+
 // ensureShardDir: a missing folder at startup then always means a wipe.
 func (i *Index) ensureShardDir(shardName string) error {
 	if err := checkShardName(shardName); err != nil {
@@ -4074,11 +4083,7 @@ func (i *Index) getLoadedShard(shardName string) (shard ShardLike, release func(
 	if i.closed {
 		return nil, func() {}, fmt.Errorf("local shard %q: %w", shardName, errAlreadyShutdown)
 	}
-	return i.getLoadedShardCloseLocked(shardName)
-}
 
-// getLoadedShardCloseLocked is getLoadedShard for a caller already holding closeLock.RLock with i.closed checked; re-taking the RLock deadlocks behind a queued writer.
-func (i *Index) getLoadedShardCloseLocked(shardName string) (shard ShardLike, release func(), err error) {
 	i.shardCreateLocks.RLock(shardName)
 	defer i.shardCreateLocks.RUnlock(shardName)
 

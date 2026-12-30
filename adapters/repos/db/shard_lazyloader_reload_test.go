@@ -178,11 +178,8 @@ func (c *expiringContext) Err() error {
 	}
 }
 
-// Wait-reason headers of a goroutine dump, for a goroutine parked on a mutex.
-const (
-	parkedOnMutex   = "[sync.Mutex.Lock"
-	parkedOnRWRLock = "[sync.RWMutex.RLock"
-)
+// parkedOnMutex is the wait-reason header of a goroutine dump, for a goroutine parked on a mutex.
+const parkedOnMutex = "[sync.Mutex.Lock"
 
 // awaitGoroutines polls the goroutine dump with no deadline until n goroutines show every part;
 // callers pass a frame of their own so goroutines of other tests never match.

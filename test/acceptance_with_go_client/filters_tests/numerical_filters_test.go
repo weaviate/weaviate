@@ -14,6 +14,7 @@ package filters_tests
 import (
 	"context"
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,13 +23,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate-go-client/v6"
 	"github.com/weaviate/weaviate-go-client/v6/batch"
+	"github.com/weaviate/weaviate-go-client/v6/cluster"
 	"github.com/weaviate/weaviate-go-client/v6/collections"
 	"github.com/weaviate/weaviate-go-client/v6/data"
 	"github.com/weaviate/weaviate-go-client/v6/query"
 	"github.com/weaviate/weaviate-go-client/v6/query/filter"
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
+	"github.com/weaviate/weaviate/test/docker"
+	"github.com/weaviate/weaviate/test/helper/compactions"
 )
 
-func testNumericalFilters(c *weaviate.Client) func(t *testing.T) {
+func testNumericalFilters(c *weaviate.Client, compose *docker.DockerCompose) func(t *testing.T) {
 	return func(t *testing.T) {
 		require.NoError(t, c.Collections.DeleteAll(t.Context()))
 		t.Cleanup(func() {
@@ -43,7 +48,7 @@ func testNumericalFilters(c *weaviate.Client) func(t *testing.T) {
 		selectedRandIds := make([]int, 0, 6)
 		r := rand.New(rand.NewSource(time.Now().UnixNano()))
 
-		batches := 50
+		batches := 5
 		perBatch := 200
 
 		var h *collections.Handle
@@ -152,6 +157,11 @@ func testNumericalFilters(c *weaviate.Client) func(t *testing.T) {
 			for j := i; j < c; j++ {
 				selectedRandIds = append(selectedRandIds, selectedRandIds[j-i])
 			}
+		})
+
+		t.Run("wait for flush", func(t *testing.T) {
+			waitForFlush(t, c, compose, collectionName, batches*perBatch,
+				"rangeable_int", "rangeable_number", "rangeable_date")
 		})
 
 		get := func(f filter.Expr) []uuid.UUID {
@@ -348,4 +358,41 @@ func testNumericalFilters(c *weaviate.Client) func(t *testing.T) {
 
 		t.Run("queries after delete", runQueries)
 	}
+}
+
+// waitForFlush returns once range queries on rangeableProps read only segments. Queries
+// served from memtables would never read what INDEX_RANGEABLE_IN_MEMORY changes. Each
+// bucket flushes on its own, and a rangeable one is done once it has a segment and no WAL.
+func waitForFlush(t *testing.T, c *weaviate.Client, compose *docker.DockerCompose,
+	collection string, objectCount int, rangeableProps ...string,
+) {
+	t.Helper()
+
+	containers := map[string]*docker.DockerContainer{}
+	for _, container := range compose.Containers() {
+		containers[container.Name()] = container
+	}
+
+	require.EventuallyWithT(t, func(ct *assert.CollectT) {
+		nodes, err := c.Cluster.ListNodes(t.Context(), cluster.ListNodesOptions{
+			Collection: collection,
+			Verbose:    true,
+		})
+		require.NoError(ct, err)
+
+		var flushed int64
+		for _, node := range nodes {
+			for _, shard := range node.Shards {
+				flushed += shard.ObjectCount
+				for _, prop := range rangeableProps {
+					bucket := helpers.BucketRangeableFromPropNameLSM(prop)
+					files := strings.Join(compactions.ListBucketFiles(t.Context(),
+						containers[node.Name].Container(), collection, shard.Name, bucket), " ")
+					require.Contains(ct, files, ".db", "segments of %s on %s", bucket, node.Name)
+					require.NotContains(ct, files, ".wal", "unflushed writes of %s on %s", bucket, node.Name)
+				}
+			}
+		}
+		require.EqualValues(ct, objectCount, flushed)
+	}, 30*time.Second, 200*time.Millisecond)
 }

@@ -12,51 +12,27 @@
 package authz
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/client/authz"
 	gql "github.com/weaviate/weaviate/client/graphql"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/test/helper/sample-schema/books"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
 
 func TestAuthZGraphQLSingleTenancy(t *testing.T) {
-	adminUser := "existing-user"
 	adminKey := "existing-key"
 
 	customUser := "custom-user"
 	customKey := "custom-key"
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	compose, err := docker.
-		New().
-		WithWeaviate().
-		WithApiKey().WithUserApiKey(adminUser, adminKey).WithUserApiKey(customUser, customKey).
-		WithRBAC().WithRbacRoots(adminUser).
-		WithText2VecModel2Vec().
-		WithWeaviateEnv("API_BASED_MODULES_DISABLED", "true").
-		Start(ctx)
-
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %v", err)
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
+	defer composeUpSharedAutoschema(t)()
 
 	class := books.ClassModel2VecVectorizer()
 	readBooksRole := "read-books"
@@ -98,7 +74,7 @@ func TestAuthZGraphQLSingleTenancy(t *testing.T) {
 
 	t.Run("fail with 403 to query with Explore due to lack of read all collections permission", func(t *testing.T) {
 		query := fmt.Sprintf("{ Explore(nearObject:{id:%s}) { className }}", books.Objects()[0].ID)
-		_, err = queryGQL(t, query, customKey)
+		_, err := queryGQL(t, query, customKey)
 		require.NotNil(t, err)
 		var cErr *gql.GraphqlPostForbidden
 		require.True(t, errors.As(err, &cErr))
@@ -174,32 +150,12 @@ func TestAuthZGraphQLSingleTenancy(t *testing.T) {
 }
 
 func TestAuthZGraphQLMultiTenancy(t *testing.T) {
-	adminUser := "existing-user"
 	adminKey := "existing-key"
 
 	customUser := "custom-user"
 	customKey := "custom-key"
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	compose, err := docker.
-		New().
-		WithWeaviate().
-		WithApiKey().WithUserApiKey(adminUser, adminKey).WithUserApiKey(customUser, customKey).
-		WithRBAC().WithRbacRoots(adminUser).
-		WithText2VecModel2Vec().
-		Start(ctx)
-
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %v", err)
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
+	defer composeUpSharedAutoschema(t)()
 
 	class := books.ClassModel2VecVectorizer()
 	readBooksRole := "read-books"
@@ -242,7 +198,7 @@ func TestAuthZGraphQLMultiTenancy(t *testing.T) {
 
 	t.Run("fail with 403 to query with Aggregate due to lack of read all collections permission", func(t *testing.T) {
 		query := fmt.Sprintf(`{ Aggregate { %s(tenant:"%s") { meta { count } } } }`, class.Class, customUser)
-		_, err = queryGQL(t, query, customKey)
+		_, err := queryGQL(t, query, customKey)
 		require.NotNil(t, err)
 		var cErr *gql.GraphqlPostForbidden
 		require.True(t, errors.As(err, &cErr))

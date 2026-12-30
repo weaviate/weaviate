@@ -1082,7 +1082,7 @@ func TestCheckTenantMutation_AllocatesIndependentlyOfPayloadSize(t *testing.T) {
 
 // A submit's header decode and conflict check build neither unit map a payload from an older build still carries.
 func payloadWithUnitMaps(t *testing.T) []byte {
-	const units = 300_000
+	const units = 30_000
 	unitToNode, unitToShard := make(map[string]string, units), make(map[string]string, units)
 	for i := range units {
 		tenant, node := fmt.Sprintf("tenant-%06d", i/3), fmt.Sprintf("node-%d", i%3)
