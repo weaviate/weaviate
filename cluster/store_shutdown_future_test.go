@@ -196,11 +196,13 @@ func TestStoreClose_WaitFutureAnswersOnlyAnAppliedEntry(t *testing.T) {
 	errAnswered := errors.New("answered")
 	require.False(t, new(Store).raftHasShutDown())
 	tests := []struct {
-		name  string
-		index uint64
-		want  error
+		name   string
+		index  uint64
+		config bool
+		want   error
 	}{
 		{name: "applied entry", index: applied, want: errAnswered},
+		{name: "applied configuration entry", index: applied, config: true, want: errAnswered},
 		{name: "earlier applied entry", index: applied - 1, want: errAnswered},
 		{name: "entry never dispatched", index: 0, want: raft.ErrRaftShutdown},
 		{name: "entry dispatched but not applied", index: applied + 1, want: raft.ErrRaftShutdown},
@@ -209,7 +211,12 @@ func TestStoreClose_WaitFutureAnswersOnlyAnAppliedEntry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			srv, _ := openRaft(t, "Node-1")
-			srv.store.lastAppliedIndex.Store(applied)
+			if tc.config {
+				srv.store.StoreConfiguration(applied, raft.Configuration{})
+			} else {
+				srv.store.Apply(&raft.Log{Index: applied, Type: raft.LogCommand})
+			}
+			srv.store.lastAppliedIndex.Store(applied + 1)
 			require.NoError(t, srv.Close(ctx))
 			_, err := srv.AddClass(ctx, &models.Class{Class: "AfterClose"}, oneShardState())
 			require.ErrorIs(t, err, raft.ErrRaftShutdown)
