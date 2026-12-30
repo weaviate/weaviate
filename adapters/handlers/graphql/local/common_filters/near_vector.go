@@ -60,6 +60,13 @@ func ExtractNearVector(source map[string]interface{}, targetVectorsFromOtherLeve
 	}
 
 	if okVec {
+		empty, err := dto.IsVectorEmpty(vectorGQL)
+		if err != nil {
+			return searchparams.NearVector{}, nil, err
+		}
+		if empty {
+			return searchparams.NearVector{}, nil, fmt.Errorf("vector cannot be empty")
+		}
 		if len(targetVectors) == 0 {
 			args.Vectors = []models.Vector{vectorGQL}
 		} else {

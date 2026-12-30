@@ -371,6 +371,14 @@ func TestExtractNearVector(t *testing.T) {
 		resolver := newMockResolver(t, mockParams{reportNearVector: true})
 		resolver.AssertFailToResolve(t, query)
 	})
+
+	t.Run("with empty vector", func(t *testing.T) {
+		t.Parallel()
+
+		query := `{ SomeAction(nearVector: {vector: []})}`
+		resolver := newMockResolver(t, mockParams{reportNearVector: true})
+		resolver.AssertFailToResolve(t, query)
+	})
 }
 
 func TestExtractNearObject(t *testing.T) {
