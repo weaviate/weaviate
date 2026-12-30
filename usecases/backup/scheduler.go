@@ -196,7 +196,7 @@ func (s *Scheduler) Backup(ctx context.Context, pr *models.Principal, req *Backu
 	if ids := literalIDs(req.IncludeRoles); len(ids) > 0 {
 		explicit = append(explicit, authorization.BackupRoles(ids...)...)
 	}
-	if err := s.authorizeResources(ctx, pr, authorization.CREATE, explicit); err != nil {
+	if err := authorizeBackupResources(ctx, s.authorizer.Authorize, pr, authorization.CREATE, explicit); err != nil {
 		return nil, err
 	}
 
@@ -294,7 +294,7 @@ func (s *Scheduler) Restore(ctx context.Context, pr *models.Principal,
 	if explicitInclude {
 		// Copy Include because authorization.Backups uppercases its input in place.
 		includeCopy := append([]string(nil), req.Include...)
-		if err := s.authorizer.Authorize(ctx, pr, authorization.CREATE, authorization.Backups(includeCopy...)...); err != nil {
+		if err := authorizeBackupResources(ctx, s.authorizer.Authorize, pr, authorization.CREATE, authorization.Backups(includeCopy...)); err != nil {
 			return nil, err
 		}
 	}
@@ -403,7 +403,7 @@ func (s *Scheduler) Restore(ctx context.Context, pr *models.Principal,
 	// Authorize the blobs this restore applies before validateNamespaceStripping
 	// and validateNamespaceReferences parse them, because their errors name the
 	// users and roles inside.
-	if err := s.authorizeResources(ctx, pr, authorization.CREATE, restorePrincipalResources(meta)); err != nil {
+	if err := s.authorizeBackupPrincipals(ctx, pr, authorization.CREATE, restorePrincipalResources(meta)); err != nil {
 		return nil, err
 	}
 	if err := s.authorizeRestoredIDs(ctx, pr, meta, blobs); err != nil {
@@ -477,7 +477,9 @@ func (s *Scheduler) filterBackupableClasses(ctx context.Context, pr *models.Prin
 	}
 	if len(allowed) == 0 {
 		// Authorize writes one audit denial, for the wildcard resource the error names.
-		if err := s.authorizer.Authorize(ctx, pr, verb, authorization.Backups()...); err != nil && !errors.As(err, &authzerrors.Forbidden{}) {
+		// A grant can match the text "*" and still match none of these classes.
+		// WithCover makes Authorize refuse that grant.
+		if err := s.authorizer.Authorize(authorization.WithCover(ctx), pr, verb, authorization.Backups()...); err != nil && !errors.As(err, &authzerrors.Forbidden{}) {
 			return nil, backup.NewErrUnprocessable(err)
 		}
 		return nil, backupsForbidden(pr, verb, authorization.Backups()[0])
@@ -485,13 +487,43 @@ func (s *Scheduler) filterBackupableClasses(ctx context.Context, pr *models.Prin
 	return allowed, nil
 }
 
-// authorizeResources skips the call when resources is empty, since the rbac
-// authorizer rejects a call carrying no resources, even root's.
-func (s *Scheduler) authorizeResources(ctx context.Context, pr *models.Principal, verb string, resources []string) error {
-	if len(resources) == 0 {
-		return nil
+// authorizeBackupResources checks verb on resources in the given order. authorize
+// is the Authorizer's Authorize or AuthorizeSilent.
+//
+// A wildcard needs one grant that matches every ID, so it is checked under
+// authorization.WithCover. A grant such as "[^x]*" matches the text "*" but not
+// every ID, and WithCover refuses it.
+//
+// An ID is checked as a plain name. WithCover would read a '.' in the ID as a
+// pattern.
+//
+// Empty resources make no call, because the rbac authorizer returns an error for
+// a call without resources, even for root.
+func authorizeBackupResources(ctx context.Context,
+	authorize func(context.Context, *models.Principal, string, ...string) error,
+	pr *models.Principal, verb string, resources []string,
+) error {
+	for len(resources) > 0 {
+		callCtx, wildcard := ctx, isWildcardResource(resources[0])
+		if wildcard {
+			callCtx = authorization.WithCover(ctx)
+		}
+		n := slices.IndexFunc(resources, func(r string) bool { return isWildcardResource(r) != wildcard })
+		if n < 0 {
+			n = len(resources)
+		}
+		if err := authorize(callCtx, pr, verb, resources[:n]...); err != nil {
+			return err
+		}
+		resources = resources[n:]
 	}
-	return s.authorizer.Authorize(ctx, pr, verb, resources...)
+	return nil
+}
+
+// isWildcardResource reports whether resource stands for every ID of its kind,
+// such as "backups/users/*".
+func isWildcardResource(resource string) bool {
+	return strings.HasSuffix(resource, "/*")
 }
 
 // recordGrant writes the audit grant line for a permission AuthorizeSilent
@@ -590,6 +622,10 @@ func (s *Scheduler) permittedPrincipalIDs(ctx context.Context, pr *models.Princi
 // roles this cluster holds now, admin and viewer count too: they are API-managed,
 // and the restore replaces their API-made assignments. The env-configured
 // built-ins do not count: the restore re-applies their assignments from config.
+//
+// The caller has already passed the wildcard check, which needs a grant that
+// matches every ID. This second check refuses only if the first one passed a
+// grant that misses one of these IDs.
 func (s *Scheduler) authorizeRestoredIDs(ctx context.Context, pr *models.Principal,
 	meta *backup.DistributedBackupDescriptor, blobs rolesAndUsersBlobs,
 ) error {
@@ -681,11 +717,6 @@ func literalIDs(include []string) []string {
 // replaces that subsystem's whole store, deleting every entry the snapshot
 // does not carry, so the IDs meta names never narrow it. A nil meta means it
 // could not be read; that requires both wildcards.
-//
-// FIXME: a pattern grant that matches the literal `*` passes the kind wildcard
-// that this function and backupPrincipalResources return. So status, list, and
-// cancel of a whole-store operation are not checked per ID. Deferred to a
-// follow-up.
 func restorePrincipalResources(meta *backup.DistributedBackupDescriptor) []string {
 	if meta == nil {
 		return append(authorization.BackupUsers(), authorization.BackupRoles()...)
@@ -704,9 +735,6 @@ func restorePrincipalResources(meta *backup.DistributedBackupDescriptor) []strin
 // of the backup descriptor meta requires: none for a skipped subsystem, the
 // named IDs, or the kind wildcard for an empty list. A nil meta means it could
 // not be read; that requires both wildcards.
-//
-// FIXME: a pattern grant that matches the literal `*` passes the kind wildcard
-// returned for an empty list. See restorePrincipalResources.
 func (s *Scheduler) backupPrincipalResources(meta *backup.DistributedBackupDescriptor) []string {
 	if meta == nil {
 		return append(authorization.BackupUsers(), authorization.BackupRoles()...)
@@ -746,6 +774,9 @@ func (s *Scheduler) canonicalID(id string) string {
 // permittedBackupResources returns which of resources pr may act on with verb,
 // through FilterAuthorizedResources, which writes no denial to the audit log.
 // adminlist refuses the whole list with Forbidden, which permits none of it.
+//
+// Unlike authorizeBackupResources, it does not treat wildcards differently from
+// IDs. The caller passes wildcards in their own call, under authorization.WithCover.
 func (s *Scheduler) permittedBackupResources(ctx context.Context, pr *models.Principal, verb string, resources []string) (map[string]bool, error) {
 	permitted := make(map[string]bool, len(resources))
 	if len(resources) == 0 {
@@ -762,9 +793,10 @@ func (s *Scheduler) permittedBackupResources(ctx context.Context, pr *models.Pri
 }
 
 // authorizeBackupClasses authorizes verb on classes read from a backup
-// descriptor and denies with backupsForbidden.
+// descriptor and denies with backupsForbidden. With no classes, it authorizes
+// verb on the collections wildcard.
 func (s *Scheduler) authorizeBackupClasses(ctx context.Context, pr *models.Principal, verb string, classes []string) error {
-	err := s.authorizer.Authorize(ctx, pr, verb, authorization.Backups(classes...)...)
+	err := authorizeBackupResources(ctx, s.authorizer.Authorize, pr, verb, authorization.Backups(classes...))
 	if errors.As(err, &authzerrors.Forbidden{}) {
 		return backupsForbidden(pr, verb, authorization.Backups()[0])
 	}
@@ -828,14 +860,7 @@ func (s *Scheduler) authorizeBackupContent(ctx context.Context, pr *models.Princ
 		classes = meta.Classes()
 	}
 	if meta != nil && len(classes) == 0 && len(principals) > 0 {
-		err := s.authorizer.AuthorizeSilent(ctx, pr, verb, principals...)
-		// A grant can match the text of a kind wildcard without covering every ID.
-		// Only the wildcards take the cover check, which reads the '.' of an ID as
-		// a pattern.
-		wildcards := slices.DeleteFunc(slices.Clone(principals), func(r string) bool { return !strings.HasSuffix(r, "/*") })
-		if err == nil && len(wildcards) > 0 {
-			err = s.authorizer.AuthorizeSilent(authorization.WithCover(ctx), pr, verb, wildcards...)
-		}
+		err := authorizeBackupResources(ctx, s.authorizer.AuthorizeSilent, pr, verb, principals)
 		if err == nil {
 			return s.recordGrant(ctx, pr, verb, principals)
 		}
@@ -877,8 +902,11 @@ func (s *Scheduler) authorizeBackupByID(ctx context.Context, principal *models.P
 	return nil
 }
 
+// authorizeBackupPrincipals authorizes verb on users and roles resources. The
+// error of a denial names a wildcard, never an ID. It names the users wildcard if
+// any users resource is refused, and the roles wildcard otherwise.
 func (s *Scheduler) authorizeBackupPrincipals(ctx context.Context, pr *models.Principal, verb string, resources []string) error {
-	err := s.authorizeResources(ctx, pr, verb, resources)
+	err := authorizeBackupResources(ctx, s.authorizer.Authorize, pr, verb, resources)
 	if !errors.As(err, &authzerrors.Forbidden{}) {
 		return err
 	}
@@ -886,7 +914,7 @@ func (s *Scheduler) authorizeBackupPrincipals(ctx context.Context, pr *models.Pr
 	usersPrefix := strings.TrimSuffix(usersWildcard, "*")
 	users := slices.DeleteFunc(slices.Clone(resources), func(r string) bool { return !strings.HasPrefix(r, usersPrefix) })
 	if len(users) > 0 {
-		err := s.authorizer.AuthorizeSilent(ctx, pr, verb, users...)
+		err := authorizeBackupResources(ctx, s.authorizer.AuthorizeSilent, pr, verb, users)
 		if errors.As(err, &authzerrors.Forbidden{}) {
 			return backupsForbidden(pr, verb, usersWildcard)
 		}
@@ -1246,11 +1274,12 @@ func (s *Scheduler) canReadBackups(ctx context.Context, principal *models.Princi
 	// to the per-resource check below, which re-raises any other error. The
 	// blanket READ needs all three wildcards; otherwise a caller holding only
 	// the collections wildcard would list backups carrying users and roles.
-	wildcards := append(authorization.Backups(), append(authorization.BackupUsers(), authorization.BackupRoles()...)...)
-	if err := s.authorizer.AuthorizeSilent(ctx, principal, authorization.READ, wildcards...); err == nil {
+	// WithCover is needed because a grant can match the text "*" but not every name.
+	blanket := append(authorization.Backups(), append(authorization.BackupUsers(), authorization.BackupRoles()...)...)
+	if err := s.authorizer.AuthorizeSilent(authorization.WithCover(ctx), principal, authorization.READ, blanket...); err == nil {
 		// Nothing else authorizes this endpoint, so the audit log must carry
 		// the grant that permitted the whole listing.
-		if err := s.recordGrant(ctx, principal, authorization.READ, wildcards); err != nil {
+		if err := s.recordGrant(ctx, principal, authorization.READ, blanket); err != nil {
 			return nil, err
 		}
 		for i := range readable {
@@ -1271,25 +1300,28 @@ func (s *Scheduler) canReadBackups(ctx context.Context, principal *models.Princi
 		}
 	}
 
-	// The adminlist authorizer answers a denied filter with Forbidden rather
-	// than an empty result. Both mean the caller sees no backup at all.
-	granted, err := s.authorizer.FilterAuthorizedResources(ctx, principal, authorization.READ,
-		slices.Sorted(maps.Keys(named))...)
-	if err != nil {
-		if !errors.As(err, &authzerrors.Forbidden{}) {
-			return nil, err
+	var ids, wildcards []string
+	for _, resource := range slices.Sorted(maps.Keys(named)) {
+		if isWildcardResource(resource) {
+			wildcards = append(wildcards, resource)
+		} else {
+			ids = append(ids, resource)
 		}
-		return readable, nil
 	}
-	mayRead := make(map[string]struct{}, len(granted))
-	for _, resource := range granted {
-		mayRead[resource] = struct{}{}
+	mayRead, err := s.permittedBackupResources(ctx, principal, authorization.READ, ids)
+	if err != nil {
+		return nil, err
 	}
+	covered, err := s.permittedBackupResources(authorization.WithCover(ctx), principal, authorization.READ, wildcards)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(mayRead, covered)
 
 	for i := range backupClasses {
 		readable[i] = true
 		for _, resource := range resources[i] {
-			if _, ok := mayRead[resource]; !ok {
+			if !mayRead[resource] {
 				readable[i] = false
 				break
 			}
@@ -1725,7 +1757,7 @@ func (s *Scheduler) validateRestoreRequest(ctx context.Context, store coordStore
 		if len(wildcards) == 0 {
 			return nil, errNothingToRestore
 		}
-		if err := s.authorizeResources(ctx, pr, authorization.CREATE, wildcards); err != nil {
+		if err := s.authorizeBackupPrincipals(ctx, pr, authorization.CREATE, wildcards); err != nil {
 			return nil, err
 		}
 	}

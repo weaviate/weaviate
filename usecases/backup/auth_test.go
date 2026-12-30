@@ -110,9 +110,10 @@ func Test_Authorization(t *testing.T) {
 			classes:          []string{"ABC"},
 		},
 		{
-			// List calls FilterAuthorizedResources once for the whole listing
-			// and lists a backup only when every class it names came back. Its
-			// additional args are backend, sortingOrder and includeBaseBackupID.
+			// List calls FilterAuthorizedResources twice for the whole listing:
+			// once with the names and once with the wildcards. It lists a backup
+			// only when every class it names came back. Its additional args are
+			// backend, sortingOrder and includeBaseBackupID.
 			methodName:       "List",
 			additionalArgs:   []interface{}{"filesystem", func(s string) *string { return &s }("desc"), false},
 			expectedVerb:     authorization.READ,
@@ -154,19 +155,15 @@ func Test_Authorization(t *testing.T) {
 						Return(authzerrors.NewForbidden(&models.Principal{}, test.expectedVerb, authorization.Backups()...)).Once()
 				}
 				if test.filtered {
-					// The descriptor names no users or roles, so a listing
-					// filter carries both kind wildcards too.
-					named := []string{test.expectedResource}
+					authorizer.On("FilterAuthorizedResources", mock.Anything, mock.Anything, test.expectedVerb, test.expectedResource).
+						Return([]string{test.expectedResource}, nil).Once()
 					if test.probesBlanket {
-						named = append(named, authorization.BackupRoles()[0], authorization.BackupUsers()[0])
+						// The descriptor names no users or roles, so List also
+						// filters the users wildcard and the roles wildcard.
+						wildcards := []string{authorization.BackupRoles()[0], authorization.BackupUsers()[0]}
+						authorizer.On("FilterAuthorizedResources", mock.Anything, mock.Anything, test.expectedVerb, wildcards[0], wildcards[1]).
+							Return(wildcards, nil).Once()
 					}
-					args := make([]interface{}, 0, len(named)+3)
-					args = append(args, mock.Anything, mock.Anything, test.expectedVerb)
-					for _, r := range named {
-						args = append(args, r)
-					}
-					authorizer.On("FilterAuthorizedResources", args...).
-						Return(named, nil).Once()
 				} else {
 					authorizer.On("Authorize", mock.Anything, mock.Anything, test.expectedVerb, test.expectedResource).Return(nil).Once()
 				}

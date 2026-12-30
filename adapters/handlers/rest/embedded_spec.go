@@ -11995,7 +11995,7 @@ func init() {
           "type": "string"
         },
         "rolesOptions": {
-          "description": "How roles should be restored. ` + "`" + `all` + "`" + ` replaces the whole RBAC store with the backup's RBAC snapshot and requires the ` + "`" + `backups/roles/*` + "`" + ` permission; ` + "`" + `noRestore` + "`" + ` leaves existing roles untouched.",
+          "description": "How roles should be restored. ` + "`" + `all` + "`" + ` replaces the whole RBAC store with the backup's RBAC snapshot and requires the ` + "`" + `backups/roles/*` + "`" + ` permission; a regex other than ` + "`" + `.*` + "`" + `, e.g. ` + "`" + `.+` + "`" + `, does not count. ` + "`" + `noRestore` + "`" + ` leaves existing roles untouched.",
           "type": "string",
           "default": "noRestore",
           "enum": [
@@ -12004,7 +12004,7 @@ func init() {
           ]
         },
         "usersOptions": {
-          "description": "How users should be restored. ` + "`" + `all` + "`" + ` replaces the whole dynamic-user store with the backup's user snapshot and requires the ` + "`" + `backups/users/*` + "`" + ` permission; ` + "`" + `noRestore` + "`" + ` leaves existing users untouched.",
+          "description": "How users should be restored. ` + "`" + `all` + "`" + ` replaces the whole dynamic-user store with the backup's user snapshot and requires the ` + "`" + `backups/users/*` + "`" + ` permission; a regex other than ` + "`" + `.*` + "`" + `, e.g. ` + "`" + `.+` + "`" + `, does not count. ` + "`" + `noRestore` + "`" + ` leaves existing users untouched.",
           "type": "string",
           "default": "noRestore",
           "enum": [
@@ -26021,7 +26021,7 @@ func init() {
           "type": "string"
         },
         "rolesOptions": {
-          "description": "How roles should be restored. ` + "`" + `all` + "`" + ` replaces the whole RBAC store with the backup's RBAC snapshot and requires the ` + "`" + `backups/roles/*` + "`" + ` permission; ` + "`" + `noRestore` + "`" + ` leaves existing roles untouched.",
+          "description": "How roles should be restored. ` + "`" + `all` + "`" + ` replaces the whole RBAC store with the backup's RBAC snapshot and requires the ` + "`" + `backups/roles/*` + "`" + ` permission; a regex other than ` + "`" + `.*` + "`" + `, e.g. ` + "`" + `.+` + "`" + `, does not count. ` + "`" + `noRestore` + "`" + ` leaves existing roles untouched.",
           "type": "string",
           "default": "noRestore",
           "enum": [
@@ -26030,7 +26030,7 @@ func init() {
           ]
         },
         "usersOptions": {
-          "description": "How users should be restored. ` + "`" + `all` + "`" + ` replaces the whole dynamic-user store with the backup's user snapshot and requires the ` + "`" + `backups/users/*` + "`" + ` permission; ` + "`" + `noRestore` + "`" + ` leaves existing users untouched.",
+          "description": "How users should be restored. ` + "`" + `all` + "`" + ` replaces the whole dynamic-user store with the backup's user snapshot and requires the ` + "`" + `backups/users/*` + "`" + ` permission; a regex other than ` + "`" + `.*` + "`" + `, e.g. ` + "`" + `.+` + "`" + `, does not count. ` + "`" + `noRestore` + "`" + ` leaves existing users untouched.",
           "type": "string",
           "default": "noRestore",
           "enum": [

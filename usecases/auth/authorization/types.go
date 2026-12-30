@@ -277,9 +277,10 @@ func IsOperatorReservedRoleName(shortName string) bool {
 
 type coverKey struct{}
 
-// WithCover marks the resources Authorize and AuthorizeSilent check under ctx as
-// granted patterns rather than names. RBAC then allows each only through one
-// held permission that matches every name it matches.
+// WithCover returns a ctx under which Authorize, AuthorizeSilent and
+// FilterAuthorizedResources read each resource as a pattern, in the form a
+// permission stores it, and not as a name. RBAC then allows a resource only if
+// one permission the caller holds matches every name the resource matches.
 func WithCover(ctx context.Context) context.Context {
 	return context.WithValue(ctx, coverKey{}, true)
 }
