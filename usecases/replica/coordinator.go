@@ -68,6 +68,8 @@ type (
 		deletionStrategy              string
 		// skipReachabilityCheck is passed to Pull's read plan. Only Finder.CountObjects sets it.
 		skipReachabilityCheck bool
+		// enough, once closed, gives up on hosts that are backing off. Only Finder.CountObjects sets it.
+		enough <-chan struct{}
 	}
 )
 
@@ -355,7 +357,7 @@ func replicaCannotServe(err error) bool {
 		return false
 	}
 	if errors.Is(err, ErrReplicaBooting) || errors.Is(err, ErrReplicaMaintenance) ||
-		errors.Is(err, errNotNeeded) || enterrors.IsShardRecovering(err) {
+		enterrors.IsShardRecovering(err) {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
@@ -365,9 +367,6 @@ func replicaCannotServe(err error) bool {
 
 // shardRecoveringMsg is ErrShardRecovering's text, all a remote replica's refusal carries of it.
 var shardRecoveringMsg = strings.ToLower(enterrors.ErrShardRecovering.Error())
-
-// errNotNeeded marks the failure of a replica the read can do without, so it is not retried.
-var errNotNeeded = errors.New("enough other replicas answered")
 
 var corruptIndexMsg = strings.ToLower(lsmkv.ErrCorruptIndex.Error())
 
@@ -532,6 +531,8 @@ func (c *coordinator[T, any]) pull(ctx context.Context,
 						timer.Stop()
 						replyCh <- Result[T]{resp, err}
 						return
+					case <-c.enough:
+						hostSettled()
 					case <-timer.C:
 						hostRetryQueue <- hostRetry{hr.host, hr.currentBackOff}
 					}

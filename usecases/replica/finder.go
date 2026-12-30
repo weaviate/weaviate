@@ -658,6 +658,8 @@ func (f *Finder) CountObjects(ctx context.Context, plan types.ReadRoutingPlan) (
 	c.skipReachabilityCheck = true
 
 	var answered atomic.Int32
+	majorityAnswered := make(chan struct{})
+	c.enough = majorityAnswered
 
 	// NOTE(dyma): Why do we need to pass both the context and the timeout?
 	results, _ := c.pull(ctx, plan, func(ctx context.Context, host string, _ bool) (int, error) {
@@ -667,12 +669,11 @@ func (f *Finder) CountObjects(ctx context.Context, plan types.ReadRoutingPlan) (
 				"shard": shard,
 				"host":  host,
 			}).Infof("poll object count for count(*) aggregation: %v", err)
-			if int(answered.Load()) > plan.IntConsistencyLevel/2 {
-				return 0, fmt.Errorf("%w: %w", errNotNeeded, err)
-			}
 			return 0, err
 		}
-		answered.Add(1)
+		if int(answered.Add(1)) == plan.IntConsistencyLevel/2+1 {
+			close(majorityAnswered)
+		}
 		return count, nil
 	}, time.Minute)
 

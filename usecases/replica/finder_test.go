@@ -1211,6 +1211,7 @@ func TestFinderCountObjects(t *testing.T) {
 		nodeErr  error          // what errNodes answer; nil for errAny
 		timeout  time.Duration  // caller deadline; zero for none
 		slow     map[string]int // counts answered after 5s
+		flaky    map[string]int // counts answered after one failure
 		maxTook  time.Duration  // zero if not checked
 		want     int
 		wantErr  string // substring the call must fail with; empty if it must succeed
@@ -1287,6 +1288,21 @@ func TestFinderCountObjects(t *testing.T) {
 			slow:   map[string]int{"B": 92},
 			want:   92,
 		},
+		{
+			name:     "ALL ends a failing replica's backoff once a majority answered",
+			cl:       types.ConsistencyLevelAll,
+			errNodes: []string{"B"},
+			slow:     map[string]int{"A": 92, "C": 92},
+			want:     92,
+			maxTook:  5 * time.Second,
+		},
+		{
+			name:   "ALL asks a replica again after one failure",
+			cl:     types.ConsistencyLevelAll,
+			counts: map[string]int{"A": 100, "C": 92},
+			flaky:  map[string]int{"B": 92},
+			want:   92,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1305,6 +1321,14 @@ func TestFinderCountObjects(t *testing.T) {
 								return count, nil
 							}
 						})
+				}
+				for node, count := range tt.flaky {
+					f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).RunAndReturn(
+						func(context.Context, string, string, string) (int, error) {
+							time.Sleep(time.Millisecond) // fail after the others answered
+							return 0, errAny
+						}).Once()
+					f.RClient.EXPECT().CountObjects(anyVal, node, cls, shard).Return(count, nil).Once()
 				}
 				// Maybe: which replicas the retry queue reaches before the deadline
 				// is timing-dependent; the counts above carry the fan-out assertions.
