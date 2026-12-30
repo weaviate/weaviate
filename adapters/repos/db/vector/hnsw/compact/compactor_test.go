@@ -301,7 +301,7 @@ func TestCompactor_DecideAction_Logging(t *testing.T) {
 				compactor := NewCompactor(DefaultCompactorConfig(t.TempDir()), logger.WithField("id", "main"))
 
 				var got Action
-				allocs := testing.AllocsPerRun(10, func() {
+				allocs := testing.AllocsPerRun(100, func() {
 					got = compactor.decideAction(tc.state)
 				})
 				assert.Equal(t, tc.expected, got)
