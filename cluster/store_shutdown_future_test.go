@@ -182,7 +182,7 @@ func TestServiceClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
 					require.ErrorContains(t, err, types.ErrLeaderNotFound.Error())
 				}
 			}
-			if err := <-tailErr; err != nil && (tc.answered == nil || !errors.Is(err, tc.answered)) {
+			if err := <-tailErr; !errors.Is(err, tc.answered) {
 				require.ErrorIs(t, err, raft.ErrRaftShutdown)
 				require.NotErrorIs(t, err, types.ErrFSMNotCaughtUp)
 				require.True(t, types.IsNoLeader(err), "IsNoLeader(%v)", err)
