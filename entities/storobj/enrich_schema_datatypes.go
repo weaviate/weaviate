@@ -13,10 +13,12 @@ package storobj
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/pkg/errors"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/schema/crossref"
 )
 
 func enrichSchemaTypes(schema map[string]interface{}, ofNestedProp bool) error {
@@ -311,6 +313,8 @@ func parseBoolArrayValue(value []interface{}) ([]bool, error) {
 	return parsed, nil
 }
 
+// parseCrossRef refuses a list that cannot be stored references: the result keeps only
+// beacon and classification, so the next write would lose any other field.
 func parseCrossRef(value []interface{}) (models.MultipleRef, error) {
 	parsed := make(models.MultipleRef, len(value))
 	for i, elem := range value {
@@ -327,6 +331,16 @@ func parseCrossRef(value []interface{}) (models.MultipleRef, error) {
 		beaconStr, ok := beacon.(string)
 		if !ok {
 			return nil, fmt.Errorf("crossref: expected element %d.beacon to be string - got %T", i, beacon)
+		}
+		if !isRefBeacon(beaconStr) {
+			return nil, fmt.Errorf("crossref: element %d.beacon is not the address of an object", i)
+		}
+		if len(asMap) > 1 {
+			for key := range asMap {
+				if !isRefKey(key) {
+					return nil, fmt.Errorf("crossref: element %d has key %q, which no reference has", i, key)
+				}
+			}
 		}
 
 		parsed[i] = &models.SingleRef{
@@ -345,6 +359,28 @@ func parseCrossRef(value []interface{}) (models.MultipleRef, error) {
 	}
 
 	return parsed, nil
+}
+
+// isRefKey reports whether a stored reference can have key: replacing references
+// stores every field of models.SingleRef that the client sent.
+func isRefKey(key string) bool {
+	switch key {
+	case "beacon", "class", "classification", "href", "schema":
+		return true
+	default:
+		return false
+	}
+}
+
+// isRefBeacon reports whether beacon can come from a stored reference. Any
+// weaviate:// text counts. The API never checked the scheme, so a local address
+// without it does too.
+func isRefBeacon(beacon string) bool {
+	if strings.HasPrefix(beacon, "weaviate://") {
+		return true
+	}
+	ref, err := crossref.Parse(beacon)
+	return err == nil && ref.Local
 }
 
 func parseRefClassificationMeta(in interface{}) (*models.ReferenceMetaClassification, error) {

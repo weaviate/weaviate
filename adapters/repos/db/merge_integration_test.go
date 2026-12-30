@@ -31,8 +31,10 @@ import (
 	"github.com/weaviate/weaviate/entities/dto"
 	"github.com/weaviate/weaviate/entities/filters"
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/multi"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/entities/schema/crossref"
+	"github.com/weaviate/weaviate/entities/search"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/monitoring"
@@ -1153,4 +1155,101 @@ func TestMerge_StripsDroppedVectors(t *testing.T) {
 		require.NotContains(t, obj.Vectors, "gone",
 			"reference-only batch must not re-persist the dropped vector")
 	})
+}
+
+// Writes that start from the stored object keep an object[] with a beacon field.
+func TestMerge_KeepsObjectArrayWithBeaconField(t *testing.T) {
+	ctx := context.Background()
+	class := &models.Class{
+		Class:               "MergeBeaconDevices",
+		VectorIndexConfig:   enthnsw.UserConfig{Skip: true},
+		InvertedIndexConfig: invertedConfig(),
+		Properties: []*models.Property{
+			{Name: "name", DataType: schema.DataTypeText.PropString()},
+			{Name: "peer", DataType: []string{"MergeBeaconDevices"}},
+			{
+				Name: "devices", DataType: schema.DataTypeObjectArray.PropString(),
+				NestedProperties: []*models.NestedProperty{
+					{Name: "beacon", DataType: schema.DataTypeText.PropString()},
+					{Name: "rssi", DataType: schema.DataTypeNumber.PropString()},
+				},
+			},
+		},
+	}
+	devices := []interface{}{
+		map[string]interface{}{"beacon": "abc", "rssi": float64(-41)},
+		map[string]interface{}{"beacon": "def", "rssi": float64(-42)},
+	}
+	db := createTestDatabaseWithClass(t, monitoring.GetMetrics(), class)
+
+	put := func(t *testing.T) strfmt.UUID {
+		id := strfmt.UUID(uuid.NewString())
+		require.NoError(t, db.PutObject(ctx, &models.Object{
+			ID: id, Class: class.Class,
+			Properties: map[string]interface{}{"name": "before", "devices": devices},
+		}, nil, nil, nil, nil, 0))
+		return id
+	}
+	target := crossref.NewLocalhost(class.Class, put(t))
+	source := func(id strfmt.UUID) *crossref.RefSource {
+		return crossref.NewSource(schema.ClassName(class.Class), "peer", id)
+	}
+	wantPeer := models.MultipleRef{target.SingleRef()}
+
+	tests := []struct {
+		name     string
+		write    func(id strfmt.UUID) error
+		wantName string
+		wantPeer interface{}
+	}{
+		{
+			name: "patch of another property",
+			write: func(id strfmt.UUID) error {
+				return db.Merge(ctx, objects.MergeDocument{
+					Class: class.Class, ID: id, UpdateTime: time.Now().UnixMilli(),
+					PrimitiveSchema: map[string]interface{}{"name": "after"},
+				}, nil, "", 0)
+			},
+			wantName: "after",
+		},
+		{
+			name: "one added reference",
+			write: func(id strfmt.UUID) error {
+				return db.AddReference(ctx, source(id), target, nil, "", 0)
+			},
+			wantName: "before",
+			wantPeer: wantPeer,
+		},
+		{
+			name: "batch of references",
+			write: func(id strfmt.UUID) error {
+				res, err := db.AddBatchReferences(ctx, objects.BatchReferences{{From: source(id), To: target}}, nil, 0)
+				if err != nil {
+					return err
+				}
+				return res[0].Err
+			},
+			wantName: "before",
+			wantPeer: wantPeer,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			id := put(t)
+			assert.NoError(t, tt.write(id))
+
+			byID, err := db.ObjectByID(ctx, id, nil, additional.Properties{}, "")
+			require.NoError(t, err)
+			byIDs, err := db.MultiGet(ctx, []multi.Identifier{{ID: id.String(), ClassName: class.Class}}, additional.Properties{}, "")
+			require.NoError(t, err)
+			require.Len(t, byIDs, 1)
+
+			for _, res := range []*search.Result{byID, &byIDs[0]} {
+				props := res.Schema.(map[string]interface{})
+				assert.Equal(t, devices, props["devices"])
+				assert.Equal(t, tt.wantName, props["name"])
+				assert.Equal(t, tt.wantPeer, props["peer"])
+			}
+		})
+	}
 }
