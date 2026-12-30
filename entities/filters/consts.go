@@ -22,9 +22,18 @@ const (
 	// cannot drift out of sync.
 	InternalNullIndex              = schema.InternalNullStateSuffix
 	InternalPropertyLength         = schema.InternalPropertyLengthSuffix
-	InternalPropCreationTimeUnix   = "_creationTimeUnix"
-	InternalPropLastUpdateTimeUnix = "_lastUpdateTimeUnix"
+	InternalPropCreationTimeUnix   = schema.InternalPropCreationTimeUnix
+	InternalPropLastUpdateTimeUnix = schema.InternalPropLastUpdateTimeUnix
 )
+
+// InternalPropertyNames are the names IsInternalProperty routes to an internal
+// index. schema.ValidateReservedPropertyNameIgnoringCase must refuse each one.
+var InternalPropertyNames = []string{
+	InternalPropBackwardsCompatID,
+	InternalPropID,
+	InternalPropCreationTimeUnix,
+	InternalPropLastUpdateTimeUnix,
+}
 
 // NotNullState is encoded as 0, so it can be read with the IsNull operator and value false.
 const (

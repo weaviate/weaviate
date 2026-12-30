@@ -18,16 +18,18 @@ import (
 	"github.com/buger/jsonparser"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
+
+	"github.com/weaviate/weaviate/entities/schema"
 )
 
 func ParseAndExtractProperty(data []byte, propName string) ([]string, bool, error) {
 	if propName == "id" || propName == "_id" {
 		return extractID(data)
 	}
-	if propName == "_creationTimeUnix" {
+	if propName == schema.InternalPropCreationTimeUnix {
 		return extractCreationTimeUnix(data)
 	}
-	if propName == "_lastUpdateTimeUnix" {
+	if propName == schema.InternalPropLastUpdateTimeUnix {
 		return extractLastUpdateTimeUnix(data)
 	}
 	return ParseAndExtractTextProp(data, propName)
@@ -133,18 +135,18 @@ func extractCreationTimeUnix(data []byte) ([]string, bool, error) {
 	start := 1 + 8 + 1 + 16
 	end := start + 8
 	if len(data) > end {
-		return extractTimeUnix(data[start:end], "_creationTimeUnix")
+		return extractTimeUnix(data[start:end], schema.InternalPropCreationTimeUnix)
 	}
-	return nil, false, errors.New("_creationTimeUnix property not found")
+	return nil, false, errors.New(schema.InternalPropCreationTimeUnix + " property not found")
 }
 
 func extractLastUpdateTimeUnix(data []byte) ([]string, bool, error) {
 	start := 1 + 8 + 1 + 16 + 8
 	end := start + 8
 	if len(data) > end {
-		return extractTimeUnix(data[start:end], "_lastUpdateTimeUnix")
+		return extractTimeUnix(data[start:end], schema.InternalPropLastUpdateTimeUnix)
 	}
-	return nil, false, errors.New("_lastUpdateTimeUnix property not found")
+	return nil, false, errors.New(schema.InternalPropLastUpdateTimeUnix + " property not found")
 }
 
 func extractTimeUnix(data []byte, propertyName string) ([]string, bool, error) {

@@ -130,6 +130,20 @@ func TestValidateReservedPropertyName(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "Reserved on create only: _creationTimeUnix",
+			args: args{
+				name: "_creationTimeUnix",
+			},
+			wantErr: false,
+		},
+		{
+			name: "Reserved on create only: _lastUpdateTimeUnix",
+			args: args{
+				name: "_lastUpdateTimeUnix",
+			},
+			wantErr: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -156,6 +170,10 @@ func TestValidateReservedPropertyNameIgnoringCase(t *testing.T) {
 		{input: "iD", wantErr: true},
 		{input: "_ADDITIONAL", wantErr: true},
 		{input: "_Additional", wantErr: true},
+		{input: "_creationTimeUnix", wantErr: true},
+		{input: "_lastUpdateTimeUnix", wantErr: true},
+		{input: "_CreationTimeUnix", wantErr: true},
+		{input: "_LASTUPDATETIMEUNIX", wantErr: true},
 		{input: "_idx", wantErr: false},
 		{input: "my_id", wantErr: false},
 		{input: "identifier", wantErr: false},

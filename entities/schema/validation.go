@@ -33,6 +33,12 @@ const (
 	InternalMetaCountSuffix      = "__meta_count"
 )
 
+// These name the internal timestamp indexes and are re-exported from entities/filters.
+const (
+	InternalPropCreationTimeUnix   = "_creationTimeUnix"
+	InternalPropLastUpdateTimeUnix = "_lastUpdateTimeUnix"
+)
+
 var (
 	validateClassNameRegex          = regexp.MustCompile(`^` + ClassNameRegexCore + `$`)
 	validateQualifiedClassNameRegex = regexp.MustCompile(`^` + IndexNameRegexCore + `$`)
@@ -41,7 +47,12 @@ var (
 	validateNestedPropertyNameRegex = regexp.MustCompile(`^` + NestedPropertyNameRegex + `$`)
 	validateTargetVectorNameRegex   = regexp.MustCompile(`^` + TargetVectorNameRegex + `$`)
 	validateNamespaceNameRegex      = regexp.MustCompile(`^` + NamespaceNameRegexCore + `$`)
-	reservedPropertyNames           = []string{"_additional", "_id", "id"}
+	// ValidateReservedPropertyName refuses these on restore too, so no schema holds them.
+	// A newly reserved name goes in propertyNamesReservedOnCreate.
+	propertyNamesReservedEverywhere = []string{"_additional", "_id", "id"}
+	// Only ValidateReservedPropertyNameIgnoringCase refuses these, for new properties,
+	// because existing schemas may hold them and must keep loading.
+	propertyNamesReservedOnCreate = []string{InternalPropCreationTimeUnix, InternalPropLastUpdateTimeUnix}
 	// reservedPropertyNameSuffixes lists the suffixes a user property may not
 	// end in — each would collide with a bucket derived from another property.
 	reservedPropertyNameSuffixes = []string{
@@ -322,23 +333,26 @@ func ValidateNestedPropertyName(name, prefix string) error {
 	return nil
 }
 
-// ValidateReservedPropertyName validates that a string is not a reserved property name
+// ValidateReservedPropertyName rejects, by exact match, a name no schema may hold.
+// It accepts propertyNamesReservedOnCreate, which existing schemas may hold.
 func ValidateReservedPropertyName(name string) error {
-	for i := range reservedPropertyNames {
-		if name == reservedPropertyNames[i] {
+	for i := range propertyNamesReservedEverywhere {
+		if name == propertyNamesReservedEverywhere[i] {
 			return fmt.Errorf("'%s' is a reserved property name", name)
 		}
 	}
 	return nil
 }
 
-// ValidateReservedPropertyNameIgnoringCase rejects a reserved name in any letter
-// case, as "_ID" shares the "_id" bucket directory on a case-insensitive
-// filesystem. "id" and "_additional" are refused too, for consistency.
+// ValidateReservedPropertyNameIgnoringCase rejects a reserved or internal timestamp name
+// in any letter case, as "_ID" shares the "_id" bucket directory on a case-insensitive
+// filesystem. "id" and "_additional" are refused too, for consistency. Only creation paths call it.
 func ValidateReservedPropertyNameIgnoringCase(name string) error {
-	for _, reserved := range reservedPropertyNames {
-		if strings.EqualFold(name, reserved) {
-			return fmt.Errorf("'%s' is a reserved property name", name)
+	for _, list := range [][]string{propertyNamesReservedEverywhere, propertyNamesReservedOnCreate} {
+		for _, reserved := range list {
+			if strings.EqualFold(name, reserved) {
+				return fmt.Errorf("'%s' is a reserved property name", name)
+			}
 		}
 	}
 	return nil
