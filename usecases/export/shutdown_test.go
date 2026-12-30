@@ -44,12 +44,13 @@ func TestParticipant_ShutdownWritesFailedNodeStatusViaPrepareCommit(t *testing.T
 		snapshotsRoot: t.TempDir(),
 	}
 
-	participant := NewParticipant(selector, &fakeBackendProvider{backend: backend}, logger,
+	participant := NewParticipant(selector, &fakeBackendProvider{backend: backend}, testExportConfig(), logger,
 		&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
 
 	req := &ExportRequest{
 		ID:       "test-export",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{"TestClass": {"shard0"}},
 		NodeName: "node1",
@@ -118,13 +119,14 @@ func TestParticipant_CancelDuringSnapshot(t *testing.T) {
 			// long-running snapshot phase.
 			selector := newBlockingSelector()
 
-			participant := NewParticipant(selector, &fakeBackendProvider{backend: backend}, logger,
+			participant := NewParticipant(selector, &fakeBackendProvider{backend: backend}, testExportConfig(), logger,
 				&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
 
-			exportID := "test-cancel-snap-" + tc.name
+			exportID := "test-cancel-snap"
 			req := &ExportRequest{
 				ID:       exportID,
 				Backend:  "s3",
+				Bucket:   "test-bucket",
 				Classes:  []string{"TestClass"},
 				Shards:   map[string][]string{"TestClass": {"shard0"}},
 				NodeName: "node1",
@@ -147,6 +149,7 @@ func TestParticipant_CancelDuringSnapshot(t *testing.T) {
 			req2 := &ExportRequest{
 				ID:       exportID + "-followup",
 				Backend:  "s3",
+				Bucket:   "test-bucket",
 				Classes:  []string{"TestClass"},
 				Shards:   map[string][]string{"TestClass": {"shard0"}},
 				NodeName: "node1",
@@ -449,12 +452,13 @@ func TestParticipant_NodeStatusWrittenWithSuccess(t *testing.T) {
 	// fakeSelector with no shards returns no shards, so export succeeds immediately
 	selector := &fakeSelector{classList: []string{"TestClass"}}
 	backends := &fakeBackendProvider{backend: backend}
-	participant := NewParticipant(selector, backends, logger,
+	participant := NewParticipant(selector, backends, testExportConfig(), logger,
 		&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
 
 	req := &ExportRequest{
 		ID:       "test-export",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{"TestClass": nil},
 		NodeName: "node1",
@@ -487,7 +491,7 @@ func TestScheduler_CancelAndExportRace(t *testing.T) {
 
 			selector := &fakeSelector{classList: []string{"TestClass"}}
 			backends := &fakeBackendProvider{backend: backend}
-			participant := NewParticipant(selector, backends, logger,
+			participant := NewParticipant(selector, backends, testExportConfig(), logger,
 				&fakeExportClient{}, &fakeNodeResolver{nodes: map[string]string{"node1": "host1:8080"}}, "node1", testMetrics(), nil)
 
 			resolver := &fakeNodeResolver{
@@ -514,7 +518,18 @@ func TestScheduler_CancelAndExportRace(t *testing.T) {
 				localNode:    "node1",
 			}
 
-			// Write initial metadata so Cancel() can find it.
+			req := &ExportRequest{
+				ID:       "test-export",
+				Backend:  "s3",
+				Bucket:   "test-bucket",
+				Classes:  []string{"TestClass"},
+				Shards:   map[string][]string{"TestClass": nil},
+				NodeName: "node1",
+			}
+			require.NoError(t, participant.Prepare(context.Background(), req))
+
+			// Write initial metadata between Prepare and Commit, as startExport
+			// does, so Cancel() can find it.
 			initialMeta := &ExportMetadata{
 				ID:      "test-export",
 				Backend: "s3",
@@ -530,15 +545,6 @@ func TestScheduler_CancelAndExportRace(t *testing.T) {
 			_, err = backend.Write(context.Background(), "test-export", exportMetadataFile, "", "", newBytesReadCloser(metaData))
 			require.NoError(t, err)
 
-			// Start the export via Prepare/Commit
-			req := &ExportRequest{
-				ID:       "test-export",
-				Backend:  "s3",
-				Classes:  []string{"TestClass"},
-				Shards:   map[string][]string{"TestClass": nil},
-				NodeName: "node1",
-			}
-			require.NoError(t, participant.Prepare(context.Background(), req))
 			require.NoError(t, participant.Commit(context.Background(), "test-export"))
 
 			// Fire Cancel concurrently.

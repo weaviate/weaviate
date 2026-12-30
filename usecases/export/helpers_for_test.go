@@ -236,7 +236,10 @@ func (b *fakeBackend) Initialize(context.Context, string, string, string) error 
 	return nil
 }
 
-func (b *fakeBackend) GetObject(_ context.Context, _ string, key string, _, _ string) ([]byte, error) {
+func (b *fakeBackend) GetObject(ctx context.Context, _ string, key string, _, _ string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if b.interceptGetObject != nil {
 		if data, err, handled := b.interceptGetObject(key); handled {
 			return data, err
@@ -265,13 +268,18 @@ func (b *fakeBackend) AllBackups(context.Context) ([]*backup.DistributedBackupDe
 	return nil, nil
 }
 
-// fakeBackendProvider returns the same fakeBackend for any backend name.
+// fakeBackendProvider returns the same backend and error for any backend name,
+// and refuses a caller that does not ask for the export client.
 type fakeBackendProvider struct {
 	backend modulecapabilities.BackupBackend
+	err     error
 }
 
-func (p *fakeBackendProvider) BackupBackend(_ string, _ modulecapabilities.BackendUseCase) (modulecapabilities.BackupBackend, error) {
-	return p.backend, nil
+func (p *fakeBackendProvider) BackupBackend(_ string, useCase modulecapabilities.BackendUseCase) (modulecapabilities.BackupBackend, error) {
+	if useCase != modulecapabilities.BackendUseCaseExport {
+		return nil, fmt.Errorf("got backend use case %d, want the export one", useCase)
+	}
+	return p.backend, p.err
 }
 
 // fakeExportClient implements ExportClient for tests.

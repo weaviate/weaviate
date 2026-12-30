@@ -63,6 +63,9 @@ func (c *ClusterExports) Prepare(ctx context.Context, host string, req *export.E
 	if statusCode == http.StatusConflict {
 		return fmt.Errorf("%w: %s", export.ErrExportAlreadyActive, respBody)
 	}
+	if statusCode == http.StatusBadRequest {
+		return fmt.Errorf("%w: %s", export.ErrExportValidation, respBody)
+	}
 	if statusCode != http.StatusOK {
 		return fmt.Errorf("prepare failed: status %d (%s)", statusCode, respBody)
 	}

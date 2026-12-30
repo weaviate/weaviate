@@ -1415,9 +1415,8 @@ type ShutdownLog struct {
 	Thresholds        shutdownreport.Thresholds `json:"thresholds"`
 }
 
-// Export holds operator-level configuration for data exports.
-// Both fields support runtime overrides via the runtime config YAML
-// (using flat keys export_enabled / export_default_bucket).
+// Export configures data exports. Enabled, DefaultBucket and DefaultPath must
+// match on all nodes, as each node refuses an export its own values rule out.
 type Export struct {
 	// Enabled controls whether the export API is available. Defaults to false.
 	// Env: EXPORT_ENABLED, runtime config: export_enabled.

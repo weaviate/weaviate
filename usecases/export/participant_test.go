@@ -14,10 +14,12 @@ package export
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -30,29 +32,202 @@ import (
 
 	"github.com/weaviate/weaviate/entities/export"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
+	"github.com/weaviate/weaviate/usecases/config"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
 func TestParticipant_PrepareValidation(t *testing.T) {
-	logger, _ := test.NewNullLogger()
+	tests := []struct {
+		name     string
+		config   func(cfg *config.Export)
+		request  func(req *ExportRequest)
+		backends *fakeBackendProvider // nil for storage that holds nothing
+		canceled bool                 // the coordinator gave up before the storage answered
+		wantErr  error
+	}{
+		{
+			name:    "ID leads out of its folder",
+			request: func(req *ExportRequest) { req.ID = "a/../../x" },
+			wantErr: ErrExportValidation,
+		},
+		{
+			name:    "node name leads to another export's status file",
+			request: func(req *ExportRequest) { req.NodeName = "x/../../victim/node_node1" },
+			wantErr: ErrExportValidation,
+		},
+		{
+			name:    "sibling name leads to another export's status file",
+			request: func(req *ExportRequest) { req.SiblingNodes = []string{"node2", "x/../../victim/node_node2"} },
+			wantErr: ErrExportValidation,
+		},
+		{
+			name:    "bucket is not the configured one",
+			request: func(req *ExportRequest) { req.Bucket = "other-bucket" },
+			wantErr: ErrExportValidation,
+		},
+		{
+			name:    "no bucket configured",
+			config:  func(cfg *config.Export) { cfg.DefaultBucket = configRuntime.NewDynamicValue("") },
+			request: func(req *ExportRequest) { req.Bucket = "" },
+			wantErr: ErrExportValidation,
+		},
+		{
+			name:     "backend not available",
+			backends: &fakeBackendProvider{err: errors.New("not found")},
+			wantErr:  ErrExportValidation,
+		},
+		{
+			name:     "coordinator gave up",
+			canceled: true,
+			wantErr:  context.Canceled,
+		},
+	}
 
-	p := NewParticipant(
-		&blockingSelector{blockCh: make(chan struct{})},
-		&fakeBackendProvider{backend: &fakeBackend{}},
-		logger,
-		&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil,
-	)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			cfg := testExportConfig()
+			if tc.config != nil {
+				tc.config(&cfg)
+			}
+			backends := tc.backends
+			if backends == nil {
+				backends = &fakeBackendProvider{backend: &fakeBackend{}}
+			}
+			req := &ExportRequest{
+				ID:       "export-1",
+				Backend:  "s3",
+				Bucket:   "test-bucket",
+				Classes:  []string{"TestClass"},
+				Shards:   map[string][]string{"TestClass": {"shard0"}},
+				NodeName: "node1",
+			}
+			if tc.request != nil {
+				tc.request(req)
+			}
+			p := NewParticipant(newBlockingSelector(), backends, cfg, logger,
+				&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
 
-	t.Run("nil request", func(t *testing.T) {
-		err := p.Prepare(context.Background(), nil)
-		require.Error(t, err)
-		assert.ErrorIs(t, err, ErrExportValidation)
-	})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+			require.ErrorIs(t, p.Prepare(ctx, req), tc.wantErr)
+			assert.Empty(t, p.activeExport, "a refused request must not reserve the slot")
+			assert.Nil(t, p.pending, "a refused request must not start a snapshot")
+		})
+	}
+}
 
-	t.Run("empty ID", func(t *testing.T) {
-		err := p.Prepare(context.Background(), &ExportRequest{})
-		require.Error(t, err)
-		assert.ErrorIs(t, err, ErrExportValidation)
+// TestParticipant_PrepareDuringIDCheck sends other requests to the participant
+// while Prepare waits for the storage to say whether export-1 exists.
+func TestParticipant_PrepareDuringIDCheck(t *testing.T) {
+	newReq := func() *ExportRequest {
+		return &ExportRequest{
+			ID:       "export-1",
+			Backend:  "s3",
+			Bucket:   "test-bucket",
+			Classes:  []string{"TestClass"},
+			Shards:   map[string][]string{"TestClass": {"shard0"}},
+			NodeName: "node1",
+		}
+	}
+	// The retry keeps the ID, so only the request tells it from the aborted one.
+	abortAndRetry := func(t *testing.T, p *Participant) {
+		p.Abort("export-1")
+		require.NoError(t, p.Prepare(t.Context(), newReq()))
+	}
+
+	tests := []struct {
+		name       string
+		during     func(t *testing.T, p *Participant)
+		storageErr error  // nil for an ID that has no export yet
+		wantErr    string // empty for a request that is prepared
+		wantActive string
+	}{
+		{
+			name: "export with the same ID cannot take the slot",
+			during: func(t *testing.T, p *Participant) {
+				require.ErrorIs(t, p.Prepare(t.Context(), newReq()), ErrExportAlreadyActive)
+			},
+			wantActive: "export-1",
+		},
+		{
+			name: "commit cannot start the export",
+			during: func(t *testing.T, p *Participant) {
+				require.ErrorContains(t, p.Commit(t.Context(), "export-1"), "no matching export prepared")
+			},
+			wantErr: "was released",
+		},
+		{
+			name:       "aborted and retried",
+			during:     abortAndRetry,
+			wantErr:    "was released",
+			wantActive: "export-1",
+		},
+		{
+			name:       "aborted and retried before the storage fails",
+			during:     abortAndRetry,
+			storageErr: errors.New("storage unavailable"),
+			wantErr:    "storage unavailable",
+			wantActive: "export-1",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, _ := test.NewNullLogger()
+			backend := &fakeBackend{}
+			p := NewParticipant(newBlockingSelector(), &fakeBackendProvider{backend: backend}, testExportConfig(), logger,
+				&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
+
+			checks := 0
+			backend.interceptGetObject = func(string) ([]byte, error, bool) {
+				checks++
+				if checks > 1 {
+					return nil, nil, false
+				}
+				tc.during(t, p)
+				return nil, tc.storageErr, tc.storageErr != nil
+			}
+
+			err := p.Prepare(t.Context(), newReq())
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantErr)
+			}
+			assert.Equal(t, tc.wantActive, p.activeExport)
+			assert.Equal(t, tc.wantActive != "", p.pending != nil, "only a prepared export has a snapshot")
+
+			p.Abort(tc.wantActive)
+		})
+	}
+}
+
+// stalledBackend answers no read until the caller gives up.
+type stalledBackend struct{ *fakeBackend }
+
+func (stalledBackend) GetObject(ctx context.Context, _, _, _, _ string) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestParticipant_PrepareReleasesSlotWhenStorageStalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger, _ := test.NewNullLogger()
+		p := NewParticipant(newBlockingSelector(), &fakeBackendProvider{backend: stalledBackend{}}, testExportConfig(), logger,
+			&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
+
+		start := time.Now()
+		err := p.Prepare(context.Background(), &ExportRequest{
+			ID: "export-1", Backend: "s3", Bucket: "test-bucket", NodeName: "node1",
+		})
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Less(t, time.Since(start), time.Minute, "a stalled storage must not hold the slot until the reservation times out")
+		assert.False(t, p.IsRunning("export-1"))
 	})
 }
 
@@ -62,13 +237,14 @@ func TestParticipant_RejectsSecondExport(t *testing.T) {
 	p := NewParticipant(
 		&blockingSelector{blockCh: make(chan struct{})},
 		&fakeBackendProvider{backend: &fakeBackend{}},
-		logger,
+		testExportConfig(), logger,
 		&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil,
 	)
 
 	req1 := &ExportRequest{
 		ID:       "export-1",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{"TestClass": {"shard0"}},
 		NodeName: "node1",
@@ -80,6 +256,7 @@ func TestParticipant_RejectsSecondExport(t *testing.T) {
 	req2 := &ExportRequest{
 		ID:       "export-2",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{"TestClass": {"shard0"}},
 		NodeName: "node1",
@@ -100,7 +277,7 @@ func TestParticipant_IsRunning(t *testing.T) {
 	p := NewParticipant(
 		&blockingSelector{blockCh: make(chan struct{})},
 		&fakeBackendProvider{backend: &fakeBackend{}},
-		logger,
+		testExportConfig(), logger,
 		&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil,
 	)
 
@@ -110,6 +287,7 @@ func TestParticipant_IsRunning(t *testing.T) {
 	req := &ExportRequest{
 		ID:       "export-1",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{"TestClass": {"shard0"}},
 		NodeName: "node1",
@@ -133,7 +311,7 @@ func TestParticipant_ConcurrentPrepareOnlyOneSucceeds(t *testing.T) {
 	p := NewParticipant(
 		&blockingSelector{blockCh: make(chan struct{})},
 		&fakeBackendProvider{backend: &fakeBackend{}},
-		logger,
+		testExportConfig(), logger,
 		&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil,
 	)
 
@@ -148,6 +326,7 @@ func TestParticipant_ConcurrentPrepareOnlyOneSucceeds(t *testing.T) {
 			req := &ExportRequest{
 				ID:       fmt.Sprintf("export-%d", id),
 				Backend:  "s3",
+				Bucket:   "test-bucket",
 				Classes:  []string{"TestClass"},
 				Shards:   map[string][]string{"TestClass": {"shard0"}},
 				NodeName: "node1",
@@ -183,13 +362,14 @@ func TestParticipant_PrepareAfterAbort(t *testing.T) {
 	p := NewParticipant(
 		&blockingSelector{blockCh: make(chan struct{})},
 		&fakeBackendProvider{backend: &fakeBackend{}},
-		logger,
+		testExportConfig(), logger,
 		&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil,
 	)
 
 	req1 := &ExportRequest{
 		ID:       "export-1",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{"TestClass": {"shard0"}},
 		NodeName: "node1",
@@ -204,6 +384,7 @@ func TestParticipant_PrepareAfterAbort(t *testing.T) {
 	req2 := &ExportRequest{
 		ID:       "export-2",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{"TestClass": {"shard0"}},
 		NodeName: "node1",
@@ -226,13 +407,14 @@ func TestParticipant_PrepareAfterCommitCompletes(t *testing.T) {
 	p := NewParticipant(
 		selector,
 		&fakeBackendProvider{backend: backend},
-		logger,
+		testExportConfig(), logger,
 		&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil,
 	)
 
 	req1 := &ExportRequest{
 		ID:       "export-1",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{},
 		NodeName: "node1",
@@ -253,6 +435,7 @@ func TestParticipant_PrepareAfterCommitCompletes(t *testing.T) {
 	req2 := &ExportRequest{
 		ID:       "export-2",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{},
 		NodeName: "node1",
@@ -265,55 +448,32 @@ func TestParticipant_PrepareAfterCommitCompletes(t *testing.T) {
 }
 
 func TestParticipant_ReservationTimeoutReleasesSlot(t *testing.T) {
-	logger, _ := test.NewNullLogger()
+	synctest.Test(t, func(t *testing.T) {
+		logger, _ := test.NewNullLogger()
+		slowStorage := &fakeBackend{interceptGetObject: func(string) ([]byte, error, bool) {
+			time.Sleep(20 * time.Second)
+			return nil, nil, false
+		}}
+		p := NewParticipant(newBlockingSelector(), &fakeBackendProvider{backend: slowStorage}, testExportConfig(), logger,
+			&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
+		defer p.Abort("export-1")
 
-	p := &Participant{
-		shutdownCtx:  context.Background(),
-		selector:     &blockingSelector{blockCh: make(chan struct{})},
-		backends:     &fakeBackendProvider{backend: &fakeBackend{}},
-		logger:       logger,
-		client:       &fakeExportClient{},
-		nodeResolver: &fakeNodeResolver{},
-		metrics:      testMetrics(),
-	}
+		require.NoError(t, p.Prepare(context.Background(), &ExportRequest{
+			ID:       "export-1",
+			Backend:  "s3",
+			Bucket:   "test-bucket",
+			Classes:  []string{"TestClass"},
+			Shards:   map[string][]string{"TestClass": {"shard0"}},
+			NodeName: "node1",
+		}))
 
-	req := &ExportRequest{
-		ID:       "export-1",
-		Backend:  "s3",
-		Classes:  []string{"TestClass"},
-		Shards:   map[string][]string{"TestClass": {"shard0"}},
-		NodeName: "node1",
-	}
+		time.Sleep(110 * time.Second)
+		require.True(t, p.IsRunning("export-1"), "slow storage must not shorten the 2 minutes the snapshot has")
 
-	// Manually prepare with a short timer instead of using the const
-	p.mu.Lock()
-	p.activeExport = req.ID
-	p.preparedReq = req
-	p.abortTimer = time.AfterFunc(50*time.Millisecond, func() {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		p.clearAndRelease()
+		time.Sleep(20 * time.Second)
+		assert.False(t, p.IsRunning("export-1"))
+		assert.Nil(t, p.pending, "the timeout must cancel the snapshot")
 	})
-	p.mu.Unlock()
-
-	assert.True(t, p.IsRunning("export-1"))
-
-	// Wait for the timer to fire
-	require.Eventually(t, func() bool {
-		return !p.IsRunning("export-1")
-	}, 5*time.Second, 10*time.Millisecond)
-
-	// New Prepare should succeed
-	req2 := &ExportRequest{
-		ID:       "export-2",
-		Backend:  "s3",
-		Classes:  []string{"TestClass"},
-		Shards:   map[string][]string{"TestClass": {"shard0"}},
-		NodeName: "node1",
-	}
-
-	require.NoError(t, p.Prepare(context.Background(), req2))
-	p.Abort("export-2")
 }
 
 func TestParticipant_AbortWrongIDIsNoop(t *testing.T) {
@@ -322,13 +482,14 @@ func TestParticipant_AbortWrongIDIsNoop(t *testing.T) {
 	p := NewParticipant(
 		&blockingSelector{blockCh: make(chan struct{})},
 		&fakeBackendProvider{backend: &fakeBackend{}},
-		logger,
+		testExportConfig(), logger,
 		&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil,
 	)
 
 	req := &ExportRequest{
 		ID:       "export-1",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{"TestClass": {"shard0"}},
 		NodeName: "node1",
@@ -374,7 +535,7 @@ func TestParticipant_CommitErrors(t *testing.T) {
 			p := NewParticipant(
 				&blockingSelector{blockCh: make(chan struct{})},
 				&fakeBackendProvider{backend: &fakeBackend{}},
-				logger,
+				testExportConfig(), logger,
 				&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil,
 			)
 
@@ -382,6 +543,7 @@ func TestParticipant_CommitErrors(t *testing.T) {
 				req := &ExportRequest{
 					ID:       tc.prepareID,
 					Backend:  "s3",
+					Bucket:   "test-bucket",
 					Classes:  []string{"TestClass"},
 					Shards:   map[string][]string{"TestClass": {"shard0"}},
 					NodeName: "node1",
@@ -418,13 +580,14 @@ func TestParticipant_AbortRunningExport(t *testing.T) {
 	p := NewParticipant(
 		selector,
 		&fakeBackendProvider{backend: backend},
-		logger,
+		testExportConfig(), logger,
 		&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil,
 	)
 
 	req := &ExportRequest{
 		ID:       "export-1",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{"TestClass": {"shard0"}},
 		NodeName: "node1",
@@ -519,7 +682,7 @@ func TestParticipant_FailedExportAbortsSiblings(t *testing.T) {
 				backend = &fakeBackend{}
 			}
 
-			p := NewParticipant(sel, &fakeBackendProvider{backend: backend}, logger,
+			p := NewParticipant(sel, &fakeBackendProvider{backend: backend}, testExportConfig(), logger,
 				client, &fakeNodeResolver{nodes: tc.resolverNodes}, "node1", testMetrics(), nil)
 
 			shards := map[string][]string{"TestClass": {"shard0"}}
@@ -530,6 +693,7 @@ func TestParticipant_FailedExportAbortsSiblings(t *testing.T) {
 			req := &ExportRequest{
 				ID:           "test-export",
 				Backend:      "s3",
+				Bucket:       "test-bucket",
 				Classes:      []string{"TestClass"},
 				Shards:       shards,
 				NodeName:     "node1",
@@ -591,9 +755,11 @@ func TestParticipant_SiblingFailureCancelsAndSetsStatusFailed(t *testing.T) {
 		shutdownCancel:       cancel,
 		selector:             selector,
 		backends:             &fakeBackendProvider{backend: backend},
+		exportConfig:         testExportConfig(),
 		logger:               logger,
 		client:               &fakeExportClient{},
 		nodeResolver:         &fakeNodeResolver{},
+		localNode:            "node1",
 		siblingCheckInterval: 50 * time.Millisecond,
 		metrics:              testMetrics(),
 	}
@@ -612,6 +778,7 @@ func TestParticipant_SiblingFailureCancelsAndSetsStatusFailed(t *testing.T) {
 	req := &ExportRequest{
 		ID:           "test-export",
 		Backend:      "s3",
+		Bucket:       "test-bucket",
 		Classes:      []string{"TestClass"},
 		Shards:       map[string][]string{"TestClass": {"shard0"}},
 		NodeName:     "node1",
@@ -736,7 +903,7 @@ func TestParticipant_CheckSiblingHealth(t *testing.T) {
 			p := NewParticipant(
 				&blockingSelector{blockCh: make(chan struct{})},
 				&fakeBackendProvider{backend: backend},
-				logger,
+				testExportConfig(), logger,
 				client, &fakeNodeResolver{nodes: tc.resolverNodes}, "node1", testMetrics(), nil,
 			)
 

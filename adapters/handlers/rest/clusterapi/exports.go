@@ -93,9 +93,9 @@ func (e *exports) prepareHandler() http.HandlerFunc {
 		if err := e.participant.Prepare(r.Context(), &req); err != nil {
 			status := http.StatusInternalServerError
 			switch {
-			case errors.Is(err, export.ErrExportAlreadyActive):
+			case errors.Is(err, export.ErrExportAlreadyActive), errors.Is(err, export.ErrExportAlreadyExists):
 				status = http.StatusConflict
-			case errors.Is(err, export.ErrExportValidation):
+			case errors.Is(err, export.ErrExportValidation), errors.Is(err, export.ErrExportDisabled):
 				status = http.StatusBadRequest
 			}
 			http.Error(w, fmt.Errorf("prepare export: %w", err).Error(), status)

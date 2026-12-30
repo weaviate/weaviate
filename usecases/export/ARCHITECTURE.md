@@ -57,10 +57,15 @@ initial response.
 **Phase 1 -- Prepare.** The coordinator validates the request, resolves
 classes, and determines shard ownership (one replica per shard, least-loaded
 strategy). It then sends Prepare to all nodes concurrently. Each participant
-reserves an export slot (one active export at a time via CAS), starts
-snapshotting all assigned shards in a background goroutine, and arms a 30 s
-auto-abort timer. Prepare returns immediately; the snapshot may still be in
-flight.
+checks the export ID, bucket and path again in `validateRequest`, against its own
+configuration. All nodes therefore need the same `EXPORT_ENABLED`,
+`EXPORT_DEFAULT_BUCKET` and `EXPORT_DEFAULT_PATH`. The caller's permissions are
+not checked again, because the request names no user. The participant then
+reserves an export slot (one active export at a time via CAS) and arms a 2 min
+auto-abort timer. Holding the slot, it checks that the backend has no export with
+this ID. Only then does it restart the timer and start snapshotting all assigned
+shards in a background goroutine. Prepare does not wait for the snapshot, which
+may still be in flight when it returns.
 
 **Phase 2 -- Commit.** Sent to all nodes concurrently. Each participant waits
 for its snapshot goroutine (`<-pending.done`), initializes the backend (e.g.
@@ -71,7 +76,7 @@ committed; scanning continues in background goroutines.
 **Abort.** Any failure during Prepare or Commit triggers `abortAll()`: a
 best-effort sweep using a fresh 15 s context. User-initiated cancel
 (`DELETE /v1/export/{id}`) follows the same path and writes `CANCELED`
-metadata. The 30 s auto-abort timer prevents leaked reservations if the
+metadata. The 2 min auto-abort timer prevents leaked reservations if the
 coordinator crashes between phases.
 
 ## Snapshots
