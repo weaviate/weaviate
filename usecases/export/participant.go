@@ -223,7 +223,7 @@ func checkIDUnused(ctx context.Context, backend modulecapabilities.BackupBackend
 	// The GCS client retries a failing read until its context ends.
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return checkIfExportExists(ctx, backend, req.ID, req.Bucket, req.Path)
+	return checkIfExportExists(ctx, backend, req.ID, req.Bucket, req.Path, req.NodeName)
 }
 
 // startSnapshot starts snapshotting in the background so the point-in-time is
@@ -1231,6 +1231,10 @@ func (p *Participant) startNodeStatusWriter(
 	if siblingInterval == 0 {
 		siblingInterval = defaultSiblingCheckInterval
 	}
+
+	// checkIDUnused recognizes a used ID by this file, so a node that dies early
+	// must not leave Parquet files without it.
+	flush()
 
 	// Goroutine 1: periodic status flush.
 	//

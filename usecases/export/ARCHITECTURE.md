@@ -60,12 +60,16 @@ strategy). It then sends Prepare to all nodes concurrently. Each participant
 checks the export ID, bucket and path again in `validateRequest`, against its own
 configuration. All nodes therefore need the same `EXPORT_ENABLED`,
 `EXPORT_DEFAULT_BUCKET` and `EXPORT_DEFAULT_PATH`. The caller's permissions are
-not checked again, because the request names no user. The participant then
-reserves an export slot (one active export at a time via CAS) and arms a 2 min
-auto-abort timer. Holding the slot, it checks that the backend has no export with
-this ID. Only then does it restart the timer and start snapshotting all assigned
-shards in a background goroutine. Prepare does not wait for the snapshot, which
-may still be in flight when it returns.
+not checked again, because the request names no user.
+
+The participant then reserves an export slot (one active export at a time via
+CAS) and arms a 2 min auto-abort timer. Holding the slot, it checks that the
+backend has neither `export_metadata.json` nor this node's own status file for
+this ID. The status file matters when each node exports to its own disk, where
+only the coordinator has the metadata file. Only then does the participant
+restart the timer and start snapshotting all assigned shards in a background
+goroutine. Prepare does not wait for the snapshot, which may still be in flight
+when it returns.
 
 **Phase 2 -- Commit.** Sent to all nodes concurrently. Each participant waits
 for its snapshot goroutine (`<-pending.done`), initializes the backend (e.g.
@@ -130,7 +134,7 @@ file-level Parquet metadata, not as row columns.
 ```
 {homeDir}/
   export_metadata.json                              # source of truth
-  node_{nodeName}_status.json                       # per node, written every 10 s
+  node_{nodeName}_status.json                       # per node, before any Parquet file, then every 10 s
   {className}_{shardName}_{fileIndex:04d}.parquet
 ```
 

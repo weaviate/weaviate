@@ -61,16 +61,17 @@ func TestParticipant_ShutdownWritesFailedNodeStatusViaPrepareCommit(t *testing.T
 
 	// Wait for the scan phase to reach the backend write
 	backend.waitForParquetWrite(t)
+	require.NotNil(t, backend.getWritten("test-export", "node_node1_status.json"),
+		"the status file must exist before the first Parquet file")
 
 	// Simulate shutdown
 	participant.StartShutdown()
 
-	// Wait for the export goroutine to finish by polling for the status file
 	require.Eventually(t, func() bool {
-		return backend.getWritten("node_node1_status.json") != nil
-	}, 5*time.Second, 10*time.Millisecond, "expected node status to be written")
+		return !participant.IsRunning("test-export")
+	}, 5*time.Second, 10*time.Millisecond, "expected the export to finish")
 
-	written := backend.getWritten("node_node1_status.json")
+	written := backend.getWritten("test-export", "node_node1_status.json")
 	var nodeStatus NodeStatus
 	require.NoError(t, json.Unmarshal(written, &nodeStatus))
 	assert.Equal(t, export.Failed, nodeStatus.Status)
@@ -339,7 +340,7 @@ func TestScheduler_TransferringNodeStaysTransferring(t *testing.T) {
 	}
 	data, err := json.Marshal(nodeStatus)
 	require.NoError(t, err)
-	_, err = backend.Write(context.Background(), "", "node_node1_status.json", "", "", newBytesReadCloser(data))
+	_, err = backend.Write(context.Background(), "test-export", "node_node1_status.json", "", "", newBytesReadCloser(data))
 	require.NoError(t, err)
 
 	resolver := &fakeNodeResolver{
@@ -403,7 +404,7 @@ func TestScheduler_DeadNodeShardProgress(t *testing.T) {
 	}
 	data, err := json.Marshal(nodeStatus)
 	require.NoError(t, err)
-	_, err = backend.Write(context.Background(), "", "node_node1_status.json", "", "", newBytesReadCloser(data))
+	_, err = backend.Write(context.Background(), "test-export", "node_node1_status.json", "", "", newBytesReadCloser(data))
 	require.NoError(t, err)
 
 	// node1 is no longer in the cluster
@@ -467,12 +468,11 @@ func TestParticipant_NodeStatusWrittenWithSuccess(t *testing.T) {
 	require.NoError(t, participant.Prepare(context.Background(), req))
 	require.NoError(t, participant.Commit(context.Background(), "test-export"))
 
-	// Wait for the export goroutine to finish by polling for the status file
 	require.Eventually(t, func() bool {
-		return backend.getWritten("node_node1_status.json") != nil
-	}, 5*time.Second, 10*time.Millisecond, "expected node status to be written")
+		return !participant.IsRunning("test-export")
+	}, 5*time.Second, 10*time.Millisecond, "expected the export to finish")
 
-	written := backend.getWritten("node_node1_status.json")
+	written := backend.getWritten("test-export", "node_node1_status.json")
 	var nodeStatus NodeStatus
 	require.NoError(t, json.Unmarshal(written, &nodeStatus))
 	assert.Equal(t, export.Success, nodeStatus.Status)
@@ -555,7 +555,7 @@ func TestScheduler_CancelAndExportRace(t *testing.T) {
 				return !participant.IsRunning("test-export")
 			}, 5*time.Second, 10*time.Millisecond)
 
-			written := backend.getWritten(exportMetadataFile)
+			written := backend.getWritten("test-export", exportMetadataFile)
 			require.NotNil(t, written, "expected metadata to be written")
 
 			var meta ExportMetadata
@@ -594,7 +594,7 @@ func TestScheduler_SkippedShardInStatusAssembly(t *testing.T) {
 	}
 	data, err := json.Marshal(nodeStatus)
 	require.NoError(t, err)
-	_, err = backend.Write(context.Background(), "", "node_node1_status.json", "", "", newBytesReadCloser(data))
+	_, err = backend.Write(context.Background(), "test-export", "node_node1_status.json", "", "", newBytesReadCloser(data))
 	require.NoError(t, err)
 
 	resolver := &fakeNodeResolver{

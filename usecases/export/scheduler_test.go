@@ -256,7 +256,7 @@ func TestScheduler_ErrorPaths(t *testing.T) {
 	tests := []struct {
 		name         string
 		backend      modulecapabilities.BackupBackend
-		method       string // "status" or "cancel"
+		method       string // "status", "cancel" or "export"
 		wantIs       error  // nil means no ErrorIs check
 		wantNotIs    error  // nil means no NotErrorIs check
 		wantContains string // substring the error must contain
@@ -297,6 +297,14 @@ func TestScheduler_ErrorPaths(t *testing.T) {
 			method:  "cancel",
 			wantIs:  ErrExportNotFound,
 		},
+		{
+			name: "export refuses an ID that another node coordinated",
+			backend: &fakeBackend{written: map[string][]byte{
+				writtenKey("test-export", "node_node1_status.json"): []byte("{}"),
+			}},
+			method: "export",
+			wantIs: ErrExportAlreadyExists,
+		},
 	}
 
 	for _, tc := range tests {
@@ -309,6 +317,9 @@ func TestScheduler_ErrorPaths(t *testing.T) {
 				backends:     &fakeBackendProvider{backend: tc.backend},
 				client:       &fakeExportClient{},
 				nodeResolver: &fakeNodeResolver{nodes: map[string]string{}},
+				localNode:    "node1",
+				selector:     &fakeSelector{classList: []string{"Article"}},
+				metrics:      testMetrics(),
 			}
 
 			var err error
@@ -317,6 +328,8 @@ func TestScheduler_ErrorPaths(t *testing.T) {
 				_, err = s.Status(context.Background(), nil, "s3", "test-export")
 			case "cancel":
 				err = s.Cancel(context.Background(), nil, "s3", "test-export")
+			case "export":
+				_, err = s.Export(context.Background(), nil, "test-export", "s3", nil, nil)
 			}
 
 			require.Error(t, err)
@@ -357,7 +370,7 @@ func TestScheduler_CancelReturnsAlreadyFinishedWhenAllNodesFailed(t *testing.T) 
 	}
 	metaData, err := json.Marshal(initialMeta)
 	require.NoError(t, err)
-	backend.written[exportMetadataFile] = metaData
+	backend.written[writtenKey("test-export", exportMetadataFile)] = metaData
 
 	// Both nodes reported terminal Failed status.
 	for _, nodeName := range []string{"node1", "node2"} {
@@ -368,7 +381,7 @@ func TestScheduler_CancelReturnsAlreadyFinishedWhenAllNodesFailed(t *testing.T) 
 		}
 		data, err := json.Marshal(ns)
 		require.NoError(t, err)
-		backend.written[fmt.Sprintf("node_%s_status.json", nodeName)] = data
+		backend.written[writtenKey("test-export", fmt.Sprintf("node_%s_status.json", nodeName))] = data
 	}
 
 	s := &Scheduler{
@@ -462,7 +475,7 @@ func TestScheduler_StatusPromotesTerminalMetadata(t *testing.T) {
 			assert.Equal(t, string(tc.expectedStatus), status.Status)
 
 			// Verify that terminal metadata was promoted (written to backend).
-			written := backend.getWritten(exportMetadataFile)
+			written := backend.getWritten("test-export", exportMetadataFile)
 			require.NotNil(t, written, "expected metadata to be promoted")
 
 			var meta ExportMetadata

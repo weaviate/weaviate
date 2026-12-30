@@ -807,11 +807,11 @@ func TestScanJobExecute(t *testing.T) {
 
 			var rows []ParquetRow
 			for i := range tc.wantFiles {
-				data := backend.getWritten(fmt.Sprintf("TestClass_shard0_%04d.parquet", i))
+				data := backend.getWritten("test", fmt.Sprintf("TestClass_shard0_%04d.parquet", i))
 				require.NotNil(t, data, "file %d", i)
 				rows = append(rows, readParquetRows(t, data)...)
 			}
-			assert.Nil(t, backend.getWritten(fmt.Sprintf("TestClass_shard0_%04d.parquet", tc.wantFiles)))
+			assert.Nil(t, backend.getWritten("test", fmt.Sprintf("TestClass_shard0_%04d.parquet", tc.wantFiles)))
 			assert.Len(t, rows, tc.numObjects)
 			assertUniqueIDs(t, rows)
 		})

@@ -37,6 +37,8 @@ import (
 )
 
 func TestParticipant_PrepareValidation(t *testing.T) {
+	errUnreadable := errors.New("permission denied")
+
 	tests := []struct {
 		name     string
 		config   func(cfg *config.Export)
@@ -75,6 +77,15 @@ func TestParticipant_PrepareValidation(t *testing.T) {
 			name:     "backend not available",
 			backends: &fakeBackendProvider{err: errors.New("not found")},
 			wantErr:  ErrExportValidation,
+		},
+		{
+			name: "status file cannot be read",
+			backends: &fakeBackendProvider{backend: &fakeBackend{
+				interceptGetObject: func(key string) ([]byte, error, bool) {
+					return nil, errUnreadable, key == "node_node1_status.json"
+				},
+			}},
+			wantErr: errUnreadable,
 		},
 		{
 			name:     "coordinator gave up",
@@ -431,6 +442,11 @@ func TestParticipant_PrepareAfterCommitCompletes(t *testing.T) {
 	assert.Equal(t, float64(1), testutil.ToFloat64(p.metrics.OperationsTotal.WithLabelValues("success")), "ExportOperationsTotal success")
 	assert.Equal(t, uint64(1), histogramCount(t, p.metrics.Duration), "ExportDuration should have one observation")
 
+	// A participant without siblings never writes the metadata file, so the backend
+	// has just this node's status file, as on a filesystem that the nodes do not share.
+	require.Nil(t, backend.getWritten("export-1", exportMetadataFile))
+	require.ErrorIs(t, p.Prepare(context.Background(), req1), ErrExportAlreadyExists)
+
 	// Now a new Prepare should succeed
 	req2 := &ExportRequest{
 		ID:       "export-2",
@@ -451,7 +467,7 @@ func TestParticipant_ReservationTimeoutReleasesSlot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logger, _ := test.NewNullLogger()
 		slowStorage := &fakeBackend{interceptGetObject: func(string) ([]byte, error, bool) {
-			time.Sleep(20 * time.Second)
+			time.Sleep(10 * time.Second) // Prepare reads two files
 			return nil, nil, false
 		}}
 		p := NewParticipant(newBlockingSelector(), &fakeBackendProvider{backend: slowStorage}, testExportConfig(), logger,
@@ -608,7 +624,7 @@ func TestParticipant_AbortRunningExport(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 
 	// Verify failed status was written
-	written := backend.getWritten("node_node1_status.json")
+	written := backend.getWritten("export-1", "node_node1_status.json")
 	require.NotNil(t, written, "expected node status to be written")
 
 	var nodeStatus NodeStatus
@@ -799,7 +815,7 @@ func TestParticipant_SiblingFailureCancelsAndSetsStatusFailed(t *testing.T) {
 
 	// Verify the persisted node status has BOTH Status=Failed AND the
 	// sibling error message.
-	written := backend.getWritten("node_node1_status.json")
+	written := backend.getWritten("test-export", "node_node1_status.json")
 	require.NotNil(t, written, "expected node status to be written")
 
 	var nodeStatus NodeStatus

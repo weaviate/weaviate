@@ -207,11 +207,13 @@ func (s *fakeSelector) SnapshotShards(ctx context.Context, className string, sha
 // fakeBackend captures Write calls so tests can verify what was written.
 type fakeBackend struct {
 	mu                 sync.Mutex
-	written            map[string][]byte
+	written            map[string][]byte // by writtenKey
 	interceptGetObject func(key string) ([]byte, error, bool)
 }
 
-func (b *fakeBackend) Write(_ context.Context, _, key, _, _ string, r backup.ReadCloserWithError) (int64, error) {
+func writtenKey(exportID, key string) string { return exportID + "/" + key }
+
+func (b *fakeBackend) Write(_ context.Context, exportID, key, _, _ string, r backup.ReadCloserWithError) (int64, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return 0, err
@@ -221,14 +223,14 @@ func (b *fakeBackend) Write(_ context.Context, _, key, _, _ string, r backup.Rea
 	if b.written == nil {
 		b.written = make(map[string][]byte)
 	}
-	b.written[key] = data
+	b.written[writtenKey(exportID, key)] = data
 	return int64(len(data)), nil
 }
 
-func (b *fakeBackend) getWritten(key string) []byte {
+func (b *fakeBackend) getWritten(exportID, key string) []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.written[key]
+	return b.written[writtenKey(exportID, key)]
 }
 
 func (b *fakeBackend) HomeDir(_, _, _ string) string { return "" }
@@ -236,7 +238,7 @@ func (b *fakeBackend) Initialize(context.Context, string, string, string) error 
 	return nil
 }
 
-func (b *fakeBackend) GetObject(ctx context.Context, _ string, key string, _, _ string) ([]byte, error) {
+func (b *fakeBackend) GetObject(ctx context.Context, exportID, key, _, _ string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -247,7 +249,7 @@ func (b *fakeBackend) GetObject(ctx context.Context, _ string, key string, _, _ 
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if data, ok := b.written[key]; ok {
+	if data, ok := b.written[writtenKey(exportID, key)]; ok {
 		return data, nil
 	}
 	return nil, backup.NewErrNotFound(fmt.Errorf("not found: %s", key))
@@ -384,7 +386,7 @@ func (b *writeBlockingBackend) Write(ctx context.Context, id, key, bucket, path 
 	if b.written == nil {
 		b.written = make(map[string][]byte)
 	}
-	b.written[key] = data
+	b.written[writtenKey(id, key)] = data
 	b.mu.Unlock()
 	return int64(len(data)), nil
 }

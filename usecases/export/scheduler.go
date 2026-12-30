@@ -196,7 +196,7 @@ func (s *Scheduler) Export(ctx context.Context, principal *models.Principal, id,
 		return nil, fmt.Errorf("%w: initialize backend: %w", ErrExportValidation, err)
 	}
 
-	if err := checkIfExportExists(ctx, backendStore, id, bucket, path); err != nil {
+	if err := checkIfExportExists(ctx, backendStore, id, bucket, path, s.localNode); err != nil {
 		return nil, err
 	}
 
@@ -884,23 +884,22 @@ func readNodeStatus(ctx context.Context, backend modulecapabilities.BackupBacken
 	return &status, nil
 }
 
-// checkIfExportExists checks if an export already exists in the backend by
-// looking for the metadata file. If it exists the export folder is considered
-// occupied regardless of its status.
-//
-// This is intentional: export IDs are not reusable even after cancellation or
-// failure. Each export attempt must use a unique ID. Allowing reuse would risk
-// mixing artifacts from different runs in the same backend directory and make
-// it ambiguous which metadata files belong to which attempt.
-func checkIfExportExists(ctx context.Context, backend modulecapabilities.BackupBackend, exportID, bucket, path string) error {
+// checkIfExportExists refuses an export ID whose folder in the backend already
+// holds the metadata file or nodeName's status file, whatever their content. On a
+// filesystem that the nodes do not share, only the export's coordinator has the
+// metadata file. An ID stays used after a cancellation or a failure too, since a
+// second run would mix its files with those of the first.
+func checkIfExportExists(ctx context.Context, backend modulecapabilities.BackupBackend, exportID, bucket, path, nodeName string) error {
 	home := backend.HomeDir(exportID, bucket, path)
 
-	_, err := getExportMetadata(ctx, backend, exportID, bucket, path)
-	if err == nil {
-		return fmt.Errorf("%w: export %q already exists at %q", ErrExportAlreadyExists, exportID, home)
-	}
-	if !errors.As(err, &backup.ErrNotFound{}) {
-		return fmt.Errorf("check existing export: %w", err)
+	for _, key := range []string{exportMetadataFile, nodeStatusKey(nodeName)} {
+		_, err := backend.GetObject(ctx, exportID, key, bucket, path)
+		if err == nil {
+			return fmt.Errorf("%w: export %q already exists at %q", ErrExportAlreadyExists, exportID, home)
+		}
+		if !errors.As(err, &backup.ErrNotFound{}) {
+			return fmt.Errorf("check existing export: read %s: %w", key, err)
+		}
 	}
 
 	return nil
