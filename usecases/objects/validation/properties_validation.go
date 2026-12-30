@@ -588,9 +588,6 @@ func blobVal2(v any) (string, error) {
 		switch {
 		default:
 			return "", fmt.Errorf("invalid character %q", r)
-		case unicode.IsSpace(r):
-			// Ignore whitespace.
-			continue
 		case 'a' <= r && r <= 'z',
 			'A' <= r && r <= 'Z',
 			'0' <= r && r <= '9',
@@ -603,6 +600,9 @@ func blobVal2(v any) (string, error) {
 				return "", fmt.Errorf("too much padding")
 			}
 			tail++
+		case unicode.IsSpace(r):
+			// Ignore whitespace.
+			continue
 		}
 		size++
 	}
