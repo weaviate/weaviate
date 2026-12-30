@@ -181,17 +181,21 @@ fi
 DOCKER_RUN_ID=""
 JOB_ID=""
 
+LOOKUP_ERR_FILE=$(mktemp)
+trap 'rm -f "$LOOKUP_ERR_FILE"' EXIT
+
 for run_id in $(echo "$TESTS_RUNS" | jq -r '.[].databaseId'); do
   log "  Checking Tests run $run_id for docker report job..."
   # A failed lookup must not read as "run exists, no report job yet": waiting
-  # on a run that was deleted after listing would never end, and skipping to
-  # an older run on one transient error could pick a stale image. Retry the
-  # lookup, then skip only a run that stays unreadable.
+  # on a run that was deleted after listing would never end. Retry transient
+  # failures, then move to an older run ONLY when this one is genuinely gone
+  # (HTTP 404). Any other persistent error exits with gh's message: silently
+  # taking an older run's images would let QA pass on an untested commit.
   JOB_INFO=""
   lookup_ok=""
   for attempt in 1 2 3; do
     if JOB_INFO=$(gh run view "$run_id" --repo "$WEAVIATE_REPO" --json jobs \
-      --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>/dev/null); then
+      --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>"$LOOKUP_ERR_FILE"); then
       lookup_ok=1
       break
     fi
@@ -199,8 +203,13 @@ for run_id in $(echo "$TESTS_RUNS" | jq -r '.[].databaseId'); do
     sleep 5
   done
   if [[ -z "$lookup_ok" ]]; then
-    log "  WARNING: Tests run $run_id cannot be read (deleted?); trying older run"
-    continue
+    if grep -qiE "HTTP 404|not found|could not find" "$LOOKUP_ERR_FILE"; then
+      log "  WARNING: Tests run $run_id no longer exists; trying older run"
+      continue
+    fi
+    log "ERROR: could not look up Tests run $run_id:"
+    grep -v '^hint:' "$LOOKUP_ERR_FILE" | sed 's/^/       /' >&2
+    exit 1
   fi
 
   if [[ -z "$JOB_INFO" || "$JOB_INFO" == "null" ]]; then
