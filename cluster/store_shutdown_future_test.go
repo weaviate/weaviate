@@ -38,8 +38,7 @@ import (
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
-// queuedBehindBlockedApply entries queue for the FSM as separate batches; raft's runFSM answers
-// them all before taking its shutdown case with probability 2^-queuedBehindBlockedApply.
+// queuedBehindBlockedApply separate FSM batches all get answered before shutdown with probability 2^-n.
 const queuedBehindBlockedApply = 64
 
 func TestServiceClose_ReturnsEveryWaitOnAnEntryQueuedForTheFSM(t *testing.T) {
