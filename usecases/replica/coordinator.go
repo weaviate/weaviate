@@ -68,6 +68,8 @@ type (
 		deletionStrategy              string
 		// skipReachabilityCheck is passed to Pull's read plan. Only Finder.CountObjects sets it.
 		skipReachabilityCheck bool
+		// enough, once closed, gives up on hosts that are backing off. Only Finder.CountObjects sets it.
+		enough <-chan struct{}
 	}
 )
 
@@ -529,6 +531,8 @@ func (c *coordinator[T, any]) pull(ctx context.Context,
 						timer.Stop()
 						replyCh <- Result[T]{resp, err}
 						return
+					case <-c.enough:
+						hostSettled()
 					case <-timer.C:
 						hostRetryQueue <- hostRetry{hr.host, hr.currentBackOff}
 					}

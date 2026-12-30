@@ -657,6 +657,10 @@ func (f *Finder) CountObjects(ctx context.Context, plan types.ReadRoutingPlan) (
 	c := NewReadCoordinator[int](f.router, f.metrics, f.class, shard, f.getDeletionStrategy(), f.log)
 	c.skipReachabilityCheck = true
 
+	var answered atomic.Int32
+	majorityAnswered := make(chan struct{})
+	c.enough = majorityAnswered
+
 	// NOTE(dyma): Why do we need to pass both the context and the timeout?
 	results, _ := c.pull(ctx, plan, func(ctx context.Context, host string, _ bool) (int, error) {
 		count, err := f.client.cl.CountObjects(ctx, host, f.class, shard)
@@ -666,6 +670,9 @@ func (f *Finder) CountObjects(ctx context.Context, plan types.ReadRoutingPlan) (
 				"host":  host,
 			}).Infof("poll object count for count(*) aggregation: %v", err)
 			return 0, err
+		}
+		if int(answered.Add(1)) == plan.IntConsistencyLevel/2+1 {
+			close(majorityAnswered)
 		}
 		return count, nil
 	}, time.Minute)
