@@ -227,11 +227,13 @@ func TestStoreClose_WaitFutureAnswersOnlyAnAppliedEntry(t *testing.T) {
 
 func TestStoreClose_WaitFutureIgnoresAnEntryAppliedAfterReopen(t *testing.T) {
 	tests := []struct {
-		name   string
-		reopen func(*Config)
+		name       string
+		reopen     func(*Config)
+		beforeWait bool
 	}{
 		{name: "reopen", reopen: func(*Config) {}},
 		{name: "one-node recovery", reopen: func(c *Config) { c.EnableOneNodeRecovery, c.ForceOneNodeRecovery = true, true }},
+		{name: "reopen before the wait starts", reopen: func(*Config) {}, beforeWait: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -242,15 +244,20 @@ func TestStoreClose_WaitFutureIgnoresAnEntryAppliedAfterReopen(t *testing.T) {
 			require.NoError(t, srv.Close(ctx))
 			index := srv.store.raft.Load().LastIndex() + 1
 			tc.reopen(&srv.store.cfg)
-
-			err := waitGated(srv, index, errors.New("answered by a later raft instance"), func() {
+			reopen := func() {
 				require.NoError(t, srv.Open(ctx, m.indexer))
 				awaitRaftState(srv.store.raft.Load(), raft.Leader)
 				for i := 0; i == 0 || srv.store.lastAppliedIndex.Load() < index; i++ {
 					_, err := srv.AddClass(ctx, &models.Class{Class: fmt.Sprintf("AfterReopen%d", i)}, oneShardState())
 					require.NoError(t, err)
 				}
-			})
+			}
+			if tc.beforeWait {
+				reopen()
+				reopen = func() {}
+			}
+
+			err := waitGated(srv, index, errors.New("answered by a later raft instance"), reopen)
 			require.ErrorIs(t, err, raft.ErrRaftShutdown)
 		})
 	}
