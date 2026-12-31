@@ -138,21 +138,18 @@ func (db *DB) SnapshotShards(ctx context.Context, className string, shardNames [
 	if _, err := db.indexForRead(ctx, schema.ClassName(className)); err != nil {
 		return nil, err
 	}
-	var (
-		idx    *Index
-		exists bool
-	)
+	var idx *Index
 	func() {
 		db.indexLock.RLock()
 		defer db.indexLock.RUnlock()
 
-		idx, exists = db.indices[indexID(schema.ClassName(className))]
-		if exists {
+		idx = db.storedIndexLocked(schema.ClassName(className))
+		if idx != nil {
 			idx.dropIndex.RLock()
 		}
 	}()
 
-	if !exists {
+	if idx == nil {
 		return nil, fmt.Errorf("index not found for class %s", className)
 	}
 	defer idx.dropIndex.RUnlock()

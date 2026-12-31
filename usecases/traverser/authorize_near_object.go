@@ -43,15 +43,25 @@ func (t *Traverser) authorizeNearObjectBeacon(ctx context.Context,
 		return nil
 	}
 
-	// Lowercase both names, as the db's index lookup does. strings.EqualFold
-	// gives different answers: it does not match "İ" with "I".
-	searched := strings.ToLower(t.resolveAliasIfPresent(schema.UppercaseClassName(className)))
-	if strings.ToLower(ref.Class) == searched {
+	// A beacon may name a class in any case, but the read needs the stored spelling.
+	// strings.EqualFold gives different answers: it does not match "İ" with "I".
+	named := strings.ToLower(ref.Class)
+	readAs := func(class string) {
+		if class != ref.Class && strings.ToLower(class) == named {
+			nearObject.Beacon = crossref.New(ref.PeerName, class, ref.TargetID).String()
+		}
+	}
+
+	searchedClass := t.resolveAliasIfPresent(schema.UppercaseClassName(className))
+	searched := strings.ToLower(searchedClass)
+	if named == searched {
 		// the read opens the searched collection's own index
+		readAs(searchedClass)
 		return nil
 	}
 
 	target := t.beaconReadClass(ref.Class)
+	readAs(target)
 	if strings.ToLower(target) == searched {
 		return nil
 	}
@@ -61,9 +71,8 @@ func (t *Traverser) authorizeNearObjectBeacon(ctx context.Context,
 }
 
 // beaconReadClass returns the class whose lowercased name equals the lowercased
-// beacon class, mirroring the db's index lookup. With no such class it falls
-// back to the alias-resolved name. The read does not resolve aliases, so such
-// a beacon fails with not found or forbidden.
+// beacon class. With no such class it falls back to the alias-resolved name. The
+// read does not resolve aliases, so such a beacon fails with not found or forbidden.
 func (t *Traverser) beaconReadClass(beaconClass string) string {
 	id := strings.ToLower(beaconClass)
 	// Class names differing only in case cannot coexist, so a direct hit is the

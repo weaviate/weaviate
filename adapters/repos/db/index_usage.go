@@ -48,21 +48,18 @@ import (
 // concurrent shard readers within a single usage report — parallel UsageForIndex calls share
 // the same semaphore.
 func (db *DB) UsageForIndex(ctx context.Context, className schema.ClassName, shardReadSem *semaphore.Weighted, exactObjectCount bool, vectorsConfig map[string]models.VectorConfig) (*types.CollectionUsage, error) {
-	var (
-		index  *Index
-		exists bool
-	)
+	var index *Index
 	func() {
 		db.indexLock.RLock()
 		defer db.indexLock.RUnlock()
 
-		index, exists = db.indices[indexID(className)]
-		if exists {
+		index = db.storedIndexLocked(className)
+		if index != nil {
 			index.dropIndex.RLock()
 		}
 	}()
 
-	if !exists {
+	if index == nil {
 		return nil, nil
 	}
 

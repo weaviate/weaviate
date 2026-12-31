@@ -566,13 +566,31 @@ func (db *DB) registeredIndex(className schema.ClassName) *Index {
 	return db.indices[indexID(className)]
 }
 
+// storedIndex is registeredIndex for a request, which is authorized for one spelling of
+// a name while registeredIndex ignores case. The first letter may be lowercase.
+func (db *DB) storedIndex(className schema.ClassName) *Index {
+	db.indexLock.RLock()
+	defer db.indexLock.RUnlock()
+	return db.storedIndexLocked(className)
+}
+
+// storedIndexLocked is storedIndex for a caller holding indexLock.
+func (db *DB) storedIndexLocked(className schema.ClassName) *Index {
+	index := db.indices[indexID(className)]
+	if index == nil || index.Config.ClassName == className ||
+		index.Config.ClassName.String() == schema.UppercaseClassName(className.String()) {
+		return index
+	}
+	return nil
+}
+
 // indexForRead returns className's index, or nil and no error if this node has
 // none. On a miss for a class the local schema holds, it first waits until this
 // node has applied that class version; an index registered while that wait
 // failed is still returned. Never call it from SchemaManager.apply, which would
 // wait for its own version.
 func (db *DB) indexForRead(ctx context.Context, className schema.ClassName) (*Index, error) {
-	if index := db.registeredIndex(className); index != nil {
+	if index := db.storedIndex(className); index != nil {
 		return index, nil
 	}
 	version := db.schemaReader.ReadOnlyVersionedClass(className.String()).Version
@@ -580,12 +598,12 @@ func (db *DB) indexForRead(ctx context.Context, className schema.ClassName) (*In
 		return nil, nil
 	}
 	if err := db.schemaReader.WaitForUpdate(ctx, version); err != nil {
-		if index := db.registeredIndex(className); index != nil {
+		if index := db.storedIndex(className); index != nil {
 			return index, nil
 		}
 		return nil, fmt.Errorf("wait for class %s to be applied locally: %w", className, err)
 	}
-	return db.registeredIndex(className), nil
+	return db.storedIndex(className), nil
 }
 
 // WaitForLocalInflightWrites blocks until this node's in-flight coordinated
@@ -798,7 +816,7 @@ func (db *DB) indexForIncoming(ctx context.Context, className schema.ClassName,
 	default:
 		waitErr = db.schemaReader.WaitForUpdate(ctx, schemaVersion)
 	}
-	if index := db.registeredIndex(className); index != nil {
+	if index := db.storedIndex(className); index != nil {
 		return index, nil
 	}
 	if waitErr != nil {
@@ -814,7 +832,7 @@ func (db *DB) indexForIncoming(ctx context.Context, className schema.ClassName,
 func (db *DB) indexForSchemaVersion(ctx context.Context, className schema.ClassName,
 	schemaVersion uint64,
 ) (*Index, error) {
-	if index := db.registeredIndex(className); index != nil &&
+	if index := db.storedIndex(className); index != nil &&
 		db.schemaReader.ReadOnlyVersionedClass(className.String()).Version >= schemaVersion {
 		return index, nil
 	}

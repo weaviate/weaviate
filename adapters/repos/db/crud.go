@@ -79,21 +79,18 @@ func (db *DB) DeleteObject(ctx context.Context, class string, id strfmt.UUID,
 func (db *DB) DeleteExpiredObjects(ctx context.Context, eg *enterrors.ErrorGroupWrapper, ec errorcompounder.ErrorCompounder,
 	className, deleteOnPropName string, ttlThreshold, deletionTime time.Time, countDeleted func(int32), schemaVersion uint64,
 ) {
-	var (
-		index  *Index
-		exists bool
-	)
+	var index *Index
 	func() {
 		db.indexLock.RLock()
 		defer db.indexLock.RUnlock()
 
-		index, exists = db.indices[indexID(schema.ClassName(className))]
-		if exists {
+		index = db.storedIndexLocked(schema.ClassName(className))
+		if index != nil {
 			index.dropIndex.RLock()
 		}
 	}()
 
-	if !exists {
+	if index == nil {
 		return
 	}
 

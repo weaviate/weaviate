@@ -486,7 +486,7 @@ func TestPayloadOfKeepsTheTaskListedUntilCleanup(t *testing.T) {
 // Each unit is bound to one node; another node's unit names a shard this node does not hold.
 func TestStartTaskWorksOnlyThisNodesUnits(t *testing.T) {
 	logger, _ := logrustest.NewNullLogger()
-	db := &DB{indices: map[string]*Index{indexID(entschema.ClassName("C")): {}}}
+	db := &DB{indices: map[string]*Index{indexID(entschema.ClassName("C")): {Config: IndexConfig{ClassName: "C"}}}}
 	p := NewReindexProvider(db, nil, nil, logger, "node1", func() int { return 2 }, context.Background())
 	rec := newFakeRecorder()
 	p.SetCompletionRecorder(rec)
