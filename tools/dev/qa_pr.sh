@@ -181,10 +181,36 @@ fi
 DOCKER_RUN_ID=""
 JOB_ID=""
 
+LOOKUP_ERR_FILE=$(mktemp)
+trap 'rm -f "$LOOKUP_ERR_FILE"' EXIT
+
 for run_id in $(echo "$TESTS_RUNS" | jq -r '.[].databaseId'); do
   log "  Checking Tests run $run_id for docker report job..."
-  JOB_INFO=$(gh run view "$run_id" --repo "$WEAVIATE_REPO" --json jobs \
-    --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>&1 || true)
+  # A failed lookup must not read as "run exists, no report job yet": waiting
+  # on a run that was deleted after listing would never end. Retry transient
+  # failures, then move to an older run ONLY when this one is genuinely gone
+  # (HTTP 404). Any other persistent error exits with gh's message: silently
+  # taking an older run's images would let QA pass on an untested commit.
+  JOB_INFO=""
+  lookup_ok=""
+  for attempt in 1 2 3; do
+    if JOB_INFO=$(gh run view "$run_id" --repo "$WEAVIATE_REPO" --json jobs \
+      --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>"$LOOKUP_ERR_FILE"); then
+      lookup_ok=1
+      break
+    fi
+    log "  Lookup of Tests run $run_id failed (attempt $attempt/3)"
+    sleep 5
+  done
+  if [[ -z "$lookup_ok" ]]; then
+    if grep -qiE "HTTP 404|not found|could not find" "$LOOKUP_ERR_FILE"; then
+      log "  WARNING: Tests run $run_id no longer exists; trying older run"
+      continue
+    fi
+    log "ERROR: could not look up Tests run $run_id:"
+    grep -v '^hint:' "$LOOKUP_ERR_FILE" | sed 's/^/       /' >&2
+    exit 1
+  fi
 
   if [[ -z "$JOB_INFO" || "$JOB_INFO" == "null" ]]; then
     # Run is too fresh — no docker report job queued yet. Treat as in-progress.
@@ -218,11 +244,28 @@ log "Tests run ID: $DOCKER_RUN_ID"
 
 if [[ -z "$JOB_ID" ]]; then
   log "Waiting for docker report job to complete..."
+  # GitHub only creates the docker report job once the last image build ends,
+  # which can take over half an hour on multi-arch branches — so an empty
+  # answer from a successful lookup means "still building" and waits
+  # unbounded. Only failed gh calls (auth, network, a deleted run) are
+  # budgeted: a minute of consecutive failures ends the script instead of
+  # retrying forever. Any successful lookup resets the budget.
+  FAILED_LOOKUPS=0
+  # The first lookup is immediate, so budgeting N lookups spans (N-1) sleeps:
+  # 7 lookups cover a full minute of 10s sleeps.
+  MAX_FAILED_LOOKUPS=7
   while true; do
-    JOB_INFO=$(gh run view "$DOCKER_RUN_ID" --repo "$WEAVIATE_REPO" --json jobs \
-      --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>&1 || true)
-
-    if [[ -n "$JOB_INFO" && "$JOB_INFO" != "null" ]]; then
+    if ! JOB_INFO=$(gh run view "$DOCKER_RUN_ID" --repo "$WEAVIATE_REPO" --json jobs \
+      --jq '.jobs[] | select(.name | test("^docker report$|^generate-docker-report$"))' 2>/dev/null); then
+      FAILED_LOOKUPS=$((FAILED_LOOKUPS + 1))
+      if (( FAILED_LOOKUPS >= MAX_FAILED_LOOKUPS )); then
+        log "ERROR: looking up Tests run $DOCKER_RUN_ID failed for $(((MAX_FAILED_LOOKUPS - 1) * 10)) seconds straight"
+        log "       Check 'gh run view $DOCKER_RUN_ID --repo $WEAVIATE_REPO' by hand — auth, network, or a deleted run."
+        exit 1
+      fi
+      log "  [$(date '+%H:%M:%S')] lookup failed ($FAILED_LOOKUPS/$MAX_FAILED_LOOKUPS); retrying"
+    elif [[ -n "$JOB_INFO" && "$JOB_INFO" != "null" ]]; then
+      FAILED_LOOKUPS=0
       JOB_STATUS=$(echo "$JOB_INFO" | jq -r '.status // "unknown"')
       JOB_CONCLUSION=$(echo "$JOB_INFO" | jq -r '.conclusion // "unknown"')
       log "  [$(date '+%H:%M:%S')] status=$JOB_STATUS conclusion=$JOB_CONCLUSION"
@@ -238,9 +281,10 @@ if [[ -z "$JOB_ID" ]]; then
         fi
       fi
     else
+      FAILED_LOOKUPS=0
       log "  [$(date '+%H:%M:%S')] docker report job not yet started"
     fi
-    sleep 30
+    sleep 10
   done
 fi
 
@@ -256,8 +300,14 @@ GH_API_HELP=$(gh api --help 2>&1 || true)
 if grep -q -- '--allow-escape-sequences' <<<"$GH_API_HELP"; then
   ALLOW_ESC_FLAG="--allow-escape-sequences"
 fi
-TAGS=$(gh api $ALLOW_ESC_FLAG "repos/$WEAVIATE_REPO/actions/jobs/$JOB_ID/logs" 2>&1 \
-  | sed 's/\x1b\[[0-9;]*m//g' \
+# Download and extraction are separate steps: a failed download (expired logs,
+# auth, network) must fail loudly with gh's error on stderr, not read as
+# "logs fetched but no tags in them".
+if ! JOB_LOGS=$(gh api $ALLOW_ESC_FLAG "repos/$WEAVIATE_REPO/actions/jobs/$JOB_ID/logs"); then
+  log "ERROR: could not download the logs of docker report job $JOB_ID (expired?)"
+  exit 1
+fi
+TAGS=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$JOB_LOGS" \
   | grep -oE 'semitechnologies/weaviate:[a-zA-Z0-9._-]+' \
   | sort -u || true)
 
