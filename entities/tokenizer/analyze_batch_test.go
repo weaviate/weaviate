@@ -141,8 +141,7 @@ func TestAnalyzeBatchEquivalenceCustomKagome(t *testing.T) {
 // races the batch's final release, so such a test could pass with a
 // whole-batch hold.
 func TestAnalyzeBatchEquivalenceThrottledGseCh(t *testing.T) {
-	t.Setenv("ENABLE_TOKENIZER_GSE_CH", "true")
-	InitOptionalTokenizers()
+	useSmallGseDicts(t)
 
 	phrases := []string{"你好世界", "微维数据库", "向量搜索引擎", ""}
 	values := make([]string, 3*throttledBatchChunk+1)
