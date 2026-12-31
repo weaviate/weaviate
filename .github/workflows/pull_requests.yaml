@@ -377,10 +377,8 @@ jobs:
             test: "--integration-without-vector-package"
           - name: "integrationslowtest"
             test: "--integration-slow-package-only"
-          - name: "db package 1"
-            test: "--integration-db-package-1"
-          - name: "db package 2"
-            test: "--integration-db-package-2"
+          - name: "db package"
+            test: "--integration-db-package-only"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
