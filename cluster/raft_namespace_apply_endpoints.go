@@ -107,7 +107,7 @@ func (s *Raft) ChangeNamespaceState(ctx context.Context, name string, target cmd
 // the apply refuse it. It is read once, above Execute — reading inside the
 // retry would re-read a fresh matching index each time and defeat the check.
 func (s *Raft) ChangeNamespaceStateIfUnchanged(ctx context.Context, name string, target cmd.NamespaceState) (uint64, error) {
-	expectedIndex, err := s.stateChangeIndex(name)
+	expectedIndex, err := s.stateChangeIndex(ctx, name)
 	if err != nil {
 		return 0, err
 	}
@@ -118,8 +118,8 @@ func (s *Raft) ChangeNamespaceStateIfUnchanged(ctx context.Context, name string,
 // other than exactly one row is [namespaces.ErrNotFound]: GetNamespaces
 // omits names it cannot find, and returning 0 for a missing namespace would
 // propose the flip with no precondition.
-func (s *Raft) stateChangeIndex(name string) (uint64, error) {
-	got, err := s.GetNamespaces(name)
+func (s *Raft) stateChangeIndex(ctx context.Context, name string) (uint64, error) {
+	got, err := s.GetNamespaces(ctx, name)
 	if err != nil {
 		return 0, err
 	}

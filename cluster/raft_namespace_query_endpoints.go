@@ -21,7 +21,7 @@ import (
 
 // GetNamespaces returns the namespaces with the given names. An empty names
 // slice returns all known namespaces; missing names are silently omitted.
-func (s *Raft) GetNamespaces(names ...string) ([]cmd.Namespace, error) {
+func (s *Raft) GetNamespaces(ctx context.Context, names ...string) ([]cmd.Namespace, error) {
 	req := cmd.QueryGetNamespacesRequest{Names: names}
 	subCommand, err := json.Marshal(&req)
 	if err != nil {
@@ -31,7 +31,7 @@ func (s *Raft) GetNamespaces(names ...string) ([]cmd.Namespace, error) {
 		Type:       cmd.QueryRequest_TYPE_GET_NAMESPACES,
 		SubCommand: subCommand,
 	}
-	queryResp, err := s.Query(context.Background(), command)
+	queryResp, err := s.Query(ctx, command)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute query: %w", err)
 	}

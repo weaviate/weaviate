@@ -13,6 +13,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -166,8 +167,11 @@ func (s *Raft) rebalanceReplicasAfterNodeRemoval(ctx context.Context, removedNod
 
 		desiredRF := int(classInfo.ReplicationFactor)
 
+		// ns stays empty until a shard needs a replacement, so a failed leader
+		// read cannot stop a collection that only needs deletes.
+		var ns cmd.Namespace
 		for _, shardName := range shardsWithRemovedNode {
-			if err := s.processShardReplicaRemoval(ctx, schemaReader, className, shardName, removedNode, desiredRF); err != nil {
+			if err := s.processShardReplicaRemoval(ctx, schemaReader, &ns, className, shardName, removedNode, desiredRF); err != nil {
 				return err
 			}
 		}
@@ -177,33 +181,25 @@ func (s *Raft) rebalanceReplicasAfterNodeRemoval(ctx context.Context, removedNod
 }
 
 // processShardReplicaRemoval handles the removal of a node from a specific shard's replicas.
-func (s *Raft) processShardReplicaRemoval(ctx context.Context, schemaReader schema.SchemaReader, className, shardName, removedNode string, desiredRF int) error {
-	currentReplicas, err := schemaReader.ShardReplicas(className, shardName)
+func (s *Raft) processShardReplicaRemoval(ctx context.Context, schemaReader schema.SchemaReader, ns *cmd.Namespace, className, shardName, removedNode string, desiredRF int) error {
+	replicas, err := schemaReader.ShardReplicas(className, shardName)
 	if err != nil {
 		return fmt.Errorf("get replicas for shard %q in collection %q: %w", shardName, className, err)
 	}
-
-	currentCount := len(currentReplicas)
+	if !slices.Contains(replicas, removedNode) {
+		return nil
+	}
 
 	// If we're at or below the desired RF, add replacement replicas first
-	if currentCount <= desiredRF {
-		if err := s.addReplacementReplicas(ctx, className, shardName, currentReplicas, removedNode, desiredRF); err != nil {
+	if len(replicas) <= desiredRF {
+		// The checks below use the returned list, because a follower's schema can
+		// still miss a replica that the leader has just added.
+		if replicas, err = s.addReplacementReplicas(ctx, ns, className, shardName, replicas, removedNode, desiredRF); err != nil {
 			return err
 		}
 	}
 
-	// Re-read replicas to get the current state after potential additions
-	finalReplicas, err := schemaReader.ShardReplicas(className, shardName)
-	if err != nil {
-		return fmt.Errorf("get replicas for shard %q in collection %q before deletion: %w", shardName, className, err)
-	}
-
-	// Verify the removed node is still present before attempting deletion
-	if !slices.Contains(finalReplicas, removedNode) {
-		return nil
-	}
-
-	finalCount := len(finalReplicas)
+	finalCount := len(replicas)
 	logFields := logrus.Fields{
 		"collection":         className,
 		"shard":              shardName,
@@ -232,46 +228,84 @@ func (s *Raft) processShardReplicaRemoval(ctx context.Context, schemaReader sche
 	return nil
 }
 
-// addReplacementReplicas tops the shard up towards desiredRF + 1 replicas so the
-// departing one can be deleted. A namespaced class may only use its home nodes,
-// so the shard can stay below that target.
-func (s *Raft) addReplacementReplicas(ctx context.Context, className, shardName string, currentReplicas []string, removedNode string, desiredRF int) error {
-	candidates, err := s.replicaCandidates(className)
-	if err != nil {
-		s.log.WithFields(logrus.Fields{
-			"collection":   className,
-			"shard":        shardName,
-			"removed_node": removedNode,
-		}).Warnf("skipping replacement replica after node departure: %v", err)
-		return nil
+// maxReplacementAttempts bounds how often addReplacementReplicas picks nodes for
+// one shard while home-node updates keep dropping the nodes it picks.
+const maxReplacementAttempts = 3
+
+// addReplacementReplicas tops the shard up towards desiredRF + 1 replicas, so the departing
+// one can be deleted, and returns its replicas. The shard can stay below that, because a
+// namespaced class may only use its home nodes. It fills an empty ns from the leader.
+func (s *Raft) addReplacementReplicas(ctx context.Context, ns *cmd.Namespace, className, shardName string, replicas []string, removedNode string, desiredRF int) ([]string, error) {
+	logger := s.log.WithFields(logrus.Fields{
+		"collection":   className,
+		"shard":        shardName,
+		"removed_node": removedNode,
+	})
+	for attempt := 1; ; attempt++ {
+		if ns.Name == "" {
+			var err error
+			if *ns, err = s.leaderNamespace(ctx, className); err != nil {
+				return replicas, err
+			}
+		}
+		candidates, err := s.replicaCandidates(*ns, className)
+		if err != nil {
+			logger.Warnf("skipping replacement replica after node departure: %v", err)
+			return replicas, nil
+		}
+
+		replicas, err = s.addReplicasUpTo(ctx, desiredRF+1, candidates, className, shardName, replicas, removedNode)
+		if !errors.Is(err, schema.ErrBadRequest) || attempt == maxReplacementAttempts {
+			return replicas, err
+		}
+		// The leader refuses a node that it no longer lists as a home node, so
+		// the next attempt reads the list again.
+		logger.Warnf("retrying replacement replica after node departure: %v", err)
+		*ns = cmd.Namespace{}
 	}
+}
 
-	// Always ensure we have at least desiredRF + 1 replicas before deletion
-	targetCount := desiredRF + 1
-	currentCount := len(currentReplicas)
-
+// addReplicasUpTo adds the shard to candidates until it has targetCount replicas
+// and returns its replicas. It stops at the first add that fails.
+func (s *Raft) addReplicasUpTo(ctx context.Context, targetCount int, candidates []string, className, shardName string, replicas []string, removedNode string) ([]string, error) {
+	replicas = slices.Clone(replicas)
 	for _, newNode := range candidates {
-		if currentCount >= targetCount {
+		if len(replicas) >= targetCount {
 			break
 		}
-		if newNode == removedNode || slices.Contains(currentReplicas, newNode) {
+		if newNode == removedNode || slices.Contains(replicas, newNode) {
 			continue
 		}
-
 		if _, err := s.AddReplicaToShard(ctx, className, shardName, newNode); err != nil {
-			return fmt.Errorf("add replica %q to shard %q in collection %q: %w", newNode, shardName, className, err)
+			return replicas, fmt.Errorf("add replica %q to shard %q in collection %q: %w", newNode, shardName, className, err)
 		}
-
-		currentCount++
+		replicas = append(replicas, newNode)
 	}
+	return replicas, nil
+}
 
-	return nil
+// leaderNamespace reads the namespace of className from the leader, because this
+// node can lag a home-node update. It is empty for an unnamespaced class and for
+// a namespace the leader does not have.
+func (s *Raft) leaderNamespace(ctx context.Context, className string) (cmd.Namespace, error) {
+	name := namespacing.NamespaceFromQualified(className)
+	if name == "" {
+		return cmd.Namespace{}, nil
+	}
+	found, err := s.GetNamespaces(ctx, name)
+	if err != nil {
+		return cmd.Namespace{}, fmt.Errorf("read home nodes of namespace %q: %w", name, err)
+	}
+	if len(found) != 1 {
+		return cmd.Namespace{}, nil
+	}
+	return found[0], nil
 }
 
 // replicaCandidates returns the storage candidates that may hold a replica of
 // className, most free disk first. For a namespaced class it keeps only the
 // home nodes, and errors where none is left or the namespace is unknown.
-func (s *Raft) replicaCandidates(className string) ([]string, error) {
+func (s *Raft) replicaCandidates(ns cmd.Namespace, className string) ([]string, error) {
 	storageCandidates := s.StorageCandidates()
 
 	namespace := namespacing.NamespaceFromQualified(className)
@@ -279,8 +313,7 @@ func (s *Raft) replicaCandidates(className string) ([]string, error) {
 		return storageCandidates, nil
 	}
 
-	ns, ok := s.store.namespaceManager.GetNamespace(namespace)
-	if !ok {
+	if ns.Name == "" {
 		return nil, fmt.Errorf("namespace %q not found", namespace)
 	}
 	placed := ns.PlacementNodes(storageCandidates)

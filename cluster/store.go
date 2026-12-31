@@ -139,8 +139,8 @@ type Config struct {
 	// cluster
 	BootstrapExpect int
 
-	// ConsistencyWaitTimeout is the duration we will wait for a schema version to land on that node
-	// and the default bound on a follower's task-list query, including its leader lookup.
+	// ConsistencyWaitTimeout is the duration we will wait for a schema version to land on that node.
+	// It is also the default bound on a follower's task-list or namespace query, including its leader lookup.
 	ConsistencyWaitTimeout time.Duration
 	// NodeSelector is the memberlist interface to RAFT
 	NodeSelector cluster.NodeSelector

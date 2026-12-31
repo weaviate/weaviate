@@ -58,6 +58,9 @@ func TestObjectLimitAfterReplicaCopy(t *testing.T) {
 		}
 	}, 30*time.Second, 250*time.Millisecond, "the shard never materialized")
 
+	// A COPY needs its target to be a home node. Adding it only now keeps the
+	// shard off targetNode until the COPY.
+	helper.UpdateNamespace(t, ns, []string{sourceNode, targetNode}, adminKey)
 	opID := helper.StartCopyMovement(t, qualified, shardName, sourceNode, targetNode, adminKey)
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		state, messages, err := helper.ReplicationOpState(t, opID, adminKey)

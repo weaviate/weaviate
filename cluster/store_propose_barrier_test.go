@@ -26,6 +26,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	command "github.com/weaviate/weaviate/cluster/proto/api"
+	"github.com/weaviate/weaviate/cluster/resolver"
+	"github.com/weaviate/weaviate/cluster/rpc"
 	"github.com/weaviate/weaviate/cluster/types"
 	"github.com/weaviate/weaviate/cluster/utils"
 	"github.com/weaviate/weaviate/entities/models"
@@ -266,20 +268,25 @@ func TestProposeBarrier_ReconfirmsAfterWaitingOnALock(t *testing.T) {
 	}
 }
 
-// A task header query on a leader that has not applied its inherited log is refused at once and answered after one
-// background barrier. Refusing never waits: the query can run inside an FSM apply, which a barrier waits on.
-func TestQuery_RefusesTaskHeadersUntilTheLeaderCaughtUp(t *testing.T) {
+// A task header or namespace query on a leader that has not applied its inherited log is refused at once and answered
+// after one background barrier. Refusing never waits: the query can run inside an FSM apply, which a barrier waits on.
+func TestQuery_RefusesUntilTheLeaderCaughtUp(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
+		namespaces    bool
 		follower      bool
 		catchUpLocked bool
 	}{
 		{name: "on a leader"},
+		{name: "namespaces on a leader", namespaces: true},
 		{name: "while a catch-up holds its lock", catchUpLocked: true},
 		{name: "on a node that cannot confirm", follower: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := &command.QueryRequest{Type: command.QueryRequest_TYPE_DISTRIBUTED_TASK_HEADERS}
+			req, want := &command.QueryRequest{Type: command.QueryRequest_TYPE_DISTRIBUTED_TASK_HEADERS}, `"Pending"`
+			if tc.namespaces {
+				req, want = &command.QueryRequest{Type: command.QueryRequest_TYPE_GET_NAMESPACES, SubCommand: []byte(`{}`)}, `"acme"`
+			}
 			if tc.follower {
 				m := NewMockStore(t, "node-1", 0)
 				attachFollowerRaft(t, m.store)
@@ -292,6 +299,8 @@ func TestQuery_RefusesTaskHeadersUntilTheLeaderCaughtUp(t *testing.T) {
 			add, err := json.Marshal(&command.AddDistributedTaskRequest{Namespace: "ns", Id: "Pending", UnitIds: []string{"u"}})
 			require.NoError(t, err)
 			require.NoError(t, st.distributedTasksManager.AddTask(&command.ApplyRequest{SubCommand: add}, 1))
+			_, _, err = srv.AddNamespace(context.Background(), command.Namespace{Name: "acme", HomeNodes: []string{"Node-1"}})
+			require.NoError(t, err)
 			st.fsmCaughtUpTerm.Store(0)
 			before := barrierCount(t, st)
 			if tc.catchUpLocked {
@@ -299,7 +308,7 @@ func TestQuery_RefusesTaskHeadersUntilTheLeaderCaughtUp(t *testing.T) {
 			}
 
 			start := time.Now()
-			_, err = srv.Query(context.Background(), req)
+			_, err = st.Query(req)
 			require.ErrorIs(t, err, types.ErrFSMNotCaughtUp)
 			require.Less(t, time.Since(start), 100*time.Millisecond)
 			if tc.catchUpLocked {
@@ -308,11 +317,76 @@ func TestQuery_RefusesTaskHeadersUntilTheLeaderCaughtUp(t *testing.T) {
 
 			var resp *command.QueryResponse
 			require.Eventually(t, func() bool {
-				resp, err = srv.Query(context.Background(), req)
+				resp, err = st.Query(req)
 				return err == nil
 			}, 10*time.Second, 10*time.Millisecond)
-			require.Contains(t, string(resp.Payload), `"Pending"`)
+			require.Contains(t, string(resp.Payload), want)
 			require.Equal(t, float64(1), barrierCount(t, st)-before)
+		})
+	}
+}
+
+// countingFSM counts the queries that reach the leader over RPC.
+type countingFSM struct {
+	*Raft
+	queries atomic.Int32
+}
+
+func (c *countingFSM) Query(ctx context.Context, req *command.QueryRequest) (*command.QueryResponse, error) {
+	c.queries.Add(1)
+	return c.Raft.Query(ctx, req)
+}
+
+// Nothing but a refused read starts the catch-up on a leader without writes, so a namespace read must retry the refusal.
+func TestGetNamespaces_WaitsUntilTheLeaderCaughtUp(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		forwarded     bool
+		catchUpLocked bool
+		timeout       time.Duration
+		wantErr       error
+	}{
+		{name: "leader catches up", timeout: 10 * time.Second},
+		{name: "leader holds a forwarded read", forwarded: true, timeout: 10 * time.Second},
+		{name: "leader does not catch up in time", catchUpLocked: true, timeout: 200 * time.Millisecond, wantErr: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newBarrierTestStore(t)
+			st := srv.store
+			_, _, err := srv.AddNamespace(context.Background(), command.Namespace{Name: "acme", HomeNodes: []string{"Node-1"}})
+			require.NoError(t, err)
+
+			reader, leader := srv, &countingFSM{Raft: srv}
+			if tc.forwarded {
+				port := utils.MustGetFreeTCPPort()
+				server := rpc.NewServer(st, leader, fmt.Sprintf("127.0.0.1:%d", port), 1<<20, false, nil, st.log)
+				require.NoError(t, server.Open())
+				t.Cleanup(server.Close)
+				m := NewMockStore(t, "node-1", 0)
+				heartbeatFromLeader(t, m.store)
+				cl := rpc.NewClient(resolver.NewRpc(false, port), 1<<20, false, m.logger)
+				t.Cleanup(cl.Close)
+				reader = NewRaft(mocks.NewMockNodeSelector(), m.store, cl)
+			}
+			st.fsmCaughtUpTerm.Store(0)
+			if tc.catchUpLocked {
+				st.fsmCatchUpMu.Lock()
+				defer st.fsmCatchUpMu.Unlock()
+			}
+			// Without a deadline, the read takes the test store's 50 ms bound, which the retries can outlast.
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+
+			got, err := reader.GetNamespaces(ctx, "acme")
+			require.ErrorIs(t, err, tc.wantErr)
+			if tc.wantErr != nil {
+				require.ErrorContains(t, err, types.ErrFSMNotCaughtUp.Error())
+				return
+			}
+			require.Len(t, got, 1)
+			if tc.forwarded {
+				require.Equal(t, int32(1), leader.queries.Load(), "the RPC client retried a refusal the leader should have waited out")
+			}
 		})
 	}
 }

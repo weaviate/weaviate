@@ -506,6 +506,8 @@ func (s *SchemaManager) PreApplyFilter(req *command.ApplyRequest) error {
 		return s.checkClassAgainstHomeNodes(req)
 	case command.ApplyRequest_TYPE_UPDATE_NAMESPACE:
 		return s.checkHomeNodesAgainstClassFactors(req)
+	case command.ApplyRequest_TYPE_REPLICATION_REPLICATE, command.ApplyRequest_TYPE_ADD_REPLICA_TO_SHARD:
+		return s.checkReplicaTargetIsHomeNode(req)
 	default:
 		return nil
 	}
@@ -653,6 +655,38 @@ func checkShardsOnHomeNodes(ns command.Namespace, state *sharding.State) error {
 				return errHomeNodesNotApplied
 			}
 		}
+	}
+	return nil
+}
+
+// checkReplicaTargetIsHomeNode refuses a copy, move or empty replica add of a
+// namespaced shard whose target is not a HomeNodes entry. A SELF_RECOVERY
+// passes, because its target already is one of the shard's replicas.
+func (s *SchemaManager) checkReplicaTargetIsHomeNode(req *command.ApplyRequest) error {
+	var class, target string
+	if req.Type == command.ApplyRequest_TYPE_ADD_REPLICA_TO_SHARD {
+		sub := command.AddReplicaToShard{}
+		if err := json.Unmarshal(req.SubCommand, &sub); err != nil {
+			return fmt.Errorf("%w: %w", ErrBadRequest, err)
+		}
+		class, target = req.Class, sub.TargetNode
+	} else {
+		sub := command.ReplicationReplicateShardRequest{}
+		if err := json.Unmarshal(req.SubCommand, &sub); err != nil {
+			return fmt.Errorf("%w: %w", ErrBadRequest, err)
+		}
+		if sub.TransferType == command.SELF_RECOVERY.String() {
+			return nil
+		}
+		class, target = sub.SourceCollection, sub.TargetNode
+	}
+	if namespacing.NamespaceFromQualified(class) == "" {
+		return nil
+	}
+	// A namespace that does not exist has no HomeNodes, so it refuses every target.
+	ns, _ := s.classNamespace(class)
+	if err := ns.CheckReplicaNode(target); err != nil {
+		return fmt.Errorf("%w: replica of %q: %w", ErrBadRequest, class, err)
 	}
 	return nil
 }

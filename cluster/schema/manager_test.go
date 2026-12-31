@@ -1711,6 +1711,38 @@ func TestPreApplyFilter_ClassFactorAgainstHomeNodes(t *testing.T) {
 	}
 }
 
+// TestPreApplyFilter_ReplicaTargetIsHomeNode pins that the leader refuses a move
+// onto a node outside the home nodes n1 and n2, and admits a self-recovery there.
+func TestPreApplyFilter_ReplicaTargetIsHomeNode(t *testing.T) {
+	tests := []struct {
+		name     string
+		transfer cmd.ShardReplicationTransferType
+		wantErr  bool
+	}{
+		{name: "a move onto another node is refused", transfer: cmd.MOVE, wantErr: true},
+		{name: "a self-recovery on another node is admitted", transfer: cmd.SELF_RECOVERY},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sm := newManagerWithNamespacedClass(t, 1, []string{"n1", "n2"}, nil)
+			raw, err := json.Marshal(cmd.ReplicationReplicateShardRequest{
+				SourceNode: "n1", SourceCollection: "alpha:Foo", SourceShard: "s1", TargetNode: "n3",
+				TransferType: tt.transfer.String(),
+			})
+			require.NoError(t, err)
+
+			// A replicate command carries no Class, as Raft.ReplicationReplicateReplica sends it.
+			err = sm.PreApplyFilter(&cmd.ApplyRequest{Type: cmd.ApplyRequest_TYPE_REPLICATION_REPLICATE, SubCommand: raw})
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrBadRequest)
+			assert.ErrorContains(t, err, `node "n3" is not a home node of the namespace`)
+		})
+	}
+}
+
 // TestSchemaManager_PreApplyFilterDeleteTenants pins that the leader never
 // commits a tenant delete naming no tenant: older nodes apply one as a delete
 // of every tenant.

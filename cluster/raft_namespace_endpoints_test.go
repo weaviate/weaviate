@@ -66,7 +66,7 @@ func startSingleNodeRaft(t *testing.T, m MockStore, storageNodes ...string) (*Ra
 // nsStateOf reads a namespace's state, failing the test if it is absent.
 func nsStateOf(t *testing.T, srv *Raft, name string) cmd.NamespaceState {
 	t.Helper()
-	got, err := srv.GetNamespaces(name)
+	got, err := srv.GetNamespaces(context.Background(), name)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	return got[0].State
@@ -90,7 +90,7 @@ func TestRaftNamespaceEndpoints(t *testing.T) {
 		seed(t, "add-target")
 		assert.Equal(t, before+1, srv.NamespaceCount())
 
-		got, err := srv.GetNamespaces("add-target")
+		got, err := srv.GetNamespaces(ctx, "add-target")
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		assert.Equal(t, "add-target", got[0].Name)
@@ -118,7 +118,7 @@ func TestRaftNamespaceEndpoints(t *testing.T) {
 
 	t.Run("GetNamespaces returns only the requested names", func(t *testing.T) {
 		seed(t, "get-target")
-		got, err := srv.GetNamespaces("get-target", "never-existed")
+		got, err := srv.GetNamespaces(ctx, "get-target", "never-existed")
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		assert.Equal(t, "get-target", got[0].Name)
@@ -127,7 +127,7 @@ func TestRaftNamespaceEndpoints(t *testing.T) {
 	t.Run("GetNamespaces with no args returns all seeded namespaces", func(t *testing.T) {
 		seed(t, "list-a")
 		seed(t, "list-b")
-		all, err := srv.GetNamespaces()
+		all, err := srv.GetNamespaces(ctx)
 		require.NoError(t, err)
 		names := make([]string, 0, len(all))
 		for _, ns := range all {
@@ -171,7 +171,7 @@ func TestRaftNamespaceEndpoints(t *testing.T) {
 	t.Run("stateChangeIndex reports the current index on every call", func(t *testing.T) {
 		seed(t, "cas-read")
 
-		atCreate, err := srv.stateChangeIndex("cas-read")
+		atCreate, err := srv.stateChangeIndex(ctx, "cas-read")
 		require.NoError(t, err)
 		assert.NotZero(t, atCreate, "a zero index would propose unconditionally")
 
@@ -179,13 +179,13 @@ func TestRaftNamespaceEndpoints(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, srv.WaitForUpdate(ctx, version))
 
-		atSuspend, err := srv.stateChangeIndex("cas-read")
+		atSuspend, err := srv.stateChangeIndex(ctx, "cas-read")
 		require.NoError(t, err)
 		assert.Greater(t, atSuspend, atCreate, "the read must reflect the flip, not the earlier value")
 	})
 
 	t.Run("stateChangeIndex on missing returns ErrNotFound", func(t *testing.T) {
-		_, err := srv.stateChangeIndex("never-existed")
+		_, err := srv.stateChangeIndex(ctx, "never-existed")
 		require.Error(t, err)
 		assert.ErrorIs(t, err, usecasesNamespaces.ErrNotFound)
 	})
@@ -194,7 +194,7 @@ func TestRaftNamespaceEndpoints(t *testing.T) {
 	// the FSM to reach the precondition.
 	t.Run("a stale expected index is refused end to end", func(t *testing.T) {
 		seed(t, "cas-stale")
-		atCreate, err := srv.stateChangeIndex("cas-stale")
+		atCreate, err := srv.stateChangeIndex(ctx, "cas-stale")
 		require.NoError(t, err)
 
 		version, err := srv.ChangeNamespaceStateIfUnchanged(ctx, "cas-stale", cmd.NamespaceStateSuspended)
@@ -207,7 +207,7 @@ func TestRaftNamespaceEndpoints(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, usecasesNamespaces.ErrStateChangedConcurrently)
 
-		got, err := srv.GetNamespaces("cas-stale")
+		got, err := srv.GetNamespaces(ctx, "cas-stale")
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		assert.Equal(t, cmd.NamespaceStateSuspended, got[0].State, "the refused flip must not apply")
@@ -279,7 +279,7 @@ func TestRaftNamespaceEndpoints_HomeNode(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.NoError(t, srv.WaitForUpdate(ctx, version))
-			got, err := srv.GetNamespaces("bounded")
+			got, err := srv.GetNamespaces(ctx, "bounded")
 			require.NoError(t, err)
 			require.Len(t, got, 1)
 			assert.Equal(t, created.HomeNodes, got[0].HomeNodes)
@@ -337,7 +337,7 @@ func TestRaftNamespaceEndpoints_Update(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, srv.WaitForUpdate(ctx, v))
 			}
-			got, err := srv.GetNamespaces("customer1")
+			got, err := srv.GetNamespaces(ctx, "customer1")
 			require.NoError(t, err)
 			require.Len(t, got, 1)
 			assert.Equal(t, tc.wantStored, got[0].HomeNodes)

@@ -51,7 +51,8 @@ func atOrPast(got, want api.ShardReplicationState) bool {
 }
 
 // newNamespaceOnNodes creates a namespace homed on homeNodes and a namespaced
-// user in it, and returns the namespace and the user's key.
+// user in it, and returns the namespace and the user's key. A shard can land on
+// any home node, so a movement test adds its target once the shard exists.
 func newNamespaceOnNodes(t *testing.T, homeNodes ...string) (ns, userKey string) {
 	t.Helper()
 
@@ -362,6 +363,7 @@ func TestNamespaces_SuspendKeepsCopyInFlight(t *testing.T) {
 	)
 	ns, userKey := newNamespaceOnNodes(t, sourceNode)
 	qualified, shardName := newSingleShardClass(t, ns, class, userKey)
+	helper.UpdateNamespace(t, ns, []string{sourceNode, targetNode}, adminKey)
 	seedObjects(t, class, userKey, objectCount)
 	live := map[string]presentShard{
 		sourceNode: newPresentShard(t, sourceNode),
@@ -390,6 +392,7 @@ func TestNamespaces_SuspendKeepsIntegratingMove(t *testing.T) {
 	)
 	ns, userKey := newNamespaceOnNodes(t, sourceNode)
 	qualified, shardName := newSingleShardClass(t, ns, class, userKey)
+	helper.UpdateNamespace(t, ns, []string{sourceNode, targetNode}, adminKey)
 	seeded := seedObjects(t, class, userKey, 1000)
 	patched, deleted := seeded[0], seeded[1]
 	live := map[string]presentShard{
@@ -488,12 +491,13 @@ func TestNamespaces_SuspendReleasesEndedMovement(t *testing.T) {
 	ns, userKey := newNamespaceOnNodes(t, sourceNode)
 	forcedQualified, forcedShard := newSingleShardClass(t, ns, forcedClass, userKey)
 	cancelledQualified, cancelledShard := newSingleShardClass(t, ns, cancelledClass, userKey)
+	helper.UpdateNamespace(t, ns, []string{sourceNode, targetNode}, adminKey)
 	live := newPresentShard(t, sourceNode)
 
 	var cancelledOp strfmt.UUID
 	withNodeStopped(t, targetNode, nil, func(t *testing.T) {
-		// Registration checks only the shard's replica list, so it accepts a
-		// stopped target.
+		// Registration does not check that the target is running, so it accepts a
+		// stopped one.
 		forcedOp := startCopyMovement(t, forcedQualified, forcedShard, sourceNode, targetNode)
 		cancelledOp = startCopyMovement(t, cancelledQualified, cancelledShard, sourceNode, targetNode)
 		helper.SuspendNamespace(t, ns, adminKey)
@@ -551,6 +555,7 @@ func TestNamespaces_SuspendKeepsMovementTargetAcrossRestart(t *testing.T) {
 	)
 	ns, userKey := newNamespaceOnNodes(t, sourceNode)
 	qualified, shardName := newSingleShardClass(t, ns, class, userKey)
+	helper.UpdateNamespace(t, ns, []string{sourceNode, targetNode}, adminKey)
 	seedObjects(t, class, userKey, 1000)
 	live := map[string]presentShard{
 		sourceNode: newPresentShard(t, sourceNode),
@@ -648,6 +653,7 @@ func TestNamespaces_SuspendKeepsSelfRecovery(t *testing.T) {
 	)
 	ns, userKey := newNamespaceOnNodes(t, sourceNode)
 	qualified, shardName := newSingleShardClass(t, ns, class, userKey)
+	helper.UpdateNamespace(t, ns, []string{sourceNode, targetNode}, adminKey)
 	// A probe that finds no objects on any peer sends the recovery to the empty
 	// fallback, which registers no op.
 	seedObjects(t, class, userKey, 1000)
@@ -681,6 +687,7 @@ func TestNamespaces_SuspendedBootRecoversMissingShard(t *testing.T) {
 	)
 	ns, userKey := newNamespaceOnNodes(t, sourceNode)
 	qualified, shardName := newSingleShardClass(t, ns, class, userKey)
+	helper.UpdateNamespace(t, ns, []string{sourceNode, targetNode}, adminKey)
 	// A probe that finds no objects on any peer sends the recovery to the empty
 	// fallback, which registers no op.
 	seedObjects(t, class, userKey, 1000)
