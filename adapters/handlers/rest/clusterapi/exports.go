@@ -36,12 +36,13 @@ func (e *exports) Prepare() http.Handler {
 	return e.auth.handleFunc(e.prepareHandler())
 }
 
-// Commit handles POST /exports/commit?id={exportID} — starts the export.
+// Commit handles POST /exports/commit?id={exportID}&attemptId={attemptID} — starts the export.
 func (e *exports) Commit() http.Handler {
 	return e.auth.handleFunc(e.commitHandler())
 }
 
-// Abort handles POST /exports/abort?id={exportID} — releases the reservation.
+// Abort handles POST /exports/abort?id={exportID}&attemptId={attemptID} — stops
+// that attempt. Without attemptId it stops whichever attempt holds the slot.
 func (e *exports) Abort() http.Handler {
 	return e.auth.handleFunc(e.abortHandler())
 }
@@ -93,9 +94,9 @@ func (e *exports) prepareHandler() http.HandlerFunc {
 		if err := e.participant.Prepare(r.Context(), &req); err != nil {
 			status := http.StatusInternalServerError
 			switch {
-			case errors.Is(err, export.ErrExportAlreadyActive):
+			case errors.Is(err, export.ErrExportAlreadyActive), errors.Is(err, export.ErrExportAlreadyExists):
 				status = http.StatusConflict
-			case errors.Is(err, export.ErrExportValidation):
+			case errors.Is(err, export.ErrExportValidation), errors.Is(err, export.ErrExportDisabled):
 				status = http.StatusBadRequest
 			}
 			http.Error(w, fmt.Errorf("prepare export: %w", err).Error(), status)
@@ -116,7 +117,7 @@ func (e *exports) commitHandler() http.HandlerFunc {
 			return
 		}
 
-		if err := e.participant.Commit(r.Context(), exportID); err != nil {
+		if err := e.participant.Commit(r.Context(), exportID, r.URL.Query().Get("attemptId")); err != nil {
 			http.Error(w, fmt.Errorf("commit export: %w", err).Error(), http.StatusInternalServerError)
 			return
 		}
@@ -135,7 +136,7 @@ func (e *exports) abortHandler() http.HandlerFunc {
 			return
 		}
 
-		e.participant.Abort(exportID)
+		e.participant.Abort(exportID, r.URL.Query().Get("attemptId"))
 		w.WriteHeader(http.StatusOK)
 	}
 }

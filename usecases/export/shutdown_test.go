@@ -44,32 +44,34 @@ func TestParticipant_ShutdownWritesFailedNodeStatusViaPrepareCommit(t *testing.T
 		snapshotsRoot: t.TempDir(),
 	}
 
-	participant := NewParticipant(selector, &fakeBackendProvider{backend: backend}, logger,
+	participant := NewParticipant(selector, &fakeBackendProvider{backend: backend}, testExportConfig(), logger,
 		&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
 
 	req := &ExportRequest{
 		ID:       "test-export",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{"TestClass": {"shard0"}},
 		NodeName: "node1",
 	}
 
 	require.NoError(t, participant.Prepare(context.Background(), req))
-	require.NoError(t, participant.Commit(context.Background(), "test-export"))
+	require.NoError(t, participant.Commit(context.Background(), "test-export", ""))
 
 	// Wait for the scan phase to reach the backend write
 	backend.waitForParquetWrite(t)
+	require.NotNil(t, backend.getWritten("test-export", "node_node1_status.json"),
+		"the status file must exist before the first Parquet file")
 
 	// Simulate shutdown
 	participant.StartShutdown()
 
-	// Wait for the export goroutine to finish by polling for the status file
 	require.Eventually(t, func() bool {
-		return backend.getWritten("node_node1_status.json") != nil
-	}, 5*time.Second, 10*time.Millisecond, "expected node status to be written")
+		return !participant.IsRunning("test-export")
+	}, 5*time.Second, 10*time.Millisecond, "expected the export to finish")
 
-	written := backend.getWritten("node_node1_status.json")
+	written := backend.getWritten("test-export", "node_node1_status.json")
 	var nodeStatus NodeStatus
 	require.NoError(t, json.Unmarshal(written, &nodeStatus))
 	assert.Equal(t, export.Failed, nodeStatus.Status)
@@ -88,7 +90,7 @@ func TestParticipant_CancelDuringSnapshot(t *testing.T) {
 		{
 			name: "abort",
 			cancelFunc: func(t *testing.T, p *Participant, exportID string) {
-				p.Abort(exportID)
+				p.Abort(exportID, "")
 			},
 		},
 		{
@@ -97,13 +99,9 @@ func TestParticipant_CancelDuringSnapshot(t *testing.T) {
 				commitCtx, commitCancel := context.WithCancel(context.Background())
 				commitCancel()
 
-				err := p.Commit(commitCtx, exportID)
+				err := p.Commit(commitCtx, exportID, "")
 				require.Error(t, err)
 				assert.ErrorIs(t, err, context.Canceled)
-
-				// Abort to release the slot (Commit ctx cancel doesn't
-				// release it — the abort timer would, but we speed it up).
-				p.Abort(exportID)
 			},
 		},
 	}
@@ -118,13 +116,14 @@ func TestParticipant_CancelDuringSnapshot(t *testing.T) {
 			// long-running snapshot phase.
 			selector := newBlockingSelector()
 
-			participant := NewParticipant(selector, &fakeBackendProvider{backend: backend}, logger,
+			participant := NewParticipant(selector, &fakeBackendProvider{backend: backend}, testExportConfig(), logger,
 				&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
 
-			exportID := "test-cancel-snap-" + tc.name
+			exportID := "test-cancel-snap"
 			req := &ExportRequest{
 				ID:       exportID,
 				Backend:  "s3",
+				Bucket:   "test-bucket",
 				Classes:  []string{"TestClass"},
 				Shards:   map[string][]string{"TestClass": {"shard0"}},
 				NodeName: "node1",
@@ -147,12 +146,13 @@ func TestParticipant_CancelDuringSnapshot(t *testing.T) {
 			req2 := &ExportRequest{
 				ID:       exportID + "-followup",
 				Backend:  "s3",
+				Bucket:   "test-bucket",
 				Classes:  []string{"TestClass"},
 				Shards:   map[string][]string{"TestClass": {"shard0"}},
 				NodeName: "node1",
 			}
 			require.NoError(t, participant.Prepare(context.Background(), req2))
-			participant.Abort(req2.ID)
+			participant.Abort(req2.ID, "")
 		})
 	}
 }
@@ -336,7 +336,7 @@ func TestScheduler_TransferringNodeStaysTransferring(t *testing.T) {
 	}
 	data, err := json.Marshal(nodeStatus)
 	require.NoError(t, err)
-	_, err = backend.Write(context.Background(), "", "node_node1_status.json", "", "", newBytesReadCloser(data))
+	_, err = backend.Write(context.Background(), "test-export", "node_node1_status.json", "", "", newBytesReadCloser(data))
 	require.NoError(t, err)
 
 	resolver := &fakeNodeResolver{
@@ -400,7 +400,7 @@ func TestScheduler_DeadNodeShardProgress(t *testing.T) {
 	}
 	data, err := json.Marshal(nodeStatus)
 	require.NoError(t, err)
-	_, err = backend.Write(context.Background(), "", "node_node1_status.json", "", "", newBytesReadCloser(data))
+	_, err = backend.Write(context.Background(), "test-export", "node_node1_status.json", "", "", newBytesReadCloser(data))
 	require.NoError(t, err)
 
 	// node1 is no longer in the cluster
@@ -449,26 +449,26 @@ func TestParticipant_NodeStatusWrittenWithSuccess(t *testing.T) {
 	// fakeSelector with no shards returns no shards, so export succeeds immediately
 	selector := &fakeSelector{classList: []string{"TestClass"}}
 	backends := &fakeBackendProvider{backend: backend}
-	participant := NewParticipant(selector, backends, logger,
+	participant := NewParticipant(selector, backends, testExportConfig(), logger,
 		&fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
 
 	req := &ExportRequest{
 		ID:       "test-export",
 		Backend:  "s3",
+		Bucket:   "test-bucket",
 		Classes:  []string{"TestClass"},
 		Shards:   map[string][]string{"TestClass": nil},
 		NodeName: "node1",
 	}
 
 	require.NoError(t, participant.Prepare(context.Background(), req))
-	require.NoError(t, participant.Commit(context.Background(), "test-export"))
+	require.NoError(t, participant.Commit(context.Background(), "test-export", ""))
 
-	// Wait for the export goroutine to finish by polling for the status file
 	require.Eventually(t, func() bool {
-		return backend.getWritten("node_node1_status.json") != nil
-	}, 5*time.Second, 10*time.Millisecond, "expected node status to be written")
+		return !participant.IsRunning("test-export")
+	}, 5*time.Second, 10*time.Millisecond, "expected the export to finish")
 
-	written := backend.getWritten("node_node1_status.json")
+	written := backend.getWritten("test-export", "node_node1_status.json")
 	var nodeStatus NodeStatus
 	require.NoError(t, json.Unmarshal(written, &nodeStatus))
 	assert.Equal(t, export.Success, nodeStatus.Status)
@@ -487,7 +487,7 @@ func TestScheduler_CancelAndExportRace(t *testing.T) {
 
 			selector := &fakeSelector{classList: []string{"TestClass"}}
 			backends := &fakeBackendProvider{backend: backend}
-			participant := NewParticipant(selector, backends, logger,
+			participant := NewParticipant(selector, backends, testExportConfig(), logger,
 				&fakeExportClient{}, &fakeNodeResolver{nodes: map[string]string{"node1": "host1:8080"}}, "node1", testMetrics(), nil)
 
 			resolver := &fakeNodeResolver{
@@ -514,7 +514,18 @@ func TestScheduler_CancelAndExportRace(t *testing.T) {
 				localNode:    "node1",
 			}
 
-			// Write initial metadata so Cancel() can find it.
+			req := &ExportRequest{
+				ID:       "test-export",
+				Backend:  "s3",
+				Bucket:   "test-bucket",
+				Classes:  []string{"TestClass"},
+				Shards:   map[string][]string{"TestClass": nil},
+				NodeName: "node1",
+			}
+			require.NoError(t, participant.Prepare(context.Background(), req))
+
+			// Write initial metadata between Prepare and Commit, as startExport
+			// does, so Cancel() can find it.
 			initialMeta := &ExportMetadata{
 				ID:      "test-export",
 				Backend: "s3",
@@ -530,16 +541,7 @@ func TestScheduler_CancelAndExportRace(t *testing.T) {
 			_, err = backend.Write(context.Background(), "test-export", exportMetadataFile, "", "", newBytesReadCloser(metaData))
 			require.NoError(t, err)
 
-			// Start the export via Prepare/Commit
-			req := &ExportRequest{
-				ID:       "test-export",
-				Backend:  "s3",
-				Classes:  []string{"TestClass"},
-				Shards:   map[string][]string{"TestClass": nil},
-				NodeName: "node1",
-			}
-			require.NoError(t, participant.Prepare(context.Background(), req))
-			require.NoError(t, participant.Commit(context.Background(), "test-export"))
+			require.NoError(t, participant.Commit(context.Background(), "test-export", ""))
 
 			// Fire Cancel concurrently.
 			cancelErr := s.Cancel(context.Background(), nil, "s3", "test-export")
@@ -549,7 +551,7 @@ func TestScheduler_CancelAndExportRace(t *testing.T) {
 				return !participant.IsRunning("test-export")
 			}, 5*time.Second, 10*time.Millisecond)
 
-			written := backend.getWritten(exportMetadataFile)
+			written := backend.getWritten("test-export", exportMetadataFile)
 			require.NotNil(t, written, "expected metadata to be written")
 
 			var meta ExportMetadata
@@ -588,7 +590,7 @@ func TestScheduler_SkippedShardInStatusAssembly(t *testing.T) {
 	}
 	data, err := json.Marshal(nodeStatus)
 	require.NoError(t, err)
-	_, err = backend.Write(context.Background(), "", "node_node1_status.json", "", "", newBytesReadCloser(data))
+	_, err = backend.Write(context.Background(), "test-export", "node_node1_status.json", "", "", newBytesReadCloser(data))
 	require.NoError(t, err)
 
 	resolver := &fakeNodeResolver{

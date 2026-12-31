@@ -16,6 +16,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -181,6 +182,62 @@ func TestManagerCoordinatedBackup(t *testing.T) {
 		resp := bm.OnCanCommit(ctx, &req)
 		assert.Contains(t, resp.Err, "init")
 		assert.Equal(t, resp.Timeout, time.Duration(0))
+	})
+
+	t.Run("IDCannotBeUsed", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			method  Op
+			id      string
+			global  []byte // stored global descriptor
+			wantErr string
+		}{
+			{name: "create with an id that leads out of its folder", method: OpCreate, id: "/../planted/op", wantErr: "invalid backup id"},
+			{name: "restore with an id that leads out of its folder", method: OpRestore, id: "/../planted/op", wantErr: "invalid backup id"},
+			{name: "finished backup", method: OpCreate, id: backupID, global: marshalMeta(backup.BackupDescriptor{Status: backup.Success}), wantErr: "already exists"},
+			{name: "cancelled backup", method: OpCreate, id: backupID, global: marshalMeta(backup.BackupDescriptor{Status: backup.Cancelled}), wantErr: "already exists"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				sourcer := &fakeSourcer{}
+				sourcer.On("Backupable", ctx, req.Classes).Return(nil)
+				backend := modulecapabilities.NewMockBackupBackend(t)
+				backend.EXPECT().HomeDir(tc.id, "other-bucket", "other/path").Return(path).Maybe()
+				backend.EXPECT().GetObject(any, tc.id, GlobalBackupFile, "other-bucket", "other/path").Return(tc.global, nil).Maybe()
+				m := createManager(sourcer, nil, backend, nil)
+
+				req := req
+				req.Method, req.ID = tc.method, tc.id
+				req.Bucket, req.Path = "other-bucket", "other/path"
+				resp := m.OnCanCommit(ctx, &req)
+				require.Contains(t, resp.Err, tc.wantErr)
+				assert.Equal(t, CanCommitErrCannotCommit, resp.ErrKind)
+				assert.Zero(t, resp.Timeout)
+				assert.Empty(t, m.backupper.lastOp.get().ID, "a refused request must not book the slot")
+			})
+		}
+	})
+
+	t.Run("BackupFinishesDuringCanCommit", func(t *testing.T) {
+		sourcer := &fakeSourcer{}
+		sourcer.On("Backupable", ctx, req.Classes).Return(nil)
+		backend := &fakeBackend{}
+		var m *Handler
+		backend.On("HomeDir", any, any, any).Return(path)
+		backend.On("GetObject", any, backupID, BackupFile).Return(nil, errNotFound)
+		backend.On("GetObject", any, backupID, GlobalBackupFile).Return(nil, errNotFound).Once()
+		backend.On("Initialize", ctx, nodeHome).Return(nil)
+		backend.On("GetObject", any, backupID, GlobalBackupFile).Run(func(args mock.Arguments) {
+			assert.Equal(t, backupID, m.backupper.lastOp.get().ID, "the last check must run with the slot booked")
+			_, bounded := args.Get(0).(context.Context).Deadline()
+			assert.True(t, bounded, "a read that never answers must not hold the slot")
+		}).Return(marshalMeta(backup.BackupDescriptor{Status: backup.Success}), nil)
+		m = createManager(sourcer, nil, backend, nil)
+
+		resp := m.OnCanCommit(ctx, &req)
+		require.Contains(t, resp.Err, "already exists")
+		assert.Zero(t, resp.Timeout)
+		assert.Empty(t, m.backupper.lastOp.get().ID, "a refused request must free the slot")
 	})
 
 	t.Run("AnotherBackupIsInProgress", func(t *testing.T) {
@@ -605,6 +662,12 @@ func createManager(sourcer Sourcer, schema schemaManger, backend modulecapabilit
 // built with, so a test can assert on the selection that reached them.
 func createManagerWithSnapshotters(sourcer Sourcer, schema schemaManger, backend modulecapabilities.BackupBackend, backendErr error) (*Handler, *fakeRbacBackupWrapper, *fakeDynUserBackupWrapper) {
 	backends := &fakeBackupBackendProvider{backend, backendErr}
+	if fb, ok := backend.(*fakeBackend); ok {
+		// Unless the test stored one, no backup exists under the id yet.
+		isBackupID := mock.MatchedBy(func(id string) bool { return !strings.Contains(id, "/") })
+		fb.On("GetObject", mock.Anything, isBackupID, GlobalBackupFile).Return(nil, errNotFound).Maybe()
+		fb.On("GetObject", mock.Anything, isBackupID, BackupFile).Return(nil, errNotFound).Maybe()
+	}
 	if sourcer == nil {
 		sourcer = &fakeSourcer{}
 	}

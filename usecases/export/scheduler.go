@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/go-openapi/strfmt"
+	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/entities/backup"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -145,7 +146,7 @@ func (s *Scheduler) Export(ctx context.Context, principal *models.Principal, id,
 		return nil, fmt.Errorf("%w: backend is required", ErrExportValidation)
 	}
 
-	bucket, path, err := s.validateStorageConfig(backend)
+	bucket, path, err := validateStorageConfig(s.exportConfig, backend)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +197,7 @@ func (s *Scheduler) Export(ctx context.Context, principal *models.Principal, id,
 		return nil, fmt.Errorf("%w: initialize backend: %w", ErrExportValidation, err)
 	}
 
-	if err := s.checkIfExportExists(ctx, backendStore, id, bucket, path); err != nil {
+	if err := checkIfExportExists(ctx, backendStore, id, bucket, path, s.localNode); err != nil {
 		return nil, err
 	}
 
@@ -240,7 +241,7 @@ func (s *Scheduler) Status(ctx context.Context, principal *models.Principal, bac
 	if err := validateExportID(id); err != nil {
 		return nil, err
 	}
-	bucket, path, err := s.validateStorageConfig(backend)
+	bucket, path, err := validateStorageConfig(s.exportConfig, backend)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +255,7 @@ func (s *Scheduler) Status(ctx context.Context, principal *models.Principal, bac
 	}
 
 	// Metadata is always written before the export starts.
-	meta, err := s.getExportMetadata(ctx, backendStore, id, bucket, path)
+	meta, err := getExportMetadata(ctx, backendStore, id, bucket, path)
 	if err != nil {
 		if errors.As(err, &backup.ErrNotFound{}) {
 			return nil, ErrExportNotFound
@@ -323,7 +324,7 @@ func (s *Scheduler) Cancel(ctx context.Context, principal *models.Principal, bac
 	if err := validateExportID(id); err != nil {
 		return err
 	}
-	bucket, path, err := s.validateStorageConfig(backend)
+	bucket, path, err := validateStorageConfig(s.exportConfig, backend)
 	if err != nil {
 		return err
 	}
@@ -337,7 +338,7 @@ func (s *Scheduler) Cancel(ctx context.Context, principal *models.Principal, bac
 	}
 
 	// Metadata is always written before the export starts.
-	meta, err := s.getExportMetadata(ctx, backendStore, id, bucket, path)
+	meta, err := getExportMetadata(ctx, backendStore, id, bucket, path)
 	if err != nil {
 		if errors.As(err, &backup.ErrNotFound{}) {
 			return ErrExportNotFound
@@ -375,7 +376,8 @@ func (s *Scheduler) Cancel(ctx context.Context, principal *models.Principal, bac
 		}
 	}
 
-	// Build node info from metadata for abort.
+	// Build node info from metadata for abort. The requests have no AttemptID,
+	// so the abort stops whichever attempt runs the export.
 	nodes := make([]exportNodeInfo, 0, len(meta.NodeAssignments))
 	for nodeName := range meta.NodeAssignments {
 		ni := exportNodeInfo{
@@ -640,6 +642,7 @@ func (s *Scheduler) startExport(ctx context.Context, backend modulecapabilities.
 		allNodeNames = append(allNodeNames, node)
 	}
 
+	attemptID := uuid.NewString()
 	nodes := make([]exportNodeInfo, 0, len(nodeAssignments))
 	for node, classShards := range nodeAssignments {
 		var siblings []string
@@ -658,6 +661,7 @@ func (s *Scheduler) startExport(ctx context.Context, backend modulecapabilities.
 				Path:            path,
 				NodeName:        node,
 				SiblingNodes:    siblings,
+				AttemptID:       attemptID,
 				StartedAt:       time.Time(status.StartedAt),
 				NodeAssignments: nodeAssignments,
 			},
@@ -754,9 +758,9 @@ func (s *Scheduler) prepareNode(ctx context.Context, ni exportNodeInfo) error {
 
 func (s *Scheduler) commitNode(ctx context.Context, ni exportNodeInfo, exportID string) error {
 	if ni.host == "" {
-		return s.participant.Commit(ctx, exportID)
+		return s.participant.Commit(ctx, exportID, ni.req.AttemptID)
 	}
-	return s.client.Commit(ctx, ni.host, exportID)
+	return s.client.Commit(ctx, ni.host, exportID, ni.req.AttemptID)
 }
 
 // abortAll sends best-effort abort requests to every node in the list.
@@ -767,7 +771,7 @@ func (s *Scheduler) abortAll(exportID string, nodes []exportNodeInfo) error {
 	var remoteNodes []exportNodeInfo
 	for _, ni := range nodes {
 		if ni.req.NodeName == s.localNode {
-			s.participant.Abort(exportID)
+			s.participant.Abort(exportID, ni.req.AttemptID)
 			continue
 		}
 		remoteNodes = append(remoteNodes, ni)
@@ -793,7 +797,7 @@ func abortRemoteNodes(client ExportClient, logger logrus.FieldLogger, exportID s
 		}
 		var nodeErr error
 		for attempt := range maxRetries {
-			attemptErr := client.Abort(ctx, ni.host, exportID)
+			attemptErr := client.Abort(ctx, ni.host, exportID, ni.req.AttemptID)
 			if attemptErr == nil {
 				nodeErr = nil
 				break
@@ -864,10 +868,14 @@ func writeExportMetadata(
 	return fmt.Errorf("write metadata after %d attempts: %w", maxRetries, err)
 }
 
+// nodeStatusKey names a node's status file within the export's folder.
+func nodeStatusKey(nodeName string) string {
+	return fmt.Sprintf("node_%s_status.json", nodeName)
+}
+
 // readNodeStatus reads and unmarshals a node's status file from the storage backend.
 func readNodeStatus(ctx context.Context, backend modulecapabilities.BackupBackend, exportID, bucket, path, nodeName string) (*NodeStatus, error) {
-	key := fmt.Sprintf("node_%s_status.json", nodeName)
-	data, err := backend.GetObject(ctx, exportID, key, bucket, path)
+	data, err := backend.GetObject(ctx, exportID, nodeStatusKey(nodeName), bucket, path)
 	if err != nil {
 		return nil, fmt.Errorf("get node status: %w", err)
 	}
@@ -880,30 +888,29 @@ func readNodeStatus(ctx context.Context, backend modulecapabilities.BackupBacken
 	return &status, nil
 }
 
-// checkIfExportExists checks if an export already exists in the backend by
-// looking for the metadata file. If it exists the export folder is considered
-// occupied regardless of its status.
-//
-// This is intentional: export IDs are not reusable even after cancellation or
-// failure. Each export attempt must use a unique ID. Allowing reuse would risk
-// mixing artifacts from different runs in the same backend directory and make
-// it ambiguous which metadata files belong to which attempt.
-func (s *Scheduler) checkIfExportExists(ctx context.Context, backend modulecapabilities.BackupBackend, exportID, bucket, path string) error {
+// checkIfExportExists refuses an export ID whose folder in the backend already
+// holds the metadata file or nodeName's status file, whatever their content. On a
+// filesystem that the nodes do not share, only the export's coordinator has the
+// metadata file. An ID stays used after a cancellation or a failure too, since a
+// second run would mix its files with those of the first.
+func checkIfExportExists(ctx context.Context, backend modulecapabilities.BackupBackend, exportID, bucket, path, nodeName string) error {
 	home := backend.HomeDir(exportID, bucket, path)
 
-	_, err := s.getExportMetadata(ctx, backend, exportID, bucket, path)
-	if err == nil {
-		return fmt.Errorf("%w: export %q already exists at %q", ErrExportAlreadyExists, exportID, home)
-	}
-	if !errors.As(err, &backup.ErrNotFound{}) {
-		return fmt.Errorf("check existing export: %w", err)
+	for _, key := range []string{exportMetadataFile, nodeStatusKey(nodeName)} {
+		_, err := backend.GetObject(ctx, exportID, key, bucket, path)
+		if err == nil {
+			return fmt.Errorf("%w: export %q already exists at %q", ErrExportAlreadyExists, exportID, home)
+		}
+		if !errors.As(err, &backup.ErrNotFound{}) {
+			return fmt.Errorf("check existing export: read %s: %w", key, err)
+		}
 	}
 
 	return nil
 }
 
 // getExportMetadata retrieves export metadata from the backend
-func (s *Scheduler) getExportMetadata(ctx context.Context, backend modulecapabilities.BackupBackend, exportID, bucket, path string) (*ExportMetadata, error) {
+func getExportMetadata(ctx context.Context, backend modulecapabilities.BackupBackend, exportID, bucket, path string) (*ExportMetadata, error) {
 	data, err := backend.GetObject(ctx, exportID, exportMetadataFile, bucket, path)
 	if err != nil {
 		return nil, fmt.Errorf("get metadata: %w", err)
@@ -938,14 +945,12 @@ func requiresBucket(backend string) bool {
 	}
 }
 
-// validateStorageConfig returns the configured bucket and path. It is shared
-// by Export, Status and Cancel because all three need to address the same
-// storage location. The bucket is required for bucket-backed backends.
-// The path defaults to empty if not configured; each backend module provides
-// a dedicated export client that does not fall back to the backup path.
-func (s *Scheduler) validateStorageConfig(backend string) (bucket, path string, err error) {
-	bucket = s.exportConfig.DefaultBucket.Get()
-	path = s.exportConfig.DefaultPath.Get()
+// validateStorageConfig returns the configured bucket and path, and refuses a
+// bucket-backed backend without a configured bucket. The path may be empty,
+// because the export clients do not fall back to the backup path.
+func validateStorageConfig(cfg config.Export, backend string) (bucket, path string, err error) {
+	bucket = cfg.DefaultBucket.Get()
+	path = cfg.DefaultPath.Get()
 	if bucket == "" && requiresBucket(backend) {
 		return "", "", fmt.Errorf("%w: EXPORT_DEFAULT_BUCKET is required for backend %q", ErrExportValidation, backend)
 	}

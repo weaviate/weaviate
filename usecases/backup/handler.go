@@ -324,6 +324,14 @@ func originalNodeName(local string, mapping map[string]string) string {
 func (m *Handler) OnCanCommit(ctx context.Context, req *Request) *CanCommitResponse {
 	ret := &CanCommitResponse{Method: req.Method, ID: req.ID}
 
+	// The id becomes part of file paths. The scheduler checks it only for a create,
+	// and a request sent straight to the cluster API has not passed the scheduler.
+	if err := validateID(req.ID); err != nil {
+		ret.Err = err.Error()
+		ret.ErrKind = CanCommitErrCannotCommit
+		return ret
+	}
+
 	nodeName := m.node
 	// A restore must read/store backup information under the node's backup-time name.
 	if req.Method == OpRestore {
@@ -343,12 +351,17 @@ func (m *Handler) OnCanCommit(ctx context.Context, req *Request) *CanCommitRespo
 			ret.ErrKind = classifyCanCommitErr(err)
 			return ret
 		}
+		if err := m.backupper.checkIDUnused(ctx, store, req); err != nil {
+			ret.Err = err.Error()
+			ret.ErrKind = CanCommitErrCannotCommit
+			return ret
+		}
 		if err = store.Initialize(ctx, req.Bucket, req.Path); err != nil {
 			ret.Err = fmt.Sprintf("init uploader: %v", err)
 			ret.ErrKind = CanCommitErrCannotCommit
 			return ret
 		}
-		res, err := m.backupper.backup(store, req)
+		res, err := m.backupper.backup(ctx, store, req)
 		if err != nil {
 			ret.Err = err.Error()
 			ret.ErrKind = classifyCanCommitErr(err)

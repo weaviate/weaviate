@@ -854,7 +854,7 @@ func MakeAppState(ctx, serverShutdownCtx context.Context, options *swag.CommandL
 	exportClient := clients.NewClusterExports(appState.ClusterHttpClient)
 	appState.ExportMetrics = exportusecase.NewExportMetrics(prometheus.DefaultRegisterer)
 	appState.ExportParticipant = exportusecase.NewParticipant(
-		appState.DB, appState.Modules, appState.Logger,
+		appState.DB, appState.Modules, appState.ServerConfig.Config.Export, appState.Logger,
 		exportClient, appState.Cluster, appState.Cluster.LocalName(),
 		appState.ExportMetrics,
 		appState.ServerConfig.Config.ExportParallelism,

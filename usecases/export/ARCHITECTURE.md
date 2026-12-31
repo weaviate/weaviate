@@ -57,10 +57,19 @@ initial response.
 **Phase 1 -- Prepare.** The coordinator validates the request, resolves
 classes, and determines shard ownership (one replica per shard, least-loaded
 strategy). It then sends Prepare to all nodes concurrently. Each participant
-reserves an export slot (one active export at a time via CAS), starts
-snapshotting all assigned shards in a background goroutine, and arms a 30 s
-auto-abort timer. Prepare returns immediately; the snapshot may still be in
-flight.
+checks the export ID, bucket and path again in `validateRequest`, against its own
+configuration. All nodes therefore need the same `EXPORT_ENABLED`,
+`EXPORT_DEFAULT_BUCKET` and `EXPORT_DEFAULT_PATH`. The caller's permissions are
+not checked again, because the request names no user.
+
+The participant then reserves an export slot (one active export at a time via
+CAS) and arms a 2 min auto-abort timer. Holding the slot, it checks that the
+backend has neither `export_metadata.json` nor this node's own status file for
+this ID. The status file matters when each node exports to its own disk, where
+only the coordinator has the metadata file. Only then does the participant
+restart the timer and start snapshotting all assigned shards in a background
+goroutine. Prepare does not wait for the snapshot, which may still be in flight
+when it returns.
 
 **Phase 2 -- Commit.** Sent to all nodes concurrently. Each participant waits
 for its snapshot goroutine (`<-pending.done`), initializes the backend (e.g.
@@ -71,8 +80,14 @@ committed; scanning continues in background goroutines.
 **Abort.** Any failure during Prepare or Commit triggers `abortAll()`: a
 best-effort sweep using a fresh 15 s context. User-initiated cancel
 (`DELETE /v1/export/{id}`) follows the same path and writes `CANCELED`
-metadata. The 30 s auto-abort timer prevents leaked reservations if the
+metadata. The 2 min auto-abort timer prevents leaked reservations if the
 coordinator crashes between phases.
+
+**Attempt ID.** The coordinator generates an ID for each create and sends it
+with Prepare, Commit and Abort. A participant ignores an abort and refuses a
+commit from another attempt than the one holding its slot. A create that is
+refused because its export ID is already active therefore cannot abort the
+running export. A user's cancel sends no attempt ID, which matches any attempt.
 
 ## Snapshots
 
@@ -125,7 +140,7 @@ file-level Parquet metadata, not as row columns.
 ```
 {homeDir}/
   export_metadata.json                              # source of truth
-  node_{nodeName}_status.json                       # per node, written every 10 s
+  node_{nodeName}_status.json                       # per node, before any Parquet file, then every 10 s
   {className}_{shardName}_{fileIndex:04d}.parquet
 ```
 
@@ -154,7 +169,7 @@ produces the same result.
 | Primitive | Purpose |
 |-----------|---------|
 | `mu` (Mutex) | Guards prepared state, abort timer, cancel func, pending snapshot, active slot |
-| `activeExport` | One-export-at-a-time slot (CAS in Prepare, cleared in `clearAndRelease`) |
+| `activeExport`, `activeAttempt` | One-export-at-a-time slot (CAS in Prepare, cleared in `clearAndRelease`) |
 | `pending.done` (channel) | Snapshot goroutine → Commit handoff |
 | `exportWg` (WaitGroup) | Graceful shutdown waits for in-flight exports |
 | `ShardProgress.objectsWritten` (atomic) | Lock-free progress counter between scan workers and status writer |

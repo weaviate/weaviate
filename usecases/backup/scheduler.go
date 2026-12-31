@@ -1049,7 +1049,7 @@ func (s *Scheduler) validateBackupRequest(ctx context.Context, store coordStore,
 		}
 	}
 
-	if err = s.checkIfBackupExists(ctx, store, req); err != nil {
+	if err = checkIfBackupExists(ctx, store); err != nil {
 		return selections, err
 	}
 
@@ -1237,16 +1237,16 @@ func resolveRoleSelectors(includeRoles, allRoles []string) ([]string, error) {
 	return roles, nil
 }
 
-func (s *Scheduler) checkIfBackupExists(ctx context.Context, store coordStore, req *BackupRequest) error {
-	destPath := store.HomeDir(req.Bucket, req.Path)
-	// there is no backup with given id on the backend, regardless of its state (valid or corrupted)
-	meta, err := store.Meta(ctx, GlobalBackupFile, req.Bucket, req.Path)
-	if err == nil && meta.Status != backup.Cancelled {
-		return fmt.Errorf("backup %q already exists at %q", req.ID, destPath)
+// checkIfBackupExists refuses a backup id already used at the store's location,
+// whatever state that backup is in.
+func checkIfBackupExists(ctx context.Context, store coordStore) error {
+	destPath := store.HomeDir(store.bucket, store.path)
+	_, err := store.Meta(ctx, GlobalBackupFile, store.bucket, store.path)
+	if err == nil {
+		return fmt.Errorf("backup %q already exists at %q", store.backupId, destPath)
 	}
-
 	if !errors.As(err, &backup.ErrNotFound{}) {
-		return fmt.Errorf("check if backup %q exists at %q: %w", req.ID, destPath, err)
+		return fmt.Errorf("check if backup %q exists at %q: %w", store.backupId, destPath, err)
 	}
 	return nil
 }

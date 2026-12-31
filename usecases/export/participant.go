@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
@@ -49,10 +50,10 @@ const (
 // It exports its assigned shards directly to S3 and writes status files.
 //
 // The two-phase commit protocol works as follows:
-//  1. Prepare: reserves the export slot (atomic CAS) and starts snapshotting
-//     all shards in the background. This anchors the point-in-time to the
-//     Prepare phase. A background timer auto-aborts after reservationTimeout
-//     if Commit is not called.
+//  1. Prepare: reserves the export slot (atomic CAS), checks that the export ID
+//     is unused and starts snapshotting all shards in the background. This
+//     anchors the point-in-time to the Prepare phase. A background timer
+//     auto-aborts after reservationTimeout if Commit is not called.
 //  2. Commit: waits for the snapshot goroutine to finish, then starts the
 //     scan phase that reads the snapshots and uploads parquet files.
 //  3. Abort: releases the reservation immediately, canceling any in-flight
@@ -62,6 +63,7 @@ type Participant struct {
 	shutdownCancel       context.CancelFunc
 	selector             Selector
 	backends             BackendProvider
+	exportConfig         config.Export
 	logger               logrus.FieldLogger
 	statusFlushInterval  time.Duration // 0 uses defaultStatusFlushInterval
 	siblingCheckInterval time.Duration // 0 uses defaultSiblingCheckInterval
@@ -90,6 +92,8 @@ type Participant struct {
 	pending      *pendingSnapshot // set during Prepare, consumed by Commit
 	// this stays set from the moment Prepare() reserves the slot until Commit() or Abort() releases it. Used for IsRunning() checks.
 	activeExport string
+	// activeAttempt is the AttemptID of the request that set activeExport.
+	activeAttempt string
 }
 
 // NewParticipant creates a new export participant.
@@ -99,6 +103,7 @@ type Participant struct {
 func NewParticipant(
 	selector Selector,
 	backends BackendProvider,
+	exportConfig config.Export,
 	logger logrus.FieldLogger,
 	client ExportClient,
 	nodeResolver NodeResolver,
@@ -118,6 +123,7 @@ func NewParticipant(
 		shutdownCancel:    cancel,
 		selector:          selector,
 		backends:          backends,
+		exportConfig:      exportConfig,
 		logger:            logger,
 		client:            client,
 		nodeResolver:      nodeResolver,
@@ -153,85 +159,156 @@ func (p *Participant) Shutdown(ctx context.Context) error {
 
 // Prepare reserves the export slot for the given request. If no Commit
 // arrives within reservationTimeout the reservation is automatically released.
-func (p *Participant) Prepare(_ context.Context, req *ExportRequest) error {
-	f := func() error {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if req == nil {
-			return fmt.Errorf("%w: request cannot be nil", ErrExportValidation)
-		}
-
-		if req.ID == "" {
-			return fmt.Errorf("%w: export ID cannot be empty", ErrExportValidation)
-		}
-
-		if p.activeExport != "" {
-			return fmt.Errorf("%w: export %q already in progress", ErrExportAlreadyActive, p.activeExport)
-		}
-
-		p.activeExport = req.ID
-
-		p.preparedReq = req
-
-		// Start snapshotting in the background so the point-in-time is
-		// anchored to the Prepare phase. Commit blocks on ps.done before
-		// proceeding.
-		//
-		// NOTE: Prepare returns success before the snapshot completes.
-		// This is intentional — it allows the coordinator to Prepare all
-		// nodes concurrently and overlap their snapshot work with the
-		// metadata write. The tradeoff is that a snapshot failure is only
-		// discovered at Commit time, after other nodes may have already
-		// committed. Those nodes are then aborted. Making Prepare
-		// synchronous would be simpler but would serialize snapshotting
-		// across the 2PC-like phases, increasing the chance of hitting the
-		// reservation timeout on large deployments.
-		snapshotCtx, snapshotCancel := context.WithCancel(p.shutdownCtx)
-		ps := &pendingSnapshot{
-			done:   make(chan struct{}),
-			cancel: snapshotCancel,
-		}
-		p.pending = ps
-
-		enterrors.GoWrapper(func() {
-			defer close(ps.done)
-			ps.snapshots, ps.skipped, ps.err = p.snapshotAllShards(snapshotCtx, req)
-		}, p.logger)
-
-		p.abortTimer = time.AfterFunc(reservationTimeout, func() {
-			wasSet := func() bool {
-				p.mu.Lock()
-				defer p.mu.Unlock()
-
-				if p.preparedReq == nil {
-					return false // Already committed or aborted — no-op.
-				}
-				p.clearAndRelease()
-				return true
-			}()
-
-			if wasSet {
-				p.logger.WithField("export_id", req.ID).
-					Warn("export reservation timed out, auto-aborting")
-			}
-		})
-
-		return nil
+func (p *Participant) Prepare(ctx context.Context, req *ExportRequest) error {
+	backend, err := p.validateRequest(req)
+	if err != nil {
+		return err
 	}
-	if err := f(); err != nil {
+	if err := p.reserveSlot(req); err != nil {
+		return err
+	}
+
+	// Another export with this ID can finish on this node until req holds the slot,
+	// so an earlier check could miss it.
+	if err := checkIDUnused(ctx, backend, req); err != nil {
+		p.releaseSlot(req)
+		return err
+	}
+	if err := p.startSnapshot(req); err != nil {
 		return err
 	}
 
 	p.logger.WithField("action", "export_participant").
 		WithField("export_id", req.ID).
+		WithField("attempt_id", req.AttemptID).
 		WithField("node", req.NodeName).
 		Info("participant prepared for export")
 
 	return nil
 }
 
+// reserveSlot reserves the export slot for req and arms the timer that releases it.
+func (p *Participant) reserveSlot(req *ExportRequest) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.activeExport != "" {
+		return fmt.Errorf("%w: export %q already in progress", ErrExportAlreadyActive, p.activeExport)
+	}
+
+	p.activeExport = req.ID
+	p.activeAttempt = req.AttemptID
+	p.preparedReq = req
+	p.abortTimer = time.AfterFunc(reservationTimeout, func() {
+		if p.releaseSlot(req) {
+			p.logger.WithField("export_id", req.ID).
+				Warn("export reservation timed out, auto-aborting")
+		}
+	})
+
+	return nil
+}
+
+// releaseSlot releases the export slot and reports true if req is still prepared.
+// After a Commit or an Abort the slot may belong to another request.
+func (p *Participant) releaseSlot(req *ExportRequest) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.preparedReq != req {
+		return false
+	}
+	p.clearAndRelease()
+	return true
+}
+
+// checkIDUnused refuses an ID that already has an export at the requested location.
+func checkIDUnused(ctx context.Context, backend modulecapabilities.BackupBackend, req *ExportRequest) error {
+	// The GCS client retries a failing read until its context ends.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return checkIfExportExists(ctx, backend, req.ID, req.Bucket, req.Path, req.NodeName)
+}
+
+// startSnapshot starts snapshotting in the background so the point-in-time is
+// anchored to the Prepare phase. Commit blocks on ps.done before proceeding.
+//
+// NOTE: Prepare returns success before the snapshot completes.
+// This is intentional — it allows the coordinator to Prepare all
+// nodes concurrently and overlap their snapshot work with the
+// metadata write. The tradeoff is that a snapshot failure is only
+// discovered at Commit time, after other nodes may have already
+// committed. Those nodes are then aborted. Making Prepare
+// synchronous would be simpler but would serialize snapshotting
+// across the 2PC-like phases, increasing the chance of hitting the
+// reservation timeout on large deployments.
+func (p *Participant) startSnapshot(req *ExportRequest) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	// An Abort can release the slot while checkIDUnused runs.
+	if p.preparedReq != req {
+		return fmt.Errorf("reservation for export %q was released before its snapshot started", req.ID)
+	}
+	// A slow checkIDUnused must not shorten the time the snapshot has.
+	p.abortTimer.Reset(reservationTimeout)
+
+	snapshotCtx, snapshotCancel := context.WithCancel(p.shutdownCtx)
+	ps := &pendingSnapshot{
+		done:   make(chan struct{}),
+		cancel: snapshotCancel,
+	}
+	p.pending = ps
+
+	enterrors.GoWrapper(func() {
+		defer close(ps.done)
+		ps.snapshots, ps.skipped, ps.err = p.snapshotAllShards(snapshotCtx, req)
+	}, p.logger)
+
+	return nil
+}
+
+// validateRequest repeats the scheduler's checks of the id and the storage
+// location, because a request sent straight to the cluster API has not passed
+// them. It cannot check permissions, because the request names no user.
+func (p *Participant) validateRequest(req *ExportRequest) (modulecapabilities.BackupBackend, error) {
+	if !p.exportConfig.Enabled.Get() {
+		return nil, ErrExportDisabled
+	}
+	if err := validateExportID(req.ID); err != nil {
+		return nil, err
+	}
+	// NodeName becomes part of the key the status file is written to.
+	if req.NodeName != p.localNode {
+		return nil, fmt.Errorf("%w: request for node %q reached node %q", ErrExportValidation, req.NodeName, p.localNode)
+	}
+
+	for _, sibling := range req.SiblingNodes {
+		if !filepath.IsLocal(nodeStatusKey(sibling)) {
+			return nil, fmt.Errorf("%w: sibling node name %q leads out of the export's folder", ErrExportValidation, sibling)
+		}
+	}
+
+	bucket, path, err := validateStorageConfig(p.exportConfig, req.Backend)
+	if err != nil {
+		return nil, err
+	}
+	if req.Bucket != bucket || req.Path != path {
+		return nil, fmt.Errorf("%w: bucket %q and path %q do not match EXPORT_DEFAULT_BUCKET and EXPORT_DEFAULT_PATH on node %q",
+			ErrExportValidation, req.Bucket, req.Path, p.localNode)
+	}
+
+	backend, err := p.backends.BackupBackend(req.Backend, modulecapabilities.BackendUseCaseExport)
+	if err != nil {
+		return nil, fmt.Errorf("%w: backend %s not available: %w", ErrExportValidation, req.Backend, err)
+	}
+	return backend, nil
+}
+
 // Commit starts the actual export. Must be called after a successful Prepare.
-func (p *Participant) Commit(ctx context.Context, exportID string) error {
+// A Commit that is refused because another export or attempt holds the slot
+// leaves that one running.
+func (p *Participant) Commit(ctx context.Context, exportID, attemptID string) error {
 	if exportID == "" {
 		return fmt.Errorf("export ID cannot be empty")
 	}
@@ -242,8 +319,7 @@ func (p *Participant) Commit(ctx context.Context, exportID string) error {
 	p.mu.Lock()
 	req := p.preparedReq
 	pending := p.pending
-	if req == nil || req.ID != exportID || pending == nil {
-		p.clearAndRelease()
+	if req == nil || pending == nil || req.ID != exportID || req.AttemptID != attemptID {
 		p.mu.Unlock()
 		return fmt.Errorf("no matching export prepared for ID %q", exportID)
 	}
@@ -251,14 +327,11 @@ func (p *Participant) Commit(ctx context.Context, exportID string) error {
 
 	// Initialize the backend outside the lock — this may involve network
 	// I/O (S3 bucket verification, directory creation) and must not block
-	// Abort/IsRunning callers. If initialization fails, backendStore stays
-	// nil and the main critical section below will handle the error with
-	// proper slot cleanup via clearAndRelease.
+	// Abort/IsRunning callers. The critical section below handles backendErr,
+	// because it can release the slot.
 	backendStore, backendErr := p.backends.BackupBackend(req.Backend, modulecapabilities.BackendUseCaseExport)
 	if backendErr == nil {
-		if backendErr = backendStore.Initialize(ctx, req.ID, req.Bucket, req.Path); backendErr != nil {
-			backendStore = nil
-		}
+		backendErr = backendStore.Initialize(ctx, req.ID, req.Bucket, req.Path)
 	}
 
 	// Wait for the snapshot goroutine started during Prepare. The mutex
@@ -283,12 +356,7 @@ func (p *Participant) Commit(ctx context.Context, exportID string) error {
 			WithField("export_id", exportID).
 			WithField("duration_ms", snapshotDuration.Milliseconds()).
 			Errorf("snapshot phase failed: %v", snapshotErr)
-		p.cleanupSnapshots(snapshots)
-		func() {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			p.clearAndRelease()
-		}()
+		p.releaseSlot(req)
 		return snapshotErr
 	}
 	p.logger.WithField("action", "export_participant").
@@ -300,60 +368,22 @@ func (p *Participant) Commit(ctx context.Context, exportID string) error {
 		Info("snapshot phase completed")
 
 	var exportCtx context.Context
-	f := func() (errRet error) {
+	f := func() error {
 		p.mu.Lock()
-		defer func() {
-			if errRet != nil {
-				// On error, clean up snapshots we took ownership of.
-				// clearAndRelease may also try to clean up via the pending
-				// field, but we nil it below. os.RemoveAll on an
-				// already-removed dir is a no-op.
-				p.pending = nil
-				p.clearAndRelease()
-			}
-			p.mu.Unlock()
-		}()
+		defer p.mu.Unlock()
 
-		timer := p.abortTimer
-		if timer == nil {
-			errRet = fmt.Errorf("timer is nil. No export prepared")
-			return errRet
-		}
-		timer.Stop()
-
-		if p.activeExport != exportID {
-			errRet = fmt.Errorf("active export ID mismatch: expected %q, got %q", p.activeExport, exportID)
-			return errRet
-		}
-
-		if p.preparedReq == nil {
-			errRet = fmt.Errorf("no export prepared")
-			return errRet
-		}
-		if p.preparedReq.ID != exportID {
-			errRet = fmt.Errorf("export ID mismatch: expected %q, got %q", p.preparedReq.ID, exportID)
-			return errRet
-		}
-		// Pointer identity check: if an Abort cleared the slot and a new
-		// Prepare set a different *ExportRequest (possibly with the same
-		// export ID) while we were doing backend I/O outside the lock,
-		// the pointer will differ even though the ID matches. This is a
-		// defense-in-depth guard — the coordinator prevents ID reuse via
-		// checkIfExportExists, so this race cannot happen in practice.
+		// An Abort or the reservation timeout can release the slot during the
+		// backend I/O above, and another request can take it, even one with the
+		// same export ID.
 		if p.preparedReq != req {
-			errRet = fmt.Errorf("export request was replaced during backend initialization (abort+re-prepare race)")
-			return errRet
+			return fmt.Errorf("reservation for export %q was released before its scan started", exportID)
+		}
+		if backendErr != nil {
+			p.clearAndRelease()
+			return fmt.Errorf("initialize backend: %w", backendErr)
 		}
 
-		if backendStore == nil {
-			if backendErr != nil {
-				errRet = fmt.Errorf("initialize backend: %w", backendErr)
-			} else {
-				errRet = fmt.Errorf("backend initialization was not attempted (state changed during init)")
-			}
-			return errRet
-		}
-
+		p.abortTimer.Stop()
 		p.preparedReq = nil
 		p.abortTimer = nil
 		p.pending = nil // snapshot done; nil so clearAndRelease won't re-cancel it
@@ -364,10 +394,8 @@ func (p *Participant) Commit(ctx context.Context, exportID string) error {
 
 		return nil
 	}
-	err := f()
-	if err != nil {
-		// Critical section failed — clean up snapshots we own.
-		p.cleanupSnapshots(snapshots)
+	if err := f(); err != nil {
+		// clearAndRelease removes the snapshots of the slot it releases.
 		return err
 	}
 
@@ -389,14 +417,14 @@ func (p *Participant) Commit(ctx context.Context, exportID string) error {
 // Abort cancels a prepared or running export.
 // If the export is still in the prepared state, the reservation is released.
 // If the export has already been committed, the running export is canceled.
-func (p *Participant) Abort(exportID string) {
-	var wasRunning bool
-	func() {
+// An abort from another attempt at the same export ID is ignored.
+func (p *Participant) Abort(exportID, attemptID string) {
+	outcome := func() string {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 
-		if p.activeExport != exportID {
-			return
+		if !p.holdsSlot(exportID, attemptID) {
+			return "participant ignored an abort from an attempt that does not hold the slot"
 		}
 
 		if p.cancelExport != nil {
@@ -406,30 +434,31 @@ func (p *Participant) Abort(exportID string) {
 			// that concurrent or repeated Abort calls still take this branch
 			// instead of the "prepared" branch below.
 			p.cancelExport()
-			wasRunning = true
-		} else {
-			// Still in prepared state — full cleanup.
-			p.clearAndRelease()
+			return "participant aborted running export"
 		}
+
+		// Still in prepared state — full cleanup.
+		p.clearAndRelease()
+		return "participant aborted export reservation"
 	}()
 
-	if wasRunning {
-		p.logger.WithField("action", "export_participant").
-			WithField("export_id", exportID).
-			Info("participant aborted running export")
-	} else {
-		p.logger.WithField("action", "export_participant").
-			WithField("export_id", exportID).
-			Info("participant aborted export reservation")
-	}
+	p.logger.WithField("action", "export_participant").
+		WithField("export_id", exportID).
+		WithField("attempt_id", attemptID).
+		Info(outcome)
 }
 
-// clearAndRelease is called by the reservation timer, Abort, or Commit
-// error paths. It releases the slot and cancels any in-flight work.
+// holdsSlot reports whether the given attempt at the given export holds the
+// export slot. An empty attempt ID matches every attempt, because a user's
+// cancel names only the export. The caller must hold p.mu.
+func (p *Participant) holdsSlot(exportID, attemptID string) bool {
+	return p.activeExport == exportID && (attemptID == "" || p.activeAttempt == attemptID)
+}
+
+// clearAndRelease releases the slot and cancels any in-flight work.
 // If a pending snapshot goroutine is still running, it is canceled and a
 // background goroutine waits for it to finish before cleaning up its
-// snapshot directories. os.RemoveAll on an already-removed directory is
-// a no-op, so double cleanup from both Commit and this path is safe.
+// snapshot directories.
 func (p *Participant) clearAndRelease() {
 	p.preparedReq = nil
 	if p.abortTimer != nil {
@@ -455,6 +484,7 @@ func (p *Participant) clearAndRelease() {
 	}
 
 	p.activeExport = ""
+	p.activeAttempt = ""
 }
 
 // IsRunning reports whether the given export is currently running on this node.
@@ -482,7 +512,7 @@ func (p *Participant) abortSiblings(exportID string, req *ExportRequest) {
 			continue
 		}
 		ni := exportNodeInfo{
-			req: &ExportRequest{ID: exportID, NodeName: nodeName},
+			req: &ExportRequest{ID: exportID, NodeName: nodeName, AttemptID: req.AttemptID},
 		}
 		if host, ok := p.nodeResolver.NodeHostname(nodeName); ok {
 			ni.host = host
@@ -1089,7 +1119,7 @@ func (p *Participant) readSiblingStatus(
 ) *NodeStatus {
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	key := fmt.Sprintf("node_%s_status.json", nodeName)
+	key := nodeStatusKey(nodeName)
 	data, err := backend.GetObject(readCtx, req.ID, key, req.Bucket, req.Path)
 	if err != nil {
 		var errNotFound backup.ErrNotFound
@@ -1135,7 +1165,7 @@ func (p *Participant) startNodeStatusWriter(
 	var wg sync.WaitGroup
 	var once sync.Once
 
-	key := fmt.Sprintf("node_%s_status.json", nodeStatus.NodeName)
+	key := nodeStatusKey(nodeStatus.NodeName)
 
 	flush := func() {
 		snap := nodeStatus.SyncAndSnapshot()
@@ -1161,6 +1191,10 @@ func (p *Participant) startNodeStatusWriter(
 	if siblingInterval == 0 {
 		siblingInterval = defaultSiblingCheckInterval
 	}
+
+	// checkIDUnused recognizes a used ID by this file, so a node that dies early
+	// must not leave Parquet files without it.
+	flush()
 
 	// Goroutine 1: periodic status flush.
 	//

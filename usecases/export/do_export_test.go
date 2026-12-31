@@ -121,7 +121,7 @@ func TestDoExport(t *testing.T) {
 				}
 			}
 
-			p := NewParticipant(sel, nil, logger, &fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
+			p := NewParticipant(sel, nil, testExportConfig(), logger, &fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
 			req := &ExportRequest{
 				ID:       "test-export",
 				Backend:  "fake",
@@ -141,7 +141,7 @@ func TestDoExport(t *testing.T) {
 			assert.Equal(t, float64(expectedObjects), testutil.ToFloat64(p.metrics.ObjectsTotal), "ExportObjectsTotal")
 
 			for _, ef := range tc.expected {
-				data := backend.getWritten(ef.key)
+				data := backend.getWritten("test-export", ef.key)
 				require.NotNil(t, data, "expected file %s to be written", ef.key)
 				if ef.numRows > 0 {
 					rows := readParquetRows(t, data)
@@ -150,7 +150,7 @@ func TestDoExport(t *testing.T) {
 				}
 			}
 
-			statusData := backend.getWritten("node_node1_status.json")
+			statusData := backend.getWritten("test-export", "node_node1_status.json")
 			require.NotNil(t, statusData)
 			var status NodeStatus
 			require.NoError(t, json.Unmarshal(statusData, &status))
@@ -181,7 +181,7 @@ func TestDoExport_SkippedShard(t *testing.T) {
 		snapshotsRoot: t.TempDir(),
 	}
 
-	p := NewParticipant(selector, nil, logger, &fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
+	p := NewParticipant(selector, nil, testExportConfig(), logger, &fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
 	req := &ExportRequest{
 		ID:       "test-export",
 		Backend:  "fake",
@@ -199,15 +199,15 @@ func TestDoExport_SkippedShard(t *testing.T) {
 	require.NoError(t, err)
 
 	// Exported shard should have data.
-	data0 := backend.getWritten("Article_shard0_0000.parquet")
+	data0 := backend.getWritten("test-export", "Article_shard0_0000.parquet")
 	require.NotNil(t, data0)
 	assert.Len(t, readParquetRows(t, data0), 100)
 
 	// Skipped shard should not produce a file.
-	assert.Nil(t, backend.getWritten("Article_shard1_0000.parquet"))
+	assert.Nil(t, backend.getWritten("test-export", "Article_shard1_0000.parquet"))
 
 	// Status should show shard1 as skipped.
-	statusData := backend.getWritten("node_node1_status.json")
+	statusData := backend.getWritten("test-export", "node_node1_status.json")
 	require.NotNil(t, statusData)
 	var status NodeStatus
 	require.NoError(t, json.Unmarshal(statusData, &status))
@@ -233,7 +233,7 @@ func TestDoExport_ContextCanceled(t *testing.T) {
 		snapshotsRoot: t.TempDir(),
 	}
 
-	p := NewParticipant(selector, nil, logger, &fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
+	p := NewParticipant(selector, nil, testExportConfig(), logger, &fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
 	req := &ExportRequest{
 		ID:       "test-export",
 		Backend:  "fake",
@@ -277,7 +277,7 @@ func TestSnapshotAllShards_Error(t *testing.T) {
 		snapshotsRoot: t.TempDir(),
 	}
 
-	p := NewParticipant(selector, nil, logger, &fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
+	p := NewParticipant(selector, nil, testExportConfig(), logger, &fakeExportClient{}, &fakeNodeResolver{}, "node1", testMetrics(), nil)
 	req := &ExportRequest{
 		ID:       "test-export",
 		Backend:  "fake",
