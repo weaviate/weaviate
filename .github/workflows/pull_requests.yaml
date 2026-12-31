@@ -395,6 +395,7 @@ jobs:
   Modules-Acceptance-Tests:
     name: modules (${{ matrix.name }})
     runs-on: ubicloud-standard-4
+    needs: Build-Test-Image
     if: ${{ github.event_name != 'push' || github.ref_type != 'branch' }}  # skipped on branch pushes
     permissions:
       contents: read
@@ -420,6 +421,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests (modules)
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
@@ -453,7 +456,7 @@ jobs:
   Modules-Acceptance-Tests-large:
     name: modules large (${{ matrix.name }})
     runs-on: ubicloud-standard-4-ubuntu-2404
-    needs: [Modules-On-Demand-Tests-Check]
+    needs: [Modules-On-Demand-Tests-Check, Build-Test-Image]
     if: ${{ needs.Modules-On-Demand-Tests-Check.outputs.run_pipeline == 'true' }}  # no PRs from fork
     permissions:
       contents: read
@@ -491,6 +494,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests Large (modules)
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
@@ -502,7 +507,7 @@ jobs:
   Modules-Acceptance-Tests-light:
     name: modules light (${{ matrix.name }})
     runs-on: ubicloud-standard-4
-    needs: [Modules-On-Demand-Tests-Check]
+    needs: [Modules-On-Demand-Tests-Check, Build-Test-Image]
     if: ${{ needs.Modules-On-Demand-Tests-Check.outputs.run_pipeline == 'true' }}  # no PRs from fork
     permissions:
       contents: read
@@ -528,6 +533,8 @@ jobs:
           namespace: semitechnologies
           connection-id: ${{ secrets.DOCKERHUB_OIDC_PULL_CONNECTIONID }}
           expire-in: "21600"  # tests pull images until the job ends, up to GitHub's 6 h job limit
+      - name: Load test image
+        uses: ./.github/actions/load-test-image
       - name: Acceptance tests Large (modules)
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
         with:
@@ -539,7 +546,7 @@ jobs:
   Modules-Acceptance-Tests-api:
     name: modules api (${{ matrix.name }})
     runs-on: ubicloud-standard-4
-    needs: [Modules-On-Demand-Tests-Check]
+    needs: [Modules-On-Demand-Tests-Check, Build-Test-Image]
     if: ${{ needs.Modules-On-Demand-Tests-Check.outputs.run_pipeline == 'true' && !github.event.pull_request.head.repo.fork && !startsWith(github.ref, 'refs/tags') }}  # no PRs from fork
     strategy:
       fail-fast: false
@@ -616,6 +623,9 @@ jobs:
       - name: Set up Go
         if: ${{ env.run_pipeline == 'true' }}
         uses: ./.github/actions/setup-go
+      - name: Load test image
+        if: ${{ env.run_pipeline == 'true' }}
+        uses: ./.github/actions/load-test-image
       - name: configure gcp
         if: ${{ env.run_pipeline == 'true' }}
         id: creds-gcp
