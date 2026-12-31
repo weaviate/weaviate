@@ -111,6 +111,10 @@ func loadedEditOpBucket(idx *Index, name string) *lsmkv.Bucket {
 // EnsureDroppedVectorFilesRemoved removes the on-disk artifacts (LSM buckets +
 // HNSW dirs) of the dropped named vectors for a shard. Idempotent (os.RemoveAll).
 func (db *DB) EnsureDroppedVectorFilesRemoved(collection, shardName string, targets []string) error {
+	// shardName is as the task's payload carries it.
+	if err := checkDirName("shard", shardName); err != nil {
+		return err
+	}
 	idx := db.GetIndex(entschema.ClassName(collection))
 	if idx == nil {
 		return fmt.Errorf("index for collection %q not found", collection)

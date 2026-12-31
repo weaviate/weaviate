@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -705,7 +706,20 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 	frozen := make([]string, 0, len(updates))
 	unfreezing := make([]string, 0, len(updates))
 
+	ec := errorcompounder.NewSafe()
 	for _, tenant := range updates {
+		name := tenant.Name
+		if tenant.Status == types.TenantActivityStatusUNFREEZING {
+			// unfreeze explains the form "<tenant>#<node>"
+			if sep := strings.LastIndex(name, "#"); sep >= 0 {
+				name = name[:sep]
+			}
+		}
+		if err := checkDirName("shard", name); err != nil {
+			ec.Add(err)
+			continue
+		}
+
 		switch tenant.Status {
 		case models.TenantActivityStatusHOT:
 			hot = append(hot, tenant.Name)
@@ -721,7 +735,6 @@ func (m *Migrator) updateTenants(ctx context.Context, class *models.Class, updat
 		}
 	}
 
-	ec := errorcompounder.NewSafe()
 	if len(hot) > 0 {
 		m.logger.WithField("action", "tenants_to_hot").Debug(hot)
 

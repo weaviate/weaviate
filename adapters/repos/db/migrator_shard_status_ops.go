@@ -252,8 +252,9 @@ func (m *Migrator) unfreeze(ctx context.Context, idx *Index, class string, unfre
 			// to identify which node path in the cloud shall we get the data from.
 			// it's made because nodeID could be changed on download based on new candidates
 			// when the tenant is unfrozen
-			split := strings.Split(name, "#")
-			if len(split) < 2 {
+			// It is cut at the last #, because a stored tenant name can hold one of its own.
+			sep := strings.LastIndex(name, "#")
+			if sep < 0 {
 				cmd.TenantsProcesses[uidx] = &command.TenantsProcess{
 					Tenant: &command.Tenant{
 						Name: name,
@@ -264,8 +265,7 @@ func (m *Migrator) unfreeze(ctx context.Context, idx *Index, class string, unfre
 				ec.Add(err)
 				return err
 			}
-			name := split[0]
-			nodeID := split[1]
+			name, nodeID := name[:sep], name[sep+1:]
 			idx.shardCreateLocks.Lock(name)
 			defer idx.shardCreateLocks.Unlock(name)
 

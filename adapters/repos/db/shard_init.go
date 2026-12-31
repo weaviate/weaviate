@@ -48,6 +48,12 @@ func NewShard(ctx context.Context, promMetrics *monitoring.PrometheusMetrics,
 		"index":  index.ID(),
 	}).Debugf("initializing shard %q", shardName)
 
+	// NewIndex checks only the properties the index was built with. A later one
+	// stays in the class even where addProperty refused it.
+	if err := checkPropertyNames(class.Properties...); err != nil {
+		return nil, fmt.Errorf("init shard %q: %w", shardName, err)
+	}
+
 	if err := shardusage.RemoveComputedUsageDataForUnloadedShard(index.path(), shardName); err != nil {
 		return nil, fmt.Errorf("shard %q: remove computed usage file for unloaded shard: %w", shardName, err)
 	}

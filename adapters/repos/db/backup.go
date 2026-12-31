@@ -825,6 +825,8 @@ func (i *Index) marshalSchema() ([]byte, error) {
 func (i *Index) readSchema() (shards []string, state []byte, replicas map[string][]string, err error) {
 	nodeName := i.getSchema.NodeName()
 	replicas = make(map[string][]string)
+	// Read retries when its callback returns an error, so nameErr carries the result out.
+	var nameErr error
 	err = i.schemaReader.Read(i.Config.ClassName.String(), true, func(_ *models.Class, s *sharding.State) error {
 		if s == nil {
 			return fmt.Errorf("unable to retrieve sharding state for class %s", i.Config.ClassName.String())
@@ -840,8 +842,12 @@ func (i *Index) readSchema() (shards []string, state []byte, replicas map[string
 				replicas[shardName] = slices.Clone(phys.BelongsToNodes)
 			}
 		}
+		nameErr = s.ValidateShardNames()
 		return nil
 	})
+	if err == nil && nameErr != nil {
+		err = fmt.Errorf("a restore would refuse class %s: %w", i.Config.ClassName, nameErr)
+	}
 	return
 }
 

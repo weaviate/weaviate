@@ -32,6 +32,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/weaviate/weaviate/entities/backup"
+	"github.com/weaviate/weaviate/entities/diskio"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/usecases/config"
@@ -1185,6 +1186,9 @@ func routinePoolSize(percentage int) int {
 // This function is invoked by the Raft store when a restoration request is sent by the backup coordinator.
 func RestoreClassDir(dataPath string) func(class string) error {
 	return func(class string) (err error) {
+		if !diskio.IsPathElement(class) {
+			return fmt.Errorf("invalid class name %q: not a single path element", class)
+		}
 		classTempDir := filepath.Join(dataPath, TempDirectory, class)
 		// nothing to restore
 		if _, err := os.Stat(classTempDir); err != nil {
