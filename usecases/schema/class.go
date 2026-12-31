@@ -529,13 +529,19 @@ func (h *Handler) UpdateClass(ctx context.Context, principal *models.Principal,
 	// recently added entry, and diffing against the stale view would let the
 	// removal slip past the escalation. A failed leader read fails CLOSED —
 	// require the stronger scope rather than guess.
+	//
+	// The class is read from the leader once: updateClass checks the
+	// quantizers against the same copy.
 	reference := initial.VectorConfig
+	var onLeader classOnLeader
 	if vclasses, err := h.schemaManager.QueryReadOnlyClasses(className); err != nil {
+		onLeader.err = err
 		if err := h.Authorizer.Authorize(ctx, principal, authorization.UPDATE, authorization.Collections(className)...); err != nil {
 			return fmt.Errorf("cannot verify the update against the schema leader; the drop endpoint's scope is required: %w", err)
 		}
 		reference = nil // escalated unconditionally; nothing left to diff
 	} else if vcls, ok := vclasses[className]; ok && vcls.Class != nil {
+		onLeader.class = vcls.Class
 		reference = vcls.VectorConfig
 	}
 	for name := range reference {
@@ -547,7 +553,7 @@ func (h *Handler) UpdateClass(ctx context.Context, principal *models.Principal,
 		}
 	}
 
-	return h.updateClass(ctx, className, updated, nil)
+	return h.updateClass(ctx, className, updated, &onLeader, nil)
 }
 
 // bypass the auth check for internal class update requests
@@ -556,14 +562,28 @@ func UpdateClassInternal(h *Handler, ctx context.Context, className string, upda
 ) error {
 	ctx, cancel := clusterUtils.BoundIfNoDeadline(ctx, h.config.Raft.ConsistencyWaitTimeout)
 	defer cancel()
-	return h.updateClass(ctx, className, updated, append([]string{field}, more...))
+	return h.updateClass(ctx, className, updated, nil, append([]string{field}, more...))
 }
 
 func ReplaceClassInternal(h *Handler, ctx context.Context, className string, updated *models.Class) error {
-	return h.updateClass(ctx, className, updated, nil)
+	return h.updateClass(ctx, className, updated, nil, nil)
 }
 
-func (h *Handler) updateClass(ctx context.Context, className string, updated *models.Class, fields []string) error {
+// classOnLeader is what reading a class from the schema leader returned.
+type classOnLeader struct {
+	// class is nil if the leader does not know the class
+	class *models.Class
+	// err is set if the leader could not be read
+	err error
+}
+
+// updateClass validates an update of a class and proposes it. onLeader is what
+// UpdateClass read from the schema leader for an update a user sends. It is nil
+// for an update the node sends itself, such as the blockmax cutover or the
+// removal of a dropped vector's entry.
+func (h *Handler) updateClass(ctx context.Context, className string, updated *models.Class,
+	onLeader *classOnLeader, fields []string,
+) error {
 	// make sure unset optionals on 'updated' don't lead to an error, as all
 	// optionals would have been set with defaults on the initial already
 	if err := h.setClassDefaults(updated, h.config.Replication); err != nil {
@@ -632,6 +652,15 @@ func (h *Handler) updateClass(ctx context.Context, className string, updated *mo
 	}
 
 	if initial != nil {
+		// Only what a user sends is checked. The updates a node sends itself
+		// copy the stored vector index configs, and nothing was read from
+		// the leader for them.
+		if onLeader != nil {
+			if err := h.validateQuantizersUnchanged(initial, updated, *onLeader); err != nil {
+				return err
+			}
+		}
+
 		_, err := validateUpdatingMT(initial, updated)
 		if err != nil {
 			return err
@@ -1628,6 +1657,118 @@ func (h *Handler) targetVectorNameError(targetVector, indexType string) error {
 		return fmt.Errorf("class.VectorConfig target vector name %q is not valid. "+
 			"Target vector name should not be longer than %d characters for vector index type %q",
 			targetVector, maxLen, indexType)
+	}
+	return nil
+}
+
+// validateQuantizersUnchanged refuses an update that swaps or disables the
+// quantizer of a vector index that has one enabled. It runs on a schema write
+// only, before the update is proposed, and never when the update is applied:
+// the RAFT log of a cluster that ran a version without this check can hold
+// such a change and has to replay it.
+//
+// As nothing repeats the check on apply, it compares against the class as the
+// schema leader holds it: a node that is behind has not seen what the class was
+// last changed to. An update is refused when the leader could not be read, as
+// this node's own copy cannot rule out that it is one of those. local, that
+// copy, stands in only when the leader does not know the class. Nothing
+// serializes the check with the proposal either, so of two updates sent at the
+// same time, each enabling another quantizer on an uncompressed index, both
+// can pass and the second is applied as a swap.
+func (h *Handler) validateQuantizersUnchanged(local, updated *models.Class, onLeader classOnLeader) error {
+	configs, err := h.vectorIndexConfigs(updated)
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(configs))
+	for name, config := range configs {
+		if hasQuantizer(config) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	if onLeader.err != nil {
+		return fmt.Errorf("cannot verify against the schema leader that the update keeps the quantizer: %w", onLeader.err)
+	}
+	reference := local
+	if onLeader.class != nil {
+		reference = onLeader.class
+	}
+	initial, err := h.vectorIndexConfigs(reference)
+	if err != nil {
+		if onLeader.class != nil {
+			return fmt.Errorf("class on the schema leader: %w", err)
+		}
+		return err
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if err := validateQuantizerUnchanged(initial[name], configs[name]); err != nil {
+			if name != "" {
+				return fmt.Errorf("target vector %q: %w", name, err)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// hasQuantizer reports whether config is of an index type whose quantizer
+// validateQuantizerUnchanged checks.
+func hasQuantizer(config schemaConfig.VectorIndexConfig) bool {
+	switch config.(type) {
+	case hnsw.UserConfig, dynamic.UserConfig:
+		return true
+	}
+	return false
+}
+
+// vectorIndexConfigs returns the typed config of every vector index of class,
+// the class-level one under the empty name. It parses the raw form a class has
+// after it was read from the leader.
+func (h *Handler) vectorIndexConfigs(class *models.Class) (map[string]schemaConfig.VectorIndexConfig, error) {
+	configs := map[string]schemaConfig.VectorIndexConfig{}
+	if modelsext.ClassHasLegacyVectorIndex(class) {
+		parsed, err := h.parseLegacyVectorIndexConfig(class)
+		if err != nil {
+			return nil, err
+		}
+		if parsed != nil {
+			configs[""] = parsed
+		}
+	}
+	for name, cfg := range class.VectorConfig {
+		if modelsext.IsVectorIndexDropped(cfg) {
+			continue
+		}
+		parsed, err := h.parseNamedVectorIndexConfig(name, cfg)
+		if err != nil {
+			return nil, err
+		}
+		if parsed != nil {
+			configs[name] = parsed
+		}
+	}
+	return configs, nil
+}
+
+// validateQuantizerUnchanged applies hnsw.ValidateQuantizerUnchanged to an
+// hnsw index and to the hnsw arm of a dynamic index. A config that is missing
+// or of another index type on either side has nothing to compare.
+func validateQuantizerUnchanged(initialParsed, parsed schemaConfig.VectorIndexConfig) error {
+	switch uc := parsed.(type) {
+	case hnsw.UserConfig:
+		if initialUC, ok := initialParsed.(hnsw.UserConfig); ok {
+			return hnsw.ValidateQuantizerUnchanged(initialUC, uc)
+		}
+	case dynamic.UserConfig:
+		if initialUC, ok := initialParsed.(dynamic.UserConfig); ok {
+			if err := hnsw.ValidateQuantizerUnchanged(initialUC.HnswUC, uc.HnswUC); err != nil {
+				return fmt.Errorf("hnsw: %w", err)
+			}
+		}
 	}
 	return nil
 }
