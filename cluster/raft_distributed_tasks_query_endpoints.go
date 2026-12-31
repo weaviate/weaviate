@@ -80,6 +80,10 @@ func (s *Raft) GetDistributedTask(ctx context.Context, namespace, taskID string)
 	if err = json.Unmarshal(queryResp.Payload, &response); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal query result: %w", err)
 	}
+	// The JSON carries no unit counts; the task's unit questions read them.
+	if response.Task != nil {
+		response.Task.IndexGroups()
+	}
 
 	return response.Task, nil
 }
