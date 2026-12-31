@@ -12,10 +12,8 @@
 package authz
 
 import (
-	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -23,7 +21,6 @@ import (
 	"github.com/weaviate/weaviate/client/objects"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
@@ -32,32 +29,12 @@ func TestAutoschemaAuthZ(t *testing.T) {
 	customUser := "custom-user"
 	customKey := "custom-key"
 	adminKey := "admin-key"
-	adminUser := "admin-user"
 	adminAuth := helper.CreateAuth(adminKey)
 
 	createDataAction := authorization.CreateData
 	updateSchemaAction := authorization.UpdateCollections
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	compose, err := docker.
-		New().
-		WithWeaviate().
-		WithApiKey().WithUserApiKey(adminUser, adminKey).WithUserApiKey(customUser, customKey).
-		WithRBAC().WithRbacRoots(adminUser).
-		WithAutoschema().
-		Start(ctx)
-
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %v", err)
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
+	defer composeUpSharedAutoschema(t)()
 
 	className := "Class"
 	classNameNew := "ClassNew"
@@ -114,7 +91,7 @@ func TestAutoschemaAuthZ(t *testing.T) {
 
 	t.Run("Only read rights for schema", func(t *testing.T) {
 		// object which does NOT introduce a new prop => no failure
-		_, err = createObject(t, &models.Object{
+		_, err := createObject(t, &models.Object{
 			ID:         UUID1,
 			Class:      className,
 			Properties: map[string]interface{}{"name": "prop"},

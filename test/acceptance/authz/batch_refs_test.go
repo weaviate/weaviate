@@ -32,9 +32,6 @@ func TestAuthZBatchRefAuthZCalls(t *testing.T) {
 	compose, down := composeUpShared(t)
 	defer down()
 
-	containers := compose.Containers()
-	require.Len(t, containers, 1) // started only one node
-
 	// add classes with object
 	className1 := "AuthZBatchObjREST1"
 	className2 := "AuthZBatchObjREST2"
@@ -68,7 +65,7 @@ func TestAuthZBatchRefAuthZCalls(t *testing.T) {
 	helper.CreateObjectAuth(t, &models.Object{ID: UUID1, Class: className1}, adminKey)
 	helper.CreateObjectAuth(t, &models.Object{ID: UUID1, Class: className2}, adminKey)
 
-	ls := newLogScanner(containers[0].Container())
+	ls := newLogScanner(compose.GetWeaviate().Container())
 	ls.SkipAuthzLogs(t) // startup and object class creation logs that are irrelevant
 
 	from := beaconStart + className1 + "/" + UUID1.String() + "/ref"
@@ -97,11 +94,8 @@ func TestAuthZBatchRefAuthZTenantFiltering(t *testing.T) {
 	customKey := "custom-key"
 	customAuth := helper.CreateAuth(customKey)
 
-	compose, down := composeUpShared(t)
+	_, down := composeUpShared(t)
 	defer down()
-
-	containers := compose.Containers()
-	require.Len(t, containers, 1) // started only one node
 
 	// add classes with object
 	className1 := "AuthZBatchRefREST1"

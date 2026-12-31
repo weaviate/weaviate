@@ -30,12 +30,7 @@ import (
 	"github.com/weaviate/weaviate/test/docker"
 )
 
-func TestMultiNode_RestartInsideMergedBarrier_CommitsAndServes(t *testing.T) {
-	ctx := context.Background()
-	compose, cleanup := start3NodeReindexCluster(ctx, t)
-	defer cleanup()
-	defer dumpContainerLogs(ctx, t, compose)
-
+func testRestartInsideMergedBarrierCommitsAndServes(ctx context.Context, t *testing.T, compose *docker.DockerCompose) {
 	const (
 		className    = "MergedBarrierRestart"
 		totalObjects = 50_000
@@ -88,7 +83,7 @@ func TestMultiNode_RestartInsideMergedBarrier_CommitsAndServes(t *testing.T) {
 	dockerOnNode(ctx, t, compose, restartedNode, "kill")
 	t.Logf("node %d killed inside the merged window", restartedNode)
 	resumeHolder()
-	require.NoError(t, compose.StartAt(ctx, restartedNode-1))
+	require.NoError(t, compose.StartNode(ctx, restartedNode-1))
 
 	reindexhelpers.AwaitReindexFinished(t, restURIOf(compose, 1), taskID,
 		reindexhelpers.WithTimeout(240*time.Second))

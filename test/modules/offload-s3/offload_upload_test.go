@@ -14,6 +14,7 @@ package test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -30,27 +31,9 @@ import (
 
 func Test_UploadS3JourneyHappyPath(t *testing.T) {
 	t.Run("happy path with RF 2 upload to s3 provider", func(t *testing.T) {
-		ctx := context.Background()
-		t.Log("pre-instance env setup")
-		t.Setenv(envS3AccessKey, s3BackupJourneyAccessKey)
-		t.Setenv(envS3SecretKey, s3BackupJourneySecretKey)
+		useCluster(t)
 
-		compose, err := docker.New().
-			WithOffloadS3("offloading", "us-west-1").
-			WithText2VecModel2Vec().
-			With3NodeCluster().
-			Start(ctx)
-		require.Nil(t, err)
-
-		defer func() {
-			if err := compose.Terminate(ctx); err != nil {
-				t.Fatalf("failed to terminate test containers: %s", err.Error())
-			}
-		}()
-
-		helper.SetupClient(compose.GetWeaviate().URI())
-
-		className := "MultiTenantClass"
+		className := "UploadJourney"
 		testClass := models.Class{
 			Class:             className,
 			ReplicationConfig: &models.ReplicationConfig{Factor: 2},
@@ -150,7 +133,7 @@ func Test_UploadS3JourneyHappyPath(t *testing.T) {
 		})
 
 		t.Run("verify tenant does not exists", func(t *testing.T) {
-			_, err = helper.TenantObject(t, tenantObjects[0].Class, tenantObjects[0].ID, tenantNames[0])
+			_, err := helper.TenantObject(t, tenantObjects[0].Class, tenantObjects[0].ID, tenantNames[0])
 			require.NotNil(t, err)
 		})
 
@@ -204,27 +187,9 @@ func Test_UploadS3JourneyHappyPath(t *testing.T) {
 
 func Test_UploadS3JourneyUnhappyPath(t *testing.T) {
 	t.Run("node is down while RF is 3, one weaviate node is down", func(t *testing.T) {
-		ctx := context.Background()
-		t.Log("pre-instance env setup")
-		t.Setenv(envS3AccessKey, s3BackupJourneyAccessKey)
-		t.Setenv(envS3SecretKey, s3BackupJourneySecretKey)
+		compose := useCluster(t)
 
-		compose, err := docker.New().
-			WithOffloadS3("weaviate-offload", "us-west-1").
-			WithText2VecModel2Vec().
-			With3NodeCluster().
-			Start(ctx)
-		require.Nil(t, err)
-
-		defer func() {
-			if err := compose.Terminate(ctx); err != nil {
-				t.Fatalf("failed to terminate test containers: %s", err.Error())
-			}
-		}()
-
-		helper.SetupClient(compose.GetWeaviate().URI())
-
-		className := "MultiTenantClass"
+		className := "UploadNodeDownJourney"
 		testClass := models.Class{
 			Class:             className,
 			ReplicationConfig: &models.ReplicationConfig{Factor: 3},
@@ -296,7 +261,7 @@ func Test_UploadS3JourneyUnhappyPath(t *testing.T) {
 		})
 
 		t.Run("StopNode-2", func(t *testing.T) {
-			require.Nil(t, compose.Stop(ctx, compose.GetWeaviateNode2().Name(), nil))
+			require.Nil(t, compose.Stop(context.Background(), compose.GetWeaviateNode2().Name(), nil))
 		})
 
 		t.Run("updating tenant status", func(t *testing.T) {
@@ -325,11 +290,11 @@ func Test_UploadS3JourneyUnhappyPath(t *testing.T) {
 		})
 
 		t.Run("StartNode-2", func(t *testing.T) {
-			require.Nil(t, compose.Start(ctx, compose.GetWeaviateNode2().Name()))
+			require.Nil(t, compose.Start(context.Background(), compose.GetWeaviateNode2().Name()))
 		})
 
 		t.Run("verify tenant does not exists", func(t *testing.T) {
-			_, err = helper.TenantObject(t, tenantObjects[0].Class, tenantObjects[0].ID, tenantNames[0])
+			_, err := helper.TenantObject(t, tenantObjects[0].Class, tenantObjects[0].ID, tenantNames[0])
 			require.NotNil(t, err)
 		})
 
@@ -348,32 +313,32 @@ func Test_UploadS3JourneyUnhappyPath(t *testing.T) {
 	})
 }
 
-func Test_UploadS3JourneyUnhappyPath_CloudProviderIsDown(t *testing.T) {
-	t.Run("unhappy path with RF 3, cloud provider is down", func(t *testing.T) {
-		ctx := context.Background()
+func Test_CloudProviderIsDown(t *testing.T) {
+	ctx := context.Background()
 
-		t.Log("pre-instance env setup")
-		t.Setenv(envS3AccessKey, s3BackupJourneyAccessKey)
-		t.Setenv(envS3SecretKey, s3BackupJourneySecretKey)
+	t.Log("pre-instance env setup")
+	t.Setenv(envS3AccessKey, s3BackupJourneyAccessKey)
+	t.Setenv(envS3SecretKey, s3BackupJourneySecretKey)
 
-		compose, err := docker.New().
-			WithOffloadS3("offloading", "us-west-1").
-			WithWeaviateEnv("OFFLOAD_TIMEOUT", "2").
-			WithWeaviateEnv("OFFLOAD_S3_CONCURRENCY", "1").
-			WithWeaviateEnv("OFFLOAD_S3_WORKERS", "1").
-			WithText2VecModel2Vec().
-			With3NodeCluster().
-			Start(ctx)
-		require.Nil(t, err)
+	compose, err := docker.New().
+		WithOffloadS3("offloading", "us-west-1").
+		WithWeaviateEnv("OFFLOAD_TIMEOUT", "2").
+		WithWeaviateEnv("OFFLOAD_S3_CONCURRENCY", "1").
+		WithWeaviateEnv("OFFLOAD_S3_WORKERS", "1").
+		WithText2VecModel2Vec().
+		With3NodeCluster().
+		Start(ctx)
+	require.Nil(t, err)
 
-		defer func() {
-			if err := compose.Terminate(ctx); err != nil {
-				t.Fatalf("failed to terminate test containers: %s", err.Error())
-			}
-		}()
+	defer func() {
+		if err := compose.Terminate(ctx); err != nil {
+			t.Fatalf("failed to terminate test containers: %s", err.Error())
+		}
+	}()
 
-		helper.SetupClient(compose.GetWeaviate().URI())
+	helper.SetupClient(compose.GetWeaviate().URI())
 
+	t.Run("unhappy path with RF 3, cloud provider goes down", func(t *testing.T) {
 		className := "MultiTenantClass"
 		testClass := models.Class{
 			Class:             className,
@@ -498,6 +463,69 @@ func Test_UploadS3JourneyUnhappyPath_CloudProviderIsDown(t *testing.T) {
 					}
 				}
 			}, 60*time.Second, time.Second, fmt.Sprintf("tenant was never %s", models.TenantActivityStatusHOT))
+		})
+	})
+
+	t.Run("create tenant, delete tenant", func(t *testing.T) {
+		// A no-op when the subtest above already removed MinIO.
+		require.NoError(t, compose.TerminateContainer(ctx, docker.MinIO))
+
+		className := "DeleteTenantsProviderDown"
+		testClass := models.Class{
+			Class:             className,
+			ReplicationConfig: &models.ReplicationConfig{Factor: 2},
+			MultiTenancyConfig: &models.MultiTenancyConfig{
+				Enabled: true,
+			},
+		}
+		t.Run("create class with multi-tenancy enabled", func(t *testing.T) {
+			helper.CreateClass(t, &testClass)
+		})
+
+		defer func() {
+			helper.DeleteClass(t, className)
+		}()
+
+		tenantNames := []string{
+			"Tenant1", "Tenant2", "Tenant3",
+		}
+		t.Run("create tenants", func(t *testing.T) {
+			tenants := make([]*models.Tenant, len(tenantNames))
+			for i := range tenants {
+				tenants[i] = &models.Tenant{Name: tenantNames[i], ActivityStatus: models.TenantActivityStatusACTIVE}
+			}
+			helper.CreateTenants(t, className, tenants)
+		})
+
+		t.Run("delete tenant 1 in time manner", func(t *testing.T) {
+			customCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			defer cancel()
+
+			errChan := make(chan error, 1)
+			go func() {
+				errChan <- helper.DeleteTenantsWithContext(t, customCtx, className, []string{tenantNames[0]})
+			}()
+
+			select {
+			case err := <-errChan:
+				require.NoError(t, err, "got error while expecting none")
+
+			case <-customCtx.Done():
+				require.FailNowf(t, "operation took longer than timeout: %v", customCtx.Err().Error())
+			}
+		})
+
+		t.Run("get tenants after deletion", func(t *testing.T) {
+			response, err := helper.GetTenants(t, className)
+			require.NoError(t, err)
+			returnedTenantsNames := []string{}
+			for _, tn := range response.Payload {
+				returnedTenantsNames = append(returnedTenantsNames, tn.Name)
+			}
+
+			slices.Sort(tenantNames[1:])
+			slices.Sort(returnedTenantsNames)
+			require.Equal(t, tenantNames[1:], returnedTenantsNames, "expected tenant to be deleted but it's not")
 		})
 	})
 }

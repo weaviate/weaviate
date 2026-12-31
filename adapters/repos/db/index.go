@@ -1137,13 +1137,30 @@ func (i *Index) shouldRecoverShardFromPeer(ctx context.Context, shardName string
 	return true
 }
 
+// checkShardName refuses a name no shard can have. A request from another node
+// can carry any name, and the name becomes a directory inside the index.
+func checkShardName(shardName string) error {
+	if err := schema.ValidateTenantName(shardName); err != nil {
+		return fmt.Errorf("invalid shard name %q: %w", shardName, err)
+	}
+	return nil
+}
+
+// checkOpID refuses an op ID that could lead out of the directory its file or
+// folder belongs in. A request from another node can carry any ID.
+func checkOpID(opID string) error {
+	if err := schema.ValidateTenantName(opID); err != nil {
+		return fmt.Errorf("invalid op ID %q: %w", opID, err)
+	}
+	return nil
+}
+
 // ensureShardDir: a missing folder at startup then always means a wipe.
 func (i *Index) ensureShardDir(shardName string) error {
-	name := filepath.Base(shardName)
-	if name != shardName || name == "." || name == ".." {
-		return fmt.Errorf("invalid shard name %q", shardName)
+	if err := checkShardName(shardName); err != nil {
+		return err
 	}
-	return os.MkdirAll(filepath.Join(i.path(), name), os.ModePerm)
+	return os.MkdirAll(shardPath(i.path(), shardName), os.ModePerm)
 }
 
 // used to init/create shard in different moments of index's lifecycle, therefore it needs to be called
@@ -1151,6 +1168,10 @@ func (i *Index) ensureShardDir(shardName string) error {
 func (i *Index) initShard(ctx context.Context, shardName string, class *models.Class,
 	promMetrics *monitoring.PrometheusMetrics, disableLazyLoad bool, implicitShardLoading bool,
 ) (ShardLike, error) {
+	if err := checkShardName(shardName); err != nil {
+		return nil, fmt.Errorf("init shard of index %s: %w", i.ID(), err)
+	}
+
 	if disableLazyLoad && i.Config.lazyShardUnloading() {
 		lazy, err := i.initLoadedLazyShard(ctx, shardName, class, promMetrics, loadOpts{noAccess: isBackgroundShardAccess(ctx)})
 		if err != nil {
@@ -4097,11 +4118,7 @@ func (i *Index) getLoadedShard(shardName string) (shard ShardLike, release func(
 	if i.closed {
 		return nil, func() {}, fmt.Errorf("local shard %q: %w", shardName, errAlreadyShutdown)
 	}
-	return i.getLoadedShardCloseLocked(shardName)
-}
 
-// getLoadedShardCloseLocked is getLoadedShard for a caller already holding closeLock.RLock with i.closed checked; re-taking the RLock deadlocks behind a queued writer.
-func (i *Index) getLoadedShardCloseLocked(shardName string) (shard ShardLike, release func(), err error) {
 	i.shardCreateLocks.RLock(shardName)
 	defer i.shardCreateLocks.RUnlock(shardName)
 

@@ -10,7 +10,7 @@ function build() {
   GIT_REVISION=$(git rev-parse --short HEAD)
   GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
   echo_red $1 $2
-  docker compose -f "$1" build --build-arg GIT_REVISION="$GIT_REVISION" --build-arg GIT_BRANCH="$GIT_BRANCH" --build-arg EXTRA_BUILD_ARGS="-race" "$2"
+  docker compose -f "$1" build --build-arg GIT_REVISION="$GIT_REVISION" --build-arg GIT_BRANCH="$GIT_BRANCH" --build-arg EXTRA_BUILD_ARGS="-race -gcflags=all=-dwarf=false" "$2"
   echo "Start up docker compose setup..."
 }
 
@@ -62,17 +62,18 @@ fi
 COMPOSE_FILE=docker-compose-test.yml
 VECTORIZER_SERVICE=text2vec-model2vec
 
-build "$COMPOSE_FILE" weaviate
-surpress_on_success docker compose -f "$COMPOSE_FILE" up --force-recreate -d weaviate "$VECTORIZER_SERVICE"
+# The compose files below run TEST_WEAVIATE_IMAGE, or the image built here if it is unset.
+if [[ -z "${TEST_WEAVIATE_IMAGE:-}" ]]; then
+  build "$COMPOSE_FILE" weaviate
+fi
+surpress_on_success docker compose -f "$COMPOSE_FILE" up --no-build --force-recreate -d weaviate "$VECTORIZER_SERVICE"
 
 if [ "$START_WEAVIATE_AUTH" == "true" ]; then
-  build docker-compose-auth-test.yml weaviate-auth
-  surpress_on_success docker compose -f docker-compose-auth-test.yml up --force-recreate -d weaviate-auth
+  surpress_on_success docker compose -f docker-compose-auth-test.yml up --no-build --force-recreate -d weaviate-auth
 fi
 
 if [ "$START_WEAVIATE_MCP" == "true" ]; then
-  build docker-compose-mcp-test.yml weaviate-mcp
-  surpress_on_success docker compose -f docker-compose-mcp-test.yml up --force-recreate -d weaviate-mcp
+  surpress_on_success docker compose -f docker-compose-mcp-test.yml up --no-build --force-recreate -d weaviate-mcp
 fi
 
 wait "$COMPOSE_FILE"

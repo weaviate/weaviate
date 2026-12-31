@@ -31,9 +31,6 @@ func TestAuthzAllEndpointsAdminDynamically(t *testing.T) {
 	compose, down := composeUpShared(t)
 	defer down()
 
-	containers := compose.Containers()
-	require.Len(t, containers, 1) // started only one node
-
 	var endpointStats endpointStatsSlice
 
 	className := "ABC"
@@ -53,7 +50,7 @@ func TestAuthzAllEndpointsAdminDynamically(t *testing.T) {
 	require.Nil(t, err)
 
 	endpoints := col.allEndpoints()
-	ls := newLogScanner(containers[0].Container())
+	ls := newLogScanner(compose.GetWeaviate().Container())
 	ls.GetAuthzLogs(t) // startup logs that are irrelevant
 
 	for _, endpoint := range endpoints {

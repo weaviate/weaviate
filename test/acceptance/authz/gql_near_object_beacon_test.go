@@ -12,12 +12,10 @@
 package authz
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-openapi/strfmt"
 	"github.com/stretchr/testify/assert"
@@ -25,37 +23,19 @@ import (
 
 	"github.com/weaviate/weaviate/client/objects"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
 
 func TestAuthZNearObjectBeacon(t *testing.T) {
-	adminUser := "admin-user"
 	adminKey := "admin-key"
 	customUser := "custom-user"
 	customKey := "custom-key"
-	patternUser := "pattern-user"
-	patternKey := "pattern-key"
+	patternUser := "custom-user2"
+	patternKey := "custom-key2"
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-
-	compose, err := docker.New().
-		WithWeaviate().
-		WithApiKey().WithUserApiKey(adminUser, adminKey).WithUserApiKey(customUser, customKey).
-		WithUserApiKey(patternUser, patternKey).
-		WithRBAC().WithRbacRoots(adminUser).
-		Start(ctx)
-	require.Nil(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %v", err)
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
+	_, down := composeUpShared(t)
+	defer down()
 
 	papersClass := "AuthzNearObjectPapers"
 	booksClass := "AuthzNearObjectBooks"

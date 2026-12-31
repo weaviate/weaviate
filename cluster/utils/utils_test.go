@@ -13,6 +13,7 @@ package utils
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -20,4 +21,10 @@ import (
 func TestFreeTcpPort(t *testing.T) {
 	port := MustGetFreeTCPPort()
 	assert.Greater(t, port, 0)
+}
+
+func TestNewExponentialBackoffStartsAtInitialInterval(t *testing.T) {
+	const initial = 10 * time.Millisecond
+	first := NewExponentialBackoff(initial, time.Minute).NextBackOff()
+	assert.InDelta(t, initial, first, float64(initial)/2) // jitter is 50%
 }
