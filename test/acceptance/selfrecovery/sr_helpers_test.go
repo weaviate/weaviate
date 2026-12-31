@@ -82,7 +82,7 @@ type srClusterCfg struct {
 	lazyLoading      bool // force lazy shard loading with warmupMinObjects as the sweep threshold
 	warmupMinObjects int
 	persistentData   bool // keep /data across a stop/start (tmpfs is lost on stop)
-	concurrency      int  // SELF_RECOVERY_CONCURRENCY; 0 keeps the suite default of 2
+	concurrency      int  // SELF_RECOVERY_CONCURRENCY; 0 keeps the suite default of 4
 	unlicensed       bool // omit LICENSE_KEY: the flag is on but no new recovery may start
 	flushAfter1s     bool // flush memtables after 1 s, not 60 s, because verbose object counts only see flushed segments
 }
@@ -92,7 +92,7 @@ func startSelfRecoveryCluster(ctx context.Context, t *testing.T, cfg srClusterCf
 	t.Helper()
 	concurrency := cfg.concurrency
 	if concurrency == 0 {
-		concurrency = 2
+		concurrency = 4
 	}
 	b := docker.New().
 		WithWeaviateCluster(3).
@@ -116,7 +116,9 @@ func startSelfRecoveryCluster(ctx context.Context, t *testing.T, cfg srClusterCf
 		b = b.WithWeaviateEnv("RAFT_TRAILING_LOGS", "1")
 	}
 	if cfg.flushAfter1s {
-		b = b.WithWeaviateEnv("PERSISTENCE_MEMTABLES_FLUSH_DIRTY_AFTER_SECONDS", "1")
+		// At the default reuse size of 4096 bytes, a memtable with a smaller log is never flushed, so its objects are never counted.
+		b = b.WithWeaviateEnv("PERSISTENCE_MEMTABLES_FLUSH_DIRTY_AFTER_SECONDS", "1").
+			WithWeaviateEnv("PERSISTENCE_MAX_REUSE_WAL_SIZE", "0")
 	}
 	if cfg.debugPort {
 		b = b.WithWeaviateWithDebugPort()
@@ -138,18 +140,42 @@ func startSelfRecoveryCluster(ctx context.Context, t *testing.T, cfg srClusterCf
 // assertNodeLogContains blocks until node idx's full log contains needle.
 func assertNodeLogContains(ctx context.Context, t *testing.T, compose *docker.DockerCompose, idx int, needle string) {
 	t.Helper()
-	node, err := compose.ContainerAt(idx)
-	require.NoError(t, err, "node %d: container", idx)
 	require.EventuallyWithT(t, func(ct *assert.CollectT) {
-		logs, err := node.Container().Logs(ctx)
-		require.NoError(ct, err, "node %d: logs", idx)
-		buf, err := io.ReadAll(logs)
-		if cerr := logs.Close(); cerr != nil {
-			t.Logf("node %d: close logs: %v", idx, cerr)
-		}
-		require.NoError(ct, err, "node %d: read logs", idx)
-		require.Contains(ct, string(buf), needle, "node %d log", idx)
+		log, err := nodeLog(ctx, compose, idx)
+		require.NoError(ct, err, "node %d: read log", idx)
+		require.Contains(ct, log, needle, "node %d log", idx)
 	}, time.Minute, 2*time.Second, "node %d log never contained %q", idx, needle)
+}
+
+func nodeLog(ctx context.Context, compose *docker.DockerCompose, idx int) (string, error) {
+	node, err := compose.ContainerAt(idx)
+	if err != nil {
+		return "", err
+	}
+	logs, err := node.Container().Logs(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer logs.Close()
+	buf, err := io.ReadAll(logs)
+	return string(buf), err
+}
+
+// scheduledRecoveries returns the log lines with which the nodes queued recoveries for class.
+// It reads the logs because the recovery of a shard that is empty on every node ends without an op.
+func scheduledRecoveries(ctx context.Context, t *testing.T, compose *docker.DockerCompose, class string) []string {
+	t.Helper()
+	var scheduled []string
+	for idx := range 3 {
+		log, err := nodeLog(ctx, compose, idx)
+		require.NoError(t, err, "node %d: read log", idx)
+		for line := range strings.Lines(log) {
+			if strings.Contains(line, "recovery from peer scheduled") && strings.Contains(line, class) {
+				scheduled = append(scheduled, line)
+			}
+		}
+	}
+	return scheduled
 }
 
 // waitClusterHealthy blocks until all 3 nodes report HEALTHY.
@@ -302,23 +328,24 @@ func waitSelfRecoveryOpFired(t *testing.T, node string) {
 	}, 5*time.Minute, 1*time.Second, "no SELF_RECOVERY op observed for the wiped node")
 }
 
-// assertNoActiveRecovery fails if any of the nodes has an active SELF_RECOVERY op within d.
-func assertNoActiveRecovery(t *testing.T, nodeNames []string, d time.Duration) {
+func selfRecoveryOpsByNode(t *testing.T, nodeNames []string) map[string]map[string]string {
 	t.Helper()
-	quiet := assert.Never(t, func() bool {
-		for _, node := range nodeNames {
-			if found, _ := hasActiveSelfRecoveryOp(t, node); found {
-				return true
-			}
-		}
-		return false
-	}, d, 1*time.Second, "unexpected active SELF_RECOVERY op on one of %v", nodeNames)
-	if quiet {
-		return
-	}
+	ops := map[string]map[string]string{}
 	for _, node := range nodeNames {
-		t.Logf("ops targeting %s:", node)
-		dumpSelfRecoveryOps(t, node)
+		ops[node] = mustSelfRecoveryOpTargets(t, node)
+	}
+	return ops
+}
+
+// requireRecoveredOnly fails unless the ops registered since before, finished ones included, are exactly want on each node.
+// It first waits until no shard of classes reads RECOVERING, as one does while its recovery is queued and has no op yet.
+func requireRecoveredOnly(t *testing.T, before map[string]map[string]string, classes []string, want map[string][]string) {
+	t.Helper()
+	for node, ops := range before {
+		for _, class := range classes {
+			waitNoShardRecovering(t, class, node)
+		}
+		require.ElementsMatch(t, want[node], mustNewSelfRecoveryTargets(t, node, ops), "SELF_RECOVERY ops of %s", node)
 	}
 }
 

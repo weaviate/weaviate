@@ -14,7 +14,6 @@ package selfrecovery
 import (
 	"context"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
 	"time"
@@ -41,19 +40,11 @@ func srTenantedClass(name string) *models.Class {
 // dumpNodeLogLines prints node idx's log lines matching any needle; for failure diagnosis only.
 func dumpNodeLogLines(ctx context.Context, t *testing.T, compose *docker.DockerCompose, idx int, needles ...string) {
 	t.Helper()
-	node, err := compose.ContainerAt(idx)
+	log, err := nodeLog(ctx, compose, idx)
 	if err != nil {
-		t.Logf("node %d: container unavailable: %v", idx, err)
-		return
+		t.Logf("node %d: read log: %v", idx, err)
 	}
-	logs, err := node.Container().Logs(ctx)
-	if err != nil {
-		t.Logf("node %d: logs unavailable: %v", idx, err)
-		return
-	}
-	defer logs.Close()
-	buf, _ := io.ReadAll(logs)
-	for _, line := range strings.Split(string(buf), "\n") {
+	for _, line := range strings.Split(log, "\n") {
 		for _, needle := range needles {
 			if strings.Contains(line, needle) {
 				t.Logf("node %d: %s", idx, line)
@@ -87,20 +78,6 @@ func dumpSelfRecoveryOps(t *testing.T, targetNode string) {
 		}
 		t.Logf("op %v type=%s collection=%s shard=%s state=%s", op.ID, opType, coll, shard, state)
 	}
-}
-
-func selfRecoveryOpIDs(t *testing.T, targetNode string) map[string]struct{} {
-	t.Helper()
-	body, err := helper.Client(t).Replication.ListReplication(
-		replication.NewListReplicationParams().WithTargetNode(&targetNode), nil)
-	require.NoError(t, err)
-	ids := map[string]struct{}{}
-	for _, op := range body.Payload {
-		if op.Type != nil && *op.Type == "SELF_RECOVERY" && op.ID != nil {
-			ids[op.ID.String()] = struct{}{}
-		}
-	}
-	return ids
 }
 
 func readTenantObjectsFromNode(t *testing.T, compose *docker.DockerCompose, class, idPrefix string, n int, node, tenant string) {
@@ -195,12 +172,9 @@ func TestSelfRecoveryLazyWipedNode(t *testing.T) {
 	})
 
 	mustRun(t, "donors answered the probe for the never-written tenant without loading it", func(t *testing.T) {
+		// A probe that loads the shard does so before it answers, and every recovery is over by now.
 		for _, node := range donors {
-			node := node
-			assert.Never(t, func() bool {
-				statuses, err := shardStatusesOnNode(t, mtClass, node)
-				return err == nil && statuses[neverTenant] != nil && statuses[neverTenant].Loaded
-			}, 10*time.Second, 1*time.Second, "donor %s loaded the never-written tenant", node)
+			assertShardLoadedState(t, mtClass, node, map[string]bool{neverTenant: false})
 		}
 	})
 
@@ -236,7 +210,10 @@ func TestSelfRecoveryLazyIntactRestartLeavesRegisteredTenantsAlone(t *testing.T)
 	)
 	restartedNode := docker.Weaviate2
 	allNodes := []string{docker.Weaviate0, docker.Weaviate1, docker.Weaviate2}
-	var opsBeforeRestart map[string]struct{}
+	var (
+		opsBeforeRestart       map[string]map[string]string
+		scheduledBeforeRestart []string
+	)
 
 	mustRun(t, "wait for cluster to form quorum", func(t *testing.T) {
 		waitClusterHealthy(t)
@@ -256,7 +233,8 @@ func TestSelfRecoveryLazyIntactRestartLeavesRegisteredTenantsAlone(t *testing.T)
 		for _, node := range allNodes {
 			assertShardLoadedState(t, mtClass, node, map[string]bool{writtenTenant: true, neverTenant: false})
 		}
-		opsBeforeRestart = selfRecoveryOpIDs(t, restartedNode)
+		opsBeforeRestart = selfRecoveryOpsByNode(t, allNodes)
+		scheduledBeforeRestart = scheduledRecoveries(ctx, t, compose, mtClass)
 	})
 
 	mustRun(t, "restart node-3 without wiping it", func(t *testing.T) {
@@ -267,9 +245,8 @@ func TestSelfRecoveryLazyIntactRestartLeavesRegisteredTenantsAlone(t *testing.T)
 	})
 
 	mustRun(t, "no recovery fires for tenants whose folder exists", func(t *testing.T) {
-		assertNoActiveRecovery(t, []string{restartedNode}, 20*time.Second)
-		require.Equal(t, opsBeforeRestart, selfRecoveryOpIDs(t, restartedNode),
-			"an intact restart must not self-recover a registered tenant")
+		requireRecoveredOnly(t, opsBeforeRestart, []string{mtClass}, nil)
+		require.Equal(t, scheduledBeforeRestart, scheduledRecoveries(ctx, t, compose, mtClass))
 	})
 
 	mustRun(t, "both tenants come back cold under the warmup threshold", func(t *testing.T) {

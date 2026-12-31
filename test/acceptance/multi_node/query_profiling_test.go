@@ -9,7 +9,7 @@
 //  CONTACT: hello@weaviate.io
 //
 
-package profiling
+package multi_node
 
 import (
 	"context"
@@ -22,26 +22,14 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	pb "github.com/weaviate/weaviate/grpc/generated/protocol/v1"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/usecases/byteops"
 )
 
-const className = "ProfileTest"
-
 func TestQueryProfiling(t *testing.T) {
+	const className = "ProfileTest"
 	ctx := context.Background()
-
-	compose, err := docker.New().
-		WithWeaviateClusterWithGRPC().
-		Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, compose.Terminate(ctx))
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
+	compose := cluster.Use(t)
 
 	grpcConn, err := helper.CreateGrpcConnectionClient(compose.GetWeaviate().GrpcURI())
 	require.NoError(t, err)

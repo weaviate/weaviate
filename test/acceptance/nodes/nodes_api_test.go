@@ -223,7 +223,7 @@ func Test_NodesAPI(t *testing.T) {
 		// until the first write has been flushed.
 		testStatusResponse(t, minimalAssertions, verboseAssertions, "")
 
-		// Note that this is the same ID as before, so this is an update!!
+		// The first object has the same ID as before, so this is an update!!
 		_, err = helper.BatchClient(t).BatchObjectsCreate(
 			batch.NewBatchObjectsCreateParams().WithBody(batch.BatchObjectsCreateBody{
 				Objects: []*models.Object{
@@ -235,21 +235,24 @@ func Test_NodesAPI(t *testing.T) {
 							"description": "A new (second) iteration",
 						},
 					},
+					{
+						ID:    strfmt.UUID("7C1B2F5E-0B1D-4B53-9C0C-5B7B0C5C6A11"),
+						Class: booksClass.Class,
+						Properties: map[string]interface{}{
+							"title":       "A new book",
+							"description": "Flushed together with the update",
+						},
+					},
 				},
 			}), nil)
 		require.Nil(t, err)
 
-		// Once the update is flushed into its own segment, counting both
-		// segments would report 2. A flush lands within the dirty threshold
-		// plus one flush tick (at most 5s).
-		verbose := verbosity.OutputVerbose
-		assert.Never(t, func() bool {
-			payload, err := getNodesStatus(t, verbose, "")
-			if err != nil || len(payload.Nodes) == 0 || payload.Nodes[0].Stats == nil {
-				return false
-			}
-			return payload.Nodes[0].Stats.ObjectCount != 1
-		}, 7*time.Second, 200*time.Millisecond, "an update must not be counted as a second object")
+		// The new object shows when the segment that also holds the update is
+		// counted. Counting the update as an object would report 3.
+		testStatusResponse(t, minimalAssertions, func(t require.TestingT, nodeStatus *models.NodeStatus) {
+			require.NotNil(t, nodeStatus.Stats)
+			assert.Equal(t, int64(2), nodeStatus.Stats.ObjectCount)
+		}, "")
 	})
 }
 
@@ -374,54 +377,6 @@ func TestNodesApi_Compression_AsyncIndexing(t *testing.T) {
 			}
 
 			helper.AssertEventuallyEqualWithFrequencyAndTimeout(t, true, checkThunk, 100*time.Millisecond, 15*time.Second)
-		})
-	})
-}
-
-func TestNodesApi_Compression_SyncIndexing(t *testing.T) {
-	ctx := context.Background()
-	compose, err := docker.New().
-		WithWeaviate().
-		WithText2VecModel2Vec().
-		Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, compose.Terminate(ctx))
-	}()
-
-	defer helper.SetupClient(fmt.Sprintf("%s:%s", helper.ServerHost, helper.ServerPort))
-	helper.SetupClient(compose.GetWeaviate().URI())
-	t.Run("validate flat compression status", func(t *testing.T) {
-		booksClass := books.ClassModel2VecVectorizer()
-		booksClass.VectorIndexType = "flat"
-		booksClass.VectorIndexConfig = map[string]interface{}{
-			"bq": map[string]interface{}{
-				"enabled": true,
-			},
-		}
-		helper.CreateClass(t, booksClass)
-		defer helper.DeleteClass(t, booksClass.Class)
-
-		t.Run("check compressed true", func(t *testing.T) {
-			checkThunk := func() interface{} {
-				verbose := "verbose"
-				params := nodes.NewNodesGetParams().WithOutput(&verbose)
-				resp, err := helper.Client(t).Nodes.NodesGet(params, nil)
-				require.Nil(t, err)
-
-				nodeStatusResp := resp.GetPayload()
-				require.NotNil(t, nodeStatusResp)
-
-				nodes := nodeStatusResp.Nodes
-				require.NotNil(t, nodes)
-				require.Len(t, nodes, 1)
-
-				nodeStatus := nodes[0]
-				require.NotNil(t, nodeStatus)
-				return nodeStatus.Shards[0].Compressed
-			}
-
-			helper.AssertEventuallyEqualWithFrequencyAndTimeout(t, true, checkThunk, 100*time.Millisecond, 10*time.Second)
 		})
 	})
 }

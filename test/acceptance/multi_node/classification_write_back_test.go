@@ -9,10 +9,9 @@
 //  CONTACT: hello@weaviate.io
 //
 
-package classification_write_back
+package multi_node
 
 import (
-	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -26,7 +25,6 @@ import (
 	"github.com/weaviate/weaviate/cluster/router/types"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 )
 
@@ -38,22 +36,12 @@ const (
 var categoryVectors = [][]float32{{1, 0, 0}, {0, 1, 0}}
 
 func TestClassificationWriteBackMultiNode(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-
-	compose, err := docker.New().WithWeaviateCluster(nrNodes).Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, compose.Terminate(ctx))
-	}()
-
+	compose := cluster.Use(t)
 	uris := []string{
 		compose.GetWeaviate().URI(),
 		compose.GetWeaviateNode2().URI(),
 		compose.GetWeaviateNode3().URI(),
 	}
-	helper.SetupClient(uris[0])
-	defer helper.ResetClient()
 
 	tests := []struct {
 		name         string

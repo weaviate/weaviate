@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -31,6 +32,16 @@ import (
 	"github.com/weaviate/weaviate/entities/verbosity"
 	"github.com/weaviate/weaviate/test/helper"
 )
+
+// defaultNode runs without the settings that docker-compose-test.yml adds for the
+// other tests, such as a memtable flush after 2 s.
+var defaultNode = docker.NewSharedCompose(func() *docker.Compose {
+	return docker.New().WithWeaviate()
+})
+
+func TestMain(m *testing.M) {
+	os.Exit(docker.RunWithShared(m, defaultNode))
+}
 
 // Tests that sort parameters are validated with the correct class
 func TestSort(t *testing.T) {

@@ -735,20 +735,65 @@ function run_acceptance_licensed() {
   run_aof_group "licensed" "${packages[@]}"
 }
 
+# run_test_binary runs a test binary that `go test -c` built. Like `go test`, it
+# runs it in the package's directory and prints the output only on failure.
+# Parameters:
+#   $1: pkg - import path of the package
+#   $2: binary - its test binary. If the file is missing, `go test` runs instead.
+#   $3: limit - timeout of the tests in whole minutes, such as 20m
+#   $@: flags - test flags in their -test.* form
+#
+# The body is a subshell, so each binary has a parent process of its own.
+# Testcontainers starts one cleanup container per parent. With one parent for the
+# group, containers that a package leaves behind could run until the group ends.
+function run_test_binary() (
+  local pkg="$1" binary="$2" limit="$3"
+  shift 3
+  set -- -test.timeout="$limit" "$@"
+  if [[ ! -x "$binary" ]]; then
+    go test -count 1 -race "$pkg" "$@"
+    return
+  fi
+
+  local dir status=0 note=""
+  dir=$(go list -f '{{.Dir}}' "$pkg") || return 1
+  cd "$dir" || return 1
+  # -test.timeout does not cover the code around m.Run in a TestMain. If a binary
+  # hangs there, timeout ends it as `go test` would. At 10% over the limit it sends
+  # SIGQUIT, on which Go prints the goroutines. macOS has no timeout command.
+  local -a guard=()
+  if command -v timeout >/dev/null; then
+    guard=(timeout --foreground -s QUIT -k 60 "$((${limit%m} * 66))")
+  fi
+  SECONDS=0
+  # -test.paniconexit0 fails a test that calls os.Exit(0).
+  ${guard[@]+"${guard[@]}"} "$binary" -test.paniconexit0 "$@" </dev/null >"$binary.log" 2>&1 || status=$?
+  if [[ $status -ne 0 ]]; then
+    cat "$binary.log"
+    printf 'FAIL\t%s\t%ss (exit status %s)\n' "$pkg" "$SECONDS" "$status"
+    return 1
+  fi
+  if grep -q '^testing: warning: no tests to run$' "$binary.log"; then
+    note=" [no tests to run]"
+  fi
+  printf 'ok  \t%s\t%ss%s\n' "$pkg" "$SECONDS" "$note"
+)
+
 # run_aof_group runs a group of acceptance test packages with appropriate test flags.
 # Parameters:
 #   $1: group_name - display name for the group (e.g., "1", "2")
 #   $@: package_paths - list of package paths to run
 #
 # Optional env vars (read by this function):
-#   AOF_GROUP_RUN  - if non-empty, passed as `-run "$AOF_GROUP_RUN"` to go test
-#   AOF_GROUP_SKIP - if non-empty, passed as `-skip "$AOF_GROUP_SKIP"` to go test
-#   AOF_GROUP_PARALLEL - if non-empty, passed as `-parallel "$AOF_GROUP_PARALLEL"` to go test
+#   AOF_GROUP_RUN  - if non-empty, passed as `-test.run "$AOF_GROUP_RUN"` to the tests
+#   AOF_GROUP_SKIP - if non-empty, passed as `-test.skip "$AOF_GROUP_SKIP"` to the tests
+#   AOF_GROUP_PARALLEL - if non-empty, passed as `-test.parallel "$AOF_GROUP_PARALLEL"` to the tests
 # Use AOF_GROUP_RUN and AOF_GROUP_SKIP to shard a heavy test package across multiple CI jobs.
 #
 # Stress tests automatically get different flags (no timeout, no race detector).
 # Returns 1 if any test fails, 0 if all succeed.
-function run_aof_group() {
+# The body is a subshell, whose EXIT trap removes the test binaries.
+function run_aof_group() (
   local group_name="$1"
   shift
   local -a package_paths=("$@")
@@ -769,14 +814,24 @@ function run_aof_group() {
   # reports an empty array as unbound under set -u.
   local -a extra_flags=()
   if [[ -n "${AOF_GROUP_RUN:-}" ]]; then
-    extra_flags+=(-run "$AOF_GROUP_RUN")
+    extra_flags+=(-test.run "$AOF_GROUP_RUN")
   fi
   if [[ -n "${AOF_GROUP_SKIP:-}" ]]; then
-    extra_flags+=(-skip "$AOF_GROUP_SKIP")
+    extra_flags+=(-test.skip "$AOF_GROUP_SKIP")
   fi
   if [[ -n "${AOF_GROUP_PARALLEL:-}" ]]; then
     echo "  -parallel: $AOF_GROUP_PARALLEL"
-    extra_flags+=(-parallel "$AOF_GROUP_PARALLEL")
+    extra_flags+=(-test.parallel "$AOF_GROUP_PARALLEL")
+  fi
+
+  # Linking takes most of the build time, and one command links several packages
+  # at once. The linker flags are those of a plain `go test`. A package that gets
+  # no binary here goes through `go test` below, which reports why.
+  local bin_dir
+  bin_dir=$(mktemp -d) || return 1
+  trap 'rm -rf "$bin_dir"' EXIT
+  if [[ ${#package_paths[@]} -gt 1 ]]; then
+    go test -c -race -ldflags='-s -w' -o "$bin_dir/" "${package_paths[@]/#/./}" || true
   fi
 
   local testFailed=0
@@ -791,7 +846,7 @@ function run_aof_group() {
           testFailed=1
         fi
       else
-        if ! go test -count 1 -timeout="$group_timeout" -race ${extra_flags[@]+"${extra_flags[@]}"} "$pkg"; then
+        if ! run_test_binary "$pkg" "$bin_dir/${pkg##*/}.test" "$group_timeout" ${extra_flags[@]+"${extra_flags[@]}"}; then
           echo "Test for $pkg failed" >&2
           testFailed=1
         fi
@@ -801,7 +856,7 @@ function run_aof_group() {
 
   [[ $testFailed -eq 1 ]] && return 1
   return 0
-}
+)
 
 # get_aof_group returns the package list for the specified group number (1-3).
 function get_aof_group() {
@@ -836,6 +891,13 @@ function get_other_packages() {
   printf '%s\n' "${other_fast_packages[@]}"
 }
 
+# shared_server_model2vec_image prints the model image that the shared
+# docker-compose server has already pulled. The test containers default to a
+# larger one.
+function shared_server_model2vec_image() {
+  docker compose -f docker-compose-test.yml config --images text2vec-model2vec
+}
+
 # run_acceptance_only_fast_group runs a specific group of fast acceptance tests.
 # Parameters:
 #   $1: GROUP - group number to run (1-4)
@@ -844,6 +906,12 @@ function get_other_packages() {
 function run_acceptance_only_fast_group() {
   build_weaviate_test_image
   local GROUP="$1"
+  # Group 3 keeps the default image, because graphql_resolvers expects the result order of its model.
+  # The variable is local, because the named_vectors tests need the vector length of that model.
+  if [[ "$GROUP" != 3 ]]; then
+    local -x TEST_TEXT2VEC_MODEL2VEC_IMAGE
+    TEST_TEXT2VEC_MODEL2VEC_IMAGE=$(shared_server_model2vec_image)
+  fi
 
   local -a AOF_GROUP1=()
   local -a AOF_GROUP2=()
@@ -1167,6 +1235,8 @@ function run_go_client_group() {
 function run_acceptance_go_client_only_fast_group() {
   build_weaviate_test_image
   local GROUP="$1"
+  local -x TEST_TEXT2VEC_MODEL2VEC_IMAGE
+  TEST_TEXT2VEC_MODEL2VEC_IMAGE=$(shared_server_model2vec_image)
 
   case "$GROUP" in
     1)

@@ -106,10 +106,10 @@ func TestSelfRecoveryUnlicensedDoesNotRecover(t *testing.T) {
 	})
 
 	mustRun(t, "no recovery registered and the removed shards stay empty", func(t *testing.T) {
-		assertNoActiveRecovery(t, []string{victim}, 10*time.Second)
-		require.Empty(t, mustNewSelfRecoveryTargets(t, victim, opsBefore))
 		waitNoShardRecovering(t, class, victim)
 		assertShardLoadedState(t, class, victim, map[string]bool{removed[0]: true, removed[1]: true, kept: true})
+		// A shard being recovered does not read loaded, so by now a wrongly started recovery has its op.
+		require.Empty(t, mustNewSelfRecoveryTargets(t, victim, opsBefore))
 		assertShardObjectCounts(t, class, victim, map[string]int64{removed[0]: 0, removed[1]: 0, kept: counts[kept]})
 		assertShardObjectCounts(t, class, docker.Weaviate1, counts)
 		assertShardObjectCounts(t, class, docker.Weaviate0, counts)

@@ -9,7 +9,7 @@
 //  CONTACT: hello@weaviate.io
 //
 
-package search_optimization
+package multi_node
 
 import (
 	"context"
@@ -24,7 +24,6 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	"github.com/weaviate/weaviate/grpc/generated/protocol/v1"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	graphqlhelper "github.com/weaviate/weaviate/test/helper/graphql"
 	"github.com/weaviate/weaviate/usecases/byteops"
@@ -40,20 +39,7 @@ import (
 // - Multi-vectors (vectors with multiple embeddings per target)
 // - Different sharding configurations to ensure inter-node communication
 func TestSearchVectorTransmission(t *testing.T) {
-	ctx := context.Background()
-
-	// Start a 3-node cluster with gRPC exposed
-	compose, err := docker.New().
-		WithWeaviateClusterWithGRPC().
-		Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
+	compose := cluster.Use(t)
 
 	// Setup gRPC client
 	grpcConn, err := helper.CreateGrpcConnectionClient(compose.GetWeaviate().GrpcURI())
