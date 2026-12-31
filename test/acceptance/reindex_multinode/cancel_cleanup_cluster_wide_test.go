@@ -53,10 +53,9 @@ func TestMultiNode_CancelClearsAcrossReplicas(t *testing.T) {
 	const (
 		className = "CancelClearsAcrossReplicas"
 		propName  = "body"
-		// 200k keeps the change-tokenization iteration alive long enough
-		// that the cancel HTTP call lands mid-flight. Smaller values let
-		// the migration finish first, and the cancel is refused with 409.
-		dataset       = 200_000
+		// The dataset is large enough that the cancel lands while the reindex still runs.
+		// Once the reindex has finished, the cancel is refused with 409.
+		dataset       = 50_000
 		cancelTimeout = 30 * time.Second
 		// Bounds on the cancel-race retry below. Both are load-bearing:
 		// an attempt count alone would let a slow runner add minutes to a

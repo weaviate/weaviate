@@ -62,12 +62,14 @@ type (
 		Class   string
 		Shard   string
 		TxID    string // transaction ID
-		// wait twice this duration for the first Pull backoff for each host
+		// average wait before the first Pull backoff retry of each host
 		pullBackOffPreInitialInterval time.Duration
 		pullBackOffMaxElapsedTime     time.Duration // stop retrying after this long
 		deletionStrategy              string
 		// skipReachabilityCheck is passed to Pull's read plan. Only Finder.CountObjects sets it.
 		skipReachabilityCheck bool
+		// enough, once closed, gives up on hosts that are backing off. Only Finder.CountObjects sets it.
+		enough <-chan struct{}
 	}
 )
 
@@ -86,7 +88,7 @@ func NewWriteCoordinator[T, R any](client Client,
 		Class:                         className,
 		Shard:                         shard,
 		TxID:                          requestID,
-		pullBackOffPreInitialInterval: defaultBackOffInitialInterval / 2,
+		pullBackOffPreInitialInterval: defaultBackOffInitialInterval,
 		pullBackOffMaxElapsedTime:     defaultBackOffMaxElapsedTime,
 	}
 }
@@ -103,7 +105,7 @@ func NewReadCoordinator[T any](router types.Router,
 		Shard:                         shard,
 		log:                           log,
 		metrics:                       metrics,
-		pullBackOffPreInitialInterval: defaultBackOffInitialInterval / 2,
+		pullBackOffPreInitialInterval: defaultBackOffInitialInterval,
 		pullBackOffMaxElapsedTime:     defaultBackOffMaxElapsedTime,
 		deletionStrategy:              deletionStrategy,
 	}
@@ -529,6 +531,8 @@ func (c *coordinator[T, any]) pull(ctx context.Context,
 						timer.Stop()
 						replyCh <- Result[T]{resp, err}
 						return
+					case <-c.enough:
+						hostSettled()
 					case <-timer.C:
 						hostRetryQueue <- hostRetry{hr.host, hr.currentBackOff}
 					}

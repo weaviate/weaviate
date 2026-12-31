@@ -1,6 +1,6 @@
 services:
   weaviate-auth:
-    image: weaviate/test-auth-server
+    image: ${TEST_WEAVIATE_IMAGE:-weaviate/test-server}
     build:
       context: .
       dockerfile: Dockerfile

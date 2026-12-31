@@ -51,7 +51,7 @@ x-weaviate-env: &weaviate-env
 
 services:
   weaviate-ns-1:
-    image: weaviate/test-server
+    image: ${TEST_WEAVIATE_IMAGE:-weaviate/test-server}
     build:
       context: .
       dockerfile: Dockerfile
@@ -65,7 +65,7 @@ services:
       CLUSTER_HOSTNAME: "weaviate-ns-1"
 
   weaviate-ns-2:
-    image: weaviate/test-server
+    image: ${TEST_WEAVIATE_IMAGE:-weaviate/test-server}
     restart: on-failure:0
     ports:
       - "8191:8080"
@@ -78,7 +78,7 @@ services:
       - weaviate-ns-1
 
   weaviate-ns-3:
-    image: weaviate/test-server
+    image: ${TEST_WEAVIATE_IMAGE:-weaviate/test-server}
     restart: on-failure:0
     ports:
       - "8192:8080"

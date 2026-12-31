@@ -18,7 +18,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	cmd "github.com/weaviate/weaviate/cluster/proto/api"
-	"github.com/weaviate/weaviate/usecases/auth/authentication/apikey/keys"
 	"github.com/weaviate/weaviate/usecases/config"
 
 	"github.com/sirupsen/logrus/hooks/test"
@@ -125,7 +124,7 @@ func TestValidDynamicKey(t *testing.T) {
 
 			userId := "id"
 
-			apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
+			apiKey, hash, identifier, err := createCheapApiKeyAndHash()
 			require.NoError(t, err)
 
 			require.NoError(t, wrapper.Dynamic.CreateUser(userId, hash, identifier, "", "", time.Now(), time.Time{}))
@@ -157,7 +156,7 @@ func TestValidateAndExtract_StaticKeySharesDbUserName(t *testing.T) {
 		{
 			name: "DB user created, then added to static users",
 			createDbUser: func(t *testing.T, dyn *DBUser) string {
-				apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
+				apiKey, hash, identifier, err := createCheapApiKeyAndHash()
 				require.NoError(t, err)
 				require.NoError(t, dyn.CreateUser("foo", hash, identifier, "", "", time.Now(), time.Time{}))
 				return apiKey
@@ -233,7 +232,7 @@ func TestValidateAndExtract_NeutralNamespaceMessage(t *testing.T) {
 			wrapper, err := New(conf, logger, &countingExister{state: tc.state, found: tc.found})
 			require.NoError(t, err)
 
-			apiKey, hash, identifier, err := keys.CreateApiKeyAndHash()
+			apiKey, hash, identifier, err := createCheapApiKeyAndHash()
 			require.NoError(t, err)
 			require.NoError(t, wrapper.Dynamic.CreateUser("u1", hash, identifier, "", nsName, time.Now(), time.Time{}))
 
@@ -241,7 +240,7 @@ func TestValidateAndExtract_NeutralNamespaceMessage(t *testing.T) {
 			if tc.wrongKey {
 				// A valid, well-formed key for an unregistered identifier is
 				// rejected during key validation, before the namespace guard.
-				token, _, _, err = keys.CreateApiKeyAndHash()
+				token, _, _, err = createCheapApiKeyAndHash()
 				require.NoError(t, err)
 			}
 

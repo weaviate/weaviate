@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
 	grpchelper "github.com/weaviate/weaviate/test/helper/grpc"
 
@@ -27,7 +26,6 @@ import (
 	"github.com/weaviate/weaviate/client/objects"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/grpc/generated/protocol/v1"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/test/helper/sample-schema/articles"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
@@ -151,31 +149,11 @@ func TestAuthzAutoTenantActivationRBAC(t *testing.T) {
 	})
 }
 
-func TestAuthzAutoTenantActivationAdminList(t *testing.T) {
+// testAdminListAutoTenantActivation expects the container of TestAdminList.
+func testAdminListAutoTenantActivation(t *testing.T) {
 	adminKey := "admin-key"
-	adminUser := "admin-user"
-	readonlyKey := "viewer-key"
-	readonlyUser := "viewer-user"
+	readonlyKey := "readonly-key"
 	adminAuth := helper.CreateAuth(adminKey)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-
-	builder := docker.New().WithWeaviateWithGRPC().
-		WithApiKey().WithUserApiKey(adminUser, adminKey).WithUserApiKey(readonlyUser, readonlyKey).
-		WithAdminListAdmins(adminUser).WithAdminListUsers(readonlyUser).WithApiKey()
-	compose, err := builder.Start(ctx)
-	require.Nil(t, err)
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	helper.SetupGRPCClient(t, compose.GetWeaviate().GrpcURI())
-
-	teardown := func() {
-		helper.ResetClient()
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %v", err)
-		}
-		cancel()
-	}
 
 	cls := articles.ParagraphsClass()
 	tenant := "tenant"
@@ -186,7 +164,6 @@ func TestAuthzAutoTenantActivationAdminList(t *testing.T) {
 
 	defer func() {
 		helper.DeleteClassWithAuthz(t, cls.Class, adminAuth)
-		teardown()
 	}()
 
 	deactivateTenants := func(t *testing.T) {
@@ -387,7 +364,6 @@ func TestAuthzAutoTenantCreation(t *testing.T) {
 // Without it the request is rejected with 403; granting it lets the same
 // request succeed.
 func TestAuthzAutoSchemaCollectionCreation(t *testing.T) {
-	existingUser := "existing-user"
 	existingKey := "existing-key"
 
 	customUser := "custom-user"
@@ -397,12 +373,7 @@ func TestAuthzAutoSchemaCollectionCreation(t *testing.T) {
 
 	adminAuth := helper.CreateAuth(existingKey)
 
-	// composeUp disables auto-schema by default (setup.go) — the helpers in
-	// this package focus on RBAC, not auto-schema. Override that here so the
-	// auto-schema path actually runs.
-	_, teardown := composeUpWithSettings(t,
-		map[string]string{existingUser: existingKey}, map[string]string{customUser: customKey}, nil,
-		false, map[string]string{"AUTOSCHEMA_ENABLED": "true"}, false)
+	teardown := composeUpSharedAutoschema(t)
 
 	className := "AutoCreated"
 	obj := articles.NewParagraph().WithID("00000000-0000-0000-0000-000000000010").Object()
@@ -514,7 +485,6 @@ func TestAuthzAutoTenantActivationNoUpdateTenants(t *testing.T) {
 // update_collections in addition to create_data. Without it the request is
 // rejected with 403; granting it lets the same request succeed.
 func TestAuthzAutoSchemaPropertyAdd(t *testing.T) {
-	existingUser := "existing-user"
 	existingKey := "existing-key"
 
 	customUser := "custom-user"
@@ -524,11 +494,7 @@ func TestAuthzAutoSchemaPropertyAdd(t *testing.T) {
 
 	adminAuth := helper.CreateAuth(existingKey)
 
-	// composeUp disables auto-schema by default (setup.go); enable it here
-	// so the property-add path runs.
-	_, teardown := composeUpWithSettings(t,
-		map[string]string{existingUser: existingKey}, map[string]string{customUser: customKey}, nil,
-		false, map[string]string{"AUTOSCHEMA_ENABLED": "true"}, false)
+	teardown := composeUpSharedAutoschema(t)
 
 	cls := articles.ParagraphsClass()
 	obj := articles.NewParagraph().WithID("00000000-0000-0000-0000-000000000020").Object()

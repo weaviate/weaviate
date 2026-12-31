@@ -474,6 +474,9 @@ func (i *Index) AbortReplication(ctx context.Context, shard, requestID string) a
 
 func (i *Index) IncomingStartChangeCapture(ctx context.Context, shardName, opID string) error {
 	const action = "incoming start change capture"
+	if err := checkOpID(opID); err != nil {
+		return fmt.Errorf("%s: %w", action, err)
+	}
 	loaded, err := i.withShardForChangeLog(ctx, shardName, true, func(shard shardChangeLogger) error {
 		if _, err := shard.ActivateChangeLog(ctx, opID); err != nil {
 			return fmt.Errorf("activate op %q: %w", opID, err)

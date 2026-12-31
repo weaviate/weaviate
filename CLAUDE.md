@@ -34,7 +34,7 @@ Prefer table-driven tests.
 
 - **Unit**, all packages (slow, use sparingly): `go test -race -count 1 $(go list ./... | grep -v 'test/acceptance' | grep -v 'test/modules')`
 - **Integration**: build tag `integrationTest`, run per package, never repo-wide: `go test -tags integrationTest -count 1 -race ./adapters/repos/db/...`
-- **E2E / acceptance**: never run the full suite, only the packages you changed: `go test -count 1 -race -timeout 15m ./test/acceptance/grpc/...`. Prefer testcontainers over tests that need a running Weaviate instance (legacy). Put new e2e tests in a new package unless they clearly fit an existing one. Before running a testcontainer package locally or adding a `run_acceptance_*` job to `test/run.sh`, read `docs/acceptance-test-images.md`: without a pre-built image, testcontainers rebuilds Weaviate for every container.
+- **E2E / acceptance**: never run the full suite, only the packages you changed: `go test -count 1 -race -timeout 15m ./test/acceptance/grpc/...`. Prefer testcontainers over tests that need a running Weaviate instance (legacy). Put new e2e tests in a new package unless they clearly fit an existing one. Before running a testcontainer package locally or adding a `run_acceptance_*` job to `test/run.sh`, read `docs/acceptance-test-images.md`: some recovery and replication tests run only a pre-built `weaviate/test-server`, and the others build the working tree without the race detector.
 
 ## Linting & Code Conventions
 

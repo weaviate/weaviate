@@ -12,27 +12,15 @@
 package multi_node
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/entities/models"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 )
 
 func TestCollectionNamingGQL(t *testing.T) {
-	ctx := context.Background()
-
-	compose, err := docker.New().
-		With3NodeCluster().
-		Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		if err := compose.Terminate(ctx); err != nil {
-			t.Fatalf("failed to terminate test containers: %s", err.Error())
-		}
-	}()
+	compose := cluster.Use(t)
 
 	cases := []struct {
 		name       string

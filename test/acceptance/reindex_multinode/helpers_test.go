@@ -589,8 +589,8 @@ func restartCluster(ctx context.Context, t *testing.T, compose *docker.DockerCom
 // (e.g. consistency_level=ALL writes mid-restart). See weaviate/0-weaviate-issues#254.
 func cycleNodeFast(ctx context.Context, t *testing.T, compose *docker.DockerCompose, nodeIdx int) {
 	t.Helper()
-	require.NoErrorf(t, compose.RestartAt(ctx, nodeIdx, nil),
-		"cycleNodeFast: restart node at index %d", nodeIdx)
+	require.NoErrorf(t, compose.RestartNode(ctx, nodeIdx, nil),
+		"cycleNodeFast: restart weaviate-%d", nodeIdx)
 }
 
 // cycleNodeFastKill is cycleNodeFast with SIGKILL (`docker restart -t 0`).
@@ -598,8 +598,8 @@ func cycleNodeFast(ctx context.Context, t *testing.T, compose *docker.DockerComp
 func cycleNodeFastKill(ctx context.Context, t *testing.T, compose *docker.DockerCompose, nodeIdx int) {
 	t.Helper()
 	zero := 0 * time.Second
-	require.NoErrorf(t, compose.RestartAt(ctx, nodeIdx, &zero),
-		"cycleNodeFastKill: restart (SIGKILL) node at index %d", nodeIdx)
+	require.NoErrorf(t, compose.RestartNode(ctx, nodeIdx, &zero),
+		"cycleNodeFastKill: restart (SIGKILL) weaviate-%d", nodeIdx)
 }
 
 // rollingRestartCluster stops + restarts each node ONE AT A TIME,
