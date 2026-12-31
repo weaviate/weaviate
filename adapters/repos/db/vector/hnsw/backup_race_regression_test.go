@@ -17,7 +17,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
@@ -56,13 +55,10 @@ func TestBackup_ListFilesExcludesActiveFile_Deterministic(t *testing.T) {
 
 	cl := idx.commitLog.(*hnswCommitLogger)
 
-	// Seed the first commit log with at least one byte and force it onto disk
-	// so that PrepareForBackup will rotate to a new (still-empty) file with a
-	// distinct timestamp. Sleep > 1s so the new file gets a different
-	// `time.Now().Unix()` second.
+	// the switch below lands in the same second and must still open a new file
 	require.NoError(t, cl.AddNode(1, 0))
 	require.NoError(t, cl.Flush())
-	time.Sleep(1100 * time.Millisecond)
+	sealedBase := filepath.Base(cl.currentFileName)
 
 	// Switch — this is what the shard backup machinery does when it calls
 	// idx.PrepareForBackup. After it returns, the *new* commit log file is
@@ -73,6 +69,7 @@ func TestBackup_ListFilesExcludesActiveFile_Deterministic(t *testing.T) {
 	// (everything between PrepareForBackup and ListFiles is happening with
 	// the queue resumed and writers free to add to the index).
 	activeBase := filepath.Base(cl.currentFileName)
+	require.NotEqual(t, sealedBase, activeBase, "switch kept appending to the log it rotated out")
 
 	// Simulate a single write that races into the commit log between
 	// PrepareForBackup and ListFiles. This is the gap that the QA pipeline
@@ -86,6 +83,7 @@ func TestBackup_ListFilesExcludesActiveFile_Deterministic(t *testing.T) {
 	files, err := idx.ListFiles(ctx, dirName)
 	require.NoError(t, err)
 
+	sealedListed := false
 	for _, f := range files {
 		if filepath.Base(f) == activeBase {
 			t.Fatalf("ListFiles included the active commit log file %q "+
@@ -93,7 +91,11 @@ func TestBackup_ListFilesExcludesActiveFile_Deterministic(t *testing.T) {
 				"still being written to, breaking the flush-then-copy-immutable "+
 				"guarantee.", activeBase, files)
 		}
+		if filepath.Base(f) == sealedBase {
+			sealedListed = true
+		}
 	}
+	require.True(t, sealedListed, "rotated-out commit log %q missing from the backup list %v", sealedBase, files)
 }
 
 // TestBackup_ListFilesExcludesActiveFile_ConcurrentRace stresses the same bug
@@ -128,9 +130,6 @@ func TestBackup_ListFilesExcludesActiveFile_ConcurrentRace(t *testing.T) {
 
 	cl := idx.commitLog.(*hnswCommitLogger)
 
-	// Seed and let the first commit log file's timestamp settle, otherwise
-	// successive switches in the same wall-clock second collide on filename
-	// (filenames are `time.Now().Unix()`).
 	require.NoError(t, cl.AddNode(1, 0))
 	require.NoError(t, cl.Flush())
 
@@ -161,14 +160,13 @@ func TestBackup_ListFilesExcludesActiveFile_ConcurrentRace(t *testing.T) {
 		}
 	}()
 
-	// We can only do one rotation per second (filename collision otherwise),
-	// so iterate over a few seconds. 6 iterations is plenty: each iteration
-	// gives the writer ~hundreds of microseconds to land a write between
-	// PrepareForBackup and ListFiles, and the writer flushes after every op.
-	const iterations = 6
+	// rotations inside one second each open a new file, so no wait between them
+	const iterations = 50
 	for i := 0; i < iterations; i++ {
+		sealedBase := filepath.Base(cl.currentFileName)
 		require.NoError(t, idx.PrepareForBackup(ctx))
 		activeBase := filepath.Base(cl.currentFileName)
+		require.NotEqual(t, sealedBase, activeBase, "switch kept appending to the log it rotated out")
 
 		files, err := idx.ListFiles(ctx, dirName)
 		require.NoError(t, err)
@@ -181,9 +179,6 @@ func TestBackup_ListFilesExcludesActiveFile_ConcurrentRace(t *testing.T) {
 				break
 			}
 		}
-
-		// Sleep long enough that the next switch lands in a fresh second.
-		time.Sleep(1100 * time.Millisecond)
 	}
 
 	stop.Store(true)

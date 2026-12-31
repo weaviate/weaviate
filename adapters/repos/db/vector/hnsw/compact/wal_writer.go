@@ -74,12 +74,14 @@ func (w *WALWriter) WriteAddLinkAtLevel(source uint64, level uint16, target uint
 
 // WriteAddLinksAtLevel writes an AddLinksAtLevel commit.
 func (w *WALWriter) WriteAddLinksAtLevel(source uint64, level uint16, targets []uint64) error {
-	toWrite := make([]byte, 13+len(targets)*8)
+	targetLength := min(len(targets), math.MaxUint16)
+
+	toWrite := make([]byte, 13+targetLength*8)
 	toWrite[0] = byte(AddLinksAtLevel)
 	binary.LittleEndian.PutUint64(toWrite[1:9], source)
 	binary.LittleEndian.PutUint16(toWrite[9:11], level)
-	binary.LittleEndian.PutUint16(toWrite[11:13], uint16(len(targets)))
-	for i, target := range targets {
+	binary.LittleEndian.PutUint16(toWrite[11:13], uint16(targetLength))
+	for i, target := range targets[:targetLength] {
 		offsetStart := 13 + i*8
 		offsetEnd := offsetStart + 8
 		binary.LittleEndian.PutUint64(toWrite[offsetStart:offsetEnd], target)
