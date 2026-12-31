@@ -51,15 +51,17 @@ case $CONFIG in
   ;;
 
   local-single-node)
-      CONTEXTIONARY_URL=localhost:9999 \
+      CLIP_INFERENCE_API="http://localhost:8081" \
+      MODEL2VEC_INFERENCE_API="http://localhost:8082" \
+      ENABLE_MODULES="multi2vec-clip,text2vec-model2vec,backup-filesystem" \
       AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED=true \
       PERSISTENCE_DATA_PATH="./data-weaviate-0" \
       BACKUP_FILESYSTEM_PATH="${PWD}/backups-weaviate-0" \
-      ENABLE_MODULES="text2vec-contextionary,backup-filesystem" \
       PROMETHEUS_MONITORING_METRIC_NAMESPACE="weaviate" \
       CLUSTER_IN_LOCALHOST=true \
       CLUSTER_GOSSIP_BIND_PORT="7100" \
       CLUSTER_DATA_BIND_PORT="7101" \
+      CLUSTER_ADVERTISE_ADDR="127.0.0.1" \
       RAFT_BOOTSTRAP_EXPECT=1 \
       RUNTIME_OVERRIDES_ENABLED=true \
       RUNTIME_OVERRIDES_PATH="${PWD}/tools/dev/config.runtime-overrides.yaml" \
