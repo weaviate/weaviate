@@ -67,6 +67,18 @@ func TestShardQueueIDsOfDifferentNamesDiffer(t *testing.T) {
 	}
 }
 
+func TestQueueCloseUnregisters(t *testing.T) {
+	s := makeScheduler(t)
+	s.Start()
+	defer s.Close(t.Context())
+
+	q := makeQueue(t, s, discardExecutor())
+	require.Equal(t, 1, s.QueueCount())
+
+	require.NoError(t, q.Close(t.Context()))
+	require.Zero(t, s.QueueCount(), "closing a queue must remove its scheduler registration")
+}
+
 func TestQueuePush(t *testing.T) {
 	s := makeScheduler(t)
 	s.Start()
