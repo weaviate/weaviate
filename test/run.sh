@@ -543,16 +543,26 @@ function run_unit_tests() {
     adapters)     packages=$(echo "$packages" | grep -E "/adapters/|$adapters_extra");;
     non-adapters) packages=$(echo "$packages" | grep -vE "/adapters/|$adapters_extra");;
   esac
-  go test -race -count 1 $packages | grep -v '\[no test files\]'
 
-  # Release binaries are built with -trimpath. The gse tokenizer used to find its
-  # dictionaries through runtime.Caller, which only works untrimmed, so run its tests
-  # the way the shipped binary is built. TestGseEmbeddedMatchesFileLoader and the
-  # rbac NamespaceIsolation tests run only here, because their files are not built
-  # with -race.
+  # Release binaries are built with -trimpath, which breaks code that finds its files
+  # through runtime.Caller, as gse's own loader does, so the Gse tests also run that way.
+  # Tests in the !race files of both packages run only here, beside the main run.
+  local trimpath_pid="" trimpath_log failed=0
   if [[ "$unit_shard" != adapters ]]; then
-    go test -trimpath -count 1 -run 'Gse|NamespaceIsolation' ./entities/tokenizer/ ./usecases/auth/authorization/rbac/
+    trimpath_log=$(mktemp)
+    go test -trimpath -count 1 -run 'Gse|NamespaceIsolation' ./entities/tokenizer/ ./usecases/auth/authorization/rbac/ >"$trimpath_log" 2>&1 &
+    trimpath_pid=$!
   fi
+
+  go test -race -count 1 $packages | grep -v '\[no test files\]' || failed=1
+
+  if [[ -n "$trimpath_pid" ]]; then
+    wait "$trimpath_pid" || failed=1
+    echo "Tests built with -trimpath:"
+    cat "$trimpath_log"
+    rm -f "$trimpath_log"
+  fi
+  return $failed
 }
 
 function run_integration_tests() {
