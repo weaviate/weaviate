@@ -41,6 +41,14 @@ func TestSchemaManager_PreApplyFilter_InvalidNames(t *testing.T) {
 		}
 		return c
 	}
+	vectors := func(indexType string, names ...string) *models.Class {
+		c := class("C")
+		c.VectorConfig = map[string]models.VectorConfig{}
+		for _, name := range names {
+			c.VectorConfig[name] = models.VectorConfig{VectorIndexType: indexType}
+		}
+		return c
+	}
 	state := func(key, name string) *sharding.State {
 		return &sharding.State{Physical: map[string]sharding.Physical{key: {Name: name}}}
 	}
@@ -84,6 +92,8 @@ func TestSchemaManager_PreApplyFilter_InvalidNames(t *testing.T) {
 		{name: "nil nested property", req: applyRequest(t, addProperty, "C", 1, command.AddPropertyRequest{Properties: []*models.Property{{Name: "p", NestedProperties: []*models.NestedProperty{nil}}}}), wantErr: "nil nested property"},
 		{name: "class reserved property", req: applyRequest(t, addClass, "C", 1, newClass(class("C", "title_searchable"), valid)), wantErr: "reserved for internal indices"},
 		{name: "restore class keeps a reserved property", req: applyRequest(t, restore, "C", 1, newClass(class("C", "title_searchable"), valid))},
+		{name: "one bad class vector among valid", req: applyRequest(t, addClass, "C", 1, newClass(vectors("flat", "v", ".."), valid)), wantErr: "target vector name"},
+		{name: "restore class vector", req: applyRequest(t, restore, "C", 1, newClass(vectors("hnsw", "../../x"), valid)), wantErr: "target vector name"},
 		{name: "one bad tenant among valid", req: tenants("t1", ".."), wantErr: "not a valid tenant name"},
 		{name: "empty tenant", req: tenants(""), wantErr: "empty tenant name"},
 		{name: "malformed command", req: &command.ApplyRequest{Type: addClass, Class: "C", SubCommand: []byte("{")}, wantErr: "unexpected end of JSON"},
@@ -165,4 +175,26 @@ func TestSchemaManager_PreApplyFilter_MergedPropertyNames(t *testing.T) {
 			})
 		}
 	}
+}
+
+// An update repeats every stored vector, so a stored invalid name must not block it.
+func TestSchemaManager_PreApplyFilter_UpdatedVectorNames(t *testing.T) {
+	const storedName = "../../x"
+	class := func(names ...string) *models.Class {
+		c := &models.Class{Class: "C", VectorConfig: map[string]models.VectorConfig{}}
+		for _, name := range names {
+			c.VectorConfig[name] = models.VectorConfig{VectorIndexType: "hnsw", Vectorizer: map[string]any{module: map[string]any{}}}
+		}
+		return c
+	}
+	db := fakes.NewMockSchemaExecutor()
+	db.On("TriggerSchemaUpdateCallbacks").Return().Maybe()
+	sm := newSchemaManagerWithModules(t, db)
+	require.NoError(t, sm.AddClass(addClassRequest(t, class(storedName)), "node1", true, false))
+
+	require.NoError(t, sm.PreApplyFilter(updateClassRequest(t, class(storedName, "my-vec"), 2)))
+
+	err := sm.PreApplyFilter(updateClassRequest(t, class(storedName, "a/b"), 2))
+	require.ErrorIs(t, err, clusterSchema.ErrBadRequest)
+	require.ErrorContains(t, err, `target vector name "a/b"`)
 }

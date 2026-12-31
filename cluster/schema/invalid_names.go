@@ -17,21 +17,22 @@ import (
 
 	gproto "google.golang.org/protobuf/proto"
 
+	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	command "github.com/weaviate/weaviate/cluster/proto/api"
 	"github.com/weaviate/weaviate/entities/models"
 	entSchema "github.com/weaviate/weaviate/entities/schema"
 )
 
-// refuseInvalidNames refuses a command that names two classes, adds a null property, which
-// panics at the next start, or adds an invalid name, which would become a directory name.
-// Whoever reaches the RAFT port can send a command no handler has checked.
+// refuseInvalidNames refuses a command that names two classes or adds a null property, which
+// panics at the next start. It refuses an invalid name, which would become a directory name or
+// leave its vector without an index. The RAFT port takes commands no handler has checked.
 func (s *SchemaManager) refuseInvalidNames(req *command.ApplyRequest) error {
 	var err error
 	switch req.Type {
 	case command.ApplyRequest_TYPE_ADD_CLASS, command.ApplyRequest_TYPE_RESTORE_CLASS:
 		err = checkNewClassNames(req)
 	case command.ApplyRequest_TYPE_UPDATE_CLASS:
-		err = checkUpdatedClass(req)
+		err = s.checkUpdatedClass(req)
 	case command.ApplyRequest_TYPE_ADD_PROPERTY:
 		sub := command.AddPropertyRequest{}
 		if err = json.Unmarshal(req.SubCommand, &sub); err == nil {
@@ -93,12 +94,13 @@ func checkNewClassNames(req *command.ApplyRequest) error {
 			return err
 		}
 	}
-	return nil
+	return checkNewVectorNames(sub.Class.VectorConfig, nil)
 }
 
 // checkUpdatedClass skips property names, because the update repeats the stored ones and
-// the apply refuses to change them.
-func checkUpdatedClass(req *command.ApplyRequest) error {
+// the apply refuses to change them. It checks the vectors of an update with FieldsToUpdate
+// too, because nodes on older versions ignore that field and store every vector.
+func (s *SchemaManager) checkUpdatedClass(req *command.ApplyRequest) error {
 	sub := command.UpdateClassRequest{}
 	if err := json.Unmarshal(req.SubCommand, &sub); err != nil {
 		return err
@@ -114,7 +116,30 @@ func checkUpdatedClass(req *command.ApplyRequest) error {
 			return err
 		}
 	}
-	return checkNoNilProperty(sub.Class.Properties)
+	if err := checkNoNilProperty(sub.Class.Properties); err != nil {
+		return err
+	}
+	var stored map[string]models.VectorConfig
+	if class, _ := s.schema.ReadOnlyClass(req.Class); class != nil {
+		stored = class.VectorConfig
+	}
+	return checkNewVectorNames(sub.Class.VectorConfig, stored)
+}
+
+// checkNewVectorNames checks the names that stored lacks, because an update repeats the
+// stored ones. It accepts names that are safe on disk but that the REST handlers refuse,
+// such as "my-vec", because a node on an older version still sends them.
+func checkNewVectorNames(vectors, stored map[string]models.VectorConfig) error {
+	for name, cfg := range vectors {
+		if _, ok := stored[name]; ok {
+			continue
+		}
+		if !helpers.TargetVectorIndexable(name, cfg.VectorIndexType) {
+			return fmt.Errorf("target vector name %q cannot be used in file names of vector index type %q",
+				entSchema.TargetVectorNameForLog(name), cfg.VectorIndexType)
+		}
+	}
+	return nil
 }
 
 // checkSameClass refuses a command whose subcommand names another class. The leader checks
