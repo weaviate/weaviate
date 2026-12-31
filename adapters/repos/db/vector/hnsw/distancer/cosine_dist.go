@@ -25,7 +25,7 @@ func (d *CosineDistance) Distance(b []float32) (float32, error) {
 			len(d.a), len(b))
 	}
 
-	dist := 1 - dotProductImplementation(d.a, b)
+	dist := 1 - dotProduct(d.a, b)
 
 	if dist < 0 {
 		return 0, nil
@@ -45,7 +45,7 @@ func (d CosineDistanceProvider) SingleDist(a, b []float32) (float32, error) {
 			len(a), len(b))
 	}
 
-	prod := 1 - dotProductImplementation(a, b)
+	prod := 1 - dotProduct(a, b)
 
 	if prod < 0 {
 		return 0, nil

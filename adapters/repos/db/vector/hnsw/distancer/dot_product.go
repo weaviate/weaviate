@@ -19,7 +19,7 @@ import (
 // Warning: This is not the dot product distance, but the pure product.
 //
 // This default will always work, regardless of architecture. An init function
-// will overwrite it on amd64 if AVX is present.
+// will overwrite it on amd64/arm64 when SIMD is present.
 var dotProductImplementation func(a, b []float32) float32 = func(a, b []float32) float32 {
 	var sum float32
 	for i := range a {
@@ -27,6 +27,30 @@ var dotProductImplementation func(a, b []float32) float32 = func(a, b []float32)
 	}
 
 	return sum
+}
+
+// Below this length, accumulating in float64 keeps high-dynamic-range
+// inputs accurate for a small absolute cost (tens of nanoseconds at most,
+// against per-object search overhead). In float32, a large partial sum is rounded before a later term can cancel
+// it, which can change the ranking of constant-score queries (gh-14419).
+// Longer vectors keep the float32 SIMD kernels and their accumulation
+// error, which is the trade-off that makes them fast.
+const dotProductFloat64Threshold = 32
+
+func dotProduct(a, b []float32) float32 {
+	if len(a) < dotProductFloat64Threshold || len(b) < len(a) {
+		return dotProductFloat64(a, b)
+	}
+	return dotProductImplementation(a, b)
+}
+
+func dotProductFloat64(a, b []float32) float32 {
+	var sum float64
+	for i := range a {
+		sum += float64(a[i]) * float64(b[i])
+	}
+
+	return float32(sum)
 }
 
 func DotProductFloatGo(a, b []float32) float32 {
@@ -55,7 +79,7 @@ func (d *DotProduct) Distance(b []float32) (float32, error) {
 			len(d.a), len(b))
 	}
 
-	dist := -dotProductImplementation(d.a, b)
+	dist := -dotProduct(d.a, b)
 	return dist, nil
 }
 
@@ -71,7 +95,7 @@ func (d DotProductProvider) SingleDist(a, b []float32) (float32, error) {
 			len(a), len(b))
 	}
 
-	prod := -dotProductImplementation(a, b)
+	prod := -dotProduct(a, b)
 
 	return prod, nil
 }
