@@ -1044,7 +1044,12 @@ func (d *Compose) Start(ctx context.Context) (*DockerCompose, error) {
 				containers = append(containers, c)
 			}
 		}
-		return &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes}, err
+		cluster := &DockerCompose{network: network, netOctet: d.netOctet, containers: containers, dataVolumes: d.weaviateDataVolumes}
+		if err != nil {
+			// A node that waits 120s for quorum can log over 500 lines.
+			cluster.DumpWeaviateLogs(context.Background(), os.Stderr, 2000)
+		}
+		return cluster, err
 	}
 
 	if d.withSecondWeaviate {
@@ -1196,14 +1201,15 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 	config1["CLUSTER_HOSTNAME"] = Weaviate0
 	config1["CLUSTER_GOSSIP_BIND_PORT"] = "7100"
 	config1["CLUSTER_DATA_BIND_PORT"] = "7101"
-	// Cluster startup mimics k8s behavior: all pods start concurrently, become
-	// "live" quickly (process running, ports listening), then become "ready"
-	// only after Raft quorum is established. This is critical because Raft
-	// bootstrap requires all RAFT_BOOTSTRAP_EXPECT nodes to be running — if we
-	// waited for weaviate-0 to be fully "ready" before starting weaviate-1/weaviate-2, we'd
-	// deadlock since readiness requires quorum which requires all nodes.
+	// Cluster startup mimics k8s behavior: a node becomes "live" quickly (process
+	// running, ports listening), then "ready" only after Raft quorum is
+	// established. This is critical because Raft bootstrap requires all
+	// RAFT_BOOTSTRAP_EXPECT nodes to be running — if we waited for weaviate-0 to
+	// be fully "ready" before starting weaviate-1/weaviate-2, we'd deadlock since
+	// readiness requires quorum which requires all nodes.
 	//
-	// Phase 1: Start all nodes concurrently with liveness-only wait (live endpoint).
+	// Phase 1: Start weaviate-0, then the other nodes concurrently, each with a
+	// liveness-only wait (live endpoint).
 	// Phase 2: After all nodes are live, wait for readiness on each (ready endpoint).
 
 	// Liveness endpoint: process is running, can accept memberlist joins.
@@ -1218,12 +1224,10 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 	}
 
 	// startNodeWithRetry wraps startWeaviate with retry logic, mimicking k8s
-	// pod restart behavior. If a node crashes on startup (e.g. memberlist join
-	// fails because another node isn't listening yet), it retries instead of
+	// pod restart behavior. If a node crashes on startup, it retries instead of
 	// failing permanently.
 	const maxRetries = 3
 	const perAttemptTimeout = 90 * time.Second
-	const readinessTimeout = 120 * time.Second
 
 	startNodeWithRetry := func(cfg map[string]string, hostname string) (*DockerContainer, error) {
 		var lastErr error
@@ -1253,14 +1257,16 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 			hostname, maxRetries+1, perAttemptTimeout, lastErr)
 	}
 
-	// Phase 1: Start all nodes concurrently — each blocks until live.
-	// Static IPs are derived from hostnames via StaticIPForHostname.
-	eg := errgroup.Group{}
+	// Phase 1: weaviate-0 is live before the other nodes start, so its name resolves
+	// and its gossip port listens when they join. Releases such as 1.34.0 try to
+	// join only once. Static IPs are derived from hostnames via staticIPForHostname.
+	node0, err := startNodeWithRetry(config1, Weaviate0)
+	if err != nil {
+		return cs, fmt.Errorf("startCluster phase 1 (liveness): %w", err)
+	}
+	cs[0] = node0
 
-	eg.Go(func() (err error) {
-		cs[0], err = startNodeWithRetry(config1, Weaviate0)
-		return err
-	})
+	eg := errgroup.Group{}
 
 	if size > 1 {
 		config2 := copySettings(settings)
@@ -1301,14 +1307,13 @@ func (d *Compose) startCluster(ctx context.Context, size int, settings map[strin
 		}
 		hostname := []string{Weaviate0, Weaviate1, Weaviate2}[i]
 		readyEg.Go(func() error {
-			readyCtx, cancel := context.WithTimeout(context.Background(), readinessTimeout)
-			defer cancel()
 			endpoint := readinessEndpointFunc(hostname)
 			if err := wait.ForHTTP(endpoint).
 				WithPort(nat.Port("8080/tcp")).
-				WaitUntilReady(readyCtx, c.container); err != nil {
+				WithStartupTimeout(nodeReadinessTimeout).
+				WaitUntilReady(context.Background(), c.container); err != nil {
 				return fmt.Errorf("startCluster[%s]: readiness check failed (endpoint=%s, timeout=%s): %w",
-					hostname, endpoint, readinessTimeout, err)
+					hostname, endpoint, nodeReadinessTimeout, err)
 			}
 			return nil
 		})

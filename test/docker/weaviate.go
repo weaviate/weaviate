@@ -110,8 +110,8 @@ func startWeaviate(ctx context.Context,
 	httpPort := nat.Port("8080/tcp")
 	exposedPorts := []string{"8080/tcp"}
 	waitStrategies := []wait.Strategy{
-		wait.ForListeningPort(httpPort),
-		wait.ForHTTP(wellKnownEndpoint).WithPort(httpPort),
+		wait.ForListeningPort(httpPort).WithStartupTimeout(nodeReadinessTimeout),
+		wait.ForHTTP(wellKnownEndpoint).WithPort(httpPort).WithStartupTimeout(nodeReadinessTimeout),
 	}
 
 	// Expose the cluster API port (CLUSTER_DATA_BIND_PORT) if configured.
@@ -208,7 +208,10 @@ func startWeaviate(ctx context.Context,
 		// startup crashes (exit code 1) where the container is gone by the time
 		// test helpers try to read logs.
 		if c != nil {
-			if reader, logErr := c.Logs(ctx); logErr == nil {
+			// Not ctx: it has expired where the node ran out of time.
+			logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if reader, logErr := c.Logs(logCtx); logErr == nil {
 				logs, _ := io.ReadAll(reader)
 				reader.Close()
 				lines := strings.Split(string(logs), "\n")

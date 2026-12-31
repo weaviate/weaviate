@@ -50,8 +50,8 @@ func (d *DockerCompose) Containers() []*DockerContainer {
 }
 
 // DumpWeaviateLogs writes the last `tail` log lines of every weaviate node to w.
-// Call from TestMain on failure to capture the leader side; the start-failure
-// dump only covers boot crashes, not mid-test misbehavior.
+// Call from TestMain on failure to capture the leader side. The dump at a failed
+// start does not cover mid-test misbehavior.
 func (d *DockerCompose) DumpWeaviateLogs(ctx context.Context, w io.Writer, tail int) {
 	// crash traces can run to thousands of lines (full goroutine dumps);
 	// bound the per-node dump so a marker-triggered dump can't flood CI.
