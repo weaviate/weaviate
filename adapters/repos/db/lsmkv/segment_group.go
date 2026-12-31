@@ -95,6 +95,8 @@ type SegmentGroup struct {
 	allocChecker   memwatch.AllocChecker
 	maxSegmentSize *configRuntime.DynamicValue[configRuntime.ByteSize]
 
+	cleanupReach atomic.Int64 // see cleanupReachFileName
+
 	segmentCleaner     segmentCleaner
 	cleanupInterval    time.Duration
 	lastCleanupCall    time.Time
@@ -361,6 +363,14 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 		return nil, err
 	}
 
+	if sg.calcCountNetAdditions {
+		reach, err := loadCleanupReach(sg.dir, files)
+		if err != nil {
+			return nil, err
+		}
+		sg.cleanupReach.Store(reach)
+	}
+
 	// segments need to be initialised in order of their timestamp to ensure that various computations are correct (CNA etc)
 	// Any init failure from here on discards sg without a shutdown — mid-loop
 	// load errors, WAL recovery, the sidecar-recovery hard-fail, cleaner init.
@@ -414,6 +424,7 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 			mmapContents:             sg.mmapContents,
 			useBloomFilter:           sg.useBloomFilter,
 			calcCountNetAdditions:    sg.calcCountNetAdditions,
+			countShifted:             sg.countShifted(entry),
 			overwriteDerived:         false,
 			enableChecksumValidation: sg.enableChecksumValidation,
 			sequentialAccess:         sg.sequentialAccess,
@@ -448,6 +459,7 @@ func newSegmentGroup(ctx context.Context, logger logrus.FieldLogger, metrics *Me
 	}
 
 	sg.segments = sg.segments[:segmentIndex]
+	sg.recountShiftedSegments()
 
 	// Actual strategy is stored in segment files. In case it is SetCollection,
 	// while new implementation uses bitmaps and supposed to be RoaringSet,
@@ -1332,6 +1344,91 @@ func (sg *SegmentGroup) countWithSegmentList(segments []Segment) (int, error) {
 	}
 
 	return count, nil
+}
+
+// countShifted reports whether the segment at path is within the cleanup reach.
+func (sg *SegmentGroup) countShifted(path string) bool {
+	reach := sg.cleanupReach.Load()
+	if reach == 0 {
+		return false
+	}
+	id, err := strconv.ParseInt(segmentID(path), 10, 64)
+	return err != nil || id <= reach
+}
+
+// extendCleanupReach raises the cleanup reach to the newest of paths. Called
+// before a switch that shifts counts: a cleanup shifts those of every segment,
+// a compaction carries a shifted one into the segment it writes.
+func (sg *SegmentGroup) extendCleanupReach(paths ...string) error {
+	if !sg.calcCountNetAdditions {
+		return nil
+	}
+	reach := sg.cleanupReach.Load()
+	newest := reach
+	for _, path := range paths {
+		id, err := strconv.ParseInt(segmentID(path), 10, 64)
+		if err != nil {
+			return fmt.Errorf("cleanup reach of segment %q: %w", path, err)
+		}
+		if id > newest {
+			newest = id
+		}
+	}
+	if newest == reach {
+		return nil
+	}
+	if err := storeCleanupReach(sg.dir, newest); err != nil {
+		return err
+	}
+	sg.cleanupReach.Store(newest)
+	return nil
+}
+
+// recountShiftedSegments gives a count to the segments within the cleanup
+// reach that have none. Every segment up to the last one within the reach is
+// counted again, bottom-up, and those without a count get theirs, the newest of them also the
+// difference to the counts still on disk, so all of them add up to the exact
+// count. A failure leaves the rest unknown until the next load.
+func (sg *SegmentGroup) recountShiftedSegments() {
+	reached := 0
+	var missing []int
+	for i, seg := range sg.segments {
+		if !sg.countShifted(seg.getPath()) {
+			continue
+		}
+		reached = i + 1
+		if _, err := seg.getCountNetAdditions(); errors.Is(err, errCountShifted) {
+			missing = append(missing, i)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+
+	logger := sg.logger.WithField("action", "lsm_recount_shifted").WithField("path", sg.dir)
+	counts := make([]int, reached)
+	diff := 0
+	for i := range counts {
+		count, err := sg.segments[i].computeNetAdditions(sg.makeExistsOn(sg.segments[:i]))
+		if err != nil {
+			logger.Errorf("object count unknown, a cleanup shifted the count of %d segments and they cannot be counted again: %v",
+				len(missing), err)
+			return
+		}
+		counts[i] = count
+		if stored, err := sg.segments[i].getCountNetAdditions(); err == nil {
+			diff += count - stored
+		}
+	}
+	counts[missing[len(missing)-1]] += diff
+
+	for _, i := range missing {
+		if err := sg.segments[i].setCountNetAdditions(counts[i]); err != nil {
+			logger.Errorf("object count unknown, store the count of segment %s: %v", sg.segments[i].getPath(), err)
+			return
+		}
+	}
+	logger.Warnf("counted %d segments again, a cleanup shifted the count of %d of them that had none", reached, len(missing))
 }
 
 func (sg *SegmentGroup) shutdown(ctx context.Context) error {

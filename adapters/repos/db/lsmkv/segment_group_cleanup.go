@@ -953,6 +953,16 @@ func (sg *SegmentGroup) makeKeyExistsOnUpperSegments(segments []Segment, startId
 func (sg *SegmentGroup) replaceSegment(segmentPos int, tmpSegmentPath string,
 	onCommitted func(),
 ) (*segment, error) {
+	sg.maintenanceLock.RLock()
+	paths := make([]string, len(sg.segments))
+	for i, seg := range sg.segments {
+		paths[i] = seg.getPath()
+	}
+	sg.maintenanceLock.RUnlock()
+	if err := sg.extendCleanupReach(paths...); err != nil {
+		return nil, err
+	}
+
 	newSegment, err := sg.preinitializeNewSegment(tmpSegmentPath, segmentPos)
 	if err != nil {
 		return nil, fmt.Errorf("precompute segment meta: %w", err)

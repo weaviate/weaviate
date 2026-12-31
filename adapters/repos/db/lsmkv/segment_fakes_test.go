@@ -415,6 +415,10 @@ func (s *fakeSegment) computeNetAdditions(existsOnLowerSegmentsFn) (int, error) 
 	panic("not implemented")
 }
 
+func (s *fakeSegment) setCountNetAdditions(int) error {
+	panic("not implemented")
+}
+
 func (s *fakeSegment) getPropertyLengths() (map[uint64]uint32, error) {
 	// reconstruct from the same getInvertedData arrays propLengthsView reads, so
 	// the map and the view agree (mirrors segment.getPropertyLengths)

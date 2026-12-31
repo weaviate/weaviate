@@ -600,6 +600,11 @@ func (sg *SegmentGroup) compactOnceAbortable(ctx context.Context,
 		return false, errors.Wrap(err, "close compacted segment file")
 	}
 
+	if sg.countShifted(leftPath) {
+		if err := sg.extendCleanupReach(rightPath); err != nil {
+			return false, err
+		}
+	}
 	newSegment, err := sg.preinitializeNewSegment(path, pair[0], pair[1])
 	if err != nil {
 		return false, errors.Wrap(err, "preinitialize new segment")
@@ -717,7 +722,8 @@ func (sg *SegmentGroup) preinitializeNewSegment(newPathTmp string, oldPos ...int
 
 // sumCountNetAdditions sums the counts of the segments at positions. An unknown
 // count is computed again against the segments below it: a count computed from
-// the new segment would miss the rows cleanup dropped below the old ones.
+// the new segment would miss the rows cleanup dropped below the old ones. A
+// shifted one is not, see cleanupReachFileName.
 func (sg *SegmentGroup) sumCountNetAdditions(positions []int) (int, error) {
 	sum, known := 0, true
 	sg.maintenanceLock.RLock()
@@ -737,7 +743,7 @@ func (sg *SegmentGroup) sumCountNetAdditions(positions []int) (int, error) {
 	sum = 0
 	for _, pos := range positions {
 		count, err := segments[pos].getCountNetAdditions()
-		if err != nil {
+		if err != nil && !stderrors.Is(err, errCountShifted) {
 			count, err = segments[pos].computeNetAdditions(sg.makeExistsOn(segments[:pos]))
 		}
 		if err != nil {

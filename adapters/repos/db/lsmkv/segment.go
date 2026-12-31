@@ -106,6 +106,7 @@ type Segment interface {
 	// replace specific
 	getCountNetAdditions() (int, error)
 	computeNetAdditions(exists existsOnLowerSegmentsFn) (int, error)
+	setCountNetAdditions(count int) error
 	// indexContainsKey reports whether this segment holds an entry for the key,
 	// live or tombstoned — not whether the key is live. Callers deciding what a
 	// newer segment supersedes want exactly that: a tombstone hides a lower
@@ -142,6 +143,7 @@ type segment struct {
 	calcCountNetAdditions bool // see bucket for more datails
 	countNetAdditions     int
 	countNetAdditionsErr  error // set when countNetAdditions could not be computed
+	countShifted          bool  // the count is not computed alone, see cleanupReachFileName
 
 	invertedHeader *segmentindex.HeaderInverted
 	invertedData   *segmentInvertedData
@@ -230,6 +232,7 @@ type segmentConfig struct {
 	allocChecker                 memwatch.AllocChecker
 	fileList                     map[string]int64
 	precomputedCountNetAdditions *int
+	countShifted                 bool
 	writeMetadata                bool
 	deleteMarkerCounter          int64
 	lazyPropertyLengths          *configRuntime.DynamicValue[bool]
@@ -435,6 +438,7 @@ func newSegment(path string, logger logrus.FieldLogger, metrics *Metrics,
 		readFromMemory:        readFromMemory,
 		useBloomFilter:        useBloomFilter,
 		calcCountNetAdditions: cfg.calcCountNetAdditions,
+		countShifted:          cfg.countShifted,
 		invertedHeader:        invertedHeader,
 		invertedData: &segmentInvertedData{
 			tombstones: sroar.NewBitmap(),

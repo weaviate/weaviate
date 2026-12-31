@@ -18,6 +18,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv/segmentindex"
@@ -105,6 +107,10 @@ func (s *segment) initNetAdditions(exists existsOnLowerSegmentsFn, precomputed *
 		s.countNetAdditions = *precomputed
 		return true
 	}
+	if s.countShifted {
+		s.countNetAdditionsErr = errCountShifted
+		return false
+	}
 	s.countNetAdditions, s.countNetAdditionsErr = s.computeNetAdditions(exists)
 	if s.countNetAdditionsErr != nil {
 		s.logger.WithField("path", s.path).
@@ -160,6 +166,75 @@ func (s *segment) initCountNetAdditions(exists existsOnLowerSegmentsFn, overwrit
 
 func (s *segment) storeCountNetOnDisk() error {
 	return storeCountNetOnDisk(s.countNetPath(), s.countNetAdditions, s.observeMetaWrite)
+}
+
+// setCountNetAdditions stores a count the segment group computed for a segment
+// whose count is shifted. It goes into the .cna file, so a .metadata file the
+// count could not be read from is removed.
+func (s *segment) setCountNetAdditions(count int) error {
+	if err := storeCountNetOnDisk(s.countNetPath(), count, s.observeMetaWrite); err != nil {
+		return fmt.Errorf("store count net additions on disk: %w", err)
+	}
+	if err := os.Remove(s.metadataPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove unreadable metadata: %w", err)
+	}
+	s.countNetAdditions, s.countNetAdditionsErr = count, nil
+	return nil
+}
+
+// errCountShifted is the error of a count that cannot be computed alone: a
+// cleanup dropped rows below the segment that its count was computed over.
+var errCountShifted = errors.New("count shifted by a cleanup, it is computed with the other segments at load")
+
+// cleanupReachFileName holds the cleanup reach: the newest segment ID whose
+// count a cleanup may have shifted. A cleanup drops rows of a segment that newer
+// segments hold, and keeps its count, so the counts still add up. A count
+// computed again against the segments below would miss the dropped rows, so
+// segments up to the reach are only counted together.
+const cleanupReachFileName = "cleanup.reach"
+
+// loadCleanupReach reads the cleanup reach from the files of a bucket. It also
+// reaches every segment that has a count: an older version cleans without
+// raising the reach, and a copy may lack the file. A segment flushed at
+// shutdown has no count yet, so it still counts alone.
+func loadCleanupReach(dir string, files map[string]int64) (int64, error) {
+	var reach int64
+	if _, ok := files[cleanupReachFileName]; ok {
+		data, err := loadWithChecksum(filepath.Join(dir, cleanupReachFileName), 12, nil)
+		if err == nil {
+			reach = int64(binary.LittleEndian.Uint64(data[0:8]))
+		} else if !canRecomputeSidecar(err) {
+			return 0, fmt.Errorf("read cleanup reach: %w", err)
+		}
+	}
+
+	for name := range files {
+		if ext := filepath.Ext(name); !strings.HasPrefix(name, "segment-") ||
+			(ext != CountNetAdditionsFileSuffix && ext != ".metadata") {
+			continue
+		}
+		if id, err := strconv.ParseInt(segmentID(name), 10, 64); err == nil && id > reach {
+			reach = id
+		}
+	}
+	return reach, nil
+}
+
+// storeCleanupReach persists reach before the switch that shifts the counts, so
+// a crash during the switch leaves them reached.
+func storeCleanupReach(dir string, reach int64) error {
+	path := filepath.Join(dir, cleanupReachFileName)
+	tmp := path + ".tmp"
+	if err := storeCountNetOnDisk(tmp, int(reach), nil); err != nil {
+		return fmt.Errorf("write cleanup reach: %w", err)
+	}
+	if err := diskio.Fsync(tmp); err != nil {
+		return fmt.Errorf("fsync cleanup reach: %w", err)
+	}
+	if err := diskio.RenameAndSync(tmp, path); err != nil {
+		return fmt.Errorf("rename cleanup reach: %w", err)
+	}
+	return nil
 }
 
 func storeCountNetOnDisk(path string, value int, observeWrite diskio.MeteredWriterCallback) error {

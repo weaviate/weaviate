@@ -783,46 +783,165 @@ func TestFlushedNetCountWithALookupError(t *testing.T) {
 	}
 }
 
-// TestCountRecomputedAboveACleanedSegment pins a known bug (red): a segment's count recomputed at load misses the rows cleanup dropped
-// below it, while the cleaned segment keeps the count it had with them.
-func TestCountRecomputedAboveACleanedSegment(t *testing.T) {
-	logger, _ := test.NewNullLogger()
+// TestCountOfSegmentsACleanupShifted: a cleanup drops rows of a segment that
+// newer segments hold and keeps its count, so a count lost within the cleanup
+// reach is computed with the other segments, not against the segments below it.
+func TestCountOfSegmentsACleanupShifted(t *testing.T) {
 	ctx := context.Background()
-	for _, writeMetadata := range []bool{false, true} {
-		t.Run(map[bool]string{false: "cna", true: "metadata"}[writeMetadata], func(t *testing.T) {
-			dir := t.TempDir()
-			open := func() *Bucket {
-				b, err := NewBucketCreator().NewBucket(ctx, dir, "", logger, nil,
-					cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
-					WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace),
-					WithWriteMetadata(writeMetadata), WithSegmentsCleanupInterval(time.Second))
-				require.NoError(t, err)
-				return b
-			}
-
-			b := open()
-			require.NoError(t, b.Put([]byte("key-a"), []byte("value")))
-			require.NoError(t, b.FlushAndSwitch())
-			require.NoError(t, b.Put([]byte("key-a"), []byte("value-2")))
-			require.NoError(t, b.FlushAndSwitch())
+	put := func(t *testing.T, b *Bucket, key, value string) {
+		require.NoError(t, b.Put([]byte(key), []byte(value)))
+	}
+	flush := func(t *testing.T, b *Bucket) {
+		require.NoError(t, b.FlushAndSwitch())
+	}
+	clean := func(t *testing.T, b *Bucket) {
+		for range 5 {
 			cleaned, err := b.disk.segmentCleaner.cleanupOnce(func() bool { return false })
 			require.NoError(t, err)
-			require.True(t, cleaned)
-			newest := strings.TrimSuffix(b.disk.segments[1].getPath(), ".db")
-			require.NoError(t, b.Shutdown(ctx))
-
-			// a lost or corrupt sidecar sends the load to compute the count again
-			for _, ext := range []string{".cna", ".metadata", ".bloom"} {
-				if err := os.Remove(newest + ext); err != nil {
-					require.ErrorIs(t, err, os.ErrNotExist)
-				}
+			if !cleaned {
+				return
 			}
-			b = open()
-			defer b.Shutdown(ctx)
-			count, err := b.Count(ctx)
-			require.NoError(t, err)
-			require.Equal(t, 1, count)
-		})
+		}
+	}
+	compact := func(t *testing.T, b *Bucket) {
+		compacted, err := b.disk.compactOnce(ctx)
+		require.NoError(t, err)
+		require.True(t, compacted)
+	}
+	// cleanedBelow leaves key-a in a segment below the one a cleanup dropped it from
+	cleanedBelow := func(t *testing.T, b *Bucket) {
+		put(t, b, "key-a", "value")
+		flush(t, b)
+		put(t, b, "key-a", "value-2")
+		flush(t, b)
+		clean(t, b)
+	}
+	// cleanedBelowCompacted has a compacted segment with key-a and key-q, which a
+	// cleanup drops key-a from
+	cleanedBelowCompacted := func(t *testing.T, b *Bucket) {
+		put(t, b, "key-a", "value")
+		flush(t, b)
+		put(t, b, "key-q", "value")
+		flush(t, b)
+		compact(t, b)
+		put(t, b, "key-a", "value-2")
+		flush(t, b)
+	}
+	reachPath := func(b *Bucket) string { return filepath.Join(b.dir, cleanupReachFileName) }
+
+	tests := []struct {
+		name  string
+		write func(t *testing.T, b *Bucket)
+		// lost is the position of the segment whose count is lost, -1 for none
+		lost  int
+		after func(t *testing.T, b *Bucket)
+		want  int
+	}{
+		{name: "newest segment", write: cleanedBelow, lost: 1, want: 1},
+		{name: "cleaned segment", write: cleanedBelow, lost: 0, want: 1},
+		{
+			name: "compacted within the reach",
+			write: func(t *testing.T, b *Bucket) {
+				cleanedBelowCompacted(t, b)
+				put(t, b, "key-b", "value")
+				flush(t, b)
+				clean(t, b)
+				compact(t, b)
+			},
+			lost: 1, want: 3,
+		},
+		{
+			name: "compacted across the reach",
+			write: func(t *testing.T, b *Bucket) {
+				cleanedBelowCompacted(t, b)
+				clean(t, b)
+				put(t, b, "key-b", "value")
+				flush(t, b)
+				compact(t, b)
+			},
+			lost: 1, want: 3,
+		},
+		{
+			name: "cleanup reach lost", write: cleanedBelow, lost: 0, want: 1,
+			after: func(t *testing.T, b *Bucket) { require.NoError(t, os.Remove(reachPath(b))) },
+		},
+		{
+			name: "cleanup reach and cleanup db lost", write: cleanedBelow, lost: 0, want: 1,
+			after: func(t *testing.T, b *Bucket) {
+				require.NoError(t, os.Remove(reachPath(b)))
+				require.NoError(t, os.Remove(filepath.Join(b.dir, cleanupDbFileName)))
+			},
+		},
+		{
+			// as after an older version cleaned
+			name: "cleanup reach stale", write: cleanedBelow, lost: 0, want: 1,
+			after: func(t *testing.T, b *Bucket) { require.NoError(t, storeCleanupReach(b.dir, 1)) },
+		},
+		{
+			name: "cleanup reach corrupt", write: cleanedBelow, lost: 0, want: 1,
+			after: func(t *testing.T, b *Bucket) {
+				require.NoError(t, os.WriteFile(reachPath(b), []byte("corrupt"), 0o600))
+			},
+		},
+		{
+			name: "segment above the reach counts alone",
+			write: func(t *testing.T, b *Bucket) {
+				cleanedBelow(t, b)
+				put(t, b, "key-b", "value") // flushed by the shutdown, without a count
+			},
+			lost: -1, want: 2,
+		},
+	}
+	for _, tt := range tests {
+		for _, writeMetadata := range []bool{false, true} {
+			for _, lazy := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/metadata=%t/lazy=%t", tt.name, writeMetadata, lazy), func(t *testing.T) {
+					logger, hook := test.NewNullLogger()
+					dir := t.TempDir()
+					open := func() *Bucket {
+						b, err := NewBucketCreator().NewBucket(ctx, dir, "", logger, nil,
+							cyclemanager.NewCallbackGroupNoop(), cyclemanager.NewCallbackGroupNoop(),
+							WithCalcCountNetAdditions(true), WithStrategy(StrategyReplace),
+							WithWriteMetadata(writeMetadata), WithLazySegmentLoading(lazy),
+							WithSegmentsCleanupInterval(time.Second), WithMinWalThreshold(0))
+						require.NoError(t, err)
+						return b
+					}
+
+					b := open()
+					tt.write(t, b)
+					var lost string
+					if tt.lost >= 0 {
+						lost = strings.TrimSuffix(b.disk.segments[tt.lost].getPath(), ".db")
+					}
+					if tt.after != nil {
+						tt.after(t, b)
+					}
+					require.NoError(t, b.Shutdown(ctx))
+
+					// a lost or corrupt sidecar sends the load to compute the count again
+					for _, ext := range []string{".cna", ".metadata", ".bloom"} {
+						if lost == "" {
+							break
+						}
+						if err := os.Remove(lost + ext); err != nil {
+							require.ErrorIs(t, err, os.ErrNotExist)
+						}
+					}
+					hook.Reset()
+					b = open()
+					defer b.Shutdown(ctx)
+					count, err := b.Count(ctx)
+					require.NoError(t, err)
+					require.Equal(t, tt.want, count)
+
+					recounted := slices.ContainsFunc(hook.AllEntries(), func(e *logrus.Entry) bool {
+						return e.Data["action"] == "lsm_recount_shifted"
+					})
+					require.Equal(t, lost != "", recounted)
+				})
+			}
+		}
 	}
 }
 
