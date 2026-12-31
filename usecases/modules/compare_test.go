@@ -858,74 +858,74 @@ func BenchmarkPropertyChanged(b *testing.B) {
 		},
 		{
 			name: "text array",
-			desc: propertyDescriptor{Name: "x", IsTextArray: true},
+			desc: propertyDescriptor{Name: "x"},
 			old:  slices.Repeat([]string{"abcdefghijklmnopqrstuvwxyz"}, 100),
 			new:  slices.Repeat([]string{"abcdefghijklmnopqrstuvwxyz"}, 100),
 		},
 		{
 			name: "int",
-			desc: propertyDescriptor{Name: "x", IsNotText: true},
+			desc: propertyDescriptor{Name: "x"},
 			old:  92,
 			new:  92,
 		},
 		{
 			name: "int array",
-			desc: propertyDescriptor{Name: "x", IsNotText: true},
+			desc: propertyDescriptor{Name: "x"},
 			old:  slices.Repeat([]int{92}, 100),
 			new:  slices.Repeat([]int{92}, 100),
 		},
 		{
 			name: "number",
-			desc: propertyDescriptor{Name: "x", IsNotText: true},
+			desc: propertyDescriptor{Name: "x"},
 			old:  float64(92),
 			new:  float64(92),
 		},
 		{
 			name: "number array",
-			desc: propertyDescriptor{Name: "x", IsNotText: true},
+			desc: propertyDescriptor{Name: "x"},
 			old:  slices.Repeat([]float64{92}, 100),
 			new:  slices.Repeat([]float64{92}, 100),
 		},
 		{
 			name: "bool",
-			desc: propertyDescriptor{Name: "x", IsNotText: true},
+			desc: propertyDescriptor{Name: "x"},
 			old:  true,
 			new:  true,
 		},
 		{
 			name: "bool array",
-			desc: propertyDescriptor{Name: "x", IsNotText: true},
+			desc: propertyDescriptor{Name: "x"},
 			old:  slices.Repeat([]bool{true}, 100),
 			new:  slices.Repeat([]bool{true}, 100),
 		},
 		{
 			name: "date",
-			desc: propertyDescriptor{Name: "x", IsNotText: true},
+			desc: propertyDescriptor{Name: "x"},
 			old:  true,
 			new:  true,
 		},
 		{
 			name: "date array",
-			desc: propertyDescriptor{Name: "x", IsNotText: true},
+			desc: propertyDescriptor{Name: "x"},
 			old:  slices.Repeat([]time.Time{time.Now()}, 100),
 			new:  slices.Repeat([]time.Time{time.Now()}, 100),
 		},
 		{
 			name: "object",
-			desc: propertyDescriptor{Name: "x", IsNotText: true},
+			desc: propertyDescriptor{Name: "x"},
 			old:  objectProperty,
 			new:  objectProperty,
 		},
 		{
 			name: "object array",
-			desc: propertyDescriptor{Name: "x", IsNotText: true},
+			desc: propertyDescriptor{Name: "x"},
 			old:  slices.Repeat([]map[string]any{objectProperty}, 100),
 			new:  slices.Repeat([]map[string]any{objectProperty}, 100),
 		},
 	} {
 		b.Run(tt.name, func(b *testing.B) {
 			for b.Loop() {
-				propertyChanged2(tt.desc, tt.old, tt.new)
+				propertyChanged(tt.desc, tt.old, tt.new)
 			}
 		})
 	}
