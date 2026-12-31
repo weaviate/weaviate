@@ -834,17 +834,6 @@ func TestCompareRevectorize_BlobHashSourceProperty(t *testing.T) {
 			newProps:    map[string]any{"thumbnail": base64B},
 			different:   true,
 		},
-		// NOTE(dyma): "resubmitted" how? IIUC the user should not be
-		// sending hashed blobs, because how would we vectorize them?
-		// A re-submitted, already hashed value must not be hashed twice.
-		// TODO(dyma): this use case is invalid
-		{
-			name:        "blobHash source prop already hashed -> skip",
-			sourceProps: []string{"thumbnail"},
-			oldProps:    map[string]any{"thumbnail": hashA},
-			newProps:    map[string]any{"thumbnail": hashA},
-			different:   false,
-		},
 		// {
 		// 	name:        "blobHash changed, no source props",
 		// 	sourceProps: nil,
