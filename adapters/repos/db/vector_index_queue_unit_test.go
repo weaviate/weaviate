@@ -149,6 +149,13 @@ func TestNewVectorIndexQueueWhoseIDIsTaken(t *testing.T) {
 	require.True(t, ok)
 	release()
 
+	// a paused queue keeps the chunk file whose descriptors are counted below
+	q, releaseQueue, ok := shard.AcquireVectorIndexQueue("")
+	require.True(t, ok)
+	t.Cleanup(releaseQueue)
+	require.NoError(t, q.Pause(ctx))
+	t.Cleanup(q.Resume)
+
 	objs := createRandomObjects(getRandomSeed(), class.Class, 1, 8)
 	require.NoError(t, shard.PutObject(ctx, objs[0]))
 	chunks, err := filepath.Glob(filepath.Join(shard.path(), "*.queue.d", "chunk-*.bin"))

@@ -830,7 +830,6 @@ func TestIndex_DebugResetVectorIndexTargetVector(t *testing.T) {
 
 func TestIndex_DebugResetVectorIndexPQ(t *testing.T) {
 	t.Setenv("ASYNC_INDEXING_STALE_TIMEOUT", "100ms")
-	t.Setenv("QUEUE_SCHEDULER_INTERVAL", "100ms")
 
 	ctx := context.Background()
 	var cfg hnsw.UserConfig

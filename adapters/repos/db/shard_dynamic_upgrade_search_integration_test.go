@@ -36,8 +36,6 @@ import (
 // Searches run while the indexing queue upgrades a dynamic index whose flat
 // and hnsw stages use different quantizers, then compresses the hnsw.
 func TestShard_SearchDuringDynamicUpgrade(t *testing.T) {
-	t.Setenv("QUEUE_SCHEDULER_INTERVAL", "1ms")
-
 	const (
 		className = "DynamicUpgradeSearch"
 		threshold = 1000
