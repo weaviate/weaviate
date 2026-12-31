@@ -386,6 +386,12 @@ func getSingleShardNameFromRepo(repo *DB, className string) string {
 func setupTestShardWithSettings(t testing.TB, ctx context.Context, class *models.Class,
 	vic schemaConfig.VectorIndexConfig, withStopwords, multiTenant, withAsyncIndexingEnabled bool, indexOpts ...func(*Index),
 ) (ShardLike, *Index) {
+	if withAsyncIndexingEnabled {
+		// The scheduler that New starts looks for queued vectors once per interval.
+		// At the default of 1s, a test waits up to 1s each time its queue has to drain.
+		t.Setenv("QUEUE_SCHEDULER_INTERVAL", "10ms")
+	}
+
 	tmpDir := t.TempDir()
 	logger, _ := test.NewNullLogger()
 	maxResults := int64(10_000)

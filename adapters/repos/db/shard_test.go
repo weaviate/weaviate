@@ -442,8 +442,6 @@ func TestShard_DebugResetVectorIndex_WithTargetVectors(t *testing.T) {
 }
 
 func TestShard_UpgradeIndex(t *testing.T) {
-	t.Setenv("QUEUE_SCHEDULER_INTERVAL", "1ms")
-
 	cfg := dynamic.NewDefaultUserConfig()
 	cfg.Threshold = 400
 

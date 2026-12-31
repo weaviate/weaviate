@@ -13,7 +13,6 @@ onlyvectorpkg=false
 withoutvectorpkg=false
 onlyslowpkg=false
 onlydbpkg=false
-dbshard=""
 
 for arg in "$@"; do
   if [[ $arg == --include-slow ]]; then
@@ -32,9 +31,8 @@ for arg in "$@"; do
     onlyslowpkg=true
     shift
   fi
-  if [[ $arg == --only-db-pkg=* ]]; then
+  if [[ $arg == --only-db-pkg ]]; then
     onlydbpkg=true
-    dbshard=${arg#*=}
     shift
   fi
 done
@@ -60,11 +58,7 @@ elif [[ $onlyslowpkg == true ]]; then
   echo_yellow "Running only adapters/repos/db/integrationslowtest package integration tests"
   pkgs="./adapters/repos/db/integrationslowtest"
 elif [[ $onlydbpkg == true ]]; then
-  if [[ ! $dbshard =~ ^([1-9])/([1-9])$ ]] || (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
-    echo "invalid shard '$dbshard', want e.g. --only-db-pkg=1/2" >&2
-    exit 1
-  fi
-  echo_yellow "Running only adapters/repos/db package integration tests, shard $dbshard"
+  echo_yellow "Running only adapters/repos/db package integration tests"
   pkgs="./adapters/repos/db"
 fi
 
@@ -86,11 +80,7 @@ if [[ -z $integration_files ]]; then
 else
   echo_yellow "Run the regular integration tests with race detector ON"
   race_pkgs=$(sed 's|/[^/]*$||' <<<"$integration_files" | sort -u)
-  race_tests=$(xargs grep -hoE '^func (Test|Fuzz|Example)\w*' <<<"$integration_files" | sed 's/^func //' | LC_ALL=C sort -u)
-  if [[ -n $dbshard ]]; then
-    race_tests=$(awk -v i="${dbshard%/*}" -v n="${dbshard#*/}" 'NR % n == i % n' <<<"$race_tests")
-  fi
-  race_tests=$(paste -sd'|' - <<<"$race_tests")
+  race_tests=$(xargs grep -hoE '^func (Test|Fuzz|Example)\w*' <<<"$integration_files" | sed 's/^func //' | sort -u | paste -sd'|' -)
   go test $race_pkgs -count 1 -timeout 3000s -race -tags=$tags -run "^($race_tests)\$" "$@"
 fi
 

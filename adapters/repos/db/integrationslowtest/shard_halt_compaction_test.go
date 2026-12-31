@@ -33,6 +33,8 @@ import (
 )
 
 func TestShard_ReadOnly_HaltCompaction(t *testing.T) {
+	t.Parallel()
+
 	amount := 10000
 	sizePerValue := 8
 	bucketName := "testbucket"
