@@ -9,10 +9,9 @@
 //  CONTACT: hello@weaviate.io
 //
 
-package auto_schema_case_variants
+package test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,22 +25,13 @@ import (
 	clschema "github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	graphqlhelper "github.com/weaviate/weaviate/test/helper/graphql"
 )
 
 // TestAutoSchemaCaseVariants pins that auto-schema and the schema API refuse property names that collide only by letter case or reserved suffix.
 func TestAutoSchemaCaseVariants(t *testing.T) {
-	ctx := context.Background()
-
-	compose, err := docker.New().WithWeaviate().Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, compose.Terminate(ctx))
-	}()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
+	defaultNode.Use(t)
 
 	t.Run("a class property ending in a reserved suffix is refused case-insensitively", func(t *testing.T) {
 		resp, err := helper.Client(t).Schema.SchemaObjectsCreate(

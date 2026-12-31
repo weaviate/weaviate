@@ -12,7 +12,6 @@
 package test
 
 import (
-	"context"
 	"fmt"
 	"testing"
 
@@ -21,7 +20,6 @@ import (
 
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	graphqlhelper "github.com/weaviate/weaviate/test/helper/graphql"
 
@@ -35,15 +33,7 @@ import (
 // len() == 0 with only IndexPropertyLength on, through a PATCH that adds the
 // property and a PUT that drops it.
 func TestObjects_PatchKeepsPropertyLengthFilterCurrent(t *testing.T) {
-	ctx := context.Background()
-	compose, err := docker.New().WithWeaviate().Start(ctx)
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, compose.Terminate(ctx))
-	}()
-
-	defer helper.SetupClient(fmt.Sprintf("%s:%s", helper.ServerHost, helper.ServerPort))
-	helper.SetupClient(compose.GetWeaviate().URI())
+	defaultNode.Use(t)
 
 	properties := []*models.Property{
 		{

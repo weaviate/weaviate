@@ -9,7 +9,7 @@
 //  CONTACT: hello@weaviate.io
 //
 
-package namedvectornames
+package test
 
 import (
 	"context"
@@ -24,7 +24,6 @@ import (
 	clschema "github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
-	"github.com/weaviate/weaviate/test/docker"
 	"github.com/weaviate/weaviate/test/helper"
 	graphqlhelper "github.com/weaviate/weaviate/test/helper/graphql"
 )
@@ -43,12 +42,7 @@ func namedVector() models.VectorConfig {
 // create files outside the data directory, and GraphQL must keep working.
 func TestUpdateClassRejectsInvalidNamedVectorName(t *testing.T) {
 	ctx := context.Background()
-	compose, err := docker.New().WithWeaviate().Start(ctx)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, compose.Terminate(ctx)) }()
-
-	helper.SetupClient(compose.GetWeaviate().URI())
-	defer helper.ResetClient()
+	compose := defaultNode.Use(t)
 
 	helper.CreateClass(t, &models.Class{
 		Class:        "Book",

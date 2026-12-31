@@ -22,7 +22,7 @@ import (
 // hand. The long schedule keeps the ticker from deleting objects by itself.
 var cluster = docker.NewSharedCompose(func() *docker.Compose {
 	return docker.New().
-		With3NodeCluster().
+		WithWeaviateClusterWithGRPC().
 		WithWeaviateEnv("OBJECTS_TTL_DELETE_SCHEDULE", "@every 12h")
 })
 
