@@ -369,9 +369,8 @@ function main() {
   if $only_module; then
     mod=${only_module_value//--only-module-/}
     echo_green "Running module acceptance tests for $mod..."
+    build_weaviate_test_image
     for pkg in $(go list ./test/modules/... | grep '/modules/'${mod}); do
-      build_docker_image_for_tests
-      echo_green "Weaviate image successfully built, run module tests for $mod..."
       if ! go test -count 1 -race -timeout 15m -v "$pkg"; then
         echo "Test for $pkg failed" >&2
         return 1
@@ -381,8 +380,7 @@ function main() {
   fi
   if $run_module_tests; then
     echo_green "Running module acceptance tests..."
-    build_docker_image_for_tests
-    echo_green "Weaviate image successfully built, run module tests..."
+    build_weaviate_test_image
     run_module_tests "$@"
     echo_green "Module acceptance tests successful"
   fi
@@ -515,19 +513,6 @@ function main() {
     run_acceptance_backup_crafted_archive
   fi
   echo "Done!"
-}
-
-function build_docker_image_for_tests() {
-  local module_test_image=weaviate:module-tests
-  echo_green "Stop any running docker-compose containers..."
-  suppress_on_success docker compose -f docker-compose-test.yml down --remove-orphans
-  echo_green "Building weaviate image for module acceptance tests..."
-  echo "This could take some time..."
-  GIT_REVISION=$(git rev-parse --short HEAD)
-  GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-
-  docker build --build-arg GIT_REVISION="$GIT_REVISION" --build-arg GIT_BRANCH="$GIT_BRANCH" --target weaviate -t $module_test_image .
-  export "TEST_WEAVIATE_IMAGE"=$module_test_image
 }
 
 function build_mockoidc_docker_image_for_tests() {
@@ -1403,7 +1388,7 @@ function run_acceptance_only_tests() {
 # run_acceptance_modules_backup_export_model2vec runs the module packages that CI
 # tests on every PR, except offload-s3, which has its own job.
 function run_acceptance_modules_backup_export_model2vec() {
-  build_docker_image_for_tests
+  build_weaviate_test_image
   echo_green "acceptance — modules-backup-export-model2vec"
   # With 15m, one package can hang and the others still finish within the 30m
   # that the workflow step allows.
