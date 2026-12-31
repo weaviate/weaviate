@@ -1,12 +1,14 @@
 repos:
   - repo: local
     hooks:
-      - id: goimports # the swagger CI job runs it before golangci-lint fmt
-        name: goimports
-        entry: goimports -w
+      - id: go-format # one hook, because the two formatters can undo each other
+        name: goimports + golangci-lint fmt
+        entry: bash -c 'goimports -w "$@" && golangci-lint fmt "$@"' --
         language: golang
-        # Keep in sync with tools/gen-code-from-swagger.sh.
-        additional_dependencies: [ golang.org/x/tools/cmd/goimports@v0.1.12 ]
+        # Keep both versions in sync with tools/gen-code-from-swagger.sh.
+        additional_dependencies:
+          - golang.org/x/tools/cmd/goimports@v0.1.12
+          - github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
         types: [ go ]
         exclude: pb\.go$
         require_serial: true
@@ -26,11 +28,9 @@ repos:
         language: system
         types: [ go ]
   - repo: https://github.com/golangci/golangci-lint
-    # Keep in sync with .github/actions/golangci-lint/action.yml and tools/gen-code-from-swagger.sh.
+    # Keep in sync with go-format above, .github/actions/golangci-lint/action.yml and tools/gen-code-from-swagger.sh.
     rev: v2.14.0
     hooks:
-      - id: golangci-lint-fmt
-        pass_filenames: true # by default it formats the whole repo, untracked files included
       - id: golangci-lint
         args: [--new-from-rev=HEAD]
   - repo: https://github.com/psf/black
