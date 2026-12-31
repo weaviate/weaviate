@@ -449,8 +449,8 @@ func (p *Participant) Abort(exportID, attemptID string) {
 }
 
 // holdsSlot reports whether the given attempt at the given export holds the
-// export slot. An empty attempt ID matches every attempt, because a user's
-// cancel names only the export. The caller must hold p.mu.
+// export slot. An empty attempt ID, which a user's cancel sends for metadata of
+// an older release, matches every attempt. The caller must hold p.mu.
 func (p *Participant) holdsSlot(exportID, attemptID string) bool {
 	return p.activeExport == exportID && (attemptID == "" || p.activeAttempt == attemptID)
 }

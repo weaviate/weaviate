@@ -357,9 +357,35 @@ func (s *Scheduler) Cancel(ctx context.Context, principal *models.Principal, bac
 		return fmt.Errorf("authorization failed: %w", err)
 	}
 
+	// Build node info from metadata for abort. Metadata of an older release has no
+	// AttemptID, so the abort then stops whichever attempt runs the export.
+	nodes := make([]exportNodeInfo, 0, len(meta.NodeAssignments))
+	for nodeName := range meta.NodeAssignments {
+		ni := exportNodeInfo{
+			req: &ExportRequest{ID: id, NodeName: nodeName, AttemptID: meta.AttemptID},
+		}
+		if nodeName != s.localNode {
+			host, ok := s.nodeResolver.NodeHostname(nodeName)
+			if ok {
+				ni.host = host
+			}
+		}
+		nodes = append(nodes, ni)
+	}
 	// If terminal metadata already exists, the export is done.
 	switch meta.Status {
-	case export.Success, export.Failed, export.Canceled:
+	case export.Canceled:
+		// The cancel that stored this may not have reached every node. Without an
+		// AttemptID, the abort could stop another export with this ID.
+		if meta.AttemptID != "" {
+			if err := s.abortAll(id, nodes); err != nil {
+				s.logger.WithField("action", "export_cancel").
+					WithField("export_id", id).
+					Errorf("best-effort abort encountered errors: %v", err)
+			}
+		}
+		return ErrExportAlreadyFinished
+	case export.Success, export.Failed:
 		return ErrExportAlreadyFinished
 	default:
 	}
@@ -383,21 +409,6 @@ func (s *Scheduler) Cancel(ctx context.Context, principal *models.Principal, bac
 		}
 	}
 
-	// Build node info from metadata for abort. The requests have no AttemptID,
-	// so the abort stops whichever attempt runs the export.
-	nodes := make([]exportNodeInfo, 0, len(meta.NodeAssignments))
-	for nodeName := range meta.NodeAssignments {
-		ni := exportNodeInfo{
-			req: &ExportRequest{ID: id, NodeName: nodeName},
-		}
-		if nodeName != s.localNode {
-			host, ok := s.nodeResolver.NodeHostname(nodeName)
-			if ok {
-				ni.host = host
-			}
-		}
-		nodes = append(nodes, ni)
-	}
 	cancelMeta := &ExportMetadata{
 		ID:              id,
 		Backend:         backend,
@@ -407,6 +418,7 @@ func (s *Scheduler) Cancel(ctx context.Context, principal *models.Principal, bac
 		NodeAssignments: meta.NodeAssignments,
 		StartedAt:       meta.StartedAt,
 		CompletedAt:     time.Now().UTC(),
+		AttemptID:       meta.AttemptID,
 	}
 	// writeExportOutcome relies on CANCELED being stored before any node stops. If
 	// this write fails, the nodes are stopped all the same.
@@ -721,6 +733,7 @@ func (s *Scheduler) startExport(ctx context.Context, backend modulecapabilities.
 		Status:          export.Started,
 		Classes:         classes,
 		NodeAssignments: nodeAssignments,
+		AttemptID:       attemptID,
 	}
 	if err := writeExportMetadata(backend, exportID, bucket, path, initialMeta, s.logger); err != nil {
 		s.abortAll(exportID, nodes)

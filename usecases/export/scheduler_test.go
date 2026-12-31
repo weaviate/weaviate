@@ -585,6 +585,7 @@ func TestScheduler_CancelStoresCanceledBeforeStoppingNodes(t *testing.T) {
 		ID:              "export-1",
 		Status:          export.Started,
 		NodeAssignments: map[string]map[string][]string{"node1": {"TestClass": {"shard0"}}},
+		AttemptID:       "first",
 	})
 	require.NoError(t, err)
 
@@ -682,6 +683,7 @@ func TestScheduler_CancelStoresCanceledBeforeStoppingNodes(t *testing.T) {
 				assert.Equal(t, tc.wantAtAbort, statusAtAbort)
 				assert.Equal(t, tc.wantStatus, readStored().Status)
 				assert.Contains(t, readStored().Error, tc.wantStoredError)
+				assert.Equal(t, "first", readStored().AttemptID, "a repeated cancel stops the attempt stored here")
 			})
 		})
 	}
@@ -713,6 +715,63 @@ func TestScheduler_StatusAuthorizesReplacedMetadata(t *testing.T) {
 
 	_, err := s.Status(t.Context(), nil, "s3", "export-1")
 	require.ErrorAs(t, err, &authzerrors.Forbidden{})
+}
+
+// TestScheduler_RepeatedCancel covers a first cancel that ended after it stored
+// CANCELED and before it stopped the nodes.
+func TestScheduler_RepeatedCancel(t *testing.T) {
+	tests := []struct {
+		name           string
+		changeAttempt  func(meta *ExportMetadata)
+		wantNodeStatus export.Status
+	}{
+		{
+			name:           "nodes still run the canceled export",
+			changeAttempt:  func(*ExportMetadata) {},
+			wantNodeStatus: export.Failed,
+		},
+		{
+			name:           "nodes run another export with the same ID",
+			changeAttempt:  func(meta *ExportMetadata) { meta.AttemptID = "another attempt" },
+			wantNodeStatus: export.Success,
+		},
+		{
+			name:           "metadata of a release without attempt IDs",
+			changeAttempt:  func(meta *ExportMetadata) { meta.AttemptID = "" },
+			wantNodeStatus: export.Success,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			participants := participantsClient{}
+			disk := newWriteBlockingBackend()
+			ownership := map[string][]string{"node1": {"shard0"}, "node2": {"shard0"}}
+			node1 := newNode(t, participants, "node1", disk, ownership)
+			newNode(t, participants, "node2", disk, ownership)
+			_, err := node1.Export(t.Context(), nil, "export-1", "s3", nil, nil)
+			require.NoError(t, err)
+			disk.waitForParquetWrite(t)
+
+			logger, _ := test.NewNullLogger()
+			meta, err := getExportMetadata(t.Context(), disk, "export-1", "", "")
+			require.NoError(t, err)
+			meta.Status = export.Canceled
+			tc.changeAttempt(meta)
+			require.NoError(t, writeExportMetadata(disk, "export-1", "", "", meta, logger))
+
+			require.ErrorIs(t, node1.Cancel(t.Context(), nil, "s3", "export-1"), ErrExportAlreadyFinished)
+			if tc.wantNodeStatus == export.Success {
+				close(disk.blockParquet)
+			}
+			for _, node := range []string{"node1", "node2"} {
+				require.Eventually(t, func() bool { return !participants[node].IsRunning("export-1") }, 5*time.Second, 10*time.Millisecond)
+				status, err := readNodeStatus(t.Context(), disk, "export-1", "", "", node)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantNodeStatus, status.Status)
+			}
+		})
+	}
 }
 
 // refusingBackend refuses the writes for which refuse returns true. The attempts

@@ -80,14 +80,18 @@ committed; scanning continues in background goroutines.
 **Abort.** Any failure during Prepare or Commit triggers `abortAll()`: a
 best-effort sweep using a fresh 15 s context. User-initiated cancel
 (`DELETE /v1/export/{id}`) writes `CANCELED` metadata first and then runs the
-same sweep. The 2 min auto-abort timer prevents leaked reservations if the
-coordinator crashes between phases.
+same sweep. Canceling a canceled export again answers 409, but repeats the sweep
+for nodes that the first cancel did not reach. The 2 min auto-abort timer prevents
+leaked reservations if the coordinator crashes between phases.
 
 **Attempt ID.** The coordinator generates an ID for each create and sends it
 with Prepare, Commit and Abort. A participant ignores an abort and refuses a
 commit from another attempt than the one holding its slot. A create that is
 refused because its export ID is already active therefore cannot abort the
-running export. A user's cancel sends no attempt ID, which matches any attempt.
+running export. A user's cancel sends the attempt ID stored in
+`export_metadata.json`. Metadata written by an older release has none. A first
+cancel then stops any attempt with that export ID, and a repeated one stops
+nothing, since it could hit another export.
 
 ## Snapshots
 
