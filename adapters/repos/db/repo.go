@@ -28,6 +28,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/queue"
 	"github.com/weaviate/weaviate/adapters/repos/db/roaringset"
@@ -115,6 +116,8 @@ type DB struct {
 
 	// objectCounter is nil unless Config.ObjectCountSyncInterval is set.
 	objectCounter *objectCounter
+	// totalObjectCounts merges concurrent requests for a collection's total.
+	totalObjectCounts singleflight.Group
 
 	shardLoadLimiter  *loadlimiter.LoadLimiter
 	bucketLoadLimiter *loadlimiter.LoadLimiter

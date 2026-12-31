@@ -16,12 +16,15 @@ import (
 	"fmt"
 
 	"github.com/weaviate/weaviate/entities/models"
+	"github.com/weaviate/weaviate/entities/objectcount"
 	"github.com/weaviate/weaviate/usecases/cluster"
 )
 
 type RemoteNodeClient interface {
 	GetNodeStatus(ctx context.Context, hostName, className, shardName, output string, schemaVersion uint64) (*models.NodeStatus, error)
 	GetStatistics(ctx context.Context, hostName string) (*models.Statistics, error)
+	GetObjectCounts(ctx context.Context, hostName string, req objectcount.Request) (objectcount.Response, error)
+	GetObjectCountTotal(ctx context.Context, hostName string, req objectcount.TotalRequest) (objectcount.Total, error)
 }
 
 type RemoteNode struct {
@@ -50,4 +53,20 @@ func (rn *RemoteNode) GetStatistics(ctx context.Context, nodeName string) (*mode
 		return nil, fmt.Errorf("resolve node name %q to host", nodeName)
 	}
 	return rn.client.GetStatistics(ctx, host)
+}
+
+func (rn *RemoteNode) GetObjectCounts(ctx context.Context, nodeName string, req objectcount.Request) (objectcount.Response, error) {
+	host, ok := rn.nodeResolver.NodeHostname(nodeName)
+	if !ok {
+		return nil, fmt.Errorf("resolve node name %q to host", nodeName)
+	}
+	return rn.client.GetObjectCounts(ctx, host, req)
+}
+
+func (rn *RemoteNode) GetObjectCountTotal(ctx context.Context, nodeName string, req objectcount.TotalRequest) (objectcount.Total, error) {
+	host, ok := rn.nodeResolver.NodeHostname(nodeName)
+	if !ok {
+		return objectcount.Total{}, fmt.Errorf("resolve node name %q to host", nodeName)
+	}
+	return rn.client.GetObjectCountTotal(ctx, host, req)
 }
