@@ -283,6 +283,8 @@ type Bucket struct {
 	// sequentialAccess hints the kernel (via fadvise) that segment files will
 	// be read sequentially. Set via WithSequentialAccess for snapshot buckets.
 	sequentialAccess bool
+
+	shutdownHook func()
 }
 
 // bucketCreator satisfies BucketCreator without being a Bucket itself: a Bucket
@@ -1953,9 +1955,15 @@ func (b *Bucket) Shutdown(ctx context.Context) (err error) {
 		// one may leave open handles, and the claim is what makes a re-open
 		// over them refuse up front instead of racing a still-live instance
 		// (see the claim in NewBucket). A retried or restart shutdown clears
-		// it once the teardown actually finishes.
+		// it once the teardown actually finishes. A panic leaves err nil.
+		if r := recover(); r != nil {
+			panic(r)
+		}
 		if err != nil {
 			return
+		}
+		if b.shutdownHook != nil {
+			b.shutdownHook()
 		}
 		// read at exit, not on entry: a concurrent ReplaceBuckets may still move the bucket
 		b.flushLock.RLock()

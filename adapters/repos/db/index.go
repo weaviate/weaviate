@@ -19,6 +19,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"slices"
 	golangSort "sort"
@@ -793,11 +794,45 @@ func (i *Index) initAndStoreShards(ctx context.Context, class *models.Class,
 // unloadedShardIsEmpty reports whether a not-yet-loaded tenant shard has never
 // held any objects, read from the persisted index counter without materializing
 // the shard. The counter is incremented on every write, so it also accounts for
-// data still in an unflushed/reused WAL (unlike segment metadata). On any error it
+// data still in an unflushed/reused WAL (unlike segment metadata). It is never
+// synced, while a flush syncs its segment, so after a power loss it can read 0
+// next to objects: the objects bucket must hold none either. On any error it
 // returns false so the shard is loaded normally.
 func (i *Index) unloadedShardIsEmpty(shardName string) bool {
 	count, err := indexcounter.Read(shardPath(i.path(), shardName))
-	return err == nil && count == 0
+	if err != nil || count != 0 {
+		return false
+	}
+	holdsData, err := objectsBucketHoldsData(i.path(), shardName)
+	return err == nil && !holdsData
+}
+
+// objectsBucketHoldsData reports whether the objects bucket has a segment, a
+// written WAL or a segment's temp file, which can be a compaction's only copy.
+// Its WAL is created at the first write; a sidecar's temp file is dropped at load.
+func objectsBucketHoldsData(indexPath, shardName string) (bool, error) {
+	entries, err := os.ReadDir(filepath.Join(shardPathLSM(indexPath, shardName), helpers.ObjectsBucketLSM))
+	if stderrors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		switch name := entry.Name(); {
+		case strings.HasSuffix(name, ".db"), strings.HasSuffix(name, ".db.tmp"):
+			return true, nil
+		case strings.HasSuffix(name, ".wal"):
+			info, err := entry.Info()
+			if err != nil {
+				return false, err
+			}
+			if info.Size() > 0 {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // skipLoadingEmptyShard keeps a never-written tenant shard unloaded, except when only async replication in maintenance can refill it.

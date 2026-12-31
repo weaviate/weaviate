@@ -95,6 +95,7 @@ func (s *Shard) deleteObject(ctx context.Context, id strfmt.UUID, deletionTime t
 	if err != nil {
 		return false, fmt.Errorf("delete object from bucket: %w", err)
 	}
+	s.liveObjects.add(-1)
 
 	// Out of the universe right after the row delete, so NotEqual cannot match an id the
 	// vector index still holds, and no later failure can strand it there.

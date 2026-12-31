@@ -271,11 +271,16 @@ func TestIncomingProbeShardDataDeactivatedTenantOnDisk(t *testing.T) {
 		name     string
 		count    uint64
 		counter  bool
+		segment  bool
+		unlisted bool
 		wantData bool
+		wantErr  bool
 	}{
 		{name: "folder with counter above zero", count: 300, counter: true, wantData: true},
 		{name: "folder with zero counter", count: 0, counter: true},
+		{name: "zero counter next to an objects segment", count: 0, counter: true, segment: true, wantData: true},
 		{name: "folder without counter"},
+		{name: "zero counter next to objects that cannot be listed", count: 0, counter: true, unlisted: true, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -289,8 +294,23 @@ func TestIncomingProbeShardDataDeactivatedTenantOnDisk(t *testing.T) {
 				binary.LittleEndian.PutUint64(buf, tc.count)
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "indexcount"), buf, 0o644))
 			}
+			if tc.segment {
+				objects := filepath.Join(shardPathLSM(idx.path(), "S"), helpers.ObjectsBucketLSM)
+				require.NoError(t, os.MkdirAll(objects, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(objects, "segment-1.db"), []byte{1}, 0o644))
+			}
+			if tc.unlisted {
+				lsm := shardPathLSM(idx.path(), "S")
+				require.NoError(t, os.MkdirAll(lsm, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(lsm, helpers.ObjectsBucketLSM), []byte{1}, 0o644))
+			}
 
 			hasData, hosted, err := idx.IncomingProbeShardData(context.Background(), "S")
+			if tc.wantErr {
+				require.Error(t, err)
+				require.False(t, hasData, "an unreadable copy is not one with data")
+				return
+			}
 			require.NoError(t, err)
 			require.Equal(t, tc.wantData, hasData)
 			require.True(t, hosted)

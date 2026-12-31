@@ -215,12 +215,8 @@ func (l *LazyLoadShard) loadedShardUnlessTearing() *Shard {
 }
 
 // lockUnlessTearing takes l.mutex, or reports false without waiting while a
-// TryUnload holds it for a teardown, so the caller answers as for a cold shard.
+// TryUnload or a count backfill holds it for a cold shard, so the caller answers as for a cold shard.
 func (l *LazyLoadShard) lockUnlessTearing() bool {
-	if l.unloader() == nil {
-		l.mutex.Lock()
-		return true
-	}
 	for {
 		switch l.unloadPhase.Load() {
 		case unloadPhaseTearing:
@@ -263,7 +259,12 @@ func (l *LazyLoadShard) load(ctx context.Context, opts loadOpts) (*Shard, bool, 
 	if s := l.liveShard(); s != nil {
 		return s, false, nil
 	}
-	l.mutex.Lock()
+	if !l.mutex.TryLock() {
+		// announced, so no TryUnload or count backfill takes the mutex ahead of it
+		l.loadWaiters.Add(1)
+		l.mutex.Lock()
+		l.loadWaiters.Add(-1)
+	}
 	defer l.mutex.Unlock()
 
 	if shard := l.currentShard(); shard != nil {
@@ -1351,11 +1352,9 @@ func (l *LazyLoadShard) isLoaded() bool {
 	return loaded
 }
 
-// loadState is isLoaded that also reports a running TryUnload teardown, which reads as not loaded.
+// loadState is isLoaded that also reports a running TryUnload teardown or
+// count backfill, which reads as not loaded.
 func (l *LazyLoadShard) loadState() (loaded, tearing bool) {
-	if l.unloader() == nil {
-		return l.loadedShard() != nil, false
-	}
 	for {
 		switch l.unloadPhase.Load() {
 		case unloadPhaseTearing:
@@ -1366,8 +1365,9 @@ func (l *LazyLoadShard) loadState() (loaded, tearing bool) {
 			continue
 		default:
 		}
-		// A published shard means no load is in flight; the mutex is only needed to wait for one.
-		if l.currentShard() != nil {
+		// A published shard means no load is in flight; the mutex is only needed
+		// to wait for one, or for a Shutdown of a shut one to clear it.
+		if s := l.currentShard(); s != nil && !s.shut.Load() {
 			return true, false
 		}
 		if l.mutex.TryLock() {

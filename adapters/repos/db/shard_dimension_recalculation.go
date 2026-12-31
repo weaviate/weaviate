@@ -24,12 +24,12 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/sroar"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
-	"github.com/weaviate/weaviate/adapters/repos/db/indexcounter"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	shardusage "github.com/weaviate/weaviate/adapters/repos/db/shard_usage"
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/cyclemanager"
 	"github.com/weaviate/weaviate/entities/diskio"
+	"github.com/weaviate/weaviate/entities/loadlimiter"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/storagestate"
 	"github.com/weaviate/weaviate/entities/storobj"
@@ -107,8 +107,9 @@ func (r *unloadedDimensionsReindex) conclude(objects int, took time.Duration, er
 }
 
 // openUnloadedShard opens only the objects bucket of a shard that is not loaded,
-// for a rebuild before the shard loads. closeShard shuts its store down.
+// taking a permit of limiter, if any. closeShard shuts its store down.
 func (i *Index) openUnloadedShard(ctx context.Context, class *models.Class, name string,
+	limiter *loadlimiter.LoadLimiter,
 ) (s *Shard, closeShard func() error, err error) {
 	s = &Shard{
 		index:         i,
@@ -117,18 +118,16 @@ func (i *Index) openUnloadedShard(ctx context.Context, class *models.Class, name
 		status:        ShardStatus{Status: storagestate.StatusReady},
 		bitmapBufPool: i.bitmapBufPool,
 	}
-	// the options of a MapCollection bucket depend on the shard version
-	count, err := indexcounter.Read(s.path())
-	if err != nil {
-		return nil, nil, fmt.Errorf("read index counter: %w", err)
-	}
-	if s.versioner, err = newShardVersioner(path.Join(s.path(), "version"), count > 0); err != nil {
+	// The options of a MapCollection bucket depend on the shard version. Callers
+	// skip a shard without data, so a missing version file is a legacy shard's:
+	// the counter can read 0 next to objects after a power loss.
+	if s.versioner, err = newShardVersioner(path.Join(s.path(), "version"), true); err != nil {
 		return nil, nil, fmt.Errorf("init shard versioner: %w", err)
 	}
 
 	noop := cyclemanager.NewCallbackGroupNoop()
 	store, err := lsmkv.New(s.pathLSM(), s.path(), i.logger.WithField("shard", name), nil,
-		i.bucketLoadLimiter, noop, noop, noop)
+		limiter, noop, noop, noop)
 	if err != nil {
 		return nil, nil, fmt.Errorf("init store: %w", err)
 	}
