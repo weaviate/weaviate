@@ -34,6 +34,8 @@ import (
 // TestShardDropProceedsWhenDrainTimesOut pins that a drop outlives a pinned
 // reference: it waits out the drain window, then proceeds and says so.
 func TestShardDropProceedsWhenDrainTimesOut(t *testing.T) {
+	t.Parallel()
+
 	const className = "Test"
 	ctx := context.Background()
 
