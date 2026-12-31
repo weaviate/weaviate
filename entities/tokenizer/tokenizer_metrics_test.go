@@ -93,8 +93,7 @@ func TestTrigramWithWildcardsMetricsAndOutput(t *testing.T) {
 // its own "gse_ch" label, not under "gse", so operators can tell the two
 // tokenizers' volume apart.
 func TestGseChRecordsUnderOwnLabel(t *testing.T) {
-	t.Setenv("ENABLE_TOKENIZER_GSE_CH", "true")
-	InitOptionalTokenizers()
+	useSmallGseDicts(t)
 
 	gseBefore := tokenCount(models.PropertyTokenizationGse)
 	gseChBefore := tokenCount(models.PropertyTokenizationGseCh)
