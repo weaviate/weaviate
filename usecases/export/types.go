@@ -98,6 +98,7 @@ type ExportMetadata struct {
 	NodeAssignments map[string]map[string][]string             `json:"nodeAssignments,omitempty"` // node → className → []shardName
 	Error           string                                     `json:"error,omitempty"`
 	ShardStatus     map[string]map[string]models.ShardProgress `json:"shardStatus,omitempty"`
+	AttemptID       string                                     `json:"attemptId,omitempty"` // ExportRequest.AttemptID
 }
 
 // exportNodeInfo holds per-node information during 2PC-like coordination.

@@ -14,9 +14,12 @@ package export
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sirupsen/logrus/hooks/test"
@@ -26,6 +29,8 @@ import (
 	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/export"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
+	"github.com/weaviate/weaviate/usecases/auth/authorization"
+	authzerrors "github.com/weaviate/weaviate/usecases/auth/authorization/errors"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
@@ -425,6 +430,446 @@ func TestScheduler_FailedNodeStopsTheOther(t *testing.T) {
 	participants["node2"].StartShutdown()
 
 	require.Eventually(t, func() bool { return !participants["node1"].IsRunning("export-1") }, 5*time.Second, 10*time.Millisecond)
+}
+
+// TestScheduler_LastNodeStoresOutcome requests no status, which would store the outcome too.
+func TestScheduler_LastNodeStoresOutcome(t *testing.T) {
+	participants := participantsClient{}
+	ownership := map[string][]string{"node1": {"shard0"}, "node2": {"shard0"}}
+	disk := &fakeBackend{}
+	node1 := newNode(t, participants, "node1", disk, ownership)
+	newNode(t, participants, "node2", disk, ownership)
+
+	_, err := node1.Export(t.Context(), nil, "export-1", "s3", nil, nil)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		return !participants["node1"].IsRunning("export-1") && !participants["node2"].IsRunning("export-1")
+	}, 5*time.Second, 10*time.Millisecond)
+	meta, err := getExportMetadata(t.Context(), disk, "export-1", "", "")
+	require.NoError(t, err)
+	assert.Equal(t, export.Success, meta.Status, meta.Error)
+}
+
+type failingCommitClient struct{ participantsClient }
+
+func (c failingCommitClient) Commit(context.Context, string, string, string) error {
+	return errors.New("connection reset")
+}
+
+func TestScheduler_FailedCommitStoresFailed(t *testing.T) {
+	participants := participantsClient{}
+	disk := &fakeBackend{}
+	ownership := map[string][]string{"node1": {"shard0"}, "node2": {"shard0"}}
+	node1 := newNode(t, participants, "node1", disk, ownership)
+	newNode(t, participants, "node2", disk, ownership)
+	node1.client = failingCommitClient{participants}
+
+	_, err := node1.Export(t.Context(), nil, "export-1", "s3", nil, nil)
+	require.ErrorContains(t, err, "connection reset")
+	meta, err := getExportMetadata(t.Context(), disk, "export-1", "", "")
+	require.NoError(t, err)
+	assert.Equal(t, export.Failed, meta.Status)
+	assert.Contains(t, meta.Error, "connection reset")
+}
+
+// cancelBackend holds back a node's FAILED status file until Cancel has returned, so
+// the nodes that a cancel stops always finish after it.
+type cancelBackend struct {
+	*writeBlockingBackend
+	canceled     chan struct{} // closed once Cancel has returned
+	afterStarted func()        // called once STARTED is stored
+}
+
+func (b *cancelBackend) Write(ctx context.Context, id, key, bucket, path string, r backup.ReadCloserWithError) (int64, error) {
+	if !strings.HasSuffix(key, ".json") {
+		return b.writeBlockingBackend.Write(ctx, id, key, bucket, path, r)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return 0, err
+	}
+	var file struct{ Status export.Status }
+	if err := json.Unmarshal(data, &file); err != nil {
+		return 0, err
+	}
+	if key != exportMetadataFile && file.Status == export.Failed {
+		select {
+		case <-b.canceled:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+
+	n, err := b.writeBlockingBackend.Write(ctx, id, key, bucket, path, newBytesReadCloser(data))
+	if key == exportMetadataFile && file.Status == export.Started && b.afterStarted != nil {
+		b.afterStarted()
+	}
+	return n, err
+}
+
+// TestScheduler_CanceledExportStaysCanceled cancels an export of two nodes while
+// something else is about to store how that export ended.
+func TestScheduler_CanceledExportStaysCanceled(t *testing.T) {
+	startExport := func(t *testing.T, node1 *Scheduler, disk *cancelBackend) {
+		_, err := node1.Export(t.Context(), nil, "export-1", "s3", nil, nil)
+		require.NoError(t, err)
+		disk.waitForParquetWrite(t)
+	}
+
+	tests := []struct {
+		name string
+		// run creates export-1 and has cancel called at the moment the case is about.
+		run func(t *testing.T, node1 *Scheduler, disk *cancelBackend, cancel func())
+	}{
+		{
+			name: "last node to stop",
+			run: func(t *testing.T, node1 *Scheduler, disk *cancelBackend, cancel func()) {
+				startExport(t, node1, disk)
+				cancel()
+			},
+		},
+		{
+			name: "status request that began before the cancel",
+			run: func(t *testing.T, node1 *Scheduler, disk *cancelBackend, cancel func()) {
+				startExport(t, node1, disk)
+				disk.interceptGetObject = func(key string) ([]byte, error, bool) {
+					if key != exportMetadataFile {
+						disk.interceptGetObject = nil
+						cancel()
+					}
+					return nil, nil, false
+				}
+				status, err := node1.Status(t.Context(), nil, "s3", "export-1")
+				require.NoError(t, err)
+				assert.Equal(t, string(export.Canceled), status.Status, status.Error)
+			},
+		},
+		{
+			name: "create request that has not committed the nodes yet",
+			run: func(t *testing.T, node1 *Scheduler, disk *cancelBackend, cancel func()) {
+				disk.afterStarted = cancel
+				_, err := node1.Export(t.Context(), nil, "export-1", "s3", nil, nil)
+				require.ErrorContains(t, err, "no matching export prepared")
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			participants := participantsClient{}
+			disk := &cancelBackend{writeBlockingBackend: newWriteBlockingBackend(), canceled: make(chan struct{})}
+			ownership := map[string][]string{"node1": {"shard0"}, "node2": {"shard0"}}
+			node1 := newNode(t, participants, "node1", disk, ownership)
+			newNode(t, participants, "node2", disk, ownership)
+
+			tc.run(t, node1, disk, func() {
+				require.NoError(t, node1.Cancel(t.Context(), nil, "s3", "export-1"))
+				close(disk.canceled)
+				require.Eventually(t, func() bool {
+					return !participants["node1"].IsRunning("export-1") && !participants["node2"].IsRunning("export-1")
+				}, 5*time.Second, 10*time.Millisecond)
+			})
+
+			status, err := node1.Status(t.Context(), nil, "s3", "export-1")
+			require.NoError(t, err)
+			assert.Equal(t, string(export.Canceled), status.Status, status.Error)
+		})
+	}
+}
+
+// TestScheduler_CancelStoresCanceledBeforeStoppingNodes pins the order that
+// writeExportOutcome relies on, and what a cancel leaves when a part of it fails.
+func TestScheduler_CancelStoresCanceledBeforeStoppingNodes(t *testing.T) {
+	started, err := json.Marshal(&ExportMetadata{
+		ID:              "export-1",
+		Status:          export.Started,
+		NodeAssignments: map[string]map[string][]string{"node1": {"TestClass": {"shard0"}}},
+		AttemptID:       "first",
+	})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name            string
+		refuseWrite     func(attempt int) bool
+		abortErr        error
+		lateOutcome     bool          // FAILED replaces CANCELED while node1 is told to stop
+		wantAtAbort     export.Status // stored when node1 is told to stop
+		wantStatus      export.Status
+		wantStoredError string
+		wantErr         string
+	}{
+		{
+			name:            "node stops",
+			wantAtAbort:     export.Canceled,
+			wantStatus:      export.Canceled,
+			wantStoredError: "export was canceled",
+		},
+		{
+			name:            "node cannot be reached",
+			abortErr:        errors.New("connection refused"),
+			wantAtAbort:     export.Canceled,
+			wantStatus:      export.Canceled,
+			wantStoredError: "some nodes could not be reached: node node1",
+		},
+		{
+			name:            "outcome checked before the cancel is written after it",
+			lateOutcome:     true,
+			wantAtAbort:     export.Canceled,
+			wantStatus:      export.Canceled,
+			wantStoredError: "export was canceled",
+		},
+		{
+			name:        "storage refuses every write",
+			refuseWrite: func(int) bool { return true },
+			wantAtAbort: export.Started,
+			wantStatus:  export.Started,
+			wantErr:     "failed to persist status",
+		},
+		{
+			name:            "storage refuses only the first CANCELED",
+			refuseWrite:     func(attempt int) bool { return attempt <= 3 },
+			wantAtAbort:     export.Started,
+			wantStatus:      export.Canceled,
+			wantStoredError: "export was canceled",
+		},
+		{
+			name:            "storage refuses only the second CANCELED",
+			refuseWrite:     func(attempt int) bool { return attempt > 1 },
+			wantAtAbort:     export.Canceled,
+			wantStatus:      export.Canceled,
+			wantStoredError: "export was canceled",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				logger, _ := test.NewNullLogger()
+				backend := &refusingBackend{
+					fakeBackend: fakeBackend{written: map[string][]byte{writtenKey("export-1", exportMetadataFile): started}},
+					refuse:      tc.refuseWrite,
+				}
+				readStored := func() *ExportMetadata {
+					meta, err := getExportMetadata(t.Context(), backend, "export-1", "", "")
+					require.NoError(t, err)
+					return meta
+				}
+				var statusAtAbort export.Status
+				s := &Scheduler{
+					logger:       logger,
+					authorizer:   mocks.NewMockAuthorizer(),
+					exportConfig: testExportConfig(),
+					backends:     &fakeBackendProvider{backend: backend},
+					client: &fakeExportClient{
+						isRunningFn: func(context.Context, string, string) (bool, error) { return true, nil },
+						abortFn: func(context.Context, string, string, string) error {
+							statusAtAbort = readStored().Status
+							if tc.lateOutcome {
+								require.NoError(t, writeExportMetadata(backend, "export-1", "", "", &ExportMetadata{Status: export.Failed}, logger))
+							}
+							return tc.abortErr
+						},
+					},
+					nodeResolver: &fakeNodeResolver{nodes: map[string]string{"node1": "host1:8080"}},
+				}
+
+				err := s.Cancel(t.Context(), nil, "s3", "export-1")
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+				assert.Equal(t, tc.wantAtAbort, statusAtAbort)
+				assert.Equal(t, tc.wantStatus, readStored().Status)
+				assert.Contains(t, readStored().Error, tc.wantStoredError)
+				assert.Equal(t, "first", readStored().AttemptID, "a repeated cancel stops the attempt stored here")
+			})
+		})
+	}
+}
+
+// TestScheduler_StatusAuthorizesReplacedMetadata replaces the metadata of ClassA with
+// that of a canceled export of ClassB while a status request runs.
+func TestScheduler_StatusAuthorizesReplacedMetadata(t *testing.T) {
+	logger, _ := test.NewNullLogger()
+	key := writtenKey("export-1", exportMetadataFile)
+	backend := &fakeBackend{written: map[string][]byte{
+		key: []byte(`{"status":"STARTED","classes":["ClassA"],"nodeAssignments":{"node1":{"ClassA":["shard0"]}}}`),
+	}}
+	backend.interceptGetObject = func(k string) ([]byte, error, bool) {
+		if k != nodeStatusKey("node1") {
+			return nil, nil, false
+		}
+		backend.written[key] = []byte(`{"status":"CANCELED","classes":["ClassB"]}`)
+		return []byte(`{"status":"SUCCESS"}`), nil, true
+	}
+	authorizer := mocks.NewMockAuthorizer()
+	authorizer.Deny(authorization.Backups("ClassB")...)
+	s := &Scheduler{
+		logger:       logger,
+		authorizer:   authorizer,
+		exportConfig: testExportConfig(),
+		backends:     &fakeBackendProvider{backend: backend},
+	}
+
+	_, err := s.Status(t.Context(), nil, "s3", "export-1")
+	require.ErrorAs(t, err, &authzerrors.Forbidden{})
+}
+
+// TestScheduler_RepeatedCancel covers a first cancel that ended after it stored
+// CANCELED and before it stopped the nodes.
+func TestScheduler_RepeatedCancel(t *testing.T) {
+	tests := []struct {
+		name           string
+		changeAttempt  func(meta *ExportMetadata)
+		wantNodeStatus export.Status
+	}{
+		{
+			name:           "nodes still run the canceled export",
+			changeAttempt:  func(*ExportMetadata) {},
+			wantNodeStatus: export.Failed,
+		},
+		{
+			name:           "nodes run another export with the same ID",
+			changeAttempt:  func(meta *ExportMetadata) { meta.AttemptID = "another attempt" },
+			wantNodeStatus: export.Success,
+		},
+		{
+			name:           "metadata of a release without attempt IDs",
+			changeAttempt:  func(meta *ExportMetadata) { meta.AttemptID = "" },
+			wantNodeStatus: export.Success,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			participants := participantsClient{}
+			disk := newWriteBlockingBackend()
+			ownership := map[string][]string{"node1": {"shard0"}, "node2": {"shard0"}}
+			node1 := newNode(t, participants, "node1", disk, ownership)
+			newNode(t, participants, "node2", disk, ownership)
+			_, err := node1.Export(t.Context(), nil, "export-1", "s3", nil, nil)
+			require.NoError(t, err)
+			disk.waitForParquetWrite(t)
+
+			logger, _ := test.NewNullLogger()
+			meta, err := getExportMetadata(t.Context(), disk, "export-1", "", "")
+			require.NoError(t, err)
+			meta.Status = export.Canceled
+			tc.changeAttempt(meta)
+			require.NoError(t, writeExportMetadata(disk, "export-1", "", "", meta, logger))
+
+			require.ErrorIs(t, node1.Cancel(t.Context(), nil, "s3", "export-1"), ErrExportAlreadyFinished)
+			if tc.wantNodeStatus == export.Success {
+				close(disk.blockParquet)
+			}
+			for _, node := range []string{"node1", "node2"} {
+				require.Eventually(t, func() bool { return !participants[node].IsRunning("export-1") }, 5*time.Second, 10*time.Millisecond)
+				status, err := readNodeStatus(t.Context(), disk, "export-1", "", "", node)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantNodeStatus, status.Status)
+			}
+		})
+	}
+}
+
+// refusingBackend refuses the writes for which refuse returns true. The attempts
+// count from 1.
+type refusingBackend struct {
+	fakeBackend
+	refuse   func(attempt int) bool
+	attempts int
+}
+
+func (b *refusingBackend) Write(ctx context.Context, id, key, bucket, path string, r backup.ReadCloserWithError) (int64, error) {
+	b.attempts++
+	if b.refuse != nil && b.refuse(b.attempts) {
+		return 0, errors.New("disk full")
+	}
+	return b.fakeBackend.Write(ctx, id, key, bucket, path, r)
+}
+
+func TestScheduler_StatusAnswersWhenOutcomeCannotBeStored(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger, _ := test.NewNullLogger()
+		backend := &refusingBackend{
+			fakeBackend: fakeBackend{written: map[string][]byte{
+				writtenKey("export-1", exportMetadataFile):     []byte(`{"status":"STARTED","nodeAssignments":{"node1":{"TestClass":["shard0"]}}}`),
+				writtenKey("export-1", nodeStatusKey("node1")): []byte(`{"status":"SUCCESS"}`),
+			}},
+			refuse: func(int) bool { return true },
+		}
+		s := &Scheduler{
+			logger:       logger,
+			authorizer:   mocks.NewMockAuthorizer(),
+			exportConfig: testExportConfig(),
+			backends:     &fakeBackendProvider{backend: backend},
+		}
+
+		status, err := s.Status(t.Context(), nil, "s3", "export-1")
+		require.NoError(t, err)
+		assert.Equal(t, string(export.Success), status.Status)
+	})
+}
+
+func TestWriteExportOutcome(t *testing.T) {
+	tests := []struct {
+		name               string
+		stored             string
+		storedAfterRefusal string // the first write is refused, and this stored before the next one
+		wantErr            string
+		wantStored         string
+	}{
+		{
+			name:       "the last node succeeds after a status request took it for dead",
+			stored:     `{"status":"FAILED"}`,
+			wantStored: `"status": "SUCCESS"`,
+		},
+		{
+			name:       "metadata is unreadable",
+			stored:     `{"status":"CANC`,
+			wantErr:    "check whether the export was canceled",
+			wantStored: `{"status":"CANC`,
+		},
+		{
+			name:               "cancel stored between two write attempts",
+			stored:             `{"status":"STARTED"}`,
+			storedAfterRefusal: `{"status":"CANCELED"}`,
+			wantStored:         `{"status":"CANCELED"}`,
+		},
+		{
+			name:               "metadata becomes unreadable between two write attempts",
+			stored:             `{"status":"STARTED"}`,
+			storedAfterRefusal: `{"status":"CANC`,
+			wantStored:         `"status": "SUCCESS"`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				logger, _ := test.NewNullLogger()
+				key := writtenKey("export-1", exportMetadataFile)
+				backend := &refusingBackend{fakeBackend: fakeBackend{written: map[string][]byte{key: []byte(tc.stored)}}}
+				backend.refuse = func(attempt int) bool {
+					if tc.storedAfterRefusal == "" || attempt > 1 {
+						return false
+					}
+					backend.written[key] = []byte(tc.storedAfterRefusal)
+					return true
+				}
+
+				_, err := writeExportOutcome(backend, "export-1", "", "", &ExportMetadata{Status: export.Success}, logger)
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+				assert.Contains(t, string(backend.getWritten("export-1", exportMetadataFile)), tc.wantStored)
+			})
+		})
+	}
 }
 
 // TestScheduler_CancelReturnsAlreadyFinishedWhenAllNodesFailed verifies that

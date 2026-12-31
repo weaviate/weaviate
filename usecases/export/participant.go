@@ -449,8 +449,8 @@ func (p *Participant) Abort(exportID, attemptID string) {
 }
 
 // holdsSlot reports whether the given attempt at the given export holds the
-// export slot. An empty attempt ID matches every attempt, because a user's
-// cancel names only the export. The caller must hold p.mu.
+// export slot. An empty attempt ID, which a user's cancel sends for metadata of
+// an older release, matches every attempt. The caller must hold p.mu.
 func (p *Participant) holdsSlot(exportID, attemptID string) bool {
 	return p.activeExport == exportID && (attemptID == "" || p.activeAttempt == attemptID)
 }
@@ -588,9 +588,8 @@ func (p *Participant) executeExport(ctx context.Context, backend modulecapabilit
 // terminal status and, if so, writes the final export metadata file. This
 // promotes the multi-node export to a terminal state without requiring a
 // Status() API call.
-// NOTE: this may race with Scheduler.Status which does the same promotion.
-// Both paths assemble from the same per-node status files so the result is
-// identical — last writer wins with the same data.
+// NOTE: this may race with Scheduler.Status, which also stores the outcome. The
+// later write wins, unless a cancel was stored first.
 func (p *Participant) tryPromoteMetadata(backend modulecapabilities.BackupBackend, req *ExportRequest, ownStatus *NodeStatus) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -638,7 +637,7 @@ func (p *Participant) tryPromoteMetadata(backend modulecapabilities.BackupBacken
 		Error:           assembled.Error,
 		ShardStatus:     assembled.ShardStatus,
 	}
-	if err := writeExportMetadata(backend, req.ID, req.Bucket, req.Path, promotedMeta, p.logger); err != nil {
+	if _, err := writeExportOutcome(backend, req.ID, req.Bucket, req.Path, promotedMeta, p.logger); err != nil {
 		p.logger.WithField("export_id", req.ID).
 			Warnf("last-node promotion: failed to write metadata: %v", err)
 	}
