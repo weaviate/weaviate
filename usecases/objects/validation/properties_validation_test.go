@@ -136,6 +136,15 @@ func TestValidator_extractAndValidateProperty(t *testing.T) {
 			want:       "  " + image[0:10] + "\n\n\n \r\t" + image[10:],
 			checkError: require.NoError,
 		},
+		{
+			name: "blob - invalid, data after padding",
+			args: args{
+				dataType:   getDataType(schema.DataTypeBlob),
+				inputValue: image + "moredata",
+			},
+			want:       nil,
+			checkError: require.Error,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
