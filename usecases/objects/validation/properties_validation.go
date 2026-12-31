@@ -15,8 +15,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/weaviate/weaviate/entities/models"
@@ -560,19 +560,50 @@ func parseCoordinate(raw interface{}) (float64, error) {
 	}
 }
 
-func blobVal(val interface{}) (string, error) {
-	typed, ok := val.(string)
+// blobVal checks that v is a valid base64 string.
+// A string is valid if:
+//   - Length is a multiple of 4. Empty string is invalid.
+//   - Uses alphabet a-zA-Z0-9+/
+//   - Has at most 2 padding characters =
+//
+// The function does not enforce canonical padding, because it does not
+// affect decoding. Whitespaces are ignored for the same reason.
+func blobVal(v any) (string, error) {
+	s, ok := v.(string)
 	if !ok {
-		return "", fmt.Errorf("not a blob base64 string, but %T", val)
+		return "", fmt.Errorf("expected string, got %T", s)
 	}
 
-	base64Regex := regexp.MustCompile(`^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})$`)
-	ok = base64Regex.MatchString(typed)
-	if !ok {
-		return "", fmt.Errorf("not a valid blob base64 string")
+	var size int // Count characters.
+	var tail int // Count trailing ==.
+	for _, r := range s {
+		switch {
+		default:
+			return "", fmt.Errorf("invalid base64 character %q", r)
+		case 'a' <= r && r <= 'z',
+			'A' <= r && r <= 'Z',
+			'0' <= r && r <= '9',
+			r == '+', r == '/':
+			if tail > 0 {
+				return "", fmt.Errorf("contains data after padding")
+			}
+		case r == '=':
+			if tail == 2 {
+				return "", fmt.Errorf("too much padding")
+			}
+			tail++
+		case unicode.IsSpace(r):
+			// Ignore whitespace.
+			continue
+		}
+		size++
 	}
 
-	return typed, nil
+	if size == 0 || size%4 != 0 {
+		return "", fmt.Errorf("length must be a multiple of 4")
+	}
+
+	return s, nil
 }
 
 // parseAndValidateSingleRef authorizes and probes the reference target. A
