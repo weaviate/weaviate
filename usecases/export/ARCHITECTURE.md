@@ -83,6 +83,12 @@ best-effort sweep using a fresh 15 s context. User-initiated cancel
 metadata. The 2 min auto-abort timer prevents leaked reservations if the
 coordinator crashes between phases.
 
+**Attempt ID.** The coordinator generates an ID for each create and sends it
+with Prepare, Commit and Abort. A participant ignores an abort and refuses a
+commit from another attempt than the one holding its slot. A create that is
+refused because its export ID is already active therefore cannot abort the
+running export. A user's cancel sends no attempt ID, which matches any attempt.
+
 ## Snapshots
 
 Snapshots use hard-linked LSM segment files so the long-running scan never
@@ -163,7 +169,7 @@ produces the same result.
 | Primitive | Purpose |
 |-----------|---------|
 | `mu` (Mutex) | Guards prepared state, abort timer, cancel func, pending snapshot, active slot |
-| `activeExport` | One-export-at-a-time slot (CAS in Prepare, cleared in `clearAndRelease`) |
+| `activeExport`, `activeAttempt` | One-export-at-a-time slot (CAS in Prepare, cleared in `clearAndRelease`) |
 | `pending.done` (channel) | Snapshot goroutine → Commit handoff |
 | `exportWg` (WaitGroup) | Graceful shutdown waits for in-flight exports |
 | `ShardProgress.objectsWritten` (atomic) | Lock-free progress counter between scan workers and status writer |

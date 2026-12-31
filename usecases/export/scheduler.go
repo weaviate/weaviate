@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/go-openapi/strfmt"
+	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/weaviate/weaviate/entities/backup"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
@@ -375,7 +376,8 @@ func (s *Scheduler) Cancel(ctx context.Context, principal *models.Principal, bac
 		}
 	}
 
-	// Build node info from metadata for abort.
+	// Build node info from metadata for abort. The requests have no AttemptID,
+	// so the abort stops whichever attempt runs the export.
 	nodes := make([]exportNodeInfo, 0, len(meta.NodeAssignments))
 	for nodeName := range meta.NodeAssignments {
 		ni := exportNodeInfo{
@@ -640,6 +642,7 @@ func (s *Scheduler) startExport(ctx context.Context, backend modulecapabilities.
 		allNodeNames = append(allNodeNames, node)
 	}
 
+	attemptID := uuid.NewString()
 	nodes := make([]exportNodeInfo, 0, len(nodeAssignments))
 	for node, classShards := range nodeAssignments {
 		var siblings []string
@@ -658,6 +661,7 @@ func (s *Scheduler) startExport(ctx context.Context, backend modulecapabilities.
 				Path:            path,
 				NodeName:        node,
 				SiblingNodes:    siblings,
+				AttemptID:       attemptID,
 				StartedAt:       time.Time(status.StartedAt),
 				NodeAssignments: nodeAssignments,
 			},
@@ -754,9 +758,9 @@ func (s *Scheduler) prepareNode(ctx context.Context, ni exportNodeInfo) error {
 
 func (s *Scheduler) commitNode(ctx context.Context, ni exportNodeInfo, exportID string) error {
 	if ni.host == "" {
-		return s.participant.Commit(ctx, exportID)
+		return s.participant.Commit(ctx, exportID, ni.req.AttemptID)
 	}
-	return s.client.Commit(ctx, ni.host, exportID)
+	return s.client.Commit(ctx, ni.host, exportID, ni.req.AttemptID)
 }
 
 // abortAll sends best-effort abort requests to every node in the list.
@@ -767,7 +771,7 @@ func (s *Scheduler) abortAll(exportID string, nodes []exportNodeInfo) error {
 	var remoteNodes []exportNodeInfo
 	for _, ni := range nodes {
 		if ni.req.NodeName == s.localNode {
-			s.participant.Abort(exportID)
+			s.participant.Abort(exportID, ni.req.AttemptID)
 			continue
 		}
 		remoteNodes = append(remoteNodes, ni)
@@ -793,7 +797,7 @@ func abortRemoteNodes(client ExportClient, logger logrus.FieldLogger, exportID s
 		}
 		var nodeErr error
 		for attempt := range maxRetries {
-			attemptErr := client.Abort(ctx, ni.host, exportID)
+			attemptErr := client.Abort(ctx, ni.host, exportID, ni.req.AttemptID)
 			if attemptErr == nil {
 				nodeErr = nil
 				break

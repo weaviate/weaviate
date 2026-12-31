@@ -117,6 +117,9 @@ type ExportRequest struct {
 	NodeName     string              `json:"nodeName"`
 	SiblingNodes []string            `json:"siblingNodes,omitempty"` // other node names in the same export
 
+	// AttemptID tells apart two exports started with the same ID.
+	AttemptID string `json:"attemptId"`
+
 	// Fields below are set for multi-node exports
 	StartedAt       time.Time                      `json:"startedAt,omitempty"`
 	NodeAssignments map[string]map[string][]string `json:"nodeAssignments,omitempty"` // node → className → []shardName

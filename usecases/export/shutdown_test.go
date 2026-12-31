@@ -57,7 +57,7 @@ func TestParticipant_ShutdownWritesFailedNodeStatusViaPrepareCommit(t *testing.T
 	}
 
 	require.NoError(t, participant.Prepare(context.Background(), req))
-	require.NoError(t, participant.Commit(context.Background(), "test-export"))
+	require.NoError(t, participant.Commit(context.Background(), "test-export", ""))
 
 	// Wait for the scan phase to reach the backend write
 	backend.waitForParquetWrite(t)
@@ -90,7 +90,7 @@ func TestParticipant_CancelDuringSnapshot(t *testing.T) {
 		{
 			name: "abort",
 			cancelFunc: func(t *testing.T, p *Participant, exportID string) {
-				p.Abort(exportID)
+				p.Abort(exportID, "")
 			},
 		},
 		{
@@ -99,13 +99,9 @@ func TestParticipant_CancelDuringSnapshot(t *testing.T) {
 				commitCtx, commitCancel := context.WithCancel(context.Background())
 				commitCancel()
 
-				err := p.Commit(commitCtx, exportID)
+				err := p.Commit(commitCtx, exportID, "")
 				require.Error(t, err)
 				assert.ErrorIs(t, err, context.Canceled)
-
-				// Abort to release the slot (Commit ctx cancel doesn't
-				// release it — the abort timer would, but we speed it up).
-				p.Abort(exportID)
 			},
 		},
 	}
@@ -156,7 +152,7 @@ func TestParticipant_CancelDuringSnapshot(t *testing.T) {
 				NodeName: "node1",
 			}
 			require.NoError(t, participant.Prepare(context.Background(), req2))
-			participant.Abort(req2.ID)
+			participant.Abort(req2.ID, "")
 		})
 	}
 }
@@ -466,7 +462,7 @@ func TestParticipant_NodeStatusWrittenWithSuccess(t *testing.T) {
 	}
 
 	require.NoError(t, participant.Prepare(context.Background(), req))
-	require.NoError(t, participant.Commit(context.Background(), "test-export"))
+	require.NoError(t, participant.Commit(context.Background(), "test-export", ""))
 
 	require.Eventually(t, func() bool {
 		return !participant.IsRunning("test-export")
@@ -545,7 +541,7 @@ func TestScheduler_CancelAndExportRace(t *testing.T) {
 			_, err = backend.Write(context.Background(), "test-export", exportMetadataFile, "", "", newBytesReadCloser(metaData))
 			require.NoError(t, err)
 
-			require.NoError(t, participant.Commit(context.Background(), "test-export"))
+			require.NoError(t, participant.Commit(context.Background(), "test-export", ""))
 
 			// Fire Cancel concurrently.
 			cancelErr := s.Cancel(context.Background(), nil, "s3", "test-export")

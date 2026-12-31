@@ -92,6 +92,8 @@ type Participant struct {
 	pending      *pendingSnapshot // set during Prepare, consumed by Commit
 	// this stays set from the moment Prepare() reserves the slot until Commit() or Abort() releases it. Used for IsRunning() checks.
 	activeExport string
+	// activeAttempt is the AttemptID of the request that set activeExport.
+	activeAttempt string
 }
 
 // NewParticipant creates a new export participant.
@@ -178,6 +180,7 @@ func (p *Participant) Prepare(ctx context.Context, req *ExportRequest) error {
 
 	p.logger.WithField("action", "export_participant").
 		WithField("export_id", req.ID).
+		WithField("attempt_id", req.AttemptID).
 		WithField("node", req.NodeName).
 		Info("participant prepared for export")
 
@@ -194,6 +197,7 @@ func (p *Participant) reserveSlot(req *ExportRequest) error {
 	}
 
 	p.activeExport = req.ID
+	p.activeAttempt = req.AttemptID
 	p.preparedReq = req
 	p.abortTimer = time.AfterFunc(reservationTimeout, func() {
 		if p.releaseSlot(req) {
@@ -242,7 +246,7 @@ func (p *Participant) startSnapshot(req *ExportRequest) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	// An Abort or a Commit can release the slot while checkIDUnused runs.
+	// An Abort can release the slot while checkIDUnused runs.
 	if p.preparedReq != req {
 		return fmt.Errorf("reservation for export %q was released before its snapshot started", req.ID)
 	}
@@ -302,7 +306,9 @@ func (p *Participant) validateRequest(req *ExportRequest) (modulecapabilities.Ba
 }
 
 // Commit starts the actual export. Must be called after a successful Prepare.
-func (p *Participant) Commit(ctx context.Context, exportID string) error {
+// A Commit that is refused because another export or attempt holds the slot
+// leaves that one running.
+func (p *Participant) Commit(ctx context.Context, exportID, attemptID string) error {
 	if exportID == "" {
 		return fmt.Errorf("export ID cannot be empty")
 	}
@@ -313,8 +319,7 @@ func (p *Participant) Commit(ctx context.Context, exportID string) error {
 	p.mu.Lock()
 	req := p.preparedReq
 	pending := p.pending
-	if req == nil || req.ID != exportID || pending == nil {
-		p.clearAndRelease()
+	if req == nil || pending == nil || req.ID != exportID || req.AttemptID != attemptID {
 		p.mu.Unlock()
 		return fmt.Errorf("no matching export prepared for ID %q", exportID)
 	}
@@ -322,14 +327,11 @@ func (p *Participant) Commit(ctx context.Context, exportID string) error {
 
 	// Initialize the backend outside the lock — this may involve network
 	// I/O (S3 bucket verification, directory creation) and must not block
-	// Abort/IsRunning callers. If initialization fails, backendStore stays
-	// nil and the main critical section below will handle the error with
-	// proper slot cleanup via clearAndRelease.
+	// Abort/IsRunning callers. The critical section below handles backendErr,
+	// because it can release the slot.
 	backendStore, backendErr := p.backends.BackupBackend(req.Backend, modulecapabilities.BackendUseCaseExport)
 	if backendErr == nil {
-		if backendErr = backendStore.Initialize(ctx, req.ID, req.Bucket, req.Path); backendErr != nil {
-			backendStore = nil
-		}
+		backendErr = backendStore.Initialize(ctx, req.ID, req.Bucket, req.Path)
 	}
 
 	// Wait for the snapshot goroutine started during Prepare. The mutex
@@ -354,12 +356,7 @@ func (p *Participant) Commit(ctx context.Context, exportID string) error {
 			WithField("export_id", exportID).
 			WithField("duration_ms", snapshotDuration.Milliseconds()).
 			Errorf("snapshot phase failed: %v", snapshotErr)
-		p.cleanupSnapshots(snapshots)
-		func() {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			p.clearAndRelease()
-		}()
+		p.releaseSlot(req)
 		return snapshotErr
 	}
 	p.logger.WithField("action", "export_participant").
@@ -371,60 +368,22 @@ func (p *Participant) Commit(ctx context.Context, exportID string) error {
 		Info("snapshot phase completed")
 
 	var exportCtx context.Context
-	f := func() (errRet error) {
+	f := func() error {
 		p.mu.Lock()
-		defer func() {
-			if errRet != nil {
-				// On error, clean up snapshots we took ownership of.
-				// clearAndRelease may also try to clean up via the pending
-				// field, but we nil it below. os.RemoveAll on an
-				// already-removed dir is a no-op.
-				p.pending = nil
-				p.clearAndRelease()
-			}
-			p.mu.Unlock()
-		}()
+		defer p.mu.Unlock()
 
-		timer := p.abortTimer
-		if timer == nil {
-			errRet = fmt.Errorf("timer is nil. No export prepared")
-			return errRet
-		}
-		timer.Stop()
-
-		if p.activeExport != exportID {
-			errRet = fmt.Errorf("active export ID mismatch: expected %q, got %q", p.activeExport, exportID)
-			return errRet
-		}
-
-		if p.preparedReq == nil {
-			errRet = fmt.Errorf("no export prepared")
-			return errRet
-		}
-		if p.preparedReq.ID != exportID {
-			errRet = fmt.Errorf("export ID mismatch: expected %q, got %q", p.preparedReq.ID, exportID)
-			return errRet
-		}
-		// Pointer identity check: if an Abort cleared the slot and a new
-		// Prepare set a different *ExportRequest (possibly with the same
-		// export ID) while we were doing backend I/O outside the lock,
-		// the pointer will differ even though the ID matches. The coordinator's
-		// checkIfExportExists does not prevent this, since two creates with the
-		// same ID can both pass it.
+		// An Abort or the reservation timeout can release the slot during the
+		// backend I/O above, and another request can take it, even one with the
+		// same export ID.
 		if p.preparedReq != req {
-			errRet = fmt.Errorf("export request was replaced during backend initialization (abort+re-prepare race)")
-			return errRet
+			return fmt.Errorf("reservation for export %q was released before its scan started", exportID)
+		}
+		if backendErr != nil {
+			p.clearAndRelease()
+			return fmt.Errorf("initialize backend: %w", backendErr)
 		}
 
-		if backendStore == nil {
-			if backendErr != nil {
-				errRet = fmt.Errorf("initialize backend: %w", backendErr)
-			} else {
-				errRet = fmt.Errorf("backend initialization was not attempted (state changed during init)")
-			}
-			return errRet
-		}
-
+		p.abortTimer.Stop()
 		p.preparedReq = nil
 		p.abortTimer = nil
 		p.pending = nil // snapshot done; nil so clearAndRelease won't re-cancel it
@@ -435,10 +394,8 @@ func (p *Participant) Commit(ctx context.Context, exportID string) error {
 
 		return nil
 	}
-	err := f()
-	if err != nil {
-		// Critical section failed — clean up snapshots we own.
-		p.cleanupSnapshots(snapshots)
+	if err := f(); err != nil {
+		// clearAndRelease removes the snapshots of the slot it releases.
 		return err
 	}
 
@@ -460,14 +417,14 @@ func (p *Participant) Commit(ctx context.Context, exportID string) error {
 // Abort cancels a prepared or running export.
 // If the export is still in the prepared state, the reservation is released.
 // If the export has already been committed, the running export is canceled.
-func (p *Participant) Abort(exportID string) {
-	var wasRunning bool
-	func() {
+// An abort from another attempt at the same export ID is ignored.
+func (p *Participant) Abort(exportID, attemptID string) {
+	outcome := func() string {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 
-		if p.activeExport != exportID {
-			return
+		if !p.holdsSlot(exportID, attemptID) {
+			return "participant ignored an abort from an attempt that does not hold the slot"
 		}
 
 		if p.cancelExport != nil {
@@ -477,29 +434,31 @@ func (p *Participant) Abort(exportID string) {
 			// that concurrent or repeated Abort calls still take this branch
 			// instead of the "prepared" branch below.
 			p.cancelExport()
-			wasRunning = true
-		} else {
-			// Still in prepared state — full cleanup.
-			p.clearAndRelease()
+			return "participant aborted running export"
 		}
+
+		// Still in prepared state — full cleanup.
+		p.clearAndRelease()
+		return "participant aborted export reservation"
 	}()
 
-	if wasRunning {
-		p.logger.WithField("action", "export_participant").
-			WithField("export_id", exportID).
-			Info("participant aborted running export")
-	} else {
-		p.logger.WithField("action", "export_participant").
-			WithField("export_id", exportID).
-			Info("participant aborted export reservation")
-	}
+	p.logger.WithField("action", "export_participant").
+		WithField("export_id", exportID).
+		WithField("attempt_id", attemptID).
+		Info(outcome)
+}
+
+// holdsSlot reports whether the given attempt at the given export holds the
+// export slot. An empty attempt ID matches every attempt, because a user's
+// cancel names only the export. The caller must hold p.mu.
+func (p *Participant) holdsSlot(exportID, attemptID string) bool {
+	return p.activeExport == exportID && (attemptID == "" || p.activeAttempt == attemptID)
 }
 
 // clearAndRelease releases the slot and cancels any in-flight work.
 // If a pending snapshot goroutine is still running, it is canceled and a
 // background goroutine waits for it to finish before cleaning up its
-// snapshot directories. os.RemoveAll on an already-removed directory is
-// a no-op, so double cleanup from both Commit and this path is safe.
+// snapshot directories.
 func (p *Participant) clearAndRelease() {
 	p.preparedReq = nil
 	if p.abortTimer != nil {
@@ -525,6 +484,7 @@ func (p *Participant) clearAndRelease() {
 	}
 
 	p.activeExport = ""
+	p.activeAttempt = ""
 }
 
 // IsRunning reports whether the given export is currently running on this node.
@@ -552,7 +512,7 @@ func (p *Participant) abortSiblings(exportID string, req *ExportRequest) {
 			continue
 		}
 		ni := exportNodeInfo{
-			req: &ExportRequest{ID: exportID, NodeName: nodeName},
+			req: &ExportRequest{ID: exportID, NodeName: nodeName, AttemptID: req.AttemptID},
 		}
 		if host, ok := p.nodeResolver.NodeHostname(nodeName); ok {
 			ni.host = host

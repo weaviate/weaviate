@@ -23,9 +23,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/export"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/usecases/auth/authorization/mocks"
+	"github.com/weaviate/weaviate/usecases/auth/authorization/rbac/rbacconf"
 	configRuntime "github.com/weaviate/weaviate/usecases/config/runtime"
 )
 
@@ -344,6 +346,85 @@ func TestScheduler_ErrorPaths(t *testing.T) {
 			}
 		})
 	}
+}
+
+// newNode returns the scheduler of one of two nodes, and adds its participant to
+// participants. The ownership names the shards of TestClass that each node exports.
+func newNode(t *testing.T, participants participantsClient, name string, disk modulecapabilities.BackupBackend, ownership map[string][]string) *Scheduler {
+	t.Helper()
+	logger, _ := test.NewNullLogger()
+	resolver := &fakeNodeResolver{nodes: map[string]string{"node1": "node1", "node2": "node2"}}
+	selector := newOneShardSelector(t)
+	selector.ownership = ownership
+	backends := &fakeBackendProvider{backend: disk}
+	participants[name] = NewParticipant(selector, backends, testExportConfig(), logger,
+		participants, resolver, name, testMetrics(), nil)
+	return NewScheduler(mocks.NewMockAuthorizer(), rbacconf.Config{}, testExportConfig(), selector, backends, logger,
+		participants, resolver, name, participants[name], testMetrics())
+}
+
+// metadataHookBackend calls onMetadata before it writes the metadata file.
+type metadataHookBackend struct {
+	*writeBlockingBackend
+	onMetadata func()
+}
+
+func (b *metadataHookBackend) Write(ctx context.Context, id, key, bucket, path string, r backup.ReadCloserWithError) (int64, error) {
+	if key == exportMetadataFile {
+		b.onMetadata()
+	}
+	return b.writeBlockingBackend.Write(ctx, id, key, bucket, path, r)
+}
+
+// uncancelableBackend finishes a read whose context was canceled.
+type uncancelableBackend struct{ *fakeBackend }
+
+func (b uncancelableBackend) GetObject(ctx context.Context, id, key, bucket, path string) ([]byte, error) {
+	return b.fakeBackend.GetObject(context.WithoutCancel(ctx), id, key, bucket, path)
+}
+
+// TestScheduler_DuplicateExportLeavesFirstRunning creates export-1 through node1,
+// again through node1 before the first one has written its metadata, then through
+// node2, whose own disk shows no trace of the first one.
+func TestScheduler_DuplicateExportLeavesFirstRunning(t *testing.T) {
+	participants := participantsClient{}
+	disk1 := &metadataHookBackend{writeBlockingBackend: newWriteBlockingBackend()}
+	node1 := newNode(t, participants, "node1", disk1, map[string][]string{"node1": {"shard0"}})
+	// Node1's refusal cannot end node2's Prepare, so only the abort releases node2.
+	node2 := newNode(t, participants, "node2", uncancelableBackend{&fakeBackend{}},
+		map[string][]string{"node1": {"shard0"}, "node2": {"shard0"}})
+	disk1.onMetadata = func() {
+		_, err := node1.Export(t.Context(), nil, "export-1", "s3", nil, nil)
+		require.ErrorIs(t, err, ErrExportAlreadyActive)
+	}
+
+	_, err := node1.Export(t.Context(), nil, "export-1", "s3", nil, nil)
+	require.NoError(t, err)
+	disk1.waitForParquetWrite(t)
+
+	_, err = node2.Export(t.Context(), nil, "export-1", "s3", nil, nil)
+	require.ErrorIs(t, err, ErrExportAlreadyActive)
+
+	assert.True(t, participants["node1"].IsRunning("export-1"))
+	assert.False(t, participants["node2"].IsRunning("export-1"), "the refused export must release the nodes it reserved")
+	close(disk1.blockParquet)
+	requireNodeSucceeds(t, participants["node1"], disk1.fakeBackend)
+}
+
+func TestScheduler_FailedNodeStopsTheOther(t *testing.T) {
+	participants := participantsClient{}
+	ownership := map[string][]string{"node1": {"shard0"}, "node2": {"shard0"}}
+	disk1, disk2 := newWriteBlockingBackend(), newWriteBlockingBackend()
+	node1 := newNode(t, participants, "node1", disk1, ownership)
+	newNode(t, participants, "node2", disk2, ownership)
+	_, err := node1.Export(t.Context(), nil, "export-1", "s3", nil, nil)
+	require.NoError(t, err)
+	disk1.waitForParquetWrite(t)
+	disk2.waitForParquetWrite(t)
+
+	participants["node2"].StartShutdown()
+
+	require.Eventually(t, func() bool { return !participants["node1"].IsRunning("export-1") }, 5*time.Second, 10*time.Millisecond)
 }
 
 // TestScheduler_CancelReturnsAlreadyFinishedWhenAllNodesFailed verifies that

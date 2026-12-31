@@ -13,6 +13,7 @@ package export
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	"github.com/weaviate/weaviate/entities/backup"
@@ -133,6 +135,7 @@ type fakeSelector struct {
 	mt            map[string]bool
 	asyncDisabled map[string]bool
 	snapshotsRoot string
+	ownership     map[string][]string // node → shard names, the same for every class
 }
 
 func (s *fakeSelector) ListClasses(context.Context) []string {
@@ -140,7 +143,7 @@ func (s *fakeSelector) ListClasses(context.Context) []string {
 }
 
 func (s *fakeSelector) ShardOwnership(context.Context, string) (map[string][]string, error) {
-	return nil, nil
+	return s.ownership, nil
 }
 
 func (s *fakeSelector) IsMultiTenant(_ context.Context, className string) bool {
@@ -287,20 +290,20 @@ func (p *fakeBackendProvider) BackupBackend(_ string, useCase modulecapabilities
 // fakeExportClient implements ExportClient for tests.
 type fakeExportClient struct {
 	isRunningFn func(ctx context.Context, host, exportID string) (bool, error)
-	abortFn     func(ctx context.Context, host, exportID string) error
+	abortFn     func(ctx context.Context, host, exportID, attemptID string) error
 }
 
 func (c *fakeExportClient) Prepare(_ context.Context, _ string, _ *ExportRequest) error {
 	return nil
 }
 
-func (c *fakeExportClient) Commit(_ context.Context, _, _ string) error {
+func (c *fakeExportClient) Commit(_ context.Context, _, _, _ string) error {
 	return nil
 }
 
-func (c *fakeExportClient) Abort(ctx context.Context, host, exportID string) error {
+func (c *fakeExportClient) Abort(ctx context.Context, host, exportID, attemptID string) error {
 	if c.abortFn != nil {
-		return c.abortFn(ctx, host, exportID)
+		return c.abortFn(ctx, host, exportID, attemptID)
 	}
 	return nil
 }
@@ -310,6 +313,27 @@ func (c *fakeExportClient) IsRunning(ctx context.Context, host, exportID string)
 		return c.isRunningFn(ctx, host, exportID)
 	}
 	return false, nil
+}
+
+// participantsClient implements ExportClient by calling the participant that the
+// host names.
+type participantsClient map[string]*Participant
+
+func (c participantsClient) Prepare(ctx context.Context, host string, req *ExportRequest) error {
+	return c[host].Prepare(ctx, req)
+}
+
+func (c participantsClient) Commit(ctx context.Context, host, exportID, attemptID string) error {
+	return c[host].Commit(ctx, exportID, attemptID)
+}
+
+func (c participantsClient) Abort(_ context.Context, host, exportID, attemptID string) error {
+	c[host].Abort(exportID, attemptID)
+	return nil
+}
+
+func (c participantsClient) IsRunning(_ context.Context, host, exportID string) (bool, error) {
+	return c[host].IsRunning(exportID), nil
 }
 
 // shardSpec defines a shard with its object count for table-driven tests.
@@ -340,6 +364,45 @@ func newTestNodeStatus(nodeName string) *NodeStatus {
 		Status:        export.Transferring,
 		ShardProgress: make(map[string]map[string]*ShardProgress),
 	}
+}
+
+// oneShardRequest returns node1's request for export-1, which covers the shard of
+// newOneShardSelector.
+func oneShardRequest(attemptID string) *ExportRequest {
+	return &ExportRequest{
+		ID:        "export-1",
+		Backend:   "s3",
+		Bucket:    "test-bucket",
+		Classes:   []string{"TestClass"},
+		Shards:    map[string][]string{"TestClass": {"shard0"}},
+		NodeName:  "node1",
+		AttemptID: attemptID,
+	}
+}
+
+// newOneShardSelector returns a selector whose TestClass has one shard with 100 objects.
+func newOneShardSelector(t *testing.T) *fakeSelector {
+	t.Helper()
+	store, _ := createTestStore(t, 100)
+	t.Cleanup(func() { store.Shutdown(context.Background()) })
+	return &fakeSelector{
+		classList: []string{"TestClass"},
+		shards: map[string]map[string]*testShard{
+			"TestClass": {"shard0": {store: store, name: "shard0"}},
+		},
+		snapshotsRoot: t.TempDir(),
+	}
+}
+
+// requireNodeSucceeds waits until p has finished export-1 and checks that node1's
+// status file reports success.
+func requireNodeSucceeds(t *testing.T, p *Participant, backend *fakeBackend) {
+	t.Helper()
+	require.Eventually(t, func() bool { return !p.IsRunning("export-1") }, 5*time.Second, 10*time.Millisecond)
+
+	var status NodeStatus
+	require.NoError(t, json.Unmarshal(backend.getWritten("export-1", nodeStatusKey("node1")), &status))
+	require.Equal(t, export.Success, status.Status, status.Error)
 }
 
 // writeBlockingBackend wraps a fakeBackend and blocks parquet writes until

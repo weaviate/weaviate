@@ -12,6 +12,7 @@
 package clusterapi_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/weaviate/weaviate/adapters/clients"
 	"github.com/weaviate/weaviate/adapters/handlers/rest/clusterapi"
+	"github.com/weaviate/weaviate/entities/backup"
 	"github.com/weaviate/weaviate/entities/modulecapabilities"
 	"github.com/weaviate/weaviate/usecases/config"
 	"github.com/weaviate/weaviate/usecases/config/runtime"
@@ -41,6 +43,16 @@ func (b exportBackends) BackupBackend(string, modulecapabilities.BackendUseCase)
 type exportNodes struct{}
 
 func (exportNodes) NodeHostname(string) (string, bool) { return "", false }
+
+func newExportParticipant(backend modulecapabilities.BackupBackend, enabled bool) *export.Participant {
+	logger, _ := test.NewNullLogger()
+	return export.NewParticipant(nil, exportBackends{backend}, config.Export{
+		Enabled:       runtime.NewDynamicValue(enabled),
+		DefaultBucket: runtime.NewDynamicValue(""),
+		DefaultPath:   runtime.NewDynamicValue("configured"),
+	}, logger, clients.NewClusterExports(&http.Client{}), exportNodes{}, "node1",
+		export.NewExportMetrics(prometheus.NewRegistry()), nil)
+}
 
 func TestExportsPrepareRefusals(t *testing.T) {
 	tests := []struct {
@@ -61,14 +73,7 @@ func TestExportsPrepareRefusals(t *testing.T) {
 			backend.EXPECT().GetObject(mock.Anything, "nightly", "export_metadata.json", "", "configured").
 				Return([]byte(`{"id":"nightly","status":"SUCCESS"}`), nil).Maybe()
 
-			logger, _ := test.NewNullLogger()
-			participant := export.NewParticipant(nil, exportBackends{backend}, config.Export{
-				Enabled:       runtime.NewDynamicValue(tc.enabled),
-				DefaultBucket: runtime.NewDynamicValue(""),
-				DefaultPath:   runtime.NewDynamicValue("configured"),
-			}, logger, clients.NewClusterExports(&http.Client{}), exportNodes{}, "node1",
-				export.NewExportMetrics(prometheus.NewRegistry()), nil)
-			server := httptest.NewServer(clusterapi.NewExports(participant, clusterapi.NewNoopAuthHandler()).Prepare())
+			server := httptest.NewServer(clusterapi.NewExports(newExportParticipant(backend, tc.enabled), clusterapi.NewNoopAuthHandler()).Prepare())
 			defer server.Close()
 
 			// The coordinator's client, so a refusal keeps its meaning on the way back.
@@ -79,4 +84,39 @@ func TestExportsPrepareRefusals(t *testing.T) {
 			require.ErrorContains(t, err, tc.wantBody.Error())
 		})
 	}
+}
+
+// TestExportsCarryAttemptID sends each request through the coordinator's client and
+// this node's handlers, so that the attempt ID has to survive both.
+func TestExportsCarryAttemptID(t *testing.T) {
+	backend := modulecapabilities.NewMockBackupBackend(t)
+	backend.EXPECT().HomeDir(mock.Anything, mock.Anything, mock.Anything).Return("home")
+	backend.EXPECT().GetObject(mock.Anything, "nightly", mock.Anything, "", "configured").
+		Return(nil, backup.NewErrNotFound(errors.New("no such file")))
+
+	exports := clusterapi.NewExports(newExportParticipant(backend, true), clusterapi.NewNoopAuthHandler())
+	mux := http.NewServeMux()
+	mux.Handle("/exports/prepare", exports.Prepare())
+	mux.Handle("/exports/commit", exports.Commit())
+	mux.Handle("/exports/abort", exports.Abort())
+	mux.Handle("/exports/status", exports.Status())
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client, host := clients.NewClusterExports(server.Client()), strings.TrimPrefix(server.URL, "http://")
+	requireRunning := func(want bool) {
+		running, err := client.IsRunning(t.Context(), host, "nightly")
+		require.NoError(t, err)
+		require.Equal(t, want, running)
+	}
+
+	require.NoError(t, client.Prepare(t.Context(), host,
+		&export.ExportRequest{ID: "nightly", Backend: "filesystem", NodeName: "node1", Path: "configured", AttemptID: "first"}))
+
+	require.ErrorContains(t, client.Commit(t.Context(), host, "nightly", "second"), "no matching export prepared")
+	require.NoError(t, client.Abort(t.Context(), host, "nightly", "second"))
+	requireRunning(true)
+
+	require.NoError(t, client.Abort(t.Context(), host, "nightly", "first"))
+	requireRunning(false)
 }

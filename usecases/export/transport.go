@@ -20,9 +20,10 @@ type ExportClient interface {
 	// Prepare asks a participant to reserve its export slot.
 	Prepare(ctx context.Context, host string, req *ExportRequest) error
 	// Commit tells a participant to start the export.
-	Commit(ctx context.Context, host, exportID string) error
-	// Abort tells a participant to release its reservation.
-	Abort(ctx context.Context, host, exportID string) error
+	Commit(ctx context.Context, host, exportID, attemptID string) error
+	// Abort tells a participant to stop the given attempt at the export. An empty
+	// attemptID stops whichever attempt holds the slot.
+	Abort(ctx context.Context, host, exportID, attemptID string) error
 	// IsRunning checks whether a participant node is still running the given export.
 	IsRunning(ctx context.Context, host, exportID string) (bool, error)
 }

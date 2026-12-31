@@ -74,8 +74,8 @@ func (c *ClusterExports) Prepare(ctx context.Context, host string, req *export.E
 }
 
 // Commit tells a participant to start the export.
-func (c *ClusterExports) Commit(ctx context.Context, host, exportID string) error {
-	u := url.URL{Scheme: "http", Host: host, Path: pathExportCommit, RawQuery: "id=" + url.QueryEscape(exportID)}
+func (c *ClusterExports) Commit(ctx context.Context, host, exportID, attemptID string) error {
+	u := url.URL{Scheme: "http", Host: host, Path: pathExportCommit, RawQuery: attemptQuery(exportID, attemptID)}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), nil)
 	if err != nil {
@@ -95,8 +95,8 @@ func (c *ClusterExports) Commit(ctx context.Context, host, exportID string) erro
 }
 
 // Abort tells a participant to release its reservation.
-func (c *ClusterExports) Abort(ctx context.Context, host, exportID string) error {
-	u := url.URL{Scheme: "http", Host: host, Path: pathExportAbort, RawQuery: "id=" + url.QueryEscape(exportID)}
+func (c *ClusterExports) Abort(ctx context.Context, host, exportID, attemptID string) error {
+	u := url.URL{Scheme: "http", Host: host, Path: pathExportAbort, RawQuery: attemptQuery(exportID, attemptID)}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), nil)
 	if err != nil {
@@ -137,6 +137,10 @@ func (c *ClusterExports) IsRunning(ctx context.Context, host, exportID string) (
 	}
 
 	return result.Running, nil
+}
+
+func attemptQuery(exportID, attemptID string) string {
+	return url.Values{"id": {exportID}, "attemptId": {attemptID}}.Encode()
 }
 
 func (c *ClusterExports) do(req *http.Request) (body []byte, statusCode int, err error) {
