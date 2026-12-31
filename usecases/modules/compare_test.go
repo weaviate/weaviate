@@ -80,12 +80,12 @@ func TestCompareRevectorize(t *testing.T) {
 			newProps:  map[string]any{"text": "value2"},
 			different: true,
 		},
-		// {
-		// 	name:      "different text - not vectorized",
-		// 	oldProps:  map[string]any{"text_not_vectorized": "value1"},
-		// 	newProps:  map[string]any{"text_not_vectorized": "value2"},
-		// 	different: false,
-		// },
+		{
+			name:      "different text - not vectorized",
+			oldProps:  map[string]any{"text_not_vectorized": "value1"},
+			newProps:  map[string]any{"text_not_vectorized": "value2"},
+			different: false,
+		},
 		{
 			name: "same text array prop",
 			oldProps: map[string]any{"text_array": []string{
@@ -123,12 +123,12 @@ func TestCompareRevectorize(t *testing.T) {
 			newProps:  map[string]any{"text": "value1"},
 			different: true,
 		},
-		// {
-		// 	name:      "changed prop does not matter",
-		// 	oldProps:  map[string]any{"number": 2},
-		// 	newProps:  map[string]any{"number": 1},
-		// 	different: false,
-		// },
+		{
+			name:      "changed prop does not matter",
+			oldProps:  map[string]any{"number": 2},
+			newProps:  map[string]any{"number": 1},
+			different: false,
+		},
 		{
 			name:      "media prop changed",
 			oldProps:  map[string]any{"image": "abc"},
@@ -149,34 +149,34 @@ func TestCompareRevectorize(t *testing.T) {
 			},
 			different: true,
 		},
-		// {
-		// 	name: "many props - only irrelevant changed",
-		// 	oldProps: map[string]any{
-		// 		"image":      "abc",
-		// 		"text":       "abc",
-		// 		"text_array": []string{"abc"},
-		// 		"number":     1,
-		// 	},
-		// 	newProps: map[string]any{
-		// 		"image":      "abc",
-		// 		"text":       "abc",
-		// 		"text_array": []string{"abc"},
-		// 		"number":     2,
-		// 	},
-		// 	different: false,
-		// },
+		{
+			name: "many props - only irrelevant changed",
+			oldProps: map[string]any{
+				"image":      "abc",
+				"text":       "abc",
+				"text_array": []string{"abc"},
+				"number":     1,
+			},
+			newProps: map[string]any{
+				"image":      "abc",
+				"text":       "abc",
+				"text_array": []string{"abc"},
+				"number":     2,
+			},
+			different: false,
+		},
 		{
 			name:      "new props are nil",
 			oldProps:  map[string]any{"text": "value1"},
 			newProps:  nil,
 			different: true,
 		},
-		// {
-		// 	name:     "same text prop, but feature globally disabled",
-		// 	oldProps: map[string]any{"text": "value1"},
-		// 	newProps: map[string]any{"text": "value1"},
-		// 	disabled: true, different: true,
-		// },
+		{
+			name:     "same text prop, but feature globally disabled",
+			oldProps: map[string]any{"text": "value1"},
+			newProps: map[string]any{"text": "value1"},
+			disabled: true, different: true,
+		},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -188,37 +188,6 @@ func TestCompareRevectorize(t *testing.T) {
 			}
 			different, _, _, err := reVectorize(context.Background(), cfg, module, objNew, class, nil, "", findObject, tt.disabled)
 			require.NoError(t, err)
-			require.Equal(t, tt.different, different)
-		})
-
-		t.Run(tt.name+"[changed]", func(t *testing.T) {
-			var name string
-			var old, new any
-			for k, v := range tt.oldProps {
-				name = k
-				old = v
-				new = tt.newProps[k]
-				break
-			}
-
-			if tt.oldProps == nil {
-				for k, v := range tt.newProps {
-					name = k
-					new = v
-					break
-				}
-			}
-
-			var dt schema.DataType
-			for _, p := range class.Properties {
-				if p.Name == name {
-					dt = schema.DataType(p.DataType[0])
-				}
-			}
-			different := propertyChanged2(propertyDescriptor{
-				Name:     name,
-				DataType: dt,
-			}, old, new)
 			require.Equal(t, tt.different, different)
 		})
 	}
@@ -278,11 +247,44 @@ func TestCompareRevectorizeNamedVectors(t *testing.T) {
 		targetVectors []string
 		different     bool
 	}{
-		{name: "same text prop, part of target vec", oldProps: map[string]interface{}{"text": "value1"}, newProps: map[string]interface{}{"text": "value1"}, targetVectors: []string{"text"}, different: false},
-		{name: "different text prop, part of target vec", oldProps: map[string]interface{}{"text": "value1"}, newProps: map[string]interface{}{"text": "value2"}, targetVectors: []string{"text"}, different: true},
-		{name: "different text prop, not part of target vec", oldProps: map[string]interface{}{"text": "value1"}, newProps: map[string]interface{}{"text": "value2"}, targetVectors: []string{"text_array"}, different: false},
-		{name: "multiple props text prop, not part of target vec", oldProps: map[string]interface{}{"text": "value1", "image": "abc"}, newProps: map[string]interface{}{"text": "value2", "image": "def"}, targetVectors: []string{"text_array"}, different: false},
-		{name: "multiple props text prop, one is part of text prop", oldProps: map[string]interface{}{"text": "value1", "image": "abc"}, newProps: map[string]interface{}{"text": "value2", "image": "def"}, targetVectors: []string{"text_array", "image"}, different: false},
+		{
+			name:          "same text prop, part of target vec",
+			oldProps:      map[string]interface{}{"text": "value1"},
+			newProps:      map[string]interface{}{"text": "value1"},
+			targetVectors: []string{"text"},
+			different:     false,
+		},
+		{
+			name:          "different text prop, part of target vec",
+			oldProps:      map[string]interface{}{"text": "value1"},
+			newProps:      map[string]interface{}{"text": "value2"},
+			targetVectors: []string{"text"},
+			different:     true,
+		},
+		{
+			name:          "different text prop, not part of target vec",
+			oldProps:      map[string]interface{}{"text": "value1"},
+			newProps:      map[string]interface{}{"text": "value2"},
+			targetVectors: []string{"text_array"},
+			different:     false,
+		},
+		{
+			name: "multiple props text prop, not part of target vec",
+			oldProps: map[string]interface{}{
+				"text":  "value1",
+				"image": "abc",
+			},
+			newProps:      map[string]interface{}{"text": "value2", "image": "def"},
+			targetVectors: []string{"text_array"},
+			different:     false,
+		},
+		{
+			name:          "multiple props text prop, one is part of text prop",
+			oldProps:      map[string]interface{}{"text": "value1", "image": "abc"},
+			newProps:      map[string]interface{}{"text": "value2", "image": "def"},
+			targetVectors: []string{"text_array", "image"},
+			different:     false,
+		},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -394,37 +396,6 @@ func runSourcePropCasesWithModule(t *testing.T, class *models.Class,
 			require.NoError(t, err)
 			require.Equal(t, tt.different, different)
 		})
-
-		t.Run(tt.name+"[changed]", func(t *testing.T) {
-			var name string
-			var old, new any
-			for k, v := range tt.oldProps {
-				name = k
-				old = v
-				new = tt.newProps[k]
-				break
-			}
-
-			if tt.oldProps == nil {
-				for k, v := range tt.newProps {
-					name = k
-					new = v
-					break
-				}
-			}
-
-			var dt schema.DataType
-			for _, p := range class.Properties {
-				if p.Name == name {
-					dt = schema.DataType(p.DataType[0])
-				}
-			}
-			different := propertyChanged2(propertyDescriptor{
-				Name:     name,
-				DataType: dt,
-			}, old, new)
-			require.Equal(t, tt.different, different)
-		})
 	}
 }
 
@@ -499,26 +470,26 @@ func TestCompareRevectorize_NonTextSourceProperties(t *testing.T) {
 			newProps:    map[string]any{"sizes": []float64{1, 3}},
 			different:   true,
 		},
-		// {
-		// 	name:        "mixed text+number source, only number changed",
-		// 	sourceProps: []string{"title", "price"},
-		// 	oldProps:    map[string]any{"title": "a", "price": 9.99},
-		// 	newProps:    map[string]any{"title": "a", "price": 19.99},
-		// 	different:   true,
-		// },
-		// {
-		// 	name:        "non-source number changed -> skip",
-		// 	sourceProps: []string{"title"},
-		// 	oldProps: map[string]any{
-		// 		"title": "a",
-		// 		"price": 9.99,
-		// 	},
-		// 	newProps: map[string]any{
-		// 		"title": "a",
-		// 		"price": 19.99,
-		// 	},
-		// 	different: false,
-		// },
+		{
+			name:        "mixed text+number source, only number changed",
+			sourceProps: []string{"title", "price"},
+			oldProps:    map[string]any{"title": "a", "price": 9.99},
+			newProps:    map[string]any{"title": "a", "price": 19.99},
+			different:   true,
+		},
+		{
+			name:        "non-source number changed -> skip",
+			sourceProps: []string{"title"},
+			oldProps: map[string]any{
+				"title": "a",
+				"price": 9.99,
+			},
+			newProps: map[string]any{
+				"title": "a",
+				"price": 19.99,
+			},
+			different: false,
+		},
 		// same value, different Go types -> must not re-vectorize.
 		{
 			name:        "date drift time.Time vs RFC3339 string, unchanged",
@@ -588,13 +559,13 @@ func TestCompareRevectorize_NonTextSourceProperties(t *testing.T) {
 			}},
 			different: true,
 		},
-		// {
-		// 	name:        "empty array drift []any vs []float64, unchanged",
-		// 	sourceProps: []string{"sizes"},
-		// 	oldProps:    map[string]any{"sizes": []any{}},
-		// 	newProps:    map[string]any{"sizes": []float64{}},
-		// 	different:   false,
-		// },
+		{
+			name:        "empty array drift []any vs []float64, unchanged",
+			sourceProps: []string{"sizes"},
+			oldProps:    map[string]any{"sizes": []any{}},
+			newProps:    map[string]any{"sizes": []float64{}},
+			different:   false,
+		},
 		{
 			name:        "presence change (source prop removed)",
 			sourceProps: []string{"price"},
@@ -784,20 +755,20 @@ func TestCompareRevectorize_BlobSourceProperty(t *testing.T) {
 			different:   false,
 		},
 		// NOTE(dyma): if there're no source properties, why do we care if blob has changed?
-		// {
-		// 	name:        "blob changed, no source props",
-		// 	sourceProps: nil,
-		// 	oldProps:    map[string]any{"title": "a", "thumbnail": "QQ=="},
-		// 	newProps:    map[string]any{"title": "a", "thumbnail": "Qg=="},
-		// 	different:   true,
-		// },
-		// {
-		// 	name:        "non-source blob changed -> skip",
-		// 	sourceProps: []string{"title"},
-		// 	oldProps:    map[string]any{"title": "a", "thumbnail": "QQ=="},
-		// 	newProps:    map[string]any{"title": "a", "thumbnail": "Qg=="},
-		// 	different:   false,
-		// },
+		{
+			name:        "blob changed, no source props",
+			sourceProps: nil,
+			oldProps:    map[string]any{"title": "a", "thumbnail": "QQ=="},
+			newProps:    map[string]any{"title": "a", "thumbnail": "Qg=="},
+			different:   true,
+		},
+		{
+			name:        "non-source blob changed -> skip",
+			sourceProps: []string{"title"},
+			oldProps:    map[string]any{"title": "a", "thumbnail": "QQ=="},
+			newProps:    map[string]any{"title": "a", "thumbnail": "Qg=="},
+			different:   false,
+		},
 	}
 
 	runSourcePropCases(t, class, []string{"image", "video"}, cases)
@@ -834,34 +805,34 @@ func TestCompareRevectorize_BlobHashSourceProperty(t *testing.T) {
 			newProps:    map[string]any{"thumbnail": base64B},
 			different:   true,
 		},
-		// {
-		// 	name:        "blobHash changed, no source props",
-		// 	sourceProps: nil,
-		// 	oldProps:    map[string]any{"title": "a", "thumbnail": hashA},
-		// 	newProps:    map[string]any{"title": "a", "thumbnail": base64B},
-		// 	different:   true,
-		// },
-		// {
-		// 	name:        "blobHash unchanged, no source props",
-		// 	sourceProps: nil,
-		// 	oldProps:    map[string]any{"title": "a", "thumbnail": hashA},
-		// 	newProps:    map[string]any{"title": "a", "thumbnail": base64A},
-		// 	different:   false,
-		// },
-		// {
-		// 	name:        "non-source blobHash changed -> skip",
-		// 	sourceProps: []string{"title"},
-		// 	oldProps:    map[string]any{"title": "a", "thumbnail": hashA},
-		// 	newProps:    map[string]any{"title": "a", "thumbnail": base64B},
-		// 	different:   false,
-		// },
-		// {
-		// 	name:        "mixed text+blobHash source, only blobHash changed",
-		// 	sourceProps: []string{"title", "thumbnail"},
-		// 	oldProps:    map[string]any{"title": "a", "thumbnail": hashA},
-		// 	newProps:    map[string]any{"title": "a", "thumbnail": base64B},
-		// 	different:   true,
-		// },
+		{
+			name:        "blobHash changed, no source props",
+			sourceProps: nil,
+			oldProps:    map[string]any{"title": "a", "thumbnail": hashA},
+			newProps:    map[string]any{"title": "a", "thumbnail": base64B},
+			different:   true,
+		},
+		{
+			name:        "blobHash unchanged, no source props",
+			sourceProps: nil,
+			oldProps:    map[string]any{"title": "a", "thumbnail": hashA},
+			newProps:    map[string]any{"title": "a", "thumbnail": base64A},
+			different:   false,
+		},
+		{
+			name:        "non-source blobHash changed -> skip",
+			sourceProps: []string{"title"},
+			oldProps:    map[string]any{"title": "a", "thumbnail": hashA},
+			newProps:    map[string]any{"title": "a", "thumbnail": base64B},
+			different:   false,
+		},
+		{
+			name:        "mixed text+blobHash source, only blobHash changed",
+			sourceProps: []string{"title", "thumbnail"},
+			oldProps:    map[string]any{"title": "a", "thumbnail": hashA},
+			newProps:    map[string]any{"title": "a", "thumbnail": base64B},
+			different:   true,
+		},
 	}
 
 	// nil: a plain text2vec module reports no media properties.

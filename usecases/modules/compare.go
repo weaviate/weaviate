@@ -258,6 +258,7 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 		if (textProps || sourcePropsSet != nil) && schema.IsBlobLikeDataType(prop.DataType) {
 			propsToCompare = append(propsToCompare, propertyDescriptor{
 				Name:       prop.Name,
+				DataType:   schema.DataType(prop.DataType[0]),
 				IsBlobHash: schema.IsBlobHashDataType(prop.DataType),
 			})
 			continue
@@ -280,6 +281,7 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 				propsToCompare = append(propsToCompare, propertyDescriptor{
 					Name:      prop.Name,
 					IsNotText: true,
+					DataType:  schema.DataType(prop.DataType[0]),
 				})
 			default:
 			}
@@ -322,7 +324,7 @@ func reVectorizeEmbeddings[T dto.Embedding](ctx context.Context,
 			continue
 		}
 
-		if propertyChanged(propStruct, valOld, valNew) {
+		if propertyChanged2(propStruct, valOld, valNew) {
 			return true, nil
 		}
 	}
