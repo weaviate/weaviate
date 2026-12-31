@@ -233,16 +233,27 @@ func (p *Provider) batchUpdateVector(ctx context.Context, objects []*models.Obje
 				skipRevectorization[i] = true
 				continue
 			}
-			reVectorize, addProps, vector, err := reVectorize(ctx, cfg, vectorizer, obj,
-				class, targetProperties, targetVector, findObjectFn, p.cfg.RevectorizeCheckDisabled.Get())
-			if err != nil {
-				return nil, fmt.Errorf("cannot vectorize class %q: %w", class.Class, err)
-			}
-			if !reVectorize {
-				skipRevectorization[i] = true
-				p.lockGuard(func() {
-					p.addVectorToObject(obj, vector, nil, addProps, cfg)
-				})
+
+			if !p.cfg.RevectorizeCheckDisabled.Get() {
+				reVectorize, addProps, vector, err := reVectorize(
+					ctx,
+					cfg,
+					vectorizer,
+					obj,
+					class,
+					targetProperties,
+					targetVector,
+					findObjectFn,
+				)
+				if err != nil {
+					return nil, fmt.Errorf("cannot vectorize class %q: %w", class.Class, err)
+				}
+				if !reVectorize {
+					skipRevectorization[i] = true
+					p.lockGuard(func() {
+						p.addVectorToObject(obj, vector, nil, addProps, cfg)
+					})
+				}
 			}
 		}
 		vectors, addProps, vecErrors := vectorizer.VectorizeBatch(ctx, objects, skipRevectorization, cfg)
@@ -273,17 +284,27 @@ func (p *Provider) batchUpdateVector(ctx context.Context, objects []*models.Obje
 				skipRevectorization[i] = true
 				continue
 			}
-			reVectorize, addProps, multiVector, err := reVectorizeMulti(ctx, cfg,
-				vectorizer, obj, class, targetProperties, targetVector, findObjectFn,
-				p.cfg.RevectorizeCheckDisabled.Get())
-			if err != nil {
-				return nil, fmt.Errorf("cannot vectorize class %q: %w", class.Class, err)
-			}
-			if !reVectorize {
-				skipRevectorization[i] = true
-				p.lockGuard(func() {
-					p.addVectorToObject(obj, nil, multiVector, addProps, cfg)
-				})
+			if !p.cfg.RevectorizeCheckDisabled.Get() {
+				reVectorize, addProps, multiVector, err := reVectorizeMulti(
+					ctx,
+					cfg,
+					vectorizer,
+					obj,
+					class,
+					targetProperties,
+					targetVector,
+					findObjectFn,
+				)
+				if err != nil {
+					return nil,
+						fmt.Errorf("cannot vectorize class %q: %w", class.Class, err)
+				}
+				if !reVectorize {
+					skipRevectorization[i] = true
+					p.lockGuard(func() {
+						p.addVectorToObject(obj, nil, multiVector, addProps, cfg)
+					})
+				}
 			}
 		}
 		multiVectors, addProps, vecErrors := vectorizer.VectorizeBatch(ctx, objects, skipRevectorization, cfg)
@@ -409,11 +430,27 @@ func (p *Provider) vectorize(ctx context.Context, object *models.Object, class *
 	if vectorizer, ok := found.(modulecapabilities.Vectorizer[[]float32]); ok {
 		if p.shouldVectorizeObject(object, cfg) {
 			targetProperties := p.sourcePropertiesFromModuleConfig(modConfig, found.Name())
-			needsRevectorization, additionalProperties, vector, err := reVectorize(ctx,
-				cfg, vectorizer, object, class, targetProperties, targetVector, findObjectFn,
-				p.cfg.RevectorizeCheckDisabled.Get())
-			if err != nil {
-				return fmt.Errorf("cannot revectorize class %q: %w", object.Class, err)
+
+			var additionalProperties models.AdditionalProperties
+			var vector []float32
+			var needsRevectorization bool
+			if p.cfg.RevectorizeCheckDisabled.Get() {
+				needsRevectorization = true
+			} else {
+				var err error
+				needsRevectorization, additionalProperties, vector, err = reVectorize(
+					ctx,
+					cfg,
+					vectorizer,
+					object,
+					class,
+					targetProperties,
+					targetVector,
+					findObjectFn,
+				)
+				if err != nil {
+					return fmt.Errorf("cannot revectorize class %q: %w", object.Class, err)
+				}
 			}
 			if needsRevectorization {
 				var err error
@@ -422,7 +459,6 @@ func (p *Provider) vectorize(ctx context.Context, object *models.Object, class *
 					return fmt.Errorf("update vector: %w", err)
 				}
 			}
-
 			p.lockGuard(func() {
 				p.addVectorToObject(object, vector, nil, additionalProperties, cfg)
 			})
@@ -431,11 +467,27 @@ func (p *Provider) vectorize(ctx context.Context, object *models.Object, class *
 	} else if vectorizer, ok := found.(modulecapabilities.Vectorizer[[][]float32]); ok {
 		if p.shouldVectorizeObject(object, cfg) {
 			targetProperties := p.sourcePropertiesFromModuleConfig(modConfig, found.Name())
-			needsRevectorization, additionalProperties, multiVector, err := reVectorizeMulti(ctx,
-				cfg, vectorizer, object, class, targetProperties, targetVector, findObjectFn,
-				p.cfg.RevectorizeCheckDisabled.Get())
-			if err != nil {
-				return fmt.Errorf("cannot revectorize class %q: %w", object.Class, err)
+
+			var additionalProperties models.AdditionalProperties
+			var multiVector [][]float32
+			var needsRevectorization bool
+			if p.cfg.RevectorizeCheckDisabled.Get() {
+				needsRevectorization = true
+			} else {
+				var err error
+				needsRevectorization, additionalProperties, multiVector, err = reVectorizeMulti(
+					ctx,
+					cfg,
+					vectorizer,
+					object,
+					class,
+					targetProperties,
+					targetVector,
+					findObjectFn,
+				)
+				if err != nil {
+					return fmt.Errorf("cannot revectorize class %q: %w", object.Class, err)
+				}
 			}
 			if needsRevectorization {
 				var err error
@@ -444,7 +496,6 @@ func (p *Provider) vectorize(ctx context.Context, object *models.Object, class *
 					return fmt.Errorf("update vector: %w", err)
 				}
 			}
-
 			p.lockGuard(func() {
 				p.addVectorToObject(object, nil, multiVector, additionalProperties, cfg)
 			})

@@ -66,7 +66,6 @@ func TestCompareRevectorize(t *testing.T) {
 		oldProps  map[string]any
 		newProps  map[string]any
 		different bool
-		disabled  bool
 	}{
 		{
 			name:      "same text prop",
@@ -171,12 +170,6 @@ func TestCompareRevectorize(t *testing.T) {
 			newProps:  nil,
 			different: true,
 		},
-		{
-			name:     "same text prop, but feature globally disabled",
-			oldProps: map[string]any{"text": "value1"},
-			newProps: map[string]any{"text": "value1"},
-			disabled: true, different: true,
-		},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -186,7 +179,7 @@ func TestCompareRevectorize(t *testing.T) {
 			if tt.oldProps != nil {
 				objsToReturn[uid.String()] = tt.oldProps
 			}
-			different, _, _, err := reVectorize(context.Background(), cfg, module, objNew, class, nil, "", findObject, tt.disabled)
+			different, _, _, err := reVectorize(context.Background(), cfg, module, objNew, class, nil, "", findObject)
 			require.NoError(t, err)
 			require.Equal(t, tt.different, different)
 		})
@@ -294,50 +287,11 @@ func TestCompareRevectorizeNamedVectors(t *testing.T) {
 			if tt.oldProps != nil {
 				objsToReturn[uid.String()] = tt.oldProps
 			}
-			disabled := false
-			different, _, _, err := reVectorize(context.Background(), cfg, module, objNew, class, tt.targetVectors, "", findObject, disabled)
+			different, _, _, err := reVectorize(context.Background(), cfg, module, objNew, class, tt.targetVectors, "", findObject)
 			require.NoError(t, err)
 			require.Equal(t, different, tt.different)
 		})
 	}
-}
-
-func TestCompareRevectorizeDisabled(t *testing.T) {
-	class := &models.Class{
-		Class: "MyClass",
-		Properties: []*models.Property{
-			{Name: "text", DataType: []string{schema.DataTypeText.String()}},
-		},
-		VectorConfig: map[string]models.VectorConfig{
-			"text": {
-				Vectorizer: map[string]interface{}{
-					"my-module": map[string]interface{}{
-						"vectorizeClassName": false,
-						"properties":         []string{"text"},
-					},
-				},
-				VectorIndexType: "hnsw",
-			},
-		},
-	}
-	cfg := NewClassBasedModuleConfig(class, "my-module", "tenant", "", nil)
-	module := newDummyText2VecModule("my-module", []string{"image", "video"})
-
-	props := map[string]interface{}{
-		"text": "value1",
-	}
-	uid, _ := uuid.NewUUID()
-	uidfmt := strfmt.UUID(uid.String())
-	objNew := &models.Object{Class: class.Class, Properties: props, ID: uidfmt}
-	disabled := true
-	findObjectMock := func(ctx context.Context, class, _ string, id strfmt.UUID,
-		props search.SelectProperties, adds additional.Properties, tenant string,
-	) (*search.Result, error) {
-		panic("why did you call me?")
-	}
-	different, _, _, err := reVectorize(context.Background(), cfg, module, objNew, class, []string{"text"}, "", findObjectMock, disabled)
-	require.NoError(t, err)
-	require.Equal(t, different, true)
 }
 
 // sourcePropCase is one comparator scenario: with the given source properties
@@ -386,7 +340,7 @@ func runSourcePropCasesWithModule(t *testing.T, class *models.Class,
 			objNew := &models.Object{Class: class.Class, Properties: tt.newProps, ID: uidfmt}
 			objsToReturn[uid.String()] = tt.oldProps
 			different, _, _, err := reVectorize(context.Background(), cfg, module, objNew,
-				class, tt.sourceProps, "", findObject, false)
+				class, tt.sourceProps, "", findObject)
 			require.NoError(t, err)
 			require.Equal(t, tt.different, different)
 		})
@@ -821,7 +775,7 @@ func TestCompareRevectorize_MultiTenantLookupUsesObjectTenant(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			uid, _ := uuid.NewRandom()
 			objNew := &models.Object{Class: class.Class, Properties: tt.newProps, ID: strfmt.UUID(uid.String()), Tenant: "tenantA"}
-			different, _, vector, err := reVectorize(context.Background(), cfg, module, objNew, class, nil, "", findInTenant, false)
+			different, _, vector, err := reVectorize(context.Background(), cfg, module, objNew, class, nil, "", findInTenant)
 			require.NoError(t, err)
 			require.Equal(t, tt.different, different)
 			if !tt.different {

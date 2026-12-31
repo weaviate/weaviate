@@ -35,13 +35,7 @@ func reVectorize(ctx context.Context,
 	sourceProperties []string,
 	targetVector string,
 	findObjectFn modulecapabilities.FindObjectFn,
-	reVectorizeDisabled bool,
 ) (bool, models.AdditionalProperties, []float32, error) {
-	// TODO(dyma): if _revectorization check_ is disabled, we shouldn't call this function at all.
-	if reVectorizeDisabled {
-		return true, nil, nil, nil
-	}
-
 	shouldReVectorize, oldObject := reVectorizeEmbeddings(
 		ctx,
 		cfg,
@@ -85,12 +79,7 @@ func reVectorizeMulti(ctx context.Context,
 	sourceProperties []string,
 	targetVector string,
 	findObjectFn modulecapabilities.FindObjectFn,
-	reVectorizeDisabled bool,
 ) (bool, models.AdditionalProperties, [][]float32, error) {
-	if reVectorizeDisabled {
-		return true, nil, nil, nil
-	}
-
 	shouldReVectorize, oldObject := reVectorizeEmbeddings(ctx,
 		cfg,
 		mod,
