@@ -783,10 +783,10 @@ func (s *schema) MetaClasses() map[string]*metaClass {
 	return classesCopy
 }
 
-func (s *schema) Restore(data []byte, parser Parser) (map[string]bool, error) {
+func (s *schema) Restore(data []byte, parser Parser) (restoreDrops, error) {
 	var classes map[string]*metaClass
 	if err := json.Unmarshal(data, &classes); err != nil {
-		return nil, fmt.Errorf("restore snapshot: decode json: %w", err)
+		return restoreDrops{}, fmt.Errorf("restore snapshot: decode json: %w", err)
 	}
 
 	if classes == nil {
@@ -796,10 +796,10 @@ func (s *schema) Restore(data []byte, parser Parser) (map[string]bool, error) {
 	return s.restore(classes, parser)
 }
 
-func (s *schema) RestoreLegacy(data []byte, parser Parser) (map[string]bool, error) {
+func (s *schema) RestoreLegacy(data []byte, parser Parser) (restoreDrops, error) {
 	snap := snapshot{}
 	if err := json.Unmarshal(data, &snap); err != nil {
-		return nil, fmt.Errorf("restore snapshot: decode json: %w", err)
+		return restoreDrops{}, fmt.Errorf("restore snapshot: decode json: %w", err)
 	}
 
 	if snap.Classes == nil {
@@ -809,20 +809,57 @@ func (s *schema) RestoreLegacy(data []byte, parser Parser) (map[string]bool, err
 	return s.restore(snap.Classes, parser)
 }
 
-// restore reports the classes it dropped, each mapped to whether it has a
-// tenant on offloaded storage. Both are resolved before the swap: afterwards
-// the schema can no longer answer either question.
-func (s *schema) restore(classes map[string]*metaClass, parser Parser) (map[string]bool, error) {
+// restoreDrops is what a restore removed: the classes, each mapped to whether
+// it has a tenant on offloaded storage, and the tenants of the classes it kept.
+type restoreDrops struct {
+	classes map[string]bool
+	tenants map[string][]string
+}
+
+// restore reports what it dropped. It is resolved before the swap: afterwards
+// the schema can no longer answer.
+func (s *schema) restore(classes map[string]*metaClass, parser Parser) (restoreDrops, error) {
 	for _, cls := range classes {
 		if err := parser.ParseClass(&cls.Class); err != nil { // should not fail
-			return nil, fmt.Errorf("parsing class %q: %w", cls.Class.Class, err) // schema might be corrupted
+			return restoreDrops{}, fmt.Errorf("parsing class %q: %w", cls.Class.Class, err) // schema might be corrupted
 		}
 		cls.Sharding.SetLocalName(s.nodeID)
 	}
 
-	dropped := s.droppedBy(classes)
+	dropped := restoreDrops{classes: s.droppedBy(classes), tenants: s.droppedTenantsBy(classes)}
 	s.replaceClasses(classes)
 	return dropped, nil
+}
+
+// droppedTenantsBy returns, per multi-tenant class incoming keeps, the tenants
+// it no longer names. At startup the schema is empty, so this costs nothing.
+func (s *schema) droppedTenantsBy(incoming map[string]*metaClass) map[string][]string {
+	type pair struct{ old, new *metaClass }
+	s.mu.RLock()
+	var kept []pair
+	for name, meta := range s.classes {
+		if in, ok := incoming[name]; ok && in.Sharding.PartitioningEnabled {
+			kept = append(kept, pair{meta, in})
+		}
+	}
+	s.mu.RUnlock()
+
+	var dropped map[string][]string
+	for _, p := range kept {
+		p.old.RLockGuard(func(class *models.Class, ss *sharding.State) error {
+			for name := range ss.Physical {
+				if _, ok := p.new.Sharding.Physical[name]; ok {
+					continue
+				}
+				if dropped == nil {
+					dropped = map[string][]string{}
+				}
+				dropped[class.Class] = append(dropped[class.Class], name)
+			}
+			return nil
+		})
+	}
+	return dropped
 }
 
 // droppedBy returns the classes incoming does not name, each with whether it

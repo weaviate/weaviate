@@ -332,6 +332,16 @@ func (m *Migrator) DropOrphanedClass(ctx context.Context, className string, hasF
 	return nil
 }
 
+// DropOrphanedTenants leaves offloaded copies alone: RAFT replays every recent
+// tenant delete at startup, and a cloud call per tenant would stall the apply.
+func (m *Migrator) DropOrphanedTenants(_ context.Context, className string, tenants []string) error {
+	idx := m.db.registeredIndex(schema.ClassName(className))
+	if idx == nil {
+		return fmt.Errorf("index %q is not loaded", className)
+	}
+	return idx.dropShards(tenants)
+}
+
 func (m *Migrator) WarnUnownedIndexDirs(_ context.Context, classes []string) {
 	m.db.warnUnownedIndexDirs(classes)
 }

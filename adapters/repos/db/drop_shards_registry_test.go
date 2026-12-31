@@ -298,3 +298,21 @@ func TestDropShardsRegistry_BatchPurgeGate_InFlightInit(t *testing.T) {
 			"then skip it — leaving N's live registration intact")
 	lsmkv.GlobalBucketRegistry.Remove(p) // re-added by the probe above
 }
+
+// TestDropOrphanedTenants pins that a tenant the schema dropped loses its dir,
+// a sibling keeps its own, and an index that is not loaded is an error, so the
+// caller keeps the record for the next reload.
+func TestDropOrphanedTenants(t *testing.T) {
+	idx := newEmptyMTIndex(t)
+	m := &Migrator{db: &DB{indices: map[string]*Index{indexID(idx.Config.ClassName): idx}}}
+	for _, tenant := range []string{"gone", "kept"} {
+		require.NoError(t, os.MkdirAll(shardPathLSM(idx.path(), tenant), 0o755))
+	}
+
+	require.NoError(t, m.DropOrphanedTenants(context.Background(), "TestClass", []string{"gone"}))
+	require.NoDirExists(t, shardPath(idx.path(), "gone"))
+	require.DirExists(t, shardPath(idx.path(), "kept"))
+
+	require.Error(t, m.DropOrphanedTenants(context.Background(), "NotLoaded", []string{"kept"}))
+	require.DirExists(t, shardPath(idx.path(), "kept"))
+}

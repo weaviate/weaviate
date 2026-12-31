@@ -1551,7 +1551,7 @@ func TestStoreReloadDBFromSchemaReportsProgressDuringReload(t *testing.T) {
 		}).Return()
 	})
 
-	st.reloadDBFromSchema()
+	st.reloadDBFromSchema(false)
 
 	require.True(t, st.dbLoaded.Load())
 	require.True(t, logged("local DB loaded from schema"))

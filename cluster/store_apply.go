@@ -619,6 +619,9 @@ func (st *Store) Apply(l *raft.Log) any {
 		panic("error proto un-marshalling log data")
 	}
 
+	// Before this entry can create a name a fallback load kept the files of.
+	st.wipedJoinerCaughtUp(l.Index - 1)
+
 	// Exclude the watcher's off-thread reload for this entry's whole apply; uncontended outside the wiped-joiner window.
 	if st.wipedJoinerCandidate.Load() {
 		st.wipedJoinerApplyMu.RLock()
@@ -646,7 +649,8 @@ func (st *Store) Apply(l *raft.Log) any {
 		// we do this at the beginning to handle situation were schema was catching up
 		// and to make sure no matter is the error status we are going to open the db on startup
 		// we reload the db only if we have a previous state and the db is not loaded
-		dbReloadRequired := st.lastAppliedIndexToDB.Load() != 0 && !st.dbLoaded.Load()
+		// A resumed wiped start loads at its barrier instead.
+		dbReloadRequired := st.lastAppliedIndexToDB.Load() != 0 && !st.dbLoaded.Load() && !st.wipedJoinerCandidate.Load()
 		if dbReloadRequired && l.Index != 0 && l.Index >= st.lastAppliedIndexToDB.Load() {
 			st.log.WithFields(logrus.Fields{
 				"log_type":                     l.Type,
@@ -654,7 +658,7 @@ func (st *Store) Apply(l *raft.Log) any {
 				"log_index":                    l.Index,
 				"last_store_log_applied_index": st.lastAppliedIndexToDB.Load(),
 			}).Info("reloading local DB as RAFT and local DB are now caught up")
-			st.reloadDBFromSchema()
+			st.reloadDBFromSchema(false)
 		}
 
 		// Reload on the Apply thread once applied up to the barrier; idempotent with the other paths.
@@ -664,7 +668,7 @@ func (st *Store) Apply(l *raft.Log) any {
 				"log_index":    l.Index,
 				"join_barrier": st.joinBarrier.Load(),
 			}).Info("wiped joiner: caught up to join barrier; running self-recovery reload")
-			st.finishWipedJoinerReload()
+			st.finishWipedJoinerReload(false)
 		}
 
 		// we update no mater the error status to avoid any edge cases in the DB layer for already released versions,

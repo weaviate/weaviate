@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -134,6 +135,13 @@ type SchemaManager struct {
 	// orphanedClasses maps classes dropped while the store went untouched to
 	// whether they held frozen tenants.
 	orphanedClasses map[string]bool
+	// orphanedTenants maps classes to their tenants dropped while the store went
+	// untouched.
+	orphanedTenants map[string]map[string]struct{}
+	// deferredClasses and deferredTenants hold the orphans a lagging load kept,
+	// until DropDeferredOrphans.
+	deferredClasses map[string]bool
+	deferredTenants map[string]map[string]struct{}
 }
 
 // NewSchemaManager returns a SchemaManager. AddTenants and UpdateTenants read
@@ -225,6 +233,15 @@ func (s *SchemaManager) DeleteClassFromDB(class string, hasFrozen bool) error {
 }
 
 // HasFrozenTenants reports whether the class has tenants on cloud storage
+func (s *SchemaManager) tenantNames(class string) []string {
+	tenants, _ := s.schema.getTenants(class, nil)
+	names := make([]string, len(tenants))
+	for i, t := range tenants {
+		names[i] = t.Name
+	}
+	return names
+}
+
 func (s *SchemaManager) HasFrozenTenants(class string) bool {
 	tenants, err := s.schema.getTenants(class, nil)
 	if err != nil {
@@ -335,10 +352,62 @@ func (s *SchemaManager) Restore(data []byte, parser Parser) error {
 	return nil
 }
 
-// recordOrphans marks the classes a restore dropped.
-func (s *SchemaManager) recordOrphans(dropped map[string]bool) {
-	for class, hasFrozen := range dropped {
+// recordOrphanedTenants marks tenants dropped from class's schema whose data
+// the store still holds: re-adding one on this node would bring it back.
+func (s *SchemaManager) recordOrphanedTenants(class string, tenants []string) {
+	if s.metadataOnly || len(tenants) == 0 {
+		return
+	}
+	s.orphansMu.Lock()
+	defer s.orphansMu.Unlock()
+	if s.orphanedTenants == nil {
+		s.orphanedTenants = map[string]map[string]struct{}{}
+	}
+	byName := s.orphanedTenants[class]
+	if byName == nil {
+		byName = map[string]struct{}{}
+		s.orphanedTenants[class] = byName
+	}
+	for _, name := range tenants {
+		byName[name] = struct{}{}
+	}
+}
+
+// dropOrphanedTenants removes the recorded tenants' data, skipping any the
+// schema names again, as dropOrphanedClasses does.
+func (s *SchemaManager) dropOrphanedTenants() {
+	s.orphansMu.Lock()
+	orphans := s.orphanedTenants
+	s.orphanedTenants = nil
+	s.orphansMu.Unlock()
+
+	for class, byName := range orphans {
+		present, err := s.schema.getTenants(class, slices.Collect(maps.Keys(byName)))
+		if err != nil {
+			continue // the class is gone, and dropOrphanedClasses took its data
+		}
+		for _, t := range present {
+			delete(byName, t.Name)
+		}
+		if len(byName) == 0 {
+			continue
+		}
+		names := slices.Collect(maps.Keys(byName))
+		if err := s.db.DropOrphanedTenants(types.WithinApply(context.Background()), class, names); err != nil {
+			s.log.WithField("action", "drop_orphaned_tenants").WithField("class", class).
+				Errorf("drop orphaned tenants: %v", err)
+			s.recordOrphanedTenants(class, names)
+		}
+	}
+}
+
+// recordOrphans marks the classes and tenants a restore dropped.
+func (s *SchemaManager) recordOrphans(dropped restoreDrops) {
+	for class, hasFrozen := range dropped.classes {
 		s.recordOrphan(class, hasFrozen)
+	}
+	for class, tenants := range dropped.tenants {
+		s.recordOrphanedTenants(class, tenants)
 	}
 }
 
@@ -711,6 +780,70 @@ func (s *SchemaManager) Load(ctx context.Context, nodeID string) error {
 	return nil
 }
 
+type laggingSchemaKey struct{}
+
+// WithLaggingSchema marks a reload whose schema may be older than the node's
+// data, so names it lacks may still hold live data.
+func WithLaggingSchema(ctx context.Context) context.Context {
+	return context.WithValue(ctx, laggingSchemaKey{}, true)
+}
+
+func IsLaggingSchema(ctx context.Context) bool {
+	v, _ := ctx.Value(laggingSchemaKey{}).(bool)
+	return v
+}
+
+// deferOrphans sets the recorded orphans aside: a later load on a schema as old
+// keeps them too.
+func (s *SchemaManager) deferOrphans() {
+	s.orphansMu.Lock()
+	defer s.orphansMu.Unlock()
+	s.deferredClasses = mergeOrphanedClasses(s.deferredClasses, s.orphanedClasses)
+	s.deferredTenants = mergeOrphanedTenants(s.deferredTenants, s.orphanedTenants)
+	s.orphanedClasses, s.orphanedTenants = nil, nil
+}
+
+// DropDeferredOrphans removes the files of the orphans lagging loads kept, now
+// that the schema names everything the data may hold.
+func (s *SchemaManager) DropDeferredOrphans() {
+	s.orphansMu.Lock()
+	s.orphanedClasses = mergeOrphanedClasses(s.orphanedClasses, s.deferredClasses)
+	s.orphanedTenants = mergeOrphanedTenants(s.orphanedTenants, s.deferredTenants)
+	s.deferredClasses, s.deferredTenants = nil, nil
+	s.orphansMu.Unlock()
+	s.dropOrphanedClasses()
+	s.dropOrphanedTenants()
+}
+
+func mergeOrphanedClasses(into, from map[string]bool) map[string]bool {
+	if len(from) == 0 {
+		return into
+	}
+	if into == nil {
+		into = make(map[string]bool, len(from))
+	}
+	for class, hasFrozen := range from {
+		into[class] = into[class] || hasFrozen
+	}
+	return into
+}
+
+func mergeOrphanedTenants(into, from map[string]map[string]struct{}) map[string]map[string]struct{} {
+	if len(from) == 0 {
+		return into
+	}
+	if into == nil {
+		into = make(map[string]map[string]struct{}, len(from))
+	}
+	for class, byName := range from {
+		if into[class] == nil {
+			into[class] = make(map[string]struct{}, len(byName))
+		}
+		maps.Copy(into[class], byName)
+	}
+	return into
+}
+
 func (s *SchemaManager) ReloadDBFromSchema(ctx context.Context) {
 	classes := s.schema.MetaClasses()
 
@@ -727,8 +860,14 @@ func (s *SchemaManager) ReloadDBFromSchema(ctx context.Context) {
 	s.log.Info("reload local db: update schema ...")
 	s.db.ReloadLocalDB(types.WithinApply(ctx), cs)
 
-	// ReloadLocalDB only opens classes the schema still names.
-	s.dropOrphanedClasses()
+	// ReloadLocalDB only opens classes the schema still names. A schema older
+	// than the data may lack a name re-added later: keep its orphans then.
+	if IsLaggingSchema(ctx) {
+		s.deferOrphans()
+	} else {
+		s.dropOrphanedClasses()
+		s.dropOrphanedTenants()
+	}
 
 	names := s.schema.classNames()
 	owned := make([]string, 0, len(names))
@@ -1093,6 +1232,11 @@ func (s *SchemaManager) DeleteClass(cmd *command.ApplyRequest, schemaOnly bool, 
 	// Sampled here, not inside updateStore: apply() runs updateSchema (which
 	// drops the class from the schema)
 	hasFrozen := s.HasFrozenTenants(cmd.Class)
+	// A class created again under this name would load these tenants' files.
+	var tenants []string
+	if schemaOnly {
+		tenants = s.tenantNames(cmd.Class)
+	}
 
 	return s.apply(
 		applyOp{
@@ -1104,6 +1248,7 @@ func (s *SchemaManager) DeleteClass(cmd *command.ApplyRequest, schemaOnly bool, 
 				// directory is really ours is settled at the drop.
 				if s.schema.deleteClass(cmd.Class) && schemaOnly {
 					s.recordOrphan(cmd.Class, hasFrozen)
+					s.recordOrphanedTenants(cmd.Class, tenants)
 				}
 				// Cascade lives in updateSchema (not updateStore) so it
 				// also runs on schemaOnly catchup replay: DTM is in-memory
@@ -1431,6 +1576,13 @@ func (s *SchemaManager) DeleteTenants(cmd *command.ApplyRequest, schemaOnly bool
 				// In updateSchema so it also runs on schemaOnly applies; see deleteClass.
 				if err := s.schema.deleteTenants(cmd.Class, cmd.Version, req); err != nil {
 					return err
+				}
+				if schemaOnly {
+					names := make([]string, len(tenants))
+					for i, t := range tenants {
+						names[i] = t.Name
+					}
+					s.recordOrphanedTenants(cmd.Class, names)
 				}
 				s.cascadeDeleteReplicationOpsForTenants(cmd.Class, req.Tenants)
 				if s.distributedTaskManager != nil {

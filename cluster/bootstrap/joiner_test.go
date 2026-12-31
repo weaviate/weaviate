@@ -297,15 +297,18 @@ func TestJoinerRejoin(t *testing.T) {
 				if tt.failures < 0 || n <= tt.failures {
 					return &cmd.JoinPeerResponse{}, notLeader
 				}
-				return &cmd.JoinPeerResponse{}, nil
+				return &cmd.JoinPeerResponse{LeaderCommitIndex: 7}, nil
 			})
 
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
 			j := NewJoiner(pj, "weaviate-0", localAddr, true)
-			err := j.Rejoin(ctx, logrus.New(), nodes, leader.Load, tt.retryPeriod, time.Millisecond)
+			barrier, err := j.Rejoin(ctx, logrus.New(), nodes, leader.Load, tt.retryPeriod, time.Millisecond)
 
 			require.ErrorIs(t, err, tt.wantErr)
+			if tt.wantErr == nil {
+				require.Equal(t, uint64(7), barrier, "the leader's commit index is the barrier of a resumed wiped start")
+			}
 			require.Equal(t, tt.wantJoins, int(joins.Load()))
 		})
 	}
