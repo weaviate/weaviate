@@ -14,6 +14,8 @@ package clients
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,8 +24,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
@@ -33,8 +35,11 @@ import (
 	generativeconfig "github.com/weaviate/weaviate/modules/generative-aws/config"
 	awsparams "github.com/weaviate/weaviate/modules/generative-aws/parameters"
 	"github.com/weaviate/weaviate/usecases/modulecomponents"
+	modaws "github.com/weaviate/weaviate/usecases/modulecomponents/clients/aws"
 	generativecomponents "github.com/weaviate/weaviate/usecases/modulecomponents/generative"
 )
+
+const contentType = "application/json"
 
 func buildBedrockUrl(service, region, model string) string {
 	urlTemplate := "https://%s.%s.amazonaws.com/model/%s/invoke"
@@ -47,9 +52,7 @@ func buildSagemakerUrl(service, region, endpoint string) string {
 }
 
 type awsClient struct {
-	awsAccessKey        string
-	awsSecretKey        string
-	awsSessionToken     string
+	credentials         *modaws.Credentials
 	buildBedrockUrlFn   func(service, region, model string) string
 	buildSagemakerUrlFn func(service, region, endpoint string) string
 	httpClient          *http.Client
@@ -58,9 +61,7 @@ type awsClient struct {
 
 func New(awsAccessKey, awsSecretKey, awsSessionToken string, timeout time.Duration, logger logrus.FieldLogger) *awsClient {
 	return &awsClient{
-		awsAccessKey:        awsAccessKey,
-		awsSecretKey:        awsSecretKey,
-		awsSessionToken:     awsSessionToken,
+		credentials:         modaws.NewCredentials(awsAccessKey, awsSecretKey, awsSessionToken),
 		httpClient:          modulecomponents.NewBaseHttpClient(timeout),
 		buildBedrockUrlFn:   buildBedrockUrl,
 		buildSagemakerUrlFn: buildSagemakerUrl,
@@ -89,18 +90,10 @@ func (v *awsClient) Generate(ctx context.Context, cfg moduletools.ClassConfig, p
 	service := params.Service
 	debugInformation := v.getDebugInformation(debug, prompt)
 
-	accessKey, err := v.getAwsAccessKey(ctx)
-	if err != nil {
-		return nil, errors.Wrapf(err, "AWS Access Key")
-	}
-	secretKey, err := v.getAwsAccessSecret(ctx)
-	if err != nil {
-		return nil, errors.Wrapf(err, "AWS Secret Key")
-	}
 	if err := modulecomponents.ValidateAWSRegion(params.Region); err != nil {
 		return nil, enterrors.NewErrModulePrecondition(err)
 	}
-	awsSessionToken, err := v.getAwsSessionToken(ctx)
+	credentials, err := v.credentials.Provider(ctx, params.Region)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +102,7 @@ func (v *awsClient) Generate(ctx context.Context, cfg moduletools.ClassConfig, p
 	if v.isBedrock(service) {
 		return v.sendBedrockRequest(ctx,
 			prompt,
-			accessKey, secretKey, awsSessionToken, maxRetries,
+			credentials, maxRetries,
 			params,
 			cfg,
 			debugInformation,
@@ -117,8 +110,6 @@ func (v *awsClient) Generate(ctx context.Context, cfg moduletools.ClassConfig, p
 	} else if v.isSagemaker(service) {
 		var body []byte
 		var endpointUrl string
-		var host string
-		var path string
 		var err error
 
 		region := params.Region
@@ -127,8 +118,6 @@ func (v *awsClient) Generate(ctx context.Context, cfg moduletools.ClassConfig, p
 		targetVariant := params.TargetVariant
 
 		endpointUrl = v.buildSagemakerUrlFn(service, region, endpoint)
-		host = "runtime." + service + "." + region + ".amazonaws.com"
-		path = "/endpoints/" + endpoint + "/invocations"
 
 		headers := map[string]string{
 			"accept":       "*/*",
@@ -147,11 +136,6 @@ func (v *awsClient) Generate(ctx context.Context, cfg moduletools.ClassConfig, p
 		if err != nil {
 			return nil, errors.Wrapf(err, "marshal body")
 		}
-		headers["host"] = host
-		amzDate, headers, authorizationHeader := getAuthHeader(accessKey, secretKey, host, service, region, path, body, headers)
-		headers["Authorization"] = authorizationHeader
-		headers["x-amz-date"] = amzDate
-
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointUrl, bytes.NewReader(body))
 		if err != nil {
 			return nil, errors.Wrap(err, "create POST request")
@@ -159,6 +143,9 @@ func (v *awsClient) Generate(ctx context.Context, cfg moduletools.ClassConfig, p
 
 		for k, v := range headers {
 			req.Header.Set(k, v)
+		}
+		if err := v.signSagemakerRequest(ctx, req, body, credentials, service, region); err != nil {
+			return nil, err
 		}
 
 		res, err := v.httpClient.Do(req)
@@ -236,7 +223,7 @@ func (v *awsClient) getParameters(cfg moduletools.ClassConfig, options interface
 func (v *awsClient) sendBedrockRequest(
 	ctx context.Context,
 	prompt string,
-	awsKey, awsSecret, awsSessionToken string,
+	credentials aws.CredentialsProvider,
 	maxRetries int,
 	params awsparams.Params,
 	cfg moduletools.ClassConfig,
@@ -256,9 +243,7 @@ func (v *awsClient) sendBedrockRequest(
 
 	sdkConfig, err := config.LoadDefaultConfig(ctx,
 		config.WithRegion(region),
-		config.WithCredentialsProvider(
-			credentials.NewStaticCredentialsProvider(awsKey, awsSecret, awsSessionToken),
-		),
+		config.WithCredentialsProvider(credentials),
 		config.WithRetryMaxAttempts(maxRetries),
 	)
 	if err != nil {
@@ -546,38 +531,21 @@ func (v *awsClient) isBedrock(service string) bool {
 	return service == "bedrock"
 }
 
-func (v *awsClient) getAwsAccessKey(ctx context.Context) (string, error) {
-	if awsAccessKey := modulecomponents.GetValueFromContext(ctx, "X-Aws-Access-Key"); awsAccessKey != "" {
-		return awsAccessKey, nil
+// signSagemakerRequest signs req with AWS Signature Version 4. The signer adds
+// the X-Amz-Date header and, for temporary credentials, X-Amz-Security-Token.
+func (v *awsClient) signSagemakerRequest(ctx context.Context, req *http.Request, body []byte,
+	credentials aws.CredentialsProvider, service, region string,
+) error {
+	creds, err := credentials.Retrieve(ctx)
+	if err != nil {
+		return fmt.Errorf("retrieve AWS credentials: %w", err)
 	}
-	if v.awsAccessKey != "" {
-		return v.awsAccessKey, nil
+	payloadHash := sha256.Sum256(body)
+	if err := v4.NewSigner().SignHTTP(ctx, creds, req, hex.EncodeToString(payloadHash[:]),
+		service, region, time.Now()); err != nil {
+		return fmt.Errorf("sign request: %w", err)
 	}
-	return "", errors.New("no access key found " +
-		"neither in request header: X-AWS-Access-Key " +
-		"nor in environment variable under AWS_ACCESS_KEY_ID or AWS_ACCESS_KEY")
-}
-
-func (v *awsClient) getAwsAccessSecret(ctx context.Context) (string, error) {
-	if awsSecret := modulecomponents.GetValueFromContext(ctx, "X-Aws-Secret-Key"); awsSecret != "" {
-		return awsSecret, nil
-	}
-	if v.awsSecretKey != "" {
-		return v.awsSecretKey, nil
-	}
-	return "", errors.New("no secret found " +
-		"neither in request header: X-Aws-Secret-Key " +
-		"nor in environment variable under AWS_SECRET_ACCESS_KEY or AWS_SECRET_KEY")
-}
-
-func (v *awsClient) getAwsSessionToken(ctx context.Context) (string, error) {
-	if awsSessionToken := modulecomponents.GetValueFromContext(ctx, "X-Aws-Session-Token"); awsSessionToken != "" {
-		return awsSessionToken, nil
-	}
-	if v.awsSessionToken != "" {
-		return v.awsSessionToken, nil
-	}
-	return "", nil
+	return nil
 }
 
 func (v *awsClient) isAmazonTitanModel(model string) bool {
