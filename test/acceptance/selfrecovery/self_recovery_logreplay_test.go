@@ -145,10 +145,10 @@ func TestSelfRecoveryViaLogReplay(t *testing.T) {
 		require.Contains(t, strings.ToLower(body), "recovering")
 	})
 
-	mustRun(t, "a new collection on a healthy cluster registers no recovery op", func(t *testing.T) {
-		waitForSelfRecoveryToSettle(t, allNodes, 3*time.Minute)
+	mustRun(t, "a new collection on a healthy cluster starts no recovery", func(t *testing.T) {
 		ensureClass(t, srParagraphClass("ReplayFresh"))
-		assertNoActiveRecovery(t, allNodes, 10*time.Second)
+		waitShardsLoaded(t, "ReplayFresh", 1)
+		require.Empty(t, scheduledRecoveries(ctx, t, compose, "ReplayFresh"))
 	})
 
 	mustRun(t, "wipe node-3 data and restart (rejoins via log replay)", func(t *testing.T) {
@@ -171,5 +171,7 @@ func TestSelfRecoveryViaLogReplay(t *testing.T) {
 	mustRun(t, "recovery completes and the wiped node reports full object counts", func(t *testing.T) {
 		assertNodeRecovered(t, paraClass, wipedNodeName, 1, objCount)
 		assertNodeRecovered(t, mtClass, wipedNodeName, len(tenants), objsPerTenant)
+		// If scheduledRecoveries no longer matched the log line, the check of ReplayFresh above would always pass.
+		require.NotEmpty(t, scheduledRecoveries(ctx, t, compose, paraClass))
 	})
 }

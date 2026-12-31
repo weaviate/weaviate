@@ -75,6 +75,7 @@ func TestSelfRecoveryIntactNodeMissingShardDirs(t *testing.T) {
 	var (
 		multiCounts, singleCounts map[string]int64
 		deletedShard, singleShard string
+		opsAtStart                map[string]map[string]string
 		opsBefore                 map[string]string
 	)
 	dumpVictimOnFailure(t, compose, victimIdx, victim)
@@ -122,7 +123,8 @@ func TestSelfRecoveryIntactNodeMissingShardDirs(t *testing.T) {
 		deletedShard = largestShard(multiCounts)
 		require.Positive(t, multiCounts[deletedShard])
 		singleShard = largestShard(singleCounts)
-		opsBefore = mustSelfRecoveryOpTargets(t, victim)
+		opsAtStart = selfRecoveryOpsByNode(t, allNodes)
+		opsBefore = opsAtStart[victim]
 	})
 
 	mustRun(t, "remove one shard dir of the multi-shard class and restart", func(t *testing.T) {
@@ -186,9 +188,12 @@ func TestSelfRecoveryIntactNodeMissingShardDirs(t *testing.T) {
 		readTenantObjectsFromNode(t, compose, mtClass, "dddddddd-dddd-dddd-dddd", coldCount, victim, coldTenant)
 	})
 
-	mustRun(t, "cluster is healthy with no recovery in flight", func(t *testing.T) {
+	mustRun(t, "cluster is healthy and nothing else recovered", func(t *testing.T) {
 		waitClusterHealthy(t)
-		assertNoActiveRecovery(t, allNodes, 10*time.Second)
+		requireRecoveredOnly(t, opsAtStart, []string{multiClass, singleClass, mtClass}, map[string][]string{victim: {
+			multiClass + "/" + deletedShard, singleClass + "/" + singleShard,
+			mtClass + "/" + hotTenant, mtClass + "/" + coldTenant,
+		}})
 	})
 }
 
@@ -208,7 +213,7 @@ func TestSelfRecoveryIntactNodeSnapshotRestart(t *testing.T) {
 	var (
 		counts    map[string]int64
 		shard     string
-		opsBefore map[string]string
+		opsBefore map[string]map[string]string
 	)
 	dumpVictimOnFailure(t, compose, victimIdx, victim)
 
@@ -231,7 +236,7 @@ func TestSelfRecoveryIntactNodeSnapshotRestart(t *testing.T) {
 		require.Len(t, counts, 1)
 		shard = largestShard(counts)
 		assertShardObjectCounts(t, class, victim, counts)
-		opsBefore = mustSelfRecoveryOpTargets(t, victim)
+		opsBefore = selfRecoveryOpsByNode(t, allNodes)
 	})
 
 	mustRun(t, "snapshot the victim's RAFT state", func(t *testing.T) {
@@ -241,16 +246,15 @@ func TestSelfRecoveryIntactNodeSnapshotRestart(t *testing.T) {
 	mustRun(t, "remove the shard dir and restart", func(t *testing.T) {
 		removeShardDirsAndKill(ctx, t, compose, victimIdx, class, shard)
 		startNode(ctx, t, compose, victimIdx)
-		waitNewSelfRecoveryOp(t, victim, opsBefore)
+		waitNewSelfRecoveryOp(t, victim, opsBefore[victim])
 		waitNoShardRecovering(t, class, victim)
 		waitForSelfRecoveryToSettle(t, allNodes, 5*time.Minute)
 	})
 
-	mustRun(t, "the shard recovered with its full data", func(t *testing.T) {
-		require.Equal(t, []string{class + "/" + shard}, mustNewSelfRecoveryTargets(t, victim, opsBefore))
+	mustRun(t, "only that shard recovered, with its full data", func(t *testing.T) {
 		assertShardObjectCounts(t, class, victim, counts)
 		readObjectsFromNode(t, compose, class, "eeeeeeee-eeee-eeee-eeee", 20, victim)
 		waitClusterHealthy(t)
-		assertNoActiveRecovery(t, allNodes, 10*time.Second)
+		requireRecoveredOnly(t, opsBefore, []string{class}, map[string][]string{victim: {class + "/" + shard}})
 	})
 }

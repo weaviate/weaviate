@@ -13,11 +13,9 @@ package selfrecovery
 
 import (
 	"context"
-	"sort"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/cluster/router/types"
@@ -48,7 +46,8 @@ func TestSelfRecoveryLazyIntactNodeMissingShardDirs(t *testing.T) {
 	allNodes := []string{docker.Weaviate0, docker.Weaviate1, docker.Weaviate2}
 	var (
 		paraShard string
-		opsBefore map[string]string
+		opsBefore map[string]map[string]string
+		recovered []string
 	)
 	dumpVictimOnFailure(t, compose, victimIdx, victim)
 
@@ -88,7 +87,7 @@ func TestSelfRecoveryLazyIntactNodeMissingShardDirs(t *testing.T) {
 		assertShardObjectCount(t, paraClass, victim, paraShard, paraCount)
 		assertShardObjectCount(t, mtClass, victim, bigTenant, bigCount)
 		assertShardObjectCount(t, mtClass, victim, smallTenant, smallCount)
-		opsBefore = mustSelfRecoveryOpTargets(t, victim)
+		opsBefore = selfRecoveryOpsByNode(t, allNodes)
 	})
 
 	mustRun(t, "remove the para shard dir and every tenant dir on node-3, then restart", func(t *testing.T) {
@@ -98,16 +97,15 @@ func TestSelfRecoveryLazyIntactNodeMissingShardDirs(t *testing.T) {
 			shardDirInContainer(mtClass, smallTenant),
 			shardDirInContainer(mtClass, neverTenant))
 		startNode(ctx, t, compose, victimIdx)
-		waitNewSelfRecoveryOp(t, victim, opsBefore)
+		waitNewSelfRecoveryOp(t, victim, opsBefore[victim])
 		waitNoShardRecovering(t, mtClass, victim)
 		waitNoShardRecovering(t, paraClass, victim)
 		waitForSelfRecoveryToSettle(t, allNodes, 5*time.Minute)
 	})
 
 	mustRun(t, "the shards with data were copied; the never-written tenant fell back to empty", func(t *testing.T) {
-		want := []string{paraClass + "/" + paraShard, mtClass + "/" + bigTenant, mtClass + "/" + smallTenant}
-		sort.Strings(want)
-		require.Equal(t, want, mustNewSelfRecoveryTargets(t, victim, opsBefore))
+		recovered = []string{paraClass + "/" + paraShard, mtClass + "/" + bigTenant, mtClass + "/" + smallTenant}
+		require.ElementsMatch(t, recovered, mustNewSelfRecoveryTargets(t, victim, opsBefore[victim]))
 	})
 
 	mustRun(t, "the recovered shards follow the lazy policy", func(t *testing.T) {
@@ -117,12 +115,9 @@ func TestSelfRecoveryLazyIntactNodeMissingShardDirs(t *testing.T) {
 	})
 
 	mustRun(t, "donors answered the probe for the never-written tenant without loading it", func(t *testing.T) {
+		// A probe that loads the shard does so before it answers, and every recovery is over by now.
 		for _, node := range donors {
-			node := node
-			assert.Never(t, func() bool {
-				statuses, err := shardStatusesOnNode(t, mtClass, node)
-				return err == nil && statuses[neverTenant] != nil && statuses[neverTenant].Loaded
-			}, 10*time.Second, 1*time.Second, "donor %s loaded the never-written tenant", node)
+			assertShardLoadedState(t, mtClass, node, map[string]bool{neverTenant: false})
 		}
 	})
 
@@ -138,8 +133,8 @@ func TestSelfRecoveryLazyIntactNodeMissingShardDirs(t *testing.T) {
 		assertShardLoadedState(t, mtClass, victim, map[string]bool{neverTenant: true})
 	})
 
-	mustRun(t, "cluster is healthy with no recovery in flight", func(t *testing.T) {
+	mustRun(t, "cluster is healthy and nothing else recovered", func(t *testing.T) {
 		waitClusterHealthy(t)
-		assertNoActiveRecovery(t, allNodes, 10*time.Second)
+		requireRecoveredOnly(t, opsBefore, []string{paraClass, mtClass}, map[string][]string{victim: recovered})
 	})
 }
