@@ -58,7 +58,10 @@ func ExtractHybridSearch(source map[string]interface{}, explainScore bool) (*sea
 
 		if namedSearches["nearVector"] != nil {
 			nearVector := namedSearches["nearVector"].(map[string]interface{})
-			arguments, _, _ := ExtractNearVector(nearVector, targetVectors)
+			arguments, _, err := ExtractNearVector(nearVector, targetVectors)
+			if err != nil {
+				return nil, nil, err
+			}
 			// targetvectors need to be set in the hybrid search to be handled correctly, return an error if not set
 			if targetVectors == nil && arguments.TargetVectors != nil {
 				return nil, nil, fmt.Errorf("targetVectors need to be set in the hybrid search to be handled correctly")
@@ -95,7 +98,10 @@ func ExtractHybridSearch(source map[string]interface{}, explainScore bool) (*sea
 
 		case subsearch["nearVector"] != nil:
 			nearVector := subsearch["nearVector"].(map[string]interface{})
-			arguments, _, _ := ExtractNearVector(nearVector, targetVectors)
+			arguments, _, err := ExtractNearVector(nearVector, targetVectors)
+			if err != nil {
+				return nil, nil, err
+			}
 
 			weightedSearchResults = append(weightedSearchResults, searchparams.WeightedSearchResult{
 				SearchParams: arguments,

@@ -33,6 +33,10 @@ func ExtractNearVector(source map[string]interface{}, targetVectorsFromOtherLeve
 	certainty, certaintyOK := source["certainty"]
 	if certaintyOK {
 		args.Certainty = certainty.(float64)
+		if args.Certainty < 0 || args.Certainty > 1 {
+			return searchparams.NearVector{}, nil,
+				fmt.Errorf("certainty must be between 0 and 1, but got '%f'", args.Certainty)
+		}
 	}
 
 	distance, distanceOK := source["distance"]
