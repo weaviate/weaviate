@@ -268,7 +268,7 @@ type propertyDescriptor struct {
 }
 
 func propertyChanged(desc propertyDescriptor, v1, v2 any) bool {
-	// nolint:exhaustive
+	//nolint:exhaustive
 	switch desc.DataType {
 	case schema.DataTypeBlobHash:
 		s2, ok := v2.(string)
