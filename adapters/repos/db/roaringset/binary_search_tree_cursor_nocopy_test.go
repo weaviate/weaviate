@@ -317,7 +317,9 @@ func TestCursorNoCopyAllocatesPerWalkNotPerNode(t *testing.T) {
 	// holds for a walk that yields nothing.
 	walkAllocs := func(n int) float64 {
 		bst := treeWith(t, keyNames(n))
-		return testing.AllocsPerRun(3, func() {
+		// AllocsPerRun counts every allocation in the process and rounds the average
+		// down, so 100 runs absorb the few that come from elsewhere.
+		return testing.AllocsPerRun(100, func() {
 			cursor := NewBinarySearchTreeCursorNoCopy(bst)
 			seen := 0
 			for k, _, err := cursor.First(); k != nil; k, _, err = cursor.Next() {

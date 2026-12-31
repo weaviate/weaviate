@@ -1111,20 +1111,35 @@ func TestRolesUserExistence(t *testing.T) {
 	})
 	defer helper.DeleteRole(t, adminKey, roleName)
 
-	t.Run("Cannot assign or revoke to/from OIDC user (not enabled)", func(t *testing.T) {
+	t.Run("Cannot assign to OIDC user (not enabled)", func(t *testing.T) {
 		resp, err := helper.Client(t).Authz.AssignRoleToUser(
 			authz.NewAssignRoleToUserParams().WithID("random-user").WithBody(authz.AssignRoleToUserBody{Roles: []string{roleName}, UserType: models.UserTypeInputOidc}),
 			helper.CreateAuth(adminKey),
 		)
 		require.Nil(t, resp)
 		require.Error(t, err)
+	})
 
-		resp2, err := helper.Client(t).Authz.RevokeRoleFromUser(
-			authz.NewRevokeRoleFromUserParams().WithID("random-user").WithBody(authz.RevokeRoleFromUserBody{Roles: []string{roleName}, UserType: models.UserTypeInputOidc}),
+	t.Run("Revoke from OIDC user (not enabled)", func(t *testing.T) {
+		userTypesWithRole := func() []models.UserTypeOutput {
+			var userTypes []models.UserTypeOutput
+			for _, user := range helper.GetUserForRolesBoth(t, roleName, adminKey) {
+				require.Equal(t, "custom-user", user.UserID)
+				userTypes = append(userTypes, *user.UserType)
+			}
+			return userTypes
+		}
+
+		// Without a userType the role is stored for the db and the oidc user, even with OIDC off.
+		_, err := helper.Client(t).Authz.AssignRoleToUser(
+			authz.NewAssignRoleToUserParams().WithID("custom-user").WithBody(authz.AssignRoleToUserBody{Roles: []string{roleName}}),
 			helper.CreateAuth(adminKey),
 		)
-		require.Nil(t, resp2)
-		require.Error(t, err)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []models.UserTypeOutput{models.UserTypeOutputOidc, models.UserTypeOutputDbEnvUser}, userTypesWithRole())
+
+		helper.RevokeRoleFromUserOIDC(t, adminKey, roleName, "custom-user")
+		require.Equal(t, []models.UserTypeOutput{models.UserTypeOutputDbEnvUser}, userTypesWithRole())
 	})
 
 	t.Run("Cannot assign or revoke to/from non-existent db user", func(t *testing.T) {

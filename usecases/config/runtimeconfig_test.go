@@ -220,7 +220,7 @@ func TestDisableGraphQLRuntimeOverride(t *testing.T) {
 
 // The env var sets the default, the overrides file changes it through the
 // registered config, and removing the key restores the env value.
-func TestDisableEndpointsWithoutClassConfig(t *testing.T) {
+func TestDisableDeprecatedRequestsConfig(t *testing.T) {
 	log := logrus.New()
 	log.SetOutput(io.Discard)
 
@@ -240,6 +240,14 @@ func TestDisableEndpointsWithoutClassConfig(t *testing.T) {
 		{
 			env: "DISABLE_MULTI_TARGET_REFERENCES_WITHOUT_CLASS", key: "disable_multi_target_references_without_class",
 			value: func(c Config) *runtime.DynamicValue[bool] { return c.DisableMultiTargetReferencesWithoutClass },
+		},
+		{
+			env: "DISABLE_ROLE_LOOKUPS_WITHOUT_USER_TYPE", key: "disable_role_lookups_without_user_type",
+			value: func(c Config) *runtime.DynamicValue[bool] { return c.DisableRoleLookupsWithoutUserType },
+		},
+		{
+			env: "DISABLE_ROLE_ASSIGNMENTS_WITHOUT_USER_TYPE", key: "disable_role_assignments_without_user_type",
+			value: func(c Config) *runtime.DynamicValue[bool] { return c.DisableRoleAssignmentsWithoutUserType },
 		},
 	}
 	for _, f := range flags {
