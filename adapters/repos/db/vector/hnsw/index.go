@@ -217,6 +217,9 @@ type hnsw struct {
 	allocChecker              memwatch.AllocChecker
 	tombstoneMemCheckInterval time.Duration
 	tombstoneCleanupRunning   atomic.Bool
+	// set while a tombstone cleanup cycle runs; collects the nodes that lost
+	// a layer 0 in-link so the cycle can repair them
+	cleanupInLinkCandidates atomic.Pointer[inLinkCandidates]
 
 	visitedListPoolMaxSize int
 
