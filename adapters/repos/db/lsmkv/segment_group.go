@@ -67,6 +67,7 @@ type SegmentGroup struct {
 	strategy string
 
 	compactionCallbackCtrl cyclemanager.CycleCallbackCtrl
+	maintenanceStopped     atomic.Bool // see stopMaintenance
 
 	logger logrus.FieldLogger
 

@@ -84,6 +84,9 @@ func (sg *SegmentGroup) PrependSegmentsFromBucket(ctx context.Context, srcDir st
 	if err != nil {
 		return fmt.Errorf("prepend segments: discover source segments: %w", err)
 	}
+	if err := refuseInterruptedCompaction(srcDir); err != nil {
+		return fmt.Errorf("prepend segments: %w", err)
+	}
 	if len(srcDBFiles) == 0 {
 		return nil // no-op
 	}
@@ -101,6 +104,12 @@ func (sg *SegmentGroup) PrependSegmentsFromBucket(ctx context.Context, srcDir st
 		// stays paused, which is degraded but not data-losing.
 		_ = sg.resumeCompaction(ctx)
 	}()
+
+	// the shift below only sees .db files, so the merged segment would end up
+	// older than the prepended ones on the next load
+	if err := refuseInterruptedCompaction(sg.dir); err != nil {
+		return fmt.Errorf("prepend segments: %w", err)
+	}
 
 	// Step 3: Compute timestamp shift and copy files with crash-safe staging.
 	tgtDBFiles, err := discoverDBFiles(sg.dir)
@@ -175,6 +184,19 @@ func discoverDBFiles(dir string) ([]string, error) {
 	}
 	slices.Sort(dbFiles)
 	return dbFiles, nil
+}
+
+// refuseInterruptedCompaction fails if dir holds a compaction's merged segment
+// that only a load can resolve: its .db files alone miss the left segment.
+func refuseInterruptedCompaction(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("read dir %s: %w", dir, err)
+	}
+	for name := range InterruptedCompactions(entries) {
+		return fmt.Errorf("%s holds the only copy of a segment in the interrupted compaction %q, which only a load of that bucket resolves", dir, name)
+	}
+	return nil
 }
 
 // copySegmentFiles copies all segment files (the .db and its auxiliary files

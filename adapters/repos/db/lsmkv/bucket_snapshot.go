@@ -183,9 +183,9 @@ func (b *Bucket) CreateSnapshot(ctx context.Context, snapshotsRoot, name string)
 // the new empty memtable). When includeWAL is true, .wal files are copied.
 // This is necessary when snapshotting an unloaded bucket from disk, where the
 // WAL may contain data that was not flushed to a segment (e.g. small tenants
-// whose memtable was persisted as a WAL on shutdown). For the same reason an
-// unloaded bucket's interrupted compaction is hard-linked: the snapshot's load
-// adopts it, as the bucket's own next load would.
+// whose memtable was persisted as a WAL on shutdown). An interrupted
+// compaction holding a segment's only copy is always hard-linked: the
+// snapshot's load adopts it, as the bucket's own next load would.
 //
 // Other temporary (.tmp) files and files marked for deletion, which a load only
 // deletes, are always skipped, and so is the edit-ops sidecar
@@ -220,7 +220,7 @@ func snapshotBucketFiles(srcDir, dstDir string, includeWAL bool) error {
 		}
 
 		ext := filepath.Ext(entry.Name())
-		if ext == DeleteMarkerSuffix || (ext == ".tmp" && (!includeWAL || !held[entry.Name()])) {
+		if ext == DeleteMarkerSuffix || (ext == ".tmp" && !held[entry.Name()]) {
 			continue
 		}
 		if ext == ".wal" && !includeWAL {

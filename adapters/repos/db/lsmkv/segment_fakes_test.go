@@ -118,6 +118,8 @@ type fakeSegment struct {
 	isStrippedExtensions bool
 	strippedLeftSegID    string
 	strippedRightSegID   string
+	markForDeletionErr   error
+	isClosed             bool
 }
 
 func (f *fakeSegment) getPath() string {
@@ -169,7 +171,8 @@ func (f *fakeSegment) payloadSize() int {
 }
 
 func (f *fakeSegment) close() error {
-	panic("not implemented")
+	f.isClosed = true
+	return nil
 }
 
 func (f *fakeSegment) dropMarked() error {
@@ -246,6 +249,9 @@ func (f *fakeSegment) isLoaded() bool {
 }
 
 func (f *fakeSegment) markForDeletion() error {
+	if f.markForDeletionErr != nil {
+		return f.markForDeletionErr
+	}
 	f.isMarkedForDeletion = true
 	return nil
 }

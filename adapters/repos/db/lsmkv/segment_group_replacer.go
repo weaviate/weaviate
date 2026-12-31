@@ -12,6 +12,7 @@
 package lsmkv
 
 import (
+	stderrors "errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -48,7 +49,7 @@ const replaceSegmentWarnThreshold = 300 * time.Millisecond
 //
 // onCommitted is called once the switch starts marking old files, after which
 // the new segment file is the only copy of the data and must not be discarded.
-func (sr *segmentReplacer) switchOnDisk(onCommitted func()) (Segment, Segment, error) {
+func (sr *segmentReplacer) switchOnDisk(onCommitted func()) (_, _ Segment, err error) {
 	var leftSegment, rightSegment Segment
 	var leftSegID, rightSegID string
 
@@ -62,6 +63,13 @@ func (sr *segmentReplacer) switchOnDisk(onCommitted func()) (Segment, Segment, e
 	// after the reads so a panic there still discards the new file, above both
 	// arms so neither can start marking without it
 	onCommitted()
+
+	defer func() {
+		if err != nil {
+			err = stderrors.Join(err, sr.newSeg.close())
+			sr.sg.stopMaintenance(err)
+		}
+	}()
 
 	if sr.replaceSingleSegment {
 		// In-place cleanup switch: the rewritten segment has the same canonical
@@ -109,6 +117,16 @@ func (sr *segmentReplacer) switchOnDisk(onCommitted func()) (Segment, Segment, e
 	}
 
 	return leftSegment, rightSegment, nil
+}
+
+// stopMaintenance stops compaction and cleanup after a switch failed midway:
+// sg.segments no longer matches the disk, and a compaction's .tmp may be the
+// only copy of a source segment. The next load resolves what the switch left.
+func (sg *SegmentGroup) stopMaintenance(err error) {
+	if sg.maintenanceStopped.CompareAndSwap(false, true) {
+		sg.logger.WithField("action", "lsm_compaction").WithField("path", sg.dir).
+			Errorf("segment switch failed midway, compaction and cleanup stop until the bucket is reloaded: %v", err)
+	}
 }
 
 func (sr *segmentReplacer) switchInMemory() error {

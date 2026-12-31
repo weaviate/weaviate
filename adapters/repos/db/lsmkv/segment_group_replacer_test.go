@@ -12,6 +12,7 @@
 package lsmkv
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -112,5 +113,18 @@ func TestSegmentReplacer_OnDisk(t *testing.T) {
 		assert.True(t, segBB.isStrippedExtensions)
 		assert.Equal(t, "", segBB.strippedLeftSegID)
 		assert.Equal(t, "0002", segBB.strippedRightSegID)
+	})
+
+	t.Run("failed switch stops maintenance and closes the new segment", func(t *testing.T) {
+		diskSegments, _, segB, segC, _ := createDiskOf4()
+		segC.markForDeletionErr = errors.New("rename failed")
+		segBC := newFakeReplaceSegment(nil)
+
+		_, _, err := newSegmentReplacer(diskSegments, 1, 2, segBC).switchOnDisk(func() {})
+		require.ErrorIs(t, err, segC.markForDeletionErr)
+
+		assert.True(t, segB.isMarkedForDeletion, "the left segment is marked before the right fails")
+		assert.True(t, segBC.isClosed)
+		assert.True(t, diskSegments.maintenanceStopped.Load())
 	})
 }
