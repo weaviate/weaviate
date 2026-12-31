@@ -338,6 +338,13 @@ func FromEnv(config *Config) error {
 		return err
 	}
 
+	if err := parser.ParseDynamicDurationWithValidation("OBJECT_COUNT_SYNC_INTERVAL",
+		DefaultObjectCountSyncInterval,
+		parser.ValidateDurationGreaterThan0,
+		func(val *configRuntime.DynamicValue[time.Duration]) { config.ObjectCountSyncInterval = val }); err != nil {
+		return err
+	}
+
 	cptParser := newCollectionPropsTenantsParser()
 
 	// variable expects string in format:

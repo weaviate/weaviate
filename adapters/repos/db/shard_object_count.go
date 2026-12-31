@@ -145,6 +145,11 @@ func readObjectCount(indexPath, shardName string) (count int64, ok bool, err err
 	if err != nil {
 		return 0, false, fmt.Errorf("read object count: %w", err)
 	}
+	return parseObjectCount(indexPath, shardName, buf)
+}
+
+// parseObjectCount is readObjectCount of the count file's content buf.
+func parseObjectCount(indexPath, shardName string, buf []byte) (count int64, ok bool, err error) {
 	if len(buf) != objectCountSize || buf[0] != objectCountVersion ||
 		binary.LittleEndian.Uint32(buf[17:]) != crc32.ChecksumIEEE(buf[:17]) {
 		return 0, false, nil
@@ -260,6 +265,14 @@ func (i *Index) backfillObjectCount(ctx context.Context, name string, waitUntil 
 		// the open recovered its WAL, so a cached disk count is stale
 		lazy.unloadedCount = &count
 		lazy.coldCount.Store(count)
+	}
+	// a count its teardown could not save would have every pass open it again
+	_, saved, err := readObjectCount(i.path(), name)
+	if err != nil {
+		return 0, false, fmt.Errorf("read the saved object count of shard %q: %w", name, err)
+	}
+	if !saved {
+		return 0, false, fmt.Errorf("the object count of shard %q was not saved", name)
 	}
 	return count, true, nil
 }

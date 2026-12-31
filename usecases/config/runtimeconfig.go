@@ -110,6 +110,8 @@ type WeaviateRuntimeConfig struct {
 	ObjectsTTLPauseDuration       *runtime.DynamicValue[time.Duration] `json:"objects_ttl_pause_duration" yaml:"objects_ttl_pause_duration"`
 	ObjectsTTLConcurrencyFactor   *runtime.DynamicValue[float64]       `json:"objects_ttl_concurrency_factor" yaml:"objects_ttl_concurrency_factor"`
 
+	ObjectCountSyncInterval *runtime.DynamicValue[time.Duration] `json:"object_count_sync_interval" yaml:"object_count_sync_interval"`
+
 	// Backup settings
 	BackupMaxIndividualFiles       *runtime.DynamicValue[int]           `json:"backup_max_individual_files" yaml:"backup_max_individual_files"`
 	BackupDedupeConvergenceTimeout *runtime.DynamicValue[time.Duration] `json:"backup_dedupe_convergence_timeout" yaml:"backup_dedupe_convergence_timeout"`
@@ -512,6 +514,7 @@ func BuildRegisteredRuntimeConfig(cfg *Config) *WeaviateRuntimeConfig {
 	registered.ObjectsTTLPauseEveryNoBatches = cfg.ObjectsTTLPauseEveryNoBatches
 	registered.ObjectsTTLPauseDuration = cfg.ObjectsTTLPauseDuration
 	registered.ObjectsTTLConcurrencyFactor = cfg.ObjectsTTLConcurrencyFactor
+	registered.ObjectCountSyncInterval = cfg.ObjectCountSyncInterval
 	registered.ExportEnabled = cfg.Export.Enabled
 	registered.ExportDefaultBucket = cfg.Export.DefaultBucket
 	registered.ExportDefaultPath = cfg.Export.DefaultPath

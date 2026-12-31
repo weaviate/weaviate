@@ -503,6 +503,7 @@ func TestMappingsRefreshInterval(t *testing.T) {
 		// CheckMappingAndReserve is asked for this many mappings
 		admittedBeforeRead int64
 		admittedAfterRead  int64
+		checkedAfterRead   int64 // without a reservation
 		refusedAfterRead   int64
 		readFailedAgo      time.Duration // a read failed this long ago, if set
 		expected           time.Duration
@@ -514,6 +515,7 @@ func TestMappingsRefreshInterval(t *testing.T) {
 		{name: "expired reservations do not count", used: 400, expired: 100, max: 1000, expected: mappingsRefreshFarFromLimit},
 		{name: "mappings admitted since the last read", used: 100, max: 1000, admittedAfterRead: 3, expected: nearLimit},
 		{name: "mappings admitted before the last read", used: 100, max: math.MaxInt64, admittedBeforeRead: 3, expected: mappingsRefreshFarFromLimit},
+		{name: "mappings checked without a reservation since the last read", used: 100, max: 1000, checkedAfterRead: 3, expected: mappingsRefreshFarFromLimit},
 		{name: "refused mappings since the last read", used: 100, max: 1000, refusedAfterRead: 2000, expected: mappingsRefreshFarFromLimit},
 		{name: "no limit", used: 0, max: math.MaxInt64, expected: mappingsRefreshFarFromLimit},
 		{name: "the last read failed", used: 100, max: 1000, readFailedAgo: 30 * time.Second, expected: nearLimit},
@@ -543,6 +545,9 @@ func TestMappingsRefreshInterval(t *testing.T) {
 			}
 			if tt.admittedAfterRead > 0 {
 				require.NoError(t, m.CheckMappingAndReserve(tt.admittedAfterRead, 60))
+			}
+			if tt.checkedAfterRead > 0 {
+				require.NoError(t, m.CheckMappingAndReserve(tt.checkedAfterRead, 0))
 			}
 			if tt.refusedAfterRead > 0 {
 				require.ErrorIs(t, m.CheckMappingAndReserve(tt.refusedAfterRead, 60), enterrors.ErrNotEnoughMappings)
