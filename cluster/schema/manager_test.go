@@ -1186,10 +1186,11 @@ func TestSchemaManager_PreApplyFilter_VectorConfigRemovalGate(t *testing.T) {
 			reject:  fmt.Errorf("should not be reached"),
 		},
 		{
-			name:       "unreadable update is left for the apply to reject",
+			name:       "unreadable update is refused without asking the gate",
 			class:      "C",
 			subCommand: []byte("not json"),
-			reject:     fmt.Errorf("should not be reached"),
+			reject:     ErrBadRequest,
+			wantErr:    true,
 		},
 		{
 			name:  "a stale masked write does not own the dropped entry it lacks",
@@ -1584,9 +1585,12 @@ func TestSchemaManager_PreApplyFilterRestoreClassCollision(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			sm := newManager(t)
-			err := sm.PreApplyFilter(&cmd.ApplyRequest{
-				Type:  cmd.ApplyRequest_TYPE_RESTORE_CLASS,
-				Class: tc.class,
+			sub, err := json.Marshal(cmd.AddClassRequest{Class: &models.Class{Class: tc.class}})
+			require.NoError(t, err)
+			err = sm.PreApplyFilter(&cmd.ApplyRequest{
+				Type:       cmd.ApplyRequest_TYPE_RESTORE_CLASS,
+				Class:      tc.class,
+				SubCommand: sub,
 			})
 			if tc.wantErr == "" {
 				assert.NoError(t, err)
