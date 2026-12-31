@@ -893,6 +893,13 @@ function get_other_packages() {
   printf '%s\n' "${other_fast_packages[@]}"
 }
 
+# shared_server_model2vec_image prints the model image that the shared
+# docker-compose server has already pulled. The test containers default to a
+# larger one.
+function shared_server_model2vec_image() {
+  docker compose -f docker-compose-test.yml config --images text2vec-model2vec
+}
+
 # run_acceptance_only_fast_group runs a specific group of fast acceptance tests.
 # Parameters:
 #   $1: GROUP - group number to run (1-4)
@@ -901,6 +908,12 @@ function get_other_packages() {
 function run_acceptance_only_fast_group() {
   build_weaviate_test_image
   local GROUP="$1"
+  # Group 3 keeps the default image, because graphql_resolvers expects the result order of its model.
+  # The variable is local, because the named_vectors tests need the vector length of that model.
+  if [[ "$GROUP" != 3 ]]; then
+    local -x TEST_TEXT2VEC_MODEL2VEC_IMAGE
+    TEST_TEXT2VEC_MODEL2VEC_IMAGE=$(shared_server_model2vec_image)
+  fi
 
   local -a AOF_GROUP1=()
   local -a AOF_GROUP2=()
@@ -1224,6 +1237,8 @@ function run_go_client_group() {
 function run_acceptance_go_client_only_fast_group() {
   build_weaviate_test_image
   local GROUP="$1"
+  local -x TEST_TEXT2VEC_MODEL2VEC_IMAGE
+  TEST_TEXT2VEC_MODEL2VEC_IMAGE=$(shared_server_model2vec_image)
 
   case "$GROUP" in
     1)
