@@ -13,7 +13,9 @@ package db
 
 import (
 	"encoding/binary"
+	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/pkg/errors"
 )
@@ -48,34 +50,24 @@ type shardVersioner struct {
 func newShardVersioner(baseDir string, dataPresent bool) (*shardVersioner, error) {
 	sv := &shardVersioner{}
 
-	return sv, sv.init(baseDir, dataPresent)
+	return sv, sv.init(baseDir, dataPresent, (*os.File).Sync)
 }
 
-func (sv *shardVersioner) init(fileName string, dataPresent bool) (rerr error) {
+func (sv *shardVersioner) init(fileName string, dataPresent bool, sync func(*os.File) error) error {
 	sv.path = fileName
 
-	f, err := os.OpenFile(fileName, os.O_RDWR|os.O_CREATE, 0o666)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := f.Close(); err != nil && rerr == nil {
-			rerr = errors.Wrap(err, "close version file")
-		}
-	}()
-
-	stat, err := f.Stat()
-	if err != nil {
+	stored, err := os.ReadFile(fileName)
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 
-	var version uint16 = 1
-	if stat.Size() > 0 {
+	var version uint16
+	if len(stored) > 0 {
 		// the file has existed before, we need to initialize with its content
-		err := binary.Read(f, binary.LittleEndian, &version)
-		if err != nil {
-			return errors.Wrap(err, "read initial version from file")
+		if len(stored) < 2 {
+			return errors.Wrap(io.ErrUnexpectedEOF, "read initial version from file")
 		}
+		version = binary.LittleEndian.Uint16(stored)
 	} else {
 		// if the version file does not yet exist, there are two scenarios:
 		// 1) We are just creating this class, which means its version is
@@ -88,9 +80,11 @@ func (sv *shardVersioner) init(fileName string, dataPresent bool) (rerr error) {
 			version = 1
 		}
 
-		err := binary.Write(f, binary.LittleEndian, &version)
+		// atomic: an empty version next to a synced doc ID counter reads as v1
+		err := writeFileAtomicWithSync(filepath.Dir(fileName), filepath.Base(fileName),
+			binary.LittleEndian.AppendUint16(nil, version), sync)
 		if err != nil {
-			return errors.Wrap(err, "write version back to file")
+			return errors.Wrap(err, "write version file")
 		}
 	}
 

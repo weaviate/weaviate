@@ -17,15 +17,31 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/pkg/errors"
+
+	"github.com/weaviate/weaviate/entities/diskio"
 )
 
+// Counter hands out doc IDs. It syncs a reservation of IDs before handing any
+// out, so a crash may skip IDs but never reuses one.
 type Counter struct {
-	count uint64
+	count atomic.Uint64 // lock-free: filters read it while a reservation syncs
 	sync.Mutex
-	f *os.File
+	f         *os.File
+	reserved  uint64
+	step      uint64
+	syncFile  func() error
+	syncDir   func() error
+	dirSynced bool
+	closed    bool
 }
+
+const (
+	minReservation = 64
+	maxReservation = 1 << 16
+)
 
 func New(shardPath string) (cr *Counter, rerr error) {
 	fileName := fmt.Sprintf("%s/indexcount", shardPath)
@@ -58,18 +74,22 @@ func New(shardPath string) (cr *Counter, rerr error) {
 
 	}
 
-	return &Counter{
-		count: initialCount,
-		f:     f,
-	}, nil
+	c := &Counter{
+		f:        f,
+		reserved: initialCount,
+		step:     minReservation,
+		syncFile: f.Sync,
+		syncDir:  func() error { return diskio.Fsync(shardPath) },
+	}
+	c.count.Store(initialCount)
+	return c, nil
 }
 
 // Read returns the persisted counter value for the shard at shardPath
 // without opening/creating the counter for use. It returns 0 when the counter
 // file is missing or empty.
 //
-// Because the counter is incremented and persisted on every write (see
-// GetAndInc), a zero value reliably means the shard has never held any objects —
+// Because GetAndInc syncs a reservation before handing out an ID, a zero value reliably means the shard has never held any objects —
 // including data still sitting in an unflushed/reused WAL, which segment metadata
 // would not yet reflect. This makes it a safe, cheap probe for deciding whether a
 // not-yet-loaded shard is empty.
@@ -99,42 +119,71 @@ func Read(shardPath string) (uint64, error) {
 }
 
 func (c *Counter) Get() uint64 {
-	c.Lock()
-	defer c.Unlock()
-	return c.count
+	return c.count.Load()
 }
 
 func (c *Counter) GetAndInc() (uint64, error) {
 	c.Lock()
 	defer c.Unlock()
-	before := c.count
-	c.count++
-	c.f.Seek(0, 0)
-	err := binary.Write(c.f, binary.LittleEndian, &c.count)
-	if err != nil {
-		return 0, errors.Wrap(err, "increase counter on disk")
+	if c.closed {
+		return 0, fmt.Errorf("get doc id: %w", os.ErrClosed)
 	}
-	c.f.Seek(0, 0)
+	before := c.count.Load()
+	if before >= c.reserved {
+		if err := c.reserve(before); err != nil {
+			return 0, err
+		}
+	}
+	c.count.Store(before + 1)
 	return before, nil
+}
+
+func (c *Counter) reserve(count uint64) error {
+	reserved := count + c.step
+	if err := c.store(reserved); err != nil {
+		return errors.Wrap(err, "reserve doc ids")
+	}
+	if err := c.syncFile(); err != nil {
+		return errors.Wrap(err, "sync reserved doc ids")
+	}
+	if !c.dirSynced {
+		if err := c.syncDir(); err != nil {
+			return errors.Wrap(err, "sync counter dir")
+		}
+		c.dirSynced = true
+	}
+	c.reserved = reserved
+	c.step = min(2*c.step, maxReservation)
+	return nil
+}
+
+func (c *Counter) store(count uint64) error {
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], count)
+	_, err := c.f.WriteAt(buf[:], 0)
+	return err
 }
 
 // PreviewNext can be used to check if there is data present in the index, if
 // it returns 0, you can be certain that no data exists
 func (c *Counter) PreviewNext() uint64 {
-	c.Lock()
-	defer c.Unlock()
-
-	return c.count
+	return c.count.Load()
 }
 
-// Close releases the counter file. Drop still removes the file afterwards.
+// Close stores the exact count and releases the counter file. Drop still
+// removes the file afterwards.
 func (c *Counter) Close() error {
 	c.Lock()
 	defer c.Unlock()
+	var storeErr error
+	if !c.closed {
+		storeErr = errors.Wrap(c.store(c.count.Load()), "store count")
+	}
+	c.closed = true
 	if err := c.f.Close(); err != nil {
 		return errors.Wrap(err, "close counter file")
 	}
-	return nil
+	return storeErr
 }
 
 func (c *Counter) Drop() error {
@@ -143,6 +192,7 @@ func (c *Counter) Drop() error {
 	if c.f == nil {
 		return nil
 	}
+	c.closed = true
 	filename := c.FileName()
 	c.f.Close()
 	if err := os.Remove(filename); err != nil {

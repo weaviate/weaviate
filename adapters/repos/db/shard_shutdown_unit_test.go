@@ -14,6 +14,7 @@ package db
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -22,13 +23,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-openapi/strfmt"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/vector/hnsw/compact"
+	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
 	schemaConfig "github.com/weaviate/weaviate/entities/schema/config"
@@ -256,6 +260,71 @@ func TestShardReleasesCounterAndVersionFiles(t *testing.T) {
 			require.Error(t, err)
 			require.Zero(t, openDescriptorCount(t, counterPath), "a failed load closes the counter file")
 			require.Zero(t, openDescriptorCount(t, versionPath), "a failed load closes the version file")
+		})
+	}
+}
+
+// TestShardDocIDCounterNeverBehindDisk pins that a shard never hands out a doc
+// ID an object on disk holds, whatever counter an older binary left behind.
+func TestShardDocIDCounterNeverBehindDisk(t *testing.T) {
+	const onDisk = 5 // doc IDs 0..4
+	count := func(n uint64) func(string) error {
+		return func(p string) error { return os.WriteFile(p, binary.LittleEndian.AppendUint64(nil, n), 0o644) }
+	}
+	tests := []struct {
+		name       string
+		deleteLast bool
+		counter    func(path string) error
+		minNext    uint64
+	}{
+		{name: "behind", counter: count(2), minNext: onDisk},
+		{name: "zero", counter: count(0), minNext: onDisk},
+		{name: "empty", counter: func(p string) error { return os.WriteFile(p, nil, 0o644) }, minNext: onDisk},
+		{name: "missing", counter: os.Remove, minNext: onDisk},
+		{name: "behind a deleted object", deleteLast: true, counter: count(onDisk - 1), minNext: onDisk},
+		{name: "ahead", counter: count(1000), minNext: 1000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			className := "StaleDocIDCounter"
+			shard, index := testShard(t, ctx, className)
+			s := shard.(*Shard)
+			var ids []strfmt.UUID
+			put := func() {
+				obj := testObject(className)
+				require.NoError(t, s.PutObject(ctx, obj))
+				ids = append(ids, obj.ID())
+			}
+			for range onDisk {
+				put()
+			}
+			if tt.deleteLast {
+				require.NoError(t, s.DeleteObject(ctx, ids[onDisk-1], time.Now()))
+				ids = ids[:onDisk-1]
+			}
+			require.NoError(t, s.Shutdown(ctx))
+			require.NoError(t, tt.counter(path.Join(s.path(), "indexcount")))
+
+			var err error
+			s, err = NewShard(ctx, nil, s.Name(), index, &models.Class{Class: className},
+				index.centralJobQueue, index.scheduler,
+				index.shardReindexer, false, index.bitmapBufPool, monitoring.ShardRegistrationEager)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, s.Shutdown(ctx)) }()
+			assert.GreaterOrEqual(t, s.Counter().Get(), tt.minNext)
+
+			for range onDisk {
+				put()
+			}
+			holders := map[uint64]strfmt.UUID{}
+			for _, id := range ids {
+				obj, err := s.ObjectByID(ctx, id, nil, additional.Properties{})
+				require.NoError(t, err)
+				require.NotNil(t, obj)
+				require.NotContains(t, holders, obj.DocID, "doc ID %d held by %s and %s", obj.DocID, holders[obj.DocID], id)
+				holders[obj.DocID] = id
+			}
 		})
 	}
 }

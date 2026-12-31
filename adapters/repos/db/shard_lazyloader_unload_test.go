@@ -13,8 +13,11 @@ package db
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,6 +33,7 @@ import (
 	"github.com/weaviate/weaviate/adapters/repos/db/helpers"
 	"github.com/weaviate/weaviate/adapters/repos/db/lsmkv"
 	replicationTypes "github.com/weaviate/weaviate/cluster/replication/types"
+	"github.com/weaviate/weaviate/entities/additional"
 	enterrors "github.com/weaviate/weaviate/entities/errors"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
@@ -421,6 +425,35 @@ func TestLazyLoadShard_ReloadAfterUnloadIsObservedOnce(t *testing.T) {
 		require.Equal(t, want, observed(), "each reload is observed once, a pin of a loaded shard never")
 		require.Zero(t, f.lazy.unloadedAt.Load())
 		require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	}
+}
+
+// TestLazyLoadShard_ZeroCounterBehindDisk pins a tenant whose counter an older
+// binary left at zero: the on-demand reload must not hand out the doc IDs its
+// objects hold.
+func TestLazyLoadShard_ZeroCounterBehindDisk(t *testing.T) {
+	f := newUnloadFixture(t)
+	var ids []strfmt.UUID
+	for range 3 {
+		ids = append(ids, f.put(t))
+	}
+	require.True(t, f.lazy.TryUnload(testCtx(), UnloadRequest{}))
+	counterPath := filepath.Join(shardPath(f.index.path(), f.name), "indexcount")
+	require.NoError(t, os.WriteFile(counterPath, binary.LittleEndian.AppendUint64(nil, 0), 0o644))
+
+	for range 3 {
+		ids = append(ids, f.put(t))
+	}
+	shard, release, err := f.index.GetShard(testCtx(), f.name)
+	require.NoError(t, err)
+	defer release()
+	holders := map[uint64]strfmt.UUID{}
+	for _, id := range ids {
+		obj, err := shard.ObjectByID(testCtx(), id, nil, additional.Properties{})
+		require.NoError(t, err)
+		require.NotNil(t, obj)
+		require.NotContains(t, holders, obj.DocID, "doc ID %d held by %s and %s", obj.DocID, holders[obj.DocID], id)
+		holders[obj.DocID] = id
 	}
 }
 
