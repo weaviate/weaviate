@@ -519,13 +519,14 @@ func gettingObjectsWithNearFields(t *testing.T) {
 	})
 
 	t.Run("nearText: with limited search - limit provided (with distance)", func(t *testing.T) {
+		// Every note is within 1.8 of "abcd", so only the limit decides the count.
 		query := `
 				{
 					Get {
 						RansomNote(
 							limit: 5
 							nearText: {
-								distance: 0.9
+								distance: 1.8
 								concepts: ["abcd"]
 							}
 						) {

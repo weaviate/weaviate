@@ -368,7 +368,7 @@ func TestBinarySearchTreeCountStats(t *testing.T) {
 			require.ElementsMatch(t, upserts, stats.upsertKeys)
 			require.ElementsMatch(t, tombstones, stats.tombstonedKeys)
 
-			allocs := testing.AllocsPerRun(10, func() { countStatsSink = tree.countStats() })
+			allocs := testing.AllocsPerRun(100, func() { countStatsSink = tree.countStats() })
 			require.Equal(t, tt.wantAllocs, allocs)
 		})
 	}
