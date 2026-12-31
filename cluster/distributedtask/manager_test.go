@@ -2659,7 +2659,7 @@ func TestLocalTaskStatusesCopiesNoUnits(t *testing.T) {
 	require.Equal(t, []TaskStatusEntry{{TaskDescriptor: desc, Status: TaskStatusCancelled}},
 		m.LocalTaskStatuses("reindex", "g"))
 	require.Empty(t, m.LocalTaskStatuses("other", "g"))
-	require.LessOrEqual(t, testing.AllocsPerRun(10, func() { m.LocalTaskStatuses("reindex", "g") }), 1.0)
+	require.LessOrEqual(t, testing.AllocsPerRun(100, func() { m.LocalTaskStatuses("reindex", "g") }), 1.0)
 }
 
 // Pins that deleting a tenant removes it from every finished run, so a recreated tenant inherits no decision.
