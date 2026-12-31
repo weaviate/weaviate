@@ -37,8 +37,7 @@ func reVectorize(ctx context.Context,
 	findObjectFn modulecapabilities.FindObjectFn,
 	reVectorizeDisabled bool,
 ) (bool, models.AdditionalProperties, []float32, error) {
-	// TODO(dyma): if _revectorization check_ is disabled, we shouldn't call
-	// this function at all.
+	// TODO(dyma): if _revectorization check_ is disabled, we shouldn't call this function at all.
 	if reVectorizeDisabled {
 		return true, nil, nil, nil
 	}
@@ -345,7 +344,7 @@ func propertyChanged(desc propertyDescriptor, v1, v2 any) bool {
 		// TODO(dyma): consider adding all number types because who knows
 		return v1 != v2
 	case time.Time:
-		// Compare timespamps at second precision.
+		// Compare timestamps at second precision.
 		t1 := v1.Truncate(time.Second)
 		t2 := v2.(time.Time).Truncate(time.Second)
 		return t1 != t2
