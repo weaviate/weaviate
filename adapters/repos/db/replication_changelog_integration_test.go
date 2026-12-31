@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
@@ -33,12 +34,14 @@ import (
 	"github.com/weaviate/weaviate/entities/additional"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/entities/schema"
+	"github.com/weaviate/weaviate/entities/schema/crossref"
 	"github.com/weaviate/weaviate/entities/storobj"
 	enthnsw "github.com/weaviate/weaviate/entities/vectorindex/hnsw"
 	"github.com/weaviate/weaviate/usecases/cluster"
 	"github.com/weaviate/weaviate/usecases/memwatch"
 	"github.com/weaviate/weaviate/usecases/namespaces"
 	"github.com/weaviate/weaviate/usecases/objects"
+	"github.com/weaviate/weaviate/usecases/replica"
 	"github.com/weaviate/weaviate/usecases/sharding"
 )
 
@@ -67,23 +70,59 @@ func setupReplayShardSkipClassName(t *testing.T, skipClassName bool) (repo *DB, 
 // LSMSkipWriteClassNameEnabled set to skipClassName.
 func setupReplayShardWith(t *testing.T, className string, exister namespaces.Exister, skipClassName bool) (repo *DB, idx *Index, shard string, class *models.Class) {
 	t.Helper()
+	return setupReplayRepo(t, replayRepo{className: className, exister: exister, skipClassName: skipClassName})
+}
+
+// replayRepo configures setupReplayRepo. Without replicas the shard has the
+// one replica node1.
+type replayRepo struct {
+	className     string
+	exister       namespaces.Exister
+	skipClassName bool
+	node          string
+	replicas      []string
+	// copyTargets are the nodes COPYs of the shard are integrating into.
+	copyTargets []string
+	client      replica.Client
+	extraProps  []*models.Property
+	// shardState, when set, is copied so that two repos share the shard name.
+	shardState *sharding.State
+}
+
+func setupReplayRepo(t *testing.T, cfg replayRepo) (repo *DB, idx *Index, shard string, class *models.Class) {
+	t.Helper()
+	if cfg.node == "" {
+		cfg.node, cfg.replicas = "node1", []string{"node1"}
+	}
+	if cfg.client == nil {
+		cfg.client = &FakeReplicationClient{}
+	}
 
 	dirName := t.TempDir()
 	logger, _ := test.NewNullLogger()
 	class = &models.Class{
 		VectorIndexConfig:   enthnsw.NewDefaultUserConfig(),
 		InvertedIndexConfig: invertedConfig(),
-		Class:               className,
-		Properties: []*models.Property{
+		Class:               cfg.className,
+		Properties: append([]*models.Property{
 			{
 				Name:         "stringProp",
 				DataType:     schema.DataTypeText.PropString(),
 				Tokenization: models.PropertyTokenizationWhitespace,
 			},
-		},
+		}, cfg.extraProps...),
 	}
 
-	shardState := singleShardState()
+	if cfg.shardState == nil {
+		cfg.shardState = singleShardState()
+	}
+	copied := cfg.shardState.DeepCopy()
+	shardState := &copied
+	for name, physical := range shardState.Physical {
+		physical.BelongsToNodes = cfg.replicas
+		shardState.Physical[name] = physical
+	}
+	shardState.SetLocalName(cfg.node)
 	schemaGetter := &fakeSchemaGetter{
 		schema:     schema.Schema{Objects: &models.Schema{Classes: nil}},
 		shardState: shardState,
@@ -94,34 +133,39 @@ func setupReplayShardWith(t *testing.T, className string, exister namespaces.Exi
 		return readFunc(class, shardState)
 	}).Maybe()
 	mockSchemaReader.EXPECT().ReadOnlySchema().Return(models.Schema{Classes: nil}).Maybe()
-	mockSchemaReader.EXPECT().ShardReplicas(mock.Anything, mock.Anything).Return([]string{"node1"}, nil).Maybe()
+	mockSchemaReader.EXPECT().ShardReplicas(mock.Anything, mock.Anything).Return(cfg.replicas, nil).Maybe()
 	mockSchemaReader.EXPECT().WaitForUpdate(mock.Anything, mock.Anything).Return(nil).Maybe()
 
+	moving := len(cfg.copyTargets) > 0
 	mockReplicationFSMReader := replicationTypes.NewMockReplicationFSMReader(t)
-	mockReplicationFSMReader.EXPECT().HasActiveReplicationForShard(mock.Anything, mock.Anything).Return(false).Maybe()
-	mockReplicationFSMReader.EXPECT().FilterOneShardReplicasRead(mock.Anything, mock.Anything, mock.Anything).Return([]string{"node1"}).Maybe()
-	mockReplicationFSMReader.EXPECT().FilterOneShardReplicasWrite(mock.Anything, mock.Anything, mock.Anything).Return([]string{"node1"}).Maybe()
+	mockReplicationFSMReader.EXPECT().HasActiveReplicationForShard(mock.Anything, mock.Anything).Return(moving).Maybe()
+	mockReplicationFSMReader.EXPECT().FilterOneShardReplicasRead(mock.Anything, mock.Anything, mock.Anything).Return(cfg.replicas).Maybe()
+	mockReplicationFSMReader.EXPECT().FilterOneShardReplicasWrite(mock.Anything, mock.Anything, mock.Anything).Return(cfg.replicas).Maybe()
+	if moving {
+		mockReplicationFSMReader.EXPECT().HasActiveTargetReplicationForShard(mock.Anything, mock.Anything, mock.Anything).
+			RunAndReturn(func(_, _, node string) bool { return slices.Contains(cfg.copyTargets, node) }).Maybe()
+	}
 
 	mockNodeSelector := cluster.NewMockNodeSelector(t)
-	mockNodeSelector.EXPECT().LocalName().Return("node1").Maybe()
-	mockNodeSelector.EXPECT().NodeHostname(mock.Anything).Return("node1", true).Maybe()
+	mockNodeSelector.EXPECT().LocalName().Return(cfg.node).Maybe()
+	mockNodeSelector.EXPECT().NodeHostname(mock.Anything).RunAndReturn(func(node string) (string, bool) { return node, true }).Maybe()
 
 	var err error
-	repo, err = New(logger, "node1", Config{
+	repo, err = New(logger, cfg.node, Config{
 		MemtablesFlushDirtyAfter:     60,
 		RootPath:                     dirName,
 		QueryMaximumResults:          10,
 		MaxImportGoroutinesFactor:    1,
-		LSMSkipWriteClassNameEnabled: skipClassName,
+		LSMSkipWriteClassNameEnabled: cfg.skipClassName,
 	}, &FakeRemoteClient{}, &FakeNodeResolver{},
-		&FakeRemoteNodeClient{}, &FakeReplicationClient{}, nil, memwatch.NewDummyMonitor(),
-		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, exister)
+		&FakeRemoteNodeClient{}, cfg.client, nil, memwatch.NewDummyMonitor(),
+		mockNodeSelector, mockSchemaReader, mockReplicationFSMReader, cfg.exister)
 	require.Nil(t, err)
 	repo.SetSchemaGetter(schemaGetter)
 	require.Nil(t, repo.WaitForStartup(testCtx()))
 	t.Cleanup(func() { repo.Shutdown(context.Background()) })
 
-	migrator := NewMigrator(repo, logger, "node1")
+	migrator := NewMigrator(repo, logger, cfg.node)
 	require.Nil(t, migrator.AddClass(context.Background(), class))
 	schemaGetter.schema = schema.Schema{
 		Objects: &models.Schema{Classes: []*models.Class{class}},
@@ -679,25 +723,7 @@ func TestOverwriteObjectsFromChangeLog_ReplaysCapturedWritesWithoutClassName(t *
 		PrimitiveSchema: map[string]interface{}{"stringProp": "merged"},
 	}, nil, "", 0))
 
-	lsn, err := sourceIdx.IncomingSnapshotChangeLogLSN(ctx, sourceShard, opID)
-	require.NoError(t, err)
-	tailer, err := sourceIdx.IncomingGetChangeLog(ctx, sourceShard, opID, lsn)
-	require.NoError(t, err)
-	defer tailer.Close()
-	var replay []ChangeLogReplayEntry
-	for {
-		e, err := tailer.Next(ctx)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		require.NoError(t, err)
-		replay = append(replay, ChangeLogReplayEntry{
-			ID:                      strfmt.UUID(uuid.UUID(e.UUID).String()),
-			LastUpdateTimeUnixMilli: e.UpdateTimeMillis,
-			IsDelete:                e.IsDelete,
-			Payload:                 e.Payload,
-		})
-	}
+	replay := readChangeLog(t, sourceIdx, sourceShard, opID)
 	require.Len(t, replay, 2, "the PUT and the merge")
 
 	require.NoError(t, targetIdx.OverwriteObjectsFromChangeLog(ctx, targetShard, replay))
@@ -708,4 +734,229 @@ func TestOverwriteObjectsFromChangeLog_ReplaysCapturedWritesWithoutClassName(t *
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	assert.Equal(t, want.Object(), got.Object())
+}
+
+// readChangeLog reads opID's change log on idx's shard up to its current LSN,
+// as the target's consumer streams it.
+func readChangeLog(t *testing.T, idx *Index, shard, opID string) []ChangeLogReplayEntry {
+	t.Helper()
+	ctx := context.Background()
+	lsn, err := idx.IncomingSnapshotChangeLogLSN(ctx, shard, opID)
+	require.NoError(t, err)
+	tailer, err := idx.IncomingGetChangeLog(ctx, shard, opID, lsn)
+	require.NoError(t, err)
+	defer tailer.Close()
+	var replay []ChangeLogReplayEntry
+	for {
+		e, err := tailer.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			return replay
+		}
+		require.NoError(t, err)
+		replay = append(replay, ChangeLogReplayEntry{
+			ID:                      strfmt.UUID(uuid.UUID(e.UUID).String()),
+			LastUpdateTimeUnixMilli: e.UpdateTimeMillis,
+			IsDelete:                e.IsDelete,
+			Payload:                 e.Payload,
+		})
+	}
+}
+
+// localObject reads id from idx's own replica of shard, bypassing replication.
+func localObject(t require.TestingT, idx *Index, shard string, id strfmt.UUID) *storobj.Object {
+	s, release, err := idx.GetShard(context.Background(), shard)
+	require.NoError(t, err)
+	defer release()
+	obj, err := s.ObjectByID(context.Background(), id, nil, additional.Properties{})
+	require.NoError(t, err)
+	return obj
+}
+
+// setupIntegratingCopy returns the source (node1) and the targets (node2 on)
+// of COPYs at INTEGRATING: node1 captures changes into opID's log and routes
+// writes to every replica, and no target has replayed the log yet.
+func setupIntegratingCopy(t *testing.T, opID string, targets int) (src *DB, srcIdx *Index, tgtIdx []*Index, shard string, class *models.Class) {
+	t.Helper()
+	cfg := replayRepo{
+		className:  "ReplayClass",
+		replicas:   []string{"node1"},
+		shardState: singleShardState(),
+		extraProps: []*models.Property{
+			{Name: "otherProp", DataType: schema.DataTypeText.PropString(), Tokenization: models.PropertyTokenizationWhitespace},
+			{Name: "ref", DataType: []string{"ReplayClass"}},
+		},
+	}
+	for i := range targets {
+		cfg.copyTargets = append(cfg.copyTargets, fmt.Sprintf("node%d", i+2))
+	}
+	cfg.replicas = append(cfg.replicas, cfg.copyTargets...)
+	var client replica.Client = &FakeReplicationClient{}
+	for _, node := range cfg.copyTargets {
+		cfg.node = node
+		tgt, idx, _, _ := setupReplayRepo(t, cfg)
+		tgtIdx = append(tgtIdx, idx)
+		client = newRoutingReplicationClient(client, tgt, &FakeNodeResolver{}, node)
+	}
+	cfg.node, cfg.client = "node1", client
+	src, srcIdx, shard, class = setupReplayRepo(t, cfg)
+	require.NoError(t, srcIdx.IncomingStartChangeCapture(context.Background(), shard, opID))
+	return src, srcIdx, tgtIdx, shard, class
+}
+
+// TestIntegratingCopy_WriteBeforeReplay covers writes routed to COPY targets at
+// INTEGRATING before the change-log replay delivered the object they act on.
+// The source applies the write and logs the result, so the write must succeed
+// and the replay must bring the targets in line. A write the source cannot
+// apply must not be acknowledged unless it holds on the targets after the
+// replay, and a write to a deleted object must fail without resurrecting it.
+func TestIntegratingCopy_WriteBeforeReplay(t *testing.T) {
+	const opID = "scale-out"
+	id := strfmt.UUID("981c09f9-67f3-4e6e-a988-c53eaefbd58e")
+	refTo := strfmt.UUID("11111111-67f3-4e6e-a988-c53eaefbd58e")
+	now := time.Now().UnixMilli()
+
+	type write func(ctx context.Context, src *DB, class string, repl *additional.ReplicationProperties) error
+	merge := func(ctx context.Context, src *DB, class string, repl *additional.ReplicationProperties) error {
+		return src.Merge(ctx, objects.MergeDocument{
+			Class: class, ID: id, UpdateTime: now,
+			PrimitiveSchema: map[string]interface{}{"stringProp": "merged"},
+		}, repl, "", 0)
+	}
+	addReference := func(ctx context.Context, src *DB, class string, repl *additional.ReplicationProperties) error {
+		return src.AddReference(ctx, crossref.NewSource(schema.ClassName(class), "ref", id),
+			crossref.New("localhost", class, refTo), repl, "", 0)
+	}
+	addBatchReference := func(ctx context.Context, src *DB, class string, repl *additional.ReplicationProperties) error {
+		res, err := src.AddBatchReferences(ctx, objects.BatchReferences{{
+			From: crossref.NewSource(schema.ClassName(class), "ref", id),
+			To:   crossref.New("localhost", class, refTo),
+		}}, repl, 0)
+		if err != nil {
+			return err
+		}
+		return res[0].Err
+	}
+	deleteObject := func(ctx context.Context, src *DB, class string, repl *additional.ReplicationProperties) error {
+		return src.DeleteObject(ctx, class, id, time.UnixMilli(now), repl, "", 0)
+	}
+	merged := func(c assert.TestingT, obj *storobj.Object) {
+		assert.Equal(c, "merged", obj.Properties().(map[string]interface{})["stringProp"])
+	}
+	referenced := func(c assert.TestingT, obj *storobj.Object) {
+		refs, _ := obj.Properties().(map[string]interface{})["ref"].(models.MultipleRef)
+		if assert.Len(c, refs, 1) {
+			assert.Equal(c, crossref.New("localhost", "ReplayClass", refTo).SingleRef().Beacon, refs[0].Beacon)
+		}
+	}
+
+	type outcome int
+	const (
+		succeeds outcome = iota
+		fails
+		// eitherWay: an acknowledged write must hold on every target.
+		eitherWay
+	)
+	topologies := []struct {
+		name    string
+		targets int
+		cl      string
+	}{
+		{name: "one target at ALL", targets: 1, cl: "ALL"},
+		{name: "two targets at QUORUM", targets: 2, cl: "QUORUM"},
+	}
+	tests := []struct {
+		name  string
+		write write
+		// stale: the targets replayed the create but not the update after it.
+		stale bool
+		// deleted: the source deleted the object before the write.
+		deleted bool
+		// readOnly: the source refuses the write.
+		readOnly bool
+		outcome  outcome
+		// want checks the object after the replay; nil wants it absent.
+		want func(assert.TestingT, *storobj.Object)
+	}{
+		{name: "merge", write: merge, want: merged},
+		{name: "add reference", write: addReference, want: referenced},
+		{name: "batch add reference", write: addBatchReference, want: referenced},
+		{name: "delete", write: deleteObject},
+		{name: "merge on a stale target", write: merge, stale: true, want: func(c assert.TestingT, obj *storobj.Object) {
+			merged(c, obj)
+			assert.Equal(c, "updated", obj.Properties().(map[string]interface{})["otherProp"])
+		}},
+		{name: "merge of a deleted object", write: merge, deleted: true, outcome: fails},
+		{name: "add reference to a deleted object", write: addReference, deleted: true, outcome: fails},
+		{name: "batch add reference to a deleted object", write: addBatchReference, deleted: true, outcome: fails},
+		{name: "merge the source refuses", write: merge, readOnly: true, outcome: eitherWay, want: merged},
+		{name: "delete the source refuses", write: deleteObject, readOnly: true, outcome: eitherWay},
+	}
+	for _, topo := range topologies {
+		for _, tt := range tests {
+			t.Run(topo.name+"/"+tt.name, func(t *testing.T) {
+				ctx := context.Background()
+				src, srcIdx, tgtIdx, shard, class := setupIntegratingCopy(t, opID, topo.targets)
+				srcShard, release, err := srcIdx.GetShard(ctx, shard)
+				require.NoError(t, err)
+				defer release()
+				replay := func() {
+					entries := readChangeLog(t, srcIdx, shard, opID)
+					for _, idx := range tgtIdx {
+						require.NoError(t, idx.OverwriteObjectsFromChangeLog(ctx, shard, entries))
+					}
+				}
+
+				created := &models.Object{
+					ID: id, Class: class.Class, CreationTimeUnix: now - 3000, LastUpdateTimeUnix: now - 3000,
+					Properties: map[string]interface{}{"stringProp": "created"}, Vector: []float32{1, 2, 3},
+				}
+				require.NoError(t, srcShard.PutObject(ctx, storobj.FromObject(created, created.Vector, nil, nil)))
+				if tt.stale {
+					replay()
+					updated := *created
+					updated.LastUpdateTimeUnix = now - 2000
+					updated.Properties = map[string]interface{}{"stringProp": "created", "otherProp": "updated"}
+					require.NoError(t, srcShard.PutObject(ctx, storobj.FromObject(&updated, updated.Vector, nil, nil)))
+				}
+				if tt.deleted {
+					require.NoError(t, srcShard.DeleteObject(ctx, id, time.UnixMilli(now-1000)))
+				}
+				if tt.readOnly {
+					require.NoError(t, srcShard.SetStatusReadonly(statusReasonResourcePressure))
+				}
+
+				holds := func(c require.TestingT, idx *Index) {
+					obj := localObject(c, idx, shard, id)
+					if tt.want == nil {
+						assert.Nil(c, obj)
+					} else if assert.NotNil(c, obj) {
+						tt.want(c, obj)
+					}
+				}
+
+				err = tt.write(ctx, src, class.Class, &additional.ReplicationProperties{ConsistencyLevel: topo.cl})
+				switch tt.outcome {
+				case succeeds:
+					assert.NoError(t, err, "the source applied the write and logged it for the targets")
+				case fails:
+					assert.Error(t, err)
+				case eitherWay:
+					if err != nil {
+						return
+					}
+				}
+				replicas := tgtIdx
+				if !tt.readOnly {
+					// A quorum of targets can ack before the source commits.
+					require.EventuallyWithT(t, func(c *assert.CollectT) { holds(c, srcIdx) }, 5*time.Second, 10*time.Millisecond)
+					replicas = append([]*Index{srcIdx}, tgtIdx...)
+				}
+
+				replay()
+				for _, idx := range replicas {
+					holds(t, idx)
+				}
+			})
+		}
+	}
 }
