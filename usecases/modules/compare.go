@@ -280,7 +280,8 @@ type propertyDescriptor struct {
 }
 
 func propertyChanged(desc propertyDescriptor, v1, v2 any) bool {
-	if desc.DataType == schema.DataTypeBlobHash {
+	switch desc.DataType {
+	case schema.DataTypeBlobHash:
 		s2, ok := v2.(string)
 		if ok {
 			// TODO(dyma): should we store the generated blob hash?
@@ -288,13 +289,13 @@ func propertyChanged(desc propertyDescriptor, v1, v2 any) bool {
 			// around for generating the vector.
 			v2 = schema.HashBlob(s2)
 		}
-	}
 
-	// TODO(dyma): we're going to do the conversion here for now,
-	// but in the next step we should make sure to convert the properties
-	// before calling this function. It should not have to deal with all
-	// kind of permutations.
-	if desc.DataType == schema.DataTypeDate {
+	case schema.DataTypeDate:
+		// TODO(dyma): we're going to do the conversion here for now,
+		// but in the next step we should make sure to convert the properties
+		// before calling this function. It should not have to deal with all
+		// kind of permutations.
+
 		switch v := v1.(type) {
 		case time.Time:
 		case string:
@@ -310,7 +311,8 @@ func propertyChanged(desc propertyDescriptor, v1, v2 any) bool {
 		default:
 			return v1 == v2
 		}
-	} else if desc.DataType == schema.DataTypeDateArray {
+
+	case schema.DataTypeDateArray:
 		switch v := v1.(type) {
 		case []time.Time:
 		case []string:
@@ -355,7 +357,7 @@ func propertyChanged(desc propertyDescriptor, v1, v2 any) bool {
 		return !ok || !slices.EqualFunc(v1, s2, func(t1, t2 time.Time) bool {
 			t1 = t1.Truncate(time.Second)
 			t2 = t2.Truncate(time.Second)
-			return t1 == t2
+			return t1.Equal(t2)
 		})
 	case map[string]any:
 		return equalMap(v1, v2)
