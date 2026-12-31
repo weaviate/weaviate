@@ -30,6 +30,7 @@ import (
 	clschema "github.com/weaviate/weaviate/client/schema"
 	"github.com/weaviate/weaviate/entities/models"
 	"github.com/weaviate/weaviate/test/docker"
+	"github.com/weaviate/weaviate/test/docker/serverlog"
 	"github.com/weaviate/weaviate/test/helper"
 	"github.com/weaviate/weaviate/usecases/auth/authorization"
 )
@@ -501,5 +502,7 @@ func TestOidcWrongCertificate(t *testing.T) {
 		Start(ctx)
 	// Weaviate cannot verify the issuer, so it should not start
 	require.Error(t, err)
+	require.NotErrorIs(t, err, serverlog.ErrPanic)
+	require.NotErrorIs(t, err, serverlog.ErrDataRace)
 	require.NoError(t, compose.Terminate(ctx))
 }

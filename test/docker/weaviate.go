@@ -25,6 +25,8 @@ import (
 	dockernetwork "github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/weaviate/weaviate/test/docker/serverlog"
 )
 
 const (
@@ -181,7 +183,8 @@ func startWeaviate(ctx context.Context,
 		// startup crashes (exit code 1) where the container is gone by the time
 		// test helpers try to read logs.
 		if c != nil {
-			if reader, logErr := c.Logs(ctx); logErr == nil {
+			// ctx has expired if the node did not start in time.
+			if reader, logErr := c.Logs(context.WithoutCancel(ctx)); logErr == nil {
 				logs, _ := io.ReadAll(reader)
 				reader.Close()
 				lines := strings.Split(string(logs), "\n")
@@ -190,8 +193,8 @@ func startWeaviate(ctx context.Context,
 				}
 				err = fmt.Errorf("%w\n--- %s container logs (last 50 lines) ---\n%s",
 					err, containerName, strings.Join(lines, "\n"))
-				if trace, traceErr := findPanicTrace(bytes.NewReader(logs)); traceErr == nil && trace != "" {
-					err = fmt.Errorf("%w:\n%s\n%w", errNodePanicked, trace, err)
+				if logErr := serverlog.Check(bytes.NewReader(logs)); logErr != nil {
+					err = fmt.Errorf("%w\n%w", logErr, err)
 				}
 			}
 		}
