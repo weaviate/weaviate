@@ -19,7 +19,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -634,7 +633,7 @@ func (st *Store) Open(ctx context.Context) (err error) {
 		"metadata_only_voters": st.cfg.MetadataOnlyVoters,
 	}).Info("construct a new raft node")
 	st.schemaManager.SetShouldLogSlowApply(st.shouldLogSlowApply)
-	rn, err := raft.NewRaft(st.raftConfig(), st, st.logCache, st.logStore, st.snapshotStore, st.raftTransport)
+	rn, err := raft.NewRaft(st.raftConfig(), st, st.logCache, st.logStore, indexedSnapshotStore{st.snapshotStore}, st.raftTransport)
 	if err != nil {
 		return fmt.Errorf("raft.NewRaft %v %w", st.raftTransport.LocalAddr(), err)
 	}
@@ -646,6 +645,7 @@ func (st *Store) Open(ctx context.Context) (err error) {
 		if err := st.recoverSingleNode(st.cfg.ForceOneNodeRecovery); err != nil {
 			return err
 		}
+		rn = st.raft.Load() // recoverSingleNode may replace the raft node
 	}
 
 	snapIndex := lastSnapshotIndex(st.snapshotStore)
@@ -664,8 +664,7 @@ func (st *Store) Open(ctx context.Context) (err error) {
 		}
 	}
 
-	st.lastAppliedIndex.Store(rn.AppliedIndex())
-
+	// Only Restore and Apply set lastAppliedIndex: raft's applied index already counts queued entries.
 	st.log.WithFields(logrus.Fields{
 		"raft_applied_index":                rn.AppliedIndex(),
 		"raft_last_index":                   rn.LastIndex(),
@@ -1101,27 +1100,6 @@ func (st *Store) wipedJoinerRestoreReload(snapIndex uint64) bool {
 	return false
 }
 
-const wipedJoinerFSMSettleWindow = 200 * time.Millisecond
-
-// raft.AppliedIndex counts enqueued-not-consumed entries; reloading mid-drain would let queued ADD_CLASS full-apply post-reload (empty shard, no recovery).
-func (st *Store) wipedJoinerFSMCaughtUp(barrier uint64) bool {
-	if st.lastAppliedIndex.Load() >= barrier {
-		return true
-	}
-	before := st.lastAppliedIndex.Load()
-	time.Sleep(wipedJoinerFSMSettleWindow)
-	if st.lastAppliedIndex.Load() != before {
-		return false
-	}
-	rn := st.raft.Load()
-	if rn == nil {
-		return true
-	}
-	// stable FSM index + empty queue: only config/noop entries remain below the barrier
-	pending, err := strconv.ParseUint(rn.Stats()["fsm_pending"], 10, 64)
-	return err != nil || pending == 0
-}
-
 func (st *Store) wipedJoinerBarrierTimeout() time.Duration {
 	if st.cfg.WipedJoinerBarrierTimeout > 0 {
 		return st.cfg.WipedJoinerBarrierTimeout
@@ -1161,13 +1139,18 @@ func (st *Store) watchWipedJoiner() {
 
 		// Barrier reached but the entry there was a config/noop (no Apply-thread trigger); catch it here.
 		if wipedJoinerBarrierReached(st.wipedJoinerReloaded.Load(), barrier, applied) {
-			if !st.wipedJoinerFSMCaughtUp(barrier) {
+			// raft counts entries as applied once queued; reloading before the FSM ran them would leave empty shards.
+			lastCommand, err := st.LastAppliedCommand()
+			if err == nil && st.lastAppliedIndex.Load() < lastCommand {
 				continue
 			}
-			st.log.WithField("applied_index", applied).
-				Info("wiped joiner: applied up to join barrier (watcher); running self-recovery reload")
-			st.finishWipedJoinerReloadExclusive()
-			return
+			if err == nil {
+				st.log.WithField("applied_index", applied).
+					Info("wiped joiner: applied up to join barrier (watcher); running self-recovery reload")
+				st.finishWipedJoinerReloadExclusive()
+				return
+			}
+			// Unreadable log: the no-progress timeout below decides.
 		}
 
 		if wipedJoinerSelfLeaderReady(st.IsLeader(), commit, applied) {
@@ -1552,13 +1535,13 @@ func (st *Store) recoverSingleNode(force bool) error {
 		&tempFSM,
 		st.logCache,
 		st.logStore,
-		st.snapshotStore,
+		indexedSnapshotStore{st.snapshotStore},
 		st.raftTransport,
 		raft.Configuration{Servers: []raft.Server{newNode}}); err != nil {
 		return err
 	}
 
-	rn, err := raft.NewRaft(st.raftConfig(), st, st.logCache, st.logStore, st.snapshotStore, st.raftTransport)
+	rn, err := raft.NewRaft(st.raftConfig(), st, st.logCache, st.logStore, indexedSnapshotStore{st.snapshotStore}, st.raftTransport)
 	if err != nil {
 		return fmt.Errorf("raft.NewRaft %v %w", st.raftTransport.LocalAddr(), err)
 	}
