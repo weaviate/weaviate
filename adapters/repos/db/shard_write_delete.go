@@ -121,43 +121,7 @@ func (s *Shard) deleteObject(ctx context.Context, id strfmt.UUID, deletionTime t
 		return false, fmt.Errorf("flush all buffered WALs: %w", err)
 	}
 
-	err = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
-		if err = queue.Delete(docID); err != nil {
-			return fmt.Errorf("delete from vector index of vector %q: %w", targetVector, err)
-		}
-		return nil
-	})
-	if err != nil {
-		return false, err
-	}
-
-	err = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
-		if err = queue.Delete(docID); err != nil {
-			return fmt.Errorf("delete from geo index queue of prop %q: %w", propName, err)
-		}
-		return nil
-	})
-	if err != nil {
-		return false, err
-	}
-
-	err = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
-		if err = queue.Flush(); err != nil {
-			return fmt.Errorf("flush all vector index buffered WALs of vector %q: %w", targetVector, err)
-		}
-		return nil
-	})
-	if err != nil {
-		return false, err
-	}
-
-	err = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
-		if err = queue.Flush(); err != nil {
-			return fmt.Errorf("flush geo index queue WALs of prop %q: %w", propName, err)
-		}
-		return nil
-	})
-	if err != nil {
+	if err = s.deleteDocIDFromIndexes(docID, s.index.getClass()); err != nil {
 		return false, err
 	}
 

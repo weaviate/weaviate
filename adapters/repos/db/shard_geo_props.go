@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 
 	"github.com/pkg/errors"
@@ -54,36 +55,31 @@ func (s *Shard) initGeoProp(prop *models.Property) error {
 		return err
 	}
 
-	s.propertyIndicesLock.Lock()
-	s.propertyIndices[prop.Name] = propertyspecific.Index{
-		Type:     schema.DataTypeGeoCoordinates,
-		GeoIndex: idx,
-		Name:     prop.Name,
-	}
-	s.propertyIndicesLock.Unlock()
-
 	idx.PostStartup(s.shutCtx)
 
 	// Create a geo queue wrapping the underlying HNSW for async indexing
+	var geoQueue *VectorIndexQueue
 	if underlyingVI, ok := idx.UnderlyingVectorIndex().(VectorIndex); ok {
-		geoQueue, err := NewGeoIndexQueue(s, prop.Name, underlyingVI)
+		geoQueue, err = NewGeoIndexQueue(s, prop.Name, underlyingVI)
 		if err != nil {
-			// the guard at the top would skip the retry, leaving the prop with an
-			// index but no queue until the shard is reloaded
-			s.propertyIndicesLock.Lock()
-			delete(s.propertyIndices, prop.Name)
-			s.propertyIndicesLock.Unlock()
-
 			ec := errorcompounder.New()
 			ec.AddWrapf(err, "create geo index queue for prop %q", prop.Name)
 			ec.AddWrapf(idx.Shutdown(s.shutCtx), "shutdown geo index for prop %q", prop.Name)
 			return ec.ToError()
 		}
-		s.propertyIndicesLock.Lock()
-		s.geoQueues[prop.Name] = geoQueue
-		s.propertyIndicesLock.Unlock()
 	}
 
+	// together: writes flush and delete old doc IDs only through the queue
+	s.propertyIndicesLock.Lock()
+	defer s.propertyIndicesLock.Unlock()
+	s.propertyIndices[prop.Name] = propertyspecific.Index{
+		Type:     schema.DataTypeGeoCoordinates,
+		GeoIndex: idx,
+		Name:     prop.Name,
+	}
+	if geoQueue != nil {
+		s.geoQueues[prop.Name] = geoQueue
+	}
 	return nil
 }
 
@@ -193,14 +189,15 @@ func (s *Shard) updatePropertySpecificIndices(ctx context.Context, object *storo
 	s.propertyIndicesLock.RLock()
 	defer s.propertyIndicesLock.RUnlock()
 
+	var errs error
 	for propName, propIndex := range s.propertyIndices {
 		if err := s.updatePropertySpecificIndex(ctx, propName, propIndex,
 			object, status); err != nil {
-			return errors.Wrapf(err, "property %q", propName)
+			errs = stderrors.Join(errs, errors.Wrapf(err, "property %q", propName))
 		}
 	}
 
-	return nil
+	return errs
 }
 
 func (s *Shard) updatePropertySpecificIndex(ctx context.Context, propName string,
@@ -215,6 +212,7 @@ func (s *Shard) updatePropertySpecificIndex(ctx context.Context, propName string
 	return s.updateGeoIndex(ctx, propName, index, obj, status)
 }
 
+// updateGeoIndex only inserts, callers delete the old doc ID themselves.
 func (s *Shard) updateGeoIndex(ctx context.Context, propName string,
 	index propertyspecific.Index, obj *storobj.Object, status objectInsertStatus,
 ) error {
@@ -225,12 +223,6 @@ func (s *Shard) updateGeoIndex(ctx context.Context, propName string,
 	// geo props were not changed
 	if status.docIDPreserved || status.skipUpsert {
 		return nil
-	}
-
-	if status.docIDChanged {
-		if err := s.deleteFromGeoIndex(propName, index, status.oldDocID); err != nil {
-			return errors.Wrap(err, "delete old doc id from geo index")
-		}
 	}
 
 	return s.addToGeoIndex(ctx, propName, index, obj, status)
@@ -286,26 +278,6 @@ func (s *Shard) addToGeoIndex(ctx context.Context, propName string,
 
 	if err := index.GeoIndex.Add(ctx, status.docID, asGeo); err != nil {
 		return errors.Wrapf(err, "insert into geo index")
-	}
-
-	return nil
-}
-
-func (s *Shard) deleteFromGeoIndex(propName string, index propertyspecific.Index,
-	docID uint64,
-) error {
-	if err := s.isReadOnly(); err != nil {
-		return err
-	}
-
-	if s.index.AsyncIndexingEnabled {
-		if geoQueue, ok := s.geoQueues[propName]; ok {
-			return geoQueue.Delete(docID)
-		}
-	}
-
-	if err := index.GeoIndex.Delete(docID); err != nil {
-		return errors.Wrapf(err, "delete from geo index")
 	}
 
 	return nil

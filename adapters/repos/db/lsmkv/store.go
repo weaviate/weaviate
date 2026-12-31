@@ -389,13 +389,11 @@ func (s *Store) WriteWALs() error {
 	s.bucketAccessLock.RLock()
 	defer s.bucketAccessLock.RUnlock()
 
+	ec := errorcompounder.New()
 	for name, bucket := range s.bucketsByName {
-		if err := bucket.WriteWAL(); err != nil {
-			return errors.Wrapf(err, "bucket %q", name)
-		}
+		ec.AddWrapf(bucket.WriteWAL(), "bucket %q", name)
 	}
-
-	return nil
+	return ec.ToError()
 }
 
 // bucketJobStatus is used to safely track the status of

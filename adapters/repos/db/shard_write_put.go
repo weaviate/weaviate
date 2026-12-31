@@ -14,6 +14,7 @@ package db
 import (
 	"context"
 	"encoding/binary"
+	stderrors "errors"
 	"fmt"
 	"reflect"
 	"time"
@@ -46,11 +47,10 @@ func (s *Shard) PutObject(ctx context.Context, object *storobj.Object) error {
 }
 
 func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object) error {
+	class := s.index.getClass()
 	// Reject writes carrying a dropped vector before persisting anything.
-	if len(object.Vectors) > 0 || len(object.MultiVectors) > 0 {
-		if err := rejectDroppedObjectVectors(s.index.getClass(), object); err != nil {
-			return err
-		}
+	if err := rejectDroppedObjectVectors(class, object); err != nil {
+		return err
 	}
 
 	status, err := s.putObjectLSM(ctx, object, uuid)
@@ -64,35 +64,8 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 		return nil
 	}
 
-	for targetVector, vector := range object.Vectors {
-		if err := s.updateVectorIndex(ctx, vector, status, targetVector); err != nil {
-			return errors.Wrapf(err, "update vector index for target vector %s", targetVector)
-		}
-	}
-	for targetVector, multiVector := range object.MultiVectors {
-		if err := s.updateMultiVectorIndex(ctx, multiVector, status, targetVector); err != nil {
-			return errors.Wrapf(err, "update multi vector index for target vector %s", targetVector)
-		}
-	}
-
-	if s.hasLegacyVectorIndex() {
-		if err := s.updateVectorIndex(ctx, object.Vector, status, ""); err != nil {
-			return errors.Wrap(err, "update vector index")
-		}
-	}
-
-	if err := s.updatePropertySpecificIndices(ctx, object, status); err != nil {
-		return errors.Wrap(err, "update property-specific indices")
-	}
-
-	if err := s.store.WriteWALs(); err != nil {
-		return errors.Wrap(err, "flush all buffered WALs")
-	}
-
-	if status.docIDChanged {
-		if err := s.deleteOldDocIDFromMissingVectors(object, status.oldDocID); err != nil {
-			return err
-		}
+	if err := s.updateIndexes(ctx, object, status, class); err != nil {
+		return err
 	}
 
 	if err := s.GetPropertyLengthTracker().Flush(); err != nil {
@@ -102,44 +75,95 @@ func (s *Shard) putOne(ctx context.Context, uuid []byte, object *storobj.Object)
 	return nil
 }
 
-// deleteOldDocIDFromMissingVectors removes oldDocID from the vector indexes the
-// new object carries no vector for; the indexes of vectors it does carry are
-// updated by updateVectorInVectorIndex. The object row must be on disk before:
-// a crash in between would restart with the old row and its doc ID deleted.
-func (s *Shard) deleteOldDocIDFromMissingVectors(object *storobj.Object, oldDocID uint64) error {
-	var class *models.Class
-	var changed []*VectorIndexQueue
-	err := s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
-		if targetVector == "" && len(object.Vector) > 0 ||
-			len(object.Vectors[targetVector]) > 0 || len(object.MultiVectors[targetVector]) > 0 {
-			return nil
-		}
-		if class == nil {
-			class = s.index.getClass()
-		}
-		if isDroppedVectorIndex(class, targetVector) {
-			return nil
-		}
-		if err := queue.Delete(oldDocID); err != nil {
-			return errors.Wrapf(err, "delete doc id %d from vector index for target vector %s", oldDocID, targetVector)
-		}
-		changed = append(changed, queue)
-		return nil
-	})
-	if err != nil || len(changed) == 0 {
-		return err
+// updateIndexes brings the vector and geo indexes in line with an object row
+// that was just written, and flushes the row and the indexes.
+func (s *Shard) updateIndexes(ctx context.Context, object *storobj.Object,
+	status objectInsertStatus, class *models.Class,
+) error {
+	insertErr := s.insertIntoIndexes(ctx, object, status)
+	if !status.docIDPreserved {
+		// Not per insert: one that misses the vector cache tombstones the old doc
+		// ID itself, which should reach the disk as shortly before the row as possible.
+		insertErr = stderrors.Join(insertErr, s.flushIndexQueues(class))
 	}
 
-	// some vector indexes keep their deletes in the store's buckets
+	// Also after a failed insert: the new row is already visible, and a retry
+	// no longer knows the old doc ID.
+	if err := s.persistRowThenDeleteOldDocID(status, class); err != nil {
+		return stderrors.Join(insertErr, err)
+	}
+	return insertErr
+}
+
+// insertIntoIndexes tries every index even if one fails: a retry skips them all.
+func (s *Shard) insertIntoIndexes(ctx context.Context, object *storobj.Object, status objectInsertStatus) (errs error) {
+	for targetVector, vector := range object.Vectors {
+		if err := updateVectorInVectorIndex(ctx, s, targetVector, vector, status); err != nil {
+			errs = stderrors.Join(errs, errors.Wrapf(err, "update vector index for target vector %s", targetVector))
+		}
+	}
+	for targetVector, multiVector := range object.MultiVectors {
+		if err := updateVectorInVectorIndex(ctx, s, targetVector, multiVector, status); err != nil {
+			errs = stderrors.Join(errs, errors.Wrapf(err, "update multi vector index for target vector %s", targetVector))
+		}
+	}
+	if s.hasLegacyVectorIndex() {
+		if err := updateVectorInVectorIndex(ctx, s, "", object.Vector, status); err != nil {
+			errs = stderrors.Join(errs, errors.Wrap(err, "update vector index"))
+		}
+	}
+	if err := s.updatePropertySpecificIndices(ctx, object, status); err != nil {
+		errs = stderrors.Join(errs, errors.Wrap(err, "update property-specific indices"))
+	}
+	return errs
+}
+
+// persistRowThenDeleteOldDocID writes the object row to disk before it deletes
+// the old doc ID from the vector and geo indexes. In the other order, a crash in
+// between restarts with the old row but without its index entries, and nothing
+// restores those.
+func (s *Shard) persistRowThenDeleteOldDocID(status objectInsertStatus, class *models.Class) error {
 	if err := s.store.WriteWALs(); err != nil {
 		return errors.Wrap(err, "flush all buffered WALs")
 	}
-	for _, queue := range changed {
-		if err := queue.Flush(); err != nil {
-			return errors.Wrap(err, "flush all vector index buffered WALs")
-		}
+	if !status.docIDChanged {
+		return nil
 	}
-	return nil
+	return s.deleteDocIDFromIndexes(status.oldDocID, class)
+}
+
+// deleteDocIDFromIndexes deletes docID from the vector and geo indexes and
+// flushes them. It attempts every step: a retry no longer knows the doc ID.
+func (s *Shard) deleteDocIDFromIndexes(docID uint64, class *models.Class) error {
+	deleteErr := s.forEachIndexQueue(class, func(name string, queue *VectorIndexQueue) error {
+		return errors.Wrapf(queue.Delete(docID), "delete doc id %d from index %q", docID, name)
+	})
+	// some vector indexes keep their deletes in the store's buckets
+	walErr := errors.Wrap(s.store.WriteWALs(), "flush all buffered WALs")
+	return stderrors.Join(deleteErr, walErr, s.flushIndexQueues(class))
+}
+
+func (s *Shard) flushIndexQueues(class *models.Class) error {
+	return s.forEachIndexQueue(class, func(name string, queue *VectorIndexQueue) error {
+		return errors.Wrapf(queue.Flush(), "flush index %q", name)
+	})
+}
+
+// forEachIndexQueue calls f on the queue of every vector and geo index, except
+// dropped vectors. An error does not stop it, one broken index must not hold up
+// the others. A concurrent drop waits for f, so f must not keep the queue.
+func (s *Shard) forEachIndexQueue(class *models.Class, f func(name string, queue *VectorIndexQueue) error) (errs error) {
+	_ = s.ForEachVectorQueue(func(targetVector string, queue *VectorIndexQueue) error {
+		if !isDroppedVectorIndex(class, targetVector) {
+			errs = stderrors.Join(errs, f(targetVector, queue))
+		}
+		return nil
+	})
+	_ = s.ForEachGeoQueue(func(propName string, queue *VectorIndexQueue) error {
+		errs = stderrors.Join(errs, f(geoPropID(propName), queue))
+		return nil
+	})
+	return errs
 }
 
 // as the name implies this method only performs the insertions, but completely
@@ -227,18 +251,6 @@ func (s *Shard) updateMultiVectorIndexesIgnoreDelete(ctx context.Context,
 	}
 
 	return nil
-}
-
-func (s *Shard) updateVectorIndex(ctx context.Context, vector []float32,
-	status objectInsertStatus, targetVector string,
-) error {
-	return updateVectorInVectorIndex(ctx, s, targetVector, vector, status)
-}
-
-func (s *Shard) updateMultiVectorIndex(ctx context.Context, vector [][]float32,
-	status objectInsertStatus, targetVector string,
-) error {
-	return updateVectorInVectorIndex(ctx, s, targetVector, vector, status)
 }
 
 // localIsNewer reports whether the shard's stored state for idBytes, the live
@@ -917,6 +929,8 @@ func propsEqual(prevProps, nextProps map[string]interface{}) bool {
 	return true
 }
 
+// updateVectorInVectorIndex only inserts, updateIndexes flushes and deletes the
+// old doc ID.
 func updateVectorInVectorIndex[T dto.Embedding](ctx context.Context, shard *Shard, targetVector string, vector T,
 	status objectInsertStatus,
 ) error {
@@ -926,13 +940,6 @@ func updateVectorInVectorIndex[T dto.Embedding](ctx context.Context, shard *Shar
 			return nil
 		}
 		return fmt.Errorf("vector index not found for %s", targetVector)
-	}
-
-	// without a new vector, deleteOldDocIDFromMissingVectors does this
-	if status.docIDChanged && len(vector) > 0 {
-		if err := queue.Delete(status.oldDocID); err != nil {
-			return errors.Wrapf(err, "delete doc id %d from vector index", status.oldDocID)
-		}
 	}
 
 	// vector was not changed, object was updated without changing docID
@@ -949,10 +956,6 @@ func updateVectorInVectorIndex[T dto.Embedding](ctx context.Context, shard *Shar
 
 	if err := queue.Insert(ctx, &common.Vector[T]{ID: status.docID, Vector: vector}); err != nil {
 		return errors.Wrapf(err, "insert doc id %d to vector index", status.docID)
-	}
-
-	if err := queue.Flush(); err != nil {
-		return errors.Wrap(err, "flush all vector index buffered WALs")
 	}
 
 	return nil
