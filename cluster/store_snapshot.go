@@ -37,10 +37,23 @@ type fsmSnapshot struct {
 // log entries over a restored torn snapshot flips the apply verdicts that
 // read DTM state (the drop-vector marker purge-refusal and removal gate) on
 // the restoring node only — silent per-node schema divergence.
+//
+// Any sink error — a failed Encode, or a Close that fails to sync the file
+// (EIO, ENOSPC) — must be reported to raft: a persisted error makes
+// takeSnapshot abort the snapshot and keep the raft log entries, while a
+// swallowed one lets compactLogs() delete the only copy of the acknowledged
+// state behind an empty snapshots/ dir, leaving a node that panics on every
+// boot. A failed Encode additionally cancels the sink so the truncated file
+// is removed instead of promoted to a restorable snapshot.
 func (s *fsmSnapshot) Persist(sink raft.SnapshotSink) (err error) {
-	defer sink.Close()
+	defer func() {
+		if cerr := sink.Close(); err == nil && cerr != nil {
+			err = fmt.Errorf("close: %w", cerr)
+		}
+	}()
 	s.snap.SnapshotID = sink.ID()
 	if err := json.NewEncoder(sink).Encode(&s.snap); err != nil {
+		sink.Cancel()
 		return fmt.Errorf("encode: %w", err)
 	}
 

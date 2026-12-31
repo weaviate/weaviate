@@ -300,6 +300,48 @@ func TestSchemaSnapshotPersistError(t *testing.T) {
 	assert.Contains(t, err.Error(), "simulated write error", "Error should contain the specific write error")
 }
 
+// TestSchemaSnapshotPersistCloseError pins that a sink failure surfaced by
+// Close() — the EIO/ENOSPC case where the file cannot be synced to disk —
+// aborts the snapshot. raft only keeps the existing log entries when Persist
+// reports the failure: takeSnapshot calls Close() a second time to check, and
+// FileSnapshotSink.Close() is idempotent, so the discarded first error
+// previously let compactLogs() delete the acknowledged state while the
+// snapshots/ dir stayed empty.
+func TestSchemaSnapshotPersistCloseError(t *testing.T) {
+	source := NewMockStore(t, "close-error-source-node", utils.MustGetFreeTCPPort())
+
+	sink := &mocks.SnapshotSink{
+		Buffer:     bytes.NewBuffer(nil),
+		CloseError: errors.New("simulated close error"),
+	}
+
+	snapshot, err := source.store.Snapshot()
+	require.NoError(t, err)
+
+	err = snapshot.Persist(sink)
+	require.Error(t, err, "a sink close failure must abort the snapshot")
+	assert.Contains(t, err.Error(), "simulated close error")
+}
+
+// TestSchemaSnapshotPersistEncodeErrorCancelsSink pins that a failed encode
+// cancels the sink instead of closing it, so a truncated snapshot file is
+// removed rather than promoted to a restorable snapshot.
+func TestSchemaSnapshotPersistEncodeErrorCancelsSink(t *testing.T) {
+	source := NewMockStore(t, "cancel-error-source-node", utils.MustGetFreeTCPPort())
+
+	sink := &mocks.SnapshotSink{
+		Buffer:     bytes.NewBuffer(nil),
+		WriteError: errors.New("simulated write error"),
+	}
+
+	snapshot, err := source.store.Snapshot()
+	require.NoError(t, err)
+
+	err = snapshot.Persist(sink)
+	require.Error(t, err)
+	assert.True(t, sink.Canceled, "a failed encode must cancel the sink")
+}
+
 // TestSchemaSnapshotRestoreError tests handling errors during snapshot restoration
 func TestSchemaSnapshotRestoreError(t *testing.T) {
 	// Create source store with schema data

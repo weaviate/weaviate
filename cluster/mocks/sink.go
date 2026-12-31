@@ -17,6 +17,8 @@ import "bytes"
 type SnapshotSink struct {
 	Buffer     *bytes.Buffer
 	WriteError error
+	CloseError error
+	Canceled   bool
 }
 
 func (t *SnapshotSink) Write(p []byte) (n int, err error) {
@@ -27,7 +29,7 @@ func (t *SnapshotSink) Write(p []byte) (n int, err error) {
 }
 
 func (t *SnapshotSink) Close() error {
-	return nil
+	return t.CloseError
 }
 
 func (t *SnapshotSink) ID() string {
@@ -35,5 +37,6 @@ func (t *SnapshotSink) ID() string {
 }
 
 func (t *SnapshotSink) Cancel() error {
+	t.Canceled = true
 	return nil
 }
