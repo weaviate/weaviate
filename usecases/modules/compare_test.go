@@ -366,12 +366,6 @@ func newSourcePropClass(props ...*models.Property) *models.Class {
 	}
 }
 
-// NOTE(dyma): we do not vectorize geo coordinates at all, even if explicitly mentioned.
-// https://docs.weaviate.io/weaviate/config-refs/indexing/vector-index?utm_source=kapa#specify-which-properties-to-vectorize
-func geo(lat, lon float32) *models.GeoCoordinates {
-	return &models.GeoCoordinates{Latitude: &lat, Longitude: &lon}
-}
-
 // runSourcePropCases runs each case through reVectorize against a text2vec module
 // with the given media properties. Pass nil to model a plain text2vec module that
 // has no media properties at all.
@@ -586,82 +580,6 @@ func TestCompareRevectorize_NonTextSourceProperties(t *testing.T) {
 			oldProps:    map[string]any{"meta": map[string]any{"a": "b"}},
 			newProps:    map[string]any{"meta": map[string]any{"a": "c"}}, different: true,
 		},
-		// // disk reads turn {latitude, longitude} object values into *models.GeoCoordinates
-		// // (and phone-shaped ones into *models.PhoneNumber); the request side is a map.
-		// {
-		// 	name:        "geo-shaped object drift struct vs map, unchanged",
-		// 	sourceProps: []string{"meta"},
-		// 	oldProps: map[string]any{"meta": geo(52.52,
-		// 		13.405)},
-		// 	newProps: map[string]any{"meta": map[string]any{
-		// 		"latitude":  52.52,
-		// 		"longitude": 13.405,
-		// 	}},
-		// 	different: false,
-		// },
-		// {
-		// 	name:        "geo-shaped object changed",
-		// 	sourceProps: []string{"meta"},
-		// 	oldProps: map[string]any{"meta": geo(52.52,
-		// 		13.405)},
-		// 	newProps: map[string]any{"meta": map[string]any{
-		// 		"latitude":  52.53,
-		// 		"longitude": 13.405,
-		// 	}},
-		// 	different: true,
-		// },
-		// {
-		// 	name:        "phone-shaped object drift struct vs map, unchanged",
-		// 	sourceProps: []string{"meta"},
-		// 	oldProps: map[string]any{"meta": &models.PhoneNumber{
-		// 		Input:                  "+49 171 123",
-		// 		InternationalFormatted: "+49 171 123",
-		// 		NationalFormatted:      "0171 123",
-		// 		National:               171123,
-		// 		CountryCode:            49,
-		// 		Valid:                  true,
-		// 	}},
-		// 	newProps: map[string]any{"meta": map[string]any{
-		// 		"input":                  "+49 171 123",
-		// 		"internationalFormatted": "+49 171 123",
-		// 		"nationalFormatted":      "0171 123",
-		// 		"national":               float64(171123),
-		// 		"countryCode":            float64(49),
-		// 		"valid":                  true,
-		// 	}},
-		// 	different: false,
-		// },
-		// // the struct rounds to float32 and omits empty fields; the map must be converted the same way.
-		// {
-		// 	name:        "geo-shaped object high-precision drift, unchanged",
-		// 	sourceProps: []string{"meta"},
-		// 	oldProps:    map[string]any{"meta": geo(52.5166671234, 13.4055)},
-		// 	newProps: map[string]any{"meta": map[string]any{
-		// 		"latitude":  52.5166671234,
-		// 		"longitude": 13.4055,
-		// 	}},
-		// 	different: false,
-		// },
-		// {
-		// 	name:        "phone-shaped object with valid false, unchanged",
-		// 	sourceProps: []string{"meta"},
-		// 	oldProps: map[string]any{"meta": &models.PhoneNumber{
-		// 		Input:                  "+49 171 123",
-		// 		InternationalFormatted: "+49 171 123",
-		// 		NationalFormatted:      "0171 123",
-		// 		National:               171123,
-		// 		CountryCode:            49,
-		// 	}},
-		// 	newProps: map[string]any{"meta": map[string]any{
-		// 		"input":                  "+49 171 123",
-		// 		"internationalFormatted": "+49 171 123",
-		// 		"nationalFormatted":      "0171 123",
-		// 		"national":               float64(171123),
-		// 		"countryCode":            float64(49),
-		// 		"valid":                  false,
-		// 	}},
-		// 	different: false,
-		// },
 	}
 
 	runSourcePropCases(t, class, []string{"image", "video"}, cases)
