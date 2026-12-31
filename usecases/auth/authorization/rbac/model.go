@@ -672,10 +672,87 @@ func makeNamespaceAwareMatcherFunc(namespacesEnabled bool) func(args ...any) (an
 		ns := args[2].(string)
 		// NS-disabled empty-ns path: a ':' here is an OIDC username char, not a namespace prefix, so match plainly.
 		if !namespacesEnabled && ns == "" {
-			return weaviateKeyMatch(reqObj, polObj), nil
+			return weaviateKeyMatch(reqObj, polObj) && wildcardsCovered(reqObj, polObj), nil
 		}
-		return namespaceAwareMatcher(reqObj, polObj, ns), nil
+		return namespaceAwareMatcher(reqObj, polObj, ns) && wildcardsCovered(reqObj, polObj), nil
 	}
+}
+
+// wildcardsCovered reports whether the stored policy polObj names every value of
+// each "*" or "<ns>:*" segment in reqObj. KeyMatch5 reads that '*' as text, so
+// "(A|.)" would match it too. Stored targets hold no '/', so segments line up,
+// unless a "\Q" quotes past its own target.
+func wildcardsCovered(reqObj, polObj string) bool {
+	if polObj == "*" {
+		return true
+	}
+	parts, star := -1, schema.NamespaceSeparator+"*"
+	// A user or group id is one segment: it can hold ':' and '/', and a list
+	// filter asks for "team/*" when every id starts with "team/".
+	switch {
+	case strings.HasPrefix(reqObj, namespacing.UsersPrefix):
+		parts, star = 2, "/*"
+	case strings.HasPrefix(reqObj, groupsPrefix):
+		parts, star = 3, "/*"
+	}
+	req, pol := strings.SplitN(reqObj, "/", parts), strings.SplitN(polObj, "/", parts)
+	for i, seg := range req {
+		if seg != "*" && !strings.HasSuffix(seg, star) {
+			continue
+		}
+		if len(req) != len(pol) || strings.Contains(polObj, `\Q`) {
+			return false
+		}
+		target := strings.TrimPrefix(pol[i], strings.TrimSuffix(seg, "*"))
+		if !matchesEveryName(target, parts > 0) {
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	// keyMatch5Brace is the "{...}" token KeyMatch5 rewrites to "[^/]+".
+	keyMatch5Brace = regexp.MustCompile(`\{[^/]+\}`)
+	// Roles saved before 1.40 hold a typed ".*" as "..*"; "**" is stored as ".*.*".
+	everyString = parsePatterns(".*", ".+", "..*", ".*.*")
+	// These miss '/' or a space, which only user and group ids can hold.
+	everyPlainName = parsePatterns("[^/]+", `\S+`)
+)
+
+func parsePatterns(patterns ...string) []*syntax.Regexp {
+	res := make([]*syntax.Regexp, len(patterns))
+	for i, p := range patterns {
+		re, err := syntax.Parse(p, syntax.Perl)
+		if err != nil {
+			panic(err)
+		}
+		res[i] = re
+	}
+	return res
+}
+
+// matchesEveryName reports whether a policy target is one of the known
+// match-everything patterns, alone or as a branch of an alternation. Any other
+// target is refused, even one that happens to match every name.
+func matchesEveryName(target string, opaqueID bool) bool {
+	if target == "*" || target == ".*" {
+		return true
+	}
+	re, err := syntax.Parse(keyMatch5Brace.ReplaceAllString(target, "[^/]+"), syntax.Perl)
+	if err != nil {
+		return false
+	}
+	for re.Op == syntax.OpCapture {
+		re = re.Sub[0]
+	}
+	branches := []*syntax.Regexp{re}
+	if re.Op == syntax.OpAlternate {
+		branches = re.Sub
+	}
+	return slices.ContainsFunc(branches, func(b *syntax.Regexp) bool {
+		return slices.ContainsFunc(everyString, b.Equal) || !opaqueID && slices.ContainsFunc(everyPlainName, b.Equal)
+	})
 }
 
 func getVersion(path string) (string, error) {
